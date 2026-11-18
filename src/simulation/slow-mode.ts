@@ -586,7 +586,33 @@ export class SlowModeController {
       //    the plant never jumped at all.)
       // Asked again at every sample, so a pressure that levels off short of
       // the setpoint ends up on the first branch by itself.
-      if (lock.marks.length === 1 && s.time - this.phaseStart >= this.measure - 1e-9 && this.n >= 6) {
+      //
+      // STALENESS IS MEASURED FROM THE LAST MARK, and any number of marks is
+      // allowed. Gating this on there being exactly ONE mark deadlocked the
+      // controller against the commonest relief behaviour there is: a valve
+      // that cycles a few times and then stops for good. In the Xe-100 DLOFC
+      // the main steam valve lifts through the blackout pressure spike,
+      // reseats, and never lifts again - its setpoint is 175 bar and the
+      // isolated SG then falls monotonically to 69 bar. The window locked on
+      // the last lift the valve would ever make, collected its handful of
+      // marks, and waited 15 h of plant time for a second lift that could not
+      // come. Zero jumps, no hold message after the lock was taken, and the
+      // 30-day window unreachable.
+      //
+      // A valve that is still cycling is unaffected: it reaches this branch
+      // one window after its most recent lift, finds the next lift nearer
+      // than a jump is long, and stays locked exactly as before - which is
+      // what keeps the dead zone described above from coming back.
+      //
+      // The rate of rise is still fitted over the whole window, so for a
+      // valve that cycled and then stopped while its pressure kept RISING
+      // the fit is diluted by the sawtooth it no longer has. That costs
+      // accuracy in the jump length, not correctness: the jump is still
+      // short of the setpoint, and tryJump's own per-slot tolerances bound
+      // it. A valve that has stopped because its pressure is falling - the
+      // case above - gives rise <= 0 and jumps on the ramp unconditionally.
+      const lastMark = lock.marks[lock.marks.length - 1].time;
+      if (s.time - lastMark >= this.measure - 1e-9 && this.n >= 6) {
         const j = this.obsIds.indexOf(lock.valve);
         const [s0, s1, s2] = this.st;
         const tcRel = s1 / s0;
