@@ -1174,6 +1174,12 @@ export class SlowModeController {
     const limits: { key: string; J: number; detail: string }[] = [];
     let limiterOscillating = settleBinds;
     let errorLimit = settleLimit;   // tightest slot limit, ignoring the ceiling
+    /** Any slot whose curvature reversed sign against the previous window -
+     *  i.e. SOMETHING in the state is oscillating on a period this window
+     *  cannot average, whether or not it is the slot that limited the jump.
+     *  Used to hold the window at its current length (see the shortening rule
+     *  at the end of this method). */
+    let anyOscillating = false;
     const waterDominated = new Set<string>();
     for (const [id, node] of s.flowNodes) {
       let mol = 0;
@@ -1248,6 +1254,7 @@ export class SlowModeController {
         `seR=${seR.toExponential(2)} seA=${seA.toExponential(2)} tol=${T.toExponential(2)}` +
         (quadratic ? ` a_prev=${w1.curv![i].toExponential(2)}` : ' (linear)');
       if (c.diagnose) limits.push({ key: this.keys[i], J: Math.min(largestRoot(n3, n2, n1, T, 1e9), jTrunc(1e9)), detail: detail() });
+      if (quadratic && a * w1.curv![i] < 0) anyOscillating = true;
       if (Ji < J) {
         J = Ji; limitedBy = this.keys[i]; limiterDetail = detail();
         limiterOscillating = quadratic && a * w1.curv![i] < 0;
@@ -1316,7 +1323,27 @@ export class SlowModeController {
     // shorten only when jumps reached the ABSOLUTE ceiling, which a plant
     // with a cycling valve never does.) If the shorter window turns out not
     // to average something, the slope reversal lengthens it again.
-    if (errorLimit > SHORTER_WINDOW_NOISE * J && this.measure > c.measureSeconds) {
+    // ...but NOT while something is still oscillating on a period this
+    // window cannot average. "Error room to spare" is also true when the
+    // jump was capped by the CEILING rather than by accuracy, and then
+    // halving the window gains nothing and destroys the averaging it was
+    // lengthened for. That is a loop, not a trade-off: in the Xe-100 DLOFC
+    // the isolated steam line condenses back into the SG tubes through open
+    // MSIVs with the flow reversing every 30-60 s, so hx-1-tube.m arrives in
+    // irregular 5-7 kg steps; its curvature reversed sign, the window
+    // doubled 40 -> 80 s, the next jump hit the ceiling with error room to
+    // spare, the window halved to 40 - and it ping-ponged there for the
+    // whole run, logging "measurement window -> 80 s" seven times and never
+    // reaching the 320-640 s that would average the oscillation over several
+    // periods.
+    //
+    // The sign reversal is the same signal the lengthening rule uses, so the
+    // two now agree instead of fighting: the window grows while anything is
+    // unaveraged and shrinks once nothing is. It still shortens in the case
+    // the rule was added for - an oscillation during a transient long over
+    // stops reversing, so the window comes back down.
+    if (!anyOscillating && errorLimit > SHORTER_WINDOW_NOISE * J &&
+        this.measure > c.measureSeconds) {
       this.measure = Math.max(c.measureSeconds, 0.5 * this.measure);
     }
 
