@@ -29,7 +29,10 @@ import {
   DEFAULT_STARTUP_SOURCE_RATE, massWeightedTemp, coreCoolantAggregate,
 } from './operators/neutronics';
 import { CONCRETE_DENSITY } from './operators/mcci';
-import { coreGrid, coreCells, type CoreGrid } from './core-grid';
+import {
+  coreGrid, coreCells, ringMidRadiusFraction, type CoreGrid,
+} from './core-grid';
+import { segmentReflector } from './core-reflector';
 import {
   coreCellThermalNodes, wireCoreCellHeatPaths, splitCoreGasNodes,
   coreBarrelPortNodeId,
@@ -4776,10 +4779,12 @@ function createReflectorThermalNodes(plantState: PlantState, state: SimulationSt
     }
 
     // Two shells (see coreReflectorGeometry): `-reflector` against the core,
-    // `-reflector-outer` against the cold side. The outer shell starts at
+    // `-reflector-outer` against the cold side, each cut into one axial
+    // segment per core level (core-reflector.ts). The outer shell starts at
     // the inlet temperature as above; the inner one sits between that and
     // the core coolant and starts midway.
-    const outerReflectorId = `${reflectorId}-outer`;
+    const grid = coreGrid(coreComp);
+    const refl = segmentReflector(id, refGeo, grid, NBG_18.density);
     const outerId = (component as any).containedBy;
     const outerNode = outerId ? state.flowNodes.get(outerId) : undefined;
     // An explicit start overrides the derivation below, for a plant whose
@@ -4851,62 +4856,111 @@ function createReflectorThermalNodes(plantState: PlantState, state: SimulationSt
       } : {}),
     });
     const coreLabel = component.label || 'Core';
-    state.thermalNodes.set(reflectorId, shell(
-      reflectorId, `${coreLabel} Reflector (inner)`, innerStart,
-      refGeo.innerMass, refGeo.innerArea, coolantFlowNodeId));
-    state.thermalNodes.set(outerReflectorId, shell(
-      outerReflectorId, `${coreLabel} Reflector (outer)`, outerStart,
-      refGeo.outerMass, refGeo.outerArea, outerNode ? outerId : undefined));
+    const pebbleGeo = isPebbleBed ? corePebbleGeometry(component) : undefined;
 
-    // Between the shells: graphite from one volume-mean radius to the other.
-    state.thermalConnections.push({
-      id: `conduction-${reflectorId}-shells`,
-      fromNodeId: reflectorId,
-      toNodeId: outerReflectorId,
-      conductance: 0, // the graphite path below is the whole of it
-      graphiteConduction: {
-        shapeFactor: (2 * Math.PI * refGeo.splitHeight) /
-          Math.log(refGeo.outerMidRadius / refGeo.innerMidRadius),
-        k300: NBG_18.k300,
-      },
-    });
+    for (const seg of refl.segments) {
+      const where = grid.nLevels === 1 ? '' : ` (level ${seg.level + 1})`;
+      const levelGasId = grid.gasNodeIds[seg.level];
+      state.thermalNodes.set(seg.innerId, shell(
+        seg.innerId, `${coreLabel} Reflector (inner)${where}`, innerStart,
+        seg.innerMass, seg.innerArea, levelGasId));
+      state.thermalNodes.set(seg.outerId, shell(
+        seg.outerId, `${coreLabel} Reflector (outer)${where}`, outerStart,
+        seg.outerMass, seg.outerArea, outerNode ? outerId : undefined));
 
-    if (isPebbleBed) {
-      const pebbleGeo = corePebbleGeometry(component);
-      // Core-to-reflector conduction across the packed bed. The shape factor
-      // 8*pi*H is the average-to-surface conductance of a uniformly heated
-      // cylinder (T_avg - T_surf = Q/(8*pi*k*H)); the series term is the
-      // inner shell's own inner half, from its face to its mean radius.
+      // Between the shells: graphite from one volume-mean radius to the
+      // other, in parallel with the end cap's own axial path where there is
+      // one (core-reflector.ts).
       state.thermalConnections.push({
-        id: `conduction-${id}-bed-reflector`,
-        fromNodeId: `${id}-clad`,
-        toNodeId: reflectorId,
+        id: `conduction-${seg.innerId}-shells`,
+        fromNodeId: seg.innerId,
+        toNodeId: seg.outerId,
+        conductance: 0, // the graphite path below is the whole of it
+        graphiteConduction: {
+          shapeFactor: seg.shellShapeFactor,
+          k300: NBG_18.k300,
+        },
+      });
+
+      // Inner face sees the coolant of its own level directly.
+      state.convectionConnections.push({
+        id: `convection-${seg.innerId}-inner`,
+        thermalNodeId: seg.innerId,
+        flowNodeId: levelGasId,
+        surfaceArea: seg.innerArea,
+        characteristicDiameter: 2 * refGeo.coreRadius,
+        tubeBottomElevation: coreBottomElevation + seg.bottomOffset,
+        tubeHeight: seg.sideHeight,
+      });
+
+      if (!pebbleGeo) continue;
+
+      // Core-to-reflector conduction across the packed bed, from the
+      // outermost cell of this level. Two geometries, because the bed's own
+      // heat generation is resolved in one case and not the other:
+      //
+      //  - one ring: 8*pi*H is the average-to-surface conductance of a
+      //    UNIFORMLY HEATED cylinder (T_avg - T_surf = Q/(8*pi*k*H)), which
+      //    is what a single lumped bed node is.
+      //  - several rings: the outer ring's temperature sits at its own
+      //    volume-mean radius and the generation inboard of it is carried by
+      //    the other rings, so the path to the bed's edge is the ordinary
+      //    cylindrical shell 2*pi*dz/ln(r2/r1) - the same form the
+      //    ring-to-ring conduction in core-cells.ts already uses, so the
+      //    radial chain is one consistent model from centreline to graphite.
+      //
+      // The series term is the inner shell's own inner half, from its face in
+      // to its mean radius.
+      const outerCell = grid.cells[seg.level][grid.nRings - 1];
+      const bedShapeFactor = grid.nRings === 1
+        ? 8 * Math.PI * seg.sideHeight
+        : (2 * Math.PI * seg.sideHeight) / Math.log(
+            refGeo.coreRadius /
+            (ringMidRadiusFraction(grid, grid.nRings - 1) * refGeo.coreRadius));
+      state.thermalConnections.push({
+        id: `conduction-${id}-bed-reflector${grid.nLevels === 1 ? '' : `-z${seg.level + 1}`}`,
+        fromNodeId: outerCell.matrixNodeId,
+        toNodeId: seg.innerId,
         conductance: 0, // the bed IS the path - no parallel solid link
         packedBed: {
-          gasNodeId: coolantFlowNodeId,
+          gasNodeId: levelGasId,
           voidFraction: PEBBLE_BED_VOID_FRACTION, // random close packing of spheres
           particleDiameter: pebbleGeo.pebbleDiameter,
           emissivity: A3_3.emissivity,
           solidK300: A3_3.k300,
-          shapeFactor: 8 * Math.PI * refGeo.activeHeight,
+          shapeFactor: bedShapeFactor,
           seriesShapeFactor:
-            (2 * Math.PI * refGeo.activeHeight) /
+            (2 * Math.PI * seg.sideHeight) /
             Math.log(refGeo.innerMidRadius / refGeo.coreRadius),
           seriesK300: NBG_18.k300,
         },
       });
     }
 
-    // Inner face sees the core coolant directly.
-    state.convectionConnections.push({
-      id: `convection-${reflectorId}-inner`,
-      thermalNodeId: reflectorId,
-      flowNodeId: coolantFlowNodeId,
-      surfaceArea: refGeo.innerArea,
-      characteristicDiameter: 2 * refGeo.coreRadius,
-      tubeBottomElevation: coreBottomElevation,
-      tubeHeight: refGeo.activeHeight,
-    });
+    // Segment to segment, up each shell. This is the resistance that keeps a
+    // hot level's graphite from dumping straight into the cold levels - the
+    // whole reason the reflector is segmented at all.
+    for (let a = 0; a + 1 < refl.segments.length; a++) {
+      const lo = refl.segments[a], hi = refl.segments[a + 1];
+      for (const [fromId, toId, shapeFactor] of [
+        [lo.innerId, hi.innerId, refl.axialInnerShapeFactor[a]],
+        [lo.outerId, hi.outerId, refl.axialOuterShapeFactor[a]],
+      ] as [string, string, number][]) {
+        state.thermalConnections.push({
+          id: `conduction-${fromId}-axial`,
+          fromNodeId: fromId,
+          toNodeId: toId,
+          conductance: 0, // the graphite path below is the whole of it
+          graphiteConduction: { shapeFactor, k300: NBG_18.k300 },
+        });
+      }
+    }
+
+    const reflectorNodeIds = refl.segments.flatMap(s => [s.innerId, s.outerId]);
+    // Bound here rather than further down with the gamma shells: reactivity
+    // feedback is a property of the graphite's temperature and does not
+    // depend on whether the reflector found a downcomer to radiate into.
+    bindReflectorFeedback(component, state, reflectorNodeIds);
 
     // Outer face: convection to whatever fills the downcomer, plus
     // gray-body radiation to the vessel wall. The radiation term is the one
@@ -4920,13 +4974,17 @@ function createReflectorThermalNodes(plantState: PlantState, state: SimulationSt
       continue;
     }
 
-    state.convectionConnections.push({
-      id: `convection-${reflectorId}-outer`,
-      thermalNodeId: outerReflectorId,
-      flowNodeId: outerId,
-      surfaceArea: refGeo.outerArea,
-      characteristicDiameter: 2 * refGeo.outerRadius,
-    });
+    for (const seg of refl.segments) {
+      state.convectionConnections.push({
+        // Keyed on the inner id so a 1-level core keeps the legacy
+        // connection id `convection-<core>-reflector-outer`.
+        id: `convection-${seg.innerId}-outer`,
+        thermalNodeId: seg.outerId,
+        flowNodeId: outerId,
+        surfaceArea: seg.outerArea,
+        characteristicDiameter: 2 * refGeo.outerRadius,
+      });
+    }
 
     const wallId = `${outerId}-wall`;
     if (!state.thermalNodes.has(wallId)) {
@@ -4948,10 +5006,13 @@ function createReflectorThermalNodes(plantState: PlantState, state: SimulationSt
     // geometry; the rate operator takes the same total off the fuel.
     //
     // The gammas cross the reflector, then the barrel if there is one, then
-    // the vessel wall. Both reflector shells are one absorber here: they are
-    // the same graphite at the same radius band, split for conduction, and
-    // the share is apportioned between them by mass so neither is heated
-    // out of proportion to its capacity.
+    // the vessel wall. The WHOLE reflector is one absorber here - every
+    // segment and both shells - because it is all the same graphite in the
+    // same radius band, cut up for conduction and not for attenuation. The
+    // reflector's share is then distributed over the segments by their
+    // levels' POWER fractions, since the gammas are born where the fissions
+    // are, and within a level between the two shells by mass, so neither is
+    // heated out of proportion to its capacity.
     {
       const barrelWallNode = component.type === 'coreBarrel'
         ? state.thermalNodes.get(`${id}-wall`) : undefined;
@@ -4974,20 +5035,27 @@ function createReflectorThermalNodes(plantState: PlantState, state: SimulationSt
           density: 7850, thickness: vesselWallNode.characteristicLength,
         });
       }
-      bindReflectorFeedback(component, state, [reflectorId, outerReflectorId]);
       const { shares, escaped } = gammaShellShares(shells);
+      const levelPower = grid.cells.map(
+        row => row.reduce((s, c) => s + c.powerFraction, 0));
+      const powerTotal = levelPower.reduce((s, x) => s + x, 0);
       for (const { thermalNodeId, share } of shares) {
         if (thermalNodeId !== reflectorId) {
           const n = state.thermalNodes.get(thermalNodeId);
           if (n) n.gammaShare = (n.gammaShare ?? 0) + share;
           continue;
         }
-        // Split the reflector's share between its two shells by mass
-        const inner = state.thermalNodes.get(reflectorId);
-        const outer = state.thermalNodes.get(outerReflectorId);
-        const mTotal = (inner?.mass ?? 0) + (outer?.mass ?? 0);
-        if (inner && mTotal > 0) inner.gammaShare = share * inner.mass / mTotal;
-        if (outer && mTotal > 0) outer.gammaShare = share * outer.mass / mTotal;
+        for (const seg of refl.segments) {
+          const levelShare = powerTotal > 0
+            ? share * levelPower[seg.level] / powerTotal
+            : share / refl.segments.length;
+          const inner = state.thermalNodes.get(seg.innerId);
+          const outer = state.thermalNodes.get(seg.outerId);
+          const mTotal = (inner?.mass ?? 0) + (outer?.mass ?? 0);
+          if (mTotal <= 0) continue;
+          if (inner) inner.gammaShare = levelShare * inner.mass / mTotal;
+          if (outer) outer.gammaShare = levelShare * outer.mass / mTotal;
+        }
       }
       const P = (component as any).thermalPower ?? state.neutronics?.nominalPower ?? 0;
       if (P > 0) {
@@ -5029,21 +5097,30 @@ function createReflectorThermalNodes(plantState: PlantState, state: SimulationSt
     if (barrelWall) {
       const barrelHeight = barrelWall.surfaceArea / (2 * Math.PI * refGeo.outerRadius);
       const barrelOuterRadius = refGeo.outerRadius + barrelWall.characteristicLength;
-      // Graphite from where the outer shell's temperature sits (its
+      // Graphite from where each outer segment's temperature sits (its
       // volume-mean radius) out to the steel, then the steel's own inner half.
-      state.thermalConnections.push({
-        id: `conduction-${reflectorId}-barrel`,
-        fromNodeId: outerReflectorId,
-        toNodeId: barrelWallId,
-        conductance: 0, // the graphite path below is the whole of it
-        graphiteConduction: {
-          shapeFactor: (2 * Math.PI * barrelHeight) /
-            Math.log(refGeo.outerRadius / refGeo.outerMidRadius),
-          k300: NBG_18.k300,
-          seriesConductance: barrelWall.thermalConductivity * barrelWall.surfaceArea /
-            (barrelWall.characteristicLength / 2),
-        },
-      });
+      // The barrel itself stays one node, so the segments all conduct into
+      // the same steel; each gets the share of the barrel's height and area
+      // that it actually faces. (An axially segmented barrel would be the
+      // next refinement - the graphite is the dominant capacity here, and it
+      // is the side that was short-circuiting the profile.)
+      for (const seg of refl.segments) {
+        const fLat = seg.lateralFraction;
+        state.thermalConnections.push({
+          id: `conduction-${seg.innerId}-barrel`,
+          fromNodeId: seg.outerId,
+          toNodeId: barrelWallId,
+          conductance: 0, // the graphite path below is the whole of it
+          graphiteConduction: {
+            shapeFactor: (2 * Math.PI * barrelHeight * fLat) /
+              Math.log(refGeo.outerRadius / refGeo.outerMidRadius),
+            k300: NBG_18.k300,
+            seriesConductance: barrelWall.thermalConductivity *
+              (barrelWall.surfaceArea * fLat) /
+              (barrelWall.characteristicLength / 2),
+          },
+        });
+      }
       const exchangeArea = concentricGrayBodyArea(
         barrelOuterRadius, vesselRadius, barrelHeight, eWall, eWall,
       );
@@ -5064,21 +5141,28 @@ function createReflectorThermalNodes(plantState: PlantState, state: SimulationSt
     }
 
     // No barrel (fuel loaded straight into a vessel): the reflector's own
-    // outer face is what the vessel wall sees.
+    // outer face is what the vessel wall sees. Each segment radiates its own
+    // share of that face, so a hot level radiates at its own temperature
+    // rather than at the reflector's average - which, going as T^4, is not
+    // the same thing.
     // refGeo.outerArea is the reflector's own lateral area, so pass the
     // height that generates it rather than re-deriving one.
-    const exchangeArea = concentricGrayBodyArea(
-      refGeo.outerRadius, vesselRadius,
-      refGeo.outerArea / (2 * Math.PI * refGeo.outerRadius),
-      NBG_18.emissivity, eWall,
-    );
-    state.thermalConnections.push({
-      id: `radiation-${reflectorId}-wall`,
-      fromNodeId: outerReflectorId,
-      toNodeId: wallId,
-      conductance: 0, // gas in between - radiation only
-      radiationCoeff: exchangeArea,
-    });
+    const totalHeight = refGeo.outerArea / (2 * Math.PI * refGeo.outerRadius);
+    let exchangeArea = 0;
+    for (const seg of refl.segments) {
+      const segArea = concentricGrayBodyArea(
+        refGeo.outerRadius, vesselRadius, totalHeight * seg.lateralFraction,
+        NBG_18.emissivity, eWall,
+      );
+      exchangeArea += segArea;
+      state.thermalConnections.push({
+        id: `radiation-${seg.innerId}-wall`,
+        fromNodeId: seg.outerId,
+        toNodeId: wallId,
+        conductance: 0, // gas in between - radiation only
+        radiationCoeff: segArea,
+      });
+    }
 
     console.log(
       `[Factory] Reflector '${reflectorId}': ${(refGeo.mass / 1000).toFixed(1)} t of ` +
