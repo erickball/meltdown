@@ -69,6 +69,7 @@ const TESTS: TestDef[] = [
   { file: 'scripts/test-slow-mode.ts', fast: false },
   { file: 'scripts/test-otsg-flow-directions.ts', fast: false },
   { file: 'scripts/test-steam-transport.ts', fast: true },
+  { file: 'scripts/test-core-grid.ts', fast: true },
 ];
 
 const args = process.argv.slice(2);
