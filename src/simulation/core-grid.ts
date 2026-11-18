@@ -62,6 +62,10 @@ export interface CoreCell {
   matrixNodeId: string;
   /** Flow node this cell's coolant belongs to (one per level). */
   gasNodeId: string;
+  /** Id suffix for everything else this cell owns (connections, and so on):
+   *  empty for the single-cell core, `-z{level}r{ring}` otherwise, so a
+   *  legacy plant's connection ids are unchanged. */
+  suffix: string;
 }
 
 export interface CoreGrid {
@@ -187,13 +191,15 @@ export function coreGrid(component: {
     const row: CoreCell[] = [];
     for (let r = 0; r < nRings; r++) {
       const volumeFraction = levelVol[a] * ringVol[r];
+      const suffix = single ? '' : `-z${a + 1}r${r + 1}`;
       row.push({
+        suffix,
         level: a,
         ring: r,
         volumeFraction,
         powerFraction: power ? power[a][r] : volumeFraction,
-        fuelNodeId: single ? `${id}-fuel` : `${id}-fuel-z${a + 1}r${r + 1}`,
-        matrixNodeId: single ? `${id}-clad` : `${id}-clad-z${a + 1}r${r + 1}`,
+        fuelNodeId: single ? `${id}-fuel` : `${id}-fuel${suffix}`,
+        matrixNodeId: single ? `${id}-clad` : `${id}-clad${suffix}`,
         gasNodeId: gasNodeIds[a],
       });
     }
