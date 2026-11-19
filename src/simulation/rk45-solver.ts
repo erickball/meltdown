@@ -1822,19 +1822,52 @@ export class RK45Solver {
       // Same floor as materialCourantDt: a dying sliver must not drag the
       // whole plant's dt down through this ceiling.
       if (!(f.mass >= 0.1)) continue;
-      const u = nodeWaterSpecificEnergy(node);
-      const v = node.volume / f.mass;
-      // distance (mL/kg) is v_f - v: positive on the liquid side of the line,
-      // negative inside the dome.
-      const satDist = distanceToSaturationLine(u, v);
-      const v_f = v + satDist.distance * 1e-6;
-      if (!(v_f > 0)) continue;
-      const mEdge = node.volume / v_f;
-      const dmToEdge = mEdge - f.mass;
-      // Only a crossing counts: the node has to be moving TOWARD the line.
-      if (dmToEdge === 0 || Math.sign(dmToEdge) !== Math.sign(rate)) continue;
-      const tCross = dmToEdge / rate;
-      if (tCross > 0 && tCross < ceiling) ceiling = tCross;
+      const V = node.volume;
+      const u0 = nodeWaterSpecificEnergy(node);
+      const m0 = f.mass;
+      // The crossing is where v = v_f(u). Both v = V/m and u = U_water/m move
+      // as the node fills, so this is solved in TWO PASSES rather than one:
+      // pass 1 locates the line at the node's current u, pass 2 relocates it
+      // at the u the node will actually have when it gets there. v_f varies
+      // ~1 mL/kg per 2 K along the saturated-liquid line, and the FEEDWATER
+      // ISOLATION VALVE that motivated all this fills with condensate some
+      // 85 K colder than itself - enough that the one-pass estimate lands
+      // past the crossing and still produced a ~10x pressure spike.
+      //
+      // The energy rate comes from the last ACCEPTED step's per-node totals,
+      // the same source the implicit pressure solve uses for its measured-q
+      // heat source. If there is none yet (the very first step), pass 2 is
+      // skipped and the one-pass estimate stands.
+      const dEnergy = this.lastAcceptedFlowRates?.get(id)?.dEnergy;
+      const crossingTime = (uAt: number): number | undefined => {
+        const satDist = distanceToSaturationLine(uAt, V / m0);
+        // distance (mL/kg) is v_f - v: positive on the liquid side of the
+        // line, negative inside the dome.
+        const v_f = V / m0 + satDist.distance * 1e-6;
+        if (!(v_f > 0)) return undefined;
+        const dmToEdge = V / v_f - m0;
+        // Only a crossing counts: the node must be moving TOWARD the line.
+        if (dmToEdge === 0 || Math.sign(dmToEdge) !== Math.sign(rate)) return undefined;
+        const t = dmToEdge / rate;
+        return t > 0 ? t : undefined;
+      };
+      const t1 = crossingTime(u0);
+      if (t1 === undefined) continue;
+      let tCross = t1;
+      if (dEnergy !== undefined) {
+        // u at the first-pass crossing: water energy and mass both advanced
+        // over t1. dEnergy is the node's total, which for a condensed node is
+        // dominated by its water; using it directly keeps this to arithmetic
+        // already on hand.
+        const mAtCross = m0 + rate * t1;
+        if (mAtCross > 0) {
+          const uAtCross = (u0 * m0 + dEnergy * t1) / mAtCross;
+          const t2 = crossingTime(uAtCross);
+          // The nearer crossing is the one that must not be spanned.
+          if (t2 !== undefined && t2 < tCross) tCross = t2;
+        }
+      }
+      if (tCross < ceiling) ceiling = tCross;
     }
     return ceiling;
   }
@@ -2803,15 +2836,23 @@ export class RK45Solver {
       if (this.config.materialCourantCeiling ?? !this.flowErrorInControl()) {
         stepDt = Math.min(stepDt, this.materialCourantDt(currentState));
       }
+      // The step length before any phase-crossing cut. A crossing is a ONE-OFF
+      // event, not a standing limit like the Courant ceiling above it: once
+      // the node is across, the reason for the cut is gone. So the next step
+      // resumes at full length instead of climbing back geometrically from
+      // the cut - the same argument the request-end cut already makes below,
+      // and it matters more here because a crossing can be orders of
+      // magnitude shorter than the step the controller wanted.
+      const preCrossingDt = stepDt;
       // Land ON a saturated-liquid-line crossing rather than spanning it, so
       // no single linearisation prices a node across a 10^7 change in its
       // bulk modulus (see domeCrossingDt).
       if (this.config.domeCrossingCeiling ?? true) {
         stepDt = Math.min(stepDt, this.domeCrossingDt(currentState));
       }
-      // The step the controller wanted, before it is cut to land on the end
-      // of the request (see where an accepted step sets currentDt)
-      const freeDt = stepDt;
+      // Cut to land on the end of the request. preCrossingDt above is the
+      // step the controller wanted before EITHER this or the phase-crossing
+      // cut, and is what an accepted step restores currentDt to.
       stepDt = Math.min(stepDt, remainingTime);
 
       // Take a step
@@ -2950,10 +2991,17 @@ export class RK45Solver {
         // advance() that ended on a sliver (a caller's output grid a rounding
         // error off the solver's) restart from that sliver and climb back.
         this.currentDt = this.computeOptimalDt(effectiveError, stepDt);
-        if (stepDt < freeDt) this.currentDt = Math.max(this.currentDt, freeDt);
-        // LAST word on the next step: a rupture on probation has to be
-        // retested at a smaller dt, and the error controller knows nothing
-        // about it (the excursion that tripped it passed the error test).
+        // preCrossingDt >= freeDt >= stepDt, so this restores the step for
+        // EITHER reason it may have been truncated - landing on the end of the
+        // request, or landing on a phase crossing. Neither says anything
+        // against the step the controller wanted.
+        if (stepDt < preCrossingDt) {
+          this.currentDt = Math.max(this.currentDt, preCrossingDt);
+        }
+        // LAST word on the next step - after the step restoration above, which
+        // would otherwise undo it: a rupture on probation has to be retested at
+        // a smaller dt, and neither the error controller nor the crossing logic
+        // knows about it (the excursion that tripped it passed the error test).
         this.refineForRuptureCandidates(currentState, stepDt);
       } else {
         // Reject step - shrink timestep and retry

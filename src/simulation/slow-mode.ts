@@ -58,6 +58,8 @@ import type { RK45Solver } from './rk45-solver';
 import type { SolverMetrics } from './types';
 import { nodeHeatCapacity } from './operators/rate-operators';
 import { DECAY_HEAT_GROUPS } from './operators/neutronics';
+import { distanceToSaturationLine } from './water-properties';
+import { nodeWaterSpecificEnergy } from './operators/connection-hydraulics';
 
 /** One measurement window's straight-line fits (see tryJump) */
 interface WindowFit {
@@ -897,6 +899,47 @@ export class SlowModeController {
     {
       let i = 0;
       visitIntegratedState(s, (_k, _kind, value, l, h) => { values[i] = value; lo[i] = l; hi[i] = h; i++; });
+    }
+
+    // THE SATURATED-LIQUID LINE IS A BOUND ON A NODE'S MASS.
+    //
+    // A node's pressure response to mass has a knee at that line - ~100 Pa
+    // per kg of bulk modulus for low-quality two-phase against ~2.2 GPa for
+    // compressed liquid - and a jump is an extrapolation of fitted rates, so
+    // carrying a node across it extrapolates a slope that stops being true
+    // part way. The step controller refuses to SPAN the crossing for exactly
+    // this reason (RK45Solver.domeCrossingDt), but a jump bypasses the step
+    // controller entirely: it replaces integration with extrapolation and
+    // never consults a dt ceiling.
+    //
+    // Measured: with the step ceiling in place, the only two pressure
+    // excursions left in the Xe-100 DLOFC window that manufactures a
+    // feedwater LOCA both sat on jump rows - 44.1 bar on a 141.6 s jump and
+    // 46.4 bar on a 90.6 s jump, in a valve whose correct pressure is the
+    // ~4.6 bar of the SG it is open to. See docs/otsg-dryout-tangent-
+    // failure.md 10.3.
+    //
+    // At fixed volume the crossing is simply a mass: v = V/m reaches v_f(u)
+    // at m_edge = V/v_f. So it needs no new limiter - it tightens the node's
+    // existing mass BOUND, and the "never more than halfway to a bound" rule
+    // below then applies unchanged.
+    for (let i = 0; i < N; i++) {
+      const key = this.keys[i];
+      if (!key.endsWith('.m')) continue;
+      const node = s.flowNodes.get(key.slice(0, -2));
+      if (!node || node.isBoundary) continue;
+      const f = node.fluid;
+      if (f.phase !== 'liquid' && f.phase !== 'two-phase') continue;
+      if (!(f.mass > 0)) continue;
+      const v = node.volume / f.mass;
+      const v_f = v + distanceToSaturationLine(nodeWaterSpecificEnergy(node), v).distance * 1e-6;
+      if (!(v_f > 0)) continue;
+      const mEdge = node.volume / v_f;
+      // Which side of the node's current mass the line sits on decides which
+      // bound it tightens. A line the node is already past is not a bound on
+      // it any more.
+      if (mEdge > f.mass) hi[i] = Math.min(hi[i], mEdge);
+      else if (mEdge < f.mass) lo[i] = Math.max(lo[i], mEdge);
     }
 
     // Earlier windows are comparable only with the same slot structure
