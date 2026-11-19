@@ -481,6 +481,61 @@ pressure at which it ruptures is set by how far the solver let the node
 over-fill, not by the plant. So (b) should be understood before (a) is
 treated as a design finding.
 
+### 10.3 The over-fill: a check valve makes the trap, dome-edge chatter fills it
+
+**The check valve is doing its job.** `val-fwcv-1` is `valveType: 'check'`
+and sits immediately upstream of `pipe-fw-1`, which feeds `val-fwiv-1/2`,
+which feed the SG tube bottoms. So everything downstream of it is a genuine
+liquid-filled dead leg: condensate draining out of the cooling tubes collects
+there and the check valve denies it the only way out. That is correct
+behaviour, and real plants fit thermal relief on such a leg for exactly this
+reason. What the check valve does NOT do is admit the over-fill.
+
+**And there is no physical driver either.** Over the window that ends in the
+rupture, with the EOS secant on:
+
+| | t = 227341 | t = 234987 |
+|---|---|---|
+| `val-fwiv-1.T` | 426.70 K | **423.80 K** (falling) |
+| `pipe-fw-1.T` | 343.86 K | **339.11 K** (falling) |
+| `val-fwiv-1.m` | 187.300 kg | 187.873 kg (**+0.3 %**) |
+
+The leg is **cooling**, not heating, and its mass is essentially flat. So
+neither thermal expansion nor continued filling explains the pressure. Yet
+`val-fwiv-1.P` spikes to 9.3 bar, back to 4.9, up to 5.9, and finally to
+841 bar.
+
+**The mechanism is chatter across the saturated-liquid line.** At the moment
+of rupture the repeat counters read:
+
+```
+56x phase val-fwiv# two-phase -> liquid
+54x phase val-fwiv# liquid -> two-phase
+32x flow flow-pipe-fw#-val-fwiv# reverses
+ 2x slow jump # s limited by jump ceiling
+```
+
+The node is sitting exactly ON the dome edge and crossing it 110 times. Its
+bulk modulus differs by **six to eight orders of magnitude** across that line
+— `K_liquid ~ 2.2 GPa` against a low-quality two-phase `K ~ 100 Pa`. So each
+excursion to two-phase prices the node soft and it accepts mass; each return
+to liquid prices it rigid and the mass it just took reads as an enormous
+pressure. A 0.3 % mass error against 2.2 GPa is ~700 bar, which is the whole
+observed spike.
+
+`getEffectiveBulkModulus` has a blend zone for precisely this
+(`BLEND_DISTANCE = 10` mL/kg, chosen to be *"wide enough that a node can't
+cross it in one timestep's worth of mass flow"*). It is evidently not wide
+enough here, or the chatter is driven by the flow reversals rather than by
+accumulated mass.
+
+So this is the hammer-like transient it looks like, and the fix is the
+numerical smoothing the blend was meant to provide, not a change to the check
+valve or to the burst logic. Two things worth measuring before choosing:
+whether the chatter is mass-driven (blend too narrow) or flow-reversal-driven
+(the 32 reversals on the inlet connection), and whether slow-mode jumps make
+it worse — the two surviving spikes sit next to jump records.
+
 ### 10.2 What this says about the earlier work
 
 - The tangent failure (§1–§9) is a **symptom three steps down**. Fixing it
