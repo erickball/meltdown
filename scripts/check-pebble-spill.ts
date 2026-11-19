@@ -55,8 +55,23 @@ function advance(sim: Sim, secs: number, dt = 0.05) {
   }
 }
 
-function build() {
+/**
+ * `oxidation: false` strips the graphiteOxidation block off every thermal
+ * node, which is what the rate operator keys on - nothing burns.
+ *
+ * Check 2 asserts that the SPILL moves matrix and kernel mass without
+ * creating or destroying any, and graphite oxidation is a real sink on the
+ * matrix: pebbles land in a room full of air and start burning at once, so
+ * with the chemistry live there is no exact figure to assert against. (It
+ * only ever looked conserved because the burn was smaller than the
+ * tolerance; a tighter cavity made the room hotter and it stopped being.)
+ * Check 4 below is where oxidation is the thing under test.
+ */
+function build(opts: { oxidation?: boolean } = {}) {
   const sim = buildSimFromFile(PRESET);
+  if (opts.oxidation === false) {
+    for (const node of sim.state.thermalNodes.values()) delete node.graphiteOxidation;
+  }
   const entry = [...sim.state.thermalNodes].find(([, n]) => n.pebbleBed);
   if (!entry) throw new Error(`${PRESET} has no pebble bed`);
   const bedId = entry[0];
@@ -94,7 +109,7 @@ console.log(`Pebble spill check on ${path.basename(PRESET)}`);
 
 // --- 2. Severed chute ---------------------------------------------------------
 {
-  const { sim, bedId, bed, coreId } = build();
+  const { sim, bedId, bed, coreId } = build({ oxidation: false });
   const vessel = bed.boundaryNodeIds[1];
   const inv0 = inventory(sim, bedId);
   const m0 = sim.state.thermalNodes.get(bedId)!.mass + sim.state.thermalNodes.get(bed.fuelNodeId)!.mass;
@@ -116,7 +131,11 @@ console.log(`Pebble spill check on ${path.basename(PRESET)}`);
   console.log(`  chute severed (0.2 m): ${W.toFixed(2)} kg/s out of the bed, Beverloo ${W0.toFixed(2)} kg/s`);
   check(Math.abs(W / W0 - 1) < 0.02, 'the bed drains at the Beverloo rate');
   const heap = bed.heaps.find(h => h.regionNodeId === target)!;
-  // Kernels: the heap's matrix starts burning in the room's air at once
+  // Kernels over the heap's shells. The comment that used to sit here said
+  // the heap's matrix starts burning in the room's air at once, which was
+  // true and was the reason this check could not close exactly; with the
+  // oxidation block stripped above there is nothing burning, so the sum is
+  // the whole story.
   const heapKernels = shellSum(target, 'fuelNodeId') - heapKernelSeed;
   const bedKernelsLost = kernels0 - sim.state.thermalNodes.get(bed.fuelNodeId)!.mass;
   check(Math.abs(heapKernels - bedKernelsLost) < 1e-9 * kernels0,
