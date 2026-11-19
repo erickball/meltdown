@@ -274,6 +274,7 @@ function makeSolver(config: ConstructorParameters<typeof RK45Solver>[0]): RK45So
   if (process.env.CLOSURE_TOL !== undefined) config = { ...config, closureTol: parseFloat(process.env.CLOSURE_TOL) };
   if (process.env.PRESSURE_GUARD !== undefined) config = { ...config, pressureGuard: process.env.PRESSURE_GUARD === '1' };
   if (process.env.COURANT_CEILING !== undefined) config = { ...config, materialCourantCeiling: process.env.COURANT_CEILING === '1' };
+  if (process.env.DOME_CEILING !== undefined) config = { ...config, domeCrossingCeiling: process.env.DOME_CEILING === '1' };
   if (process.env.THROUGHPUT_GUARD !== undefined) config = { ...config, throughputGuard: process.env.THROUGHPUT_GUARD === '1' };
   if (process.env.NETMASS_GUARD !== undefined) config = { ...config, netMassGuard: process.env.NETMASS_GUARD === '1' };
   const solver = new RK45Solver(config);

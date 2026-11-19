@@ -22,7 +22,8 @@ import { cloneSimulationState } from './solver';
 import { PressureSolver } from './operators/pressure-solver';
 import { stampStiffOtsgTubes, completeStiffOtsgTubes } from './operators/otsg-operator';
 import { type GasComposition, ALL_GAS_SPECIES, emptyGasComposition, totalMass as ncgTotalMass, totalMoles as ncgTotalMoles, mixtureCv as ncgMixtureCv } from './gas-properties';
-import { MODEL_MIN_TEMPERATURE, modelMinPressure, minimumSpecificEnergy } from './water-properties';
+import { MODEL_MIN_TEMPERATURE, modelMinPressure, minimumSpecificEnergy, distanceToSaturationLine } from './water-properties';
+import { nodeWaterSpecificEnergy } from './operators/connection-hydraulics';
 
 /**
  * Internal energy (J) of a node's non-condensible gas at the coldest
@@ -1563,6 +1564,38 @@ export interface RK45Config {
   throughputGuard?: boolean;
   pressureGuard?: boolean;
 
+  /** Cut a step to land ON a saturated-liquid-line crossing instead of
+   *  spanning it, so no single linearisation prices a node across the six-to-
+   *  eight orders of magnitude between two-phase and liquid stiffness. Unlike
+   *  the three above this is NOT a fixed fraction and not a guess: the knee's
+   *  location is exact (v = v_f(u)) and the ceiling is the time to reach it at
+   *  the solved mass rate. See domeCrossingDt.
+   *
+   *  ON by default (2026-11-19). Measured on the Xe-100 DLOFC window that
+   *  manufactures a feedwater LOCA, with the EOS secant on in both cases:
+   *
+   *                        peak val-fwiv-1 P   bursts   rejections  speed
+   *    secant only              841 bar          2       0.18%      17.5x
+   *    + dome ceiling            49 bar          0       0.035%      6.2x
+   *
+   *  and the whole test suite 34 s -> 78 s, all 36 passing. It costs ~2.3x in
+   *  wall time and buys the removal of a phantom accident: the burst, the
+   *  drain of both SG tube bundles and the air ingress that followed are all
+   *  gone, and the tubes hold their 3026 kg. Correctness over speed - a
+   *  spurious LOCA invalidates a whole transient, where a slower one is just
+   *  slower.
+   *
+   *  REFINEMENTS NOT TAKEN. The ceiling fires on every crossing, and most are
+   *  benign (a boiling SG shell or a condenser crosses in a well-conditioned
+   *  regime); capping only where the stiffness ratio across the knee is large
+   *  would recover most of the 2.3x, but needs a defensible measure of
+   *  "large" rather than a tuned threshold. And the residual 49 bar, against a
+   *  ~5 bar baseline, says the step is not landing exactly ON the crossing -
+   *  v_f(u) moves as u changes along the filling path, so the crossing mass is
+   *  a first estimate. A second pass on it would likely tighten the pressure
+   *  and relax the dt at the same time. */
+  domeCrossingCeiling?: boolean;
+
   // Net-change guard (50% of a node's water per step, 1 kg floor). Default
   // on; NETMASS_GUARD=0 in the script harnesses.
   netMassGuard?: boolean;
@@ -1732,6 +1765,80 @@ export class RK45Solver {
    * ceiling. The 0.9 margin absorbs flow growth within the step; the guard
    * stays as the backstop for fast transients that outrun it.
    */
+  /**
+   * Largest dt that does not carry a node ACROSS the saturated-liquid line.
+   *
+   * WHY. A node's pressure response to mass has a KNEE there, and it is not a
+   * gentle one: the bulk modulus is ~100 Pa for low-quality two-phase and
+   * ~2.2 GPa for compressed liquid, six to eight orders of magnitude apart.
+   * The pressure solve is linear in each step, so it prices the node with ONE
+   * slope - the one at the step's start. A node that begins just inside the
+   * dome and is filling gets priced soft, the solve admits the slug of mass
+   * that would have equilibrated a soft node, and the tables then report the
+   * pressure that slug actually produces. On the Xe-100 feedwater isolation
+   * valve that is 841-1151 bar out of a 0.3% mass error, enough to rupture a
+   * valve whose wall bursts at 696 bar and manufacture a LOCA the plant never
+   * had. See docs/otsg-dryout-tangent-failure.md 10.3.
+   *
+   * WHY NOT SMOOTH IT. getEffectiveBulkModulus blends across the line over
+   * 10 mL/kg for exactly this reason, and widening that blend is the wrong
+   * answer: the knee is real physics, and smearing it to keep a linearisation
+   * alive makes every node near the line answer mass with a stiffness that is
+   * neither phase's. Iterating the linearisation instead (a Picard sweep, or
+   * the EOS secant's one Newton step) converges slowly or oscillates, because
+   * the secant it builds depends on the dm it is trying to predict.
+   *
+   * WHAT THIS DOES INSTEAD. The knee's location is a property of the node's
+   * CURRENT state alone, not of the solve: the line is at v = v_f(u), so the
+   * mass that reaches it is m_edge = V/v_f, computable directly. So the step
+   * is cut to land ON the crossing, and the step after it starts on the other
+   * side with that side's stiffness. Two steps, each linear and each priced
+   * correctly, instead of one step spanning a 10^7 change in slope - the same
+   * predict-don't-discover trick as materialCourantDt, applied to a state
+   * event rather than a throughput limit.
+   *
+   * A node already AT the line is not capped (its crossing time is zero and
+   * there is nothing to anticipate): it takes the step with whichever side it
+   * is now on, which is what the tables report.
+   */
+  private domeCrossingDt(state: SimulationState): number {
+    // Signed net mass rate per node, from the solved flows.
+    const dmdt = new Map<string, number>();
+    for (const conn of state.flowConnections) {
+      const w = conn.massFlowRate;
+      if (w === 0) continue;
+      dmdt.set(conn.fromNodeId, (dmdt.get(conn.fromNodeId) ?? 0) - w);
+      dmdt.set(conn.toNodeId, (dmdt.get(conn.toNodeId) ?? 0) + w);
+    }
+    let ceiling = Infinity;
+    for (const [id, rate] of dmdt) {
+      if (rate === 0) continue;
+      const node = state.flowNodes.get(id);
+      if (!node || node.isBoundary) continue;
+      const f = node.fluid;
+      // Only water-bearing condensed nodes have this knee. A vapour node's
+      // response is its own gamma*P and has no line to cross from above.
+      if (f.phase !== 'liquid' && f.phase !== 'two-phase') continue;
+      // Same floor as materialCourantDt: a dying sliver must not drag the
+      // whole plant's dt down through this ceiling.
+      if (!(f.mass >= 0.1)) continue;
+      const u = nodeWaterSpecificEnergy(node);
+      const v = node.volume / f.mass;
+      // distance (mL/kg) is v_f - v: positive on the liquid side of the line,
+      // negative inside the dome.
+      const satDist = distanceToSaturationLine(u, v);
+      const v_f = v + satDist.distance * 1e-6;
+      if (!(v_f > 0)) continue;
+      const mEdge = node.volume / v_f;
+      const dmToEdge = mEdge - f.mass;
+      // Only a crossing counts: the node has to be moving TOWARD the line.
+      if (dmToEdge === 0 || Math.sign(dmToEdge) !== Math.sign(rate)) continue;
+      const tCross = dmToEdge / rate;
+      if (tCross > 0 && tCross < ceiling) ceiling = tCross;
+    }
+    return ceiling;
+  }
+
   private materialCourantDt(state: SimulationState): number {
     // Implicitly-advected connections (stamped by the once-per-step pass)
     // are unconditionally STABLE at any turnover, but not unconditionally
@@ -2695,6 +2802,12 @@ export class RK45Solver {
       // controller cannot see must be declared, not discovered.
       if (this.config.materialCourantCeiling ?? !this.flowErrorInControl()) {
         stepDt = Math.min(stepDt, this.materialCourantDt(currentState));
+      }
+      // Land ON a saturated-liquid-line crossing rather than spanning it, so
+      // no single linearisation prices a node across a 10^7 change in its
+      // bulk modulus (see domeCrossingDt).
+      if (this.config.domeCrossingCeiling ?? true) {
+        stepDt = Math.min(stepDt, this.domeCrossingDt(currentState));
       }
       // The step the controller wanted, before it is cut to land on the end
       // of the request (see where an accepted step sets currentDt)
