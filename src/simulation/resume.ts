@@ -45,6 +45,7 @@
 import { SimulationState, FlowNode } from './types';
 import { PlantState } from '../types';
 import { NcgPartialPressures } from './operators';
+import { pieceFraction } from './operators/rate-operators';
 import { R_GAS, GasComposition } from './gas-properties';
 import { nodeGasVolume } from './mixture-properties';
 import * as Water from './water-properties';
@@ -364,6 +365,15 @@ export function writeSimulationStateToPlant(sim: SimulationState, plant: PlantSt
     // criticality search
     const fuelNode = sim.thermalNodes.get(`${id}-fuel`);
     if (fuelNode) c.fuelTemperature = fuelNode.temperature;
+    // A pebble bed that has partly drained out through a break comes back with
+    // its surface fallen rather than full. The drawing reads this off the core
+    // barrel, so that is where it goes (see PebbleSpillRateOperator).
+    const matrixNode = sim.thermalNodes.get(`${id}-clad`);
+    if (matrixNode?.pebbleBed) {
+      const barrelId = (c as { coreBarrelId?: string }).coreBarrelId;
+      const barrel = barrelId ? plant.components.get(barrelId) : undefined;
+      if (barrel) (barrel as { bedFillFraction?: number }).bedFillFraction = pieceFraction(matrixNode);
+    }
     // Spent-fuel racks carry their own metal temperature back, so a pool
     // whose racks have heated up does not come back cold from a mode switch
     const rackNode = sim.thermalNodes.get(`${id}-pellets`);

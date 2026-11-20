@@ -23,6 +23,12 @@ const zoom = parseFloat(process.env.SHOT_ZOOM || '1');
 const focus = process.env.SHOT_FOCUS || '';
 const dpr = parseFloat(process.env.SHOT_DPR || '1');
 const sim = process.env.SHOT_SIM === '1';
+/** How long to let the plant run before the shot, and how fast - for shooting a
+ *  transient (a scenario's break, a spill) rather than the steady state.
+ *  SHOT_SIM_WALL is wall-clock seconds; SHOT_SIM_SPEED the requested multiple
+ *  of real time (auto-slowdown may still hold the achieved speed below it). */
+const simWallMs = parseFloat(process.env.SHOT_SIM_WALL || '3') * 1000;
+const simSpeed = parseFloat(process.env.SHOT_SIM_SPEED || '0');
 
 async function main() {
   const browser = await puppeteer.launch({
@@ -54,7 +60,15 @@ async function main() {
     const slug = label.replace(/[^a-z0-9]+/gi, '-').toLowerCase();
     if (sim) {
       await page.evaluate(() => (document.querySelector('#mode-simulation') as HTMLElement).click());
-      await new Promise(r => setTimeout(r, 3000));
+      if (simSpeed > 0) {
+        await page.evaluate((s: number) => (window as any).__meltdownDebug.gameLoop.setSimSpeed(s), simSpeed);
+      }
+      await new Promise(r => setTimeout(r, simWallMs));
+      const reached = await page.evaluate(() => {
+        const d = (window as any).__meltdownDebug;
+        return { t: d.plantCanvas.simState?.time ?? 0, speed: d.gameLoop?.getSimSpeed?.() ?? 0 };
+      });
+      console.log(`ran to t=${reached.t.toFixed(0)} s (achieved ${reached.speed.toFixed(0)}x)`);
     }
 
     for (const mode of ['perspective', 'grid']) {

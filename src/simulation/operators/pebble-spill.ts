@@ -56,6 +56,12 @@
  * spilled core in air heats up - and starts to burn
  * (GraphiteOxidationRateOperator, against the room's oxygen).
  *
+ * WHAT THE VIEW DRAWS. `pebbleSpillFlows` and `pebbleHeapStates` are the whole
+ * interface the drawing uses (render/pebble-spill-fx.ts): the discharge is
+ * computed once, here, so the stream of pebbles on screen is the stream the
+ * operator is taking out of the bed, and the cone drawn on the floor is the
+ * cone the heap's cooling is computed from.
+ *
  * NOT MODELLED (on the todo list): the bed's coolant volume growing as it
  * drains (the flow node's volume is fixed); the heap's contact with the
  * floor; TRISO particle damage at the heap's own temperature (the particle
@@ -110,6 +116,88 @@ export function heapGeometry(mass: number, bulkDensity: number): {
   return { volume, radius, height, area };
 }
 
+/**
+ * One bed draining through one break: where the pebbles leave, where they land
+ * and how fast. This is the only place the discharge is worked out, so the
+ * drawing of a spill (render/pebble-spill-fx.ts) streams exactly the pebbles
+ * the operator below is taking out of the bed, with no second opinion about
+ * the rate.
+ */
+export interface PebbleSpillFlow {
+  /** The draining bed's matrix (graphite) node. */
+  bedMatrixNodeId: string;
+  /** The draining bed's kernel node. */
+  bedFuelNodeId: string;
+  /** Flow node whose burst opened the hole the pebbles leave through. */
+  breakNodeId: string;
+  /** Region the pebbles fall into - the break connection's target. */
+  regionNodeId: string;
+  /** Pebble mass flow out of the hole, kg/s (matrix + kernels). */
+  massFlow: number;
+  /** Diameter of the opening, m. */
+  orificeDiameter: number;
+  /** Elevation of the opening, m, in the same datum as the bed. */
+  holeElevation: number;
+  /** Pebble diameter, m. */
+  pebbleDiameter: number;
+  /** Bulk density of the bed, kg/m3 - what a heap of these pebbles packs at. */
+  bulkDensity: number;
+}
+
+/**
+ * Every pebble discharge in the plant right now (see PebbleSpillFlow). Pure:
+ * it reads the state and computes, so a view can call it per frame.
+ */
+export function pebbleSpillFlows(state: SimulationState): PebbleSpillFlow[] {
+  const flows: PebbleSpillFlow[] = [];
+
+  for (const [, bedNode] of state.thermalNodes) {
+    const bed = bedNode.pebbleBed;
+    if (!bed) continue;
+    const fuel = state.thermalNodes.get(bed.fuelNodeId);
+    if (!fuel || !(bedNode.initialMass && bedNode.initialMass > 0)) {
+      throw new Error(`[PebbleSpill] bed '${bedNode.id}': kernel node '${bed.fuelNodeId}' ` +
+        `missing or no as-built mass - factory wiring is broken`);
+    }
+    const pebbleMass = bedNode.mass + fuel.mass;
+    if (!(pebbleMass > 0)) continue;
+    const bedTop = bed.bedBottomElevation + bed.bedHeight * pieceFraction(bedNode);
+
+    for (const bs of state.burstStates?.values() ?? []) {
+      if (!bs.isBurst) continue;
+      const k = bed.boundaryNodeIds.indexOf(bs.nodeId);
+      if (k < 0) continue;
+      const conn = state.flowConnections.find(c => c.id === `break-${bs.nodeId}`);
+      if (!conn || !(conn.flowArea > 0)) continue;
+      const holeElevation = bs.breakElevation ?? state.flowNodes.get(bs.nodeId)?.elevation ?? 0;
+      // An enclosing vessel lets pebbles out only by severing the chute
+      if (k > 0 && holeElevation > bed.bedBottomElevation) continue;
+      const above = bedTop - Math.max(holeElevation, bed.bedBottomElevation);
+      if (!(above > 0)) continue;
+      const movable = pebbleMass * above / (bedTop - bed.bedBottomElevation);
+
+      const orifice = Math.sqrt(4 * conn.flowArea / Math.PI);
+      const W0 = beverlooMassFlow(bed.bulkDensity, orifice, bed.pebbleDiameter);
+      if (!(W0 > 0)) continue;
+      const flowingZone = bed.bulkDensity * orifice * orifice * orifice;
+
+      flows.push({
+        bedMatrixNodeId: bedNode.id,
+        bedFuelNodeId: fuel.id,
+        breakNodeId: bs.nodeId,
+        regionNodeId: conn.toNodeId,
+        massFlow: W0 * movable / (movable + flowingZone),
+        orificeDiameter: orifice,
+        holeElevation,
+        pebbleDiameter: bed.pebbleDiameter,
+        bulkDensity: bed.bulkDensity,
+      });
+    }
+  }
+
+  return flows;
+}
+
 export class PebbleSpillRateOperator implements RateOperator {
   name = 'PebbleSpill';
 
@@ -124,74 +212,50 @@ export class PebbleSpillRateOperator implements RateOperator {
     // ------------------------------------------------------------------
     // Drain: every pebble bed, every open break that can let pebbles out
     // ------------------------------------------------------------------
-    for (const [, bedNode] of state.thermalNodes) {
-      const bed = bedNode.pebbleBed;
-      if (!bed) continue;
-      const fuel = state.thermalNodes.get(bed.fuelNodeId);
-      if (!fuel || !(bedNode.initialMass && bedNode.initialMass > 0)) {
-        throw new Error(`[PebbleSpill] bed '${bedNode.id}': kernel node '${bed.fuelNodeId}' ` +
-          `missing or no as-built mass - factory wiring is broken`);
-      }
+    for (const flow of pebbleSpillFlows(state)) {
+      const bedNode = state.thermalNodes.get(flow.bedMatrixNodeId)!;
+      const fuel = state.thermalNodes.get(flow.bedFuelNodeId)!;
+      const bed = bedNode.pebbleBed!;
       const pebbleMass = bedNode.mass + fuel.mass;
-      if (!(pebbleMass > 0)) continue;
-      const bedTop = bed.bedBottomElevation + bed.bedHeight * pieceFraction(bedNode);
+      const W = flow.massFlow;
 
-      for (const bs of state.burstStates?.values() ?? []) {
-        if (!bs.isBurst) continue;
-        const k = bed.boundaryNodeIds.indexOf(bs.nodeId);
-        if (k < 0) continue;
-        const conn = state.flowConnections.find(c => c.id === `break-${bs.nodeId}`);
-        if (!conn || !(conn.flowArea > 0)) continue;
-        const holeElevation = bs.breakElevation ?? state.flowNodes.get(bs.nodeId)?.elevation ?? 0;
-        // An enclosing vessel lets pebbles out only by severing the chute
-        if (k > 0 && holeElevation > bed.bedBottomElevation) continue;
-        const above = bedTop - Math.max(holeElevation, bed.bedBottomElevation);
-        if (!(above > 0)) continue;
-        const movable = pebbleMass * above / (bedTop - bed.bedBottomElevation);
-
-        const orifice = Math.sqrt(4 * conn.flowArea / Math.PI);
-        const W0 = beverlooMassFlow(bed.bulkDensity, orifice, bed.pebbleDiameter);
-        if (!(W0 > 0)) continue;
-        const flowingZone = bed.bulkDensity * orifice * orifice * orifice;
-        const W = W0 * movable / (movable + flowingZone);
-
-        const heap = bed.heaps.find(h => h.regionNodeId === conn.toNodeId);
-        if (!heap) {
-          throw new Error(`[PebbleSpill] bed '${bedNode.id}' drains through '${conn.id}' into ` +
-            `'${conn.toNodeId}', which has no pebble heap - the factory builds one for each ` +
-            `region outside the bed's boundaries (${bed.heaps.map(h => h.regionNodeId).join(', ')})`);
-        }
-        const heapMatrix = state.thermalNodes.get(heap.matrixNodeId);
-        const heapFuel = state.thermalNodes.get(heap.fuelNodeId);
-        if (!heapMatrix || !heapFuel) {
-          throw new Error(`[PebbleSpill] heap nodes for '${heap.regionNodeId}' are missing`);
-        }
-
-        const wMatrix = W * bedNode.mass / pebbleMass;
-        const wFuel = W - wMatrix;
-        addT(bedNode.id, r => { r.dMass = (r.dMass ?? 0) - wMatrix; });
-        addT(fuel.id, r => { r.dMass = (r.dMass ?? 0) - wFuel; });
-
-        // Arriving pebbles mix their heat into the heap (graphite cp at the
-        // mean of the two temperatures - it varies ~3x over the range)
-        const cpMatrix = graphiteSpecificHeat(0.5 * (bedNode.temperature + heapMatrix.temperature));
-        addT(heapMatrix.id, r => {
-          r.dMass = (r.dMass ?? 0) + wMatrix;
-          r.dTemperature += wMatrix * cpMatrix * (bedNode.temperature - heapMatrix.temperature) /
-            nodeHeatCapacity(heapMatrix);
-          // Burn-off is per pebble: arrivals carry the bed's. Mixed by
-          // pebble COUNT - a burned pebble is lighter, not fewer.
-          const bBed = bedNode.graphiteOxidation?.burnoff ?? 0;
-          const bHeap = heapMatrix.graphiteOxidation?.burnoff ?? 0;
-          r.dGraphiteBurnoff = (r.dGraphiteBurnoff ?? 0) +
-            wMatrix * (1 - bHeap) / (heapMatrix.mass * (1 - bBed)) * (bBed - bHeap);
-        });
-        addT(heapFuel.id, r => {
-          r.dMass = (r.dMass ?? 0) + wFuel;
-          r.dTemperature += wFuel * fuel.specificHeat * (fuel.temperature - heapFuel.temperature) /
-            nodeHeatCapacity(heapFuel);
-        });
+      const heap = bed.heaps.find(h => h.regionNodeId === flow.regionNodeId);
+      if (!heap) {
+        throw new Error(`[PebbleSpill] bed '${bedNode.id}' drains through ` +
+          `'break-${flow.breakNodeId}' into '${flow.regionNodeId}', which has no pebble heap - ` +
+          `the factory builds one for each region outside the bed's boundaries ` +
+          `(${bed.heaps.map(h => h.regionNodeId).join(', ')})`);
       }
+      const heapMatrix = state.thermalNodes.get(heap.matrixNodeId);
+      const heapFuel = state.thermalNodes.get(heap.fuelNodeId);
+      if (!heapMatrix || !heapFuel) {
+        throw new Error(`[PebbleSpill] heap nodes for '${heap.regionNodeId}' are missing`);
+      }
+
+      const wMatrix = W * bedNode.mass / pebbleMass;
+      const wFuel = W - wMatrix;
+      addT(bedNode.id, r => { r.dMass = (r.dMass ?? 0) - wMatrix; });
+      addT(fuel.id, r => { r.dMass = (r.dMass ?? 0) - wFuel; });
+
+      // Arriving pebbles mix their heat into the heap (graphite cp at the
+      // mean of the two temperatures - it varies ~3x over the range)
+      const cpMatrix = graphiteSpecificHeat(0.5 * (bedNode.temperature + heapMatrix.temperature));
+      addT(heapMatrix.id, r => {
+        r.dMass = (r.dMass ?? 0) + wMatrix;
+        r.dTemperature += wMatrix * cpMatrix * (bedNode.temperature - heapMatrix.temperature) /
+          nodeHeatCapacity(heapMatrix);
+        // Burn-off is per pebble: arrivals carry the bed's. Mixed by
+        // pebble COUNT - a burned pebble is lighter, not fewer.
+        const bBed = bedNode.graphiteOxidation?.burnoff ?? 0;
+        const bHeap = heapMatrix.graphiteOxidation?.burnoff ?? 0;
+        r.dGraphiteBurnoff = (r.dGraphiteBurnoff ?? 0) +
+          wMatrix * (1 - bHeap) / (heapMatrix.mass * (1 - bBed)) * (bBed - bHeap);
+      });
+      addT(heapFuel.id, r => {
+        r.dMass = (r.dMass ?? 0) + wFuel;
+        r.dTemperature += wFuel * fuel.specificHeat * (fuel.temperature - heapFuel.temperature) /
+          nodeHeatCapacity(heapFuel);
+      });
     }
 
     // ------------------------------------------------------------------
@@ -280,4 +344,54 @@ export function pebbleSpillSummary(state: SimulationState, bedMatrixId: string):
       };
     }),
   };
+}
+
+/** A heap of spilled pebbles, with the cone it makes, for drawing. */
+export interface PebbleHeapState {
+  /** Region the heap sits in - the flow node whose component it is drawn on. */
+  regionNodeId: string;
+  matrixNodeId: string;
+  /** The bed these pebbles came out of - where the pile is, for drawing. */
+  sourceMatrixNodeId: string;
+  /** kg, matrix + kernels. */
+  mass: number;
+  temperature: number;
+  /** Graphite consumed, 0-1. */
+  burnoff: number;
+  /** Pebble diameter, m - the pebbles the heap is made of. */
+  pebbleDiameter: number;
+  /** Cone at the angle of repose, m. */
+  radius: number;
+  height: number;
+}
+
+/**
+ * Every heap of spilled pebbles in the plant, with its cone, for drawing. A
+ * heap that holds only the factory's seed mass is a few centimetres across and
+ * draws as nothing, so there is no "is it spilling yet" test anywhere.
+ */
+export function pebbleHeapStates(state: SimulationState): PebbleHeapState[] {
+  const heaps: PebbleHeapState[] = [];
+  for (const [, node] of state.thermalNodes) {
+    const cfg = node.pebbleHeap;
+    if (!cfg) continue;
+    const kernels = state.thermalNodes.get(cfg.fuelNodeId);
+    const source = state.thermalNodes.get(cfg.sourceMatrixNodeId)?.pebbleBed;
+    if (!kernels || !source) {
+      throw new Error(`[PebbleSpill] heap '${node.id}': kernel node or source bed missing`);
+    }
+    const geo = heapGeometry(node.mass + kernels.mass, source.bulkDensity);
+    heaps.push({
+      regionNodeId: cfg.regionNodeId,
+      matrixNodeId: node.id,
+      sourceMatrixNodeId: cfg.sourceMatrixNodeId,
+      mass: node.mass + kernels.mass,
+      temperature: node.temperature,
+      burnoff: node.graphiteOxidation?.burnoff ?? 0,
+      pebbleDiameter: source.pebbleDiameter,
+      radius: geo.radius,
+      height: geo.height,
+    });
+  }
+  return heaps;
 }

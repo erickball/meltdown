@@ -18,13 +18,20 @@
  *  4. Air in the hot core: the burn-off is distributed over the bed's layers
  *     (summing exactly to the lumped rate) and concentrated where the gas
  *     comes in.
+ *  5. What the spill ANIMATION is handed (pebbleSpillFlows, pebbleHeapStates):
+ *     the discharge the view streams is the rate the bed is really draining
+ *     at, the cone it draws is the cone the heap's cooling uses, and the bed
+ *     surface it draws has fallen by the mass that left.
  */
 
 import * as path from 'path';
 import { fileURLToPath } from 'url';
 import { buildSimFromFile, Sim } from './lib/sim-harness';
 import { applyScriptedBurst } from '../src/simulation/operators/burst-operator';
-import { beverlooMassFlow } from '../src/simulation/operators/pebble-spill';
+import {
+  beverlooMassFlow, heapGeometry, pebbleSpillFlows, pebbleHeapStates,
+} from '../src/simulation/operators/pebble-spill';
+import { pebbleMass } from '../src/render/pebble-spill-fx';
 import { relocatedFuelFraction } from '../src/simulation/operators/corium';
 import { pieceFraction } from '../src/simulation/operators/rate-operators';
 import { GraphiteOxidationRateOperator } from '../src/simulation/operators/graphite-oxidation';
@@ -168,6 +175,58 @@ console.log(`Pebble spill check on ${path.basename(PRESET)}`);
   }
   const stagnant = profile('stagnant');
   check(Math.max(...stagnant) > 3, 'a stagnant hot bed burns where the gas gets in, not evenly');
+}
+
+// --- 5. What the drawing is handed -------------------------------------------
+// The spill animation draws pebbleSpillFlows and pebbleHeapStates (see
+// render/pebble-spill-fx.ts). They must agree with what the operator is
+// actually doing to the bed, or the stream on screen drifts out of step with
+// the drain.
+{
+  const { sim, bedId, bed } = build();
+  const vessel = bed.boundaryNodeIds[1];
+  applyScriptedBurst(sim.state, vessel, { area: Math.PI * 0.1 * 0.1, elevation: 0 });
+  const m0 = sim.state.thermalNodes.get(bedId)!.mass + sim.state.thermalNodes.get(bed.fuelNodeId)!.mass;
+  const secs = 20;
+  advance(sim, secs);
+  const m1 = sim.state.thermalNodes.get(bedId)!.mass + sim.state.thermalNodes.get(bed.fuelNodeId)!.mass;
+  const drained = (m0 - m1) / secs;
+
+  const flows = pebbleSpillFlows(sim.state);
+  check(flows.length === 1, `one discharge reported to the view (${flows.length})`);
+  const f = flows[0];
+  check(Math.abs(f.massFlow / drained - 1) < 0.02,
+    `the view's discharge is the bed's drain rate (${f.massFlow.toFixed(2)} vs ${drained.toFixed(2)} kg/s)`);
+  check(f.breakNodeId === vessel && f.bedMatrixNodeId === bedId,
+    `the discharge names the hole ('${f.breakNodeId}') and the bed ('${f.bedMatrixNodeId}')`);
+  check(Math.abs(f.orificeDiameter - 0.2) < 1e-9, `orifice ${f.orificeDiameter.toFixed(3)} m`);
+
+  // What the stream is drawn from: one pebble, the pebbles per second and the
+  // granular discharge velocity
+  const mPebble = pebbleMass(f.bulkDensity, f.pebbleDiameter);
+  const perSecond = f.massFlow / mPebble;
+  const area = (Math.PI / 4) * f.orificeDiameter * f.orificeDiameter;
+  const speed = f.massFlow / (f.bulkDensity * area);
+  console.log(`  stream: ${mPebble.toFixed(3)} kg per pebble, ${perSecond.toFixed(0)} pebbles/s ` +
+    `at ${speed.toFixed(2)} m/s out of the hole`);
+  check(mPebble > 0.15 && mPebble < 0.3, 'a 60 mm graphite pebble weighs ~0.2 kg');
+  check(perSecond > 10 && perSecond < 200, 'the stream is a visible dribble, not a blur');
+  check(speed > 0.05 && speed < 2, 'granular discharge is slow, not a jet');
+
+  // The heap the view draws is the cone the heap's own cooling uses
+  const heaps = pebbleHeapStates(sim.state);
+  const landed = heaps.find(h => h.regionNodeId === f.regionNodeId)!;
+  const geo = heapGeometry(landed.mass, f.bulkDensity);
+  check(Math.abs(landed.radius - geo.radius) < 1e-12 && Math.abs(landed.height - geo.height) < 1e-12,
+    `the drawn cone is the modelled one (r ${landed.radius.toFixed(2)} m, h ${landed.height.toFixed(2)} m)`);
+  check(landed.sourceMatrixNodeId === bedId, 'the heap knows which bed it came out of');
+  check(landed.radius > landed.height, 'a heap of spheres is wider than it is tall');
+
+  // The drawn bed surface: the fraction left is what the operator's own bed
+  // height uses, so the drawing and the physics fall together
+  const fill = pieceFraction(sim.state.thermalNodes.get(bedId)!);
+  check(fill < 1 && Math.abs((1 - fill) - (m0 - m1) / m0) < 1e-3,
+    `the drawn bed surface has fallen to ${(fill * 100).toFixed(2)}% of the active height`);
 }
 
 if (failures) {

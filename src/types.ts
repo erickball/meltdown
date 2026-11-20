@@ -478,6 +478,10 @@ export interface CoreBarrelComponent extends ComponentBase {
   // heavy-metal contamination), default 5e-5. Drives release in mild accidents.
   trisoDefectFraction?: number;
   reflectorThickness?: number;  // Graphite reflector thickness (m), default 0
+  /** Fraction of the as-built pebble bed still in the core, 1 = full. Falls as
+   *  pebbles spill out through a break (PebbleSpillRateOperator); the drawn bed
+   *  surface falls with it. Absent = full, for a core that cannot spill. */
+  bedFillFraction?: number;
   // Fuel properties
   fuelRodCount?: number;        // Number of fuel rods to display (visual, typically 8-12)
   actualFuelRodCount?: number;  // Actual number of fuel rods for simulation

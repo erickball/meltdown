@@ -20,7 +20,7 @@ import promptCritPresetData from './presets/prompt-crit.json';
 import w4loopPresetData from './presets/w4loop.json';
 import sboPresetData from './presets/sbo.json';
 import meltdownDemoPresetData from './presets/meltdown-demo.json';
-import { PlantState, PlantComponent, ReactorVesselComponent, CrossVesselComponent, ControllerComponent, PipeComponent, HeatExchangerComponent, Fluid, Port, Point, Connection, PlantStock, waterBodyOf } from './types';
+import { PlantState, PlantComponent, ReactorVesselComponent, CoreBarrelComponent, CrossVesselComponent, ControllerComponent, PipeComponent, HeatExchangerComponent, Fluid, Port, Point, Connection, PlantStock, waterBodyOf } from './types';
 import { GameLoop, ScramSetpoints } from './game';
 import {
   // createDemoReactor,
@@ -80,6 +80,7 @@ import { applyElectricalCommand, solveElectrical, CommandResult } from './simula
 import type { ElecStatus } from './render/electrical-components';
 import { waveCasualties, WaveCasualty } from './simulation/wave-casualties';
 import { nodeGasVolume } from './simulation/mixture-properties';
+import { pieceFraction } from './simulation/operators/rate-operators';
 import { addWreck } from './render/debris-fx';
 import { GameModeManager } from './game-mode';
 import { ComponentDialog, ComponentConfig, componentDefinitions, auditComponentEditSync } from './construction/component-config';
@@ -6139,6 +6140,14 @@ function syncSimulationToVisuals(simState: SimulationState, plantState: PlantSta
           if (coreBarrel) {
             (coreBarrel as any).fuelTemperature = fuelNode.temperature;
           }
+        }
+        // A pebble bed that has spilled has to show it: the matrix node's
+        // remaining piece fraction is the bed height the spill operator is
+        // working with, so the drawn surface falls with the modelled one.
+        const matrixNode = simState.thermalNodes.get(`${component.id}-clad`);
+        if (matrixNode?.pebbleBed) {
+          const coreBarrel = plantState.components.get(rv.coreBarrelId) as CoreBarrelComponent | undefined;
+          if (coreBarrel) coreBarrel.bedFillFraction = pieceFraction(matrixNode);
         }
         continue;
       }

@@ -76,7 +76,10 @@ export {
 export {
   PebbleSpillRateOperator,         // pebbles drain out of a broken pebble bed onto a heap
   pebbleSpillSummary,              // spilled fraction and heaps, for displays/reports
+  pebbleSpillFlows,                // the discharges themselves, for drawing the stream
+  pebbleHeapStates,                // each heap and its cone, for drawing it
 } from './operators/pebble-spill';
+export type { PebbleSpillFlow, PebbleHeapState } from './operators/pebble-spill';
 
 // Semi-implicit pressure solver
 export { PressureSolver } from './operators/pressure-solver';

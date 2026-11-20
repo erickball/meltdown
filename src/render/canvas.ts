@@ -1,5 +1,5 @@
 import { ViewState, Point, PlantState, PlantComponent, ControllerComponent, SwitchyardComponent, TurbineGeneratorComponent, Connection, Fluid, Port, PipeComponent, waterBodyOf, paintDepthY } from '../types';
-import { SimulationState, getReactorPowerState, getTurbineCondenserState } from '../simulation';
+import { SimulationState, getReactorPowerState, getTurbineCondenserState, pebbleSpillFlows, pebbleHeapStates } from '../simulation';
 import { ComponentSpriteCache, LayerCache, quantizedKey, keyAnimates } from './sprite-cache';
 import { renderComponent, getTimeSeed, formatCorePowerLabel, worldToScreen, renderFlowConnectionArrows, renderPressureGauge, renderThermometers, gaugeNodesByComponent, ConnectionScreenEndpoints, renderBurstOverlays, standInInfo, renderBuildingFloor, renderBuildingFrontEdge, projectCircleToEllipse, flowConnectionIdForPlantConnection, openingArrowEndpoints, getComponentVisualHeight, findPlantConnectionForFlowId } from './components';
 import { connectionLabelLines, drawConnectionLabel } from './connection-label';
@@ -22,7 +22,8 @@ import { connectionDrawElevation } from '../types';
 import { steamPartialPressurePa } from '../simulation/resume';
 import { nodeGasVolume } from '../simulation/mixture-properties';
 import { drawFires, collectCladdingFires } from './fire-fx';
-import { drawBreaks, collectBreaks, breakAnchorLookup, ScreenBox, collectDischarges, drawDischarges } from './break-fx';
+import { drawBreaks, collectBreaks, breakAnchorLookup, ScreenBox, BreakAnchor, collectDischarges, drawDischarges } from './break-fx';
+import { collectPebbleSpill, drawPebbleSpill, RegionFloor } from './pebble-spill-fx';
 import { buildGhost, drawBuildProgress } from '../game/build-queue';
 import { getCladdingOxidationPower } from '../simulation/operators/rate-operators';
 import { CameraShake } from './camera-shake';
@@ -831,6 +832,64 @@ export class PlantCanvas {
         };
       });
     drawFires(ctx, sources, performance.now());
+  }
+
+  /**
+   * Fuel pebbles pouring out of a broken pebble bed, and the heaps they make,
+   * placed in the elevation view (pebble-spill-fx.ts).
+   *
+   * Elevation only: pebbles falling onto a floor and piling into a cone are
+   * about height, and the plan has none - which is also why the bed itself is
+   * only drawn in this view. The stream starts at the crack break-fx already
+   * put on the component, and lands on the floor of whichever region the
+   * break opens into.
+   */
+  private renderPebbleSpill(
+    ctx: CanvasRenderingContext2D,
+    anchorFor: (nodeId: string) => BreakAnchor | null
+  ): void {
+    if (!this.simState) return;
+    const flows = pebbleSpillFlows(this.simState);
+    const heaps = pebbleHeapStates(this.simState);
+    if (flows.length === 0 && heaps.length === 0) return;
+
+    const componentForNode = (nodeId: string): PlantComponent | null => {
+      for (const [id, comp] of this.plantState.components) {
+        if (((comp as { simNodeId?: string }).simNodeId ?? id) === nodeId) return comp;
+      }
+      return null;
+    };
+
+    const floorOf = (regionNodeId: string): RegionFloor | null => {
+      const comp = componentForNode(regionNodeId);
+      if (!comp) return null;
+      const b = this.getComponentScreenBounds(comp);
+      if (!b || b.width === undefined || b.height === undefined) return null;
+      return {
+        y: b.topCenter.y + b.height,
+        x0: b.topCenter.x - b.width / 2,
+        x1: b.topCenter.x + b.width / 2,
+        pxPerMeter: this.pxPerMeterAt(comp),
+      };
+    };
+
+    // The pile ends up under whatever it fell out of. The core's thermal
+    // nodes are named off their component, so the bed's matrix node names it.
+    const sourceAt = (sourceMatrixNodeId: string): number | null => {
+      const comp = this.plantState.components.get(sourceMatrixNodeId.replace(/-clad$/, ''));
+      if (!comp) return null;
+      const b = this.getComponentScreenBounds(comp);
+      return b ? b.topCenter.x : null;
+    };
+
+    const spill = collectPebbleSpill(
+      flows, heaps,
+      bedMatrixNodeId => this.simState?.thermalNodes.get(bedMatrixNodeId)?.temperature,
+      floorOf,
+      breakNodeId => anchorFor(breakNodeId),
+      sourceAt,
+    );
+    drawPebbleSpill(ctx, spill, performance.now());
   }
 
   /**
@@ -2577,6 +2636,9 @@ export class PlantCanvas {
       // uses, on the same anchor, scaled by the break's own mass flow.
       drawBreaks(ctx, breaks, performance.now());
       drawDischarges(ctx, this.currentDischarges(), performance.now());
+
+      // Fuel pebbles draining out of a broken pebble bed onto the floor
+      this.renderPebbleSpill(ctx, anchorFor);
 
       // Cladding that is burning. The intensity is the chemical power the
       // oxidation operator released, so the flames rise as the reaction runs

@@ -2028,9 +2028,12 @@ function renderReactorVessel(ctx: CanvasRenderingContext2D, vessel: ReactorVesse
     };
 
     if (fuelForm === 'pebbles') {
-      // Packed bed of graphite TRISO pebbles - no rod lattice to draw
+      // Packed bed of graphite TRISO pebbles - no rod lattice to draw. A bed
+      // that has spilled is drawn with its surface fallen, so the core does
+      // not read as full while the model has it draining onto the floor.
       const pebbleDiameterWorld = (coreBarrel?.pebbleDiameter ?? 60) / 1000;
-      renderPebbleBed(ctx, coreRadiusPx, coreTop, coreHeightPx, fuelColor, pebbleDiameterWorld, view.zoom);
+      renderPebbleBed(ctx, coreRadiusPx, coreTop, coreHeightPx, fuelColor, pebbleDiameterWorld,
+        view.zoom, coreBarrel?.bedFillFraction ?? 1);
     } else {
       // Calculate grid dimensions based on rod pitch
       const rodPitchMm = (coreBarrel as any)?.rodPitch ?? (vessel as any).rodPitch ?? 12.6;
@@ -2255,10 +2258,18 @@ function renderReactorVessel(ctx: CanvasRenderingContext2D, vessel: ReactorVesse
 
 /**
  * Draw a packed bed of fuel pebbles (graphite spheres with dispersed TRISO
- * kernels) filling the active core region. Pebbles use the same temperature
+ * kernels) in the active core region. Pebbles use the same temperature
  * color as rod pellets with a dark graphite rim. The drawing is
  * representative, not 1:1: pebbles are floored at a visible pixel size and
  * thinned so a full core stays cheap to draw at any zoom.
+ *
+ * `fillFraction` is how much of the bed is still there (1 = as built), which
+ * falls as pebbles spill out through a break - see PebbleSpillRateOperator,
+ * whose own bed height falls the same way. The rows are laid out from the
+ * BOTTOM so that draining moves the surface and leaves the pebbles beneath it
+ * where they were, and a pebble whose centre is above the surface is dropped
+ * rather than clipped, so the surface comes out as ragged as a real drained
+ * bed instead of razor-cut.
  */
 function renderPebbleBed(
   ctx: CanvasRenderingContext2D,
@@ -2267,7 +2278,8 @@ function renderPebbleBed(
   coreHeightPx: number,
   fuelColor: string,
   pebbleDiameterWorld: number,
-  zoom: number
+  zoom: number,
+  fillFraction: number = 1
 ): void {
   const areaPx = coreRadiusPx * 2 * coreHeightPx;
   if (areaPx <= 0) return;
@@ -2280,6 +2292,8 @@ function renderPebbleBed(
   );
   const r = dPx / 2;
   const rowHeight = dPx * 0.866; // hex close packing
+  const bedBottom = coreTop + coreHeightPx;
+  const surfaceY = coreTop + (1 - fillFraction) * coreHeightPx;
 
   ctx.save();
   ctx.beginPath();
@@ -2291,7 +2305,7 @@ function renderPebbleBed(
   ctx.lineWidth = 1;
 
   let row = 0;
-  for (let cy = coreTop + r; cy < coreTop + coreHeightPx + r; cy += rowHeight, row++) {
+  for (let cy = bedBottom - r; cy > coreTop - r; cy -= rowHeight, row++) {
     const xStart = -coreRadiusPx + (row % 2 === 1 ? r : 0);
     let col = 0;
     for (let cx = xStart + r; cx < coreRadiusPx + r; cx += dPx, col++) {
@@ -2301,6 +2315,7 @@ function renderPebbleBed(
       const h2 = Math.sin(row * 269.5 + col * 183.3) * 28001.8384;
       const jx = ((h1 - Math.floor(h1)) - 0.5) * r * 0.6;
       const jy = ((h2 - Math.floor(h2)) - 0.5) * r * 0.4;
+      if (cy + jy < surfaceY) continue;
 
       ctx.beginPath();
       ctx.arc(cx + jx, cy + jy, r * 0.95, 0, Math.PI * 2);
