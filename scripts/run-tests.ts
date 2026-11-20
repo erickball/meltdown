@@ -41,6 +41,7 @@ const TESTS: TestDef[] = [
   { file: 'scripts/test-electrical.ts', fast: true },
   { file: 'scripts/test-electrical-plant.ts', fast: false },
   { file: 'scripts/test-build-queue.ts', fast: true },
+  { file: 'scripts/test-scenario-details.ts', fast: true },
   { file: 'scripts/test-terrain.ts', fast: true },
   { file: 'scripts/test-terrain-3d.ts', fast: true },
   { file: 'scripts/test-mode-roundtrip.ts', fast: true },

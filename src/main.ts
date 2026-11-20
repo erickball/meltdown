@@ -72,7 +72,8 @@ import {
 import { getPipeSpecById } from './construction/component-presets';
 import { updateDebugPanel, initDebugPanel, updateComponentDetail, updateCoreDamageIndicator, setComponentEditCallback, setCoreEditCallback, setComponentMoveCallback, setComponentDeleteCallback, setConnectionEditCallback, setPlantConnectionEditCallback, setConnectionDeleteCallback, setPumpControlCallback, setScriptedBreakCallbacks, setElectricalCommandCallback } from './debug';
 import { applyScriptedBurst } from './simulation/operators/burst-operator';
-import { addPlantScenarioEvent, removePlantScenarioEvent, scheduleScenarioEvent, unscheduleScenarioEvent } from './simulation/scenario';
+import { addPlantScenarioEvent, isScenarioEventPending, pruneEmptyScenario, removePlantScenarioEvent, scheduleScenarioEvent, unscheduleScenarioEvent } from './simulation/scenario';
+import { describeScenarioEvent } from './simulation/scenario-describe';
 import type { ScenarioEvent } from './simulation/scenario-types';
 import { powerSupplyChoices, autoWirePlant, unwiredParts } from './construction/electrical-wiring';
 import { applyElectricalCommand, solveElectrical, CommandResult } from './simulation/electrical';
@@ -512,6 +513,11 @@ function init() {
     } else if (event.type === 'scenario') {
       // A preset's scripted accident sequence just acted on the plant
       showNotification('Scenario: ' + event.message, 'warning', 15000);
+      // One event fewer still to come, so the Scenario Details list marks it
+      // fired - unless the list is being typed in, since rebuilding it would
+      // take the half-edited field away. This is the only passive refresh;
+      // every edit resyncs itself.
+      if (!scenarioPanelHasFocus()) syncScenarioUI();
     } else if (event.type === 'washed-away') {
       showNotification(event.message, 'error', 15000);
     } else if (event.type === 'shake') {
@@ -2265,6 +2271,12 @@ function init() {
   document.getElementById('ambient-humidity-input')?.addEventListener('change', onAmbientChange);
   syncAmbientUI();
 
+  // Scenario Details: the plant's name and description. The event rows wire
+  // their own fields as syncScenarioUI builds them.
+  document.getElementById('scenario-name-input')?.addEventListener('change', onScenarioTextChange);
+  document.getElementById('scenario-description-input')?.addEventListener('change', onScenarioTextChange);
+  syncScenarioUI();
+
   document.getElementById('electrical-autowire-btn')?.addEventListener('click', () => {
     let wired: string[] = [];
     liveEdit('Auto-wiring power supplies', () => { wired = autoWirePlant(plantState); });
@@ -2324,6 +2336,7 @@ function init() {
         showNotification(e instanceof Error ? e.message : String(e), 'error');
         return;
       }
+      syncScenarioUI();
       updateComponentDetail(componentId, plantState, gameLoop.getState());
     },
     (componentId, eventIndex) => {
@@ -2332,6 +2345,7 @@ function init() {
       gameLoop.updateState(s => { unscheduleScenarioEvent(s, ev); return s; });
       removePlantScenarioEvent(plantState, ev);
       showNotification(`Cancelled the break scheduled for t = ${ev.time.toFixed(0)} s`, 'info', 3000);
+      syncScenarioUI();
       updateComponentDetail(componentId, plantState, gameLoop.getState());
     },
   );
@@ -2649,6 +2663,7 @@ function init() {
     plantCanvas.centerOnPlant();
     syncElectricalUI();
     syncAmbientUI();
+    syncScenarioUI();
   }
 
   /**
@@ -2694,6 +2709,7 @@ function init() {
     gameLoop.setScramSetpoints(getScramSetpointsFromPlant(plantState));
     syncElectricalUI();
     syncAmbientUI();
+    syncScenarioUI();
     if (selectedComponentId && !plantState.components.has(selectedComponentId)) {
       selectedComponentId = null;
       if (selectedComponentDiv) selectedComponentDiv.textContent = 'No component selected';
@@ -2874,6 +2890,12 @@ function init() {
   // to IndexedDB - it runs to tens of MB, far past the localStorage quota.
   function saveConfiguration(name: string): boolean {
     try {
+      // The name a design is saved under IS its scenario name: the
+      // localStorage key does not travel with an export, and the Scenario
+      // Details panel has to be able to say what this plant is called.
+      if (!plantState.scenario) plantState.scenario = { events: [] };
+      plantState.scenario.name = name;
+      syncScenarioUI();
       const data = serializePlantState(plantState) as Record<string, unknown>;
       let saveHistory = false;
       if (currentMode === 'simulation') {
@@ -2953,6 +2975,7 @@ function init() {
       const data = JSON.parse(json);
       closeAllPlots(); // old panels reference the previous plant's history
       deserializePlantState(data);
+      adoptScenarioName(name);
       restoreSimStateIfPresent(data);
 
       // Rewind history + Jack's plot panels come back asynchronously
@@ -3129,6 +3152,8 @@ function init() {
       // to avoid corrupting the preset for future loads in this session.
       const data = JSON.parse(JSON.stringify(presetData));
       deserializePlantState(data);
+      // Presets ship a description but no name - the catalog button is it
+      adoptScenarioName(label);
       updateConstructionCostPanel();
       showNotification(`Loaded '${label}' preset`, 'info');
       cleanup();
@@ -3332,6 +3357,7 @@ function init() {
 
           // Load directly into plant state
           deserializePlantState(data);
+          adoptScenarioName(file.name.replace(/\.json$/i, ''));
           updateConstructionCostPanel();
           showNotification(`Imported '${file.name}'`, 'info');
           restoreSimStateIfPresent(data);
@@ -3354,7 +3380,11 @@ function init() {
     overlay.addEventListener('click', (e) => { if (e.target === overlay) cleanup(); });
     document.addEventListener('keydown', escHandler);
 
+    // Offer the name this plant already goes by (Scenario Details, or the name
+    // it was loaded under), selected so typing over it still replaces it.
+    saveNameInput.value = plantState.scenario?.name ?? '';
     saveNameInput.focus();
+    saveNameInput.select();
   }
 
   // Open Save/Load dialog button
@@ -3811,6 +3841,283 @@ function init() {
     const rh = plantState.ambient?.relativeHumidity ?? DEFAULT_AMBIENT_RH;
     if (tInput) tInput.value = String(Math.round((t - 273.15) * 10) / 10);
     if (rhInput) rhInput.value = String(Math.round(rh * 100));
+  }
+
+  // -------------------------------------------------------------------------
+  // Scenario Details panel: the plant's name, its description, and the timed
+  // events scripted to act on it (PlantState.scenario).
+  //
+  // Events reach a plant from a preset's accident sequence or from a
+  // component's Scripted Break panel, and until this panel existed there was
+  // no way to see that a loaded plant HAD any. Edits follow the same path the
+  // Scripted Break panel takes: the design is changed (that is what gets
+  // saved) and, for an event that has not fired yet, the running scenario is
+  // rescheduled to match. Nothing here rebuilds the simulation.
+  // -------------------------------------------------------------------------
+
+  const SCENARIO_FIELD_CSS =
+    'background: #223; color: #ddd; border: 1px solid #445; border-radius: 3px; ' +
+    'padding: 2px 4px; font-size: 11px; font-family: inherit;';
+
+  /**
+   * Show this plant's scenario in the Scenario Details panel. The event list
+   * is rebuilt whole on each call rather than patched: it is a handful of
+   * rows, and an event's time decides its place in the list, so almost any
+   * edit renumbers them. A field the user is typing in keeps what is in it,
+   * so a resync triggered by something else cannot swallow it.
+   */
+  function syncScenarioUI(): void {
+    // A career level IS its scenario: the briefing, the events, the scoring.
+    // Reading it is fair - the level tells the player what is coming anyway -
+    // but editing it would let the player delete the accident, which is why
+    // the Scripted Break tool refuses in career mode too.
+    const editable = !gameMode?.active;
+    const nameInput = document.getElementById('scenario-name-input') as HTMLInputElement | null;
+    const descInput = document.getElementById('scenario-description-input') as HTMLTextAreaElement | null;
+    if (nameInput && document.activeElement !== nameInput) {
+      nameInput.value = plantState.scenario?.name ?? '';
+    }
+    if (descInput && document.activeElement !== descInput) {
+      descInput.value = plantState.scenario?.description ?? '';
+    }
+    if (nameInput) nameInput.disabled = !editable;
+    if (descInput) descInput.disabled = !editable;
+    const list = document.getElementById('scenario-events');
+    if (!list) return;
+    list.textContent = '';
+
+    const events = plantState.scenario?.events ?? [];
+    const heading = document.createElement('div');
+    heading.style.cssText = 'color: #99aacc; margin-bottom: 4px;';
+    heading.textContent = events.length > 0 ? `Scripted events (${events.length})` : 'Scripted events';
+    list.appendChild(heading);
+
+    if (events.length === 0) {
+      const none = document.createElement('div');
+      none.style.cssText = 'color: #889; font-size: 10px;';
+      none.textContent =
+        'None. A preset that ships an accident sequence puts its events here, and so does ' +
+        'scheduling a break from a component’s Scripted Break panel.';
+      list.appendChild(none);
+      return;
+    }
+
+    // The running plant decides which events are still to come. With no
+    // simulation built (construction mode, or a plant never run) nothing has
+    // fired and nothing is scheduled - every event is simply part of the design.
+    const sim = gameLoop.getState();
+    const runningScenario = sim?.scenario;
+    const label = (id: string) => plantState.components.get(id)?.label ?? id;
+
+    events.forEach((ev, index) => {
+      const pending = sim && runningScenario ? isScenarioEventPending(sim, ev) : false;
+      const fired = !!sim && !!runningScenario && !pending && ev.time <= sim.time;
+
+      const row = document.createElement('div');
+      row.style.cssText =
+        'margin-bottom: 6px; padding: 5px; background: rgba(255,255,255,0.04); border-radius: 3px; ' +
+        `border-left: 2px solid ${fired ? '#765' : '#467'};`;
+
+      const top = document.createElement('div');
+      top.style.cssText = 'display: flex; align-items: center; gap: 4px;';
+
+      const at = document.createElement('span');
+      at.style.color = '#99aacc';
+      at.textContent = 't =';
+      top.appendChild(at);
+
+      const time = document.createElement('input');
+      time.type = 'number';
+      time.min = '0';
+      time.step = 'any';
+      time.value = String(ev.time);
+      time.dataset.eventIndex = String(index);
+      time.dataset.field = 'time';
+      time.style.cssText = SCENARIO_FIELD_CSS + ' width: 76px;';
+      time.disabled = !editable;
+      time.title = editable
+        ? 'Simulation time this event fires at (s). Moving an event that has not fired yet ' +
+          'reschedules it in the running plant too; it can only be moved to a time still ahead ' +
+          'of the plant.'
+        : 'Simulation time this event fires at (s). A career level\'s scenario is fixed - ' +
+          'this is what the level does to you.';
+      top.appendChild(time);
+
+      const unit = document.createElement('span');
+      unit.style.color = '#99aacc';
+      unit.textContent = 's';
+      top.appendChild(unit);
+
+      if (fired) {
+        const badge = document.createElement('span');
+        badge.style.cssText = 'color: #ca6; font-size: 10px;';
+        badge.textContent = 'fired';
+        badge.title =
+          'The running plant has passed this event and applied it. Editing it here changes the ' +
+          'saved design, which takes effect next time the plant runs from the start.';
+        top.appendChild(badge);
+      }
+
+      const spacer = document.createElement('span');
+      spacer.style.flex = '1';
+      top.appendChild(spacer);
+
+      if (editable) {
+        const del = document.createElement('button');
+        del.textContent = '✕';
+        del.style.cssText =
+          'background: #445; color: #fff; border: none; padding: 1px 6px; border-radius: 3px; cursor: pointer;';
+        del.title =
+          'Delete this event from the plant’s scenario. If it has not fired yet it is ' +
+          'unscheduled from the running plant as well.';
+        del.addEventListener('click', () => deleteScenarioEvent(index));
+        top.appendChild(del);
+      }
+
+      row.appendChild(top);
+
+      const message = document.createElement('input');
+      message.type = 'text';
+      message.value = ev.message;
+      message.placeholder = 'What happened, in the operator’s words';
+      message.dataset.eventIndex = String(index);
+      message.dataset.field = 'message';
+      message.style.cssText = SCENARIO_FIELD_CSS + ' width: 100%; box-sizing: border-box; margin-top: 3px;';
+      message.title = 'The banner shown when this event fires.';
+      message.disabled = !editable;
+      row.appendChild(message);
+
+      if (editable) {
+        const commit = (focusField: 'time' | 'message') => () =>
+          applyScenarioEventEdit(index, time.value, message.value, focusField);
+        time.addEventListener('change', commit('time'));
+        message.addEventListener('change', commit('message'));
+      }
+
+      // What the event actually does, spelled out. This is the part a loaded
+      // preset never showed: the JSON names component ids, which say nothing.
+      const actions = document.createElement('ul');
+      actions.style.cssText = 'margin: 4px 0 0; padding-left: 16px; color: #bbc; font-size: 10px;';
+      for (const line of describeScenarioEvent(ev, label)) {
+        const li = document.createElement('li');
+        li.textContent = line;
+        actions.appendChild(li);
+      }
+      row.appendChild(actions);
+
+      list.appendChild(row);
+    });
+  }
+
+  /** Is the caret in one of the Scenario Details event fields right now? */
+  function scenarioPanelHasFocus(): boolean {
+    const list = document.getElementById('scenario-events');
+    return !!list && !!document.activeElement && list.contains(document.activeElement);
+  }
+
+  /** Put the caret back in the field that was edited, after the list under it was rebuilt. */
+  function refocusScenarioField(index: number, field: 'time' | 'message'): void {
+    if (index < 0) return;
+    const el = document.querySelector(
+      `#scenario-events [data-event-index="${index}"][data-field="${field}"]`) as HTMLElement | null;
+    el?.focus();
+  }
+
+  /**
+   * Apply an edit to one scripted event's time and message.
+   *
+   * Both fields of the row are read together even though only one of them
+   * fired the change: the edit re-renders the list, so reading just the field
+   * that fired would throw away anything typed into the other one.
+   */
+  function applyScenarioEventEdit(
+    index: number, timeText: string, message: string, focusField: 'time' | 'message'
+  ): void {
+    const events = plantState.scenario?.events;
+    const old = events?.[index];
+    if (!events || !old) return;
+
+    const time = parseFloat(timeText);
+    if (!Number.isFinite(time) || time < 0) {
+      showNotification('A scripted event fires at a simulation time of 0 s or more.', 'warning', 5000);
+      syncScenarioUI();
+      return;
+    }
+    if (time === old.time && message === old.message) return;
+
+    const next: ScenarioEvent = { ...old, time, message };
+    const sim = gameLoop.getState();
+    const pending = sim?.scenario ? isScenarioEventPending(sim, old) : false;
+    if (sim && pending && !(time > sim.time)) {
+      showNotification(
+        `This event has not fired yet, so it cannot be moved to t = ${time} s: the plant is already ` +
+        `at t = ${sim.time.toFixed(1)} s. Pick a later time, or rewind the plant first.`,
+        'warning', 8000);
+      syncScenarioUI();
+      return;
+    }
+    // Reschedule in the running plant first, while `old` still matches what
+    // is in its list - the design list is what the panel renders from, so
+    // changing it first would leave the two describing different events.
+    if (pending) {
+      gameLoop.updateState(s => {
+        unscheduleScenarioEvent(s, old);
+        scheduleScenarioEvent(s, next);
+        return s;
+      });
+    }
+    events.splice(index, 1);
+    addPlantScenarioEvent(plantState, next);
+    syncScenarioUI();
+    refocusScenarioField(plantState.scenario?.events.indexOf(next) ?? -1, focusField);
+    if (selectedComponentId) updateComponentDetail(selectedComponentId, plantState, gameLoop.getState());
+  }
+
+  /** Drop a scripted event from the design, and from the running plant if it is still to come. */
+  function deleteScenarioEvent(index: number): void {
+    const events = plantState.scenario?.events;
+    const ev = events?.[index];
+    if (!events || !ev) return;
+    const sim = gameLoop.getState();
+    if (sim?.scenario && isScenarioEventPending(sim, ev)) {
+      gameLoop.updateState(s => { unscheduleScenarioEvent(s, ev); return s; });
+    }
+    // Spliced by index, not matched by value: two events can be identical,
+    // and the one the user pressed delete on is the one that goes.
+    events.splice(index, 1);
+    pruneEmptyScenario(plantState);
+    showNotification(`Deleted the scripted event at t = ${ev.time} s`, 'info', 4000);
+    syncScenarioUI();
+    if (selectedComponentId) updateComponentDetail(selectedComponentId, plantState, gameLoop.getState());
+  }
+
+  /**
+   * The plant's scenario name and description. Clearing both on a plant with
+   * no events drops the scenario block, so a plant with nothing to say does
+   * not carry (or save) an empty one.
+   */
+  function onScenarioTextChange(): void {
+    const nameInput = document.getElementById('scenario-name-input') as HTMLInputElement | null;
+    const descInput = document.getElementById('scenario-description-input') as HTMLTextAreaElement | null;
+    const name = nameInput?.value.trim() ?? '';
+    const description = descInput?.value.trim() ?? '';
+    if (!plantState.scenario && !name && !description) return;
+    if (!plantState.scenario) plantState.scenario = { events: [] };
+    if (name) plantState.scenario.name = name; else delete plantState.scenario.name;
+    if (description) plantState.scenario.description = description; else delete plantState.scenario.description;
+    pruneEmptyScenario(plantState);
+  }
+
+  /**
+   * Name a plant that arrived without a scenario name - saved before names
+   * existed, a preset that ships only a description, or an imported file. The
+   * name it was loaded under is the truest one available, and it is what the
+   * panel and the next save show.
+   */
+  function adoptScenarioName(name: string): void {
+    if (!plantState.scenario) plantState.scenario = { events: [] };
+    if (!plantState.scenario.name) plantState.scenario.name = name;
+    syncScenarioUI();
   }
 
   function liveEdit(what: string, mutate: () => void): void {
@@ -5538,6 +5845,9 @@ function init() {
   // the listeners above: it runs the palette filter, whose state is declared
   // further down this function.
   syncElectricalUI();
+  // And the Scenario Details panel, now that career mode exists to say
+  // whether this plant's scenario is editable
+  syncScenarioUI();
 
   // Start in construction mode
   setMode('construction');

@@ -144,15 +144,30 @@ export function addPlantScenarioEvent(plant: { scenario?: ScenarioSpec }, ev: Sc
   events.splice(insertionIndex(events, ev.time, 0), 0, ev);
 }
 
-/** Take an event back out of a plant's scenario block. Returns whether it was there. */
+/**
+ * Take an event back out of a plant's scenario block. Returns whether it was
+ * there. An emptied block is dropped only when it says nothing else: a
+ * scenario named and described by hand is still worth carrying with the plant
+ * after its last event is deleted.
+ */
 export function removePlantScenarioEvent(plant: { scenario?: ScenarioSpec }, ev: ScenarioEvent): boolean {
   const events = plant.scenario?.events;
   if (!events) return false;
   const i = events.findIndex(e => sameEvent(e, ev));
   if (i < 0) return false;
   events.splice(i, 1);
-  if (events.length === 0) delete plant.scenario;
+  pruneEmptyScenario(plant);
   return true;
+}
+
+/**
+ * Drop a scenario block that holds nothing at all, so a plant with no
+ * scenario does not carry an empty one around (and does not save one).
+ */
+export function pruneEmptyScenario(plant: { scenario?: ScenarioSpec }): void {
+  const sc = plant.scenario;
+  if (!sc) return;
+  if (sc.events.length === 0 && !sc.name && !sc.description) delete plant.scenario;
 }
 
 /**
@@ -169,6 +184,22 @@ export function scheduleScenarioEvent(state: SimulationState, ev: ScenarioEvent)
   if (!state.scenario) state.scenario = { events: [], fired: 0 };
   const sc = state.scenario;
   sc.events.splice(insertionIndex(sc.events, ev.time, sc.fired), 0, ev);
+}
+
+/**
+ * Is this event still waiting to fire in the running scenario? Asked before
+ * an edit, so the panel knows whether a retimed event has to be rescheduled
+ * in the running plant as well as changed in the design, WITHOUT having to
+ * take it out first to find out (which would lose it if the new time turned
+ * out to be refused).
+ */
+export function isScenarioEventPending(state: SimulationState, ev: ScenarioEvent): boolean {
+  const sc = state.scenario;
+  if (!sc) return false;
+  for (let i = sc.fired; i < sc.events.length; i++) {
+    if (sameEvent(sc.events[i], ev)) return true;
+  }
+  return false;
 }
 
 /** Take a not-yet-fired event out of the running scenario. Returns whether it was there. */

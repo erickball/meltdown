@@ -23,6 +23,30 @@
           <button id="mode-simulation" class="mode-btn" title="Run the plant. Returning from Construction resumes where you left off; any components you edited (re)initialize from their edited settings instead. You can keep building while it runs: placing, deleting, connecting and editing all rebuild the simulation in place, at the same simulated time, and the rewind history is kept across every rebuild.">▶️ Simulation</button>
         </div>
 
+        <!-- What this plant is called and what is scripted to happen to it
+             (PlantState.scenario). Collapsed by default, like the advanced
+             solver settings: a plant with no scenario has nothing to say
+             here. Filled and wired by syncScenarioUI() in main.ts. -->
+        <details id="scenario-section" style="margin-top: 8px;">
+          <summary style="cursor: pointer; color: #7af;"
+                   title="The name and description saved with this plant, and the timed events scripted to act on it while it runs. Events come from a preset's accident sequence or from a component's Scripted Break panel; here you can read them, retime them, reword them and delete them.">Scenario Details</summary>
+          <div style="margin-top: 8px; padding: 8px; background: rgba(0,0,0,0.2); border-radius: 4px;">
+            <div style="margin-bottom: 8px;">
+              <label for="scenario-name-input" style="font-size: 11px; color: #99aacc;"
+                     title="What this plant/scenario is called. Saving under a name fills this in, and loading a save or a preset shows the name it carries. Saved and exported with the plant.">Name</label>
+              <input type="text" id="scenario-name-input" placeholder="unnamed"
+                     style="width: 100%; box-sizing: border-box; margin-top: 2px; padding: 4px; font-size: 11px; background: #223; color: #ddd; border: 1px solid #445; border-radius: 3px;" />
+            </div>
+            <div style="margin-bottom: 8px;">
+              <label for="scenario-description-input" style="font-size: 11px; color: #99aacc;"
+                     title="A line or two on what this plant is and what the scripted sequence does to it - what you would want to read back in six months. Saved and exported with the plant.">Description</label>
+              <textarea id="scenario-description-input" rows="3" placeholder="What this scenario is, in a line or two"
+                        style="width: 100%; box-sizing: border-box; margin-top: 2px; padding: 4px; font-size: 11px; font-family: inherit; resize: vertical; background: #223; color: #ddd; border: 1px solid #445; border-radius: 3px;"></textarea>
+            </div>
+            <div id="scenario-events" style="font-size: 11px;"></div>
+          </div>
+        </details>
+
         <!-- Simulation Controls Section -->
         <div class="sim-controls" id="sim-controls" style="display: none;">
           <hr />

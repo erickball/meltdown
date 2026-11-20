@@ -102,6 +102,12 @@ export interface ScenarioEvent {
 }
 
 export interface ScenarioSpec {
+  /**
+   * What this scenario is called. Set by saving the plant under a name (and
+   * carried by a preset that ships one), editable by hand in the Scenario
+   * Details panel. Purely a label - nothing in the physics reads it.
+   */
+  name?: string;
   /** Short description of the whole sequence, for the preset catalog. */
   description?: string;
   events: ScenarioEvent[];
