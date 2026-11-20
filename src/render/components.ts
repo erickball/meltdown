@@ -1958,11 +1958,8 @@ function renderReactorVessel(ctx: CanvasRenderingContext2D, vessel: ReactorVesse
       );
     }
 
-    // Control rods, drawn by a closure because the draw order depends on where
-    // the rods run. A pebble bed runs them in side-reflector channels outside
-    // the bed, so the bed is painted over them and hides the ones the ring
-    // projects across it; a lattice runs them in thimbles inside the lattice,
-    // in the cut plane, so they belong on top of the fuel.
+    // Control rods go on top of the fuel, drawn by a closure only so the
+    // declaration can sit next to the reflector geometry it depends on.
     const drawControlRods = () => {
       // Control rod properties are on core barrel (new) or vessel (legacy)
       const controlRodCount = coreBarrel?.controlRodCount ?? (vessel as any).controlRodCount ?? 0;
@@ -1978,10 +1975,11 @@ function renderReactorVessel(ctx: CanvasRenderingContext2D, vessel: ReactorVesse
       // Rod x-positions: pebble-bed rods sit on a ring of channels in the side
       // reflector, so the front view projects each to x = r cos(theta), with
       // theta spanning half a turn to cover every distinct projected position
-      // (a channel at +theta and its mirror land on the same x). The ring is
-      // wider than the bed, so the channels that project across the bed are
-      // the far-side ones, and painting the bed over them is what keeps the
-      // bank off the fuel. Rod-lattice banks spread across the core width.
+      // (a channel at +theta and its mirror land on the same x). Drawn at the
+      // real absorber diameter, the projection leaves the bed visible between
+      // the rods - the channels bunch up at the RIM, where they are allowed to
+      // overlap, and spread out across the middle. Rod-lattice banks instead
+      // spread evenly across the core width.
       const crPositions: number[] = [];
       if (fuelForm === 'pebbles') {
         const ringRadiusWorld = coreBarrel?.controlRodRingDiameter !== undefined
@@ -2007,23 +2005,29 @@ function renderReactorVessel(ctx: CanvasRenderingContext2D, vessel: ReactorVesse
       const controlRodWidth = fuelForm === 'pebbles'
         ? ((coreBarrel?.controlRodDiameter ?? 130) / 1000) * view.zoom
         : rodWidthPx * 1.2;
-      // Outline as a fraction of the bar, never a fixed pixel, so it cannot
-      // swallow the gap between thin bars.
-      const outlinePx = controlRodWidth * 0.12;
+      // Cladding thickness as a fraction of the bar, never a fixed pixel, so
+      // it cannot swallow the gap between thin bars.
+      const claddingPx = controlRodWidth * 0.12;
 
       for (const crX of crPositions) {
-        // Steel cladding, not the old near-black #333: a withdrawn rod sits
-        // inside the top reflector, and a dark rim on dark graphite is
-        // invisible. The absorber stays black so the rod still reads as one.
+        // Cladding is the rod's outer skin, so it goes INSIDE controlRodWidth
+        // and the absorber sits within it - drawing the skin outside instead
+        // made every rod 24% wider than the diameter asked for. Steel, not the
+        // old near-black #333: a withdrawn rod sits inside the top reflector,
+        // and a dark rim on dark graphite is invisible.
         ctx.fillStyle = COLORS.steel;
-        ctx.fillRect(crX - controlRodWidth / 2 - outlinePx, rodTop, controlRodWidth + 2 * outlinePx, controlRodLength);
+        ctx.fillRect(crX - controlRodWidth / 2, rodTop, controlRodWidth, controlRodLength);
         ctx.fillStyle = '#111';
-        ctx.fillRect(crX - controlRodWidth / 2, rodTop + outlinePx, controlRodWidth, controlRodLength - 2 * outlinePx);
+        ctx.fillRect(
+          crX - controlRodWidth / 2 + claddingPx,
+          rodTop + claddingPx,
+          controlRodWidth - 2 * claddingPx,
+          controlRodLength - 2 * claddingPx,
+        );
       }
     };
 
     if (fuelForm === 'pebbles') {
-      drawControlRods();
       // Packed bed of graphite TRISO pebbles - no rod lattice to draw
       const pebbleDiameterWorld = (coreBarrel?.pebbleDiameter ?? 60) / 1000;
       renderPebbleBed(ctx, coreRadiusPx, coreTop, coreHeightPx, fuelColor, pebbleDiameterWorld, view.zoom);
@@ -2092,9 +2096,9 @@ function renderReactorVessel(ctx: CanvasRenderingContext2D, vessel: ReactorVesse
         ctx.fillStyle = fuelColor;
         ctx.fillRect(rodX - rodWidthPx / 2, coreTop + 1, rodWidthPx, coreHeightPx - 2);
       }
-
-      drawControlRods();
     }
+
+    drawControlRods();
   }
 
   // Draw barrel top and bottom plates with holes for connections
