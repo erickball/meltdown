@@ -415,6 +415,10 @@ export const COLORS = {
   steelDark: '#445566',
   steelHighlight: '#8899aa',
   concrete: '#555555',
+  // Graphite: dark grey, and deliberately not steel-tinted, so the reflector
+  // reads as a different material from the barrel that surrounds it.
+  graphite: '#3a3a3c',
+  graphiteDark: '#2a2a2c',
 
   // Accents
   warning: '#ffaa00',

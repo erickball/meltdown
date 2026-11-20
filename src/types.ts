@@ -488,6 +488,13 @@ export interface CoreBarrelComponent extends ComponentBase {
   // Control rod properties
   controlRodCount?: number;     // Number of control rod banks to display
   controlRodPosition?: number;  // 0 = fully inserted, 1 = fully withdrawn
+  /** Absorber element diameter (mm). Drawn at this size, so leaving it unset
+   *  draws a rod sized off the fuel instead of off the real element. */
+  controlRodDiameter?: number;
+  /** Diameter (m) of the circle the rod channels sit on. A pebble bed runs its
+   *  rods in the side reflector, so this is larger than innerDiameter and
+   *  smaller than innerDiameter + 2 * reflectorThickness. Unset = mid-annulus. */
+  controlRodRingDiameter?: number;
   /** Installed startup neutron source, neutrons/s (0 = none). This is what a
    *  subcritical core multiplies, so it sets the shutdown power level and
    *  therefore how long a restart takes; see operators/neutronics.ts.
