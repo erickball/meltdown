@@ -1409,6 +1409,15 @@ export class HeatGenerationRateOperator implements RateOperator {
 // because this is where the pools are integrated and where callers look.
 export { DECAY_HEAT_GROUPS, DECAY_HEAT_TOTAL_FRACTION } from './neutronics';
 
+/**
+ * How far below beta the reactivity must sit for the prompt jump
+ * approximation: the prompt neutron population is then a stable fast mode
+ * that tracks the precursors, and only the precursor equation is integrated.
+ * (slow-mode.ts solves that same equation exactly over a jump, so it reads
+ * this to know which regime the kinetics are in.)
+ */
+export const PROMPT_JUMP_MARGIN = 0.001;
+
 export class NeutronicsRateOperator implements RateOperator {
   name = 'Neutronics';
 
@@ -1459,7 +1468,7 @@ export class NeutronicsRateOperator implements RateOperator {
     // the slow precursor decay timescale (1/λ ~ 10 s).
 
     const subcriticalMargin = beta - rho;
-    const usePromptJump = subcriticalMargin > 0.001; // Use when ρ < β - 0.1%
+    const usePromptJump = subcriticalMargin > PROMPT_JUMP_MARGIN;
 
     let dN_dt: number;
     let dC_dt: number;

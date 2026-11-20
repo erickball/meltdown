@@ -42,6 +42,47 @@ How it differs from the sketch below (details in the slow-mode.ts header):
 - Verification: the next window's slope vs the prediction; step-size control
   on the realized error (0.9/sqrt(ratio), x0.5..x2). Rejected jumps (state
   the constraint chain cannot evaluate) halve the ceiling.
+- Point kinetics are SOLVED, not fitted, while the core is subcritical and
+  the prompt jump holds (2026-11-19) - the same move the decay pools already
+  made. A fit cannot follow the precursor concentration: it collapses through
+  five or six decades in one window after a scram, and the straight line
+  through the collapse leaves a rate and a curvature belonging to a quantity
+  four orders of magnitude bigger. `neutronics.C` was then the sole reason
+  six of the first sixteen windows of xe100-sbo did not jump, capping two of
+  them at 0.0 and 1.5 s - a quantity 1e6 below the level at which it affects
+  anything. Where rho < 0 and rho < beta - PROMPT_JUMP_MARGIN the precursor
+  obeys dC/dt = (lambda rho C + beta S)/(beta - rho), whose exact solution is
+  a relaxation bounded by its own asymptote, and the prompt population
+  follows it algebraically; both are then outside the settling test, the
+  error budget and the verification. At or above critical the fitted
+  treatment stays, because exponential GROWTH must not be extrapolated on a
+  held rho.
+- The settling test only DISCARDS a window when the limit it computes is
+  below the shortest jump worth taking (2026-11-19). A jump capped at the
+  settle limit is inside its error budget by construction, so waiting buys
+  nothing but a longer jump next window; it used to discard anything short
+  of what the ceiling would have allowed, which cost xe100-sbo four windows
+  at settle limits of 71, 15, 79 and 95 s.
+- A discarded window becomes the WHOLE history (2026-11-19). Discarding the
+  fresh window and keeping the history it disagreed with made the hold
+  permanent: the curvature objected to is measured against w1, so leaving w1
+  in place re-measures the same disagreement every window and only the
+  baseline it is divided by changes. The meltdown demo settled to a drift of
+  1e-4 kg/s on `rv-1.m` by t=500 s and was then held for the rest of the run
+  ("fits explain" decaying as 1/d1: 2.5e-2, 1.2e-2, 8.4e-3, 6.3e-3; jump
+  limit creeping 0, 0, 1, 1 s).
+- Measured on xe100-sbo's first hour, the three above together: 4 jumps and
+  407 s skipped against 3 jumps and 361 s. The binding constraints that
+  remain are the OTSG boiling partition `hx-1-tube.m1`, which drains with a
+  rate that halves inside the window (a relaxation no polynomial curvature
+  explains, and one that cannot be extrapolated exponentially without giving
+  up exact conservation), and the main steam valve's lift-cycle lock. The
+  first 1800 s of that hour still takes no jump at all.
+- NOT COVERED BY A TEST: the subcritical point-kinetics path. test-slow-mode
+  runs the level-1 spent fuel pool, which has decay heat but no neutronics,
+  and the cheap cored presets (meltdown-demo) are far too violent to jump.
+  A quiescent cored test plant needs a heat sink to stay stable and is a
+  piece of work in its own right.
 - Linear in the data (except the exponential groups, which are not conserved
   quantities), so conserved totals stay conserved exactly.
 - Flows and pump speeds are not extrapolated (fast). Post-accept operators

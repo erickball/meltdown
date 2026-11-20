@@ -56,8 +56,8 @@ import { ALL_GAS_SPECIES } from './gas-properties';
 import { cloneSimulationState } from './solver';
 import type { RK45Solver } from './rk45-solver';
 import type { SolverMetrics } from './types';
-import { nodeHeatCapacity } from './operators/rate-operators';
-import { DECAY_HEAT_GROUPS } from './operators/neutronics';
+import { nodeHeatCapacity, PROMPT_JUMP_MARGIN } from './operators/rate-operators';
+import { DECAY_HEAT_GROUPS, normalizedNeutronSource } from './operators/neutronics';
 import { distanceToSaturationLine } from './water-properties';
 import { nodeWaterSpecificEnergy } from './operators/connection-hydraulics';
 
@@ -215,6 +215,63 @@ const K_MASS = 0, K_ENERGY = 1, K_MOL = 2, K_TEMP = 3, K_SOLID_MASS = 4,
  *  say one is relaxing, it is extrapolated as the exponential it is, which a
  *  polynomial cannot follow past a fraction of its time constant. */
 const EXPONENTIAL = new Set([K_POWER, K_PRECURSOR]);
+
+/**
+ * POINT KINETICS OF A SHUT-DOWN CORE: the equation is known, so it is solved
+ * instead of fitted (the same move the DECAY POOLS already make, and for the
+ * same reason).
+ *
+ * A fit cannot follow the precursor concentration. After a scram it collapses
+ * through five or six decades in a single measurement window, and once it has
+ * landed on the source-driven level it is ~1e-6 of the level that would matter
+ * (the precursorFloor in tolerances()) - but the straight line through the
+ * collapse leaves a rate and a curvature that belong to a quantity four orders
+ * of magnitude bigger. The change-of-curvature term then priced an
+ * extrapolation error of 1e-4 against a per-hour budget of 3e-6, and
+ * `neutronics.C` - a quantity far below the level at which it affects anything
+ * - was the sole reason six of the first sixteen windows of the Xe-100 SBO did
+ * not jump, four of them through the settling test and two by capping the jump
+ * at 0.0 and 1.5 s.
+ *
+ * Where the prompt jump holds (rho < beta - PROMPT_JUMP_MARGIN, which is how
+ * NeutronicsRateOperator integrates it) the precursor obeys
+ *   dC/dt = (lambda rho C + beta S) / (beta - rho) = k1 C + k2
+ * and the prompt population tracks it algebraically,
+ *   N = (lambda C + S) Lambda / (beta - rho).
+ * With rho and S held at their pre-jump values that is a linear first-order
+ * ODE with the exact solution C(J) = C_inf + (C0 - C_inf) e^(k1 J).
+ *
+ * Only taken while the core is SUBCRITICAL, i.e. k1 < 0. The solution is then
+ * a relaxation bounded by its own asymptote C_inf = -k2/k1, so no jump length
+ * can carry it anywhere the equation does not go, and it needs no error budget
+ * of its own - exactly the decay pools' argument. At or above critical k1 >= 0
+ * is exponential GROWTH, which must not be extrapolated on a held rho: those
+ * windows keep the fitted treatment, whose budget is what stops them.
+ */
+interface KnownKinetics {
+  /** dC/dt = k1 C + k2, with k1 < 0 */
+  k1: number;
+  k2: number;
+  /** The fission power the prompt population jumps onto, for a precursor level */
+  power: (C: number) => number;
+}
+
+function knownKinetics(s: SimulationState): KnownKinetics | null {
+  const n = s.neutronics;
+  if (!n.coreId) return null;
+  const beta = n.delayedNeutronFraction;
+  const Lambda = n.promptNeutronLifetime;
+  const lambda = n.precursorDecayConstant;
+  const rho = n.reactivity;
+  const margin = beta - rho;
+  if (!(margin > PROMPT_JUMP_MARGIN) || !(rho < 0) || !(lambda > 0) || !(Lambda > 0)) return null;
+  const S = normalizedNeutronSource(n);
+  return {
+    k1: lambda * rho / margin,
+    k2: beta * S / margin,
+    power: C => (lambda * C + S) * Lambda / margin * n.nominalPower,
+  };
+}
 
 /** Oxidation fractions (graphite burn-off, cladding oxide) are judged by the
  *  heat of the oxidation an error stands for, against the same plant-level
@@ -765,8 +822,9 @@ export class SlowModeController {
     return true;
   }
 
-  /** Per-slot tolerances from the current state (see SlowModeConfig). */
-  private tolerances(s: SimulationState): Float64Array {
+  /** Per-slot tolerances from the current state (see SlowModeConfig).
+   *  `kin`: the kinetics slots the jump solves exactly need no budget. */
+  private tolerances(s: SimulationState, kin: KnownKinetics | null): Float64Array {
     const c = this.config;
     let totalWater = 0, totalMol = 0, plantHeatCap = 0, totalSolid = 0, totalFp = 0;
     const contents = new Map<string, { m: number; mol: number; U: number }>();
@@ -848,8 +906,8 @@ export class SlowModeController {
         }
         case K_INVENTORY: t = Math.max(c.relTol * a, fpFloor); break;
         case K_DAMAGE: t = c.relTol * Math.max(a, DAMAGE_FLOOR); break;
-        case K_POWER: t = c.relTol * Math.max(a, powerFloor); break;
-        case K_PRECURSOR: t = c.relTol * Math.max(a, precursorFloor); break;
+        case K_POWER: t = kin ? Infinity : c.relTol * Math.max(a, powerFloor); break;
+        case K_PRECURSOR: t = kin ? Infinity : c.relTol * Math.max(a, precursorFloor); break;
         default: t = Infinity;
       }
       tol[i++] = t;
@@ -918,7 +976,15 @@ export class SlowModeController {
       seSlope[i] = Math.max(Math.sqrt(rss / (nS - 2) / Stt),
         blockSe(b, this.sx[i] / s0, blk => blk.sx[i], blk => blk.sxt[i]));
     }
-    const tol = this.tolerances(s);
+    // Slots whose value after the jump comes from an equation rather than a
+    // fit: the decay pools always, the point-kinetics pair while the core is
+    // subcritical (see POINT KINETICS OF A SHUT-DOWN CORE). They are left out
+    // of the settling test, the error budget and the verification, which only
+    // ever judge fits.
+    const kin = knownKinetics(s);
+    const solved = (i: number): boolean => this.kinds[i] === K_DECAY_POOL ||
+      (kin !== null && (this.kinds[i] === K_POWER || this.kinds[i] === K_PRECURSOR));
+    const tol = this.tolerances(s, kin);
     const values = new Float64Array(N);
     const lo = new Float64Array(N);
     const hi = new Float64Array(N);
@@ -1041,15 +1107,27 @@ export class SlowModeController {
     // curvature the fits do not explain, cu; left in, it costs cu J^2 / 2
     // over a jump, judged like any other truncation error (tol J / horizon),
     // which limits the jump to 2 tol / (horizon cu).
-    //  - If that is shorter than the jump otherwise allowed and LONGER than
-    //    the same figure from the window before (or there was none), the
-    //    plant is settling: this window is not used at all - not for the
-    //    jump, not to verify the last one, not as history - and another is
-    //    measured.
-    //  - If it is no longer than last time, it is not a transient dying
-    //    away but something the window does not average (an oscillation):
-    //    it is passed on as an ordinary limit, flagged as oscillating, which
-    //    lengthens the window if no jump comes of it.
+    //  - If that is shorter than the shortest jump worth taking and LONGER
+    //    than the same figure from the window before (or there was none), the
+    //    plant is settling and this window can buy nothing: no jump is taken
+    //    and the last one is not verified against it. It does become the
+    //    whole history, though - see THE STALE WINDOW GOES below.
+    //  - Otherwise it is passed on as an ordinary limit, flagged as
+    //    oscillating, which lengthens the window if no jump comes of it.
+    //
+    // WAITING IS ONLY WORTH IT WHEN THERE IS NOTHING TO TAKE. This used to
+    // discard every window whose settle limit fell short of the jump the
+    // CEILING would otherwise have allowed, which threw away windows that
+    // could have jumped perfectly well: in the Xe-100 SBO the OTSG boiling
+    // partition `hx-1-tube.m1` drains with a rate that halves inside the
+    // window - a relaxation no polynomial curvature explains - and four
+    // windows in a row were discarded at settle limits of 71, 15, 79 and
+    // 95 s, each one costing a 20 s relax and a 160 s measurement for
+    // nothing. A jump capped AT the settle limit is inside its error budget
+    // by construction (that is how the limit is derived), so there is no
+    // accuracy argument for refusing it; the only thing waiting buys is a
+    // longer jump next window, which is no bargain once the jump on offer is
+    // already worth taking.
     // A window locked to a lift cycle is not asked: its halves sit at
     // different points of the sawtooth.
     let settleLimit = Infinity, settleKey = '', settleDetail = '';
@@ -1066,8 +1144,13 @@ export class SlowModeController {
       const between = tB / nB - tA / nA;   // time between the halves' centres
       // white-noise standard error of a half's rate from the whole window's
       const seHalfA = Math.sqrt(Stt / SttA), seHalfB = Math.sqrt(Stt / SttB);
+      // How far the curvature is carried from where it was measured (midway
+      // between this window's centre and the previous one's) to this window's
+      // centre, as a multiple of the baseline the change of curvature was
+      // measured over: aHere = a (1 + g) - a_prev g.
+      const g = quadraticFit ? d1 / (tc - w2!.tc) : 0;
       for (let i = 0; i < N; i++) {
-        if (this.kinds[i] === K_PASSIVE || this.kinds[i] === K_DECAY_POOL) continue;
+        if (this.kinds[i] === K_PASSIVE || solved(i)) continue;
         let xA = 0, xtA = 0, xB = 0, xtB = 0;
         for (let q = 0; q < B; q++) {
           const b = blocks[q];
@@ -1078,7 +1161,7 @@ export class SlowModeController {
         // curvature the jump would use, brought from where it was measured
         // (midway between the two windows' centres) to this window's centre
         const a = win.curv![i];
-        const aHere = quadraticFit ? a + (a - w1.curv![i]) / (0.5 * (tc - w2!.tc)) * 0.5 * d1 : a;
+        const aHere = a * (1 + g) - (quadraticFit ? w1.curv![i] * g : 0);
         const noise = k * seSlope[i] * Math.hypot(seHalfA, seHalfB);
         const m = Math.abs(rateB - rateA - aHere * between) - noise;
         if (!(m > 0)) continue;
@@ -1087,14 +1170,28 @@ export class SlowModeController {
         if (Js < settleLimit) {
           settleLimit = Js; settleKey = this.keys[i];
           settleDetail = `rate ${rateA.toExponential(2)} -> ${rateB.toExponential(2)} across the window, ` +
-            `fits explain ${(aHere * between).toExponential(2)}, tol=${tol[i].toExponential(2)}`;
+            `fits explain ${(aHere * between).toExponential(2)} +- ${noise.toExponential(2)}, ` +
+            `tol=${tol[i].toExponential(2)}`;
         }
       }
-      const allowed = Math.min(Math.max(this.jmax, c.minJumpFactor * (c.relaxSeconds + this.measure)), c.maxJump);
-      if (settleLimit < allowed && settleLimit > this.lastSettleLimit) {
+      const worthTaking = c.minJumpFactor * (c.relaxSeconds + c.measureSeconds);
+      if (settleLimit < worthTaking && settleLimit > this.lastSettleLimit) {
         this.lastSettleLimit = settleLimit;
         this.status.lastHold = `still settling after the last jump: ${settleKey} would limit a jump to ` +
           `${settleLimit.toFixed(0)} s (${settleDetail})`;
+        // THE STALE WINDOW GOES, NOT THE FRESH ONE. Discarding this window
+        // and keeping the history it disagreed with is how the hold used to
+        // become permanent: the curvature the test objects to is measured
+        // against w1, so leaving w1 in place re-measures the same
+        // disagreement against the same stale slope every window, and the
+        // only thing that changes is the baseline d1 it is divided by. The
+        // meltdown demo settles to a drift of 1e-4 kg/s on `rv-1.m` by
+        // t=500 s and was then held for the rest of the run, the "fits
+        // explain" figure decaying as 1/d1 (2.5e-2, 1.2e-2, 8.4e-3, 6.3e-3)
+        // and the jump limit creeping 0, 0, 1, 1 s. Keeping THIS window as
+        // the whole history instead costs one window and then the next one
+        // pairs with a measurement of the plant as it is now.
+        this.windows = [win];
         return { state: s };
       }
     }
@@ -1190,7 +1287,7 @@ export class SlowModeController {
       const a = curv[i];
       const R = slope[i] + a * h;
       rates[i] = R;
-      if (this.kinds[i] === K_PASSIVE || this.kinds[i] === K_DECAY_POOL || held[i]) continue;
+      if (this.kinds[i] === K_PASSIVE || solved(i) || held[i]) continue;
       const T = tol[i];
       if ((R < 0 && values[i] - lo[i] <= tol[i]) || (R > 0 && hi[i] - values[i] <= tol[i])) {
         held[i] = 1;
@@ -1362,7 +1459,15 @@ export class SlowModeController {
       // xe100-sbo and pinned the ceiling at its floor.)
       const iP = this.keys.indexOf('neutronics.power');
       const P0 = s.neutronics.power;
-      const rP = iP >= 0 ? rates[iP] : 0;
+      // POINT KINETICS OF A SHUT-DOWN CORE: the precursor's own equation,
+      // solved exactly, and the prompt population that tracks it. The pools
+      // are driven by the fission power this lands on rather than by a fitted
+      // rate - the secant is the straight line their solution assumes.
+      const C0 = s.neutronics.precursorConcentration;
+      const Cinf = kin ? -kin.k2 / kin.k1 : 0;
+      const CJ = kin ? Cinf + (C0 - Cinf) * Math.exp(kin.k1 * J) : C0;
+      const PJ = kin ? kin.power(CJ) : P0;
+      const rP = kin ? (PJ - P0) / J : iP >= 0 ? rates[iP] : 0;
       let pool = 0;
       visitIntegratedState(jumped, (_k, kind, value, _l, _h, set) => {
         if (kind === K_DECAY_POOL) {
@@ -1370,6 +1475,8 @@ export class SlowModeController {
           const lag = g.fraction * rP / g.lambda;
           set(g.fraction * (P0 + rP * J) - lag + (value - g.fraction * P0 + lag) * Math.exp(-g.lambda * J));
         }
+        else if (kin && kind === K_PRECURSOR) set(CJ);
+        else if (kin && kind === K_POWER) set(PJ);
         else if (held[i]) { /* held: see HOLDING */ }
         else if (tau[i] > 0) set(value + rates[i] * tau[i] * (1 - Math.exp(-J / tau[i])));
         else set(value + rates[i] * J + curv[i] * half);
