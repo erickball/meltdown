@@ -60,6 +60,11 @@ async function main() {
     const slug = label.replace(/[^a-z0-9]+/gi, '-').toLowerCase();
     if (sim) {
       await page.evaluate(() => (document.querySelector('#mode-simulation') as HTMLElement).click());
+      // Simulation mode starts paused, so a shot of a transient has to let it go
+      await page.evaluate(() => {
+        const b = document.querySelector('#pause-btn') as HTMLElement | null;
+        if (b && /resume/i.test(b.textContent ?? '')) b.click();
+      });
       if (simSpeed > 0) {
         await page.evaluate((s: number) => (window as any).__meltdownDebug.gameLoop.setSimSpeed(s), simSpeed);
       }

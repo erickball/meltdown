@@ -30,8 +30,15 @@ import { PEBBLE_BED_VOID_FRACTION, PebbleSpillFlow, PebbleHeapState } from '../s
 const G = 9.81;
 /** Enough to read as a stream; a full chute shear only wants ~60 at a time. */
 const MAX_PEBBLES_DRAWN = 240;
-/** Pebbles smaller than this on screen are drawn at this size to stay visible. */
-const MIN_PEBBLE_PX = 2;
+/**
+ * Smallest a pebble is ever drawn. At plant zoom a 60 mm pebble is about one
+ * pixel, so a faithful stream would be an invisible dotted hairline; the bed
+ * in the core has the same problem and answers it the same way, by drawing
+ * pebbles no smaller than this. The COUNT stays the real one, so the stream
+ * still thins out as the discharge tails off - it is the pebbles that are
+ * representative, exactly as in the bed they came from.
+ */
+export const MIN_PEBBLE_DIAMETER_PX = 5;
 
 /** Deterministic per-pebble noise, so a stream does not shimmer between frames. */
 function hash(n: number): number {
@@ -192,7 +199,7 @@ export function drawPebbleHeap(ctx: CanvasRenderingContext2D, h: PebbleHeapMark)
 
   // Individual pebbles over the cone's face, on the same hex pitch and with
   // the same jitter the bed in the core is drawn with
-  const d = Math.max(MIN_PEBBLE_PX, h.pebbleDiameterPx);
+  const d = Math.max(MIN_PEBBLE_DIAMETER_PX, h.pebbleDiameterPx);
   if (d * 3 < Math.min(h.radiusPx, h.heightPx)) {
     ctx.clip();
     ctx.fillStyle = h.color;
@@ -240,7 +247,7 @@ export function drawPebbleStream(
   const count = Math.min(MAX_PEBBLES_DRAWN, Math.round(perSecond * flight));
   if (count < 1) return;
 
-  const r = Math.max(MIN_PEBBLE_PX, s.pebbleDiameter * ppm) / 2;
+  const r = Math.max(MIN_PEBBLE_DIAMETER_PX, s.pebbleDiameter * ppm) / 2;
   const dx = Math.cos(s.angle), dy = Math.sin(s.angle);
   const t = timeMs / 1000;
 
@@ -253,8 +260,10 @@ export function drawPebbleStream(
     // Each pebble gets its own phase in the stream, so they come out as a
     // ragged dribble rather than in lockstep
     const tau = ((t / flight + hash(seed)) % 1) * flight;
-    // Pebbles leave the opening across its width, not all from one point
-    const spread = (hash(seed + 1) - 0.5) * s.pebbleDiameter * 3 * ppm;
+    // Pebbles leave the opening across its width, not all from one point.
+    // Scaled off the DRAWN pebble, so the ribbon stays a few pebbles wide
+    // however small the real ones are on screen.
+    const spread = (hash(seed + 1) - 0.5) * r * 6;
     const px = s.x + dx * s.speed * tau * ppm - dy * spread;
     const py = s.y + dy * s.speed * tau * ppm + dx * spread + 0.5 * G * tau * tau * ppm;
     ctx.beginPath();

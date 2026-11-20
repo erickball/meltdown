@@ -860,13 +860,18 @@ export class PlantCanvas {
       return null;
     };
 
+    // The floor is the region's own base ELEVATION projected into the view,
+    // not the bottom of its drawn bounding box: for a tall building those are
+    // 70-odd pixels apart (the box is not anchored to the base), which left
+    // the heap hanging in mid-air above the floor. The two agree exactly for a
+    // vessel, which is how this was pinned down.
     const floorOf = (regionNodeId: string): RegionFloor | null => {
       const comp = componentForNode(regionNodeId);
       if (!comp) return null;
       const b = this.getComponentScreenBounds(comp);
-      if (!b || b.width === undefined || b.height === undefined) return null;
+      if (!b || b.width === undefined) return null;
       return {
-        y: b.topCenter.y + b.height,
+        y: this.worldToScreenPerspective(comp.position, comp.elevation ?? 0).pos.y,
         x0: b.topCenter.x - b.width / 2,
         x1: b.topCenter.x + b.width / 2,
         pxPerMeter: this.pxPerMeterAt(comp),

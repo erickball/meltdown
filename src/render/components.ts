@@ -44,6 +44,7 @@ import {
   GasColorInfo,
 } from './colors';
 import { incandescentColor, incandescentIntensity, hotColor } from './incandescence';
+import { MIN_PEBBLE_DIAMETER_PX } from './pebble-spill-fx';
 import { evaluateFlammability, FlammabilityStatus, totalMass as ncgTotalMass } from '../simulation/gas-properties';
 import { readoutScale } from './readout-scale';
 import { componentWall, hxShellWall } from '../simulation/wall-sizing';
@@ -2283,11 +2284,10 @@ function renderPebbleBed(
 ): void {
   const areaPx = coreRadiusPx * 2 * coreHeightPx;
   if (areaPx <= 0) return;
-  const minDiameterPx = 5;
   const maxPebblesDrawn = 1200;
   const dPx = Math.max(
     pebbleDiameterWorld * zoom,
-    minDiameterPx,
+    MIN_PEBBLE_DIAMETER_PX,
     Math.sqrt(areaPx / (maxPebblesDrawn * 0.866))
   );
   const r = dPx / 2;
