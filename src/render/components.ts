@@ -1934,6 +1934,13 @@ function renderReactorVessel(ctx: CanvasRenderingContext2D, vessel: ReactorVesse
     const fuelForm = coreBarrel?.fuelForm ?? (vessel as any).fuelForm ?? 'rods';
     let rodWidthPx = Math.max(4, coreRadiusPx * 0.05);
 
+    // For visibility: rods need to be at least 4px wide with at least 2px gap
+    // between them. Both the fuel lattice and the control rod bank shed rods
+    // to hold this pitch, so neither ever draws as a solid slab.
+    const minRodWidthPx = 4;
+    const minGapPx = 2;
+    const minPitchPx = minRodWidthPx + minGapPx;
+
     if (fuelForm === 'pebbles') {
       // Packed bed of graphite TRISO pebbles - no rod lattice to draw
       const pebbleDiameterWorld = (coreBarrel?.pebbleDiameter ?? 60) / 1000;
@@ -1950,11 +1957,6 @@ function renderReactorVessel(ctx: CanvasRenderingContext2D, vessel: ReactorVesse
 
       // Calculate the ratio of rod diameter to pitch (typically ~0.75)
       const rodToPitchRatio = rodDiameterWorld / rodPitchWorld;
-
-      // For visibility: rods need to be at least 4px wide with at least 2px gap between them
-      const minRodWidthPx = 4;
-      const minGapPx = 2;
-      const minPitchPx = minRodWidthPx + minGapPx;
 
       // Calculate skip factor to ensure minimum pitch
       let skipFactor = 1;
@@ -2023,34 +2025,55 @@ function renderReactorVessel(ctx: CanvasRenderingContext2D, vessel: ReactorVesse
       // covers every distinct projected position - a channel at +theta and its
       // mirror at -theta land on the same x - and |x| <= r at every zoom.
       // Rod-lattice banks instead spread evenly across the core width.
-      const crPositions: number[] = [];
-      if (fuelForm === 'pebbles') {
-        const channelRadiusPx = coreRadiusPx * 0.92;
-        for (let i = 0; i < controlRodCount; i++) {
-          const theta = (i + 0.5) * Math.PI / controlRodCount;
-          crPositions.push(channelRadiusPx * Math.cos(theta));
+      const layOutRods = (count: number): number[] => {
+        const xs: number[] = [];
+        if (fuelForm === 'pebbles') {
+          const channelRadiusPx = coreRadiusPx * 0.92;
+          for (let i = 0; i < count; i++) {
+            xs.push(channelRadiusPx * Math.cos((i + 0.5) * Math.PI / count));
+          }
+        } else {
+          const controlRodSpacing = (coreRadiusPx * 2 * 0.8) / (count + 1);
+          for (let i = 0; i < count; i++) {
+            xs.push(-coreRadiusPx * 0.8 + controlRodSpacing * (i + 1));
+          }
         }
-      } else {
-        const controlRodSpacing = (coreRadiusPx * 2 * 0.8) / (controlRodCount + 1);
-        for (let i = 0; i < controlRodCount; i++) {
-          crPositions.push(-coreRadiusPx * 0.8 + controlRodSpacing * (i + 1));
-        }
-      }
+        return xs;
+      };
 
-      // Control rods are slightly wider than fuel rods, but never wider than
-      // the room their own layout leaves, so zooming out thins them instead of
-      // fusing the bank into one slab.
+      // Spacing between the closest pair the layout produces. The ring
+      // projection crowds the channels nearest the rim hardest, so that pair
+      // is what decides whether the bank reads as rods or as a slab. One rod
+      // has no neighbour, so nothing constrains it.
+      const tightestSpacing = (xs: number[]): number =>
+        xs.length > 1
+          ? Math.min(...xs.slice(1).map((x, i) => Math.abs(x - xs[i])))
+          : Infinity;
+
+      // Show as many rods as the picture can resolve: shed rods until the
+      // closest pair clears the same 4px-rod/2px-gap pitch the fuel lattice
+      // holds with its skip factor. Zooming in brings the rest back.
+      let shownRodCount = controlRodCount;
+      while (shownRodCount > 1 && tightestSpacing(layOutRods(shownRodCount)) < minPitchPx) {
+        shownRodCount--;
+      }
+      const crPositions = layOutRods(shownRodCount);
+
+      // Control rods are slightly wider than fuel rods, but the bar and its
+      // cladding outline together take only part of the spacing, so the rest
+      // stays a visible gap however far out we zoom.
+      const outlineFraction = 0.12;
       const controlRodWidth = Math.min(
         rodWidthPx * 1.2,
-        (coreRadiusPx * 2) / controlRodCount,
+        (tightestSpacing(crPositions) * 0.6) / (1 + 2 * outlineFraction),
       );
+      const outlinePx = controlRodWidth * outlineFraction;
 
       for (const crX of crPositions) {
-
         ctx.fillStyle = '#333';
-        ctx.fillRect(crX - controlRodWidth / 2 - 1, rodTop, controlRodWidth + 2, controlRodLength);
+        ctx.fillRect(crX - controlRodWidth / 2 - outlinePx, rodTop, controlRodWidth + 2 * outlinePx, controlRodLength);
         ctx.fillStyle = '#111';
-        ctx.fillRect(crX - controlRodWidth / 2, rodTop + 1, controlRodWidth, controlRodLength - 2);
+        ctx.fillRect(crX - controlRodWidth / 2, rodTop + outlinePx, controlRodWidth, controlRodLength - 2 * outlinePx);
       }
     }
   }
