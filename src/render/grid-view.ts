@@ -1571,16 +1571,21 @@ export class GridView {
     const isSelected = b.id === f.selectedComponentId;
     const origin = this.worldToScreen({ x: 0, y: 0 });
 
-    const shape = () => {
+    // The footprint is the CLEAR cavity, so the wall lies outside it: the
+    // strokes below run along the mid-wall line, half a wall out, which puts
+    // the band between the cavity and the outer face. Abutting cavities
+    // overlap there, which is what one thickness per building costs.
+    const shape = (outset = 0) => {
       ctx.beginPath();
-      if (b.shape === 'cylinder') ctx.ellipse(cx, cy, w / 2, h / 2, 0, 0, Math.PI * 2);
-      else ctx.rect(tl.x, tl.y, w, h);
+      if (b.shape === 'cylinder') ctx.ellipse(cx, cy, w / 2 + outset, h / 2 + outset, 0, 0, Math.PI * 2);
+      else ctx.rect(tl.x - outset, tl.y - outset, w + 2 * outset, h + 2 * outset);
     };
+    const midWall = wallPx / 2;
 
     // Shadow to the south-east so the wall reads as raised
     ctx.save();
     ctx.translate(wallPx * 0.6, wallPx * 0.8);
-    shape();
+    shape(midWall);
     ctx.fillStyle = 'rgba(0, 0, 0, 0.22)';
     ctx.fill();
     ctx.restore();
@@ -1605,27 +1610,27 @@ export class GridView {
     // Wall: outer dark edge, body, inner highlight
     ctx.lineWidth = wallPx;
     ctx.strokeStyle = wall;
-    shape();
+    shape(midWall);
     ctx.stroke();
     ctx.lineWidth = Math.max(1, wallPx * 0.25);
     ctx.strokeStyle = light;
     ctx.save();
     ctx.translate(-wallPx * 0.3, -wallPx * 0.3);
-    shape();
+    shape(midWall);
     ctx.stroke();
     ctx.restore();
     ctx.lineWidth = 1;
     ctx.strokeStyle = 'rgba(0, 0, 0, 0.5)';
     ctx.save();
     ctx.translate(wallPx * 0.5, wallPx * 0.5);
-    shape();
+    shape(midWall);
     ctx.stroke();
     ctx.restore();
 
     if (isSelected) {
       ctx.lineWidth = 3;
       ctx.strokeStyle = COLORS.selectionHighlight;
-      shape();
+      shape(wallPx);   // the outer face, so the highlight wraps the concrete too
       ctx.stroke();
     }
 
