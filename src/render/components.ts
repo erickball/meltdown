@@ -2016,17 +2016,19 @@ function renderReactorVessel(ctx: CanvasRenderingContext2D, vessel: ReactorVesse
       // The top of the rod moves up as it's withdrawn
       const rodTopOffset = coreHeightPx * controlRodPosition;
       const rodTop = coreTop - rodTopOffset;
-      const controlRodWidth = rodWidthPx * 1.2; // Control rods slightly wider than fuel rods
 
       // Rod x-positions: pebble-bed rods run in side-reflector channels at the
-      // core periphery (they never enter the bed); rod-lattice banks spread
-      // evenly across the core width.
+      // core periphery (they never enter the bed), so they sit on a ring and
+      // the front view projects each channel to x = r cos(theta). Half a turn
+      // covers every distinct projected position - a channel at +theta and its
+      // mirror at -theta land on the same x - and |x| <= r at every zoom.
+      // Rod-lattice banks instead spread evenly across the core width.
       const crPositions: number[] = [];
       if (fuelForm === 'pebbles') {
+        const channelRadiusPx = coreRadiusPx * 0.92;
         for (let i = 0; i < controlRodCount; i++) {
-          const side = i % 2 === 0 ? -1 : 1;
-          const pair = Math.floor(i / 2);
-          crPositions.push(side * (coreRadiusPx * 0.92 - pair * controlRodWidth * 2.5));
+          const theta = (i + 0.5) * Math.PI / controlRodCount;
+          crPositions.push(channelRadiusPx * Math.cos(theta));
         }
       } else {
         const controlRodSpacing = (coreRadiusPx * 2 * 0.8) / (controlRodCount + 1);
@@ -2034,6 +2036,14 @@ function renderReactorVessel(ctx: CanvasRenderingContext2D, vessel: ReactorVesse
           crPositions.push(-coreRadiusPx * 0.8 + controlRodSpacing * (i + 1));
         }
       }
+
+      // Control rods are slightly wider than fuel rods, but never wider than
+      // the room their own layout leaves, so zooming out thins them instead of
+      // fusing the bank into one slab.
+      const controlRodWidth = Math.min(
+        rodWidthPx * 1.2,
+        (coreRadiusPx * 2) / controlRodCount,
+      );
 
       for (const crX of crPositions) {
 
