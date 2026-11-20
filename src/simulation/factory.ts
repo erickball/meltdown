@@ -2702,13 +2702,49 @@ function createFlowNodeFromComponent(component: PlantComponent): FlowNode | null
       let coreVolume = (barrel as any).volume !== undefined ? (barrel as any).volume : calculatedVolume;
 
       // A pebble bed displaces most of the barrel: coolant only fills the
-      // packing voids (~39%), and the open flow area shrinks to match
+      // packing voids, and the open flow area shrinks to match.
       let flowArea = Math.PI * coreRadius * coreRadius;
       if ((barrel as any).fuelForm === 'pebbles') {
         const pg = corePebbleGeometry(component);
         const pebbleVolume = pg.pebbleCount * (Math.PI / 6) * Math.pow(pg.pebbleDiameter, 3);
-        coreVolume = Math.max(0.05 * coreVolume, coreVolume - pebbleVolume);
-        flowArea *= 0.39;
+
+        // pebbleCount, pebbleDiameter, innerDiameter and activeFuelHeight are
+        // four independent inputs, so they can disagree about how much bed
+        // there is. Check them against each other rather than absorbing the
+        // disagreement: the implied packing fraction cannot exceed the densest
+        // possible sphere packing, pi/(3*sqrt(2)) = 0.7405 (FCC/HCP - random
+        // close packing, which is what a poured bed gets, is only ~0.64).
+        const bedVolume = Math.PI * coreRadius * coreRadius * pg.activeHeight;
+        const packing = pebbleVolume / bedVolume;
+        const maxPacking = Math.PI / (3 * Math.SQRT2);
+        if (!(packing <= maxPacking)) {
+          throw new Error(
+            `[Factory] Core '${component.id}': ${pg.pebbleCount} pebbles of ` +
+            `${(pg.pebbleDiameter * 1000).toFixed(1)} mm occupy ${pebbleVolume.toFixed(2)} m3, ` +
+            `which is ${(packing * 100).toFixed(1)}% of the ${bedVolume.toFixed(2)} m3 bed ` +
+            `(${barrel.innerDiameter} m across x ${pg.activeHeight.toFixed(3)} m high). ` +
+            `Spheres cannot pack denser than ${(maxPacking * 100).toFixed(1)}%, and a poured ` +
+            `bed reaches about ${((1 - PEBBLE_BED_VOID_FRACTION) * 100).toFixed(0)}%. ` +
+            `Fix pebbleCount, pebbleDiameter, innerDiameter or activeFuelHeight - ` +
+            `these four have to agree.`);
+        }
+
+        coreVolume -= pebbleVolume;
+        if (!(coreVolume > 0)) {
+          throw new Error(
+            `[Factory] Core '${component.id}': ${pebbleVolume.toFixed(2)} m3 of pebbles leaves ` +
+            `${coreVolume.toFixed(2)} m3 for coolant in a ${(coreVolume + pebbleVolume).toFixed(2)} m3 ` +
+            `barrel region. The bed packs legally but does not fit the region holding it, so the ` +
+            `bed is taller than the barrel (activeFuelHeight ${pg.activeHeight.toFixed(3)} m vs ` +
+            `height ${barrel.height} m) or a stored volume contradicts innerDiameter.`);
+        }
+
+        flowArea *= PEBBLE_BED_VOID_FRACTION;
+        console.log(
+          `[Factory] CoreBarrel ${component.id}: pebble bed packs ${(packing * 100).toFixed(1)}% ` +
+          `(${pg.pebbleCount} x ${(pg.pebbleDiameter * 1000).toFixed(0)} mm in ${bedVolume.toFixed(2)} m3), ` +
+          `against the ${((1 - PEBBLE_BED_VOID_FRACTION) * 100).toFixed(0)}% the flow area and bed ` +
+          `conduction assume; ${coreVolume.toFixed(2)} m3 left for coolant`);
       }
 
       // Use fluid from component or default to typical PWR conditions
