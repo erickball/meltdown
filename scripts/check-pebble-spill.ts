@@ -31,7 +31,7 @@ import { applyScriptedBurst } from '../src/simulation/operators/burst-operator';
 import {
   beverlooMassFlow, heapGeometry, pebbleSpillFlows, pebbleHeapStates,
 } from '../src/simulation/operators/pebble-spill';
-import { pebbleMass } from '../src/render/pebble-spill-fx';
+import { pebbleMass, fallingColumnSection } from '../src/render/pebble-spill-fx';
 import { relocatedFuelFraction } from '../src/simulation/operators/corium';
 import { pieceFraction } from '../src/simulation/operators/rate-operators';
 import { GraphiteOxidationRateOperator } from '../src/simulation/operators/graphite-oxidation';
@@ -212,6 +212,30 @@ console.log(`Pebble spill check on ${path.basename(PRESET)}`);
   check(mPebble > 0.15 && mPebble < 0.3, 'a 60 mm graphite pebble weighs ~0.2 kg');
   check(perSecond > 10 && perSecond < 200, 'the stream is a visible dribble, not a blur');
   check(speed > 0.05 && speed < 2, 'granular discharge is slow, not a jet');
+
+  // The column the stream is drawn as: as wide as the hole where it leaves,
+  // necking down by continuity as gravity accelerates it, and going sparse
+  // rather than sub-pebble once it is one pebble across
+  const sec = (v: number) =>
+    fallingColumnSection(f.orificeDiameter, f.pebbleDiameter, speed, v);
+  const atHole = sec(speed);
+  check(Math.abs(atHole.diameter - f.orificeDiameter) < 1e-12 && atHole.fill === 1,
+    `the falling column leaves at the hole's own width (${atHole.diameter.toFixed(3)} m), packed`);
+  const quadrupled = sec(4 * speed);
+  check(Math.abs(quadrupled.diameter - f.orificeDiameter / 2) < 1e-12 && quadrupled.fill === 1,
+    'and halves in width once it is going four times as fast (A v = A0 v0)');
+  // 12 m is the fall the chute break actually has, and it is a long way: by
+  // the floor the stream is far faster than it left, so continuity has long
+  // since asked for less than one pebble across
+  const vEnd = Math.sqrt(speed * speed + 2 * 9.81 * 12);
+  const atFloor = sec(vEnd);
+  console.log(`  column: ${(atHole.diameter * 1000).toFixed(0)} mm packed at the hole -> ` +
+    `${(atFloor.diameter * 1000).toFixed(0)} mm at ${(atFloor.fill * 100).toFixed(0)}% packed ` +
+    `after a 12 m fall (${vEnd.toFixed(1)} m/s)`);
+  check(Math.abs(atFloor.diameter - f.pebbleDiameter) < 1e-12,
+    'a long fall necks the column to exactly one pebble across, never thinner');
+  check(atFloor.fill < 0.2,
+    `and strings the pebbles out with gaps instead (${(atFloor.fill * 100).toFixed(0)}% packed)`);
 
   // The heap the view draws is the cone the heap's own cooling uses
   const heaps = pebbleHeapStates(sim.state);

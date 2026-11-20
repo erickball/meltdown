@@ -248,11 +248,112 @@ export function drawPebbleHeap(ctx: CanvasRenderingContext2D, h: PebbleHeapMark)
 }
 
 /**
+ * The falling stream's cross-section where it has reached speed `v`, having
+ * left a `orificeDiameter` hole at `v0`.
+ *
+ * Continuity first: the same mass flow through a faster stream needs less
+ * cross-section, so A v = A0 v0 and D = D0 sqrt(v0/v). That is why a pouring
+ * stream of water tapers.
+ *
+ * But a stream of 60 mm spheres cannot neck below 60 mm. Once continuity
+ * would ask for less than one pebble across, the stream has run out of
+ * cross-section to give up and satisfies the mass flow the only way left to
+ * it: GAPS, with the pebbles strung further and further apart as they
+ * accelerate. So the diameter stops at one pebble and the stream goes sparse
+ * instead, `fill` being how densely packed it still is (1 while continuity
+ * governs). A long drop therefore ends in a thin, broken chain of pebbles
+ * rather than an ever-thinner solid rod.
+ *
+ * Exported for testing.
+ */
+export function fallingColumnSection(
+  orificeDiameter: number, pebbleDiameter: number, v0: number, v: number,
+): { diameter: number; fill: number } {
+  if (!(v > 0) || !(v0 > 0)) return { diameter: 0, fill: 0 };
+  const continuity = orificeDiameter * Math.sqrt(v0 / v);
+  const diameter = Math.max(pebbleDiameter, continuity);
+  // Area it would want over the area it has: 1 until it is one pebble wide
+  const fill = Math.min(1, (continuity / diameter) ** 2);
+  return { diameter, fill };
+}
+
+/**
+ * The falling column of pebbles itself, as opposed to the individual pebbles
+ * in it: the body of material between the hole and the floor.
+ *
+ * It starts as wide as the hole and NECKS DOWN as it falls, by continuity
+ * (fallingColumnSection), until it is one pebble across - after which it goes
+ * sparse instead, and is drawn fainter in proportion. So a full-bore chute
+ * shear pours a thick column that tapers and breaks up into a thin chain by
+ * the time it reaches the floor, and a nearly jammed hole draws a faint
+ * thread. Both fall out of the discharge, with nothing to set.
+ *
+ * Every dimension in it is real - the width is the orifice's, at the view's
+ * own metres-to-pixels. That is what carries a spill at a zoom where the
+ * pebbles themselves are sub-pixel, without drawing anything bigger than it
+ * is.
+ */
+function drawFallingColumn(
+  ctx: CanvasRenderingContext2D,
+  s: PebbleStream,
+  flight: number
+): void {
+  const ppm = s.pxPerMeter;
+  const v0 = s.speed;
+  if (!(v0 > 0)) return;
+  const dx = Math.cos(s.angle), dy = Math.sin(s.angle);
+
+  // Walk the trajectory, taking the stream's own section at each step
+  const STEPS = 20;
+  type Rib = { lx: number; ly: number; rx: number; ry: number; fill: number };
+  const ribs: Rib[] = [];
+  for (let i = 0; i <= STEPS; i++) {
+    const tau = (i / STEPS) * flight;
+    const px = s.x + dx * v0 * tau * ppm;
+    const py = s.y + dy * v0 * tau * ppm + 0.5 * G * tau * tau * ppm;
+    const vx = v0 * dx;
+    const vyr = v0 * dy + G * tau;
+    const v = Math.hypot(vx, vyr);
+    if (!(v > 0)) continue;
+    const sec = fallingColumnSection(s.orificeDiameter, s.pebbleDiameter, v0, v);
+    const w = sec.diameter * ppm;
+    const nx = -vyr / v, ny = vx / v;   // normal to the path
+    ribs.push({
+      lx: px + nx * w / 2, ly: py + ny * w / 2,
+      rx: px - nx * w / 2, ry: py - ny * w / 2,
+      fill: sec.fill,
+    });
+  }
+  if (ribs.length < 2) return;
+
+  // Segment by segment, so the stream can fade as it breaks up
+  ctx.save();
+  ctx.fillStyle = s.color;
+  for (let i = 0; i + 1 < ribs.length; i++) {
+    const a = ribs[i], b = ribs[i + 1];
+    ctx.globalAlpha = 0.55 * 0.5 * (a.fill + b.fill);
+    ctx.beginPath();
+    ctx.moveTo(a.lx, a.ly);
+    ctx.lineTo(b.lx, b.ly);
+    ctx.lineTo(b.rx, b.ry);
+    ctx.lineTo(a.rx, a.ry);
+    ctx.closePath();
+    ctx.fill();
+  }
+  ctx.restore();
+}
+
+/**
  * Draw one stream of pebbles falling out of a break onto the floor below.
  *
  * The count is the discharge's own pebbles per second times the time one takes
  * to fall, so the stream thins out as the bed empties and the Beverloo rate
  * tails off, and stops dead when the opening jams. `timeMs` animates it.
+ *
+ * The pebbles are drawn over the COLUMN they make (see drawFallingColumn),
+ * which is what keeps a spill legible once the camera is far enough back that
+ * a 60 mm pebble is under a pixel. Both are real dimensions; nothing here is
+ * inflated to be seen.
  */
 export function drawPebbleStream(
   ctx: CanvasRenderingContext2D,
@@ -276,6 +377,8 @@ export function drawPebbleStream(
   const r = Math.max(MIN_PEBBLE_DIAMETER_PX, s.pebbleDiameter * ppm) / 2;
   const dx = Math.cos(s.angle), dy = Math.sin(s.angle);
   const t = timeMs / 1000;
+
+  drawFallingColumn(ctx, s, flight);
 
   ctx.save();
   ctx.fillStyle = s.color;
