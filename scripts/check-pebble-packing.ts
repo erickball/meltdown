@@ -14,13 +14,18 @@ import { buildSimFromPlantJson, test, assert, report } from './lib/sim-harness';
 
 const PRESET = 'src/presets/xe100.json';
 
-/** The preset with one field of its pebble-bed core overridden. */
-function presetWith(overrides: Record<string, unknown>): any {
-  const plant = JSON.parse(fs.readFileSync(PRESET, 'utf-8'));
+/** The pebble-bed core barrel entry of a parsed preset. */
+function pebbleCore(plant: any): any {
   const entry = plant.components.find(
     ([, c]: [string, any]) => c.type === 'coreBarrel' && c.fuelForm === 'pebbles');
   assert(!!entry, `${PRESET} must have a pebble-bed core barrel to mutate`);
-  Object.assign(entry[1], overrides);
+  return entry[1];
+}
+
+/** The preset with one field of its pebble-bed core overridden. */
+function presetWith(overrides: Record<string, unknown>): any {
+  const plant = JSON.parse(fs.readFileSync(PRESET, 'utf-8'));
+  Object.assign(pebbleCore(plant), overrides);
   return plant;
 }
 
@@ -34,13 +39,16 @@ function buildError(plant: any): string {
 }
 
 test('the shipped pebble bed packs legally and keeps coolant volume', () => {
-  const s = buildSimFromPlantJson(presetWith({})).state;
+  const plant = presetWith({});
+  const barrel = pebbleCore(plant);
+  const s = buildSimFromPlantJson(plant).state;
   const core = s.flowNodes.get('cb-1');
   assert(!!core, 'the pebble-bed core must build a flow node');
   assert(core!.volume > 0, `coolant volume must be positive, got ${core!.volume}`);
   // Whatever the preset's packing is, the voids it leaves cannot exceed the
-  // bare barrel region, and must be a real fraction of it.
-  const bore = Math.PI * 1.2 * 1.2 * 11;
+  // bare barrel region. Taken from the preset, not hardcoded: this test runs
+  // against whatever geometry the branch's Xe-100 carries.
+  const bore = Math.PI * (barrel.innerDiameter / 2) ** 2 * barrel.height;
   assert(core!.volume < bore,
     `coolant volume ${core!.volume.toFixed(2)} m3 must be less than the ${bore.toFixed(2)} m3 bore`);
 });
