@@ -6131,23 +6131,24 @@ function syncSimulationToVisuals(simState: SimulationState, plantState: PlantSta
           component.fluid.liquidLevelFraction = nodeLiquidLevelFraction(vesselNode);
         }
         // Core barrel syncs automatically via normal component loop (it has its own fluid)
-        // Sync fuel temperature from core barrel's thermal node
-        const fuelNodeId = `${component.id}-fuel`;
-        const fuelNode = simState.thermalNodes.get(fuelNodeId);
-        if (fuelNode) {
-          // Update fuel temp on the core barrel
-          const coreBarrel = plantState.components.get(rv.coreBarrelId);
-          if (coreBarrel) {
-            (coreBarrel as any).fuelTemperature = fuelNode.temperature;
-          }
-        }
-        // A pebble bed that has spilled has to show it: the matrix node's
-        // remaining piece fraction is the bed height the spill operator is
-        // working with, so the drawn surface falls with the modelled one.
-        const matrixNode = simState.thermalNodes.get(`${component.id}-clad`);
-        if (matrixNode?.pebbleBed) {
-          const coreBarrel = plantState.components.get(rv.coreBarrelId) as CoreBarrelComponent | undefined;
-          if (coreBarrel) coreBarrel.bedFillFraction = pieceFraction(matrixNode);
+        // Sync fuel temperature and bed level from the core's thermal nodes.
+        //
+        // Those nodes are named after whichever component CARRIES THE FUEL,
+        // which in this architecture is the core barrel, not the vessel
+        // (factory.ts keys the core off fuelForm/fuelRodCount). Looking them
+        // up under the vessel's id finds nothing on a pebble-bed plant, so the
+        // barrel kept its as-built fuel temperature for the whole run and a
+        // draining bed never showed its surface fall. Tried the vessel's own
+        // id first so builds that do put the core there are unaffected.
+        const coreBarrel = plantState.components.get(rv.coreBarrelId) as CoreBarrelComponent | undefined;
+        const corePrefix = simState.thermalNodes.has(`${component.id}-fuel`)
+          ? component.id
+          : rv.coreBarrelId;
+        const fuelNode = simState.thermalNodes.get(`${corePrefix}-fuel`);
+        if (fuelNode && coreBarrel) coreBarrel.fuelTemperature = fuelNode.temperature;
+        const matrixNode = simState.thermalNodes.get(`${corePrefix}-clad`);
+        if (matrixNode?.pebbleBed && coreBarrel) {
+          coreBarrel.bedFillFraction = pieceFraction(matrixNode);
         }
         continue;
       }

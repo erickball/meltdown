@@ -220,6 +220,15 @@ console.log(`Pebble spill check on ${path.basename(PRESET)}`);
   check(Math.abs(landed.radius - geo.radius) < 1e-12 && Math.abs(landed.height - geo.height) < 1e-12,
     `the drawn cone is the modelled one (r ${landed.radius.toFixed(2)} m, h ${landed.height.toFixed(2)} m)`);
   check(landed.sourceMatrixNodeId === bedId, 'the heap knows which bed it came out of');
+  check(landed.fedByBreakNodeId === vessel,
+    `the heap knows which hole fed it ('${landed.fedByBreakNodeId}'), so it piles up under the ` +
+    `stream rather than under the middle of the vessel`);
+  // The pile must not move once the bed stops draining: a burst stays burst,
+  // so the hole is still named after the discharge has gone
+  sim.state.flowConnections.find(c => c.id === `break-${vessel}`)!.flowArea = 0;
+  const after = pebbleHeapStates(sim.state).find(h => h.regionNodeId === f.regionNodeId)!;
+  check(after.fedByBreakNodeId === vessel,
+    'and still knows it once the discharge has stopped (the pile does not jump)');
   check(landed.radius > landed.height, 'a heap of spheres is wider than it is tall');
 
   // The drawn bed surface: the fraction left is what the operator's own bed

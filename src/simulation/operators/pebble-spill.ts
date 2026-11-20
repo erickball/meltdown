@@ -363,6 +363,13 @@ export interface PebbleHeapState {
   /** Cone at the angle of repose, m. */
   radius: number;
   height: number;
+  /**
+   * The hole the pebbles fell through, so a view can pile the heap up where
+   * they land rather than in the middle of the room. Undefined until something
+   * breaks. This does NOT depend on the discharge, so the pile does not move
+   * when the bed finishes draining or the hole jams - a burst stays burst.
+   */
+  fedByBreakNodeId?: string;
 }
 
 /**
@@ -381,6 +388,14 @@ export function pebbleHeapStates(state: SimulationState): PebbleHeapState[] {
       throw new Error(`[PebbleSpill] heap '${node.id}': kernel node or source bed missing`);
     }
     const geo = heapGeometry(node.mass + kernels.mass, source.bulkDensity);
+    // Which hole drains the source bed into this heap's region: the first of
+    // the bed's own boundaries that has burst and opens into it.
+    let fedByBreakNodeId: string | undefined;
+    for (const boundaryId of source.boundaryNodeIds) {
+      if (!state.burstStates?.get(boundaryId)?.isBurst) continue;
+      const conn = state.flowConnections.find(c => c.id === `break-${boundaryId}`);
+      if (conn?.toNodeId === cfg.regionNodeId) { fedByBreakNodeId = boundaryId; break; }
+    }
     heaps.push({
       regionNodeId: cfg.regionNodeId,
       matrixNodeId: node.id,
@@ -391,6 +406,7 @@ export function pebbleHeapStates(state: SimulationState): PebbleHeapState[] {
       pebbleDiameter: source.pebbleDiameter,
       radius: geo.radius,
       height: geo.height,
+      fedByBreakNodeId,
     });
   }
   return heaps;

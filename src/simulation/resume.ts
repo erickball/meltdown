@@ -366,13 +366,13 @@ export function writeSimulationStateToPlant(sim: SimulationState, plant: PlantSt
     const fuelNode = sim.thermalNodes.get(`${id}-fuel`);
     if (fuelNode) c.fuelTemperature = fuelNode.temperature;
     // A pebble bed that has partly drained out through a break comes back with
-    // its surface fallen rather than full. The drawing reads this off the core
-    // barrel, so that is where it goes (see PebbleSpillRateOperator).
+    // its surface fallen rather than full. This loop is already keyed on the
+    // component that CARRIES the core nodes (the core barrel, same as the fuel
+    // temperature above), so the fraction belongs on `c` itself - reaching for
+    // a coreBarrelId from here found nothing, because the barrel has none.
     const matrixNode = sim.thermalNodes.get(`${id}-clad`);
     if (matrixNode?.pebbleBed) {
-      const barrelId = (c as { coreBarrelId?: string }).coreBarrelId;
-      const barrel = barrelId ? plant.components.get(barrelId) : undefined;
-      if (barrel) (barrel as { bedFillFraction?: number }).bedFillFraction = pieceFraction(matrixNode);
+      (c as { bedFillFraction?: number }).bedFillFraction = pieceFraction(matrixNode);
     }
     // Spent-fuel racks carry their own metal temperature back, so a pool
     // whose racks have heated up does not come back cold from a mode switch
