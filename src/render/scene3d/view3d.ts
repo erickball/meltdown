@@ -11,12 +11,34 @@
  * three (x, z, -y). That map is a proper rotation, so windings and normals
  * built in model terms keep their sense.
  *
- * MESHES. One mesh (two for a translucent part) and one material per part,
- * so `setColors` only writes colours into materials it already has. A
- * translucent part is drawn as a back-face mesh and a front-face mesh with
- * depth writes off: back faces of large shells first, then everything
- * smaller, then the large shells' front faces last, so whatever stands
- * inside a shell is seen through it whatever the nesting.
+ * MESHES. One mesh and one material per part, so `setColors` only writes
+ * colours into materials it already has. A see-through part (opacity < 1:
+ * nothing the model makes today) is one double-sided mesh with depth
+ * writes off.
+ *
+ * CUTAWAY. A part the model flags `cutaway` (a shell with things inside)
+ * is drawn opaque and double-sided with a wedge removed: a sector about the
+ * vertical line through its own centre, `cutawayDeg` wide, whose bisector
+ * points at the camera. The removal is a fragment discard (installPartShader)
+ * driven by uniforms - the wedge width and the eye are shared, the axis is
+ * per part - so turning the camera or the slider never rebuilds anything.
+ * The wedge points at an eye set back behind the camera along its heading
+ * (cutEye) rather than at the camera itself, so it never swings round when
+ * the camera passes over a shell's axis. A thick wall (a building, a core
+ * barrel: anything with `wall`) would read as two sheets with a gap at the
+ * cut, so its two cut faces are real geometry - the wall's section, turned
+ * about the axis each frame to lie on the wedge's two faces. An open shell
+ * casts no shadow (its roof would black out what it holds). The pieces of a
+ * ring (`cutawayWhole`) are hidden whole instead while their centre is in
+ * the wedge. Picking ignores a hit in a shell's wedge.
+ *
+ * LIQUID. A shell that shows a level is painted in the liquid's colour
+ * below it (inside and out, by world height) and gets a translucent liquid
+ * surface across its inside at that height: for upright bodies of
+ * revolution the section of the drawn inner surface, for horizontal
+ * cylinders and boxes their plan section, cut by the shell's wedge like the
+ * shell. Other shapes (tilted shells, horizontal cones, hollow horizontal
+ * drums) show the painted level only.
  *
  * DEPTH. A site runs to a ground ring thousands of metres out while a valve
  * can be inspected from a metre away, so the renderer uses a logarithmic
@@ -25,10 +47,22 @@
  *
  * KEYS. While the view is visible, held arrow keys pan the orbit target
  * along the ground relative to the camera's heading (Up = away from the
- * camera), at a rate proportional to the camera's distance, integrated in
- * render() with the real frame time. Keys aimed at a form control, or
- * pressed while something (a dialog) covers the middle of the view, are
- * left alone.
+ * camera), at a rate proportional to the camera's distance, for exactly as
+ * long as each key was down: a key's held time is banked on release and
+ * spent at the next render, so the same press covers the same ground at 5
+ * frames a second as at 60 (a tap between two slow frames still moves).
+ * Keys typed into a text field, or pressed while something (a dialog)
+ * covers the middle of the view, are left alone; a focused slider or
+ * checkbox does not keep them, and pressing in the view takes focus off
+ * the toolbar.
+ *
+ * CONTROLS. OrbitControls runs undamped, so a drag or wheel acts in full on
+ * the next frame however slow frames are. It ignores the wheel while it
+ * believes a drag is going on and ignores a press from a pointer it thinks
+ * it is still tracking, so a release it never saw (the window lost focus
+ * mid-drag) would leave it dead: the view resets its pointer state when the
+ * window blurs or is hidden, when the view is hidden, and when a press,
+ * wheel or move arrives that shows no button is down after all.
  */
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
@@ -100,10 +134,44 @@ const MIN_ORBIT_DISTANCE = 0.05;
 /** The camera's eye is kept this far above the ground under it (m). */
 const EYE_CLEARANCE = 0.05;
 /** Held arrow keys pan the orbit target this many camera-to-target distances per second. */
-const KEY_PAN_RATE = 0.8;
-/** Longest frame gap a held-key pan integrates over (s), so a stalled tab does not jump the camera. */
-const KEY_PAN_MAX_DT = 0.1;
+const KEY_PAN_RATE = 2.4;
+/**
+ * Longest stretch of key-holding one render spends (s): far longer than any
+ * slow frame (a heavy plant renders at a few frames a second), short enough
+ * that a key held across a stall does not throw the camera off the site.
+ */
+const KEY_PAN_MAX_DT = 1;
+/** Wheel zoom: the eye's distance is multiplied by this per 100 px of wheel (a mouse notch: 10%, as the 2.5D view zooms). */
+const WHEEL_ZOOM_PER_100PX = 0.9;
+/** A line of wheel (deltaMode 1) in px, as browsers that report lines mean it. */
+const WHEEL_LINE_PX = 16;
+/**
+ * A touchpad pinch arrives as ctrl+wheel with deltaY about -100 ln(spread
+ * ratio); times this, the zoom follows the fingers (spreading them to
+ * double the gap halves the eye's distance: 0.9^6.9 = 0.48).
+ */
+const PINCH_GAIN = 10;
+/** The point under the cursor is kept for a wheel gesture while the cursor moves under this (px). */
+const WHEEL_ANCHOR_SLOP_PX = 3;
+/** A point under the cursor further than this many orbit radii from the eye (the far ground) is not zoomed toward: the target is. */
+const WHEEL_ANCHOR_MAX_RADII = 8;
+
+/** Cutaway wedge width when nothing has set it (degrees). */
+export const DEFAULT_CUTAWAY_DEG = 70;
+/**
+ * The wedge points at an eye this many camera-to-target distances behind
+ * the camera along its heading (see CUTAWAY in the file comment).
+ */
+const CUT_EYE_SETBACK = 1;
+/** A cut wall's section faces are drawn in the wall's resting colour times this, so the cut reads as a cut. */
+const CUT_FACE_SHADE = 0.8;
+/** Opacity of the liquid surface inside a shell that shows a level. */
+const LIQUID_SURFACE_OPACITY = 0.45;
+/** Outline points of a liquid surface's curved edges. */
+const LIQUID_ARC_STEPS = 12;
 /** Arrow key -> pan direction: x screen-right, y away from the camera. */
+/** Input types that are not typed into: with one focused the arrow keys still pan the 3D view. */
+const NON_TEXT_INPUTS = new Set(['range', 'checkbox', 'radio', 'button', 'submit', 'reset', 'color', 'file', 'image', 'hidden']);
 const KEY_PAN_DIRS: Record<string, { x: number; y: number }> = {
   ArrowLeft: { x: -1, y: 0 }, ArrowRight: { x: 1, y: 0 }, ArrowUp: { x: 0, y: 1 }, ArrowDown: { x: 0, y: -1 },
 };
@@ -211,7 +279,21 @@ function line(r0: number, h0: number, r1: number, h1: number, flip: boolean): Pr
   return [{ r: r0, h: h0, nr, nh }, { r: r1, h: h1, nr, nh }];
 }
 
-function cylinderGeometry(p: CylinderPart): { geometry: THREE.BufferGeometry; open: boolean } {
+/**
+ * A cylinder part's mesh, plus its profile in the axis's own (r, h) frame:
+ * `strips` walked as revolved (outer surface base -> end, then for a hollow
+ * shell the inner surface end -> base with the rims), `innerFrom` the first
+ * inner strip (= strips.length when not hollow).
+ */
+interface CylinderBuild {
+  geometry: THREE.BufferGeometry;
+  open: boolean;
+  hollow: boolean;
+  strips: ProfilePoint[][];
+  innerFrom: number;
+}
+
+function cylinderGeometry(p: CylinderPart): CylinderBuild {
   checkFinite(p.base, `cylinder ${p.id} base`);
   const R0 = p.radius;
   const R1 = p.radiusEnd ?? p.radius;
@@ -231,6 +313,7 @@ function cylinderGeometry(p: CylinderPart): { geometry: THREE.BufferGeometry; op
   strips.push(line(R0, 0, R1, L, false));
   if (capEnd === 'flat') strips.push(line(R1, L, 0, L, false));
   else if (capEnd === 'dome') strips.push(domeStrip(R1, R1, L, 1, true, true));
+  const innerFrom = strips.length;
 
   if (hollow) {
     const w = p.wall!;
@@ -262,7 +345,149 @@ function cylinderGeometry(p: CylinderPart): { geometry: THREE.BufferGeometry; op
   const axis = unitThree(p.axis, `cylinder ${p.id} axis`);
   g.applyQuaternion(new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 1, 0), axis));
   g.translate(...toThree(p.base).toArray());
-  return { geometry: g, open: open && !hollow };
+  return { geometry: g, open: open && !hollow, hollow, strips, innerFrom };
+}
+
+/** True when a model axis is straight up. */
+function isUp(a: Vec3): boolean {
+  return Math.abs(a.x) < 1e-9 && Math.abs(a.y) < 1e-9 && a.z > 0;
+}
+
+/**
+ * The section of a hollow upright shell's wall on a half-plane from its
+ * axis: the closed outline its profile strips walk (outer surface up, inner
+ * surface down, the rims and the axis closing it), filled, in a local frame
+ * with x = radius, y = height above the base. Turned about the axis it is
+ * the face a cut through the wall shows.
+ */
+function wallSectionGeometry(strips: ProfilePoint[][], what: string): THREE.BufferGeometry {
+  const loop: THREE.Vector2[] = [];
+  for (const s of strips) {
+    for (const q of s) {
+      const last = loop[loop.length - 1];
+      if (!last || Math.abs(last.x - q.r) > 1e-9 || Math.abs(last.y - q.h) > 1e-9) loop.push(new THREE.Vector2(q.r, q.h));
+    }
+  }
+  if (loop.length > 1 && loop[0].distanceTo(loop[loop.length - 1]) < 1e-9) loop.pop();
+  const tris = THREE.ShapeUtils.triangulateShape(loop, []);
+  if (loop.length < 3 || tris.length === 0) throw new Error(`View3D: ${what}: its wall section did not triangulate (${loop.length} points)`);
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute(loop.flatMap(v => [v.x, v.y, 0]), 3));
+  g.setIndex(tris.flat());
+  g.computeVertexNormals();
+  return g;
+}
+
+/**
+ * A triangle fan of `n` outline points round a centre point, positions
+ * written later (LiquidSurface.place). Convex outlines only.
+ */
+function fanGeometry(n: number): THREE.BufferGeometry {
+  const g = new THREE.BufferGeometry();
+  const pos = new THREE.Float32BufferAttribute(new Float32Array((n + 1) * 3), 3);
+  pos.setUsage(THREE.DynamicDrawUsage);
+  g.setAttribute('position', pos);
+  const normals: number[] = [];
+  for (let k = 0; k <= n; k++) normals.push(0, 1, 0);
+  g.setAttribute('normal', new THREE.Float32BufferAttribute(normals, 3));
+  const idx: number[] = [];
+  for (let k = 0; k < n; k++) idx.push(n, k, (k + 1) % n);
+  g.setIndex(idx);
+  return g;
+}
+
+/**
+ * The inside of a shell at a world height, as a convex plan outline (three
+ * axes: [x, z] pairs) - or null where the shell has no inside at that
+ * height. Built for the shapes whose section is plain; null from the
+ * factory for the rest.
+ */
+type SectionAt = (y: number) => Array<[number, number]> | null;
+
+function liquidSection(part: Part3D, cyl: CylinderBuild | null): { n: number; at: SectionAt } | null {
+  if (part.shape === 'cylinder' && cyl && isUp(part.axis)) {
+    // Upright body of revolution: the drawn inner surface's radius at that
+    // height (outer surface for a closed shell), from the very profile the
+    // mesh was revolved from, at the mesh's own angles so the edge meets it
+    const strips = cyl.hollow ? cyl.strips.slice(cyl.innerFrom) : cyl.strips.slice(0, cyl.innerFrom);
+    const base = toThree(part.base);
+    const n = CYL_SEGMENTS;
+    return {
+      n,
+      at: (y) => {
+        const h = y - base.y;
+        let r = -1;
+        for (const s of strips) {
+          for (let k = 1; k < s.length; k++) {
+            const a = s[k - 1], b = s[k];
+            if (a.h === b.h) continue;   // a floor, a roof, a rim
+            const lo = Math.min(a.h, b.h), hi = Math.max(a.h, b.h);
+            if (h < lo || h > hi) continue;
+            const rr = a.r + (b.r - a.r) * (h - a.h) / (b.h - a.h);
+            if (rr > r) r = rr;
+          }
+        }
+        if (!(r > 0)) return null;
+        const out: Array<[number, number]> = [];
+        for (let i = 0; i < n; i++) {
+          const phi = (i / n) * Math.PI * 2;
+          out.push([base.x + r * Math.sin(phi), base.z + r * Math.cos(phi)]);
+        }
+        return out;
+      },
+    };
+  }
+  if (part.shape === 'cylinder' && cyl && !cyl.hollow && Math.abs(part.axis.z) < 1e-9
+      && (part.radiusEnd === undefined || part.radiusEnd === part.radius)) {
+    // Horizontal drum: a band of half-width c along the length, closed by
+    // the plan section of each end - a half-ellipse c/2 deep for a 2:1
+    // head, straight across for a flat end
+    const R = part.radius, L = part.length;
+    const ax = part.axis.x, ay = part.axis.y;
+    const an = Math.hypot(ax, ay);
+    const ux = ax / an, uy = ay / an;   // along, model plan
+    const vx = -uy, vy = ux;            // across
+    const zAxis = part.base.z;
+    const m = LIQUID_ARC_STEPS;
+    const n = 2 * (m + 1);
+    const plan = (s: number, t: number): [number, number] => {
+      const x = part.base.x + ux * s + vx * t, y = part.base.y + uy * s + vy * t;
+      return [x, -y];
+    };
+    return {
+      n,
+      at: (y) => {
+        const dz = y - zAxis;
+        if (!(Math.abs(dz) < R)) return null;
+        const c = Math.sqrt(R * R - dz * dz);
+        const out: Array<[number, number]> = [];
+        // Far end, +c round to -c; then the base end, -c round to +c
+        for (const [s0, dir, cap] of [[L, 1, part.capEnd], [0, -1, part.capBase]] as const) {
+          for (let k = 0; k <= m; k++) {
+            const th = (k / m) * Math.PI;   // 0 .. pi
+            const t = dir * c * Math.cos(th);
+            const s = s0 + (cap === 'dome' ? dir * (c / 2) * Math.sin(th) : 0);
+            out.push(plan(s, t));
+          }
+        }
+        return out;
+      },
+    };
+  }
+  if (part.shape === 'box') {
+    const w = part.wall ?? 0;
+    const hx = part.size.x / 2 - w, hy = part.size.y / 2 - w;
+    const z0 = part.center.z - part.size.z / 2 + w;
+    const z1 = part.center.z + part.size.z / 2 - (part.roof ? w : 0);
+    const yaw = part.yaw ?? 0;
+    const c = Math.cos(yaw), s = Math.sin(yaw);
+    const corners = [[-hx, -hy], [hx, -hy], [hx, hy], [-hx, hy]].map(([lx, ly]) => {
+      const x = part.center.x + c * lx - s * ly, y = part.center.y + s * lx + c * ly;
+      return [x, -y] as [number, number];
+    });
+    return { n: 4, at: (y) => (y > z0 && y < z1 ? corners : null) };
+  }
+  return null;
 }
 
 function boxGeometry(p: BoxPart): THREE.BufferGeometry {
@@ -508,35 +733,81 @@ function installHoleShader(mat: THREE.Material, holes: Array<{ x0: number; y0: n
 interface PartRecord {
   part: Part3D;
   meshes: THREE.Mesh[];
+  /** Materials that take the part's live colour. */
   materials: THREE.MeshStandardMaterial[];
   rest: THREE.Color;
   translucent: boolean;
-  /** A part that shows a liquid level: the level's world height and colour (shader uniforms), and the part's height span. */
-  level?: { uniforms: LevelUniforms; minY: number; maxY: number };
+  /**
+   * A part that shows a liquid level: the level's world height and colour
+   * (shader uniforms), the part's height span, and the liquid surface laid
+   * across its inside (absent for shapes with no plain section).
+   */
+  level?: { uniforms: LevelUniforms; minY: number; maxY: number; surface?: LiquidSurface };
+  cut?: CutRecord;
 }
 
 interface LevelUniforms { uLevelY: { value: number }; uLiquid: { value: THREE.Color } }
+
+/** The cutaway state shared by every cut part: the eye the wedges face and cos of the half-width (> 1: closed). */
+interface CutShared { uCutEye: { value: THREE.Vector2 }; uCutCos: { value: number } }
+
+interface CutRecord {
+  /** Three-axes plan point (x, z) of the vertical line the wedge is about (a shader uniform's value). */
+  axis: THREE.Vector2;
+  /** A part hidden whole: its own centre (three x, z), tested against the wedge. Otherwise cut per fragment. */
+  wholeAt?: THREE.Vector2;
+  /** A thick wall's two section faces (one per side of the wedge), turned about the axis each frame. */
+  faces: Array<{ mesh: THREE.Mesh; side: 1 | -1; reshape?: (dx: number, dz: number) => void }>;
+  faceMaterial?: THREE.MeshStandardMaterial;
+}
+
+interface LiquidSurface { mesh: THREE.Mesh; material: THREE.MeshStandardMaterial; n: number; at: SectionAt }
 
 /** World height that puts the level under everything: no liquid shown. */
 const NO_LEVEL = -1e30;
 
 /**
- * Paint everything below a world-space horizontal plane in the liquid's
- * colour: the stratified level the 2.5D view draws, on any shell shape and
- * orientation, seen through a translucent shell or on an opaque one.
+ * The part's shader additions:
+ *  - level: paint everything below a world-space horizontal plane in the
+ *    liquid's colour - the stratified level the 2.5D view draws, on any
+ *    shell shape and orientation, inside and out;
+ *  - cut: discard what lies in the wedge about the vertical line through
+ *    `axis` that faces the shared eye (see CUTAWAY in the file comment).
+ * Both test the fragment's world position, so they need no geometry.
  */
-function installLevelShader(mat: THREE.MeshStandardMaterial, u: LevelUniforms): void {
+function installPartShader(mat: THREE.MeshStandardMaterial, level: LevelUniforms | undefined,
+                           cut: { shared: CutShared; axis: { value: THREE.Vector2 } } | undefined): void {
+  if (!level && !cut) return;
   mat.onBeforeCompile = (shader) => {
-    shader.uniforms.uLevelY = u.uLevelY;
-    shader.uniforms.uLiquid = u.uLiquid;
+    let fragDecl = 'varying vec3 vPartWorld;';
+    let fragMain = '';
+    if (level) {
+      shader.uniforms.uLevelY = level.uLevelY;
+      shader.uniforms.uLiquid = level.uLiquid;
+      fragDecl += '\nuniform float uLevelY;\nuniform vec3 uLiquid;';
+    }
+    if (cut) {
+      shader.uniforms.uCutEye = cut.shared.uCutEye;
+      shader.uniforms.uCutCos = cut.shared.uCutCos;
+      shader.uniforms.uCutAxis = cut.axis;
+      fragDecl += '\nuniform vec2 uCutEye;\nuniform float uCutCos;\nuniform vec2 uCutAxis;';
+      // In the wedge when the angle between (fragment - axis) and (eye - axis)
+      // is under the half-width; on the axis itself (either length 0) never
+      fragMain = '\n  vec2 cutD = vPartWorld.xz - uCutAxis;\n  vec2 cutE = uCutEye - uCutAxis;\n' +
+        '  if (dot(cutD, cutE) > uCutCos * length(cutD) * length(cutE)) discard;';
+    }
     shader.vertexShader = shader.vertexShader
-      .replace('#include <common>', '#include <common>\nvarying float vLevelWorldY;')
-      .replace('#include <project_vertex>', '#include <project_vertex>\nvLevelWorldY = (modelMatrix * vec4(transformed, 1.0)).y;');
+      .replace('#include <common>', '#include <common>\nvarying vec3 vPartWorld;')
+      .replace('#include <project_vertex>', '#include <project_vertex>\nvPartWorld = (modelMatrix * vec4(transformed, 1.0)).xyz;');
     shader.fragmentShader = shader.fragmentShader
-      .replace('#include <common>', '#include <common>\nuniform float uLevelY;\nuniform vec3 uLiquid;\nvarying float vLevelWorldY;')
-      .replace('#include <color_fragment>', '#include <color_fragment>\nif (vLevelWorldY < uLevelY) diffuseColor.rgb = uLiquid;');
+      .replace('#include <common>', `#include <common>\n${fragDecl}`)
+      .replace('void main() {', `void main() {${fragMain}`);
+    if (level) {
+      shader.fragmentShader = shader.fragmentShader
+        .replace('#include <color_fragment>', '#include <color_fragment>\nif (vPartWorld.y < uLevelY) diffuseColor.rgb = uLiquid;');
+    }
   };
-  mat.customProgramCacheKey = () => 'scene3d-level';
+  mat.customProgramCacheKey = () => `scene3d-part-${level ? 'L' : ''}${cut ? 'C' : ''}`;
 }
 
 export class View3D {
@@ -570,12 +841,42 @@ export class View3D {
   private disposed = false;
   private readonly scratch = new THREE.Color();
   private readonly scratchEmissive = new THREE.Color();
-  /** Arrow keys held down (pan while held), and the time of the last render for the pan's step. */
-  private readonly keysHeld = new Set<string>();
-  private lastRenderTime: number | null = null;
+  /** Cutaway wedge width (degrees) and the uniforms every cut shell shares. */
+  private cutawayDeg = DEFAULT_CUTAWAY_DEG;
+  private readonly cutShared: CutShared = { uCutEye: { value: new THREE.Vector2() }, uCutCos: { value: 2 } };
+  /** The cut state wants redoing even if the camera has not moved (new model, new width). */
+  private cutDirty = true;
+  /**
+   * Arrow keys held down, each with the time (performance.now, ms) from
+   * which its holding has not yet been spent on panning; and the seconds of
+   * holding banked by keys released since the last render.
+   */
+  private readonly keysHeld = new Map<string, number>();
+  private readonly keysBanked = new Map<string, number>();
   private readonly onKeyDown = (e: KeyboardEvent) => this.keyDown(e);
-  private readonly onKeyUp = (e: KeyboardEvent) => { this.keysHeld.delete(e.key); };
-  private readonly onBlur = () => { this.keysHeld.clear(); };
+  private readonly onKeyUp = (e: KeyboardEvent) => this.keyUp(e);
+  private readonly onBlur = () => { this.dropKeys(); this.resetControls(); };
+  private readonly onVisibility = () => { if (document.hidden) { this.dropKeys(); this.resetControls(); } };
+  /** The controls' `state` when no drag is going on (three.js's _STATE.NONE). */
+  private readonly controlsIdleState: number;
+  /** The ground's mesh, for finding the point under the cursor. */
+  private groundMesh: THREE.Mesh | null = null;
+  /** The point a wheel gesture zooms about, kept while the cursor stays put (a touchpad sends dozens of events a second). */
+  private wheelAnchor: { x: number; y: number; point: THREE.Vector3 | null; eye: THREE.Vector3; target: THREE.Vector3 } | null = null;
+  private readonly onWheel = (e: WheelEvent) => this.wheelZoom(e);
+  private readonly onPointerDownFirst = (e: PointerEvent) => {
+    // A press in the view takes the keyboard away from the toolbar (a slider
+    // or checkbox keeps focus after use), so the arrow keys then pan only
+    const a = document.activeElement;
+    if (a instanceof HTMLElement && a !== document.body && !this.container.contains(a)) a.blur();
+    // A new gesture's first pointer while the controls still think a drag is
+    // on: they missed its release, and would ignore this press and the wheel
+    if (e.isPrimary && !this.controlsIdle()) this.resetControls();
+  };
+  private readonly onPointerMoveFirst = (e: PointerEvent) => {
+    // A mouse with no button down cannot be dragging
+    if (e.pointerType === 'mouse' && e.buttons === 0 && !this.controlsIdle()) this.resetControls();
+  };
 
   constructor(container: HTMLElement) {
     this.container = container;
@@ -602,9 +903,17 @@ export class View3D {
 
     this.camera = new THREE.PerspectiveCamera(45, 1, 0.1, 1000);
     this.controls = new OrbitControls(this.camera, this.canvas);
-    this.controls.enableDamping = true;
-    this.controls.dampingFactor = 0.12;
-    this.controls.zoomToCursor = true;
+    // Undamped: a drag acts in full on the next frame, however far apart frames are
+    this.controls.enableDamping = false;
+    // The wheel (and a touchpad's scroll and pinch) is ours (wheelZoom): the
+    // container takes it before the controls see it. A touchscreen pinch
+    // stays with the controls, dollying toward the orbit target - their
+    // zoom-to-cursor re-aims the camera at low angles, which ours does not
+    this.controls.zoomToCursor = false;
+    // Dragging right swings the camera the other way round the plant from
+    // three.js's default (which turns the plant like a grabbed turntable);
+    // dragging up, likewise. Touch orbit takes the same sign
+    this.controls.rotateSpeed = -1;
     this.controls.screenSpacePanning = false; // pan along the ground
     this.controls.minDistance = MIN_ORBIT_DISTANCE;
     this.controls.maxPolarAngle = Math.PI / 2 - 0.02; // never look up from below the target
@@ -641,9 +950,16 @@ export class View3D {
     this.scene.fog = new THREE.Fog(SKY_HORIZON, 100, 1000);
     this.scene.add(this.modelGroup);
 
+    this.controlsIdleState = (this.controls as unknown as { state: number }).state;
+
     window.addEventListener('keydown', this.onKeyDown);
     window.addEventListener('keyup', this.onKeyUp);
     window.addEventListener('blur', this.onBlur);
+    document.addEventListener('visibilitychange', this.onVisibility);
+    // Capture phase on the container: these run before the controls' own listeners on the canvas
+    container.addEventListener('pointerdown', this.onPointerDownFirst, true);
+    container.addEventListener('pointermove', this.onPointerMoveFirst, true);
+    container.addEventListener('wheel', this.onWheel, { capture: true, passive: false });
 
     this.resize();
   }
@@ -662,6 +978,8 @@ export class View3D {
         if (!rec) continue;
         parts.set(part.id, rec);
         for (const m of rec.meshes) { group.add(m); pickables.push(m); }
+        for (const f of rec.cut?.faces ?? []) { group.add(f.mesh); pickables.push(f.mesh); }
+        if (rec.level?.surface) group.add(rec.level.surface.mesh);
       }
       this.buildGround(model.ground, model, group);
     } catch (e) {
@@ -677,6 +995,7 @@ export class View3D {
     this.pickables = pickables;
     this.model = model;
     this.scene.add(group);
+    this.cutDirty = true;
 
     this.fitLightsAndHaze();
     // Keep the selection where its parts still exist
@@ -784,17 +1103,90 @@ export class View3D {
     this.camera.updateProjectionMatrix();
     this.sky.position.copy(this.camera.position);
     this.sky.scale.setScalar(this.camera.far * 0.9);
+    this.updateCutaway();
     this.renderer.render(this.scene, this.camera);
+  }
+
+  /** Width of the wedge cut out of every cutaway shell, degrees (0 = closed shells, 180 = the near half gone). */
+  setCutawayAngle(degrees: number): void {
+    if (!Number.isFinite(degrees) || degrees < 0 || degrees >= 360) {
+      throw new Error(`View3D: cutaway angle ${degrees} (want 0 to under 360 degrees)`);
+    }
+    this.cutawayDeg = degrees;
+    this.cutDirty = true;
+  }
+
+  getCutawayAngle(): number {
+    return this.cutawayDeg;
+  }
+
+  /**
+   * Point every wedge at the eye: the shared uniforms, each thick wall's
+   * section faces, the ring pieces hidden whole, and which shells may cast
+   * shadows. Cheap (a few numbers per cut part), so done every frame.
+   */
+  private updateCutaway(): void {
+    const half = (this.cutawayDeg / 2) * Math.PI / 180;
+    const open = half > 0;
+    // The eye the wedges face: behind the camera along its heading. The
+    // heading is the plan part of forward + up, which is the way "into the
+    // screen" along the ground at any tilt (looking straight down, forward
+    // has no plan part and up has all of it)
+    const fwd = this.camera.getWorldDirection(new THREE.Vector3());
+    const up = new THREE.Vector3(0, 1, 0).applyQuaternion(this.camera.quaternion);
+    const hx = fwd.x + up.x, hz = fwd.z + up.z;
+    const hn = Math.hypot(hx, hz);
+    const setback = CUT_EYE_SETBACK * this.camera.position.distanceTo(this.controls.target);
+    const eye = this.cutShared.uCutEye.value;
+    const ex = this.camera.position.x - (hn > 0 ? (hx / hn) * setback : 0);
+    const ez = this.camera.position.z - (hn > 0 ? (hz / hn) * setback : 0);
+    const cosHalf = open ? Math.cos(half) : 2;   // over 1: nothing is ever in the wedge
+    if (!this.cutDirty && eye.x === ex && eye.y === ez && this.cutShared.uCutCos.value === cosHalf) return;
+    this.cutDirty = false;
+    eye.set(ex, ez);
+    this.cutShared.uCutCos.value = cosHalf;
+    const c = Math.cos(half), s = Math.sin(half);
+    for (const rec of this.parts.values()) {
+      const cut = rec.cut;
+      if (!cut) continue;
+      if (cut.wholeAt) {
+        rec.meshes[0].visible = !(open && this.inWedge(cut.axis, cut.wholeAt.x, cut.wholeAt.y));
+        continue;
+      }
+      // An open shell would shade what it holds with its roof
+      rec.meshes[0].castShadow = !open;
+      let dx = ex - cut.axis.x, dz = ez - cut.axis.y;
+      const n = Math.hypot(dx, dz);
+      for (const f of cut.faces) f.mesh.visible = open && n > 0;
+      if (!open || !(n > 0)) continue;
+      dx /= n; dz /= n;
+      for (const f of cut.faces) {
+        // This face of the wedge: the bisector turned by +-half
+        const fx = dx * c - f.side * dz * s, fz = f.side * dx * s + dz * c;
+        f.mesh.rotation.y = Math.atan2(-fz, fx);
+        f.reshape?.(fx, fz);
+      }
+    }
+  }
+
+  /** Is the plan point (three x, z) inside the wedge about `axis`? (The shader's test.) */
+  private inWedge(axis: THREE.Vector2, x: number, z: number): boolean {
+    const cosHalf = this.cutShared.uCutCos.value;
+    if (cosHalf > 1) return false;
+    const eye = this.cutShared.uCutEye.value;
+    const dx = x - axis.x, dz = z - axis.y, ex = eye.x - axis.x, ez = eye.y - axis.y;
+    return dx * ex + dz * ez > cosHalf * Math.hypot(dx, dz) * Math.hypot(ex, ez);
   }
 
   pick(point: { x: number; y: number }): Pick3D | null {
     const w = this.container.clientWidth, h = this.container.clientHeight;
     if (!(w > 0 && h > 0) || this.pickables.length === 0) return null;
     this.camera.updateMatrixWorld();
+    this.updateCutaway();   // the wedges as they face this camera
     this.raycaster.setFromCamera(new THREE.Vector2((point.x / w) * 2 - 1, -(point.y / h) * 2 + 1), this.camera);
     const hits = this.raycaster.intersectObjects(this.pickables, false);
     if (hits.length === 0) return null;
-    const rec = this.chooseHit(hits, Infinity, new Set());
+    const rec = this.chooseHit(hits);
     if (!rec) return null;
     const out: Pick3D = { partId: rec.part.id };
     if (rec.part.componentId !== undefined) out.componentId = rec.part.componentId;
@@ -806,22 +1198,128 @@ export class View3D {
     this.visible = visible;
     this.canvas.style.display = visible ? 'block' : 'none';
     this.controls.enabled = visible;
-    if (!visible) this.keysHeld.clear();
-    this.lastRenderTime = null;
+    // Hidden mid-drag, the controls may never see the release
+    this.resetControls();
+    this.dropKeys();
   }
 
   /** Move the eye toward (factor > 1) or away from (factor < 1) the orbit target. */
   zoomBy(factor: number): void {
     if (!(factor > 0) || !Number.isFinite(factor)) throw new Error(`View3D: zoom factor ${factor}`);
-    const t = this.controls.target;
-    const offset = this.camera.position.clone().sub(t).divideScalar(factor);
-    const len = offset.length();
+    this.zoomAbout(this.controls.target.clone(), 1 / factor);
+  }
+
+  /**
+   * Scale the eye and the orbit target together about the point P by s
+   * (eye' = P + (eye - P) s, the same for the target): the orbit radius
+   * scales by exactly s, the view's angles do not change, and P stays where
+   * it is on the screen. s is limited, never the result corrected: the
+   * radius stays within the controls' min/max distance, and when the full
+   * step would put the eye or the target below the ground the step is cut
+   * back to the largest that does not.
+   */
+  private zoomAbout(P: THREE.Vector3, s: number): void {
+    const eye = this.camera.position, target = this.controls.target;
+    const r = eye.distanceTo(target);
+    if (!(r > 0)) return;
     const lo = this.controls.minDistance, hi = this.controls.maxDistance;
-    if (len < lo) offset.setLength(lo);
-    else if (len > hi) offset.setLength(hi);
-    this.camera.position.copy(t).add(offset);
-    this.keepAboveGround();
+    if (r * s < lo) s = Math.min(1, lo / r);
+    if (r * s > hi) s = Math.max(1, hi / r);
+    const at = (k: number) => ({
+      e: P.clone().addScaledVector(eye.clone().sub(P), k),
+      t: P.clone().addScaledVector(target.clone().sub(P), k),
+    });
+    const fits = (k: number) => {
+      const { e, t } = at(k);
+      return e.y >= this.groundAt(e.x, -e.z) + EYE_CLEARANCE && t.y >= this.groundAt(t.x, -t.z);
+    };
+    if (!fits(s) && fits(1)) {
+      // Bisect between no step (fits) and the full one (does not)
+      let ok = 1, bad = s;
+      for (let i = 0; i < 30; i++) {
+        const mid = (ok + bad) / 2;
+        if (fits(mid)) ok = mid; else bad = mid;
+      }
+      s = ok;
+    }
+    if (s === 1) return;
+    const { e, t } = at(s);
+    eye.copy(e);
+    target.copy(t);
     this.controls.update();
+  }
+
+  /**
+   * Wheel: a mouse wheel, a touchpad's two-finger scroll, or its pinch
+   * (ctrl+wheel). Zooms about the point under the cursor; with nothing
+   * there (sky) or only the far ground, about the orbit target. Taken from
+   * the controls, so it acts whatever they think a pointer is doing, and
+   * never left to the browser (a pinch would zoom the page).
+   */
+  private wheelZoom(e: WheelEvent): void {
+    e.preventDefault();
+    e.stopPropagation();
+    if (!this.visible || this.disposed) return;
+    if (e.buttons === 0 && !this.controlsIdle()) this.resetControls();
+    let dy = e.deltaY;
+    if (e.deltaMode === 1) dy *= WHEEL_LINE_PX;
+    else if (e.deltaMode === 2) dy *= this.container.clientHeight || 800;
+    if (e.ctrlKey) dy *= PINCH_GAIN;
+    if (!Number.isFinite(dy) || dy === 0) return;
+    const s = Math.pow(WHEEL_ZOOM_PER_100PX, -dy / 100);
+    const r = this.container.getBoundingClientRect();
+    const x = e.clientX - r.left, y = e.clientY - r.top;
+    // The point found for this gesture stays its centre while the cursor
+    // stays put and nothing but this zoom has moved the camera: a point
+    // zoomed about stays under the cursor, so looking again would find the
+    // same point - unless the turning cutaway uncovers something else
+    let a = this.wheelAnchor;
+    const eye = this.camera.position, target = this.controls.target;
+    // (moved: by more than rounding - each frame's controls update recomputes the eye)
+    const still = (p: THREE.Vector3, q: THREE.Vector3) => p.distanceTo(q) <= 1e-9 * (1 + eye.distanceTo(target));
+    if (!a || Math.hypot(x - a.x, y - a.y) > WHEEL_ANCHOR_SLOP_PX || !still(a.eye, eye) || !still(a.target, target)) {
+      a = { x, y, point: this.pointUnder(x, y), eye: new THREE.Vector3(), target: new THREE.Vector3() };
+      this.wheelAnchor = a;
+    }
+    this.zoomAbout(a.point ?? target.clone(), s);
+    a.eye.copy(eye);
+    a.target.copy(target);
+  }
+
+  /** The drawn surface (or ground) under a view point, px; null for sky or the far distance. */
+  private pointUnder(x: number, y: number): THREE.Vector3 | null {
+    const w = this.container.clientWidth, h = this.container.clientHeight;
+    if (!(w > 0 && h > 0)) return null;
+    this.camera.updateMatrixWorld();
+    this.updateCutaway();
+    this.raycaster.setFromCamera(new THREE.Vector2((x / w) * 2 - 1, -(y / h) * 2 + 1), this.camera);
+    let best: number = Infinity;
+    const hits = this.raycaster.intersectObjects(this.pickables, false);
+    const hit = this.chooseHitIntersection(hits);
+    if (hit) best = hit.distance;
+    if (this.groundMesh) {
+      const g = this.raycaster.intersectObject(this.groundMesh, false)[0];
+      if (g && g.distance < best) best = g.distance;
+    }
+    const radius = this.camera.position.distanceTo(this.controls.target);
+    if (!(best < WHEEL_ANCHOR_MAX_RADII * radius)) return null;
+    return this.raycaster.ray.at(best, new THREE.Vector3());
+  }
+
+  /** Are the controls between drags (not rotating, panning or dollying)? */
+  private controlsIdle(): boolean {
+    return (this.controls as unknown as { state: number }).state === this.controlsIdleState;
+  }
+
+  /**
+   * Forget any pointer the controls are tracking (a release they missed):
+   * disconnect and reconnect them, which is three.js's own reset of their
+   * pointer list, drag state and listeners.
+   */
+  private resetControls(): void {
+    if (this.disposed) return;
+    this.controls.disconnect();
+    this.controls.connect(this.canvas);
   }
 
   /** Eye and orbit target, model axes (x east, y north, z up). */
@@ -846,7 +1344,11 @@ export class View3D {
     window.removeEventListener('keydown', this.onKeyDown);
     window.removeEventListener('keyup', this.onKeyUp);
     window.removeEventListener('blur', this.onBlur);
-    this.keysHeld.clear();
+    document.removeEventListener('visibilitychange', this.onVisibility);
+    this.container.removeEventListener('pointerdown', this.onPointerDownFirst, true);
+    this.container.removeEventListener('pointermove', this.onPointerMoveFirst, true);
+    this.container.removeEventListener('wheel', this.onWheel, true);
+    this.dropKeys();
     this.controls.dispose();
     this.clearHighlightLines();
     this.highlightLineMaterial.dispose();
@@ -868,11 +1370,12 @@ export class View3D {
   private buildPart(part: Part3D): PartRecord | null {
     let geometry: THREE.BufferGeometry | null;
     let open = false;
+    let cylBuild: CylinderBuild | null = null;
     switch (part.shape) {
       case 'cylinder': {
-        const r = cylinderGeometry(part);
-        geometry = r.geometry;
-        open = r.open;
+        cylBuild = cylinderGeometry(part);
+        geometry = cylBuild.geometry;
+        open = cylBuild.open;
         break;
       }
       case 'box': geometry = boxGeometry(part); break;
@@ -888,6 +1391,7 @@ export class View3D {
     const opacity = part.opacity ?? 1;
     if (!(opacity > 0 && opacity <= 1)) throw new Error(`View3D: part ${part.id} has opacity ${opacity}`);
     const translucent = opacity < 1;
+    if (translucent && part.cutaway) throw new Error(`View3D: part ${part.id} is both see-through and cut away`);
     let level: PartRecord['level'];
     if (part.showsLevel) {
       geometry.computeBoundingBox();
@@ -897,40 +1401,129 @@ export class View3D {
         minY: bb.min.y, maxY: bb.max.y,
       };
     }
-    const makeMat = (side: THREE.Side) => {
-      const m = new THREE.MeshStandardMaterial({
-        color: rest, roughness: look.roughness, metalness: look.metalness, side,
-        transparent: translucent, opacity, depthWrite: !translucent,
-      });
-      if (level) installLevelShader(m, level.uniforms);
-      return m;
-    };
-    const meshes: THREE.Mesh[] = [];
-    const materials: THREE.MeshStandardMaterial[] = [];
-    if (translucent) {
-      // Back faces before everything smaller, front faces after it (see the file comment)
-      geometry.computeBoundingSphere();
-      const size = geometry.boundingSphere!.radius;
-      for (const [side, order] of [[THREE.BackSide, -size], [THREE.FrontSide, size]] as const) {
-        const mat = makeMat(side);
-        const mesh = new THREE.Mesh(geometry, mat);
-        mesh.renderOrder = order;
-        mesh.castShadow = false; // a see-through shell must not darken what it holds
-        mesh.receiveShadow = true;
-        mesh.userData.partId = part.id;
-        meshes.push(mesh);
-        materials.push(mat);
+    const cut = part.cutaway ? this.cutRecord(part, cylBuild) : undefined;
+    const perFragmentCut = cut && !cut.wholeAt ? { shared: this.cutShared, axis: { value: cut.axis } } : undefined;
+    const mat = new THREE.MeshStandardMaterial({
+      color: rest, roughness: look.roughness, metalness: look.metalness,
+      // A cut shell is seen from inside through its wedge
+      side: open || translucent || perFragmentCut ? THREE.DoubleSide : THREE.FrontSide,
+      transparent: translucent, opacity, depthWrite: !translucent,
+    });
+    installPartShader(mat, level?.uniforms, perFragmentCut);
+    const mesh = new THREE.Mesh(geometry, mat);
+    mesh.castShadow = part.material !== 'water' && !translucent;   // updateCutaway decides for a cut shell
+    mesh.receiveShadow = true;
+    mesh.userData.partId = part.id;
+    const rec: PartRecord = { part, meshes: [mesh], materials: [mat], rest, translucent, level, cut };
+    if (level) {
+      const sec = liquidSection(part, cylBuild);
+      if (sec) {
+        const surfMat = new THREE.MeshStandardMaterial({
+          roughness: 0.2, metalness: 0, side: THREE.DoubleSide,
+          transparent: true, opacity: LIQUID_SURFACE_OPACITY, depthWrite: false,
+        });
+        // Cut with its shell: water left standing across the wedge would hang in the air where the wall was
+        installPartShader(surfMat, undefined, perFragmentCut);
+        const surf = new THREE.Mesh(fanGeometry(sec.n), surfMat);
+        surf.visible = false;
+        surf.frustumCulled = false;   // its geometry moves with the level
+        surf.castShadow = false;
+        surf.receiveShadow = false;
+        surf.userData.liquidSurface = true;   // not picked: a click goes through to what it covers
+        level.surface = { mesh: surf, material: surfMat, n: sec.n, at: sec.at };
       }
-    } else {
-      const mat = makeMat(open ? THREE.DoubleSide : THREE.FrontSide);
-      const mesh = new THREE.Mesh(geometry, mat);
-      mesh.castShadow = part.material !== 'water';
-      mesh.receiveShadow = true;
-      mesh.userData.partId = part.id;
-      meshes.push(mesh);
-      materials.push(mat);
     }
-    return { part, meshes, materials, rest, translucent, level };
+    return rec;
+  }
+
+  /** How a cut part is cut: the wedge's axis and, for a thick upright wall, its section faces. */
+  private cutRecord(part: Part3D, cyl: CylinderBuild | null): CutRecord {
+    let centre: Vec3;
+    if (part.shape === 'cylinder') {
+      centre = isUp(part.axis) ? part.base
+        : { x: part.base.x + part.axis.x * part.length / 2, y: part.base.y + part.axis.y * part.length / 2, z: 0 };
+    } else if (part.shape === 'box') {
+      centre = part.center;
+    } else {
+      throw new Error(`View3D: part ${part.id} is a ${part.shape} - only cylinders and boxes can be cut away`);
+    }
+    const own = new THREE.Vector2(centre.x, -centre.y);
+    if (part.cutawayWhole) {
+      const c = part.cutawayCentre;
+      if (!c || !Number.isFinite(c.x) || !Number.isFinite(c.y)) {
+        throw new Error(`View3D: part ${part.id} is hidden whole by the cutaway but has no finite cutawayCentre`);
+      }
+      return { axis: new THREE.Vector2(c.x, -c.y), wholeAt: own, faces: [] };
+    }
+    const axis = part.cutawayCentre ? new THREE.Vector2(part.cutawayCentre.x, -part.cutawayCentre.y) : own;
+    const rec: CutRecord = { axis, faces: [] };
+    const look = MATERIAL_LOOKS[part.material];
+    const faceMat = () => {
+      rec.faceMaterial ??= new THREE.MeshStandardMaterial({
+        color: new THREE.Color(look.color).multiplyScalar(CUT_FACE_SHADE),
+        roughness: look.roughness, metalness: look.metalness, side: THREE.DoubleSide,
+      });
+      return rec.faceMaterial;
+    };
+    if (part.shape === 'cylinder' && cyl?.hollow && isUp(part.axis) && !part.cutawayCentre) {
+      // Upright thick wall: its section, turned onto each face of the wedge
+      const g = wallSectionGeometry(cyl.strips, `cylinder ${part.id}`);
+      for (const side of [1, -1] as const) {
+        const m = new THREE.Mesh(side === 1 ? g : g.clone(), faceMat());
+        m.position.copy(toThree(part.base));
+        rec.faces.push({ mesh: m, side });
+      }
+    } else if (part.shape === 'box' && part.wall !== undefined && !part.cutawayCentre) {
+      // Walled box: where each face of the wedge leaves the inner and outer
+      // walls depends on its direction, so the section is redrawn as it turns
+      const w = part.wall, hz = part.size.z / 2;
+      const hx = part.size.x / 2, hy = part.size.y / 2;
+      const yaw = part.yaw ?? 0;
+      const roof = !!part.roof;
+      const quads = roof ? 3 : 2;
+      for (const side of [1, -1] as const) {
+        const g = new THREE.BufferGeometry();
+        const pos = new THREE.Float32BufferAttribute(new Float32Array(quads * 4 * 3), 3);
+        pos.setUsage(THREE.DynamicDrawUsage);
+        g.setAttribute('position', pos);
+        const nrm: number[] = [];
+        for (let k = 0; k < quads * 4; k++) nrm.push(0, 0, 1);
+        g.setAttribute('normal', new THREE.Float32BufferAttribute(nrm, 3));
+        const idx: number[] = [];
+        for (let q = 0; q < quads; q++) idx.push(4 * q, 4 * q + 1, 4 * q + 2, 4 * q, 4 * q + 2, 4 * q + 3);
+        g.setIndex(idx);
+        const m = new THREE.Mesh(g, faceMat());
+        m.position.copy(toThree(part.center));
+        m.frustumCulled = false;
+        const reshape = (dx: number, dz: number) => {
+          // The face's direction in the box's own plan axes (model: x east, y north = -three z)
+          const mx = dx, my = -dz;
+          const lx = Math.cos(yaw) * mx + Math.sin(yaw) * my;
+          const ly = -Math.sin(yaw) * mx + Math.cos(yaw) * my;
+          const reach = (ax: number, ay: number) => Math.min(
+            Math.abs(lx) > 1e-12 ? ax / Math.abs(lx) : Infinity, Math.abs(ly) > 1e-12 ? ay / Math.abs(ly) : Infinity);
+          const tOut = reach(hx, hy), tIn = reach(hx - w, hy - w);
+          const rects: Array<[number, number, number, number]> = [
+            [0, tOut, -hz, -hz + w],                       // floor slab
+            [tIn, tOut, -hz + w, roof ? hz - w : hz],      // wall
+          ];
+          if (roof) rects.push([0, tOut, hz - w, hz]);     // roof slab
+          let k = 0;
+          for (const [t0, t1, z0, z1] of rects) {
+            for (const [t, z] of [[t0, z0], [t1, z0], [t1, z1], [t0, z1]]) pos.setXYZ(k++, t, z, 0);
+          }
+          pos.needsUpdate = true;
+        };
+        rec.faces.push({ mesh: m, side, reshape });
+      }
+    }
+    for (const f of rec.faces) {
+      f.mesh.userData.partId = part.id;
+      f.mesh.userData.cutFace = true;
+      f.mesh.castShadow = false;
+      f.mesh.receiveShadow = true;
+    }
+    return rec;
   }
 
   private buildGround(ground: Ground3D, model: Scene3DModel, group: THREE.Group): void {
@@ -959,6 +1552,7 @@ export class View3D {
       throw new Error('View3D: model.ground has neither terrain nor flat');
     }
     if (ground.holes && ground.holes.length > 0) installHoleShader(mesh.material as THREE.Material, ground.holes);
+    this.groundMesh = mesh;
   }
 
   /** The box the camera frames (three axes): its centre and eight corners. */
@@ -1041,6 +1635,11 @@ export class View3D {
         m.color.copy(col);
         m.emissive.copy(em);
       }
+      if (rec.cut?.faceMaterial) {
+        // The wall's section keeps the wall's own colour; it only takes the highlight
+        if (this.highlighted.has(id)) rec.cut.faceMaterial.emissive.copy(HIGHLIGHT_TINT);
+        else rec.cut.faceMaterial.emissive.setRGB(0, 0, 0);
+      }
       if (rec.part.shape === 'surface') {
         // A pool's or a sea's water standing at its live height
         const z = c?.surfaceZ;
@@ -1051,15 +1650,34 @@ export class View3D {
       if (rec.level) {
         const liq = c?.liquid;
         const u = rec.level.uniforms;
+        const surf = rec.level.surface;
         if (liq) {
           if (!(liq.fraction >= 0 && liq.fraction <= 1)) throw new Error(`View3D: part ${id} liquid fraction ${liq.fraction}`);
           u.uLevelY.value = rec.level.minY + liq.fraction * (rec.level.maxY - rec.level.minY);
           u.uLiquid.value.setRGB(liq.r, liq.g, liq.b, THREE.SRGBColorSpace);
+          if (surf) this.placeSurface(surf, u.uLevelY.value, u.uLiquid.value);
         } else {
           u.uLevelY.value = NO_LEVEL;
+          if (surf) { surf.mesh.visible = false; surf.mesh.userData.y = undefined; }
         }
       }
     }
+  }
+
+  /** Lay a shell's liquid surface at world height y (skipped when it has not moved). */
+  private placeSurface(surf: LiquidSurface, y: number, colour: THREE.Color): void {
+    surf.material.color.copy(colour);
+    if (surf.mesh.userData.y === y) return;
+    surf.mesh.userData.y = y;
+    const outline = surf.at(y);
+    if (!outline) { surf.mesh.visible = false; return; }
+    if (outline.length !== surf.n) throw new Error(`View3D: liquid section gave ${outline.length} points, expected ${surf.n}`);
+    const pos = surf.mesh.geometry.getAttribute('position') as THREE.BufferAttribute;
+    let cx = 0, cz = 0;
+    outline.forEach(([x, z], k) => { pos.setXYZ(k, x, y, z); cx += x; cz += z; });
+    pos.setXYZ(surf.n, cx / surf.n, y, cz / surf.n);
+    pos.needsUpdate = true;
+    surf.mesh.visible = true;
   }
 
   private clearHighlightLines(): void {
@@ -1085,42 +1703,64 @@ export class View3D {
   }
 
   /**
-   * Nearest part along the ray, except that a translucent shell does not hide
-   * what it holds: a hit on anything else before the ray leaves the shell
-   * (its last hit) wins, nested shells resolved the same way.
+   * The part the ray picks: the nearest drawn surface it meets. A hit in a
+   * cut shell's wedge is on nothing (that wall is not drawn); a ring piece
+   * hidden by the wedge is not there; a see-through part loses to anything
+   * solid behind it.
    */
-  private chooseHit(hits: THREE.Intersection[], before: number, skip: Set<string>): PartRecord | null {
+  private chooseHit(hits: THREE.Intersection[]): PartRecord | null {
+    const hit = this.chooseHitIntersection(hits);
+    return hit ? this.parts.get(hit.object.userData.partId as string) ?? null : null;
+  }
+
+  private chooseHitIntersection(hits: THREE.Intersection[]): THREE.Intersection | null {
+    let seeThrough: THREE.Intersection | null = null;
     for (const hit of hits) {
-      if (hit.distance >= before) break;
-      const id = hit.object.userData.partId as string;
-      if (skip.has(id)) continue;
-      const rec = this.parts.get(id);
+      if (!hit.object.visible) continue;
+      const rec = this.parts.get(hit.object.userData.partId as string);
       if (!rec) continue;
-      if (!rec.translucent) return rec;
-      let exit = hit.distance;
-      for (const h of hits) if (h.object.userData.partId === id && h.distance > exit) exit = h.distance;
-      skip.add(id);
-      return this.chooseHit(hits, Math.min(exit, before), skip) ?? rec;
+      const cut = rec.cut;
+      if (cut && !cut.wholeAt && !hit.object.userData.cutFace && this.inWedge(cut.axis, hit.point.x, hit.point.z)) continue;
+      if (rec.translucent) { seeThrough ??= hit; continue; }
+      return hit;
     }
-    return null;
+    return seeThrough;
   }
 
   private keyDown(e: KeyboardEvent): void {
     if (!(e.key in KEY_PAN_DIRS) || !this.visible || this.disposed) return;
     if (e.ctrlKey || e.metaKey || e.altKey) return;
     if (this.keysBlocked(e)) return;
-    this.keysHeld.add(e.key);
-    e.preventDefault();   // no page scroll
+    // Timed by the event's own time stamp (when the key went down, not when a
+    // busy frame let the page see it), on performance.now's clock
+    if (!this.keysHeld.has(e.key)) this.keysHeld.set(e.key, eventTime(e));
+    e.preventDefault();   // no page scroll, and a focused slider does not move as well
+  }
+
+  private keyUp(e: KeyboardEvent): void {
+    const since = this.keysHeld.get(e.key);
+    if (since === undefined) return;
+    this.keysHeld.delete(e.key);
+    // Bank the holding not yet spent: spent at the next render, so a tap between two slow frames still pans
+    this.keysBanked.set(e.key, (this.keysBanked.get(e.key) ?? 0) + Math.max(0, eventTime(e) - since) / 1000);
+  }
+
+  /** Forget held keys (their release may never arrive: focus went elsewhere, the view was hidden). */
+  private dropKeys(): void {
+    this.keysHeld.clear();
+    this.keysBanked.clear();
   }
 
   /**
-   * Arrow keys belong to whatever has them otherwise: a text field or other
-   * form control with focus, or anything standing over the middle of the
-   * view (a modal dialog and its backdrop).
+   * Arrow keys belong to whatever has them otherwise: a field being typed
+   * in (a text or number box, a text area, a drop-down, editable text), or
+   * anything standing over the middle of the view (a modal dialog and its
+   * backdrop). A focused slider, checkbox or button does not keep them.
    */
   private keysBlocked(e: KeyboardEvent): boolean {
     const t = e.target as HTMLElement | null;
-    if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.tagName === 'SELECT' || t.isContentEditable)) return true;
+    if (t && (t.tagName === 'TEXTAREA' || t.tagName === 'SELECT' || t.isContentEditable)) return true;
+    if (t && t.tagName === 'INPUT' && !NON_TEXT_INPUTS.has((t as HTMLInputElement).type)) return true;
     const r = this.canvas.getBoundingClientRect();
     if (!(r.width > 0 && r.height > 0)) return true;
     const top = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
@@ -1131,14 +1771,26 @@ export class View3D {
 
   /** Pan the orbit target (and the eye with it) along the ground while arrow keys are held. */
   private applyKeyPan(): void {
+    if (this.keysHeld.size === 0 && this.keysBanked.size === 0) return;
     const now = performance.now();
-    const dt = this.lastRenderTime === null ? 0 : Math.min(KEY_PAN_MAX_DT, (now - this.lastRenderTime) / 1000);
-    this.lastRenderTime = now;
-    if (this.keysHeld.size === 0 || dt === 0) return;
-    let sx = 0, sy = 0;
-    for (const k of this.keysHeld) { sx += KEY_PAN_DIRS[k].x; sy += KEY_PAN_DIRS[k].y; }
+    // Each key's holding since it was last spent (capped: see KEY_PAN_MAX_DT)
+    const held = new Map(this.keysBanked);
+    this.keysBanked.clear();
+    for (const [k, since] of this.keysHeld) {
+      held.set(k, (held.get(k) ?? 0) + (now - since) / 1000);
+      this.keysHeld.set(k, now);
+    }
+    let sx = 0, sy = 0, longest = 0;
+    for (const [k, t] of held) {
+      const dt = Math.min(KEY_PAN_MAX_DT, t);
+      sx += KEY_PAN_DIRS[k].x * dt; sy += KEY_PAN_DIRS[k].y * dt;
+      longest = Math.max(longest, dt);
+    }
     const n = Math.hypot(sx, sy);
     if (n === 0) return;   // opposite keys cancel
+    // Two keys at once go diagonally no faster than one alone
+    const dt = Math.min(n, longest);
+    sx /= n; sy /= n;
     // Away from the camera along the ground; looking straight down, the screen's up instead
     const forward = new THREE.Vector3();
     this.camera.getWorldDirection(forward);
@@ -1150,7 +1802,7 @@ export class View3D {
     forward.normalize();
     const right = new THREE.Vector3().crossVectors(forward, new THREE.Vector3(0, 1, 0));
     const dist = this.camera.position.distanceTo(this.controls.target);
-    const step = KEY_PAN_RATE * dist * dt / n;
+    const step = KEY_PAN_RATE * dist * dt;
     const move = forward.multiplyScalar(sy * step).addScaledVector(right, sx * step);
     this.controls.target.add(move);
     this.camera.position.add(move);
@@ -1165,6 +1817,16 @@ export class View3D {
     const gc = this.groundAt(c.x, -c.z) + EYE_CLEARANCE;
     if (c.y < gc) c.y = gc;
   }
+}
+
+/**
+ * When an input event happened, on performance.now's clock: its time stamp
+ * (which modern browsers give on that clock), or now when it has none.
+ */
+function eventTime(e: Event): number {
+  const t = e.timeStamp;
+  const now = performance.now();
+  return t > 0 && t <= now ? t : now;
 }
 
 function disposeObject(root: THREE.Object3D): void {

@@ -47,10 +47,6 @@ import type {
   Vec3, Part3D, CylinderPart, BoxPart, TubePart, SurfacePart, Material3D, ColorSource3D, Scene3DModel, Ground3D,
 } from './types';
 
-/** Opacity of a vessel shell with things inside it. */
-const VESSEL_SHELL_OPACITY = 0.4;
-/** Opacity of a building shell with things inside it. */
-const BUILDING_SHELL_OPACITY = 0.25;
 /** Flat ground with no terrain reaches this far past the plant, as a fraction of the plant's span (and at least FLAT_MARGIN_MIN_M). */
 const FLAT_MARGIN_FRACTION = 0.5;
 const FLAT_MARGIN_MIN_M = 30;
@@ -77,8 +73,6 @@ interface Ctx {
   parts: Part3D[];
   /** Per component: the solid primitives its nozzles stand on (a subset of its parts, or pipe tube). */
   bodies: Map<string, Part3D[]>;
-  /** Components something else is inside (their shells are see-through). */
-  containers: Set<string>;
   usedIds: Set<string>;
 }
 
@@ -112,7 +106,7 @@ interface CylOpts {
   capEnd?: 'flat' | 'dome' | 'open';
   wall?: number;
   color?: ColorSource3D;
-  opacity?: number;
+  cutaway?: boolean;
   showsLevel?: boolean;
 }
 
@@ -124,17 +118,17 @@ function cyl(id: string, componentId: string, material: Material3D, base: Vec3, 
   if (o.capEnd) p.capEnd = o.capEnd;
   if (o.wall !== undefined) p.wall = o.wall;
   if (o.color) p.color = o.color;
-  if (o.opacity !== undefined) p.opacity = o.opacity;
+  if (o.cutaway) p.cutaway = true;
   if (o.showsLevel) p.showsLevel = true;
   return p;
 }
 
 function box(id: string, componentId: string, material: Material3D, center: Vec3, size: Vec3,
-             o: { wall?: number; color?: ColorSource3D; opacity?: number; showsLevel?: boolean } = {}): BoxPart {
+             o: { wall?: number; color?: ColorSource3D; cutaway?: boolean; showsLevel?: boolean } = {}): BoxPart {
   const p: BoxPart = { id, componentId, material, shape: 'box', center, size };
   if (o.wall !== undefined) p.wall = o.wall;
   if (o.color) p.color = o.color;
-  if (o.opacity !== undefined) p.opacity = o.opacity;
+  if (o.cutaway) p.cutaway = true;
   if (o.showsLevel) p.showsLevel = true;
   return p;
 }
@@ -178,7 +172,6 @@ function addComponent(ctx: Ctx, c: PlantComponent): void {
   const size = getComponentSize(c);
   const { x: cx, y: cy } = c.position;
   const id = c.id;
-  const shellOpacity = ctx.containers.has(id) ? VESSEL_SHELL_OPACITY : undefined;
 
   switch (c.type) {
     case 'tank': {
@@ -197,22 +190,27 @@ function addComponent(ctx: Ctx, c: PlantComponent): void {
         const volume = stored !== undefined ? stored : Math.PI * Math.pow(tank.width / 2, 2) * tank.height;
         const perTube = Math.PI / 4 * bore * bore * tank.height;
         const count = Math.max(1, Math.round(volume / perTube));
+        // The ring stands round what it cools (a reactor vessel): the
+        // cutaway opens it like any shell, a standpipe at a time
         for (let k = 0; k < count; k++) {
           const th = (2 * Math.PI * (k + 0.5)) / count;
-          add(ctx, cyl(`${id}:tube${k}`, id, 'steel', { x: cx + R * Math.cos(th), y: cy + R * Math.sin(th), z: z0 },
-            UP, H, od / 2, { color: flowNode(nodeId(c)) }), false);
+          const tube = cyl(`${id}:tube${k}`, id, 'steel', { x: cx + R * Math.cos(th), y: cy + R * Math.sin(th), z: z0 },
+            UP, H, od / 2, { color: flowNode(nodeId(c)), cutaway: true });
+          tube.cutawayCentre = { x: cx, y: cy };
+          tube.cutawayWhole = true;
+          add(ctx, tube, false);
         }
         const headerH = 2.5 * od;
         for (const [k, zb] of [[0, z0], [1, z0 + H - headerH]] as const) {
           add(ctx, cyl(`${id}:header${k}`, id, 'steel', { x: cx, y: cy, z: zb }, UP, headerH, R + od / 2,
-            { capBase: 'open', capEnd: 'open', wall: od }), false);
+            { capBase: 'open', capEnd: 'open', wall: od, cutaway: true }), false);
         }
         // Nozzles stand on the ring's outer face / its header tops
         ctx.bodies.set(id, [cyl(`${id}:body`, id, 'steel', { x: cx, y: cy, z: z0 }, UP, H, R + od / 2)]);
         return;
       }
       add(ctx, cyl(`${id}:shell`, id, 'steel', { x: cx, y: cy, z: z0 }, UP, H, size.width / 2,
-        { color: flowNode(nodeId(c)), opacity: shellOpacity, showsLevel: true }), true);
+        { color: flowNode(nodeId(c)), cutaway: true, showsLevel: true }), true);
       return;
     }
 
@@ -222,7 +220,7 @@ function addComponent(ctx: Ctx, c: PlantComponent): void {
       const d = domedLength(c, H, R, !!v.hasDome, !!v.hasBottom);
       add(ctx, cyl(`${id}:shell`, id, 'steel', { x: cx, y: cy, z: z0 + (d.bottom ? R / 2 : 0) }, UP, d.length, R, {
         capBase: d.bottom ? 'dome' : 'flat', capEnd: d.top ? 'dome' : 'flat',
-        color: flowNode(nodeId(c)), opacity: shellOpacity, showsLevel: true,
+        color: flowNode(nodeId(c)), cutaway: true, showsLevel: true,
       }), true);
       return;
     }
@@ -235,16 +233,15 @@ function addComponent(ctx: Ctx, c: PlantComponent): void {
       const barrelDrawnApart = !!barrel && !(barrel as { isHydraulicOnly?: boolean }).isHydraulicOnly;
       add(ctx, cyl(`${id}:shell`, id, 'steel', { x: cx, y: cy, z: z0 + (d.bottom ? R / 2 : 0) }, UP, d.length, R, {
         capBase: d.bottom ? 'dome' : 'flat', capEnd: d.top ? 'dome' : 'flat',
-        color: flowNode(nodeId(c)),
-        opacity: shellOpacity ?? (rv.coreBarrelId ? VESSEL_SHELL_OPACITY : undefined),
-        showsLevel: true,
+        color: flowNode(nodeId(c)), cutaway: true, showsLevel: true,
       }), true);
       if (!barrelDrawnApart) {
         // No core-barrel component of its own to draw: the barrel the
         // vessel's own fields describe (reactor-geometry.ts)
         const ext = reactorBarrelExtent(rv);
         add(ctx, cyl(`${id}:barrel`, id, 'steel', { x: cx, y: cy, z: z0 + ext.bottom }, UP, ext.height,
-          rv.barrelDiameter / 2 + rv.barrelThickness, { capBase: 'open', capEnd: 'open', wall: rv.barrelThickness }), false);
+          rv.barrelDiameter / 2 + rv.barrelThickness,
+          { capBase: 'open', capEnd: 'open', wall: rv.barrelThickness, cutaway: true }), false);
       }
       return;
     }
@@ -253,7 +250,7 @@ function addComponent(ctx: Ctx, c: PlantComponent): void {
       const cb = c as CoreBarrelComponent;
       const Ro = cb.innerDiameter / 2 + cb.thickness;
       add(ctx, cyl(`${id}:barrel`, id, 'steel', { x: cx, y: cy, z: z0 }, UP, H, Ro, {
-        capBase: 'open', capEnd: 'open', wall: cb.thickness, color: flowNode(nodeId(c)), opacity: VESSEL_SHELL_OPACITY,
+        capBase: 'open', capEnd: 'open', wall: cb.thickness, color: flowNode(nodeId(c)), cutaway: true,
       }), false);
       if (cb.activeFuelHeight !== undefined) {
         add(ctx, cyl(`${id}:fuel`, id, 'fuel', { x: cx, y: cy, z: z0 + (cb.coreBottomElevation ?? 0) }, UP,
@@ -311,7 +308,7 @@ function addComponent(ctx: Ctx, c: PlantComponent): void {
       if (!horizontal) {
         // Upright shell; a U-tube's bend bulges out of the top
         add(ctx, cyl(`${id}:shell`, id, 'steel', { x: cx, y: cy, z: z0 }, UP, h, w / 2, {
-          capEnd: hxType === 'utube' ? 'dome' : 'flat', color: shellColor, opacity: shellOpacity, showsLevel: true,
+          capEnd: hxType === 'utube' ? 'dome' : 'flat', color: shellColor, cutaway: true, showsLevel: true,
         }), true);
         if (L > 0) {
           const rp = w / 2 / nb;
@@ -328,7 +325,7 @@ function addComponent(ctx: Ctx, c: PlantComponent): void {
       } else {
         const zAxis = z0 + h / 2;
         add(ctx, cyl(`${id}:shell`, id, 'steel', { x: cx - w / 2, y: cy, z: zAxis }, EAST, w, h / 2, {
-          capEnd: hxType === 'utube' ? 'dome' : 'flat', color: shellColor, opacity: shellOpacity, showsLevel: true,
+          capEnd: hxType === 'utube' ? 'dome' : 'flat', color: shellColor, cutaway: true, showsLevel: true,
         }), true);
         if (L > 0) {
           const rp = h / 2 / nb;
@@ -380,7 +377,7 @@ function addComponent(ctx: Ctx, c: PlantComponent): void {
     case 'condenser': {
       const w = size.width, h = size.height;
       add(ctx, box(`${id}:shell`, id, 'steel', { x: cx, y: cy, z: z0 + h / 2 }, { x: w, y: Math.min(w, h), z: h },
-        { color: flowNode(nodeId(c)), opacity: shellOpacity, showsLevel: true }), true);
+        { color: flowNode(nodeId(c)), cutaway: true, showsLevel: true }), true);
       return;
     }
 
@@ -418,19 +415,19 @@ function addComponent(ctx: Ctx, c: PlantComponent): void {
       // Drawn from the ground plane up whatever its elevation field says, as
       // both other views draw it
       // A closed shell (walls and a flat roof, the shape both other views
-      // draw and the volume the physics has), always see-through: a
-      // building is drawn to show what stands in it, and plants often put
-      // equipment inside one's footprint without declaring it contained
+      // draw and the volume the physics has), always cut away: a building
+      // is drawn to show what stands in it, and plants often put equipment
+      // inside one's footprint without declaring it contained
       const b = c as BuildingComponent;
       if (b.shape === 'cylinder') {
         add(ctx, cyl(`${id}:shell`, id, 'concrete', { x: cx, y: cy, z: G }, UP, b.height, (b.diameter || 40) / 2, {
-          capBase: 'open', capEnd: 'flat', wall: b.wallThickness, color: flowNode(nodeId(c)), opacity: BUILDING_SHELL_OPACITY,
+          capBase: 'open', capEnd: 'flat', wall: b.wallThickness, color: flowNode(nodeId(c)), cutaway: true,
           showsLevel: true,
         }), true);
       } else {
         const shell = box(`${id}:shell`, id, 'concrete', { x: cx, y: cy, z: G + b.height / 2 },
           { x: b.width || 40, y: b.length || 40, z: b.height },
-          { wall: b.wallThickness, color: flowNode(nodeId(c)), opacity: BUILDING_SHELL_OPACITY, showsLevel: true });
+          { wall: b.wallThickness, color: flowNode(nodeId(c)), cutaway: true, showsLevel: true });
         shell.roof = true;
         add(ctx, shell, true);
       }
@@ -446,7 +443,7 @@ function addComponent(ctx: Ctx, c: PlantComponent): void {
       const centre = { x: cx, y: cy, z: z0 + R };
       const base = { x: centre.x - axis.x * L / 2, y: centre.y, z: centre.z - axis.z * L / 2 };
       add(ctx, cyl(`${id}:shell`, id, 'steel', base, axis, L, R,
-        { color: flowNode(`${id}-annulus`), opacity: VESSEL_SHELL_OPACITY }), true);
+        { color: flowNode(`${id}-annulus`), cutaway: true }), true);
       add(ctx, cyl(`${id}:inner`, id, 'steel', base, axis, L, cv.innerDiameter / 2 + cv.innerWallThickness,
         { color: flowNode(`${id}-inner`) }), false);
       return;
@@ -882,10 +879,8 @@ function addConnections(ctx: Ctx): void {
 
 export function buildScene3D(plantState: PlantState): Scene3DModel {
   const components = Array.from(plantState.components.values()).filter(c => !isHydraulicOnly(c));
-  const containers = new Set<string>();
-  for (const c of components) if (c.containedBy) containers.add(c.containedBy);
   const ctx: Ctx = {
-    plant: plantState, spec: plantState.terrain, parts: [], bodies: new Map(), containers, usedIds: new Set(),
+    plant: plantState, spec: plantState.terrain, parts: [], bodies: new Map(), usedIds: new Set(),
   };
   currentRuns = grid.planRuns(plantState);
   currentEnds = grid.planRunEnds();

@@ -35,7 +35,9 @@ async function main() {
     page.on('response', (r: { status(): number; url(): string }) => { if (r.status() >= 400) log.push(`[http ${r.status()}] ${r.url()}`); });
     await page.setViewport({ width: 1400, height: 900, deviceScaleFactor: 1 });
     await page.goto(`http://localhost:${port}/scripts/scene3d-harness/index.html`, { waitUntil: 'domcontentloaded' });
-    await page.waitForFunction('window.harness !== undefined', { timeout: 60000 });
+    await page.waitForFunction('window.harness !== undefined', { timeout: 60000 }).catch((e: Error) => {
+      throw new Error(`${e.message}\n--- console ---\n${log.join('\n')}`);
+    });
     const settle = () => new Promise(r => setTimeout(r, 1500));
     const shot = async (name: string) => {
       await settle();
@@ -46,6 +48,22 @@ async function main() {
     const call = (expr: string) => page.evaluate(expr);
 
     await shot('01-frame-all');
+    await call('harness.hot()');
+    for (const deg of [0, 70, 150]) {
+      await call(`harness.setCutaway(${deg})`);
+      await shot(`01-cutaway-${deg}`);
+    }
+    await call('harness.setCutaway(70)');
+    await cam(v(-60, -50, 20), v(-25, -25, 3));
+    await shot('01-cutaway-ring-drum');
+    await cam(v(0, 62, 30), v(12, 32, 3));
+    await shot('01-cutaway-hall');
+    // Into the vessel from above its level: the liquid surface across the upper head, the barrel's section
+    await cam(v(-5, -10, 19), v(0, 0, 11));
+    await shot('01-cutaway-vessel-level');
+    await cam(v(-16, -36, 14), v(-10, -40, 3));
+    await shot('01-cutaway-drum-level');
+    await call('harness.rest()');
     await cam(v(70, -60, 35), v(5, 0, 6));
     await shot('02-southeast');
     await cam(v(-45, 50, 30), v(-10, 5, 3));

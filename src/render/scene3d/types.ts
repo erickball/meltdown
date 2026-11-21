@@ -48,10 +48,26 @@ interface PartBase {
   material: Material3D;
   color?: ColorSource3D;
   /**
-   * Under 1 for a shell that has other things inside it (a vessel holding
-   * internals, a building), so what it holds can be seen. Omitted = opaque.
+   * Under 1 for a see-through surface (water and the like). Omitted =
+   * opaque. Shells with things inside them are not see-through: they are
+   * cut away (`cutaway`).
    */
   opacity?: number;
+  /**
+   * A shell drawn with a wedge cut out of it so what it holds can be seen
+   * (buildings, vessels, tanks, heat-exchanger shells, core barrels): the
+   * renderer removes a sector about the vertical line through the part's
+   * own centre (or `cutawayCentre`), turned toward the camera, of a width
+   * the player sets (0 = closed). The model only says WHICH parts are cut.
+   */
+  cutaway?: true;
+  /** With `cutaway`: the plan point the wedge is about, when not the part's own centre (the pieces of a ring). */
+  cutawayCentre?: { x: number; y: number };
+  /**
+   * With `cutaway`: the part is not cut but hidden whole while its own
+   * centre lies inside the wedge (one standpipe of a ring of them).
+   */
+  cutawayWhole?: true;
   /**
    * The part is the vessel its colour node's water stands in (a tank or
    * vessel shell, a heat exchanger's shell, a condenser): its live colour
@@ -154,6 +170,8 @@ export interface PartColor {
    * Only on a part that `showsLevel`, holding liquid with a space above it:
    * the liquid fills `fraction` (0..1) of the part's height from its lowest
    * point and has this sRGB colour; r/g/b above are then the space above.
+   * The renderer paints the shell below that height in this colour, inside
+   * and out, and lays a liquid surface across the shell's inside there.
    */
   liquid?: { fraction: number; r: number; g: number; b: number };
   /** Only on a surface part: the absolute height it stands at now (omitted: where the model put it). */

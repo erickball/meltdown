@@ -275,6 +275,31 @@ function checkPlant(name: string, rel: string, withSim: boolean, edit?: (plant: 
     }
   }
   check('the bounds hold every part', outside.length === 0, outside.slice(0, 5).join('; '));
+
+  // Cutaway: shells are cut, not see-through; what they hold is not cut
+  const seeThrough = model.parts.filter(p => p.opacity !== undefined && p.shape !== 'surface').map(p => p.id);
+  check('no shell relies on opacity (shells are cut away instead)', seeThrough.length === 0, seeThrough.slice(0, 5).join(', '));
+  const levelUncut = model.parts.filter(p => p.showsLevel && !p.cutaway).map(p => p.id);
+  check('every shell that shows a level is cut away', levelUncut.length === 0, levelUncut.slice(0, 5).join(', '));
+  const containers = new Set(drawn.filter(c => c.containedBy).map(c => c.containedBy!));
+  const closedContainers = [...containers].filter(id => {
+    const own = model.parts.filter(p => p.componentId === id && !p.id.startsWith('pad:'));
+    return own.length > 0 && !own.some(p => p.cutaway);
+  });
+  check(`every component something stands inside is cut away (${containers.size})`, closedContainers.length === 0, closedContainers.join(', '));
+  const CUT_TYPES = new Set(['building', 'vessel', 'reactorVessel', 'tank', 'heatExchanger', 'condenser', 'coreBarrel', 'crossVessel']);
+  const wrongCut = model.parts.filter(p => p.cutaway && p.componentId && !CUT_TYPES.has(plant.components.get(p.componentId)!.type))
+    .map(p => `${p.id} (${plant.components.get(p.componentId!)!.type})`);
+  check('only shells are cut (no pipe, pump, valve, turbine, pool or electrical part)', wrongCut.length === 0, wrongCut.slice(0, 5).join(', '));
+  const cutWrongly = model.parts.filter(p => p.cutaway && (p.material === 'fuel' || p.shape === 'tube' || p.shape === 'surface')).map(p => p.id);
+  check('fuel, pipe runs and water surfaces are never cut', cutWrongly.length === 0, cutWrongly.slice(0, 5).join(', '));
+  const badWhole = model.parts.filter(p => (p.cutawayWhole || p.cutawayCentre) && !p.cutaway).map(p => p.id)
+    .concat(model.parts.filter(p => p.cutawayWhole && !p.cutawayCentre).map(p => `${p.id} (no centre)`));
+  check('cutawayWhole / cutawayCentre only with cutaway, and a whole-hidden piece names its centre', badWhole.length === 0, badWhole.slice(0, 5).join(', '));
+  const vesselShells = model.parts.filter(p => p.id.endsWith(':shell') && p.componentId &&
+    ['vessel', 'reactorVessel', 'tank', 'heatExchanger', 'condenser', 'building', 'crossVessel'].includes(plant.components.get(p.componentId)!.type));
+  check(`every vessel, tank, HX, condenser, building and cross-vessel shell is cut (${vesselShells.length})`,
+    vesselShells.every(p => p.cutaway), vesselShells.filter(p => !p.cutaway).map(p => p.id).slice(0, 5).join(', '));
   check('ground: terrain when the plant has one, else a flat plane round the plant',
     plant.terrain ? model.ground.terrain === plant.terrain && !model.ground.flat
       : !!model.ground.flat && model.ground.flat.x0 < model.bounds.min.x && model.ground.flat.x1 > model.bounds.max.x &&
@@ -375,8 +400,8 @@ checkPlant('Spent-fuel pool level, piped (terrain, sunken pool, sea tank)', '../
   const plant = loadPlant('../src/presets/w4loop.json');
   const model = buildScene3D(plant);
   const shells = model.parts.filter(p => p.componentId && plant.components.get(p.componentId)?.type === 'building');
-  check(`every building shell is see-through and roofed (${shells.length})`, shells.length > 0 && shells.every(p =>
-    p.opacity !== undefined && p.opacity < 1 &&
+  check(`every building shell is cut away, opaque and roofed (${shells.length})`, shells.length > 0 && shells.every(p =>
+    p.cutaway === true && p.opacity === undefined &&
     (p.shape === 'box' ? p.roof === true : p.shape === 'cylinder' && p.capEnd === 'flat' && p.capBase === 'open')));
   const sim = createSimulationFromPlant(plant);
   const colours = partColors(buildScene3D(plant), plant, sim);
@@ -386,6 +411,25 @@ checkPlant('Spent-fuel pool level, piped (terrain, sunken pool, sea tank)', '../
   const flagged = model.parts.filter(p => p.showsLevel).map(p => p.id);
   check('vessel shells show levels, pipe runs do not', flagged.includes('pzr-1:shell') &&
     !model.parts.some(p => p.showsLevel && p.shape === 'tube'));
+}
+{
+  console.log('\nCutaway: the Xe-100 RCCS standpipe ring and the reactor internals');
+  const plant = loadPlant('../src/presets/xe100.json');
+  const model = buildScene3D(plant);
+  const tubes = model.parts.filter(p => /:tube\d+$/.test(p.id));
+  const ringIds = new Set(tubes.map(p => p.componentId!));
+  check(`the ring's standpipes are hidden whole about their ring's centre (${tubes.length} in ${ringIds.size} ring(s))`,
+    tubes.length > 0 && tubes.every(p => {
+      const c = plant.components.get(p.componentId!)!;
+      return p.cutaway && p.cutawayWhole && !!p.cutawayCentre &&
+        Math.abs(p.cutawayCentre.x - c.position.x) < 1e-9 && Math.abs(p.cutawayCentre.y - c.position.y) < 1e-9;
+    }));
+  const headers = model.parts.filter(p => /:header\d$/.test(p.id) && ringIds.has(p.componentId!));
+  check(`the ring headers are cut (${headers.length})`, headers.length > 0 && headers.every(p => p.cutaway && !p.cutawayWhole));
+  const rv = model.parts.find(p => p.componentId && plant.components.get(p.componentId)?.type === 'reactorVessel' && p.id.endsWith(':shell'));
+  check('the reactor vessel shell is cut', !!rv?.cutaway);
+  const fuel = model.parts.filter(p => p.material === 'fuel');
+  check(`no fuel part is cut (${fuel.length})`, fuel.length > 0 && fuel.every(p => !p.cutaway));
 }
 for (const f of fs.readdirSync(path.join(HERE, '../src/presets')).filter(f => f.endsWith('.json'))) {
   if (['xe100.json', 'pwr.json', 'w4loop.json'].includes(f)) continue;

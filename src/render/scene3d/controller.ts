@@ -41,6 +41,8 @@ export class Scene3DController {
   private press: { id: number; x: number; y: number } | null = null;
   private plant: PlantState | null = null;
   private insets = { left: 0, top: 0, right: 0, bottom: 0 };
+  /** Cutaway width the player chose, if any (null: the renderer's default). */
+  private cutawayDeg: number | null = null;
 
   /** Wall time of the last 3D frame (model sync + colours + render), ms. */
   public lastFrameMs = 0;
@@ -76,6 +78,7 @@ export class Scene3DController {
         try {
           const view = new mod.View3D(container);
           view.setInsets(this.insets);
+          if (this.cutawayDeg !== null) view.setCutawayAngle(this.cutawayDeg);
           this.container = container;
           this.attachPointer(container);
           return view;
@@ -117,6 +120,12 @@ export class Scene3DController {
 
   zoomBy(factor: number): void {
     this.view?.zoomBy(factor);
+  }
+
+  /** Width of the wedge cut out of shells, degrees (kept until the renderer loads). */
+  setCutawayAngle(degrees: number): void {
+    this.cutawayDeg = degrees;
+    this.view?.setCutawayAngle(degrees);
   }
 
   /** The renderer, for debugging and probes. */

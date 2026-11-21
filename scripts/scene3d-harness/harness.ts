@@ -53,12 +53,30 @@ function terrain(): TerrainSpec {
 
 function fixtureA(): Scene3DModel {
   const parts: Part3D[] = [
-    // Containment building: open-bottomed concrete shell with a domed roof, see-through, with a wall
-    { id: 'cont', shape: 'cylinder', componentId: 'containment', material: 'concrete', opacity: 0.25,
+    // Containment building: open-bottomed concrete shell with a domed roof and a thick wall, cut away
+    { id: 'cont', shape: 'cylinder', componentId: 'containment', material: 'concrete', cutaway: true,
       base: v(0, 0, 0), axis: UP, length: 22, radius: 14, capBase: 'open', capEnd: 'dome', wall: 0.8 },
-    // Reactor vessel inside it: vertical, both heads domed, see-through
-    { id: 'rpv', shape: 'cylinder', componentId: 'rpv', material: 'steel', opacity: 0.35,
+    // Reactor vessel inside it: vertical, both heads domed, cut away, showing a level (a liquid surface in its domed head)
+    { id: 'rpv', shape: 'cylinder', componentId: 'rpv', material: 'steel', cutaway: true, showsLevel: true,
       base: v(0, 0, 3), axis: UP, length: 10, radius: 2.5, capBase: 'dome', capEnd: 'dome', color: { kind: 'flowNode', nodeId: 'rpv' } },
+    // Core barrel in the vessel: open-ended thin-walled shell, cut (with section faces)
+    { id: 'barrel', shape: 'cylinder', componentId: 'rpv', material: 'steel', cutaway: true,
+      base: v(0, 0, 3.5), axis: UP, length: 6, radius: 1.9, capBase: 'open', capEnd: 'open', wall: 0.08 },
+    // A ring of standpipes round the containment's east side, hidden a pipe at a time, and its cut header
+    ...Array.from({ length: 24 }, (_, k): Part3D => {
+      const th = (2 * Math.PI * (k + 0.5)) / 24;
+      return { id: `ring${k}`, shape: 'cylinder', componentId: 'ring', material: 'steel', cutaway: true, cutawayWhole: true,
+        cutawayCentre: { x: -30, y: -20 }, base: v(-30 + 5 * Math.cos(th), -20 + 5 * Math.sin(th), 0), axis: UP, length: 6, radius: 0.25 };
+    }),
+    { id: 'ring-header', shape: 'cylinder', componentId: 'ring', material: 'steel', cutaway: true,
+      base: v(-30, -20, 5.4), axis: UP, length: 0.6, radius: 5.25, capBase: 'open', capEnd: 'open', wall: 0.5 },
+    { id: 'ring-held', shape: 'cylinder', componentId: 'ring-held', material: 'steel', base: v(-30, -20, 0), axis: UP, length: 5, radius: 2, capEnd: 'dome' },
+    // Roofed rectangular building, yawed, cut (box section faces), showing a level
+    { id: 'hall', shape: 'box', componentId: 'hall', material: 'concrete', cutaway: true, showsLevel: true, roof: true,
+      center: v(12, 32, 5), size: v(18, 12, 10), wall: 0.6, yaw: 0.3, color: { kind: 'flowNode', nodeId: 'hall' } },
+    // Horizontal drum showing a level (its liquid surface is a band closed by half-ellipses), cut
+    { id: 'drum', shape: 'cylinder', componentId: 'drum', material: 'steel', cutaway: true, showsLevel: true,
+      base: v(-10, -40, 3), axis: v(1, 0, 0), length: 10, radius: 2, capBase: 'dome', capEnd: 'dome', color: { kind: 'flowNode', nodeId: 'drum' } },
     // Core inside the vessel
     { id: 'core', shape: 'cylinder', componentId: 'rpv', material: 'fuel',
       base: v(0, 0, 4), axis: UP, length: 4, radius: 1.6, color: { kind: 'fuel', componentId: 'rpv' } },
@@ -80,7 +98,7 @@ function fixtureA(): Scene3DModel {
     // Pool: walls-only concrete box with a water surface
     { id: 'pool', shape: 'box', componentId: 'pool', material: 'concrete',
       center: v(-30, 15, 3), size: v(16, 10, 6), wall: 0.6 },
-    { id: 'pool-water', shape: 'surface', componentId: 'pool', material: 'water', color: { kind: 'flowNode', nodeId: 'pool' },
+    { id: 'pool-water', shape: 'surface', componentId: 'pool', material: 'water', color: { kind: 'flowNode', nodeId: 'pool' }, opacity: 0.7,
       outline: [v(-37.4, 10.6, 4.8), v(-22.6, 10.6, 4.8), v(-22.6, 19.4, 4.8), v(-37.4, 19.4, 4.8)] },
     // Yawed transformer box and a scaffold box
     { id: 'xfmr', shape: 'box', componentId: 'xfmr', material: 'electrical',
@@ -166,8 +184,13 @@ const harness = {
       ['pipe1', { r: 0.95, g: 0.3, b: 0.25, glow: 0 }],
       ['pool-water', { r: 0.2, g: 0.75, b: 0.8, glow: 0 }],
       ['tank', { r: 0.9, g: 0.85, b: 0.2, glow: 0.3 }],
+      // Levels: the vessel two-thirds full (surface in the upper head region), the hall's sump, the drum half full
+      ['rpv', { r: 0.95, g: 0.95, b: 0.9, glow: 0, liquid: { fraction: 0.85, r: 0.15, g: 0.35, b: 0.8 } }],
+      ['hall', { r: 0.75, g: 0.7, b: 0.72, glow: 0, liquid: { fraction: 0.15, r: 0.2, g: 0.45, b: 0.85 } }],
+      ['drum', { r: 0.95, g: 0.9, b: 0.7, glow: 0, liquid: { fraction: 0.5, r: 0.15, g: 0.4, b: 0.85 } }],
     ]);
   },
+  setCutaway: (deg: number) => view.setCutawayAngle(deg),
   rest() { colors = new Map(); },
   modelB() { model = fixtureB(); view.setModel(model); },
   modelA() { model = fixtureA(); view.setModel(model); },
