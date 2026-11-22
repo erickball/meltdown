@@ -170,8 +170,8 @@ export interface PartColor {
    * Only on a part that `showsLevel`, holding liquid with a space above it:
    * the liquid fills `fraction` (0..1) of the part's height from its lowest
    * point and has this sRGB colour; r/g/b above are then the space above.
-   * The renderer paints the shell below that height in this colour, inside
-   * and out, and lays a liquid surface across the shell's inside there.
+   * The renderer paints the shell's inside below that height in this colour
+   * and lays a liquid surface across the shell's inside there.
    */
   liquid?: { fraction: number; r: number; g: number; b: number };
   /** Only on a surface part: the absolute height it stands at now (omitted: where the model put it). */

@@ -32,8 +32,12 @@
  * ring (`cutawayWhole`) are hidden whole instead while their centre is in
  * the wedge. Picking ignores a hit in a shell's wedge.
  *
+ * A cut shell wears its own material (steel, concrete) outside and shows
+ * what it holds - the live fluid colour - only on its inside, seen through
+ * the wedge: the back of a thin shell, the inner skin of a thick wall.
+ *
  * LIQUID. A shell that shows a level is painted in the liquid's colour
- * below it (inside and out, by world height) and gets a translucent liquid
+ * below it (on its inside, by world height) and gets a translucent liquid
  * surface across its inside at that height: for upright bodies of
  * revolution the section of the drawn inner surface, for horizontal
  * cylinders and boxes their plan section, cut by the shell's wedge like the
@@ -205,6 +209,13 @@ function checkFinite(v: Vec3, what: string): void {
 // ---------------------------------------------------------------------------
 // Geometry builders. Each returns a geometry in three's axes, world placed.
 
+/**
+ * Per-vertex flag, 1 on a surface that faces a shell's inside (a thick
+ * wall's inner skin). A cut shell shows what it holds there and its own
+ * material everywhere else (see CUTAWAY in the file comment).
+ */
+const INSIDE_ATTR = 'aInside';
+
 /** A point of a revolved profile: radius, height along the axis, and the outward normal in the (r, h) plane. */
 interface ProfilePoint { r: number; h: number; nr: number; nh: number }
 
@@ -214,15 +225,17 @@ interface ProfilePoint { r: number; h: number; nr: number; nh: number }
  * right of the direction of travel in (r, h) - (dh, -dr) - faces outward,
  * the LatheGeometry convention whose winding this copies.
  */
-function revolve(strips: ProfilePoint[][], segments: number): THREE.BufferGeometry {
+function revolve(strips: ProfilePoint[][], segments: number, insideStrip?: boolean[]): THREE.BufferGeometry {
   const positions: number[] = [];
+  const inside: number[] = [];
   const normals: number[] = [];
   const uvs: number[] = [];
   const indices: number[] = [];
-  for (const strip of strips) {
+  for (const [k, strip] of strips.entries()) {
     if (strip.length < 2) continue;
     const n = strip.length;
     const start = positions.length / 3;
+    const isInside = insideStrip?.[k] ? 1 : 0;
     for (let i = 0; i <= segments; i++) {
       const phi = (i / segments) * Math.PI * 2;
       const s = Math.sin(phi), c = Math.cos(phi);
@@ -232,6 +245,7 @@ function revolve(strips: ProfilePoint[][], segments: number): THREE.BufferGeomet
         const len = Math.hypot(p.nr, p.nh);
         normals.push((p.nr / len) * s, p.nh / len, (p.nr / len) * c);
         uvs.push(i / segments, j / (n - 1));
+        inside.push(isInside);
       }
     }
     for (let i = 0; i < segments; i++) {
@@ -249,6 +263,7 @@ function revolve(strips: ProfilePoint[][], segments: number): THREE.BufferGeomet
   g.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
   g.setAttribute('normal', new THREE.Float32BufferAttribute(normals, 3));
   g.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+  g.setAttribute(INSIDE_ATTR, new THREE.Float32BufferAttribute(inside, 1));
   return g;
 }
 
@@ -341,7 +356,10 @@ function cylinderGeometry(p: CylinderPart): CylinderBuild {
     if (capBase === 'open') strips.push(line(r0, 0, R0, 0, false));
   }
 
-  const g = revolve(strips, CYL_SEGMENTS);
+  // The inner skin faces what the shell holds; the rims across open ends are wall
+  const insideStrip = strips.map((_, k) => k >= innerFrom
+    && !(capEnd === 'open' && k === innerFrom) && !(capBase === 'open' && k === strips.length - 1));
+  const g = revolve(strips, CYL_SEGMENTS, insideStrip);
   const axis = unitThree(p.axis, `cylinder ${p.id} axis`);
   g.applyQuaternion(new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 1, 0), axis));
   g.translate(...toThree(p.base).toArray());
@@ -519,6 +537,17 @@ function boxGeometry(p: BoxPart): THREE.BufferGeometry {
       return b;
     });
     g = merge(geoms, `box ${p.id}`);
+    // A face on the box's outer boundary is wall seen from outside; every
+    // other face (the walls' inner sides, the floor's top) faces the inside
+    const pos = g.getAttribute('position'), nrm = g.getAttribute('normal');
+    const half = [sx / 2, sz / 2, sy / 2];
+    const inside = new Float32Array(pos.count);
+    for (let i = 0; i < pos.count; i++) {
+      const out = pos.getX(i) * nrm.getX(i) + pos.getY(i) * nrm.getY(i) + pos.getZ(i) * nrm.getZ(i);
+      const edge = half[0] * Math.abs(nrm.getX(i)) + half[1] * Math.abs(nrm.getY(i)) + half[2] * Math.abs(nrm.getZ(i));
+      inside[i] = out < edge - w / 2 ? 1 : 0;
+    }
+    g.setAttribute(INSIDE_ATTR, new THREE.Float32BufferAttribute(inside, 1));
   } else {
     g = new THREE.BoxGeometry(sx, sz, sy);
   }
@@ -776,11 +805,20 @@ const NO_LEVEL = -1e30;
  * Both test the fragment's world position, so they need no geometry.
  */
 function installPartShader(mat: THREE.MeshStandardMaterial, level: LevelUniforms | undefined,
-                           cut: { shared: CutShared; axis: { value: THREE.Vector2 } } | undefined): void {
+                           cut: { shared: CutShared; axis: { value: THREE.Vector2 }; shell?: { value: THREE.Color } } | undefined): void {
   if (!level && !cut) return;
+  const shell = cut?.shell;
   mat.onBeforeCompile = (shader) => {
     let fragDecl = 'varying vec3 vPartWorld;';
     let fragMain = '';
+    let vertDecl = 'varying vec3 vPartWorld;';
+    let vertMain = 'vPartWorld = (modelMatrix * vec4(transformed, 1.0)).xyz;';
+    if (shell) {
+      shader.uniforms.uShell = shell;
+      fragDecl += '\nuniform vec3 uShell;\nvarying float vPartInside;';
+      vertDecl += `\nattribute float ${INSIDE_ATTR};\nvarying float vPartInside;`;
+      vertMain += `\nvPartInside = ${INSIDE_ATTR};`;
+    }
     if (level) {
       shader.uniforms.uLevelY = level.uLevelY;
       shader.uniforms.uLiquid = level.uLiquid;
@@ -797,17 +835,20 @@ function installPartShader(mat: THREE.MeshStandardMaterial, level: LevelUniforms
         '  if (dot(cutD, cutE) > uCutCos * length(cutD) * length(cutE)) discard;';
     }
     shader.vertexShader = shader.vertexShader
-      .replace('#include <common>', '#include <common>\nvarying vec3 vPartWorld;')
-      .replace('#include <project_vertex>', '#include <project_vertex>\nvPartWorld = (modelMatrix * vec4(transformed, 1.0)).xyz;');
+      .replace('#include <common>', `#include <common>\n${vertDecl}`)
+      .replace('#include <project_vertex>', `#include <project_vertex>\n${vertMain}`);
     shader.fragmentShader = shader.fragmentShader
       .replace('#include <common>', `#include <common>\n${fragDecl}`)
       .replace('void main() {', `void main() {${fragMain}`);
-    if (level) {
-      shader.fragmentShader = shader.fragmentShader
-        .replace('#include <color_fragment>', '#include <color_fragment>\nif (vPartWorld.y < uLevelY) diffuseColor.rgb = uLiquid;');
-    }
+    // The material's colour is the contents' (the space's); the liquid's
+    // below the level. A cut shell shows them on its inside only - a thin
+    // shell's back, a thick wall's inner skin - and its own wall outside
+    const paint = (level ? 'if (vPartWorld.y < uLevelY) diffuseColor.rgb = uLiquid;' : '')
+      + (shell ? '\nif (gl_FrontFacing && vPartInside < 0.5) diffuseColor.rgb = uShell;' : '');
+    shader.fragmentShader = shader.fragmentShader
+      .replace('#include <color_fragment>', `#include <color_fragment>\n${paint}`);
   };
-  mat.customProgramCacheKey = () => `scene3d-part-${level ? 'L' : ''}${cut ? 'C' : ''}`;
+  mat.customProgramCacheKey = () => `scene3d-part-${level ? 'L' : ''}${cut ? 'C' : ''}${shell ? 'S' : ''}`;
 }
 
 export class View3D {
@@ -1403,13 +1444,19 @@ export class View3D {
     }
     const cut = part.cutaway ? this.cutRecord(part, cylBuild) : undefined;
     const perFragmentCut = cut && !cut.wholeAt ? { shared: this.cutShared, axis: { value: cut.axis } } : undefined;
+    // The shell itself is drawn in its own material outside, its contents' colours inside
+    const shellCut = perFragmentCut && { ...perFragmentCut, shell: { value: rest } };
+    if (shellCut && !geometry.getAttribute(INSIDE_ATTR)) {
+      // A thin shell: no inner skin of its own, its inside is its back
+      geometry.setAttribute(INSIDE_ATTR, new THREE.Float32BufferAttribute(new Float32Array(geometry.getAttribute('position').count), 1));
+    }
     const mat = new THREE.MeshStandardMaterial({
       color: rest, roughness: look.roughness, metalness: look.metalness,
       // A cut shell is seen from inside through its wedge
       side: open || translucent || perFragmentCut ? THREE.DoubleSide : THREE.FrontSide,
       transparent: translucent, opacity, depthWrite: !translucent,
     });
-    installPartShader(mat, level?.uniforms, perFragmentCut);
+    installPartShader(mat, level?.uniforms, shellCut);
     const mesh = new THREE.Mesh(geometry, mat);
     mesh.castShadow = part.material !== 'water' && !translucent;   // updateCutaway decides for a cut shell
     mesh.receiveShadow = true;
