@@ -56,6 +56,7 @@ const TESTS: TestDef[] = [
   { file: 'scripts/check-pebble-spill.ts', fast: false },
   { file: 'scripts/check-core-barrel.ts', fast: true },
   { file: 'scripts/check-vessel-steel-mass.ts', fast: true },
+  { file: 'scripts/check-radiant-overlap.ts', fast: true },
   { file: 'scripts/check-pebble-packing.ts', fast: true },
   { file: 'scripts/check-exchange-flow.ts', fast: true },
   { file: 'scripts/test-slow-mode.ts', fast: false },

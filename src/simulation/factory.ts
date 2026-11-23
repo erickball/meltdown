@@ -5351,8 +5351,40 @@ function createRadiantSurfaceConnections(plantState: PlantState, state: Simulati
     const innerEmissivity = panelEncloses ? surface.facingEmissivity : surface.emissivity;
     const outerEmissivity = panelEncloses ? surface.emissivity : surface.facingEmissivity;
 
+    // Radiation only happens where the two cylinders actually face each
+    // other. A surface that reaches past what it faces would otherwise
+    // exchange over metal that is not there - and because both ends move
+    // independently (a vessel re-sourced from a drawing, a panel bank
+    // re-stacked), a declared height that matched once will not stay matched.
+    // So the exchange runs over the vertical OVERLAP, and says so when that
+    // is less than the surface declares.
+    const extent = (c: any): [number, number] | undefined =>
+      typeof c?.elevation === 'number' && c?.height > 0
+        ? [c.elevation, c.elevation + c.height] : undefined;
+    const own = extent(component);
+    const facing = extent(facingComp);
+    let exchangeHeight = surface.height;
+    if (own && facing) {
+      const overlap = Math.min(own[1], facing[1]) - Math.max(own[0], facing[0]);
+      if (!(overlap > 0)) {
+        console.error(
+          `[Factory] '${id}' spans ${own[0].toFixed(2)}-${own[1].toFixed(2)} m and ` +
+          `'${surface.facesComponentId}' spans ${facing[0].toFixed(2)}-${facing[1].toFixed(2)} m - ` +
+          `they do not overlap vertically, so they cannot radiate to each other. The heat path ` +
+          `this surface was built for does not exist.`);
+        continue;
+      }
+      if (overlap < surface.height - 1e-9) {
+        exchangeHeight = overlap;
+        console.log(
+          `[Factory] Radiant surface '${id}': declared ${surface.height.toFixed(2)} m but only ` +
+          `${overlap.toFixed(2)} m of it faces '${surface.facesComponentId}' ` +
+          `(${facing[0].toFixed(2)}-${facing[1].toFixed(2)} m) - exchanging over the overlap`);
+      }
+    }
+
     const exchangeArea = concentricGrayBodyArea(
-      innerRadius, outerRadius, surface.height, innerEmissivity, outerEmissivity);
+      innerRadius, outerRadius, exchangeHeight, innerEmissivity, outerEmissivity);
 
     state.thermalConnections.push({
       id: `radiation-${surface.facesComponentId}-${id}`,
@@ -5363,7 +5395,7 @@ function createRadiantSurfaceConnections(plantState: PlantState, state: Simulati
     });
 
     console.log(
-      `[Factory] Radiant surface '${id}': ${surface.height.toFixed(1)} m x ` +
+      `[Factory] Radiant surface '${id}': ${exchangeHeight.toFixed(1)} m x ` +
       `${surface.diameter.toFixed(2)} m dia facing '${surface.facesComponentId}' ` +
       `(${(2 * facingRadius!).toFixed(2)} m dia), ${exchangeArea.toFixed(1)} m2 effective`
     );

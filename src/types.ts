@@ -142,11 +142,14 @@ export interface RadiantSurface {
   facesComponentId: string;
   /** Diameter of this cylindrical surface (m). */
   diameter: number;
-  /** Vertical extent of the exchange (m). */
+  /**
+   * Vertical extent of the exchange (m). Clamped to the overlap with what it
+   * faces: a surface cannot radiate over metal that is not there.
+   */
   height: number;
-  /** Emissivity of this surface (0-1). Painted/oxidised steel is ~0.9. */
+  /** Emissivity of this surface (0-1). Painted/oxidised steel is 0.6-0.9. */
   emissivity: number;
-  /** Emissivity of the facing wall (0-1). Oxidised carbon steel is ~0.8. */
+  /** Emissivity of the facing wall (0-1). Oxidised carbon steel is 0.7-0.8. */
   facingEmissivity: number;
   /** Metal thickness (m) - sets this surface's thermal mass. */
   thickness: number;
