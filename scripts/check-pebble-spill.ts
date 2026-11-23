@@ -31,7 +31,10 @@ import { applyScriptedBurst } from '../src/simulation/operators/burst-operator';
 import {
   beverlooMassFlow, heapGeometry, pebbleSpillFlows, pebbleHeapStates,
 } from '../src/simulation/operators/pebble-spill';
-import { pebbleMass, fallingColumnSection } from '../src/render/pebble-spill-fx';
+import {
+  pebbleMass, fallingColumnSection, drawnPebbleDiameter, pebbleRimColor,
+} from '../src/render/pebble-spill-fx';
+import { getFuelColor } from '../src/render/colors';
 import { relocatedFuelFraction } from '../src/simulation/operators/corium';
 import { pieceFraction } from '../src/simulation/operators/rate-operators';
 import { GraphiteOxidationRateOperator } from '../src/simulation/operators/graphite-oxidation';
@@ -236,6 +239,26 @@ console.log(`Pebble spill check on ${path.basename(PRESET)}`);
     'a long fall necks the column to exactly one pebble across, never thinner');
   check(atFloor.fill < 0.2,
     `and strings the pebbles out with gaps instead (${(atFloor.fill * 100).toFixed(0)}% packed)`);
+
+  // The one exaggeration in the drawing: pebbles at 2x, uniformly, so they
+  // still scale with the camera. The cone and the column width stay real.
+  check(Math.abs(drawnPebbleDiameter(f.pebbleDiameter) - 2 * f.pebbleDiameter) < 1e-12,
+    `a pebble is drawn at twice life size (${(drawnPebbleDiameter(f.pebbleDiameter) * 1000).toFixed(0)} mm ` +
+    `for a ${(f.pebbleDiameter * 1000).toFixed(0)} mm pebble)`);
+  check(Math.abs(sec(speed).diameter - f.orificeDiameter) < 1e-12,
+    'and the exaggeration does not touch the column width or the cone');
+
+  // The rim must stay the pebbles' own colour: a fixed dark rim is most of a
+  // small cone, which turned a zoomed-out heap into the outline colour
+  const hot = getFuelColor(1200);
+  const rim = pebbleRimColor(hot);
+  const rgb = (css: string) => (css.match(/\d+/g) ?? []).map(Number);
+  const [hr, hg, hb] = rgb(hot), [rr, rg2, rb] = rgb(rim);
+  console.log(`  rim: ${hot} -> ${rim}`);
+  check(rr < hr && rr > 0, 'the rim is a darkened pebble colour, not black');
+  check(hr > hb ? rr > rb : true, 'and keeps the pebbles\' hue rather than going grey');
+  check(!(rr === rg2 && rg2 === rb) || hr === hg,
+    'a coloured pebble does not get a grey rim');
 
   // The heap the view draws is the cone the heap's own cooling uses
   const heaps = pebbleHeapStates(sim.state);
