@@ -444,6 +444,22 @@ export interface ReactorVesselComponent extends ComponentBase {
   barrelThickness: number;  // Core barrel wall thickness (m)
   barrelBottomGap: number;  // Gap from lower head to barrel bottom (m)
   barrelTopGap: number;     // Gap from upper head to barrel top (m)
+  // Stated steel weights, when the vessel's design documents give them.
+  //
+  // A wall thermal node's heat capacity is otherwise its drawn surface times
+  // its PRESSURE wall, and a real vessel carries a great deal of steel that
+  // thickness never sees: flanges, nozzle reinforcements, shell tapers, the
+  // bolted closure. On a transient where the vessel is the heat sink, that
+  // steel is the answer. Where the weight is a published number, state it
+  // here and the node uses it; the wall thickness keeps its own job, setting
+  // the conduction length and the pressure rating.
+  shellSteelMass?: number;  // Pressure-boundary steel, less the closure (kg)
+  // A removable top closure, carried as its own thermal node (`<id>-head`)
+  // rather than lumped into the shell. It stands above the core, over the
+  // upper plenum, and - unlike the shell - is not what a cavity cooling
+  // system's panels face, so lumping it in would let them cool it.
+  headSteelMass?: number;   // Top head / closure steel (kg)
+  headThickness?: number;   // Closure plate thickness (m), for its conduction lag
   // Reference to contained core barrel component
   coreBarrelId?: string;    // ID of CoreBarrel component inside this vessel
   // Legacy fields for save file migration (will be removed after migration)

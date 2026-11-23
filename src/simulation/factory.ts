@@ -5057,9 +5057,14 @@ function createWallThermalNodes(plantState: PlantState, state: SimulationState):
       }
       case 'reactorVessel': {
         // Cylindrical shell + upper head; the lower head has its own node
-        // when a core is present (corium relocation) - avoid double counting
+        // when a core is present (corium relocation) - avoid double counting.
+        //
+        // A vessel that states a closure weight (headSteelMass) carries the
+        // head as its OWN node instead, so the head's area comes off the
+        // shell here rather than being counted in both.
         const r = comp.innerDiameter / 2;
-        area = Math.PI * comp.innerDiameter * comp.height + 2 * Math.PI * r * r;
+        area = Math.PI * comp.innerDiameter * comp.height;
+        if (!(comp.headSteelMass > 0)) area += 2 * Math.PI * r * r;
         thickness = wallOf(id, component)?.thickness ?? 0;
         break;
       }
@@ -5124,6 +5129,25 @@ function createWallThermalNodes(plantState: PlantState, state: SimulationState):
       mass = area * thickness * 7850;
       cp = 490;
       conductivity = 40;
+      // A stated weight wins over the derived one. The drawn surface times
+      // the pressure wall misses every flange, nozzle reinforcement and
+      // shell taper the vessel actually carries, and on a transient where
+      // the vessel IS the heat sink that steel is most of the answer. Only
+      // the heat capacity changes: the areas below stay geometric, because
+      // they are what the fluid and the cavity see, and characteristicLength
+      // stays the real wall, because that is what heat has to cross.
+      const stated = comp.shellSteelMass;
+      if (stated !== undefined) {
+        if (!(stated > 0)) {
+          throw new Error(
+            `[Factory] '${id}': shellSteelMass is ${stated} - a stated steel weight must be ` +
+            `a positive mass in kg.`);
+        }
+        console.log(`[Factory] ${id}: wall node takes its stated ${(stated / 1000).toFixed(1)} t ` +
+          `of steel over the ${(mass / 1000).toFixed(1)} t its drawn ${(thickness * 1000).toFixed(0)} mm ` +
+          `wall would give (x${(stated / mass).toFixed(2)})`);
+        mass = stated;
+      }
     }
 
     state.thermalNodes.set(`${id}-wall`, {
@@ -5179,6 +5203,54 @@ function createWallThermalNodes(plantState: PlantState, state: SimulationState):
       characteristicDiameter: faceDiameter,
     });
     created++;
+
+    // A stated closure gets its own node. It sits over the upper plenum and
+    // faces the cavity above the vessel, and it is deliberately NOT part of
+    // the shell: cavity cooling panels are declared against the shell wall,
+    // and a head lumped in with it would be cooled by panels it never sees.
+    const headMass = comp.headSteelMass;
+    if (component.type === 'reactorVessel' && headMass !== undefined) {
+      if (!(headMass > 0)) {
+        throw new Error(
+          `[Factory] '${id}': headSteelMass is ${headMass} - a stated steel weight must be ` +
+          `a positive mass in kg.`);
+      }
+      const r = comp.innerDiameter / 2;
+      const headArea = 2 * Math.PI * r * r;
+      // The closure's own plate thickness where it is known. It is a much
+      // thicker forging than the shell - a flat bolted cover is sized by
+      // bending, not hoop stress - so its lag is its own. Falls back to the
+      // shell wall, which only makes the head respond faster than it should.
+      const headThickness = comp.headThickness ?? thickness;
+      state.thermalNodes.set(`${id}-head`, {
+        id: `${id}-head`,
+        label: `${component.label || id} head`,
+        temperature: startTemperature,
+        mass: headMass,
+        specificHeat: cp,
+        thermalConductivity: conductivity,
+        characteristicLength: headThickness,
+        surfaceArea: headArea,
+        heatGeneration: 0,
+        maxTemperature: 1700,
+      });
+      // Inner face on the vessel's own gas, outer face on the cavity
+      state.convectionConnections.push({
+        id: `convection-${id}-head`,
+        thermalNodeId: `${id}-head`,
+        flowNodeId: id,
+        surfaceArea: headArea,
+        characteristicDiameter: comp.innerDiameter,
+      });
+      state.convectionConnections.push({
+        id: `convection-${id}-head-outer`,
+        thermalNodeId: `${id}-head`,
+        flowNodeId: outerFluid,
+        surfaceArea: headArea,
+        characteristicDiameter: comp.innerDiameter,
+      });
+      created++;
+    }
   }
   if (created > 0) {
     console.log(`[Factory] Wall thermal nodes: policy '${policy}' created ${created}`);
