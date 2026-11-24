@@ -1559,9 +1559,28 @@ export class OtsgLedgerCheckOperator implements ConstraintOperator {
    *  from the feed it then sees; this drives a report, never a rate, so the
    *  cost of re-learning is a log line.) */
   private feedFloor = new Map<string, number>();
-  /** s of SIM time the cold end has to stay under the feed before it is
-   *  reported - longer than the ~90 s a built plant's initial pair takes to
-   *  settle. Zero bearing on the off-surface tier, which reports at once. */
+  /**
+   * s of SIM time a cold-end breach has to last before it is reported -
+   * longer than the ~90 s a built plant's initial pair takes to settle.
+   * Applies to BOTH references; neither reports at once.
+   *
+   * REMOVE THIS WINDOW once the economizer's cold end is anchored at the feed
+   * by construction rather than inferred from the pair. It exists only
+   * because the cold end today is read out as u_a = 2 u1 - u_f, which
+   * doubles every wobble in u1 and so grazes its limits constantly - and
+   * because the uniform-in-u profile is symmetric about its mean and cannot
+   * hold a real tube's cold-skewed distribution, which pushes the inferred
+   * cold end under the feed in states that are perfectly sound. Waiting is
+   * how those two are told from a genuine defect.
+   *
+   * Give section 1 a marched profile anchored at the feed and both reasons
+   * go away together: a cold end below the feed becomes structurally
+   * impossible, so one appearing is a real violation and should fail loudly
+   * and immediately, not after two minutes of patience. At that point this
+   * check changes character - from a patient watch on an inferred quantity
+   * to an invariant on a structural one - and the window, the running feed
+   * floor and the 50 kJ/kg margin should all go with it.
+   */
   private static readonly COLD_END_SECONDS = 120;
   /** When each bundle's cold end first went under the feed, or absent. */
   private belowFeedSince = new Map<string, number>();
