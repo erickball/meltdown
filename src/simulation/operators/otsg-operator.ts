@@ -1547,6 +1547,25 @@ export class OtsgLedgerCheckOperator implements ConstraintOperator {
   private static readonly QUIET_SECONDS = 10;
   private lastReport = new Map<string, number>();
 
+  /** J/kg - how far below the coldest feed the tube has taken the ledger's
+   *  implied COLD END has to fall before it is reported. Gross, like the two
+   *  margins above: 50 kJ/kg is about 12 K of subcooling, far outside any
+   *  transit lag between the feed arriving and the ledger seeing it. */
+  private static readonly COLD_END_MARGIN = 50e3;
+  /** The coldest feed each bundle has been given, which is the coldest water
+   *  it can be holding. A running minimum, so it only ever makes the cold-end
+   *  test MORE permissive within a session and cannot cry wolf at a tube
+   *  still holding water from a colder era. (A reloaded session re-learns it
+   *  from the feed it then sees; this drives a report, never a rate, so the
+   *  cost of re-learning is a log line.) */
+  private feedFloor = new Map<string, number>();
+  /** s of SIM time the cold end has to stay under the feed before it is
+   *  reported - longer than the ~90 s a built plant's initial pair takes to
+   *  settle. Zero bearing on the off-surface tier, which reports at once. */
+  private static readonly COLD_END_SECONDS = 120;
+  /** When each bundle's cold end first went under the feed, or absent. */
+  private belowFeedSince = new Map<string, number>();
+
   applyConstraints(state: SimulationState): SimulationState {
     for (const [id, node] of state.flowNodes) {
       const cfg = node.otsg;
@@ -1562,7 +1581,7 @@ export class OtsgLedgerCheckOperator implements ConstraintOperator {
       // disagreement the single-entry-point rule above exists to prevent.
       // Both tests below are gross - a 50 K margin and a 99.5% claim - while
       // the tangent band is 0.4% of mass, orders of magnitude inside them.
-      const { ev, water } = evaluateOtsgSections(state, id, node);
+      const { ev, water, flows } = evaluateOtsgSections(state, id, node);
 
       // The hottest thing that could have heated this steam: its own tube
       // metal, the shell gas - or whatever is flowing INTO the tube. A header
@@ -1599,17 +1618,76 @@ export class OtsgLedgerCheckOperator implements ConstraintOperator {
       // reported here as steam 129 K above its metal).
       const hotSteam = ev.sections[2].mass > 0 && excess > OtsgLedgerCheckOperator.REPORT_MARGIN;
       const overClaim = m1Claim > 0.995 && node.fluid.phase !== 'liquid';
-      if (!hotSteam && !overClaim) continue;
+
+      // (3) The ledger's implied COLD END below the coldest feed the tube has
+      // ever taken. Nothing in a once-through tube can be colder than the
+      // coldest water that entered it, so this is not a state the plant can
+      // be in - and it is the FIRST place a bad economizer shows up, because
+      // the cold end is where the pair's two moments are read out most
+      // sensitively (u_a = 2 u1 - u_f doubles any error in u1).
+      //
+      // Two different diseases produce it, and the message says so rather
+      // than guessing. The pair may genuinely have drifted. OR the pair may
+      // be fine and the SHAPE wrong: the profile is uniform in mass per unit
+      // energy, which is symmetric about its mean, and a real flooded tube is
+      // strongly cold-skewed (measured: mass-mean 777 kJ/kg over a 369-1633
+      // span whose midpoint is 1001). Fitting a symmetric shape to a skewed
+      // distribution drives the inferred cold end below anything real, with
+      // no drift needed at all. scripts/probe-otsg-wall-shape.ts separates
+      // them by reading the distribution off the tube's own metal.
+      let feedFloor = this.feedFloor.get(id);
+      if (Number.isFinite(flows.uFeed) && (feedFloor === undefined || flows.uFeed < feedFloor)) {
+        feedFloor = flows.uFeed;
+        this.feedFloor.set(id, feedFloor);
+      }
+      const s1cold = ev.sections[0];
+      const u1cold = s1cold.mass > 0 ? s1cold.hBar - ev.P * s1cold.vBar : NaN;
+      const uAImplied = 2 * u1cold - ev.sat.u_f;
+      // Not before the pair has a reference saturation to have moved away
+      // from. On the FIRST evaluation of a freshly built plant uFRef is
+      // unset, so reconcileSlug reads the profile at the current saturation
+      // and the expression is an identity - there is nothing to have drifted
+      // from, and any cold end it implies is the initial condition's own, not
+      // a defect. (A tube built full of dry steam lands a few kJ/kg under the
+      // triple point this way, which is a sliver of an economizer being asked
+      // where its cold end is rather than a profile that has gone wrong.)
+      const haveColdEnd = s1cold.mass > 0 && Number.isFinite(uAImplied)
+        && cfg.uFRef !== undefined && Number.isFinite(cfg.uFRef);
+      // Two references, because one of them is not always available. Internal
+      // energy is referenced to the triple point, so a NEGATIVE cold end is
+      // off the property surface outright, and that needs no feed to judge.
+      // Otherwise, colder than the coldest feed this tube has taken.
+      const offSurface = haveColdEnd && uAImplied < 0;
+      const belowFeed = haveColdEnd && feedFloor !== undefined
+        && uAImplied < feedFloor - OtsgLedgerCheckOperator.COLD_END_MARGIN;
+      // BOTH want persistence, for the reason the steam test beside them does:
+      // only a condition that outlasts any transient means anything here. The
+      // cold end is inferred as 2 u1 - u_f, so it doubles every wobble in u1
+      // and grazes its limits constantly. Measured: a built Xe-100 dips about
+      // 100 kJ/kg under the feed for some 90 s while its initial pair settles,
+      // and a tube built full of dry steam puts a skin of subcooled condensate
+      // a few kJ/kg under the triple point for a few seconds. Neither is a
+      // defect, and neither survives 120 s. Widening the MARGIN instead would
+      // have to swallow 100 kJ/kg and would then miss the real cases.
+      const breach = offSurface || belowFeed;
+      let since = this.belowFeedSince.get(id);
+      // Rewind can put the mark in the future; take the earlier of the two.
+      if (since !== undefined && since > state.time) { since = state.time; this.belowFeedSince.set(id, since); }
+      if (!breach) this.belowFeedSince.delete(id);
+      else if (since === undefined) { since = state.time; this.belowFeedSince.set(id, since); }
+      const coldEnd = breach && since !== undefined
+        && state.time - since >= OtsgLedgerCheckOperator.COLD_END_SECONDS;
+
+      if (!hotSteam && !overClaim && !coldEnd) continue;
       const last = this.lastReport.get(id);
       if (last !== undefined && state.time - last < OtsgLedgerCheckOperator.QUIET_SECONDS) continue;
       this.lastReport.set(id, state.time);
 
-      // The slug's own state, as the profile the pair describes: mean u,
-      // and the cold end 2 u1 - u_f it implies. A drifting pair shows up
-      // here first - as a cold end below the coldest water the plant has,
-      // or one that has climbed to saturation.
-      const s1 = ev.sections[0];
-      const u1 = s1.mass > 0 ? s1.hBar - ev.P * s1.vBar : NaN;
+      // The slug's own state, as the profile the pair describes: mean u, and
+      // the cold end 2 u1 - u_f it implies (computed for the cold-end test
+      // above, and reported here on every disease - it is where a bad
+      // economizer shows up first, whichever test caught it).
+      const u1 = u1cold;
       const where = `Node: ${(node.fluid.pressure / 1e5).toFixed(1)} bar published, ` +
         `${node.fluid.mass.toFixed(0)} kg, ` +
         `u=${(water.energy / node.fluid.mass / 1e3).toFixed(0)} kJ/kg, ` +
@@ -1625,6 +1703,24 @@ export class OtsgLedgerCheckOperator implements ConstraintOperator {
           `heating it (${(ev.sections[2].T - 273.15).toFixed(0)} C vs ` +
           `${(TWallMax - 273.15).toFixed(0)} C) at t=${state.time.toFixed(1)} s, longer than a ` +
           `depressurization transient explains. ${where}`
+        );
+      } else if (coldEnd) {
+        // Reported ahead of the over-claim, which it usually arrives with:
+        // this one names a defect, the over-claim only a symptom.
+        console.error(
+          `[OTSG] ${id}: the economizer profile's COLD END is ` +
+          `${(uAImplied / 1e3).toFixed(0)} kJ/kg at t=${state.time.toFixed(1)} s` +
+          (offSurface
+            ? `, below the triple point - not liquid water at any pressure`
+            : `, ${((feedFloor! - uAImplied) / 1e3).toFixed(0)} kJ/kg below the coldest feed ` +
+              `this tube has taken (${(feedFloor! / 1e3).toFixed(0)} kJ/kg) - no water in a ` +
+              `once-through tube can be colder than its own feed`) +
+          `, and still there ${(state.time - since!).toFixed(0)} s later` +
+          `. Either the (m1, U1) pair has drifted, ` +
+          `or the pair is right and the uniform-in-u profile cannot hold the tube's real, ` +
+          `cold-skewed distribution; probe-otsg-wall-shape.ts tells those apart.` +
+          (overClaim ? ` (The ledger also claims ${(100 * m1Claim).toFixed(1)}% of the inventory.)` : '') +
+          ` ${where}`
         );
       } else {
         console.error(
