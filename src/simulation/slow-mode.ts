@@ -308,6 +308,13 @@ function visitIntegratedState(state: SimulationState, visit: Visitor): void {
       visit(`release.${sp}`, K_PASSIVE, rel[sp] ?? 0, -Infinity, Infinity, v => { rel[sp] = v; }, '');
     }
   }
+  const atmo = state.atmosphereRelease;
+  if (atmo) {
+    const fields: Array<keyof typeof atmo> = ['totalMass', 'totalEnergy', 'steamMass', 'liquidMass'];
+    for (const f of fields) {
+      visit(`atmoRelease.${f}`, K_PASSIVE, atmo[f], -Infinity, Infinity, v => { atmo[f] = v; }, '');
+    }
+  }
   const sw = state.surfaceWater?.volumes;
   if (sw) {
     for (const [basin, vol] of sw) {

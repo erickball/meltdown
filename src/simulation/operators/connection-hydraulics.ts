@@ -819,6 +819,24 @@ export function zoneWaterEnthalpy(
 }
 
 /**
+ * Steam's share of the water a `zone` draw carries (0 = all liquid, 1 = all
+ * steam), on exactly the convention zoneWaterEnthalpy prices it at: a
+ * separated draw hands over that saturated phase, and a mixture draw hands
+ * over the node's bulk water at the node's own quality. Splitting the release
+ * book any other way would disagree with the enthalpy the same draw was
+ * billed at.
+ */
+export function zoneSteamFraction(
+  node: FlowNode, zone: 'liquid' | 'vapor' | 'mixture',
+): number {
+  if (zone === 'liquid') return 0;
+  if (zone === 'vapor') return 1;
+  const f = node.fluid;
+  if (f.phase === 'two-phase') return f.quality ?? 0;
+  return f.phase === 'vapor' ? 1 : 0;
+}
+
+/**
  * The temperature the gas in a draw leaves at: the donor's own, or a bundle
  * shell's profile value at the nozzle (DrawComposition.dTGas). The transport
  * bills the gas n·Cp at this, and the pressure solver's closure weighs it at

@@ -53,6 +53,10 @@ function makeRates(seed: { s: number }, nodeIds: string[], thermalIds: string[],
   if (opts.env) {
     r.environmentalRelease = emptyGasComposition();
     for (const k of Object.keys(r.environmentalRelease)) (r.environmentalRelease as any)[k] = rnd(seed);
+    r.atmosphereRelease = {
+      totalMass: rnd(seed) * 100, totalEnergy: rnd(seed) * 1e8,
+      steamMass: rnd(seed) * 100, liquidMass: rnd(seed) * 100,
+    };
   }
   return r;
 }
@@ -153,5 +157,6 @@ function structuredCloneRates(r: StateRates): StateRates {
   out.neutronics = { ...r.neutronics };
   if (r.neutronics.dDecayHeatPools) out.neutronics.dDecayHeatPools = [...r.neutronics.dDecayHeatPools];
   if (r.environmentalRelease) out.environmentalRelease = { ...r.environmentalRelease };
+  if (r.atmosphereRelease) out.atmosphereRelease = { ...r.atmosphereRelease };
   return out;
 }

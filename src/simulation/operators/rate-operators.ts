@@ -8,7 +8,9 @@
  * Each operator returns StateRates describing dm/dt, dU/dt, dT/dt, etc.
  */
 
-import { SimulationState, FlowNode, ConvectionConnection, FlowConnection } from '../types';
+import {
+  SimulationState, FlowNode, ConvectionConnection, FlowConnection, AtmosphereRelease,
+} from '../types';
 import {
   RateOperator,
   ConstraintOperator,
@@ -58,6 +60,7 @@ import {
   pressureAtConnection,
   zoneWaterShare,
   zoneWaterEnthalpy,
+  zoneSteamFraction,
   nodeWaterSpecificEnergy,
   drawGasTemperature,
 } from './connection-hydraulics';
@@ -1797,6 +1800,14 @@ export class NeutronicsRateOperator implements RateOperator {
 // Flow Rate Operator - Mass and Energy Transport
 // ============================================================================
 
+/** This step's boundary-release book on `rates`, created on first use. */
+function atmosphereReleaseRates(rates: StateRates): AtmosphereRelease {
+  if (!rates.atmosphereRelease) {
+    rates.atmosphereRelease = { totalMass: 0, totalEnergy: 0, steamMass: 0, liquidMass: 0 };
+  }
+  return rates.atmosphereRelease;
+}
+
 export class FlowRateOperator implements RateOperator {
   // Reusable scratch for drawCompositionAt on the per-stage pricing loop -
   // consumed within each iteration, never retained (see the `out` param).
@@ -1933,12 +1944,18 @@ export class FlowRateOperator implements RateOperator {
   ): { flowPhase: 'liquid' | 'vapor' | 'mixture'; energyFlow: number; h_up: number } {
     const priced = this.priceDraw(
       upstreamNode, upstreamElevation, absMassFlow, upstreamPhaseTolerance, upstreamOpeningHeight);
-    const { flowPhase, waterShare, waterEnthalpyFlux, h_up, gasMassInSpace, TGas } = priced;
+    const { flowPhase, waterShare, steamShare, waterEnthalpyFlux, h_up, gasMassInSpace, TGas } = priced;
     const upNcg = upstreamNode.fluid.ncg;
 
     // Water portion: mass flow * specific enthalpy of the flowing water
     const waterFlow = absMassFlow * waterShare;
     const energyFlow = absMassFlow * waterEnthalpyFlux;
+
+    // A draw into a boundary node leaves the modeled system, so what it
+    // carries has to be booked on the way out or the inventory displays
+    // cannot close: the node's loss is real, and the boundary never
+    // integrates rates to hold the other side of it.
+    const downstreamIsBoundary = state.flowNodes.get(downstreamId)?.isBoundary ?? false;
 
     // Update rates: upstream loses mass/energy, downstream gains
     const upRates = rates.flowNodes.get(upstreamId)!;
@@ -1954,6 +1971,7 @@ export class FlowRateOperator implements RateOperator {
     // species by their share of the gas mass, transported with ENTHALPY
     // (Cp - internal energy plus flow work, like the water above).
     const gasFlow = absMassFlow - waterFlow;
+    let gasEnergyFlow = 0;
     if (gasFlow > 0 && gasMassInSpace > 0 && upNcg) {
       if (!upRates.dNcg) {
         upRates.dNcg = emptyGasComposition();
@@ -1981,15 +1999,14 @@ export class FlowRateOperator implements RateOperator {
       // there: TGas is the node's temperature for every other donor.
       const Cp_ncg = mixtureCp(upNcg);
 
-      const ncgEnergyFlow = totalMolesTransferred * Cp_ncg * TGas;
-      upRates.dEnergy -= ncgEnergyFlow;
-      downRates.dEnergy += ncgEnergyFlow;
+      gasEnergyFlow = totalMolesTransferred * Cp_ncg * TGas;
+      upRates.dEnergy -= gasEnergyFlow;
+      downRates.dEnergy += gasEnergyFlow;
 
       // Gas crossing into a boundary node (atmosphere) leaves the modeled
       // system: accumulate it as the environmental release source term
       // (the boundary node itself never integrates rates)
-      const downstreamNode = state.flowNodes.get(downstreamId);
-      if (downstreamNode?.isBoundary) {
+      if (downstreamIsBoundary) {
         if (!rates.environmentalRelease) {
           rates.environmentalRelease = emptyGasComposition();
         }
@@ -1998,6 +2015,21 @@ export class FlowRateOperator implements RateOperator {
             (gasFlow * (upNcg[species] ?? 0)) / gasMassInSpace;
         }
       }
+    }
+
+    // The water and the energy that went with it, on the books the inventory
+    // displays check against: totalMass is WATER only (the gas is counted in
+    // moles by environmentalRelease, so adding its kg here would double-count
+    // it against the H2O line), and totalEnergy is the WHOLE enthalpy flux -
+    // water plus gas - because that is exactly what came off the donor's
+    // internalEnergy, which is what the energy total sums.
+    if (downstreamIsBoundary) {
+      const rel = atmosphereReleaseRates(rates);
+      const steamFlow = absMassFlow * steamShare;
+      rel.totalMass += waterFlow;
+      rel.steamMass += steamFlow;
+      rel.liquidMass += waterFlow - steamFlow;
+      rel.totalEnergy += energyFlow + gasEnergyFlow;
     }
     return { flowPhase, energyFlow, h_up };
   }
@@ -2016,8 +2048,8 @@ export class FlowRateOperator implements RateOperator {
     absMassFlow: number,
     upstreamPhaseTolerance: number | undefined,
     upstreamOpeningHeight: number | undefined,
-  ): { flowPhase: 'liquid' | 'vapor' | 'mixture'; waterShare: number; waterEnthalpyFlux: number;
-       h_up: number; gasMassInSpace: number; TGas: number } {
+  ): { flowPhase: 'liquid' | 'vapor' | 'mixture'; waterShare: number; steamShare: number;
+       waterEnthalpyFlux: number; h_up: number; gasMassInSpace: number; TGas: number } {
     // Determine what phase is actually flowing based on connection elevation
     // For two-phase nodes, we need to use phase-specific enthalpy
     // Pass mass flow rate so separation calculation can account for turbulence
@@ -2067,6 +2099,7 @@ export class FlowRateOperator implements RateOperator {
     // across its interface lost ~45 kJ per kg more than it held and cooled
     // 5 K/s until it froze - the pump node of CAR BZ1bOwQ0oLXY0q8jG1hU.)
     let waterShare = 0;
+    let steamShare = 0;         // the vapour part of waterShare
     let waterEnthalpyFlux = 0;  // per kg of total flow
     const zones: Array<['liquid' | 'mixture' | 'vapor', number]> = [
       ['liquid', comp.wLiquid], ['mixture', comp.wMixture], ['vapor', comp.wVapor],
@@ -2075,10 +2108,11 @@ export class FlowRateOperator implements RateOperator {
       if (!(weight > 0)) continue;
       const zoneWater = weight * shareOf(zone);
       waterShare += zoneWater;
+      steamShare += zoneWater * zoneSteamFraction(upstreamNode, zone);
       waterEnthalpyFlux += zoneWater * zoneWaterEnthalpy(upstreamNode, zone, comp);
     }
     const h_up = waterShare > 0 ? waterEnthalpyFlux / waterShare : 0;
-    return { flowPhase, waterShare, waterEnthalpyFlux, h_up, gasMassInSpace,
+    return { flowPhase, waterShare, steamShare, waterEnthalpyFlux, h_up, gasMassInSpace,
       TGas: drawGasTemperature(upstreamNode, comp) };
   }
 

@@ -17,7 +17,7 @@ import { applyStiffConvection, clearStiffConvection } from './operators/stiff-co
  * - Solver combines rates using RK45 and adjusts timestep based on error
  */
 
-import { SimulationState, SolverMetrics, ErrorContributor, PressureSolverConfig, DEFAULT_PRESSURE_SOLVER_CONFIG, SANITY_PRESSURE_TOLERANCE, SANITY_PRESSURE_SCALE_FLOOR } from './types';
+import { SimulationState, SolverMetrics, ErrorContributor, PressureSolverConfig, DEFAULT_PRESSURE_SOLVER_CONFIG, SANITY_PRESSURE_TOLERANCE, SANITY_PRESSURE_SCALE_FLOOR, AtmosphereRelease } from './types';
 import { cloneSimulationState } from './solver';
 import { PressureSolver } from './operators/pressure-solver';
 import { stampStiffOtsgTubes, completeStiffOtsgTubes } from './operators/otsg-operator';
@@ -84,6 +84,10 @@ export interface StateRates {
   // mol/s of NCG leaving the modeled system through boundary nodes
   // (accumulates into state.environmentalRelease - the radiological source term)
   environmentalRelease?: GasComposition;
+  // kg/s of water and W of enthalpy leaving the modeled system through
+  // boundary nodes (accumulates into state.atmosphereRelease - the other
+  // side of the mass/energy conservation book)
+  atmosphereRelease?: AtmosphereRelease;
   // m³/s of water arriving on (or soaking into) the ground, per terrain basin
   surfaceWater?: Map<number, number>;
 }
@@ -328,6 +332,15 @@ export function addRates(a: StateRates, b: StateRates): StateRates {
     }
   }
 
+  if (a.atmosphereRelease || b.atmosphereRelease) {
+    result.atmosphereRelease = {
+      totalMass: (a.atmosphereRelease?.totalMass ?? 0) + (b.atmosphereRelease?.totalMass ?? 0),
+      totalEnergy: (a.atmosphereRelease?.totalEnergy ?? 0) + (b.atmosphereRelease?.totalEnergy ?? 0),
+      steamMass: (a.atmosphereRelease?.steamMass ?? 0) + (b.atmosphereRelease?.steamMass ?? 0),
+      liquidMass: (a.atmosphereRelease?.liquidMass ?? 0) + (b.atmosphereRelease?.liquidMass ?? 0),
+    };
+  }
+
   return result;
 }
 
@@ -434,6 +447,16 @@ export function accumulateRates(target: StateRates, source: StateRates, factor =
         (source.environmentalRelease[species] ?? 0) * factor;
     }
   }
+
+  if (source.atmosphereRelease) {
+    if (!target.atmosphereRelease) {
+      target.atmosphereRelease = { totalMass: 0, totalEnergy: 0, steamMass: 0, liquidMass: 0 };
+    }
+    target.atmosphereRelease.totalMass += source.atmosphereRelease.totalMass * factor;
+    target.atmosphereRelease.totalEnergy += source.atmosphereRelease.totalEnergy * factor;
+    target.atmosphereRelease.steamMass += source.atmosphereRelease.steamMass * factor;
+    target.atmosphereRelease.liquidMass += source.atmosphereRelease.liquidMass * factor;
+  }
 }
 
 export function scaleRates(rates: StateRates, factor: number): StateRates {
@@ -527,6 +550,15 @@ export function scaleRates(rates: StateRates, factor: number): StateRates {
     for (const species of ALL_GAS_SPECIES) {
       result.environmentalRelease[species] = (rates.environmentalRelease[species] ?? 0) * factor;
     }
+  }
+
+  if (rates.atmosphereRelease) {
+    result.atmosphereRelease = {
+      totalMass: rates.atmosphereRelease.totalMass * factor,
+      totalEnergy: rates.atmosphereRelease.totalEnergy * factor,
+      steamMass: rates.atmosphereRelease.steamMass * factor,
+      liquidMass: rates.atmosphereRelease.liquidMass * factor,
+    };
   }
 
   return result;
@@ -719,6 +751,17 @@ export function applyRatesToState(state: SimulationState, rates: StateRates, dt:
       newState.environmentalRelease[species] = (newState.environmentalRelease[species] ?? 0) +
         (rates.environmentalRelease[species] ?? 0) * dt;
     }
+  }
+
+  // Water and enthalpy vented through boundary nodes (the conservation book)
+  if (rates.atmosphereRelease) {
+    if (!newState.atmosphereRelease) {
+      newState.atmosphereRelease = { totalMass: 0, totalEnergy: 0, steamMass: 0, liquidMass: 0 };
+    }
+    newState.atmosphereRelease.totalMass += rates.atmosphereRelease.totalMass * dt;
+    newState.atmosphereRelease.totalEnergy += rates.atmosphereRelease.totalEnergy * dt;
+    newState.atmosphereRelease.steamMass += rates.atmosphereRelease.steamMass * dt;
+    newState.atmosphereRelease.liquidMass += rates.atmosphereRelease.liquidMass * dt;
   }
 
   // Apply neutronics rates

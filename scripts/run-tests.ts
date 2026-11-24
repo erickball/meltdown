@@ -61,6 +61,7 @@ const TESTS: TestDef[] = [
   { file: 'scripts/check-radiant-overlap.ts', fast: true },
   { file: 'scripts/check-pebble-packing.ts', fast: true },
   { file: 'scripts/check-exchange-flow.ts', fast: true },
+  { file: 'scripts/check-atmosphere-release.ts', fast: true },
   { file: 'scripts/test-slow-mode.ts', fast: false },
   { file: 'scripts/test-otsg-flow-directions.ts', fast: false },
 ];
