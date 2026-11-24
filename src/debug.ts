@@ -754,7 +754,13 @@ export function updateDebugPanel(
     html += `<br><b>Mass inventory:</b><br>`;
     html += `<span class="debug-label">H₂O:</span> <span class="debug-value">${(totalWaterMass / 1000).toFixed(2)} tons</span>`;
     if (releasedWater > 0) {
-      html += ` <span style="color: #f88;">(+${(releasedWater / 1000).toFixed(2)}t released)</span>`;
+      const steamT = (atmoRelease!.steamMass / 1000).toFixed(2);
+      const liquidT = (atmoRelease!.liquidMass / 1000).toFixed(2);
+      const tip = `Water that has left the modeled system through a boundary node ` +
+        `(atmosphere), totalled over the run: ${steamT}t as steam, ${liquidT}t as liquid. ` +
+        `The H₂O figure counts only what is still inside the plant, so the two together ` +
+        `are what the run started with plus any makeup - that is the mass conservation check.`;
+      html += ` <span style="color: #f88;" title="${tip}">(+${(releasedWater / 1000).toFixed(2)}t released)</span>`;
     }
     html += `<br>`;
 
@@ -786,7 +792,11 @@ export function updateDebugPanel(
     // Total energy
     html += `<span class="debug-label">Energy:</span> <span class="debug-value">${(totalEnergy / 1e9).toFixed(2)} GJ</span>`;
     if (releasedEnergy > 0) {
-      html += ` <span style="color: #f88;">(+${(releasedEnergy / 1e9).toFixed(2)} GJ released)</span>`;
+      const tip = `Enthalpy carried out through a boundary node, totalled over the run - ` +
+        `water and gas together, since both came off the same node energy. It is enthalpy, ` +
+        `not internal energy: a draw takes its flow work with it, which is what the donor ` +
+        `was debited.`;
+      html += ` <span style="color: #f88;" title="${tip}">(+${(releasedEnergy / 1e9).toFixed(2)} GJ released)</span>`;
     }
     html += `<br>`;
 

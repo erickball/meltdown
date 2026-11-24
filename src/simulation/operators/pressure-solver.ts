@@ -99,7 +99,7 @@ import {
   DrawComposition,
   ChokeLimit,
   CLOSED_FLOW_DECAY_TAU, governorPositionFor, drawGasMassFraction, drawCompositionAt, zoneDrawEnthalpy,
-  nodeWaterSpecificEnergy } from './connection-hydraulics';
+  nodeWaterSpecificEnergy, zoneSteamFraction } from './connection-hydraulics';
 
 /** The gas share of a flow: NCG mass fraction, moles per kg of that gas, and
  *  the gas's molar heat capacity at constant volume (J/mol-K). */
@@ -752,12 +752,34 @@ export class PressureSolver {
     // matching the explicit operator's convention.
     for (const out of boundaryOutRelease) {
       if (!state.environmentalRelease) state.environmentalRelease = emptyGasComposition();
+      let gasShare = 0; // kg of gas per kg of the flow, summed over species
       for (let s = 0; s < speciesList.length; s++) {
         const xs = solutions[s][out.donorIdx]; // concentration, kg species / kg total
         if (xs <= 0) continue;
+        gasShare += xs;
         const mw = GAS_PROPERTIES[speciesList[s]].molecularWeight;
         state.environmentalRelease[speciesList[s]] += (out.W * dt * xs) / mw;
       }
+
+      // ...and the water and enthalpy that went with it, same convention as
+      // the explicit operator: water-only mass, whole-flow enthalpy. Priced
+      // at the donor's SOLVED bulk enthalpy hB', which is precisely the rate
+      // its own diagonal drained it at, so the node's loss and this book are
+      // the same number. This scheme transports bulk enthalpy with no zone
+      // separation, so the steam/liquid split is the donor's bulk quality -
+      // there is no separated draw here to price either phase on its own.
+      // (Still the step-start quality: the writeback above moves m, U and the
+      // gas, and the constraint pass re-derives phase afterwards.)
+      if (!state.atmosphereRelease) {
+        state.atmosphereRelease = { totalMass: 0, totalEnergy: 0, steamMass: 0, liquidMass: 0 };
+      }
+      const totalOut = out.W * dt;
+      const waterOut = totalOut * (1 - gasShare);
+      const steamOut = waterOut * zoneSteamFraction(nodes[out.donorIdx], 'mixture');
+      state.atmosphereRelease.totalMass += waterOut;
+      state.atmosphereRelease.steamMass += steamOut;
+      state.atmosphereRelease.liquidMass += waterOut - steamOut;
+      state.atmosphereRelease.totalEnergy += totalOut * solutions[speciesList.length][out.donorIdx];
     }
 
     return advRates;
