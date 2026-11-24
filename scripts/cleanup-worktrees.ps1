@@ -3,6 +3,14 @@
   Remove finished Claude worktrees for good, including the ones whose folders
   a leftover process keeps locked.
 
+.NOTES
+  THE ESCALATION PATH, NOT THE ROUTINE ONE. cleanup-worktrees.ts next to this
+  file does everything below except stopping processes, and a Claude session
+  can actually run it (node is on PATH; powershell is blocked by managed
+  settings, so this file can only be run by hand). Reach for this one when the
+  .ts reports "LEFT <folder> - still locked", which is exactly the case that
+  needs the process list.
+
 .DESCRIPTION
   Why folders get stuck: a dev server or test run started from a worktree
   (npx vite, npx tsx ...) runs as grandchildren of the shell that launched
