@@ -2167,7 +2167,15 @@ export class RK45Solver {
       const c = b.ruptureCandidate;
       if (!c || b.isBurst) continue;
       if (c.time !== state.time) continue; // not from the step just accepted
-      this.currentDt = Math.max(this.config.minDt, dt / RUPTURE_REFINE_FACTOR);
+      // Only ever SHRINK. On the accept path error <= tol, so the controller's
+      // own factor is at least safetyFactor and dt/8 is always the smaller of
+      // the two - but minShrinkFactor (0.1) is below 1/8, so that invariant
+      // rests on the accept condition rather than on the clamp. Taking the min
+      // makes "refine, never coarsen" true locally instead of by argument.
+      this.currentDt = Math.max(
+        this.config.minDt,
+        Math.min(this.currentDt, dt / RUPTURE_REFINE_FACTOR)
+      );
       return;
     }
   }
