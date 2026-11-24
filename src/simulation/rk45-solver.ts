@@ -836,6 +836,14 @@ let lastStageRefusalLog = 0;
 const WATER_MASS_ROUNDOFF = 1e-6; // kg
 
 /**
+ * How much smaller the step gets when a rupture threshold crossing is on
+ * probation (see refineForRuptureCandidates). Big enough that a pressure
+ * excursion produced by one step's mass-balance residual cannot survive it,
+ * since the residual scales with dt while a real overpressure does not.
+ */
+const RUPTURE_REFINE_FACTOR = 8;
+
+/**
  * Compute the L2 norm of rates for error estimation.
  * Also considers flow magnitude relative to node mass (throughput ratio)
  * to handle stiffness from high flow through small volumes.
@@ -2139,6 +2147,31 @@ export class RK45Solver {
    * the checks, permanently ruptures a component off a state that never
    * physically existed.
    */
+  /**
+   * A component crossed a rupture threshold on the step just accepted and is
+   * on probation (see BurstCheckOperator.considerRupture): shrink the next
+   * step so the criterion is retested at a smaller dt.
+   *
+   * This is what makes the probation mean something. A real overpressure is
+   * dt-independent and survives; a pressure excursion that a stiff liquid-full
+   * node produced from a mass-balance residual does not. Refining the NEXT step
+   * rather than redoing this one is deliberate: redoing it would need a clone
+   * of every pre-step state against the chance of a rupture, and in-place
+   * constraint application means the pre-step state is not intact to return to.
+   * The cost is that the rupture commits one short step late, which is far
+   * below any timescale the plant cares about.
+   */
+  private refineForRuptureCandidates(state: SimulationState, dt: number): void {
+    if (!state.burstStates) return;
+    for (const b of state.burstStates.values()) {
+      const c = b.ruptureCandidate;
+      if (!c || b.isBurst) continue;
+      if (c.time !== state.time) continue; // not from the step just accepted
+      this.currentDt = Math.max(this.config.minDt, dt / RUPTURE_REFINE_FACTOR);
+      return;
+    }
+  }
+
   private applyPostAcceptConstraints(state: SimulationState, dt: number): SimulationState {
     let result = state;
     for (const op of this.constraintOperators) {
@@ -2788,6 +2821,10 @@ export class RK45Solver {
         // error off the solver's) restart from that sliver and climb back.
         this.currentDt = this.computeOptimalDt(effectiveError, stepDt);
         if (stepDt < freeDt) this.currentDt = Math.max(this.currentDt, freeDt);
+        // LAST word on the next step: a rupture on probation has to be
+        // retested at a smaller dt, and the error controller knows nothing
+        // about it (the excursion that tripped it passed the error test).
+        this.refineForRuptureCandidates(currentState, stepDt);
       } else {
         // Reject step - shrink timestep and retry
         rejectsThisFrame++;

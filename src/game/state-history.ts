@@ -83,6 +83,13 @@ export interface HistoryEvent {
   simTime: number;
   type: string;
   message: string;
+  /** Structured evidence for events that carry it (a rupture records the node,
+   *  its neighbours' flows and the step that produced it). Kept because an
+   *  irreversible event is often the only trace of a transient the snapshots
+   *  were too sparse to catch: the message is for a human, this is for the
+   *  post-mortem. Must stay JSON/structured-clone-safe - it travels to
+   *  IndexedDB and into an exported bundle. */
+  data?: Record<string, unknown>;
 }
 
 /** A resolved seek: restore `base`, then re-integrate `dts` in order.
@@ -287,9 +294,18 @@ export class StateHistory {
    * snapshot's, so it sits after that snapshot and before the next one -
    * the frame snapshot that will carry its consequences.
    */
-  recordEvent(step: number, simTime: number, type: string, message: string): void {
+  recordEvent(
+    step: number,
+    simTime: number,
+    type: string,
+    message: string,
+    data?: Record<string, unknown>
+  ): void {
     this.branchIfPositioned();
-    this.events.push({ seq: this.seqCounter, step, simTime, type, message });
+    this.events.push({
+      seq: this.seqCounter, step, simTime, type, message,
+      ...(data ? { data } : {}),
+    });
   }
 
   /**

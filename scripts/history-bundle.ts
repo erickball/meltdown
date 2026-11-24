@@ -6,8 +6,12 @@
  *       what the run was: time span, states, epochs (plant designs and what
  *       changed them), and a tally of the event log
  *
- *   npx tsx scripts/history-bundle.ts <bundle.json> events [regex]
- *       the event log (ruptures, scrams, scenario steps, rebuilds)
+ *   npx tsx scripts/history-bundle.ts <bundle.json> events [regex] [--data]
+ *       the event log (ruptures, scrams, scenario steps, rebuilds). --data
+ *       also prints the structured evidence an event carries: a rupture
+ *       records the node, its neighbours' flows, the net mass rate and the
+ *       step that produced it, which is frequently the only surviving trace
+ *       of the transient that caused it.
  *
  *   npx tsx scripts/history-bundle.ts <bundle.json> states [--from t] [--to t]
  *                                                          [--kind input]
@@ -200,14 +204,26 @@ switch (command) {
 
   case 'events': {
     const re = new RegExp(argv[2] ?? '.');
+    const withData = argv.includes('--data');
     let shown = 0;
+    let haveData = 0;
     for (const ev of env.events) {
       if (re.test(ev.type) || re.test(ev.message)) {
         console.log(`${tStr(ev.simTime)} ${ev.type}: ${ev.message}`);
+        if (ev.data) {
+          haveData++;
+          // A rupture carries the step that produced it (see
+          // BurstCheckOperator.ruptureEvidence) - often the only record of a
+          // transient too short to have landed in a retained state.
+          if (withData) console.log(JSON.stringify(ev.data, null, 2).replace(/^/gm, '    '));
+        }
         shown++;
       }
     }
     if (shown === 0) console.log('(no matching events)');
+    else if (haveData > 0 && !withData) {
+      console.log(`\n(${haveData} of these carry structured evidence - add --data to print it)`);
+    }
     break;
   }
 

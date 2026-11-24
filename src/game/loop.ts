@@ -99,6 +99,10 @@ export type GameEventType =
   | 'auto-slowdown'
   | 'simulation-error'
   | 'component-burst'
+  // A rupture threshold was crossed on an accepted step but did not survive a
+  // refined one, so nothing ruptured. Kept in the history because it is
+  // evidence of a pressure excursion the snapshots are unlikely to have caught.
+  | 'burst-candidate-cleared'
   | 'scenario'
   | 'shake'
   | 'washed-away'
@@ -114,8 +118,8 @@ export interface GameEvent {
 /** Event types the rewind history keeps as timeline markers. The rest
  *  (speed warnings, auto-slowdown, transient alarms) are notifications. */
 export const HISTORY_EVENT_TYPES: ReadonlySet<GameEventType> = new Set<GameEventType>([
-  'scram', 'scram-reset', 'component-burst', 'scenario', 'shake', 'simulation-error', 'washed-away',
-  'electrical',
+  'scram', 'scram-reset', 'component-burst', 'burst-candidate-cleared', 'scenario', 'shake',
+  'simulation-error', 'washed-away', 'electrical',
 ]);
 
 export class GameLoop {
@@ -667,7 +671,8 @@ export class GameLoop {
     // states. Logged before the notification de-duplication below: two
     // components bursting within a second are two events.
     if (HISTORY_EVENT_TYPES.has(event.type)) {
-      this.stateHistory.recordEvent(this.stateHistory.getPositionStep(), event.time, event.type, event.message);
+      this.stateHistory.recordEvent(
+        this.stateHistory.getPositionStep(), event.time, event.type, event.message, event.data);
     }
 
     // Prevent duplicate events in quick succession

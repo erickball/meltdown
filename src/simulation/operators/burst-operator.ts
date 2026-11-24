@@ -26,6 +26,18 @@ import { basematErodedDepth } from './mcci';
 import { MATERIALS, DEFAULT_MATERIAL, type StructuralMaterial } from '../materials';
 
 /**
+ * How many accepted steps a pressure-threshold crossing may stay on probation
+ * before it commits anyway.
+ *
+ * It exists so that a criterion the solver CANNOT refine - already at minimum
+ * dt, or a fixed-step caller - still ruptures instead of being withheld
+ * forever. In the ordinary case the crossing commits on the first genuinely
+ * smaller step, well before this. It is a bound on waiting, not a tuned
+ * number: raising it only delays an unrefinable rupture by more sub-steps.
+ */
+const RUPTURE_REFINE_TRIES = 3;
+
+/**
  * Deterministic pseudo-random number generator.
  * Returns a value between 0 and 1 based on the seed.
  */
@@ -136,12 +148,37 @@ export class BurstCheckOperator implements ConstraintOperator {
 
       // Check for new failure (burst from internal overpressure or collapse from external)
       if (!burstState.isBurst) {
-        if (gaugePressure > burstState.burstPressure) {
-          // Internal overpressure - burst
-          this.initiateBurst(burstState, gaugePressure, newState, config, false);
-        } else if (-gaugePressure > burstState.collapsePressure) {
-          // External overpressure - collapse (treated same as burst for now)
-          this.initiateBurst(burstState, -gaugePressure, newState, config, true);
+        const overBurst = gaugePressure > burstState.burstPressure;
+        const overCollapse = -gaugePressure > burstState.collapsePressure;
+        if (overBurst || overCollapse) {
+          this.considerRupture(
+            burstState, node, newState, config, dt,
+            overBurst ? gaugePressure : -gaugePressure, overBurst ? false : true);
+        } else if (burstState.ruptureCandidate) {
+          // It did not survive. This is worth saying out loud: the state that
+          // tripped the threshold was accepted by the error controller and the
+          // sanity check, and then the condition vanished - so either a real
+          // overpressure relieved itself within one step, or the pressure was
+          // never physical. Either way a post-mortem wants to know it happened,
+          // because nothing else in the record will show it.
+          const c = burstState.ruptureCandidate;
+          console.warn(
+            `[BurstCheck] ${burstState.componentLabel}: a ${c.isCollapse ? 'collapse' : 'burst'} ` +
+            `threshold crossing at t=${c.time.toFixed(3)} s ` +
+            `(${(c.pressure / 1e5).toFixed(1)} bar vs ${(c.threshold / 1e5).toFixed(1)} bar, ` +
+            `dt=${c.dt.toExponential(3)} s) did NOT survive refinement - now ` +
+            `${(gaugePressure / 1e5).toFixed(2)} bar. Not rupturing. If this repeats, the ` +
+            `node's pressure is responding to a mass-balance residual, not to physics.`);
+          if (!newState.pendingEvents) newState.pendingEvents = [];
+          newState.pendingEvents.push({
+            type: 'burst-candidate-cleared',
+            message: `${burstState.componentLabel} crossed its ` +
+              `${c.isCollapse ? 'collapse' : 'burst'} threshold for one step ` +
+              `(${(c.pressure / 1e5).toFixed(1)} bar vs ${(c.threshold / 1e5).toFixed(1)} bar) ` +
+              `and did not survive a refined step - no rupture`,
+            data: this.ruptureEvidence(node, burstState, newState, dt, gaugePressure, false),
+          });
+          burstState.ruptureCandidate = undefined;
         } else if (dt !== undefined && dt > 0 && gaugePressure > 0) {
           // Creep damage: a hot pressurized wall fails below its burst
           // pressure given time (SG tube rupture, vessel lower head).
@@ -283,6 +320,151 @@ export class BurstCheckOperator implements ConstraintOperator {
   }
 
   /**
+   * A pressure threshold has been crossed on an accepted step. Decide whether
+   * to commit the rupture or put it on probation.
+   *
+   * Rupture is irreversible and a single accepted step is not evidence enough.
+   * A liquid-full node has no vapour space, so its pressure answers a mass
+   * residual at bar-per-kilogram - an excursion that passes the error
+   * controller and the sanity check and is gone by the next step. A real
+   * overpressure, by contrast, does not care what dt the solver chose: it is
+   * still there when the step shrinks.
+   *
+   * So the first crossing records a candidate and ruptures nothing; the solver
+   * sees the fresh candidate and refines its next step (see
+   * RK45Solver.refineForRuptureCandidates). The crossing commits when it is
+   * still there on a genuinely smaller step. `tries` bounds the wait so a
+   * criterion the solver cannot refine any further still commits rather than
+   * hanging a real failure forever.
+   */
+  private considerRupture(
+    burstState: BurstState,
+    node: FlowNode,
+    state: SimulationState,
+    config: BurstConfig,
+    dt: number | undefined,
+    pressure: number,
+    isCollapse: boolean
+  ): void {
+    const threshold = isCollapse ? burstState.collapsePressure : burstState.burstPressure;
+    const candidate = burstState.ruptureCandidate;
+
+    // No dt means a caller that does not step time (a one-shot constraint
+    // pass); there is nothing to refine against, so decide as before.
+    if (dt === undefined || !(dt > 0)) {
+      this.commitRupture(burstState, node, state, config, dt, pressure, isCollapse);
+      return;
+    }
+
+    if (!candidate || candidate.isCollapse !== isCollapse) {
+      burstState.ruptureCandidate = {
+        pressure, threshold, isCollapse, dt, time: state.time, tries: 0,
+      };
+      return;
+    }
+
+    candidate.tries++;
+    // Refined and still over: this is real. Or: the step did not get smaller
+    // after RUPTURE_REFINE_TRIES attempts, so refinement is not available
+    // (minimum dt, a fixed-step caller) and withholding would be worse.
+    if (dt < candidate.dt || candidate.tries >= RUPTURE_REFINE_TRIES) {
+      this.commitRupture(burstState, node, state, config, dt, pressure, isCollapse);
+    }
+  }
+
+  /** Commit the rupture: open the break and announce it, with its evidence. */
+  private commitRupture(
+    burstState: BurstState,
+    node: FlowNode,
+    state: SimulationState,
+    config: BurstConfig,
+    dt: number | undefined,
+    pressure: number,
+    isCollapse: boolean
+  ): void {
+    const evidence = this.ruptureEvidence(node, burstState, state, dt, pressure, isCollapse);
+    burstState.ruptureCandidate = undefined;
+    this.initiateBurst(burstState, pressure, state, config, isCollapse, evidence);
+  }
+
+  /**
+   * Everything a post-mortem needs about the step that ruptured a component,
+   * gathered at the only moment it exists.
+   *
+   * A rupture is often the sole trace of a transient: snapshots get thinned,
+   * the accepted-timestep log is finite, and the excursion that caused it can
+   * be shorter than the gap between two retained states. Reproducing it after
+   * the fact may simply be impossible - so the event carries its own evidence
+   * instead. `netMassRate` is the number that usually settles it: a node at
+   * many times its burst pressure that is still GAINING mass through an open
+   * relief path is answering a mass-balance residual, not physics.
+   *
+   * Plain JSON only: this travels into IndexedDB and an exported bundle.
+   */
+  private ruptureEvidence(
+    node: FlowNode,
+    burstState: BurstState,
+    state: SimulationState,
+    dt: number | undefined,
+    gaugePressure: number,
+    isCollapse: boolean
+  ): Record<string, unknown> {
+    const container = burstState.shellNodeId
+      ? state.flowNodes.get(burstState.shellNodeId)
+      : node.containerId ? state.flowNodes.get(node.containerId) : undefined;
+
+    const flows: Array<Record<string, unknown>> = [];
+    let netMassRate = 0;
+    for (const c of state.flowConnections) {
+      const into = c.toNodeId === node.id;
+      const outOf = c.fromNodeId === node.id;
+      if (!into && !outOf) continue;
+      // massFlowRate is positive from -> to, so a connection INTO this node
+      // contributes +mdot and one out of it contributes -mdot.
+      const signed = into ? c.massFlowRate : -c.massFlowRate;
+      netMassRate += signed;
+      flows.push({
+        id: c.id,
+        other: into ? c.fromNodeId : c.toNodeId,
+        massFlowRate: c.massFlowRate,
+        intoThisNode: signed,
+      });
+    }
+
+    return {
+      nodeId: node.id,
+      componentId: burstState.componentId,
+      time: state.time,
+      dt: dt ?? null,
+      isCollapse,
+      gaugePressure,
+      threshold: isCollapse ? burstState.collapsePressure : burstState.burstPressure,
+      node: {
+        mass: node.fluid.mass,
+        pressure: node.fluid.pressure,
+        temperature: node.fluid.temperature,
+        quality: node.fluid.quality,
+        phase: node.fluid.phase,
+        volume: node.volume,
+        elevation: node.elevation,
+        height: node.height ?? null,
+      },
+      container: container
+        ? { id: container.id, pressure: container.fluid.pressure }
+        : { id: null, pressure: 101325 },
+      // The decisive pair: where the node sits thermodynamically, and whether
+      // mass was still arriving while it was over its threshold.
+      netMassRate,
+      flows,
+      wallTemperature: burstState.wallTemperature ?? null,
+      creepDamage: burstState.creepDamage ?? null,
+      candidate: burstState.ruptureCandidate
+        ? { ...burstState.ruptureCandidate }
+        : null,
+    };
+  }
+
+  /**
    * Calculate gauge pressure (internal minus external).
    * Positive = internal overpressure (can burst)
    * Negative = external overpressure (can collapse)
@@ -327,7 +509,8 @@ export class BurstCheckOperator implements ConstraintOperator {
     pressure: number,
     state: SimulationState,
     config: BurstConfig,
-    isCollapse: boolean
+    isCollapse: boolean,
+    evidence?: Record<string, unknown>
   ): void {
     burstState.isBurst = true;
     burstState.isCollapse = isCollapse;
@@ -384,6 +567,10 @@ export class BurstCheckOperator implements ConstraintOperator {
         isCollapse,
         breakFraction: burstState.currentBreakFraction,
         breakElevation: burstState.breakElevation,
+        // The step that did it, in full - see ruptureEvidence. Survives into
+        // the rewind history and an exported bundle, because the transient
+        // that caused the rupture often does not.
+        ...(evidence ? { evidence } : {}),
       },
     });
 

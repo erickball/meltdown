@@ -1636,6 +1636,24 @@ export interface BurstState {
   // with t_rupture from a Larson-Miller correlation on the stress ratio
   // P/P_burst. Ruptures when it reaches 1. See BurstCheckOperator.
   creepDamage?: number;
+
+  // A pressure-driven failure that has tripped the threshold ONCE but is not
+  // committed yet. Rupture is irreversible, so it must not be decided from a
+  // single accepted step: a stiff liquid-full node answers a tiny mass-balance
+  // residual with a huge pressure excursion (dP/dm there is bar-per-kilogram),
+  // and such a step can be accepted and then gone on the next one. The
+  // criterion therefore has to survive a REFINED step - see BurstCheckOperator,
+  // which commits only when the overpressure is still there at a smaller dt,
+  // and clears the candidate loudly when it is not.
+  ruptureCandidate?: {
+    pressure: number;       // Pa - gauge (or -gauge for a collapse) at first trip
+    threshold: number;      // Pa
+    isCollapse: boolean;
+    dt: number;             // s - the step that first tripped it
+    time: number;           // s - sim time of that step
+    tries: number;          // refined steps seen since (bounded, so it cannot stick)
+  };
+
   // Lagged wall temperature for creep (K). Walls are tonnes of steel behind
   // a film resistance: they track LIQUID contact within ~minutes but a hot
   // GAS transient (an H2 deflagration's ~2000 K flame) barely warms them.
