@@ -1,6 +1,7 @@
 import { deserializePlantDesign } from './simulation/serialization';
 import type { HistoryEpoch } from './game/state-history';
 import { buildTimeline, formatBandTime, eventIcon } from './game/history-timeline';
+import { writeHistoryBundle, estimateBundleBytes, type BundleOptions } from './game/history-bundle';
 import { PlantCanvas, ViewMode } from './render/canvas';
 import { PipeOrientation } from './render/grid-geometry';
 import { installPageZoomReset } from './page-zoom';
@@ -1056,6 +1057,11 @@ function init() {
   const historyGotoTimeBtn = document.getElementById('history-goto-time-btn');
   const historyDialogCancel = document.getElementById('history-dialog-cancel');
   const historyDialogClose = document.querySelector('.history-dialog-close');
+  const historyExportBtn = document.getElementById('history-export-btn') as HTMLButtonElement | null;
+  const historyExportTMin = document.getElementById('history-export-tmin') as HTMLInputElement | null;
+  const historyExportTMax = document.getElementById('history-export-tmax') as HTMLInputElement | null;
+  const historyExportStride = document.getElementById('history-export-stride') as HTMLInputElement | null;
+  const historyExportEstimate = document.getElementById('history-export-estimate');
 
   // Refresh all displays after restoring/replaying a state from history -
   // everything the per-frame update path touches that derives from state:
@@ -1336,6 +1342,7 @@ function init() {
       historyTimeInput.value = historyInfo.currentTime.toFixed(1);
     }
 
+    updateExportEstimate();
     historyDialog.style.display = 'flex';
   }
 
@@ -1376,6 +1383,91 @@ function init() {
     historyDialog.addEventListener('click', (e) => {
       if (e.target === historyDialog) {
         closeHistoryDialog();
+      }
+    });
+  }
+
+  // ------------------------------------------------------------------ export
+  // The whole run as a file: see src/game/history-bundle.ts for why a replay
+  // from the preset is not a substitute for it.
+
+  /** The export controls as a BundleOptions, with blank inputs meaning "all". */
+  function readExportOptions(): BundleOptions {
+    const num = (el: HTMLInputElement | null): number | undefined => {
+      if (!el || el.value.trim() === '') return undefined;
+      const v = parseFloat(el.value);
+      return Number.isFinite(v) ? v : undefined;
+    };
+    const stride = num(historyExportStride);
+    return {
+      tMin: num(historyExportTMin),
+      tMax: num(historyExportTMax),
+      stride: stride !== undefined ? Math.max(1, Math.floor(stride)) : 1,
+    };
+  }
+
+  const formatBytes = (b: number): string =>
+    b >= 1024 * 1024 * 1024 ? `${(b / 1024 / 1024 / 1024).toFixed(1)} GB`
+    : b >= 1024 * 1024 ? `${(b / 1024 / 1024).toFixed(0)} MB`
+    : `${Math.max(1, Math.round(b / 1024))} KB`;
+
+  function updateExportEstimate(): void {
+    if (!historyExportEstimate) return;
+    try {
+      const { count, bytes } = estimateBundleBytes(gameLoop.exportHistory(), readExportOptions());
+      historyExportEstimate.textContent = count === 0
+        ? 'Nothing selected - no recorded state falls in that time window.'
+        : `${count} state${count === 1 ? '' : 's'}, about ${formatBytes(bytes)}.`;
+    } catch (e) {
+      historyExportEstimate.textContent = `Could not size the export: ${String(e)}`;
+    }
+  }
+
+  for (const el of [historyExportTMin, historyExportTMax, historyExportStride]) {
+    el?.addEventListener('input', updateExportEstimate);
+  }
+
+  if (historyExportBtn) {
+    historyExportBtn.addEventListener('click', () => {
+      const opts = readExportOptions();
+      historyExportBtn.disabled = true;
+      try {
+        const exported = gameLoop.exportHistory();
+        if (exported.snapshots.length === 0) {
+          showNotification('No recorded history to export', 'warning');
+          return;
+        }
+        // Blob parts, not one string: a full history is ~100 KB per state, so
+        // concatenating first would add a hundred-megabyte string next to the
+        // states already in memory.
+        const parts: string[] = [];
+        for (const chunk of writeHistoryBundle(exported, {
+          ...opts,
+          runName: plantState.scenario?.name,
+          headTime: gameLoop.getState().time,
+        })) {
+          parts.push(chunk);
+        }
+        const blob = new Blob(parts, { type: 'application/json' });
+        const name = (plantState.scenario?.name ?? 'run').replace(/[^\w.-]+/g, '-');
+        const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = `${name}-history-${stamp}.json`;
+        document.body.appendChild(a);
+        a.click();
+        document.body.removeChild(a);
+        URL.revokeObjectURL(url);
+        showNotification(
+          `Exported ${a.download} (${formatBytes(blob.size)}). ` +
+          `Read it with: npx tsx scripts/history-bundle.ts <file> info`,
+          'info', 12000);
+      } catch (e) {
+        console.error('[Export] Failed to export run history:', e);
+        showNotification(`Exporting the run history failed: ${String(e)}`, 'error', 15000);
+      } finally {
+        historyExportBtn.disabled = false;
       }
     });
   }

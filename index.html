@@ -423,6 +423,27 @@
             <span style="font-size: 12px;">s</span>
             <button id="history-goto-time-btn" class="btn-primary" style="padding: 4px 8px;">Go</button>
           </div>
+          <div style="border-top: 1px solid #444; padding-top: 8px; width: 100%;">
+            <div style="display: flex; gap: 8px; align-items: center; flex-wrap: wrap;"
+                 title="Write this run's entire rewind history to a file: every recorded state, the solver's step log, the plant design at each rebuild, and the event log. Unlike the save/load Export (which holds the design and the final state only), this is the whole run, so it can be analyzed or continued outside the browser without re-running the transient - which a replay cannot reproduce anyway once you have operated the plant by hand. Analyze it with: npx tsx scripts/history-bundle.ts <file> info">
+              <label style="font-size: 12px;">Export run data:</label>
+              <label style="font-size: 11px; color: #aaa;"
+                     title="Limit the export to this time window, in simulation seconds. Leave blank for the whole run.">
+                t
+                <input type="number" id="history-export-tmin" step="1" placeholder="start" style="width: 62px; padding: 3px;">
+                –
+                <input type="number" id="history-export-tmax" step="1" placeholder="end" style="width: 62px; padding: 3px;">
+                s
+              </label>
+              <label style="font-size: 11px; color: #aaa;"
+                     title="Keep every nth state. 1 exports all of them (about 100 KB each, so a full 1000-state history runs near 100 MB). Raising this thins the record evenly and shrinks the file by the same factor; the last state is always kept. Thinning loses nothing you can still reach by replaying the step log from a kept state, but widens the gaps you have to replay across.">
+                every
+                <input type="number" id="history-export-stride" step="1" min="1" value="1" style="width: 48px; padding: 3px;">
+              </label>
+              <button id="history-export-btn" class="btn-primary" style="padding: 4px 8px;">⬇ Export</button>
+            </div>
+            <div id="history-export-estimate" style="font-size: 11px; color: #888; margin-top: 5px;"></div>
+          </div>
           <button id="history-dialog-cancel" class="btn-secondary">Close</button>
         </div>
       </div>

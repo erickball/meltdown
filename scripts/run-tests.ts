@@ -33,6 +33,7 @@ const TESTS: TestDef[] = [
   { file: 'scripts/test-flow-physics.ts', fast: true },
   { file: 'scripts/test-replay-seek.ts', fast: true },
   { file: 'scripts/test-history-epochs.ts', fast: true },
+  { file: 'scripts/test-history-bundle.ts', fast: true },
   { file: 'scripts/test-display-flow.ts', fast: true },
   { file: 'scripts/test-display-fluid.ts', fast: true },
   { file: 'scripts/test-grid-geometry.ts', fast: true },

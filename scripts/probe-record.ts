@@ -38,6 +38,7 @@
 import * as fs from 'fs';
 import * as path from 'path';
 import { buildSimFromFile } from './lib/sim-harness';
+import { stateColumns, formatRow, type Col } from './lib/state-columns';
 import { serializeSimulationState, deserializeSimulationState } from '../src/simulation/serialization';
 import { SlowModeController } from '../src/simulation/slow-mode';
 import type { SimulationState } from '../src/simulation/types';
@@ -112,41 +113,18 @@ console.error = (...a: unknown[]) => event('error', fmt(a));
 const say = (line: string) => { fs.writeSync(1, line + '\n'); write(fdProgress, line); };
 
 // ---------------------------------------------------------------- series columns
-type Col = [string, (s: SimulationState) => number];
-const cols: Col[] = [];
+// The state-derived channels are shared with scripts/history-bundle.ts (see
+// scripts/lib/state-columns.ts); the four integration-local ones are ours.
 let stepsTotal = 0, rejTotal = 0, lastDt = NaN;
-cols.push(['wall', () => wall()], ['dt', () => lastDt], ['steps', () => stepsTotal], ['rejections', () => rejTotal]);
-cols.push(['neutronics.power', s => s.neutronics.power]);
-cols.push(['neutronics.decayHeat', s => (s.neutronics.decayHeatPools ?? []).reduce((a, b) => a + b, 0)]);
-cols.push(['neutronics.rods', s => s.neutronics.controlRodPosition]);
-const molOf = (s: SimulationState, id: string) => {
-  const g = s.flowNodes.get(id)?.fluid.ncg as unknown as Record<string, number> | undefined;
-  return g ? Object.values(g).reduce((a, b) => a + b, 0) : 0;
-};
-for (const [id, n] of sim.state.flowNodes) {
-  if (n.isBoundary) continue;
-  const f = (s: SimulationState) => s.flowNodes.get(id)!.fluid;
-  cols.push([`${id}.m`, s => f(s).mass], [`${id}.P`, s => f(s).pressure], [`${id}.T`, s => f(s).temperature],
-    [`${id}.x`, s => f(s).quality], [`${id}.mol`, s => molOf(s, id)]);
-}
-for (const id of sim.state.thermalNodes.keys()) cols.push([`${id}.T`, s => s.thermalNodes.get(id)?.temperature ?? NaN]);
-// connections by id: the array is rebuilt between steps, so look up each time
-const connIndex = (s: SimulationState) => new Map(s.flowConnections.map(c => [c.id, c]));
-let connCache: { state: SimulationState; map: Map<string, SimulationState['flowConnections'][number]> } | null = null;
-const conn = (s: SimulationState, id: string) => {
-  if (!connCache || connCache.state !== s) connCache = { state: s, map: connIndex(s) };
-  return connCache.map.get(id);
-};
-for (const c of sim.state.flowConnections) cols.push([`${c.id}.mdot`, s => conn(s, c.id)?.massFlowRate ?? NaN]);
-for (const id of sim.state.components.valves.keys()) cols.push([`${id}.pos`, s => s.components.valves.get(id)?.position ?? NaN]);
+const cols: Col[] = [
+  ['wall', () => wall()], ['dt', () => lastDt], ['steps', () => stepsTotal], ['rejections', () => rejTotal],
+  ...stateColumns(sim.state),
+];
 write(fdSeries, ['t', 'jump', ...cols.map(c => c[0])].join(','));
 let lastRowAt = NaN;
 const row = (s: SimulationState, jump = 0) => {
   lastRowAt = s.time;
-  write(fdSeries, [tStr(s.time), jump.toFixed(3), ...cols.map(c => {
-    const v = c[1](s);
-    return Number.isFinite(v) ? v.toPrecision(7) : String(v);
-  })].join(','));
+  write(fdSeries, [tStr(s.time), jump.toFixed(3), ...formatRow(cols, s)].join(','));
 };
 
 // ---------------------------------------------------------------- discrete-change watch
