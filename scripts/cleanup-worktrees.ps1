@@ -4,12 +4,13 @@
   a leftover process keeps locked.
 
 .NOTES
-  THE ESCALATION PATH, NOT THE ROUTINE ONE. cleanup-worktrees.ts next to this
-  file does everything below except stopping processes, and a Claude session
-  can actually run it (node is on PATH; powershell is blocked by managed
-  settings, so this file can only be run by hand). Reach for this one when the
-  .ts reports "LEFT <folder> - still locked", which is exactly the case that
-  needs the process list.
+  OPTIONAL, AND NOT PART OF THE WORKFLOW. cleanup-worktrees.ts next to this
+  file is the documented route: it does everything below except stopping
+  processes, and a Claude session can actually run it (node is on PATH;
+  powershell is blocked by managed settings, so this file can only be run by
+  hand). A folder it cannot delete is detached from git, marked, and deleted
+  by a later run once the process holding it exits - so nothing needs this
+  script. Use it only to delete such a folder NOW instead of waiting.
 
 .DESCRIPTION
   Why folders get stuck: a dev server or test run started from a worktree

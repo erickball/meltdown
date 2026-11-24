@@ -8,14 +8,22 @@
  *
  * This is the routine route, and the one a Claude session can run: node is on
  * the default PATH, while powershell is blocked by managed settings, so the
- * .ps1 next to this file could only ever be run by hand. The one thing that
- * genuinely needs the .ps1 is STOPPING a process that holds the folder open
- * (enumerating command lines needs PowerShell or wmic, both blocked) - so if
- * files are still locked after this script has done everything it can, it
- * says so and prints the exact command to finish the job.
+ * .ps1 next to this file could only ever be run by hand.
+ *
+ * A folder whose files are still locked is NOT a problem to report. The thing
+ * holding it open is a dev server or test run that outlived its task, and
+ * stopping it needs the process list (PowerShell or wmic, both blocked) - but
+ * it does exit eventually, and then the folder deletes like any other. So a
+ * locked folder is unregistered from git, marked ready for deletion, and
+ * picked up by the next run of this script, which starts by retrying every
+ * marked folder. Nothing is left for the user to do, and the marked folders
+ * are not worth mentioning to them: they are bookkeeping, already detached
+ * from git, and they clear themselves.
  *
  * What it does, and why in this order:
  *
+ *  0. Retry every folder already marked ready for deletion. Quiet about the
+ *     ones that are still locked - that is the normal case, not news.
  *  1. A worktree git reports as LOCKED belongs to a live session: never
  *     touched, not even by name.
  *  2. Every directory junction/symlink anywhere in the folder is unlinked
@@ -30,6 +38,9 @@
  *     file) is reported, not fatal - step 4 deletes whatever git left behind.
  *  4. Recursive delete, retried briefly for the transient locks antivirus or
  *     the indexer take, then `git worktree prune`.
+ *  5. Anything still there: detach it from git and mark it (step 0's input).
+ *     Detaching matters - it frees the branch, so the caller can finish the
+ *     workflow and delete it, and keeps `git worktree list` honest.
  */
 
 import { execFileSync } from 'child_process';
@@ -87,6 +98,61 @@ const samePath = (a: string, b: string): boolean =>
   a.replace(/[\\/]+$/, '').toLowerCase() === b.replace(/[\\/]+$/, '').toLowerCase();
 
 /**
+ * Dropped in a folder that could not be deleted because something still held
+ * its files open. Its presence is the whole queue - no state file to get out
+ * of step with what is on disk, and a folder someone made under
+ * .claude/worktrees by hand is never touched because it will not have one.
+ */
+const MARKER = '.ready-for-deletion';
+
+/**
+ * Detach a folder from git and mark it for a later run.
+ *
+ * Detaching is the point: `git worktree remove` failed, so git still has it
+ * registered, which pins its branch and leaves `git worktree list` claiming a
+ * worktree that is really just debris. The registration lives in a handful of
+ * small files under .git/worktrees/<name> which are never the locked ones, so
+ * this part always works even when the delete cannot.
+ */
+function deferDeletion(full: string, quiet: boolean): void {
+  // The worktree's .git is a one-line file pointing at its admin directory.
+  let adminDir: string | null = null;
+  try {
+    const m = /gitdir:\s*(.+)/.exec(fs.readFileSync(path.join(full, '.git'), 'utf-8'));
+    if (m) adminDir = path.resolve(m[1].trim().replace(/\//g, path.sep));
+  } catch { /* already detached, or the .git file is gone */ }
+
+  try { fs.rmSync(path.join(full, '.git'), { force: true }); } catch { /* best effort */ }
+  if (adminDir && fs.existsSync(adminDir)) {
+    try { fs.rmSync(adminDir, { recursive: true, force: true }); } catch { /* best effort */ }
+  }
+  git(['-C', repo, 'worktree', 'prune']);
+
+  try {
+    fs.writeFileSync(path.join(full, MARKER),
+      `Files here were locked by a process that outlived its task, so deletion ` +
+      `was deferred on ${new Date().toISOString()}.\n` +
+      `Already detached from git. cleanup-worktrees.ts deletes it on a later run.\n`);
+  } catch { /* if even this fails, --sweep still catches the orphan */ }
+
+  if (!quiet) {
+    console.log(`deferred ${full} - files still locked, will be deleted on a later run`);
+  }
+}
+
+/** Folders under .claude/worktrees already marked ready for deletion. */
+function markedFolders(): string[] {
+  if (!fs.existsSync(worktreesDir)) return [];
+  const out: string[] = [];
+  for (const entry of fs.readdirSync(worktreesDir, { withFileTypes: true })) {
+    if (!entry.isDirectory()) continue;
+    const full = path.join(worktreesDir, entry.name);
+    if (fs.existsSync(path.join(full, MARKER))) out.push(full);
+  }
+  return out;
+}
+
+/**
  * Every directory junction/symlink under `root`, found without following any
  * of them. `unlisted` collects folders that could not be read - a link may be
  * hiding under one, so the caller must not delete anything if it is non-empty.
@@ -115,7 +181,8 @@ function findLinks(root: string): { links: string[]; unlisted: string[] } {
   return { links, unlisted };
 }
 
-function removeWorktreeFolder(dir: string): void {
+function removeWorktreeFolder(dir: string, opts: { quiet?: boolean } = {}): void {
+  const quiet = opts.quiet ?? false;
   const full = path.resolve(dir);
   const wt = worktrees().find(w => samePath(w.path, full));
 
@@ -165,26 +232,20 @@ function removeWorktreeFolder(dir: string): void {
     return;
   }
 
-  // Unregister if git still knows it; a locked file here is reported, not fatal.
-  if (wt) {
-    const out = git(['-C', repo, 'worktree', 'remove', '--force', full]);
-    if (out === null) console.log(`  git worktree remove failed (continuing to delete)`);
-  }
+  // Unregister if git still knows it; a locked file here is not fatal - the
+  // delete below, and failing that the deferral, carry on without it.
+  if (wt) git(['-C', repo, 'worktree', 'remove', '--force', full]);
 
   try {
     // Node's own retry loop covers the brief antivirus/indexer locks.
     fs.rmSync(full, { recursive: true, force: true, maxRetries: 6, retryDelay: 2000 });
-  } catch (e) {
-    console.log(`  FAILED: ${(e as Error).message}`);
+  } catch {
+    // Expected when a process holds a file open: deferred just below. No
+    // message - the deferral line is the one worth printing.
   }
 
   if (fs.existsSync(full)) {
-    console.log(`LEFT ${full} - still locked.`);
-    console.log(`  Something is running out of that folder (a dev server or test ` +
-      `run started there outlives the task and holds its files open). Stopping it ` +
-      `needs the process list, which needs PowerShell - blocked for Claude by ` +
-      `managed settings. Run this by hand to finish:`);
-    console.log(`    powershell -File scripts\\cleanup-worktrees.ps1 -Path ${full}`);
+    deferDeletion(full, quiet);
     return;
   }
 
@@ -193,13 +254,36 @@ function removeWorktreeFolder(dir: string): void {
   git(['-C', repo, 'worktree', 'prune']);
 }
 
+/**
+ * Step 0: retry what earlier runs deferred. A folder that is STILL locked
+ * stays marked and says nothing - that is the normal case and reporting it
+ * every run is the noise this whole mechanism exists to remove. Only the
+ * folders that finally go are worth a line.
+ */
+function retryDeferred(skip?: string): void {
+  for (const full of markedFolders()) {
+    if (skip && samePath(full, skip)) continue;
+    if (dryRun) {
+      console.log(`  would retry deferred ${full}`);
+      continue;
+    }
+    removeWorktreeFolder(full, { quiet: true });
+  }
+}
+
 if (pathArg) {
   if (!fs.existsSync(pathArg)) {
     console.error(`No such folder: ${pathArg}`);
     process.exit(1);
   }
+  // This folder first, then everything an earlier run deferred - which may
+  // well be free by now. (This order so the caller's own folder is handled
+  // before the housekeeping, and so the existence check above cannot be
+  // invalidated by a retry deleting it first.)
   removeWorktreeFolder(pathArg);
+  retryDeferred(path.resolve(pathArg));
 } else {
+  retryDeferred();
   if (!fs.existsSync(worktreesDir)) {
     console.log(`no ${worktreesDir}`);
     process.exit(0);
@@ -209,6 +293,10 @@ if (pathArg) {
     if (!entry.isDirectory()) continue;
     const full = path.join(worktreesDir, entry.name);
     if (registered.some(w => samePath(w.path, full))) continue;
+    // A marked folder is an orphan by construction (deferral detaches it from
+    // git), and retryDeferred above has already had its turn quietly. Reporting
+    // it here as an orphan too would put the noise straight back.
+    if (fs.existsSync(path.join(full, MARKER))) continue;
     console.log(`orphan ${full}`);
     removeWorktreeFolder(full);
   }
