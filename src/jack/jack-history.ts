@@ -27,6 +27,37 @@ export interface HistorySample {
 
 const err = (message: string) => ({ ok: false as const, error: message });
 
+/**
+ * Error for a required array argument that did not arrive as an array.
+ *
+ * The model cannot see the arguments it emitted, so a bare "x is required"
+ * reads to it as the tool rejecting a call it knows it made - it retries the
+ * same call, then reports the tool as broken. Naming what actually arrived
+ * (a JSON string instead of an array is the usual slip; the Messages API
+ * does not validate tool input against input_schema) lets it self-correct on
+ * the next round. The raw input also goes to the console for us.
+ */
+function badArrayArg(
+  input: Record<string, unknown>,
+  key: string,
+  shape: string
+): { ok: false; error: string } {
+  const value = input[key];
+  let got: string;
+  if (value === undefined) {
+    const keys = Object.keys(input);
+    got = `no ${key} argument at all (arguments received: ${keys.join(', ') || 'none'})`;
+  } else if (typeof value === 'string') {
+    got = `${key} as a string - send the array as a structured value, not as JSON text`;
+  } else if (Array.isArray(value)) {
+    got = `an empty ${key} array`;
+  } else {
+    got = `${key} as ${kindOf(value)}`;
+  }
+  console.warn(`[Jack] ${key} argument was not a usable array`, input);
+  return err(`${key} must be ${shape}. Received ${got}.`);
+}
+
 // ---------------------------------------------------------------------------
 // Path resolution
 // ---------------------------------------------------------------------------
@@ -218,9 +249,22 @@ export function execQueryHistory(
   input: Record<string, unknown>,
   getHistory: (tMin: number, tMax: number) => HistorySample[]
 ): unknown {
-  const paths = Array.isArray(input.paths) ? (input.paths as unknown[]).map(String) : [];
-  if (paths.length === 0) return err('paths is required (array of dot-paths into the state)');
-  if (paths.length > 8) return err('At most 8 paths per query - call again for more.');
+  const rawPaths = Array.isArray(input.paths) ? (input.paths as unknown[]) : [];
+  if (rawPaths.length === 0) {
+    return badArrayArg(input, 'paths', 'a non-empty array of dot-paths into the state');
+  }
+  if (rawPaths.length > 8) return err('At most 8 paths per query - call again for more.');
+  const notStrings = rawPaths
+    .map((p, i) => ({ i, p }))
+    .filter(({ p }) => typeof p !== 'string' || !p);
+  if (notStrings.length > 0) {
+    console.warn('[Jack] paths entries that are not dot-path strings', rawPaths);
+    return err(
+      `Every paths entry must be a non-empty dot-path string, like "neutronics.power". ` +
+        `Entries at fault: ${notStrings.map(({ i, p }) => `[${i}] ${kindOf(p)}`).join(', ')}.`
+    );
+  }
+  const paths = rawPaths as string[];
   const { tMin, tMax } = parseRange(input);
   const all = getHistory(tMin, tMax);
   if (all.length < 2) {
@@ -361,9 +405,30 @@ export function execPlotHistory(
 ): unknown {
   const rawSeries = Array.isArray(input.series) ? (input.series as Record<string, unknown>[]) : [];
   if (rawSeries.length === 0) {
-    return err('series is required: an array of { path, label?, axis?, scale?, offset? }');
+    return badArrayArg(
+      input,
+      'series',
+      'a non-empty array of { path, label?, axis?, scale?, offset? }'
+    );
   }
   if (rawSeries.length > 10) return err('At most 10 series per plot.');
+  const malformed = rawSeries
+    .map((s, i) => ({ i, s }))
+    .filter(({ s }) => !(s && typeof s === 'object' && !Array.isArray(s) && typeof s.path === 'string' && s.path));
+  if (malformed.length > 0) {
+    console.warn('[Jack] series entries without a usable path', rawSeries);
+    return err(
+      `Every series entry must be an object with a non-empty string path, like ` +
+        `{ "path": "neutronics.power", "label": "Power (MW)", "scale": 1e-6 }. ` +
+        `Entries at fault: ${malformed
+          .map(({ i, s }) =>
+            s && typeof s === 'object' && !Array.isArray(s)
+              ? `[${i}] object whose path is ${kindOf((s as Record<string, unknown>).path)}`
+              : `[${i}] ${kindOf(s)}`
+          )
+          .join(', ')}.`
+    );
+  }
   const figureId = typeof input.figureId === 'string' && input.figureId ? input.figureId : 'jack-plot';
   if (!preserveView) {
     plotViews.delete(figureId);

@@ -369,6 +369,20 @@ export class JackManager {
   }
 }
 
+/**
+ * Name the quantities a history tool was asked for. A call whose paths or
+ * series did not arrive as an array reads as "(no paths given)" here, so a
+ * malformed tool call is visible in the conversation instead of looking like
+ * a tool that failed for no reason.
+ */
+function describePaths(value: unknown): string {
+  if (!Array.isArray(value)) return '(no paths given)';
+  const names = value.map((p) => (typeof p === 'string' && p ? p : '(no path)'));
+  if (names.length === 0) return '(no paths given)';
+  if (names.length > 3) return `${names.slice(0, 3).join(', ')} and ${names.length - 3} more`;
+  return names.join(', ');
+}
+
 function describeToolCall(tu: ToolUseBlock): string {
   const i = tu.input ?? {};
   switch (tu.name) {
@@ -388,6 +402,16 @@ function describeToolCall(tu: ToolUseBlock): string {
       return `🔧 Jack runs pipe from ${i.from} to ${i.to}`;
     case 'delete_component':
       return `🔧 Jack removes ${i.component}`;
+    case 'list_state_paths':
+      return `🔧 Jack explores the state tree at ${i.path ? `"${i.path}"` : 'the top level'}`;
+    case 'query_history':
+      return `🔧 Jack reads the history of ${describePaths(i.paths)}`;
+    case 'plot_history':
+      return `📈 Jack charts ${describePaths(
+        Array.isArray(i.series)
+          ? i.series.map((s) => (s && typeof s === 'object' ? (s as { path?: unknown }).path : s))
+          : i.series
+      )}`;
     case 'file_car':
       return `📋 Jack files a Corrective Action Report: "${i.title}"`;
     default:

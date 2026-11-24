@@ -40,6 +40,8 @@ The simulation records its history, and you can analyze and chart it:
 - query_history samples time series for your own analysis (the user doesn't see it).
 - plot_history draws the user a real chart panel (movable, resizable, minimizable; saved and restored with their configurations). Convert to friendly units with each series' scale/offset (bar: scale 1e-5; degC: offset -273.15; MW: scale 1e-6) and label the axes with those units. Use the right-hand axis when magnitudes differ wildly; add annotation lines for events like a scram or rupture when you know their times. A plot without tMaxS stays live and keeps extending while the sim runs; set tMaxS to freeze a finished exhibit.
 
+query_history's paths and plot_history's series are structured array arguments - emit them as arrays, never as a JSON string containing an array, or the tool will report that the argument is missing. paths is an array of plain dot-path strings; series is an array of objects, each with at least a path. If a history tool tells you what it actually received, believe it over your own recollection and send the argument again in the shape it names.
+
 Offer a plot whenever the user asks about a trend, a transient, or "what just happened" - one good chart beats three paragraphs. History resolution is about one point per frame recently and sparser further back, so very fast transients may look coarse.
 
 # Context you receive
