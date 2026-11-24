@@ -251,6 +251,12 @@ export function restoreSnapshot(bundle: HistoryBundle, index: number): RestoredS
       `[history-bundle] No snapshot at index ${index} (bundle has ${bundle.snapshots.length})`
     );
   }
+  return restoreBundleSnapshot(s);
+}
+
+/** Restore a snapshot read on its own, without the bundle around it (the
+ *  streaming readers in scripts/lib/bundle-stream.ts hand these over). */
+export function restoreBundleSnapshot(s: BundleSnapshot): RestoredSnapshot {
   return {
     simTime: s.simTime,
     stepNumber: s.stepNumber,
@@ -287,11 +293,19 @@ export function designForSnapshot(bundle: HistoryBundle, index: number): Record<
   if (!snap) {
     throw new Error(`[history-bundle] No snapshot at index ${index}`);
   }
-  const epoch = bundle.epochs.find((e) => e.id === snap.epoch);
+  return designForEpoch(bundle, snap.epoch);
+}
+
+/** The plant design of an epoch, by id. */
+export function designForEpoch(
+  bundle: Omit<HistoryBundle, 'snapshots'>,
+  epochId: number
+): Record<string, unknown> {
+  const epoch = bundle.epochs.find((e) => e.id === epochId);
   if (!epoch) {
     throw new Error(
-      `[history-bundle] Snapshot at t=${snap.simTime} belongs to epoch ${snap.epoch}, ` +
-      `which is not in the bundle (epochs present: ${bundle.epochs.map((e) => e.id).join(', ')})`
+      `[history-bundle] Epoch ${epochId} is not in the bundle ` +
+      `(epochs present: ${bundle.epochs.map((e) => e.id).join(', ') || 'none'})`
     );
   }
   if (!epoch.design) {

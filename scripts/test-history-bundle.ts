@@ -16,8 +16,9 @@ import { StateHistory } from '../src/game/state-history';
 import {
   writeHistoryBundle, checkHistoryBundle, restoreSnapshot, selectSnapshots,
   nearestSnapshotIndex, designForSnapshot, estimateBundleBytes,
-  HISTORY_BUNDLE_VERSION,
+  restoreBundleSnapshot, HISTORY_BUNDLE_VERSION,
 } from '../src/game/history-bundle';
+import { readEnvelope, streamHeads, streamSnapshots, readSnapshotAt } from './lib/bundle-stream';
 import { serializeSimulationState, serializePlantDesign, deserializePlantDesign } from '../src/simulation/serialization';
 
 let failures = 0;
@@ -180,7 +181,7 @@ mustThrow(
   'a snapshot whose epoch lost its design fails loudly', 'carries no plant design');
 mustThrow(
   () => designForSnapshot({ ...bundle, epochs: [] }, 0),
-  'a snapshot whose epoch is missing entirely fails loudly', 'not in the bundle');
+  'a snapshot whose epoch is missing entirely fails loudly', 'is not in the bundle');
 
 // A saved configuration is the mistake a user will actually make: check the
 // error names the difference instead of complaining about a missing field.
@@ -217,7 +218,7 @@ try {
   const bundleFile = path.join(tmp, 'bundle.json');
   fs.writeFileSync(bundleFile, text);
   const outDir = path.join(tmp, 'run');
-  execFileSync('npx', ['tsx', 'scripts/history-bundle.ts', bundleFile, 'run', outDir],
+  execFileSync('npx', ['tsx', 'scripts/history-bundle.ts', bundleFile, 'run', outDir, '--snaps'],
     { stdio: 'pipe', shell: true });
   const csv = fs.readFileSync(path.join(outDir, 'series.csv'), 'utf-8')
     .split('\n').filter(l => l.length > 0);
@@ -238,6 +239,65 @@ try {
   check(fs.existsSync(path.join(outDir, 'design-epoch0.json')), 'each epoch\'s design is written');
 } finally {
   fs.rmSync(tmp, { recursive: true, force: true });
+}
+
+// ----------------------------------------------------- streaming the file
+// The streaming reader is the part a real 600 MB bundle depends on, and its
+// risk is all at the seams: objects that straddle a read, and finding the
+// snapshots array without being fooled by the embedded plant design. Tiny
+// chunk sizes force every seam to be crossed on a small file.
+const tmp2 = fs.mkdtempSync(path.join(os.tmpdir(), 'histbundle-s-'));
+try {
+  const file = path.join(tmp2, 'b.json');
+  fs.writeFileSync(file, text);
+
+  for (const chunk of [7, 64, 997, 1 << 16]) {
+    const env = readEnvelope(file, chunk);
+    const heads = [...streamHeads(file, env.snapshotsAt, chunk)];
+    const full = [...streamSnapshots(file, env.snapshotsAt, chunk)];
+    const ok = env.runName === 'test run' &&
+      heads.length === exported.snapshots.length &&
+      full.length === exported.snapshots.length &&
+      full.every((s, i) => JSON.stringify(serializeSimulationState(
+        restoreBundleSnapshot(s).state)) === before[i]) &&
+      heads.every((h, i) => h.simTime === exported.snapshots[i].simTime &&
+        h.kind === exported.snapshots[i].kind && h.seq === exported.snapshots[i].seq);
+    check(ok, `streams correctly with a ${chunk}-byte read buffer`,
+      `${heads.length} heads, ${full.length} snapshots`);
+  }
+
+  // Byte ranges from the head pass address the same snapshots.
+  const env = readEnvelope(file);
+  const heads = [...streamHeads(file, env.snapshotsAt)];
+  const mid = heads[Math.floor(heads.length / 2)];
+  check(JSON.stringify(serializeSimulationState(
+    restoreBundleSnapshot(readSnapshotAt(file, mid.start, mid.end)).state))
+    === before[Math.floor(heads.length / 2)],
+    'readSnapshotAt returns the snapshot its head pointed at');
+
+  // A VALUE of "snapshots" must not be mistaken for the key - the run name is
+  // user-supplied text that lands in the envelope ahead of the real key.
+  const sneaky = path.join(tmp2, 'sneaky.json');
+  fs.writeFileSync(sneaky, [...writeHistoryBundle(exported, { runName: 'snapshots' })].join(''));
+  const sneakyEnv = readEnvelope(sneaky);
+  check(sneakyEnv.runName === 'snapshots' &&
+    [...streamHeads(sneaky, sneakyEnv.snapshotsAt)].length === exported.snapshots.length,
+    'a run named "snapshots" does not fool the envelope scan');
+
+  mustThrow(() => readEnvelope(path.join(tmp2, 'nope.json')),
+    'a missing file fails loudly', 'ENOENT');
+  const notBundle = path.join(tmp2, 'plain.json');
+  fs.writeFileSync(notBundle, JSON.stringify({ components: [], connections: [] }));
+  mustThrow(() => readEnvelope(notBundle),
+    'a file with no snapshots array fails loudly', 'no "snapshots" array');
+  const truncated = path.join(tmp2, 'cut.json');
+  fs.writeFileSync(truncated, text.slice(0, text.length - 400));
+  mustThrow(() => {
+    const e = readEnvelope(truncated);
+    return [...streamHeads(truncated, e.snapshotsAt)];
+  }, 'a truncated bundle fails loudly', 'truncated');
+} finally {
+  fs.rmSync(tmp2, { recursive: true, force: true });
 }
 
 console.log(failures === 0 ? '\nAll history-bundle checks passed' : `\n${failures} check(s) FAILED`);
