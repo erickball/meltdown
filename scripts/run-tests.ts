@@ -35,6 +35,7 @@ const TESTS: TestDef[] = [
   { file: 'scripts/test-history-epochs.ts', fast: true },
   { file: 'scripts/test-history-bundle.ts', fast: true },
   { file: 'scripts/test-rupture-gate.ts', fast: true },
+  { file: 'scripts/test-flap-opening.ts', fast: true },
   { file: 'scripts/test-display-flow.ts', fast: true },
   { file: 'scripts/test-display-fluid.ts', fast: true },
   { file: 'scripts/test-grid-geometry.ts', fast: true },

@@ -81,6 +81,145 @@ function calculateBreakFraction(
 }
 
 // ============================================================================
+// How fast a rupture opens: the torn wall as a hinged flap
+// ============================================================================
+// A rupture does not reach its final hole size instantly, and how long it
+// takes is what makes the hole's size depend on how fast the node can vent.
+//
+// The torn wall is a strip of steel hinged at its root, pushed outward by the
+// pressure behind it and resisted by the plastic hinge it is bending about.
+// Per unit length of tear:
+//
+//   M_drive = dP * l^2 / 2         pressure on the flap, about the hinge
+//   M_p     = sigma_flow * t^2 / 4 fully plastic hinge moment
+//   I       = rho_s * t * l^3 / 3  flap inertia about the hinge
+//   thetadd = (M_drive - M_p) / I
+//
+// Nothing in there is a free parameter: sigma_flow is the mean of yield and
+// ultimate carrying this wall's own strength draw, t and l come from the wall
+// the factory sized, and rho_s is steel. Two results follow without being put
+// in by hand:
+//
+//  - A length below which a flap cannot open at all: M_drive = M_p at
+//    l_eq = sqrt(sigma_flow * t^2 / (2 dP)) - 48 mm for a 10 mm wall at
+//    96 bar. Shorter flaps are held shut by their own hinge.
+//  - The hole's size depends on the venting, because dP is the LIVE node
+//    pressure. A liquid-full node relieves on a few litres of expansion, so
+//    M_drive falls below M_p almost at once and the hinge arrests the flap
+//    part-open. A gas node has to vent a large fraction of its mass to move
+//    dP as far, so the flap keeps accelerating and swings fully open. Gas
+//    ruptures are violent and liquid-full ones are not, which the overpressure
+//    interpolation could not express at all.
+//
+// The hinge is plastic, so it absorbs the swing rather than springing back:
+// the rate never goes negative and the angle never decreases. Steel does not
+// unbend.
+//
+// This is NOT dynamic fracture. The crack-speed form v = c_R*sqrt(1 - R/G) is
+// the right model for a flaw-driven crack, but flaws in these walls sit far
+// below the instability length even at ultimate stress, so plastic collapse
+// always gets there first and that formula returns zero. The flap is the
+// collapse-regime mechanism.
+
+const STEEL_DENSITY = 7850;        // kg/m3
+/** Flap rotation per step the solver is asked to resolve the opening to.
+ *  Not a physical constant - an integration accuracy target, which is why it
+ *  sets a STEP length rather than a rate. */
+const FLAP_STEP_RADIANS = 0.05;
+
+/**
+ * The flap's hinge-to-tip length and the tear's length, as multiples of the
+ * WALL THICKNESS.
+ *
+ * Scaled on thickness rather than on the component's size because that is
+ * where the plastic hinge physically forms: the torn wall bends about a line
+ * a few thicknesses back from the tear, not about the far side of the vessel.
+ *
+ * Scaling them this way is what makes the model say anything. With l = k*t the
+ * drive-to-hinge ratio is
+ *
+ *     M_drive / M_p = (dP * k^2 t^2 / 2) / (sigma_flow * t^2 / 4)
+ *                   = 2 k^2 * dP / sigma_flow
+ *
+ * and the thickness cancels: whether a flap opens, and how far, depends on the
+ * pressure relative to the material's flow stress and on nothing else. At
+ * these burst pressures dP/sigma_flow is about 0.03, so the ratio is of order
+ * one and the hinge genuinely competes with the pressure - which is the only
+ * regime where how fast the node vents can decide the outcome. Taking l from
+ * the component's bore instead made that ratio ~300 and the hole always went
+ * to full area no matter what the venting did.
+ *
+ * These are O(1) aspect ratios, not fitted numbers; the behaviour they produce
+ * is carried by dP/sigma_flow. They predict something falsifiable: a thin wall
+ * should open a proportionally larger hole than a thick one at the same
+ * pressure ratio, whatever their sizes.
+ */
+const FLAP_LENGTH_THICKNESSES = 5;
+const TEAR_LENGTH_THICKNESSES = 10;
+
+/** Flow stress (Pa): mean of yield and ultimate - the usual limit-analysis
+ *  estimate - carrying this wall's own strength draw, so the opening model
+ *  and the burst pressure share one source of scatter rather than two. */
+function flowStress(material: StructuralMaterial | undefined, strengthFactor: number): number {
+  const m = MATERIALS[material ?? DEFAULT_MATERIAL];
+  return (m.yieldMPa + m.ultimateMPa) / 2 * 1e6 * strengthFactor;
+}
+
+/**
+ * Integrate the flap one step and return the break area (m2).
+ *
+ * `gaugePressure` must be the live pressure difference across the wall: it is
+ * the only thing coupling this to the flow solve, and so the only reason the
+ * answer knows anything about venting.
+ */
+function openFlap(burstState: BurstState, gaugePressure: number, dt: number): number {
+  const t = burstState.wallThickness!;
+  // Both scaled on the thickness (see the constants above), then held inside
+  // the wall's actual geometry: a flap cannot reach further than half way
+  // round the bore, and a tear cannot run past the end of the wall. Those two
+  // are physical bounds on a small quantity, not caps on a large one - for
+  // every wall in the presets the thickness-scaled value is the smaller.
+  const l = Math.min(
+    FLAP_LENGTH_THICKNESSES * t,
+    Math.PI * burstState.wallInnerDiameter! / 2
+  );
+  const tearLength = Math.min(TEAR_LENGTH_THICKNESSES * t, burstState.wallLength!);
+  const sigFlow = flowStress(burstState.material, burstState.strengthFactor);
+
+  const mDrive = Math.max(0, gaugePressure) * l * l / 2;
+  const mPlastic = sigFlow * t * t / 4;
+  const inertia = STEEL_DENSITY * t * l * l * l / 3;
+
+  let theta = burstState.flapAngle ?? 0;
+  let rate = burstState.flapRate ?? 0;
+  if (dt > 0 && inertia > 0) {
+    const accel = (mDrive - mPlastic) / inertia;
+    // A plastic hinge dissipates: it can slow the flap but not reverse it.
+    rate = Math.max(0, rate + accel * dt);
+    theta += rate * dt;
+  }
+  burstState.flapAngle = theta;
+  burstState.flapRate = rate;
+
+  // Ask for a step that resolves the swing. While the flap is still moving
+  // that is the rate over the target rotation; before it has started, the
+  // time to reach that rotation from rest under the current acceleration.
+  const accelNow = (mDrive - mPlastic) / inertia;
+  if (rate > 0) {
+    burstState.flapStepHint = FLAP_STEP_RADIANS / rate;
+  } else if (accelNow > 0) {
+    burstState.flapStepHint = Math.sqrt(2 * FLAP_STEP_RADIANS / accelNow);
+  } else {
+    burstState.flapStepHint = undefined; // arrested: nothing left to resolve
+  }
+
+  // The gap the flap's tip has swept away from where it started: the chord,
+  // so it stays geometric all the way round to a fully folded-back flap.
+  const opening = 2 * l * Math.sin(Math.min(Math.PI, theta) / 2);
+  return tearLength * opening;
+}
+
+// ============================================================================
 // Creep rupture (Larson-Miller, time-fraction damage)
 // ============================================================================
 // Membrane stress relative to ultimate is the pressure ratio s = P/P_burst
@@ -253,7 +392,7 @@ export class BurstCheckOperator implements ConstraintOperator {
       if (burstState.isBurst) {
         // Use absolute gauge pressure for break growth
         const effectivePressure = burstState.isCollapse ? -gaugePressure : gaugePressure;
-        updateBreakSize(burstState, effectivePressure, newState, config);
+        updateBreakSize(burstState, effectivePressure, newState, config, dt);
       }
     }
 
@@ -532,14 +671,11 @@ export class BurstCheckOperator implements ConstraintOperator {
       burstState.breakElevation = node.elevation;
     }
 
-    // Calculate initial break fraction using the appropriate threshold
+    // Initial break: the flap has not swung yet, so dt = 0. It opens over
+    // the following steps, against whatever pressure the venting leaves.
     const thresholdPressure = isCollapse ? burstState.collapsePressure : burstState.burstPressure;
-    burstState.currentBreakFraction = calculateBreakFraction(
-      pressure,
-      thresholdPressure,
-      config,
-      burstState.breakSizeSeed
-    );
+    burstState.currentBreakFraction = breakFractionFor(
+      burstState, pressure, thresholdPressure, state, config, 0);
 
     // Create break flow connection
     createBreakConnection(burstState, state, config);
@@ -666,6 +802,40 @@ function createBreakConnection(
 }
 
 /**
+ * Break area as a fraction of the node's flow area.
+ *
+ * The flap model where the factory sized a wall for this boundary, the old
+ * overpressure interpolation where it did not, so a component with no
+ * geometry still opens a hole rather than silently never failing.
+ *
+ * A COLLAPSE keeps the interpolation: the wall buckles inward and folds, which
+ * is not a flap swinging out, and modelling buckling is its own job. So does a
+ * melt-through, whose hole is set by how much head the corium has eaten.
+ */
+function breakFractionFor(
+  burstState: BurstState,
+  pressure: number,
+  thresholdPressure: number,
+  state: SimulationState,
+  config: BurstConfig,
+  dt?: number
+): number {
+  const node = state.flowNodes.get(burstState.nodeId);
+  const flaps = burstState.wallThickness !== undefined &&
+    burstState.wallInnerDiameter !== undefined &&
+    burstState.wallLength !== undefined &&
+    burstState.wallLength > 0 &&
+    !burstState.isCollapse &&
+    !burstState.isMeltThrough &&
+    node !== undefined && node.flowArea > 0;
+  if (!flaps) {
+    return calculateBreakFraction(pressure, thresholdPressure, config, burstState.breakSizeSeed);
+  }
+  const area = openFlap(burstState, pressure, dt ?? 0);
+  return Math.min(config.maxBreakFraction, area / node!.flowArea);
+}
+
+/**
  * Update break size for an already-burst/collapsed component.
  * Breaks can grow if pressure continues to increase, but cannot shrink.
  */
@@ -673,18 +843,15 @@ function updateBreakSize(
   burstState: BurstState,
   pressure: number,
   state: SimulationState,
-  config: BurstConfig
+  config: BurstConfig,
+  dt?: number
 ): void {
   // Use appropriate threshold based on failure mode
   const thresholdPressure = burstState.isCollapse
     ? burstState.collapsePressure
     : burstState.burstPressure;
-  let newBreakFraction = calculateBreakFraction(
-    pressure,
-    thresholdPressure,
-    config,
-    burstState.breakSizeSeed
-  );
+  let newBreakFraction = breakFractionFor(
+    burstState, pressure, thresholdPressure, state, config, dt);
 
   // Melt-through holes grow with the melted-away head fraction, not
   // just overpressure (a depressurized vessel still drains through the

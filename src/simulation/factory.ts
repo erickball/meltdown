@@ -6372,6 +6372,14 @@ function initializeBurstStates(
         isBurst: false,
         currentBreakFraction: 0,
         breakSizeSeed: simulationRandom() * 10000,
+        // The wall's geometry, for the flap-opening model. Only where a wall
+        // was sized: without it the break falls back to the overpressure
+        // interpolation (burst-operator.ts breakFractionFor).
+        ...(wall ? {
+          wallThickness: wall.thickness,
+          wallInnerDiameter: wall.innerDiameter,
+          wallLength: wall.length,
+        } : {}),
       };
 
       // For pipes, breakLocation will be set on burst

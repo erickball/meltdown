@@ -2163,20 +2163,29 @@ export class RK45Solver {
    */
   private refineForRuptureCandidates(state: SimulationState, dt: number): void {
     if (!state.burstStates) return;
+    // Only ever SHRINK. On the accept path error <= tol, so the controller's
+    // own factor is at least safetyFactor and dt/8 is always the smaller of
+    // the two - but minShrinkFactor (0.1) is below 1/8, so that invariant
+    // rests on the accept condition rather than on the clamp. Taking the min
+    // makes "refine, never coarsen" true locally instead of by argument.
+    const shrinkTo = (want: number): void => {
+      this.currentDt = Math.max(this.config.minDt, Math.min(this.currentDt, want));
+    };
     for (const b of state.burstStates.values()) {
+      // A rupture on probation: retest the crossing at a smaller step.
       const c = b.ruptureCandidate;
-      if (!c || b.isBurst) continue;
-      if (c.time !== state.time) continue; // not from the step just accepted
-      // Only ever SHRINK. On the accept path error <= tol, so the controller's
-      // own factor is at least safetyFactor and dt/8 is always the smaller of
-      // the two - but minShrinkFactor (0.1) is below 1/8, so that invariant
-      // rests on the accept condition rather than on the clamp. Taking the min
-      // makes "refine, never coarsen" true locally instead of by argument.
-      this.currentDt = Math.max(
-        this.config.minDt,
-        Math.min(this.currentDt, dt / RUPTURE_REFINE_FACTOR)
-      );
-      return;
+      if (c && !b.isBurst && c.time === state.time) {
+        shrinkTo(dt / RUPTURE_REFINE_FACTOR);
+      }
+      // A break still swinging open: step small enough to integrate the flap
+      // rather than jumping past it. This is what lets the break size depend
+      // on how fast the node vents - at a step longer than the opening, the
+      // hole is simply fully open before the solver looks again. Sub-
+      // millisecond for a thin wall at high pressure, and it lapses as soon
+      // as the flap arrests, so the cost is a handful of steps per rupture.
+      if (b.isBurst && b.flapStepHint !== undefined && b.flapStepHint > 0) {
+        shrinkTo(b.flapStepHint);
+      }
     }
   }
 

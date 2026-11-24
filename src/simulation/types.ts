@@ -1637,6 +1637,33 @@ export interface BurstState {
   // P/P_burst. Ruptures when it reaches 1. See BurstCheckOperator.
   creepDamage?: number;
 
+  // ---- The wall this boundary is made of, for the opening model below.
+  // Only set where the factory could actually size a wall; a component with
+  // no geometry keeps the old overpressure interpolation.
+  /** Pressure-boundary wall thickness (m). */
+  wallThickness?: number;
+  /** Inner diameter (m). */
+  wallInnerDiameter?: number;
+  /** Length (m) of the wall, which is how long a tear in it can run. */
+  wallLength?: number;
+
+  // ---- Flap opening (see burst-operator.ts openFlap)
+  // A rupture does not open its hole instantly: the torn wall is a hinged
+  // flap of steel with mass, pushed out by the pressure and resisted by the
+  // plastic hinge at its root. Integrating that is what lets the break size
+  // depend on how fast the node vents - a liquid-full node relieves in a few
+  // litres of expansion and the hinge arrests the flap part-open, while a gas
+  // node holds the pressure up and the flap swings all the way.
+  /** Flap rotation (rad) at its hinge. Monotonic - steel does not unbend. */
+  flapAngle?: number;
+  /** Flap angular rate (rad/s). Never negative: a plastic hinge absorbs the
+   *  swing rather than springing back. */
+  flapRate?: number;
+  /** The step length (s) this flap wants, so the solver can resolve the
+   *  opening instead of stepping straight over it. Sub-millisecond for a thin
+   *  wall at high pressure; see RK45Solver.refineForRuptureCandidates. */
+  flapStepHint?: number;
+
   // A pressure-driven failure that has tripped the threshold ONCE but is not
   // committed yet. Rupture is irreversible, so it must not be decided from a
   // single accepted step: a stiff liquid-full node answers a tiny mass-balance
