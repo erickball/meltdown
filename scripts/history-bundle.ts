@@ -115,9 +115,22 @@ switch (command) {
       console.log(`dt log:     ${env.dtLog.step.length} solver steps, covering ` +
         `${tStr(dtTimes[0])} s -> ${tStr(dtTimes[dtTimes.length - 1])} s ` +
         `(steps ${env.dtLog.step[0]}-${env.dtLog.step[env.dtLog.step.length - 1]})`);
-      if (heads.length > 0 && dtTimes[0] > heads[0].simTime + 1e-9) {
-        console.log(`            ⚠ capped: before ${tStr(dtTimes[0])} s only the retained ` +
-          `states exist, so a transient between two of them is not recoverable.`);
+      const dropped = env.dtLog.dropped;
+      if (dropped === undefined || dropped < 0) {
+        console.log(`            dropped: unknown (history predates the count) - ` +
+          `if it starts after the first state, the log is incomplete`);
+      } else if (dropped > 0) {
+        console.log(`            ⚠ ${dropped.toLocaleString()} steps dropped at the log's ceiling: ` +
+          `before ${tStr(dtTimes[0])} s only the retained states exist, so a transient ` +
+          `between two of them is not recoverable.`);
+      } else {
+        console.log(`            complete - every step of the run is here`);
+      }
+      // Only a log that claims to have dropped NOTHING yet starts late is
+      // self-contradictory; an unknown count already says it may be short.
+      if (heads.length > 0 && dtTimes[0] > heads[0].simTime + 1e-9 && dropped === 0) {
+        console.log(`            ⚠ starts after the first state (${tStr(heads[0].simTime)} s) ` +
+          `without having dropped anything - the run began before this log did.`);
       }
     }
     console.log(`epochs:     ${env.epochs.length} plant design(s)`);

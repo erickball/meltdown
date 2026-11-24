@@ -84,6 +84,23 @@ check(bundle.events.length === exported.events.length &&
   'event log carried', `got ${JSON.stringify(bundle.events.map(e => e.type))}`);
 check(bundle.dtLog.step.length === exported.dtLogStep.length, 'dt log carried',
   `${bundle.dtLog.step.length} vs ${exported.dtLogStep.length}`);
+// A short run drops nothing, so the log must report itself COMPLETE - the
+// distinction between "complete" and "unknown" is what stops a post-mortem
+// trusting a log that silently lost its early steps.
+check(bundle.dtLog.dropped === 0, 'a run under the ceiling reports a complete dt log',
+  `dropped=${String(bundle.dtLog.dropped)}`);
+{
+  // A history saved before the count existed must read as unknown, not as 0.
+  const legacy = new StateHistory();
+  legacy.importFromSave({
+    snapshots: exported.snapshots, dtLogStep: exported.dtLogStep,
+    dtLogTime: exported.dtLogTime, dtLogDt: exported.dtLogDt,
+    epochs: exported.epochs, events: exported.events,
+  });
+  check(legacy.exportForSave().dtLogDropped === -1,
+    'a history imported without the dropped count reports it as unknown, not 0',
+    `got ${legacy.exportForSave().dtLogDropped}`);
+}
 check(bundle.epochs.length === 2 && bundle.epochs.every(e => !!e.design),
   'both epochs carried a plant design');
 

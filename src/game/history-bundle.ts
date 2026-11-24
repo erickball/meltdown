@@ -67,7 +67,10 @@ export interface HistoryBundle {
   retainedCount: number;
   epochs: HistoryEpoch[];
   events: HistoryEvent[];
-  dtLog: { step: number[]; time: number[]; dt: number[] };
+  /** `dropped` is how many steps the log's ceiling discarded from its front:
+   *  0 = the whole run is step-exact replayable, >0 = not before dt[0]'s time,
+   *  -1 = unknown (a history saved before the count was tracked). */
+  dtLog: { step: number[]; time: number[]; dt: number[]; dropped?: number };
   snapshots: BundleSnapshot[];
 }
 
@@ -171,7 +174,12 @@ export function* writeHistoryBundle(
     retainedCount: exported.snapshots.length,
     epochs: exported.epochs,
     events: exported.events,
-    dtLog: { step: exported.dtLogStep, time: exported.dtLogTime, dt: exported.dtLogDt },
+    dtLog: {
+      step: exported.dtLogStep,
+      time: exported.dtLogTime,
+      dt: exported.dtLogDt,
+      dropped: exported.dtLogDropped,
+    },
   };
   // The envelope is emitted with an open "snapshots" array that the snapshot
   // chunks fill; everything before it is small enough to stringify at once.

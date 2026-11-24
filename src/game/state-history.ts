@@ -141,12 +141,28 @@ export class StateHistory {
   // NOTE: user inputs mutate state BETWEEN steps and are not logged here;
   // exact replay across an input additionally needs a snapshot taken at the
   // input (future GameLoop hook). Parallel plain-number arrays keep the log
-  // compact (~24 B/step -> a few MB per gameplay hour).
+  // compact (~24 B/step).
+  //
+  // The cap is sized to hold a WHOLE run rather than a recent window, because
+  // the replayability above is the log's entire purpose and a cap that drops
+  // the early run silently voids it exactly where a post-mortem needs it. A
+  // 57-hour station-blackout run logged 1.63M steps (~39 MB); the ceiling
+  // below is ~8M steps (~192 MB), i.e. days of simulated time, and exists only
+  // so an unattended run cannot grow without bound. That is proportionate: the
+  // snapshots in the same history run to hundreds of MB, and buy far less
+  // fidelity per byte.
+  //
+  // If the ceiling IS reached, the oldest steps go - keeping the recent past,
+  // which is what a seek is most likely to want - but it says so loudly and
+  // remembers how many it dropped, so an export can report an incomplete log
+  // instead of looking complete. See dtLogDropped.
   // ==========================================================================
   private dtLogStep: number[] = [];
   private dtLogTime: number[] = [];  // sim time AFTER the step
   private dtLogDt: number[] = [];
-  private static readonly DT_LOG_CAP = 400_000;
+  /** Steps discarded from the FRONT of the log by the ceiling. 0 = complete. */
+  private dtLogDropped = 0;
+  private static readonly DT_LOG_CAP = 8_000_000;
 
   /**
    * Log one accepted solver step's dt. Called per accepted substep - this is
@@ -162,9 +178,17 @@ export class StateHistory {
     this.dtLogDt.push(dt);
     if (this.dtLogStep.length > StateHistory.DT_LOG_CAP) {
       const drop = StateHistory.DT_LOG_CAP / 4;
+      if (this.dtLogDropped === 0) {
+        console.warn(
+          `[StateHistory] The accepted-timestep log has reached its ${StateHistory.DT_LOG_CAP.toLocaleString()}-step ` +
+          `ceiling at t=${simTimeAfter.toFixed(0)} s, so the oldest ${drop.toLocaleString()} steps are being ` +
+          `discarded. Step-exact replay (and therefore a precise post-mortem) is no longer possible before ` +
+          `t=${this.dtLogTime[drop].toFixed(0)} s, even where a snapshot survives there.`);
+      }
       this.dtLogStep.splice(0, drop);
       this.dtLogTime.splice(0, drop);
       this.dtLogDt.splice(0, drop);
+      this.dtLogDropped += drop;
     }
   }
 
@@ -330,6 +354,7 @@ export class StateHistory {
     dtLogStep: number[];
     dtLogTime: number[];
     dtLogDt: number[];
+    dtLogDropped: number;
     epochs: HistoryEpoch[];
     events: HistoryEvent[];
   } {
@@ -338,6 +363,7 @@ export class StateHistory {
       dtLogStep: this.dtLogStep,
       dtLogTime: this.dtLogTime,
       dtLogDt: this.dtLogDt,
+      dtLogDropped: this.dtLogDropped,
       epochs: this.epochs,
       events: this.events,
     };
@@ -354,6 +380,7 @@ export class StateHistory {
     dtLogStep: number[];
     dtLogTime: number[];
     dtLogDt: number[];
+    dtLogDropped?: number;
     epochs?: HistoryEpoch[];
     events?: HistoryEvent[];
   }): void {
@@ -364,6 +391,10 @@ export class StateHistory {
     this.dtLogStep = data.dtLogStep;
     this.dtLogTime = data.dtLogTime;
     this.dtLogDt = data.dtLogDt;
+    // Absent in histories saved before the log tracked this; such a log may
+    // well be incomplete, so 0 would be a claim we cannot make. -1 means
+    // "unknown" and readers report it as such.
+    this.dtLogDropped = typeof data.dtLogDropped === 'number' ? data.dtLogDropped : -1;
     this.secondMarkers.clear();
     for (const s of this.snapshots) {
       if (s.isSecondMarker) this.secondMarkers.add(Math.floor(s.simTime));
