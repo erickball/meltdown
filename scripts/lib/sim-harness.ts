@@ -163,6 +163,15 @@ function makeSolver(config: ConstructorParameters<typeof RK45Solver>[0]): RK45So
   if (quietEnv !== undefined) {
     config = { ...config, quietPressureToleranceScale: parseFloat(quietEnv) };
   }
+  // Step-size override: MAX_DT=<s> caps the solver's timestep. Lets a probe
+  // ask whether a result is physics or step size - run the same state at
+  // several step sizes and see whether the answer moves.
+  const maxDtEnv = process.env.MAX_DT;
+  if (maxDtEnv !== undefined) {
+    const maxDt = parseFloat(maxDtEnv);
+    if (!(maxDt > 0)) throw new Error(`MAX_DT=${maxDtEnv} is not a positive number of seconds`);
+    config = { ...config, maxDt };
+  }
   // A/B override for in-place constraint application (clone reduction):
   // INPLACE_CONSTRAINTS=0 restores the clone-per-constraint behavior.
   const inplaceEnv = process.env.INPLACE_CONSTRAINTS;

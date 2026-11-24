@@ -10,6 +10,10 @@
  *     --for <s>             plant seconds to run from the starting time (default 600)
  *     --until <t>           ...or run to this absolute plant time
  *     --slow                slow mode (projective jumping); SLOW_CFG='{"relaxSeconds":60}' overrides its config
+ *     --tick <s>            frame length passed to advance() (default 0.5); an
+ *                           upper bound on a solver step. MAX_DT=<s> caps the
+ *                           solver's step within the frame - vary both to tell
+ *                           a physical result from a step-size artifact.
  *     --every <s>           series interval (default 10 s). Every jump adds a row before and after.
  *     --snap-every <s>      full-state snapshot interval (default 1800 s); one is also written at the end
  *     --snap-at <t,t,...>   extra snapshots at these absolute times
@@ -66,6 +70,12 @@ const snapEvery = num('--snap-every', 1800);
 const progressEvery = num('--progress', 300);
 const snapAt = (opt('--snap-at') ?? '').split(',').filter(Boolean).map(Number).sort((a, b) => a - b);
 const slowMode = argv.includes('--slow');
+// The frame length handed to advance(), i.e. how long a "frame" is. The solver
+// subdivides within it, so this is an upper bound on a step as well as the
+// granularity of the frame-boundary mutations; the browser's is its render
+// interval scaled by sim speed. Separate from MAX_DT (see lib/sim-harness.ts),
+// which caps the solver's own step inside the frame.
+const frameTick = num('--tick', 0.5);
 
 // ---------------------------------------------------------------- setup
 const sim = buildSimFromFile(presetPath);
@@ -215,7 +225,7 @@ try {
   while (end - sim.state.time > 1e-6) {
     // land exactly on the next row / snapshot / end, never a sliver short of it
     const target = Math.min(nextRow, end, snapIdx < snapAt.length ? snapAt[snapIdx] : Infinity);
-    const tick = Math.min(0.5, target - sim.state.time);
+    const tick = Math.min(frameTick, target - sim.state.time);
     prev = sim.state;
     const r = slow ? slow.advance(sim.solver, sim.state, tick) : sim.solver.advance(sim.state, tick);
     if (!(r.state.time > prev.time)) throw new Error(`no progress: advance(${tick}) from t=${prev.time} returned t=${r.state.time}`);
