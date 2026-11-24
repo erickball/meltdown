@@ -73,6 +73,7 @@ import {
   streamApproach,
   marchCounterflowGas,
   reconcileSlug,
+  slugJoinCap,
   otsgZoneOverlaps,
   zoneMeanTemp,
 } from './otsg.js';
@@ -1798,11 +1799,51 @@ test('a rising pressure lets the newly subcooled liquid join the slug', () => {
   const satWay = saturationAtP(200e5);
   assertClose(reconcileSlug(m1, U1, satLo.u_f, satWay.u_f, 480).m1, 480, 1e-12,
     'capped at the node inventory');
-  // A capped join thins the profile rather than moving its cold end
+  // A capped join takes only what was on offer, and pays the SAME price per
+  // joined kilogram the uncapped move pays - it does not reprice the water
+  // already standing in the tube, which is energy the leftovers never had.
   const held = reconcileSlug(m1, U1, satLo.u_f, satHi.u_f, 480, 5);
   assertClose(held.m1, m1 + 5, 1e-12, 'the join is limited by what the leftovers can give');
-  assertClose(held.U1 / held.m1, 0.5 * (uA + satHi.u_f), 1e-9 * satHi.u_f,
-    'and the cold end is still the cold end');
+  const uJoin = 0.5 * (satLo.u_f + satHi.u_f);
+  assertClose(held.U1, U1 + 5 * uJoin, 1e-9 * U1,
+    'and it is charged at u_join, the price slugJoinCap budgeted');
+  // Continuous with the uncapped move: a cap at or above what the profile
+  // wants is the closed form again.
+  const want = m1 * (satHi.u_f - uA) / (satLo.u_f - uA) - m1;
+  const atCap = reconcileSlug(m1, U1, satLo.u_f, satHi.u_f, 480, want);
+  assertClose(atCap.m1, rec.m1, 1e-9, 'a cap exactly at the wanted join is the uncapped move');
+  assertClose(atCap.U1, rec.U1, 1e-9 * rec.U1, 'in energy too');
+});
+
+test('a capped join never claims more energy than the node holds', () => {
+  // The shape of the packed-tube state that killed a tube-rupture run, in
+  // round numbers: the economizer already claims 99.3% of the inventory at a
+  // mean energy just under saturation, and the pressure walk then probes
+  // saturations far above the one the pair was referenced to. Repricing the
+  // standing slug to each probed saturation made U1 pass U_total (up to
+  // 1.14x), which put NEGATIVE energy on the leftovers and folded the volume
+  // residual back on itself in the top fifth of the dome - so the root find
+  // walked to the critical point and reported the inventory unpackable.
+  const satRef = saturationAtP(165e5);
+  const massTotal = 1000, uBar = 917e3, UTotal = massTotal * uBar;
+  // The claim at a profile mean a touch below the node's own, which is what
+  // leaves the leftovers hot and thin.
+  const m1 = 0.993 * massTotal, U1 = m1 * 0.993 * uBar;
+  for (const Pbar of [170, 175, 180, 185, 190, 200, 210, 219]) {
+    const sat = saturationAtP(Pbar * 1e5);
+    // Priced the way otsgPartitionAtP prices it: the profile's own u_join,
+    // or the leftovers' own mean where that is lower.
+    const mR = massTotal - m1, UR = UTotal - U1;
+    const uJoin = Math.min(0.5 * (satRef.u_f + sat.u_f), UR / mR);
+    const cap = slugJoinCap(mR, UR, uJoin, sat.u_g);
+    const rec = reconcileSlug(m1, U1, satRef.u_f, sat.u_f, massTotal, cap, uJoin);
+    assert(rec.m1 <= massTotal + 1e-9,
+      `${Pbar} bar: the slug claims ${rec.m1.toFixed(1)} kg of ${massTotal} kg`);
+    assert(rec.U1 <= UTotal + 1e-6 * UTotal,
+      `${Pbar} bar: the slug claims ${(rec.U1 / 1e6).toFixed(0)} MJ of ` +
+      `${(UTotal / 1e6).toFixed(0)} MJ - the leftovers would carry ` +
+      `${((UTotal - rec.U1) / 1e6).toFixed(0)} MJ`);
+  }
 });
 
 test('the boundary move is continuous through no-change', () => {

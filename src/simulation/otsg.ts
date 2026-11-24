@@ -621,11 +621,18 @@ function capSlug(m1: number, U1: number, massTotal: number): { m1: number; U1: n
  * u_f = u_fRef, continuous through it, and exactly reversible.
  *
  * The rise is capped by `joinCap` - the liquid the leftovers can actually
- * give up (slugJoinCap): past what they hold there is nothing to join, and
- * pulling more would leave a sliver carrying all the remaining energy, which
- * the partition's sentinel reads as "pressure far too low" and the root find
- * then chases upward. A capped join keeps the cold end and thins the
- * profile instead.
+ * give up (slugJoinCap) - and by the node's own inventory: past what they
+ * hold there is nothing to join, and pulling more would leave a sliver
+ * carrying all the remaining energy, which the partition's sentinel reads as
+ * "pressure far too low" and the root find then chases upward.
+ *
+ * A CAPPED join adds only the mass that was available, at the same price per
+ * kilogram the uncapped move charges - u_join = (u_fRef + u_f)/2, which is
+ * what slugJoinCap budgets against the leftovers. Re-cutting the thinned
+ * profile at the new saturation instead would reprice the water ALREADY
+ * STANDING in the tube, which is the one thing carrying U1 exists to
+ * prevent; the energy for that repricing is not in the budget and not in the
+ * leftovers.
  *
  * The MASS-ledger predecessor needed a different rule per direction, and its
  * rise had to over-join to undo its own repricing (its denominator was
@@ -635,6 +642,11 @@ function capSlug(m1: number, U1: number, massTotal: number): { m1: number; U1: n
 export function reconcileSlug(
   m1: number, U1: number, uFRef: number, uF: number, massTotal: number,
   joinCap = Infinity,
+  /** J/kg - what the joining water actually costs the leftovers. Defaults to
+   *  the profile's own price, u_join = (u_fRef + u_f)/2; the caller lowers it
+   *  to the leftovers' own mean when they are colder than that, because they
+   *  cannot hand over energy per kilogram that they do not have. */
+  uJoinIn?: number,
 ): { m1: number; U1: number } {
   if (!(m1 > 0)) return { m1: 0, U1: 0 };
   // With no usable reference (the first evaluation, or a pair whose mean has
@@ -652,10 +664,38 @@ export function reconcileSlug(
   // it. No floor, and nothing to switch.
   const span = uF - uA;
   if (!(span > 0)) return { m1: 0, U1: 0 };
-  let m1New = m1 * span / (ref - uA);
-  if (uF > ref) m1New = m1 + Math.min(m1New - m1, Math.max(0, joinCap));
-  m1New = Math.min(m1New, massTotal);
-  return { m1: m1New, U1: m1New * 0.5 * (uA + uF) };
+  const m1Full = m1 * span / (ref - uA);
+  // A FALL (or no reference move): the part of the profile above the new
+  // saturation flashes out carrying its own mean, and the closed form is
+  // exact - nothing is capped, so nothing has to be priced.
+  if (!(uF > ref)) {
+    const m1New = Math.min(m1Full, massTotal);
+    return { m1: m1New, U1: m1New * 0.5 * (uA + uF) };
+  }
+  // A RISE, uncapped: same closed form. Expanding U1' - U1 against
+  // m1Full - m1 shows it charges exactly uJoin = (ref + uF)/2 per joined
+  // kilogram - saturated liquid at the old pressure warmed to fill the
+  // newly-subcooled span - which is the price slugJoinCap budgets against
+  // the leftovers.
+  const uJoin = uJoinIn !== undefined ? Math.min(uJoinIn, 0.5 * (ref + uF)) : 0.5 * (ref + uF);
+  const want = m1Full - m1;
+  const take = Math.min(want, Math.max(0, joinCap), Math.max(0, massTotal - m1));
+  // Uncapped AND at the profile's own price: the closed form is exact.
+  if (!(take < want) && uJoin === 0.5 * (ref + uF)) {
+    const m1New = Math.min(m1Full, massTotal);
+    return { m1: m1New, U1: m1New * 0.5 * (uA + uF) };
+  }
+  // A CAPPED rise (or one the leftovers cannot afford at the profile's
+  // price): add the mass that actually joined, charged at what it actually
+  // cost. Re-cutting the thinned profile at the new saturation instead -
+  // which is what m1New*(uA + uF)/2 does - reprices the water ALREADY
+  // STANDING in the tube, the one thing carrying U1 exists to prevent.
+  // Measured on a nearly water-solid tube whose economizer claimed 99.3% of
+  // the inventory: the repricing charged the join nearly 3x what the cap had
+  // budgeted, so the economizer claimed more energy than the node held
+  // (U1/U_total up to 1.14 across the pressure walk) and the volume residual
+  // folded back on itself in the top fifth of the dome.
+  return { m1: m1 + take, U1: U1 + take * uJoin };
 }
 
 /**
@@ -1359,11 +1399,20 @@ export function otsgPartitionAtP(P: number, a: OtsgAtPArgs): OtsgAtP {
   // judged with the slug at the energy it actually holds (no repricing to
   // undo, which is what let the root find talk itself up to 220 bar).
   let joinCap = 0;
+  // The price the join pays the leftovers. It is the profile's own u_join,
+  // EXCEPT where the leftovers are colder than that per kilogram - a big
+  // pressure probe leaves them subcooled against the new saturation, with no
+  // boiling-section liquid at the old one to hand over. Charging u_join
+  // there would take energy that is not in the node, which is how the slug
+  // came to claim 100.5% of a packed tube's energy.
+  let uJoin: number | undefined;
   if (uFRef !== undefined && sat.u_f > uFRef) {
-    joinCap = slugJoinCap(massTotal - raw.m1, UTotal - raw.U1,
-      0.5 * (uFRef + sat.u_f), sat.u_g);
+    const mR0 = massTotal - raw.m1, UR0 = UTotal - raw.U1;
+    uJoin = 0.5 * (uFRef + sat.u_f);
+    if (mR0 > 0 && UR0 / mR0 < uJoin) uJoin = Math.max(0, UR0 / mR0);
+    joinCap = slugJoinCap(mR0, UR0, uJoin, sat.u_g);
   }
-  const rec = reconcileSlug(raw.m1, raw.U1, uFRef ?? NaN, sat.u_f, massTotal, joinCap);
+  const rec = reconcileSlug(raw.m1, raw.U1, uFRef ?? NaN, sat.u_f, massTotal, joinCap, uJoin);
   const m1 = rec.m1;
   const u1 = m1 > 0 ? rec.U1 / m1 : sat.u_f;
   const v1 = subcooledLiquidV(Math.max(1e4, Math.min(u1, sat.u_f)));
@@ -1805,14 +1854,31 @@ export function evaluateOtsgPartition(
     if (solved === 'supercritical') {
       // The walk topped out just under the critical point - yet the bulk
       // state reads sub-critical two-phase (the one-fluid cases were
-      // dispatched before the walk). No configuration of these books is
-      // water: the ledger claims a slug the tube's totals cannot host at
-      // ANY pressure under the dome's top. Say so.
+      // dispatched before the walk). Two very different things land here, so
+      // separate them: a tube packed TIGHTER than incompressible saturated
+      // liquid at its own energy has no partition because the closure prices
+      // liquid by energy alone (subcooledLiquidV takes no pressure), whereas
+      // a tube with room to spare that still cannot be packed means the
+      // ledger's claim is not water the node has.
+      const uBar = UTotal / massTotal;
+      const VSolid = massTotal * subcooledLiquidV(
+        Math.max(1e4, Math.min(uBar, saturationAtP(0.998 * P_CRITICAL).u_f)));
+      const where = `${massTotal.toFixed(1)} kg carrying ${(uBar / 1e3).toFixed(0)} kJ/kg in ` +
+        `${V.toFixed(2)} m3 (${(massTotal / V).toFixed(0)} kg/m3) with an economizer claim of ` +
+        `${m1Ledger.toFixed(0)} kg, bulk EOS reading two-phase at ${(bulk.pressure / 1e5).toFixed(1)} bar`;
+      if (VSolid > V) {
+        throw new Error(`[OTSG] the tube is packed tighter than incompressible liquid: ` +
+          `${where}. Saturated liquid at that energy would need ${VSolid.toFixed(2)} m3, ` +
+          `${(100 * (VSolid / V - 1)).toFixed(1)}% more than the tube has, so no sub-critical ` +
+          `partition fits - this state's pressure is carried by liquid COMPRESSIBILITY, which ` +
+          `the closure's subcooledLiquidV(u) does not model.`);
+      }
       throw new Error(`[OTSG] the partition needs more than ${(0.998 * P_CRITICAL / 1e5).toFixed(0)} bar ` +
-        `to pack while the totals read two-phase at ${(bulk.pressure / 1e5).toFixed(1)} bar: ` +
-        `${massTotal.toFixed(1)} kg carrying ${(UTotal / massTotal / 1e3).toFixed(0)} kJ/kg in ` +
-        `${V.toFixed(2)} m3 with an economizer claim of ${m1Ledger.toFixed(0)} kg. ` +
-        `The ledger and the node's totals disagree about what is in the tube.`);
+        `to pack, though the inventory would fit as saturated liquid (${VSolid.toFixed(2)} m3 ` +
+        `of ${V.toFixed(2)} m3): ${where}. ` +
+        `The volume the sections want does not fall through the tube's over the whole ` +
+        `sub-critical range - check the economizer claim against the node's own totals, ` +
+        `and the leftovers' energy per kg against saturation at the solved pressure.`);
     }
     if (solved === null) {
       throw new Error(`[OTSG] no pressure above the triple point packs this inventory into ` +

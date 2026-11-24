@@ -358,7 +358,33 @@ joining and being warmed to fill the newly-subcooled span by the vapour
 condensing beside it. Identity at u_f = u_fRef, exactly reversible, and the
 rise still capped by what the leftovers can give (`slugJoinCap`, now judged
 at the joining water's own mean energy). `uFRef` therefore STAYS: the fall
-needs to know where the boundary was. The mass-ledger predecessor needed a
+needs to know where the boundary was.
+
+**A capped rise pays per joined kilogram, and the closed form tells you the
+price.** Expanding U1' - U1 against m1' - m1 gives exactly
+u_join = (u_fRef + u_f)/2 per kilogram - which is what `slugJoinCap` budgets
+against the leftovers - so when the cap (or the node's own inventory) binds,
+the join adds its mass at that same price and leaves the standing slug's
+energy alone. Re-cutting the thinned profile at the new saturation instead
+reprices the water ALREADY STANDING in the tube, which is the one thing
+carrying U1 exists to prevent, and the energy for it is in neither the
+budget nor the leftovers. Measured on a nearly water-solid tube during a
+steam generator tube rupture, its economizer claiming 99.3% of the
+inventory at a mean energy a hair under saturation: the repricing charged
+the join nearly 3x what the cap had budgeted, `U1/U_total` ran to 1.14
+across the pressure walk, the leftovers went to NEGATIVE energy - priced as
+4 degC water by `subcooledLiquidV`'s low-energy end, which is why nothing
+complained - and the volume residual folded back on itself in the top fifth
+of the dome. The root find then had a local minimum grazing zero at a depth
+of one part in a thousand of the tube volume: the tube chattered +/-2 bar
+for ten seconds, and when the dip lifted off zero the upward walk ran to the
+critical point and reported the inventory unpackable. One further bound
+belongs with it: the price cannot exceed the leftovers' own energy per
+kilogram, or the join takes energy that is not in the node - a probe far
+above u_fRef leaves them subcooled against the new saturation, with no
+boiling-section liquid at the old one to hand over.
+
+The mass-ledger predecessor needed a
 different rule per direction, and its rise had to over-join to undo its own
 repricing; with the energy carried there is nothing to undo. The span-sign
 test also carries the extinction limit: a pair whose mean has reached
