@@ -106,6 +106,8 @@ const SETTINGS_KEY = 'meltdown_settings';
 interface AppSettings {
   deterministicMode?: boolean;
   viewMode?: ViewMode;
+  /** 3D view: width of the wedge cut out of shells, degrees. Absent = the renderer's default. */
+  cutawayDeg?: number;
   /** Draw the power wiring (electrical model). Absent = shown. */
   showWires?: boolean;
 }
@@ -1747,8 +1749,12 @@ function init() {
       // Set random seed for deterministic mode
       const deterministicCheckbox = document.getElementById('deterministic-mode') as HTMLInputElement;
       setSimulationRandomSeed(deterministicCheckbox?.checked ? 0 : undefined);
-      const newSimState = createSimulationFromPlant(plantState);
-      gameLoop.resetState(newSimState, serializePlantState(plantState));
+      // From the design the running sim was built from, NOT plantState: the
+      // display sync has overwritten plantState's ICs (see simDesign)
+      const design = simDesign ?? serializePlantState(plantState) as Record<string, unknown>;
+      const newSimState = createSimulationFromPlant(deserializePlantDesign(design));
+      simDesign = design;
+      gameLoop.resetState(newSimState, design);
       // SCRAM is automatically cleared since we have a fresh simulation state
       gameMode?.onSimReset();
       updateScramDisplay();
@@ -1780,6 +1786,16 @@ function init() {
   const placementHintDiv = document.getElementById('placement-hint') as HTMLDivElement;
 
   let currentMode: 'construction' | 'simulation' = 'construction';
+  // The design (with its initial conditions) the running simulation was
+  // built from, serialized BEFORE syncSimulationToVisuals ran. It has to be
+  // kept apart from plantState: the per-frame sync writes DISPLAY values into
+  // the very IC fields the factory reads (total pressure into
+  // fluid.pressure, which the factory reads as the steam partial and puts
+  // the NCG on top of), so a rebuild from plantState while running fills
+  // every gas volume with about its own pressure of steam. Reset SCRAM
+  // rebuilds from this. null = no simulation belongs to the plant on screen
+  // (a different plant was loaded since), so Simulation must build one.
+  let simDesign: Record<string, unknown> | null = null;
   let constructionSubMode: 'place' | 'connect' | 'move' = 'place';
   // Live sim state saved on entering construction mode, so returning to
   // simulation mode resumes it (edited components re-initialize instead).
@@ -2592,28 +2608,62 @@ function init() {
   // Move mode button
   const moveModeBtn = document.getElementById('move-mode') as HTMLButtonElement;
 
-  // View mode selector: the tile grid (shown as "2D") or the 2.5D
-  // perspective. The choice is remembered across sessions; a setting saved
-  // by the retired flat plan view lands on the grid.
+  // View mode selector: the tile grid (shown as "2D"), the 2.5D
+  // perspective, or the view-only 3D view. The choice is remembered across
+  // sessions; a setting saved by the retired flat plan view lands on the grid.
   const viewModeButtons: Array<[ViewMode, string]> = [
     ['grid', 'view-mode-grid'],
     ['perspective', 'view-mode-perspective'],
+    ['3d', 'view-mode-3d'],
   ];
   const viewAngleControl = document.getElementById('view-angle-control');
+  const viewZoomControl = document.getElementById('view-zoom-control');
   const gridViewHint = document.getElementById('grid-view-hint');
-  function applyViewMode(mode: ViewMode, persist: boolean): void {
-    plantCanvas.setViewMode(mode);
+  const view3dHint = document.getElementById('view3d-hint');
+  // 3D cutaway width: remembered across sessions like the view mode
+  const cutawayControl = document.getElementById('view3d-cutaway-control');
+  const cutawaySlider = document.getElementById('view3d-cutaway') as HTMLInputElement | null;
+  const cutawayValue = document.getElementById('view3d-cutaway-value');
+  if (cutawaySlider) {
+    const applyCutaway = (deg: number, persist: boolean) => {
+      cutawaySlider.value = String(deg);
+      if (cutawayValue) cutawayValue.textContent = String(deg);
+      plantCanvas.scene3d.setCutawayAngle(deg);
+      if (persist) saveSettings({ ...loadSettings(), cutawayDeg: deg });
+    };
+    const saved = loadSettings().cutawayDeg;
+    if (typeof saved === 'number' && Number.isFinite(saved) && saved >= 0 && saved <= 180) applyCutaway(saved, false);
+    cutawaySlider.addEventListener('input', () => applyCutaway(Number(cutawaySlider.value), true));
+  }
+  /** Bumped per request, so a slow 3D load cannot overrule a later choice. */
+  let viewModeRequest = 0;
+  async function applyViewMode(mode: ViewMode, persist: boolean): Promise<void> {
+    const request = ++viewModeRequest;
+    try {
+      await plantCanvas.setViewMode(mode);
+    } catch (e) {
+      // The 3D renderer would not start (no WebGL, or its code failed to load): say so and stay put
+      const reason = e instanceof Error ? e.message : String(e);
+      console.error('[view] could not open the 3D view:', e);
+      showNotification(`The 3D view could not start: ${reason}`, 'error', 15000);
+      mode = plantCanvas.getViewMode();
+    }
+    if (request !== viewModeRequest) return;
     for (const [m, id] of viewModeButtons) {
       document.getElementById(id)?.classList.toggle('active', m === mode);
     }
     if (viewAngleControl) viewAngleControl.style.display = mode === 'perspective' ? '' : 'none';
+    // The 3D camera zooms with the wheel and the Zoom +/- buttons; the slider's percentage means nothing there
+    if (viewZoomControl) viewZoomControl.style.display = mode === '3d' ? 'none' : '';
     if (gridViewHint) gridViewHint.style.display = mode === 'grid' ? '' : 'none';
+    if (view3dHint) view3dHint.style.display = mode === '3d' ? '' : 'none';
+    if (cutawayControl) cutawayControl.style.display = mode === '3d' ? '' : 'none';
     // Ground pipe is a grid affordance; leaving the grid disarms the tool
     refreshPipeTool();
     if (persist) saveSettings({ ...loadSettings(), viewMode: mode });
   }
   for (const [m, id] of viewModeButtons) {
-    document.getElementById(id)?.addEventListener('click', () => applyViewMode(m, true));
+    document.getElementById(id)?.addEventListener('click', () => { void applyViewMode(m, true); });
   }
   /**
    * Measure the floating panels that cover the canvas (the toolbar down the
@@ -2640,7 +2690,8 @@ function init() {
   }
 
   const savedViewMode = loadSettings().viewMode as string | undefined;
-  applyViewMode(savedViewMode === 'grid' || savedViewMode === '2d' ? 'grid' : 'perspective', false);
+  void applyViewMode(savedViewMode === 'grid' || savedViewMode === '2d' ? 'grid'
+    : savedViewMode === '3d' ? '3d' : 'perspective', false);
 
   // Grid view: the canvas lays pipe along the tiles itself and hands the
   // finished route here. The dialog's length field is seeded with the drawn
@@ -2715,6 +2766,8 @@ function init() {
     // a superseded snapshot rather than resuming the old plant onto this one)
     resumeSnapshot = null;
     pendingLiveEdit = null;
+    // Whatever is running belongs to the previous plant
+    simDesign = null;
     // Jobs describe parts of a plant that is about to stop existing
     buildQueue.clear();
     plantState.components.clear();
@@ -2788,6 +2841,8 @@ function init() {
       abandonLiveEdit(pendingLiveEdit);
     }
     const design = deserializePlantDesign(epoch.design as Record<string, unknown>);
+    // The restored state was built from this design
+    simDesign = epoch.design as Record<string, unknown>;
     plantState.components.clear();
     for (const [id, component] of design.components) plantState.components.set(id, component);
     plantState.connections = design.connections;
@@ -3042,7 +3097,8 @@ function init() {
         showNotification('Design loaded; the saved simulation state was skipped (simulation mode unavailable right now).', 'warning');
         return;
       }
-      gameLoop.setSimulationState(restored, serializePlantState(plantState));
+      // setMode recorded the design before its display sync overwrote the ICs
+      gameLoop.setSimulationState(restored, simDesign);
       plantCanvas.setSimState(restored);
       syncSimulationToVisuals(restored, plantState);
       updatePauseButton();
@@ -3624,7 +3680,8 @@ function init() {
     // throws while repainting the panels must NOT leave it stopped - a plant
     // frozen by a display bug is the worst possible failure of a live edit.
     try {
-      gameLoop.rebuildSimulationState(result.state, serializePlantState(plantState), what);
+      simDesign = serializePlantState(plantState) as Record<string, unknown>;
+      gameLoop.rebuildSimulationState(result.state, simDesign, what);
       gameLoop.setScramSetpoints(getScramSetpointsFromPlant(plantState));
       plantCanvas.setSimState(result.state);
       refreshDisplayAfterRestore();
@@ -4281,6 +4338,12 @@ function init() {
     // left half-installed on a map the player is about to rebuild, and the
     // clock that was paying for it has stopped.
     if (mode === 'construction') buildQueue.finishAll();
+    // Already running this plant: nothing to do. Rebuilding here used to
+    // re-initialize from plantState, whose IC fields the display sync has
+    // overwritten with display values (see simDesign) - every helium volume
+    // came back holding tonnes of steam. A plant loaded since (simDesign
+    // null) still gets its simulation built.
+    if (mode === 'simulation' && currentMode === 'simulation' && simDesign !== null) return;
     const previousMode = currentMode;
     currentMode = mode;
 
@@ -4410,10 +4473,11 @@ function init() {
 
       // A resumed simulation continues the rewind history as a new epoch
       // (the pre-visit plant stays seekable); a fresh build starts one
+      simDesign = serializePlantState(plantState) as Record<string, unknown>;
       if (resumed) {
-        gameLoop.rebuildSimulationState(newSimState, serializePlantState(plantState), 'Returned from construction mode');
+        gameLoop.rebuildSimulationState(newSimState, simDesign, 'Returned from construction mode');
       } else {
-        gameLoop.setSimulationState(newSimState, serializePlantState(plantState));
+        gameLoop.setSimulationState(newSimState, simDesign);
       }
 
       // Start paused so the user can look the plant over (and step through)

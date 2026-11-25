@@ -30,6 +30,7 @@ interface TestDef { file: string; fast: boolean }
 const TESTS: TestDef[] = [
   { file: 'src/simulation/test-suite.ts', fast: true },
   { file: 'scripts/check-accumulate-rates.ts', fast: true },
+  { file: 'scripts/test-hx-geometry.ts', fast: true },
   { file: 'scripts/test-flow-physics.ts', fast: true },
   { file: 'scripts/test-replay-seek.ts', fast: true },
   { file: 'scripts/test-history-epochs.ts', fast: true },
@@ -40,6 +41,7 @@ const TESTS: TestDef[] = [
   { file: 'scripts/test-display-fluid.ts', fast: true },
   { file: 'scripts/test-grid-geometry.ts', fast: true },
   { file: 'scripts/test-grid-sections.ts', fast: true },
+  { file: 'scripts/test-scene3d.ts', fast: true },
   { file: 'scripts/test-stock.ts', fast: true },
   { file: 'scripts/test-electrical.ts', fast: true },
   { file: 'scripts/test-electrical-plant.ts', fast: false },
