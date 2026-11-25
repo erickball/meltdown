@@ -82,7 +82,7 @@ for (const id of ids) {
   const L1 = Vsub / V;
   const trace = { s: [] as number[], T: [] as number[] };
   marchLiquidStreams(Tw, economizerOverlaps(Tw.length, L1), pin.hA1Full,
-    pin.liquidNozzles ?? [], sat.T, sat.T, trace);
+    pin.liquidNozzles ?? [], sat.T, sat.T, P, trace);
   const fit = fitLiquidShape(trace.T, trace.s, uBar, sat.u_f);
 
   const vTrue = Vsub / m;

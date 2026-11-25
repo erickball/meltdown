@@ -36,7 +36,8 @@ import { NBG_18, A3_3 } from './graphite';
 import { DEFAULT_TRISO_DEFECT_FRACTION } from './triso';
 import { saturationTemperature, saturationPressure } from './water-properties';
 import {
-  saturationAtP, subcooledSectionMean, subcooledLiquidV,
+  saturationAtP,
+  marchLiquidStreams, economizerOverlaps, liquidProfileAtShift,
   boilingMeanVolume, boilingMeanQuality, superheatedStateAtPT,
   H_TUBE_LIQUID, H_TUBE_BOILING, H_TUBE_STEAM,
   otsgZoneOverlaps, OTSG_METAL_ZONES,
@@ -1531,8 +1532,6 @@ export function createSimulationFromPlant(plantStateIn: PlantState): SimulationS
             const P = init.pressureBar * 1e5;
             const sat = saturationAtP(P);
             const uFeed = Water.saturatedLiquidEnergy(init.TFeedK);
-            const u1b = subcooledSectionMean(uFeed, sat);
-            const v1 = subcooledLiquidV(Math.min(u1b, sat.u_f));
             const vBarFull = boilingMeanVolume(sat.v_f, sat.v_g, 1);
             const x2Bar = boilingMeanQuality(sat.v_f, sat.v_g, 1);
             const u2Bar = sat.u_f + x2Bar * (sat.u_g - sat.u_f);
@@ -1546,6 +1545,69 @@ export function createSimulationFromPlant(plantStateIn: PlantState): SimulationS
               throw new Error(`[Factory] ${id}: initialSections needs three positive ` +
                 `section fractions, got L1=${init.L1}, L2=${L2}, L3=${init.L3}`);
             }
+            // Metal seeds DERIVED from the design duties through the same
+            // film equations the operator runs - flat guesses are not an
+            // option in either direction: a wall 8 K over saturation where
+            // the boiling duty needs 3.7 delivers DOUBLE the design boil-off
+            // and the pressure spikes off the point within a second, and a
+            // cold metal3 reads below saturation to the superheat pin and
+            // dumps the whole superheat section on the first evaluation.
+            //   economizer: Q1 = w (h_f - h_feed), spread over the section as
+            //     a uniform flux - so the water rises linearly from the feed
+            //     to saturation and the wall stands a constant film drop above
+            //     it (the RAMP, see below);
+            //   evaporator: Q2 = w h_fg across its isothermal film;
+            //   superheater: the wall that makes the PIN reproduce the mean
+            //     steam temperature this partition was built at - partition
+            //     stability first, its duty lands within the model's own
+            //     approximations.
+            const w = init.flowKgs;
+            const hFeed = uFeed + P * 0.0012;
+            const A1 = init.L1 * tubeArea, A2 = L2 * tubeArea, A3 = init.L3 * tubeArea;
+            const CP_STEAM = 3000;
+            const Q1 = w * (sat.h_f - hFeed);
+            const Q2 = w * (sat.h_g - sat.h_f);
+            const Tm2 = sat.T + Q2 / (H_TUBE_BOILING * A2);
+            const hA3 = H_TUBE_STEAM * A3;
+            const thetaBar3 = hA3 / (2 * w * CP_STEAM + hA3);
+            const Tm3 = sat.T + (TMean3 - sat.T) / thetaBar3;
+            // THE ECONOMIZER WALL RAMPS, and it has to: the section's SHAPE is
+            // read off this metal (marchLiquidStreams, fitLiquidShape), so a
+            // flat seed hands the closure a uniform profile, the ledger starts
+            // on the uniform shape's mean, and the first minutes of every run
+            // are the pair and the metal finding the ramp they should have been
+            // built with. (Measured on the Xe-100 before this: the profile's
+            // cold end dipped up to 26 kJ/kg under the feed for ~100 s while
+            // they settled, which is the whole reason the ledger check needed a
+            // persistence window.) A uniform flux puts the water on a straight
+            // line from the feed to saturation and the wall a constant film
+            // drop above it, which is the same Q1 the mean-stream form carried,
+            // distributed instead of averaged.
+            const dTFilm1 = Q1 / (H_TUBE_LIQUID * A1);
+            const TWall1At = (s: number) =>
+              init.TFeedK + (sat.T - init.TFeedK) * Math.min(1, Math.max(0, s / init.L1)) + dTFilm1;
+            // Each zone takes the section walls it lies under, by length.
+            const seedOv = otsgZoneOverlaps([init.L1, L2, init.L3], nZones);
+            const seedZoneTemps = metalIds.map((mid, k) => {
+              const [o1, o2, o3] = seedOv[k];
+              // The economizer's own wall at this zone's mid-height, so the
+              // ramp is sampled where the zone is rather than at its edge.
+              const T = (o1 * TWall1At((k + 0.5) / nZones) + o2 * Tm2 + o3 * Tm3) / (o1 + o2 + o3);
+              state.thermalNodes.get(mid)!.temperature = T;
+              return T;
+            });
+            // The economizer's ledger comes from its own march over that wall,
+            // believed outright (shift zero): the section holds what a stream
+            // of the design feed crossing this metal leaves behind. So the
+            // first evaluation's fit returns the same profile it was seeded
+            // from, and the design point is an equilibrium of the integrated
+            // pair AND its shape - not just of its mass.
+            const seedTrace = { s: [] as number[], T: [] as number[] };
+            marchLiquidStreams(seedZoneTemps, economizerOverlaps(nZones, init.L1),
+              H_TUBE_LIQUID * tubeArea, [{ zone: 0, W: w, h: hFeed }], sat.T, sat.T, P, seedTrace);
+            const seedProfile = liquidProfileAtShift(seedTrace.T, seedTrace.s, 0, sat.u_f);
+            const u1b = seedProfile.uBar;
+            const v1 = seedProfile.vBar;
             const m1 = (init.L1 * V) / v1;
             const m2 = (L2 * V) / vBarFull;
             const m3 = (init.L3 * V) / sh.v;
@@ -1556,50 +1618,17 @@ export function createSimulationFromPlant(plantStateIn: PlantState): SimulationS
             tubeNode.fluid.phase = 'two-phase';
             tubeNode.fluid.quality = (m2 * x2Bar + m3) / (m1 + m2 + m3);
             tubeNode.otsg!.m1 = m1;
-            // The slug's energy is its seeded profile's own: the same mean
-            // the section volumes above were built from, so the first
-            // evaluation reconciles to the identity and the design point is
-            // an equilibrium of the integrated pair, not just of its mass.
             tubeNode.otsg!.U1 = m1 * u1b;
-            // Metal seeds DERIVED from the design duties through the same
-            // film equations the operator runs - flat guesses are not an
-            // option in either direction: a wall 8 K over saturation where
-            // the boiling duty needs 3.7 delivers DOUBLE the design boil-off
-            // and the pressure spikes off the point within a second, and a
-            // cold metal3 reads below saturation to the superheat pin and
-            // dumps the whole superheat section on the first evaluation.
-            //   economizer: Q1 = w (h_f - h_feed), wall from the ramping
-            //     transit form Q = theta mcp (T_w - T_in);
-            //   evaporator: Q2 = w h_fg across its isothermal film;
-            //   superheater: the wall that makes the PIN reproduce the mean
-            //     steam temperature this partition was built at - partition
-            //     stability first, its duty lands within the model's own
-            //     approximations.
-            const w = init.flowKgs;
-            const hFeed = uFeed + P * 0.0012;
-            const A1 = init.L1 * tubeArea, A2 = L2 * tubeArea, A3 = init.L3 * tubeArea;
-            const CP_LIQ = 5000, CP_STEAM = 3000;
-            const ntu1 = (H_TUBE_LIQUID * A1) / (w * CP_LIQ);
-            const theta1 = 2 * ntu1 / (2 + ntu1);
-            const Q1 = w * (sat.h_f - hFeed);
-            const Tm1 = init.TFeedK + Q1 / (theta1 * w * CP_LIQ);
-            const Q2 = w * (sat.h_g - sat.h_f);
-            const Tm2 = sat.T + Q2 / (H_TUBE_BOILING * A2);
-            const hA3 = H_TUBE_STEAM * A3;
-            const thetaBar3 = hA3 / (2 * w * CP_STEAM + hA3);
-            const Tm3 = sat.T + (TMean3 - sat.T) / thetaBar3;
-            // Each zone takes the section walls it lies under, by length.
-            const seedOv = otsgZoneOverlaps([init.L1, L2, init.L3], nZones);
-            metalIds.forEach((mid, k) => {
-              const [o1, o2, o3] = seedOv[k];
-              state.thermalNodes.get(mid)!.temperature = (o1 * Tm1 + o2 * Tm2 + o3 * Tm3) / (o1 + o2 + o3);
-            });
             console.log(`[Factory] ${tubeNodeId}: design-point partition seeded - ` +
               `${(P / 1e5).toFixed(0)} bar, sections ${m1.toFixed(0)}/${m2.toFixed(0)}/${m3.toFixed(0)} kg ` +
               `(${(100 * init.L1).toFixed(0)}/${(100 * L2).toFixed(0)}/${(100 * init.L3).toFixed(0)}% by length), ` +
               `steam to ${(init.TSteamK - 273.15).toFixed(0)} C, walls ` +
-              `${(Tm1 - 273.15).toFixed(0)}/${(Tm2 - 273.15).toFixed(0)}/${(Tm3 - 273.15).toFixed(0)} C ` +
-              `for ${(Q1 / 1e6).toFixed(0)}/${(Q2 / 1e6).toFixed(0)} MW at ${w.toFixed(0)} kg/s`);
+              `${(TWall1At(0) - 273.15).toFixed(0)}-${(TWall1At(init.L1) - 273.15).toFixed(0)}/` +
+              `${(Tm2 - 273.15).toFixed(0)}/${(Tm3 - 273.15).toFixed(0)} C ` +
+              `for ${(Q1 / 1e6).toFixed(0)}/${(Q2 / 1e6).toFixed(0)} MW at ${w.toFixed(0)} kg/s; ` +
+              `economizer profile ${(seedProfile.uCold / 1e3).toFixed(0)} -> ` +
+              `${(seedProfile.uHot / 1e3).toFixed(0)} kJ/kg, mean ${(u1b / 1e3).toFixed(0)} ` +
+              `(feed ${(uFeed / 1e3).toFixed(0)}), vRatio ${seedProfile.vRatio.toFixed(4)}`);
           }
           console.log(`[Factory] ${tubeNodeId}: moving-boundary OTSG tube side ` +
             `(${tubeArea.toFixed(0)} m2, ${tubeNode.fluid.mass.toFixed(0)} kg initial inventory` +

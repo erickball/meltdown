@@ -1403,6 +1403,9 @@ export function marchLiquidStreams(
   hAFull: number,
   nozzles: readonly LiquidNozzle[],
   TBelow: number, TAbove: number,
+  /** Pa - the tube's pressure, which is what turns an arriving nozzle's
+   *  ENTHALPY into the energy its temperature is read from (liquidEnergyOfH). */
+  P: number,
   trace?: { s: number[]; T: number[] },
 ): { transit: number[] } {
   const n = zoneTemps.length;
@@ -1425,11 +1428,11 @@ export function marchLiquidStreams(
         `is not a nozzle on this tube.`);
     }
     into[z.zone] += z.W;
-    // Arriving water is placed on the real saturated-liquid line (h ~ u for
-    // liquid at these pressures to within the Pv term, ~20 kJ/kg at 165 bar),
-    // not on the march's own constant cp: the temperature a stream ARRIVES at
-    // is a property, while the cp is only how fast it closes on its wall.
-    if (z.W > 0) sources.push({ zone: z.zone, W: z.W, T: tempOfSubcooledU(z.h) });
+    // Arriving water is placed on the real saturated-liquid line at its own
+    // energy, not on the march's constant cp and not at its enthalpy: the
+    // temperature a stream ARRIVES at is a property, while the cp is only how
+    // fast it closes on its wall.
+    if (z.W > 0) sources.push({ zone: z.zone, W: z.W, T: tempOfSubcooledU(liquidEnergyOfH(z.h, P)) });
   }
   // Counted from the FEED end up, unlike the steam pass: the economizer's
   // lower boundary is the tube's own end.
@@ -1505,6 +1508,13 @@ export interface OtsgLiquidProfile {
   uCold: number;
   /** J/kg - the hottest, which is saturation whenever the profile reaches it. */
   uHot: number;
+  /** J/kg - the profile's MASS-mean energy. After a fit this IS the ledger's
+   *  U1/m1, which is what the fit solves for; unshifted it is what the march
+   *  alone says the section holds. */
+  uBar: number;
+  /** m3/kg - the profile's mass-mean specific volume, which IS the section's
+   *  volume per kilogram (see fitLiquidShape). */
+  vBar: number;
   /** vBar / v(uBar): how much more volume the profile's own distribution
    *  occupies than the same mass priced at its mean energy would. 1 for a
    *  uniform profile (a stagnant slug under uniform metal), above 1 otherwise
@@ -1567,42 +1577,75 @@ export interface OtsgLiquidProfile {
  * ledger the partition can hand this function has a shift that matches it,
  * instead of the solve running away as the target approaches either boundary.
  */
+/** Length-trapezoid weights over the profile's stations (a single station is
+ *  the whole section). Mass per unit length is 1/v, so the mass-weighting
+ *  falls out of the quadrature rather than being assembled here. */
+function profileWeights(s: readonly number[]): number[] {
+  const n = s.length;
+  const w = new Array<number>(n).fill(0);
+  if (n === 1) { w[0] = 1; return w; }
+  for (let i = 0; i < n - 1; i++) {
+    const d = 0.5 * (s[i + 1] - s[i]);
+    w[i] += d; w[i + 1] += d;
+  }
+  return w;
+}
+
+/**
+ * The marched profile moved bodily by `c` and read off: its stations, their
+ * volumes, and its two mass-weighted moments. `c = 0` is the march believed
+ * outright, which is what a design-point seed wants; fitLiquidShape solves for
+ * the c that puts uBar on the ledger's own U1/m1.
+ */
+export function liquidProfileAtShift(
+  profileT: readonly number[], s: readonly number[], c: number, uF: number,
+): OtsgLiquidProfile {
+  if (profileT.length === 0 || s.length !== profileT.length) {
+    throw new Error(`[OTSG] the economizer's profile has ${profileT.length} temperatures at ` +
+      `${s.length} stations - they have to describe the same curve.`);
+  }
+  return profileAtShift(liquidProfileEnergies(profileT), profileWeights(s), s, c, uF);
+}
+
+/** The shift applied to energies and weights already in hand - the form the
+ *  fit's inner loop uses, so neither the temperature conversion nor the
+ *  quadrature weights are rebuilt per iteration. */
+function profileAtShift(
+  uM: readonly number[], w: readonly number[], s: readonly number[], c: number, uF: number,
+): OtsgLiquidProfile {
+  const n = uM.length;
+  const u = new Array<number>(n).fill(0);
+  const v = new Array<number>(n).fill(0);
+  let mass = 0, energy = 0, wSum = 0;
+  let uCold = Infinity, uHot = -Infinity;
+  for (let i = 0; i < n; i++) {
+    const ui = Math.min(Math.max(uM[i] + c, 0), uF);
+    const vi = subcooledLiquidV(ui);
+    u[i] = ui; v[i] = vi;
+    const dm = w[i] / vi;
+    mass += dm; energy += dm * ui; wSum += w[i];
+    if (ui < uCold) uCold = ui;
+    if (ui > uHot) uHot = ui;
+  }
+  // Mass-mean specific volume: dm = ds/v, so <v>_mass = L / integral(ds/v) -
+  // the harmonic mean over length, which IS the section's volume per kilogram.
+  // Averaging v over LENGTH instead would price the tube as if its cold dense
+  // end held no more water per metre than its hot end.
+  const vBar = wSum / mass;
+  const uBar = energy / mass;
+  return { s: [...s], u, v, uCold, uHot, uBar, vBar, vRatio: vBar / subcooledLiquidV(uBar) };
+}
+
 export function fitLiquidShape(
   profileT: readonly number[], s: readonly number[], uTarget: number, uF: number,
 ): OtsgLiquidProfile {
-  const n = profileT.length;
-  if (n === 0 || s.length !== n) {
-    throw new Error(`[OTSG] the economizer's profile has ${n} temperatures at ${s.length} ` +
-      `stations - they have to describe the same curve.`);
+  if (profileT.length === 0 || s.length !== profileT.length) {
+    throw new Error(`[OTSG] the economizer's profile has ${profileT.length} temperatures at ` +
+      `${s.length} stations - they have to describe the same curve.`);
   }
   const uM = liquidProfileEnergies(profileT);
-  // Trapezoid weights in LENGTH over the stations (a single station is the
-  // whole section). Mass per unit length is 1/v, so the mass-weights fall out
-  // of the quadrature below rather than being assembled here.
-  const w = new Array<number>(n).fill(0);
-  if (n === 1) w[0] = 1;
-  else {
-    for (let i = 0; i < n - 1; i++) {
-      const d = 0.5 * (s[i + 1] - s[i]);
-      w[i] += d; w[i + 1] += d;
-    }
-  }
-  const u = new Array<number>(n).fill(0);
-  const v = new Array<number>(n).fill(0);
-  // The profile at shift c: its mass-mean energy, with the stations and their
-  // volumes left behind for the caller.
-  const meanAt = (c: number): number => {
-    let mass = 0, energy = 0;
-    for (let i = 0; i < n; i++) {
-      const ui = Math.min(Math.max(uM[i] + c, 0), uF);
-      const vi = subcooledLiquidV(ui);
-      u[i] = ui; v[i] = vi;
-      const dm = w[i] / vi;
-      mass += dm;
-      energy += dm * ui;
-    }
-    return mass > 0 ? energy / mass : uF;
-  };
+  const w = profileWeights(s);
+  const meanAt = (c: number): number => profileAtShift(uM, w, s, c, uF).uBar;
   let uMin = Infinity, uMax = -Infinity;
   for (const x of uM) { if (x < uMin) uMin = x; if (x > uMax) uMax = x; }
   // The whole profile is at or above saturation: the section has no subcooled
@@ -1612,7 +1655,6 @@ export function fitLiquidShape(
   let c: number;
   if (!(uTarget < uF)) {
     c = uF - uMin;
-    meanAt(c);
   } else {
     // Bracket: shifting every station BELOW uTarget puts the mean below it
     // (the floor cannot lift one past zero, and uTarget is at or above zero -
@@ -1634,28 +1676,28 @@ export function fitLiquidShape(
         `${(hi / 1e3).toFixed(1)}] does not straddle it. The mass-mean is supposed to rise ` +
         `monotonically with the shift.`);
     }
-    for (let i = 0; i < 60; i++) {
-      if (hi - lo < 1e-3) break;             // J/kg - far inside the properties' own noise
-      const mid = 0.5 * (lo + hi);
-      if (meanAt(mid) < uTarget) lo = mid; else hi = mid;
-    }
+    // FIXED POINT, not bisection. Moving every station by dc moves the mean by
+    // very nearly dc - the mass-weights shift a little as v follows u, and the
+    // caps swallow part of the move once they bite - so d(mean)/dc sits just
+    // under 1 and `c += uTarget - mean(c)` contracts by whatever it falls
+    // short, typically converging in two or three evaluations where bisection
+    // over the march's whole span took thirty. This runs inside the partition's
+    // outer loop on every exact solve, so the difference is the plant's.
+    // Bisection is kept as the safeguard: a step that leaves the bracket (the
+    // caps can flatten the map arbitrarily) takes the midpoint instead, which
+    // cannot stall.
     c = 0.5 * (lo + hi);
-    meanAt(c);
+    for (let i = 0; i < 40; i++) {
+      const f = meanAt(c) - uTarget;
+      if (f < 0) lo = c; else hi = c;
+      // 1 J/kg: four decades inside the properties' own noise, and the fit's
+      // own residual is what the uniform-profile tests measure as vRatio = 1.
+      if (Math.abs(f) < 1 || hi - lo < 1e-3) break;
+      const next = c - f;
+      c = next > lo && next < hi ? next : 0.5 * (lo + hi);
+    }
   }
-  // Mass-mean specific volume: dm = ds/v, so <v>_mass = L / integral(ds/v) -
-  // the harmonic mean over length, which IS the section's volume per kilogram.
-  // Averaging v over LENGTH instead would price the tube as if its cold dense
-  // end held no more water per metre than its hot end.
-  let mass = 0;
-  for (let i = 0; i < n; i++) mass += w[i] / v[i];
-  let wSum = 0;
-  for (let i = 0; i < n; i++) wSum += w[i];
-  const vBar = wSum / mass;
-  const uBar = Math.min(uTarget, uF);
-  const vAtMean = subcooledLiquidV(Math.max(0, uBar));
-  let uCold = Infinity, uHot = -Infinity;
-  for (const x of u) { if (x < uCold) uCold = x; if (x > uHot) uHot = x; }
-  return { s: [...s], u, v, uCold, uHot, vRatio: vBar / vAtMean };
+  return profileAtShift(uM, w, s, c, uF);
 }
 
 /**
@@ -2334,7 +2376,7 @@ export function evaluateOtsgPartition(
     if (L1New > 0 && fin.m1 > 0) {
       const trace = { s: [] as number[], T: [] as number[] };
       marchLiquidStreams(pin.zoneTemps, economizerOverlaps(pin.zoneTemps.length, L1New),
-        pin.hA1Full, pin.liquidNozzles ?? [], fin.sat.T, fin.sat.T, trace);
+        pin.hA1Full, pin.liquidNozzles ?? [], fin.sat.T, fin.sat.T, P, trace);
       profileNew = fitLiquidShape(trace.T, trace.s, fin.u1, fin.sat.u_f);
       vRatio1New = profileNew.vRatio;
     }
@@ -2451,6 +2493,34 @@ function u3AtTemperature(
     if (Tm < Tt) { uLo = um; TLo = Tm; } else { uHi = um; THi = Tm; }
   }
   return THi > TLo ? uLo + (uHi - uLo) * (Tt - TLo) / (THi - TLo) : uLo;
+}
+
+/** J/kg - the highest energy the saturated-liquid index covers (see
+ *  subcooledLine). Above it a state is not subcooled water. */
+export function subcooledLineTop(): number {
+  const tab = subcooledLine();
+  return tab.u[tab.n];
+}
+
+/**
+ * Specific INTERNAL energy of subcooled liquid at (P, h). u = h - P v, and v
+ * is itself a function of u, so this is a fixed point - but a very tight one:
+ * P dv/du is ~0.02 at boiler pressure, so each pass gains two decimals and
+ * three are far more than enough.
+ *
+ * The difference is ~20 kJ/kg at 165 bar. That is inside the noise of a DUTY
+ * (which is why the march is walked at a constant cp at all), and it is not
+ * inside the noise of the economizer profile's COLD END, which is compared
+ * against the energy of the water that entered the tube and carries margins of
+ * the same size. So anything that becomes part of the profile is converted
+ * here rather than being read as an energy because it is numerically close to
+ * one.
+ */
+export function liquidEnergyOfH(h: number, P: number): number {
+  const top = subcooledLineTop();
+  let u = h;
+  for (let i = 0; i < 3; i++) u = h - P * subcooledLiquidV(Math.min(Math.max(u, 0), top - 1));
+  return u;
 }
 
 /** Invert specific energy to temperature along the saturated-liquid line -
