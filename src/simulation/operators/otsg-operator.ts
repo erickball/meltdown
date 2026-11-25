@@ -49,9 +49,10 @@ import {
   ZoneSource,
   marchCells,
   marchSteamStreams,
+  marchLiquidStreams,
+  tempOfSubcooledU,
   otsgAxialProfile,
 } from '../otsg';
-import { saturatedLiquidEnergy } from '../water-properties';
 import { nodeHeatCapacity, priceDrawAt, vaporPropsFor, naturalConvectionCoeff, type VaporFluidProps } from './rate-operators';
 import { breakExchange } from './exchange-flow';
 import { drawCompositionAt, shellDrawTemperature } from './connection-hydraulics';
@@ -413,9 +414,10 @@ export function otsgZoneTemps(state: SimulationState, node: FlowNode): number[] 
   return otsgMetalZones(state, node).map(z => z.temperature);
 }
 
-/** The wall pin for a bundle's superheat section - the one piece of closure
- *  information the totals cannot supply (see evaluateOtsgPartition). Built from the
- *  bundle's own metal and its steam draw. */
+/** The wall pin for a bundle - the closure information the totals cannot
+ *  supply (see evaluateOtsgPartition): the superheat section's temperature,
+ *  and the economizer profile's shape. Built from the bundle's own metal, its
+ *  steam draw and its feed. */
 export function otsgWallPin(
   state: SimulationState, node: FlowNode, flows: OtsgFlows,
 ): OtsgWallPin {
@@ -425,6 +427,8 @@ export function otsgWallPin(
     hA3Full: H_TUBE_STEAM * cfg.heatArea,
     WSteam: Math.max(0, flows.WSteamOut),
     steamNozzles: flows.steamNozzles,
+    hA1Full: H_TUBE_LIQUID * cfg.heatArea,
+    liquidNozzles: flows.slugNozzles,
   };
 }
 
@@ -854,7 +858,8 @@ export function evaluateOtsgSections(
       node.fluid.mass, water.energy,
       { m1: cfg.m1, U1: cfg.U1, uFRef: cfg.uFRef },
       { tubeVolume: node.volume, tubeLength: 1, heatArea: cfg.heatArea },
-      { zoneTemps: otsgZoneTemps(state, node), hA3Full: H_TUBE_STEAM * cfg.heatArea, WSteam: 0 },
+      { zoneTemps: otsgZoneTemps(state, node), hA3Full: H_TUBE_STEAM * cfg.heatArea, WSteam: 0,
+        hA1Full: H_TUBE_LIQUID * cfg.heatArea },
       PStart);
     cfg.lastEval = publishedEval(ev0, 0);
   }
@@ -946,7 +951,6 @@ export function evaluateOtsgSections(
 export function otsgWaterSideDuties(
   ev: OtsgEval, flows: OtsgFlows, zoneTemps: readonly number[], heatArea: number,
 ): { Q1: number; Q2: number; Q3: number; TFeedIn: number; zoneQ: number[]; zoneQ2: number[]; zoneQ3: number[] } {
-  const cpLiquid = 5000;
   const N = zoneTemps.length;
   const ov = otsgZoneOverlaps(
     [ev.sections[0].lengthFrac, ev.sections[1].lengthFrac, ev.sections[2].lengthFrac], N);
@@ -962,47 +966,20 @@ export function otsgWaterSideDuties(
   // temperatures now); the standing branch heats the section's bulk from
   // every piece in parallel. See transitStandingQ for the two branches.
   //
-  // Section 1: the economizer's stream, whichever way it runs. Counted from
-  // the feed end up, the flow crossing any height is what the economizer's
-  // nozzles below it have put in less what they have drawn out: feed
-  // entering at the bottom runs up through the whole section at its own
-  // temperature; water drawn out of the bottom (a feed line running
-  // backwards) pulls the column DOWN, saturated liquid following it in at
-  // the top from the boiling section; a nozzle part-way up adds or takes only
-  // above itself. With one feed nozzle at the bottom this is the forward
-  // march it replaced. (That march ran up from the bottom at the feed
-  // temperature whatever the flows were doing, so a draining slug got no
-  // forced convection at all and water entering anywhere else was heated as
-  // if it had come in at the feed nozzle.)
+  // Section 1: the economizer's stream, whichever way it runs - the SAME march
+  // (marchLiquidStreams) whose profile the partition fits its shape to, so the
+  // duty and the shape describe one stream. The standing branch heats the
+  // section's bulk from every piece in parallel.
   const TFeedIn = flows.WFeed > 0 ? tempOfLiquidH(flows.HFeed / flows.WFeed) : ev.sections[0].T;
   let Q1 = 0;
   {
-    let kLo = -1, kHi = -1;
+    const { transit } = marchLiquidStreams(zoneTemps, ov.map(o => o[0]),
+      H_TUBE_LIQUID * heatArea, flows.slugNozzles, ev.sections[0].T, ev.sat.T);
     for (let k = 0; k < N; k++) {
-      if (ov[k][0] > 0) { if (kLo < 0) kLo = k; kHi = k; }
-    }
-    if (kLo >= 0) {
-      const up = new Array<number>(N + 1).fill(0);
-      const into = new Array<number>(N).fill(0);
-      const sources: ZoneSource[] = [];
-      for (const z of flows.slugNozzles) {
-        into[z.zone] += z.W;
-        if (z.W > 0) sources.push({ zone: z.zone, W: z.W, T: tempOfLiquidH(z.h) });
-      }
-      for (let k = 0; k < N; k++) up[k + 1] = up[k] + into[k];
-      const march = marchCells(N, kLo, kHi, up, sources, ev.sections[0].T, ev.sat.T,
-        (k, T, W) => {
-          const mcp = W * cpLiquid;
-          return T + (1 - Math.exp(-H_TUBE_LIQUID * heatArea * ov[k][0] / mcp)) * (zoneTemps[k] - T);
-        },
-        T => cpLiquid * T,
-        h => h / cpLiquid,
-        k => zoneTemps[k]);
-      for (let k = kLo; k <= kHi; k++) {
-        const q = H_TUBE_NATURAL * heatArea * ov[k][0] * (zoneTemps[k] - ev.sections[0].T) + march.Q[k];
-        zoneQ[k] += q;
-        Q1 += q;
-      }
+      if (!(ov[k][0] > 0)) continue;
+      const q = H_TUBE_NATURAL * heatArea * ov[k][0] * (zoneTemps[k] - ev.sections[0].T) + transit[k];
+      zoneQ[k] += q;
+      Q1 += q;
     }
   }
   // Section 2: boiling at T_sat - huge film coefficient, pure standing form.
@@ -1408,19 +1385,12 @@ export class OtsgRateOperator implements RateOperator {
   }
 }
 
-/** Liquid temperature from enthalpy (saturated-liquid-line inversion). */
+/** Liquid temperature from enthalpy. h ~ u for liquid at these pressures to
+ *  within the Pv term (~20 kJ/kg at 165 bar, inside correlation noise), so
+ *  this is the saturated-liquid-line inversion the closure's own profile
+ *  reads - one table for both (tempOfSubcooledU). */
 function tempOfLiquidH(h: number): number {
-  // h ~ u for liquid at these pressures within ~2%; invert along u_f
-  let Tlo = 274, Thi = 640;
-  const u = h; // Pv correction ~ 20 kJ/kg at 165 bar - inside correlation noise
-  if (u <= saturatedLiquidEnergy(Tlo)) return Tlo;
-  if (u >= saturatedLiquidEnergy(Thi)) return Thi;
-  for (let i = 0; i < 50; i++) {
-    const Tm = 0.5 * (Tlo + Thi);
-    if (saturatedLiquidEnergy(Tm) < u) Tlo = Tm; else Thi = Tm;
-    if (Thi - Tlo < 0.01) break;
-  }
-  return 0.5 * (Tlo + Thi);
+  return tempOfSubcooledU(h);
 }
 
 /**

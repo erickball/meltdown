@@ -62,6 +62,8 @@ import {
   otsgAxialProfile,
   otsgPartitionAtP,
   marchSteamOverMetal, marchSteamStreams, buildSteamIsobar, isobarAt, superheatOverlaps,
+  marchLiquidStreams, economizerOverlaps, fitLiquidShape, liquidProfileEnergies,
+  tempOfSubcooledU, CP_TUBE_LIQUID,
   OtsgWallPin,
   otsgRates,
   boilingMeanQuality,
@@ -1911,7 +1913,7 @@ const EMPTY_SLUG = { m1: 0, U1: 0 };
  *  soaks fully to its metal). A wall at 273 K pins the steam at saturation -
  *  the dryout limit. */
 function pinAt(TWall3: number, WSteam = 0): OtsgWallPin {
-  return { zoneTemps: [TWall3], hA3Full: 1200 * PART_GEOM.heatArea, WSteam };
+  return { zoneTemps: [TWall3], hA3Full: 1200 * PART_GEOM.heatArea, hA1Full: 4000 * PART_GEOM.heatArea, WSteam };
 }
 const PIN_COLD = pinAt(273);
 /** Total section volume - the quantity an integrated m3 used to violate. */
@@ -1995,7 +1997,7 @@ test('a constructed three-section state round-trips, pressure included', () => {
   const geom = { tubeVolume: m1 * v1 + m2 * vBarFull + m3 * v3, tubeLength: 1, heatArea: 2000 };
   const ev = evaluateOtsgPartition(
     m1 + m2 + m3, m1 * u1Bar + m2 * u2 + m3 * u3, { m1, U1: m1 * u1Bar }, geom,
-    { zoneTemps: [T3], hA3Full: 1200 * geom.heatArea, WSteam: 0 });
+    { zoneTemps: [T3], hA3Full: 1200 * geom.heatArea, hA1Full: 4000 * geom.heatArea, WSteam: 0 });
   assertClose(ev.P / 1e5, 80, 0.8, 'the pressure the partition was built at comes back');
   assertClose(ev.sections[0].mass, m1, 1e-2 * m1, 'economizer mass recovered');
   assertClose(ev.sections[1].mass, m2, 5e-2 * m2, 'boiling mass recovered');
@@ -2028,7 +2030,7 @@ test('the published pressure is the partition\'s, not the mush read', () => {
     `the uniform read of a partitioned boiler must be badly biased low, got ${(mushP / 1e5).toFixed(1)} bar`);
   const ev = evaluateOtsgPartition(m, U, { m1, U1: m1 * u1Bar },
     { tubeVolume: V, tubeLength: 1, heatArea: 2000 },
-    { zoneTemps: [calculateState(1, u3, v3).temperature], hA3Full: 1200 * 2000, WSteam: 0 });
+    { zoneTemps: [calculateState(1, u3, v3).temperature], hA3Full: 1200 * 2000, hA1Full: 4000 * 2000, WSteam: 0 });
   assertClose(ev.P / 1e5, 80, 1, 'while the partition solves the true pressure');
 });
 
@@ -2052,7 +2054,7 @@ test('a nozzle part-way up a boiler tube draws the state at the nozzle, without 
   const TSteam = calculateState(1, u3, v3).temperature;
   const ev = evaluateOtsgPartition(m, U, { m1, U1: m1 * u1Bar },
     { tubeVolume: V, tubeLength: 1, heatArea: 2000 },
-    { zoneTemps: [TSteam + 40], hA3Full: 1200 * 2000, WSteam: 5 });
+    { zoneTemps: [TSteam + 40], hA3Full: 1200 * 2000, hA1Full: 4000 * 2000, WSteam: 5 });
   const H = 14;
   const node = {
     id: 'tube', volume: V, height: H,
@@ -2115,7 +2117,7 @@ test('a boiling section running dry steps neither the outlet steam nor a nozzle 
   const v3 = superheatedV(u3, P0);
   const TSteam = calculateState(1, u3, v3).temperature;
   const m = 40, V = 30 * v3 + 10 * 0.004, H = 14;
-  const pin = { zoneTemps: [TSteam - 20, TSteam + 40], hA3Full: 1200 * 2000, WSteam: 5 };
+  const pin = { zoneTemps: [TSteam - 20, TSteam + 40], hA3Full: 1200 * 2000, hA1Full: 4000 * 2000, WSteam: 5 };
   const N = 400;
   let prev: { lead: number; m2: number } | undefined;
   let dried = false, sawSliver = false;
@@ -2309,7 +2311,7 @@ test('both regime seams join branch against branch, not just by eye', () => {
     let lo = 0.2 * sat.u_f, hi = sat.u_g + 1.2e6;
     for (let i = 0; i < 80; i++) {
       const um = 0.5 * (lo + hi);
-      const r = otsgPartitionAtP(P0, { massTotal: mass, UTotal: mass * um, slug: EMPTY_SLUG, du3 });
+      const r = otsgPartitionAtP(P0, { massTotal: mass, UTotal: mass * um, slug: EMPTY_SLUG, du3, vRatio1: 1 });
       const q = want === 'm3' ? r.m3 : r.m2;
       // m3 rises with energy, m2 falls once superheat exists.
       if (want === 'm3' ? q <= 0 : q > 0) lo = um; else hi = um;
@@ -2324,7 +2326,7 @@ test('both regime seams join branch against branch, not just by eye', () => {
       const V: number[] = [], v2: number[] = [], x2: number[] = [], m2: number[] = [], m3: number[] = [];
       for (let i = 0; i <= N; i++) {
         const u = uSeam - width + (2 * width * i) / N;
-        const r = otsgPartitionAtP(P0, { massTotal: mass, UTotal: mass * u, slug: EMPTY_SLUG, du3 });
+        const r = otsgPartitionAtP(P0, { massTotal: mass, UTotal: mass * u, slug: EMPTY_SLUG, du3, vRatio1: 1 });
         V.push(r.Vsum); v2.push(r.v2); x2.push(r.x2Bar); m2.push(r.m2); m3.push(r.m3);
       }
       for (const [name, arr] of [['Vsum', V], ['v2', v2], ['x2Bar', x2], ['m2', m2], ['m3', m3]] as const) {
@@ -2336,6 +2338,202 @@ test('both regime seams join branch against branch, not just by eye', () => {
       }
     }
   }
+});
+
+// ---------------------------------------------------------------------------
+// The economizer's own profile: the march, the table it is priced on, and the
+// one-parameter fit that reconciles it with the ledger (fitLiquidShape).
+// ---------------------------------------------------------------------------
+
+test('the saturated-liquid line table is the curve it tabulates', () => {
+  // subcooledLiquidV and tempOfSubcooledU read a table built once over the
+  // saturated-liquid line instead of bisecting it 60 times per call. The table
+  // is only legitimate if it IS the same number: a second route to a property
+  // that quietly disagrees with the first is exactly the kind of divergence
+  // the closure's single-entry-point rule exists to prevent.
+  const bisectT = (u: number) => {
+    let lo = 274, hi = 647.09;
+    for (let i = 0; i < 200; i++) {
+      const m = 0.5 * (lo + hi);
+      if (saturatedLiquidEnergy(m) < u) lo = m; else hi = m;
+    }
+    return 0.5 * (lo + hi);
+  };
+  let worstV = 0, worstT = 0, worstAtV = 0, worstAtT = 0;
+  for (let i = 1; i < 400; i++) {
+    const T = 275 + (646 - 275) * i / 400;
+    const u = saturatedLiquidEnergy(T);
+    const TRef = bisectT(u);
+    const vRef = 1 / saturatedLiquidDensity(TRef);
+    const dv = Math.abs(subcooledLiquidV(u) / vRef - 1);
+    const dT = Math.abs(tempOfSubcooledU(u) - TRef);
+    if (dv > worstV) { worstV = dv; worstAtV = T; }
+    if (dT > worstT) { worstT = dT; worstAtT = T; }
+  }
+  assert(worstV < 1e-6, `tabulated subcooledLiquidV is off the curve by ${(worstV * 100).toExponential(2)}% ` +
+    `at ${worstAtV.toFixed(1)} K - the grid is too coarse to stand in for the bisection`);
+  assert(worstT < 1e-3, `tabulated tempOfSubcooledU is off the curve by ${worstT.toExponential(2)} K ` +
+    `at ${worstAtT.toFixed(1)} K`);
+});
+
+test('the economizer march is the analytic exponential approach', () => {
+  // One zone of uniform metal, one feed nozzle at the bottom, constant cp:
+  // the stream's outlet has a closed form, and the march has to reproduce it
+  // operation for operation (the sub-stations compose, since e^-a e^-b =
+  // e^-(a+b)).
+  const TWall = 560, hA = 3e6;
+  for (const W of [0.5, 5, 50]) {
+    const h = saturatedLiquidEnergy(460);
+    const trace = { s: [] as number[], T: [] as number[] };
+    marchLiquidStreams([TWall], [1], hA, [{ zone: 0, W, h }], TWall, TWall, trace);
+    const TIn = tempOfSubcooledU(h);
+    const want = TWall - (TWall - TIn) * Math.exp(-hA / (W * CP_TUBE_LIQUID));
+    const got = trace.T[trace.T.length - 1];
+    assert(Math.abs(got - want) < 1e-9 * Math.abs(want),
+      `at ${W} kg/s the marched outlet is ${got.toFixed(6)} K against the analytic ${want.toFixed(6)} K`);
+    assert(Math.abs(trace.T[0] - TIn) < 1e-9,
+      `the march's first station is ${trace.T[0].toFixed(3)} K, not the inlet's ${TIn.toFixed(3)} K`);
+  }
+});
+
+test('a stagnant economizer stands at its own metal', () => {
+  // Nothing flowing: every cell is at its wall, whichever way the metal ramps.
+  const zoneTemps = [400, 450, 500, 520];
+  const trace = { s: [] as number[], T: [] as number[] };
+  marchLiquidStreams(zoneTemps, economizerOverlaps(4, 1), 1e6, [], 600, 600, trace);
+  for (let i = 0; i < trace.s.length; i++) {
+    // A station ON a zone boundary is the last point of the zone BELOW it
+    // (the trace walks each cell to its far edge), so round up, not down.
+    const k = Math.min(3, Math.max(0, Math.ceil(trace.s[i] * 4 - 1e-9) - 1));
+    assert(Math.abs(trace.T[i] - zoneTemps[k]) < 1e-9,
+      `station ${i} at s=${trace.s[i].toFixed(3)} reads ${trace.T[i].toFixed(1)} K, ` +
+      `but zone ${k + 1}'s metal is at ${zoneTemps[k]} K`);
+  }
+});
+
+test('the shape fit recovers the ledger mean, and is monotone in its shift', () => {
+  const sat = saturationAtP(165e5);
+  // A cold-skewed profile, the shape a once-through bundle actually has.
+  const T = Array.from({ length: 40 }, (_, k) => 480 + 140 * Math.pow(k / 39, 2.5));
+  const s = Array.from({ length: 40 }, (_, k) => k / 39);
+  const uM = liquidProfileEnergies(T);
+  const uBarM = uM.reduce((a, b) => a + b, 0) / uM.length;
+  // Monotone: the fitted profile's own mean rises with the target, and the
+  // whole curve moves with it (the shift is the only degree of freedom).
+  let lastCold = -Infinity;
+  for (const uTarget of [0.5 * uBarM, 0.8 * uBarM, uBarM, 1.1 * uBarM]) {
+    const fit = fitLiquidShape(T, s, uTarget, sat.u_f);
+    // The mass-mean of the fitted stations has to BE the target.
+    let m = 0, U = 0;
+    for (let i = 0; i < fit.u.length; i++) {
+      const w = (i === 0 || i === fit.u.length - 1 ? 0.5 : 1) / (fit.u.length - 1);
+      m += w / fit.v[i];
+      U += (w / fit.v[i]) * fit.u[i];
+    }
+    assert(Math.abs(U / m - uTarget) < 1e-3 * Math.max(1e3, uTarget),
+      `the fit's mass-mean is ${(U / m / 1e3).toFixed(2)} kJ/kg against a target of ` +
+      `${(uTarget / 1e3).toFixed(2)} - the solve did not close`);
+    assert(fit.uCold > lastCold, `the cold end did not rise with the target`);
+    lastCold = fit.uCold;
+    // Jensen: v is convex in u, so the mass-mean of v over any spread is at or
+    // above v at the mean energy. A profile that priced BELOW it would mean the
+    // quadrature had lost the distribution.
+    assert(fit.vRatio >= 1 - 1e-9,
+      `vRatio ${fit.vRatio.toFixed(6)} is under 1 - the mass-mean of a convex v cannot be`);
+    assert(fit.vRatio < 1.2, `vRatio ${fit.vRatio.toFixed(4)} is implausibly large for a tube profile`);
+  }
+});
+
+test('a uniform profile prices exactly as the isothermal slug it is', () => {
+  // THE FADE INTO THE STAGNANT CASE. A stagnant stream stands at its metal, so
+  // under uniform metal the marched profile is uniform - and the fit then has
+  // to return the predecessor's answer exactly: v at the mean, vRatio = 1. It
+  // is not a special case in the code; it is the shift family's member that
+  // does not depend on the shift.
+  const sat = saturationAtP(165e5);
+  for (const TMetal of [300, 450, 600]) {
+    for (const uTarget of [200e3, 800e3, 1400e3]) {
+      const fit = fitLiquidShape([TMetal, TMetal, TMetal], [0, 0.5, 1], uTarget, sat.u_f);
+      // 1e-9, not 0: the shift is solved to 1e-3 J/kg, so the stations land
+      // that far from the target and v is read there rather than at it.
+      assert(Math.abs(fit.vRatio - 1) < 1e-9,
+        `uniform metal at ${TMetal} K with a ledger at ${(uTarget / 1e3).toFixed(0)} kJ/kg gives ` +
+        `vRatio ${fit.vRatio.toFixed(12)}, not 1`);
+      assert(Math.abs(fit.uCold - uTarget) < 1e-3 * uTarget && Math.abs(fit.uHot - uTarget) < 1e-3 * uTarget,
+        `a uniform profile's ends should both be the mean, not ` +
+        `${(fit.uCold / 1e3).toFixed(1)} -> ${(fit.uHot / 1e3).toFixed(1)} kJ/kg`);
+    }
+  }
+});
+
+test('the fit survives a ledger colder than the feed, and a reversed stream', () => {
+  // Both states the plant can really reach: a tube still holding water from a
+  // colder era (or one whose primary side has gone cold), and a feed line
+  // running backwards so the column is pulled DOWN with saturated liquid
+  // following it in at the top. Neither may throw, and the mass-mean must
+  // still close on the ledger's.
+  const sat = saturationAtP(165e5);
+  const zoneTemps = [480, 500, 530, 570, 610];
+  const n = zoneTemps.length;
+  for (const nozzles of [
+    [{ zone: 0, W: 40, h: saturatedLiquidEnergy(460) }],      // ordinary feed
+    [{ zone: 0, W: -40, h: 0 }],                                    // feed line backwards
+    [{ zone: 2, W: 20, h: saturatedLiquidEnergy(470) }],      // a nozzle part-way up
+  ]) {
+    const trace = { s: [] as number[], T: [] as number[] };
+    marchLiquidStreams(zoneTemps, economizerOverlaps(n, 1), 4e6, nozzles, sat.T, sat.T, trace);
+    assert(trace.T.every(Number.isFinite), `the march produced a non-finite station: ${trace.T.join(', ')}`);
+    for (const uTarget of [100e3, 500e3, 1200e3, sat.u_f - 1e3]) {
+      const fit = fitLiquidShape(trace.T, trace.s, uTarget, sat.u_f);
+      assert(fit.u.every(Number.isFinite) && fit.v.every(x => x > 0),
+        `the fit produced an unusable profile at ${(uTarget / 1e3).toFixed(0)} kJ/kg`);
+      assert(fit.vRatio >= 1 - 1e-9 && fit.vRatio < 1.3,
+        `vRatio ${fit.vRatio.toFixed(5)} at ${(uTarget / 1e3).toFixed(0)} kJ/kg`);
+      assert(fit.uCold >= 0, `the fitted cold end ${(fit.uCold / 1e3).toFixed(1)} kJ/kg is off the ` +
+        `property surface - the shift is supposed to carry the march's own bounded span`);
+    }
+  }
+  // A primary side COLDER than the feed cools the stream as it rises, so the
+  // profile's coldest point is at the TOP, not the inlet. The fit must not
+  // assume which end is which.
+  const cold = { s: [] as number[], T: [] as number[] };
+  marchLiquidStreams([420, 410, 400, 390, 380], economizerOverlaps(5, 1), 4e6,
+    [{ zone: 0, W: 10, h: saturatedLiquidEnergy(470) }], sat.T, sat.T, cold);
+  assert(cold.T[cold.T.length - 1] < cold.T[0],
+    `a stream crossing metal colder than itself should leave colder than it arrived ` +
+    `(${cold.T[0].toFixed(0)} -> ${cold.T[cold.T.length - 1].toFixed(0)} K)`);
+  const fitCold = fitLiquidShape(cold.T, cold.s, 600e3, sat.u_f);
+  assert(fitCold.vRatio >= 1 - 1e-9 && Number.isFinite(fitCold.uCold),
+    `the fit failed on a profile that falls along the tube`);
+});
+
+test('the shape fades smoothly as the economizer stops flowing', () => {
+  // The flow is the one input that can vanish, and it vanishes through a
+  // regime change in the march: a cell with something flowing through it
+  // crosses its film, a cell with nothing stands at its wall. Each cell's two
+  // forms meet (W -> 0 drives the NTU to infinity, so the outlet IS the wall),
+  // so the only thing left at the seam is the inlet skin - a station at the
+  // feed's own temperature whose LENGTH goes to zero with the flow while the
+  // trace keeps sampling it. That is a resolution artefact, not a step in the
+  // physics, and it has to stay far inside the outer pin loop's own tolerance.
+  const sat = saturationAtP(165e5);
+  const zoneTemps = Array.from({ length: 40 }, (_, k) => 500 + 120 * k / 39);
+  const h = saturatedLiquidEnergy(460);
+  const ratioAt = (W: number) => {
+    const trace = { s: [] as number[], T: [] as number[] };
+    marchLiquidStreams(zoneTemps, economizerOverlaps(40, 1), 4000 * 5000,
+      W > 0 ? [{ zone: 0, W, h }] : [], sat.T, sat.T, trace);
+    return fitLiquidShape(trace.T, trace.s, 900e3, sat.u_f).vRatio;
+  };
+  const Ws = [10, 3, 1, 0.3, 0.1, 0.03, 0.01, 1e-3, 1e-4, 0];
+  let prev = ratioAt(Ws[0]), worst = 0;
+  for (const W of Ws.slice(1)) {
+    const cur = ratioAt(W);
+    worst = Math.max(worst, Math.abs(cur - prev));
+    prev = cur;
+  }
+  assert(worst < 2e-3, `vRatio stepped ${worst.toExponential(2)} as the feed flow decayed to zero - ` +
+    `the stagnant limit is supposed to be the flowing one's continuation`);
 });
 
 test('the classified feed enthalpy does not depend on the feed FLOW RATE', () => {
@@ -2461,7 +2659,7 @@ test('gas in the tubes: the sections run on the water, not the mixture', () => {
   assertClose(water.energy / 1e9, mass * uW / 1e9, 0.01 * mass * uW / 1e9,
     'as must the water energy');
 
-  const testPin = { zoneTemps: [satW.T + 60], hA3Full: 1200 * geom.heatArea, WSteam: 0 };
+  const testPin = { zoneTemps: [satW.T + 60], hA3Full: 1200 * geom.heatArea, hA1Full: 4000 * geom.heatArea, WSteam: 0 };
   const withGas = evaluateOtsgPartition(mass, water.energy, EMPTY_SLUG, geom, testPin);
   const noGas = evaluateOtsgPartition(mass, mass * uW, EMPTY_SLUG, geom, testPin);
   assertClose(withGas.P / 1e5, noGas.P / 1e5, 0.02 * noGas.P / 1e5,
@@ -2759,7 +2957,7 @@ test('a superheat section offers steam no hotter than its own metal', () => {
   const mass = 400;
   const U = mass * 2.85e6;
   for (const W of [3, 25]) {
-    const pin: OtsgWallPin = { zoneTemps, hA3Full: 1200 * geom.heatArea, WSteam: W };
+    const pin: OtsgWallPin = { zoneTemps, hA3Full: 1200 * geom.heatArea, hA1Full: 4000 * geom.heatArea, WSteam: W };
     const ev = evaluateOtsgPartition(mass, U, { m1: 30, U1: 30 * (sat.u_f - 150e3) }, geom, pin);
     assert(ev.regime === 'superheat', `test state should superheat, got '${ev.regime}'`);
     const s3 = ev.sections[2];

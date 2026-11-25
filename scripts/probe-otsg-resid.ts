@@ -55,7 +55,7 @@ for (const du3 of DU3S) {
     try {
       const r = otsgPartitionAtP(P, {
         massTotal: node.fluid.mass, UTotal: water.energy,
-        slug: { m1: cfg.m1, U1: cfg.U1, uFRef: cfg.uFRef }, du3,
+        slug: { m1: cfg.m1, U1: cfg.U1, uFRef: cfg.uFRef }, du3, vRatio1: 1,
       });
       const mR = node.fluid.mass - r.m1;
       const UR = water.energy - r.m1 * r.u1;

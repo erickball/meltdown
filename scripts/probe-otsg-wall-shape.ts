@@ -25,7 +25,9 @@
 import * as fs from 'fs';
 import { buildSimFromFile } from './lib/sim-harness';
 import { deserializeSimulationState } from '../src/simulation/serialization';
-import { saturationAtP, subcooledLiquidV, subcooledLiquidVMean } from '../src/simulation/otsg';
+import {
+  saturationAtP, subcooledLiquidV, marchLiquidStreams, economizerOverlaps, fitLiquidShape,
+} from '../src/simulation/otsg';
 import { saturatedLiquidEnergy } from '../src/simulation/water-properties';
 import { otsgWallPin, classifyOtsgFlows, tubeWaterState } from '../src/simulation/operators/otsg-operator';
 
@@ -73,15 +75,26 @@ for (const id of ids) {
   console.log(`  (ledger for comparison: m1=${cfg.m1.toFixed(0)} kg at ` +
     `${(cfg.U1 / cfg.m1 / 1e3).toFixed(0)} kJ/kg)`);
 
+  // What the CLOSURE now makes of the same region: its own march over this
+  // metal, fitted to the metal-implied mass-mean (fitLiquidShape). This is the
+  // row the economizer-profile work has to land, and the one the closure's own
+  // section-1 volume is built from.
+  const L1 = Vsub / V;
+  const trace = { s: [] as number[], T: [] as number[] };
+  marchLiquidStreams(Tw, economizerOverlaps(Tw.length, L1), pin.hA1Full,
+    pin.liquidNozzles ?? [], sat.T, sat.T, trace);
+  const fit = fitLiquidShape(trace.T, trace.s, uBar, sat.u_f);
+
   const vTrue = Vsub / m;
   const rows: [string, number][] = [
     ["the metal's own distribution", vTrue],
-    ['v at the mass-mean energy', subcooledLiquidV(uBar)],
-    ["u-average over that mean's uniform span", subcooledLiquidVMean(Math.max(1e4, 2 * uBar - uHi), uHi)],
-    ["u-average over the metal's span", subcooledLiquidVMean(uLo, uHi)],
+    ["v at the mass-mean energy (the closure's predecessor)", subcooledLiquidV(uBar)],
+    ["the marched profile, fitted to that mean (the closure now)", fit.vRatio * subcooledLiquidV(uBar)],
   ];
-  console.log(`\n  mean specific volume of that region, four ways:`);
+  console.log(`\n  mean specific volume of that region, three ways:`);
   for (const [what, v] of rows) {
     console.log(`    ${(v * 1e6).toFixed(2).padStart(9)} mL/kg  ${((100 * (v / vTrue - 1)).toFixed(2) + '%').padStart(8)}  ${what}`);
   }
+  console.log(`  the fitted profile runs ${(fit.uCold / 1e3).toFixed(0)} -> ${(fit.uHot / 1e3).toFixed(0)} kJ/kg ` +
+    `over ${fit.s.length} stations, vRatio ${fit.vRatio.toFixed(5)}`);
 }

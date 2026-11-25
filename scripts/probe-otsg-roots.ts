@@ -84,7 +84,7 @@ for (let i = 0; i < Math.round(seconds / 0.1); i++) {
         try {
           R = otsgPartitionAtP(P, {
             massTotal: node.fluid.mass, UTotal: water.energy,
-            slug: { m1: cfg.m1, U1: cfg.U1, uFRef: cfg.uFRef }, du3,
+            slug: { m1: cfg.m1, U1: cfg.U1, uFRef: cfg.uFRef }, du3, vRatio1: 1,
           }).Vsum - V;
         } catch { prevR = NaN; continue; }
         // The sliver sentinel deliberately returns a huge volume ("this

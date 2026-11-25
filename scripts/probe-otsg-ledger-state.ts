@@ -60,7 +60,7 @@ for (const id of ids) {
       const r = otsgPartitionAtP(Pbar * 1e5, {
         massTotal: m, UTotal: U,
         slug: { m1, U1, uFRef: cfg.uFRef },
-        du3: 0,
+        du3: 0, vRatio1: 1,
       });
       const U1p = r.m1 * r.u1, uR = (U - U1p) / (m - r.m1);
       console.log(`  ${Pbar.toFixed(0).padStart(7)} ${(r.sat.u_f / 1e3).toFixed(0).padStart(6)} ` +

@@ -184,30 +184,100 @@ export function boilingMeanVolume(v_f: number, v_g: number, xOut = 1): number {
 // ---------------------------------------------------------------------------
 
 /**
- * Subcooled liquid: invert u -> T along the saturated-liquid line, take v_f
- * there. Liquid compressibility is neglected (v changes ~1% over the whole
+ * The saturated-liquid line indexed by ENERGY: the (u, T, v) triples the
+ * closure reads whenever it prices subcooled water.
+ *
+ * Both inversions below - u -> v and u -> T - used to bisect the energy curve
+ * 60 times per call, and they are the closure's hottest property path (every
+ * section-1 volume, every wall-facing temperature, and now every station of
+ * the economizer's own profile). The curve has no pressure argument and never
+ * changes, so it is tabulated once: uniform in T over the same bracket the
+ * bisection used, then searched in u. The grid is fine enough that linear
+ * interpolation is far inside the bisection's own 1e-4 K exit (0.18 K steps on
+ * a curve whose second derivative is mild; verified against a direct bisection
+ * to 1e-7 relative in test-suite), so this is the same number arrived at
+ * cheaply - not a coarser one.
+ *
+ * The bracket runs to the dome top itself: stopping at 645 K left a 2-K gap
+ * under the critical point, and near-critical flooded probes (u ~ 1.9 MJ/kg)
+ * landed in it and were refused as "not subcooled" when they plainly are.
+ */
+const SUB_T_LO = 274, SUB_T_HI = 647.09, SUB_SAMPLES = 4096;
+/** How close to the critical point the line has to stay invertible before the
+ *  tabulation is a real problem rather than the data's own last half-kelvin. */
+const SUB_T_CEILING_MIN = 646;
+interface SubLine { u: Float64Array; T: Float64Array; v: Float64Array; n: number }
+let subLine: SubLine | null = null;
+
+function subcooledLine(): SubLine {
+  if (subLine) return subLine;
+  const us: number[] = [], Ts: number[] = [], vs: number[] = [];
+  for (let i = 0; i <= SUB_SAMPLES; i++) {
+    // The grid is SQUASHED toward the dome top, where v_f turns up steeply
+    // (dv/dT runs ~100x its 300 K value by 645 K) and a grid uniform in T
+    // interpolates to only ~5e-5 relative. Quadratic spacing puts the points
+    // where the curvature is and buys three decades there for nothing at the
+    // cold end, where the curve is nearly straight.
+    const x = i / SUB_SAMPLES;
+    const t = SUB_T_HI - (SUB_T_HI - SUB_T_LO) * (1 - x) * (1 - x);
+    const u = saturatedLiquidEnergy(t);
+    // WHERE THE LINE STOPS BEING AN INDEX. Above ~646.6 K the saturation data
+    // itself wobbles - u_f reads 1950.55 kJ/kg at 646.70 K, 1949.85 at 646.80,
+    // then jumps 33 kJ/kg to its last row at 647.0 - so "the temperature whose
+    // saturated-liquid energy is u" stops having one answer there. That is the
+    // honest ceiling of this index, not an approximation to work around: a
+    // state within half a kelvin of the critical point is not subcooled water,
+    // and subcooledLiquidV says so loudly for anything above it. The grid is
+    // simply cut where the data stops rising. (The 60-step bisection this
+    // replaced assumed monotonicity over the whole bracket and landed
+    // somewhere arbitrary inside the wobble instead, silently.)
+    if (i > 0 && !(u > us[us.length - 1])) break;
+    Ts.push(t); us.push(u); vs.push(1 / saturatedLiquidDensity(t));
+  }
+  const top = Ts[Ts.length - 1];
+  if (!(Ts.length > 16 && top >= SUB_T_CEILING_MIN)) {
+    throw new Error(`[OTSG] the saturated-liquid line is only invertible up to ` +
+      `${top?.toFixed(2)} K (${Ts.length} of ${SUB_SAMPLES + 1} samples), well short of the ` +
+      `${SUB_T_CEILING_MIN} K the closure needs to price near-critical subcooled water. ` +
+      `The saturation table's energy column has stopped rising with temperature far below the ` +
+      `critical point - that is a property-data defect, not a near-critical corner.`);
+  }
+  console.log(`[OTSG] saturated-liquid index built: ${Ts.length} points, ` +
+    `${SUB_T_LO} - ${top.toFixed(2)} K (u_f up to ${(us[us.length - 1] / 1e3).toFixed(1)} kJ/kg); ` +
+    `above that the table's own energy column is not monotone and water is not subcooled`);
+  return (subLine = {
+    u: Float64Array.from(us), T: Float64Array.from(Ts), v: Float64Array.from(vs),
+    n: Ts.length - 1,
+  });
+}
+
+/** The line's lower segment index for energy u (u is inside [u[i], u[i+1]]). */
+function subcooledIndex(tab: SubLine, u: number): number {
+  let lo = 0, hi = tab.n;
+  while (hi - lo > 1) {
+    const mid = (lo + hi) >> 1;
+    if (tab.u[mid] <= u) lo = mid; else hi = mid;
+  }
+  return lo;
+}
+
+/**
+ * Subcooled liquid: read v_f at the temperature whose saturated-liquid energy
+ * is u. Liquid compressibility is neglected (v changes ~1% over the whole
  * pressure range), which also means section 1 contributes an essentially
  * pressure-independent volume to the closure - physically right, the
  * pressure response of a boiler lives in its vapor.
  */
 export function subcooledLiquidV(u: number): number {
-  // Secant on T over the saturated-liquid energy curve. The bracket runs to
-  // the dome top itself: stopping at 645 K left a 2-K gap under the
-  // critical point, and near-critical flooded probes (u ~ 1.9 MJ/kg) landed
-  // in it and were refused as "not subcooled" when they plainly are.
-  let Tlo = 274, Thi = 647.09;
-  const ulo = saturatedLiquidEnergy(Tlo), uhi = saturatedLiquidEnergy(Thi);
-  if (u <= ulo) return 1 / saturatedLiquidDensity(274);
-  if (u >= uhi) {
+  const tab = subcooledLine();
+  if (u <= tab.u[0]) return tab.v[0];
+  if (u >= tab.u[tab.n]) {
     throw new Error(`[OTSG] subcooledLiquidV: u=${(u / 1e3).toFixed(0)} kJ/kg is above ` +
-      `the saturated-liquid line's ceiling - this is not a subcooled state`);
+      `the saturated-liquid line's ceiling (${(tab.u[tab.n] / 1e3).toFixed(0)} kJ/kg at ` +
+      `${tab.T[tab.n].toFixed(2)} K) - this is not a subcooled state`);
   }
-  for (let i = 0; i < 60; i++) {
-    const Tm = 0.5 * (Tlo + Thi);
-    if (saturatedLiquidEnergy(Tm) < u) Tlo = Tm; else Thi = Tm;
-    if (Thi - Tlo < 1e-4) break;
-  }
-  return 1 / saturatedLiquidDensity(0.5 * (Tlo + Thi));
+  const i = subcooledIndex(tab, u);
+  return tab.v[i] + (tab.v[i + 1] - tab.v[i]) * (u - tab.u[i]) / (tab.u[i + 1] - tab.u[i]);
 }
 
 /**
@@ -400,6 +470,12 @@ export interface OtsgEval {
    *  set hSteamOut, point by point (see finish). Its last point IS the
    *  outlet. Absent when there is no superheat section. */
   steamProfile?: OtsgSteamProfile;
+  /** The water along the ECONOMIZER, feed end first: the march over its own
+   *  metal, fitted to the ledger's (mass, energy) - the shape two moments
+   *  cannot carry, and where section 1's volume comes from
+   *  (fitLiquidShape). Absent when there is no economizer, and on the
+   *  one-fluid short-circuits, which have no boundary to profile. */
+  liquidProfile?: OtsgLiquidProfile;
   /** Pressure tangent at the solved point (Pa/kg, Pa/J, Pa/kg), when asked
    *  for: dPdm follows feed addition (mass, its enthalpy and the slug's own
    *  pair together), dPdU energy alone, dPdm1 and dPdU1 the slug's mass and
@@ -785,9 +861,12 @@ export function slugJoinCap(mR: number, UR: number, uJoin: number, uG: number): 
  * sections visibly disagreeing with the plant around them.
  */
 
-/** How the superheat section's wall pins its temperature - see
- *  evaluateOtsgPartition. Built by the operator (and every diagnostic) from
- *  the bundle's own metal and flows via otsgWallPin in otsg-operator.ts. */
+/** What the tube's own metal tells the closure that its totals cannot - see
+ *  evaluateOtsgPartition. Both ends of the tube need a piece of it: the
+ *  superheat section's TEMPERATURE is pinned by its wall, and the
+ *  economizer's profile SHAPE comes from its own march over the same metal.
+ *  Built by the operator (and every diagnostic) from the bundle's own metal
+ *  and flows via otsgWallPin in otsg-operator.ts. */
 export interface OtsgWallPin {
   /** K - the bundle's tube-metal zone temperatures, feed end to steam end
    *  (equal lengths). The superheat section's wall is whatever stretch of
@@ -800,6 +879,14 @@ export interface OtsgWallPin {
    *  the way the flows actually go. Absent = the ordinary once-through case,
    *  one draw of WSteam at the steam end. */
   steamNozzles?: SteamNozzle[];
+  /** W/K - liquid-film conductance if the economizer owned the whole bundle.
+   *  Not optional: section 1's SHAPE comes from a march across this film
+   *  (fitLiquidShape), and a diagnostic that built its own pin without one
+   *  would be reading a different profile than the physics does. */
+  hA1Full: number;
+  /** The tube's nozzles as the ECONOMIZER sees them (marchLiquidStreams).
+   *  Absent = nothing flowing through it, so its profile is its metal's. */
+  liquidNozzles?: LiquidNozzle[];
 }
 
 /** The pin's steam nozzles, or the once-through default when it names none. */
@@ -1269,6 +1356,308 @@ export function marchSteamStreams(
   return { TOut, TMean, transit: march.Q };
 }
 
+// ---------------------------------------------------------------------------
+// The economizer's stream, and the profile it leaves behind
+// ---------------------------------------------------------------------------
+
+/** Specific heat the tube-side liquid stream is marched with (J/kg-K). A
+ *  single number for the whole subcooled range: the shell gas is the limiting
+ *  resistance by an order of magnitude, so the stream's own cp only has to be
+ *  the right scale. The PROFILE it produces is converted back to energy on the
+ *  real saturated-liquid line (liquidProfileEnergies), so nothing downstream
+ *  inherits the constant. */
+export const CP_TUBE_LIQUID = 5000;
+
+/** A nozzle on the tube as the ECONOMIZER sees it: the metal zone it opens
+ *  into and the liquid flow through it - positive into the tube, arriving at
+ *  specific enthalpy `h`; negative out of it. */
+export interface LiquidNozzle { zone: number; W: number; h: number }
+
+/**
+ * The liquid crossing the economizer, whichever way it is going - the exact
+ * counterpart of marchSteamStreams at the other end of the tube.
+ *
+ * Counted from the feed end up, the flow crossing any height is what the
+ * economizer's nozzles BELOW it have put in less what they have drawn out:
+ * feed entering at the bottom runs up through the whole section at its own
+ * temperature; water drawn out of the bottom (a feed line running backwards)
+ * pulls the column DOWN, saturated liquid following it in at the top from the
+ * boiling section; a nozzle part-way up adds or takes only above itself.
+ * marchCells walks that. With one feed nozzle at the bottom it is the plain
+ * forward march, operation for operation.
+ *
+ * The approach is the same expression whichever side is hotter, so a stream
+ * crossing metal COLDER than itself is cooled by it - a primary side below the
+ * feed temperature needs no separate case. A cell with nothing flowing through
+ * it stands at its own metal, which is also the limit its flowing form tends
+ * to as the flow stops (W -> 0 drives the NTU to infinity), so the march is
+ * continuous through zero flow in every cell independently.
+ *
+ * Returns the heat each zone gives the stream, and - with a `trace` - the
+ * stream's temperature along the section, feed end first, which is the
+ * section's own PROFILE (fitLiquidShape).
+ */
+export function marchLiquidStreams(
+  zoneTemps: readonly number[],
+  overlap: readonly number[],
+  hAFull: number,
+  nozzles: readonly LiquidNozzle[],
+  TBelow: number, TAbove: number,
+  trace?: { s: number[]; T: number[] },
+): { transit: number[] } {
+  const n = zoneTemps.length;
+  let kLo = -1, kHi = -1;
+  for (let k = 0; k < n; k++) {
+    if (overlap[k] > 0) { if (kLo < 0) kLo = k; kHi = k; }
+  }
+  if (trace) { trace.s.length = 0; trace.T.length = 0; }
+  if (kLo < 0) {
+    // A section of no length: one point, at the boundary it is about to grow
+    // from.
+    if (trace) { trace.s.push(0); trace.T.push(TAbove); }
+    return { transit: new Array<number>(n).fill(0) };
+  }
+  const into = new Array<number>(n).fill(0);
+  const sources: ZoneSource[] = [];
+  for (const z of nozzles) {
+    if (!(z.zone >= 0 && z.zone < n) || !Number.isFinite(z.W)) {
+      throw new Error(`[OTSG] an economizer nozzle in zone ${z.zone} of ${n} carrying ${z.W} kg/s ` +
+        `is not a nozzle on this tube.`);
+    }
+    into[z.zone] += z.W;
+    // Arriving water is placed on the real saturated-liquid line (h ~ u for
+    // liquid at these pressures to within the Pv term, ~20 kJ/kg at 165 bar),
+    // not on the march's own constant cp: the temperature a stream ARRIVES at
+    // is a property, while the cp is only how fast it closes on its wall.
+    if (z.W > 0) sources.push({ zone: z.zone, W: z.W, T: tempOfSubcooledU(z.h) });
+  }
+  // Counted from the FEED end up, unlike the steam pass: the economizer's
+  // lower boundary is the tube's own end.
+  const up = new Array<number>(n + 1).fill(0);
+  for (let k = 0; k < n; k++) up[k + 1] = up[k] + into[k];
+
+  const sub: number[][] | undefined = trace ? [] : undefined;
+  const march = marchCells(n, kLo, kHi, up, sources, TBelow, TAbove,
+    (k, T, W) => {
+      const hA = hAFull * overlap[k];
+      if (!(hA > 0)) return T;
+      const ntu = hA / (W * CP_TUBE_LIQUID);
+      if (sub) {
+        const pts: number[] = [];
+        let TNext = T;
+        for (let i = 1; i <= TRACE_STEPS; i++) {
+          TNext = TNext + (1 - Math.exp(-ntu / TRACE_STEPS)) * (zoneTemps[k] - TNext);
+          pts.push(TNext);
+        }
+        sub[k] = pts;
+        return TNext;
+      }
+      return T + (1 - Math.exp(-ntu)) * (zoneTemps[k] - T);
+    },
+    T => CP_TUBE_LIQUID * T,
+    h => h / CP_TUBE_LIQUID,
+    k => zoneTemps[k]);
+
+  // Which way the stream runs through a cell decides which of its edges its
+  // inlet state sits at. A cell fed from both ends reads upward. (The same
+  // reading marchSteamStreams's trace takes - see the comment there.)
+  if (trace) {
+    let L = 0;
+    for (let k = kLo; k <= kHi; k++) L += overlap[k];
+    const lowDown = march.W[kLo] > 0 && up[kLo] + up[kLo + 1] < 0;
+    trace.s.push(0);
+    trace.T.push(lowDown ? march.TOut[kLo] : march.W[kLo] > 0 ? march.TIn[kLo] : zoneTemps[kLo]);
+    let behind = 0;
+    for (let k = kLo; k <= kHi; k++) {
+      const pts = sub![k];
+      const down = march.W[k] > 0 && up[k] + up[k + 1] < 0;
+      for (let i = 1; i <= TRACE_STEPS; i++) {
+        trace.s.push((behind + overlap[k] * i / TRACE_STEPS) / L);
+        trace.T.push(!pts ? zoneTemps[k]
+          : !down ? pts[i - 1]
+          : i === TRACE_STEPS ? march.TIn[k] : pts[TRACE_STEPS - 1 - i]);
+      }
+      behind += overlap[k];
+    }
+  }
+  return { transit: march.Q };
+}
+
+/** The economizer's temperature profile read as specific energies on the real
+ *  saturated-liquid line, so the constant cp the march is walked with does not
+ *  leak into the state it describes. */
+export function liquidProfileEnergies(T: readonly number[]): number[] {
+  const tab = subcooledLine();
+  return T.map(t => saturatedLiquidEnergy(Math.min(Math.max(t, tab.T[0]), tab.T[tab.n])));
+}
+
+/** The economizer's profile along the tube, as the closure carries it. */
+export interface OtsgLiquidProfile {
+  /** Length fraction of the SECTION, feed end first (0 .. 1). */
+  s: number[];
+  /** J/kg - specific energy at each station, after the fit. */
+  u: number[];
+  /** m3/kg - specific volume at each station. */
+  v: number[];
+  /** J/kg - the coldest water the profile holds, wherever along it that is.
+   *  A once-through tube cannot hold water colder than the coldest that
+   *  entered it, so this is the invariant OtsgLedgerCheckOperator watches. */
+  uCold: number;
+  /** J/kg - the hottest, which is saturation whenever the profile reaches it. */
+  uHot: number;
+  /** vBar / v(uBar): how much more volume the profile's own distribution
+   *  occupies than the same mass priced at its mean energy would. 1 for a
+   *  uniform profile (a stagnant slug under uniform metal), above 1 otherwise
+   *  because v is convex in u - see fitLiquidShape. */
+  vRatio: number;
+}
+
+/**
+ * Fit the economizer's marched profile to the ledger's (mass, energy), and
+ * read the section's volume off the result.
+ *
+ * THE DECISION THIS EMBODIES. (m1, U1) are conserved integrals and stay
+ * authoritative; the march supplies the one thing two moments cannot carry -
+ * the profile's SHAPE. A real flooded tube is strongly cold-skewed (water is
+ * denser at the cold end, and a once-through bundle's metal spends most of its
+ * length near the feed), and the closure's predecessor assumed a shape uniform
+ * in mass per unit energy, which is symmetric about its mean. Fitting a
+ * symmetric shape to a skewed distribution has two costs: the volume is priced
+ * at v(u_mean) when the mass-mean of v is ~1.7% above it (measured on the SGTR
+ * state), and the cold end the shape implies, u_a = 2 u1 - u_f, runs away below
+ * anything real with no integration drift needed at all (measured: -1295
+ * kJ/kg). Neither is a coefficient that can be tuned; the shape is the defect.
+ *
+ * THE ONE FREE PARAMETER IS A SHIFT. With u_m(s) the marched profile, the
+ * family is
+ *
+ *     u(s; c) = min(u_m(s) + c, u_f)
+ *
+ * and c is solved so the profile's MASS-mean energy is exactly U1/m1. The
+ * section's volume is then m1 times the mass-mean of v over it. Three
+ * properties earn the choice:
+ *
+ *  - It fades smoothly into the stagnant case. A stagnant stream stands at its
+ *    own metal, so under uniform metal the marched profile is uniform, a shift
+ *    of it is uniform, and the fit returns exactly the isothermal slug at
+ *    U1/m1 - v = v(u1), vRatio = 1, the predecessor's answer. Nothing special-
+ *    cases that limit; it is the family's c-independent member.
+ *  - The mass-mean is strictly monotone in c (every station rises with c, and
+ *    v rises with u), so the solve is one bisection on a bracket that closes by
+ *    construction: the march's own span, [uTarget - max u_m, uTarget - min u_m].
+ *  - The SPAN is the march's, not an inferred quantity, so it cannot run away.
+ *    The profile's cold end sits below the ledger's mean by exactly as much as
+ *    the march's cold end sits below the march's mean - a bounded, physical
+ *    distance set by the feed, the metal and the flow. (The plan this comes
+ *    from proposed stretching about an anchor pinned AT the feed instead, which
+ *    makes the cold end structural outright; it is degenerate for a stagnant
+ *    tube under uniform metal - every member of that family has the same mean -
+ *    and has no solution at all when the ledger's mean sits below the feed,
+ *    which a tube holding water from a colder era, or one whose primary side
+ *    has gone cold, legitimately does. The shift is defined in both.)
+ *
+ * THE PROFILE IS CAPPED AT BOTH ENDS, and the caps are the section's own
+ * boundaries rather than limits imposed on it. Above u_f the economizer has
+ * ended - that is where boiling begins - so a station the march puts over
+ * saturation IS the boiling boundary and prices as saturated liquid. Below
+ * zero there is no liquid water at all: u is referenced to the triple point,
+ * so a station under it is ice, not subcooling. Between them lies exactly the
+ * range a subcooled profile can occupy, which is also what makes the fit
+ * solvable at both ends - the mean ranges over the whole of [0, u_f], so every
+ * ledger the partition can hand this function has a shift that matches it,
+ * instead of the solve running away as the target approaches either boundary.
+ */
+export function fitLiquidShape(
+  profileT: readonly number[], s: readonly number[], uTarget: number, uF: number,
+): OtsgLiquidProfile {
+  const n = profileT.length;
+  if (n === 0 || s.length !== n) {
+    throw new Error(`[OTSG] the economizer's profile has ${n} temperatures at ${s.length} ` +
+      `stations - they have to describe the same curve.`);
+  }
+  const uM = liquidProfileEnergies(profileT);
+  // Trapezoid weights in LENGTH over the stations (a single station is the
+  // whole section). Mass per unit length is 1/v, so the mass-weights fall out
+  // of the quadrature below rather than being assembled here.
+  const w = new Array<number>(n).fill(0);
+  if (n === 1) w[0] = 1;
+  else {
+    for (let i = 0; i < n - 1; i++) {
+      const d = 0.5 * (s[i + 1] - s[i]);
+      w[i] += d; w[i + 1] += d;
+    }
+  }
+  const u = new Array<number>(n).fill(0);
+  const v = new Array<number>(n).fill(0);
+  // The profile at shift c: its mass-mean energy, with the stations and their
+  // volumes left behind for the caller.
+  const meanAt = (c: number): number => {
+    let mass = 0, energy = 0;
+    for (let i = 0; i < n; i++) {
+      const ui = Math.min(Math.max(uM[i] + c, 0), uF);
+      const vi = subcooledLiquidV(ui);
+      u[i] = ui; v[i] = vi;
+      const dm = w[i] / vi;
+      mass += dm;
+      energy += dm * ui;
+    }
+    return mass > 0 ? energy / mass : uF;
+  };
+  let uMin = Infinity, uMax = -Infinity;
+  for (const x of uM) { if (x < uMin) uMin = x; if (x > uMax) uMax = x; }
+  // The whole profile is at or above saturation: the section has no subcooled
+  // water left, and every station is the boiling boundary. (The partition only
+  // asks for a profile when it has a subcooled mass to describe, so this is
+  // the vanishing limit, reached smoothly as uTarget -> u_f.)
+  let c: number;
+  if (!(uTarget < uF)) {
+    c = uF - uMin;
+    meanAt(c);
+  } else {
+    // Bracket: shifting every station BELOW uTarget puts the mean below it
+    // (the floor cannot lift one past zero, and uTarget is at or above zero -
+    // the ledger carries no negative energy); shifting them all above puts the
+    // mean above (the saturation cap cannot pull one under uTarget, which is
+    // below u_f). The ends are opened by a
+    // hair so both inequalities are strict - for a UNIFORM profile the two
+    // coincide, every station is the mean, and whether round-off puts that one
+    // number a half-ULP either side of the target would otherwise decide
+    // whether the bracket is accepted. The hair is ~1 J/kg against a span
+    // measured in hundreds of kJ/kg.
+    const eps = 1e-6 * Math.max(1e3, Math.abs(uTarget));
+    let lo = uTarget - uMax - eps, hi = uTarget - uMin + eps;
+    if (meanAt(lo) > uTarget || meanAt(hi) < uTarget) {
+      throw new Error(`[OTSG] the economizer's profile cannot be shifted to a mass-mean of ` +
+        `${(uTarget / 1e3).toFixed(1)} kJ/kg: its marched span is ` +
+        `${(uMin / 1e3).toFixed(1)} - ${(uMax / 1e3).toFixed(1)} kJ/kg against saturation at ` +
+        `${(uF / 1e3).toFixed(1)}, and the bracket [${(lo / 1e3).toFixed(1)}, ` +
+        `${(hi / 1e3).toFixed(1)}] does not straddle it. The mass-mean is supposed to rise ` +
+        `monotonically with the shift.`);
+    }
+    for (let i = 0; i < 60; i++) {
+      if (hi - lo < 1e-3) break;             // J/kg - far inside the properties' own noise
+      const mid = 0.5 * (lo + hi);
+      if (meanAt(mid) < uTarget) lo = mid; else hi = mid;
+    }
+    c = 0.5 * (lo + hi);
+    meanAt(c);
+  }
+  // Mass-mean specific volume: dm = ds/v, so <v>_mass = L / integral(ds/v) -
+  // the harmonic mean over length, which IS the section's volume per kilogram.
+  // Averaging v over LENGTH instead would price the tube as if its cold dense
+  // end held no more water per metre than its hot end.
+  let mass = 0;
+  for (let i = 0; i < n; i++) mass += w[i] / v[i];
+  let wSum = 0;
+  for (let i = 0; i < n; i++) wSum += w[i];
+  const vBar = wSum / mass;
+  const uBar = Math.min(uTarget, uF);
+  const vAtMean = subcooledLiquidV(Math.max(0, uBar));
+  let uCold = Infinity, uHot = -Infinity;
+  for (const x of u) { if (x < uCold) uCold = x; if (x > uHot) uHot = x; }
+  return { s: [...s], u, v, uCold, uHot, vRatio: vBar / vAtMean };
+}
+
 /**
  * The steam crossing the superheat section: the stream that enters at TIn
  * (saturation), marched in flow order across the metal zones the section
@@ -1323,6 +1712,14 @@ export function marchSteamOverMetal(
     [{ zone: zoneTemps.length - 1, W: -Math.max(0, W), h: 0 }], trace);
 }
 
+/** Fraction of the whole tube where each metal zone lies under an economizer
+ *  of length fraction L1 (the feed end) - superheatOverlaps' mirror. */
+export function economizerOverlaps(nZones: number, L1: number): number[] {
+  const s1 = Math.max(0, Math.min(1, L1));
+  return Array.from({ length: nZones }, (_, k) =>
+    Math.max(0, Math.min((k + 1) / nZones, s1) - k / nZones));
+}
+
 /** Fraction of the whole tube where each metal zone lies under a superheat
  *  section of length fraction L3 (the steam end). */
 export function superheatOverlaps(nZones: number, L3: number): number[] {
@@ -1358,6 +1755,11 @@ export interface OtsgAtPArgs {
   slug: OtsgSlug;
   /** The wall pin as an energy offset above saturated vapour, u3 - u_g. */
   du3: number;
+  /** The economizer profile's volume factor, vBar/v(uBar) - the other half of
+   *  what the metal tells the closure, refreshed in the same outer loop as
+   *  du3 (see fitLiquidShape and OtsgLiquidProfile.vRatio). 1 is the uniform
+   *  profile two moments alone imply. */
+  vRatio1: number;
   /** Warm start for the superheated-volume inversion. */
   v3Hint?: number;
 }
@@ -1415,7 +1817,14 @@ export function otsgPartitionAtP(P: number, a: OtsgAtPArgs): OtsgAtP {
   const rec = reconcileSlug(raw.m1, raw.U1, uFRef ?? NaN, sat.u_f, massTotal, joinCap, uJoin);
   const m1 = rec.m1;
   const u1 = m1 > 0 ? rec.U1 / m1 : sat.u_f;
-  const v1 = subcooledLiquidV(Math.max(1e4, Math.min(u1, sat.u_f)));
+  // The section's volume per kilogram is the mass-mean of v over the profile
+  // the tube's own metal has, NOT v at the profile's mean energy: v is convex
+  // in u, so the two differ by the distribution's own spread (measured 1.7% on
+  // the SGTR state). vRatio1 carries that factor, fitted to the march in the
+  // outer loop (fitLiquidShape) exactly as du3 is; it is 1 for a uniform
+  // profile, so this reduces to the predecessor's expression wherever the
+  // shape genuinely carries no information.
+  const v1 = a.vRatio1 * subcooledLiquidV(Math.max(1e4, Math.min(u1, sat.u_f)));
   const mR = massTotal - m1;
   const UR = UTotal - rec.U1;
   const vBarFull = boilingMeanVolume(sat.v_f, sat.v_g, 1);
@@ -1545,6 +1954,11 @@ export function evaluateOtsgPartition(
     return { P, T: [T, T + 1], u: [u, u + 1 / dTdu], v: [v, v + dvdu / dTdu], h: [h, h + cp] };
   };
 
+  // The economizer's fitted profile, set by the outer pin-refinement loop
+  // below (the one-fluid short-circuits return before it has run: a tube with
+  // no dome to partition across has no economizer boundary to profile).
+  let liquidProfile: OtsgLiquidProfile | undefined;
+
   // Assemble the final evaluation from a solved configuration.
   const finish = (
     P: number, sat: SaturationProps,
@@ -1669,6 +2083,7 @@ export function evaluateOtsgPartition(
         mk(m3, v3, V3, h3Bar, T3),
       ],
       hSteamOut, vSteamOut, TSteamOut, u3, x2Out, regime, steamIsobar, steamProfile,
+      liquidProfile,
     };
   };
 
@@ -1711,6 +2126,10 @@ export function evaluateOtsgPartition(
   // refreshes both against the property surface after each pressure solve.
   let du3 = 0;
   let L3 = Math.max(0, Math.min(1, 1 - (massTotal * 0.0015) / V));
+  // The economizer's shape pin, refreshed in the same loop: the volume factor
+  // the inner residual uses. 1 is the uniform-in-energy profile the two
+  // moments alone imply, which is where the first pressure solve starts from.
+  let vRatio1 = 1;
   let v3Carry: number | undefined;
   let v3CarryP: number | undefined;
   // The carried v3 was solved at a DIFFERENT pressure (solveP's previous
@@ -1730,7 +2149,7 @@ export function evaluateOtsgPartition(
     const r = otsgPartitionAtP(P, {
       massTotal, UTotal,
       slug: { m1: m1L, U1: U1L, uFRef: slug.uFRef },
-      du3, v3Hint: carriedHint(P),
+      du3, vRatio1, v3Hint: carriedHint(P),
     });
     if (r.v3Solved) { v3Carry = r.v3; v3CarryP = P; }
     return r;
@@ -1904,9 +2323,27 @@ export function evaluateOtsgPartition(
       // Metal colder than saturation leaves the section at saturated vapour.
       if (TMean > fin.sat.T) du3New = isobarAt(iso, 'u', TMean) - fin.sat.u_g;
     }
-    const settled = Math.abs(du3New - du3) < 2e3 && Math.abs(L3New - L3) < 1e-3;
+    // Refresh the economizer's shape the same way, from a march over the metal
+    // it covers at the length it just solved to. The circularity is the pin's
+    // own - the march needs L1, and L1 is part of the answer - and it settles
+    // in the same couple of rounds for the same reason: the shape shifts the
+    // section's volume by a percent or two, so L1 barely moves under it.
+    let vRatio1New = 1;
+    let profileNew: OtsgLiquidProfile | undefined;
+    const L1New = Math.max(0, Math.min(1, (fin.m1 * fin.v1) / V));
+    if (L1New > 0 && fin.m1 > 0) {
+      const trace = { s: [] as number[], T: [] as number[] };
+      marchLiquidStreams(pin.zoneTemps, economizerOverlaps(pin.zoneTemps.length, L1New),
+        pin.hA1Full, pin.liquidNozzles ?? [], fin.sat.T, fin.sat.T, trace);
+      profileNew = fitLiquidShape(trace.T, trace.s, fin.u1, fin.sat.u_f);
+      vRatio1New = profileNew.vRatio;
+    }
+    const settled = Math.abs(du3New - du3) < 2e3 && Math.abs(L3New - L3) < 1e-3
+      && Math.abs(vRatio1New - vRatio1) < 1e-4;
     du3 = du3New;
     L3 = L3New;
+    vRatio1 = vRatio1New;
+    liquidProfile = profileNew;
     if (settled) break;
   }
   const { P, fin } = result!;
@@ -2016,16 +2453,16 @@ function u3AtTemperature(
   return THi > TLo ? uLo + (uHi - uLo) * (Tt - TLo) / (THi - TLo) : uLo;
 }
 
-/** Invert specific energy to temperature along the saturated-liquid line. */
+/** Invert specific energy to temperature along the saturated-liquid line -
+ *  the same table subcooledLiquidV reads, in its other column. Above the
+ *  line's ceiling it returns the ceiling: the caller that cares that a state
+ *  is not subcooled is subcooledLiquidV, which says so loudly. */
 export function tempOfSubcooledU(u: number): number {
-  let Tlo = 274, Thi = 647.09;   // to the dome top - see subcooledLiquidV
-  if (u <= saturatedLiquidEnergy(Tlo)) return Tlo;
-  for (let i = 0; i < 60; i++) {
-    const Tm = 0.5 * (Tlo + Thi);
-    if (saturatedLiquidEnergy(Tm) < u) Tlo = Tm; else Thi = Tm;
-    if (Thi - Tlo < 1e-4) break;
-  }
-  return 0.5 * (Tlo + Thi);
+  const tab = subcooledLine();
+  if (u <= tab.u[0]) return tab.T[0];
+  if (u >= tab.u[tab.n]) return tab.T[tab.n];
+  const i = subcooledIndex(tab, u);
+  return tab.T[i] + (tab.T[i + 1] - tab.T[i]) * (u - tab.u[i]) / (tab.u[i + 1] - tab.u[i]);
 }
 
 // ---------------------------------------------------------------------------
