@@ -63,7 +63,7 @@ for (const id of ids) {
     if (T >= sat.T) continue;
     const u = saturatedLiquidEnergy(T);
     us.push(u);
-    const mi = dV / subcooledLiquidV(u);
+    const mi = dV / subcooledLiquidV(u, P);
     m += mi; U += mi * u; Vsub += dV;
   }
   if (us.length < 2) { console.log('  the metal is above saturation nearly everywhere - no subcooled region to test'); continue; }
@@ -83,13 +83,13 @@ for (const id of ids) {
   const trace = { s: [] as number[], T: [] as number[] };
   marchLiquidStreams(Tw, economizerOverlaps(Tw.length, L1), pin.hA1Full,
     pin.liquidNozzles ?? [], sat.T, sat.T, P, trace);
-  const fit = fitLiquidShape(trace.T, trace.s, uBar, sat.u_f);
+  const fit = fitLiquidShape(trace.T, trace.s, uBar, sat.u_f, P);
 
   const vTrue = Vsub / m;
   const rows: [string, number][] = [
     ["the metal's own distribution", vTrue],
-    ["v at the mass-mean energy (the closure's predecessor)", subcooledLiquidV(uBar)],
-    ["the marched profile, fitted to that mean (the closure now)", fit.vRatio * subcooledLiquidV(uBar)],
+    ["v at the mass-mean energy (the closure's predecessor)", subcooledLiquidV(uBar, P)],
+    ["the marched profile, fitted to that mean (the closure now)", fit.vRatio * subcooledLiquidV(uBar, P)],
   ];
   console.log(`\n  mean specific volume of that region, three ways:`);
   for (const [what, v] of rows) {

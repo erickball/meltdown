@@ -1605,7 +1605,7 @@ export function createSimulationFromPlant(plantStateIn: PlantState): SimulationS
             const seedTrace = { s: [] as number[], T: [] as number[] };
             marchLiquidStreams(seedZoneTemps, economizerOverlaps(nZones, init.L1),
               H_TUBE_LIQUID * tubeArea, [{ zone: 0, W: w, h: hFeed }], sat.T, sat.T, P, seedTrace);
-            const seedProfile = liquidProfileAtShift(seedTrace.T, seedTrace.s, 0, sat.u_f);
+            const seedProfile = liquidProfileAtShift(seedTrace.T, seedTrace.s, 0, sat.u_f, P);
             const u1b = seedProfile.uBar;
             const v1 = seedProfile.vBar;
             const m1 = (init.L1 * V) / v1;

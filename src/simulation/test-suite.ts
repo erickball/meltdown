@@ -63,7 +63,7 @@ import {
   otsgPartitionAtP,
   marchSteamOverMetal, marchSteamStreams, buildSteamIsobar, isobarAt, superheatOverlaps,
   marchLiquidStreams, economizerOverlaps, fitLiquidShape, liquidProfileEnergies, liquidEnergyOfH,
-  tempOfSubcooledU, CP_TUBE_LIQUID,
+  tempOfSubcooledU, CP_TUBE_LIQUID, saturatedLiquidVAtU,
   OtsgWallPin,
   otsgRates,
   boilingMeanQuality,
@@ -656,7 +656,7 @@ function otsgStateAtP(Pstar: number, f1: number, f2: number, u3Superheat: number
   // holds (see OtsgSlug). It is uniform in ENTHALPY per unit mass - that is
   // what a steady flow under a wall builds - so its mean enthalpy is
   // (h_in + h_f)/2 and its mean ENERGY is that less the flow work P v1.
-  const v1 = subcooledLiquidV(0.5 * (U_FEED + sat.u_f));
+  const v1 = subcooledLiquidV(0.5 * (U_FEED + sat.u_f), Pstar);
   const u1 = 0.5 * (H_FEED + sat.h_f) - Pstar * v1;
   // The boiling section's MASS-averaged specific volume - the same closure the
   // model uses, so this fixture really does occupy V_tube (building it with an
@@ -1986,7 +1986,7 @@ test('a constructed three-section state round-trips, pressure included', () => {
   const sat = saturationAtP(P0);
   const uFeed = sat.u_f - 400e3;
   const u1Bar = subcooledSectionMean(uFeed, sat);
-  const v1 = subcooledLiquidV(u1Bar);
+  const v1 = subcooledLiquidV(u1Bar, P0);
   const vBarFull = boilingMeanVolume(sat.v_f, sat.v_g, 1);
   const x2 = boilingMeanQuality(sat.v_f, sat.v_g, 1);
   const u2 = sat.u_f + x2 * (sat.u_g - sat.u_f);
@@ -2015,7 +2015,7 @@ test('the published pressure is the partition\'s, not the mush read', () => {
   const sat = saturationAtP(P0);
   const uFeed = sat.u_f - 400e3;
   const u1Bar = subcooledSectionMean(uFeed, sat);
-  const v1 = subcooledLiquidV(u1Bar);
+  const v1 = subcooledLiquidV(u1Bar, P0);
   const vBarFull = boilingMeanVolume(sat.v_f, sat.v_g, 1);
   const x2 = boilingMeanQuality(sat.v_f, sat.v_g, 1);
   const u2 = sat.u_f + x2 * (sat.u_g - sat.u_f);
@@ -2043,7 +2043,7 @@ test('a nozzle part-way up a boiler tube draws the state at the nozzle, without 
   const P0 = 80e5;
   const sat0 = saturationAtP(P0);
   const u1Bar = subcooledSectionMean(sat0.u_f - 400e3, sat0);
-  const v1 = subcooledLiquidV(u1Bar);
+  const v1 = subcooledLiquidV(u1Bar, P0);
   const x2 = boilingMeanQuality(sat0.v_f, sat0.v_g, 1);
   const u3 = sat0.u_g + 250e3;
   const v3 = superheatedV(u3, P0);
@@ -2165,7 +2165,7 @@ test('the wall referees the partition: steam follows its metal, never past it', 
   const sat0 = saturationAtP(P0);
   const uFeed = sat0.u_f - 400e3;
   const u1Bar = subcooledSectionMean(uFeed, sat0);
-  const v1 = subcooledLiquidV(u1Bar);
+  const v1 = subcooledLiquidV(u1Bar, P0);
   const vBarFull = boilingMeanVolume(sat0.v_f, sat0.v_g, 1);
   const x2 = boilingMeanQuality(sat0.v_f, sat0.v_g, 1);
   const u2 = sat0.u_f + x2 * (sat0.u_g - sat0.u_f);
@@ -2200,7 +2200,7 @@ test('a stronger steam draw pulls the pin toward saturation', () => {
   const sat0 = saturationAtP(P0);
   const uFeed = sat0.u_f - 400e3;
   const u1Bar = subcooledSectionMean(uFeed, sat0);
-  const v1 = subcooledLiquidV(u1Bar);
+  const v1 = subcooledLiquidV(u1Bar, P0);
   const vBarFull = boilingMeanVolume(sat0.v_f, sat0.v_g, 1);
   const x2 = boilingMeanQuality(sat0.v_f, sat0.v_g, 1);
   const u2 = sat0.u_f + x2 * (sat0.u_g - sat0.u_f);
@@ -2365,7 +2365,7 @@ test('the saturated-liquid line table is the curve it tabulates', () => {
     const u = saturatedLiquidEnergy(T);
     const TRef = bisectT(u);
     const vRef = 1 / saturatedLiquidDensity(TRef);
-    const dv = Math.abs(subcooledLiquidV(u) / vRef - 1);
+    const dv = Math.abs(saturatedLiquidVAtU(u) / vRef - 1);
     const dT = Math.abs(tempOfSubcooledU(u) - TRef);
     if (dv > worstV) { worstV = dv; worstAtV = T; }
     if (dT > worstT) { worstT = dT; worstAtT = T; }
@@ -2374,6 +2374,84 @@ test('the saturated-liquid line table is the curve it tabulates', () => {
     `at ${worstAtV.toFixed(1)} K - the grid is too coarse to stand in for the bisection`);
   assert(worstT < 1e-3, `tabulated tempOfSubcooledU is off the curve by ${worstT.toExponential(2)} K ` +
     `at ${worstAtT.toFixed(1)} K`);
+});
+
+test('compressed liquid is the property surface\'s own, read cheaply', () => {
+  // subcooledLiquidV(u, P) squeezes the saturated-liquid row with the surface's
+  // OWN bulk modulus rather than a correlation beside it, so the test is
+  // whether it reproduces the surface: invert calculateState directly for the
+  // v at (u, P) and compare, over every pressure from each row's saturation up
+  // to 220 bar. The quoted fidelity is what the closure's comments claim, and
+  // the near-critical figure is the one worth watching - K falls to 27 MPa by
+  // 360 C, so the exponential has the most work to do there.
+  const bands: Array<[number, number]> = [[20, 1e-4], [250, 1e-3], [300, 2e-3], [340, 4e-3], [361, 1e-2]];
+  for (const T of [20, 50, 100, 150, 200, 250, 280, 300, 320, 340, 350, 360]) {
+    const TK = T + 273.15;
+    const u = saturatedLiquidEnergy(TK);
+    const vf = saturatedLiquidVAtU(u);
+    const Psat = saturationPressure(TK);
+    let worst = 0, atP = 0;
+    for (let Pbar = Math.ceil(Psat / 1e5); Pbar <= 220; Pbar += 5) {
+      const P = Pbar * 1e5;
+      // The surface's own v at this (u, P): bisect, since compressed liquid is
+      // denser than saturated and v_f is the exact upper bracket.
+      let lo = vf * 0.5, hi = vf, ok = true;
+      for (let i = 0; i < 60; i++) {
+        const m = 0.5 * (lo + hi);
+        let p: number;
+        try { p = calculateState(1, u, m).pressure; } catch { ok = false; break; }
+        if (p > P) lo = m; else hi = m;
+      }
+      if (!ok) continue;
+      const e = Math.abs(subcooledLiquidV(u, P) / (0.5 * (lo + hi)) - 1);
+      if (e > worst) { worst = e; atP = Pbar; }
+    }
+    const tol = bands.find(([TT]) => T <= TT)![1];
+    assert(worst < tol, `at ${T} C the tabulated compressed liquid is ${(100 * worst).toFixed(4)}% off ` +
+      `the surface's own at ${atP} bar, past the ${(100 * tol).toFixed(2)}% this band allows`);
+  }
+  // The direction and the magnitude, because an exponential of the wrong sign
+  // would still be smooth: water at 200 C is ~1.3% denser at 165 bar than on
+  // its own saturation line at 15.5 bar.
+  const u200 = saturatedLiquidEnergy(473.15);
+  const vSat = saturatedLiquidVAtU(u200);
+  const v165 = subcooledLiquidV(u200, 165e5);
+  assert(v165 < vSat && Math.abs(v165 / vSat - 1) > 0.005 && Math.abs(v165 / vSat - 1) < 0.03,
+    `compressing 200 C water to 165 bar changed its volume by ` +
+    `${(100 * (v165 / vSat - 1)).toFixed(2)}% - expected a percent or so of shrinkage`);
+});
+
+test('a nearly water-solid tube has a pressure, and it rises with the packing', () => {
+  // The state liquid compressibility exists for. With the tube almost all
+  // liquid there is no vapour to carry the pressure, so section 1's volume is
+  // the only term that answers to P - and the volume residual has to keep
+  // falling through zero, which is what solveP's bracket assumes. Before
+  // compressibility, section 1's volume took no pressure argument at all and
+  // the residual went FLAT: measured on the captured SGTR state, 0.04 m3 of
+  // movement in 4.59 across 180 to 219 bar.
+  const geom = { tubeVolume: 2.0, tubeLength: 10, heatArea: 500 };
+  const sat0 = saturationAtP(120e5);
+  const uFeed = sat0.u_f - 350e3;
+  // Fill it with liquid until it is within a few percent of solid.
+  const vLiq = subcooledLiquidV(uFeed, 120e5);
+  const mass = 0.97 * geom.tubeVolume / vLiq;
+  const pin: OtsgWallPin = {
+    zoneTemps: [tempOfSubcooledU(uFeed) + 10], hA3Full: 1200 * geom.heatArea,
+    hA1Full: 4000 * geom.heatArea, WSteam: 0, liquidNozzles: [],
+  };
+  let lastP = 0;
+  for (const fill of [0.90, 0.93, 0.95, 0.97, 0.985]) {
+    const m = fill * geom.tubeVolume / vLiq;
+    const ev = evaluateOtsgPartition(m, m * uFeed, { m1: m, U1: m * uFeed }, geom, pin, 120e5);
+    assert(ev.P > lastP, `packing the tube from ${(100 * fill).toFixed(1)}% did not raise its ` +
+      `pressure: ${(ev.P / 1e5).toFixed(2)} bar against ${(lastP / 1e5).toFixed(2)} at the last fill`);
+    lastP = ev.P;
+    // The sections still have to occupy the tube exactly.
+    const V = ev.sections.reduce((a, s) => a + s.volume, 0);
+    assert(Math.abs(V / geom.tubeVolume - 1) < 1e-5,
+      `the sections occupy ${V.toFixed(4)} m3 of a ${geom.tubeVolume} m3 tube at ${(100 * fill).toFixed(1)}% fill`);
+  }
+  void mass;
 });
 
 test('the economizer march is the analytic exponential approach', () => {
@@ -2387,7 +2465,7 @@ test('the economizer march is the analytic exponential approach', () => {
     // its energy, h - P v (liquidEnergyOfH). Build the enthalpy of water at a
     // known temperature so the round trip is the thing being checked.
     const u0 = saturatedLiquidEnergy(460);
-    const h = u0 + P * subcooledLiquidV(u0);
+    const h = u0 + P * subcooledLiquidV(u0, P);
     const trace = { s: [] as number[], T: [] as number[] };
     marchLiquidStreams([TWall], [1], hA, [{ zone: 0, W, h }], TWall, TWall, P, trace);
     const TIn = tempOfSubcooledU(liquidEnergyOfH(h, P));
@@ -2428,7 +2506,7 @@ test('the shape fit recovers the ledger mean, and is monotone in its shift', () 
   // whole curve moves with it (the shift is the only degree of freedom).
   let lastCold = -Infinity;
   for (const uTarget of [0.5 * uBarM, 0.8 * uBarM, uBarM, 1.1 * uBarM]) {
-    const fit = fitLiquidShape(T, s, uTarget, sat.u_f);
+    const fit = fitLiquidShape(T, s, uTarget, sat.u_f, 165e5);
     // The mass-mean of the fitted stations has to BE the target.
     let m = 0, U = 0;
     for (let i = 0; i < fit.u.length; i++) {
@@ -2459,7 +2537,7 @@ test('a uniform profile prices exactly as the isothermal slug it is', () => {
   const sat = saturationAtP(165e5);
   for (const TMetal of [300, 450, 600]) {
     for (const uTarget of [200e3, 800e3, 1400e3]) {
-      const fit = fitLiquidShape([TMetal, TMetal, TMetal], [0, 0.5, 1], uTarget, sat.u_f);
+      const fit = fitLiquidShape([TMetal, TMetal, TMetal], [0, 0.5, 1], uTarget, sat.u_f, 165e5);
       // 1e-9, not 0: the shift is solved to 1e-3 J/kg, so the stations land
       // that far from the target and v is read there rather than at it.
       assert(Math.abs(fit.vRatio - 1) < 1e-9,
@@ -2490,7 +2568,7 @@ test('the fit survives a ledger colder than the feed, and a reversed stream', ()
     marchLiquidStreams(zoneTemps, economizerOverlaps(n, 1), 4e6, nozzles, sat.T, sat.T, 165e5, trace);
     assert(trace.T.every(Number.isFinite), `the march produced a non-finite station: ${trace.T.join(', ')}`);
     for (const uTarget of [100e3, 500e3, 1200e3, sat.u_f - 1e3]) {
-      const fit = fitLiquidShape(trace.T, trace.s, uTarget, sat.u_f);
+      const fit = fitLiquidShape(trace.T, trace.s, uTarget, sat.u_f, 165e5);
       assert(fit.u.every(Number.isFinite) && fit.v.every(x => x > 0),
         `the fit produced an unusable profile at ${(uTarget / 1e3).toFixed(0)} kJ/kg`);
       assert(fit.vRatio >= 1 - 1e-9 && fit.vRatio < 1.3,
@@ -2508,7 +2586,7 @@ test('the fit survives a ledger colder than the feed, and a reversed stream', ()
   assert(cold.T[cold.T.length - 1] < cold.T[0],
     `a stream crossing metal colder than itself should leave colder than it arrived ` +
     `(${cold.T[0].toFixed(0)} -> ${cold.T[cold.T.length - 1].toFixed(0)} K)`);
-  const fitCold = fitLiquidShape(cold.T, cold.s, 600e3, sat.u_f);
+  const fitCold = fitLiquidShape(cold.T, cold.s, 600e3, sat.u_f, 165e5);
   assert(fitCold.vRatio >= 1 - 1e-9 && Number.isFinite(fitCold.uCold),
     `the fit failed on a profile that falls along the tube`);
 });
@@ -2529,7 +2607,7 @@ test('the shape fades smoothly as the economizer stops flowing', () => {
     const trace = { s: [] as number[], T: [] as number[] };
     marchLiquidStreams(zoneTemps, economizerOverlaps(40, 1), 4000 * 5000,
       W > 0 ? [{ zone: 0, W, h }] : [], sat.T, sat.T, 165e5, trace);
-    return fitLiquidShape(trace.T, trace.s, 900e3, sat.u_f).vRatio;
+    return fitLiquidShape(trace.T, trace.s, 900e3, sat.u_f, 165e5).vRatio;
   };
   const Ws = [10, 3, 1, 0.3, 0.1, 0.03, 0.01, 1e-3, 1e-4, 0];
   let prev = ratioAt(Ws[0]), worst = 0;
