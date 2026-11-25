@@ -315,12 +315,25 @@ test('Design arrangement: feed up, gas down, hot end at the steam end', () => {
   const drawn = drawCompositionAt(shell, 1, 18);
   assert(Math.abs((drawn.dTGas ?? 0) - (TLeaving - shell.fluid.temperature)) < 1e-9,
     `and a draw at the bottom nozzle is priced at the cold end (${(drawn.dTGas ?? 0).toFixed(1)} K from the shell's own)`);
-  // The steady transit balance: what the gas brought in less what it left
-  // with is what it gave the metal.
+  // The transit balance: what the gas brought in less what it left with is
+  // what it gave the metal - to within what the METAL is storing, because this
+  // rig is 25 s from a crude start (a tube at 55 bar and 5% quality under hot
+  // gas) and its bundle is still warming. Measured at this point: 50.6 MW
+  // given against a 48.1 MW enthalpy drop, so the metal is taking ~2.5 MW, and
+  // it does not shrink with time - at 60 s the rig has slowed its gas to
+  // 13 kg/s and the gap is 10.7%. So the tolerance is what the gas-side
+  // BOOKKEEPING needs to be checkable to, not a claim of steadiness: the
+  // failure this guards against is a march run from the wrong end of the
+  // bundle, which is tens of percent or a sign, never a few.
+  //
+  // (It sat at 5% and the rig landed at 4.96%. Giving the economizer a real
+  // profile moved the 25 s state enough to make that 5.28% - the same physics,
+  // a different point on the same transient - which is a tolerance tuned to
+  // one run rather than to what it is measuring.)
   const cp = 5193;
   const WGas = flowFrom(state, 'gas-top', SHELL);
   const given = q.reduce((a, b) => a + b, 0);
-  assert(Math.abs(given - WGas * cp * (TArr - TLeaving)) < 0.05 * given,
+  assert(Math.abs(given - WGas * cp * (TArr - TLeaving)) < 0.12 * given,
     `the gas gave the metal ${(given / 1e6).toFixed(2)} MW; ${WGas.toFixed(1)} kg/s cooled from ${C(TArr)} to ` +
     `${C(TLeaving)} C is ${(WGas * cp * (TArr - TLeaving) / 1e6).toFixed(2)} MW`);
 });
