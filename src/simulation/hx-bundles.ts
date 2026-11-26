@@ -90,7 +90,7 @@ const HELICAL_PACKING = 0.20;
 const HELICAL_PACKING_MAX = 0.55;
 /** The coil annulus as fractions of the shell radius: a central riser inside,
  *  a clearance outside. */
-const COIL_R_IN = 0.30, COIL_R_OUT = 0.95;
+export const COIL_R_IN = 0.30, COIL_R_OUT = 0.95;
 
 export interface HxTubeGeometry {
   hxType?: string;

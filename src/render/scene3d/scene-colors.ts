@@ -21,7 +21,7 @@
  */
 import type { Fluid, PlantComponent, PlantState, ReactorVesselComponent } from '../../types';
 import type { SimulationState, FlowConnection, FlowNode } from '../../simulation';
-import { getFluidColor, getFuelColor, COLORS } from '../colors';
+import { getFluidColor, getFuelColor, getFuelSurfaceColor, COLORS } from '../colors';
 import { hotRunBody, incandescentIntensity, parseColor } from '../incandescence';
 import { poolRackColor, getLiquidFraction } from '../components';
 import { nodeLiquidLevelFraction } from '../../simulation/operators/control-system';
@@ -232,7 +232,10 @@ export function partColors(model: Scene3DModel, plantState: PlantState, simState
       const c = poolRackColor(T);
       out.set(part.id, { r: c.r / 255, g: c.g / 255, b: c.b / 255, glow: incandescentIntensity(T) });
     } else {
-      out.set(part.id, toPartColor(getFuelColor(T), incandescentIntensity(T)));
+      // Drawn as rods or pebbles, the fuel shows its cladding or graphite, not a dark block
+      const fill = part.shape === 'cylinder' ? part.fill : undefined;
+      const css = fill ? getFuelSurfaceColor(T, fill.kind === 'pebbles' ? 'pebbles' : 'rods') : getFuelColor(T);
+      out.set(part.id, toPartColor(css, incandescentIntensity(T)));
     }
   }
   return out;

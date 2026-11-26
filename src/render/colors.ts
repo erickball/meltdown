@@ -465,6 +465,18 @@ export function getFuelColor(temperature: number): string {
   return rgbToString(incandescentColor(FUEL_COLD, temperature));
 }
 
+/** Fuel-rod cladding (zirconium alloy) and a graphite fuel pebble, cold. */
+const CLADDING_COLD: RGB = { r: 150, g: 152, b: 150 };
+const PEBBLE_COLD: RGB = { r: 58, g: 58, b: 62 };
+
+/**
+ * Fuel drawn as the rods or pebbles themselves (the 3D view): what shows is
+ * the cladding or the graphite, glowing with the fuel's temperature.
+ */
+export function getFuelSurfaceColor(temperature: number, form: 'rods' | 'pebbles'): string {
+  return rgbToString(incandescentColor(form === 'pebbles' ? PEBBLE_COLD : CLADDING_COLD, temperature));
+}
+
 // ============================================================================
 // NCG (Non-Condensible Gas) Visualization
 // ============================================================================
