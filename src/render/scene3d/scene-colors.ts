@@ -29,6 +29,8 @@ import { PipeContentsTracker } from '../display-flow';
 import { flowPhaseAt } from '../../simulation/operators/connection-hydraulics';
 import { nodeGasVolume } from '../../simulation/mixture-properties';
 import { steamPartialPressurePa } from '../../simulation/resume';
+import { coreGrid, coreCells } from '../../simulation/core-grid';
+import { massWeightedTemp } from '../../simulation/operators/neutronics';
 import type { Scene3DModel, PartColor, SurfacePart } from './types';
 
 /** Which end each line is full of. Display state only, advanced on every call. */
@@ -91,6 +93,37 @@ function wallTemperature(c: PlantComponent | undefined, nodeId: string, sim: Sim
 }
 
 /** Fuel (or pool rack cladding) temperature of a component, K. */
+/**
+ * The core-average fuel temperature of a nodalized core, read off the cells of
+ * the component that owns the grid - or undefined if they are not all in the
+ * state yet.
+ *
+ * A 1 x 1 core keeps the single `-fuel` node it always had; anything larger
+ * has one fuel node per cell and no `-fuel` node at all (core-grid.ts). The
+ * Xe-100's 5 x 3 bed is the latter, so the single-node read above finds
+ * nothing and the whole core region went uncoloured.
+ *
+ * Mass-weighted, not a plain mean, and via the same helper the neutronics
+ * feedback uses: a nodalized core's cells are deliberately unequal, graded
+ * toward the top where the hot ones are, so a plain mean would let a thin cell
+ * count as much as a thick one. This is the core-AVERAGE, which is the
+ * analogue of what the single node gave; the peak cell is what release reads,
+ * not what the core region is painted.
+ */
+function nodalizedFuelTemperature(
+  owner: PlantComponent, sim: SimulationState,
+): number | undefined {
+  const ids = coreCells(coreGrid(owner as Parameters<typeof coreGrid>[0]))
+    .map(cell => cell.fuelNodeId);
+  if (ids.length === 0) return undefined;
+  // Checked rather than handed straight to massWeightedTemp, which throws on a
+  // name it cannot find. A model can legitimately be coloured before the
+  // simulation has built its nodes, and this file's contract for that is to
+  // warn and leave the part alone (warnMissing), not to take down the frame.
+  if (!ids.every(id => sim.thermalNodes.has(id))) return undefined;
+  return massWeightedTemp(ids, sim, `the fuel cells of '${owner.id}'`);
+}
+
 function fuelTemperature(c: PlantComponent | undefined, componentId: string, plant: PlantState,
                          sim: SimulationState | null): number | undefined {
   if (c?.type === 'pool') {
@@ -100,10 +133,19 @@ function fuelTemperature(c: PlantComponent | undefined, componentId: string, pla
   if (!sim) return (c as { fuelTemperature?: number } | undefined)?.fuelTemperature;
   const own = sim.thermalNodes.get(`${componentId}-fuel`);
   if (own) return own.temperature;
+  // The cells are named after whatever component carries the grid, which for a
+  // pebble bed is the core barrel itself - the same component this part is
+  // coloured from.
+  if (c) {
+    const t = nodalizedFuelTemperature(c, sim);
+    if (t !== undefined) return t;
+  }
   // A core barrel's fuel node is named after the reactor vessel holding it (main.ts sync)
   for (const v of plant.components.values()) {
     if (v.type === 'reactorVessel' && (v as ReactorVesselComponent).coreBarrelId === componentId) {
-      return sim.thermalNodes.get(`${v.id}-fuel`)?.temperature;
+      const single = sim.thermalNodes.get(`${v.id}-fuel`);
+      if (single) return single.temperature;
+      return nodalizedFuelTemperature(v, sim);
     }
   }
   return undefined;
