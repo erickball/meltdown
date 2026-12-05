@@ -44,6 +44,14 @@
  * shell. Other shapes (tilted shells, horizontal cones, hollow horizontal
  * drums) show the painted level only.
  *
+ * FILL. A cylinder the model packs with rods, coiled tubes or pebbles
+ * (`fill`) is one plain cylinder: the fragment shader works out, from each
+ * point's place in the solid, whether it is in a rod or between two, and
+ * darkens the gaps and tilts the lighting normal so each rod, tube or
+ * pebble shades as a round thing (FILL_GLSL). The pattern is at true size.
+ * Where it is too fine for the screen it fades to its own average, and
+ * fuel-assembly outlines, drawn at least a pixel wide, take over.
+ *
  * DEPTH. A site runs to a ground ring thousands of metres out while a valve
  * can be inspected from a metre away, so the renderer uses a logarithmic
  * depth buffer and sets near/far every frame from the camera's distance to
@@ -72,7 +80,7 @@ import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import type {
-  BoxPart, CylinderPart, Ground3D, Material3D, Part3D, PartColor, Scene3DModel,
+  BoxPart, CylinderPart, Fill3D, Ground3D, Material3D, Part3D, PartColor, Scene3DModel,
   SurfacePart, TubePart, Vec3,
 } from './types';
 import type { TerrainSpec } from '../../terrain-types';
@@ -805,8 +813,9 @@ const NO_LEVEL = -1e30;
  * Both test the fragment's world position, so they need no geometry.
  */
 function installPartShader(mat: THREE.MeshStandardMaterial, level: LevelUniforms | undefined,
-                           cut: { shared: CutShared; axis: { value: THREE.Vector2 }; shell?: { value: THREE.Color } } | undefined): void {
-  if (!level && !cut) return;
+                           cut: { shared: CutShared; axis: { value: THREE.Vector2 }; shell?: { value: THREE.Color } } | undefined,
+                           fill?: { spec: Fill3D; uniforms: FillUniforms }): void {
+  if (!level && !cut && !fill) return;
   const shell = cut?.shell;
   mat.onBeforeCompile = (shader) => {
     let fragDecl = 'varying vec3 vPartWorld;';
@@ -834,6 +843,10 @@ function installPartShader(mat: THREE.MeshStandardMaterial, level: LevelUniforms
       fragMain = '\n  vec2 cutD = vPartWorld.xz - uCutAxis;\n  vec2 cutE = uCutEye - uCutAxis;\n' +
         '  if (dot(cutD, cutE) > uCutCos * length(cutD) * length(cutE)) discard;';
     }
+    if (fill) {
+      Object.assign(shader.uniforms, fill.uniforms);
+      fragDecl += fillGlsl(fill.spec);
+    }
     shader.vertexShader = shader.vertexShader
       .replace('#include <common>', `#include <common>\n${vertDecl}`)
       .replace('#include <project_vertex>', `#include <project_vertex>\n${vertMain}`);
@@ -847,8 +860,164 @@ function installPartShader(mat: THREE.MeshStandardMaterial, level: LevelUniforms
       + (shell ? '\nif (gl_FrontFacing && vPartInside < 0.5) diffuseColor.rgb = uShell;' : '');
     shader.fragmentShader = shader.fragmentShader
       .replace('#include <color_fragment>', `#include <color_fragment>\n${paint}`);
+    if (fill) {
+      // Once the surface normal is known (and before any lighting): darken
+      // the gaps and tilt the normal by the offset from the nearest centre,
+      // a dome over each rod or pebble. (normal is in view space; the
+      // pattern is worked in world space)
+      shader.fragmentShader = shader.fragmentShader.replace('#include <normal_fragment_maps>', `#include <normal_fragment_maps>
+  {
+    gFillN = normalize((vec4(normal, 0.0) * viewMatrix).xyz);
+    fillSample(vPartWorld - uFillO);
+    diffuseColor.rgb *= gFillShade;
+    vec3 fillB = gFillN * sqrt(max(1.0 - dot(gFillTilt, gFillTilt), 0.04)) + gFillTilt;
+    normal = normalize((viewMatrix * vec4(fillB, 0.0)).xyz);
+  }`);
+    }
   };
-  mat.customProgramCacheKey = () => `scene3d-part-${level ? 'L' : ''}${cut ? 'C' : ''}${shell ? 'S' : ''}`;
+  const fillKey = !fill ? '' : fill.spec.kind === 'rods' ? `F-rods-${fill.spec.lattice}` : `F-${fill.spec.kind}`;
+  mat.customProgramCacheKey = () => `scene3d-part-${level ? 'L' : ''}${cut ? 'C' : ''}${shell ? 'S' : ''}${fillKey}`;
+}
+
+/** The gaps between rods, tubes and pebbles are drawn this dark (a factor on the part's colour). */
+const FILL_GAP_SHADE = 0.22;
+/** Fuel-assembly outlines are drawn this dark. */
+const FILL_GROUP_SHADE = 0.4;
+/** A pebble's centre is shifted off its lattice point by up to this fraction of the pitch, each way. */
+const FILL_PEBBLE_JITTER = 0.22;
+
+interface FillUniforms {
+  uFillO: { value: THREE.Vector3 }; uFillA: { value: THREE.Vector3 };
+  uFillU: { value: THREE.Vector3 }; uFillV: { value: THREE.Vector3 };
+  /** pitch, radius, then per kind: rods (groupPitch or 0, bendFrom), coil (innerRadius, rise). */
+  uFillP: { value: THREE.Vector4 };
+}
+
+function fillUniforms(part: CylinderPart, fill: Fill3D): FillUniforms {
+  if (!(fill.pitch > 0) || !(fill.diameter > 0)) {
+    throw new Error(`View3D: part ${part.id} fill has pitch ${fill.pitch}, diameter ${fill.diameter}`);
+  }
+  const a = unitThree(part.axis, `cylinder ${part.id} axis`);
+  // Across the axis: east where that is across it (a U-bend then turns over east-west), else north
+  const east = new THREE.Vector3(1, 0, 0);
+  const u = (Math.abs(a.dot(east)) < 0.9 ? east : new THREE.Vector3(0, 0, -1)).clone();
+  u.addScaledVector(a, -u.dot(a)).normalize();
+  const v = new THREE.Vector3().crossVectors(a, u);
+  let p3 = 0, p4 = 0;
+  if (fill.kind === 'rods') { p3 = fill.groupPitch ?? 0; p4 = fill.bendFrom ?? 1e30; }
+  else if (fill.kind === 'coil') {
+    if (!(fill.innerRadius >= 0) || !(fill.rise > 0)) throw new Error(`View3D: part ${part.id} coil inner radius ${fill.innerRadius}, rise ${fill.rise}`);
+    p3 = fill.innerRadius; p4 = fill.rise;
+  }
+  return {
+    uFillO: { value: toThree(part.base) }, uFillA: { value: a }, uFillU: { value: u }, uFillV: { value: v },
+    uFillP: { value: new THREE.Vector4(fill.pitch, fill.diameter / 2, p3, p4) },
+  };
+}
+
+/**
+ * The fill pattern. fillSample sets gFillShade (a factor on the colour) and
+ * gFillTilt (the offset from the nearest rod's centre line, or pebble's
+ * centre, in radii: what the normal is tilted by) for the fragment at q
+ * (world, relative to the cylinder's base).
+ */
+function fillGlsl(fill: Fill3D): string {
+  const head = `
+uniform vec3 uFillO; uniform vec3 uFillA; uniform vec3 uFillU; uniform vec3 uFillV;
+uniform vec4 uFillP;
+float gFillShade = 1.0;
+vec3 gFillTilt = vec3(0.0);
+vec3 gFillN = vec3(0.0, 1.0, 0.0);
+// One round thing of radius r seen at offset w (world) from its centre, px the pixel's size:
+// 'fade' (0..1) is how far the pattern has gone too fine to draw, 'cover' the share of the section things fill.
+// Only the offset ALONG the surface counts, so the things nearest a face show whole against it
+// (full-width rods down a bundle's side) rather than as the slivers the face would slice them into
+void fillRound(vec3 w, float r, float px, float fade, float cover) {
+  vec3 t = w - gFillN * dot(w, gFillN);
+  float d = length(t);
+  float inside = 1.0 - smoothstep(r - 0.5 * px, r + 0.5 * px, d);
+  float shade = mix(${FILL_GAP_SHADE.toFixed(3)}, 1.0, inside);
+  gFillShade = mix(shade, mix(${FILL_GAP_SHADE.toFixed(3)}, 1.0, cover), fade);
+  gFillTilt = (t / r) * inside * (1.0 - fade);
+}
+float fillCell(float x, float p) { return x - (floor(x / p) + 0.5) * p; }
+`;
+  const fade = 'float px = length(fwidth(q));\n  float fade = smoothstep(0.2, 0.6, px / p);';
+  if (fill.kind === 'rods') {
+    const nearest = fill.lattice === 'square'
+      ? 'vec2 d = vec2(fillCell(a, p), fillCell(b, p));\n  float cover = 0.7854 * r * r / (p * p) * 4.0;'
+      : `float py = p * 1.7320508;
+  vec2 d1 = vec2(fillCell(a, p), fillCell(b, py));
+  vec2 d2 = vec2(fillCell(a + 0.5 * p, p), fillCell(b + 0.5 * py, py));
+  vec2 d = dot(d1, d1) < dot(d2, d2) ? d1 : d2;
+  float cover = 3.1416 * r * r / (p * py) * 2.0;`;
+    return head + `
+void fillSample(vec3 q) {
+  float p = uFillP.x, r = uFillP.y, g = uFillP.z;
+  float h = dot(q, uFillA), a = dot(q, uFillU), b = dot(q, uFillV);
+  vec3 ea = uFillU;
+  float hb = 2.0 * (h - uFillP.w);
+  if (hb > 0.0) {
+    // In the bends a rod keeps its distance from the bend's centre line (flattened 2:1 along the axis)
+    vec3 across = a * uFillU + 2.0 * hb * uFillA;
+    ea = normalize(across) * (a < 0.0 ? -1.0 : 1.0);
+    a = (a < 0.0 ? -1.0 : 1.0) * length(vec2(a, hb));
+  }
+  ${fade}
+  ${nearest}
+  fillRound(d.x * ea + d.y * uFillV, r, px, fade, min(cover, 1.0));
+  if (g > 0.0) {
+    // Group outlines: at least a pixel wide, gone once a group is only a few pixels
+    float e = min(abs(a - g * floor(a / g + 0.5)), abs(b - g * floor(b / g + 0.5)));
+    float lw = max(0.5 * (p - 2.0 * r), 0.7 * px);
+    float line = (1.0 - smoothstep(lw, lw + px, e)) * (1.0 - smoothstep(0.12, 0.3, px / g));
+    gFillShade *= mix(1.0, ${FILL_GROUP_SHADE.toFixed(3)}, line);
+  }
+}
+`;
+  }
+  if (fill.kind === 'coil') {
+    return head + `
+void fillSample(vec3 q) {
+  float p = uFillP.x, r = uFillP.y, rin = uFillP.z, rise = uFillP.w;
+  float h = dot(q, uFillA), x = dot(q, uFillU), y = dot(q, uFillV);
+  float rad = length(vec2(x, y));
+  if (rad < rin) return;   // the central column: plain
+  vec3 er = (x * uFillU + y * uFillV) / rad;
+  float layer = floor((rad - rin) / p);
+  float rl = rin + (layer + 0.5) * p;
+  // Whole turns of pitch per circuit, so the winding closes on itself; alternate layers wound opposite ways
+  float starts = max(1.0, floor(6.2831853 * rl * rise / p + 0.5));
+  float hand = mod(layer, 2.0) < 0.5 ? 1.0 : -1.0;
+  float s = h + hand * atan(y, x) * starts * p / 6.2831853;
+  ${fade}
+  fillRound((rad - rl) * er + fillCell(s, p) * uFillA, r, px, fade, min(3.1416 * r * r / (p * p), 1.0));
+}
+`;
+  }
+  return head + `
+vec3 fillHash(vec3 c) {
+  vec3 k = fract(c * vec3(0.1031, 0.1030, 0.0973));
+  k += dot(k, k.yxz + 33.33);
+  return fract((k.xxy + k.yxx) * k.zyx);
+}
+void fillSample(vec3 q) {
+  float p = uFillP.x, r = uFillP.y;
+  vec3 loc = vec3(dot(q, uFillU), dot(q, uFillA), dot(q, uFillV)) / p;
+  vec3 cell = floor(loc);
+  vec3 best = vec3(0.0);
+  float bestD = 1e9;
+  for (int i = -1; i <= 1; i++) for (int j = -1; j <= 1; j++) for (int k = -1; k <= 1; k++) {
+    vec3 c = cell + vec3(float(i), float(j), float(k));
+    vec3 w = loc - (c + 0.5 + (fillHash(c) - 0.5) * ${(2 * FILL_PEBBLE_JITTER).toFixed(3)});
+    float d = dot(w, w);
+    if (d < bestD) { bestD = d; best = w; }
+  }
+  ${fade}
+  vec3 w = (best.x * uFillU + best.y * uFillA + best.z * uFillV) * p;
+  fillRound(w, r, px, fade, 0.8);
+}
+`;
 }
 
 export class View3D {
@@ -1456,7 +1625,8 @@ export class View3D {
       side: open || translucent || perFragmentCut ? THREE.DoubleSide : THREE.FrontSide,
       transparent: translucent, opacity, depthWrite: !translucent,
     });
-    installPartShader(mat, level?.uniforms, shellCut);
+    const fill = part.shape === 'cylinder' && part.fill ? { spec: part.fill, uniforms: fillUniforms(part, part.fill) } : undefined;
+    installPartShader(mat, level?.uniforms, shellCut, fill);
     const mesh = new THREE.Mesh(geometry, mat);
     mesh.castShadow = part.material !== 'water' && !translucent;   // updateCutaway decides for a cut shell
     mesh.receiveShadow = true;

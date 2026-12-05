@@ -31,7 +31,9 @@ import type {
 import { connectionDrawElevation, radiantRingOf, waterBodyOf } from '../../types';
 import type { TerrainSpec } from '../../terrain-types';
 import { terrainHeightAt, buildTerrainModel, cellCenter as terrainCellCenter } from '../../simulation/terrain';
-import { hxBundleCount, hxTubeNodeId } from '../../simulation/hx-bundles';
+import {
+  hxBundleCount, hxTubeNodeId, helicalTubeBank, hxTubeLengthFactor, COIL_R_IN, COIL_R_OUT,
+} from '../../simulation/hx-bundles';
 import { reactorBarrelExtent } from '../../reactor-geometry';
 import { getComponentElevation } from '../isometric';
 import { getComponentVisualHeight, flowConnectionIdForPlantConnection } from '../components';
@@ -44,7 +46,7 @@ import {
 import { Point3, liftRoute, slopeRoute, ductContinuation } from '../pipe-run-3d';
 import { foundationsFor, padMargin, PAD_THICKNESS_M } from './foundations';
 import type {
-  Vec3, Part3D, CylinderPart, BoxPart, TubePart, SurfacePart, Material3D, ColorSource3D, Scene3DModel, Ground3D,
+  Vec3, Part3D, CylinderPart, BoxPart, TubePart, SurfacePart, Material3D, ColorSource3D, Scene3DModel, Ground3D, Fill3D,
 } from './types';
 
 /** Flat ground with no terrain reaches this far past the plant, as a fraction of the plant's span (and at least FLAT_MARGIN_MIN_M). */
@@ -108,6 +110,7 @@ interface CylOpts {
   color?: ColorSource3D;
   cutaway?: boolean;
   showsLevel?: boolean;
+  fill?: Fill3D;
 }
 
 function cyl(id: string, componentId: string, material: Material3D, base: Vec3, axis: Vec3,
@@ -120,7 +123,82 @@ function cyl(id: string, componentId: string, material: Material3D, base: Vec3, 
   if (o.color) p.color = o.color;
   if (o.cutaway) p.cutaway = true;
   if (o.showsLevel) p.showsLevel = true;
+  if (o.fill) p.fill = o.fill;
   return p;
+}
+
+/**
+ * Fuel assemblies are outlined about this far apart (m): the width of a
+ * power-reactor assembly (a 17x17 PWR one is 0.21 m, a BWR one 0.15 m). The
+ * plant stores rods, not assemblies, so the outline is this rounded to a
+ * whole number of rod pitches - a drawing convention, not plant data.
+ */
+const ASSEMBLY_WIDTH = 0.2;
+/**
+ * A tube bundle's radius as a fraction of its shell's: the clearance a
+ * helical coil is given in hx-bundles.ts (COIL_R_OUT), used for the
+ * straight and U-tube bundles too.
+ */
+const BUNDLE_RADIUS_FRACTION = COIL_R_OUT;
+
+/**
+ * What a core's fuel cylinder is packed with, at true size. The counts and
+ * sizes are the ones createSimulationFromPlant reads, defaults included
+ * (simulation/factory.ts): rods spread evenly over the core's cross-section,
+ * pebbles over its volume.
+ */
+function coreFill(cb: CoreBarrelComponent, radius: number, height: number): Fill3D {
+  if (cb.fuelForm === 'pebbles') {
+    const count = cb.pebbleCount ?? 100000;
+    const diameter = (cb.pebbleDiameter ?? 60) / 1000;
+    if (!(count > 0) || !(diameter > 0)) throw new Error(`[scene3d] ${cb.id}: ${count} pebbles of ${diameter} m`);
+    return { kind: 'pebbles', diameter, pitch: Math.cbrt(Math.PI * radius * radius * height / count) };
+  }
+  const count = cb.actualFuelRodCount ?? 38000;
+  const diameter = cb.rodDiameter ? cb.rodDiameter / 1000 : 0.0095;
+  if (!(count > 0) || !(diameter > 0)) throw new Error(`[scene3d] ${cb.id}: ${count} fuel rods of ${diameter} m`);
+  const pitch = Math.sqrt(Math.PI * radius * radius / count);
+  return {
+    kind: 'rods', lattice: 'square', pitch, diameter,
+    groupPitch: Math.max(1, Math.round(ASSEMBLY_WIDTH / pitch)) * pitch,
+  };
+}
+
+/**
+ * A heat exchanger's tube bundle: the cylinder inside the shell the tubes
+ * fill, and the pattern they make. `length` is the shell's along its axis.
+ * Straight and U-tube bundles are on a triangular lattice that spreads the
+ * tubes (two legs each for a U-tube) over the bundle's cross-section; a
+ * helical bundle is the coil annulus and tube bank the physics uses.
+ */
+function hxBundle(hx: HeatExchangerComponent, shellRadius: number, length: number):
+    { radius: number; length: number; dome: boolean; fill: Fill3D } {
+  const hxType = hx.hxType || 'utube';
+  const diameter = hx.tubeOD || 0.022;
+  const count = hx.tubeCount;
+  if (!(count > 0)) throw new Error(`[scene3d] ${hx.id}: tube count ${count}`);
+  if (hxType === 'helical') {
+    const bank = helicalTubeBank(hx);
+    // Tube length over bundle height is 1 / sin(winding angle)
+    const lambda = hxTubeLengthFactor(hx);
+    return {
+      radius: COIL_R_OUT * shellRadius, length, dome: false,
+      fill: {
+        kind: 'coil', pitch: bank.pitchRatio * diameter, diameter,
+        innerRadius: COIL_R_IN * shellRadius, rise: 1 / Math.sqrt(lambda * lambda - 1),
+      },
+    };
+  }
+  const radius = BUNDLE_RADIUS_FRACTION * shellRadius;
+  const legs = hxType === 'utube' ? 2 * count : count;
+  const pitch = Math.sqrt(Math.PI * radius * radius / (legs * Math.sqrt(3) / 2));
+  if (hxType === 'utube') {
+    // The bends fill a 2:1 head whose crown is at the shell's own end
+    const straight = length - radius / 2;
+    if (!(straight > 0)) throw new Error(`[scene3d] ${hx.id}: a ${length} m shell is too short for the U-bends of a ${radius} m bundle`);
+    return { radius, length: straight, dome: true, fill: { kind: 'rods', lattice: 'triangular', pitch, diameter, bendFrom: straight } };
+  }
+  return { radius, length, dome: false, fill: { kind: 'rods', lattice: 'triangular', pitch, diameter } };
 }
 
 function box(id: string, componentId: string, material: Material3D, center: Vec3, size: Vec3,
@@ -254,7 +332,10 @@ function addComponent(ctx: Ctx, c: PlantComponent): void {
       }), false);
       if (cb.activeFuelHeight !== undefined) {
         add(ctx, cyl(`${id}:fuel`, id, 'fuel', { x: cx, y: cy, z: z0 + (cb.coreBottomElevation ?? 0) }, UP,
-          cb.activeFuelHeight, cb.innerDiameter / 2, { color: { kind: 'fuel', componentId: id } }), false);
+          cb.activeFuelHeight, cb.innerDiameter / 2, {
+            color: { kind: 'fuel', componentId: id },
+            fill: coreFill(cb, cb.innerDiameter / 2, cb.activeFuelHeight),
+          }), false);
       }
       ctx.bodies.set(id, [cyl(`${id}:body`, id, 'steel', { x: cx, y: cy, z: z0 }, UP, H, Ro)]);
       return;
@@ -305,7 +386,22 @@ function addComponent(ctx: Ctx, c: PlantComponent): void {
       const shellColor = flowNode(`${id}-shell`);
       const L = hx.plenumLength || 0;
       const horizontal = w > h;
+      // The tubes, as one bundle in the first bundle's colour (several bundles
+      // sharing a shell are not told apart), standing whole inside the cut shell
+      const addBundle = (base: Vec3, axis: Vec3, shellR: number, len: number) => {
+        let b: ReturnType<typeof hxBundle>;
+        try {
+          b = hxBundle(hx, shellR, len);
+        } catch (e) {
+          // A design the tubes do not fit (the simulation refuses it too): the shell is drawn empty
+          console.error(`[scene3d] ${id}: tube bundle not drawn - ${(e as Error).message}`);
+          return;
+        }
+        add(ctx, cyl(`${id}:bundle`, id, 'steel', base, axis, b.length, b.radius,
+          { capEnd: b.dome ? 'dome' : 'flat', color: flowNode(tubeNode(0)), fill: b.fill }), false);
+      };
       if (!horizontal) {
+        addBundle({ x: cx, y: cy, z: z0 }, UP, w / 2, h);
         // Upright shell; a U-tube's bend bulges out of the top
         add(ctx, cyl(`${id}:shell`, id, 'steel', { x: cx, y: cy, z: z0 }, UP, h, w / 2, {
           capEnd: hxType === 'utube' ? 'dome' : 'flat', color: shellColor, cutaway: true, showsLevel: true,
@@ -324,6 +420,7 @@ function addComponent(ctx: Ctx, c: PlantComponent): void {
         }
       } else {
         const zAxis = z0 + h / 2;
+        addBundle({ x: cx - w / 2, y: cy, z: zAxis }, EAST, h / 2, w);
         add(ctx, cyl(`${id}:shell`, id, 'steel', { x: cx - w / 2, y: cy, z: zAxis }, EAST, w, h / 2, {
           capEnd: hxType === 'utube' ? 'dome' : 'flat', color: shellColor, cutaway: true, showsLevel: true,
         }), true);
@@ -970,6 +1067,8 @@ const GEOMETRY_FIELDS = [
   'activeFuelHeight', 'coreBottomElevation', 'hxType', 'bundleCount', 'plenumLength', 'shape',
   'orientation', 'angle', 'endElevation', 'containedBy', 'waterBody', 'rackHeight', 'rackBottomElevation',
   'fillLevel', 'valveType', 'volume', 'isHydraulicOnly', 'simNodeId', 'targetComponentId',
+  'fuelForm', 'actualFuelRodCount', 'rodDiameter', 'pebbleCount', 'pebbleDiameter',
+  'tubeCount', 'tubeOD', 'tubeLengthFactor',
 ] as const;
 
 const terrainSerial = new WeakMap<TerrainSpec, number>();

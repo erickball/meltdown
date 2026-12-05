@@ -99,7 +99,32 @@ export interface CylinderPart extends PartBase {
   capEnd?: 'flat' | 'dome' | 'open';
   /** Wall thickness for an open-ended shell (so it reads as a wall, not a sheet). Ignored for closed cylinders. */
   wall?: number;
+  /** What the cylinder is packed with, when it stands for many small things (see Fill3D). */
+  fill?: Fill3D;
 }
+
+/**
+ * A cylinder that stands for a bundle of things too many to draw one by
+ * one. The renderer draws them as a pattern worked out from each point's
+ * place in the solid, at true size, so any face of the cylinder shows the
+ * right section of them: rods end-on are circles and side-on are stripes.
+ * All lengths in metres; the pattern is centred on the cylinder's axis.
+ *
+ *  - rods: straight rods or tubes along the axis on a square or triangular
+ *    lattice of `pitch`. `groupPitch` outlines square groups of them (fuel
+ *    assemblies). From `bendFrom` (distance along the axis from the base)
+ *    on, each rod turns over to its mirror image across the axis, as the
+ *    tubes of a U-tube bundle do - flattened to fit under a 2:1 domed end.
+ *  - coil: tubes wound round the axis in concentric layers `pitch` apart
+ *    from `innerRadius` out (inside it a plain central column), turns
+ *    `pitch` apart along the axis, climbing at `rise` (the tangent of the
+ *    winding angle), wound opposite ways in alternate layers.
+ *  - pebbles: a packed bed of spheres, one per `pitch` cube of the bed.
+ */
+export type Fill3D =
+  | { kind: 'rods'; lattice: 'square' | 'triangular'; pitch: number; diameter: number; groupPitch?: number; bendFrom?: number }
+  | { kind: 'coil'; pitch: number; diameter: number; innerRadius: number; rise: number }
+  | { kind: 'pebbles'; pitch: number; diameter: number };
 
 /** A rectangular box, optionally turned about the vertical. */
 export interface BoxPart extends PartBase {

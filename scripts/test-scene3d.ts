@@ -431,6 +431,54 @@ checkPlant('Spent-fuel pool level, piped (terrain, sunken pool, sea tank)', '../
   const fuel = model.parts.filter(p => p.material === 'fuel');
   check(`no fuel part is cut (${fuel.length})`, fuel.length > 0 && fuel.every(p => !p.cutaway));
 }
+{
+  console.log('\nFill: fuel rods, pebbles and tube bundles at true size');
+  const fillOf = (model: ReturnType<typeof buildScene3D>, test: (id: string) => boolean) => {
+    const p = model.parts.find(q => test(q.id) && q.shape === 'cylinder' && q.fill);
+    return p && p.shape === 'cylinder' ? { part: p, fill: p.fill! } : undefined;
+  };
+  const pwr = loadPlant('../src/presets/pwr.json');
+  const pwrModel = buildScene3D(pwr);
+  const rods = fillOf(pwrModel, id => id.endsWith(':fuel'));
+  check('PWR fuel is a square lattice of rods', rods?.fill.kind === 'rods' && rods.fill.lattice === 'square');
+  if (rods?.fill.kind === 'rods') {
+    const cb = pwr.components.get(rods.part.componentId!) as { actualFuelRodCount?: number; rodDiameter?: number };
+    const n = Math.PI * rods.part.radius ** 2 / rods.fill.pitch ** 2;
+    check(`the lattice holds the core's rod count (${n.toFixed(0)} of ${cb.actualFuelRodCount})`,
+      Math.abs(n - (cb.actualFuelRodCount ?? 38000)) < 1);
+    check(`rods are narrower than their pitch (${(rods.fill.diameter * 1e3).toFixed(1)} mm on ${(rods.fill.pitch * 1e3).toFixed(1)} mm)`,
+      rods.fill.diameter < rods.fill.pitch && rods.fill.diameter > 0.005);
+    const perSide = rods.fill.groupPitch! / rods.fill.pitch;
+    check(`assembly outlines fall between rods (${perSide.toFixed(3)} rods a side)`, Math.abs(perSide - Math.round(perSide)) < 1e-9 && perSide >= 1);
+  }
+  const utube = fillOf(pwrModel, id => id.endsWith(':bundle'));
+  check('PWR steam generator has a U-tube bundle inside its shell', utube?.fill.kind === 'rods' && utube.fill.lattice === 'triangular'
+    && utube.fill.bendFrom === utube.part.length && utube.part.capEnd === 'dome' && !utube.part.cutaway);
+  if (utube?.fill.kind === 'rods') {
+    const hx = pwr.components.get(utube.part.componentId!) as { tubeCount: number; height: number; width: number };
+    const legs = Math.PI * utube.part.radius ** 2 / (utube.fill.pitch ** 2 * Math.sqrt(3) / 2);
+    check(`two legs per tube (${legs.toFixed(0)} for ${hx.tubeCount} tubes)`, Math.abs(legs - 2 * hx.tubeCount) < 1);
+    check('the bends reach the shell end and no further', Math.abs(utube.part.length + utube.part.radius / 2 - Math.max(hx.height, hx.width)) < 1e-9);
+    check('tubes do not touch', utube.fill.diameter < utube.fill.pitch);
+  }
+  const xe = loadPlant('../src/presets/xe100.json');
+  const xeModel = buildScene3D(xe);
+  const bed = fillOf(xeModel, id => id.endsWith(':fuel'));
+  check('Xe-100 fuel is a pebble bed', bed?.fill.kind === 'pebbles');
+  if (bed?.fill.kind === 'pebbles') {
+    const packing = Math.PI / 6 * bed.fill.diameter ** 3 / bed.fill.pitch ** 3;
+    check(`packed like a pebble bed (${(packing * 100).toFixed(0)}% solid)`, packing > 0.5 && packing < 0.7);
+  }
+  const coil = xeModel.parts.find(p => p.shape === 'cylinder' && p.fill?.kind === 'coil');
+  check('Xe-100 steam generator has a helical coil', !!coil);
+  if (coil?.shape === 'cylinder' && coil.fill?.kind === 'coil') {
+    check(`the coil clears its central column and its turns do not touch (pitch ${(coil.fill.pitch * 1e3).toFixed(0)} mm)`,
+      coil.fill.innerRadius > 0 && coil.fill.innerRadius < coil.radius && coil.fill.diameter < coil.fill.pitch && coil.fill.rise > 0);
+  }
+  const before = sceneSignature(pwr);
+  (pwr.components.get(rods!.part.componentId!) as { actualFuelRodCount?: number }).actualFuelRodCount = 20000;
+  check('changing the rod count changes the scene signature', sceneSignature(pwr) !== before);
+}
 for (const f of fs.readdirSync(path.join(HERE, '../src/presets')).filter(f => f.endsWith('.json'))) {
   if (['xe100.json', 'pwr.json', 'w4loop.json'].includes(f)) continue;
   checkPlant(f, `../src/presets/${f}`, false);
