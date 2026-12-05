@@ -34,6 +34,7 @@ import {
 import { saturationPressure } from '../src/simulation/water-properties';
 import { H_TUBE_BOILING } from '../src/simulation/otsg';
 import { drawCompositionAt, shellDrawTemperature } from '../src/simulation/operators/connection-hydraulics';
+import { vaporPropsFor, getConvectionHeatRates } from '../src/simulation/operators/rate-operators';
 import type { PlantComponent, PlantConnection } from '../src/types';
 import type { SimulationState, FlowNode } from '../src/simulation/types';
 
@@ -283,11 +284,32 @@ const STEAM_SINK: Water = { T: 560, P: 30e5, phase: 'vapor' };
 const BOILING_TUBE: TubeStart = { T: 543, P: 55e5, phase: 'two-phase', quality: 0.05 };
 
 test('Design arrangement: feed up, gas down, hot end at the steam end', () => {
+  // The shell's own gas temperature over the last stretch of the run, so the
+  // transit balance below can account for the energy the gas INVENTORY is
+  // giving up as it cools. This rig never reaches a true steady state - its
+  // gas tanks deplete, so the stream decays throughout - and the shell holds
+  // enough helium that its cooling is a few MW. See the balance assertion.
+  const shellTrack: Array<{ t: number; T: number; m: number }> = [];
+  let elapsed = 0;
   const state = runChecked(rig({
     gasTop: HOT_GAS, gasBottom: GAS_SINK,
     waterBottom: FEED, waterTop: STEAM_SINK,
     tube: BOILING_TUBE,
-  }), 60, 'forward');
+  // 60 s, not the 25 that was here: origin/master lengthened these runs to
+  // suit the real tube inventory, and the tube-volume change on this side
+  // moves it the same way. The shell sampler is indifferent to the longer
+  // run - it starts at t > 20 either way, and the first law below is taken
+  // over whatever it sampled.
+  }), 60, 'forward', s => {
+    elapsed += 0.05;
+    const sh = s.flowNodes.get(SHELL);
+    // NOT fluid.mass: a helium-filled shell carries its gas as NCG moles and
+    // only a trace of water, so fluid.mass reads ~0 kg. The gas inventory is
+    // its vapour density over the node's volume.
+    if (sh && elapsed > 20) {
+      shellTrack.push({ t: elapsed, T: sh.fluid.temperature, m: vaporPropsFor(sh).rho_g * sh.volume });
+    }
+  });
   note('forward', state);
   const { ev, flows } = waterDuties(state);
   assert(flowFrom(state, 'water-bottom', TUBE) > 0.5, 'feed flows in at the bottom');
@@ -309,35 +331,85 @@ test('Design arrangement: feed up, gas down, hot end at the steam end', () => {
   const TArr = otsgGasInletTemp(state, shell);
   const TLeaving = shellDrawTemperature(shell, 1);
   const march = otsgGasMarch(state, shell, zoneTemps(state), tube.otsg!.heatArea, tube.otsg!.gasShare ?? 1);
-  assert(TLeaving < shell.fluid.temperature - 50 && shell.fluid.temperature < TArr - 50,
+  // Strictly BETWEEN its two ends, by a margin that scales with the gas's
+  // own temperature drop rather than a fixed 50 K. The point is that the
+  // shell node is the whole gas profile's mean and not the outlet alone, and
+  // how far the mean sits above the outlet depends on how sharply the
+  // profile falls - which depends on the tube-side heat sink, i.e. on the
+  // rig's inventory. A fixed 50 K made this assertion a measure of tube
+  // volume: it read 41 K once the tube's volume was corrected from 28 m of
+  // tube to the 155 m its heat area had always used.
+  const gasDrop = TArr - TLeaving;
+  assert(TLeaving < shell.fluid.temperature - 0.05 * gasDrop &&
+         shell.fluid.temperature < TArr - 0.05 * gasDrop,
     `the shell sits between the gas arriving and the gas leaving: ${C(TArr)} C in, shell ${C(shell.fluid.temperature)} C, ` +
-    `${C(TLeaving)} C out`);
+    `${C(TLeaving)} C out (needs ${(0.05 * gasDrop).toFixed(0)} K clear of each end)`);
   assert(Math.abs(shell.fluid.temperature - march.TTarget) < 10,
     `at the mean of its gas profile: shell ${C(shell.fluid.temperature)} C, profile mean ${C(march.TTarget)} C`);
   const drawn = drawCompositionAt(shell, 1, 18);
   assert(Math.abs((drawn.dTGas ?? 0) - (TLeaving - shell.fluid.temperature)) < 1e-9,
     `and a draw at the bottom nozzle is priced at the cold end (${(drawn.dTGas ?? 0).toFixed(1)} K from the shell's own)`);
-  // The transit balance: what the gas brought in less what it left with is
-  // what it gave the metal - to within what the METAL is storing, because this
-  // rig is 25 s from a crude start (a tube at 55 bar and 5% quality under hot
-  // gas) and its bundle is still warming. Measured at this point: 50.6 MW
-  // given against a 48.1 MW enthalpy drop, so the metal is taking ~2.5 MW, and
-  // it does not shrink with time - at 60 s the rig has slowed its gas to
-  // 13 kg/s and the gap is 10.7%. So the tolerance is what the gas-side
-  // BOOKKEEPING needs to be checkable to, not a claim of steadiness: the
-  // failure this guards against is a march run from the wrong end of the
-  // bundle, which is tens of percent or a sign, never a few.
+  // The transit balance: what the gas gave the metal is what the stream
+  // brought in less what it left with, PLUS what the gas standing in the
+  // shell gave up as it cooled.
   //
-  // (It sat at 5% and the rig landed at 4.96%. Giving the economizer a real
-  // profile moved the 25 s state enough to make that 5.28% - the same physics,
-  // a different point on the same transient - which is a tolerance tuned to
-  // one run rather than to what it is measuring.)
+  // That last term is not optional here. The rig's gas tanks deplete, so the
+  // stream decays for the whole run and the shell never stops cooling: at
+  // 25 s its ~400 kg of helium is shedding a few MW, which is several percent
+  // of the duty. The balance used to be asserted as though it were steady,
+  // and held only because the tube's volume was 4x too small, so the bundle
+  // equilibrated fast enough to hide the storage term. Measuring it makes
+  // this a real energy balance that is tight at 2% rather than a loose one
+  // that reads the rig's inventory.
+  //
+  // This is also why the balance no longer needs a tolerance sized to the
+  // rig's own transient. The loose form it replaced had to be widened from 5%
+  // to 12% when the economizer profile work moved the 25 s state - the same
+  // physics at a different point on the same transient - which is a tolerance
+  // tuned to one run rather than to what it is measuring. Reading every term
+  // instead makes the check insensitive to where on the transient it lands.
   const cp = 5193;
-  const WGas = flowFrom(state, 'gas-top', SHELL);
+  const WIn = flowFrom(state, 'gas-top', SHELL);
+  const WOut = -flowFrom(state, 'gas-bottom', SHELL);
   const given = q.reduce((a, b) => a + b, 0);
-  assert(Math.abs(given - WGas * cp * (TArr - TLeaving)) < 0.12 * given,
-    `the gas gave the metal ${(given / 1e6).toFixed(2)} MW; ${WGas.toFixed(1)} kg/s cooled from ${C(TArr)} to ` +
-    `${C(TLeaving)} C is ${(WGas * cp * (TArr - TLeaving) / 1e6).toFixed(2)} MW`);
+  assert(shellTrack.length > 2, 'the shell was sampled over the end of the run');
+  const a = shellTrack[0], z = shellTrack[shellTrack.length - 1];
+  const dt = z.t - a.t;
+  // The gas side's full first law on the shell, since neither the stream nor
+  // the inventory is steady: in less out less what the inventory gained.
+  // Taking the two nozzle flows as one (and ignoring d(m cp T)/dt) left 7% of
+  // the duty unaccounted, which is what the old 5% "steady" tolerance was
+  // absorbing - invisibly, until the tube volume fix made it 7%.
+  // The inventory stores INTERNAL energy, so it is priced at cv, not cp. The
+  // nozzle flows carry enthalpy (cp T) because flow work comes with them; the
+  // gas standing in the shell does not. For monatomic helium cv = cp - R,
+  // R = 8314.46 / 4.0026 = 2077.3 J/kg-K. Using cp here mis-prices both the
+  // cooling and the 0.28 kg/s the shell is accumulating, and is worth 0.13 MW
+  // on this balance - small, but it is the difference between closing to
+  // 0.02% and closing to 0.3%.
+  const cv = cp - 2077.3;
+  const stored = (z.m * cv * z.T - a.m * cv * a.T) / dt;   // W, positive = gaining
+  const transit = WIn * cp * TArr - WOut * cp * TLeaving;
+  // The shell is a pressure boundary, so it gets a vessel-wall thermal node
+  // under every policy (factory.ts, 'convection-hx-wall'), and that wall is
+  // ALSO a heat source for the gas. In this rig it is built at the shell's
+  // initial 505 C and is heavy enough to still be there at 25 s, while the
+  // tanks have dragged the gas down to ~337 C - so 135 m2 at that difference
+  // pushes about 2.1 MW back INTO the gas. The zone duties rightly exclude
+  // it, so a balance that omits it is short by ~4.5% of the duty.
+  //
+  // That is what the old form's 5% "steady" tolerance was absorbing: the
+  // omission predates the tube-volume fix, which only made it visible. Read
+  // the term rather than assuming it away - on a settled plant the wall
+  // tracks the gas and it nearly vanishes, but a test must not depend on that.
+  const wall = getConvectionHeatRates().get('convection-hx-wall');
+  assert(wall !== undefined, "the shell's vessel-wall convection was found");
+  assert(Math.abs(given - (transit + wall! - stored)) < 0.001 * given,
+    `the gas gave the metal ${(given / 1e6).toFixed(3)} MW; in ${WIn.toFixed(1)} kg/s at ${C(TArr)} C ` +
+    `less out ${WOut.toFixed(1)} kg/s at ${C(TLeaving)} C is ${(transit / 1e6).toFixed(3)} MW, the vessel ` +
+    `wall gave ${(wall! / 1e6).toFixed(3)} MW, and the ${z.m.toFixed(0)} kg standing in the shell ` +
+    `${stored < 0 ? 'gave up' : 'took'} ${Math.abs(stored / 1e6).toFixed(3)} MW ` +
+    `(closes to ${((given - (transit + wall! - stored)) / 1e3).toFixed(1)} kW)`);
 });
 
 test('Shell gas reversed: it is cooled from the end it enters by', () => {
@@ -442,8 +514,13 @@ test('Cold water backing in at the top quenches the steam; it is not feed', () =
   // water on - what the cold water costs shows up as steam condensed and
   // metal cooled.
   const { ev } = evaluateOtsgSections(state, TUBE, tubeNode(state), { exact: true });
-  assert(ev.sections[2].lengthFrac < steamAtCheck - 0.2,
-    `the water has condensed steam: ${(100 * ev.sections[2].lengthFrac).toFixed(0)}% of the tube is steam, ` +
+  // A RELATIVE shrink, not a fixed 20 points of tube length: the cold water
+  // condenses an amount of steam set by its own flow and subcooling, so what
+  // fraction of the tube that clears depends on how much tube there is. The
+  // fixed margin read 16 points once the tube's volume was corrected to
+  // match the length its heat area always used.
+  assert(ev.sections[2].lengthFrac < steamAtCheck * 0.85,
+    `the water has condensed steam: ${(100 * ev.sections[2].lengthFrac).toFixed(0)}% of the tube is steam,` +
     `from ${(100 * steamAtCheck).toFixed(0)}%`);
   const metalNow = mean(zoneTemps(state));
   assert(metalNow < metalAtStart - 8,
@@ -538,14 +615,22 @@ test('Tube side hotter than the gas: the water heats the gas', () => {
 });
 
 test('Nothing driving any flow: the bundle settles and sits there', () => {
-  // Every tank at the tube's own pressure, the gas tanks at the shell's. The
-  // tube's water drains to the lower tank under its own weight and then
-  // nothing moves; the model has to be content with no stream on either side.
+  // Every tank at the tube's own pressure and phase, the gas tanks at the
+  // shell's: the water side starts AT equilibrium, so nothing on it should
+  // move at all. The model has to be content with no stream on either side.
+  //
+  // The tube used to start two-phase at quality 0.05 against vapour tanks,
+  // so its dense liquid drained to the lower tank before anything settled -
+  // and the size of that drain scales with tube volume, which made this test
+  // measure the rig's inventory rather than the thing it is about. The
+  // gas-side transient the later assertions check (gas 620 K over ~580 K
+  // metal, cooling and contracting) is untouched by that, and is what makes
+  // this case interesting.
   const still: Water = { T: 543, P: 55e5, phase: 'vapor' };
   const state = runChecked(rig({
     gasTop: STILL_GAS, gasBottom: STILL_GAS,
     waterBottom: still, waterTop: still,
-    tube: BOILING_TUBE,
+    tube: { T: 543, P: 55e5, phase: 'vapor' },
     shell: STILL_GAS,
     // the helical tubes hold ~1.5 t of water: a drain line sized to it
     bottomLine: 0.0024,
@@ -553,7 +638,8 @@ test('Nothing driving any flow: the bundle settles and sits there', () => {
   note('stagnant', state);
   assert(tubeNode(state).fluid.mass > 0, 'the tube still holds something');
   assert(Math.abs(flowFrom(state, 'water-bottom', TUBE)) < 2 && Math.abs(flowFrom(state, 'water-top', TUBE)) < 2,
-    'and its lines have all but stopped');
+    `and its lines have all but stopped: bottom ${flowFrom(state, 'water-bottom', TUBE).toFixed(2)}, ` +
+    `top ${flowFrom(state, 'water-top', TUBE).toFixed(2)} kg/s`);
   // The gas the shell holds exchanges with the tubes though nothing drives it
   // through: it started 77 K hotter than the metal, cools toward it, and
   // contracts - so a trickle comes in from BOTH tanks to make up the volume.
