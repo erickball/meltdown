@@ -1643,7 +1643,13 @@ export function createSimulationFromPlant(plantStateIn: PlantState): SimulationS
           id: `convection-${tubeNodeId}`,
           thermalNodeId: metalId,
           flowNodeId: tubeNodeId,
-          surfaceArea: tubeArea * 0.9, // inner surface slightly smaller than OD surface
+          // The tube side sees the BORE, not the outer diameter. This was a
+          // flat `tubeArea * 0.9` - a hard-coded stand-in for a diameter
+          // hxTubeInnerDiameter already supplies, and wrong in the same
+          // direction every time it was used, since that puts an unstepped
+          // tube's bore at 0.88 x OD.
+          surfaceArea: Math.PI * hxTubeInnerDiameter(tubeOD) * tubeLength
+            * (hxComp.tubeCount || 1000) / nBundles,
           characteristicDiameter: tubeOD,
         });
         state.convectionConnections.push({
@@ -3884,8 +3890,9 @@ function createHeatExchangerShellNode(component: PlantComponent): FlowNode {
     // tubes run with the flow.
     shellBundle: hx.hxType === 'helical'
       ? (({ tubeOD: d, pitchRatio, faceArea }) =>
-          ({ flow: 'cross' as const, tubeOD: d, pitchRatio, faceArea }))(helicalTubeBank(hx))
-      : { flow: 'along' as const },
+          ({ flow: 'cross' as const, tubeOD: d, pitchRatio, faceArea,
+             fouling: hx.shellFoulingResistance }))(helicalTubeBank(hx))
+      : { flow: 'along' as const, fouling: hx.shellFoulingResistance },
   };
 }
 

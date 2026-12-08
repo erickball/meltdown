@@ -565,6 +565,20 @@ export interface HeatExchangerComponent extends ComponentBase {
   shellPressureRating?: number;  // Shell-side design pressure (bar)
   plenumLength?: number;         // Length of tube-side plenums (semi-ellipsoid) in meters
   tubeOD?: number;               // Tube outer diameter in meters
+  /**
+   * m2-K/W - shell-side fouling resistance, in series with the shell film
+   * (shellFilmCoefficient). Absent means a CLEAN exchanger, which is what
+   * every preset got before this existed.
+   *
+   * Worth setting on anything whose rated duty comes from a datasheet, because
+   * a rating is quoted for a fouled exchanger near end of life while the model
+   * builds a clean one - and a clean exchanger overperforms its rating rather
+   * than matching it. Typical design allowances run 1e-4 to 5e-4.
+   *
+   * It is a RESISTANCE, so it cannot make an exchanger better: it only ever
+   * lowers the effective film.
+   */
+  shellFoulingResistance?: number;
   // Initial non-condensible fill, partial pressures in bar. `initialNcg` fills
   // the TUBE side, `shellInitialNcg` the SHELL side - a gas-cooled plant can
   // put its coolant on either side (helium in the tubes with water in the

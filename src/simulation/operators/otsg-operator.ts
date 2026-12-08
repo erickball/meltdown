@@ -777,7 +777,22 @@ export function shellFilmCoefficient(
     }
     hFree = naturalConvectionCoeff(buoyancy, rho, mu, k, cpMass, shell.height);
   }
-  return Math.cbrt(hForced * hForced * hForced + hFree * hFree * hFree);
+  const clean = Math.cbrt(hForced * hForced * hForced + hFree * hFree * hFree);
+  // Fouling is a resistance IN SERIES with the film, not a change to it: a
+  // deposit on the tube does not alter how the gas moves, it adds a layer the
+  // heat has to cross afterwards. So it composes as 1/(1/h + R_f) and cannot
+  // raise the coefficient, whatever is passed.
+  //
+  // WHY A BOILER WANTS ONE. A rated duty is quoted for a FOULED exchanger near
+  // the end of its life, because that is the condition the plant still has to
+  // make power in; a clean one transfers more, so a clean model compared
+  // against a datasheet overperforms it rather than matching it.
+  //
+  // Absent (undefined) means clean, so every preset that does not ask for
+  // fouling behaves exactly as before.
+  const Rf = bundle.fouling;
+  if (!(Rf !== undefined && Rf > 0) || !(clean > 0)) return clean;
+  return 1 / (1 / clean + Rf);
 }
 
 /** shellFilmCoefficient at the shell's present flow (W/m2-K). */

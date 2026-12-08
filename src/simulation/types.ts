@@ -514,8 +514,8 @@ export interface FlowNode {
    * factory; never mutated.
    */
   shellBundle?:
-    | { flow: 'cross'; tubeOD: number; pitchRatio: number; faceArea: number }
-    | { flow: 'along' };
+    | { flow: 'cross'; tubeOD: number; pitchRatio: number; faceArea: number; fouling?: number }
+    | { flow: 'along'; fouling?: number };
 
   // Boundary condition flag
   // If true, this node's fluid state is fixed and should not be updated by physics operators
