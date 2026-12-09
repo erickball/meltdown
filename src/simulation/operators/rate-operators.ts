@@ -1396,6 +1396,54 @@ export class HeatGenerationRateOperator implements RateOperator {
       }
     }
 
+    // SHAFT WORK FROM PUMPS AND CIRCULATORS.
+    //
+    // A pump raises its fluid's pressure, and the energy to do that has to
+    // come from somewhere. The momentum solver takes the head as given and
+    // the fluid's energy never paid for it, so the loop was short by the
+    // shaft power - about 2.3 MW on the Xe-100's two helium circulators,
+    // which is 1% of a 200 MW core and the largest single term still missing
+    // from its heat balance.
+    //
+    // ALL of the shaft work ends up in the fluid, not just the inefficiency.
+    // A pump is adiabatic: h_out - h_in = w_shaft, so the reversible part
+    // (v*dP, which shows up as the pressure rise) and the dissipated part
+    // (the rest) both leave as enthalpy. Hence dividing by efficiency rather
+    // than multiplying by (1 - efficiency): a 85%-efficient machine puts
+    // v*dP/0.85 into its fluid, of which v*dP is useful and the remainder is
+    // heat. PumpState.efficiency has carried "for work calculation" since it
+    // was written; this is the calculation.
+    //
+    // The head comes from computeConnectionHydraulics rather than being
+    // recomputed here, so the dP the fluid is charged for is exactly the dP
+    // the momentum equation used - including the cavitation derate, which
+    // matters because a pump running on vapour does little work on it.
+    //
+    // It lands in the DISCHARGE node, which is where the fluid that received
+    // the work goes. Reverse flow through a running pump is not credited: the
+    // machine is not recovering work from it.
+    for (const [, pump] of state.components.pumps) {
+      if (!pump.running || !(pump.effectiveSpeed > 0)) continue;
+      const conn = state.flowConnections.find(c => c.id === pump.connectedFlowPath);
+      if (!conn) continue;
+      const W = conn.massFlowRate;
+      if (!(W > 0)) continue;
+      const fromNode = state.flowNodes.get(conn.fromNodeId);
+      const toNode = state.flowNodes.get(conn.toNodeId);
+      if (!fromNode || !toNode) continue;
+      const h = computeConnectionHydraulics(state, conn, fromNode, toNode);
+      const rho = h.drawComp.rho;
+      const eta = pump.efficiency > 0 ? pump.efficiency : 1;
+      if (!(rho > 0) || !(h.dP_pump > 0)) continue;
+      const shaft = (W * h.dP_pump) / (rho * eta);
+      if (!(shaft > 0) || !Number.isFinite(shaft)) continue;
+      const target = state.flowNodes.get(conn.toNodeId);
+      if (!target || target.isBoundary) continue;
+      const existing = rates.flowNodes.get(conn.toNodeId);
+      if (existing) existing.dEnergy += shaft;
+      else rates.flowNodes.set(conn.toNodeId, { dMass: 0, dEnergy: shaft });
+    }
+
     return rates;
   }
 }
