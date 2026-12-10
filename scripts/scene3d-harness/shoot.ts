@@ -4,8 +4,8 @@
  *   BROWSER=none npx vite --port 3021 --strictPort      (in another shell)
  *   npx tsx scripts/scene3d-harness/shoot.ts [port] [outDir]
  *
- * Needs puppeteer-core (npm install --no-save puppeteer-core) and the
- * installed Chrome. Headless Chrome gets WebGL through SwiftShader.
+ * Needs puppeteer-core, which is a devDependency - a plain npm install has it -
+ * and the installed Chrome. Headless Chrome gets WebGL through SwiftShader.
  */
 import { createRequire } from 'module';
 import { join } from 'path';

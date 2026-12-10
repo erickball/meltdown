@@ -8,8 +8,8 @@
  *   npx vite --port 3021 --strictPort      (in another shell)
  *   npx tsx scripts/probe-error-report.ts [port]
  *
- * Needs puppeteer-core (npm install puppeteer-core --no-save); Chrome is the
- * installed one.
+ * Needs puppeteer-core, which is a devDependency - a plain npm install has it.
+ * Chrome is the installed one.
  */
 import { createRequire } from 'module';
 

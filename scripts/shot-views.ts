@@ -5,7 +5,7 @@
  *   BROWSER=none npx vite --port 3027 --strictPort      (in another shell)
  *   npx tsx scripts/shot-views.ts [port] [preset label ...]
  *
- * Needs puppeteer-core in node_modules (npm install --no-save puppeteer-core)
+ * Needs puppeteer-core, which is a devDependency - a plain npm install has it -
  * and the installed Chrome. PNGs go to SHOT_OUT (default: the cwd).
  */
 import { createRequire } from 'module';
