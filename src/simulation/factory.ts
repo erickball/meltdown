@@ -4667,10 +4667,37 @@ function createReflectorThermalNodes(plantState: PlantState, state: SimulationSt
     const outerReflectorId = `${reflectorId}-outer`;
     const outerId = (component as any).containedBy;
     const outerNode = outerId ? state.flowNodes.get(outerId) : undefined;
-    const outerStart = startNode.fluid.temperature;
-    const innerStart = coolantNode
+    // An explicit start overrides the derivation below, for a plant whose
+    // settled graphite temperature is known. The derivation has to guess from
+    // the coolant alone, and on the Xe-100 it leaves the OUTER shells - 146 of
+    // the reflector's 205 t - some 86 K cold, because it cannot see the gamma
+    // the graphite deposits in itself. That deficit is about 23 GJ, and the
+    // plant spends three hours taking it out of the helium: fission power
+    // starts 3.5 MW high and decays as the graphite fills.
+    //
+    // ONE value for both shells, deliberately. They settle far apart (519 C
+    // inner against 348 C outer on the Xe-100) but the thing that takes hours
+    // is the reflector's TOTAL energy, not its internal gradient - graphite
+    // conduction between the shells is quick next to a 205 t warm-up. So a
+    // mass-mean start leaves each shell wrong in opposite directions and the
+    // NET deficit near zero, which is what the transient is made of.
+    //
+    // It also moves refReflectorTemp with it, since that defaults to the
+    // reflector's initial mass-mean: starting at the settled temperature puts
+    // the reflector's reactivity feedback at zero where the plant actually
+    // runs, instead of carrying a standing offset from a cold guess.
+    const explicitStart = (coreComp as { reflectorStartTemperature?: number })
+      .reflectorStartTemperature;
+    if (explicitStart !== undefined && !(explicitStart > 0)) {
+      throw new Error(
+        `[Factory] Core ${id}: reflectorStartTemperature is ${explicitStart} K, which is not a ` +
+        `temperature. Give it the settled graphite temperature in kelvin, or drop it to let the ` +
+        `coolant-based derivation stand.`);
+    }
+    const outerStart = explicitStart ?? startNode.fluid.temperature;
+    const innerStart = explicitStart ?? (coolantNode
       ? 0.5 * (coolantNode.fluid.temperature + outerStart)
-      : outerStart;
+      : outerStart);
     const shell = (
       shellId: string, label: string, temperature: number, mass: number,
       faceArea: number, gasNodeId: string | undefined,

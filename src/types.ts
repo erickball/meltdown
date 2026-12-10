@@ -497,6 +497,22 @@ export interface CoreBarrelComponent extends ComponentBase {
   // heavy-metal contamination), default 5e-5. Drives release in mild accidents.
   trisoDefectFraction?: number;
   reflectorThickness?: number;  // Graphite reflector thickness (m), default 0
+  /**
+   * K - the graphite reflector's starting temperature, both shells. Absent
+   * means it is derived from the coolant entering the core (see factory.ts).
+   *
+   * Worth setting where the settled value is known, because the derivation
+   * cannot see the gamma the graphite deposits in itself and so starts it
+   * cold; the plant then spends hours taking that energy out of its coolant,
+   * with fission power running high the whole time. Give the settled MASS-MEAN
+   * over both shells - the internal gradient re-establishes through graphite
+   * far quicker than the bulk warms.
+   *
+   * It also sets `refReflectorTemp` when that is not given explicitly, so the
+   * reflector's reactivity feedback starts from where the plant runs rather
+   * than from a cold guess.
+   */
+  reflectorStartTemperature?: number;
   /** Fraction of the as-built pebble bed still in the core, 1 = full. Falls as
    *  pebbles spill out through a break (PebbleSpillRateOperator); the drawn bed
    *  surface falls with it. Absent = full, for a core that cannot spill. */

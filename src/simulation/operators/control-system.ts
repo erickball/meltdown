@@ -637,6 +637,47 @@ export class ControlSystemOperator implements ConstraintOperator {
       }
       // 'connection-flow' is not here: a flow is a static gain, not an
       // integrator, and is tuned integral-only in updateController.
+      case 'otsg-outlet-temperature': {
+        // Feed the boiler has not evaporated yet absorbs latent heat that
+        // would otherwise have superheated the steam, so an excess dW of feed
+        // diverts dW*h_fg away from the superheat section. That section's own
+        // heat capacity turns the diverted power into a temperature rate:
+        //
+        //     d(T_out)/dt = dW * h_fg / (m3 * cp_steam)
+        //
+        // which is the same shape as the node-temperature template above - an
+        // enthalpy scale per kg of feed over the heat capacity it acts on -
+        // but on the section whose outlet is being measured rather than on
+        // the whole tube.
+        //
+        // c_p comes off the section's own isobar where there is one, so it is
+        // the real property rather than a scale; the constant below is only
+        // reached when there is no superheat section at all.
+        const node = this.getNode(state, targetId, ctl.id, 'sensor');
+        const { ev } = evaluateOtsgSections(state, targetId, node);
+        const hfg = Math.max(1, ev.sat.h_g - ev.sat.h_f);
+        const iso = ev.steamIsobar;
+        let cp = 2500;   // J/kg-K, superheated steam scale - the same kind of
+                         // stand-in as cEff above, used only with no isobar
+        if (iso && iso.T.length > 1) {
+          let j = 0;
+          while (j + 2 < iso.T.length && iso.T[j + 1] < ev.sections[2].T) j++;
+          const slope = (iso.h[j + 1] - iso.h[j]) / Math.max(1e-9, iso.T[j + 1] - iso.T[j]);
+          if (slope > 0) cp = slope;
+        }
+        // The superheat section's mass when it has one. With no superheat
+        // section the outlet reads saturation and feed flow barely moves it,
+        // so the tube's whole inventory is the honest scale: it keeps the gain
+        // finite and the loop tunable through a transient that loses
+        // superheat, instead of dividing by a vanishing mass.
+        const mass = ev.sections[2].mass > 0 ? ev.sections[2].mass : node.fluid.mass;
+        if (!(mass > 0)) {
+          throw new Error(
+            `[ControlSystem] '${ctl.id}': tube '${targetId}' holds no water, so its steam ` +
+            `outlet temperature has no heat capacity to respond with.`);
+        }
+        return hfg / (mass * cp);
+      }
       case 'otsg-superheat-fraction': {
         // A kilogram of feed the boiler is not evaporating accumulates as
         // liquid, and at fixed tube volume that liquid displaces steam - so
