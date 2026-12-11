@@ -26,9 +26,14 @@ import { GAS_PROPERTIES, GasSpecies, emptyGasComposition } from './gas-propertie
 import { deriveNeutronics, deriveControlRodWorth, LatticeParams } from './lattice';
 import {
   computeReactivityComponents, U238_SF_YIELD, IRRADIATED_FUEL_SOURCE_PER_KG_HM,
-  DEFAULT_STARTUP_SOURCE_RATE,
+  DEFAULT_STARTUP_SOURCE_RATE, massWeightedTemp, coreCoolantAggregate,
 } from './operators/neutronics';
 import { CONCRETE_DENSITY } from './operators/mcci';
+import { coreGrid, coreCells, type CoreGrid } from './core-grid';
+import {
+  coreCellThermalNodes, wireCoreCellHeatPaths, splitCoreGasNodes,
+  coreBarrelPortNodeId,
+} from './core-cells';
 import { PEBBLE_BED_VOID_FRACTION } from './operators/pebble-spill';
 import { resolveMaterial, MATERIALS, type StructuralMaterial } from './materials';
 import { designStress, designCodeFor, jointEfficiency, componentWall, hxShellWall, hxTubeWall, crossVesselInsulation } from './wall-sizing';
@@ -997,7 +1002,21 @@ export function createSimulationFromPlant(plantStateIn: PlantState): SimulationS
     // New architecture: fuel is on core barrel, not reactor vessel
     // Legacy: fuel is on reactor vessel with insideBarrelId/outsideBarrelId
     if (isVesselWithFuel || (isReactorVessel && hasFuel) || (isCoreBarrel && hasFuel)) {
-      const thermalNodes = createThermalNodesFromCore(component);
+      // The cell grid this core is divided into (1 x 1 unless it declares
+      // otherwise, which reproduces the single-node core exactly). The gas
+      // levels are split off first, so every later reference - thermal
+      // wiring, neutronics, the reflector - sees the nodes it will use.
+      const grid = coreGrid(component as any);
+      if ((component as any).fuelForm === 'pebbles') {
+        splitCoreGasNodes(component as any, grid,
+          corePebbleGeometry(component) as any, state);
+      } else if (!grid.single) {
+        throw new Error(
+          `[Factory] Core '${id}' declares a ${grid.nLevels} x ${grid.nRings} grid, but ` +
+          `nodalization is implemented for pebble beds only - a rod core's cells would ` +
+          `need their own fuel geometry per cell.`);
+      }
+      const thermalNodes = createThermalNodesFromCore(component, grid);
       for (const node of thermalNodes) {
         state.thermalNodes.set(node.id, node);
       }
@@ -1035,6 +1054,13 @@ export function createSimulationFromPlant(plantStateIn: PlantState): SimulationS
       const surfaceD = isPebbleBed ? pebbleGeo!.pebbleDiameter : geo!.rodDiameter;
       const activeH = isPebbleBed ? pebbleGeo!.activeHeight : geo!.activeHeight;
 
+      // A pebble bed's heat paths are per cell (core-cells.ts), which for a
+      // 1 x 1 grid is the same single convection connection, fuel-to-matrix
+      // conduction and oxidation record it always had.
+      if (isPebbleBed) {
+        wireCoreCellHeatPaths(component as any, grid, pebbleGeo as any, state,
+          coreBottomElevation);
+      } else {
       state.convectionConnections.push({
         id: `convection-${id}`,
         thermalNodeId: `${id}-clad`,
@@ -1052,34 +1078,6 @@ export function createSimulationFromPlant(plantStateIn: PlantState): SimulationS
         tubeHeight: activeH,
       });
 
-      if (isPebbleBed) {
-        // Kernels are dispersed in the matrix: the conduction path is the
-        // pebble interior, r/(5k) average-to-surface for a heat-generating
-        // sphere. Pebbles run nearly isothermal - the walk-away-safe part.
-        // No Zr in a pebble core, so no cladding-oxidation tracking - but
-        // the matrix graphite itself burns in air and gasifies in steam
-        // (GraphiteOxidationRateOperator). A pebble is the reacting piece,
-        // so its own radius sets the in-pore diffusion length.
-        const matrixNode = state.thermalNodes.get(`${id}-clad`);
-        if (matrixNode) {
-          matrixNode.graphiteOxidation = {
-            burnoff: 0,
-            initialCarbonMass: matrixNode.mass,
-            grade: 'A3-3',
-            externalArea: pebbleGeo!.bedSurfaceArea,
-            // V/A of a sphere = d/6
-            characteristicLength: pebbleGeo!.pebbleDiameter / 6,
-            associatedGasNode: coolantFlowNodeId,
-          };
-        }
-        const hKernelToSurface = (5 * 25) / (pebbleGeo!.pebbleDiameter / 2);
-        state.thermalConnections.push({
-          id: `conduction-${id}-fuel-clad`,
-          fromNodeId: `${id}-fuel`,
-          toNodeId: `${id}-clad`,
-          conductance: hKernelToSurface * pebbleGeo!.bedSurfaceArea, // W/K
-        });
-      } else {
         // Fuel-to-clad conductance per unit rod area: series resistance of
         // (a) pellet interior, average-to-surface, r/(4k) for a
         //     heat-generating cylinder,
@@ -1118,15 +1116,22 @@ export function createSimulationFromPlant(plantStateIn: PlantState): SimulationS
       // Fission-product inventory for release modeling (equilibrium core:
       // ~700 mol noble gas, ~250 mol volatile CsI-class per GWt). Released
       // by FissionProductReleaseOperator when the fuel overheats.
-      const fpFuelNode = state.thermalNodes.get(`${id}-fuel`);
-      if (fpFuelNode) {
-        const ratedPower = coreComp.nominalPower ?? coreComp.thermalPower ?? 1000e6;
+      // Each cell carries its own share, by VOLUME rather than by power:
+      // MEDUL fuelling puts all six passes at every location, so the
+      // inventory per unit volume is nearly uniform even where the power
+      // density is not. Per-cell inventory is the point of the grid - release
+      // goes as exp(-Q/RT) and it is the hot cells that let go.
+      const ratedPower = coreComp.nominalPower ?? coreComp.thermalPower ?? 1000e6;
+      for (const cell of coreCells(grid)) {
+        const fpFuelNode = state.thermalNodes.get(cell.fuelNodeId);
+        if (!fpFuelNode) continue;
+        const share = cell.volumeFraction;
         fpFuelNode.fissionProducts = {
-          nobleGas: 700e-9 * ratedPower,
-          volatile: 250e-9 * ratedPower,
-          initialNobleGas: 700e-9 * ratedPower,
-          initialVolatile: 250e-9 * ratedPower,
-          associatedCoolantNode: coolantFlowNodeId,
+          nobleGas: 700e-9 * ratedPower * share,
+          volatile: 250e-9 * ratedPower * share,
+          initialNobleGas: 700e-9 * ratedPower * share,
+          initialVolatile: 250e-9 * ratedPower * share,
+          associatedCoolantNode: cell.gasNodeId,
           // Pebble fuel is TRISO: the inventory sits behind each particle's
           // SiC and only failed particles release (triso.ts).
           ...(isPebbleBed ? {
@@ -3298,47 +3303,17 @@ export function coreReflectorGeometry(component: PlantComponent) {
  * beds walk-away safe). The matrix node keeps the `-clad` id so downstream
  * consumers (convection wiring, display) work unchanged.
  */
-function createThermalNodesFromCore(component: PlantComponent): ThermalNode[] {
+function createThermalNodesFromCore(
+  component: PlantComponent, grid: CoreGrid,
+): ThermalNode[] {
   const vessel = component as any;
   const nodes: ThermalNode[] = [];
 
   if (vessel.fuelForm === 'pebbles') {
-    const geo = corePebbleGeometry(component);
-    nodes.push({
-      id: `${component.id}-fuel`,
-      label: `${component.label || 'Core'} Fuel Kernels`,
-      temperature: vessel.fuelTemperature || 900,
-      mass: geo.fuelMass,
-      specificHeat: 300,
-      thermalConductivity: 3,
-      characteristicLength: 0.00025, // TRISO kernel radius
-      surfaceArea: geo.bedSurfaceArea,
-      heatGeneration: 0, // Set by neutronics
-      maxTemperature: vessel.fuelMeltingPoint || 2800,
-      meltingPoint: vessel.fuelMeltingPoint || 2800,
-      latentHeatFusion: 274e3, // UO2
-    });
-    nodes.push({
-      id: `${component.id}-clad`,
-      label: `${component.label || 'Core'} Pebble Graphite`,
-      temperature: vessel.fluid?.temperature ?? 700,
-      mass: geo.graphiteMass,
-      // Graphite cp is strongly temperature-dependent (710 J/kg-K cold,
-      // ~1760 at 1000 K, ~2020 at 2000 K). The pebble matrix IS the passive
-      // heat sink that makes a bed walk-away safe, so it uses the same
-      // correlation as the reflector rather than a flat average; the
-      // constant below is only a fallback for consumers that ignore the
-      // model.
-      specificHeat: 1700,
-      specificHeatModel: 'graphite',
-      thermalConductivity: A3_3.k300,
-      characteristicLength: geo.pebbleDiameter / 2,
-      surfaceArea: geo.bedSurfaceArea,
-      heatGeneration: 0,
-      // TRISO particles fail (release fission products) above ~1900-2100 K
-      maxTemperature: 2000,
-    });
-    return nodes;
+    // One kernel node and one matrix node per cell of the grid, which for a
+    // 1 x 1 core is the `-fuel` / `-clad` pair it always had (core-cells.ts).
+    return coreCellThermalNodes(
+      component as any, grid, corePebbleGeometry(component) as any);
   }
 
   const geo = coreRodGeometry(component);
@@ -3562,8 +3537,15 @@ function createNeutronicsFromCore(component: PlantComponent, state?: SimulationS
     }
     // Anchor feedback references at the initial state: feedback rho = 0 now
     refFuelTemp = fuelNode.temperature;
-    refCoolantTemp = coolantNode.fluid.temperature;
-    refCoolantDensity = coolantNode.fluid.mass / coolantNode.volume;
+    // On a nodalized core these must be the SAME aggregate the feedback
+    // reads every step (total water over total volume), or the density term
+    // starts non-zero and the preset is not critical where it claims to be.
+    const coolantAtBuild = state
+      ? coreCoolantAggregate(coreGrid(component as any).gasNodeIds, state)
+      : { temperature: coolantNode.fluid.temperature,
+          density: coolantNode.fluid.mass / coolantNode.volume };
+    refCoolantTemp = coolantAtBuild.temperature;
+    refCoolantDensity = coolantAtBuild.density;
     // Critical position: rho = excess - worth*(1 - pos) = 0
     rodPosition = 1 - excessReactivity / controlRodWorth;
     if (rodPosition < 0.05 || rodPosition > 0.95) {
@@ -3627,15 +3609,31 @@ function createNeutronicsFromCore(component: PlantComponent, state?: SimulationS
   const coolantDensityCoeff = vessel.coolantDensityCoeff ?? derivedCoeffs?.coolantDensityCoeff ?? 0.001;
   const initFuelTemp = fuelNode?.temperature ?? refFuelTemp;
   const initCoolantTemp = coolantNode?.fluid.temperature ?? refCoolantTemp;
-  const initCoolantDensity = coolantNode
-    ? coolantNode.fluid.mass / coolantNode.volume
+  const initCoolantDensity = coolantNode && state
+    ? coreCoolantAggregate(coreGrid(component as any).gasNodeIds, state).density
     : refCoolantDensity;
+
+  // A nodalized core (core-grid.ts) feeds reactivity the mass-weighted mean
+  // over its cells and distributes power across them. `fuelNodeId` and
+  // `coolantNodeId` keep naming the single-node form so that every display,
+  // controller and scenario that reads them still resolves; the lists below
+  // are what the feedback actually integrates.
+  const grid = coreGrid(component as any);
+  const cellLists = grid.single ? {} : {
+    fuelNodeIds: coreCells(grid).map(c => c.fuelNodeId),
+    moderatorNodeIds: coreCells(grid).map(c => c.matrixNodeId),
+    coolantNodeIds: [...grid.gasNodeIds],
+    cellShares: Object.fromEntries(coreCells(grid).map(c => [
+      c.fuelNodeId, { power: c.powerFraction, inventory: c.volumeFraction },
+    ])),
+  };
 
   const neutronics: NeutronicsState = {
     // Link to this specific core
     coreId: component.id,
     fuelNodeId: `${component.id}-fuel`,
     coolantNodeId: component.id, // The vessel's flow node
+    ...cellLists,
 
     power,
     nominalPower,
@@ -3763,18 +3761,24 @@ function solidModeratorFeedback(
 
   if (v.moderatorTempCoeff !== undefined) {
     // The pebble matrix. It keeps the `-clad` id for historical reasons (see
-    // createThermalNodesFromCore) but it IS the graphite moderator.
-    const id = `${component.id}-clad`;
-    const node = state.thermalNodes.get(id);
-    if (!node) {
-      throw new Error(
-        `[Factory] Core '${component.id}' declares moderatorTempCoeff but has no solid ` +
-        `moderator node ('${id}'). Only a pebble-bed core builds one; a rod core's ` +
-        `moderator is its coolant.`);
+    // createThermalNodesFromCore) but it IS the graphite moderator. A
+    // nodalized core has one matrix node per cell, and the reference
+    // temperature has to be the SAME mass-weighted aggregate the feedback
+    // will read, or the feedback does not start at zero.
+    const grid = coreGrid(component as any);
+    const ids = coreCells(grid).map(c => c.matrixNodeId);
+    for (const nodeId of ids) {
+      if (!state.thermalNodes.get(nodeId)) {
+        throw new Error(
+          `[Factory] Core '${component.id}' declares moderatorTempCoeff but has no solid ` +
+          `moderator node ('${nodeId}'). Only a pebble-bed core builds one; a rod core's ` +
+          `moderator is its coolant.`);
+      }
     }
     out.moderatorTempCoeff = v.moderatorTempCoeff;
-    out.moderatorNodeId = id;
-    out.refModeratorTemp = v.refModeratorTemp ?? node.temperature;
+    out.moderatorNodeId = ids[0];
+    out.refModeratorTemp = v.refModeratorTemp ??
+      massWeightedTemp(ids, state, 'the moderator cells');
   }
 
   // The reflector is NOT bound here: its thermal nodes are built by
@@ -4409,6 +4413,18 @@ function createFlowConnectionFromPlantConnection(
   }
   if (toComponent?.type === 'turbine-driven-pump' && isTdPumpWaterPort(connection.toPortId)) {
     toNodeId = `${connection.toComponentId}-pump`;
+  }
+
+  // A nodalized core barrel: the `-top` port opens into its top level, every
+  // other port into the core node itself (which is the BOTTOM level - see
+  // coreBarrelPortNodeId on what that assumes about flow direction).
+  if (fromComponent?.type === 'coreBarrel') {
+    fromNodeId = coreBarrelPortNodeId(
+      fromComponent as any, connection.fromPortId, coreGrid(fromComponent as any));
+  }
+  if (toComponent?.type === 'coreBarrel') {
+    toNodeId = coreBarrelPortNodeId(
+      toComponent as any, connection.toPortId, coreGrid(toComponent as any));
   }
 
   // Handle cross-vessel port mappings (inner vs annulus)

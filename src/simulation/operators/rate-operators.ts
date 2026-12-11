@@ -20,7 +20,7 @@ import {
 import { cloneSimulationState } from '../solver';
 import {
   computeReactivityComponents, getRelocatedFuelFraction, getSolidModeratorTemps, normalizedNeutronSource,
-  DECAY_HEAT_GROUPS, DECAY_HEAT_TOTAL_FRACTION,
+  DECAY_HEAT_GROUPS, DECAY_HEAT_TOTAL_FRACTION, massWeightedTemp, coreCoolantAggregate,
 } from './neutronics';
 import * as Water from '../water-properties';
 import { solveMixtureState, nodeGasVolume, type MixtureState } from '../mixture-properties';
@@ -1288,17 +1288,30 @@ export class HeatGenerationRateOperator implements RateOperator {
       // and gating on it silently disconnected reactor power from the thermal
       // system entirely - no fuel heatup, and therefore no Doppler feedback
       // to quench reactivity excursions.
-      const isNeutronicsFuel = state.neutronics.fuelNodeId
-        ? id === state.neutronics.fuelNodeId
-        : id.includes('fuel'); // legacy fallback when no explicit linkage exists
+      // A nodalized core spreads its power over cells (core-grid.ts), each
+      // with two shares: POWER for prompt fission, following the design's
+      // power shape, and INVENTORY for decay heat, following the
+      // fission-product inventory. They differ, and the difference matters
+      // in exactly the accidents the cells exist for: the operating power
+      // shape is top-peaked, while MEDUL fuelling leaves the inventory
+      // nearly uniform per unit volume - so once fission stops, the heat
+      // source redistributes.
+      const cellShare = state.neutronics.cellShares?.[id];
+      const isNeutronicsFuel = state.neutronics.cellShares
+        ? cellShare !== undefined
+        : state.neutronics.fuelNodeId
+          ? id === state.neutronics.fuelNodeId
+          : id.includes('fuel'); // legacy fallback when no explicit linkage exists
       if (state.neutronics.coreId && isNeutronicsFuel) {
+        const powerShare = cellShare?.power ?? 1;
+        const inventoryShare = cellShare?.inventory ?? 1;
         // Thermal deposit = prompt fission fraction + fission-product decay
         // heat. Equals P_fission at equilibrium; after shutdown the pools
         // keep ~5% of prior power flowing (decaying), so a scrammed core
         // still needs cooling - the thing the old model got wrong.
         const fission = state.neutronics.power;
         const pools = state.neutronics.decayHeatPools;
-        let deposit = fission;
+        let deposit = fission * powerShare;
         // Gammas that leave the fuel land in the ex-core shells, not here
         // (gamma-deposition.ts). Taken off the fuel BEFORE the corium split
         // below, because a gamma escapes the fuel wherever the fuel has got
@@ -1312,7 +1325,8 @@ export class HeatGenerationRateOperator implements RateOperator {
         if (pools && pools.length > 0) {
           let decayPower = 0;
           for (const q of pools) decayPower += q;
-          deposit = (1 - DECAY_HEAT_TOTAL_FRACTION) * fission + decayPower;
+          deposit = (1 - DECAY_HEAT_TOTAL_FRACTION) * fission * powerShare +
+            decayPower * inventoryShare;
 
           // Decay heat follows the fission products. The volatile species
           // (noble gases, iodine/cesium class) carry roughly 30% of decay
@@ -1324,7 +1338,8 @@ export class HeatGenerationRateOperator implements RateOperator {
           const initialFp = (fp?.initialNobleGas ?? 0) + (fp?.initialVolatile ?? 0);
           if (fp && initialFp > 0) {
             const releasedFrac = Math.max(0, 1 - (fp.nobleGas + fp.volatile) / initialFp);
-            const escapedPower = decayPower * VOLATILE_DECAY_SHARE * releasedFrac;
+            const escapedPower =
+              decayPower * inventoryShare * VOLATILE_DECAY_SHARE * releasedFrac;
             if (escapedPower > 0) {
               // Weigh by where the escaped moles actually are
               let totalEscapedMoles = 0;
@@ -1840,6 +1855,12 @@ export class NeutronicsRateOperator implements RateOperator {
   }
 
   private getAverageFuelTemperature(state: SimulationState, n: any): number {
+    // A nodalized core: mass-weighted over its fuel cells, which is the
+    // basis a stated coefficient is normally quoted against (core-average
+    // fuel temperature). The peak cell is what release reads, not reactivity.
+    if (n.fuelNodeIds?.length) {
+      return massWeightedTemp(n.fuelNodeIds, state, 'fuelNodeIds');
+    }
     if (n.fuelNodeId) {
       const fuelNode = state.thermalNodes.get(n.fuelNodeId);
       if (fuelNode) return fuelNode.temperature;
@@ -1853,6 +1874,9 @@ export class NeutronicsRateOperator implements RateOperator {
   }
 
   private getAverageCoolantTemperature(state: SimulationState, n: any): number {
+    if (n.coolantNodeIds?.length) {
+      return coreCoolantAggregate(n.coolantNodeIds, state).temperature;
+    }
     if (n.coolantNodeId) {
       const coolantNode = state.flowNodes.get(n.coolantNodeId);
       if (coolantNode) return coolantNode.fluid.temperature;
@@ -1866,6 +1890,11 @@ export class NeutronicsRateOperator implements RateOperator {
   }
 
   private getAverageCoolantDensity(state: SimulationState, n: any): number {
+    // Total water over total volume: the core-average steam density the
+    // ingress worth is a function of.
+    if (n.coolantNodeIds?.length) {
+      return coreCoolantAggregate(n.coolantNodeIds, state).density;
+    }
     if (n.coolantNodeId) {
       const coolantNode = state.flowNodes.get(n.coolantNodeId);
       if (coolantNode) return coolantNode.fluid.mass / coolantNode.volume;

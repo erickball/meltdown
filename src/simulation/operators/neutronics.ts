@@ -393,7 +393,12 @@ export function getSolidModeratorTemps(
   n: NeutronicsState, state: SimulationState,
 ): { moderatorTemp?: number; reflectorTemp?: number } {
   const out: { moderatorTemp?: number; reflectorTemp?: number } = {};
-  if (n.moderatorNodeId) {
+  if (n.moderatorNodeIds && n.moderatorNodeIds.length > 0) {
+    // A nodalized core: the mass-weighted mean over the matrix cells, which
+    // is the basis the design's moderator coefficient was measured on.
+    out.moderatorTemp = massWeightedTemp(
+      n.moderatorNodeIds, state, 'moderatorNodeIds');
+  } else if (n.moderatorNodeId) {
     const node = state.thermalNodes.get(n.moderatorNodeId);
     if (!node) {
       throw new Error(
@@ -404,25 +409,70 @@ export function getSolidModeratorTemps(
     out.moderatorTemp = node.temperature;
   }
   if (n.reflectorNodeIds && n.reflectorNodeIds.length > 0) {
-    let m = 0, mT = 0;
-    for (const id of n.reflectorNodeIds) {
-      const node = state.thermalNodes.get(id);
-      if (!node) {
-        throw new Error(
-          `[Neutronics] reflectorNodeIds names '${id}', which is not a thermal node, so the ` +
-          `reflector feedback has no temperature to act on.`);
-      }
-      m += node.mass;
-      mT += node.mass * node.temperature;
-    }
-    if (!(m > 0)) {
-      throw new Error(
-        `[Neutronics] the reflector nodes ${n.reflectorNodeIds.join(', ')} have no mass between ` +
-        `them, so their mean temperature is undefined.`);
-    }
-    out.reflectorTemp = mT / m;
+    out.reflectorTemp = massWeightedTemp(
+      n.reflectorNodeIds, state, 'reflectorNodeIds');
   }
   return out;
+}
+
+/**
+ * Mass-weighted mean temperature of a set of thermal nodes. Weighting by
+ * mass rather than averaging keeps a thin cell from counting as much as a
+ * thick one - and a nodalized core's cells are deliberately unequal, graded
+ * toward the top where the hot ones are.
+ */
+export function massWeightedTemp(
+  ids: string[], state: SimulationState, what: string,
+): number {
+  let m = 0, mT = 0;
+  for (const nodeId of ids) {
+    const node = state.thermalNodes.get(nodeId);
+    if (!node) {
+      throw new Error(
+        `[Neutronics] ${what} names '${nodeId}', which is not a thermal node, so the ` +
+        `feedback that reads it has no temperature to act on.`);
+    }
+    m += node.mass;
+    mT += node.mass * node.temperature;
+  }
+  if (!(m > 0)) {
+    throw new Error(
+      `[Neutronics] the nodes ${ids.join(', ')} named by ${what} have no mass between ` +
+      `them, so their mean temperature is undefined.`);
+  }
+  return mT / m;
+}
+
+/**
+ * Core-average coolant state for a nodalized core: total water mass over
+ * total volume, and the mass-weighted mean temperature. The density is what
+ * the steam-ingress worth is a function of, and reading it off one level
+ * would be wrong by the ~2x density ratio between core inlet and outlet.
+ */
+export function coreCoolantAggregate(
+  ids: string[], state: SimulationState,
+): { temperature: number; density: number } {
+  let mass = 0, volume = 0, mT = 0;
+  for (const nodeId of ids) {
+    const node = state.flowNodes.get(nodeId);
+    if (!node) {
+      throw new Error(
+        `[Neutronics] coolantNodeIds names '${nodeId}', which is not a flow node.`);
+    }
+    mass += node.fluid.mass;
+    volume += node.volume;
+    mT += node.fluid.mass * node.fluid.temperature;
+  }
+  if (!(volume > 0)) {
+    throw new Error(
+      `[Neutronics] the coolant nodes ${ids.join(', ')} have no volume between them.`);
+  }
+  // A dry core has no water to weight a temperature by, so the temperature
+  // falls back to the unweighted mean of the levels - which is what the
+  // feedback's small spectral term wants anyway.
+  const temperature = mass > 0 ? mT / mass
+    : ids.reduce((s, i) => s + state.flowNodes.get(i)!.fluid.temperature, 0) / ids.length;
+  return { temperature, density: mass / volume };
 }
 
 /**

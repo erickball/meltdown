@@ -887,6 +887,37 @@ export interface NeutronicsState {
    */
   moderatorTempCoeff?: number;      // Δρ/ΔT of the solid moderator (pebble matrix)
   reflectorTempCoeff?: number;      // Δρ/ΔT of the reflector
+
+  /**
+   * A nodalized core's cells (core-grid.ts), by thermal node id: the share
+   * of PROMPT FISSION power each one makes, and the share of the
+   * fission-product INVENTORY it holds. Absent for a single-node core.
+   *
+   * The two differ, and it matters: the operating power shape is top-peaked
+   * (MEDUL puts fresh pebbles at the top), while MEDUL also mixes all six
+   * passes at every location, so the inventory - and therefore decay heat -
+   * is nearly uniform per unit volume. The heat source redistributes when
+   * fission stops, which is the start of every accident the cells exist for.
+   */
+  cellShares?: Record<string, { power: number; inventory: number }>;
+  /**
+   * The fuel and moderator thermal nodes feedback reads, mass-weighted.
+   * A nodalized core has many of each; `fuelNodeId` / `moderatorNodeId`
+   * remain the single-node form, and the lists win where both are present.
+   *
+   * Reactivity reads the MASS-WEIGHTED MEAN rather than the peak, because
+   * that is the basis a stated coefficient is normally measured on - a
+   * core-average fuel temperature. Release reads the
+   * cells individually - that is the whole reason they exist.
+   */
+  fuelNodeIds?: string[];
+  moderatorNodeIds?: string[];
+  /** Coolant flow nodes of a nodalized core, bottom level first. Density and
+   *  temperature feedback read the aggregate: total water mass over total
+   *  volume, which is the core-average steam density the ingress worth is a
+   *  function of (a single level would be off by the ~2x density ratio
+   *  between the core inlet and outlet). */
+  coolantNodeIds?: string[];
   /** Thermal node whose temperature drives moderatorTempCoeff. */
   moderatorNodeId?: string;
   /** Thermal nodes whose MASS-WEIGHTED mean drives reflectorTempCoeff (a
