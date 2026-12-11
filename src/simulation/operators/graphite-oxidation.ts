@@ -32,6 +32,45 @@
  * no matter how hot the graphite gets - which is also the physical reason
  * real graphite fires are limited by air supply rather than by chemistry.
  *
+ * SENSIBLE ENERGY, AND WHY THE SOLID DOES NOT KEEP ALL THE HEAT. Carbon is
+ * the only thing that crosses from the solid into the gas, so the gas node
+ * loses the oxidant's moles and gains the products'. Both have to be priced,
+ * or the products arrive at absolute zero: a flow node reads its temperature
+ * back as U/(n Cv), so moles added without energy COOL the gas, and the heat
+ * that should have ridden out of the pile on its own exhaust stays on the
+ * graphite instead. For a CO-dominated burn that is about a quarter of the
+ * retained reaction heat, and it is the quarter that drives the buoyancy an
+ * air-ingress fire feeds itself through.
+ *
+ * So, uniformly for all three oxidants: the consumed oxidant carries its own
+ * energy off the gas node (at the GAS temperature), the products are injected
+ * carrying theirs (at the SOLID temperature, because they are born on the
+ * carbon surface), and the graphite pays the difference out of the reaction
+ * heat. The carbon's own sensible energy is the third stream - it leaves the
+ * solid as mass, which the integrator applies at fixed temperature, so it is
+ * credited back to the solid's temperature here and the two cancel.
+ *
+ * Nothing is created or destroyed. Writing E_ox, E_pr, C_sens for the three
+ * sensible streams and Q for the chemical release:
+ *
+ *   gas         += E_pr - E_ox
+ *   solid (T)   += Q + E_ox + C_sens - E_pr
+ *   solid (mass) -= C_sens                     (in the integrator)
+ *   ----------------------------------------------------------------
+ *   total        = Q
+ *
+ * which is the invariant the conservation test in check-graphite-oxidation
+ * measures. This is the same convention the combustion operator uses,
+ * extended to a reaction whose reactants and products do not share one node.
+ *
+ * Caveat worth knowing. The model carries no enthalpies of formation - NCG
+ * energy is n Cv T from 0 K and water's u comes off the steam tables - while
+ * reactionHeatPerCarbon is a 298 K standard value. Conserving node energy
+ * exactly therefore makes the effective reference 0 K rather than 298 K,
+ * worth ~298 * d(n Cv) ~ 5 kJ per mol of carbon against the ~118 kJ a hot
+ * burn releases (4%). Conservation is the property worth keeping; the 4% is
+ * named here so nobody rediscovers it as a bug.
+ *
  * WHAT COMES OUT WITHOUT BEING ASKED FOR:
  *  - Air ingress is a fire (exothermic) and steam ingress is a slow
  *    gasification (endothermic). Only the signs of the reaction enthalpies
@@ -63,6 +102,7 @@ import {
   thieleEffectiveness,
   burnoffSurfaceFactor,
   burnoffPorosity,
+  graphiteSpecificHeat,
 } from '../graphite';
 import {
   totalMoles,
@@ -72,13 +112,41 @@ import {
   knudsenDiffusivity,
   effectivePoreDiffusivity,
   speciesMolecularWeight,
+  GAS_PROPERTIES,
+  type GasSpecies,
 } from '../gas-properties';
 import { nodeHeatCapacity, pieceFraction } from './rate-operators';
 import { PEBBLE_BED_VOID_FRACTION } from './pebble-spill';
-import { nodeVaporDensity } from './connection-hydraulics';
+import { nodeVaporDensity, nodeWaterSpecificEnergy } from './connection-hydraulics';
+import { saturatedVaporEnergy } from '../water-properties';
 
 const OXIDANTS: GraphiteOxidant[] = ['O2', 'H2O', 'CO2'];
 const M_CARBON = 0.012011; // kg/mol
+
+/**
+ * Internal energy one mole of a gas species holds at T (J/mol), on exactly the
+ * n*Cv*T scale a flow node reads its temperature back from
+ * (solveMixtureState). Using the same Cv the state solve uses is what makes
+ * energy put into a node come back out as the temperature intended.
+ */
+function speciesEnergy(species: GasSpecies, T: number): number {
+  return GAS_PROPERTIES[species].cv * T;
+}
+
+/**
+ * Specific internal energy of the steam a reaction is about to eat (J/kg).
+ *
+ * Two-phase: the vapour over a pool is saturated, so u_g at the node's
+ * temperature is exact. Otherwise every bit of the node's water IS the
+ * vapour, so the node's own energy split is the vapour's u - and taking the
+ * node's own number is what makes removing steam leave the rest of the node's
+ * temperature where it was.
+ */
+function steamSpecificEnergy(node: FlowNode): number {
+  return node.fluid.phase === 'two-phase'
+    ? saturatedVaporEnergy(node.fluid.temperature)
+    : nodeWaterSpecificEnergy(node);
+}
 
 /** Per-node diagnostics for the UI and the check script */
 export interface GraphiteOxidationDiagnostics {
@@ -90,6 +158,11 @@ export interface GraphiteOxidationDiagnostics {
   effectiveness: Record<GraphiteOxidant, number>;
   /** Net heat into the graphite (W); negative while gasification dominates */
   heatRate: number;
+  /** Chemical release alone (W), before the exhaust carries any of it away */
+  reactionHeatRate: number;
+  /** Sensible heat the product gas carries off the carbon (W), net of what
+   *  the incoming oxidant brought with it - a loss to the solid when positive */
+  exhaustHeatRate: number;
   /** Fraction of carbon leaving as CO rather than CO2 */
   coFraction: number;
 }
@@ -193,6 +266,12 @@ export class GraphiteOxidationRateOperator implements RateOperator {
 
       let carbonTotal = 0;      // kg/s
       let heatTotal = 0;        // W into the graphite
+      // Sensible energy the reaction carries across the solid/gas boundary
+      // (see the SENSIBLE ENERGY note in the header): what the consumed
+      // oxidant brings to the interface, and what the products take away
+      // from it at the graphite's own temperature.
+      let sensibleIn = 0;       // W
+      let sensibleOut = 0;      // W
       const diagCarbon = { O2: 0, H2O: 0, CO2: 0 } as Record<GraphiteOxidant, number>;
       const diagEta = { O2: 1, H2O: 1, CO2: 1 } as Record<GraphiteOxidant, number>;
       const f_CO = coFraction(T);
@@ -251,31 +330,53 @@ export class GraphiteOxidationRateOperator implements RateOperator {
             gasRates.dNcg.O2 -= oxidantMolRate;
             gasRates.dNcg.CO += carbonMolRate * f_CO;
             gasRates.dNcg.CO2 += carbonMolRate * (1 - f_CO);
+            sensibleIn += oxidantMolRate * speciesEnergy('O2', T_gas);
+            sensibleOut += carbonMolRate * (
+              f_CO * speciesEnergy('CO', T) +
+              (1 - f_CO) * speciesEnergy('CO2', T));
             break;
           case 'H2O': {
-            // Steam is water, not an NCG: it leaves the flow node's mass.
+            // Steam is water, not an NCG: it leaves the flow node's mass, and
+            // a water mass rate has to carry its energy explicitly.
             const steamMassRate = oxidantMolRate * 0.018015;
             gasRates.dMass -= steamMassRate;
-            // Carry the steam's specific enthalpy out with it, matching how
-            // the cladding oxidation operator books consumed steam.
-            gasRates.dEnergy -= steamMassRate * 2.0e6;
             gasRates.dNcg.CO += carbonMolRate;
             gasRates.dNcg.H2 += carbonMolRate;
+            sensibleIn += steamMassRate * steamSpecificEnergy(gasNode);
+            sensibleOut += carbonMolRate * (
+              speciesEnergy('CO', T) + speciesEnergy('H2', T));
             break;
           }
           case 'CO2':
             gasRates.dNcg.CO2 -= oxidantMolRate;
             gasRates.dNcg.CO += 2 * carbonMolRate;
+            sensibleIn += oxidantMolRate * speciesEnergy('CO2', T_gas);
+            sensibleOut += 2 * carbonMolRate * speciesEnergy('CO', T);
             break;
         }
       }
 
       if (carbonTotal <= 0) continue;
 
-      // Reaction heat lands on the graphite. Gasification is endothermic,
-      // so this can be negative - a steam-flooded core cools its own
-      // graphite, which is why that path cannot run away.
-      nodeRates.dTemperature += heatTotal / nodeHeatCapacity(node);
+      // The oxidant stops existing, so its energy has to leave with it; the
+      // products are born on the carbon surface, so they arrive at the
+      // graphite's temperature rather than at absolute zero.
+      gasRates.dEnergy += sensibleOut - sensibleIn;
+
+      // The carbon leaves the solid as MASS, and a thermal node's mass is a
+      // state separate from its temperature: dropping the mass at fixed
+      // temperature discards the carbon's own sensible energy where the
+      // integrator applies it. That energy is not lost, it is in the
+      // products - so credit it back here, where the products are being
+      // charged for carrying it, and the two cancel exactly.
+      const carbonSensible = carbonTotal * graphiteSpecificHeat(T) * T;
+
+      // Reaction heat lands on the graphite, less whatever its own exhaust
+      // carried off. Gasification is endothermic, so this can be negative -
+      // a steam-flooded core cools its own graphite, which is why that path
+      // cannot run away.
+      nodeRates.dTemperature +=
+        (heatTotal + sensibleIn + carbonSensible - sensibleOut) / nodeHeatCapacity(node);
       rates.thermalNodes.set(id, nodeRates);
 
       // Burn-off advances in proportion to carbon consumed.
@@ -298,7 +399,10 @@ export class GraphiteOxidationRateOperator implements RateOperator {
         burnoff: gox.burnoff,
         carbonRate: diagCarbon,
         effectiveness: diagEta,
-        heatRate: heatTotal,
+        heatRate: heatTotal + sensibleIn +
+          carbonTotal * graphiteSpecificHeat(T) * T - sensibleOut,
+        reactionHeatRate: heatTotal,
+        exhaustHeatRate: sensibleOut - sensibleIn,
         coFraction: f_CO,
       });
     }

@@ -986,6 +986,28 @@ export function createSimulationFromPlant(plantStateIn: PlantState): SimulationS
           state.components.valves.set(valveState.id, valveState);
           (component as any).simValveId = valveState.id;
         }
+      } else if (valve.valveType === 'blowout') {
+        // Blowout panel / rupture disc: sacrificial, differential-actuated,
+        // never recloses. The nodes it senses across are the ones its own two
+        // connections reach, resolved in the wiring pass below.
+        if (!(valve.blowoutDifferential > 0)) {
+          throw new Error(
+            `[Factory] blowout panel '${component.id}' has no blowoutDifferential - ` +
+            `a panel with no rated differential would never let go, and a zero ` +
+            `one would be open from the first step`
+          );
+        }
+        const valveState = createValveStateFromComponent(component);
+        if (valveState) {
+          valveState.blowout = {
+            differential: valve.blowoutDifferential,
+            fromNodeId: '', // Resolved after connections are processed
+            toNodeId: '',
+          };
+          valveState.blowoutOpen = (valveState.position ?? 0) > 0.01;
+          state.components.valves.set(valveState.id, valveState);
+          (component as any).simValveId = valveState.id;
+        }
       } else {
         // Standard valves (gate, globe, ball, butterfly)
         const valveState = createValveStateFromComponent(component);
@@ -2066,6 +2088,26 @@ export function createSimulationFromPlant(plantStateIn: PlantState): SimulationS
       );
     }
     valveState.relief.senseNodeId = inletConn.fromNodeId;
+    valveState.connectedFlowPath = outletConn.id;
+  }
+
+  // Blowout panel wiring pass: a panel senses the differential ACROSS itself,
+  // so it needs both of the compartments its connections reach - not one
+  // sensed node the way a relief valve does. It throttles its outlet, same as
+  // a relief valve.
+  for (const [valveId, valveState] of state.components.valves) {
+    if (!valveState.blowout) continue;
+    const inletConn = state.flowConnections.find(c => c.toNodeId === valveId);
+    const outletConn = state.flowConnections.find(c => c.fromNodeId === valveId);
+    if (!inletConn || !outletConn) {
+      throw new Error(
+        `[Factory] Blowout panel '${valveId}' must have exactly one inlet and one ` +
+        `outlet connection - it separates two volumes and needs both to know its ` +
+        `differential. Found inlet=${inletConn?.id ?? 'NONE'}, outlet=${outletConn?.id ?? 'NONE'}`
+      );
+    }
+    valveState.blowout.fromNodeId = inletConn.fromNodeId;
+    valveState.blowout.toNodeId = outletConn.toNodeId;
     valveState.connectedFlowPath = outletConn.id;
   }
 

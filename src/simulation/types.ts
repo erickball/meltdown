@@ -1429,6 +1429,23 @@ export interface ValveState {
     controlMode: 'auto' | 'open' | 'closed';  // PORV manual override ('auto' for safeties)
   };
   reliefOpen?: boolean;             // latch state between pop and reseat pressures
+  /**
+   * Blowout panel / rupture disc (valveType 'blowout'). A sacrificial plate
+   * that lets go at a set DIFFERENTIAL across the two nodes its connection
+   * joins, and never recloses.
+   *
+   * It is the right part for a building's weak spots - a thin internal wall,
+   * an access door, a designed relief opening - none of which hold anything
+   * like the pressure the wall around them does. Sensing differential rather
+   * than one node's absolute pressure is what makes a panel in an internal
+   * wall behave: when both compartments pressurise together it stays shut.
+   */
+  blowout?: {
+    differential: number;           // Pa - the dP across the panel that opens it
+    fromNodeId: string;             // the two nodes the panel separates
+    toNodeId: string;
+  };
+  blowoutOpen?: boolean;            // latched once blown - panels do not reseat
   liftCount?: number;               // cumulative pops (each lift risks sticking open;
                                     // averaged-cycling mode increments fractionally)
   /**
@@ -1771,6 +1788,23 @@ export interface BurstState {
   // step; components with a real metal thermal node (-tubes, -lowerhead)
   // read it directly instead.
   wallTemperature?: number;
+  /**
+   * Fraction of its room-temperature strength this wall has at
+   * `wallTemperature`, written every accepted step by BurstCheckOperator.
+   *
+   * burstPressure and collapsePressure are both built on a ROOM-TEMPERATURE
+   * ultimate strength, so this is what makes a hot wall actually weaker:
+   * the thresholds the failure checks compare against are these times this
+   * factor (effectiveThreshold() in burst-operator.ts). 1 when cold.
+   */
+  hotStrengthFactor?: number;
+  /**
+   * True when this boundary's tension is carried by reinforcing bar in
+   * concrete (a building with steelForm 'rebar') rather than by the plate or
+   * forging of `material`. Rebar has its own hot-strength curve, and no
+   * MATERIALS entry to hang it on.
+   */
+  wallIsRebar?: boolean;
   isCreepRupture?: boolean;          // True if the failure was creep-driven
   // True once the vessel lower head has melted through (corium attack).
   // The break then sits at the vessel bottom and its size follows the

@@ -419,7 +419,7 @@ export interface ValveComponent extends ComponentBase {
   type: 'valve';
   diameter: number;
   opening: number;      // 0 = closed, 1 = fully open
-  valveType: 'gate' | 'globe' | 'ball' | 'butterfly' | 'check' | 'relief' | 'porv';
+  valveType: 'gate' | 'globe' | 'ball' | 'butterfly' | 'check' | 'relief' | 'porv' | 'blowout';
   pressureRating?: number;    // Body design pressure (bar) - sets burst point and cost
   // Check valve properties
   crackingPressure?: number;  // Pa - minimum ΔP to open (check valves)
@@ -430,6 +430,20 @@ export interface ValveComponent extends ComponentBase {
   // PORV-specific properties
   controlMode?: 'auto' | 'open' | 'closed';  // Manual override mode
   hasBlockValve?: boolean;    // Has upstream isolation valve
+  /**
+   * Blowout panel / rupture disc (valveType 'blowout'): the DIFFERENTIAL
+   * pressure (Pa) across the panel that lets go.
+   *
+   * Unlike `setpoint`, which a relief valve senses as the absolute pressure at
+   * one node, this is sensed across the two nodes the panel's connection
+   * joins. That distinction is the whole point of the part: a panel in an
+   * internal wall between two compartments that both pressurise sees only the
+   * difference, and would never open on either side's gauge pressure.
+   *
+   * A blowout panel does not reseat - it is a sacrificial plate, not a spring,
+   * so it has no `blowdown`. Once open it stays open.
+   */
+  blowoutDifferential?: number;
 }
 
 // Reactor vessel - the outer pressure boundary containing the downcomer/annulus region
