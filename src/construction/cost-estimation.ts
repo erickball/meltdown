@@ -400,7 +400,7 @@ export function estimatePumpCost(props: {
  */
 export function estimateValveCost(props: {
   diameter: number;         // m
-  valveType: 'gate' | 'globe' | 'ball' | 'butterfly' | 'check' | 'relief' | 'porv';
+  valveType: 'gate' | 'globe' | 'ball' | 'butterfly' | 'check' | 'relief' | 'porv' | 'blowout';
   pressureRating?: number;  // bar - body design pressure
   nqa1: boolean;
   material?: string;
@@ -417,6 +417,11 @@ export function estimateValveCost(props: {
     'tilting-disc': 15000,
     'relief': 30000,
     'porv': 50000,
+    // A frangible plate in a frame, not a valve body. NOTE the diameter^2.5
+    // scaling below is wrong for one: a panel's cost goes with its AREA. It
+    // only matters if blowout panels become a buildable palette part - the
+    // presets that use them today are not costed.
+    'blowout': 4000,
   };
 
   const baseCost = baseCosts[props.valveType] || 15000;

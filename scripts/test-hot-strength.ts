@@ -1,0 +1,286 @@
+/**
+ * Walls lose strength when they get hot, and blowout panels let go on a
+ * differential.
+ *
+ * Two mechanisms, both added so that a building's failure is governed by
+ * something other than its cold rating:
+ *
+ *  - hotStrengthFactor: burstPressure and collapsePressure are built on a
+ *    ROOM-TEMPERATURE ultimate, so every failure check derates them by the
+ *    strength the wall has at its own temperature. The curves are code tables
+ *    (EN 1993-1-2 for steel, EN 1992-1-2 for rebar), so these checks pin the
+ *    table values rather than a fit.
+ *  - blowout panels: differential-actuated, never reseat. The differential
+ *    part is the point - a panel in a wall between two compartments that
+ *    pressurise together must stay shut.
+ *
+ * tan-3 in scripts/tankburst.json is the subject for the derating checks, the
+ * same node test-rupture-gate uses: 275.6 bar threshold, sitting at 15 bar
+ * inside a 1 bar building, so nothing else in the plant cares what we do to
+ * its pressure.
+ */
+import { buildSimFromFile, buildSimFromPlantJson } from './lib/sim-harness';
+import { ControlSystemOperator } from '../src/simulation/operators/control-system';
+import { BurstCheckOperator, effectiveThreshold } from '../src/simulation/operators/burst-operator';
+import { hotStrengthFactor, interpolateHotStrength, rebarHotStrengthFactor, MATERIALS } from '../src/simulation/materials';
+import type { SimulationState } from '../src/simulation/types';
+
+let failures = 0;
+const check = (ok: boolean, what: string, detail = ''): void => {
+  console.log(`${ok ? '  ok  ' : '  FAIL'} ${what}${ok || !detail ? '' : ` - ${detail}`}`);
+  if (!ok) failures++;
+};
+const near = (a: number, b: number, tol: number) => Math.abs(a - b) <= tol;
+
+const NODE = 'tan-3';
+
+function fresh(): SimulationState {
+  const log = console.log;
+  console.log = () => {};
+  try {
+    return buildSimFromFile('scripts/tankburst.json').state;
+  } finally {
+    console.log = log;
+  }
+}
+
+console.log('\nHOT-STRENGTH CURVES');
+{
+  // EN 1993-1-2 Table 3.1 for carbon steel: full strength to 400 C, then the
+  // tabulated knockdowns. Table values, so they must come back exactly.
+  check(hotStrengthFactor('low-alloy-steel', 293.15) === 1,
+    'low-alloy steel at 20 C has all of its strength');
+  check(hotStrengthFactor('low-alloy-steel', 673.15) === 1,
+    'and still all of it at 400 C - carbon steel does not start losing early');
+  check(near(hotStrengthFactor('low-alloy-steel', 873.15), 0.47, 1e-9),
+    'at 600 C it is down to the tabulated 0.47',
+    `got ${hotStrengthFactor('low-alloy-steel', 873.15)}`);
+  check(near(hotStrengthFactor('low-alloy-steel', 773.15), 0.78, 1e-9),
+    'at 500 C, 0.78');
+
+  // Interpolation between table points, and the ordering that matters
+  const at550 = hotStrengthFactor('low-alloy-steel', 823.15);
+  check(near(at550, (0.78 + 0.47) / 2, 1e-9),
+    '550 C interpolates linearly between the 500 and 600 C points',
+    `got ${at550}`);
+
+  // Austenitic stainless loses ultimate immediately but holds it at red heat
+  check(near(hotStrengthFactor('stainless-304', 373.15), 0.82, 1e-9),
+    'stainless 304 is already at 0.82 by 100 C');
+  check(hotStrengthFactor('stainless-304', 973.15) > hotStrengthFactor('low-alloy-steel', 973.15),
+    'but at 700 C it beats carbon steel, which is the whole reason to use it',
+    `304 ${hotStrengthFactor('stainless-304', 973.15)} vs low-alloy ${hotStrengthFactor('low-alloy-steel', 973.15)}`);
+
+  // 800H is the hot-duct material: it must beat both at hot-duct temperature
+  const T_DUCT = 1023.15; // 750 C
+  check(hotStrengthFactor('alloy-800h', T_DUCT) > hotStrengthFactor('stainless-304', T_DUCT),
+    '800H beats 304 at 750 C hot-duct temperature',
+    `800H ${hotStrengthFactor('alloy-800h', T_DUCT).toFixed(3)} vs 304 ${hotStrengthFactor('stainless-304', T_DUCT).toFixed(3)}`);
+  check(hotStrengthFactor('alloy-800h', T_DUCT) < 0.7,
+    'but even 800H has lost a third of its strength there - the point of the exercise',
+    `got ${hotStrengthFactor('alloy-800h', T_DUCT).toFixed(3)}`);
+
+  // Rebar shares the carbon-steel curve (EN 1992-1-2 Table 3.2a == EN 1993-1-2
+  // Table 3.1), and a concrete wall only weakens through its steel
+  check(rebarHotStrengthFactor(673.15) === 1,
+    'rebar keeps full strength to 400 C, so a blowdown does not weaken a cavity');
+  check(near(rebarHotStrengthFactor(873.15), 0.47, 1e-9),
+    'and follows the same table as carbon steel at 600 C');
+
+  // Every curve must reach zero and stay there - nothing molten holds pressure
+  for (const m of Object.keys(MATERIALS) as (keyof typeof MATERIALS)[]) {
+    check(hotStrengthFactor(m, 2000) === 0,
+      `${m} carries nothing at 2000 K`,
+      `got ${hotStrengthFactor(m, 2000)}`);
+  }
+  // Monotonic: strength must never rise with temperature
+  for (const m of Object.keys(MATERIALS) as (keyof typeof MATERIALS)[]) {
+    let worst = '';
+    for (let T = 300; T <= 1600; T += 10) {
+      if (hotStrengthFactor(m, T + 10) > hotStrengthFactor(m, T) + 1e-12) {
+        worst = `${T} K -> ${T + 10} K`;
+        break;
+      }
+    }
+    check(worst === '', `${m} never gets stronger as it heats`, worst);
+  }
+  // Below the first table point the factor holds, it does not extrapolate up
+  check(interpolateHotStrength([[20, 1], [600, 0.5]], 100) === 1,
+    'below the table the first value holds rather than extrapolating');
+}
+
+console.log('\nDERATED THRESHOLDS');
+{
+  const op = new BurstCheckOperator();
+
+  // A cold wall is unaffected: the factor is 1 and the threshold is the cold one
+  const cold = fresh();
+  const bs = cold.burstStates!.get(NODE)!;
+  const coldBurst = bs.burstPressure;
+  cold.flowNodes.get(NODE)!.fluid.pressure = 15e5;
+  const s1 = op.applyConstraints(cold, 0.1);
+  const bs1 = s1.burstStates!.get(NODE)!;
+  check(near(bs1.hotStrengthFactor ?? 0, 1, 1e-9),
+    'a cold wall is credited with all of its strength',
+    `got ${bs1.hotStrengthFactor}`);
+  check(near(effectiveThreshold(bs1, false), coldBurst, 1),
+    'so its effective threshold is its cold burst pressure');
+
+  // Now the same wall, hot. 600 C steel keeps 0.47, so the threshold must fall
+  // to 47% - and a pressure between the two must now burst it where it did not
+  // before. This is the behaviour the whole change exists for.
+  const hot = fresh();
+  // Heat the METAL, not the fluid: tan-3 has a real wall thermal node, and
+  // that node is what the wall temperature comes from (a hot gas transient
+  // deliberately does NOT drag the wall with it). Heating the right thing is
+  // also the only way this check exercises the path a real run uses.
+  const metal = hot.thermalNodes.get(`${bs.componentId}-wall`);
+  check(!!metal, 'tan-3 has a wall thermal node to heat');
+  metal!.temperature = 873.15; // 600 C
+  // Between 47% and 100% of the cold threshold: safe cold, fatal hot
+  const between = 0.7 * coldBurst;
+  hot.flowNodes.get(NODE)!.fluid.pressure = between;
+  const h1 = op.applyConstraints(hot, 0.1);
+  const h1bs = h1.burstStates!.get(NODE)!;
+  check(h1bs.hotStrengthFactor !== undefined && h1bs.hotStrengthFactor < 0.6,
+    'a 600 C wall is derated hard',
+    `factor ${h1bs.hotStrengthFactor}`);
+  check(effectiveThreshold(h1bs, false) < between,
+    'its effective threshold has fallen below a pressure it used to hold');
+  check(h1bs.ruptureCandidate !== undefined,
+    'so the hot wall records a rupture candidate at a pressure the cold one survived');
+
+  // The refined step commits it (same gate as test-rupture-gate)
+  const h2 = op.applyConstraints(h1, 0.01);
+  check(!!h2.burstStates!.get(NODE)!.isBurst,
+    'and ruptures once the crossing survives a refined step');
+  const ev = (h2.pendingEvents ?? []).find(e => e.type === 'component-burst');
+  check(!!ev && (ev.data as any)?.hotStrengthFactor !== undefined,
+    'the burst event carries the knockdown, so a post-mortem can tell ' +
+    'overpressure from loss of strength');
+
+  // Creep must NOT see the derated ratio - the Larson-Miller fits already
+  // carry temperature, and double-counting it would shorten every creep life.
+  // Pin it by construction: the stress ratio the creep branch uses is
+  // gauge/burstPressure, so the cold threshold has to survive the step
+  // unmodified for that to hold.
+  check(h2.burstStates!.get(NODE)!.burstPressure === coldBurst ||
+    h2.burstStates!.get(NODE)!.isCreepRupture === true,
+    'the stored cold burst pressure is not overwritten by the derating',
+    `stored ${h2.burstStates!.get(NODE)!.burstPressure} vs cold ${coldBurst}`);
+}
+
+console.log('\nBLOWOUT PANELS');
+{
+  // Two rooms joined by a panel. The panel is rated at 0.5 bar differential.
+  const ROOM_WALL = 1.0;
+  const ROOM_RATING = 2;
+
+  const room = (id: string, x: number) => ([id, {
+    id, type: 'building', label: id, position: { x, y: 100 }, rotation: 0, elevation: 0,
+    shape: 'rectangle', width: 10, length: 10, height: 10,
+    wallThickness: ROOM_WALL, steelFraction: 0.05, steelForm: 'rebar', pressureRating: ROOM_RATING,
+    fillLevel: 0, nqa1: true,
+    initialNcg: { N2: 0.78, O2: 0.21, Ar: 0.009 },
+    fluid: { temperature: 300, pressure: 101325, phase: 'vapor', quality: 1, flowRate: 0 },
+    ports: [{ id: `${id}-a`, position: { x: 5, y: 0 }, direction: 'both' },
+            { id: `${id}-b`, position: { x: -5, y: 0 }, direction: 'both' }],
+  }] as [string, any]);
+
+  const PANEL_DP = 0.5e5;
+  const plant = {
+    components: [
+      room('rm-1', 40), room('rm-2', 60),
+      ['pnl-1', {
+        id: 'pnl-1', type: 'valve', label: 'Blowout Panel',
+        position: { x: 50, y: 100 }, rotation: 0, elevation: 5,
+        diameter: 1.0, opening: 0, valveType: 'blowout',
+        blowoutDifferential: PANEL_DP, pressureRating: 2, nqa1: true,
+        ports: [{ id: 'pnl-1-in', position: { x: -0.5, y: 0 }, direction: 'both' },
+                { id: 'pnl-1-out', position: { x: 0.5, y: 0 }, direction: 'both' }],
+      }] as [string, any],
+    ],
+    connections: [
+      { fromComponentId: 'rm-1', fromPortId: 'rm-1-a', toComponentId: 'pnl-1', toPortId: 'pnl-1-in',
+        fromElevation: 5, toElevation: 5, flowArea: 0.8, length: 1 },
+      { fromComponentId: 'pnl-1', fromPortId: 'pnl-1-out', toComponentId: 'rm-2', toPortId: 'rm-2-b',
+        fromElevation: 5, toElevation: 5, flowArea: 0.8, length: 1 },
+    ],
+  };
+
+  const build = () => {
+    const log = console.log;
+    console.log = () => {};
+    try { return buildSimFromPlantJson(JSON.parse(JSON.stringify(plant))); }
+    finally { console.log = log; }
+  };
+
+  const sim = build();
+  const panel = sim.state.components.valves.get('pnl-1');
+  check(!!panel?.blowout, 'the panel builds with a blowout config');
+  check(panel?.blowout?.fromNodeId === 'rm-1' && panel?.blowout?.toNodeId === 'rm-2',
+    'and knows BOTH rooms it separates, not one sensed node',
+    `from=${panel?.blowout?.fromNodeId} to=${panel?.blowout?.toNodeId}`);
+  check(panel?.blowoutOpen !== true, 'it starts intact');
+
+  const ctl = new ControlSystemOperator();
+
+  // Both rooms rise together: a differential-sensed panel must NOT open. This
+  // is the case an absolute-pressure relief valve would get wrong, and the
+  // reason the part senses a difference at all.
+  {
+    const s = build();
+    s.state.flowNodes.get('rm-1')!.fluid.pressure = 3e5;
+    s.state.flowNodes.get('rm-2')!.fluid.pressure = 3e5;
+    const out = ctl.applyConstraints(s.state, 0.1);
+    check(out.components.valves.get('pnl-1')!.blowoutOpen !== true,
+      'two rooms at 3 bar together leave the panel between them shut');
+  }
+
+  // A differential below the rating: still shut
+  {
+    const s = build();
+    s.state.flowNodes.get('rm-1')!.fluid.pressure = 101325 + 0.4e5;
+    const out = ctl.applyConstraints(s.state, 0.1);
+    check(out.components.valves.get('pnl-1')!.blowoutOpen !== true,
+      '0.4 bar across a 0.5 bar panel does not open it');
+  }
+
+  // Past the rating: it lets go, announces it, and strokes open
+  {
+    const s = build();
+    s.state.flowNodes.get('rm-1')!.fluid.pressure = 101325 + 0.6e5;
+    let st = ctl.applyConstraints(s.state, 0.1);
+    const v = st.components.valves.get('pnl-1')!;
+    check(v.blowoutOpen === true, '0.6 bar across it does open it');
+    check((st.pendingEvents ?? []).some(e => e.message.includes('BLOWOUT PANEL')),
+      'and says so - a panel letting go is an event worth seeing');
+    check(v.position > 0 && v.position < 1,
+      'it strokes rather than stepping open, so the flow solve sees a ramp',
+      `position ${v.position}`);
+
+    // It must NOT reseat when the differential goes away: it tore.
+    st.flowNodes.get('rm-1')!.fluid.pressure = 101325;
+    st.flowNodes.get('rm-2')!.fluid.pressure = 101325;
+    for (let i = 0; i < 10; i++) st = ctl.applyConstraints(st, 0.1);
+    const after = st.components.valves.get('pnl-1')!;
+    check(after.blowoutOpen === true,
+      'equalising the rooms does not un-tear it - a panel is not a spring');
+    check(near(after.position, 1, 1e-9),
+      'and it ends fully open',
+      `position ${after.position}`);
+  }
+
+  // Reverse differential: a panel does not know which way its designer
+  // expected the pressure, so the other side must open it too
+  {
+    const s = build();
+    s.state.flowNodes.get('rm-2')!.fluid.pressure = 101325 + 0.6e5;
+    const out = ctl.applyConstraints(s.state, 0.1);
+    check(out.components.valves.get('pnl-1')!.blowoutOpen === true,
+      'a reverse differential opens it as well');
+  }
+}
+
+console.log(`\n${failures === 0 ? 'ALL CHECKS PASSED' : `${failures} CHECK(S) FAILED`}`);
+process.exit(failures === 0 ? 0 : 1);

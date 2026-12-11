@@ -97,16 +97,22 @@ export class ControlSystemOperator implements ConstraintOperator {
     const boronPending = state.neutronics.boronTargetPpm !== undefined &&
       (state.neutronics.boronPpm ?? 0) !== state.neutronics.boronTargetPpm;
     let hasRelief = false;
+    let hasBlowout = false;
     for (const [, v] of state.components.valves) {
-      if (v.relief) { hasRelief = true; break; }
+      if (v.relief) hasRelief = true;
+      if (v.blowout) hasBlowout = true;
+      if (hasRelief && hasBlowout) break;
     }
-    if ((!controllers || controllers.size === 0) && !boronPending && !hasRelief) return state;
+    if ((!controllers || controllers.size === 0) && !boronPending && !hasRelief && !hasBlowout) return state;
     if (dt === undefined || !(dt > 0)) return state;
 
     const newState = cloneSimulationState(state);
 
     if (hasRelief) {
       this.updateReliefValves(newState, dt);
+    }
+    if (hasBlowout) {
+      this.updateBlowoutPanels(newState, dt);
     }
 
     // CVCS boration/dilution: the operator sets a target concentration and
@@ -184,6 +190,56 @@ export class ControlSystemOperator implements ConstraintOperator {
    * we use a slightly gentler stroke, which matters only for the first
    * fraction of a second of each lift).
    */
+  /**
+   * Blowout panels and rupture discs: a plate that fails at a set DIFFERENTIAL
+   * and stays failed.
+   *
+   * Three things separate this from the relief valves below. It senses the
+   * difference across the two nodes it joins, not one node's absolute
+   * pressure, so a panel in a wall between two compartments that pressurise
+   * together correctly stays shut. It never reseats, because it tore. And it
+   * opens on the dP in EITHER direction - a panel does not know which side its
+   * designer expected the pressure on.
+   *
+   * It strokes over the same finite time as a relief valve, for the same
+   * reason: the flow solver wants a continuous resistance change rather than a
+   * step. A real panel goes in milliseconds, which is faster than this, but
+   * the difference only shows in the first fraction of a second.
+   */
+  private updateBlowoutPanels(state: SimulationState, dt: number): void {
+    const FULL_STROKE_SECONDS = 0.3;
+    for (const [, valve] of state.components.valves) {
+      const blowout = valve.blowout;
+      if (!blowout) continue;
+      const from = state.flowNodes.get(blowout.fromNodeId);
+      const to = state.flowNodes.get(blowout.toNodeId);
+      if (!from || !to) {
+        throw new Error(
+          `[ControlSystem] Blowout panel '${valve.id}': cannot sense its ` +
+          `differential - node '${blowout.fromNodeId}' or '${blowout.toNodeId}' not found`
+        );
+      }
+      if (!valve.blowoutOpen) {
+        const dP = Math.abs(from.fluid.pressure - to.fluid.pressure);
+        if (dP >= blowout.differential) {
+          valve.blowoutOpen = true;
+          if (!state.pendingEvents) state.pendingEvents = [];
+          state.pendingEvents.push({
+            type: 'component-burst',
+            message: `BLOWOUT PANEL: ${valve.id} let go at ` +
+              `${(dP / 1e5).toFixed(2)} bar differential ` +
+              `(rated ${(blowout.differential / 1e5).toFixed(2)} bar)`,
+            data: { valveId: valve.id, differential: dP },
+          });
+        }
+      }
+      if (valve.blowoutOpen) {
+        const maxStep = dt / FULL_STROKE_SECONDS;
+        valve.position += Math.min(maxStep, 1 - valve.position);
+      }
+    }
+  }
+
   private updateReliefValves(state: SimulationState, dt: number): void {
     const FULL_STROKE_SECONDS = 0.3;
     for (const [, valve] of state.components.valves) {
