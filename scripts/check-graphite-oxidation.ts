@@ -21,7 +21,8 @@ import {
   getGraphiteOxidationDiagnostics,
 } from '../src/simulation/operators/graphite-oxidation';
 import { createGasComposition } from '../src/simulation/gas-properties';
-import { coFraction } from '../src/simulation/graphite';
+import { coFraction, graphiteSpecificHeat } from '../src/simulation/graphite';
+import { nodeHeatCapacity } from '../src/simulation/operators/rate-operators';
 
 const presetPath = process.argv[2] ?? 'src/presets/htgr.json';
 const sim = buildSimFromFile(presetPath);
@@ -80,6 +81,121 @@ for (const [label, makeComp, steamFrac] of ATMOSPHERES) {
       cells.push(`${eta.toFixed(3).padStart(8)}  ${total.toExponential(2).padStart(10)}  `);
     }
     console.log(`  ${T.toString().padStart(7)}   ${cells.join('')}`);
+  }
+}
+
+// ============================================================================
+// Energy conservation across the solid/gas boundary
+// ============================================================================
+//
+// The operator moves three sensible streams as well as the chemical release
+// (see the SENSIBLE ENERGY note in graphite-oxidation.ts). The books must
+// close on the chemical release ALONE:
+//
+//   gas dEnergy + solid dT*C - carbon leaving the solid as mass  ==  Q_rxn
+//
+// If this drifts, either the products are arriving at the wrong temperature
+// or the carbon's sensible energy is being double counted - both of which
+// show up as a core that runs hot while its own exhaust runs cold.
+console.log('\n=== Energy conservation (gas + solid == chemical release) ===');
+console.log('  Each row: the three sensible streams, and the closure error.');
+console.log('\n  atmosphere   T (K)   Q_rxn (W)    exhaust (W)   solid (W)     gas (W)      rel. error');
+console.log('  ' + '-'.repeat(96));
+
+// Summed over the WHOLE plant, because several graphite nodes share one gas
+// node: a per-node closure would be comparing one node's release against
+// every node's contribution to the gas it breathes.
+let worstError = 0;
+for (const [label, makeComp, steamFrac] of ATMOSPHERES) {
+  for (const T of [800, 1200, 1600]) {
+    // The gas sits COLDER than the graphite on purpose: it is the T_gas vs
+    // T_solid difference that makes the exhaust term non-trivial, and a run
+    // at T_gas == T_solid would pass with the two temperatures swapped.
+    const T_gas = T - 200;
+    for (const node of graphiteNodes) {
+      const gas = state.flowNodes.get(node.graphiteOxidation!.associatedGasNode)!;
+      const nMol = (1e5 * gas.volume) / (8.31446 * T);
+      gas.fluid.ncg = makeComp(nMol * (1 - steamFrac));
+      gas.fluid.temperature = T_gas;
+      gas.fluid.pressure = 1e5;
+      gas.fluid.phase = 'vapor';
+      gas.fluid.quality = 1;
+      gas.fluid.mass = steamFrac * nMol * 0.018015;
+      gas.fluid.internalEnergy = nMol * (1 - steamFrac) * 20.8 * T_gas +
+        gas.fluid.mass * 3.0e6;
+      node.temperature = T;
+    }
+
+    const rates = operator.computeRates(state);
+    const diag = getGraphiteOxidationDiagnostics();
+
+    let qTotal = 0, exhaustTotal = 0, solidW = 0, carbonW = 0, gasW = 0;
+    for (const node of graphiteNodes) {
+      const d = diag.get(node.id);
+      if (!d) continue;
+      qTotal += d.reactionHeatRate;
+      exhaustTotal += d.exhaustHeatRate;
+      solidW += (rates.thermalNodes.get(node.id)?.dTemperature ?? 0) *
+        nodeHeatCapacity(node);
+      // The carbon's sensible energy, which the integrator discards when it
+      // drops the solid's mass at fixed temperature
+      const carbonTotal = Object.values(d.carbonRate).reduce((a, b) => a + b, 0);
+      carbonW += carbonTotal * graphiteSpecificHeat(node.temperature) *
+        node.temperature;
+    }
+    for (const [, r] of rates.flowNodes) gasW += r.dEnergy;
+    if (!(Math.abs(qTotal) > 0)) continue;
+
+    const closure = solidW + gasW - carbonW;
+    const relError = Math.abs(closure - qTotal) /
+      Math.max(Math.abs(qTotal), Math.abs(gasW));
+    worstError = Math.max(worstError, relError);
+
+    console.log(`  ${label.padEnd(11)} ${T.toString().padStart(6)}  ` +
+      `${qTotal.toExponential(2).padStart(11)}  ` +
+      `${exhaustTotal.toExponential(2).padStart(12)}  ` +
+      `${solidW.toExponential(2).padStart(11)}  ` +
+      `${gasW.toExponential(2).padStart(11)}  ` +
+      `${relError.toExponential(1).padStart(11)}`);
+  }
+}
+
+if (!(worstError < 1e-10)) {
+  throw new Error(
+    `[check-graphite-oxidation] energy is not conserved across the solid/gas ` +
+    `boundary: worst relative closure error ${worstError.toExponential(3)} ` +
+    `(must be < 1e-10). gas dEnergy + solid dT*C - carbon sensible must equal ` +
+    `the chemical release alone - see the SENSIBLE ENERGY note in ` +
+    `graphite-oxidation.ts for the three streams that have to balance.`);
+}
+console.log(`\n  OK - worst closure error ${worstError.toExponential(2)} (limit 1e-10)`);
+
+// The exhaust term must be a real loss to the solid in a hot air fire, not a
+// rounding artefact: that is the whole point of the change that added it.
+{
+  const node = graphiteNodes[0];
+  const gas = state.flowNodes.get(node.graphiteOxidation!.associatedGasNode)!;
+  const T = 1500, T_gas = 1300;
+  const nMol = (1e5 * gas.volume) / (8.31446 * T);
+  gas.fluid.ncg = createGasComposition({ N2: 0.79 * nMol, O2: 0.21 * nMol });
+  gas.fluid.temperature = T_gas;
+  gas.fluid.pressure = 1e5;
+  gas.fluid.phase = 'vapor';
+  gas.fluid.quality = 1;
+  gas.fluid.mass = 0;
+  gas.fluid.internalEnergy = nMol * 20.8 * T_gas;
+  node.temperature = T;
+  operator.computeRates(state);
+  const d = getGraphiteOxidationDiagnostics().get(node.id)!;
+  const share = d.exhaustHeatRate / d.reactionHeatRate;
+  console.log(`\n  Hot air fire at ${T} K: the product gas carries off ` +
+    `${(100 * share).toFixed(0)}% of the chemical release.`);
+  if (!(share > 0.1 && share < 0.6)) {
+    throw new Error(
+      `[check-graphite-oxidation] a CO-dominated burn should lose roughly a ` +
+      `quarter of its heat to its own exhaust; got ${(100 * share).toFixed(1)}%. ` +
+      `Either the products are no longer injected at the solid's temperature, ` +
+      `or the CO/CO2 split has moved.`);
   }
 }
 
