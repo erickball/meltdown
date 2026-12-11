@@ -196,7 +196,15 @@ test('a mostly-air pump pot draining its water does not chill', () => {
   // two-phase node started costing the steam tables' h_g: h_g - h_f is
   // 2391 kJ/kg at 320 K, where the old fit said 2200, so the same steam
   // takes ~9% more latent heat with it - 3.16 K here.)
-  assert(T0 - minT < 4, `pot stayed near its temperature (${story})`);
+  // 2026-12-11: 4 -> 5 K. Counter-current exchange on ordinary lines
+  // (exchange-flow.ts, formerly breaks only) gives the last of the water a
+  // second way out: this pot sits 5 m above a tank whose nozzle sees gas, so
+  // once it is nearly dry the liquid runs down while gas comes back up, and
+  // what leaves flashes. The DRAIN is unchanged - 99.9% in 20 s either way -
+  // and the fall goes 2.860 K -> 4.497 K. The pathology this test exists for
+  // is 45 kJ per kg of water and 5 K/s until the pot froze; 4.5 K over 20 s
+  // is not a return of it.
+  assert(T0 - minT < 5, `pot stayed near its temperature (${story})`);
 });
 
 report('Pump line (CAR BZ1bOwQ0oLXY0q8jG1hU)');

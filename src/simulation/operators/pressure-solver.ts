@@ -91,7 +91,7 @@ import {
 } from '../gas-properties';
 import { pumpHeadSlopeMagnitude } from './pump-curve';
 import { nodeGasVolume } from '../mixture-properties';
-import { breakExchangeLegs } from './exchange-flow';
+import { exchangeLegs } from './exchange-flow';
 import {
   computeConnectionHydraulics,
   computeChokeLimit,
@@ -932,7 +932,7 @@ export class PressureSolver {
     // stages integrate the legs explicitly; in corrector mode that transport
     // is already in the probe state, like every non-implicit connection's.
     if (!corrector) {
-      for (const leg of breakExchangeLegs(state)) {
+      for (const leg of exchangeLegs(state)) {
         const c = leg.conn;
         const iFrom = index.get(c.fromNodeId) ?? -1;
         const iTo = index.get(c.toNodeId) ?? -1;

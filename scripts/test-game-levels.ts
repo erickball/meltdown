@@ -40,6 +40,7 @@ import {
   HeatGenerationRateOperator,
   NeutronicsRateOperator,
   FlowRateOperator,
+  PathDiffusionRateOperator,
   FlowMomentumRateOperator,
   TurbineCondenserRateOperator,
   FluidStateConstraintOperator,
@@ -87,6 +88,7 @@ function mergePlants(...parts: PlantJson[]): PlantState {
 function makeSolver(): RK45Solver {
   const solver = new RK45Solver({});
   solver.addRateOperator(new FlowRateOperator());
+  solver.addRateOperator(new PathDiffusionRateOperator());
   solver.addRateOperator(new FlowMomentumRateOperator());
   solver.addRateOperator(new ConductionRateOperator());
   solver.addRateOperator(new ConvectionRateOperator());

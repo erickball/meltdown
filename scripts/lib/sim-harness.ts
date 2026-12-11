@@ -26,6 +26,7 @@ import {
   HeatGenerationRateOperator,
   NeutronicsRateOperator,
   FlowRateOperator,
+  PathDiffusionRateOperator,
   FlowMomentumRateOperator,
   TurbineCondenserRateOperator,
   FluidStateConstraintOperator,
@@ -286,6 +287,7 @@ function makeSolver(config: ConstructorParameters<typeof RK45Solver>[0]): RK45So
   // carry superheat at all.
   solver.addRateOperator(new OtsgRateOperator());
   solver.addRateOperator(new FlowRateOperator());
+  solver.addRateOperator(new PathDiffusionRateOperator());
   solver.addRateOperator(new FlowMomentumRateOperator());
   solver.addRateOperator(new ConductionRateOperator());
   solver.addRateOperator(new ConvectionRateOperator());

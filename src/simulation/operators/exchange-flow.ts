@@ -1,24 +1,33 @@
 /**
- * Two-way (exchange) flow through a break.
+ * Two-way (exchange) flow along one flow path.
  *
  * A connection carries ONE mass flow, so through it a fluid can only go one
- * way at a time. A hole in a wall does not work like that: when the fluids
- * on its two sides differ in density, the heavy one runs out through the
- * lower part of the opening while the light one comes in through the upper
- * part - water draining out of a torn tank while air bubbles in over it,
- * cold building air flowing into a vessel under the hot helium leaving it.
+ * way at a time. Neither a hole in a wall nor a pipe works like that: when
+ * the fluids on its two ends differ in density, the heavy one runs one way
+ * while the light one comes back the other - water draining out of a torn
+ * tank while air bubbles in over it, cold building air flowing into a vessel
+ * under the hot helium leaving it, a helium-filled standpipe slowly trading
+ * its contents with the air volume it hangs off.
+ *
  * Without this a sealed tank torn below its water line can only lose water
  * as fast as something else makes room for it (it sat in a knife-edge
  * manometer balance, draining at 0.85 kg/s through a 42 cm tear, and any
  * disturbance tipped it into alternating whole-opening slugs of air and
- * water - see xe100-dlofc's RCCS tank before it had a vacuum breaker).
+ * water - see xe100-dlofc's RCCS tank before it had a vacuum breaker). And
+ * two DEAD-END volumes on one path could never mix at all, however different
+ * their contents: zero net flow is the right answer for the momentum
+ * equation, and it used to be the end of the story. In reality they overturn,
+ * on a timescale of minutes to hours whenever the densities differ - fast
+ * enough to matter, and some four orders of magnitude faster than the
+ * molecular diffusion that is the only thing left when they do not (that
+ * floor is path-diffusion.ts).
  *
- * THE MODEL: layered orifice flow through a side opening of height H and
- * width W = A/H (a hole of area A; a circular one is taken at H = its
- * diameter). Across the opening the pressure difference between the two
- * sides varies linearly with height at g*drho per metre, crossing zero at a
- * neutral plane z_n. Below it the heavy fluid flows out, above it the light
- * fluid flows in, each layer by the orifice equation at its own density:
+ * THE MODEL: layered flow through the path's vertical extent H, of width
+ * W = A/H (an area A spread over that extent). Over H the pressure
+ * difference between the two ends varies linearly with height at g*drho per
+ * metre, crossing zero at a neutral plane z_n. Below it the heavy fluid
+ * flows one way, above it the light fluid comes back, each layer by the loss
+ * law at its own density:
  *
  *   v_h(z) = Cd sqrt(2 g drho (z_n - z) / rho_h),   z < z_n
  *   v_l(z) = Cd sqrt(2 g drho (z - z_n) / rho_l),   z > z_n
@@ -30,35 +39,113 @@
  * exchange through a vertical opening, (Cd/3) W sqrt(g' H^3) with
  * g' = g drho / rho (Brown & Solvason); the per-density form keeps it right
  * for water against gas, where the neutral plane sits high and the gas comes
- * in fast through a thin top slice. The capacity goes as W H^1.5: a thin
- * horizontal slit exchanges far less than a square hole of the same area.
+ * in fast through a thin top slice. Since W H^1.5 = A sqrt(H), the capacity
+ * is A Cd sqrt(g' H) - the gravity-current scaling - so a thin horizontal
+ * slit exchanges far less than a square hole of the same area, and a tall
+ * path far more than a flat one.
  *
- * NET FLOW: the connection's own momentum equation already sets the net
- * flow through the opening (pressure-driven, single phase at the donor's
- * density). This module does not touch it. It finds the neutral plane that
- * reproduces that net volume flow, Q_h - Q_l = Q_net, and adds only the
- * COUNTER-CURRENT part, min(Q_h, Q_l), as two equal-volume legs (heavy one
- * way, light the other). As the net flow grows in either direction the
- * neutral plane leaves the opening and the exchange fades to zero - the
- * flooding limit falls out of the same orifice law, with nothing added.
- * Equal volumes mean the legs move no net volume across the opening, so they
- * leave the pressure balance that sets the net flow alone.
+ * THE VERTICAL EXTENT the buoyancy acts over is the bore ACROSS the path
+ * plus the rise ALONG it - one sorting sideways, one overturning - so that
+ * one law covers a hole in a wall, a horizontal line and a riser without a
+ * regime test, and a hole (dz = 0) lands on exactly the opening model. The
+ * rise counts only when the path is upside down, heavy fluid at its top; a
+ * riser the right way up is stably stratified and has no exchange at all,
+ * which leaves molecular diffusion as the only thing mixing it. See the
+ * extent derivation in the body.
  *
- * Cd is the break's own discharge coefficient - the same orifice the net
- * break flow uses. What each leg carries (water, steam, gas, enthalpy) is
- * priced exactly like any draw through that opening (FlowRateOperator.
- * priceDraw), and the pressure solver books the legs as fixed flows so its
- * closure sees their mass and enthalpy.
+ * THE LOSS COEFFICIENT is whichever the connection declares. An opening
+ * declares a discharge coefficient; a pipe declares a K-factor, and the two
+ * are the same statement: K is defined by dP = K rho v^2/2, so
+ * v = sqrt(2 dP/(rho K)) = (1/sqrt(K)) sqrt(2 dP/rho), i.e. Cd = 1/sqrt(K).
+ * A pipe's K already carries its length and fittings, so a longer line
+ * exchanges more slowly on the same head, and since K grows with length
+ * while H grows with rise, a tall line's exchange saturates instead of
+ * running away as sqrt(H).
  *
- * Scope: break connections (holes in vessel walls, all side openings in
- * this model). Holes in horizontal surfaces (Epstein's floor/ceiling
- * exchange) and counter-current flooding in pipes (Wallis) are not modelled.
+ * TWO THINGS HOLD A GAS-LIQUID INTERFACE that do not apply between fluids
+ * of one phase, and both are in series with the law above:
+ *
+ *  - CAPILLARY RETENTION. A meniscus in a bore D holds up to 4 sigma / D.
+ *    Below that head the liquid does not fall at all - a narrow vertical
+ *    line full of water over gas just hangs there, which is why a drinking
+ *    straw keeps its contents. Subtracted from the buoyancy head, it
+ *    reproduces the Rayleigh-Taylor cutoff (a tube narrower than the Taylor
+ *    wavelength is stable) without a separate test for it.
+ *
+ *  - COUNTER-CURRENT FLOODING. Gas coming up a duct against liquid running
+ *    down tears at it, and past a point the two cannot pass each other.
+ *    Wallis: j_g*^0.5 + j_l*^0.5 = C with j_i* = j_i sqrt(rho_i/(g D drho)),
+ *    C = 0.88. At equal counter-current volume flows Q through area A this
+ *    solves in closed form,
+ *        Q_flood = A C^2 sqrt(g D drho) / (rho_g^0.25 + rho_l^0.25)^2,
+ *    and it is far more restrictive than free fall: it, not the head, is
+ *    what sets how fast a vertical line drains against its own vent.
+ *
+ * Both are weighted by how much of this exchange really is gas against
+ * liquid (the liquid share of the heavy stream times the vapour share of the
+ * light one), so they vanish smoothly for a same-phase density difference -
+ * helium against air, hot water against cold - where neither applies.
+ * Flooding is weighted once more, by the share of the extent that is RUN
+ * rather than opening: it takes a length of duct for the rising gas to shear
+ * at the falling film, a hole in a wall has none, and for an opening the
+ * fadeout of the layered law at large net flow already is its flooding
+ * limit. So a break (dz = 0) is left at exactly the model it had, while a
+ * vertical line drains against its own vent at the Wallis rate.
+ *
+ * NET FLOW: the connection's own momentum equation already sets the net flow
+ * along the path (pressure-driven, single phase at the donor's density).
+ * This module does not touch it. It finds the neutral plane that reproduces
+ * that net volume flow, Q_h - Q_l = Q_net, and adds only the COUNTER-CURRENT
+ * part, min(Q_h, Q_l), as two equal-volume legs (heavy one way, light the
+ * other). As the net flow grows in either direction the neutral plane leaves
+ * the extent and the exchange fades to zero - that flooding limit falls out
+ * of the same layered law, with nothing added. Equal volumes mean the legs
+ * move no net volume along the path, so they leave the pressure balance that
+ * sets the net flow alone, and for two rigid dead-end volumes they swap
+ * equal volumes at equal pressure - i.e. equal moles of gas - so the trade
+ * does not pump one up against the other.
+ *
+ * What each leg carries (water, steam, gas, enthalpy) is priced exactly like
+ * any draw through that path (FlowRateOperator.priceDraw), and the pressure
+ * solver books the legs as fixed flows so its closure sees their mass and
+ * enthalpy. Their throughput is also what the material-Courant ceiling
+ * limits the step by (rk45-solver.materialCourantDt): on a dead end the legs
+ * are the ONLY transport, so a guard that watched conn.massFlowRate alone
+ * would see an idle path and let the step run long enough to turn the node
+ * over several times in one go.
+ *
+ * SCOPE, and one thing deliberately left switched off:
+ *
+ *  - Same-phase trades run on ANY path: gas against gas, liquid against
+ *    liquid, warm against cold. That is the dead-end mixing this model is
+ *    for, and it is complete.
+ *  - Gas-against-liquid trades run only through a declared OPENING (a break).
+ *    The two limits above are what have to bound them and both are here, but
+ *    the flooding one is weighted by the path's RISE, and a horizontal pipe
+ *    has none - so a long line would trade water for air under the bare
+ *    orifice law as though it were a hole in a wall. Every unpiped nozzle the
+ *    factory opens to the surrounding air is such a path, and under the bare
+ *    law one poured 126 kg/s onto the ground and primed a pump that has to
+ *    stay air-bound. The fix is to weight flooding by how DUCT-like the path
+ *    is - its length against its bore, which is what decides whether the
+ *    rising gas has a run to shear the falling film along - but that moves
+ *    validated break numbers again (~8% on the torn tank), so it is a
+ *    decision rather than an assumption. See `phiInterface` in the body.
+ *  - A shut valve or governor stops the exchange with the flow (the trade
+ *    needs the path open).
+ *  - Holes in horizontal surfaces (Epstein's floor/ceiling exchange, where
+ *    the two streams must share one opening plane rather than stack across
+ *    it) are still not modelled.
  */
 
 import { SimulationState, FlowConnection, FlowNode } from '../types';
-import { drawCompositionAt } from './connection-hydraulics';
+import { DrawComposition, drawCompositionAt, connectionRestriction } from './connection-hydraulics';
+import { surfaceTension } from '../water-properties';
 
 const G = 9.81;
+
+/** Wallis counter-current flooding constant, j_g*^0.5 + j_l*^0.5 = C. */
+const WALLIS_C = 0.88;
 
 export interface ExchangeLeg {
   conn: FlowConnection;
@@ -68,7 +155,7 @@ export interface ExchangeLeg {
   massFlow: number;
 }
 
-export interface BreakExchange {
+export interface PathExchange {
   conn: FlowConnection;
   /** m3/s each way */
   volumeFlow: number;
@@ -76,7 +163,7 @@ export interface BreakExchange {
   light: ExchangeLeg;
 }
 
-/** Volume flow each way through the opening at neutral plane z (m from its bottom). */
+/** Volume flow each way through the extent at neutral plane z (m from its bottom). */
 function layerFlows(z: number, H: number, kh: number, kl: number): { Qh: number; Ql: number } {
   const p = (x: number) => (x > 0 ? x * Math.sqrt(x) : 0);
   return {
@@ -85,50 +172,181 @@ function layerFlows(z: number, H: number, kh: number, kl: number): { Qh: number;
   };
 }
 
+// Scratch for the two draws, consumed within each pathExchange call and never
+// retained (only densities and phase weights are read out of them).
+const scratchFrom: DrawComposition = {
+  phase: 'mixture', fLiquid: 0, fMixture: 1, fVapor: 0,
+  wLiquid: 0, wMixture: 1, wVapor: 0, rho: 0,
+};
+const scratchTo: DrawComposition = {
+  phase: 'mixture', fLiquid: 0, fMixture: 1, fVapor: 0,
+  wLiquid: 0, wMixture: 1, wVapor: 0, rho: 0,
+};
+
 /**
- * The exchange through one break, or null when there is none (equal
- * densities, nothing on one side, or a net flow beyond what the opening can
- * carry against a counter-current).
+ * The exchange along one path, or null when there is none (equal densities,
+ * nothing on one end, a shut valve, a net flow beyond what the path can carry
+ * against a counter-current, or a gas-liquid interface its bore holds up).
  */
-export function breakExchange(state: SimulationState, conn: FlowConnection): BreakExchange | null {
+export function pathExchange(state: SimulationState, conn: FlowConnection): PathExchange | null {
   const fromNode = state.flowNodes.get(conn.fromNodeId);
   const toNode = state.flowNodes.get(conn.toNodeId);
   if (!fromNode || !toNode) return null;
   const A = conn.flowArea;
   if (!(A > 0)) return null;
-  const Cd = conn.breakDischargeCoeff;
-  if (!(Cd! > 0)) {
-    throw new Error(`[ExchangeFlow] break '${conn.id}' has no discharge coefficient (${Cd}).`);
-  }
-  // The opening's vertical extent: a scripted slot says, a burst hole is
-  // taken round (its height is its diameter)
-  const H = conn.fromOpeningHeight ?? conn.toOpeningHeight ?? conn.hydraulicDiameter;
-  if (!(H > 0)) {
-    throw new Error(`[ExchangeFlow] break '${conn.id}' has no opening height or diameter (${H}).`);
-  }
-  const W = A / H;
-
-  const compFrom = drawCompositionAt(fromNode, conn.fromElevation, 0, conn.fromPhaseTolerance, conn.fromOpeningHeight);
-  const compTo = drawCompositionAt(toNode, conn.toElevation, 0, conn.toPhaseTolerance, conn.toOpeningHeight);
-  const rhoFrom = compFrom.rho, rhoTo = compTo.rho;
-  if (!(rhoFrom > 0) || !(rhoTo > 0)) return null;
   if (!hasContent(fromNode) || !hasContent(toNode)) return null;
+
+  // A shut valve or governor carries no exchange either: the trade needs the
+  // path open, and the momentum equation has already decayed the net flow to
+  // zero through the same switch.
+  const restriction = connectionRestriction(state, conn, toNode);
+  if (restriction.valveClosed || restriction.governorClosed) return null;
+
+  // The loss coefficient: a break declares a discharge coefficient, a pipe a
+  // K-factor, and Cd = 1/sqrt(K) is the same statement (see header). The
+  // throttled K is the one the momentum equation uses, so a part-open valve
+  // slows the exchange exactly as much as it slows the flow.
+  let Cd: number;
+  if (conn.isBreakConnection) {
+    Cd = conn.breakDischargeCoeff!;
+    if (!(Cd > 0)) {
+      throw new Error(`[ExchangeFlow] break '${conn.id}' has no discharge coefficient (${conn.breakDischargeCoeff}).`);
+    }
+  } else {
+    const K_base = conn.resistanceCoeff || 10;
+    const K_eff = K_base / (restriction.openFraction * restriction.openFraction);
+    if (!(K_eff > 0)) {
+      throw new Error(`[ExchangeFlow] path '${conn.id}' has no usable resistance (K=${K_eff}, base=${conn.resistanceCoeff}).`);
+    }
+    Cd = 1 / Math.sqrt(K_eff);
+  }
+
+  const H_opening = conn.fromOpeningHeight ?? conn.toOpeningHeight ?? conn.hydraulicDiameter;
+  if (!(H_opening > 0)) {
+    throw new Error(`[ExchangeFlow] path '${conn.id}' has no opening height or diameter (${H_opening}).`);
+  }
+
+  // === The vertical extent the buoyancy acts over ===
+  //
+  // Two different geometries contribute to it, and WHICH of them a path has
+  // is a matter of how it is hung rather than a regime to test for.
+  //
+  //  - ACROSS the bore. Two fluids meeting along a horizontal line sort
+  //    themselves across it, heavy along the bottom and light back over the
+  //    top: the classic lock exchange, over a vertical extent of one bore.
+  //    This is the whole of a hole in a wall. It needs the bore to lie
+  //    across the gravity vector, so it goes with the run's HORIZONTALITY -
+  //    a vertical bore presents a flat interface, which has no extent to
+  //    sort across.
+  //
+  //  - ALONG the run. A rise of |dz| with the HEAVY fluid at its top is
+  //    upside down, and overturns through the whole rise - that rise ADDS to
+  //    the extent. With the heavy fluid at the bottom the trade would have to
+  //    LIFT it, and the rise SUBTRACTS: sorting across the bore moves fluid
+  //    between points at one elevation, and it cannot carry the heavy fluid
+  //    uphill as well. (Getting that sign wrong lets a sump lock-exchange its
+  //    water up a suction line into the dry pump standing above it, where it
+  //    flashes - the pump went to 150 K, below the model's ice floor. What a
+  //    real suction line does is hold the water part-way up and stand there,
+  //    which is the hanging interface in connection-hydraulics.)
+  //
+  // So the rise is SIGNED, and the extent is what is left of the bore after
+  // paying it. One expression covers every orientation: a hole is its bore, a
+  // horizontal line is its bore, an upside-down riser is its rise, and a
+  // right-way-up riser is nothing at all - leaving molecular diffusion as the
+  // only thing that mixes it (path-diffusion.ts). Nothing steps anywhere: the
+  // extent is continuous in dz, and it passes through zero rather than
+  // switching.
+  const dz = conn.elevation || 0;   // + = `to` is the higher end
+  // sin/cos of the run's inclination. A path declaring more rise than length
+  // is simply vertical (its length is at least its rise, by geometry).
+  const sinTheta = conn.length > 0 ? Math.min(1, Math.abs(dz) / conn.length) : 1;
+  const cosTheta = Math.sqrt(1 - sinTheta * sinTheta);
+  // The span of each end the path communicates with. PURE GEOMETRY - the full
+  // rise, whichever way up the densities turn out to be - so that the draws
+  // below do not depend on a stability test that depends on the draws.
+  const H_span = H_opening * cosTheta + Math.abs(dz);
+  if (!(H_span > 0)) return null;
+
+  // The two ends' contents, priced OVER THAT SPAN rather than at a point.
+  // They have to be the same span the layered law integrates across, or the
+  // law is answering a question about geometry its inputs do not describe: a
+  // pump pot holding 0.2 kg of water in 7 m3 reports clear liquid at the
+  // nozzle, and a point sample would then run a 2.4 kg/s liquid leg out of an
+  // inventory that cannot feed it (and chill the pot 25 K re-evaporating what
+  // it pulled). Averaged over the span it reports mostly gas, the density
+  // difference collapses, and the exchange dies on its own - no inventory
+  // test, no rate limiter. A break declares its own opening, so a break's
+  // span is its opening exactly as before.
+  // Clipped at each end to the node's OWN height: a path can only talk to the
+  // part of a node that exists. Handing drawCompositionAt an opening taller
+  // than its node reads off the end of it - a 4.3 m span on a dry pump casing
+  // came back clear liquid at 999 kg/m3, which trickled water into a pump that
+  // has to stay air-bound until it primed (test-pump-placement).
+  const compFrom = drawCompositionAt(
+    fromNode, conn.fromElevation, 0, conn.fromPhaseTolerance,
+    conn.fromOpeningHeight ?? spanWithin(H_span, fromNode, H_opening), scratchFrom);
+  const rhoFrom = compFrom.rho;
+  const fLiquidFrom = compFrom.fLiquid, fVaporFrom = compFrom.fVapor;
+  const compTo = drawCompositionAt(
+    toNode, conn.toElevation, 0, conn.toPhaseTolerance,
+    conn.toOpeningHeight ?? spanWithin(H_span, toNode, H_opening), scratchTo);
+  const rhoTo = compTo.rho;
+  const fLiquidTo = compTo.fLiquid, fVaporTo = compTo.fVapor;
+
+  if (!(rhoFrom > 0) || !(rhoTo > 0)) return null;
   const dRho = Math.abs(rhoFrom - rhoTo);
   if (!(dRho > 0)) return null;
   const heavyIsFrom = rhoFrom > rhoTo;
   const rhoH = heavyIsFrom ? rhoFrom : rhoTo;
   const rhoL = heavyIsFrom ? rhoTo : rhoFrom;
-  const kh = (2 / 3) * Cd! * W * Math.sqrt(2 * G * dRho / rhoH);
-  const kl = (2 / 3) * Cd! * W * Math.sqrt(2 * G * dRho / rhoL);
+
+  // Now the extent the buoyancy actually acts over: the bore across the path,
+  // plus the rise if the path is upside down, less the rise it would have to
+  // lift the heavy fluid through if it is not.
+  const heavyIsUpper = heavyIsFrom ? dz < 0 : dz > 0;
+  const H = H_opening * cosTheta + (heavyIsUpper ? 1 : -1) * Math.abs(dz);
+  if (!(H > 0)) return null;        // nothing left after paying the lift
+  const W = A / H;
+
+  // How much of this trade really is gas against liquid: the liquid share of
+  // the heavy stream times the vapour share of the light one. The two
+  // interfacial limits below apply to that much of it and fade out smoothly
+  // for a same-phase density difference, where neither is physical.
+  //
+  // Read off the AREA fractions, not the mass-flow weights. What the layered
+  // geometry is asking is how much of the opening has liquid on one side and
+  // gas on the other, which is an area question; a draw can be a third vapour
+  // BY MASS and still be essentially all gas by volume (a pump casing at
+  // 3.9 kg/m3 reported wVapor = 0.31, so a measure built on the mass weights
+  // called it two thirds a liquid-liquid trade and let a 7.6 kg/s leg
+  // through).
+  const phiInterface = (heavyIsFrom ? fLiquidFrom : fLiquidTo) * (heavyIsFrom ? fVaporTo : fVaporFrom);
+
+  // Capillary retention: a meniscus in this bore holds 4 sigma / D of head,
+  // and only the buoyancy head beyond that drives anything. Scales the whole
+  // layered law by sqrt of the surviving head fraction (Q goes as sqrt(head)).
+  let headFactor = 1;
+  if (phiInterface > 0) {
+    const T_interface = heavyIsFrom ? fromNode.fluid.temperature : toNode.fluid.temperature;
+    const sigma = surfaceTension(T_interface);
+    const dP_capillary = phiInterface * 4 * sigma / conn.hydraulicDiameter;
+    const dP_buoyancy = dRho * G * H;
+    if (!(dP_buoyancy > dP_capillary)) return null;
+    headFactor = Math.sqrt(1 - dP_capillary / dP_buoyancy);
+  }
+
+  const kh = (2 / 3) * Cd * W * headFactor * Math.sqrt(2 * G * dRho / rhoH);
+  const kl = (2 / 3) * Cd * W * headFactor * Math.sqrt(2 * G * dRho / rhoL);
 
   // The connection's net volume flow, signed in the heavy fluid's direction
-  // of travel (heavy side -> light side), at the density of what it carries
+  // of travel (heavy end -> light end), at the density of what it carries
   const w = conn.massFlowRate;
   const rhoDonor = w >= 0 ? rhoFrom : rhoTo;
   const qFromTo = w / rhoDonor;
   const qNet = heavyIsFrom ? qFromTo : -qFromTo;
 
-  // Q_h - Q_l rises monotonically with z_n; past either end of the opening
+  // Q_h - Q_l rises monotonically with z_n; past either end of the extent
   // one layer is gone and nothing runs counter to the other
   const atBottom = layerFlows(0, H, kh, kl);
   const atTop = layerFlows(H, H, kh, kl);
@@ -140,8 +358,56 @@ export function breakExchange(state: SimulationState, conn: FlowConnection): Bre
     if (f.Qh - f.Ql < qNet) lo = mid; else hi = mid;
   }
   const f = layerFlows(0.5 * (lo + hi), H, kh, kl);
-  const x = Math.min(f.Qh, f.Ql);
+  let x = Math.min(f.Qh, f.Ql);
   if (!(x > 0)) return null;
+
+  // Counter-current flooding, in series with the layered law (resistances on
+  // one head add as 1/Q^2). Wallis at equal counter-current volume flows,
+  // weighted by how much of this trade is gas against liquid AND by how much
+  // of the path is RUN rather than opening: flooding is a duct phenomenon -
+  // it takes a length of pipe for the rising gas to shear at the falling
+  // film. A hole in a wall has no run, and for an opening the fadeout of the
+  // layered law at large net flow already IS its flooding limit.
+  // NOT YET ON FOR PIPES - the gas-against-liquid share of the trade runs
+  // only through a declared opening, and a path's same-phase share is
+  // unaffected either way. This is a scope limit, not physics, and it is here
+  // because the flooding weight below is wrong for a horizontal pipe: it
+  // weights by the RISE, which is zero there, so a 15 m line would trade
+  // water for air under the bare orifice law as though it were a hole in a
+  // wall. That is not a small difference. Every unpiped nozzle the factory
+  // opens to the surrounding air is such a path (openLoosePortsToSurroundings),
+  // and it made a dry pump's open nozzle pour 126 kg/s of water onto the
+  // ground and suck air back in, priming a pump that must stay air-bound
+  // (test-pump-placement), and stopped slow mode settling at all.
+  //
+  // The fix is to weight flooding by how DUCT-like the path is - its length
+  // against its bore, which is what decides whether the rising gas has a run
+  // to shear the falling film along - rather than by its rise. A hole has no
+  // run and keeps the orifice law; a pipe gets the Wallis limit. That changes
+  // validated break numbers a second time (~8% on the torn tank), so it wants
+  // deciding rather than assuming. Same-phase exchange - the dead-end mixing
+  // this work is for - is complete and unaffected.
+  // An exact test, not a partial scaling: scaling the rate by the same-phase
+  // share of the opening leaves a fraction of a WATER-against-gas trade,
+  // priced at the liquid's density - 3.1 kg/s on a line whose draws were 80%
+  // liquid - and a fifth of a rate that should not be running at all is not a
+  // gas-against-gas trade by any reading. For a same-phase pair the heavy
+  // draw holds no liquid area at all, so phi is exactly 0 and this is a
+  // robust gate rather than a knife edge; where it does bite, the exchange
+  // was already the smaller part of what the path is doing.
+  if (!conn.isBreakConnection && phiInterface > 0) return null;
+
+  const runShare = (heavyIsUpper ? Math.abs(dz) : 0) / H;
+  const phiFlood = phiInterface * runShare;
+  if (phiFlood > 0) {
+    const D = conn.hydraulicDiameter;
+    const quarter = Math.pow(rhoL, 0.25) + Math.pow(rhoH, 0.25);
+    const qFlood = A * WALLIS_C * WALLIS_C * Math.sqrt(G * D * dRho) / (quarter * quarter);
+    if (!(qFlood > 0)) return null;
+    const ratio = x / qFlood;
+    x /= Math.sqrt(1 + phiFlood * ratio * ratio);
+    if (!(x > 0)) return null;
+  }
 
   return {
     conn,
@@ -149,6 +415,18 @@ export function breakExchange(state: SimulationState, conn: FlowConnection): Bre
     heavy: { conn, fromIsDonor: heavyIsFrom, massFlow: x * rhoH },
     light: { conn, fromIsDonor: !heavyIsFrom, massFlow: x * rhoL },
   };
+}
+
+/**
+ * A span clipped to the node's own height. A node that declares no height has
+ * no vertical profile to resolve a span against (drawZonesAt has nothing to
+ * stratify), so there the span is the opening itself rather than a reach into
+ * a node that cannot answer for it.
+ */
+function spanWithin(span: number, node: FlowNode, opening: number): number {
+  const h = node.height;
+  if (!(h !== undefined && h > 0)) return opening;
+  return Math.min(span, h);
 }
 
 function hasContent(node: FlowNode): boolean {
@@ -159,12 +437,11 @@ function hasContent(node: FlowNode): boolean {
   return node.fluid.mass > 0 || moles > 0;
 }
 
-/** Every break's exchange in the state, as legs. */
-export function breakExchangeLegs(state: SimulationState): ExchangeLeg[] {
+/** Every path's exchange in the state, as legs. */
+export function exchangeLegs(state: SimulationState): ExchangeLeg[] {
   const legs: ExchangeLeg[] = [];
   for (const conn of state.flowConnections) {
-    if (!conn.isBreakConnection) continue;
-    const ex = breakExchange(state, conn);
+    const ex = pathExchange(state, conn);
     if (!ex) continue;
     legs.push(ex.heavy, ex.light);
   }

@@ -24,7 +24,7 @@ import {
   ConductionRateOperator, ConvectionRateOperator, CladdingOxidationRateOperator,
   HydrogenCombustionRateOperator, CoriumRelocationRateOperator, McciRateOperator, PebbleSpillRateOperator,
   FissionProductReleaseOperator, HeatGenerationRateOperator, NeutronicsRateOperator,
-  FlowRateOperator, FlowMomentumRateOperator, TurbineCondenserRateOperator,
+  FlowRateOperator, FlowMomentumRateOperator, TurbineCondenserRateOperator, PathDiffusionRateOperator,
   FluidStateConstraintOperator, FlowDynamicsConstraintOperator, PumpSpeedRateOperator,
   SurfaceWaterRateOperator, SurfaceWaterConstraintOperator,
   BurstCheckOperator, ControlSystemOperator,
@@ -51,6 +51,7 @@ function loadPlant(): PlantState {
 function makeSolver(): RK45Solver {
   const solver = new RK45Solver({});
   solver.addRateOperator(new FlowRateOperator());
+  solver.addRateOperator(new PathDiffusionRateOperator());
   solver.addRateOperator(new FlowMomentumRateOperator());
   solver.addRateOperator(new ConductionRateOperator());
   solver.addRateOperator(new ConvectionRateOperator());

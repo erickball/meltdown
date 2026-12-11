@@ -26,6 +26,7 @@ import {
   HeatGenerationRateOperator,
   NeutronicsRateOperator,
   FlowRateOperator,
+  PathDiffusionRateOperator,
   FlowMomentumRateOperator,
   TurbineCondenserRateOperator,
   FluidStateConstraintOperator,
@@ -116,6 +117,7 @@ if (energyEnv !== undefined) console.log(`[test-simulation] energy-coupled compl
 
 // Add rate operators (order matters!)
 solver.addRateOperator(new FlowRateOperator());
+solver.addRateOperator(new PathDiffusionRateOperator());
 solver.addRateOperator(new FlowMomentumRateOperator());
 solver.addRateOperator(new ConductionRateOperator());
 solver.addRateOperator(new ConvectionRateOperator());

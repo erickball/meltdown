@@ -13,9 +13,9 @@
  */
 
 import { test, assert, report, buildSim, run } from './lib/sim-harness';
-import { saturationPressure } from '../src/simulation/water-properties';
+import { saturationPressure, surfaceTension } from '../src/simulation/water-properties';
 import { applyScriptedBurst } from '../src/simulation/operators/burst-operator';
-import { breakExchange } from '../src/simulation/operators/exchange-flow';
+import { pathExchange } from '../src/simulation/operators/exchange-flow';
 import { drawCompositionAt } from '../src/simulation/operators/connection-hydraulics';
 import type { PlantComponent, Connection } from '../src/types';
 
@@ -62,7 +62,7 @@ function torn(openingHeight = TEAR_H) {
 test('At zero net flow the exchange is the layered orifice law (neutral plane high for water against air)', () => {
   const { sim, conn } = torn();
   conn.massFlowRate = 0;
-  const ex = breakExchange(sim.state, conn);
+  const ex = pathExchange(sim.state, conn);
   assert(ex !== null, 'a tear under water into air should exchange');
   const tnk = sim.state.flowNodes.get('tnk')!;
   const bld = sim.state.flowNodes.get('bld')!;
@@ -72,7 +72,13 @@ test('At zero net flow the exchange is the layered orifice law (neutral plane hi
   const W = TEAR_A / TEAR_H;
   // Q_h(z_n) = Q_l(z_n): z_n^1.5 / sqrt(rho_h) = (H - z_n)^1.5 / sqrt(rho_l)
   const zn = TEAR_H / (1 + Math.cbrt(rl / rh));
-  const expected = (2 / 3) * Cd * W * Math.sqrt(2 * 9.81 * (rh - rl) / rh) * Math.pow(zn, 1.5);
+  // The meniscus across the tear holds 4 sigma / D of the buoyancy head, and
+  // only what is left of it drives the exchange (Q goes as sqrt(head)). On a
+  // tear this wide it is a 0.01% correction; on a narrow bore it is the whole
+  // story - see the capillary tests below.
+  const dP_cap = 4 * surfaceTension(T_WATER) / conn.hydraulicDiameter;
+  const headFactor = Math.sqrt(1 - dP_cap / ((rh - rl) * 9.81 * TEAR_H));
+  const expected = (2 / 3) * Cd * W * headFactor * Math.sqrt(2 * 9.81 * (rh - rl) / rh) * Math.pow(zn, 1.5);
   const err = Math.abs(ex!.volumeFlow / expected - 1);
   console.log(`  rho ${rh.toFixed(0)} / ${rl.toFixed(2)} kg/m3, neutral plane ${(zn / TEAR_H * 100).toFixed(0)}% up the tear, ` +
     `exchange ${(ex!.volumeFlow * 1e3).toFixed(1)} L/s (closed form ${(expected * 1e3).toFixed(1)})`);
@@ -84,24 +90,46 @@ test('At zero net flow the exchange is the layered orifice law (neutral plane hi
 test('A thin slit of the same area exchanges as sqrt(H): capacity goes as W H^1.5', () => {
   const a = torn(TEAR_H); a.conn.massFlowRate = 0;
   const b = torn(TEAR_H / 16); b.conn.massFlowRate = 0;
-  const qa = breakExchange(a.sim.state, a.conn)!.volumeFlow;
-  const qb = breakExchange(b.sim.state, b.conn)!.volumeFlow;
+  const qa = pathExchange(a.sim.state, a.conn)!.volumeFlow;
+  const qb = pathExchange(b.sim.state, b.conn)!.volumeFlow;
   console.log(`  ${(TEAR_H * 100).toFixed(0)} cm tall: ${(qa * 1e3).toFixed(1)} L/s; ${(TEAR_H / 16 * 100).toFixed(1)} cm slit: ${(qb * 1e3).toFixed(1)} L/s`);
   assert(Math.abs(qb / qa - 0.25) < 0.01, `slit/square ratio ${(qb / qa).toFixed(3)}, expected 0.25`);
+});
+
+test('A pinhole is held shut by its own meniscus; a wide tear is not', () => {
+  // A meniscus across a bore D holds 4 sigma / D, and only the buoyancy head
+  // beyond that drives anything. Over a 40 cm tear that is 0.7 Pa against
+  // 3.9 kPa - nothing. Over a 2 mm one it is 143 Pa against the 0.02 Pa the
+  // same 2 mm of extent is worth, so no counter-current can start: water
+  // cannot leave a pinhole until something else lets air in, which is why a
+  // punctured can does not glug from one hole.
+  const wide = torn(TEAR_H);
+  wide.conn.massFlowRate = 0;
+  assert(pathExchange(wide.sim.state, wide.conn) !== null, 'a 40 cm tear exchanges freely');
+
+  const pin = torn(0.002);
+  pin.conn.flowArea = Math.PI * 0.001 * 0.001;
+  pin.conn.hydraulicDiameter = 0.002;
+  pin.conn.massFlowRate = 0;
+  const dPcap = 4 * surfaceTension(T_WATER) / 0.002;
+  const ex = pathExchange(pin.sim.state, pin.conn);
+  console.log(`  a 2 mm hole holds ${dPcap.toFixed(0)} Pa of meniscus against ` +
+    `${(996 * 9.81 * 0.002).toFixed(2)} Pa of buoyancy: ${ex ? 'exchanges' : 'held shut'}`);
+  assert(ex === null, 'surface tension should hold a 2 mm hole shut against counter-current');
 });
 
 test('A net flow past what the opening can run against shuts the exchange', () => {
   const { sim, conn } = torn();
   conn.massFlowRate = 0;
-  const q0 = breakExchange(sim.state, conn)!.volumeFlow;
+  const q0 = pathExchange(sim.state, conn)!.volumeFlow;
   conn.massFlowRate = 0.5 * q0 * 1000;     // half the exchange, outward
-  const half = breakExchange(sim.state, conn);
+  const half = pathExchange(sim.state, conn);
   assert(half !== null && half.volumeFlow < q0 && half.volumeFlow > 0,
     'a moderate outflow should narrow the counter-current, not end it');
   conn.massFlowRate = 50 * q0 * 1000;      // far past it, outward
-  assert(breakExchange(sim.state, conn) === null, 'a strong outflow leaves no room for air to come in');
+  assert(pathExchange(sim.state, conn) === null, 'a strong outflow leaves no room for air to come in');
   conn.massFlowRate = -50 * q0 * 1.2;      // far past it, inward (air)
-  assert(breakExchange(sim.state, conn) === null, 'a strong inflow leaves no room for water to go out');
+  assert(pathExchange(sim.state, conn) === null, 'a strong inflow leaves no room for water to go out');
 });
 
 test('The torn tank drains down to the tear while air comes in, then stops', () => {

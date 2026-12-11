@@ -64,7 +64,7 @@ import {
   nodeWaterSpecificEnergy,
   drawGasTemperature,
 } from './connection-hydraulics';
-import { breakExchangeLegs } from './exchange-flow';
+import { exchangeLegs } from './exchange-flow';
 
 // Shared per-connection hydraulics now live in connection-hydraulics.ts (one
 // model consumed by both this file's explicit momentum operator and the
@@ -2000,7 +2000,7 @@ export class FlowRateOperator implements RateOperator {
     // Two-way flow through breaks: the counter-current legs on top of each
     // break's net flow (exchange-flow.ts), drawn and priced like any flow
     // through that opening
-    for (const leg of breakExchangeLegs(state)) {
+    for (const leg of exchangeLegs(state)) {
       const c = leg.conn;
       const fromNode = state.flowNodes.get(c.fromNodeId)!;
       const toNode = state.flowNodes.get(c.toNodeId)!;

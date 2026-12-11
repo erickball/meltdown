@@ -24,6 +24,7 @@ import { stampStiffOtsgTubes, completeStiffOtsgTubes } from './operators/otsg-op
 import { type GasComposition, ALL_GAS_SPECIES, emptyGasComposition, totalMass as ncgTotalMass, totalMoles as ncgTotalMoles, mixtureCv as ncgMixtureCv } from './gas-properties';
 import { MODEL_MIN_TEMPERATURE, modelMinPressure, minimumSpecificEnergy, distanceToSaturationLine } from './water-properties';
 import { nodeWaterSpecificEnergy } from './operators/connection-hydraulics';
+import { exchangeLegs } from './operators/exchange-flow';
 
 /**
  * Internal energy (J) of a node's non-condensible gas at the coldest
@@ -1893,6 +1894,20 @@ export class RK45Solver {
       if (conn.implicitAdvection) absFlow /= IMPLICIT_ADVECTION_CEILING_RELAXATION;
       throughput.set(conn.fromNodeId, (throughput.get(conn.fromNodeId) || 0) + absFlow);
       throughput.set(conn.toNodeId, (throughput.get(conn.toNodeId) || 0) + absFlow);
+    }
+    // Counter-current exchange legs (exchange-flow.ts) are transport this
+    // ceiling has to see, and the net flow does not stand in for them: the
+    // legs move equal VOLUMES, so on a dead-end path the net flow is zero
+    // while the legs turn the node over. Watching conn.massFlowRate alone
+    // left such a path looking idle and let the step run to maxDt while two
+    // volumes traded their whole contents inside it. Both legs land on both
+    // nodes - each end is donor to one of them.
+    for (const leg of exchangeLegs(state)) {
+      const absFlow = Math.abs(leg.massFlow);
+      if (absFlow === 0) continue;
+      const { fromNodeId, toNodeId } = leg.conn;
+      throughput.set(fromNodeId, (throughput.get(fromNodeId) || 0) + absFlow);
+      throughput.set(toNodeId, (throughput.get(toNodeId) || 0) + absFlow);
     }
     let ceiling = Infinity;
     for (const [id, w] of throughput) {

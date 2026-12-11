@@ -22,6 +22,7 @@ import {
   ConvectionRateOperator,
   CladdingOxidationRateOperator,
   GraphiteOxidationRateOperator,
+  PathDiffusionRateOperator,
   OtsgRateOperator,
   OtsgLedgerCheckOperator,
   OtsgPartitionConstraintOperator,
@@ -219,6 +220,7 @@ export class GameLoop {
       this.rk45Solver.addRateOperator(new FlowMomentumRateOperator()); // Flow momentum (dṁ/dt)
       this.rk45Solver.addRateOperator(new OtsgRateOperator()); // moving-boundary OTSG - MUST precede FlowRate (draw-enthalpy cache)
       this.rk45Solver.addRateOperator(new FlowRateOperator());          // Mass/energy transport
+      this.rk45Solver.addRateOperator(new PathDiffusionRateOperator()); // molecular diffusion + conduction along a path, the floor under advection
       this.rk45Solver.addRateOperator(new NeutronicsRateOperator());
       this.rk45Solver.addRateOperator(new HeatGenerationRateOperator());
       this.rk45Solver.addRateOperator(new ConductionRateOperator());

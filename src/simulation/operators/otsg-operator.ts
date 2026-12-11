@@ -54,7 +54,7 @@ import {
   otsgAxialProfile,
 } from '../otsg';
 import { nodeHeatCapacity, priceDrawAt, vaporPropsFor, naturalConvectionCoeff, type VaporFluidProps } from './rate-operators';
-import { breakExchange } from './exchange-flow';
+import { pathExchange } from './exchange-flow';
 import { drawCompositionAt, shellDrawTemperature } from './connection-hydraulics';
 import { solveMixtureState } from '../mixture-properties';
 
@@ -155,7 +155,7 @@ interface NodeStream {
 }
 
 /** Everything flowing through `id`'s openings: each connection's net flow,
- *  and both legs of the exchange through any break. */
+ *  and both legs of the counter-current exchange along it. */
 function nodeStreams(state: SimulationState, id: string): NodeStream[] {
   const out: NodeStream[] = [];
   for (const conn of state.flowConnections) {
@@ -163,12 +163,10 @@ function nodeStreams(state: SimulationState, id: string): NodeStream[] {
     const isTo = conn.toNodeId === id;
     if (!isFrom && !isTo) continue;
     out.push({ conn, isTo, w: isTo ? conn.massFlowRate : -conn.massFlowRate, net: true });
-    if (conn.isBreakConnection) {
-      const ex = breakExchange(state, conn);
-      if (ex) {
-        for (const leg of [ex.heavy, ex.light]) {
-          out.push({ conn, isTo, w: leg.fromIsDonor === isTo ? leg.massFlow : -leg.massFlow, net: false });
-        }
+    const ex = pathExchange(state, conn);
+    if (ex) {
+      for (const leg of [ex.heavy, ex.light]) {
+        out.push({ conn, isTo, w: leg.fromIsDonor === isTo ? leg.massFlow : -leg.massFlow, net: false });
       }
     }
   }
