@@ -37,6 +37,7 @@ import {
   mixtureViscosity,
   averageMolecularWeight,
   diffusivityInMixture,
+  speciesEnergy,
   STEAM_IN_GAS_CP_MOLAR,
 } from '../gas-properties';
 import {
@@ -62,6 +63,7 @@ import {
   zoneWaterEnthalpy,
   zoneSteamFraction,
   nodeWaterSpecificEnergy,
+  steamSpecificEnergy,
   drawGasTemperature,
 } from './connection-hydraulics';
 import { exchangeLegs } from './exchange-flow';
@@ -3273,17 +3275,14 @@ const H2O_MOLAR_MASS = 0.018015;   // kg/mol
 const R_GAS_J = 8.314;             // J/mol-K
 
 /** Zr + 2 H2O -> ZrO2 + 2 H2, per mol Zr (J). */
-const STEAM_REACTION_ENTHALPY = 586e3;
+export const STEAM_REACTION_ENTHALPY = 586e3;
 /**
  * Zr + O2 -> ZrO2, per mol Zr (J). 262 kcal/mol - Benjamin et al.,
  * NUREG/CR-0649 Section 3.2, and the same number as the standard enthalpy of
  * formation of zirconia. Nearly twice the steam reaction, which is the whole
  * reason a DRY rack is worse than a steaming one.
  */
-const AIR_REACTION_ENTHALPY = 1096e3;
-
-/** Specific enthalpy leaving with steam that the reaction consumed (J/kg). */
-const STEAM_ENTHALPY_OUT = 2.0e6;
+export const AIR_REACTION_ENTHALPY = 1096e3;
 
 /**
  * Oxide already on the metal when a run starts, as METAL thickness consumed
@@ -3484,9 +3483,12 @@ export class CladdingOxidationRateOperator implements RateOperator {
       const P = coolantNode.fluid.pressure;
       const volume = coolantNode.volume;
       const quality = coolantNode.fluid.quality ?? 0;
-      const steamVaporMass = coolantNode.fluid.phase === 'two-phase'
-        ? coolantNode.fluid.mass * quality
-        : (coolantNode.fluid.phase === 'vapor' ? coolantNode.fluid.mass : 0);
+      // `quality` is the non-liquid fraction (1 for vapour, 0 for liquid, x
+      // in between) and `iceFraction` is the solid riding with the gas below
+      // the triple point, so their difference is the vapour fraction in every
+      // phase - no branch, and sub-triple ice no longer counts as steam.
+      const steamVaporMass = coolantNode.fluid.mass *
+        (quality - (coolantNode.fluid.iceFraction ?? 0));
       const steamMoles = Math.max(0, steamVaporMass / H2O_MOLAR_MASS);
 
       // Bulk concentrations of the two oxidants IN THE GAS SPACE, straight
@@ -3564,30 +3566,54 @@ export class CladdingOxidationRateOperator implements RateOperator {
       nodeRates.dOxidizedFraction = dm_Zr_dt / ox.totalZrMass;
 
       const heat = molZrSteam * STEAM_REACTION_ENTHALPY + molZrAir * AIR_REACTION_ENTHALPY;
-      nodeRates.dTemperature += heat / nodeHeatCapacity(node);
-      rates.thermalNodes.set(id, nodeRates);
-      lastOxidationPower.set(id, heat);
 
       const coolantRates = rates.flowNodes.get(ox.associatedCoolantNode)
         || { dMass: 0, dEnergy: 0 };
       if (!coolantRates.dNcg) coolantRates.dNcg = emptyGasComposition();
 
+      // The sensible streams the reaction drags across the metal/coolant
+      // boundary. Same accounting as graphite oxidation, and for the same
+      // reason: a flow node reads its temperature back as U/(n Cv), so moles
+      // created without energy arrive at absolute zero and cool the node that
+      // made them, while heat that should have left on the product gas stays
+      // on the cladding instead.
+      let sensibleIn = 0;   // W the consumed oxidant brings to the metal
+      let sensibleOut = 0;  // W the products carry away from it
+
       // Steam side: 2 mol H2O in, 2 mol H2 out, per mol Zr. The water leaves
-      // the node's mass with its specific enthalpy; the hydrogen joins the
-      // non-condensables, where the combustion operator can find it.
+      // the node's mass, so it has to carry its energy explicitly; the
+      // hydrogen joins the non-condensables, where the combustion operator
+      // can find it, and is born on the metal at the METAL's temperature.
       const molH2O = 2 * molZrSteam;
       coolantRates.dNcg.H2 += molH2O;
       const steamMassRate = molH2O * H2O_MOLAR_MASS;
       coolantRates.dMass -= steamMassRate;
-      coolantRates.dEnergy -= steamMassRate * STEAM_ENTHALPY_OUT;
+      if (steamMassRate > 0) {
+        sensibleIn += steamMassRate * steamSpecificEnergy(coolantNode);
+      }
+      sensibleOut += molH2O * speciesEnergy('H2', T);
 
       // Air side: 1 mol O2 in per mol Zr, and nothing comes back out - the
       // oxide is a solid. The node loses moles, its pressure falls, and it
       // pulls more air in through whatever opening it has. That is the draft
       // a fire feeds on, and it is not written anywhere; it is just Dalton.
+      // The oxygen ends up IN the oxide, so its energy goes to the metal
+      // rather than staying behind to warm the gas that lost it.
       coolantRates.dNcg.O2 -= molZrAir;
+      sensibleIn += molZrAir * speciesEnergy('O2', T_gas);
 
+      coolantRates.dEnergy += sensibleOut - sensibleIn;
       rates.flowNodes.set(ox.associatedCoolantNode, coolantRates);
+
+      // The metal pays the difference out of the reaction heat, so the books
+      // close on the chemical release alone. Unlike graphite there is no
+      // third stream: the metal keeps its mass (the oxide forms in place and
+      // `oxidizedFraction` tracks it), so nothing leaves it carrying sensible
+      // energy that the integrator would otherwise discard.
+      const netHeat = heat + sensibleIn - sensibleOut;
+      nodeRates.dTemperature += netHeat / nodeHeatCapacity(node);
+      rates.thermalNodes.set(id, nodeRates);
+      lastOxidationPower.set(id, netHeat);
     }
 
     return rates;

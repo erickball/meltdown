@@ -63,13 +63,35 @@
  * measures. This is the same convention the combustion operator uses,
  * extended to a reaction whose reactants and products do not share one node.
  *
- * Caveat worth knowing. The model carries no enthalpies of formation - NCG
- * energy is n Cv T from 0 K and water's u comes off the steam tables - while
- * reactionHeatPerCarbon is a 298 K standard value. Conserving node energy
- * exactly therefore makes the effective reference 0 K rather than 298 K,
- * worth ~298 * d(n Cv) ~ 5 kJ per mol of carbon against the ~118 kJ a hot
- * burn releases (4%). Conservation is the property worth keeping; the 4% is
- * named here so nobody rediscovers it as a bug.
+ * CAVEAT: THE MODEL HAS NO ENTHALPIES OF FORMATION, so the sensible streams
+ * and the reaction heat are measured from different zeros, and conserving
+ * node energy exactly is what forces the mismatch to show up somewhere.
+ * Two places it does:
+ *
+ *  - NCG energy is n Cv T from 0 K while reactionHeatPerCarbon is a 298 K
+ *    standard value, so the effective reference becomes 0 K rather than
+ *    298 K: worth ~298 * d(n Cv) ~ 5 kJ per mol of carbon against the
+ *    ~118 kJ a hot burn releases (4%).
+ *  - Steam is priced off the steam tables, whose zero sits at the triple
+ *    point, so a mole of steam carries ~45 kJ of baseline that a mole of
+ *    NCG at the same temperature does not. Crediting the solid with the
+ *    steam's full u therefore over-credits it by that much per mole of
+ *    steam consumed - ~15% of the 586 kJ/mol Zr release, and the same order
+ *    against the 131 kJ/mol carbon gasification endotherm.
+ *
+ * Neither can be fixed by choosing a better reference, because there is no
+ * single reference that makes a tabulated heat of reaction agree with two
+ * independently-zeroed caloric scales. The real fix is to give every species
+ * an ABSOLUTE energy, u_i(T) = du_f,i(298) + integral of Cv_i dT. Then the
+ * reaction heat is not an input at all - it falls out of the difference in
+ * formation energies, with Kirchhoff's temperature dependence for free - and
+ * reactionHeatPerCarbon, the combustion operator's DELTA_U constants and
+ * these caveats all disappear together. The cost is that a flow node can no
+ * longer read its temperature back as U/(n Cv): the inversion has to subtract
+ * the formation terms first, which touches solveMixtureState and every
+ * consumer of node energy. Until then, conservation is the property worth
+ * keeping, and the errors above are named here so nobody rediscovers them as
+ * bugs.
  *
  * WHAT COMES OUT WITHOUT BEING ASKED FOR:
  *  - Air ingress is a fire (exothermic) and steam ingress is a slow
@@ -112,41 +134,14 @@ import {
   knudsenDiffusivity,
   effectivePoreDiffusivity,
   speciesMolecularWeight,
-  GAS_PROPERTIES,
-  type GasSpecies,
+  speciesEnergy,
 } from '../gas-properties';
 import { nodeHeatCapacity, pieceFraction } from './rate-operators';
 import { PEBBLE_BED_VOID_FRACTION } from './pebble-spill';
-import { nodeVaporDensity, nodeWaterSpecificEnergy } from './connection-hydraulics';
-import { saturatedVaporEnergy } from '../water-properties';
+import { nodeVaporDensity, steamSpecificEnergy } from './connection-hydraulics';
 
 const OXIDANTS: GraphiteOxidant[] = ['O2', 'H2O', 'CO2'];
 const M_CARBON = 0.012011; // kg/mol
-
-/**
- * Internal energy one mole of a gas species holds at T (J/mol), on exactly the
- * n*Cv*T scale a flow node reads its temperature back from
- * (solveMixtureState). Using the same Cv the state solve uses is what makes
- * energy put into a node come back out as the temperature intended.
- */
-function speciesEnergy(species: GasSpecies, T: number): number {
-  return GAS_PROPERTIES[species].cv * T;
-}
-
-/**
- * Specific internal energy of the steam a reaction is about to eat (J/kg).
- *
- * Two-phase: the vapour over a pool is saturated, so u_g at the node's
- * temperature is exact. Otherwise every bit of the node's water IS the
- * vapour, so the node's own energy split is the vapour's u - and taking the
- * node's own number is what makes removing steam leave the rest of the node's
- * temperature where it was.
- */
-function steamSpecificEnergy(node: FlowNode): number {
-  return node.fluid.phase === 'two-phase'
-    ? saturatedVaporEnergy(node.fluid.temperature)
-    : nodeWaterSpecificEnergy(node);
-}
 
 /** Per-node diagnostics for the UI and the check script */
 export interface GraphiteOxidationDiagnostics {
@@ -227,11 +222,15 @@ export class GraphiteOxidationRateOperator implements RateOperator {
       const T_gas = gasNode.fluid.temperature;
       const P = gasNode.fluid.pressure;
 
-      // Steam sharing the vapour space (all of it for a vapour node, the
-      // vapour fraction for two-phase). This is the H2O oxidant inventory.
-      const steamVaporMass = gasNode.fluid.phase === 'two-phase'
-        ? gasNode.fluid.mass * (gasNode.fluid.quality ?? 0)
-        : gasNode.fluid.mass;
+      // Steam sharing the vapour space - the H2O oxidant inventory. `quality`
+      // is the non-liquid fraction (1 for a vapour node, 0 for a liquid one,
+      // x in between) and `iceFraction` is the solid riding with the gas
+      // below the triple point, so quality - iceFraction is the vapour
+      // fraction in EVERY phase and no branch is needed. Branching on
+      // 'two-phase' and taking the whole mass otherwise handed a flooded node
+      // its entire liquid inventory as gasification oxidant.
+      const steamVaporMass = gasNode.fluid.mass *
+        ((gasNode.fluid.quality ?? 0) - (gasNode.fluid.iceFraction ?? 0));
       const steamMoles = Math.max(0, steamVaporMass / 0.018015);
 
       const nTotal = totalMoles(ncg) + steamMoles;

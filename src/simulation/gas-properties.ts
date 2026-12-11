@@ -509,6 +509,20 @@ export function mixtureCv(comp: GasComposition): number {
 }
 
 /**
+ * Internal energy one mole of a species holds at T (J/mol), on exactly the
+ * n*Cv*T scale a flow node reads its temperature back from
+ * (solveMixtureState). Any reaction that creates or destroys gas molecules
+ * has to price them with this, or the new moles arrive at absolute zero and
+ * cool the node that made them. Using the same Cv the state solve uses is
+ * what makes energy put into a node come back out as the temperature
+ * intended - so this deliberately shares GAS_PROPERTIES[].cv rather than
+ * carrying its own table.
+ */
+export function speciesEnergy(species: GasSpecies, T: number): number {
+  return GAS_PROPERTIES[species].cv * T;
+}
+
+/**
  * Get the mixture gamma (Cp/Cv) using mole-fraction weighting.
  */
 export function mixtureGamma(comp: GasComposition): number {

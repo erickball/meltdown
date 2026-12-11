@@ -762,6 +762,24 @@ export function nodeWaterSpecificEnergy(node: FlowNode): number {
 }
 
 /**
+ * Specific internal energy of the STEAM a reaction is about to consume
+ * (J/kg) - the oxidation operators' price for steam they take out of a node.
+ *
+ * Two-phase: the vapour over a pool is saturated, so u_g at the node's
+ * temperature is exact, and the node's own mean would be far too low (it is
+ * mostly liquid). Otherwise every bit of the node's water IS the vapour, so
+ * the node's own energy split is the vapour's u - and taking the node's own
+ * number is what makes removing steam leave the rest of the node where it
+ * was. Replaces the flat 2.0e6 J/kg both oxidation operators used to carry,
+ * which ran up to ~40% low at the temperatures they actually matter at.
+ */
+export function steamSpecificEnergy(node: FlowNode): number {
+  return node.fluid.phase === 'two-phase'
+    ? saturatedVaporEnergy(node.fluid.temperature)
+    : nodeWaterSpecificEnergy(node);
+}
+
+/**
  * Specific enthalpy (J/kg of WATER) of the water one zone of `node` delivers.
  * THE pricing of a water draw: the transport operator books it, the pressure
  * solver's energy-coupled closure weighs it, and a turbine expands from it,
