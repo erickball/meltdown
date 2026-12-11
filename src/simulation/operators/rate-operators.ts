@@ -1299,6 +1299,16 @@ export class HeatGenerationRateOperator implements RateOperator {
         const fission = state.neutronics.power;
         const pools = state.neutronics.decayHeatPools;
         let deposit = fission;
+        // Gammas that leave the fuel land in the ex-core shells, not here
+        // (gamma-deposition.ts). Taken off the fuel BEFORE the corium split
+        // below, because a gamma escapes the fuel wherever the fuel has got
+        // to - relocating the melt does not stop it shining on the vessel.
+        // Done on the thermal deposit including decay heat, which is the basis
+        // the ex-core fraction is quoted against.
+        let gammaOut = 0;
+        for (const [, n] of state.thermalNodes) {
+          if (n.gammaShare !== undefined && n.gammaShare > 0) gammaOut += n.gammaShare;
+        }
         if (pools && pools.length > 0) {
           let decayPower = 0;
           for (const q of pools) decayPower += q;
@@ -1341,6 +1351,21 @@ export class HeatGenerationRateOperator implements RateOperator {
                 }
               }
             }
+          }
+        }
+        // The ex-core shells' share leaves the fuel here, and is booked onto
+        // those shells below. `deposit` carries the thermal power at this
+        // instant, so the shells track it through a trip and a decay-heat
+        // tail rather than holding a fixed design-point value.
+        if (gammaOut > 0) {
+          const thermalNow = deposit;
+          deposit *= 1 - gammaOut;
+          for (const [gid, gnode] of state.thermalNodes) {
+            const share = gnode.gammaShare;
+            if (share === undefined || !(share > 0)) continue;
+            const gRates = rates.thermalNodes.get(gid) || { dTemperature: 0 };
+            gRates.dTemperature += thermalNow * share / nodeHeatCapacity(gnode);
+            rates.thermalNodes.set(gid, gRates);
           }
         }
         // Relocated melt keeps its decay heat: split the fuel deposit by

@@ -95,6 +95,16 @@ export interface ThermalNode {
 
   // Heat sources
   heatGeneration: number;           // W - internal heat generation (fission, decay)
+  /**
+   * Fraction of the reactor's TOTAL thermal power deposited here by gammas
+   * escaping the fuel (see simulation/gamma-deposition.ts). Set by the
+   * factory on the ex-core shells - reflector, core barrel, vessel wall -
+   * and read by the rate operator, which takes the same total back off the
+   * fuel node so power is split, not created.
+   *
+   * Absent on everything else, including the fuel itself.
+   */
+  gammaShare?: number;
 
   // Limits for damage modeling
   maxTemperature: number;           // K - failure/damage threshold

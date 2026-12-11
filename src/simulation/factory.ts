@@ -33,6 +33,7 @@ import { PEBBLE_BED_VOID_FRACTION } from './operators/pebble-spill';
 import { resolveMaterial, MATERIALS, type StructuralMaterial } from './materials';
 import { designStress, designCodeFor, jointEfficiency, componentWall, hxShellWall, hxTubeWall, crossVesselInsulation } from './wall-sizing';
 import { NBG_18, A3_3 } from './graphite';
+import { gammaShellShares, type GammaShell } from './gamma-deposition';
 import { DEFAULT_TRISO_DEFECT_FRACTION } from './triso';
 import { saturationTemperature, saturationPressure } from './water-properties';
 import {
@@ -4826,6 +4827,61 @@ function createReflectorThermalNodes(plantState: PlantState, state: SimulationSt
     // Concentric gray surfaces: A_in / (1/e_in + (r_in/r_out)(1/e_out - 1)).
     const vesselComp = plantState.components.get(outerId) as any;
     const vesselRadius = (vesselComp?.innerDiameter ?? 2.2 * refGeo.outerRadius) / 2;
+
+    // A few percent of fission power leaves the fuel as gammas and lands in
+    // these shells rather than in the fuel node (gamma-deposition.ts). The
+    // split follows the shells' own areal densities, so it moves with the
+    // geometry; the rate operator takes the same total off the fuel.
+    //
+    // The gammas cross the reflector, then the barrel if there is one, then
+    // the vessel wall. Both reflector shells are one absorber here: they are
+    // the same graphite at the same radius band, split for conduction, and
+    // the share is apportioned between them by mass so neither is heated
+    // out of proportion to its capacity.
+    {
+      const barrelWallNode = component.type === 'coreBarrel'
+        ? state.thermalNodes.get(`${id}-wall`) : undefined;
+      const vesselWallNode = state.thermalNodes.get(wallId);
+      const shells: GammaShell[] = [
+        {
+          thermalNodeId: reflectorId, material: 'graphite',
+          density: NBG_18.density, thickness: refGeo.thickness,
+        },
+      ];
+      if (barrelWallNode) {
+        shells.push({
+          thermalNodeId: `${id}-wall`, material: 'steel',
+          density: 7850, thickness: barrelWallNode.characteristicLength,
+        });
+      }
+      if (vesselWallNode) {
+        shells.push({
+          thermalNodeId: wallId, material: 'steel',
+          density: 7850, thickness: vesselWallNode.characteristicLength,
+        });
+      }
+      const { shares, escaped } = gammaShellShares(shells);
+      for (const { thermalNodeId, share } of shares) {
+        if (thermalNodeId !== reflectorId) {
+          const n = state.thermalNodes.get(thermalNodeId);
+          if (n) n.gammaShare = (n.gammaShare ?? 0) + share;
+          continue;
+        }
+        // Split the reflector's share between its two shells by mass
+        const inner = state.thermalNodes.get(reflectorId);
+        const outer = state.thermalNodes.get(outerReflectorId);
+        const mTotal = (inner?.mass ?? 0) + (outer?.mass ?? 0);
+        if (inner && mTotal > 0) inner.gammaShare = share * inner.mass / mTotal;
+        if (outer && mTotal > 0) outer.gammaShare = share * outer.mass / mTotal;
+      }
+      const P = (component as any).thermalPower ?? state.neutronics?.nominalPower ?? 0;
+      if (P > 0) {
+        console.log(
+          `[Factory] Gamma deposition off '${id}': ` +
+          shares.map(s => `${s.thermalNodeId} ${(s.share * P / 1e6).toFixed(2)} MW`).join(', ') +
+          `, ${(escaped * P / 1e6).toFixed(2)} MW on past the vessel`);
+      }
+    }
 
     // The reflector occupies the annulus between the active core and the
     // containing vessel, so it has to fit there. Before this node existed
