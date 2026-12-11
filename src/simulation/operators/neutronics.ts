@@ -259,6 +259,11 @@ export interface ReactivityInputs {
   coolantTemp: number;              // K
   coolantDensity: number;           // kg/m³
   relocatedFuelFraction: number;    // 0-1, fuel mass slumped out of the lattice
+  /** K - solid moderator temperature (a graphite core's pebble matrix).
+   *  Absent where the moderator IS the coolant, as in a water reactor. */
+  moderatorTemp?: number;
+  /** K - reflector temperature, mass-weighted over its shells. */
+  reflectorTemp?: number;
 }
 
 export interface ReactivityResult {
@@ -329,15 +334,31 @@ export function computeReactivityComponents(
     rhoCoolantDensity = n.coolantDensityCoeff * (inp.coolantDensity - n.refCoolantDensity);
   }
 
+  // Solid-moderator feedback, for a core moderated by graphite rather than
+  // by its coolant. Both terms are linear slopes about their own reference
+  // temperature and read their own thermal node, so each follows the thermal
+  // mass it belongs to - the pebble matrix responds promptly, the reflector
+  // lags, and that separation comes out of the node temperatures rather than
+  // being imposed.
+  const rhoModeratorTemp = n.moderatorTempCoeff !== undefined && inp.moderatorTemp !== undefined
+    ? n.moderatorTempCoeff * (inp.moderatorTemp - (n.refModeratorTemp ?? inp.moderatorTemp))
+    : 0;
+  const rhoReflectorTemp = n.reflectorTempCoeff !== undefined && inp.reflectorTemp !== undefined
+    ? n.reflectorTempCoeff * (inp.reflectorTemp - (n.refReflectorTemp ?? inp.reflectorTemp))
+    : 0;
+
   const total = rhoExcess + rhoRods + rhoDoppler + rhoCoolantTemp +
-    rhoCoolantDensity + rhoBoron + rhoRelocation;
+    rhoCoolantDensity + rhoBoron + rhoRelocation +
+    rhoModeratorTemp + rhoReflectorTemp;
 
   if (!isFinite(total)) {
     throw new Error(
       `[Neutronics] Non-finite reactivity: excess=${rhoExcess} rods=${rhoRods} ` +
       `doppler=${rhoDoppler} coolantT=${rhoCoolantTemp} density=${rhoCoolantDensity} ` +
       `boron=${rhoBoron} relocation=${rhoRelocation} ` +
-      `(T_fuel=${inp.fuelTemp} K, rho_cool=${inp.coolantDensity} kg/m³). Physics has failed.`
+      `moderatorT=${rhoModeratorTemp} reflectorT=${rhoReflectorTemp} ` +
+      `(T_fuel=${inp.fuelTemp} K, rho_cool=${inp.coolantDensity} kg/m³, ` +
+      `T_mod=${inp.moderatorTemp}, T_refl=${inp.reflectorTemp}). Physics has failed.`
     );
   }
 
@@ -350,8 +371,58 @@ export function computeReactivityComponents(
       coolantTemp: rhoCoolantTemp,
       coolantDensity: rhoCoolantDensity,
       boron: rhoBoron,
+      moderatorTemp: rhoModeratorTemp,
+      reflectorTemp: rhoReflectorTemp,
     },
   };
+}
+
+/**
+ * Temperatures of the SOLID moderator and reflector a graphite core feeds
+ * back on, read off the thermal nodes the factory named.
+ *
+ * Both are absent for a water reactor, which names no such nodes - its
+ * moderator is its coolant and is already carried by the density term.
+ *
+ * The reflector is mass-weighted across its shells: it is split in two for
+ * conduction (an inner shell facing the core, an outer facing the vessel),
+ * and reactivity responds to the bulk, not to either face. Weighting by mass
+ * rather than averaging keeps a thin inner shell from dominating.
+ */
+export function getSolidModeratorTemps(
+  n: NeutronicsState, state: SimulationState,
+): { moderatorTemp?: number; reflectorTemp?: number } {
+  const out: { moderatorTemp?: number; reflectorTemp?: number } = {};
+  if (n.moderatorNodeId) {
+    const node = state.thermalNodes.get(n.moderatorNodeId);
+    if (!node) {
+      throw new Error(
+        `[Neutronics] moderatorNodeId '${n.moderatorNodeId}' names no thermal node, so the ` +
+        `solid-moderator feedback has no temperature to act on. A graphite core without its ` +
+        `moderator feedback is missing most of its reactivity response.`);
+    }
+    out.moderatorTemp = node.temperature;
+  }
+  if (n.reflectorNodeIds && n.reflectorNodeIds.length > 0) {
+    let m = 0, mT = 0;
+    for (const id of n.reflectorNodeIds) {
+      const node = state.thermalNodes.get(id);
+      if (!node) {
+        throw new Error(
+          `[Neutronics] reflectorNodeIds names '${id}', which is not a thermal node, so the ` +
+          `reflector feedback has no temperature to act on.`);
+      }
+      m += node.mass;
+      mT += node.mass * node.temperature;
+    }
+    if (!(m > 0)) {
+      throw new Error(
+        `[Neutronics] the reflector nodes ${n.reflectorNodeIds.join(', ')} have no mass between ` +
+        `them, so their mean temperature is undefined.`);
+    }
+    out.reflectorTemp = mT / m;
+  }
+  return out;
 }
 
 /**
@@ -543,6 +614,7 @@ export class NeutronicsOperator implements PhysicsOperator {
       coolantTemp,
       coolantDensity,
       relocatedFuelFraction: getRelocatedFuelFraction(n, state),
+      ...getSolidModeratorTemps(n, state),
     });
 
     n.reactivityBreakdown = breakdown;

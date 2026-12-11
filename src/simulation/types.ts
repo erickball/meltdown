@@ -856,6 +856,46 @@ export interface NeutronicsState {
   coolantTempCoeff: number;         // Δρ/ΔT_coolant, sign varies
   coolantDensityCoeff: number;      // Δρ/Δρ_coolant (void coefficient)
 
+  /**
+   * SOLID-moderator temperature feedback, for a core whose moderator is
+   * graphite rather than its coolant (every gas-cooled reactor).
+   *
+   * A water reactor's moderator and coolant are the same substance, so its
+   * feedback is carried by `coolantDensityCoeff` and the terms below are
+   * absent. A graphite-moderated core is the other way round: the helium
+   * moderates nothing, so almost ALL of its feedback lives here and the
+   * coolant terms are near-vacant. A pebble-bed core splits it three ways,
+   * and a design that states them typically gives:
+   *
+   *   doppler    negative     U-238 resonance broadening raises the
+   *                           resonance integral and so capture, not fission
+   *   moderator  negative     bulk graphite heating hardens the spectrum:
+   *                           up-scatter probability rises with phonon
+   *                           availability, so thermalization gets less
+   *                           efficient
+   *   reflector  POSITIVE     heating the over-moderated side
+   *                           reflector cuts carbon's capture cross-section,
+   *                           so more neutrons survive there and a larger
+   *                           fraction is reflected back into the core
+   *
+   * Each is tied to its own thermal node, which is the point: the doppler
+   * and moderator terms act PROMPTLY (pebble temperatures are
+   * strongly coupled to fission and moderation) while the reflector term is
+   * DELAYED, because pebble heat leaves mainly with the helium. Hanging the
+   * coefficients off separate thermal masses reproduces that spread of time
+   * constants without modelling it explicitly.
+   */
+  moderatorTempCoeff?: number;      // Δρ/ΔT of the solid moderator (pebble matrix)
+  reflectorTempCoeff?: number;      // Δρ/ΔT of the reflector
+  /** Thermal node whose temperature drives moderatorTempCoeff. */
+  moderatorNodeId?: string;
+  /** Thermal nodes whose MASS-WEIGHTED mean drives reflectorTempCoeff (a
+   *  split reflector has an inner and an outer shell). */
+  reflectorNodeIds?: string[];
+  /** K - reference temperatures the two coefficients are slopes about. */
+  refModeratorTemp?: number;
+  refReflectorTemp?: number;
+
   // Lattice model for direct nonlinear feedback evaluation. When present,
   // reactivity is computed as (k-1)/k from latticeKeff at the CURRENT fuel
   // temperature and coolant density every step - no linearization, no
@@ -918,6 +958,8 @@ export interface NeutronicsState {
     coolantTemp: number;            // Coolant temperature feedback
     coolantDensity: number;         // Coolant density feedback
     boron?: number;                 // Soluble boron (density-weighted)
+    moderatorTemp?: number;         // Solid moderator (graphite matrix) feedback
+    reflectorTemp?: number;         // Reflector feedback - POSITIVE in a graphite core
   };
 
   // Diagnostic values (for debugging feedback calculations)

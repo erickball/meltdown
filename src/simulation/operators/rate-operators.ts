@@ -19,7 +19,7 @@ import {
 } from '../rk45-solver';
 import { cloneSimulationState } from '../solver';
 import {
-  computeReactivityComponents, getRelocatedFuelFraction, normalizedNeutronSource,
+  computeReactivityComponents, getRelocatedFuelFraction, getSolidModeratorTemps, normalizedNeutronSource,
   DECAY_HEAT_GROUPS, DECAY_HEAT_TOTAL_FRACTION,
 } from './neutronics';
 import * as Water from '../water-properties';
@@ -1826,6 +1826,7 @@ export class NeutronicsRateOperator implements RateOperator {
       coolantTemp,
       coolantDensity,
       relocatedFuelFraction: getRelocatedFuelFraction(n, state),
+      ...getSolidModeratorTemps(n, state),
     });
 
     // Store diagnostics on the evaluated state so displays and logs see the

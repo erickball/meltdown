@@ -539,6 +539,27 @@ export interface CoreBarrelComponent extends ComponentBase {
    *  therefore how long a restart takes; see operators/neutronics.ts.
    *  Absent = the default installed source. */
   startupSourceNps?: number;
+  /**
+   * Solid-moderator temperature feedback (Δρ per K), for a core moderated by
+   * graphite rather than by its coolant. Absent = the lattice model's
+   * fuel-Doppler-plus-coolant-density decomposition, which is a water
+   * reactor's.
+   *
+   * `moderatorTempCoeff` acts on the pebble matrix and is negative (spectrum
+   * hardening cuts thermalization efficiency); `reflectorTempCoeff` acts on
+   * the reflector and is POSITIVE, because heating the over-moderated side
+   * reflector reduces carbon's capture cross-section, so more neutrons
+   * survive there and more are reflected back into the core.
+   *
+   * Specified rather than derived because the lattice model cannot reach the
+   * measured values at the real geometry - see
+   * a stated design basis. The reference temperatures default to the
+   * relevant nodes' initial temperatures, so feedback starts at zero.
+   */
+  moderatorTempCoeff?: number;
+  reflectorTempCoeff?: number;
+  refModeratorTemp?: number;
+  refReflectorTemp?: number;
 }
 
 export interface HeatExchangerComponent extends ComponentBase {

@@ -3650,6 +3650,15 @@ function createNeutronicsFromCore(component: PlantComponent, state?: SimulationS
     fuelTempCoeff,
     coolantTempCoeff,
     coolantDensityCoeff,
+    // Solid-moderator feedback for a graphite-moderated core. Specified on
+    // the component, not derived: the lattice model's decomposition is a
+    // water reactor's (fuel Doppler + coolant density), and a measurement
+    // showed it reaching barely a third of a stated graphite-core value at the
+    // real geometry, with no defensible knob closing the gap: three times the
+    // heavy metal per pebble, or half the graphite at the cost of
+    // going subcritical. So where a design states these coefficients, they
+    // are used rather than derived.
+    ...(state ? solidModeratorFeedback(component, state) : {}),
     latticeParams: latticeParams ?? undefined,
     poisonWorth: latticeParams ? poisonWorth : undefined,
     refFuelTemp,
@@ -3725,6 +3734,95 @@ function createNeutronicsFromCore(component: PlantComponent, state?: SimulationS
   neutronics.reactivityBreakdown = init.breakdown;
 
   return neutronics;
+}
+
+/**
+ * The solid-moderator and reflector feedback a graphite-moderated core
+ * declares, bound to the thermal nodes that carry those temperatures.
+ *
+ * Returns nothing at all unless the component declares the coefficients, so
+ * a water reactor is untouched: its moderator is its coolant, already
+ * carried by the density term.
+ *
+ * The reference temperatures default to the nodes' own initial temperatures,
+ * which is what makes the feedback zero at t=0 - the coefficients are slopes
+ * about the state the preset was built at, so a preset that starts at its
+ * design point starts with no moderator or reflector reactivity and only
+ * departs as the graphite moves.
+ */
+function solidModeratorFeedback(
+  component: PlantComponent, state: SimulationState,
+): {
+  moderatorTempCoeff?: number; reflectorTempCoeff?: number;
+  moderatorNodeId?: string; reflectorNodeIds?: string[];
+  refModeratorTemp?: number; refReflectorTemp?: number;
+} {
+  const v = component as any;
+  if (v.moderatorTempCoeff === undefined && v.reflectorTempCoeff === undefined) return {};
+  const out: ReturnType<typeof solidModeratorFeedback> = {};
+
+  if (v.moderatorTempCoeff !== undefined) {
+    // The pebble matrix. It keeps the `-clad` id for historical reasons (see
+    // createThermalNodesFromCore) but it IS the graphite moderator.
+    const id = `${component.id}-clad`;
+    const node = state.thermalNodes.get(id);
+    if (!node) {
+      throw new Error(
+        `[Factory] Core '${component.id}' declares moderatorTempCoeff but has no solid ` +
+        `moderator node ('${id}'). Only a pebble-bed core builds one; a rod core's ` +
+        `moderator is its coolant.`);
+    }
+    out.moderatorTempCoeff = v.moderatorTempCoeff;
+    out.moderatorNodeId = id;
+    out.refModeratorTemp = v.refModeratorTemp ?? node.temperature;
+  }
+
+  // The reflector is NOT bound here: its thermal nodes are built by
+  // createReflectorThermalNodes, a post-pass that runs after this, so they do
+  // not exist yet. bindReflectorFeedback does it there.
+  if (out.moderatorTempCoeff !== undefined) {
+    console.log(
+      `[Factory] Core '${component.id}' moderator feedback: ` +
+      `${(out.moderatorTempCoeff * 1e5).toFixed(2)} pcm/K off ${out.moderatorNodeId} ` +
+      `(ref ${out.refModeratorTemp?.toFixed(0)} K)`);
+  }
+  return out;
+}
+
+/**
+ * Bind a core's reflector temperature feedback to the reflector nodes, once
+ * those exist. Called from createReflectorThermalNodes, which builds them.
+ *
+ * Separate from solidModeratorFeedback purely because of build order: the
+ * neutronics state is assembled before the reflector post-pass runs, so the
+ * coefficient is declared on the component early and wired to its nodes here.
+ */
+function bindReflectorFeedback(
+  component: PlantComponent, state: SimulationState, ids: string[],
+): void {
+  const v = component as any;
+  if (v.reflectorTempCoeff === undefined) return;
+  const n = state.neutronics;
+  if (!n || n.coreId !== component.id) return;
+  const present = ids.filter(id => state.thermalNodes.has(id));
+  if (present.length === 0) {
+    throw new Error(
+      `[Factory] Core '${component.id}' declares reflectorTempCoeff but none of its reflector ` +
+      `nodes (${ids.join(', ')}) was built. Set reflectorThickness so the reflector exists as ` +
+      `thermal mass, or drop the coefficient.`);
+  }
+  let m = 0, mT = 0;
+  for (const id of present) {
+    const node = state.thermalNodes.get(id)!;
+    m += node.mass; mT += node.mass * node.temperature;
+  }
+  n.reflectorTempCoeff = v.reflectorTempCoeff;
+  n.reflectorNodeIds = present;
+  n.refReflectorTemp = v.refReflectorTemp ?? (m > 0 ? mT / m : undefined);
+  console.log(
+    `[Factory] Core '${component.id}' reflector feedback: ` +
+    `${(v.reflectorTempCoeff * 1e5).toFixed(2)} pcm/K off ${present.join('+')} ` +
+    `(ref ${n.refReflectorTemp?.toFixed(0)} K, ${(m / 1000).toFixed(0)} t)`);
 }
 
 /**
@@ -4860,6 +4958,7 @@ function createReflectorThermalNodes(plantState: PlantState, state: SimulationSt
           density: 7850, thickness: vesselWallNode.characteristicLength,
         });
       }
+      bindReflectorFeedback(component, state, [reflectorId, outerReflectorId]);
       const { shares, escaped } = gammaShellShares(shells);
       for (const { thermalNodeId, share } of shares) {
         if (thermalNodeId !== reflectorId) {
