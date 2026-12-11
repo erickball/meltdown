@@ -23,7 +23,7 @@ import { ConstraintOperator } from '../rk45-solver';
 import { cloneSimulationState } from '../solver';
 import { meltFraction } from './rate-operators';
 import { basematErodedDepth } from './mcci';
-import { MATERIALS, DEFAULT_MATERIAL, type StructuralMaterial } from '../materials';
+import { MATERIALS, DEFAULT_MATERIAL, hotStrengthFactor, rebarHotStrengthFactor, type StructuralMaterial } from '../materials';
 
 /**
  * How many accepted steps a pressure-threshold crossing may stay on probation
@@ -236,6 +236,26 @@ function openFlap(burstState: BurstState, gaugePressure: number, dt: number): nu
  * for the given structural material (default: low-alloy steel, the original
  * behaviour for every component that does not declare one).
  */
+/**
+ * The pressure this wall actually fails at right now (Pa): its cold threshold
+ * knocked down by the strength it has lost to temperature.
+ *
+ * Every failure decision and every break-size calculation goes through here,
+ * so a wall that is too hot to hold its rating fails on the strength it has
+ * rather than the strength it was built with.
+ *
+ * The ONE thing that deliberately does not use this is the creep stress ratio
+ * (see creepRuptureTime below). Larson-Miller's (A, B) constants are fitted to
+ * published rupture stresses normalised by the room-temperature ultimate, and
+ * the correlation's own T term already carries all of the temperature
+ * dependence. Feeding it a derated ratio would count temperature twice and
+ * shorten every creep life in the model - the hot duct most of all.
+ */
+export function effectiveThreshold(burstState: BurstState, isCollapse: boolean): number {
+  const cold = isCollapse ? burstState.collapsePressure : burstState.burstPressure;
+  return cold * (burstState.hotStrengthFactor ?? 1);
+}
+
 export function creepRuptureTime(
   stressRatio: number,
   wallTempK: number,
@@ -285,10 +305,21 @@ export class BurstCheckOperator implements ConstraintOperator {
       // Calculate gauge pressure relative to container (can be positive or negative)
       const gaugePressure = this.getGaugePressure(node, burstState, newState);
 
+      // How hot the wall is, and so how much of its strength it still has.
+      // Once per accepted step, before anything reads a threshold: the
+      // no-metal-node path integrates a first-order lag, so calling it twice
+      // would advance that lag twice.
+      const wallT = (dt !== undefined && dt > 0)
+        ? this.updateWallTemperature(node, burstState, newState, dt)
+        : (burstState.wallTemperature ?? node.fluid.temperature);
+      burstState.hotStrengthFactor = burstState.wallIsRebar
+        ? rebarHotStrengthFactor(wallT)
+        : hotStrengthFactor(burstState.material ?? DEFAULT_MATERIAL, wallT);
+
       // Check for new failure (burst from internal overpressure or collapse from external)
       if (!burstState.isBurst) {
-        const overBurst = gaugePressure > burstState.burstPressure;
-        const overCollapse = -gaugePressure > burstState.collapsePressure;
+        const overBurst = gaugePressure > effectiveThreshold(burstState, false);
+        const overCollapse = -gaugePressure > effectiveThreshold(burstState, true);
         if (overBurst || overCollapse) {
           this.considerRupture(
             burstState, node, newState, config, dt,
@@ -320,8 +351,10 @@ export class BurstCheckOperator implements ConstraintOperator {
           burstState.ruptureCandidate = undefined;
         } else if (dt !== undefined && dt > 0 && gaugePressure > 0) {
           // Creep damage: a hot pressurized wall fails below its burst
-          // pressure given time (SG tube rupture, vessel lower head).
-          const wallT = this.updateWallTemperature(node, burstState, newState, dt);
+          // pressure given time (SG tube rupture, vessel lower head). The
+          // stress ratio is against the COLD burst pressure on purpose - see
+          // effectiveThreshold() on why derating it would double-count
+          // temperature.
           const tRupture = creepRuptureTime(
             gaugePressure / burstState.burstPressure, wallT, burstState.material);
           if (isFinite(tRupture) && tRupture > 0) {
@@ -485,7 +518,7 @@ export class BurstCheckOperator implements ConstraintOperator {
     pressure: number,
     isCollapse: boolean
   ): void {
-    const threshold = isCollapse ? burstState.collapsePressure : burstState.burstPressure;
+    const threshold = effectiveThreshold(burstState, isCollapse);
     const candidate = burstState.ruptureCandidate;
 
     // No dt means a caller that does not step time (a one-shot constraint
@@ -577,7 +610,7 @@ export class BurstCheckOperator implements ConstraintOperator {
       dt: dt ?? null,
       isCollapse,
       gaugePressure,
-      threshold: isCollapse ? burstState.collapsePressure : burstState.burstPressure,
+      threshold: effectiveThreshold(burstState, isCollapse),
       node: {
         mass: node.fluid.mass,
         pressure: node.fluid.pressure,
@@ -673,7 +706,7 @@ export class BurstCheckOperator implements ConstraintOperator {
 
     // Initial break: the flap has not swung yet, so dt = 0. It opens over
     // the following steps, against whatever pressure the venting leaves.
-    const thresholdPressure = isCollapse ? burstState.collapsePressure : burstState.burstPressure;
+    const thresholdPressure = effectiveThreshold(burstState, isCollapse);
     burstState.currentBreakFraction = breakFractionFor(
       burstState, pressure, thresholdPressure, state, config, 0);
 
@@ -700,6 +733,10 @@ export class BurstCheckOperator implements ConstraintOperator {
         pressure: pressure,
         burstPressure: burstState.burstPressure,
         collapsePressure: burstState.collapsePressure,
+        // Both the cold threshold above and what the heat left of it, so a
+        // post-mortem can tell "overpressured" from "went soft"
+        hotStrengthFactor: burstState.hotStrengthFactor,
+        wallTemperature: burstState.wallTemperature,
         isCollapse,
         breakFraction: burstState.currentBreakFraction,
         breakElevation: burstState.breakElevation,
@@ -846,10 +883,10 @@ function updateBreakSize(
   config: BurstConfig,
   dt?: number
 ): void {
-  // Use appropriate threshold based on failure mode
-  const thresholdPressure = burstState.isCollapse
-    ? burstState.collapsePressure
-    : burstState.burstPressure;
+  // Use appropriate threshold based on failure mode, at the strength the
+  // wall has now: a tear in a wall that keeps heating keeps opening, because
+  // the overpressure ratio driving it is measured against a falling threshold.
+  const thresholdPressure = effectiveThreshold(burstState, burstState.isCollapse ?? false);
   let newBreakFraction = breakFractionFor(
     burstState, pressure, thresholdPressure, state, config, dt);
 
