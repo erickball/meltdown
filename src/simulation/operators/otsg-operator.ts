@@ -1904,13 +1904,16 @@ export class OtsgPartitionConstraintOperator implements ConstraintOperator {
         const U1New = m1New * (ev.sections[0].hBar - ev.P * ev.sections[0].vBar);
         node.otsg.m1 = m1New;
         node.otsg.U1 = U1New;
-        node.otsg.uFRef = ev.sat.u_f;
+        // ...which is saturation, unless the tube went solid short of it
+        // (OtsgEval.uTop1).
+        const uRef = ev.uTop1 ?? ev.sat.u_f;
+        node.otsg.uFRef = uRef;
         // Replace, never mutate: the cache and tangent objects are shared by
         // every clone of this state (otsg is spread-copied). The tangent
         // anchor is left alone - its band test reconciles both sides to the
         // anchor's pressure, so re-basing this state does not move it.
         if (node.otsg.partitionCache) {
-          node.otsg.partitionCache = { ...node.otsg.partitionCache, forM1: m1New, forU1: U1New, forUFRef: ev.sat.u_f };
+          node.otsg.partitionCache = { ...node.otsg.partitionCache, forM1: m1New, forU1: U1New, forUFRef: uRef };
         }
       }
       // Refresh the draw-enthalpy cache HERE, where every state passes -

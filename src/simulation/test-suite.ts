@@ -76,6 +76,7 @@ import {
   marchCounterflowGas,
   reconcileSlug,
   slugJoinCap,
+  condenseOntoSlug,
   otsgZoneOverlaps,
   zoneMeanTemp,
 } from './otsg.js';
@@ -1846,6 +1847,152 @@ test('a capped join never claims more energy than the node holds', () => {
       `${(UTotal / 1e6).toFixed(0)} MJ - the leftovers would carry ` +
       `${((UTotal - rec.U1) / 1e6).toFixed(0)} MJ`);
   }
+});
+
+test('steam left with no liquid of its own condenses onto the economizer', () => {
+  // What a pressure rise still owes the economizer once the leftovers' liquid
+  // is gone: the pair is short of the line U1 = m1 (u_a + u_f)/2 that puts its
+  // top at saturation, and the remainder pays at its own mean energy.
+  const sat = saturationAtP(185e5);
+  const uA = 300e3, c = 0.5 * (uA + sat.u_f);
+  const massTotal = 1000, m1 = 990;
+  const withDebt = (short: number, eRem: number) => {
+    const U1 = m1 * (c - short);
+    const UTotal = U1 + (massTotal - m1) * eRem;
+    return { U1, UTotal, out: condenseOntoSlug(m1, U1, uA, sat.u_f, massTotal, UTotal) };
+  };
+
+  // A debt the 10 kg of saturated vapour can cover: the pair lands ON the
+  // line, and what is left of the vapour is still the same vapour.
+  const a = withDebt(5e3, sat.u_g);
+  assert(a.out.m1 > m1 && a.out.m1 < massTotal, `a coverable debt takes part of the remainder, ` +
+    `not ${(a.out.m1 - m1).toFixed(3)} of ${massTotal - m1} kg`);
+  assertClose(a.out.U1, c * a.out.m1, 1e-9 * a.out.U1, 'the economizer reaches the line exactly');
+  assertClose((a.UTotal - a.out.U1) / (massTotal - a.out.m1), sat.u_g, 1e-6 * sat.u_g,
+    'and the remainder is less of the same thing, not something else');
+  assertClose((a.out.m1 - m1) * (sat.u_g - c), m1 * 5e3, 1, 'paid kilogram for kilogram at its own energy');
+
+  // Nothing owed (every uncapped join, every fall): nothing moves.
+  const none = withDebt(0, sat.u_g);
+  assert(none.out.m1 === m1 && none.out.U1 === none.U1, 'a pair already on the line is left alone');
+
+  // A debt past what there is: everything joins, and the pair IS the totals.
+  const all = withDebt(50e3, sat.u_g);
+  assert(all.out.m1 === massTotal && all.out.U1 === all.UTotal,
+    'a remainder that cannot cover the debt joins whole, to the last joule');
+
+  // A remainder colder than the profile's own mean can raise nothing; there
+  // is no vapour to keep apart, and the tube is one liquid. The quantity owed
+  // grows without bound as the remainder cools toward that mean, so the two
+  // cases meet at "all of it".
+  const cold = withDebt(5e3, c - 100e3);
+  assert(cold.out.m1 === massTotal && cold.out.U1 === cold.UTotal, 'a cold liquid remainder joins whole');
+  const barely = withDebt(5e3, c + 1e3);
+  assert(barely.out.m1 === massTotal, 'and one barely warmer than the mean does too');
+});
+
+/** The flooding Xe-100 bundle, in round numbers (turbine shut, feed pump
+ *  forced on, t = 242.6 s): 99.4% of the inventory is economizer, running from
+ *  feed temperature up to saturation at 182 bar, with 24 kg of leftovers at a
+ *  mean quality near one half above it. */
+function floodedBundle(extraFeed = 0) {
+  const uFeed = 308e3;
+  const massTotal = 3928.7 + extraFeed, UTotal = 3957.0e6 + extraFeed * uFeed;
+  const slug = { m1: 3904.4 + extraFeed, U1: 3907.2e6 + extraFeed * uFeed, uFRef: 1705.8e3 };
+  const geom = { tubeVolume: 4.8854, tubeLength: 1, heatArea: 1474.6 };
+  const n = 40;
+  const pin: OtsgWallPin = {
+    zoneTemps: Array.from({ length: n }, (_, k) => 368 + (690 - 368) * k / (n - 1)),
+    hA3Full: 1200 * geom.heatArea, hA1Full: 4000 * geom.heatArea, WSteam: 73.9,
+    liquidNozzles: [{ zone: 0, W: 72.5, h: 329.5e3 }],
+    steamNozzles: [{ zone: n - 1, W: -73.9, h: 0 }],
+  };
+  return { massTotal, UTotal, slug, geom, pin, uFeed };
+}
+
+test('a flooding tube packs: its last steam collapses instead of standing off the pressure', () => {
+  // The transient that could not get through. A bar or two of pressure rise
+  // recruits every drop of the leftovers' liquid into the economizer, and the
+  // join stopped there - leaving 12.6 kg of saturated vapour (0.09 m3) that
+  // nothing could condense, beside 3900 kg of water 700 kJ/kg subcooled. The
+  // volume then fell only as fast as liquid compresses, and no pressure under
+  // the dome's top packed the tube. With the steam allowed to condense onto
+  // the economizer the residual falls straight through.
+  const { massTotal, UTotal, slug, geom } = floodedBundle();
+  const V = geom.tubeVolume;
+  let last = Infinity, crossed = NaN;
+  for (let Pbar = 176; Pbar <= 219; Pbar++) {
+    const r = otsgPartitionAtP(Pbar * 1e5, { massTotal, UTotal, slug, du3: 0, vRatio1: 1.04 });
+    const R = r.Vsum - V;
+    assert(R < last, `the volume the sections want rose with pressure at ${Pbar} bar ` +
+      `(${R.toExponential(3)} m3 over the tube after ${last.toExponential(3)})`);
+    if (last > 0 && R <= 0) crossed = Pbar;
+    last = R;
+    if (Pbar >= 190) {
+      assert(r.m2 + r.m3 < 1e-9, `at ${Pbar} bar ${(r.m2 + r.m3).toFixed(2)} kg still stands outside ` +
+        `an economizer with ${((r.sat.u_f - r.u1) / 1e3).toFixed(0)} kJ/kg of subcooling to condense it`);
+      assert(r.uTop1 < r.sat.u_f, `a tube gone solid at ${Pbar} bar is not saturated at its top`);
+    }
+  }
+  assert(crossed < 195, `the tube packs at ${crossed} bar - expected within a few bar of where ` +
+    `its steam runs out, not at the top of the dome`);
+});
+
+test('a water-solid tube keeps its pressure through the dome top, and keeps answering', () => {
+  // Forcing cold feed into the flooded bundle: once the steam is gone the
+  // pressure is the liquid's own, and it has to go on rising smoothly with
+  // every kilogram - including through the top of the dome, where there is no
+  // saturation left to partition across and none is needed. (Not past the
+  // point where the tube's AVERAGE state turns liquid, ~190 kg in: there the
+  // uniform read takes over, a known seam - see evaluateOtsgPartition.)
+  let lastP = 0, PStart = 182e5, above = false;
+  for (const extra of [0, 2, 5, 10, 20, 40, 60, 100]) {
+    const { massTotal, UTotal, slug, geom, pin, uFeed } = floodedBundle(extra);
+    const ev = evaluateOtsgPartition(massTotal, UTotal, slug, geom, pin, PStart, { hFeed: uFeed });
+    assert(ev.P > lastP, `${extra} kg of extra feed did not raise the pressure: ` +
+      `${(ev.P / 1e5).toFixed(2)} bar after ${(lastP / 1e5).toFixed(2)}`);
+    assert(ev.P - lastP < 60e5 || lastP === 0, `the pressure stepped ${((ev.P - lastP) / 1e5).toFixed(0)} bar ` +
+      `between fills (${(lastP / 1e5).toFixed(1)} -> ${(ev.P / 1e5).toFixed(1)} bar at +${extra} kg)`);
+    const Vs = ev.sections.reduce((acc, sec) => acc + sec.volume, 0);
+    assert(Math.abs(Vs / geom.tubeVolume - 1) < 1e-5,
+      `the sections occupy ${Vs.toFixed(5)} m3 of a ${geom.tubeVolume} m3 tube at +${extra} kg`);
+    assert(ev.regime === 'flooded' && ev.sections[2].mass === 0, `+${extra} kg: a water-solid tube is ` +
+      `'${ev.regime}' with ${ev.sections[2].mass.toFixed(2)} kg of steam`);
+    // The implicit pressure solve steers on this; without it a solid tube is
+    // handed the bulk state's two-phase softness.
+    assert(ev.tangent !== undefined && ev.tangent.dPdm > 0.1e5 && ev.tangent.dPdm < 3e5,
+      `+${extra} kg: dP/dm is ${ev.tangent ? (ev.tangent.dPdm / 1e5).toFixed(3) + ' bar/kg' : 'missing'} ` +
+      `on a solid tube - expected a fraction of a bar to a couple of bar per kilogram`);
+    if (ev.P > P_CRITICAL) above = true;
+    lastP = ev.P;
+    PStart = ev.P;
+  }
+  assert(above, `100 kg of extra feed left the tube at ${(lastP / 1e5).toFixed(0)} bar - ` +
+    `expected it squeezed past the critical pressure`);
+});
+
+test('re-basing a tube that went solid does not move it', () => {
+  // The constraint writes the solved economizer back as the ledger. For a
+  // tube short of saturation at its top the reference it writes has to be
+  // that top - re-basing to saturation tells the next evaluation the hot end
+  // warmed to it, the refitted profile spreads, and the same tube reads a
+  // different pressure the second time it is asked.
+  const { massTotal, UTotal, slug, geom, pin } = floodedBundle(20);
+  const ev = evaluateOtsgPartition(massTotal, UTotal, slug, geom, pin, 182e5);
+  assert(ev.uTop1 !== undefined && ev.uTop1 < ev.sat.u_f,
+    'the over-packed bundle should be solid and short of saturation at its top');
+  const m1 = ev.sections[0].mass;
+  const rebased = { m1, U1: m1 * (ev.sections[0].hBar - ev.P * ev.sections[0].vBar), uFRef: ev.uTop1 };
+  const again = evaluateOtsgPartition(massTotal, UTotal, rebased, geom, pin, ev.P, { hFeed: 308e3 });
+  assertClose(again.P, ev.P, 0.2e5, 'the re-based ledger solves to the same pressure');
+  assertClose(again.sections[0].mass, m1, 1e-6 * m1, 'and the same economizer');
+  // The re-based pair IS the node's totals, so heating the node alone leaves
+  // energy with no mass to carry it. That energy is the liquid's; reading it
+  // as a sliver of impossible steam left the solid tube with no tangent.
+  assert(again.tangent !== undefined && again.tangent.dPdm > 0.1e5 && again.tangent.dPdU > 0,
+    `a re-based solid tube has ${again.tangent
+      ? `dP/dm ${(again.tangent.dPdm / 1e5).toFixed(3)} bar/kg, dP/dU ${(again.tangent.dPdU * 1e11).toFixed(3)} bar/MJ`
+      : 'no pressure tangent'} - feed and heat both have to raise its pressure`);
 });
 
 test('the boundary move is continuous through no-change', () => {
