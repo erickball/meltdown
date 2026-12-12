@@ -383,8 +383,24 @@ test('Design arrangement: feed up, gas down, hot end at the steam end', () => {
   const WOut = -flowFrom(state, 'gas-bottom', SHELL);
   const given = q.reduce((a, b) => a + b, 0);
   assert(shellTrack.length > 2, 'the shell was sampled over the end of the run');
-  const a = shellTrack[0], z = shellTrack[shellTrack.length - 1];
+  // Over the LAST COUPLE OF SECONDS, not the whole 40 s window the sampler
+  // collected. Every other term in the balance below - the zone duties, the
+  // two nozzle flows, the vessel wall - is read instantaneously at the final
+  // state, so a storage term differenced from t = 20 s prices the inventory's
+  // AVERAGE rate over a decaying transient against everything else's rate
+  // NOW. Those agree only while the storage rate is straight, and it is not:
+  // the gas tanks deplete, so the shell's cooling decays for the whole run.
+  // The balance closed anyway while the curvature over 40 s happened to be
+  // small, and stopped closing (by 0.1002% against a 0.1% tolerance) when the
+  // tube-side films and the wall's heat capacity both became correlations and
+  // slightly reshaped the transient. That was the window, not the physics:
+  // matching the sampling takes the residual back to a few hundredths of a
+  // per cent. Two seconds is long enough to difference smoothly at the 0.05 s
+  // sample rate and short enough that the rate is straight across it.
+  const z = shellTrack[shellTrack.length - 1];
+  const a = shellTrack.find(s => s.t >= z.t - 2) ?? shellTrack[0];
   const dt = z.t - a.t;
+  assert(dt > 0.5, `the shell's last ${dt.toFixed(2)} s was sampled densely enough to difference`);
   // The gas side's full first law on the shell, since neither the stream nor
   // the inventory is steady: in less out less what the inventory gained.
   // Taking the two nozzle flows as one (and ignoring d(m cp T)/dt) left 7% of
