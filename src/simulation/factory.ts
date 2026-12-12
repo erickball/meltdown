@@ -5984,7 +5984,15 @@ function createPebbleSpillNodes(plantState: PlantState, state: SimulationState):
       regionNodeId: string;
       shells: Array<{ matrixNodeId: string; fuelNodeId: string }>;
     }> = [];
-    const SEED = 1; // kg of matrix for the WHOLE heap; zero mass breaks dT/dt
+    // kg of matrix PER SHELL, not per heap. The seed exists only because a
+    // zero-mass node has no dT/dt, and arriving pebbles mix into it at
+    // dT/dt = m_dot cp (T_in - T)/C - which gets stiffer the lighter the
+    // receiving node is. Dividing one heap's seed across the shells made each
+    // one N times lighter than the single lumped heap used to be, and a 1 kg
+    // node taking 8 kg/s has a 0.1 s time constant that drags the whole
+    // plant's timestep down with it. Per shell keeps each node's capacity
+    // where it was before the heap was nodalised.
+    const SEED = 1;
     const N = heapShellCount();
     for (const regionId of regions) {
       const region = state.flowNodes.get(regionId)!;
@@ -6002,7 +6010,7 @@ function createPebbleSpillNodes(plantState: PlantState, state: SimulationState):
           id: heapId,
           label: `${component.label || 'Core'} spilled pebbles (${where})`,
           temperature: region.fluid.temperature,
-          mass: SEED * share,
+          mass: SEED,
           // Reference for this shell's mass-scaled paths: a heap holding the
           // whole bed gives each shell its share of the bed's conductance
           initialMass: matrix.mass * share,
@@ -6043,7 +6051,7 @@ function createPebbleSpillNodes(plantState: PlantState, state: SimulationState):
           id: heapFuelId,
           label: `${component.label || 'Core'} spilled pebble kernels (${where})`,
           temperature: region.fluid.temperature,
-          mass: SEED * share * fuel.mass / matrix.mass,
+          mass: SEED * fuel.mass / matrix.mass,
           specificHeat: fuel.specificHeat,
           thermalConductivity: fuel.thermalConductivity,
           characteristicLength: fuel.characteristicLength,
