@@ -633,6 +633,77 @@ export function gapConductance(
  * consistent: the pellet term is the one that carries the average-to-surface
  * drop, so the surface is not being asked for twice.
  */
+/**
+ * How a wall is divided through its thickness, as node thicknesses from the
+ * WETTED FACE inward (m).
+ *
+ * A wall lumped into one node is isothermal, so its far face is as hot as the
+ * face the fluid touches and its whole mass is available to the transient
+ * instantly. For thin metal that is true enough. For a shielding wall it is
+ * badly wrong in the direction that matters: heat diffuses into concrete at
+ * sqrt(alpha t), which is 21 mm in ten minutes and 250 mm in a day, so a 2.1 m
+ * wall lumped whole is credited with far more sink than it has, holds its
+ * surface artificially cold, and over-removes heat from the room it encloses.
+ *
+ * The criterion for segmenting at all is the wall's own diffusion, not a
+ * picked thickness: a wall no thicker than what diffuses into it over
+ * `referenceSeconds` participates fully anyway, so one node is exact and it
+ * gets one. Above that it is divided geometrically from the wetted face - a
+ * thin skin that can follow a fast transient, doubling inward to the bulk that
+ * cannot. That shape is the standard one for a semi-infinite solid: the
+ * gradient is steepest at the surface and flattens with depth, so
+ * equal-thickness nodes would waste resolution deep and lack it where it is
+ * needed.
+ *
+ * `referenceSeconds` and `surfaceSeconds` are DISCRETISATION parameters, not
+ * physics: they set how fine the mesh is, and the answer converges as they
+ * shrink rather than changing character. 3600 s is the duration of transient
+ * these scenarios run for; 10 s resolves the fast end of one while keeping the
+ * surface node's own time constant (dx^2/alpha) comfortably above the solver's
+ * 1 s maximum step, so segmenting costs node count and not step size.
+ *
+ * Thin metal is left alone on purpose. A 95 mm RPV wall or a 50 mm tank wall
+ * diffuses right through in minutes, so those stay single nodes and nothing
+ * calibrated against them moves.
+ */
+export function wallSegmentThicknesses(
+  thickness: number,
+  material: SolidMaterial,
+  temperatureK: number,
+  referenceSeconds = 3600,
+  surfaceSeconds = 10,
+): number[] {
+  if (!(thickness > 0)) {
+    throw new Error(
+      `[SolidProperties] wall segmentation asked for a ${thickness} m wall - a wall ` +
+      `with no thickness has nothing to divide.`);
+  }
+  const alpha = solidThermalConductivity(material, temperatureK) /
+    (SOLID_DENSITY[material] * solidSpecificHeat(material, temperatureK));
+  // Everything within reach over the reference transient: one node is exact
+  if (thickness <= Math.sqrt(alpha * referenceSeconds)) return [thickness];
+
+  // Resolve finely only as deep as the heat actually gets over the reference
+  // transient, then carry everything beyond it as ONE node. That last node is
+  // not a shortcut: past the penetration depth the wall genuinely is
+  // isothermal and barely participates - it sits at its initial temperature
+  // acting as the far-field boundary - so splitting it buys nothing and costs
+  // a thermal node per slice on every wall in the plant. Measured on
+  // xe100-chute, slices past the fifth did not move by a millikelvin in 600 s.
+  const penetration = Math.sqrt(alpha * referenceSeconds);
+  const out: number[] = [];
+  let depth = 0;
+  let dx = Math.sqrt(alpha * surfaceSeconds);
+  while (depth < penetration && thickness - depth > 2 * dx) {
+    out.push(dx);
+    depth += dx;
+    dx *= 2;
+  }
+  const rest = thickness - depth;
+  if (rest > 0) out.push(rest);
+  return out;
+}
+
 export function fuelPinConductance(
   pelletRadius: number,
   cladThickness: number,

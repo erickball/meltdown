@@ -46,6 +46,7 @@ import { resolveMaterial, MATERIALS, type StructuralMaterial } from './materials
 import {
   solidSpecificHeat, solidThermalConductivity, solidNodeProperties, SOLID_DENSITY,
   defaultFuelGap, type FuelGap, type SolidMaterial,
+  wallSegmentThicknesses,
 } from './solid-properties';
 import { designStress, designCodeFor, jointEfficiency, componentWall, hxShellWall, hxTubeWall, crossVesselInsulation } from './wall-sizing';
 import { NBG_18, A3_3 } from './graphite';
@@ -5933,10 +5934,15 @@ function createWallThermalNodes(plantState: PlantState, state: SimulationState):
     }
     if (area <= 0 || thickness <= 0) continue;
 
-    // Buildings are concrete with a steel liner; on transient timescales
-    // only the liner plus the first ~decimeter of concrete participates
-    // (diffusing into 1.1 m of concrete takes days), so cap the thermal
-    // thickness rather than crediting the full wall as an instant sink.
+    // The wall carries its WHOLE thickness now, divided into nodes through it
+    // (wallSegmentThicknesses). It used to be lumped into one node with the
+    // thermal thickness capped at 0.1 m, which was a stand-in for the same
+    // physics: heat only reaches so far into concrete on transient
+    // timescales, so crediting 2.1 m of it as one isothermal sink was wrong.
+    // The cap was the right instinct and the wrong mechanism - it fixed how
+    // MUCH mass participates but still held the whole of it at one
+    // temperature, so the surface could not heat and the far face could not
+    // stay cool. Segmenting gets both, and drops the 0.1 m.
     let mass: number;
     let cp: number;
     let conductivity: number;
@@ -5956,7 +5962,6 @@ function createWallThermalNodes(plantState: PlantState, state: SimulationState):
       // building-wall rework, which makes it required, is not on master), so
       // the 5% default master already used is kept.
       const steelFrac = comp.steelFraction ?? 0.05;
-      const effThickness = Math.min(thickness, 0.1);
       const steelRho = steelFrac * SOLID_DENSITY['carbon-steel'];
       const concreteRho = (1 - steelFrac) * SOLID_DENSITY['concrete'];
       const rhoEff = steelRho + concreteRho;
@@ -5965,7 +5970,7 @@ function createWallThermalNodes(plantState: PlantState, state: SimulationState):
       conductivity = 1 / (
         steelFrac / solidThermalConductivity('carbon-steel', startTemperature) +
         (1 - steelFrac) / solidThermalConductivity('concrete', startTemperature));
-      mass = area * effThickness * rhoEff;
+      mass = area * thickness * rhoEff;
     } else {
       wallMaterial = 'carbon-steel';
       mass = area * thickness * SOLID_DENSITY['carbon-steel'];
@@ -5992,28 +5997,59 @@ function createWallThermalNodes(plantState: PlantState, state: SimulationState):
       }
     }
 
-    state.thermalNodes.set(`${id}-wall`, {
-      id: `${id}-wall`,
-      label: `${component.label || id} wall`,
-      temperature: startTemperature,
-      mass,
-      specificHeat: cp,
-      thermalConductivity: conductivity,
-      ...(wallMaterial ? {
-        specificHeatModel: wallMaterial,
-        conductivityModel: wallMaterial,
-      } : {}),
-      characteristicLength: thickness,
-      surfaceArea: area,
-      heatGeneration: 0,
-      maxTemperature: isBuilding ? 1500 : 1700,
+    // Divide the wall through its thickness. A composite building wall has no
+    // single material, so it is meshed on the conductivity and capacity the
+    // mixing rule above gave it; everything else on its own metal.
+    const segments = isBuilding
+      ? wallSegmentThicknesses(thickness, 'concrete', startTemperature)
+      : wallSegmentThicknesses(thickness, wallMaterial!, startTemperature);
+    // The outermost slice keeps whatever the rest did not take, so the masses
+    // sum to the wall and a stated steel weight stays honoured exactly.
+    const segmentIds = segments.map((_, i) => i === 0 ? `${id}-wall` : `${id}-wall-${i + 1}`);
+    if (segments.length > 1) {
+      console.log(`[Factory] ${id}: wall divided into ${segments.length} nodes through its ` +
+        `${(thickness * 1000).toFixed(0)} mm (` +
+        `${segments.map(s => (s * 1000).toFixed(1)).join('/')} mm from the wetted face)`);
+    }
+    segments.forEach((dx, i) => {
+      state.thermalNodes.set(segmentIds[i], {
+        id: segmentIds[i],
+        label: segments.length === 1
+          ? `${component.label || id} wall`
+          : `${component.label || id} wall ${i + 1}/${segments.length}`,
+        temperature: startTemperature,
+        mass: mass * dx / thickness,
+        specificHeat: cp,
+        thermalConductivity: conductivity,
+        ...(wallMaterial ? {
+          specificHeatModel: wallMaterial,
+          conductivityModel: wallMaterial,
+        } : {}),
+        characteristicLength: dx,
+        // Only the faces that touch a fluid convect; the area is carried on
+        // every node because the renderer and the checks read it, but the
+        // convection connections below are made to the end nodes alone.
+        surfaceArea: area,
+        heatGeneration: 0,
+        maxTemperature: isBuilding ? 1500 : 1700,
+      });
+      // Conduction to the slice outside this one: half of each in series
+      if (i > 0) {
+        const span = 0.5 * (segments[i - 1] + dx);
+        state.thermalConnections.push({
+          id: `conduction-${segmentIds[i - 1]}-${segmentIds[i]}`,
+          fromNodeId: segmentIds[i - 1],
+          toNodeId: segmentIds[i],
+          conductance: conductivity * area / span,
+        });
+      }
     });
 
-    // Inner face: wall <-> own fluid
+    // Inner face: the WETTED slice <-> own fluid
     if (innerFaceWetted) {
       state.convectionConnections.push({
         id: `convection-${id}-wall`,
-        thermalNodeId: `${id}-wall`,
+        thermalNodeId: segmentIds[0],
         flowNodeId: id,
         surfaceArea: area,
         characteristicDiameter: faceDiameter,
@@ -6043,7 +6079,7 @@ function createWallThermalNodes(plantState: PlantState, state: SimulationState):
       : 'atmosphere';
     state.convectionConnections.push({
       id: `convection-${id}-wall-outer`,
-      thermalNodeId: `${id}-wall`,
+      thermalNodeId: segmentIds[segmentIds.length - 1],
       flowNodeId: outerFluid,
       surfaceArea: area,
       characteristicDiameter: faceDiameter,

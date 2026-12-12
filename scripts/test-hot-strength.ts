@@ -28,6 +28,7 @@ import {
   hotStrengthFactor, interpolateHotStrength, rebarHotStrengthFactor, MATERIALS,
   modulusRetentionFactor, yieldRetentionFactor,
 } from '../src/simulation/materials';
+import { wallSegmentThicknesses } from '../src/simulation/solid-properties';
 import type { SimulationState } from '../src/simulation/types';
 
 let failures = 0;
@@ -502,6 +503,55 @@ console.log('\nBLOWOUT PANELS');
     check(out.components.valves.get('pnl-1')!.blowoutOpen === true,
       'a reverse differential opens it as well');
   }
+}
+
+console.log('\nWALL SEGMENTATION THROUGH THICKNESS');
+{
+  const sum = (a: number[]) => a.reduce((s, v) => s + v, 0);
+
+  // Thin metal diffuses right through on these timescales, so one node is
+  // exact and must stay one node - nothing calibrated against an RPV or a
+  // tank wall may move because buildings needed meshing.
+  for (const [label, t] of [['SG tube', 0.0045], ['tank wall', 0.05], ['RPV shell', 0.095]] as [string, number][]) {
+    const s = wallSegmentThicknesses(t, 'carbon-steel', 500);
+    check(s.length === 1, `${label} stays a single node`, `got ${s.length}`);
+  }
+
+  // A shielding wall must not be: lumped whole it is isothermal, which is the
+  // error this exists to remove.
+  const cavity = wallSegmentThicknesses(2.1, 'concrete', 350);
+  check(cavity.length > 1, 'a 2.1 m concrete wall is divided', `got ${cavity.length}`);
+  check(Math.abs(sum(cavity) - 2.1) < 1e-9,
+    'and its slices add back up to the wall', `got ${sum(cavity)}`);
+  check(cavity[0] < 0.01,
+    'with a skin thin enough to follow a fast transient',
+    `first slice ${(cavity[0] * 1000).toFixed(1)} mm`);
+  check(cavity[cavity.length - 1] > 0.5 * 2.1,
+    'and the far field carried as one node, since it never moves',
+    `last slice ${(cavity[cavity.length - 1] * 1000).toFixed(0)} mm`);
+
+  // Monotonically coarsening outward: resolution belongs at the surface,
+  // where the gradient is
+  let coarsens = true;
+  for (let i = 1; i < cavity.length - 1; i++) if (cavity[i] < cavity[i - 1]) coarsens = false;
+  check(coarsens, 'slices coarsen outward, never the reverse');
+
+  // Conservation across materials and thicknesses, including the awkward
+  // sizes either side of the single-node criterion
+  for (const material of ['concrete', 'carbon-steel'] as const) {
+    for (const t of [0.01, 0.05, 0.1, 0.2, 0.45, 1.0, 2.1, 8.5]) {
+      const s = wallSegmentThicknesses(t, material, 400);
+      check(Math.abs(sum(s) - t) < 1e-9 && s.every(x => x > 0),
+        `${material} ${t} m: ${s.length} positive slices spanning the wall`,
+        `sum ${sum(s)}`);
+    }
+  }
+
+  // A wall with no thickness has nothing to divide - refuse rather than
+  // return an empty mesh that would silently drop the wall
+  let threw = '';
+  try { wallSegmentThicknesses(0, 'concrete', 300); } catch (e) { threw = (e as Error).message; }
+  check(threw.includes('nothing to divide'), 'a zero-thickness wall is refused');
 }
 
 console.log(`\n${failures === 0 ? 'ALL CHECKS PASSED' : `${failures} CHECK(S) FAILED`}`);
