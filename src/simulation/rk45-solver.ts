@@ -21,7 +21,7 @@ import { SimulationState, SolverMetrics, ErrorContributor, PressureSolverConfig,
 import { cloneSimulationState } from './solver';
 import { PressureSolver } from './operators/pressure-solver';
 import { stampStiffOtsgTubes, completeStiffOtsgTubes } from './operators/otsg-operator';
-import { type GasComposition, ALL_GAS_SPECIES, emptyGasComposition, totalMass as ncgTotalMass, totalMoles as ncgTotalMoles, mixtureCv as ncgMixtureCv } from './gas-properties';
+import { type GasComposition, ALL_GAS_SPECIES, emptyGasComposition, totalMass as ncgTotalMass, totalMoles as ncgTotalMoles, mixtureEnergy as ncgMixtureEnergy } from './gas-properties';
 import { MODEL_MIN_TEMPERATURE, modelMinPressure, minimumSpecificEnergy, distanceToSaturationLine } from './water-properties';
 import { nodeWaterSpecificEnergy } from './operators/connection-hydraulics';
 import { exchangeLegs } from './operators/exchange-flow';
@@ -33,7 +33,7 @@ import { exchangeLegs } from './operators/exchange-flow';
 function gasEnergyFloor(ncg: GasComposition | undefined): number {
   if (!ncg) return 0;
   const n = ncgTotalMoles(ncg);
-  return n > 0 ? n * ncgMixtureCv(ncg) * MODEL_MIN_TEMPERATURE : 0;
+  return n > 0 ? ncgMixtureEnergy(ncg, MODEL_MIN_TEMPERATURE) : 0;
 }
 
 // ============================================================================

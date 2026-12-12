@@ -99,7 +99,12 @@
 
 import { SimulationState } from '../types';
 import { RateOperator, StateRates, createZeroRates } from '../rk45-solver';
-import { emptyGasComposition, totalMoles, H2_FLAMMABILITY } from '../gas-properties';
+import {
+  emptyGasComposition, totalMoles, H2_FLAMMABILITY,
+  speciesEnergy, gasParticipant, reactionEnergyRelease,
+} from '../gas-properties';
+import { waterVaporParticipant } from '../graphite';
+import { steamSpecificEnergy } from './connection-hydraulics';
 import { nodeGasVolume } from '../mixture-properties';
 
 /** Smooth logistic gate: ~0 below (x0 - few*width), ~1 above (x0 + few*width) */
@@ -150,10 +155,23 @@ const THIRD_BODY_EFFICIENCY: Record<string, number> = {
 export class HydrogenCombustionRateOperator implements RateOperator {
   name = 'HydrogenCombustion';
 
-  /** Constant-volume heat of reaction per mol H2 (vapor product) */
-  private static readonly DELTA_U = 240e3;         // J/mol H2
-  /** Constant-volume heat of reaction per mol CO */
-  private static readonly DELTA_U_CO = 280e3;      // J/mol CO
+  /**
+   * Chemical release per mol H2, H2 + 1/2 O2 -> H2O(g), DERIVED from
+   * formation enthalpies. Comes out near 276 kJ/mol rather than the 240 this
+   * carried before, because 240 was doing double duty: it was the reaction
+   * energy MINUS the energy needed to bring the product steam up from its
+   * reference state, which the operator did not book separately. Now that
+   * the product steam is created holding what the steam tables say, the
+   * constant is the pure chemistry.
+   */
+  private static readonly DELTA_U = reactionEnergyRelease(
+    [gasParticipant('H2', 1), gasParticipant('O2', 0.5)],
+    [waterVaporParticipant(1)]);
+  /** Chemical release per mol CO, CO + 1/2 O2 -> CO2. Derived; ~283 kJ/mol
+   *  against the 280 this used to carry. */
+  private static readonly DELTA_U_CO = reactionEnergyRelease(
+    [gasParticipant('CO', 1), gasParticipant('O2', 0.5)],
+    [gasParticipant('CO2', 1)]);
   /** CO lower flammability limit in air (dry CO ~12.5%) */
   private static readonly CO_LOWER_LIMIT = 0.125;
   /** CO burns ~3x slower than H2 (flame-speed ratio, moist CO) */
@@ -279,9 +297,31 @@ export class HydrogenCombustionRateOperator implements RateOperator {
       nodeRates.dNcg.CO -= rCO;
       nodeRates.dNcg.CO2 += rCO;
       nodeRates.dNcg.O2 -= (rH2 + rCO) / 2;
-      nodeRates.dMass += rH2 * HydrogenCombustionRateOperator.H2O_MOLAR_MASS;
-      nodeRates.dEnergy += rH2 * HydrogenCombustionRateOperator.DELTA_U +
-        rCO * HydrogenCombustionRateOperator.DELTA_U_CO;
+      const waterRate = rH2 * HydrogenCombustionRateOperator.H2O_MOLAR_MASS;
+      nodeRates.dMass += waterRate;
+
+      // Everything here happens inside ONE node, so the only thing that has
+      // to be booked is the chemical release plus the difference between what
+      // the destroyed and created species hold. The moles removed leave their
+      // energy behind (the NCG/water split re-attributes it), so that energy
+      // has to come back out; the product steam joins the water inventory and
+      // must arrive holding what the steam tables say it holds at T, rather
+      // than being heated "out of the release" as a hard-coded DELTA_U used
+      // to arrange. Species energies come from the same caloric model the
+      // node reads its temperature back from, so the books close exactly.
+      const T = node.fluid.temperature;
+      const consumed =
+        rH2 * speciesEnergy('H2', T) +
+        rCO * speciesEnergy('CO', T) +
+        (rH2 + rCO) / 2 * speciesEnergy('O2', T);
+      const created =
+        rCO * speciesEnergy('CO2', T) +
+        waterRate * steamSpecificEnergy(node);
+
+      nodeRates.dEnergy +=
+        rH2 * HydrogenCombustionRateOperator.DELTA_U +
+        rCO * HydrogenCombustionRateOperator.DELTA_U_CO +
+        created - consumed;
       rates.flowNodes.set(id, nodeRates);
     }
 

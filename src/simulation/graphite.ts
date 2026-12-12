@@ -1,3 +1,8 @@
+import {
+  T_REF, gasParticipant, reactionEnergyRelease, type ReactionParticipant,
+} from './gas-properties';
+import { saturatedVaporEnergy } from './water-properties';
+
 /**
  * Graphite material properties and packed-bed effective conductivity.
  *
@@ -141,6 +146,37 @@ export function graphiteSpecificHeat(T: number): number {
     1.43688e9 / (T * T * T * T);
   return 4184 * cp_cal;
 }
+
+/**
+ * Sensible energy of graphite (J/kg) at T, measured from T_REF - the exact
+ * analytic integral of graphiteSpecificHeat.
+ *
+ * This is NOT cp(T)*T. Graphite's cp rises steeply (roughly 710 J/kg-K cold
+ * to ~2000 at 2000 K), so cp(T)*T overstates the integral by ~70% at 1500 K.
+ * Anything that moves graphite MASS across a boundary needs the integral: a
+ * thermal node's mass and temperature are separate states, so dropping its
+ * mass at fixed temperature parts with exactly this much energy per kg, and
+ * the carbon leaving an oxidation reaction has to be credited the same
+ * number or the books do not close.
+ *
+ * The correlation carries 1/T through 1/T^4 terms and is only valid above
+ * ~250 K, so the integral is anchored at T_REF (shared with gas-properties,
+ * so every caloric scale in the model has one anchor) rather than at zero.
+ * That is a choice of reference, not an approximation: the reaction energetics
+ * absorb it (see REACTION ENERGETICS in gas-properties).
+ */
+export function graphiteSensibleEnergy(T: number): number {
+  // integral of (a + b T + c/T + d/T^2 + e/T^3 + f/T^4) dT, in cal/g
+  const F = (t: number) =>
+    0.54212 * t -
+    2.42667e-6 * t * t / 2 -
+    90.2725 * Math.log(t) +
+    43449.3 / t -
+    1.59309e7 / (2 * t * t) +
+    1.43688e9 / (3 * t * t * t);
+  return 4184 * (F(T) - F(T_REF));
+}
+
 
 /**
  * Thermal conductivity of graphite (W/m-K) at temperature T.
@@ -490,13 +526,52 @@ export function coFraction(T_K: number): number {
 export function reactionHeatPerCarbon(oxidant: GraphiteOxidant, T_K: number): number {
   switch (oxidant) {
     case 'O2': {
+      // C + (2-f)/2 O2 -> f CO + (1-f) CO2. The only temperature dependence
+      // is the CO/CO2 split; the heats themselves are formation differences.
       const f = coFraction(T_K);
-      return f * 110.5e3 + (1 - f) * 393.5e3;
+      return reactionEnergyRelease(
+        [GRAPHITE_PARTICIPANT(1), gasParticipant('O2', (2 - f) / 2)],
+        [gasParticipant('CO', f), gasParticipant('CO2', 1 - f)]);
     }
-    case 'H2O': return -131.3e3;
-    case 'CO2': return -172.5e3;
+    case 'H2O':
+      return reactionEnergyRelease(
+        [GRAPHITE_PARTICIPANT(1), waterVaporParticipant(1)],
+        [gasParticipant('CO', 1), gasParticipant('H2', 1)]);
+    case 'CO2':
+      return reactionEnergyRelease(
+        [GRAPHITE_PARTICIPANT(1), gasParticipant('CO2', 1)],
+        [gasParticipant('CO', 2)]);
   }
 }
+
+/**
+ * Graphite as a reaction participant. Carbon's reference state IS graphite,
+ * so its formation enthalpy is zero by definition, and graphiteSensibleEnergy
+ * is zero at T_REF by construction - so both terms vanish and the solid
+ * contributes nothing to the chemical release. Spelled out rather than
+ * omitted, because "both terms are zero" is a fact about the reference
+ * choice and not an accident.
+ */
+function GRAPHITE_PARTICIPANT(moles: number): ReactionParticipant {
+  return { moles, formationEnthalpy: 0, storedEnergyAtRef: 0 };
+}
+
+/**
+ * Water vapour as a reaction participant. Its node stores it on the steam
+ * tables' scale, whose zero is liquid at the triple point, so the stored
+ * energy at T_REF is the saturated vapour's - which is mostly the latent heat
+ * of vaporisation. That is real energy, not a reference artefact, and
+ * subtracting it here is what puts steam on the same footing as the gases.
+ */
+export function waterVaporParticipant(moles: number): ReactionParticipant {
+  return {
+    moles,
+    formationEnthalpy: -241830,        // H2O(g), CODATA
+    storedEnergyAtRef: M_H2O * saturatedVaporEnergy(T_REF),
+  };
+}
+
+const M_H2O = 0.018015;  // kg/mol
 
 /**
  * Moles of oxidant consumed per mole of carbon. Oxygen is the only one that

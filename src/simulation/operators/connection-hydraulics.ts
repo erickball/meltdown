@@ -26,8 +26,8 @@ import {
   steamNcgSoundSpeed,
   ncgCriticalFluxFactor,
   steamNcgCriticalFluxFactor,
-  mixtureCp,
-  mixtureCv,
+  mixtureEnergy,
+  steamIdealEnergy,
   R_GAS,
   STEAM_IN_GAS_CP,
 } from '../gas-properties';
@@ -734,7 +734,10 @@ export function nodeGasEnthalpy(node: FlowNode): number {
   const ncg = node.fluid.ncg;
   if (!ncg) return 0;
   const n = totalMoles(ncg);
-  return n > 0 ? n * mixtureCp(ncg) * node.fluid.temperature : 0;
+  // U(T) + n R T. Cp depends on temperature, so n*Cp(T)*T is NOT the
+  // enthalpy integral - the caloric model's own U is.
+  const T = node.fluid.temperature;
+  return n > 0 ? mixtureEnergy(ncg, T) + n * R_GAS * T : 0;
 }
 
 /**
@@ -757,7 +760,7 @@ export function nodeWaterSpecificEnergy(node: FlowNode): number {
   }
   const ncg = f.ncg;
   const n = ncg ? totalMoles(ncg) : 0;
-  const gasEnergy = n > 0 ? n * mixtureCv(ncg!) * f.temperature : 0;
+  const gasEnergy = n > 0 ? mixtureEnergy(ncg!, f.temperature) : 0;
   return (f.internalEnergy - gasEnergy) / f.mass;
 }
 
@@ -774,10 +777,29 @@ export function nodeWaterSpecificEnergy(node: FlowNode): number {
  * which ran up to ~40% low at the temperatures they actually matter at.
  */
 export function steamSpecificEnergy(node: FlowNode): number {
-  return node.fluid.phase === 'two-phase'
-    ? saturatedVaporEnergy(node.fluid.temperature)
-    : nodeWaterSpecificEnergy(node);
+  const f = node.fluid;
+  // Two-phase: the vapour over a pool is saturated, and u_g is exact.
+  if (f.phase === 'two-phase') return saturatedVaporEnergy(f.temperature);
+  // Any water at all: it IS the vapour, so the node's own split is its u, and
+  // using the node's own number is what makes the exchange leave the rest of
+  // the node where it was.
+  if (f.mass > 0) return nodeWaterSpecificEnergy(node);
+  // A DRY node. This is not a fallback - it is the only defined answer, and
+  // it comes up for real: combustion makes steam in a gas space that holds
+  // none yet, so there is no water state to read and the question is simply
+  // "what does a mole of steam at T hold?". Ideal-gas water from the same
+  // harmonic-oscillator model every other gas uses, anchored on the steam
+  // tables' own saturated-vapour value at the triple point so it lands on
+  // their scale rather than a parallel one.
+  return STEAM_TRIPLE_ENERGY +
+    (steamIdealEnergy(f.temperature) - steamIdealEnergy(T_TRIPLE_K)) / M_H2O;
 }
+
+const T_TRIPLE_K = 273.16;
+const M_H2O = 0.018015;
+/** The steam tables' own u_g at the triple point, J/kg - the anchor that puts
+ *  ideal-gas steam on the same scale as everything else water-side. */
+const STEAM_TRIPLE_ENERGY = saturatedVaporEnergy(T_TRIPLE_K);
 
 /**
  * Specific enthalpy (J/kg of WATER) of the water one zone of `node` delivers.
@@ -875,7 +897,9 @@ export function zoneDrawEnthalpy(
   const w = zoneWaterShare(node, zone);
   if (w >= 1) return zoneWaterEnthalpy(node, zone, comp);
   const ncg = node.fluid.ncg!;
-  const hGas = totalMoles(ncg) * mixtureCp(ncg) * drawGasTemperature(node, comp) / ncgTotalMass(ncg);
+  const T_gas = drawGasTemperature(node, comp);
+  const hGas = (mixtureEnergy(ncg, T_gas) + totalMoles(ncg) * R_GAS * T_gas) /
+    ncgTotalMass(ncg);
   return (w > 0 ? w * zoneWaterEnthalpy(node, zone, comp) : 0) + (1 - w) * hGas;
 }
 
@@ -1366,7 +1390,7 @@ export function nodeCriticalFluxFactor(
     const P_ncg = (ncgMoles * R_GAS * T) / gasVolume;
     const P_steam = Math.max(0, fluid.pressure - P_ncg);
     const steamMoles = (P_steam * gasVolume) / (R_GAS * T);
-    if (steamMoles < ncgMoles * 0.02) return ncgCriticalFluxFactor(ncg!);
+    if (steamMoles < ncgMoles * 0.02) return ncgCriticalFluxFactor(ncg!, T);
     return steamNcgCriticalFluxFactor(ncg!, steamMoles, T);
   }
 

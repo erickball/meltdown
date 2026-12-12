@@ -61,6 +61,7 @@ const TESTS: TestDef[] = [
   { file: 'scripts/test-pool-melt.ts', fast: true },
   { file: 'scripts/check-triso-release.ts', fast: false },
   { file: 'scripts/check-pebble-spill.ts', fast: false },
+  { file: 'scripts/check-caloric-model.ts', fast: true },
   { file: 'scripts/check-graphite-oxidation.ts', fast: true },
   { file: 'scripts/check-cladding-energy.ts', fast: true },
   { file: 'scripts/check-core-barrel.ts', fast: true },

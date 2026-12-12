@@ -22,7 +22,7 @@ import {
   ALL_GAS_SPECIES,
   GAS_PROPERTIES,
   R_GAS,
-  mixtureCv,
+  mixtureEnergy,
 } from './simulation/gas-properties';
 import { pumpHeadPressure, pumpHeadFraction } from './simulation/operators/pump-curve';
 import { describeControllerSignal, primaryControllerSignal } from './simulation/operators/control-system';
@@ -503,9 +503,11 @@ export function updateDebugPanel(
       // Subtract NCG energy to get steam-only energy
       let steamEnergy = node.fluid.internalEnergy;
       if (ncgMoles > 0) {
-        // Use actual Cv for the NCG mixture
-        const ncgCv = node.fluid.ncg ? mixtureCv(node.fluid.ncg) : 20.8;
-        const ncgEnergy = ncgMoles * ncgCv * node.fluid.temperature;
+        // The caloric model's own integral, so this matches exactly what the
+        // node's state solve attributes to its non-condensibles
+        const ncgEnergy = node.fluid.ncg
+          ? mixtureEnergy(node.fluid.ncg, node.fluid.temperature)
+          : ncgMoles * 20.8 * node.fluid.temperature;
         steamEnergy = Math.max(0, node.fluid.internalEnergy - ncgEnergy);
       }
       // Calculate steam mass (total mass minus NCG mass would require knowing NCG mass, but NCG is in moles)
@@ -1872,8 +1874,7 @@ export function updateComponentDetail(
     // Calculate specific energy of steam only (subtract NCG energy contribution)
     let steamEnergy = flowNode.fluid.internalEnergy;
     if (ncgMoles > 0 && flowNode.fluid.ncg) {
-      const Cv_ncg = mixtureCv(flowNode.fluid.ncg);
-      const ncgEnergy = ncgMoles * Cv_ncg * flowNode.fluid.temperature;
+      const ncgEnergy = mixtureEnergy(flowNode.fluid.ncg, flowNode.fluid.temperature);
       steamEnergy = Math.max(0, flowNode.fluid.internalEnergy - ncgEnergy);
     }
     const specificEnergy = flowNode.fluid.mass > 0 ? steamEnergy / flowNode.fluid.mass / 1000 : 0;

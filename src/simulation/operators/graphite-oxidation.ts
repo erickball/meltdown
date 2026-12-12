@@ -124,7 +124,7 @@ import {
   thieleEffectiveness,
   burnoffSurfaceFactor,
   burnoffPorosity,
-  graphiteSpecificHeat,
+  graphiteSensibleEnergy,
 } from '../graphite';
 import {
   totalMoles,
@@ -368,7 +368,7 @@ export class GraphiteOxidationRateOperator implements RateOperator {
       // integrator applies it. That energy is not lost, it is in the
       // products - so credit it back here, where the products are being
       // charged for carrying it, and the two cancel exactly.
-      const carbonSensible = carbonTotal * graphiteSpecificHeat(T) * T;
+      const carbonSensible = carbonTotal * graphiteSensibleEnergy(T);  // W
 
       // Reaction heat lands on the graphite, less whatever its own exhaust
       // carried off. Gasification is endothermic, so this can be negative -
@@ -399,7 +399,7 @@ export class GraphiteOxidationRateOperator implements RateOperator {
         carbonRate: diagCarbon,
         effectiveness: diagEta,
         heatRate: heatTotal + sensibleIn +
-          carbonTotal * graphiteSpecificHeat(T) * T - sensibleOut,
+          carbonSensible - sensibleOut,
         reactionHeatRate: heatTotal,
         exhaustHeatRate: sensibleOut - sensibleIn,
         coFraction: f_CO,

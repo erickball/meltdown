@@ -835,7 +835,7 @@ export class PressureSolver {
       const y = conn.implicitAdvection
         ? gasMass / (gasMass + up.fluid.mass)
         : drawGasMassFraction(up, h.drawComp);
-      return { y, molPerKg: ncgTotalMoles(ncg!) / gasMass, cv: ncgMixtureCv(ncg!) };
+      return { y, molPerKg: ncgTotalMoles(ncg!) / gasMass, cv: ncgMixtureCv(ncg!, up.fluid.temperature) };
     };
 
     // Energy-coupled compliance: beta_i = dP/dU at constant (m, V) and the
@@ -945,7 +945,7 @@ export class PressureSolver {
         const ncg = donor.fluid.ncg;
         const gasMass = ncg ? ncgTotalMass(ncg) : 0;
         const gas: FlowGas = gasMass > 0
-          ? { y: drawGasMassFraction(donor, comp), molPerKg: ncgTotalMoles(ncg!) / gasMass, cv: ncgMixtureCv(ncg!) }
+          ? { y: drawGasMassFraction(donor, comp), molPerKg: ncgTotalMoles(ncg!) / gasMass, cv: ncgMixtureCv(ncg!, donor.fluid.temperature) }
           : NO_GAS;
         fixedFlows.push({
           flow: leg.fromIsDonor ? leg.massFlow : -leg.massFlow,
@@ -1285,7 +1285,7 @@ export class PressureSolver {
             ? {
               y: conn.implicitAdvection ? gasMass / (gasMass + donor.fluid.mass) : drawGasMassFraction(donor, comp),
               molPerKg: ncgTotalMoles(ncg!) / gasMass,
-              cv: ncgMixtureCv(ncg!),
+              cv: ncgMixtureCv(ncg!, donor.fluid.temperature),
             }
             : NO_GAS;
           e.hDonor = hDonor;
@@ -1710,7 +1710,7 @@ export class PressureSolver {
       const m_w = node.fluid.mass;
       const ncg = node.fluid.ncg;
       const nMoles = ncg ? ncgTotalMoles(ncg) : 0;
-      const C_th = m_w * vaporCv(T_K) + (nMoles > 0 ? nMoles * ncgMixtureCv(ncg!) : 0);
+      const C_th = m_w * vaporCv(T_K) + (nMoles > 0 ? nMoles * ncgMixtureCv(ncg!, T_K) : 0);
       if (!(C_th > 0) || !(T_K > 0)) {
         throw new Error(
           `[PressureSolver] Cannot form a gas bulk modulus for '${node.id}': ` +
@@ -1846,7 +1846,7 @@ export class PressureSolver {
     const du = duf + x * (dug - duf);
     const cv2 = du - u_fg * dv / v_fg;
     const N = v_f * u_fg / v_fg - u_f;
-    const CvGas = n > 0 ? n * ncgMixtureCv(ncg!) : 0;
+    const CvGas = n > 0 ? n * ncgMixtureCv(ncg!, T_s) : 0;
     const C = m * cv2 + CvGas;
     const h = this.bulkEnthalpy(node);
 
@@ -1979,7 +1979,7 @@ export class PressureSolver {
     const m_w = node.fluid.mass;
     const ncg = node.fluid.ncg;
     const nMoles = ncg ? ncgTotalMoles(ncg) : 0;
-    const CvGas = nMoles > 0 ? nMoles * ncgMixtureCv(ncg!) : 0; // J/K
+    const CvGas = nMoles > 0 ? nMoles * ncgMixtureCv(ncg!, node.fluid.temperature) : 0; // J/K
     const phase = node.fluid.phase;
 
     // A node with ICE in it is a condensed/vapour EQUILIBRIUM just as much as

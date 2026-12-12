@@ -38,6 +38,9 @@ import {
   averageMolecularWeight,
   diffusivityInMixture,
   speciesEnergy,
+  gasParticipant,
+  reactionEnergyRelease,
+  type ReactionParticipant,
   STEAM_IN_GAS_CP_MOLAR,
 } from '../gas-properties';
 import {
@@ -46,6 +49,7 @@ import {
   bedEffectiveConductivity,
   SIGMA_SB,
   NBG_18,
+  waterVaporParticipant,
 } from '../graphite';
 import {
   calculateSeparation,
@@ -364,7 +368,7 @@ export function fluidHeatCapacity(node: FlowNode): number {
   let C = 0;
   if (node.fluid.ncg) {
     const n = totalMoles(node.fluid.ncg);
-    if (n > 0) C += n * mixtureCv(node.fluid.ncg);
+    if (n > 0) C += n * mixtureCv(node.fluid.ncg, node.fluid.temperature);
   }
   if (node.fluid.mass > 0) {
     // The water's effective specific heat needs only its PHASE and its
@@ -552,7 +556,7 @@ export function vaporPropsFor(
   if (xNcg > 0 && ncg) {
     k = (1 - xNcg) * k_steam + xNcg * mixtureThermalConductivity(ncg, T);
     mu = (1 - xNcg) * mu_steam + xNcg * mixtureViscosity(ncg, T);
-    cpMolar = (1 - xNcg) * cpMolar_steam + xNcg * mixtureCp(ncg);
+    cpMolar = (1 - xNcg) * cpMolar_steam + xNcg * mixtureCp(ncg, T);
     M = (1 - xNcg) * M_steam + xNcg * averageMolecularWeight(ncg);
   }
   const cpMass = cpMolar / M;
@@ -2111,7 +2115,7 @@ export class FlowRateOperator implements RateOperator {
       // energy the node did not hold it at.) A bundle's shell holds the
       // mean of its gas profile and hands each nozzle the profile's value
       // there: TGas is the node's temperature for every other donor.
-      const Cp_ncg = mixtureCp(upNcg);
+      const Cp_ncg = mixtureCp(upNcg, TGas);
 
       gasEnergyFlow = totalMolesTransferred * Cp_ncg * TGas;
       upRates.dEnergy -= gasEnergyFlow;
@@ -3274,15 +3278,43 @@ const ZR_DENSITY = 6500;           // kg/m3
 const H2O_MOLAR_MASS = 0.018015;   // kg/mol
 const R_GAS_J = 8.314;             // J/mol-K
 
-/** Zr + 2 H2O -> ZrO2 + 2 H2, per mol Zr (J). */
-export const STEAM_REACTION_ENTHALPY = 586e3;
 /**
- * Zr + O2 -> ZrO2, per mol Zr (J). 262 kcal/mol - Benjamin et al.,
- * NUREG/CR-0649 Section 3.2, and the same number as the standard enthalpy of
- * formation of zirconia. Nearly twice the steam reaction, which is the whole
- * reason a DRY rack is worse than a steaming one.
+ * Zirconium metal and zirconia as reaction participants. Zr is an element in
+ * its reference state, and both are solids whose nodes carry their sensible
+ * energy on a cp integral anchored at T_REF, so only zirconia's formation
+ * enthalpy is non-zero.
  */
-export const AIR_REACTION_ENTHALPY = 1096e3;
+const ZR_METAL: ReactionParticipant =
+  { moles: 1, formationEnthalpy: 0, storedEnergyAtRef: 0 };
+/** Monoclinic ZrO2, CODATA. */
+const ZIRCONIA: ReactionParticipant =
+  { moles: 1, formationEnthalpy: -1100600, storedEnergyAtRef: 0 };
+
+/**
+ * Zr + 2 H2O -> ZrO2 + 2 H2, per mol Zr (J), DERIVED from formation
+ * enthalpies rather than quoted.
+ *
+ * This comes out near 617 kJ/mol, where this model previously carried the
+ * widely-quoted 586. 586 cannot be reconciled with the formation enthalpies
+ * of monoclinic zirconia and gaseous water, so one of the two is describing
+ * something else - a different zirconia phase, or the heat at reaction
+ * temperature rather than at T_REF. Deriving it is the point of this
+ * machinery: the number now agrees with Zr + O2 and with the water that the
+ * graphite operator consumes, which three independent constants did not.
+ */
+export const STEAM_REACTION_ENTHALPY = reactionEnergyRelease(
+  [ZR_METAL, waterVaporParticipant(2)],
+  [ZIRCONIA, gasParticipant('H2', 2)]);
+
+/**
+ * Zr + O2 -> ZrO2, per mol Zr (J). Derived; comes out at 1100.6 kJ/mol
+ * against the 1096 this model used to carry (262 kcal/mol - Benjamin et al.,
+ * NUREG/CR-0649 Section 3.2), a 0.4% difference. Nearly twice the steam
+ * reaction, which is the whole reason a DRY rack is worse than a steaming one.
+ */
+export const AIR_REACTION_ENTHALPY = reactionEnergyRelease(
+  [ZR_METAL, gasParticipant('O2', 1)],
+  [ZIRCONIA]);
 
 /**
  * Oxide already on the metal when a run starts, as METAL thickness consumed

@@ -21,7 +21,7 @@ import {
   getGraphiteOxidationDiagnostics,
 } from '../src/simulation/operators/graphite-oxidation';
 import { createGasComposition } from '../src/simulation/gas-properties';
-import { coFraction, graphiteSpecificHeat } from '../src/simulation/graphite';
+import { coFraction, graphiteSensibleEnergy } from '../src/simulation/graphite';
 import { nodeHeatCapacity } from '../src/simulation/operators/rate-operators';
 
 const presetPath = process.argv[2] ?? 'src/presets/htgr.json';
@@ -137,11 +137,12 @@ for (const [label, makeComp, steamFrac] of ATMOSPHERES) {
       exhaustTotal += d.exhaustHeatRate;
       solidW += (rates.thermalNodes.get(node.id)?.dTemperature ?? 0) *
         nodeHeatCapacity(node);
-      // The carbon's sensible energy, which the integrator discards when it
-      // drops the solid's mass at fixed temperature
+      // The carbon's sensible energy, which the node parts with when the
+      // integrator drops its mass at fixed temperature. This is the INTEGRAL
+      // of cp, not cp(T)*T - graphite's cp rises steeply enough that the two
+      // differ by ~50% at 1500 K, and the wrong one would hide a real leak.
       const carbonTotal = Object.values(d.carbonRate).reduce((a, b) => a + b, 0);
-      carbonW += carbonTotal * graphiteSpecificHeat(node.temperature) *
-        node.temperature;
+      carbonW += carbonTotal * graphiteSensibleEnergy(node.temperature);
     }
     for (const [, r] of rates.flowNodes) gasW += r.dEnergy;
     if (!(Math.abs(qTotal) > 0)) continue;
