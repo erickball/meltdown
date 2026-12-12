@@ -72,8 +72,8 @@ function inventory(sim: Sim, bedId: string) {
   let matrix = bedNode.mass;
   let kernels = sim.state.thermalNodes.get(bed.fuelNodeId)!.mass;
   for (const h of bed.heaps) {
-    matrix += sim.state.thermalNodes.get(h.matrixNodeId)!.mass;
-    kernels += sim.state.thermalNodes.get(h.fuelNodeId)!.mass;
+    for (const s of h.shells) matrix += sim.state.thermalNodes.get(s.matrixNodeId)!.mass;
+    for (const s of h.shells) kernels += sim.state.thermalNodes.get(s.fuelNodeId)!.mass;
   }
   return { matrix, kernels };
 }
@@ -101,7 +101,12 @@ console.log(`Pebble spill check on ${path.basename(PRESET)}`);
   const area = Math.PI * 0.1 * 0.1;
   applyScriptedBurst(sim.state, vessel, { area, elevation: 0 });
   const target = sim.state.flowConnections.find(c => c.id === `break-${vessel}`)!.toNodeId;
-  const heapKernelSeed = sim.state.thermalNodes.get(bed.heaps.find(h => h.regionNodeId === target)!.fuelNodeId)!.mass;
+  const shellsOf = (regionId: string) =>
+    bed.heaps.find(h => h.regionNodeId === regionId)!.shells;
+  const shellSum = (regionId: string, pick: 'matrixNodeId' | 'fuelNodeId') =>
+    shellsOf(regionId).reduce(
+      (a, s) => a + sim.state.thermalNodes.get(s[pick])!.mass, 0);
+  const heapKernelSeed = shellSum(target, 'fuelNodeId');
   const kernels0 = sim.state.thermalNodes.get(bed.fuelNodeId)!.mass;
   const secs = 20;
   advance(sim, secs);
@@ -112,7 +117,7 @@ console.log(`Pebble spill check on ${path.basename(PRESET)}`);
   check(Math.abs(W / W0 - 1) < 0.02, 'the bed drains at the Beverloo rate');
   const heap = bed.heaps.find(h => h.regionNodeId === target)!;
   // Kernels: the heap's matrix starts burning in the room's air at once
-  const heapKernels = sim.state.thermalNodes.get(heap.fuelNodeId)!.mass - heapKernelSeed;
+  const heapKernels = shellSum(target, 'fuelNodeId') - heapKernelSeed;
   const bedKernelsLost = kernels0 - sim.state.thermalNodes.get(bed.fuelNodeId)!.mass;
   check(Math.abs(heapKernels - bedKernelsLost) < 1e-9 * kernels0,
     `pebbles land on the heap in '${target}' (${heapKernels.toFixed(3)} kg of kernels)`);
@@ -124,7 +129,10 @@ console.log(`Pebble spill check on ${path.basename(PRESET)}`);
   const reloc = relocatedFuelFraction(sim.state, coreId);
   check(reloc > 0 && Math.abs(reloc - (m0 - m1) / m0) < 1e-3,
     `the core reads the spilled fuel as relocated (${(reloc * 100).toFixed(3)}%)`);
-  const heapT = sim.state.thermalNodes.get(heap.matrixNodeId)!.temperature;
+  // The hottest shell is the middle of the pile; the lumped heap could not
+  // report this at all.
+  const heapT = Math.max(...heap.shells.map(
+    s => sim.state.thermalNodes.get(s.matrixNodeId)!.temperature));
   const roomT = sim.state.flowNodes.get(target)!.fluid.temperature;
   check(heapT > roomT + 100, `hot pebbles warm their heap (${(heapT - 273.15).toFixed(0)} C ` +
     `in a ${(roomT - 273.15).toFixed(0)} C room)`);

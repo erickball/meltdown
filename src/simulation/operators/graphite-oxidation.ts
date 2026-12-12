@@ -137,7 +137,7 @@ import {
   speciesEnergy,
 } from '../gas-properties';
 import { nodeHeatCapacity, pieceFraction } from './rate-operators';
-import { PEBBLE_BED_VOID_FRACTION } from './pebble-spill';
+import { PEBBLE_BED_VOID_FRACTION, heapOxidantReachFraction } from './pebble-spill';
 import { nodeVaporDensity, steamSpecificEnergy } from './connection-hydraulics';
 
 const OXIDANTS: GraphiteOxidant[] = ['O2', 'H2O', 'CO2'];
@@ -274,6 +274,8 @@ export class GraphiteOxidationRateOperator implements RateOperator {
       const diagCarbon = { O2: 0, H2O: 0, CO2: 0 } as Record<GraphiteOxidant, number>;
       const diagEta = { O2: 1, H2O: 1, CO2: 1 } as Record<GraphiteOxidant, number>;
       const f_CO = coFraction(T);
+      const reach = heapOxidantReachFraction(node, state);
+      if (!(reach > 0)) continue;   // buried too deep for any oxidant to reach
 
       for (const oxidant of OXIDANTS) {
         const moles = oxidant === 'H2O' ? steamMoles : (ncg[oxidant] ?? 0);
@@ -305,7 +307,11 @@ export class GraphiteOxidationRateOperator implements RateOperator {
 
         // Series resistance, then carbon consumption
         const flux = C_bulk / (1 / h_m + 1 / k_eff);      // mol oxidant/(m2.s)
-        const oxidantMolRate = flux * gox.externalArea * pieceScale; // mol/s
+        // `reach` is 1 for bonded graphite and for the in-core bed, whose
+        // oxidant distribution the layer machinery handles. For a spilled
+        // HEAP it is the fraction of this shell's pebble area the oxidant can
+        // get to at all: a pile is not a cloud of loose pebbles in open air.
+        const oxidantMolRate = flux * gox.externalArea * pieceScale * reach; // mol/s
         const carbonMolRate = oxidantMolRate / oxidantPerCarbon(oxidant, T);
 
         if (!(carbonMolRate > 0) || !Number.isFinite(carbonMolRate)) continue;

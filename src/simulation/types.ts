@@ -234,19 +234,31 @@ export interface ThermalNode {
      *  coolant node, then each enclosing vessel outward. */
     boundaryNodeIds: string[];
     /** Where spilled pebbles pile up, one heap per region a break can open
-     *  into (keyed by that region's flow node). */
-    heaps: Array<{ regionNodeId: string; matrixNodeId: string; fuelNodeId: string }>;
+     *  into (keyed by that region's flow node). Each heap is a cone divided
+     *  into nested shells, innermost FIRST (see pebble-spill.ts). */
+    heaps: Array<{
+      regionNodeId: string;
+      shells: Array<{ matrixNodeId: string; fuelNodeId: string }>;
+    }>;
   };
 
   /**
-   * Spilled-pebble heap (matrix node of the heap): a cone of loose pebbles
-   * on the floor of `regionNodeId`, cooled from its surface to that
-   * region's fluid and through its own packed-bed conduction.
+   * One shell of a spilled-pebble heap (the shell's matrix node): a nested
+   * cone of loose pebbles on the floor of `regionNodeId`. Heat leaves a shell
+   * by conduction to the shell outside it, and the outermost shell by
+   * convection and radiation to the region's fluid - plus, for every shell,
+   * the buoyant gas flow through the pile itself. The innermost shell is
+   * therefore free to run far hotter than the surface, which is the whole
+   * reason the heap is nodalized.
    */
   pebbleHeap?: {
     regionNodeId: string;
-    fuelNodeId: string;             // the heap's kernel node
+    fuelNodeId: string;             // this shell's kernel node
     sourceMatrixNodeId: string;     // the bed these pebbles came from
+    /** 0 = innermost. The outermost shell (shellIndex === shellCount-1) is
+     *  the one that sees the room. */
+    shellIndex: number;
+    shellCount: number;
   };
 }
 

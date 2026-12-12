@@ -37,7 +37,9 @@ import {
   coreCellThermalNodes, wireCoreCellHeatPaths, splitCoreGasNodes,
   coreBarrelPortNodeId,
 } from './core-cells';
-import { PEBBLE_BED_VOID_FRACTION } from './operators/pebble-spill';
+import {
+  PEBBLE_BED_VOID_FRACTION, HEAP_SHELL_COUNT, heapShellScale,
+} from './operators/pebble-spill';
 import { resolveMaterial, MATERIALS, type StructuralMaterial } from './materials';
 import { designStress, designCodeFor, jointEfficiency, componentWall, hxShellWall, hxTubeWall, crossVesselInsulation } from './wall-sizing';
 import { NBG_18, A3_3 } from './graphite';
@@ -5978,61 +5980,94 @@ function createPebbleSpillNodes(plantState: PlantState, state: SimulationState):
       continue;
     }
 
-    const heaps: Array<{ regionNodeId: string; matrixNodeId: string; fuelNodeId: string }> = [];
-    const SEED = 1; // kg of matrix; zero mass breaks dT/dt
+    const heaps: Array<{
+      regionNodeId: string;
+      shells: Array<{ matrixNodeId: string; fuelNodeId: string }>;
+    }> = [];
+    const SEED = 1; // kg of matrix for the WHOLE heap; zero mass breaks dT/dt
+    const N = HEAP_SHELL_COUNT;
     for (const regionId of regions) {
       const region = state.flowNodes.get(regionId)!;
-      const heapId = `${id}-heap-${regionId}`;
-      const heapFuelId = `${heapId}-fuel`;
-      state.thermalNodes.set(heapId, {
-        id: heapId,
-        label: `${component.label || 'Core'} spilled pebbles (${region.label || regionId})`,
-        temperature: region.fluid.temperature,
-        mass: SEED,
-        // Reference for the heap's mass-scaled paths: a heap holding the
-        // whole bed has the bed's kernel conductance and burning area
-        initialMass: matrix.mass,
-        specificHeat: matrix.specificHeat,
-        specificHeatModel: 'graphite',
-        thermalConductivity: matrix.thermalConductivity,
-        characteristicLength: matrix.characteristicLength,
-        surfaceArea: matrix.surfaceArea,
-        heatGeneration: 0,
-        maxTemperature: matrix.maxTemperature,
-        graphiteOxidation: {
-          ...matrix.graphiteOxidation,
-          burnoff: 0,
-          layers: undefined, // a heap burns from its surface, not along a bed
-          associatedGasNode: regionId,
-          fullMass: matrix.mass,
-        },
-        pebbleHeap: { regionNodeId: regionId, fuelNodeId: heapFuelId, sourceMatrixNodeId: matrix.id },
-      });
-      state.thermalNodes.set(heapFuelId, {
-        id: heapFuelId,
-        label: `${component.label || 'Core'} spilled pebble kernels (${region.label || regionId})`,
-        temperature: region.fluid.temperature,
-        mass: SEED * fuel.mass / matrix.mass,
-        specificHeat: fuel.specificHeat,
-        thermalConductivity: fuel.thermalConductivity,
-        characteristicLength: fuel.characteristicLength,
-        surfaceArea: fuel.surfaceArea,
-        heatGeneration: 0, // decay-heat share deposited by HeatGeneration
-        maxTemperature: fuel.maxTemperature,
-        meltingPoint: fuel.meltingPoint,
-        latentHeatFusion: fuel.latentHeatFusion,
-      });
-      state.thermalConnections.push({
-        id: `conduction-${heapId}-kernels`,
-        fromNodeId: heapFuelId,
-        toNodeId: heapId,
-        conductance: kernelConn.conductance,
-        scaleWithMassOf: heapId,
-      });
-      // Spilled kernels keep their decay heat and outgas into the room they
-      // landed in
-      fuel.meltLocations = [...(fuel.meltLocations ?? []), { nodeId: heapFuelId, releaseTo: regionId }];
-      heaps.push({ regionNodeId: regionId, matrixNodeId: heapId, fuelNodeId: heapFuelId });
+      const shells: Array<{ matrixNodeId: string; fuelNodeId: string }> = [];
+      // The heap is a cone in nested shells, innermost first. Each one gets
+      // the same share of the heap's mass (equal-volume divisions), so its
+      // mass-scaled paths are the bed's scaled by that share.
+      for (let i = 0; i < N; i++) {
+        const share = heapShellScale(i, N) ** 3 -
+          (i === 0 ? 0 : heapShellScale(i - 1, N) ** 3);
+        const where = `${region.label || regionId}, shell ${i + 1}/${N}`;
+        const heapId = `${id}-heap-${regionId}-s${i}`;
+        const heapFuelId = `${heapId}-fuel`;
+        state.thermalNodes.set(heapId, {
+          id: heapId,
+          label: `${component.label || 'Core'} spilled pebbles (${where})`,
+          temperature: region.fluid.temperature,
+          mass: SEED * share,
+          // Reference for this shell's mass-scaled paths: a heap holding the
+          // whole bed gives each shell its share of the bed's conductance
+          initialMass: matrix.mass * share,
+          specificHeat: matrix.specificHeat,
+          specificHeatModel: 'graphite',
+          thermalConductivity: matrix.thermalConductivity,
+          characteristicLength: matrix.characteristicLength,
+          surfaceArea: matrix.surfaceArea * share,
+          heatGeneration: 0,
+          maxTemperature: matrix.maxTemperature,
+          graphiteOxidation: {
+            ...matrix.graphiteOxidation,
+            burnoff: 0,
+            // A heap is not a bed with an inlet at one end: the oxidant
+            // arrives over its whole surface and is consumed within a
+            // penetration depth, which the spill operator works out per
+            // shell and writes into externalArea. The axial-layer machinery
+            // does not apply.
+            layers: undefined,
+            associatedGasNode: regionId,
+            fullMass: matrix.mass * share,
+            // This stays the GEOMETRIC pebble area of the shell. How much of
+            // it the oxidant can actually reach is a property of the pile,
+            // and the oxidation operator gets it from
+            // heapOxidantReachFraction rather than from a number baked in
+            // here.
+            externalArea: (matrix.graphiteOxidation?.externalArea ?? 0) * share,
+          },
+          pebbleHeap: {
+            regionNodeId: regionId,
+            fuelNodeId: heapFuelId,
+            sourceMatrixNodeId: matrix.id,
+            shellIndex: i,
+            shellCount: N,
+          },
+        });
+        state.thermalNodes.set(heapFuelId, {
+          id: heapFuelId,
+          label: `${component.label || 'Core'} spilled pebble kernels (${where})`,
+          temperature: region.fluid.temperature,
+          mass: SEED * share * fuel.mass / matrix.mass,
+          specificHeat: fuel.specificHeat,
+          thermalConductivity: fuel.thermalConductivity,
+          characteristicLength: fuel.characteristicLength,
+          surfaceArea: fuel.surfaceArea * share,
+          heatGeneration: 0, // decay-heat share deposited by HeatGeneration
+          maxTemperature: fuel.maxTemperature,
+          meltingPoint: fuel.meltingPoint,
+          latentHeatFusion: fuel.latentHeatFusion,
+        });
+        state.thermalConnections.push({
+          id: `conduction-${heapId}-kernels`,
+          fromNodeId: heapFuelId,
+          toNodeId: heapId,
+          conductance: kernelConn.conductance * share,
+          scaleWithMassOf: heapId,
+        });
+        // Spilled kernels keep their decay heat and outgas into the room they
+        // landed in. Every shell is a release location, so a shell that runs
+        // hot releases from its own pebbles.
+        fuel.meltLocations = [...(fuel.meltLocations ?? []),
+          { nodeId: heapFuelId, releaseTo: regionId }];
+        shells.push({ matrixNodeId: heapId, fuelNodeId: heapFuelId });
+      }
+      heaps.push({ regionNodeId: regionId, shells });
     }
 
     matrix.pebbleBed = {
