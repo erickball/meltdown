@@ -451,6 +451,58 @@ export class BurstCheckOperator implements ConstraintOperator {
         }
       }
 
+      // Faces that border another modelled volume - the slab between two
+      // rooms - judged on the difference across themselves rather than
+      // against the container, and opening between the two when they go.
+      // See BurstState.neighbourFaces for why they cannot use burstPressure.
+      for (const face of burstState.neighbourFaces ?? []) {
+        if (face.failed) continue;
+        const other = newState.flowNodes.get(face.neighbourNodeId);
+        if (!other) continue;
+        const across = Math.abs(node.fluid.pressure - other.fluid.pressure);
+        const threshold = face.threshold * (burstState.hotStrengthFactor ?? 1);
+        if (across <= threshold) continue;
+
+        face.failed = true;
+        const connId = `slab-${burstState.nodeId}-${face.neighbourNodeId}`;
+        if (!newState.flowConnections.find(c => c.id === connId)) {
+          // A failed slab is a hole between two rooms that were sealed from
+          // each other. Both ends sit at the slab, which is this node's
+          // ceiling and the other's floor, so neither end invents a column.
+          const here = node.elevation + (node.height ?? 0);
+          newState.flowConnections.push({
+            id: connId,
+            fromNodeId: burstState.nodeId,
+            toNodeId: face.neighbourNodeId,
+            flowArea: face.area,
+            hydraulicDiameter: Math.sqrt(4 * face.area / Math.PI),
+            length: 0.1,
+            elevation: 0,
+            fromElevation: here - node.elevation,
+            toElevation: here - other.elevation,
+            resistanceCoeff: 2.0,
+            massFlowRate: 0,
+            isBreakConnection: true,
+            burstSourceNodeId: burstState.nodeId,
+          });
+        }
+        if (!newState.pendingEvents) newState.pendingEvents = [];
+        newState.pendingEvents.push({
+          type: 'component-burst',
+          message: `SLAB FAILURE: ${burstState.componentLabel} ${face.name} gave way at ` +
+            `${(across / 1e5).toFixed(2)} bar across it (threshold ` +
+            `${(threshold / 1e5).toFixed(2)} bar), opening ${face.area.toFixed(0)} m2 ` +
+            `between ${burstState.nodeId} and ${face.neighbourNodeId}. NOTE: the debris ` +
+            `and the damage it does to anything below are NOT modelled`,
+          data: {
+            nodeId: burstState.nodeId, neighbourNodeId: face.neighbourNodeId,
+            face: face.name, differential: across, threshold, area: face.area,
+          },
+        });
+        console.log(`[BurstCheck] SLAB FAILURE: ${burstState.nodeId} ${face.name} at ` +
+          `t=${newState.time.toFixed(2)}s, dP=${(across / 1e5).toFixed(2)} bar`);
+      }
+
       // Lower-head melt-through: the corium pool has melted the head open
       // (CoriumRelocationRateOperator is pouring the melt out). Open the
       // vessel's FLUID break at the bottom too - water/steam drain through

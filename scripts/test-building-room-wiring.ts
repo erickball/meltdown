@@ -12,6 +12,7 @@
  */
 import { buildSimFromPlantJson } from './lib/sim-harness';
 import { buildingRatingForWall } from '../src/simulation/wall-sizing';
+import { BurstCheckOperator } from '../src/simulation/operators/burst-operator';
 
 let failures = 0;
 const check = (ok: boolean, what: string, detail = ''): void => {
@@ -176,6 +177,59 @@ console.log('\nWITH FLOORS, ONE NODE PER ROOM');
   check(b3.burstPressure < b1.burstPressure,
     'an 18 m room is weaker than a 5 m one, because its walls span further',
     `${(b3.burstPressure / 1e5).toFixed(2)} vs ${(b1.burstPressure / 1e5).toFixed(2)} bar`);
+}
+
+console.log('\nA SHARED SLAB FAILS ON THE DIFFERENCE ACROSS IT');
+{
+  const s = build(plant([20], [0.3])).state;
+  const below = s.burstStates!.get('bui-1-r1')!;
+  const above = s.burstStates!.get('bui-1-r2')!;
+  check(below.neighbourFaces?.length === 1,
+    'the room below declares the slab, so the pair do not each fail half of it',
+    `got ${below.neighbourFaces?.length ?? 0}`);
+  check(above.neighbourFaces === undefined,
+    'and the room above does not declare it again');
+  const slab = below.neighbourFaces![0];
+  check(slab.neighbourNodeId === 'bui-1-r2', 'it names the room on the far side');
+  check(near(slab.area, 100), 'and opens the whole plan when it goes', `${slab.area}`);
+  check(slab.threshold > 0 && slab.threshold < below.burstPressure,
+    'a 0.3 m slab gives way below what the 1 m walls hold',
+    `slab ${(slab.threshold / 1e5).toFixed(3)} vs walls ${(below.burstPressure / 1e5).toFixed(2)} bar`);
+
+  const op = new BurstCheckOperator();
+  // Both rooms high, together: the slab carries nothing and must hold. This
+  // is the case that judging it against the outdoors would get wrong.
+  {
+    const t = build(plant([20], [0.3])).state;
+    const p = 101325 + 2 * t.burstStates!.get('bui-1-r1')!.neighbourFaces![0].threshold;
+    t.flowNodes.get('bui-1-r1')!.fluid.pressure = p;
+    t.flowNodes.get('bui-1-r2')!.fluid.pressure = p;
+    const out = op.applyConstraints(t, 0.1);
+    check(out.burstStates!.get('bui-1-r1')!.neighbourFaces![0].failed !== true,
+      'two rooms raised together leave the slab between them intact',
+      'it failed on a load it was not carrying');
+    check(!out.flowConnections.some(c => c.id.startsWith('slab-')),
+      'and no opening is made');
+  }
+  // A real differential: it goes, and it opens between the two rooms
+  {
+    const t = build(plant([20], [0.3])).state;
+    const th = t.burstStates!.get('bui-1-r1')!.neighbourFaces![0].threshold;
+    t.flowNodes.get('bui-1-r1')!.fluid.pressure = 101325 + 1.5 * th;
+    const out = op.applyConstraints(t, 0.1);
+    const face = out.burstStates!.get('bui-1-r1')!.neighbourFaces![0];
+    check(face.failed === true, 'a differential past its threshold does fail it');
+    const conn = out.flowConnections.find(c => c.id.startsWith('slab-'));
+    check(!!conn, 'and opens a path');
+    check(conn?.fromNodeId === 'bui-1-r1' && conn?.toNodeId === 'bui-1-r2',
+      'between the two rooms - NOT to the outdoors',
+      `${conn?.fromNodeId} -> ${conn?.toNodeId}`);
+    check(near(conn?.flowArea ?? 0, 100), 'the size of the slab');
+    const ev = (out.pendingEvents ?? []).find(e => e.message.includes('SLAB FAILURE'));
+    check(!!ev, 'and says so');
+    check(!!ev && ev.message.includes('NOT modelled'),
+      'including that the debris it drops is not modelled');
+  }
 }
 
 console.log('\nROOMS ARE SEALED UNLESS SOMETHING CONNECTS THEM');

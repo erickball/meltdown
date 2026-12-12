@@ -2207,6 +2207,29 @@ export interface BurstState {
    * the difference between "the building burst" and "the ceiling slab went".
    */
   burstFace?: string;
+  /**
+   * Faces that border ANOTHER MODELLED VOLUME rather than this node's
+   * container: the slab between two rooms of one building.
+   *
+   * They cannot go through `burstPressure`, because that is compared against
+   * the container - the outdoors, for an uncontained building - while a shared
+   * slab carries only the DIFFERENCE between the volumes either side of it.
+   * Two rooms at 2.0 and 1.9 bar would fail their slab at a 1.0 bar load when
+   * it is carrying 0.1. So each is judged on its own differential, and when it
+   * gives way it opens between the two rooms rather than to the outdoors.
+   *
+   * Declared once, by the room below, so a pair do not each fail half a slab.
+   */
+  neighbourFaces?: Array<{
+    name: string;
+    neighbourNodeId: string;
+    /** Pa - the differential this face gives way at, before the temperature
+     *  derating applied live (hotStrengthFactor). */
+    threshold: number;
+    /** m2 - the opening it leaves when it goes. */
+    area: number;
+    failed?: boolean;
+  }>;
   isCreepRupture?: boolean;          // True if the failure was creep-driven
   // True once the vessel lower head has melted through (corium attack).
   // The break then sits at the vessel bottom and its size follows the
