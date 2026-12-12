@@ -235,6 +235,18 @@ export function pathExchange(state: SimulationState, conn: FlowConnection): Path
       throw new Error(`[ExchangeFlow] break '${conn.id}' has no discharge coefficient (${conn.breakDischargeCoeff}).`);
     }
   } else {
+    // NOT converted to the Reynolds-dependent friction model, deliberately.
+    // The three copies of this `|| 10` in the momentum path are gone
+    // (connectionFormK, pipe-friction.ts), but a counter-current exchange is
+    // the one place the substitution cannot be made yet: its resistance has
+    // to be evaluated at the EXCHANGE's own velocity, which is what this Cd
+    // is about to be used to compute, not at the connection's net flow -
+    // which is near zero in exactly the stratified, nothing-net-flowing case
+    // this routine exists for, and would read the laminar branch and shut the
+    // exchange off. Closing that loop needs a self-consistent solve for the
+    // exchange velocity, which is a separate piece of work. Until then this
+    // stays a FORM-loss K with its old default, and the path's wall friction
+    // is only felt by the net flow.
     const K_base = conn.resistanceCoeff || 10;
     const K_eff = K_base / (restriction.openFraction * restriction.openFraction);
     if (!(K_eff > 0)) {

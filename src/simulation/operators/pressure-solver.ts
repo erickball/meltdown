@@ -89,7 +89,6 @@ import {
   ALL_GAS_SPECIES,
   emptyGasComposition,
 } from '../gas-properties';
-import { pumpHeadSlopeMagnitude } from './pump-curve';
 import { nodeGasVolume } from '../mixture-properties';
 import { exchangeLegs } from './exchange-flow';
 import {
@@ -806,7 +805,6 @@ export class PressureSolver {
       m0: number;      // start-of-step flow (kg/s)
       mStar: number;   // BE-predicted flow before pressure correction (kg/s)
       G0: number;      // dt*A/L - the flow one Pa produces over this step
-      CFwd: number;    // forward-branch quadratic resistance (Pa per (kg/s)^2)
       hDonor: number;  // specific enthalpy the flow transports (J/kg)
       donorIsFrom: boolean; // donor side of the connection (by current flow direction)
       iFrom: number;
@@ -1016,22 +1014,33 @@ export class PressureSolver {
       // cancels), so the flow produced by 1 Pa over dt is G0 = dt·A/L.
       const G0 = (dt * h.A) / h.L;
 
-      // Backward-Euler predictor with FULL quadratic resistance (pipe friction
+      // Backward-Euler predictor with the FULL resistance law (pipe friction
       // plus the pump curve's quadratic falloff). Linearizing friction at ṁ⁰
       // is catastrophically wrong when |ṁ| grows in one step (friction ≈ 0 at
       // low flow lets the prediction overshoot the friction equilibrium by
-      // multiples, then slam back - divergence in small nodes). The quadratic
-      // BE has a closed form, is monotone in dt, and is bounded by the
-      // friction-equilibrium flow √(ΔP/C) as dt → ∞:
+      // multiples, then slam back - divergence in small nodes). The resistance
+      // is published as a two-term tangent C_lin·ṁ + C_quad·ṁ|ṁ| (see
+      // FrictionTangent in pipe-friction.ts: wall friction is linear in ṁ at
+      // low Reynolds number and quadratic at high, and ONE quadratic
+      // coefficient cannot be both - it would have to be infinite at rest,
+      // which predicts zero flow out of rest and freezes the line). Backward
+      // Euler over the two-term law is still a quadratic with a closed form,
+      // still monotone in dt, and still bounded by the friction-equilibrium
+      // flow as dt → ∞:
       //
-      //   ṁ* = ṁ⁰ + G0·(ΔP_nf − C·ṁ*|ṁ*|)
+      //   ṁ* = ṁ⁰ + G0·(ΔP_nf − C_lin·ṁ* − C_quad·ṁ*|ṁ*|)
       //   ⇒ sign(ṁ*) = sign(b),  b = ṁ⁰ + G0·ΔP_nf
-      //   ⇒ |ṁ*| = (√(1 + 4·G0·C·|b|) − 1) / (2·G0·C)
+      //   ⇒ |ṁ*| = (√(a² + 4·g·|b|) − a) / (2·g),  a = 1 + G0·C_lin,
+      //                                            g = G0·C_quad
       //
-      // ΔP_nf collects the non-quadratic driving terms (node pressures,
-      // gravity, pump shutoff head); C is branch-dependent: forward flow sees
-      // pipe friction + pump-curve quadratic, reverse flow sees pipe friction
-      // + the reverse-block resistance of running pumps.
+      // which collapses to the old (√(1 + 4g|b|) − 1)/(2g) at C_lin = 0, i.e.
+      // for a pure form loss or a fully-rough pipe.
+      //
+      // ΔP_nf collects the driving terms that are not part of the resistance
+      // law (node pressures, gravity, pump shutoff head); the coefficients are
+      // branch-dependent: forward flow sees pipe friction + pump-curve
+      // quadratic, reverse flow sees pipe friction scaled by the reverse-block
+      // resistance of running pumps.
       // A check valve's cracking pressure is the spring preload the forward
       // flow must overcome: an offset against the driving pressure, like a
       // pump's shutoff head with the opposite sign. Below it (and for any
@@ -1054,20 +1063,36 @@ export class PressureSolver {
       const C = b >= 0
         ? h.frictionQuadForward + h.pumpQuad
         : h.frictionQuadReverse;
+      const CLin = b >= 0 ? h.frictionLinForward : h.frictionLinReverse;
       const gC = G0 * C;
+      const a = 1 + G0 * CLin;
+      const disc = Math.sqrt(a * a + 4 * gC * Math.abs(b));
       let mStar: number;
-      if (gC * Math.abs(b) < 1e-9) {
-        // Resistance negligible over this step - linear limit (also avoids
-        // 0/0 and floating-point cancellation in the closed form)
-        mStar = b;
+      if (a > 0 && gC * Math.abs(b) < 1e-9 * a * a) {
+        // Quadratic resistance negligible over this step - linear limit (also
+        // avoids 0/0 and floating-point cancellation in the closed form).
+        // Only taken for a > 0: at a ≤ 0 this ratio would carry the wrong
+        // sign, and the quadratic branch below is the honest answer there.
+        mStar = b / a;
+      } else if (a >= 0) {
+        // Rationalized root, which is the stable form when a > 0: the other
+        // one differences two nearly equal numbers as g|b| → 0.
+        mStar = Math.sign(b) * (2 * Math.abs(b)) / (disc + a);
       } else {
-        mStar = Math.sign(b) * (Math.sqrt(1 + 4 * gC * Math.abs(b)) - 1) / (2 * gC);
+        // a < 0 only where the wall friction's tangent has a negative linear
+        // part (the transition region) AND the step is long enough for
+        // G0·|C_lin| to exceed 1. Here it is the rationalized form that
+        // cancels, so take the direct one. Both give a positive |ṁ*|, since
+        // disc ≥ |a| = −a.
+        mStar = Math.sign(b) * (disc - a) / (2 * gC);
       }
 
-      // Conductance for the δP coupling, linearized at the END-of-step flow
-      // (resistance slope d(C·ṁ²)/dṁ = 2·C·|ṁ*|) - consistent with the
-      // predictor instead of the stale start-of-step flow.
-      const D = G0 / (1 + 2 * gC * Math.abs(mStar));
+      // Conductance for the δP coupling, linearized at the END-of-step flow -
+      // consistent with the predictor instead of the stale start-of-step flow.
+      // The tangent's slope there is C_lin + 2·C_quad·|ṁ*|, and the closed
+      // form above makes a + 2·g·|ṁ*| exactly the discriminant, so this is
+      // positive whatever a's sign.
+      const D = G0 / disc;
       if (!isFinite(D) || D < 0 || !isFinite(mStar)) {
         throw new Error(
           `[PressureSolver] Invalid implicit momentum for connection '${conn.id}': ` +
@@ -1093,7 +1118,6 @@ export class PressureSolver {
       const gas = flowGas(conn, h);
       entries.push({
         conn, h, D, m0, mStar, hDonor, G0,
-        CFwd: h.frictionQuadForward + h.pumpQuad,
         donorIsFrom: h.upstreamNode === fromNode,
         iFrom, iTo, choke, capped: false, cappedFlow: 0, seated: false, gas,
       });
@@ -2114,9 +2138,9 @@ export class PressureSolver {
    *
    *   d(mdot)/dt = (A / (rho*L)) * (dP_driving + dP_friction(mdot))
    *
-   * Implicit over dt with friction linearized around the current flow:
+   * Implicit over dt with the resistance linearized around the current flow:
    *
-   *   D = dt*A/(rho*L) / (1 + dt * K_eff * |v| / (rho*L))
+   *   D = G0 / (1 + G0 * d(resisting pressure)/d(mdot)),  G0 = dt*A/(rho*L)
    *
    * Returns 0 for connections that cannot respond (closed valves, held check
    * valves) so they drop out of the correction network entirely.
@@ -2159,36 +2183,23 @@ export class PressureSolver {
     const rho = (upstream.fluid.mass + ncgMass) / upstream.volume;
     if (!isFinite(rho) || rho <= 0) return 0;
 
-    // Effective resistance for friction linearization (mirrors momentum operator)
-    const K_base = conn.resistanceCoeff || 10;
-    let K_eff = K_base;
-    if (valve) {
-      K_eff = K_eff / Math.pow(Math.max(0.01, valve.position), 2);
-    }
-    if (governorValve !== undefined && governorValve < 1.0) {
-      K_eff = K_eff / Math.pow(Math.max(0.01, governorValve), 2);
-    }
+    // The resistance slope comes from the SHARED hydraulics model rather than
+    // being re-derived here. This routine used to carry its own copy of the
+    // K-factor assembly - the missing-K default, the throttling, the pumps'
+    // reverse block - which is exactly the kind of duplicate that drifts:
+    // with wall friction now Reynolds-dependent there is no constant K to
+    // copy, and a second opinion about the resistance would mean the
+    // correction network damped flows the momentum equation does not.
+    const resistanceSlope = computeConnectionHydraulics(
+      state, conn, fromNode, toNode).resistanceSlope;
 
-    // Running pumps block reverse flow with very high friction
-    const pumpOnOutlet = this.findPumpOnConnection(state, conn.id);
-    if (pumpOnOutlet && pumpOnOutlet.running && conn.massFlowRate < 0) {
-      K_eff += 10000 * K_base;
-    }
-    const pumpOnInlet = state.components.pumps.get(conn.toNodeId);
-    if (pumpOnInlet && pumpOnInlet.running && conn.massFlowRate < 0) {
-      K_eff += 10000 * K_base;
-    }
-
-    const v = conn.massFlowRate / (rho * A);
+    // NOTE: this legacy (non-implicitMomentum) path normalizes G0 as
+    // dt*A/(rho*L) where the momentum equation in mass-flow form gives
+    // dt*A/L. The extra 1/rho is left alone here: it cancels out of the
+    // damping ratio below, and this branch is only reached when the implicit
+    // momentum solve is switched off.
     const G0 = (dt * A) / (rho * L);
-
-    // Damping from resistances that grow with flow: friction slope K_eff*|v|/A,
-    // plus the falling pump head curve (both in Pa per (kg/s))
-    let resistanceSlope = (K_eff * Math.abs(v)) / A;
-    if (pumpOnOutlet && pumpOnOutlet.running) {
-      resistanceSlope += pumpHeadSlopeMagnitude(pumpOnOutlet, conn.massFlowRate, rho);
-    }
-    const damping = 1 + (dt * A * resistanceSlope) / (rho * L);
+    const damping = 1 + G0 * resistanceSlope;
 
     return G0 / damping;
   }
@@ -2208,20 +2219,6 @@ export class PressureSolver {
     return undefined;
   }
 
-  /**
-   * Find a pump whose outlet is the given flow path.
-   */
-  private findPumpOnConnection(
-    state: SimulationState,
-    connId: string
-  ): { running: boolean; effectiveSpeed: number; ratedHead: number; ratedFlow: number } | undefined {
-    for (const [, pump] of state.components.pumps) {
-      if (pump.connectedFlowPath === connId) {
-        return pump;
-      }
-    }
-    return undefined;
-  }
 }
 
 /**

@@ -13,6 +13,7 @@ import type { GasComposition } from './gas-properties';
 import type { LatticeParams } from './lattice';
 import type { StructuralMaterial } from './materials';
 import type { SolidMaterial, FuelGap } from './solid-properties';
+import type { FrictionPassage } from './pipe-friction';
 
 /**
  * A named temperature-dependent property model for a solid thermal node:
@@ -863,8 +864,33 @@ export interface FlowConnection {
   fromOpeningHeight?: number;       // m - opening height at fromNode
   toOpeningHeight?: number;         // m - opening height at toNode
 
-  // Flow resistance (K-factor for pressure drop)
-  resistanceCoeff: number;          // ΔP = K * 0.5 * ρ * v²
+  // FORM loss coefficient: ΔP = K * 0.5 * ρ * v², with v in this
+  // connection's flowArea. This is the Reynolds-INDEPENDENT part of the
+  // resistance and only that - entrances, exits, bends, the valve body, a
+  // turbine's nozzle rows, a tube bank crossed in crossflow. WALL friction is
+  // no longer folded in here: it is derived live from the geometry below and
+  // the Churchill correlation (see pipe-friction.ts), because it depends on
+  // Reynolds number by a factor of 2-3 over the range a plant visits and is
+  // what makes the pressure drop linear rather than quadratic in a trickle.
+  // So 0 is a legitimate value - a bare pipe run with no fittings - and
+  // throttling scales this term alone, since a part-shut valve does not
+  // lengthen the pipe.
+  resistanceCoeff: number;
+
+  // m - absolute wall roughness of this connection's bore. Defaults to
+  // commercial steel pipe (ROUGHNESS_COMMERCIAL_STEEL, 45 µm); drawn tubing
+  // is some thirty times smoother. Only enters through eps/D in the friction
+  // correlation, so it matters most in large bores at high Reynolds number,
+  // where it sets the fully-rough plateau.
+  roughness?: number;
+
+  // Wetted passages this connection's flow crosses BESIDES its own bore,
+  // each charged wall friction at its OWN Reynolds number. The case this
+  // exists for is a heat exchanger: the hydraulic model carries resistance on
+  // connections and not on nodes, so a bundle's tubes have to be charged to
+  // the lines either side of it (weight 0.5 each), and the tubes' velocity is
+  // nothing like the connecting pipe's.
+  frictionPassages?: FrictionPassage[];
 
   // Check valve - allows flow only in forward direction (from -> to)
   hasCheckValve?: boolean;          // If true, prevents reverse flow

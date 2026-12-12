@@ -75,6 +75,7 @@ import { terrainHeightAt, buildTerrainModel } from './terrain';
 import type { TerrainSpec } from '../terrain-types';
 import { createSurfaceWaterState } from './operators/surface-water';
 import { nodeSoundSpeed, nodeCriticalFluxFactor, NOZZLE_DISCHARGE_COEFF, nodePortElevation } from './operators/connection-hydraulics';
+import { ROUGHNESS_DRAWN_TUBING, type FrictionPassage } from './pipe-friction';
 
 // Minimum steam pressure to keep water above freezing (at 1°C = 274.15 K)
 const MIN_STEAM_PRESSURE_PA = saturationPressure(274.15); // ~657 Pa
@@ -4587,30 +4588,51 @@ function hxTubePortNodeId(component: PlantComponent, portId: string): string {
  * Charge a connection for the tube-side friction of any heat exchanger it
  * feeds or drains.
  *
- * The hydraulic model carries ONE resistance per connection - a K factor -
- * and `length` feeds inertia, not friction. So a heat exchanger's tubing
+ * The hydraulic model carries resistance on CONNECTIONS and not on nodes, and
+ * `length` feeds inertia rather than friction. So a heat exchanger's tubing
  * contributed nothing at all: a bundle was hydraulically a point, and its
  * pressure drop was whatever K the plant author happened to type on the pipes
  * either side. That matters beyond the loop's operating point, because tube
  * friction is what stops two parallel bundles from swapping flow.
  *
- * Darcy over the bundle, referred to THIS connection's flow area (the K
- * convention is dP = K rho v^2/2 with v measured in the connection):
+ * The bundle is declared as a friction PASSAGE (pipe-friction.ts) rather than
+ * converted into a K, which is what lets it be charged at the tubes' own
+ * Reynolds number: half of it on each of the inlet and outlet connections,
+ * so the pair carries it exactly once.
  *
+ * WHY NOT A K. The previous version did derive the geometry correctly -
  *     K_add = f (L/d) (A_conn / A_tubes)^2 / 2
+ * referred to the connection's area - but wrote f = 0.02 and argued that a
+ * constant was acceptable because the velocity "swings by two orders of
+ * magnitude between the liquid end of a boiler tube and the steam end
+ * anyway". A quantity that varies over two orders of magnitude is exactly
+ * what a constant cannot stand in for: f = 0.02 is the smooth-tube value
+ * around Re = 1e5, and at the bottom of that swing the real factor is two to
+ * three times larger. The area ratio disappears with it, because working in
+ * mass flow makes each passage read its own area.
  *
- * halved because the inlet and the outlet each carry one, and the bundle sits
- * between them. f = 0.02 is the usual smooth-tube turbulent value; a constant
- * is the same approximation every other K in this model makes, and the
- * velocity it would otherwise track swings by two orders of magnitude between
- * the liquid end of a boiler tube and the steam end anyway.
+ * Tubing is DRAWN, not welded pipe, so it gets the smoother roughness: at a
+ * 19 mm bore that is eps/D = 8e-5 rather than 2.3e-3, which is most of a
+ * factor of two in the fully-rough plateau.
+ *
+ * WHAT IS STILL APPROXIMATE, unchanged from the K version: the bundle's
+ * friction is priced at the DENSITY AND VISCOSITY OF THE CONNECTION'S DRAW,
+ * not at the state inside the tubes, because resistance lives on connections
+ * and a connection only knows its own end. In a once-through boiler those
+ * differ by a lot along the tube - which is the same objection the old
+ * comment raised against tracking velocity, and it is now the only part of it
+ * still standing. Charging half the bundle to each end at least means the
+ * feed end is priced as water and the steam end as steam, so the pair
+ * straddles the truth instead of both sitting at one end of it. Pricing it
+ * properly needs the bundle's own axial march to publish a friction integral,
+ * which the OTSG partition could do (it already has the profile) and is a
+ * separate piece of work.
  */
 function addHeatExchangerTubeFriction(
-  flowConnection: { flowArea: number; resistanceCoeff: number },
+  flowConnection: { flowArea: number; frictionPassages?: FrictionPassage[] },
   connection: Connection,
   plantState: PlantState,
 ): void {
-  const DARCY_F = 0.02;
   for (const endId of [connection.fromComponentId, connection.toComponentId]) {
     const comp = plantState.components.get(endId) as any;
     if (!comp || comp.type !== 'heatExchanger') continue;
@@ -4629,9 +4651,13 @@ function addHeatExchangerTubeFriction(
     const aTubes = tubesPerBundle * Math.PI * tubeID * tubeID / 4;
     if (!(aTubes > 0) || !(flowConnection.flowArea > 0)) continue;
 
-    const areaRatio = flowConnection.flowArea / aTubes;
-    const kAdd = 0.5 * DARCY_F * (tubeLength / tubeID) * areaRatio * areaRatio;
-    flowConnection.resistanceCoeff += kAdd;
+    (flowConnection.frictionPassages ??= []).push({
+      length: tubeLength,
+      hydraulicDiameter: tubeID,
+      flowArea: aTubes,
+      roughness: ROUGHNESS_DRAWN_TUBING,
+      weight: 0.5,
+    });
   }
 }
 
@@ -4914,10 +4940,24 @@ function createFlowConnectionFromPlantConnection(
     toPhaseTolerance,
     fromOpeningHeight: connection.fromOpeningHeight,
     toOpeningHeight: connection.toOpeningHeight,
-    // Loss coefficient: user-specifiable per connection (loop hydraulics are
-    // a real design lever - the default 5 costs a PWR primary loop ~30% of
-    // its rated flow), default 5.
+    // FORM-loss coefficient: user-specifiable per connection (loop hydraulics
+    // are a real design lever - the default 5 costs a PWR primary loop ~30%
+    // of its rated flow), default 5.
+    //
+    // Wall friction is NOT in here any more - it is derived live from the
+    // geometry below (pipe-friction.ts). So this 5 now means only the
+    // fittings a connection does not enumerate: a nozzle in and a nozzle out
+    // (0.5 + 1.0), a couple of elbows, a header tee. That is a stand-in for
+    // unmodelled hardware rather than a physical derivation, and it is kept
+    // at 5 deliberately - every preset's hydraulics were tuned against it,
+    // and the geometric friction a plant pipe adds on top (f*L/D is ~0.06 for
+    // a 2 m run of 0.7 m bore) is far too small to replace it.
     resistanceCoeff: (connection as any).resistanceCoeff ?? 5,
+    // Wall roughness, where the connection says. Unset leaves the default
+    // (commercial steel pipe) to connectionFrictionPassages.
+    ...((connection as any).roughness !== undefined
+      ? { roughness: (connection as any).roughness }
+      : {}),
     // Vena-contracta discharge coefficient for choked flow. Only burst-created
     // break connections used to be able to set this, so an ordinary connection
     // could never be told it was a sharp orifice (0.61) or a smooth nozzle

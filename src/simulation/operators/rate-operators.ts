@@ -2920,18 +2920,26 @@ export class FlowDynamicsConstraintOperator implements ConstraintOperator {
     // Static driving pressure (pump contribution at zero flow)
     const dP_static = dP_pressure + dP_gravity + dP_shutoff;
 
-    // Steady-state momentum: dP_static - a_pump * Q² = K * (1/2) * rho * v²
-    // => Q = sqrt(dP_static / (a_fric + a_pump)) with a_fric = K / (2 rho A²)
-    const K = (conn.resistanceCoeff || 10) / Math.pow(valveOpenFraction, 2);
-    const A = conn.flowArea || 0.1;
-    const a_fric = K / (2 * rho_avg * A * A);
+    // Steady-state momentum: dP_static - a_pump*Q² = a_lin*Q + a_fric*Q²,
+    // the resistance law from the SHARED hydraulics rather than a third copy
+    // of the K-factor assembly (the `conn.resistanceCoeff || 10` that used to
+    // sit here is gone - see connectionFormK). Wall friction makes the law
+    // linear as well as quadratic, so the root is the full quadratic one:
+    //   Q = (-a_lin + sqrt(a_lin² + 4*(a_fric + a_pump)*dP)) / (2*(a_fric + a_pump))
+    // which reduces to sqrt(dP/(a_fric + a_pump)) at a_lin = 0.
+    const h = computeConnectionHydraulics(state, conn, fromNode, toNode);
+
+    const quadRoot = (dP: number, aQuad: number, aLin: number): number => {
+      if (!(aQuad > 0)) return aLin > 0 ? dP / aLin : 0;
+      return (Math.sqrt(aLin * aLin + 4 * aQuad * dP) - aLin) / (2 * aQuad);
+    };
 
     if (dP_static >= 0) {
-      return Math.sqrt(dP_static / (a_fric + a_pump));
+      return quadRoot(dP_static, h.frictionQuadForward + a_pump, h.frictionLinForward);
     }
     // Reverse flow: pump curve doesn't assist (reverse sees shutoff head, already
     // counted in dP_static), only friction resists
-    return -Math.sqrt(-dP_static / a_fric);
+    return -quadRoot(-dP_static, h.frictionQuadReverse, h.frictionLinReverse);
   }
 }
 
@@ -3168,7 +3176,9 @@ export class FlowMomentumRateOperator implements RateOperator {
         console.log(`[Momentum] ${conn.fromNodeId}→${conn.toNodeId}: ` +
           `ṁ=${currentFlow.toFixed(1)}kg/s, v=${h.v.toFixed(1)}m/s, ` +
           `ρ_flow=${h.rho_flow.toFixed(2)}kg/m³ (${h.flowPhase}), ` +
-          `L=${h.L.toFixed(2)}m, A=${h.A.toFixed(3)}m², K=${h.K_eff.toFixed(1)}, ` +
+          `L=${h.L.toFixed(2)}m, A=${h.A.toFixed(3)}m², K_form=${h.K_form.toFixed(1)}, ` +
+          `wall dP=${(h.wallFriction.dP / 1e5).toExponential(2)}bar ` +
+          `(mu=${h.mu_flow.toExponential(2)}Pa·s), ` +
           `dP_pressure=${(h.dP_pressure/1e5).toFixed(3)}bar, dP_gravity=${(h.dP_gravity/1e5).toFixed(3)}bar, ` +
           `dP_pump=${(h.dP_pump/1e5).toFixed(3)}bar, dP_driving=${(h.dP_driving/1e5).toFixed(3)}bar, ` +
           `dP_friction=${(h.dP_friction/1e5).toFixed(3)}bar, dP_net=${(dP_net/1e5).toFixed(3)}bar, ` +

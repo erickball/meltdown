@@ -84,6 +84,7 @@ const TESTS: TestDef[] = [
   { file: 'scripts/test-steam-transport.ts', fast: true },
   { file: 'scripts/test-core-grid.ts', fast: true },
   { file: 'scripts/test-core-reflector.ts', fast: true },
+  { file: 'scripts/check-pipe-friction.ts', fast: true },
 ];
 
 const args = process.argv.slice(2);

@@ -59,12 +59,24 @@ export interface PebbleGeometry {
  * form did, and a 1 x 1 grid is left untouched.
  *
  * SIMPLIFICATION, stated because it is a choice and not a derivation: the
- * connections between levels carry no flow resistance. The bed's resistance
- * is declared on the line feeding the core (the Ergun drop through the whole
+ * connections between levels carry no FORM loss. The bed's resistance is
+ * declared on the line feeding the core (the Ergun drop through the whole
  * bed), so the TOTAL is right and only its distribution along the bed is
  * not. That costs nothing here - helium density varies ~1% across the bed -
  * but it would matter to anything reading the pressure profile inside the
  * core, and a bed that needed it would declare its resistance per level.
+ *
+ * That intent used only to be half true: resistanceCoeff 0 fell through the
+ * hydraulics' `conn.resistanceCoeff || 10` default, so each level-to-level
+ * link was quietly charged K = 10 - about 70 for a five-level bed, against
+ * the 550 the Ergun line carries. The default is gone (connectionFormK), so
+ * the 0 now means what it says. What these links DO carry is the wall
+ * friction their geometry implies, derived live (pipe-friction.ts) over the
+ * level's height at the bed's hydraulic diameter - which is the pebble
+ * diameter declared below, so it is a crude Blake-Kozeny-shaped drop rather
+ * than a smooth-pipe one, and it comes to K ~ 0.3 per level at the design
+ * point. It double-counts that much against the Ergun line, which is well
+ * inside the error of lumping the bed on one connection in the first place.
  */
 export function splitCoreGasNodes(
   component: { id: string; label?: string },
