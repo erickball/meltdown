@@ -1,0 +1,194 @@
+/**
+ * A building divided by floors, as the factory builds it.
+ *
+ * building-rooms.ts proves the geometry; this proves the WIRING - that the
+ * rooms become real flow nodes, that lines and contained components find the
+ * room they belong to by elevation, that each room's walls and slabs are
+ * their own thermal chains, and that each room bursts on its own faces.
+ *
+ * The rig is a four-room stack on round numbers with a tank standing in the
+ * third room, which is the arrangement every one of those passes has to agree
+ * about.
+ */
+import { buildSimFromPlantJson } from './lib/sim-harness';
+import { buildingRatingForWall } from '../src/simulation/wall-sizing';
+
+let failures = 0;
+const check = (ok: boolean, what: string, detail = ''): void => {
+  console.log(`${ok ? '  ok  ' : '  FAIL'} ${what}${ok || !detail ? '' : ` - ${detail}`}`);
+  if (!ok) failures++;
+};
+const near = (a: number, b: number, tol = 1e-6) => Math.abs(a - b) <= tol;
+
+const WALL = 1.0;
+const SPEC = {
+  shape: 'rectangle' as const, width: 10, length: 10, height: 40,
+  steelFraction: 0.05, steelForm: 'rebar' as const, nqa1: true, label: 'b',
+};
+const RATING = +buildingRatingForWall(SPEC, WALL).toFixed(2);
+
+function plant(floors?: number[], floorThickness?: number[]) {
+  return {
+    components: [
+      ['bui-1', {
+        id: 'bui-1', type: 'building', label: 'Stack',
+        position: { x: 40, y: 100 }, rotation: 0, elevation: 0,
+        shape: 'rectangle', width: 10, length: 10, height: 40,
+        wallThickness: WALL, steelFraction: 0.05, steelForm: 'rebar',
+        pressureRating: RATING, fillLevel: 0, nqa1: true,
+        ...(floors ? { floors, floorThickness } : {}),
+        initialNcg: { N2: 0.78, O2: 0.21, Ar: 0.009 },
+        fluid: { temperature: 300, pressure: 101325, phase: 'vapor', quality: 1, flowRate: 0 },
+        ports: [
+          { id: 'bui-1-low', position: { x: 5, y: 0 }, direction: 'both' },
+          { id: 'bui-1-high', position: { x: -5, y: 0 }, direction: 'both' },
+        ],
+      }] as [string, any],
+      // A tank standing in what will be the third room (bottom at 15 m)
+      ['tan-1', {
+        id: 'tan-1', type: 'tank', label: 'Tank',
+        position: { x: 40, y: 100 }, rotation: 0, elevation: 15,
+        width: 2, height: 3, wallThickness: 0.02, fillLevel: 0.5,
+        pressureRating: 50, nqa1: false, containedBy: 'bui-1',
+        fluid: { temperature: 400, pressure: 2e5, phase: 'two-phase', quality: 0.1, flowRate: 0 },
+        ports: [{ id: 'tan-1-top', position: { x: 0, y: -1.5 }, direction: 'both' }],
+      }] as [string, any],
+    ],
+    // A line into the building low down, and one high up: each must find its
+    // own room rather than both landing on whichever node is called 'bui-1'
+    connections: [
+      {
+        fromComponentId: 'tan-1', fromPortId: 'tan-1-top',
+        toComponentId: 'bui-1', toPortId: 'bui-1-low',
+        fromElevation: 3, toElevation: 3, flowArea: 0.01, length: 1,
+      },
+      {
+        fromComponentId: 'bui-1', fromPortId: 'bui-1-high',
+        toComponentId: 'atmosphere', toPortId: 'atmosphere',
+        fromElevation: 38, toElevation: 38, flowArea: 0.01, length: 1,
+      },
+    ],
+  };
+}
+
+const build = (p: ReturnType<typeof plant>) => {
+  const log = console.log;
+  console.log = () => {};
+  try { return buildSimFromPlantJson(JSON.parse(JSON.stringify(p))); }
+  finally { console.log = log; }
+};
+
+console.log('\nWITHOUT FLOORS, NOTHING MOVES');
+{
+  const s = build(plant()).state;
+  check(s.flowNodes.has('bui-1'), "the building's node keeps its bare id");
+  check(!s.flowNodes.has('bui-1-r1'), 'and there are no room nodes');
+  check(near(s.flowNodes.get('bui-1')!.volume, 4000),
+    'it holds the whole envelope', `${s.flowNodes.get('bui-1')!.volume}`);
+  check(s.thermalNodes.has('bui-1-wall'), 'its wall keeps its bare id too');
+  check(s.burstStates!.has('bui-1'), 'and it has one burst state');
+  check(s.flowNodes.get('tan-1')!.containerId === 'bui-1',
+    'a contained tank opens into it');
+}
+
+console.log('\nWITH FLOORS, ONE NODE PER ROOM');
+{
+  // Floors at 5, 10 and 30 m with 1, 2 and 0.5 m slabs: rooms 0-5, 6-10,
+  // 12-30, 30.5-40
+  const s = build(plant([5, 10, 30], [1, 2, 0.5])).state;
+  for (const n of ['bui-1-r1', 'bui-1-r2', 'bui-1-r3', 'bui-1-r4']) {
+    check(s.flowNodes.has(n), `${n} exists`);
+  }
+  check(!s.flowNodes.has('bui-1'), 'and the undivided node does NOT, so a stale lookup fails loudly');
+
+  const r3 = s.flowNodes.get('bui-1-r3')!;
+  check(near(r3.elevation, 12) && near(r3.height!, 18),
+    'room 3 spans 12 - 30 m', `${r3.elevation} + ${r3.height}`);
+  check(near(r3.volume, 1800), 'and holds its own 1800 m3', `${r3.volume}`);
+  const total = ['r1', 'r2', 'r3', 'r4']
+    .reduce((sum, r) => sum + s.flowNodes.get(`bui-1-${r}`)!.volume, 0);
+  check(near(total, 4000 - (1 + 2 + 0.5) * 100),
+    'and the rooms together hold the envelope less its solid slabs', `${total}`);
+
+  console.log('\n  LINES AND CONTENTS FIND THEIR ROOM');
+  const low = s.flowConnections.find(c => c.fromNodeId === 'tan-1' || c.toNodeId === 'tan-1')!;
+  check(low.toNodeId === 'bui-1-r1',
+    'a line at 3 m lands in the bottom room', `got ${low.toNodeId}`);
+  const high = s.flowConnections.find(c => c.toNodeId === 'atmosphere')!;
+  check(high.fromNodeId === 'bui-1-r4',
+    'a line at 38 m lands in the top room', `got ${high.fromNodeId}`);
+  check(s.flowNodes.get('tan-1')!.containerId === 'bui-1-r3',
+    'and a tank based at 15 m is contained by room 3, not by room 1',
+    `got ${s.flowNodes.get('tan-1')!.containerId}`);
+  // The tank's wall must be cooled by the room it stands in, not the outdoors
+  const outer = s.convectionConnections.find(c => c.id === 'convection-tan-1-wall-outer')!;
+  check(outer.flowNodeId === 'bui-1-r3',
+    "its wall's outer face convects to that room", `got ${outer.flowNodeId}`);
+
+  console.log('\n  WALLS AND SLABS');
+  for (const r of ['r1', 'r2', 'r3', 'r4']) {
+    check(s.thermalNodes.has(`bui-1-${r}-wall`), `room ${r} has its own wall chain`);
+  }
+  // Three floors = three slabs, each its own chain, declared once by the room
+  // below it
+  for (const i of [1, 2, 3]) {
+    check(s.thermalNodes.has(`bui-1-slab${i}`), `slab ${i} is its own thermal node`);
+  }
+  check(!s.thermalNodes.has('bui-1-slab4'), 'and there is no slab above the top room');
+  // A slab has gas on BOTH faces - the whole reason it cannot be a one-sided
+  // wall - so it must convect to the room below AND the room above
+  const slabIn = s.convectionConnections.find(c => c.id === 'convection-bui-1-slab3')!;
+  const slabOut = s.convectionConnections.find(c => c.id === 'convection-bui-1-slab3-outer')!;
+  check(slabIn?.flowNodeId === 'bui-1-r3' && slabOut?.flowNodeId === 'bui-1-r4',
+    'slab 3 conducts between room 3 below and room 4 above',
+    `${slabIn?.flowNodeId} / ${slabOut?.flowNodeId}`);
+
+  console.log('\n  EACH ROOM BURSTS ON ITS OWN FACES');
+  for (const r of ['r1', 'r2', 'r3', 'r4']) {
+    check(s.burstStates!.has(`bui-1-${r}`), `room ${r} has a burst state`);
+  }
+  const b1 = s.burstStates!.get('bui-1-r1')!;
+  const b3 = s.burstStates!.get('bui-1-r3')!;
+  check(b1.burstFace !== 'roof',
+    'a room with a slab over it does not fail on a roof it does not own',
+    `got ${b1.burstFace}`);
+  // Which face governs this rig is an accident of its numbers, so prove the
+  // MECHANISM instead: a deliberately thin roof must govern the top room,
+  // which owns it, and must not touch a middle room, whose ceiling is a slab.
+  {
+    const thin = plant([5, 10, 30], [1, 2, 0.5]);
+    (thin.components[0][1] as any).faceThickness = { roof: 0.15 };
+    const t = build(thin).state;
+    check(t.burstStates!.get('bui-1-r4')!.burstFace === 'roof',
+      "a thin roof governs the top room, which owns it",
+      `got ${t.burstStates!.get('bui-1-r4')!.burstFace}`);
+    check(t.burstStates!.get('bui-1-r2')!.burstFace !== 'roof',
+      'and does not touch a middle room, whose ceiling is a slab',
+      `got ${t.burstStates!.get('bui-1-r2')!.burstFace}`);
+    check(t.burstStates!.get('bui-1-r4')!.burstPressure <
+      s.burstStates!.get('bui-1-r4')!.burstPressure,
+      'and thinning it genuinely weakened that room');
+    check(near(t.burstStates!.get('bui-1-r2')!.burstPressure,
+      s.burstStates!.get('bui-1-r2')!.burstPressure, 1),
+      'while leaving the middle room exactly as it was');
+  }
+  // A taller room is weaker: its walls span further
+  check(b3.burstPressure < b1.burstPressure,
+    'an 18 m room is weaker than a 5 m one, because its walls span further',
+    `${(b3.burstPressure / 1e5).toFixed(2)} vs ${(b1.burstPressure / 1e5).toFixed(2)} bar`);
+}
+
+console.log('\nROOMS ARE SEALED UNLESS SOMETHING CONNECTS THEM');
+{
+  // A floor with no penetration is a floor. Rooms must NOT be silently
+  // joined - a stairwell or a drain is an explicit connection, like any
+  // other opening in the plant.
+  const s = build(plant([20], [1])).state;
+  const between = s.flowConnections.filter(c =>
+    (c.fromNodeId === 'bui-1-r1' && c.toNodeId === 'bui-1-r2') ||
+    (c.fromNodeId === 'bui-1-r2' && c.toNodeId === 'bui-1-r1'));
+  check(between.length === 0, 'no connection is invented between two rooms');
+}
+
+console.log(`\n${failures === 0 ? 'ALL CHECKS PASSED' : `${failures} CHECK(S) FAILED`}`);
+process.exit(failures === 0 ? 0 : 1);

@@ -929,6 +929,23 @@ export interface BuildingComponent extends ComponentBase {
   wallThickness: number;        // meters - side wall thickness, as sized from the rating (wall-sizing.ts buildingWalls)
   steelFraction: number;        // 0-1 - share of the wall cross-section that is steel (rest is concrete, which carries no tension)
   steelForm?: 'plate' | 'rebar'; // how the steel is built in; absent = rebar (pre-model saves)
+  /**
+   * Absolute elevations (m) of the floors dividing this building into rooms,
+   * bottom to top, in the same frame as the building's own `elevation`.
+   * Absent or empty = one room, which is every building that predates this.
+   *
+   * Each is the BOTTOM of its slab; `floorThickness` gives how thick, so a
+   * room's clear height is the gap between the slabs bounding it rather than
+   * the floor-to-floor pitch. See simulation/building-rooms.ts.
+   *
+   * Rooms are NOT connected to each other by having floors between them: a
+   * slab with no penetration is sealed, and any path through one - a stairwell,
+   * a drain, the annular gap round a pipe - is an explicit connection, the
+   * same as any other opening in the plant.
+   */
+  floors?: number[];
+  /** Thickness (m) of each floor slab, same order as `floors`. */
+  floorThickness?: number[];
   // Pressure containment
   pressureRating: number;       // bar - design pressure (typically low, ~3-5 bar for containment)
   // Initial conditions - defaults to air at atmospheric pressure
