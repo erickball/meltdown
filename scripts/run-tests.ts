@@ -60,6 +60,7 @@ const TESTS: TestDef[] = [
   { file: 'scripts/test-pipe-endpoints.ts', fast: true },
   { file: 'scripts/test-pool-melt.ts', fast: true },
   { file: 'scripts/check-triso-release.ts', fast: false },
+  { file: 'scripts/check-triso-locations.ts', fast: true },
   { file: 'scripts/check-pebble-spill.ts', fast: false },
   { file: 'scripts/check-heap-shells.ts', fast: true },
   { file: 'scripts/check-graphite-fire.ts', fast: true },

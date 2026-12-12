@@ -920,6 +920,17 @@ export class PebbleSpillRateOperator implements RateOperator {
           r.dMass = (r.dMass ?? 0) + wF;
           r.dTemperature += wF * fuel.specificHeat * (fuel.temperature - heapFuel.temperature) /
             nodeHeatCapacity(heapFuel);
+          // TRISO particles arrive carrying the life they have already spent
+          // in the core. Mixed by kernel MASS - damage is per particle, so a
+          // shell's damage is the mass-mean of what is in it - exactly as the
+          // matrix mixes arriving burn-off above. Without this, every pebble
+          // that lands would have its clock reset to zero.
+          const dCore = fuel.fissionProducts?.trisoDamage;
+          const dHeap = heapFuel.fissionProducts?.trisoDamage;
+          if (dCore !== undefined && dHeap !== undefined && heapFuel.mass > 0) {
+            r.dTrisoDamage = (r.dTrisoDamage ?? 0) +
+              wF * (dCore - dHeap) / heapFuel.mass;
+          }
         });
       }
     }

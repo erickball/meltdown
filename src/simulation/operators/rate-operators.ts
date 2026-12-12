@@ -3727,16 +3727,31 @@ export class FissionProductReleaseOperator implements RateOperator {
       // location outgasses at ITS OWN temperature into the gas space it
       // actually sits in: fuel and pool into the core coolant, ex-vessel
       // debris straight into the containment atmosphere.
-      const locations: Array<{ T: number; oxide: number; target: string }> = [
-        { T: node.temperature, oxide: node.mass, target: fp.associatedCoolantNode },
+      const locations: Array<{
+        T: number; oxide: number; target: string;
+        /** Node whose own trisoDamage this location ages, when it has one. */
+        damageNodeId?: string;
+        /** Consumed particle life AT this location. */
+        damage: number;
+      }> = [
+        {
+          T: node.temperature, oxide: node.mass, target: fp.associatedCoolantNode,
+          damageNodeId: id, damage: fp.trisoDamage ?? 0,
+        },
       ];
       for (const loc of node.meltLocations ?? []) {
         const melt = state.thermalNodes.get(loc.nodeId);
         if (melt && melt.mass > 2) {
+          // A location that carries its own fissionProducts record (a spilled
+          // heap shell does) ages its own particles; one that does not falls
+          // back to the fuel node's integral.
+          const own = melt.fissionProducts;
           locations.push({
             T: melt.temperature,
             oxide: fuelOxideMass(melt),
             target: loc.releaseTo ?? fp.associatedCoolantNode,
+            damageNodeId: own ? loc.nodeId : undefined,
+            damage: own?.trisoDamage ?? fp.trisoDamage ?? 0,
           });
         }
       }
@@ -3761,21 +3776,30 @@ export class FissionProductReleaseOperator implements RateOperator {
         // ACTUALLY at, which is not the core's once some of them have been
         // spilled. A heap of pebbles on the building floor can sit hundreds of
         // K above a drained core, and sicDamageRate is Arrhenius, so the hot
-        // fraction dominates the integral even when it is a small share of the
-        // fuel. Weighted by particle mass, which is what `oxide` is.
+        // fraction runs away from the cold one.
         //
-        // STILL ONE INTEGRAL for the whole population: this is the correct
-        // population-average rate, but it cannot express the spilled particles
-        // failing while the core's stay intact. Per-location damage would need
-        // the sealed fraction to be per-location too.
-        const thermalRates = rates.thermalNodes.get(id) || { dTemperature: 0 };
-        let damageRate = 0;
-        for (const loc of locations) damageRate += loc.oxide * sicDamageRate(loc.T);
-        thermalRates.dTrisoDamage = damageRate / oxideTotal;
-        rates.thermalNodes.set(id, thermalRates);
-        const intact = 1 - trisoFailedFraction(fp.trisoDamage ?? 0, fp.trisoDefectFraction);
-        noble -= fp.initialNobleGas * intact;
-        volatile -= fp.initialVolatile * intact;
+        // Each location therefore ages its OWN integral, on its own node, so
+        // the spilled particles can fail while the core's stay intact - a
+        // single population-average integral cannot express that, because
+        // failure is a threshold in the damage of an individual particle and
+        // averaging the damage is not the same as averaging the failures.
+        for (const loc of locations) {
+          if (!loc.damageNodeId) continue;
+          const r = rates.thermalNodes.get(loc.damageNodeId) || { dTemperature: 0 };
+          r.dTrisoDamage = (r.dTrisoDamage ?? 0) + sicDamageRate(loc.T);
+          rates.thermalNodes.set(loc.damageNodeId, r);
+        }
+        // The sealed share is then per location too: what is still behind
+        // intact SiC is summed over the locations by their own particle mass,
+        // and only the remainder is available to the release kinetics below.
+        let sealedFraction = 0;
+        for (const loc of locations) {
+          const intactHere =
+            1 - trisoFailedFraction(loc.damage, fp.trisoDefectFraction);
+          sealedFraction += (loc.oxide / oxideTotal) * intactHere;
+        }
+        noble -= fp.initialNobleGas * sealedFraction;
+        volatile -= fp.initialVolatile * sealedFraction;
       }
 
       let dNobleTotal = 0;

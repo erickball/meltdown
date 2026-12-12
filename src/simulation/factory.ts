@@ -6052,6 +6052,22 @@ function createPebbleSpillNodes(plantState: PlantState, state: SimulationState):
           maxTemperature: fuel.maxTemperature,
           meltingPoint: fuel.meltingPoint,
           latentHeatFusion: fuel.latentHeatFusion,
+          // These particles age at the temperature THIS shell reaches, which
+          // is not the core's once they are on the floor - so the shell needs
+          // its own damage integral. No INVENTORY here: the fission products
+          // stay booked on the core's kernel node and are shared out by oxide
+          // mass, and both consumers of `fissionProducts` skip a record with
+          // none (see FissionProductReleaseOperator and the decay-heat
+          // escape term), so this carries damage and nothing else.
+          ...(fuel.fissionProducts?.trisoDefectFraction !== undefined ? {
+            fissionProducts: {
+              nobleGas: 0,
+              volatile: 0,
+              associatedCoolantNode: regionId,
+              trisoDefectFraction: fuel.fissionProducts.trisoDefectFraction,
+              trisoDamage: fuel.fissionProducts.trisoDamage ?? 0,
+            },
+          } : {}),
         });
         state.thermalConnections.push({
           id: `conduction-${heapId}-kernels`,
