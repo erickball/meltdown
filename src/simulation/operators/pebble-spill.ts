@@ -78,9 +78,12 @@
  * NOT MODELLED (on the todo list): the bed's coolant volume growing as it
  * drains (the flow node's volume is fixed); heat CONDUCTED into the floor the
  * heap stands on (the floor does block the draught, which is why the gas has
- * to enter through the sloping surface); the draught's oxygen delivery as a
- * separate ceiling on the burn; the draught gas passing through the shells in
- * series rather than each exchanging with the room; TRISO particle damage at
+ * to enter through the sloping surface); view factors within the room, so the
+ * heap radiates to an area-weighted enclosure rather than to each surface it
+ * can actually see; participating media, so steam, CO and CO2 in the room do
+ * not absorb any of that radiation; the OXYGEN cascading down the shells the
+ * way the heat does (the total is bounded - see heapOxidantReachFraction -
+ * but which shell gets the oxygen is not sequenced); TRISO particle damage at
  * the heap's own temperature (the particle damage integral belongs to the
  * core's kernels, and spilled particles share it); room volume taken up by
  * the heap.
@@ -725,11 +728,20 @@ function heapOf(node: ThermalNode, state: SimulationState): {
  * draughting one has lambda of metres and burns throughout, which is exactly
  * why graphite rubble fires are so hard to put out.
  *
- * NOT MODELLED: the draught's oxygen DELIVERY is not a separate ceiling on
- * the total. The oxidation operator's own series resistance and its
- * first-order depletion of the room's oxygen inventory still bound the burn,
- * but a heap whose draught is weaker than its kinetics would support is not
- * yet limited by the flow itself.
+ * THE DELIVERY LIMIT FALLS OUT OF THIS, which is why there is no separate cap
+ * on it. In the advective limit lambda tends to u/k, and the reacting area
+ * a_v V 3 lambda / R then consumes exactly sin(repose) of the flux the
+ * draught delivers - the burn cannot outrun its own oxygen supply because the
+ * same velocity sets both. Swept over room temperatures 300-1200 K and pile
+ * temperatures 900-2100 K, including the corner where a hot room leaves the
+ * buoyancy weakest, the worst consumed/delivered is 0.39 against that 0.42
+ * bound. check-graphite-fire asserts it, because an emergent conservation law
+ * is worth pinning. Capping it again on top would double-count.
+ *
+ * What is NOT sequenced is WHICH shell gets the oxygen: all of them see the
+ * room's concentration scaled by their own depth, rather than drawing from a
+ * stream that depletes inward the way the draught's heat accumulates. The
+ * total is right; the distribution puts too much of the burn deep in the pile.
  */
 export function heapOxidantReachFraction(
   node: ThermalNode, state: SimulationState,

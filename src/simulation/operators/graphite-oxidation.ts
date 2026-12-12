@@ -63,35 +63,23 @@
  * measures. This is the same convention the combustion operator uses,
  * extended to a reaction whose reactants and products do not share one node.
  *
- * CAVEAT: THE MODEL HAS NO ENTHALPIES OF FORMATION, so the sensible streams
- * and the reaction heat are measured from different zeros, and conserving
- * node energy exactly is what forces the mismatch to show up somewhere.
- * Two places it does:
+ * WHERE THE REACTION HEAT COMES FROM. Not from a constant: every species
+ * carries a formation enthalpy, and reactionHeatPerCarbon is the difference
+ * between them (see REACTION ENERGETICS in gas-properties). The heats this
+ * operator, the combustion operator and the Zircaloy one used to hard-code
+ * separately are now one table of per-species data, and seven of the eight
+ * reproduce their old values to within 0.1 kJ/mol.
  *
- *  - NCG energy is n Cv T from 0 K while reactionHeatPerCarbon is a 298 K
- *    standard value, so the effective reference becomes 0 K rather than
- *    298 K: worth ~298 * d(n Cv) ~ 5 kJ per mol of carbon against the
- *    ~118 kJ a hot burn releases (4%).
- *  - Steam is priced off the steam tables, whose zero sits at the triple
- *    point, so a mole of steam carries ~45 kJ of baseline that a mole of
- *    NCG at the same temperature does not. Crediting the solid with the
- *    steam's full u therefore over-credits it by that much per mole of
- *    steam consumed - ~15% of the 586 kJ/mol Zr release, and the same order
- *    against the 131 kJ/mol carbon gasification endotherm.
- *
- * Neither can be fixed by choosing a better reference, because there is no
- * single reference that makes a tabulated heat of reaction agree with two
- * independently-zeroed caloric scales. The real fix is to give every species
- * an ABSOLUTE energy, u_i(T) = du_f,i(298) + integral of Cv_i dT. Then the
- * reaction heat is not an input at all - it falls out of the difference in
- * formation energies, with Kirchhoff's temperature dependence for free - and
- * reactionHeatPerCarbon, the combustion operator's DELTA_U constants and
- * these caveats all disappear together. The cost is that a flow node can no
- * longer read its temperature back as U/(n Cv): the inversion has to subtract
- * the formation terms first, which touches solveMixtureState and every
- * consumer of node energy. Until then, conservation is the property worth
- * keeping, and the errors above are named here so nobody rediscovers them as
- * bugs.
+ * The constant added here is on the SCALE THE NODES STORE THEIR ENERGY ON,
+ * which is not the standard heat of reaction - the two differ by the
+ * participants' stored energy at T_REF, and for C + H2O -> CO + H2 that is
+ * 31 kJ/mol, because a mole of steam is stored carrying its latent heat and a
+ * mole of CO is not. That is deliberate: the sensible streams are moved
+ * explicitly on each node's own storage scale, so the constant has to match.
+ * Adding the stored energies back recovers the standard value exactly, which
+ * check-caloric-model asserts, and is also why the heat that physically
+ * appears at temperature T follows Kirchhoff's law with nothing here being a
+ * function of T.
  *
  * WHAT COMES OUT WITHOUT BEING ASKED FOR:
  *  - Air ingress is a fire (exothermic) and steam ingress is a slow
