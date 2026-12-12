@@ -2632,7 +2632,7 @@
     "events": [
       {
         "time": 400,
-        "message": "Defuel chute sheared at the RPV bottom head with station blackout, rods dropped",
+        "message": "Defuel chute sheared at the RPV bottom head with station blackout, rods dropped, steam generator isolated",
         "actions": [
           {
             "kind": "pump",
@@ -2708,6 +2708,26 @@
             "area": 0.031415926535897934,
             "elevation": 0,
             "breachMessage": "Defuel chute sheared at the bottom head - helium and pebbles pouring into the reactor building"
+          },
+          {
+            "kind": "valve",
+            "id": "val-msiv-1",
+            "position": 0
+          },
+          {
+            "kind": "valve",
+            "id": "val-msiv-2",
+            "position": 0
+          },
+          {
+            "kind": "valve",
+            "id": "val-fwiv-1",
+            "position": 0
+          },
+          {
+            "kind": "valve",
+            "id": "val-fwiv-2",
+            "position": 0
           }
         ]
       }

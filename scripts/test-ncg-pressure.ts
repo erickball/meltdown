@@ -22,7 +22,6 @@ import {
 import { FluidStateConstraintOperator } from '../src/simulation/operators/rate-operators.js';
 import * as Water from '../src/simulation/water-properties.js';
 import { nodeGasVolume } from '../src/simulation/mixture-properties';
-import { totalMoles } from '../src/simulation/gas-properties';
 
 // Helper to create a minimal simulation state with one flow node
 function createTestState(flowNode: FlowNode): SimulationState {
@@ -55,7 +54,6 @@ function createTestState(flowNode: FlowNode): SimulationState {
       refCoolantDensity: 700,
       controlRodPosition: 1,
       controlRodWorth: 0.05,
-      decayHeatFraction: 0,
       scrammed: false,
       scramTime: 0,
       scramReason: '',
@@ -66,6 +64,7 @@ function createTestState(flowNode: FlowNode): SimulationState {
       pumps: new Map(),
       valves: new Map(),
       checkValves: new Map(),
+      controllers: new Map(),
     },
   };
 }
@@ -183,7 +182,6 @@ async function runTests() {
     const volume = 0.5; // m³
     const temperature = 400; // K
     const ncg = { N2: 0.78, O2: 0.21 };
-    const totalMol = ncg.N2 + ncg.O2;
 
     let expectedPncg = 0; // over the vapour space the solve finds (set below)
 

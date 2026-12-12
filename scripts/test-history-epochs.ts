@@ -248,7 +248,12 @@ test('export/import keeps epochs, events and designs', () => {
   let got: HistoryEpoch | null = null;
   other.onEpochChange = (e) => { got = e; };
   other.seekToStep(stepBeforeEdit - 2);
-  assert(got !== null && got!.id === 0 && got!.design != null, 'imported epoch 0 did not come back with a design');
+  // `got` is only ever written from the callback above, which TypeScript
+  // cannot see running, so it narrows the variable to the `null` it was
+  // declared with. Read it back through its declared type.
+  const seen = got as HistoryEpoch | null;
+  assert(seen !== null, 'imported epoch 0 did not come back');
+  assert(seen.id === 0 && seen.design != null, 'imported epoch 0 did not come back with a design');
   assert(!other.getState().flowNodes.has(tankNodeId), 'imported epoch-0 state has the tank');
 });
 

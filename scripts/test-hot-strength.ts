@@ -21,8 +21,15 @@
  */
 import { buildSimFromFile, buildSimFromPlantJson } from './lib/sim-harness';
 import { ControlSystemOperator } from '../src/simulation/operators/control-system';
-import { BurstCheckOperator, effectiveThreshold } from '../src/simulation/operators/burst-operator';
-import { hotStrengthFactor, interpolateHotStrength, rebarHotStrengthFactor, MATERIALS } from '../src/simulation/materials';
+import {
+  BurstCheckOperator, effectiveThreshold, hotCollapseThreshold,
+} from '../src/simulation/operators/burst-operator';
+import {
+  hotStrengthFactor, interpolateHotStrength, rebarHotStrengthFactor, MATERIALS,
+  modulusRetentionFactor, yieldRetentionFactor,
+} from '../src/simulation/materials';
+import { buildingRatingForWall, buildingBurstFace } from '../src/simulation/wall-sizing';
+import { wallSegmentThicknesses } from '../src/simulation/solid-properties';
 import type { SimulationState } from '../src/simulation/types';
 
 let failures = 0;
@@ -65,8 +72,9 @@ console.log('\nHOT-STRENGTH CURVES');
     `got ${at550}`);
 
   // Austenitic stainless loses ultimate immediately but holds it at red heat
-  check(near(hotStrengthFactor('stainless-304', 373.15), 0.82, 1e-9),
-    'stainless 304 is already at 0.82 by 100 C');
+  check(near(hotStrengthFactor('stainless-304', 373.15), 0.87, 1e-9),
+    'stainless 304 is already at 0.87 by 100 C',
+    `got ${hotStrengthFactor('stainless-304', 373.15)}`);
   check(hotStrengthFactor('stainless-304', 973.15) > hotStrengthFactor('low-alloy-steel', 973.15),
     'but at 700 C it beats carbon steel, which is the whole reason to use it',
     `304 ${hotStrengthFactor('stainless-304', 973.15)} vs low-alloy ${hotStrengthFactor('low-alloy-steel', 973.15)}`);
@@ -107,6 +115,100 @@ console.log('\nHOT-STRENGTH CURVES');
   // Below the first table point the factor holds, it does not extrapolate up
   check(interpolateHotStrength([[20, 1], [600, 0.5]], 100) === 1,
     'below the table the first value holds rather than extrapolating');
+}
+
+console.log('\nWHICH EUROCODE COLUMN EACH TABLE CARRIES');
+{
+  // EN 1993-1-2 Annex C Table C.1 gives 1.4301 four separate factors, and
+  // hotStrength spent a long time holding the wrong one of them: it carried
+  // k_0.2p,theta (proof) while its comment claimed k_2,theta, so every
+  // stainless burst pressure in the model derated on the yield curve. The
+  // three tables below are now three DIFFERENT columns, and this section
+  // exists so that collapsing any two of them back together fails loudly.
+  //
+  // Spot values are pinned at 400 C, where the columns are furthest apart and
+  // a swap is unmistakable: k_u 0.72, k_0.2p 0.60, k_E 0.84.
+  const T400 = 673.15;
+  check(near(hotStrengthFactor('stainless-304', T400), 0.72, 1e-9),
+    "304's hotStrength is k_u,theta - 0.72 at 400 C, the ULTIMATE column",
+    `got ${hotStrengthFactor('stainless-304', T400)} (0.60 means it is back on k_0.2p)`);
+  check(near(yieldRetentionFactor('stainless-304', T400), 0.60, 1e-9),
+    "and its yieldRetention is k_0.2p,theta - 0.60 at 400 C, the PROOF column",
+    `got ${yieldRetentionFactor('stainless-304', T400)}`);
+  check(near(modulusRetentionFactor('stainless-304', T400), 0.84, 1e-9),
+    'and its modulusRetention is k_E,theta - 0.84 at 400 C',
+    `got ${modulusRetentionFactor('stainless-304', T400)}`);
+
+  // The structural relationship, not just three numbers: for an austenitic the
+  // ultimate ratio must sit ABOVE the proof ratio everywhere the two differ,
+  // because proof strength is what falls off first. If they ever come back out
+  // equal across the whole range, the tables have been merged again.
+  let everStrictlyAbove = false;
+  let inverted = '';
+  for (let tC = 20; tC <= 1200; tC += 5) {
+    const T = tC + 273.15;
+    const kU = hotStrengthFactor('stainless-304', T);
+    const kY = yieldRetentionFactor('stainless-304', T);
+    if (kU < kY - 1e-12) { inverted = `${tC} C: k_u ${kU} < k_0.2p ${kY}`; break; }
+    if (kU > kY + 1e-12) everStrictlyAbove = true;
+  }
+  check(inverted === '',
+    "304's ultimate ratio is never BELOW its proof ratio",
+    inverted);
+  check(everStrictlyAbove,
+    'and is strictly above it somewhere, so the two tables are not the same ' +
+    'column pasted twice',
+    'k_u == k_0.2p at every temperature - hotStrength has been re-merged with ' +
+    'yieldRetention');
+
+  // Carbon steel is the opposite case and must NOT be "fixed" the same way:
+  // EN 1993-1-2 tabulates no ultimate column for it, so hotStrength carries
+  // k_y,theta as a documented stand-in and the two rows are deliberately
+  // identical. Pin that too, so the duplication reads as intentional rather
+  // than as the stainless bug repeated.
+  for (const tC of [400, 500, 600, 700, 800]) {
+    const T = tC + 273.15;
+    check(near(hotStrengthFactor('low-alloy-steel', T),
+      yieldRetentionFactor('low-alloy-steel', T), 1e-12),
+      `low-alloy steel's ultimate stand-in equals its k_y,theta at ${tC} C, ` +
+      'by design - the Eurocode gives carbon steel no ultimate column',
+      `${hotStrengthFactor('low-alloy-steel', T)} vs ${yieldRetentionFactor('low-alloy-steel', T)}`);
+  }
+
+  // What is NOT a law: that a material's ultimate RATIO exceeds its yield
+  // ratio. 800H's two rows cross at 871 C (ultimate 0.38, yield 0.44), and
+  // that is not an error - the rows are normalised to different 21 C bases
+  // (517 MPa UTS against ~205 MPa annealed yield), so the ratios are
+  // dimensionless numbers in different units and may order either way. The
+  // 1.4301 columns above happen not to cross, but that is a property of Table
+  // C.1, not a physical necessity, which is why it is checked only there.
+  //
+  // The invariant that IS physical, and the one the model consumes: the
+  // absolute hot ultimate stress must stay above the absolute hot yield
+  // stress, or a wall would be predicted to yield-collapse at a load higher
+  // than the one that bursts it. Checked on the products the operators
+  // actually form - ultimateMPa*k_u against yieldMPa*k_y - which is where a
+  // mismatched normalisation basis would do real damage.
+  for (const m of Object.keys(MATERIALS) as (keyof typeof MATERIALS)[]) {
+    let bad = '';
+    for (let tC = 20; tC <= 1100; tC += 5) {
+      const T = tC + 273.15;
+      const sU = MATERIALS[m].ultimateMPa * hotStrengthFactor(m, T);
+      const sY = MATERIALS[m].yieldMPa * yieldRetentionFactor(m, T);
+      if (sU < sY - 1e-9) { bad = `${tC} C: S_u ${sU.toFixed(1)} < S_y ${sY.toFixed(1)} MPa`; break; }
+    }
+    check(bad === '', `${m}'s hot ultimate stress never falls below its hot yield stress`, bad);
+  }
+
+  // The ordering across materials at hot-duct temperature, on the ULTIMATE
+  // curve specifically. This is what the burst path actually uses, and the fix
+  // moved 304 up: it must still lose to 800H, which is why 800H exists.
+  const T_DUCT = 1023.15;
+  check(hotStrengthFactor('stainless-304', T_DUCT)
+    < hotStrengthFactor('alloy-800h', T_DUCT),
+    'even on the corrected ultimate curve, 304 still loses to 800H at 750 C',
+    `304 ${hotStrengthFactor('stainless-304', T_DUCT).toFixed(3)} vs ` +
+    `800H ${hotStrengthFactor('alloy-800h', T_DUCT).toFixed(3)}`);
 }
 
 console.log('\nDERATED THRESHOLDS');
@@ -170,11 +272,92 @@ console.log('\nDERATED THRESHOLDS');
     `stored ${h2.burstStates!.get(NODE)!.burstPressure} vs cold ${coldBurst}`);
 }
 
+console.log('\nCOLLAPSE DERATES ON ITS OWN CURVES');
+{
+  // A collapse pressure is min(elastic buckling, hoop yield), and those two
+  // branches weaken along DIFFERENT Eurocode curves - the modulus ratio and
+  // the yield ratio - neither of which is the ultimate ratio the burst path
+  // uses. Before the split, the combined cold minimum was multiplied by the
+  // ultimate ratio, a curve belonging to neither of its own failure modes.
+  const op = new BurstCheckOperator();
+  const s = fresh();
+  const bs = s.burstStates!.get(NODE)!;
+  const material = bs.material ?? 'low-alloy-steel';
+
+  check(bs.collapseElasticPressure !== undefined && bs.collapseYieldPressure !== undefined,
+    'a wall with real geometry records both collapse branches, not just their minimum');
+  check(near(bs.collapsePressure,
+    Math.min(bs.collapseElasticPressure!, bs.collapseYieldPressure!), 1),
+    'and collapsePressure is still exactly that minimum, so nothing downstream moved');
+
+  // Hot: each branch carries its own factor. 600 C carbon steel keeps 0.31 of
+  // its modulus and 0.47 of its yield (EN 1993-1-2 Table 3.1), so the two are
+  // derated differently and the minimum is taken AFTER.
+  const T = 873.15; // 600 C
+  s.thermalNodes.get(`${bs.componentId}-wall`)!.temperature = T;
+  s.flowNodes.get(NODE)!.fluid.pressure = 15e5;
+  const hot = op.applyConstraints(s, 0.1);
+  const hbs = hot.burstStates!.get(NODE)!;
+  const kE = modulusRetentionFactor(material, T);
+  const kY = yieldRetentionFactor(material, T);
+  const kU = hotStrengthFactor(material, T);
+  const expected = Math.min(
+    hbs.collapseElasticPressure! * kE, hbs.collapseYieldPressure! * kY);
+  console.log(`      at 600 C: k_E ${kE}, k_y ${kY}, k_ultimate ${kU}`);
+  check(hbs.hotCollapsePressure !== undefined,
+    'the operator writes the hot collapse threshold every accepted step');
+  check(near(hbs.hotCollapsePressure!, expected, 1),
+    'it is min(elastic*k_E, yield*k_y) - each branch on its own curve',
+    `got ${hbs.hotCollapsePressure}, expected ${expected}`);
+  check(near(effectiveThreshold(hbs, true), hbs.hotCollapsePressure!, 1),
+    'and that is what the collapse check compares against');
+  check(kE !== kY,
+    'the two curves genuinely differ at this temperature, or the split proves nothing');
+  // tan-3 is a thick-walled tank, so its YIELD branch governs both cold and
+  // hot, and for carbon steel k_y happens to equal the hotStrength row (both
+  // were sourced from Table 3.1's k_y,theta - see materials.ts). So on THIS
+  // wall the new number coincides with the old one, which is the right answer
+  // and not evidence of anything. What the split buys is checkable on the
+  // branch that does NOT govern here: the elastic branch is now derated by
+  // k_E, and k_E is less than half k_y at 600 C.
+  const governing = hbs.collapseYieldPressure! < hbs.collapseElasticPressure!
+    ? 'yield' : 'elastic';
+  console.log(`      tan-3's governing collapse branch is ${governing} ` +
+    `(elastic ${(hbs.collapseElasticPressure! / 1e5).toFixed(1)} bar, ` +
+    `yield ${(hbs.collapseYieldPressure! / 1e5).toFixed(1)} bar)`);
+  check(near(hbs.hotCollapsePressure!,
+    hbs.collapseYieldPressure! * kY, 1) && governing === 'yield',
+    'on a thick tank the yield branch governs, so this wall derates on k_y');
+  check(hbs.collapseElasticPressure! * kE < hbs.collapseElasticPressure! * kU * 0.7,
+    'and a buckling-governed wall would now be derated more than 30% harder ' +
+    'than the ultimate curve used to allow - that is what the split changes',
+    `k_E ${kE} vs k_ultimate ${kU}`);
+
+  // Burst is unchanged and must stay on the ultimate curve: burst pressure is
+  // DEFINED in this model as the wall reaching ultimate strength.
+  check(near(effectiveThreshold(hbs, false), hbs.burstPressure * kU, 1),
+    'burst still derates on the ultimate ratio, which is correct for it');
+
+  // A pre-split saved state (no branches) must still behave: derate by the
+  // smaller of the two factors rather than invent a split.
+  const legacy = { ...hbs };
+  delete legacy.collapseElasticPressure;
+  delete legacy.collapseYieldPressure;
+  check(near(hotCollapseThreshold(legacy, T), hbs.collapsePressure * Math.min(kE, kY), 1),
+    'a state saved before the split is derated by the more conservative curve');
+}
+
 console.log('\nBLOWOUT PANELS');
 {
   // Two rooms joined by a panel. The panel is rated at 0.5 bar differential.
+  // The thickness is the authority and the rating follows it (the factory
+  // refuses a pair that disagree), so derive the rating rather than guess it.
   const ROOM_WALL = 1.0;
-  const ROOM_RATING = 2;
+  const roomSpec = {
+    shape: 'rectangle' as const, width: 10, length: 10, height: 10,
+    steelFraction: 0.05, steelForm: 'rebar' as const, nqa1: true, label: 'room',
+  };
+  const ROOM_RATING = buildingRatingForWall(roomSpec, ROOM_WALL);
 
   const room = (id: string, x: number) => ([id, {
     id, type: 'building', label: id, position: { x, y: 100 }, rotation: 0, elevation: 0,
@@ -327,6 +510,121 @@ console.log('\nBLOWOUT PANELS');
     check(out.components.valves.get('pnl-1')!.blowoutOpen === true,
       'a reverse differential opens it as well');
   }
+}
+
+console.log('\nPER-FACE BUILDING THICKNESS');
+{
+  // A synthetic shield structure, not any real one: a 20 m cube of lightly
+  // reinforced concrete. Round numbers on purpose - the point of the fixture
+  // is the ORDERING the per-face model has to produce, and a cube makes every
+  // face span the same 20 m so only the thicknesses can decide which goes.
+  const base = {
+    shape: 'rectangle' as const, width: 20, length: 20, height: 20,
+    steelFraction: 0.02, steelForm: 'rebar' as const, nqa1: true, label: 'cavity',
+  };
+  const walls = (wall: number, roof: number) =>
+    ({ wall, roof, wallArea: 0, roofArea: 0, steelVolume: 0, concreteVolume: 0 });
+
+  // Uniform: the fallback wall and roof are used, and the answer is unchanged
+  const uniform = buildingBurstFace(base, walls(2.0, 2.0), 1);
+  check(uniform.pressure > 4e5, 'a uniform cavity on thick walls holds several bar',
+    `${(uniform.pressure / 1e5).toFixed(2)} bar, face ${uniform.face}`);
+
+  // Now the case this exists for: a thin ceiling slab over thick shielding
+  // walls, and the walls not all alike either. The THIN face must govern, and
+  // it must be named - averaging it away is exactly the error being prevented.
+  const stepped = {
+    ...base,
+    faceThickness: { north: 2.5, south: 1.2, east: 2.0, west: 2.0, roof: 0.9 },
+  };
+  const first = buildingBurstFace(stepped, walls(2.0, 2.0), 1);
+  check(first.face === 'roof', 'the thin ceiling is the face that goes, not a wall',
+    `got ${first.face}`);
+  check(first.pressure < uniform.pressure / 3,
+    'and it holds a fraction of what the averaged wall claimed',
+    `${(first.pressure / 1e5).toFixed(2)} vs ${(uniform.pressure / 1e5).toFixed(2)} bar`);
+
+  // A face left out falls back, so nothing has to be filled in. With the
+  // walls omitted they take the 2.0 m fallback, which is thicker than every
+  // wall above except the north one - and since the 0.9 m roof governs in
+  // both, the burst pressure must be the same number.
+  const partial = { ...base, faceThickness: { roof: 0.9 } };
+  check(Math.abs(buildingBurstFace(partial, walls(2.0, 2.0), 1).pressure - first.pressure) < 1,
+    'leaving the walls out falls back to the single wall thickness');
+
+  // Thickening the governing face must RAISE the burst pressure, and hand the
+  // title to whatever is next weakest - here the 1.2 m south wall
+  const thickRoof = { ...stepped, faceThickness: { ...stepped.faceThickness, roof: 2.0 } };
+  const next = buildingBurstFace(thickRoof, walls(2.0, 2.0), 1);
+  check(next.pressure > first.pressure, 'thickening the ceiling raises the burst pressure');
+  check(next.face === 'south', 'and the thinnest remaining wall is next in line',
+    `got ${next.face}`);
+
+  // No face may make the building stronger by getting thinner
+  for (const face of ['north', 'south', 'east', 'west', 'roof'] as const) {
+    const thin = { ...stepped, faceThickness: { ...stepped.faceThickness, [face]: 0.3 } };
+    check(buildingBurstFace(thin, walls(2.0, 2.0), 1).pressure <= first.pressure + 1,
+      `thinning the ${face} face cannot strengthen the building`);
+  }
+
+  // Past the quarter-span limit the plate formulas do not hold: refuse loudly.
+  // A quarter of this cube's 20 m span is 5 m, so 9 m is well past it.
+  let threw = '';
+  try {
+    buildingBurstFace({ ...base, faceThickness: { roof: 9 } }, walls(2.0, 2.0), 1);
+  } catch (e) { threw = (e as Error).message; }
+  check(threw.includes('quarter-span'),
+    'a face thicker than a quarter of its span is refused, not guessed at',
+    threw.slice(0, 60));
+}
+
+console.log('\nWALL SEGMENTATION THROUGH THICKNESS');
+{
+  const sum = (a: number[]) => a.reduce((s, v) => s + v, 0);
+
+  // Thin metal diffuses right through on these timescales, so one node is
+  // exact and must stay one node - nothing calibrated against an RPV or a
+  // tank wall may move because buildings needed meshing.
+  for (const [label, t] of [['SG tube', 0.0045], ['tank wall', 0.05], ['RPV shell', 0.095]] as [string, number][]) {
+    const s = wallSegmentThicknesses(t, 'carbon-steel', 500);
+    check(s.length === 1, `${label} stays a single node`, `got ${s.length}`);
+  }
+
+  // A shielding wall must not be: lumped whole it is isothermal, which is the
+  // error this exists to remove.
+  const cavity = wallSegmentThicknesses(2.1, 'concrete', 350);
+  check(cavity.length > 1, 'a 2.1 m concrete wall is divided', `got ${cavity.length}`);
+  check(Math.abs(sum(cavity) - 2.1) < 1e-9,
+    'and its slices add back up to the wall', `got ${sum(cavity)}`);
+  check(cavity[0] < 0.01,
+    'with a skin thin enough to follow a fast transient',
+    `first slice ${(cavity[0] * 1000).toFixed(1)} mm`);
+  check(cavity[cavity.length - 1] > 0.5 * 2.1,
+    'and the far field carried as one node, since it never moves',
+    `last slice ${(cavity[cavity.length - 1] * 1000).toFixed(0)} mm`);
+
+  // Monotonically coarsening outward: resolution belongs at the surface,
+  // where the gradient is
+  let coarsens = true;
+  for (let i = 1; i < cavity.length - 1; i++) if (cavity[i] < cavity[i - 1]) coarsens = false;
+  check(coarsens, 'slices coarsen outward, never the reverse');
+
+  // Conservation across materials and thicknesses, including the awkward
+  // sizes either side of the single-node criterion
+  for (const material of ['concrete', 'carbon-steel'] as const) {
+    for (const t of [0.01, 0.05, 0.1, 0.2, 0.45, 1.0, 2.1, 8.5]) {
+      const s = wallSegmentThicknesses(t, material, 400);
+      check(Math.abs(sum(s) - t) < 1e-9 && s.every(x => x > 0),
+        `${material} ${t} m: ${s.length} positive slices spanning the wall`,
+        `sum ${sum(s)}`);
+    }
+  }
+
+  // A wall with no thickness has nothing to divide - refuse rather than
+  // return an empty mesh that would silently drop the wall
+  let threw = '';
+  try { wallSegmentThicknesses(0, 'concrete', 300); } catch (e) { threw = (e as Error).message; }
+  check(threw.includes('nothing to divide'), 'a zero-thickness wall is refused');
 }
 
 console.log(`\n${failures === 0 ? 'ALL CHECKS PASSED' : `${failures} CHECK(S) FAILED`}`);

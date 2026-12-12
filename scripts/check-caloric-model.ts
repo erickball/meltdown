@@ -32,7 +32,7 @@ import {
   reactionHeatPerCarbon, coFraction, waterVaporParticipant,
 } from '../src/simulation/graphite';
 import {
-  STEAM_REACTION_ENTHALPY, AIR_REACTION_ENTHALPY,
+  STEAM_REACTION_ENTHALPY,
 } from '../src/simulation/operators/rate-operators';
 
 let failures = 0;

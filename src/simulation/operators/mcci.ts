@@ -53,11 +53,14 @@
  * attack out smoothly instead of stepping to zero.
  */
 
-import { SimulationState } from '../types';
+import { SimulationState, FlowNode } from '../types';
 import { RateOperator, StateRates, createZeroRates } from '../rk45-solver';
-import { nodeHeatCapacity } from './rate-operators';
+import { nodeHeatCapacity, naturalConvectionCoeff, vaporPropsFor } from './rate-operators';
 import { nodeLiquidLevel } from './control-system';
-import { emptyGasComposition } from '../gas-properties';
+import {
+  emptyGasComposition, speciesEnergy, steamIdealEnergy, M_H2O_KG_PER_MOL,
+} from '../gas-properties';
+import { saturatedVaporEnergy } from '../water-properties';
 
 // Generic structural concrete (limestone/common-sand)
 export const CONCRETE_DENSITY = 2300;           // kg/m3
@@ -102,6 +105,49 @@ export function basematErodedDepth(state: SimulationState, buildingId: string): 
   return ablated / (CONCRETE_DENSITY * area);
 }
 
+/**
+ * Natural convection from a dry debris surface to the building atmosphere
+ * (W/m2-K) - what used to be a flat `H_GAS = 10`.
+ *
+ * Churchill-Chu, through the shared helper every other free-convection surface
+ * in this model uses (naturalConvectionCoeff in rate-operators.ts), on the
+ * building gas's OWN blended transport properties (vaporPropsFor - steam and
+ * non-condensables together, so a steam-filled containment, an air-filled one
+ * and a helium space each get their own answer) and on the pool's own linear
+ * extent sqrt(A) as the length the boundary layer develops over.
+ *
+ * The buoyancy is the relative density difference between gas at the surface
+ * temperature and gas in the bulk, which for an ideal gas at one composition is
+ * 2|Td - Tg|/(Td + Tg) - the same form the bundle shell uses
+ * (shellFilmCoefficient). It has to be that rather than beta*dT: across a
+ * 2000 K melt and a 400 K atmosphere beta*dT is 4, and the relative-density
+ * form - which is what the buoyancy actually is - is 1.33.
+ *
+ * GEOMETRY. A spread debris pool is a hot horizontal surface facing UP, whose
+ * own correlation is Lloyd & Moran's Nu = 0.15 Ra^(1/3) (turbulent, hot plate
+ * up) on L = A/P. At the condition above that gives ~8 W/m2-K against
+ * Churchill-Chu's ~6, i.e. they agree within 30%, and Churchill-Chu is the form
+ * with no laminar/turbulent regime switch in it - which is what this model
+ * needs, since a cooling debris bed sweeps the whole Rayleigh range on its way
+ * down. So the vertical-plate form is used deliberately, and the up-facing
+ * plate's own answer is ~30% higher than what this returns.
+ *
+ * It barely matters at the top of the transient and that is the honest reason
+ * the constant survived this long: at 2000 K the radiation term is 635 kW/m2
+ * against convection's 10. It matters at the BOTTOM, where a cooled-down bed
+ * at 700 K radiates 13 kW/m2 and convects 1-2 - and a constant 10 W/m2-K was
+ * set for neither end.
+ */
+function debrisGasConvection(
+  building: FlowNode, Td: number, Tg: number, area: number,
+): number {
+  if (!(Td > 0) || !(Tg > 0) || !(area > 0)) return 0;
+  const props = vaporPropsFor(building);
+  const buoyancy = Math.abs(Td - Tg) / (0.5 * (Td + Tg));
+  return naturalConvectionCoeff(
+    buoyancy, props.rho_g, props.mu, props.k, props.cpMass, Math.sqrt(area));
+}
+
 const H2O_MOLAR = 0.018015;  // kg/mol
 const CO2_MOLAR = 0.044009;
 const ZR_MOLAR = 0.09122;
@@ -111,15 +157,39 @@ const O_MOLAR = 0.015999;
 export class McciRateOperator implements RateOperator {
   name = 'MCCI';
 
-  /** Crust/slag-film-limited melt -> ablation front conductance */
+  /** Crust/slag-film-limited melt -> ablation front conductance. Not a
+   *  convective film and so not something a convection correlation can
+   *  replace: the resistance is CONDUCTION through the solidified crust and
+   *  slag layer between the melt and the decomposing concrete, whose thickness
+   *  is not a state this model carries. 200 W/m2K is the value that reproduces
+   *  the 10-20 cm/h early erosion rates of the CCI and SURC experiments (see
+   *  header), i.e. it is calibrated against the measurement the model exists to
+   *  reproduce, which is a better basis than a correlation for a film that is
+   *  not there. */
   private static readonly H_ABLATION = 200;     // W/m2K
-  /** Crusted debris bed -> overlying water (matches in-vessel quench) */
+  /** Crusted debris bed -> overlying water (matches in-vessel quench).
+   *
+   *  Cross-checked against this repo's own film-boiling correlation, which is
+   *  the competing mechanism: Bromley plus radiation (filmBoilingCoeff in
+   *  rate-operators.ts) gives ~390 W/m2K for a 2000 K surface under saturated
+   *  water at the pool's metres-wide scale. The two are within 25%, so the
+   *  constant is already correlation-grade, and it stays because the mechanism
+   *  the header names - conduction through the crust, in SERIES with that film
+   *  - is the one this model means and the one whose thickness it cannot
+   *  compute. Converting to the film alone would drop the series resistance and
+   *  read high. */
   private static readonly H_QUENCH = 500;       // W/m2K
-  /** Dry debris surface -> building atmosphere */
+  /** Dry debris surface -> building atmosphere. Hemispherical total emissivity
+   *  of a molten/crusted oxide (UO2-ZrO2 with concrete slag); the measured
+   *  range for these surfaces is 0.6-0.9 and severe-accident codes use
+   *  0.7-0.8. This is a material property, not a transport coefficient, so
+   *  there is no correlation to replace it with. */
   private static readonly EMISSIVITY = 0.7;
   private static readonly SIGMA = 5.67e-8;      // W/m2K4
-  private static readonly H_GAS = 10;           // W/m2K natural convection
-  /** Pre-ablation conduction into the cold slab (crust + ~10 cm concrete) */
+  /** Pre-ablation conduction into the cold slab (crust + ~10 cm concrete).
+   *  Conduction, like H_ABLATION, and over a thickness this model does not
+   *  carry: k_concrete ~ 1.5 W/m-K over ~10 cm is 15 W/m2K, which is where the
+   *  number comes from. Stated here so the derivation is not lost. */
   private static readonly H_CONDUCTION = 15;    // W/m2K
 
   // Reaction enthalpies per mol of GAS converted (see header)
@@ -128,11 +198,22 @@ export class McciRateOperator implements RateOperator {
   private static readonly DH_FE_H2O = 30e3;     // J/mol H2O
   private static readonly DH_FE_CO2 = -11e3;    // J/mol CO2
 
-  // Internal energy of steam leaving the ablation front (u_g(373 K) plus
-  // superheat at cv ~ 1.6 kJ/kg-K). Part of the decomposition enthalpy the
-  // debris already paid - NOT extra energy.
+  /**
+   * Internal energy of steam leaving the ablation front (J/kg), on the steam
+   * tables' own scale - part of the decomposition enthalpy the debris already
+   * paid, NOT extra energy.
+   *
+   * The steam tables are the reference at 373 K (u_g there), and the caloric
+   * model carries it up to the ablation temperature from there: at 1500 K and
+   * a fraction of a bar, steam IS an ideal gas, so the exact integral of its
+   * own cv is steamIdealEnergy's difference. That replaces a flat
+   * cv = 1.6 kJ/kg-K over 1127 K of superheat, which is 4.6% low because
+   * steam's cv climbs from 1.42 to 2.05 kJ/kg-K over that span as the bend and
+   * then the stretches populate.
+   */
   private static readonly U_STEAM =
-    2.51e6 + 1600 * (CONCRETE_ABLATION_T - 373); // J/kg
+    saturatedVaporEnergy(373.15) +
+    (steamIdealEnergy(CONCRETE_ABLATION_T) - steamIdealEnergy(373.15)) / M_H2O_KG_PER_MOL;
 
   computeRates(state: SimulationState): StateRates {
     const rates = createZeroRates();
@@ -176,7 +257,7 @@ export class McciRateOperator implements RateOperator {
         const Q = (1 - wet) * area * (
           McciRateOperator.EMISSIVITY * McciRateOperator.SIGMA *
             (Td * Td * Td * Td - Tg * Tg * Tg * Tg) +
-          McciRateOperator.H_GAS * (Td - Tg)
+          debrisGasConvection(building, Td, Tg, area) * (Td - Tg)
         );
         debRates.dTemperature -= Q / C_debris;
         bldRates.dEnergy += Q;
@@ -265,9 +346,20 @@ export class McciRateOperator implements RateOperator {
           bldRates.dNcg.H2 += molH2;
           bldRates.dNcg.CO += molCO;
           bldRates.dNcg.CO2 += co2Out;
-          // NCG thermal energy at cv (mol basis): H2 20.5, CO 20.8, CO2 28.8
-          bldRates.dEnergy += CONCRETE_ABLATION_T *
-            (molH2 * 20.5 + molCO * 20.8 + co2Out * 28.8);
+          // The vented gas arrives holding what the caloric model says it
+          // holds at the ablation temperature. This used to be cv*T with flat
+          // cv values (H2 20.5, CO 20.8, CO2 28.8 J/mol-K), which is only
+          // exact if cv were constant all the way down to absolute zero - and
+          // for CO2, whose two bending modes are most of its heat capacity at
+          // 1500 K, it is 18% low. speciesEnergy is the scale the building node
+          // reads its own temperature back from (mixtureEnergy), so pricing
+          // the arrivals with it is what makes the books close exactly instead
+          // of to the accuracy of a cv fit - the same argument the combustion
+          // operator's bookkeeping rests on.
+          bldRates.dEnergy +=
+            molH2 * speciesEnergy('H2', CONCRETE_ABLATION_T) +
+            molCO * speciesEnergy('CO', CONCRETE_ABLATION_T) +
+            co2Out * speciesEnergy('CO2', CONCRETE_ABLATION_T);
         }
       }
 

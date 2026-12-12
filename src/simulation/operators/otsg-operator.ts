@@ -46,6 +46,7 @@ import {
   OtsgEval,
   OtsgWallPin,
   SteamNozzle,
+  SteamIsobar,
   ZoneSource,
   marchCells,
   marchSteamStreams,
@@ -60,7 +61,12 @@ import { solveMixtureState } from '../mixture-properties';
 
 // Tube-side film coefficients live in otsg.ts so the factory's design-point
 // seeding and this operator's duties use the same numbers by construction.
-import { H_TUBE_LIQUID, H_TUBE_BOILING, H_TUBE_STEAM, H_TUBE_NATURAL } from '../otsg';
+import {
+  H_TUBE_LIQUID, H_TUBE_BOILING, H_TUBE_STEAM,
+  tubeFlowBoilingFilm, tubeFilmCondensation,
+} from '../otsg';
+import { tubeSideFilm, waterThermalConductivity } from '../steam-transport';
+import { liquidSpecificHeat, liquidThermalConductivity } from '../water-properties';
 
 /**
  * The WATER's own state inside a tube node: its partial pressure and its
@@ -412,6 +418,338 @@ export function otsgZoneTemps(state: SimulationState, node: FlowNode): number[] 
   return otsgMetalZones(state, node).map(z => z.temperature);
 }
 
+/**
+ * THE TUBE-SIDE FILM IS ONE FILM: the forced film and the standing one
+ * combined, never added as two branches over the same metal. Read this before
+ * touching either single-phase conductance below.
+ *
+ * Both sections' films are Dittus-Boelter on the section's own mass flux
+ * composed with the film a tube has when NOTHING flows through it, by the
+ * cube-root rule
+ *
+ *     h = (h_forced^3 + h_still^3)^(1/3)
+ *
+ * the same rule shellFilmCoefficient uses on the shell side and the wall
+ * convection path uses on every other wall in the plant (rate-operators.ts).
+ * It is smooth, has no branch, and reduces to whichever mechanism is doing the
+ * work - so the two trade off as the FLOW RATE moves, which is the physical
+ * statement: a boiler whose feed pump is slowing down does not switch from one
+ * correlation to another, its forced term fades and what is left is what a
+ * still column of water in a hot tube does.
+ *
+ * THIS REPLACED A SECOND FILM IN PARALLEL. The duty model used to put a
+ * standing branch (a flat 250 W/m2-K, H_TUBE_NATURAL) in parallel with the
+ * transit branch over the SAME area, so the metal under a flowing economizer
+ * was charged for its forced film AND for a second one at once - on a large
+ * economizer, about a third of its design duty, delivered twice. Now there is one
+ * coefficient per section and one area, and what the transit/standing split
+ * carries is the stream's CAPACITY, not a second conductance. See
+ * otsgWaterSideDuties.
+ *
+ * WHAT THE STILL FILM IS: Nu = 3.66, the fully-developed laminar limit of a
+ * round tube at a uniform wall temperature (the first Graetz eigenvalue;
+ * Incropera & DeWitt, Fundamentals of Heat and Mass Transfer, 6th ed., Sec.
+ * 8.4.1, Table 8.1). It is the correct asymptote of the SAME family of
+ * correlations the forced film comes from: as Re falls the Nusselt number of a
+ * tube does not go to zero, it goes to 3.66, and the heat still crossing is
+ * conduction across the bore. For a 20 mm economizer tube that is
+ * 3.66 * 0.6 / 0.02 = 110 W/m2-K, and for superheat steam about 14 - which
+ * is also why the old flat 250 behaved: it was standing in for this, not for
+ * buoyancy, and it was about twice too big at both ends.
+ *
+ * WHY NOT CHURCHILL-CHU HERE, when the shell side and every containment wall
+ * in the plant use it. Because those are surfaces in an unbounded fluid and
+ * this is a 20 mm bore. Run on the bore it returns Nu = 121 (3.6 kW/m2-K) for
+ * water 105 K off its wall, which would mean a 0.17 mm boundary layer on a
+ * "plate" 20 mm tall inside a column of water 10 mm deep - the correlation is
+ * being asked about a geometry it is not about. Two independent routes agree
+ * on the real order instead: the Graetz limit above (Nu 3.66) and the slender
+ * vertical-cavity correlation Nu = 0.42 Ra^(1/4) Pr^0.012 (H/L)^(-0.3)
+ * (MacGregor & Emery 1969, as quoted in Incropera Sec. 9.6.1), which at this
+ * bundle's aspect ratio gives Nu ~ 5. Tried and measured: with Churchill-Chu
+ * on the bore, a bundle holding 7.3 t of water 105 K hotter than its metal
+ * (test-otsg-flow-directions, "tube side hotter than the gas") takes 1.2 GW,
+ * which on a water-solid tube is a pressure collapse inside a millisecond and
+ * the integrator cannot follow it to any dt. That is not a limiter the model
+ * is missing - it is a coefficient thirty times too large for a confined
+ * column.
+ *
+ * This DOES mean the still film carries no temperature dependence, where
+ * buoyancy would. Inside a tube that is the honest bound: the real internal
+ * coefficient sits between this conduction limit and the (unreachable)
+ * external-plate value, and a mixed-convection correction to a vertical tube
+ * is an O(1) factor on 3.66, not the O(30) the plate correlation implies.
+ *
+ * WHICH FLUID EACH PART OF THE FILM TOUCHES, which is what the duty model then
+ * does with them, is decided by what each part IS. The forced part exists only
+ * because fluid is moving past the wall, and the fluid moving past it is the
+ * stream - so it answers to the stream's own marched temperature. The still
+ * part is conduction across the bore, which is there whether or not anything
+ * flows, and it reaches the fluid that is simply sitting in the tube - so it
+ * answers to the section's own inventory. Both conductances are returned
+ * (`full` and `still`) and otsgWaterSideDuties refers each to its own fluid.
+ */
+
+/**
+ * A single-phase tube-side film (W/m2-K): the forced film and the still-tube
+ * film as ONE coefficient. Both single-phase sections' conductances and the
+ * factory's design-point seeding go through here, so the plant is built
+ * against the film it is then simulated with - the invariant the tube-side
+ * film constants were put in otsg.ts to guarantee in the first place.
+ */
+export function tubeSinglePhaseFilm(
+  T: number,        // K - the fluid's own temperature
+  rho: number,      // kg/m3
+  cp: number,       // J/kg-K
+  k: number,        // W/m-K - the fluid's conductivity at that state
+  G: number,        // kg/m2-s through the bore (0 for a standing section)
+  bore: number,     // m
+): { full: number; still: number } {
+  const hForced = tubeSideFilm(T, rho, cp, G, bore);
+  const still = NU_STILL_TUBE * k / bore;
+  return {
+    full: Math.cbrt(hForced * hForced * hForced + still * still * still),
+    still,
+  };
+}
+
+/** Nusselt number of a round tube with no through-flow and a uniform wall
+ *  temperature - the fully-developed laminar (Graetz) limit, 48/11 for uniform
+ *  flux and 3.66 for uniform temperature (Incropera & DeWitt 6th ed. Sec.
+ *  8.4.1). A tube-metal zone IS a uniform temperature, so 3.66 is the one that
+ *  applies. See the block comment above. */
+export const NU_STILL_TUBE = 3.66;
+
+/** Specific heat (J/kg-K) at temperature T on a steam isobar - the slope of
+ *  the segment T sits in, the same chord the stream march spends its
+ *  conductance against (approachWall). Throws rather than guess: a Prandtl
+ *  number built on a bad cp poisons every correlation downstream. */
+function isobarCp(iso: SteamIsobar, T: number, nodeId: string): number {
+  let j = 0;
+  while (j + 2 < iso.T.length && iso.T[j + 1] < T) j++;
+  const cp = (iso.h[j + 1] - iso.h[j]) / Math.max(1e-9, iso.T[j + 1] - iso.T[j]);
+  if (!(cp > 0) || !Number.isFinite(cp)) {
+    throw new Error(
+      `[OTSG] bundle '${nodeId}': the steam isobar gave cp = ${cp} J/kg-K around ` +
+      `${T.toFixed(0)} K, so the tube-side film has no Prandtl number. The isobar ` +
+      `spans ${iso.T[0].toFixed(0)}-${iso.T[iso.T.length - 1].toFixed(0)} K.`);
+  }
+  return cp;
+}
+
+/**
+ * Tube-side steam film conductance for a bundle's superheat section (W/K) -
+ * what used to be the flat `H_TUBE_STEAM * heatArea`.
+ *
+ * H_TUBE_STEAM is 1200 W/m2-K, and its comment justified a constant by saying
+ * the gas shell limits "by an order of magnitude". That holds in the boiling
+ * section (25 kW/m2-K) but not here: a real superheater runs a very high mass
+ * flux through a narrow bore, and the IAPWS properties put the film at 6-9
+ * kW/m2-K, not 1.2. The constant was low by about 7x, which made the superheat
+ * section the controlling resistance when it is not, and left the model
+ * growing a long, over-hot superheat section to pass its duty.
+ *
+ * Dittus-Boelter on the section's OWN state and the bore it actually occupies
+ * (steam-transport.ts). Two things make that worth doing rather than just
+ * raising the constant: the film follows the steam as conditions move, and it
+ * responds to bore - a stepped tube narrows where it superheats, and
+ * h ~ bore^-1.8.
+ *
+ * Falls back to the constant only where there is no steam section to describe
+ * (no isobar, or L3 = 0), where the conductance is unused anyway.
+ *
+ * A section with NO FLOW is no longer a special case - the forced term simply
+ * vanishes with its Reynolds number and the still-tube term is the whole film.
+ * It used to return the flat constant at exactly zero flow and a
+ * Reynolds-tapered film just either side of it, which was a step of the whole
+ * coefficient across a measure-zero set.
+ */
+export function otsgSteamFilmConductance(
+  node: FlowNode, ev: OtsgEval, WSteam: number,
+): { full: number; still: number } {
+  const cfg = node.otsg!;
+  const s3 = ev.sections[2];
+  const flat = { full: H_TUBE_STEAM * cfg.heatArea, still: 0 };
+  if (!ev.steamIsobar || !(s3.lengthFrac > 0) || !(s3.vBar > 0)) return flat;
+  // The bore over the span the superheat section occupies - the top of the
+  // tube, the steam end. A tube here has ONE bore over its whole length, so
+  // that span's bore is simply the tube's; the bore-vs-elevation form of this
+  // (xenergy's stepped-wall tubes, which take the flow-area weighted bore over
+  // the span) is not on master, and the scaling below is written so that
+  // adding it later only has to change this one assignment.
+  const boreAvg = node.hydraulicDiameter;
+  const bore = boreAvg;
+  if (!(bore > 0) || !(boreAvg > 0) || !(node.flowArea > 0)) return flat;
+  // `flowArea` is the bundle's total bore area at the AVERAGE bore, so scale
+  // it to the local bore to keep the tube count consistent between them.
+  const flowArea = node.flowArea * (bore / boreAvg) * (bore / boreAvg);
+  const G = Math.abs(WSteam) / flowArea;
+  const rho = 1 / s3.vBar;
+  // cp off the isobar, the same segment-slope the stream march uses
+  const iso = ev.steamIsobar;
+  const cp = isobarCp(iso, s3.T, node.id);
+  // Forced and still as ONE film - see the block comment above. tubeSideFilm
+  // returns zero at zero flux, so a stalled superheater is carried by the
+  // still term with nothing switched.
+  const h = tubeSinglePhaseFilm(
+    s3.T, rho, cp, waterThermalConductivity(s3.T, rho), G, bore);
+  if (!(h.full > 0)) return { full: 0, still: 0 };   // no fluid to have a film
+  cfg.hSteamFilm = h.full;   // for the next step's wall pin, which precedes the eval
+  return { full: h.full * cfg.heatArea, still: h.still * cfg.heatArea };
+}
+
+/** The superheat film conductance (W/K) the wall pin should close on: the
+ *  last duty pass's film, or the old constant before there has been one. */
+function pinSteamFilmConductance(node: FlowNode): number {
+  const cfg = node.otsg!;
+  return (cfg.hSteamFilm ?? H_TUBE_STEAM) * cfg.heatArea;
+}
+
+/**
+ * Tube-side liquid film conductance for a bundle's economizer (W/K) - what
+ * used to be the flat `H_TUBE_LIQUID * heatArea`.
+ *
+ * Dittus-Boelter on the section's own state and the bore it actually occupies,
+ * the same correlation and the same helper the superheat section uses
+ * (steam-transport.ts tubeSideFilm). The economizer sits at the FEED end, so
+ * the bore is read over the bottom of the tube - the opposite end from the
+ * steam film, and on a stepped tube a different bore.
+ *
+ * WHY, GIVEN IT BARELY MOVES THE STEADY STATE. Measured on a gas-heated
+ * helical boiler at its design point, raising this film from 4000 to 25000
+ * W/m2-K moves the settled section split by 0.2 points of length and the steam
+ * temperature by 2.5 K: the shell-side gas is the controlling resistance, as
+ * the constants' comment always said. Two things still make it worth having:
+ *
+ *  - It is what stops the pressure loop hunting. At 4000 the main steam
+ *    pressure oscillated 165.25-166.58 bar; at 25000 it sat on its 165.000 bar
+ *    setpoint to three decimals. The film sets how fast the economizer answers
+ *    its wall, so it decides whether ctl-msp-1 can hold its setpoint, even
+ *    where it does not decide where the setpoint lands.
+ *  - "The shell dominates" is true of THIS plant at THIS point, not of every
+ *    plant a sandbox can build. A constant that happens not to matter at one
+ *    operating point is still a constant waiting to be wrong at another - a
+ *    stagnant tube, a depressurized one, a bundle with ten times the flow.
+ *
+ * Falls back to the constant where there is no economizer to describe (no
+ * length at all), where the conductance is unused anyway. A standing
+ * economizer is NOT that case: its forced term vanishes with its Reynolds
+ * number and its still-tube term carries it - see the block comment above
+ * otsgSteamFilmConductance.
+ */
+export function otsgLiquidFilmConductance(
+  node: FlowNode, ev: OtsgEval, WLiquid: number,
+): { full: number; still: number } {
+  const cfg = node.otsg!;
+  const s1 = ev.sections[0];
+  const flat = { full: H_TUBE_LIQUID * cfg.heatArea, still: 0 };
+  if (!(s1.lengthFrac > 0) || !(s1.vBar > 0)) return flat;
+  // The bore over the span the economizer occupies - the bottom of the tube,
+  // the feed end. One bore over the whole tube here, as for the steam end; see
+  // otsgSteamFilmConductance for why the per-elevation form is absent.
+  const boreAvg = node.hydraulicDiameter;
+  const bore = boreAvg;
+  if (!(bore > 0) || !(boreAvg > 0) || !(node.flowArea > 0)) return flat;
+  const flowArea = node.flowArea * (bore / boreAvg) * (bore / boreAvg);
+  const G = Math.abs(WLiquid) / flowArea;
+  const rho = 1 / s1.vBar;
+  // c_p off the saturated-liquid curve the tables already carry
+  // (liquidSpecificHeat): 4.18 kJ/kg-K across most of the range and climbing
+  // steeply near the dome, which one constant cannot cover. tubeSideFilm takes
+  // the viscosity from IAPWS on this section's own (T, rho), so the compressed
+  // liquid is priced as compressed; the conductivity the still term needs comes
+  // off the same saturated-liquid line the cp does. Forced and still are ONE
+  // film - see the block comment above otsgSteamFilmConductance.
+  const h = tubeSinglePhaseFilm(
+    s1.T, rho, liquidSpecificHeat(s1.T), liquidThermalConductivity(s1.T), G, bore);
+  if (!(h.full > 0)) return { full: 0, still: 0 };   // no fluid to have a film
+  cfg.hLiquidFilm = h.full;   // for the next step's wall pin, which precedes the eval
+  return { full: h.full * cfg.heatArea, still: h.still * cfg.heatArea };
+}
+
+/**
+ * The WET-WALL film a bundle's two-phase water presents to its metal
+ * (W/m2-K), as a function of the local wall-to-saturation difference - what
+ * used to be the flat `H_TUBE_BOILING = 25000` on both sides of zero.
+ *
+ * Two correlations, each on the side of saturation where its physics exists
+ * (both in otsg.ts, so the factory's seeding reaches the same code):
+ *
+ *  - dT > 0, the wall boils: Chen's flow-boiling superposition
+ *    (tubeFlowBoilingFilm) on the section's own pressure, quality, mass flux
+ *    and bore.
+ *  - dT < 0, the wall condenses: Chen's convective term still applies - it is
+ *    two-phase forced convection, which does not care which way the heat goes
+ *    - plus Nusselt film condensation over the zone's own length
+ *    (tubeFilmCondensation). This is the case the old comment argued for by
+ *    saying a wet wall takes "twenty times" the dry steam film; it does take
+ *    far more than the dry film, but Nusselt says about 4 kW/m2-K at 165 bar,
+ *    not 25.
+ *
+ * The two meet at zero: the nucleate term goes as dT^0.24 dP^0.75 and the
+ * condensation FLUX as dT^0.75, so both duties vanish there and the only term
+ * surviving the crossing is the convective one, which is continuous through
+ * it. A section boundary sweeping over cold metal therefore still sees one
+ * coefficient on both sides of it, which is what the duty model needs.
+ *
+ * QUALITY. The film serves the whole boiling section, so the quality it is
+ * evaluated at is that section's LENGTH-mean - the film is an area-weighted
+ * quantity and area goes with length, which is why this is the length mean and
+ * not the mass-weighted one boilingMeanQuality returns for the thermodynamic
+ * state. A boiling section always enters at h_f (the W12 interface flux is at
+ * saturated liquid by construction), so the mean is half the outlet quality,
+ * and therefore at most 0.5 - which is exactly the range where Chen is sound
+ * and clear of the near-dryout region where it is known to under-read.
+ *
+ * MASS FLUX. The boiling section sits between the feed nozzle and the steam
+ * nozzle, so the through-flow it carries is the mean of what those two pass.
+ * In steady state they are equal and the mean is that flow; in a transient the
+ * difference between them is the section storing or giving up inventory, and
+ * the mean is the best single number a lumped section has for what is
+ * crossing it.
+ */
+export function otsgBoilingFilm(
+  node: FlowNode, ev: OtsgEval, flows: OtsgFlows,
+): (dTWall: number) => number {
+  const cfg = node.otsg!;
+  const boreAvg = node.hydraulicDiameter;
+  if (!(boreAvg > 0) || !(node.flowArea > 0) || !(node.volume > 0) || !(ev.P > 0)) {
+    return () => H_TUBE_BOILING;
+  }
+  // The bore over the span this film is applied to: the boiling section where
+  // there is one, and the tube above the economizer where there is not (a
+  // dried-out bundle's wet wall is whatever metal under the steam has fallen
+  // below saturation).
+  // One bore over the whole tube here, so the span the film is applied over
+  // does not change which bore it gets; see otsgSteamFilmConductance for why
+  // the per-elevation form is absent.
+  const bore = boreAvg;
+  if (!(bore > 0)) return () => H_TUBE_BOILING;
+  // `flowArea` is the bundle's total bore area at the AVERAGE bore, scaled to
+  // the local bore to keep the tube count consistent - the same scaling the
+  // single-phase films use.
+  const flowArea = node.flowArea * (bore / boreAvg) * (bore / boreAvg);
+  const W = 0.5 * (Math.abs(flows.WFeed) + Math.abs(flows.WSteamOut));
+  const G = W / flowArea;
+  const x = 0.5 * Math.min(1, Math.max(0, ev.x2Out));
+  // The condensate film's own length: a metal zone's share of the tube. The
+  // tube's length is its volume over its bore area - the geometry it is built
+  // from - and a wet patch is bounded by the zone it sits in, since the next
+  // zone's metal is at a different temperature and grows its own film.
+  const zones = Math.max(1, cfg.metalNodeIds.length);
+  const zoneLength = node.volume / node.flowArea / zones;
+  return (dTWall: number) =>
+    tubeFlowBoilingFilm(ev.P, x, G, bore, dTWall) +
+    tubeFilmCondensation(ev.P, dTWall, zoneLength);
+}
+
+/** The economizer film conductance (W/K) the wall pin should close on: the
+ *  last duty pass's film, or the old constant before there has been one. */
+function pinLiquidFilmConductance(node: FlowNode): number {
+  const cfg = node.otsg!;
+  return (cfg.hLiquidFilm ?? H_TUBE_LIQUID) * cfg.heatArea;
+}
+
 /** The wall pin for a bundle - the closure information the totals cannot
  *  supply (see evaluateOtsgPartition): the superheat section's temperature,
  *  and the economizer profile's shape. Built from the bundle's own metal, its
@@ -419,13 +757,12 @@ export function otsgZoneTemps(state: SimulationState, node: FlowNode): number[] 
 export function otsgWallPin(
   state: SimulationState, node: FlowNode, flows: OtsgFlows,
 ): OtsgWallPin {
-  const cfg = node.otsg!;
   return {
     zoneTemps: otsgZoneTemps(state, node),
-    hA3Full: H_TUBE_STEAM * cfg.heatArea,
+    hA3Full: pinSteamFilmConductance(node),
     WSteam: Math.max(0, flows.WSteamOut),
     steamNozzles: flows.steamNozzles,
-    hA1Full: H_TUBE_LIQUID * cfg.heatArea,
+    hA1Full: pinLiquidFilmConductance(node),
     liquidNozzles: flows.slugNozzles,
   };
 }
@@ -871,8 +1208,8 @@ export function evaluateOtsgSections(
       node.fluid.mass, water.energy,
       { m1: cfg.m1, U1: cfg.U1, uFRef: cfg.uFRef },
       { tubeVolume: node.volume, tubeLength: 1, heatArea: cfg.heatArea },
-      { zoneTemps: otsgZoneTemps(state, node), hA3Full: H_TUBE_STEAM * cfg.heatArea, WSteam: 0,
-        hA1Full: H_TUBE_LIQUID * cfg.heatArea },
+      { zoneTemps: otsgZoneTemps(state, node), hA3Full: pinSteamFilmConductance(node), WSteam: 0,
+        hA1Full: pinLiquidFilmConductance(node) },
       PStart);
     cfg.lastEval = publishedEval(ev0, 0);
   }
@@ -955,14 +1292,73 @@ export function evaluateOtsgSections(
 }
 
 /**
- * Wall-to-water duty for each section (W into the water), by the parallel
- * transit + standing branches of design doc section 5. Exported so a probe
+ * Wall-to-water duty for each section (W into the water). Exported so a probe
  * can ask what the operator is actually doing to a bundle without
  * re-deriving it - a re-derivation that drifts is how the section display
  * came to read far healthier than the physics.
+ *
+ * ONE FILM per single-phase section (forced composed with still - see the
+ * block comment above otsgSteamFilmConductance), referred to the fluid each
+ * part of it actually touches:
+ *
+ *     Q_k = transit_k  -  hA_still_k * (T_section - mean_k(T_march_k))
+ *           \_______/     \_________________________________________/
+ *           the stream            the standing inventory
+ *
+ *  - THE STREAM. transit_k is the march (marchLiquidStreams /
+ *    marchSteamStreams) run through the WHOLE combined film - the same march
+ *    whose profile the partition fits its section to, so the duty and the
+ *    shape describe one stream. Its conductance is the film's, capacity-limited
+ *    by the stream's own enthalpy rise: that limit, and nothing else, is what
+ *    the old transit/standing pair's split is for. Written as a conductance it
+ *    is hA_k (T_wall_k - T_march_k), where T_march_k = T_wall_k - transit_k/hA_k
+ *    is the march's own implied mean fluid temperature in cell k.
+ *  - THE INVENTORY. What the stream does not replace is reached by conduction
+ *    across the bore, hA_still, and that part answers to the section's own
+ *    integrated state rather than to the march. The difference between the two
+ *    - the SHIFT - is zero in steady flow (the state's energy is integrated
+ *    from this very duty), and in the standing limit it is the whole
+ *    wall-to-inventory difference while every transit term is zero, which is
+ *    how a bottled boiler still exchanges.
+ *
+ * WHY THE STILL CONDUCTANCE AND NOT THE WHOLE FILM carries the shift: the
+ * forced film only exists because the stream is moving past the wall, so the
+ * fluid IT touches is the stream, whose temperature the march already has.
+ * Referring the whole film to the state instead was tried and measured: at a
+ * large economizer's film conductance, the few kelvin by which a lumped
+ * section's mean and its march's mean can legitimately differ is tens of MW of
+ * duty, the economizer ran away to 67% of the tube and the tube's pressure left
+ * 210 bar at 198 s. The still film keeps the state-referred conductance at the
+ * conduction floor (0.15 MW/K here, under 1% of the film), where it decides a
+ * stagnant bundle's equilibration and nothing else.
+ *
+ * WHAT BOUNDS A STAGNANT BUNDLE is then not a limiter: the inventory has finite
+ * heat capacity, so the duty moves the section's own energy, the state's mean
+ * closes on the wall, and the shift - the whole driving difference in that
+ * limit - dies with it.
+ *
+ * The flat H_TUBE_NATURAL branch that used to sit in PARALLEL with the transit
+ * branch over the same area is gone; its history is in the block comment above
+ * otsgSteamFilmConductance.
  */
 export function otsgWaterSideDuties(
   ev: OtsgEval, flows: OtsgFlows, zoneTemps: readonly number[], heatArea: number,
+  /** W/K - the superheat section's steam-film conductance, and the share of it
+   *  the STILL tube carries (`still`, the part referred to the section's own
+   *  inventory - see the header). Callers that hold the bundle's node pass
+   *  otsgSteamFilmConductance(node, ev, W), which is the real film; the default
+   *  is the old flat constant with no still share, kept so the pure callers
+   *  (unit tests, probes) still work without a node. */
+  hA3: { full: number; still: number } = { full: H_TUBE_STEAM * heatArea, still: 0 },
+  /** W/K - the economizer's liquid-film conductance and its still share.
+   *  Callers that hold the bundle's node pass otsgLiquidFilmConductance(node,
+   *  ev, W); the default is the old flat constant exactly as hA3's is. */
+  hA1: { full: number; still: number } = { full: H_TUBE_LIQUID * heatArea, still: 0 },
+  /** W/m2-K as a function of the wall-to-saturation difference - the wet-wall
+   *  film (otsgBoilingFilm). Boiling above saturation, two-phase convection
+   *  plus condensation below, so it serves both sides of the crossing the way
+   *  the flat constant did. Defaults to that constant for the pure callers. */
+  hWet: (dTWall: number) => number = () => H_TUBE_BOILING,
 ): { Q1: number; Q2: number; Q3: number; TFeedIn: number; zoneQ: number[]; zoneQ2: number[]; zoneQ3: number[] } {
   const N = zoneTemps.length;
   const ov = otsgZoneOverlaps(
@@ -976,28 +1372,44 @@ export function otsgWaterSideDuties(
   // the water's flow direction, approaching each zone's wall across that
   // piece (a piece has one metal temperature, so the isothermal form is
   // exact for it - the wall's ramp along the section is the zones' own
-  // temperatures now); the standing branch heats the section's bulk from
-  // every piece in parallel. See transitStandingQ for the two branches.
+  // temperatures now).
   //
   // Section 1: the economizer's stream, whichever way it runs - the SAME march
   // (marchLiquidStreams) whose profile the partition fits its shape to, so the
-  // duty and the shape describe one stream. The standing branch heats the
-  // section's bulk from every piece in parallel.
+  // duty and the shape describe one stream - plus what the still tube gives
+  // the inventory the stream is not replacing, which is what carries a STANDING
+  // economizer (see the header).
   const TFeedIn = flows.WFeed > 0 ? tempOfLiquidH(flows.HFeed / flows.WFeed) : ev.sections[0].T;
   let Q1 = 0;
   {
     const { transit } = marchLiquidStreams(zoneTemps, ov.map(o => o[0]),
-      H_TUBE_LIQUID * heatArea, flows.slugNozzles, ev.sections[0].T, ev.sat.T, ev.P);
+      hA1.full, flows.slugNozzles, ev.sections[0].T, ev.sat.T, ev.P);
+    const hA = new Array<number>(N).fill(0);
+    let hASum = 0, marchSum = 0;
     for (let k = 0; k < N; k++) {
       if (!(ov[k][0] > 0)) continue;
-      const q = H_TUBE_NATURAL * heatArea * ov[k][0] * (zoneTemps[k] - ev.sections[0].T) + transit[k];
+      hA[k] = hA1.full * ov[k][0];
+      if (!(hA[k] > 0)) continue;
+      hASum += hA[k];
+      // hA_k * T_march_k, the march's own implied mean fluid temperature in
+      // this cell - weighted by conductance, which IS by area here
+      marchSum += hA[k] * zoneTemps[k] - transit[k];
+    }
+    // The section's state against the march's mean. Zero in steady flow; the
+    // whole wall-to-inventory difference where nothing flows.
+    const shift = hASum > 0 ? ev.sections[0].T - marchSum / hASum : 0;
+    for (let k = 0; k < N; k++) {
+      if (!(hA[k] > 0)) continue;
+      const q = transit[k] - hA1.still * ov[k][0] * shift;
       zoneQ[k] += q;
       Q1 += q;
     }
   }
-  // Section 2: boiling at T_sat - huge film coefficient, pure standing form.
+  // Section 2: the wet wall at T_sat - a large film coefficient, pure
+  // standing form (the boiling water is isothermal, so there is no stream to
+  // march).
   //
-  // The same film, run backwards, on any metal under the STEAM section that
+  // The SAME film, run backwards, on any metal under the STEAM section that
   // is colder than saturation: steam condenses on it, the film's face is at
   // saturation whatever the steam beyond it is doing (marchSteamStreams
   // stops the stream's sensible cooling there), and the heat crossing the
@@ -1008,11 +1420,13 @@ export function otsgWaterSideDuties(
   // one coefficient on both sides of it. It is zero at T_metal = T_sat, so
   // it comes in with no step. (Cold metal under steam used to take only the
   // dry steam film's 1.2 kW/m2K against the stream's own falling
-  // temperature - a wet wall takes twenty times that, against saturation.)
+  // temperature; a wet wall takes several times that, against saturation -
+  // Nusselt's ~4 kW/m2-K at 165 bar, where this used to assert the
+  // flow-boiling 25. See otsgBoilingFilm.)
   let Q2 = 0;
   for (let k = 0; k < N; k++) {
     const dT = zoneTemps[k] - ev.sat.T;
-    const q = H_TUBE_BOILING * heatArea * (ov[k][1] + (dT < 0 ? ov[k][2] : 0)) * dT;
+    const q = hWet(dT) * heatArea * (ov[k][1] + (dT < 0 ? ov[k][2] : 0)) * dT;
     zoneQ[k] += q;
     zoneQ2[k] += q;
     Q2 += q;
@@ -1032,14 +1446,25 @@ export function otsgWaterSideDuties(
         `has no property surface to price the stream on.`);
     }
     const { transit } = marchSteamStreams(ev.steamIsobar, ev.sat, zoneTemps, ov.map(o => o[2]),
-      H_TUBE_STEAM * heatArea, flows.steamNozzles);
+      hA3.full, flows.steamNozzles);
+    // The same one-film form as the economizer above, against the surface the
+    // steam touches: the metal, or the condensate film's face on metal below
+    // saturation (the stream march reads the same surface - marchSteamStreams
+    // - so the two agree about what the steam is looking at).
+    const hA = new Array<number>(N).fill(0);
+    let hASum = 0, marchSum = 0;
     for (let k = 0; k < N; k++) {
-      const a = heatArea * ov[k][2];
-      if (!(a > 0)) continue;
-      // The standing branch exchanges with the surface the steam touches:
-      // the metal, or the condensate film's face on metal below saturation.
+      if (!(ov[k][2] > 0)) continue;
+      hA[k] = hA3.full * ov[k][2];
+      if (!(hA[k] > 0)) continue;
       const TSurface = zoneTemps[k] > ev.sat.T ? zoneTemps[k] : ev.sat.T;
-      const q = H_TUBE_NATURAL * a * (TSurface - ev.sections[2].T) + transit[k];
+      hASum += hA[k];
+      marchSum += hA[k] * TSurface - transit[k];
+    }
+    const shift = hASum > 0 ? ev.sections[2].T - marchSum / hASum : 0;
+    for (let k = 0; k < N; k++) {
+      if (!(hA[k] > 0)) continue;
+      const q = transit[k] - hA3.still * ov[k][2] * shift;
       zoneQ[k] += q;
       zoneQ3[k] += q;
       Q3 += q;
@@ -1059,7 +1484,9 @@ export function otsgWaterSideDuties(
  *  - Pinned arm (a boiling section present): the variable that answers is
  *    Q2. The partition gives the boiling section from the energy - at fixed
  *    pressure dm2/dU = -1/(u3 - u2), so adding dU* = m2 (u3 - u2) closes it -
- *    and the film is 25 kW/m2K, so Q2 falls as the water's energy rises at
+ *    and the wet-wall film is tens of kW/m2K (otsgBoilingFilm - a small
+ *    multiple of the flat 25 this used to say), so Q2 falls as the water's
+ *    energy rises at
  *    k = -dQ2/dU. Two routes: the section's own length (k >= Q2 / dU*), and
  *    the pressure, because boiling packs steam into the tube and raises
  *    T_sat under the whole film. On a dried-out tube blowing down (a sliver
@@ -1136,7 +1563,22 @@ export function stampStiffOtsgTubes(state: SimulationState, dt: number): number 
     const [, s2, s3] = ev.sections;
     if (!(s3.mass > 0)) continue;
     const zoneT = otsgMetalZones(state, node).map(z => z.temperature);
-    const d = otsgWaterSideDuties(ev, flows, zoneT, cfg.heatArea);
+    // The duty pass with the films the stamp's own q0/zoneQ2/zoneQ3 are then
+    // APPLIED as the step's constant duties - so they have to be the films the
+    // rate operator would have used, or the stiff path hands the metal a
+    // different number than the explicit path would.
+    //
+    // The two single-phase conductances are deliberately NOT passed here, and
+    // that predates this change: otsgSteamFilmConductance and
+    // otsgLiquidFilmConductance cache onto cfg for the next step's wall pin,
+    // and the probe evals below would write a perturbed state's film into that
+    // cache. The three films taken here are pure functions of their arguments,
+    // so there is nothing to pollute.
+    const dutiesOf = (e: OtsgEval, f: OtsgFlows) => otsgWaterSideDuties(
+      e, f, zoneT, cfg.heatArea,
+      undefined, undefined,
+      otsgBoilingFilm(node, e, f));
+    const d = dutiesOf(ev, flows);
     if (s2.mass > 0) {
       if (!(d.Q2 > 0)) continue;
       const u2 = s2.hBar - ev.P * s2.vBar;
@@ -1152,7 +1594,7 @@ export function stampStiffOtsgTubes(state: SimulationState, dt: number): number 
       };
       const moved = evaluateOtsgSections(state, id, probe, { exact: true });
       const k = Math.max(d.Q2 / closeSection,
-        -(otsgWaterSideDuties(moved.ev, moved.flows, zoneT, cfg.heatArea).Q2 - d.Q2) / dU);
+        -(dutiesOf(moved.ev, moved.flows).Q2 - d.Q2) / dU);
       if (!(k * dt > 1)) continue;
       const N = zoneT.length;
       const ov = otsgZoneOverlaps(
@@ -1177,7 +1619,7 @@ export function stampStiffOtsgTubes(state: SimulationState, dt: number): number 
         };
         const moved = evaluateOtsgSections(state, id, probe, { exact: true });
         if (moved.ev.sections[1].mass > 0) continue;
-        k = -(otsgWaterSideDuties(moved.ev, moved.flows, zoneT, cfg.heatArea).Q3 - d.Q3) / dU;
+        k = -(dutiesOf(moved.ev, moved.flows).Q3 - d.Q3) / dU;
         break;
       }
       if (!(k * dt > 1)) continue;
@@ -1306,9 +1748,19 @@ export class OtsgRateOperator implements RateOperator {
 
 
       // ----------------------------------------------------------------
-      // Water side: transit + standing branches per section
+      // Water side: one combined film per section, against its own fluid
       // ----------------------------------------------------------------
-      const { Q1, Q2, Q3, zoneQ, zoneQ2, zoneQ3 } = otsgWaterSideDuties(ev, flows, zoneT, cfg.heatArea);
+      // This is the plant's own duty pass, so it uses the REAL films from
+      // each section's state and bore - and caches them for the wall pin,
+      // which is built before the next step's eval exists. Each single-phase
+      // film is the forced one composed with the still-tube one, which is what
+      // makes the standing contribution fade in as the flow fades out instead
+      // of standing beside it.
+      const { Q1, Q2, Q3, zoneQ, zoneQ2, zoneQ3 } = otsgWaterSideDuties(
+        ev, flows, zoneT, cfg.heatArea,
+        otsgSteamFilmConductance(node, ev, flows.WSteamOut),
+        otsgLiquidFilmConductance(node, ev, flows.WFeed),
+        otsgBoilingFilm(node, ev, flows));
       // A tube stamped for this step (stampStiffOtsgTubes) takes its boiling
       // + superheat exchange as the step's constant zone duties instead of
       // the live Q2 + Q3; before completeStiffOtsgTubes has set them (the
@@ -1452,13 +1904,16 @@ export class OtsgPartitionConstraintOperator implements ConstraintOperator {
         const U1New = m1New * (ev.sections[0].hBar - ev.P * ev.sections[0].vBar);
         node.otsg.m1 = m1New;
         node.otsg.U1 = U1New;
-        node.otsg.uFRef = ev.sat.u_f;
+        // ...which is saturation, unless the tube went solid short of it
+        // (OtsgEval.uTop1).
+        const uRef = ev.uTop1 ?? ev.sat.u_f;
+        node.otsg.uFRef = uRef;
         // Replace, never mutate: the cache and tangent objects are shared by
         // every clone of this state (otsg is spread-copied). The tangent
         // anchor is left alone - its band test reconciles both sides to the
         // anchor's pressure, so re-basing this state does not move it.
         if (node.otsg.partitionCache) {
-          node.otsg.partitionCache = { ...node.otsg.partitionCache, forM1: m1New, forU1: U1New, forUFRef: ev.sat.u_f };
+          node.otsg.partitionCache = { ...node.otsg.partitionCache, forM1: m1New, forU1: U1New, forUFRef: uRef };
         }
       }
       // Refresh the draw-enthalpy cache HERE, where every state passes -

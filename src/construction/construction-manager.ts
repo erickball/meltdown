@@ -68,7 +68,7 @@ import { orientConnectionByPumpPorts } from './connection-orientation';
 import { hxIsVertical, hasPinnedPortElevations } from './component-properties';
 import { hxShellSideVolume } from '../simulation/hx-bundles';
 import { DEFAULT_TRISO_DEFECT_FRACTION } from '../simulation/triso';
-import { designWallThickness, hxTubeWall, crossVesselWalls, crossVesselInsulation } from '../simulation/wall-sizing';
+import { designWallThickness, hxTubeWall, crossVesselWalls, crossVesselInsulation, buildingSpecOf, buildingRatingForWall } from '../simulation/wall-sizing';
 import { DEFAULT_MATERIAL } from '../simulation/materials';
 
 /**
@@ -987,6 +987,14 @@ export class ConstructionManager {
           // is sized to hold the machine's whole steam-path inventory), and
           // t=0 blew it down through the condenser.
           designInletPressure: P_in,
+          // Blading. A zero diameter in the dialog means "no declared
+          // diameter" - each stage is then sized for its own optimum
+          // blade-speed ratio at the next simulation build, which is what a
+          // competently designed machine is (see turbine-efficiency.ts).
+          ...(props.bladeDiameter > 0 ? { bladeDiameter: props.bladeDiameter } : {}),
+          ...(props.bladeRows > 0 ? { bladeRows: Math.round(props.bladeRows) } : {}),
+          degreeOfReaction: (props.degreeOfReaction ?? 50) / 100,
+          generatorPoles: Number(props.generatorPoles ?? 2),
           inletFluid: {
             temperature: saturationTemperature(P_out),
             pressure: P_out,
@@ -1432,6 +1440,8 @@ export class ConstructionManager {
         (core as any).rodDiameter = props.rodDiameter || 9.5;  // mm
         (core as any).rodPitch = props.rodPitch || 12.6;  // mm
         (core as any).cladThickness = props.cladThickness ?? 0.6;  // mm
+        // Microns; 0 = closed, the end-of-life state accident analysis uses
+        (core as any).pelletCladGap = props.pelletCladGap ?? 0;
         (core as any).thermalPower = (props.thermalPower || 3000) * 1e6;  // Convert MW to W
         // Fuel design - drives lattice-derived reactivity coefficients
         (core as any).enrichment = (props.enrichmentPct ?? 5) / 100;
@@ -1927,18 +1937,24 @@ export class ConstructionManager {
           diameter: shape === 'cylinder' ? diameter : undefined,
           width: shape === 'rectangle' ? buildingWidth : undefined,
           length: shape === 'rectangle' ? buildingLength : undefined,
-          wallThickness: props.wallThickness ?? 1.5,  // Default 1.5m for containment
-          steelFraction: props.steelFraction ?? 0.1,  // Default 10% steel, 90% concrete
-          pressureRating: props.pressureRating ?? 4,  // Default 4 bar for containment
+          // Thickness is the input; the rating is derived from it below, once
+          // steelFraction and steelForm are on the component to derive with
+          wallThickness: props.wallThickness ?? 1.0,
+          steelFraction: props.steelFraction ?? 0.04,
+          steelForm: (props.steelForm ?? 'rebar') as 'plate' | 'rebar',
+          pressureRating: 0,
           fillLevel: (props.initialLevel ?? 0) / 100,
           ports: buildingPorts,
           fluid: buildingFluid,
           initialNcg: defaultNcg
         };
 
-        this.plantState.components.set(id, building as any);
         (building as any).nqa1 = props.nqa1 ?? true;
-        console.log(`[Construction] Created building: ${shape}, ${buildingHeight}m tall, ${props.pressureRating ?? 4} bar rating`);
+        if (props.material) (building as any).material = props.material;
+        building.pressureRating = buildingRatingForWall(buildingSpecOf(building), building.wallThickness);
+        this.plantState.components.set(id, building as any);
+        console.log(`[Construction] Created building: ${shape}, ${buildingHeight}m tall, ` +
+          `${building.wallThickness.toFixed(2)} m wall -> ${building.pressureRating.toFixed(2)} bar rating`);
 
         // Capture existing components that fall within this building's footprint
         this.deriveBuildingContainment(id);
@@ -4171,6 +4187,13 @@ export class ConstructionManager {
       // diameter, length and height arrive through the generic writes above
       if (properties.width !== undefined) component.width = properties.width;
       if (properties.steelFraction !== undefined) component.steelFraction = properties.steelFraction;
+      if (properties.steelForm !== undefined) component.steelForm = properties.steelForm;
+      // The rating follows the wall, not the other way round: the thickness
+      // is what the dialog edits, so it is the stored authority and this
+      // keeps pressureRating (which the factory sizes burst from) in step
+      if (properties.wallThickness !== undefined) component.wallThickness = properties.wallThickness;
+      component.pressureRating =
+        buildingRatingForWall(buildingSpecOf(component), component.wallThickness);
       if (properties.buildingShape !== undefined || properties.diameter !== undefined ||
           properties.width !== undefined || properties.length !== undefined ||
           properties.height !== undefined) {
@@ -4532,6 +4555,36 @@ export class ConstructionManager {
         component.efficiency = properties.turbineEfficiency / 100;
       }
     }
+    // An edit to anything the stage efficiency curve's design point was built
+    // from invalidates it, so the factory freezes it again at the next start
+    // (stampTurbineStageDesign). Leaving it would size a re-rated machine's
+    // blading for the duty of the old one.
+    if (component.type === 'turbine-generator' &&
+        ['inletPressure', 'exhaustPressure', 'turbineEfficiency', 'stages',
+          'extraction1Pressure', 'extraction2Pressure', 'extraction3Pressure']
+          .some(k => properties[k] !== undefined)) {
+      delete component.designStageDrops;
+    }
+    // Blading. The diameter is sticky in the sense that absent means "size
+    // each stage for its own optimum", so 0 in the dialog clears it rather
+    // than declaring a zero-diameter rotor; the degree of reaction and the
+    // pole count are plain numbers the factory reads every build.
+    if (component.type === 'turbine-generator') {
+      if (properties.bladeDiameter !== undefined) {
+        if (properties.bladeDiameter > 0) component.bladeDiameter = properties.bladeDiameter;
+        else delete component.bladeDiameter;
+      }
+      if (properties.degreeOfReaction !== undefined) {
+        component.degreeOfReaction = properties.degreeOfReaction / 100;  // % to 0-1
+      }
+      if (properties.generatorPoles !== undefined) {
+        component.generatorPoles = Number(properties.generatorPoles);
+      }
+      if (properties.bladeRows !== undefined) {
+        if (properties.bladeRows > 0) component.bladeRows = Math.round(properties.bladeRows);
+        else delete component.bladeRows;
+      }
+    }
     if (properties.generatorEfficiency !== undefined) {
       component.generatorEfficiency = properties.generatorEfficiency / 100; // % to 0-1
     }
@@ -4682,6 +4735,9 @@ export class ConstructionManager {
     }
     if (properties.cladThickness !== undefined) {
       component.cladThickness = properties.cladThickness; // mm
+    }
+    if (properties.pelletCladGap !== undefined) {
+      component.pelletCladGap = properties.pelletCladGap; // microns, 0 = closed
     }
     if (properties.fuelForm !== undefined) {
       component.fuelForm = properties.fuelForm;
@@ -4913,6 +4969,7 @@ export class ConstructionManager {
     container.rodDiameter = coreProperties.rodDiameter || 9.5; // mm
     container.rodPitch = rodPitch; // mm
     container.cladThickness = coreProperties.cladThickness ?? 0.6; // mm
+    container.pelletCladGap = coreProperties.pelletCladGap ?? 0; // microns, 0 = closed
     container.thermalPower = (coreProperties.thermalPower || 3000) * 1e6; // W
     container.coreHeight = coreProperties.height; // Core height (may be less than container height)
     // Fuel design - drives lattice-derived reactivity coefficients
@@ -4998,6 +5055,7 @@ export class ConstructionManager {
           (coreBarrel as any).rodDiameter = container.rodDiameter;
           (coreBarrel as any).rodPitch = container.rodPitch;
           (coreBarrel as any).cladThickness = container.cladThickness;
+          (coreBarrel as any).pelletCladGap = container.pelletCladGap;
           (coreBarrel as any).coreDiameter = container.coreDiameter;
           (coreBarrel as any).enrichment = container.enrichment;
           (coreBarrel as any).fuelMaterial = container.fuelMaterial;

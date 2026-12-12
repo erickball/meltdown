@@ -10,7 +10,11 @@
 
 import {
   SimulationState, FlowNode, ConvectionConnection, FlowConnection, AtmosphereRelease,
+  type SpecificHeatModel,
 } from '../types';
+import {
+  solidSpecificHeat, solidThermalConductivity, fuelPinConductance,
+} from '../solid-properties';
 import {
   RateOperator,
   ConstraintOperator,
@@ -35,14 +39,16 @@ import {
   mixtureCp,
   mixtureThermalConductivity,
   mixtureViscosity,
+  steamNcgViscosity,
   averageMolecularWeight,
   diffusivityInMixture,
   speciesEnergy,
   gasParticipant,
   reactionEnergyRelease,
   type ReactionParticipant,
-  STEAM_IN_GAS_CP_MOLAR,
+  steamInGasCpMolar,
 } from '../gas-properties';
+import { waterViscosity, waterThermalConductivity } from '../steam-transport';
 import {
   graphiteSpecificHeat,
   graphiteThermalConductivity,
@@ -220,15 +226,19 @@ export function pieceFraction(node: {
 
 export function nodeHeatCapacity(node: {
   mass: number; specificHeat: number; temperature: number;
-  specificHeatModel?: 'graphite';
+  specificHeatModel?: SpecificHeatModel;
   meltingPoint?: number; latentHeatFusion?: number;
 }): number {
-  // A named cp model replaces the constant: graphite's cp nearly triples
-  // between cold and 2000 K, and a lumped graphite node exists precisely
-  // for its heat capacity.
-  const cp = node.specificHeatModel === 'graphite'
-    ? graphiteSpecificHeat(node.temperature)
-    : node.specificHeat;
+  // A named cp model replaces the constant. Every solid in the plant that has
+  // a published cp(T) now declares one, because a constant is wrong by a
+  // factor that is specific to the node's job: graphite's cp nearly triples
+  // between cold and 2000 K and a lumped graphite node exists precisely for
+  // its heat capacity; carbon steel's spikes an order of magnitude through its
+  // ferrite-to-austenite transition at 735 C, which is a real hold-up in a
+  // vessel heatup; UO2's rises 40% on the way to melting.
+  const cp = node.specificHeatModel === undefined ? node.specificHeat
+    : node.specificHeatModel === 'graphite' ? graphiteSpecificHeat(node.temperature)
+    : solidSpecificHeat(node.specificHeatModel, node.temperature);
   let C = node.mass * cp;
   if (node.meltingPoint && node.latentHeatFusion) {
     const z = (node.temperature - node.meltingPoint) / MELT_WIDTH;
@@ -276,10 +286,15 @@ export class ConductionRateOperator implements RateOperator {
             `evaluated without it.`
           );
         }
-        if (!gasNode.fluid.ncg) {
+        // Null OR empty: an all-zeros GasComposition is a truthy object, so a
+        // bare `!ncg` let a bed whose gas had been pumped out past this guard
+        // and on to a fictitious air conductivity - the exact case the message
+        // below says is undefined.
+        if (!gasNode.fluid.ncg || !(totalMoles(gasNode.fluid.ncg) > 0)) {
           throw new Error(
             `[Conduction] Packed-bed connection '${conn.id}': flow node ` +
-            `'${bed.gasNodeId}' carries no non-condensable gas inventory, so the ` +
+            `'${bed.gasNodeId}' carries no non-condensable gas inventory ` +
+            `(${gasNode.fluid.ncg ? totalMoles(gasNode.fluid.ncg) : 'null'} mol), so the ` +
             `bed's void conductivity is undefined. A packed bed is only wired for ` +
             `gas-cooled cores - a water-filled bed would need the water ` +
             `conductivity path instead.`
@@ -306,13 +321,36 @@ export class ConductionRateOperator implements RateOperator {
         conductance += 1 / (1 / (kEff * bed.shapeFactor) + seriesR);
       }
 
+      if (conn.rodConduction) {
+        // Fuel pin: pellet interior, pellet-clad gap and half the clad wall in
+        // series, all three re-evaluated from the live node temperatures. The
+        // connection is wired fuel -> clad, so node1 is the pellet and node2
+        // the cladding, which is the order fuelPinConductance expects.
+        const rod = conn.rodConduction;
+        conductance += rod.rodOuterArea * fuelPinConductance(
+          rod.pelletRadius, rod.cladThickness, rod.gap,
+          rod.fuelMaterial, rod.cladMaterial,
+          node1.temperature, node2.temperature,
+        );
+      }
+
       if (conn.graphiteConduction) {
         const path = conn.graphiteConduction;
+        const T_path = 0.5 * (node1.temperature + node2.temperature);
         const kGraphite = graphiteThermalConductivity(
-          0.5 * (node1.temperature + node2.temperature),
-          { ...NBG_18, k300: path.k300 },
+          T_path, { ...NBG_18, k300: path.k300 },
         );
-        const seriesR = path.seriesConductance ? 1 / path.seriesConductance : 0;
+        // Series resistances: a fixed one where the receiving structure's
+        // conduction does not move, and a live one where it does (the steel
+        // barrel's k halves between cold and 800 C, and here it is on a
+        // conduction path rather than behind a film, so it is worth
+        // re-evaluating). The receiving node's own temperature drives it -
+        // this is ITS half-thickness, not the gradient's mean.
+        let seriesR = path.seriesConductance ? 1 / path.seriesConductance : 0;
+        if (path.seriesSolid) {
+          seriesR += 1 / (solidThermalConductivity(
+            path.seriesSolid.material, node2.temperature) * path.seriesSolid.shapeFactor);
+        }
         conductance += 1 / (1 / (kGraphite * path.shapeFactor) + seriesR);
       }
 
@@ -535,6 +573,50 @@ function liquidPropsFor(
   return out;
 }
 
+/**
+ * Viscosity of a node's whole vapour phase - steam plus non-condensables - at
+ * an arbitrary temperature (Pa-s).
+ *
+ * Separate from vaporPropsFor because the callers that need it evaluate their
+ * properties at a FILM temperature, halfway between a hot solid and the bulk
+ * gas, rather than at the node's own. vaporPropsFor is anchored to
+ * `flowNode.fluid.temperature` and caches by node id, so it cannot answer "at
+ * this other temperature" - and giving it a temperature argument would make
+ * its cache key wrong. This takes the temperature explicitly and does not
+ * cache.
+ *
+ * The steam mass is the vapour fraction `quality - iceFraction` of the node's
+ * water, which is the vapour fraction in EVERY phase - no branch, and the
+ * sub-triple-point ice that rides with the gas does not count as steam. That
+ * is the same derivation the two oxidation models use for their steam OXIDANT
+ * inventory, which is the point: a node's steam has to mean one thing, or the
+ * reaction rate and the transport coefficient that limits it disagree about
+ * how much steam is there.
+ *
+ * Steam's PARTIAL density - what IAPWS wants - is taken the same way
+ * nodeVaporDensity takes its steam term, and deliberately NOT by dividing the
+ * steam mass by nodeGasVolume. `gasVolume` is the NON-CONDENSABLE pocket the
+ * mixture solve opened, not the vapour space: for a node of pure steam with no
+ * gas in it at all, the solve legitimately stores zero, and an earlier draft of
+ * this function divided by that zero and threw on a perfectly ordinary
+ * uncovered-core node (900 mol of steam at 1000 K). So:
+ *   - a vapour-phase node is all vapour, and its steam density is simply the
+ *     water mass over the node volume;
+ *   - anything else has its steam at saturation by definition, which is what
+ *     the tables are for. (Two-phase implies T below the critical point, so
+ *     the saturated branch is always in range when it is reached.)
+ */
+export function nodeVaporViscosity(flowNode: FlowNode, T_eval: number): number {
+  const fluid = flowNode.fluid;
+  const steamVaporMass = Math.max(0, fluid.mass *
+    ((fluid.quality ?? 0) - (fluid.iceFraction ?? 0)));
+  const steamMoles = steamVaporMass / M_H2O;
+  const rhoSteam = fluid.phase === 'vapor'
+    ? steamVaporMass / flowNode.volume
+    : Water.saturatedVaporDensity(fluid.temperature);
+  return steamNcgViscosity(fluid.ncg, steamMoles, rhoSteam, T_eval);
+}
+
 export function vaporPropsFor(
   flowNode: FlowNode, cache?: ConvectionNodeProps,
 ): VaporFluidProps {
@@ -550,9 +632,65 @@ export function vaporPropsFor(
     : flowNode.fluid.mass;
   const nSteam = steamVaporMass / M_H2O;
   const xNcg = nNcg > 0 ? nNcg / (nNcg + nSteam) : 0;
-  // Mole-fraction blend of steam and NCG transport properties
-  const k_steam = 0.03, mu_steam = 2e-5, cpMolar_steam = STEAM_IN_GAS_CP_MOLAR, M_steam = M_H2O;
-  let k = k_steam, mu = mu_steam, cpMolar = cpMolar_steam, M = M_steam;
+  // Mole-fraction blend of steam and NCG transport properties.
+  //
+  // The steam side used to be k = 0.03, mu = 2e-5 flat - one set of numbers
+  // for every vapour space in every plant. Steam is not that: between a 100 C
+  // containment atmosphere and 500 C superheat its conductivity doubles
+  // (0.025 -> 0.055) and its viscosity does too (1.2e-5 -> 2.8e-5), so the
+  // constants were ~20% low on conductivity and ~60% HIGH on viscosity for the
+  // containment case these correlations mostly serve. Both IAPWS formulations
+  // are already in this repo (steam-transport.ts, serving the boiler tube
+  // films), and both want (T, rho) - which is exactly what a flow node has.
+  //
+  // The density they are evaluated at is steam's own PARTIAL density in the
+  // vapour space, not the mixture's: the dilute-gas limit of each formulation
+  // is a function of temperature alone, and the finite-density corrections
+  // belong to how much steam is actually there. A node with grams of humidity
+  // in helium therefore prices its steam as near-ideal, which it is.
+  //
+  // A LIQUID-FULL node has no resolvable vapour space (gasVolume 0) and so no
+  // partial density to divide out, but the surface split can still hand this
+  // function a vapour-exposed area - so that case needs an answer, and the
+  // physical one is saturation: a node with no room for vapour is on the dome,
+  // and the densest vapour that can exist at its temperature is the saturated
+  // one. (This is the same state nodeVaporDensity falls to for the same
+  // reason.) Not a fallback constant - a state, read from the tables.
+  const steamProps = () => {
+    const Vgas = nodeGasVolume(flowNode);
+    const rhoSteam = Vgas > 0 && steamVaporMass > 0
+      ? steamVaporMass / Vgas
+      : Water.saturatedVaporDensity(T);
+    if (!(rhoSteam > 0)) {
+      throw new Error(`[Convection] node '${flowNode.id}' at ${T.toFixed(1)} K gave a steam ` +
+        `density of ${rhoSteam} kg/m3 (${steamVaporMass} kg in ${Vgas} m3), so its steam ` +
+        `transport properties have no density to be evaluated at.`);
+    }
+    return {
+      k: waterThermalConductivity(T, rhoSteam),
+      mu: waterViscosity(T, rhoSteam),
+      cpMolar: steamInGasCpMolar(T),
+    };
+  };
+  // A node whose vapour space is pure NCG has no steam to price, and the
+  // blend below multiplies the steam terms by (1 - xNcg) = 0 anyway - so do
+  // not go asking the steam tables about a density of zero.
+  let k: number, mu: number, cpMolar: number, M: number;
+  if (!(nSteam > 0) && ncg) {
+    k = mixtureThermalConductivity(ncg, T);
+    mu = mixtureViscosity(ncg, T);
+    cpMolar = mixtureCp(ncg, T);
+    M = averageMolecularWeight(ncg);
+    const dry: VaporFluidProps = {
+      k, mu, cpMass: cpMolar / M, M, Pr: (cpMolar / M) * mu / k,
+      rho_g: nodeVaporDensity(flowNode), nSteam, nNcg,
+    };
+    cache?.vapor.set(flowNode.id, dry);
+    return dry;
+  }
+  const steam = steamProps();
+  const k_steam = steam.k, mu_steam = steam.mu, cpMolar_steam = steam.cpMolar, M_steam = M_H2O;
+  k = k_steam; mu = mu_steam; cpMolar = cpMolar_steam; M = M_steam;
   if (xNcg > 0 && ncg) {
     k = (1 - xNcg) * k_steam + xNcg * mixtureThermalConductivity(ncg, T);
     mu = (1 - xNcg) * mu_steam + xNcg * mixtureViscosity(ncg, T);
@@ -2241,10 +2379,15 @@ export class FlowRateOperator implements RateOperator {
 // ============================================================================
 
 import { updateTurbineCondenserState } from './turbine-condenser';
-import { stateAtPh, expandStage } from '../turbine-expansion';
+import { stateAtPh, expandStageAt } from '../turbine-expansion';
+import { TURBINE_ISENTROPIC_EFFICIENCY, bladeSpeed } from '../turbine-efficiency';
 
-/** Isentropic efficiency of every stage of every steam turbine. */
-export const TURBINE_ISENTROPIC_EFFICIENCY = 0.87;
+// Re-exported where it has always been imported from. It is no longer the
+// efficiency of every stage of every machine: it is the DESIGN-POINT PEAK
+// efficiency a turbine-generator that states no `efficiency` of its own
+// falls back to, and the blade-speed-ratio and wetness factors in
+// turbine-efficiency.ts take it from there.
+export { TURBINE_ISENTROPIC_EFFICIENCY };
 
 /**
  * Specific enthalpy (J/kg) of the water a forward flow through `conn` draws
@@ -2419,13 +2562,49 @@ export function expandTurbines(state: SimulationState): TurbineExpansion[] {
     // stage. A stage whose pressure sits above its inlet (a startup, a
     // backed-up bleed) has nothing to expand through and passes the state
     // on untouched.
+    //
+    // Each stage's EFFICIENCY is the machine's design-point peak taken off by
+    // how far its blade-speed ratio u/c sits from its own optimum and by the
+    // water it is working in (turbine-efficiency.ts); the machine supplies the
+    // peak, the blading (stamped per stage) and its rotor speed. The rotor only exists with the electrical
+    // model on (it is the swing equation's state there); a plant without one
+    // has no rotor dynamics at all, so its machines run at rated speed -
+    // which is what the expansion assumed for every plant until now.
+    const peak = turbineNode.isentropicEfficiency ?? TURBINE_ISENTROPIC_EFFICIENCY;
+    const speed = state.electrical?.elements[turbineNodeId]?.speed ?? 1;
+
     let turbinePower = 0;
     const stageWork: Array<[string, number]> = [];
     for (let k = 0; k < chain.length; k++) {
       const node = chain[k];
       const P_stage = k === chain.length - 1 ? P_out : node.fluid.pressure;
       if (!(P_stage < inletState.P)) continue;
-      const result = expandStage(inletState, P_stage, TURBINE_ISENTROPIC_EFFICIENCY);
+      // The blading the factory gave this stage (stampTurbineStageDesign):
+      // a mean diameter and the rotor's rated speed, which between them are
+      // the blade speed, plus the stage's own optimum u/c. A machine the
+      // factory could find no design steam path for has none, and neither
+      // does a stage whose design pressure sat outside the machine's design
+      // range - both mean this stage has no curve to be placed on, and both
+      // are worth saying out loud rather than papering over with a default.
+      if (!(node.bladeDiameter! > 0) || !(node.ratedRpm! > 0) || !(node.optimumBladeSpeedRatio! > 0)) {
+        throw new Error(
+          `[Turbine] ${turbineNode.label} stage '${node.id}' is expanding ` +
+          `${(inletState.P / 1e5).toFixed(2)} -> ${(P_stage / 1e5).toFixed(3)} bar but has no blading ` +
+          `(mean diameter ${node.bladeDiameter} m at ${node.ratedRpm} rpm, optimum u/c ` +
+          `${node.optimumBladeSpeedRatio}), so its blade-speed ratio is undefined. The machine ` +
+          `declares no blade diameter of its own, so each stage's was to be sized for its design ` +
+          `duty - and this stage has no design-point enthalpy drop ` +
+          `(${node.designStageDrop}) to size it from. Either the machine has no design steam path ` +
+          `(nothing on its inlet or its exhaust at build time) or this stage's design extraction ` +
+          `pressure lies outside the machine's design pressure range. Give the machine a blade ` +
+          `diameter, or put its extraction pressure back inside its range.`
+        );
+      }
+      const result = expandStageAt(inletState, P_stage, {
+        peak,
+        bladeSpeed: bladeSpeed(node.bladeDiameter!, node.ratedRpm!, speed),
+        optimumRatio: node.optimumBladeSpeedRatio!,
+      });
       const charged = arriving[k] * swallowFrac;
       turbinePower += charged * result.work;
       stageWork.push([node.id, charged * result.work]);
@@ -2853,18 +3032,26 @@ export class FlowDynamicsConstraintOperator implements ConstraintOperator {
     // Static driving pressure (pump contribution at zero flow)
     const dP_static = dP_pressure + dP_gravity + dP_shutoff;
 
-    // Steady-state momentum: dP_static - a_pump * Q² = K * (1/2) * rho * v²
-    // => Q = sqrt(dP_static / (a_fric + a_pump)) with a_fric = K / (2 rho A²)
-    const K = (conn.resistanceCoeff || 10) / Math.pow(valveOpenFraction, 2);
-    const A = conn.flowArea || 0.1;
-    const a_fric = K / (2 * rho_avg * A * A);
+    // Steady-state momentum: dP_static - a_pump*Q² = a_lin*Q + a_fric*Q²,
+    // the resistance law from the SHARED hydraulics rather than a third copy
+    // of the K-factor assembly (the `conn.resistanceCoeff || 10` that used to
+    // sit here is gone - see connectionFormK). Wall friction makes the law
+    // linear as well as quadratic, so the root is the full quadratic one:
+    //   Q = (-a_lin + sqrt(a_lin² + 4*(a_fric + a_pump)*dP)) / (2*(a_fric + a_pump))
+    // which reduces to sqrt(dP/(a_fric + a_pump)) at a_lin = 0.
+    const h = computeConnectionHydraulics(state, conn, fromNode, toNode);
+
+    const quadRoot = (dP: number, aQuad: number, aLin: number): number => {
+      if (!(aQuad > 0)) return aLin > 0 ? dP / aLin : 0;
+      return (Math.sqrt(aLin * aLin + 4 * aQuad * dP) - aLin) / (2 * aQuad);
+    };
 
     if (dP_static >= 0) {
-      return Math.sqrt(dP_static / (a_fric + a_pump));
+      return quadRoot(dP_static, h.frictionQuadForward + a_pump, h.frictionLinForward);
     }
     // Reverse flow: pump curve doesn't assist (reverse sees shutoff head, already
     // counted in dP_static), only friction resists
-    return -Math.sqrt(-dP_static / a_fric);
+    return -quadRoot(-dP_static, h.frictionQuadReverse, h.frictionLinReverse);
   }
 }
 
@@ -3101,7 +3288,9 @@ export class FlowMomentumRateOperator implements RateOperator {
         console.log(`[Momentum] ${conn.fromNodeId}→${conn.toNodeId}: ` +
           `ṁ=${currentFlow.toFixed(1)}kg/s, v=${h.v.toFixed(1)}m/s, ` +
           `ρ_flow=${h.rho_flow.toFixed(2)}kg/m³ (${h.flowPhase}), ` +
-          `L=${h.L.toFixed(2)}m, A=${h.A.toFixed(3)}m², K=${h.K_eff.toFixed(1)}, ` +
+          `L=${h.L.toFixed(2)}m, A=${h.A.toFixed(3)}m², K_form=${h.K_form.toFixed(1)}, ` +
+          `wall dP=${(h.wallFriction.dP / 1e5).toExponential(2)}bar ` +
+          `(mu=${h.mu_flow.toExponential(2)}Pa·s), ` +
           `dP_pressure=${(h.dP_pressure/1e5).toFixed(3)}bar, dP_gravity=${(h.dP_gravity/1e5).toFixed(3)}bar, ` +
           `dP_pump=${(h.dP_pump/1e5).toFixed(3)}bar, dP_driving=${(h.dP_driving/1e5).toFixed(3)}bar, ` +
           `dP_friction=${(h.dP_friction/1e5).toFixed(3)}bar, dP_net=${(dP_net/1e5).toFixed(3)}bar, ` +
@@ -3552,12 +3741,32 @@ export class CladdingOxidationRateOperator implements RateOperator {
         }
       }
       const rho_g = nodeVaporDensity(coolantNode);
-      const mu_g = mixtureViscosity(ncg, T_gas);
+      // Does this node HAVE a gas phase? A liquid-full node (quality 0) with no
+      // non-condensables - an ordinary subcooled PWR coolant node - has none,
+      // and there is then nothing for an oxidant to be transported through.
+      // Both bulk concentrations above are already zero in that case, so the
+      // dry-surface flux was always zero and the answer was never wrong; but
+      // the code went on to compute a Reynolds number for the gas anyway, and
+      // once the zero-mole fallback became loud that is what it was shouting
+      // about.
+      const nGasPhase = steamMoles + totalMoles(ncg);
+      // The whole vapour phase, not just the non-condensables. Steam is one of
+      // the two oxidants attacking this cladding and `steamMoles` above is
+      // where its concentration and its diffusivity both come from, so the
+      // viscosity that sets Re - and through Sh the mass-transfer coefficient
+      // that limits the steam reaction - has to be the viscosity of the same
+      // gas. Asking the NCG alone meant that an uncovered core boiled down to
+      // steam priced its Reynolds number off the non-condensables it no longer
+      // had.
+      const mu_g = nGasPhase > 0 ? nodeVaporViscosity(coolantNode, T_gas) : 0;
       const passageArea = conn.flowPassageArea ?? coolantNode.flowArea;
       const velocity = passageArea > 0 && rho_g > 0 ? totalMassFlow / (rho_g * passageArea) : 0;
       const Re = mu_g > 0 && rodDiameter > 0 ? (rho_g * velocity * rodDiameter) / mu_g : 0;
 
       const massTransferCoeff = (species: 'H2O' | 'O2'): number => {
+        // No gas phase, no gas-phase mass transfer. Exact, not a guard: the
+        // film this coefficient describes does not exist.
+        if (!(nGasPhase > 0)) return 0;
         if (!(rodDiameter > 0) || !(T_gas > 0) || !(P > 0)) return 0;
         const D = diffusivityInMixture(species, ncg, steamMoles, T_gas, P);
         const Sc = mu_g > 0 && rho_g > 0 ? mu_g / (rho_g * D) : 1;
@@ -3727,16 +3936,31 @@ export class FissionProductReleaseOperator implements RateOperator {
       // location outgasses at ITS OWN temperature into the gas space it
       // actually sits in: fuel and pool into the core coolant, ex-vessel
       // debris straight into the containment atmosphere.
-      const locations: Array<{ T: number; oxide: number; target: string }> = [
-        { T: node.temperature, oxide: node.mass, target: fp.associatedCoolantNode },
+      const locations: Array<{
+        T: number; oxide: number; target: string;
+        /** Node whose own trisoDamage this location ages, when it has one. */
+        damageNodeId?: string;
+        /** Consumed particle life AT this location. */
+        damage: number;
+      }> = [
+        {
+          T: node.temperature, oxide: node.mass, target: fp.associatedCoolantNode,
+          damageNodeId: id, damage: fp.trisoDamage ?? 0,
+        },
       ];
       for (const loc of node.meltLocations ?? []) {
         const melt = state.thermalNodes.get(loc.nodeId);
         if (melt && melt.mass > 2) {
+          // A location that carries its own fissionProducts record (a spilled
+          // heap shell does) ages its own particles; one that does not falls
+          // back to the fuel node's integral.
+          const own = melt.fissionProducts;
           locations.push({
             T: melt.temperature,
             oxide: fuelOxideMass(melt),
             target: loc.releaseTo ?? fp.associatedCoolantNode,
+            damageNodeId: own ? loc.nodeId : undefined,
+            damage: own?.trisoDamage ?? fp.trisoDamage ?? 0,
           });
         }
       }
@@ -3757,12 +3981,34 @@ export class FissionProductReleaseOperator implements RateOperator {
             `the sealed (intact-particle) share is measured against it.`
           );
         }
-        const thermalRates = rates.thermalNodes.get(id) || { dTemperature: 0 };
-        thermalRates.dTrisoDamage = sicDamageRate(node.temperature);
-        rates.thermalNodes.set(id, thermalRates);
-        const intact = 1 - trisoFailedFraction(fp.trisoDamage ?? 0, fp.trisoDefectFraction);
-        noble -= fp.initialNobleGas * intact;
-        volatile -= fp.initialVolatile * intact;
+        // Particle life is consumed at the temperature the particles are
+        // ACTUALLY at, which is not the core's once some of them have been
+        // spilled. A heap of pebbles on the building floor can sit hundreds of
+        // K above a drained core, and sicDamageRate is Arrhenius, so the hot
+        // fraction runs away from the cold one.
+        //
+        // Each location therefore ages its OWN integral, on its own node, so
+        // the spilled particles can fail while the core's stay intact - a
+        // single population-average integral cannot express that, because
+        // failure is a threshold in the damage of an individual particle and
+        // averaging the damage is not the same as averaging the failures.
+        for (const loc of locations) {
+          if (!loc.damageNodeId) continue;
+          const r = rates.thermalNodes.get(loc.damageNodeId) || { dTemperature: 0 };
+          r.dTrisoDamage = (r.dTrisoDamage ?? 0) + sicDamageRate(loc.T);
+          rates.thermalNodes.set(loc.damageNodeId, r);
+        }
+        // The sealed share is then per location too: what is still behind
+        // intact SiC is summed over the locations by their own particle mass,
+        // and only the remainder is available to the release kinetics below.
+        let sealedFraction = 0;
+        for (const loc of locations) {
+          const intactHere =
+            1 - trisoFailedFraction(loc.damage, fp.trisoDefectFraction);
+          sealedFraction += (loc.oxide / oxideTotal) * intactHere;
+        }
+        noble -= fp.initialNobleGas * sealedFraction;
+        volatile -= fp.initialVolatile * sealedFraction;
       }
 
       let dNobleTotal = 0;

@@ -27,7 +27,6 @@ for (const u of [2.6e6, 2.9e6, 3.3e6]) {
     const Pv = s.pressure * v;
     let flag = '';
     if (prev) {
-      const dT = s.T ?? s.temperature;
       const tJump = Math.abs(s.temperature - prev.T);
       // For ideal gas at fixed u, P should scale as v_prev/v
       const expectedP = prev.P * (prev.v / v);
@@ -35,7 +34,6 @@ for (const u of [2.6e6, 2.9e6, 3.3e6]) {
       if (tJump > 2 || ratio < 0.95 || ratio > 1.05) {
         flag = `   <-- dT=${tJump.toFixed(1)}K  P/P_expected=${ratio.toFixed(3)}`;
       }
-      void dT;
     }
     console.log(
       `${v.toExponential(3).padStart(12)} ${s.temperature.toFixed(2).padStart(11)} ${s.pressure.toExponential(4).padStart(13)} ` +

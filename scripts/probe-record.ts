@@ -41,7 +41,7 @@
  */
 import * as fs from 'fs';
 import * as path from 'path';
-import { buildSimFromFile } from './lib/sim-harness';
+import { buildSimFromFile, type AdvanceResult } from './lib/sim-harness';
 import { stateColumns, formatRow, type Col } from './lib/state-columns';
 import { serializeSimulationState, deserializeSimulationState } from '../src/simulation/serialization';
 import { SlowModeController } from '../src/simulation/slow-mode';
@@ -227,7 +227,7 @@ try {
     const target = Math.min(nextRow, end, snapIdx < snapAt.length ? snapAt[snapIdx] : Infinity);
     const tick = Math.min(frameTick, target - sim.state.time);
     prev = sim.state;
-    const r = slow ? slow.advance(sim.solver, sim.state, tick) : sim.solver.advance(sim.state, tick);
+    const r: AdvanceResult = slow ? slow.advance(sim.solver, sim.state, tick) : sim.solver.advance(sim.state, tick);
     if (!(r.state.time > prev.time)) throw new Error(`no progress: advance(${tick}) from t=${prev.time} returned t=${r.state.time}`);
     sim.state = r.state;
     stepsTotal += r.metrics?.subcycleCount ?? 0;

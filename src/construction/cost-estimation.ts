@@ -14,10 +14,18 @@
  *
  * NQA-1 (Nuclear Quality Assurance) typically adds 200-400% to component costs
  * due to: documentation, inspection, certified materials, specialized labor,
- * and regulatory compliance. We use a 3x multiplier as default.
+ * and regulatory compliance. We use a 3x multiplier (NQA1_MULTIPLIER below),
+ * which is a PLACEHOLDER pending a real breakdown of where the premium goes -
+ * it is one number standing in for effects that differ a great deal between a
+ * valve and a reactor vessel.
+ *
+ * Steel is priced from ONE base rate (STEEL_PLATE_PRICE) times the alloy's
+ * relative price factor in materials.ts, so the component the user selects an
+ * alloy for is priced by the same table that decides its wall thickness and
+ * its creep life. See the note on STEEL_PLATE_PRICE.
  */
 
-import { designWallThickness, crossVesselWalls, type WallForm } from '../simulation/wall-sizing';
+import { designWallThickness, crossVesselWalls, type WallForm, buildingWalls, buildingSpecOf, type BuildingSpec } from '../simulation/wall-sizing';
 import { MATERIALS, resolveMaterial } from '../simulation/materials';
 
 /** Price of a pressure boundary's alloy relative to the steel grade an
@@ -26,12 +34,36 @@ function alloyPriceFactor(material: string | undefined): number {
   return MATERIALS[resolveMaterial(material)].costFactor;
 }
 
-// Steel prices ($/kg) for different grades
-const STEEL_PRICES = {
-  carbonSteel: 2.5,           // SA-516 Gr 70, general purpose
-  lowAlloySteel: 4.0,         // SA-533 Grade B, reactor vessels
-  stainlessSteel: 8.0,        // 304/316 SS
-};
+/**
+ * The one steel price in this module: $/kg of plate or pipe in the grade that
+ * materials.ts uses as its costFactor = 1 reference, SA-533 Grade B low-alloy
+ * steel. Every other alloy is this times its `costFactor`
+ * (alloyPriceFactor above), so stainless 304H comes out at $8/kg and Alloy
+ * 800H at $30/kg - which is exactly what the comments on those entries in
+ * materials.ts already claimed.
+ *
+ * This replaced a separate STEEL_PRICES table of absolute $/kg
+ * (carbonSteel 2.5, lowAlloySteel 4.0, stainlessSteel 8.0). The two tables
+ * disagreed about the same physical fact - the stainless-to-low-alloy ratio
+ * was 1.6 here and 2.0 in materials.ts - and worse, the absolute base was
+ * picked inconsistently per call site: a tank, a pipe and a plate building
+ * multiplied the CARBON steel price by a factor defined relative to LOW-ALLOY
+ * steel, so a default low-alloy component was priced at $2.50/kg while a
+ * vessel or heat exchanger in the same material was priced at $4.00/kg.
+ * Unifying on the low-alloy base raises the first group by 60% on material
+ * (and so on fabrication and installation, which are multiples of it).
+ *
+ * There is deliberately no carbon-steel entry. SA-516 Gr 70 really is cheaper
+ * than SA-533B - about $2.50/kg against $4.00 - but nothing in this module
+ * prices a component as carbon steel INDEPENDENT of the alloy the user
+ * selected; every former use of the carbon price was multiplied by an
+ * alloy factor. Giving carbon steel a price without giving it a MATERIALS
+ * entry would put it back in the position the old table was in: a grade the
+ * cost model knows about and the wall-thickness and creep models do not. If a
+ * non-code carbon grade is wanted, add it to MATERIALS (with its own
+ * allowable stress and costFactor 0.625) and it will be priced here for free.
+ */
+const STEEL_PLATE_PRICE = 4.0;   // $/kg, SA-533 Grade B plate, 2024 USD
 
 // Fabrication cost multipliers (vs raw material cost)
 const FABRICATION_MULTIPLIERS = {
@@ -59,8 +91,17 @@ const INSTALLATION_MULTIPLIERS = {
   electrical: 0.4,            // Generator connections
 };
 
-// NQA-1 multiplier for nuclear quality components
-const NQA1_MULTIPLIER = 5.0;
+/**
+ * NQA-1 multiplier for nuclear quality components: the total installed cost of
+ * a safety-related component divided by the cost of the same component built
+ * commercially. 3.0 is the low end of the 200-400% premium quoted in the
+ * module header, and it is a PLACEHOLDER pending more detailed modelling -
+ * one scalar cannot really stand for documentation, certified material
+ * traceability, inspection hold points and qualified labour all at once, and
+ * the real premium is nothing like the same for a check valve and a reactor
+ * vessel. It was 5.0 here while the header said 3.0; they now agree.
+ */
+const NQA1_MULTIPLIER = 3.0;
 
 // Steel density (kg/m³)
 const STEEL_DENSITY = 7850;
@@ -190,7 +231,7 @@ export function estimateTankCost(props: {
   );
 
   // Material cost
-  const materialCost = steelMass * STEEL_PRICES.carbonSteel * alloyPriceFactor(props.material);
+  const materialCost = steelMass * STEEL_PLATE_PRICE * alloyPriceFactor(props.material);
 
   // Fabrication
   const fabricationCost = materialCost * FABRICATION_MULTIPLIERS.pressureVessel;
@@ -255,9 +296,13 @@ export function estimateReactorVesselCost(props: {
   );
 
   // Material costs (reactor grade steel is more expensive)
-  const vesselMaterialCost = vesselMass * STEEL_PRICES.lowAlloySteel * alloyPriceFactor(props.material);
-  const claddingMaterialCost = claddingMass * STEEL_PRICES.stainlessSteel;
-  const barrelMaterialCost = barrelMass * STEEL_PRICES.stainlessSteel;
+  const vesselMaterialCost = vesselMass * STEEL_PLATE_PRICE * alloyPriceFactor(props.material);
+  // Cladding and core barrel are stainless by construction, not by the user's
+  // alloy selection (which governs the pressure boundary above), so they take
+  // the stainless factor explicitly rather than props.material's.
+  const stainlessPrice = STEEL_PLATE_PRICE * alloyPriceFactor('stainless-304');
+  const claddingMaterialCost = claddingMass * stainlessPrice;
+  const barrelMaterialCost = barrelMass * stainlessPrice;
   const materialCost = vesselMaterialCost + claddingMaterialCost + barrelMaterialCost;
 
   // Fabrication (complex forging, welding, cladding)
@@ -302,7 +347,7 @@ export function estimatePipeCost(props: {
   const steelMass = pipeSteelMass(props.diameter, wallThickness, props.length);
 
   // Material cost
-  const materialCost = steelMass * STEEL_PRICES.carbonSteel * alloyPriceFactor(props.material);
+  const materialCost = steelMass * STEEL_PLATE_PRICE * alloyPriceFactor(props.material);
 
   // Fabrication
   const fabricationCost = materialCost * FABRICATION_MULTIPLIERS.piping;
@@ -501,10 +546,10 @@ export function estimateHeatExchangerCost(props: {
   const supportMass = tubeMass * 0.1;
 
   // Material costs
-  const shellMaterialCost = shellMass * STEEL_PRICES.lowAlloySteel * alloyPriceFactor(props.material);
+  const shellMaterialCost = shellMass * STEEL_PLATE_PRICE * alloyPriceFactor(props.material);
 
   // Tubes in the alloy the simulation builds them from (one material per HX)
-  const tubeMaterial = STEEL_PRICES.lowAlloySteel * alloyPriceFactor(props.material);
+  const tubeMaterial = STEEL_PLATE_PRICE * alloyPriceFactor(props.material);
   const tubeMaterialCost = (tubeMass + supportMass) * tubeMaterial;
 
   const materialCost = shellMaterialCost + tubeMaterialCost;
@@ -970,98 +1015,85 @@ export function estimateSwitchyardCost(props: {
 }
 
 /**
- * Estimate cost for a building/containment structure
+ * Building / containment cost, from the quantities its walls are sized to
+ * (wall-sizing.ts buildingWalls) rather than from a pressure multiplier:
  *
- * Major components:
- * - Foundation and basemat (reinforced concrete)
- * - Steel containment liner (1/4" to 3/8" thick)
- * - Reinforced concrete shell (3-4 feet thick)
- * - Penetrations (equipment hatches, personnel airlocks, piping)
- * - Containment spray/cooling systems (if applicable)
+ * - Steel, by the form it is built in:
+ *     plate - priced exactly as the plate of a welded pressure vessel (raw
+ *             plate x material factor, ASME fabrication, rigging/erection),
+ *             so a solid-steel containment costs what a vessel of that
+ *             steel would.
+ *     rebar - Grade 60 bar at ~$1/kg plus ~$1.5/kg to cut, bend, place and
+ *             splice it (US commercial rates; the nuclear premium is the
+ *             NQA-1 factor below).
+ * - Concrete in the walls and dome/roof: formwork, placement and curing,
+ *   ~$1,000/m3 installed (reinforcement priced separately above).
+ * - Basemat: 3 m of concrete under the footprint. It is not sized by the
+ *   rating here (it is set by the building's weight and seismic loads).
+ * - Penetrations (equipment hatch, airlocks, piping): scale with the
+ *   square root of the free volume.
+ * - NQA-1: the same quality-assurance factor every other component carries.
  *
- * Reference costs (2024 USD):
- * - PWR containment: $200-400M for large units
- * - Concrete: ~$200-300/yd³ installed for nuclear grade
- * - Steel liner: ~$15-25/lb installed
+ * The rating enters only through the walls it sizes - more pressure means
+ * more steel and concrete, nothing else.
  */
+const REBAR_PRICE = 1.0;          // $/kg, Grade 60 bar delivered
+const REBAR_PLACING = 1.5;        // $/kg to cut, bend, place and splice
+const CONCRETE_WALL_COST = 1000;  // $/m3, walls and dome, installed, rebar excluded
+const CONCRETE_BASEMAT_COST = 750;  // $/m3
+const BASEMAT_THICKNESS = 3;      // m
+
 export function estimateBuildingCost(props: {
-  volume: number;           // m³ - internal volume
-  height: number;           // m
-  wallThickness: number;    // m
-  steelFraction: number;    // 0-1 fraction of wall that is steel
+  spec: BuildingSpec;
   pressureRating: number;   // bar
-  shape: 'cylinder' | 'rectangle';
   nqa1: boolean;
 }): CostEstimate {
-  // Calculate surface area
-  let surfaceArea: number;  // m²
+  const { spec } = props;
+  const walls = buildingWalls(spec, props.pressureRating);
+  const steelMass = walls.steelVolume * STEEL_DENSITY;
 
-  if (props.shape === 'cylinder') {
-    // Cylinder: V = π * r² * h, solve for r
-    const radius = Math.sqrt(props.volume / (Math.PI * props.height));
-    surfaceArea = 2 * Math.PI * radius * props.height + 2 * Math.PI * radius * radius; // walls + top + bottom
+  const plate = spec.steelForm === 'plate';
+  let steelMaterial: number, steelFabrication: number, steelInstallation: number;
+  if (plate) {
+    steelMaterial = steelMass * STEEL_PLATE_PRICE * alloyPriceFactor(spec.material);
+    steelFabrication = steelMaterial * FABRICATION_MULTIPLIERS.pressureVessel;
+    steelInstallation = (steelMaterial + steelFabrication) * INSTALLATION_MULTIPLIERS.pressureVessel;
   } else {
-    // Assume square cross-section for simplicity
-    const sideLength = Math.sqrt(props.volume / props.height);
-    surfaceArea = 4 * sideLength * props.height + 2 * sideLength * sideLength;
+    steelMaterial = steelMass * REBAR_PRICE;
+    steelFabrication = 0;
+    steelInstallation = steelMass * REBAR_PLACING;
   }
 
-  // Steel liner cost
-  // Steel liner is typically 6-10mm thick, but we use steelFraction of wall
-  const steelThickness = props.wallThickness * props.steelFraction; // m
-  const steelVolume = surfaceArea * steelThickness; // m³
-  const steelDensity = 7850; // kg/m³
-  const steelMass = steelVolume * steelDensity; // kg
-  const steelCostPerKg = 12; // $/kg installed (nuclear grade)
-  const steelCost = steelMass * steelCostPerKg;
+  const concreteCost = walls.concreteVolume * CONCRETE_WALL_COST;
+  const footprint = spec.shape === 'rectangle'
+    ? (spec.width ?? 40) * (spec.length ?? 40)
+    : Math.PI * ((spec.diameter ?? 40) / 2) ** 2;
+  const basematCost = footprint * BASEMAT_THICKNESS * CONCRETE_BASEMAT_COST;
+  const volume = footprint * spec.height;
+  const penetrationCost = 5_000_000 * Math.sqrt(volume / 10000);
 
-  // Concrete shell cost
-  const concreteThickness = props.wallThickness * (1 - props.steelFraction);
-  const concreteVolume = surfaceArea * concreteThickness; // m³
-  // Convert to cubic yards (1 m³ = 1.308 yd³)
-  const concreteCubicYards = concreteVolume * 1.308;
-  const concreteCostPerYard = 800; // $/yd³ installed (nuclear grade with heavy rebar)
-  const concreteCost = concreteCubicYards * concreteCostPerYard;
-
-  // Foundation/basemat
-  // Basemat is typically 3-4m thick for seismic and structural loads
-  const basematThickness = 3; // m
-  const basematArea = props.volume / props.height; // footprint area in m²
-  const basematVolume = basematArea * basematThickness;
-  const basematCost = basematVolume * 1.308 * 600; // Slightly cheaper than walls
-
-  // Penetrations (equipment hatch, personnel airlocks, piping penetrations)
-  // Major cost items - scale with volume
-  const penetrationBaseCost = 5000000; // Base cost for small building
-  const penetrationScaleFactor = Math.pow(props.volume / 10000, 0.5); // Scale with sqrt of volume
-  const penetrationCost = penetrationBaseCost * penetrationScaleFactor;
-
-  // Pressure-related reinforcement
-  // Higher pressure rating requires thicker walls and more reinforcement
-  const pressureFactor = 1 + (props.pressureRating - 3) * 0.15; // 15% more per bar above 3
-
-  const materialCost = (steelCost + concreteCost + basematCost + penetrationCost) * pressureFactor;
-
-  // Installation (containment is complex to construct - use pressure vessel multiplier)
-  const installationCost = materialCost * INSTALLATION_MULTIPLIERS.pressureVessel;
-
-  const subtotal = materialCost + installationCost;
-
-  // NQA-1 is essentially required for containment
+  const materialCost = steelMaterial;
+  const fabricationCost = steelFabrication;
+  const installationCost = steelInstallation + concreteCost + basematCost + penetrationCost;
+  const subtotal = materialCost + fabricationCost + installationCost;
   const nqa1Premium = props.nqa1 ? subtotal * (NQA1_MULTIPLIER - 1) : 0;
 
   return {
     materialCost,
-    fabricationCost: 0,
+    fabricationCost,
     installationCost,
     subtotal,
     nqa1Premium,
     total: subtotal + nqa1Premium,
     breakdown: {
-      steelCost: Math.round(steelCost),
+      steelMass: Math.round(steelMass),
+      steelCost: Math.round(steelMaterial + steelFabrication + steelInstallation),
+      concreteVolume: Math.round(walls.concreteVolume),
       concreteCost: Math.round(concreteCost),
       basematCost: Math.round(basematCost),
       penetrationCost: Math.round(penetrationCost),
+      wallThickness: walls.wall * 1000, // mm
+      roofThickness: walls.roof * 1000, // mm
     },
   };
 }
@@ -1274,21 +1306,9 @@ export function estimateComponentCost(
 
     case 'building': {
       // Calculate volume based on shape
-      const buildingHeight = props.height || 25;
-      let volume: number;
-      if (props.buildingShape === 'rectangle') {
-        volume = (props.width || 40) * (props.length || 40) * buildingHeight;
-      } else {
-        const diameter = props.diameter || 40;
-        volume = Math.PI * Math.pow(diameter / 2, 2) * buildingHeight;
-      }
       return estimateBuildingCost({
-        volume,
-        height: buildingHeight,
-        wallThickness: props.wallThickness || 1.5,
-        steelFraction: props.steelFraction || 0.1,
-        pressureRating: props.pressureRating || 4,
-        shape: props.buildingShape || 'cylinder',
+        spec: buildingSpecOf({ ...props, height: props.height || 25 }),
+        pressureRating: props.pressureRating ?? 4,
         nqa1,
       });
     }
@@ -1323,7 +1343,7 @@ export function estimateComponentCost(
       const steelMass = totalSteelVolume * STEEL_DENSITY;
 
       // Use low-alloy steel for reactor-grade pressure boundary
-      const materialCost = steelMass * STEEL_PRICES.lowAlloySteel * alloyPriceFactor(props.material);
+      const materialCost = steelMass * STEEL_PLATE_PRICE * alloyPriceFactor(props.material);
       const fabricationCost = materialCost * FABRICATION_MULTIPLIERS.reactorVessel;
       const installationCost = (materialCost + fabricationCost) * INSTALLATION_MULTIPLIERS.pressureVessel;
       const subtotal = materialCost + fabricationCost + installationCost;

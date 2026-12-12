@@ -38,7 +38,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import { fileURLToPath } from 'url';
 import { heatExchangerPorts } from '../src/construction/construction-manager';
-import { designWallThickness, crossVesselWalls } from '../src/simulation/wall-sizing';
+import { designWallThickness, crossVesselWalls, buildingRatingForWall } from '../src/simulation/wall-sizing';
 import { reactorBarrelExtent } from '../src/reactor-geometry';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -210,13 +210,28 @@ function heFluid(T: number) {
 // A building's `fluid.pressure` is the TOTAL (the factory subtracts the air
 // partials to get the steam partial) - the one component with that
 // convention.
+// A shield structure's thickness is set by what it has to stop, not by what
+// it has to hold, so the thickness is the input here and the rating is
+// derived from it - the same direction the dialog now works in. It used to be
+// a flat 4 bar regardless of the wall, which could overstate a thin-walled
+// hall and understate a thick-walled one.
 function building(id: string, label: string, b: { x: number; y: number; width: number; length: number; height: number },
                   portList: Array<[string, number, number, string?]>) {
+  const wallThickness = 1.2;
+  const steelFraction = 0.05;
+  const spec = { shape: 'rectangle', width: b.width, length: b.length, height: b.height,
+                 steelFraction, steelForm: 'rebar' as const, nqa1: true, label };
   add(id, {
     type: 'building', label,
     position: { x: b.x, y: b.y }, rotation: 0, elevation: 0,
     shape: 'rectangle', width: b.width, length: b.length, height: b.height,
-    wallThickness: 1.2, steelFraction: 0.05, pressureRating: 4, fillLevel: 0,
+    // steelForm explicitly, not left to buildingSpecOf's pre-model default:
+    // declaring it is what tells the factory this building was authored
+    // against the current wall model, so its thickness and rating are
+    // checked against each other instead of being taken on trust.
+    wallThickness, steelFraction, steelForm: 'rebar',
+    pressureRating: +buildingRatingForWall(spec, wallThickness).toFixed(2),
+    fillLevel: 0,
     ports: ports(portList),
     fluid: { temperature: 300, pressure: 101325, phase: 'vapor', quality: 1, flowRate: 0 },
     initialNcg: AIR,

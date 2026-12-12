@@ -37,7 +37,7 @@ import {
   BurstCheckOperator,
   ControlSystemOperator,
 } from '../src/simulation';
-import type { PlantState, PlantComponent, PlantConnection } from '../src/types';
+import type { PlantState, PlantComponent, Connection } from '../src/types';
 import type { SimulationState } from '../src/simulation/types';
 import { computeConnectionHydraulics } from '../src/simulation/operators/connection-hydraulics';
 
@@ -63,7 +63,10 @@ const plantData = JSON.parse(plantJson);
 // Convert to PlantState
 const plantState: PlantState = {
   components: new Map<string, PlantComponent>(),
-  connections: [] as PlantConnection[],
+  connections: [] as Connection[],
+  simTime: 0,
+  simSpeed: 1,
+  isPaused: false,
 };
 
 if (plantData.components) {
@@ -293,7 +296,12 @@ function logSimState(state: SimulationState): void {
           const bar = (x: number) => (x / 1e5).toFixed(4);
           console.log(`    [hydraulics ${conn.id}] phase=${h.flowPhase} rho_flow=${h.rho_flow.toFixed(2)} v=${h.v.toFixed(2)} ` +
             `dP_pressure=${bar(h.dP_pressure)} dP_gravity=${bar(h.dP_gravity)} dP_pump=${bar(h.dP_pump)} ` +
-            `dP_driving=${bar(h.dP_driving)} dP_friction=${bar(h.dP_friction)} K=${h.K_eff.toFixed(2)} ` +
+            // No single K any more: resistance is a two-term tangent
+            // cLin*m + cQuad*m|m| fitted to Churchill's f(Re), so the
+            // quadratic coefficient alone does not describe it. Print the
+            // coefficient and the slope the solver actually uses.
+            `dP_driving=${bar(h.dP_driving)} dP_friction=${bar(h.dP_friction)} ` +
+            `Cquad=${h.frictionQuadForward.toExponential(2)} dPdm=${h.resistanceSlope.toExponential(2)} ` +
             `shutoff=${bar(h.pumpShutoff)} dz=${conn.elevation} fromElev=${conn.fromElevation} toElev=${conn.toElevation}`);
         }
       }
@@ -303,7 +311,7 @@ function logSimState(state: SimulationState): void {
   // Log burst states
   if (state.burstStates && state.burstStates.size > 0) {
     console.log('\nBurst states:');
-    for (const [nodeId, burst] of state.burstStates) {
+    for (const [, burst] of state.burstStates) {
       const status = burst.isBurst ?
         `BURST at t=${burst.burstTime?.toFixed(2)}s, break=${(burst.currentBreakFraction * 100).toFixed(1)}%` :
         `OK (burst at ${(burst.burstPressure / 1e5).toFixed(1)} bar)`;

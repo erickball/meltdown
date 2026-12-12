@@ -167,7 +167,8 @@ console.log('\n=== A 40 t pile in the reactor building ===');
 
 interface Relaxed {
   n: number; temps: number[]; peak: number; surface: number;
-  conduction: number[]; draught: number[]; surfaceOut: number;
+  conduction: number[]; draught: number[];
+  surfaceConvectionOut: number; surfaceRadiationOut: number; sinkT: number;
   velocity: number; rayleigh: number; lambda: number; roomT: number;
   residual: number; steps: number;
 }
@@ -225,7 +226,9 @@ function relax(n: number, decayW: number): Relaxed {
   return {
     n, temps, peak: Math.max(...temps), surface: temps[n - 1],
     conduction: d.conductionOut, draught: d.draughtOut,
-    surfaceOut: d.surfaceOut, velocity: d.draughtVelocity,
+    surfaceConvectionOut: d.surfaceConvectionOut,
+    surfaceRadiationOut: d.surfaceRadiationOut,
+    sinkT: d.radiationSinkTemperature, velocity: d.draughtVelocity,
     rayleigh: d.rayleighDarcy,
     lambda: heapOxidantDecayLength(matrix[n - 1], state),
     roomT: region.fluid.temperature,
@@ -303,15 +306,24 @@ console.log('    ' + '-'.repeat(74));
       `${(100 * reach[reach.length - 1]).toFixed(1).padStart(13)}%`);
   }
   const draughtTotal = shipped.draught.reduce((a, b) => a + b, 0);
-  console.log(`\n    surface convection + radiation: ${(shipped.surfaceOut / 1e3).toFixed(1)} kW`);
+  console.log(`\n    surface convection + radiation: ${(shipped.surfaceConvectionOut / 1e3).toFixed(1)} kW`);
   console.log(`    draught, all shells:            ${(draughtTotal / 1e3).toFixed(1)} kW`);
   console.log(`    draught ${(1000 * shipped.velocity).toFixed(1)} mm/s superficial, ` +
     `Ra_D ${shipped.rayleigh.toFixed(0)}, oxidant penetration ` +
     `${(100 * shipped.lambda).toFixed(1)} cm`);
 
-  check(Math.abs(shipped.surfaceOut + draughtTotal - DECAY) < 0.02 * DECAY,
-    `the two routes out account for the decay heat ` +
-    `(${((shipped.surfaceOut + draughtTotal) / 1e3).toFixed(0)} of ${DECAY / 1e3} kW)`);
+  const outTotal = shipped.surfaceConvectionOut + shipped.surfaceRadiationOut + draughtTotal;
+  check(Math.abs(outTotal - DECAY) < 0.02 * DECAY,
+    `the three routes out account for the decay heat ` +
+    `(${(outTotal / 1e3).toFixed(0)} of ${DECAY / 1e3} kW)`);
+  // The sink is the ENCLOSURE, not the gas - and in a reactor building the
+  // enclosure is a mix of cold concrete and the 260 C vessel standing in it,
+  // T^4-weighted. So it is not the gas temperature and there is no reason for
+  // it to be below it; what matters is that it is a real solid temperature.
+  check(Math.abs(shipped.sinkT - shipped.roomT) > 1,
+    `radiation aims at the enclosure, not at the gas ` +
+    `(sink ${(shipped.sinkT - 273.15).toFixed(0)} C vs gas ` +
+    `${(shipped.roomT - 273.15).toFixed(0)} C)`);
   check(shipped.rayleigh > 40,
     `the pile is above the Horton-Rogers-Lapwood threshold (Ra_D ${shipped.rayleigh.toFixed(0)})`);
   check(reach[shipped.n - 1] > reach[0],

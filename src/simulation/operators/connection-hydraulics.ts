@@ -12,7 +12,22 @@
  *   dṁ/dt = (A / (ρ_flow · L)) · (ΔP_driving + ΔP_friction(ṁ))
  *
  *   ΔP_driving  = ΔP_pressure (hydrostatic-corrected) + ΔP_gravity + ΔP_pump
- *   ΔP_friction = -K_eff · ½ · ρ_flow · v·|v|
+ *   ΔP_friction = -( K_form · ½ · ρ_flow · v·|v|  +  ΔP_wall(ṁ) )
+ *
+ * The resistance is in TWO pieces, because they are two different physical
+ * things and only one of them is a constant:
+ *
+ *   K_form     The Reynolds-independent form losses the component declares -
+ *              entrances, exits, bends, a valve body, a turbine's nozzle
+ *              rows, a tube bank crossed in crossflow. Throttling scales
+ *              this term (K/frac²) because a part-shut valve IS a form loss.
+ *   ΔP_wall    Wall friction over every wetted passage the flow crosses,
+ *              f(Re, eps/D)·(L/D)·½ρv² with f from Churchill's correlation -
+ *              see pipe-friction.ts for why, and for how the resulting law
+ *              (which is linear in ṁ at low Re and quadratic at high) is
+ *              published to the implicit solvers as a two-term tangent.
+ *              Throttling does NOT scale it: shutting a valve does not
+ *              lengthen the pipe.
  *
  * This module is deliberately free of imports from rate-operators.ts /
  * pressure-solver.ts so both can import it without cycles.
@@ -28,13 +43,19 @@ import {
   steamNcgCriticalFluxFactor,
   mixtureEnergy,
   steamIdealEnergy,
+  mixtureViscosity,
   R_GAS,
-  STEAM_IN_GAS_CP,
+  steamInGasCp,
 } from '../gas-properties';
+import {
+  passageFriction, ROUGHNESS_COMMERCIAL_STEEL,
+  type FrictionPassage, type FrictionTangent,
+} from '../pipe-friction';
+import { waterViscosity } from '../steam-transport';
 import {
   soundSpeed, criticalPressureRatio, WaterState,
   saturatedLiquidDensity, saturatedVaporDensity, surfaceTension, saturationPressure,
-  saturatedLiquidEnergy, saturatedVaporEnergy,
+  saturatedLiquidEnergy, saturatedVaporEnergy, liquidViscosity,
 } from '../water-properties';
 import { pumpHeadPressure, pumpHeadSlopeMagnitude } from './pump-curve';
 import { nodeGasVolume, twoPhaseLiquidDensity } from '../mixture-properties';
@@ -845,7 +866,14 @@ export function zoneWaterEnthalpy(
   const f = node.fluid;
   // Steam leaving a bundle's shell leaves at the gas profile's temperature
   // at its nozzle, with the gas it rides in (DrawComposition.dTGas).
-  const offset = comp?.dTGas !== undefined && zone !== 'liquid' ? STEAM_IN_GAS_CP * comp.dTGas : 0;
+  // cp at the MIDPOINT of the offset, not at either end: the offset is an
+  // enthalpy difference over dTGas, so the mean cp across that span is the
+  // exact secant of the caloric curve to second order. The node's own
+  // temperature is in hand here, which is what makes the flat 37 J/mol-K this
+  // used to carry replaceable at all (see steamInGasCp).
+  const offset = comp?.dTGas !== undefined && zone !== 'liquid'
+    ? steamInGasCp(f.temperature + 0.5 * comp.dTGas) * comp.dTGas
+    : 0;
   if (f.phase !== 'two-phase' || zone === 'mixture') {
     // No water: nothing to price (the caller's water share is zero too)
     if (!(f.mass > 0)) return 0;
@@ -1437,17 +1465,38 @@ export interface ConnectionHydraulics {
    *  either way (see computeConnectionHydraulics). dP_gravity then equals
    *  -(dP_pressure + dP_pump) and dP_driving is zero. */
   stagnant: boolean;
-  K_eff: number;             // effective resistance coefficient
+  /** The Reynolds-INDEPENDENT form-loss K after throttling (K_form/frac²),
+   *  on the forward branch. Diagnostic only - the solvers read the quadratic
+   *  and linear coefficients below, which already contain it. */
+  K_form: number;
+  /** Wall friction at the current flow, and its exact local tangent
+   *  (pipe-friction.ts). Diagnostic/reporting; the coefficients below fold
+   *  it together with the form loss. */
+  wallFriction: FrictionTangent;
+  /** Dynamic viscosity of the drawn stream (Pa s) - what sets the Reynolds
+   *  number the wall friction was evaluated at. Diagnostic. */
+  mu_flow: number;
   /** d(resisting pressure)/d(ṁ) ≥ 0: friction slope + falling pump-curve slope,
-   *  in Pa per (kg/s). Used to linearize implicit/damped flow updates. */
+   *  in Pa per (kg/s). Used to linearize implicit/damped flow updates. EXACT
+   *  for the Reynolds-dependent law: it carries the df/dRe term, so the
+   *  implicit solvers are not working from a stale constant-f Jacobian. */
   resistanceSlope: number;
-  /** Quadratic friction coefficient C in dP_friction = -C·ṁ|ṁ|, i.e.
-   *  C = K_eff/(2·ρ_flow·A²), in Pa/(kg/s)². Resolved for BOTH candidate flow
-   *  directions so a fully implicit momentum step can pick the branch of the
-   *  end-of-step flow sign (the reverse-block friction through running pumps
-   *  is direction-structural, not a function of the current flow sign). */
+  /** The two-term friction tangent dP_friction = -(C_lin·ṁ + C_quad·ṁ|ṁ|),
+   *  in Pa/(kg/s) and Pa/(kg/s)². C_quad carries the form loss
+   *  K_form/(2·ρ_flow·A²) plus the quadratic part of the wall friction;
+   *  C_lin is the wall friction's linear part, which is what makes the law
+   *  Hagen-Poiseuille rather than vanishing as ṁ → 0. See FrictionTangent
+   *  for the fit and for why C_lin may be slightly negative in the
+   *  transition region.
+   *
+   *  Resolved for BOTH candidate flow directions so a fully implicit momentum
+   *  step can pick the branch of the end-of-step flow sign (the reverse-block
+   *  resistance of running pumps is direction-structural, not a function of
+   *  the current flow sign). */
   frictionQuadForward: number;
   frictionQuadReverse: number;
+  frictionLinForward: number;
+  frictionLinReverse: number;
   /** Pump-curve decomposition dP_pump(ṁ) = pumpShutoff − pumpQuad·max(0,ṁ)²
    *  for a running pump driving this connection (both 0 when none). */
   pumpShutoff: number;       // Pa at current speed
@@ -1473,9 +1522,9 @@ export interface ConnectionRestriction {
  * Resolve how far a connection is throttled, and the throat area that follows.
  *
  * The throat area is NOT a second model bolted onto the friction one - it is
- * the area the friction model already implies. With K_eff = K_base/frac² the
+ * the area the form-loss model already implies. With K_form = K_base/frac² the
  * steady momentum balance gives
- *     ṁ = A·√(2ρΔP/K_eff) = (A·frac)·√(2ρΔP/K_base),
+ *     ṁ = A·√(2ρΔP/K_form) = (A·frac)·√(2ρΔP/K_base),
  * i.e. a connection throttled to `frac` passes exactly what a full-bore one of
  * area A·frac would. Choking has to be evaluated on that same area: judging the
  * sonic bound on the full bore while friction acts on A·frac describes a throat
@@ -1620,6 +1669,143 @@ export function computeChokeLimit(
     actualRatio,
     chokedByRatio: critRatio > 0 && actualRatio < critRatio,
   };
+}
+
+/**
+ * Dynamic viscosity of the stream a connection is actually drawing (Pa s) -
+ * the one property wall friction needs that the hydraulics did not already
+ * have, since it is what turns a mass flow into a Reynolds number.
+ *
+ * Priced PER ZONE on the same three-zone draw the momentum equation already
+ * resolves (drawCompositionAt), mass-flow weighted exactly as the enthalpy
+ * pricers weight it, so there are no new phase tests and no special cases:
+ *
+ *   liquid   liquidViscosity(T) - the VFT fit to the IAPWS saturated-liquid
+ *            line (water-properties.ts), which is a function of temperature
+ *            alone. Water is ten times less viscous at 150 C than at 20 C,
+ *            which is the dependence that matters.
+ *   vapour   IAPWS R12-08 at the node's own vapour density (the same
+ *            nodeVaporDensity the sound speed and the choking limit use).
+ *   mixture  McAdams' two-phase rule 1/mu = x/mu_vap + (1-x)/mu_liq, the
+ *            standard homogeneous-model viscosity, on the node's quality.
+ *
+ * and each zone's WATER share (zoneWaterShare) is blended against the
+ * non-condensable mixture's viscosity (gas-properties mixtureViscosity) on
+ * the mass it actually delivers. A helium loop therefore gets pure gas
+ * viscosity, a steam line pure steam, and a gas-blanketed pool the mixture,
+ * with nothing that tests for a plant type.
+ *
+ * WHY NOT IAPWS AT THE DRAW'S OWN MEAN DENSITY, which would need no mixing
+ * rule at all (R12-08 is a function of (T, rho) over the whole plane, so the
+ * drawn density would select the phase by itself). Because DrawComposition.rho
+ * is a MOMENTUM density - an opening-area mean whose job is to scale inertia
+ * and choking - and it is not constrained to be a thermodynamically
+ * reachable state. A pump pot draining its last water publishes 48,800 kg/m3
+ * for its liquid zone; R12-08 at 150x the critical density underflows its
+ * exponential to exactly zero, which is a viscosity of nothing. Using the
+ * mean would be pricing a transport property off a number that was never
+ * meant to be one.
+ *
+ * ACCURACY NEEDED. Re enters f only logarithmically once the flow is
+ * turbulent (f ~ Re^-0.2), so 20% in viscosity is 4% in the friction factor
+ * there. It enters LINEARLY in the laminar limit, where it is the whole
+ * story - and that is the regime the correlations above are most solid in.
+ */
+export function drawViscosity(node: FlowNode, draw: DrawComposition): number {
+  const T = node.fluid.temperature;
+  const ncg = node.fluid.ncg;
+  const muGas = ncg && totalMoles(ncg) > 0 ? mixtureViscosity(ncg, T) : 0;
+
+  const muLiquid = liquidViscosity(T);
+  const rhoVapor = nodeVaporDensity(node);
+  const muVapor = rhoVapor > 0 ? waterViscosity(T, rhoVapor) : muLiquid;
+  // McAdams on the node's own quality; x = 0 or 1 recovers the pure phases.
+  const x = Math.min(1, Math.max(0, node.fluid.quality ?? 0));
+  const muMixture = 1 / (x / muVapor + (1 - x) / muLiquid);
+
+  // Mass-flow weighted over the zones, each zone's water share against gas.
+  let mu = 0;
+  let weight = 0;
+  for (const [w, zone, muWater] of [
+    [draw.wLiquid, 'liquid' as const, muLiquid],
+    [draw.wMixture, 'mixture' as const, muMixture],
+    [draw.wVapor, 'vapor' as const, muVapor],
+  ] as [number, 'liquid' | 'mixture' | 'vapor', number][]) {
+    if (!(w > 0)) continue;
+    const waterShare = zoneWaterShare(node, zone);
+    const muZone = waterShare * muWater + (1 - waterShare) * muGas;
+    mu += w * muZone;
+    weight += w;
+  }
+  // The weights are area fractions scaled by density and should sum to 1;
+  // renormalizing makes this exact even where a zone was skipped for having
+  // none, rather than silently reading a fraction of the true viscosity.
+  if (weight > 0) mu /= weight;
+
+  if (!(mu > 0) || !Number.isFinite(mu)) {
+    throw new Error(
+      `[ConnectionHydraulics] node '${node.id}' priced its draw's viscosity at ${mu} Pa s ` +
+      `(mu_liq=${muLiquid}, mu_vap=${muVapor}, mu_gas=${muGas}, T=${T} K, x=${x}, ` +
+      `vapour rho=${rhoVapor} kg/m3, phase=${draw.phase}, weights ` +
+      `L/M/V=${draw.wLiquid}/${draw.wMixture}/${draw.wVapor}). Wall friction needs a ` +
+      `Reynolds number, so there is no way to continue from here.`);
+  }
+  return mu;
+}
+
+/**
+ * The wetted passages a connection's flow crosses: its own bore, plus
+ * anything the factory attached to it (a heat exchanger's tubes).
+ *
+ * The bore's length and area fall back to the same defaults the momentum
+ * equation uses for inertia, so friction and inertia always describe the same
+ * pipe. A missing hydraulic diameter is DERIVED rather than defaulted:
+ * sqrt(4A/pi) is exactly 4A/P for a round bore of that area, which is what an
+ * unspecified pipe is.
+ */
+export function connectionFrictionPassages(conn: FlowConnection): FrictionPassage[] {
+  const A = conn.flowArea || 0.1;
+  const L = conn.length && conn.length > 0 ? conn.length : 10;
+  const D = conn.hydraulicDiameter > 0
+    ? conn.hydraulicDiameter
+    : Math.sqrt(4 * A / Math.PI);
+  const bore: FrictionPassage = {
+    length: L,
+    hydraulicDiameter: D,
+    flowArea: A,
+    roughness: conn.roughness ?? ROUGHNESS_COMMERCIAL_STEEL,
+    weight: 1,
+  };
+  return conn.frictionPassages && conn.frictionPassages.length > 0
+    ? [bore, ...conn.frictionPassages]
+    : [bore];
+}
+
+/**
+ * The FORM-loss coefficient a connection declares, before throttling: the
+ * Reynolds-independent K the component is responsible for, and nothing else.
+ *
+ * The ONE place this is read, so that the three copies of
+ * `conn.resistanceCoeff || 10` that used to exist here, in the pressure
+ * solver's conductance and in the steady-state display cannot drift apart
+ * again - and so that the magic 10 is gone. A connection that declares no
+ * form loss now HAS no form loss, and its resistance comes from the wall
+ * friction its geometry implies, which is derived rather than typed. (The
+ * old default silently contradicted the one place in the model that said
+ * "these connections carry no flow resistance" - the nodalized core's
+ * level-to-level links, which were quietly charged K = 10 each.)
+ */
+export function connectionFormK(conn: FlowConnection): number {
+  const K = conn.resistanceCoeff;
+  if (K === undefined || K === null) return 0;
+  if (!(K >= 0) || !Number.isFinite(K)) {
+    throw new Error(
+      `[ConnectionHydraulics] connection '${conn.id}' declares a form-loss ` +
+      `coefficient of ${K}. A K factor is a non-negative dimensionless number; ` +
+      `omit it (or use 0) for a run with no fittings - wall friction is derived ` +
+      `from the geometry either way.`);
+  }
+  return K;
 }
 
 /**
@@ -1786,47 +1972,66 @@ export function computeConnectionHydraulics(
     }
   }
 
-  // Resistance coefficient (K-factor)
-  const K_base = conn.resistanceCoeff || 10;
-  // Throttling increases resistance as the throat shuts: K_eff = K_base/frac²
-  // (see connectionRestriction - the same fraction defines the throat area)
-  let K_common = K_base / (restriction.openFraction * restriction.openFraction);
+  // Form losses: Reynolds-independent K the component declares. Throttling
+  // increases them as K/frac² (see connectionRestriction - the same fraction
+  // defines the throat area). Wall friction below is deliberately NOT scaled:
+  // shutting a valve adds a form loss, it does not lengthen the pipe.
+  const K_form_base = connectionFormK(conn);
+  const K_form = K_form_base / (restriction.openFraction * restriction.openFraction);
+
+  // Wall friction over every wetted passage, at the Reynolds number the
+  // current flow implies (pipe-friction.ts). This is the piece that used to
+  // be a constant folded into K.
+  const mu_flow = drawViscosity(upstreamNode, drawComp);
+  const wallFriction = passageFriction(
+    connectionFrictionPassages(conn), currentFlow, rho_flow, mu_flow);
 
   // Running pumps have very high resistance to reverse flow through the pump -
   // the impeller physically blocks backflow. This term is structural per
   // direction (it applies to any reverse flow), so track it separately from
   // the direction-independent resistance.
-  let K_reverseExtra = 0;
-  if (pumpOnOutlet && pumpOnOutlet.running) {
-    K_reverseExtra += 10000 * K_base;
-  }
-  if (pumpOnInlet && pumpOnInlet.running) {
-    K_reverseExtra += 10000 * K_base;
-  }
-  const K_eff = K_common + (currentFlow < 0 ? K_reverseExtra : 0);
+  //
+  // It is a MULTIPLIER on whatever resistance the line already has rather
+  // than the old `10000 * K_base`. That expression vanished on a connection
+  // declaring no form loss, which was harmless only as long as the missing-K
+  // default silently supplied one; now that a bare pipe run really can have
+  // K_form = 0, a block proportional to it would be no block at all.
+  const PUMP_REVERSE_BLOCK = 10000;
+  let reverseFactor = 1;
+  if (pumpOnOutlet && pumpOnOutlet.running) reverseFactor += PUMP_REVERSE_BLOCK;
+  if (pumpOnInlet && pumpOnInlet.running) reverseFactor += PUMP_REVERSE_BLOCK;
+  const dirFactor = currentFlow < 0 ? reverseFactor : 1;
 
-  // Friction pressure drop (always opposes flow direction)
-  const dP_friction = -K_eff * 0.5 * rho_flow * v * Math.abs(v);
+  // Friction pressure drop (always opposes flow direction): the form loss's
+  // exact quadratic plus the wall friction's exact Churchill value.
+  const quadDenom = 2 * rho_flow * A * A;
+  const formQuad = K_form / quadDenom;
+  const dP_friction = -dirFactor * (
+    formQuad * currentFlow * Math.abs(currentFlow) + Math.sign(currentFlow) * wallFriction.dP);
 
-  // Slope of resisting pressure w.r.t. mass flow: friction slope K_eff*|v|/A,
-  // plus the falling pump head curve (both in Pa per (kg/s))
-  let resistanceSlope = (K_eff * Math.abs(v)) / A;
+  // Slope of resisting pressure w.r.t. mass flow: the EXACT slope of the law
+  // above (the wall term's slope carries df/dRe), plus the falling pump head
+  // curve. Both in Pa per (kg/s).
+  let resistanceSlope = dirFactor * (
+    2 * formQuad * Math.abs(currentFlow) + wallFriction.slope);
   if (runningPumpOnOutlet) {
     resistanceSlope += pumpHeadSlopeMagnitude(runningPumpOnOutlet, currentFlow, rho_flow);
   }
 
   const checkValve = findCheckValveForConnection(state, conn.id);
 
-  // Quadratic friction coefficients dP = -C·ṁ|ṁ| per candidate direction
-  const quadDenom = 2 * rho_flow * A * A;
-  const frictionQuadForward = K_common / quadDenom;
-  const frictionQuadReverse = (K_common + K_reverseExtra) / quadDenom;
+  // The two-term tangent per candidate direction.
+  const frictionQuadForward = formQuad + wallFriction.cQuad;
+  const frictionQuadReverse = reverseFactor * frictionQuadForward;
+  const frictionLinForward = wallFriction.cLin;
+  const frictionLinReverse = reverseFactor * frictionLinForward;
 
   return {
     A, throatArea, L, flowPhase, drawComp, rho_flow, v,
     dP_pressure, dP_gravity, dP_pump, dP_driving, dP_friction,
-    K_eff, resistanceSlope,
+    K_form, wallFriction, mu_flow, resistanceSlope,
     frictionQuadForward, frictionQuadReverse,
+    frictionLinForward, frictionLinReverse,
     pumpShutoff, pumpQuad,
     valveClosed, governorClosed,
     stagnant,

@@ -75,15 +75,39 @@
  * operator is taking out of the bed, and the cone drawn on the floor is the
  * cone the heap's cooling is computed from.
  *
- * NOT MODELLED (on the todo list): the bed's coolant volume growing as it
- * drains (the flow node's volume is fixed); heat CONDUCTED into the floor the
- * heap stands on (the floor does block the draught, which is why the gas has
- * to enter through the sloping surface); the draught's oxygen delivery as a
- * separate ceiling on the burn; the draught gas passing through the shells in
- * series rather than each exchanging with the room; TRISO particle damage at
- * the heap's own temperature (the particle damage integral belongs to the
- * core's kernels, and spilled particles share it); room volume taken up by
- * the heap.
+ * NOT MODELLED (on the todo list):
+ *  - heat CONDUCTED into the floor the heap stands on. The floor does block
+ *    the draught, which is why the gas has to enter through the sloping
+ *    surface, but it takes no heat - so the concrete under a pile cannot
+ *    degrade, which is the first thing that would. Needs a decision first:
+ *    MCCI already models concrete attack as an ablation front from the debris
+ *    node with no concrete thermal node, and a second concrete model would be
+ *    exactly the duplication the pebble-bed conductivity was just collapsed to
+ *    avoid.
+ *  - the bed's coolant volume growing as it drains, and room volume taken up
+ *    by the heap. These are one mechanism - solid displacing fluid - and NOT
+ *    the easy fix they look: `node.volume` is read directly as the fluid
+ *    volume in ~100 places, including the pressure solver and the OTSG, so it
+ *    needs a nodeFluidVolume() migration of its own.
+ *  - participating media. Steam, CO and CO2 all absorb in the infrared and a
+ *    fire makes all three, so a smoke-filled room should intercept some of
+ *    the heap's radiation; none of it does. (Soot specifically is NOT the
+ *    gap: graphite oxidation goes straight to CO/CO2 with no pyrolysis, so it
+ *    makes no soot. Entrained graphite fines would radiate, but fines
+ *    production is not modelled either.)
+ *  - view factors within the room: the heap radiates to one area-weighted
+ *    enclosure rather than to each surface it can see. A deliberate choice,
+ *    not an oversight - the enclosure is taken as all wall.
+ *  - the oxidant's penetration depth uses the gas-film sink alone, not the
+ *    film in series with the reaction kinetics. Below about 1200 K the
+ *    kinetics are the slower step, so the real sink is weaker and oxygen
+ *    reaches FURTHER in than heapOxidantReachFraction says.
+ *
+ * Done since this list was last written, in case the history is confusing:
+ * the oxygen DOES now deplete shell by shell (heapOxidantReachFraction), and
+ * spilled TRISO particles DO now age on their own damage integral at their own
+ * temperature (FissionProductReleaseOperator). What is still shared there is
+ * the fission-product INVENTORY, not the damage.
  */
 
 import {
@@ -93,7 +117,8 @@ import { RateOperator, StateRates, createZeroRates, ThermalNodeRates } from '../
 import { nodeHeatCapacity, vaporWallHeatTransfer, liquidWallHeatTransfer, pieceFraction } from './rate-operators';
 import { nodeLiquidLevel } from './control-system';
 import {
-  A3_3, bedEffectiveConductivity, graphiteThermalConductivity, graphiteSpecificHeat,
+  A3_3, graphiteSpecificHeat, PEBBLE_BED_VOID_FRACTION,
+  fuelPebbleBedConductivity,
 } from '../graphite';
 import {
   mixtureThermalConductivity, mixtureViscosity, mixtureCp, totalMoles,
@@ -102,8 +127,9 @@ import {
 import { nodeVaporDensity } from './connection-hydraulics';
 import { burnFrontDecayLength } from './graphite-oxidation';
 
-/** Void fraction of a randomly packed bed of spheres. */
-export const PEBBLE_BED_VOID_FRACTION = 0.39;
+/** Re-exported so existing importers keep working; the single definition
+ *  lives in graphite.ts beside the correlations that use it. */
+export { PEBBLE_BED_VOID_FRACTION };
 
 const BEVERLOO_C = 0.58;
 const BEVERLOO_K = 1.5;
@@ -241,24 +267,30 @@ function phi3(x: number): number {
 }
 
 /** Integral from 0 to t of (1-tau)^2 exp(-beta tau) dtau. */
-function depthIntegral(t: number, beta: number): number {
+function depthIntegral(t: number, beta: number, outerScale = 1): number {
   const x = beta * t;
-  return t * phi1(x) - 2 * t * t * phi2(x) + t * t * t * phi3(x);
+  const b = outerScale;
+  return b * b * t * phi1(x) - 2 * b * t * t * phi2(x) + t * t * t * phi3(x);
 }
 
 /**
  * The exact volume-mean of exp(-depth/lambda) over shell `i` of `n` in a cone
- * of radius `radius`. Summed over the shells by volume this is independent of
- * `n`, which is the property that matters.
+ * of radius `radius`, where depth is measured from `fromScale` (1 = the heap's
+ * own surface, or the shell's own outer face to average only within it).
+ *
+ * Summed over the shells by volume with fromScale = 1 this is independent of
+ * `n`, which is the property that makes the reacting area a physical quantity
+ * rather than a discretisation artefact.
  */
 export function heapShellExponentialMean(
-  i: number, n: number, radius: number, lambda: number,
+  i: number, n: number, radius: number, lambda: number, fromScale = 1,
 ): number {
   if (!(lambda > 0) || !(radius > 0)) return 0;
   const sIn = i === 0 ? 0 : heapShellScale(i - 1, n);
   const sOut = heapShellScale(i, n);
   const beta = radius / lambda;
-  const num = depthIntegral(1 - sIn, beta) - depthIntegral(1 - sOut, beta);
+  const num = depthIntegral(fromScale - sIn, beta, fromScale) -
+    depthIntegral(fromScale - sOut, beta, fromScale);
   const den = (sOut ** 3 - sIn ** 3) / 3;
   return den > 0 ? num / den : 0;
 }
@@ -473,8 +505,12 @@ export interface PebbleHeapDiagnostics {
   conductionOut: number[];
   /** W each shell sheds into the draught. */
   draughtOut: number[];
-  /** W the outermost shell radiates and convects to the region's fluid. */
-  surfaceOut: number;
+  /** W the outermost shell convects into the region's fluid. */
+  surfaceConvectionOut: number;
+  /** W the outermost shell radiates to the enclosure (see radiationSink). */
+  surfaceRadiationOut: number;
+  /** K, the enclosure temperature the radiation actually sees. */
+  radiationSinkTemperature: number;
   /** Superficial velocity of the draught, m/s. */
   draughtVelocity: number;
   /** Rayleigh-Darcy number: above ~40 the pile convects. */
@@ -489,6 +525,60 @@ const lastHeapDiagnostics = new Map<string, PebbleHeapDiagnostics>();
 export function getPebbleHeapDiagnostics():
   ReadonlyMap<string, PebbleHeapDiagnostics> {
   return lastHeapDiagnostics;
+}
+
+/**
+ * What a heap's surface radiates TO.
+ *
+ * Not the region's gas. Helium, nitrogen, oxygen and argon are monatomic or
+ * symmetric diatomics with no infrared bands at all, so a pile glowing at
+ * 1400 K is radiating straight past them to whatever solid encloses the room.
+ * Aiming the radiation at the fluid temperature instead makes the sink warm up
+ * as fast as the gas does, which throttles the heap's main route out at
+ * exactly the temperatures where radiation carries most of the heat.
+ *
+ * The enclosure is taken to be whatever solid the region already exchanges
+ * heat with - its own wall plus whatever else stands in it - area-weighted,
+ * which is the lumped grey-enclosure result when no view factors are known.
+ * Radiating to an area-weighted mean rather than resolving view factors is a
+ * real simplification, but it is a far smaller one than radiating to the gas:
+ * the walls are a few hundred MJ/K against the gas's few.
+ *
+ * Steam, CO and CO2 DO absorb, and a room full of them is genuinely
+ * participating - that is not modelled, and it would reduce the direct
+ * surface-to-wall exchange. Named here rather than hidden.
+ */
+function radiationSink(
+  region: FlowNode, state: SimulationState,
+): { temperature: number; nodes: Array<{ node: ThermalNode; share: number }> } {
+  let area = 0;
+  const found: Array<{ node: ThermalNode; share: number }> = [];
+  for (const c of state.convectionConnections) {
+    if (c.flowNodeId !== region.id) continue;
+    const node = state.thermalNodes.get(c.thermalNodeId);
+    // A heap shell is not part of its own enclosure, and neither is another
+    // heap in the same room - they are what is being cooled, not the sink.
+    if (!node || node.pebbleHeap) continue;
+    const a = c.surfaceArea ?? 0;
+    if (!(a > 0)) continue;
+    area += a;
+    found.push({ node, share: a });
+  }
+  if (!(area > 0)) {
+    // Nothing solid bounds this region. The gas is then the only sink there
+    // is, which is the old behaviour and the honest answer for, say, a heap
+    // in open atmosphere.
+    return { temperature: region.fluid.temperature, nodes: [] };
+  }
+  let T4 = 0;
+  for (const f of found) {
+    f.share /= area;
+    // Area-weighted in T^4, not in T: the sink temperature is being used
+    // inside a fourth-power law, so weighting the temperatures themselves
+    // would misstate a room with one hot panel and a lot of cold wall.
+    T4 += f.share * Math.pow(f.node.temperature, 4);
+  }
+  return { temperature: Math.pow(T4, 0.25), nodes: found };
 }
 
 /** What the draught through one heap comes to. */
@@ -541,10 +631,28 @@ function heapDraught(h: {
 
   const Tfilm = 0.5 * (Tmean + Tf);
   const rho = nodeVaporDensity(region);
+  // Establish that there IS a gas phase before asking what it flows like.
+  // This guard used to sit AFTER the three property calls, so a cavity
+  // holding no non-condensables computed a fictitious air viscosity and
+  // conductivity, warned loudly about both, and only then discarded them. The
+  // answer was never wrong - the function returns null either way - but the
+  // ordering claimed the properties were trustworthy when they were not, and
+  // the warning cried wolf over a case that was already handled.
+  const nMol = totalMoles(ncg);
+  if (!(rho > 0) || !(nMol > 0)) return null;
+  // DELIBERATELY the non-condensables only, unlike the two oxidation models.
+  // Every transport property this function goes on to use is NCG-based - the
+  // conductivity below, and the cp and molecular weight under it - so blending
+  // steam into the viscosity alone would swap one internal inconsistency for
+  // another. Doing it properly means a film-temperature steam blend for the
+  // conductivity and the heat capacity as well, which changes what a spilled
+  // heap does in a steam-filled cavity; that is a physics change deserving its
+  // own review rather than a rider on a viscosity fix. For the air-ingress
+  // case this model was built for, the cavity gas IS the non-condensables and
+  // these are already right.
   const mu = mixtureViscosity(ncg, Tfilm);
   const kGas = mixtureThermalConductivity(ncg, Tfilm);
-  const nMol = totalMoles(ncg);
-  if (!(rho > 0) || !(mu > 0) || !(kGas > 0) || !(nMol > 0)) return null;
+  if (!(mu > 0) || !(kGas > 0)) return null;
   const cpMass = mixtureCp(ncg, Tfilm) / averageMolecularWeight(ncg);  // J/kg-K
 
   const eps = PEBBLE_BED_VOID_FRACTION;
@@ -552,9 +660,7 @@ function heapDraught(h: {
   if (!(u > 0)) return null;
 
   // Rayleigh-Darcy, for reporting only: the pile's own medium diffusivity
-  const kEffBed = bedEffectiveConductivity(
-    kGas, graphiteThermalConductivity(Tmean, A3_3), eps, Tmean,
-    bed.pebbleDiameter, A3_3.emissivity);
+  const kEffBed = fuelPebbleBedConductivity(kGas, Tmean, bed.pebbleDiameter);
   const alpha = kEffBed / (rho * cpMass);
   const K = bedPermeability(bed.pebbleDiameter, eps);
   const rayleighDarcy = alpha > 0 && mu > 0
@@ -667,34 +773,78 @@ function heapOf(node: ThermalNode, state: SimulationState): {
  * draughting one has lambda of metres and burns throughout, which is exactly
  * why graphite rubble fires are so hard to put out.
  *
- * NOT MODELLED: the draught's oxygen DELIVERY is not a separate ceiling on
- * the total. The oxidation operator's own series resistance and its
- * first-order depletion of the room's oxygen inventory still bound the burn,
- * but a heap whose draught is weaker than its kinetics would support is not
- * yet limited by the flow itself.
+ * THE DELIVERY LIMIT FALLS OUT OF THIS, which is why there is no separate cap
+ * on it. In the advective limit lambda tends to u/k, and the reacting area
+ * a_v V 3 lambda / R then consumes exactly sin(repose) of the flux the
+ * draught delivers - the burn cannot outrun its own oxygen supply because the
+ * same velocity sets both. Swept over room temperatures 300-1200 K and pile
+ * temperatures 900-2100 K, including the corner where a hot room leaves the
+ * buoyancy weakest, the worst consumed/delivered is 0.39 against that 0.42
+ * bound. check-graphite-fire asserts it, because an emergent conservation law
+ * is worth pinning. Capping it again on top would double-count.
+ *
+ * THE STREAM DEPLETES AS IT GOES IN, shell by shell, the mirror of the way the
+ * draught's heat accumulates on the way out. The oxygen reaching shell i has
+ * already been worked over by every shell outside it, so
+ *
+ *   reach_i = product over j outside i of exp(-dz_j / lambda_j)
+ *             times the volume-mean of exp(-z'/lambda_i) within shell i itself
+ *
+ * where dz_j is shell j's radial thickness and each lambda_j is evaluated at
+ * THAT shell's own temperature. Two things follow. The attenuation is now
+ * temperature-aware along the path - a cool outer shell barely touches the
+ * oxygen and lets it through to a hot interior, which a single surface
+ * lambda could not express. And the total telescopes: summing what each shell
+ * takes out of the stream gives Q C (1 - product over all shells), which
+ * cannot exceed the delivery Q C whatever the kinetics do.
+ *
+ * At uniform temperature this collapses exactly to the old single-lambda
+ * exp(-depth/lambda), since the thicknesses sum to the depth - so it is a
+ * strict generalisation rather than a different model.
+ *
+ * STILL SIMPLIFIED: lambda uses the gas-film sink, not the film in series with
+ * the reaction kinetics. Below about 1200 K the kinetics are slower than the
+ * film, so the real sink is weaker and the oxygen penetrates FURTHER than this
+ * says. Fixing it means the kinetics - which live in the oxidation operator -
+ * would have to be reachable from here.
  */
 export function heapOxidantReachFraction(
   node: ThermalNode, state: SimulationState,
 ): number {
   const h = heapOf(node, state);
   if (!h) return 1;
-  const lambda = decayLengthFor(h);
-  if (!(lambda > 0)) return h.index === h.matrix.length - 1 ? 1 : 0;
-  // The exact mean of exp(-depth/lambda) over the shell, NOT its value at the
-  // shell's centroid: see "Averaging an exponential over a shell". Sampling at
-  // the centroid understates a thin-skinned burn by orders of magnitude and
-  // makes the answer depend on the shell count.
-  return heapShellExponentialMean(
-    h.index, h.matrix.length, h.geo.outer.radius, lambda);
+  const n = h.matrix.length;
+  const i = h.index;
+  const lambdaOwn = decayLengthFor(h, i);
+  if (!(lambdaOwn > 0)) return i === n - 1 ? 1 : 0;
+
+  // What the shells outside this one have already taken out of the stream.
+  let attenuation = 1;
+  for (let j = i + 1; j < n; j++) {
+    const lambdaJ = decayLengthFor(h, j);
+    const sIn = j === 0 ? 0 : heapShellScale(j - 1, n);
+    const dz = (heapShellScale(j, n) - sIn) * h.geo.outer.radius;
+    if (!(lambdaJ > 0)) return 0;          // shell j consumes everything
+    attenuation *= Math.exp(-dz / lambdaJ);
+  }
+
+  // Within this shell, the exact volume-mean of the exponential measured from
+  // its OWN outer face - not its value at the centroid. Sampling at the
+  // centroid understates a thin-skinned burn by orders of magnitude and makes
+  // the answer depend on the shell count.
+  const within = heapShellExponentialMean(
+    i, n, h.geo.outer.radius, lambdaOwn, heapShellScale(i, n));
+  return attenuation * within;
 }
 
-/** The oxidant's penetration depth into the pile `node` belongs to, m, or 0
- *  if `node` is not a heap shell. Exported for diagnostics and testing. */
+/** The oxidant's penetration depth in the SHELL `node` is, m, or 0 if `node`
+ *  is not a heap shell. Each shell has its own, since each is at its own
+ *  temperature. Exported for diagnostics and testing. */
 export function heapOxidantDecayLength(
   node: ThermalNode, state: SimulationState,
 ): number {
   const h = heapOf(node, state);
-  return h ? decayLengthFor(h) : 0;
+  return h ? decayLengthFor(h, h.index) : 0;
 }
 
 /**
@@ -708,18 +858,28 @@ export function heapOxidantDecayLength(
  * centimetre and burns only at its skin; a strongly draughting one comes out
  * at metres and burns throughout. Nothing switches between those.
  */
-function decayLengthFor(h: NonNullable<ReturnType<typeof heapOf>>): number {
+function decayLengthFor(
+  h: NonNullable<ReturnType<typeof heapOf>>, shell: number,
+): number {
   const { bed, region, matrix } = h;
-  const n = matrix.length;
   const eps = PEBBLE_BED_VOID_FRACTION;
   const ncg = region.fluid.ncg!;
-  const Tf = region.fluid.temperature;
-  const Tgas = 0.5 * (matrix[n - 1].temperature + Tf);
+  // The gas inside shell `shell` is at that shell's own temperature: the NTU
+  // of a 60 mm packed bed runs into the high single digits, so the draught
+  // equilibrates with the pebbles it is passing (see heapDraught). That is
+  // what makes the attenuation temperature-aware along the path.
+  const Tgas = matrix[shell].temperature;
 
   const rho = nodeVaporDensity(region);
+  // Guard before asking, as in heapDraught: with no non-condensables there is
+  // no oxygen to drive a burn front, so the penetration depth is zero and
+  // neither property is needed. (This front is measured on O2 - see below -
+  // which is an NCG species, so NCG-only really is the right question here;
+  // there is no steam-blend decision to make.)
+  if (!(rho > 0) || !(totalMoles(ncg) > 0)) return 0;
   const mu = mixtureViscosity(ncg, Tgas);
   const D_m = diffusivityInMixture('O2', ncg, 0, Tgas, region.fluid.pressure);
-  if (!(rho > 0) || !(mu > 0) || !(D_m > 0)) return 0;
+  if (!(mu > 0) || !(D_m > 0)) return 0;
 
   const u = heapDraught(h)?.interstitial ?? 0;
 
@@ -805,6 +965,17 @@ export class PebbleSpillRateOperator implements RateOperator {
           r.dMass = (r.dMass ?? 0) + wF;
           r.dTemperature += wF * fuel.specificHeat * (fuel.temperature - heapFuel.temperature) /
             nodeHeatCapacity(heapFuel);
+          // TRISO particles arrive carrying the life they have already spent
+          // in the core. Mixed by kernel MASS - damage is per particle, so a
+          // shell's damage is the mass-mean of what is in it - exactly as the
+          // matrix mixes arriving burn-off above. Without this, every pebble
+          // that lands would have its clock reset to zero.
+          const dCore = fuel.fissionProducts?.trisoDamage;
+          const dHeap = heapFuel.fissionProducts?.trisoDamage;
+          if (dCore !== undefined && dHeap !== undefined && heapFuel.mass > 0) {
+            r.dTrisoDamage = (r.dTrisoDamage ?? 0) +
+              wF * (dCore - dHeap) / heapFuel.mass;
+          }
         });
       }
     }
@@ -822,10 +993,15 @@ export class PebbleSpillRateOperator implements RateOperator {
           throw new Error(`[PebbleSpill] heap region '${heap.regionNodeId}' is missing`);
         }
         const ncg = region.fluid.ncg;
-        if (!ncg) {
+        // Null OR empty, for the reason given on the packed-bed guard in
+        // rate-operators.ts: an all-zeros GasComposition is truthy, so `!ncg`
+        // alone let an evacuated room through to a fictitious air conductivity
+        // for the bed voids.
+        if (!ncg || !(totalMoles(ncg) > 0)) {
           throw new Error(`[PebbleSpill] heap in '${region.id}' sits in a node carrying no ` +
-            `gas inventory - the heap's void conductivity is undefined (a pebble heap is only ` +
-            `wired for gas-filled rooms and vessels)`);
+            `gas inventory (${ncg ? totalMoles(ncg) : 'null'} mol) - the heap's void ` +
+            `conductivity is undefined (a pebble heap is only wired for gas-filled ` +
+            `rooms and vessels)`);
         }
         const n = heap.shells.length;
         const matrix: ThermalNode[] = [];
@@ -853,7 +1029,9 @@ export class PebbleSpillRateOperator implements RateOperator {
           shellTemperature: matrix.map(m => m.temperature),
           conductionOut: new Array<number>(n).fill(0),
           draughtOut: new Array<number>(n).fill(0),
-          surfaceOut: 0,
+          surfaceConvectionOut: 0,
+          surfaceRadiationOut: 0,
+          radiationSinkTemperature: 0,
           draughtVelocity: 0,
           rayleighDarcy: 0,
           oxidantDecayLength: 0,
@@ -862,11 +1040,11 @@ export class PebbleSpillRateOperator implements RateOperator {
         // -- Shell to shell, through the packed bed -----------------------
         for (let i = 0; i < n - 1; i++) {
           const Ti = matrix[i].temperature, To = matrix[i + 1].temperature;
-          const kEff = bedEffectiveConductivity(
-            mixtureThermalConductivity(ncg, 0.5 * (Ti + To)),
-            graphiteThermalConductivity(0.5 * (Ti + To), A3_3),
-            PEBBLE_BED_VOID_FRACTION, 0.5 * (Ti + To),
-            bed.pebbleDiameter, A3_3.emissivity);
+          const Tm = 0.5 * (Ti + To);
+          // Same function the in-core bed's conduction goes through: these
+          // are the same pebbles packed the same way.
+          const kEff = fuelPebbleBedConductivity(
+            mixtureThermalConductivity(ncg, Tm), Tm, bed.pebbleDiameter);
           const gap = geo.shells[i].centroidGap;
           if (!(gap > 0)) continue;
           const Q = kEff * geo.shells[i].outerArea * (Ti - To) / gap;
@@ -883,12 +1061,12 @@ export class PebbleSpillRateOperator implements RateOperator {
           ? 0
           : Math.min(1, nodeLiquidLevel(region) / geo.outer.height);
         const D = 2 * geo.outer.radius;
+
+        // CONVECTION goes to the fluid, because that is what is touching it.
         let hA = 0;
         if (wet < 1) {
-          const hGas = vaporWallHeatTransfer(region, state, D, surfaceT).total;
-          const hRad = A3_3.emissivity * SIGMA_SB *
-            (surfaceT + Tf) * (surfaceT * surfaceT + Tf * Tf);
-          hA += (1 - wet) * outerArea * (hGas + hRad);
+          hA += (1 - wet) * outerArea *
+            vaporWallHeatTransfer(region, state, D, surfaceT).total;
         }
         if (wet > 0) {
           const surface: ConvectionConnection = {
@@ -902,7 +1080,33 @@ export class PebbleSpillRateOperator implements RateOperator {
           const Q = hA * (surfaceT - Tf);
           deposit(matrix[n - 1], Q);
           toRegion += Q;
-          diag.surfaceOut = Q;
+          diag.surfaceConvectionOut = Q;
+        }
+
+        // RADIATION goes past the gas to whatever solid encloses the room (see
+        // radiationSink). Only the dry part of the surface radiates - a pile
+        // standing in water is exchanging with the water, not with the walls.
+        if (wet < 1) {
+          const sink = radiationSink(region, state);
+          const Tsink = sink.temperature;
+          const Q = A3_3.emissivity * SIGMA_SB * (1 - wet) * outerArea *
+            (Math.pow(surfaceT, 4) - Math.pow(Tsink, 4));
+          deposit(matrix[n - 1], Q);
+          diag.surfaceRadiationOut = Q;
+          diag.radiationSinkTemperature = Tsink;
+          if (sink.nodes.length === 0) {
+            // Nothing solid to radiate to, so it lands in the fluid after all.
+            toRegion += Q;
+          } else {
+            // Shared out over the enclosure by area, each node taking its own
+            // slice. Energy is conserved by construction: what the shell loses
+            // is exactly what the enclosure gains.
+            for (const f of sink.nodes) {
+              addT(f.node.id, r => {
+                r.dTemperature += f.share * Q / nodeHeatCapacity(f.node);
+              });
+            }
+          }
         }
 
         // -- The draught through the pile ---------------------------------

@@ -1832,6 +1832,7 @@ export class RK45Solver {
       dmdt.set(conn.toNodeId, (dmdt.get(conn.toNodeId) ?? 0) + w);
     }
     let ceiling = Infinity;
+    this.lastDomeCrossingNode = '';
     for (const [id, rate] of dmdt) {
       if (rate === 0) continue;
       const node = state.flowNodes.get(id);
@@ -1860,13 +1861,35 @@ export class RK45Solver {
       // heat source. If there is none yet (the very first step), pass 2 is
       // skipped and the one-pass estimate stands.
       const dEnergy = this.lastAcceptedFlowRates?.get(id)?.dEnergy;
+      const v0 = V / m0;
       const crossingTime = (uAt: number): number | undefined => {
-        const satDist = distanceToSaturationLine(uAt, V / m0);
+        const satDist = distanceToSaturationLine(uAt, v0);
         // distance (mL/kg) is v_f - v: positive on the liquid side of the
         // line, negative inside the dome.
-        const v_f = V / m0 + satDist.distance * 1e-6;
+        const dv = satDist.distance * 1e-6;
+        const v_f = v0 + dv;
         if (!(v_f > 0)) return undefined;
-        const dmToEdge = V / v_f - m0;
+        // The mass that reaches the line, as a DIFFERENCE from the mass the
+        // node has: m_edge - m0 = V/(v0+dv) - V/v0 = -m0*dv/(v0+dv).
+        //
+        // WRITTEN THIS WAY ON PURPOSE - the algebraically equivalent
+        // `V / v_f - m0` SUBTRACTS TWO NEARLY EQUAL NUMBERS and livelocked the
+        // solver. For a node sitting exactly ON the line, distanceToSaturationLine
+        // returns 0, so v_f is bit-identical to v0 and the difference is
+        // mathematically zero - which is the case the doc comment above calls
+        // out as not worth capping. But V/(V/m0) does not round-trip to m0:
+        // for the 14 m suction-lift intake (V=0.4712 m3, m0=470.37 kg) it came
+        // back 5.68e-14 kg high, a phantom distance to a line the node is
+        // already on. Divided by the 4.9 kg/s filling it, that proposed a
+        // 1.15e-14 s step - eleven orders of magnitude below minDt - which was
+        // force-accepted (stepDt <= minDt accepts regardless of error),
+        // advanced remainingTime by nothing, and then had currentDt restored
+        // to full length by the accept path below, so the identical cut
+        // recurred forever. 31000 steps in 100 s of wall clock with
+        // remainingTime unchanged at three decimal places of a millisecond.
+        // This form is exactly zero when dv is zero, and is better conditioned
+        // for small real distances besides.
+        const dmToEdge = -m0 * dv / v_f;
         // Only a crossing counts: the node must be moving TOWARD the line.
         if (dmToEdge === 0 || Math.sign(dmToEdge) !== Math.sign(rate)) return undefined;
         const t = dmToEdge / rate;
@@ -1888,10 +1911,21 @@ export class RK45Solver {
           if (t2 !== undefined && t2 < tCross) tCross = t2;
         }
       }
-      if (tCross < ceiling) ceiling = tCross;
+      if (tCross < ceiling) { ceiling = tCross; this.lastDomeCrossingNode = id; }
     }
-    return ceiling;
+    // Floored at minDt, the same way materialCourantDt ends. A crossing that
+    // is genuinely nearer than the smallest step the controller will take is
+    // one this ceiling cannot help with: proposing a shorter step than that
+    // does not avoid spanning the knee, it just hands the loop a step the
+    // acceptance test force-accepts and that advances the request by nothing.
+    // minDt is the solver's declared step floor and every other ceiling
+    // respects it.
+    return Math.max(ceiling, this.config.minDt);
   }
+
+  // Node whose crossing set the last domeCrossingDt ceiling, for diagnostics
+  // (the stuck-tick guard in advance() names it).
+  public lastDomeCrossingNode = '';
 
   private materialCourantDt(state: SimulationState): number {
     // Implicitly-advected connections (stamped by the once-per-step pass)
@@ -2815,6 +2849,25 @@ export class RK45Solver {
     let rejectsThisFrame = 0;
     let minDtUsed = this.currentDt;
     const MAX_REJECTS_AT_MIN_DT = 50;
+    // PROGRESS GUARD (sibling of MAX_REJECTS_AT_MIN_DT, for accepted steps).
+    //
+    // Every accepted step is at least minDt long - that is the contract the
+    // ceilings keep and the check below the ceilings enforces - so any window
+    // of N accepted steps must retire at least N * minDt of the request. The
+    // bound is derived from minDt, not invented: the only free choice here is
+    // the window length, which is a reporting granularity (how many wasted
+    // steps to tolerate before saying so), not a physics threshold.
+    //
+    // The one step that may legitimately fall below minDt is the final sliver
+    // the request-end cut makes, and it needs no slack here because it ends
+    // the loop - a window opened before it never closes. That same exemption
+    // is the only route left into this guard now that the ceilings are checked
+    // against the floor directly: if remainingTime ever stopped being fully
+    // consumed by its own subtraction, the loop would accept slivers forever
+    // and nothing else would notice. That is what a backstop is for.
+    const PROGRESS_WINDOW = 1000;
+    let windowStartRemaining = remainingTime;
+    let stepsInWindow = 0;
     let lastErrorRates: StateRates = createZeroRates();
     let lastAcceptedState: SimulationState = state;
 
@@ -2831,10 +2884,26 @@ export class RK45Solver {
     // measurement all rest on it - so here the loop runs until the requested
     // time is covered, however long that takes.
     //
-    // This cannot spin forever: a state that genuinely will not integrate
-    // drives dt to minDt, and the consecutive-rejection guard below throws
-    // after MAX_REJECTS_AT_MIN_DT. What it CAN do is take a long time on a
-    // legitimately stiff tick, which is the honest outcome and is reported.
+    // TWO THINGS STOP THIS SPINNING FOREVER, because there are two ways to
+    // fail to finish and the first guard only sees one of them.
+    //
+    //  - A state that genuinely will not integrate drives dt DOWN to minDt,
+    //    and the consecutive-rejection guard below throws after
+    //    MAX_REJECTS_AT_MIN_DT. That covers every livelock made of rejections.
+    //  - A livelock can also run entirely on ACCEPTED steps, with dt never
+    //    moving at all. Every ceiling applied below can cut a step without
+    //    touching this.currentDt, and the accept path restores currentDt past
+    //    the cut; if the cut then recurs from an unchanged state, the loop
+    //    accepts an endless run of near-zero steps at a pinned dt. The
+    //    rejection guard structurally cannot see this - there are no
+    //    rejections and dt never reaches minDt - so the progress guard below
+    //    watches what actually matters, which is whether remainingTime is
+    //    going down. (This is not hypothetical: it is the dome-crossing
+    //    roundoff bug, 31000 accepted steps in 100 s of wall clock at a dt
+    //    pinned 28000x above minDt with remainingTime unchanged.)
+    //
+    // What the loop CAN still legitimately do is take a long time on a
+    // genuinely stiff tick, which is the honest outcome and is reported.
     const deterministic = this.config.deterministicMode;
     while (remainingTime > 1e-10) {
       // Interactive mode still yields, so the UI keeps its frame rate: there,
@@ -2868,9 +2937,13 @@ export class RK45Solver {
       // Don't overshoot remaining time, and honor any operator's declared
       // stability ceiling (see RateOperator.getMaxStableDt)
       let stepDt = this.currentDt;
+      // Which ceiling is currently binding. Carried so the stuck-tick guard
+      // below can name the cause without an instrumented re-run.
+      let bindingCeiling = 'error-controller';
       for (const op of this.rateOperators) {
         if (op.getMaxStableDt) {
-          stepDt = Math.min(stepDt, op.getMaxStableDt(currentState));
+          const opDt = op.getMaxStableDt(currentState);
+          if (opDt < stepDt) { stepDt = opDt; bindingCeiling = `operator:${op.name}`; }
         }
       }
       // Material-Courant ceiling: never ATTEMPT a step the throughput guard
@@ -2884,7 +2957,8 @@ export class RK45Solver {
       // Same idea as an operator's getMaxStableDt: a mode the error
       // controller cannot see must be declared, not discovered.
       if (this.config.materialCourantCeiling ?? !this.flowErrorInControl()) {
-        stepDt = Math.min(stepDt, this.materialCourantDt(currentState));
+        const courantDt = this.materialCourantDt(currentState);
+        if (courantDt < stepDt) { stepDt = courantDt; bindingCeiling = 'material-courant'; }
       }
       // The step length before any phase-crossing cut. A crossing is a ONE-OFF
       // event, not a standing limit like the Courant ceiling above it: once
@@ -2897,8 +2971,41 @@ export class RK45Solver {
       // Land ON a saturated-liquid-line crossing rather than spanning it, so
       // no single linearisation prices a node across a 10^7 change in its
       // bulk modulus (see domeCrossingDt).
+      let crossingNode = '';
       if (this.config.domeCrossingCeiling ?? true) {
-        stepDt = Math.min(stepDt, this.domeCrossingDt(currentState));
+        const crossingDt = this.domeCrossingDt(currentState);
+        if (crossingDt < stepDt) {
+          stepDt = crossingDt;
+          crossingNode = this.lastDomeCrossingNode;
+          bindingCeiling = `dome-crossing:${crossingNode}`;
+        }
+      }
+      // THE STEP FLOOR IS A CONTRACT, AND A CEILING THAT BREAKS IT IS A BUG.
+      //
+      // Everything above this line is a ceiling computed from the state, and
+      // every one of them promises not to go below minDt - the Courant ceiling
+      // and the crossing ceiling both end in Math.max(..., minDt), and an
+      // operator's getMaxStableDt is held to the same promise. The acceptance
+      // test below force-accepts any step at or under minDt REGARDLESS of its
+      // error, so a ceiling that breaks the promise does not get a careful
+      // short step: it gets an unconditionally accepted one that advances the
+      // request by next to nothing, and the loop cannot tell the difference
+      // from progress. That is exactly how the dome-crossing roundoff bug
+      // livelocked this loop (see domeCrossingDt), and it is cheaper to catch
+      // the broken ceiling here than to diagnose the spin it causes.
+      //
+      // Checked BEFORE the request-end cut, because that cut legitimately
+      // produces a final sliver shorter than minDt - it ends the loop rather
+      // than recurring.
+      if (stepDt < this.config.minDt) {
+        throw new Error(
+          `[RK45] Step ceiling '${bindingCeiling}' proposed dt=${stepDt.toExponential(3)}s, ` +
+          `below the solver's minimum step ${this.config.minDt.toExponential(2)}s. ` +
+          `A ceiling must never propose a step shorter than minDt: such a step is ` +
+          `force-accepted regardless of error and advances the request by nothing. ` +
+          `Tick state: ${stepsThisFrame} steps taken, ${(remainingTime * 1e3).toFixed(6)}ms of ` +
+          `${(requestedDt * 1e3).toFixed(3)}ms remaining, controller dt=${(this.currentDt * 1e6).toFixed(2)}us.`
+        );
       }
       // Cut to land on the end of the request. preCrossingDt above is the
       // step the controller wanted before EITHER this or the phase-crossing
@@ -3023,6 +3130,26 @@ export class RK45Solver {
         remainingTime -= stepDt;
         stepsThisFrame++;
         this.totalSteps++;
+
+        if (++stepsInWindow >= PROGRESS_WINDOW) {
+          const advanced = windowStartRemaining - remainingTime;
+          const owed = PROGRESS_WINDOW * this.config.minDt;
+          if (advanced < owed) {
+            throw new Error(
+              `[RK45] Tick is not making progress: ${PROGRESS_WINDOW} accepted steps advanced the ` +
+              `request by only ${advanced.toExponential(3)}s, less than the ${owed.toExponential(3)}s ` +
+              `that ${PROGRESS_WINDOW} steps of the minimum step size (${this.config.minDt.toExponential(2)}s) ` +
+              `would cover. The step is being cut to near-nothing and re-cut identically rather than ` +
+              `advancing. Binding ceiling: '${bindingCeiling}'; last step dt=${stepDt.toExponential(3)}s; ` +
+              `controller dt=${(this.currentDt * 1e6).toFixed(2)}us (unchanged dt here means a ceiling, ` +
+              `not the error controller, is doing the cutting). ` +
+              `${(remainingTime * 1e3).toFixed(6)}ms of ${(requestedDt * 1e3).toFixed(3)}ms still remaining ` +
+              `after ${stepsThisFrame} steps.`
+            );
+          }
+          windowStartRemaining = remainingTime;
+          stepsInWindow = 0;
+        }
         minDtUsed = Math.min(minDtUsed, stepDt);
 
         // Notify listener of accepted substep (for state history recording)
@@ -3041,11 +3168,32 @@ export class RK45Solver {
         // advance() that ended on a sliver (a caller's output grid a rounding
         // error off the solver's) restart from that sliver and climb back.
         this.currentDt = this.computeOptimalDt(effectiveError, stepDt);
-        // preCrossingDt >= freeDt >= stepDt, so this restores the step for
-        // EITHER reason it may have been truncated - landing on the end of the
-        // request, or landing on a phase crossing. Neither says anything
-        // against the step the controller wanted.
-        if (stepDt < preCrossingDt) {
+        // RESTORE THE CONTROLLER'S STEP PAST A CUT ONLY IF THE CUT'S REASON IS
+        // ACTUALLY GONE. Both cuts above shorten the step for a reason that
+        // says nothing against the step the controller wanted, so growing from
+        // the cut length would make the controller climb back geometrically
+        // from it - the thing this restore exists to prevent. But the two cuts
+        // differ in whether the reason survives the step:
+        //
+        //  - The request-end cut cannot recur. remainingTime is now zero (or
+        //    the sliver the caller's output grid left), the loop is about to
+        //    exit, and the next advance() starts with a full request. Restore
+        //    unconditionally.
+        //  - A crossing cut was ASSUMED not to recur, on the argument that the
+        //    node is across afterwards and the reason is gone. That assumption
+        //    is the one that failed: a step cut to land ON the line can leave
+        //    the node still on the near side, and then the identical cut is
+        //    computed again from an identical state while this restore keeps
+        //    telling the controller to resume at full length. Nothing shrinks,
+        //    nothing adapts, and the tick spins. So ASK instead of assuming:
+        //    re-evaluate the ceiling on the state the step actually produced,
+        //    and restore only if it no longer binds. When it does still bind,
+        //    the crossing is behaving as a standing limit rather than a
+        //    one-off, and a standing limit must not be restored past at all -
+        //    leaving currentDt at the error controller's value lets it adapt.
+        const requestCutOnly = crossingNode === '';
+        if (stepDt < preCrossingDt &&
+            (requestCutOnly || this.domeCrossingDt(currentState) >= preCrossingDt)) {
           this.currentDt = Math.max(this.currentDt, preCrossingDt);
         }
         // LAST word on the next step - after the step restoration above, which

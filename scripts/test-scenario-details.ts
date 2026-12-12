@@ -26,7 +26,8 @@ import {
 import { describeScenarioAction, describeScenarioEvent } from '../src/simulation/scenario-describe';
 import type { ScenarioAction, ScenarioEvent, ScenarioSpec } from '../src/simulation/scenario-types';
 import { serializePlantDesign, deserializePlantDesign } from '../src/simulation/serialization';
-import type { PlantState, SimulationState } from '../src/types';
+import type { PlantState } from '../src/types';
+import type { SimulationState } from '../src/simulation/types';
 
 let failures = 0;
 function check(label: string, ok: boolean, detail?: string): void {

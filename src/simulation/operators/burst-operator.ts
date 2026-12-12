@@ -23,7 +23,10 @@ import { ConstraintOperator } from '../rk45-solver';
 import { cloneSimulationState } from '../solver';
 import { meltFraction } from './rate-operators';
 import { basematErodedDepth } from './mcci';
-import { MATERIALS, DEFAULT_MATERIAL, hotStrengthFactor, rebarHotStrengthFactor, type StructuralMaterial } from '../materials';
+import {
+  MATERIALS, DEFAULT_MATERIAL, hotStrengthFactor, rebarHotStrengthFactor,
+  modulusRetentionFactor, yieldRetentionFactor, type StructuralMaterial,
+} from '../materials';
 
 /**
  * How many accepted steps a pressure-threshold crossing may stay on probation
@@ -252,8 +255,56 @@ function openFlap(burstState: BurstState, gaugePressure: number, dt: number): nu
  * shorten every creep life in the model - the hot duct most of all.
  */
 export function effectiveThreshold(burstState: BurstState, isCollapse: boolean): number {
-  const cold = isCollapse ? burstState.collapsePressure : burstState.burstPressure;
-  return cold * (burstState.hotStrengthFactor ?? 1);
+  // BURST (internal pressure) is defined in this model as the wall reaching
+  // its ULTIMATE strength, so the ultimate-strength ratio is exactly the right
+  // curve for it, and this is unchanged.
+  if (!isCollapse) return burstState.burstPressure * (burstState.hotStrengthFactor ?? 1);
+  // COLLAPSE (external pressure) is not one failure mode but two, and neither
+  // of them scales with ultimate strength - see hotCollapseThreshold. The
+  // operator writes the derated value every accepted step; a state that has
+  // not been stepped yet (or an old saved one) falls back to the cold value,
+  // which is the pre-existing behaviour and is never used for a decision
+  // because BurstCheckOperator sets it before it reads it.
+  return burstState.hotCollapsePressure ?? burstState.collapsePressure;
+}
+
+/**
+ * The external pressure this wall collapses at right now (Pa).
+ *
+ * Collapse is min(elastic buckling, hoop yield), and the two branches lose
+ * strength along DIFFERENT curves:
+ *
+ *   elastic buckling  ~ E       ->  k_E,theta   (EN 1993-1-2 modulus ratio)
+ *   hoop yield        ~ S_y     ->  k_y,theta   (EN 1993-1-2 yield ratio)
+ *
+ * so the minimum has to be taken after derating, not before. For carbon steel
+ * at 700 C k_E is 0.13 and k_y is 0.23: applying either to the combined cold
+ * minimum is wrong for one of the two modes, and applying the ULTIMATE ratio
+ * (which is what used to happen) is wrong for both. Taking the minimum at
+ * temperature also lets the governing mode SWITCH as a wall heats, which is
+ * real - stiffness goes before strength, so a shell that was yield-governed
+ * cold can become buckling-governed hot.
+ *
+ * A wall whose branches were never recorded (the no-geometry stand-in in
+ * factory.ts, which warns there) has both set to the same guessed value, so
+ * this returns that guess times the smaller of the two factors.
+ */
+export function hotCollapseThreshold(burstState: BurstState, wallTempK: number): number {
+  const material = burstState.material ?? DEFAULT_MATERIAL;
+  const kE = modulusRetentionFactor(material, wallTempK);
+  const kY = yieldRetentionFactor(material, wallTempK);
+  // Pre-split saved states carry only the combined cold minimum. There is no
+  // way to tell which branch it came from, so derate it by the smaller factor
+  // rather than inventing a split - conservative, and it cannot silently
+  // credit a hot shell with stiffness it has lost.
+  if (burstState.collapseElasticPressure === undefined ||
+      burstState.collapseYieldPressure === undefined) {
+    return burstState.collapsePressure * Math.min(kE, kY);
+  }
+  return Math.min(
+    burstState.collapseElasticPressure * kE,
+    burstState.collapseYieldPressure * kY,
+  );
 }
 
 export function creepRuptureTime(
@@ -315,6 +366,11 @@ export class BurstCheckOperator implements ConstraintOperator {
       burstState.hotStrengthFactor = burstState.wallIsRebar
         ? rebarHotStrengthFactor(wallT)
         : hotStrengthFactor(burstState.material ?? DEFAULT_MATERIAL, wallT);
+      // Collapse gets its own derating, because its two branches follow the
+      // modulus and the yield curves rather than the ultimate one. Written
+      // here next to hotStrengthFactor so both are on the same wall
+      // temperature from the same accepted step.
+      burstState.hotCollapsePressure = hotCollapseThreshold(burstState, wallT);
 
       // Check for new failure (burst from internal overpressure or collapse from external)
       if (!burstState.isBurst) {
@@ -724,15 +780,33 @@ export class BurstCheckOperator implements ConstraintOperator {
     const thresholdLabel = burstState.isMeltThrough ? 'melt-through'
       : burstState.isCreepRupture ? 'creep-weakened'
       : isCollapse ? 'collapse' : 'burst';
+    // A building face failing is not a pipe break: a ceiling slab coming down
+    // lands on whatever is under it. None of that is modelled - no debris, no
+    // impact on the vessel, the cooling panels or the rod drives, and no
+    // severing of the lines that cross the face. Say so where it happens,
+    // because the run will otherwise carry on looking orderly and a reader
+    // would be entitled to assume the consequences were in there.
+    const faceNote = burstState.burstFace
+      ? ` - its ${burstState.burstFace} gave way. NOTE: structural debris and ` +
+        `damage to anything behind that face (vessel, cooling panels, rod drives, ` +
+        `lines crossing it) are NOT modelled`
+      : '';
     state.pendingEvents.push({
       type: 'component-burst',
-      message: `LOCA: ${burstState.componentLabel} ${failureType}${elevationStr} at ${(pressure / 1e5).toFixed(1)} bar differential (${thresholdLabel} threshold: ${(thresholdPressure / 1e5).toFixed(1)} bar)`,
+      message: `LOCA: ${burstState.componentLabel} ${failureType}${elevationStr} at ${(pressure / 1e5).toFixed(1)} bar differential (${thresholdLabel} threshold: ${(thresholdPressure / 1e5).toFixed(1)} bar)${faceNote}`,
       data: {
         nodeId: burstState.nodeId,
         componentId: burstState.componentId,
         pressure: pressure,
         burstPressure: burstState.burstPressure,
         collapsePressure: burstState.collapsePressure,
+        // Which collapse branch was governing, and what the heat had left of
+        // it. On a hot shell these two can be several bar apart and the
+        // smaller one is not always the one that was smaller cold, so a
+        // post-mortem cannot work out "it buckled" from the minimum alone.
+        collapseElasticPressure: burstState.collapseElasticPressure,
+        collapseYieldPressure: burstState.collapseYieldPressure,
+        hotCollapsePressure: burstState.hotCollapsePressure,
         // Both the cold threshold above and what the heat left of it, so a
         // post-mortem can tell "overpressured" from "went soft"
         hotStrengthFactor: burstState.hotStrengthFactor,

@@ -57,6 +57,9 @@ for (const [id, c] of data.components) if (id === 'tan-3') c.wallThickness = 0.0
 const plantState: PlantState = {
   components: new Map<string, PlantComponent>(data.components),
   connections: data.connections ?? [],
+  simTime: 0,
+  simSpeed: 1,
+  isPaused: false,
 };
 setSimulationRandomSeed(0);
 const initial = createSimulationFromPlant(plantState);

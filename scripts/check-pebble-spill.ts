@@ -82,7 +82,7 @@ console.log(`Pebble spill check on ${path.basename(PRESET)}`);
 
 // --- 1. A nozzle-sized break jams -------------------------------------------
 {
-  const { sim, bedId, bed } = build();
+  const { sim, bed } = build();
   const vessel = bed.boundaryNodeIds[1];
   // Kernel mass: the matrix also loses carbon to any oxidant in the gas
   const m0 = sim.state.thermalNodes.get(bed.fuelNodeId)!.mass;
