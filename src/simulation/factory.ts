@@ -47,7 +47,7 @@ import {
   solidSpecificHeat, solidThermalConductivity, solidNodeProperties, SOLID_DENSITY,
   defaultFuelGap, type FuelGap, type SolidMaterial,
 } from './solid-properties';
-import { designStress, designCodeFor, jointEfficiency, componentWall, hxShellWall, hxTubeWall, crossVesselInsulation, buildingWalls, buildingSpecOf, buildingBurstPressure } from './wall-sizing';
+import { designStress, designCodeFor, jointEfficiency, componentWall, hxShellWall, hxTubeWall, crossVesselInsulation, buildingWalls, buildingSpecOf, buildingBurstFace } from './wall-sizing';
 import { NBG_18, A3_3 } from './graphite';
 import { gammaShellShares, type GammaShell } from './gamma-deposition';
 import { DEFAULT_TRISO_DEFECT_FRACTION } from './triso';
@@ -5900,8 +5900,28 @@ function createWallThermalNodes(plantState: PlantState, state: SimulationState):
           const w = comp.width ?? 20, l = comp.length ?? 20, h = comp.height;
           area = 2 * (w + l) * h + 2 * w * l;
         }
-        // The wall its rating sizes (wall-sizing.ts buildingWalls)
+        // The wall its rating sizes (wall-sizing.ts buildingWalls). The
+        // thickness is the figure the dialog and the generators edit, and the
+        // rating is derived FROM it (buildingRatingForWall), so the two are
+        // two views of one wall and this re-derivation must land back on the
+        // stored value. If it does not, something wrote one without the
+        // other - and silently preferring either would be wrong: a plant
+        // whose concrete is not the concrete it says it has heats, draws and
+        // bursts differently. 1% covers the rating's stored rounding.
+        // Only for a building that declares a steelForm. That is the same
+        // signal buildingSpecOf uses to spot a pre-model save, and those
+        // carry a wallThickness from the old sizing (1.2 m against a 4 bar
+        // rating that now sizes 0.97 m) which this model deliberately
+        // supersedes - guarding them would reject every legacy plant.
         thickness = buildingWalls(buildingSpecOf(comp), comp.pressureRating ?? 0).wall;
+        if (comp.steelForm !== undefined && comp.wallThickness > 0 &&
+            Math.abs(thickness - comp.wallThickness) > 0.01 * comp.wallThickness) {
+          throw new Error(
+            `[Factory] Building '${id}': its stored ${comp.wallThickness.toFixed(3)} m wall and its ` +
+            `${(comp.pressureRating ?? 0).toFixed(2)} bar rating disagree - that rating sizes a ` +
+            `${thickness.toFixed(3)} m wall. The thickness is the authority and the rating follows it; ` +
+            `set pressureRating from buildingRatingForWall(buildingSpecOf(b), b.wallThickness).`);
+        }
         break;
       }
       case 'tank': {
@@ -7317,13 +7337,29 @@ function initializeBurstStates(
       let burstPressure = wall
         ? wallBurstPressure(wall.innerDiameter, wall.thickness, material, strengthFactor)
         : ratedWallBurst;
+      let wallIsRebar = false;
+      let burstFace: string | undefined;
       if (component.type === 'building') {
-        // Its steel at ultimate, in the form it is built in (rebar or plate).
-        // A building is not a pressure vessel: wallBurstPressure above would
+        // Its steel at ultimate, in the form it is built in (rebar or plate),
+        // and WHICH FACE gives way first - on a structure whose faces differ
+        // that is usually not the one a player would guess, so it is said out
+        // loud and carried on the burst state for the rupture event. A
+        // building is not a pressure vessel: wallBurstPressure above would
         // have read the single-material hoop formula, which a composite
         // cracked-section wall is not.
         const spec = buildingSpecOf(component);
-        burstPressure = buildingBurstPressure(spec, buildingWalls(spec, pressureRating), strengthFactor);
+        const first = buildingBurstFace(spec, buildingWalls(spec, pressureRating), strengthFactor);
+        burstPressure = first.pressure;
+        burstFace = first.face;
+        if (spec.faceThickness) {
+          console.log(
+            `[Factory] ${compId}: its ${burstFace} is the face that goes first, at ` +
+            `${(burstPressure / 1e5).toFixed(2)} bar gauge ` +
+            `(${(burstPressure / 6894.76).toFixed(0)} psig)`);
+        }
+        // Which hot-strength curve this wall weakens along: reinforcing bar
+        // has its own, and no MATERIALS entry to carry it
+        wallIsRebar = (spec.steelForm ?? 'rebar') === 'rebar';
       }
       // Buckling cannot be computed without t/D - that is not a modelling
       // choice, it is what the Windenburg-Trilling and long-cylinder forms are
@@ -7374,6 +7410,8 @@ function initializeBurstStates(
         ...collapse,
         strengthFactor,
         material,
+        ...(wallIsRebar ? { wallIsRebar: true } : {}),
+        ...(burstFace ? { burstFace } : {}),
         isBurst: false,
         currentBreakFraction: 0,
         breakSizeSeed: simulationRandom() * 10000,

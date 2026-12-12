@@ -28,6 +28,7 @@ import {
   hotStrengthFactor, interpolateHotStrength, rebarHotStrengthFactor, MATERIALS,
   modulusRetentionFactor, yieldRetentionFactor,
 } from '../src/simulation/materials';
+import { buildingRatingForWall, buildingBurstFace } from '../src/simulation/wall-sizing';
 import type { SimulationState } from '../src/simulation/types';
 
 let failures = 0;
@@ -348,8 +349,14 @@ console.log('\nCOLLAPSE DERATES ON ITS OWN CURVES');
 console.log('\nBLOWOUT PANELS');
 {
   // Two rooms joined by a panel. The panel is rated at 0.5 bar differential.
+  // The thickness is the authority and the rating follows it (the factory
+  // refuses a pair that disagree), so derive the rating rather than guess it.
   const ROOM_WALL = 1.0;
-  const ROOM_RATING = 2;
+  const roomSpec = {
+    shape: 'rectangle' as const, width: 10, length: 10, height: 10,
+    steelFraction: 0.05, steelForm: 'rebar' as const, nqa1: true, label: 'room',
+  };
+  const ROOM_RATING = buildingRatingForWall(roomSpec, ROOM_WALL);
 
   const room = (id: string, x: number) => ([id, {
     id, type: 'building', label: id, position: { x, y: 100 }, rotation: 0, elevation: 0,
@@ -502,6 +509,72 @@ console.log('\nBLOWOUT PANELS');
     check(out.components.valves.get('pnl-1')!.blowoutOpen === true,
       'a reverse differential opens it as well');
   }
+}
+
+console.log('\nPER-FACE BUILDING THICKNESS');
+{
+  // A synthetic shield structure, not any real one: a 20 m cube of lightly
+  // reinforced concrete. Round numbers on purpose - the point of the fixture
+  // is the ORDERING the per-face model has to produce, and a cube makes every
+  // face span the same 20 m so only the thicknesses can decide which goes.
+  const base = {
+    shape: 'rectangle' as const, width: 20, length: 20, height: 20,
+    steelFraction: 0.02, steelForm: 'rebar' as const, nqa1: true, label: 'cavity',
+  };
+  const walls = (wall: number, roof: number) =>
+    ({ wall, roof, wallArea: 0, roofArea: 0, steelVolume: 0, concreteVolume: 0 });
+
+  // Uniform: the fallback wall and roof are used, and the answer is unchanged
+  const uniform = buildingBurstFace(base, walls(2.0, 2.0), 1);
+  check(uniform.pressure > 4e5, 'a uniform cavity on thick walls holds several bar',
+    `${(uniform.pressure / 1e5).toFixed(2)} bar, face ${uniform.face}`);
+
+  // Now the case this exists for: a thin ceiling slab over thick shielding
+  // walls, and the walls not all alike either. The THIN face must govern, and
+  // it must be named - averaging it away is exactly the error being prevented.
+  const stepped = {
+    ...base,
+    faceThickness: { north: 2.5, south: 1.2, east: 2.0, west: 2.0, roof: 0.9 },
+  };
+  const first = buildingBurstFace(stepped, walls(2.0, 2.0), 1);
+  check(first.face === 'roof', 'the thin ceiling is the face that goes, not a wall',
+    `got ${first.face}`);
+  check(first.pressure < uniform.pressure / 3,
+    'and it holds a fraction of what the averaged wall claimed',
+    `${(first.pressure / 1e5).toFixed(2)} vs ${(uniform.pressure / 1e5).toFixed(2)} bar`);
+
+  // A face left out falls back, so nothing has to be filled in. With the
+  // walls omitted they take the 2.0 m fallback, which is thicker than every
+  // wall above except the north one - and since the 0.9 m roof governs in
+  // both, the burst pressure must be the same number.
+  const partial = { ...base, faceThickness: { roof: 0.9 } };
+  check(Math.abs(buildingBurstFace(partial, walls(2.0, 2.0), 1).pressure - first.pressure) < 1,
+    'leaving the walls out falls back to the single wall thickness');
+
+  // Thickening the governing face must RAISE the burst pressure, and hand the
+  // title to whatever is next weakest - here the 1.2 m south wall
+  const thickRoof = { ...stepped, faceThickness: { ...stepped.faceThickness, roof: 2.0 } };
+  const next = buildingBurstFace(thickRoof, walls(2.0, 2.0), 1);
+  check(next.pressure > first.pressure, 'thickening the ceiling raises the burst pressure');
+  check(next.face === 'south', 'and the thinnest remaining wall is next in line',
+    `got ${next.face}`);
+
+  // No face may make the building stronger by getting thinner
+  for (const face of ['north', 'south', 'east', 'west', 'roof'] as const) {
+    const thin = { ...stepped, faceThickness: { ...stepped.faceThickness, [face]: 0.3 } };
+    check(buildingBurstFace(thin, walls(2.0, 2.0), 1).pressure <= first.pressure + 1,
+      `thinning the ${face} face cannot strengthen the building`);
+  }
+
+  // Past the quarter-span limit the plate formulas do not hold: refuse loudly.
+  // A quarter of this cube's 20 m span is 5 m, so 9 m is well past it.
+  let threw = '';
+  try {
+    buildingBurstFace({ ...base, faceThickness: { roof: 9 } }, walls(2.0, 2.0), 1);
+  } catch (e) { threw = (e as Error).message; }
+  check(threw.includes('quarter-span'),
+    'a face thicker than a quarter of its span is refused, not guessed at',
+    threw.slice(0, 60));
 }
 
 console.log(`\n${failures === 0 ? 'ALL CHECKS PASSED' : `${failures} CHECK(S) FAILED`}`);

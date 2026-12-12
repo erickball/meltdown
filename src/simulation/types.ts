@@ -2050,6 +2050,13 @@ export interface BurstState {
    * MATERIALS entry to hang it on.
    */
   wallIsRebar?: boolean;
+  /**
+   * Buildings with faces of differing thickness: which face gives way first
+   * ('roof', 'north', 'shell', ...). The burst pressure is a minimum over
+   * faces, and on a real structure one face usually decides it - naming it is
+   * the difference between "the building burst" and "the ceiling slab went".
+   */
+  burstFace?: string;
   isCreepRupture?: boolean;          // True if the failure was creep-driven
   // True once the vessel lower head has melted through (corium attack).
   // The break then sits at the vessel bottom and its size follows the

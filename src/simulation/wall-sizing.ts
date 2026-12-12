@@ -231,6 +231,36 @@ const REBAR_ULTIMATE = 620e6;  // Pa
 /** Rebar stress at the DESIGN pressure: 0.9 f_y under 1.5x the pressure. */
 const REBAR_DESIGN_STRESS = 0.9 * REBAR_YIELD / 1.5;
 
+/**
+ * Thickness (m) of individual faces, where a building's faces are not all the
+ * same - which is the normal case for anything built for shielding rather
+ * than for pressure.
+ *
+ * A real structure's faces differ by a lot and the THINNEST one decides when
+ * it lets go, so an averaged wall can credit a building with strength no face
+ * of it has. A reactor cavity is the case that forces this: its outer walls
+ * are metres of shielding concrete, its division walls a little less, and its
+ * ceiling a slab a fraction of that. Averaging those gives a figure several
+ * times what the ceiling alone will take, which is the wrong answer by a
+ * margin that matters.
+ *
+ * Any face left out falls back to the building's single `wallThickness`, so
+ * nothing has to be filled in to keep working. `roof` means the dome on a
+ * cylinder.
+ *
+ * Rectangle faces are named for the direction they FACE, so `north` and
+ * `south` are the two walls that span the `width`, and `east`/`west` span
+ * the `length`. (Which compass direction the drawing calls them is the
+ * author's business; what matters is that opposite faces can differ.)
+ */
+export interface BuildingFaceThicknesses {
+  north?: number;
+  south?: number;
+  east?: number;
+  west?: number;
+  roof?: number;
+}
+
 export interface BuildingSpec {
   shape?: string;            // 'cylinder' (default) | 'rectangle'
   diameter?: number;         // m, cylinder
@@ -242,6 +272,10 @@ export interface BuildingSpec {
   material?: string;         // plate only
   nqa1?: boolean;            // plate only: Section III vs VIII
   label?: string;
+  /** The single wall thickness, when the building has one. Also the fallback
+   *  for any face `faceThickness` leaves out. */
+  wallThickness?: number;
+  faceThickness?: BuildingFaceThicknesses;
 }
 
 /** The building fields a component carries, as a sizing spec. Pre-model
@@ -251,6 +285,7 @@ export function buildingSpecOf(b: any): BuildingSpec {
     shape: b.shape ?? b.buildingShape, diameter: b.diameter, width: b.width, length: b.length,
     height: b.height, steelFraction: b.steelFraction, steelForm: b.steelForm ?? 'rebar',
     material: b.material, nqa1: b.nqa1, label: b.label ?? b.name ?? b.id,
+    wallThickness: b.wallThickness, faceThickness: b.faceThickness,
   };
 }
 
@@ -324,6 +359,34 @@ function rectanglePanels(spec: BuildingSpec, P: number): { walls: Panel[]; roof:
     ],
     roof: panel(W, L, P * H / 2, 1),
   };
+}
+
+/**
+ * The four walls and the roof as individual faces at pressure P, each with
+ * the thickness it HAS - its own from `faceThickness`, or the fallback.
+ *
+ * Same spans and same in-plane tensions as rectanglePanels above, which sizes
+ * a uniform building; this splits the pairs so opposite faces can differ. A
+ * wall spanning `width` carries the tension from the pressure on the `length`
+ * walls, and vice versa - that is why the two tensions look swapped.
+ */
+function rectangleFaces(
+  spec: BuildingSpec, P: number, fallbackWall: number, fallbackRoof: number
+): Array<{ name: string; panel: Panel; has: number }> {
+  const W = spec.width ?? 40, L = spec.length ?? 40, H = spec.height;
+  const vertical = P * W * L / (2 * (W + L));
+  const panel = (s1: number, s2: number, N: number): Panel =>
+    ({ b: Math.min(s1, s2), a: Math.max(s1, s2), N, area: s1 * s2 });
+  const ft = spec.faceThickness ?? {};
+  const acrossWidth = panel(H, W, Math.max(P * L / 2, vertical));
+  const acrossLength = panel(H, L, Math.max(P * W / 2, vertical));
+  return [
+    { name: 'north', panel: acrossWidth, has: ft.north ?? fallbackWall },
+    { name: 'south', panel: acrossWidth, has: ft.south ?? fallbackWall },
+    { name: 'east', panel: acrossLength, has: ft.east ?? fallbackWall },
+    { name: 'west', panel: acrossLength, has: ft.west ?? fallbackWall },
+    { name: 'roof', panel: panel(W, L, P * H / 2), has: ft.roof ?? fallbackRoof },
+  ];
 }
 
 /** Panel thickness (m) for pressure P (Pa) on the steel basis given:
@@ -414,6 +477,53 @@ export function maxBuildingDesignPressureBar(spec: BuildingSpec): number {
   return lo / 1e5;
 }
 
+/**
+ * The design rating (bar, gauge) a building wall of thickness `wall` carries -
+ * buildingWalls run backwards.
+ *
+ * A real shield structure is sized by what it has to STOP, not by what it has
+ * to hold - gamma and neutron attenuation, or seismic load, set the metres of
+ * concrete, and the pressure the wall happens to take is a consequence. The
+ * thickness is therefore the figure a user actually has for such a building,
+ * and this is what it is worth.
+ *
+ * Bisected rather than solved per shape and form. buildingWalls().wall is
+ * monotonic in P for every combination of them - the same property
+ * maxBuildingDesignPressureBar already leans on for its rectangle ceiling -
+ * so one bracketed search covers plate and rebar, cylinder and rectangle,
+ * with no per-case algebra to drift out of step with the forward formulas.
+ *
+ * The bracket's top is the formula-validity ceiling, so a wall thicker than
+ * the model can size is refused loudly rather than quietly reported at the
+ * ceiling, which would overstate what it holds.
+ */
+export function buildingRatingForWall(spec: BuildingSpec, wall: number): number {
+  const where = `building '${spec.label ?? '?'}'`;
+  if (!(wall > 0)) {
+    throw new Error(`[WallSizing] ${where}: wall thickness ${wall} m is not positive.`);
+  }
+  if (!(spec.steelFraction > 0)) {
+    throw new Error(
+      `[WallSizing] ${where}: a wall with no steel carries no pressure, so a ` +
+      `${wall} m one has no rating. Concrete takes no tension - give it a steel fraction.`);
+  }
+  const ceiling = maxBuildingDesignPressureBar(spec);
+  const thickest = buildingWalls(spec, ceiling).wall;
+  if (wall > thickest) {
+    throw new Error(
+      `[WallSizing] ${where}: a ${wall.toFixed(3)} m wall is thicker than the ` +
+      `${thickest.toFixed(3)} m this geometry can be sized for (its ${ceiling.toFixed(2)} bar ` +
+      `ceiling, where the thin-wall formulas stop applying). Raise the steel fraction, ` +
+      `use plate, or make the building smaller.`);
+  }
+  let lo = 0, hi = ceiling;
+  for (let i = 0; i < 100; i++) {
+    const mid = 0.5 * (lo + hi);
+    if (buildingWalls(spec, mid).wall < wall) lo = mid; else hi = mid;
+  }
+  return 0.5 * (lo + hi);
+}
+
 /** Static ceiling for the rating field: solid plate, best material, cylinder. */
 export function maxBuildingDesignPressureAnyBar(): number {
   let best = 0;
@@ -434,29 +544,77 @@ export function maxBuildingDesignPressureAnyBar(): number {
  * or the panel's plastic bending plus tension. The weaker of walls and roof.
  */
 export function buildingBurstPressure(spec: BuildingSpec, walls: BuildingWalls, strengthFactor: number): number {
+  return buildingBurstFace(spec, walls, strengthFactor).pressure;
+}
+
+/**
+ * The same number, with the face that gives way first.
+ *
+ * Worth having separately because on a real structure the answer is usually
+ * decided by ONE face and it is not the one you would guess: a cavity walled
+ * in metres of shielding concrete is still limited by the comparatively thin
+ * slab over the top of it. Naming the face turns "the building bursts at 1.3
+ * bar" into something a user can act on.
+ *
+ * Each face is judged on the thickness it HAS - `faceThickness` where the
+ * building gives one, the single wall (or the roof) otherwise - against what
+ * its own span and the in-plane tension from its neighbours need. The
+ * building goes when the first face does, so this is a minimum over faces.
+ */
+export function buildingBurstFace(
+  spec: BuildingSpec, walls: BuildingWalls, strengthFactor: number
+): { pressure: number; face: string } {
   const f = checkSteel(spec);
   const u = steelBasis(spec, true);
   const sigma = u.S * strengthFactor;
+  const ft = spec.faceThickness ?? {};
   if (spec.shape !== 'rectangle') {
+    // Axisymmetric: the shell has no distinguishable faces, but the dome is
+    // its own piece of structure and can be given its own thickness.
     const R = (spec.diameter ?? 40) / 2;
-    if (u.plate) {
-      const ts = f * walls.wall, td = f * walls.roof;
-      return Math.min(sigma * ts / (R + ts), 2 * sigma * td / (R + td));
+    const tDome = ft.roof ?? walls.roof;
+    const shell = u.plate
+      ? sigma * (f * walls.wall) / (R + f * walls.wall)
+      : (2 / 3) * f * sigma * walls.wall / R;
+    const dome = u.plate
+      ? 2 * sigma * (f * tDome) / (R + f * tDome)
+      : f * sigma * tDome / R;
+    return shell <= dome
+      ? { pressure: shell, face: 'shell' }
+      : { pressure: dome, face: 'dome' };
+  }
+  // A face thicker than a quarter of its own short span is outside the flat
+  // plate formulas, so refuse it rather than report a number the model cannot
+  // stand behind (the same limit maxBuildingDesignPressureBar enforces).
+  for (const face of rectangleFaces(spec, 1, walls.wall, walls.roof)) {
+    if (!(face.has > 0)) {
+      throw new Error(
+        `[WallSizing] building '${spec.label ?? '?'}': face '${face.name}' has ` +
+        `thickness ${face.has} - a face with no thickness carries nothing.`);
     }
-    return Math.min((2 / 3) * f * sigma * walls.wall / R, f * sigma * walls.roof / R);
+    if (face.has > face.panel.b / 4) {
+      throw new Error(
+        `[WallSizing] building '${spec.label ?? '?'}': its '${face.name}' face is ` +
+        `${face.has.toFixed(3)} m thick over a ${face.panel.b.toFixed(3)} m span, past the ` +
+        `${(face.panel.b / 4).toFixed(3)} m quarter-span limit where the flat plate formulas ` +
+        `stop applying. Thin the face, or make the building bigger.`);
+    }
   }
   const basis = { ...u, S: sigma };
-  const fails = (P: number) => {
-    const { walls: wp, roof } = rectanglePanels(spec, P);
-    return wp.some(p => panelThickness(p, P, f, basis) > walls.wall) ||
-      panelThickness(roof, P, f, basis) > walls.roof;
+  // Which face needs more thickness than it has, at pressure P
+  const firstToFail = (P: number): string | undefined => {
+    for (const face of rectangleFaces(spec, P, walls.wall, walls.roof)) {
+      if (panelThickness(face.panel, P, f, basis) > face.has) return face.name;
+    }
+    return undefined;
   };
   let lo = 0, hi = sigma;
   for (let i = 0; i < 100; i++) {
     const mid = 0.5 * (lo + hi);
-    if (fails(mid)) hi = mid; else lo = mid;
+    if (firstToFail(mid) !== undefined) hi = mid; else lo = mid;
   }
-  return lo;
+  // Name the face just above the crossing, where exactly one has given way
+  return { pressure: lo, face: firstToFail(hi) ?? 'wall' };
 }
 
 /**

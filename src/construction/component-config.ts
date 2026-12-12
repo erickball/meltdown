@@ -23,7 +23,7 @@ import type { ComponentType, StockLine } from '../types';
 import {
   designWallThickness, hxTubeWall, crossVesselWalls, type WallForm,
   maxDesignPressureBar, maxDesignPressureAnyMaterialBar,
-  buildingWalls, buildingSpecOf, maxBuildingDesignPressureBar, maxBuildingDesignPressureAnyBar,
+  buildingWalls, buildingSpecOf, maxBuildingDesignPressureAnyBar, buildingRatingForWall,
 } from '../simulation/wall-sizing';
 import { MATERIALS, DEFAULT_MATERIAL, type StructuralMaterial } from '../simulation/materials';
 
@@ -151,13 +151,22 @@ const BODY_RATING_MAX = codeRatingMax('seamless', 'inner');
 const TUBE_RATING_MAX = codeRatingMax('seamless', 'outer');
 const CROSS_VESSEL_RATING_MAX = Math.min(codeRatingMax('welded', 'outer'), BODY_RATING_MAX);
 const BUILDING_RATING_MAX = Math.floor(maxBuildingDesignPressureAnyBar());
-/** A building dialog figure from the shared wall model, or why there is none. */
+/**
+ * A building dialog figure from the shared wall model, or why there is none.
+ *
+ * Keyed off the WALL THICKNESS, which is the dialog's input: the rating is
+ * derived from it, so reading `p.pressureRating` here would find the field
+ * absent (calculated fields are not collected into the properties) and
+ * silently quote every roof, steel mass and concrete figure at the 4 bar
+ * fallback whatever the user typed.
+ */
 function dialogBuildingFigure(p: Record<string, any>, pick: (w: ReturnType<typeof buildingWalls>) => number, digits: number): string {
   if (!(p.steelFraction > 0)) return 'no steel';
   try {
-    return pick(buildingWalls(buildingSpecOf(p), p.pressureRating ?? 4)).toFixed(digits);
+    const spec = buildingSpecOf(p);
+    return pick(buildingWalls(spec, buildingRatingForWall(spec, p.wallThickness ?? 1.0))).toFixed(digits);
   } catch {
-    return 'too high';
+    return 'too thick';
   }
 }
 // The condenser's own shell formula (wallThickness below): S = 137 MPa, E = 0.85
@@ -1151,11 +1160,28 @@ export const componentDefinitions: Record<string, {
       { name: 'diameter', type: 'number', label: 'Diameter', default: 40, min: 10, max: 80, step: 1, unit: 'm', dependsOn: { field: 'buildingShape', value: 'cylinder' } },
       { name: 'width', type: 'number', label: 'Width', default: 40, min: 10, max: 100, step: 1, unit: 'm', dependsOn: { field: 'buildingShape', value: 'rectangle' } },
       { name: 'length', type: 'number', label: 'Length', default: 40, min: 10, max: 100, step: 1, unit: 'm', dependsOn: { field: 'buildingShape', value: 'rectangle' } },
-      { name: 'pressureRating', type: 'number', label: 'Pressure Rating', default: 4, min: 0.01, max: BUILDING_RATING_MAX, step: 0.5, unit: 'bar',
-        // No steel is reported by validatePressure with its own reason
-        codeLimit: (p) => p.steelFraction > 0 ? maxBuildingDesignPressureBar(buildingSpecOf(p)) : Infinity,
-        help: 'Design pressure (gauge) the walls are sized for. Large dry PWR containments are 3-5 bar; an ordinary building is not a pressure boundary and holds a few hundredths of a bar. ' +
-          'The ceiling is where the wall formulas stop applying: a curved wall more than half its radius thick, or a flat wall more than a quarter of its span. More steel and a cylindrical shape raise it.' },
+      // THICKNESS is the input and the rating follows it, not the other way
+      // round. A shield structure is sized by what it has to stop - gamma and
+      // neutron attenuation, or seismic load - and what it holds is a
+      // consequence. Sizing it from a design pressure instead meant this
+      // dialog could not show, or let you edit, the one figure a user
+      // building to a drawing actually has.
+      { name: 'wallThickness', type: 'number', label: 'Wall Thickness', default: 1.0, min: 0.01, max: 12, step: 0.05, unit: 'm',
+        help: 'Side walls - the thickest panel, for a rectangle. This is the wall the simulation heats, draws and bursts, and it sets the Pressure Rating below. ' +
+          'Reinforced-concrete containments run 1-2 m; a shield structure around a reactor cavity is thicker still, and sized by shielding rather than by pressure. ' +
+          'A wall too thick for the thin-wall formulas to cover is refused - raise the steel fraction or use plate.' },
+      { name: 'pressureRating', type: 'calculated', label: 'Pressure Rating', default: 0, unit: 'bar',
+        help: 'Design pressure (gauge) this wall carries, from its thickness, steel form and steel fraction. Large dry PWR containments are 3-5 bar; an ordinary building is not a pressure boundary and holds a few hundredths of a bar. ' +
+          'Concrete takes no tension, so with no steel the wall has no rating at all however thick it is.',
+        calculate: (p) => {
+          if (!(p.steelFraction > 0)) return 'no steel - carries no pressure';
+          try {
+            return buildingRatingForWall(buildingSpecOf(p), p.wallThickness ?? 1.0).toFixed(2);
+          } catch (e) {
+            return (e as Error).message.replace(/^\[WallSizing\] [^:]*: /, '');
+          }
+        }
+      },
       { name: 'steelForm', type: 'select', label: 'Steel Form', default: 'rebar', options: [
         { value: 'rebar', label: 'Reinforcing bar (reinforced concrete)' },
         { value: 'plate', label: 'Welded plate (steel shell / composite)' },
@@ -1167,10 +1193,6 @@ export const componentDefinitions: Record<string, {
       { name: 'steelFraction', type: 'number', label: 'Steel Fraction', default: 0.04, min: 0, max: 1, step: 0.005,
         help: 'Share of the wall cross-section that is steel; the rest is concrete. Less steel means a thicker wall for the same pressure (the steel area needed is fixed by the pressure; the concrete just surrounds it). ' +
           'Heavily reinforced concrete containments run a few percent; 1 is solid steel.' },
-      { name: 'wallThickness', type: 'calculated', label: 'Wall Thickness', default: 0, unit: 'm',
-        help: 'Side walls, sized from the rating, steel form and fraction (the thickest panel, for a rectangle). This is the wall the simulation heats, draws and bursts.',
-        calculate: (p) => dialogBuildingFigure(p, w => w.wall, 3)
-      },
       { name: 'roofThickness', type: 'calculated', label: 'Dome / Roof Thickness', default: 0, unit: 'm',
         help: 'A cylinder is capped by a hemispherical dome (membrane, half the hoop load); a rectangle by a flat roof slab in bending.',
         calculate: (p) => dialogBuildingFigure(p, w => w.roof, 3)

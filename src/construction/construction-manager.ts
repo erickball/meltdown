@@ -68,7 +68,7 @@ import { orientConnectionByPumpPorts } from './connection-orientation';
 import { hxIsVertical, hasPinnedPortElevations } from './component-properties';
 import { hxShellSideVolume } from '../simulation/hx-bundles';
 import { DEFAULT_TRISO_DEFECT_FRACTION } from '../simulation/triso';
-import { designWallThickness, hxTubeWall, crossVesselWalls, crossVesselInsulation, buildingWalls, buildingSpecOf } from '../simulation/wall-sizing';
+import { designWallThickness, hxTubeWall, crossVesselWalls, crossVesselInsulation, buildingSpecOf, buildingRatingForWall } from '../simulation/wall-sizing';
 import { DEFAULT_MATERIAL } from '../simulation/materials';
 
 /**
@@ -1937,10 +1937,12 @@ export class ConstructionManager {
           diameter: shape === 'cylinder' ? diameter : undefined,
           width: shape === 'rectangle' ? buildingWidth : undefined,
           length: shape === 'rectangle' ? buildingLength : undefined,
-          wallThickness: 0,  // sized from the rating below (wall-sizing.ts buildingWalls)
+          // Thickness is the input; the rating is derived from it below, once
+          // steelFraction and steelForm are on the component to derive with
+          wallThickness: props.wallThickness ?? 1.0,
           steelFraction: props.steelFraction ?? 0.04,
           steelForm: (props.steelForm ?? 'rebar') as 'plate' | 'rebar',
-          pressureRating: props.pressureRating ?? 4,  // Default 4 bar for containment
+          pressureRating: 0,
           fillLevel: (props.initialLevel ?? 0) / 100,
           ports: buildingPorts,
           fluid: buildingFluid,
@@ -1949,9 +1951,10 @@ export class ConstructionManager {
 
         (building as any).nqa1 = props.nqa1 ?? true;
         if (props.material) (building as any).material = props.material;
-        building.wallThickness = buildingWalls(buildingSpecOf(building), building.pressureRating).wall;
+        building.pressureRating = buildingRatingForWall(buildingSpecOf(building), building.wallThickness);
         this.plantState.components.set(id, building as any);
-        console.log(`[Construction] Created building: ${shape}, ${buildingHeight}m tall, ${props.pressureRating ?? 4} bar rating`);
+        console.log(`[Construction] Created building: ${shape}, ${buildingHeight}m tall, ` +
+          `${building.wallThickness.toFixed(2)} m wall -> ${building.pressureRating.toFixed(2)} bar rating`);
 
         // Capture existing components that fall within this building's footprint
         this.deriveBuildingContainment(id);
@@ -4185,8 +4188,12 @@ export class ConstructionManager {
       if (properties.width !== undefined) component.width = properties.width;
       if (properties.steelFraction !== undefined) component.steelFraction = properties.steelFraction;
       if (properties.steelForm !== undefined) component.steelForm = properties.steelForm;
-      // The stored wall follows whatever it is sized from
-      component.wallThickness = buildingWalls(buildingSpecOf(component), component.pressureRating ?? 0).wall;
+      // The rating follows the wall, not the other way round: the thickness
+      // is what the dialog edits, so it is the stored authority and this
+      // keeps pressureRating (which the factory sizes burst from) in step
+      if (properties.wallThickness !== undefined) component.wallThickness = properties.wallThickness;
+      component.pressureRating =
+        buildingRatingForWall(buildingSpecOf(component), component.wallThickness);
       if (properties.buildingShape !== undefined || properties.diameter !== undefined ||
           properties.width !== undefined || properties.length !== undefined ||
           properties.height !== undefined) {

@@ -780,9 +780,20 @@ export class BurstCheckOperator implements ConstraintOperator {
     const thresholdLabel = burstState.isMeltThrough ? 'melt-through'
       : burstState.isCreepRupture ? 'creep-weakened'
       : isCollapse ? 'collapse' : 'burst';
+    // A building face failing is not a pipe break: a ceiling slab coming down
+    // lands on whatever is under it. None of that is modelled - no debris, no
+    // impact on the vessel, the cooling panels or the rod drives, and no
+    // severing of the lines that cross the face. Say so where it happens,
+    // because the run will otherwise carry on looking orderly and a reader
+    // would be entitled to assume the consequences were in there.
+    const faceNote = burstState.burstFace
+      ? ` - its ${burstState.burstFace} gave way. NOTE: structural debris and ` +
+        `damage to anything behind that face (vessel, cooling panels, rod drives, ` +
+        `lines crossing it) are NOT modelled`
+      : '';
     state.pendingEvents.push({
       type: 'component-burst',
-      message: `LOCA: ${burstState.componentLabel} ${failureType}${elevationStr} at ${(pressure / 1e5).toFixed(1)} bar differential (${thresholdLabel} threshold: ${(thresholdPressure / 1e5).toFixed(1)} bar)`,
+      message: `LOCA: ${burstState.componentLabel} ${failureType}${elevationStr} at ${(pressure / 1e5).toFixed(1)} bar differential (${thresholdLabel} threshold: ${(thresholdPressure / 1e5).toFixed(1)} bar)${faceNote}`,
       data: {
         nodeId: burstState.nodeId,
         componentId: burstState.componentId,
