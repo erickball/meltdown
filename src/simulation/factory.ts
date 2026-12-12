@@ -1702,8 +1702,31 @@ export function createSimulationFromPlant(plantStateIn: PlantState): SimulationS
               TMean3, rho3, CP_STEAM, waterThermalConductivity(TMean3, rho3),
               w / shFlowArea, shBore);
             const hA3 = h3.full * A3;
-            const thetaBar3 = hA3 / (2 * w * CP_STEAM + hA3);
-            const Tm3 = sat.T + (TMean3 - sat.T) / thetaBar3;
+            // THE SUPERHEATER WALL RAMPS, for the same reason the economizer's
+            // does (see below) and with more riding on it. The steam section's
+            // SHAPE is marched off this metal (marchSteamStreams), and the
+            // outlet temperature the plant publishes - what a feed controller
+            // on otsg-outlet-temperature senses - is the LAST POINT of that
+            // march. Steam cannot leave hotter than the wall it last touched,
+            // so a flat seed caps the outlet at the wall however much energy
+            // the section stores: a bundle seeded for 565 C steam published
+            // 465 C from its first evaluation, because 465 C was the flat wall
+            // that reproduced the section's MEAN. That handed the feed loop a
+            // 100 K error at t=0 on a plant that was supposed to start at its
+            // design point, and the recovery took an hour of plant time.
+            //
+            // Same construction as the economizer: the steam's own linear rise
+            // from saturation to the design outlet, with a constant film drop
+            // above it. Its mean is TMean3 + dTFilm3, a few kelvin off the flat
+            // wall it replaces, so the pin still reproduces the partition this
+            // was built at - what changes is that the metal at the steam end is
+            // now hot enough to hand over the steam the design point asks for.
+            const shOut = superheatedStateAtPT(P, init.TSteamK);
+            const Q3 = w * (shOut.u + P * shOut.v - sat.h_g);
+            const dTFilm3 = Q3 / hA3;
+            const TWall3At = (s: number) =>
+              sat.T + (init.TSteamK - sat.T) *
+                Math.min(1, Math.max(0, (s - (init.L1 + L2)) / init.L3)) + dTFilm3;
             // THE ECONOMIZER WALL RAMPS, and it has to: the section's SHAPE is
             // read off this metal (marchLiquidStreams, fitLiquidShape), so a
             // flat seed hands the closure a uniform profile, the ledger starts
@@ -1742,7 +1765,8 @@ export function createSimulationFromPlant(plantStateIn: PlantState): SimulationS
               const [o1, o2, o3] = seedOv[k];
               // The economizer's own wall at this zone's mid-height, so the
               // ramp is sampled where the zone is rather than at its edge.
-              const T = (o1 * TWall1At((k + 0.5) / nZones) + o2 * Tm2 + o3 * Tm3) / (o1 + o2 + o3);
+              const T = (o1 * TWall1At((k + 0.5) / nZones) + o2 * Tm2 +
+                o3 * TWall3At((k + 0.5) / nZones)) / (o1 + o2 + o3);
               state.thermalNodes.get(mid)!.temperature = T;
               return T;
             });
@@ -1774,8 +1798,10 @@ export function createSimulationFromPlant(plantStateIn: PlantState): SimulationS
               `(${(100 * init.L1).toFixed(0)}/${(100 * L2).toFixed(0)}/${(100 * init.L3).toFixed(0)}% by length), ` +
               `steam to ${(init.TSteamK - 273.15).toFixed(0)} C, walls ` +
               `${(TWall1At(0) - 273.15).toFixed(0)}-${(TWall1At(init.L1) - 273.15).toFixed(0)}/` +
-              `${(Tm2 - 273.15).toFixed(0)}/${(Tm3 - 273.15).toFixed(0)} C ` +
-              `for ${(Q1 / 1e6).toFixed(0)}/${(Q2 / 1e6).toFixed(0)} MW at ${w.toFixed(0)} kg/s; ` +
+              `${(Tm2 - 273.15).toFixed(0)}/` +
+              `${(TWall3At(init.L1 + L2) - 273.15).toFixed(0)}-${(TWall3At(1) - 273.15).toFixed(0)} C ` +
+              `for ${(Q1 / 1e6).toFixed(0)}/${(Q2 / 1e6).toFixed(0)}/${(Q3 / 1e6).toFixed(0)} MW ` +
+              `at ${w.toFixed(0)} kg/s; ` +
               `economizer profile ${(seedProfile.uCold / 1e3).toFixed(0)} -> ` +
               `${(seedProfile.uHot / 1e3).toFixed(0)} kJ/kg, mean ${(u1b / 1e3).toFixed(0)} ` +
               `(feed ${(uFeed / 1e3).toFixed(0)}), vRatio ${seedProfile.vRatio.toFixed(4)}`);
