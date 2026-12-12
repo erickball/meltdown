@@ -75,18 +75,39 @@
  * operator is taking out of the bed, and the cone drawn on the floor is the
  * cone the heap's cooling is computed from.
  *
- * NOT MODELLED (on the todo list): the bed's coolant volume growing as it
- * drains (the flow node's volume is fixed); heat CONDUCTED into the floor the
- * heap stands on (the floor does block the draught, which is why the gas has
- * to enter through the sloping surface); view factors within the room, so the
- * heap radiates to an area-weighted enclosure rather than to each surface it
- * can actually see; participating media, so steam, CO and CO2 in the room do
- * not absorb any of that radiation; the OXYGEN cascading down the shells the
- * way the heat does (the total is bounded - see heapOxidantReachFraction -
- * but which shell gets the oxygen is not sequenced); TRISO particle damage at
- * the heap's own temperature (the particle damage integral belongs to the
- * core's kernels, and spilled particles share it); room volume taken up by
- * the heap.
+ * NOT MODELLED (on the todo list):
+ *  - heat CONDUCTED into the floor the heap stands on. The floor does block
+ *    the draught, which is why the gas has to enter through the sloping
+ *    surface, but it takes no heat - so the concrete under a pile cannot
+ *    degrade, which is the first thing that would. Needs a decision first:
+ *    MCCI already models concrete attack as an ablation front from the debris
+ *    node with no concrete thermal node, and a second concrete model would be
+ *    exactly the duplication the pebble-bed conductivity was just collapsed to
+ *    avoid.
+ *  - the bed's coolant volume growing as it drains, and room volume taken up
+ *    by the heap. These are one mechanism - solid displacing fluid - and NOT
+ *    the easy fix they look: `node.volume` is read directly as the fluid
+ *    volume in ~100 places, including the pressure solver and the OTSG, so it
+ *    needs a nodeFluidVolume() migration of its own.
+ *  - participating media. Steam, CO and CO2 all absorb in the infrared and a
+ *    fire makes all three, so a smoke-filled room should intercept some of
+ *    the heap's radiation; none of it does. (Soot specifically is NOT the
+ *    gap: graphite oxidation goes straight to CO/CO2 with no pyrolysis, so it
+ *    makes no soot. Entrained graphite fines would radiate, but fines
+ *    production is not modelled either.)
+ *  - view factors within the room: the heap radiates to one area-weighted
+ *    enclosure rather than to each surface it can see. A deliberate choice,
+ *    not an oversight - the enclosure is taken as all wall.
+ *  - the oxidant's penetration depth uses the gas-film sink alone, not the
+ *    film in series with the reaction kinetics. Below about 1200 K the
+ *    kinetics are the slower step, so the real sink is weaker and oxygen
+ *    reaches FURTHER in than heapOxidantReachFraction says.
+ *
+ * Done since this list was last written, in case the history is confusing:
+ * the oxygen DOES now deplete shell by shell (heapOxidantReachFraction), and
+ * spilled TRISO particles DO now age on their own damage integral at their own
+ * temperature (FissionProductReleaseOperator). What is still shared there is
+ * the fission-product INVENTORY, not the damage.
  */
 
 import {
