@@ -5924,8 +5924,32 @@ function createWallThermalNodes(plantState: PlantState, state: SimulationState):
         if (policy !== 'all') continue;
         const wall = wallOf(id, component);
         if (!wall) continue;
-        // Body ~ cylinder 2 diameters long
-        area = Math.PI * wall.innerDiameter * (2 * wall.innerDiameter);
+        // Body ~ a cylinder two diameters long, sized to ENCLOSE THE NODE'S
+        // OWN VOLUME rather than its bore.
+        //
+        // Taking the bore instead made the metal enclose a fraction of the
+        // gas it is supposed to be in contact with: a relief valve with a
+        // 0.1 m bore and a 0.14 m3 body got pi*D*2D = 0.063 m2 of wall, where
+        // a cavity of that volume has at least 1.3 m2 of surface. The wall
+        // came out at 1.1 kg - a 70 bar valve weighing as much as a brick -
+        // and a helium circulator with 15.25 m3 of gas got a casing enclosing
+        // 0.93 m3 of it.
+        //
+        // That is not a cosmetic error. These nodes exist to give the fluid
+        // thermal inertia, and the valve's wall came to 0.27 TIMES its gas's
+        // heat capacity where every vessel on the same circuit is 57 to 581
+        // times. During a primary blowdown that one node had nothing holding
+        // its temperature up, so it followed the gas down the isentropic curve
+        // on its own and grazed the water model's 150 K floor, which stopped
+        // the run. Nothing was wrong with the floor or with the blowdown.
+        //
+        // For a cylinder of volume V with length = 2D: V = pi D^3 / 2, and
+        // the lateral plus end area is 2.5 pi D^2.
+        const bodyV = state.flowNodes.get(id)?.volume ?? 0;
+        const bodyD = bodyV > 0 ? Math.cbrt(2 * bodyV / Math.PI) : 0;
+        area = bodyD > 0
+          ? 2.5 * Math.PI * bodyD * bodyD
+          : Math.PI * wall.innerDiameter * (2 * wall.innerDiameter);
         thickness = wall.thickness;
         break;
       }
