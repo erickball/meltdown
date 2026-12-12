@@ -1856,8 +1856,34 @@ export interface PressureSolverConfig {
    *  (mass and donor-cell energy transport plus the measured source), and the
    *  stiffest candidate wins - so any regime the node can land in is covered
    *  with no phase test and no constants. Costs one EOS evaluation per node
-   *  per solve. EXPERIMENTAL - default off (see the dome-resolve experiment
-   *  in docs/semi-implicit-flow-solver-plan.md). */
+   *  per solve.
+   *
+   *  ON BY DEFAULT since 2026-11-19. It was added experimental and off, for
+   *  the failure its own comment predicts: "a vapour or gas node that this
+   *  step floods solid keeps its soft gamma*P pricing and overfills exactly
+   *  as the hypothesis says". That is not hypothetical - it is what ends
+   *  every long Xe-100 DLOFC. A feedwater isolation valve floods solid while
+   *  priced on the soft vapour response, takes a 12% liquid over-fill in a
+   *  step, reads 1151 bar out of the tables, and ruptures at a threshold of
+   *  696 bar - a LOCA manufactured by the compliance, which then drains both
+   *  SG tube bundles and lets 199 mol of building air into the secondary.
+   *  See docs/otsg-dryout-tangent-failure.md 10.
+   *
+   *  Measured on turning it on, over the DLOFC window that manufactures the
+   *  LOCA: step rejections fall from 29% to 0.18% (84 of 47,240) and
+   *  throughput from 6.3x to 17.5x real time, with the tube bundles holding
+   *  their 3000 kg instead of emptying and no air entering at all. One EOS
+   *  evaluation per node per solve buys all of that.
+   *
+   *  DO NOT EXPECT A TEST-SUITE SPEEDUP FROM IT. On the branch where this was
+   *  first turned on the whole suite went 111 s -> 35 s, which is where the
+   *  '3.2x' in the original commit subject came from. That does NOT reproduce
+   *  here: re-measured on this branch the suite is 167 s before and 168 s
+   *  after, with no individual test moving by more than 3 s and the summed
+   *  CPU going 810 s -> 798 s, i.e. inside the noise. The suite that showed
+   *  the speedup was a different 36-test suite whose long pole was a case
+   *  this fixes; this one is dominated by tests the compliance does not
+   *  touch. The justification here is the over-fill, not the clock. */
   eosSecantCompliance?: boolean;
   /** Arriving flows carry their energy excess into the closure IN the step,
    *  for the gas's share of the receiving node.
@@ -1901,7 +1927,7 @@ export const DEFAULT_PRESSURE_SOLVER_CONFIG: PressureSolverConfig = {
   energyCompliance: true,
   implicitAdvection: false,
   outerResolve: false,
-  eosSecantCompliance: false,
+  eosSecantCompliance: true,
   implicitArrivalEnergy: true,
   donorRepick: true,
 };

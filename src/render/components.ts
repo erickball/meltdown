@@ -6038,8 +6038,11 @@ export function renderBuildingFrontEdge(
       ctx.stroke();
     }
   } else {
-    const halfW = (building.width || 40) / 2;
-    const halfD = (building.length || 40) / 2;
+    // The near run sits OUTSIDE the cavity, like the rest of the shell in
+    // renderBuilding: its centreline is half a wall out from the cavity face,
+    // so a stroke of the wall's thickness fills cavity face to outer face.
+    const halfW = (building.width || 40) / 2 + thicknessM / 2;
+    const halfD = (building.length || 40) / 2 + thicknessM / 2;
     const frontLeft = worldToScreenFn({ x: pos.x - halfW, y: pos.y - halfD }, 0);
     const frontRight = worldToScreenFn({ x: pos.x + halfW, y: pos.y - halfD }, 0);
     if (frontLeft.scale > 0 && frontRight.scale > 0) {
@@ -6080,7 +6083,8 @@ function renderBuilding(
   const wallColorStr = `rgb(${wallColor.r}, ${wallColor.g}, ${wallColor.b})`;
   const wallHighlightStr = `rgb(${Math.min(255, wallColor.r + 30)}, ${Math.min(255, wallColor.g + 30)}, ${Math.min(255, wallColor.b + 30)})`;
 
-  const wallPx = Math.max(2, buildingWallThicknessM(building) * view.zoom);
+  const wallM = buildingWallThicknessM(building);
+  const wallPx = Math.max(2, wallM * view.zoom);
 
   // In isometric mode with perspective, use worldToScreenFn to properly position
   // the back wall in world-Y space (farther away = higher on screen, smaller)
@@ -6174,14 +6178,25 @@ function renderBuilding(
         ctx.stroke();
       }
     } else {
-      // Project corners at ground level (elevation = 0) for footprint
-      const frontLeft = worldToScreenFn({ x: pos.x - halfW, y: pos.y - halfD }, 0);
-      const frontRight = worldToScreenFn({ x: pos.x + halfW, y: pos.y - halfD }, 0);
-      const backLeft = worldToScreenFn({ x: pos.x - halfW, y: pos.y + halfD }, 0);
-      const backRight = worldToScreenFn({ x: pos.x + halfW, y: pos.y + halfD }, 0);
+      // width/length/height are the CLEAR cavity - the free volume the
+      // simulation fills (factory.ts sizes the building node from w*l*h). The
+      // concrete sits OUTSIDE that, so the envelope drawn here is the cavity
+      // grown by the wall on each side and over the roof. The basemat is below
+      // grade, so the floor stays on the ground line. Where two cavities abut,
+      // their bands overlap on screen rather than each carving a half wall out
+      // of its own room - one thickness per building is the model, and the
+      // overlap is what that costs at a shared wall.
+      const t = wallM;
+      const outW = halfW + t;
+      const outD = halfD + t;
 
-      // Back wall extends from ground (elevation 0) to building height
-      const backLeftTop = worldToScreenFn({ x: pos.x - halfW, y: pos.y + halfD }, height);
+      // Project corners at ground level (elevation = 0) for footprint
+      const frontLeft = worldToScreenFn({ x: pos.x - outW, y: pos.y - outD }, 0);
+      const backLeft = worldToScreenFn({ x: pos.x - outW, y: pos.y + outD }, 0);
+      const backRight = worldToScreenFn({ x: pos.x + outW, y: pos.y + outD }, 0);
+
+      // Back wall extends from ground (elevation 0) to the top of the roof
+      const backLeftTop = worldToScreenFn({ x: pos.x - outW, y: pos.y + outD }, height + t);
 
       // Back wall dimensions in screen space
       const backWallWidth = backRight.pos.x - backLeft.pos.x;
@@ -6192,12 +6207,16 @@ function renderBuilding(
       ctx.fillStyle = wallColorAlpha;
       ctx.fillRect(backLeft.pos.x, backLeftTop.pos.y, backWallWidth, backWallHeight);
 
-      // Inner area
-      const wallPxScaled = wallPx * backLeft.scale;
-      const innerX = backLeft.pos.x + wallPxScaled;
-      const innerY = backLeftTop.pos.y + wallPxScaled;
-      const innerW = backWallWidth - wallPxScaled * 2;
-      const innerH = backWallHeight - wallPxScaled * 2;
+      // Inner area: the cavity itself, taken from the projection of its own
+      // corners on the back face rather than by insetting the envelope, so the
+      // room on screen is the room the simulation fills at any camera angle.
+      const cavityLeft = worldToScreenFn({ x: pos.x - halfW, y: pos.y + halfD }, 0);
+      const cavityRight = worldToScreenFn({ x: pos.x + halfW, y: pos.y + halfD }, 0);
+      const cavityTop = worldToScreenFn({ x: pos.x - halfW, y: pos.y + halfD }, height);
+      const innerX = cavityLeft.pos.x;
+      const innerY = cavityTop.pos.y;
+      const innerW = cavityRight.pos.x - cavityLeft.pos.x;
+      const innerH = cavityLeft.pos.y - cavityTop.pos.y;
 
       if (building.fluid) {
         const liquidFraction = getLiquidFraction(building, building.fluid, isSimulating);
@@ -6216,29 +6235,34 @@ function renderBuilding(
       ctx.lineWidth = 1;
       ctx.strokeRect(backLeft.pos.x, backLeftTop.pos.y, backWallWidth, backWallHeight);
 
-      // Draw wall outline on footprint
+      // Footprint wall, traced along the MID-wall line so that a stroke of the
+      // wall's own thickness lands between the cavity and the envelope above.
+      const midW = halfW + t / 2;
+      const midD = halfD + t / 2;
+      const mid = (sx: number, sy: number) =>
+        worldToScreenFn({ x: pos.x + sx * midW, y: pos.y + sy * midD }, 0).pos;
       ctx.strokeStyle = wallColorStr;
       ctx.lineWidth = Math.max(2, wallPx * frontLeft.scale);
       ctx.beginPath();
-      ctx.moveTo(frontLeft.pos.x, frontLeft.pos.y);
-      ctx.lineTo(frontRight.pos.x, frontRight.pos.y);
-      ctx.lineTo(backRight.pos.x, backRight.pos.y);
-      ctx.lineTo(backLeft.pos.x, backLeft.pos.y);
+      ctx.moveTo(mid(-1, -1).x, mid(-1, -1).y);
+      ctx.lineTo(mid(1, -1).x, mid(1, -1).y);
+      ctx.lineTo(mid(1, 1).x, mid(1, 1).y);
+      ctx.lineTo(mid(-1, 1).x, mid(-1, 1).y);
       ctx.closePath();
       ctx.stroke();
     }
 
     ctx.restore();
   } else {
-    // Non-isometric (2D) fallback - just draw like a tank
-    const w = faceWidth * view.zoom;
-    const h = height * view.zoom;
+    // Non-isometric (2D) fallback - just draw like a tank. The cavity is the
+    // stored size and the concrete goes outside it, as in the 2.5D path above.
+    const innerW = faceWidth * view.zoom;
+    const innerH = height * view.zoom;
+    const w = innerW + wallPx * 2;
+    const h = innerH + wallPx * 2;
 
     ctx.fillStyle = wallColorStr;
     ctx.fillRect(-w / 2, -h / 2, w, h);
-
-    const innerW = w - wallPx * 2;
-    const innerH = h - wallPx * 2;
 
     if (building.fluid) {
       const liquidFraction = getLiquidFraction(building, building.fluid, isSimulating);
