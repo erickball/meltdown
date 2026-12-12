@@ -142,7 +142,7 @@ function acousticSpectrum(state: SimulationState, label: string, restrict?: Set<
   // Symmetrize: M = C^-1/2 K C^-1/2, eigenvalues = omega^2
   const M = Kmat.map((row, i) => row.map((v, j) => v / Math.sqrt(C[i] * C[j])));
   const { values, vectors } = jacobiEigen(M);
-  const order = values.map((v, i) => i).sort((a, b) => values[a] - values[b]);
+  const order = values.map((_, i) => i).sort((a, b) => values[a] - values[b]);
   console.log(`\nacoustic spectrum (${label}, ${n} nodes, undamped):`);
   let shown = 0;
   for (const k of order) {

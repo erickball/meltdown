@@ -13,7 +13,8 @@ import * as path from 'path';
 import { fileURLToPath } from 'url';
 import { buildSimFromFile } from './lib/sim-harness';
 import { creepRuptureTime } from '../src/simulation/operators/burst-operator';
-import { MATERIALS } from '../src/simulation/materials';
+import { MATERIALS, DEFAULT_MATERIAL } from '../src/simulation/materials';
+import type { BurstState } from '../src/simulation/types';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const out = (s: string) => process.stdout.write(s + '\n');
@@ -36,7 +37,8 @@ function fmtLife(s: number): string {
 }
 
 const sim = buildSimFromFile(preset);
-const states = [...(sim.state.burstStates ?? new Map()).values()].filter(b => b.componentId === compId);
+const states = [...(sim.state.burstStates ?? new Map<string, BurstState>()).values()]
+  .filter(b => b.componentId === compId);
 if (states.length === 0) throw new Error(`no burst state for '${compId}' in ${path.basename(preset)}`);
 
 for (const b of states) {
@@ -46,7 +48,9 @@ for (const b of states) {
   const pressures = process.env.PRESSURES
     ? process.env.PRESSURES.split(',').map(Number)
     : [Math.round(P0 / 1e4) / 10, 1];
-  const m = MATERIALS[b.material];
+  // Same fallback creepRuptureTime applies to an unset material, so the
+  // labelled material and the quoted life cannot disagree.
+  const m = MATERIALS[b.material ?? DEFAULT_MATERIAL];
   out(`${path.basename(preset)} ${b.componentLabel} [${b.nodeId}]  ${m.label}  rated ${(b.designPressure / 1e5).toFixed(0)} bar` +
     `  burst ${(b.burstPressure / 1e5).toFixed(0)} bar (strength x${b.strengthFactor.toFixed(3)})`);
   out('  wall T   ' + pressures.map(p => `${p} bar (s=${(p * 1e5 / b.burstPressure).toFixed(3)})`.padStart(22)).join(''));

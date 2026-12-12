@@ -15,8 +15,6 @@ import {
   SimulationState,
   FlowNode,
   ThermalNode,
-  createGasComposition,
-  totalMoles,
   emptyGasComposition,
 } from '../src/simulation/index.js';
 import { CladdingOxidationRateOperator } from '../src/simulation/operators/rate-operators.js';
@@ -75,6 +73,7 @@ function createTestState(
       pumps: new Map(),
       valves: new Map(),
       checkValves: new Map(),
+      controllers: new Map(),
     },
   };
 }

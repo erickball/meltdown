@@ -6,7 +6,7 @@
  * Usage: npx tsx scripts/probe-slow-holds.ts <preset.json> <seconds> <slow|ref> [every] [snapIn] [snapOut] [snapAt]
  */
 import * as fs from 'fs';
-import { buildSimFromFile } from './lib/sim-harness';
+import { buildSimFromFile, type AdvanceResult } from './lib/sim-harness';
 import { serializeSimulationState, deserializeSimulationState } from '../src/simulation/serialization';
 import { SlowModeController } from '../src/simulation/slow-mode';
 
@@ -29,7 +29,7 @@ const sense = (id: string) => {
   return (sim.state.flowNodes.get(nodeId)?.fluid.pressure ?? NaN) / 1e5;
 };
 while (sim.state.time < end) {
-  const r = slow ? slow.advance(sim.solver, sim.state, 0.5) : sim.solver.advance(sim.state, 0.5);
+  const r: AdvanceResult = slow ? slow.advance(sim.solver, sim.state, 0.5) : sim.solver.advance(sim.state, 0.5);
   sim.state = r.state;
   sim.state.pendingEvents = [];
   steps += r.metrics?.subcycleCount ?? 0;

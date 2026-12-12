@@ -131,4 +131,4 @@ test('The end caps conduct between the shells axially, not radially', () => {
   }
 });
 
-report();
+report('Core Reflector Segmentation');

@@ -77,3 +77,7 @@ for (const Tq of [500, 620, 700, 773, 850, 1000]) {
     : tau > 3600 ? `${(tau / 3600).toFixed(1)} h` : `${tau.toFixed(2)} s`;
   console.log(`    T=${Tq.toString().padStart(4)}  lambda=${l.toExponential(2).padStart(10)} /s   e-fold ${s}`);
 }
+
+// This script imports nothing; the empty export keeps its top-level names out
+// of the global scope, where they would collide with the other such scripts.
+export {};

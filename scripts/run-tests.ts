@@ -6,6 +6,9 @@
  *   npx tsx scripts/run-tests.ts --jobs 4   at most 4 at once (default: cores - 2, at most 12)
  *   npx tsx scripts/run-tests.ts flow pump  only tests whose file name contains one of these words
  *
+ * Every run starts with tsc over src and over scripts (see typecheck below)
+ * and runs no test if that fails. NO_TYPECHECK=1 skips it.
+ *
  * Each test is its own process, so they cannot share state; none writes
  * files. A test's output is printed only if it fails (the last 60 lines),
  * so a run reads as one line per test with its wall time. The exit code is
@@ -112,8 +115,42 @@ function run(t: TestDef): Promise<Result> {
   });
 }
 
+/**
+ * tsc over src and over scripts, before any test runs. The tests go through
+ * tsx, which STRIPS the types without checking them, so without this a script
+ * can read a field that no longer exists and get undefined (and then NaN)
+ * where a compiler would have stopped it. ~5 s against a 6-minute run.
+ *
+ * Skipped by NO_TYPECHECK=1, for the case where a test has to be run against
+ * a tree that is mid-edit somewhere else.
+ */
+async function typecheck(): Promise<boolean> {
+  if (process.env.NO_TYPECHECK === '1') return true;
+  const t0 = performance.now();
+  const projects = ['tsconfig.json', 'scripts/tsconfig.json'];
+  let ok = true;
+  for (const p of projects) {
+    const out = await new Promise<{ code: number; text: string }>(resolve => {
+      // shell: true so `npx` resolves on Windows (npx.cmd), as in run() below
+      const child = spawn('npx', ['tsc', '-p', p], { shell: true });
+      let text = '';
+      child.stdout.on('data', (b: Buffer) => { text += b.toString(); });
+      child.stderr.on('data', (b: Buffer) => { text += b.toString(); });
+      child.on('close', code => resolve({ code: code ?? 1, text }));
+    });
+    if (out.code !== 0) { ok = false; console.log(out.text.trimEnd()); }
+  }
+  const seconds = (performance.now() - t0) / 1000;
+  console.log(`${ok ? '\x1b[32mpass\x1b[0m' : '\x1b[31mFAIL\x1b[0m'} ${seconds.toFixed(0).padStart(5)} s  typecheck (src + scripts)`);
+  return ok;
+}
+
 async function main() {
   const wall0 = performance.now();
+  if (!await typecheck()) {
+    console.log('\n\x1b[31mtypecheck FAILED\x1b[0m - no tests run');
+    process.exit(1);
+  }
   console.log(`${selected.length} test${selected.length > 1 ? 's' : ''}${fast ? ' (fast set)' : ''}, ${jobs} at a time`);
   // the long tests first, so the run is not left waiting on one at the end
   const queue = [...selected.filter(t => !t.fast), ...selected.filter(t => t.fast)];

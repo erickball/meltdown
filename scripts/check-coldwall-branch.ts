@@ -45,7 +45,6 @@ interface Census {
   hits: number;
   samples: number;
   maxSubcooling: number;
-  maxPhaseChange: number;
   firstHit: number;      // s
   // Everything below is snapshotted at the SAME sample - the one where this
   // surface was moving the most heat - so the columns compose. Mixing a peak

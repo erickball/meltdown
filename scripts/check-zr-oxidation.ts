@@ -24,7 +24,6 @@ function kAir(T: number): number {
 // 4.16 m tall - the geometry factory.ts derives from the pool component.
 const ROD_COUNT = 250 * 264;
 const ROD_D = 0.0095;
-const CLAD_T = 0.0006;
 const ACTIVE_H = 3.66;
 const AREA = Math.PI * ROD_D * ACTIVE_H * ROD_COUNT;   // m2
 const ZR_RHO = 6500, ZR_M = 0.09122;
@@ -73,3 +72,7 @@ for (const [label, pO2] of [['air', 21000], ['half-spent air', 10000], ['2% O2',
   console.log(`transport ceiling in ${label}: ${(molO2 * 1096e3 / 1e6).toFixed(1)} MW ` +
     `(${molO2.toFixed(0)} mol O2/s)`);
 }
+
+// This script imports nothing; the empty export keeps its top-level names out
+// of the global scope, where they would collide with the other such scripts.
+export {};

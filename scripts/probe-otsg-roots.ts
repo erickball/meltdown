@@ -68,8 +68,10 @@ for (let i = 0; i < Math.round(seconds / 0.1); i++) {
     const node = sim.state.flowNodes.get(TUBE);
     if (!node || !(node.fluid.mass > 0)) continue;
     const cfg: any = node.otsg;
-    let water, flows;
-    try { water = tubeWaterState(node); flows = classifyOtsgFlows(sim.state, TUBE, node, node.fluid.pressure); }
+    let water;
+    // The classify call is a guard, not a result: a tick it throws on is a
+    // tick this scan cannot read, same as one tubeWaterState throws on.
+    try { water = tubeWaterState(node); classifyOtsgFlows(sim.state, TUBE, node, node.fluid.pressure); }
     catch { continue; }
     const V = node.volume;
     const P0 = Math.max(1e5, water.pressure);

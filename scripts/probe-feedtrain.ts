@@ -49,7 +49,6 @@ function line(state: SimulationState) {
   const fwhShell = node(state, 'fwh-1-shell');
   const sg = node(state, 'hx-1-tube');
   const pump = state.components.pumps.get('fw-pump-1');
-  const cv = state.components.valves.get('val-fwcv-1');
   const bv = state.components.valves.get('val-bleed-1');
   const dv = state.components.valves.get('val-fwhdr-1');
   const drain = conn(state, 'flow-fwh-1-val-fwhdr-1');

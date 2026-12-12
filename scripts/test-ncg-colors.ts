@@ -7,14 +7,12 @@
 import {
   emptyGasComposition,
   totalMoles,
-  R_GAS,
   GasComposition,
 } from '../src/simulation/gas-properties.js';
 import {
   getNcgVisualization,
   isApproximatelyAir,
   getAirColor,
-  rgbToString,
 } from '../src/render/colors.js';
 import { Fluid } from '../src/types.js';
 
@@ -272,7 +270,6 @@ console.log('Test 7: Two-phase with NCG (should show NCG in vapor space)');
 console.log('Test 8: Air + 5% H₂ (should show pixelated display with Air + H₂)');
 {
   const T = 400;
-  const P_steam = 0.01 * 1e5;
   // Air is 0.78 N₂ + 0.21 O₂, plus 5% H₂
   // Scale air down: 0.95 * 0.78 = 0.741, 0.95 * 0.21 = 0.1995
   const ncg = createNcgFromPressures({ N2: 0.741, O2: 0.1995, H2: 0.05 }, T);

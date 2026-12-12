@@ -29,7 +29,7 @@
 
 import { buildSim, run, test, assert, assertBetween, report } from './lib/sim-harness';
 import { GAS_PROPERTIES, R_GAS } from '../src/simulation/gas-properties';
-import type { PlantComponent, PlantConnection } from '../src/types';
+import type { PlantComponent, Connection } from '../src/types';
 import type { SimulationState } from '../src/simulation/types';
 
 // ============================================================================
@@ -106,7 +106,7 @@ function heTank(id: string, volume: number, P_He_bar: number): [string, PlantCom
  * keeps the throat sonic throughout and lets the analytic solution apply.
  */
 function blowdownRig(resistanceCoeff: number, area = A_HOLE) {
-  const conn: PlantConnection = {
+  const conn: Connection = {
     fromComponentId: 'hp', fromPortId: 'hp-top',
     toComponentId: 'dump', toPortId: 'dump-top',
     flowArea: area, length: 0.5, resistanceCoeff,
@@ -115,7 +115,7 @@ function blowdownRig(resistanceCoeff: number, area = A_HOLE) {
     // flux - this rig is about the compressibility factor, not about which
     // vena-contracta coefficient a given break geometry deserves.
     breakDischargeCoeff: 1.0,
-  } as unknown as PlantConnection;
+  };
   return buildSim([heTank('hp', V_TANK, P0 / 1e5), heTank('dump', 20000, 0.02)], [conn]);
 }
 
@@ -208,13 +208,13 @@ test('Blowdown: stays choked, then unchokes at the critical ratio', () => {
 test('Blowdown: subsonic pressure ratio is resistance-limited, not sonic', () => {
   // Same orifice, only 1.2x pressure ratio - well above critical, so the
   // throat is NOT sonic and friction legitimately sets the flow.
-  const conn: PlantConnection = {
+  const conn: Connection = {
     fromComponentId: 'hp', fromPortId: 'hp-top',
     toComponentId: 'dump', toPortId: 'dump-top',
     flowArea: A_HOLE, length: 0.5, resistanceCoeff: 1.5,
     fromElevation: 2, toElevation: 2,
     breakDischargeCoeff: 1.0,
-  } as unknown as PlantConnection;
+  };
   const sim = buildSim([heTank('hp', V_TANK, 12), heTank('dump', 20000, 10)], [conn]);
   run(sim, 0.25);
   const c = sim.state.flowConnections.find(x => x.id === 'flow-hp-dump')!;

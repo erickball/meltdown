@@ -38,7 +38,7 @@ const state = (): SimulationState => quiet(() => buildSimFromFile(PRESET).state)
 {
   const s = state();
   let checked = 0;
-  for (const [, b] of s.burstStates ?? new Map()) {
+  for (const [, b] of s.burstStates ?? new Map<string, BurstState>()) {
     if (b.wallThickness === undefined || !b.wallLength) continue;
     const m = MATERIALS[b.material ?? 'low-alloy-steel'];
     const sig = (m.yieldMPa + m.ultimateMPa) / 2 * 1e6 * b.strengthFactor;
