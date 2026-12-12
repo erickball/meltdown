@@ -90,9 +90,14 @@
  * - Soot and CO as yields. An oxygen-short flame makes CO rather than CO2,
  *   and here it simply makes less CO2 and more surplus FuelVapor. Routing
  *   the carbon to CO under vitiation is the honest next refinement.
- * - Flame height, and therefore radiation to anything OTHER than the pool's
- *   own surface. Nothing is ignited by this fire at a distance yet, which is
- *   what makes compartment spread the next structural piece of work.
+ * - Flame HEIGHT, and so any view factor better than "share of the enclosure
+ *   by area". A tall flame favours the ceiling over the floor and shades
+ *   surfaces behind it, and none of that is represented: every bounding
+ *   surface gets its area's share. Enough to heat a compartment, not enough
+ *   to say which wall gets hot first.
+ * - Re-radiation from the heated structures back to the fire, and between
+ *   each other. They warm and then exchange by the ordinary conduction and
+ *   convection paths; the fire's radiation is one-way.
  */
 
 import { SimulationState } from '../types';
@@ -105,6 +110,7 @@ import {
   emptyGasComposition, totalMoles, GAS_PROPERTIES, diffusivityInMixture,
 } from '../gas-properties';
 import { nodeGasVolume } from '../mixture-properties';
+import { nodeHeatCapacity } from './rate-operators';
 
 const SIGMA_SB = 5.67e-8;
 /** Molar mass of the lumped CH2 fuel-vapour species (kg/mol) */
@@ -196,6 +202,15 @@ export interface DiffusionFlameDiagnostics {
   power: number;
   /** W returned to the fuel surface by flame radiation */
   feedbackPower: number;
+  /** W radiated onto the structures bounding the compartment */
+  radiationToStructures: number;
+  /**
+   * W of radiation that found no solid boundary and was given to the gas
+   * instead. Should be zero in any real compartment; non-zero means the gas
+   * space has no wetted structure, and the fire is heating gas with energy
+   * that ought to be heating walls.
+   */
+  radiationUnaccounted: number;
   flameTemperature: number;
   /** 0-1 extinction gate: 1 burning freely, 0 snuffed by vitiation */
   sustained: number;
@@ -375,6 +390,7 @@ export class DiffusionFlameRateOperator implements RateOperator {
         vaporRate: mVapor, burnRate: mBurn, surplusRate: mSurplus,
         power, feedbackPower, flameTemperature: T_flame, sustained,
         diffusionLimit: mDiffusion, energyLimit: mEnergy,
+        radiationToStructures: 0, radiationUnaccounted: 0,
       });
 
       // --- Bookkeeping ------------------------------------------------------
@@ -384,7 +400,7 @@ export class DiffusionFlameRateOperator implements RateOperator {
       // heat feedback warms toward boiling instead of jumping there.
       const tRates = rates.thermalNodes.get(id) ?? { dTemperature: 0 };
       tRates.dMass = (tRates.dMass ?? 0) - mVapor;
-      const heatCap = node.mass * node.specificHeat;
+      const heatCap = nodeHeatCapacity(node);
       if (heatCap > 0) {
         tRates.dTemperature += (feedbackPower - mVapor * L_g) / heatCap;
       }
@@ -411,11 +427,54 @@ export class DiffusionFlameRateOperator implements RateOperator {
       const hcl = hclMolesPerKg(fuel);
       if (hcl > 0) gRates.dNcg.HCl += mVapor * hcl;
 
-      // Heat into the gas: the chemical release less what radiated to the
-      // pool. (The rest of the radiation leaves the system - with no flame
-      // height there is nothing else for it to land on. See the header.)
-      gRates.dEnergy += Math.max(0, power - feedbackPower);
+      // --- Where the heat goes ---------------------------------------------
+      // A fire radiates about a third of its output, and that radiation lands
+      // on whatever bounds the compartment - walls, ceiling, equipment - NOT
+      // on the gas, which is nearly transparent to it. Only the convective
+      // remainder heats the gas.
+      //
+      // The split over the bounding surfaces is by area. That is not a guess:
+      // for a small source inside an enclosure the view factor to surface i
+      // IS A_i / sum(A_j), so the weighting is the geometry rather than a
+      // choice. The pool is excluded because its own share is the feedback
+      // term, already paid above.
+      const radiatedTotal = RADIATIVE_FRACTION * power;
+      const toStructures = Math.max(0, radiatedTotal - feedbackPower);
+      let boundingArea = 0;
+      for (const conv of state.convectionConnections) {
+        if (conv.flowNodeId !== gasId || conv.thermalNodeId === id) continue;
+        boundingArea += conv.surfaceArea;
+      }
+      let unaccounted = 0;
+      if (toStructures > 0 && boundingArea > 0) {
+        for (const conv of state.convectionConnections) {
+          if (conv.flowNodeId !== gasId || conv.thermalNodeId === id) continue;
+          const target = state.thermalNodes.get(conv.thermalNodeId);
+          if (!target) continue;
+          const cap = nodeHeatCapacity(target);
+          if (!(cap > 0)) continue;
+          const share = toStructures * (conv.surfaceArea / boundingArea);
+          const tr = rates.thermalNodes.get(conv.thermalNodeId) ?? { dTemperature: 0 };
+          tr.dTemperature += share / cap;
+          rates.thermalNodes.set(conv.thermalNodeId, tr);
+        }
+      } else {
+        // A gas space with no solid boundary at all - an open atmosphere node,
+        // or a bare test harness. The radiation has nothing to land on, so it
+        // goes to the gas to keep the books closed. Reported in the
+        // diagnostics rather than hidden, because in a real compartment this
+        // should never be where the radiation ends up.
+        unaccounted = toStructures;
+      }
+
+      gRates.dEnergy += Math.max(0, power - radiatedTotal) + unaccounted;
       rates.flowNodes.set(gasId!, gRates);
+
+      const diagEntry = this.diagnostics.get(id);
+      if (diagEntry) {
+        diagEntry.radiationToStructures = toStructures - unaccounted;
+        diagEntry.radiationUnaccounted = unaccounted;
+      }
     }
 
     return rates;

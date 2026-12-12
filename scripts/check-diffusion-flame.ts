@@ -212,6 +212,50 @@ console.log('\n--- Conservation ------------------------------------------------
   check('surface not driven above boiling', (t.dTemperature ?? 0) <= 1 ? 1 : 0, 1, 1);
 }
 
+console.log('\n--- Radiation lands on the compartment, not in the gas ----------');
+// A fire radiates ~30% of its output and the gas is nearly transparent to
+// it, so that share must heat the structures bounding the room. Give the
+// room a wall and a ceiling of different areas and check both the split and
+// that nothing is created or lost.
+{
+  const st = fireState({ poolT: DIESEL.gasificationTemperature, area: 4 });
+  const mkWall = (id: string, area: number) => ({
+    id, label: id, temperature: 300, mass: 5000, specificHeat: 500,
+    thermalConductivity: 50, characteristicLength: 0.2, surfaceArea: area,
+    heatGeneration: 0, maxTemperature: 1800,
+  } as unknown as ThermalNode);
+  st.thermalNodes.set('wall', mkWall('wall', 60));
+  st.thermalNodes.set('ceiling', mkWall('ceiling', 20));
+  (st as any).convectionConnections = [
+    { id: 'c1', thermalNodeId: 'wall', flowNodeId: 'room', surfaceArea: 60 },
+    { id: 'c2', thermalNodeId: 'ceiling', flowNodeId: 'room', surfaceArea: 20 },
+    // The pool convects to the room too, and must NOT get a second share
+    { id: 'c3', thermalNodeId: 'pool', flowNodeId: 'room', surfaceArea: 4 },
+  ];
+
+  const { rates, d } = diag(st);
+  check('radiation reaching structures', d!.radiationToStructures / 1e6, 1.0, 2.5, ' MW');
+  check('none unaccounted for', d!.radiationUnaccounted, 0, 0, ' W');
+  // Area split: 60 vs 20 means the wall takes three quarters
+  const wallRate = rates.thermalNodes.get('wall')!.dTemperature;
+  const ceilRate = rates.thermalNodes.get('ceiling')!.dTemperature;
+  const wallPower = wallRate * 5000 * 500;
+  const ceilPower = ceilRate * 5000 * 500;
+  check('wall/ceiling power ratio (areas 60:20)', wallPower / ceilPower, 2.9, 3.1, 'x');
+  check('structures receive the reported total',
+    (wallPower + ceilPower) / d!.radiationToStructures, 0.999, 1.001, 'x');
+  // The gas must now get only the CONVECTIVE share, markedly less than before
+  const g = rates.flowNodes.get('room')!;
+  check('gas receives the non-radiative share only',
+    (g.dEnergy ?? 0) / d!.power, 0.65, 0.72, 'x');
+  // Total books: surface feedback + structures + gas = chemical release
+  const total = d!.feedbackPower + wallPower + ceilPower + (g.dEnergy ?? 0);
+  check('energy conserved across all three sinks', total / d!.power, 0.999, 1.001, 'x');
+  // And the fire must be heating the structures appreciably - this is the
+  // path by which a fire will eventually ignite things elsewhere
+  check('wall heating rate', wallRate * 3600, 50, 3000, ' K/h');
+}
+
 console.log('\n--- PVC cannot pool, diesel in a vacuum cannot burn -------------');
 {
   const noGas = fireState({ poolT: 500, area: 1 });
