@@ -379,7 +379,6 @@ function init() {
       refCoolantDensity: 700,
       controlRodPosition: 1,
       controlRodWorth: 0.08,
-      decayHeatFraction: 0,
       decayHeatPools: DECAY_HEAT_GROUPS.map(() => 0),
       scrammed: false,
       scramTime: 0,

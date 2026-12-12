@@ -153,7 +153,6 @@ function createDefaultNeutronics(): NeutronicsState {
     controlRodPosition: 0, // Fully inserted (safe default)
     controlRodWorth: 0.05,   // 5000 pcm total worth
 
-    decayHeatFraction: 0,
     decayHeatPools: DECAY_HEAT_GROUPS.map(() => 0), // no operating history
     scrammed: false,
     scramTime: -1,
@@ -761,7 +760,6 @@ export function createDemoReactor(): SimulationState {
     power: 1000e6, // Start at full power
     nominalPower: 1000e6,
     precursorConcentration: 800.0,
-    decayHeatFraction: 0.07, // Steady-state decay heat
     controlRodPosition: 0.97, // Partially withdrawn for criticality
   };
 
@@ -3730,7 +3728,6 @@ function createNeutronicsFromCore(component: PlantComponent, state?: SimulationS
     // recently ran high." A core that starts shut down (power ~ 0) begins near
     // zero and the group model (dQ_g/dt = lambda_g*(f_g*P - Q_g)) ramps it up
     // toward ~8% of power as the reactor comes up.
-    decayHeatFraction: 0.07,
     decayHeatPools: DECAY_HEAT_GROUPS.map(
       g => g.fraction * (vessel.decayHeatPower ?? power)
     ),

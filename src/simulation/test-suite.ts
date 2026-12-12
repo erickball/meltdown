@@ -1539,7 +1539,7 @@ function makeNeutronics(over: Partial<NeutronicsState>): NeutronicsState {
     fuelTempCoeff: -2.5e-5, coolantTempCoeff: -1e-5, coolantDensityCoeff: 1e-4,
     refFuelTemp: 900, refCoolantTemp: 580, refCoolantDensity: 700,
     controlRodPosition: 1, controlRodWorth: 0.05,
-    decayHeatFraction: 0.07, scrammed: false, scramTime: -1, scramReason: '',
+    scrammed: false, scramTime: -1, scramReason: '',
     reactivityBreakdown: { excess: 0, controlRods: 0, doppler: 0, coolantTemp: 0, coolantDensity: 0 },
     diagnostics: { fuelTemp: 0, coolantTemp: 0, coolantDensity: 0 },
     ...over,

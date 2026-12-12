@@ -84,9 +84,25 @@ export function liquidSpecificHeat(T_K: number): number {
   const lo = Math.max(T - DERIV_STEP, 273.16);
   const hi = Math.min(T + DERIV_STEP, 646.5);
   const cp = (saturatedLiquidEnergy(hi) - saturatedLiquidEnergy(lo)) / (hi - lo);
-  // The curve is monotonic and steepening; a non-positive slope means the
-  // difference fell off the end of the table rather than measuring anything.
-  return cp > 0 ? cp : 4180;
+  // The curve is monotonic and steepening, so this slope is positive
+  // everywhere the table is defined: sweeping 273.16-646.0 K in 1 mK steps,
+  // the smallest value it takes is 4178.7 J/kg-K at 312.6 K (measured by
+  // differencing saturatedLiquidEnergy across the range; reproducible in a
+  // dozen lines if it ever needs rechecking). A
+  // non-positive or non-finite slope therefore does not mean "water is
+  // unusual here" - it means the argument was NaN or the table is corrupt,
+  // and substituting a plausible 4180 would hide a NaN that then wanders
+  // into a Prandtl number and out into every correlation downstream.
+  if (!(cp > 0)) {
+    throw new Error(
+      `[WaterProps] liquidSpecificHeat: du_f/dT came out ${cp} J/kg-K, which is ` +
+      `not positive. Requested T_K=${T_K} (used T=${T} K, differenced over ` +
+      `${lo}..${hi} K: u_f=${saturatedLiquidEnergy(lo)} .. ${saturatedLiquidEnergy(hi)} J/kg). ` +
+      `The saturated-liquid energy curve is monotonic over the whole table, so ` +
+      `either T_K is NaN/non-finite or the steam table failed to load. No ` +
+      `fallback cp is substituted on purpose - find the caller that passed this T.`);
+  }
+  return cp;
 }
 
 /**
@@ -110,6 +126,20 @@ export function liquidThermalExpansivity(T_K: number): number {
   const rhoLo = saturatedLiquidDensity(lo);
   const rhoHi = saturatedLiquidDensity(hi);
   const rho = 0.5 * (rhoLo + rhoHi);
-  if (!(rho > 0) || !(hi > lo)) return 1 / T;   // degenerate: ideal-gas value
+  // Saturated liquid is never weightless: over 273.16-646.0 K the smallest
+  // density this average takes is 397 kg/m3, at the top of the range (swept
+  // over saturatedLiquidDensity), and hi > lo holds at both ends of the
+  // clamped interval. So the degenerate case is not a near-critical water
+  // quirk to be papered over with the ideal-gas beta = 1/T - it is a NaN T_K
+  // or a table that did not load, and 1/T would quietly inject a beta ten
+  // times too large (or NaN) into every liquid natural-circulation loop.
+  if (!(rho > 0) || !(hi > lo)) {
+    throw new Error(
+      `[WaterProps] liquidThermalExpansivity: saturated-liquid density averaged ` +
+      `${rho} kg/m3 over ${lo}..${hi} K (rho_lo=${rhoLo}, rho_hi=${rhoHi}) for ` +
+      `requested T_K=${T_K} (used T=${T} K). Saturated liquid water is 397-1000 ` +
+      `kg/m3 everywhere in the table, so either T_K is NaN/non-finite or the ` +
+      `steam table failed to load. No fallback beta is substituted on purpose.`);
+  }
   return -(rhoHi - rhoLo) / ((hi - lo) * rho);
 }

@@ -553,15 +553,13 @@ export class NeutronicsOperator implements PhysicsOperator {
     // prompt-critical prompt-crit.json run peaks at 90x nominal and passes
     // through 90000 %/s, 200 times the 400 %/s this used to allow.)
 
-    // Update decay heat fraction based on operating history
-    this.updateDecayHeat(nNew, state.time, dt);
-
-    // Fission power from kinetics. Includes decay heat.
-    const fissionPower = N * nNew.nominalPower;
-
-    // Decay heat provides a power floor
-    const decayHeatPower = nNew.nominalPower * nNew.decayHeatFraction;
-    nNew.power = (1.0 - nNew.decayHeatFraction) * fissionPower + decayHeatPower;
+    // `power` is PROMPT FISSION power, nothing else. Decay heat is carried by
+    // the DECAY_HEAT_GROUPS pools, which carry real operating history, and is
+    // added to the fuel by HeatGenerationRateOperator - which reads
+    // `neutronics.power` as the fission term and nothing more. This path used
+    // to blend in its own analytic decay-heat fraction here, so the same field
+    // meant two different things depending on which solver was running.
+    nNew.power = N * nNew.nominalPower;
     nNew.precursorConcentration = C;
 
     // Track power rate of change for adaptive timestep
@@ -740,46 +738,6 @@ export class NeutronicsOperator implements PhysicsOperator {
 
     // If no coolantNodeId is configured, use reference density (no reactor core present)
     return n.refCoolantDensity;
-  }
-
-  /**
-   * Update decay heat fraction based on operating history
-   *
-   * Decay heat follows ANS standard curves approximately:
-   * P_decay/P0 ≈ 0.066 * (t^-0.2 - (t+T)^-0.2)
-   *
-   * Where t = time since shutdown, T = operating time before shutdown
-   *
-   * For simplicity, we use a fit: P_decay/P0 ≈ 0.07 * t^-0.2 for t > 1s
-   */
-  private updateDecayHeat(n: NeutronicsState, simTime: number, _dt: number): void {
-    if (n.scrammed && n.scramTime >= 0) {
-      const timeSinceScram = simTime - n.scramTime;
-
-      if (timeSinceScram < 0.1) {
-        // Immediately after SCRAM, still have prompt power dropping
-        n.decayHeatFraction = 0.07 + 0.03 * Math.exp(-timeSinceScram / 0.01);
-      } else if (timeSinceScram < 1) {
-        // First second - rapid decrease
-        n.decayHeatFraction = 0.07 * Math.pow(timeSinceScram, -0.2);
-      } else {
-        // Long-term decay heat (ANS approximation)
-        n.decayHeatFraction = 0.066 * Math.pow(timeSinceScram, -0.2);
-      }
-
-      // Minimum decay heat (approaches ~1% after hours)
-      n.decayHeatFraction = Math.max(n.decayHeatFraction, 0.01);
-    } else {
-      // During operation, decay heat is part of total power
-      // Track it for use after shutdown
-      n.decayHeatFraction = 0.07; // ~7% at steady state
-    }
-    // If fission power is higher than 1/decayHeatFraction, it should go up
-    // towards 7% of fission power. But gradually. Like 1% per second (?)
-    if (n.power/n.nominalPower * 0.07 > 1.0/n.decayHeatFraction) {
-      const fraction = _dt / 100;
-      n.decayHeatFraction = (1.0 - fraction) * n.decayHeatFraction + fraction * 0.07 * n.power/n.nominalPower;
-    }
   }
 }
 

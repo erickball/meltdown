@@ -281,30 +281,191 @@ const GAS_TRANSPORT: Record<GasSpecies, { k300: number; mu300: number }> = {
 };
 
 /**
- * Mixture thermal conductivity (W/m-K) at temperature T, mole-fraction
- * weighted (crude vs. Wilke's rule but fine for correlation-grade work).
+ * MIXING RULES FOR TRANSPORT PROPERTIES
+ *
+ * Mole-fraction averaging of k and mu is not a mixing rule, it is a guess,
+ * and it fails hardest for pairs with very disparate molecular weights -
+ * which is exactly the air-ingress case this simulator cares about. A light
+ * molecule in a heavy bath is far less effective at carrying heat than its
+ * mole fraction suggests, because the collision cross-section it presents to
+ * the heavy species is what limits the transfer. For 50/50 He-N2 at 300 K,
+ * linear averaging gives 0.089 W/m-K against a measured 0.065-0.070: about
+ * 30% high, in the one gas mixture whose conductivity decides whether a
+ * depressurized gas-cooled core sets up a natural-circulation loop.
+ *
+ * Both rules below are built on the same pair interaction coefficient:
+ *
+ *   phi_ij = [1 + (mu_i/mu_j)^(1/2) (M_j/M_i)^(1/4)]^2 / [8 (1 + M_i/M_j)]^(1/2)
+ *
+ * Viscosity is then Wilke's rule, mu = sum_i x_i mu_i / sum_j x_j phi_ij.
+ *   Wilke, C.R., "A Viscosity Equation for Gas Mixtures", J. Chem. Phys. 18,
+ *   517-519 (1950). Poling, Reid & Prausnitz, "The Properties of Gases and
+ *   Liquids", 5th ed., eq. 9-5.14 / 9-5.15.
+ *
+ * Conductivity is the Wassiljewa equation, k = sum_i x_i k_i / sum_j x_j A_ij,
+ * with the Mason-Saxena approximation for A_ij.
+ *   Mason, E.A. & Saxena, S.C., "Approximate Formula for the Thermal
+ *   Conductivity of Gas Mixtures", Phys. Fluids 1, 361-369 (1958). Poling et
+ *   al., 5th ed., eq. 10-6.1 / 10-6.2.
+ *
+ * Mason-Saxena writes A_ij in Wilke's form with the viscosity ratio replaced
+ * by the ratio of MONATOMIC (translational) conductivities, times a numerical
+ * factor eps. For a monatomic gas lambda_tr = (15/4)(R/M) mu, so
+ *   lambda_tr_i / lambda_tr_j = (mu_i/M_i) / (mu_j/M_j) = (mu_i M_j)/(mu_j M_i)
+ * and substituting that into the Mason-Saxena numerator,
+ *   (lambda_tr_i/lambda_tr_j)^(1/2) (M_i/M_j)^(1/4)
+ *     = (mu_i/mu_j)^(1/2) (M_j/M_i)^(1/2) (M_i/M_j)^(1/4)
+ *     = (mu_i/mu_j)^(1/2) (M_j/M_i)^(1/4),
+ * which is Wilke's numerator exactly. So A_ij = eps * phi_ij and the two
+ * rules share all their machinery; the second costs almost nothing once the
+ * first is in. eps is taken as 1.0, the value Poling et al. report as
+ * adequate (Mason & Saxena originally suggested 1.065); since eps multiplies
+ * every A_ij including A_ii it is a pure scaling of the denominator and
+ * eps = 1 is what makes a pure gas come back exactly as itself.
+ *
+ * Two properties worth knowing about phi_ij:
+ *  - phi_ii = (1+1)^2 / (8*2)^(1/2) = 4/4 = 1 identically, so a single-species
+ *    composition reduces to that species' own value with no special case, and
+ *    a mixture of chemically identical species reduces to the linear average.
+ *  - it does not depend on temperature as long as every species scales its
+ *    viscosity by the same power law (the ratio mu_i/mu_j is then constant),
+ *    which is the case here. So the temperature factor comes straight back
+ *    out of both sums and is applied once at the end.
+ *
+ * Cost: O(n^2) in the species actually PRESENT, not in the 9 the type allows.
+ * A helium plant has one species and pays one phi; an air-ingress mixture has
+ * three or four and pays 9-16, all of them a few multiplies and two pows.
+ * Measured on the probe-record path this is not visible against the rest of a
+ * convection evaluation.
+ */
+function wilkePhi(mu_i: number, M_i: number, mu_j: number, M_j: number): number {
+  const num = 1 + Math.sqrt(mu_i / mu_j) * Math.pow(M_j / M_i, 0.25);
+  return (num * num) / Math.sqrt(8 * (1 + M_i / M_j));
+}
+
+/**
+ * phi_ij for every ordered pair of species in the table, precomputed once.
+ *
+ * phi depends only on the 300 K viscosities and the molecular weights, both
+ * constants, so the whole 9x9 matrix is fixed at module load: 81 entries, two
+ * pows and a sqrt each, paid once instead of per call. This is what keeps the
+ * O(n^2) mixing rule affordable in the rate solver - the inner loop that
+ * remains is a multiply-add per pair with no transcendentals in it.
+ *
+ * Indexed by position in ALL_GAS_SPECIES.
+ */
+const TRANSPORT_PHI: readonly number[][] = ALL_GAS_SPECIES.map(si =>
+  ALL_GAS_SPECIES.map(sj => wilkePhi(
+    GAS_TRANSPORT[si].mu300, GAS_PROPERTIES[si].molecularWeight,
+    GAS_TRANSPORT[sj].mu300, GAS_PROPERTIES[sj].molecularWeight)));
+
+/**
+ * Scratch buffers for the species actually present in the composition being
+ * evaluated. Module-level and reused rather than allocated per call: these
+ * functions run inside the rate solver, neither of them calls the other or
+ * anything that could call back in, and allocating four arrays per evaluation
+ * cost more than the mixing arithmetic does.
+ */
+const nPresent = new Int32Array(9);     // index into ALL_GAS_SPECIES
+const xPresent = new Float64Array(9);   // mole fraction
+let countPresent = 0;
+
+/** Fill the scratch buffers; returns false for a composition with no moles. */
+function gatherPresent(comp: GasComposition): boolean {
+  let total = 0;
+  countPresent = 0;
+  for (let i = 0; i < ALL_GAS_SPECIES.length; i++) {
+    const n = comp[ALL_GAS_SPECIES[i]] ?? 0;
+    if (!(n > 0)) continue;
+    nPresent[countPresent] = i;
+    xPresent[countPresent] = n;
+    countPresent++;
+    total += n;
+  }
+  if (!(total > 0) || countPresent === 0) return false;
+  for (let a = 0; a < countPresent; a++) xPresent[a] /= total;
+  return true;
+}
+
+/**
+ * Shared Wilke/Wassiljewa denominator for the a'th present species:
+ * sum_b x_b phi_ab.
+ */
+function phiDenominator(a: number): number {
+  const row = TRANSPORT_PHI[nPresent[a]];
+  let d = 0;
+  for (let b = 0; b < countPresent; b++) d += xPresent[b] * row[nPresent[b]];
+  return d;
+}
+
+/**
+ * Mixture thermal conductivity (W/m-K) at temperature T, by the Wassiljewa
+ * equation with Mason-Saxena interaction coefficients (see above).
  */
 export function mixtureThermalConductivity(comp: GasComposition, T_K: number): number {
-  const total = totalMoles(comp);
-  if (total <= 0) return 0.026; // air-like default
+  if (!gatherPresent(comp)) {
+    emptyMixtureTransportWarning('mixtureThermalConductivity', comp, T_K,
+      `${EMPTY_MIXTURE_K} W/m-K (dry air at 300 K)`);
+    return EMPTY_MIXTURE_K;
+  }
   let k = 0;
-  for (const species of ALL_GAS_SPECIES) {
-    if ((comp[species] ?? 0) > 0) k += ((comp[species] ?? 0) / total) * GAS_TRANSPORT[species].k300;
+  for (let a = 0; a < countPresent; a++) {
+    k += (xPresent[a] * GAS_TRANSPORT[ALL_GAS_SPECIES[nPresent[a]]].k300) / phiDenominator(a);
   }
   return k * Math.pow(Math.max(200, T_K) / 300, 0.75);
 }
 
 /**
- * Mixture dynamic viscosity (Pa·s) at temperature T, mole-fraction weighted.
+ * Mixture dynamic viscosity (Pa·s) at temperature T, by Wilke's rule (see
+ * above).
  */
 export function mixtureViscosity(comp: GasComposition, T_K: number): number {
-  const total = totalMoles(comp);
-  if (total <= 0) return 1.8e-5; // air-like default
+  if (!gatherPresent(comp)) {
+    emptyMixtureTransportWarning('mixtureViscosity', comp, T_K,
+      `${EMPTY_MIXTURE_MU} Pa-s (dry air at 300 K)`);
+    return EMPTY_MIXTURE_MU;
+  }
   let mu = 0;
-  for (const species of ALL_GAS_SPECIES) {
-    if ((comp[species] ?? 0) > 0) mu += ((comp[species] ?? 0) / total) * GAS_TRANSPORT[species].mu300;
+  for (let a = 0; a < countPresent; a++) {
+    mu += (xPresent[a] * GAS_TRANSPORT[ALL_GAS_SPECIES[nPresent[a]]].mu300) / phiDenominator(a);
   }
   return mu * Math.pow(Math.max(200, T_K) / 300, 0.7);
+}
+
+/**
+ * What a gas with no molecules in it is given for k and mu.
+ *
+ * These are dry air at 300 K, and they are FICTION - a composition with zero
+ * moles has no transport properties at all, and the honest answer is that the
+ * caller should not have asked. They are kept, loudly, rather than replaced
+ * with zero or with a throw, because several callers divide by k to form a
+ * Prandtl number and feed mu into a Reynolds number: zero turns a quiet wrong
+ * answer into an Infinity that propagates, and a throw would kill a run over
+ * a momentarily empty node that the simulation otherwise handles fine.
+ *
+ * The warning below is the point. Every caller in the tree today guards on
+ * having moles before it asks (see vaporPropsFor, the pebble-heap film
+ * properties, the graphite-oxidation mass transfer), so this should never
+ * print. If it does, the fix belongs in the caller that asked, and the
+ * message names it.
+ */
+const EMPTY_MIXTURE_K = 0.026;    // W/m-K, dry air at 300 K
+const EMPTY_MIXTURE_MU = 1.8e-5;  // Pa-s, dry air at 300 K
+
+const warnedEmptyMixture = new Set<string>();
+function emptyMixtureTransportWarning(
+  fn: string, comp: GasComposition, T_K: number, substituted: string,
+): void {
+  if (warnedEmptyMixture.has(fn)) return;
+  warnedEmptyMixture.add(fn);
+  console.error(
+    `[GasProperties] ${fn} was asked for the transport properties of a gas with ` +
+    `no molecules in it: total ${totalMoles(comp)} mol at T=${T_K} K, ` +
+    `composition ${compositionSummary(comp)}. There is no such property, so a ` +
+    `FICTITIOUS dry-air value of ${substituted} is being substituted and the ` +
+    `heat-transfer or pressure-drop correlation downstream is meaningless. ` +
+    `Every caller is supposed to check for moles first - find the one that did ` +
+    `not. (Reported once per function per session.)`);
 }
 
 /**
@@ -845,7 +1006,21 @@ export function reactionEnergyRelease(
  */
 export function mixtureGamma(comp: GasComposition, T: number): number {
   const cv = mixtureCv(comp, T);
-  if (cv <= 0) return 1.4;  // Default to air-like value
+  // Every speciesCv is strictly positive, so a non-positive mixture Cv means
+  // the composition is empty - and an empty gas has no ratio of specific
+  // heats. This used to answer 1.4 (air), which is a number, not an answer:
+  // it feeds a sound speed and a choked-flow coefficient, so a caller that
+  // reached here would get a confident discharge rate for nothing at all.
+  // Both call paths (ncgSoundSpeed, ncgCriticalFluxFactor) and both of their
+  // callers in connection-hydraulics already require moles, so this is a
+  // guard rail, not a branch the simulation takes.
+  if (!(cv > 0)) {
+    throw new Error(
+      `[GasProperties] mixtureGamma: mixture Cv is ${cv} J/(mol-K) at T=${T} K for ` +
+      `composition ${compositionSummary(comp)} (${totalMoles(comp)} mol). An empty ` +
+      `gas has no gamma; the caller must check for moles before asking rather ` +
+      `than be handed air's 1.4.`);
+  }
   return (cv + R_GAS) / cv;
 }
 
@@ -864,7 +1039,16 @@ export function mixtureGamma(comp: GasComposition, T: number): number {
  */
 export function ncgSoundSpeed(comp: GasComposition, T_K: number): number {
   const total = totalMoles(comp);
-  if (total <= 0) return 340;  // Default to air at room temp
+  // No gas, no sound. Answering 340 m/s (air at room temperature) here was a
+  // silent invitation to compute a choked discharge out of a node that has
+  // nothing in it. The one caller (sonicVelocity in connection-hydraulics)
+  // tests ncgMoles > 0 first, so this is unreachable from the simulation.
+  if (!(total > 0)) {
+    throw new Error(
+      `[GasProperties] ncgSoundSpeed: asked for the sound speed of ${total} mol of ` +
+      `gas at T=${T_K} K (composition ${compositionSummary(comp)}). An empty gas ` +
+      `has no sound speed - the caller must check for moles first.`);
+  }
 
   const gamma = mixtureGamma(comp, T_K);
   const M_avg = averageMolecularWeight(comp);  // kg/mol
@@ -888,7 +1072,16 @@ export function steamNcgSoundSpeed(ncg: GasComposition, steamMoles: number, T_K:
   const ncgMoles = totalMoles(ncg);
   const totalMol = ncgMoles + steamMoles;
 
-  if (totalMol <= 0) return 400;  // Default to steam-like
+  // Same as ncgSoundSpeed: an empty vapour space has no sound speed, and the
+  // 400 m/s "steam-like" answer this used to give was fiction. Unreachable
+  // from sonicVelocity, which requires ncgMoles > 0 before it calls here.
+  if (!(totalMol > 0)) {
+    throw new Error(
+      `[GasProperties] steamNcgSoundSpeed: asked for the sound speed of ` +
+      `${ncgMoles} mol of NCG plus ${steamMoles} mol of steam at T=${T_K} K ` +
+      `(NCG ${compositionSummary(ncg)}). An empty vapour space has no sound ` +
+      `speed - the caller must check for moles first.`);
+  }
 
   // Steam properties (approximate)
   const M_steam = 0.018015;  // kg/mol
@@ -903,13 +1096,21 @@ export function steamNcgSoundSpeed(ncg: GasComposition, steamMoles: number, T_K:
   const steamFrac = steamMoles / totalMol;
   const ncgFrac = ncgMoles / totalMol;
 
-  // Mole-weighted average molecular weight
-  const M_ncg = ncgMoles > 0 ? averageMolecularWeight(ncg) : 0.029;  // Default to air M
+  // Mole-weighted average molecular weight and heat capacities.
+  //
+  // The no-NCG branch is NOT a fallback assumption: ncgFrac is exactly zero
+  // there, so whatever stands in gets multiplied by zero and the mixture
+  // reduces to pure steam. Zero is therefore the mathematically correct
+  // placeholder and is what is used. The previous 0.029 kg/mol / 29 / 21
+  // (air and nitrogen) were equally inert, but they read like assertions
+  // about a gas that is not present, which is worse than useless in a
+  // debugger: someone chasing a sound speed sees nitrogen in the arithmetic
+  // for a pure-steam node.
+  const M_ncg = ncgMoles > 0 ? averageMolecularWeight(ncg) : 0;
   const M_mix = steamFrac * M_steam + ncgFrac * M_ncg;
 
-  // Mole-weighted Cp and Cv
-  const cp_ncg = ncgMoles > 0 ? mixtureCp(ncg, T_K) : 29;  // Default to N2
-  const cv_ncg = ncgMoles > 0 ? mixtureCv(ncg, T_K) : 21;
+  const cp_ncg = ncgMoles > 0 ? mixtureCp(ncg, T_K) : 0;
+  const cv_ncg = ncgMoles > 0 ? mixtureCv(ncg, T_K) : 0;
 
   const cp_mix = steamFrac * cp_steam + ncgFrac * cp_ncg;
   const cv_mix = steamFrac * cv_steam + ncgFrac * cv_ncg;
@@ -941,7 +1142,17 @@ export function criticalFluxFactorForGamma(gamma: number): number {
 
 /** Critical mass flux factor for a pure NCG mixture. */
 export function ncgCriticalFluxFactor(comp: GasComposition, T_K: number): number {
-  if (totalMoles(comp) <= 0) return criticalFluxFactorForGamma(1.4);
+  // An empty node cannot choke. Assuming air's gamma = 1.4 here gave a
+  // perfectly plausible 0.578 for a gas that does not exist; the caller
+  // (criticalFluxFactor in connection-hydraulics) requires moles first, so
+  // this is a guard rail.
+  if (!(totalMoles(comp) > 0)) {
+    throw new Error(
+      `[GasProperties] ncgCriticalFluxFactor: ${totalMoles(comp)} mol at T=${T_K} K ` +
+      `(composition ${compositionSummary(comp)}). An empty gas has no choked ` +
+      `mass flux - the caller must check for moles first rather than be handed ` +
+      `air's gamma.`);
+  }
   return criticalFluxFactorForGamma(mixtureGamma(comp, T_K));
 }
 
@@ -955,7 +1166,15 @@ export function steamNcgCriticalFluxFactor(
 ): number {
   const ncgMoles = totalMoles(ncg);
   const totalMol = ncgMoles + steamMoles;
-  if (totalMol <= 0) return criticalFluxFactorForGamma(1.33);
+  // As ncgCriticalFluxFactor: nothing to choke, and steam's gamma = 1.33 was
+  // an answer about a vapour space with no vapour in it.
+  if (!(totalMol > 0)) {
+    throw new Error(
+      `[GasProperties] steamNcgCriticalFluxFactor: ${ncgMoles} mol of NCG plus ` +
+      `${steamMoles} mol of steam at T=${T_K} K (NCG ${compositionSummary(ncg)}). ` +
+      `An empty vapour space has no choked mass flux - the caller must check ` +
+      `for moles first.`);
+  }
 
   const T_ratio = Math.min(1, Math.max(0, (T_K - 373) / (647 - 373)));
   const gamma_steam = 1.33 - 0.20 * T_ratio;
@@ -964,8 +1183,12 @@ export function steamNcgCriticalFluxFactor(
 
   const steamFrac = steamMoles / totalMol;
   const ncgFrac = ncgMoles / totalMol;
-  const cp_ncg = ncgMoles > 0 ? mixtureCp(ncg, T_K) : 29;
-  const cv_ncg = ncgMoles > 0 ? mixtureCv(ncg, T_K) : 21;
+  // Zero rather than nitrogen's 29/21 when there is no NCG, for the reason
+  // given in steamNcgSoundSpeed: ncgFrac is exactly zero on that branch, so
+  // the term vanishes either way and zero is the one that does not read as a
+  // claim about a gas that is not there.
+  const cp_ncg = ncgMoles > 0 ? mixtureCp(ncg, T_K) : 0;
+  const cv_ncg = ncgMoles > 0 ? mixtureCv(ncg, T_K) : 0;
 
   const cp_mix = steamFrac * cp_steam + ncgFrac * cp_ncg;
   const cv_mix = steamFrac * cv_steam + ncgFrac * cv_ncg;

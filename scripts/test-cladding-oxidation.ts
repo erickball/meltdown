@@ -64,7 +64,6 @@ function createTestState(
       refCoolantDensity: 700,
       controlRodPosition: 1,
       controlRodWorth: 0.05,
-      decayHeatFraction: 0,
       scrammed: false,
       scramTime: 0,
       scramReason: '',

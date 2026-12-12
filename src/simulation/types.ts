@@ -976,8 +976,13 @@ export interface NeutronicsState {
   boronTargetPpm?: number;          // ppm the operator is borating/diluting toward
   boronWorthPerPpm?: number;        // Δk/k per ppm at reference density (negative), default -8e-5
 
-  // Decay heat (fraction of nominal power)
-  decayHeatFraction: number;        // Computed from operating history
+  // There is deliberately NO stored `decayHeatFraction` here. There used to
+  // be, seeded at a literal 0.07 by the factory and only ever rewritten by a
+  // threshold-and-clamp analytic curve in the legacy forward-Euler operator -
+  // so on the shipping solver it sat forever at 7% while the real decay heat
+  // was in the pools below, and the debug panel dutifully reported the
+  // literal. The honest fraction is derived on demand from the pools:
+  // see getReactorPowerState() in operators/rate-operators.ts.
 
   // Fission-product decay heat pools (W per group). Each group g builds up
   // toward f_g * P_fission with time constant 1/lambda_g and releases its

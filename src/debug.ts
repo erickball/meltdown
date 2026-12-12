@@ -329,6 +329,17 @@ export function updateDebugPanel(
       const coolantRho = diag.coolantDensity.toFixed(1);
       const refCoolantRho = n.refCoolantDensity.toFixed(1);
 
+      // Decay heat, derived from the live pools rather than from a stored
+      // field. getReactorPowerState() is published every step by
+      // HeatGenerationRateOperator, which is the one place that sums the
+      // pools, so this cannot drift out of step with what the fuel is
+      // actually being heated by.
+      const rp = getReactorPowerState();
+      const decayHeatHtml = rp.nominalPower > 0
+        ? `<span class="debug-value">${(rp.decayHeatPower / rp.nominalPower * 100).toFixed(2)}% of rated</span>` +
+          ` <span style="color: #888;">(${(rp.decayHeatPower / 1e6).toFixed(2)} MW)</span>`
+        : '<span class="debug-warning">core has no rated power</span>';
+
       neutronicsDiv.innerHTML = `
         <span class="debug-label">Core:</span> <span class="debug-value">${n.coreId}</span><br>
         <span class="debug-label">Power:</span> ${formatValue(powerPct, '%', 100, 120)}<br>
@@ -342,7 +353,7 @@ export function updateDebugPanel(
         <span class="debug-label">Precursors:</span> ${formatValue(n.precursorConcentration, '')}<br>
         <span class="debug-label">Rod insertion:</span> ${formatValue((1 - n.controlRodPosition) * 100, '%')}<br>
         ${ecpHtml ? `<span class="debug-label" title="Rod position at which the core would be exactly critical under current conditions (linear rod worth)">Est. critical pos:</span> ${ecpHtml}<br>` : ''}
-        <span class="debug-label">Decay heat:</span> ${formatValue(n.decayHeatFraction * 100, '%')}<br>
+        <span class="debug-label" title="Fission-product decay heat from the 8-group pools, as a percentage of RATED power. Rated rather than current thermal power: after a trip the two converge and the ratio to thermal power pins itself at 100%, telling the operator nothing, whereas '1.2% of rated' is the figure a decay-heat removal system is sized against.">Decay heat:</span> ${decayHeatHtml}<br>
         <span class="debug-label">SCRAM:</span> ${n.scrammed ? '<span class="debug-danger">YES</span>' : 'No'}
       `;
     }
