@@ -50,6 +50,28 @@ function seededRandom(seed: number): number {
 }
 
 /**
+ * The external pressure (Pa) a wall's load is measured against: its
+ * container's, or atmosphere for something standing outdoors.
+ *
+ * Every pressure RATING in this plant is a gauge figure - wall-sizing.ts sizes
+ * each wall from the differential it carries, not from an absolute - so this
+ * is what has to be subtracted before a rating means anything. It matters
+ * little for a 175 bar vessel and decisively for a building: a cavity rated
+ * 0.88 bar gauge reads as already over its design at ambient if the comparison
+ * is made against the absolute pressure.
+ *
+ * Exported so the gauges and the component panel measure a rating the same way
+ * the burst check does, rather than drifting into their own convention.
+ */
+export function externalPressureFor(node: FlowNode, state: SimulationState): number {
+  if (node.containerId) {
+    const container = state.flowNodes.get(node.containerId);
+    if (container) return container.fluid.pressure;
+  }
+  return 101325;
+}
+
+/**
  * Calculate break fraction based on overpressure ratio.
  *
  * Uses quadratic interpolation from minBreak at burst pressure
@@ -718,16 +740,8 @@ export class BurstCheckOperator implements ConstraintOperator {
       }
     }
 
-    // For all other components, use gauge pressure relative to container
-    if (node.containerId) {
-      const container = state.flowNodes.get(node.containerId);
-      if (container) {
-        return absolutePressure - container.fluid.pressure;
-      }
-    }
-
-    // If no container, gauge pressure vs atmosphere (1 atm)
-    return absolutePressure - 101325;
+    // For all other components: against the container, or atmosphere
+    return absolutePressure - externalPressureFor(node, state);
   }
 
   /**

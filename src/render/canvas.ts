@@ -1,7 +1,7 @@
 import { ViewState, Point, PlantState, PlantComponent, ControllerComponent, SwitchyardComponent, TurbineGeneratorComponent, Connection, Fluid, Port, PipeComponent, waterBodyOf, paintDepthY } from '../types';
 import { SimulationState, getReactorPowerState, getTurbineCondenserState, pebbleSpillFlows, pebbleHeapStates } from '../simulation';
 import { ComponentSpriteCache, LayerCache, quantizedKey, keyAnimates } from './sprite-cache';
-import { renderComponent, getTimeSeed, formatCorePowerLabel, worldToScreen, renderFlowConnectionArrows, renderPressureGauge, renderThermometers, gaugeNodesByComponent, ConnectionScreenEndpoints, renderBurstOverlays, standInInfo, renderBuildingFloor, renderBuildingFrontEdge, projectCircleToEllipse, flowConnectionIdForPlantConnection, openingArrowEndpoints, getComponentVisualHeight, findPlantConnectionForFlowId } from './components';
+import { renderComponent, getTimeSeed, formatCorePowerLabel, worldToScreen, renderFlowConnectionArrows, renderPressureGauge, renderThermometers, gaugeNodesByComponent, ConnectionScreenEndpoints, renderBurstOverlays, standInInfo, renderBuildingFloor, renderBuildingFrontEdge, projectCircleToEllipse, buildingExtent, flowConnectionIdForPlantConnection, openingArrowEndpoints, getComponentVisualHeight, findPlantConnectionForFlowId } from './components';
 import { connectionLabelLines, drawConnectionLabel } from './connection-label';
 import {
   IsometricConfig,
@@ -709,9 +709,11 @@ export class PlantCanvas {
       const bldg = component as import('../types').BuildingComponent;
       const bldgWidth = bldg.shape === 'cylinder' ? (bldg.diameter || 40) : (bldg.width || 40);
       const bldgDepth = bldg.shape === 'cylinder' ? (bldg.diameter || 40) : (bldg.length || 40);
-      const bldgHeight = bldg.height || 50;
       const bldgHalfW = bldgWidth / 2;
       const bldgHalfD = bldgDepth / 2;
+      // The elevations it is drawn between - a raised cavity is clicked where
+      // it stands, not at grade (components.ts buildingExtent)
+      const { roof: bldgRoof, bottom: bldgBottom } = buildingExtent(bldg);
 
       // Cylindrical buildings: hit-test the rendered wall band (side walls +
       // roof), using the same projected-ellipse geometry as renderBuilding.
@@ -722,8 +724,8 @@ export class PlantCanvas {
         if (centerProj.scale <= 0) return false;
 
         const worldToScreenFn = (pos: Point, elev: number = 0) => this.worldToScreenPerspective(pos, elev);
-        const base = projectCircleToEllipse(worldToScreenFn, component.position, bldgHalfW, 0);
-        const top = projectCircleToEllipse(worldToScreenFn, component.position, bldgHalfW, bldgHeight);
+        const base = projectCircleToEllipse(worldToScreenFn, component.position, bldgHalfW, bldgBottom);
+        const top = projectCircleToEllipse(worldToScreenFn, component.position, bldgHalfW, bldgRoof);
         if (base.rx <= 0 || base.ry <= 0) return false;
 
         // A projected ellipse can degenerate to a flat line (ry clamped to 0
@@ -756,16 +758,16 @@ export class PlantCanvas {
 
       // Project the four corners of the back wall (bottom-left, bottom-right, top-right, top-left)
       const backLeftBottom = this.worldToScreenPerspective(
-        { x: component.position.x - bldgHalfW, y: backY }, 0
+        { x: component.position.x - bldgHalfW, y: backY }, bldgBottom
       );
       const backRightBottom = this.worldToScreenPerspective(
-        { x: component.position.x + bldgHalfW, y: backY }, 0
+        { x: component.position.x + bldgHalfW, y: backY }, bldgBottom
       );
       const backRightTop = this.worldToScreenPerspective(
-        { x: component.position.x + bldgHalfW, y: backY }, bldgHeight
+        { x: component.position.x + bldgHalfW, y: backY }, bldgRoof
       );
       const backLeftTop = this.worldToScreenPerspective(
-        { x: component.position.x - bldgHalfW, y: backY }, bldgHeight
+        { x: component.position.x - bldgHalfW, y: backY }, bldgRoof
       );
 
       if (backLeftBottom.scale <= 0 || backRightBottom.scale <= 0 ||
@@ -1139,10 +1141,11 @@ export class PlantCanvas {
       // Back wall is at position.y + halfD (farther from camera)
       const backY = component.position.y + bldgHalfD;
 
-      // Project the top-center of the back wall
+      // Project the top-center of the back wall - at the cavity's ROOF, which
+      // a raised building carries above its own elevation (buildingExtent)
       const backTopCenter = this.worldToScreenPerspective(
         { x: component.position.x, y: backY },
-        bldgHeight
+        buildingExtent(bldg).roof
       );
 
       if (backTopCenter.scale <= 0) return null;
@@ -3439,7 +3442,10 @@ export class PlantCanvas {
     }
     const buildings = components.filter(c => c.type === 'building') as import('../types').BuildingComponent[];
     const inWall = (r: PlanRect, base: number): boolean => buildings.some(b => {
-      if (base > b.height) return false;
+      // `base` is absolute, so the wall it can be carried by reaches from the
+      // building's own elevation up (buildingExtent)
+      const extent = buildingExtent(b);
+      if (base > extent.roof || base < extent.bottom) return false;
       const t = b.wallThickness;
       if (b.shape === 'cylinder') {
         const R = (b.diameter || 40) / 2;

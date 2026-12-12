@@ -27,7 +27,8 @@ import {
   valveVisualHeight,
   radiantRingOf,
 } from '../types';
-import { SimulationState, getTurbineCondenserState, getReactorPowerState, isHxTubeNodeId, hxBundleCount, assignFlowConnectionIds, ENVIRONMENT_NODE_ID } from '../simulation';
+import { SimulationState, FlowNode, getTurbineCondenserState, getReactorPowerState, isHxTubeNodeId, hxBundleCount, assignFlowConnectionIds, ENVIRONMENT_NODE_ID } from '../simulation';
+import { externalPressureFor } from '../simulation/operators/burst-operator';
 import { PIPE_METRES_PER_STICK, formatMetres, stockedLines } from '../game/stock';
 import { reactorBarrelExtent } from '../reactor-geometry';
 import {
@@ -5495,6 +5496,29 @@ function resolveDesignPressureBar(
 }
 
 /**
+ * The ABSOLUTE pressure (bar) at which a node reaches the design rating given,
+ * which is the figure a readout showing absolute pressure has to compare
+ * against.
+ *
+ * A rating is a gauge figure - wall-sizing.ts sizes every wall from the
+ * differential it carries - so the rating alone is not the number on the dial.
+ * It is worth a bar: nothing on a 175 bar vessel, everything on a building,
+ * where a cavity rated 0.88 bar gauge sat permanently in its own redline while
+ * holding nothing but air.
+ *
+ * The external pressure comes from the same place the burst check takes it
+ * (burst-operator.ts externalPressureFor), so dial and rupture agree about
+ * when a wall is at its rating. A nested boundary judged against its shell
+ * rather than its container (an HX tube) is not distinguished here - at the
+ * ratings tube bundles carry, one atmosphere is not visible on the dial.
+ */
+export function designPressureAbsBar(
+  node: FlowNode, ratingBar: number, simState: SimulationState
+): number {
+  return ratingBar + externalPressureFor(node, simState) / 1e5;
+}
+
+/**
  * A gauge reading to three significant figures, without trailing zeros and
  * without exponent notation: 154.23 -> "154", 9.204 -> "9.2", 0.0517 -> "0.0517".
  */
@@ -5620,7 +5644,12 @@ export function renderPressureGauge(
     // so design pressure reads at 3/4 full and the final quarter (design -> 4/3
     // design) is a redline over-pressure zone. Without a rating, fall back to the
     // old absolute 0-220 bar scale.
-    const designBar = resolveDesignPressureBar(component, nodeId, plantState);
+    // The rating is GAUGE; the dial reads absolute, so the design point on it
+    // is the rating plus whatever is pressing on the outside
+    const ratingBar = resolveDesignPressureBar(component, nodeId, plantState);
+    const designBar = (ratingBar && ratingBar > 0)
+      ? designPressureAbsBar(node, ratingBar, simState)
+      : undefined;
     const REDLINE_START = 0.75; // fraction of the arc where design pressure sits
     const pressureFraction = (designBar && designBar > 0)
       ? Math.min(1, Math.max(0, (pressureBar / designBar) * REDLINE_START))
@@ -5928,6 +5957,28 @@ function buildingWallThicknessM(building: BuildingComponent): number {
 }
 
 /**
+ * The elevations (m) a building occupies.
+ *
+ * A building's `elevation` is its CAVITY FLOOR - the bottom of the clear
+ * volume the simulation fills, and the frame its `floors` are given in
+ * (simulation/building-rooms.ts). Every vertical figure here is measured from
+ * it, so a cavity whose floor is up on a raised slab is DRAWN up there, with
+ * the equipment standing in it. Drawing from grade instead put the room one
+ * floor elevation out of place and left the vessel inside it sticking through
+ * the roof.
+ *
+ * `bottom` is where the concrete reaches down to: grade for a raised cavity,
+ * since something has to hold it up and that something is not a modelled node;
+ * the cavity floor itself for one sunk below grade, whose basemat is buried.
+ */
+export function buildingExtent(
+  building: Pick<BuildingComponent, 'elevation' | 'height'>
+): { floor: number; roof: number; bottom: number } {
+  const floor = building.elevation ?? 0;
+  return { floor, roof: floor + building.height, bottom: Math.min(0, floor) };
+}
+
+/**
  * Project the circle of radius r around pos at the given elevation to a
  * screen-space ellipse. Uses the TRUE center and axis endpoints - never a
  * centroid of projected bounding-box corners, which drifts as the
@@ -5982,7 +6033,9 @@ export function renderBuildingFloor(
   if (building.shape !== 'cylinder') return;
 
   const r = (building.diameter || 40) / 2;
-  const base = projectCircleToEllipse(worldToScreenFn, building.position, r, 0);
+  // The floor is the bottom of the CAVITY, not the ground line: what you look
+  // down onto is the slab the equipment stands on
+  const base = projectCircleToEllipse(worldToScreenFn, building.position, r, buildingExtent(building).floor);
   if (base.rx <= 0 || base.ry <= 0) return;
 
   ctx.save();
@@ -6016,6 +6069,7 @@ export function renderBuildingFrontEdge(
   const wall = buildingWallColor(building);
   const thicknessM = buildingWallThicknessM(building);
   const pos = building.position;
+  const { bottom } = buildingExtent(building);
 
   ctx.save();
   const dpr = window.devicePixelRatio || 1;
@@ -6026,7 +6080,7 @@ export function renderBuildingFrontEdge(
 
   if (building.shape === 'cylinder') {
     const r = (building.diameter || 40) / 2;
-    const base = projectCircleToEllipse(worldToScreenFn, pos, r, 0);
+    const base = projectCircleToEllipse(worldToScreenFn, pos, r, bottom);
     if (base.rx > 0 && base.ry > 0) {
       // px per metre from the projection itself, so the drawn wall keeps its
       // real thickness at any zoom or camera distance
@@ -6043,8 +6097,8 @@ export function renderBuildingFrontEdge(
     // so a stroke of the wall's thickness fills cavity face to outer face.
     const halfW = (building.width || 40) / 2 + thicknessM / 2;
     const halfD = (building.length || 40) / 2 + thicknessM / 2;
-    const frontLeft = worldToScreenFn({ x: pos.x - halfW, y: pos.y - halfD }, 0);
-    const frontRight = worldToScreenFn({ x: pos.x + halfW, y: pos.y - halfD }, 0);
+    const frontLeft = worldToScreenFn({ x: pos.x - halfW, y: pos.y - halfD }, bottom);
+    const frontRight = worldToScreenFn({ x: pos.x + halfW, y: pos.y - halfD }, bottom);
     if (frontLeft.scale > 0 && frontRight.scale > 0) {
       const pxPerM = Math.abs(frontRight.pos.x - frontLeft.pos.x) / (halfW * 2);
       ctx.lineWidth = Math.max(2, thicknessM * pxPerM);
@@ -6086,6 +6140,10 @@ function renderBuilding(
   const wallM = buildingWallThicknessM(building);
   const wallPx = Math.max(2, wallM * view.zoom);
 
+  // Where the cavity sits: its floor is the building's own elevation, not the
+  // ground line (buildingExtent)
+  const { floor, roof, bottom } = buildingExtent(building);
+
   // In isometric mode with perspective, use worldToScreenFn to properly position
   // the back wall in world-Y space (farther away = higher on screen, smaller)
   if (worldToScreenFn) {
@@ -6108,8 +6166,9 @@ function renderBuilding(
       // projected bounding-box corners, which drifts as the (nonlinear)
       // perspective projection changes with view angle.
       const r = halfW;
-      const base = projectCircleToEllipse(worldToScreenFn, pos, r, 0);
-      const top = projectCircleToEllipse(worldToScreenFn, pos, r, height);
+      const base = projectCircleToEllipse(worldToScreenFn, pos, r, bottom);
+      const cavityBase = projectCircleToEllipse(worldToScreenFn, pos, r, floor);
+      const top = projectCircleToEllipse(worldToScreenFn, pos, r, roof);
 
       // Wall band of the shell: up the left side, over the top rim, down
       // the right side, closed along the BACK arc of the base ellipse. The
@@ -6137,10 +6196,12 @@ function renderBuilding(
       ctx.save();
       shellPath();
       ctx.clip();
-      const innerX = base.cx - base.rx + wallPxScaled;
-      const innerW = 2 * (base.rx - wallPxScaled);
+      const innerX = cavityBase.cx - cavityBase.rx + wallPxScaled;
+      const innerW = 2 * (cavityBase.rx - wallPxScaled);
       const innerY = top.cy - top.ry;
-      const innerH = base.cy - innerY;
+      // Down to the CAVITY floor, which is where the fluid stops: below it is
+      // the substructure carrying a raised cavity, and no part of the volume
+      const innerH = cavityBase.cy - innerY;
       if (building.fluid) {
         const liquidFraction = getLiquidFraction(building, building.fluid, isSimulating);
         const separation = building.fluid.separation ?? 1;
@@ -6181,22 +6242,23 @@ function renderBuilding(
       // width/length/height are the CLEAR cavity - the free volume the
       // simulation fills (factory.ts sizes the building node from w*l*h). The
       // concrete sits OUTSIDE that, so the envelope drawn here is the cavity
-      // grown by the wall on each side and over the roof. The basemat is below
-      // grade, so the floor stays on the ground line. Where two cavities abut,
-      // their bands overlap on screen rather than each carving a half wall out
-      // of its own room - one thickness per building is the model, and the
-      // overlap is what that costs at a shared wall.
+      // grown by the wall on each side and over the roof, reaching down to
+      // `bottom` - grade, or the buried basemat of a cavity sunk below it.
+      // Where two cavities abut, their bands overlap on screen rather than
+      // each carving a half wall out of its own room - one thickness per
+      // building is the model, and the overlap is what that costs at a shared
+      // wall.
       const t = wallM;
       const outW = halfW + t;
       const outD = halfD + t;
 
-      // Project corners at ground level (elevation = 0) for footprint
-      const frontLeft = worldToScreenFn({ x: pos.x - outW, y: pos.y - outD }, 0);
-      const backLeft = worldToScreenFn({ x: pos.x - outW, y: pos.y + outD }, 0);
-      const backRight = worldToScreenFn({ x: pos.x + outW, y: pos.y + outD }, 0);
+      // Project corners at the envelope's bottom for the footprint
+      const frontLeft = worldToScreenFn({ x: pos.x - outW, y: pos.y - outD }, bottom);
+      const backLeft = worldToScreenFn({ x: pos.x - outW, y: pos.y + outD }, bottom);
+      const backRight = worldToScreenFn({ x: pos.x + outW, y: pos.y + outD }, bottom);
 
-      // Back wall extends from ground (elevation 0) to the top of the roof
-      const backLeftTop = worldToScreenFn({ x: pos.x - outW, y: pos.y + outD }, height + t);
+      // Back wall extends from there to the top of the roof
+      const backLeftTop = worldToScreenFn({ x: pos.x - outW, y: pos.y + outD }, roof + t);
 
       // Back wall dimensions in screen space
       const backWallWidth = backRight.pos.x - backLeft.pos.x;
@@ -6210,9 +6272,9 @@ function renderBuilding(
       // Inner area: the cavity itself, taken from the projection of its own
       // corners on the back face rather than by insetting the envelope, so the
       // room on screen is the room the simulation fills at any camera angle.
-      const cavityLeft = worldToScreenFn({ x: pos.x - halfW, y: pos.y + halfD }, 0);
-      const cavityRight = worldToScreenFn({ x: pos.x + halfW, y: pos.y + halfD }, 0);
-      const cavityTop = worldToScreenFn({ x: pos.x - halfW, y: pos.y + halfD }, height);
+      const cavityLeft = worldToScreenFn({ x: pos.x - halfW, y: pos.y + halfD }, floor);
+      const cavityRight = worldToScreenFn({ x: pos.x + halfW, y: pos.y + halfD }, floor);
+      const cavityTop = worldToScreenFn({ x: pos.x - halfW, y: pos.y + halfD }, roof);
       const innerX = cavityLeft.pos.x;
       const innerY = cavityTop.pos.y;
       const innerW = cavityRight.pos.x - cavityLeft.pos.x;
@@ -6240,7 +6302,7 @@ function renderBuilding(
       const midW = halfW + t / 2;
       const midD = halfD + t / 2;
       const mid = (sx: number, sy: number) =>
-        worldToScreenFn({ x: pos.x + sx * midW, y: pos.y + sy * midD }, 0).pos;
+        worldToScreenFn({ x: pos.x + sx * midW, y: pos.y + sy * midD }, bottom).pos;
       ctx.strokeStyle = wallColorStr;
       ctx.lineWidth = Math.max(2, wallPx * frontLeft.scale);
       ctx.beginPath();

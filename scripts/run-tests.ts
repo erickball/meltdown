@@ -43,6 +43,7 @@ const TESTS: TestDef[] = [
   { file: 'scripts/test-hot-strength.ts', fast: true },
   { file: 'scripts/test-building-rooms.ts', fast: true },
   { file: 'scripts/test-building-room-wiring.ts', fast: true },
+  { file: 'scripts/test-building-elevation-draw.ts', fast: true },
   { file: 'scripts/test-display-flow.ts', fast: true },
   { file: 'scripts/test-display-fluid.ts', fast: true },
   { file: 'scripts/test-grid-geometry.ts', fast: true },
