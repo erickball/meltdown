@@ -32,6 +32,7 @@ import type { SimulationState, ThermalNode } from './types';
 import {
   A3_3, PEBBLE_BED_VOID_FRACTION, fuelPebbleBedProperties,
 } from './graphite';
+import { solidNodeProperties } from './solid-properties';
 import { coreCells, levelMidFraction, ringMidRadiusFraction, type CoreGrid } from './core-grid';
 
 /** Void fraction of a randomly close-packed sphere bed. */
@@ -173,8 +174,10 @@ export function coreCellThermalNodes(
       label: `${label} Fuel Kernels${where}`,
       temperature: component.fuelTemperature || 900,
       mass: geo.fuelMass * f,
-      specificHeat: 300,
-      thermalConductivity: 3,
+      // TRISO kernels are UO2 like any other oxide fuel, so they get the same
+      // Fink correlations the rod cores do (solid-properties.ts). The constants
+      // this replaces (cp 300, k 3) were the rod-core numbers copied across.
+      ...solidNodeProperties('uo2', component.fuelTemperature || 900),
       characteristicLength: 0.00025, // TRISO kernel radius
       surfaceArea: geo.bedSurfaceArea * f,
       heatGeneration: 0, // set by neutronics, split by the grid's power shape
@@ -193,6 +196,7 @@ export function coreCellThermalNodes(
       specificHeat: 1700,
       specificHeatModel: 'graphite',
       thermalConductivity: A3_3.k300,
+      conductivityModel: 'graphite',
       characteristicLength: geo.pebbleDiameter / 2,
       surfaceArea: geo.bedSurfaceArea * f,
       heatGeneration: 0,

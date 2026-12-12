@@ -12,6 +12,15 @@ import type { SurfaceWaterState } from './operators/surface-water';
 import type { GasComposition } from './gas-properties';
 import type { LatticeParams } from './lattice';
 import type { StructuralMaterial } from './materials';
+import type { SolidMaterial, FuelGap } from './solid-properties';
+
+/**
+ * A named temperature-dependent property model for a solid thermal node:
+ * graphite (which has its own module, two grades and its own oxidation data)
+ * or any of the SolidMaterials. Used for both cp(T) and k(T), because every
+ * material that has one has the other.
+ */
+export type SpecificHeatModel = 'graphite' | SolidMaterial;
 
 // ============================================================================
 // Fluid Properties
@@ -81,13 +90,41 @@ export interface ThermalNode {
   specificHeat: number;             // J/kg-K (used when specificHeatModel is absent)
   /**
    * Named temperature-dependent specific-heat model. When set, it replaces
-   * the constant `specificHeat` in nodeHeatCapacity. Graphite needs this:
-   * its cp runs from ~710 J/kg-K cold to ~2020 at 2000 K, so a constant
-   * value would misstate a reflector's thermal inertia by nearly 2x across
-   * an accident - and thermal inertia is the whole point of that node.
+   * the constant `specificHeat` in nodeHeatCapacity.
+   *
+   * 'graphite' is graphite.ts's Butland & Maddison correlation; everything
+   * else is a SolidMaterial from solid-properties.ts. Nearly every solid in
+   * the plant wants one of these: graphite's cp runs 710 -> 2020 J/kg-K
+   * between cold and 2000 K, UO2's 235 -> 330, and carbon steel's 440 -> 760
+   * with a 5000 J/kg-K spike at its ferrite-to-austenite transition. A
+   * constant misstates the thermal inertia of the node by a factor that is
+   * the whole reason the node exists.
+   *
+   * `specificHeat` stays as the fallback for consumers that do not know about
+   * the model (serialization round-trips, display code), and the factory sets
+   * it to the model's value at the node's build temperature so the two agree
+   * where the plant starts.
    */
-  specificHeatModel?: 'graphite';
+  specificHeatModel?: SpecificHeatModel;
+  /**
+   * W/m-K at the node's build temperature. This is the DECLARED conductivity:
+   * the factory evaluates `conductivityModel` at the starting temperature to
+   * fill it, and the build-time conductances are derived from it.
+   *
+   * Conduction at run time goes through a connection's conductance, not
+   * through this field - so the paths that are genuinely live in temperature
+   * are the ones that carry their own block on the ThermalConnection
+   * (`packedBed`, `graphiteConduction`, `rodConduction`). Those are the paths
+   * where k(T) changes the answer: a fuel pin, a pebble bed, a reflector.
+   */
   thermalConductivity: number;      // W/m-K
+  /**
+   * Which material's k(T) this node is made of. Declarative: it names the
+   * correlation `thermalConductivity` above was evaluated from, so a reader
+   * (and a check script) can tell a sourced number from a typed-in one, and
+   * so anything that rebuilds a conductance can re-evaluate it.
+   */
+  conductivityModel?: SpecificHeatModel;
 
   // Geometry (for conduction calculations)
   characteristicLength: number;     // m - typical dimension for conduction
@@ -642,6 +679,43 @@ export interface ThermalConnection {
    * temperature sits out to the steel barrel wrapped around it. For an
    * annulus of height H that shape factor is 2*pi*H/ln(r_out/r_mid).
    */
+  /**
+   * The fuel-to-clad path of a fuel pin: pellet interior r/(4 k_fuel(T)) in
+   * series with the pellet-clad gap in series with half the clad wall
+   * t/(2 k_clad(T)). Evaluated every step from the two node temperatures
+   * (solid-properties.ts fuelPinConductance).
+   *
+   * This is the one heat path where temperature-dependent conductivity
+   * changes the reactor's own behaviour rather than just a wall's lag: UO2's
+   * k falls by a factor of 3.7 between 300 and 2000 K, so the pellet's
+   * average-to-surface drop - and therefore fuel centerline temperature, and
+   * therefore Doppler feedback - rises faster than linearly with power. With
+   * a frozen conductance the feedback was linear in flux and the fuel could
+   * not run away, which is not how a fuel pin behaves.
+   *
+   * The gap is in here too, because a gap conductance is only meaningful next
+   * to the resistances it sits between (gap.width = 0, the default, means a
+   * closed end-of-life gap - see FuelGap).
+   */
+  rodConduction?: {
+    /** Pellet radius (m) - the r in r/(4k) */
+    pelletRadius: number;
+    /** Clad wall thickness (m) - the t in t/(2k) */
+    cladThickness: number;
+    /** Rod OUTER area this connection covers (m2). All three resistances are
+     *  referred to this area, which is the convention the conductance is
+     *  built on. */
+    rodOuterArea: number;
+    /** Which fuel: 'uo2' or 'uranium-metal' */
+    fuelMaterial: SolidMaterial;
+    /** Which clad: 'zircaloy' for an LWR pin, 'stainless-steel' for a fast
+     *  reactor's */
+    cladMaterial: SolidMaterial;
+    /** The gap itself - width, fill gas, contact pressure. Plain data, so it
+     *  survives save/load like everything else on a connection. */
+    gap: FuelGap;
+  };
+
   graphiteConduction?: {
     /** Shape factor (m): conductance = k(T) * shapeFactor */
     shapeFactor: number;
@@ -652,6 +726,21 @@ export interface ThermalConnection {
      * half-thickness. Omitted means none.
      */
     seriesConductance?: number;
+    /**
+     * The same series path, but LIVE in temperature: conductance =
+     * k_material(T) * shapeFactor, with the shape factor in metres (A/(t/2)
+     * for a slab's inner half). Use this rather than `seriesConductance` where
+     * the receiving solid's conductivity actually moves - a steel core barrel
+     * goes from 54 to 27 W/m-K between cold and 800 C, and this is the only
+     * place in the model where a steel wall's k sits on a conduction path
+     * instead of behind a convection film, so it is the only place it can.
+     * Both may be given; they are separate resistances in series.
+     */
+    seriesSolid?: {
+      material: SolidMaterial;
+      /** m - conductance = k(T) * shapeFactor */
+      shapeFactor: number;
+    };
   };
 
   /**
@@ -1734,6 +1823,35 @@ export interface BurstState {
   designPressure: number;            // Pa - component's pressure rating (sizes the wall)
   burstPressure: number;             // Pa - where the wall's hoop stress reaches ultimate (~3.7x design)
   collapsePressure: number;          // Pa - external pressure differential to cause buckling
+  /**
+   * The two branches collapsePressure is the minimum of, at ROOM temperature
+   * (Pa) - see factory.ts wallCollapseBranches.
+   *
+   * They are carried separately because they do not weaken with temperature
+   * the same way. The elastic-buckling branch scales with Young's modulus and
+   * so derates on EN 1993-1-2's k_E,theta; the hoop-yield branch scales with
+   * the yield strength and derates on k_y,theta. For carbon steel at 700 C
+   * those are 0.13 and 0.23 - nearly a factor of two apart - and NEITHER of
+   * them is the ultimate-strength ratio the burst path uses. Before this split
+   * the combined collapse pressure was being derated by that ultimate ratio,
+   * a curve belonging to neither of its own failure modes.
+   *
+   * Absent on a wall the factory could not size (no t/D, so no buckling
+   * calculation is possible); the fallback there puts the same admitted guess
+   * in both, which makes the hot threshold the more conservative of the two
+   * curves. That fallback warns when it is taken.
+   */
+  collapseElasticPressure?: number;
+  collapseYieldPressure?: number;
+  /**
+   * Pa - the collapse threshold AT THE CURRENT WALL TEMPERATURE, written every
+   * accepted step by BurstCheckOperator next to `hotStrengthFactor`. It is
+   * min(elastic * k_E, yield * k_y), so each failure mode carries its own
+   * temperature dependence and the mode that governs can change with
+   * temperature: a cold shell can be buckling-governed and the same shell hot
+   * can be yield-governed, or the other way round.
+   */
+  hotCollapsePressure?: number;
   strengthFactor: number;            // this wall's log-normal strength draw (median 1, sigma_ln 0.07)
 
   // Runtime state

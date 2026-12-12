@@ -21,8 +21,13 @@
  */
 import { buildSimFromFile, buildSimFromPlantJson } from './lib/sim-harness';
 import { ControlSystemOperator } from '../src/simulation/operators/control-system';
-import { BurstCheckOperator, effectiveThreshold } from '../src/simulation/operators/burst-operator';
-import { hotStrengthFactor, interpolateHotStrength, rebarHotStrengthFactor, MATERIALS } from '../src/simulation/materials';
+import {
+  BurstCheckOperator, effectiveThreshold, hotCollapseThreshold,
+} from '../src/simulation/operators/burst-operator';
+import {
+  hotStrengthFactor, interpolateHotStrength, rebarHotStrengthFactor, MATERIALS,
+  modulusRetentionFactor, yieldRetentionFactor,
+} from '../src/simulation/materials';
 import type { SimulationState } from '../src/simulation/types';
 
 let failures = 0;
@@ -168,6 +173,81 @@ console.log('\nDERATED THRESHOLDS');
     h2.burstStates!.get(NODE)!.isCreepRupture === true,
     'the stored cold burst pressure is not overwritten by the derating',
     `stored ${h2.burstStates!.get(NODE)!.burstPressure} vs cold ${coldBurst}`);
+}
+
+console.log('\nCOLLAPSE DERATES ON ITS OWN CURVES');
+{
+  // A collapse pressure is min(elastic buckling, hoop yield), and those two
+  // branches weaken along DIFFERENT Eurocode curves - the modulus ratio and
+  // the yield ratio - neither of which is the ultimate ratio the burst path
+  // uses. Before the split, the combined cold minimum was multiplied by the
+  // ultimate ratio, a curve belonging to neither of its own failure modes.
+  const op = new BurstCheckOperator();
+  const s = fresh();
+  const bs = s.burstStates!.get(NODE)!;
+  const material = bs.material ?? 'low-alloy-steel';
+
+  check(bs.collapseElasticPressure !== undefined && bs.collapseYieldPressure !== undefined,
+    'a wall with real geometry records both collapse branches, not just their minimum');
+  check(near(bs.collapsePressure,
+    Math.min(bs.collapseElasticPressure!, bs.collapseYieldPressure!), 1),
+    'and collapsePressure is still exactly that minimum, so nothing downstream moved');
+
+  // Hot: each branch carries its own factor. 600 C carbon steel keeps 0.31 of
+  // its modulus and 0.47 of its yield (EN 1993-1-2 Table 3.1), so the two are
+  // derated differently and the minimum is taken AFTER.
+  const T = 873.15; // 600 C
+  s.thermalNodes.get(`${bs.componentId}-wall`)!.temperature = T;
+  s.flowNodes.get(NODE)!.fluid.pressure = 15e5;
+  const hot = op.applyConstraints(s, 0.1);
+  const hbs = hot.burstStates!.get(NODE)!;
+  const kE = modulusRetentionFactor(material, T);
+  const kY = yieldRetentionFactor(material, T);
+  const kU = hotStrengthFactor(material, T);
+  const expected = Math.min(
+    hbs.collapseElasticPressure! * kE, hbs.collapseYieldPressure! * kY);
+  console.log(`      at 600 C: k_E ${kE}, k_y ${kY}, k_ultimate ${kU}`);
+  check(hbs.hotCollapsePressure !== undefined,
+    'the operator writes the hot collapse threshold every accepted step');
+  check(near(hbs.hotCollapsePressure!, expected, 1),
+    'it is min(elastic*k_E, yield*k_y) - each branch on its own curve',
+    `got ${hbs.hotCollapsePressure}, expected ${expected}`);
+  check(near(effectiveThreshold(hbs, true), hbs.hotCollapsePressure!, 1),
+    'and that is what the collapse check compares against');
+  check(kE !== kY,
+    'the two curves genuinely differ at this temperature, or the split proves nothing');
+  // tan-3 is a thick-walled tank, so its YIELD branch governs both cold and
+  // hot, and for carbon steel k_y happens to equal the hotStrength row (both
+  // were sourced from Table 3.1's k_y,theta - see materials.ts). So on THIS
+  // wall the new number coincides with the old one, which is the right answer
+  // and not evidence of anything. What the split buys is checkable on the
+  // branch that does NOT govern here: the elastic branch is now derated by
+  // k_E, and k_E is less than half k_y at 600 C.
+  const governing = hbs.collapseYieldPressure! < hbs.collapseElasticPressure!
+    ? 'yield' : 'elastic';
+  console.log(`      tan-3's governing collapse branch is ${governing} ` +
+    `(elastic ${(hbs.collapseElasticPressure! / 1e5).toFixed(1)} bar, ` +
+    `yield ${(hbs.collapseYieldPressure! / 1e5).toFixed(1)} bar)`);
+  check(near(hbs.hotCollapsePressure!,
+    hbs.collapseYieldPressure! * kY, 1) && governing === 'yield',
+    'on a thick tank the yield branch governs, so this wall derates on k_y');
+  check(hbs.collapseElasticPressure! * kE < hbs.collapseElasticPressure! * kU * 0.7,
+    'and a buckling-governed wall would now be derated more than 30% harder ' +
+    'than the ultimate curve used to allow - that is what the split changes',
+    `k_E ${kE} vs k_ultimate ${kU}`);
+
+  // Burst is unchanged and must stay on the ultimate curve: burst pressure is
+  // DEFINED in this model as the wall reaching ultimate strength.
+  check(near(effectiveThreshold(hbs, false), hbs.burstPressure * kU, 1),
+    'burst still derates on the ultimate ratio, which is correct for it');
+
+  // A pre-split saved state (no branches) must still behave: derate by the
+  // smaller of the two factors rather than invent a split.
+  const legacy = { ...hbs };
+  delete legacy.collapseElasticPressure;
+  delete legacy.collapseYieldPressure;
+  check(near(hotCollapseThreshold(legacy, T), hbs.collapsePressure * Math.min(kE, kY), 1),
+    'a state saved before the split is derated by the more conservative curve');
 }
 
 console.log('\nBLOWOUT PANELS');

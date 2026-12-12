@@ -22,7 +22,9 @@ import {
 } from './types';
 import { createFluidState, NcgPartialPressures } from './operators';
 import { DECAY_HEAT_GROUPS } from './operators/rate-operators';
-import { GAS_PROPERTIES, GasSpecies, emptyGasComposition } from './gas-properties';
+import {
+  GAS_PROPERTIES, GasSpecies, emptyGasComposition, createGasComposition,
+} from './gas-properties';
 import { deriveNeutronics, deriveControlRodWorth, LatticeParams } from './lattice';
 import {
   computeReactivityComponents, U238_SF_YIELD, IRRADIATED_FUEL_SOURCE_PER_KG_HM,
@@ -41,6 +43,10 @@ import {
   PEBBLE_BED_VOID_FRACTION, heapShellCount, heapShellScale,
 } from './operators/pebble-spill';
 import { resolveMaterial, MATERIALS, type StructuralMaterial } from './materials';
+import {
+  solidSpecificHeat, solidThermalConductivity, solidNodeProperties, SOLID_DENSITY,
+  defaultFuelGap, type FuelGap, type SolidMaterial,
+} from './solid-properties';
 import { designStress, designCodeFor, jointEfficiency, componentWall, hxShellWall, hxTubeWall, crossVesselInsulation } from './wall-sizing';
 import { NBG_18, A3_3 } from './graphite';
 import { gammaShellShares, type GammaShell } from './gamma-deposition';
@@ -1115,26 +1121,31 @@ export function createSimulationFromPlant(plantStateIn: PlantState): SimulationS
         tubeHeight: activeH,
       });
 
-        // Fuel-to-clad conductance per unit rod area: series resistance of
-        // (a) pellet interior, average-to-surface, r/(4k) for a
-        //     heat-generating cylinder,
-        // (b) pellet-clad gap, h_gap ~ 5000 W/m²-K (typical beginning-of-
-        //     life gas gap conductance),
-        // (c) half the clad wall, t/(2k), to the clad node's mean
-        //     temperature.
-        const isMetalFuel = coreComp.fuelMaterial === 'metal';
-        const kFuel = isMetalFuel ? 27 : 3; // W/m-K
-        const hGap = 5000; // W/m²-K
-        const hFuelToClad = 1 / (
-          geo!.pelletRadius / (4 * kFuel) +
-          1 / hGap +
-          geo!.cladThickness / (2 * 16)
-        );
+        // Fuel-to-clad conductance: the series resistance of the pellet
+        // interior, the pellet-clad gap and half the clad wall. All three
+        // terms are live in temperature now (rodConduction on the connection,
+        // evaluated by ConductionRateOperator every step) rather than frozen
+        // at build time, because all three move: UO2's k falls by a factor of
+        // 3.7 over the range a pin visits, Zircaloy's rises by 70%, and the
+        // gap's conductance depends on the gas in it and on both faces'
+        // temperatures.
+        //
+        // `conductance: 0` is deliberate - this path is ENTIRELY the
+        // rodConduction block, which adds to it. The build-time scalar it
+        // replaces is gone rather than kept as a parallel path.
         state.thermalConnections.push({
           id: `conduction-${id}-fuel-clad`,
           fromNodeId: `${id}-fuel`,
           toNodeId: `${id}-clad`,
-          conductance: hFuelToClad * geo!.rodOuterArea, // W/K
+          conductance: 0,
+          rodConduction: {
+            pelletRadius: geo!.pelletRadius,
+            cladThickness: geo!.cladThickness,
+            rodOuterArea: geo!.rodOuterArea,
+            fuelMaterial: coreFuelMaterial(component),
+            cladMaterial: 'zircaloy',
+            gap: coreFuelGap(component),
+          },
         });
 
         // High-temperature Zr-steam oxidation tracking on the clad
@@ -1222,8 +1233,7 @@ export function createSimulationFromPlant(plantStateIn: PlantState): SimulationS
             temperature: fuelNode?.temperature ?? 600,
             mass: 1, // seed mass; relocation grows it (zero mass breaks dT/dt)
             initialMass: 1,
-            specificHeat: 400,        // UO2/Zr mixture scale
-            thermalConductivity: 3,
+            ...solidNodeProperties('corium-oxide', fuelNode?.temperature ?? 600),
             characteristicLength: 0.3,
             surfaceArea: poolArea,
             heatGeneration: 0,        // decay-heat share deposited by HeatGeneration
@@ -1239,10 +1249,9 @@ export function createSimulationFromPlant(plantStateIn: PlantState): SimulationS
             id: `${vesselId}-lowerhead`,
             label: `${vesselComp.label || 'Vessel'} lower head`,
             temperature: vesselNode.fluid.temperature,
-            mass: headArea * headThickness * 7850,
-            initialMass: headArea * headThickness * 7850,
-            specificHeat: 490,        // steel
-            thermalConductivity: 40,
+            mass: headArea * headThickness * SOLID_DENSITY['carbon-steel'],
+            initialMass: headArea * headThickness * SOLID_DENSITY['carbon-steel'],
+            ...solidNodeProperties('carbon-steel', vesselNode.fluid.temperature),
             characteristicLength: headThickness,
             surfaceArea: headArea,
             heatGeneration: 0,
@@ -1297,8 +1306,7 @@ export function createSimulationFromPlant(plantStateIn: PlantState): SimulationS
         label: `${component.label || 'Pool'} Fuel`,
         temperature: rackT,
         mass: geo.fuelMass,
-        specificHeat: 300,          // J/kg-K, UO2
-        thermalConductivity: 3,     // W/m-K
+        ...solidNodeProperties('uo2', rackT),
         characteristicLength: geo.pelletRadius,
         surfaceArea: 2 * Math.PI * geo.pelletRadius * geo.activeHeight * geo.rodCount,
         heatGeneration: pool.fuelPower ?? 0,
@@ -1311,8 +1319,7 @@ export function createSimulationFromPlant(plantStateIn: PlantState): SimulationS
         label: `${component.label || 'Pool'} Cladding`,
         temperature: rackT,
         mass: geo.cladMass,
-        specificHeat: 330,          // J/kg-K, Zircaloy
-        thermalConductivity: 16,
+        ...solidNodeProperties('zircaloy', rackT),
         characteristicLength: geo.cladThickness,
         surfaceArea: geo.rodOuterArea,
         heatGeneration: 0,
@@ -1382,8 +1389,7 @@ export function createSimulationFromPlant(plantStateIn: PlantState): SimulationS
           temperature: waterT,
           mass: 1, // seed mass; relocation grows it (zero mass breaks dT/dt)
           initialMass: 1,
-          specificHeat: 500,        // oxide/slag melt scale, as ex-vessel debris
-          thermalConductivity: 3,
+          ...solidNodeProperties('corium-oxide', waterT),
           characteristicLength: 0.2,
           surfaceArea: floorArea,   // full-spread footprint (mass-scaled in use)
           heatGeneration: 0,        // decay-heat share deposited by HeatGeneration
@@ -1402,8 +1408,7 @@ export function createSimulationFromPlant(plantStateIn: PlantState): SimulationS
           temperature: waterT,
           mass: floorArea * slab * 2 * CONCRETE_DENSITY,
           initialMass: floorArea * slab * 2 * CONCRETE_DENSITY,
-          specificHeat: 880,        // concrete
-          thermalConductivity: 1.5,
+          ...solidNodeProperties('concrete', waterT),
           characteristicLength: slab,
           surfaceArea: floorArea,
           heatGeneration: 0,
@@ -1412,17 +1417,26 @@ export function createSimulationFromPlant(plantStateIn: PlantState): SimulationS
       }
 
       // Pellet interior r/(4k), gas gap, half the clad wall - in series, the
-      // same rod resistance the core uses.
-      const hFuelToClad = 1 / (
-        geo.pelletRadius / (4 * 3) +
-        1 / 5000 +
-        geo.cladThickness / (2 * 16)
-      );
+      // same rod resistance the core uses, through the same rodConduction
+      // block so a rack and a core cannot drift apart.
+      //
+      // The gap is closed with no option to open it, and here that is not a
+      // default but a fact: this is DISCHARGED fuel. It has spent four to six
+      // years in a core, so irradiation swelling and clad creepdown have shut
+      // its gap - there is no such thing as a fresh gap in a spent-fuel rack.
       state.thermalConnections.push({
         id: `conduction-${id}-pellets-clad`,
         fromNodeId: `${id}-pellets`,
         toNodeId: `${id}-clad`,
-        conductance: hFuelToClad * geo.rodOuterArea,
+        conductance: 0,
+        rodConduction: {
+          pelletRadius: geo.pelletRadius,
+          cladThickness: geo.cladThickness,
+          rodOuterArea: geo.rodOuterArea,
+          fuelMaterial: 'uo2',
+          cladMaterial: 'zircaloy',
+          gap: defaultFuelGap(createGasComposition({ He: 1 })),
+        },
       });
       state.convectionConnections.push({
         id: `convection-${id}-racks`,
@@ -1766,9 +1780,11 @@ export function createSimulationFromPlant(plantStateIn: PlantState): SimulationS
       const innerSurfaceArea = Math.PI * insulation.gasBore * innerLength;  // Gas-wetted surface, full duct
       const outerSurfaceArea = 2 * Math.PI * outerRadius * cv.length;    // Outer surface facing the annulus
 
-      // Pipe wall thermal properties (steel)
-      const steelDensity = 7800;  // kg/m³
-      const steelCp = 500;  // J/kg-K
+      // Pipe wall thermal properties (steel). Density is the shared one now:
+      // this site had 7800 kg/m3 where the rest of the factory used 7850, so
+      // a hot duct's liner weighed 0.6% less than the same steel anywhere else
+      // for no reason other than having been typed in separately.
+      const steelDensity = SOLID_DENSITY['carbon-steel'];
       const wallVolume = Math.PI * (outerRadius * outerRadius - innerRadius * innerRadius) * innerLength;
       const wallMass = wallVolume * steelDensity;
 
@@ -1782,8 +1798,15 @@ export function createSimulationFromPlant(plantStateIn: PlantState): SimulationS
         label: `${component.label || 'Cross-Vessel'} Wall`,
         temperature: wallTemp,
         mass: wallMass,
-        specificHeat: steelCp,
-        thermalConductivity: 50,  // W/m-K for steel
+        // A hot-duct liner is the one place in the model where the alloy is
+        // genuinely not carbon steel - it runs at 750 C, which is why it is
+        // Alloy 800H in a real HTGR. Its THERMAL properties are still
+        // austenitic-stainless-like (nickel alloys and austenitic steels share
+        // the rising-k, no-magnetic-transition behaviour, and differ from each
+        // other by far less than either differs from carbon steel), so that is
+        // the correlation used. Its STRUCTURAL properties come from
+        // MATERIALS['alloy-800h'] where the component declares it.
+        ...solidNodeProperties('stainless-steel', wallTemp),
         characteristicLength: cv.innerWallThickness,
         surfaceArea: innerSurfaceArea + outerSurfaceArea,
         heatGeneration: 0,
@@ -3173,6 +3196,49 @@ function createValveStateFromComponent(component: PlantComponent): ValveState | 
  * heat path wiring. Everything derives from the rod design the user built;
  * the defaults reproduce a typical PWR (38k rods, 9.5 mm OD, 0.6 mm clad).
  */
+/**
+ * Which fuel a rod core is made of, as a SolidMaterial. The component declares
+ * 'UO2' or 'metal' (CoreBarrelComponent.fuelMaterial) for the lattice model's
+ * benefit; this is the same choice expressed as the material whose cp(T) and
+ * k(T) the thermal model needs.
+ */
+export function coreFuelMaterial(component: PlantComponent): SolidMaterial {
+  return (component as any).fuelMaterial === 'metal' ? 'uranium-metal' : 'uo2';
+}
+
+/**
+ * The pellet-clad gap of a rod core, as data for the conduction path.
+ *
+ * DEFAULTS TO CLOSED (width 0), which is the end-of-life state accident
+ * analysis is normally run at - the user's own framing when this was asked
+ * for. A closed gap is not infinite conductance: it is the asperity gas film
+ * plus radiation plus (if a contact pressure is given) solid contact, which
+ * comes out around 3e4 W/m2-K. Declaring `pelletCladGap` in microns opens it
+ * and drops that to a few thousand, which is the beginning-of-life figure and
+ * well over 100 K hotter in the pellet at full power.
+ *
+ * Helium fill unless the component says otherwise, expressed as a
+ * GasComposition so the gap's conductivity comes from the same
+ * mixtureThermalConductivity every other gas path in the model uses.
+ */
+export function coreFuelGap(component: PlantComponent): FuelGap {
+  const c = component as any;
+  const gap = defaultFuelGap(
+    createGasComposition({ He: 1 }),
+    (c.fillGasPressure ?? 20) * 1e5,          // bar -> Pa
+  );
+  gap.width = (c.pelletCladGap ?? 0) * 1e-6;  // microns -> m
+  gap.contactPressure = (c.pelletContactPressure ?? 0) * 1e6;  // MPa -> Pa
+  if (!(gap.width >= 0) || !(gap.contactPressure >= 0) || !(gap.fillGasPressure > 0)) {
+    throw new Error(
+      `[Factory] Core '${component.id}': pellet-clad gap is not physical - ` +
+      `width ${c.pelletCladGap} um, contact pressure ${c.pelletContactPressure} MPa, ` +
+      `fill-gas pressure ${c.fillGasPressure} bar. Widths and contact pressures must ` +
+      `be zero or positive and the fill gas must have a pressure.`);
+  }
+  return gap;
+}
+
 export function coreRodGeometry(component: PlantComponent) {
   const vessel = component as any;
   const rodDiameter = vessel.rodDiameter ? vessel.rodDiameter / 1000 : 0.0095; // m
@@ -3235,10 +3301,11 @@ export function poolRackGeometry(component: PlantComponent) {
   const pelletRadius = Math.max(1e-4, rodDiameter / 2 - cladThickness);
 
   const rodOuterArea = Math.PI * rodDiameter * activeHeight * rodCount;   // m2
-  // UO2 pellets (10970 kg/m3) and Zircaloy cladding (6500 kg/m3)
-  const fuelMass = Math.PI * pelletRadius * pelletRadius * activeHeight * rodCount * 10970;
+  // UO2 pellets and Zircaloy cladding, at the densities the whole model shares
+  const fuelMass = Math.PI * pelletRadius * pelletRadius * activeHeight * rodCount *
+    SOLID_DENSITY['uo2'];
   const cladMass = Math.PI * cladThickness * (rodDiameter - cladThickness) *
-    activeHeight * rodCount * 6500;
+    activeHeight * rodCount * SOLID_DENSITY['zircaloy'];
 
   const poolArea = side * side;
   const rodCrossSection = rodCount * Math.PI * rodDiameter * rodDiameter / 4;
@@ -3375,11 +3442,14 @@ function createThermalNodesFromCore(
 
   const geo = coreRodGeometry(component);
 
-  // Fuel material properties (UO2 default; 'metal' = uranium metal)
+  // Fuel material properties (UO2 default; 'metal' = uranium metal). cp and k
+  // are correlations now, evaluated at the fuel's own starting temperature and
+  // re-evaluated every step from there (specificHeatModel on the node,
+  // rodConduction on the fuel-clad connection).
   const isMetal = vessel.fuelMaterial === 'metal';
-  const fuelDensity = isMetal ? 19050 : 10970; // kg/m³
-  const fuelCp = isMetal ? 120 : 300;          // J/kg-K
-  const fuelK = isMetal ? 27 : 3;              // W/m-K
+  const fuelMaterial = coreFuelMaterial(component);
+  const fuelDensity = SOLID_DENSITY[fuelMaterial];
+  const fuelStartT = vessel.fuelTemperature || 900;
 
   const fuelMass =
     Math.PI * geo.pelletRadius * geo.pelletRadius * geo.activeHeight * geo.rodCount * fuelDensity;
@@ -3388,10 +3458,9 @@ function createThermalNodesFromCore(
   nodes.push({
     id: `${component.id}-fuel`,
     label: `${component.label || 'Core'} Fuel`,
-    temperature: vessel.fuelTemperature || 900,
+    temperature: fuelStartT,
     mass: fuelMass,
-    specificHeat: fuelCp,
-    thermalConductivity: fuelK,
+    ...solidNodeProperties(fuelMaterial, fuelStartT),
     characteristicLength: geo.pelletRadius,
     surfaceArea: geo.pelletArea,
     heatGeneration: 0, // Set by neutronics
@@ -3405,14 +3474,14 @@ function createThermalNodesFromCore(
   // other choice just injects a startup transient.
   const cladMass =
     Math.PI * geo.cladThickness * (geo.rodDiameter - geo.cladThickness) *
-    geo.activeHeight * geo.rodCount * 6500;
+    geo.activeHeight * geo.rodCount * SOLID_DENSITY['zircaloy'];
+  const cladStartT = vessel.fluid?.temperature ?? 620;
   nodes.push({
     id: `${component.id}-clad`,
     label: `${component.label || 'Core'} Cladding`,
-    temperature: vessel.fluid?.temperature ?? 620,
+    temperature: cladStartT,
     mass: cladMass,
-    specificHeat: 330,
-    thermalConductivity: 16,
+    ...solidNodeProperties('zircaloy', cladStartT),
     characteristicLength: geo.cladThickness,
     surfaceArea: geo.rodOuterArea,
     heatGeneration: 0,
@@ -3908,8 +3977,11 @@ function createHeatExchangerThermalNode(component: PlantComponent, b: number): T
       : `${component.label || 'HX'} Tubes`,
     temperature: 0.5 * (seedTubeT + seedShellT),
     mass: 50000 / nBundles,
-    specificHeat: 500,
-    thermalConductivity: 20,
+    // Exchanger tubing is austenitic (304/316/Inconel), not carbon steel -
+    // which is why the k here was 20 while the vessel walls' was 40, and the
+    // two now come from the two different correlations instead of two
+    // different guesses.
+    ...solidNodeProperties('stainless-steel', 0.5 * (seedTubeT + seedShellT)),
     characteristicLength: 0.001,
     surfaceArea: (hx.tubeCount || 1000) * 0.5 / nBundles,
     heatGeneration: 0,
@@ -4892,6 +4964,7 @@ function createReflectorThermalNodes(plantState: PlantState, state: SimulationSt
       specificHeat: 1700,
       specificHeatModel: 'graphite',
       thermalConductivity: NBG_18.k300,
+      conductivityModel: 'graphite',
       characteristicLength: refGeo.thickness / 2,
       surfaceArea: faceArea,
       heatGeneration: 0,
@@ -5175,9 +5248,15 @@ function createReflectorThermalNodes(plantState: PlantState, state: SimulationSt
             shapeFactor: (2 * Math.PI * barrelHeight * fLat) /
               Math.log(refGeo.outerRadius / refGeo.outerMidRadius),
             k300: NBG_18.k300,
-            seriesConductance: barrelWall.thermalConductivity *
-              (barrelWall.surfaceArea * fLat) /
-              (barrelWall.characteristicLength / 2),
+            // The barrel's own inner half-thickness, live in its temperature:
+            // this steel runs from startup cold to several hundred degrees in
+            // a loss of forced cooling, and its k falls by nearly half across
+            // that. A/(t/2) in metres, so conductance = k(T) * shapeFactor.
+            seriesSolid: {
+              material: 'carbon-steel',
+              shapeFactor: (barrelWall.surfaceArea * fLat) /
+                (barrelWall.characteristicLength / 2),
+            },
           },
         });
       }
@@ -5270,9 +5349,8 @@ function createWallThermalNodes(plantState: PlantState, state: SimulationState):
         id: `${id}-wall`,
         label: `${component.label || id} surface`,
         temperature: flow.fluid.temperature,
-        mass: area * surface.thickness * 7850,
-        specificHeat: 490,
-        thermalConductivity: 40,
+        mass: area * surface.thickness * SOLID_DENSITY['carbon-steel'],
+        ...solidNodeProperties('carbon-steel', flow.fluid.temperature),
         characteristicLength: surface.thickness,
         surfaceArea: area,
         heatGeneration: 0,
@@ -5323,9 +5401,8 @@ function createWallThermalNodes(plantState: PlantState, state: SimulationState):
           id: `${id}-wall`,
           label: `${component.label || id} shell`,
           temperature: shellFlow.fluid.temperature,
-          mass: hxArea * hxThick * 7850,
-          specificHeat: 490,
-          thermalConductivity: 40,
+          mass: hxArea * hxThick * SOLID_DENSITY['carbon-steel'],
+          ...solidNodeProperties('carbon-steel', shellFlow.fluid.temperature),
           characteristicLength: hxThick,
           surfaceArea: hxArea,
           heatGeneration: 0,
@@ -5379,9 +5456,8 @@ function createWallThermalNodes(plantState: PlantState, state: SimulationState):
           id: `${id}-shell-wall`,
           label: `${component.label || id} outer shell`,
           temperature: annulusFlow.fluid.temperature,
-          mass: shellVolume * 7850,
-          specificHeat: 490,
-          thermalConductivity: 40,
+          mass: shellVolume * SOLID_DENSITY['carbon-steel'],
+          ...solidNodeProperties('carbon-steel', annulusFlow.fluid.temperature),
           characteristicLength: shellThick,
           surfaceArea: shellArea,
           heatGeneration: 0,
@@ -5515,17 +5591,37 @@ function createWallThermalNodes(plantState: PlantState, state: SimulationState):
     let mass: number;
     let cp: number;
     let conductivity: number;
+    // What the wall is made of, for the cp(T)/k(T) model the node declares.
+    // A building is a composite and gets no single material (the mixing rule
+    // below is the composite), so its node keeps plain scalars; everything
+    // else is carbon steel.
+    let wallMaterial: SolidMaterial | undefined;
     if (isBuilding) {
+      // Steel and concrete by their shares of the wall: heat capacity by
+      // mass, conductivity through the thickness as the two in series. Both
+      // constituents' properties come from the correlations at the wall's
+      // starting temperature, so a cold shield building and a hot one no
+      // longer get the same mixture numbers.
+      //
+      // steelFraction is still optional on BuildingComponent here (xenergy's
+      // building-wall rework, which makes it required, is not on master), so
+      // the 5% default master already used is kept.
       const steelFrac = comp.steelFraction ?? 0.05;
       const effThickness = Math.min(thickness, 0.1);
-      const rhoEff = steelFrac * 7850 + (1 - steelFrac) * 2300;
-      cp = steelFrac > 0.5 ? 490 : 880;
-      conductivity = 1.5; // concrete-dominated
+      const steelRho = steelFrac * SOLID_DENSITY['carbon-steel'];
+      const concreteRho = (1 - steelFrac) * SOLID_DENSITY['concrete'];
+      const rhoEff = steelRho + concreteRho;
+      cp = (steelRho * solidSpecificHeat('carbon-steel', startTemperature) +
+        concreteRho * solidSpecificHeat('concrete', startTemperature)) / rhoEff;
+      conductivity = 1 / (
+        steelFrac / solidThermalConductivity('carbon-steel', startTemperature) +
+        (1 - steelFrac) / solidThermalConductivity('concrete', startTemperature));
       mass = area * effThickness * rhoEff;
     } else {
-      mass = area * thickness * 7850;
-      cp = 490;
-      conductivity = 40;
+      wallMaterial = 'carbon-steel';
+      mass = area * thickness * SOLID_DENSITY['carbon-steel'];
+      cp = solidSpecificHeat(wallMaterial, startTemperature);
+      conductivity = solidThermalConductivity(wallMaterial, startTemperature);
       // A stated weight wins over the derived one. The drawn surface times
       // the pressure wall misses every flange, nozzle reinforcement and
       // shell taper the vessel actually carries, and on a transient where
@@ -5554,6 +5650,10 @@ function createWallThermalNodes(plantState: PlantState, state: SimulationState):
       mass,
       specificHeat: cp,
       thermalConductivity: conductivity,
+      ...(wallMaterial ? {
+        specificHeatModel: wallMaterial,
+        conductivityModel: wallMaterial,
+      } : {}),
       characteristicLength: thickness,
       surfaceArea: area,
       heatGeneration: 0,
@@ -5626,6 +5726,10 @@ function createWallThermalNodes(plantState: PlantState, state: SimulationState):
         mass: headMass,
         specificHeat: cp,
         thermalConductivity: conductivity,
+        ...(wallMaterial ? {
+          specificHeatModel: wallMaterial,
+          conductivityModel: wallMaterial,
+        } : {}),
         characteristicLength: headThickness,
         surfaceArea: headArea,
         heatGeneration: 0,
@@ -5835,8 +5939,7 @@ function createMcciNodes(plantState: PlantState, state: SimulationState): void {
       temperature: buildingNode.fluid.temperature,
       mass: 1, // seed mass; the pour grows it (zero mass breaks dT/dt)
       initialMass: 1,
-      specificHeat: 500,        // oxide/slag melt scale
-      thermalConductivity: 3,
+      ...solidNodeProperties('corium-oxide', buildingNode.fluid.temperature),
       characteristicLength: 0.2,
       surfaceArea: footprint,   // full-spread footprint (mass-scaled in use)
       heatGeneration: 0,        // decay-heat share deposited by HeatGeneration
@@ -5860,8 +5963,7 @@ function createMcciNodes(plantState: PlantState, state: SimulationState): void {
         temperature: buildingNode.fluid.temperature,
         mass: footprint * basematThickness * 2 * CONCRETE_DENSITY,
         initialMass: footprint * basematThickness * 2 * CONCRETE_DENSITY,
-        specificHeat: 880,       // concrete
-        thermalConductivity: 1.5,
+        ...solidNodeProperties('concrete', buildingNode.fluid.temperature),
         characteristicLength: basematThickness,
         surfaceArea: footprint,
         heatGeneration: 0,
@@ -6006,6 +6108,7 @@ function createPebbleSpillNodes(plantState: PlantState, state: SimulationState):
           specificHeat: matrix.specificHeat,
           specificHeatModel: 'graphite',
           thermalConductivity: matrix.thermalConductivity,
+          conductivityModel: matrix.conductivityModel,
           characteristicLength: matrix.characteristicLength,
           surfaceArea: matrix.surfaceArea * share,
           heatGeneration: 0,
@@ -6041,8 +6144,13 @@ function createPebbleSpillNodes(plantState: PlantState, state: SimulationState):
           label: `${component.label || 'Core'} spilled pebble kernels (${where})`,
           temperature: region.fluid.temperature,
           mass: SEED * share * fuel.mass / matrix.mass,
+          // Spilled kernels are the same UO2 as the ones still in the core, so
+          // they inherit its property models along with its scalars rather
+          // than silently reverting to a frozen cp and k.
           specificHeat: fuel.specificHeat,
+          specificHeatModel: fuel.specificHeatModel,
           thermalConductivity: fuel.thermalConductivity,
+          conductivityModel: fuel.conductivityModel,
           characteristicLength: fuel.characteristicLength,
           surfaceArea: fuel.surfaceArea * share,
           heatGeneration: 0, // decay-heat share deposited by HeatGeneration
@@ -6432,16 +6540,35 @@ function createAtmosphereNode(): FlowNode {
  *
  * Scaled by the same strength factor as the wall's burst pressure (a weak
  * wall is weak both ways). `length` absent = treat as long.
+ *
+ * THE TWO BRANCHES ARE RETURNED SEPARATELY, and that is the point of this
+ * shape. They do not weaken with temperature the same way:
+ *   - the elastic branch scales with Young's modulus, so it derates on
+ *     EN 1993-1-2's k_E,theta;
+ *   - the yield branch scales with the yield strength, so it derates on
+ *     k_y,theta.
+ * For carbon steel at 700 C those are 0.13 and 0.23. Neither is the ULTIMATE
+ * ratio, which is what the single combined number used to be multiplied by -
+ * so a hot duct under external pressure was being derated by a curve that
+ * belongs to neither of its own failure modes. The caller keeps both and the
+ * burst operator takes the minimum AT TEMPERATURE, which also means the
+ * governing mode can change as the wall heats up.
+ *
+ * E and nu are per-material now (MaterialCreepData.elasticModulus /
+ * poissonRatio) rather than a hard-coded 200 GPa "for steel", which was
+ * inconsistent with this function's own material argument: Alloy 800H is
+ * 196 GPa and its Poisson's ratio is 0.339, not 0.3.
  */
-function calculateCollapsePressure(
+function wallCollapseBranches(
   diameter: number,       // m - inner diameter
   thickness: number,      // m - wall thickness
   strengthFactor: number, // the wall's log-normal strength draw (median 1)
   material: StructuralMaterial,
   length?: number         // m - unsupported length between heads/stiffeners
-): number {
-  const E = 200e9;       // Pa - Young's modulus for steel
-  const nu = 0.3;        // Poisson's ratio for steel
+): { elastic: number; yield: number } {
+  const m = MATERIALS[material];
+  const E = m.elasticModulus;
+  const nu = m.poissonRatio;
 
   const tOverD = thickness / diameter;
   const pLong = (2 * E * Math.pow(tOverD, 3)) / (1 - nu * nu);
@@ -6453,8 +6580,33 @@ function calculateCollapsePressure(
       : Infinity;
     pElastic = Math.max(pLong, pShort);
   }
-  const pYield = 2 * thickness * MATERIALS[material].yieldMPa * 1e6 / (diameter + 2 * thickness);
-  return Math.min(pElastic, pYield) * strengthFactor;
+  const pYield = 2 * thickness * m.yieldMPa * 1e6 / (diameter + 2 * thickness);
+  return { elastic: pElastic * strengthFactor, yield: pYield * strengthFactor };
+}
+
+/**
+ * The three collapse fields a BurstState carries, from one wall's geometry:
+ * the room-temperature minimum (which is what `collapsePressure` has always
+ * meant, so displays and saved states keep working) plus the two branches it
+ * is the minimum of.
+ */
+function collapseFields(
+  diameter: number,
+  thickness: number,
+  strengthFactor: number,
+  material: StructuralMaterial,
+  length?: number
+): {
+  collapsePressure: number;
+  collapseElasticPressure: number;
+  collapseYieldPressure: number;
+} {
+  const b = wallCollapseBranches(diameter, thickness, strengthFactor, material, length);
+  return {
+    collapsePressure: Math.min(b.elastic, b.yield),
+    collapseElasticPressure: b.elastic,
+    collapseYieldPressure: b.yield,
+  };
 }
 
 /**
@@ -6620,7 +6772,7 @@ function initializeBurstStates(
         const shellNode = state.flowNodes.get(shellNodeId)!;
         // The same shell wall the wall thermal node is built from
         const { innerDiameter: shellDiameter, thickness: shellThickness, length: shellLength } = hxShellWall(hx);
-        const shellCollapsePressure = calculateCollapsePressure(
+        const shellCollapse = collapseFields(
           shellDiameter, shellThickness, strengthFactor, material, shellLength);
 
         state.burstStates.set(shellNodeId, {
@@ -6629,7 +6781,7 @@ function initializeBurstStates(
           componentLabel: `${component.label || 'HX'} (shell)`,
           designPressure: (hx.shellPressureRating ?? pressureRating) * 1e5,
           burstPressure: wallBurstPressure(shellDiameter, shellThickness, material, strengthFactor),
-          collapsePressure: shellCollapsePressure,
+          ...shellCollapse,
           strengthFactor,
           material,
           isBurst: false,
@@ -6670,7 +6822,7 @@ function initializeBurstStates(
         const tubeThickness = hxTubeWall(hx, tubeOD);
         const tubeBurstPressure = wallBurstPressure(
           tubeOD - 2 * tubeThickness, tubeThickness, material, tubeStrength);
-        const tubeCollapsePressure = calculateCollapsePressure(
+        const tubeCollapse = collapseFields(
           tubeOD - 2 * tubeThickness, tubeThickness, tubeStrength, material);
         // Name this bundle's metal explicitly. The generic `${id}-tubes`
         // fallback in the burst operator cannot pick the right one when there
@@ -6692,7 +6844,7 @@ function initializeBurstStates(
             : `${component.label || 'HX'} (tubes)`,
           designPressure: tubeDesignPressure,
           burstPressure: tubeBurstPressure,
-          collapsePressure: tubeCollapsePressure,
+          ...tubeCollapse,
           strengthFactor: tubeStrength,
           material,
           wallNodeId,
@@ -6754,7 +6906,7 @@ function initializeBurstStates(
           designPressure,
           burstPressure: wallBurstPressure(
             cv.outerDiameter - 2 * cv.wallThickness, cv.wallThickness, material, strengthFactor),
-          collapsePressure: calculateCollapsePressure(
+          ...collapseFields(
             cv.outerDiameter - 2 * cv.wallThickness, cv.wallThickness, strengthFactor, material, cv.length),
           strengthFactor,
           material,
@@ -6777,7 +6929,7 @@ function initializeBurstStates(
           designPressure: linerDesign,
           burstPressure: wallBurstPressure(
             cv.innerDiameter, cv.innerWallThickness, material, linerStrength),
-          collapsePressure: calculateCollapsePressure(
+          ...collapseFields(
             cv.innerDiameter, cv.innerWallThickness, linerStrength, material, cv.length),
           strengthFactor: linerStrength,
           material,
@@ -6802,9 +6954,45 @@ function initializeBurstStates(
       const burstPressure = wall
         ? wallBurstPressure(wall.innerDiameter, wall.thickness, material, strengthFactor)
         : ratedWallBurst;
-      const collapsePressure = wall
-        ? calculateCollapsePressure(wall.innerDiameter, wall.thickness, strengthFactor, material, wall.length)
-        : burstPressure * 0.5;  // Default: assume thin-walled, collapse at half burst pressure
+      // Buckling cannot be computed without t/D - that is not a modelling
+      // choice, it is what the Windenburg-Trilling and long-cylinder forms are
+      // made of - so a component the factory could not size a wall for keeps
+      // the old "half the burst pressure" stand-in. What it does NOT keep is
+      // silence: this is a guess sitting in the middle of a model that derives
+      // everything else about a pressure boundary, and a run where a component
+      // implodes should show in its own log which component was holding a
+      // guessed threshold.
+      //
+      // The same guess goes in BOTH branches, so the hot threshold becomes
+      // 0.5 * P_burst * min(k_E, k_y) - the more conservative of the two
+      // retention curves, which is the right posture for a number we have just
+      // admitted we cannot calculate.
+      let collapse: {
+        collapsePressure: number;
+        collapseElasticPressure: number;
+        collapseYieldPressure: number;
+      };
+      if (wall) {
+        collapse = collapseFields(
+          wall.innerDiameter, wall.thickness, strengthFactor, material, wall.length);
+      } else {
+        const guess = burstPressure * 0.5;
+        collapse = {
+          collapsePressure: guess,
+          collapseElasticPressure: guess,
+          collapseYieldPressure: guess,
+        };
+        console.warn(
+          `[Factory] ${compId} (${component.label || component.type}): COLLAPSE pressure is a ` +
+          `STAND-IN - half its burst pressure, ${(guess / 1e5).toFixed(2)} bar - and not a ` +
+          `buckling calculation. Both buckling formulas need t/D, and componentWall could not ` +
+          `describe this component as a cylindrical shell: a rectangular building, a turbine ` +
+          `casing and a condenser shell genuinely are not ones, and for those this is as good ` +
+          `as the model gets. If it IS a cylinder, give it a diameter and either a wall ` +
+          `thickness or a pressure rating to size one from, and it will get a real number. ` +
+          `Said out loud because every other pressure-boundary threshold in this plant is ` +
+          `derived and this one is a guess.`);
+      }
 
       const burstState: BurstState = {
         nodeId: simNodeId,
@@ -6812,7 +7000,7 @@ function initializeBurstStates(
         componentLabel: component.label || component.type,
         designPressure,
         burstPressure,
-        collapsePressure,
+        ...collapse,
         strengthFactor,
         material,
         isBurst: false,

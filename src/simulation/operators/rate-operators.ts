@@ -10,7 +10,11 @@
 
 import {
   SimulationState, FlowNode, ConvectionConnection, FlowConnection, AtmosphereRelease,
+  type SpecificHeatModel,
 } from '../types';
+import {
+  solidSpecificHeat, solidThermalConductivity, fuelPinConductance,
+} from '../solid-properties';
 import {
   RateOperator,
   ConstraintOperator,
@@ -220,15 +224,19 @@ export function pieceFraction(node: {
 
 export function nodeHeatCapacity(node: {
   mass: number; specificHeat: number; temperature: number;
-  specificHeatModel?: 'graphite';
+  specificHeatModel?: SpecificHeatModel;
   meltingPoint?: number; latentHeatFusion?: number;
 }): number {
-  // A named cp model replaces the constant: graphite's cp nearly triples
-  // between cold and 2000 K, and a lumped graphite node exists precisely
-  // for its heat capacity.
-  const cp = node.specificHeatModel === 'graphite'
-    ? graphiteSpecificHeat(node.temperature)
-    : node.specificHeat;
+  // A named cp model replaces the constant. Every solid in the plant that has
+  // a published cp(T) now declares one, because a constant is wrong by a
+  // factor that is specific to the node's job: graphite's cp nearly triples
+  // between cold and 2000 K and a lumped graphite node exists precisely for
+  // its heat capacity; carbon steel's spikes an order of magnitude through its
+  // ferrite-to-austenite transition at 735 C, which is a real hold-up in a
+  // vessel heatup; UO2's rises 40% on the way to melting.
+  const cp = node.specificHeatModel === undefined ? node.specificHeat
+    : node.specificHeatModel === 'graphite' ? graphiteSpecificHeat(node.temperature)
+    : solidSpecificHeat(node.specificHeatModel, node.temperature);
   let C = node.mass * cp;
   if (node.meltingPoint && node.latentHeatFusion) {
     const z = (node.temperature - node.meltingPoint) / MELT_WIDTH;
@@ -306,13 +314,36 @@ export class ConductionRateOperator implements RateOperator {
         conductance += 1 / (1 / (kEff * bed.shapeFactor) + seriesR);
       }
 
+      if (conn.rodConduction) {
+        // Fuel pin: pellet interior, pellet-clad gap and half the clad wall in
+        // series, all three re-evaluated from the live node temperatures. The
+        // connection is wired fuel -> clad, so node1 is the pellet and node2
+        // the cladding, which is the order fuelPinConductance expects.
+        const rod = conn.rodConduction;
+        conductance += rod.rodOuterArea * fuelPinConductance(
+          rod.pelletRadius, rod.cladThickness, rod.gap,
+          rod.fuelMaterial, rod.cladMaterial,
+          node1.temperature, node2.temperature,
+        );
+      }
+
       if (conn.graphiteConduction) {
         const path = conn.graphiteConduction;
+        const T_path = 0.5 * (node1.temperature + node2.temperature);
         const kGraphite = graphiteThermalConductivity(
-          0.5 * (node1.temperature + node2.temperature),
-          { ...NBG_18, k300: path.k300 },
+          T_path, { ...NBG_18, k300: path.k300 },
         );
-        const seriesR = path.seriesConductance ? 1 / path.seriesConductance : 0;
+        // Series resistances: a fixed one where the receiving structure's
+        // conduction does not move, and a live one where it does (the steel
+        // barrel's k halves between cold and 800 C, and here it is on a
+        // conduction path rather than behind a film, so it is worth
+        // re-evaluating). The receiving node's own temperature drives it -
+        // this is ITS half-thickness, not the gradient's mean.
+        let seriesR = path.seriesConductance ? 1 / path.seriesConductance : 0;
+        if (path.seriesSolid) {
+          seriesR += 1 / (solidThermalConductivity(
+            path.seriesSolid.material, node2.temperature) * path.seriesSolid.shapeFactor);
+        }
         conductance += 1 / (1 / (kGraphite * path.shapeFactor) + seriesR);
       }
 

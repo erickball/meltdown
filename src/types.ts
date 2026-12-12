@@ -500,6 +500,42 @@ export interface CoreBarrelComponent extends ComponentBase {
   fuelMaterial?: 'UO2' | 'metal';
   rodDiameter?: number;     // Fuel rod diameter (mm - construction UI unit)
   cladThickness?: number;   // Cladding thickness (mm), default 0.6
+  /**
+   * Radial pellet-clad gap width (microns - construction UI unit). Default is
+   * ZERO, i.e. the gap is closed.
+   *
+   * That default is the accident-analysis convention: licensing calculations
+   * are run at end of life, where irradiation swelling and clad creepdown have
+   * shut the as-fabricated gap, and the gap is then a contact resistance set by
+   * surface roughness rather than by a gas layer. Set this to the
+   * as-fabricated value (40-85 microns on an LWR pin) to get beginning-of-life
+   * fuel temperatures instead: gap conductance falls from ~3e4 to ~4e3
+   * W/m2-K, which adds well over 100 K to the pellet-to-clad drop at full
+   * power and strengthens the Doppler response with it.
+   *
+   * Derived properly from the gap, not assumed - see solid-properties.ts
+   * gapConductance. Note the gap does NOT change the pellet or clad
+   * dimensions here: coreRodGeometry takes the pellet OD as the clad ID, so
+   * widening the gap makes the pin a worse conductor without making the
+   * pellet thinner.
+   */
+  pelletCladGap?: number;
+  /**
+   * Fill-gas pressure (bar, absolute) in the pellet-clad gap. Only enters
+   * through the kinetic-theory temperature-jump distance, so a rough value is
+   * enough; default 20 bar, the usual as-fabricated helium prepressurization.
+   * It matters most for a pin that has depressurized, where the longer mean
+   * free path correctly makes the gap conduct worse.
+   */
+  fillGasPressure?: number;
+  /**
+   * Pellet-clad interfacial contact pressure (MPa). Zero (the default) means
+   * the surfaces are merely touching and the asperity gas film carries the
+   * heat. A swollen high-burnup pin really does press on its clad, which adds
+   * a solid-contact conductance on top; there is no fuel mechanics model here
+   * to derive the pressure from, so it is an input for anyone who wants it.
+   */
+  pelletContactPressure?: number;
   // Pebble-bed fuel (graphite-moderated, gas-cooled). When fuelForm is
   // 'pebbles', the rod fields above are ignored and the core is a packed bed
   // of graphite spheres with dispersed TRISO fuel kernels.

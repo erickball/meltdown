@@ -876,6 +876,15 @@ export const componentDefinitions: Record<string, {
         dependsOn: { field: 'fuelForm', value: 'rods' } },
       { name: 'cladThickness', type: 'number', label: 'Cladding Thickness', default: 0.6, min: 0.2, max: 2, step: 0.1, unit: 'mm', help: 'Zircaloy cladding wall. Thinner clad leaves more pellet volume but fails sooner in accidents.',
         dependsOn: { field: 'fuelForm', value: 'rods' } },
+      { name: 'pelletCladGap', type: 'number', label: 'Pellet-Clad Gap', default: 0, min: 0, max: 200, step: 5, unit: 'µm',
+        dependsOn: { field: 'fuelForm', value: 'rods' },
+        help: 'Radial gap between the fuel pellet and the inside of the cladding. ' +
+          '0 (the default) means the gap is CLOSED, which is the end-of-life state accident analysis is normally run at: ' +
+          'after a few years irradiation swelling and clad creepdown have shut the as-fabricated gap, and the heat then ' +
+          'crosses on surface-roughness contact (~30,000 W/m²-K). Set 40-85 µm for a fresh pin instead - the gap conductance ' +
+          'drops to a few thousand, which adds well over 100 K to the pellet temperature at full power and makes Doppler ' +
+          'feedback stronger. This is the most burnup-sensitive number in a fuel pin, so it is worth knowing which end of ' +
+          'life you are simulating.' },
       { name: 'pebbleDiameter', type: 'number', label: 'Pebble Diameter', default: 60, min: 20, max: 120, step: 5, unit: 'mm',
         dependsOn: { field: 'fuelForm', value: 'pebbles' } },
       { name: 'pebbleCount', type: 'number', label: 'Pebble Count', default: 400000, min: 1000, step: 1000,
