@@ -1645,8 +1645,9 @@ export function createSimulationFromPlant(plantStateIn: PlantState): SimulationS
             // Seeding against a different film than the one the plant then
             // simulates with is what makes a design point not be one: the
             // comment above is about exactly this, and the flat
-            // H_TUBE_BOILING this used to divide by is right for the Xe-100 at
-            // 165 bar and wrong for every other boiler a user builds.
+            // H_TUBE_BOILING this used to divide by is about right for a
+            // helical boiler at 165 bar and wrong for every other boiler a
+            // user builds.
             // One bore over the whole tube here (see otsgSteamFilmConductance),
             // so the boiling span's bore is the tube's and the scaling below is
             // unity - it is kept so that the per-elevation bore only has to

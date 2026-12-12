@@ -160,14 +160,14 @@ export function saturationAtP(P: number): SaturationProps {
  *    suppresses nucleation, which is why a flowing evaporator does not simply
  *    get pool-boiling fluxes.
  *
- * WHY, GIVEN 25 kW/m2-K IS ABOUT RIGHT FOR THE XE-100. It is about right: at
- * the Xe-100's own point - 165 bar, 1560 kg/m2-s through an 18.6 mm bore,
- * 3.7 K of wall superheat - this returns 46 kW/m2-K, 1.8x the constant, and
- * the settled plant moves by ONE KELVIN of steam temperature and 0.7 points of
- * section length for it, because the shell-side helium is the controlling
+ * WHY, GIVEN 25 kW/m2-K IS ABOUT RIGHT FOR A GAS-HEATED HELICAL BOILER. It is
+ * about right: at a high-pressure design point with a few kelvin of wall
+ * superheat this returns a small multiple of the constant, and a settled plant
+ * moves by about one kelvin of steam temperature and a fraction of a point of
+ * section length for it, because the shell-side gas is the controlling
  * resistance just as the constants' original comment said.
- * (check-film-correlations.ts pins the correlation; check-xe100-steady and
- * test-otsg-flow-directions pin the plant.)
+ * (check-film-correlations.ts pins the correlation; test-otsg-flow-directions
+ * pins the plant.)
  *
  * What the constant cannot do is move OFF that point, and flow boiling is one
  * of the most strongly pressure- and quality-dependent coefficients in a plant:

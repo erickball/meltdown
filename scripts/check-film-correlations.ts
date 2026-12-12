@@ -11,8 +11,8 @@
  * - and (b) it does NOT reproduce it anywhere else, because a correlation that
  * agrees with the constant everywhere would be pointless.
  *
- *  1. Chen flow boiling in a tube (tubeFlowBoilingFilm): 25 kW/m2-K at the
- *     Xe-100's 165 bar point, collapsing at low pressure and toward dryout,
+ *  1. Chen flow boiling in a tube (tubeFlowBoilingFilm): tens of kW/m2-K at a
+ *     165 bar design point, collapsing at low pressure and toward dryout,
  *     and reducing to unsuppressed pool boiling at zero flow.
  *  2. Nusselt film condensation in a tube (tubeFilmCondensation), and the
  *     continuity of the wet-wall flux through saturation.
@@ -42,25 +42,27 @@ function check(ok: boolean, msg: string) {
 // ---------------------------------------------------------------------------
 // 1. Chen flow boiling
 // ---------------------------------------------------------------------------
-// The Xe-100's evaporator, from the settled plant: 165 bar, the bundle's
-// 18.6 mm mean bore, and 41.8 kg/s through 0.02675 m2 of bore area - 1560
-// kg/m2-s. The design-point wall superheat the factory seeds is a few kelvin.
-const XE100 = { P: 165e5, bore: 0.0186, G: 1560, x: 0.5, dT: 3.7 };
+// A representative once-through evaporator design point: 165 bar (the steam
+// pressure most of this file sweeps around), a 16 mm tube bore, and a high
+// mass flux of the order a helical boiler tube carries. The design-point wall
+// superheat a factory seeding produces is a few kelvin. These are round
+// stand-in numbers, not any particular plant's - the checks below are all
+// ratios and orders of magnitude, so nothing here depends on the exact point.
+const DESIGN = { P: 165e5, bore: 0.016, G: 1500, x: 0.5, dT: 3.7 };
 
 console.log('\n=== Chen flow boiling in a tube (W/m2-K) ===');
 const hDesign = tubeFlowBoilingFilm(
-  XE100.P, XE100.x, XE100.G, XE100.bore, XE100.dT);
-console.log(`  Xe-100 point (165 bar, x 0.5, G 1560, 18.6 mm, dT 3.7 K): ` +
+  DESIGN.P, DESIGN.x, DESIGN.G, DESIGN.bore, DESIGN.dT);
+console.log(`  design point (165 bar, x 0.5, G 1500, 16 mm, dT 3.7 K): ` +
   `${(hDesign / 1000).toFixed(1)} kW/m2-K   [constant was ${H_TUBE_BOILING / 1000}]`);
-// The correlation reads 1.8x the constant at the Xe-100's own design point,
-// and the settled plant moves by one kelvin of steam temperature and 0.7
-// points of section length for it - because the shell-side helium is the
-// controlling resistance, exactly as the constants' original comment said. So
-// the bar here is "the same order", not "the same number": a correlation that
-// disagreed with the constant by ten times would mean one of them was wrong
-// about the Xe-100, and this one does not.
+// The correlation reads a small multiple of the constant at a design point
+// like this, and a settled gas-heated boiler barely moves for it - because
+// the shell-side gas is the controlling resistance, exactly as the constants'
+// original comment said. So the bar here is "the same order", not "the same
+// number": a correlation that disagreed with the constant by ten times would
+// mean one of them was wrong, and this one does not.
 check(hDesign > 0.5 * H_TUBE_BOILING && hDesign < 3 * H_TUBE_BOILING,
-  `Chen should land within 3x of the 25 kW/m2-K the Xe-100 was built on, got ` +
+  `Chen should land within 3x of the 25 kW/m2-K the constant asserted, got ` +
   `${(hDesign / 1000).toFixed(1)}`);
 
 // PRESSURE. This has to be compared at a fixed two-phase VELOCITY rather than
@@ -68,8 +70,8 @@ check(hDesign > 0.5 * H_TUBE_BOILING && hDesign < 3 * H_TUBE_BOILING,
 // vapour at 1 bar is 190 times less dense than at 165, so the same G means a
 // 400 m/s two-phase velocity at the low-pressure end - a boiler nobody would
 // build, and a convective term the correlation rightly makes enormous. Held at
-// the velocity the Xe-100 bundle actually runs (about 2.9 m/s at x 0.5), the
-// film falls by an order of magnitude from 165 bar to 1 bar.
+// a velocity a real boiler tube runs (about 2.9 m/s at x 0.5), the film falls
+// by an order of magnitude from 165 bar to 1 bar.
 console.log('\n  pressure dependence at equal two-phase velocity (2.9 m/s), x 0.5, dT 3.7 K:');
 const byPressure: Array<[number, number]> = [];
 for (const bar of [1, 5, 20, 70, 165]) {
@@ -204,8 +206,9 @@ check(Math.abs(fluxJustBelow) < 1 && Math.abs(fluxJustAbove) < 1,
 // model now hands this one coefficient both of the fluids it touches, and a
 // step in it would be a step in the plant's duty.
 console.log('\n=== The single-phase tube film, forced (+) still (W/m2-K) ===');
-// The Xe-100's economizer, from the seeded design point: compressed water at
-// 276 C in the 20 mm bore of the feed end, 39.25 kg/s through 0.0267 m2.
+// A representative economizer design point: compressed water around 276 C in
+// a 20 mm tube bore at a high mass flux. Round stand-in numbers again - every
+// check below is a ratio or a limit, so the exact point does not matter.
 const ECO = { T: 549.3, rho: 760, bore: 0.020, G: 1470 };
 const ecoCp = liquidSpecificHeat(ECO.T), ecoK = liquidThermalConductivity(ECO.T);
 const hStill = NU_STILL_TUBE * ecoK / ECO.bore;
@@ -231,7 +234,7 @@ for (const G of [0, 0.1, 1, 10, 50, 200, 1000, ECO.G, 5000]) {
 }
 // HIGH FLOW: the still term is a conduction floor, so where the stream is
 // doing the work the combination has to be the forced correlation and nothing
-// else. At the Xe-100's own mass flux the cube root leaves it inside 0.01%.
+// else. At the design mass flux the cube root leaves it inside 0.01%.
 const [, hDesignFilm, forcedDesign] = sweep.find(([G]) => G === ECO.G)!;
 check(Math.abs(hDesignFilm - forcedDesign) < 1e-3 * forcedDesign,
   `at the design mass flux the film must be the forced film: ${hDesignFilm.toFixed(0)} ` +

@@ -440,8 +440,8 @@ export function otsgZoneTemps(state: SimulationState, node: FlowNode): number[] 
  * THIS REPLACED A SECOND FILM IN PARALLEL. The duty model used to put a
  * standing branch (a flat 250 W/m2-K, H_TUBE_NATURAL) in parallel with the
  * transit branch over the SAME area, so the metal under a flowing economizer
- * was charged for its forced film AND for a second one at once - about a third
- * of the Xe-100 economizer's design duty, delivered twice. Now there is one
+ * was charged for its forced film AND for a second one at once - on a large
+ * economizer, about a third of its design duty, delivered twice. Now there is one
  * coefficient per section and one area, and what the transit/standing split
  * carries is the stream's CAPACITY, not a second conductance. See
  * otsgWaterSideDuties.
@@ -452,8 +452,8 @@ export function otsgZoneTemps(state: SimulationState, node: FlowNode): number[] 
  * 8.4.1, Table 8.1). It is the correct asymptote of the SAME family of
  * correlations the forced film comes from: as Re falls the Nusselt number of a
  * tube does not go to zero, it goes to 3.66, and the heat still crossing is
- * conduction across the bore. For the Xe-100's 20 mm economizer that is
- * 3.66 * 0.6 / 0.02 = 110 W/m2-K, and for its superheat steam about 14 - which
+ * conduction across the bore. For a 20 mm economizer tube that is
+ * 3.66 * 0.6 / 0.02 = 110 W/m2-K, and for superheat steam about 14 - which
  * is also why the old flat 250 behaved: it was standing in for this, not for
  * buoyancy, and it was about twice too big at both ends.
  *
@@ -615,11 +615,11 @@ function pinSteamFilmConductance(node: FlowNode): number {
  * the bore is read over the bottom of the tube - the opposite end from the
  * steam film, and on a stepped tube a different bore.
  *
- * WHY, GIVEN IT BARELY MOVES THE STEADY STATE. Measured on the Xe-100 at the
- * design point, raising this film from 4000 to 25000 W/m2-K moves the settled
- * section split by 0.2 points of length and the steam temperature by 2.5 K:
- * the shell-side helium is the controlling resistance, as the constants'
- * comment always said. Two things still make the correlation worth having:
+ * WHY, GIVEN IT BARELY MOVES THE STEADY STATE. Measured on a gas-heated
+ * helical boiler at its design point, raising this film from 4000 to 25000
+ * W/m2-K moves the settled section split by 0.2 points of length and the steam
+ * temperature by 2.5 K: the shell-side gas is the controlling resistance, as
+ * the constants' comment always said. Two things still make it worth having:
  *
  *  - It is what stops the pressure loop hunting. At 4000 the main steam
  *    pressure oscillated 165.25-166.58 bar; at 25000 it sat on its 165.000 bar
@@ -1324,8 +1324,8 @@ export function evaluateOtsgSections(
  * WHY THE STILL CONDUCTANCE AND NOT THE WHOLE FILM carries the shift: the
  * forced film only exists because the stream is moving past the wall, so the
  * fluid IT touches is the stream, whose temperature the march already has.
- * Referring the whole film to the state instead was tried and measured: at the
- * Xe-100's 18 MW/K economizer conductance, the few kelvin by which a lumped
+ * Referring the whole film to the state instead was tried and measured: at a
+ * large economizer's film conductance, the few kelvin by which a lumped
  * section's mean and its march's mean can legitimately differ is tens of MW of
  * duty, the economizer ran away to 67% of the tube and the tube's pressure left
  * 210 bar at 198 s. The still film keeps the state-referred conductance at the
@@ -1484,8 +1484,8 @@ export function otsgWaterSideDuties(
  *  - Pinned arm (a boiling section present): the variable that answers is
  *    Q2. The partition gives the boiling section from the energy - at fixed
  *    pressure dm2/dU = -1/(u3 - u2), so adding dU* = m2 (u3 - u2) closes it -
- *    and the wet-wall film is tens of kW/m2K (otsgBoilingFilm - 46 on the
- *    Xe-100, where this used to say a flat 25), so Q2 falls as the water's
+ *    and the wet-wall film is tens of kW/m2K (otsgBoilingFilm - a small
+ *    multiple of the flat 25 this used to say), so Q2 falls as the water's
  *    energy rises at
  *    k = -dQ2/dU. Two routes: the section's own length (k >= Q2 / dU*), and
  *    the pressure, because boiling packs steam into the tube and raises
