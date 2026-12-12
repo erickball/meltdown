@@ -91,6 +91,10 @@ import {
 } from '../gas-properties';
 import { pumpHeadSlopeMagnitude } from './pump-curve';
 import { nodeGasVolume } from '../mixture-properties';
+import {
+  analyzeSpdPattern, factorizeSpdFromDense, solveSpdFactor,
+} from '../sparse-spd';
+import type { SpdSymbolic } from '../sparse-spd';
 import { exchangeLegs } from './exchange-flow';
 import {
   computeConnectionHydraulics,
@@ -200,6 +204,62 @@ export class PressureSolver {
   // node order, compliances c_i (kg/s per Pa), the assembled matrix M (a
   // copy - the solve consumes its own), and the solved δP.
   private lastClosure: { ids: string[]; c: Float64Array; M: Float64Array; dP: Float64Array } | null = null;
+
+  /**
+   * Cached fill-reducing ordering and symbolic factorization for the pressure
+   * matrix, with the topology it was computed for.
+   *
+   * This is where the sparse solver's economy lives: the ordering and the
+   * factor's pattern depend only on which nodes are connected to which, never
+   * on conductances or compliances, so one analysis serves every step until
+   * the network itself is rebuilt. Checked structurally rather than by a hash
+   * - a hash collision here would silently factor against the wrong pattern,
+   * and comparing the arrays is O(nodes + connections), far below the solve it
+   * guards.
+   */
+  private spdCache: {
+    ids: string[];
+    edgeFrom: number[];
+    edgeTo: number[];
+    symbolic: SpdSymbolic;
+  } | null = null;
+
+  /** Analysis for this topology, reusing the cached one when it still fits. */
+  private spdSymbolicFor(
+    nodeList: FlowNode[],
+    edgeFrom: number[],
+    edgeTo: number[],
+    n: number
+  ): SpdSymbolic {
+    const cached = this.spdCache;
+    let same = cached !== null &&
+      cached.symbolic.n === n &&
+      cached.ids.length === n &&
+      cached.edgeFrom.length === edgeFrom.length;
+    if (same && cached) {
+      for (let i = 0; i < n; i++) {
+        if (cached.ids[i] !== nodeList[i].id) { same = false; break; }
+      }
+    }
+    if (same && cached) {
+      for (let e = 0; e < edgeFrom.length; e++) {
+        if (cached.edgeFrom[e] !== edgeFrom[e] || cached.edgeTo[e] !== edgeTo[e]) {
+          same = false;
+          break;
+        }
+      }
+    }
+    if (same && cached) return cached.symbolic;
+
+    const symbolic = analyzeSpdPattern(n, edgeFrom, edgeTo);
+    this.spdCache = {
+      ids: nodeList.map(nd => nd.id),
+      edgeFrom: edgeFrom.slice(),
+      edgeTo: edgeTo.slice(),
+      symbolic,
+    };
+    return symbolic;
+  }
 
   /**
    * Closure-consistency error of the most recent predictor solve, measured
@@ -372,6 +432,14 @@ export class PressureSolver {
     for (let i = 0; i < n; i++) M[i * n + i] = c[i];
 
     const entries: ConnEntry[] = [];
+    // Off-diagonal pattern for the sparse factorization, collected over EVERY
+    // connection rather than only the conducting ones. A shut valve drops its
+    // conductance to zero, and keeping its entry in the pattern as a
+    // structural zero costs one multiply by nothing while keeping the pattern
+    // - and so the cached analysis - stable across every valve movement. Only
+    // a rebuild of the network changes it.
+    const edgeFrom: number[] = [];
+    const edgeTo: number[] = [];
     for (const conn of state.flowConnections) {
       const fromNode = state.flowNodes.get(conn.fromNodeId);
       const toNode = state.flowNodes.get(conn.toNodeId);
@@ -380,6 +448,9 @@ export class PressureSolver {
       const iFrom = index.get(conn.fromNodeId) ?? -1;
       const iTo = index.get(conn.toNodeId) ?? -1;
       if (iFrom < 0 && iTo < 0) continue;
+      // A connection to a boundary writes only a diagonal, so it is not an
+      // edge of the matrix graph
+      if (iFrom >= 0 && iTo >= 0) { edgeFrom.push(iFrom); edgeTo.push(iTo); }
 
       // Current imbalance contributions
       if (iFrom >= 0) b[iFrom] -= conn.massFlowRate;
@@ -402,10 +473,18 @@ export class PressureSolver {
       entries.push({ conn, D, iFrom, iTo });
     }
 
-    // Direct solve (Gaussian elimination with partial pivoting). The matrix is
-    // SPD (positive compliances + Laplacian), so this cannot legitimately fail;
-    // if it does, the state itself is broken - fail loudly.
-    const dP = solveLinearSystem(M, b, n);
+    // Direct solve. The matrix is SPD - every connection above added D to both
+    // diagonals and -D to both off-diagonals, so it is a graph Laplacian plus
+    // the strictly positive compliance diagonal - which means no pivoting is
+    // needed and the elimination order is free to be chosen for sparsity
+    // instead. See sparse-spd.ts; the analysis is cached against the network
+    // topology, so a step pays only the numeric factorization.
+    //
+    // If it fails, the state itself is broken - fail loudly.
+    const dP = solveSpdFactor(
+      factorizeSpdFromDense(this.spdSymbolicFor(nodeList, edgeFrom, edgeTo, n), M, 'PressureSolver'),
+      b
+    );
 
     // Apply flow corrections: dm_j = D_j * (dP_from - dP_to)
     for (const { conn, D, iFrom, iTo } of entries) {
