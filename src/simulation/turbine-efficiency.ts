@@ -28,9 +28,17 @@
  * so the diagram efficiency w / dh_s = 4 (1 + k) nu (cos(alpha) - nu), with
  * nu = u/c. That is a PARABOLA in nu which vanishes at nu = 0 and at
  * nu = cos(alpha), and therefore peaks halfway between, at
- * nu_opt = cos(alpha)/2 - about 0.25 for a realistic nozzle angle. A 50%
+ * nu_opt = cos(alpha)/2 - about 0.478 at a realistic 17 degree nozzle. A 50%
  * reaction stage runs the same algebra with half the drop in the nozzle and
- * comes out as the same parabola with nu_opt about 0.5. In both cases:
+ * comes out as the same parabola with nu_opt about 0.676. In both cases:
+ *
+ * (Those two figures read "about 0.25" and "about 0.5" until 2026-12. The
+ * algebra above was always right; only the arithmetic off it was wrong, by a
+ * factor of two - cos(alpha)/2 is 0.25 only at alpha = 60 degrees, and steam
+ * nozzles are 14-20. The wrong pair outlived the comment it was written in:
+ * it was quoted into a later task brief as the value to implement, so it is
+ * corrected in both places rather than only where it is used. See
+ * optimumBladeSpeedRatio below for the derivation and the sources.)
  *
  *     efficiency / peak = r (2 - r),      r = nu / nu_opt
  *
