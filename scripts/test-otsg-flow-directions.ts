@@ -30,9 +30,9 @@
 import { buildSim, run, test, assert, report, Sim } from './lib/sim-harness';
 import {
   evaluateOtsgSections, otsgMetalZones, otsgWaterSideDuties, otsgGasDuties, otsgGasInletTemp, otsgGasMarch,
+  otsgSteamFilmConductance, otsgLiquidFilmConductance, otsgBoilingFilm,
 } from '../src/simulation/operators/otsg-operator';
 import { saturationPressure } from '../src/simulation/water-properties';
-import { H_TUBE_BOILING } from '../src/simulation/otsg';
 import { drawCompositionAt, shellDrawTemperature } from '../src/simulation/operators/connection-hydraulics';
 import { vaporPropsFor, getConvectionHeatRates } from '../src/simulation/operators/rate-operators';
 import type { PlantComponent, PlantConnection } from '../src/types';
@@ -198,10 +198,20 @@ function gasDuties(state: SimulationState): number[] {
   return otsgGasDuties(state, state.flowNodes.get(SHELL)!, zoneTemps(state), node.otsg!.heatArea, node.otsg!.gasShare ?? 1);
 }
 
+/** The duties with the SAME films the operator runs, so what this test
+ *  measures is what the plant does - the single-phase conductances and the
+ *  wet-wall and natural-convection correlations, not the fallback constants
+ *  otsgWaterSideDuties defaults to for its pure callers. */
 function waterDuties(state: SimulationState) {
   const node = tubeNode(state);
   const { ev, flows } = evaluateOtsgSections(state, TUBE, node, { exact: true });
-  return { ev, flows, d: otsgWaterSideDuties(ev, flows, zoneTemps(state), node.otsg!.heatArea) };
+  const hWet = otsgBoilingFilm(node, ev, flows);
+  const d = otsgWaterSideDuties(
+    ev, flows, zoneTemps(state), node.otsg!.heatArea,
+    otsgSteamFilmConductance(node, ev, flows.WSteamOut),
+    otsgLiquidFilmConductance(node, ev, flows.WFeed),
+    hWet);
+  return { ev, flows, hWet, d };
 }
 
 const mean = (xs: number[]) => xs.reduce((a, b) => a + b, 0) / xs.length;
@@ -547,15 +557,24 @@ test('Steam over cold tubes condenses on them', () => {
   {
     // The first instant: a tube of steam, every zone of its metal cold.
     note('condensing, t=0', sim.state);
-    const { ev, d } = waterDuties(sim.state);
+    const { ev, d, hWet } = waterDuties(sim.state);
     const area = tubeNode(sim.state).otsg!.heatArea;
     assert(ev.sections[2].lengthFrac > 0.99, `the tube starts as steam (${(100 * ev.sections[2].lengthFrac).toFixed(0)}%)`);
-    const film = H_TUBE_BOILING * area * (380 - ev.sat.T);
+    // The wet-wall film at this zone's own sub-saturation difference: Nusselt
+    // film condensation plus the two-phase convective term (otsgBoilingFilm),
+    // where this used to be the flat H_TUBE_BOILING.
+    const film = hWet(380 - ev.sat.T) * area * (380 - ev.sat.T);
     assert(Math.abs(d.Q2 - film) < 1e-6 * Math.abs(film),
       `the cold metal takes the condensing film's duty against saturation: ${(d.Q2 / 1e6).toFixed(0)} MW ` +
       `for ${(film / 1e6).toFixed(0)} MW across the film`);
-    assert(d.Q3 <= 0 && d.Q3 > 0.05 * d.Q2,
-      `and the steam itself gives up only its superheat (${(d.Q3 / 1e6).toFixed(0)} MW)`);
+    // The steam's own sensible give-up is a minor share of the condensing
+    // duty. It used to be bounded at 5%, against a flat 25 kW/m2-K condensing
+    // film; Nusselt film condensation is about six times smaller than that, so
+    // the same physics now puts the share near 20% - the numerator has not
+    // moved, the denominator has.
+    assert(d.Q3 <= 0 && d.Q3 > 0.3 * d.Q2,
+      `and the steam itself gives up only its superheat (${(d.Q3 / 1e6).toFixed(0)} MW, ` +
+      `${(100 * d.Q3 / d.Q2).toFixed(0)}% of the ${(d.Q2 / 1e6).toFixed(0)} MW condensing)`);
     assert(ev.TSteamOut >= ev.sat.T - 1e-6 && ev.sections[2].T >= ev.sat.T - 1e-6,
       `the steam is not cooled below its own saturation: outlet ${C(ev.TSteamOut)} C, ` +
       `section ${C(ev.sections[2].T)} C, T_sat ${C(ev.sat.T)} C`);

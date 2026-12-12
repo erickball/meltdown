@@ -51,21 +51,85 @@ import {
   saturatedLiquidDensity,
   saturatedVaporDensity,
   estimateVaporV,
+  liquidViscosity,
+  liquidThermalConductivity,
+  liquidSpecificHeat,
+  surfaceTension,
 } from './water-properties';
+import { waterViscosity } from './steam-transport';
 import type { OtsgAxialProfile, OtsgSteamProfile } from './types';
 
 // ---------------------------------------------------------------------------
 // Saturation bundle
 // ---------------------------------------------------------------------------
 
-/** Tube-side film coefficients (W/m2-K). The gas shell is the limiting
- *  resistance by an order of magnitude, so correlation-grade constants are
- *  adequate; each is the standard scale for its regime. Live here (pure
- *  module) so the factory's design-point seeding and the operator's duty
- *  calculation use the SAME numbers by construction. */
+/** Tube-side film coefficients (W/m2-K) - now only the value each of these
+ *  three films takes where there is NO SECTION to describe (no length, no
+ *  state, no bore), which is where its conductance is multiplied by a zero
+ *  area anyway. Each live film is a correlation on the section's own state:
+ *    - liquid  otsgLiquidFilmConductance (Dittus-Boelter)
+ *    - boiling tubeFlowBoilingFilm below (Chen) + tubeFilmCondensation
+ *    - steam   otsgSteamFilmConductance (Dittus-Boelter)
+ *  They live here (pure module) so the factory's design-point seeding and the
+ *  operator's duty calculation use the SAME numbers - and now the same
+ *  CORRELATIONS - by construction.
+ *
+ *  H_TUBE_NATURAL below is the exception and is still a live constant; its
+ *  comment says why, and why a correlation there is a change to the duty model
+ *  rather than to a number. */
 export const H_TUBE_LIQUID = 4000;
 export const H_TUBE_BOILING = 25000;
 export const H_TUBE_STEAM = 1200;
+
+/**
+ * The STANDING branch's film (W/m2-K) - and the one film here that is still
+ * live, deliberately. READ THIS BEFORE REPLACING IT WITH A CORRELATION.
+ *
+ * It looks like the obvious next conversion: natural convection inside a tube,
+ * with Churchill-Chu already in the repo (naturalConvectionCoeff in
+ * rate-operators.ts) and the section's own properties to hand. It is not,
+ * because this number is not a film in the sense that correlation returns.
+ *
+ * The duty model puts the standing branch in PARALLEL with the transit branch
+ * over the SAME area (transitStandingQ):
+ *
+ *     Q = theta * mcp * (T_wall - T_in)      transit, forced, capacity-limited
+ *       + H_TUBE_NATURAL * A * (T_wall - T_bulk)    standing
+ *
+ * and the transit branch's conductance already IS hA with an approach factor
+ * on it - the real forced film (otsgLiquidFilmConductance, Dittus-Boelter).
+ * So the standing branch is a RESIDUAL: it exists so that a bottled boiler
+ * with no through-flow still exchanges, and it adds to a term that already
+ * carries the whole flowing duty over the same metal. The calibration rests on
+ * it being small.
+ *
+ * Put the true free-convection coefficient in it and it stops being small.
+ * Measured on the Xe-100:
+ *   - Economizer, compressed water at ~500 K: Churchill-Chu returns about
+ *     1.5 kW/m2-K, SIX times this constant. At the design point that is ~21 MW
+ *     of standing duty against the economizer's ~60 MW total - a third of the
+ *     duty, double-counted on top of the forced branch that is already
+ *     delivering it. (The length scale is not the lever: in the turbulent
+ *     branch Nu ~ Ra^(1/3) makes h independent of L, so the bore and the tube
+ *     length give 5.4 and 4.7 kW/m2-K at a 210 K difference. The magnitude is
+ *     simply what free convection in water is.)
+ *   - Superheat steam at 165 bar: about 130 W/m2-K, HALF this constant. So the
+ *     one value is too small for the liquid end and too large for the steam
+ *     end at the same time, which is a real defect - just not one a bigger
+ *     number fixes.
+ *
+ * Tried and reverted: with the correlation in place, a bundle carrying water
+ * 210 K hotter than its metal (test-otsg-flow-directions, "tube side hotter
+ * than the gas") takes 5.4 kW/m2-K over 2800 m2 and 210 K - 3.2 GW of standing
+ * duty - and the integrator cannot follow it to any dt.
+ *
+ * THE RIGHT FIX IS STRUCTURAL, not a constant swap: combine the forced and
+ * free films into ONE coefficient by the usual cube-root rule,
+ * h = (h_forced^3 + h_free^3)^(1/3) - which this repo already does on the
+ * shell side, see shellFilmCoefficient - and let the transit/standing split
+ * carry only the capacity limit rather than two different films. That changes
+ * where the Xe-100's sections settle, so it wants agreeing first.
+ */
 export const H_TUBE_NATURAL = 250;
 
 export interface SaturationProps {
@@ -98,6 +162,223 @@ export function saturationAtP(P: number): SaturationProps {
   const v_f = 1 / saturatedLiquidDensity(T);
   const v_g = 1 / saturatedVaporDensity(T);
   return { P, T, u_f, u_g, v_f, v_g, h_f: u_f + P * v_f, h_g: u_g + P * v_g };
+}
+
+// ---------------------------------------------------------------------------
+// Tube-side film correlations
+// ---------------------------------------------------------------------------
+
+/**
+ * Tube-side FLOW BOILING film coefficient (W/m2-K) - what used to be the flat
+ * `H_TUBE_BOILING = 25000`.
+ *
+ * Chen's superposition (Chen, J.C., "Correlation for Boiling Heat Transfer to
+ * Saturated Fluids in Convective Flow", Ind. Eng. Chem. Process Des. Dev. 5(3)
+ * 322-329, 1966), which is the standard choice for a boiler tube and the one
+ * that composes with what this file's siblings already do:
+ *
+ *     h_tp = F h_l  +  S h_FZ
+ *            \____/    \_____/
+ *            macro     micro
+ *
+ *  - h_l is Dittus-Boelter run on the LIQUID fraction alone, Re_l =
+ *    G(1-x)D/mu_f - the same correlation otsgSteamFilmConductance and
+ *    otsgLiquidFilmConductance use for their own single-phase sections, so the
+ *    three films of a once-through tube are now one family.
+ *  - F is Chen's Reynolds-number factor, the enhancement from the vapour
+ *    accelerating the liquid film, as a function of the Martinelli parameter
+ *        X_tt = ((1-x)/x)^0.9 (rho_g/rho_f)^0.5 (mu_f/mu_g)^0.1
+ *        F    = 2.35 (1/X_tt + 0.213)^0.736
+ *    (the closed form in Collier & Thome, "Convective Boiling and
+ *    Condensation", 3rd ed., Sec. 7.4). As published, F is taken as 1 below
+ *    1/X_tt = 0.1; the two branches agree to 0.05% AT that crossing
+ *    (2.35 * 0.313^0.736 = 0.9995), so taking the larger of the two is the
+ *    published correlation written without a branch, not a threshold bolted
+ *    on - and the low-quality limit it enforces, F -> 1, is the physical one:
+ *    a tube with no vapour in it has no enhancement.
+ *  - h_FZ is Forster-Zuber nucleate pool boiling (Forster & Zuber, AIChE J.
+ *    1(4) 531-535, 1955), driven by the wall superheat AND by the saturation
+ *    pressure difference that superheat corresponds to - which is where almost
+ *    all of the pressure dependence of boiling lives.
+ *  - S is Chen's suppression factor, S = 1/(1 + 2.53e-6 Re_tp^1.17) with
+ *    Re_tp = Re_l F^1.25: a fast two-phase flow thins the boundary layer and
+ *    suppresses nucleation, which is why a flowing evaporator does not simply
+ *    get pool-boiling fluxes.
+ *
+ * WHY, GIVEN 25 kW/m2-K IS ABOUT RIGHT FOR THE XE-100. It is about right: at
+ * the Xe-100's own point - 165 bar, 1560 kg/m2-s through an 18.6 mm bore,
+ * 3.7 K of wall superheat - this returns 46 kW/m2-K, 1.8x the constant, and
+ * the settled plant moves by ONE KELVIN of steam temperature and 0.7 points of
+ * section length for it, because the shell-side helium is the controlling
+ * resistance just as the constants' original comment said.
+ * (check-film-correlations.ts pins the correlation; check-xe100-steady and
+ * test-otsg-flow-directions pin the plant.)
+ *
+ * What the constant cannot do is move OFF that point, and flow boiling is one
+ * of the most strongly pressure- and quality-dependent coefficients in a plant:
+ *
+ *  - PRESSURE. dP_sat/dT falls about 45x from 165 bar to 1 bar, and h_FZ
+ *    carries it as dP^0.75, so the NUCLEATE term collapses by a factor of 30:
+ *    pool boiling at 3.7 K of superheat is 88 kW/m2-K at 165 bar and 2.9 at
+ *    1 bar. Compared at the two-phase VELOCITY a boiler actually runs - which
+ *    is the fair comparison, since the saturated vapour at 1 bar is 190x less
+ *    dense and the same mass flux would mean a 400 m/s tube - the whole film
+ *    falls from 30 kW/m2-K to 2.7. A user building a low-pressure boiler was
+ *    getting superheater-grade boiling HTC: the constant was not imprecise
+ *    there, it was the wrong order. (At a FIXED mass flux the convective term
+ *    moves the other way, because that absurd velocity is what the correlation
+ *    is being asked about - which is the right answer to the wrong question.)
+ *  - QUALITY. F rises steeply with x while h_l falls as (1-x)^0.8; the product
+ *    peaks and then collapses toward zero as the liquid runs out, which is the
+ *    approach to dryout. The model never evaluates Chen in the region where
+ *    that collapse is known to under-predict (x -> 1), because a boiling
+ *    section always starts at h_f, so its length-mean quality cannot exceed
+ *    0.5 - see otsgBoilingFilm.
+ *  - FLOW. At G = 0 the macro term vanishes with Re_l and what is left is
+ *    unsuppressed Forster-Zuber - pool boiling, which is exactly what a
+ *    stagnant tube does. No branch, no floor, no stagnation fallback.
+ *
+ * `dTWall` is T_wall - T_sat. A wall AT OR BELOW saturation nucleates nothing -
+ * there is no superheat to grow a bubble against - so the micro term is absent
+ * there, and it goes to zero continuously on the way (h_FZ ~ dT^0.24 dP^0.75 ~
+ * dT^0.99, so the FLUX goes as dT^2, the usual nucleate-boiling shape). What a
+ * sub-saturation wall does take is the macro term, which is two-phase forced
+ * convection and runs in whichever direction the temperature difference does;
+ * the condensate film it grows is tubeFilmCondensation's business.
+ *
+ * Exported for direct testing of the correlation.
+ */
+export function tubeFlowBoilingFilm(
+  P: number,        // Pa - the tube's pressure, which sets saturation
+  x: number,        // flowing quality over the span this film serves (-)
+  G: number,        // kg/m2-s - TOTAL mass flux through the bore
+  bore: number,     // m
+  dTWall: number,   // K - T_wall - T_sat
+): number {
+  if (!(bore > 0)) {
+    throw new Error(`[OTSG] the flow-boiling film needs a positive bore, got ${bore} m.`);
+  }
+  if (!(P > 0)) {
+    throw new Error(`[OTSG] the flow-boiling film needs a positive pressure, got ${P} Pa.`);
+  }
+  const sat = saturationAtP(P);
+  const T = sat.T;
+  const rho_f = 1 / sat.v_f, rho_g = 1 / sat.v_g;
+  const mu_f = liquidViscosity(T);
+  const k_f = liquidThermalConductivity(T);
+  const cp_f = liquidSpecificHeat(T);
+  const Pr_f = (cp_f * mu_f) / k_f;
+
+  // --- macro: Dittus-Boelter on the liquid fraction, enhanced by F ---------
+  let F = 1;
+  if (x > 0 && x < 1) {
+    const mu_g = waterViscosity(T, rho_g);
+    const Xtt = Math.pow((1 - x) / x, 0.9) * Math.sqrt(rho_g / rho_f) *
+      Math.pow(mu_f / mu_g, 0.1);
+    if (Xtt > 0) F = Math.max(1, 2.35 * Math.pow(1 / Xtt + 0.213, 0.736));
+  }
+  const ReL = Math.abs(G) * Math.max(0, 1 - x) * bore / mu_f;
+  // Below Re 1e4 Dittus-Boelter is out of its range, tapered to zero at Re = 0
+  // exactly as tubeSideFilm does (steam-transport.ts) - and here the taper is
+  // doing real work rather than covering a gap, because it is what hands a
+  // stalling tube over to the pool-boiling term below.
+  const hLraw = 0.023 * Math.pow(ReL, 0.8) * Math.pow(Pr_f, 0.4) * k_f / bore;
+  const hL = ReL >= 1e4 ? hLraw : hLraw * (ReL / 1e4);
+  const hMacro = F * hL;
+
+  // --- micro: Forster-Zuber, suppressed -----------------------------------
+  if (!(dTWall > 0)) return hMacro;
+  const sigma = surfaceTension(T);
+  const h_fg = sat.h_g - sat.h_f;
+  if (!(sigma > 0) || !(h_fg > 0)) {
+    // At the critical point the dome closes: sigma and h_fg both go to zero,
+    // there is no bubble to nucleate, and nucleate boiling genuinely does not
+    // exist. The macro term - which is just forced convection through one
+    // fluid there - is the whole answer.
+    return hMacro;
+  }
+  const dPsat = saturationPressure(T + dTWall) - saturationPressure(T);
+  if (!(dPsat > 0)) return hMacro;
+  const hFZ = 0.00122 *
+    (Math.pow(k_f, 0.79) * Math.pow(cp_f, 0.45) * Math.pow(rho_f, 0.49)) /
+    (Math.sqrt(sigma) * Math.pow(mu_f, 0.29) * Math.pow(h_fg, 0.24) *
+     Math.pow(rho_g, 0.24)) *
+    Math.pow(dTWall, 0.24) * Math.pow(dPsat, 0.75);
+  const Retp = ReL * Math.pow(F, 1.25);
+  const S = 1 / (1 + 2.53e-6 * Math.pow(Retp, 1.17));
+  return hMacro + S * hFZ;
+}
+
+/**
+ * Film condensation on a tube wall below saturation (W/m2-K, referred to
+ * T_sat - T_wall), Nusselt's 1916 vertical-surface result as it is quoted for
+ * a tube in Collier & Thome Sec. 10.2:
+ *
+ *   h = 0.943 [rho_f (rho_f - rho_g) g h_fg k_f^3 / (mu_f L dT)]^(1/4)
+ *
+ * The same expression condensationCoeff already uses for a containment wall
+ * (rate-operators.ts) - the physics does not change because the wall is a tube.
+ *
+ * WHY A BOILER TUBE NEEDS IT. A metal zone under the steam section that has
+ * fallen below saturation is wet: steam condenses on it, and the heat crossing
+ * that film answers to T_sat rather than to the steam's own temperature. The
+ * duty model has always said so and has always priced it at H_TUBE_BOILING -
+ * 25 kW/m2-K, the FLOW-BOILING value, for a film that is not boiling. Nusselt
+ * puts it near 4 kW/m2-K at 165 bar over a metre of tube, so the old treatment
+ * over-stated a blown-down bundle's rewetting duty by about six times.
+ *
+ * h ~ dT^(-1/4) diverges as the wall comes back up to saturation, which is the
+ * correct limit and not a problem for the caller: the FLUX h*dT goes as
+ * dT^(3/4) and so to zero, continuously, exactly as the boiling branch does
+ * from the other side.
+ */
+export function tubeFilmCondensation(
+  P: number,        // Pa - the tube's pressure
+  dTWall: number,   // K - T_wall - T_sat; must be negative to condense
+  L: number,        // m - the wet length the condensate film grows over
+): number {
+  if (!(dTWall < 0) || !(L > 0)) return 0;
+  const sat = saturationAtP(P);
+  const T = sat.T;
+  const rho_f = 1 / sat.v_f, rho_g = 1 / sat.v_g;
+  const h_fg = sat.h_g - sat.h_f;
+  if (!(h_fg > 0) || !(rho_f > rho_g)) return 0;   // critical point: no film
+  const mu_f = liquidViscosity(T);
+  const k_f = liquidThermalConductivity(T);
+  return 0.943 * Math.pow(
+    (rho_f * (rho_f - rho_g) * 9.81 * h_fg * k_f * k_f * k_f) /
+    (mu_f * L * (-dTWall)), 0.25);
+}
+
+/**
+ * The wall superheat (K) a boiling section needs to pass a given heat FLUX
+ * through tubeFlowBoilingFilm - the inverse the factory's design-point seeding
+ * needs, where the duty is known and the metal temperature is what is being
+ * built (see factory.ts, the OTSG `initialSections` seed).
+ *
+ * Seeding and duty therefore run the SAME correlation, which is the property
+ * the film constants were put in this module to guarantee in the first place:
+ * a plant built against one film and simulated against another starts off the
+ * point it was designed at and spends its first minutes finding the real one.
+ *
+ * Solved by bisection because q(dT) = h(dT) dT is monotonically increasing -
+ * every term in Chen either rises with dT (Forster-Zuber, through both dT^0.24
+ * and dP_sat^0.75) or is independent of it (the macro term) - so the bracket
+ * cannot contain more than one root, and bisection needs no derivative of a
+ * correlation that has fractional powers of a steam-table difference in it.
+ * 80 halvings of [0, 1e4] K resolve dT to below a micro-kelvin.
+ */
+export function tubeBoilingSuperheatForFlux(
+  flux: number,     // W/m2 - the duty the section has to pass
+  P: number, x: number, G: number, bore: number,
+): number {
+  if (!(flux > 0)) return 0;
+  let lo = 0, hi = 1e4;
+  for (let i = 0; i < 80; i++) {
+    const mid = 0.5 * (lo + hi);
+    if (tubeFlowBoilingFilm(P, x, G, bore, mid) * mid < flux) lo = mid; else hi = mid;
+  }
+  return 0.5 * (lo + hi);
 }
 
 // ---------------------------------------------------------------------------

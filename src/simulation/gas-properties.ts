@@ -432,6 +432,9 @@ export function mixtureViscosity(comp: GasComposition, T_K: number): number {
   return mu * Math.pow(Math.max(200, T_K) / 300, 0.7);
 }
 
+/** kg/mol - water's molar mass, for the per-kilogram steam capacities. */
+export const M_H2O_KG_PER_MOL = 0.018015;
+
 /**
  * What a gas with no molecules in it is given for k and mu.
  *
@@ -470,12 +473,31 @@ function emptyMixtureTransportWarning(
 
 /**
  * Heat capacity of steam sharing a vapour space with gas, per mole and per
- * kilogram (37 J/mol-K over 18.015 g/mol): the one figure the wall-film
- * blend, a bundle's gas march and the pricing of a draw offset from its
- * donor's temperature all carry their steam at.
+ * kilogram: what the wall-film property blend, a bundle's gas march and the
+ * pricing of a draw offset from its donor's temperature all carry their steam
+ * at.
+ *
+ * These were a flat 37 J/mol-K. Steam's cp is not flat - the caloric model
+ * below (steamIdealCv, the same Einstein modes every other gas gets) puts it
+ * at 33.9 J/mol-K at 373 K, 35.1 at 500 K and 38.6 at 800 K, because the
+ * 1595 cm-1 bend is only starting to populate at containment temperatures and
+ * is half-active by 800 K. So 37 was ~9% high for a containment atmosphere and
+ * ~4% low for hot steam in a gas loop: the constant sat in the middle of the
+ * range it was meant to cover, which is the usual failure of a flat property.
+ *
+ * Ideal-gas cp = cv + R is the right model here BY CONSTRUCTION: this is steam
+ * at its PARTIAL pressure in a gas space, which is the dilute limit where the
+ * steam tables' residual terms vanish. Where the steam is dense enough for
+ * them to matter (a boiler's superheat section) the caller differences the
+ * isobar instead (otsgSteamFilmConductance).
  */
-export const STEAM_IN_GAS_CP_MOLAR = 37;
-export const STEAM_IN_GAS_CP = STEAM_IN_GAS_CP_MOLAR / 0.018015;
+export function steamInGasCpMolar(T: number): number {
+  return steamIdealCv(T) + R_GAS;
+}
+
+export function steamInGasCp(T: number): number {
+  return steamInGasCpMolar(T) / M_H2O_KG_PER_MOL;
+}
 
 // ============================================================================
 // Universal Gas Constant

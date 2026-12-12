@@ -45,7 +45,7 @@ import {
   steamIdealEnergy,
   mixtureViscosity,
   R_GAS,
-  STEAM_IN_GAS_CP,
+  steamInGasCp,
 } from '../gas-properties';
 import {
   passageFriction, ROUGHNESS_COMMERCIAL_STEEL,
@@ -866,7 +866,14 @@ export function zoneWaterEnthalpy(
   const f = node.fluid;
   // Steam leaving a bundle's shell leaves at the gas profile's temperature
   // at its nozzle, with the gas it rides in (DrawComposition.dTGas).
-  const offset = comp?.dTGas !== undefined && zone !== 'liquid' ? STEAM_IN_GAS_CP * comp.dTGas : 0;
+  // cp at the MIDPOINT of the offset, not at either end: the offset is an
+  // enthalpy difference over dTGas, so the mean cp across that span is the
+  // exact secant of the caloric curve to second order. The node's own
+  // temperature is in hand here, which is what makes the flat 37 J/mol-K this
+  // used to carry replaceable at all (see steamInGasCp).
+  const offset = comp?.dTGas !== undefined && zone !== 'liquid'
+    ? steamInGasCp(f.temperature + 0.5 * comp.dTGas) * comp.dTGas
+    : 0;
   if (f.phase !== 'two-phase' || zone === 'mixture') {
     // No water: nothing to price (the caller's water share is zero too)
     if (!(f.mass > 0)) return 0;

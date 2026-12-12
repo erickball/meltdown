@@ -60,7 +60,10 @@ import { solveMixtureState } from '../mixture-properties';
 
 // Tube-side film coefficients live in otsg.ts so the factory's design-point
 // seeding and this operator's duties use the same numbers by construction.
-import { H_TUBE_LIQUID, H_TUBE_BOILING, H_TUBE_STEAM, H_TUBE_NATURAL } from '../otsg';
+import {
+  H_TUBE_LIQUID, H_TUBE_BOILING, H_TUBE_STEAM, H_TUBE_NATURAL,
+  tubeFlowBoilingFilm, tubeFilmCondensation,
+} from '../otsg';
 import { tubeSideFilm } from '../steam-transport';
 import { liquidSpecificHeat } from '../water-properties';
 
@@ -540,6 +543,82 @@ export function otsgLiquidFilmConductance(
   if (!(h > 0)) return H_TUBE_LIQUID * cfg.heatArea;
   cfg.hLiquidFilm = h;   // for the next step's wall pin, which precedes the eval
   return h * cfg.heatArea;
+}
+
+/**
+ * The WET-WALL film a bundle's two-phase water presents to its metal
+ * (W/m2-K), as a function of the local wall-to-saturation difference - what
+ * used to be the flat `H_TUBE_BOILING = 25000` on both sides of zero.
+ *
+ * Two correlations, each on the side of saturation where its physics exists
+ * (both in otsg.ts, so the factory's seeding reaches the same code):
+ *
+ *  - dT > 0, the wall boils: Chen's flow-boiling superposition
+ *    (tubeFlowBoilingFilm) on the section's own pressure, quality, mass flux
+ *    and bore.
+ *  - dT < 0, the wall condenses: Chen's convective term still applies - it is
+ *    two-phase forced convection, which does not care which way the heat goes
+ *    - plus Nusselt film condensation over the zone's own length
+ *    (tubeFilmCondensation). This is the case the old comment argued for by
+ *    saying a wet wall takes "twenty times" the dry steam film; it does take
+ *    far more than the dry film, but Nusselt says about 4 kW/m2-K at 165 bar,
+ *    not 25.
+ *
+ * The two meet at zero: the nucleate term goes as dT^0.24 dP^0.75 and the
+ * condensation FLUX as dT^0.75, so both duties vanish there and the only term
+ * surviving the crossing is the convective one, which is continuous through
+ * it. A section boundary sweeping over cold metal therefore still sees one
+ * coefficient on both sides of it, which is what the duty model needs.
+ *
+ * QUALITY. The film serves the whole boiling section, so the quality it is
+ * evaluated at is that section's LENGTH-mean - the film is an area-weighted
+ * quantity and area goes with length, which is why this is the length mean and
+ * not the mass-weighted one boilingMeanQuality returns for the thermodynamic
+ * state. A boiling section always enters at h_f (the W12 interface flux is at
+ * saturated liquid by construction), so the mean is half the outlet quality,
+ * and therefore at most 0.5 - which is exactly the range where Chen is sound
+ * and clear of the near-dryout region where it is known to under-read.
+ *
+ * MASS FLUX. The boiling section sits between the feed nozzle and the steam
+ * nozzle, so the through-flow it carries is the mean of what those two pass.
+ * In steady state they are equal and the mean is that flow; in a transient the
+ * difference between them is the section storing or giving up inventory, and
+ * the mean is the best single number a lumped section has for what is
+ * crossing it.
+ */
+export function otsgBoilingFilm(
+  node: FlowNode, ev: OtsgEval, flows: OtsgFlows,
+): (dTWall: number) => number {
+  const cfg = node.otsg!;
+  const boreAvg = node.hydraulicDiameter;
+  if (!(boreAvg > 0) || !(node.flowArea > 0) || !(node.volume > 0) || !(ev.P > 0)) {
+    return () => H_TUBE_BOILING;
+  }
+  // The bore over the span this film is applied to: the boiling section where
+  // there is one, and the tube above the economizer where there is not (a
+  // dried-out bundle's wet wall is whatever metal under the steam has fallen
+  // below saturation).
+  // One bore over the whole tube here, so the span the film is applied over
+  // does not change which bore it gets; see otsgSteamFilmConductance for why
+  // the per-elevation form is absent.
+  const bore = boreAvg;
+  if (!(bore > 0)) return () => H_TUBE_BOILING;
+  // `flowArea` is the bundle's total bore area at the AVERAGE bore, scaled to
+  // the local bore to keep the tube count consistent - the same scaling the
+  // single-phase films use.
+  const flowArea = node.flowArea * (bore / boreAvg) * (bore / boreAvg);
+  const W = 0.5 * (Math.abs(flows.WFeed) + Math.abs(flows.WSteamOut));
+  const G = W / flowArea;
+  const x = 0.5 * Math.min(1, Math.max(0, ev.x2Out));
+  // The condensate film's own length: a metal zone's share of the tube. The
+  // tube's length is its volume over its bore area - the geometry it is built
+  // from - and a wet patch is bounded by the zone it sits in, since the next
+  // zone's metal is at a different temperature and grows its own film.
+  const zones = Math.max(1, cfg.metalNodeIds.length);
+  const zoneLength = node.volume / node.flowArea / zones;
+  return (dTWall: number) =>
+    tubeFlowBoilingFilm(ev.P, x, G, bore, dTWall) +
+    tubeFilmCondensation(ev.P, dTWall, zoneLength);
 }
 
 /** The economizer film conductance (W/K) the wall pin should close on: the
@@ -1108,6 +1187,11 @@ export function otsgWaterSideDuties(
    *  bundle's node pass otsgLiquidFilmConductance(node, ev, W); the default is
    *  the old flat constant, kept for the pure callers exactly as hA3Full is. */
   hA1Full = H_TUBE_LIQUID * heatArea,
+  /** W/m2-K as a function of the wall-to-saturation difference - the wet-wall
+   *  film (otsgBoilingFilm). Boiling above saturation, two-phase convection
+   *  plus condensation below, so it serves both sides of the crossing the way
+   *  the flat constant did. Defaults to that constant for the pure callers. */
+  hWet: (dTWall: number) => number = () => H_TUBE_BOILING,
 ): { Q1: number; Q2: number; Q3: number; TFeedIn: number; zoneQ: number[]; zoneQ2: number[]; zoneQ3: number[] } {
   const N = zoneTemps.length;
   const ov = otsgZoneOverlaps(
@@ -1140,9 +1224,11 @@ export function otsgWaterSideDuties(
       Q1 += q;
     }
   }
-  // Section 2: boiling at T_sat - huge film coefficient, pure standing form.
+  // Section 2: the wet wall at T_sat - a large film coefficient, pure
+  // standing form (the boiling water is isothermal, so there is no stream to
+  // march).
   //
-  // The same film, run backwards, on any metal under the STEAM section that
+  // The SAME film, run backwards, on any metal under the STEAM section that
   // is colder than saturation: steam condenses on it, the film's face is at
   // saturation whatever the steam beyond it is doing (marchSteamStreams
   // stops the stream's sensible cooling there), and the heat crossing the
@@ -1153,11 +1239,13 @@ export function otsgWaterSideDuties(
   // one coefficient on both sides of it. It is zero at T_metal = T_sat, so
   // it comes in with no step. (Cold metal under steam used to take only the
   // dry steam film's 1.2 kW/m2K against the stream's own falling
-  // temperature - a wet wall takes twenty times that, against saturation.)
+  // temperature; a wet wall takes several times that, against saturation -
+  // Nusselt's ~4 kW/m2-K at 165 bar, where this used to assert the
+  // flow-boiling 25. See otsgBoilingFilm.)
   let Q2 = 0;
   for (let k = 0; k < N; k++) {
     const dT = zoneTemps[k] - ev.sat.T;
-    const q = H_TUBE_BOILING * heatArea * (ov[k][1] + (dT < 0 ? ov[k][2] : 0)) * dT;
+    const q = hWet(dT) * heatArea * (ov[k][1] + (dT < 0 ? ov[k][2] : 0)) * dT;
     zoneQ[k] += q;
     zoneQ2[k] += q;
     Q2 += q;
@@ -1204,7 +1292,9 @@ export function otsgWaterSideDuties(
  *  - Pinned arm (a boiling section present): the variable that answers is
  *    Q2. The partition gives the boiling section from the energy - at fixed
  *    pressure dm2/dU = -1/(u3 - u2), so adding dU* = m2 (u3 - u2) closes it -
- *    and the film is 25 kW/m2K, so Q2 falls as the water's energy rises at
+ *    and the wet-wall film is tens of kW/m2K (otsgBoilingFilm - 46 on the
+ *    Xe-100, where this used to say a flat 25), so Q2 falls as the water's
+ *    energy rises at
  *    k = -dQ2/dU. Two routes: the section's own length (k >= Q2 / dU*), and
  *    the pressure, because boiling packs steam into the tube and raises
  *    T_sat under the whole film. On a dried-out tube blowing down (a sliver
@@ -1281,7 +1371,22 @@ export function stampStiffOtsgTubes(state: SimulationState, dt: number): number 
     const [, s2, s3] = ev.sections;
     if (!(s3.mass > 0)) continue;
     const zoneT = otsgMetalZones(state, node).map(z => z.temperature);
-    const d = otsgWaterSideDuties(ev, flows, zoneT, cfg.heatArea);
+    // The duty pass with the films the stamp's own q0/zoneQ2/zoneQ3 are then
+    // APPLIED as the step's constant duties - so they have to be the films the
+    // rate operator would have used, or the stiff path hands the metal a
+    // different number than the explicit path would.
+    //
+    // The two single-phase conductances are deliberately NOT passed here, and
+    // that predates this change: otsgSteamFilmConductance and
+    // otsgLiquidFilmConductance cache onto cfg for the next step's wall pin,
+    // and the probe evals below would write a perturbed state's film into that
+    // cache. The three films taken here are pure functions of their arguments,
+    // so there is nothing to pollute.
+    const dutiesOf = (e: OtsgEval, f: OtsgFlows) => otsgWaterSideDuties(
+      e, f, zoneT, cfg.heatArea,
+      undefined, undefined,
+      otsgBoilingFilm(node, e, f));
+    const d = dutiesOf(ev, flows);
     if (s2.mass > 0) {
       if (!(d.Q2 > 0)) continue;
       const u2 = s2.hBar - ev.P * s2.vBar;
@@ -1297,7 +1402,7 @@ export function stampStiffOtsgTubes(state: SimulationState, dt: number): number 
       };
       const moved = evaluateOtsgSections(state, id, probe, { exact: true });
       const k = Math.max(d.Q2 / closeSection,
-        -(otsgWaterSideDuties(moved.ev, moved.flows, zoneT, cfg.heatArea).Q2 - d.Q2) / dU);
+        -(dutiesOf(moved.ev, moved.flows).Q2 - d.Q2) / dU);
       if (!(k * dt > 1)) continue;
       const N = zoneT.length;
       const ov = otsgZoneOverlaps(
@@ -1322,7 +1427,7 @@ export function stampStiffOtsgTubes(state: SimulationState, dt: number): number 
         };
         const moved = evaluateOtsgSections(state, id, probe, { exact: true });
         if (moved.ev.sections[1].mass > 0) continue;
-        k = -(otsgWaterSideDuties(moved.ev, moved.flows, zoneT, cfg.heatArea).Q3 - d.Q3) / dU;
+        k = -(dutiesOf(moved.ev, moved.flows).Q3 - d.Q3) / dU;
         break;
       }
       if (!(k * dt > 1)) continue;
@@ -1459,7 +1564,8 @@ export class OtsgRateOperator implements RateOperator {
       const { Q1, Q2, Q3, zoneQ, zoneQ2, zoneQ3 } = otsgWaterSideDuties(
         ev, flows, zoneT, cfg.heatArea,
         otsgSteamFilmConductance(node, ev, flows.WSteamOut),
-        otsgLiquidFilmConductance(node, ev, flows.WFeed));
+        otsgLiquidFilmConductance(node, ev, flows.WFeed),
+        otsgBoilingFilm(node, ev, flows));
       // A tube stamped for this step (stampStiffOtsgTubes) takes its boiling
       // + superheat exchange as the step's constant zone duties instead of
       // the live Q2 + Q3; before completeStiffOtsgTubes has set them (the

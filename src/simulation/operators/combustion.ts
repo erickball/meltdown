@@ -51,11 +51,16 @@
  *   the bulk temperature, and once the BULK crosses its own threshold the bulk
  *   term takes over. Ignition still EMERGES as thermal runaway rather than
  *   being a coded event - it just now runs away off a real threshold.
- * - lambda_mix = S_FLAME / V^(1/3): once burning, the rate is limited by
- *   flame propagation across the node (turbulent flame speed ~3 m/s over
- *   the node's linear scale), not by kinetics - a containment-sized volume
+ * - lambda_mix = S_L / V^(1/3): once burning, the rate is limited by flame
+ *   propagation across the node, not by kinetics - a containment-sized volume
  *   deflagrates over tens of seconds, a small vessel in ~a second. This is
- *   the physical rate cap that keeps the burn resolvable.
+ *   the physical rate cap that keeps the burn resolvable. S_L is the MIXTURE'S
+ *   OWN laminar burning velocity (laminarBurningVelocity below), which runs
+ *   from 0.1 m/s at the lean limit to 3.05 m/s at its rich-of-stoichiometric
+ *   peak and collapses again under steam or CO2 dilution. It used to be a flat
+ *   3 m/s, which had a barely-flammable cloud burning at the stoichiometric
+ *   rate - a factor of thirty across the flammable range, applied to the one
+ *   scenario this operator is for.
  * - g: the flammability envelope, applied to the PROPAGATION term only. A
  *   lower flammability limit is a statement about whether a flame front can
  *   sustain itself against its own heat loss - it is not a statement about
@@ -92,9 +97,10 @@
  * - Flammability: the fuels support each other. The lower-limit gate is a
  *   Le Chatelier sum (xH2/4% + xCO/12.5%), so a mixture lean in both can
  *   still burn if the sum crosses 1, and MCCI's H2 makes its CO ignitable.
- * - Rate: CO oxidation (via OH radicals) is distinctly slower than H2 -
- *   its laminar flame speed is ~1/3 of hydrogen's - so the CO burn rate
- *   carries that factor.
+ * - Rate: CO oxidation (via OH radicals) is distinctly slower than H2 - its
+ *   laminar burning velocity is ~1/5 of hydrogen's - so the CO burn rate
+ *   carries that factor (CO_RATE_FACTOR, now the quotient of the two measured
+ *   velocities rather than a round 0.3).
  */
 
 import { SimulationState } from '../types';
@@ -102,6 +108,8 @@ import { RateOperator, StateRates, createZeroRates } from '../rk45-solver';
 import {
   emptyGasComposition, totalMoles, H2_FLAMMABILITY,
   speciesEnergy, gasParticipant, reactionEnergyRelease,
+  speciesCv, mixtureCv, steamIdealCv, T_REF,
+  type GasComposition,
 } from '../gas-properties';
 import { waterVaporParticipant } from '../graphite';
 import { steamSpecificEnergy } from './connection-hydraulics';
@@ -110,6 +118,230 @@ import { nodeGasVolume } from '../mixture-properties';
 /** Smooth logistic gate: ~0 below (x0 - few*width), ~1 above (x0 + few*width) */
 function gateAbove(x: number, x0: number, width: number): number {
   return 1 / (1 + Math.exp(-(x - x0) / width));
+}
+
+// ---------------------------------------------------------------------------
+// Laminar burning velocity
+// ---------------------------------------------------------------------------
+
+/**
+ * Laminar burning velocity of hydrogen in air (m/s) at 298 K and 1 atm, as a
+ * function of equivalence ratio - the measured curve, read off the compilation
+ * in Konnov, "Remaining uncertainty in the laminar burning velocity of
+ * hydrogen flames", Combust. Flame 152 (2008) 507-528, which reviews the
+ * experimental sets, and Lewis & von Elbe, "Combustion, Flames and Explosions
+ * of Gases", 3rd ed. The scatter between measurement techniques is 10-15%
+ * across most of the range, which is the accuracy claimed for these numbers -
+ * no better, and far better than one constant.
+ *
+ * THE SHAPE IS THE POINT, and it is why this is a table rather than a formula:
+ *
+ *  - It spans a factor of THIRTY. 0.1 m/s at the 4% lean limit (phi 0.1),
+ *    3.05 m/s at the peak. A barely-flammable cloud does not burn at the
+ *    stoichiometric rate, which is what a single constant asserted.
+ *  - It PEAKS RICH, near phi 1.75-2.0, not at stoichiometric (2.10 m/s) and
+ *    not at peak flame temperature (phi ~ 1.05). That is hydrogen's
+ *    preferential diffusion: H2 diffuses into the reaction zone faster than
+ *    the heat diffuses out, so a mixture with excess fuel enriches its own
+ *    flame front. No thermal theory reproduces it - a one-step Arrhenius on
+ *    the adiabatic flame temperature puts the peak at phi ~ 1 and
+ *    under-predicts the lean branch by three orders of magnitude, because
+ *    lean hydrogen flames are held up by chain branching rather than by
+ *    thermal runaway (the same reason the ignition criterion in this file is a
+ *    branching balance and not an Arrhenius).
+ *  - It goes to ZERO at both limits, continuously, so the flammability limits
+ *    fall out of the burning velocity itself rather than being asserted on top
+ *    of it. The endpoints at phi = 0 and beyond the rich limit are exact: no
+ *    fuel and no oxidant are both "no flame".
+ */
+const H2_AIR_BURNING_VELOCITY: ReadonlyArray<readonly [number, number]> = [
+  // phi    S_L (m/s)
+  [0.00, 0.00],
+  [0.10, 0.10],   // 4.0% H2 - the lean flammability limit
+  [0.25, 0.30],
+  [0.50, 0.95],
+  [0.75, 1.60],
+  [1.00, 2.10],   // stoichiometric, 29.6% H2
+  [1.25, 2.55],
+  [1.50, 2.85],
+  [1.75, 3.05],   // the peak sits RICH of stoichiometric
+  [2.00, 3.05],
+  [2.50, 2.80],
+  [3.00, 2.45],
+  [4.00, 1.75],
+  [5.00, 1.20],
+  [7.14, 0.35],   // 75% H2 - the rich flammability limit
+  [8.00, 0.00],
+];
+
+/** Linear interpolation of the table above; zero outside it, which is what
+ *  "beyond the flammability limits" means. */
+function h2AirBurningVelocity(phi: number): number {
+  const t = H2_AIR_BURNING_VELOCITY;
+  if (!(phi > 0) || phi >= t[t.length - 1][0]) return 0;
+  let i = 0;
+  while (i + 2 < t.length && t[i + 1][0] <= phi) i++;
+  const [p0, s0] = t[i], [p1, s1] = t[i + 1];
+  return s0 + (s1 - s0) * (phi - p0) / (p1 - p0);
+}
+
+/**
+ * How sensitive a hydrogen flame's burning velocity is to its own flame
+ * temperature, as a logarithmic slope: d ln S_L / d ln T_ad.
+ *
+ * Thermal flame theory gives S_L^2 ~ alpha * omega with omega carrying
+ * exp(-Ea/RT_ad), so S_L ~ exp(-Ea/(2 R T_ad)), whose logarithmic slope in
+ * T_ad is Ea/(2 R T_ad) - half the Zel'dovich number. With Ea = 150 kJ/mol
+ * (reported overall activation energies for H2-air flames scatter over
+ * 120-170 kJ/mol depending on equivalence ratio - Konnov, op. cit., Sec. 5)
+ * and a stoichiometric flame near 2400 K, that is 3.8.
+ *
+ * USED AS A POWER LAW, NOT AS THE EXPONENTIAL ITSELF, and the difference
+ * matters: exp(-Ea/2RT) has a 1/T^2 sensitivity that is correct near a hot
+ * flame and absurd away from one. A 1% hydrogen cloud has no flame, and its
+ * notional T_ad is a few tens of kelvin above ambient; asking the exponential
+ * to compare that against a preheated version of itself returns factors of
+ * ten thousand, which is how the first version of this correlation had a
+ * sub-flammable containment burning at 200 m/s. Linearising the exponential
+ * about a real flame - which is what a fixed logarithmic slope is - keeps the
+ * physics where the physics applies and stays bounded everywhere else.
+ */
+const FLAME_TEMPERATURE_SENSITIVITY = 3.8;
+
+/**
+ * Measured exponent in S_L ~ T_u^n for the PREHEAT of H2-air flames: n = 1.7,
+ * i.e. S_L roughly 2.4x from 298 K to 500 K. Koroll & Mulpuru's H2-air
+ * measurements and the compilations give 1.5-1.75; the containment literature
+ * uses 1.7.
+ *
+ * Kept as the measured exponent rather than derived, because the two
+ * mechanisms that make it up - the unburnt gas's thermal diffusivity
+ * (alpha ~ T^1.75, so sqrt(alpha) ~ T^0.875) and the hotter flame's faster
+ * chemistry - are hard to split without double-counting, and the measurement
+ * is unambiguous.
+ *
+ * A CAVEAT WORTH STATING: it is evaluated on the NODE's temperature, which in
+ * a well-mixed lump is the mean of burnt and unburnt gas. A real flame front
+ * always runs into gas that its own products have not yet heated, so this
+ * model's deflagrations accelerate through the burn somewhat more than a real
+ * one does. Representing that properly needs a burnt/unburnt split the node
+ * does not have.
+ */
+const FLAME_PREHEAT_EXPONENT = 1.7;
+
+/** The temperature the flame's own heat capacity is evaluated at (K) - a
+ *  representative point between the unburnt gas and the burnt, held fixed so
+ *  that the actual mixture and the reference mixture are priced the same way
+ *  and the ratio means something. */
+const FLAME_CV_TEMPERATURE = 2000;
+
+/** Moles of O2 one mole of either fuel burns: H2 + 1/2 O2 -> H2O and
+ *  CO + 1/2 O2 -> CO2 take the same half mole, which is why one equivalence
+ *  ratio serves both. */
+const STOICH_O2_PER_FUEL = 0.5;
+
+/**
+ * Laminar burning velocity of a node's gas (m/s) - what replaces the flat
+ * `S_FLAME = 3`.
+ *
+ *     S_L = S_L0(phi) * (T_u/298)^1.7 * (T_ad / T_ad,dry-air-at-T_u)^3.8
+ *
+ * Three factors, each doing one job, and the second and third are exactly 1
+ * for a dry H2-air mixture at 298 K - so the measured table is reproduced by
+ * construction and the rest only expresses DEPARTURES from it:
+ *
+ *  1. S_L0(phi): the measured H2-air curve (H2_AIR_BURNING_VELOCITY), on the
+ *     equivalence ratio of both fuels together, since CO burns with the same
+ *     half mole of oxygen H2 does. This is the factor of thirty, and the
+ *     rich-shifted peak, and both flammability limits.
+ *  2. PREHEAT, the measured exponent (FLAME_PREHEAT_EXPONENT).
+ *  3. DILUTION, as the flame temperature it costs, raised to the flame's own
+ *     logarithmic sensitivity to that temperature
+ *     (FLAME_TEMPERATURE_SENSITIVITY). This is what makes STEAM AND CO2
+ *     INERT: they take no part in the reaction and they carry heat capacity,
+ *     so they lower T_ad and the flame slows. It is the mechanism, not a
+ *     diluent gate - and because the caloric model prices every species'
+ *     heat capacity properly, CO2 (52 J/mol-K at 2000 K) inerts harder than
+ *     steam (42) which inerts harder than nitrogen (28), as an OUTPUT rather
+ *     than a table. Oxygen starvation comes in here too, through the burnable
+ *     fraction, and so does enrichment: a mixture in pure oxygen rather than
+ *     air gets a hotter flame and a faster one.
+ *
+ *     The reference it is measured against is the SAME equivalence ratio in
+ *     dry air at the SAME temperature - not at 298 K - so that preheat lives
+ *     entirely in factor 2 and cannot be counted twice here.
+ *
+ * T_ad is a one-step constant-volume energy balance with no dissociation
+ * (T_u plus the release over the mixture's own cv, below), so it reads high
+ * for a hot flame - 3250 K
+ * against the ~2900 K a stoichiometric constant-volume H2-air flame really
+ * reaches. The error is in both the actual and the reference value and largely
+ * cancels in their RATIO, which is the only place the number is used. Where it
+ * does not cancel is an exotic case like stoichiometric H2 in pure oxygen,
+ * where dissociation is most of the answer: the model returns about 32 m/s
+ * against a measured 11, i.e. 3x fast. Stated rather than guarded.
+ *
+ * WHAT THIS IS NOT. The front's speed in the LAB frame is larger than the
+ * burning velocity by the expansion ratio across it - about 7x for
+ * stoichiometric H2-air - because the burnt gas pushes the unburnt gas ahead
+ * of the flame, and turbulence multiplies it again. The operator uses the
+ * burning velocity bare, as the old constant effectively did (3 m/s against
+ * this correlation's 2.1 at stoichiometric), which keeps the burn duration the
+ * file header is calibrated to - "a containment-sized volume deflagrates over
+ * tens of seconds". So the COMPOSITION dependence here is physics and the
+ * absolute scale is still the header's calibration. A proper lab-frame front
+ * speed with an expansion ratio in it would make every burn about seven times
+ * faster and is a separate decision.
+ *
+ * Exported for direct testing of the correlation.
+ */
+export function laminarBurningVelocity(
+  ncg: GasComposition,
+  steamMoles: number,
+  Tu: number,
+  deltaUH2: number,     // J/mol H2, the derived reaction release
+  deltaUCO: number,     // J/mol CO
+): number {
+  const nNcg = totalMoles(ncg);
+  const total = nNcg + steamMoles;
+  if (!(total > 0) || !(Tu > 0)) return 0;
+  const xH2 = ncg.H2 / total, xCO = ncg.CO / total, xO2 = ncg.O2 / total;
+  const fuel = xH2 + xCO;
+  if (!(fuel > 0) || !(xO2 > 0)) return 0;
+  const phi = fuel / (xO2 / STOICH_O2_PER_FUEL);
+  const S0 = h2AirBurningVelocity(phi);
+  if (!(S0 > 0)) return 0;
+
+  // Heat released per mole of MIXTURE, limited by whichever of fuel and oxygen
+  // runs out - the same stoichiometric limitation the burn rate itself has.
+  const burnable = Math.min(fuel, xO2 / STOICH_O2_PER_FUEL);
+  const release = burnable * (xH2 * deltaUH2 + xCO * deltaUCO) / fuel;
+  if (!(release > 0)) return 0;
+
+  // Heat capacity per mole of mixture, steam included, at the flame's own
+  // scale. Constant volume, because a deflagration inside a closed node is.
+  const cvMix = (nNcg * mixtureCv(ncg, FLAME_CV_TEMPERATURE) +
+    steamMoles * steamIdealCv(FLAME_CV_TEMPERATURE)) / total;
+  if (!(cvMix > 0)) return 0;
+  const Tad = Tu + release / cvMix;
+
+  // The dilution reference: the SAME equivalence ratio in dry air at the SAME
+  // unburnt temperature, priced by the same recipe so the two estimates are
+  // comparable. Dry air at equivalence ratio phi is
+  // x_H2 = 0.42 phi / (1 + 0.42 phi) with the rest air in its 21/79 split
+  // (0.42 = 2 * 0.21, the hydrogen one mole of air's oxygen burns).
+  const xH2r = 0.42 * phi / (1 + 0.42 * phi);
+  const xO2r = 0.21 / (1 + 0.42 * phi);
+  const xN2r = 0.79 / (1 + 0.42 * phi);
+  const releaseRef = Math.min(xH2r, xO2r / STOICH_O2_PER_FUEL) * deltaUH2;
+  const cvRef = xH2r * speciesCv('H2', FLAME_CV_TEMPERATURE) +
+    xO2r * speciesCv('O2', FLAME_CV_TEMPERATURE) +
+    xN2r * speciesCv('N2', FLAME_CV_TEMPERATURE);
+  const TadRef = Tu + releaseRef / cvRef;
+  if (!(Tad > 0) || !(TadRef > 0)) return 0;
+
+  const dilution = Math.pow(Tad / TadRef, FLAME_TEMPERATURE_SENSITIVITY);
+  return S0 * Math.pow(Tu / T_REF, FLAME_PREHEAT_EXPONENT) * dilution;
 }
 
 // ---------------------------------------------------------------------------
@@ -174,15 +406,34 @@ export class HydrogenCombustionRateOperator implements RateOperator {
     [gasParticipant('CO2', 1)]);
   /** CO lower flammability limit in air (dry CO ~12.5%) */
   private static readonly CO_LOWER_LIMIT = 0.125;
-  /** CO burns ~3x slower than H2 (flame-speed ratio, moist CO) */
-  private static readonly CO_RATE_FACTOR = 0.3;
+  /**
+   * CO burns slower than H2, and the factor IS a ratio of burning velocities -
+   * the same quantity laminarBurningVelocity now returns for the H2 side, so
+   * it is sourced the same way rather than being a round number.
+   *
+   * Moist CO-air at stoichiometric burns at 0.43 m/s (CO oxidation proceeds
+   * through OH, so it needs the water; bone-dry CO is an order of magnitude
+   * slower again, which is a known and deliberate gap here - MCCI's CO always
+   * arrives with steam). H2-air at stoichiometric is 2.10 m/s from the table
+   * above. Sources: Lewis & von Elbe, op. cit., for both; the moist-CO value
+   * is the classic ~0.4-0.5 m/s plateau above a per cent of water vapour.
+   *
+   * 0.43/2.10 = 0.205, where this used to assert 0.3 on the same argument -
+   * "CO burns ~3x slower" - without doing the division.
+   */
+  private static readonly CO_RATE_FACTOR = 0.43 / 2.10;
   /** Radical amplification needed to go from a seed concentration to a burn:
    *  the induction time is ln(N)/alpha, and e^23 ~ 1e10 is the usual order for
    *  the pool growth required. Converts the branching growth rate into a
-   *  first-order consumption rate. */
+   *  first-order consumption rate.
+   *
+   *  Left alone deliberately: this is a LOGARITHM, which is what makes it a
+   *  defensible constant rather than a tuned one. Being wrong about the
+   *  required amplification by a whole order of magnitude - 1e9 or 1e11
+   *  instead of 1e10 - moves it by 2.3, i.e. 10%, and the induction time with
+   *  it. There is no correlation to replace a number whose own sensitivity is
+   *  that small. */
   private static readonly LN_AMPLIFICATION = 23;
-  /** Turbulent flame speed for the propagation-limited (mixing) cap */
-  private static readonly S_FLAME = 3;             // m/s
   /** Pilot coupling: kernel volume fraction a hot surface can light directly */
   private static readonly PILOT_COUPLING = 1e-3;
   /** Electric-equipment placeholder igniter temperature (see header) */
@@ -273,7 +524,26 @@ export class HydrogenCombustionRateOperator implements RateOperator {
       // g gates PROPAGATION, not kinetics: the flammability limits say whether
       // a flame front can sustain itself, which is a different question from
       // whether the chain branches.
-      const lambdaMix = HydrogenCombustionRateOperator.S_FLAME / Math.cbrt(node.volume);
+      //
+      // The front's speed is now the mixture's own laminar burning velocity
+      // (laminarBurningVelocity) rather than a flat 3 m/s. The old constant
+      // had a 5% hydrogen cloud - barely over the lean limit - sweeping its
+      // node at the STOICHIOMETRIC rate, which is a factor of fifteen too
+      // fast, and that is exactly the containment case this operator exists
+      // for. Steam and CO2 dilution and the initial temperature come in
+      // through the same expression.
+      //
+      // g's own fuel-index gate is now partly redundant with S_L's lean limit,
+      // which is a good thing rather than a double count: both go to zero
+      // there, so the product does too, continuously. g is kept because it
+      // says something S_L cannot - the Le Chatelier sum over two fuels, and
+      // whether a front SUSTAINS itself against its own heat loss rather than
+      // how fast it moves if it does.
+      const sFlame = laminarBurningVelocity(
+        ncg, steamMoles, node.fluid.temperature,
+        HydrogenCombustionRateOperator.DELTA_U,
+        HydrogenCombustionRateOperator.DELTA_U_CO);
+      const lambdaMix = sFlame / Math.cbrt(node.volume);
 
       const lambda = Math.min(lambdaKin, lambdaMix * g);
       if (lambda < 1e-12) continue;
@@ -329,19 +599,41 @@ export class HydrogenCombustionRateOperator implements RateOperator {
   }
 
   /**
-   * The burn itself is rate-capped at lambda_mix <= S_FLAME/V^(1/3); the
-   * fastest case (a ~1 m^3 node, lambda ~3/s) needs dt below ~0.1 s for the
-   * explicit integration of the depletion to stay well inside the stability
-   * region. Same mechanism as the neutronics prompt-jump cap.
+   * The burn is rate-capped at lambda_mix = S_L/V^(1/3), and the explicit
+   * integration of the depletion needs dt well inside 1/lambda_mix or the step
+   * consumes more fuel than the node holds - which does not merely go negative,
+   * it BOOKS THE RELEASE for moles that were not there, so the node gains
+   * energy out of nothing. Same mechanism as the neutronics prompt-jump cap.
+   *
+   * This used to be a flat 0.1 s, justified for "the fastest case, a ~1 m3 node
+   * at lambda ~3/s" - i.e. it was 0.3/lambda for the one case the flat 3 m/s
+   * flame speed could produce. Now that S_L is the mixture's own burning
+   * velocity it reaches 3 m/s at its rich peak and more again in preheated gas,
+   * so the SAME RULE has to be evaluated rather than asserted: dt <= 0.3/lambda
+   * on each node's own lambda, which reproduces 0.1 s exactly where the old
+   * constant was right and shortens it where it was not. (Measured: without
+   * this, a containment carrying MCCI's hydrogen and carbon monoxide at 900 K
+   * over-consumed its fuel in a 0.1 s step and manufactured enough energy to
+   * put the node past the top of the steam tables.)
    */
   getMaxStableDt(state: SimulationState): number {
+    let dt = Infinity;
     for (const [, node] of state.flowNodes) {
       if (node.isBoundary || !node.fluid.ncg) continue;
-      if ((node.fluid.ncg.H2 > 1e-3 || node.fluid.ncg.CO > 1e-3) &&
-          node.fluid.ncg.O2 > 1e-3 && node.fluid.phase !== 'liquid') {
-        return 0.1;
-      }
+      if (!((node.fluid.ncg.H2 > 1e-3 || node.fluid.ncg.CO > 1e-3) &&
+            node.fluid.ncg.O2 > 1e-3 && node.fluid.phase !== 'liquid')) continue;
+      const steamMoles = (node.fluid.phase === 'vapor'
+        ? node.fluid.mass
+        : node.fluid.mass * (node.fluid.quality ?? 0)) /
+        HydrogenCombustionRateOperator.H2O_MOLAR_MASS;
+      const sFlame = laminarBurningVelocity(
+        node.fluid.ncg, steamMoles, node.fluid.temperature,
+        HydrogenCombustionRateOperator.DELTA_U,
+        HydrogenCombustionRateOperator.DELTA_U_CO);
+      const scale = Math.cbrt(node.volume);
+      if (!(sFlame > 0) || !(scale > 0)) continue;
+      dt = Math.min(dt, 0.3 * scale / sFlame);
     }
-    return Infinity;
+    return dt;
   }
 }

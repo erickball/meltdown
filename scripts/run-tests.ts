@@ -70,6 +70,7 @@ const TESTS: TestDef[] = [
   { file: 'scripts/check-solid-properties.ts', fast: true },
   { file: 'scripts/check-turbine-efficiency.ts', fast: true },
   { file: 'scripts/check-moisture-separator.ts', fast: true },
+  { file: 'scripts/check-film-correlations.ts', fast: true },
   { file: 'scripts/check-graphite-oxidation.ts', fast: true },
   { file: 'scripts/check-cladding-energy.ts', fast: true },
   { file: 'scripts/check-core-barrel.ts', fast: true },

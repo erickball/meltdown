@@ -45,8 +45,9 @@ import {
   gasParticipant,
   reactionEnergyRelease,
   type ReactionParticipant,
-  STEAM_IN_GAS_CP_MOLAR,
+  steamInGasCpMolar,
 } from '../gas-properties';
+import { waterViscosity, waterThermalConductivity } from '../steam-transport';
 import {
   graphiteSpecificHeat,
   graphiteThermalConductivity,
@@ -581,9 +582,65 @@ export function vaporPropsFor(
     : flowNode.fluid.mass;
   const nSteam = steamVaporMass / M_H2O;
   const xNcg = nNcg > 0 ? nNcg / (nNcg + nSteam) : 0;
-  // Mole-fraction blend of steam and NCG transport properties
-  const k_steam = 0.03, mu_steam = 2e-5, cpMolar_steam = STEAM_IN_GAS_CP_MOLAR, M_steam = M_H2O;
-  let k = k_steam, mu = mu_steam, cpMolar = cpMolar_steam, M = M_steam;
+  // Mole-fraction blend of steam and NCG transport properties.
+  //
+  // The steam side used to be k = 0.03, mu = 2e-5 flat - one set of numbers
+  // for every vapour space in every plant. Steam is not that: between a 100 C
+  // containment atmosphere and 500 C superheat its conductivity doubles
+  // (0.025 -> 0.055) and its viscosity does too (1.2e-5 -> 2.8e-5), so the
+  // constants were ~20% low on conductivity and ~60% HIGH on viscosity for the
+  // containment case these correlations mostly serve. Both IAPWS formulations
+  // are already in this repo (steam-transport.ts, serving the boiler tube
+  // films), and both want (T, rho) - which is exactly what a flow node has.
+  //
+  // The density they are evaluated at is steam's own PARTIAL density in the
+  // vapour space, not the mixture's: the dilute-gas limit of each formulation
+  // is a function of temperature alone, and the finite-density corrections
+  // belong to how much steam is actually there. A node with grams of humidity
+  // in helium therefore prices its steam as near-ideal, which it is.
+  //
+  // A LIQUID-FULL node has no resolvable vapour space (gasVolume 0) and so no
+  // partial density to divide out, but the surface split can still hand this
+  // function a vapour-exposed area - so that case needs an answer, and the
+  // physical one is saturation: a node with no room for vapour is on the dome,
+  // and the densest vapour that can exist at its temperature is the saturated
+  // one. (This is the same state nodeVaporDensity falls to for the same
+  // reason.) Not a fallback constant - a state, read from the tables.
+  const steamProps = () => {
+    const Vgas = nodeGasVolume(flowNode);
+    const rhoSteam = Vgas > 0 && steamVaporMass > 0
+      ? steamVaporMass / Vgas
+      : Water.saturatedVaporDensity(T);
+    if (!(rhoSteam > 0)) {
+      throw new Error(`[Convection] node '${flowNode.id}' at ${T.toFixed(1)} K gave a steam ` +
+        `density of ${rhoSteam} kg/m3 (${steamVaporMass} kg in ${Vgas} m3), so its steam ` +
+        `transport properties have no density to be evaluated at.`);
+    }
+    return {
+      k: waterThermalConductivity(T, rhoSteam),
+      mu: waterViscosity(T, rhoSteam),
+      cpMolar: steamInGasCpMolar(T),
+    };
+  };
+  // A node whose vapour space is pure NCG has no steam to price, and the
+  // blend below multiplies the steam terms by (1 - xNcg) = 0 anyway - so do
+  // not go asking the steam tables about a density of zero.
+  let k: number, mu: number, cpMolar: number, M: number;
+  if (!(nSteam > 0) && ncg) {
+    k = mixtureThermalConductivity(ncg, T);
+    mu = mixtureViscosity(ncg, T);
+    cpMolar = mixtureCp(ncg, T);
+    M = averageMolecularWeight(ncg);
+    const dry: VaporFluidProps = {
+      k, mu, cpMass: cpMolar / M, M, Pr: (cpMolar / M) * mu / k,
+      rho_g: nodeVaporDensity(flowNode), nSteam, nNcg,
+    };
+    cache?.vapor.set(flowNode.id, dry);
+    return dry;
+  }
+  const steam = steamProps();
+  const k_steam = steam.k, mu_steam = steam.mu, cpMolar_steam = steam.cpMolar, M_steam = M_H2O;
+  k = k_steam; mu = mu_steam; cpMolar = cpMolar_steam; M = M_steam;
   if (xNcg > 0 && ncg) {
     k = (1 - xNcg) * k_steam + xNcg * mixtureThermalConductivity(ncg, T);
     mu = (1 - xNcg) * mu_steam + xNcg * mixtureViscosity(ncg, T);

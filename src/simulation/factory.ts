@@ -56,7 +56,7 @@ import {
   saturationAtP,
   marchLiquidStreams, economizerOverlaps, liquidProfileAtShift,
   boilingMeanVolume, boilingMeanQuality, superheatedStateAtPT,
-  H_TUBE_LIQUID, H_TUBE_BOILING, H_TUBE_STEAM,
+  H_TUBE_LIQUID, H_TUBE_STEAM, tubeBoilingSuperheatForFlux,
   otsgZoneOverlaps, OTSG_METAL_ZONES,
 } from './otsg';
 import * as Water from './water-properties';
@@ -1631,7 +1631,25 @@ export function createSimulationFromPlant(plantStateIn: PlantState): SimulationS
             const CP_STEAM = 3000;
             const Q1 = w * (sat.h_f - hFeed);
             const Q2 = w * (sat.h_g - sat.h_f);
-            const Tm2 = sat.T + Q2 / (H_TUBE_BOILING * A2);
+            // The evaporator's wall sits exactly the superheat above saturation
+            // that its own flow-boiling film needs to pass Q2 over A2 - the
+            // SAME correlation the operator's duty pass runs
+            // (tubeFlowBoilingFilm, inverted by tubeBoilingSuperheatForFlux),
+            // on this bundle's own mass flux, bore and length-mean quality.
+            // Seeding against a different film than the one the plant then
+            // simulates with is what makes a design point not be one: the
+            // comment above is about exactly this, and the flat
+            // H_TUBE_BOILING this used to divide by is right for the Xe-100 at
+            // 165 bar and wrong for every other boiler a user builds.
+            // One bore over the whole tube here (see otsgSteamFilmConductance),
+            // so the boiling span's bore is the tube's and the scaling below is
+            // unity - it is kept so that the per-elevation bore only has to
+            // change this one assignment if it ever arrives.
+            const boilBore = tubeNode.hydraulicDiameter;
+            const boilFlowArea = tubeNode.flowArea *
+              (boilBore / tubeNode.hydraulicDiameter) ** 2;
+            const Tm2 = sat.T + tubeBoilingSuperheatForFlux(
+              Q2 / A2, P, 0.5, w / boilFlowArea, boilBore);
             const hA3 = H_TUBE_STEAM * A3;
             const thetaBar3 = hA3 / (2 * w * CP_STEAM + hA3);
             const Tm3 = sat.T + (TMean3 - sat.T) / thetaBar3;
