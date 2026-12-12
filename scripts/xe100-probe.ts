@@ -69,7 +69,11 @@ function otsgSections(state: SimulationState, id: string): string {
   // too high and the display read far healthier than the physics.
   const { ev } = evaluateOtsgSections(state, id, node);
   const L = ev.sections.map(s => (100 * s.lengthFrac).toFixed(0)).join('/');
-  return `${ev.sections[0].mass.toFixed(0)} ${L} T3=${(ev.sections[2].T - 273.15).toFixed(0)}`;
+  // Tout is what a thermocouple in the steam nozzle reads - the number the
+  // plant is rated by (565 C) - which is NOT the superheat section's mean T3:
+  // a short, hot section and a long, cool one can publish the same outlet.
+  return `${ev.sections[0].mass.toFixed(0)} ${L} T3=${(ev.sections[2].T - 273.15).toFixed(0)}` +
+    ` out=${(ev.TSteamOut - 273.15).toFixed(0)}`;
 }
 
 function header() {

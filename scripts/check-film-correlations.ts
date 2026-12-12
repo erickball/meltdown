@@ -25,6 +25,9 @@ import {
   tubeFlowBoilingFilm, tubeFilmCondensation, tubeBoilingSuperheatForFlux,
   H_TUBE_BOILING, saturationAtP,
 } from '../src/simulation/otsg';
+import { tubeSinglePhaseFilm, NU_STILL_TUBE } from '../src/simulation/operators/otsg-operator';
+import { tubeSideFilm } from '../src/simulation/steam-transport';
+import { liquidSpecificHeat, liquidThermalConductivity } from '../src/simulation/water-properties';
 import { laminarBurningVelocity } from '../src/simulation/operators/combustion';
 import {
   createGasComposition, reactionEnergyRelease, gasParticipant, T_REF,
@@ -193,7 +196,90 @@ check(Math.abs(fluxJustBelow) < 1 && Math.abs(fluxJustAbove) < 1,
   `${fluxJustAbove.toExponential(1)} W/m2`);
 
 // ---------------------------------------------------------------------------
-// 3. Laminar burning velocity
+// 3. The single-phase film: forced and still as ONE coefficient
+// ---------------------------------------------------------------------------
+// What replaced the flat H_TUBE_NATURAL standing branch. The property of the
+// combination that matters is not any one value: it is that the two mechanisms
+// TRADE OFF as the flow rate moves, smoothly, with no branch - because the duty
+// model now hands this one coefficient both of the fluids it touches, and a
+// step in it would be a step in the plant's duty.
+console.log('\n=== The single-phase tube film, forced (+) still (W/m2-K) ===');
+// The Xe-100's economizer, from the seeded design point: compressed water at
+// 276 C in the 20 mm bore of the feed end, 39.25 kg/s through 0.0267 m2.
+const ECO = { T: 549.3, rho: 760, bore: 0.020, G: 1470 };
+const ecoCp = liquidSpecificHeat(ECO.T), ecoK = liquidThermalConductivity(ECO.T);
+const hStill = NU_STILL_TUBE * ecoK / ECO.bore;
+const film = (G: number) =>
+  tubeSinglePhaseFilm(ECO.T, ECO.rho, ecoCp, ecoK, G, ECO.bore);
+console.log(`  still-tube limit (Nu ${NU_STILL_TUBE}, k ${ecoK.toFixed(3)} W/m-K, ` +
+  `${(1000 * ECO.bore).toFixed(0)} mm bore): ${hStill.toFixed(1)} W/m2-K` +
+  `   [the flat standing branch was 250]`);
+check(Math.abs(film(0).full - hStill) < 1e-9,
+  `with nothing flowing the film must BE the still-tube limit, got ${film(0).full.toFixed(1)} ` +
+  `against ${hStill.toFixed(1)}`);
+check(Math.abs(film(0).still - hStill) < 1e-9,
+  'the still share reported to the duty model must be that same limit');
+
+console.log('\n  the trade-off across flow, at the economizer\'s own state:');
+const sweep: Array<[number, number, number]> = [];
+for (const G of [0, 0.1, 1, 10, 50, 200, 1000, ECO.G, 5000]) {
+  const h = film(G).full;
+  const forced = tubeSideFilm(ECO.T, ECO.rho, ecoCp, G, ECO.bore);
+  sweep.push([G, h, forced]);
+  console.log(`    G ${G.toFixed(1).padStart(7)} kg/m2-s   h ${h.toFixed(0).padStart(6)}` +
+    `   forced alone ${forced.toFixed(0).padStart(6)}   still/h ${(100 * hStill / h).toFixed(1).padStart(5)}%`);
+}
+// HIGH FLOW: the still term is a conduction floor, so where the stream is
+// doing the work the combination has to be the forced correlation and nothing
+// else. At the Xe-100's own mass flux the cube root leaves it inside 0.01%.
+const [, hDesignFilm, forcedDesign] = sweep.find(([G]) => G === ECO.G)!;
+check(Math.abs(hDesignFilm - forcedDesign) < 1e-3 * forcedDesign,
+  `at the design mass flux the film must be the forced film: ${hDesignFilm.toFixed(0)} ` +
+  `against ${forcedDesign.toFixed(0)} W/m2-K`);
+// MONOTONE AND SMOOTH everywhere between the two limits. Monotone because the
+// forced term is; smooth in the sense the solver needs - no jump between
+// neighbouring flows - which is the whole reason for the cube root rather than
+// a max() or a branch at some Reynolds number. (The old pair stepped from the
+// flat 4000 to a Reynolds-tapered film at exactly zero flow.)
+let monotoneFilm = true, worstJump = 0, hLast = film(0).full;
+for (let G = 1e-3; G < 1e4; G *= 1.05) {
+  const h = film(G).full;
+  if (h < hLast - 1e-12) monotoneFilm = false;
+  worstJump = Math.max(worstJump, (h - hLast) / hLast);
+  hLast = h;
+}
+console.log(`    monotone: ${monotoneFilm}, largest step between flows 5% apart: ` +
+  `${(100 * worstJump).toFixed(2)}%`);
+check(monotoneFilm, 'the combined film must rise monotonically with mass flux');
+check(worstJump < 0.1,
+  `the film must not jump between neighbouring flows - 5% more flow changed it by ` +
+  `${(100 * worstJump).toFixed(1)}%`);
+// And it is never below either mechanism alone: the cube root is a combination,
+// not an average, so neither contribution can be lost by adding the other.
+let dominates = true;
+for (const [G, h, forced] of sweep) {
+  if (h < forced - 1e-9 || h < hStill - 1e-9) dominates = false;
+  if (!(h > 0) || !Number.isFinite(h)) dominates = false;
+  void G;
+}
+check(dominates, 'the combined film must be at least each mechanism on its own, everywhere');
+
+// The SUPERHEAT end of the same tube: dry steam conducts an order of magnitude
+// worse than water, so its still film is an order of magnitude smaller - which
+// is the half of the old constant's problem a single number could not fix (it
+// was ~2x too large for the liquid end and ~13x too large for the steam end).
+const SH = { T: 730, rho: 55, bore: 0.016, cp: 3000, k: 0.085 };
+const hStillSteam = NU_STILL_TUBE * SH.k / SH.bore;
+console.log(`\n  the same limit for superheated steam (k ${SH.k} W/m-K, 16 mm bore): ` +
+  `${hStillSteam.toFixed(1)} W/m2-K`);
+check(hStillSteam < 0.25 * hStill,
+  `steam's still film must be far below water's: ${hStillSteam.toFixed(1)} against ` +
+  `${hStill.toFixed(1)} W/m2-K`);
+check(Math.abs(tubeSinglePhaseFilm(SH.T, SH.rho, SH.cp, SH.k, 0, SH.bore).full - hStillSteam) < 1e-9,
+  'and a stalled superheater must sit on it');
+
+// ---------------------------------------------------------------------------
+// 4. Laminar burning velocity
 // ---------------------------------------------------------------------------
 const DELTA_U = reactionEnergyRelease(
   [gasParticipant('H2', 1), gasParticipant('O2', 0.5)], [waterVaporParticipant(1)]);

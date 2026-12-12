@@ -67,70 +67,25 @@ import type { OtsgAxialProfile, OtsgSteamProfile } from './types';
  *  three films takes where there is NO SECTION to describe (no length, no
  *  state, no bore), which is where its conductance is multiplied by a zero
  *  area anyway. Each live film is a correlation on the section's own state:
- *    - liquid  otsgLiquidFilmConductance (Dittus-Boelter)
+ *    - liquid  otsgLiquidFilmConductance (Dittus-Boelter + the still tube)
  *    - boiling tubeFlowBoilingFilm below (Chen) + tubeFilmCondensation
- *    - steam   otsgSteamFilmConductance (Dittus-Boelter)
+ *    - steam   otsgSteamFilmConductance (Dittus-Boelter + the still tube)
  *  They live here (pure module) so the factory's design-point seeding and the
  *  operator's duty calculation use the SAME numbers - and now the same
  *  CORRELATIONS - by construction.
  *
- *  H_TUBE_NATURAL below is the exception and is still a live constant; its
- *  comment says why, and why a correlation there is a change to the duty model
- *  rather than to a number. */
+ *  There used to be a fourth, H_TUBE_NATURAL = 250, carrying a STANDING branch
+ *  in parallel with the transit branch over the same area - so a flowing
+ *  section was charged for a forced film and a standing one at once. It is
+ *  gone: the no-flow film (the still tube's Nu = 3.66 conduction limit) is now
+ *  composed INTO each single-phase film by the cube-root rule, and the
+ *  transit/standing split carries only the stream's capacity. The whole story,
+ *  and why neither a bigger constant nor Churchill-Chu in a 20 mm bore was the
+ *  fix, is in the block comment above otsgSteamFilmConductance in
+ *  otsg-operator.ts. */
 export const H_TUBE_LIQUID = 4000;
 export const H_TUBE_BOILING = 25000;
 export const H_TUBE_STEAM = 1200;
-
-/**
- * The STANDING branch's film (W/m2-K) - and the one film here that is still
- * live, deliberately. READ THIS BEFORE REPLACING IT WITH A CORRELATION.
- *
- * It looks like the obvious next conversion: natural convection inside a tube,
- * with Churchill-Chu already in the repo (naturalConvectionCoeff in
- * rate-operators.ts) and the section's own properties to hand. It is not,
- * because this number is not a film in the sense that correlation returns.
- *
- * The duty model puts the standing branch in PARALLEL with the transit branch
- * over the SAME area (transitStandingQ):
- *
- *     Q = theta * mcp * (T_wall - T_in)      transit, forced, capacity-limited
- *       + H_TUBE_NATURAL * A * (T_wall - T_bulk)    standing
- *
- * and the transit branch's conductance already IS hA with an approach factor
- * on it - the real forced film (otsgLiquidFilmConductance, Dittus-Boelter).
- * So the standing branch is a RESIDUAL: it exists so that a bottled boiler
- * with no through-flow still exchanges, and it adds to a term that already
- * carries the whole flowing duty over the same metal. The calibration rests on
- * it being small.
- *
- * Put the true free-convection coefficient in it and it stops being small.
- * Measured on the Xe-100:
- *   - Economizer, compressed water at ~500 K: Churchill-Chu returns about
- *     1.5 kW/m2-K, SIX times this constant. At the design point that is ~21 MW
- *     of standing duty against the economizer's ~60 MW total - a third of the
- *     duty, double-counted on top of the forced branch that is already
- *     delivering it. (The length scale is not the lever: in the turbulent
- *     branch Nu ~ Ra^(1/3) makes h independent of L, so the bore and the tube
- *     length give 5.4 and 4.7 kW/m2-K at a 210 K difference. The magnitude is
- *     simply what free convection in water is.)
- *   - Superheat steam at 165 bar: about 130 W/m2-K, HALF this constant. So the
- *     one value is too small for the liquid end and too large for the steam
- *     end at the same time, which is a real defect - just not one a bigger
- *     number fixes.
- *
- * Tried and reverted: with the correlation in place, a bundle carrying water
- * 210 K hotter than its metal (test-otsg-flow-directions, "tube side hotter
- * than the gas") takes 5.4 kW/m2-K over 2800 m2 and 210 K - 3.2 GW of standing
- * duty - and the integrator cannot follow it to any dt.
- *
- * THE RIGHT FIX IS STRUCTURAL, not a constant swap: combine the forced and
- * free films into ONE coefficient by the usual cube-root rule,
- * h = (h_forced^3 + h_free^3)^(1/3) - which this repo already does on the
- * shell side, see shellFilmCoefficient - and let the transit/standing split
- * carry only the capacity limit rather than two different films. That changes
- * where the Xe-100's sections settle, so it wants agreeing first.
- */
-export const H_TUBE_NATURAL = 250;
 
 export interface SaturationProps {
   P: number;      // Pa
@@ -3163,7 +3118,14 @@ export function streamApproach(NTU: number, wall: WallProfile): number {
 }
 
 /**
- * Wall-to-stream heat rate as two parallel branches (design doc section 5):
+ * Wall-to-stream heat rate as two parallel branches (design doc section 5).
+ *
+ * NO LONGER WHAT THE TUBE SIDE DOES, and kept for the gas-side form and its
+ * unit test rather than as a description of the boiler. Two parallel branches
+ * means two conductances over one piece of metal, which is a double count as
+ * soon as the standing one is a real film: the tube side now carries ONE film
+ * per section and refers each part of it to the fluid it touches - see
+ * otsgWaterSideDuties in otsg-operator.ts.
  *
  *   Q = theta * mcp * (T_wall - T_in)     transit branch
  *     + hA_nat * (T_wall - T_bulk)        standing branch

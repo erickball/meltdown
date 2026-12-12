@@ -56,9 +56,11 @@ import {
   saturationAtP,
   marchLiquidStreams, economizerOverlaps, liquidProfileAtShift,
   boilingMeanVolume, boilingMeanQuality, superheatedStateAtPT,
-  H_TUBE_LIQUID, H_TUBE_STEAM, tubeBoilingSuperheatForFlux,
+  tubeBoilingSuperheatForFlux, subcooledLiquidV,
   otsgZoneOverlaps, OTSG_METAL_ZONES,
 } from './otsg';
+import { tubeSinglePhaseFilm } from './operators/otsg-operator';
+import { waterThermalConductivity } from './steam-transport';
 import * as Water from './water-properties';
 import { PlantState, PlantComponent, Connection, AmbientSettings, ReactorVesselComponent, CoreBarrelComponent, RadiantSurface,
   PumpComponent, ValveComponent, pumpMotorElevation, pumpVisualHeight, valveVisualHeight } from '../types';
@@ -1654,7 +1656,31 @@ export function createSimulationFromPlant(plantStateIn: PlantState): SimulationS
               (boilBore / tubeNode.hydraulicDiameter) ** 2;
             const Tm2 = sat.T + tubeBoilingSuperheatForFlux(
               Q2 / A2, P, 0.5, w / boilFlowArea, boilBore);
-            const hA3 = H_TUBE_STEAM * A3;
+            // The superheater's and the economizer's films are the SAME
+            // combined forced-plus-still coefficients the operator's duty pass
+            // runs (tubeSinglePhaseFilm) on this bundle's own bore, mass flux
+            // and section state - not the flat H_TUBE_STEAM / H_TUBE_LIQUID
+            // this used to divide by. Seeding against a different film than
+            // the plant is simulated with is what makes a design point not be
+            // one, and the two disagree by about seven times: the real films
+            // are near 10 kW/m2-K, so the wall drop the design duty needs is
+            // 2-3 K, where the constants asked for 23 K on the economizer and
+            // 50 K on the superheater - so the plant started every run with
+            // its metal tens of kelvin from where its own films put it.
+            // With the films it is now seeded against, the first duty pass
+            // comes back close to the duty the partition was built for, which
+            // is what makes it a design point.
+            // One bore over the whole tube (see otsgSteamFilmConductance); the
+            // scaling below stays so only this assignment changes if the
+            // per-elevation bore arrives.
+            const shBore = tubeNode.hydraulicDiameter;
+            const shFlowArea = tubeNode.flowArea *
+              (shBore / tubeNode.hydraulicDiameter) ** 2;
+            const rho3 = 1 / sh.v;
+            const h3 = tubeSinglePhaseFilm(
+              TMean3, rho3, CP_STEAM, waterThermalConductivity(TMean3, rho3),
+              w / shFlowArea, shBore);
+            const hA3 = h3.full * A3;
             const thetaBar3 = hA3 / (2 * w * CP_STEAM + hA3);
             const Tm3 = sat.T + (TMean3 - sat.T) / thetaBar3;
             // THE ECONOMIZER WALL RAMPS, and it has to: the section's SHAPE is
@@ -1662,14 +1688,31 @@ export function createSimulationFromPlant(plantStateIn: PlantState): SimulationS
             // flat seed hands the closure a uniform profile, the ledger starts
             // on the uniform shape's mean, and the first minutes of every run
             // are the pair and the metal finding the ramp they should have been
-            // built with. (Measured on the Xe-100 before this: the profile's
-            // cold end dipped up to 26 kJ/kg under the feed for ~100 s while
+            // built with. (Measured before this change, the profile's cold end
+            // dipped tens of kJ/kg under the feed for a minute or two while
             // they settled, which is the whole reason the ledger check needed a
             // persistence window.) A uniform flux puts the water on a straight
             // line from the feed to saturation and the wall a constant film
             // drop above it, which is the same Q1 the mean-stream form carried,
             // distributed instead of averaged.
-            const dTFilm1 = Q1 / (H_TUBE_LIQUID * A1);
+            // The economizer's own combined film, on its own mean state and
+            // the bore it occupies (the feed end).
+            const ecoBore = tubeNode.hydraulicDiameter;
+            const ecoFlowArea = tubeNode.flowArea *
+              (ecoBore / tubeNode.hydraulicDiameter) ** 2;
+            const T1Mean = 0.5 * (init.TFeedK + sat.T);
+            const h1 = tubeSinglePhaseFilm(
+              T1Mean, 1 / subcooledLiquidV(Water.saturatedLiquidEnergy(T1Mean), P),
+              Water.liquidSpecificHeat(T1Mean), Water.liquidThermalConductivity(T1Mean),
+              w / ecoFlowArea, ecoBore);
+            const dTFilm1 = Q1 / (h1.full * A1);
+            // The first wall pin is built BEFORE any duty pass has run, so it
+            // reads these from the cache rather than falling back to the flat
+            // constants - which would place the superheat section's
+            // temperature with a film seven times too small and hand the first
+            // evaluation a section tens of kelvin off its own metal.
+            tubeNode.otsg!.hLiquidFilm = h1.full;
+            tubeNode.otsg!.hSteamFilm = h3.full;
             const TWall1At = (s: number) =>
               init.TFeedK + (sat.T - init.TFeedK) * Math.min(1, Math.max(0, s / init.L1)) + dTFilm1;
             // Each zone takes the section walls it lies under, by length.
@@ -1690,7 +1733,7 @@ export function createSimulationFromPlant(plantStateIn: PlantState): SimulationS
             // pair AND its shape - not just of its mass.
             const seedTrace = { s: [] as number[], T: [] as number[] };
             marchLiquidStreams(seedZoneTemps, economizerOverlaps(nZones, init.L1),
-              H_TUBE_LIQUID * tubeArea, [{ zone: 0, W: w, h: hFeed }], sat.T, sat.T, P, seedTrace);
+              h1.full * tubeArea, [{ zone: 0, W: w, h: hFeed }], sat.T, sat.T, P, seedTrace);
             const seedProfile = liquidProfileAtShift(seedTrace.T, seedTrace.s, 0, sat.u_f, P);
             const u1b = seedProfile.uBar;
             const v1 = seedProfile.vBar;

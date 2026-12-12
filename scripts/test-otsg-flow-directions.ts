@@ -624,6 +624,12 @@ test('Tube side hotter than the gas: the water heats the gas', () => {
   // exchange has to run backwards, and the gas has to be marched in at ITS
   // temperature - it used to be marched in at the hottest thing in sight,
   // the shell's own bulk.
+  // The tube starts as 7.3 t of water 105 K hotter than its metal, which is
+  // the case that decides how much conductance the duty model may refer to the
+  // section's own state rather than to its stream: at the full film that is
+  // -1.2 GW and the tube's pressure collapses inside a step (see the header of
+  // otsgWaterSideDuties). At the still-tube conductance it is -41 MW and the
+  // bundle equilibrates over a couple of minutes, which is what this runs.
   const state = runChecked(rig({
     gasTop: { T: 350, bar: 70 }, gasBottom: { T: 350, bar: 50 },
     waterBottom: { T: 560, P: 130e5, phase: 'liquid' },
