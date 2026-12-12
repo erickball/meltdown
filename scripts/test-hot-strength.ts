@@ -70,8 +70,9 @@ console.log('\nHOT-STRENGTH CURVES');
     `got ${at550}`);
 
   // Austenitic stainless loses ultimate immediately but holds it at red heat
-  check(near(hotStrengthFactor('stainless-304', 373.15), 0.82, 1e-9),
-    'stainless 304 is already at 0.82 by 100 C');
+  check(near(hotStrengthFactor('stainless-304', 373.15), 0.87, 1e-9),
+    'stainless 304 is already at 0.87 by 100 C',
+    `got ${hotStrengthFactor('stainless-304', 373.15)}`);
   check(hotStrengthFactor('stainless-304', 973.15) > hotStrengthFactor('low-alloy-steel', 973.15),
     'but at 700 C it beats carbon steel, which is the whole reason to use it',
     `304 ${hotStrengthFactor('stainless-304', 973.15)} vs low-alloy ${hotStrengthFactor('low-alloy-steel', 973.15)}`);
@@ -112,6 +113,100 @@ console.log('\nHOT-STRENGTH CURVES');
   // Below the first table point the factor holds, it does not extrapolate up
   check(interpolateHotStrength([[20, 1], [600, 0.5]], 100) === 1,
     'below the table the first value holds rather than extrapolating');
+}
+
+console.log('\nWHICH EUROCODE COLUMN EACH TABLE CARRIES');
+{
+  // EN 1993-1-2 Annex C Table C.1 gives 1.4301 four separate factors, and
+  // hotStrength spent a long time holding the wrong one of them: it carried
+  // k_0.2p,theta (proof) while its comment claimed k_2,theta, so every
+  // stainless burst pressure in the model derated on the yield curve. The
+  // three tables below are now three DIFFERENT columns, and this section
+  // exists so that collapsing any two of them back together fails loudly.
+  //
+  // Spot values are pinned at 400 C, where the columns are furthest apart and
+  // a swap is unmistakable: k_u 0.72, k_0.2p 0.60, k_E 0.84.
+  const T400 = 673.15;
+  check(near(hotStrengthFactor('stainless-304', T400), 0.72, 1e-9),
+    "304's hotStrength is k_u,theta - 0.72 at 400 C, the ULTIMATE column",
+    `got ${hotStrengthFactor('stainless-304', T400)} (0.60 means it is back on k_0.2p)`);
+  check(near(yieldRetentionFactor('stainless-304', T400), 0.60, 1e-9),
+    "and its yieldRetention is k_0.2p,theta - 0.60 at 400 C, the PROOF column",
+    `got ${yieldRetentionFactor('stainless-304', T400)}`);
+  check(near(modulusRetentionFactor('stainless-304', T400), 0.84, 1e-9),
+    'and its modulusRetention is k_E,theta - 0.84 at 400 C',
+    `got ${modulusRetentionFactor('stainless-304', T400)}`);
+
+  // The structural relationship, not just three numbers: for an austenitic the
+  // ultimate ratio must sit ABOVE the proof ratio everywhere the two differ,
+  // because proof strength is what falls off first. If they ever come back out
+  // equal across the whole range, the tables have been merged again.
+  let everStrictlyAbove = false;
+  let inverted = '';
+  for (let tC = 20; tC <= 1200; tC += 5) {
+    const T = tC + 273.15;
+    const kU = hotStrengthFactor('stainless-304', T);
+    const kY = yieldRetentionFactor('stainless-304', T);
+    if (kU < kY - 1e-12) { inverted = `${tC} C: k_u ${kU} < k_0.2p ${kY}`; break; }
+    if (kU > kY + 1e-12) everStrictlyAbove = true;
+  }
+  check(inverted === '',
+    "304's ultimate ratio is never BELOW its proof ratio",
+    inverted);
+  check(everStrictlyAbove,
+    'and is strictly above it somewhere, so the two tables are not the same ' +
+    'column pasted twice',
+    'k_u == k_0.2p at every temperature - hotStrength has been re-merged with ' +
+    'yieldRetention');
+
+  // Carbon steel is the opposite case and must NOT be "fixed" the same way:
+  // EN 1993-1-2 tabulates no ultimate column for it, so hotStrength carries
+  // k_y,theta as a documented stand-in and the two rows are deliberately
+  // identical. Pin that too, so the duplication reads as intentional rather
+  // than as the stainless bug repeated.
+  for (const tC of [400, 500, 600, 700, 800]) {
+    const T = tC + 273.15;
+    check(near(hotStrengthFactor('low-alloy-steel', T),
+      yieldRetentionFactor('low-alloy-steel', T), 1e-12),
+      `low-alloy steel's ultimate stand-in equals its k_y,theta at ${tC} C, ` +
+      'by design - the Eurocode gives carbon steel no ultimate column',
+      `${hotStrengthFactor('low-alloy-steel', T)} vs ${yieldRetentionFactor('low-alloy-steel', T)}`);
+  }
+
+  // What is NOT a law: that a material's ultimate RATIO exceeds its yield
+  // ratio. 800H's two rows cross at 871 C (ultimate 0.38, yield 0.44), and
+  // that is not an error - the rows are normalised to different 21 C bases
+  // (517 MPa UTS against ~205 MPa annealed yield), so the ratios are
+  // dimensionless numbers in different units and may order either way. The
+  // 1.4301 columns above happen not to cross, but that is a property of Table
+  // C.1, not a physical necessity, which is why it is checked only there.
+  //
+  // The invariant that IS physical, and the one the model consumes: the
+  // absolute hot ultimate stress must stay above the absolute hot yield
+  // stress, or a wall would be predicted to yield-collapse at a load higher
+  // than the one that bursts it. Checked on the products the operators
+  // actually form - ultimateMPa*k_u against yieldMPa*k_y - which is where a
+  // mismatched normalisation basis would do real damage.
+  for (const m of Object.keys(MATERIALS) as (keyof typeof MATERIALS)[]) {
+    let bad = '';
+    for (let tC = 20; tC <= 1100; tC += 5) {
+      const T = tC + 273.15;
+      const sU = MATERIALS[m].ultimateMPa * hotStrengthFactor(m, T);
+      const sY = MATERIALS[m].yieldMPa * yieldRetentionFactor(m, T);
+      if (sU < sY - 1e-9) { bad = `${tC} C: S_u ${sU.toFixed(1)} < S_y ${sY.toFixed(1)} MPa`; break; }
+    }
+    check(bad === '', `${m}'s hot ultimate stress never falls below its hot yield stress`, bad);
+  }
+
+  // The ordering across materials at hot-duct temperature, on the ULTIMATE
+  // curve specifically. This is what the burst path actually uses, and the fix
+  // moved 304 up: it must still lose to 800H, which is why 800H exists.
+  const T_DUCT = 1023.15;
+  check(hotStrengthFactor('stainless-304', T_DUCT)
+    < hotStrengthFactor('alloy-800h', T_DUCT),
+    'even on the corrected ultimate curve, 304 still loses to 800H at 750 C',
+    `304 ${hotStrengthFactor('stainless-304', T_DUCT).toFixed(3)} vs ` +
+    `800H ${hotStrengthFactor('alloy-800h', T_DUCT).toFixed(3)}`);
 }
 
 console.log('\nDERATED THRESHOLDS');

@@ -129,6 +129,25 @@ export const MATERIALS: Record<StructuralMaterial, MaterialCreepData> = {
     // table, not a fit. Reaches zero at 1200 C (molten-adjacent); the same
     // curve covers A615 reinforcing bar (EN 1992-1-2 Table 3.2a, hot rolled
     // class N, which is numerically identical to it).
+    //
+    // SAY IT OUT LOUD: k_y,theta is the EFFECTIVE YIELD ratio, not an ultimate
+    // ratio, so this row is a stand-in and not the thing the field asks for.
+    // Unlike the stainless row above - which had an actual ultimate column
+    // (k_u,theta) available in Annex C and was simply reading the wrong one -
+    // EN 1993-1-2 tabulates no ultimate-strength column for carbon steel at
+    // all. The fire code is written entirely around effective yield at 2%
+    // strain, because a fire limit state is a deflection problem; there is
+    // nothing to switch to.
+    //
+    // Left as k_y,theta deliberately, and it is a far better stand-in here than
+    // it was for the austenitic: carbon steel's UTS actually RISES slightly
+    // through the blue-brittleness range (~200-300 C) where k_y is held flat at
+    // 1.00, and above ~600 C yield and ultimate converge as work hardening
+    // disappears, so the two curves only really part company over a band where
+    // this one errs on the safe side. ASME II-D Table U would give a sourced
+    // ultimate for SA-533B but stops around 370 C, nowhere near the 1200 C this
+    // table has to reach, so adopting it would mean splicing two bases together
+    // - a judgement call, not a data fix. Raise it with Erick before doing it.
     hotStrength: [
       [20, 1.00], [400, 1.00], [500, 0.78], [600, 0.47], [700, 0.23],
       [800, 0.11], [900, 0.06], [1000, 0.04], [1100, 0.02], [1200, 0.00],
@@ -182,14 +201,32 @@ export const MATERIALS: Record<StructuralMaterial, MaterialCreepData> = {
     serviceLimitK: 1090,
     // ~$8/kg against ~$4/kg for SA-533B plate
     costFactor: 2,
-    // EN 1993-1-2 Annex C Table C.1, k_2,theta (f_u,theta/f_u) for 1.4301 -
-    // the code table. Austenitic stainless starts losing ultimate strength
-    // immediately (0.82 by 100 C) but holds far more of it at red heat than
+    // EN 1993-1-2 Annex C Table C.1, k_u,theta (f_u,theta/f_u) for 1.4301 - the
+    // code table. Austenitic stainless starts losing ultimate strength
+    // immediately (0.87 by 100 C) but holds far more of it at red heat than
     // carbon steel does, which is the right ordering.
+    //
+    // k_u,theta IS the ultimate column, and naming it precisely matters here
+    // because this row carried the wrong one until now. Table C.1 has four
+    // factors and only one of them is f_u,theta/f_u:
+    //   k_E,theta     = E_theta/E            -> modulusRetention below
+    //   k_0.2p,theta  = f_0.2p,theta/f_y     -> yieldRetention below
+    //   k_u,theta     = f_u,theta/f_u        -> THIS row
+    //   k_2,theta     = strength at 2% total strain, which is a design value
+    //                   for fire limit states and not a retention ratio at all
+    // This row used to hold the k_0.2p,theta column while citing "k_2,theta",
+    // so every stainless burst pressure in the model was being derated on the
+    // PROOF curve. Since burst is defined as the wall reaching ultimate (see
+    // ultimateMPa), and the Larson-Miller fits are normalised to that same
+    // ultimate, the proof curve was the wrong input twice over.
+    //
+    // The two columns diverge most in the middle of the range - 0.72 vs 0.60 at
+    // 400 C, a fifth of the wall's capacity - and converge at 800 C and above,
+    // where work hardening has gone and UTS collapses onto proof strength.
     hotStrength: [
-      [20, 1.00], [100, 0.82], [200, 0.68], [300, 0.64], [400, 0.60],
-      [500, 0.54], [600, 0.49], [700, 0.40], [800, 0.27], [900, 0.14],
-      [1000, 0.06], [1100, 0.03], [1200, 0.00],
+      [20, 1.00], [100, 0.87], [200, 0.77], [300, 0.73], [400, 0.72],
+      [500, 0.67], [600, 0.58], [700, 0.43], [800, 0.27], [900, 0.15],
+      [1000, 0.07], [1100, 0.03], [1200, 0.00],
     ],
     // ASME II-D Table TM-1, austenitic stainless: 195 GPa at room temperature
     // - slightly softer than carbon steel, not stiffer, which surprises people.
@@ -205,13 +242,13 @@ export const MATERIALS: Record<StructuralMaterial, MaterialCreepData> = {
       [1000, 0.20], [1100, 0.10], [1200, 0.00],
     ],
     // EN 1993-1-2 Annex C Table C.1, k_0.2p,theta (proof strength) for 1.4301.
-    // These are the same numbers as `hotStrength` above, for a reason worth
-    // recording: that row cites k_2,theta but its values are the PROOF-strength
-    // column, so the burst path is currently running on the yield curve rather
-    // than the ultimate one. That is conservative (the proof ratio falls faster
-    // than the ultimate ratio for austenitics), it is pre-existing, and
-    // changing it would move every stainless burst pressure in the model - so
-    // it is left alone and said out loud here instead.
+    // These numbers were previously duplicated into `hotStrength` as well,
+    // which is the bug that row now documents; they are correct HERE, where a
+    // 0.2% proof ratio is exactly what the hoop-yield collapse branch wants.
+    // The two rows are no longer identical, and they must not be re-merged:
+    // austenitic stainless keeps a much larger margin between proof and
+    // ultimate when hot than carbon steel does, which is the whole reason the
+    // Eurocode tabulates both columns for it.
     yieldRetention: [
       [20, 1.00], [100, 0.82], [200, 0.68], [300, 0.64], [400, 0.60],
       [500, 0.54], [600, 0.49], [700, 0.40], [800, 0.27], [900, 0.14],
