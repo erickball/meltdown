@@ -205,6 +205,8 @@ export interface NcgInitialCondition {
   Xe?: number;
   Ar?: number;
   CsI?: number;  // fission-product aerosol - transport product, not a fill gas
+  FuelVapor?: number;  // fire product, not a fill gas
+  HCl?: number;        // fire product, not a fill gas
 }
 
 /** Display names for gas species */
@@ -218,6 +220,8 @@ const GAS_DISPLAY_NAMES: Record<GasSpecies, string> = {
   Xe: 'Xenon (Xe)',
   Ar: 'Argon (Ar)',
   CsI: 'Cesium Iodide (CsI, fission products)',
+  FuelVapor: 'Fuel vapour (CH₂)',
+  HCl: 'Hydrogen chloride (HCl)',
 };
 
 export interface ComponentOption {

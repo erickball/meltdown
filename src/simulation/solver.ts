@@ -1120,6 +1120,8 @@ export function cloneSimulationState(state: SimulationState): SimulationState {
     if (v.oxidation) clone.oxidation = { ...v.oxidation };
     if (v.fissionProducts) clone.fissionProducts = { ...v.fissionProducts };
     if (v.metal) clone.metal = { ...v.metal };
+    if (v.fuelPool) clone.fuelPool = { ...v.fuelPool };
+    if (v.combustible) clone.combustible = { ...v.combustible };
     if (v.graphiteOxidation) {
       clone.graphiteOxidation = { ...v.graphiteOxidation };
       const layers = v.graphiteOxidation.layers;

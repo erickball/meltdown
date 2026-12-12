@@ -23,6 +23,7 @@
 
 import * as fs from 'fs';
 import { test, assert, report } from './lib/sim-harness';
+import { emptyGasComposition } from '../src/simulation/gas-properties';
 import {
   massQualityToVolumeFraction, getFluidColor, getTwoPhaseColors,
   steamPressureOf, totalPressureOf, ncgPartialPressure,
@@ -191,7 +192,11 @@ test('17 mbar of steam under a bar of air draws instead of throwing', () => {
     quality: 1e-4,
     flowRate: 0,
     volume: V,
-    ncg: { N2: airMoles * 0.79, O2: airMoles * 0.21, H2: 0, He: 0, CO: 0, CO2: 0, Xe: 0, Ar: 0, CsI: 0 },
+    ncg: {
+      ...emptyGasComposition(),
+      N2: airMoles * 0.79,
+      O2: airMoles * 0.21,
+    },
   };
   assert(Math.abs(steamPressureOf(fluid) - 1706) < 1e-9, 'the label is the steam pressure');
   // (the gas constant here is the full CODATA value, not the 8.314 above)

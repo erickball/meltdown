@@ -195,7 +195,17 @@ const K_MASS = 0, K_ENERGY = 1, K_MOL = 2, K_TEMP = 3, K_SOLID_MASS = 4,
   K_FRACTION = 5, K_INVENTORY = 6, K_POWER = 7, K_PRECURSOR = 8, K_PASSIVE = 9,
   K_PART_MASS = 10, K_PART_ENERGY = 11, K_DAMAGE = 12,
   // Decay-heat pools: not fitted - their equation is known (see DECAY POOLS)
-  K_DECAY_POOL = 13;
+  K_DECAY_POOL = 13,
+  // A spreading fuel pool's footprint (m2)
+  K_AREA = 14;
+
+/**
+ * Footprint below which a pool's area does not need resolving (m2). A patch
+ * 3 cm across is smaller than any pool that burns at a rate worth seeing, and
+ * without a floor a pool just beginning to spread would hold every jump down
+ * on a quantity passing through zero.
+ */
+const AREA_FLOOR = 1e-3;
 
 /**
  * HOLDING: a variable that sits within its tolerance of a bound it is heading
@@ -348,6 +358,14 @@ function visitIntegratedState(state: SimulationState, visit: Visitor): void {
     }
     if (t.slagMass !== undefined) {
       visit(`${id}.slag`, K_SOLID_MASS, t.slagMass, 0, Infinity, v => { t.slagMass = v; }, '');
+    }
+    const fp2 = t.fuelPool;
+    if (fp2) {
+      // Bounded above by the floor it is spreading over, which is where the
+      // spreading law takes it to anyway - so a jump cannot extrapolate a
+      // pool through the wall.
+      visit(`${id}.poolArea`, K_AREA, fp2.area, 0, fp2.floorArea,
+        v => { fp2.area = v; }, '');
     }
   }
   const n = state.neutronics;
@@ -892,6 +910,7 @@ export class SlowModeController {
         // fluid node: its temperature error is worth the plant-level energy
         case K_TEMP: t = Math.max(c.tempTol, energyFloor / (solidHeatCap.get(owner) ?? Infinity)); break;
         case K_SOLID_MASS: t = Math.max(c.relTol * a, solidFloor); break;
+        case K_AREA: t = Math.max(c.relTol * a, AREA_FLOOR); break;
         case K_FRACTION: {
           // kg of material one unit of this fraction stands for, x heat weight
           const [what, nodeId] = owner.split(':');
