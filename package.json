@@ -7,6 +7,7 @@
     "dev": "vite",
     "build": "tsc && vite build && move dist\\index.html dist\\meltdown.html",
     "preview": "vite preview",
+    "typecheck": "tsc -p tsconfig.json && tsc -p scripts/tsconfig.json",
     "deploy": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts\\deploy.ps1",
     "test": "npx tsx scripts/run-tests.ts",
     "test:fast": "npx tsx scripts/run-tests.ts --fast",
@@ -15,6 +16,7 @@
     "test:all": "npx tsx src/simulation/test-suite.ts && npx tsx scripts/test-flow-physics.ts && npx tsx scripts/test-plant-scenarios.ts && npx tsx scripts/test-hx-bundles.ts"
   },
   "devDependencies": {
+    "@types/node": "^26.6.12",
     "@types/three": "^0.187.0",
     "puppeteer-core": "^25.18.1",
     "tsx": "^4.7.0",

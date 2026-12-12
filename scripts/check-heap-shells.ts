@@ -167,7 +167,8 @@ console.log('\n=== A 40 t pile in the reactor building ===');
 
 interface Relaxed {
   n: number; temps: number[]; peak: number; surface: number;
-  conduction: number[]; draught: number[]; surfaceOut: number;
+  conduction: number[]; draught: number[];
+  surfaceConvectionOut: number; surfaceRadiationOut: number; sinkT: number;
   velocity: number; rayleigh: number; lambda: number; roomT: number;
   residual: number; steps: number;
 }

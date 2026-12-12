@@ -35,7 +35,7 @@ import {
 import { saturationPressure } from '../src/simulation/water-properties';
 import { drawCompositionAt, shellDrawTemperature } from '../src/simulation/operators/connection-hydraulics';
 import { vaporPropsFor, getConvectionHeatRates } from '../src/simulation/operators/rate-operators';
-import type { PlantComponent, PlantConnection } from '../src/types';
+import type { PlantComponent, Connection } from '../src/types';
 import type { SimulationState, FlowNode } from '../src/simulation/types';
 
 const P_TRACE_STEAM = 700;   // Pa - gas nodes carry only a trace of water
@@ -128,13 +128,13 @@ function otsg(tube: TubeStart, shell: Gas): [string, PlantComponent] {
 
 /** A line from a tank (off its floor for water, its roof for gas and steam)
  *  to a bundle nozzle `hxElev` metres up the bundle. */
-function line(tank: string, low: boolean, hxPort: string, hxElev: number, area: number): PlantConnection {
+function line(tank: string, low: boolean, hxPort: string, hxElev: number, area: number): Connection {
   return {
     fromComponentId: tank, fromPortId: `${tank}-${low ? 'bottom' : 'top'}`,
     toComponentId: 'hx', toPortId: hxPort,
     flowArea: area, length: 3, resistanceCoeff: 2,
     fromElevation: low ? 0.2 : TANK_HEIGHT - 0.2, toElevation: hxElev,
-  } as unknown as PlantConnection;
+  };
 }
 
 interface RigSpec {

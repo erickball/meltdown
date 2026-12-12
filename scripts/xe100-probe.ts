@@ -19,7 +19,6 @@ import type { SimulationState } from '../src/simulation/types';
 import { scheduleScenarioEvent } from '../src/simulation/scenario';
 import { totalMoles } from '../src/simulation/gas-properties';
 import { evaluateOtsgSections } from '../src/simulation/operators/otsg-operator';
-import { saturatedLiquidEnergy } from '../src/simulation/water-properties';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const PRESET = path.join(HERE, '..', 'src', 'presets', 'xe100.json');

@@ -54,4 +54,6 @@ scripts/*.npz
 !scripts/uv_grid_data_v13_filtered.json
 # ...and the tank-burst scenario that npm test (test-replay-seek.ts) loads.
 !scripts/tankburst.json
+# ...and the project file that type-checks scripts/ (npm run typecheck).
+!scripts/tsconfig.json
 .firebase/hosting.ZGlzdA.cache

@@ -8,7 +8,7 @@
  *   SLOW_RELTOL / SLOW_TEMPTOL / SLOW_RELAX / SLOW_MEASURE / SLOW_MAXJUMP override the config.
  */
 import * as fs from 'fs';
-import { buildSimFromFile } from './lib/sim-harness';
+import { buildSimFromFile, type AdvanceResult } from './lib/sim-harness';
 import { serializeSimulationState, deserializeSimulationState } from '../src/simulation/serialization';
 import { SlowModeController } from '../src/simulation/slow-mode';
 import type { SimulationState } from '../src/simulation/types';
@@ -67,7 +67,7 @@ let next = t0;
 while (sim.state.time < end - 1e-9) {   // (a rounding-sized last tick never reached `end`: the probe spun forever)
   if (sim.state.time >= next) { line(); next += every; }
   const tick = Math.min(0.5, end - sim.state.time);
-  const r = slow ? slow.advance(sim.solver, sim.state, tick) : sim.solver.advance(sim.state, tick);
+  const r: AdvanceResult = slow ? slow.advance(sim.solver, sim.state, tick) : sim.solver.advance(sim.state, tick);
   sim.state = r.state;
   if ('jump' in r && r.jump) {
     console.log(`   jump t=${r.jump.time.toFixed(0)} +${r.jump.jump.toFixed(0)}s limited by ${r.jump.limitedBy} ${r.jump.detail ?? ''}`);

@@ -6,6 +6,13 @@ This project is intended as a sandbox environment with game-like aspects, to all
 Whenever there's something potentially confusing in an interface, add a tooltip to explain.
 After any substantive changes to the code, run npm test to see if it still works.
 For minor changes, `npm run test:fast` (about a minute) is enough while iterating; run the full `npm test` (about 6 minutes, tests run in parallel) before merging. `npx tsx scripts/run-tests.ts <word>` runs only the tests whose file name contains that word. New tests go in the TESTS list in `scripts/run-tests.ts` (no longer in package.json).
+Every run of either starts with `npm run typecheck` (tsc over `src`, then over
+`scripts` via `scripts/tsconfig.json`) and runs no test if it fails - about 5 s.
+`scripts/` is type-checked too, and must stay that way: the tests run through
+tsx, which strips types without checking them, so an unchecked script reads a
+renamed field as `undefined` and reports NaN rather than failing to compile.
+`NO_TYPECHECK=1 npm test` skips the gate if a test has to run against a tree
+that is mid-edit elsewhere.
 For investigating plant behaviour, prefer short runs from a saved snapshot with `scripts/probe-record.ts` (records every node, flow, valve and event, plus resumable snapshots) and question the recording with `scripts/probe-record-query.ts` instead of rerunning with new print statements.
 To post-mortem a run the user made IN THE BROWSER, do not try to replay it from a preset - manual operator actions are not in the design, and a long transient is expensive to repeat. Have them use "Export run data" in the History dialog, which writes the whole rewind history (every state, the step log, the design at each rebuild, the event log) to a file, then read it with `scripts/history-bundle.ts <file> info|events|run|snap|design`. `run <outDir>` renders it into a probe-record-shaped directory that `probe-record-query.ts` questions unchanged, and `design` + `snap` feed `probe-record.ts --from` to continue the real run headlessly.
 You can run specific scenario tests like this to see console output: npx tsx scripts/test-simulation.ts scripts/tankburst.json 100000 0.01

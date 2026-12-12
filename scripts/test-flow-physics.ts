@@ -21,7 +21,7 @@ import {
   buildSim, run, flowRate, nodeMass, nodePressure, totalMassAndEnergy,
 } from './lib/sim-harness';
 import { soundSpeed, WaterState } from '../src/simulation/water-properties-v4';
-import type { PlantComponent, PlantConnection } from '../src/types';
+import type { PlantComponent, Connection } from '../src/types';
 import type { SimulationState } from '../src/simulation/types';
 
 // ============================================================================
@@ -93,14 +93,14 @@ interface ConnOpts {
   resistanceCoeff?: number;
 }
 
-function makeConn(o: ConnOpts): PlantConnection {
+function makeConn(o: ConnOpts): Connection {
   return {
     fromComponentId: o.from, fromPortId: `${o.from}-out`,
     toComponentId: o.to, toPortId: `${o.to}-in`,
     flowArea: o.flowArea ?? 0.02, length: o.length ?? 2,
     fromElevation: o.fromElevation ?? 0.1, toElevation: o.toElevation ?? 0.1,
     ...(o.resistanceCoeff !== undefined ? { resistanceCoeff: o.resistanceCoeff } : {}),
-  } as unknown as PlantConnection;
+  };
 }
 
 /** Sonic mass-flow bound for a connection from the given vapor node's state. */
@@ -113,6 +113,7 @@ function chokedFlowBound(state: SimulationState, nodeId: string, flowArea: numbe
     density: rho,
     phase: 'vapor',
     quality: 1,
+    iceFraction: 0,   // superheated steam: no solid
     specificEnergy: node.fluid.internalEnergy / node.fluid.mass,
   };
   const c = soundSpeed(ws);

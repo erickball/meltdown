@@ -9,7 +9,7 @@
  *   A jump writes one row before it and one after, flagged in the `jump` column (its length, s).
  */
 import * as fs from 'fs';
-import { buildSimFromFile } from './lib/sim-harness';
+import { buildSimFromFile, type AdvanceResult } from './lib/sim-harness';
 import { deserializeSimulationState } from '../src/simulation/serialization';
 import { SlowModeController } from '../src/simulation/slow-mode';
 import type { SimulationState } from '../src/simulation/types';
@@ -46,7 +46,7 @@ let prev = sim.state;
 while (sim.state.time < end) {
   if (sim.state.time >= next - 1e-9) { row(sim.state, 0); next += every; }
   prev = sim.state;
-  const r = slow ? slow.advance(sim.solver, sim.state, 0.5) : sim.solver.advance(sim.state, 0.5);
+  const r: AdvanceResult = slow ? slow.advance(sim.solver, sim.state, 0.5) : sim.solver.advance(sim.state, 0.5);
   sim.state = r.state;
   sim.state.pendingEvents = [];
   if ('jump' in r && r.jump) {

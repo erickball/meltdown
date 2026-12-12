@@ -5114,7 +5114,7 @@ function createFlowConnectionFromPlantConnection(
     // at 5 deliberately - every preset's hydraulics were tuned against it,
     // and the geometric friction a plant pipe adds on top (f*L/D is ~0.06 for
     // a 2 m run of 0.7 m bore) is far too small to replace it.
-    resistanceCoeff: (connection as any).resistanceCoeff ?? 5,
+    resistanceCoeff: connection.resistanceCoeff ?? 5,
     // Wall roughness, where the connection says. Unset leaves the default
     // (commercial steel pipe) to connectionFrictionPassages.
     ...((connection as any).roughness !== undefined
@@ -5125,19 +5125,19 @@ function createFlowConnectionFromPlantConnection(
     // could never be told it was a sharp orifice (0.61) or a smooth nozzle
     // (~1.0) - it silently got the 0.85 default. Left undefined here so
     // computeChokeLimit's own default still applies when unspecified.
-    ...((connection as any).breakDischargeCoeff !== undefined
-      ? { breakDischargeCoeff: (connection as any).breakDischargeCoeff }
+    ...(connection.breakDischargeCoeff !== undefined
+      ? { breakDischargeCoeff: connection.breakDischargeCoeff }
       : {}),
     // Initial flow (kg/s): lets a preset start with its loops already
     // circulating instead of slamming from zero, which matters for cores
     // whose reactivity feedback depends on the flow-dependent void state.
-    massFlowRate: (connection as any).initialFlowRate ?? 0,
+    massFlowRate: connection.initialFlowRate ?? 0,
     // Seeded flows need their PHASE seeded too: the draw-enthalpy hooks key
     // on currentFlowPhase, and an unset phase prices a 3.5 MJ/kg steam draw
     // at 1.6 MJ/kg bulk mush - ~100 MW of phantom retained energy per
     // boiler bundle, +60 bar/s, on the very first steps of a design-point
     // start before the hydraulics classify the lines.
-    currentFlowPhase: (connection as any).initialFlowPhase,
+    currentFlowPhase: connection.initialFlowPhase,
     inertance: length / flowArea,
   };
 }
@@ -6432,7 +6432,15 @@ function createPebbleSpillNodes(plantState: PlantState, state: SimulationState):
       regionNodeId: string;
       shells: Array<{ matrixNodeId: string; fuelNodeId: string }>;
     }> = [];
-    const SEED = 1; // kg of matrix for the WHOLE heap; zero mass breaks dT/dt
+    // kg of matrix PER SHELL, not per heap. The seed exists only because a
+    // zero-mass node has no dT/dt, and arriving pebbles mix into it at
+    // dT/dt = m_dot cp (T_in - T)/C - which gets stiffer the lighter the
+    // receiving node is. Dividing one heap's seed across the shells made each
+    // one N times lighter than the single lumped heap used to be, and a 1 kg
+    // node taking 8 kg/s has a 0.1 s time constant that drags the whole
+    // plant's timestep down with it. Per shell keeps each node's capacity
+    // where it was before the heap was nodalised.
+    const SEED = 1;
     const N = heapShellCount();
     for (const regionId of regions) {
       const region = state.flowNodes.get(regionId)!;
@@ -6450,7 +6458,7 @@ function createPebbleSpillNodes(plantState: PlantState, state: SimulationState):
           id: heapId,
           label: `${component.label || 'Core'} spilled pebbles (${where})`,
           temperature: region.fluid.temperature,
-          mass: SEED * share,
+          mass: SEED,
           // Reference for this shell's mass-scaled paths: a heap holding the
           // whole bed gives each shell its share of the bed's conductance
           initialMass: matrix.mass * share,
@@ -6492,7 +6500,11 @@ function createPebbleSpillNodes(plantState: PlantState, state: SimulationState):
           id: heapFuelId,
           label: `${component.label || 'Core'} spilled pebble kernels (${where})`,
           temperature: region.fluid.temperature,
-          mass: SEED * share * fuel.mass / matrix.mass,
+          // SEED is per SHELL, not per heap (see its declaration) - so no
+          // `share` here: dividing it across the shells made each node N times
+          // lighter than the lumped heap, and a 1 kg node taking 8 kg/s drags
+          // the whole plant's timestep down.
+          mass: SEED * fuel.mass / matrix.mass,
           // Spilled kernels are the same UO2 as the ones still in the core, so
           // they inherit its property models along with its scalars rather
           // than silently reverting to a frozen cp and k.

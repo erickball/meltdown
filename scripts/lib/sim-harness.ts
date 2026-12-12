@@ -39,8 +39,9 @@ import {
   ControlSystemOperator,
   SteadyStateDetector,
 } from '../../src/simulation';
-import type { PlantState, PlantComponent, PlantConnection } from '../../src/types';
-import type { SimulationState } from '../../src/simulation/types';
+import type { PlantState, PlantComponent, Connection } from '../../src/types';
+import type { SimulationState, SolverMetrics } from '../../src/simulation/types';
+import type { SlowModeJump } from '../../src/simulation/slow-mode';
 import { ElectricalOperator } from '../../src/simulation/electrical';
 
 // ============================================================================
@@ -65,7 +66,14 @@ export function test(name: string, fn: () => void) {
   }
 }
 
-export function assert(condition: boolean, message: string) {
+/**
+ * `asserts condition`, so a test that has already asserted a thing is not null
+ * can then use it. Without that, every `assert(x !== null, ...)` had to be
+ * followed by a `!` on each later use, which is exactly the cast that hides a
+ * genuine null. `unknown` rather than `boolean` so the optional fields of a
+ * state (`pump.flooded`, `node.isBoundary`) can be asserted directly.
+ */
+export function assert(condition: unknown, message: string): asserts condition {
   if (!condition) throw new Error(message);
 }
 
@@ -106,15 +114,32 @@ export interface Sim {
   solver: RK45Solver;
 }
 
+/**
+ * What both advance paths return: the plain solver's result, plus the jump
+ * slow mode reports when it took one. A probe that runs either path writes
+ * `slow ? slow.advance(...) : solver.advance(...)`, and the branch without a
+ * `jump` property makes TypeScript synthesize `jump: {}` for the union, so
+ * every field of the jump then reads as a non-existent property. Annotating
+ * the ternary with this keeps it an optional SlowModeJump.
+ */
+export type AdvanceResult = {
+  state: SimulationState;
+  metrics: SolverMetrics;
+  jump?: SlowModeJump;
+};
+
 export function buildSim(
   components: Array<[string, PlantComponent]>,
-  connections: PlantConnection[],
+  connections: Connection[],
   solverConfig: ConstructorParameters<typeof RK45Solver>[0] = {}
 ): Sim {
   setSimulationRandomSeed(0);
   const plantState: PlantState = {
     components: new Map<string, PlantComponent>(components),
     connections,
+    simTime: 0,
+    simSpeed: 1,
+    isPaused: false,
   };
   return { state: createSimulationFromPlant(plantState), solver: makeSolver(solverConfig) };
 }
@@ -134,7 +159,7 @@ export function buildSimFromFile(
 export function buildSimFromPlantJson(
   data: {
     components?: Array<[string, PlantComponent]>;
-    connections?: PlantConnection[];
+    connections?: Connection[];
     scenario?: unknown;
     terrain?: unknown;
     electrical?: unknown;
@@ -154,7 +179,12 @@ export function buildSimFromPlantJson(
   return { state: createSimulationFromPlant(plantState), solver: makeSolver(solverConfig) };
 }
 
-function makeSolver(config: ConstructorParameters<typeof RK45Solver>[0]): RK45Solver {
+type SolverConfig = NonNullable<ConstructorParameters<typeof RK45Solver>[0]>;
+
+function makeSolver(configIn: ConstructorParameters<typeof RK45Solver>[0]): RK45Solver {
+  // The solver's constructor parameter is optional, so its type admits
+  // undefined. Every override below reads fields off it, so settle that once.
+  let config: SolverConfig = configIn ?? {};
   // A/B override for the implicit momentum solve (semi-implicit-flow-solver
   // plan): IMPLICIT_MOMENTUM=1 forces it on, =0 forces it off, unset uses the
   // shipping default. Lets every suite in scripts/ run against both schemes.

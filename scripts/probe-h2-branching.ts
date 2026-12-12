@@ -62,3 +62,7 @@ console.log(`  crossover: genuinely inert, with no empirical LFL gate needed.`);
 console.log(`  Current model instead gives lambda_kin = ${arrhenius(620).toExponential(3)} /s`);
 console.log(`  (e-fold ${(1 / arrhenius(620)).toFixed(0)} s), and relies on the composition`);
 console.log(`  logistic to suppress it - which only reaches 0.081 at 39% of the LFL.`);
+
+// This script imports nothing; the empty export keeps its top-level names out
+// of the global scope, where they would collide with the other such scripts.
+export {};

@@ -8,8 +8,10 @@
  * error controller onto a different step-size trajectory.
  */
 
-import { addRates, scaleRates, accumulateRates, createZeroRates } from '../src/simulation/rk45-solver';
-import type { StateRates } from '../src/simulation/types';
+import {
+  addRates, scaleRates, accumulateRates, createZeroRates,
+} from '../src/simulation/rk45-solver';
+import type { StateRates } from '../src/simulation/rk45-solver';
 import { emptyGasComposition } from '../src/simulation/gas-properties';
 
 function rnd(seed: { s: number }): number {

@@ -22,7 +22,6 @@ import {
   CoriumRelocationRateOperator,
   McciRateOperator,
   HydrogenCombustionRateOperator,
-  FissionProductReleaseOperator,
   FluidStateConstraintOperator,
   BurstCheckOperator,
 } from '../src/simulation';

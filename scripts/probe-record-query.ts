@@ -41,7 +41,7 @@ const nearest = (s: Series, t: number) => {
 };
 const matching = (s: Series, re: string | undefined) => {
   const r = new RegExp(re ?? '.');
-  return s.names.map((n, j) => j).filter(j => j > 0 && r.test(s.names[j]));
+  return s.names.map((_, j) => j).filter(j => j > 0 && r.test(s.names[j]));
 };
 const range = (a: Float64Array) => {
   let lo = Infinity, hi = -Infinity;

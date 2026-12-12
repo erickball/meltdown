@@ -1236,6 +1236,19 @@ export interface Connection {
   // Flow parameters (optional, used when creating simulation)
   flowArea?: number;       // m² - cross-sectional area
   length?: number;         // m - connection length
+  // Loss coefficient for the line. A real design lever - the default 5 costs a
+  // PWR primary loop ~30% of its rated flow. Unset = 5.
+  resistanceCoeff?: number;
+  // Vena-contracta discharge coefficient for choked flow: a sharp orifice is
+  // 0.61, a smooth nozzle ~1.0. Unset = computeChokeLimit's own default (0.85).
+  breakDischargeCoeff?: number;
+  // Initial flow (kg/s), so a preset can start with its loops already
+  // circulating instead of slamming from zero. Unset = 0.
+  initialFlowRate?: number;
+  // Phase to seed alongside initialFlowRate. The draw-enthalpy hooks key on
+  // it, so a seeded flow left unphased prices a steam draw at bulk-mush
+  // enthalpy. Unset = unphased.
+  initialFlowPhase?: 'liquid' | 'vapor' | 'mixture';
   // Plan polyline drawn by the user in grid view (metres, grid-aligned, from
   // the from-port to the to-port). Rendering only; `length` carries the
   // physical length. Absent = auto-routed on the grid.

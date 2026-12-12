@@ -21,8 +21,7 @@
 import { buildSim, run, test, assert, assertBetween, report, Sim } from './lib/sim-harness';
 import { hxTubeNodeIds, hxBundleSuffix } from '../src/simulation';
 import { evaluateOtsgSections } from '../src/simulation/operators/otsg-operator';
-import { saturatedLiquidEnergy } from '../src/simulation/water-properties';
-import type { PlantComponent, PlantConnection } from '../src/types';
+import type { PlantComponent, Connection } from '../src/types';
 import type { SimulationState } from '../src/simulation/types';
 
 const P_TRACE_STEAM = 700;   // Pa - gas nodes carry only a trace of water
@@ -126,13 +125,13 @@ function otsg(bundles: number): [string, PlantComponent] {
 
 function pipe(
   from: string, fromPort: string, to: string, toPort: string, area: number, K: number
-): PlantConnection {
+): Connection {
   return {
     fromComponentId: from, fromPortId: fromPort,
     toComponentId: to, toPortId: toPort,
     flowArea: area, length: 3, resistanceCoeff: K,
     fromElevation: 3, toElevation: 3,
-  } as unknown as PlantConnection;
+  };
 }
 
 function rig(bundles: number): Sim {
@@ -147,7 +146,7 @@ function rig(bundles: number): Sim {
     waterTank('steam', 2000, 560, 30e5, 'vapor'),
     otsg(bundles),
   ];
-  const connections: PlantConnection[] = [
+  const connections: Connection[] = [
     pipe('he-hot', 'he-hot-bottom', 'hx', 'hx-shell-1', 0.5, 2),
     pipe('hx', 'hx-shell-2', 'he-cold', 'he-cold-top', 0.5, 2),
     pipe('he-cold', 'he-cold-bottom', 'circ', 'circ-inlet', 0.5, 2),
@@ -232,10 +231,6 @@ const tubeNodes = (state: SimulationState, bundles: number) =>
     return node;
   });
 
-const feedFlow = (state: SimulationState) => state.flowConnections
-  .filter(c => c.fromNodeId === 'fw').reduce((s, c) => s + c.massFlowRate, 0);
-const steamFlow = (state: SimulationState) => state.flowConnections
-  .filter(c => c.toNodeId === 'steam').reduce((s, c) => s + c.massFlowRate, 0);
 const tubeInventory = (state: SimulationState, bundles: number) =>
   tubeNodes(state, bundles).reduce((s, n) => s + n.fluid.mass, 0);
 
@@ -249,6 +244,7 @@ test('Two bundles build two independent tube nodes sharing one shell', () => {
   // The first bundle keeps the single-bundle name, so adding a bundle to an
   // existing exchanger renames nothing
   assert(ids.join(',') === 'hx-tube,hx-tube-b2', `bundle node ids: ${ids.join(',')}`);
+  assert(state.burstStates, 'the rig built no burst states at all');
   for (const id of ids) {
     const node = state.flowNodes.get(id);
     assert(!!node, `flow node ${id} exists`);
