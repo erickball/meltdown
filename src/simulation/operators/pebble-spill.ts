@@ -76,14 +76,42 @@
  * cone the heap's cooling is computed from.
  *
  * NOT MODELLED (on the todo list):
- *  - heat CONDUCTED into the floor the heap stands on. The floor does block
- *    the draught, which is why the gas has to enter through the sloping
- *    surface, but it takes no heat - so the concrete under a pile cannot
- *    degrade, which is the first thing that would. Needs a decision first:
- *    MCCI already models concrete attack as an ablation front from the debris
- *    node with no concrete thermal node, and a second concrete model would be
- *    exactly the duplication the pebble-bed conductivity was just collapsed to
- *    avoid.
+ *  - heat CONDUCTED into the floor the heap stands on. The floor blocks the
+ *    draught - that is why the gas has to enter through the sloping surface -
+ *    but it takes no heat, so the concrete under a pile cannot degrade, which
+ *    is the first thing that would.
+ *
+ *    THE NODE TO USE ALREADY EXISTS and no second concrete model is needed.
+ *    The factory builds `${buildingId}-basemat` for any building a core's
+ *    vessel stands in, with real concrete properties (cp 880, k 1.5, mass =
+ *    footprint x basemat thickness x 2 x concrete density, the doubling being
+ *    a notional layer of silicate ground below the structural slab). It is
+ *    created by the FACTORY, not when MCCI starts, so it is there whether or
+ *    not anything ever melts.
+ *
+ *    McciRateOperator already uses it both ways a heap would want: its MASS
+ *    records erosion (basematErodedDepth reads initialMass - mass, and
+ *    burst-operator reads that for melt-through), and its TEMPERATURE is
+ *    already driven by exactly this kind of path - `if (debris.temperature >
+ *    basemat.temperature)` conducts Q into it through nodeHeatCapacity. The
+ *    ablation term is separate and keyed to a FIXED decomposition temperature
+ *    with the heat going into H_decomp rather than into warming the slab, so
+ *    sensible heating and decomposition coexist on one node already. A heap
+ *    conducting into it would be a third user of the same node, not a rival
+ *    model of concrete.
+ *
+ *    So the work is: a conduction path from the heap's floor footprint (pi R^2,
+ *    which heapGeometry already gives) into that node, following MCCI's
+ *    pattern. Graphite at ~1000 K will never reach the ablation temperature,
+ *    so the existing ablation term simply stays dormant - but it would be
+ *    there if a pile ever did get that hot.
+ *
+ *    DEFERRED DELIBERATELY: how this should be wired may change once floors
+ *    ABOVE GRADE exist. `${buildingId}-basemat` is the ground slab, with
+ *    silicate earth under it; a heap spilled onto an upper floor stands on a
+ *    structural deck with a room underneath, which conducts both ways and has
+ *    no earth behind it. Whatever does this should take the floor it is
+ *    standing on as a parameter rather than assuming the basemat.
  *  - the bed's coolant volume growing as it drains, and room volume taken up
  *    by the heap. These are one mechanism - solid displacing fluid - and NOT
  *    the easy fix they look: `node.volume` is read directly as the fluid
@@ -99,9 +127,40 @@
  *    enclosure rather than to each surface it can see. A deliberate choice,
  *    not an oversight - the enclosure is taken as all wall.
  *  - the oxidant's penetration depth uses the gas-film sink alone, not the
- *    film in series with the reaction kinetics. Below about 1200 K the
- *    kinetics are the slower step, so the real sink is weaker and oxygen
- *    reaches FURTHER in than heapOxidantReachFraction says.
+ *    film in series with the reaction kinetics. MEASURED against the series
+ *    form, with the pile stagnant and the kinetics as graphite-oxidation
+ *    builds them:
+ *
+ *      600 K  1.16 cm vs 18.2 m   (1565x too shallow)
+ *      800 K  1.16 cm vs 9.15 cm  (7.9x)
+ *     1000 K  1.16 cm vs 1.51 cm  (1.30x)
+ *     1200 K  1.16 cm vs 1.21 cm  (1.04x)
+ *     1700 K  1.16 cm vs 1.17 cm  (1.00x)
+ *
+ *    The tell is that the film-only depth is 1.16 cm at EVERY temperature:
+ *    h_m goes as D_m and the sink is a_v h_m, so the temperature cancels. A
+ *    penetration depth with no temperature dependence cannot be right for a
+ *    reaction whose rate spans ten orders of magnitude over this range.
+ *
+ *    It also contradicts this model's own principle. The header of
+ *    graphite-oxidation makes a point that the halving of apparent activation
+ *    energy in zone II is DERIVED and never written down - but the same
+ *    reaction-versus-diffusion transition exists at the PILE scale, and
+ *    film-only pins the pile permanently in the diffusion-limited zone. Total
+ *    burn goes as lambda k_kin: film-only gives k_kin, the series form gives
+ *    sqrt(k_kin), so the pile-scale apparent activation energy comes out
+ *    DOUBLE below ~1000 K.
+ *
+ *    Above ~1200 K - the fire regime, where the burn is mass-transfer limited
+ *    and the absolute rates matter - film-only is right to within 4%, which
+ *    is why this has not shown up as a wrong answer anywhere. What it gets
+ *    wrong is a COOL pile: modelled as burning only at its skin when oxygen
+ *    actually permeates all of it, which matters for where burn-off
+ *    accumulates over long times and for the approach to self-heating.
+ *
+ *    The fix needs the kinetics - which live in graphite-oxidation, with the
+ *    pore structure and the Thiele modulus - reachable from here. That is the
+ *    reason it has not been done, not the physics.
  *
  * Done since this list was last written, in case the history is confusing:
  * the oxygen DOES now deplete shell by shell (heapOxidantReachFraction), and
