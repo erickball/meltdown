@@ -21,7 +21,7 @@ import {
   DEFAULT_BURST_CONFIG,
 } from './types';
 import { createFluidState, NcgPartialPressures } from './operators';
-import { DECAY_HEAT_GROUPS } from './operators/rate-operators';
+import { DECAY_HEAT_GROUPS, connectionDrawEnthalpy } from './operators/rate-operators';
 import {
   GAS_PROPERTIES, GasSpecies, emptyGasComposition, createGasComposition,
 } from './gas-properties';
@@ -68,6 +68,8 @@ import { hxBundleCount, hxTubeNodeId, hxTubeMetalId, hxBundleIndexFromPortId,
   hxTubeVolumes, hxShellDiameter, hxBundleHeight, hxShellSideVolume, hxMigrateTubeCount,
   tubeBankRowLossCoefficient } from './hx-bundles';
 import { assignFlowConnectionIds } from './connection-ids';
+import { TURBINE_ISENTROPIC_EFFICIENCY } from './turbine-efficiency';
+import { stateAtPh, expandStage } from './turbine-expansion';
 import { runsAgainstPump } from '../construction/connection-orientation';
 import { terrainHeightAt, buildTerrainModel } from './terrain';
 import type { TerrainSpec } from '../terrain-types';
@@ -2012,6 +2014,9 @@ export function createSimulationFromPlant(plantStateIn: PlantState): SimulationS
 
   // Nozzle rows between a turbine's stages
   fitTurbineStageNozzles(plantState, state);
+  // The design-point enthalpy drop of each of those stages, which is what
+  // their off-design efficiency is measured against
+  stampTurbineDesignStageDrops(plantState, state);
   // A pump or valve nozzle with no line on it faces what it stands in
   openLoosePortsToSurroundings(plantState, state);
   // Discharge non-return flaps
@@ -2659,6 +2664,13 @@ function createFlowNodeFromComponent(component: PlantComponent): FlowNode | null
         // multi-gigawatt power readings.
         ratedSteamFlow: turbineGen.ratedSteamFlow,
         designInletPressure: turbineGen.designInletPressure,
+        // Design-point PEAK isentropic efficiency of the blading. The
+        // dialog has edited `efficiency`/`turbineEfficiency` on the
+        // component since the construction UI existed, but the expansion
+        // ignored it and used one global constant for every machine; this
+        // is what wires it up. Absent = the module's default.
+        isentropicEfficiency: turbineGen.efficiency ?? turbineGen.turbineEfficiency
+          ?? TURBINE_ISENTROPIC_EFFICIENCY,
       };
     }
 
@@ -4411,6 +4423,141 @@ function fitTurbineStageNozzles(plantState: PlantState, state: SimulationState):
       console.log(`[Factory] Turbine ${id}: stage '${stages[k].id}' at ${(stages[k].pressure / 1e5).toFixed(1)} bar, ` +
         `${stageNode.volume.toFixed(1)} m3, nozzle ${area.toFixed(4)} m2 for ${through.toFixed(1)} kg/s -> ${nextPort}`);
     }
+  }
+}
+
+/**
+ * Freeze each turbine stage's DESIGN-POINT isentropic enthalpy drop.
+ *
+ * A stage sits at its optimum blade-speed ratio when it is taking its design
+ * drop at rated speed, so that drop is the only reference the off-design
+ * efficiency curve needs (turbine-efficiency.ts) - and the one thing the
+ * running state cannot supply, because by the time anything is off design
+ * the design point is gone.
+ *
+ * WHERE THE DESIGN POINT COMES FROM. Not from the component's `inletFluid` /
+ * `outletFluid`: those are the CASING's live state, written back by a
+ * mode-switch resume, and in several presets they hold exhaust conditions
+ * (the Xe-100 turbine's `inletFluid` is 0.09 bar at 315 K). What is reliable
+ * is the plant the user drew: at the first simulation build, every node is
+ * seeded at the design condition the plant was designed around. So the
+ * design point is read off the machine's own neighbours - the highest-
+ * pressure node outside the machine that feeds its first stage (the steam
+ * header, through its stop and governor valves) and the lowest-pressure node
+ * outside it that its exhaust discharges into (the exhaust trunk, and
+ * through it the condenser) - with the design interstage pressures taken
+ * from the extraction ports the nozzle rows were sized at.
+ *
+ * The march uses the machine's PEAK efficiency, i.e. exactly the flat-eta
+ * model that preceded this, which is what makes the design point reproduce
+ * the old behaviour to the last digit: with dry steam the wetness factor is
+ * 1, the design chain and the live chain coincide, every stage comes out at
+ * a blade-speed ratio of exactly 1, and its factor is exactly 1 too.
+ *
+ * The result is stored on the COMPONENT (`designStageDrops`), so later
+ * builds - a resume from a tripped plant, a rewind - reuse the frozen
+ * numbers instead of re-rating the machine against its own transient.
+ */
+function stampTurbineDesignStageDrops(plantState: PlantState, state: SimulationState): void {
+  for (const [id, component] of plantState.components) {
+    if (component.type !== 'turbine-generator') continue;
+    const exhaust = state.flowNodes.get(id);
+    if (!exhaust || !exhaust.steamTurbine) continue;
+    const turbine = component as any;
+
+    // The stage chain: the extraction stages in falling design-pressure
+    // order, then the exhaust stage. Same chain expandTurbines walks.
+    const chain: FlowNode[] = [];
+    for (const stage of turbineStages(component)) {
+      const node = state.flowNodes.get(`${id}-${stage.id}`);
+      if (!node) throw new Error(`[Factory] Turbine '${id}': stage node for '${stage.id}' missing`);
+      chain.push(node);
+    }
+    chain.push(exhaust);
+    const inMachine = new Set(chain.map(n => n.id));
+
+    const peak = exhaust.isentropicEfficiency ?? TURBINE_ISENTROPIC_EFFICIENCY;
+    if (!(peak > 0 && peak <= 1)) {
+      throw new Error(
+        `[Factory] Turbine '${id}': isentropic efficiency ${peak} is not a fraction between 0 ` +
+        `and 1. It is the machine's design-point PEAK efficiency; a value above 1 would have ` +
+        `the blading take more than the available enthalpy drop.`
+      );
+    }
+
+    // Reuse the frozen design point when the machine still has the same
+    // number of stages; a changed stage count means a different machine.
+    const frozen = turbine.designStageDrops as number[] | undefined;
+    if (Array.isArray(frozen) && frozen.length === chain.length) {
+      chain.forEach((node, k) => { node.designStageDrop = frozen[k]; });
+      continue;
+    }
+
+    // The machine's design inlet and exhaust: its own neighbours, outside it
+    const neighbours = (nodeId: string): Array<{ node: FlowNode; conn: FlowConnection }> => {
+      const out: Array<{ node: FlowNode; conn: FlowConnection }> = [];
+      for (const conn of state.flowConnections) {
+        const other = conn.fromNodeId === nodeId ? conn.toNodeId
+          : conn.toNodeId === nodeId ? conn.fromNodeId : undefined;
+        if (other === undefined || inMachine.has(other)) continue;
+        const node = state.flowNodes.get(other);
+        if (node) out.push({ node, conn });
+      }
+      return out;
+    };
+    type Neighbour = { node: FlowNode; conn: FlowConnection } | undefined;
+    const header: Neighbour = neighbours(chain[0].id)
+      .reduce<Neighbour>((best, n) =>
+        !best || n.node.fluid.pressure > best.node.fluid.pressure ? n : best, undefined);
+    const sink: Neighbour = neighbours(exhaust.id)
+      .reduce<Neighbour>((best, n) =>
+        !best || n.node.fluid.pressure < best.node.fluid.pressure ? n : best, undefined);
+    if (!header || !sink) {
+      // A machine with nothing on its inlet or nothing on its exhaust has no
+      // design steam path at all. It cannot run either, so leaving the drops
+      // unstamped is not hiding anything - the expansion never reaches it
+      // (it needs flow in AND a sink), and if it ever did it would say so.
+      console.log(`[Factory] Turbine ${id}: no ${header ? 'exhaust' : 'inlet'} line, ` +
+        `so no design point for its stage efficiency curve`);
+      continue;
+    }
+
+    // The design inlet ENTHALPY is what that line actually carries, not the
+    // donor's bulk: a U-tube SG shell at the design point is a two-phase
+    // node whose bulk energy is nearly all water, and the turbine is fed its
+    // vapour space. The running expansion prices its inlet the same way
+    // (connectionDrawEnthalpy), so the design point and the live point can
+    // never disagree about what the header delivers.
+    const P_header = header.node.fluid.pressure;
+    const h_header = connectionDrawEnthalpy(header.node, header.conn);
+    if (!(h_header > 0) || !(P_header > 0)) {
+      throw new Error(
+        `[Factory] Turbine '${id}': its steam supply '${header.node.id}' is seeded at ` +
+        `${P_header} Pa / ${h_header} J/kg, which is not a state the machine's design ` +
+        `expansion can start from.`
+      );
+    }
+
+    // March the design pressure chain. A stage whose design pressure is not
+    // below what reaches it (an extraction port set above the header, which
+    // the plant accepts as inert) takes no design drop, and gets 0: it has
+    // no design blade-speed ratio, and the expansion will say so if such a
+    // stage ever turns out to be expanding for real.
+    const drops: number[] = [];
+    let designState = stateAtPh(P_header, h_header);
+    for (let k = 0; k < chain.length; k++) {
+      const P = k === chain.length - 1 ? sink.node.fluid.pressure : (chain[k].extractionPressure ?? 0);
+      if (!(P > 0) || P >= designState.P) { drops.push(0); continue; }
+      const r = expandStage(designState, P, peak);
+      drops.push(designState.h - r.hIdeal);
+      designState = r.outlet;
+    }
+
+    turbine.designStageDrops = drops;
+    chain.forEach((node, k) => { node.designStageDrop = drops[k]; });
+    console.log(`[Factory] Turbine ${id}: design point ${(P_header / 1e5).toFixed(1)} bar / ` +
+      `${(h_header / 1e3).toFixed(0)} kJ/kg -> ${(sink.node.fluid.pressure / 1e5).toFixed(3)} bar, peak eta ${peak}, ` +
+      `stage isentropic drops ${drops.map(d => (d / 1e3).toFixed(1)).join(', ')} kJ/kg`);
   }
 }
 

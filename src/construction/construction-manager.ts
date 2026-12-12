@@ -4534,6 +4534,16 @@ export class ConstructionManager {
         component.efficiency = properties.turbineEfficiency / 100;
       }
     }
+    // An edit to anything the stage efficiency curve's design point was built
+    // from invalidates it, so the factory freezes it again at the next start
+    // (stampTurbineDesignStageDrops). Leaving it would measure a re-rated
+    // machine's blade-speed ratio against the duty of the old one.
+    if (component.type === 'turbine-generator' &&
+        ['inletPressure', 'exhaustPressure', 'turbineEfficiency', 'stages',
+          'extraction1Pressure', 'extraction2Pressure', 'extraction3Pressure']
+          .some(k => properties[k] !== undefined)) {
+      delete component.designStageDrops;
+    }
     if (properties.generatorEfficiency !== undefined) {
       component.generatorEfficiency = properties.generatorEfficiency / 100; // % to 0-1
     }

@@ -698,6 +698,22 @@ export interface TurbineGeneratorComponent extends ComponentBase {
   // placement from the dialog's inlet pressure; the factory freezes it from
   // inletFluid only as a legacy fallback when absent/0.
   designInletPressure?: number; // Pa
+  /**
+   * Sticky design point for the STAGE EFFICIENCY curve: the isentropic
+   * enthalpy drop (J/kg) each stage takes with the steam path at its design
+   * pressures, in chain order (the extraction stages in falling pressure
+   * order, then the exhaust stage). A stage is at its optimum blade-speed
+   * ratio when it is taking this drop at rated speed, so this is what the
+   * off-design efficiency is measured against (see turbine-efficiency.ts).
+   *
+   * Frozen at the first simulation build from the plant's own seeded steam
+   * path - the header feeding the machine and the duct it exhausts into -
+   * for the same reason designInletPressure is sticky: a mode-switch resume
+   * writes LIVE conditions back into the plant, so recomputing it every
+   * build would let a trip silently re-rate the machine. Clear it (delete,
+   * or set a different number of stages) to re-freeze at the next start.
+   */
+  designStageDrops?: number[];
   inletFluid?: Fluid;     // The CASING's fluid state (live; resume writes back here)
   outletFluid?: Fluid;    // Exhaust conditions
   extractionPorts?: ExtractionPort[];  // Extraction points for feedwater heating, ordered high to low pressure

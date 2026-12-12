@@ -33,6 +33,12 @@
  * and which the next stage expands from) is recovered from the property
  * surface at (P2, h2).
  *
+ * WHAT eta IS: `expandStage` takes it as a bare number and is the primitive
+ * every check script and test uses. `expandStageAt` is what the plant uses -
+ * it works the stage's own eta out of the design-point peak, the blade-speed
+ * ratio and the stage's mean wetness (see turbine-efficiency.ts) and then
+ * runs the same expansion.
+ *
  * The integration is memoized on quantized inputs: it is a pure function of
  * (P1, h1, P2), a rate operator asks for it several times per solver step
  * with inputs that barely move, and the property calls underneath are the
@@ -47,6 +53,7 @@ import {
   saturatedLiquidEnergy,
   saturatedVaporEnergy,
 } from './water-properties';
+import { bladeSpeedFactor, baumannFactor } from './turbine-efficiency';
 
 /** Pressure steps per decade of expansion for the dh = v dP integration.
  *  Trapezoidal with one corrector, so the error falls as the step squared;
@@ -233,6 +240,107 @@ export function expandStage(inlet: SteamState, P2: number, eta: number): StageRe
   }
   const h2 = inlet.h - eta * (inlet.h - hIdeal);
   return { work: inlet.h - h2, outlet: stateAtPh(P2, h2), hIdeal };
+}
+
+/**
+ * Wetness of a steam state: the mass fraction that is liquid water.
+ *
+ * Superheated vapour carries none; a two-phase state carries 1 - quality;
+ * and a state that has come out entirely as liquid is all water. Phase, not
+ * a threshold on quality, decides - the property library's phase IS the
+ * (u, v) test against the dome, and anything else here would be a second,
+ * disagreeing definition of where the dome is.
+ */
+export function stateWetness(s: SteamState): number {
+  if (s.phase === 'vapor') return 0;
+  if (s.phase === 'liquid') return 1;
+  const y = 1 - s.quality;
+  if (!(y >= 0 && y <= 1)) {
+    throw new Error(
+      `[Turbine] two-phase steam at ${(s.P / 1e5).toFixed(3)} bar came back with quality ` +
+      `${s.quality}, which is not a fraction - the property surface is inconsistent here.`
+    );
+  }
+  return y;
+}
+
+/** What a stage's efficiency is made of, for `expandStageAt`. */
+export interface StageEfficiency {
+  /** Design-point PEAK isentropic efficiency of this machine's blading. */
+  peak: number;
+  /** Isentropic enthalpy drop (J/kg) this stage takes at the machine's design point. */
+  designDrop: number;
+  /** Shaft speed as a fraction of rated. */
+  speed: number;
+}
+
+/** `StageResult` plus the efficiency the stage was actually worked at. */
+export interface StageResultAt extends StageResult {
+  /** The isentropic efficiency used - peak x blade-speed factor x Baumann factor. */
+  eta: number;
+  /** Mean wetness through the stage (0 = dry). */
+  meanWetness: number;
+  /** The blade-speed-ratio factor alone (1 at the design point). */
+  bladeSpeedFactor: number;
+}
+
+/** How close the wetness fixed point has to close, as a fraction of eta. */
+const WETNESS_FIXED_POINT_TOL = 1e-9;
+
+/**
+ * Expand steam from `inlet` to P2 at the efficiency the STAGE ITSELF has:
+ * its machine's design-point peak, knocked down by how far its blade-speed
+ * ratio sits from its optimum and by the water its blades are working in.
+ *
+ * The wetness term is a fixed point - the mean wetness depends on where the
+ * expansion ends, which depends on the efficiency, which depends on the mean
+ * wetness - and it is iterated to convergence rather than taken in one pass.
+ * That costs almost nothing: the isentropic drop (the expensive part) is
+ * computed once, the iteration only re-inverts (P2, h) on the property
+ * surface, and the map contracts by a factor of ~30 per step. It throws if it
+ * does not close, because that would mean the property surface is doing
+ * something the rest of the model does not expect.
+ */
+export function expandStageAt(inlet: SteamState, P2: number, eff: StageEfficiency): StageResultAt {
+  const none = { work: 0, outlet: inlet, hIdeal: inlet.h, eta: 0, meanWetness: 0, bladeSpeedFactor: 0 };
+  if (!(P2 > 0) || P2 >= inlet.P) return none;
+  if (!(eff.peak > 0)) {
+    throw new Error(`[Turbine] stage peak efficiency must be positive, got ${eff.peak}`);
+  }
+  const hIdeal = isentropicEnthalpyCached(inlet.P, inlet.h, P2);
+  const drop = inlet.h - hIdeal;
+  // No available drop at all: nothing to be efficient about, and the
+  // blade-speed ratio is not defined. The pressure ratio is a fraction of a
+  // percent and the stage is doing nothing - the same case `expandStage`
+  // returns zero work for.
+  if (!(drop > 0)) return none;
+
+  const fBlade = bladeSpeedFactor(eff.designDrop, drop, eff.speed);
+  const etaDry = eff.peak * fBlade;
+
+  const yIn = stateWetness(inlet);
+  let eta = etaDry;
+  let meanWetness = 0;
+  let converged = false;
+  for (let i = 0; i < 50; i++) {
+    const trial = stateAtPh(P2, inlet.h - eta * drop);
+    meanWetness = 0.5 * (yIn + stateWetness(trial));
+    const next = etaDry * baumannFactor(meanWetness);
+    const moved = Math.abs(next - eta);
+    eta = next;
+    if (moved <= WETNESS_FIXED_POINT_TOL * Math.max(1, Math.abs(eta))) { converged = true; break; }
+  }
+  if (!converged) {
+    throw new Error(
+      `[Turbine] the wetness correction would not converge for a stage expanding ` +
+      `${(inlet.P / 1e5).toFixed(2)} -> ${(P2 / 1e5).toFixed(3)} bar from ${(inlet.h / 1e3).toFixed(0)} kJ/kg ` +
+      `(last eta ${eta.toFixed(6)}, mean wetness ${meanWetness.toFixed(4)}). ` +
+      `The (P, h) inversion is not behaving monotonically here.`
+    );
+  }
+
+  const r = expandStage(inlet, P2, eta);
+  return { ...r, eta, meanWetness, bladeSpeedFactor: fBlade };
 }
 
 /**

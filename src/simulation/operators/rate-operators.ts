@@ -2272,10 +2272,15 @@ export class FlowRateOperator implements RateOperator {
 // ============================================================================
 
 import { updateTurbineCondenserState } from './turbine-condenser';
-import { stateAtPh, expandStage } from '../turbine-expansion';
+import { stateAtPh, expandStageAt } from '../turbine-expansion';
+import { TURBINE_ISENTROPIC_EFFICIENCY } from '../turbine-efficiency';
 
-/** Isentropic efficiency of every stage of every steam turbine. */
-export const TURBINE_ISENTROPIC_EFFICIENCY = 0.87;
+// Re-exported where it has always been imported from. It is no longer the
+// efficiency of every stage of every machine: it is the DESIGN-POINT PEAK
+// efficiency a turbine-generator that states no `efficiency` of its own
+// falls back to, and the blade-speed-ratio and wetness factors in
+// turbine-efficiency.ts take it from there.
+export { TURBINE_ISENTROPIC_EFFICIENCY };
 
 /**
  * Specific enthalpy (J/kg) of the water a forward flow through `conn` draws
@@ -2450,13 +2455,44 @@ export function expandTurbines(state: SimulationState): TurbineExpansion[] {
     // stage. A stage whose pressure sits above its inlet (a startup, a
     // backed-up bleed) has nothing to expand through and passes the state
     // on untouched.
+    //
+    // Each stage's EFFICIENCY is the machine's design-point peak taken off by
+    // its blade-speed ratio and by the water it is working in
+    // (turbine-efficiency.ts); the two inputs the machine supplies are that
+    // peak and its rotor speed. The rotor only exists with the electrical
+    // model on (it is the swing equation's state there); a plant without one
+    // has no rotor dynamics at all, so its machines run at rated speed -
+    // which is what the expansion assumed for every plant until now.
+    const peak = turbineNode.isentropicEfficiency ?? TURBINE_ISENTROPIC_EFFICIENCY;
+    const speed = state.electrical?.elements[turbineNodeId]?.speed ?? 1;
+
     let turbinePower = 0;
     const stageWork: Array<[string, number]> = [];
     for (let k = 0; k < chain.length; k++) {
       const node = chain[k];
       const P_stage = k === chain.length - 1 ? P_out : node.fluid.pressure;
       if (!(P_stage < inletState.P)) continue;
-      const result = expandStage(inletState, P_stage, TURBINE_ISENTROPIC_EFFICIENCY);
+      // designStageDrop is the factory's frozen design point
+      // (stampTurbineDesignStageDrops) and the reference the blade-speed
+      // ratio is measured against. A machine the factory could find no
+      // design steam path for has none,
+      // and a stage whose design pressure sat outside the machine's design
+      // range has a drop of zero - both mean this stage has no curve to be
+      // placed on, and both are worth saying out loud rather than papering
+      // over with a default.
+      if (!(node.designStageDrop! > 0)) {
+        throw new Error(
+          `[Turbine] ${turbineNode.label} stage '${node.id}' is expanding ` +
+          `${(inletState.P / 1e5).toFixed(2)} -> ${(P_stage / 1e5).toFixed(3)} bar but has no ` +
+          `design-point enthalpy drop (${node.designStageDrop}), so its blade-speed ratio is ` +
+          `undefined. Either the machine has no design steam path (nothing on its inlet or its ` +
+          `exhaust at build time) or this stage's design extraction pressure lies outside the ` +
+          `machine's design pressure range.`
+        );
+      }
+      const result = expandStageAt(inletState, P_stage, {
+        peak, designDrop: node.designStageDrop!, speed,
+      });
       const charged = arriving[k] * swallowFrac;
       turbinePower += charged * result.work;
       stageWork.push([node.id, charged * result.work]);

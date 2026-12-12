@@ -597,6 +597,28 @@ export interface FlowNode {
    */
   ratedSteamFlow?: number;
   designInletPressure?: number;
+
+  /**
+   * Turbine nodes (exhaust and stage alike): the DESIGN-POINT PEAK isentropic
+   * efficiency of this machine's blading, from the component's `efficiency`
+   * property. Stamped on the exhaust node only - a stage node's machine is
+   * its `parentTurbineId`. See turbine-efficiency.ts: the operating-point
+   * efficiency is this times the blade-speed and wetness factors.
+   */
+  isentropicEfficiency?: number;
+
+  /**
+   * Turbine nodes: the isentropic enthalpy drop (J/kg) the stage TERMINATING
+   * at this node takes with the whole steam path at its design pressures.
+   *
+   * It is the reference the blade-speed ratio is measured against - a stage
+   * is at its optimum u/c when it is taking its design drop at rated speed -
+   * so without it there is no off-design efficiency curve. Stamped by the
+   * factory (stampTurbineDesignStageDrops) from the plant's seeded steam
+   * path, and frozen on the component so a resume from a tripped plant does
+   * not re-rate the machine against its own transient.
+   */
+  designStageDrop?: number;
 }
 
 // ============================================================================

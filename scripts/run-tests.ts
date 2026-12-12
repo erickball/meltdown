@@ -68,6 +68,8 @@ const TESTS: TestDef[] = [
   { file: 'scripts/check-caloric-model.ts', fast: true },
   { file: 'scripts/check-gas-mixing-rules.ts', fast: true },
   { file: 'scripts/check-solid-properties.ts', fast: true },
+  { file: 'scripts/check-turbine-efficiency.ts', fast: true },
+  { file: 'scripts/check-moisture-separator.ts', fast: true },
   { file: 'scripts/check-graphite-oxidation.ts', fast: true },
   { file: 'scripts/check-cladding-energy.ts', fast: true },
   { file: 'scripts/check-core-barrel.ts', fast: true },
