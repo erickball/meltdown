@@ -917,6 +917,23 @@ export interface FlowConnection {
   // lengthen the pipe.
   resistanceCoeff: number;
 
+  /**
+   * m - the length the MOMENTUM equation uses for this connection's fluid
+   * inertia (L/A), when that is not the same as the bore's own `length`.
+   * Defaults to `length`.
+   *
+   * The two differ only where a connection carries fluid that is not in its
+   * own bore. Folding an in-line valve into its neighbour
+   * (collapse-valves.ts) is the case: the open run either side of the seat
+   * still has to be accelerated, so its L/A adds to the seat's in series -
+   * but it is a wide pipe, not the seat's narrow throat, and charging its
+   * WALL FRICTION at the seat's bore and roughness would be wrong by the
+   * diameter ratio (and more, now that f is Reynolds-dependent). So the run's
+   * inertia comes here and its friction goes on `frictionPassages`, each at
+   * the geometry it actually has.
+   */
+  inertiaLength?: number;
+
   // m - absolute wall roughness of this connection's bore. Defaults to
   // commercial steel pipe (ROUGHNESS_COMMERCIAL_STEEL, 45 µm); drawn tubing
   // is some thirty times smoother. Only enters through eps/D in the friction
@@ -1245,6 +1262,10 @@ export interface SimulationState {
   // Pressure model diagnostics (populated by FluidStateOperator)
   // Maps flow node ID to the base pressure used for pressure feedback calculation
   liquidBasePressures?: Map<string, number>;
+
+  /** Open runs folded into a valve seat, old connection id -> seat id.
+   *  See CollapsedConnections. */
+  collapsedConnections?: CollapsedConnections;
 
   // Component burst tracking
   burstStates?: Map<string, BurstState>;
@@ -1611,6 +1632,16 @@ export interface ValveState {
   position: number;                 // 0 = closed, 1 = fully open
   failPosition: number;             // Position on loss of power/signal
   connectedFlowPath: string;        // Flow connection ID
+  /**
+   * The flow node this valve body's fluid is in. Absent = the valve has a
+   * node of its own, under its own id; set = that node was folded into a
+   * neighbour (collapse-valves.ts) and this is the neighbour.
+   *
+   * Read it through `valveBodyNodeId()` rather than directly, so the two
+   * cases stay one case at every call site - the inspector showing what the
+   * valve is sitting in, a controller sensing it, its wall's burst state.
+   */
+  bodyNodeId?: string;
   // Relief valve / PORV pressure actuation (set for valveType 'relief'/'porv').
   // The valve is a spring-loaded (relief) or pilot-operated (porv) device: it
   // pops open when the sensed pressure reaches setpoint and reseats when the
@@ -1659,6 +1690,9 @@ export interface ValveState {
 export interface CheckValveState {
   id: string;
   connectedFlowPath: string;        // Flow connection ID
+  /** As ValveState.bodyNodeId - set when this body was folded into a
+   *  neighbour. Read through `valveBodyNodeId()`. */
+  bodyNodeId?: string;
   crackingPressure: number;         // Pa - minimum forward ΔP to open (typically 5-50 kPa)
   // Check valves are passive - they open when forward pressure exceeds crackingPressure,
   // and close when flow reverses. No position tracking needed.
@@ -1902,8 +1936,32 @@ export interface SolverMetrics {
  * Collapse pressure = calculated from geometry (buckling under external pressure).
  * Break size scales with overpressure: 1% at burst, ~20% at 1.5x, cap at 100%.
  */
+/**
+ * Where a connection that collapse-valves.ts removed went: the id of the open
+ * run either side of a folded valve seat, mapped to the seat that absorbed it.
+ *
+ * Views are built from the DESIGN, which still has a part per valve and a line
+ * per design connection, so they ask about ids the running graph no longer
+ * carries. The valve itself answers for its node (ValveState.bodyNodeId); this
+ * answers for its line. Without it the 3D scene leaves those pipes uncoloured.
+ */
+export type CollapsedConnections = Map<string, string>;
+
 export interface BurstState {
   nodeId: string;                    // FlowNode ID
+  /**
+   * The key this state sits under in `state.burstStates`, and the id its
+   * break connection is named for (`break-<boundaryId>`).
+   *
+   * It is normally the node id, and for every boundary the factory builds it
+   * IS the node id - one pressure boundary per node. It exists separately
+   * because folding an in-line valve into its neighbour (collapse-valves.ts)
+   * leaves TWO walls on one node: the host's own, and the valve body's, each
+   * with its own thickness, rating and material. Both see the same pressure
+   * and either can be the one that lets go, so both have to stay, and the
+   * node id can no longer be what tells them apart.
+   */
+  boundaryId: string;
   componentId: string;               // Plant component ID (for rendering/events)
   componentLabel: string;            // Human-readable name
 

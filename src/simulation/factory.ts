@@ -83,6 +83,7 @@ import type { TerrainSpec } from '../terrain-types';
 import { createSurfaceWaterState } from './operators/surface-water';
 import { nodeSoundSpeed, nodeCriticalFluxFactor, NOZZLE_DISCHARGE_COEFF, nodePortElevation } from './operators/connection-hydraulics';
 import { ROUGHNESS_DRAWN_TUBING, type FrictionPassage } from './pipe-friction';
+import { collapseInlineValves } from './collapse-valves';
 
 // Minimum steam pressure to keep water above freezing (at 1°C = 274.15 K)
 const MIN_STEAM_PRESSURE_PA = saturationPressure(274.15); // ~657 Pa
@@ -2352,6 +2353,30 @@ export function createSimulationFromPlant(plantStateIn: PlantState): SimulationS
 
   // Initialize burst states for pressurized components
   initializeBurstStates(plantState, state);
+
+  // Fold in-line valve bodies into the neighbour on the open side of their
+  // seat (collapse-valves.ts). Last, because it rewrites the flow graph and
+  // re-points what named the nodes it removes: the valve metal's convection
+  // link, the wall's burst state, any controller that measured the body. It
+  // therefore needs all of those to exist, and the connection-endpoint check
+  // below then validates the graph it actually leaves behind.
+  //
+  // Here rather than at the call sites because live-edit and resume build a
+  // REFERENCE plant and compare it node-for-node against the live state; fold
+  // in only some builds and every transplant mismatches.
+  const valveFold = collapseInlineValves(state);
+  if (valveFold.collapsed.length > 0 || valveFold.kept.length > 0) {
+    console.log(
+      `[Factory] Folded ${valveFold.collapsed.length} in-line valve ` +
+      `${valveFold.collapsed.length === 1 ? 'body' : 'bodies'} into their neighbours` +
+      (valveFold.kept.length > 0 ? `, kept ${valveFold.kept.length}` : ''));
+    for (const c of valveFold.collapsed) {
+      console.log(`[Factory]   ${c.valveId} -> ${c.hostId} (${c.volume.toFixed(4)} m3)`);
+    }
+    for (const k of valveFold.kept) {
+      console.log(`[Factory]   kept ${k.valveId}: ${k.reason}`);
+    }
+  }
 
   // Every flow connection must reference nodes that exist. The solvers all
   // skip connections with missing endpoints, so a bad node id doesn't crash -
@@ -7220,6 +7245,7 @@ function initializeBurstStates(
 
         state.burstStates.set(shellNodeId, {
           nodeId: shellNodeId,
+          boundaryId: shellNodeId,
           componentId: compId,
           componentLabel: `${component.label || 'HX'} (shell)`,
           designPressure: (hx.shellPressureRating ?? pressureRating) * 1e5,
@@ -7281,6 +7307,7 @@ function initializeBurstStates(
           : undefined;
         state.burstStates.set(tubeNodeId, {
           nodeId: tubeNodeId,
+          boundaryId: tubeNodeId,
           componentId: compId,
           componentLabel: nBundles > 1
             ? `${component.label || 'HX'} (bundle ${b + 1} tubes)`
@@ -7344,6 +7371,7 @@ function initializeBurstStates(
       if (state.flowNodes.has(annulusNodeId)) {
         state.burstStates.set(annulusNodeId, {
           nodeId: annulusNodeId,
+          boundaryId: annulusNodeId,
           componentId: compId,
           componentLabel: `${component.label || 'Cross-Vessel'} (outer shell)`,
           designPressure,
@@ -7367,6 +7395,7 @@ function initializeBurstStates(
         const linerStrength = drawStrengthFactor();
         state.burstStates.set(innerNodeId, {
           nodeId: innerNodeId,
+          boundaryId: innerNodeId,
           componentId: compId,
           componentLabel: `${component.label || 'Cross-Vessel'} (inner liner)`,
           designPressure: linerDesign,
@@ -7463,6 +7492,7 @@ function initializeBurstStates(
 
       const burstState: BurstState = {
         nodeId: simNodeId,
+        boundaryId: simNodeId,
         componentId: compId,
         componentLabel: component.label || component.type,
         designPressure,

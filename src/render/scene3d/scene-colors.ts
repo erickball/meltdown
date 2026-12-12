@@ -110,6 +110,19 @@ function fuelTemperature(c: PlantComponent | undefined, componentId: string, pla
 }
 
 /**
+ * The node an in-line valve's body part should be coloured from, when the
+ * valve has no node of its own: the neighbour its body was folded into (see
+ * collapse-valves.ts). The scene model is built from the DESIGN, which still
+ * has a body part for every valve, so this is how that part finds the fluid it
+ * is actually sitting in rather than rendering uncoloured.
+ */
+function foldedValveNode(simState: SimulationState, nodeId: string): FlowNode | undefined {
+  const valve = simState.components.valves.get(nodeId)
+    ?? simState.components.checkValves?.get(nodeId);
+  return valve?.bodyNodeId ? simState.flowNodes.get(valve.bodyNodeId) : undefined;
+}
+
+/**
  * Where a water surface stands now: a pool's at its node's live level (its
  * design fill level while building) across the pool's depth; a terrain
  * water body's at the body's live surface (scripted seas rise and fall).
@@ -158,7 +171,7 @@ export function partColors(model: Scene3DModel, plantState: PlantState, simState
       let fluid: Fluid | undefined;
       let level: number | undefined;
       if (simState) {
-        const node = simState.flowNodes.get(src.nodeId);
+        const node = simState.flowNodes.get(src.nodeId) ?? foldedValveNode(simState, src.nodeId);
         if (!node) { warnMissing(`node:${src.nodeId}`, `part ${part.id}: no flow node '${src.nodeId}'`); continue; }
         fluid = nodeFluid(node);
         if (part.showsLevel) level = nodeLiquidLevelFraction(node);
@@ -198,7 +211,8 @@ export function partColors(model: Scene3DModel, plantState: PlantState, simState
     if (src.kind === 'connection') {
       let fluid: Fluid | undefined;
       if (simState && flows) {
-        const flow = flows.get(src.connectionId);
+        const redirect = simState.collapsedConnections?.get(src.connectionId);
+        const flow = flows.get(src.connectionId) ?? (redirect ? flows.get(redirect) : undefined);
         if (!flow) { warnMissing(`flow:${src.connectionId}`, `part ${part.id}: no flow connection '${src.connectionId}'`); continue; }
         const forward = tracker.donorEnd(flow) === 'from';
         const donor = simState.flowNodes.get(forward ? flow.fromNodeId : flow.toNodeId);

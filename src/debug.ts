@@ -28,6 +28,7 @@ import { pumpHeadPressure, pumpHeadFraction } from './simulation/operators/pump-
 import { describeControllerSignal, primaryControllerSignal } from './simulation/operators/control-system';
 import type { ControllerSignal } from './simulation/types';
 import { hxBundleCount, hxTubeNodeIds } from './simulation/hx-bundles';
+import { valveBodyNodeId } from './simulation/collapse-valves';
 import { meltFraction, pieceFraction } from './simulation/operators/rate-operators';
 import { exposedParticleFraction } from './simulation/operators/graphite-oxidation';
 import { basematErodedDepth } from './simulation/operators/mcci';
@@ -1170,6 +1171,19 @@ export function updateComponentDetail(
   if (!flowNode && component.type === 'heatExchanger') {
     flowNode = simState.flowNodes.get(`${componentId}-primary`);
   }
+  // An in-line valve has no node of its own: its body was folded into the
+  // neighbour on the open side of the seat (collapse-valves.ts), so the fluid
+  // it is sitting in is that neighbour's. Say whose, rather than showing the
+  // panel with the fluid section silently missing.
+  let bodyHostLabel: string | undefined;
+  if (!flowNode) {
+    const valve = simState.components.valves.get(componentId)
+      ?? simState.components.checkValves?.get(componentId);
+    if (valve?.bodyNodeId) {
+      flowNode = simState.flowNodes.get(valveBodyNodeId(valve));
+      bodyHostLabel = flowNode?.label || valve.bodyNodeId;
+    }
+  }
 
   // ========== BASIC INFO ==========
   const label = component.label as string | undefined;
@@ -1178,6 +1192,11 @@ export function updateComponentDetail(
   }
   html += `<div class="detail-row"><span class="detail-label">ID:</span><span class="detail-value">${componentId}</span></div>`;
   html += `<div class="detail-row"><span class="detail-label">Type:</span><span class="detail-value">${component.type}</span></div>`;
+  if (bodyHostLabel) {
+    html += `<div class="detail-row"><span class="detail-label" ` +
+      `title="A valve is a restriction, not a volume. This one sits in line, so its body holds no fluid of its own: the body's volume was added to the neighbour on the open side of its seat, and the conditions below are that neighbour's. Nothing is lost - the seat still carries the valve's resistance, and the body's wall still has its own burst pressure.">` +
+      `Body fluid in:</span><span class="detail-value">${bodyHostLabel}</span></div>`;
+  }
   // The equipment design this part was built to, when it came from one (a
   // supply-yard line). Named, not just an id, so the panel matches the button.
   const designId = component.design as string | undefined;

@@ -929,7 +929,7 @@ export class GameModeManager {
         if (candidates.length === 0) return false;
         const victim = candidates[Math.floor(Math.random() * candidates.length)];
         this.host.gameLoop.updateState(s => {
-          const b = s.burstStates?.get(victim.nodeId);
+          const b = s.burstStates?.get(victim.boundaryId);
           const node = s.flowNodes.get(victim.nodeId);
           if (b && node) {
             // weld flaw: the component's actual strength turns out to be a
@@ -949,7 +949,7 @@ export class GameModeManager {
         if (tubes.length === 0) { return this.fireEvent('small-loca', state); }
         const victim = tubes[Math.floor(Math.random() * tubes.length)];
         this.host.gameLoop.updateState(s => {
-          const b = s.burstStates?.get(victim.nodeId);
+          const b = s.burstStates?.get(victim.boundaryId);
           const node = s.flowNodes.get(victim.nodeId);
           const shell = b?.shellNodeId ? s.flowNodes.get(b.shellNodeId) : undefined;
           if (b && node && shell) {
