@@ -62,6 +62,7 @@ const TESTS: TestDef[] = [
   { file: 'scripts/check-triso-release.ts', fast: false },
   { file: 'scripts/check-pebble-spill.ts', fast: false },
   { file: 'scripts/check-heap-shells.ts', fast: true },
+  { file: 'scripts/check-graphite-fire.ts', fast: true },
   { file: 'scripts/check-caloric-model.ts', fast: true },
   { file: 'scripts/check-graphite-oxidation.ts', fast: true },
   { file: 'scripts/check-cladding-energy.ts', fast: true },
