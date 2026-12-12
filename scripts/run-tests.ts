@@ -64,6 +64,7 @@ const TESTS: TestDef[] = [
   { file: 'scripts/check-heap-shells.ts', fast: true },
   { file: 'scripts/check-caloric-model.ts', fast: true },
   { file: 'scripts/check-graphite-oxidation.ts', fast: true },
+  { file: 'scripts/check-fuels.ts', fast: true },
   { file: 'scripts/check-cladding-energy.ts', fast: true },
   { file: 'scripts/check-core-barrel.ts', fast: true },
   { file: 'scripts/check-vessel-steel-mass.ts', fast: true },
