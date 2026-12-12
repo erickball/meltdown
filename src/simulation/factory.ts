@@ -4579,7 +4579,14 @@ function createFlowConnectionFromPlantConnection(
 
   // Use flow area from plant connection if provided, otherwise estimate from components
   let flowArea = connection.flowArea ?? 0.1; // Use plant connection's flowArea if set
-  let hydraulicDiameter = 0.3;
+  // The bore the area implies, taking the section round. A connection that
+  // states an area has stated its bore with it, and the two have to agree:
+  // this used to be a flat 0.3 m for every line not touching a pipe, so a
+  // 0.02 m2 tap (0.16 m across) carried a 0.3 m bore, and anything reading
+  // the bore was answering for a line twice the width of the one the area
+  // describes. burst-operator and the break renderer already derive it this
+  // way; this makes the factory agree with them.
+  let hydraulicDiameter = Math.sqrt(4 * flowArea / Math.PI);
   let length = connection.length ?? 1;
 
   // A connection touching a PIPE component defaults to the pipe's own bore
@@ -4598,9 +4605,9 @@ function createFlowConnectionFromPlantConnection(
     if (connection.flowArea === undefined) {
       flowArea = Math.PI * Math.pow(pipe.diameter / 2, 2);
       hydraulicDiameter = pipe.diameter;
-    } else {
-      hydraulicDiameter = Math.sqrt(4 * flowArea / Math.PI);
     }
+    // A stated area keeps the bore that area implies, which is what it was
+    // given above.
   }
   // A connection with no run of its own touching a pipe is a stub: it spans
   // from the middle of each pipe it joins (where that pipe's node sits - see

@@ -2559,7 +2559,22 @@ export class RK45Solver {
       };
     }
     if (this.lastStiffOtsgTubes > 0) completeStiffOtsgTubes(state, k0, dt);
-    this.lastStiffConvectionPairs = applyStiffConvection(state, k0, dt, this.candidateAdvectionTendency);
+    // Both of these PROJECT the state forward by dt to decide what is stiff,
+    // and a projection is not a state the model has agreed to: at too long a
+    // dt it can land somewhere water-properties cannot resolve and throw from
+    // inside the tables. That has to reject the step like any other stage
+    // failure - the retry at a shorter dt projects somewhere sane - rather
+    // than ending the run. (A pump casing filling at 20 kg/s from the tank
+    // above it, 8 g of water in it at the first instant, projected to a 150 K
+    // gas and took the sublimation floor out with it.)
+    try {
+      this.lastStiffConvectionPairs = applyStiffConvection(state, k0, dt, this.candidateAdvectionTendency);
+    } catch (e) {
+      const message = e instanceof Error ? e.message : String(e);
+      console.warn(`[RK45] Stiff-convection projection threw, rejecting step: ${message}`);
+      lastStageFailureReason = `the stiff-convection projection threw: ${message}`;
+      return { newState: state, error: 1e10, k: [], errorRates: createZeroRates() };
+    }
     this.stiffConvectionPairSteps += this.lastStiffConvectionPairs;
     k[0] = k0;
 

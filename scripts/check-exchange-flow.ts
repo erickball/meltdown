@@ -12,7 +12,7 @@
  *   npx tsx scripts/check-exchange-flow.ts
  */
 
-import { test, assert, report, buildSim, run } from './lib/sim-harness';
+import { test, assert, assertBetween, report, buildSim, run } from './lib/sim-harness';
 import { saturationPressure, surfaceTension } from '../src/simulation/water-properties';
 import { applyScriptedBurst } from '../src/simulation/operators/burst-operator';
 import { pathExchange } from '../src/simulation/operators/exchange-flow';
@@ -78,7 +78,17 @@ test('At zero net flow the exchange is the layered orifice law (neutral plane hi
   // story - see the capillary tests below.
   const dP_cap = 4 * surfaceTension(T_WATER) / conn.hydraulicDiameter;
   const headFactor = Math.sqrt(1 - dP_cap / ((rh - rl) * 9.81 * TEAR_H));
-  const expected = (2 / 3) * Cd * W * headFactor * Math.sqrt(2 * 9.81 * (rh - rl) / rh) * Math.pow(zn, 1.5);
+  const bare = (2 / 3) * Cd * W * headFactor * Math.sqrt(2 * 9.81 * (rh - rl) / rh) * Math.pow(zn, 1.5);
+  // A tear is a SHORT duct rather than a mathematical plane - 10 cm of wall
+  // across a 39 cm hole - so a fifth of the Wallis flooding resistance
+  // applies (ductLikeness = L/(L+D) = 0.20), holding it ~8% under the bare
+  // orifice law. A hole in a thinner wall keeps more of it; see the test
+  // below that separates the two.
+  const duct = conn.length / (conn.length + conn.hydraulicDiameter);
+  const qFlood = TEAR_A * 0.88 * 0.88 * Math.sqrt(9.81 * conn.hydraulicDiameter * (rh - rl))
+    / Math.pow(Math.pow(rh, 0.25) + Math.pow(rl, 0.25), 2);
+  const ratio = bare / qFlood;
+  const expected = bare / Math.sqrt(1 + duct * ratio * ratio);
   const err = Math.abs(ex!.volumeFlow / expected - 1);
   console.log(`  rho ${rh.toFixed(0)} / ${rl.toFixed(2)} kg/m3, neutral plane ${(zn / TEAR_H * 100).toFixed(0)}% up the tear, ` +
     `exchange ${(ex!.volumeFlow * 1e3).toFixed(1)} L/s (closed form ${(expected * 1e3).toFixed(1)})`);
@@ -93,7 +103,12 @@ test('A thin slit of the same area exchanges as sqrt(H): capacity goes as W H^1.
   const qa = pathExchange(a.sim.state, a.conn)!.volumeFlow;
   const qb = pathExchange(b.sim.state, b.conn)!.volumeFlow;
   console.log(`  ${(TEAR_H * 100).toFixed(0)} cm tall: ${(qa * 1e3).toFixed(1)} L/s; ${(TEAR_H / 16 * 100).toFixed(1)} cm slit: ${(qb * 1e3).toFixed(1)} L/s`);
-  assert(Math.abs(qb / qa - 0.25) < 0.01, `slit/square ratio ${(qb / qa).toFixed(3)}, expected 0.25`);
+  // W H^1.5 on its own gives exactly a quarter for a sixteenth of the height.
+  // Flooding bends it a little the other way: both openings have the same
+  // area and so the same flooding capacity, and it is the BIGGER exchange
+  // that runs closer to the limit, so the square is held back more than the
+  // slit and the ratio lands near 0.27 rather than 0.25.
+  assertBetween(qb / qa, 0.25, 0.29, `slit/square ratio (W H^1.5 alone gives 0.25)`);
 });
 
 test('A pinhole is held shut by its own meniscus; a wide tear is not', () => {

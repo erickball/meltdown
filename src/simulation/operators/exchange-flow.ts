@@ -85,12 +85,12 @@
  * liquid (the liquid share of the heavy stream times the vapour share of the
  * light one), so they vanish smoothly for a same-phase density difference -
  * helium against air, hot water against cold - where neither applies.
- * Flooding is weighted once more, by the share of the extent that is RUN
- * rather than opening: it takes a length of duct for the rising gas to shear
- * at the falling film, a hole in a wall has none, and for an opening the
- * fadeout of the layered law at large net flow already is its flooding
- * limit. So a break (dz = 0) is left at exactly the model it had, while a
- * vertical line drains against its own vent at the Wallis rate.
+ * Flooding is weighted once more, by how much of a DUCT the path is - its run
+ * measured in bores, L/(L+D). Flooding is the instability of a shared
+ * traverse, so it takes a length of pipe for the rising gas to shear at the
+ * falling film; a hole in a wall has none, and there the fadeout of the
+ * layered law at large net flow already is its flooding limit. See
+ * ductLikeness.
  *
  * NET FLOW: the connection's own momentum equation already sets the net flow
  * along the path (pressure-driven, single phase at the donor's density).
@@ -114,28 +114,13 @@
  * would see an idle path and let the step run long enough to turn the node
  * over several times in one go.
  *
- * SCOPE, and one thing deliberately left switched off:
- *
- *  - Same-phase trades run on ANY path: gas against gas, liquid against
- *    liquid, warm against cold. That is the dead-end mixing this model is
- *    for, and it is complete.
- *  - Gas-against-liquid trades run only through a declared OPENING (a break).
- *    The two limits above are what have to bound them and both are here, but
- *    the flooding one is weighted by the path's RISE, and a horizontal pipe
- *    has none - so a long line would trade water for air under the bare
- *    orifice law as though it were a hole in a wall. Every unpiped nozzle the
- *    factory opens to the surrounding air is such a path, and under the bare
- *    law one poured 126 kg/s onto the ground and primed a pump that has to
- *    stay air-bound. The fix is to weight flooding by how DUCT-like the path
- *    is - its length against its bore, which is what decides whether the
- *    rising gas has a run to shear the falling film along - but that moves
- *    validated break numbers again (~8% on the torn tank), so it is a
- *    decision rather than an assumption. See `phiInterface` in the body.
- *  - A shut valve or governor stops the exchange with the flow (the trade
- *    needs the path open).
- *  - Holes in horizontal surfaces (Epstein's floor/ceiling exchange, where
- *    the two streams must share one opening plane rather than stack across
- *    it) are still not modelled.
+ * SCOPE: every path trades - gas against gas, liquid against liquid, warm
+ * against cold, and liquid against gas - a hole in a wall and a pipe under
+ * the one law, differing only in the geometry each declares. A shut valve or
+ * governor stops the exchange with the flow (the trade needs the path open).
+ * Holes in horizontal surfaces (Epstein's floor/ceiling exchange, where the
+ * two streams must share one opening plane rather than stack across it) are
+ * not modelled.
  */
 
 import { SimulationState, FlowConnection, FlowNode } from '../types';
@@ -146,6 +131,43 @@ const G = 9.81;
 
 /** Wallis counter-current flooding constant, j_g*^0.5 + j_l*^0.5 = C. */
 const WALLIS_C = 0.88;
+
+/**
+ * How much of a DUCT a path is, 0 (a hole in a wall) to 1 (a pipe).
+ *
+ * Counter-current flooding is not a property of an opening, it is a property
+ * of a shared traverse. Through a hole the two streams are side by side in the
+ * one opening plane, each accelerating out of its own reservoir, and what
+ * limits the counter-current is the orifice law and where the neutral plane
+ * falls - which the layered law already has. In a pipe they have to travel
+ * the run TOGETHER, the gas shearing at the liquid surface the whole way, and
+ * past a point they cannot pass each other at all. Flooding is the
+ * instability of that shared traverse, so what decides whether a path floods
+ * is whether it HAS one.
+ *
+ * The length over which the instability needs to develop is the bore - that
+ * is the scale in Wallis's own groups, j* ~ sqrt(rho/(g D drho)), and the
+ * interfacial waves that choke the counter-current have the bore for a
+ * wavelength. So the measure is the run in bores, L/D, and
+ *
+ *     ductLikeness = (L/D) / (1 + L/D) = L / (L + D)
+ *
+ * which is 0 for a hole with no run, a half at one bore of run, and tends to
+ * 1 for anything long. One saturating parameter and no fitted constant; the
+ * only modelling choice in it is that the transition sits at L ~ D, which is
+ * the physical statement that the instability needs about a bore to grow.
+ *
+ * Wallis itself is length-independent - it is a local criterion for a duct,
+ * not something that accumulates along one - so this weights WHETHER the
+ * criterion applies, and never makes a long pipe stricter than Wallis.
+ */
+function ductLikeness(conn: FlowConnection): number {
+  const L = conn.length;
+  const D = conn.hydraulicDiameter;
+  if (!(L > 0)) return 0;
+  if (!(D > 0)) return 1;
+  return L / (L + D);
+}
 
 export interface ExchangeLeg {
   conn: FlowConnection;
@@ -394,11 +416,7 @@ export function pathExchange(state: SimulationState, conn: FlowConnection): Path
   // gas-against-gas trade by any reading. For a same-phase pair the heavy
   // draw holds no liquid area at all, so phi is exactly 0 and this is a
   // robust gate rather than a knife edge; where it does bite, the exchange
-  // was already the smaller part of what the path is doing.
-  if (!conn.isBreakConnection && phiInterface > 0) return null;
-
-  const runShare = (heavyIsUpper ? Math.abs(dz) : 0) / H;
-  const phiFlood = phiInterface * runShare;
+  const phiFlood = phiInterface * ductLikeness(conn);
   if (phiFlood > 0) {
     const D = conn.hydraulicDiameter;
     const quarter = Math.pow(rhoL, 0.25) + Math.pow(rhoH, 0.25);
