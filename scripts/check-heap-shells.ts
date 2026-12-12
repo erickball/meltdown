@@ -147,10 +147,19 @@ console.log('\n=== A heap of decay-heated pebbles, relaxed to steady state ===')
   // plant, put a real pile on the floor by hand, heat it, and relax ONLY the
   // heap's own nodes using the operator's own rates. Everything under test is
   // the operator; nothing else moves.
-  const sim = buildSimFromFile('src/presets/xe100.json');
+  // xe100-chute is the preset built for spill work: its core sits inside a
+  // vessel inside a building, which is what gives the pebbles somewhere to
+  // land. A core that is not enclosed has no heap at all (the factory says so
+  // and disables the spill), so this test would be checking nothing.
+  const sim = buildSimFromFile('src/presets/xe100-chute.json');
   const state = sim.state;
-  const bedNode = [...state.thermalNodes.values()].find(n => n.pebbleBed)!;
-  const bed = bedNode.pebbleBed!;
+  const bedNode = [...state.thermalNodes.values()].find(n => n.pebbleBed);
+  if (!bedNode?.pebbleBed) {
+    throw new Error('[check-heap-shells] the preset has no pebble bed with a ' +
+      'heap - a pebble core only gets one if it is enclosed, so there is ' +
+      'nothing here to test');
+  }
+  const bed = bedNode.pebbleBed;
   const heap = bed.heaps[0];
   check(heap.shells.length === N, `the heap is built in ${N} shells`);
 
