@@ -2419,11 +2419,12 @@ export class PlantCanvas {
     const gaugeNodes = this.simState ? gaugeNodesByComponent(this.simState, this.plantState) : null;
     const gaugesDrawn = new Set<string>();
 
-    // Every connection's piping, cut into pieces at one plan depth each and
-    // ordered far to near, so it can be painted into the component pass at
-    // its own depth: a line behind a building goes behind it, and the length
-    // of the same line that comes out in front of it goes in front.
-    const pipePieces = this.connectionPieces();
+    // Every run of pipe - the connections and the pipe components - cut into
+    // pieces at one plan depth each and ordered far to near, so it can be
+    // painted into the component pass at its own depth: a line behind a
+    // building goes behind it, and the length of the same line that comes out
+    // in front of it goes in front.
+    const pipePieces = this.pipingPieces(sortedComponents, gaugeNodes, gaugesDrawn);
     let nextPipe = 0;
     let pipeTime = 0;
     const pipeMs = () => pipeTime;
@@ -2438,6 +2439,10 @@ export class PlantCanvas {
     // Project all 4 corners individually for proper ground-plane alignment
     for (const component of sortedComponents) {
       drawPipesBehind(paintDepthY(component));
+      // A pipe component is a run of pipe like any other: its barrel, the soil
+      // over whatever of it is buried and its gauges are all in pipePieces,
+      // at the depths the run itself stands at
+      if (component.type === 'pipe') continue;
       ctx.save();
 
       // A part still being installed (or being taken back to the yard) is
@@ -2459,22 +2464,15 @@ export class PlantCanvas {
       const halfW = size.width / 2;
       const halfH = size.height / 2;
 
-      // Component position (for pipes, this is at one end; for others, it's the center)
       const centerX = component.position.x;
       const centerY = component.position.y;
 
-      // Component corners in local space (before rotation)
+      // Component corners in local space (before rotation), centred on the
+      // position: (-halfW, -halfH) to (halfW, halfH)
       const cos = Math.cos(component.rotation);
       const sin = Math.sin(component.rotation);
-
-      // For pipes, local coords go from (0, -halfH) to (length, halfH)
-      // For others, centered: (-halfW, -halfH) to (halfW, halfH)
-      let localLeft = -halfW;
-      let localRight = halfW;
-      if (component.type === 'pipe') {
-        localLeft = 0;
-        localRight = size.width; // = length
-      }
+      const localLeft = -halfW;
+      const localRight = halfW;
 
       // Define 4 corners: front-left, front-right, back-right, back-left
       // Front = toward camera (-Y in world), Back = toward horizon (+Y)
@@ -2495,22 +2493,6 @@ export class PlantCanvas {
       // Skip if any corner is behind camera
       if (screenCorners.some(c => c.scale <= 0 || c.scale < 0.05)) {
         ctx.restore();
-        continue;
-      }
-
-      // A pipe is drawn along its plan route, the way the grid lays it,
-      // turning square, sloping from one end's elevation to the other's
-      if (component.type === 'pipe') {
-        const pipe = component as PipeComponent;
-        const run = this.pipeComponentRun(pipe);
-        if (run) {
-          drawPipeRun(ctx, run, pipe.fluid ? getFluidColor(pipe.fluid) : '#111',
-            component.id === this.selectedComponentId ? 'rgba(100, 150, 255, 0.8)' : null,
-            pipe.wallTemperature);
-        }
-        ctx.restore();
-        this.renderBelowGradeOverlay(ctx, component);
-        this.renderGaugesFor(ctx, component.id, gaugeNodes, gaugesDrawn);
         continue;
       }
 
@@ -3093,10 +3075,11 @@ export class PlantCanvas {
   }
 
   /**
-   * This frame's connection piping, ready for the painter: every run cut into
-   * pieces that each stand at one plan depth (runPieces), ordered far to near,
-   * so the component pass can draw each piece where it belongs in depth
-   * instead of laying all the piping over the finished plant.
+   * This frame's piping, ready for the painter: every run - the connections
+   * and the pipe components - cut into pieces that each stand at one plan
+   * depth (runPieces), ordered far to near, so the component pass can draw
+   * each piece where it belongs in depth instead of laying all the piping
+   * over the finished plant.
    *
    * A line with no route - an opening into the component's own container, a
    * cross-vessel's welded end - is the short stub renderConnectionPerspective
@@ -3104,7 +3087,11 @@ export class PlantCanvas {
    * the two. Fills perspectiveRuns (what a click picks a flow path out of) and
    * the selected run's nozzles, which go on over everything.
    */
-  private connectionPieces(): PipePiece[] {
+  private pipingPieces(
+    components: PlantComponent[],
+    gaugeNodes: Map<string, string[]> | null,
+    gaugesDrawn: Set<string>
+  ): PipePiece[] {
     const pieces: PipePiece[] = [];
     this.perspectiveRuns = [];
     this.selectedRunNozzles = [];
@@ -3129,34 +3116,71 @@ export class PlantCanvas {
         continue;
       }
 
-      const ghost = buildGhost(connection);
       const fluid = this.getConnectionFluid(connection, fromComponent);
-      const color = fluid ? this.getFluidColorForConnection(fluid) : '#667788';
       // The selected flow path gets a cyan halo end to end; a line joining
       // the selected component, a yellow one
       const selected = connection === this.selectedConnection;
       const halo = selected ? 'rgba(80, 220, 255, 0.9)' : touchesSelection ? 'rgba(255, 255, 120, 0.85)' : null;
-      for (const piece of runPieces(run.pts)) {
-        const ends: PieceEnds = { start: piece.startsRun, end: piece.endsRun };
-        pieces.push({
-          depth: piece.depth,
-          draw: (c) => {
-            if (!ghost) { drawPipeRun(c, piece.pts, color, halo, undefined, ends); return; }
-            // A line still being laid is drawn faint, as its components are
-            c.save();
-            c.globalAlpha = GHOST_ALPHA;
-            drawPipeRun(c, piece.pts, color, halo, undefined, ends);
-            c.restore();
-          },
-        });
-      }
+      this.pushRunPieces(pieces, run.pts, fluid ? this.getFluidColorForConnection(fluid) : '#667788',
+        halo, !!buildGhost(connection));
       if (selected) this.selectedRunNozzles = [run.pts[0], run.pts[run.pts.length - 1]];
       // Remember the drawn run, so a click on it can pick this flow path out
       this.perspectiveRuns.push({ conn: connection, pts: run.pts, halfWidth: Math.max(...run.pts.map(p => p.w)) / 2 });
     }
-    // Farthest first, and pieces of one run in run order where they tie, so
-    // each joint is drawn by the piece that starts there
+
+    // A pipe component is a run in its own right: the grid's plan route,
+    // sloping from one end's elevation to the other's. Its soil and its gauges
+    // follow its own nearest piece, so they still go on over the barrel they
+    // belong to however the run is cut up.
+    for (const component of components) {
+      if (component.type !== 'pipe') continue;
+      const pipe = component as PipeComponent;
+      const run = this.pipeComponentRun(pipe);
+      if (!run) continue;
+      const first = pieces.length;
+      this.pushRunPieces(pieces, run, pipe.fluid ? getFluidColor(pipe.fluid) : '#111',
+        component.id === this.selectedComponentId ? 'rgba(100, 150, 255, 0.8)' : null,
+        !!buildGhost(component), pipe.wallTemperature);
+      let nearest = Infinity;
+      for (let i = first; i < pieces.length; i++) nearest = Math.min(nearest, pieces[i].depth);
+      pieces.push({
+        depth: nearest,
+        draw: (c) => {
+          this.renderBelowGradeOverlay(c, component);
+          this.renderGaugesFor(c, component.id, gaugeNodes, gaugesDrawn);
+        },
+      });
+    }
+
+    // Farthest first, and pieces pushed at one depth in the order they were
+    // pushed (the sort is stable): pieces of a run in run order, so each joint
+    // is drawn by the piece that starts there, and a pipe's soil after its
+    // own barrel
     return pieces.sort((a, b) => b.depth - a.depth);
+  }
+
+  /**
+   * Cut a projected run into pieces at one plan depth each (runPieces) and add
+   * them to `into`. A piece's joint with the next one gets the run's elbow
+   * collar rather than a flange, so a run cut up by depth still draws as the
+   * one pipe it is. `ghost` draws it faint, as a part still being built is.
+   */
+  private pushRunPieces(
+    into: PipePiece[], pts: RunVertex[], color: string, halo: string | null, ghost: boolean, wallK?: number
+  ): void {
+    for (const piece of runPieces(pts)) {
+      const ends: PieceEnds = { start: piece.startsRun, end: piece.endsRun };
+      into.push({
+        depth: piece.depth,
+        draw: (c) => {
+          if (!ghost) { drawPipeRun(c, piece.pts, color, halo, wallK, ends); return; }
+          c.save();
+          c.globalAlpha = GHOST_ALPHA;
+          drawPipeRun(c, piece.pts, color, halo, wallK, ends);
+          c.restore();
+        },
+      });
+    }
   }
 
   /** A ring on each nozzle of the selected line's run, over all the piping. */
