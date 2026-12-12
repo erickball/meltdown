@@ -206,10 +206,13 @@ check(Math.abs(fluxJustBelow) < 1 && Math.abs(fluxJustAbove) < 1,
 // model now hands this one coefficient both of the fluids it touches, and a
 // step in it would be a step in the plant's duty.
 console.log('\n=== The single-phase tube film, forced (+) still (W/m2-K) ===');
-// A representative economizer design point: compressed water around 276 C in
+// A representative economizer design point: compressed water around 275 C in
 // a 20 mm tube bore at a high mass flux. Round stand-in numbers again - every
-// check below is a ratio or a limit, so the exact point does not matter.
-const ECO = { T: 549.3, rho: 760, bore: 0.020, G: 1470 };
+// check below is a ratio or a limit, so the exact point does not matter, and
+// these are deliberately NOT any particular boiler's: a mass flux quoted to
+// four figures is a per-tube flow area divided into a per-bundle flow, which
+// for a real machine is design data. Rounded on purpose.
+const ECO = { T: 550, rho: 760, bore: 0.020, G: 1500 };
 const ecoCp = liquidSpecificHeat(ECO.T), ecoK = liquidThermalConductivity(ECO.T);
 const hStill = NU_STILL_TUBE * ecoK / ECO.bore;
 const film = (G: number) =>
