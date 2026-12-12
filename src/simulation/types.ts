@@ -527,6 +527,17 @@ export interface FlowNode {
        *  exact consumers re-solve over it. */
       exact: boolean;
     };
+    /**
+     * W/m2-K - tube-side steam film for the superheat section, as the last
+     * duty pass computed it from the section's own state and bore
+     * (otsgSteamFilmConductance). Cached because the wall pin that closes the
+     * partition is built BEFORE the partition is evaluated, so it cannot
+     * compute a film from an eval that does not exist yet; a film is a
+     * property and moves slowly, so one step of lag is immaterial.
+     *
+     * Absent on the first step, where the pin falls back to H_TUBE_STEAM.
+     */
+    hSteamFilm?: number;
     lastEval?: {
       P: number;
       /** Pa per kg - the partition pressure's response to added mass, from a

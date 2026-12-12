@@ -61,6 +61,7 @@ import { solveMixtureState } from '../mixture-properties';
 // Tube-side film coefficients live in otsg.ts so the factory's design-point
 // seeding and this operator's duties use the same numbers by construction.
 import { H_TUBE_LIQUID, H_TUBE_BOILING, H_TUBE_STEAM, H_TUBE_NATURAL } from '../otsg';
+import { tubeSideFilm } from '../steam-transport';
 
 /**
  * The WATER's own state inside a tube node: its partial pressure and its
@@ -412,6 +413,75 @@ export function otsgZoneTemps(state: SimulationState, node: FlowNode): number[] 
   return otsgMetalZones(state, node).map(z => z.temperature);
 }
 
+/**
+ * Tube-side steam film conductance for a bundle's superheat section (W/K) -
+ * what used to be the flat `H_TUBE_STEAM * heatArea`.
+ *
+ * H_TUBE_STEAM is 1200 W/m2-K, and its comment justified a constant by saying
+ * the gas shell limits "by an order of magnitude". That holds in the boiling
+ * section (25 kW/m2-K) but not here: a real superheater runs a very high mass
+ * flux through a narrow bore, and the IAPWS properties put the film at 6-9
+ * kW/m2-K, not 1.2. The constant was low by about 7x, which made the superheat
+ * section the controlling resistance when it is not, and left the model
+ * growing a long, over-hot superheat section to pass its duty.
+ *
+ * Dittus-Boelter on the section's OWN state and the bore it actually occupies
+ * (steam-transport.ts). Two things make that worth doing rather than just
+ * raising the constant: the film follows the steam as conditions move, and it
+ * responds to bore - a stepped tube narrows where it superheats, and
+ * h ~ bore^-1.8.
+ *
+ * Falls back to the constant only where there is no steam section to describe
+ * (no isobar, or L3 = 0), where the conductance is unused anyway.
+ */
+export function otsgSteamFilmConductance(
+  node: FlowNode, ev: OtsgEval, WSteam: number,
+): number {
+  const cfg = node.otsg!;
+  const s3 = ev.sections[2];
+  if (!ev.steamIsobar || !(s3.lengthFrac > 0) || !(Math.abs(WSteam) > 0)) {
+    return H_TUBE_STEAM * cfg.heatArea;
+  }
+  // The bore over the span the superheat section occupies - the top of the
+  // tube, the steam end. A tube here has ONE bore over its whole length, so
+  // that span's bore is simply the tube's; the bore-vs-elevation form of this
+  // (xenergy's stepped-wall tubes, which take the flow-area weighted bore over
+  // the span) is not on master, and the scaling below is written so that
+  // adding it later only has to change this one assignment.
+  const boreAvg = node.hydraulicDiameter;
+  const bore = boreAvg;
+  if (!(bore > 0) || !(boreAvg > 0) || !(node.flowArea > 0)) {
+    return H_TUBE_STEAM * cfg.heatArea;
+  }
+  // `flowArea` is the bundle's total bore area at the AVERAGE bore, so scale
+  // it to the local bore to keep the tube count consistent between them.
+  const flowArea = node.flowArea * (bore / boreAvg) * (bore / boreAvg);
+  const G = Math.abs(WSteam) / flowArea;
+  const rho = 1 / Math.max(1e-9, s3.vBar);
+  // cp off the isobar, the same segment-slope the stream march uses
+  const iso = ev.steamIsobar;
+  let j = 0;
+  while (j + 2 < iso.T.length && iso.T[j + 1] < s3.T) j++;
+  const cp = (iso.h[j + 1] - iso.h[j]) / Math.max(1e-9, iso.T[j + 1] - iso.T[j]);
+  if (!(cp > 0) || !Number.isFinite(cp)) {
+    throw new Error(
+      `[OTSG] bundle '${node.id}': the steam isobar gave cp = ${cp} J/kg-K around ` +
+      `${s3.T.toFixed(0)} K, so the tube-side film has no Prandtl number. The isobar ` +
+      `spans ${iso.T[0].toFixed(0)}-${iso.T[iso.T.length - 1].toFixed(0)} K.`);
+  }
+  const h = tubeSideFilm(s3.T, rho, cp, G, bore);
+  if (!(h > 0)) return H_TUBE_STEAM * cfg.heatArea;
+  cfg.hSteamFilm = h;   // for the next step's wall pin, which precedes the eval
+  return h * cfg.heatArea;
+}
+
+/** The superheat film conductance (W/K) the wall pin should close on: the
+ *  last duty pass's film, or the old constant before there has been one. */
+function pinSteamFilmConductance(node: FlowNode): number {
+  const cfg = node.otsg!;
+  return (cfg.hSteamFilm ?? H_TUBE_STEAM) * cfg.heatArea;
+}
+
 /** The wall pin for a bundle - the closure information the totals cannot
  *  supply (see evaluateOtsgPartition): the superheat section's temperature,
  *  and the economizer profile's shape. Built from the bundle's own metal, its
@@ -422,7 +492,7 @@ export function otsgWallPin(
   const cfg = node.otsg!;
   return {
     zoneTemps: otsgZoneTemps(state, node),
-    hA3Full: H_TUBE_STEAM * cfg.heatArea,
+    hA3Full: pinSteamFilmConductance(node),
     WSteam: Math.max(0, flows.WSteamOut),
     steamNozzles: flows.steamNozzles,
     hA1Full: H_TUBE_LIQUID * cfg.heatArea,
@@ -871,7 +941,7 @@ export function evaluateOtsgSections(
       node.fluid.mass, water.energy,
       { m1: cfg.m1, U1: cfg.U1, uFRef: cfg.uFRef },
       { tubeVolume: node.volume, tubeLength: 1, heatArea: cfg.heatArea },
-      { zoneTemps: otsgZoneTemps(state, node), hA3Full: H_TUBE_STEAM * cfg.heatArea, WSteam: 0,
+      { zoneTemps: otsgZoneTemps(state, node), hA3Full: pinSteamFilmConductance(node), WSteam: 0,
         hA1Full: H_TUBE_LIQUID * cfg.heatArea },
       PStart);
     cfg.lastEval = publishedEval(ev0, 0);
@@ -963,6 +1033,11 @@ export function evaluateOtsgSections(
  */
 export function otsgWaterSideDuties(
   ev: OtsgEval, flows: OtsgFlows, zoneTemps: readonly number[], heatArea: number,
+  /** W/K - the superheat section's steam-film conductance. Callers that hold
+   *  the bundle's node pass otsgSteamFilmConductance(node, ev, W), which is
+   *  the real film; the default is the old flat constant, kept so the pure
+   *  callers (unit tests, probes) still work without a node. */
+  hA3Full = H_TUBE_STEAM * heatArea,
 ): { Q1: number; Q2: number; Q3: number; TFeedIn: number; zoneQ: number[]; zoneQ2: number[]; zoneQ3: number[] } {
   const N = zoneTemps.length;
   const ov = otsgZoneOverlaps(
@@ -1032,7 +1107,7 @@ export function otsgWaterSideDuties(
         `has no property surface to price the stream on.`);
     }
     const { transit } = marchSteamStreams(ev.steamIsobar, ev.sat, zoneTemps, ov.map(o => o[2]),
-      H_TUBE_STEAM * heatArea, flows.steamNozzles);
+      hA3Full, flows.steamNozzles);
     for (let k = 0; k < N; k++) {
       const a = heatArea * ov[k][2];
       if (!(a > 0)) continue;
@@ -1308,7 +1383,12 @@ export class OtsgRateOperator implements RateOperator {
       // ----------------------------------------------------------------
       // Water side: transit + standing branches per section
       // ----------------------------------------------------------------
-      const { Q1, Q2, Q3, zoneQ, zoneQ2, zoneQ3 } = otsgWaterSideDuties(ev, flows, zoneT, cfg.heatArea);
+      // This is the plant's own duty pass, so it uses the REAL steam film
+      // from the section's state and bore - and caches it for the wall pin,
+      // which is built before the next step's eval exists.
+      const { Q1, Q2, Q3, zoneQ, zoneQ2, zoneQ3 } = otsgWaterSideDuties(
+        ev, flows, zoneT, cfg.heatArea,
+        otsgSteamFilmConductance(node, ev, flows.WSteamOut));
       // A tube stamped for this step (stampStiffOtsgTubes) takes its boiling
       // + superheat exchange as the step's constant zone duties instead of
       // the live Q2 + Q3; before completeStiffOtsgTubes has set them (the
