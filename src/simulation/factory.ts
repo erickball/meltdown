@@ -47,7 +47,7 @@ import {
   solidSpecificHeat, solidThermalConductivity, solidNodeProperties, SOLID_DENSITY,
   defaultFuelGap, type FuelGap, type SolidMaterial,
 } from './solid-properties';
-import { designStress, designCodeFor, jointEfficiency, componentWall, hxShellWall, hxTubeWall, crossVesselInsulation } from './wall-sizing';
+import { designStress, designCodeFor, jointEfficiency, componentWall, hxShellWall, hxTubeWall, crossVesselInsulation, buildingWalls, buildingSpecOf, buildingBurstPressure } from './wall-sizing';
 import { NBG_18, A3_3 } from './graphite';
 import { gammaShellShares, type GammaShell } from './gamma-deposition';
 import { DEFAULT_TRISO_DEFECT_FRACTION } from './triso';
@@ -5900,7 +5900,8 @@ function createWallThermalNodes(plantState: PlantState, state: SimulationState):
           const w = comp.width ?? 20, l = comp.length ?? 20, h = comp.height;
           area = 2 * (w + l) * h + 2 * w * l;
         }
-        thickness = comp.wallThickness;
+        // The wall its rating sizes (wall-sizing.ts buildingWalls)
+        thickness = buildingWalls(buildingSpecOf(comp), comp.pressureRating ?? 0).wall;
         break;
       }
       case 'tank': {
@@ -5952,10 +5953,11 @@ function createWallThermalNodes(plantState: PlantState, state: SimulationState):
       // starting temperature, so a cold shield building and a hot one no
       // longer get the same mixture numbers.
       //
-      // steelFraction is still optional on BuildingComponent here (xenergy's
-      // building-wall rework, which makes it required, is not on master), so
-      // the 5% default master already used is kept.
-      const steelFrac = comp.steelFraction ?? 0.05;
+      // steelFraction is required on BuildingComponent, so there is no default
+      // to fall back on here - buildingSpecOf() is the one place that refuses
+      // a building without it, loudly, and every path into this node has gone
+      // through the factory's building handling first.
+      const steelFrac = comp.steelFraction;
       const effThickness = Math.min(thickness, 0.1);
       const steelRho = steelFrac * SOLID_DENSITY['carbon-steel'];
       const concreteRho = (1 - steelFrac) * SOLID_DENSITY['concrete'];
@@ -6169,7 +6171,7 @@ function createRadiantSurfaceConnections(plantState: PlantState, state: Simulati
         break;
       case 'building':
         facingRadius = facingComp.shape === 'cylinder'
-          ? facingComp.diameter / 2 + (facingComp.wallThickness ?? 0)
+          ? facingComp.diameter / 2 + buildingWalls(buildingSpecOf(facingComp), facingComp.pressureRating ?? 0).wall
           : undefined;
         break;
     }
@@ -7312,9 +7314,17 @@ function initializeBurstStates(
 
       // Calculate collapse pressure from geometry
       const wall = componentWall(component, pressureRating);
-      const burstPressure = wall
+      let burstPressure = wall
         ? wallBurstPressure(wall.innerDiameter, wall.thickness, material, strengthFactor)
         : ratedWallBurst;
+      if (component.type === 'building') {
+        // Its steel at ultimate, in the form it is built in (rebar or plate).
+        // A building is not a pressure vessel: wallBurstPressure above would
+        // have read the single-material hoop formula, which a composite
+        // cracked-section wall is not.
+        const spec = buildingSpecOf(component);
+        burstPressure = buildingBurstPressure(spec, buildingWalls(spec, pressureRating), strengthFactor);
+      }
       // Buckling cannot be computed without t/D - that is not a modelling
       // choice, it is what the Windenburg-Trilling and long-cylinder forms are
       // made of - so a component the factory could not size a wall for keeps
