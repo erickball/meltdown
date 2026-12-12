@@ -538,6 +538,10 @@ export interface FlowNode {
      * Absent on the first step, where the pin falls back to H_TUBE_STEAM.
      */
     hSteamFilm?: number;
+    /** W/m2-K - the economizer's tube-side liquid film from the last duty
+     *  pass, carried for the same reason as hSteamFilm above and falling back
+     *  to H_TUBE_LIQUID on the first step. */
+    hLiquidFilm?: number;
     lastEval?: {
       P: number;
       /** Pa per kg - the partition pressure's response to added mass, from a

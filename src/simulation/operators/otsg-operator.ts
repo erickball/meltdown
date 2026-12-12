@@ -62,6 +62,7 @@ import { solveMixtureState } from '../mixture-properties';
 // seeding and this operator's duties use the same numbers by construction.
 import { H_TUBE_LIQUID, H_TUBE_BOILING, H_TUBE_STEAM, H_TUBE_NATURAL } from '../otsg';
 import { tubeSideFilm } from '../steam-transport';
+import { liquidSpecificHeat } from '../water-properties';
 
 /**
  * The WATER's own state inside a tube node: its partial pressure and its
@@ -482,6 +483,72 @@ function pinSteamFilmConductance(node: FlowNode): number {
   return (cfg.hSteamFilm ?? H_TUBE_STEAM) * cfg.heatArea;
 }
 
+/**
+ * Tube-side liquid film conductance for a bundle's economizer (W/K) - what
+ * used to be the flat `H_TUBE_LIQUID * heatArea`.
+ *
+ * Dittus-Boelter on the section's own state and the bore it actually occupies,
+ * the same correlation and the same helper the superheat section uses
+ * (steam-transport.ts tubeSideFilm). The economizer sits at the FEED end, so
+ * the bore is read over the bottom of the tube - the opposite end from the
+ * steam film, and on a stepped tube a different bore.
+ *
+ * WHY, GIVEN IT BARELY MOVES THE STEADY STATE. Measured on the Xe-100 at the
+ * design point, raising this film from 4000 to 25000 W/m2-K moves the settled
+ * section split by 0.2 points of length and the steam temperature by 2.5 K:
+ * the shell-side helium is the controlling resistance, as the constants'
+ * comment always said. Two things still make the correlation worth having:
+ *
+ *  - It is what stops the pressure loop hunting. At 4000 the main steam
+ *    pressure oscillated 165.25-166.58 bar; at 25000 it sat on its 165.000 bar
+ *    setpoint to three decimals. The film sets how fast the economizer answers
+ *    its wall, so it decides whether ctl-msp-1 can hold its setpoint, even
+ *    where it does not decide where the setpoint lands.
+ *  - "The shell dominates" is true of THIS plant at THIS point, not of every
+ *    plant a sandbox can build. A constant that happens not to matter at one
+ *    operating point is still a constant waiting to be wrong at another - a
+ *    stagnant tube, a depressurized one, a bundle with ten times the flow.
+ *
+ * Falls back to the constant where there is no economizer to describe (no
+ * length, or nothing flowing), where the conductance is unused anyway.
+ */
+export function otsgLiquidFilmConductance(
+  node: FlowNode, ev: OtsgEval, WLiquid: number,
+): number {
+  const cfg = node.otsg!;
+  const s1 = ev.sections[0];
+  if (!(s1.lengthFrac > 0) || !(Math.abs(WLiquid) > 0) || !(s1.vBar > 0)) {
+    return H_TUBE_LIQUID * cfg.heatArea;
+  }
+  // The bore over the span the economizer occupies - the bottom of the tube,
+  // the feed end. One bore over the whole tube here, as for the steam end; see
+  // otsgSteamFilmConductance for why the per-elevation form is absent.
+  const boreAvg = node.hydraulicDiameter;
+  const bore = boreAvg;
+  if (!(bore > 0) || !(boreAvg > 0) || !(node.flowArea > 0)) {
+    return H_TUBE_LIQUID * cfg.heatArea;
+  }
+  const flowArea = node.flowArea * (bore / boreAvg) * (bore / boreAvg);
+  const G = Math.abs(WLiquid) / flowArea;
+  const rho = 1 / s1.vBar;
+  // c_p off the saturated-liquid curve the tables already carry
+  // (liquidSpecificHeat): 4.18 kJ/kg-K across most of the range and climbing
+  // steeply near the dome, which one constant cannot cover. tubeSideFilm takes
+  // the viscosity and conductivity from IAPWS on this section's own (T, rho),
+  // so the compressed liquid is priced as compressed.
+  const h = tubeSideFilm(s1.T, rho, liquidSpecificHeat(s1.T), G, bore);
+  if (!(h > 0)) return H_TUBE_LIQUID * cfg.heatArea;
+  cfg.hLiquidFilm = h;   // for the next step's wall pin, which precedes the eval
+  return h * cfg.heatArea;
+}
+
+/** The economizer film conductance (W/K) the wall pin should close on: the
+ *  last duty pass's film, or the old constant before there has been one. */
+function pinLiquidFilmConductance(node: FlowNode): number {
+  const cfg = node.otsg!;
+  return (cfg.hLiquidFilm ?? H_TUBE_LIQUID) * cfg.heatArea;
+}
+
 /** The wall pin for a bundle - the closure information the totals cannot
  *  supply (see evaluateOtsgPartition): the superheat section's temperature,
  *  and the economizer profile's shape. Built from the bundle's own metal, its
@@ -489,13 +556,12 @@ function pinSteamFilmConductance(node: FlowNode): number {
 export function otsgWallPin(
   state: SimulationState, node: FlowNode, flows: OtsgFlows,
 ): OtsgWallPin {
-  const cfg = node.otsg!;
   return {
     zoneTemps: otsgZoneTemps(state, node),
     hA3Full: pinSteamFilmConductance(node),
     WSteam: Math.max(0, flows.WSteamOut),
     steamNozzles: flows.steamNozzles,
-    hA1Full: H_TUBE_LIQUID * cfg.heatArea,
+    hA1Full: pinLiquidFilmConductance(node),
     liquidNozzles: flows.slugNozzles,
   };
 }
@@ -942,7 +1008,7 @@ export function evaluateOtsgSections(
       { m1: cfg.m1, U1: cfg.U1, uFRef: cfg.uFRef },
       { tubeVolume: node.volume, tubeLength: 1, heatArea: cfg.heatArea },
       { zoneTemps: otsgZoneTemps(state, node), hA3Full: pinSteamFilmConductance(node), WSteam: 0,
-        hA1Full: H_TUBE_LIQUID * cfg.heatArea },
+        hA1Full: pinLiquidFilmConductance(node) },
       PStart);
     cfg.lastEval = publishedEval(ev0, 0);
   }
@@ -1038,6 +1104,10 @@ export function otsgWaterSideDuties(
    *  the real film; the default is the old flat constant, kept so the pure
    *  callers (unit tests, probes) still work without a node. */
   hA3Full = H_TUBE_STEAM * heatArea,
+  /** W/K - the economizer's liquid-film conductance. Callers that hold the
+   *  bundle's node pass otsgLiquidFilmConductance(node, ev, W); the default is
+   *  the old flat constant, kept for the pure callers exactly as hA3Full is. */
+  hA1Full = H_TUBE_LIQUID * heatArea,
 ): { Q1: number; Q2: number; Q3: number; TFeedIn: number; zoneQ: number[]; zoneQ2: number[]; zoneQ3: number[] } {
   const N = zoneTemps.length;
   const ov = otsgZoneOverlaps(
@@ -1062,7 +1132,7 @@ export function otsgWaterSideDuties(
   let Q1 = 0;
   {
     const { transit } = marchLiquidStreams(zoneTemps, ov.map(o => o[0]),
-      H_TUBE_LIQUID * heatArea, flows.slugNozzles, ev.sections[0].T, ev.sat.T, ev.P);
+      hA1Full, flows.slugNozzles, ev.sections[0].T, ev.sat.T, ev.P);
     for (let k = 0; k < N; k++) {
       if (!(ov[k][0] > 0)) continue;
       const q = H_TUBE_NATURAL * heatArea * ov[k][0] * (zoneTemps[k] - ev.sections[0].T) + transit[k];
@@ -1388,7 +1458,8 @@ export class OtsgRateOperator implements RateOperator {
       // which is built before the next step's eval exists.
       const { Q1, Q2, Q3, zoneQ, zoneQ2, zoneQ3 } = otsgWaterSideDuties(
         ev, flows, zoneT, cfg.heatArea,
-        otsgSteamFilmConductance(node, ev, flows.WSteamOut));
+        otsgSteamFilmConductance(node, ev, flows.WSteamOut),
+        otsgLiquidFilmConductance(node, ev, flows.WFeed));
       // A tube stamped for this step (stampStiffOtsgTubes) takes its boiling
       // + superheat exchange as the step's constant zone duties instead of
       // the live Q2 + Q3; before completeStiffOtsgTubes has set them (the
