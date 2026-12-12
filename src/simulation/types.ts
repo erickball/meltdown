@@ -1489,6 +1489,15 @@ export interface CheckValveState {
 export interface SimulationConfig {
   // Pressure model for liquid phase
   pressureModel: 'hybrid' | 'pure-triangulation';
+  /**
+   * How many nested shells a spilled-pebble heap is divided into. Here rather
+   * than as a constant in pebble-spill.ts so that it can be VARIED: the right
+   * number is whatever the temperature profile has stopped moving at, and the
+   * only way to know that is to build the same pile at several values and
+   * look (check-heap-shells does exactly that). The oxidant reach does not
+   * depend on it at all - that integral is done analytically per shell.
+   */
+  heapShellCount: number;
 }
 
 // Global simulation configuration (can be modified at runtime)
@@ -1497,7 +1506,15 @@ export const simulationConfig: SimulationConfig = {
   // The 'hybrid' model is OBSOLETE - it was an attempt to use bulk modulus for pressure
   // feedback but the implementation in FluidStateConstraintOperator was broken and never
   // properly matched FluidStateUpdateOperator. Use pure-triangulation for accurate physics.
-  pressureModel: 'pure-triangulation'
+  pressureModel: 'pure-triangulation',
+  // Set from the convergence study in check-heap-shells, not guessed. The peak
+  // temperature of a relaxed 40 t pile converges at first order - each
+  // doubling of the count halves the remaining error (8.7 K from 2 to 4
+  // shells, 4.7 from 4 to 8, 2.5 from 8 to 16) - so 8 shells sits about 2.5 K
+  // from the 16-shell answer and ~5 K from the extrapolated limit, on a 72 K
+  // centre-to-surface rise. Going finer costs thermal nodes for a fraction of
+  // a percent.
+  heapShellCount: 8,
 };
 
 // ============================================================================

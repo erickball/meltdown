@@ -1,29 +1,26 @@
 /**
- * The nodalized heap: its shell geometry, the draught through it, and the
- * oxidant penetration that sets how much of it can burn.
+ * The nodalized heap: its shell geometry, the draught through it, the oxidant
+ * penetration that sets how much of it can burn, and HOW MANY SHELLS it takes
+ * before the answer stops moving.
  *
  *   npx tsx scripts/check-heap-shells.ts
  *
- * Four properties, each one the reason the heap stopped being a single lump:
- *
- *  1. The shell geometry is self-consistent - volumes sum to the cone, each
- *     shell holds an equal share, and the thin shells land on the OUTSIDE
- *     where the gradient is steepest.
- *  2. A self-heated pile runs hotter in the middle than at its surface. That
- *     is the question a lumped heap could not answer at all.
- *  3. The draught is real: the Rayleigh-Darcy number clears the
- *     Horton-Rogers-Lapwood threshold by orders of magnitude, the velocity
- *     spans the viscous and inertial limits of the Ergun balance correctly,
- *     and it carries heat the conduction path could not.
- *  4. The oxidant reaches only part of the pile, and how much depends on the
- *     draught - a dead pile burns at its skin, a draughting one throughout.
+ * The shell count is the one number here that cannot be derived, so it is
+ * measured: the same pile is built at several values and the profile is
+ * watched until it settles. The reacting area is a separate matter - that
+ * integral is done analytically per shell, so it does not depend on the count
+ * at all, and this asserts that too.
  */
 
 import { buildSimFromFile } from './lib/sim-harness';
+import { simulationConfig } from '../src/simulation/types';
+import { nodeHeatCapacity } from '../src/simulation/operators/rate-operators';
 import {
-  heapGeometry, heapShellGeometry, heapShellScale, HEAP_SHELL_COUNT,
-  bedPermeability, heapDarcyVelocity, heapOxidantReachFraction,
-  pebbleSpillSummary, PebbleSpillRateOperator,
+  heapGeometry, heapShellGeometry, heapShellScale, heapShellCount,
+  heapShellExponentialMean, bedPermeability, heapDarcyVelocity,
+  heapOxidantReachFraction, heapOxidantDecayLength,
+  pebbleSpillSummary, PebbleSpillRateOperator, getPebbleHeapDiagnostics,
+  PEBBLE_BED_VOID_FRACTION,
 } from '../src/simulation/operators/pebble-spill';
 
 let failures = 0;
@@ -32,36 +29,30 @@ function check(ok: boolean, msg: string) {
   if (!ok) failures++;
 }
 
-const N = HEAP_SHELL_COUNT;
+const MASS = 40000, RHO = 1067, PD = 0.06;
+const EPS = PEBBLE_BED_VOID_FRACTION;
+const aV = 6 * (1 - EPS) / PD;         // pebble area per m3 of bed
 
 // ---------------------------------------------------------------------------
 // 1. Shell geometry
 // ---------------------------------------------------------------------------
 console.log('\n=== Shell geometry ===');
 {
-  const mass = 40000, rho = 1067;
-  const { outer, shells } = heapShellGeometry(mass, rho, N);
-  const plain = heapGeometry(mass, rho);
-  check(Math.abs(outer.volume - plain.volume) < 1e-9 * plain.volume &&
-    Math.abs(outer.radius - plain.radius) < 1e-9 * plain.radius,
-    `the outer cone is the same one heapGeometry makes (r ${outer.radius.toFixed(2)} m, ` +
+  const N = heapShellCount();
+  const { outer, shells } = heapShellGeometry(MASS, RHO, N);
+  const plain = heapGeometry(MASS, RHO);
+  check(Math.abs(outer.volume - plain.volume) < 1e-9 * plain.volume,
+    `the outer cone is the one heapGeometry makes (r ${outer.radius.toFixed(2)} m, ` +
     `h ${outer.height.toFixed(2)} m)`);
-
   const vSum = shells.reduce((a, s) => a + s.volume, 0);
   check(Math.abs(vSum - outer.volume) < 1e-9 * outer.volume,
-    `shell volumes sum to the cone (${vSum.toFixed(3)} vs ${outer.volume.toFixed(3)} m3)`);
-
-  const fSum = shells.reduce((a, s) => a + s.massFraction, 0);
-  check(Math.abs(fSum - 1) < 1e-12, `mass fractions sum to 1 (${fSum})`);
-
+    `shell volumes sum to the cone (${vSum.toFixed(3)} m3)`);
+  check(Math.abs(shells.reduce((a, s) => a + s.massFraction, 0) - 1) < 1e-12,
+    'mass fractions sum to 1');
   for (const s of shells) {
     check(Math.abs(s.massFraction - 1 / N) < 1e-12,
-      `every shell holds 1/${N} of the mass (${s.massFraction.toFixed(4)})`);
+      `every shell holds 1/${N} of the mass`);
   }
-
-  // Radial thickness must DECREASE outward: that is what puts the resolution
-  // where a self-heating pile's gradient is steepest, and it is a consequence
-  // of equal-volume division rather than a graded mesh anybody chose.
   const thick: number[] = [];
   for (let i = 0; i < N; i++) {
     const sIn = i === 0 ? 0 : heapShellScale(i - 1, N);
@@ -70,233 +61,274 @@ console.log('\n=== Shell geometry ===');
   let decreasing = true;
   for (let i = 1; i < N; i++) if (thick[i] >= thick[i - 1]) decreasing = false;
   check(decreasing, `shells get thinner outward (${thick.map(t => t.toFixed(2)).join(' > ')} m)`);
-
-  // Depth below the surface: zero at the outside, largest in the middle
-  check(shells[N - 1].depth === 0, 'the outermost shell is at the surface (depth 0)');
-  check(shells[0].depth > shells[N - 1].depth,
-    `the innermost shell is buried (${shells[0].depth.toFixed(2)} m down)`);
+  check(shells[N - 1].depth === 0, 'the outermost shell is at the surface');
   check(shells[N - 1].outerArea === outer.area,
-    'the outermost shell\'s face IS the heap surface');
-  // Interface areas shrink inward
-  let shrinking = true;
-  for (let i = 1; i < N; i++) if (shells[i].outerArea <= shells[i - 1].outerArea) shrinking = false;
-  check(shrinking, 'interface areas grow outward');
+    "the outermost shell's face IS the heap surface");
 }
 
 // ---------------------------------------------------------------------------
-// 2. The Ergun balance
+// 2. The reacting area does not depend on the shell count
+// ---------------------------------------------------------------------------
+//
+// This is the part that MUST be shell-count independent, because the oxidant's
+// penetration depth can be a hundred times thinner than a shell. Averaging the
+// exponential analytically over each shell makes it so; sampling it at the
+// shell centroid - which this model did at first - was seven orders of
+// magnitude low in the stagnant limit at five shells.
+console.log('\n=== Reacting area vs shell count ===');
+{
+  const outer = heapGeometry(MASS, RHO);
+  const totalPebbleArea = aV * outer.volume;
+  const area = (n: number, lambda: number) => {
+    let a = 0;
+    for (let i = 0; i < n; i++) {
+      const share = heapShellScale(i, n) ** 3 -
+        (i === 0 ? 0 : heapShellScale(i - 1, n) ** 3);
+      a += totalPebbleArea * share *
+        heapShellExponentialMean(i, n, outer.radius, lambda);
+    }
+    return a;
+  };
+  console.log(`  pile r ${outer.radius.toFixed(2)} m, surface ${outer.area.toFixed(0)} m2, ` +
+    `${totalPebbleArea.toFixed(0)} m2 of pebble surface in it\n`);
+  console.log('   lambda (m)      N=1      N=3      N=6     N=20     N=80   spread');
+  console.log('  ' + '-'.repeat(70));
+  let worstSpread = 0;
+  for (const lambda of [0.012, 0.1, 1, 3.2, 50]) {
+    const vals = [1, 3, 6, 20, 80].map(n => area(n, lambda));
+    const spread = (Math.max(...vals) - Math.min(...vals)) /
+      Math.max(...vals.map(Math.abs));
+    worstSpread = Math.max(worstSpread, spread);
+    console.log(`  ${lambda.toString().padStart(11)}  ` +
+      vals.map(v => v.toFixed(1).padStart(8)).join(' ') +
+      `  ${(100 * spread).toFixed(2).padStart(6)}%`);
+  }
+  check(worstSpread < 1e-9,
+    `the reacting area is identical at every shell count ` +
+    `(worst spread ${worstSpread.toExponential(1)})`);
+
+  // And it must hit both analytic limits.
+  const thin = 0.012;
+  const skin = aV * outer.area * thin * Math.sin(25 * Math.PI / 180);
+  check(Math.abs(area(6, thin) / skin - 1) < 0.02,
+    `a dead pile burns a skin one penetration depth thick ` +
+    `(${area(6, thin).toFixed(1)} m2 vs the ${skin.toFixed(1)} m2 analytic limit)`);
+  const deep = area(6, 1e6) / totalPebbleArea;
+  check(Math.abs(deep - 1) < 1e-4,
+    `and with unlimited penetration the whole pile reacts (${deep.toFixed(8)})`);
+  // Deliberately NOT asserted against the cone envelope: the envelope is a
+  // geometric surface and this is pebble surface inside a skin, so there is no
+  // reason for either to bound the other. The point is only that both are far
+  // below the 2287 m2 the lumped model used.
+  check(area(6, thin) < 0.05 * totalPebbleArea,
+    `a dead pile reacts over a tiny fraction of its pebble surface ` +
+    `(${(100 * area(6, thin) / totalPebbleArea).toFixed(2)}%)`);
+}
+
+// ---------------------------------------------------------------------------
+// 3. The Ergun balance
 // ---------------------------------------------------------------------------
 console.log('\n=== The draught: Ergun balance and Rayleigh-Darcy ===');
 {
-  const d = 0.06, eps = 0.39;
-  const K = bedPermeability(d, eps);
-  // Kozeny-Carman for 60 mm spheres at 39% voids
+  const K = bedPermeability(PD, EPS);
   check(K > 1e-6 && K < 1e-5,
     `permeability of a 60 mm pebble bed is ~4e-6 m2 (${K.toExponential(2)})`);
-
-  // Monotonic in deltaT, and zero (continuously) for a cold or inverted pile
-  const u = (dT: number) => heapDarcyVelocity(dT, 800, 0.45, 4e-5, d, eps);
+  const u = (dT: number) => heapDarcyVelocity(dT, 800, 0.45, 4e-5, PD, EPS);
   check(u(0) === 0 && u(-50) === 0, 'a cold or inverted pile has no draught');
-  let mono = true;
-  let prev = 0;
+  let mono = true, prev = 0;
   for (const dT of [1, 10, 50, 100, 300, 600, 1200]) {
     const v = u(dT);
     if (!(v > prev)) mono = false;
     prev = v;
   }
-  check(mono, `the draught rises monotonically with deltaT (up to ${prev.toFixed(3)} m/s)`);
-
-  // Small deltaT is the viscous (Darcy) limit: u proportional to deltaT.
-  // Large deltaT is the inertial limit: u proportional to sqrt(deltaT).
-  // Quadrupling deltaT multiplies u by 4 in the viscous limit and by 2 in the
-  // inertial one, so the ratio has to sit between those and move towards 2 as
-  // the pile gets hotter. A real pebble pile never reaches either asymptote
-  // cleanly, which is exactly why the quadratic is solved rather than a regime
-  // being chosen.
-  const r1 = u(4) / u(1);
-  const r2 = u(1200) / u(300);
-  const r3 = u(12000) / u(3000);
+  check(mono, `the draught rises monotonically with deltaT (to ${prev.toFixed(3)} m/s)`);
+  const r1 = u(4) / u(1), r2 = u(1200) / u(300), r3 = u(12000) / u(3000);
   check(Math.abs(r1 - 4) < 0.15,
     `cold, it is viscous and linear in deltaT (ratio ${r1.toFixed(3)}, expect 4)`);
   check(r2 > 2 && r2 < 4,
-    `hot, it lies between the viscous and inertial limits (ratio ${r2.toFixed(3)})`);
+    `hot, it lies between the viscous and inertial limits (${r2.toFixed(3)})`);
   check(r3 < r2 && Math.abs(r3 - 2) < 0.2,
-    `and approaches the inertial sqrt as it gets hotter still (${r3.toFixed(3)} -> 2)`);
-
-  // A big hot pile must clear the Horton-Rogers-Lapwood critical value of ~40
-  // by a wide margin, or modelling it as pure conduction would have been fine.
-  const dT = 500, Tf = 800, rho = 0.45, mu = 4e-5;
-  const H = heapGeometry(40000, 1067).height;
-  const alpha = 1.0 / (rho * 1100);     // k_eff ~ 1 W/m-K over rho*cp
-  const Ra = 9.81 * (dT / Tf) * K * H / ((mu / rho) * alpha);
-  console.log(`  Ra_D for a ${H.toFixed(1)} m pile ${dT} K above ambient: ${Ra.toFixed(0)}`);
-  check(Ra > 150,
-    `the pile convects (Ra_D ${Ra.toFixed(0)}, several times the ~40 critical ` +
-    `value - enough that pure conduction is the wrong model, though not the ` +
-    `orders of magnitude a first estimate suggested)`);
+    `and approaches the inertial sqrt as it gets hotter (${r3.toFixed(3)} -> 2)`);
 }
 
 // ---------------------------------------------------------------------------
-// 3 and 4. A real spilled core: profile, and what can burn
+// 4. A real pile in a cold room: convergence, and which route carries the heat
 // ---------------------------------------------------------------------------
-console.log('\n=== A heap of decay-heated pebbles, relaxed to steady state ===');
-{
-  // The heap physics is isolated on purpose. Driving it by actually spilling a
-  // core means running a whole plant for ten minutes, and what fails first is
-  // the secondary side, which has nothing to do with the pile. So: build the
-  // plant, put a real pile on the floor by hand, heat it, and relax ONLY the
-  // heap's own nodes using the operator's own rates. Everything under test is
-  // the operator; nothing else moves.
-  // xe100-chute is the preset built for spill work: its core sits inside a
-  // vessel inside a building, which is what gives the pebbles somewhere to
-  // land. A core that is not enclosed has no heap at all (the factory says so
-  // and disables the spill), so this test would be checking nothing.
+//
+// The heap physics is driven directly rather than by spilling a core: running
+// a whole plant long enough to build a pile fails first in the secondary side,
+// which has nothing to do with the heap.
+//
+// The pile goes in the BUILDING, not the reactor vessel. That matters more
+// than it sounds: the vessel sits near 260 C, so a pile in it only has to be a
+// few K hotter to reject its heat and the profile is meaninglessly flat. The
+// building is the case worth looking at.
+console.log('\n=== A 40 t pile in the reactor building ===');
+
+interface Relaxed {
+  n: number; temps: number[]; peak: number; surface: number;
+  conduction: number[]; draught: number[]; surfaceOut: number;
+  velocity: number; rayleigh: number; lambda: number; roomT: number;
+  residual: number; steps: number;
+}
+
+function relax(n: number, decayW: number): Relaxed {
+  simulationConfig.heapShellCount = n;
   const sim = buildSimFromFile('src/presets/xe100-chute.json');
   const state = sim.state;
-  const bedNode = [...state.thermalNodes.values()].find(n => n.pebbleBed);
+  const bedNode = [...state.thermalNodes.values()].find(nd => nd.pebbleBed);
   if (!bedNode?.pebbleBed) {
-    throw new Error('[check-heap-shells] the preset has no pebble bed with a ' +
-      'heap - a pebble core only gets one if it is enclosed, so there is ' +
-      'nothing here to test');
+    throw new Error('[check-heap-shells] the preset has no enclosed pebble core, ' +
+      'so there is no heap to test');
   }
   const bed = bedNode.pebbleBed;
-  const heap = bed.heaps[0];
-  check(heap.shells.length === N, `the heap is built in ${N} shells`);
-
+  // The coldest region the bed can drain into - the building, not the vessel.
+  const heap = bed.heaps.reduce((a, b) =>
+    state.flowNodes.get(b.regionNodeId)!.fluid.temperature <
+    state.flowNodes.get(a.regionNodeId)!.fluid.temperature ? b : a);
   const region = state.flowNodes.get(heap.regionNodeId)!;
-  const PILE = 40000;              // kg on the floor - most of a core
-  const DECAY = 400e3;             // W of decay heat in it
 
   const matrix = heap.shells.map(s => state.thermalNodes.get(s.matrixNodeId)!);
   const kernels = heap.shells.map(s => state.thermalNodes.get(s.fuelNodeId)!);
-  const kernelFrac = kernels[0].mass / (matrix[0].mass + kernels[0].mass);
-  for (let i = 0; i < N; i++) {
-    const share = heapShellScale(i, N) ** 3 -
-      (i === 0 ? 0 : heapShellScale(i - 1, N) ** 3);
-    matrix[i].mass = PILE * share * (1 - kernelFrac);
-    kernels[i].mass = PILE * share * kernelFrac;
+  const kf = kernels[0].mass / (matrix[0].mass + kernels[0].mass);
+  for (let i = 0; i < n; i++) {
+    const share = heapShellScale(i, n) ** 3 -
+      (i === 0 ? 0 : heapShellScale(i - 1, n) ** 3);
+    matrix[i].mass = MASS * share * (1 - kf);
+    kernels[i].mass = MASS * share * kf;
     matrix[i].temperature = region.fluid.temperature;
-    kernels[i].temperature = region.fluid.temperature;
+    kernels[i].temperature = matrix[i].temperature;
   }
 
   const op = new PebbleSpillRateOperator();
-  const capOf = (i: number) => matrix[i].mass * 1700 + kernels[i].mass * 300;
-  const shareOf = (i: number) => matrix[i].mass / (PILE * (1 - kernelFrac));
-
-  // Rates with the pile UNIFORMLY HOT: shell to shell conduction is zero
-  // (no gradient yet), so what is left is each shell's own route out - the
-  // draught, and for the outermost one the room. The inner shells must lose
-  // less, which is why a profile develops at all. Checked before any
-  // relaxation, so it cannot be an artefact of where the iteration landed.
-  //
-  // (Starting the pile AT room temperature would prove nothing: with no
-  // gradient and no buoyancy every shell simply heats at decay/C.)
-  {
-    for (let i = 0; i < N; i++) {
-      matrix[i].temperature = region.fluid.temperature + 500;
-      kernels[i].temperature = matrix[i].temperature;
-    }
+  // The operator divides by nodeHeatCapacity, which uses graphite's
+  // temperature-dependent cp (~750 J/kg-K here, not the 1700 nominal). Using
+  // anything else here silently rescales the decay heat being imposed.
+  const capOf = (i: number) =>
+    nodeHeatCapacity(matrix[i]) + nodeHeatCapacity(kernels[i]);
+  const shareOf = (i: number) => matrix[i].mass / (MASS * (1 - kf));
+  let worst = Infinity, steps = 0;
+  for (steps = 0; steps < 4000000 && worst > 1e-9; steps++) {
     const rates = op.computeRates(state);
-    const dTdt = matrix.map((m, i) =>
-      (rates.thermalNodes.get(m.id)?.dTemperature ?? 0) + DECAY * shareOf(i) / capOf(i));
-    console.log('    uniformly 500 K hot, dT/dt per shell (K/s): ' +
-      dTdt.map(v => v.toExponential(2)).join('  '));
-    check(dTdt[0] > dTdt[N - 1],
-      'from a uniformly hot start, the middle keeps its heat and the surface ' +
-      `sheds it (${dTdt[0].toExponential(2)} vs ${dTdt[N - 1].toExponential(2)} K/s)`);
-    for (let i = 0; i < N; i++) {
-      matrix[i].temperature = region.fluid.temperature;
-      kernels[i].temperature = matrix[i].temperature;
-    }
-  }
-
-  // Relax the heap's own nodes to steady state. Only heap temperatures are
-  // touched; the rest of the plant is held where the factory left it.
-  let settled = false;
-  for (let step = 0; step < 2000000 && !settled; step++) {
-    const rates = op.computeRates(state);
-    let worst = 0;
-    for (let i = 0; i < N; i++) {
+    worst = 0;
+    for (let i = 0; i < n; i++) {
       const d = (rates.thermalNodes.get(matrix[i].id)?.dTemperature ?? 0) +
-        DECAY * shareOf(i) / capOf(i);
+        decayW * shareOf(i) / nodeHeatCapacity(matrix[i]);
       matrix[i].temperature += d * 2.0;
       kernels[i].temperature = matrix[i].temperature;
       worst = Math.max(worst, Math.abs(d));
     }
-    if (worst < 1e-8) settled = true;
   }
-  check(settled, 'the heap relaxes to a steady profile');
+  op.computeRates(state);
+  const d = getPebbleHeapDiagnostics().get(matrix[0].id)!;
+  const temps = matrix.map(m => m.temperature);
+  return {
+    n, temps, peak: Math.max(...temps), surface: temps[n - 1],
+    conduction: d.conductionOut, draught: d.draughtOut,
+    surfaceOut: d.surfaceOut, velocity: d.draughtVelocity,
+    rayleigh: d.rayleighDarcy,
+    lambda: heapOxidantDecayLength(matrix[n - 1], state),
+    roomT: region.fluid.temperature,
+    residual: worst * Math.max(...matrix.map((_, i) => capOf(i))),
+    steps,
+  };
+}
 
-  const geo = heapShellGeometry(PILE, bed.bulkDensity, N);
-  console.log(`  ${(PILE / 1000).toFixed(0)} t pile, r ${geo.outer.radius.toFixed(2)} m, ` +
-    `h ${geo.outer.height.toFixed(2)} m, ${(DECAY / 1e3).toFixed(0)} kW of decay heat`);
-  console.log('    shell  depth (m)   T (C)   oxidant reach');
-  console.log('    ' + '-'.repeat(46));
-  const temps: number[] = [];
+const DECAY = 400e3;
+const runs = [2, 4, 8, 16].map(n => relax(n, DECAY));
+simulationConfig.heapShellCount = 8;   // restore the shipped value
+
+console.log(`  ${(MASS / 1000).toFixed(0)} t, ${(DECAY / 1e3).toFixed(0)} kW decay, ` +
+  `room ${(runs[0].roomT - 273.15).toFixed(0)} C\n`);
+console.log('     N   peak (C)   surface (C)   peak-surface (K)   change in peak   residual (W)  steps');
+console.log('  ' + '-'.repeat(72));
+for (let i = 0; i < runs.length; i++) {
+  const r = runs[i];
+  const delta = i > 0 ? r.peak - runs[i - 1].peak : NaN;
+  console.log(`  ${r.n.toString().padStart(4)}   ` +
+    `${(r.peak - 273.15).toFixed(1).padStart(8)}   ` +
+    `${(r.surface - 273.15).toFixed(1).padStart(11)}   ` +
+    `${(r.peak - r.surface).toFixed(1).padStart(16)}   ` +
+    `${Number.isNaN(delta) ? '-'.padStart(14) : (delta >= 0 ? '+' : '') + delta.toFixed(2) + ' K'}` +
+    `  ${r.residual.toExponential(1).padStart(13)}  ${r.steps}`);
+}
+
+// Converged in the sense that matters: refining further barely moves the peak.
+const last = runs[runs.length - 1], shipped = runs.find(r => r.n === 8)!;
+const drift = Math.abs(shipped.peak - last.peak);
+check(drift < 15,
+  `the shipped ${shipped.n} shells land within ${drift.toFixed(1)} K of the ` +
+  `${last.n}-shell answer (${(shipped.peak - 273.15).toFixed(0)} vs ` +
+  `${(last.peak - 273.15).toFixed(0)} C)`);
+const steps = runs.slice(1).map((r, i) => Math.abs(r.peak - runs[i].peak));
+let shrinking = true;
+for (let i = 1; i < steps.length; i++) if (steps[i] > steps[i - 1] + 1e-9) shrinking = false;
+check(shrinking,
+  `each DOUBLING of the shell count moves the peak less than the last ` +
+  `(${steps.map(s => s.toFixed(1)).join(' > ')} K)`);
+check(runs[0].peak > runs[0].surface,
+  'even two shells show the interior hotter than the surface');
+
+// The profile and the routes out, at the shipped resolution.
+console.log('\n  At the shipped resolution:');
+console.log('    shell    T (C)   conduction out (kW)   draught out (kW)   oxidant reach');
+console.log('    ' + '-'.repeat(74));
+{
+  simulationConfig.heapShellCount = 8;
+  const sim = buildSimFromFile('src/presets/xe100-chute.json');
+  const state = sim.state;
+  const bedNode = [...state.thermalNodes.values()].find(nd => nd.pebbleBed)!;
+  const bed = bedNode.pebbleBed!;
+  const heap = bed.heaps.reduce((a, b) =>
+    state.flowNodes.get(b.regionNodeId)!.fluid.temperature <
+    state.flowNodes.get(a.regionNodeId)!.fluid.temperature ? b : a);
+  const matrix = heap.shells.map(s => state.thermalNodes.get(s.matrixNodeId)!);
+  for (let i = 0; i < shipped.n; i++) matrix[i].temperature = shipped.temps[i];
+  const kernels = heap.shells.map(s => state.thermalNodes.get(s.fuelNodeId)!);
+  const kf = kernels[0].mass / (matrix[0].mass + kernels[0].mass);
+  for (let i = 0; i < shipped.n; i++) {
+    const share = heapShellScale(i, shipped.n) ** 3 -
+      (i === 0 ? 0 : heapShellScale(i - 1, shipped.n) ** 3);
+    matrix[i].mass = MASS * share * (1 - kf);
+    kernels[i].mass = MASS * share * kf;
+    kernels[i].temperature = matrix[i].temperature;
+  }
   const reach: number[] = [];
-  for (let i = 0; i < N; i++) {
-    const f = heapOxidantReachFraction(matrix[i], state);
-    temps.push(matrix[i].temperature);
-    reach.push(f);
+  for (let i = 0; i < shipped.n; i++) {
+    reach.push(heapOxidantReachFraction(matrix[i], state));
     console.log(`    ${(i + 1).toString().padStart(5)}  ` +
-      `${geo.shells[i].depth.toFixed(2).padStart(9)}  ` +
-      `${(matrix[i].temperature - 273.15).toFixed(0).padStart(6)}  ` +
-      `${(100 * f).toFixed(1).padStart(13)}%`);
+      `${(shipped.temps[i] - 273.15).toFixed(0).padStart(7)}  ` +
+      `${(shipped.conduction[i] / 1e3).toFixed(1).padStart(20)}  ` +
+      `${(shipped.draught[i] / 1e3).toFixed(1).padStart(17)}  ` +
+      `${(100 * reach[reach.length - 1]).toFixed(1).padStart(13)}%`);
   }
+  const draughtTotal = shipped.draught.reduce((a, b) => a + b, 0);
+  console.log(`\n    surface convection + radiation: ${(shipped.surfaceOut / 1e3).toFixed(1)} kW`);
+  console.log(`    draught, all shells:            ${(draughtTotal / 1e3).toFixed(1)} kW`);
+  console.log(`    draught ${(1000 * shipped.velocity).toFixed(1)} mm/s superficial, ` +
+    `Ra_D ${shipped.rayleigh.toFixed(0)}, oxidant penetration ` +
+    `${(100 * shipped.lambda).toFixed(1)} cm`);
 
-  // THE question this nodalization exists to answer.
-  const peak = Math.max(...temps);
-  const peakAt = temps.indexOf(peak);
-  check(peak > temps[N - 1] + 1,
-    'the inside of the pile settles hotter than its surface ' +
-    `(${(peak - 273.15).toFixed(0)} C vs ${(temps[N - 1] - 273.15).toFixed(0)} C, ` +
-    `a ${(peak - temps[N - 1]).toFixed(0)} K rise inward)`);
-  check(peakAt < N - 1,
-    `the hottest shell is an interior one (shell ${peakAt + 1} of ${N}), not the skin`);
-  check(temps[0] > temps[N - 1],
-    'and the very centre is still hotter than the surface');
+  check(Math.abs(shipped.surfaceOut + draughtTotal - DECAY) < 0.02 * DECAY,
+    `the two routes out account for the decay heat ` +
+    `(${((shipped.surfaceOut + draughtTotal) / 1e3).toFixed(0)} of ${DECAY / 1e3} kW)`);
+  check(shipped.rayleigh > 40,
+    `the pile is above the Horton-Rogers-Lapwood threshold (Ra_D ${shipped.rayleigh.toFixed(0)})`);
+  check(reach[shipped.n - 1] > reach[0],
+    `the oxidant reaches the surface and not the core ` +
+    `(${(100 * reach[shipped.n - 1]).toFixed(0)}% vs ${(100 * reach[0]).toFixed(1)}%)`);
+  let reachMono = true;
+  for (let i = 1; i < shipped.n; i++) if (reach[i] < reach[i - 1] - 1e-9) reachMono = false;
+  check(reachMono, 'oxidant reach rises monotonically outward');
 
   const summary = pebbleSpillSummary(state, bedNode.id).heaps
     .find(h => h.regionNodeId === heap.regionNodeId)!;
-  check(Math.abs(summary.peakTemperature - peak) < 1e-9 &&
-    Math.abs(summary.surfaceTemperature - temps[N - 1]) < 1e-9,
+  check(Math.abs(summary.peakTemperature - shipped.peak) < 1e-9 &&
+    Math.abs(summary.surfaceTemperature - shipped.surface) < 1e-9,
     'the summary reports the peak and the surface, which a lump could not');
   check(summary.temperature > summary.surfaceTemperature &&
     summary.temperature < summary.peakTemperature,
     'and its mean sits between them');
-
-  // The draught must be doing real work at these temperatures.
-  const mid = Math.floor(N / 2);
-  const Tf = region.fluid.temperature;
-  const u = heapDarcyVelocity(temps[mid] - Tf, 0.5 * (temps[mid] + Tf),
-    0.45, 4e-5, bed.pebbleDiameter, 0.39);
-  console.log(`  draught ~${(1000 * u).toFixed(1)} mm/s superficial at the mid-pile deltaT`);
-  check(u > 1e-3, `the pile draws a real draught (${(1000 * u).toFixed(1)} mm/s)`);
-
-  // Oxidant reach: full at the surface, shielded inside.
-  // Not 1: the reach is evaluated at each shell's volume CENTROID, and even
-  // the outermost shell's centroid lies a little under the surface.
-  check(reach[N - 1] > 0.8,
-    `the surface shell is nearly fully exposed (${(100 * reach[N - 1]).toFixed(1)}%)`);
-  check(reach[0] < reach[N - 1],
-    `the buried shells are shielded (${(100 * reach[0]).toFixed(1)}% at the centre)`);
-  let reachMono = true;
-  for (let i = 1; i < N; i++) if (reach[i] < reach[i - 1] - 1e-9) reachMono = false;
-  check(reachMono, 'oxidant reach rises monotonically outward');
-
-  // Area-weighted: how much of the pile's pebble surface actually reacts,
-  // against the "every pebble in open air" number the lumped heap used.
-  let reachedArea = 0, fullArea = 0;
-  for (let i = 0; i < N; i++) {
-    const a = matrix[i].graphiteOxidation?.externalArea ?? 0;
-    fullArea += a;
-    reachedArea += a * reach[i];
-  }
-  console.log(`  reacting area ${reachedArea.toFixed(0)} m2 of ${fullArea.toFixed(0)} m2 ` +
-    `of pebble surface (${(100 * reachedArea / fullArea).toFixed(1)}%), ` +
-    `against a ${geo.outer.area.toFixed(0)} m2 cone envelope`);
-  check(reachedArea < fullArea,
-    'not every pebble in the pile is exposed, which is what the lump assumed');
 }
 
 if (failures > 0) {

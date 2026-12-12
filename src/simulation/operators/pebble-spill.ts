@@ -52,12 +52,19 @@
  *   - and from EVERY shell, the buoyant draught the pile drives through
  *     itself (see BUOYANT GAS FLOW THROUGH THE PILE).
  *
- * The draught is what decides how a big pile behaves. On conduction alone a
- * few tens of tonnes of decay-heated pebbles cannot get their heat out and
- * the middle runs away; with the draught included the same pile is nearly
- * isothermal and only a few K hotter in the middle than at its surface,
- * because a permeable bed of 60 mm spheres ventilates itself far better than
- * it conducts. The same flow carries oxygen IN, which is what feeds the fire
+ * The draught is what decides how a big pile behaves, and it is not close:
+ * for a 40 t pile with 400 kW of decay heat in a 27 C building it carries
+ * 382 kW of the 400, against 18 kW leaving the surface by convection and
+ * radiation and essentially nothing crossing between shells by conduction. A
+ * permeable bed of 60 mm spheres ventilates itself far better than it
+ * conducts. What is left is a real gradient: the middle settles ~72 K above
+ * the surface, which is the number a lumped heap could not produce.
+ *
+ * How hot the SURROUNDINGS are decides this completely, which is worth
+ * knowing before reading any of these numbers. The same pile inside a
+ * reactor vessel sitting at 260 C has only a few K of gradient, because it
+ * barely has to work to reject its heat. The interesting case is the cold
+ * building. The same flow carries oxygen IN, which is what feeds the fire
  * (GraphiteOxidationRateOperator, against the room's oxygen) - and the
  * oxidant reaches only part of the pile, which is what
  * heapOxidantReachFraction works out.
@@ -79,7 +86,9 @@
  * the heap.
  */
 
-import { SimulationState, ConvectionConnection, ThermalNode, FlowNode } from '../types';
+import {
+  SimulationState, ConvectionConnection, ThermalNode, FlowNode, simulationConfig,
+} from '../types';
 import { RateOperator, StateRates, createZeroRates, ThermalNodeRates } from '../rk45-solver';
 import { nodeHeatCapacity, vaporWallHeatTransfer, liquidWallHeatTransfer, pieceFraction } from './rate-operators';
 import { nodeLiquidLevel } from './control-system';
@@ -157,12 +166,101 @@ export function heapGeometry(mass: number, bulkDensity: number): {
 // geometry depend on the filling history, and there is nothing in the model
 // to justify one over the other.
 
-/** How many shells a heap is divided into. */
-export const HEAP_SHELL_COUNT = 5;
+/**
+ * How many shells a heap is divided into. Lives in simulationConfig so the
+ * convergence study in check-heap-shells can vary it - a number like this is
+ * only justified by showing the answer has stopped moving.
+ */
+export function heapShellCount(): number {
+  return simulationConfig.heapShellCount;
+}
 
 /** The scale factor s = r/R at the OUTER face of shell `i` of `n`. */
 export function heapShellScale(i: number, n: number): number {
   return Math.cbrt((i + 1) / n);
+}
+
+// ---------------------------------------------------------------------------
+// Averaging an exponential over a shell
+// ---------------------------------------------------------------------------
+//
+// The oxidant's reach falls off as exp(-z/lambda) with depth, and lambda runs
+// from about a centimetre in a dead pile to metres in a draughting one. A
+// shell is tens of centimetres thick, so SAMPLING that exponential at the
+// shell's centroid is hopeless at the stagnant end: the outermost shell's
+// centroid sits ~0.2 m down, exp(-0.2/0.012) is about 1e-7, and the model
+// would say a dead pile does not burn at all when in fact a thin skin of it
+// does. No practical shell count fixes that - at 50 shells it is still 20%
+// low, and at 5 it is seven orders of magnitude low.
+//
+// So each shell's reach is the exact MEAN of the exponential over its volume.
+// With depth z = (1-s)R and dV = 3 s^2 V ds, the mean over s in [a, b] is
+//
+//   3 [ I(1-a) - I(1-b) ] / (b^3 - a^3),   I(t) = integral from 0 to t of
+//                                                 (1-tau)^2 e^(-beta tau) dtau
+//
+// with beta = R/lambda. Expanding (1-tau)^2 and integrating termwise,
+//
+//   I(t) = t phi1(beta t) - 2 t^2 phi2(beta t) + t^3 phi3(beta t)
+//
+// with the standard phi functions below. This is exact for every lambda, so
+// the total reacting AREA no longer depends on the shell count at all - which
+// is the only honest answer to "how many shells do you need" for that part of
+// the model.
+//
+// Both limits come out right: beta -> 0 gives a mean of 1, the whole pile
+// reacting; beta -> infinity gives a total reacting area of a_v V 3 lambda/R,
+// which is exactly a_v A_surface lambda sin(repose) - a skin one penetration
+// depth thick.
+
+/**
+ * Where the closed forms below lose more to cancellation than their series
+ * lose to truncation. Both are good to ~1e-10 there, so this is a
+ * floating-point crossover and not a physical threshold - the same kind of
+ * guard as the frozen-mode cutoff in the caloric model.
+ */
+const SERIES_CUTOFF = 1e-2;
+
+/** (1 - e^-x)/x, -> 1 as x -> 0. */
+function phi1(x: number): number {
+  return x > SERIES_CUTOFF
+    ? -Math.expm1(-x) / x
+    : 1 - x / 2 + x * x / 6 - x * x * x / 24;
+}
+/** (1 - (1+x) e^-x)/x^2, -> 1/2 as x -> 0. */
+function phi2(x: number): number {
+  return x > SERIES_CUTOFF
+    ? (1 - (1 + x) * Math.exp(-x)) / (x * x)
+    : 1 / 2 - x / 3 + x * x / 8 - x * x * x / 30;
+}
+/** (2 - (2 + 2x + x^2) e^-x)/x^3, -> 1/3 as x -> 0. */
+function phi3(x: number): number {
+  return x > SERIES_CUTOFF
+    ? (2 - (2 + 2 * x + x * x) * Math.exp(-x)) / (x * x * x)
+    : 1 / 3 - x / 4 + x * x / 10 - x * x * x / 36;
+}
+
+/** Integral from 0 to t of (1-tau)^2 exp(-beta tau) dtau. */
+function depthIntegral(t: number, beta: number): number {
+  const x = beta * t;
+  return t * phi1(x) - 2 * t * t * phi2(x) + t * t * t * phi3(x);
+}
+
+/**
+ * The exact volume-mean of exp(-depth/lambda) over shell `i` of `n` in a cone
+ * of radius `radius`. Summed over the shells by volume this is independent of
+ * `n`, which is the property that matters.
+ */
+export function heapShellExponentialMean(
+  i: number, n: number, radius: number, lambda: number,
+): number {
+  if (!(lambda > 0) || !(radius > 0)) return 0;
+  const sIn = i === 0 ? 0 : heapShellScale(i - 1, n);
+  const sOut = heapShellScale(i, n);
+  const beta = radius / lambda;
+  const num = depthIntegral(1 - sIn, beta) - depthIntegral(1 - sOut, beta);
+  const den = (sOut ** 3 - sIn ** 3) / 3;
+  return den > 0 ? num / den : 0;
 }
 
 export interface HeapShellGeometry {
@@ -360,6 +458,39 @@ export function pebbleSpillFlows(state: SimulationState): PebbleSpillFlow[] {
   return flows;
 }
 
+/**
+ * Per-heap diagnostics, so the split between the routes out of a pile can be
+ * MEASURED rather than argued about. Which route dominates turns out to
+ * depend entirely on how cold the surroundings are, which is not obvious from
+ * the formulae.
+ */
+export interface PebbleHeapDiagnostics {
+  regionNodeId: string;
+  /** K, innermost first. */
+  shellTemperature: number[];
+  /** W each shell sheds to its neighbours by packed-bed conduction (negative
+   *  where it is receiving). */
+  conductionOut: number[];
+  /** W each shell sheds into the draught. */
+  draughtOut: number[];
+  /** W the outermost shell radiates and convects to the region's fluid. */
+  surfaceOut: number;
+  /** Superficial velocity of the draught, m/s. */
+  draughtVelocity: number;
+  /** Rayleigh-Darcy number: above ~40 the pile convects. */
+  rayleighDarcy: number;
+  /** Penetration depth of the oxidant, m. */
+  oxidantDecayLength: number;
+}
+
+const lastHeapDiagnostics = new Map<string, PebbleHeapDiagnostics>();
+
+/** Last computed per-heap diagnostics, keyed by the innermost shell's node. */
+export function getPebbleHeapDiagnostics():
+  ReadonlyMap<string, PebbleHeapDiagnostics> {
+  return lastHeapDiagnostics;
+}
+
 /** What the draught through one heap comes to. */
 interface HeapDraught {
   /** Superficial velocity of the rising gas, m/s. */
@@ -430,35 +561,49 @@ function heapDraught(h: {
     ? G * (dT / Tfilm) * K * geo.outer.height / ((mu / rho) * alpha)
     : 0;
 
-  // WHERE THE GAS GETS IN. The pile stands on a floor, and a floor is not
-  // permeable - so the draught cannot be fed from below. Gas enters through
-  // the sloping surface low down, works its way in and up, and leaves through
-  // the surface higher up. What ventilates shell i is therefore the flow that
-  // crosses its OUTER FACE, which scales as that face's area, s^2 - so the
-  // ventilation falls off towards the middle of the pile. Getting this the
-  // wrong way round (feeding each shell through its own footprint on the
-  // floor) makes the centre the best-ventilated part of the pile and flattens
-  // the very profile the shells exist to resolve.
+  // WHERE THE GAS GOES. The pile stands on a floor, and a floor is not
+  // permeable, so the draught cannot be fed from below. Gas enters through the
+  // sloping surface, works its way inward and up, and vents at the apex - in
+  // at the flanks, out the top, which is the chimney a conical pile makes of
+  // itself. In the shell abstraction that is ONE STREAM IN SERIES: it meets
+  // the outermost shell first and the innermost last.
   //
-  // SIMPLIFICATION, stated because it matters and because it is safe in a
-  // known direction: the gas that reaches an inner shell has already passed
-  // through the ones outside it, so it does not really arrive at the room's
-  // temperature. Routing it through the shells in series would be a
-  // counter-current arrangement; here each shell exchanges with the room
-  // directly. That makes the inner shells' coolant colder than it should be,
-  // so this UNDERSTATES the middle of the pile - it cannot hide a hot spot.
+  // That matters, and it is why this is a cascade rather than n independent
+  // exchanges. Gas arriving at the middle of the pile has already been heated
+  // by everything outside it, so it cools the middle far less than fresh room
+  // gas would. Treating each shell as separately ventilated by room-temperature
+  // gas both over-cools the interior AND invents flow - summed over the shells
+  // it is several times the draught the Ergun balance actually supports.
   const Pr = cpMass * mu / kGas;
   const aV = 6 * (1 - eps) / bed.pebbleDiameter;        // pebble area per m3
   const Re = rho * u * bed.pebbleDiameter / mu;
   const Nu = 2 + 0.6 * Math.sqrt(Math.max(0, Re)) * Math.cbrt(Math.max(1e-6, Pr));
   const hPeb = Nu * kGas / bed.pebbleDiameter;
 
-  const shellConductance: number[] = [];
-  for (let i = 0; i < n; i++) {
-    const mdot = rho * u * geo.shells[i].outerArea;      // kg/s crossing it
-    const cFlow = mdot * cpMass;                         // W/K if it equilibrates
-    const ntu = cFlow > 0 ? hPeb * aV * geo.shells[i].volume / cFlow : 0;
-    shellConductance.push(cFlow * (1 - Math.exp(-ntu)));
+  // One stream, entering over the pile's own surface.
+  const mdot = rho * u * geo.outer.area;                 // kg/s
+  const cFlow = mdot * cpMass;                           // W/K
+  if (!(cFlow > 0)) return null;
+
+  // Walk it inward, shell by shell. Each shell hands over cFlow * eps_i *
+  // (T_shell - T_gas) and the gas leaves that much hotter; the sum is exactly
+  // cFlow * (T_out - T_in), so the stream carries off what the shells gave it
+  // and no more. Expressed as a conductance per shell against the ROOM
+  // temperature, so the caller can use it the same way as any other path -
+  // the cascade is in the coefficient, not in a separate bookkeeping.
+  const shellConductance = new Array<number>(n).fill(0);
+  let gasT = Tf;
+  for (let i = n - 1; i >= 0; i--) {
+    const ntu = hPeb * aV * geo.shells[i].volume / cFlow;
+    const eff = 1 - Math.exp(-ntu);
+    const dT = matrix[i].temperature - gasT;
+    const Q = cFlow * eff * dT;
+    gasT += Q / cFlow;
+    // Q / (T_shell - T_room) is the equivalent conductance. The denominator
+    // can vanish (a shell sitting exactly at room temperature), and the
+    // numerator vanishes with it, so take the limit rather than the ratio.
+    const drive = matrix[i].temperature - Tf;
+    shellConductance[i] = Math.abs(drive) > 1e-9 ? Q / drive : cFlow * eff;
   }
 
   return { velocity: u, interstitial: u / eps, shellConductance, rayleighDarcy };
@@ -533,7 +678,38 @@ export function heapOxidantReachFraction(
 ): number {
   const h = heapOf(node, state);
   if (!h) return 1;
-  const { bed, region, matrix, geo, index } = h;
+  const lambda = decayLengthFor(h);
+  if (!(lambda > 0)) return h.index === h.matrix.length - 1 ? 1 : 0;
+  // The exact mean of exp(-depth/lambda) over the shell, NOT its value at the
+  // shell's centroid: see "Averaging an exponential over a shell". Sampling at
+  // the centroid understates a thin-skinned burn by orders of magnitude and
+  // makes the answer depend on the shell count.
+  return heapShellExponentialMean(
+    h.index, h.matrix.length, h.geo.outer.radius, lambda);
+}
+
+/** The oxidant's penetration depth into the pile `node` belongs to, m, or 0
+ *  if `node` is not a heap shell. Exported for diagnostics and testing. */
+export function heapOxidantDecayLength(
+  node: ThermalNode, state: SimulationState,
+): number {
+  const h = heapOf(node, state);
+  return h ? decayLengthFor(h) : 0;
+}
+
+/**
+ * Penetration depth of the oxidant into a heap, m:
+ *
+ *   lambda = (u + sqrt(u^2 + 4 D k)) / (2 k)
+ *
+ * the same expression the in-core bed's burn front uses, with u the draught's
+ * interstitial velocity, k = a_v h_m the per-bed-volume sink and D the pore
+ * diffusion plus axial dispersion. A dead pile comes out at about a
+ * centimetre and burns only at its skin; a strongly draughting one comes out
+ * at metres and burns throughout. Nothing switches between those.
+ */
+function decayLengthFor(h: NonNullable<ReturnType<typeof heapOf>>): number {
+  const { bed, region, matrix } = h;
   const n = matrix.length;
   const eps = PEBBLE_BED_VOID_FRACTION;
   const ncg = region.fluid.ncg!;
@@ -543,14 +719,13 @@ export function heapOxidantReachFraction(
   const rho = nodeVaporDensity(region);
   const mu = mixtureViscosity(ncg, Tgas);
   const D_m = diffusivityInMixture('O2', ncg, 0, Tgas, region.fluid.pressure);
-  if (!(rho > 0) || !(mu > 0) || !(D_m > 0)) return 1;
+  if (!(rho > 0) || !(mu > 0) || !(D_m > 0)) return 0;
 
-  const draught = heapDraught(h);
-  const u = draught?.interstitial ?? 0;
+  const u = heapDraught(h)?.interstitial ?? 0;
 
-  // The sink the oxidant meets per m3 of bed: pebble area per volume times
-  // the same film coefficient the reaction itself runs on. Oxygen is what
-  // matters for a fire, so the front is measured on it.
+  // The sink the oxidant meets per m3 of bed: pebble area per volume times the
+  // same film coefficient the reaction itself runs on. Oxygen is what matters
+  // for a fire, so the front is measured on it.
   const aV = 6 * (1 - eps) / bed.pebbleDiameter;
   const Sc = mu / (rho * D_m);
   const Re = rho * (u * eps) * bed.pebbleDiameter / mu;
@@ -558,15 +733,8 @@ export function heapOxidantReachFraction(
   const kSink = aV * Sh * D_m / bed.pebbleDiameter;        // 1/s
   // Pore diffusion with tortuosity sqrt(2), plus axial dispersion
   const D_ax = eps * D_m / Math.SQRT2 + bed.pebbleDiameter * u / 2;
-  if (!(kSink > 0) || !(D_ax > 0)) return index === n - 1 ? 1 : 0;
-
-  const lambda = burnFrontDecayLength(u, D_ax, kSink);
-  if (!(lambda > 0)) return index === n - 1 ? 1 : 0;
-
-  // Depth of this shell's volume centroid below the heap's surface
-  const depth = geo.shells[index].depth +
-    0.5 * geo.shells[Math.max(0, index - 1)].centroidGap;
-  return Math.exp(-depth / lambda);
+  if (!(kSink > 0) || !(D_ax > 0)) return 0;
+  return burnFrontDecayLength(u, D_ax, kSink);
 }
 
 export class PebbleSpillRateOperator implements RateOperator {
@@ -574,6 +742,7 @@ export class PebbleSpillRateOperator implements RateOperator {
 
   computeRates(state: SimulationState): StateRates {
     const rates = createZeroRates();
+    lastHeapDiagnostics.clear();
     const addT = (id: string, f: (r: ThermalNodeRates) => void) => {
       const r = rates.thermalNodes.get(id) || { dTemperature: 0 };
       f(r);
@@ -679,6 +848,16 @@ export class PebbleSpillRateOperator implements RateOperator {
           addT(node.id, r => { r.dTemperature -= Q / nodeHeatCapacity(node); });
         };
         let toRegion = 0;   // W the heap hands the room, by every route
+        const diag: PebbleHeapDiagnostics = {
+          regionNodeId: heap.regionNodeId,
+          shellTemperature: matrix.map(m => m.temperature),
+          conductionOut: new Array<number>(n).fill(0),
+          draughtOut: new Array<number>(n).fill(0),
+          surfaceOut: 0,
+          draughtVelocity: 0,
+          rayleighDarcy: 0,
+          oxidantDecayLength: 0,
+        };
 
         // -- Shell to shell, through the packed bed -----------------------
         for (let i = 0; i < n - 1; i++) {
@@ -693,6 +872,8 @@ export class PebbleSpillRateOperator implements RateOperator {
           const Q = kEff * geo.shells[i].outerArea * (Ti - To) / gap;
           deposit(matrix[i], Q);
           deposit(matrix[i + 1], -Q);
+          diag.conductionOut[i] += Q;
+          diag.conductionOut[i + 1] -= Q;
         }
 
         // -- The outermost shell to the room -----------------------------
@@ -721,6 +902,7 @@ export class PebbleSpillRateOperator implements RateOperator {
           const Q = hA * (surfaceT - Tf);
           deposit(matrix[n - 1], Q);
           toRegion += Q;
+          diag.surfaceOut = Q;
         }
 
         // -- The draught through the pile ---------------------------------
@@ -732,11 +914,14 @@ export class PebbleSpillRateOperator implements RateOperator {
         // below is limited by.
         const flow = heapDraught({ bed, region, matrix, kernels, geo });
         if (flow) {
+          diag.draughtVelocity = flow.velocity;
+          diag.rayleighDarcy = flow.rayleighDarcy;
           for (let i = 0; i < n; i++) {
             const Q = flow.shellConductance[i] * (matrix[i].temperature - Tf);
             if (!Number.isFinite(Q)) continue;
             deposit(matrix[i], Q);
             toRegion += Q;
+            diag.draughtOut[i] = Q;
           }
         }
 
@@ -749,6 +934,8 @@ export class PebbleSpillRateOperator implements RateOperator {
         // The area the oxidant can actually reach is NOT written here: the
         // oxidation operator asks heapOxidantReachFraction for it, which
         // keeps both operators pure functions of the state.
+        diag.oxidantDecayLength = heapOxidantDecayLength(matrix[n - 1], state);
+        lastHeapDiagnostics.set(matrix[0].id, diag);
       }
     }
 

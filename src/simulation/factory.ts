@@ -38,7 +38,7 @@ import {
   coreBarrelPortNodeId,
 } from './core-cells';
 import {
-  PEBBLE_BED_VOID_FRACTION, HEAP_SHELL_COUNT, heapShellScale,
+  PEBBLE_BED_VOID_FRACTION, heapShellCount, heapShellScale,
 } from './operators/pebble-spill';
 import { resolveMaterial, MATERIALS, type StructuralMaterial } from './materials';
 import { designStress, designCodeFor, jointEfficiency, componentWall, hxShellWall, hxTubeWall, crossVesselInsulation } from './wall-sizing';
@@ -5985,7 +5985,7 @@ function createPebbleSpillNodes(plantState: PlantState, state: SimulationState):
       shells: Array<{ matrixNodeId: string; fuelNodeId: string }>;
     }> = [];
     const SEED = 1; // kg of matrix for the WHOLE heap; zero mass breaks dT/dt
-    const N = HEAP_SHELL_COUNT;
+    const N = heapShellCount();
     for (const regionId of regions) {
       const region = state.flowNodes.get(regionId)!;
       const shells: Array<{ matrixNodeId: string; fuelNodeId: string }> = [];
