@@ -282,6 +282,12 @@ export interface DiffusionFlameDiagnostics {
    * that ought to be heating walls.
    */
   radiationUnaccounted: number;
+  /**
+   * Area-weighted-in-T^4 mean temperature of the solids bounding the gas
+   * space (K) - the same statistic radiationSink() reports for a pebble heap,
+   * so a room containing both reports one enclosure rather than two.
+   */
+  enclosureTemperature: number;
   flameTemperature: number;
   /** 0-1 extinction gate: 1 burning freely, 0 snuffed by vitiation */
   sustained: number;
@@ -475,7 +481,7 @@ export class DiffusionFlameRateOperator implements RateOperator {
         vaporRate: mVapor, burnRate: mBurn, surplusRate: mSurplus,
         power, feedbackPower, flameTemperature: T_flame, sustained,
         diffusionLimit: mDiffusion, energyLimit: mEnergy,
-        radiationToStructures: 0, radiationUnaccounted: 0,
+        radiationToStructures: 0, radiationUnaccounted: 0, enclosureTemperature: T_gas,
       });
 
       // --- Bookkeeping ------------------------------------------------------
@@ -518,37 +524,66 @@ export class DiffusionFlameRateOperator implements RateOperator {
       // on the gas, which is nearly transparent to it. Only the convective
       // remainder heats the gas.
       //
-      // The split over the bounding surfaces is by area. That is not a guess:
-      // for a small source inside an enclosure the view factor to surface i
-      // IS A_i / sum(A_j), so the weighting is the geometry rather than a
-      // choice. The pool is excluded because its own share is the feedback
+      // The split over the bounding surfaces is weighted by A_i * (T_f^4 -
+      // T_i^4), which is area AND temperature to the fourth - the same
+      // convention radiationSink() in pebble-spill.ts uses for the heap, so
+      // that two radiating sources in one room do not divide the same
+      // enclosure by two different rules.
+      //
+      // Area alone - the lumped grey-enclosure view factor A_i/sum(A_j) - is
+      // the right answer only while every surface is far colder than the
+      // flame. It is wrong exactly where it matters: a wall already glowing at
+      // 1200 K radiates most of it straight back, so its NET take is much
+      // smaller than its area says, and in a developed compartment fire that
+      // is most of the enclosure. Weighting in T^4 rather than in T matters
+      // for the same reason it does for the heap - the quantity being split
+      // lives inside a fourth-power law, so one hot panel against a lot of
+      // cold wall is badly misstated by a linear weight.
+      //
+      // A surface AT the flame temperature takes nothing, and one above it
+      // takes nothing rather than feeding the fire (max(0, ...)): the flame is
+      // not a surface this operator can heat in reverse.
+      //
+      // The pool or tray itself is excluded - its own share is the feedback
       // term, already paid above.
       const radiatedTotal = RADIATIVE_FRACTION * power;
       const toStructures = Math.max(0, radiatedTotal - feedbackPower);
-      let boundingArea = 0;
+      const flameT4 = Math.pow(T_flame, 4);
+      let weightTotal = 0;
       for (const conv of state.convectionConnections) {
         if (conv.flowNodeId !== gasId || conv.thermalNodeId === id) continue;
-        boundingArea += conv.surfaceArea;
+        const target = state.thermalNodes.get(conv.thermalNodeId);
+        if (!target || !(conv.surfaceArea > 0)) continue;
+        weightTotal += conv.surfaceArea *
+          Math.max(0, flameT4 - Math.pow(target.temperature, 4));
       }
       let unaccounted = 0;
-      if (toStructures > 0 && boundingArea > 0) {
+      let enclosureT4 = 0;
+      let boundingArea = 0;
+      if (toStructures > 0 && weightTotal > 0) {
         for (const conv of state.convectionConnections) {
           if (conv.flowNodeId !== gasId || conv.thermalNodeId === id) continue;
           const target = state.thermalNodes.get(conv.thermalNodeId);
-          if (!target) continue;
+          if (!target || !(conv.surfaceArea > 0)) continue;
+          boundingArea += conv.surfaceArea;
+          enclosureT4 += conv.surfaceArea * Math.pow(target.temperature, 4);
           const cap = nodeHeatCapacity(target);
           if (!(cap > 0)) continue;
-          const share = toStructures * (conv.surfaceArea / boundingArea);
+          const weight = conv.surfaceArea *
+            Math.max(0, flameT4 - Math.pow(target.temperature, 4));
+          if (weight <= 0) continue;
+          const share = toStructures * (weight / weightTotal);
           const tr = rates.thermalNodes.get(conv.thermalNodeId) ?? { dTemperature: 0 };
           tr.dTemperature += share / cap;
           rates.thermalNodes.set(conv.thermalNodeId, tr);
         }
       } else {
-        // A gas space with no solid boundary at all - an open atmosphere node,
-        // or a bare test harness. The radiation has nothing to land on, so it
-        // goes to the gas to keep the books closed. Reported in the
-        // diagnostics rather than hidden, because in a real compartment this
-        // should never be where the radiation ends up.
+        // Either no solid bounds this gas space at all - an open atmosphere
+        // node, or a bare test harness - or every surface that does has
+        // reached the flame temperature and can take no more. Both leave the
+        // radiation with nothing to land on, so it goes to the gas to keep the
+        // books closed, and is reported rather than hidden: in a real
+        // compartment this should never be where the radiation ends up.
         unaccounted = toStructures;
       }
 
@@ -559,6 +594,11 @@ export class DiffusionFlameRateOperator implements RateOperator {
       if (diagEntry) {
         diagEntry.radiationToStructures = toStructures - unaccounted;
         diagEntry.radiationUnaccounted = unaccounted;
+        // Area-weighted in T^4, matching radiationSink()'s sink temperature,
+        // so the two sources report the enclosure the same way
+        diagEntry.enclosureTemperature = boundingArea > 0
+          ? Math.pow(enclosureT4 / boundingArea, 0.25)
+          : T_gas;
       }
     }
 

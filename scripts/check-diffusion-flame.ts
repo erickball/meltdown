@@ -236,12 +236,13 @@ console.log('\n--- Radiation lands on the compartment, not in the gas ----------
   const { rates, d } = diag(st);
   check('radiation reaching structures', d!.radiationToStructures / 1e6, 1.0, 2.5, ' MW');
   check('none unaccounted for', d!.radiationUnaccounted, 0, 0, ' W');
-  // Area split: 60 vs 20 means the wall takes three quarters
+  // Both cold, so the T^4 weights are nearly equal and the split reduces to
+  // area: 60 vs 20 means the wall takes three quarters.
   const wallRate = rates.thermalNodes.get('wall')!.dTemperature;
   const ceilRate = rates.thermalNodes.get('ceiling')!.dTemperature;
   const wallPower = wallRate * 5000 * 500;
   const ceilPower = ceilRate * 5000 * 500;
-  check('wall/ceiling power ratio (areas 60:20)', wallPower / ceilPower, 2.9, 3.1, 'x');
+  check('cold enclosure: wall/ceiling ratio (areas 60:20)', wallPower / ceilPower, 2.9, 3.1, 'x');
   check('structures receive the reported total',
     (wallPower + ceilPower) / d!.radiationToStructures, 0.999, 1.001, 'x');
   // The gas must now get only the CONVECTIVE share, markedly less than before
@@ -254,6 +255,62 @@ console.log('\n--- Radiation lands on the compartment, not in the gas ----------
   // And the fire must be heating the structures appreciably - this is the
   // path by which a fire will eventually ignite things elsewhere
   check('wall heating rate', wallRate * 3600, 50, 3000, ' K/h');
+  check('enclosure temperature reported', d!.enclosureTemperature, 299, 301, ' K');
+}
+
+console.log('\n--- A hot surface takes less than its area share ----------------');
+// The T^4 weighting, which is the whole reason the split is not by area
+// alone: a wall already glowing radiates most of it straight back, so its NET
+// take falls. Two walls of EQUAL area, one cold and one hot.
+{
+  const st = fireState({ poolT: DIESEL.gasificationTemperature, area: 4 });
+  const mkWall = (id: string, area: number, T: number) => ({
+    id, label: id, temperature: T, mass: 5000, specificHeat: 500,
+    thermalConductivity: 50, characteristicLength: 0.2, surfaceArea: area,
+    heatGeneration: 0, maxTemperature: 2600,
+  } as unknown as ThermalNode);
+  st.thermalNodes.set('cold', mkWall('cold', 40, 300));
+  st.thermalNodes.set('hot', mkWall('hot', 40, 1800));
+  (st as any).convectionConnections = [
+    { id: 'c1', thermalNodeId: 'cold', flowNodeId: 'room', surfaceArea: 40 },
+    { id: 'c2', thermalNodeId: 'hot', flowNodeId: 'room', surfaceArea: 40 },
+  ];
+  const { rates, d } = diag(st);
+  const coldPower = rates.thermalNodes.get('cold')!.dTemperature * 5000 * 500;
+  const hotPower = rates.thermalNodes.get('hot')!.dTemperature * 5000 * 500;
+  // Equal areas, so area-weighting alone would give exactly 1.0
+  check('cold/hot power ratio at equal area', coldPower / hotPower, 1.5, 6, 'x');
+  check('hot wall still receives something', hotPower > 0 ? 1 : 0, 1, 1);
+  // Conservation must survive the reweighting
+  check('split still sums to the radiated total',
+    (coldPower + hotPower) / d!.radiationToStructures, 0.999, 1.001, 'x');
+  // The enclosure temperature is the T^4 mean of 300 and 1800, which is well
+  // above their arithmetic mean - the point of weighting in T^4
+  check('enclosure T^4 mean of 300 and 1800 K', d!.enclosureTemperature, 1500, 1520, ' K');
+}
+
+console.log('\n--- A surface at flame temperature takes nothing ----------------');
+// The limit of the above. Radiation then has nowhere to go and must be
+// reported as unaccounted rather than vanishing or being created.
+{
+  const st = fireState({ poolT: DIESEL.gasificationTemperature, area: 4 });
+  st.thermalNodes.set('glowing', {
+    id: 'glowing', label: 'glowing', temperature: 3000, mass: 5000,
+    specificHeat: 500, thermalConductivity: 50, characteristicLength: 0.2,
+    surfaceArea: 80, heatGeneration: 0, maxTemperature: 4000,
+  } as unknown as ThermalNode);
+  (st as any).convectionConnections = [
+    { id: 'c1', thermalNodeId: 'glowing', flowNodeId: 'room', surfaceArea: 80 },
+  ];
+  const { rates, d } = diag(st);
+  check('nothing reaches a surface hotter than the flame',
+    Math.abs(rates.thermalNodes.get('glowing')?.dTemperature ?? 0), 0, 1e-12, ' K/s');
+  check('radiation reported unaccounted instead',
+    d!.radiationUnaccounted / (d!.radiationToStructures + d!.radiationUnaccounted),
+    0.999, 1.001, 'x');
+  // Books still close: it went to the gas
+  const g = rates.flowNodes.get('room')!;
+  check('energy still conserved', ((g.dEnergy ?? 0) + d!.feedbackPower) / d!.power, 0.999, 1.001, 'x');
 }
 
 console.log('\n--- PVC cannot pool, diesel in a vacuum cannot burn -------------');
