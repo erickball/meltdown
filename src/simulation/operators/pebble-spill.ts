@@ -93,7 +93,8 @@ import { RateOperator, StateRates, createZeroRates, ThermalNodeRates } from '../
 import { nodeHeatCapacity, vaporWallHeatTransfer, liquidWallHeatTransfer, pieceFraction } from './rate-operators';
 import { nodeLiquidLevel } from './control-system';
 import {
-  A3_3, bedEffectiveConductivity, graphiteThermalConductivity, graphiteSpecificHeat,
+  A3_3, graphiteSpecificHeat, PEBBLE_BED_VOID_FRACTION,
+  fuelPebbleBedConductivity,
 } from '../graphite';
 import {
   mixtureThermalConductivity, mixtureViscosity, mixtureCp, totalMoles,
@@ -102,8 +103,9 @@ import {
 import { nodeVaporDensity } from './connection-hydraulics';
 import { burnFrontDecayLength } from './graphite-oxidation';
 
-/** Void fraction of a randomly packed bed of spheres. */
-export const PEBBLE_BED_VOID_FRACTION = 0.39;
+/** Re-exported so existing importers keep working; the single definition
+ *  lives in graphite.ts beside the correlations that use it. */
+export { PEBBLE_BED_VOID_FRACTION };
 
 const BEVERLOO_C = 0.58;
 const BEVERLOO_K = 1.5;
@@ -473,8 +475,12 @@ export interface PebbleHeapDiagnostics {
   conductionOut: number[];
   /** W each shell sheds into the draught. */
   draughtOut: number[];
-  /** W the outermost shell radiates and convects to the region's fluid. */
-  surfaceOut: number;
+  /** W the outermost shell convects into the region's fluid. */
+  surfaceConvectionOut: number;
+  /** W the outermost shell radiates to the enclosure (see radiationSink). */
+  surfaceRadiationOut: number;
+  /** K, the enclosure temperature the radiation actually sees. */
+  radiationSinkTemperature: number;
   /** Superficial velocity of the draught, m/s. */
   draughtVelocity: number;
   /** Rayleigh-Darcy number: above ~40 the pile convects. */
@@ -489,6 +495,60 @@ const lastHeapDiagnostics = new Map<string, PebbleHeapDiagnostics>();
 export function getPebbleHeapDiagnostics():
   ReadonlyMap<string, PebbleHeapDiagnostics> {
   return lastHeapDiagnostics;
+}
+
+/**
+ * What a heap's surface radiates TO.
+ *
+ * Not the region's gas. Helium, nitrogen, oxygen and argon are monatomic or
+ * symmetric diatomics with no infrared bands at all, so a pile glowing at
+ * 1400 K is radiating straight past them to whatever solid encloses the room.
+ * Aiming the radiation at the fluid temperature instead makes the sink warm up
+ * as fast as the gas does, which throttles the heap's main route out at
+ * exactly the temperatures where radiation carries most of the heat.
+ *
+ * The enclosure is taken to be whatever solid the region already exchanges
+ * heat with - its own wall plus whatever else stands in it - area-weighted,
+ * which is the lumped grey-enclosure result when no view factors are known.
+ * Radiating to an area-weighted mean rather than resolving view factors is a
+ * real simplification, but it is a far smaller one than radiating to the gas:
+ * the walls are a few hundred MJ/K against the gas's few.
+ *
+ * Steam, CO and CO2 DO absorb, and a room full of them is genuinely
+ * participating - that is not modelled, and it would reduce the direct
+ * surface-to-wall exchange. Named here rather than hidden.
+ */
+function radiationSink(
+  region: FlowNode, state: SimulationState,
+): { temperature: number; nodes: Array<{ node: ThermalNode; share: number }> } {
+  let area = 0;
+  const found: Array<{ node: ThermalNode; share: number }> = [];
+  for (const c of state.convectionConnections) {
+    if (c.flowNodeId !== region.id) continue;
+    const node = state.thermalNodes.get(c.thermalNodeId);
+    // A heap shell is not part of its own enclosure, and neither is another
+    // heap in the same room - they are what is being cooled, not the sink.
+    if (!node || node.pebbleHeap) continue;
+    const a = c.surfaceArea ?? 0;
+    if (!(a > 0)) continue;
+    area += a;
+    found.push({ node, share: a });
+  }
+  if (!(area > 0)) {
+    // Nothing solid bounds this region. The gas is then the only sink there
+    // is, which is the old behaviour and the honest answer for, say, a heap
+    // in open atmosphere.
+    return { temperature: region.fluid.temperature, nodes: [] };
+  }
+  let T4 = 0;
+  for (const f of found) {
+    f.share /= area;
+    // Area-weighted in T^4, not in T: the sink temperature is being used
+    // inside a fourth-power law, so weighting the temperatures themselves
+    // would misstate a room with one hot panel and a lot of cold wall.
+    T4 += f.share * Math.pow(f.node.temperature, 4);
+  }
+  return { temperature: Math.pow(T4, 0.25), nodes: found };
 }
 
 /** What the draught through one heap comes to. */
@@ -552,9 +612,7 @@ function heapDraught(h: {
   if (!(u > 0)) return null;
 
   // Rayleigh-Darcy, for reporting only: the pile's own medium diffusivity
-  const kEffBed = bedEffectiveConductivity(
-    kGas, graphiteThermalConductivity(Tmean, A3_3), eps, Tmean,
-    bed.pebbleDiameter, A3_3.emissivity);
+  const kEffBed = fuelPebbleBedConductivity(kGas, Tmean, bed.pebbleDiameter);
   const alpha = kEffBed / (rho * cpMass);
   const K = bedPermeability(bed.pebbleDiameter, eps);
   const rayleighDarcy = alpha > 0 && mu > 0
@@ -853,7 +911,9 @@ export class PebbleSpillRateOperator implements RateOperator {
           shellTemperature: matrix.map(m => m.temperature),
           conductionOut: new Array<number>(n).fill(0),
           draughtOut: new Array<number>(n).fill(0),
-          surfaceOut: 0,
+          surfaceConvectionOut: 0,
+          surfaceRadiationOut: 0,
+          radiationSinkTemperature: 0,
           draughtVelocity: 0,
           rayleighDarcy: 0,
           oxidantDecayLength: 0,
@@ -862,11 +922,11 @@ export class PebbleSpillRateOperator implements RateOperator {
         // -- Shell to shell, through the packed bed -----------------------
         for (let i = 0; i < n - 1; i++) {
           const Ti = matrix[i].temperature, To = matrix[i + 1].temperature;
-          const kEff = bedEffectiveConductivity(
-            mixtureThermalConductivity(ncg, 0.5 * (Ti + To)),
-            graphiteThermalConductivity(0.5 * (Ti + To), A3_3),
-            PEBBLE_BED_VOID_FRACTION, 0.5 * (Ti + To),
-            bed.pebbleDiameter, A3_3.emissivity);
+          const Tm = 0.5 * (Ti + To);
+          // Same function the in-core bed's conduction goes through: these
+          // are the same pebbles packed the same way.
+          const kEff = fuelPebbleBedConductivity(
+            mixtureThermalConductivity(ncg, Tm), Tm, bed.pebbleDiameter);
           const gap = geo.shells[i].centroidGap;
           if (!(gap > 0)) continue;
           const Q = kEff * geo.shells[i].outerArea * (Ti - To) / gap;
@@ -883,12 +943,12 @@ export class PebbleSpillRateOperator implements RateOperator {
           ? 0
           : Math.min(1, nodeLiquidLevel(region) / geo.outer.height);
         const D = 2 * geo.outer.radius;
+
+        // CONVECTION goes to the fluid, because that is what is touching it.
         let hA = 0;
         if (wet < 1) {
-          const hGas = vaporWallHeatTransfer(region, state, D, surfaceT).total;
-          const hRad = A3_3.emissivity * SIGMA_SB *
-            (surfaceT + Tf) * (surfaceT * surfaceT + Tf * Tf);
-          hA += (1 - wet) * outerArea * (hGas + hRad);
+          hA += (1 - wet) * outerArea *
+            vaporWallHeatTransfer(region, state, D, surfaceT).total;
         }
         if (wet > 0) {
           const surface: ConvectionConnection = {
@@ -902,7 +962,33 @@ export class PebbleSpillRateOperator implements RateOperator {
           const Q = hA * (surfaceT - Tf);
           deposit(matrix[n - 1], Q);
           toRegion += Q;
-          diag.surfaceOut = Q;
+          diag.surfaceConvectionOut = Q;
+        }
+
+        // RADIATION goes past the gas to whatever solid encloses the room (see
+        // radiationSink). Only the dry part of the surface radiates - a pile
+        // standing in water is exchanging with the water, not with the walls.
+        if (wet < 1) {
+          const sink = radiationSink(region, state);
+          const Tsink = sink.temperature;
+          const Q = A3_3.emissivity * SIGMA_SB * (1 - wet) * outerArea *
+            (Math.pow(surfaceT, 4) - Math.pow(Tsink, 4));
+          deposit(matrix[n - 1], Q);
+          diag.surfaceRadiationOut = Q;
+          diag.radiationSinkTemperature = Tsink;
+          if (sink.nodes.length === 0) {
+            // Nothing solid to radiate to, so it lands in the fluid after all.
+            toRegion += Q;
+          } else {
+            // Shared out over the enclosure by area, each node taking its own
+            // slice. Energy is conserved by construction: what the shell loses
+            // is exactly what the enclosure gains.
+            for (const f of sink.nodes) {
+              addT(f.node.id, r => {
+                r.dTemperature += f.share * Q / nodeHeatCapacity(f.node);
+              });
+            }
+          }
         }
 
         // -- The draught through the pile ---------------------------------

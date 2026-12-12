@@ -276,6 +276,58 @@ export function bedStagnantConductivity(
  * gas composition, so a bed that loses its gas (depressurisation) slides
  * continuously onto the radiation-only limit instead of stepping.
  */
+/**
+ * Void fraction of a randomly close-packed bed of spheres. ONE definition,
+ * because the core and a heap of pebbles spilled out of it are the same
+ * pebbles and must pack the same way - this used to be declared twice.
+ */
+export const PEBBLE_BED_VOID_FRACTION = 0.39;
+
+/**
+ * Everything it takes to describe the packed bed a set of fuel pebbles makes,
+ * for whoever needs its conduction. Both the in-core bed (through the
+ * `packedBed` thermal connection) and a spilled heap (which recomputes its
+ * shell-to-shell conductance every step, because its geometry changes with
+ * mass) go through this, so the two cannot drift apart: same void fraction,
+ * same matrix grade, same emissivity, same correlation.
+ *
+ * Pebbles are A3-3 fine-grain matrix graphite, NOT the NBG-18 the reflector
+ * blocks are made of - a factor of five in k300, and the reason the pebbles
+ * burn before the reflector does.
+ */
+export function fuelPebbleBedProperties(particleDiameter: number): {
+  voidFraction: number;
+  particleDiameter: number;
+  emissivity: number;
+  solidK300: number;
+} {
+  return {
+    voidFraction: PEBBLE_BED_VOID_FRACTION,
+    particleDiameter,
+    emissivity: A3_3.emissivity,
+    solidK300: A3_3.k300,
+  };
+}
+
+/**
+ * Effective conductivity of the packed bed a set of fuel pebbles makes, at
+ * temperature T with `ncg` in its voids. The single entry point for both the
+ * core and a spilled heap.
+ *
+ * Radiation across the voids goes as T^3 and overtakes the stagnant path at
+ * about 500 K - by 1200 K it is 96% of the total and the bed conducts better
+ * than many metals. That is not a separate model that switches on; the two
+ * terms are always summed.
+ */
+export function fuelPebbleBedConductivity(
+  kGas: number, T: number, particleDiameter: number,
+): number {
+  const p = fuelPebbleBedProperties(particleDiameter);
+  return bedEffectiveConductivity(
+    kGas, graphiteThermalConductivity(T, { ...A3_3, k300: p.solidK300 }),
+    p.voidFraction, T, p.particleDiameter, p.emissivity);
+}
+
 export function bedEffectiveConductivity(
   kGas: number,
   kSolid: number,

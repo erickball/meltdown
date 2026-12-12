@@ -29,11 +29,14 @@
  */
 
 import type { SimulationState, ThermalNode } from './types';
-import { A3_3 } from './graphite';
+import {
+  A3_3, PEBBLE_BED_VOID_FRACTION, fuelPebbleBedProperties,
+} from './graphite';
 import { coreCells, levelMidFraction, ringMidRadiusFraction, type CoreGrid } from './core-grid';
 
 /** Void fraction of a randomly close-packed sphere bed. */
-export const PEBBLE_BED_VOID_FRACTION = 0.39;
+/** Re-exported for existing importers; defined once in graphite.ts. */
+export { PEBBLE_BED_VOID_FRACTION };
 
 /** The pebble geometry this module needs, as corePebbleGeometry reports it. */
 export interface PebbleGeometry {
@@ -273,12 +276,11 @@ export function wireCoreCellHeatPaths(
   // the particle-to-particle radiation that dominates above ~1000 C) with the
   // shape factor of the interface: A/L for the slab-like axial interfaces,
   // and the cylindrical 2*pi*H/ln(r2/r1) for the radial ones.
+  // One description of "the bed these pebbles make", shared with the spilled
+  // heap so the two cannot drift apart.
   const bed = (gasNodeId: string, shapeFactor: number) => ({
     gasNodeId,
-    voidFraction: PEBBLE_BED_VOID_FRACTION,
-    particleDiameter: geo.pebbleDiameter,
-    emissivity: A3_3.emissivity,
-    solidK300: A3_3.k300,
+    ...fuelPebbleBedProperties(geo.pebbleDiameter),
     shapeFactor,
   });
 
