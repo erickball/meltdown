@@ -384,6 +384,69 @@ kilogram, or the join takes energy that is not in the node - a probe far
 above u_fRef leaves them subcooled against the new saturation, with no
 boiling-section liquid at the old one to hand over.
 
+**What a capped rise still owes is paid by the leftovers' vapour, and a tube
+that runs out of that is water-solid.** *(2026-12-12.)* The cap above left a
+hole exactly where a tube floods. Captured on an Xe-100 bundle with the
+turbine shut and the feed pump forced on: 3904 kg of economizer running from
+feed temperature to saturation at 182 bar, 24 kg of leftovers above it. A
+bar of pressure rise recruits every drop of the leftovers' liquid; the join
+stopped there, and what remained was 12.6 kg of saturated vapour (0.09 m3)
+that nothing in the closure could condense, beside water 700 kJ/kg subcooled.
+The volume residual then fell only as fast as liquid compresses and the walk
+ran to the top of the dome ("needs more than 220 bar to pack"). Four changes,
+which belong together:
+
+- `condenseOntoSlug`: the join's own demand - top at the new saturation, cold
+  end where it was, i.e. the line U1 = m1 (u_a + u_f)/2 - is paid past the
+  liquid cap by the remainder at its own mean energy, until the pair is on the
+  line or nothing is left. A remainder no hotter than the line's mean cannot
+  raise the top at any quantity and joins whole (the tube is one liquid).
+  Nothing is decided about how much the economizer wants, only what may pay.
+- The pair that took the whole tube and is STILL short carries its real hot
+  end, `uTop1 = 2 u1 - u_a < u_f`. The fitted profile is capped there rather
+  than at the trial pressure's saturation, and the ledger is re-based to it
+  rather than to u_f, so evaluating the re-based pair again is the identity.
+  (Capped at the trial saturation, the profile's top ran hotter the harder
+  the tube was squeezed, and with the mean held that is more volume.)
+- The walk does not stop at the dome's top for a tube that is all liquid when
+  it gets there: above it the partition is the dome top's with its liquid
+  compressed on, up to the property data's 100 MPa. The dome's top itself is
+  where the saturated-liquid index ends (646.59 K, a fraction of a bar under
+  0.998 P_c), since a partition solved there prices liquid up to u_f.
+- An economizer that has taken every kilogram leaves leftovers of no mass,
+  and any energy the node holds beyond the pair's is then the liquid's, where
+  the result is subcooled. That is the state the tangent's energy
+  perturbation makes of a solid tube; it used to hit the "sliver holding
+  everything" sentinel, which left the tube with no pressure tangent and the
+  flow solve steering on the bulk state's two-phase softness.
+
+One numerical point came with it. The shape factor `vRatio1` falls with
+pressure, because the profile's hot end is far softer than water at the
+profile's mean energy (bulk modulus ~1200 MPa at 230 C, ~40 at 355 C). On a
+solid tube that is three quarters of all the compliance there is (0.50 bar/kg
+against the 1.6 the mean-energy liquid alone gives), and leaving it to the
+outer refit loop made that loop overshoot its own fixed point by 3x a round.
+The factor is now carried into the pressure solve with its slope about the
+pressure it was fitted at; the fixed point is unchanged.
+
+Measured on the flooded bundle, forcing in cold feed: 178 bar with 68 kg of
+leftovers, 185.0 bar as the last steam goes, then 0.50 bar/kg through the
+dome top - 211 bar at +60 kg, 228 at +100.
+
+**Open: the uniform read past bulk-liquid.** Some 190 kg past solid the
+bundle's AVERAGE (u, v) turns liquid and the one-fluid short-circuit takes
+over, stepping the pressure down from the stratified column's 228+ bar to
+the uniform read's 173. Keeping such a tube on the walk was tried (it carries
+on smoothly: 271 bar at +200 kg, 362 at +400) and withdrawn: a solid tube's
+pressure then follows the economizer's fitted SHAPE, which is the
+quasi-steady march of whatever is flowing this instant, and 0.5% of volume is
+25 bar - the flow-direction suite's liquid-filled bundle diverged in its
+first tick as its lines started moving. The same sensitivity is present on
+the walk between solid and that point (a flooded Xe-100 bundle holds
+178-182 bar against its relief valve through 300 s without a rejected
+stage, so it is not biting there), and it is the reason a solid tube wants
+its profile carried as state rather than refitted from the flows.
+
 The mass-ledger predecessor needed a
 different rule per direction, and its rise had to over-join to undo its own
 repricing; with the energy carried there is nothing to undo. The span-sign
@@ -442,7 +505,19 @@ open item.
 
 **Still open.** The fold (§3a) is untouched: `reconcileSlug` is still
 evaluated at the walk's TRIAL pressure, and near-critical states can still
-present several roots. `subcooledSectionMean` survives only to seed the
+present several roots. Its mechanism was pinned down on 2026-12-12 and it
+needs a superheat pin above saturation (du3 > 0; with du3 = 0 a scan of 128
+synthetic states found none): moving a kilogram of saturated liquid across
+the 1-2 boundary leaves the boiling section x-bar u_fg short or long against
+its fixed mean quality, and the closure settles that against STEAM at the
+pinned u3, whose volume per joule is about half again the tie line's. So the
+residual carries a term + rho_slug (du_f/dP) x-bar u_fg (kappa_3 - kappa_tie)
+that does not vanish at the reference, on both sides of it, and it beats
+compression whenever the economizer is long and shallowly subcooled next to
+a small boiling section (201 of 432 synthetic states with du3 = 200-600
+kJ/kg, e.g. 40 bar, 70% economizer at 50 kJ/kg mean subcooling). A real
+boundary move at fixed totals is steam-neutral; the fixed-mean boiling
+profile is what converts it. `subcooledSectionMean` survives only to seed the
 design point and to build test fixtures - no runtime path prices a section
 from a feed enthalpy any more.
 

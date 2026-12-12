@@ -560,6 +560,13 @@ export interface OtsgEval {
    *  (fitLiquidShape). Absent when there is no economizer, and on the
    *  one-fluid short-circuits, which have no boundary to profile. */
   liquidProfile?: OtsgLiquidProfile;
+  /** J/kg - the economizer's hot end, where it is NOT saturation: a tube gone
+   *  water-solid on a pressure rise its last steam could not pay for (see
+   *  OtsgAtP.uTop1). Absent in every other state. It is what the ledger's
+   *  reference has to be re-based to, so that evaluating the re-based pair
+   *  again is the identity: re-basing to saturation instead would tell the
+   *  next evaluation the top had warmed to it, which nothing did. */
+  uTop1?: number;
   /** Pressure tangent at the solved point (Pa/kg, Pa/J, Pa/kg), when asked
    *  for: dPdm follows feed addition (mass, its enthalpy and the slug's own
    *  pair together), dPdU energy alone, dPdm1 and dPdU1 the slug's mass and
@@ -572,6 +579,27 @@ export interface OtsgEval {
 
 const P_MIN = 700;      // Pa - just above the triple point
 const P_MAX = 2.15e7;   // Pa - just below critical
+/** Pa - the top of the dome as the runtime closure walks it: the highest
+ *  pressure at which a tube can still be partitioned across saturation.
+ *
+ *  Just under the critical point, and no higher than the saturated-liquid
+ *  line can be read (subcooledLine stops where the saturation data stops
+ *  rising, 646.64 K): a partition solved at the dome's top prices its
+ *  economizer up to u_f there, so u_f there has to be on the line. The 0.05 K
+ *  is clearance for the round trip T -> P -> T, three decades inside which
+ *  the table inverts. */
+let domeTop: number | undefined;
+function domeTopP(): number {
+  if (domeTop === undefined) {
+    const tab = subcooledLine();
+    domeTop = Math.min(0.998 * P_CRITICAL, saturationPressure(tab.T[tab.n] - 0.05));
+  }
+  return domeTop;
+}
+/** Pa - how hard the closure will squeeze a tube that is all liquid before
+ *  calling the inventory impossible: the reach of the property data itself
+ *  (IF97's 100 MPa, which the grid was built to). */
+const P_LIQUID_MAX = 1.0e8;
 
 /**
  * Evaluate the tube side: solve pressure from the volume constraint and
@@ -784,7 +812,9 @@ function capSlug(m1: number, U1: number, massTotal: number): { m1: number; U1: n
  * give up (slugJoinCap) - and by the node's own inventory: past what they
  * hold there is nothing to join, and pulling more would leave a sliver
  * carrying all the remaining energy, which the partition's sentinel reads as
- * "pressure far too low" and the root find then chases upward.
+ * "pressure far too low" and the root find then chases upward. What a capped
+ * join still owes is paid by the leftovers' vapour (condenseOntoSlug), which
+ * the partition applies after this.
  *
  * A CAPPED join adds only the mass that was available, at the same price per
  * kilogram the uncapped move charges - u_join = (u_fRef + u_f)/2, which is
@@ -875,6 +905,58 @@ export function slugJoinCap(mR: number, UR: number, uJoin: number, uG: number): 
 }
 
 /**
+ * What a pressure rise still owes the economizer once the leftovers have run
+ * out of liquid to give it - paid by the leftovers' VAPOUR condensing onto it.
+ *
+ * reconcileSlug's rise puts the profile's hot end at the new saturation with
+ * its cold end where it was, which fixes the pair on the line
+ * U1 = m1 (u_a + u_f)/2. Joining liquid moves along that line for as long as
+ * the leftovers have liquid (slugJoinCap). A tube driven nearly water-solid
+ * does not: its leftovers are a few kilograms of low-quality mixture above
+ * thousands of kilograms of subcooled water, a bar or two of pressure rise
+ * recruits every drop of that liquid, and the join stopped there - leaving a
+ * capped economizer still short of saturation at its top beside a bubble of
+ * saturated vapour that nothing in the closure could condense. Its volume
+ * then barely answers to pressure (measured on a flooding Xe-100 bundle:
+ * 12.6 kg of vapour, 0.09 m3, unmoved from 183 to 219 bar), so a tube with
+ * 3900 kg of water 700 kJ/kg below saturation was reported as needing more
+ * than 220 bar to pack. Steam standing on subcooled water condenses.
+ *
+ * So the remainder pays the rest of the same debt, at what it actually is:
+ * its own mean energy e. Taking b kilograms of it leaves its intensive state
+ * untouched (what is left is simply less of the same), and the pair reaches
+ * the line where
+ *
+ *     b (e - c) = c m1 - U1,    c = (u_a + u_f)/2
+ *
+ * or runs out of remainder first. Nothing new is decided about HOW MUCH the
+ * economizer wants - that is the join's own demand - only what is allowed to
+ * pay for it. A remainder no hotter than c cannot raise the top at any
+ * quantity; it is liquid colder than the profile's own mean, there is no
+ * vapour left in the tube to keep apart from the economizer, and the whole of
+ * it joins: the tube is one liquid. The two cases meet continuously (the
+ * quantity owed grows without bound as e falls to c, and is capped at what
+ * there is).
+ *
+ * Returns the pair unchanged when nothing is owed, which is every uncapped
+ * join and every fall.
+ */
+export function condenseOntoSlug(
+  m1: number, U1: number, uA: number, uF: number, massTotal: number, UTotal: number,
+): { m1: number; U1: number } {
+  if (!(m1 > 0)) return { m1, U1 };
+  const c = 0.5 * (uA + uF);
+  const owed = c * m1 - U1;
+  const mRem = massTotal - m1;
+  if (!(owed > 0) || !(mRem > 0)) return { m1, U1 };
+  const e = (UTotal - U1) / mRem;
+  const b = e > c ? owed / (e - c) : Infinity;
+  // Everything joins: the pair IS the node's totals, exactly.
+  if (!(b < mRem)) return { m1: massTotal, U1: UTotal };
+  return { m1: m1 + b, U1: U1 + b * e };
+}
+
+/**
  * The RUNTIME closure: partition AND pressure solved together from the
  * node's conserved totals, the economizer's integrated energy, and the wall.
  *
@@ -934,7 +1016,13 @@ export function slugJoinCap(mR: number, UR: number, uJoin: number, uG: number): 
  *             there);
  *   above P_MAX - no sub-critical pressure can pack the inventory: the
  *             dome is gone, the tube is one supercritical fluid at its own
- *             uniform (u, v), whose EOS has no tie line to be biased by.
+ *             uniform (u, v), whose EOS has no tie line to be biased by;
+ *   water-solid - a pressure rise has condensed the last of the steam onto
+ *             the economizer (condenseOntoSlug) and the tube is one
+ *             stratified liquid column. Its pressure is the one that squeezes
+ *             that column's profile into the tube, with no ceiling at the
+ *             dome's top: liquid can be pressed harder than the critical
+ *             pressure, and a full tube being fed is.
  *
  * THE LEDGER AND ITS LEASH. m1 is the one integrated descriptor left, and
  * it is watched, not trusted: the integrator floors it at zero and ceilings
@@ -1875,6 +1963,13 @@ export function superheatOverlaps(nZones: number, L3: number): number[] {
 export interface OtsgAtP {
   sat: SaturationProps;
   m1: number; u1: number; v1: number;
+  /** J/kg - the economizer's HOT END. Saturation, whenever the section runs up
+   *  to a boiling boundary - which is every state but one: a pressure rise the
+   *  leftovers could not pay for in full (condenseOntoSlug took everything
+   *  there was and the top is still short of the new saturation). The tube is
+   *  then one liquid whose hottest water is what the pair itself implies,
+   *  2 u1 - u_a, and no hotter for being squeezed harder. */
+  uTop1: number;
   m2: number; x2Bar: number; v2: number;
   m3: number; u3: number; v3: number;
   /** sum(m_i v_i) - the volume this partition needs at this pressure. The
@@ -1953,9 +2048,46 @@ export function otsgPartitionAtP(P: number, a: OtsgAtPArgs): OtsgAtP {
     if (mR0 > 0 && UR0 / mR0 < uJoin) uJoin = Math.max(0, UR0 / mR0);
     joinCap = slugJoinCap(mR0, UR0, uJoin, sat.u_g);
   }
-  const rec = reconcileSlug(raw.m1, raw.U1, uFRef ?? NaN, sat.u_f, massTotal, joinCap, uJoin);
-  const m1 = rec.m1;
-  const u1 = m1 > 0 ? rec.U1 / m1 : sat.u_f;
+  let rec = reconcileSlug(raw.m1, raw.U1, uFRef ?? NaN, sat.u_f, massTotal, joinCap, uJoin);
+  // A rise the leftovers' liquid could not pay for in full is paid for by
+  // their vapour condensing onto the economizer (condenseOntoSlug). The cold
+  // end is the one reconcileSlug itself reads off the pair, and a pair with no
+  // subcooled span against its own reference has no profile to raise.
+  let uTop1 = sat.u_f;
+  // The cold end of a profile being raised, where there is one.
+  let uARise: number | undefined;
+  if (uFRef !== undefined && sat.u_f > uFRef && raw.m1 > 0) {
+    const uA = 2 * raw.U1 / raw.m1 - uFRef;
+    if (uFRef - uA > 0) {
+      uARise = uA;
+      rec = condenseOntoSlug(rec.m1, rec.U1, uA, sat.u_f, massTotal, UTotal);
+    }
+  }
+  // THE ECONOMIZER THAT IS THE WHOLE TUBE. An economizer that has taken every
+  // kilogram leaves leftovers of no mass, and whatever energy the node holds
+  // beyond the pair's is then energy with nothing to carry it. It is the
+  // liquid's: the totals are the conserved quantities, and a tube that is one
+  // liquid column holds all of the node's energy. That is the state a
+  // water-solid tube is in whenever anything heats it between write-backs,
+  // and exactly the state the pressure tangent's energy perturbation makes -
+  // answered until now by the sentinel below ("pressure far too low"), which
+  // left a solid tube with no tangent at all and its flow solve steering on
+  // the bulk state's two-phase softness. Only where the result IS subcooled:
+  // a pair claiming the whole inventory at a mean energy above saturation is
+  // not a liquid column, and the sentinel still says so.
+  let m1 = rec.m1, U1 = rec.U1;
+  {
+    const mR0 = massTotal - m1, UR0 = UTotal - U1;
+    if (m1 > 0 && UR0 > 0 && mR0 <= Math.max(1e-12, UR0 / U3_CEILING) &&
+        UTotal / massTotal < sat.u_f) {
+      m1 = massTotal;
+      U1 = UTotal;
+    }
+  }
+  // Only a pair that has taken the whole tube can be short of saturation at
+  // its top: while anything is left over, it pays.
+  if (uARise !== undefined && m1 >= massTotal) uTop1 = Math.min(sat.u_f, 2 * U1 / m1 - uARise);
+  const u1 = m1 > 0 ? U1 / m1 : sat.u_f;
   // The section's volume per kilogram is the mass-mean of v over the profile
   // the tube's own metal has, NOT v at the profile's mean energy: v is convex
   // in u, so the two differ by the distribution's own spread (measured 1.7% on
@@ -1965,20 +2097,21 @@ export function otsgPartitionAtP(P: number, a: OtsgAtPArgs): OtsgAtP {
   // shape genuinely carries no information.
   const v1 = a.vRatio1 * subcooledLiquidV(Math.max(1e4, Math.min(u1, sat.u_f)), P);
   const mR = massTotal - m1;
-  const UR = UTotal - rec.U1;
+  const UR = UTotal - U1;
   const vBarFull = boilingMeanVolume(sat.v_f, sat.v_g, 1);
   const x2BarFull = (vBarFull - sat.v_f) / (sat.v_g - sat.v_f);
   const u2Full = sat.u_f + x2BarFull * (sat.u_g - sat.u_f);
   if (mR <= Math.max(1e-12, UR / U3_CEILING)) {
     // The leftovers cannot carry the leftover energy below the table
-    // ceiling (a sliver holding everything, or nothing holding
-    // something). The truthful monotone signal is that this pressure is
-    // far too low: the slug is over-priced here, and more pressure
-    // reprices it hotter. Continuous with the sliver sentinel below.
+    // ceiling (a sliver holding everything, or nothing holding something)
+    // and the tube is not one subcooled column either (see above). The
+    // truthful monotone signal is that this pressure is far too low: more
+    // pressure raises saturation until it is. Continuous with the sliver
+    // sentinel below.
     if (UR > 1e-6 * Math.max(1, UTotal)) {
-      return { sat, m1, u1, v1, m2: 0, x2Bar: x2BarFull, v2: vBarFull, m3: mR, u3: U3_CEILING, v3: 1e6, Vsum: 1e6, regime: 'superheat', v3Solved: false };
+      return { sat, m1, u1, v1, uTop1, m2: 0, x2Bar: x2BarFull, v2: vBarFull, m3: mR, u3: U3_CEILING, v3: 1e6, Vsum: 1e6, regime: 'superheat', v3Solved: false };
     }
-    return { sat, m1, u1, v1, m2: 0, x2Bar: 0, v2: sat.v_f, m3: 0, u3: sat.u_g, v3: sat.v_g, Vsum: m1 * v1, regime: 'flooded', v3Solved: false };
+    return { sat, m1, u1, v1, uTop1, m2: 0, x2Bar: 0, v2: sat.v_f, m3: 0, u3: sat.u_g, v3: sat.v_g, Vsum: m1 * v1, regime: 'flooded', v3Solved: false };
   }
   const u3 = sat.u_g + du3;
   // Superheat mass from the energy total: every kilogram promoted from
@@ -1993,7 +2126,7 @@ export function otsgPartitionAtP(P: number, a: OtsgAtPArgs): OtsgAtP {
     const v2 = x2Bar >= 0
       ? sat.v_f + x2Bar * (sat.v_g - sat.v_f)
       : subcooledLiquidV(uBar2, P);
-    return { sat, m1, u1, v1, m2: mR, x2Bar, v2, m3: 0, u3: sat.u_g, v3: sat.v_g, Vsum: m1 * v1 + mR * v2, regime: 'flooded', v3Solved: false };
+    return { sat, m1, u1, v1, uTop1, m2: mR, x2Bar, v2, m3: 0, u3: sat.u_g, v3: sat.v_g, Vsum: m1 * v1 + mR * v2, regime: 'flooded', v3Solved: false };
   }
   if (m3 >= mR) {
     // More energy than wall-limited steam can hold: u3 unpins upward and
@@ -2008,17 +2141,17 @@ export function otsgPartitionAtP(P: number, a: OtsgAtPArgs): OtsgAtP {
       // too low" and the search moves on. If the SOLVED pressure lands
       // here, the volume never closes and the loud no-pressure error
       // reports it.
-      return { sat, m1, u1, v1, m2: 0, x2Bar: x2BarFull, v2: vBarFull, m3: mR, u3: U3_CEILING, v3: 1e6, Vsum: 1e6, regime: 'superheat', v3Solved: false };
+      return { sat, m1, u1, v1, uTop1, m2: 0, x2Bar: x2BarFull, v2: vBarFull, m3: mR, u3: U3_CEILING, v3: 1e6, Vsum: 1e6, regime: 'superheat', v3Solved: false };
     }
     const solve3 = u3Free > sat.u_g + 1e3;
     const v3 = solve3 ? superheatedV(u3Free, P, 1e-6, a.v3Hint, sat) : sat.v_g;
-    return { sat, m1, u1, v1, m2: 0, x2Bar: x2BarFull, v2: vBarFull, m3: mR, u3: u3Free, v3, Vsum: m1 * v1 + mR * v3, regime: 'superheat', v3Solved: solve3 };
+    return { sat, m1, u1, v1, uTop1, m2: 0, x2Bar: x2BarFull, v2: vBarFull, m3: mR, u3: u3Free, v3, Vsum: m1 * v1 + mR * v3, regime: 'superheat', v3Solved: solve3 };
   }
   const solve3 = du3 > 1e-9;
   const v3 = solve3 ? superheatedV(u3, P, 1e-6, a.v3Hint, sat) : sat.v_g;
   const m2 = mR - m3;
   return {
-    sat, m1, u1, v1, m2, x2Bar: x2BarFull, v2: vBarFull, m3, u3, v3,
+    sat, m1, u1, v1, uTop1, m2, x2Bar: x2BarFull, v2: vBarFull, m3, u3, v3,
     Vsum: m1 * v1 + m2 * vBarFull + m3 * v3,
     regime: solve3 ? 'superheat' : 'dryout',
     v3Solved: solve3,
@@ -2236,9 +2369,21 @@ export function evaluateOtsgPartition(
   // One-fluid states short-circuit the pressure walk entirely. A tube of
   // pure liquid or supercritical fluid has no dome to partition across, and
   // both sides' uniform EOS is unbiased (no tie line to blend across) - it
-  // IS the pressure. The walk would also be degenerate for liquid: the
-  // closure neglects liquid compressibility, so an all-liquid volume
-  // residual is flat in P and never crosses zero.
+  // IS the pressure.
+  //
+  // KNOWN SEAM, for liquid. A tube that reads liquid in bulk but carries an
+  // economizer is really a STRATIFIED column, and v being convex in u its
+  // water takes a few percent more room than the same mass at the mean
+  // energy - which on a solid tube is a hundred bar. The walk below describes
+  // such a column up to the point where the bulk state itself turns liquid
+  // (and above the dome's top, if the column needs it); past that point this
+  // short-circuit takes over and the pressure steps down to the uniform read.
+  // Measured on a flooded Xe-100 bundle forced 200 kg past solid: 228 bar on
+  // the walk, 173 here. Keeping the walk instead was tried and is not sound
+  // as the closure stands: a solid tube's pressure then follows the
+  // economizer's fitted SHAPE, which is the quasi-steady march of whatever is
+  // flowing this instant, and 0.5% of volume is 25 bar - a plain liquid-filled
+  // bundle with flow starting through it diverged in its first tick.
   const bulk = probe(UTotal / massTotal, V / massTotal, 'bulk state');
   if (bulk.pressure >= P_CRITICAL) {
     // Dense supercritical fluid can come back labelled 'liquid' by the
@@ -2269,6 +2414,19 @@ export function evaluateOtsgPartition(
   // the inner residual uses. 1 is the uniform-in-energy profile the two
   // moments alone imply, which is where the first pressure solve starts from.
   let vRatio1 = 1;
+  // ...and how that factor answers to PRESSURE, about the pressure it was
+  // fitted at. The profile's hot end is far softer than water at the profile's
+  // mean energy (the bulk modulus falls from ~1200 MPa at 230 C to ~40 at
+  // 355 C), so the same stations squeezed harder lose volume faster than
+  // v(u1, P) does and the factor FALLS with pressure. That is the liquid's own
+  // compliance and belongs inside the pressure solve: left to the outer loop
+  // it made no difference to a tube with vapour in it, and on a water-solid
+  // one - where it is three quarters of all the compliance there is - the loop
+  // overshot its own fixed point by 3x each round and never settled. Carried
+  // as a slope it changes nothing about the answer (at the fitted pressure the
+  // factor is the fitted one), only whether the loop gets there.
+  let vRatioK = 0, vRatioP = 0;
+  const vrAt = (P: number): number => vRatio1 * Math.exp(-vRatioK * (P - vRatioP));
   let v3Carry: number | undefined;
   let v3CarryP: number | undefined;
   // The carried v3 was solved at a DIFFERENT pressure (solveP's previous
@@ -2284,11 +2442,34 @@ export function evaluateOtsgPartition(
       : v3Carry;
   // The residual is a function of (P; totals, ledger). Solving takes the
   // node's own; the tangent below perturbs them at the solved pressure.
+  // No vapour anywhere: an economizer, and leftovers that are either absent or
+  // liquid cooler than saturation themselves.
+  const allLiquid = (r: AtP): boolean =>
+    r.m1 > 0 && !(r.m3 > 0) && (!(r.m2 > 0) || r.x2Bar <= 0);
   const atPX = (P: number, massTotal: number, UTotal: number, m1L: number, U1L: number): AtP => {
+    if (P > domeTopP()) {
+      // ABOVE THE DOME there is no saturation to partition across, and a tube
+      // that still holds vapour at the dome's top has no description here
+      // (that is the supercritical case, dispatched elsewhere). A tube that
+      // is ALL LIQUID by then needs none: its volume is its water's, squeezed
+      // harder, and the dome's top bounds where a boiling boundary can sit,
+      // not how hard liquid can be pressed. So the partition is the one the
+      // dome's top has, with section 1 compressed on to P.
+      const top = atPX(domeTopP(), massTotal, UTotal, m1L, U1L);
+      if (!allLiquid(top)) {
+        throw new Error(`[OTSG] no partition above the dome: at ${(domeTopP() / 1e5).toFixed(1)} bar ` +
+          `the tube still holds vapour (${top.m2.toFixed(3)} kg at mean quality ` +
+          `${top.x2Bar.toFixed(4)}, ${top.m3.toFixed(3)} kg of steam).`);
+      }
+      const v1 = vrAt(P) * subcooledLiquidV(Math.max(1e4, Math.min(top.u1, top.sat.u_f)), P);
+      const v2 = top.m2 > 0
+        ? subcooledLiquidV(top.sat.u_f + top.x2Bar * (top.sat.u_g - top.sat.u_f), P) : top.v2;
+      return { ...top, v1, v2, Vsum: top.m1 * v1 + top.m2 * v2 };
+    }
     const r = otsgPartitionAtP(P, {
       massTotal, UTotal,
       slug: { m1: m1L, U1: U1L, uFRef: slug.uFRef },
-      du3, vRatio1, v3Hint: carriedHint(P),
+      du3, vRatio1: vrAt(P), v3Hint: carriedHint(P),
     });
     if (r.v3Solved) { v3Carry = r.v3; v3CarryP = P; }
     return r;
@@ -2301,7 +2482,7 @@ export function evaluateOtsgPartition(
   // ----------------------------------------------------------------
   const atP = (P: number): AtP => atPX(P, massTotal, UTotal, slug.m1, slug.U1);
 
-  const solveP = (): { P: number; fin: AtP } | 'supercritical' | null => {
+  const solveP = (): { P: number; fin: AtP } | 'supercritical' | 'solid' | null => {
     // The Illinois loop's accepting exit collapses the bracket onto its last
     // probe (a = b = lnM below), so the closing atP(exp(lnP)) re-evaluated
     // the exact pressure resid had just evaluated - one full partition
@@ -2313,10 +2494,15 @@ export function evaluateOtsgPartition(
     // evaluation is the one the accepted residual was computed FROM, where a
     // recompute answered with a v3 shifted by superheatedV's own tolerance
     // (its v3Carry hint having been updated by the probe itself).
+    // The dome's top is a pressure the walk lands on EXACTLY (it is where the
+    // partition stops and the all-liquid continuation starts), so it must not
+    // come back from its own logarithm one ulp to the wrong side.
+    const lnDomeTop = Math.log(domeTopP());
+    const pOf = (lnP: number): number => lnP === lnDomeTop ? domeTopP() : Math.exp(lnP);
     let lnLast = NaN;
     let atPLast: AtP | null = null;
     const resid = (lnP: number) => {
-      const r = atP(Math.exp(lnP));
+      const r = atP(pOf(lnP));
       lnLast = lnP;
       atPLast = r;
       return r.Vsum - V;
@@ -2329,8 +2515,11 @@ export function evaluateOtsgPartition(
     // the ledger claim goes degenerate, and at 215 bar a mid-pressure
     // vapor state lands in the near-critical property hole.
     let PSeed = PStart;
-    if (!(PSeed && PSeed > P_MIN && PSeed < 0.998 * P_CRITICAL)) {
-      PSeed = Math.min(0.997 * P_CRITICAL, Math.max(P_MIN * 1.001, bulk.pressure));
+    // A tube last published ABOVE the dome (water-solid, see atPX) restarts
+    // from the dome's top, where the walk decides again whether it still is.
+    if (PSeed && PSeed > domeTopP()) PSeed = domeTopP();
+    if (!(PSeed && PSeed > P_MIN && PSeed <= domeTopP())) {
+      PSeed = Math.min(domeTopP(), Math.max(P_MIN * 1.001, bulk.pressure));
     }
     let a = Math.log(PSeed), ra = resid(a);
     let b = a, rb = ra;
@@ -2339,7 +2528,15 @@ export function evaluateOtsgPartition(
     // what lifts its relief valves), and cutting the walk at the reference
     // closure's conservative 215 misread a 217-bar overfill as
     // supercritical.
-    const lnMin = Math.log(P_MIN), lnMax = Math.log(0.998 * P_CRITICAL);
+    const lnMin = Math.log(P_MIN), lnDome = lnDomeTop;
+    // The walk's ceiling is the dome's top - unless the tube is all liquid
+    // when it gets there, in which case the only thing left to solve for is
+    // how hard that liquid is squeezed, and the walk carries on (atPX) up to
+    // the limit of the property data itself.
+    let lnMax = lnDome;
+    const solidAtDome = (): boolean => {
+      return allLiquid(lnLast === lnDome && atPLast ? atPLast as AtP : atP(domeTopP()));
+    };
     // Steps grow geometrically from 2%: a seed already at the root flips the
     // sign within a step or two and the search never strays toward the
     // brackets' far corners (a near-critical overshoot from a converged seed
@@ -2348,13 +2545,16 @@ export function evaluateOtsgPartition(
     if (ra > 0) {
       // Volume too big: pressure must rise. Walk b up until the sign flips.
       for (let i = 0; i < 60 && rb > 0; i++) {
-        if (b >= lnMax) return 'supercritical';   // even ~215 bar cannot pack it
+        if (b >= lnMax) {
+          if (lnMax === lnDome && solidAtDome()) lnMax = Math.log(P_LIQUID_MAX);
+          else return lnMax === lnDome ? 'supercritical' : 'solid';
+        }
         a = b; ra = rb;
         b = Math.min(lnMax, b + step);
         step = Math.min(0.5, step * 2);
         rb = resid(b);
       }
-      if (rb > 0) return 'supercritical';
+      if (rb > 0) return lnMax === lnDome ? 'supercritical' : 'solid';
     } else {
       // Volume too small: pressure must fall. Walk a down until it flips.
       for (let i = 0; i < 60 && ra < 0; i++) {
@@ -2395,8 +2595,8 @@ export function evaluateOtsgPartition(
       if (Math.abs(rM) < rExit) { a = lnM; b = lnM; break; }
     }
     const lnP = 0.5 * (a + b);
-    const fin = lnP === lnLast && atPLast ? atPLast : atP(Math.exp(lnP));
-    return { P: Math.exp(lnP), fin };
+    const fin = lnP === lnLast && atPLast ? atPLast : atP(pOf(lnP));
+    return { P: pOf(lnP), fin };
   };
 
   // Outer pin refinement: refresh (du3, L3) against the property surface at
@@ -2409,6 +2609,14 @@ export function evaluateOtsgPartition(
   let du3Solved = 0;
   for (let outer = 0; outer < 5; outer++) {
     const solved = solveP();
+    if (solved === 'solid') {
+      throw new Error(`[OTSG] the tube is water-solid and holds more water than it has room ` +
+        `for: ${massTotal.toFixed(1)} kg carrying ${(UTotal / massTotal / 1e3).toFixed(0)} kJ/kg in ` +
+        `${V.toFixed(2)} m3 (${(massTotal / V).toFixed(0)} kg/m3), all of it liquid by the top of ` +
+        `the dome, and squeezing that liquid to ${(P_LIQUID_MAX / 1e5).toFixed(0)} bar - the reach ` +
+        `of the property data - still does not make it fit. The inventory itself is the thing ` +
+        `to check: something is forcing water into a full tube with nowhere for it to go.`);
+    }
     if (solved === 'supercritical') {
       // The walk topped out just under the critical point - yet the bulk
       // state reads sub-critical two-phase (the one-fluid cases were
@@ -2419,7 +2627,7 @@ export function evaluateOtsgPartition(
       // that much water fit. A tube with room to spare that still cannot be
       // packed means something else: the ledger's claim is not water the node
       // has.
-      const PTop = 0.998 * P_CRITICAL;
+      const PTop = domeTopP();
       const uBar = UTotal / massTotal;
       const VSolid = massTotal * subcooledLiquidV(
         Math.max(1e4, Math.min(uBar, saturationAtP(PTop).u_f)), PTop);
@@ -2434,7 +2642,7 @@ export function evaluateOtsgPartition(
           `is supercritical and the closure has no dome to partition across, so the inventory ` +
           `itself is the thing to check.`);
       }
-      throw new Error(`[OTSG] the partition needs more than ${(0.998 * P_CRITICAL / 1e5).toFixed(0)} bar ` +
+      throw new Error(`[OTSG] the partition needs more than ${(PTop / 1e5).toFixed(0)} bar ` +
         `to pack, though the inventory would fit as saturated liquid (${VSolid.toFixed(2)} m3 ` +
         `of ${V.toFixed(2)} m3): ${where}. ` +
         `The volume the sections want does not fall through the tube's over the whole ` +
@@ -2470,21 +2678,41 @@ export function evaluateOtsgPartition(
     // own - the march needs L1, and L1 is part of the answer - and it settles
     // in the same couple of rounds for the same reason: the shape shifts the
     // section's volume by a percent or two, so L1 barely moves under it.
-    let vRatio1New = 1;
+    let vRatio1New = 1, vRatioKNew = 0;
     let profileNew: OtsgLiquidProfile | undefined;
     const L1New = Math.max(0, Math.min(1, (fin.m1 * fin.v1) / V));
     if (L1New > 0 && fin.m1 > 0 && pin.liquidNozzles) {
       const trace = { s: [] as number[], T: [] as number[] };
       marchLiquidStreams(pin.zoneTemps, economizerOverlaps(pin.zoneTemps.length, L1New),
         pin.hA1Full, pin.liquidNozzles, fin.sat.T, fin.sat.T, P, trace);
-      profileNew = fitLiquidShape(trace.T, trace.s, fin.u1, fin.sat.u_f, P);
+      // Capped at the section's own hot end, which is saturation unless the
+      // tube has gone solid (OtsgAtP.uTop1). Capping a solid tube's profile
+      // at the saturation of each TRIAL pressure instead let its top run
+      // hotter the harder the tube was squeezed - with the mean held, a wider
+      // spread, and v being convex in u, MORE volume: +1e-3 m3/bar on a
+      // flooded Xe-100 bundle whose liquid compresses at 0.6e-3, so the refit
+      // chased the pressure upward without end.
+      profileNew = fitLiquidShape(trace.T, trace.s, fin.u1, fin.uTop1, P);
       vRatio1New = profileNew.vRatio;
+      // The same stations a little harder squeezed (see vrAt).
+      const dP = 1e-3 * P;
+      const w = profileWeights(profileNew.s);
+      let len = 0, mass = 0;
+      for (let i = 0; i < w.length; i++) {
+        len += w[i];
+        mass += w[i] / subcooledLiquidV(profileNew.u[i], P + dP);
+      }
+      const vRatioUp = (len / mass) / subcooledLiquidV(profileNew.uBar, P + dP);
+      vRatioKNew = -Math.log(vRatioUp / vRatio1New) / dP;
     }
+    // Settled against the factor the solve actually USED at this pressure.
     const settled = Math.abs(du3New - du3) < 2e3 && Math.abs(L3New - L3) < 1e-3
-      && Math.abs(vRatio1New - vRatio1) < 1e-4;
+      && Math.abs(vRatio1New - vrAt(P)) < 1e-4;
     du3 = du3New;
     L3 = L3New;
     vRatio1 = vRatio1New;
+    vRatioK = vRatioKNew;
+    vRatioP = P;
     liquidProfile = profileNew;
     if (settled) break;
   }
@@ -2501,6 +2729,7 @@ export function evaluateOtsgPartition(
   }
   const ev = finish(P, fin.sat, fin.m1, fin.u1, fin.v1, fin.m2, fin.x2Bar, fin.v2,
     fin.m3, fin.u3, v3, fin.regime, fin.sat.u_g + du3Solved);
+  if (fin.uTop1 < fin.sat.u_f) ev.uTop1 = fin.uTop1;
   if (tangentSpec) {
     // Implicit-function tangent of the volume closure R(P; m, U, m1) = 0:
     // dP/dx = -(dR/dx)/(dR/dP), every derivative one residual evaluation
