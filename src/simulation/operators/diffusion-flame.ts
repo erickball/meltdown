@@ -82,11 +82,29 @@
  *
  * ## Deliberately absent
  *
- * - SOLID pyrolysis. Cables share the gasification law (see fuels.ts) but not
- *   the rate law: a polymer has no vapour pressure, so m''_diffusion has no
- *   meaning for it and the rate is an Arrhenius decomposition instead. That
- *   needs per-fuel kinetics this module does not carry yet, so a `fuelPool`
- *   is the only thing that burns here. Cable fires are the next step.
+ * - A RECEDING PYROLYSIS FRONT. A solid's decomposition is first-order in its
+ *   remaining mass, because a thermal node is lumped and has one temperature,
+ *   so the whole thickness of a cable jacket pyrolyses together. A real one
+ *   burns from the outside in: slower at first, while the surface layer heats
+ *   through, and concentrated at a front thereafter. Resolving it needs the
+ *   insulation nodalized through its thickness, which is the same move the
+ *   pebble heap already makes for the same reason.
+ *
+ *   Shrinking the exposed area with the fraction of mass remaining stands in
+ *   for that front, and does one job properly: it makes the burn
+ *   CONSTANT-TEMPERATURE. With the area fixed, the flame's feedback would stay
+ *   put while the kinetic rate fell with the dwindling mass, so the node had
+ *   to climb to ~1200 K to keep consuming it - a cable tray glowing brighter
+ *   the less of it was left. Scaling the area cancels the mass from both
+ *   sides and the tray instead burns at a steady temperature over a shrinking
+ *   footprint, which is what one actually does. Note the geometry this suits:
+ *   a tray losing whole cables, rather than a single jacket thinning at
+ *   constant area.
+ * - CHAR. Everything that pyrolyses here leaves as gas. PVC really stops at a
+ *   polyene char that is harder to ignite than the virgin polymer, and that
+ *   residue is a large part of why a PVC fire gives up; see the two-stage
+ *   note in the fuels.ts header. A cable tray therefore disappears completely
+ *   instead of leaving a burnt carcass.
  * - Soot and CO as yields. An oxygen-short flame makes CO rather than CO2,
  *   and here it simply makes less CO2 and more surplus FuelVapor. Routing
  *   the carbon to CO under vitiation is the honest next refinement.
@@ -100,12 +118,14 @@
  *   convection paths; the fire's radiation is one-way.
  */
 
-import { SimulationState } from '../types';
+import { SimulationState, ThermalNode } from '../types';
 import { RateOperator, StateRates, createZeroRates } from '../rk45-solver';
 import {
   fuelByKey, fuelVaporPressure, heatOfGasification, oxygenMassPerKg,
   combustionProductsPerKg, flammableGasificationFraction, hclMolesPerKg,
+  pyrolysisRateConstant,
 } from '../fuels';
+import type { CondensedFuel } from '../fuels';
 import {
   emptyGasComposition, totalMoles, GAS_PROPERTIES, diffusivityInMixture,
 } from '../gas-properties';
@@ -187,6 +207,57 @@ function gateAbove(x: number, x0: number, width: number): number {
   return 1 / (1 + Math.exp(-(x - x0) / width));
 }
 
+/**
+ * The burning surface a thermal node presents, if any.
+ *
+ * Two kinds of node burn here and they differ in exactly two ways: where the
+ * area comes from, and which vaporisation law applies. A pool's area is
+ * integrated state that spreads; a solid's is its own geometry, because a
+ * solid burns where it is. The rate law then follows from which data the fuel
+ * carries (`liquid` or `pyrolysis`), not from which record was found - so a
+ * mismatch between the two is a configuration error worth failing on rather
+ * than papering over.
+ */
+function fuelSurface(
+  id: string,
+  node: ThermalNode
+): { fuel: CondensedFuel; area: number } | null {
+  if (node.fuelPool) {
+    const fuel = fuelByKey(node.fuelPool.fuel);
+    if (!fuel.liquid) {
+      throw new Error(
+        `[DiffusionFlame] Node '${id}' holds a pool of ${fuel.label}, which does not ` +
+        `evaporate. A fuel in a pool must be a liquid; a decomposing solid belongs ` +
+        `in a 'combustible' record.`
+      );
+    }
+    return { fuel, area: node.fuelPool.area };
+  }
+  if (node.combustible) {
+    const fuel = fuelByKey(node.combustible.fuel);
+    if (!fuel.pyrolysis) {
+      throw new Error(
+        `[DiffusionFlame] Node '${id}' is a solid combustible of ${fuel.label}, which ` +
+        `has no pyrolysis kinetics. A liquid fuel belongs in a 'fuelPool' record so ` +
+        `that it can spread.`
+      );
+    }
+    if (!(node.combustible.initialMass > 0)) {
+      throw new Error(
+        `[DiffusionFlame] Solid combustible '${id}' has initialMass=` +
+        `${node.combustible.initialMass}. Without the as-installed mass the consumed ` +
+        `fraction is unknown and the burning area cannot shrink as it is used up.`
+      );
+    }
+    // Exposed surface falls with the material remaining - see the record's doc
+    return {
+      fuel,
+      area: node.surfaceArea * (node.mass / node.combustible.initialMass),
+    };
+  }
+  return null;
+}
+
 export interface DiffusionFlameDiagnostics {
   nodeId: string;
   fuel: string;
@@ -229,11 +300,9 @@ export class DiffusionFlameRateOperator implements RateOperator {
     this.diagnostics.clear();
 
     for (const [id, node] of state.thermalNodes) {
-      const pool = node.fuelPool;
-      if (!pool || !(pool.area > 0) || !(node.mass > 0)) continue;
-
-      const fuel = fuelByKey(pool.fuel);
-      if (!fuel.liquid) continue;   // solids do not burn here yet - see header
+      const surface = fuelSurface(id, node);
+      if (!surface || !(surface.area > 0) || !(node.mass > 0)) continue;
+      const { fuel, area: A } = surface;
 
       const gasId = node.associatedVesselNode;
       const gas = gasId ? state.flowNodes.get(gasId) : undefined;
@@ -250,7 +319,6 @@ export class DiffusionFlameRateOperator implements RateOperator {
       const T_s = node.temperature;
       const T_gas = gas.fluid.temperature;
       const P = gas.fluid.pressure;
-      const A = pool.area;
 
       // --- Gas-space composition ------------------------------------------
       const vaporWaterMass = gas.fluid.phase === 'vapor'
@@ -321,6 +389,21 @@ export class DiffusionFlameRateOperator implements RateOperator {
       const qFlame = gain > 1 ? blackbody * (1 - 1 / gain) : 0;
 
       // --- Vaporisation: diffusion and energy limits in series --------------
+      // --- Solid: Arrhenius decomposition, and nothing else -----------------
+      // A polymer has no vapour pressure, so the evaporation chain below has
+      // no meaning for it. Its rate is set by temperature alone, exactly as
+      // the graphite and cladding oxidation rates are, and the loop still
+      // closes: the flame's radiation heats the node, the heat of
+      // gasification cools it, and the Arrhenius rate follows the result. No
+      // energy limb is needed because the energy balance IS the regulator -
+      // pyrolyse too fast and the node cools itself out of the regime.
+      let mVapor: number;
+      let mDiffusion = Infinity;
+      let mEnergy = Infinity;
+      if (fuel.pyrolysis) {
+        mVapor = node.mass * pyrolysisRateConstant(fuel, T_s);
+      } else {
+
       const D = diffusivityInMixture('FuelVapor', ncg, steamMoles, T_gas, P);
       const diameter = Math.sqrt(4 * A / Math.PI);
       // Sherwood number over the pool's own diameter. A hot pool drives its
@@ -357,15 +440,17 @@ export class DiffusionFlameRateOperator implements RateOperator {
       const volume = nodeGasVolume(gas);
       const rhoGas = volume > 0 ? gasMass / volume : 0;
       const B = ySat < 1 ? (ySat - yBulk) / (1 - ySat) : Infinity;
-      const mDiffusion = B > 0
+      mDiffusion = B > 0
         ? (Number.isFinite(B) ? h_m * rhoGas * Math.log(1 + B) * A : Infinity)
         : 0;
 
-      const mEnergy = Math.max(0, qFlame) * A / L_g;
+      mEnergy = Math.max(0, qFlame) * A / L_g;
 
-      const mVapor = (mDiffusion > 0 || mEnergy > 0)
+      mVapor = (mDiffusion > 0 || mEnergy > 0)
         ? 1 / (1 / Math.max(mDiffusion, 1e-30) + 1 / Math.max(mEnergy, 1e-30))
         : 0;
+
+      }
       if (!(mVapor > 0)) continue;
 
       // The condensed fuel leaving the pool carries its inert HCl with it;

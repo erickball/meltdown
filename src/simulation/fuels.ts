@@ -227,6 +227,41 @@ export interface CondensedFuel {
   emissivity: number;
   /** Present only for fuels that can flow. See LiquidFuelProperties. */
   liquid?: LiquidFuelProperties;
+  /**
+   * Present only for fuels that DECOMPOSE rather than evaporate. See
+   * PyrolysisKinetics.
+   *
+   * `liquid` and `pyrolysis` are the two ways a condensed fuel can put vapour
+   * into the air, and no fuel has both. Which rate law a burning surface
+   * follows is therefore decided by which of these the fuel carries, not by a
+   * test on what kind of thing it is - the same way a missing viscosity is
+   * what stops a cable flowing down a pipe.
+   */
+  pyrolysis?: PyrolysisKinetics;
+}
+
+/**
+ * First-order decomposition kinetics for a polymer, dm/dt = -m k(T) with
+ * k = A exp(-Ea/RT).
+ *
+ * This is the form a thermogravimetric trace is reduced to, and it is
+ * first-order in the REMAINING mass rather than in a surface area because a
+ * thermal node here is lumped: it has one temperature, so its whole mass
+ * decomposes together. A real cable pyrolyses from the outside in behind a
+ * receding front, which is slower at first and faster later than this; see
+ * the operator header.
+ *
+ * The pair matters more than either number. Activation energy alone says how
+ * sharply the rate turns on with temperature; it is Ea together with A that
+ * decides WHERE. Both are quoted together from the same study for that
+ * reason, and the check script pins the rate at three temperatures rather
+ * than reading the constants back.
+ */
+export interface PyrolysisKinetics {
+  /** Ea, J/mol */
+  activationEnergy: number;
+  /** A, 1/s */
+  preExponential: number;
 }
 
 /**
@@ -314,6 +349,11 @@ export const XLPE_INSULATION: CondensedFuel = {
   gasificationEnthalpy: 1.1e6,
   heatOfCombustion: 43.3e6,
   emissivity: 0.92,
+  // Polyethylene TGA: Ea ~250 kJ/mol with A ~1e16/s. Puts the half-life at
+  // ~5 minutes at 700 K and ~1 second at 800 K, while leaving it effectively
+  // inert below 600 K - which is the behaviour that makes XLPE a cable
+  // insulation rather than a hazard.
+  pyrolysis: { activationEnergy: 250e3, preExponential: 1e16 },
 };
 
 /**
@@ -345,6 +385,10 @@ export const PVC_INSULATION: CondensedFuel = {
   heatOfCombustion: 40.0e6,
   // PVC fires are notoriously sooty, and soot is what radiates
   emissivity: 0.95,
+  // Dehydrochlorination: Ea ~140 kJ/mol, A ~1e11/s. A far lower barrier than
+  // polyethylene's, and the reason PVC is the first insulation in a heating
+  // room to let go - comparable rates near 540 K, where XLPE needs 700.
+  pyrolysis: { activationEnergy: 140e3, preExponential: 1e11 },
 };
 
 /** Molar mass of the surrogate molecule (kg/mol). */
@@ -592,6 +636,28 @@ export function fuelByKey(key: string): CondensedFuel {
     );
   }
   return fuel;
+}
+
+/**
+ * First-order pyrolysis rate constant (1/s) at temperature T.
+ *
+ * Multiply by the remaining condensed mass for kg/s. Throws on a fuel that
+ * evaporates instead of decomposing: a liquid's vaporisation is governed by
+ * its vapour pressure, and answering with an Arrhenius rate as well would
+ * double-count it.
+ */
+export function pyrolysisRateConstant(fuel: CondensedFuel, T: number): number {
+  const k = fuel.pyrolysis;
+  if (!k) {
+    throw new Error(
+      `[fuels] ${fuel.label} has no pyrolysis kinetics - it evaporates rather ` +
+      `than decomposing. Its vaporisation rate comes from fuelVaporPressure.`
+    );
+  }
+  if (!(T > 0)) {
+    throw new Error(`[fuels] Pyrolysis rate of ${fuel.label} asked at T=${T} K.`);
+  }
+  return k.preExponential * Math.exp(-k.activationEnergy / (R_GAS_FUEL * T));
 }
 
 /** Every fuel this module knows, for UI pickers and round-trip tests. */
