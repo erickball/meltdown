@@ -39,6 +39,7 @@ import {
   mixtureCp,
   mixtureThermalConductivity,
   mixtureViscosity,
+  steamNcgViscosity,
   averageMolecularWeight,
   diffusivityInMixture,
   speciesEnergy,
@@ -285,10 +286,15 @@ export class ConductionRateOperator implements RateOperator {
             `evaluated without it.`
           );
         }
-        if (!gasNode.fluid.ncg) {
+        // Null OR empty: an all-zeros GasComposition is a truthy object, so a
+        // bare `!ncg` let a bed whose gas had been pumped out past this guard
+        // and on to a fictitious air conductivity - the exact case the message
+        // below says is undefined.
+        if (!gasNode.fluid.ncg || !(totalMoles(gasNode.fluid.ncg) > 0)) {
           throw new Error(
             `[Conduction] Packed-bed connection '${conn.id}': flow node ` +
-            `'${bed.gasNodeId}' carries no non-condensable gas inventory, so the ` +
+            `'${bed.gasNodeId}' carries no non-condensable gas inventory ` +
+            `(${gasNode.fluid.ncg ? totalMoles(gasNode.fluid.ncg) : 'null'} mol), so the ` +
             `bed's void conductivity is undefined. A packed bed is only wired for ` +
             `gas-cooled cores - a water-filled bed would need the water ` +
             `conductivity path instead.`
@@ -565,6 +571,50 @@ function liquidPropsFor(
   };
   cache?.liquid.set(flowNode.id, out);
   return out;
+}
+
+/**
+ * Viscosity of a node's whole vapour phase - steam plus non-condensables - at
+ * an arbitrary temperature (Pa-s).
+ *
+ * Separate from vaporPropsFor because the callers that need it evaluate their
+ * properties at a FILM temperature, halfway between a hot solid and the bulk
+ * gas, rather than at the node's own. vaporPropsFor is anchored to
+ * `flowNode.fluid.temperature` and caches by node id, so it cannot answer "at
+ * this other temperature" - and giving it a temperature argument would make
+ * its cache key wrong. This takes the temperature explicitly and does not
+ * cache.
+ *
+ * The steam mass is the vapour fraction `quality - iceFraction` of the node's
+ * water, which is the vapour fraction in EVERY phase - no branch, and the
+ * sub-triple-point ice that rides with the gas does not count as steam. That
+ * is the same derivation the two oxidation models use for their steam OXIDANT
+ * inventory, which is the point: a node's steam has to mean one thing, or the
+ * reaction rate and the transport coefficient that limits it disagree about
+ * how much steam is there.
+ *
+ * Steam's PARTIAL density - what IAPWS wants - is taken the same way
+ * nodeVaporDensity takes its steam term, and deliberately NOT by dividing the
+ * steam mass by nodeGasVolume. `gasVolume` is the NON-CONDENSABLE pocket the
+ * mixture solve opened, not the vapour space: for a node of pure steam with no
+ * gas in it at all, the solve legitimately stores zero, and an earlier draft of
+ * this function divided by that zero and threw on a perfectly ordinary
+ * uncovered-core node (900 mol of steam at 1000 K). So:
+ *   - a vapour-phase node is all vapour, and its steam density is simply the
+ *     water mass over the node volume;
+ *   - anything else has its steam at saturation by definition, which is what
+ *     the tables are for. (Two-phase implies T below the critical point, so
+ *     the saturated branch is always in range when it is reached.)
+ */
+export function nodeVaporViscosity(flowNode: FlowNode, T_eval: number): number {
+  const fluid = flowNode.fluid;
+  const steamVaporMass = Math.max(0, fluid.mass *
+    ((fluid.quality ?? 0) - (fluid.iceFraction ?? 0)));
+  const steamMoles = steamVaporMass / M_H2O;
+  const rhoSteam = fluid.phase === 'vapor'
+    ? steamVaporMass / flowNode.volume
+    : Water.saturatedVaporDensity(fluid.temperature);
+  return steamNcgViscosity(fluid.ncg, steamMoles, rhoSteam, T_eval);
 }
 
 export function vaporPropsFor(
@@ -3691,12 +3741,32 @@ export class CladdingOxidationRateOperator implements RateOperator {
         }
       }
       const rho_g = nodeVaporDensity(coolantNode);
-      const mu_g = mixtureViscosity(ncg, T_gas);
+      // Does this node HAVE a gas phase? A liquid-full node (quality 0) with no
+      // non-condensables - an ordinary subcooled PWR coolant node - has none,
+      // and there is then nothing for an oxidant to be transported through.
+      // Both bulk concentrations above are already zero in that case, so the
+      // dry-surface flux was always zero and the answer was never wrong; but
+      // the code went on to compute a Reynolds number for the gas anyway, and
+      // once the zero-mole fallback became loud that is what it was shouting
+      // about.
+      const nGasPhase = steamMoles + totalMoles(ncg);
+      // The whole vapour phase, not just the non-condensables. Steam is one of
+      // the two oxidants attacking this cladding and `steamMoles` above is
+      // where its concentration and its diffusivity both come from, so the
+      // viscosity that sets Re - and through Sh the mass-transfer coefficient
+      // that limits the steam reaction - has to be the viscosity of the same
+      // gas. Asking the NCG alone meant that an uncovered core boiled down to
+      // steam priced its Reynolds number off the non-condensables it no longer
+      // had.
+      const mu_g = nGasPhase > 0 ? nodeVaporViscosity(coolantNode, T_gas) : 0;
       const passageArea = conn.flowPassageArea ?? coolantNode.flowArea;
       const velocity = passageArea > 0 && rho_g > 0 ? totalMassFlow / (rho_g * passageArea) : 0;
       const Re = mu_g > 0 && rodDiameter > 0 ? (rho_g * velocity * rodDiameter) / mu_g : 0;
 
       const massTransferCoeff = (species: 'H2O' | 'O2'): number => {
+        // No gas phase, no gas-phase mass transfer. Exact, not a guard: the
+        // film this coefficient describes does not exist.
+        if (!(nGasPhase > 0)) return 0;
         if (!(rodDiameter > 0) || !(T_gas > 0) || !(P > 0)) return 0;
         const D = diffusivityInMixture(species, ncg, steamMoles, T_gas, P);
         const Sc = mu_g > 0 && rho_g > 0 ? mu_g / (rho_g * D) : 1;

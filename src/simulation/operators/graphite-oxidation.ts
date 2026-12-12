@@ -117,14 +117,13 @@ import {
 import {
   totalMoles,
   emptyGasComposition,
-  mixtureViscosity,
   diffusivityInMixture,
   knudsenDiffusivity,
   effectivePoreDiffusivity,
   speciesMolecularWeight,
   speciesEnergy,
 } from '../gas-properties';
-import { nodeHeatCapacity, pieceFraction } from './rate-operators';
+import { nodeHeatCapacity, pieceFraction, nodeVaporViscosity } from './rate-operators';
 import { PEBBLE_BED_VOID_FRACTION, heapOxidantReachFraction } from './pebble-spill';
 import { nodeVaporDensity, steamSpecificEnergy } from './connection-hydraulics';
 
@@ -236,7 +235,19 @@ export class GraphiteOxidationRateOperator implements RateOperator {
         }
       }
       const rho_g = nodeVaporDensity(gasNode);
-      const mu_g = mixtureViscosity(ncg, T_gas);
+      // The whole vapour phase, not just the non-condensables. H2O is one of
+      // the three oxidants below and its moles come from the node's water
+      // (steamMoles above), not from `ncg` - so a node of pure steam gasifies
+      // graphite perfectly well, and asking the NCG alone for the viscosity
+      // that sets Re asked about a gas that was not the one reacting. Re feeds
+      // Sh, which feeds the external mass-transfer coefficient that limits
+      // that very steam reaction.
+      //
+      // Guarded on there being a gas phase at all: a liquid-full node with no
+      // non-condensables has none, every oxidant below is then skipped for
+      // want of moles, and nothing should be asking what a gas that is not
+      // there flows like.
+      const mu_g = nTotal > 0 ? nodeVaporViscosity(gasNode, T_gas) : 0;
       const velocity = gasNode.flowArea > 0 && rho_g > 0
         ? totalMassFlow / (rho_g * gasNode.flowArea)
         : 0;

@@ -24,6 +24,12 @@
 // Gas Species and Composition Types
 // ============================================================================
 
+// The vapour space a gas shares with steam needs steam's own transport
+// properties to price (steamNcgViscosity below). steam-transport.ts is a leaf
+// of pure IAPWS correlations and imports nothing, so this does not create a
+// cycle - it is the only dependency this module has.
+import { waterViscosity } from './steam-transport';
+
 /**
  * Gas species identifiers.
  * Each species has distinct thermodynamic properties.
@@ -468,7 +474,15 @@ function emptyMixtureTransportWarning(
     `FICTITIOUS dry-air value of ${substituted} is being substituted and the ` +
     `heat-transfer or pressure-drop correlation downstream is meaningless. ` +
     `Every caller is supposed to check for moles first - find the one that did ` +
-    `not. (Reported once per function per session.)`);
+    `not. (Reported once per function per session.)\n` +
+    // The stack is here because the message asks the reader to find a caller
+    // and, without it, finding one meant re-running the simulation with print
+    // statements - which is exactly the workflow this project's notes tell
+    // people not to fall back on. It is paid once per function per session,
+    // never in the inner loop, and capturing it is the whole cost. The first
+    // time this warning fired for real, identifying the caller cost a ten-
+    // minute instrumented re-run that this line would have made unnecessary.
+    `${new Error('empty-mixture caller').stack}`);
 }
 
 /**
@@ -497,6 +511,79 @@ export function steamInGasCpMolar(T: number): number {
 
 export function steamInGasCp(T: number): number {
   return steamInGasCpMolar(T) / M_H2O_KG_PER_MOL;
+}
+
+/**
+ * Dynamic viscosity (Pa-s) of the WHOLE vapour phase - steam plus
+ * non-condensables - mole-fraction blended at temperature T.
+ *
+ * This exists because asking `mixtureViscosity(ncg, T)` for the viscosity of a
+ * vapour space is only right when that space holds no steam, and several
+ * callers that very much do have steam were asking it anyway. The worst of
+ * them were the two oxidation models: steam is a first-class OXIDANT in both
+ * (graphite gasification by H2O, and Zircaloy-steam), their oxidant inventory
+ * and their diffusivity are both told about the steam moles, and then the
+ * viscosity that sets the Reynolds number - and through the Sherwood
+ * correlation the external mass-transfer coefficient that limits that very
+ * reaction - was computed from the non-condensables alone. In a node of pure
+ * steam with no non-condensables, that asked for the viscosity of nothing.
+ *
+ * The blend is mole-fraction weighted, consistent with how the sound speed and
+ * the choked-flow coefficient above treat the same two-part vapour space. It
+ * is deliberately NOT Wilke's rule: Wilke needs a pure-component viscosity and
+ * molecular weight for each constituent, which steam has, but the NCG side
+ * enters here as an already-mixed pseudo-species, and applying a pair rule
+ * between steam and a pseudo-species would be a worse approximation than the
+ * linear one, not a better one. (Within the NCG itself the mixing IS Wilke -
+ * mixtureViscosity does that.) A steam/gas split is also the mild case for
+ * linear weighting: steam's molecular weight sits between helium's and
+ * nitrogen's rather than at an extreme of the range.
+ *
+ * Steam's own viscosity comes from the IAPWS correlation, which wants
+ * (T, rho_steam) - the steam's PARTIAL density in the vapour space, for the
+ * same reason vaporPropsFor evaluates it there: the dilute-gas limit is a
+ * function of temperature alone and the finite-density corrections belong to
+ * how much steam is actually present.
+ *
+ * @param ncg        non-condensable composition (may be empty)
+ * @param steamMoles moles of steam sharing the vapour space
+ * @param rhoSteam   steam's partial density in that space, kg/m3
+ * @param T_K        temperature to evaluate both legs at
+ */
+export function steamNcgViscosity(
+  ncg: GasComposition | undefined,
+  steamMoles: number,
+  rhoSteam: number,
+  T_K: number,
+): number {
+  const nNcg = ncg ? totalMoles(ncg) : 0;
+  const total = nNcg + steamMoles;
+  // A vapour space with neither steam nor gas in it has no viscosity. Unlike
+  // the zero-mole guards in mixtureViscosity, there is no plausible-looking
+  // number to fall back to here and no reason to want one: every caller is
+  // sizing a Reynolds number for a flow of something.
+  if (!(total > 0)) {
+    throw new Error(
+      `[GasProperties] steamNcgViscosity: the vapour space holds ${steamMoles} mol of ` +
+      `steam and ${nNcg} mol of non-condensables at T=${T_K} K ` +
+      `(NCG ${compositionSummary(ncg ?? emptyGasComposition())}). An empty vapour ` +
+      `space has no viscosity - the caller must establish that there is a gas ` +
+      `phase before asking what it flows like.`);
+  }
+  const xNcg = nNcg / total;
+  // Pure gas: never touch the steam tables, and return bit-for-bit what
+  // mixtureViscosity would have, so every air-ingress result is unchanged.
+  if (xNcg >= 1) return mixtureViscosity(ncg!, T_K);
+  if (!(rhoSteam > 0)) {
+    throw new Error(
+      `[GasProperties] steamNcgViscosity: ${steamMoles} mol of steam at T=${T_K} K was ` +
+      `given a partial density of ${rhoSteam} kg/m3, so the IAPWS viscosity ` +
+      `correlation has no density to be evaluated at. The caller computed this ` +
+      `from a steam mass and a gas volume - one of them is wrong.`);
+  }
+  const muSteam = waterViscosity(T_K, rhoSteam);
+  if (xNcg <= 0) return muSteam;
+  return (1 - xNcg) * muSteam + xNcg * mixtureViscosity(ncg!, T_K);
 }
 
 // ============================================================================

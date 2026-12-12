@@ -610,10 +610,28 @@ function heapDraught(h: {
 
   const Tfilm = 0.5 * (Tmean + Tf);
   const rho = nodeVaporDensity(region);
+  // Establish that there IS a gas phase before asking what it flows like.
+  // This guard used to sit AFTER the three property calls, so a cavity
+  // holding no non-condensables computed a fictitious air viscosity and
+  // conductivity, warned loudly about both, and only then discarded them. The
+  // answer was never wrong - the function returns null either way - but the
+  // ordering claimed the properties were trustworthy when they were not, and
+  // the warning cried wolf over a case that was already handled.
+  const nMol = totalMoles(ncg);
+  if (!(rho > 0) || !(nMol > 0)) return null;
+  // DELIBERATELY the non-condensables only, unlike the two oxidation models.
+  // Every transport property this function goes on to use is NCG-based - the
+  // conductivity below, and the cp and molecular weight under it - so blending
+  // steam into the viscosity alone would swap one internal inconsistency for
+  // another. Doing it properly means a film-temperature steam blend for the
+  // conductivity and the heat capacity as well, which changes what a spilled
+  // heap does in a steam-filled cavity; that is a physics change deserving its
+  // own review rather than a rider on a viscosity fix. For the air-ingress
+  // case this model was built for, the cavity gas IS the non-condensables and
+  // these are already right.
   const mu = mixtureViscosity(ncg, Tfilm);
   const kGas = mixtureThermalConductivity(ncg, Tfilm);
-  const nMol = totalMoles(ncg);
-  if (!(rho > 0) || !(mu > 0) || !(kGas > 0) || !(nMol > 0)) return null;
+  if (!(mu > 0) || !(kGas > 0)) return null;
   const cpMass = mixtureCp(ncg, Tfilm) / averageMolecularWeight(ncg);  // J/kg-K
 
   const eps = PEBBLE_BED_VOID_FRACTION;
@@ -832,9 +850,15 @@ function decayLengthFor(
   const Tgas = matrix[shell].temperature;
 
   const rho = nodeVaporDensity(region);
+  // Guard before asking, as in heapDraught: with no non-condensables there is
+  // no oxygen to drive a burn front, so the penetration depth is zero and
+  // neither property is needed. (This front is measured on O2 - see below -
+  // which is an NCG species, so NCG-only really is the right question here;
+  // there is no steam-blend decision to make.)
+  if (!(rho > 0) || !(totalMoles(ncg) > 0)) return 0;
   const mu = mixtureViscosity(ncg, Tgas);
   const D_m = diffusivityInMixture('O2', ncg, 0, Tgas, region.fluid.pressure);
-  if (!(rho > 0) || !(mu > 0) || !(D_m > 0)) return 0;
+  if (!(mu > 0) || !(D_m > 0)) return 0;
 
   const u = heapDraught(h)?.interstitial ?? 0;
 
@@ -948,10 +972,15 @@ export class PebbleSpillRateOperator implements RateOperator {
           throw new Error(`[PebbleSpill] heap region '${heap.regionNodeId}' is missing`);
         }
         const ncg = region.fluid.ncg;
-        if (!ncg) {
+        // Null OR empty, for the reason given on the packed-bed guard in
+        // rate-operators.ts: an all-zeros GasComposition is truthy, so `!ncg`
+        // alone let an evacuated room through to a fictitious air conductivity
+        // for the bed voids.
+        if (!ncg || !(totalMoles(ncg) > 0)) {
           throw new Error(`[PebbleSpill] heap in '${region.id}' sits in a node carrying no ` +
-            `gas inventory - the heap's void conductivity is undefined (a pebble heap is only ` +
-            `wired for gas-filled rooms and vessels)`);
+            `gas inventory (${ncg ? totalMoles(ncg) : 'null'} mol) - the heap's void ` +
+            `conductivity is undefined (a pebble heap is only wired for gas-filled ` +
+            `rooms and vessels)`);
         }
         const n = heap.shells.length;
         const matrix: ThermalNode[] = [];
