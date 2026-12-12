@@ -34,6 +34,8 @@ export { OtsgRateOperator, OtsgLedgerCheckOperator, OtsgPartitionConstraintOpera
 export { CoriumRelocationRateOperator, relocatedFuelFraction } from './corium';
 export { FuelPoolSpreadingRateOperator } from './fuel-pool';
 export type { FuelPoolDiagnostics } from './fuel-pool';
+export { DiffusionFlameRateOperator } from './diffusion-flame';
+export type { DiffusionFlameDiagnostics } from './diffusion-flame';
 export { McciRateOperator, basematErodedDepth, CONCRETE_DENSITY, CONCRETE_ABLATION_T } from './mcci';
 export { PebbleSpillRateOperator, beverlooMassFlow, heapGeometry, pebbleSpillSummary, pebbleSpillFlows, pebbleHeapStates, PEBBLE_BED_VOID_FRACTION } from './pebble-spill';
 export type { PebbleSpillFlow, PebbleHeapState } from './pebble-spill';

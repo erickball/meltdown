@@ -31,6 +31,7 @@ import {
   McciRateOperator,
   PebbleSpillRateOperator,
   FuelPoolSpreadingRateOperator,
+  DiffusionFlameRateOperator,
   FissionProductReleaseOperator,
   HeatGenerationRateOperator,
   NeutronicsRateOperator,
@@ -233,6 +234,7 @@ export class GameLoop {
       this.rk45Solver.addRateOperator(new McciRateOperator()); // ex-vessel corium attacks the concrete basemat
       this.rk45Solver.addRateOperator(new PebbleSpillRateOperator()); // pebbles drain out of a broken bed onto a heap
       this.rk45Solver.addRateOperator(new FuelPoolSpreadingRateOperator()); // spilled liquid fuel creeps over its floor
+      this.rk45Solver.addRateOperator(new DiffusionFlameRateOperator()); // a fuel pool burning as a diffusion flame
       this.rk45Solver.addRateOperator(new FissionProductReleaseOperator()); // Overheated fuel releases Xe/CsI
       this.rk45Solver.addRateOperator(new TurbineCondenserRateOperator());
 

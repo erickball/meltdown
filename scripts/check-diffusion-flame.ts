@@ -1,0 +1,232 @@
+/**
+ * Checks the pool-fire model in src/simulation/operators/diffusion-flame.ts.
+ *
+ * The load-bearing checks are the ones measuring quantities the operator does
+ * not contain: the mass burning flux of a developed pool (against measured
+ * pool-fire data for TWO fuels, where only one constant was set), the oxygen
+ * concentration at which the flame goes out (against the measured ~15%, with
+ * no limiting-oxygen number in the code), and the emergence of unburnt
+ * surplus vapour when the room is starved.
+ */
+import { SimulationState, ThermalNode } from '../src/simulation/types';
+import { DiffusionFlameRateOperator } from '../src/simulation/operators/diffusion-flame';
+import { emptyGasComposition, GAS_PROPERTIES } from '../src/simulation/gas-properties';
+import { DIESEL, LUBE_OIL, heatOfCombustionPerFuelMass } from '../src/simulation/fuels';
+
+let failures = 0;
+function check(what: string, got: number, lo: number, hi: number, unit = '') {
+  const ok = got >= lo && got <= hi;
+  if (!ok) failures++;
+  console.log(
+    `${ok ? 'ok  ' : 'FAIL'}  ${what.padEnd(50)} ${got.toPrecision(4)}${unit}` +
+    (ok ? '' : `   expected ${lo}..${hi}${unit}`)
+  );
+}
+
+const R = 8.31446;
+
+/**
+ * One pool in one room. `o2Fraction` is by volume of the room's dry gas, so
+ * 0.2095 is air and lower values are a vitiated compartment.
+ */
+function fireState(opts: {
+  fuel?: 'diesel' | 'lube-oil';
+  mass?: number;
+  area?: number;
+  poolT?: number;
+  roomT?: number;
+  roomVolume?: number;
+  o2Fraction?: number;
+  fuelVaporMoles?: number;
+}): SimulationState {
+  const area = opts.area ?? 1;
+  const roomT = opts.roomT ?? 300;
+  const volume = opts.roomVolume ?? 1000;
+  const o2f = opts.o2Fraction ?? 0.2095;
+  // Total moles of gas filling the room at 1 atm
+  const total = 101325 * volume / (R * roomT);
+  const ncg = emptyGasComposition();
+  ncg.O2 = total * o2f;
+  ncg.N2 = total * (1 - o2f);
+  ncg.FuelVapor = opts.fuelVaporMoles ?? 0;
+
+  const node = {
+    id: 'pool', label: 'Pool',
+    temperature: opts.poolT ?? 293,
+    mass: opts.mass ?? 400,
+    specificHeat: 2000, thermalConductivity: 0.12,
+    characteristicLength: 0.01, surfaceArea: area,
+    heatGeneration: 0, maxTemperature: 2000,
+    associatedVesselNode: 'room',
+    fuelPool: {
+      fuel: opts.fuel ?? 'diesel', area,
+      floorArea: 100, floorRoughness: 1e-3,
+    },
+  } as unknown as ThermalNode;
+
+  const room: any = {
+    id: 'room', label: 'Room', isBoundary: false,
+    volume, height: 5, elevation: 0,
+    hydraulicDiameter: 10, flowArea: 200,
+    fluid: {
+      mass: 0, internalEnergy: 0, temperature: roomT, pressure: 101325,
+      phase: 'vapor', quality: 1, ncg,
+    },
+  };
+
+  return {
+    time: 0,
+    thermalNodes: new Map([['pool', node]]),
+    flowNodes: new Map([['room', room]]),
+    flowConnections: new Map(),
+    convectionConnections: [], conductionConnections: [],
+    components: { pumps: new Map(), valves: new Map() },
+    neutronics: { power: 0, precursorConcentration: 0 },
+  } as unknown as SimulationState;
+}
+
+function diag(state: SimulationState) {
+  const op = new DiffusionFlameRateOperator();
+  const rates = op.computeRates(state);
+  return { op, rates, d: op.diagnostics.get('pool') };
+}
+
+console.log('\n--- Heat of combustion: one number, two descriptions -----------');
+// The gas-phase value is derived from formation enthalpies; the condensed
+// values are tabulated in fuels.ts. They describe the same chemistry and must
+// agree to within the lumped surrogate's accuracy.
+{
+  const M = GAS_PROPERTIES.FuelVapor.molecularWeight;
+  const vapor = (GAS_PROPERTIES.FuelVapor.formationEnthalpy - (-393510) - (-241826)) / M;
+  check('CH2 vapour LHV from formation enthalpies', vapor / 1e6, 42, 45, ' MJ/kg');
+  check('...vs diesel condensed LHV, ratio',
+    vapor / heatOfCombustionPerFuelMass(DIESEL), 0.95, 1.10, 'x');
+  check('...vs lube oil, ratio',
+    vapor / heatOfCombustionPerFuelMass(LUBE_OIL), 0.95, 1.12, 'x');
+}
+
+console.log('\n--- Developed pool fire: mass burning flux ---------------------');
+// THE calibration check. A pool already at its boiling point is in the
+// energy-limited branch, which is where measured m''_inf values live:
+// diesel 0.035-0.045 kg/m2-s. Only FLAME_SURFACE_EMISSIVITY was set, and it
+// was set on diesel - so lube oil is a genuine prediction.
+{
+  const st = fireState({ fuel: 'diesel', poolT: DIESEL.gasificationTemperature, area: 4 });
+  const { d } = diag(st);
+  if (!d) throw new Error('no diagnostics for a burning pool');
+  check('diesel burning flux', d.vaporRate / d.area, 0.030, 0.050, ' kg/m2s');
+  // The ADIABATIC flame temperature, which for a hydrocarbon in air measures
+  // ~2200-2300 K. A real sooty flame radiates from nearer 1400 K; that gap
+  // lives in SURFACE_RADIATION_COUPLING, not here, so this must NOT be the
+  // lower number (see the operator header).
+  check('adiabatic flame temperature in air', d.flameTemperature, 2100, 2400, ' K');
+  check('flame is sustained in air', d.sustained, 0.97, 1.0);
+  // Heat release per unit area: m'' x dHc, the standard ~1.5-2 MW/m2 for diesel
+  check('heat release per unit area', d.power / d.area / 1e6, 1.2, 2.2, ' MW/m2');
+  // Energy limb must be the binding one at boiling, not diffusion
+  check('energy limit is the binding limb',
+    d.energyLimit < d.diffusionLimit ? 1 : 0, 1, 1);
+}
+{
+  const st = fireState({ fuel: 'lube-oil', poolT: LUBE_OIL.gasificationTemperature, area: 4 });
+  const { d } = diag(st);
+  // Heavy oils measure ~0.035-0.06 kg/m2-s - predicted, not fitted
+  check('lube oil burning flux (prediction)', d!.vaporRate / d!.area, 0.025, 0.075, ' kg/m2s');
+}
+
+console.log('\n--- A cold pool will not light (emergent flash point) ----------');
+// At 293 K diesel's surface vapour is ~0.02% - far below anything flammable -
+// so the diffusion limb pins the rate near zero even though a flame is
+// nominally present. No flash point is consulted.
+{
+  const cold = fireState({ poolT: 293, area: 4 });
+  const hot = fireState({ poolT: DIESEL.gasificationTemperature, area: 4 });
+  const dc = diag(cold).d!;
+  const dh = diag(hot).d!;
+  check('cold pool vaporisation vs boiling pool', dc.vaporRate / dh.vaporRate, 0, 1e-3, 'x');
+  check('cold pool flux', dc.vaporRate / dc.area, 0, 1e-4, ' kg/m2s');
+  check('diffusion limit binds when cold',
+    dc.diffusionLimit < dc.energyLimit ? 1 : 0, 1, 1);
+}
+
+console.log('\n--- Vitiation extinction (measured ~15% O2) --------------------');
+// Sweep the room oxygen and find where the flame gives out. The code contains
+// no limiting-oxygen concentration; it has a critical flame TEMPERATURE, and
+// this is where that lands.
+{
+  let extinction = NaN;
+  for (let x = 0.21; x > 0.02; x -= 0.001) {
+    const st = fireState({ poolT: DIESEL.gasificationTemperature, area: 4, o2Fraction: x });
+    const d = diag(st).d!;
+    if (d.sustained < 0.5) { extinction = x; break; }
+  }
+  check('limiting oxygen, by volume', extinction * 100, 12, 18, ' %');
+  // Monotone: less oxygen must never burn better
+  const rates = [0.21, 0.18, 0.16, 0.14].map(x =>
+    diag(fireState({ poolT: DIESEL.gasificationTemperature, area: 4, o2Fraction: x })).d!.burnRate);
+  let monotone = 1;
+  for (let i = 1; i < rates.length; i++) if (rates[i] > rates[i - 1]) monotone = 0;
+  check('burn rate falls monotonically with O2', monotone, 1, 1);
+  // Flame temperature must be what is doing it
+  const vit = diag(fireState({ poolT: DIESEL.gasificationTemperature, area: 4, o2Fraction: 0.13 })).d!;
+  check('flame temperature at 13% O2', vit.flameTemperature, 900, 1700, ' K');
+}
+
+console.log('\n--- Starved fire vents unburnt fuel ----------------------------');
+// Below the extinction point the pool keeps gasifying on residual feedback
+// while the flame cannot consume it, so surplus vapour must appear in the
+// gas. This is the backdraft feedstock, and the premixed operator's business.
+{
+  const st = fireState({ poolT: DIESEL.gasificationTemperature, area: 4, o2Fraction: 0.10 });
+  const { rates, d } = diag(st);
+  check('flame is out at 10% O2', d!.sustained, 0, 0.1);
+  check('surplus = all of the vapour when out',
+    d!.surplusRate / d!.vaporRate, 0.98, 1.0, 'x');
+  const g = rates.flowNodes.get('room');
+  check('FuelVapor entering the gas', (g?.dNcg?.FuelVapor ?? 0) > 0 ? 1 : 0, 1, 1);
+  check('no O2 consumed with the flame out', Math.abs(g?.dNcg?.O2 ?? 0), 0, 1e-12, ' mol/s');
+}
+
+console.log('\n--- Conservation ------------------------------------------------');
+// Every kg leaving the pool must arrive somewhere: products, surplus, water.
+{
+  const st = fireState({ poolT: DIESEL.gasificationTemperature, area: 4 });
+  const { rates, d } = diag(st);
+  const t = rates.thermalNodes.get('pool')!;
+  const g = rates.flowNodes.get('room')!;
+  const poolLoss = -(t.dMass ?? 0);
+  check('pool mass loss equals vaporisation', poolLoss / d!.vaporRate, 0.999, 1.001, 'x');
+  // Carbon: every mole of CO2 made must be carbon that left the pool, plus
+  // whatever left unburnt as CH2
+  const carbonOut = (g.dNcg?.CO2 ?? 0) + (g.dNcg?.FuelVapor ?? 0);
+  const carbonIn = d!.vaporRate * DIESEL.carbonAtoms /
+    (DIESEL.carbonAtoms * 0.012011 + DIESEL.hydrogenAtoms * 0.001008);
+  check('carbon balance out/in', carbonOut / carbonIn, 0.97, 1.03, 'x');
+  // Energy: chemical release splits between the gas and the pool surface
+  const released = d!.power;
+  const accounted = (g.dEnergy ?? 0) + d!.feedbackPower;
+  check('energy release accounted for', accounted / released, 0.999, 1.001, 'x');
+  // The surface gets a net heat sink (gasification costs more than feedback
+  // returns) unless already at boiling - here it is at boiling, so the
+  // temperature rate should be near zero or negative, never a runaway
+  check('surface not driven above boiling', (t.dTemperature ?? 0) <= 1 ? 1 : 0, 1, 1);
+}
+
+console.log('\n--- PVC cannot pool, diesel in a vacuum cannot burn -------------');
+{
+  const noGas = fireState({ poolT: 500, area: 1 });
+  (noGas.flowNodes.get('room') as any).fluid.ncg = undefined;
+  const { d } = diag(noGas);
+  check('no gas space: nothing burns', d === undefined ? 1 : 0, 1, 1);
+
+  const orphan = fireState({ poolT: 500, area: 1 });
+  (orphan.thermalNodes.get('pool') as any).associatedVesselNode = 'nowhere';
+  try {
+    diag(orphan);
+    console.log('FAIL  a pool with no gas space was accepted');
+    failures++;
+  } catch { console.log('ok    a pool naming a missing gas space fails loudly'); }
+}
+
+console.log(`\n${failures === 0 ? 'ALL CHECKS PASSED' : `${failures} CHECK(S) FAILED`}\n`);
+process.exit(failures === 0 ? 0 : 1);
