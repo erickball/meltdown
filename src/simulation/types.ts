@@ -1441,7 +1441,12 @@ export interface ValveState {
    * wall behave: when both compartments pressurise together it stays shut.
    */
   blowout?: {
-    differential: number;           // Pa - the dP across the panel that opens it
+    /** Pa - the dP this panel actually lets go at: its rated differential
+     *  times its own strength draw, so two nominally identical panels do not
+     *  blow at the same instant. */
+    differential: number;
+    ratedDifferential: number;      // Pa - the nameplate figure, before scatter
+    scatter: number;                // the draw that got from one to the other
     fromNodeId: string;             // the two nodes the panel separates
     toNodeId: string;
   };

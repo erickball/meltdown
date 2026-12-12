@@ -999,8 +999,20 @@ export function createSimulationFromPlant(plantStateIn: PlantState): SimulationS
         }
         const valveState = createValveStateFromComponent(component);
         if (valveState) {
+          // A panel is a piece of structure, not an instrument, so the
+          // pressure it actually lets go at scatters the way a wall's burst
+          // pressure does - same draw, same reason (initializeBurstStates).
+          // The rated differential is the median; this is the one it has.
+          // ASME VIII UG-127 allows a rupture disc +/-5% on its marked burst
+          // pressure, which this sigma brackets at about 0.7 sigma, and a
+          // frangible building panel is a cruder device than a stamped disc.
+          // Relief VALVES deliberately do not get this: a spring setpoint is
+          // set and tested on the bench, not left to a heat of plate.
+          const panelScatter = drawStrengthFactor();
           valveState.blowout = {
-            differential: valve.blowoutDifferential,
+            differential: valve.blowoutDifferential * panelScatter,
+            ratedDifferential: valve.blowoutDifferential,
+            scatter: panelScatter,
             fromNodeId: '', // Resolved after connections are processed
             toNodeId: '',
           };

@@ -223,6 +223,53 @@ console.log('\nBLOWOUT PANELS');
     `from=${panel?.blowout?.fromNodeId} to=${panel?.blowout?.toNodeId}`);
   check(panel?.blowoutOpen !== true, 'it starts intact');
 
+  // A panel is structure, not an instrument: the pressure it actually goes at
+  // scatters about its rating, the same way a wall's burst pressure does. So
+  // the rating must be remembered separately, and two identical panels must
+  // not let go at the same instant.
+  check(panel?.blowout?.ratedDifferential === PANEL_DP,
+    'the panel remembers its RATED differential',
+    `got ${panel?.blowout?.ratedDifferential}`);
+  check(panel?.blowout?.differential !== PANEL_DP,
+    'but the one it has is a draw about that, not the nameplate figure',
+    `got ${panel?.blowout?.differential}`);
+  check(Math.abs(Math.log((panel?.blowout?.differential ?? 0) / PANEL_DP)) < 0.5,
+    'and the draw is a modest one, not a different device',
+    `scatter ${panel?.blowout?.scatter}`);
+  {
+    // Two panels in one plant: different draws
+    const twoPanel = JSON.parse(JSON.stringify(plant));
+    const second = JSON.parse(JSON.stringify(
+      twoPanel.components.find((c: [string, any]) => c[0] === 'pnl-1')));
+    second[0] = 'pnl-2';
+    second[1].id = 'pnl-2';
+    second[1].ports = [
+      { id: 'pnl-2-in', position: { x: -0.5, y: 0 }, direction: 'both' },
+      { id: 'pnl-2-out', position: { x: 0.5, y: 0 }, direction: 'both' },
+    ];
+    twoPanel.components.push(second);
+    (twoPanel.components.find((c: [string, any]) => c[0] === 'rm-1')![1] as any)
+      .ports.push({ id: 'rm-1-c', position: { x: 5, y: 2 }, direction: 'both' });
+    (twoPanel.components.find((c: [string, any]) => c[0] === 'rm-2')![1] as any)
+      .ports.push({ id: 'rm-2-c', position: { x: -5, y: 2 }, direction: 'both' });
+    twoPanel.connections.push(
+      { fromComponentId: 'rm-1', fromPortId: 'rm-1-c', toComponentId: 'pnl-2', toPortId: 'pnl-2-in',
+        fromElevation: 5, toElevation: 5, flowArea: 0.8, length: 1 },
+      { fromComponentId: 'pnl-2', fromPortId: 'pnl-2-out', toComponentId: 'rm-2', toPortId: 'rm-2-c',
+        fromElevation: 5, toElevation: 5, flowArea: 0.8, length: 1 });
+    const log = console.log;
+    console.log = () => {};
+    let s2;
+    try { s2 = buildSimFromPlantJson(twoPanel); } finally { console.log = log; }
+    const a = s2.state.components.valves.get('pnl-1')!.blowout!;
+    const b = s2.state.components.valves.get('pnl-2')!.blowout!;
+    check(a.differential !== b.differential,
+      'two identical panels in one plant do not go at the same pressure',
+      `${a.differential} vs ${b.differential}`);
+    check(a.ratedDifferential === b.ratedDifferential,
+      'though they share a rating');
+  }
+
   const ctl = new ControlSystemOperator();
 
   // Both rooms rise together: a differential-sensed panel must NOT open. This

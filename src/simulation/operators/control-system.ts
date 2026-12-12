@@ -228,8 +228,13 @@ export class ControlSystemOperator implements ConstraintOperator {
             type: 'component-burst',
             message: `BLOWOUT PANEL: ${valve.id} let go at ` +
               `${(dP / 1e5).toFixed(2)} bar differential ` +
-              `(rated ${(blowout.differential / 1e5).toFixed(2)} bar)`,
-            data: { valveId: valve.id, differential: dP },
+              `(rated ${(blowout.ratedDifferential / 1e5).toFixed(2)} bar, ` +
+              `this one ${(blowout.differential / 1e5).toFixed(2)})`,
+            data: {
+              valveId: valve.id, differential: dP,
+              ratedDifferential: blowout.ratedDifferential,
+              scatter: blowout.scatter,
+            },
           });
         }
       }
