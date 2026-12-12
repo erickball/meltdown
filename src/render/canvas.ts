@@ -17,7 +17,7 @@ import { PipeContentsTracker } from './display-flow';
 import { getComponentSize, getDefaultComponentSize } from './component-size';
 import { GridView, PortHit, RunEnds } from './grid-view';
 import { PipeOrientation, oppositeOrientation, PlanRect, PortAnchor, componentFootprint, footprintRect, isGroundLayerComponent, pipeRoute, crossVesselJoint, sideVector } from './grid-geometry';
-import { Point3, RunVertex, PieceEnds, liftRoute, slopeRoute, ductContinuation, drawPipeRun, runPieces, screenMidpoint } from './pipe-run-3d';
+import { Point3, RunVertex, PieceEnds, liftRoute, slopeRoute, ductContinuation, drawPipeRun, runPieces, splitAtDepths, screenMidpoint } from './pipe-run-3d';
 import { connectionDrawElevation } from '../types';
 import { steamPartialPressurePa } from '../simulation/resume';
 import { nodeGasVolume } from '../simulation/mixture-properties';
@@ -122,6 +122,11 @@ export class PlantCanvas {
   private runMemo = new Map<Connection, { pts: RunVertex[]; scale: number } | null>();
   /** The two ends of the selected line's run as last drawn, for the rings over them. */
   private selectedRunNozzles: RunVertex[] = [];
+  /**
+   * The plan depths this frame's components are painted at, which every run
+   * is divided at (projectRun). Refreshed with planRuns.
+   */
+  private paintCuts: number[] = [];
   /** Ground motion (a scenario `shake` action): a render-transform jolt, nothing more. */
   private shake = new CameraShake();
 
@@ -1991,6 +1996,10 @@ export class PlantCanvas {
       // Second priority: depth sorting
       return paintDepthY(b) - paintDepthY(a);
     });
+    // The depths the painter stands this frame's components at: every run is
+    // divided there, so no component ends up inside one of its legs. A pipe
+    // component is a run itself, so its own depth is not one of them.
+    this.paintCuts = sortedComponents.filter(c => c.type !== 'pipe').map(paintDepthY);
     this.planRuns = this.grid.planRuns(this.plantState);
     this.planEnds = this.grid.planRunEnds();
     this.runMemo.clear();
@@ -3388,13 +3397,19 @@ export class PlantCanvas {
     return this.projectRun(path, pipe.diameter || 0.3);
   }
 
-  /** Project a 3D run; its drawn width is the bore at each vertex's scale, never under 3 px. */
+  /**
+   * Project a 3D run; its drawn width is the bore at each vertex's scale,
+   * never under 3 px. The run is divided first at every plan depth the
+   * painter stands a component at (paintCuts), so each leg of it ends up
+   * wholly in front of or wholly behind each component rather than keyed by
+   * a depth somewhere between its ends.
+   */
   private projectRun(path: Point3[], bore: number): RunVertex[] | null {
     const pts: RunVertex[] = [];
-    for (const p of path) {
+    for (const p of splitAtDepths(path, this.paintCuts)) {
       const s = this.worldToScreenPerspective({ x: p.x, y: p.y }, p.z);
       if (s.scale <= 0) return null;
-      pts.push({ x: s.pos.x, y: s.pos.y, w: Math.max(3, bore * s.scale * 50), d: p.y });
+      pts.push({ x: s.pos.x, y: s.pos.y, w: Math.max(3, bore * s.scale * 50), d: p.y, cut: p.cut });
     }
     return pts.length >= 2 ? pts : null;
   }

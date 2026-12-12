@@ -11,7 +11,7 @@ import {
   oppositeOrientation, PipeOrientation, snapPlacementCenter, crossVesselMates, crossVesselJoint,
   verticalNozzle, turnedValveSides,
 } from '../src/render/grid-geometry';
-import { liftRoute, runPieces, RunVertex } from '../src/render/pipe-run-3d';
+import { liftRoute, runPieces, splitAtDepths, RunVertex, Point3 } from '../src/render/pipe-run-3d';
 import { PlantState, TankComponent, PumpComponent, PipeComponent, Connection, Point, annulusNozzleDrawElevation, connectionDrawElevation } from '../src/types';
 
 let failures = 0;
@@ -535,6 +535,37 @@ console.log('Run pieces (what the 2.5D painter sorts piping by)');
   const behind = (depth: number) => { let n = 0; while (next < sorted.length && sorted[next].depth > depth) { next++; n++; } return n; };
   check('a component at depth 6 is drawn over the two pieces behind it, and under the rest',
     behind(6) === 2 && behind(1) === 2 && behind(-Infinity) === 1);
+}
+
+console.log('Dividing a run at the depths the painter draws at');
+{
+  const fmt3 = (pts: { x: number; y: number; z: number }[]) => pts.map(p => `(${p.x},${p.y},${p.z})`).join(' ');
+  // One straight leg from behind two components (y = 110) to in front of them
+  // (y = 80), rising as it comes: cut where it passes each of their depths
+  const leg: Point3[] = [{ x: 0, y: 110, z: 0 }, { x: 30, y: 80, z: 3 }];
+  const cut = splitAtDepths(leg, [100, 90]);
+  check('a leg that travels in depth is cut at each depth it crosses',
+    cut.length === 4 && cut.map(p => p.y).join(' ') === '110 100 90 80', fmt3(cut));
+  check('the cuts land on the pipe\'s own line, in world space',
+    near(cut[1].x, 10) && near(cut[1].z, 1) && near(cut[2].x, 20) && near(cut[2].z, 2), fmt3(cut));
+  check('and are marked as cuts, not bends (no elbow collar there)',
+    cut[1].cut === true && cut[2].cut === true && !cut[0].cut && !cut[3].cut);
+  check('a depth outside the leg, or at one of its ends, cuts nothing',
+    splitAtDepths(leg, [120, 110, 80, 70]).length === 2);
+  check('a leg at one depth is left alone', splitAtDepths([{ x: 0, y: 90, z: 0 }, { x: 5, y: 90, z: 0 }], [90, 80]).length === 2);
+  check('nothing to cut without depths, or without a leg',
+    splitAtDepths(leg, []).length === 2 && splitAtDepths([leg[0]], [100]).length === 1);
+  // Unsorted depths, and a leg that runs the other way: still met in order
+  const back = splitAtDepths([{ x: 0, y: 80, z: 0 }, { x: 30, y: 110, z: 0 }], [90, 70, 100]);
+  check('the cuts come in the order the leg meets them, however the depths were given',
+    back.map(p => p.y).join(' ') === '80 90 100 110', fmt3(back));
+
+  // The point of it: every piece of the cut run is wholly in front of or
+  // wholly behind each component, so the mean depth orders it exactly
+  const pts: RunVertex[] = cut.map(p => ({ x: p.y, y: p.z, w: 4, d: p.y, cut: p.cut }));
+  const depths = runPieces(pts).map(p => p.depth);
+  check('so no component depth falls inside a piece',
+    depths.join(' ') === '105 95 85' && [100, 90].every(d => depths.every(k => k !== d)), depths.join(' '));
 }
 
 if (failures > 0) {
