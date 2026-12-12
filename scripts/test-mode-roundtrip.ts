@@ -21,14 +21,14 @@ import {
   ConductionRateOperator, ConvectionRateOperator, CladdingOxidationRateOperator,
   HydrogenCombustionRateOperator, CoriumRelocationRateOperator, McciRateOperator, PebbleSpillRateOperator,
   FissionProductReleaseOperator, HeatGenerationRateOperator, NeutronicsRateOperator,
-  FlowRateOperator, FlowMomentumRateOperator, TurbineCondenserRateOperator,
+  FlowRateOperator, FlowMomentumRateOperator, TurbineCondenserRateOperator, PathDiffusionRateOperator,
   FluidStateConstraintOperator, FlowDynamicsConstraintOperator, PumpSpeedRateOperator,
   SurfaceWaterRateOperator, SurfaceWaterConstraintOperator,
   BurstCheckOperator, ControlSystemOperator,
   writeSimulationStateToPlant, captureResumeSnapshot, transplantSimulationState,
 } from '../src/simulation';
 import type { SimulationState, FlowNode } from '../src/simulation/types';
-import type { PlantState, PlantComponent, PlantConnection } from '../src/types';
+import type { PlantState, PlantComponent, Connection } from '../src/types';
 
 const plantFile = process.argv[2] || 'scripts/pwr-test.json';
 const runSeconds = parseFloat(process.argv[3] || '5');
@@ -37,7 +37,10 @@ function loadPlant(): PlantState {
   const data = JSON.parse(fs.readFileSync(plantFile, 'utf-8'));
   const plant: PlantState = {
     components: new Map<string, PlantComponent>(),
-    connections: (data.connections || []) as PlantConnection[],
+    connections: (data.connections || []) as Connection[],
+    simTime: 0,
+    simSpeed: 1,
+    isPaused: false,
   };
   for (const [id, component] of data.components) plant.components.set(id, component);
   return plant;
@@ -46,6 +49,7 @@ function loadPlant(): PlantState {
 function makeSolver(): RK45Solver {
   const solver = new RK45Solver({});
   solver.addRateOperator(new FlowRateOperator());
+  solver.addRateOperator(new PathDiffusionRateOperator());
   solver.addRateOperator(new FlowMomentumRateOperator());
   solver.addRateOperator(new ConductionRateOperator());
   solver.addRateOperator(new ConvectionRateOperator());

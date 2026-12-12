@@ -54,7 +54,9 @@
  */
 
 import * as Water from './water-properties-v4';
-import { mixtureCv, totalMoles, type GasComposition } from './gas-properties';
+import {
+  mixtureCv, mixtureEnergy, temperatureFromEnergy, totalMoles, type GasComposition,
+} from './gas-properties';
 import type { FlowNode } from './types';
 
 const R_GAS = 8.31446;  // J/(mol·K) - must match gas-properties
@@ -230,9 +232,6 @@ export function solveMixtureState(
     };
   }
 
-  const Cv_gas = mixtureCv(ncg!);
-  const gasHeatCapacity = gasMoles * Cv_gas;  // J/K
-
   // -- No water: the pure-gas limit ----------------------------------------
   // A dried-out gas space is a VALID state, not an error.
   //
@@ -253,7 +252,12 @@ export function solveMixtureState(
   if (waterMass <= 0 ||
       !Number.isFinite(volume / waterMass) ||
       waterEnergyResolution <= Number.EPSILON * Math.abs(totalEnergy)) {
-    const T = totalEnergy / gasHeatCapacity;
+    // Cv depends on temperature, so this is a root find rather than a
+    // division - but the energy is monotonic in T and the previous
+    // temperature seeds it, so it is one or two Newton steps, and none at
+    // all for a monatomic fill like a helium loop (see
+    // temperatureFromEnergy).
+    const T = temperatureFromEnergy(ncg!, totalEnergy, temperatureGuess);
     const P = (gasMoles * R_GAS * T) / volume;
     return {
       temperature: T,
@@ -293,7 +297,10 @@ export function solveMixtureState(
   let water: Water.WaterState | null = null;   // state at the current iterate
   let uAt = NaN;                               // u that produced `water`
 
-  /** f(u) = m·u + n·Cv·T(u) − U_total, strictly increasing in u.
+  /** f(u) = m·u + U_gas(T(u)) − U_total, strictly increasing in u.
+   *  U_gas is the caloric model's own integral rather than n·Cv·T, because
+   *  Cv depends on temperature (see THE CALORIC MODEL in gas-properties);
+   *  it is still strictly increasing in T, so the bracket still works.
    *  Returns null when (u, v) is not a physical water state. */
   const probe = (u: number): number | null => {
     let ws: Water.WaterState;
@@ -304,7 +311,7 @@ export function solveMixtureState(
     }
     water = ws;
     uAt = u;
-    return waterMass * u + gasHeatCapacity * ws.temperature - totalEnergy;
+    return waterMass * u + mixtureEnergy(ncg!, ws.temperature) - totalEnergy;
   };
 
   /** Evaluate at `u`, walking back toward the known-feasible `anchor` if the
@@ -334,7 +341,7 @@ export function solveMixtureState(
   //    not reference the gas at all, so nothing can cancel. A dilute node is
   //    superheated vapour by construction (v = V/m is enormous), so the
   //    low-density caloric form is the right one.
-  const gasEnergyAtGuess = gasHeatCapacity * temperatureGuess;
+  const gasEnergyAtGuess = mixtureEnergy(ncg!, temperatureGuess);
   const seedRaw = gasEnergyAtGuess > 0.5 * Math.abs(totalEnergy)
     ? 2.375e6 + 1500 * (temperatureGuess - 273.16)
     : (totalEnergy - gasEnergyAtGuess) / waterMass;
@@ -376,7 +383,8 @@ export function solveMixtureState(
   // Second point for the secant: a Newton-ish step using an order-of-magnitude
   // water heat capacity. df/du ≈ m·(1 + n·Cv/(m·cv_water)); cv_water ~ 2000
   // J/kg-K is close enough to start, and the secant corrects it immediately.
-  const dfdu_seed = waterMass * (1 + gasHeatCapacity / (waterMass * 2000));
+  const dfdu_seed = waterMass *
+    (1 + gasMoles * mixtureCv(ncg!, temperatureGuess) / (waterMass * 2000));
   let u1 = clampToRange(u0 - f0 / dfdu_seed, lo, hi);
   if (Math.abs(u1 - u0) < 1e-9 * Math.max(1, u0)) {
     u1 = clampToRange(u0 + (f0 < 0 ? 1 : -1) * (1e3 + 1e-3 * u0), lo, hi);
@@ -423,7 +431,8 @@ export function solveMixtureState(
   // 1e-3 acceptance below, which is ~5 K of a 5000 K gas: a clamp. Say what
   // happened instead.
   if (Math.abs(f1) > tol && f1 < 0 && hi === U_SPECIFIC_MAX) {
-    const gasT = (totalEnergy - waterMass * u1) / gasHeatCapacity;
+    const gasT = temperatureFromEnergy(
+      ncg!, totalEnergy - waterMass * u1, temperatureGuess);
     throw new Error(
       `[Mixture] Hotter than the water model reaches: with its ${waterMass.toExponential(3)} kg of ` +
       `water at the hottest state the tables can price (u = ${(u1 / 1e3).toFixed(1)} kJ/kg), the node ` +
@@ -452,7 +461,7 @@ export function solveMixtureState(
   }
 
   const T = ws.temperature;
-  const gasEnergy = gasHeatCapacity * T;
+  const gasEnergy = mixtureEnergy(ncg!, T);
   // The gas's pressure over the room the liquid leaves it. For a liquid-full
   // node the tables' ws.pressure already carries the compression the water
   // has at v = V/m; the gas pocket compresses it further by V_gas, so the

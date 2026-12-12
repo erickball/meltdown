@@ -18,8 +18,6 @@
 import * as path from 'path';
 import { fileURLToPath } from 'url';
 import { buildSimFromFile, run } from './lib/sim-harness';
-import { zoneWaterEnthalpy } from '../src/simulation/operators/connection-hydraulics';
-import { calculateState } from '../src/simulation/water-properties';
 import { evaluateOtsgSections } from '../src/simulation/operators/otsg-operator';
 import { stateAtPh } from '../src/simulation/turbine-expansion';
 
@@ -29,28 +27,6 @@ const seconds = parseFloat(process.argv[2] ?? '400');
 
 const sim = buildSimFromFile(PRESET);
 const st = () => sim.state;
-
-/** The operator's own price for a vapor draw out of this node (kJ/kg). */
-const priced = (id: string) => {
-  const n = st().flowNodes.get(id);
-  if (!n) return NaN;
-  return zoneWaterEnthalpy(n, 'vapor') / 1e3;
-};
-
-/** What the water tables say the node's state is really worth (kJ/kg). */
-function trueEnthalpy(id: string): { u: number; h: number; T: number; P: number } {
-  const n = st().flowNodes.get(id);
-  if (!n || !(n.fluid.mass > 0)) return { u: NaN, h: NaN, T: NaN, P: NaN };
-  const u = (n.fluid as any).internalEnergy / n.fluid.mass;
-  const v = n.volume / n.fluid.mass;
-  try {
-    const s = calculateState(n.fluid.mass, (n.fluid as any).internalEnergy, n.volume);
-    return { u: u / 1e3, h: (u + s.pressure * v) / 1e3, T: s.temperature - 273.15,
-      P: s.pressure / 1e5 };
-  } catch {
-    return { u: u / 1e3, h: NaN, T: NaN, P: NaN };
-  }
-}
 
 console.log('\n=== Is the offered steam bounded by the gas heating it? ===');
 console.log('  T_out = T(hSteamOut, P): what the extrapolated outlet enthalpy is');

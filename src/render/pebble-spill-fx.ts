@@ -218,7 +218,10 @@ export function collectPebbleSpill(
       radiusPx,
       heightPx: h.height * floor.pxPerMeter,
       pebbleDiameterPx: drawnPebbleDiameter(h.pebbleDiameter) * floor.pxPerMeter,
-      color: getFuelColor(h.temperature),
+      // The SURFACE temperature, not the pile's mean: the outside of the heap
+      // is the only part anything can see glowing, and with the shells it can
+      // sit well below the middle.
+      color: getFuelColor(h.surfaceTemperature),
       seed: i * 53.7,
     });
   }

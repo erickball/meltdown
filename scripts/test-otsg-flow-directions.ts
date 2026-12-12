@@ -30,12 +30,12 @@
 import { buildSim, run, test, assert, report, Sim } from './lib/sim-harness';
 import {
   evaluateOtsgSections, otsgMetalZones, otsgWaterSideDuties, otsgGasDuties, otsgGasInletTemp, otsgGasMarch,
+  otsgSteamFilmConductance, otsgLiquidFilmConductance, otsgBoilingFilm,
 } from '../src/simulation/operators/otsg-operator';
 import { saturationPressure } from '../src/simulation/water-properties';
-import { H_TUBE_BOILING } from '../src/simulation/otsg';
 import { drawCompositionAt, shellDrawTemperature } from '../src/simulation/operators/connection-hydraulics';
 import { vaporPropsFor, getConvectionHeatRates } from '../src/simulation/operators/rate-operators';
-import type { PlantComponent, PlantConnection } from '../src/types';
+import type { PlantComponent, Connection } from '../src/types';
 import type { SimulationState, FlowNode } from '../src/simulation/types';
 
 const P_TRACE_STEAM = 700;   // Pa - gas nodes carry only a trace of water
@@ -128,13 +128,13 @@ function otsg(tube: TubeStart, shell: Gas): [string, PlantComponent] {
 
 /** A line from a tank (off its floor for water, its roof for gas and steam)
  *  to a bundle nozzle `hxElev` metres up the bundle. */
-function line(tank: string, low: boolean, hxPort: string, hxElev: number, area: number): PlantConnection {
+function line(tank: string, low: boolean, hxPort: string, hxElev: number, area: number): Connection {
   return {
     fromComponentId: tank, fromPortId: `${tank}-${low ? 'bottom' : 'top'}`,
     toComponentId: 'hx', toPortId: hxPort,
     flowArea: area, length: 3, resistanceCoeff: 2,
     fromElevation: low ? 0.2 : TANK_HEIGHT - 0.2, toElevation: hxElev,
-  } as unknown as PlantConnection;
+  };
 }
 
 interface RigSpec {
@@ -198,10 +198,20 @@ function gasDuties(state: SimulationState): number[] {
   return otsgGasDuties(state, state.flowNodes.get(SHELL)!, zoneTemps(state), node.otsg!.heatArea, node.otsg!.gasShare ?? 1);
 }
 
+/** The duties with the SAME films the operator runs, so what this test
+ *  measures is what the plant does - the single-phase conductances and the
+ *  wet-wall and natural-convection correlations, not the fallback constants
+ *  otsgWaterSideDuties defaults to for its pure callers. */
 function waterDuties(state: SimulationState) {
   const node = tubeNode(state);
   const { ev, flows } = evaluateOtsgSections(state, TUBE, node, { exact: true });
-  return { ev, flows, d: otsgWaterSideDuties(ev, flows, zoneTemps(state), node.otsg!.heatArea) };
+  const hWet = otsgBoilingFilm(node, ev, flows);
+  const d = otsgWaterSideDuties(
+    ev, flows, zoneTemps(state), node.otsg!.heatArea,
+    otsgSteamFilmConductance(node, ev, flows.WSteamOut),
+    otsgLiquidFilmConductance(node, ev, flows.WFeed),
+    hWet);
+  return { ev, flows, hWet, d };
 }
 
 const mean = (xs: number[]) => xs.reduce((a, b) => a + b, 0) / xs.length;
@@ -373,8 +383,24 @@ test('Design arrangement: feed up, gas down, hot end at the steam end', () => {
   const WOut = -flowFrom(state, 'gas-bottom', SHELL);
   const given = q.reduce((a, b) => a + b, 0);
   assert(shellTrack.length > 2, 'the shell was sampled over the end of the run');
-  const a = shellTrack[0], z = shellTrack[shellTrack.length - 1];
+  // Over the LAST COUPLE OF SECONDS, not the whole 40 s window the sampler
+  // collected. Every other term in the balance below - the zone duties, the
+  // two nozzle flows, the vessel wall - is read instantaneously at the final
+  // state, so a storage term differenced from t = 20 s prices the inventory's
+  // AVERAGE rate over a decaying transient against everything else's rate
+  // NOW. Those agree only while the storage rate is straight, and it is not:
+  // the gas tanks deplete, so the shell's cooling decays for the whole run.
+  // The balance closed anyway while the curvature over 40 s happened to be
+  // small, and stopped closing (by 0.1002% against a 0.1% tolerance) when the
+  // tube-side films and the wall's heat capacity both became correlations and
+  // slightly reshaped the transient. That was the window, not the physics:
+  // matching the sampling takes the residual back to a few hundredths of a
+  // per cent. Two seconds is long enough to difference smoothly at the 0.05 s
+  // sample rate and short enough that the rate is straight across it.
+  const z = shellTrack[shellTrack.length - 1];
+  const a = shellTrack.find(s => s.t >= z.t - 2) ?? shellTrack[0];
   const dt = z.t - a.t;
+  assert(dt > 0.5, `the shell's last ${dt.toFixed(2)} s was sampled densely enough to difference`);
   // The gas side's full first law on the shell, since neither the stream nor
   // the inventory is steady: in less out less what the inventory gained.
   // Taking the two nozzle flows as one (and ignoring d(m cp T)/dt) left 7% of
@@ -547,15 +573,24 @@ test('Steam over cold tubes condenses on them', () => {
   {
     // The first instant: a tube of steam, every zone of its metal cold.
     note('condensing, t=0', sim.state);
-    const { ev, d } = waterDuties(sim.state);
+    const { ev, d, hWet } = waterDuties(sim.state);
     const area = tubeNode(sim.state).otsg!.heatArea;
     assert(ev.sections[2].lengthFrac > 0.99, `the tube starts as steam (${(100 * ev.sections[2].lengthFrac).toFixed(0)}%)`);
-    const film = H_TUBE_BOILING * area * (380 - ev.sat.T);
+    // The wet-wall film at this zone's own sub-saturation difference: Nusselt
+    // film condensation plus the two-phase convective term (otsgBoilingFilm),
+    // where this used to be the flat H_TUBE_BOILING.
+    const film = hWet(380 - ev.sat.T) * area * (380 - ev.sat.T);
     assert(Math.abs(d.Q2 - film) < 1e-6 * Math.abs(film),
       `the cold metal takes the condensing film's duty against saturation: ${(d.Q2 / 1e6).toFixed(0)} MW ` +
       `for ${(film / 1e6).toFixed(0)} MW across the film`);
-    assert(d.Q3 <= 0 && d.Q3 > 0.05 * d.Q2,
-      `and the steam itself gives up only its superheat (${(d.Q3 / 1e6).toFixed(0)} MW)`);
+    // The steam's own sensible give-up is a minor share of the condensing
+    // duty. It used to be bounded at 5%, against a flat 25 kW/m2-K condensing
+    // film; Nusselt film condensation is about six times smaller than that, so
+    // the same physics now puts the share near 20% - the numerator has not
+    // moved, the denominator has.
+    assert(d.Q3 <= 0 && d.Q3 > 0.3 * d.Q2,
+      `and the steam itself gives up only its superheat (${(d.Q3 / 1e6).toFixed(0)} MW, ` +
+      `${(100 * d.Q3 / d.Q2).toFixed(0)}% of the ${(d.Q2 / 1e6).toFixed(0)} MW condensing)`);
     assert(ev.TSteamOut >= ev.sat.T - 1e-6 && ev.sections[2].T >= ev.sat.T - 1e-6,
       `the steam is not cooled below its own saturation: outlet ${C(ev.TSteamOut)} C, ` +
       `section ${C(ev.sections[2].T)} C, T_sat ${C(ev.sat.T)} C`);
@@ -589,6 +624,12 @@ test('Tube side hotter than the gas: the water heats the gas', () => {
   // exchange has to run backwards, and the gas has to be marched in at ITS
   // temperature - it used to be marched in at the hottest thing in sight,
   // the shell's own bulk.
+  // The tube starts as 7.3 t of water 105 K hotter than its metal, which is
+  // the case that decides how much conductance the duty model may refer to the
+  // section's own state rather than to its stream: at the full film that is
+  // -1.2 GW and the tube's pressure collapses inside a step (see the header of
+  // otsgWaterSideDuties). At the still-tube conductance it is -41 MW and the
+  // bundle equilibrates over a couple of minutes, which is what this runs.
   const state = runChecked(rig({
     gasTop: { T: 350, bar: 70 }, gasBottom: { T: 350, bar: 50 },
     waterBottom: { T: 560, P: 130e5, phase: 'liquid' },

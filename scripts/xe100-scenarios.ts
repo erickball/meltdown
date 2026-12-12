@@ -30,7 +30,6 @@
 import * as path from 'path';
 import { fileURLToPath } from 'url';
 import { buildSimFromFile } from './lib/sim-harness';
-import type { SimulationState } from '../src/simulation/types';
 import { getGraphiteOxidationDiagnostics } from '../src/simulation/operators/graphite-oxidation';
 import { trisoFailedFraction } from '../src/simulation/triso';
 import { exposedParticleFraction } from '../src/simulation/operators/graphite-oxidation';

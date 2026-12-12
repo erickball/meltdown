@@ -27,7 +27,6 @@ import {
 } from '../src/construction/component-presets';
 import { nodeLiquidLevel, nodeLiquidLevelFraction, cellAt } from '../src/simulation';
 import { waveCasualties } from '../src/simulation/wave-casualties';
-import type { PlantState } from '../src/types';
 import { getCladdingOxidationPower } from '../src/simulation/operators/rate-operators';
 import {
   createSimulationFromPlant,
@@ -40,6 +39,7 @@ import {
   HeatGenerationRateOperator,
   NeutronicsRateOperator,
   FlowRateOperator,
+  PathDiffusionRateOperator,
   FlowMomentumRateOperator,
   TurbineCondenserRateOperator,
   FluidStateConstraintOperator,
@@ -51,7 +51,7 @@ import {
   ControlSystemOperator,
   getTurbineCondenserState,
 } from '../src/simulation';
-import type { PlantState, PlantComponent, PlantConnection } from '../src/types';
+import type { PlantState, PlantComponent, Connection } from '../src/types';
 import { LEVELS } from '../src/game-mode/levels';
 import { ConstructionManager } from '../src/construction/construction-manager';
 import { createsPipe } from '../src/construction/pipe-rules';
@@ -59,7 +59,7 @@ import { getStock } from '../src/game/stock';
 
 interface PlantJson {
   components?: Array<[string, PlantComponent]>;
-  connections?: PlantConnection[];
+  connections?: Connection[];
 }
 
 function loadJson(rel: string): PlantJson {
@@ -71,7 +71,10 @@ function mergePlants(...parts: PlantJson[]): PlantState {
   const plantState: PlantState = {
     components: new Map<string, PlantComponent>(),
     connections: [],
-  } as PlantState;
+    simTime: 0,
+    simSpeed: 1,
+    isPaused: false,
+  };
   for (const part of parts) {
     for (const [id, comp] of part.components ?? []) {
       if (plantState.components.has(id)) {
@@ -87,6 +90,7 @@ function mergePlants(...parts: PlantJson[]): PlantState {
 function makeSolver(): RK45Solver {
   const solver = new RK45Solver({});
   solver.addRateOperator(new FlowRateOperator());
+  solver.addRateOperator(new PathDiffusionRateOperator());
   solver.addRateOperator(new FlowMomentumRateOperator());
   solver.addRateOperator(new ConductionRateOperator());
   solver.addRateOperator(new ConvectionRateOperator());
@@ -396,7 +400,7 @@ function sfpBuild(plant: PlantJsonRW, runs: SfpRun[]): {
   } as unknown as PlantState;
   const cm = new ConstructionManager(ps);
   for (const [id, c] of plant.components) ps.components.set(id, c as unknown as PlantComponent);
-  ps.connections = plant.connections as unknown as PlantConnection[];
+  ps.connections = plant.connections as unknown as Connection[];
   cm.normalizeLoadedPlant();
 
   const stock = getStock(ps);

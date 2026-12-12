@@ -542,6 +542,21 @@ zero-mass pass-through of §6 handles this without a case split).
 
 ## 5. Heat transfer: parallel transit + standing branches
 
+> **SUPERSEDED for the single-phase sections.** Two parallel branches means
+> two conductances over one piece of metal, and that is a double count as soon
+> as the standing one is a real film rather than the small flat `h_nat` this
+> section assumed: on the Xe-100's economizer it delivers about a third of the
+> design duty twice. Each single-phase section now carries ONE film - the
+> forced correlation composed with the still-tube (Graetz) limit by the
+> cube-root rule - and the duty refers each part of it to the fluid that part
+> actually touches: the forced part to the stream the march already has, the
+> still part to the section's own inventory. The two limits below (capacity-
+> limited while flowing, bottled boiler still heating) both survive, and the
+> trade-off between them is now continuous in the flow rate. See the block
+> comments above `otsgSteamFilmConductance` and `otsgWaterSideDuties` in
+> `src/simulation/operators/otsg-operator.ts`. The two-phase section was always
+> a single standing film at `T_sat` and is unchanged.
+
 Within each section, wall exchange uses the two-branch form (this is the
 resolution of the θ-blend discussion — the two are algebraically identical,
 ε·ṁc_p ≡ hA·θ(NTU), and the parallel-branch form is the physical one):

@@ -29,7 +29,7 @@ import {
   saturationAtP, subcooledLiquidV, marchLiquidStreams, economizerOverlaps, fitLiquidShape,
 } from '../src/simulation/otsg';
 import { saturatedLiquidEnergy } from '../src/simulation/water-properties';
-import { otsgWallPin, classifyOtsgFlows, tubeWaterState } from '../src/simulation/operators/otsg-operator';
+import { otsgWallPin, classifyOtsgFlows } from '../src/simulation/operators/otsg-operator';
 
 const [presetPath, snapPath, tubeArg] = process.argv.slice(2);
 if (!presetPath || !snapPath) {
@@ -45,7 +45,6 @@ const ids = tubeArg ? [tubeArg]
 for (const id of ids) {
   const node = sim.state.flowNodes.get(id)!;
   const cfg: any = (node as any).otsg;
-  const water = tubeWaterState(node);
   const flows = classifyOtsgFlows(sim.state, id, node, node.fluid.pressure);
   const pin = otsgWallPin(sim.state, node, flows);
   const Tw = pin.zoneTemps, V = node.volume, dV = V / Tw.length;

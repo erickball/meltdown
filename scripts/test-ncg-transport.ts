@@ -16,7 +16,6 @@ import {
   createGasComposition,
   totalMoles,
   emptyGasComposition,
-  ALL_GAS_SPECIES,
 } from '../src/simulation/index.js';
 import { FlowRateOperator } from '../src/simulation/operators/rate-operators.js';
 import { applyRatesToState } from '../src/simulation/rk45-solver.js';
@@ -58,7 +57,6 @@ function createTestState(
       refCoolantDensity: 700,
       controlRodPosition: 1,
       controlRodWorth: 0.05,
-      decayHeatFraction: 0,
       scrammed: false,
       scramTime: 0,
       scramReason: '',
@@ -69,6 +67,7 @@ function createTestState(
       pumps: new Map(),
       valves: new Map(),
       checkValves: new Map(),
+      controllers: new Map(),
     },
   };
 }
@@ -149,7 +148,6 @@ async function runTests() {
     // With 1 kg/s flow and 10 kg total, 10% of NCG should transfer per second
     const expectedFraction = conn.massFlowRate / nodeA.fluid.mass; // 0.1
     const expectedN2Rate = nodeA.fluid.ncg!.N2 * expectedFraction; // 1 mol/s
-    const expectedO2Rate = nodeA.fluid.ncg!.O2 * expectedFraction; // 0.2 mol/s
 
     console.log(`  Expected NCG transfer rate: ${expectedFraction * 100}% per second`);
     console.log(`  Expected dN₂/dt: -${expectedN2Rate.toFixed(2)} mol/s from A, +${expectedN2Rate.toFixed(2)} mol/s to B`);

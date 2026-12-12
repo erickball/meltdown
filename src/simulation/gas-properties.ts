@@ -24,6 +24,12 @@
 // Gas Species and Composition Types
 // ============================================================================
 
+// The vapour space a gas shares with steam needs steam's own transport
+// properties to price (steamNcgViscosity below). steam-transport.ts is a leaf
+// of pure IAPWS correlations and imports nothing, so this does not create a
+// cycle - it is the only dependency this module has.
+import { waterViscosity } from './steam-transport';
+
 /**
  * Gas species identifiers.
  * Each species has distinct thermodynamic properties.
@@ -93,12 +99,38 @@ export function cloneGasComposition(comp: GasComposition): GasComposition {
 export interface GasPropertyData {
   /** Molecular weight in kg/mol */
   molecularWeight: number;
-  /** Specific heat at constant pressure (Cp) in J/(mol·K) at ~300K */
+  /**
+   * Cp in J/(mol·K) at ~300K. LEGACY: kept for display and for the few
+   * consumers that want a representative number. Anything thermodynamic
+   * must call speciesCp(species, T) - see THE CALORIC MODEL below.
+   */
   cp: number;
-  /** Specific heat at constant volume (Cv) in J/(mol·K) at ~300K */
+  /** Cv in J/(mol·K) at ~300K. LEGACY, as `cp`: use speciesCv(species, T). */
   cv: number;
-  /** Heat capacity ratio γ = Cp/Cv */
+  /** Heat capacity ratio γ = Cp/Cv at ~300 K. LEGACY: use speciesGamma(). */
   gamma: number;
+  /**
+   * Rotational degrees of freedom as a multiple of R: 0 for a monatomic gas,
+   * 1 for a linear molecule (2 rotational axes), 1.5 for a nonlinear one
+   * (3 axes). With translation's 3/2 R this fixes the rigid-rotor Cv, which
+   * is what the legacy `cv` constants above already are.
+   */
+  rotationalModes: number;
+  /**
+   * Characteristic vibrational temperatures (K), one entry per NORMAL MODE
+   * with degenerate modes repeated. theta = h*nu/k_B, so these are just the
+   * molecule's infrared frequencies in temperature units. Empty for a
+   * monatomic gas, which is why monatomics come out at exactly 3/2 R at
+   * every temperature with no special case.
+   */
+  vibrationalTemperatures: number[];
+  /**
+   * Standard enthalpy of formation at T_REF, J/mol (CODATA/JANAF). Zero for
+   * an element in its reference state. These REPLACE the per-reaction heats
+   * that used to be hard-coded in three different operators: see
+   * reactionEnergyRelease().
+   */
+  formationEnthalpy: number;
   /** Display color for rendering (CSS color string) */
   color: string;
   /** Human-readable name */
@@ -119,6 +151,9 @@ export const GAS_PROPERTIES: Record<GasSpecies, GasPropertyData> = {
     cp: 29.12,                  // J/(mol·K)
     cv: 20.81,                  // J/(mol·K)
     gamma: 1.40,
+    rotationalModes: 1,         // linear
+    vibrationalTemperatures: [3395],      // 2359 cm-1
+    formationEnthalpy: 0,       // element in its reference state
     color: '#b8b8c8',           // pale gray with slight blue tint
     name: 'Nitrogen',
     formula: 'N₂'
@@ -128,6 +163,9 @@ export const GAS_PROPERTIES: Record<GasSpecies, GasPropertyData> = {
     cp: 29.38,                  // J/(mol·K)
     cv: 21.07,                  // J/(mol·K)
     gamma: 1.39,
+    rotationalModes: 1,         // linear
+    vibrationalTemperatures: [2274],      // 1580 cm-1
+    formationEnthalpy: 0,       // element in its reference state
     color: '#d05050',           // red
     name: 'Oxygen',
     formula: 'O₂'
@@ -137,6 +175,9 @@ export const GAS_PROPERTIES: Record<GasSpecies, GasPropertyData> = {
     cp: 28.84,                  // J/(mol·K)
     cv: 20.52,                  // J/(mol·K)
     gamma: 1.41,
+    rotationalModes: 1,         // linear
+    vibrationalTemperatures: [6332],      // 4401 cm-1 - stiffest bond here
+    formationEnthalpy: 0,       // element in its reference state
     color: '#80c080',           // green
     name: 'Hydrogen',
     formula: 'H₂'
@@ -146,6 +187,9 @@ export const GAS_PROPERTIES: Record<GasSpecies, GasPropertyData> = {
     cp: 20.79,                  // J/(mol·K) - monatomic, Cp = 5/2 R
     cv: 12.47,                  // J/(mol·K) - monatomic, Cv = 3/2 R
     gamma: 1.67,                // monatomic
+    rotationalModes: 0,         // monatomic - no rotation, no vibration
+    vibrationalTemperatures: [],
+    formationEnthalpy: 0,
     color: '#c080c0',           // purple
     name: 'Helium',
     formula: 'He'
@@ -155,6 +199,9 @@ export const GAS_PROPERTIES: Record<GasSpecies, GasPropertyData> = {
     cp: 29.14,                  // J/(mol·K)
     cv: 20.83,                  // J/(mol·K)
     gamma: 1.40,
+    rotationalModes: 1,         // linear
+    vibrationalTemperatures: [3122],      // 2170 cm-1
+    formationEnthalpy: -110530,
     color: '#404040',           // dark gray (almost black)
     name: 'Carbon Monoxide',
     formula: 'CO'
@@ -164,6 +211,12 @@ export const GAS_PROPERTIES: Record<GasSpecies, GasPropertyData> = {
     cp: 37.11,                  // J/(mol·K) - triatomic, higher
     cv: 28.80,                  // J/(mol·K)
     gamma: 1.29,                // lower for polyatomic
+    rotationalModes: 1,         // LINEAR, despite being triatomic
+    // 667 cm-1 bend (doubly degenerate), 1333 symmetric stretch, 2349
+    // asymmetric stretch. The bend is the reason CO2 is the species a 300 K
+    // constant gets most wrong: 960 K sits inside the range reactors run at.
+    vibrationalTemperatures: [960, 960, 1932, 3380],
+    formationEnthalpy: -393510,
     color: '#808080',           // medium gray
     name: 'Carbon Dioxide',
     formula: 'CO₂'
@@ -173,6 +226,9 @@ export const GAS_PROPERTIES: Record<GasSpecies, GasPropertyData> = {
     cp: 20.79,                  // J/(mol·K) - monatomic
     cv: 12.47,                  // J/(mol·K)
     gamma: 1.67,                // monatomic
+    rotationalModes: 0,
+    vibrationalTemperatures: [],
+    formationEnthalpy: 0,
     color: '#a0a0d0',           // light blue-gray
     name: 'Xenon',
     formula: 'Xe'
@@ -182,6 +238,9 @@ export const GAS_PROPERTIES: Record<GasSpecies, GasPropertyData> = {
     cp: 20.79,                  // J/(mol·K) - monatomic
     cv: 12.47,                  // J/(mol·K)
     gamma: 1.67,                // monatomic
+    rotationalModes: 0,
+    vibrationalTemperatures: [],
+    formationEnthalpy: 0,
     color: '#d0a0d0',           // light purple
     name: 'Argon',
     formula: 'Ar'
@@ -191,6 +250,13 @@ export const GAS_PROPERTIES: Record<GasSpecies, GasPropertyData> = {
     cp: 20.79,                  // J/(mol·K) - treated as monatomic (thermal role negligible)
     cv: 12.47,                  // J/(mol·K)
     gamma: 1.67,
+    // Modelled as a depositing aerosol, not a reacting gas: it never takes
+    // part in a reaction and never carries a thermally significant amount of
+    // energy, so it is left monatomic rather than given CsI's real 119 cm-1
+    // stretch. If CsI ever becomes thermally interesting, this is wrong.
+    rotationalModes: 0,
+    vibrationalTemperatures: [],
+    formationEnthalpy: 0,
     color: '#ff30c0',           // hot magenta - radioactive aerosol, meant to alarm
     name: 'Cesium Iodide (fission products)',
     formula: 'CsI'
@@ -221,40 +287,304 @@ const GAS_TRANSPORT: Record<GasSpecies, { k300: number; mu300: number }> = {
 };
 
 /**
- * Mixture thermal conductivity (W/m-K) at temperature T, mole-fraction
- * weighted (crude vs. Wilke's rule but fine for correlation-grade work).
+ * MIXING RULES FOR TRANSPORT PROPERTIES
+ *
+ * Mole-fraction averaging of k and mu is not a mixing rule, it is a guess,
+ * and it fails hardest for pairs with very disparate molecular weights -
+ * which is exactly the air-ingress case this simulator cares about. A light
+ * molecule in a heavy bath is far less effective at carrying heat than its
+ * mole fraction suggests, because the collision cross-section it presents to
+ * the heavy species is what limits the transfer. For 50/50 He-N2 at 300 K,
+ * linear averaging gives 0.089 W/m-K against a measured 0.065-0.070: about
+ * 30% high, in the one gas mixture whose conductivity decides whether a
+ * depressurized gas-cooled core sets up a natural-circulation loop.
+ *
+ * Both rules below are built on the same pair interaction coefficient:
+ *
+ *   phi_ij = [1 + (mu_i/mu_j)^(1/2) (M_j/M_i)^(1/4)]^2 / [8 (1 + M_i/M_j)]^(1/2)
+ *
+ * Viscosity is then Wilke's rule, mu = sum_i x_i mu_i / sum_j x_j phi_ij.
+ *   Wilke, C.R., "A Viscosity Equation for Gas Mixtures", J. Chem. Phys. 18,
+ *   517-519 (1950). Poling, Reid & Prausnitz, "The Properties of Gases and
+ *   Liquids", 5th ed., eq. 9-5.14 / 9-5.15.
+ *
+ * Conductivity is the Wassiljewa equation, k = sum_i x_i k_i / sum_j x_j A_ij,
+ * with the Mason-Saxena approximation for A_ij.
+ *   Mason, E.A. & Saxena, S.C., "Approximate Formula for the Thermal
+ *   Conductivity of Gas Mixtures", Phys. Fluids 1, 361-369 (1958). Poling et
+ *   al., 5th ed., eq. 10-6.1 / 10-6.2.
+ *
+ * Mason-Saxena writes A_ij in Wilke's form with the viscosity ratio replaced
+ * by the ratio of MONATOMIC (translational) conductivities, times a numerical
+ * factor eps. For a monatomic gas lambda_tr = (15/4)(R/M) mu, so
+ *   lambda_tr_i / lambda_tr_j = (mu_i/M_i) / (mu_j/M_j) = (mu_i M_j)/(mu_j M_i)
+ * and substituting that into the Mason-Saxena numerator,
+ *   (lambda_tr_i/lambda_tr_j)^(1/2) (M_i/M_j)^(1/4)
+ *     = (mu_i/mu_j)^(1/2) (M_j/M_i)^(1/2) (M_i/M_j)^(1/4)
+ *     = (mu_i/mu_j)^(1/2) (M_j/M_i)^(1/4),
+ * which is Wilke's numerator exactly. So A_ij = eps * phi_ij and the two
+ * rules share all their machinery; the second costs almost nothing once the
+ * first is in. eps is taken as 1.0, the value Poling et al. report as
+ * adequate (Mason & Saxena originally suggested 1.065); since eps multiplies
+ * every A_ij including A_ii it is a pure scaling of the denominator and
+ * eps = 1 is what makes a pure gas come back exactly as itself.
+ *
+ * Two properties worth knowing about phi_ij:
+ *  - phi_ii = (1+1)^2 / (8*2)^(1/2) = 4/4 = 1 identically, so a single-species
+ *    composition reduces to that species' own value with no special case, and
+ *    a mixture of chemically identical species reduces to the linear average.
+ *  - it does not depend on temperature as long as every species scales its
+ *    viscosity by the same power law (the ratio mu_i/mu_j is then constant),
+ *    which is the case here. So the temperature factor comes straight back
+ *    out of both sums and is applied once at the end.
+ *
+ * Cost: O(n^2) in the species actually PRESENT, not in the 9 the type allows.
+ * A helium plant has one species and pays one phi; an air-ingress mixture has
+ * three or four and pays 9-16, all of them a few multiplies and two pows.
+ * Measured on the probe-record path this is not visible against the rest of a
+ * convection evaluation.
+ */
+function wilkePhi(mu_i: number, M_i: number, mu_j: number, M_j: number): number {
+  const num = 1 + Math.sqrt(mu_i / mu_j) * Math.pow(M_j / M_i, 0.25);
+  return (num * num) / Math.sqrt(8 * (1 + M_i / M_j));
+}
+
+/**
+ * phi_ij for every ordered pair of species in the table, precomputed once.
+ *
+ * phi depends only on the 300 K viscosities and the molecular weights, both
+ * constants, so the whole 9x9 matrix is fixed at module load: 81 entries, two
+ * pows and a sqrt each, paid once instead of per call. This is what keeps the
+ * O(n^2) mixing rule affordable in the rate solver - the inner loop that
+ * remains is a multiply-add per pair with no transcendentals in it.
+ *
+ * Indexed by position in ALL_GAS_SPECIES.
+ */
+const TRANSPORT_PHI: readonly number[][] = ALL_GAS_SPECIES.map(si =>
+  ALL_GAS_SPECIES.map(sj => wilkePhi(
+    GAS_TRANSPORT[si].mu300, GAS_PROPERTIES[si].molecularWeight,
+    GAS_TRANSPORT[sj].mu300, GAS_PROPERTIES[sj].molecularWeight)));
+
+/**
+ * Scratch buffers for the species actually present in the composition being
+ * evaluated. Module-level and reused rather than allocated per call: these
+ * functions run inside the rate solver, neither of them calls the other or
+ * anything that could call back in, and allocating four arrays per evaluation
+ * cost more than the mixing arithmetic does.
+ */
+const nPresent = new Int32Array(9);     // index into ALL_GAS_SPECIES
+const xPresent = new Float64Array(9);   // mole fraction
+let countPresent = 0;
+
+/** Fill the scratch buffers; returns false for a composition with no moles. */
+function gatherPresent(comp: GasComposition): boolean {
+  let total = 0;
+  countPresent = 0;
+  for (let i = 0; i < ALL_GAS_SPECIES.length; i++) {
+    const n = comp[ALL_GAS_SPECIES[i]] ?? 0;
+    if (!(n > 0)) continue;
+    nPresent[countPresent] = i;
+    xPresent[countPresent] = n;
+    countPresent++;
+    total += n;
+  }
+  if (!(total > 0) || countPresent === 0) return false;
+  for (let a = 0; a < countPresent; a++) xPresent[a] /= total;
+  return true;
+}
+
+/**
+ * Shared Wilke/Wassiljewa denominator for the a'th present species:
+ * sum_b x_b phi_ab.
+ */
+function phiDenominator(a: number): number {
+  const row = TRANSPORT_PHI[nPresent[a]];
+  let d = 0;
+  for (let b = 0; b < countPresent; b++) d += xPresent[b] * row[nPresent[b]];
+  return d;
+}
+
+/**
+ * Mixture thermal conductivity (W/m-K) at temperature T, by the Wassiljewa
+ * equation with Mason-Saxena interaction coefficients (see above).
  */
 export function mixtureThermalConductivity(comp: GasComposition, T_K: number): number {
-  const total = totalMoles(comp);
-  if (total <= 0) return 0.026; // air-like default
+  if (!gatherPresent(comp)) {
+    emptyMixtureTransportWarning('mixtureThermalConductivity', comp, T_K,
+      `${EMPTY_MIXTURE_K} W/m-K (dry air at 300 K)`);
+    return EMPTY_MIXTURE_K;
+  }
   let k = 0;
-  for (const species of ALL_GAS_SPECIES) {
-    if ((comp[species] ?? 0) > 0) k += ((comp[species] ?? 0) / total) * GAS_TRANSPORT[species].k300;
+  for (let a = 0; a < countPresent; a++) {
+    k += (xPresent[a] * GAS_TRANSPORT[ALL_GAS_SPECIES[nPresent[a]]].k300) / phiDenominator(a);
   }
   return k * Math.pow(Math.max(200, T_K) / 300, 0.75);
 }
 
 /**
- * Mixture dynamic viscosity (Pa·s) at temperature T, mole-fraction weighted.
+ * Mixture dynamic viscosity (Pa·s) at temperature T, by Wilke's rule (see
+ * above).
  */
 export function mixtureViscosity(comp: GasComposition, T_K: number): number {
-  const total = totalMoles(comp);
-  if (total <= 0) return 1.8e-5; // air-like default
+  if (!gatherPresent(comp)) {
+    emptyMixtureTransportWarning('mixtureViscosity', comp, T_K,
+      `${EMPTY_MIXTURE_MU} Pa-s (dry air at 300 K)`);
+    return EMPTY_MIXTURE_MU;
+  }
   let mu = 0;
-  for (const species of ALL_GAS_SPECIES) {
-    if ((comp[species] ?? 0) > 0) mu += ((comp[species] ?? 0) / total) * GAS_TRANSPORT[species].mu300;
+  for (let a = 0; a < countPresent; a++) {
+    mu += (xPresent[a] * GAS_TRANSPORT[ALL_GAS_SPECIES[nPresent[a]]].mu300) / phiDenominator(a);
   }
   return mu * Math.pow(Math.max(200, T_K) / 300, 0.7);
 }
 
+/** kg/mol - water's molar mass, for the per-kilogram steam capacities. */
+export const M_H2O_KG_PER_MOL = 0.018015;
+
+/**
+ * What a gas with no molecules in it is given for k and mu.
+ *
+ * These are dry air at 300 K, and they are FICTION - a composition with zero
+ * moles has no transport properties at all, and the honest answer is that the
+ * caller should not have asked. They are kept, loudly, rather than replaced
+ * with zero or with a throw, because several callers divide by k to form a
+ * Prandtl number and feed mu into a Reynolds number: zero turns a quiet wrong
+ * answer into an Infinity that propagates, and a throw would kill a run over
+ * a momentarily empty node that the simulation otherwise handles fine.
+ *
+ * The warning below is the point. Every caller in the tree today guards on
+ * having moles before it asks (see vaporPropsFor, the pebble-heap film
+ * properties, the graphite-oxidation mass transfer), so this should never
+ * print. If it does, the fix belongs in the caller that asked, and the
+ * message names it.
+ */
+const EMPTY_MIXTURE_K = 0.026;    // W/m-K, dry air at 300 K
+const EMPTY_MIXTURE_MU = 1.8e-5;  // Pa-s, dry air at 300 K
+
+const warnedEmptyMixture = new Set<string>();
+function emptyMixtureTransportWarning(
+  fn: string, comp: GasComposition, T_K: number, substituted: string,
+): void {
+  if (warnedEmptyMixture.has(fn)) return;
+  warnedEmptyMixture.add(fn);
+  console.error(
+    `[GasProperties] ${fn} was asked for the transport properties of a gas with ` +
+    `no molecules in it: total ${totalMoles(comp)} mol at T=${T_K} K, ` +
+    `composition ${compositionSummary(comp)}. There is no such property, so a ` +
+    `FICTITIOUS dry-air value of ${substituted} is being substituted and the ` +
+    `heat-transfer or pressure-drop correlation downstream is meaningless. ` +
+    `Every caller is supposed to check for moles first - find the one that did ` +
+    `not. (Reported once per function per session.)\n` +
+    // The stack is here because the message asks the reader to find a caller
+    // and, without it, finding one meant re-running the simulation with print
+    // statements - which is exactly the workflow this project's notes tell
+    // people not to fall back on. It is paid once per function per session,
+    // never in the inner loop, and capturing it is the whole cost. The first
+    // time this warning fired for real, identifying the caller cost a ten-
+    // minute instrumented re-run that this line would have made unnecessary.
+    `${new Error('empty-mixture caller').stack}`);
+}
+
 /**
  * Heat capacity of steam sharing a vapour space with gas, per mole and per
- * kilogram (37 J/mol-K over 18.015 g/mol): the one figure the wall-film
- * blend, a bundle's gas march and the pricing of a draw offset from its
- * donor's temperature all carry their steam at.
+ * kilogram: what the wall-film property blend, a bundle's gas march and the
+ * pricing of a draw offset from its donor's temperature all carry their steam
+ * at.
+ *
+ * These were a flat 37 J/mol-K. Steam's cp is not flat - the caloric model
+ * below (steamIdealCv, the same Einstein modes every other gas gets) puts it
+ * at 33.9 J/mol-K at 373 K, 35.1 at 500 K and 38.6 at 800 K, because the
+ * 1595 cm-1 bend is only starting to populate at containment temperatures and
+ * is half-active by 800 K. So 37 was ~9% high for a containment atmosphere and
+ * ~4% low for hot steam in a gas loop: the constant sat in the middle of the
+ * range it was meant to cover, which is the usual failure of a flat property.
+ *
+ * Ideal-gas cp = cv + R is the right model here BY CONSTRUCTION: this is steam
+ * at its PARTIAL pressure in a gas space, which is the dilute limit where the
+ * steam tables' residual terms vanish. Where the steam is dense enough for
+ * them to matter (a boiler's superheat section) the caller differences the
+ * isobar instead (otsgSteamFilmConductance).
  */
-export const STEAM_IN_GAS_CP_MOLAR = 37;
-export const STEAM_IN_GAS_CP = STEAM_IN_GAS_CP_MOLAR / 0.018015;
+export function steamInGasCpMolar(T: number): number {
+  return steamIdealCv(T) + R_GAS;
+}
+
+export function steamInGasCp(T: number): number {
+  return steamInGasCpMolar(T) / M_H2O_KG_PER_MOL;
+}
+
+/**
+ * Dynamic viscosity (Pa-s) of the WHOLE vapour phase - steam plus
+ * non-condensables - mole-fraction blended at temperature T.
+ *
+ * This exists because asking `mixtureViscosity(ncg, T)` for the viscosity of a
+ * vapour space is only right when that space holds no steam, and several
+ * callers that very much do have steam were asking it anyway. The worst of
+ * them were the two oxidation models: steam is a first-class OXIDANT in both
+ * (graphite gasification by H2O, and Zircaloy-steam), their oxidant inventory
+ * and their diffusivity are both told about the steam moles, and then the
+ * viscosity that sets the Reynolds number - and through the Sherwood
+ * correlation the external mass-transfer coefficient that limits that very
+ * reaction - was computed from the non-condensables alone. In a node of pure
+ * steam with no non-condensables, that asked for the viscosity of nothing.
+ *
+ * The blend is mole-fraction weighted, consistent with how the sound speed and
+ * the choked-flow coefficient above treat the same two-part vapour space. It
+ * is deliberately NOT Wilke's rule: Wilke needs a pure-component viscosity and
+ * molecular weight for each constituent, which steam has, but the NCG side
+ * enters here as an already-mixed pseudo-species, and applying a pair rule
+ * between steam and a pseudo-species would be a worse approximation than the
+ * linear one, not a better one. (Within the NCG itself the mixing IS Wilke -
+ * mixtureViscosity does that.) A steam/gas split is also the mild case for
+ * linear weighting: steam's molecular weight sits between helium's and
+ * nitrogen's rather than at an extreme of the range.
+ *
+ * Steam's own viscosity comes from the IAPWS correlation, which wants
+ * (T, rho_steam) - the steam's PARTIAL density in the vapour space, for the
+ * same reason vaporPropsFor evaluates it there: the dilute-gas limit is a
+ * function of temperature alone and the finite-density corrections belong to
+ * how much steam is actually present.
+ *
+ * @param ncg        non-condensable composition (may be empty)
+ * @param steamMoles moles of steam sharing the vapour space
+ * @param rhoSteam   steam's partial density in that space, kg/m3
+ * @param T_K        temperature to evaluate both legs at
+ */
+export function steamNcgViscosity(
+  ncg: GasComposition | undefined,
+  steamMoles: number,
+  rhoSteam: number,
+  T_K: number,
+): number {
+  const nNcg = ncg ? totalMoles(ncg) : 0;
+  const total = nNcg + steamMoles;
+  // A vapour space with neither steam nor gas in it has no viscosity. Unlike
+  // the zero-mole guards in mixtureViscosity, there is no plausible-looking
+  // number to fall back to here and no reason to want one: every caller is
+  // sizing a Reynolds number for a flow of something.
+  if (!(total > 0)) {
+    throw new Error(
+      `[GasProperties] steamNcgViscosity: the vapour space holds ${steamMoles} mol of ` +
+      `steam and ${nNcg} mol of non-condensables at T=${T_K} K ` +
+      `(NCG ${compositionSummary(ncg ?? emptyGasComposition())}). An empty vapour ` +
+      `space has no viscosity - the caller must establish that there is a gas ` +
+      `phase before asking what it flows like.`);
+  }
+  const xNcg = nNcg / total;
+  // Pure gas: never touch the steam tables, and return bit-for-bit what
+  // mixtureViscosity would have, so every air-ingress result is unchanged.
+  if (xNcg >= 1) return mixtureViscosity(ncg!, T_K);
+  if (!(rhoSteam > 0)) {
+    throw new Error(
+      `[GasProperties] steamNcgViscosity: ${steamMoles} mol of steam at T=${T_K} K was ` +
+      `given a partial density of ${rhoSteam} kg/m3, so the IAPWS viscosity ` +
+      `correlation has no density to be evaluated at. The caller computed this ` +
+      `from a steam mass and a gas volume - one of them is wrong.`);
+  }
+  const muSteam = waterViscosity(T_K, rhoSteam);
+  if (xNcg <= 0) return muSteam;
+  return (1 - xNcg) * muSteam + xNcg * mixtureViscosity(ncg!, T_K);
+}
 
 // ============================================================================
 // Universal Gas Constant
@@ -480,42 +810,327 @@ export function averageMolecularWeight(comp: GasComposition): number {
   return totalMass(comp) / total;
 }
 
-/**
- * Get the mixture Cp in J/(mol·K) using mole-fraction weighting.
- */
-export function mixtureCp(comp: GasComposition): number {
-  const total = totalMoles(comp);
-  if (total <= 0) return 0;
+// ============================================================================
+// THE CALORIC MODEL
+// ============================================================================
+//
+// Heat capacity comes from the molecule, not from a fitted curve:
+//
+//   Cv(T) = (3/2 + rotationalModes) R  +  sum over modes of E(theta_i, T)
+//   E(theta, T) = R (theta/T)^2 e^(theta/T) / (e^(theta/T) - 1)^2
+//
+// the Einstein function for one harmonic oscillator. Three things follow that
+// a polynomial fit does not give:
+//
+//  - The T -> 0 limit is EXACTLY the rigid-rotor value, which is exactly the
+//    300 K constant this model used to carry everywhere (20.79 for a linear
+//    molecule, 12.47 monatomic). So nothing regresses at low temperature;
+//    the vibrational term is purely additive on top of the old behaviour.
+//  - Monatomics come out at exactly 3/2 R at every temperature, with no
+//    special case - their mode list is simply empty.
+//  - It is smooth and analytic everywhere, with correct asymptotes. NASA and
+//    Shomate polynomials are piecewise with a break at 1000 K, which would
+//    put a kink in the equation of state right in the middle of the range an
+//    air-ingress fire runs in, and RK45 would hunt for it.
+//
+// Accuracy against JANAF over 300-2000 K is within ~1.5% for everything
+// except H2 (4.5%, anharmonicity), versus up to 45% for a 300 K constant
+// (CO2, whose bending mode sits at 960 K).
+//
+// THE ENERGY INTEGRAL IS ALSO ANALYTIC, which is what makes this cheap: the
+// Einstein oscillator's internal energy is R*theta/(e^(theta/T) - 1), so
+//
+//   u(T) = integral from 0 to T of Cv dT' = (3/2 + rot) R T
+//                                         + sum of R theta_i/(e^(theta_i/T) - 1)
+//
+// No quadrature, no lookup table, no cached grid. u(0) = 0, so this is the
+// exact extension of the old n*Cv*T and every node's energy stays positive.
+// (The zero-point energy sum R theta/2 is omitted, the standard thermal
+// convention; it is a per-species constant and is absorbed into the
+// formation enthalpies where it matters, i.e. in reactionEnergyRelease.)
 
-  let cpSum = 0;
-  for (const species of ALL_GAS_SPECIES) {
-    cpSum += (comp[species] ?? 0) * GAS_PROPERTIES[species].cp;
-  }
-  return cpSum / total;
+/** The reference temperature every formation enthalpy is tabulated at, K. */
+export const T_REF = 298.15;
+
+/**
+ * Water vapour's place in the caloric model. H2O is not a GasComposition
+ * species - it is tracked as water, with its own steam tables - but steam
+ * appearing in a gas space still needs a heat capacity, and it should be the
+ * same molecule-derived one every other gas gets rather than a separate
+ * constant. Nonlinear (3 rotational axes), with the bend at 1595 cm-1 and
+ * the two stretches at 3657 and 3756.
+ */
+export const H2O_CALORIC = {
+  rotationalModes: 1.5,
+  vibrationalTemperatures: [2295, 5255, 5400],
+};
+
+/** Cv of water vapour as an ideal gas at T, J/(mol·K). */
+export function steamIdealCv(T: number): number {
+  let cv = R_GAS * (1.5 + H2O_CALORIC.rotationalModes);
+  for (const theta of H2O_CALORIC.vibrationalTemperatures) cv += einsteinCv(theta, T);
+  return cv;
+}
+
+/** Internal energy of water vapour as an ideal gas at T, J/mol from 0 K. */
+export function steamIdealEnergy(T: number): number {
+  let u = R_GAS * (1.5 + H2O_CALORIC.rotationalModes) * T;
+  for (const theta of H2O_CALORIC.vibrationalTemperatures) u += einsteinEnergy(theta, T);
+  return u;
+}
+
+/** Einstein heat capacity of one harmonic mode, J/(mol·K). */
+function einsteinCv(theta: number, T: number): number {
+  if (!(T > 0)) return 0;
+  const x = theta / T;
+  // e^x overflows past ~709 and the mode is frozen out long before that;
+  // this is a floating-point guard, not a physical threshold (the function
+  // is already zero to double precision by x = 60).
+  if (x > 60) return 0;
+  const e = Math.exp(x);
+  const d = e - 1;
+  return R_GAS * x * x * e / (d * d);
+}
+
+/** Einstein internal energy of one harmonic mode, J/mol, zero at T = 0. */
+function einsteinEnergy(theta: number, T: number): number {
+  if (!(T > 0)) return 0;
+  const x = theta / T;
+  if (x > 60) return 0;
+  return R_GAS * theta / (Math.exp(x) - 1);
+}
+
+/** Cv of one species at T, J/(mol·K). Exact 3/2 R for a monatomic gas. */
+export function speciesCv(species: GasSpecies, T: number): number {
+  const p = GAS_PROPERTIES[species];
+  let cv = R_GAS * (1.5 + p.rotationalModes);
+  for (const theta of p.vibrationalTemperatures) cv += einsteinCv(theta, T);
+  return cv;
+}
+
+/** Cp of one species at T, J/(mol·K). Ideal gas, so Cp = Cv + R. */
+export function speciesCp(species: GasSpecies, T: number): number {
+  return speciesCv(species, T) + R_GAS;
 }
 
 /**
- * Get the mixture Cv in J/(mol·K) using mole-fraction weighting.
+ * Internal energy one mole of a species holds at T (J/mol), measured from
+ * absolute zero - the exact integral of speciesCv, and the scale a flow node
+ * reads its temperature back from.
+ *
+ * Any reaction that creates or destroys gas molecules must price them with
+ * this, or new moles arrive at absolute zero and cool the node that made
+ * them. Because storage and reaction accounting share one function, the books
+ * close by construction.
  */
-export function mixtureCv(comp: GasComposition): number {
+export function speciesEnergy(species: GasSpecies, T: number): number {
+  const p = GAS_PROPERTIES[species];
+  let u = R_GAS * (1.5 + p.rotationalModes) * T;
+  for (const theta of p.vibrationalTemperatures) u += einsteinEnergy(theta, T);
+  return u;
+}
+
+/**
+ * Get the mixture Cp in J/(mol·K) at T, using mole-fraction weighting.
+ */
+export function mixtureCp(comp: GasComposition, T: number): number {
+  return mixtureCv(comp, T) + R_GAS;
+}
+
+/**
+ * Get the mixture Cv in J/(mol·K) at T, using mole-fraction weighting.
+ */
+export function mixtureCv(comp: GasComposition, T: number): number {
   const total = totalMoles(comp);
   if (total <= 0) return 0;
 
   let cvSum = 0;
   for (const species of ALL_GAS_SPECIES) {
-    cvSum += (comp[species] ?? 0) * GAS_PROPERTIES[species].cv;
+    const n = comp[species] ?? 0;
+    if (n > 0) cvSum += n * speciesCv(species, T);
   }
   return cvSum / total;
 }
 
 /**
- * Get the mixture gamma (Cp/Cv) using mole-fraction weighting.
+ * Total internal energy of a composition at T, J - the quantity a flow node
+ * actually stores for its non-condensibles. Monotonically increasing in T
+ * (every Cv is positive), which is what makes the inversion below safe.
  */
-export function mixtureGamma(comp: GasComposition): number {
-  const cp = mixtureCp(comp);
-  const cv = mixtureCv(comp);
-  if (cv <= 0) return 1.4;  // Default to air-like value
-  return cp / cv;
+export function mixtureEnergy(comp: GasComposition, T: number): number {
+  let u = 0;
+  for (const species of ALL_GAS_SPECIES) {
+    const n = comp[species] ?? 0;
+    if (n > 0) u += n * speciesEnergy(species, T);
+  }
+  return u;
+}
+
+/**
+ * Invert mixtureEnergy: the temperature at which `comp` holds `energy` joules.
+ *
+ * Newton on a monotonic function whose derivative is exactly the mixture's
+ * heat capacity, seeded from the node's previous temperature - which is
+ * always within a few K because timesteps are milliseconds, so this
+ * converges in one or two evaluations. A pure monatomic mixture converges on
+ * the first step because its Cv really is constant, which is the normal
+ * operating state of a helium-cooled reactor: the common case pays nothing.
+ */
+export function temperatureFromEnergy(
+  comp: GasComposition, energy: number, temperatureGuess: number,
+): number {
+  const n = totalMoles(comp);
+  if (!(n > 0)) return temperatureGuess;
+  if (!(energy > 0)) return 0;
+
+  let T = temperatureGuess > 0 ? temperatureGuess : 300;
+  for (let i = 0; i < 30; i++) {
+    const f = mixtureEnergy(comp, T) - energy;
+    const slope = n * mixtureCv(comp, T);   // dU/dT > 0 always
+    const step = f / slope;
+    T -= step;
+    // A Newton step cannot be allowed to land on a non-positive temperature:
+    // the energy function is only defined for T > 0. Halving back toward the
+    // previous point keeps the iterate in the domain without capping the
+    // answer, so the converged root is unaffected.
+    if (!(T > 0)) T = (T + step) / 2;
+    if (Math.abs(step) < 1e-10 * Math.max(1, T)) return T;
+  }
+  throw new Error(
+    `[GasProperties] temperatureFromEnergy failed to converge: ${energy} J in ` +
+    `${n} mol (guess ${temperatureGuess} K, last ${T} K). The caloric model is ` +
+    `monotonic, so this means the energy or the composition is not finite.`);
+}
+
+// ============================================================================
+// REACTION ENERGETICS
+// ============================================================================
+//
+// Heats of reaction are DERIVED from the species' formation enthalpies rather
+// than hard-coded per reaction. This is not just tidiness: the operators used
+// to carry eight separate constants (graphite's four oxidant heats, hydrogen
+// and CO combustion, and Zircaloy's steam and air reactions), every one of
+// which is a difference of formation enthalpies and so could silently
+// disagree with the others about the same molecule.
+//
+// WHAT "RELEASE" MEANS HERE. A reaction's participants are stored on their own
+// caloric scales - gases on speciesEnergy (zero at 0 K), water on the steam
+// tables (zero at the liquid triple point), solids on their own cp integral.
+// An operator moves those sensible streams explicitly: the reactants carry
+// their energy to the interface, the products carry theirs away, and the solid
+// pays the difference. What is left over - what this function returns - is the
+// purely CHEMICAL part, and it is a constant per reaction.
+//
+// Getting it right means correcting for the fact that each species' stored
+// energy is not zero at T_REF. For species i the absolute energy is
+//     A_i(T) = B_i + stored_i(T)
+// and matching A_i(T_REF) to the tabulated formation enthalpy fixes
+//     B_i = formationEnthalpy_i - stored_i(T_REF).
+// The chemical release is then the B difference, which is what this returns.
+// Pass each participant's stored energy at T_REF; for an element in its
+// reference state with no gas-phase stored energy (graphite, Zr metal) that
+// is simply zero.
+//
+// Because the sensible streams carry the temperature dependence, the heat that
+// actually appears at a given temperature follows Kirchhoff's law without
+// anything here being a function of T.
+
+/** One side of a reaction: a species' stoichiometric coefficient and the
+ *  energy one mole of it holds at T_REF on the scale its node stores it on. */
+export interface ReactionParticipant {
+  moles: number;
+  /** J/mol: formation enthalpy at T_REF. */
+  formationEnthalpy: number;
+  /** J/mol: stored energy at T_REF on this participant's own caloric scale. */
+  storedEnergyAtRef: number;
+}
+
+/** A gas participant, priced straight from the species table. */
+export function gasParticipant(
+  species: GasSpecies, moles: number,
+): ReactionParticipant {
+  return {
+    moles,
+    formationEnthalpy: GAS_PROPERTIES[species].formationEnthalpy,
+    storedEnergyAtRef: speciesEnergy(species, T_REF),
+  };
+}
+
+/**
+ * The STANDARD energy of reaction at T_REF (J, positive = exothermic): the
+ * plain difference of formation enthalpies, which is the number a textbook
+ * or a JANAF table quotes, and what the operators' old hard-coded constants
+ * were. Use this for verification and display.
+ *
+ * It is NOT what an operator should add to a node - see
+ * reactionEnergyRelease.
+ */
+export function standardReactionEnergy(
+  reactants: ReactionParticipant[], products: ReactionParticipant[],
+): number {
+  const h = (p: ReactionParticipant) => p.moles * p.formationEnthalpy;
+  return reactants.reduce((a, p) => a + h(p), 0) -
+    products.reduce((a, p) => a + h(p), 0);
+}
+
+/** Total stored energy at T_REF, reactants minus products - the bridge
+ *  between reactionEnergyRelease and standardReactionEnergy. */
+export function reactionStoredAtRef(
+  reactants: ReactionParticipant[], products: ReactionParticipant[],
+): number {
+  const s = (p: ReactionParticipant) => p.moles * p.storedEnergyAtRef;
+  return reactants.reduce((a, p) => a + s(p), 0) -
+    products.reduce((a, p) => a + s(p), 0);
+}
+
+/**
+ * Chemical energy released (J, positive = exothermic) by one pass of a
+ * reaction, on the SCALE THE NODES STORE THEIR ENERGY ON.
+ *
+ * This differs from standardReactionEnergy by the participants' stored energy
+ * at T_REF, and the difference is not small: for C + H2O -> CO + H2 the
+ * standard value is -131.3 kJ/mol but this returns -162.3, because a mole of
+ * steam is stored carrying ~43 kJ (mostly its latent heat) that a mole of CO
+ * or H2 at the same temperature is not.
+ *
+ * That is deliberate, and it is the point. An operator moves the sensible
+ * streams explicitly, each priced on its own node's storage scale, so the
+ * constant it adds on top has to be on that same scale or the books do not
+ * close. Add the stored energies back and you recover the standard value
+ * exactly - which is what check-caloric-model asserts, and is also why the
+ * heat that physically appears at temperature T follows Kirchhoff's law
+ * without anything here being a function of T.
+ */
+export function reactionEnergyRelease(
+  reactants: ReactionParticipant[], products: ReactionParticipant[],
+): number {
+  const b = (p: ReactionParticipant) =>
+    p.moles * (p.formationEnthalpy - p.storedEnergyAtRef);
+  return reactants.reduce((a, p) => a + b(p), 0) -
+    products.reduce((a, p) => a + b(p), 0);
+}
+
+/**
+ * Get the mixture gamma (Cp/Cv) at T, using mole-fraction weighting.
+ */
+export function mixtureGamma(comp: GasComposition, T: number): number {
+  const cv = mixtureCv(comp, T);
+  // Every speciesCv is strictly positive, so a non-positive mixture Cv means
+  // the composition is empty - and an empty gas has no ratio of specific
+  // heats. This used to answer 1.4 (air), which is a number, not an answer:
+  // it feeds a sound speed and a choked-flow coefficient, so a caller that
+  // reached here would get a confident discharge rate for nothing at all.
+  // Both call paths (ncgSoundSpeed, ncgCriticalFluxFactor) and both of their
+  // callers in connection-hydraulics already require moles, so this is a
+  // guard rail, not a branch the simulation takes.
+  if (!(cv > 0)) {
+    throw new Error(
+      `[GasProperties] mixtureGamma: mixture Cv is ${cv} J/(mol-K) at T=${T} K for ` +
+      `composition ${compositionSummary(comp)} (${totalMoles(comp)} mol). An empty ` +
+      `gas has no gamma; the caller must check for moles before asking rather ` +
+      `than be handed air's 1.4.`);
+  }
+  return (cv + R_GAS) / cv;
 }
 
 /**
@@ -533,9 +1148,18 @@ export function mixtureGamma(comp: GasComposition): number {
  */
 export function ncgSoundSpeed(comp: GasComposition, T_K: number): number {
   const total = totalMoles(comp);
-  if (total <= 0) return 340;  // Default to air at room temp
+  // No gas, no sound. Answering 340 m/s (air at room temperature) here was a
+  // silent invitation to compute a choked discharge out of a node that has
+  // nothing in it. The one caller (sonicVelocity in connection-hydraulics)
+  // tests ncgMoles > 0 first, so this is unreachable from the simulation.
+  if (!(total > 0)) {
+    throw new Error(
+      `[GasProperties] ncgSoundSpeed: asked for the sound speed of ${total} mol of ` +
+      `gas at T=${T_K} K (composition ${compositionSummary(comp)}). An empty gas ` +
+      `has no sound speed - the caller must check for moles first.`);
+  }
 
-  const gamma = mixtureGamma(comp);
+  const gamma = mixtureGamma(comp, T_K);
   const M_avg = averageMolecularWeight(comp);  // kg/mol
 
   // c = sqrt(gamma * R * T / M)
@@ -557,7 +1181,16 @@ export function steamNcgSoundSpeed(ncg: GasComposition, steamMoles: number, T_K:
   const ncgMoles = totalMoles(ncg);
   const totalMol = ncgMoles + steamMoles;
 
-  if (totalMol <= 0) return 400;  // Default to steam-like
+  // Same as ncgSoundSpeed: an empty vapour space has no sound speed, and the
+  // 400 m/s "steam-like" answer this used to give was fiction. Unreachable
+  // from sonicVelocity, which requires ncgMoles > 0 before it calls here.
+  if (!(totalMol > 0)) {
+    throw new Error(
+      `[GasProperties] steamNcgSoundSpeed: asked for the sound speed of ` +
+      `${ncgMoles} mol of NCG plus ${steamMoles} mol of steam at T=${T_K} K ` +
+      `(NCG ${compositionSummary(ncg)}). An empty vapour space has no sound ` +
+      `speed - the caller must check for moles first.`);
+  }
 
   // Steam properties (approximate)
   const M_steam = 0.018015;  // kg/mol
@@ -572,13 +1205,21 @@ export function steamNcgSoundSpeed(ncg: GasComposition, steamMoles: number, T_K:
   const steamFrac = steamMoles / totalMol;
   const ncgFrac = ncgMoles / totalMol;
 
-  // Mole-weighted average molecular weight
-  const M_ncg = ncgMoles > 0 ? averageMolecularWeight(ncg) : 0.029;  // Default to air M
+  // Mole-weighted average molecular weight and heat capacities.
+  //
+  // The no-NCG branch is NOT a fallback assumption: ncgFrac is exactly zero
+  // there, so whatever stands in gets multiplied by zero and the mixture
+  // reduces to pure steam. Zero is therefore the mathematically correct
+  // placeholder and is what is used. The previous 0.029 kg/mol / 29 / 21
+  // (air and nitrogen) were equally inert, but they read like assertions
+  // about a gas that is not present, which is worse than useless in a
+  // debugger: someone chasing a sound speed sees nitrogen in the arithmetic
+  // for a pure-steam node.
+  const M_ncg = ncgMoles > 0 ? averageMolecularWeight(ncg) : 0;
   const M_mix = steamFrac * M_steam + ncgFrac * M_ncg;
 
-  // Mole-weighted Cp and Cv
-  const cp_ncg = ncgMoles > 0 ? mixtureCp(ncg) : 29;  // Default to N2
-  const cv_ncg = ncgMoles > 0 ? mixtureCv(ncg) : 21;
+  const cp_ncg = ncgMoles > 0 ? mixtureCp(ncg, T_K) : 0;
+  const cv_ncg = ncgMoles > 0 ? mixtureCv(ncg, T_K) : 0;
 
   const cp_mix = steamFrac * cp_steam + ncgFrac * cp_ncg;
   const cv_mix = steamFrac * cv_steam + ncgFrac * cv_ncg;
@@ -609,9 +1250,19 @@ export function criticalFluxFactorForGamma(gamma: number): number {
 }
 
 /** Critical mass flux factor for a pure NCG mixture. */
-export function ncgCriticalFluxFactor(comp: GasComposition): number {
-  if (totalMoles(comp) <= 0) return criticalFluxFactorForGamma(1.4);
-  return criticalFluxFactorForGamma(mixtureGamma(comp));
+export function ncgCriticalFluxFactor(comp: GasComposition, T_K: number): number {
+  // An empty node cannot choke. Assuming air's gamma = 1.4 here gave a
+  // perfectly plausible 0.578 for a gas that does not exist; the caller
+  // (criticalFluxFactor in connection-hydraulics) requires moles first, so
+  // this is a guard rail.
+  if (!(totalMoles(comp) > 0)) {
+    throw new Error(
+      `[GasProperties] ncgCriticalFluxFactor: ${totalMoles(comp)} mol at T=${T_K} K ` +
+      `(composition ${compositionSummary(comp)}). An empty gas has no choked ` +
+      `mass flux - the caller must check for moles first rather than be handed ` +
+      `air's gamma.`);
+  }
+  return criticalFluxFactorForGamma(mixtureGamma(comp, T_K));
 }
 
 /**
@@ -624,7 +1275,15 @@ export function steamNcgCriticalFluxFactor(
 ): number {
   const ncgMoles = totalMoles(ncg);
   const totalMol = ncgMoles + steamMoles;
-  if (totalMol <= 0) return criticalFluxFactorForGamma(1.33);
+  // As ncgCriticalFluxFactor: nothing to choke, and steam's gamma = 1.33 was
+  // an answer about a vapour space with no vapour in it.
+  if (!(totalMol > 0)) {
+    throw new Error(
+      `[GasProperties] steamNcgCriticalFluxFactor: ${ncgMoles} mol of NCG plus ` +
+      `${steamMoles} mol of steam at T=${T_K} K (NCG ${compositionSummary(ncg)}). ` +
+      `An empty vapour space has no choked mass flux - the caller must check ` +
+      `for moles first.`);
+  }
 
   const T_ratio = Math.min(1, Math.max(0, (T_K - 373) / (647 - 373)));
   const gamma_steam = 1.33 - 0.20 * T_ratio;
@@ -633,8 +1292,12 @@ export function steamNcgCriticalFluxFactor(
 
   const steamFrac = steamMoles / totalMol;
   const ncgFrac = ncgMoles / totalMol;
-  const cp_ncg = ncgMoles > 0 ? mixtureCp(ncg) : 29;
-  const cv_ncg = ncgMoles > 0 ? mixtureCv(ncg) : 21;
+  // Zero rather than nitrogen's 29/21 when there is no NCG, for the reason
+  // given in steamNcgSoundSpeed: ncgFrac is exactly zero on that branch, so
+  // the term vanishes either way and zero is the one that does not read as a
+  // claim about a gas that is not there.
+  const cp_ncg = ncgMoles > 0 ? mixtureCp(ncg, T_K) : 0;
+  const cv_ncg = ncgMoles > 0 ? mixtureCv(ncg, T_K) : 0;
 
   const cp_mix = steamFrac * cp_steam + ncgFrac * cp_ncg;
   const cv_mix = steamFrac * cv_steam + ncgFrac * cv_ncg;

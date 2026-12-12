@@ -22,7 +22,6 @@ const extras = (extraArg ?? '').split(',').filter(Boolean);
 const end = sim.state.time + parseFloat(secArg);
 
 const conns = [...sim.state.flowConnections].filter(c => c.fromNodeId === nodeId || c.toNodeId === nodeId);
-const valveOn = (connId: string) => [...sim.state.components.valves.values()].find(v => v.connectedFlowPath === connId);
 const slow = process.env.SLOW === '1' ? new SlowModeController({}) : null;
 let jumped = '';
 const header = ['t', 'jump', 'm', 'u_kJkg', 'P_bar', 'T_C', 'ncg_kg'];

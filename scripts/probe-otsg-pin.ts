@@ -41,7 +41,7 @@ console.log(`Tsat=${C(ev.sat.T)} TWall3(mean over [1-L3,1])=${C(TWall3)} theta=$
   `T3target=${C(T3target)} T3 reported=${C(ev.sections[2].T)}`);
 console.log(`Q1=${(d.Q1 / 1e6).toFixed(3)} Q2=${(d.Q2 / 1e6).toFixed(3)} Q3=${(d.Q3 / 1e6).toFixed(3)} MW`);
 console.log('zone  T(C)   Q3_z(kW)  Q2_z(kW)');
-zones.forEach((z, j) => {
+zones.forEach((_z, j) => {
   if (Math.abs(d.zoneQ3[j]) > 1 || Math.abs(d.zoneQ2[j]) > 1)
     console.log(`${String(j + 1).padStart(4)} ${C(zT[j]).padStart(7)} ${(d.zoneQ3[j] / 1e3).toFixed(1).padStart(9)} ${(d.zoneQ2[j] / 1e3).toFixed(1).padStart(9)}`);
 });

@@ -10,7 +10,7 @@ import { FluidState } from '../types';
 import * as Water from '../water-properties';
 import { superheatedFromTP } from '../water-inverse';
 import { vapourSpace } from '../mixture-properties';
-import { type GasSpecies, emptyGasComposition, R_GAS, ALL_GAS_SPECIES, totalMoles, mixtureCv } from '../gas-properties';
+import { type GasSpecies, emptyGasComposition, R_GAS, ALL_GAS_SPECIES, mixtureEnergy } from '../gas-properties';
 
 /**
  * NCG initial condition as partial pressures in bar.
@@ -152,11 +152,10 @@ export function createFluidState(
           fluidState.ncg = ncg;
           // Add NCG partial pressure to total pressure (Dalton's law)
           fluidState.pressure += totalNcgPressure;
-          // Add NCG internal energy: U_ncg = n * Cv * T
+          // Add the NCG's internal energy from the caloric model, so this is
+          // exactly what the state solve will read back out of it.
           // This is crucial - without it, subtracting NCG energy later would go negative
-          const ncgMoles = totalMoles(ncg);
-          const Cv_ncg = mixtureCv(ncg);
-          fluidState.internalEnergy += ncgMoles * Cv_ncg * temperature;
+          fluidState.internalEnergy += mixtureEnergy(ncg, temperature);
         }
       }
 
@@ -228,11 +227,10 @@ export function createFluidState(
       // Add NCG partial pressure to total pressure (Dalton's law)
       // This makes the pressure field consistent with what constraint operator expects
       fluidState.pressure += totalNcgPressure;
-      // Add NCG internal energy: U_ncg = n * Cv * T
+      // Add the NCG's internal energy from the caloric model, so this is
+      // exactly what the state solve will read back out of it.
       // This is crucial - without it, subtracting NCG energy later would go negative
-      const ncgMoles = totalMoles(ncg);
-      const Cv_ncg = mixtureCv(ncg);
-      fluidState.internalEnergy += ncgMoles * Cv_ncg * temperature;
+      fluidState.internalEnergy += mixtureEnergy(ncg, temperature);
     }
   }
 

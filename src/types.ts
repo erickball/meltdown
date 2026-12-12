@@ -419,7 +419,7 @@ export interface ValveComponent extends ComponentBase {
   type: 'valve';
   diameter: number;
   opening: number;      // 0 = closed, 1 = fully open
-  valveType: 'gate' | 'globe' | 'ball' | 'butterfly' | 'check' | 'relief' | 'porv';
+  valveType: 'gate' | 'globe' | 'ball' | 'butterfly' | 'check' | 'relief' | 'porv' | 'blowout';
   pressureRating?: number;    // Body design pressure (bar) - sets burst point and cost
   // Check valve properties
   crackingPressure?: number;  // Pa - minimum ΔP to open (check valves)
@@ -430,6 +430,20 @@ export interface ValveComponent extends ComponentBase {
   // PORV-specific properties
   controlMode?: 'auto' | 'open' | 'closed';  // Manual override mode
   hasBlockValve?: boolean;    // Has upstream isolation valve
+  /**
+   * Blowout panel / rupture disc (valveType 'blowout'): the DIFFERENTIAL
+   * pressure (Pa) across the panel that lets go.
+   *
+   * Unlike `setpoint`, which a relief valve senses as the absolute pressure at
+   * one node, this is sensed across the two nodes the panel's connection
+   * joins. That distinction is the whole point of the part: a panel in an
+   * internal wall between two compartments that both pressurise sees only the
+   * difference, and would never open on either side's gauge pressure.
+   *
+   * A blowout panel does not reseat - it is a sacrificial plate, not a spring,
+   * so it has no `blowdown`. Once open it stays open.
+   */
+  blowoutDifferential?: number;
 }
 
 // Reactor vessel - the outer pressure boundary containing the downcomer/annulus region
@@ -486,6 +500,42 @@ export interface CoreBarrelComponent extends ComponentBase {
   fuelMaterial?: 'UO2' | 'metal';
   rodDiameter?: number;     // Fuel rod diameter (mm - construction UI unit)
   cladThickness?: number;   // Cladding thickness (mm), default 0.6
+  /**
+   * Radial pellet-clad gap width (microns - construction UI unit). Default is
+   * ZERO, i.e. the gap is closed.
+   *
+   * That default is the accident-analysis convention: licensing calculations
+   * are run at end of life, where irradiation swelling and clad creepdown have
+   * shut the as-fabricated gap, and the gap is then a contact resistance set by
+   * surface roughness rather than by a gas layer. Set this to the
+   * as-fabricated value (40-85 microns on an LWR pin) to get beginning-of-life
+   * fuel temperatures instead: gap conductance falls from ~3e4 to ~4e3
+   * W/m2-K, which adds well over 100 K to the pellet-to-clad drop at full
+   * power and strengthens the Doppler response with it.
+   *
+   * Derived properly from the gap, not assumed - see solid-properties.ts
+   * gapConductance. Note the gap does NOT change the pellet or clad
+   * dimensions here: coreRodGeometry takes the pellet OD as the clad ID, so
+   * widening the gap makes the pin a worse conductor without making the
+   * pellet thinner.
+   */
+  pelletCladGap?: number;
+  /**
+   * Fill-gas pressure (bar, absolute) in the pellet-clad gap. Only enters
+   * through the kinetic-theory temperature-jump distance, so a rough value is
+   * enough; default 20 bar, the usual as-fabricated helium prepressurization.
+   * It matters most for a pin that has depressurized, where the longer mean
+   * free path correctly makes the gap conduct worse.
+   */
+  fillGasPressure?: number;
+  /**
+   * Pellet-clad interfacial contact pressure (MPa). Zero (the default) means
+   * the surfaces are merely touching and the asperity gas film carries the
+   * heat. A swollen high-burnup pin really does press on its clad, which adds
+   * a solid-contact conductance on top; there is no fuel mechanics model here
+   * to derive the pressure from, so it is an input for anyone who wants it.
+   */
+  pelletContactPressure?: number;
   // Pebble-bed fuel (graphite-moderated, gas-cooled). When fuelForm is
   // 'pebbles', the rod fields above are ignored and the core is a packed bed
   // of graphite spheres with dispersed TRISO fuel kernels.
@@ -648,6 +698,57 @@ export interface TurbineGeneratorComponent extends ComponentBase {
   // placement from the dialog's inlet pressure; the factory freezes it from
   // inletFluid only as a legacy fallback when absent/0.
   designInletPressure?: number; // Pa
+  /**
+   * Sticky design point for the STAGE EFFICIENCY curve: the isentropic
+   * enthalpy drop (J/kg) each stage takes with the steam path at its design
+   * pressures, in chain order (the extraction stages in falling pressure
+   * order, then the exhaust stage). A stage is at its optimum blade-speed
+   * ratio when it is taking this drop at rated speed, so this is what the
+   * off-design efficiency is measured against (see turbine-efficiency.ts).
+   *
+   * Frozen at the first simulation build from the plant's own seeded steam
+   * path - the header feeding the machine and the duct it exhausts into -
+   * for the same reason designInletPressure is sticky: a mode-switch resume
+   * writes LIVE conditions back into the plant, so recomputing it every
+   * build would let a trip silently re-rate the machine. Clear it (delete,
+   * or set a different number of stages) to re-freeze at the next start.
+   */
+  designStageDrops?: number[];
+  /**
+   * BLADING GEOMETRY - what makes the blade-speed ratio an absolute number
+   * and the stage type observable (see simulation/turbine-efficiency.ts).
+   *
+   * `bladeDiameter` is the MEAN blade diameter (m) of the whole rotor. Absent
+   * means "a competent design": each stage is given the diameter that puts it
+   * at its own optimum blade-speed ratio on its design drop, which reproduces
+   * the behaviour the model had before geometry existed. Declaring one makes
+   * it a constant-diameter rotor, and every stage whose duty does not suit
+   * that diameter then pays the Euler parabola's price - at the design point
+   * as well as off it.
+   *
+   * `degreeOfReaction` is the stage type: 0 a pure impulse stage, 0.5 a 50%
+   * reaction stage (the default, and what large sets are). It sets the
+   * optimum blade-speed ratio, and therefore both the default diameter and
+   * what a declared diameter is judged against.
+   *
+   * `generatorPoles` fixes the RATED SPEED, which is not a free parameter:
+   * a synchronous machine turns at 120 f / poles, so 2 poles is 3600 rpm on a
+   * 60 Hz grid (the default) and 4 poles is 1800 rpm. The grid frequency is
+   * the plant's (`ElectricalSettings.gridFrequency`).
+   *
+   * `bladeRows` is how many rows of real blading each MODELLED stage stands
+   * for. A modelled stage here is a whole HP, IP or LP section of several
+   * hundred kJ/kg, which a real machine divides across many rows so that no
+   * row needs an impossible blade speed; absent, it is derived from the
+   * stage's design duty and a reference blade speed (`defaultBladeRows`).
+   * Declaring 1 says the stage is literally one row of blading, which for a
+   * section-sized duty means a rotor several metres across turning near
+   * 1000 m/s.
+   */
+  bladeDiameter?: number;
+  degreeOfReaction?: number;
+  generatorPoles?: number;
+  bladeRows?: number;
   inletFluid?: Fluid;     // The CASING's fluid state (live; resume writes back here)
   outletFluid?: Fluid;    // Exhaust conditions
   extractionPorts?: ExtractionPort[];  // Extraction points for feedwater heating, ordered high to low pressure
@@ -1063,6 +1164,14 @@ export interface AmbientSettings {
 
 export interface ElectricalSettings {
   enabled: boolean;
+  /**
+   * Frequency of the grid the plant's generators are synchronised to (Hz).
+   * Absent = 60 (DEFAULT_GRID_FREQUENCY_HZ). It is read whether or not the
+   * electrical model is `enabled`: a turbine's rated rotational speed is
+   * 120 f / poles, and a plant has a shaft speed whether or not it has a
+   * network drawn around it.
+   */
+  gridFrequency?: number;
 }
 
 export type PlantComponent =
@@ -1127,6 +1236,19 @@ export interface Connection {
   // Flow parameters (optional, used when creating simulation)
   flowArea?: number;       // m² - cross-sectional area
   length?: number;         // m - connection length
+  // Loss coefficient for the line. A real design lever - the default 5 costs a
+  // PWR primary loop ~30% of its rated flow. Unset = 5.
+  resistanceCoeff?: number;
+  // Vena-contracta discharge coefficient for choked flow: a sharp orifice is
+  // 0.61, a smooth nozzle ~1.0. Unset = computeChokeLimit's own default (0.85).
+  breakDischargeCoeff?: number;
+  // Initial flow (kg/s), so a preset can start with its loops already
+  // circulating instead of slamming from zero. Unset = 0.
+  initialFlowRate?: number;
+  // Phase to seed alongside initialFlowRate. The draw-enthalpy hooks key on
+  // it, so a seeded flow left unphased prices a steam draw at bulk-mush
+  // enthalpy. Unset = unphased.
+  initialFlowPhase?: 'liquid' | 'vapor' | 'mixture';
   // Plan polyline drawn by the user in grid view (metres, grid-aligned, from
   // the from-port to the to-port). Rendering only; `length` carries the
   // physical length. Absent = auto-routed on the grid.

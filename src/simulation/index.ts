@@ -64,6 +64,14 @@ export {
   HydrogenCombustionRateOperator,  // 2H₂ + O₂ → 2H₂O deflagration (continuous rate)
 } from './operators/combustion';
 export {
+  PathDiffusionRateOperator,       // molecular diffusion + conduction along a path
+} from './operators/path-diffusion';
+export {
+  pathExchange,                    // buoyant counter-current exchange along one path
+  exchangeLegs,                    // every path's exchange in the state, as legs
+} from './operators/exchange-flow';
+export type { PathExchange, ExchangeLeg } from './operators/exchange-flow';
+export {
   CoriumRelocationRateOperator,    // molten fuel/clad slumps to the lower head
   relocatedFuelFraction,           // relocated fraction for displays/neutronics
 } from './operators/corium';

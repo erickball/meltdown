@@ -12,6 +12,16 @@ import type { SurfaceWaterState } from './operators/surface-water';
 import type { GasComposition } from './gas-properties';
 import type { LatticeParams } from './lattice';
 import type { StructuralMaterial } from './materials';
+import type { SolidMaterial, FuelGap } from './solid-properties';
+import type { FrictionPassage } from './pipe-friction';
+
+/**
+ * A named temperature-dependent property model for a solid thermal node:
+ * graphite (which has its own module, two grades and its own oxidation data)
+ * or any of the SolidMaterials. Used for both cp(T) and k(T), because every
+ * material that has one has the other.
+ */
+export type SpecificHeatModel = 'graphite' | SolidMaterial;
 
 // ============================================================================
 // Fluid Properties
@@ -81,13 +91,41 @@ export interface ThermalNode {
   specificHeat: number;             // J/kg-K (used when specificHeatModel is absent)
   /**
    * Named temperature-dependent specific-heat model. When set, it replaces
-   * the constant `specificHeat` in nodeHeatCapacity. Graphite needs this:
-   * its cp runs from ~710 J/kg-K cold to ~2020 at 2000 K, so a constant
-   * value would misstate a reflector's thermal inertia by nearly 2x across
-   * an accident - and thermal inertia is the whole point of that node.
+   * the constant `specificHeat` in nodeHeatCapacity.
+   *
+   * 'graphite' is graphite.ts's Butland & Maddison correlation; everything
+   * else is a SolidMaterial from solid-properties.ts. Nearly every solid in
+   * the plant wants one of these: graphite's cp runs 710 -> 2020 J/kg-K
+   * between cold and 2000 K, UO2's 235 -> 330, and carbon steel's 440 -> 760
+   * with a 5000 J/kg-K spike at its ferrite-to-austenite transition. A
+   * constant misstates the thermal inertia of the node by a factor that is
+   * the whole reason the node exists.
+   *
+   * `specificHeat` stays as the fallback for consumers that do not know about
+   * the model (serialization round-trips, display code), and the factory sets
+   * it to the model's value at the node's build temperature so the two agree
+   * where the plant starts.
    */
-  specificHeatModel?: 'graphite';
+  specificHeatModel?: SpecificHeatModel;
+  /**
+   * W/m-K at the node's build temperature. This is the DECLARED conductivity:
+   * the factory evaluates `conductivityModel` at the starting temperature to
+   * fill it, and the build-time conductances are derived from it.
+   *
+   * Conduction at run time goes through a connection's conductance, not
+   * through this field - so the paths that are genuinely live in temperature
+   * are the ones that carry their own block on the ThermalConnection
+   * (`packedBed`, `graphiteConduction`, `rodConduction`). Those are the paths
+   * where k(T) changes the answer: a fuel pin, a pebble bed, a reflector.
+   */
   thermalConductivity: number;      // W/m-K
+  /**
+   * Which material's k(T) this node is made of. Declarative: it names the
+   * correlation `thermalConductivity` above was evaluated from, so a reader
+   * (and a check script) can tell a sourced number from a typed-in one, and
+   * so anything that rebuilds a conductance can re-evaluate it.
+   */
+  conductivityModel?: SpecificHeatModel;
 
   // Geometry (for conduction calculations)
   characteristicLength: number;     // m - typical dimension for conduction
@@ -234,19 +272,31 @@ export interface ThermalNode {
      *  coolant node, then each enclosing vessel outward. */
     boundaryNodeIds: string[];
     /** Where spilled pebbles pile up, one heap per region a break can open
-     *  into (keyed by that region's flow node). */
-    heaps: Array<{ regionNodeId: string; matrixNodeId: string; fuelNodeId: string }>;
+     *  into (keyed by that region's flow node). Each heap is a cone divided
+     *  into nested shells, innermost FIRST (see pebble-spill.ts). */
+    heaps: Array<{
+      regionNodeId: string;
+      shells: Array<{ matrixNodeId: string; fuelNodeId: string }>;
+    }>;
   };
 
   /**
-   * Spilled-pebble heap (matrix node of the heap): a cone of loose pebbles
-   * on the floor of `regionNodeId`, cooled from its surface to that
-   * region's fluid and through its own packed-bed conduction.
+   * One shell of a spilled-pebble heap (the shell's matrix node): a nested
+   * cone of loose pebbles on the floor of `regionNodeId`. Heat leaves a shell
+   * by conduction to the shell outside it, and the outermost shell by
+   * convection and radiation to the region's fluid - plus, for every shell,
+   * the buoyant gas flow through the pile itself. The innermost shell is
+   * therefore free to run far hotter than the surface, which is the whole
+   * reason the heap is nodalized.
    */
   pebbleHeap?: {
     regionNodeId: string;
-    fuelNodeId: string;             // the heap's kernel node
+    fuelNodeId: string;             // this shell's kernel node
     sourceMatrixNodeId: string;     // the bed these pebbles came from
+    /** 0 = innermost. The outermost shell (shellIndex === shellCount-1) is
+     *  the one that sees the room. */
+    shellIndex: number;
+    shellCount: number;
   };
 }
 
@@ -477,6 +527,21 @@ export interface FlowNode {
        *  exact consumers re-solve over it. */
       exact: boolean;
     };
+    /**
+     * W/m2-K - tube-side steam film for the superheat section, as the last
+     * duty pass computed it from the section's own state and bore
+     * (otsgSteamFilmConductance). Cached because the wall pin that closes the
+     * partition is built BEFORE the partition is evaluated, so it cannot
+     * compute a film from an eval that does not exist yet; a film is a
+     * property and moves slowly, so one step of lag is immaterial.
+     *
+     * Absent on the first step, where the pin falls back to H_TUBE_STEAM.
+     */
+    hSteamFilm?: number;
+    /** W/m2-K - the economizer's tube-side liquid film from the last duty
+     *  pass, carried for the same reason as hSteamFilm above and falling back
+     *  to H_TUBE_LIQUID on the first step. */
+    hLiquidFilm?: number;
     lastEval?: {
       P: number;
       /** Pa per kg - the partition pressure's response to added mass, from a
@@ -548,6 +613,53 @@ export interface FlowNode {
    */
   ratedSteamFlow?: number;
   designInletPressure?: number;
+
+  /**
+   * Turbine nodes (exhaust and stage alike): the DESIGN-POINT PEAK isentropic
+   * efficiency of this machine's blading, from the component's `efficiency`
+   * property. Stamped on the exhaust node only - a stage node's machine is
+   * its `parentTurbineId`. See turbine-efficiency.ts: the operating-point
+   * efficiency is this times the blade-speed and wetness factors.
+   */
+  isentropicEfficiency?: number;
+
+  /**
+   * Turbine nodes: the isentropic enthalpy drop (J/kg) the stage TERMINATING
+   * at this node takes with the whole steam path at its design pressures.
+   *
+   * It is the reference the blade-speed ratio is measured against - a stage
+   * is at its optimum u/c when it is taking its design drop at rated speed -
+   * so without it there is no off-design efficiency curve. Stamped by the
+   * factory (stampTurbineStageDesign) from the plant's seeded steam
+   * path, and frozen on the component so a resume from a tripped plant does
+   * not re-rate the machine against its own transient.
+   *
+   * Since blade geometry became explicit this is no longer what the running
+   * expansion measures against: it is the duty the DEFAULT blade diameter
+   * below is sized for, and a diagnostic. A machine that declares its own
+   * diameter is priced against that diameter, not against this.
+   */
+  designStageDrop?: number;
+
+  /**
+   * Turbine stage geometry - the three numbers the blade-speed ratio is made
+   * of (see turbine-efficiency.ts). Stamped on every node of a machine's
+   * stage chain by the factory (stampTurbineStageDesign).
+   *
+   * `bladeDiameter` is the stage's MEAN blade diameter (m) - either the one
+   * the component declares for the whole rotor, or, for a machine that
+   * declares none, the diameter that puts this stage at its optimum
+   * blade-speed ratio on its design drop. `ratedRpm` is the generator's
+   * synchronous speed, 120 f / poles. `optimumBladeSpeedRatio` is this
+   * stage's own nu_opt, from its degree of reaction AND its row count;
+   * `bladeRows` is how many rows of real blading this (coarse) modelled stage
+   * stands for, which is what keeps the blade speed of a whole LP section's
+   * worth of duty down to something blading is built for.
+   */
+  bladeDiameter?: number;
+  ratedRpm?: number;
+  optimumBladeSpeedRatio?: number;
+  bladeRows?: number;
 }
 
 // ============================================================================
@@ -630,6 +742,43 @@ export interface ThermalConnection {
    * temperature sits out to the steel barrel wrapped around it. For an
    * annulus of height H that shape factor is 2*pi*H/ln(r_out/r_mid).
    */
+  /**
+   * The fuel-to-clad path of a fuel pin: pellet interior r/(4 k_fuel(T)) in
+   * series with the pellet-clad gap in series with half the clad wall
+   * t/(2 k_clad(T)). Evaluated every step from the two node temperatures
+   * (solid-properties.ts fuelPinConductance).
+   *
+   * This is the one heat path where temperature-dependent conductivity
+   * changes the reactor's own behaviour rather than just a wall's lag: UO2's
+   * k falls by a factor of 3.7 between 300 and 2000 K, so the pellet's
+   * average-to-surface drop - and therefore fuel centerline temperature, and
+   * therefore Doppler feedback - rises faster than linearly with power. With
+   * a frozen conductance the feedback was linear in flux and the fuel could
+   * not run away, which is not how a fuel pin behaves.
+   *
+   * The gap is in here too, because a gap conductance is only meaningful next
+   * to the resistances it sits between (gap.width = 0, the default, means a
+   * closed end-of-life gap - see FuelGap).
+   */
+  rodConduction?: {
+    /** Pellet radius (m) - the r in r/(4k) */
+    pelletRadius: number;
+    /** Clad wall thickness (m) - the t in t/(2k) */
+    cladThickness: number;
+    /** Rod OUTER area this connection covers (m2). All three resistances are
+     *  referred to this area, which is the convention the conductance is
+     *  built on. */
+    rodOuterArea: number;
+    /** Which fuel: 'uo2' or 'uranium-metal' */
+    fuelMaterial: SolidMaterial;
+    /** Which clad: 'zircaloy' for an LWR pin, 'stainless-steel' for a fast
+     *  reactor's */
+    cladMaterial: SolidMaterial;
+    /** The gap itself - width, fill gas, contact pressure. Plain data, so it
+     *  survives save/load like everything else on a connection. */
+    gap: FuelGap;
+  };
+
   graphiteConduction?: {
     /** Shape factor (m): conductance = k(T) * shapeFactor */
     shapeFactor: number;
@@ -640,6 +789,21 @@ export interface ThermalConnection {
      * half-thickness. Omitted means none.
      */
     seriesConductance?: number;
+    /**
+     * The same series path, but LIVE in temperature: conductance =
+     * k_material(T) * shapeFactor, with the shape factor in metres (A/(t/2)
+     * for a slab's inner half). Use this rather than `seriesConductance` where
+     * the receiving solid's conductivity actually moves - a steel core barrel
+     * goes from 54 to 27 W/m-K between cold and 800 C, and this is the only
+     * place in the model where a steel wall's k sits on a conduction path
+     * instead of behind a convection film, so it is the only place it can.
+     * Both may be given; they are separate resistances in series.
+     */
+    seriesSolid?: {
+      material: SolidMaterial;
+      /** m - conductance = k(T) * shapeFactor */
+      shapeFactor: number;
+    };
   };
 
   /**
@@ -740,8 +904,33 @@ export interface FlowConnection {
   fromOpeningHeight?: number;       // m - opening height at fromNode
   toOpeningHeight?: number;         // m - opening height at toNode
 
-  // Flow resistance (K-factor for pressure drop)
-  resistanceCoeff: number;          // ΔP = K * 0.5 * ρ * v²
+  // FORM loss coefficient: ΔP = K * 0.5 * ρ * v², with v in this
+  // connection's flowArea. This is the Reynolds-INDEPENDENT part of the
+  // resistance and only that - entrances, exits, bends, the valve body, a
+  // turbine's nozzle rows, a tube bank crossed in crossflow. WALL friction is
+  // no longer folded in here: it is derived live from the geometry below and
+  // the Churchill correlation (see pipe-friction.ts), because it depends on
+  // Reynolds number by a factor of 2-3 over the range a plant visits and is
+  // what makes the pressure drop linear rather than quadratic in a trickle.
+  // So 0 is a legitimate value - a bare pipe run with no fittings - and
+  // throttling scales this term alone, since a part-shut valve does not
+  // lengthen the pipe.
+  resistanceCoeff: number;
+
+  // m - absolute wall roughness of this connection's bore. Defaults to
+  // commercial steel pipe (ROUGHNESS_COMMERCIAL_STEEL, 45 µm); drawn tubing
+  // is some thirty times smoother. Only enters through eps/D in the friction
+  // correlation, so it matters most in large bores at high Reynolds number,
+  // where it sets the fully-rough plateau.
+  roughness?: number;
+
+  // Wetted passages this connection's flow crosses BESIDES its own bore,
+  // each charged wall friction at its OWN Reynolds number. The case this
+  // exists for is a heat exchanger: the hydraulic model carries resistance on
+  // connections and not on nodes, so a bundle's tubes have to be charged to
+  // the lines either side of it (weight 0.5 each), and the tubes' velocity is
+  // nothing like the connecting pipe's.
+  frictionPassages?: FrictionPassage[];
 
   // Check valve - allows flow only in forward direction (from -> to)
   hasCheckValve?: boolean;          // If true, prevents reverse flow
@@ -964,8 +1153,13 @@ export interface NeutronicsState {
   boronTargetPpm?: number;          // ppm the operator is borating/diluting toward
   boronWorthPerPpm?: number;        // Δk/k per ppm at reference density (negative), default -8e-5
 
-  // Decay heat (fraction of nominal power)
-  decayHeatFraction: number;        // Computed from operating history
+  // There is deliberately NO stored `decayHeatFraction` here. There used to
+  // be, seeded at a literal 0.07 by the factory and only ever rewritten by a
+  // threshold-and-clamp analytic curve in the legacy forward-Euler operator -
+  // so on the shipping solver it sat forever at 7% while the real decay heat
+  // was in the pools below, and the debug panel dutifully reported the
+  // literal. The honest fraction is derived on demand from the pools:
+  // see getReactorPowerState() in operators/rate-operators.ts.
 
   // Fission-product decay heat pools (W per group). Each group g builds up
   // toward f_g * P_fission with time constant 1/lambda_g and releases its
@@ -1429,6 +1623,28 @@ export interface ValveState {
     controlMode: 'auto' | 'open' | 'closed';  // PORV manual override ('auto' for safeties)
   };
   reliefOpen?: boolean;             // latch state between pop and reseat pressures
+  /**
+   * Blowout panel / rupture disc (valveType 'blowout'). A sacrificial plate
+   * that lets go at a set DIFFERENTIAL across the two nodes its connection
+   * joins, and never recloses.
+   *
+   * It is the right part for a building's weak spots - a thin internal wall,
+   * an access door, a designed relief opening - none of which hold anything
+   * like the pressure the wall around them does. Sensing differential rather
+   * than one node's absolute pressure is what makes a panel in an internal
+   * wall behave: when both compartments pressurise together it stays shut.
+   */
+  blowout?: {
+    /** Pa - the dP this panel actually lets go at: its rated differential
+     *  times its own strength draw, so two nominally identical panels do not
+     *  blow at the same instant. */
+    differential: number;
+    ratedDifferential: number;      // Pa - the nameplate figure, before scatter
+    scatter: number;                // the draw that got from one to the other
+    fromNodeId: string;             // the two nodes the panel separates
+    toNodeId: string;
+  };
+  blowoutOpen?: boolean;            // latched once blown - panels do not reseat
   liftCount?: number;               // cumulative pops (each lift risks sticking open;
                                     // averaged-cycling mode increments fractionally)
   /**
@@ -1455,6 +1671,15 @@ export interface CheckValveState {
 export interface SimulationConfig {
   // Pressure model for liquid phase
   pressureModel: 'hybrid' | 'pure-triangulation';
+  /**
+   * How many nested shells a spilled-pebble heap is divided into. Here rather
+   * than as a constant in pebble-spill.ts so that it can be VARIED: the right
+   * number is whatever the temperature profile has stopped moving at, and the
+   * only way to know that is to build the same pile at several values and
+   * look (check-heap-shells does exactly that). The oxidant reach does not
+   * depend on it at all - that integral is done analytically per shell.
+   */
+  heapShellCount: number;
 }
 
 // Global simulation configuration (can be modified at runtime)
@@ -1463,7 +1688,15 @@ export const simulationConfig: SimulationConfig = {
   // The 'hybrid' model is OBSOLETE - it was an attempt to use bulk modulus for pressure
   // feedback but the implementation in FluidStateConstraintOperator was broken and never
   // properly matched FluidStateUpdateOperator. Use pure-triangulation for accurate physics.
-  pressureModel: 'pure-triangulation'
+  pressureModel: 'pure-triangulation',
+  // Set from the convergence study in check-heap-shells, not guessed. The peak
+  // temperature of a relaxed 40 t pile converges at first order - each
+  // doubling of the count halves the remaining error (8.7 K from 2 to 4
+  // shells, 4.7 from 4 to 8, 2.5 from 8 to 16) - so 8 shells sits about 2.5 K
+  // from the 16-shell answer and ~5 K from the extrapolated limit, on a 72 K
+  // centre-to-surface rise. Going finer costs thermal nodes for a fraction of
+  // a percent.
+  heapShellCount: 8,
 };
 
 // ============================================================================
@@ -1678,6 +1911,35 @@ export interface BurstState {
   designPressure: number;            // Pa - component's pressure rating (sizes the wall)
   burstPressure: number;             // Pa - where the wall's hoop stress reaches ultimate (~3.7x design)
   collapsePressure: number;          // Pa - external pressure differential to cause buckling
+  /**
+   * The two branches collapsePressure is the minimum of, at ROOM temperature
+   * (Pa) - see factory.ts wallCollapseBranches.
+   *
+   * They are carried separately because they do not weaken with temperature
+   * the same way. The elastic-buckling branch scales with Young's modulus and
+   * so derates on EN 1993-1-2's k_E,theta; the hoop-yield branch scales with
+   * the yield strength and derates on k_y,theta. For carbon steel at 700 C
+   * those are 0.13 and 0.23 - nearly a factor of two apart - and NEITHER of
+   * them is the ultimate-strength ratio the burst path uses. Before this split
+   * the combined collapse pressure was being derated by that ultimate ratio,
+   * a curve belonging to neither of its own failure modes.
+   *
+   * Absent on a wall the factory could not size (no t/D, so no buckling
+   * calculation is possible); the fallback there puts the same admitted guess
+   * in both, which makes the hot threshold the more conservative of the two
+   * curves. That fallback warns when it is taken.
+   */
+  collapseElasticPressure?: number;
+  collapseYieldPressure?: number;
+  /**
+   * Pa - the collapse threshold AT THE CURRENT WALL TEMPERATURE, written every
+   * accepted step by BurstCheckOperator next to `hotStrengthFactor`. It is
+   * min(elastic * k_E, yield * k_y), so each failure mode carries its own
+   * temperature dependence and the mode that governs can change with
+   * temperature: a cold shell can be buckling-governed and the same shell hot
+   * can be yield-governed, or the other way round.
+   */
+  hotCollapsePressure?: number;
   strengthFactor: number;            // this wall's log-normal strength draw (median 1, sigma_ln 0.07)
 
   // Runtime state
@@ -1771,6 +2033,23 @@ export interface BurstState {
   // step; components with a real metal thermal node (-tubes, -lowerhead)
   // read it directly instead.
   wallTemperature?: number;
+  /**
+   * Fraction of its room-temperature strength this wall has at
+   * `wallTemperature`, written every accepted step by BurstCheckOperator.
+   *
+   * burstPressure and collapsePressure are both built on a ROOM-TEMPERATURE
+   * ultimate strength, so this is what makes a hot wall actually weaker:
+   * the thresholds the failure checks compare against are these times this
+   * factor (effectiveThreshold() in burst-operator.ts). 1 when cold.
+   */
+  hotStrengthFactor?: number;
+  /**
+   * True when this boundary's tension is carried by reinforcing bar in
+   * concrete (a building with steelForm 'rebar') rather than by the plate or
+   * forging of `material`. Rebar has its own hot-strength curve, and no
+   * MATERIALS entry to hang it on.
+   */
+  wallIsRebar?: boolean;
   isCreepRupture?: boolean;          // True if the failure was creep-driven
   // True once the vessel lower head has melted through (corium attack).
   // The break then sits at the vessel bottom and its size follows the

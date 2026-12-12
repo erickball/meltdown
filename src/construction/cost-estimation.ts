@@ -14,7 +14,15 @@
  *
  * NQA-1 (Nuclear Quality Assurance) typically adds 200-400% to component costs
  * due to: documentation, inspection, certified materials, specialized labor,
- * and regulatory compliance. We use a 3x multiplier as default.
+ * and regulatory compliance. We use a 3x multiplier (NQA1_MULTIPLIER below),
+ * which is a PLACEHOLDER pending a real breakdown of where the premium goes -
+ * it is one number standing in for effects that differ a great deal between a
+ * valve and a reactor vessel.
+ *
+ * Steel is priced from ONE base rate (STEEL_PLATE_PRICE) times the alloy's
+ * relative price factor in materials.ts, so the component the user selects an
+ * alloy for is priced by the same table that decides its wall thickness and
+ * its creep life. See the note on STEEL_PLATE_PRICE.
  */
 
 import { designWallThickness, crossVesselWalls, type WallForm } from '../simulation/wall-sizing';
@@ -26,12 +34,36 @@ function alloyPriceFactor(material: string | undefined): number {
   return MATERIALS[resolveMaterial(material)].costFactor;
 }
 
-// Steel prices ($/kg) for different grades
-const STEEL_PRICES = {
-  carbonSteel: 2.5,           // SA-516 Gr 70, general purpose
-  lowAlloySteel: 4.0,         // SA-533 Grade B, reactor vessels
-  stainlessSteel: 8.0,        // 304/316 SS
-};
+/**
+ * The one steel price in this module: $/kg of plate or pipe in the grade that
+ * materials.ts uses as its costFactor = 1 reference, SA-533 Grade B low-alloy
+ * steel. Every other alloy is this times its `costFactor`
+ * (alloyPriceFactor above), so stainless 304H comes out at $8/kg and Alloy
+ * 800H at $30/kg - which is exactly what the comments on those entries in
+ * materials.ts already claimed.
+ *
+ * This replaced a separate STEEL_PRICES table of absolute $/kg
+ * (carbonSteel 2.5, lowAlloySteel 4.0, stainlessSteel 8.0). The two tables
+ * disagreed about the same physical fact - the stainless-to-low-alloy ratio
+ * was 1.6 here and 2.0 in materials.ts - and worse, the absolute base was
+ * picked inconsistently per call site: a tank, a pipe and a plate building
+ * multiplied the CARBON steel price by a factor defined relative to LOW-ALLOY
+ * steel, so a default low-alloy component was priced at $2.50/kg while a
+ * vessel or heat exchanger in the same material was priced at $4.00/kg.
+ * Unifying on the low-alloy base raises the first group by 60% on material
+ * (and so on fabrication and installation, which are multiples of it).
+ *
+ * There is deliberately no carbon-steel entry. SA-516 Gr 70 really is cheaper
+ * than SA-533B - about $2.50/kg against $4.00 - but nothing in this module
+ * prices a component as carbon steel INDEPENDENT of the alloy the user
+ * selected; every former use of the carbon price was multiplied by an
+ * alloy factor. Giving carbon steel a price without giving it a MATERIALS
+ * entry would put it back in the position the old table was in: a grade the
+ * cost model knows about and the wall-thickness and creep models do not. If a
+ * non-code carbon grade is wanted, add it to MATERIALS (with its own
+ * allowable stress and costFactor 0.625) and it will be priced here for free.
+ */
+const STEEL_PLATE_PRICE = 4.0;   // $/kg, SA-533 Grade B plate, 2024 USD
 
 // Fabrication cost multipliers (vs raw material cost)
 const FABRICATION_MULTIPLIERS = {
@@ -59,8 +91,17 @@ const INSTALLATION_MULTIPLIERS = {
   electrical: 0.4,            // Generator connections
 };
 
-// NQA-1 multiplier for nuclear quality components
-const NQA1_MULTIPLIER = 5.0;
+/**
+ * NQA-1 multiplier for nuclear quality components: the total installed cost of
+ * a safety-related component divided by the cost of the same component built
+ * commercially. 3.0 is the low end of the 200-400% premium quoted in the
+ * module header, and it is a PLACEHOLDER pending more detailed modelling -
+ * one scalar cannot really stand for documentation, certified material
+ * traceability, inspection hold points and qualified labour all at once, and
+ * the real premium is nothing like the same for a check valve and a reactor
+ * vessel. It was 5.0 here while the header said 3.0; they now agree.
+ */
+const NQA1_MULTIPLIER = 3.0;
 
 // Steel density (kg/m³)
 const STEEL_DENSITY = 7850;
@@ -190,7 +231,7 @@ export function estimateTankCost(props: {
   );
 
   // Material cost
-  const materialCost = steelMass * STEEL_PRICES.carbonSteel * alloyPriceFactor(props.material);
+  const materialCost = steelMass * STEEL_PLATE_PRICE * alloyPriceFactor(props.material);
 
   // Fabrication
   const fabricationCost = materialCost * FABRICATION_MULTIPLIERS.pressureVessel;
@@ -255,9 +296,13 @@ export function estimateReactorVesselCost(props: {
   );
 
   // Material costs (reactor grade steel is more expensive)
-  const vesselMaterialCost = vesselMass * STEEL_PRICES.lowAlloySteel * alloyPriceFactor(props.material);
-  const claddingMaterialCost = claddingMass * STEEL_PRICES.stainlessSteel;
-  const barrelMaterialCost = barrelMass * STEEL_PRICES.stainlessSteel;
+  const vesselMaterialCost = vesselMass * STEEL_PLATE_PRICE * alloyPriceFactor(props.material);
+  // Cladding and core barrel are stainless by construction, not by the user's
+  // alloy selection (which governs the pressure boundary above), so they take
+  // the stainless factor explicitly rather than props.material's.
+  const stainlessPrice = STEEL_PLATE_PRICE * alloyPriceFactor('stainless-304');
+  const claddingMaterialCost = claddingMass * stainlessPrice;
+  const barrelMaterialCost = barrelMass * stainlessPrice;
   const materialCost = vesselMaterialCost + claddingMaterialCost + barrelMaterialCost;
 
   // Fabrication (complex forging, welding, cladding)
@@ -302,7 +347,7 @@ export function estimatePipeCost(props: {
   const steelMass = pipeSteelMass(props.diameter, wallThickness, props.length);
 
   // Material cost
-  const materialCost = steelMass * STEEL_PRICES.carbonSteel * alloyPriceFactor(props.material);
+  const materialCost = steelMass * STEEL_PLATE_PRICE * alloyPriceFactor(props.material);
 
   // Fabrication
   const fabricationCost = materialCost * FABRICATION_MULTIPLIERS.piping;
@@ -400,7 +445,7 @@ export function estimatePumpCost(props: {
  */
 export function estimateValveCost(props: {
   diameter: number;         // m
-  valveType: 'gate' | 'globe' | 'ball' | 'butterfly' | 'check' | 'relief' | 'porv';
+  valveType: 'gate' | 'globe' | 'ball' | 'butterfly' | 'check' | 'relief' | 'porv' | 'blowout';
   pressureRating?: number;  // bar - body design pressure
   nqa1: boolean;
   material?: string;
@@ -417,6 +462,11 @@ export function estimateValveCost(props: {
     'tilting-disc': 15000,
     'relief': 30000,
     'porv': 50000,
+    // A frangible plate in a frame, not a valve body. NOTE the diameter^2.5
+    // scaling below is wrong for one: a panel's cost goes with its AREA. It
+    // only matters if blowout panels become a buildable palette part - the
+    // presets that use them today are not costed.
+    'blowout': 4000,
   };
 
   const baseCost = baseCosts[props.valveType] || 15000;
@@ -496,10 +546,10 @@ export function estimateHeatExchangerCost(props: {
   const supportMass = tubeMass * 0.1;
 
   // Material costs
-  const shellMaterialCost = shellMass * STEEL_PRICES.lowAlloySteel * alloyPriceFactor(props.material);
+  const shellMaterialCost = shellMass * STEEL_PLATE_PRICE * alloyPriceFactor(props.material);
 
   // Tubes in the alloy the simulation builds them from (one material per HX)
-  const tubeMaterial = STEEL_PRICES.lowAlloySteel * alloyPriceFactor(props.material);
+  const tubeMaterial = STEEL_PLATE_PRICE * alloyPriceFactor(props.material);
   const tubeMaterialCost = (tubeMass + supportMass) * tubeMaterial;
 
   const materialCost = shellMaterialCost + tubeMaterialCost;
@@ -1318,7 +1368,7 @@ export function estimateComponentCost(
       const steelMass = totalSteelVolume * STEEL_DENSITY;
 
       // Use low-alloy steel for reactor-grade pressure boundary
-      const materialCost = steelMass * STEEL_PRICES.lowAlloySteel * alloyPriceFactor(props.material);
+      const materialCost = steelMass * STEEL_PLATE_PRICE * alloyPriceFactor(props.material);
       const fabricationCost = materialCost * FABRICATION_MULTIPLIERS.reactorVessel;
       const installationCost = (materialCost + fabricationCost) * INSTALLATION_MULTIPLIERS.pressureVessel;
       const subtotal = materialCost + fabricationCost + installationCost;

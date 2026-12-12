@@ -39,7 +39,7 @@ const P_He = 60e5;     // Pa
 
 const he = emptyGasComposition();
 he.He = (P_He * V) / (R_GAS * T0);
-const Cv_He = mixtureCv(he);
+const Cv_He = mixtureCv(he, T0);
 const U_he = he.He * Cv_He * T0;
 
 console.log(`Helium: ${he.He.toFixed(1)} mol, Cv=${Cv_He.toFixed(2)} J/mol-K, U=${(U_he / 1e6).toFixed(2)} MJ`);

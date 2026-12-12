@@ -55,3 +55,7 @@ for (const [label, T, P, xO2, xSteam, xN2] of cases) {
   const verdict = a > 0 ? `IGNITES (induction ~${(23 / a).toExponential(1)} s)` : 'inert';
   console.log(`  ${label.padEnd(34)} alpha=${a.toExponential(3).padStart(11)} /s  -> ${verdict}`);
 }
+
+// This script imports nothing; the empty export keeps its top-level names out
+// of the global scope, where they would collide with the other such scripts.
+export {};

@@ -13,6 +13,7 @@ import { buildSimFromFile, test, assert, assertBetween, report } from './lib/sim
 import { ConductionRateOperator } from '../src/simulation/operators/rate-operators';
 import { nodeHeatCapacity } from '../src/simulation';
 import { graphiteThermalConductivity, NBG_18 } from '../src/simulation/graphite';
+import { solidThermalConductivity } from '../src/simulation/solid-properties';
 
 test('a barrel around a reflector conducts from the graphite and shields the vessel', () => {
   const s = buildSimFromFile('src/presets/xe100.json').state;
@@ -50,9 +51,16 @@ test('reflector-to-barrel conduction follows live graphite conductivity', () => 
     const rate = new ConductionRateOperator().computeRates(s).thermalNodes.get('cb-1-wall')!;
     return rate.dTemperature * nodeHeatCapacity(barrel);
   };
+  // Both halves of the path are live in temperature now: the graphite at the
+  // mean of the two nodes (it spans between them) and the barrel's own inner
+  // half-thickness at the barrel's temperature (it is the barrel's steel).
+  // Carbon steel's k falls from 54 to 27 W/m-K over this range, so freezing it
+  // at the build value overstated the path on a hot barrel.
   const expected = (Tr: number, Tb: number) => {
     const k = graphiteThermalConductivity(0.5 * (Tr + Tb), NBG_18);
-    return (Tr - Tb) / (1 / (k * path.shapeFactor) + 1 / path.seriesConductance!);
+    const kSteel = solidThermalConductivity(path.seriesSolid!.material, Tb);
+    return (Tr - Tb) / (
+      1 / (k * path.shapeFactor) + 1 / (kSteel * path.seriesSolid!.shapeFactor));
   };
   const cold = duty(500, 400), hot = duty(1500, 1400);
   assertBetween(cold / expected(500, 400), 0.999, 1.001, 'duty vs formula at 450 K');
@@ -61,8 +69,16 @@ test('reflector-to-barrel conduction follows live graphite conductivity', () => 
   assert(hot !== cold, 'the path must respond to graphite temperature');
   // The steel is the smaller part of the resistance, not the whole of it
   const k = graphiteThermalConductivity(450, NBG_18);
-  assert(path.seriesConductance! > 2 * k * path.shapeFactor,
+  const steelConductance =
+    solidThermalConductivity(path.seriesSolid!.material, 400) * path.seriesSolid!.shapeFactor;
+  assert(steelConductance > 2 * k * path.shapeFactor,
     'barrel half-thickness should resist less than the quarter metre of graphite behind it');
+  // And it responds to its own temperature, which is the point of making it
+  // live rather than a frozen conductance.
+  assert(solidThermalConductivity(path.seriesSolid!.material, 1000) <
+    0.7 * solidThermalConductivity(path.seriesSolid!.material, 400),
+    'the barrel steel must lose conductivity as it heats, or the series term ' +
+    'may as well have stayed a constant');
 });
 
 test('the reflector is two shells with graphite between them', () => {

@@ -254,11 +254,27 @@ export function applyStiffConvection(
     // temperature about the start state
     const T = wall.temperature;
     const h = DIFF_STEP * T;
-    wall.temperature = T + h;
-    const qUp = convectionPairHeat(state, conn, cache);
-    wall.temperature = T - h;
-    const qDown = convectionPairHeat(state, conn, cache);
-    wall.temperature = T;
+    // Differencing the live correlations means EVALUATING them either side of
+    // the wall temperature, and either evaluation can land somewhere the water
+    // tables will not answer for - a fluid node holding almost nothing, whose
+    // gas partial pressures are then arbitrarily small. That is a failure to
+    // CHARACTERISE the pair, not a failure of the physics: the honest reply is
+    // that this pair is not known to be stiff at this step, which hands it to
+    // the explicit path and the error controller exactly as a sub-threshold
+    // conductance would. Aborting instead ended runs that the explicit path
+    // handles perfectly well (a pump casing filling from the tank above it,
+    // 8 g of water in it at the first instant).
+    let qUp: number, qDown: number;
+    try {
+      wall.temperature = T + h;
+      qUp = convectionPairHeat(state, conn, cache);
+      wall.temperature = T - h;
+      qDown = convectionPairHeat(state, conn, cache);
+    } catch {
+      continue;
+    } finally {
+      wall.temperature = T;
+    }
     const g = (qUp - qDown) / (2 * h);
     if (!Number.isFinite(g)) {
       throw new Error(`[StiffConvection] pair '${conn.id}' has a non-finite conductance ` +

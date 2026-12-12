@@ -1,7 +1,9 @@
 /**
  * Per-connection hydraulics breakdown along a flow path: what is limiting it.
  * Prints flow, the node pressures either side, the driving and friction dP,
- * K_eff, throat area, velocity, density and the choke bound.
+ * the form-loss K and the two-term resistance tangent the solver uses
+ * (cLin*m + cQuad*m|m|, fitted to Churchill's f(Re) - there is no single
+ * K_eff any more), throat area, velocity, density and the choke bound.
  *
  * Usage: npx tsx scripts/probe-line-hydraulics.ts [seconds] [preset]
  * Env:   CONNS=id,id,...   connections to break down (default: Xe-100 bleed line)
@@ -39,7 +41,8 @@ for (const id of conns) {
   }
   out(`${id}  ${c.fromNodeId} -> ${c.toNodeId}`);
   out(`   W=${c.massFlowRate.toFixed(2)} kg/s  P ${(from.fluid.pressure / 1e5).toFixed(2)} -> ${(to.fluid.pressure / 1e5).toFixed(2)} bar` +
-    `  A=${h.A} L=${h.L} K=${c.resistanceCoeff ?? '-'} K_eff=${h.K_eff.toPrecision(4)} open=${r.openFraction.toFixed(3)} throat=${r.throatArea.toExponential(2)}`);
+    `  A=${h.A} L=${h.L} Kform=${c.resistanceCoeff ?? '-'} Cquad=${h.frictionQuadForward.toPrecision(4)}` +
+    ` dPdm=${h.resistanceSlope.toPrecision(4)} open=${r.openFraction.toFixed(3)} throat=${r.throatArea.toExponential(2)}`);
   out(`   phase=${h.flowPhase} rho=${h.rho_flow.toPrecision(4)} v=${h.v.toFixed(1)} m/s  dP_drive=${(h.dP_driving / 1e5).toFixed(2)} bar` +
     `  dP_fric=${(h.dP_friction / 1e5).toFixed(2)} bar  dP_grav=${(h.dP_gravity / 1e5).toFixed(3)} bar`);
   if (ch) {

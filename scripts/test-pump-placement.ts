@@ -133,7 +133,18 @@ test('A dry pump above its source stays air-bound; below the surface it floods a
   // Source on the +0.5 m shelf (surface 3.5 m); pump on the +4 m step at
   // x=10: its inlet (4 + INLET) is above the source's surface -> no flood.
   const above = buildSimFromPlantJson({
-    components: [tank('src', 30, 0.5), pump('pmp', 10, { initialFill: 'dry' }), tank('dst', 0, 0.2)],
+    // dst starts EMPTY (2026-12-11). This case is about whether the pump can
+    // prime from its SOURCE, and a part-full destination tank is a second
+    // water path it never meant to offer: dst's nozzle stands 1.63 m above
+    // the pump, so with counter-current exchange along a line
+    // (exchange-flow.ts) the water simply runs back downhill into the empty
+    // casing while the air it displaces comes up past it, at 20 L/s - the
+    // Wallis limit for a 195 mm bore - and primes the pump from the wrong
+    // end. That is correct for a plant with no check valve on its discharge,
+    // and it is not what this test is asking. Before that model a single
+    // connection could only carry one direction, so the water could not get
+    // in because the air could not get out, and the full tank was harmless.
+    components: [tank('src', 30, 0.5), pump('pmp', 10, { initialFill: 'dry' }), tank('dst', 0, 0)],
     connections: [
       line('src', 'src-bottom', 'pmp', 'pmp-inlet', 0, INLET, 25),
       line('pmp', 'pmp-outlet', 'dst', 'dst-bottom', OUTLET, 0, 15),

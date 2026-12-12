@@ -29,11 +29,15 @@
  */
 
 import type { SimulationState, ThermalNode } from './types';
-import { A3_3 } from './graphite';
+import {
+  A3_3, PEBBLE_BED_VOID_FRACTION, fuelPebbleBedProperties,
+} from './graphite';
+import { solidNodeProperties } from './solid-properties';
 import { coreCells, levelMidFraction, ringMidRadiusFraction, type CoreGrid } from './core-grid';
 
 /** Void fraction of a randomly close-packed sphere bed. */
-export const PEBBLE_BED_VOID_FRACTION = 0.39;
+/** Re-exported for existing importers; defined once in graphite.ts. */
+export { PEBBLE_BED_VOID_FRACTION };
 
 /** The pebble geometry this module needs, as corePebbleGeometry reports it. */
 export interface PebbleGeometry {
@@ -55,12 +59,24 @@ export interface PebbleGeometry {
  * form did, and a 1 x 1 grid is left untouched.
  *
  * SIMPLIFICATION, stated because it is a choice and not a derivation: the
- * connections between levels carry no flow resistance. The bed's resistance
- * is declared on the line feeding the core (the Ergun drop through the whole
+ * connections between levels carry no FORM loss. The bed's resistance is
+ * declared on the line feeding the core (the Ergun drop through the whole
  * bed), so the TOTAL is right and only its distribution along the bed is
  * not. That costs nothing here - helium density varies ~1% across the bed -
  * but it would matter to anything reading the pressure profile inside the
  * core, and a bed that needed it would declare its resistance per level.
+ *
+ * That intent used only to be half true: resistanceCoeff 0 fell through the
+ * hydraulics' `conn.resistanceCoeff || 10` default, so each level-to-level
+ * link was quietly charged K = 10 - about 70 for a five-level bed, against
+ * the 550 the Ergun line carries. The default is gone (connectionFormK), so
+ * the 0 now means what it says. What these links DO carry is the wall
+ * friction their geometry implies, derived live (pipe-friction.ts) over the
+ * level's height at the bed's hydraulic diameter - which is the pebble
+ * diameter declared below, so it is a crude Blake-Kozeny-shaped drop rather
+ * than a smooth-pipe one, and it comes to K ~ 0.3 per level at the design
+ * point. It double-counts that much against the Ergun line, which is well
+ * inside the error of lumping the bed on one connection in the first place.
  */
 export function splitCoreGasNodes(
   component: { id: string; label?: string },
@@ -170,8 +186,10 @@ export function coreCellThermalNodes(
       label: `${label} Fuel Kernels${where}`,
       temperature: component.fuelTemperature || 900,
       mass: geo.fuelMass * f,
-      specificHeat: 300,
-      thermalConductivity: 3,
+      // TRISO kernels are UO2 like any other oxide fuel, so they get the same
+      // Fink correlations the rod cores do (solid-properties.ts). The constants
+      // this replaces (cp 300, k 3) were the rod-core numbers copied across.
+      ...solidNodeProperties('uo2', component.fuelTemperature || 900),
       characteristicLength: 0.00025, // TRISO kernel radius
       surfaceArea: geo.bedSurfaceArea * f,
       heatGeneration: 0, // set by neutronics, split by the grid's power shape
@@ -190,6 +208,7 @@ export function coreCellThermalNodes(
       specificHeat: 1700,
       specificHeatModel: 'graphite',
       thermalConductivity: A3_3.k300,
+      conductivityModel: 'graphite',
       characteristicLength: geo.pebbleDiameter / 2,
       surfaceArea: geo.bedSurfaceArea * f,
       heatGeneration: 0,
@@ -273,12 +292,11 @@ export function wireCoreCellHeatPaths(
   // the particle-to-particle radiation that dominates above ~1000 C) with the
   // shape factor of the interface: A/L for the slab-like axial interfaces,
   // and the cylindrical 2*pi*H/ln(r2/r1) for the radial ones.
+  // One description of "the bed these pebbles make", shared with the spilled
+  // heap so the two cannot drift apart.
   const bed = (gasNodeId: string, shapeFactor: number) => ({
     gasNodeId,
-    voidFraction: PEBBLE_BED_VOID_FRACTION,
-    particleDiameter: geo.pebbleDiameter,
-    emissivity: A3_3.emissivity,
-    solidK300: A3_3.k300,
+    ...fuelPebbleBedProperties(geo.pebbleDiameter),
     shapeFactor,
   });
 
