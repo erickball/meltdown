@@ -17,7 +17,7 @@ import { PipeContentsTracker } from './display-flow';
 import { getComponentSize, getDefaultComponentSize } from './component-size';
 import { GridView, PortHit, RunEnds } from './grid-view';
 import { PipeOrientation, oppositeOrientation, PlanRect, PortAnchor, componentFootprint, footprintRect, isGroundLayerComponent, pipeRoute, crossVesselJoint, sideVector } from './grid-geometry';
-import { Point3, RunVertex, liftRoute, slopeRoute, ductContinuation, drawPipeRun, screenMidpoint } from './pipe-run-3d';
+import { Point3, RunVertex, PieceEnds, liftRoute, slopeRoute, ductContinuation, drawPipeRun, runPieces, screenMidpoint } from './pipe-run-3d';
 import { connectionDrawElevation } from '../types';
 import { steamPartialPressurePa } from '../simulation/resume';
 import { nodeGasVolume } from '../simulation/mixture-properties';
@@ -59,6 +59,16 @@ interface Foundation {
   base: number;
   top: number;
   onGround: boolean;
+}
+
+/**
+ * One piece of this frame's connection piping, standing at a single plan
+ * depth (`depth`, larger = farther from the camera) so the painter can draw
+ * it with the components at that depth. See connectionPieces.
+ */
+interface PipePiece {
+  depth: number;
+  draw: (ctx: CanvasRenderingContext2D) => void;
 }
 
 export class PlantCanvas {
@@ -110,6 +120,8 @@ export class PlantCanvas {
   private planEnds: Map<Connection, RunEnds> = new Map();
   /** Each connection's screen run, worked out once per 2.5D frame (cleared with planRuns). */
   private runMemo = new Map<Connection, { pts: RunVertex[]; scale: number } | null>();
+  /** The two ends of the selected line's run as last drawn, for the rings over them. */
+  private selectedRunNozzles: RunVertex[] = [];
   /** Ground motion (a scenario `shake` action): a render-transform jolt, nothing more. */
   private shake = new CameraShake();
 
@@ -2406,9 +2418,26 @@ export class PlantCanvas {
     // Each component's gauges go on right after it (renderGaugesFor)
     const gaugeNodes = this.simState ? gaugeNodesByComponent(this.simState, this.plantState) : null;
     const gaugesDrawn = new Set<string>();
+
+    // Every connection's piping, cut into pieces at one plan depth each and
+    // ordered far to near, so it can be painted into the component pass at
+    // its own depth: a line behind a building goes behind it, and the length
+    // of the same line that comes out in front of it goes in front.
+    const pipePieces = this.connectionPieces();
+    let nextPipe = 0;
+    let pipeTime = 0;
+    const pipeMs = () => pipeTime;
+    const drawPipesBehind = (depth: number) => {
+      if (nextPipe >= pipePieces.length || pipePieces[nextPipe].depth <= depth) return;
+      const start = performance.now();
+      while (nextPipe < pipePieces.length && pipePieces[nextPipe].depth > depth) pipePieces[nextPipe++].draw(ctx);
+      pipeTime += performance.now() - start;
+    };
+
     // Draw components with perspective projection
     // Project all 4 corners individually for proper ground-plane alignment
     for (const component of sortedComponents) {
+      drawPipesBehind(paintDepthY(component));
       ctx.save();
 
       // A part still being installed (or being taken back to the yard) is
@@ -2588,6 +2617,13 @@ export class PlantCanvas {
       this.renderGaugesFor(ctx, component.id, gaugeNodes, gaugesDrawn);
     }
 
+    // Whatever piping stands in front of every component
+    drawPipesBehind(-Infinity);
+
+    // A ring on each nozzle the selected line joins, over all the piping, so
+    // both its ends are unmistakable even where the run is buried
+    this.drawSelectedRunNozzles(ctx);
+
     // Progress rings, over every ghost, once the plant is drawn
     for (const component of sortedComponents) {
       const g = buildGhost(component);
@@ -2607,57 +2643,10 @@ export class PlantCanvas {
     }
 
     mark('components');
-    profile['components'] -= profile['keys'] ?? 0;
-    // Draw connections (on top of components so labels are visible)
-    this.perspectiveRuns = [];
-    for (const connection of this.plantState.connections) {
-      const fromComponent = this.plantState.components.get(connection.fromComponentId);
-      const toComponent = this.plantState.components.get(connection.toComponentId);
-
-      if (fromComponent && toComponent) {
-        const fromPort = fromComponent.ports.find(p => p.id === connection.fromPortId);
-        const toPort = toComponent.ports.find(p => p.id === connection.toPortId);
-
-        if (fromPort && toPort) {
-          const touchesSelection = this.selectedComponentId !== null &&
-            (connection.fromComponentId === this.selectedComponentId ||
-             connection.toComponentId === this.selectedComponentId);
-          // A pipe along the grid's route, lifted to the nozzles' heights;
-          // a line with no route (an opening into the component's own
-          // container, a cross-vessel's welded end) is the short stub it was
-          const run = this.connectionRunScreen(connection, fromComponent, fromPort, toComponent, toPort);
-          if (run) {
-            const ghost = buildGhost(connection);
-            if (ghost) ctx.globalAlpha = GHOST_ALPHA;
-            const fluid = this.getConnectionFluid(connection, fromComponent);
-            // The selected flow path gets a cyan halo end to end; a line
-            // joining the selected component, a yellow one
-            const selected = connection === this.selectedConnection;
-            const halo = selected ? 'rgba(80, 220, 255, 0.9)' : touchesSelection ? 'rgba(255, 255, 120, 0.85)' : null;
-            drawPipeRun(ctx, run.pts, fluid ? this.getFluidColorForConnection(fluid) : '#667788', halo);
-            if (selected) {
-              // ...and a ring on each nozzle it joins, so both ends are unmistakable
-              ctx.save();
-              ctx.strokeStyle = 'rgba(80, 220, 255, 0.95)';
-              ctx.lineWidth = 2.5;
-              for (const end of [run.pts[0], run.pts[run.pts.length - 1]]) {
-                ctx.beginPath();
-                ctx.arc(end.x, end.y, Math.max(7, end.w), 0, Math.PI * 2);
-                ctx.stroke();
-              }
-              ctx.restore();
-            }
-            if (ghost) ctx.globalAlpha = 1;
-            // Remember the drawn run, so a click on it can pick this flow path out
-            this.perspectiveRuns.push({ conn: connection, pts: run.pts, halfWidth: Math.max(...run.pts.map(p => p.w)) / 2 });
-          } else {
-            this.renderConnectionPerspective(ctx, fromComponent, fromPort, toComponent, toPort, connection, touchesSelection);
-          }
-        }
-      }
-    }
-
-    mark('connections');
+    // The piping was painted inside that pass, at its own depths: time it as
+    // its own section, as the sprite keys are
+    profile['connections'] = pipeMs();
+    profile['components'] -= (profile['keys'] ?? 0) + profile['connections'];
     // Restore each building's near footprint wall on top of its contents, so
     // equipment inside a building reads as inside it (see the function's
     // comment) rather than standing in front of the shell.
@@ -3070,6 +3059,9 @@ export class PlantCanvas {
     // Remember the drawn run, so a click on it can pick this flow path out
     this.perspectiveRuns.push({ conn: connection, pts: sampleConnectionCurve(adjustedFromScreen, adjustedToScreen) });
 
+    // Drawn inside the depth-sorted pass (connectionPieces), so it leaves the
+    // context as it found it rather than for the next component to inherit
+    ctx.save();
     ctx.lineCap = 'round';
     const selected = connection === this.selectedConnection;
     if (selected) {
@@ -3097,6 +3089,88 @@ export class PlantCanvas {
         ctx.stroke();
       }
     }
+    ctx.restore();
+  }
+
+  /**
+   * This frame's connection piping, ready for the painter: every run cut into
+   * pieces that each stand at one plan depth (runPieces), ordered far to near,
+   * so the component pass can draw each piece where it belongs in depth
+   * instead of laying all the piping over the finished plant.
+   *
+   * A line with no route - an opening into the component's own container, a
+   * cross-vessel's welded end - is the short stub renderConnectionPerspective
+   * draws; it is a detail of the pair it joins, so it stands at the nearer of
+   * the two. Fills perspectiveRuns (what a click picks a flow path out of) and
+   * the selected run's nozzles, which go on over everything.
+   */
+  private connectionPieces(): PipePiece[] {
+    const pieces: PipePiece[] = [];
+    this.perspectiveRuns = [];
+    this.selectedRunNozzles = [];
+    for (const connection of this.plantState.connections) {
+      const fromComponent = this.plantState.components.get(connection.fromComponentId);
+      const toComponent = this.plantState.components.get(connection.toComponentId);
+      if (!fromComponent || !toComponent) continue;
+      const fromPort = fromComponent.ports.find(p => p.id === connection.fromPortId);
+      const toPort = toComponent.ports.find(p => p.id === connection.toPortId);
+      if (!fromPort || !toPort) continue;
+
+      const touchesSelection = this.selectedComponentId !== null &&
+        (connection.fromComponentId === this.selectedComponentId ||
+         connection.toComponentId === this.selectedComponentId);
+      // A pipe along the grid's route, lifted to the nozzles' heights
+      const run = this.connectionRunScreen(connection, fromComponent, fromPort, toComponent, toPort);
+      if (!run) {
+        pieces.push({
+          depth: Math.min(paintDepthY(fromComponent), paintDepthY(toComponent)),
+          draw: (c) => this.renderConnectionPerspective(c, fromComponent, fromPort, toComponent, toPort, connection, touchesSelection),
+        });
+        continue;
+      }
+
+      const ghost = buildGhost(connection);
+      const fluid = this.getConnectionFluid(connection, fromComponent);
+      const color = fluid ? this.getFluidColorForConnection(fluid) : '#667788';
+      // The selected flow path gets a cyan halo end to end; a line joining
+      // the selected component, a yellow one
+      const selected = connection === this.selectedConnection;
+      const halo = selected ? 'rgba(80, 220, 255, 0.9)' : touchesSelection ? 'rgba(255, 255, 120, 0.85)' : null;
+      for (const piece of runPieces(run.pts)) {
+        const ends: PieceEnds = { start: piece.startsRun, end: piece.endsRun };
+        pieces.push({
+          depth: piece.depth,
+          draw: (c) => {
+            if (!ghost) { drawPipeRun(c, piece.pts, color, halo, undefined, ends); return; }
+            // A line still being laid is drawn faint, as its components are
+            c.save();
+            c.globalAlpha = GHOST_ALPHA;
+            drawPipeRun(c, piece.pts, color, halo, undefined, ends);
+            c.restore();
+          },
+        });
+      }
+      if (selected) this.selectedRunNozzles = [run.pts[0], run.pts[run.pts.length - 1]];
+      // Remember the drawn run, so a click on it can pick this flow path out
+      this.perspectiveRuns.push({ conn: connection, pts: run.pts, halfWidth: Math.max(...run.pts.map(p => p.w)) / 2 });
+    }
+    // Farthest first, and pieces of one run in run order where they tie, so
+    // each joint is drawn by the piece that starts there
+    return pieces.sort((a, b) => b.depth - a.depth);
+  }
+
+  /** A ring on each nozzle of the selected line's run, over all the piping. */
+  private drawSelectedRunNozzles(ctx: CanvasRenderingContext2D): void {
+    if (this.selectedRunNozzles.length === 0) return;
+    ctx.save();
+    ctx.strokeStyle = 'rgba(80, 220, 255, 0.95)';
+    ctx.lineWidth = 2.5;
+    for (const end of this.selectedRunNozzles) {
+      ctx.beginPath();
+      ctx.arc(end.x, end.y, Math.max(7, end.w), 0, Math.PI * 2);
+      ctx.stroke();
+    }
+    ctx.restore();
   }
 
   /**
@@ -3296,7 +3370,7 @@ export class PlantCanvas {
     for (const p of path) {
       const s = this.worldToScreenPerspective({ x: p.x, y: p.y }, p.z);
       if (s.scale <= 0) return null;
-      pts.push({ x: s.pos.x, y: s.pos.y, w: Math.max(3, bore * s.scale * 50) });
+      pts.push({ x: s.pos.x, y: s.pos.y, w: Math.max(3, bore * s.scale * 50), d: p.y });
     }
     return pts.length >= 2 ? pts : null;
   }

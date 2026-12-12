@@ -11,7 +11,7 @@ import {
   oppositeOrientation, PipeOrientation, snapPlacementCenter, crossVesselMates, crossVesselJoint,
   verticalNozzle, turnedValveSides,
 } from '../src/render/grid-geometry';
-import { liftRoute } from '../src/render/pipe-run-3d';
+import { liftRoute, runPieces, RunVertex } from '../src/render/pipe-run-3d';
 import { PlantState, TankComponent, PumpComponent, PipeComponent, Connection, Point, annulusNozzleDrawElevation, connectionDrawElevation } from '../src/types';
 
 let failures = 0;
@@ -503,6 +503,38 @@ console.log('\nCross-vessel welds');
     near(connectionDrawElevation(annLine, 'to', plant.components), 1.25) && near(annLine.toElevation!, 0.75),
     `drawn at ${connectionDrawElevation(annLine, 'to', plant.components)}`);
   check('...and the other end of it is drawn where it is stored', near(connectionDrawElevation(annLine, 'from', plant.components), 6));
+}
+
+console.log('Run pieces (what the 2.5D painter sorts piping by)');
+{
+  // A projected run, as a plan route at depth 10 that comes forward to 0 and
+  // ends with a plumb leg: four legs, two of them travelling in depth
+  const v = (d: number, i: number): RunVertex => ({ x: i, y: 0, w: 4, d });
+  const run = [10, 10, 5, 5, 0, 0].map((d, i) => v(d, i));
+  const pieces = runPieces(run);
+  check('consecutive legs at one depth stay in one piece',
+    pieces.length === 5 && pieces.map(p => p.depth).join(' ') === '10 7.5 5 2.5 0',
+    pieces.map(p => `${p.depth}:${p.pts.length}`).join(' '));
+  check('the pieces cover the whole run, in run order, sharing their joints',
+    pieces.every((p, i) => p.pts[0] === (i === 0 ? run[0] : pieces[i - 1].pts[pieces[i - 1].pts.length - 1])) &&
+    pieces[pieces.length - 1].pts[pieces[pieces.length - 1].pts.length - 1] === run[run.length - 1]);
+  check('only the run\'s own ends are ends (the rest are joints, so they get a collar, not a flange)',
+    pieces.filter(p => p.startsRun).length === 1 && pieces[0].startsRun &&
+    pieces.filter(p => p.endsRun).length === 1 && pieces[pieces.length - 1].endsRun);
+
+  const flat = runPieces([0, 0, 0, 0].map((d, i) => v(d, i)));
+  check('a run that keeps to one depth is one piece, drawn as a whole run',
+    flat.length === 1 && flat[0].pts.length === 4 && flat[0].startsRun && flat[0].endsRun);
+  check('nothing to draw from fewer than two vertices', runPieces([v(0, 0)]).length === 0 && runPieces([]).length === 0);
+
+  // What the painter does with them: farthest first, so a drain down to each
+  // component's depth leaves exactly the pieces in front of it
+  const sorted = [...pieces].sort((a, b) => b.depth - a.depth);
+  check('sorted far to near', sorted.map(p => p.depth).join(' ') === '10 7.5 5 2.5 0');
+  let next = 0;
+  const behind = (depth: number) => { let n = 0; while (next < sorted.length && sorted[next].depth > depth) { next++; n++; } return n; };
+  check('a component at depth 6 is drawn over the two pieces behind it, and under the rest',
+    behind(6) === 2 && behind(1) === 2 && behind(-Infinity) === 1);
 }
 
 if (failures > 0) {

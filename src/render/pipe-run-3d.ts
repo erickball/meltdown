@@ -22,11 +22,60 @@ export interface Point3 {
   z: number;
 }
 
-/** A projected vertex of a run: screen position and the pipe's drawn width there (px). */
+/** A projected vertex of a run: screen position, the pipe's drawn width there (px), and the plan depth it stands at. */
 export interface RunVertex {
   x: number;
   y: number;
   w: number;
+  /** World plan depth (y) of the vertex - what the painter's sort orders the run against. */
+  d: number;
+}
+
+/**
+ * A length of a run that stands at one plan depth, so the painter can draw it
+ * with the components at that depth. `startsRun` / `endsRun` say whether its
+ * ends are the run's own nozzles (which get flanges) or joints with the
+ * neighbouring piece (which get an elbow collar, like any other bend).
+ */
+export interface RunPiece {
+  pts: RunVertex[];
+  /** Plan depth (y) of the whole piece: larger = farther from the camera. */
+  depth: number;
+  startsRun: boolean;
+  endsRun: boolean;
+}
+
+/** Which ends of a piece are the run's own ends (drawPipeRun's `ends`). */
+export interface PieceEnds {
+  start: boolean;
+  end: boolean;
+}
+
+const WHOLE_RUN: PieceEnds = { start: true, end: true };
+
+/**
+ * Cut a projected run into pieces at one plan depth each, so the painter can
+ * put each piece at its own depth: the length of a line that runs behind a
+ * building goes behind it, and the length that comes out in front of it goes
+ * in front, which one depth for the whole run cannot express.
+ *
+ * A leg stands at the mean depth of its two ends (a leg that travels in depth
+ * crosses the camera's view of everything between them, and the middle is the
+ * only even-handed place to stand it). Consecutive legs at the same depth -
+ * every plumb leg and every lateral one of a route laid on the grid - stay in
+ * one piece, so a run across the plant is a handful of pieces, not a leg each.
+ */
+export function runPieces(pts: RunVertex[]): RunPiece[] {
+  if (pts.length < 2) return [];
+  const out: RunPiece[] = [];
+  for (let i = 1; i < pts.length; i++) {
+    const depth = (pts[i - 1].d + pts[i].d) / 2;
+    const last = out[out.length - 1];
+    if (last && Math.abs(last.depth - depth) < EPS) last.pts.push(pts[i]);
+    else out.push({ pts: [pts[i - 1], pts[i]], depth, startsRun: i === 1, endsRun: false });
+  }
+  out[out.length - 1].endsRun = true;
+  return out;
 }
 
 const EPS = 1e-6;
@@ -155,8 +204,16 @@ export function screenMidpoint(pts: Point[]): { point: Point; dir: Point } {
  * with the width following the perspective from vertex to vertex. `halo`,
  * when given, is the colour of a selection halo laid under the whole run.
  * `wallK`, the wall metal's temperature, makes a hot run glow.
+ *
+ * `ends` marks which ends of `pts` are the run's own nozzles; an end that is
+ * a joint with another piece of the same run (runPieces) gets that run's
+ * elbow collar instead of a flange. The collar goes on the piece that starts
+ * there, so a joint is drawn once however the pieces are ordered.
  */
-export function drawPipeRun(ctx: CanvasRenderingContext2D, pts: RunVertex[], color: string, halo: string | null, wallK?: number): void {
+export function drawPipeRun(
+  ctx: CanvasRenderingContext2D, pts: RunVertex[], color: string, halo: string | null,
+  wallK?: number, ends: PieceEnds = WHOLE_RUN,
+): void {
   if (pts.length < 2) return;
 
   // Consecutive legs drawn (nearly) the same width share one path, so a run
@@ -218,10 +275,13 @@ export function drawPipeRun(ctx: CanvasRenderingContext2D, pts: RunVertex[], col
   // Elbows: a weld collar round the bend. Only a ring - a filled disc the
   // size of a big duct's bore reads as a blob, not a fitting.
   ctx.strokeStyle = 'rgba(28, 31, 35, 0.75)';
-  for (let i = 1; i < pts.length - 1; i++) {
-    ctx.lineWidth = Math.max(1, pts[i].w * 0.12);
+  const collars: RunVertex[] = [];
+  for (let i = 1; i < pts.length - 1; i++) collars.push(pts[i]);
+  if (!ends.start) collars.push(pts[0]);
+  for (const p of collars) {
+    ctx.lineWidth = Math.max(1, p.w * 0.12);
     ctx.beginPath();
-    ctx.arc(pts[i].x, pts[i].y, pts[i].w * 0.5 + 1, 0, Math.PI * 2);
+    ctx.arc(p.x, p.y, p.w * 0.5 + 1, 0, Math.PI * 2);
     ctx.stroke();
   }
 
@@ -229,7 +289,10 @@ export function drawPipeRun(ctx: CanvasRenderingContext2D, pts: RunVertex[], col
   ctx.fillStyle = '#4a5058';
   ctx.strokeStyle = '#1c1f23';
   ctx.lineWidth = 1;
-  for (const [a, b] of [[pts[0], pts[1]], [pts[pts.length - 1], pts[pts.length - 2]]]) {
+  const flanges: RunVertex[][] = [];
+  if (ends.start) flanges.push([pts[0], pts[1]]);
+  if (ends.end) flanges.push([pts[pts.length - 1], pts[pts.length - 2]]);
+  for (const [a, b] of flanges) {
     const dx = b.x - a.x, dy = b.y - a.y;
     const d = Math.hypot(dx, dy) || 1;
     const nx = -dy / d, ny = dx / d;
