@@ -2330,7 +2330,7 @@ export class FlowRateOperator implements RateOperator {
 
 import { updateTurbineCondenserState } from './turbine-condenser';
 import { stateAtPh, expandStageAt } from '../turbine-expansion';
-import { TURBINE_ISENTROPIC_EFFICIENCY } from '../turbine-efficiency';
+import { TURBINE_ISENTROPIC_EFFICIENCY, bladeSpeed } from '../turbine-efficiency';
 
 // Re-exported where it has always been imported from. It is no longer the
 // efficiency of every stage of every machine: it is the DESIGN-POINT PEAK
@@ -2514,9 +2514,9 @@ export function expandTurbines(state: SimulationState): TurbineExpansion[] {
     // on untouched.
     //
     // Each stage's EFFICIENCY is the machine's design-point peak taken off by
-    // its blade-speed ratio and by the water it is working in
-    // (turbine-efficiency.ts); the two inputs the machine supplies are that
-    // peak and its rotor speed. The rotor only exists with the electrical
+    // how far its blade-speed ratio u/c sits from its own optimum and by the
+    // water it is working in (turbine-efficiency.ts); the machine supplies the
+    // peak, the blading (stamped per stage) and its rotor speed. The rotor only exists with the electrical
     // model on (it is the swing equation's state there); a plant without one
     // has no rotor dynamics at all, so its machines run at rated speed -
     // which is what the expansion assumed for every plant until now.
@@ -2529,26 +2529,31 @@ export function expandTurbines(state: SimulationState): TurbineExpansion[] {
       const node = chain[k];
       const P_stage = k === chain.length - 1 ? P_out : node.fluid.pressure;
       if (!(P_stage < inletState.P)) continue;
-      // designStageDrop is the factory's frozen design point
-      // (stampTurbineDesignStageDrops) and the reference the blade-speed
-      // ratio is measured against. A machine the factory could find no
-      // design steam path for has none,
-      // and a stage whose design pressure sat outside the machine's design
-      // range has a drop of zero - both mean this stage has no curve to be
-      // placed on, and both are worth saying out loud rather than papering
-      // over with a default.
-      if (!(node.designStageDrop! > 0)) {
+      // The blading the factory gave this stage (stampTurbineStageDesign):
+      // a mean diameter and the rotor's rated speed, which between them are
+      // the blade speed, plus the stage's own optimum u/c. A machine the
+      // factory could find no design steam path for has none, and neither
+      // does a stage whose design pressure sat outside the machine's design
+      // range - both mean this stage has no curve to be placed on, and both
+      // are worth saying out loud rather than papering over with a default.
+      if (!(node.bladeDiameter! > 0) || !(node.ratedRpm! > 0) || !(node.optimumBladeSpeedRatio! > 0)) {
         throw new Error(
           `[Turbine] ${turbineNode.label} stage '${node.id}' is expanding ` +
-          `${(inletState.P / 1e5).toFixed(2)} -> ${(P_stage / 1e5).toFixed(3)} bar but has no ` +
-          `design-point enthalpy drop (${node.designStageDrop}), so its blade-speed ratio is ` +
-          `undefined. Either the machine has no design steam path (nothing on its inlet or its ` +
-          `exhaust at build time) or this stage's design extraction pressure lies outside the ` +
-          `machine's design pressure range.`
+          `${(inletState.P / 1e5).toFixed(2)} -> ${(P_stage / 1e5).toFixed(3)} bar but has no blading ` +
+          `(mean diameter ${node.bladeDiameter} m at ${node.ratedRpm} rpm, optimum u/c ` +
+          `${node.optimumBladeSpeedRatio}), so its blade-speed ratio is undefined. The machine ` +
+          `declares no blade diameter of its own, so each stage's was to be sized for its design ` +
+          `duty - and this stage has no design-point enthalpy drop ` +
+          `(${node.designStageDrop}) to size it from. Either the machine has no design steam path ` +
+          `(nothing on its inlet or its exhaust at build time) or this stage's design extraction ` +
+          `pressure lies outside the machine's design pressure range. Give the machine a blade ` +
+          `diameter, or put its extraction pressure back inside its range.`
         );
       }
       const result = expandStageAt(inletState, P_stage, {
-        peak, designDrop: node.designStageDrop!, speed,
+        peak,
+        bladeSpeed: bladeSpeed(node.bladeDiameter!, node.ratedRpm!, speed),
+        optimumRatio: node.optimumBladeSpeedRatio!,
       });
       const charged = arriving[k] * swallowFrac;
       turbinePower += charged * result.work;

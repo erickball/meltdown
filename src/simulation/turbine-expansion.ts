@@ -268,10 +268,16 @@ export function stateWetness(s: SteamState): number {
 export interface StageEfficiency {
   /** Design-point PEAK isentropic efficiency of this machine's blading. */
   peak: number;
-  /** Isentropic enthalpy drop (J/kg) this stage takes at the machine's design point. */
-  designDrop: number;
-  /** Shaft speed as a fraction of rated. */
-  speed: number;
+  /**
+   * Absolute blade speed of this stage NOW (m/s) - pi D n / 60 times the
+   * shaft's speed fraction (`bladeSpeed` in turbine-efficiency.ts).
+   */
+  bladeSpeed: number;
+  /**
+   * This stage's own optimum blade-speed ratio nu_opt, from its degree of
+   * reaction (`optimumBladeSpeedRatio`).
+   */
+  optimumRatio: number;
 }
 
 /** `StageResult` plus the efficiency the stage was actually worked at. */
@@ -280,8 +286,10 @@ export interface StageResultAt extends StageResult {
   eta: number;
   /** Mean wetness through the stage (0 = dry). */
   meanWetness: number;
-  /** The blade-speed-ratio factor alone (1 at the design point). */
+  /** The blade-speed-ratio factor alone (1 at the stage's optimum u/c). */
   bladeSpeedFactor: number;
+  /** The stage's actual blade-speed ratio nu = u/c, c = sqrt(2 dh_s) - diagnostic. */
+  bladeSpeedRatio: number;
 }
 
 /** How close the wetness fixed point has to close, as a fraction of eta. */
@@ -290,7 +298,8 @@ const WETNESS_FIXED_POINT_TOL = 1e-9;
 /**
  * Expand steam from `inlet` to P2 at the efficiency the STAGE ITSELF has:
  * its machine's design-point peak, knocked down by how far its blade-speed
- * ratio sits from its optimum and by the water its blades are working in.
+ * ratio u/c sits from its own optimum (set by its geometry and its degree of
+ * reaction) and by the water its blades are working in.
  *
  * The wetness term is a fixed point - the mean wetness depends on where the
  * expansion ends, which depends on the efficiency, which depends on the mean
@@ -302,7 +311,10 @@ const WETNESS_FIXED_POINT_TOL = 1e-9;
  * something the rest of the model does not expect.
  */
 export function expandStageAt(inlet: SteamState, P2: number, eff: StageEfficiency): StageResultAt {
-  const none = { work: 0, outlet: inlet, hIdeal: inlet.h, eta: 0, meanWetness: 0, bladeSpeedFactor: 0 };
+  const none = {
+    work: 0, outlet: inlet, hIdeal: inlet.h, eta: 0, meanWetness: 0,
+    bladeSpeedFactor: 0, bladeSpeedRatio: 0,
+  };
   if (!(P2 > 0) || P2 >= inlet.P) return none;
   if (!(eff.peak > 0)) {
     throw new Error(`[Turbine] stage peak efficiency must be positive, got ${eff.peak}`);
@@ -315,7 +327,7 @@ export function expandStageAt(inlet: SteamState, P2: number, eff: StageEfficienc
   // returns zero work for.
   if (!(drop > 0)) return none;
 
-  const fBlade = bladeSpeedFactor(eff.designDrop, drop, eff.speed);
+  const fBlade = bladeSpeedFactor(eff.bladeSpeed, drop, eff.optimumRatio);
   const etaDry = eff.peak * fBlade;
 
   const yIn = stateWetness(inlet);
@@ -340,7 +352,10 @@ export function expandStageAt(inlet: SteamState, P2: number, eff: StageEfficienc
   }
 
   const r = expandStage(inlet, P2, eta);
-  return { ...r, eta, meanWetness, bladeSpeedFactor: fBlade };
+  return {
+    ...r, eta, meanWetness, bladeSpeedFactor: fBlade,
+    bladeSpeedRatio: eff.bladeSpeed / Math.sqrt(2 * drop),
+  };
 }
 
 /**

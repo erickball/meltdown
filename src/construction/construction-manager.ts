@@ -987,6 +987,14 @@ export class ConstructionManager {
           // is sized to hold the machine's whole steam-path inventory), and
           // t=0 blew it down through the condenser.
           designInletPressure: P_in,
+          // Blading. A zero diameter in the dialog means "no declared
+          // diameter" - each stage is then sized for its own optimum
+          // blade-speed ratio at the next simulation build, which is what a
+          // competently designed machine is (see turbine-efficiency.ts).
+          ...(props.bladeDiameter > 0 ? { bladeDiameter: props.bladeDiameter } : {}),
+          ...(props.bladeRows > 0 ? { bladeRows: Math.round(props.bladeRows) } : {}),
+          degreeOfReaction: (props.degreeOfReaction ?? 50) / 100,
+          generatorPoles: Number(props.generatorPoles ?? 2),
           inletFluid: {
             temperature: saturationTemperature(P_out),
             pressure: P_out,
@@ -4536,13 +4544,33 @@ export class ConstructionManager {
     }
     // An edit to anything the stage efficiency curve's design point was built
     // from invalidates it, so the factory freezes it again at the next start
-    // (stampTurbineDesignStageDrops). Leaving it would measure a re-rated
-    // machine's blade-speed ratio against the duty of the old one.
+    // (stampTurbineStageDesign). Leaving it would size a re-rated machine's
+    // blading for the duty of the old one.
     if (component.type === 'turbine-generator' &&
         ['inletPressure', 'exhaustPressure', 'turbineEfficiency', 'stages',
           'extraction1Pressure', 'extraction2Pressure', 'extraction3Pressure']
           .some(k => properties[k] !== undefined)) {
       delete component.designStageDrops;
+    }
+    // Blading. The diameter is sticky in the sense that absent means "size
+    // each stage for its own optimum", so 0 in the dialog clears it rather
+    // than declaring a zero-diameter rotor; the degree of reaction and the
+    // pole count are plain numbers the factory reads every build.
+    if (component.type === 'turbine-generator') {
+      if (properties.bladeDiameter !== undefined) {
+        if (properties.bladeDiameter > 0) component.bladeDiameter = properties.bladeDiameter;
+        else delete component.bladeDiameter;
+      }
+      if (properties.degreeOfReaction !== undefined) {
+        component.degreeOfReaction = properties.degreeOfReaction / 100;  // % to 0-1
+      }
+      if (properties.generatorPoles !== undefined) {
+        component.generatorPoles = Number(properties.generatorPoles);
+      }
+      if (properties.bladeRows !== undefined) {
+        if (properties.bladeRows > 0) component.bladeRows = Math.round(properties.bladeRows);
+        else delete component.bladeRows;
+      }
     }
     if (properties.generatorEfficiency !== undefined) {
       component.generatorEfficiency = properties.generatorEfficiency / 100; // % to 0-1

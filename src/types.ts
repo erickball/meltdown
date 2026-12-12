@@ -714,6 +714,41 @@ export interface TurbineGeneratorComponent extends ComponentBase {
    * or set a different number of stages) to re-freeze at the next start.
    */
   designStageDrops?: number[];
+  /**
+   * BLADING GEOMETRY - what makes the blade-speed ratio an absolute number
+   * and the stage type observable (see simulation/turbine-efficiency.ts).
+   *
+   * `bladeDiameter` is the MEAN blade diameter (m) of the whole rotor. Absent
+   * means "a competent design": each stage is given the diameter that puts it
+   * at its own optimum blade-speed ratio on its design drop, which reproduces
+   * the behaviour the model had before geometry existed. Declaring one makes
+   * it a constant-diameter rotor, and every stage whose duty does not suit
+   * that diameter then pays the Euler parabola's price - at the design point
+   * as well as off it.
+   *
+   * `degreeOfReaction` is the stage type: 0 a pure impulse stage, 0.5 a 50%
+   * reaction stage (the default, and what large sets are). It sets the
+   * optimum blade-speed ratio, and therefore both the default diameter and
+   * what a declared diameter is judged against.
+   *
+   * `generatorPoles` fixes the RATED SPEED, which is not a free parameter:
+   * a synchronous machine turns at 120 f / poles, so 2 poles is 3600 rpm on a
+   * 60 Hz grid (the default) and 4 poles is 1800 rpm. The grid frequency is
+   * the plant's (`ElectricalSettings.gridFrequency`).
+   *
+   * `bladeRows` is how many rows of real blading each MODELLED stage stands
+   * for. A modelled stage here is a whole HP, IP or LP section of several
+   * hundred kJ/kg, which a real machine divides across many rows so that no
+   * row needs an impossible blade speed; absent, it is derived from the
+   * stage's design duty and a reference blade speed (`defaultBladeRows`).
+   * Declaring 1 says the stage is literally one row of blading, which for a
+   * section-sized duty means a rotor several metres across turning near
+   * 1000 m/s.
+   */
+  bladeDiameter?: number;
+  degreeOfReaction?: number;
+  generatorPoles?: number;
+  bladeRows?: number;
   inletFluid?: Fluid;     // The CASING's fluid state (live; resume writes back here)
   outletFluid?: Fluid;    // Exhaust conditions
   extractionPorts?: ExtractionPort[];  // Extraction points for feedwater heating, ordered high to low pressure
@@ -1129,6 +1164,14 @@ export interface AmbientSettings {
 
 export interface ElectricalSettings {
   enabled: boolean;
+  /**
+   * Frequency of the grid the plant's generators are synchronised to (Hz).
+   * Absent = 60 (DEFAULT_GRID_FREQUENCY_HZ). It is read whether or not the
+   * electrical model is `enabled`: a turbine's rated rotational speed is
+   * 120 f / poles, and a plant has a shaft speed whether or not it has a
+   * network drawn around it.
+   */
+  gridFrequency?: number;
 }
 
 export type PlantComponent =

@@ -38,30 +38,51 @@
  * the optimum blade-speed ratio. This is the only shape used here; no curve
  * is fitted and no number is asserted beyond the design point itself.
  *
- * WHY nu_opt ITSELF NEVER APPEARS. The optimum is a property of the blading's
- * geometry (nozzle angle and degree of reaction), which this model does not
- * carry - there is no blade diameter and no absolute shaft speed anywhere in
- * the plant, only a speed as a fraction of rated. What the model DOES have is
- * the machine's design point, and a machine is designed to sit at its
- * optimum. Taking that as the definition of the design point,
+ * BOTH nu AND nu_opt ARE REAL NUMBERS HERE. Until 2026-12 they were not: the
+ * model carried no blade diameter and no absolute shaft speed, only a speed
+ * as a fraction of rated, so the only reference available was the machine's
+ * own design point. Taking "a machine is designed to sit at its optimum" as
+ * the definition of that point gives
  *
  *     nu / nu_opt = (u / u_design) * (c_design / c)
  *                 = speed * sqrt(dh_design / dh_s)
  *
- * and nu_opt cancels out identically. That is why there is no 'impulse vs
- * reaction' property here: with the design point anchored at the optimum,
- * the stage type is unobservable - it would be a dial with no effect on
- * anything. It becomes observable only if an absolute blade speed is added
- * (a mean blade diameter and a rated rpm), which would also let a machine be
- * designed deliberately OFF its optimum; that is a bigger change than this
- * one and has not been made.
+ * in which nu_opt CANCELS IDENTICALLY. That got off-design behaviour right
+ * but made the stage type unobservable, and left no way at all to describe a
+ * machine that was designed badly in the first place: every machine was at
+ * its optimum at its design point by construction.
+ *
+ * So the geometry is now carried. A stage has a MEAN BLADE DIAMETER D and the
+ * machine a RATED ROTATIONAL SPEED n, which between them fix the blade speed
+ *
+ *     u = pi D n / 60 * speed          (m/s, `speed` = fraction of rated)
+ *
+ * and the stage's own isentropic drop fixes the spouting velocity
+ *
+ *     c = sqrt(2 dh_s)                 (m/s)
+ *
+ * so nu = u/c is a dimensionless number with a meaning, and the parabola is
+ * placed against the stage type's OWN optimum nu_opt
+ * (`optimumBladeSpeedRatio`). A machine whose declared geometry puts it at
+ * its optimum reproduces the old behaviour exactly - r collapses back to
+ * speed * sqrt(dh_design/dh_s), independent of D, n and nu_opt - and a
+ * machine whose geometry does not pays for it, at its design point and
+ * everywhere else. That is the capability this buys.
+ *
+ * WHERE n COMES FROM. Not from a free parameter: a synchronous generator's
+ * speed is nailed to the grid, n = 120 f / poles, so a 2-pole 60 Hz machine
+ * turns 3600 rpm and a 4-pole one 1800 (`synchronousRpm`). The plant states
+ * the grid frequency and the machine its pole count; an rpm that disagrees
+ * with the generator is therefore not something this model can be told, which
+ * is better than detecting it. `speed` is the rotor speed the electrical
+ * model integrates out of the swing equation; without the electrical model a
+ * plant has no rotor, so its machines run at rated speed.
  *
  * `dh_design` is the isentropic drop the stage takes with the whole steam
  * path at its design pressures, stamped on each stage node by the factory
- * (stampTurbineDesignStageDrops). `speed` is the rotor speed the electrical
- * model integrates out of the swing equation; without the electrical model a
- * plant has no rotor, so its machines run at rated speed and the factor is
- * driven by the enthalpy drop alone.
+ * (stampTurbineStageDesign). It is no longer used by the running expansion -
+ * only to size the DEFAULT blade diameter of a machine that declares none
+ * (`optimumBladeDiameter`), i.e. to build a well-designed machine.
  *
  * WHAT THIS BUYS. A tripped machine coasting down loses efficiency as the
  * square of its speed error and reaches exactly zero at a locked rotor,
@@ -77,9 +98,63 @@
  * Past r = 2 the parabola goes NEGATIVE, and it is left to. A rotor spinning
  * in steam that is barely expanding does not extract work, it churns -
  * ventilation loss, the reason LP stages heat their steam at very low load.
- * The magnitude is bounded, not runaway: for large r the factor goes as
- * -r^2, so eta * dh_s -> -speed^2 * dh_design, a finite windage work per
- * kilogram set by the stage's design duty.
+ * The magnitude is bounded, not runaway: with r = u/(nu_opt sqrt(2 dh_s)),
+ *
+ *     (eta/peak) dh_s = r (2 - r) dh_s
+ *                     = 2 u sqrt(dh_s/2) / nu_opt - u^2 / (2 nu_opt^2)
+ *
+ * so as the available drop collapses the churning work per kilogram tends to
+ * -u^2/(2 nu_opt^2) from above - a finite windage work set by the blade speed
+ * alone. For a machine at its optimum design geometry that limit is exactly
+ * -speed^2 * dh_design, the bound the old form had.
+ *
+ * ---------------------------------------------------------------------------
+ * 1a. WHERE nu_opt COMES FROM - the stage type
+ *
+ * Run the Euler equation for a stage with degree of reaction R, nozzle angle
+ * alpha (measured from the plane of the wheel) and equiangular blading. The
+ * fraction (1 - R) of the stage's heat drop is taken in the fixed row, so the
+ * velocity leaving it is c_1 = sqrt(2 (1-R) dh_s), and the maximum of the
+ * diagram efficiency sits at u/c_1 = cos(alpha)/2 for R = 0 and at
+ * u/c_1 = cos(alpha) for R = 1/2. Both are the single statement
+ *
+ *     u / c_1 = cos(alpha) / (2 (1 - R))
+ *
+ * and re-expressing it against the stage's own spouting velocity
+ * c = sqrt(2 dh_s) = c_1 / sqrt(1 - R) gives one continuous formula for every
+ * degree of reaction:
+ *
+ *     nu_opt = cos(alpha) / (2 sqrt(1 - R))
+ *
+ * ...for ONE row of blading. A modelled stage here is a whole turbine SECTION
+ * of several hundred kJ/kg, which a real machine divides across many rows; N
+ * identical rows each take dh_s/N, so each sees c/sqrt(N) and all N are at
+ * their optimum when the section's ratio is nu_opt/sqrt(N). That factor is
+ * carried too (`optimumBladeSpeedRatio(R, rows)`), and without it the model
+ * would ask a single row to swallow a whole LP end and declare a realistically
+ * sized rotor badly designed. It cancels out of the blade-speed ratio of a
+ * machine with no declared diameter, exactly as the diameter and the rpm do.
+ *
+ * At a 17 degree nozzle that is 0.478 for a pure impulse stage and 0.676 for
+ * a 50% reaction stage - the classical "about 0.5" and "about 0.7". Source:
+ * E. L. Kearton, "Steam Turbine Theory and Practice", 7th ed., ch. 6 (impulse
+ * blading, u/c_1 = cos(alpha)/2) and ch. 10 (reaction blading,
+ * u/c_1 = cos(alpha)); S. L. Dixon and C. A. Hall, "Fluid Mechanics and
+ * Thermodynamics of Turbomachinery", 7th ed., ch. 4, which gives the same
+ * optima as a function of reaction.
+ *
+ * NOTE for anyone who read the previous version of this comment: it asserted
+ * nu_opt = cos(alpha)/2 "about 0.25 for a realistic nozzle angle", which is
+ * wrong by a factor of two - cos(alpha)/2 is 0.25 only at alpha = 60 degrees,
+ * and steam nozzles are 14-20 degrees. The impulse optimum is about 0.48 and
+ * the reaction optimum about 0.68, and those are the numbers used here.
+ *
+ * Reaction is left as a CONTINUUM rather than an impulse/reaction enum
+ * because the formula above is continuous in R and an enum would be two
+ * special cases of it. What is not on that continuum is velocity compounding
+ * (a Curtis wheel's two moving rows peak near cos(alpha)/4, because the row
+ * count changes, not the reaction); no such stage is modelled, so none is
+ * offered.
  *
  * ---------------------------------------------------------------------------
  * 2. WETNESS (the Baumann rule)
@@ -136,22 +211,210 @@ export const TURBINE_ISENTROPIC_EFFICIENCY = 0.87;
 export const BAUMANN_FACTOR = 1.0;
 
 /**
+ * Nozzle angle of steam turbine blading (degrees from the plane of the
+ * wheel). Fixed rows are set at a shallow angle so the steam leaves them
+ * nearly tangentially and most of its velocity is available to the moving
+ * row; practice is 14-20 degrees, narrower at the HP end and wider at the LP
+ * end where the annulus has to pass a huge volume flow. 17 is the middle of
+ * that range and the only place the stage optimum below comes from.
+ *
+ * Source: E. L. Kearton, "Steam Turbine Theory and Practice", 7th ed., ch. 6
+ * (nozzle angles 15-20 degrees in impulse practice); A. S. Leyzerovich,
+ * "Steam Turbines for Modern Fossil-Fuel Power Plants" (CRC Press, 2008),
+ * sec. 1.3.
+ */
+export const NOZZLE_ANGLE_DEG = 17;
+
+/**
+ * Degree of reaction of a stage that does not state one. Large steam
+ * turbines are reaction machines through their HP, IP and LP sections -
+ * Parsons-descended drum rotors at nominally 50% reaction - and the one
+ * impulse element in a modern set is the single control stage at the
+ * throttle, which this model's coarse stages do not resolve separately. So
+ * 50% reaction is what an unspecified machine is.
+ */
+export const DEFAULT_DEGREE_OF_REACTION = 0.5;
+
+/**
+ * Generator pole count of a machine that does not state one, and hence
+ * 3600 rpm at 60 Hz. Large fossil and gas-reactor sets are 2-pole; the
+ * 4-pole half-speed machines belong to saturated-steam LWR practice, where
+ * the LP volume flow is too big for a 3600 rpm last stage.
+ */
+export const DEFAULT_GENERATOR_POLES = 2;
+
+/** Grid frequency a plant that does not state one is synchronised to (Hz). */
+export const DEFAULT_GRID_FREQUENCY_HZ = 60;
+
+/**
+ * Reference MEAN blade speed of large steam turbine blading (m/s).
+ *
+ * This is not a free choice: a blade root carries the centrifugal load of its
+ * own airfoil, which goes as the square of the tip speed, so blade speed is
+ * what limits how much duty a single row can be given. Large sets run mean
+ * blade speeds of roughly 250-400 m/s (last-stage TIP speeds reach 550-700
+ * m/s on the longest titanium blading, with the mean well below that). 350 is
+ * the middle of the mean-speed range.
+ *
+ * It is used for exactly one thing: deciding how many ROWS of blading a
+ * modelled stage stands for when the machine does not say (`defaultBladeRows`
+ * below). It never enters the efficiency itself.
+ *
+ * Source: A. S. Leyzerovich, "Steam Turbines for Modern Fossil-Fuel Power
+ * Plants" (CRC Press, 2008), sec. 1.3 and 3.4 (last-stage blading and
+ * peripheral speeds); E. L. Kearton, "Steam Turbine Theory and Practice",
+ * 7th ed., ch. 15 (blade stresses and the speed they limit).
+ */
+export const REFERENCE_BLADE_SPEED = 350;
+
+/**
+ * How many rows of blading a modelled stage of `designDrop` J/kg stands for,
+ * for a machine that does not say.
+ *
+ * This model's stages are coarse: one modelled stage is a whole HP, IP or LP
+ * SECTION, taking several hundred kJ/kg, where a real machine divides that
+ * duty across many rows precisely so that no row needs an impossible blade
+ * speed. A single row at its optimum ratio would need
+ * u = nu_opt sqrt(2 dh_s) - about 950 m/s for a 1000 kJ/kg LP end, three
+ * times what steel can stand - so a section is as many rows as it takes to
+ * bring that down to a blade speed blading is actually built for:
+ *
+ *     rows = round( (nu_opt(R) sqrt(2 dh_s) / REFERENCE_BLADE_SPEED)^2 )
+ *
+ * Without this the model's DEFAULT geometry would be a 5 m rotor turning at
+ * 950 m/s, and it would then call a realistically sized 1.8 m rotor badly
+ * designed - punishing correct input. Note that it changes no behaviour of a
+ * machine that declares no diameter (the row count cancels out of the
+ * blade-speed ratio along with the diameter it sets); what it fixes is the
+ * geometry the model REPORTS, and what a declared diameter is judged against.
+ */
+export function defaultBladeRows(designDrop: number, degreeOfReaction: number): number {
+  if (!(designDrop > 0)) {
+    throw new Error(`[Turbine] cannot divide a design-point enthalpy drop of ${designDrop} J/kg into rows`);
+  }
+  const singleRowSpeed = optimumBladeSpeedRatio(degreeOfReaction, 1) * Math.sqrt(2 * designDrop);
+  // Not a clamp on a continuous quantity: a row count is an integer and one
+  // row is the smallest thing a stage can be made of. A stage whose duty is
+  // under half a reference row IS one row, running slower than the reference.
+  return Math.max(1, Math.round(Math.pow(singleRowSpeed / REFERENCE_BLADE_SPEED, 2)));
+}
+
+/**
+ * Synchronous speed of a generator (rpm): n = 120 f / poles.
+ *
+ * This is the ONLY source of a turbine's rated rotational speed. A
+ * synchronous machine tied to a grid cannot turn at any other speed, so
+ * taking rpm as a free parameter would allow a geometry that disagrees with
+ * the generator bolted to it; deriving it makes that unrepresentable.
+ */
+export function synchronousRpm(frequencyHz: number, poles: number): number {
+  if (!(frequencyHz > 0)) {
+    throw new Error(`[Turbine] grid frequency ${frequencyHz} Hz is not a frequency a generator can synchronise to`);
+  }
+  if (!Number.isInteger(poles) || poles < 2 || poles % 2 !== 0) {
+    throw new Error(
+      `[Turbine] a generator has an even number of poles, at least 2 (one north-south pair), ` +
+      `got ${poles}`
+    );
+  }
+  return 120 * frequencyHz / poles;
+}
+
+/**
+ * The optimum blade-speed ratio nu_opt = u/c of a stage with degree of
+ * reaction `R`, measured against the stage's own spouting velocity
+ * c = sqrt(2 dh_s): cos(alpha) / (2 sqrt(1 - R)).
+ *
+ * R = 0 is a pure impulse stage (0.478 at a 17 degree nozzle) and R = 0.5 a
+ * 50% reaction stage (0.676). See the module comment for the derivation and
+ * the sources.
+ *
+ * `rows` is how many rows of blading the MODELLED stage stands for, which
+ * matters because this model's stages are coarse - a single modelled stage is
+ * a whole HP, IP or LP section taking several hundred kJ/kg, where a real
+ * machine divides that duty over many rows. N identical rows in series each
+ * take dh_s/N, so each row's own spouting velocity is c/sqrt(N) and all N are
+ * at their optimum when the SECTION's ratio is nu_opt/sqrt(N). Without this
+ * the model would demand the blade speed of a single row asked to swallow a
+ * whole section - about 950 m/s for a 1000 kJ/kg LP end, three times what
+ * steel blading can stand - and would therefore call a realistically sized
+ * rotor badly designed. Leaving it at 1 says the stage is literally one row.
+ */
+export function optimumBladeSpeedRatio(degreeOfReaction: number, rows = 1): number {
+  // R = 1 is a pure reaction (barker-mill) stage: the fixed row does nothing,
+  // the spouting velocity of the stage is not a velocity the blading ever
+  // sees, and nu_opt diverges. It is not a steam turbine stage, and the
+  // formula says so by blowing up rather than by being clamped.
+  if (!(degreeOfReaction >= 0 && degreeOfReaction < 1)) {
+    throw new Error(
+      `[Turbine] degree of reaction ${degreeOfReaction} is not in [0, 1). 0 is a pure impulse ` +
+      `stage and 0.5 a 50% reaction stage; at 1 the fixed row takes no heat drop at all and the ` +
+      `optimum blade-speed ratio is unbounded.`
+    );
+  }
+  if (!Number.isInteger(rows) || rows < 1) {
+    throw new Error(`[Turbine] a modelled stage holds a whole number of rows of blading, at least one, got ${rows}`);
+  }
+  return Math.cos(NOZZLE_ANGLE_DEG * Math.PI / 180) / (2 * Math.sqrt((1 - degreeOfReaction) * rows));
+}
+
+/**
+ * Blade speed (m/s) of a row of mean diameter `diameter` (m) on a rotor whose
+ * rated speed is `ratedRpm` and which is currently turning `speedFraction` of
+ * it: u = pi D n / 60.
+ */
+export function bladeSpeed(diameter: number, ratedRpm: number, speedFraction: number): number {
+  if (!(diameter > 0)) {
+    throw new Error(`[Turbine] mean blade diameter ${diameter} m is not a diameter`);
+  }
+  if (!(ratedRpm > 0)) {
+    throw new Error(`[Turbine] rated rotational speed ${ratedRpm} rpm is not a speed`);
+  }
+  if (!(speedFraction >= 0)) {
+    throw new Error(`[Turbine] shaft speed ${speedFraction} is not a non-negative fraction of rated`);
+  }
+  return Math.PI * diameter * ratedRpm * speedFraction / 60;
+}
+
+/**
+ * Mean blade diameter (m) that puts a stage taking `designDrop` (J/kg) at
+ * rated speed exactly at its optimum blade-speed ratio - i.e. the diameter a
+ * competent designer would have chosen for that duty.
+ *
+ * This is what a machine that declares no geometry of its own is given, and
+ * it is why such a machine behaves exactly as it did before the geometry
+ * existed: substituting it back gives r = speed * sqrt(dh_design/dh_s) with
+ * every trace of D, n and nu_opt cancelled.
+ */
+export function optimumBladeDiameter(
+  designDrop: number, ratedRpm: number, degreeOfReaction: number, rows = 1,
+): number {
+  if (!(designDrop > 0)) {
+    throw new Error(`[Turbine] cannot size blading for a design-point enthalpy drop of ${designDrop} J/kg`);
+  }
+  const u = optimumBladeSpeedRatio(degreeOfReaction, rows) * Math.sqrt(2 * designDrop);
+  return 60 * u / (Math.PI * ratedRpm);
+}
+
+/**
  * The blade-speed-ratio factor: efficiency as a fraction of the stage's peak,
  * from the Euler parabola r (2 - r).
  *
- * `designDrop` and `actualDrop` are the stage's isentropic enthalpy drops
- * (J/kg) at its design point and now; `speed` is the shaft speed as a
- * fraction of rated. Together they give r = nu/nu_opt (see the module
- * comment), which is 1 - and the factor 1 - at the design point.
+ * `bladeSpeed` is the stage's absolute blade speed now (m/s, already carrying
+ * the shaft's speed fraction), `actualDrop` its isentropic enthalpy drop now
+ * (J/kg) and `optimumRatio` its own nu_opt (`optimumBladeSpeedRatio`).
+ * Together they give r = nu/nu_opt = u / (nu_opt sqrt(2 dh_s)), which is 1 -
+ * and the factor 1 - when the stage is at its optimum.
  */
-export function bladeSpeedFactor(designDrop: number, actualDrop: number, speed: number): number {
-  if (!(designDrop > 0) || !(actualDrop > 0) || !(speed >= 0)) {
+export function bladeSpeedFactor(bladeSpeed: number, actualDrop: number, optimumRatio: number): number {
+  if (!(bladeSpeed >= 0) || !(actualDrop > 0) || !(optimumRatio > 0)) {
     throw new Error(
-      `[Turbine] blade-speed factor needs positive enthalpy drops and a non-negative speed, ` +
-      `got designDrop=${designDrop} J/kg, actualDrop=${actualDrop} J/kg, speed=${speed}`
+      `[Turbine] blade-speed factor needs a non-negative blade speed, a positive enthalpy drop ` +
+      `and a positive optimum ratio, got u=${bladeSpeed} m/s, actualDrop=${actualDrop} J/kg, ` +
+      `nu_opt=${optimumRatio}`
     );
   }
-  const r = speed * Math.sqrt(designDrop / actualDrop);
+  const r = bladeSpeed / (optimumRatio * Math.sqrt(2 * actualDrop));
   return r * (2 - r);
 }
 

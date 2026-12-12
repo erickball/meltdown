@@ -630,11 +630,36 @@ export interface FlowNode {
    * It is the reference the blade-speed ratio is measured against - a stage
    * is at its optimum u/c when it is taking its design drop at rated speed -
    * so without it there is no off-design efficiency curve. Stamped by the
-   * factory (stampTurbineDesignStageDrops) from the plant's seeded steam
+   * factory (stampTurbineStageDesign) from the plant's seeded steam
    * path, and frozen on the component so a resume from a tripped plant does
    * not re-rate the machine against its own transient.
+   *
+   * Since blade geometry became explicit this is no longer what the running
+   * expansion measures against: it is the duty the DEFAULT blade diameter
+   * below is sized for, and a diagnostic. A machine that declares its own
+   * diameter is priced against that diameter, not against this.
    */
   designStageDrop?: number;
+
+  /**
+   * Turbine stage geometry - the three numbers the blade-speed ratio is made
+   * of (see turbine-efficiency.ts). Stamped on every node of a machine's
+   * stage chain by the factory (stampTurbineStageDesign).
+   *
+   * `bladeDiameter` is the stage's MEAN blade diameter (m) - either the one
+   * the component declares for the whole rotor, or, for a machine that
+   * declares none, the diameter that puts this stage at its optimum
+   * blade-speed ratio on its design drop. `ratedRpm` is the generator's
+   * synchronous speed, 120 f / poles. `optimumBladeSpeedRatio` is this
+   * stage's own nu_opt, from its degree of reaction AND its row count;
+   * `bladeRows` is how many rows of real blading this (coarse) modelled stage
+   * stands for, which is what keeps the blade speed of a whole LP section's
+   * worth of duty down to something blading is built for.
+   */
+  bladeDiameter?: number;
+  ratedRpm?: number;
+  optimumBladeSpeedRatio?: number;
+  bladeRows?: number;
 }
 
 // ============================================================================

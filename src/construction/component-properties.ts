@@ -370,7 +370,7 @@ export function readComponentOption(optionName: string, component: Record<string
     // Convert 0-1 to % for efficiency, valve, and blowdown fields
     if (optionName === 'turbineEfficiency' || optionName === 'generatorEfficiency' ||
         optionName === 'pumpEfficiency' || optionName === 'governorValve' || optionName === 'efficiency' ||
-        optionName === 'blowdown') {
+        optionName === 'blowdown' || optionName === 'degreeOfReaction') {
       return value * 100;  // 0-1 to %
     }
     // Convert m to mm for tube OD (stored in meters)

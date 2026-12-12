@@ -68,7 +68,11 @@ import { hxBundleCount, hxTubeNodeId, hxTubeMetalId, hxBundleIndexFromPortId,
   hxTubeVolumes, hxShellDiameter, hxBundleHeight, hxShellSideVolume, hxMigrateTubeCount,
   tubeBankRowLossCoefficient } from './hx-bundles';
 import { assignFlowConnectionIds } from './connection-ids';
-import { TURBINE_ISENTROPIC_EFFICIENCY } from './turbine-efficiency';
+import {
+  TURBINE_ISENTROPIC_EFFICIENCY, DEFAULT_DEGREE_OF_REACTION, DEFAULT_GENERATOR_POLES,
+  DEFAULT_GRID_FREQUENCY_HZ, synchronousRpm, optimumBladeSpeedRatio, optimumBladeDiameter,
+  defaultBladeRows, bladeSpeed, bladeSpeedFactor,
+} from './turbine-efficiency';
 import { stateAtPh, expandStage } from './turbine-expansion';
 import { runsAgainstPump } from '../construction/connection-orientation';
 import { terrainHeightAt, buildTerrainModel } from './terrain';
@@ -2033,9 +2037,9 @@ export function createSimulationFromPlant(plantStateIn: PlantState): SimulationS
 
   // Nozzle rows between a turbine's stages
   fitTurbineStageNozzles(plantState, state);
-  // The design-point enthalpy drop of each of those stages, which is what
-  // their off-design efficiency is measured against
-  stampTurbineDesignStageDrops(plantState, state);
+  // The design-point enthalpy drop of each of those stages, and the blade
+  // geometry its efficiency curve is placed against
+  stampTurbineStageDesign(plantState, state);
   // A pump or valve nozzle with no line on it faces what it stands in
   openLoosePortsToSurroundings(plantState, state);
   // Discharge non-return flaps
@@ -4446,13 +4450,30 @@ function fitTurbineStageNozzles(plantState: PlantState, state: SimulationState):
 }
 
 /**
- * Freeze each turbine stage's DESIGN-POINT isentropic enthalpy drop.
+ * Rate each turbine stage: freeze its DESIGN-POINT isentropic enthalpy drop,
+ * and give it the BLADE GEOMETRY the blade-speed ratio is computed from.
  *
  * A stage sits at its optimum blade-speed ratio when it is taking its design
- * drop at rated speed, so that drop is the only reference the off-design
- * efficiency curve needs (turbine-efficiency.ts) - and the one thing the
- * running state cannot supply, because by the time anything is off design
- * the design point is gone.
+ * drop at rated speed, so that drop is what a stage's blading is sized for -
+ * and it is the one thing the running state cannot supply, because by the
+ * time anything is off design the design point is gone.
+ *
+ * THE GEOMETRY (turbine-efficiency.ts). Three numbers are stamped on every
+ * node of the stage chain: the rated rotational speed (120 f / poles, from
+ * the plant's grid frequency and the machine's pole count - never a free
+ * parameter, because a synchronous generator cannot turn at any other
+ * speed), the stage's own optimum blade-speed ratio (from its degree of
+ * reaction), and its mean blade diameter.
+ *
+ * The diameter is the only one the user can really choose, and a machine
+ * that does not choose gets the diameter that puts each stage at its own
+ * optimum on its design drop. That is deliberate and is what keeps this
+ * change reviewable: substituting that diameter back into the blade-speed
+ * ratio cancels the diameter, the rpm and nu_opt identically and leaves
+ * r = speed * sqrt(dh_design/dh_s), the expression the model used before any
+ * geometry existed. A machine that DOES declare a diameter declares a
+ * constant-diameter rotor, and every stage whose duty does not suit that
+ * diameter is then priced off its optimum - at the design point too.
  *
  * WHERE THE DESIGN POINT COMES FROM. Not from the component's `inletFluid` /
  * `outletFluid`: those are the CASING's live state, written back by a
@@ -4473,11 +4494,14 @@ function fitTurbineStageNozzles(plantState: PlantState, state: SimulationState):
  * 1, the design chain and the live chain coincide, every stage comes out at
  * a blade-speed ratio of exactly 1, and its factor is exactly 1 too.
  *
- * The result is stored on the COMPONENT (`designStageDrops`), so later
+ * The drops are stored on the COMPONENT (`designStageDrops`), so later
  * builds - a resume from a tripped plant, a rewind - reuse the frozen
- * numbers instead of re-rating the machine against its own transient.
+ * numbers instead of re-rating the machine against its own transient. The
+ * geometry is NOT frozen onto the component: it is either stated by the user
+ * or a pure function of the frozen drops, so there is nothing to drift.
  */
-function stampTurbineDesignStageDrops(plantState: PlantState, state: SimulationState): void {
+function stampTurbineStageDesign(plantState: PlantState, state: SimulationState): void {
+  const frequency = plantState.electrical?.gridFrequency ?? DEFAULT_GRID_FREQUENCY_HZ;
   for (const [id, component] of plantState.components) {
     if (component.type !== 'turbine-generator') continue;
     const exhaust = state.flowNodes.get(id);
@@ -4504,11 +4528,67 @@ function stampTurbineDesignStageDrops(plantState: PlantState, state: SimulationS
       );
     }
 
+    // The GEOMETRY the stage's blade-speed ratio is measured with. The rated
+    // speed and the optimum ratio are the machine's whatever its design point
+    // turns out to be; only the default diameter needs the design drops.
+    const poles = turbine.generatorPoles ?? DEFAULT_GENERATOR_POLES;
+    const reaction = turbine.degreeOfReaction ?? DEFAULT_DEGREE_OF_REACTION;
+    const declaredRows = turbine.bladeRows as number | undefined;
+    let ratedRpm: number;
+    try {
+      ratedRpm = synchronousRpm(frequency, poles);
+      // Validate the reaction (and the row count, if stated) here, where the
+      // component's name is still in hand - the per-stage call below cannot
+      // say whose blading it is
+      optimumBladeSpeedRatio(reaction, declaredRows ?? 1);
+    } catch (e) {
+      // Re-thrown naming the component: the message from turbine-efficiency.ts
+      // knows the number but not whose it is, and a plant with a dozen
+      // machines needs to be told which one to go and fix.
+      throw new Error(
+        `[Factory] Turbine '${id}' (${component.label || 'unlabelled'}): ${(e as Error).message}`
+      );
+    }
+    const declaredDiameter = turbine.bladeDiameter as number | undefined;
+    if (declaredDiameter !== undefined && !(declaredDiameter > 0)) {
+      throw new Error(
+        `[Factory] Turbine '${id}' (${component.label || 'unlabelled'}): mean blade diameter ` +
+        `${declaredDiameter} m is not a diameter. Remove the property to have each stage sized ` +
+        `for its own optimum blade-speed ratio, or give a positive diameter.`
+      );
+    }
+
+    /**
+     * Hand the chain its design drops and the geometry derived from them.
+     * A stage with no design drop (an extraction port set outside the
+     * machine's design pressure range, which the plant accepts as inert) can
+     * have no OPTIMUM diameter, so it is left without geometry unless the
+     * machine declares one - and the expansion says so loudly if such a stage
+     * ever turns out to be expanding for real.
+     */
+    const stampChain = (drops: number[]): void => {
+      chain.forEach((node, k) => {
+        node.designStageDrop = drops[k];
+        node.ratedRpm = ratedRpm;
+        // How many rows of real blading this modelled stage stands for - the
+        // machine's own figure, or as many as it takes to keep the blade
+        // speed down to something blading is built for (defaultBladeRows).
+        // A stage with no design duty cannot have one derived, and gets one
+        // row; it has no optimum diameter either, so nothing hangs on it.
+        const rows = declaredRows ?? (drops[k] > 0 ? defaultBladeRows(drops[k], reaction) : 1);
+        node.bladeRows = rows;
+        node.optimumBladeSpeedRatio = optimumBladeSpeedRatio(reaction, rows);
+        node.bladeDiameter = declaredDiameter ?? (drops[k] > 0
+          ? optimumBladeDiameter(drops[k], ratedRpm, reaction, rows)
+          : undefined);
+      });
+    };
+
     // Reuse the frozen design point when the machine still has the same
     // number of stages; a changed stage count means a different machine.
     const frozen = turbine.designStageDrops as number[] | undefined;
     if (Array.isArray(frozen) && frozen.length === chain.length) {
-      chain.forEach((node, k) => { node.designStageDrop = frozen[k]; });
+      stampChain(frozen);
       continue;
     }
 
@@ -4538,6 +4618,11 @@ function stampTurbineDesignStageDrops(plantState: PlantState, state: SimulationS
       // (it needs flow in AND a sink), and if it ever did it would say so.
       console.log(`[Factory] Turbine ${id}: no ${header ? 'exhaust' : 'inlet'} line, ` +
         `so no design point for its stage efficiency curve`);
+      // The geometry still goes on, because a DECLARED diameter does not need
+      // a design point - a machine whose rotor the user sized is fully
+      // described even with nothing piped to it. One with no declared
+      // diameter gets none, as above.
+      stampChain(chain.map(() => 0));
       continue;
     }
 
@@ -4573,10 +4658,25 @@ function stampTurbineDesignStageDrops(plantState: PlantState, state: SimulationS
     }
 
     turbine.designStageDrops = drops;
-    chain.forEach((node, k) => { node.designStageDrop = drops[k]; });
+    stampChain(drops);
     console.log(`[Factory] Turbine ${id}: design point ${(P_header / 1e5).toFixed(1)} bar / ` +
       `${(h_header / 1e3).toFixed(0)} kJ/kg -> ${(sink.node.fluid.pressure / 1e5).toFixed(3)} bar, peak eta ${peak}, ` +
       `stage isentropic drops ${drops.map(d => (d / 1e3).toFixed(1)).join(', ')} kJ/kg`);
+    // The blading, and what the design point makes of it: the blade-speed
+    // ratio each stage actually sits at when it is taking its design drop at
+    // rated speed. nu/nu_opt is 1 for every stage of a machine with no
+    // declared diameter (its blading is sized for exactly that), and is the
+    // price a declared constant-diameter rotor pays, visible at build time
+    // rather than only in the power reading.
+    console.log(`[Factory] Turbine ${id}: ${reaction === 0 ? 'impulse' : `${(100 * reaction).toFixed(0)}% reaction`} ` +
+      `blading, ${poles}-pole generator on ${frequency} Hz = ${ratedRpm.toFixed(0)} rpm; ` +
+      `design stages ` + chain.map((node, k) => {
+        if (node.bladeDiameter === undefined || !(drops[k] > 0)) return 'none';
+        const u = bladeSpeed(node.bladeDiameter, ratedRpm, 1);
+        return `${node.bladeRows} rows, D ${node.bladeDiameter.toFixed(2)} m, u ${u.toFixed(0)} m/s, ` +
+          `u/c ${(u / Math.sqrt(2 * drops[k])).toFixed(3)} of ${node.optimumBladeSpeedRatio!.toFixed(3)} ` +
+          `(${(100 * bladeSpeedFactor(u, drops[k], node.optimumBladeSpeedRatio!)).toFixed(1)}% of peak)`;
+      }).join(' | '));
   }
 }
 

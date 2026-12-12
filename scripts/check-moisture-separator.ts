@@ -42,7 +42,7 @@ import * as fs from 'fs';
 import { buildSimFromPlantJson, run } from './lib/sim-harness';
 import { expandTurbines, connectionDrawEnthalpy } from '../src/simulation/operators/rate-operators';
 import { stateAtPh, expandStageAt, stateWetness } from '../src/simulation/turbine-expansion';
-import { TURBINE_ISENTROPIC_EFFICIENCY } from '../src/simulation/turbine-efficiency';
+import { TURBINE_ISENTROPIC_EFFICIENCY, bladeSpeed } from '../src/simulation/turbine-efficiency';
 import { saturationTemperature } from '../src/simulation/water-properties';
 import type { SimulationState } from '../src/simulation/types';
 
@@ -239,8 +239,8 @@ for (const rig of ['plain', 'separator', 'msr'] as Rig[]) {
   // the efficiency and the mean wetness are the ones the plant is paying
   const stage = expandStageAt(inlet.state, exhaust.fluid.pressure, {
     peak: lpNode.isentropicEfficiency ?? TURBINE_ISENTROPIC_EFFICIENCY,
-    designDrop: lpNode.designStageDrop!,
-    speed: 1,
+    bladeSpeed: bladeSpeed(lpNode.bladeDiameter!, lpNode.ratedRpm!, 1),
+    optimumRatio: lpNode.optimumBladeSpeedRatio!,
   });
   const machines = expandTurbines(state);
   const total = machines.reduce((s, m) => s + m.power, 0);
