@@ -99,9 +99,10 @@ function wallTemperature(c: PlantComponent | undefined, nodeId: string, sim: Sim
  * state yet.
  *
  * A 1 x 1 core keeps the single `-fuel` node it always had; anything larger
- * has one fuel node per cell and no `-fuel` node at all (core-grid.ts). The
- * Xe-100's 5 x 3 bed is the latter, so the single-node read above finds
- * nothing and the whole core region went uncoloured.
+ * has one fuel node per cell and no `-fuel` node at all (core-grid.ts). Any
+ * pebble bed given `axialNodes` or `radialRings` is the latter, so the
+ * single-node read above found nothing and the whole core region went
+ * uncoloured.
  *
  * Mass-weighted, not a plain mean, and via the same helper the neutronics
  * feedback uses: a nodalized core's cells are deliberately unequal, graded
