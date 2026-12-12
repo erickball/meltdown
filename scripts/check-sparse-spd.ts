@@ -268,13 +268,20 @@ console.log('\n--- Scaling ----------------------------------------------------'
     }
     return (performance.now() - t0) / reps;
   };
+  // REPORTED, NOT ASSERTED past a very loose bound. The run suite executes
+  // around twenty tests in parallel, and these solves are sub-millisecond, so
+  // wall-clock here is at the mercy of load, timer resolution and GC - an
+  // earlier tight window on the growth ratio flaked in exactly that way. The
+  // scaling CLAIM is carried by the nonzeros check above, which is exact
+  // arithmetic on the factor's pattern and cannot flake. What is left here is
+  // a smoke test against a catastrophic constant factor.
   const sparse400 = timeSolve(400, true);
   const dense400 = timeSolve(400, false);
-  console.log(`      (400 nodes: sparse ${sparse400.toFixed(3)} ms, dense ${dense400.toFixed(1)} ms)`);
-  check('sparse faster than dense at 400 nodes', dense400 / sparse400, 5, 1e6, 'x');
   const sparse100 = timeSolve(100, true);
-  // Near-linear: 4x the nodes should not be 16x the time
-  check('sparse time growth 100 -> 400 nodes', sparse400 / sparse100, 1, 8, 'x');
+  console.log(`      (400 nodes: sparse ${sparse400.toFixed(3)} ms, dense ${dense400.toFixed(1)} ms;` +
+    ` 100 nodes: sparse ${sparse100.toFixed(3)} ms)`);
+  check('sparse faster than dense at 400 nodes', dense400 / sparse400, 2, 1e6, 'x');
+  check('sparse time growth 100 -> 400 nodes (loose)', sparse400 / sparse100, 0.2, 40, 'x');
 }
 
 console.log('\n--- Reuse: one analysis, many factorizations -------------------');
