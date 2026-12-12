@@ -3757,8 +3757,21 @@ export class FissionProductReleaseOperator implements RateOperator {
             `the sealed (intact-particle) share is measured against it.`
           );
         }
+        // Particle life is consumed at the temperature the particles are
+        // ACTUALLY at, which is not the core's once some of them have been
+        // spilled. A heap of pebbles on the building floor can sit hundreds of
+        // K above a drained core, and sicDamageRate is Arrhenius, so the hot
+        // fraction dominates the integral even when it is a small share of the
+        // fuel. Weighted by particle mass, which is what `oxide` is.
+        //
+        // STILL ONE INTEGRAL for the whole population: this is the correct
+        // population-average rate, but it cannot express the spilled particles
+        // failing while the core's stay intact. Per-location damage would need
+        // the sealed fraction to be per-location too.
         const thermalRates = rates.thermalNodes.get(id) || { dTemperature: 0 };
-        thermalRates.dTrisoDamage = sicDamageRate(node.temperature);
+        let damageRate = 0;
+        for (const loc of locations) damageRate += loc.oxide * sicDamageRate(loc.T);
+        thermalRates.dTrisoDamage = damageRate / oxideTotal;
         rates.thermalNodes.set(id, thermalRates);
         const intact = 1 - trisoFailedFraction(fp.trisoDamage ?? 0, fp.trisoDefectFraction);
         noble -= fp.initialNobleGas * intact;

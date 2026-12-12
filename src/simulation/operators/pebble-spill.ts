@@ -246,24 +246,30 @@ function phi3(x: number): number {
 }
 
 /** Integral from 0 to t of (1-tau)^2 exp(-beta tau) dtau. */
-function depthIntegral(t: number, beta: number): number {
+function depthIntegral(t: number, beta: number, outerScale = 1): number {
   const x = beta * t;
-  return t * phi1(x) - 2 * t * t * phi2(x) + t * t * t * phi3(x);
+  const b = outerScale;
+  return b * b * t * phi1(x) - 2 * b * t * t * phi2(x) + t * t * t * phi3(x);
 }
 
 /**
  * The exact volume-mean of exp(-depth/lambda) over shell `i` of `n` in a cone
- * of radius `radius`. Summed over the shells by volume this is independent of
- * `n`, which is the property that matters.
+ * of radius `radius`, where depth is measured from `fromScale` (1 = the heap's
+ * own surface, or the shell's own outer face to average only within it).
+ *
+ * Summed over the shells by volume with fromScale = 1 this is independent of
+ * `n`, which is the property that makes the reacting area a physical quantity
+ * rather than a discretisation artefact.
  */
 export function heapShellExponentialMean(
-  i: number, n: number, radius: number, lambda: number,
+  i: number, n: number, radius: number, lambda: number, fromScale = 1,
 ): number {
   if (!(lambda > 0) || !(radius > 0)) return 0;
   const sIn = i === 0 ? 0 : heapShellScale(i - 1, n);
   const sOut = heapShellScale(i, n);
   const beta = radius / lambda;
-  const num = depthIntegral(1 - sIn, beta) - depthIntegral(1 - sOut, beta);
+  const num = depthIntegral(fromScale - sIn, beta, fromScale) -
+    depthIntegral(fromScale - sOut, beta, fromScale);
   const den = (sOut ** 3 - sIn ** 3) / 3;
   return den > 0 ? num / den : 0;
 }
@@ -738,33 +744,68 @@ function heapOf(node: ThermalNode, state: SimulationState): {
  * bound. check-graphite-fire asserts it, because an emergent conservation law
  * is worth pinning. Capping it again on top would double-count.
  *
- * What is NOT sequenced is WHICH shell gets the oxygen: all of them see the
- * room's concentration scaled by their own depth, rather than drawing from a
- * stream that depletes inward the way the draught's heat accumulates. The
- * total is right; the distribution puts too much of the burn deep in the pile.
+ * THE STREAM DEPLETES AS IT GOES IN, shell by shell, the mirror of the way the
+ * draught's heat accumulates on the way out. The oxygen reaching shell i has
+ * already been worked over by every shell outside it, so
+ *
+ *   reach_i = product over j outside i of exp(-dz_j / lambda_j)
+ *             times the volume-mean of exp(-z'/lambda_i) within shell i itself
+ *
+ * where dz_j is shell j's radial thickness and each lambda_j is evaluated at
+ * THAT shell's own temperature. Two things follow. The attenuation is now
+ * temperature-aware along the path - a cool outer shell barely touches the
+ * oxygen and lets it through to a hot interior, which a single surface
+ * lambda could not express. And the total telescopes: summing what each shell
+ * takes out of the stream gives Q C (1 - product over all shells), which
+ * cannot exceed the delivery Q C whatever the kinetics do.
+ *
+ * At uniform temperature this collapses exactly to the old single-lambda
+ * exp(-depth/lambda), since the thicknesses sum to the depth - so it is a
+ * strict generalisation rather than a different model.
+ *
+ * STILL SIMPLIFIED: lambda uses the gas-film sink, not the film in series with
+ * the reaction kinetics. Below about 1200 K the kinetics are slower than the
+ * film, so the real sink is weaker and the oxygen penetrates FURTHER than this
+ * says. Fixing it means the kinetics - which live in the oxidation operator -
+ * would have to be reachable from here.
  */
 export function heapOxidantReachFraction(
   node: ThermalNode, state: SimulationState,
 ): number {
   const h = heapOf(node, state);
   if (!h) return 1;
-  const lambda = decayLengthFor(h);
-  if (!(lambda > 0)) return h.index === h.matrix.length - 1 ? 1 : 0;
-  // The exact mean of exp(-depth/lambda) over the shell, NOT its value at the
-  // shell's centroid: see "Averaging an exponential over a shell". Sampling at
-  // the centroid understates a thin-skinned burn by orders of magnitude and
-  // makes the answer depend on the shell count.
-  return heapShellExponentialMean(
-    h.index, h.matrix.length, h.geo.outer.radius, lambda);
+  const n = h.matrix.length;
+  const i = h.index;
+  const lambdaOwn = decayLengthFor(h, i);
+  if (!(lambdaOwn > 0)) return i === n - 1 ? 1 : 0;
+
+  // What the shells outside this one have already taken out of the stream.
+  let attenuation = 1;
+  for (let j = i + 1; j < n; j++) {
+    const lambdaJ = decayLengthFor(h, j);
+    const sIn = j === 0 ? 0 : heapShellScale(j - 1, n);
+    const dz = (heapShellScale(j, n) - sIn) * h.geo.outer.radius;
+    if (!(lambdaJ > 0)) return 0;          // shell j consumes everything
+    attenuation *= Math.exp(-dz / lambdaJ);
+  }
+
+  // Within this shell, the exact volume-mean of the exponential measured from
+  // its OWN outer face - not its value at the centroid. Sampling at the
+  // centroid understates a thin-skinned burn by orders of magnitude and makes
+  // the answer depend on the shell count.
+  const within = heapShellExponentialMean(
+    i, n, h.geo.outer.radius, lambdaOwn, heapShellScale(i, n));
+  return attenuation * within;
 }
 
-/** The oxidant's penetration depth into the pile `node` belongs to, m, or 0
- *  if `node` is not a heap shell. Exported for diagnostics and testing. */
+/** The oxidant's penetration depth in the SHELL `node` is, m, or 0 if `node`
+ *  is not a heap shell. Each shell has its own, since each is at its own
+ *  temperature. Exported for diagnostics and testing. */
 export function heapOxidantDecayLength(
   node: ThermalNode, state: SimulationState,
 ): number {
   const h = heapOf(node, state);
-  return h ? decayLengthFor(h) : 0;
+  return h ? decayLengthFor(h, h.index) : 0;
 }
 
 /**
@@ -778,13 +819,17 @@ export function heapOxidantDecayLength(
  * centimetre and burns only at its skin; a strongly draughting one comes out
  * at metres and burns throughout. Nothing switches between those.
  */
-function decayLengthFor(h: NonNullable<ReturnType<typeof heapOf>>): number {
+function decayLengthFor(
+  h: NonNullable<ReturnType<typeof heapOf>>, shell: number,
+): number {
   const { bed, region, matrix } = h;
-  const n = matrix.length;
   const eps = PEBBLE_BED_VOID_FRACTION;
   const ncg = region.fluid.ncg!;
-  const Tf = region.fluid.temperature;
-  const Tgas = 0.5 * (matrix[n - 1].temperature + Tf);
+  // The gas inside shell `shell` is at that shell's own temperature: the NTU
+  // of a 60 mm packed bed runs into the high single digits, so the draught
+  // equilibrates with the pebbles it is passing (see heapDraught). That is
+  // what makes the attenuation temperature-aware along the path.
+  const Tgas = matrix[shell].temperature;
 
   const rho = nodeVaporDensity(region);
   const mu = mixtureViscosity(ncg, Tgas);
