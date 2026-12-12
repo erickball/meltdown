@@ -46,6 +46,7 @@ import { resolveMaterial, MATERIALS, type StructuralMaterial } from './materials
 import {
   solidSpecificHeat, solidThermalConductivity, solidNodeProperties, SOLID_DENSITY,
   defaultFuelGap, type FuelGap, type SolidMaterial,
+  wallSegmentThicknesses,
 } from './solid-properties';
 import { designStress, designCodeFor, jointEfficiency, componentWall, hxShellWall, hxTubeWall, crossVesselInsulation, buildingWalls, buildingSpecOf, buildingBurstFace } from './wall-sizing';
 import { NBG_18, A3_3 } from './graphite';
@@ -5944,8 +5945,32 @@ function createWallThermalNodes(plantState: PlantState, state: SimulationState):
         if (policy !== 'all') continue;
         const wall = wallOf(id, component);
         if (!wall) continue;
-        // Body ~ cylinder 2 diameters long
-        area = Math.PI * wall.innerDiameter * (2 * wall.innerDiameter);
+        // Body ~ a cylinder two diameters long, sized to ENCLOSE THE NODE'S
+        // OWN VOLUME rather than its bore.
+        //
+        // Taking the bore instead made the metal enclose a fraction of the
+        // gas it is supposed to be in contact with: a relief valve with a
+        // 0.1 m bore and a 0.14 m3 body got pi*D*2D = 0.063 m2 of wall, where
+        // a cavity of that volume has at least 1.3 m2 of surface. The wall
+        // came out at 1.1 kg - a 70 bar valve weighing as much as a brick -
+        // and a helium circulator with 15.25 m3 of gas got a casing enclosing
+        // 0.93 m3 of it.
+        //
+        // That is not a cosmetic error. These nodes exist to give the fluid
+        // thermal inertia, and the valve's wall came to 0.27 TIMES its gas's
+        // heat capacity where every vessel on the same circuit is 57 to 581
+        // times. During a primary blowdown that one node had nothing holding
+        // its temperature up, so it followed the gas down the isentropic curve
+        // on its own and grazed the water model's 150 K floor, which stopped
+        // the run. Nothing was wrong with the floor or with the blowdown.
+        //
+        // For a cylinder of volume V with length = 2D: V = pi D^3 / 2, and
+        // the lateral plus end area is 2.5 pi D^2.
+        const bodyV = state.flowNodes.get(id)?.volume ?? 0;
+        const bodyD = bodyV > 0 ? Math.cbrt(2 * bodyV / Math.PI) : 0;
+        area = bodyD > 0
+          ? 2.5 * Math.PI * bodyD * bodyD
+          : Math.PI * wall.innerDiameter * (2 * wall.innerDiameter);
         thickness = wall.thickness;
         break;
       }
@@ -5954,10 +5979,15 @@ function createWallThermalNodes(plantState: PlantState, state: SimulationState):
     }
     if (area <= 0 || thickness <= 0) continue;
 
-    // Buildings are concrete with a steel liner; on transient timescales
-    // only the liner plus the first ~decimeter of concrete participates
-    // (diffusing into 1.1 m of concrete takes days), so cap the thermal
-    // thickness rather than crediting the full wall as an instant sink.
+    // The wall carries its WHOLE thickness now, divided into nodes through it
+    // (wallSegmentThicknesses). It used to be lumped into one node with the
+    // thermal thickness capped at 0.1 m, which was a stand-in for the same
+    // physics: heat only reaches so far into concrete on transient
+    // timescales, so crediting 2.1 m of it as one isothermal sink was wrong.
+    // The cap was the right instinct and the wrong mechanism - it fixed how
+    // MUCH mass participates but still held the whole of it at one
+    // temperature, so the surface could not heat and the far face could not
+    // stay cool. Segmenting gets both, and drops the 0.1 m.
     let mass: number;
     let cp: number;
     let conductivity: number;
@@ -5978,7 +6008,6 @@ function createWallThermalNodes(plantState: PlantState, state: SimulationState):
       // a building without it, loudly, and every path into this node has gone
       // through the factory's building handling first.
       const steelFrac = comp.steelFraction;
-      const effThickness = Math.min(thickness, 0.1);
       const steelRho = steelFrac * SOLID_DENSITY['carbon-steel'];
       const concreteRho = (1 - steelFrac) * SOLID_DENSITY['concrete'];
       const rhoEff = steelRho + concreteRho;
@@ -5987,7 +6016,7 @@ function createWallThermalNodes(plantState: PlantState, state: SimulationState):
       conductivity = 1 / (
         steelFrac / solidThermalConductivity('carbon-steel', startTemperature) +
         (1 - steelFrac) / solidThermalConductivity('concrete', startTemperature));
-      mass = area * effThickness * rhoEff;
+      mass = area * thickness * rhoEff;
     } else {
       wallMaterial = 'carbon-steel';
       mass = area * thickness * SOLID_DENSITY['carbon-steel'];
@@ -6014,28 +6043,59 @@ function createWallThermalNodes(plantState: PlantState, state: SimulationState):
       }
     }
 
-    state.thermalNodes.set(`${id}-wall`, {
-      id: `${id}-wall`,
-      label: `${component.label || id} wall`,
-      temperature: startTemperature,
-      mass,
-      specificHeat: cp,
-      thermalConductivity: conductivity,
-      ...(wallMaterial ? {
-        specificHeatModel: wallMaterial,
-        conductivityModel: wallMaterial,
-      } : {}),
-      characteristicLength: thickness,
-      surfaceArea: area,
-      heatGeneration: 0,
-      maxTemperature: isBuilding ? 1500 : 1700,
+    // Divide the wall through its thickness. A composite building wall has no
+    // single material, so it is meshed on the conductivity and capacity the
+    // mixing rule above gave it; everything else on its own metal.
+    const segments = isBuilding
+      ? wallSegmentThicknesses(thickness, 'concrete', startTemperature)
+      : wallSegmentThicknesses(thickness, wallMaterial!, startTemperature);
+    // The outermost slice keeps whatever the rest did not take, so the masses
+    // sum to the wall and a stated steel weight stays honoured exactly.
+    const segmentIds = segments.map((_, i) => i === 0 ? `${id}-wall` : `${id}-wall-${i + 1}`);
+    if (segments.length > 1) {
+      console.log(`[Factory] ${id}: wall divided into ${segments.length} nodes through its ` +
+        `${(thickness * 1000).toFixed(0)} mm (` +
+        `${segments.map(s => (s * 1000).toFixed(1)).join('/')} mm from the wetted face)`);
+    }
+    segments.forEach((dx, i) => {
+      state.thermalNodes.set(segmentIds[i], {
+        id: segmentIds[i],
+        label: segments.length === 1
+          ? `${component.label || id} wall`
+          : `${component.label || id} wall ${i + 1}/${segments.length}`,
+        temperature: startTemperature,
+        mass: mass * dx / thickness,
+        specificHeat: cp,
+        thermalConductivity: conductivity,
+        ...(wallMaterial ? {
+          specificHeatModel: wallMaterial,
+          conductivityModel: wallMaterial,
+        } : {}),
+        characteristicLength: dx,
+        // Only the faces that touch a fluid convect; the area is carried on
+        // every node because the renderer and the checks read it, but the
+        // convection connections below are made to the end nodes alone.
+        surfaceArea: area,
+        heatGeneration: 0,
+        maxTemperature: isBuilding ? 1500 : 1700,
+      });
+      // Conduction to the slice outside this one: half of each in series
+      if (i > 0) {
+        const span = 0.5 * (segments[i - 1] + dx);
+        state.thermalConnections.push({
+          id: `conduction-${segmentIds[i - 1]}-${segmentIds[i]}`,
+          fromNodeId: segmentIds[i - 1],
+          toNodeId: segmentIds[i],
+          conductance: conductivity * area / span,
+        });
+      }
     });
 
-    // Inner face: wall <-> own fluid
+    // Inner face: the WETTED slice <-> own fluid
     if (innerFaceWetted) {
       state.convectionConnections.push({
         id: `convection-${id}-wall`,
-        thermalNodeId: `${id}-wall`,
+        thermalNodeId: segmentIds[0],
         flowNodeId: id,
         surfaceArea: area,
         characteristicDiameter: faceDiameter,
@@ -6065,7 +6125,7 @@ function createWallThermalNodes(plantState: PlantState, state: SimulationState):
       : 'atmosphere';
     state.convectionConnections.push({
       id: `convection-${id}-wall-outer`,
-      thermalNodeId: `${id}-wall`,
+      thermalNodeId: segmentIds[segmentIds.length - 1],
       flowNodeId: outerFluid,
       surfaceArea: area,
       characteristicDiameter: faceDiameter,
