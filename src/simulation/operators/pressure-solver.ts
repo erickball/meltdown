@@ -897,7 +897,7 @@ export class PressureSolver {
         const slope = this.energyComplianceSlope(node);
         beta[i] = slope.beta;
         if (arrivalInStep) theta[i] = slope.gasShare;
-        hNode[i] = this.bulkEnthalpy(node);
+        hNode[i] = this.referenceEnthalpy(node);
         if (!isFinite(beta[i]) || !isFinite(hNode[i]) || !(theta[i] >= 0 && theta[i] <= 1)) {
           throw new Error(
             `[PressureSolver] Invalid energy compliance for '${node.id}': ` +
@@ -1456,7 +1456,7 @@ export class PressureSolver {
       // energy-coupled closure is on (it bills arrivals at the receiver's h,
       // exactly as the advection operator does).
       const hB = useEnergy ? hNode : new Float64Array(n);
-      if (!useEnergy) for (let i = 0; i < n; i++) hB[i] = this.bulkEnthalpy(nodeList[i]);
+      if (!useEnergy) for (let i = 0; i < n; i++) hB[i] = this.referenceEnthalpy(nodeList[i]);
       const add = (
         flow: number, hDon: number, donorIsFrom: boolean, iFrom: number, iTo: number
       ): void => {
@@ -1872,7 +1872,7 @@ export class PressureSolver {
     const N = v_f * u_fg / v_fg - u_f;
     const CvGas = n > 0 ? n * ncgMixtureCv(ncg!, T_s) : 0;
     const C = m * cv2 + CvGas;
-    const h = this.bulkEnthalpy(node);
+    const h = this.referenceEnthalpy(node);
 
     let gasPerK = 0;   // d(P_gas)/dT at fixed m, n
     let gasPerKg = 0;  // d(P_gas)/dm at fixed T, n
@@ -1885,9 +1885,26 @@ export class PressureSolver {
       gasPerK = (n * R_GAS - P_gas * a_T) / room;
       gasPerKg = (P_gas * v_f * v_g) / (v_fg * room);
     }
+    // h is the WATER's enthalpy (referenceEnthalpy, which every consumer of
+    // this linearisation shares), so the u_f in N cancels ALGEBRAICALLY:
+    //
+    //   N + h = (v_f*u_fg/v_fg - u_f) + (u_f + x*u_fg + P*V/m)
+    //         =  v_f*u_fg/v_fg + x*u_fg + P*V/m
+    //
+    // Every term is positive, so the tangent's sign is structural. Written
+    // this way rather than as the literal sum because the literal sum
+    // subtracts two numbers of order u_f (5.7e5 J/kg) whose difference can be
+    // tens of J/kg, throwing away four significant figures for nothing.
+    //
+    // x*u_fg is the saturation-table reconstruction of the water's energy
+    // above saturated liquid, which is the same quantity referenceEnthalpy
+    // returns up to table round-off - x was itself derived from the water's
+    // (u, v), so the two are consistent by construction.
+    const NplusH = v_f * u_fg / v_fg + x * u_fg + (f.pressure * V) / m;
+
     const beta = (dPsat + gasPerK) / C;
-    const steamPerKg = (dPsat * (N + h)) / C;
-    const cushionPerKg = (gasPerK * (N + h)) / C + gasPerKg;
+    const steamPerKg = (dPsat * NplusH) / C;
+    const cushionPerKg = (gasPerK * NplusH) / C + gasPerKg;
     if (!(C > 0) || !(steamPerKg > 0) || !isFinite(steamPerKg) || !isFinite(beta) || !isFinite(cushionPerKg)) {
       throw new Error(
         `[PressureSolver] Invalid two-phase tangent for '${node.id}': dP/dU=${beta} Pa/J, ` +
@@ -1966,7 +1983,7 @@ export class PressureSolver {
     }
     return {
       blend, perKgWater, perMoleGas,
-      betaT: tangent.beta * T, hBeta: tangent.beta * this.bulkEnthalpy(node),
+      betaT: tangent.beta * T, hBeta: tangent.beta * this.referenceEnthalpy(node),
     };
   }
 
@@ -2105,6 +2122,53 @@ export class PressureSolver {
   private bulkEnthalpy(node: FlowNode): number {
     const m_tot = node.fluid.mass + (node.fluid.ncg ? ncgTotalMass(node.fluid.ncg) : 0);
     return (node.fluid.internalEnergy + node.fluid.pressure * node.volume) / m_tot;
+  }
+
+  /**
+   * The enthalpy the closure prices a node's own arrivals at - the single
+   * linearisation reference that the compliance diagonal, the `φ` departure
+   * weights and the EOS-secant energy transport must all share.
+   *
+   * WHY THIS IS A CHOICE AND NOT A CONSTANT. The solve's row reads
+   * `c·δP = Σ(arrivals) - Σ φ·(departures)` with
+   * `φ = 1 + (h_drawn - h_ref)·β·c·dt`, so `c` is built as if every arrival
+   * came at `h_ref` and `φ` corrects whatever difference the real donor has.
+   * To first order the total is independent of `h_ref`; what it changes is
+   * how the response is SPLIT between the diagonal and the correction. Any
+   * reference is admissible provided every consumer uses the same one.
+   *
+   * WHY IT IS THE WATER'S, NOT THE MIXTURE'S. The diagonal of a liquid or
+   * two-phase node prices WATER arriving (gas arrivals are priced separately
+   * through `cushionPerMole`, and the gas heat-capacity share `θ` already
+   * routes the gas part of an arrival to the donor's enthalpy). Pricing water
+   * arrivals at a water+gas mixture average is a basis mismatch, and in a
+   * node whose mass is mostly non-condensable it is a severe one: an OTSG
+   * bundle dried to 0.31 kg of water under 199 mol of gas read a reference of
+   * 5.70e5 J/kg where its own saturated steam was at 2.73e6. The diagonal
+   * then prices arriving water as if it were COLD water, which condenses
+   * steam and drops the pressure - a negative self-response, which cannot go
+   * on the diagonal of `diag(c) + L(D)` without destroying the positive
+   * definiteness that makes the direct solve unconditionally succeed. Every
+   * Xe-100 DLOFC died on it at ~66 h, and the `φ` correction needed to undo
+   * it was large enough to show up as a 350x ramp in step rejections long
+   * before the throw. See docs/otsg-dryout-tangent-failure.md.
+   *
+   * With the water's own enthalpy the group the tangent needs collapses to
+   *   N + h = v_f·u_fg/v_fg + x·u_fg + P·V/m
+   * every term positive, no large cancellation, and the diagonal's sign is
+   * structural rather than something to check afterwards.
+   *
+   * A node with no water, or one whose compliance is the gas mixture's own
+   * γ·P response (vapour phase), is priced at the mixture enthalpy as before:
+   * there the diagonal really is pricing the mixture.
+   */
+  private referenceEnthalpy(node: FlowNode): number {
+    const f = node.fluid;
+    const pricesWater = (f.phase === 'liquid' || f.phase === 'two-phase') && f.mass > 0;
+    if (!pricesWater) return this.bulkEnthalpy(node);
+    // v is the node volume over the WATER mass, the same convention
+    // getEffectiveBulkModulus uses for the dome test.
+    return nodeWaterSpecificEnergy(node) + (f.pressure * node.volume) / f.mass;
   }
 
   /**
