@@ -46,6 +46,9 @@ export function serializeSimulationState(state: SimulationState): unknown {
       ? Array.from(s.liquidBasePressures.entries())
       : undefined,
     burstStates: s.burstStates ? Array.from(s.burstStates.entries()) : undefined,
+    collapsedConnections: s.collapsedConnections
+      ? Array.from(s.collapsedConnections.entries())
+      : undefined,
     // transient, consumed each step - not worth persisting
     pendingEvents: undefined,
     scenario: s.scenario ? { events: s.scenario.events, fired: s.scenario.fired } : undefined,
@@ -79,6 +82,7 @@ export function deserializeSimulationState(data: Record<string, unknown>): Simul
       : undefined,
     liquidBasePressures: d.liquidBasePressures ? new Map(d.liquidBasePressures) : undefined,
     burstStates: d.burstStates ? new Map(d.burstStates) : undefined,
+    collapsedConnections: d.collapsedConnections ? new Map(d.collapsedConnections) : undefined,
     pendingEvents: [],
     scenario: d.scenario ? { events: (d.scenario as any).events, fired: (d.scenario as any).fired } : undefined,
   } as unknown as SimulationState;

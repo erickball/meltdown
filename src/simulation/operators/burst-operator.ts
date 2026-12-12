@@ -349,8 +349,10 @@ export class BurstCheckOperator implements ConstraintOperator {
       return newState;
     }
 
-    for (const [nodeId, burstState] of newState.burstStates) {
-      const node = newState.flowNodes.get(nodeId);
+    for (const [, burstState] of newState.burstStates) {
+      // Through nodeId, not the map key: a folded valve body's wall is keyed
+      // under the valve but encloses its host's fluid (collapse-valves.ts).
+      const node = newState.flowNodes.get(burstState.nodeId);
       if (!node) continue;
 
       // Calculate gauge pressure relative to container (can be positive or negative)
@@ -443,7 +445,7 @@ export class BurstCheckOperator implements ConstraintOperator {
             // Already burst elsewhere (creep/overpressure): the head hole
             // now dominates the drain path - move the break to the bottom
             burstState.breakElevation = node.elevation;
-            const conn = newState.flowConnections.find(c => c.id === `break-${burstState.nodeId}`);
+            const conn = newState.flowConnections.find(c => c.id === breakConnectionId(burstState));
             if (conn) conn.fromElevation = 0;
             if (!newState.pendingEvents) newState.pendingEvents = [];
             newState.pendingEvents.push({
@@ -829,6 +831,23 @@ export class BurstCheckOperator implements ConstraintOperator {
 }
 
 /**
+ * The id of the break connection this pressure boundary opens when it fails.
+ *
+ * Named for the BOUNDARY, not the node. For every boundary the factory builds
+ * those are the same string, so no existing id or saved run changes. They part
+ * company when an in-line valve is folded into its neighbour
+ * (collapse-valves.ts): the host's own wall and the valve body's wall then sit
+ * on one node, and naming both breaks after the node would give two different
+ * holes - possibly open at once, at different sizes - the same id.
+ *
+ * The ONE place the id is built, so the create path and the three lookup paths
+ * cannot drift apart about what it is called.
+ */
+export function breakConnectionId(burstState: BurstState): string {
+  return `break-${burstState.boundaryId}`;
+}
+
+/**
  * Create a break flow connection from the burst node to its container.
  *
  * Module level (not a method) because a scenario can open a break too - see
@@ -856,7 +875,7 @@ function createBreakConnection(
     targetNodeId = 'atmosphere';
   }
 
-  const breakConnId = `break-${burstState.nodeId}`;
+  const breakConnId = breakConnectionId(burstState);
 
   // Check if break connection already exists (shouldn't happen on first burst)
   let breakConn = state.flowConnections.find(c => c.id === breakConnId);
@@ -984,7 +1003,7 @@ function updateBreakSize(
     burstState.currentBreakFraction = newBreakFraction;
 
     // Update break connection flow area
-    const breakConnId = `break-${burstState.nodeId}`;
+    const breakConnId = breakConnectionId(burstState);
     const breakConn = state.flowConnections.find(c => c.id === breakConnId);
     if (breakConn) {
       const node = state.flowNodes.get(burstState.nodeId);
@@ -1115,8 +1134,8 @@ export function applyScriptedBurst(
 
   if (wasBurst) {
     // Already open: move/resize the hole that exists rather than adding a
-    // second one (the connection id is per node).
-    const conn = state.flowConnections.find(c => c.id === `break-${burstState.nodeId}`);
+    // second one (the connection id is per pressure boundary).
+    const conn = state.flowConnections.find(c => c.id === breakConnectionId(burstState));
     if (conn) {
       const area = node.flowArea * burstState.currentBreakFraction;
       conn.flowArea = area;
@@ -1132,7 +1151,7 @@ export function applyScriptedBurst(
     }
   } else {
     createBreakConnection(burstState, state, config);
-    const conn = state.flowConnections.find(c => c.id === `break-${burstState.nodeId}`);
+    const conn = state.flowConnections.find(c => c.id === breakConnectionId(burstState));
     // A tear has a height; a hole does not. Either way the connection reads
     // it the same way every other offtake does.
     if (conn) {

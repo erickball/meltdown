@@ -1782,6 +1782,22 @@ export function connectionFrictionPassages(conn: FlowConnection): FrictionPassag
 }
 
 /**
+ * m - the length the momentum equation accelerates fluid over (L/A), which is
+ * the bore's own length unless the connection carries fluid that is not in
+ * its bore and says so with `inertiaLength` (see the field, and
+ * collapse-valves.ts). Falls back to the same 10 m default the friction bore
+ * uses, so inertia and friction describe the same pipe where nothing
+ * overrides it.
+ *
+ * The ONE place this is read, so the inertia term and the friction term
+ * cannot drift apart about how long the connection is.
+ */
+export function connectionInertiaLength(conn: FlowConnection): number {
+  const L = conn.inertiaLength ?? conn.length;
+  return L && L > 0 ? L : 10;
+}
+
+/**
  * The FORM-loss coefficient a connection declares, before throttling: the
  * Reynolds-independent K the component is responsible for, and nothing else.
  *
@@ -1818,10 +1834,7 @@ export function computeConnectionHydraulics(
   fromNode: FlowNode,
   toNode: FlowNode
 ): ConnectionHydraulics {
-  let L = conn.length;
-  if (!L || L <= 0) {
-    L = 10; // Default 10m pipe length
-  }
+  const L = connectionInertiaLength(conn);
   const A = conn.flowArea || 0.1;
   const currentFlow = conn.massFlowRate;
 

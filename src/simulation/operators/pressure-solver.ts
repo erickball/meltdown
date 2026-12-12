@@ -102,7 +102,7 @@ import {
   DrawComposition,
   ChokeLimit,
   CLOSED_FLOW_DECAY_TAU, governorPositionFor, drawGasMassFraction, drawCompositionAt, zoneDrawEnthalpy,
-  nodeWaterSpecificEnergy, zoneSteamFraction } from './connection-hydraulics';
+  nodeWaterSpecificEnergy, zoneSteamFraction, connectionInertiaLength } from './connection-hydraulics';
 
 /** The gas share of a flow: NCG mass fraction, moles per kg of that gas, and
  *  the gas's molar heat capacity at constant volume (J/mol-K). */
@@ -2318,7 +2318,7 @@ export class PressureSolver {
     if (governorValve !== undefined && governorValve < 0.01) return 0;
 
     const A = conn.flowArea || 0.1;
-    const L = conn.length && conn.length > 0 ? conn.length : 10;
+    const L = connectionInertiaLength(conn);
 
     // Upstream density by current flow direction (total mass including NCG)
     const upstream = conn.massFlowRate >= 0 ? fromNode : toNode;
