@@ -296,7 +296,12 @@ function logSimState(state: SimulationState): void {
           const bar = (x: number) => (x / 1e5).toFixed(4);
           console.log(`    [hydraulics ${conn.id}] phase=${h.flowPhase} rho_flow=${h.rho_flow.toFixed(2)} v=${h.v.toFixed(2)} ` +
             `dP_pressure=${bar(h.dP_pressure)} dP_gravity=${bar(h.dP_gravity)} dP_pump=${bar(h.dP_pump)} ` +
-            `dP_driving=${bar(h.dP_driving)} dP_friction=${bar(h.dP_friction)} K=${h.K_eff.toFixed(2)} ` +
+            // No single K any more: resistance is a two-term tangent
+            // cLin*m + cQuad*m|m| fitted to Churchill's f(Re), so the
+            // quadratic coefficient alone does not describe it. Print the
+            // coefficient and the slope the solver actually uses.
+            `dP_driving=${bar(h.dP_driving)} dP_friction=${bar(h.dP_friction)} ` +
+            `Cquad=${h.frictionQuadForward.toExponential(2)} dPdm=${h.resistanceSlope.toExponential(2)} ` +
             `shutoff=${bar(h.pumpShutoff)} dz=${conn.elevation} fromElev=${conn.fromElevation} toElev=${conn.toElevation}`);
         }
       }

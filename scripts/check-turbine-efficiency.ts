@@ -329,7 +329,6 @@ check(baumannFactor(0) === 1, 'dry steam must cost exactly nothing');
 // SAME y2 the converged expansion ends at, and nothing else.
 console.log('\n=== Worked example: saturated steam, 10 bar -> 0.1 bar ===');
 {
-  const inlet = stateAtPh(bar(10), stateAtPh(bar(10), 2778e3).h);
   // Put the inlet exactly on the saturated-vapour line of the isobar
   const hg = (() => {
     // bisect up from a known-wet enthalpy until the phase flips to vapour

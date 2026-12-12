@@ -35,7 +35,7 @@
 
 import {
   steamNcgViscosity, mixtureViscosity, createGasComposition,
-  emptyGasComposition, totalMoles, binaryDiffusivity,
+  emptyGasComposition, binaryDiffusivity,
 } from '../src/simulation/gas-properties';
 import { waterViscosity } from '../src/simulation/steam-transport';
 

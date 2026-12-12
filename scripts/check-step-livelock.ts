@@ -155,7 +155,7 @@ function check(ok: boolean, msg: string) {
     const vLine = v + d.distance * 1e-6;
     if (!(vLine > 0)) continue;
     node.fluid.mass = node.volume / vLine;
-    node.fluid.energy = uGuess * node.fluid.mass;
+    node.fluid.internalEnergy = uGuess * node.fluid.mass;
     conn.massFlowRate = conn.toNodeId === 'sp' ? 4.92 : -4.92;
     const ceiling = domeCrossingDt(state);
     probed.push(`${T}K->${ceiling === Infinity ? 'uncapped' : ceiling.toExponential(2) + 's'}`);
