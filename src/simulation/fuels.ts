@@ -58,11 +58,54 @@
  * concentration is below the flammable limit, and that falls out of the
  * vapour pressure; nothing here contains an ignition temperature.
  *
+ * CHLORINE, AND WHY PVC EARNS ITS PLACE. A chlorinated polymer is not just a
+ * polyolefin with worse numbers. PVC sheds HCl before it burns, and because
+ * one HCl carries away 36.46 of the repeat unit's 62.50 g/mol, 58% OF ITS
+ * MASS GASIFIES AS SOMETHING THAT CANNOT BURN. Two behaviours follow, and
+ * both are derived from `chlorineAtoms` rather than tabulated:
+ *
+ *   - Its heating value per kg of polymer is low (~17 MJ/kg against
+ *     polyethylene's 43) because only the 42% polyene residue has any. That
+ *     number is not in the table below; it comes out of the chlorine mass
+ *     fraction, the same way the diesel stoichiometry comes out of C12H23.
+ *   - It is hard to ignite and tends to self-extinguish, which is why it is
+ *     used as a jacket in the first place. Chlorine scavenges H and OH, and
+ *     that is the SAME chain-carrier competition the combustion operator
+ *     already turns on (branching against termination on the H atom), so
+ *     inhibition enters there as another termination path and not as a rule
+ *     of its own.
+ *
+ * Omitting PVC would therefore not have been a neutral simplification: every
+ * cable in the plant would burn like polyethylene and fires would
+ * systematically over-propagate. PVC also lets go FIRST, dehydrochlorinating
+ * near 540 K where XLPE needs ~700 K, so leaving it out would lose the
+ * sequencing of which cable goes up when.
+ *
+ * KNOWN WRONG, NOT MERELY ABSENT - HCl SOLUBILITY. HCl is among the most
+ * soluble gases there is, and nothing in this codebase models dissolution:
+ * every other non-condensable (N2, O2, H2, He, CO, CO2, Xe, Ar) really is
+ * near-insoluble, so the machinery was never needed. HCl will therefore
+ * behave as an inert insoluble gas, and the error has a known DIRECTION -
+ * too much HCl, travelling too far, never scrubbed. It is worst in exactly
+ * the case where sprinklers hit a burning cable tray, which in reality would
+ * wash nearly all of it out of the gas.
+ *
+ * This is accepted for now (agreed with Erick) because the effect that
+ * matters to the FIRE is local - HCl diluting and inhibiting its own flame -
+ * and that part is right. What is wrong is the long-range transport, and
+ * nothing consumes HCl at a distance yet; corrosion of remote equipment is a
+ * damage mechanism and the damage models come later. Henry's-law partitioning
+ * is to land with them. Until it does, do not build anything that reads HCl
+ * concentration far from a fire and expects to be believed.
+ *
  * NOT MODELLED, deliberately:
- * - Chlorinated polymers (PVC). The chemistry differs in kind, not degree -
- *   roughly half the heating value of polyethylene, and HCl as a product,
- *   which is a corrosive gas this plant has no inventory for. XLPE below is
- *   the right first cable anyway, being essentially polyethylene.
+ * - PVC's two-stage decomposition. Real PVC dehydrochlorinates around 540 K
+ *   and only then does the polyene char burn, at a much higher temperature.
+ *   Here it is one stage: HCl and flammable residue leave together. The cost
+ *   is that a PVC tray gently heated to 600 K should strip its chlorine and
+ *   be left with a char that is HARDER to ignite than the virgin polymer,
+ *   and instead it emits both products in proportion the whole way. Worth
+ *   fixing if cable damage thresholds ever hinge on pre-pyrolysed cable.
  * - Soot and CO yields as tabulated fractions. Incomplete combustion is
  *   supposed to EMERGE from the diffusion flame running out of oxygen, so
  *   fixing a yield here would pre-empt the thing we want to observe.
@@ -92,6 +135,9 @@ const R_GAS_FUEL = 8.31446;
 const M_CARBON = 0.012011;
 const M_HYDROGEN = 0.001008;
 const M_OXYGEN = 0.015999;
+const M_CHLORINE = 0.035450;
+/** Hydrogen chloride (kg/mol) - one H leaves with each Cl. */
+const M_HCL = M_HYDROGEN + M_CHLORINE;
 
 /** Mole fraction of O2 in dry air - for the stoichiometric vapour fraction */
 const O2_FRACTION_IN_AIR = 0.2095;
@@ -133,6 +179,16 @@ export interface CondensedFuel {
   carbonAtoms: number;
   /** Surrogate hydrogen count. */
   hydrogenAtoms: number;
+  /**
+   * Surrogate chlorine count. Absent means none, which is every fuel except
+   * PVC.
+   *
+   * Each chlorine leaves as HCl on gasification, taking one hydrogen with
+   * it, so this single number sets the inert fraction of the vapour, the
+   * residue's formula, the oxygen demand and the heating value per kg of
+   * polymer all at once. It is the only place chlorine is stated.
+   */
+  chlorineAtoms?: number;
   /** Density (kg/m3) at `referenceTemperature`. */
   density: number;
   /** Temperature the density and surface tension are quoted at (K). */
@@ -156,8 +212,16 @@ export interface CondensedFuel {
    * lumped heat of gasification.
    */
   gasificationEnthalpy: number;
-  /** Lower heating value of the vapour (J/kg of fuel) - water leaves as
-   *  vapour, which is the only relevant case in a fire. */
+  /**
+   * Lower heating value of the FLAMMABLE vapour, per kg of that vapour
+   * (J/kg). Water leaves as vapour, the only relevant case in a fire.
+   *
+   * Per kg of flammable product, not per kg of condensed fuel - the two
+   * differ for a chlorinated polymer, where more than half of what gasifies
+   * is inert HCl. Use `heatOfCombustionPerFuelMass` for the value per kg of
+   * the inventory actually being tracked. For every fuel with no chlorine
+   * the two are identical.
+   */
   heatOfCombustion: number;
   /** Emissivity of the burning surface, for the flame's radiative feedback. */
   emissivity: number;
@@ -252,9 +316,95 @@ export const XLPE_INSULATION: CondensedFuel = {
   emissivity: 0.92,
 };
 
+/**
+ * PVC cable insulation - the chlorinated case.
+ *
+ * Surrogate C2H3Cl, the vinyl chloride repeat unit, exact rather than a
+ * stand-in. Note what is NOT here: the ~17 MJ/kg heating value everyone
+ * quotes for PVC. `heatOfCombustion` below is the ~40 MJ/kg of the polyene
+ * RESIDUE, and the low per-polymer figure is derived from the chlorine mass
+ * fraction (see the header and `heatOfCombustionPerFuelMass`).
+ *
+ * Dehydrochlorination begins near 540 K - well below XLPE's pyrolysis - so
+ * PVC is the first insulation to let go in a heating compartment. The
+ * decomposition enthalpy is set so L_g at room temperature lands at the
+ * measured ~2.5 MJ/kg: 2.24e6 + 1100*(540-300) = 2.5e6.
+ */
+export const PVC_INSULATION: CondensedFuel = {
+  label: 'PVC cable insulation',
+  carbonAtoms: 2,
+  hydrogenAtoms: 3,
+  chlorineAtoms: 1,
+  density: 1400,
+  referenceTemperature: 288,
+  specificHeat: 1100,
+  thermalConductivity: 0.17,
+  gasificationTemperature: 540,
+  gasificationEnthalpy: 2.24e6,
+  // Of the polyene residue, per kg of residue - NOT per kg of PVC
+  heatOfCombustion: 40.0e6,
+  // PVC fires are notoriously sooty, and soot is what radiates
+  emissivity: 0.95,
+};
+
 /** Molar mass of the surrogate molecule (kg/mol). */
 export function fuelMolarMass(fuel: CondensedFuel): number {
-  return fuel.carbonAtoms * M_CARBON + fuel.hydrogenAtoms * M_HYDROGEN;
+  return fuel.carbonAtoms * M_CARBON +
+    fuel.hydrogenAtoms * M_HYDROGEN +
+    (fuel.chlorineAtoms ?? 0) * M_CHLORINE;
+}
+
+/**
+ * Hydrogen left in the flammable residue after each chlorine has taken one
+ * away as HCl.
+ *
+ * Negative would mean a surrogate with more chlorine than hydrogen, which
+ * cannot dehydrochlorinate as written - the residue's formula would be
+ * nonsense and every downstream stoichiometry with it, so refuse it here
+ * rather than let it propagate.
+ */
+function residueHydrogen(fuel: CondensedFuel): number {
+  const h = fuel.hydrogenAtoms - (fuel.chlorineAtoms ?? 0);
+  if (h < 0) {
+    throw new Error(
+      `[fuels] ${fuel.label} has ${fuel.chlorineAtoms} chlorine to ` +
+      `${fuel.hydrogenAtoms} hydrogen. Each Cl leaves as HCl and takes an H ` +
+      `with it, so this surrogate cannot dehydrochlorinate - fix the formula.`
+    );
+  }
+  return h;
+}
+
+/** Moles of HCl released per kg of condensed fuel gasified. Zero without chlorine. */
+export function hclMolesPerKg(fuel: CondensedFuel): number {
+  return (fuel.chlorineAtoms ?? 0) / fuelMolarMass(fuel);
+}
+
+/**
+ * Mass fraction of the gasified material that can actually burn.
+ *
+ * 1 for everything unchlorinated; 0.417 for PVC, because HCl is 58.3% of the
+ * repeat unit's mass. This single number is what makes a chlorinated polymer
+ * a poor fuel, and it is arithmetic on the surrogate rather than a datum.
+ */
+export function flammableGasificationFraction(fuel: CondensedFuel): number {
+  return 1 - hclMolesPerKg(fuel) * M_HCL;
+}
+
+/** Molar mass of the flammable residue (kg/mol) - the fuel less its HCl. */
+export function residueMolarMass(fuel: CondensedFuel): number {
+  return fuel.carbonAtoms * M_CARBON + residueHydrogen(fuel) * M_HYDROGEN;
+}
+
+/**
+ * Lower heating value per kg of CONDENSED FUEL (J/kg) - the inventory
+ * actually tracked, so this is the figure a burning rate multiplies.
+ *
+ * For PVC this returns ~16.7 MJ/kg, which is where measurements of rigid PVC
+ * sit (16-18), without that number appearing anywhere in the table.
+ */
+export function heatOfCombustionPerFuelMass(fuel: CondensedFuel): number {
+  return fuel.heatOfCombustion * flammableGasificationFraction(fuel);
 }
 
 /**
@@ -323,11 +473,12 @@ export function heatOfGasification(fuel: CondensedFuel, surfaceTemperature: numb
 }
 
 /**
- * Moles of O2 needed to burn one kg of fuel vapour completely.
- * CxHy + (x + y/4) O2 -> x CO2 + (y/2) H2O.
+ * Moles of O2 needed to burn one kg of CONDENSED FUEL completely.
+ * CxHy + (x + y/4) O2 -> x CO2 + (y/2) H2O, over the RESIDUE's formula -
+ * chlorine leaves as HCl and takes no oxygen with it.
  */
 export function oxygenMolesPerKg(fuel: CondensedFuel): number {
-  const perMole = fuel.carbonAtoms + fuel.hydrogenAtoms / 4;
+  const perMole = fuel.carbonAtoms + residueHydrogen(fuel) / 4;
   return perMole / fuelMolarMass(fuel);
 }
 
@@ -343,11 +494,17 @@ export function oxygenMassPerKg(fuel: CondensedFuel): number {
  * makes CO instead, and that split is left to the combustion operator, where
  * the oxygen balance actually lives - see the header.
  */
-export function combustionProductsPerKg(fuel: CondensedFuel): { CO2: number; H2O: number } {
+export function combustionProductsPerKg(
+  fuel: CondensedFuel
+): { CO2: number; H2O: number; HCl: number } {
   const M = fuelMolarMass(fuel);
   return {
     CO2: fuel.carbonAtoms / M,
-    H2O: (fuel.hydrogenAtoms / 2) / M,
+    // Only the hydrogen that stayed behind can make water
+    H2O: (residueHydrogen(fuel) / 2) / M,
+    // Released by gasification, not by burning - it is already a product
+    // before the flame sees it, and it passes through unchanged
+    HCl: hclMolesPerKg(fuel),
   };
 }
 
@@ -360,7 +517,7 @@ export function combustionProductsPerKg(fuel: CondensedFuel): { CO2: number; H2O
  * to a derived quantity rather than carrying a tabulated LFL per fuel.
  */
 export function stoichiometricVaporFraction(fuel: CondensedFuel): number {
-  const o2PerFuelMole = fuel.carbonAtoms + fuel.hydrogenAtoms / 4;
+  const o2PerFuelMole = fuel.carbonAtoms + residueHydrogen(fuel) / 4;
   const airPerFuelMole = o2PerFuelMole / O2_FRACTION_IN_AIR;
   return 1 / (1 + airPerFuelMole);
 }
@@ -404,4 +561,5 @@ export function fuelVaporPressure(
 }
 
 /** Every fuel this module knows, for UI pickers and round-trip tests. */
-export const ALL_FUELS: readonly CondensedFuel[] = [DIESEL, LUBE_OIL, XLPE_INSULATION];
+export const ALL_FUELS: readonly CondensedFuel[] =
+  [DIESEL, LUBE_OIL, XLPE_INSULATION, PVC_INSULATION];
