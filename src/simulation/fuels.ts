@@ -560,6 +560,40 @@ export function fuelVaporPressure(
   return referencePressure * Math.exp(exponent);
 }
 
+/**
+ * Stable key for a fuel, as stored in saved state.
+ *
+ * State holds the KEY, never the CondensedFuel object: the properties are
+ * data that may be corrected between versions, and a save that embedded them
+ * would silently keep the old numbers. Same reason `StructuralMaterial` names
+ * a row of MATERIALS rather than carrying creep constants around.
+ */
+export type FuelKey = 'diesel' | 'lube-oil' | 'xlpe' | 'pvc';
+
+export const FUELS: Record<FuelKey, CondensedFuel> = {
+  'diesel': DIESEL,
+  'lube-oil': LUBE_OIL,
+  'xlpe': XLPE_INSULATION,
+  'pvc': PVC_INSULATION,
+};
+
+/**
+ * Look up a fuel, failing loudly on an unknown key.
+ *
+ * A saved state naming a fuel this build does not have is a real problem -
+ * the pool it describes would have no properties at all - so there is no
+ * default to fall back to.
+ */
+export function fuelByKey(key: string): CondensedFuel {
+  const fuel = FUELS[key as FuelKey];
+  if (!fuel) {
+    throw new Error(
+      `[fuels] Unknown fuel '${key}'. Known fuels: ${Object.keys(FUELS).join(', ')}.`
+    );
+  }
+  return fuel;
+}
+
 /** Every fuel this module knows, for UI pickers and round-trip tests. */
 export const ALL_FUELS: readonly CondensedFuel[] =
   [DIESEL, LUBE_OIL, XLPE_INSULATION, PVC_INSULATION];

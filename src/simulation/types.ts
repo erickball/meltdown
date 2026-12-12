@@ -12,6 +12,7 @@ import type { SurfaceWaterState } from './operators/surface-water';
 import type { GasComposition } from './gas-properties';
 import type { LatticeParams } from './lattice';
 import type { StructuralMaterial } from './materials';
+import type { FuelKey } from './fuels';
 
 // ============================================================================
 // Fluid Properties
@@ -140,6 +141,41 @@ export interface ThermalNode {
   // separately, so the breakdown cannot drift from the total).
   metal?: { zr: number; fe: number };
   slagMass?: number;
+
+  /**
+   * Spilled liquid fuel lying on a floor (fuel-pool nodes only).
+   *
+   * The node's own `mass` is the fuel inventory and its `temperature` is the
+   * pool temperature, so this record holds only what a POOL needs beyond a
+   * lump of liquid: how far it has spread, and what it is spreading over.
+   * `associatedVesselNode` names the flow node whose gas space the pool
+   * sits in, exactly as it does for a corium pool.
+   *
+   * `area` is INTEGRATED STATE (dPoolArea), not a derived quantity - a pool
+   * spreads at a finite viscous rate and its footprint depends on the whole
+   * history of the spill, not just on how much fuel is present now. It also
+   * never retracts: a burning pool thins, it does not un-wet the floor.
+   */
+  fuelPool?: {
+    /** Which liquid. Keyed, not embedded - see FuelKey. */
+    fuel: FuelKey;
+    /** Wetted footprint (m2). Integrated; see above. */
+    area: number;
+    /**
+     * Floor area this pool can reach (m2) - the compartment's floor, or a
+     * curbed area around the equipment. Geometry, set by the factory.
+     */
+    floorArea: number;
+    /**
+     * Depth of liquid the floor's surface texture holds back (m).
+     *
+     * A property of the FLOOR, not the fuel: diesel wets concrete, so there
+     * is no surface-tension equilibrium thickness to stop it, and what
+     * actually arrests a spreading spill is liquid caught in the roughness
+     * where it can no longer flow. Bare float-finished concrete is ~0.5-1 mm.
+     */
+    floorRoughness: number;
+  };
 
   // Melting (apparent-heat-capacity method): near meltingPoint the node's
   // effective heat capacity carries a smooth latent-heat bump, so its
