@@ -276,6 +276,19 @@ export interface BuildingSpec {
    *  for any face `faceThickness` leaves out. */
   wallThickness?: number;
   faceThickness?: BuildingFaceThicknesses;
+  /**
+   * Faces that border ANOTHER MODELLED ROOM rather than the outside, and so
+   * are not this room's to fail: the slab between two rooms of one building.
+   *
+   * They are excluded rather than given a thickness because a building's
+   * burst check compares its faces against its CONTAINER - the outdoors, for
+   * an uncontained building - and a shared slab carries only the difference
+   * between the rooms either side of it. Judging it against the outdoors
+   * would fail it at the full gauge pressure when it may be carrying almost
+   * nothing. Leaving it out of both rooms means no one claims it, which is
+   * right until the face-by-face differential exists to judge it properly.
+   */
+  internalFaces?: string[];
 }
 
 /** The building fields a component carries, as a sizing spec. Pre-model
@@ -380,13 +393,14 @@ function rectangleFaces(
   const ft = spec.faceThickness ?? {};
   const acrossWidth = panel(H, W, Math.max(P * L / 2, vertical));
   const acrossLength = panel(H, L, Math.max(P * W / 2, vertical));
-  return [
+  const internal = new Set(spec.internalFaces ?? []);
+  return ([
     { name: 'north', panel: acrossWidth, has: ft.north ?? fallbackWall },
     { name: 'south', panel: acrossWidth, has: ft.south ?? fallbackWall },
     { name: 'east', panel: acrossLength, has: ft.east ?? fallbackWall },
     { name: 'west', panel: acrossLength, has: ft.west ?? fallbackWall },
     { name: 'roof', panel: panel(W, L, P * H / 2), has: ft.roof ?? fallbackRoof },
-  ];
+  ] as Array<{ name: string; panel: Panel; has: number }>).filter(f => !internal.has(f.name));
 }
 
 /** Panel thickness (m) for pressure P (Pa) on the steel basis given:

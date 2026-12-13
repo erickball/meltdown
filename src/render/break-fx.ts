@@ -35,6 +35,7 @@
 import { PlantState, PlantComponent, Connection } from '../types';
 import { SimulationState } from '../simulation';
 import { drawCompositionAt } from '../simulation/operators/connection-hydraulics';
+import { breakConnectionId } from '../simulation/operators/burst-operator';
 
 /** A component's drawn rectangle on screen. */
 export interface ScreenBox {
@@ -211,14 +212,15 @@ export function collectBreaks(
 ): BreakMark[] {
   if (!simState || !simState.burstStates || simState.burstStates.size === 0) return [];
   const marks: BreakMark[] = [];
-  for (const [nodeId, bs] of simState.burstStates) {
+  for (const [, bs] of simState.burstStates) {
     if (!bs.isBurst) continue;
+    const nodeId = bs.nodeId;
     const component = plantState.components.get(bs.componentId);
     if (!component) continue;
     const box = boundsFor(component);
     if (!box || !(box.w > 0) || !(box.h > 0)) continue;
 
-    const conn = simState.flowConnections.find(c => c.id === `break-${nodeId}`);
+    const conn = simState.flowConnections.find(c => c.id === breakConnectionId(bs));
     const node = simState.flowNodes.get(nodeId);
     const flow = conn?.massFlowRate ?? 0;
 

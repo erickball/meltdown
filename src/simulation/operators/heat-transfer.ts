@@ -26,6 +26,8 @@ export interface NcgPartialPressures {
   Xe?: number;
   Ar?: number;
   CsI?: number;  // fission-product aerosol (never a sensible initial fill)
+  FuelVapor?: number;  // fire product (never a sensible initial fill)
+  HCl?: number;        // fire product (never a sensible initial fill)
 }
 
 // ============================================================================

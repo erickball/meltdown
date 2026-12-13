@@ -1,6 +1,7 @@
 import { initScenarioState } from './scenario';
 import { buildElectricalState, solveElectrical } from './electrical';
 import { MOTOR_PUMP_EFFICIENCY } from './electrical-rules';
+import { buildingRooms, roomAt, type BuildingRoom } from './building-rooms';
 /**
  * Simulation State Factory
  *
@@ -83,6 +84,7 @@ import type { TerrainSpec } from '../terrain-types';
 import { createSurfaceWaterState } from './operators/surface-water';
 import { nodeSoundSpeed, nodeCriticalFluxFactor, NOZZLE_DISCHARGE_COEFF, nodePortElevation } from './operators/connection-hydraulics';
 import { ROUGHNESS_DRAWN_TUBING, type FrictionPassage } from './pipe-friction';
+import { collapseInlineValves } from './collapse-valves';
 
 // Minimum steam pressure to keep water above freezing (at 1°C = 274.15 K)
 const MIN_STEAM_PRESSURE_PA = saturationPressure(274.15); // ~657 Pa
@@ -944,15 +946,32 @@ export function createSimulationFromPlant(plantStateIn: PlantState): SimulationS
 
   // First pass: Create flow nodes for each volume-containing component
   for (const [id, component] of plantState.components) {
-    const flowNode = createFlowNodeFromComponent(component);
-    if (flowNode) {
+    // A building divided by floors is several nodes, one per room; everything
+    // else (and an undivided building) is one. buildingRoomsOf returns a
+    // single room with an empty suffix for the undivided case, so the node
+    // keeps the bare component id it always had.
+    const rooms = component.type === 'building' ? buildingRoomsOf(component) : [undefined];
+    const flowNodes = rooms
+      .map(room => createFlowNodeFromComponent(component, room))
+      .filter((n): n is FlowNode => n !== null);
+    for (const flowNode of flowNodes) {
       flowNode.position = { x: component.position.x, y: component.position.y };
       flowNode.groundHeight = terrainHeightAt(buildTerrain, component.position);
       state.flowNodes.set(flowNode.id, flowNode);
       processedComponents.add(id);
-
-      // Set simNodeId on the plant component so arrow rendering can find it
-      (component as any).simNodeId = flowNode.id;
+    }
+    if (flowNodes.length > 0) {
+      // Arrow rendering and the debug panel follow simNodeId. A divided
+      // building has no single node to point at; the bottom room is the one
+      // that keeps a plan view honest, and roomNodeIds carries the rest for
+      // anything that wants them all.
+      (component as any).simNodeId = flowNodes[0].id;
+      if (flowNodes.length > 1) {
+        (component as any).roomNodeIds = flowNodes.map(n => n.id);
+        console.log(`[Factory] ${id}: ${flowNodes.length} rooms - ` +
+          flowNodes.map(n => `${n.id} ${n.elevation.toFixed(2)}-` +
+            `${(n.elevation + (n.height ?? 0)).toFixed(2)} m (${n.volume.toFixed(0)} m3)`).join(', '));
+      }
     }
 
     // Create pump state if this is a pump
@@ -1683,8 +1702,31 @@ export function createSimulationFromPlant(plantStateIn: PlantState): SimulationS
               TMean3, rho3, CP_STEAM, waterThermalConductivity(TMean3, rho3),
               w / shFlowArea, shBore);
             const hA3 = h3.full * A3;
-            const thetaBar3 = hA3 / (2 * w * CP_STEAM + hA3);
-            const Tm3 = sat.T + (TMean3 - sat.T) / thetaBar3;
+            // THE SUPERHEATER WALL RAMPS, for the same reason the economizer's
+            // does (see below) and with more riding on it. The steam section's
+            // SHAPE is marched off this metal (marchSteamStreams), and the
+            // outlet temperature the plant publishes - what a feed controller
+            // on otsg-outlet-temperature senses - is the LAST POINT of that
+            // march. Steam cannot leave hotter than the wall it last touched,
+            // so a flat seed caps the outlet at the wall however much energy
+            // the section stores: a bundle seeded for 565 C steam published
+            // 465 C from its first evaluation, because 465 C was the flat wall
+            // that reproduced the section's MEAN. That handed the feed loop a
+            // 100 K error at t=0 on a plant that was supposed to start at its
+            // design point, and the recovery took an hour of plant time.
+            //
+            // Same construction as the economizer: the steam's own linear rise
+            // from saturation to the design outlet, with a constant film drop
+            // above it. Its mean is TMean3 + dTFilm3, a few kelvin off the flat
+            // wall it replaces, so the pin still reproduces the partition this
+            // was built at - what changes is that the metal at the steam end is
+            // now hot enough to hand over the steam the design point asks for.
+            const shOut = superheatedStateAtPT(P, init.TSteamK);
+            const Q3 = w * (shOut.u + P * shOut.v - sat.h_g);
+            const dTFilm3 = Q3 / hA3;
+            const TWall3At = (s: number) =>
+              sat.T + (init.TSteamK - sat.T) *
+                Math.min(1, Math.max(0, (s - (init.L1 + L2)) / init.L3)) + dTFilm3;
             // THE ECONOMIZER WALL RAMPS, and it has to: the section's SHAPE is
             // read off this metal (marchLiquidStreams, fitLiquidShape), so a
             // flat seed hands the closure a uniform profile, the ledger starts
@@ -1723,7 +1765,8 @@ export function createSimulationFromPlant(plantStateIn: PlantState): SimulationS
               const [o1, o2, o3] = seedOv[k];
               // The economizer's own wall at this zone's mid-height, so the
               // ramp is sampled where the zone is rather than at its edge.
-              const T = (o1 * TWall1At((k + 0.5) / nZones) + o2 * Tm2 + o3 * Tm3) / (o1 + o2 + o3);
+              const T = (o1 * TWall1At((k + 0.5) / nZones) + o2 * Tm2 +
+                o3 * TWall3At((k + 0.5) / nZones)) / (o1 + o2 + o3);
               state.thermalNodes.get(mid)!.temperature = T;
               return T;
             });
@@ -1755,8 +1798,10 @@ export function createSimulationFromPlant(plantStateIn: PlantState): SimulationS
               `(${(100 * init.L1).toFixed(0)}/${(100 * L2).toFixed(0)}/${(100 * init.L3).toFixed(0)}% by length), ` +
               `steam to ${(init.TSteamK - 273.15).toFixed(0)} C, walls ` +
               `${(TWall1At(0) - 273.15).toFixed(0)}-${(TWall1At(init.L1) - 273.15).toFixed(0)}/` +
-              `${(Tm2 - 273.15).toFixed(0)}/${(Tm3 - 273.15).toFixed(0)} C ` +
-              `for ${(Q1 / 1e6).toFixed(0)}/${(Q2 / 1e6).toFixed(0)} MW at ${w.toFixed(0)} kg/s; ` +
+              `${(Tm2 - 273.15).toFixed(0)}/` +
+              `${(TWall3At(init.L1 + L2) - 273.15).toFixed(0)}-${(TWall3At(1) - 273.15).toFixed(0)} C ` +
+              `for ${(Q1 / 1e6).toFixed(0)}/${(Q2 / 1e6).toFixed(0)}/${(Q3 / 1e6).toFixed(0)} MW ` +
+              `at ${w.toFixed(0)} kg/s; ` +
               `economizer profile ${(seedProfile.uCold / 1e3).toFixed(0)} -> ` +
               `${(seedProfile.uHot / 1e3).toFixed(0)} kJ/kg, mean ${(u1b / 1e3).toFixed(0)} ` +
               `(feed ${(uFeed / 1e3).toFixed(0)}), vRatio ${seedProfile.vRatio.toFixed(4)}`);
@@ -2353,6 +2398,30 @@ export function createSimulationFromPlant(plantStateIn: PlantState): SimulationS
   // Initialize burst states for pressurized components
   initializeBurstStates(plantState, state);
 
+  // Fold in-line valve bodies into the neighbour on the open side of their
+  // seat (collapse-valves.ts). Last, because it rewrites the flow graph and
+  // re-points what named the nodes it removes: the valve metal's convection
+  // link, the wall's burst state, any controller that measured the body. It
+  // therefore needs all of those to exist, and the connection-endpoint check
+  // below then validates the graph it actually leaves behind.
+  //
+  // Here rather than at the call sites because live-edit and resume build a
+  // REFERENCE plant and compare it node-for-node against the live state; fold
+  // in only some builds and every transplant mismatches.
+  const valveFold = collapseInlineValves(state);
+  if (valveFold.collapsed.length > 0 || valveFold.kept.length > 0) {
+    console.log(
+      `[Factory] Folded ${valveFold.collapsed.length} in-line valve ` +
+      `${valveFold.collapsed.length === 1 ? 'body' : 'bodies'} into their neighbours` +
+      (valveFold.kept.length > 0 ? `, kept ${valveFold.kept.length}` : ''));
+    for (const c of valveFold.collapsed) {
+      console.log(`[Factory]   ${c.valveId} -> ${c.hostId} (${c.volume.toFixed(4)} m3)`);
+    }
+    for (const k of valveFold.kept) {
+      console.log(`[Factory]   kept ${k.valveId}: ${k.reason}`);
+    }
+  }
+
   // Every flow connection must reference nodes that exist. The solvers all
   // skip connections with missing endpoints, so a bad node id doesn't crash -
   // it produces a line that silently carries nothing (this is exactly how
@@ -2392,7 +2461,91 @@ export function createSimulationFromPlant(plantStateIn: PlantState): SimulationS
 /**
  * Create a flow node from a plant component
  */
-function createFlowNodeFromComponent(component: PlantComponent): FlowNode | null {
+/**
+ * The rooms of a building component, from its floors. One room with an empty
+ * suffix when it has none, which is every building that predates floors.
+ *
+ * Here rather than inline because the node pass, the connection pass, the
+ * wall pass and the burst pass all need the same division, and they must not
+ * disagree about it - a room the burst check does not know exists is a face
+ * with no load, and a room the connection pass does not know exists is a
+ * sealed volume.
+ */
+function buildingRoomsOf(component: PlantComponent): BuildingRoom[] {
+  const b = component as any;
+  return buildingRooms({
+    elevation: absoluteBase(component),
+    height: b.height,
+    floors: b.floors,
+    floorThickness: b.floorThickness,
+    label: component.label || component.id,
+  });
+}
+
+/**
+ * The node id for a point at `localElevation` up a building - the room that
+ * elevation falls in. Connection elevations are LOCAL to the component's base
+ * (pointOf / nodePortElevation), so this adds the base before asking.
+ */
+function buildingRoomNodeIdAt(component: PlantComponent, localElevation: number | undefined): string {
+  const rooms = buildingRoomsOf(component);
+  if (rooms.length === 1) return component.id;
+  const base = absoluteBase(component);
+  // A port with no elevation of its own sits at mid-height of the building,
+  // the same convention nodePortElevation uses for a node
+  const absolute = base + (localElevation ?? (component as any).height / 2);
+  return `${component.id}${roomAt(rooms, absolute).suffix}`;
+}
+
+/**
+ * Which of a container's fluid nodes a component standing inside it opens
+ * into, breaks into, and has its outer face cooled by.
+ *
+ * For anything but a divided building that is the container's one node. For a
+ * divided building it is the room the component's BASE sits in - Erick's call,
+ * and the only choice that is stable for something tall, since a component's
+ * base does not move when the building is re-floored around it.
+ *
+ * A component that spans more than one room is reported rather than refused.
+ * Refusing would be wrong: a reactor vessel genuinely does stand through a
+ * floor in some plants, and the model has no way to put one component's
+ * pressure boundary in two rooms at once. But it is worth saying out loud,
+ * because the rooms it is NOT assigned to will not see its heat.
+ */
+function containerNodeIdFor(
+  component: PlantComponent,
+  container: PlantComponent,
+  state: SimulationState
+): string {
+  const fallback = (container as any).simNodeId || container.id;
+  if (container.type !== 'building') return fallback;
+  const rooms = buildingRoomsOf(container);
+  if (rooms.length === 1) return fallback;
+
+  const base = absoluteBase(component);
+  const room = roomAt(rooms, base);
+  const top = base + ((component as any).height ?? 0);
+  if (top > room.top) {
+    const spanned = rooms.filter(r => r.bottom < top && r.top > base).map(r => r.index);
+    console.log(
+      `[Factory] ${component.id} stands ${base.toFixed(2)}-${top.toFixed(2)} m inside ` +
+      `'${container.id}', spanning rooms ${spanned.join(', ')}. It is placed in room ` +
+      `${room.index} by its base; the rooms above it will not see its heat or take its break.`);
+  }
+  const id = `${container.id}${room.suffix}`;
+  return state.flowNodes.has(id) ? id : fallback;
+}
+
+/**
+ * `room` is for buildings divided by floors: the node is built for that room's
+ * own slice of the building rather than the whole envelope. Passing none is
+ * the same as passing the single room an undivided building has, so every
+ * other component type ignores it.
+ */
+function createFlowNodeFromComponent(
+  component: PlantComponent,
+  room?: BuildingRoom
+): FlowNode | null {
   const elevation = absoluteBase(component);
 
   switch (component.type) {
@@ -3042,16 +3195,23 @@ function createFlowNodeFromComponent(component: PlantComponent): FlowNode | null
       let footprintArea: number;
       let hydraulicDiameter: number;
 
+      // The slice of the building this node is: the whole of it when there
+      // are no floors, otherwise one room between two slabs. The plan is the
+      // same either way - floors divide a building horizontally - so only the
+      // height and where it starts change.
+      const roomHeight = room ? room.height : building.height;
+      const roomBase = room ? room.bottom : elevation;
+
       if (building.shape === 'cylinder') {
         const radius = (building.diameter || 40) / 2;
-        volume = Math.PI * radius * radius * building.height;
+        volume = Math.PI * radius * radius * roomHeight;
         footprintArea = Math.PI * radius * radius;
         hydraulicDiameter = building.diameter || 40;
       } else {
         // Rectangle
         const width = building.width || 40;
         const length = building.length || 40;
-        volume = width * length * building.height;
+        volume = width * length * roomHeight;
         footprintArea = width * length;
         hydraulicDiameter = Math.sqrt(width * length);  // Equivalent diameter
       }
@@ -3107,14 +3267,16 @@ function createFlowNodeFromComponent(component: PlantComponent): FlowNode | null
       }
 
       return {
-        id: component.id,
-        label: component.label || 'Building',
+        id: `${component.id}${room?.suffix ?? ''}`,
+        label: room && room.suffix
+          ? `${component.label || 'Building'} room ${room.index}`
+          : (component.label || 'Building'),
         fluid,
         volume,
         hydraulicDiameter,
         flowArea: footprintArea,
-        height: building.height,
-        elevation,
+        height: roomHeight,
+        elevation: roomBase,
       };
     }
 
@@ -4866,6 +5028,17 @@ function createFlowConnectionFromPlantConnection(
     }
   }
 
+  // A building divided by floors answers at the ROOM the line reaches, found
+  // from the connection's own elevation. Same idea as the exchanger's port
+  // suffixes above: a component with several nodes needs the port to say
+  // which one. An undivided building keeps its bare id, so nothing moves.
+  if (fromComponent?.type === 'building') {
+    fromNodeId = buildingRoomNodeIdAt(fromComponent, connection.fromElevation);
+  }
+  if (toComponent?.type === 'building') {
+    toNodeId = buildingRoomNodeIdAt(toComponent, connection.toElevation);
+  }
+
   // Handle turbine-driven pump port mappings (steam path vs pumped fluid).
   // Construction names the ports `${id}-pump-suction` / `${id}-pump-discharge`
   // (water) and `${id}-steam-inlet` / `${id}-steam-exhaust` (steam); match on
@@ -5836,7 +6009,11 @@ function createWallThermalNodes(plantState: PlantState, state: SimulationState):
       continue;
     }
 
-    const flowNode = state.flowNodes.get(id);
+    // A component's primary node, which for a building divided by floors is
+    // its bottom room and NOT a node called `id` - there is no such node once
+    // it has rooms. Only the start temperature is read from it, and every room
+    // starts at the same fluid state, so the bottom one answers for all.
+    const flowNode = state.flowNodes.get((component as any).simNodeId || id);
     if (!flowNode || flowNode.isBoundary) continue;
     if (state.thermalNodes.has(`${id}-wall`)) continue; // crossVessel etc.
 
@@ -5844,6 +6021,8 @@ function createWallThermalNodes(plantState: PlantState, state: SimulationState):
     let area = 0;
     let thickness = 0;
     let isBuilding = false;
+    // Set by the building case, for dividing its wall up among its rooms
+    let buildingPerimeter = 0, buildingFootprint = 0;
     // What the wall starts at, and whether its inner face is wetted by the
     // component's own fluid. Both hold for everything except a core barrel.
     let startTemperature = flowNode.fluid.temperature;
@@ -5896,11 +6075,14 @@ function createWallThermalNodes(plantState: PlantState, state: SimulationState):
         isBuilding = true;
         if (comp.shape === 'cylinder') {
           const r = (comp.diameter ?? 20) / 2;
-          area = Math.PI * (comp.diameter ?? 20) * comp.height + 2 * Math.PI * r * r;
+          buildingPerimeter = Math.PI * (comp.diameter ?? 20);
+          buildingFootprint = Math.PI * r * r;
         } else {
-          const w = comp.width ?? 20, l = comp.length ?? 20, h = comp.height;
-          area = 2 * (w + l) * h + 2 * w * l;
+          const w = comp.width ?? 20, l = comp.length ?? 20;
+          buildingPerimeter = 2 * (w + l);
+          buildingFootprint = w * l;
         }
+        area = buildingPerimeter * comp.height + 2 * buildingFootprint;
         // The wall its rating sizes (wall-sizing.ts buildingWalls). The
         // thickness is the figure the dialog and the generators edit, and the
         // rating is derived FROM it (buildingRatingForWall), so the two are
@@ -6043,28 +6225,109 @@ function createWallThermalNodes(plantState: PlantState, state: SimulationState):
       }
     }
 
+    // What walls this component actually has. One for nearly everything; a
+    // building divided by floors has one per ROOM - its own side walls, plus
+    // the building's floor or roof where it is the bottom or top room - and
+    // one per SLAB between a pair of rooms.
+    //
+    // A slab is the case the single-wall model could not express at all: it
+    // has gas on BOTH faces, so it is a heat path between two rooms rather
+    // than a one-sided sink. It gets it by being its own wall whose inner
+    // face is the room below and whose outer face is the room above, which is
+    // the mechanism a contained component's wall already uses.
+    interface WallUnit {
+      /** Node id prefix: `${wallId}` and `${wallId}-2..N` through the thickness. */
+      wallId: string;
+      label: string;
+      area: number;
+      thickness: number;
+      /** The fluid the wetted face touches, or null for a face that does not. */
+      innerFlowNodeId: string | null;
+      /** The fluid the far face touches; resolved below when undefined. */
+      outerFlowNodeId?: string;
+    }
+    // The fluid on this component's far side, which does not depend on which
+    // of its walls we are building - hoisted so the vessel-head block after
+    // the loop can still see it.
+    //
+    // The room it stands in, for a container divided by floors - NOT the
+    // container's bare id, which is not a node at all once a building has
+    // rooms. Getting that wrong would be quiet: the lookup would miss and the
+    // wall would be cooled by the outdoors while standing in a hot cavity.
+    const containerComp = component.containedBy
+      ? plantState.components.get(component.containedBy) : undefined;
+    const containerId = containerComp
+      ? containerNodeIdFor(component, containerComp, state)
+      : component.containedBy;
+    const containerFluid = containerId && state.flowNodes.has(containerId)
+      ? containerId
+      : 'atmosphere';
+
+    const rooms = isBuilding ? buildingRoomsOf(component) : [];
+    let units: WallUnit[];
+    if (isBuilding && rooms.length > 1) {
+      units = [];
+      for (const room of rooms) {
+        const caps = (room.slabBelow ? 0 : buildingFootprint) +
+          (room.slabAbove ? 0 : buildingFootprint);
+        units.push({
+          wallId: `${id}${room.suffix}-wall`,
+          label: `${component.label || id} room ${room.index} wall`,
+          area: buildingPerimeter * room.height + caps,
+          thickness,
+          innerFlowNodeId: `${id}${room.suffix}`,
+        });
+        // The slab above, declared once by the room below it so the pair do
+        // not each build half a slab
+        if (room.slabAbove && room.slabAbove.thickness > 0) {
+          const above = rooms.find(r => r.index === room.slabAbove!.neighbourIndex)!;
+          units.push({
+            wallId: `${id}-slab${room.index}`,
+            label: `${component.label || id} slab ${room.index}/${above.index}`,
+            area: buildingFootprint,
+            thickness: room.slabAbove.thickness,
+            innerFlowNodeId: `${id}${room.suffix}`,
+            outerFlowNodeId: `${id}${above.suffix}`,
+          });
+        }
+      }
+    } else {
+      units = [{
+        wallId: `${id}-wall`,
+        label: `${component.label || id} wall`,
+        area,
+        thickness,
+        innerFlowNodeId: innerFaceWetted ? id : null,
+      }];
+    }
+
+    for (const unit of units) {
     // Divide the wall through its thickness. A composite building wall has no
     // single material, so it is meshed on the conductivity and capacity the
     // mixing rule above gave it; everything else on its own metal.
     const segments = isBuilding
-      ? wallSegmentThicknesses(thickness, 'concrete', startTemperature)
-      : wallSegmentThicknesses(thickness, wallMaterial!, startTemperature);
+      ? wallSegmentThicknesses(unit.thickness, 'concrete', startTemperature)
+      : wallSegmentThicknesses(unit.thickness, wallMaterial!, startTemperature);
     // The outermost slice keeps whatever the rest did not take, so the masses
     // sum to the wall and a stated steel weight stays honoured exactly.
-    const segmentIds = segments.map((_, i) => i === 0 ? `${id}-wall` : `${id}-wall-${i + 1}`);
+    const segmentIds = segments.map((_, i) => i === 0 ? unit.wallId : `${unit.wallId}-${i + 1}`);
     if (segments.length > 1) {
-      console.log(`[Factory] ${id}: wall divided into ${segments.length} nodes through its ` +
-        `${(thickness * 1000).toFixed(0)} mm (` +
+      console.log(`[Factory] ${unit.wallId}: divided into ${segments.length} nodes through its ` +
+        `${(unit.thickness * 1000).toFixed(0)} mm (` +
         `${segments.map(s => (s * 1000).toFixed(1)).join('/')} mm from the wetted face)`);
     }
+    // The mass this wall has is its own area and thickness; `mass` above was
+    // computed for the whole component, so scale it rather than recomputing
+    // the material mix - a stated steel weight stays honoured in proportion.
+    const unitMass = mass * (unit.area / area) * (unit.thickness / thickness);
     segments.forEach((dx, i) => {
       state.thermalNodes.set(segmentIds[i], {
         id: segmentIds[i],
         label: segments.length === 1
-          ? `${component.label || id} wall`
-          : `${component.label || id} wall ${i + 1}/${segments.length}`,
+          ? unit.label
+          : `${unit.label} ${i + 1}/${segments.length}`,
         temperature: startTemperature,
-        mass: mass * dx / thickness,
+        mass: unitMass * dx / unit.thickness,
         specificHeat: cp,
         thermalConductivity: conductivity,
         ...(wallMaterial ? {
@@ -6075,7 +6338,7 @@ function createWallThermalNodes(plantState: PlantState, state: SimulationState):
         // Only the faces that touch a fluid convect; the area is carried on
         // every node because the renderer and the checks read it, but the
         // convection connections below are made to the end nodes alone.
-        surfaceArea: area,
+        surfaceArea: unit.area,
         heatGeneration: 0,
         maxTemperature: isBuilding ? 1500 : 1700,
       });
@@ -6086,18 +6349,18 @@ function createWallThermalNodes(plantState: PlantState, state: SimulationState):
           id: `conduction-${segmentIds[i - 1]}-${segmentIds[i]}`,
           fromNodeId: segmentIds[i - 1],
           toNodeId: segmentIds[i],
-          conductance: conductivity * area / span,
+          conductance: conductivity * unit.area / span,
         });
       }
     });
 
     // Inner face: the WETTED slice <-> own fluid
-    if (innerFaceWetted) {
+    if (unit.innerFlowNodeId) {
       state.convectionConnections.push({
-        id: `convection-${id}-wall`,
+        id: `convection-${unit.wallId}`,
         thermalNodeId: segmentIds[0],
-        flowNodeId: id,
-        surfaceArea: area,
+        flowNodeId: unit.innerFlowNodeId,
+        surfaceArea: unit.area,
         characteristicDiameter: faceDiameter,
       });
     }
@@ -6119,18 +6382,19 @@ function createWallThermalNodes(plantState: PlantState, state: SimulationState):
     // and modelling the bare-metal radiation without the insulation that is
     // actually there would overshoot in the other direction. Convection to
     // ambient is the honest middle until insulation is a property.
-    const containerId = component.containedBy;
-    const outerFluid = containerId && state.flowNodes.has(containerId)
-      ? containerId
-      : 'atmosphere';
+    //
+    // A slab names the room on its far side; everything else takes its
+    // container, or the outdoors (both resolved above the unit loop).
+    const outerFluid = unit.outerFlowNodeId ?? containerFluid;
     state.convectionConnections.push({
-      id: `convection-${id}-wall-outer`,
+      id: `convection-${unit.wallId}-outer`,
       thermalNodeId: segmentIds[segmentIds.length - 1],
       flowNodeId: outerFluid,
-      surfaceArea: area,
+      surfaceArea: unit.area,
       characteristicDiameter: faceDiameter,
     });
     created++;
+    }
 
     // A stated closure gets its own node. It sits over the upper plenum and
     // faces the cavity above the vessel, and it is deliberately NOT part of
@@ -6177,7 +6441,7 @@ function createWallThermalNodes(plantState: PlantState, state: SimulationState):
       state.convectionConnections.push({
         id: `convection-${id}-head-outer`,
         thermalNodeId: `${id}-head`,
-        flowNodeId: outerFluid,
+        flowNodeId: containerFluid,
         surfaceArea: headArea,
         characteristicDiameter: comp.innerDiameter,
       });
@@ -6764,7 +7028,7 @@ function surroundingsOf(
     if (!container) {
       throw new Error(`[Factory] ${kind} ${id} is contained by '${component.containedBy}', which is not in the plant.`);
     }
-    containerNodeId = (container as any).simNodeId || container.id;
+    containerNodeId = containerNodeIdFor(component, container, state);
     if (!state.flowNodes.has(containerNodeId!)) {
       throw new Error(`[Factory] ${kind} ${id} stands inside '${container.id}' (${container.type}) with an open ` +
         `nozzle, but '${container.id}' has no single fluid node ('${containerNodeId}') for that nozzle to open ` +
@@ -7220,6 +7484,7 @@ function initializeBurstStates(
 
         state.burstStates.set(shellNodeId, {
           nodeId: shellNodeId,
+          boundaryId: shellNodeId,
           componentId: compId,
           componentLabel: `${component.label || 'HX'} (shell)`,
           designPressure: (hx.shellPressureRating ?? pressureRating) * 1e5,
@@ -7281,6 +7546,7 @@ function initializeBurstStates(
           : undefined;
         state.burstStates.set(tubeNodeId, {
           nodeId: tubeNodeId,
+          boundaryId: tubeNodeId,
           componentId: compId,
           componentLabel: nBundles > 1
             ? `${component.label || 'HX'} (bundle ${b + 1} tubes)`
@@ -7344,6 +7610,7 @@ function initializeBurstStates(
       if (state.flowNodes.has(annulusNodeId)) {
         state.burstStates.set(annulusNodeId, {
           nodeId: annulusNodeId,
+          boundaryId: annulusNodeId,
           componentId: compId,
           componentLabel: `${component.label || 'Cross-Vessel'} (outer shell)`,
           designPressure,
@@ -7367,6 +7634,7 @@ function initializeBurstStates(
         const linerStrength = drawStrengthFactor();
         state.burstStates.set(innerNodeId, {
           nodeId: innerNodeId,
+          boundaryId: innerNodeId,
           componentId: compId,
           componentLabel: `${component.label || 'Cross-Vessel'} (inner liner)`,
           designPressure: linerDesign,
@@ -7388,7 +7656,15 @@ function initializeBurstStates(
     }
 
     // Standard component with single node
-    const simNodeId = (component as any).simNodeId || compId;
+    // A building divided by floors needs one burst state per ROOM: each has
+    // its own pressure and its own exterior faces. Everything else has one.
+    const burstRooms = component.type === 'building'
+      ? buildingRoomsOf(component)
+      : [undefined];
+    for (const burstRoom of burstRooms) {
+    const simNodeId = burstRoom
+      ? `${compId}${burstRoom.suffix}`
+      : ((component as any).simNodeId || compId);
     if (state.flowNodes.has(simNodeId)) {
       const flowNode = state.flowNodes.get(simNodeId)!;
 
@@ -7399,6 +7675,7 @@ function initializeBurstStates(
         : ratedWallBurst;
       let wallIsRebar = false;
       let burstFace: string | undefined;
+      let neighbourFaces: BurstState['neighbourFaces'];
       if (component.type === 'building') {
         // Its steel at ultimate, in the form it is built in (rebar or plate),
         // and WHICH FACE gives way first - on a structure whose faces differ
@@ -7407,15 +7684,64 @@ function initializeBurstStates(
         // building is not a pressure vessel: wallBurstPressure above would
         // have read the single-material hoop formula, which a composite
         // cracked-section wall is not.
-        const spec = buildingSpecOf(component);
-        const first = buildingBurstFace(spec, buildingWalls(spec, pressureRating), strengthFactor);
+        //
+        // For a ROOM, the spec is that room's own: its height, and its
+        // ceiling excluded when that ceiling is a slab shared with the room
+        // above. A shared slab is nobody's exterior face - it carries the
+        // difference between the two rooms, not either one's gauge pressure -
+        // so leaving it out is the only honest thing until the burst check
+        // can judge a face against a named neighbour. The consequence is
+        // stated out loud below: a slab currently cannot fail.
+        const baseSpec = buildingSpecOf(component);
+        const spec = burstRoom && burstRoom.suffix
+          ? {
+            ...baseSpec,
+            height: burstRoom.height,
+            internalFaces: burstRoom.slabAbove ? ['roof'] : [],
+          }
+          : baseSpec;
+        // The THICKNESS comes from the whole building - it is the building's
+        // wall, and a room does not get a thinner one for being short - while
+        // the SPAN comes from the room, through `spec`. Sizing the wall from
+        // the room's own geometry would cancel the effect being modelled: a
+        // short room would derive a thinner wall, and come out as strong as a
+        // tall one with a long span.
+        const walls = buildingWalls(baseSpec, pressureRating);
+        const first = buildingBurstFace(spec, walls, strengthFactor);
         burstPressure = first.pressure;
         burstFace = first.face;
-        if (spec.faceThickness) {
+        // The slab above this room, judged on the DIFFERENCE across it rather
+        // than against the outdoors, and declared only by the room below so a
+        // pair do not each fail half of it. Its threshold is the same panel
+        // calculation as any face, on the slab's own thickness over the
+        // building's plan - which is the span a floor slab actually has.
+        if (burstRoom?.slabAbove && burstRoom.slabAbove.thickness > 0) {
+          const plan = buildingSpecOf(component);
+          const slabOnly = buildingBurstFace(
+            { ...plan, height: burstRoom.height, internalFaces: ['north', 'south', 'east', 'west'] },
+            { ...walls, roof: burstRoom.slabAbove.thickness },
+            strengthFactor);
+          const above = buildingRoomsOf(component)
+            .find(r => r.index === burstRoom.slabAbove!.neighbourIndex)!;
+          neighbourFaces = [{
+            name: 'ceiling slab',
+            neighbourNodeId: `${compId}${above.suffix}`,
+            threshold: slabOnly.pressure,
+            area: (plan.shape === 'rectangle')
+              ? (plan.width ?? 40) * (plan.length ?? 40)
+              : Math.PI * ((plan.diameter ?? 40) / 2) ** 2,
+          }];
+        }
+        if (spec.faceThickness || (burstRoom && burstRoom.suffix)) {
           console.log(
-            `[Factory] ${compId}: its ${burstFace} is the face that goes first, at ` +
+            `[Factory] ${simNodeId}: its ${burstFace} is the face that goes first, at ` +
             `${(burstPressure / 1e5).toFixed(2)} bar gauge ` +
-            `(${(burstPressure / 6894.76).toFixed(0)} psig)`);
+            `(${(burstPressure / 6894.76).toFixed(0)} psig)` +
+            (neighbourFaces
+              ? `; its ${burstFace === 'roof' ? '' : ''}ceiling slab goes at ` +
+                `${(neighbourFaces[0].threshold / 1e5).toFixed(2)} bar ACROSS it ` +
+                `(${(neighbourFaces[0].threshold / 6894.76).toFixed(0)} psi)`
+              : ''));
         }
         // Which hot-strength curve this wall weakens along: reinforcing bar
         // has its own, and no MATERIALS entry to carry it
@@ -7463,6 +7789,7 @@ function initializeBurstStates(
 
       const burstState: BurstState = {
         nodeId: simNodeId,
+        boundaryId: simNodeId,
         componentId: compId,
         componentLabel: component.label || component.type,
         designPressure,
@@ -7472,6 +7799,7 @@ function initializeBurstStates(
         material,
         ...(wallIsRebar ? { wallIsRebar: true } : {}),
         ...(burstFace ? { burstFace } : {}),
+        ...(neighbourFaces ? { neighbourFaces } : {}),
         isBurst: false,
         currentBreakFraction: 0,
         breakSizeSeed: simulationRandom() * 10000,
@@ -7497,12 +7825,13 @@ function initializeBurstStates(
       if (component.containedBy) {
         const containerComp = plantState.components.get(component.containedBy);
         if (containerComp) {
-          const containerNodeId = (containerComp as any).simNodeId || component.containedBy;
+          const containerNodeId = containerNodeIdFor(component, containerComp, state);
           if (state.flowNodes.has(containerNodeId)) {
             flowNode.containerId = containerNodeId;
           }
         }
       }
+    }
     }
   }
 

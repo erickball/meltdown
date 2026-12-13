@@ -34,12 +34,13 @@ import { waterViscosity } from './steam-transport';
  * Gas species identifiers.
  * Each species has distinct thermodynamic properties.
  */
-export type GasSpecies = 'N2' | 'O2' | 'H2' | 'He' | 'CO' | 'CO2' | 'Xe' | 'Ar' | 'CsI';
+export type GasSpecies = 'N2' | 'O2' | 'H2' | 'He' | 'CO' | 'CO2' | 'Xe' | 'Ar' | 'CsI'
+  | 'FuelVapor' | 'HCl';
 
 /**
  * All supported gas species in order.
  */
-export const ALL_GAS_SPECIES: readonly GasSpecies[] = ['N2', 'O2', 'H2', 'He', 'CO', 'CO2', 'Xe', 'Ar', 'CsI'] as const;
+export const ALL_GAS_SPECIES: readonly GasSpecies[] = ['N2', 'O2', 'H2', 'He', 'CO', 'CO2', 'Xe', 'Ar', 'CsI', 'FuelVapor', 'HCl'] as const;
 
 /**
  * Gas composition - moles of each species present.
@@ -55,6 +56,33 @@ export interface GasComposition {
   Xe: number;   // mol - xenon
   Ar: number;   // mol - argon
   CsI: number;  // mol - cesium iodide aerosol (radioactive fission product)
+  /**
+   * mol - LUMPED hydrocarbon fuel vapour, surrogate CH2.
+   *
+   * Pyrolysate and evaporated fuel from every condensed fuel share this one
+   * species rather than each carrying its own. That is a much better
+   * approximation than it looks, because what the gas phase needs from a
+   * hydrocarbon is its energy and oxygen demand PER KG, and those barely
+   * vary: diesel 42.6 MJ/kg, lube oil 42.0, polyethylene 43.3, PVC's polyene
+   * residue 40.0 - an 8% spread - with oxygen demands all within a few
+   * percent of 3.4 kg/kg. Per MOLE they differ enormously, which is why the
+   * gasification operators convert mass to CH2 moles rather than tracking
+   * molecules.
+   *
+   * The cost is that PVC's residue is really CH (acetylenic), not CH2, so its
+   * oxygen demand is overstated by ~10% once the vapour is in the gas.
+   */
+  FuelVapor: number;
+  /**
+   * mol - hydrogen chloride, from chlorinated polymers decomposing.
+   *
+   * WARNING: treated as insoluble and non-condensable like every other
+   * species here, which for HCl is WRONG - it is among the most soluble
+   * gases there is. The error has a known direction: too much HCl,
+   * travelling too far, never scrubbed by condensate or sprinklers. See the
+   * fuels.ts header. Do not build anything that reads this far from a fire.
+   */
+  HCl: number;
 }
 
 /**
@@ -70,7 +98,9 @@ export function emptyGasComposition(): GasComposition {
     CO2: 0,
     Xe: 0,
     Ar: 0,
-    CsI: 0
+    CsI: 0,
+    FuelVapor: 0,
+    HCl: 0
   };
 }
 
@@ -260,6 +290,46 @@ export const GAS_PROPERTIES: Record<GasSpecies, GasPropertyData> = {
     color: '#ff30c0',           // hot magenta - radioactive aerosol, meant to alarm
     name: 'Cesium Iodide (fission products)',
     formula: 'CsI'
+  },
+  /**
+   * Lumped hydrocarbon fuel vapour, surrogate CH2 (see GasComposition).
+   *
+   * Caloric data is for a CH2 group of an alkane treated as a nonlinear
+   * triatomic: 3N-6 = 3 vibrational modes, the two C-H stretches near
+   * 2900 cm-1 and the bend near 1450.
+   *
+   * The formation enthalpy is the ONE number that sets how much heat this
+   * fuel releases, and it is -20.6 kJ/mol because that is the real value per
+   * CH2 of a gaseous n-alkane. Burning it against the tabulated CO2 and H2O
+   * enthalpies then yields 43.8 MJ/kg with no heat of combustion written
+   * anywhere - the same route every other reaction in this codebase takes
+   * (see reactionEnergyRelease). check-diffusion-flame.ts asserts that this
+   * agrees with the condensed-phase values in fuels.ts.
+   */
+  FuelVapor: {
+    molecularWeight: 0.014027,  // kg/mol - CH2
+    cp: 33.2,                   // J/(mol·K)
+    cv: 24.9,                   // J/(mol·K)
+    gamma: 1.33,
+    rotationalModes: 1.5,       // nonlinear
+    vibrationalTemperatures: [2086, 4172, 4172],  // 1450, 2900, 2900 cm-1
+    formationEnthalpy: -20600,  // J/mol per CH2 of a gaseous n-alkane
+    color: '#e8a030',           // amber - unburnt fuel
+    name: 'Fuel vapour',
+    formula: 'CH₂'
+  },
+  /** Hydrogen chloride from chlorinated polymers. Linear diatomic, 2991 cm-1. */
+  HCl: {
+    molecularWeight: 0.036458,  // kg/mol
+    cp: 29.14,                  // J/(mol·K)
+    cv: 20.83,                  // J/(mol·K)
+    gamma: 1.40,
+    rotationalModes: 1,         // linear
+    vibrationalTemperatures: [4303],      // 2991 cm-1
+    formationEnthalpy: -92310,  // J/mol (CODATA)
+    color: '#c8d048',           // sickly yellow-green
+    name: 'Hydrogen Chloride',
+    formula: 'HCl'
   }
 };
 
@@ -284,6 +354,8 @@ const GAS_TRANSPORT: Record<GasSpecies, { k300: number; mu300: number }> = {
   Xe:  { k300: 0.0057, mu300: 2.30e-5 },
   Ar:  { k300: 0.0177, mu300: 2.26e-5 },
   CsI: { k300: 0.005,  mu300: 2.30e-5 }, // aerosol - never thermally significant
+  FuelVapor: { k300: 0.015, mu300: 0.75e-5 }, // ~propane/butane vapour
+  HCl: { k300: 0.0133, mu300: 1.46e-5 },
 };
 
 /**
@@ -618,6 +690,9 @@ export const FULLER_DIFFUSION_VOLUMES: Record<DiffusingSpecies, number> = {
   He:  2.67,
   H2:  6.12,
   H2O: 13.1,
+  // Fuller's atomic increments, C 15.9 + 2 H 2.31 each, for the CH2 surrogate
+  FuelVapor: 20.5,
+  HCl: 21.0,
   O2:  16.3,
   Ar:  16.2,
   CO:  18.0,

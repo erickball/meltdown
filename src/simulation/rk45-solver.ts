@@ -65,6 +65,7 @@ export interface ThermalNodeRates {
   dMetalZr?: number;      // kg/s - unoxidized Zr inventory change (corium/debris nodes)
   dMetalFe?: number;      // kg/s - unoxidized Fe inventory change (corium/debris nodes)
   dSlag?: number;         // kg/s - concrete-slag inventory change (MCCI debris)
+  dPoolArea?: number;     // m2/s - a fuel pool spreading over its floor
 }
 
 export interface NeutronicsRates {
@@ -290,6 +291,9 @@ export function addRates(a: StateRates, b: StateRates): StateRates {
     if (aRates.dSlag !== undefined || bRates.dSlag !== undefined) {
       combined.dSlag = (aRates.dSlag ?? 0) + (bRates.dSlag ?? 0);
     }
+    if (aRates.dPoolArea !== undefined || bRates.dPoolArea !== undefined) {
+      combined.dPoolArea = (aRates.dPoolArea ?? 0) + (bRates.dPoolArea ?? 0);
+    }
     result.thermalNodes.set(id, combined);
   }
 
@@ -414,6 +418,7 @@ export function accumulateRates(target: StateRates, source: StateRates, factor =
     if (r.dMetalZr !== undefined) t.dMetalZr = (t.dMetalZr ?? 0) + r.dMetalZr * factor;
     if (r.dMetalFe !== undefined) t.dMetalFe = (t.dMetalFe ?? 0) + r.dMetalFe * factor;
     if (r.dSlag !== undefined) t.dSlag = (t.dSlag ?? 0) + r.dSlag * factor;
+    if (r.dPoolArea !== undefined) t.dPoolArea = (t.dPoolArea ?? 0) + r.dPoolArea * factor;
   }
 
   target.neutronics.dPower += source.neutronics.dPower * factor;
@@ -524,6 +529,9 @@ export function scaleRates(rates: StateRates, factor: number): StateRates {
     }
     if (r.dSlag !== undefined) {
       scaled.dSlag = r.dSlag * factor;
+    }
+    if (r.dPoolArea !== undefined) {
+      scaled.dPoolArea = r.dPoolArea * factor;
     }
     result.thermalNodes.set(id, scaled);
   }
@@ -734,6 +742,18 @@ export function applyRatesToState(state: SimulationState, rates: StateRates, dt:
       }
       if (nodeRates.dSlag !== undefined) {
         node.slagMass = Math.max(0, (node.slagMass ?? 0) + nodeRates.dSlag * dt);
+      }
+      if (nodeRates.dPoolArea !== undefined) {
+        if (!node.fuelPool) {
+          throw new Error(
+            `[RK45] Node '${id}' was given a pool-area rate but has no fuelPool ` +
+            `record to apply it to. An operator is spreading a pool that does not exist.`
+          );
+        }
+        // A footprint cannot go negative, and the spreading law never asks it
+        // to - a pool thins rather than retracting. The floor is here for the
+        // same reason the inventories above have one.
+        node.fuelPool.area = Math.max(0, node.fuelPool.area + nodeRates.dPoolArea * dt);
       }
     }
   }

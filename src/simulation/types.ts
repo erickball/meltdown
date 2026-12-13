@@ -12,6 +12,7 @@ import type { SurfaceWaterState } from './operators/surface-water';
 import type { GasComposition } from './gas-properties';
 import type { LatticeParams } from './lattice';
 import type { StructuralMaterial } from './materials';
+import type { FuelKey } from './fuels';
 import type { SolidMaterial, FuelGap } from './solid-properties';
 import type { FrictionPassage } from './pipe-friction';
 
@@ -178,6 +179,71 @@ export interface ThermalNode {
   // separately, so the breakdown cannot drift from the total).
   metal?: { zr: number; fe: number };
   slagMass?: number;
+
+  /**
+   * Spilled liquid fuel lying on a floor (fuel-pool nodes only).
+   *
+   * The node's own `mass` is the fuel inventory and its `temperature` is the
+   * pool temperature, so this record holds only what a POOL needs beyond a
+   * lump of liquid: how far it has spread, and what it is spreading over.
+   * `associatedVesselNode` names the flow node whose gas space the pool
+   * sits in, exactly as it does for a corium pool.
+   *
+   * `area` is INTEGRATED STATE (dPoolArea), not a derived quantity - a pool
+   * spreads at a finite viscous rate and its footprint depends on the whole
+   * history of the spill, not just on how much fuel is present now. It also
+   * never retracts: a burning pool thins, it does not un-wet the floor.
+   */
+  fuelPool?: {
+    /** Which liquid. Keyed, not embedded - see FuelKey. */
+    fuel: FuelKey;
+    /** Wetted footprint (m2). Integrated; see above. */
+    area: number;
+    /**
+     * Floor area this pool can reach (m2) - the compartment's floor, or a
+     * curbed area around the equipment. Geometry, set by the factory.
+     */
+    floorArea: number;
+    /**
+     * Depth of liquid the floor's surface texture holds back (m).
+     *
+     * A property of the FLOOR, not the fuel: diesel wets concrete, so there
+     * is no surface-tension equilibrium thickness to stop it, and what
+     * actually arrests a spreading spill is liquid caught in the roughness
+     * where it can no longer flow. Bare float-finished concrete is ~0.5-1 mm.
+     */
+    floorRoughness: number;
+  };
+
+  /**
+   * A solid combustible - cable insulation, a jacket, anything that
+   * decomposes rather than pooling.
+   *
+   * The node's `mass` is the polymer inventory and `surfaceArea` is what
+   * burns, so this record carries only the identity of the material;
+   * `associatedVesselNode` names the gas space it burns into, as for a pool.
+   * There is no area state because a solid does not spread - it burns where
+   * it is, which is the whole difference from `fuelPool`.
+   *
+   * The mass here must be the POLYMER only. A cable's copper is not fuel and
+   * does not pyrolyse; model it as its own thermal node if its heat capacity
+   * matters.
+   */
+  combustible?: {
+    /** Which material. Must be a fuel with pyrolysis kinetics. */
+    fuel: FuelKey;
+    /**
+     * As-installed polymer mass (kg), so the consumed fraction is known.
+     *
+     * The burning area is taken as `surfaceArea` times the fraction of mass
+     * remaining: a tray half consumed presents half the surface. Without it a
+     * lumped first-order rate has to drive the LAST gram at the same absolute
+     * rate as the first hundred kilograms, which it can only do by running the
+     * node to ~1200 K - so this is what keeps the tail of a cable fire
+     * physical. See the operator header for which geometry it suits.
+     */
+    initialMass: number;
+  };
 
   // Melting (apparent-heat-capacity method): near meltingPoint the node's
   // effective heat capacity carries a smooth latent-heat bump, so its
@@ -917,6 +983,23 @@ export interface FlowConnection {
   // lengthen the pipe.
   resistanceCoeff: number;
 
+  /**
+   * m - the length the MOMENTUM equation uses for this connection's fluid
+   * inertia (L/A), when that is not the same as the bore's own `length`.
+   * Defaults to `length`.
+   *
+   * The two differ only where a connection carries fluid that is not in its
+   * own bore. Folding an in-line valve into its neighbour
+   * (collapse-valves.ts) is the case: the open run either side of the seat
+   * still has to be accelerated, so its L/A adds to the seat's in series -
+   * but it is a wide pipe, not the seat's narrow throat, and charging its
+   * WALL FRICTION at the seat's bore and roughness would be wrong by the
+   * diameter ratio (and more, now that f is Reynolds-dependent). So the run's
+   * inertia comes here and its friction goes on `frictionPassages`, each at
+   * the geometry it actually has.
+   */
+  inertiaLength?: number;
+
   // m - absolute wall roughness of this connection's bore. Defaults to
   // commercial steel pipe (ROUGHNESS_COMMERCIAL_STEEL, 45 µm); drawn tubing
   // is some thirty times smoother. Only enters through eps/D in the friction
@@ -1245,6 +1328,10 @@ export interface SimulationState {
   // Pressure model diagnostics (populated by FluidStateOperator)
   // Maps flow node ID to the base pressure used for pressure feedback calculation
   liquidBasePressures?: Map<string, number>;
+
+  /** Open runs folded into a valve seat, old connection id -> seat id.
+   *  See CollapsedConnections. */
+  collapsedConnections?: CollapsedConnections;
 
   // Component burst tracking
   burstStates?: Map<string, BurstState>;
@@ -1611,6 +1698,16 @@ export interface ValveState {
   position: number;                 // 0 = closed, 1 = fully open
   failPosition: number;             // Position on loss of power/signal
   connectedFlowPath: string;        // Flow connection ID
+  /**
+   * The flow node this valve body's fluid is in. Absent = the valve has a
+   * node of its own, under its own id; set = that node was folded into a
+   * neighbour (collapse-valves.ts) and this is the neighbour.
+   *
+   * Read it through `valveBodyNodeId()` rather than directly, so the two
+   * cases stay one case at every call site - the inspector showing what the
+   * valve is sitting in, a controller sensing it, its wall's burst state.
+   */
+  bodyNodeId?: string;
   // Relief valve / PORV pressure actuation (set for valveType 'relief'/'porv').
   // The valve is a spring-loaded (relief) or pilot-operated (porv) device: it
   // pops open when the sensed pressure reaches setpoint and reseats when the
@@ -1659,6 +1756,9 @@ export interface ValveState {
 export interface CheckValveState {
   id: string;
   connectedFlowPath: string;        // Flow connection ID
+  /** As ValveState.bodyNodeId - set when this body was folded into a
+   *  neighbour. Read through `valveBodyNodeId()`. */
+  bodyNodeId?: string;
   crackingPressure: number;         // Pa - minimum forward ΔP to open (typically 5-50 kPa)
   // Check valves are passive - they open when forward pressure exceeds crackingPressure,
   // and close when flow reverses. No position tracking needed.
@@ -1928,8 +2028,32 @@ export interface SolverMetrics {
  * Collapse pressure = calculated from geometry (buckling under external pressure).
  * Break size scales with overpressure: 1% at burst, ~20% at 1.5x, cap at 100%.
  */
+/**
+ * Where a connection that collapse-valves.ts removed went: the id of the open
+ * run either side of a folded valve seat, mapped to the seat that absorbed it.
+ *
+ * Views are built from the DESIGN, which still has a part per valve and a line
+ * per design connection, so they ask about ids the running graph no longer
+ * carries. The valve itself answers for its node (ValveState.bodyNodeId); this
+ * answers for its line. Without it the 3D scene leaves those pipes uncoloured.
+ */
+export type CollapsedConnections = Map<string, string>;
+
 export interface BurstState {
   nodeId: string;                    // FlowNode ID
+  /**
+   * The key this state sits under in `state.burstStates`, and the id its
+   * break connection is named for (`break-<boundaryId>`).
+   *
+   * It is normally the node id, and for every boundary the factory builds it
+   * IS the node id - one pressure boundary per node. It exists separately
+   * because folding an in-line valve into its neighbour (collapse-valves.ts)
+   * leaves TWO walls on one node: the host's own, and the valve body's, each
+   * with its own thickness, rating and material. Both see the same pressure
+   * and either can be the one that lets go, so both have to stay, and the
+   * node id can no longer be what tells them apart.
+   */
+  boundaryId: string;
   componentId: string;               // Plant component ID (for rendering/events)
   componentLabel: string;            // Human-readable name
 
@@ -2083,6 +2207,29 @@ export interface BurstState {
    * the difference between "the building burst" and "the ceiling slab went".
    */
   burstFace?: string;
+  /**
+   * Faces that border ANOTHER MODELLED VOLUME rather than this node's
+   * container: the slab between two rooms of one building.
+   *
+   * They cannot go through `burstPressure`, because that is compared against
+   * the container - the outdoors, for an uncontained building - while a shared
+   * slab carries only the DIFFERENCE between the volumes either side of it.
+   * Two rooms at 2.0 and 1.9 bar would fail their slab at a 1.0 bar load when
+   * it is carrying 0.1. So each is judged on its own differential, and when it
+   * gives way it opens between the two rooms rather than to the outdoors.
+   *
+   * Declared once, by the room below, so a pair do not each fail half a slab.
+   */
+  neighbourFaces?: Array<{
+    name: string;
+    neighbourNodeId: string;
+    /** Pa - the differential this face gives way at, before the temperature
+     *  derating applied live (hotStrengthFactor). */
+    threshold: number;
+    /** m2 - the opening it leaves when it goes. */
+    area: number;
+    failed?: boolean;
+  }>;
   isCreepRupture?: boolean;          // True if the failure was creep-driven
   // True once the vessel lower head has melted through (corium attack).
   // The break then sits at the vessel bottom and its size follows the

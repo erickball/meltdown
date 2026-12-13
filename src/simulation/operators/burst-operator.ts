@@ -50,6 +50,70 @@ function seededRandom(seed: number): number {
 }
 
 /**
+ * The external pressure (Pa) a wall's load is measured against: the shell
+ * around a nested boundary, else its container's, else atmosphere for
+ * something standing outdoors.
+ *
+ * Every pressure RATING in this plant is a gauge figure - wall-sizing.ts sizes
+ * each wall from the differential it carries, not from an absolute - so this
+ * is what has to be subtracted before a rating means anything. It matters
+ * little for a vessel standing in air and decisively for the two cases that
+ * have a real pressure on the outside:
+ *
+ *   A BUILDING, where the rating itself is of the order of the atmosphere. A
+ *   cavity rated 0.88 bar gauge reads as already over its design at ambient
+ *   if the comparison is made against the absolute pressure.
+ *
+ *   A NESTED BOUNDARY - an HX tube inside its shell, a duct liner inside its
+ *   annulus - where the outside is not the atmosphere at all. The Xe-100 SG's
+ *   tubes run at 165 bar inside a 60 bar helium shell: the wall carries 105
+ *   bar of a 200 bar rating, and measuring the same tube against the air
+ *   outside the building calls it 82% of design instead of 53%.
+ *
+ * `burstState` is what names the shell, so a caller that has one (the burst
+ * check, and any readout that can find the node's) gets the nested rule and a
+ * caller without one gets the container rule. Omitting it where a shell exists
+ * does not fail loudly - there is nothing to fail on, the container answer is
+ * a perfectly good number - which is exactly why the dials drifted off this
+ * rule once already. Pass it.
+ *
+ * Exported so the gauges and the component panel measure a rating the same way
+ * the burst check does, rather than each keeping its own convention.
+ */
+export function externalPressureFor(
+  node: FlowNode,
+  state: SimulationState,
+  burstState?: Pick<BurstState, 'isTubeSide' | 'isNestedBoundary' | 'shellNodeId'>
+): number {
+  // Nested boundary (HX tube inside its shell, duct liner inside its
+  // annulus): the load is the differential, not the pressure vs containment
+  if (burstState && (burstState.isTubeSide || burstState.isNestedBoundary) && burstState.shellNodeId) {
+    const shell = state.flowNodes.get(burstState.shellNodeId);
+    if (shell) return shell.fluid.pressure;
+  }
+  if (node.containerId) {
+    const container = state.flowNodes.get(node.containerId);
+    if (container) return container.fluid.pressure;
+  }
+  return 101325;
+}
+
+/**
+ * The same, for a caller that has the node but not its wall: the boundary a
+ * node is keyed under in `burstStates` is normally the node itself (BurstState
+ * boundaryId), so this finds the shell for an HX tube without the caller
+ * having to know how walls are registered.
+ *
+ * Where a node carries TWO walls - a folded-in valve body beside its host
+ * (collapse-valves.ts) - this finds whichever is keyed under the node id.
+ * Neither of those is ever a nested boundary, so they agree about the
+ * external pressure and which one is found does not matter.
+ */
+export function externalPressureForNode(node: FlowNode, state: SimulationState): number {
+  return externalPressureFor(node, state, state.burstStates?.get(node.id));
+}
+
+/**
  * Calculate break fraction based on overpressure ratio.
  *
  * Uses quadratic interpolation from minBreak at burst pressure
@@ -349,8 +413,10 @@ export class BurstCheckOperator implements ConstraintOperator {
       return newState;
     }
 
-    for (const [nodeId, burstState] of newState.burstStates) {
-      const node = newState.flowNodes.get(nodeId);
+    for (const [, burstState] of newState.burstStates) {
+      // Through nodeId, not the map key: a folded valve body's wall is keyed
+      // under the valve but encloses its host's fluid (collapse-valves.ts).
+      const node = newState.flowNodes.get(burstState.nodeId);
       if (!node) continue;
 
       // Calculate gauge pressure relative to container (can be positive or negative)
@@ -427,6 +493,58 @@ export class BurstCheckOperator implements ConstraintOperator {
         }
       }
 
+      // Faces that border another modelled volume - the slab between two
+      // rooms - judged on the difference across themselves rather than
+      // against the container, and opening between the two when they go.
+      // See BurstState.neighbourFaces for why they cannot use burstPressure.
+      for (const face of burstState.neighbourFaces ?? []) {
+        if (face.failed) continue;
+        const other = newState.flowNodes.get(face.neighbourNodeId);
+        if (!other) continue;
+        const across = Math.abs(node.fluid.pressure - other.fluid.pressure);
+        const threshold = face.threshold * (burstState.hotStrengthFactor ?? 1);
+        if (across <= threshold) continue;
+
+        face.failed = true;
+        const connId = `slab-${burstState.nodeId}-${face.neighbourNodeId}`;
+        if (!newState.flowConnections.find(c => c.id === connId)) {
+          // A failed slab is a hole between two rooms that were sealed from
+          // each other. Both ends sit at the slab, which is this node's
+          // ceiling and the other's floor, so neither end invents a column.
+          const here = node.elevation + (node.height ?? 0);
+          newState.flowConnections.push({
+            id: connId,
+            fromNodeId: burstState.nodeId,
+            toNodeId: face.neighbourNodeId,
+            flowArea: face.area,
+            hydraulicDiameter: Math.sqrt(4 * face.area / Math.PI),
+            length: 0.1,
+            elevation: 0,
+            fromElevation: here - node.elevation,
+            toElevation: here - other.elevation,
+            resistanceCoeff: 2.0,
+            massFlowRate: 0,
+            isBreakConnection: true,
+            burstSourceNodeId: burstState.nodeId,
+          });
+        }
+        if (!newState.pendingEvents) newState.pendingEvents = [];
+        newState.pendingEvents.push({
+          type: 'component-burst',
+          message: `SLAB FAILURE: ${burstState.componentLabel} ${face.name} gave way at ` +
+            `${(across / 1e5).toFixed(2)} bar across it (threshold ` +
+            `${(threshold / 1e5).toFixed(2)} bar), opening ${face.area.toFixed(0)} m2 ` +
+            `between ${burstState.nodeId} and ${face.neighbourNodeId}. NOTE: the debris ` +
+            `and the damage it does to anything below are NOT modelled`,
+          data: {
+            nodeId: burstState.nodeId, neighbourNodeId: face.neighbourNodeId,
+            face: face.name, differential: across, threshold, area: face.area,
+          },
+        });
+        console.log(`[BurstCheck] SLAB FAILURE: ${burstState.nodeId} ${face.name} at ` +
+          `t=${newState.time.toFixed(2)}s, dP=${(across / 1e5).toFixed(2)} bar`);
+      }
+
       // Lower-head melt-through: the corium pool has melted the head open
       // (CoriumRelocationRateOperator is pouring the melt out). Open the
       // vessel's FLUID break at the bottom too - water/steam drain through
@@ -443,7 +561,7 @@ export class BurstCheckOperator implements ConstraintOperator {
             // Already burst elsewhere (creep/overpressure): the head hole
             // now dominates the drain path - move the break to the bottom
             burstState.breakElevation = node.elevation;
-            const conn = newState.flowConnections.find(c => c.id === `break-${burstState.nodeId}`);
+            const conn = newState.flowConnections.find(c => c.id === breakConnectionId(burstState));
             if (conn) conn.fromElevation = 0;
             if (!newState.pendingEvents) newState.pendingEvents = [];
             newState.pendingEvents.push({
@@ -697,35 +815,15 @@ export class BurstCheckOperator implements ConstraintOperator {
    * Positive = internal overpressure (can burst)
    * Negative = external overpressure (can collapse)
    *
-   * For HX tube side: compare to shell pressure
-   * For all other components: compare to container pressure (or atmosphere if no container)
+   * Which external that is - shell, container or atmosphere - is
+   * externalPressureFor's business, shared with the readouts.
    */
   private getGaugePressure(
     node: FlowNode,
     burstState: BurstState,
     state: SimulationState
   ): number {
-    const absolutePressure = node.fluid.pressure;
-
-    // Nested boundary (HX tube inside its shell, duct liner inside its
-    // annulus): the load is the differential, not the pressure vs containment
-    if ((burstState.isTubeSide || burstState.isNestedBoundary) && burstState.shellNodeId) {
-      const shell = state.flowNodes.get(burstState.shellNodeId);
-      if (shell) {
-        return absolutePressure - shell.fluid.pressure;
-      }
-    }
-
-    // For all other components, use gauge pressure relative to container
-    if (node.containerId) {
-      const container = state.flowNodes.get(node.containerId);
-      if (container) {
-        return absolutePressure - container.fluid.pressure;
-      }
-    }
-
-    // If no container, gauge pressure vs atmosphere (1 atm)
-    return absolutePressure - 101325;
+    return node.fluid.pressure - externalPressureFor(node, state, burstState);
   }
 
   /**
@@ -829,6 +927,23 @@ export class BurstCheckOperator implements ConstraintOperator {
 }
 
 /**
+ * The id of the break connection this pressure boundary opens when it fails.
+ *
+ * Named for the BOUNDARY, not the node. For every boundary the factory builds
+ * those are the same string, so no existing id or saved run changes. They part
+ * company when an in-line valve is folded into its neighbour
+ * (collapse-valves.ts): the host's own wall and the valve body's wall then sit
+ * on one node, and naming both breaks after the node would give two different
+ * holes - possibly open at once, at different sizes - the same id.
+ *
+ * The ONE place the id is built, so the create path and the three lookup paths
+ * cannot drift apart about what it is called.
+ */
+export function breakConnectionId(burstState: BurstState): string {
+  return `break-${burstState.boundaryId}`;
+}
+
+/**
  * Create a break flow connection from the burst node to its container.
  *
  * Module level (not a method) because a scenario can open a break too - see
@@ -856,7 +971,7 @@ function createBreakConnection(
     targetNodeId = 'atmosphere';
   }
 
-  const breakConnId = `break-${burstState.nodeId}`;
+  const breakConnId = breakConnectionId(burstState);
 
   // Check if break connection already exists (shouldn't happen on first burst)
   let breakConn = state.flowConnections.find(c => c.id === breakConnId);
@@ -984,7 +1099,7 @@ function updateBreakSize(
     burstState.currentBreakFraction = newBreakFraction;
 
     // Update break connection flow area
-    const breakConnId = `break-${burstState.nodeId}`;
+    const breakConnId = breakConnectionId(burstState);
     const breakConn = state.flowConnections.find(c => c.id === breakConnId);
     if (breakConn) {
       const node = state.flowNodes.get(burstState.nodeId);
@@ -1115,8 +1230,8 @@ export function applyScriptedBurst(
 
   if (wasBurst) {
     // Already open: move/resize the hole that exists rather than adding a
-    // second one (the connection id is per node).
-    const conn = state.flowConnections.find(c => c.id === `break-${burstState.nodeId}`);
+    // second one (the connection id is per pressure boundary).
+    const conn = state.flowConnections.find(c => c.id === breakConnectionId(burstState));
     if (conn) {
       const area = node.flowArea * burstState.currentBreakFraction;
       conn.flowArea = area;
@@ -1132,7 +1247,7 @@ export function applyScriptedBurst(
     }
   } else {
     createBreakConnection(burstState, state, config);
-    const conn = state.flowConnections.find(c => c.id === `break-${burstState.nodeId}`);
+    const conn = state.flowConnections.find(c => c.id === breakConnectionId(burstState));
     // A tear has a height; a hole does not. Either way the connection reads
     // it the same way every other offtake does.
     if (conn) {

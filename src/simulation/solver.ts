@@ -1120,6 +1120,8 @@ export function cloneSimulationState(state: SimulationState): SimulationState {
     if (v.oxidation) clone.oxidation = { ...v.oxidation };
     if (v.fissionProducts) clone.fissionProducts = { ...v.fissionProducts };
     if (v.metal) clone.metal = { ...v.metal };
+    if (v.fuelPool) clone.fuelPool = { ...v.fuelPool };
+    if (v.combustible) clone.combustible = { ...v.combustible };
     if (v.graphiteOxidation) {
       clone.graphiteOxidation = { ...v.graphiteOxidation };
       const layers = v.graphiteOxidation.layers;
@@ -1224,6 +1226,9 @@ export function cloneSimulationState(state: SimulationState): SimulationState {
     } : undefined,
     // Clone liquid base pressures (for debug display)
     liquidBasePressures: state.liquidBasePressures ? new Map(state.liquidBasePressures) : undefined,
+    // The fold's connection redirects are fixed at build time and never
+    // mutated, so the map itself is shared rather than copied per step.
+    collapsedConnections: state.collapsedConnections,
     // Clone burst states and config
     burstStates,
     burstConfig: state.burstConfig ? { ...state.burstConfig } : undefined,

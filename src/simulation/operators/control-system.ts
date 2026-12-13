@@ -59,6 +59,15 @@ const LAMBDA_DEFAULTS: Record<string, number> = {
   // minutes, not seconds - and feed changes reach them through the whole
   // tube length, so this loop wants to be slow.
   'otsg-superheat-fraction': 90,
+  // The outlet temperature is the same boiler on the same clock: feed has to
+  // cross the economizer and the evaporator before it reaches the section
+  // whose outlet this reads. It was MISSING here, so it silently took the 30
+  // below - and at the Xe-100's aggressiveness 2.5 that is a 12 s closed loop
+  // on a process that answers in minutes. Starting 100 K out, the loop drove
+  // feed hard enough to overshoot the setpoint by 130 K inside 100 s and
+  // flood the tube, which collapsed the superheat section the gain is scaled
+  // on (processIntegratingGain) and left it crawling back for an hour.
+  'otsg-outlet-temperature': 90,
 };
 
 /** Rod controller proportional bands: full rod speed at this much error,

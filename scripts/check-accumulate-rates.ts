@@ -43,6 +43,7 @@ function makeRates(seed: { s: number }, nodeIds: string[], thermalIds: string[],
       tr.dLayerBurnoff = [rnd(seed) * 1e-5, rnd(seed) * 1e-5, rnd(seed) * 1e-5];
       tr.dMetalZr = rnd(seed);
       tr.dMetalFe = rnd(seed); tr.dSlag = rnd(seed);
+      tr.dPoolArea = rnd(seed);
     }
     r.thermalNodes.set(id, tr);
   }

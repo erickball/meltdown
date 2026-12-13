@@ -90,6 +90,10 @@ import {
   emptyGasComposition,
 } from '../gas-properties';
 import { nodeGasVolume } from '../mixture-properties';
+import {
+  analyzeSpdPattern, factorizeSpdFromDense, solveSpdFactor,
+} from '../sparse-spd';
+import type { SpdSymbolic } from '../sparse-spd';
 import { exchangeLegs } from './exchange-flow';
 import {
   computeConnectionHydraulics,
@@ -98,7 +102,7 @@ import {
   DrawComposition,
   ChokeLimit,
   CLOSED_FLOW_DECAY_TAU, governorPositionFor, drawGasMassFraction, drawCompositionAt, zoneDrawEnthalpy,
-  nodeWaterSpecificEnergy, zoneSteamFraction } from './connection-hydraulics';
+  nodeWaterSpecificEnergy, zoneSteamFraction, connectionInertiaLength } from './connection-hydraulics';
 
 /** The gas share of a flow: NCG mass fraction, moles per kg of that gas, and
  *  the gas's molar heat capacity at constant volume (J/mol-K). */
@@ -199,6 +203,62 @@ export class PressureSolver {
   // node order, compliances c_i (kg/s per Pa), the assembled matrix M (a
   // copy - the solve consumes its own), and the solved δP.
   private lastClosure: { ids: string[]; c: Float64Array; M: Float64Array; dP: Float64Array } | null = null;
+
+  /**
+   * Cached fill-reducing ordering and symbolic factorization for the pressure
+   * matrix, with the topology it was computed for.
+   *
+   * This is where the sparse solver's economy lives: the ordering and the
+   * factor's pattern depend only on which nodes are connected to which, never
+   * on conductances or compliances, so one analysis serves every step until
+   * the network itself is rebuilt. Checked structurally rather than by a hash
+   * - a hash collision here would silently factor against the wrong pattern,
+   * and comparing the arrays is O(nodes + connections), far below the solve it
+   * guards.
+   */
+  private spdCache: {
+    ids: string[];
+    edgeFrom: number[];
+    edgeTo: number[];
+    symbolic: SpdSymbolic;
+  } | null = null;
+
+  /** Analysis for this topology, reusing the cached one when it still fits. */
+  private spdSymbolicFor(
+    nodeList: FlowNode[],
+    edgeFrom: number[],
+    edgeTo: number[],
+    n: number
+  ): SpdSymbolic {
+    const cached = this.spdCache;
+    let same = cached !== null &&
+      cached.symbolic.n === n &&
+      cached.ids.length === n &&
+      cached.edgeFrom.length === edgeFrom.length;
+    if (same && cached) {
+      for (let i = 0; i < n; i++) {
+        if (cached.ids[i] !== nodeList[i].id) { same = false; break; }
+      }
+    }
+    if (same && cached) {
+      for (let e = 0; e < edgeFrom.length; e++) {
+        if (cached.edgeFrom[e] !== edgeFrom[e] || cached.edgeTo[e] !== edgeTo[e]) {
+          same = false;
+          break;
+        }
+      }
+    }
+    if (same && cached) return cached.symbolic;
+
+    const symbolic = analyzeSpdPattern(n, edgeFrom, edgeTo);
+    this.spdCache = {
+      ids: nodeList.map(nd => nd.id),
+      edgeFrom: edgeFrom.slice(),
+      edgeTo: edgeTo.slice(),
+      symbolic,
+    };
+    return symbolic;
+  }
 
   /**
    * Closure-consistency error of the most recent predictor solve, measured
@@ -321,7 +381,16 @@ export class PressureSolver {
       const totalMass = node.fluid.mass + ncgMass;
       const rho = totalMass / node.volume;
       const K = this.getEffectiveBulkModulus(node, rho);
-      if (!isFinite(K) || K <= 0 || !isFinite(rho) || rho <= 0) {
+      // K is only HALF the same-fluid response for a node with a gas cushion
+      // over it: the cushion's share is added just below, and the two add as
+      // stiffnesses (Dalton). So K on its own is not required to be positive
+      // - what must be positive is the combined compliance, which is checked
+      // after the cushion goes in. A node whose vapour space is mostly
+      // non-condensable can have a NEGATIVE steam response (water arriving at
+      // the node's bulk enthalpy is cold relative to its saturated water, so
+      // it condenses steam and drops P_sat) while the cushion it displaces
+      // more than makes up for it. See docs/otsg-dryout-tangent-failure.md.
+      if (!isFinite(K) || !isFinite(rho) || rho <= 0) {
         throw new Error(
           `[PressureSolver] Invalid compliance inputs for '${node.id}': ` +
           `K=${K} Pa, rho=${rho} kg/m³ (m=${totalMass} kg, V=${node.volume} m³, ` +
@@ -341,6 +410,23 @@ export class PressureSolver {
         cushionPerMole[i] = cushion.perMoleGas;
         cushionBetaT[i] = cushion.betaT;
         cushionHBeta[i] = cushion.hBeta;
+      }
+      // NOW the physical requirement: a kilogram of the node's own fluid,
+      // arriving at the node's own enthalpy, must raise its pressure. That is
+      // 1/(c*dt) = steamPerKg + cushionPerKg, so c must be finite and
+      // positive. A node with no gas cushion reaches here with c = K-only, so
+      // for it this is still the statement that K itself must be positive.
+      if (!isFinite(c[i]) || c[i] <= 0) {
+        throw new Error(
+          `[PressureSolver] Node '${node.id}' answers mass with a pressure DROP: ` +
+          `compliance ${c[i]} kg/Pa from K=${K} Pa` +
+          (cushion ? ` and gas cushion ${cushion.perKgWater} Pa/kg` : ' with no gas cushion') +
+          ` (same-fluid dP/dm=${1 / (c[i] * dt)} Pa/kg, m=${totalMass} kg, ` +
+          `V=${node.volume} m³, phase=${node.fluid.phase}, P=${node.fluid.pressure} Pa, ` +
+          `quality=${node.fluid.quality}) - adding a fluid its own pressure ` +
+          `must raise it. The steam and cushion shares are allowed to have ` +
+          `opposite signs; their SUM is not.`
+        );
       }
       // Moving-boundary boiler tubes publish their own dP/dm - the pressure
       // there is the partition's volume-packing solution, and a tube being
@@ -371,6 +457,14 @@ export class PressureSolver {
     for (let i = 0; i < n; i++) M[i * n + i] = c[i];
 
     const entries: ConnEntry[] = [];
+    // Off-diagonal pattern for the sparse factorization, collected over EVERY
+    // connection rather than only the conducting ones. A shut valve drops its
+    // conductance to zero, and keeping its entry in the pattern as a
+    // structural zero costs one multiply by nothing while keeping the pattern
+    // - and so the cached analysis - stable across every valve movement. Only
+    // a rebuild of the network changes it.
+    const edgeFrom: number[] = [];
+    const edgeTo: number[] = [];
     for (const conn of state.flowConnections) {
       const fromNode = state.flowNodes.get(conn.fromNodeId);
       const toNode = state.flowNodes.get(conn.toNodeId);
@@ -379,6 +473,9 @@ export class PressureSolver {
       const iFrom = index.get(conn.fromNodeId) ?? -1;
       const iTo = index.get(conn.toNodeId) ?? -1;
       if (iFrom < 0 && iTo < 0) continue;
+      // A connection to a boundary writes only a diagonal, so it is not an
+      // edge of the matrix graph
+      if (iFrom >= 0 && iTo >= 0) { edgeFrom.push(iFrom); edgeTo.push(iTo); }
 
       // Current imbalance contributions
       if (iFrom >= 0) b[iFrom] -= conn.massFlowRate;
@@ -401,10 +498,18 @@ export class PressureSolver {
       entries.push({ conn, D, iFrom, iTo });
     }
 
-    // Direct solve (Gaussian elimination with partial pivoting). The matrix is
-    // SPD (positive compliances + Laplacian), so this cannot legitimately fail;
-    // if it does, the state itself is broken - fail loudly.
-    const dP = solveLinearSystem(M, b, n);
+    // Direct solve. The matrix is SPD - every connection above added D to both
+    // diagonals and -D to both off-diagonals, so it is a graph Laplacian plus
+    // the strictly positive compliance diagonal - which means no pivoting is
+    // needed and the elimination order is free to be chosen for sparsity
+    // instead. See sparse-spd.ts; the analysis is cached against the network
+    // topology, so a step pays only the numeric factorization.
+    //
+    // If it fails, the state itself is broken - fail loudly.
+    const dP = solveSpdFactor(
+      factorizeSpdFromDense(this.spdSymbolicFor(nodeList, edgeFrom, edgeTo, n), M, 'PressureSolver'),
+      b
+    );
 
     // Apply flow corrections: dm_j = D_j * (dP_from - dP_to)
     for (const { conn, D, iFrom, iTo } of entries) {
@@ -1778,7 +1883,26 @@ export class PressureSolver {
     // ~10% too soft above 50%.) The gas's share of the response, if there is
     // gas, is added by gasCushion (Dalton).
     const K_twoPhase = _rho * node.volume * this.twoPhaseTangent(node).steamPerKg;
+    // May be NEGATIVE when the vapour space is mostly non-condensable: the
+    // caller adds the cushion's share and checks the sum (see the compliance
+    // loop). Returned as-is in that case.
     if (blend >= 1) return K_twoPhase;
+    // Inside the dome-edge blend zone the geometric mean needs both sides
+    // positive. That zone is only ~1% of v_f from the liquid line, i.e.
+    // x < ~0.001, where the saturated liquid dominates the response and the
+    // steam term is strongly positive - so a non-positive K here is a real
+    // anomaly rather than the gas-cushion case above, and is not blended away.
+    if (!(K_twoPhase > 0)) {
+      throw new Error(
+        `[PressureSolver] Node '${node.id}' is ${(100 * blend).toFixed(1)}% of the way ` +
+        `across the dome-edge blend (${satDist.distance.toFixed(3)} mL/kg from the ` +
+        `saturated-liquid line) and its two-phase bulk modulus is ${K_twoPhase} Pa. ` +
+        `Within the blend zone the liquid carries the response and this must be ` +
+        `positive; a geometric blend with a non-positive end is undefined. ` +
+        `(m=${node.fluid.mass} kg, V=${node.volume} m³, P=${P} Pa, ` +
+        `quality=${node.fluid.quality}, K_liquid=${K_liquid} Pa)`
+      );
+    }
     return Math.exp((1 - blend) * Math.log(K_liquid) + blend * Math.log(K_twoPhase));
   }
 
@@ -1870,6 +1994,8 @@ export class PressureSolver {
     const du = duf + x * (dug - duf);
     const cv2 = du - u_fg * dv / v_fg;
     const N = v_f * u_fg / v_fg - u_f;
+    const mGas = ncg ? ncgTotalMass(ncg) : 0;
+    const mTot = m + mGas;
     const CvGas = n > 0 ? n * ncgMixtureCv(ncg!, T_s) : 0;
     const C = m * cv2 + CvGas;
     const h = this.referenceEnthalpy(node);
@@ -1905,13 +2031,42 @@ export class PressureSolver {
     const beta = (dPsat + gasPerK) / C;
     const steamPerKg = (dPsat * NplusH) / C;
     const cushionPerKg = (gasPerK * NplusH) / C + gasPerKg;
-    if (!(C > 0) || !(steamPerKg > 0) || !isFinite(steamPerKg) || !isFinite(beta) || !isFinite(cushionPerKg)) {
+    // WHAT MUST BE POSITIVE, AND WHAT NEED NOT BE. The physical requirements
+    // are that heating a saturated node raises its pressure (beta > 0) and
+    // that adding its own fluid raises its pressure. The second is the
+    // SAME-FLUID injection response of the comment above,
+    // (dP/dm)_U + h*beta = steamPerKg + cushionPerKg - the two returned
+    // pieces are a split of one quantity by which phase carries the
+    // pressure, and only their SUM has to be positive.
+    //
+    // steamPerKg alone can legitimately be negative, and this is not an
+    // edge case to be tolerated but the correct answer. The closure bills
+    // every arriving kilogram at the node's BULK enthalpy h (it must, or the
+    // pressure response and the energy book would disagree). In a node whose
+    // mass is mostly non-condensable, h is far below the water's own
+    // enthalpy, so a kilogram arriving "at bulk enthalpy" is COLD relative to
+    // the saturated water: it condenses steam and lowers P_sat. Meanwhile it
+    // displaces vapour volume and raises the gas partial pressure by more.
+    // Net positive, steam part negative.
+    //
+    // Requiring steamPerKg > 0 rejected exactly that state and killed every
+    // Xe-100 DLOFC at ~66 h, in an OTSG tube bundle that had dried to 0.31 kg
+    // of water against 199 mol of gas: steam -22.9 Pa/kg, gas +33.8, sum
+    // +10.8 - physically fine. See docs/otsg-dryout-tangent-failure.md.
+    const samePerKg = steamPerKg + cushionPerKg;
+    if (!(C > 0) || !(beta > 0) || !(samePerKg > 0) ||
+        !isFinite(steamPerKg) || !isFinite(beta) || !isFinite(cushionPerKg)) {
       throw new Error(
         `[PressureSolver] Invalid two-phase tangent for '${node.id}': dP/dU=${beta} Pa/J, ` +
-        `steam dP/dm=${steamPerKg} Pa/kg, gas dP/dm=${cushionPerKg} Pa/kg ` +
-        `(C=${C} J/K, cv2=${cv2} J/kg-K, N=${N} J/kg, h=${h} J/kg, dPsat/dT=${dPsat} Pa/K, ` +
-        `v_fg=${v_fg} m³/kg, m=${m} kg, n=${n} mol, T=${T} K, x=${x}, phase=${f.phase}) - ` +
-        `heating a saturated node, or adding its own fluid to it, must raise its pressure`
+        `steam dP/dm=${steamPerKg} Pa/kg, gas dP/dm=${cushionPerKg} Pa/kg, ` +
+        `same-fluid dP/dm=${samePerKg} Pa/kg ` +
+        `(C=${C} J/K, cv2=${cv2} J/kg-K, N=${N} J/kg, h=${h} J/kg, N+h=${N + h} J/kg, ` +
+        `dPsat/dT=${dPsat} Pa/K, v_fg=${v_fg} m³/kg, m=${m} kg, n=${n} mol, ` +
+        `gas mass fraction=${(1 - m / Math.max(mTot, 1e-300)).toPrecision(4)}, ` +
+        `T=${T} K, x=${x}, phase=${f.phase}) - ` +
+        `heating a saturated node (dP/dU), or adding its own fluid to it ` +
+        `(same-fluid dP/dm), must raise its pressure. Note the steam and gas ` +
+        `pieces are a split of the latter and need not each be positive.`
       );
     }
     const out: TwoPhaseTangent = {
@@ -1975,10 +2130,32 @@ export class PressureSolver {
     const tangent = this.twoPhaseTangent(node);
     const perKgWater = blend * tangent.cushionPerKg;
     const perMoleGas = (R_GAS * T) / room;
-    if (!(perKgWater >= 0) || !(perMoleGas > 0) || !isFinite(perMoleGas)) {
+    // perKgWater is the GAS SHARE of the same-fluid injection response, not a
+    // response in its own right, so it is not required to be positive - only
+    // finite. The physical requirement is on the sum, steamPerKg +
+    // cushionPerKg, which the compliance loop checks on the combined c[i]
+    // after this cushion goes in (see the throw next to `answers mass with a
+    // pressure DROP`). This is the same mistake docs/otsg-dryout-tangent-
+    // failure.md §9.3 found in twoPhaseTangent, left standing here.
+    //
+    // The share is negative whenever heating the node GROWS its free volume,
+    // i.e. a_T = dV_free/dT > 0, because the gas partial pressure then falls
+    // with temperature. That is the ordinary state of a nearly-dry node: at
+    // high quality the vapour's specific volume contracts with temperature
+    // much faster than the liquid's expands (at 624 K, dv_g/dT = -1.9e-4
+    // against dv_f/dT = +1.3e-5 m³/kg-K), so dv/dT is negative and a_T
+    // positive. Requiring perKgWater >= 0 rejected exactly that and killed an
+    // Xe-100 SGTR in an MSIV body holding 29.7 kg of water at x = 0.9989 with
+    // a picomole of gas over it: cushion -1.8e-11 Pa/kg against steam
+    // +4.96e5, sum +4.96e5 - a node whose pressure response is as healthy as
+    // it gets, refused over a term 16 orders of magnitude below the answer.
+    if (!isFinite(perKgWater) || !(perMoleGas > 0) || !isFinite(perMoleGas)) {
       throw new Error(
         `[PressureSolver] Invalid gas cushion for '${node.id}': dP/dm_w=${perKgWater} Pa/kg, ` +
-        `dP/dn=${perMoleGas} Pa/mol (V_gas=${V_gas} m³, V_liq=${V_liq} m³, n=${n} mol, T=${T} K)`
+        `dP/dn=${perMoleGas} Pa/mol (V_gas=${V_gas} m³, V_liq=${V_liq} m³, n=${n} mol, T=${T} K) - ` +
+        `these must be finite and the gas stiffness positive. Note dP/dm_w is the gas ` +
+        `share of the same-fluid response and MAY be negative; only its sum with the ` +
+        `steam share must be positive, and the compliance loop checks that.`
       );
     }
     return {
@@ -2239,7 +2416,7 @@ export class PressureSolver {
     if (governorValve !== undefined && governorValve < 0.01) return 0;
 
     const A = conn.flowArea || 0.1;
-    const L = conn.length && conn.length > 0 ? conn.length : 10;
+    const L = connectionInertiaLength(conn);
 
     // Upstream density by current flow direction (total mass including NCG)
     const upstream = conn.massFlowRate >= 0 ? fromNode : toNode;
