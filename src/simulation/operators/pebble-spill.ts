@@ -1036,6 +1036,27 @@ export class PebbleSpillRateOperator implements RateOperator {
               wF * (dCore - dHeap) / heapFuel.mass;
           }
         });
+        // The fission products GO WITH THE KERNELS. Damage above is intensive
+        // and mixes; inventory is extensive and advects, so what leaves the
+        // core arrives in the shell. Without this the shell would release from
+        // a pool still booked on the core, which is how failing the particles
+        // in a hot heap used to free inventory that the cold core could then
+        // release at its own temperature.
+        const fpCore = fuel.fissionProducts;
+        const fpHeap = heapFuel.fissionProducts;
+        if (fpCore && fpHeap && fuel.mass > 0) {
+          const leaving = wF / fuel.mass;   // 1/s, the kernel fraction departing
+          const dN = leaving * fpCore.nobleGas;
+          const dV = leaving * fpCore.volatile;
+          addT(fuel.id, r => {
+            r.dFpNobleGas = (r.dFpNobleGas ?? 0) - dN;
+            r.dFpVolatile = (r.dFpVolatile ?? 0) - dV;
+          });
+          addT(heapFuel.id, r => {
+            r.dFpNobleGas = (r.dFpNobleGas ?? 0) + dN;
+            r.dFpVolatile = (r.dFpVolatile ?? 0) + dV;
+          });
+        }
       }
     }
 

@@ -6866,11 +6866,12 @@ function createPebbleSpillNodes(plantState: PlantState, state: SimulationState):
           latentHeatFusion: fuel.latentHeatFusion,
           // These particles age at the temperature THIS shell reaches, which
           // is not the core's once they are on the floor - so the shell needs
-          // its own damage integral. No INVENTORY here: the fission products
-          // stay booked on the core's kernel node and are shared out by oxide
-          // mass, and both consumers of `fissionProducts` skip a record with
-          // none (see FissionProductReleaseOperator and the decay-heat
-          // escape term), so this carries damage and nothing else.
+          // its own damage integral. It starts EMPTY of inventory and fills as
+          // pebbles arrive: PebbleSpillOperator advects the fission products
+          // out of the core with the kernels that carry them, and
+          // FissionProductReleaseOperator treats a record of its own as a
+          // ledger of its own, so a shell releases only what its own pebbles
+          // brought with them.
           ...(fuel.fissionProducts?.trisoDefectFraction !== undefined ? {
             fissionProducts: {
               nobleGas: 0,
