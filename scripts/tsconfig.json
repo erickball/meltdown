@@ -3,5 +3,7 @@
   "compilerOptions": {
     "types": ["node"]
   },
-  "include": ["**/*.ts"]
+  // vite.config.ts rides along: it is Node code (the bug-report sink writes
+  // files) and the root project only covers src, so nothing else checks it.
+  "include": ["**/*.ts", "../vite.config.ts"]
 }

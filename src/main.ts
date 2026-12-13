@@ -89,7 +89,7 @@ import { ConstructionManager } from './construction/construction-manager';
 import { ConnectionDialog, ConnectionConfig, ConnectionEditResult } from './construction/connection-dialog';
 import { estimatePlantComponentCost, formatCost } from './construction/cost-estimation';
 import { JackManager } from './jack/jack-manager';
-import { executeJackTool, fileCarReport } from './jack/jack-tools-exec';
+import { executeJackTool, fileCarReport, carSavesToFile } from './jack/jack-tools-exec';
 import { refreshLivePlots, getOpenPlotInputs, restorePlots } from './jack/jack-history';
 import { closeAllPlots, getPlotDrawnWindow } from './jack/jack-plot';
 import { saveHistoryRecord, loadHistoryRecord, deleteHistoryRecord } from './game/history-store';
@@ -601,10 +601,14 @@ function init() {
         <p style="color: #888; margin: 0 0 15px 0; font-size: 11px;">Use the history controls (⏮ ⏭) to go back to a stable state, or reduce simulation speed.</p>
         <div style="display: flex; gap: 10px;">
           ${btn('error-dialog-close', 'OK', 'Dismiss this message')}
-          ${btn('error-dialog-report', 'File bug report',
-                'Send this error to the developers, together with your plant and the ' +
-                'simulation history, so they can reproduce it. You see the whole report ' +
-                'and approve it before anything leaves your machine.')}
+          ${btn('error-dialog-report', carSavesToFile() ? 'Save bug report' : 'File bug report',
+                carSavesToFile()
+                  ? 'Write this error to a file in the repo (cars/), together with your plant, ' +
+                    'the simulation state and the rewind history, so it can be reproduced ' +
+                    'headless. Nothing is sent anywhere.'
+                  : 'Send this error to the developers, together with your plant and the ' +
+                    'simulation history, so they can reproduce it. You see the whole report ' +
+                    'and approve it before anything leaves your machine.')}
         </div>
       `;
       const closeBtn = dialog.querySelector<HTMLButtonElement>('#error-dialog-close');
@@ -618,11 +622,14 @@ function init() {
     // the error, the plant and the history, which is most of the value.
     const showCompose = () => {
       dialog.innerHTML = `
-        <h3 style="color: #f88; margin: 0 0 10px 0;">File a bug report</h3>
+        <h3 style="color: #f88; margin: 0 0 10px 0;">${carSavesToFile() ? 'Save a bug report' : 'File a bug report'}</h3>
         <p style="color: #ddd; margin: 0 0 12px 0; font-size: 12px;">
-          The error text, your plant design and the simulation history travel with this report.
-          The next screen shows you everything that would be sent, and nothing goes out until
-          you approve it there.
+          ${carSavesToFile()
+            ? 'The error text, your plant design, the simulation state and the rewind history ' +
+              'are written to a folder under <code>cars/</code> in the repo. Nothing is sent anywhere.'
+            : 'The error text, your plant design and the simulation history travel with this report. ' +
+              'The next screen shows you everything that would be sent, and nothing goes out until ' +
+              'you approve it there.'}
         </p>
         <label for="error-dialog-note" style="color: #bbb; display: block; font-size: 11px; margin: 0 0 4px 0;">
           What were you doing when this happened? (optional)
@@ -633,7 +640,9 @@ function init() {
                  border: 1px solid #a66; border-radius: 4px; padding: 6px;
                  font-family: inherit; font-size: 12px; resize: vertical;"></textarea>
         <div style="display: flex; gap: 10px; margin-top: 12px;">
-          ${btn('error-dialog-send', 'Send report', 'Build the report and show it to you for approval')}
+          ${carSavesToFile()
+            ? btn('error-dialog-send', 'Save report', 'Pack the plant, the state and the history, and write them to cars/')
+            : btn('error-dialog-send', 'Send report', 'Build the report and show it to you for approval')}
           ${btn('error-dialog-back', 'Cancel', 'Go back without reporting anything')}
         </div>
         <p id="error-dialog-status" style="color: #888; font-size: 11px; margin: 10px 0 0 0;"></p>
@@ -656,6 +665,12 @@ function init() {
           } else if (result.status === 'filed') {
             showNotification(
               `Bug report filed${result.carId ? ` (${result.carId})` : ''} - thank you.`, 'info', 10000);
+          } else if (result.status === 'saved') {
+            // The folder is the point of this path, so it stays up long
+            // enough to read and names the command that replays it.
+            showNotification(
+              `Bug report saved to ${result.carId}/ - replay it with ` +
+              `npx tsx scripts/repro-car.ts ${result.carId} --from 0`, 'info', 30000);
           } else if (result.status === 'parked') {
             showNotification(result.note, 'warning', 20000);
           }
