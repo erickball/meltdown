@@ -421,9 +421,8 @@ export interface LuFactor {
   /** Scratch for the numeric phase - part of the reusable workspace */
   wRow: Float64Array;
   wCol: Float64Array;
-  /** Scratch for the solve, so a solve allocates nothing */
+  /** Scratch for the forward/diagonal/backward sweeps */
   y: Float64Array;
-  x: Float64Array;
 }
 
 /**
@@ -446,7 +445,6 @@ export function createLuWorkspace(symbolic: SpdSymbolic): LuFactor {
     wRow: new Float64Array(symbolic.n),
     wCol: new Float64Array(symbolic.n),
     y: new Float64Array(symbolic.n),
-    x: new Float64Array(symbolic.n),
   };
 }
 
@@ -561,9 +559,13 @@ export function factorizeLuInto(
 /**
  * Solve with an LU factorization. `b` is not modified.
  *
- * Writes into the factor's own scratch, so repeated solves allocate nothing.
- * The returned array is that scratch - copy it if it must outlive the next
- * solve on the same factor.
+ * Returns a FRESH array, exactly as the dense elimination it replaces does.
+ * An earlier version returned the factor's own scratch to save the
+ * allocation, which forced every caller to copy it defensively - and the copy
+ * measured 2.05 us against 2.32 us for all the arithmetic put together, which
+ * is to say the saving cost more than it saved. The permutation sweep below
+ * has to write somewhere anyway; writing into a new array costs one
+ * allocation and no copy.
  */
 export function solveLuFactor(factor: LuFactor, b: Float64Array): Float64Array {
   const { symbolic, Lx, Ux, D, y } = factor;
@@ -585,7 +587,7 @@ export function solveLuFactor(factor: LuFactor, b: Float64Array): Float64Array {
     y[j] = sum / D[j];
   }
 
-  const x = factor.x;
+  const x = new Float64Array(n);
   for (let j = 0; j < n; j++) x[perm[j]] = y[j];
   return x;
 }
