@@ -16,6 +16,17 @@
  * coefficient the model is actually using; beside it the gas film on the same
  * metal, so the two halves of the series resistance are side by side.
  *
+ * `Q` AND `sumQ` ARE THE DUTY PASS'S OWN NUMBERS, NOT DELIVERED HEAT. Q2 in
+ * particular is a CANDIDATE: otsgRate hands it to the pinned/free arm
+ * relaxation as q0 and subtracts a `notRelaxed` share before anything reaches
+ * the wall nodes, so the boiling row runs well above what the steam side can
+ * carry and sumQ with it - a settled bundle passing 103 MW of enthalpy rise
+ * reports sumQ near 119 MW. That is this diagnostic showing the closure's
+ * input, not an energy imbalance in the plant. To check the balance, difference
+ * the steam enthalpy against the feed and compare with reactor power; do not
+ * read it off sumQ. The economizer and superheat rows are much closer to their
+ * delivered values, but are still pre-relaxation.
+ *
  * READ `dT` AND `hTube` WITH CARE on a section whose wall ramps. `Tw` is the
  * area-weighted mean of the metal zones the section lies under; `Tf` is the
  * section's own mean temperature, which comes off its mean ENERGY. Those are
