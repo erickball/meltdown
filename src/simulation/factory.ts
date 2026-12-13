@@ -7675,6 +7675,7 @@ function initializeBurstStates(
         : ratedWallBurst;
       let wallIsRebar = false;
       let burstFace: string | undefined;
+      let neighbourFaces: BurstState['neighbourFaces'];
       if (component.type === 'building') {
         // Its steel at ultimate, in the form it is built in (rebar or plate),
         // and WHICH FACE gives way first - on a structure whose faces differ
@@ -7709,14 +7710,37 @@ function initializeBurstStates(
         const first = buildingBurstFace(spec, walls, strengthFactor);
         burstPressure = first.pressure;
         burstFace = first.face;
+        // The slab above this room, judged on the DIFFERENCE across it rather
+        // than against the outdoors, and declared only by the room below so a
+        // pair do not each fail half of it. Its threshold is the same panel
+        // calculation as any face, on the slab's own thickness over the
+        // building's plan - which is the span a floor slab actually has.
+        if (burstRoom?.slabAbove && burstRoom.slabAbove.thickness > 0) {
+          const plan = buildingSpecOf(component);
+          const slabOnly = buildingBurstFace(
+            { ...plan, height: burstRoom.height, internalFaces: ['north', 'south', 'east', 'west'] },
+            { ...walls, roof: burstRoom.slabAbove.thickness },
+            strengthFactor);
+          const above = buildingRoomsOf(component)
+            .find(r => r.index === burstRoom.slabAbove!.neighbourIndex)!;
+          neighbourFaces = [{
+            name: 'ceiling slab',
+            neighbourNodeId: `${compId}${above.suffix}`,
+            threshold: slabOnly.pressure,
+            area: (plan.shape === 'rectangle')
+              ? (plan.width ?? 40) * (plan.length ?? 40)
+              : Math.PI * ((plan.diameter ?? 40) / 2) ** 2,
+          }];
+        }
         if (spec.faceThickness || (burstRoom && burstRoom.suffix)) {
           console.log(
             `[Factory] ${simNodeId}: its ${burstFace} is the face that goes first, at ` +
             `${(burstPressure / 1e5).toFixed(2)} bar gauge ` +
             `(${(burstPressure / 6894.76).toFixed(0)} psig)` +
-            (burstRoom?.slabAbove
-              ? ` - its ceiling is a shared slab and is NOT checked: a slab fails on the ` +
-                `difference across it, which the burst check cannot yet judge`
+            (neighbourFaces
+              ? `; its ${burstFace === 'roof' ? '' : ''}ceiling slab goes at ` +
+                `${(neighbourFaces[0].threshold / 1e5).toFixed(2)} bar ACROSS it ` +
+                `(${(neighbourFaces[0].threshold / 6894.76).toFixed(0)} psi)`
               : ''));
         }
         // Which hot-strength curve this wall weakens along: reinforcing bar
@@ -7775,6 +7799,7 @@ function initializeBurstStates(
         material,
         ...(wallIsRebar ? { wallIsRebar: true } : {}),
         ...(burstFace ? { burstFace } : {}),
+        ...(neighbourFaces ? { neighbourFaces } : {}),
         isBurst: false,
         currentBreakFraction: 0,
         breakSizeSeed: simulationRandom() * 10000,
