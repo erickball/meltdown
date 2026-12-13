@@ -6761,7 +6761,12 @@ function createPebbleSpillNodes(plantState: PlantState, state: SimulationState):
     while (comp?.containedBy) {
       const container = plantState.components.get(comp.containedBy) as any;
       if (!container) break;
-      const regionId = container.simNodeId || container.id;
+      // The ROOM the thing inside it stands in, not the container's primary
+      // node - which for a building divided by floors is its bottom room.
+      // Pebbles land in the room the vessel is in, and a heap built in the
+      // wrong one makes PebbleSpill refuse the stage: it drains into the
+      // cavity and finds a heap only in the ground level compartment.
+      const regionId = containerNodeIdFor(comp, container, state);
       if (!state.flowNodes.has(regionId)) break;
       regions.push(regionId);
       if (container.type !== 'reactorVessel' && container.type !== 'vessel') break;
@@ -7717,8 +7722,18 @@ function initializeBurstStates(
         // building's plan - which is the span a floor slab actually has.
         if (burstRoom?.slabAbove && burstRoom.slabAbove.thickness > 0) {
           const plan = buildingSpecOf(component);
+          // The slab's thickness has to go through faceThickness.roof, not
+          // through walls.roof: a declared face thickness WINS over the
+          // fallback, so a building that names its roof would otherwise have
+          // every one of its slabs judged as that roof. (It did - all three
+          // Xe-100 slabs read 0.914 m, the cavity ceiling's figure.)
           const slabOnly = buildingBurstFace(
-            { ...plan, height: burstRoom.height, internalFaces: ['north', 'south', 'east', 'west'] },
+            {
+              ...plan,
+              height: burstRoom.height,
+              faceThickness: { ...plan.faceThickness, roof: burstRoom.slabAbove.thickness },
+              internalFaces: ['north', 'south', 'east', 'west'],
+            },
             { ...walls, roof: burstRoom.slabAbove.thickness },
             strengthFactor);
           const above = buildingRoomsOf(component)

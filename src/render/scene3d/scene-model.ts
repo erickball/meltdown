@@ -31,6 +31,7 @@ import type {
 import { connectionDrawElevation, radiantRingOf, waterBodyOf } from '../../types';
 import type { TerrainSpec } from '../../terrain-types';
 import { terrainHeightAt, buildTerrainModel, cellCenter as terrainCellCenter } from '../../simulation/terrain';
+import { buildingRooms } from '../../simulation/building-rooms';
 import {
   hxBundleCount, hxTubeNodeId, helicalTubeBank, hxTubeLengthFactor, COIL_R_IN, COIL_R_OUT,
 } from '../../simulation/hx-bundles';
@@ -95,6 +96,22 @@ function add(ctx: Ctx, part: Part3D, body: boolean): Part3D {
 }
 
 function nodeId(c: PlantComponent): string {
+  // A building divided by floors has no node of its own - it is one per room -
+  // so colour its shell by the BOTTOM room, derived the same way the factory
+  // derives it. Deriving rather than reading simNodeId matters: the scene is
+  // often built before the factory has run and set it, and a stale `bui-rx`
+  // then resolves against nothing (which is how this was found - a 3D part
+  // with a colour source naming a node the simulation does not have).
+  if (c.type === 'building') {
+    const rooms = buildingRooms({
+      elevation: getComponentElevation(c),
+      height: (c as { height?: number }).height ?? 0,
+      floors: (c as { floors?: number[] }).floors,
+      floorThickness: (c as { floorThickness?: number[] }).floorThickness,
+      label: c.label || c.id,
+    });
+    if (rooms.length > 1) return `${c.id}${rooms[0].suffix}`;
+  }
   return c.simNodeId || c.id;
 }
 

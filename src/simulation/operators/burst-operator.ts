@@ -526,6 +526,11 @@ export class BurstCheckOperator implements ConstraintOperator {
             massFlowRate: 0,
             isBreakConnection: true,
             burstSourceNodeId: burstState.nodeId,
+            // A break connection is priced as an orifice and the flow solve
+            // requires the coefficient - without it ExchangeFlow refuses the
+            // stage rather than guessing one, which is how this was found.
+            breakDischargeCoeff: config.breakDischargeCoeff,
+            breakFraction: 1,
           });
         }
         if (!newState.pendingEvents) newState.pendingEvents = [];
