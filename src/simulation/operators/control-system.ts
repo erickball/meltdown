@@ -33,7 +33,9 @@ import { ConstraintOperator } from '../rk45-solver';
 import { cloneSimulationState } from '../solver';
 import { saturationPressure } from '../water-properties';
 import { nodeGasVolume } from '../mixture-properties';
-import { evaluateOtsgSections } from './otsg-operator';
+import { evaluateOtsgSections, otsgMetalZones } from './otsg-operator';
+import { otsgZoneOverlaps } from '../otsg';
+import { nodeHeatCapacity } from './rate-operators';
 import {
   nodeLiquidDensity,
   calculateLiquidLevelWithObstructions,
@@ -723,6 +725,28 @@ export class ControlSystemOperator implements ConstraintOperator {
         // c_p comes off the section's own isobar where there is one, so it is
         // the real property rather than a scale; the constant below is only
         // reached when there is no superheat section at all.
+        //
+        // BUT THE STEAM'S OWN MASS IS NOT WHAT RESISTS THE CHANGE. The outlet
+        // temperature is not a free state - it is the last point of a stream
+        // MARCHED OVER THE METAL (marchSteamStreams walks pin.zoneTemps), so
+        // moving the outlet means moving the wall it is marched over, and the
+        // heat capacity that has to be shifted is the metal's. The tube metal
+        // under the superheat section outweighs the steam standing in it by
+        // one to two orders of magnitude - on the Xe-100 about 29 t of Alloy
+        // 800H per bundle against a few tens of kilograms of steam - so using
+        // the steam alone overstated this process gain by that same factor,
+        // and SIMC's Kc = 1/(k'*lambda) then made the controller that much too
+        // gentle. Measured: the model's k' claimed 9 K/s per kg/s of feed
+        // where the plant delivered about 0.005, and the Xe-100's feed loop
+        // took eighty minutes of plant time to retrim its steam temperature
+        // after the operating point moved, at 2 K per 200 s against a
+        // 38 K error, with its output nowhere near a rate limit.
+        //
+        // So the denominator is the SERIES heat capacity the outlet sits
+        // behind: the steam's, plus the metal's under the same section. Both,
+        // not the larger - they are in series along the same heat path, and at
+        // the two extremes (a bundle with heavy tubes, a bundle with almost
+        // none) the sum reduces to whichever is real.
         const node = this.getNode(state, targetId, ctl.id, 'sensor');
         const { ev } = evaluateOtsgSections(state, targetId, node);
         const hfg = Math.max(1, ev.sat.h_g - ev.sat.h_f);
@@ -740,13 +764,34 @@ export class ControlSystemOperator implements ConstraintOperator {
         // so the tube's whole inventory is the honest scale: it keeps the gain
         // finite and the loop tunable through a transient that loses
         // superheat, instead of dividing by a vanishing mass.
-        const mass = ev.sections[2].mass > 0 ? ev.sections[2].mass : node.fluid.mass;
+        const hasSuperheat = ev.sections[2].mass > 0;
+        const mass = hasSuperheat ? ev.sections[2].mass : node.fluid.mass;
         if (!(mass > 0)) {
           throw new Error(
             `[ControlSystem] '${ctl.id}': tube '${targetId}' holds no water, so its steam ` +
             `outlet temperature has no heat capacity to respond with.`);
         }
-        return hfg / (mass * cp);
+        // The metal under the same span. With a superheat section that is the
+        // zones it covers, by overlap; with none it is the whole bundle, to
+        // match the inventory fallback above rather than collapsing to zero
+        // just as the water term falls back to its widest scale.
+        const zones = otsgMetalZones(state, node);
+        let CMetal = 0;
+        if (zones.length > 0) {
+          if (hasSuperheat) {
+            const ov = otsgZoneOverlaps([
+              ev.sections[0].lengthFrac, ev.sections[1].lengthFrac, ev.sections[2].lengthFrac,
+            ], zones.length);
+            for (let k = 0; k < zones.length; k++) {
+              // Overlaps are lengths on the normalised axis and a zone is
+              // 1/nZones of it, so this is the zone's share under section 3.
+              CMetal += nodeHeatCapacity(zones[k]) * ov[k][2] * zones.length;
+            }
+          } else {
+            for (const z of zones) CMetal += nodeHeatCapacity(z);
+          }
+        }
+        return hfg / (mass * cp + CMetal);
       }
       case 'otsg-superheat-fraction': {
         // A kilogram of feed the boiler is not evaporating accumulates as
