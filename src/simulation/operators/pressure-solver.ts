@@ -2054,10 +2054,32 @@ export class PressureSolver {
     const tangent = this.twoPhaseTangent(node);
     const perKgWater = blend * tangent.cushionPerKg;
     const perMoleGas = (R_GAS * T) / room;
-    if (!(perKgWater >= 0) || !(perMoleGas > 0) || !isFinite(perMoleGas)) {
+    // perKgWater is the GAS SHARE of the same-fluid injection response, not a
+    // response in its own right, so it is not required to be positive - only
+    // finite. The physical requirement is on the sum, steamPerKg +
+    // cushionPerKg, which the compliance loop checks on the combined c[i]
+    // after this cushion goes in (see the throw next to `answers mass with a
+    // pressure DROP`). This is the same mistake docs/otsg-dryout-tangent-
+    // failure.md §9.3 found in twoPhaseTangent, left standing here.
+    //
+    // The share is negative whenever heating the node GROWS its free volume,
+    // i.e. a_T = dV_free/dT > 0, because the gas partial pressure then falls
+    // with temperature. That is the ordinary state of a nearly-dry node: at
+    // high quality the vapour's specific volume contracts with temperature
+    // much faster than the liquid's expands (at 624 K, dv_g/dT = -1.9e-4
+    // against dv_f/dT = +1.3e-5 m³/kg-K), so dv/dT is negative and a_T
+    // positive. Requiring perKgWater >= 0 rejected exactly that and killed an
+    // Xe-100 SGTR in an MSIV body holding 29.7 kg of water at x = 0.9989 with
+    // a picomole of gas over it: cushion -1.8e-11 Pa/kg against steam
+    // +4.96e5, sum +4.96e5 - a node whose pressure response is as healthy as
+    // it gets, refused over a term 16 orders of magnitude below the answer.
+    if (!isFinite(perKgWater) || !(perMoleGas > 0) || !isFinite(perMoleGas)) {
       throw new Error(
         `[PressureSolver] Invalid gas cushion for '${node.id}': dP/dm_w=${perKgWater} Pa/kg, ` +
-        `dP/dn=${perMoleGas} Pa/mol (V_gas=${V_gas} m³, V_liq=${V_liq} m³, n=${n} mol, T=${T} K)`
+        `dP/dn=${perMoleGas} Pa/mol (V_gas=${V_gas} m³, V_liq=${V_liq} m³, n=${n} mol, T=${T} K) - ` +
+        `these must be finite and the gas stiffness positive. Note dP/dm_w is the gas ` +
+        `share of the same-fluid response and MAY be negative; only its sum with the ` +
+        `steam share must be positive, and the compliance loop checks that.`
       );
     }
     return {

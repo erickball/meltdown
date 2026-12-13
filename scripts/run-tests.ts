@@ -35,6 +35,7 @@ const TESTS: TestDef[] = [
   { file: 'scripts/check-accumulate-rates.ts', fast: true },
   { file: 'scripts/test-hx-geometry.ts', fast: true },
   { file: 'scripts/test-flow-physics.ts', fast: true },
+  { file: 'scripts/test-gas-cushion-tangent.ts', fast: true },
   { file: 'scripts/test-replay-seek.ts', fast: true },
   { file: 'scripts/test-history-epochs.ts', fast: true },
   { file: 'scripts/test-history-bundle.ts', fast: true },
