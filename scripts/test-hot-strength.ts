@@ -527,8 +527,13 @@ console.log('\nPER-FACE BUILDING THICKNESS');
 
   // Uniform: the fallback wall and roof are used, and the answer is unchanged
   const uniform = buildingBurstFace(base, walls(2.0, 2.0), 1);
-  check(uniform.pressure > 4e5, 'a uniform cavity on thick walls holds several bar',
+  check(uniform.pressure > 1e5, 'a uniform cavity on thick walls holds more than a bar',
     `${(uniform.pressure / 1e5).toFixed(2)} bar, face ${uniform.face}`);
+  check(uniform.mode === 'shear',
+    'and gives way in SHEAR at its supports, not in bending - at 2 m over a 20 m ' +
+    'span it is a deep member, and shear capacity grows only linearly with thickness ' +
+    'where flexure grows as its square',
+    `got ${uniform.mode}`);
 
   // Now the case this exists for: a thin ceiling slab over thick shielding
   // walls, and the walls not all alike either. The THIN face must govern, and
@@ -540,8 +545,9 @@ console.log('\nPER-FACE BUILDING THICKNESS');
   const first = buildingBurstFace(stepped, walls(2.0, 2.0), 1);
   check(first.face === 'roof', 'the thin ceiling is the face that goes, not a wall',
     `got ${first.face}`);
-  check(first.pressure < uniform.pressure / 3,
-    'and it holds a fraction of what the averaged wall claimed',
+  check(first.pressure < 0.6 * uniform.pressure,
+    'and it holds a fraction of what the averaged wall claimed - roughly the ' +
+    'thickness ratio, since shear is linear in thickness where flexure was quadratic',
     `${(first.pressure / 1e5).toFixed(2)} vs ${(uniform.pressure / 1e5).toFixed(2)} bar`);
 
   // A face left out falls back, so nothing has to be filled in. With the
@@ -567,15 +573,58 @@ console.log('\nPER-FACE BUILDING THICKNESS');
       `thinning the ${face} face cannot strengthen the building`);
   }
 
-  // Past the quarter-span limit the plate formulas do not hold: refuse loudly.
-  // A quarter of this cube's 20 m span is 5 m, so 9 m is well past it.
-  let threw = '';
-  try {
-    buildingBurstFace({ ...base, faceThickness: { roof: 9 } }, walls(2.0, 2.0), 1);
-  } catch (e) { threw = (e as Error).message; }
-  check(threw.includes('quarter-span'),
-    'a face thicker than a quarter of its span is refused, not guessed at',
-    threw.slice(0, 60));
+  // Past the quarter-span limit the plate formulas do not hold - and the
+  // answer is now SHEAR rather than a refusal. A quarter of this cube's 20 m
+  // span is 5 m, so a 9 m face is well past it, and used to throw.
+  {
+    const deep = buildingBurstFace({ ...base, faceThickness: { roof: 9 } }, walls(2.0, 2.0), 1);
+    check(deep.pressure > 0 && isFinite(deep.pressure),
+      'a face thicker than a quarter of its span gets an answer, not a refusal',
+      `${(deep.pressure / 1e5).toFixed(2)} bar`);
+    check(deep.mode === 'shear',
+      'and that answer is shear-governed, which is what a deep member does');
+  }
+
+  // The crossover has to be smooth: no step where the governing mechanism
+  // changes hands, or a wall a millimetre thicker could be weaker. Sweep the
+  // thickness through the crossover and require the capacity to rise
+  // monotonically and continuously.
+  {
+    // Stepped MULTIPLICATIVELY, because the two regimes have different powers:
+    // flexure goes as t^2 and shear as t, so a fixed step in metres is a huge
+    // relative step at the thin end and would look like a jump when it is only
+    // a steep curve. A 2% step in thickness can raise capacity by at most 2%
+    // squared in the worst (flexural) regime, so anything past 5% is a genuine
+    // discontinuity.
+    let worst = '';
+    let prev = 0;
+    for (let t = 0.05; t <= 6; t *= 1.02) {
+      const p = buildingBurstFace(
+        { ...base, faceThickness: { north: t, south: t, east: t, west: t, roof: t } },
+        walls(t, t), 1).pressure;
+      if (p < prev - 1e-6) { worst = `a ${t.toFixed(3)} m wall is weaker than the one below it`; break; }
+      if (prev > 0 && p > prev * 1.05) {
+        worst = `a step at ${t.toFixed(3)} m: ${prev.toFixed(0)} -> ${p.toFixed(0)} Pa`;
+        break;
+      }
+      prev = p;
+    }
+    check(worst === '', 'capacity rises smoothly and monotonically across the crossover', worst);
+  }
+
+  // Shear must scale the way the mechanism says: linearly with thickness, and
+  // inversely with span. Both are the load path, not a fit.
+  {
+    const at = (t: number, side: number) => buildingBurstFace(
+      { ...base, width: side, length: side, faceThickness: { roof: t } },
+      walls(t, t), 1).pressure;
+    check(Math.abs(at(2, 20) / at(1, 20) - 2) < 0.02,
+      'doubling a sheared face\'s thickness doubles what it holds',
+      `ratio ${(at(2, 20) / at(1, 20)).toFixed(3)}`);
+    check(Math.abs(at(1, 10) / at(1, 20) - 2) < 0.02,
+      'and halving its span doubles it too',
+      `ratio ${(at(1, 10) / at(1, 20)).toFixed(3)}`);
+  }
 }
 
 console.log('\nWALL SEGMENTATION THROUGH THICKNESS');

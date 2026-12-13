@@ -403,6 +403,64 @@ function rectangleFaces(
   ] as Array<{ name: string; panel: Panel; has: number }>).filter(f => !internal.has(f.name));
 }
 
+/**
+ * Concrete's compressive strength (Pa). GENERIC - 4000 psi (27.6 MPa) is the
+ * ordinary structural grade and the usual default when a drawing does not say;
+ * safety-related nuclear concrete is often specified at 5000 psi, so this is
+ * the conservative end. It enters only through the shear capacity below.
+ *
+ * This is the FIRST place in the building model where concrete carries
+ * anything. Everywhere else the premise holds that it takes no tension and
+ * the rebar carries all of it - which is right for flexure and membrane
+ * action. Shear is different: it is resisted by aggregate interlock and the
+ * uncracked compression zone, i.e. by the concrete, and a wall with no
+ * stirrups through its thickness has nothing else to resist it with. Shield
+ * walls do not have stirrups.
+ */
+const CONCRETE_COMPRESSIVE_STRENGTH = 27.6e6;  // Pa (4000 psi)
+
+/**
+ * The pressure (Pa) at which a panel fails in SHEAR at its supports, rather
+ * than in bending across its span.
+ *
+ * Why this exists. Flexural capacity grows as the SQUARE of thickness and
+ * shear capacity only linearly, so a wall thick enough relative to its span
+ * stops being a plate in bending and becomes a deep member that punches
+ * through at its edges. Roark's flat-plate formulas assume the opposite -
+ * thin plate, transverse shear negligible - and the model used to refuse any
+ * face thicker than a quarter of its own span rather than report a number
+ * from outside their range. That refusal blocked real geometry: a 4.95 m tall
+ * compartment with a 2.59 m wall, which is an ordinary thing for a shielding
+ * structure to be.
+ *
+ * Taking the smaller of the two capacities replaces the refusal with an
+ * answer, and does it without a threshold: both are smooth in thickness and
+ * span, flexure overtakes shear from below as the wall thins, and whichever
+ * is smaller is the one that governs. Nothing switches at a boundary.
+ *
+ *   demand    V = P b / 2 per unit width, the reaction at an edge of a
+ *             one-way strip. For a two-way panel the load sheds to four
+ *             edges and the real reaction is 0.42 - 0.50 P b depending on the
+ *             aspect ratio (Roark), so this is the long-panel value and
+ *             slightly conservative for a square one.
+ *   capacity  ACI 318 one-way shear with no stirrups, V_c = 0.17 sqrt(f'c)
+ *             b_w d, on an effective depth d = 0.9 t.
+ *
+ * For a steel-plate wall the mechanism is the plate's own shear yield rather
+ * than concrete's, so it takes 0.6 sigma (von Mises) over the steel's share
+ * of the thickness.
+ */
+function panelShearPressure(
+  panel: Panel, thickness: number, f: number, basis: SteelBasis
+): number {
+  const perUnitWidth = basis.plate
+    // Steel shear yield over the plate's own thickness
+    ? 0.6 * basis.S * f * thickness
+    // ACI 318: V_c = 0.17 sqrt(f'c) b_w d, d = 0.9 t, per metre of width
+    : 0.17 * Math.sqrt(CONCRETE_COMPRESSIVE_STRENGTH * 1e-6) * 1e6 * 0.9 * thickness;
+  return 2 * perUnitWidth / panel.b;
+}
+
 /** Panel thickness (m) for pressure P (Pa) on the steel basis given:
  *  N/(phiN S t) + M/(k S t^2) = 1 with the steel in two face layers. */
 function panelThickness(panel: Panel, P: number, f: number, basis: SteelBasis): number {
@@ -577,7 +635,7 @@ export function buildingBurstPressure(spec: BuildingSpec, walls: BuildingWalls, 
  */
 export function buildingBurstFace(
   spec: BuildingSpec, walls: BuildingWalls, strengthFactor: number
-): { pressure: number; face: string } {
+): { pressure: number; face: string; mode: 'flexure' | 'shear' | 'membrane' } {
   const f = checkSteel(spec);
   const u = steelBasis(spec, true);
   const sigma = u.S * strengthFactor;
@@ -594,28 +652,19 @@ export function buildingBurstFace(
       ? 2 * sigma * (f * tDome) / (R + f * tDome)
       : f * sigma * tDome / R;
     return shell <= dome
-      ? { pressure: shell, face: 'shell' }
-      : { pressure: dome, face: 'dome' };
+      ? { pressure: shell, face: 'shell', mode: 'membrane' }
+      : { pressure: dome, face: 'dome', mode: 'membrane' };
   }
-  // A face thicker than a quarter of its own short span is outside the flat
-  // plate formulas, so refuse it rather than report a number the model cannot
-  // stand behind (the same limit maxBuildingDesignPressureBar enforces).
   for (const face of rectangleFaces(spec, 1, walls.wall, walls.roof)) {
     if (!(face.has > 0)) {
       throw new Error(
         `[WallSizing] building '${spec.label ?? '?'}': face '${face.name}' has ` +
         `thickness ${face.has} - a face with no thickness carries nothing.`);
     }
-    if (face.has > face.panel.b / 4) {
-      throw new Error(
-        `[WallSizing] building '${spec.label ?? '?'}': its '${face.name}' face is ` +
-        `${face.has.toFixed(3)} m thick over a ${face.panel.b.toFixed(3)} m span, past the ` +
-        `${(face.panel.b / 4).toFixed(3)} m quarter-span limit where the flat plate formulas ` +
-        `stop applying. Thin the face, or make the building bigger.`);
-    }
   }
   const basis = { ...u, S: sigma };
-  // Which face needs more thickness than it has, at pressure P
+  // Which face needs more thickness than it has, at pressure P - the FLEXURAL
+  // criterion, across the span
   const firstToFail = (P: number): string | undefined => {
     for (const face of rectangleFaces(spec, P, walls.wall, walls.roof)) {
       if (panelThickness(face.panel, P, f, basis) > face.has) return face.name;
@@ -627,8 +676,24 @@ export function buildingBurstFace(
     const mid = 0.5 * (lo + hi);
     if (firstToFail(mid) !== undefined) hi = mid; else lo = mid;
   }
+  // ...and the SHEAR criterion, at the supports. A panel gives way by
+  // whichever comes first, so the building's capacity is the smaller of the
+  // two over all its faces. This is what lets a wall thicker than a quarter
+  // of its span have an answer at all: past that ratio the flexural number is
+  // outside the thin-plate formulas' range, and shear - which grows only
+  // linearly with thickness - has already overtaken it and is the one
+  // reported. Nothing switches at a boundary; the minimum just changes hands.
+  let shearest = Infinity;
+  let shearFace = '';
+  for (const face of rectangleFaces(spec, 1, walls.wall, walls.roof)) {
+    const p = panelShearPressure(face.panel, face.has, f, basis);
+    if (p < shearest) { shearest = p; shearFace = face.name; }
+  }
   // Name the face just above the crossing, where exactly one has given way
-  return { pressure: lo, face: firstToFail(hi) ?? 'wall' };
+  const flexuralFace = firstToFail(hi) ?? 'wall';
+  return shearest < lo
+    ? { pressure: shearest, face: shearFace, mode: 'shear' }
+    : { pressure: lo, face: flexuralFace, mode: 'flexure' };
 }
 
 /**

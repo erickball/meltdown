@@ -10,6 +10,7 @@
 import {
   analyzeSpdPattern, factorizeSpdFromDense, solveSpdFactor,
   spdPatternFromDense, solveSpdDense,
+  factorizeLuFromDense, solveLuFactor,
 } from '../src/simulation/sparse-spd';
 
 let failures = 0;
@@ -317,6 +318,114 @@ console.log('\n--- Reuse: one analysis, many factorizations -------------------'
     worst = Math.max(worst, maxRelDiff(sparse, dense));
   }
   check('10 right-hand sides, one factorization', worst, 0, 1e-9);
+}
+
+console.log('\n--- Unsymmetric values, symmetric pattern (the implicit system) --');
+/**
+ * Assemble the way solveImplicit does: each connection adds w_i*D to row i's
+ * diagonal and -w_i*D to its off-diagonal, with a DIFFERENT weight per row.
+ * The values are then unsymmetric while the pattern is not, and every row is
+ * dominant with the compliance to spare.
+ */
+function assembleWeighted(
+  n: number, edges: Array<[number, number]>, seed: number, weightLo = 0.2, weightHi = 2.0
+) {
+  const rand = rng(seed);
+  const M = new Float64Array(n * n);
+  for (let i = 0; i < n; i++) M[i * n + i] = 0.1 + 10 * rand();
+  for (const [i, j] of edges) {
+    const D = 0.01 + 100 * rand();
+    const wi = weightLo + (weightHi - weightLo) * rand();
+    const wj = weightLo + (weightHi - weightLo) * rand();
+    M[i * n + i] += wi * D; M[i * n + j] -= wi * D;
+    M[j * n + j] += wj * D; M[j * n + i] -= wj * D;
+  }
+  const b = new Float64Array(n);
+  for (let i = 0; i < n; i++) b[i] = (rand() - 0.5) * 1000;
+  return { M, b };
+}
+
+{
+  let worstDiff = 0, worstResidual = 0, asymmetry = 0;
+  for (const n of [1, 2, 5, 17, 60, 140]) {
+    const edges = plantLikeEdges(n, Math.floor(n / 8), 909 + n);
+    const { M, b } = assembleWeighted(n, edges, 313 + n);
+    // Confirm the fixture really is unsymmetric, or the test proves nothing
+    for (let i = 0; i < n; i++) {
+      for (let j = i + 1; j < n; j++) {
+        const a = M[i * n + j], c = M[j * n + i];
+        if (a !== 0 || c !== 0) {
+          asymmetry = Math.max(asymmetry, Math.abs(a - c) / Math.max(Math.abs(a), Math.abs(c)));
+        }
+      }
+    }
+    const sym = analyzeSpdPattern(n, edges.map(e => e[0]), edges.map(e => e[1]));
+    const sparse = solveLuFactor(factorizeLuFromDense(sym, M), b);
+    worstResidual = Math.max(worstResidual, residual(M, b, sparse, n));
+    const dense = denseSolve(M.slice(), b.slice(), n);
+    worstDiff = Math.max(worstDiff, maxRelDiff(sparse, dense));
+  }
+  check('fixtures are genuinely unsymmetric', asymmetry, 0.1, 10, 'x');
+  check('worst difference vs dense PIVOTED solve', worstDiff, 0, 1e-9);
+  check('worst residual |Ax-b|/|b|', worstResidual, 0, 1e-10);
+}
+
+// Extreme weight spread - one row pricing a kilogram 100x another
+{
+  const n = 80;
+  const edges = plantLikeEdges(n, 6, 2468);
+  const { M, b } = assembleWeighted(n, edges, 1357, 0.02, 2.0);
+  const sym = analyzeSpdPattern(n, edges.map(e => e[0]), edges.map(e => e[1]));
+  const sparse = solveLuFactor(factorizeLuFromDense(sym, M), b);
+  const dense = denseSolve(M.slice(), b.slice(), n);
+  check('100x weight spread: difference vs dense', maxRelDiff(sparse, dense), 0, 1e-9);
+}
+
+// The same analysis must serve both solvers - that is the point
+{
+  const n = 50;
+  const edges = plantLikeEdges(n, 4, 8080);
+  const sym = analyzeSpdPattern(n, edges.map(e => e[0]), edges.map(e => e[1]));
+  const spd = assemble(n, edges, 1);
+  const lu = assembleWeighted(n, edges, 2);
+  const a = solveSpdFactor(factorizeSpdFromDense(sym, spd.M), spd.b);
+  const c = solveLuFactor(factorizeLuFromDense(sym, lu.M), lu.b);
+  check('one analysis, SPD values', maxRelDiff(a, denseSolve(spd.M.slice(), spd.b.slice(), n)), 0, 1e-9);
+  check('one analysis, LU values', maxRelDiff(c, denseSolve(lu.M.slice(), lu.b.slice(), n)), 0, 1e-9);
+}
+
+// The dominance guard: a row whose off-diagonals outweigh its diagonal must
+// be refused, not factorized into a quietly wrong answer.
+{
+  const n = 4;
+  const M = new Float64Array(n * n);
+  for (let i = 0; i < n; i++) M[i * n + i] = 1;
+  M[0 * n + 1] = -5; M[1 * n + 0] = -0.1;   // row 0 badly non-dominant
+  const sym = analyzeSpdPattern(n, [0], [1]);
+  try {
+    factorizeLuFromDense(sym, M);
+    console.log('FAIL  a non-dominant matrix was factorized without pivoting');
+    failures++;
+  } catch { console.log('ok    non-dominant row refused'); }
+  // ...but it must still be factorizable when the caller takes responsibility
+  const relaxed = factorizeLuFromDense(sym, M, 'test', false);
+  const x = solveLuFactor(relaxed, new Float64Array([1, 1, 1, 1]));
+  const dense = denseSolve(M.slice(), new Float64Array([1, 1, 1, 1]), n);
+  check('...and still correct when the guard is waived',
+    maxRelDiff(x, dense), 0, 1e-9);
+  // Waiving the guard also skips MEASURING the margin, deliberately: the
+  // measurement is two scattered-read passes per row through the dense
+  // matrix, which costs about as much as the factorization. A caller that
+  // wants the number pays for the check.
+  check('margin not measured when the guard is waived',
+    Number.isFinite(relaxed.worstMargin) ? 0 : 1, 1, 1);
+  const guarded = (() => {
+    const ok = new Float64Array(n * n);
+    for (let i = 0; i < n; i++) ok[i * n + i] = 10;
+    ok[0 * n + 1] = -1; ok[1 * n + 0] = -2;
+    return factorizeLuFromDense(analyzeSpdPattern(n, [0], [1]), ok, 'test', true);
+  })();
+  check('margin IS measured when the guard is on', guarded.worstMargin, 0, 1);
 }
 
 console.log('\n--- Inputs it must refuse --------------------------------------');

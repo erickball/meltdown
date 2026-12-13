@@ -150,7 +150,7 @@ console.log('\nWITH FLOORS, ONE NODE PER ROOM');
   }
   const b1 = s.burstStates!.get('bui-1-r1')!;
   const b3 = s.burstStates!.get('bui-1-r3')!;
-  check(b1.burstFace !== 'roof',
+  check(!b1.burstFace?.startsWith('roof'),
     'a room with a slab over it does not fail on a roof it does not own',
     `got ${b1.burstFace}`);
   // Which face governs this rig is an accident of its numbers, so prove the
@@ -160,10 +160,10 @@ console.log('\nWITH FLOORS, ONE NODE PER ROOM');
     const thin = plant([5, 10, 30], [1, 2, 0.5]);
     (thin.components[0][1] as any).faceThickness = { roof: 0.15 };
     const t = build(thin).state;
-    check(t.burstStates!.get('bui-1-r4')!.burstFace === 'roof',
+    check(t.burstStates!.get('bui-1-r4')!.burstFace ?.startsWith('roof') === true,
       "a thin roof governs the top room, which owns it",
       `got ${t.burstStates!.get('bui-1-r4')!.burstFace}`);
-    check(t.burstStates!.get('bui-1-r2')!.burstFace !== 'roof',
+    check(t.burstStates!.get('bui-1-r2')!.burstFace ?.startsWith('roof') !== true,
       'and does not touch a middle room, whose ceiling is a slab',
       `got ${t.burstStates!.get('bui-1-r2')!.burstFace}`);
     check(t.burstStates!.get('bui-1-r4')!.burstPressure <

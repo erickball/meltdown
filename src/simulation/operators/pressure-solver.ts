@@ -92,8 +92,55 @@ import {
 import { nodeGasVolume } from '../mixture-properties';
 import {
   analyzeSpdPattern, factorizeSpdFromDense, solveSpdFactor,
+  factorizeLuInto, solveLuFactor, createLuWorkspace,
 } from '../sparse-spd';
-import type { SpdSymbolic } from '../sparse-spd';
+import type { SpdSymbolic, LuFactor } from '../sparse-spd';
+
+/**
+ * SOLVE_PROFILE=1 times the linear solve itself,
+ * separately from the rest of the step.
+ *
+ * Whole-run wall clock cannot answer "is the sparse solve slower": a plant
+ * suite varies by tens of percent run to run, and a single measurement of each
+ * configuration cannot distinguish a real 19% from noise. This counts the
+ * microseconds actually spent inside the solve, and how many solves, so the
+ * per-solve cost is directly comparable between paths.
+ *
+ * Delete once the question is settled.
+ */
+const SOLVE_PROFILE = process.env.SOLVE_PROFILE === '1';
+/** TEMPORARY - DENSE_SOLVE=1 takes the old dense path, for A/B in one build. */
+const USE_DENSE_SOLVE = process.env.DENSE_SOLVE === '1';
+
+/**
+ * How often each solver was chosen, and why - reported by SOLVE_PROFILE.
+ *
+ * The implicit matrix is diagonally dominant only while every arrival weight
+ * is positive, so the choice is per solve rather than per plant: a boiler's
+ * feedwater connection can lose dominance for a while and regain it.
+ */
+const solverChoice = { sparseSteps: 0, denseSteps: 0, lastNonDominant: '' };
+const solveProfile = {
+  solves: 0, nodes: 0,
+  analysisCheck: 0, factorize: 0, triangular: 0, copy: 0, dense: 0,
+};
+if (SOLVE_PROFILE) {
+  process.on('exit', () => {
+    const p = solveProfile;
+    const per = (t: number) => p.solves > 0 ? (t * 1000 / p.solves).toFixed(2) : '0';
+    console.log(
+      `[SolveProfile] ${p.solves} solves, mean n=${(p.nodes / Math.max(1, p.solves)).toFixed(1)}\n` +
+      `[SolveProfile]   dense elimination   ${p.dense.toFixed(1)} ms total, ${per(p.dense)} us/solve\n` +
+      `[SolveProfile]   analysis cache check ${p.analysisCheck.toFixed(1)} ms total, ${per(p.analysisCheck)} us/solve\n` +
+      `[SolveProfile]   numeric factorize   ${p.factorize.toFixed(1)} ms total, ${per(p.factorize)} us/solve\n` +
+      `[SolveProfile]   triangular solves   ${p.triangular.toFixed(1)} ms total, ${per(p.triangular)} us/solve\n` +
+      `[SolveProfile]   output copy         ${p.copy.toFixed(1)} ms total, ${per(p.copy)} us/solve\n` +
+      `[SolveProfile]   chose sparse ${solverChoice.sparseSteps}, dense ${solverChoice.denseSteps}` +
+      (solverChoice.lastNonDominant
+        ? ` (last non-dominant: '${solverChoice.lastNonDominant}')` : '')
+    );
+  });
+}
 import { exchangeLegs } from './exchange-flow';
 import {
   computeConnectionHydraulics,
@@ -217,29 +264,42 @@ export class PressureSolver {
    * guards.
    */
   private spdCache: {
-    ids: string[];
     edgeFrom: number[];
     edgeTo: number[];
     symbolic: SpdSymbolic;
+    /** Factor buffers, sized by the pattern and reused across every step.
+     *  Allocated lazily because only the implicit path needs them. */
+    luWorkspace: LuFactor | null;
   } | null = null;
+
+  /** The reusable LU workspace for this topology, allocated on first use. */
+  private luWorkspaceFor(symbolic: SpdSymbolic): LuFactor {
+    const cache = this.spdCache;
+    if (cache && cache.symbolic === symbolic) {
+      if (!cache.luWorkspace) cache.luWorkspace = createLuWorkspace(symbolic);
+      return cache.luWorkspace;
+    }
+    // A symbolic that is not the cached one (a caller holding an older
+    // analysis) gets its own buffers rather than quietly sharing.
+    return createLuWorkspace(symbolic);
+  }
 
   /** Analysis for this topology, reusing the cached one when it still fits. */
   private spdSymbolicFor(
-    nodeList: FlowNode[],
     edgeFrom: number[],
     edgeTo: number[],
     n: number
   ): SpdSymbolic {
     const cached = this.spdCache;
+    // Validity depends ONLY on (n, edge index pairs). The analysis maps matrix
+    // indices to an elimination order, and the matrix is indexed the same way,
+    // so which physical node an index denotes is immaterial - an earlier
+    // version also compared the node id strings, which guarded nothing and
+    // cost 16 string comparisons per solve (0.86 us at n=16, a third of the
+    // sparse path's whole cost).
     let same = cached !== null &&
       cached.symbolic.n === n &&
-      cached.ids.length === n &&
       cached.edgeFrom.length === edgeFrom.length;
-    if (same && cached) {
-      for (let i = 0; i < n; i++) {
-        if (cached.ids[i] !== nodeList[i].id) { same = false; break; }
-      }
-    }
     if (same && cached) {
       for (let e = 0; e < edgeFrom.length; e++) {
         if (cached.edgeFrom[e] !== edgeFrom[e] || cached.edgeTo[e] !== edgeTo[e]) {
@@ -252,10 +312,10 @@ export class PressureSolver {
 
     const symbolic = analyzeSpdPattern(n, edgeFrom, edgeTo);
     this.spdCache = {
-      ids: nodeList.map(nd => nd.id),
       edgeFrom: edgeFrom.slice(),
       edgeTo: edgeTo.slice(),
       symbolic,
+      luWorkspace: null,
     };
     return symbolic;
   }
@@ -507,7 +567,7 @@ export class PressureSolver {
     //
     // If it fails, the state itself is broken - fail loudly.
     const dP = solveSpdFactor(
-      factorizeSpdFromDense(this.spdSymbolicFor(nodeList, edgeFrom, edgeTo, n), M, 'PressureSolver'),
+      factorizeSpdFromDense(this.spdSymbolicFor(edgeFrom, edgeTo, n), M, 'PressureSolver'),
       b
     );
 
@@ -1324,6 +1384,23 @@ export class PressureSolver {
       rowWeight(f.iFrom, f.hDonor, f.gas, f.donorIsFrom),
       rowWeight(f.iTo, f.hDonor, f.gas, !f.donorIsFrom),
     ];
+    // Off-diagonal pattern for the sparse factorization, over EVERY entry
+    // rather than only the ones currently carrying a flow response. A capped
+    // or seated connection contributes no conductance this pass, and the
+    // seating pass re-solves with a different set of them seated, so keeping
+    // them all in the pattern as structural zeros is what lets one analysis
+    // serve every re-solve within a step as well as every step until the
+    // network is rebuilt. Boundary-facing connections write only a diagonal
+    // and so are not edges.
+    const implicitEdgeFrom: number[] = [];
+    const implicitEdgeTo: number[] = [];
+    for (const e of entries) {
+      if (e.iFrom >= 0 && e.iTo >= 0) {
+        implicitEdgeFrom.push(e.iFrom);
+        implicitEdgeTo.push(e.iTo);
+      }
+    }
+
     let lastMatrix: Float64Array | null = null;
     const solveNetwork = (): Float64Array => {
       const M = new Float64Array(n * n);
@@ -1346,6 +1423,17 @@ export class PressureSolver {
         if (f.iFrom >= 0) b[f.iFrom] += wFrom * f.flow;
         if (f.iTo >= 0) b[f.iTo] -= wTo * f.flow;
       }
+      // The sparse factorization below runs without pivoting, which is sound
+      // only while this matrix is strictly row-diagonally dominant. Each
+      // connection puts w*D on a row's diagonal and -w*D on its off-diagonal,
+      // so they cancel and the compliance c_i is the margin - PROVIDED w > 0.
+      // A weight carries (h_donor - h_node)*beta*c*dt and goes negative when a
+      // strongly subcooled stream arrives at a hotter node, so the premise is
+      // asserted here, where the weights are in hand and the offending
+      // connection can be named. Checking it from the assembled matrix instead
+      // costs about as much as the factorization.
+      let worstWeight = Infinity;
+      let worstWeightConn = '';
       for (const e of entries) {
         const flowFixed = e.capped || e.seated;
         const flow = flowFixed ? e.cappedFlow : e.mStar;
@@ -1354,16 +1442,83 @@ export class PressureSolver {
         if (e.iTo >= 0) b[e.iTo] += wTo * flow;
         if (flowFixed) continue;
         if (e.iFrom >= 0) {
+          if (wFrom < worstWeight) { worstWeight = wFrom; worstWeightConn = e.conn.id; }
           M[e.iFrom * n + e.iFrom] += wFrom * e.D;
           if (e.iTo >= 0) M[e.iFrom * n + e.iTo] -= wFrom * e.D;
         }
         if (e.iTo >= 0) {
+          if (wTo < worstWeight) { worstWeight = wTo; worstWeightConn = e.conn.id; }
           M[e.iTo * n + e.iTo] += wTo * e.D;
           if (e.iFrom >= 0) M[e.iTo * n + e.iFrom] -= wTo * e.D;
         }
       }
-      lastMatrix = M.slice(); // solveLinearSystem consumes M; the closure check needs it
-      return solveLinearSystem(M, b, n);
+      // WHICH SOLVER, decided by the premise rather than by size.
+      //
+      // A negative weight means this row's diagonal no longer covers its
+      // off-diagonals, the matrix is not diagonally dominant, and
+      // factorizing it without pivoting is unsound - so that step takes the
+      // dense pivoting elimination instead. It is not a fallback to an
+      // approximation: both paths solve the same system and agree to
+      // roundoff, so the only thing that changes is how long it takes.
+      //
+      // And it happens: an OTSG's feedwater connection produces one, because
+      // a strongly subcooled stream arriving at a much hotter node makes
+      // (h_donor - h_node)*beta*c*dt outweigh the arrival weight. Measuring
+      // only the flow-physics fixtures missed this, as none of them has a
+      // boiler - which is why the premise is tested every step rather than
+      // once in a benchmark.
+      const dominant = worstWeight >= 0;
+      if (!dominant) {
+        solverChoice.denseSteps++;
+        solverChoice.lastNonDominant = worstWeightConn;
+      } else {
+        solverChoice.sparseSteps++;
+      }
+      // Sparse direct solve. The values are unsymmetric - the two rows of a
+      // connection price a kilogram differently - but the PATTERN is
+      // symmetric, so the same ordering and symbolic factorization the SPD
+      // path uses serves here too, and only the numeric phase differs. No
+      // pivoting, because each connection's w*D cancels between a row's
+      // diagonal and its off-diagonal and leaves the compliance over, making
+      // every row strictly diagonally dominant; factorizeLuFromDense checks
+      // that on the way past rather than trusting it. See sparse-spd.ts.
+      //
+      // Unlike the dense elimination this does not consume M, but the closure
+      // check still wants its own copy - it is read after the step, by which
+      // time the caller has moved on.
+      lastMatrix = M.slice();
+      if (SOLVE_PROFILE) {
+        solveProfile.solves++;
+        solveProfile.nodes += n;
+        if (USE_DENSE_SOLVE || !dominant) {
+          const t0 = performance.now();
+          const r = solveLinearSystem(M, b, n);
+          solveProfile.dense += performance.now() - t0;
+          return r;
+        }
+        const t0 = performance.now();
+        const symbolic = this.spdSymbolicFor(implicitEdgeFrom, implicitEdgeTo, n);
+        const ws = this.luWorkspaceFor(symbolic);
+        const t1 = performance.now();
+        factorizeLuInto(ws, M, 'PressureSolver', false);
+        const t2 = performance.now();
+        const solved = solveLuFactor(ws, b);
+        const t3 = performance.now();
+        solveProfile.analysisCheck += t1 - t0;
+        solveProfile.factorize += t2 - t1;
+        solveProfile.triangular += t3 - t2;
+        return solved;
+      }
+      if (USE_DENSE_SOLVE || !dominant) return solveLinearSystem(M, b, n);
+      const symbolic = this.spdSymbolicFor(implicitEdgeFrom, implicitEdgeTo, n);
+      // solveLuFactor returns a fresh array, as the dense elimination does, so
+      // there is nothing to copy defensively here.
+      return solveLuFactor(
+        // requireDominance false: the premise is asserted on the weights
+        // above, which is cheaper and names the connection
+        factorizeLuInto(this.luWorkspaceFor(symbolic), M, 'PressureSolver', false),
+        b
+      );
     };
 
     let dP = solveNetwork();
