@@ -84,7 +84,10 @@ The emulator needs the secret locally: put `ANTHROPIC_API_KEY=...` in
 Jack files Corrective Action Reports with the `file_car` tool: the
 `fileCar` function stores them in Firestore collection `jack-cars`. The user
 sees the whole report in a consent dialog (`src/jack/jack-car-consent.ts`)
-before anything is sent.
+before anything is sent. The simulation error dialog files one by the same
+path, so a user who has just been shown a crash can report it without going
+through the chat. A dev-server build writes the report to a file instead -
+see below.
 
 Once a simulation has been built, a report can carry a **reproduction
 bundle** (`src/jack/jack-car-bundle.ts`): the plant design, the live sim
@@ -94,6 +97,30 @@ frame snapshots are thinned first and then the dt log is trimmed from the
 old end, so what remains always replays exactly up to the reported moment,
 and the summary shown to the user says what was left out. The blob is
 stored as ~750 KB slices in the report's `car-chunks` subcollection.
+
+### Filed from the dev server: straight to a file
+
+A report filed while `npm run dev` is serving the page never goes near
+Firestore. The app POSTs it to the dev server (`__CAR_LOCAL_SINK__`, defined
+only for `vite` in serve mode) and the `local-car-sink` plugin in
+`vite.config.ts` writes it through `scripts/car-local.ts` to
+
+```
+cars/local-<date>-<time>-<title-slug>/{report.json, bundle.gz, design.json}
+```
+
+- Same layout `car.ts fetch` writes, so `repro-car.ts <dir>` and the Import
+  button read it unchanged; the notification names the replay command.
+- No consent dialog: it gates data *leaving* the machine, and nothing does.
+  The bundle always goes with the report - the files are the whole point.
+- `design.json` is serialized in the browser (the same two serializers
+  `car.ts` uses), so the sink itself imports nothing from `src/` and keeps
+  working when the app code does not build.
+- `cars/` is gitignored. Nothing is deleted automatically - two reports in
+  the same second get `-2`, `-3`, ...
+
+A built bundle has the define baked in as `null` and files to Firestore as
+before, so the deployed app never probes for a localhost route.
 
 On our side:
 
