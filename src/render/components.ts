@@ -28,7 +28,7 @@ import {
   radiantRingOf,
 } from '../types';
 import { SimulationState, FlowNode, getTurbineCondenserState, getReactorPowerState, isHxTubeNodeId, hxBundleCount, assignFlowConnectionIds, ENVIRONMENT_NODE_ID } from '../simulation';
-import { externalPressureFor } from '../simulation/operators/burst-operator';
+import { externalPressureForNode } from '../simulation/operators/burst-operator';
 import { PIPE_METRES_PER_STICK, formatMetres, stockedLines } from '../game/stock';
 import { reactorBarrelExtent } from '../reactor-geometry';
 import {
@@ -5502,20 +5502,21 @@ function resolveDesignPressureBar(
  *
  * A rating is a gauge figure - wall-sizing.ts sizes every wall from the
  * differential it carries - so the rating alone is not the number on the dial.
- * It is worth a bar: nothing on a 175 bar vessel, everything on a building,
- * where a cavity rated 0.88 bar gauge sat permanently in its own redline while
- * holding nothing but air.
+ * On a vessel standing in air it is worth a bar and nothing turns on it. Where
+ * there is a real pressure on the OUTSIDE it decides what the dial says: a
+ * cavity rated 0.88 bar gauge sat permanently in its own redline while holding
+ * nothing but air, and an SG tube at 165 bar inside a 60 bar helium shell read
+ * 82% of its 200 bar rating while the wall carried 53%.
  *
  * The external pressure comes from the same place the burst check takes it
- * (burst-operator.ts externalPressureFor), so dial and rupture agree about
- * when a wall is at its rating. A nested boundary judged against its shell
- * rather than its container (an HX tube) is not distinguished here - at the
- * ratings tube bundles carry, one atmosphere is not visible on the dial.
+ * (burst-operator.ts externalPressureForNode, which resolves the shell around
+ * a nested boundary from the node's own wall), so the dial and the rupture
+ * agree about when a wall is at its rating.
  */
 export function designPressureAbsBar(
   node: FlowNode, ratingBar: number, simState: SimulationState
 ): number {
-  return ratingBar + externalPressureFor(node, simState) / 1e5;
+  return ratingBar + externalPressureForNode(node, simState) / 1e5;
 }
 
 /**

@@ -13,10 +13,12 @@
  *   2. A pressure RATING is a gauge figure - wall-sizing.ts sizes every wall
  *      from the differential it carries - while the dial and the component
  *      panel read absolute. A cavity rated 0.88 bar gauge then sat
- *      permanently in its own redline while holding nothing but air.
+ *      permanently in its own redline while holding nothing but air, and an
+ *      SG tube measured against the air outside the building rather than
+ *      against its own 60 bar shell read 82% of its rating at 53% of it.
  */
 import { buildingExtent, designPressureAbsBar } from '../src/render/components';
-import type { FlowNode, SimulationState } from '../src/simulation/types';
+import type { BurstState, FlowNode, SimulationState } from '../src/simulation/types';
 
 let failures = 0;
 const check = (ok: boolean, what: string, detail = ''): void => {
@@ -57,6 +59,8 @@ console.log('\nWHAT A GAUGE MEASURES A RATING AGAINST');
     ({ id, containerId, fluid: { pressure } } as unknown as FlowNode);
   const stateOf = (...nodes: FlowNode[]): SimulationState =>
     ({ flowNodes: new Map(nodes.map(n => [n.id, n])) } as unknown as SimulationState);
+  const withWalls = (state: SimulationState, ...walls: Array<Partial<BurstState> & { nodeId: string }>) =>
+    ({ ...state, burstStates: new Map(walls.map(w => [w.nodeId, w as BurstState])) } as SimulationState);
 
   // Outdoors: the rating is reached one atmosphere above itself. This is the
   // SG cavity's own numbers - 0.88 bar gauge, standing in ambient air.
@@ -88,6 +92,43 @@ console.log('\nWHAT A GAUGE MEASURES A RATING AGAINST');
   const orphan = node('tank-2', 5e5, 'gone');
   check(near(designPressureAbsBar(orphan, 10, stateOf(orphan)), 10 + 1.01325),
     'a missing container falls back to atmosphere');
+
+  // A NESTED BOUNDARY is measured against its shell, which is the case where
+  // the outside is not the atmosphere at all. The Xe-100 SG's own numbers:
+  // 165 bar of water in tubes rated 200 bar, inside a 60 bar helium shell, so
+  // the wall carries 105 bar and the design point is 260 bar absolute. Read
+  // against the air instead it is 201 bar, and the tube shows 82% of design
+  // where it is really at 53%.
+  const shell = node('hx-1-shell', 60e5);
+  const tube = node('hx-1-tube', 165e5);
+  const sg = withWalls(stateOf(shell, tube),
+    { nodeId: 'hx-1-tube', isTubeSide: true, shellNodeId: 'hx-1-shell' });
+  check(near(designPressureAbsBar(tube, 200, sg), 260),
+    'an HX tube is rated against its SHELL, not the air outside the building',
+    `got ${designPressureAbsBar(tube, 200, sg)}`);
+  const asFraction = (165 / designPressureAbsBar(tube, 200, sg)) * 0.75;
+  check(asFraction < 0.75, 'so the SG tube at 165 bar is nowhere near its redline',
+    `needle at ${(asFraction * 100).toFixed(0)}% of the arc`);
+
+  // A duct liner inside its annulus is the same rule by the other flag.
+  const annulus = node('cv-1-annulus', 60e5);
+  const liner = node('cv-1-inner', 61e5);
+  const duct = withWalls(stateOf(annulus, liner),
+    { nodeId: 'cv-1-inner', isNestedBoundary: true, shellNodeId: 'cv-1-annulus' });
+  check(near(designPressureAbsBar(liner, 70, duct), 130),
+    'and so is a duct liner inside its annulus');
+
+  // A wall that names a shell which is no longer in the state falls back the
+  // same way a missing container does - a repaint must not throw.
+  const stale = withWalls(stateOf(tube),
+    { nodeId: 'hx-1-tube', isTubeSide: true, shellNodeId: 'gone' });
+  check(near(designPressureAbsBar(tube, 200, stale), 200 + 1.01325),
+    'a missing shell falls back to atmosphere');
+
+  // And a node with no wall registered at all - every readout drawn before the
+  // burst states exist - keeps the container rule.
+  check(near(designPressureAbsBar(inside, 10, stateOf(room, inside)), 13),
+    'a node with no registered wall still uses its container');
 }
 
 console.log(failures === 0 ? '\nALL PASS' : `\n${failures} FAILURE(S)`);

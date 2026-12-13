@@ -50,25 +50,67 @@ function seededRandom(seed: number): number {
 }
 
 /**
- * The external pressure (Pa) a wall's load is measured against: its
- * container's, or atmosphere for something standing outdoors.
+ * The external pressure (Pa) a wall's load is measured against: the shell
+ * around a nested boundary, else its container's, else atmosphere for
+ * something standing outdoors.
  *
  * Every pressure RATING in this plant is a gauge figure - wall-sizing.ts sizes
  * each wall from the differential it carries, not from an absolute - so this
  * is what has to be subtracted before a rating means anything. It matters
- * little for a 175 bar vessel and decisively for a building: a cavity rated
- * 0.88 bar gauge reads as already over its design at ambient if the comparison
- * is made against the absolute pressure.
+ * little for a vessel standing in air and decisively for the two cases that
+ * have a real pressure on the outside:
+ *
+ *   A BUILDING, where the rating itself is of the order of the atmosphere. A
+ *   cavity rated 0.88 bar gauge reads as already over its design at ambient
+ *   if the comparison is made against the absolute pressure.
+ *
+ *   A NESTED BOUNDARY - an HX tube inside its shell, a duct liner inside its
+ *   annulus - where the outside is not the atmosphere at all. The Xe-100 SG's
+ *   tubes run at 165 bar inside a 60 bar helium shell: the wall carries 105
+ *   bar of a 200 bar rating, and measuring the same tube against the air
+ *   outside the building calls it 82% of design instead of 53%.
+ *
+ * `burstState` is what names the shell, so a caller that has one (the burst
+ * check, and any readout that can find the node's) gets the nested rule and a
+ * caller without one gets the container rule. Omitting it where a shell exists
+ * does not fail loudly - there is nothing to fail on, the container answer is
+ * a perfectly good number - which is exactly why the dials drifted off this
+ * rule once already. Pass it.
  *
  * Exported so the gauges and the component panel measure a rating the same way
- * the burst check does, rather than drifting into their own convention.
+ * the burst check does, rather than each keeping its own convention.
  */
-export function externalPressureFor(node: FlowNode, state: SimulationState): number {
+export function externalPressureFor(
+  node: FlowNode,
+  state: SimulationState,
+  burstState?: Pick<BurstState, 'isTubeSide' | 'isNestedBoundary' | 'shellNodeId'>
+): number {
+  // Nested boundary (HX tube inside its shell, duct liner inside its
+  // annulus): the load is the differential, not the pressure vs containment
+  if (burstState && (burstState.isTubeSide || burstState.isNestedBoundary) && burstState.shellNodeId) {
+    const shell = state.flowNodes.get(burstState.shellNodeId);
+    if (shell) return shell.fluid.pressure;
+  }
   if (node.containerId) {
     const container = state.flowNodes.get(node.containerId);
     if (container) return container.fluid.pressure;
   }
   return 101325;
+}
+
+/**
+ * The same, for a caller that has the node but not its wall: the boundary a
+ * node is keyed under in `burstStates` is normally the node itself (BurstState
+ * boundaryId), so this finds the shell for an HX tube without the caller
+ * having to know how walls are registered.
+ *
+ * Where a node carries TWO walls - a folded-in valve body beside its host
+ * (collapse-valves.ts) - this finds whichever is keyed under the node id.
+ * Neither of those is ever a nested boundary, so they agree about the
+ * external pressure and which one is found does not matter.
+ */
+export function externalPressureForNode(node: FlowNode, state: SimulationState): number {
+  return externalPressureFor(node, state, state.burstStates?.get(node.id));
 }
 
 /**
@@ -773,27 +815,15 @@ export class BurstCheckOperator implements ConstraintOperator {
    * Positive = internal overpressure (can burst)
    * Negative = external overpressure (can collapse)
    *
-   * For HX tube side: compare to shell pressure
-   * For all other components: compare to container pressure (or atmosphere if no container)
+   * Which external that is - shell, container or atmosphere - is
+   * externalPressureFor's business, shared with the readouts.
    */
   private getGaugePressure(
     node: FlowNode,
     burstState: BurstState,
     state: SimulationState
   ): number {
-    const absolutePressure = node.fluid.pressure;
-
-    // Nested boundary (HX tube inside its shell, duct liner inside its
-    // annulus): the load is the differential, not the pressure vs containment
-    if ((burstState.isTubeSide || burstState.isNestedBoundary) && burstState.shellNodeId) {
-      const shell = state.flowNodes.get(burstState.shellNodeId);
-      if (shell) {
-        return absolutePressure - shell.fluid.pressure;
-      }
-    }
-
-    // For all other components: against the container, or atmosphere
-    return absolutePressure - externalPressureFor(node, state);
+    return node.fluid.pressure - externalPressureFor(node, state, burstState);
   }
 
   /**
