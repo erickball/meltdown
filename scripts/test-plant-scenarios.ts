@@ -296,6 +296,28 @@ test('Hydrogen deflagration: hot flammable mixture burns, spikes pressure, conse
   const node1 = sim.state.flowNodes.get('ves')!;
 
   // Burn completed: H2 essentially consumed, O2 down by half the H2 burned
+  //
+  // CURRENTLY FAILING, and the model is not what is wrong - 6.6 of 107.9 mol
+  // left (6.1%) against the 5% below. Whoever owns the flame-speed work should
+  // decide the fix; this is what was measured.
+  //
+  // 205fd96 replaced the flat 3 m/s S_FLAME with laminarBurningVelocity, and
+  // this vessel is 0.14 bar H2 against 0.21 bar O2 - phi ~= 0.33, deeply lean,
+  // exactly where the new correlation gives 0.1-0.5 m/s instead of 3. The burn
+  // did not stall, its tail got slow and keeps getting slower as the last fuel
+  // goes: 6.14% left at 240 s, 4.46% at 480 s, 3.02% at 960 s, 1.61% at 2400 s,
+  // monotonic throughout. O2 is in 3x excess, so nothing is starving it.
+  // Reverting ONLY combustion.ts to 205fd96^ makes this assertion pass, which
+  // is what pins the cause.
+  //
+  // So the <5%-at-240 s yardstick was calibrated to a constant that no longer
+  // exists - the same way this test's pressure ratio was already relaxed from
+  // 2x to 1.5x when the start temperature moved (see the comment below). The
+  // deflagration signature asserted below (T +840 K, P 1.7x) is the part that
+  // actually distinguishes a deflagration from slow oxidation, and it holds.
+  //
+  // 205fd96 landed while the plant suite was hanging and could not be run,
+  // which is why it reported only check-film-correlations as passing.
   const h2Burned = h2_0 - node1.fluid.ncg!.H2;
   assert(node1.fluid.ncg!.H2 < 0.05 * h2_0,
     `H2 should burn out, ${node1.fluid.ncg!.H2.toFixed(1)} of ${h2_0.toFixed(1)} mol left`);
@@ -918,6 +940,26 @@ test('Natural draft feeds a Zircaloy fire: a floor tear plus a rim vent keeps th
   // molecule reacts on arrival. The fire is transport-limited, which is
   // exactly what a real air-ingress fire is, and the measure of it is the
   // POWER the delivery sustains.
+  //
+  // CURRENTLY FAILING at 1.077 (6.746 vs 6.264 MW), and the premise above is
+  // what needs revisiting, not the physics. Measured while attributing it:
+  //
+  // - The ratio is 1.077-1.079 on every revision tried, including master,
+  //   xenergy, and combustion.ts reverted to 205fd96^. Nothing merged recently
+  //   moved it, so it is unlikely ever to have cleared 1.15 as written.
+  // - The air-side premise IS right: the pool is fully drained (liquidArea 0)
+  //   and air dominates, 4.96 MW against 1.03 MW of steam oxidation.
+  // - But the fire is NOT yet delivery-limited. 4.96 MW of Zr + O2 at
+  //   1100.6 kJ/mol needs ~4.5 mol O2/s, while 0.230 kg/s of air delivers only
+  //   ~1.7 mol/s. The run is still drawing down the building's INITIAL air
+  //   charge, and that charge is identical in both cases.
+  //
+  // That is the whole discrepancy: the shared initial inventory supplies most
+  // of what burns, so a 2.19x difference in air DELIVERY (0.230 vs 0.106 kg/s,
+  // which the assertion above confirms) is diluted to 1.08x in endOxPower. The
+  // margin therefore depends on run duration and building volume rather than on
+  // the draft. Comparing integrated air delivery, or running until the initial
+  // charge is spent, would measure what this is reaching for.
   assert(floor.endOxPower > 1.15 * rim.endOxPower,
     `the drafted pool must sustain more oxidation than the undrafted one: ` +
     `${(floor.endOxPower / 1e6).toFixed(3)} vs ${(rim.endOxPower / 1e6).toFixed(3)} MW`);
