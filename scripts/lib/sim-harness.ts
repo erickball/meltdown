@@ -56,7 +56,22 @@ interface TestResult {
 
 const results: TestResult[] = [];
 
+/**
+ * Words on the command line select tests by name, the same way
+ * `run-tests.ts <word>` selects suites by file name. A suite that builds and
+ * runs a dozen plants takes minutes, so chasing one failing scenario meant
+ * re-running all of them; `npx tsx scripts/test-plant-scenarios.ts deflagration`
+ * runs just that one. run-tests.ts spawns these scripts with no arguments, so
+ * `npm test` is unaffected and always runs everything.
+ */
+const SELECT = process.argv.slice(2).filter(a => !a.startsWith('-')).map(w => w.toLowerCase());
+let skipped = 0;
+
 export function test(name: string, fn: () => void) {
+  if (SELECT.length > 0 && !SELECT.some(w => name.toLowerCase().includes(w))) {
+    skipped++;
+    return;
+  }
   try {
     fn();
     results.push({ name, passed: true });
@@ -96,6 +111,13 @@ export function report(suiteName: string): never {
   }
 
   console.log('\n' + '='.repeat(60));
+  // A filter that matches nothing must not read as success - that is how a
+  // mistyped selection gets mistaken for a green suite.
+  if (results.length === 0) {
+    console.log(`\x1b[31m✗ No ${suiteName} test name matched ${SELECT.join(', ')} (${skipped} skipped)\x1b[0m`);
+    process.exit(1);
+  }
+  if (skipped > 0) console.log(`(${skipped} not selected by ${SELECT.join(', ')})`);
   if (failed.length === 0) {
     console.log(`\x1b[32m✓ All ${passed} ${suiteName} tests passed!\x1b[0m`);
     process.exit(0);

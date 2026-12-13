@@ -22,7 +22,7 @@ import { heapShellScale } from '../src/simulation/operators/pebble-spill';
 import { sicDamageRate, trisoFailedFraction } from '../src/simulation/triso';
 import { simulationConfig } from '../src/simulation/types';
 import {
-  FissionProductReleaseOperator,
+  FissionProductReleaseOperator, fuelOxideMass,
 } from '../src/simulation/operators/rate-operators';
 
 let failures = 0;
@@ -68,8 +68,8 @@ check(shellFuel.every(n => n.fissionProducts?.trisoDamage !== undefined),
   `every one of the ${shellFuel.length} heap shells has its own damage integral`);
 check(shellFuel.every(n => n.fissionProducts!.nobleGas === 0 &&
   n.fissionProducts!.volatile === 0),
-  'and carries no inventory of its own - the pool stays on the core kernel ' +
-  'node, so nothing is double counted');
+  'and STARTS with no inventory of its own - an empty shell has no pebbles ' +
+  'in it yet, so it fills only as the spill advects kernels into it');
 check(coreFuel.meltLocations!.length >= shellFuel.length,
   `the core knows about all ${shellFuel.length} of them as release locations`);
 
@@ -130,17 +130,63 @@ console.log('\n=== A hot heap ages while a cold core does not ===');
   check(failedHot > failedCold + 0.1,
     'the spilled particles can be failed while the core\'s are intact');
 
-  // And the released inventory must respond to that split rather than to one
-  // averaged number: with the pile failed, more of the pool is available.
+  // The spilled kernels carry their inventory out of the core with them
+  // (PebbleSpillOperator advects it), which the raw mass assignment above does
+  // not do - so move it here in the same proportion, and give the shells
+  // somewhere to release into.
+  // Advection moves inventory in proportion to the KERNEL MASS that leaves,
+  // which is the same proportion the sealed reference is measured in - so a
+  // shell holding its own share reads as fully sealed while its particles are
+  // intact, and the failed case is what unseals it. Splitting by anything else
+  // would leave the shells over- or under-stocked against their own kernels
+  // and the comparison below would measure that instead.
+  const coreFp = coreFuel.fissionProducts!;
+  const heapOxide = sh.reduce((s, n) => s + fuelOxideMass(n), 0);
+  const spilledFrac = heapOxide / (fuelOxideMass(coreFuel) + heapOxide);
+  const movedNoble = coreFp.nobleGas * spilledFrac;
+  const movedVolatile = coreFp.volatile * spilledFrac;
+  coreFp.nobleGas -= movedNoble;
+  coreFp.volatile -= movedVolatile;
+  for (const n of sh) {
+    const w = fuelOxideMass(n) / heapOxide;
+    n.fissionProducts!.nobleGas = movedNoble * w;
+    n.fissionProducts!.volatile = movedVolatile * w;
+  }
+
+  // The core has to be releasing at all for the isolation check to mean
+  // anything - at 500 K it is below the Arrhenius floor and reads zero either
+  // way, which would pass no matter what the code did.
+  coreFuel.temperature = 1400;
+
+  // The released inventory must respond to the split rather than to one
+  // averaged number: with the pile failed, the pile's OWN inventory unseals.
+  for (const n of sh) n.fissionProducts!.trisoDamage = 0.9;
   const relRates = fpOp.computeRates(st);
-  const released = -(relRates.thermalNodes.get(coreFuel.id)?.dFpNobleGas ?? 0);
+  const heapReleased = sh.reduce(
+    (s, n) => s - (relRates.thermalNodes.get(n.id)?.dFpNobleGas ?? 0), 0);
+  const coreWithHeapFailed = -(relRates.thermalNodes.get(coreFuel.id)?.dFpNobleGas ?? 0);
+
   for (const n of sh) n.fissionProducts!.trisoDamage = 0.0;
   const relIntact = fpOp.computeRates(st);
-  const releasedIntact = -(relIntact.thermalNodes.get(coreFuel.id)?.dFpNobleGas ?? 0);
-  console.log(`\n  noble-gas release with the pile failed: ${released.toExponential(3)} mol/s`);
-  console.log(`  ... and with it intact:                 ${releasedIntact.toExponential(3)} mol/s`);
-  check(released > releasedIntact,
-    'failing the spilled particles unseals inventory that intact ones hold');
+  const heapIntact = sh.reduce(
+    (s, n) => s - (relIntact.thermalNodes.get(n.id)?.dFpNobleGas ?? 0), 0);
+  const coreWithHeapIntact = -(relIntact.thermalNodes.get(coreFuel.id)?.dFpNobleGas ?? 0);
+
+  console.log(`\n  heap noble-gas release with the pile failed: ${heapReleased.toExponential(3)} mol/s`);
+  console.log(`  ... and with it intact:                     ${heapIntact.toExponential(3)} mol/s`);
+  check(heapReleased > heapIntact,
+    'failing the spilled particles unseals the inventory THEY carry');
+  check(heapReleased > 0,
+    'and the release is booked on the shells, which is where those kernels are');
+
+  // The point of a per-location inventory: what the heap does cannot reach
+  // into what the core holds. Under one shared pool, failing the pile freed
+  // inventory the cold core could then release at its own temperature, and
+  // releasing at the pile drew down the core's availability.
+  console.log(`  core release, pile failed / pile intact:     ` +
+    `${coreWithHeapFailed.toExponential(3)} / ${coreWithHeapIntact.toExponential(3)} mol/s`);
+  check(coreWithHeapFailed === coreWithHeapIntact,
+    "the core's own release is untouched by what the heap's particles do");
 }
 
 if (failures > 0) {

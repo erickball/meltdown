@@ -1481,7 +1481,18 @@ export class HeatGenerationRateOperator implements RateOperator {
           const fp = node.fissionProducts;
           const initialFp = (fp?.initialNobleGas ?? 0) + (fp?.initialVolatile ?? 0);
           if (fp && initialFp > 0) {
-            const releasedFrac = Math.max(0, 1 - (fp.nobleGas + fp.volatile) / initialFp);
+            // Inventory still IN the fuel is the whole family's, not this
+            // node's: a spilled heap shell carries its share out of the core
+            // with the kernels (PebbleSpillOperator advects it), so counting
+            // only this node would read a pebble that merely MOVED as a
+            // fission product that escaped, and send its decay heat to a gas
+            // space it never reached.
+            let heldFp = fp.nobleGas + fp.volatile;
+            for (const loc of node.meltLocations ?? []) {
+              const ofp = state.thermalNodes.get(loc.nodeId)?.fissionProducts;
+              if (ofp) heldFp += ofp.nobleGas + ofp.volatile;
+            }
+            const releasedFrac = Math.max(0, 1 - heldFp / initialFp);
             const escapedPower =
               decayPower * inventoryShare * VOLATILE_DECAY_SHARE * releasedFrac;
             if (escapedPower > 0) {
@@ -3924,10 +3935,26 @@ export class FissionProductReleaseOperator implements RateOperator {
       rates.flowNodes.set(id, nodeRates);
     }
 
+    // Nodes that are somebody else's release location (a heap shell, an
+    // ex-vessel debris bed) are not fuel nodes in their own right: they are
+    // handled as locations of the node that owns them, and now that inventory
+    // travels with the kernels they hold a non-zero ledger, which is what used
+    // to keep them out of this loop.
+    const isLocation = new Set<string>();
+    for (const [, n] of state.thermalNodes) {
+      for (const loc of n.meltLocations ?? []) isLocation.add(loc.nodeId);
+    }
+
     for (const [id, node] of state.thermalNodes) {
       const fp = node.fissionProducts;
       if (!fp) continue;
-      if (fp.nobleGas <= 0 && fp.volatile <= 0) continue;
+      if (isLocation.has(id)) continue;
+      // Not `fp.nobleGas <= 0 && fp.volatile <= 0`: once inventory travels
+      // with the kernels, a core that has spilled all its pebbles holds none
+      // itself while its heap shells hold all of it, and skipping here would
+      // orphan them. The equivalent test is made over every ledger below,
+      // after the locations are known.
+      if (!fp.associatedCoolantNode) continue;
 
       // FP inventory stays booked on the fuel node through relocation (so
       // per-node initial-inventory fractions keep meaning), but physically
@@ -3942,10 +3969,19 @@ export class FissionProductReleaseOperator implements RateOperator {
         damageNodeId?: string;
         /** Consumed particle life AT this location. */
         damage: number;
+        /**
+         * Node whose `fissionProducts` ledger holds the inventory THIS
+         * location draws on. A location with its own record (a spilled heap
+         * shell) owns its inventory, because the kernels carried it out of the
+         * core with them; one without (the in-vessel pool, the ex-vessel
+         * debris) still draws on the fuel node's, which is what makes those
+         * two cases come out exactly as they did before.
+         */
+        ledgerId: string;
       }> = [
         {
           T: node.temperature, oxide: node.mass, target: fp.associatedCoolantNode,
-          damageNodeId: id, damage: fp.trisoDamage ?? 0,
+          damageNodeId: id, damage: fp.trisoDamage ?? 0, ledgerId: id,
         },
       ];
       for (const loc of node.meltLocations ?? []) {
@@ -3961,19 +3997,51 @@ export class FissionProductReleaseOperator implements RateOperator {
             target: loc.releaseTo ?? fp.associatedCoolantNode,
             damageNodeId: own ? loc.nodeId : undefined,
             damage: own?.trisoDamage ?? fp.trisoDamage ?? 0,
+            ledgerId: own ? loc.nodeId : id,
           });
         }
       }
       const oxideTotal = locations.reduce((s, l) => s + l.oxide, 0);
       if (oxideTotal <= 0) continue;
 
+      // One ledger per node that holds inventory: the fuel node, plus any
+      // location carrying its own fissionProducts record. Locations sharing a
+      // ledger (the fuel node's own kernels, an in-vessel pool, ex-vessel
+      // debris) share it by oxide mass exactly as they always did.
+      const ledgers = new Map<string, {
+        noble: number; volatile: number;
+        sealedNoble: number; sealedVolatile: number;
+        availNoble: number; availVolatile: number;
+        oxide: number;
+      }>();
+      for (const loc of locations) {
+        let g = ledgers.get(loc.ledgerId);
+        if (!g) {
+          const owner = loc.ledgerId === id ? node : state.thermalNodes.get(loc.ledgerId);
+          const ofp = owner?.fissionProducts;
+          if (!ofp) {
+            throw new Error(
+              `[FissionProductRelease] location '${loc.ledgerId}' of fuel node '${id}' ` +
+              `was chosen as an inventory ledger but carries no fissionProducts record.`
+            );
+          }
+          g = {
+            noble: ofp.nobleGas, volatile: ofp.volatile,
+            sealedNoble: 0, sealedVolatile: 0,
+            availNoble: 0, availVolatile: 0, oxide: 0,
+          };
+          ledgers.set(loc.ledgerId, g);
+        }
+        g.oxide += loc.oxide;
+      }
+
       // TRISO fuel: the inventory of every intact particle is sealed behind
       // its SiC. Intact particles still hold their whole initial inventory,
       // so what the kernel-release kinetics below may act on is only the
       // remainder - the inventory of failed particles not yet released.
       // Particle life is consumed at the kernel temperature (triso.ts).
-      let noble = fp.nobleGas;
-      let volatile = fp.volatile;
+      let sigmaNoble = 0;
+      let sigmaVolatile = 0;
       if (fp.trisoDefectFraction !== undefined) {
         if (fp.initialNobleGas === undefined || fp.initialVolatile === undefined) {
           throw new Error(
@@ -3999,20 +4067,35 @@ export class FissionProductReleaseOperator implements RateOperator {
           rates.thermalNodes.set(loc.damageNodeId, r);
         }
         // The sealed share is then per location too: what is still behind
-        // intact SiC is summed over the locations by their own particle mass,
-        // and only the remainder is available to the release kinetics below.
-        let sealedFraction = 0;
+        // intact SiC is measured against the inventory the kernels AT that
+        // location hold. Spent per unit kernel mass, which is the quantity the
+        // pebbles are uniform in, so the reference for a location of oxide
+        // mass m is sigma*m - the same as the old oxide-mass share, written so
+        // that each ledger can take only its own part of it.
+        sigmaNoble = fp.initialNobleGas / oxideTotal;
+        sigmaVolatile = fp.initialVolatile / oxideTotal;
         for (const loc of locations) {
           const intactHere =
             1 - trisoFailedFraction(loc.damage, fp.trisoDefectFraction);
-          sealedFraction += (loc.oxide / oxideTotal) * intactHere;
+          const g = ledgers.get(loc.ledgerId)!;
+          g.sealedNoble += sigmaNoble * loc.oxide * intactHere;
+          g.sealedVolatile += sigmaVolatile * loc.oxide * intactHere;
         }
-        noble -= fp.initialNobleGas * sealedFraction;
-        volatile -= fp.initialVolatile * sealedFraction;
       }
+      // What each ledger can actually release: its own inventory less what its
+      // own intact particles still hold. THIS is the per-location inventory -
+      // before it, every location drew on one pool, so failing the particles
+      // in a hot heap freed inventory that the cold core could then release at
+      // its own temperature, and a release anywhere drew down what was
+      // available everywhere.
+      for (const g of ledgers.values()) {
+        g.availNoble = g.noble - g.sealedNoble;
+        g.availVolatile = g.volatile - g.sealedVolatile;
+      }
+      if (![...ledgers.values()].some(g => g.availNoble > 0 || g.availVolatile > 0)) continue;
 
-      let dNobleTotal = 0;
-      let dVolatileTotal = 0;
+      const dNoblePerLedger = new Map<string, number>();
+      const dVolatilePerLedger = new Map<string, number>();
       for (const loc of locations) {
         // Below ~1000 K the Arrhenius rate is < 1e-9/s (nothing in sim
         // lifetimes) - skip the map churn, not a behavioral threshold
@@ -4020,12 +4103,16 @@ export class FissionProductReleaseOperator implements RateOperator {
         const targetNode = state.flowNodes.get(loc.target);
         if (!targetNode) continue;
 
-        const share = loc.oxide / oxideTotal;
+        // Share within the location's OWN ledger, so a heap shell releases
+        // from the inventory its own kernels carried out of the core and from
+        // nothing else.
+        const g = ledgers.get(loc.ledgerId)!;
+        const share = g.oxide > 0 ? loc.oxide / g.oxide : 0;
         const arrhenius = Math.exp(-FissionProductReleaseOperator.Q_OVER_R / loc.T);
-        const dNoble = -noble * share * FissionProductReleaseOperator.K0_NOBLE * arrhenius;
-        const dVolatile = -volatile * share * FissionProductReleaseOperator.K0_VOLATILE * arrhenius;
-        dNobleTotal += dNoble;
-        dVolatileTotal += dVolatile;
+        const dNoble = -g.availNoble * share * FissionProductReleaseOperator.K0_NOBLE * arrhenius;
+        const dVolatile = -g.availVolatile * share * FissionProductReleaseOperator.K0_VOLATILE * arrhenius;
+        dNoblePerLedger.set(loc.ledgerId, (dNoblePerLedger.get(loc.ledgerId) ?? 0) + dNoble);
+        dVolatilePerLedger.set(loc.ledgerId, (dVolatilePerLedger.get(loc.ledgerId) ?? 0) + dVolatile);
 
         // Releases arrive carrying their thermal energy at the receiving
         // node's temperature (keeps the NCG energy balance consistent)
@@ -4038,11 +4125,16 @@ export class FissionProductReleaseOperator implements RateOperator {
         rates.flowNodes.set(loc.target, targetRates);
       }
 
-      if (dNobleTotal < 0 || dVolatileTotal < 0) {
-        const thermalRates = rates.thermalNodes.get(id) || { dTemperature: 0 };
-        thermalRates.dFpNobleGas = dNobleTotal;
-        thermalRates.dFpVolatile = dVolatileTotal;
-        rates.thermalNodes.set(id, thermalRates);
+      // Each ledger is debited on its own node, so what a heap shell releases
+      // comes off the shell's inventory and not the core's.
+      for (const ledgerId of ledgers.keys()) {
+        const dN = dNoblePerLedger.get(ledgerId) ?? 0;
+        const dV = dVolatilePerLedger.get(ledgerId) ?? 0;
+        if (!(dN < 0 || dV < 0)) continue;
+        const thermalRates = rates.thermalNodes.get(ledgerId) || { dTemperature: 0 };
+        thermalRates.dFpNobleGas = (thermalRates.dFpNobleGas ?? 0) + dN;
+        thermalRates.dFpVolatile = (thermalRates.dFpVolatile ?? 0) + dV;
+        rates.thermalNodes.set(ledgerId, thermalRates);
       }
     }
 
