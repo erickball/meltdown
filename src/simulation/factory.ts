@@ -7709,7 +7709,7 @@ function initializeBurstStates(
         const walls = buildingWalls(baseSpec, pressureRating);
         const first = buildingBurstFace(spec, walls, strengthFactor);
         burstPressure = first.pressure;
-        burstFace = first.face;
+        burstFace = first.mode === "membrane" ? first.face : `${first.face} (${first.mode})`;
         // The slab above this room, judged on the DIFFERENCE across it rather
         // than against the outdoors, and declared only by the room below so a
         // pair do not each fail half of it. Its threshold is the same panel
