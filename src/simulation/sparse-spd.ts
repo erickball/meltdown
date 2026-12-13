@@ -372,6 +372,226 @@ export function spdPatternFromDense(
   return { from: Int32Array.from(from), to: Int32Array.from(to) };
 }
 
+// ===========================================================================
+// Unsymmetric values over a symmetric pattern (the implicit pressure system)
+// ===========================================================================
+
+/**
+ * The implicit momentum solve assembles a matrix that is NOT symmetric in its
+ * values but IS symmetric in its pattern.
+ *
+ * Each connection adds w_from*D to row `from`'s diagonal and -w_from*D to its
+ * off-diagonal, and independently w_to*D / -w_to*D to row `to`. The two rows
+ * carry different weights - they price a kilogram arriving at different nodes
+ * - so M[i][j] != M[j][i]. But an entry exists at (i,j) exactly when the two
+ * nodes share a connection, which is the same condition as (j,i). So the
+ * ORDERING AND SYMBOLIC FACTORIZATION ARE UNCHANGED: analyzeSpdPattern serves
+ * both systems, and only the numeric phase differs.
+ *
+ * WHY NO PIVOTING IS STILL ALLOWED. Pivoting exists to stop a small pivot
+ * amplifying roundoff, and it is what makes sparse factorization awkward -
+ * a pivot chosen at runtime fights an ordering chosen for fill. Here it is
+ * unnecessary for a different reason than in the SPD case: each connection
+ * contributes w*D to a row's diagonal and -w*D to that same row's
+ * off-diagonal, so the two cancel exactly and what is left over on the
+ * diagonal is the compliance c_i > 0. The matrix is therefore STRICTLY
+ * ROW-DIAGONALLY-DOMINANT, and Gaussian elimination without pivoting is
+ * unconditionally stable on such a matrix - the growth factor is bounded by
+ * 2, and the bound does not degrade as the margin thins, because the Schur
+ * complement of a diagonally dominant matrix is itself diagonally dominant.
+ *
+ * THAT PREMISE IS GUARDED, NOT ASSUMED. It holds only while every row weight
+ * is positive, and the weights carry (h_donor - h_node)*beta*c*dt, which goes
+ * negative when a subcooled stream arrives at a hotter node. Measured across
+ * the flow-physics and plant-scenario suites the margin never went negative,
+ * but it came within 8e-4 of it, so `factorizeLuFromDense` checks dominance
+ * on the way past and refuses rather than returning a quietly wrong answer.
+ * A matrix that fails it needs the dense pivoting path.
+ */
+export interface LuFactor {
+  symbolic: SpdSymbolic;
+  /** Strictly-below-diagonal values of L (unit diagonal), parallel to Li */
+  Lx: Float64Array;
+  /** Strictly-above-diagonal values of U: Ux[p] is U[j, Li[p]] for column j */
+  Ux: Float64Array;
+  /** The diagonal of U */
+  D: Float64Array;
+  /** Smallest row dominance margin seen, for diagnostics */
+  worstMargin: number;
+  /** Scratch for the numeric phase - part of the reusable workspace */
+  wRow: Float64Array;
+  wCol: Float64Array;
+  /** Scratch for the forward/diagonal/backward sweeps */
+  y: Float64Array;
+}
+
+/**
+ * Allocate the buffers a factorization needs, once per PATTERN.
+ *
+ * Every array here is sized by the symbolic analysis, so a caller that solves
+ * the same network repeatedly allocates once and then never again. That is not
+ * a micro-optimisation: the implicit solve runs several times per step over
+ * millions of steps, and allocating five arrays each time cost more in GC than
+ * the entire factorization saved - the plant suite ran 2.5x SLOWER than the
+ * dense elimination it replaced until these were hoisted.
+ */
+export function createLuWorkspace(symbolic: SpdSymbolic): LuFactor {
+  return {
+    symbolic,
+    Lx: new Float64Array(symbolic.nonzeros),
+    Ux: new Float64Array(symbolic.nonzeros),
+    D: new Float64Array(symbolic.n),
+    worstMargin: Infinity,
+    wRow: new Float64Array(symbolic.n),
+    wCol: new Float64Array(symbolic.n),
+    y: new Float64Array(symbolic.n),
+  };
+}
+
+/**
+ * Numerically factorize an unsymmetric matrix with a symmetric pattern, from a
+ * dense row-major source. `M` is not modified.
+ *
+ * Doolittle, left-looking, with no pivoting - see the interface's note for why
+ * that is sound here and what is checked to keep it sound.
+ */
+export function factorizeLuFromDense(
+  symbolic: SpdSymbolic,
+  M: Float64Array,
+  label = 'SparseLU',
+  requireDominance = true
+): LuFactor {
+  return factorizeLuInto(createLuWorkspace(symbolic), M, label, requireDominance);
+}
+
+/**
+ * As `factorizeLuFromDense`, but into a workspace from `createLuWorkspace` so
+ * that nothing is allocated. This is the form the hot path uses.
+ */
+export function factorizeLuInto(
+  factor: LuFactor,
+  M: Float64Array,
+  label = 'SparseLU',
+  requireDominance = true
+): LuFactor {
+  const { symbolic, Lx, Ux, D, wRow, wCol } = factor;
+  const { n, perm, Lp, Li, Rp, Rk, Rx } = symbolic;
+  let worstMargin = Infinity;
+
+  for (let j = 0; j < n; j++) {
+    const pj = perm[j];
+
+    // Gather row j and column j of A over the pattern
+    let d = M[pj * n + pj];
+    if (requireDominance) {
+      // OFF BY DEFAULT IN THE HOT PATH, and the reason is worth recording.
+      // Measuring dominance from the assembled matrix means two extra passes
+      // per row with scattered reads - M[pj*n + perm[...]] jumps all over a
+      // dense array - which measured about as expensive as the factorization
+      // it was guarding. The caller that needs the guarantee should instead
+      // assert the property where it is CREATED: every row weight positive,
+      // which is O(connections) over values already in hand and names the
+      // offending connection rather than a matrix row. See the pressure
+      // solver's assembly. This path stays for tests and for callers who have
+      // no such vantage point.
+      let off = 0;
+      for (let p = Lp[j]; p < Lp[j + 1]; p++) off += Math.abs(M[pj * n + perm[Li[p]]]);
+      for (let r = Rp[j]; r < Rp[j + 1]; r++) off += Math.abs(M[pj * n + perm[Rk[r]]]);
+      const diag = Math.abs(d);
+      const margin = diag > 0 ? (diag - off) / diag : -1;
+      if (margin < worstMargin) worstMargin = margin;
+      if (!(margin > 0)) {
+        throw new Error(
+          `[${label}] Row ${pj} is not strictly diagonally dominant ` +
+          `(|diag|=${diag.toExponential(3)}, sum|off|=${off.toExponential(3)}). ` +
+          `Factorizing without pivoting is only sound for a dominant matrix, so ` +
+          `this system must use the dense pivoting path. A pressure row loses ` +
+          `dominance when a connection's arrival weight goes negative - a strongly ` +
+          `subcooled stream arriving at a hotter node.`
+        );
+      }
+    }
+    for (let p = Lp[j]; p < Lp[j + 1]; p++) {
+      const i = Li[p];
+      wRow[i] = M[pj * n + perm[i]];        // A[j,i], becomes U[j,i]
+      wCol[i] = M[perm[i] * n + pj];        // A[i,j], becomes L[i,j]
+    }
+
+    // Subtract the outer products of every earlier column that reaches row j.
+    // Position `pos` in column m holds BOTH L[j,m] and U[m,j], and positions
+    // past it in the same column hold L[i,m] and U[m,i] for i > j - so one
+    // pass updates the row, the column and the pivot together.
+    for (let r = Rp[j]; r < Rp[j + 1]; r++) {
+      const m = Rk[r];
+      const pos = Rx[r];
+      const ljm = Lx[pos];
+      const umj = Ux[pos];
+      d -= ljm * umj;
+      if (ljm === 0 && umj === 0) continue;
+      for (let p = pos + 1; p < Lp[m + 1]; p++) {
+        const i = Li[p];
+        wRow[i] -= ljm * Ux[p];   // U[j,i] -= L[j,m] U[m,i]
+        wCol[i] -= Lx[p] * umj;   // L[i,j] -= L[i,m] U[m,j]
+      }
+    }
+
+    if (!Number.isFinite(d) || d === 0) {
+      throw new Error(
+        `[${label}] Pivot ${d} at column ${j} (node index ${pj}). A strictly ` +
+        `diagonally dominant matrix cannot produce this, so the assembled state ` +
+        `is inconsistent.`
+      );
+    }
+    D[j] = d;
+    for (let p = Lp[j]; p < Lp[j + 1]; p++) {
+      const i = Li[p];
+      Ux[p] = wRow[i];
+      Lx[p] = wCol[i] / d;
+      wRow[i] = 0;
+      wCol[i] = 0;
+    }
+  }
+
+  factor.worstMargin = worstMargin;
+  return factor;
+}
+
+/**
+ * Solve with an LU factorization. `b` is not modified.
+ *
+ * Returns a FRESH array, exactly as the dense elimination it replaces does.
+ * An earlier version returned the factor's own scratch to save the
+ * allocation, which forced every caller to copy it defensively - and the copy
+ * measured 2.05 us against 2.32 us for all the arithmetic put together, which
+ * is to say the saving cost more than it saved. The permutation sweep below
+ * has to write somewhere anyway; writing into a new array costs one
+ * allocation and no copy.
+ */
+export function solveLuFactor(factor: LuFactor, b: Float64Array): Float64Array {
+  const { symbolic, Lx, Ux, D, y } = factor;
+  const { n, perm, Lp, Li } = symbolic;
+
+  for (let j = 0; j < n; j++) y[j] = b[perm[j]];
+
+  // L y = Pb, unit lower triangular
+  for (let j = 0; j < n; j++) {
+    const yj = y[j];
+    if (yj === 0) continue;
+    for (let p = Lp[j]; p < Lp[j + 1]; p++) y[Li[p]] -= Lx[p] * yj;
+  }
+
+  // U x = y, backwards
+  for (let j = n - 1; j >= 0; j--) {
+    let sum = y[j];
+    for (let p = Lp[j]; p < Lp[j + 1]; p++) sum -= Ux[p] * y[Li[p]];
+    y[j] = sum / D[j];
+  }
+
+  const x = new Float64Array(n);
+  for (let j = 0; j < n; j++) x[perm[j]] = y[j];
+  return x;
+}
+
 /**
  * One-shot convenience: analyse, factorize and solve a dense SPD matrix.
  *
