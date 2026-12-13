@@ -40,6 +40,7 @@ import {
   formatMetres, stockedLines, stockLineDisplayName, pipeSpecDisplayName,
 } from './game/stock';
 import { poolReadout, poolStateLabel } from './render/pool-readout';
+import { designPressureAbsBar } from './render/components';
 import { pumpMotorElevation } from './types';
 import { nodeLiquidLevelFraction } from './simulation';
 import { nodeGasVolume } from './simulation/mixture-properties';
@@ -1114,12 +1115,23 @@ import { Connection } from './types';
 /**
  * Suffix for pressure rows in the component detail panel: the component's
  * design rating next to the live value, red when exceeded.
+ *
+ * The rating is a GAUGE figure and the row beside it is absolute, so the
+ * comparison is made at the absolute pressure the rating is reached at
+ * (components.ts designPressureAbsBar) and the row says which is which. On a
+ * building that is the whole question: a cavity rated 0.88 bar gauge is doing
+ * nothing at ambient, and comparing it to 1.01 bar absolute called it
+ * exceeded.
  */
-function designPressureNote(currentPa: number, designBar: number | undefined): string {
+function designPressureNote(
+  node: FlowNode, designBar: number | undefined, simState: SimulationState
+): string {
   if (designBar === undefined || !isFinite(designBar)) return '';
-  const over = currentPa / 1e5 > designBar;
+  const absBar = designPressureAbsBar(node, designBar, simState);
+  const over = node.fluid.pressure / 1e5 > absBar;
   return ` <span style="color: ${over ? '#f55' : '#8899aa'}; font-size: 10px;"` +
-    ` title="Design pressure rating${over ? ' - EXCEEDED' : ''}">/ ${designBar} bar design</span>`;
+    ` title="Design pressure rating, gauge - reached at ${absBar.toFixed(2)} bar absolute` +
+    `${over ? ' - EXCEEDED' : ''}">/ ${designBar} bar(g) design</span>`;
 }
 
 export function updateComponentDetail(
@@ -1795,7 +1807,7 @@ export function updateComponentDetail(
       html += '<div class="detail-section">';
       html += '<div class="detail-section-title">Core Region</div>';
       html += `<div class="detail-row"><span class="detail-label">Temperature:</span><span class="detail-value">${(coreNode.fluid.temperature - 273).toFixed(0)} C</span></div>`;
-      html += `<div class="detail-row"><span class="detail-label">Pressure:</span><span class="detail-value">${(coreNode.fluid.pressure / 1e5).toFixed(2)} bar${designPressureNote(coreNode.fluid.pressure, component.pressureRating as number | undefined)}</span></div>`;
+      html += `<div class="detail-row"><span class="detail-label">Pressure:</span><span class="detail-value">${(coreNode.fluid.pressure / 1e5).toFixed(2)} bar${designPressureNote(coreNode, component.pressureRating as number | undefined, simState)}</span></div>`;
       html += `<div class="detail-row"><span class="detail-label">Phase:</span><span class="detail-value">${coreNode.fluid.phase}</span></div>`;
       html += `<div class="detail-row"><span class="detail-label">Mass:</span><span class="detail-value">${coreNode.fluid.mass.toFixed(0)} kg</span></div>`;
       if (coreNode.fluid.phase === 'two-phase') {
@@ -1808,7 +1820,7 @@ export function updateComponentDetail(
       html += '<div class="detail-section">';
       html += '<div class="detail-section-title">Downcomer</div>';
       html += `<div class="detail-row"><span class="detail-label">Temperature:</span><span class="detail-value">${(downcomerNode.fluid.temperature - 273).toFixed(0)} C</span></div>`;
-      html += `<div class="detail-row"><span class="detail-label">Pressure:</span><span class="detail-value">${(downcomerNode.fluid.pressure / 1e5).toFixed(2)} bar${designPressureNote(downcomerNode.fluid.pressure, component.pressureRating as number | undefined)}</span></div>`;
+      html += `<div class="detail-row"><span class="detail-label">Pressure:</span><span class="detail-value">${(downcomerNode.fluid.pressure / 1e5).toFixed(2)} bar${designPressureNote(downcomerNode, component.pressureRating as number | undefined, simState)}</span></div>`;
       html += `<div class="detail-row"><span class="detail-label">Phase:</span><span class="detail-value">${downcomerNode.fluid.phase}</span></div>`;
       html += `<div class="detail-row"><span class="detail-label">Mass:</span><span class="detail-value">${downcomerNode.fluid.mass.toFixed(0)} kg</span></div>`;
       if (downcomerNode.fluid.phase === 'two-phase') {
@@ -1851,7 +1863,7 @@ export function updateComponentDetail(
       html += '<div class="detail-section">';
       html += `<div class="detail-section-title">${title}</div>`;
       html += `<div class="detail-row"><span class="detail-label">Temperature:</span><span class="detail-value">${(node.fluid.temperature - 273).toFixed(0)} C</span></div>`;
-      html += `<div class="detail-row"><span class="detail-label">Pressure:</span><span class="detail-value">${(node.fluid.pressure / 1e5).toFixed(2)} bar${designPressureNote(node.fluid.pressure, (component.tubePressureRating ?? component.pressureRating) as number | undefined)}</span></div>`;
+      html += `<div class="detail-row"><span class="detail-label">Pressure:</span><span class="detail-value">${(node.fluid.pressure / 1e5).toFixed(2)} bar${designPressureNote(node, (component.tubePressureRating ?? component.pressureRating) as number | undefined, simState)}</span></div>`;
       html += `<div class="detail-row"><span class="detail-label">Phase:</span><span class="detail-value">${node.fluid.phase}</span></div>`;
       html += `<div class="detail-row"><span class="detail-label">Mass:</span><span class="detail-value">${node.fluid.mass.toFixed(0)} kg</span></div>`;
       // Moving-boundary boilers: where the phase boundaries currently sit
@@ -1870,7 +1882,7 @@ export function updateComponentDetail(
       html += '<div class="detail-section">';
       html += '<div class="detail-section-title">Secondary (Shell Side)</div>';
       html += `<div class="detail-row"><span class="detail-label">Temperature:</span><span class="detail-value">${(shellNode.fluid.temperature - 273).toFixed(0)} C</span></div>`;
-      html += `<div class="detail-row"><span class="detail-label">Pressure:</span><span class="detail-value">${(shellNode.fluid.pressure / 1e5).toFixed(2)} bar${designPressureNote(shellNode.fluid.pressure, (component.shellPressureRating ?? component.pressureRating) as number | undefined)}</span></div>`;
+      html += `<div class="detail-row"><span class="detail-label">Pressure:</span><span class="detail-value">${(shellNode.fluid.pressure / 1e5).toFixed(2)} bar${designPressureNote(shellNode, (component.shellPressureRating ?? component.pressureRating) as number | undefined, simState)}</span></div>`;
       html += `<div class="detail-row"><span class="detail-label">Phase:</span><span class="detail-value">${shellNode.fluid.phase}</span></div>`;
       html += `<div class="detail-row"><span class="detail-label">Mass:</span><span class="detail-value">${shellNode.fluid.mass.toFixed(0)} kg</span></div>`;
       // Show fill level only for two-phase shell side
@@ -1892,10 +1904,10 @@ export function updateComponentDetail(
     if (ncgMoles > 0) {
       const ncgPressure = (ncgMoles * R_GAS * flowNode.fluid.temperature) / nodeGasVolume(flowNode);
       const steamPressure = Math.max(0, totalPressure - ncgPressure);
-      html += `<div class="detail-row"><span class="detail-label">Total Pressure:</span><span class="detail-value" style="color: #ff7;">${formatPressure(totalPressure / 1e5)} bar${designPressureNote(totalPressure, component.pressureRating as number | undefined)}</span></div>`;
+      html += `<div class="detail-row"><span class="detail-label">Total Pressure:</span><span class="detail-value" style="color: #ff7;">${formatPressure(totalPressure / 1e5)} bar${designPressureNote(flowNode, component.pressureRating as number | undefined, simState)}</span></div>`;
       html += `<div class="detail-row"><span class="detail-label">Steam P:</span><span class="detail-value">${formatPressure(steamPressure / 1e5)} bar</span></div>`;
     } else {
-      html += `<div class="detail-row"><span class="detail-label">Pressure:</span><span class="detail-value">${formatPressure(totalPressure / 1e5)} bar${designPressureNote(totalPressure, component.pressureRating as number | undefined)}</span></div>`;
+      html += `<div class="detail-row"><span class="detail-label">Pressure:</span><span class="detail-value">${formatPressure(totalPressure / 1e5)} bar${designPressureNote(flowNode, component.pressureRating as number | undefined, simState)}</span></div>`;
     }
 
     html += `<div class="detail-row"><span class="detail-label">Phase:</span><span class="detail-value">${flowNode.fluid.phase}</span></div>`;

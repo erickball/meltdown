@@ -17,7 +17,8 @@ import {
 } from './jack-history';
 import { requestCarConsent, notifyAutoFiled } from './jack-car-consent';
 import { buildCarBundle, describeBundle, CAR_BUNDLE_BUDGET } from './jack-car-bundle';
-import type { CarBundleSummary } from './jack-car-bundle';
+import type { CarBundleSource, CarBundleSummary } from './jack-car-bundle';
+import { serializePlantDesign, serializeSimulationState } from '../simulation/serialization';
 
 const barFromPa = (pa: number) => Number((pa / 1e5).toFixed(3));
 const cFromK = (k: number) => Number((k - 273.15).toFixed(2));
@@ -445,7 +446,9 @@ export function executeJackTool(
 
 // ---------------------------------------------------------------------------
 // Corrective Action Reports (Jack's bug reports), persisted server-side to
-// the Firestore "jack-cars" collection via the fileCar cloud function.
+// the Firestore "jack-cars" collection via the fileCar cloud function - or,
+// when the dev server is serving this page, written to a file under cars/
+// instead and sent nowhere (see localCarSink below and vite.config.ts).
 //
 // A CAR carries the user's own data off their machine - Jack's description
 // quotes their plant and their words, and the context block carries the
@@ -466,15 +469,55 @@ function carEndpoint(): string {
 }
 
 /**
- * The outcome of one CAR, in the three ways it can end. `status` is what a
+ * Where a report filed from THIS build goes: the dev server's sink when one
+ * is serving the page (vite.config.ts localCarSink), else null for the
+ * Firestore round trip. A built bundle has the define baked in as null, so
+ * the deployed app never probes a localhost route.
+ */
+function localCarSink(): string | null {
+  return typeof __CAR_LOCAL_SINK__ === 'string' ? __CAR_LOCAL_SINK__ : null;
+}
+
+/**
+ * True when a report filed now is written to a file instead of being sent.
+ * The error dialog asks so it can describe what its button does truthfully.
+ */
+export function carSavesToFile(): boolean {
+  return localCarSink() !== null;
+}
+
+/**
+ * The outcome of one CAR, in the four ways it can end. `status` is what a
  * caller should branch on: `carId` is null both when the user declined and
  * when the site office could not be reached, so it cannot tell them apart.
+ * `saved` is the dev-server path, where `carId` is the folder on disk.
  */
 export interface FileCarResult {
   ok: true;
-  status: 'filed' | 'declined' | 'parked';
+  status: 'filed' | 'saved' | 'declined' | 'parked';
   carId: string | null;
   note: string;
+}
+
+/**
+ * The plant + sim state in the app's save format, as the text that goes into
+ * design.json next to a locally-saved report. Identical to what
+ * `scripts/car.ts fetch` writes out of a bundle, so the app's Import button
+ * and repro-car.ts read either one the same way.
+ */
+function reproDesignJson(source: CarBundleSource | null): string | null {
+  if (!source) return null;
+  try {
+    return JSON.stringify({
+      ...serializePlantDesign(source.plant),
+      simState: serializeSimulationState(source.simState),
+    });
+  } catch (e) {
+    // The bundle carries the same data, so a report is still worth keeping
+    // without this; design.json is the convenience copy.
+    console.error('[CAR] Could not serialize the design for design.json:', e);
+    return null;
+  }
 }
 
 /**
@@ -527,6 +570,59 @@ export async function fileCarReport(
       attachmentError = e instanceof Error ? e.message : String(e);
       console.error('[CAR] Could not build the reproduction bundle:', e);
     }
+  }
+
+  // Served by the dev server: the report is written to a file in the repo
+  // and goes nowhere else. The consent dialog is the gate on data LEAVING
+  // the machine, and nothing does here, so it is skipped - and the bundle
+  // always goes with the report, since the files are the whole point.
+  const sink = localCarSink();
+  if (sink) {
+    const payload = {
+      title,
+      description,
+      severity: input.severity,
+      component: typeof input.component === 'string' ? input.component : undefined,
+      context,
+      bundle: bundle
+        ? { encoding: 'gzip+base64', summary: bundle.summary, data: bundle.base64 }
+        : null,
+      design: reproDesignJson(source),
+      attachmentError,
+    };
+    let saved: { dir?: string; files?: string[] };
+    try {
+      const resp = await fetch(sink, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+      const body = (await resp.json().catch(() => ({}))) as { dir?: string; files?: string[]; error?: string };
+      if (!resp.ok) throw new Error(body.error ?? `HTTP ${resp.status}`);
+      saved = body;
+    } catch (e) {
+      // Not reached in normal use: the sink is the same server that served
+      // this page. Say so plainly rather than silently falling back to the
+      // cloud, which would send data the user was never asked about.
+      return err(
+        `Could not save the report to a file (${e instanceof Error ? e.message : String(e)}). ` +
+        'The dev server owns that route - check its console.'
+      );
+    }
+    const dir = saved.dir ?? 'cars';
+    record(`Bug report saved to ${dir}: ${title}`);
+    return {
+      ok: true,
+      status: 'saved',
+      carId: dir,
+      note:
+        `Report written to ${dir}/ on this machine (${(saved.files ?? []).join(', ')}) - ` +
+        'it was NOT sent anywhere, because this build is served by the dev server. ' +
+        `Reproduce it with: npx tsx scripts/repro-car.ts ${dir} --from 0` +
+        (bundle ? '' : attachmentError
+          ? ` No reproduction bundle could be built (${attachmentError}).`
+          : ' No simulation has been built yet, so there is no reproduction bundle.'),
+    };
   }
 
   // Nothing leaves the machine without the user seeing it first. The dialog

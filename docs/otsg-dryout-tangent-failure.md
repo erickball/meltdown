@@ -546,3 +546,144 @@ it worse — the two surviving spikes sit next to jump records.
   recovered entirely from recordings already on disk: no re-runs, no added
   print statements, and the decisive evidence was an `events.log` line
   800 s wide in a 66 h run.
+
+---
+
+## 11. The same guard bug, one function away: `gasCushion` (2026-12-13)
+
+**Status: fixed.** Found in an Xe-100 SGTR, reported from the browser.
+
+§9.3 established the rule: `steamPerKg` and `cushionPerKg` are a split of ONE
+quantity by which phase carries the pressure, and only their SUM has to be
+positive. That was applied to `twoPhaseTangent`. It was **not** applied to
+`gasCushion`, 150 lines further down, which kept demanding its own share be
+non-negative:
+
+```ts
+const perKgWater = blend * tangent.cushionPerKg;
+if (!(perKgWater >= 0) || ...) throw
+```
+
+So a run died there instead:
+
+```
+[PressureSolver] Invalid gas cushion for 'val-msiv-2':
+  dP/dm_w = -1.8196011026766844e-11 Pa/kg    <-- the refusal
+  dP/dn   =  20358.847055216924 Pa/mol
+  V_gas = 0.2549432145227337 m3,  V_liq = 5.678547726628569e-5 m3
+  n = 8.224099613865353e-13 mol,  T = 624.2558040129718 K
+```
+
+### 11.1 The sign is structural, not round-off
+
+A picomole of gas invites the reading "this is noise around zero". It is not.
+Reconstructing the tangent at that state gives the node 29.70 kg of water at
+`x = 0.998911`, and:
+
+| | value |
+|---|---|
+| `dv_f/dT` | `+1.2743e-5` m³/kg-K (liquid expands) |
+| `dv_g/dT` | `-1.8856e-4` m³/kg-K (vapour contracts) |
+| `dv/dT` at `x = 0.9989` | `-1.8834e-4` m³/kg-K |
+| `a_T = dV_free/dT` | **`+1.4343e-3` m³/K** |
+| `steamPerKg` | `+4.959629e+5` Pa/kg |
+| `cushionPerKg` | `-1.819597e-11` Pa/kg |
+| **sum** | **`+4.959629e+5` Pa/kg** |
+
+`cushionPerKg` scales **linearly with `n`** — `-2.2e-12` Pa/kg at 1e-13 mol,
+`-2.5e+3` Pa/kg at 100 mol — so it is a real term with a real sign, just
+evaluated at a tiny inventory.
+
+The mechanism: over a nearly-dry node, heating **grows** the free volume
+(`a_T > 0`), because at high quality the vapour's specific volume contracts
+with temperature an order of magnitude faster than the liquid's expands. A
+growing gas space means the gas partial pressure **falls** with temperature
+(`gasPerK < 0`), so the cushion's share of same-fluid injection is negative.
+That is the ordinary condition of any nearly-dry node, not an edge case.
+
+The refused term was **16 orders of magnitude below the answer it was part
+of**, on a node whose pressure response is as healthy as it gets.
+
+### 11.2 The fix
+
+Require only finiteness in `gasCushion`; the positivity requirement already
+lives downstream on the combined compliance (the `answers mass with a
+pressure DROP` throw), which is exactly `steamPerKg + cushionPerKg`:
+
+```ts
+c[i] = 1 / (1 / c[i] + cushion.perKgWater * dt);   // so 1/(c*dt) = the sum
+if (!isFinite(c[i]) || c[i] <= 0) throw            // <-- the real requirement
+```
+
+Regression test: `scripts/test-gas-cushion-tangent.ts`, which reproduces the
+state above through the real solver (matching the reported numbers to six
+figures), sweeps the gas inventory over the range the share scales across, and
+keeps a wet node — where `a_T < 0` and the share is positive — as a control.
+
+### 11.3 The lesson worth generalising
+
+Both halves of this bug were "a guard on a component of a quantity rather than
+on the quantity". When a split is introduced for bookkeeping, the positivity
+argument belongs to the total; writing it on a part looks like defensive
+programming and is actually a wrong physical claim. Worth grepping for the
+pattern whenever a tangent is split by phase.
+
+### 11.4 Note on where these fixes live
+
+The §9.6 guard work was committed to `xenergy` only — this document reached
+`master` saying it was "already committed" while master's `twoPhaseTangent`
+still carried the old `steamPerKg > 0` guard. The §11 fix is on `master`.
+
+**Resolved 2026-12-13: §9.6 is now ported to `master`.** Why it was stranded,
+since the mechanism is worth not repeating: `efc7e72` bundled the generic
+solver fix with provenance-note edits to all five `xe100*.json` presets and
+`gen-xe100.ts` (pinning drawing 9192 from `UNPINNED` to `R3` — no numbers
+changed, but it cites controlled document revisions, so it belongs on
+`xenergy`). That made the commit uncherry-pickable as a unit. A later session
+replayed the three doc-only commits of that day onto `master` by hand
+(`0fef539`, `15ed9aa`, `8db8b3c`) and the one commit that touched code could
+not come with them. Every other stranded-looking solver commit of the period
+— `555b8b2`, `e669ea3`, `7823d7b` — does have a `master` twin (`c3f9b24`,
+`66642ed`, `21e6282`); `efc7e72` was the only mixed one, and the only one
+that failed to land. **Split mixed commits at commit time; by merge time the
+option is gone.**
+
+Two notes on the port itself:
+
+- `efc7e72`'s mixture-basis `N + h` (the §9.2 form, with `mGas/mTot`) was
+  **not** taken, because `c3f9b24` later replaced it on both branches with the
+  water-basis form `v_f*u_fg/v_fg + x*u_fg + P*V/m`. Only the guards were
+  ported. With the water basis in place every term of `N + h` is positive, so
+  `steamPerKg` is now structurally positive and the old narrow guard was no
+  longer a live hazard on `master` — the port's value is that it guards the
+  correct quantity, adds `beta > 0` (previously checked only for finiteness),
+  relaxes `K > 0` outside the blend zone, and adds the dome-edge `K` error.
+- It also brings the **combined-compliance check** (`answers mass with a
+  pressure DROP`), which `master` did not have. That matters, because §11's
+  fix removed `gasCushion`'s own positivity requirement on the grounds that
+  this downstream check covers it — true on `xenergy`, and only true on
+  `master` as of this port. See §11.5.
+
+### 11.5 A gap the §11 fix briefly opened on `master`
+
+Recorded because it is the same error as §11.4's, made again while fixing it.
+
+§11.2 removed `gasCushion`'s `perKgWater >= 0` requirement, reasoning that the
+positivity check lives downstream on the combined compliance. That reasoning
+was verified against the code in front of it — which was `xenergy`'s. The
+`answers mass with a pressure DROP` throw was part of the stranded `efc7e72`
+and **was not on `master`**. So between the §11 fix and this port, `master`
+required `K > 0` (its own older guard) but had no check on the combined `c[i]`
+after the cushion was added: a sufficiently negative cushion share could drive
+the compliance non-positive and break the solve's SPD assumption silently
+rather than loudly.
+
+Narrow in practice — it needs a cushion share large enough to overcome the
+steam share, which §11.1 shows is rare — but it is the anti-robustness
+principle failing in the direction that principle exists to prevent. The port
+closes it.
+
+The transferable part: "a downstream check already covers this" is a claim
+about a specific branch's code, not about the physics. On a repo with a
+one-way merge door it has to be checked on the branch the change is landing
+on, not the one the bug was found on.

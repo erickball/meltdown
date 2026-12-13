@@ -16,17 +16,25 @@
  */
 
 import * as fs from 'fs';
+import * as os from 'os';
+import * as path from 'path';
 import { test, assert, report } from './lib/sim-harness';
 import { GameLoop } from '../src/game/loop';
 import { createSimulationFromPlant, setSimulationRandomSeed } from '../src/simulation';
-import { serializePlantDesign, deserializePlantDesign } from '../src/simulation/serialization';
+import {
+  serializePlantDesign,
+  deserializePlantDesign,
+  serializeSimulationState,
+} from '../src/simulation/serialization';
 import {
   buildCarBundle,
   decodeCarBundle,
   chooseFrameSnapshots,
   mustKeepIndices,
+  bytesToBase64,
   type CarBundleSource,
 } from '../src/jack/jack-car-bundle';
+import { writeLocalCar } from './car-local';
 import { replayBundle, stableState, firstDifference } from './lib/car-replay';
 import type { PlantState, PlantComponent } from '../src/types';
 
@@ -191,5 +199,90 @@ test('chooseFrameSnapshots spreads picks over the replayable span first', () => 
   assert(more.filter(i => snaps[i].stepNumber >= 50).length === 5, 'all 5 in-span frames taken first');
   assert(chooseFrameSnapshots(snaps, 0, 50).length === 0, 'zero picks');
 });
+
+// ============================================================================
+// 5. The local sink: a report filed from the dev server, written to disk
+// ============================================================================
+
+const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'car-local-'));
+const filedAt = new Date(2026, 11, 13, 14, 22, 33);
+const design = JSON.stringify({
+  ...serializePlantDesign(plant),
+  simState: serializeSimulationState(source.simState),
+});
+const written = writeLocalCar(tmpRoot, {
+  title: 'Simulation Error: pressure went NaN',
+  description: 'Filed by the test.',
+  severity: 'high',
+  context: { build: 'test', mode: 'simulation' },
+  bundle: { encoding: 'gzip+base64', summary: full.summary, data: full.base64 },
+  design,
+}, filedAt);
+// Same title, same second: must not land on top of the first one.
+const second = writeLocalCar(tmpRoot, {
+  title: 'Simulation Error: pressure went NaN',
+  description: 'Filed by the test, again.',
+  bundle: null,
+  design: null,
+}, filedAt);
+
+const savedBundle = await decodeCarBundle(
+  bytesToBase64(new Uint8Array(fs.readFileSync(path.join(written.dir, 'bundle.gz')))));
+
+test('a locally-saved report writes the same three files car.ts fetch does', () => {
+  assert(path.basename(written.dir) === 'local-20261213-142233-simulation-error-pressure-went-nan',
+    `directory named for the time and the title, got ${path.basename(written.dir)}`);
+  for (const f of ['report.json', 'bundle.gz', 'design.json']) {
+    assert(written.files.includes(f), `${f} reported as written`);
+    assert(fs.existsSync(path.join(written.dir, f)), `${f} is on disk`);
+  }
+  const meta = JSON.parse(fs.readFileSync(path.join(written.dir, 'report.json'), 'utf-8'));
+  assert(meta.title === 'Simulation Error: pressure went NaN', 'title kept');
+  assert(meta.severity === 'high' && meta.context.build === 'test', 'severity and context kept');
+  assert(meta.bundle.chars === full.base64.length, 'report.json records the bundle size');
+  assert(meta.bundle.summary.dtStepsKept === full.summary.dtStepsKept, 'and its summary');
+  assert(JSON.stringify(meta).indexOf(full.base64.slice(0, 64)) < 0,
+    'the bundle blob itself is not duplicated into report.json');
+});
+
+test('the saved bundle.gz is the bundle, byte for byte', () => {
+  assert(savedBundle.build === fullDecoded.build && savedBundle.mode === fullDecoded.mode, 'build/mode');
+  assert(stableState(savedBundle.simState) === head,
+    `state round-trips through the file: ${firstDifference(stableState(savedBundle.simState), head)}`);
+  assert(savedBundle.history!.dtLogStep.length === history.dtLogStep.length, 'whole dt log survived');
+});
+
+test('design.json is the app save format, so Import and repro-car read it', () => {
+  const saved = JSON.parse(fs.readFileSync(path.join(written.dir, 'design.json'), 'utf-8'));
+  const plantBack = serializePlantDesign(deserializePlantDesign(saved));
+  assert(JSON.stringify(plantBack) === JSON.stringify(serializePlantDesign(plant)), 'plant round-trips');
+  assert(saved.simState && typeof saved.simState.time === 'number', 'sim state travels alongside it');
+  assert(saved.simState.time === source.simState.time, 'at the reported moment');
+});
+
+test('a second report in the same second gets its own folder', () => {
+  assert(second.dir !== written.dir, `distinct folders, got ${second.dir}`);
+  assert(path.basename(second.dir).endsWith('-2'), `suffixed, got ${path.basename(second.dir)}`);
+  assert(!second.files.includes('bundle.gz') && !second.files.includes('design.json'),
+    'no bundle, no bundle file');
+  const meta = JSON.parse(fs.readFileSync(path.join(second.dir, 'report.json'), 'utf-8'));
+  assert(meta.bundle === null, 'report.json says there is no bundle');
+});
+
+test('a report with no title, or a bundle in an unknown encoding, fails loudly', () => {
+  let e1 = '';
+  try { writeLocalCar(tmpRoot, { title: '', description: 'x' }); } catch (e) { e1 = String(e); }
+  assert(e1.includes('needs a title'), `got: ${e1 || 'no error'}`);
+  let e2 = '';
+  try {
+    writeLocalCar(tmpRoot, {
+      title: 't', description: 'd',
+      bundle: { encoding: 'raw', summary: null, data: '' },
+    });
+  } catch (e) { e2 = String(e); }
+  assert(e2.includes('not gzip+base64'), `got: ${e2 || 'no error'}`);
+});
+
+fs.rmSync(tmpRoot, { recursive: true, force: true });
 
 report('CAR bundle');
