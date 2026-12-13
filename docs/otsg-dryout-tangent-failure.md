@@ -633,4 +633,57 @@ pattern whenever a tangent is split by phase.
 The §9.6 guard work was committed to `xenergy` only — this document reached
 `master` saying it was "already committed" while master's `twoPhaseTangent`
 still carried the old `steamPerKg > 0` guard. The §11 fix is on `master`.
-Porting §9.6 to `master` is still outstanding.
+
+**Resolved 2026-12-13: §9.6 is now ported to `master`.** Why it was stranded,
+since the mechanism is worth not repeating: `efc7e72` bundled the generic
+solver fix with provenance-note edits to all five `xe100*.json` presets and
+`gen-xe100.ts` (pinning drawing 9192 from `UNPINNED` to `R3` — no numbers
+changed, but it cites controlled document revisions, so it belongs on
+`xenergy`). That made the commit uncherry-pickable as a unit. A later session
+replayed the three doc-only commits of that day onto `master` by hand
+(`0fef539`, `15ed9aa`, `8db8b3c`) and the one commit that touched code could
+not come with them. Every other stranded-looking solver commit of the period
+— `555b8b2`, `e669ea3`, `7823d7b` — does have a `master` twin (`c3f9b24`,
+`66642ed`, `21e6282`); `efc7e72` was the only mixed one, and the only one
+that failed to land. **Split mixed commits at commit time; by merge time the
+option is gone.**
+
+Two notes on the port itself:
+
+- `efc7e72`'s mixture-basis `N + h` (the §9.2 form, with `mGas/mTot`) was
+  **not** taken, because `c3f9b24` later replaced it on both branches with the
+  water-basis form `v_f*u_fg/v_fg + x*u_fg + P*V/m`. Only the guards were
+  ported. With the water basis in place every term of `N + h` is positive, so
+  `steamPerKg` is now structurally positive and the old narrow guard was no
+  longer a live hazard on `master` — the port's value is that it guards the
+  correct quantity, adds `beta > 0` (previously checked only for finiteness),
+  relaxes `K > 0` outside the blend zone, and adds the dome-edge `K` error.
+- It also brings the **combined-compliance check** (`answers mass with a
+  pressure DROP`), which `master` did not have. That matters, because §11's
+  fix removed `gasCushion`'s own positivity requirement on the grounds that
+  this downstream check covers it — true on `xenergy`, and only true on
+  `master` as of this port. See §11.5.
+
+### 11.5 A gap the §11 fix briefly opened on `master`
+
+Recorded because it is the same error as §11.4's, made again while fixing it.
+
+§11.2 removed `gasCushion`'s `perKgWater >= 0` requirement, reasoning that the
+positivity check lives downstream on the combined compliance. That reasoning
+was verified against the code in front of it — which was `xenergy`'s. The
+`answers mass with a pressure DROP` throw was part of the stranded `efc7e72`
+and **was not on `master`**. So between the §11 fix and this port, `master`
+required `K > 0` (its own older guard) but had no check on the combined `c[i]`
+after the cushion was added: a sufficiently negative cushion share could drive
+the compliance non-positive and break the solve's SPD assumption silently
+rather than loudly.
+
+Narrow in practice — it needs a cushion share large enough to overcome the
+steam share, which §11.1 shows is rare — but it is the anti-robustness
+principle failing in the direction that principle exists to prevent. The port
+closes it.
+
+The transferable part: "a downstream check already covers this" is a claim
+about a specific branch's code, not about the physics. On a repo with a
+one-way merge door it has to be checked on the branch the change is landing
+on, not the one the bug was found on.
