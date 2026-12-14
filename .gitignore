@@ -57,3 +57,8 @@ scripts/*.npz
 # ...and the project file that type-checks scripts/ (npm run typecheck).
 !scripts/tsconfig.json
 .firebase/hosting.ZGlzdA.cache
+# Scratch. Sessions drop probe output, log dumps and extracted document text
+# here, and this clone's only remote is a PUBLIC GitHub repo - an untracked
+# scratch folder holding proprietary extracts is one careless `git add` from
+# being published. Ignored so it cannot be staged by accident.
+tmp/
