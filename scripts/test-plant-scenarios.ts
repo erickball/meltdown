@@ -960,6 +960,16 @@ test('Natural draft feeds a Zircaloy fire: a floor tear plus a rim vent keeps th
   // margin therefore depends on run duration and building volume rather than on
   // the draft. Comparing integrated air delivery, or running until the initial
   // charge is spent, would measure what this is reaching for.
+  //
+  // One consequence to read carefully if this ratio ever rises on its own: the
+  // wall model now fails in SHEAR as well as flexure, which moves concrete
+  // burst pressures down. A building that lets go earlier vents its initial air
+  // charge sooner, so that charge stops being the dominant fuel and the real
+  // difference in air DELIVERY starts to show through. A ratio that clears 1.15
+  // for that reason is a different measurement from the 1.077 recorded here -
+  // the fire became delivery-limited, which is the regime the assertion assumes
+  // - and not this same test passing by luck. Check which of the two it is
+  // before reading a pass as a fix.
   assert(floor.endOxPower > 1.15 * rim.endOxPower,
     `the drafted pool must sustain more oxidation than the undrafted one: ` +
     `${(floor.endOxPower / 1e6).toFixed(3)} vs ${(rim.endOxPower / 1e6).toFixed(3)} MW`);
