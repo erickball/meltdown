@@ -34,6 +34,48 @@
  * inspector. Nothing here searches objects for strings to rewrite.
  *
  * Returns what it did, so a probe can print it.
+ *
+ * KNOWN ASYMMETRY: THE FOLD IS STATIC, VALVE STATE IS NOT.
+ *
+ * This runs once at build time (factory.ts, next to the connection-endpoint
+ * check), so a body is assigned to one neighbour for the life of the run. That
+ * is exact while the valve is OPEN, which is the case the choice is argued
+ * from - the body's fluid really is contiguous with both sides. It stops being
+ * exact the moment the seat SHUTS: the body is then sealed on one side of the
+ * restriction, and the host it was folded into may be the other one.
+ *
+ * Note what is and is not wrong here. The model has never known which side of
+ * its seat a valve body sits on, because `connectedFlowPath` is assigned to
+ * whichever connection the factory processed last - so the physical question
+ * the shut valve asks has no answer in the data, and never did. The static
+ * fold does not introduce the ambiguity; it makes it visible, and it fixes a
+ * coin-flip answer at build time rather than leaving the node to hold a state
+ * of its own.
+ *
+ * Where it bites, on xe100-chute: the scenario sets val-msiv-1 and -2 to
+ * position 0 at t = 400 s ("steam generator isolated"), and from then on their
+ * walls follow pipe-ms-1 down as the steam line depressurises - by
+ * construction, since that is the node they were folded into - where a body
+ * upstream of a shut seat would still be seeing steam-generator pressure.
+ * (The t = 400 s close is read off the preset; the wall divergence follows
+ * from the fold and has not been measured over a run.)
+ * It UNDER-loads the wall rather than over-loading
+ * it, and the body is rated 165 bar either way, so the burst it could miss is
+ * one the plant is not close to. Left alone deliberately (simulator-26 and
+ * heap-notes-inventory-99 both reviewed it and agree) - but it is a real
+ * non-conservatism in a burst analysis, so do not read a quiet wall on a shut
+ * valve as evidence the wall is safe.
+ *
+ * For the Xe-100 MSIVs specifically this asymmetry is NEW as of the seat-side
+ * fallback: they previously kept their own node and so sensed their own
+ * pressure in both valve states. The twelve valves that already folded have
+ * always had it.
+ *
+ * The fix, if it is ever worth it, is not a dynamic fold - re-folding mid-run
+ * would move inventory between nodes and the solver would see mass appear and
+ * vanish. It is to give the valve a SIDE: have the factory record which of its
+ * two connections the body physically sits on, instead of letting preset order
+ * decide, and fold to that side.
  */
 
 import {
