@@ -961,15 +961,18 @@ test('Natural draft feeds a Zircaloy fire: a floor tear plus a rim vent keeps th
   // the draft. Comparing integrated air delivery, or running until the initial
   // charge is spent, would measure what this is reaching for.
   //
-  // One consequence to read carefully if this ratio ever rises on its own: the
-  // wall model now fails in SHEAR as well as flexure, which moves concrete
-  // burst pressures down. A building that lets go earlier vents its initial air
-  // charge sooner, so that charge stops being the dominant fuel and the real
-  // difference in air DELIVERY starts to show through. A ratio that clears 1.15
-  // for that reason is a different measurement from the 1.077 recorded here -
-  // the fire became delivery-limited, which is the regime the assertion assumes
-  // - and not this same test passing by luck. Check which of the two it is
-  // before reading a pass as a fix.
+  // And NOT by way of the building letting go sooner, which is the first thing
+  // this invites you to try: nothing in this scenario opens by pressure. The
+  // tear is a scripted `kind: 'burst'` on the POOL with an explicit area and
+  // openingHeight, and the rim vent is a pre-existing flow connection the test
+  // looks up - so there is no wall failure anywhere in the loop for a burst
+  // pressure to move. The wall model gaining SHEAR failure (4c1e76f), which
+  // lowers concrete burst pressures, leaves this assert at 6.746 vs 6.264 MW,
+  // measured after it landed. The initial-charge diagnosis above is unaffected;
+  // it is only the route to venting that charge sooner that is closed here.
+  //
+  // So if this ratio ever does move, something other than building failure
+  // moved it, and it is worth finding out what before reading a pass as a fix.
   assert(floor.endOxPower > 1.15 * rim.endOxPower,
     `the drafted pool must sustain more oxidation than the undrafted one: ` +
     `${(floor.endOxPower / 1e6).toFixed(3)} vs ${(rim.endOxPower / 1e6).toFixed(3)} MW`);
