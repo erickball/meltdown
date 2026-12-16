@@ -97,6 +97,19 @@ import {
 import type { SpdSymbolic, LuFactor } from '../sparse-spd';
 
 /**
+ * Reads a debug env flag. This module is imported by the browser bundle as well
+ * as by the node test harness, and in the browser there is no `process` at all -
+ * touching it bare throws a ReferenceError while the module is still
+ * evaluating, which takes main.ts down with it and leaves the page a black
+ * canvas behind a loaded HUD. So the existence of `process` is checked, not
+ * assumed. Env flags are therefore always off in the browser, which is correct:
+ * they exist to be set on a node test run's command line.
+ */
+function envFlag(name: string): boolean {
+  return typeof process !== 'undefined' && process.env?.[name] === '1';
+}
+
+/**
  * SOLVE_PROFILE=1 times the linear solve itself,
  * separately from the rest of the step.
  *
@@ -108,9 +121,9 @@ import type { SpdSymbolic, LuFactor } from '../sparse-spd';
  *
  * Delete once the question is settled.
  */
-const SOLVE_PROFILE = process.env.SOLVE_PROFILE === '1';
+const SOLVE_PROFILE = envFlag('SOLVE_PROFILE');
 /** TEMPORARY - DENSE_SOLVE=1 takes the old dense path, for A/B in one build. */
-const USE_DENSE_SOLVE = process.env.DENSE_SOLVE === '1';
+const USE_DENSE_SOLVE = envFlag('DENSE_SOLVE');
 
 /**
  * How often each solver was chosen, and why - reported by SOLVE_PROFILE.
