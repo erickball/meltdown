@@ -51,6 +51,7 @@ import { componentWall, hxShellWall, buildingWalls, buildingSpecOf } from '../si
 import { renderElectricalComponent } from './electrical-components';
 import type { BreakAnchor } from './break-fx';
 import { describeControllerSignal, primaryControllerSignal } from '../simulation/operators/control-system';
+import { buildingRooms } from '../simulation/building-rooms';
 
 /**
  * Calculate wall thickness from pressure rating using ASME pressure vessel formula.
@@ -6113,6 +6114,92 @@ export function renderBuildingFrontEdge(
   ctx.restore();
 }
 
+/**
+ * The interior of a building, as its rooms rather than as one volume.
+ *
+ * A divided building's rooms are separate volumes at separate pressures,
+ * temperatures and LEVELS - a flooded sump under a dry cavity is the ordinary
+ * case, and one fill across the envelope draws it as neither. So each room is
+ * filled over its own elevation span from its own fluid, and the solid slabs
+ * between them are drawn as the concrete they are.
+ *
+ * Called with the interior already clipped to the shell, and with a mapping
+ * from an absolute elevation to a screen y, so the caller keeps ownership of
+ * the projection - the cylinder and the rectangle arrive at y differently and
+ * neither should be re-derived here.
+ *
+ * Falls back to the single fill when a building has no rooms, which keeps
+ * every undivided building drawing exactly as it did.
+ */
+export function renderBuildingInterior(
+  ctx: CanvasRenderingContext2D,
+  building: BuildingComponent,
+  isSimulating: boolean,
+  x: number,
+  w: number,
+  yOf: (elevation: number) => number,
+  wallColorStr: string
+): void {
+  const rooms = buildingRooms({
+    elevation: building.elevation ?? 0,
+    height: building.height,
+    floors: building.floors,
+    floorThickness: building.floorThickness,
+    label: building.id,
+  });
+  const fluids = building.roomFluids;
+
+  if (rooms.length === 1 || !fluids || fluids.length !== rooms.length) {
+    // One volume: the long-standing behaviour, and what a building that has
+    // never been divided must keep. Also the honest fallback when the rooms
+    // and their fluids disagree - better one plain fill than rooms drawn
+    // against the wrong states.
+    const yTop = yOf(rooms[rooms.length - 1].top);
+    const yBottom = yOf(rooms[0].bottom);
+    if (building.fluid) {
+      const liquidFraction = getLiquidFraction(building, building.fluid, isSimulating);
+      ctx.globalAlpha = 0.65;
+      renderFluidWithNcg(ctx, building.fluid, x, yTop, w, yBottom - yTop,
+        liquidFraction, building.fluid.separation ?? 1, 6);
+      ctx.globalAlpha = 1.0;
+    } else {
+      ctx.fillStyle = 'rgba(26, 26, 26, 0.65)';
+      ctx.fillRect(x, yTop, w, yBottom - yTop);
+    }
+    return;
+  }
+
+  rooms.forEach((room, i) => {
+    const yTop = yOf(room.top);
+    const yBottom = yOf(room.bottom);
+    const h = yBottom - yTop;
+    const fluid = fluids[i];
+    if (h > 0) {
+      if (fluid) {
+        const liquidFraction = getLiquidFraction(building, fluid, isSimulating);
+        ctx.globalAlpha = 0.65;
+        renderFluidWithNcg(ctx, fluid, x, yTop, w, h,
+          liquidFraction, fluid.separation ?? 1, 6);
+        ctx.globalAlpha = 1.0;
+      } else {
+        ctx.fillStyle = 'rgba(26, 26, 26, 0.65)';
+        ctx.fillRect(x, yTop, w, h);
+      }
+    }
+    // The slab above this room, where it has one. Drawn solid: it is concrete
+    // and it is what makes two rooms two rooms, so it must not read as a line
+    // between volumes that are otherwise continuous.
+    if (room.slabAbove && room.slabAbove.thickness > 0) {
+      const ySlabTop = yOf(room.top + room.slabAbove.thickness);
+      const ySlabBottom = yTop;
+      if (ySlabBottom > ySlabTop) {
+        ctx.fillStyle = wallColorStr;
+        ctx.fillRect(x, ySlabTop, w, ySlabBottom - ySlabTop);
+      }
+    }
+  });
+}
+
 function renderBuilding(
   ctx: CanvasRenderingContext2D,
   building: BuildingComponent,
@@ -6199,20 +6286,16 @@ function renderBuilding(
       ctx.clip();
       const innerX = cavityBase.cx - cavityBase.rx + wallPxScaled;
       const innerW = 2 * (cavityBase.rx - wallPxScaled);
-      const innerY = top.cy - top.ry;
-      // Down to the CAVITY floor, which is where the fluid stops: below it is
-      // the substructure carrying a raised cavity, and no part of the volume
-      const innerH = cavityBase.cy - innerY;
-      if (building.fluid) {
-        const liquidFraction = getLiquidFraction(building, building.fluid, isSimulating);
-        const separation = building.fluid.separation ?? 1;
-        ctx.globalAlpha = 0.65;
-        renderFluidWithNcg(ctx, building.fluid, innerX, innerY, innerW, innerH, liquidFraction, separation, 6);
-        ctx.globalAlpha = 1.0;
-      } else {
-        ctx.fillStyle = 'rgba(26, 26, 26, 0.65)';
-        ctx.fillRect(innerX, innerY, innerW, innerH);
-      }
+      // Room by room. An elevation's y is the TOP of its own projected
+      // ellipse, which is what puts a room's ceiling where the shell's rim
+      // would be at that height; the roof uses the already-projected `top`
+      // and the cavity floor `cavityBase`, so the ends match the shell
+      // exactly rather than being re-derived and drifting by a pixel.
+      renderBuildingInterior(ctx, building, isSimulating, innerX, innerW,
+        elev => elev >= roof ? top.cy - top.ry
+          : elev <= floor ? cavityBase.cy
+            : projectCircleToEllipse(worldToScreenFn, pos, r, elev).cy,
+        wallColorStr);
       ctx.restore();
 
       // Shell outline and roof rim
@@ -6275,23 +6358,14 @@ function renderBuilding(
       // room on screen is the room the simulation fills at any camera angle.
       const cavityLeft = worldToScreenFn({ x: pos.x - halfW, y: pos.y + halfD }, floor);
       const cavityRight = worldToScreenFn({ x: pos.x + halfW, y: pos.y + halfD }, floor);
-      const cavityTop = worldToScreenFn({ x: pos.x - halfW, y: pos.y + halfD }, roof);
       const innerX = cavityLeft.pos.x;
-      const innerY = cavityTop.pos.y;
       const innerW = cavityRight.pos.x - cavityLeft.pos.x;
-      const innerH = cavityLeft.pos.y - cavityTop.pos.y;
 
-      if (building.fluid) {
-        const liquidFraction = getLiquidFraction(building, building.fluid, isSimulating);
-        const separation = building.fluid.separation ?? 1;
-        // Apply 35% transparency to match wall transparency
-        ctx.globalAlpha = 0.65;
-        renderFluidWithNcg(ctx, building.fluid, innerX, innerY, innerW, innerH, liquidFraction, separation, 6);
-        ctx.globalAlpha = 1.0;
-      } else {
-        ctx.fillStyle = 'rgba(26, 26, 26, 0.65)';
-        ctx.fillRect(innerX, innerY, innerW, innerH);
-      }
+      // Room by room, from the same back-face projection the cavity corners
+      // came from, so a room on screen is the room the simulation fills
+      renderBuildingInterior(ctx, building, isSimulating, innerX, innerW,
+        elev => worldToScreenFn({ x: pos.x - halfW, y: pos.y + halfD }, elev).pos.y,
+        wallColorStr);
 
       // Highlight edges on back wall
       ctx.strokeStyle = wallHighlightStr;

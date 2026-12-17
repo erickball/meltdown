@@ -946,6 +946,16 @@ export interface BuildingComponent extends ComponentBase {
   floors?: number[];
   /** Thickness (m) of each floor slab, same order as `floors`. */
   floorThickness?: number[];
+  /**
+   * Display only, written back from the simulation: the fluid in each room,
+   * in the order buildingRooms() returns them. Absent for an undivided
+   * building, whose one fluid is `fluid`.
+   *
+   * `fluid` for a DIVIDED building is only its bottom room, because that is
+   * the node simNodeId names. The views need all of them, or four rooms at
+   * four pressures and four levels draw as one.
+   */
+  roomFluids?: Fluid[];
   // Pressure containment
   pressureRating: number;       // bar - design pressure (typically low, ~3-5 bar for containment)
   // Initial conditions - defaults to air at atmospheric pressure
