@@ -24,12 +24,20 @@ import * as os from 'os';
 
 interface TestDef { file: string; fast: boolean }
 
-// `fast: false` marks the six long ones (wall time with the whole list running
+// `fast: false` marks the long ones (wall time with the whole list running
 // 8 at a time, 2026-11-16): check-triso-release 296 s, check-pebble-spill
 // 278 s, test-pump-placement 170 s, test-otsg-flow-directions 112 s,
 // test-slow-mode 74 s, test-electrical-plant 72 s. Every other test took
 // 12-46 s. When a change is in one of those areas, run the fast set plus
 // that test by name (e.g. `--fast` then `slow-mode`).
+//
+// test-plant-scenarios is the longest at ~290 s and sets the wall time of a
+// full run on its own (299 s against 130 s without it, measured 2026-12-17,
+// which is why it goes first in the queue). It was outside this list - reachable
+// only as `npm run test:plants` - and three of its assertions had drifted out
+// of agreement with the model without anything complaining (95b7aaf). Breadth
+// across plant shapes is the whole point of it, so it runs with the rest now,
+// and the price is that `npm test` is as long as this one suite.
 const TESTS: TestDef[] = [
   { file: 'src/simulation/test-suite.ts', fast: true },
   { file: 'scripts/check-accumulate-rates.ts', fast: true },
@@ -105,6 +113,7 @@ const TESTS: TestDef[] = [
   { file: 'scripts/test-core-grid.ts', fast: true },
   { file: 'scripts/test-core-reflector.ts', fast: true },
   { file: 'scripts/check-pipe-friction.ts', fast: true },
+  { file: 'scripts/test-plant-scenarios.ts', fast: false },
 ];
 
 const args = process.argv.slice(2);
