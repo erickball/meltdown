@@ -24,7 +24,10 @@ import {
   Point,
   Fluid,
   ExtractionPort,
-  waterBodyOf
+  waterBodyOf,
+  turbineExtractionSlots,
+  extractionSlotField,
+  extractionSlotPortId
 } from '../types';
 import { ComponentConfig } from './component-config';
 import { parseStockLines } from './component-properties';
@@ -911,18 +914,11 @@ export class ConstructionManager {
         // is inert rather than invalid, and rejecting it here silently is how
         // extraction settings used to vanish without a trace.
         const extractionPorts: ExtractionPort[] = [];
-        const ext1Press = (props.extraction1Pressure || 0) * 1e5;  // bar to Pa
-        const ext2Press = (props.extraction2Pressure || 0) * 1e5;
-        const ext3Press = (props.extraction3Pressure || 0) * 1e5;
-
-        if (ext1Press > 0) {
-          extractionPorts.push({ id: 'extraction-1', pressure: ext1Press });
-        }
-        if (ext2Press > 0) {
-          extractionPorts.push({ id: 'extraction-2', pressure: ext2Press });
-        }
-        if (ext3Press > 0) {
-          extractionPorts.push({ id: 'extraction-3', pressure: ext3Press });
+        for (const slot of turbineExtractionSlots()) {
+          const pressure = (props[extractionSlotField(slot)] || 0) * 1e5;  // bar to Pa
+          if (pressure > 0) {
+            extractionPorts.push({ id: extractionSlotPortId(slot), pressure });
+          }
         }
 
         // Sort extraction ports by pressure descending (highest first, closest to inlet)
@@ -4002,7 +3998,7 @@ export class ConstructionManager {
   /**
    * Rebuild a turbine-generator's connectable extraction Port objects from
    * its extractionPorts array (single source of truth). Slot ids
-   * (extraction-1/2/3) are stable across edits, so an existing connection
+   * (extraction-1..N) are stable across edits, so an existing connection
    * survives as long as its slot keeps a nonzero pressure; positions are
    * respread evenly along the bottom of the casing (the array is
    * pressure-sorted, so the highest-pressure bleed sits closest to the
@@ -4561,7 +4557,7 @@ export class ConstructionManager {
     // blading for the duty of the old one.
     if (component.type === 'turbine-generator' &&
         ['inletPressure', 'exhaustPressure', 'turbineEfficiency', 'stages',
-          'extraction1Pressure', 'extraction2Pressure', 'extraction3Pressure']
+          ...turbineExtractionSlots().map(extractionSlotField)]
           .some(k => properties[k] !== undefined)) {
       delete component.designStageDrops;
     }
@@ -4650,17 +4646,15 @@ export class ConstructionManager {
     // inert, not invalid - and validating against a stale post-trip inlet
     // pressure is how extraction edits used to vanish without a trace.
     if (component.type === 'turbine-generator' &&
-        (properties.extraction1Pressure !== undefined ||
-         properties.extraction2Pressure !== undefined ||
-         properties.extraction3Pressure !== undefined)) {
+        turbineExtractionSlots().some(s => properties[extractionSlotField(s)] !== undefined)) {
       const currentPressure = (slotId: string): number =>
         (component.extractionPorts as ExtractionPort[] | undefined)
           ?.find(p => p.id === slotId)?.pressure ?? 0;
 
       const extractionPorts: ExtractionPort[] = [];
-      for (const slot of [1, 2, 3]) {
-        const slotId = `extraction-${slot}`;
-        const edited = properties[`extraction${slot}Pressure`];
+      for (const slot of turbineExtractionSlots()) {
+        const slotId = extractionSlotPortId(slot);
+        const edited = properties[extractionSlotField(slot)];
         const pressure = edited !== undefined ? Number(edited) * 1e5 : currentPressure(slotId);
         if (pressure > 0) {
           extractionPorts.push({ id: slotId, pressure });

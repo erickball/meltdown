@@ -13,6 +13,7 @@
 
 import { hxIsVertical as hxIsVerticalGeometry } from '../simulation/hx-bundles';
 import type { StockLine } from '../types';
+import { turbineExtractionSlots, extractionSlotField, extractionSlotPortId } from '../types';
 
 /**
  * Components whose connection elevations are pinned to their port geometry.
@@ -334,14 +335,14 @@ export function readComponentOption(optionName: string, component: Record<string
   }
 
   // Turbine extractions are stored as an extractionPorts array (Pa, sorted
-  // by pressure descending); the dialog edits them as three bar fields.
-  // Look up by slot id, not array index - the array order is pressure order,
-  // and the slots need not be entered highest-first
-  if (optionName === 'extraction1Pressure' || optionName === 'extraction2Pressure' || optionName === 'extraction3Pressure') {
+  // by pressure descending); the dialog edits them as TURBINE_EXTRACTION_SLOTS
+  // bar fields. Look up by slot id, not array index - the array order is
+  // pressure order, and the slots need not be entered highest-first
+  const extractionSlot = turbineExtractionSlots().find(s => optionName === extractionSlotField(s));
+  if (extractionSlot !== undefined) {
     if (component.extractionPorts !== undefined || component.type === 'turbine-generator') {
-      const slot = optionName.charAt('extraction'.length);
       const port = (component.extractionPorts as { id: string; pressure: number }[] | undefined)
-        ?.find(p => p.id === `extraction-${slot}`);
+        ?.find(p => p.id === extractionSlotPortId(extractionSlot));
       return port ? port.pressure / 1e5 : 0; // Pa to bar, 0 = disabled
     }
   }

@@ -13,7 +13,7 @@ import {
 } from '../src/construction/component-config';
 import { ConstructionManager } from '../src/construction/construction-manager';
 import { saturationTemperature } from '../src/simulation/water-properties';
-import { PlantState } from '../src/types';
+import { PlantState, turbineExtractionSlots, extractionSlotField } from '../src/types';
 
 // Types the generic edit path (main.ts setComponentEditCallback ->
 // updateComponent) covers. Cores, controllers and switchyards go through
@@ -94,12 +94,13 @@ function perturbedProps(defKey: string): Record<string, any> {
   if (twoPhase && props.initialPressure !== undefined && props.initialTemperature !== undefined) {
     props.initialTemperature = +(saturationTemperature(props.initialPressure * 1e5) - 273.15).toPrecision(6);
   }
-  // Turbine extractions: the three slots are high/intermediate/low pressure
-  // (the model stores them sorted descending)
-  if (props.extraction1Pressure !== undefined) {
-    props.extraction1Pressure = 30;
-    props.extraction2Pressure = 12;
-    props.extraction3Pressure = 3;
+  // Turbine extractions: give every slot a distinct pressure, falling with
+  // the slot number, so the round trip has to match them up by slot id rather
+  // than by position in the (pressure-sorted) model array.
+  if (props[extractionSlotField(1)] !== undefined) {
+    for (const slot of turbineExtractionSlots()) {
+      props[extractionSlotField(slot)] = +(30 / slot).toPrecision(6);
+    }
   }
   // Plenum length must respect the shell-radius cap or the write path caps it
   if (props.plenumLength !== undefined && props.shellDiameter !== undefined) {

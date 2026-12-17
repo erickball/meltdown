@@ -681,6 +681,30 @@ export interface ExtractionPort {
   maxFlow?: number;        // Optional max extraction flow kg/s
 }
 
+/**
+ * How many extraction bleeds a turbine-generator's edit dialog exposes.
+ *
+ * The SIMULATION has no limit - it chains however many ports the
+ * extractionPorts array carries (turbineStages / fitTurbineStageNozzles in
+ * simulation/factory.ts) - so this governs the construction UI only. It is a
+ * constant rather than three hand-written field names because the slot list
+ * is enumerated in four places (the dialog fields, the dialog read path, the
+ * create path and the update path), and they silently disagreed the first
+ * time a fourth slot was wanted. Five covers a conventional regenerative
+ * train: two HP heaters, a deaerator and two LP heaters.
+ */
+export const TURBINE_EXTRACTION_SLOTS = 5;
+
+/** Slot numbers 1..TURBINE_EXTRACTION_SLOTS, in dialog order. */
+export const turbineExtractionSlots = (): number[] =>
+  Array.from({ length: TURBINE_EXTRACTION_SLOTS }, (_, i) => i + 1);
+
+/** The dialog field name for a slot, e.g. 2 -> 'extraction2Pressure'. */
+export const extractionSlotField = (slot: number): string => `extraction${slot}Pressure`;
+
+/** The port id for a slot, e.g. 2 -> 'extraction-2'. */
+export const extractionSlotPortId = (slot: number): string => `extraction-${slot}`;
+
 export interface TurbineGeneratorComponent extends ComponentBase {
   type: 'turbine-generator';
   width: number;          // Length of turbine (inlet to exhaust) in meters

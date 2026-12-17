@@ -81,6 +81,7 @@ const TESTS: TestDef[] = [
   { file: 'scripts/check-step-livelock.ts', fast: true },
   { file: 'scripts/check-solid-properties.ts', fast: true },
   { file: 'scripts/check-turbine-efficiency.ts', fast: true },
+  { file: 'scripts/check-turbine-extraction-slots.ts', fast: true },
   { file: 'scripts/check-moisture-separator.ts', fast: true },
   { file: 'scripts/check-film-correlations.ts', fast: true },
   { file: 'scripts/check-graphite-oxidation.ts', fast: true },

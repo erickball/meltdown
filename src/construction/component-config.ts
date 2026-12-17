@@ -20,6 +20,7 @@ import {
   STOCKABLE_TYPES, stockLineKey, storedTypeForPaletteKey, typeDisplayName,
 } from '../game/stock';
 import type { ComponentType, StockLine } from '../types';
+import { turbineExtractionSlots, extractionSlotField } from '../types';
 import {
   designWallThickness, hxTubeWall, crossVesselWalls, type WallForm,
   maxDesignPressureBar, maxDesignPressureAnyMaterialBar,
@@ -795,10 +796,23 @@ export const componentDefinitions: Record<string, {
       { name: 'overspeedTrip', type: 'number', label: 'Overspeed Trip', default: 110, min: 103, max: 120, step: 1, unit: '% speed',
         electricalOnly: true,
         help: 'Above this speed the turbine trips: stop valves shut, generator breaker opens, and the rotor coasts down. Real machines trip at about 110%.' },
-      // Extraction ports for feedwater heating
-      { name: 'extraction1Pressure', type: 'number', label: 'Extraction 1 Pressure', default: 0, min: 0, max: 50, step: 1, unit: 'bar', help: 'High-pressure extraction for HP feedwater heater. A nonzero pressure adds a connectable extraction port on the casing bottom; set to 0 to remove it (disconnect its piping first). Steam is only bled while the pressure sits inside the machine\'s live inlet-to-exhaust range.' },
-      { name: 'extraction2Pressure', type: 'number', label: 'Extraction 2 Pressure', default: 0, min: 0, max: 30, step: 0.5, unit: 'bar', help: 'Intermediate-pressure extraction. A nonzero pressure adds a connectable extraction port on the casing bottom; set to 0 to remove it (disconnect its piping first).' },
-      { name: 'extraction3Pressure', type: 'number', label: 'Extraction 3 Pressure', default: 0, min: 0, max: 10, step: 0.1, unit: 'bar', help: 'Low-pressure extraction for LP feedwater heater or deaerator. A nonzero pressure adds a connectable extraction port on the casing bottom; set to 0 to remove it (disconnect its piping first).' },
+      // Extraction ports for feedwater heating. One field per slot, generated
+      // so the dialog, the read path and the two write paths cannot disagree
+      // about how many there are. The slots share one range because the array
+      // is pressure-sorted on the way in: a bleed does not have to be entered
+      // in a particular slot to sit in a particular place on the casing.
+      ...turbineExtractionSlots().map(slot => ({
+        name: extractionSlotField(slot),
+        type: 'number' as const,
+        label: `Extraction ${slot} Pressure`,
+        default: 0, min: 0, max: 50, step: 0.1, unit: 'bar',
+        help: 'Bleed point for a feedwater heater or deaerator. A nonzero pressure adds a '
+          + 'connectable extraction port on the casing bottom; set to 0 to remove it '
+          + '(disconnect its piping first). Steam is only bled while the pressure sits inside '
+          + "the machine's live inlet-to-exhaust range, so an out-of-range setting is inert "
+          + 'rather than invalid. The highest pressure sits closest to the inlet whichever '
+          + 'slot it is entered in.',
+      })),
       // Calculated fields
       { name: 'ratedSteamFlow', type: 'calculated', label: 'Rated Steam Flow', default: 0, unit: 'kg/s',
         calculate: (p) => {
