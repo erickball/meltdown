@@ -56,7 +56,12 @@ function recorder() {
 const PX_PER_M = 10, Y0 = 700;
 const yOf = (elev: number) => Y0 - elev * PX_PER_M;
 const elevOf = (y: number) => (Y0 - y) / PX_PER_M;
-const WALL = 'rgb(176, 171, 162)';
+const WALL_RGB = { r: 176, g: 171, b: 162 };
+const WALL = `rgb(${WALL_RGB.r}, ${WALL_RGB.g}, ${WALL_RGB.b})`;
+// A slab is the only thing drawn as a flat opaque rect in a shade of the wall
+// colour - every room fill is either a gradient or carries an alpha.
+const isSlab = (c: { op: string; style: string }) =>
+  c.op === 'fillRect' && /^rgb\(\s*\d+\s*,\s*\d+\s*,\s*\d+\s*\)$/.test(c.style);
 
 const fluid = (o: Partial<Fluid> = {}): Fluid => ({
   temperature: 300, pressure: 101325, phase: 'vapor', quality: 1, flowRate: 0,
@@ -77,7 +82,7 @@ function stack(roomFluids?: Fluid[], floors: number[] | undefined = [10, 30]): B
 
 const draw = (b: BuildingComponent) => {
   const r = recorder();
-  renderBuildingInterior(r.ctx, b, true, 100, 200, yOf, WALL);
+  renderBuildingInterior(r.ctx, b, true, 100, 200, yOf, WALL_RGB);
   return r.calls;
 };
 const trace = (calls: ReturnType<typeof draw>) =>
@@ -87,7 +92,7 @@ console.log('\nAN UNDIVIDED BUILDING IS UNCHANGED');
 {
   const plain = draw(stack(undefined, undefined));
   check(plain.length > 0, 'it still draws its one volume');
-  check(!plain.some(c => c.style === WALL),
+  check(!plain.some(isSlab),
     'and draws no slab, because it has no floors');
   // A divided building whose room fluids have not been written back yet must
   // fall back to the one fill rather than drawing nothing at all
@@ -95,9 +100,34 @@ console.log('\nAN UNDIVIDED BUILDING IS UNCHANGED');
   check(notYetSynced.length > 0,
     'a divided building with no room fluids yet falls back to one fill');
   const mismatched = draw(stack([fluid()]));   // 1 fluid, 3 rooms
-  check(mismatched.length > 0 && !mismatched.some(c => c.style === WALL),
+  check(mismatched.length > 0 && !mismatched.some(isSlab),
     'and so does one whose room count and fluid count disagree - better one ' +
     'plain fill than rooms drawn against the wrong states');
+}
+
+console.log('\nA SLAB HAS TO BE VISIBLE AGAINST THE WALL BEHIND IT');
+{
+  // The original version of this drew the slab in the WALL's own colour, and
+  // the wall behind it is already painted in that colour - so the slab was
+  // there in the draw calls and invisible on screen, which the first version
+  // of this test could not tell apart because it only asserted the fillRect
+  // happened. Assert the appearance, not the call.
+  const calls = draw(stack([FLOODED, fluid(), fluid()]));
+  const opaque = calls.filter(isSlab);
+  check(opaque.length === 2, 'the slabs are drawn opaque', `got ${opaque.length}`);
+  const slabStyle = opaque[0]?.style;
+  check(!!slabStyle && slabStyle !== WALL,
+    'and NOT in the wall colour, which the wall behind them already carries',
+    `slab ${slabStyle} vs wall ${WALL}`);
+  // Darker, specifically: a slab is edge-on inside the building where the
+  // outer wall is the lit face. Lighter would read as a highlight, not shadow.
+  const lum = (s: string) => {
+    const m = s.match(/(\d+)\D+(\d+)\D+(\d+)/);
+    return m ? (+m[1] + +m[2] + +m[3]) / 3 : NaN;
+  };
+  check(lum(slabStyle!) < lum(WALL) * 0.8,
+    'it is clearly darker than the wall, so it reads as structure in shadow',
+    `slab ${lum(slabStyle!).toFixed(0)} vs wall ${lum(WALL).toFixed(0)}`);
 }
 
 console.log('\nSLABS AT THEIR REAL THICKNESSES');
@@ -105,7 +135,7 @@ console.log('\nSLABS AT THEIR REAL THICKNESSES');
   // Rooms 0-10, 11-30, 32-40; slabs 10-11 and 30-32
   const calls = draw(stack([FLOODED, fluid(), fluid()]));
   const slabs = calls
-    .filter(c => c.op === 'fillRect' && c.style === WALL)
+    .filter(isSlab)
     .map(c => ({ bottom: elevOf(c.args[1] + c.args[3]), top: elevOf(c.args[1]) }))
     .sort((a, b) => a.bottom - b.bottom);
   check(slabs.length === 2, 'both slabs are drawn, and only those two',
@@ -123,7 +153,7 @@ console.log('\nEACH ROOM FILLS ITS OWN BAND');
   const calls = draw(stack([FLOODED, fluid(), fluid()]));
   // Every non-slab drawing call sits inside one of the three room bands
   const bands = [[0, 10], [11, 30], [32, 40]];
-  const ys = calls.filter(c => c.style !== WALL && c.args.length >= 2)
+  const ys = calls.filter(c => !isSlab(c) && c.args.length >= 2)
     .map(c => elevOf(c.args[1]))
     .filter(e => Number.isFinite(e));
   const stray = ys.filter(e => !bands.some(([lo, hi]) => e >= lo - 0.01 && e <= hi + 0.01));

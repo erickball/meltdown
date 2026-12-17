@@ -6138,8 +6138,17 @@ export function renderBuildingInterior(
   x: number,
   w: number,
   yOf: (elevation: number) => number,
-  wallColorStr: string
+  wallColor: { r: number; g: number; b: number }
 ): void {
+  // A slab has to read as structure against the wall BEHIND it, and the wall
+  // behind it is already drawn in this same colour - so drawing a slab in the
+  // wall's own colour makes it invisible, which is exactly what it did. It is
+  // darkened instead: a slab is inside the building, edge-on, lit by nothing,
+  // where the outer wall it sits against is the lit face. Opaque, so it
+  // occludes the rooms either side rather than tinting them.
+  const SLAB_SHADE = 0.55;
+  const slabColorStr = `rgb(${Math.round(wallColor.r * SLAB_SHADE)}, ` +
+    `${Math.round(wallColor.g * SLAB_SHADE)}, ${Math.round(wallColor.b * SLAB_SHADE)})`;
   const rooms = buildingRooms({
     elevation: building.elevation ?? 0,
     height: building.height,
@@ -6193,7 +6202,7 @@ export function renderBuildingInterior(
       const ySlabTop = yOf(room.top + room.slabAbove.thickness);
       const ySlabBottom = yTop;
       if (ySlabBottom > ySlabTop) {
-        ctx.fillStyle = wallColorStr;
+        ctx.fillStyle = slabColorStr;
         ctx.fillRect(x, ySlabTop, w, ySlabBottom - ySlabTop);
       }
     }
@@ -6295,7 +6304,7 @@ function renderBuilding(
         elev => elev >= roof ? top.cy - top.ry
           : elev <= floor ? cavityBase.cy
             : projectCircleToEllipse(worldToScreenFn, pos, r, elev).cy,
-        wallColorStr);
+        wallColor);
       ctx.restore();
 
       // Shell outline and roof rim
@@ -6365,7 +6374,7 @@ function renderBuilding(
       // came from, so a room on screen is the room the simulation fills
       renderBuildingInterior(ctx, building, isSimulating, innerX, innerW,
         elev => worldToScreenFn({ x: pos.x - halfW, y: pos.y + halfD }, elev).pos.y,
-        wallColorStr);
+        wallColor);
 
       // Highlight edges on back wall
       ctx.strokeStyle = wallHighlightStr;
