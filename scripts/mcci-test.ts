@@ -44,7 +44,9 @@ let state: SimulationState = sim.state;
 // frozen at zero, so the dried-core acoustic sloshing (dt < mass/throughput,
 // the pre-existing severe-accident bottleneck) cannot throttle this harness.
 const solver = new RK45Solver({ pressureSolver: { implicitMomentum: false } });
-solver.addRateOperator(new NeutronicsRateOperator());
+// Both halves of the kinetics DAE - see NeutronicsRateOperator.applyConstraints
+const neutronics = new NeutronicsRateOperator();
+solver.addRateOperator(neutronics);
 solver.addRateOperator(new HeatGenerationRateOperator());
 solver.addRateOperator(new ConductionRateOperator());
 solver.addRateOperator(new CoriumRelocationRateOperator());
@@ -54,6 +56,7 @@ solver.addRateOperator(new HydrogenCombustionRateOperator());
 // Xe/energy stream into the core coolant node has no outlet and cooks that
 // node to divergence. FP-release targeting is covered by the live-plant runs.
 solver.addConstraintOperator(new FluidStateConstraintOperator());
+solver.addConstraintOperator(neutronics);
 solver.addConstraintOperator(new BurstCheckOperator());
 sim.solver = solver;
 

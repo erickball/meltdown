@@ -1661,19 +1661,94 @@ export { DECAY_HEAT_GROUPS, DECAY_HEAT_TOTAL_FRACTION } from './neutronics';
  */
 export const PROMPT_JUMP_MARGIN = 0.001;
 
-export class NeutronicsRateOperator implements RateOperator {
+export class NeutronicsRateOperator implements RateOperator, ConstraintOperator {
   name = 'Neutronics';
 
   /**
-   * Stability ceiling: the prompt-jump branch relaxes N toward equilibrium
-   * with tau capped at 50 ms (see computeRates). That linear mode has
-   * eigenvalue -20/s; explicit RK45 is stable only to dt*lambda ~ -3.3, so
-   * steps beyond ~0.16 s diverge SLOWLY (small per-step error, accepted by
-   * the error controller) - observed as fission power oscillating negative
-   * and draining the decay-heat pools at dt=0.2 s. Cap with margin.
+   * Step ceiling, derived from WHICH KINETICS BRANCH THE STATE IS IN.
+   *
+   * This used to be a flat 0.12 s whenever a core existed, which capped every
+   * plant's step at 120 ms for the whole of normal operation - the prompt-jump
+   * branch covers everything up to near-prompt-critical, not just a shut-down
+   * core. The 0.12 s was protecting an ARTIFICIAL mode: computeRates relaxed N
+   * toward its prompt equilibrium with tau floored at 50 ms (eigenvalue -20/s,
+   * explicit-stable only to dt ~ 0.16 s), a tau invented so the step controller
+   * could resolve a mode that physically lives at Lambda/(beta-rho), well under
+   * a millisecond. Capping dt to resolve a mode that was slowed down to be
+   * resolvable is a closed loop, so the mode is gone: N is now set
+   * ALGEBRAICALLY by applyConstraints, which is what a prompt jump is.
+   *
+   * What remains to declare is the other branch. Near and above prompt
+   * critical, analyticalPointKinetics returns a SECANT slope across a finite
+   * window rather than a tangent, and a step longer than that window
+   * extrapolates the secant past its validity - a bound that holds no matter
+   * how small the error estimate is, so the error controller cannot find it.
+   * Declare the window itself.
    */
   getMaxStableDt(state: SimulationState): number {
-    return state.neutronics.coreId ? 0.12 : Infinity;
+    const n = state.neutronics;
+    if (!n.coreId) return Infinity;
+    const rho = this.evaluateReactivity(n, state).total;
+    const margin = n.delayedNeutronFraction - rho;
+    // Prompt jump holds: N is algebraic, nothing stiff is integrated, and the
+    // precursor equation that IS integrated runs on the 1/lambda ~ 10 s scale.
+    if (margin > PROMPT_JUMP_MARGIN) return Infinity;
+    return this.secantWindow(rho, n.delayedNeutronFraction, n.promptNeutronLifetime,
+      n.precursorDecayConstant);
+  }
+
+  /**
+   * CONSTRAINT HALF of this operator (registered in both lists, so the
+   * reactivity model is shared with computeRates rather than duplicated).
+   *
+   * Where the prompt jump holds, the neutron population is not an independent
+   * state: it is pinned to the precursors and the source by
+   *   N = (lambda*C + S) * Lambda / (beta - rho)
+   * on a sub-millisecond timescale. The precursor equation in computeRates was
+   * ALREADY written by substituting that equality, so integrating N separately
+   * toward it with a 50 ms lag left the pair inconsistent - C evolved as though
+   * N were at equilibrium while N was not yet there. Enforcing it here makes
+   * the two agree and removes the stiff mode at the same time.
+   *
+   * Error control still covers N: it is an exact function of C, rho and S, and
+   * C's rate is in the error norm relative to C itself (no floor), so an
+   * inaccurate N can only come from an inaccurate C, which the controller sees.
+   * That is the usual index-1 argument - unlike the power term in the norm,
+   * which is floored at 5% of nominal and so is blind at low power.
+   */
+  applyConstraints(state: SimulationState, dt?: number): SimulationState {
+    return this.applyConstraintsMutating(cloneSimulationState(state), dt);
+  }
+
+  applyConstraintsMutating(state: SimulationState, _dt?: number): SimulationState {
+    const n = state.neutronics;
+    if (!n.coreId) return state;
+
+    const rho = this.computeTotalReactivity(n, state);
+    const margin = n.delayedNeutronFraction - rho;
+    // Above the margin the analytical branch owns N as an integrated state;
+    // pinning it here would fight that solve.
+    if (!(margin > PROMPT_JUMP_MARGIN)) return state;
+
+    const N_eq = (n.precursorDecayConstant * n.precursorConcentration +
+      normalizedNeutronSource(n)) * n.promptNeutronLifetime / margin;
+    n.power = N_eq * n.nominalPower;
+    return state;
+  }
+
+  /**
+   * The window analyticalPointKinetics measures its secant over. Nominally
+   * 100 ms (the precursor scale, long enough that the fast NEGATIVE prompt
+   * eigenvalue has fully relaxed, which is the point of the analytic form),
+   * shortened to 3/lambda1 once a positive eigenvalue would otherwise overflow
+   * exp() - see the comment at the use site for why the exponent cap is 3.
+   */
+  private secantWindow(rho: number, beta: number, Lambda: number, lambda: number): number {
+    const tr = (rho - beta) / Lambda - lambda;
+    const det = -lambda * rho / Lambda;
+    const D = tr * tr - 4 * det;
+    const growthEigenvalue = D >= 0 ? (tr + Math.sqrt(Math.max(0, D))) / 2 : tr / 2;
+    return growthEigenvalue > 30 ? 3 / growthEigenvalue : 0.1;
   }
 
   computeRates(state: SimulationState): StateRates {
@@ -1745,20 +1820,22 @@ export class NeutronicsRateOperator implements RateOperator {
 
       dC_dt = (lambda * C * rho + beta * S) / subcriticalMargin;
 
-      // Power follows equilibrium with precursors (and the source)
-      const N_eq = (lambda * C + S) * Lambda / subcriticalMargin;
-
-      // Rate of power change = rate of approach to equilibrium. Physically
-      // this IS the prompt jump - timescale Λ/(β-ρ), sub-millisecond - so N
-      // should snap to N_eq essentially instantly. Cap the relaxation at
-      // 50 ms so the adaptive step controller can resolve it instead of
-      // integrating a stiff sub-ms mode. Do NOT slow this to the precursor
-      // timescale (1/λ ~ 12 s): a quenched power excursion would then
-      // "coast" at GW-scale fission power for tens of seconds, releasing
-      // orders of magnitude more energy than the physics allows.
-      const tau_prompt = Lambda / subcriticalMargin;
-      const tau_relax = Math.max(0.05, tau_prompt);
-      dN_dt = (N_eq - N) / tau_relax;
+      // N IS NOT INTEGRATED HERE - applyConstraintsMutating pins it to
+      // N_eq = (λ*C + S)*Λ/(β-ρ) algebraically, which is what the prompt jump
+      // physically is: a sub-millisecond relaxation (timescale Λ/(β-ρ)) that
+      // is instantaneous on every timescale this solver resolves.
+      //
+      // The dC/dt above is the reason it has to be algebraic rather than
+      // merely fast. That expression was derived by SUBSTITUTING N = N_eq into
+      // the precursor equation, so the two are a matched pair: integrating N
+      // separately toward N_eq with a lag left C advancing as though N had
+      // already arrived while N had not, and the pair only agreed in steady
+      // state. The previous code relaxed N with tau floored at 50 ms, which
+      // both introduced that inconsistency and created a -20/s mode that
+      // explicit RK45 is stable on only out to dt ~ 0.16 s - the sole reason
+      // getMaxStableDt had to cap every plant's step at 120 ms. Pinning N
+      // removes the inconsistency and the mode together.
+      dN_dt = 0;
     } else {
       // Near critical or supercritical: use analytical solution
       // This eliminates the stiff prompt neutron timescale (Λ ~ 10⁻⁵ s)
@@ -1868,10 +1945,11 @@ export class NeutronicsRateOperator implements RateOperator {
     // explicit dynamics: the step controller resolves it, fuel heats, and
     // Doppler quenches it physically. Negative eigenvalues are left alone
     // (exp underflows harmlessly to 0).
-    const growthEigenvalue = D >= 0
-      ? (tr + Math.sqrt(Math.max(0, D))) / 2
-      : tr / 2;
-    const dt = growthEigenvalue > 30 ? 3 / growthEigenvalue : 0.1;
+    //
+    // getMaxStableDt declares this same window as its ceiling for this branch:
+    // a step longer than the window extrapolates the secant past where it was
+    // measured, which no error estimate can detect.
+    const dt = this.secantWindow(rho, beta, Lambda, lambda);
 
     let N_new: number;
     let C_new: number;
@@ -1986,7 +2064,20 @@ export class NeutronicsRateOperator implements RateOperator {
     };
   }
 
-  private computeTotalReactivity(n: any, state: SimulationState): number {
+  /**
+   * Reactivity with NO side effects, for callers that must not write to the
+   * state they are handed - getMaxStableDt is given the live step state purely
+   * to be asked a question about it, and a ceiling that left diagnostics
+   * behind would make the panel show a reactivity from a step that may yet be
+   * rejected.
+   */
+  private evaluateReactivity(n: any, state: SimulationState): {
+    total: number;
+    breakdown: ReturnType<typeof computeReactivityComponents>['breakdown'];
+    fuelTemp: number;
+    coolantTemp: number;
+    coolantDensity: number;
+  } {
     const fuelTemp = this.getAverageFuelTemperature(state, n);
     const coolantTemp = this.getAverageCoolantTemperature(state, n);
     const coolantDensity = this.getAverageCoolantDensity(state, n);
@@ -1998,6 +2089,13 @@ export class NeutronicsRateOperator implements RateOperator {
       relocatedFuelFraction: getRelocatedFuelFraction(n, state),
       ...getSolidModeratorTemps(n, state),
     });
+
+    return { total, breakdown, fuelTemp, coolantTemp, coolantDensity };
+  }
+
+  private computeTotalReactivity(n: any, state: SimulationState): number {
+    const { total, breakdown, fuelTemp, coolantTemp, coolantDensity } =
+      this.evaluateReactivity(n, state);
 
     // Store diagnostics on the evaluated state so displays and logs see the
     // live reactivity (rate operators otherwise never write state, and

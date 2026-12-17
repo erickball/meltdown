@@ -351,13 +351,16 @@ function makeSolver(configIn: ConstructorParameters<typeof RK45Solver>[0]): RK45
   solver.addRateOperator(new PebbleSpillRateOperator());
   solver.addRateOperator(new FissionProductReleaseOperator());
   solver.addRateOperator(new HeatGenerationRateOperator());
-  solver.addRateOperator(new NeutronicsRateOperator());
+  // Both halves of the kinetics DAE - see NeutronicsRateOperator.applyConstraints
+  const neutronics = new NeutronicsRateOperator();
+  solver.addRateOperator(neutronics);
   solver.addRateOperator(new TurbineCondenserRateOperator());
   solver.addRateOperator(new PumpSpeedRateOperator());
   solver.addRateOperator(new SurfaceWaterRateOperator());
   solver.addConstraintOperator(new FlowDynamicsConstraintOperator());
   solver.addConstraintOperator(new FluidStateConstraintOperator());
   solver.addConstraintOperator(new OtsgPartitionConstraintOperator());
+  solver.addConstraintOperator(neutronics);
   solver.addConstraintOperator(new BurstCheckOperator());
   solver.addConstraintOperator(new ChokedFlowDisplayOperator());
   // Sampled process controllers act last, on the accepted state (finalOnly)

@@ -97,12 +97,15 @@ function makeSolver(): RK45Solver {
   solver.addRateOperator(new CladdingOxidationRateOperator());
   solver.addRateOperator(new FissionProductReleaseOperator());
   solver.addRateOperator(new HeatGenerationRateOperator());
-  solver.addRateOperator(new NeutronicsRateOperator());
+  // Both halves of the kinetics DAE - see NeutronicsRateOperator.applyConstraints
+  const neutronics = new NeutronicsRateOperator();
+  solver.addRateOperator(neutronics);
   solver.addRateOperator(new TurbineCondenserRateOperator());
   solver.addRateOperator(new PumpSpeedRateOperator());
   solver.addRateOperator(new SurfaceWaterRateOperator());
   solver.addConstraintOperator(new FlowDynamicsConstraintOperator());
   solver.addConstraintOperator(new FluidStateConstraintOperator());
+  solver.addConstraintOperator(neutronics);
   solver.addConstraintOperator(new BurstCheckOperator());
   solver.addConstraintOperator(new ControlSystemOperator());
   solver.addConstraintOperator(new SurfaceWaterConstraintOperator());

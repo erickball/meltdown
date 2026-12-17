@@ -223,7 +223,11 @@ export class GameLoop {
       this.rk45Solver.addRateOperator(new OtsgRateOperator()); // moving-boundary OTSG - MUST precede FlowRate (draw-enthalpy cache)
       this.rk45Solver.addRateOperator(new FlowRateOperator());          // Mass/energy transport
       this.rk45Solver.addRateOperator(new PathDiffusionRateOperator()); // molecular diffusion + conduction along a path, the floor under advection
-      this.rk45Solver.addRateOperator(new NeutronicsRateOperator());
+      // One object, registered in both lists: it supplies the precursor rate
+      // AND pins the prompt-jump power algebraically (see its applyConstraints),
+      // and both halves need the same reactivity model.
+      const neutronics = new NeutronicsRateOperator();
+      this.rk45Solver.addRateOperator(neutronics);
       this.rk45Solver.addRateOperator(new HeatGenerationRateOperator());
       this.rk45Solver.addRateOperator(new ConductionRateOperator());
       this.rk45Solver.addRateOperator(new ConvectionRateOperator());
@@ -245,6 +249,10 @@ export class GameLoop {
       // Add constraint operators (enforce thermodynamic consistency)
       this.rk45Solver.addConstraintOperator(new FluidStateConstraintOperator());
       this.rk45Solver.addConstraintOperator(new OtsgPartitionConstraintOperator()); // boiler tubes: partition-owned pressure overwrites the uniform read
+      // After FluidState/OtsgPartition: pinning N reads reactivity, which reads
+      // coolant temperature and density, which those two have just made
+      // consistent with the stage's (m, U, V).
+      this.rk45Solver.addConstraintOperator(neutronics);
       this.rk45Solver.addConstraintOperator(new BurstCheckOperator()); // Check for component ruptures
       this.rk45Solver.addConstraintOperator(new FlowDynamicsConstraintOperator()); // Only computes steady-state for display
       this.rk45Solver.addConstraintOperator(new ChokedFlowDisplayOperator()); // Sets conn.isChoked for debug display

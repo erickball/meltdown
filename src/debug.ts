@@ -198,11 +198,15 @@ export function updateDebugPanel(
     // Format dt limiter - shorten operator names
     let limiterDisplay = metrics.dtLimitedBy;
     if (limiterDisplay === 'config.maxDt') limiterDisplay = 'maxDt';
+    if (limiterDisplay.startsWith('operator:')) limiterDisplay = limiterDisplay.slice('operator:'.length);
 
     // Build error contributors display - always reserve space for 3 lines to prevent layout jumping
     let errorContributorsHtml = '';
     const emptyLine = '<span style="color: #444; font-size: 10px; margin-left: 12px;">•</span>';
-    if (metrics.dtLimitedBy === 'RK45-error' && metrics.topErrorContributors && metrics.topErrorContributors.length > 0) {
+    // Only meaningful when the error controller is what actually set dt - under
+    // any other ceiling the error norm is not what shortened the step, and
+    // listing its contributors invites chasing the wrong term.
+    if (metrics.dtLimitedBy === 'error-controller' && metrics.topErrorContributors && metrics.topErrorContributors.length > 0) {
       const typeLabels: Record<string, string> = {
         'mass': 'mass',
         'energy': 'energy',

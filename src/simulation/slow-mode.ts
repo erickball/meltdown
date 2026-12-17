@@ -244,7 +244,9 @@ const EXPONENTIAL = new Set([K_POWER, K_PRECURSOR]);
  * at 0.0 and 1.5 s.
  *
  * Where the prompt jump holds (rho < beta - PROMPT_JUMP_MARGIN, which is how
- * NeutronicsRateOperator integrates it) the precursor obeys
+ * NeutronicsRateOperator integrates it - its applyConstraints pins N to the
+ * same algebraic expression this uses, so a jump and a stepped run now agree
+ * on where power sits for a given precursor level) the precursor obeys
  *   dC/dt = (lambda rho C + beta S) / (beta - rho) = k1 C + k2
  * and the prompt population tracks it algebraically,
  *   N = (lambda C + S) Lambda / (beta - rho).

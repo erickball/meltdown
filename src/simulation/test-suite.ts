@@ -19,6 +19,7 @@ import {
   FISSION_ENERGY, DECAY_HEAT_GROUPS, LEGACY_DECAY_HEAT_GROUPS_V1, migrateDecayHeatPools,
 } from './operators/neutronics.js';
 import { NeutronicsRateOperator, FissionProductReleaseOperator } from './operators/rate-operators.js';
+import { RK45Solver } from './rk45-solver.js';
 import { beverlooMassFlow, heapGeometry } from './operators/pebble-spill.js';
 import { burnFrontDecayLength, layerWeights, exposedParticleFraction } from './operators/graphite-oxidation.js';
 import { sicDamageRate, trisoFailedFraction, thermalFailureFraction, erfc } from './triso.js';
@@ -1695,6 +1696,11 @@ test('subcritical kinetics relax onto the source-driven steady state', () => {
   const op = new NeutronicsRateOperator();
   const dt = 0.05;
   for (let i = 0; i < 20000; i++) { // 1000 s
+    // Drive the pair the way the solver does: the algebraic half pins power to
+    // the prompt equilibrium, the rate half advances the precursors. Power is
+    // NOT integrated under the prompt jump (dPower is zero there), so a loop
+    // that only integrated rates would leave it at its initial value forever.
+    op.applyConstraintsMutating(state);
     const rates = op.computeRates(state);
     state.neutronics.power += rates.neutronics.dPower * dt;
     state.neutronics.precursorConcentration += rates.neutronics.dPrecursorConcentration * dt;
@@ -1702,6 +1708,7 @@ test('subcritical kinetics relax onto the source-driven steady state', () => {
       `kinetics went negative at t=${(i * dt).toFixed(2)}s: P=${state.neutronics.power}, ` +
       `C=${state.neutronics.precursorConcentration}`);
   }
+  op.applyConstraintsMutating(state);
   const rho = state.neutronics.reactivity;
   assert(rho < -0.04, `rods-in reactivity should be deeply negative, got ${rho}`);
   const S = normalizedNeutronSource(state.neutronics);
@@ -1715,8 +1722,12 @@ test('subcritical kinetics relax onto the source-driven steady state', () => {
 });
 
 test('a supercritical core with zero flux still starts up from the source', () => {
-  // Both kinetics branches must produce positive dN/dt from N = C = 0: with
-  // no source that state is a fixed point and the reactor is dead forever.
+  // Both kinetics branches must climb out of N = C = 0: with no source that
+  // state is a fixed point and the reactor is dead forever. The two branches
+  // get there by different routes, so this drives the operator pair rather
+  // than reading dPower - under the prompt jump power rises through the
+  // ALGEBRAIC half (N = (lambda*C + S)*Lambda/(beta-rho) is positive the
+  // instant the source is), and dPower is legitimately zero there.
   for (const rho of [-0.05, -0.001, 0, 0.003, 0.008, 0.02]) {
     const n = makeNeutronics({
       nominalPower: 1e9, power: 0, precursorConcentration: 0,
@@ -1724,13 +1735,93 @@ test('a supercritical core with zero flux still starts up from the source', () =
       fuelTempCoeff: 0, coolantTempCoeff: 0, coolantDensityCoeff: 0,
       startupSourceRate: 1e9, spontaneousFissionSource: 0, irradiatedFuelSource: 0,
     });
-    const rates = new NeutronicsRateOperator().computeRates(neutronicsOnlyState(n));
+    const op = new NeutronicsRateOperator();
+    const state = neutronicsOnlyState(n);
+    op.applyConstraintsMutating(state);
+    const rates = op.computeRates(state);
     assertClose(n.reactivity, rho, 1e-12, `test rho setup (${rho})`);
-    assert(rates.neutronics.dPower > 0,
-      `dP/dt must be positive from zero flux at rho=${rho}, got ${rates.neutronics.dPower}`);
     assert(isFinite(rates.neutronics.dPower) && isFinite(rates.neutronics.dPrecursorConcentration),
       `rates must be finite at rho=${rho}`);
+    assert(rates.neutronics.dPrecursorConcentration > 0,
+      `precursors must build from zero flux at rho=${rho}, ` +
+      `got ${rates.neutronics.dPrecursorConcentration}`);
+    // One Euler step of the pair must leave power above zero on either branch.
+    const dt = 1e-3;
+    state.neutronics.power += rates.neutronics.dPower * dt;
+    state.neutronics.precursorConcentration += rates.neutronics.dPrecursorConcentration * dt;
+    op.applyConstraintsMutating(state);
+    assert(state.neutronics.power > 0,
+      `power must leave zero at rho=${rho}, got ${state.neutronics.power}`);
   }
+});
+
+test('neutronics stops capping dt once the prompt jump owns the power', () => {
+  // The ceiling used to be a flat 0.12 s whenever a core existed, which held
+  // every plant's step at 120 ms through all of normal operation. With N
+  // algebraic there is no stiff mode to protect under the prompt jump, so the
+  // ceiling must be gone there - and still present on the other branch, where
+  // analyticalPointKinetics returns a secant over a finite window.
+  const op = new NeutronicsRateOperator();
+  const beta = 0.0065;
+  for (const rho of [-0.05, -0.001, 0, 0.003]) {
+    const n = makeNeutronics({
+      nominalPower: 1e9, excessReactivity: rho, controlRodPosition: 1, controlRodWorth: 0,
+      fuelTempCoeff: 0, coolantTempCoeff: 0, coolantDensityCoeff: 0,
+    });
+    assert(op.getMaxStableDt(neutronicsOnlyState(n)) === Infinity,
+      `prompt jump (rho=${rho}, margin=${beta - rho}) must impose no step ceiling`);
+  }
+  // Near prompt critical the window is the 100 ms precursor scale...
+  const near = makeNeutronics({
+    nominalPower: 1e9, excessReactivity: 0.0062, controlRodPosition: 1, controlRodWorth: 0,
+    fuelTempCoeff: 0, coolantTempCoeff: 0, coolantDensityCoeff: 0,
+  });
+  assertClose(op.getMaxStableDt(neutronicsOnlyState(near)), 0.1, 1e-12,
+    'the near-prompt-critical branch is bounded by the secant window');
+  // ...and a prompt-supercritical excursion shortens it far below the old
+  // 0.12 s, which was never tight enough to resolve one.
+  const prompt = makeNeutronics({
+    nominalPower: 1e9, excessReactivity: 0.02, controlRodPosition: 1, controlRodWorth: 0,
+    fuelTempCoeff: 0, coolantTempCoeff: 0, coolantDensityCoeff: 0,
+  });
+  // lambda1 ~ (rho-beta)/Lambda = 135/s here, so the window is 3/135 = 22 ms.
+  const promptDt = op.getMaxStableDt(neutronicsOnlyState(prompt));
+  assertClose(promptDt, 3 / ((0.02 - beta) / 1e-4), 1e-3 * 0.0222,
+    'a prompt excursion is bounded by 3/lambda1, not by a fixed ceiling');
+  assert(promptDt < 0.12 / 4,
+    `and that is far finer than the old flat 0.12 s, got ${promptDt}`);
+});
+
+test('registering only the rate half of a DAE operator is caught, not ignored', () => {
+  // The failure this guards is silent: the rate half returns zero for the
+  // pinned variable by design, so a stack missing the constraint half just
+  // freezes power with no error. Six places build a stack by hand.
+  const solver = new RK45Solver();
+  solver.addRateOperator(new NeutronicsRateOperator());
+  const state = neutronicsOnlyState(makeNeutronics({ nominalPower: 1e9 }));
+  let threw = '';
+  try {
+    solver.advance(state, 0.01);
+  } catch (e) {
+    threw = e instanceof Error ? e.message : String(e);
+  }
+  assert(threw.includes('Neutronics') && threw.includes('addConstraintOperator'),
+    `expected a pairing error naming the operator and the fix, got: ${threw || '(no throw)'}`);
+
+  // ...and registering both halves clears it.
+  const paired = new RK45Solver();
+  const op = new NeutronicsRateOperator();
+  paired.addRateOperator(op);
+  paired.addConstraintOperator(op);
+  paired.advance(neutronicsOnlyState(makeNeutronics({ nominalPower: 1e9 })), 0.01);
+});
+
+test('a core with no neutronics linked imposes no ceiling', () => {
+  const n = makeNeutronics({ nominalPower: 1e9 });
+  const state = neutronicsOnlyState(n);
+  state.neutronics.coreId = undefined;
+  assert(new NeutronicsRateOperator().getMaxStableDt(state) === Infinity,
+    'no core means no kinetics and no ceiling');
 });
 
 // ============================================================================

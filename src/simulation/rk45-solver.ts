@@ -1712,6 +1712,7 @@ const C = [0, 1/5, 3/10, 4/5, 8/9, 1, 1];
 export class RK45Solver {
   private rateOperators: RateOperator[] = [];
   private constraintOperators: ConstraintOperator[] = [];
+  private operatorPairingChecked = false;
   private config: RK45Config;
   private currentDt: number;
   // Consecutive step rejections at minimum dt, ACROSS advance() calls. It
@@ -2089,11 +2090,42 @@ export class RK45Solver {
   addRateOperator(op: RateOperator): void {
     this.rateOperators.push(op);
     this.operatorTimes.set(op.name, 0);
+    this.operatorPairingChecked = false;
+  }
+
+  /**
+   * An operator that is BOTH halves of a differential-algebraic pair (rates for
+   * the integrated variables, an algebraic constraint pinning the rest) is
+   * useless with only one half registered, and useless SILENTLY: the rate half
+   * deliberately returns zero for the pinned variable, so a stack that forgot
+   * the constraint half simply freezes that variable at its initial value with
+   * no error anywhere. Six separate places in this repo build an operator
+   * stack by hand, so that mistake is a question of when, not whether.
+   *
+   * Called once per advance() - the lists do not change mid-run, so the check
+   * short-circuits on a flag after the first pass.
+   */
+  private checkOperatorPairing(): void {
+    if (this.operatorPairingChecked) return;
+    this.operatorPairingChecked = true;
+    for (const op of this.rateOperators) {
+      const asConstraint = op as unknown as Partial<ConstraintOperator>;
+      if (typeof asConstraint.applyConstraints !== 'function') continue;
+      if (this.constraintOperators.includes(asConstraint as ConstraintOperator)) continue;
+      throw new Error(
+        `[RK45] Operator '${op.name}' implements both RateOperator and ConstraintOperator ` +
+        `but was registered only as a rate operator. Its algebraic half would never run, ` +
+        `leaving the variables it pins frozen with no other symptom. ` +
+        `Register the SAME instance with addConstraintOperator() too ` +
+        `(after FluidStateConstraintOperator, so it reads consistent node properties).`
+      );
+    }
   }
 
   addConstraintOperator(op: ConstraintOperator): void {
     this.constraintOperators.push(op);
     this.operatorTimes.set(op.name, 0);
+    this.operatorPairingChecked = false;
   }
 
   /**
@@ -2836,6 +2868,7 @@ export class RK45Solver {
     // The preset's timed scenario acts on the plant between ticks, here so
     // every harness (game loop, headless scripts) sees the same sequence.
     fireDueScenarioEvents(state);
+    this.checkOperatorPairing();
     const frameStart = performance.now();
 
     // Reset operator times for this frame
@@ -2848,6 +2881,13 @@ export class RK45Solver {
     let stepsThisFrame = 0;
     let rejectsThisFrame = 0;
     let minDtUsed = this.currentDt;
+    // Which ceiling produced minDtUsed - reported as metrics.dtLimitedBy.
+    // The readout used to say 'RK45-error' unconditionally, so every other
+    // limiter (an operator's getMaxStableDt, the material-Courant ceiling, a
+    // dome crossing, the request-end cut) masqueraded as the error
+    // controller, and the "top error contributors" lines in the debug panel
+    // were attributed to a controller that was not binding at all.
+    let minDtCeiling = 'error-controller';
     const MAX_REJECTS_AT_MIN_DT = 50;
     // PROGRESS GUARD (sibling of MAX_REJECTS_AT_MIN_DT, for accepted steps).
     //
@@ -3010,7 +3050,13 @@ export class RK45Solver {
       // Cut to land on the end of the request. preCrossingDt above is the
       // step the controller wanted before EITHER this or the phase-crossing
       // cut, and is what an accepted step restores currentDt to.
-      stepDt = Math.min(stepDt, remainingTime);
+      if (remainingTime < stepDt) {
+        stepDt = remainingTime;
+        // Not a physics limit: the step was shortened only to land on the end
+        // of the caller's request. Named distinctly so a frame whose shortest
+        // step is just its final sliver does not read as a solver limit.
+        bindingCeiling = 'request-end';
+      }
 
       // Take a step
       const { newState, error, errorRates } = this.step(currentState, stepDt);
@@ -3150,7 +3196,10 @@ export class RK45Solver {
           windowStartRemaining = remainingTime;
           stepsInWindow = 0;
         }
-        minDtUsed = Math.min(minDtUsed, stepDt);
+        if (stepDt <= minDtUsed) {
+          minDtUsed = stepDt;
+          minDtCeiling = bindingCeiling;
+        }
 
         // Notify listener of accepted substep (for state history recording)
         this.onSubstepComplete?.(currentState, this.totalSteps, stepDt);
@@ -3267,8 +3316,10 @@ export class RK45Solver {
       currentDt: this.currentDt,
       actualDt: minDtUsed,
       maxStableDt: this.config.maxDt, // RK45 doesn't have stability limit in same way
-      dtLimitedBy: 'RK45-error',
-      stabilityLimitedBy: 'none',
+      dtLimitedBy: minDtCeiling,
+      stabilityLimitedBy: minDtCeiling.startsWith('operator:')
+        ? minDtCeiling.slice('operator:'.length)
+        : 'none',
       minDtUsed,
       subcycleCount: stepsThisFrame,
       totalSteps: this.totalSteps,
@@ -3415,7 +3466,9 @@ export class RK45Solver {
       currentDt: this.currentDt,
       actualDt: this.currentDt,
       maxStableDt: this.config.maxDt,
-      dtLimitedBy: 'RK45-error',
+      // singleStep applies no ceilings and always accepts, so nothing limited
+      // this dt - say so rather than crediting the error controller.
+      dtLimitedBy: 'single-step',
       stabilityLimitedBy: 'none',
       minDtUsed: this.currentDt,
       subcycleCount: 1,
