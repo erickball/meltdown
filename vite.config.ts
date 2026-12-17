@@ -1,5 +1,6 @@
 import { defineConfig, type Plugin } from 'vite';
 import { execSync } from 'child_process';
+import { readFileSync } from 'fs';
 import * as path from 'path';
 import { writeLocalCar, type LocalCarPayload } from './scripts/car-local';
 
@@ -65,9 +66,40 @@ function localCarSink(): Plugin {
   };
 }
 
+/**
+ * Let one tab hold off live reload while a long run is in progress.
+ *
+ * All of the mechanism is in scripts/hmr-shield-client.js, which explains why
+ * it has to wrap the HMR WebSocket rather than listen for the reload. This
+ * plugin only puts it on the page, and only when serving: a built bundle has no
+ * dev server and nothing to shield from. The file is read per request, so
+ * editing the shield takes effect on the next page load.
+ */
+function hmrShield(): Plugin {
+  let root = process.cwd();
+  return {
+    name: 'hmr-shield',
+    apply: 'serve',
+    configResolved(config) {
+      root = config.root;
+    },
+    transformIndexHtml() {
+      return [{
+        tag: 'script',
+        // No type=module, deliberately: module scripts are deferred, so a
+        // classic one runs before Vite's client and still gets to wrap the
+        // WebSocket the client is about to open.
+        attrs: { 'data-hmr-shield': '' },
+        children: readFileSync(path.resolve(root, 'scripts/hmr-shield-client.js'), 'utf-8'),
+        injectTo: 'head-prepend',
+      }];
+    },
+  };
+}
+
 export default defineConfig(({ command }) => ({
   base: './', // Use relative paths for SharePoint compatibility
-  plugins: [localCarSink()],
+  plugins: [localCarSink(), hmrShield()],
   define: {
     __BUILD_COMMIT__: JSON.stringify(buildCommit()),
     // Where a bug report goes. Only the dev server has somewhere on disk to
