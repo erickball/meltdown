@@ -79,6 +79,7 @@ const TESTS: TestDef[] = [
   { file: 'scripts/check-gas-mixing-rules.ts', fast: true },
   { file: 'scripts/check-vapour-viscosity.ts', fast: true },
   { file: 'scripts/check-step-livelock.ts', fast: true },
+  { file: 'scripts/test-stall-watchdog.ts', fast: true },
   { file: 'scripts/check-solid-properties.ts', fast: true },
   { file: 'scripts/check-turbine-efficiency.ts', fast: true },
   { file: 'scripts/check-turbine-extraction-slots.ts', fast: true },

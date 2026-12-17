@@ -43,6 +43,7 @@ import type { PlantState, PlantComponent, Connection } from '../../src/types';
 import type { SimulationState, SolverMetrics } from '../../src/simulation/types';
 import type { SlowModeJump } from '../../src/simulation/slow-mode';
 import { ElectricalOperator } from '../../src/simulation/electrical';
+import { noteProgress } from './stall-watchdog';
 
 // ============================================================================
 // Test framework
@@ -72,6 +73,9 @@ export function test(name: string, fn: () => void) {
     skipped++;
     return;
   }
+  // Arms the stall watchdog on the first test, and marks progress on every one.
+  // A test that never returns kills the process instead of orphaning it.
+  noteProgress(name);
   try {
     fn();
     results.push({ name, passed: true });
