@@ -21,7 +21,8 @@ import promptCritPresetData from './presets/prompt-crit.json';
 import w4loopPresetData from './presets/w4loop.json';
 import sboPresetData from './presets/sbo.json';
 import meltdownDemoPresetData from './presets/meltdown-demo.json';
-import { PlantState, PlantComponent, ReactorVesselComponent, CoreBarrelComponent, CrossVesselComponent, ControllerComponent, PipeComponent, HeatExchangerComponent, Fluid, Port, Point, Connection, PlantStock, waterBodyOf } from './types';
+import { PlantState, PlantComponent, ReactorVesselComponent, CoreBarrelComponent, CrossVesselComponent, ControllerComponent, PipeComponent, HeatExchangerComponent, Fluid, Port, Point, Connection, PlantStock, waterBodyOf, type BuildingComponent } from './types';
+import { buildingRooms } from './simulation/building-rooms';
 import { GameLoop, ScramSetpoints } from './game';
 import {
   // createDemoReactor,
@@ -6390,6 +6391,34 @@ function syncSimulationToVisuals(simState: SimulationState, plantState: PlantSta
         component.fluid.gasVolume = nodeGasVolume(simNode);
         component.fluid.steamPressure = steamPartialPressurePa(simNode);
         component.fluid.liquidLevelFraction = nodeLiquidLevelFraction(simNode);
+        // A building divided by floors has a fluid PER ROOM, and `fluid` above
+        // is only its bottom one (simNodeId). The views need all of them to
+        // draw the rooms as what they are - each at its own pressure, its own
+        // temperature and its own level - so they are carried alongside, in
+        // the same order buildingRooms() returns.
+        if (component.type === 'building') {
+          const b = component as BuildingComponent;
+          const rooms = buildingRooms({
+            elevation: b.elevation ?? 0, height: b.height,
+            floors: b.floors, floorThickness: b.floorThickness, label: b.id,
+          });
+          b.roomFluids = rooms.length === 1 ? undefined : rooms.map(room => {
+            const n = simState.flowNodes.get(`${b.id}${room.suffix}`);
+            return n ? {
+              temperature: n.fluid.temperature,
+              pressure: n.fluid.pressure,
+              phase: n.fluid.phase,
+              quality: n.fluid.quality,
+              separation: n.separation,
+              ncg: n.fluid.ncg,
+              volume: n.volume,
+              gasVolume: nodeGasVolume(n),
+              steamPressure: steamPartialPressurePa(n),
+              liquidLevelFraction: nodeLiquidLevelFraction(n),
+              flowRate: 0,
+            } : undefined;
+          }).filter((f): f is NonNullable<typeof f> => f !== undefined);
+        }
       } else if (!warnedMissingSimNodes.has(component.id)) {
         // Warn once per component, not every frame
         console.warn(`[Sync] ${component.id}: no simNode found for '${simNodeId}'`);
