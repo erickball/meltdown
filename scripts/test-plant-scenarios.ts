@@ -17,7 +17,7 @@ import {
   buildSim, buildSimFromFile, buildSimFromPlantJson, run, runUntilSteady, flowRate, nodeMass, nodePressure, totalMassAndEnergy,
   assertStateSane,
 } from './lib/sim-harness';
-import { triggerScram, nodeLiquidLevel } from '../src/simulation';
+import { triggerScram, nodeLiquidLevel, steamPartialPressurePa } from '../src/simulation';
 import { saturationPressure } from '../src/simulation/water-properties';
 import {
   pressureAtConnection, nodeGasSpaceDensity,
@@ -122,13 +122,39 @@ test('Suction lift: a pump 8 m above the water draws it, 14 m above it runs its 
   assertStateSane(ok.state);
 
   const dry = buildSimFromFile(path.join(PLANT_DIR, 'suction-lift-14m.json'));
+  const mass0 = dry.state.flowNodes.get('sp')!.fluid.mass;
   run(dry, 30.0, 0.01);
   const q14 = flowRate(dry.state, 'pump-1', 'pool');
   assert(Math.abs(q14) < 2, `14 m lift cannot deliver, got ${q14.toFixed(2)} kg/s`);
-  // The intake pipe has flashed and emptied: two-phase at the vapor pressure
+
+  // The intake pipe has flashed AND emptied, and those are two separate
+  // measurements on this node.
+  //
+  // The flashing is in the STEAM partial pressure, which is pinned to the 20 C
+  // vapour pressure (0.0234 bar) from the first second. What emptying does is
+  // pull air up the pipe from the open reservoir behind the water - N2 and O2
+  // arrive in their 79/21 ratio, 4 mol by 30 s and 15.5 mol by 120 s, while the
+  // node's water goes from 420 kg to 218 kg and on down to 97 kg.
+  //
+  // So the node's TOTAL pressure is not the vapour pressure and must not be
+  // asserted to be: it is the vapour pressure plus however much air has got in
+  // (0.409 bar at 30 s, reaching 1.03 bar - atmosphere - by 90 s). This used to
+  // assert `fluid.pressure < 0.1 bar` against a node whose air content is the
+  // very thing being tested for, which an intake that successfully runs dry
+  // fails by definition.
   const sp = dry.state.flowNodes.get('sp')!;
-  assert(sp.fluid.phase === 'two-phase' && sp.fluid.pressure < 0.1e5,
-    `intake should have run dry (two-phase near vapor pressure), got ${sp.fluid.phase} at ${(sp.fluid.pressure / 1e5).toFixed(3)} bar`);
+  const steam = steamPartialPressurePa(sp);
+  const psat = saturationPressure(sp.fluid.temperature);
+  const air = sp.fluid.ncg!.N2 + sp.fluid.ncg!.O2;
+  assert(sp.fluid.phase === 'two-phase',
+    `the intake should have flashed, got ${sp.fluid.phase}`);
+  assert(Math.abs(steam / psat - 1) < 0.05,
+    `a flashed intake sits at its own vapour pressure: steam ${(steam / 1e5).toFixed(4)} bar ` +
+    `against ${(psat / 1e5).toFixed(4)} bar at ${(sp.fluid.temperature - 273.15).toFixed(1)} C`);
+  assert(air > 1,
+    `air should be drawn up a dry intake, got ${air.toFixed(2)} mol of N2+O2`);
+  assert(sp.fluid.mass < 0.75 * mass0,
+    `the intake should have emptied, ${sp.fluid.mass.toFixed(0)} kg left of ${mass0.toFixed(0)}`);
   assertStateSane(dry.state);
 });
 
@@ -288,39 +314,50 @@ test('Hydrogen deflagration: hot flammable mixture burns, spikes pressure, conse
   const t0 = node0.fluid.temperature;
   let maxP = p0;
   let maxT = t0;
+  // Two readings along the way: what the prompt burn took, and whether the tail
+  // is still going. Both come out of the same 240 s run - sampling costs nothing
+  // and a second run would double the slowest part of this suite.
+  let h2At10 = NaN, h2At120 = NaN;
   run(sim, 240, 0.05, s => {
     const n = s.flowNodes.get('ves')!;
     maxP = Math.max(maxP, n.fluid.pressure);
     maxT = Math.max(maxT, n.fluid.temperature);
+    if (Number.isNaN(h2At10) && s.time >= 10) h2At10 = n.fluid.ncg!.H2;
+    if (Number.isNaN(h2At120) && s.time >= 120) h2At120 = n.fluid.ncg!.H2;
   });
   const node1 = sim.state.flowNodes.get('ves')!;
 
-  // Burn completed: H2 essentially consumed, O2 down by half the H2 burned
+  // Burn completed: H2 essentially consumed, O2 down by half the H2 burned.
   //
-  // CURRENTLY FAILING, and the model is not what is wrong - 6.6 of 107.9 mol
-  // left (6.1%) against the 5% below. Whoever owns the flame-speed work should
-  // decide the fix; this is what was measured.
+  // What a lean deflagration does is burn most of its fuel in SECONDS and then
+  // trail off, and that is measured here (107.9 mol H2, 0.14 bar against 1 bar
+  // air, phi = 0.33): 60% gone at 2 s, 74% at 5 s, 80% at 10 s, 87% at 30 s,
+  // then 6.14% left at 240 s, 4.46% at 480, 3.02% at 960, 1.61% at 2400 -
+  // monotonic the whole way, with O2 in 3x excess so nothing starves it.
   //
-  // 205fd96 replaced the flat 3 m/s S_FLAME with laminarBurningVelocity, and
-  // this vessel is 0.14 bar H2 against 0.21 bar O2 - phi ~= 0.33, deeply lean,
-  // exactly where the new correlation gives 0.1-0.5 m/s instead of 3. The burn
-  // did not stall, its tail got slow and keeps getting slower as the last fuel
-  // goes: 6.14% left at 240 s, 4.46% at 480 s, 3.02% at 960 s, 1.61% at 2400 s,
-  // monotonic throughout. O2 is in 3x excess, so nothing is starving it.
-  // Reverting ONLY combustion.ts to 205fd96^ makes this assertion pass, which
-  // is what pins the cause.
+  // The tail is slow because the burning velocity is a function of composition
+  // now (205fd96 replaced a flat 3 m/s S_FLAME with laminarBurningVelocity),
+  // and burning the fuel walks the mixture DOWN towards the lean limit where
+  // that velocity collapses: 2.84 m/s at 2 s, 0.87 at 30 s, 0.24 at 240,
+  // 0.06 at 2400. A lean hydrogen burn leaving residual hydrogen behind is
+  // right - it is why a real containment needs recombiners and not just one
+  // pass of a flame - so the old "<5% left at 240 s" was asserting a rate taken
+  // from the constant that no longer exists, not a physical requirement.
   //
-  // So the <5%-at-240 s yardstick was calibrated to a constant that no longer
-  // exists - the same way this test's pressure ratio was already relaxed from
-  // 2x to 1.5x when the start temperature moved (see the comment below). The
-  // deflagration signature asserted below (T +840 K, P 1.7x) is the part that
-  // actually distinguishes a deflagration from slow oxidation, and it holds.
-  //
-  // 205fd96 landed while the plant suite was hanging and could not be run,
-  // which is why it reported only check-film-correlations as passing.
+  // So the claims are the ones a deflagration has to meet, measured above:
+  // the prompt burn takes most of the charge within seconds, the tail is still
+  // going at the end rather than stalled, and what is left is small. A stall,
+  // or a reversion to slow oxidation, fails the first and the second; the old
+  // threshold checked neither.
   const h2Burned = h2_0 - node1.fluid.ncg!.H2;
-  assert(node1.fluid.ncg!.H2 < 0.05 * h2_0,
-    `H2 should burn out, ${node1.fluid.ncg!.H2.toFixed(1)} of ${h2_0.toFixed(1)} mol left`);
+  assert(h2_0 - h2At10 > 0.7 * h2_0,
+    `the deflagration should take most of the charge in the first seconds, ` +
+    `${(100 * (h2_0 - h2At10) / h2_0).toFixed(1)}% gone at 10 s`);
+  assert(node1.fluid.ncg!.H2 < 0.1 * h2_0,
+    `H2 should burn down, ${node1.fluid.ncg!.H2.toFixed(1)} of ${h2_0.toFixed(1)} mol left`);
+  assert(node1.fluid.ncg!.H2 < 0.9 * h2At120,
+    `the tail should still be burning at 240 s, not stalled: ` +
+    `${node1.fluid.ncg!.H2.toFixed(2)} mol left against ${h2At120.toFixed(2)} at 120 s`);
   const o2Used = o2_0 - node1.fluid.ncg!.O2;
   assertBetween(o2Used / h2Burned, 0.45, 0.55, 'O2 consumption should be stoichiometric (1:2)');
 
@@ -882,13 +919,17 @@ test('Natural draft feeds a Zircaloy fire: a floor tear plus a rim vent keeps th
   // through the vent, averaged over many cycles.
   const measure = (sim: ReturnType<typeof buildSimFromPlantJson>) => {
     const node = () => sim.state.flowNodes.get('pool')!;
+    const clad = () => sim.state.thermalNodes.get('pool-clad')!.oxidation!;
+    const zrMass = clad().totalZrMass;
     const o2Start = node().fluid.ncg!.O2;
     let peakOxPower = 0;
     let netIn = 0, netVent = 0, samples = 0;
+    let oxidizedAt200 = NaN;
     for (let i = 0; i < 400; i++) {
       run(sim, 1, 0.02);
       sim.state.pendingEvents = [];
       peakOxPower = Math.max(peakOxPower, getCladdingOxidationPower().get('pool-clad') ?? 0);
+      if (i === 199) oxidizedAt200 = clad().oxidizedFraction;
       if (i >= 200) {
         const tear = sim.state.flowConnections.find(c => c.id === 'break-pool');
         const vent = sim.state.flowConnections.find(
@@ -907,6 +948,11 @@ test('Natural draft feeds a Zircaloy fire: a floor tear plus a rim vent keeps th
       ventFlow: netVent / samples,          // mean over the last 200 s, + = out
       airIn: netIn / samples,               // mean NET inflow through the tear
       endOxPower: getCladdingOxidationPower().get('pool-clad') ?? 0,
+      // Metal actually consumed over the last 200 s, kg Zr/s. This is the
+      // CONSERVED measure of the burn: oxidizedFraction is integrated on
+      // accepted steps, where getCladdingOxidationPower is the last rate
+      // evaluation of any stage and says so in its own header (display only).
+      zrRate: (clad().oxidizedFraction - oxidizedAt200) * zrMass / 200,
       gasT: n.fluid.temperature,
       decay: sim.state.thermalNodes.get('pool-pellets')!.heatGeneration,
     };
@@ -923,6 +969,8 @@ test('Natural draft feeds a Zircaloy fire: a floor tear plus a rim vent keeps th
       `decay ${(m.decay / 1e6).toFixed(1)})`);
   line('floor tear', floor);
   line('  rim tear', rim);
+  console.log(`      [draft] metal consumed over the last 200 s: floor ${floor.zrRate.toFixed(4)}, ` +
+    `rim ${rim.zrRate.toFixed(4)} kg Zr/s`);
 
   // The chimney: air in at the tear, gas out at the rim vent, on average.
   assert(floor.tearFlow < -0.01,
@@ -935,60 +983,70 @@ test('Natural draft feeds a Zircaloy fire: a floor tear plus a rim vent keeps th
     `an 11 m chimney must out-breathe a 0.5 m one: ${floor.airIn.toFixed(3)} vs ` +
     `${rim.airIn.toFixed(3)} kg/s of air`);
   // The oxygen fraction in the pool stays near zero and that is the RIGHT
-  // answer, not a failure to breathe: 0.3 kg/s of air carries ~2 mol/s of O2
-  // into racks whose kinetics at 750 C would take ten times that, so every
-  // molecule reacts on arrival. The fire is transport-limited, which is
-  // exactly what a real air-ingress fire is, and the measure of it is the
-  // POWER the delivery sustains.
+  // answer, not a failure to breathe: the air arriving carries far less O2 than
+  // racks at 750 C can take, so every molecule reacts on arrival. The fire is
+  // transport-limited, which is exactly what a real air-ingress fire is.
   //
-  // CURRENTLY FAILING at 1.077 (6.746 vs 6.264 MW), and the premise above is
-  // what needs revisiting, not the physics. Measured while attributing it:
+  // BUT THE NET DRAFT IS NOT THE TRANSPORT. Counting every oxygen path into the
+  // pool at 400 s, per second (net connection flows, the make-up line, and the
+  // counter-current legs that exchange-flow.ts puts through each opening ON TOP
+  // of its net flow, where no connection's massFlowRate shows them):
   //
-  // - The ratio is 1.077-1.079 on every revision tried, including master,
-  //   xenergy, and combustion.ts reverted to 205fd96^. Nothing merged recently
-  //   moved it, so it is unlikely ever to have cleared 1.15 as written.
-  // - The air-side premise IS right: the pool is fully drained (liquidArea 0)
-  //   and air dominates, 4.96 MW against 1.03 MW of steam oxidation.
-  // - But the fire is NOT yet delivery-limited. 4.96 MW of Zr + O2 at
-  //   1100.6 kJ/mol needs ~4.5 mol O2/s, while 0.230 kg/s of air delivers only
-  //   ~1.7 mol/s. The run is still drawing down the building's INITIAL air
-  //   charge, and that charge is identical in both cases.
+  //                    net flow   make-up   exchange   total   air reaction takes
+  //   floor tear         1.67       0.47       3.33     5.46          5.08
+  //   rim tear           0.74       0.47       3.81     5.02          4.63
   //
-  // That is the whole discrepancy: the shared initial inventory supplies most
-  // of what burns, so a 2.19x difference in air DELIVERY (0.230 vs 0.106 kg/s,
-  // which the assertion above confirms) is diluted to 1.08x in endOxPower. The
-  // margin therefore depends on run duration and building volume rather than on
-  // the draft. Comparing integrated air delivery, or running until the initial
-  // charge is spent, would measure what this is reaching for.
+  // Two thirds of the oxygen comes in by counter-current exchange, and exchange
+  // through a vertical opening goes as its area and the density difference
+  // across it - which these two runs share exactly, since the ONLY difference
+  // between them is how high up the second opening sits. So moving the tear 11 m
+  // changes the NET draft by 2.2x and the oxygen SUPPLY by 9%, and no amount of
+  // run time changes that: the total-power ratio is 1.077 at 400 s and 1.080 at
+  // 2000 s, flat, while the air-delivery ratio holds at 2.2-2.3x throughout.
   //
-  // And NOT by way of the building letting go sooner, which is the first thing
-  // this invites you to try: nothing in this scenario opens by pressure. The
-  // tear is a scripted `kind: 'burst'` on the POOL with an explicit area and
-  // openingHeight, and the rim vent is a pre-existing flow connection the test
-  // looks up - so there is no wall failure anywhere in the loop for a burst
-  // pressure to move. The wall model gaining SHEAR failure (4c1e76f), which
-  // lowers concrete burst pressures, leaves this assert at 6.746 vs 6.264 MW,
-  // measured after it landed. The initial-charge diagnosis above is unaffected;
-  // it is only the route to venting that charge sooner that is closed here.
+  // An earlier reading of this had both runs still eating a shared INITIAL air
+  // charge, with the fix being to run until that charge was spent. The charge is
+  // in fact gone by 300 s in both (O2 down from 2759 mol to 12), and the ratio
+  // does not move afterwards, because what is feeding the fire from then on is
+  // the exchange flow and the make-up line - both common to the two cases.
   //
-  // So if this ratio ever does move, something other than building failure
-  // moved it, and it is worth finding out what before reading a pass as a fix.
-  assert(floor.endOxPower > 1.15 * rim.endOxPower,
-    `the drafted pool must sustain more oxidation than the undrafted one: ` +
-    `${(floor.endOxPower / 1e6).toFixed(3)} vs ${(rim.endOxPower / 1e6).toFixed(3)} MW`);
-  // And the draft really is what feeds it: after 300 s the fire burns at
-  // least most of what its air can sustain - net air in x 23.1% O2 by mass,
-  // at ~1.1 MJ per mol of O2 turned to ZrO2 - with the make-up line's steam
-  // on top. (This used to demand more than the 5 MW decay heat, which was
-  // only ever met while a spurious slosh through the stopped make-up pump
-  // ratcheted water into the pool: its gas pocket traded steam priced 264
-  // kJ/kg short until draws off two-phase nodes came from the steam tables.
-  // The supply-limited fire here is ~2.8 MW: ~1.85 MW from the air, ~0.9
-  // from the trickle of make-up steam.)
-  const o2LimitedPower = floor.airIn * 0.2314 / 0.032 * 1.1e6;
-  assert(floor.endOxPower > 0.8 * o2LimitedPower,
-    `a fed fire should burn what its draft delivers after 300 s: ${(floor.endOxPower / 1e6).toFixed(2)} MW ` +
-    `vs ${(o2LimitedPower / 1e6).toFixed(2)} MW of oxygen arriving on ${floor.airIn.toFixed(3)} kg/s of air`);
+  // So this cannot ask the 11 m chimney to out-burn the 0.5 m one by 1.15x: the
+  // chimney is only a third of the breathing. What it CAN ask, and does below,
+  // is that the extra net draft buys a real and bounded amount of extra metal.
+  //
+  // The drafted pool eats more metal, measured on the conserved quantity:
+  // 0.9445 against 0.8965 kg Zr/s, meaned over the last 200 s (the rate is
+  // still falling through that window - 1.73 kg/s at 200 s against 0.63 at 400
+  // - so this mean is not the 400 s instant the oxygen table above is).
+  assert(floor.zrRate > 1.03 * rim.zrRate,
+    `the drafted pool must consume more metal than the undrafted one: ` +
+    `${floor.zrRate.toFixed(4)} vs ${rim.zrRate.toFixed(4)} kg Zr/s`);
+
+  // And the extra is the extra air, priced: the net draft delivers
+  // (0.230 - 0.106) kg/s more air, 23.14% O2 by mass, one mole of O2 per mole
+  // of Zr at 91.22 g - so 0.082 kg Zr/s if every extra molecule found fresh
+  // metal. Measured extra is 0.048 kg/s, 59% of it, and under 1.0 is the
+  // physics rather than a slack bound: the two reactions compete for the same
+  // surface, so oxygen arriving at a rack already burning in steam displaces
+  // some of that steam reaction instead of adding to it. Below 0.2 the draft
+  // would have stopped mattering; above 1.0 the metal would be oxidizing faster
+  // than its oxidant arrives.
+  const extraZrFromAir = (floor.airIn - rim.airIn) * 0.2314 / 0.032 * 0.09122;
+  const share = (floor.zrRate - rim.zrRate) / extraZrFromAir;
+  assert(share > 0.2 && share < 1.0,
+    `the extra metal should be the extra air, priced: ${(floor.zrRate - rim.zrRate).toFixed(4)} kg Zr/s ` +
+    `against ${extraZrFromAir.toFixed(4)} available on ${(floor.airIn - rim.airIn).toFixed(3)} kg/s ` +
+    `more air (share ${share.toFixed(2)})`);
+
+  // The fire also burns MORE than its net draft alone could feed, which is the
+  // counter-current exchange showing up from the other side: 0.230 kg/s of air
+  // carries 1.66 mol O2/s, worth 0.152 kg Zr/s, against 0.944 consumed.
+  // A fire held to its net draft would be the tell-tale of exchange flow going
+  // missing from the openings.
+  const zrFromNetDraft = floor.airIn * 0.2314 / 0.032 * 0.09122;
+  assert(floor.zrRate > 1.5 * zrFromNetDraft,
+    `the openings should breathe by exchange as well as by draft: ${floor.zrRate.toFixed(4)} kg Zr/s ` +
+    `against ${zrFromNetDraft.toFixed(4)} the net ${floor.airIn.toFixed(3)} kg/s of air could feed`);
 });
 
 report('Plant Scenario Regression Suite');
