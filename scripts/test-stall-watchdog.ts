@@ -12,6 +12,7 @@
  */
 import { spawnSync } from 'child_process';
 import { test, assert, report } from './lib/sim-harness';
+import { creditedGap, SUSPEND_GAP_MS, TICK_MS } from './lib/stall-watchdog';
 
 const STALL_S = 2;
 const CHILD_TIMEOUT_S = 60;
@@ -69,6 +70,28 @@ test('a malformed limit fails loudly instead of disabling the watchdog', () => {
   assert(child.status !== 0, 'a bad TEST_STALL_S must not pass silently');
   assert(`${child.stdout}${child.stderr}`.includes('TEST_STALL_S must be'),
     `expected a TEST_STALL_S complaint:\n${child.stdout}${child.stderr}`);
+});
+
+test('a suspended machine is not a stall', () => {
+  // The watchdog counts idle time out of the gaps between its own ticks, so a
+  // wall clock that jumped while the machine slept cannot be mistaken for a
+  // test that stopped returning. This is the rule the thread applies, and the
+  // reason it exists: the first time the watchdog fired in anger it killed a
+  // healthy `npm test` that had slept overnight.
+  assert(creditedGap(TICK_MS, SUSPEND_GAP_MS) === TICK_MS, 'an ordinary tick counts in full');
+  assert(creditedGap(1.5 * TICK_MS, SUSPEND_GAP_MS) === 1.5 * TICK_MS,
+    'a tick that slipped a little still counts - a loaded machine does that');
+  assert(creditedGap(SUSPEND_GAP_MS, SUSPEND_GAP_MS) === SUSPEND_GAP_MS,
+    'the boundary itself counts, so the rule has one side only');
+  assert(creditedGap(8 * 3600 * 1000, SUSPEND_GAP_MS) === 0, 'a night asleep counts for nothing');
+  assert(creditedGap(SUSPEND_GAP_MS + 1, SUSPEND_GAP_MS) === 0, 'anything past the boundary counts for nothing');
+  assert(creditedGap(0, SUSPEND_GAP_MS) === 0 && creditedGap(-5, SUSPEND_GAP_MS) === 0, 'a clock that went backwards counts for nothing');
+
+  // And the limit is still reachable one ordinary tick at a time, which is what
+  // makes a real hang die: 900 s of them by default.
+  let idle = 0;
+  for (let i = 0; i < 1000; i++) idle += creditedGap(TICK_MS, SUSPEND_GAP_MS);
+  assert(idle >= 900_000, `ticks must still accumulate to the default limit, got ${idle} ms`);
 });
 
 report('stall watchdog');
