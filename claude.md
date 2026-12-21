@@ -19,6 +19,21 @@ runs. Work outward from the cheapest check that could fail:
   before saying so.
 - `npm test` - about 6 minutes, in parallel. Once, before landing on master.
 
+**One exception to that last run, and only this one.** A change confined to
+`scripts/` that nothing else in the repo imports needs `npm run typecheck` and
+`npm run test:fast` only - dev tooling is the case, like `dev-preview.ts`, a
+probe script, or a one-shot patch script. The full suite reaches `src/` only
+through the tests, so a file no test imports cannot change what any of them do.
+This does NOT cover:
+- anything under `src/`, however small, including a comment - it is compiled
+  into the thing the tests exercise;
+- a test itself, or a check script: run it, and `test:fast`;
+- anything the suite runs THROUGH - `run-tests.ts`, `scripts/lib/*`, any
+  harness a test imports. Breaking one of those breaks every test that uses it,
+  which is exactly what the full suite is for.
+Check by grepping for the filename rather than assuming; if anything imports
+it, the ladder above applies.
+
 New tests go in the TESTS list in `scripts/run-tests.ts` (no longer in
 package.json); mark one `fast: true` if it runs in a few seconds, so it joins
 the 90 s set.
