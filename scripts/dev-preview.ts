@@ -92,10 +92,16 @@ for (const b of branches) {
       try { return git(dir, 'diff', '--name-only', '--diff-filter=U'); } catch { return ''; }
     })();
     try { git(dir, 'merge', '--abort'); } catch { /* nothing to abort */ }
-    die(`'${b}' does not merge cleanly into ${BASE}:\n${conflicted}\n` +
-      `Resolve it on the branch - merge ${BASE === 'xenergy' ? 'master' : BASE} into ` +
-      `it there - rather than in the preview, whose commits belong to no branch ` +
-      `and will be thrown away on the next run.`);
+    die(`'${b}' does not merge cleanly into ${BASE}:\n${conflicted}\n\n` +
+      `Do NOT resolve it here: the preview's commits belong to no branch and ` +
+      `are thrown away on the next run, so the resolution would be lost and ` +
+      `the same conflict would come back at the real merge.\n` +
+      `If the conflict is with something only ${BASE} has - package.json's ` +
+      `scripts block is the usual one - then this is the conflict the ` +
+      `master-into-${BASE} merge will hit, and resolving it there is the ` +
+      `answer; land the branch on master and resolve once. If it is with work ` +
+      `that has reached master since you branched, merge master into your ` +
+      `branch and try again.`);
   }
   console.log(`[preview]   ${b} is at ${git(root, 'log', '--oneline', '-1', b)}`);
 }
