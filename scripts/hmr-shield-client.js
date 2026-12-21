@@ -135,8 +135,16 @@
 
   window.WebSocket = ShieldedWebSocket;
 
-  // The control: bottom centre, between the side panels and above the status
-  // bar. Styled inline so the whole feature stays in the two dev-only files.
+  // The control: lower left, clear of the side panels, the status bar and the
+  // fluid legend. Bottom centre is taken - renderColorLegend() draws the
+  // fluid/gas legend onto the canvas in exactly that spot (centred, ~24px tall,
+  // 40px up to clear the status bar), so the pill sat on top of it. Merely
+  // shifting left is not enough: the legend is centred and about 750px wide, so
+  // its left edge moves with the window, and the pill itself grows rightward
+  // once reloads are held. Sitting ABOVE the legend band clears it at every
+  // width. The 280px inset is the clearance #legend uses in style.css to stay
+  // off the toolbar. Styled inline so the whole feature stays in the two
+  // dev-only files.
   const mount = () => {
     const pill = document.createElement('div');
     pill.id = 'hmr-shield';
@@ -150,9 +158,8 @@
       'server if a run must not be interrupted at all.';
     Object.assign(pill.style, {
       position: 'absolute',
-      bottom: '40px',
-      left: '50%',
-      transform: 'translateX(-50%)',
+      bottom: '72px',
+      left: '280px',
       display: 'flex',
       alignItems: 'center',
       gap: '8px',
