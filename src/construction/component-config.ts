@@ -27,6 +27,7 @@ import {
   buildingWalls, buildingSpecOf, maxBuildingDesignPressureAnyBar, buildingRatingForWall,
 } from '../simulation/wall-sizing';
 import { MATERIALS, DEFAULT_MATERIAL, type StructuralMaterial } from '../simulation/materials';
+import { buildingRooms, parseElevationList, floorThicknessFor } from '../simulation/building-rooms';
 
 // Minimum steam pressure to keep water above freezing (at 1°C = 274.15 K)
 const MIN_STEAM_PRESSURE_PA = saturationPressure(274.15); // ~657 Pa
@@ -245,16 +246,41 @@ export interface ComponentOption {
   calculate?: (props: Record<string, any>) => string;
   // For conditional visibility: show/hide based on another field's value
   // (value may be an array: show when the field matches ANY entry)
-  dependsOn?: { field: string; value: any | any[] };
+  /** Show this option only when another field has a given value, or - for a
+   *  list typed as text, where every value is as good as another - only when
+   *  that field has been filled in at all. */
+  dependsOn?: { field: string; value?: any | any[]; notEmpty?: boolean };
   // For selects populated at dialog-open time from the current plant
   // (key into the dynamicChoices map passed via setDynamicChoices)
   dynamicOptions?: string;
   // Excluded from the dialog<->model round-trip audit: the model legitimately
   // recomputes this field from other inputs (document why at each use)
   syncExempt?: boolean;
+  /** A valid edited value for the round-trip audit, for a field whose format
+   *  the audit's generic perturbation cannot produce - a text field holding a
+   *  typed list, where "<default>-edited" is not a list. Exempting such a
+   *  field instead would stop checking a field that does round-trip. */
+  editSample?: any;
   // Shown only when the plant has the electrical model on (the power supply
   // fields). With it off the field is not in the form and nothing is submitted.
   electricalOnly?: boolean;
+}
+
+/**
+ * Whether a dependent option should be shown, given what its controlling
+ * field currently holds. One function because the dialog decides this in
+ * three places - building the form, rebuilding it, and reading it back - and
+ * a field shown by two of them and read by neither is a silently dropped
+ * input.
+ */
+export function dependsOnSatisfied(
+  dep: { value?: any | any[]; notEmpty?: boolean },
+  currentValue: any
+): boolean {
+  if (dep.notEmpty) return String(currentValue ?? '').trim() !== '';
+  return Array.isArray(dep.value)
+    ? dep.value.some(v => String(v) === String(currentValue))
+    : currentValue === dep.value;
 }
 
 export const componentDefinitions: Record<string, {
@@ -1215,6 +1241,38 @@ export const componentDefinitions: Record<string, {
         help: 'A cylinder is capped by a hemispherical dome (membrane, half the hoop load); a rectangle by a flat roof slab in bending.',
         calculate: (p) => dialogBuildingFigure(p, w => w.roof, 3)
       },
+      // Compartments. Absolute elevations, because that is what a general
+      // arrangement drawing labels and so what someone building to one has in
+      // front of them - see building-rooms.ts.
+      { name: 'floors', type: 'text', label: 'Floor Elevations', default: '', editSample: '5, 9',
+        help: 'Divides the building into stacked compartments, each its own volume at its own pressure, temperature and water level, with a concrete slab between. ' +
+          'Give the elevation of the BOTTOM of each floor slab, as a list - "16.3, 31.7, 103.9" - in the same frame as the building\'s own elevation, which is what a general arrangement drawing labels. ' +
+          'Leave it blank for one open volume. Each slab is a pressure boundary in its own right: it carries the DIFFERENCE between the rooms either side, and the thinnest slab is often what fails first in a blowdown, before any wall does.' },
+      { name: 'floorThickness', type: 'text', label: 'Floor Slab Thickness', default: '',
+        unit: 'm', dependsOn: { field: 'floors', notEmpty: true }, editSample: '0.4, 0.6',
+        help: 'Thickness of each floor slab, in the same order - or a single value for all of them. Thinner than the walls is normal and is exactly what makes a slab the weak point.',
+      },
+      // Always shown, unlike the thickness field above: with no floors it
+      // reads "one open volume", which is worth saying out loud. (The
+      // dependsOn machinery only drives input fields, not calculated ones.)
+      { name: 'rooms', type: 'calculated', label: 'Compartments', default: 0,
+        help: 'The rooms these floors produce, bottom first, with the clear height of each. A floor outside the building, or two floors that overlap once their slabs are counted, is reported here rather than accepted.',
+        calculate: (p) => {
+          try {
+            const floors = parseElevationList(p.floors as string);
+            const rooms = buildingRooms({
+              elevation: (p.elevation as number) ?? 0,
+              height: (p.height as number) ?? 25,
+              floors,
+              floorThickness: floorThicknessFor(p.floorThickness as string, floors.length),
+            });
+            if (rooms.length === 1) return 'one open volume';
+            return rooms.map(r => `${r.bottom.toFixed(1)}-${r.top.toFixed(1)} m`).join(', ');
+          } catch (e) {
+            return (e as Error).message.replace(/^\[BuildingRooms\] /, '');
+          }
+        }
+      },
       { name: 'steelMass', type: 'calculated', label: 'Steel in Walls and Roof', default: 0, unit: 't',
         calculate: (p) => dialogBuildingFigure(p, w => w.steelVolume * 7.85, 0)
       },
@@ -1921,11 +1979,8 @@ export class ComponentDialog {
             } else {
               currentValue = controllingInput.value;
             }
-            const depValue = option.dependsOn.value;
-            const shouldShow = Array.isArray(depValue)
-              ? depValue.some(v => String(v) === String(currentValue))
-              : currentValue === depValue;
-            formGroup.style.display = shouldShow ? '' : 'none';
+            formGroup.style.display =
+              dependsOnSatisfied(option.dependsOn, currentValue) ? '' : 'none';
           }
         }
       });
@@ -1937,6 +1992,10 @@ export class ComponentDialog {
       const input = document.getElementById(`option-${fieldName}`);
       if (input) {
         input.addEventListener('change', updateDependentVisibility);
+        // 'input' as well as 'change': a text field that controls visibility
+        // (a notEmpty dependency) fires change only on blur, which would leave
+        // the fields it reveals hidden while the user is still typing
+        input.addEventListener('input', updateDependentVisibility);
       }
     });
 
@@ -3552,11 +3611,8 @@ export class ComponentDialog {
             } else {
               currentValue = controllingInput.value;
             }
-            const depValue = option.dependsOn.value;
-            const shouldShow = Array.isArray(depValue)
-              ? depValue.some(v => String(v) === String(currentValue))
-              : currentValue === depValue;
-            formGroup.style.display = shouldShow ? '' : 'none';
+            formGroup.style.display =
+              dependsOnSatisfied(option.dependsOn, currentValue) ? '' : 'none';
           }
         }
       });
@@ -3568,6 +3624,10 @@ export class ComponentDialog {
       const input = document.getElementById(`option-${fieldName}`);
       if (input) {
         input.addEventListener('change', updateDependentVisibility);
+        // 'input' as well as 'change': a text field that controls visibility
+        // (a notEmpty dependency) fires change only on blur, which would leave
+        // the fields it reveals hidden while the user is still typing
+        input.addEventListener('input', updateDependentVisibility);
       }
     });
 
@@ -3810,10 +3870,13 @@ export function auditComponentEditSync(
     // Skip fields that were hidden by dependsOn - their values are inert
     if (option.dependsOn) {
       const controlling = submitted[option.dependsOn.field];
-      const dep = option.dependsOn.value;
-      const active = Array.isArray(dep)
-        ? dep.some(v => String(v) === String(controlling))
-        : String(dep) === String(controlling);
+      // String-compared here, unlike the form, because a submitted value has
+      // been through the DOM and a `true` has become "true"
+      const active = option.dependsOn.notEmpty
+        ? dependsOnSatisfied(option.dependsOn, controlling)
+        : Array.isArray(option.dependsOn.value)
+          ? option.dependsOn.value.some(v => String(v) === String(controlling))
+          : String(option.dependsOn.value) === String(controlling);
       if (!active) continue;
     }
 

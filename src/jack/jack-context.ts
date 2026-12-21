@@ -1,6 +1,7 @@
 import type { JackHost, PlantChange } from './jack-host';
 import { buildingFootprint } from './jack-tools-exec';
 import { buildCompactCatalog, catalogKeyForComponent } from './jack-catalog';
+import { buildingRooms } from '../simulation/building-rooms';
 
 const barFromPa = (pa: number) => (pa / 1e5).toFixed(2);
 const cFromK = (k: number) => (k - 273.15).toFixed(1);
@@ -62,6 +63,20 @@ export function buildContextBlock(
       line += ` footprint: ${shape}, x ${m(c.position.x - halfW)}..${m(c.position.x + halfW)}, y ${m(
         c.position.y - halfD
       )}..${m(c.position.y + halfD)}`;
+      // A divided building is SEVERAL flow nodes, not one, and its id is not
+      // any of their ids - so without this the node readings below name rooms
+      // that appear nowhere in the inventory, and a question about "the
+      // building's pressure" has no single answer to find.
+      const rooms = buildingRooms({
+        elevation: b.elevation ?? 0, height: b.height,
+        floors: b.floors, floorThickness: b.floorThickness, label: b.id,
+      });
+      if (rooms.length > 1) {
+        line += `; divided into ${rooms.length} compartments, each its own flow node: ` +
+          rooms.map(r => `${b.id}${r.suffix} ${m(r.bottom)}..${m(r.top)}m`).join(', ') +
+          ' (slabs between them are pressure boundaries carrying the difference ' +
+          'across, and are often thinner than the walls)';
+      }
     }
     lines.push(line);
   }

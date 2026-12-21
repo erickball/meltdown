@@ -39,6 +39,9 @@ function defaultsFor(defKey: string): Record<string, any> {
 
 /** Deterministic perturbation of one option, staying inside [min, max]. */
 function perturbOption(o: ComponentOption): any {
+  // A field whose format the rules below cannot produce says what a real edit
+  // of it looks like
+  if (o.editSample !== undefined) return o.editSample;
   switch (o.type) {
     case 'number': {
       const d = Number(o.default) || 0;

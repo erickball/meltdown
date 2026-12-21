@@ -75,6 +75,48 @@ export interface BuildingRoom {
  * it is why `floors` are the elevations of the slab BOTTOMS - the surface a
  * room below sees as its ceiling.
  */
+/**
+ * A typed list of elevations or thicknesses, as the build dialog takes them.
+ *
+ * The format is what someone reading a general arrangement drawing would
+ * write: `16.3, 31.7, 103.9`. Lives here, with the rooms, because the format
+ * and the meaning are one thing - the dialog's preview of the rooms and the
+ * component it finally builds have to parse it the same way or the preview is
+ * a lie.
+ *
+ * An empty or blank string is no floors at all, i.e. an undivided building.
+ * Anything that is not a number is an error rather than a silent zero: a
+ * mistyped floor list must not quietly put a slab at elevation 0.
+ */
+export function parseElevationList(text: string | undefined): number[] {
+  const trimmed = (text ?? '').trim();
+  if (!trimmed) return [];
+  return trimmed.split(/[,;\s]+/).filter(s => s).map(s => {
+    const v = Number(s);
+    if (!Number.isFinite(v)) {
+      throw new Error(`[BuildingRooms] "${s}" is not a number - give floor ` +
+        `elevations as a list like "16.3, 31.7, 103.9"`);
+    }
+    return v;
+  });
+}
+
+/**
+ * The slab thicknesses for `floors`: one per floor, or a single value used for
+ * all of them, which is the common case and saves repeating it.
+ */
+export function floorThicknessFor(text: string | undefined, floorCount: number): number[] {
+  const given = parseElevationList(text);
+  if (floorCount === 0) return [];
+  if (given.length === 0) return [];
+  if (given.length === 1) return new Array<number>(floorCount).fill(given[0]);
+  if (given.length !== floorCount) {
+    throw new Error(`[BuildingRooms] ${given.length} slab thicknesses for ` +
+      `${floorCount} floors - give one each, or one for all of them`);
+  }
+  return given;
+}
+
 export function buildingRooms(spec: BuildingRoomSpec): BuildingRoom[] {
   const where = `building '${spec.label ?? '?'}'`;
   const base = spec.elevation;

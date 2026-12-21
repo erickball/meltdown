@@ -72,6 +72,7 @@ import { hxIsVertical, hasPinnedPortElevations } from './component-properties';
 import { hxShellSideVolume } from '../simulation/hx-bundles';
 import { DEFAULT_TRISO_DEFECT_FRACTION } from '../simulation/triso';
 import { designWallThickness, hxTubeWall, crossVesselWalls, crossVesselInsulation, buildingSpecOf, buildingRatingForWall } from '../simulation/wall-sizing';
+import { buildingRooms, parseElevationList, floorThicknessFor } from '../simulation/building-rooms';
 import { DEFAULT_MATERIAL } from '../simulation/materials';
 
 /**
@@ -1944,6 +1945,23 @@ export class ConstructionManager {
           fluid: buildingFluid,
           initialNcg: defaultNcg
         };
+
+        // Compartments, if the dialog was given any. Parsed through the same
+        // helpers the dialog previewed them with, and NOT silently dropped on
+        // a bad list: a building whose floors failed to parse would come out
+        // as one open volume, which is a different plant from the one asked
+        // for and would be found out only in an accident.
+        const buildingFloors = parseElevationList(props.floors as string);
+        if (buildingFloors.length > 0) {
+          const floorThickness = floorThicknessFor(props.floorThickness as string, buildingFloors.length);
+          // Throws on a floor outside the building or slabs that overlap
+          buildingRooms({
+            elevation: building.elevation, height: building.height,
+            floors: buildingFloors, floorThickness, label: id,
+          });
+          (building as any).floors = buildingFloors;
+          if (floorThickness.length > 0) (building as any).floorThickness = floorThickness;
+        }
 
         (building as any).nqa1 = props.nqa1 ?? true;
         if (props.material) (building as any).material = props.material;
@@ -4190,6 +4208,33 @@ export class ConstructionManager {
       if (properties.wallThickness !== undefined) component.wallThickness = properties.wallThickness;
       component.pressureRating =
         buildingRatingForWall(buildingSpecOf(component), component.wallThickness);
+      // Compartments. Blanking the list is a real edit - it merges the rooms
+      // back into one volume - so an empty string clears them rather than
+      // being read as "unchanged".
+      if (properties.floors !== undefined || properties.floorThickness !== undefined) {
+        const floors = parseElevationList(
+          properties.floors !== undefined
+            ? properties.floors as string
+            : (component.floors ?? []).join(', '));
+        const thickness = floorThicknessFor(
+          properties.floorThickness !== undefined
+            ? properties.floorThickness as string
+            : (component.floorThickness ?? []).join(', '),
+          floors.length);
+        if (floors.length === 0) {
+          delete component.floors;
+          delete component.floorThickness;
+        } else {
+          // Throws on a floor outside the building or overlapping slabs
+          buildingRooms({
+            elevation: component.elevation ?? 0, height: component.height,
+            floors, floorThickness: thickness, label: componentId,
+          });
+          component.floors = floors;
+          if (thickness.length > 0) component.floorThickness = thickness;
+          else delete component.floorThickness;
+        }
+      }
       if (properties.buildingShape !== undefined || properties.diameter !== undefined ||
           properties.width !== undefined || properties.length !== undefined ||
           properties.height !== undefined) {

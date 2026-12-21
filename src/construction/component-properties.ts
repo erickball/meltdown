@@ -183,6 +183,14 @@ export function readComponentOption(optionName: string, component: Record<string
     return (component.chargeFraction ?? 1) * 100;
   }
 
+  // A building's compartments are stored as number arrays and edited as a
+  // typed list, so they are formatted back the way they are parsed. Blank
+  // when there are none, which is what an undivided building must show.
+  if (component.type === 'building' && (optionName === 'floors' || optionName === 'floorThickness')) {
+    const list = component[optionName] as number[] | undefined;
+    return list && list.length ? list.join(', ') : '';
+  }
+
   // Warehouse stock lives in a nested block; the dialog edits the same shape
   // the model stores, so the read is the stored value straight back.
   if (component.type === 'warehouse') {
