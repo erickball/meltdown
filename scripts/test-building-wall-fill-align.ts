@@ -75,19 +75,20 @@ const building = (): BuildingComponent => ({
 const view = { zoom: PX_PER_M, panX: 0, panY: 0, isometric: true } as unknown as ViewState;
 
 /**
- * The back wall is the widest rect - it spans the envelope, concrete included.
- * Everything drawn on the cavity's own width (room fills, slabs) is narrower,
- * so the two are told apart by geometry rather than by colour, which varies
- * with what is in the room.
+ * The envelope is the widest rect of all - it spans the building, concrete
+ * included - and is now only outlined, not filled. Everything drawn on the
+ * cavity's own width (room fills, slabs) is narrower and filled. So the two
+ * are told apart by geometry rather than by colour, which varies with what is
+ * in the room.
  */
 function topsAt(depthToY: number) {
   const r = recorder();
   renderComponent(r.ctx, building(), view, false, true, undefined, true, undefined,
     projector(depthToY) as never);
-  const rects = r.calls.filter(c => c.op === 'fillRect' && c.args.length >= 4);
+  const rects = r.calls.filter(c => c.args.length >= 4);
   const widest = Math.max(...rects.map(c => c.args[2]));
   const wall = rects.filter(c => c.args[2] === widest);
-  const inner = rects.filter(c => c.args[2] < widest);
+  const inner = rects.filter(c => c.op === 'fillRect' && c.args[2] < widest);
   return {
     wallTop: Math.min(...wall.map(c => c.args[1])),
     interiorTop: Math.min(...inner.map(c => c.args[1])),

@@ -57,11 +57,11 @@ const PX_PER_M = 10, Y0 = 700;
 const yOf = (elev: number) => Y0 - elev * PX_PER_M;
 const elevOf = (y: number) => (Y0 - y) / PX_PER_M;
 const WALL_RGB = { r: 176, g: 171, b: 162 };
-const WALL = `rgb(${WALL_RGB.r}, ${WALL_RGB.g}, ${WALL_RGB.b})`;
-// A slab is the only thing drawn as a flat opaque rect in a shade of the wall
-// colour - every room fill is either a gradient or carries an alpha.
+// A slab is drawn in the exterior wall's own colour and alpha - the point of
+// the thing, so the test says it in one place and the assertions below read it
+const WALL_FACE = `rgba(${WALL_RGB.r}, ${WALL_RGB.g}, ${WALL_RGB.b}, 0.65)`;
 const isSlab = (c: { op: string; style: string }) =>
-  c.op === 'fillRect' && /^rgb\(\s*\d+\s*,\s*\d+\s*,\s*\d+\s*\)$/.test(c.style);
+  c.op === 'fillRect' && c.style === WALL_FACE;
 
 const fluid = (o: Partial<Fluid> = {}): Fluid => ({
   temperature: 300, pressure: 101325, phase: 'vapor', quality: 1, flowRate: 0,
@@ -120,41 +120,46 @@ console.log('\nAN UNDIVIDED BUILDING IS UNCHANGED');
   check(plain.length > 0, 'it still draws its one volume');
   check(drawSlabs(stack(undefined, null)).length === 0,
     'and draws no slab, because it has no floors');
-  // A divided building whose room fluids have not been written back yet must
-  // fall back to the one fill rather than drawing nothing at all
-  const notYetSynced = draw(stack(undefined));
-  check(notYetSynced.length > 0,
-    'a divided building with no room fluids yet falls back to one fill');
-  const mismatched = draw(stack([fluid()]));   // 1 fluid, 3 rooms
-  check(mismatched.length > 0 && !mismatched.some(isSlab),
-    'and so does one whose room count and fluid count disagree - better one ' +
-    'plain fill than rooms drawn against the wrong states');
 }
 
-console.log('\nA SLAB READS AS CONCRETE, NOT AS A HOLE');
+console.log('\nNO FLUID WHERE THE CONCRETE IS, IN ANY MODE');
 {
-  // Two failure modes, one on each side. Drawn in the wall's own colour it is
-  // invisible, because the back wall behind it already carries that colour.
-  // Shaded far down it is visible but wrong: it reads as a dark void, when the
-  // thing it depicts is the same concrete as the walls. It sits between those:
-  // the wall's colour, a touch down, with the wall's own highlight on its
-  // edges doing the separating.
+  // A divided building whose rooms have no fluids yet - construction mode, or
+  // a count that disagrees - is still filled room by room, from the
+  // building's own fluid. It used to take one rect over the whole envelope,
+  // which painted fluid straight through the slab bands.
+  const bands = [[0, 10], [11, 30], [32, 40]];
+  const inSlab = (e: number) => !bands.some(([lo, hi]) => e >= lo - 0.01 && e <= hi + 0.01);
+  for (const [what, b] of [
+    ['with no room fluids yet', stack(undefined)],
+    ['when the room and fluid counts disagree', stack([fluid()])],
+  ] as const) {
+    const calls = draw(b);
+    const tops = calls.filter(c => c.args.length >= 2).map(c => elevOf(c.args[1]))
+      .filter(e => Number.isFinite(e));
+    check(tops.length > 0, `a divided building ${what} is still filled`);
+    check(!tops.some(inSlab),
+      `and ${what}, nothing is drawn in a slab band`,
+      tops.filter(inSlab).slice(0, 3).map(e => e.toFixed(2)).join(', '));
+  }
+}
+
+console.log('\nA SLAB IS DRAWN AS AN EXTERIOR WALL IS');
+{
+  // It is the same concrete, so it gets the same treatment, with nothing done
+  // to it: no shade, no extra opacity. Earlier versions needed one or the
+  // other only because a translucent back wall was painted across the whole
+  // envelope behind it, so a slab in the wall's own colour disappeared into
+  // it and had to be darkened to be seen - which made concrete read as a
+  // void. The back wall fill is gone, so nothing has to be compensated for.
   const calls = drawSlabs(stack([FLOODED, fluid(), fluid()]));
-  const opaque = calls.filter(isSlab);
-  check(opaque.length === 2, 'the slabs are drawn opaque', `got ${opaque.length}`);
-  const slabStyle = opaque[0]?.style;
-  check(!!slabStyle && slabStyle !== WALL,
-    'and NOT in the wall colour, which the wall behind them already carries',
-    `slab ${slabStyle} vs wall ${WALL}`);
-  const lum = (s: string) => {
-    const m = s.match(/(\d+)\D+(\d+)\D+(\d+)/);
-    return m ? (+m[1] + +m[2] + +m[3]) / 3 : NaN;
-  };
-  check(lum(slabStyle!) > lum(WALL) * 0.7,
-    'and not shaded down into looking like a void - it is concrete',
-    `slab ${lum(slabStyle!).toFixed(0)} vs wall ${lum(WALL).toFixed(0)}`);
+  const slabs = calls.filter(c => c.op === 'fillRect');
+  check(slabs.length === 2, 'both slabs are drawn', `got ${slabs.length}`);
+  check(slabs.every(c => c.style === WALL_FACE),
+    'in the exterior wall colour at the exterior wall alpha, unmodified',
+    `got ${[...new Set(slabs.map(c => c.style))].join(' / ')}, want ${WALL_FACE}`);
   check(calls.filter(c => c.op === 'strokeRect').length === 2,
-    'each slab is outlined, which is what makes it read against the wall');
+    'and each is outlined, as the wall faces are');
 }
 
 console.log('\nSLABS AT THEIR REAL THICKNESSES');

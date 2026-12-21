@@ -6148,42 +6148,29 @@ export function renderBuildingInterior(
   });
   const fluids = building.roomFluids;
 
-  if (rooms.length === 1 || !fluids || fluids.length !== rooms.length) {
-    // One volume: the long-standing behaviour, and what a building that has
-    // never been divided must keep. Also the honest fallback when the rooms
-    // and their fluids disagree - better one plain fill than rooms drawn
-    // against the wrong states.
-    const yTop = yOf(rooms[rooms.length - 1].top);
-    const yBottom = yOf(rooms[0].bottom);
-    if (building.fluid) {
-      const liquidFraction = getLiquidFraction(building, building.fluid, isSimulating);
-      ctx.globalAlpha = 0.65;
-      renderFluidWithNcg(ctx, building.fluid, x, yTop, w, yBottom - yTop,
-        liquidFraction, building.fluid.separation ?? 1, 6);
-      ctx.globalAlpha = 1.0;
-    } else {
-      ctx.fillStyle = 'rgba(26, 26, 26, 0.65)';
-      ctx.fillRect(x, yTop, w, yBottom - yTop);
-    }
-    return;
-  }
+  // A room is filled from its own fluid where the rooms have fluids, and from
+  // the building's own where they do not yet - construction mode, or a count
+  // that disagrees, where drawing each room against someone else's state would
+  // be worse than drawing them all alike. Either way it is filled ROOM BY ROOM,
+  // never as one rect over the envelope: the slab bands are concrete, and
+  // running the fill through them puts fluid where the structure is.
+  const perRoom = fluids && fluids.length === rooms.length;
 
   rooms.forEach((room, i) => {
     const yTop = yOf(room.top);
     const yBottom = yOf(room.bottom);
     const h = yBottom - yTop;
-    const fluid = fluids[i];
-    if (h > 0) {
-      if (fluid) {
-        const liquidFraction = getLiquidFraction(building, fluid, isSimulating);
-        ctx.globalAlpha = 0.65;
-        renderFluidWithNcg(ctx, fluid, x, yTop, w, h,
-          liquidFraction, fluid.separation ?? 1, 6);
-        ctx.globalAlpha = 1.0;
-      } else {
-        ctx.fillStyle = 'rgba(26, 26, 26, 0.65)';
-        ctx.fillRect(x, yTop, w, h);
-      }
+    if (h <= 0) return;
+    const fluid = perRoom ? fluids[i] : building.fluid;
+    if (fluid) {
+      const liquidFraction = getLiquidFraction(building, fluid, isSimulating);
+      ctx.globalAlpha = 0.65;
+      renderFluidWithNcg(ctx, fluid, x, yTop, w, h,
+        liquidFraction, fluid.separation ?? 1, 6);
+      ctx.globalAlpha = 1.0;
+    } else {
+      ctx.fillStyle = 'rgba(26, 26, 26, 0.65)';
+      ctx.fillRect(x, yTop, w, h);
     }
   });
 }
@@ -6218,11 +6205,11 @@ export function renderBuildingSlabs(
   });
   if (rooms.length === 1) return;
 
-  // A touch below the wall colour, so the slab separates from the wall behind
-  // it by more than opacity alone at any background; the edges do the rest.
-  const SLAB_SHADE = 0.85;
-  ctx.fillStyle = `rgb(${Math.round(wallColor.r * SLAB_SHADE)}, ` +
-    `${Math.round(wallColor.g * SLAB_SHADE)}, ${Math.round(wallColor.b * SLAB_SHADE)})`;
+  // The exterior wall's own colour and alpha, with nothing done to it. A slab
+  // is the same concrete as the walls, so it is drawn on the same terms; the
+  // shading this used to carry only existed to beat the back wall that was
+  // painted behind it, and that fill is gone.
+  ctx.fillStyle = `rgba(${wallColor.r}, ${wallColor.g}, ${wallColor.b}, 0.65)`;
   ctx.strokeStyle = `rgb(${Math.min(255, wallColor.r + 30)}, ` +
     `${Math.min(255, wallColor.g + 30)}, ${Math.min(255, wallColor.b + 30)})`;
   ctx.lineWidth = 1;
@@ -6385,10 +6372,13 @@ function renderBuilding(
       const backWallWidth = backRight.pos.x - backLeft.pos.x;
       const backWallHeight = backLeft.pos.y - backLeftTop.pos.y;  // Screen Y is inverted
 
-      // Draw back wall with 35% transparency
-      const wallColorAlpha = `rgba(${wallColor.r}, ${wallColor.g}, ${wallColor.b}, 0.65)`;
-      ctx.fillStyle = wallColorAlpha;
-      ctx.fillRect(backLeft.pos.x, backLeftTop.pos.y, backWallWidth, backWallHeight);
+      // No fill for the back wall. It used to be painted across the whole
+      // envelope at 0.65 alpha, which put a second layer of wall colour behind
+      // everything inside the building: anything drawn in the wall's own colour
+      // on top of it - a floor slab especially - could only be told apart by
+      // being made darker or denser than the wall it is made of. The envelope
+      // reads from its outline and its footprint wall instead, and what is
+      // inside the building is then drawn against the scene, once.
 
       // Inner area: the cavity's own width, but projected on the plane the
       // back wall above is drawn on - the ENVELOPE's back face, not the
