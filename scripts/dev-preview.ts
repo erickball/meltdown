@@ -2,6 +2,7 @@
  * A dev server on `xenergy` plus whatever branches you name, for looking at
  * finished work before it lands.
  *
+ *   npm run preview -- --list            # what there is to preview
  *   npm run preview                      # xenergy as it stands
  *   npm run preview -- slab-frame        # xenergy + that branch
  *   npm run preview -- fix-a fix-b       # and more than one
@@ -39,9 +40,11 @@ const BASE = 'xenergy';
 
 const args = process.argv.slice(2);
 let port = '3010';
+let list = false;
 const branches: string[] = [];
 for (let i = 0; i < args.length; i++) {
   if (args[i] === '--port') { port = args[++i]; continue; }
+  if (args[i] === '--list' || args[i] === '-l') { list = true; continue; }
   branches.push(args[i]);
 }
 
@@ -60,6 +63,53 @@ if (!existsSync(path.join(root, '.git'))) {
     `session cannot: it has to manage a worktree of the shared checkout, which ` +
     `its own git is pinned away from. ExitWorktree first, or run it yourself.`);
 }
+
+/**
+ * What there is to preview: every branch that has a worktree, which is every
+ * branch a session is working in. `git worktree list` answers the same
+ * question in raw form, but a path and a branch name do not say what the work
+ * IS or whether it is finished, and with a dozen parallel sessions that is the
+ * only part that matters.
+ */
+function listCandidates(): void {
+  const porcelain = git(root, 'worktree', 'list', '--porcelain').split('\n\n');
+  const rows: Array<{ branch: string; where: string; subject: string; when: string; ahead: string }> = [];
+  for (const block of porcelain) {
+    const where = /^worktree (.+)$/m.exec(block)?.[1] ?? '';
+    const ref = /^branch refs\/heads\/(.+)$/m.exec(block)?.[1];
+    // The main checkout and any detached worktree (the preview itself) are not
+    // things to preview
+    if (!ref || path.resolve(where) === path.resolve(root)) continue;
+    const [subject, when] = git(root, 'log', '-1', '--format=%s%n%cr', ref).split('\n');
+    // Counted against the BASE the preview merges into, not against master.
+    // Against master a branch cut from xenergy reads as hundreds of commits
+    // ahead - all of them xenergy's, none of them the work - while a branch
+    // whose work has already landed reads the same as an empty one. Against
+    // xenergy the number is what this preview would actually add.
+    let ahead = '?';
+    try { ahead = git(root, 'rev-list', '--count', `${BASE}..${ref}`); } catch { /* no base */ }
+    rows.push({ branch: ref, where: path.basename(where), subject, when, ahead });
+  }
+  // Most to add first: that is the work in flight, and the tail is leftovers
+  rows.sort((a, b) => Number(b.ahead) - Number(a.ahead));
+  if (rows.length === 0) {
+    console.log('\nNothing is being worked on in a worktree right now. ' +
+      '`npm run preview` on its own serves xenergy as it stands.\n');
+    return;
+  }
+  console.log(`\nBranches with a worktree, by what they would add to ${BASE}:\n`);
+  const w = Math.max(...rows.map(r => r.branch.length));
+  for (const r of rows) {
+    const adds = r.ahead === '0'
+      ? 'nothing to preview - already in ' + BASE
+      : `${r.ahead} commit${r.ahead === '1' ? '' : 's'} to add`;
+    console.log(`  ${r.branch.padEnd(w)}  ${adds}`);
+    console.log(`  ${' '.repeat(w)}  ${r.when}, in ${r.where}: ${r.subject}`);
+  }
+  console.log(`\n  npm run preview -- <branch>   to serve ${BASE} with one merged in\n`);
+}
+
+if (list) { listCandidates(); process.exit(0); }
 
 for (const b of branches) {
   try { git(root, 'rev-parse', '--verify', `${b}^{commit}`); }
