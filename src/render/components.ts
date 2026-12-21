@@ -6137,18 +6137,8 @@ export function renderBuildingInterior(
   isSimulating: boolean,
   x: number,
   w: number,
-  yOf: (elevation: number) => number,
-  wallColor: { r: number; g: number; b: number }
+  yOf: (elevation: number) => number
 ): void {
-  // A slab has to read as structure against the wall BEHIND it, and the wall
-  // behind it is already drawn in this same colour - so drawing a slab in the
-  // wall's own colour makes it invisible, which is exactly what it did. It is
-  // darkened instead: a slab is inside the building, edge-on, lit by nothing,
-  // where the outer wall it sits against is the lit face. Opaque, so it
-  // occludes the rooms either side rather than tinting them.
-  const SLAB_SHADE = 0.55;
-  const slabColorStr = `rgb(${Math.round(wallColor.r * SLAB_SHADE)}, ` +
-    `${Math.round(wallColor.g * SLAB_SHADE)}, ${Math.round(wallColor.b * SLAB_SHADE)})`;
   const rooms = buildingRooms({
     elevation: building.elevation ?? 0,
     height: building.height,
@@ -6195,18 +6185,55 @@ export function renderBuildingInterior(
         ctx.fillRect(x, yTop, w, h);
       }
     }
-    // The slab above this room, where it has one. Drawn solid: it is concrete
-    // and it is what makes two rooms two rooms, so it must not read as a line
-    // between volumes that are otherwise continuous.
-    if (room.slabAbove && room.slabAbove.thickness > 0) {
-      const ySlabTop = yOf(room.top + room.slabAbove.thickness);
-      const ySlabBottom = yTop;
-      if (ySlabBottom > ySlabTop) {
-        ctx.fillStyle = slabColorStr;
-        ctx.fillRect(x, ySlabTop, w, ySlabBottom - ySlabTop);
-      }
-    }
   });
+}
+
+/**
+ * The floor slabs between a divided building's rooms, drawn as the structure
+ * they are - the same concrete as the walls, on the same terms.
+ *
+ * Separate from the interior fill, and not conditioned on anything the
+ * simulation knows, because a slab is part of the building: it is there in
+ * construction mode, before any room has a fluid, exactly as the exterior
+ * walls are. It is drawn in the wall's own colour, opaque, over the
+ * translucent back wall, with the same highlight along its edges that the
+ * wall faces get - the edges are what make it read as a floor plate. Shading
+ * it dark instead made it legible by making it look like a void rather than
+ * concrete.
+ */
+export function renderBuildingSlabs(
+  ctx: CanvasRenderingContext2D,
+  building: BuildingComponent,
+  x: number,
+  w: number,
+  yOf: (elevation: number) => number,
+  wallColor: { r: number; g: number; b: number }
+): void {
+  const rooms = buildingRooms({
+    elevation: building.elevation ?? 0,
+    height: building.height,
+    floors: building.floors,
+    floorThickness: building.floorThickness,
+    label: building.id,
+  });
+  if (rooms.length === 1) return;
+
+  // A touch below the wall colour, so the slab separates from the wall behind
+  // it by more than opacity alone at any background; the edges do the rest.
+  const SLAB_SHADE = 0.85;
+  ctx.fillStyle = `rgb(${Math.round(wallColor.r * SLAB_SHADE)}, ` +
+    `${Math.round(wallColor.g * SLAB_SHADE)}, ${Math.round(wallColor.b * SLAB_SHADE)})`;
+  ctx.strokeStyle = `rgb(${Math.min(255, wallColor.r + 30)}, ` +
+    `${Math.min(255, wallColor.g + 30)}, ${Math.min(255, wallColor.b + 30)})`;
+  ctx.lineWidth = 1;
+  for (const room of rooms) {
+    if (!room.slabAbove || room.slabAbove.thickness <= 0) continue;
+    const ySlabTop = yOf(room.top + room.slabAbove.thickness);
+    const ySlabBottom = yOf(room.top);
+    if (ySlabBottom <= ySlabTop) continue;
+    ctx.fillRect(x, ySlabTop, w, ySlabBottom - ySlabTop);
+    ctx.strokeRect(x, ySlabTop, w, ySlabBottom - ySlabTop);
+  }
 }
 
 function renderBuilding(
@@ -6300,11 +6327,12 @@ function renderBuilding(
       // would be at that height; the roof uses the already-projected `top`
       // and the cavity floor `cavityBase`, so the ends match the shell
       // exactly rather than being re-derived and drifting by a pixel.
-      renderBuildingInterior(ctx, building, isSimulating, innerX, innerW,
-        elev => elev >= roof ? top.cy - top.ry
-          : elev <= floor ? cavityBase.cy
-            : projectCircleToEllipse(worldToScreenFn, pos, r, elev).cy,
-        wallColor);
+      const cylinderYOf = (elev: number) => elev >= roof ? top.cy - top.ry
+        : elev <= floor ? cavityBase.cy
+          : projectCircleToEllipse(worldToScreenFn, pos, r, elev).cy;
+      renderBuildingInterior(ctx, building, isSimulating, innerX, innerW, cylinderYOf);
+      // Still inside the shell clip, so a slab cannot spill past the curve
+      renderBuildingSlabs(ctx, building, innerX, innerW, cylinderYOf, wallColor);
       ctx.restore();
 
       // Shell outline and roof rim
@@ -6362,19 +6390,26 @@ function renderBuilding(
       ctx.fillStyle = wallColorAlpha;
       ctx.fillRect(backLeft.pos.x, backLeftTop.pos.y, backWallWidth, backWallHeight);
 
-      // Inner area: the cavity itself, taken from the projection of its own
-      // corners on the back face rather than by insetting the envelope, so the
-      // room on screen is the room the simulation fills at any camera angle.
-      const cavityLeft = worldToScreenFn({ x: pos.x - halfW, y: pos.y + halfD }, floor);
-      const cavityRight = worldToScreenFn({ x: pos.x + halfW, y: pos.y + halfD }, floor);
+      // Inner area: the cavity's own width, but projected on the plane the
+      // back wall above is drawn on - the ENVELOPE's back face, not the
+      // cavity's. Those are two different depths, a wall thickness apart, and
+      // in an isometric projection depth moves screen Y, so taking the width
+      // from one plane and the elevations from the other made the fill sit a
+      // little above or below the wall it fills, drifting as the camera turned.
+      // One plane for both, and they stay locked together at any angle.
+      const cavityLeft = worldToScreenFn({ x: pos.x - halfW, y: pos.y + outD }, floor);
+      const cavityRight = worldToScreenFn({ x: pos.x + halfW, y: pos.y + outD }, floor);
       const innerX = cavityLeft.pos.x;
       const innerW = cavityRight.pos.x - cavityLeft.pos.x;
+      const faceYOf = (elev: number) =>
+        worldToScreenFn({ x: pos.x - halfW, y: pos.y + outD }, elev).pos.y;
 
-      // Room by room, from the same back-face projection the cavity corners
-      // came from, so a room on screen is the room the simulation fills
-      renderBuildingInterior(ctx, building, isSimulating, innerX, innerW,
-        elev => worldToScreenFn({ x: pos.x - halfW, y: pos.y + halfD }, elev).pos.y,
-        wallColor);
+      // Room by room, from that same plane, so a room on screen is the room
+      // the simulation fills
+      renderBuildingInterior(ctx, building, isSimulating, innerX, innerW, faceYOf);
+      // The slabs between them are structure, so they are drawn whether or not
+      // the simulation is running and whether or not the rooms have fluids
+      renderBuildingSlabs(ctx, building, innerX, innerW, faceYOf, wallColor);
 
       // Highlight edges on back wall
       ctx.strokeStyle = wallHighlightStr;

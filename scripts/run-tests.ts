@@ -54,6 +54,7 @@ const TESTS: TestDef[] = [
   { file: 'scripts/test-building-rooms.ts', fast: true },
   { file: 'scripts/test-building-room-wiring.ts', fast: true },
   { file: 'scripts/test-building-room-drawing.ts', fast: true },
+  { file: 'scripts/test-building-wall-fill-align.ts', fast: true },
   { file: 'scripts/test-building-elevation-draw.ts', fast: true },
   { file: 'scripts/test-display-flow.ts', fast: true },
   { file: 'scripts/test-display-fluid.ts', fast: true },

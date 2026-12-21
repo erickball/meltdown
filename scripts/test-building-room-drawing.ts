@@ -16,7 +16,7 @@
  */
 (globalThis as { window?: unknown }).window = { devicePixelRatio: 1 };
 
-import { renderBuildingInterior } from '../src/render/components';
+import { renderBuildingInterior, renderBuildingSlabs } from '../src/render/components';
 import type { BuildingComponent, Fluid } from '../src/types';
 
 let failures = 0;
@@ -69,7 +69,10 @@ const fluid = (o: Partial<Fluid> = {}): Fluid => ({
 });
 const FLOODED = fluid({ phase: 'liquid', quality: 0, liquidLevelFraction: 1 });
 
-function stack(roomFluids?: Fluid[], floors: number[] | undefined = [10, 30]): BuildingComponent {
+// `null` floors means an undivided building - NOT `undefined`, which a default
+// parameter swallows, so that `stack(undefined, null)` quietly came back
+// divided and an assertion about undivided buildings passed on the wrong one.
+function stack(roomFluids?: Fluid[], floors: number[] | null = [10, 30]): BuildingComponent {
   return {
     id: 'bui-1', type: 'building', label: 'Stack',
     position: { x: 0, y: 0 }, rotation: 0, elevation: 0,
@@ -82,17 +85,40 @@ function stack(roomFluids?: Fluid[], floors: number[] | undefined = [10, 30]): B
 
 const draw = (b: BuildingComponent) => {
   const r = recorder();
-  renderBuildingInterior(r.ctx, b, true, 100, 200, yOf, WALL_RGB);
+  renderBuildingInterior(r.ctx, b, true, 100, 200, yOf);
+  return r.calls;
+};
+/** The slabs, which are drawn by the structure pass and not the fluid pass. */
+const drawSlabs = (b: BuildingComponent) => {
+  const r = recorder();
+  renderBuildingSlabs(r.ctx, b, 100, 200, yOf, WALL_RGB);
   return r.calls;
 };
 const trace = (calls: ReturnType<typeof draw>) =>
   calls.map(c => `${c.op}(${c.args.map(n => n.toFixed(1)).join(',')})@${c.style}`).join('|');
 
+console.log('\nA SLAB IS STRUCTURE, NOT SOMETHING THE SIMULATION PUTS THERE');
+{
+  // The rooms were already drawn separately and the slabs between them were
+  // not, because the slabs were drawn from inside the fluid pass - which falls
+  // back to one envelope-wide fill whenever the rooms have no fluids yet. In
+  // construction mode they never do, so the division was invisible until the
+  // plant was running. A slab is part of the building, like the walls.
+  const running = drawSlabs(stack([FLOODED, fluid(), fluid()]));
+  const constructionMode = drawSlabs(stack(undefined));
+  check(constructionMode.filter(isSlab).length === 2,
+    'both slabs are drawn with no room fluids at all, as in construction mode',
+    `got ${constructionMode.filter(isSlab).length}`);
+  check(trace(constructionMode) === trace(running),
+    'and identically to when the plant is running - nothing about a slab ' +
+    'depends on what is in the rooms');
+}
+
 console.log('\nAN UNDIVIDED BUILDING IS UNCHANGED');
 {
-  const plain = draw(stack(undefined, undefined));
+  const plain = draw(stack(undefined, null));
   check(plain.length > 0, 'it still draws its one volume');
-  check(!plain.some(isSlab),
+  check(drawSlabs(stack(undefined, null)).length === 0,
     'and draws no slab, because it has no floors');
   // A divided building whose room fluids have not been written back yet must
   // fall back to the one fill rather than drawing nothing at all
@@ -105,35 +131,36 @@ console.log('\nAN UNDIVIDED BUILDING IS UNCHANGED');
     'plain fill than rooms drawn against the wrong states');
 }
 
-console.log('\nA SLAB HAS TO BE VISIBLE AGAINST THE WALL BEHIND IT');
+console.log('\nA SLAB READS AS CONCRETE, NOT AS A HOLE');
 {
-  // The original version of this drew the slab in the WALL's own colour, and
-  // the wall behind it is already painted in that colour - so the slab was
-  // there in the draw calls and invisible on screen, which the first version
-  // of this test could not tell apart because it only asserted the fillRect
-  // happened. Assert the appearance, not the call.
-  const calls = draw(stack([FLOODED, fluid(), fluid()]));
+  // Two failure modes, one on each side. Drawn in the wall's own colour it is
+  // invisible, because the back wall behind it already carries that colour.
+  // Shaded far down it is visible but wrong: it reads as a dark void, when the
+  // thing it depicts is the same concrete as the walls. It sits between those:
+  // the wall's colour, a touch down, with the wall's own highlight on its
+  // edges doing the separating.
+  const calls = drawSlabs(stack([FLOODED, fluid(), fluid()]));
   const opaque = calls.filter(isSlab);
   check(opaque.length === 2, 'the slabs are drawn opaque', `got ${opaque.length}`);
   const slabStyle = opaque[0]?.style;
   check(!!slabStyle && slabStyle !== WALL,
     'and NOT in the wall colour, which the wall behind them already carries',
     `slab ${slabStyle} vs wall ${WALL}`);
-  // Darker, specifically: a slab is edge-on inside the building where the
-  // outer wall is the lit face. Lighter would read as a highlight, not shadow.
   const lum = (s: string) => {
     const m = s.match(/(\d+)\D+(\d+)\D+(\d+)/);
     return m ? (+m[1] + +m[2] + +m[3]) / 3 : NaN;
   };
-  check(lum(slabStyle!) < lum(WALL) * 0.8,
-    'it is clearly darker than the wall, so it reads as structure in shadow',
+  check(lum(slabStyle!) > lum(WALL) * 0.7,
+    'and not shaded down into looking like a void - it is concrete',
     `slab ${lum(slabStyle!).toFixed(0)} vs wall ${lum(WALL).toFixed(0)}`);
+  check(calls.filter(c => c.op === 'strokeRect').length === 2,
+    'each slab is outlined, which is what makes it read against the wall');
 }
 
 console.log('\nSLABS AT THEIR REAL THICKNESSES');
 {
   // Rooms 0-10, 11-30, 32-40; slabs 10-11 and 30-32
-  const calls = draw(stack([FLOODED, fluid(), fluid()]));
+  const calls = drawSlabs(stack([FLOODED, fluid(), fluid()]));
   const slabs = calls
     .filter(isSlab)
     .map(c => ({ bottom: elevOf(c.args[1] + c.args[3]), top: elevOf(c.args[1]) }))
