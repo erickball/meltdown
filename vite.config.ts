@@ -106,6 +106,21 @@ export default defineConfig(({ command }) => ({
     // put one, so a built bundle gets null and files to Firestore as before.
     __CAR_LOCAL_SINK__: JSON.stringify(command === 'serve' ? CAR_SINK_ROUTE : null),
   },
+  // three is reached ONLY through the dynamic import in scene3d/controller.ts,
+  // so Vite does not see it when it scans the entry graph at startup: the first
+  // click on the 3D view is what discovers it. Discovering a dependency at
+  // runtime makes the optimizer re-bundle and reload the page, and the import
+  // that triggered it dies with "Failed to fetch dynamically imported module" -
+  // the 3D view refusing to start, with nothing wrong with the 3D view. Naming
+  // the deps here gets them pre-bundled at startup instead, so the first click
+  // finds them ready.
+  optimizeDeps: {
+    include: [
+      'three',
+      'three/examples/jsm/controls/OrbitControls.js',
+      'three/examples/jsm/utils/BufferGeometryUtils.js',
+    ],
+  },
   build: {
     outDir: 'dist',
     assetsDir: 'assets',
