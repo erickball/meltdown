@@ -2345,6 +2345,9 @@ function renderValve(ctx: CanvasRenderingContext2D, valve: ValveComponent, view:
     // Relief valves and PORVs: 30% larger
     const bodySize = d * 1.5 * 1.3;
     renderReliefValve(ctx, valve, view, d * 1.3, bodySize);
+  } else if (valve.valveType === 'blowout') {
+    // Blowout panels: a plate in a frame, not a piece of inline hardware
+    renderBlowoutPanel(ctx, valve, view, d * 1.3, d * 1.5 * 1.3);
   } else {
     // Standard valve (gate, globe, ball, butterfly): 15% larger
     const bodySize = d * 1.5 * 1.15;
@@ -2672,6 +2675,81 @@ function renderReliefValve(ctx: CanvasRenderingContext2D, valve: ValveComponent,
     const setpointBar = valve.setpoint ? (valve.setpoint / 1e5).toFixed(0) : '???';
     ctx.fillText(`RV ${setpointBar}bar`, 0, bodyHeight / 2 + pipeLength + 12);
   }
+}
+
+/**
+ * A blowout panel (valveType 'blowout'): a frangible plate in a frame, drawn
+ * face-on, not the bowtie body the other valve types get. A panel is an
+ * opening in a wall rather than a piece of inline hardware, and drawing it as
+ * a valve made the cavity relief panels read as pipework.
+ *
+ * The plate is cross-scored, which is how a real one is made to let go
+ * predictably, so it bursts into four triangular petals that fold back
+ * against the frame. `opening` drives the fold: each petal's apex travels
+ * from the aperture centre out to its own edge, so at 0 the plate is whole
+ * and at 1 the aperture is clear. Panels latch open, so once blown it stays
+ * that way - the drawing says so too.
+ */
+function renderBlowoutPanel(ctx: CanvasRenderingContext2D, valve: ValveComponent, view: ViewState, d: number, bodySize: number): void {
+  const H = bodySize / 2;
+  const rim = bodySize * 0.14;
+  const a = H - rim;                 // half the aperture
+  const open = Math.max(0, Math.min(1, valve.opening));
+
+  // Frame: the sleeve the panel is set into, as thick as the wall around it
+  ctx.fillStyle = hotColor(COLORS.steel, valve.wallTemperature);
+  ctx.fillRect(-H, -H, bodySize, bodySize);
+  ctx.strokeStyle = COLORS.steelDark;
+  ctx.lineWidth = 1;
+  ctx.strokeRect(-H, -H, bodySize, bodySize);
+
+  // What is behind the plate: dark when shut, the escaping fluid once it goes
+  ctx.fillStyle = COLORS.graphiteDark;
+  ctx.fillRect(-a, -a, a * 2, a * 2);
+  renderValveFluid(ctx, valve, () => ctx.rect(-a, -a, a * 2, a * 2),
+    { x: -a, y: -a, w: a * 2, h: a * 2 });
+
+  // The four petals, each folding back onto its own edge of the frame
+  const corners: Array<[number, number, number, number]> = [
+    [-a, -a, a, -a],   // top
+    [a, -a, a, a],     // east
+    [a, a, -a, a],     // bottom
+    [-a, a, -a, -a],   // west
+  ];
+  ctx.fillStyle = hotColor(COLORS.steelHighlight, valve.wallTemperature);
+  ctx.strokeStyle = COLORS.steelDark;
+  for (const [x1, y1, x2, y2] of corners) {
+    // Apex: the aperture centre when whole, the edge's own midpoint when folded
+    const apexX = ((x1 + x2) / 2) * open;
+    const apexY = ((y1 + y2) / 2) * open;
+    ctx.beginPath();
+    ctx.moveTo(x1, y1);
+    ctx.lineTo(x2, y2);
+    ctx.lineTo(apexX, apexY);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+  }
+
+  // Bolt heads holding the frame down. The radius scales with the panel, so
+  // on a small one they fade out rather than needing a size cutoff.
+  const boltR = rim * 0.3;
+  ctx.fillStyle = COLORS.steelDark;
+  for (const sx of [-1, 1]) {
+    for (const sy of [-1, 1]) {
+      ctx.beginPath();
+      ctx.arc(sx * (H - rim / 2), sy * (H - rim / 2), boltR, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
+
+  // Label: the differential it is built to let go at, or that it has
+  const blown = open > 0;
+  const dp = valve.blowoutDifferential;
+  ctx.fillStyle = blown ? COLORS.warning : '#fff';
+  ctx.font = `${9 * readoutScale(view.zoom / 50)}px monospace`;
+  ctx.textAlign = 'center';
+  ctx.fillText(blown ? 'BLOWN' : `BP ${dp ? (dp / 1e5).toFixed(2) : '?'}bar`, 0, H + d * 0.5);
 }
 
 function renderHeatExchanger(ctx: CanvasRenderingContext2D, hx: HeatExchangerComponent, view: ViewState): void {

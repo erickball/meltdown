@@ -377,6 +377,30 @@ function addComponent(ctx: Ctx, c: PlantComponent): void {
     case 'valve': {
       const v = c as ValveComponent;
       const d = v.diameter || 0.2;
+      if (v.valveType === 'blowout') {
+        // A blowout panel is an opening with a plate across it, not a valve
+        // body: a sleeve through the wall, lying ALONG the bore, with the
+        // plate as a disc across its throat. The bore direction is the
+        // component's rotation, so the panel faces the way it is turned
+        // (2.5D and grid draw the same piece from the front).
+        const ax = { x: Math.cos(c.rotation), y: Math.sin(c.rotation), z: 0 };
+        const zc = z0 + H / 2;
+        // The sleeve spans the same length a valve body does, which is what
+        // keeps the panel's own nozzles on its surface for the pipe runs
+        const len = 1.5 * d * 1.15;
+        const R = 0.9 * d;              // outside the bore by the sleeve's wall
+        const plateT = 0.12 * d;
+        const along = (t: number) => ({ x: cx - ax.x * t / 2, y: cy - ax.y * t / 2, z: zc });
+        add(ctx, cyl(`${id}:sleeve`, id, 'steel', along(len), ax, len, R,
+          { wall: R - d / 2, capBase: 'open', capEnd: 'open' }), true);
+        // The plate itself. It stays drawn after the panel lets go: 3D
+        // geometry is rebuilt from the design, not from live state (see
+        // GEOMETRY_FIELDS), so what a blown panel shows is its node's
+        // colour, the same way a valve body shows whether it is passing gas.
+        add(ctx, cyl(`${id}:plate`, id, 'steel', along(plateT), ax, plateT, d / 2,
+          { color: flowNode(nodeId(c)) }), true);
+        return;
+      }
       // Drawn bodies are 1.3x (check, relief, PORV) or 1.15x the bore
       const k = v.valveType === 'check' || v.valveType === 'relief' || v.valveType === 'porv' ? 1.3 : 1.15;
       const bodyR = 0.75 * d * k;   // half the drawn body length

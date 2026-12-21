@@ -21,6 +21,10 @@ const outDir = process.env.SHOT_OUT || process.cwd();
 const zoom = parseFloat(process.env.SHOT_ZOOM || '1');
 /** Component id to crop round (SHOT_FOCUS), device pixel ratio (SHOT_DPR), and SHOT_SIM=1 to run the plant first. */
 const focus = process.env.SHOT_FOCUS || '';
+/** Smallest focused crop, CSS px. A focused shot scales with the component, which
+ *  for something small (a valve, a panel) is a crop too small to see - this is the
+ *  floor, and it is what shows the neighbourhood the component sits in. */
+const focusMin = parseFloat(process.env.SHOT_FOCUS_MIN || '700');
 const dpr = parseFloat(process.env.SHOT_DPR || '1');
 const sim = process.env.SHOT_SIM === '1';
 /** How long to let the plant run before the shot, and how fast - for shooting a
@@ -43,7 +47,9 @@ async function main() {
   page.on('console', (m: any) => { const t = m.text(); if (/error|Error/.test(t)) console.log('CONSOLE', t.slice(0, 300)); });
 
   for (const label of presets) {
-    await page.goto(`http://localhost:${port}/`, { waitUntil: 'domcontentloaded' });
+    // ?title asks for the CAREER/SANDBOX screen. This clone boots straight
+    // into sandbox without it, and then there is no SANDBOX button to wait for.
+    await page.goto(`http://localhost:${port}/?title`, { waitUntil: 'domcontentloaded' });
     await page.waitForSelector('.gm-title-sandbox');
     await page.evaluate(() => (document.querySelector('.gm-title-sandbox') as HTMLElement).click());
     await page.waitForSelector('#open-save-load-btn');
@@ -88,11 +94,17 @@ async function main() {
         return b ? { x: b.topCenter.x, y: b.topCenter.y, w: b.width ?? 100, h: b.height ?? 100 } : null;
       }, mode, zoom, focus);
       await new Promise(r => setTimeout(r, 800));
-      // A focused shot crops round the component (with its neighbourhood)
-      const clip = box ? {
-        x: Math.max(0, box.x - box.w * 1.5), y: Math.max(0, box.y - box.h * 0.4),
-        width: Math.min(1600, box.w * 3), height: Math.min(1000, box.h * 2.2),
-      } : undefined;
+      // A focused shot crops round the component (with its neighbourhood),
+      // never smaller than focusMin, and kept inside the 1600x1000 viewport
+      const clip = box ? (() => {
+        const w = Math.min(1600, Math.max(focusMin, box.w * 3));
+        const h = Math.min(1000, Math.max(focusMin * 1000 / 1600, box.h * 2.2));
+        return {
+          x: Math.max(0, Math.min(1600 - w, box.x - w / 2)),
+          y: Math.max(0, Math.min(1000 - h, box.y - h / 2)),
+          width: w, height: h,
+        };
+      })() : undefined;
       if (mode === 'perspective') {
         // Render-only cost of the 2.5D frame, averaged over a few frames
         const perf = await page.evaluate(async () => {
