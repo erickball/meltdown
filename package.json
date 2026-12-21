@@ -5,9 +5,9 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "preview-branch": "npx tsx scripts/dev-preview.ts",
+    "preview": "npx tsx scripts/dev-preview.ts",
     "build": "tsc && vite build && move dist\\index.html dist\\meltdown.html",
-    "preview": "vite preview",
+    "vite-preview": "vite preview",
     "typecheck": "tsc -p tsconfig.json && tsc -p scripts/tsconfig.json",
     "deploy": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts\\deploy.ps1",
     "test": "npx tsx scripts/run-tests.ts",
