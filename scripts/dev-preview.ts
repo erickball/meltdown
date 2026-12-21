@@ -90,23 +90,33 @@ function listCandidates(): void {
     try { ahead = git(root, 'rev-list', '--count', `${BASE}..${ref}`); } catch { /* no base */ }
     rows.push({ branch: ref, where: path.basename(where), subject, when, ahead });
   }
-  // Most to add first: that is the work in flight, and the tail is leftovers
-  rows.sort((a, b) => Number(b.ahead) - Number(a.ahead));
-  if (rows.length === 0) {
-    console.log('\nNothing is being worked on in a worktree right now. ' +
-      '`npm run preview` on its own serves xenergy as it stands.\n');
+  // A branch with nothing to add is not a thing to preview: previewing it
+  // would serve exactly what `npm run preview` with no branch already serves.
+  // Most of these are worktrees left behind by sessions whose work has long
+  // since landed, and listing them buries the one or two that are live.
+  const live = rows.filter(r => r.ahead !== '0');
+  const landed = rows.length - live.length;
+  // Most to add first: that is the work in flight
+  live.sort((a, b) => Number(b.ahead) - Number(a.ahead));
+  const alsoNote = landed > 0
+    ? `  (${landed} other worktree${landed === 1 ? '' : 's'} hold${landed === 1 ? 's' : ''} ` +
+      `nothing that is not already in ${BASE})\n`
+    : '';
+  if (live.length === 0) {
+    console.log(`\nNothing is waiting to be previewed - every branch with a worktree is ` +
+      `already in ${BASE}.\n${alsoNote}\`npm run preview\` on its own serves ${BASE} as it stands.\n`);
     return;
   }
-  console.log(`\nBranches with a worktree, by what they would add to ${BASE}:\n`);
-  const w = Math.max(...rows.map(r => r.branch.length));
-  for (const r of rows) {
-    const adds = r.ahead === '0'
-      ? 'nothing to preview - already in ' + BASE
+  console.log(`\nWaiting to be previewed, by what it would add to ${BASE}:\n`);
+  const w = Math.max(...live.map(r => r.branch.length));
+  for (const r of live) {
+    const adds = r.ahead === '?'
+      ? `cannot tell what it would add - no ${BASE} to compare against`
       : `${r.ahead} commit${r.ahead === '1' ? '' : 's'} to add`;
     console.log(`  ${r.branch.padEnd(w)}  ${adds}`);
     console.log(`  ${' '.repeat(w)}  ${r.when}, in ${r.where}: ${r.subject}`);
   }
-  console.log(`\n  npm run preview -- <branch>   to serve ${BASE} with one merged in\n`);
+  console.log(`\n${alsoNote}  npm run preview -- <branch>   to serve ${BASE} with one merged in\n`);
 }
 
 if (list) { listCandidates(); process.exit(0); }
