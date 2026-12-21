@@ -6372,14 +6372,6 @@ function renderBuilding(
       const backWallWidth = backRight.pos.x - backLeft.pos.x;
       const backWallHeight = backLeft.pos.y - backLeftTop.pos.y;  // Screen Y is inverted
 
-      // No fill for the back wall. It used to be painted across the whole
-      // envelope at 0.65 alpha, which put a second layer of wall colour behind
-      // everything inside the building: anything drawn in the wall's own colour
-      // on top of it - a floor slab especially - could only be told apart by
-      // being made darker or denser than the wall it is made of. The envelope
-      // reads from its outline and its footprint wall instead, and what is
-      // inside the building is then drawn against the scene, once.
-
       // Inner area: the cavity's own width, but projected on the plane the
       // back wall above is drawn on - the ENVELOPE's back face, not the
       // cavity's. Those are two different depths, a wall thickness apart, and
@@ -6393,6 +6385,22 @@ function renderBuilding(
       const innerW = cavityRight.pos.x - cavityLeft.pos.x;
       const faceYOf = (elev: number) =>
         worldToScreenFn({ x: pos.x - halfW, y: pos.y + outD }, elev).pos.y;
+
+      // The walls, as a FRAME: the envelope with the cavity punched out of it,
+      // filled in one even-odd path. What is drawn is the concrete - the side
+      // walls either side of the rooms, the roof slab over them, and the
+      // basemat below - and nothing is painted behind the cavity, where the
+      // room fills go. Filling the whole envelope instead, which is what this
+      // did, put a second layer of wall colour behind every room: a floor slab
+      // drawn in the wall's own colour then vanished into it, and had to be
+      // darkened to be seen, which made concrete read as a void. With the
+      // backdrop gone the slabs are drawn in exactly this colour, unmodified,
+      // because they are exactly this concrete seen edge-on.
+      ctx.fillStyle = `rgba(${wallColor.r}, ${wallColor.g}, ${wallColor.b}, 0.65)`;
+      ctx.beginPath();
+      ctx.rect(backLeft.pos.x, backLeftTop.pos.y, backWallWidth, backWallHeight);
+      ctx.rect(innerX, faceYOf(roof), innerW, faceYOf(floor) - faceYOf(roof));
+      ctx.fill('evenodd');
 
       // Room by room, from that same plane, so a room on screen is the room
       // the simulation fills

@@ -26,7 +26,7 @@ const check = (ok: boolean, what: string, detail = ''): void => {
 };
 
 function recorder() {
-  const calls: Array<{ op: string; args: number[]; style: string }> = [];
+  const calls: Array<{ op: string; args: number[]; style: string; raw: unknown[] }> = [];
   const ctx = new Proxy({ fillStyle: '#000', strokeStyle: '#000', globalAlpha: 1, lineWidth: 1 } as Record<string, unknown>, {
     get(target, prop: string) {
       if (prop in target) return target[prop];
@@ -39,6 +39,7 @@ function recorder() {
           op: prop,
           args: a.filter((v): v is number => typeof v === 'number'),
           style: String(target.fillStyle),
+          raw: a,
         });
       };
     },
@@ -114,6 +115,37 @@ console.log('\nTHE FILL DOES NOT DRIFT FROM THE WALL AS THE CAMERA TURNS');
   const spread = Math.max(...gaps.map(g => g.gap)) - Math.min(...gaps.map(g => g.gap));
   check(spread < 1e-6, 'and by the same amount at all four angles',
     `it varies by ${spread.toFixed(2)} px across ${gaps.map(g => g.gap.toFixed(1)).join(', ')}`);
+}
+
+console.log('\nTHE WALL IS A FRAME, NOT A BACKDROP');
+{
+  // This has been wrong in both directions. Filling the whole envelope put a
+  // layer of wall colour behind every room, so a slab in the wall's own colour
+  // vanished into it. Removing the fill altogether took the side walls and the
+  // roof with it and left a bare outline. It is one even-odd path: the
+  // envelope, with the cavity punched out.
+  const r = recorder();
+  renderComponent(r.ctx, building(), view, false, true, undefined, true, undefined,
+    projector(5) as never);
+  const wallFaceFill = r.calls.findIndex(c =>
+    c.op === 'fill' && c.raw[0] === 'evenodd' && /^rgba\(.*0\.65\)$/.test(c.style));
+  check(wallFaceFill >= 0, 'the walls are filled as an even-odd path',
+    'no even-odd fill in the wall colour - a bare outline draws no walls at all');
+  const pathRects = r.calls.slice(0, wallFaceFill).filter(c => c.op === 'rect');
+  check(pathRects.length === 2, 'built from two rects - the envelope and the cavity',
+    `got ${pathRects.length}`);
+  if (pathRects.length === 2) {
+    const [envelope, cavity] = pathRects;
+    check(cavity.args[2] < envelope.args[2] && cavity.args[3] < envelope.args[3],
+      'the cavity being strictly inside the envelope, so what is painted is the concrete round it',
+      `cavity ${cavity.args[2]}x${cavity.args[3]} vs envelope ${envelope.args[2]}x${envelope.args[3]}`);
+  }
+  // And nothing else in the wall colour covers the rooms
+  const covering = r.calls.filter(c =>
+    c.op === 'fillRect' && /^rgba\(.*0\.65\)$/.test(c.style) && c.args[3] > 100);
+  check(covering.length === 0,
+    'and no full-height rect in the wall colour sits behind the rooms',
+    `${covering.length} found`);
 }
 
 console.log('\nTHE ROOMS AND THEIR SLABS SHARE ONE PLANE TOO');
