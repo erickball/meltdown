@@ -4,9 +4,25 @@ In windows file paths, always use backslashes. Using forward slashes will cause 
 ## PROJECT GUIDELINES
 This project is intended as a sandbox environment with game-like aspects, to allow users to experiment with a wide variety of reactor designs. We don't need perfect accuracy, but I want all the qualitative behavior to be physically plausible, so a knowledgeable engineer looking at the simulation would not be able to tell anything is off unless they check the numbers. That also means it needs to be robust to weird configurations and poorly set up initial conditions by having a fully internally consistent physics model. It is best to avoid special cases, hard-coded values, thresholds, hysteresis, clamping, and other simplifications that may cause unstable simulation behavior. If normal methods fail (especially related to calculating water properties) any fallback assumptions must come with a very noticeable error message. Don't clamp anything. If simplifications or heuristics are needed, please discuss with me before adding them. The components should be generic building blocks as much as possible. This sandbox can simulate PWRs, BWRs, advanced reactors, or new and weird ideas for reactor designs. All the physics needs to be robust to all configurations the user might throw at us. To get there, we should follow the "anti-robustness principle" - fail loudly so we can find the source of the problem. Do not add band-aids.
 Whenever there's something potentially confusing in an interface, add a tooltip to explain.
-After any substantive changes to the code, run npm test to see if it still works.
-For minor changes, `npm run test:fast` (about a minute) is enough while iterating; run the full `npm test` (about 6 minutes, tests run in parallel) before merging. `npx tsx scripts/run-tests.ts <word>` runs only the tests whose file name contains that word. New tests go in the TESTS list in `scripts/run-tests.ts` (no longer in package.json).
-Every run of either starts with `npm run typecheck` (tsc over `src`, then over
+**The full `npm test` runs ONCE per change, at the end.** It takes about 6
+minutes, and running it after every step is the largest avoidable waste of
+time in this repo - a session can easily spend more time re-running the suite
+than on the change itself. Do not decide per-step whether a change is
+"substantive" enough to deserve it; that judgement is what produces the repeat
+runs. Work outward from the cheapest check that could fail:
+
+- `npx tsx scripts/run-tests.ts <word>` - only the tests whose file name
+  contains that word, usually seconds. **This is the default while a change is
+  in progress.** A rendering change runs the rendering tests, and nothing else
+  can tell you anything new yet.
+- `npm run test:fast` - about 90 s. Run when you believe the change is done,
+  before saying so.
+- `npm test` - about 6 minutes, in parallel. Once, before landing on master.
+
+New tests go in the TESTS list in `scripts/run-tests.ts` (no longer in
+package.json); mark one `fast: true` if it runs in a few seconds, so it joins
+the 90 s set.
+All three start with `npm run typecheck` (tsc over `src`, then over
 `scripts` via `scripts/tsconfig.json`) and runs no test if it fails - about 5 s.
 `scripts/` is type-checked too, and must stay that way: the tests run through
 tsx, which strips types without checking them, so an unchecked script reads a
@@ -22,7 +38,8 @@ Style note: please avoid starting a response by telling me I'm right, unless I s
 Multiple Claude sessions often run in this repo at the same time, sharing this working tree. Manage all branching, merging, and pushing yourself, without being asked:
 - For any task that edits code, do NOT edit the shared tree directly. Create a git worktree with a fresh feature branch (EnterWorktree) and work there. This is what keeps parallel sessions from trampling each other.
 - Stage files explicitly by name. Never use `git add -A` or `git add .` (another session's stray files may be present).
-- When the work is complete and `npm test` passes: merge the latest master into your branch, re-run tests if the merge touched anything, then merge the branch into master and push to origin. The goal is that master (the source of the deployed version) always accumulates every finished feature/fix from every session. Do not leave finished work stranded on a feature branch or unpushed.
+- When the work is complete and `npm test` passes: merge the latest master into your branch, then merge the branch into master and push to origin.
+  - **What to re-run after each merge, and nothing more.** A merge that says `Already up to date`, or that fast-forwards, has produced a tree that was already tested - run nothing. A merge that brings real changes in gets `npm run test:fast`; it only needs the full suite if it had conflicts to resolve, or touched physics or the solver. Merging `master` into `xenergy` is the same question: `test:fast`, and the full suite only if it conflicted. Do NOT re-run the full suite on `xenergy` just because the commits are now on a second branch - they are the same commits, and they were tested on `master`. The goal is that master (the source of the deployed version) always accumulates every finished feature/fix from every session. Do not leave finished work stranded on a feature branch or unpushed.
 - **Finishing the work means leaving the worktree.** A session that entered a worktree is isolated in it: every git command is pinned to that worktree, and git aimed at the main checkout is refused, with a message about the shared checkout. The last three steps above all need the main checkout - merging into a branch that is checked out there, and running `cleanup-worktrees.ts`. So when the tests pass and the branch is ready, call `ExitWorktree` with `action: "keep"`, which returns the session to the main checkout and drops the isolation, and finish from there. Use `keep`, not `remove`: removal has to go through the cleanup script, for the junction reason below. Do not report the isolation refusal to the user as if it blocked the work - it is a step you have not taken yet, not an obstacle.
 - Resolve merge conflicts yourself. Only ask the user if a resolution genuinely requires a judgment call about intended behavior.
 - This applies to work YOU complete. Do not auto-merge pre-existing experimental branches (game-mode, atom-jack, xe100, iso-zoom, ...) - those are parked deliberately.
