@@ -42,7 +42,7 @@ function line(state: SimulationState) {
   const toSgB = conn(state, 'flow-val-fwiv-2-hx-1');
   const toSg = { massFlowRate: (toSgA?.massFlowRate ?? 0) + (toSgB?.massFlowRate ?? 0) };
   const split = (toSgA?.massFlowRate ?? 0) - (toSgB?.massFlowRate ?? 0);
-  const bleed = conn(state, 'flow-val-bleed-1-fwh-1');
+  const bleed = conn(state, 'flow-val-nrv-hp-1-fwh-1');
   const steam = conn(state, 'flow-val-tsv-1-turbine-1');
   const pumpOut = node(state, 'fw-pump-1');
   const fwhTube = node(state, 'fwh-1-tube');

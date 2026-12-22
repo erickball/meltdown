@@ -33,7 +33,7 @@ while (sim.state.time < end) {
   sim.state = sim.solver.advance(sim.state, 0.05).state;
   sim.state.pendingEvents = [];
   accT += 0.05;
-  accFeed += 0.05 * flow('flow-fw-pump-1-val-fpcv-1');
+  accFeed += 0.05 * (flow('flow-val-fpcv-1-fwh-1') + flow('flow-val-fpcv-2-fwh-1'));
   accDraw += 0.05 * DRAWS.map(flow).reduce((a, b) => a + b, 0);
   accIn += 0.05 * tubeIn.map(flow).reduce((a, b) => a + b, 0);
   if (sim.state.time < next) continue;
@@ -50,7 +50,7 @@ while (sim.state.time < end) {
       `TOut=${C(ev.TSteamOut)} T3=${C(ev.sections[2].T)}`;
   });
   console.log(`t=${s.time.toFixed(0)} P=${((anyS.neutronics?.power ?? NaN) / 1e6).toFixed(1)}MWt ` +
-    `feed=${flow('flow-fw-pump-1-val-fpcv-1').toFixed(2)} draws=${draws.map(d => d.toFixed(2)).join('+')}=${draws.reduce((a, b) => a + b, 0).toFixed(2)} ` +
+    `feed=${(flow('flow-val-fpcv-1-fwh-1') + flow('flow-val-fpcv-2-fwh-1')).toFixed(2)} draws=${draws.map(d => d.toFixed(2)).join('+')}=${draws.reduce((a, b) => a + b, 0).toFixed(2)} ` +
     `AVG feed=${(accFeed / accT).toFixed(2)} intoTubes=${(accIn / accT).toFixed(2)} draws=${(accDraw / accT).toFixed(2)} ` +
     `ctl: err=${ctl?.lastError?.toFixed(3)} out=${ctl?.lastOutput?.toFixed(3)} actual=${ctl?.actual?.toFixed(3)} mode=${ctl?.mode} ` +
     `pump: speed=${pump?.speed?.toFixed(3)} | ${tubes.join(' | ')}`);

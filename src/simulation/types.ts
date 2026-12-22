@@ -1634,6 +1634,7 @@ export interface ControllerState {
   actual?: number;
   /** previous feedforward measurement (velocity-form feedforward) */
   lastFeedforward?: number;
+  fastOwed?: number;          // Proportional/feedforward move the rate limit has not let through yet (output units)
   /** auxiliary memory (rod controller: previous reactor power for the
    *  withdrawal-inhibit period estimate) */
   lastAux?: number;

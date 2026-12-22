@@ -368,10 +368,24 @@ export class ControlSystemOperator implements ConstraintOperator {
       // hour this way). What stops the command running away from a device
       // that cannot keep up is the limit against the device's ACTUAL
       // position: it may lead by two scans of stroke and no more.
+      //
+      // What the fast part could not spend is OWED to the next scan, never
+      // dropped. It is a change, not a demand: the increments of a pressure
+      // spike sum to nothing once the spike has passed, and only if all of
+      // them are counted. Dropping the excess made the limiter a ratchet -
+      // a boiler whose pressure jumps 6 bar in one scan and sinks back over
+      // ten had the rise cut to one stroke and the fall counted whole, so
+      // every spike moved the valve the wrong way. On the Xe-100 that beat
+      // the integral better than two to one: the governor walked from 0.22
+      // to 0.07 with steam pressure 16 bar ABOVE its setpoint, and stayed
+      // there with half the steam going round the turbine.
       const stroke = ctl.actuator.rateLimit * dt;
       const within = (x: number) => Math.max(-stroke, Math.min(stroke, x));
       const actual = ctl.actual ?? ctl.lastOutput;
-      output = ctl.lastOutput + within(duFast) + within(duIntegral);
+      const fastDue = duFast + (ctl.fastOwed ?? 0);
+      const fastMove = within(fastDue);
+      ctl.fastOwed = fastDue - fastMove;
+      output = ctl.lastOutput + fastMove + within(duIntegral);
       output = Math.max(actual - 2 * stroke, Math.min(actual + 2 * stroke, output));
     }
 
@@ -381,6 +395,7 @@ export class ControlSystemOperator implements ConstraintOperator {
     // the plant sees a continuous stroke, never a jump.
     if (ctl.mode === 'manual') {
       const maxStep = ctl.actuator.rateLimit * dt;
+      ctl.fastOwed = 0;   // the operator has the device; nothing is owed to the loop
       output = Math.max(ctl.lastOutput - maxStep, Math.min(ctl.lastOutput + maxStep, output));
     }
     // actuator.min/max is the LOOP's authority band - how far the controller

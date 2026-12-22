@@ -4232,6 +4232,27 @@ test('a stroke limit does not swallow the integral', () => {
     `the mean error must move the command, got ${out.toFixed(4)} from 0.6000`);
 });
 
+test('a spike too fast for the stroke limit leaves the command where it was', () => {
+  // A sawtooth measurement: it jumps in one scan, further than the actuator
+  // can answer, and sinks back over ten. Each tooth sums to no change at all,
+  // so a proportional-only loop must end where it began. Cutting the jump to
+  // one stroke and counting the slow return whole ratchets the command one
+  // way instead, tooth after tooth, against whatever the integral wants.
+  const op = new ControlSystemOperator();
+  let { state } = pumpLoopRig({ speed: 0.6, flow: 60, suctionP: 20e5, sinkP: 165e5,
+    sink: 'boiler', setpoint: 60 });
+  const start = state.components.controllers.get('ctl-p')!;
+  start.gains = { kp: 0.01, ki: 0 };   // stroke is 0.0125 a scan; the jump asks for 0.04
+  const sawtooth = (i: number) => 60 - (i % 11 === 0 ? 0 : 4 * (11 - i % 11) / 10);
+  for (let i = 0; i <= 110; i++) {   // ten whole teeth, ending at the foot of one
+    state.time = i * 0.25;
+    for (const c of state.flowConnections) c.massFlowRate = sawtooth(i);
+    state = op.applyConstraints(state, 0.25)!;
+  }
+  const out = state.components.controllers.get('ctl-p')!.lastOutput;
+  assertClose(out, 0.6, 1e-9, `ten spikes that each came back must net nothing, got ${out.toFixed(4)} from 0.6000`);
+});
+
 test('anything that displays a controller can survive an expression', () => {
   // A setpoint is no longer necessarily a number and a sensor no longer
   // necessarily a leaf. `sp.toFixed(1)` on an expression is a TypeError, and
