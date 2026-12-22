@@ -966,6 +966,7 @@ export class ConstructionManager {
           width: turbineLength,
           height: exhaustDiameter,
           orientation,
+          generatorEnd: props.generatorEnd ?? 'exhaust',
           stages: props.stages || 3,
           running: true,
           power: 0,
@@ -4611,6 +4612,7 @@ export class ConstructionManager {
     // than declaring a zero-diameter rotor; the degree of reaction and the
     // pole count are plain numbers the factory reads every build.
     if (component.type === 'turbine-generator') {
+      if (properties.generatorEnd !== undefined) component.generatorEnd = properties.generatorEnd;
       if (properties.bladeDiameter !== undefined) {
         if (properties.bladeDiameter > 0) component.bladeDiameter = properties.bladeDiameter;
         else delete component.bladeDiameter;

@@ -25,6 +25,7 @@ import {
   RadiantSurface,
   pumpVisualHeight,
   valveVisualHeight,
+  generatorSide,
   radiantRingOf,
 } from '../types';
 import { SimulationState, FlowNode, getTurbineCondenserState, getReactorPowerState, isHxTubeNodeId, hxBundleCount, assignFlowConnectionIds, ENVIRONMENT_NODE_ID } from '../simulation';
@@ -3436,9 +3437,9 @@ function renderTurbineGenerator(ctx: CanvasRenderingContext2D, turbine: TurbineG
     ctx.stroke();
   }
 
-  // Generator at the exhaust end
+  // Generator on the shaft beyond the end it is coupled to
   const genR = exhaustH / 3;
-  const genX = isLeftRight ? (w / 2 + genR + 5) : (-w / 2 - genR - 5);
+  const genX = generatorSide(turbine) * (w / 2 + genR + 5);
   ctx.fillStyle = COLORS.steel;
   ctx.beginPath();
   ctx.arc(genX, 0, genR, 0, Math.PI * 2);

@@ -998,6 +998,7 @@
         "width": 20,
         "height": 5,
         "orientation": "left-right",
+        "generatorEnd": "inlet",
         "stages": 1,
         "running": true,
         "power": 0,
@@ -1010,10 +1011,11 @@
           {
             "id": "inlet",
             "position": {
-              "x": -10,
+              "x": -8,
               "y": 0
             },
-            "direction": "in"
+            "direction": "in",
+            "planSide": "S"
           },
           {
             "id": "outlet",

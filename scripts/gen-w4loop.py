@@ -202,11 +202,11 @@ conn("val-break-1", "val-break-1-out", "bui-1", "bui-1-east", 0, 5, 0.031, 2)
 # ---------------------------------------------------------------- steam plant
 add({"id": "turbine-1", "type": "turbine-generator", "label": "Turbine-Generator",
      "position": {"x": 95, "y": 75}, "rotation": 0, "elevation": 0,
-     "width": 20, "height": 5, "orientation": "left-right", "stages": 1,
+     "width": 20, "height": 5, "orientation": "left-right", "generatorEnd": "inlet", "stages": 1,
      "running": True, "power": 0, "ratedPower": 1150000000, "ratedSteamFlow": 1500,
      "efficiency": 0.85, "governorValve": 0.12, "generatorEfficiency": 0.98,
      "ports": [
-         {"id": "inlet", "position": {"x": -10, "y": 0}, "direction": "in"},
+         {"id": "inlet", "position": {"x": -8, "y": 0}, "direction": "in", "planSide": "S"},
          {"id": "outlet", "position": {"x": 10, "y": 0}, "direction": "out"}
      ],
      "designInletPressure": 6.0e6,

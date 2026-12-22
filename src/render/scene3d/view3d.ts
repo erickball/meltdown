@@ -121,6 +121,8 @@ const MATERIAL_LOOKS: Record<Material3D, MaterialLook> = {
   concrete: { color: '#bdb6a8', roughness: 0.9, metalness: 0 },
   structure: { color: '#b08d4f', roughness: 0.7, metalness: 0.2 },
   electrical: { color: '#62756a', roughness: 0.6, metalness: 0.15 },
+  porcelain: { color: '#8c5b45', roughness: 0.25, metalness: 0 },
+  dark: { color: '#20262b', roughness: 0.3, metalness: 0.1 },
   fuel: { color: '#c47a3a', roughness: 0.6, metalness: 0.1 },
   water: { color: '#265e96', roughness: 0.15, metalness: 0 },
 };
@@ -341,7 +343,7 @@ interface CylinderBuild {
   innerFrom: number;
 }
 
-function cylinderGeometry(p: CylinderPart): CylinderBuild {
+function cylinderGeometry(p: CylinderPart, segments = CYL_SEGMENTS): CylinderBuild {
   checkFinite(p.base, `cylinder ${p.id} base`);
   const R0 = p.radius;
   const R1 = p.radiusEnd ?? p.radius;
@@ -393,7 +395,7 @@ function cylinderGeometry(p: CylinderPart): CylinderBuild {
 
   // The inner skin faces what the shell holds; the rims across open ends are wall
   const insideStrip = strips.map((_, k) => k >= innerFrom && !rims.has(k));
-  const g = revolve(strips, CYL_SEGMENTS, insideStrip);
+  const g = revolve(strips, segments, insideStrip);
   const axis = unitThree(p.axis, `cylinder ${p.id} axis`);
   g.applyQuaternion(new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 1, 0), axis));
   g.translate(...toThree(p.base).toArray());
@@ -630,7 +632,26 @@ function solidsGeometry(p: SolidsPart): THREE.BufferGeometry {
     const id = `${p.id}[${i}]`;
     switch (s.kind) {
       case 'cylinder': return [cylinderGeometry({ id, material: p.material, shape: 'cylinder', base: s.base, axis: s.axis,
-        length: s.length, radius: s.radius, radiusEnd: s.radiusEnd }).geometry];
+        length: s.length, radius: s.radius, radiusEnd: s.radiusEnd }, s.sides).geometry];
+      case 'ring': {
+        checkFinite(s.center, `ring ${id}`);
+        const tubeEnd = s.tubeEnd ?? s.tube;
+        if (!(s.tube > 0) || !(tubeEnd > 0) || !(s.radius > Math.max(s.tube, tubeEnd))) {
+          throw new Error(`View3D: bad ring ${id} (radius ${s.radius}, tube ${s.tube} to ${tubeEnd})`);
+        }
+        const g = new THREE.TorusGeometry(s.radius, s.tube, s.tubeEnd ? 16 : 8, s.tubeEnd ? 48 : 32);   // about z
+        if (s.tubeEnd !== undefined) {
+          // Each vertex stands off the bar's middle by its normal: move it out to the radius there
+          const pos = g.getAttribute('position'), nor = g.getAttribute('normal'), uv = g.getAttribute('uv');
+          for (let v = 0; v < pos.count; v++) {
+            const grow = (tubeEnd - s.tube) * uv.getX(v);
+            pos.setXYZ(v, pos.getX(v) + grow * nor.getX(v), pos.getY(v) + grow * nor.getY(v), pos.getZ(v) + grow * nor.getZ(v));
+          }
+        }
+        g.applyQuaternion(new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 0, 1), unitThree(s.axis, `ring ${id} axis`)));
+        g.translate(...toThree(s.center).toArray());
+        return [g];
+      }
       case 'box': return [boxGeometry({ id, material: p.material, shape: 'box', center: s.center, size: s.size })];
       case 'plate': {
         s.outline.forEach(q => checkFinite(q, `plate ${id}`));

@@ -150,6 +150,7 @@ function sizeProblems(part: Part3D): string | null {
       for (const [i, s] of part.solids.entries()) {
         const ok = s.kind === 'cylinder' ? s.radius > 0 && (s.radiusEnd ?? 1) > 0 && s.length > 0 && Math.abs(Math.hypot(s.axis.x, s.axis.y, s.axis.z) - 1) < 1e-9
           : s.kind === 'box' ? s.size.x > 0 && s.size.y > 0 && s.size.z > 0
+          : s.kind === 'ring' ? s.tube > 0 && s.radius > s.tube && Math.abs(Math.hypot(s.axis.x, s.axis.y, s.axis.z) - 1) < 1e-9
           : s.kind === 'plate' ? s.thickness > 0 && s.outline.length >= 3 && planArea(s.outline) > 0 && s.outline.every(q => q.z === s.outline[0].z)
           : s.innerRadius > 0 && s.outerRadius > s.innerRadius && s.chord > 0 && s.thickness > 0 && s.count >= 1;
         if (!ok) return `solid ${i} ${JSON.stringify(s)}`;
@@ -161,6 +162,19 @@ function sizeProblems(part: Part3D): string | null {
 /** Signed plan area of an outline: positive when counter-clockwise from above. */
 function planArea(o: Vec3[]): number {
   return o.reduce((sum, a, i) => { const b = o[(i + 1) % o.length]; return sum + (a.x * b.y - b.x * a.y) / 2; }, 0);
+}
+
+/** Whether a plan path passes through a rectangle. */
+function crossesRect(path: Vec3[], x0: number, y0: number, x1: number, y1: number): boolean {
+  return path.some((a, i) => {
+    const b = path[i + 1];
+    if (!b) return false;
+    for (let k = 0; k <= 200; k++) {
+      const x = a.x + (b.x - a.x) * k / 200, y = a.y + (b.y - a.y) * k / 200;
+      if (x > x0 && x < x1 && y > y0 && y < y1) return true;
+    }
+    return false;
+  });
 }
 
 /** Points a part reaches (conservative), to test the bounds against. */
@@ -206,6 +220,7 @@ function extremePoints(part: Part3D): Vec3[] {
         const own = { id: part.id, material: part.material };
         if (s.kind === 'cylinder') return extremePoints({ ...own, ...s, shape: 'cylinder' });
         if (s.kind === 'box') return extremePoints({ ...own, ...s, shape: 'box' });
+        if (s.kind === 'ring') return extremePoints({ ...own, shape: 'cylinder', base: s.center, axis: s.axis, length: s.tube, radius: s.radius + s.tube });
         if (s.kind === 'plate') return s.outline.flatMap(q => [q, { ...q, z: q.z + s.thickness }]);
         return extremePoints({ ...own, shape: 'cylinder', base: s.base, axis: s.axis, length: 1e-3, radius: s.outerRadius });
       });
@@ -606,6 +621,60 @@ for (const f of fs.readdirSync(path.join(HERE, '../src/presets')).filter(f => f.
   checkPlant(f, `../src/presets/${f}`, false);
 }
 
+{
+  console.log('\nPumps, valves, electrical equipment and the generator end');
+  const plant = loadPlant('../src/presets/w4loop.json');
+  const keep = [...plant.components.values()];
+  const proto = keep.find(c => c.type === 'valve')!;
+  const types = ['gate', 'globe', 'ball', 'butterfly', 'check', 'relief', 'porv', 'blowout'];
+  const electrical: Array<[string, number, number]> = [
+    ['controller', 2.5, 2.5], ['bus', 3, 2.3], ['transformer', 3, 3], ['breaker', 0.8, 2], ['battery', 2.4, 1.8], ['diesel-generator', 6, 3]];
+  const yard = { offsiteLines: 3 };
+  const show = [
+    ...types.map((valveType, i) => ({ ...proto, id: `v-${valveType}`, valveType, position: { x: 4 * i, y: 0 }, containedBy: undefined })),
+    ...electrical.map(([type, width, height], i) => ({ id: `e-${type}`, type, label: type, position: { x: 10 * i, y: 20 }, rotation: 0, elevation: 0, width, height, ports: [] })),
+    { id: 'yard', type: 'switchyard', label: 'yard', position: { x: 0, y: 60 }, rotation: 0, elevation: 0, width: 15, height: 12, ports: [], ...yard },
+  ] as unknown as PlantComponent[];
+  const bench = { ...plant, terrain: undefined, connections: [], components: new Map(show.map(c => [c.id, c])) } as PlantState;
+  const model = buildScene3D(bench);
+  const own = (id: string) => model.parts.filter(p => p.componentId === id && !p.id.startsWith('pad:'));
+  const wrong = model.parts.map(p => [p.id, sizeProblems(p)] as const).filter(([, s]) => s !== null);
+  check('every valve type and electrical item has sound solids', wrong.length === 0, wrong.slice(0, 4).map(([i, s]) => `${i}: ${s}`).join('; '));
+  check('every valve type has a body in its fluid\'s colour', types.every(t => own(`v-${t}`).some(p => p.color && p.shape === 'cylinder')));
+  check('valve types are told apart', new Set(types.map(t => JSON.stringify(own(`v-${t}`).map(p => ({ ...p, id: '', componentId: '' }))
+    .map(p => p.shape === 'solids' ? p.solids.length : p.shape)))).size >= 7);
+  // Indoor equipment stays inside the box the other views draw (a door handle proud of the front by a few cm)
+  const spill = electrical.flatMap(([type, w, h], i) => {
+    const d = Math.min(w, h), pts = own(`e-${type}`).flatMap(extremePoints), tol = 0.06 * h;
+    const bad = pts.filter(q => Math.abs(q.x - 10 * i) > w / 2 + tol || Math.abs(q.y - 20) > d / 2 + tol || q.z < -1e-6 || q.z > h + 1e-6);
+    return pts.length > 0 && bad.length === 0 ? [] : [`${type} ${bad.slice(0, 2).map(fmt).join(' ')}`];
+  });
+  check('electrical equipment fills its own box and no more', spill.length === 0, spill.join('; '));
+  const before = sceneSignature(bench);
+  (bench.components.get('yard') as unknown as { offsiteLines: number }).offsiteLines = 1;
+  check('changing the offsite lines redraws the switchyard', sceneSignature(bench) !== before);
+
+  // A line meets a valve on its centreline, with a flange there
+  const w4 = buildScene3D(plant);
+  const line = plant.connections.find(c => c.toComponentId === 'val-fwcv-1')!;
+  const run = w4.parts.find(p => p.shape === 'tube' && p.connectionKey === connectionKey(line));
+  const cv = plant.components.get('val-fwcv-1') as PlantComponent & { diameter: number };
+  check('a feed line meets its check valve on the centreline', run?.shape === 'tube' && Math.abs(run.path[run.path.length - 1].z - ((cv.elevation ?? 0) + cv.diameter)) < 1e-9);
+  check('...through a flange', w4.parts.some(p => p.id === `flange:${connectionKey(line)}:to` && p.componentId === cv.id));
+
+  // The generator stands on the shaft beyond the end it is coupled to, and steam lines go round it
+  const tg = plant.components.get('turbine-1') as unknown as { position: { x: number; y: number }; width: number; height: number; generatorEnd?: string };
+  const genX = (m: Scene3DModel) => { const xs = m.parts.filter(p => p.id === 'turbine-1:generator').flatMap(extremePoints).map(q => q.x); return [Math.min(...xs), Math.max(...xs)]; };
+  const inletEnd = tg.position.x - tg.width / 2, exhaustEnd = tg.position.x + tg.width / 2;
+  check('the 4-loop generator is at the steam inlet end', tg.generatorEnd === 'inlet' && genX(w4)[1] < inletEnd);
+  const genR = tg.height / 3;
+  const through = w4.parts.filter(p => p.shape === 'tube' && p.connectionKey?.endsWith('>turbine-1:inlet')).filter(p => p.shape === 'tube' &&
+    crossesRect(p.path, inletEnd - 2 * genR, tg.position.y - 0.5 * genR, inletEnd, tg.position.y + 0.5 * genR)).map(p => p.id);
+  check('no steam line runs through the generator', through.length === 0, through.join(', '));
+  const sig = sceneSignature(plant);
+  tg.generatorEnd = 'exhaust';
+  check('...and moves to the exhaust end when told to', sceneSignature(plant) !== sig && genX(buildScene3D(plant))[0] > exhaustEnd);
+}
 {
   console.log('\nAn unknown component type throws');
   const plant = loadPlant('../src/presets/pwr.json');

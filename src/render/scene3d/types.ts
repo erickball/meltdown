@@ -25,6 +25,8 @@ export type Material3D =
   | 'concrete'    // buildings, pads, pool walls
   | 'structure'   // scaffold and supports
   | 'electrical'  // buses, transformers, breakers, batteries, switchyard gear
+  | 'porcelain'   // high-voltage insulators
+  | 'dark'        // glass, rubber, openings: windows, battery cells, a radiator's core
   | 'fuel'        // core / fuel region
   | 'water';      // an open water surface (pool, terrain water body)
 
@@ -197,7 +199,11 @@ export interface SolidsPart extends PartBase {
 }
 
 /**
- *  - cylinder, box: as the parts of those names, closed and plain.
+ *  - cylinder, box: as the parts of those names, closed and plain. A small
+ *    cylinder can be drawn with fewer `sides` than the usual (a bolt: 6).
+ *  - ring: a round bar bent into a circle of `radius` (to the bar's middle)
+ *    about the axis; `tube` is the bar's own radius. With `tubeEnd` it widens
+ *    to that over the one turn (a pump's volute).
  *  - plate: a flat horizontal plate, `thickness` up from its outline (which
  *    is counter-clockwise seen from above, all at one z).
  *  - blades: a ring of `count` flat blades standing out from `innerRadius` to
@@ -205,7 +211,8 @@ export interface SolidsPart extends PartBase {
  *    the axis; `base` is the ring's centre.
  */
 export type Solid3D =
-  | { kind: 'cylinder'; base: Vec3; axis: Vec3; length: number; radius: number; radiusEnd?: number }
+  | { kind: 'cylinder'; base: Vec3; axis: Vec3; length: number; radius: number; radiusEnd?: number; sides?: number }
+  | { kind: 'ring'; center: Vec3; axis: Vec3; radius: number; tube: number; tubeEnd?: number }
   | { kind: 'box'; center: Vec3; size: Vec3 }
   | { kind: 'plate'; outline: Vec3[]; thickness: number }
   | { kind: 'blades'; base: Vec3; axis: Vec3; innerRadius: number; outerRadius: number; chord: number; thickness: number; stagger: number; count: number };
