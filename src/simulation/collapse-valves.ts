@@ -22,11 +22,19 @@
  *  - A valve with any other number of connections is a header as well as a
  *    valve (two tube bundles joining at a stop valve) and keeps its node.
  *  - A neighbour that cannot take the body is skipped, and the node is kept
- *    only if NEITHER can: a boundary (the inventory would vanish) or a
- *    moving-boundary OTSG tube (its geometry is not the node volume alone).
- *    The Xe-100 MSIVs are the case that needs the fallback - OTSG tube on
- *    the open side, ordinary main-steam pipe on the seat side - and leaving
- *    them unfolded cost 1402 of 2574 step rejections on the SGTR preset.
+ *    only if NEITHER can: a moving-boundary OTSG tube (its geometry is not
+ *    the node volume alone), or a boundary once the last-resort pass below
+ *    has also declined it. The Xe-100 MSIVs are the case that needs the
+ *    fallback - OTSG tube on the open side, ordinary main-steam pipe on the
+ *    seat side - and leaving them unfolded cost 1402 of 2574 step rejections
+ *    on the SGTR preset.
+ *  - If neither side can host, a BOUNDARY side is taken as a last resort,
+ *    discarding the body's volume instead of carrying it across. A boundary
+ *    is an infinite reservoir at a prescribed pressure, so there is nothing
+ *    to conserve into and nothing to grow; the body's geometry still goes to
+ *    the survivor in full. Tried last, never in competition with a real node.
+ *    The Xe-100 SG reliefs are this case - OTSG tube one side, atmosphere the
+ *    other - and were the plant's largest single source of rejected steps.
  *
  * Everything that named the valve's node goes on working, because the valve
  * keeps a `bodyNodeId` pointing at its host and the consumers resolve through
@@ -159,6 +167,42 @@ export function collapseInlineValves(state: SimulationState): ValveCollapseRepor
       chosen = { absorbed, survivor, host: h, hostId: id };
       break;
     }
+    // LAST RESORT: A BOUNDARY HOST, WHICH DISCARDS THE BODY'S VOLUME.
+    //
+    // Only reached when NEITHER side can host, so every fold that worked
+    // before still picks the node it picked before - a boundary must not win
+    // a contest against a real node, because a real node carries the volume
+    // across and a boundary cannot.
+    //
+    // A boundary can host because a boundary's state is PRESCRIBED, not
+    // integrated: it is an infinite reservoir at a fixed pressure, so there is
+    // nothing to conserve into. mergeContents is skipped (see below) and the
+    // body's 'inventory would vanish' - which is exactly right for the volume
+    // on the discharge side of a seat, and is the one case where vanishing is
+    // not a loss. The body's GEOMETRY still transfers to the survivor in full,
+    // by the same inertia/friction/elevation arithmetic as any other fold, and
+    // that is the part the momentum equation actually reads.
+    //
+    // This is what lets the Xe-100 SG reliefs fold: OTSG tube on the open side
+    // and atmosphere on the seat side, so both the open-side rule and the
+    // seat-side fallback refuse them, and they stayed as 0.1 m3 DEAD-END nodes
+    // on a 176 bar once-through tube - between them the plant's largest single
+    // source of rejected steps (2083 attributed to closure:val-msv-1 alone).
+    // It is also the more faithful topology for a spring relief, most of whose
+    // casing volume sits downstream of the disc, in the huddling chamber and
+    // the outlet: a SHUT relief should hang no dead volume off the tube at all.
+    if (!chosen) {
+      for (const { absorbed, survivor } of candidates) {
+        const id = absorbed.fromNodeId === valveId ? absorbed.toNodeId : absorbed.fromNodeId;
+        const h = state.flowNodes.get(id);
+        if (!h) throw new Error(`[collapseInlineValves] ${valveId}: neighbour '${id}' has no flow node`);
+        if (!h.isBoundary) continue;
+        const otherId = survivor.fromNodeId === valveId ? survivor.toNodeId : survivor.fromNodeId;
+        if (otherId === id) continue;
+        chosen = { absorbed, survivor, host: h, hostId: id };
+        break;
+      }
+    }
     if (!chosen) {
       report.kept.push({ valveId, reason: why.join('; ') });
       continue;
@@ -167,7 +211,10 @@ export function collapseInlineValves(state: SimulationState): ValveCollapseRepor
     // The survivor carries the valve from here on, whichever it started as.
     valve.connectedFlowPath = survivor.id;
 
-    mergeContents(host, node);
+    // A boundary has no volume to grow and no inventory to scale - its state is
+    // prescribed. Growing it would be meaningless at best; scaling the mass of
+    // an 'infinite' reservoir by a valve body's volume ratio is nonsense.
+    if (!host.isBoundary) mergeContents(host, node);
 
     // The absorbed run, in series with the survivor's.
     //

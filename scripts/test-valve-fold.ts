@@ -14,6 +14,13 @@
  * side, ordinary main-steam pipe on the seat side. Keeping them cost 1402 of
  * 2574 step rejections on the SGTR preset.
  *
+ * When NEITHER side can host, a boundary side is taken as a last resort and
+ * the body's volume is discarded - a boundary is an infinite reservoir at a
+ * prescribed pressure, so there is nothing to conserve into. That is the
+ * Xe-100 SG reliefs (OTSG tube one side, atmosphere the other). It is tried
+ * last so that a boundary never pre-empts a real node, which would throw away
+ * volume that currently transfers correctly.
+ *
  *   npx tsx scripts/test-valve-fold.ts   (also part of `npm test`)
  */
 
@@ -128,13 +135,57 @@ test('the absorbed run is added to the survivor, not discarded', () => {
     `inertiaLength should carry the absorbed run, got ${survivor.inertiaLength}`);
 });
 
-test('both sides unusable keeps the node, and says why for each side', () => {
+test('an OTSG tube on the seat side sends the body to the boundary as a last resort', () => {
+  // The Xe-100 SG reliefs: OTSG tube one side, atmosphere the other, so both
+  // the open-side rule and the seat-side fallback refuse and the body used to
+  // be kept. A boundary CAN host - its state is prescribed, so there is
+  // nothing to conserve into - by discarding the body's volume.
   const state = rig('c-dn', { isBoundary: true });
+  state.flowNodes.get('down')!.otsg = {} as never;
+  const up = state.flowNodes.get('up')!;
+  const volumeBefore = up.volume;
+  const massBefore = up.fluid.mass;
+  const r = collapseInlineValves(state);
+  assert(r.kept.length === 0, `nothing should be kept, got ${JSON.stringify(r.kept)}`);
+  assert(r.collapsed.length === 1, `one fold expected, got ${r.collapsed.length}`);
+  assert(r.collapsed[0].hostId === 'up', `expected host 'up', got '${r.collapsed[0].hostId}'`);
+  assert(!state.flowNodes.has('v'), 'the valve node should be gone');
+  // The body's VOLUME is discarded rather than carried across: a boundary is an
+  // infinite reservoir and growing it is meaningless.
+  assert(up.volume === volumeBefore,
+    `the boundary should not grow, ${volumeBefore} -> ${up.volume}`);
+  assert(up.fluid.mass === massBefore,
+    `the boundary's inventory should not be scaled, ${massBefore} -> ${up.fluid.mass}`);
+  // The GEOMETRY still transfers - that is the part the momentum equation reads.
+  const survivor = state.flowConnections[0];
+  assert((survivor.inertiaLength ?? 0) > survivor.length,
+    `inertiaLength should carry the absorbed run, got ${survivor.inertiaLength}`);
+  assert(valveBodyNodeId(state.components.valves.get('v') as never) === 'up',
+    'the valve body should resolve to the boundary');
+});
+
+test('a boundary never wins against a usable real node', () => {
+  // Boundary on the OPEN side, ordinary node on the seat side. The last-resort
+  // pass must not pre-empt the seat-side fallback, or a fold that used to
+  // carry the body's volume across would start throwing it away.
+  const state = rig('c-dn', { isBoundary: true });
+  const r = collapseInlineValves(state);
+  assert(r.collapsed.length === 1, `one fold expected, got ${r.collapsed.length}`);
+  assert(r.collapsed[0].hostId === 'down',
+    `expected the real node 'down' to host, got '${r.collapsed[0].hostId}'`);
+  assert(state.flowNodes.get('down')!.volume > 8,
+    'the real host should have grown by the body volume');
+});
+
+test('both sides unusable keeps the node, and says why for each side', () => {
+  // Two OTSG tubes - the one pairing with no host of any kind left.
+  const state = rig('c-dn', { otsg: {} as never });
   state.flowNodes.get('down')!.otsg = {} as never;
   const r = collapseInlineValves(state);
   assert(r.collapsed.length === 0, 'nothing should fold');
   assert(r.kept.length === 1, `the node should be kept, got ${JSON.stringify(r.kept)}`);
-  assert(/boundary/.test(r.kept[0].reason) && /OTSG/.test(r.kept[0].reason),
+  assert(/open side is the OTSG tube/.test(r.kept[0].reason) &&
+         /seat side is the OTSG tube/.test(r.kept[0].reason),
     `the reason should name both refusals, got '${r.kept[0].reason}'`);
   assert(state.flowNodes.has('v'), 'the valve node should still be there');
 });
