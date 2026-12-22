@@ -31,17 +31,23 @@
  * connection and the control philosophy, including the tuning history that
  * produced the numbers.
  *
- * Run: npx tsx scripts/gen-xe100.ts
+ * Run: npx tsx scripts/gen-xe100.ts [outDir]
+ *
+ * outDir defaults to src/presets. The five files there are this script's
+ * output and nothing else: change the plant HERE and re-run, never by editing
+ * the JSON, or the next run silently undoes the edit.
+ * scripts/test-xe100-generator.ts fails when the two disagree.
  */
 
 import * as fs from 'fs';
 import * as path from 'path';
 import { fileURLToPath } from 'url';
 import { heatExchangerPorts } from '../src/construction/construction-manager';
-import { designWallThickness, crossVesselWalls, buildingRatingForWall } from '../src/simulation/wall-sizing';
+import { designWallThickness, crossVesselWalls, buildingWalls } from '../src/simulation/wall-sizing';
 import { reactorBarrelExtent } from '../src/reactor-geometry';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
+const OUT_DIR = process.argv[2] ?? path.join(HERE, '..', 'src', 'presets');
 
 // ---------------------------------------------------------------------------
 // Design point
@@ -165,10 +171,10 @@ if (!(DUCT_CENTERLINE < CORE_BOTTOM_ABS && DUCT_CENTERLINE > RPV_LIFT)) {
 // the SG building's x 52.7-66.7, and both run y 67-89. A building's width is its
 // CLEAR width and its wall stands outside it, so two halls that share a wall
 // are set that wall's thickness apart: their two walls then stand in the same
-// place, and neither is inside the other's room. The checked-in presets keep
-// a 4 bar rating, which sizes the reactor building's wall at 2.67 m and the SG
-// building's at 2.23 m; the gap is the thicker, and 3 cm so that its outer
-// face is not in the plane of the next room's inner one.
+// place, and neither is inside the other's room. P_BUILDING_BAR makes the
+// reactor building's wall 2.67 m and the SG building's 2.23 m; the gap is the
+// thicker, and 3 cm so that its outer face is not in the plane of the next
+// room's inner one.
 // ---------------------------------------------------------------------------
 const SHARED_WALL = 2.7;
 const RX_BLDG = {
@@ -224,17 +230,17 @@ function heFluid(T: number) {
 // A building's `fluid.pressure` is the TOTAL (the factory subtracts the air
 // partials to get the steam partial) - the one component with that
 // convention.
-// A shield structure's thickness is set by what it has to stop, not by what
-// it has to hold, so the thickness is the input here and the rating is
-// derived from it - the same direction the dialog now works in. It used to be
-// a flat 4 bar regardless of the wall, which could overstate a thin-walled
-// hall and understate a thick-walled one.
+// Both halls are built to hold P_BUILDING_BAR, and the wall follows from that:
+// 2.67 m of reinforced concrete for the reactor building, 2.23 m for the SG
+// building. A flat wall carries pressure in bending, so a square hall this
+// size needs far more concrete to hold 4 bar than a cylinder would.
+const P_BUILDING_BAR = 4;
 function building(id: string, label: string, b: { x: number; y: number; width: number; length: number; height: number; floors?: number[]; floorThickness?: number[] },
                   portList: Array<[string, number, number, string?]>) {
-  const wallThickness = 1.2;
   const steelFraction = 0.05;
   const spec = { shape: 'rectangle', width: b.width, length: b.length, height: b.height,
                  steelFraction, steelForm: 'rebar' as const, nqa1: true, label };
+  const wallThickness = buildingWalls(spec, P_BUILDING_BAR).wall;
   add(id, {
     type: 'building', label,
     position: { x: b.x, y: b.y }, rotation: 0, elevation: 0,
@@ -245,7 +251,7 @@ function building(id: string, label: string, b: { x: number; y: number; width: n
     // against the current wall model, so its thickness and rating are
     // checked against each other instead of being taken on trust.
     wallThickness, steelFraction, steelForm: 'rebar',
-    pressureRating: +buildingRatingForWall(spec, wallThickness).toFixed(2),
+    pressureRating: P_BUILDING_BAR,
     fillLevel: 0,
     ports: ports(portList),
     fluid: { temperature: 300, pressure: 101325, phase: 'vapor', quality: 1, flowRate: 0 },
@@ -260,7 +266,7 @@ building('bui-rx', 'Reactor Building', RX_BLDG, [
 ]);
 building('bui-sg', 'Steam Generator Building', SG_BLDG, [
   ['bui-sg-west', -SG_BLDG.width / 2, 0],
-  ['bui-sg-vent-1', SG_X - SG_BLDG.x, -SG_BLDG.length / 2],  // primary safety valve discharge
+  ['bui-sg-vent-1', +(SG_X - SG_BLDG.x).toFixed(2), -SG_BLDG.length / 2],  // primary safety valve discharge
 ]);
 
 // ---------------------------------------------------------------------------
@@ -1458,7 +1464,7 @@ connect('val-rccs-vb-1', 'val-rccs-vb-1-out', 'rccs-tank-1', 'rccs-tank-1-vb',
 
 // ---------------------------------------------------------------------------
 const out = { components, connections };
-const target = path.join(HERE, '..', 'src', 'presets', 'xe100.json');
+const target = path.join(OUT_DIR, 'xe100.json');
 fs.writeFileSync(target, JSON.stringify(out, null, 2) + '\n');
 console.log(`Wrote ${target}: ${components.length} components, ${connections.length} connections`);
 
@@ -1548,13 +1554,19 @@ const chuteBreak = {
     'where the spilled pebbles heat up under their own decay heat and burn in the air.',
   events: [{
     time: SETTLE,
-    message: 'Defuel chute sheared at the RPV bottom head with station blackout, rods dropped',
+    message: 'Defuel chute sheared at the RPV bottom head with station blackout, rods dropped, steam generator isolated',
     actions: [
       ...stationBlackout.events[0].actions,
       {
         kind: 'burst', id: 'rv-1', area: Math.PI * 0.1 * 0.1, elevation: 0,
         breachMessage: 'Defuel chute sheared at the bottom head - helium and pebbles pouring into the reactor building',
       },
+      // The steam and feed isolation valves shut on the trip, as they do on a
+      // blackout. Left coupled to the dead turbine loop the steam generator's
+      // tubes flood, which the OTSG model could not represent when this was
+      // written.
+      ...['val-msiv-1', 'val-msiv-2', 'val-fwiv-1', 'val-fwiv-2']
+        .map(id => ({ kind: 'valve', id, position: 0 })),
     ],
   }],
 };
@@ -1597,7 +1609,7 @@ for (const [file, scenario] of [
   ['xe100-chute.json', chuteBreak],
   ['xe100-sgtr.json', tubeRupture],
 ] as const) {
-  const t = path.join(HERE, '..', 'src', 'presets', file);
+  const t = path.join(OUT_DIR, file);
   fs.writeFileSync(t, JSON.stringify({ ...out, scenario }, null, 2) + '\n');
   console.log(`Wrote ${t}: ${scenario.events.length} scenario event(s)`);
 }

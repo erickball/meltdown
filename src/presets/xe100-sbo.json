@@ -24,8 +24,9 @@
           1,
           1
         ],
-        "wallThickness": 1.2,
+        "wallThickness": 2.670974553336814,
         "steelFraction": 0.05,
+        "steelForm": "rebar",
         "pressureRating": 4,
         "fillLevel": 0,
         "ports": [
@@ -77,8 +78,9 @@
         "width": 14,
         "length": 22,
         "height": 26,
-        "wallThickness": 1.2,
+        "wallThickness": 2.2287314619586027,
         "steelFraction": 0.05,
+        "steelForm": "rebar",
         "pressureRating": 4,
         "fillLevel": 0,
         "ports": [
