@@ -14,7 +14,7 @@
  * so a run reads as one line per test with its wall time. The exit code is
  * non-zero if any test failed.
  *
- * FAST set (--fast): everything but the six long tests listed at TESTS -
+ * FAST set (--fast): everything but the long tests listed at TESTS -
  * about a minute of wall time. Use it for minor changes; run the full set
  * before merging. Re-time when the list drifts: a full run prints every
  * test's wall time.
@@ -27,7 +27,8 @@ interface TestDef { file: string; fast: boolean }
 // `fast: false` marks the long ones (wall time with the whole list running
 // 8 at a time, 2026-11-16): check-triso-release 296 s, check-pebble-spill
 // 278 s, test-pump-placement 170 s, test-otsg-flow-directions 112 s,
-// test-slow-mode 74 s, test-electrical-plant 72 s. Every other test took
+// test-slow-mode 74 s, test-electrical-plant 72 s, and (2026-12-22)
+// check-moisture-separator 289 s, three plants in series. Every other test took
 // 12-46 s. When a change is in one of those areas, run the fast set plus
 // that test by name (e.g. `--fast` then `slow-mode`).
 //
@@ -93,7 +94,7 @@ const TESTS: TestDef[] = [
   { file: 'scripts/check-solid-properties.ts', fast: true },
   { file: 'scripts/check-turbine-efficiency.ts', fast: true },
   { file: 'scripts/check-turbine-extraction-slots.ts', fast: true },
-  { file: 'scripts/check-moisture-separator.ts', fast: true },
+  { file: 'scripts/check-moisture-separator.ts', fast: false },
   { file: 'scripts/check-film-correlations.ts', fast: true },
   { file: 'scripts/check-graphite-oxidation.ts', fast: true },
   { file: 'scripts/check-fuels.ts', fast: true },
