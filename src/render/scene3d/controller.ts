@@ -43,6 +43,7 @@ export class Scene3DController {
   private insets = { left: 0, top: 0, right: 0, bottom: 0 };
   /** Cutaway width the player chose, if any (null: the renderer's default). */
   private cutawayDeg: number | null = null;
+  private contactShading = true;
 
   /** Wall time of the last 3D frame (model sync + colours + render), ms. */
   public lastFrameMs = 0;
@@ -79,6 +80,7 @@ export class Scene3DController {
           const view = new mod.View3D(container);
           view.setInsets(this.insets);
           if (this.cutawayDeg !== null) view.setCutawayAngle(this.cutawayDeg);
+          view.setContactShading(this.contactShading);
           this.container = container;
           this.attachPointer(container);
           return view;
@@ -126,6 +128,12 @@ export class Scene3DController {
   setCutawayAngle(degrees: number): void {
     this.cutawayDeg = degrees;
     this.view?.setCutawayAngle(degrees);
+  }
+
+  /** Contact shading on or off (kept until the renderer loads). */
+  setContactShading(on: boolean): void {
+    this.contactShading = on;
+    this.view?.setContactShading(on);
   }
 
   /** The renderer, for debugging and probes. */

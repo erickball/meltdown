@@ -245,6 +245,10 @@
           <label for="view3d-cutaway" style="font-size: 11px;">Cutaway: <span id="view3d-cutaway-value">70</span>°</label>
           <input type="range" id="view3d-cutaway" min="0" max="180" step="10" value="70" style="width: 100%;" />
         </div>
+        <div id="view3d-shading-control" style="display: none; margin: 8px 0; max-width: 220px; font-size: 11px;"
+             title="Darkens corners, and the places where parts stand on or close to each other, which makes shapes and distances easier to read. It is only a drawing effect. Turn it off if the 3D view runs slowly on your graphics hardware.">
+          <label for="view3d-shading"><input type="checkbox" id="view3d-shading" checked /> Contact shading</label>
+        </div>
         <div id="view-angle-control" class="slider-control" style="margin: 8px 0;"
              title="Camera angle above horizontal: low = looking across the site, high = looking down from above. Ctrl+scroll on the canvas also adjusts this. Does not change magnification - use Zoom for that.">
           <label for="view-elevation" style="font-size: 11px;">View Angle (ctrl+scroll wheel): <span id="view-elevation-value">30</span>°</label>

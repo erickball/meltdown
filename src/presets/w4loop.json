@@ -46,51 +46,6 @@
       }
     ],
     [
-      "env-1",
-      {
-        "id": "env-1",
-        "type": "building",
-        "label": "Atmosphere (steam discharge)",
-        "position": {
-          "x": 160,
-          "y": 40
-        },
-        "rotation": 0,
-        "elevation": 0,
-        "shape": "rectangle",
-        "height": 50,
-        "width": 200,
-        "length": 200,
-        "wallThickness": 0.1,
-        "steelFraction": 1,
-        "pressureRating": 2,
-        "fillLevel": 0,
-        "ports": [
-          {
-            "id": "env-1-in",
-            "position": {
-              "x": -100,
-              "y": 0
-            },
-            "direction": "both"
-          }
-        ],
-        "fluid": {
-          "temperature": 293,
-          "pressure": 101325,
-          "phase": "vapor",
-          "quality": 1,
-          "flowRate": 0
-        },
-        "initialNcg": {
-          "N2": 0.78,
-          "O2": 0.21,
-          "Ar": 0.009
-        },
-        "nqa1": false
-      }
-    ],
-    [
       "rv-1",
       {
         "id": "rv-1",
@@ -4065,8 +4020,8 @@
     {
       "fromComponentId": "val-mssv-1",
       "fromPortId": "val-mssv-1-out",
-      "toComponentId": "env-1",
-      "toPortId": "env-1-in",
+      "toComponentId": "atmosphere",
+      "toPortId": "environment",
       "fromElevation": 0,
       "toElevation": 20,
       "flowArea": 0.018,
@@ -4126,8 +4081,8 @@
     {
       "fromComponentId": "val-mssv-2",
       "fromPortId": "val-mssv-2-out",
-      "toComponentId": "env-1",
-      "toPortId": "env-1-in",
+      "toComponentId": "atmosphere",
+      "toPortId": "environment",
       "fromElevation": 0,
       "toElevation": 20,
       "flowArea": 0.018,
@@ -4187,8 +4142,8 @@
     {
       "fromComponentId": "val-mssv-3",
       "fromPortId": "val-mssv-3-out",
-      "toComponentId": "env-1",
-      "toPortId": "env-1-in",
+      "toComponentId": "atmosphere",
+      "toPortId": "environment",
       "fromElevation": 0,
       "toElevation": 20,
       "flowArea": 0.018,
@@ -4248,8 +4203,8 @@
     {
       "fromComponentId": "val-mssv-4",
       "fromPortId": "val-mssv-4-out",
-      "toComponentId": "env-1",
-      "toPortId": "env-1-in",
+      "toComponentId": "atmosphere",
+      "toPortId": "environment",
       "fromElevation": 0,
       "toElevation": 20,
       "flowArea": 0.018,
@@ -4298,8 +4253,8 @@
     {
       "fromComponentId": "afw-td-1",
       "fromPortId": "afw-td-1-steam-exhaust",
-      "toComponentId": "env-1",
-      "toPortId": "env-1-in",
+      "toComponentId": "atmosphere",
+      "toPortId": "environment",
       "fromElevation": 1,
       "toElevation": 5,
       "flowArea": 0.02,

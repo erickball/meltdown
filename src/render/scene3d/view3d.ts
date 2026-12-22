@@ -2,7 +2,8 @@
  * The 3D view: turns a Scene3DModel (types.ts) into three.js meshes and owns
  * the camera, lights, ground and sky.
  *
- * This is the only file that imports three.js; the app loads it lazily
+ * This and picture.ts, which it uses, are the only files that import
+ * three.js; the app loads them lazily
  * (`await import('./scene3d/view3d')`) so the library stays out of the main
  * bundle.
  *
@@ -53,6 +54,13 @@
  * Where it is too fine for the screen it fades to its own average, and
  * fuel-assembly outlines, drawn at least a pixel wide, take over.
  *
+ * LIGHT. One sun, which casts the shadows, and the sky: a small picture of
+ * our own sky and ground (skyLight) lights every surface from all round and
+ * is what bare metal reflects. Metal parts are drawn as metal only where
+ * they show their own surface (a shell's outside, a motor); a surface
+ * painted in its fluid's colour stays matt, so the colour reads as the
+ * legend's. picture.ts adds contact shading and puts the result on screen.
+ *
  * DEPTH. A site runs to a ground ring thousands of metres out while a valve
  * can be inspected from a metre away, so the renderer uses a logarithmic
  * depth buffer and sets near/far every frame from the camera's distance to
@@ -80,6 +88,7 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
+import { Picture } from './picture';
 import type {
   BoxPart, CylinderPart, Fill3D, Ground3D, GroundHole3D, Material3D, Part3D, PartColor, Scene3DModel,
   SurfacePart, TubePart, Vec3,
@@ -92,14 +101,18 @@ export interface Pick3D { partId: string; componentId?: string; connectionKey?: 
 // Palette: chosen to sit with the 2.5D view (colors.ts steel, the desert
 // ground and sky of isometric.ts, terrain-3d.ts's height tint and water).
 
-interface MaterialLook { color: string; roughness: number; metalness: number }
+interface MaterialLook {
+  color: string; roughness: number; metalness: number;
+  /** The finish where the part shows its own surface rather than a live fluid colour. */
+  bare?: { roughness: number; metalness: number };
+}
 
-// Metalness kept low: with no environment map a metallic surface only
-// darkens, and most steel parts carry a live fluid colour that has to read
-// as the same colour the 2.5D view paints
+// Metalness kept low where a live colour is painted on: most steel parts
+// carry a fluid colour that has to read as the same colour the 2.5D view
+// paints, and metal takes its look from what it reflects
 const MATERIAL_LOOKS: Record<Material3D, MaterialLook> = {
-  steel: { color: '#8a9aab', roughness: 0.5, metalness: 0.08 },
-  machinery: { color: '#6f8291', roughness: 0.55, metalness: 0.08 },
+  steel: { color: '#8a9aab', roughness: 0.45, metalness: 0.08, bare: { roughness: 0.38, metalness: 0.7 } },
+  machinery: { color: '#6f8291', roughness: 0.5, metalness: 0.08, bare: { roughness: 0.42, metalness: 0.5 } },
   concrete: { color: '#bdb6a8', roughness: 0.9, metalness: 0 },
   structure: { color: '#b08d4f', roughness: 0.7, metalness: 0.2 },
   electrical: { color: '#62756a', roughness: 0.6, metalness: 0.15 },
@@ -110,6 +123,9 @@ const MATERIAL_LOOKS: Record<Material3D, MaterialLook> = {
 /** Sky at the zenith and at the horizon (isometric.ts sky gradient); the horizon colour is also the haze. */
 const SKY_TOP = '#a8c8e8';
 const SKY_HORIZON = '#d8e8f0';
+/** Sunlight, and the sky's light on everything (a factor on the sky's own drawn brightness). */
+const SUN_INTENSITY = 3.5;
+const SKY_INTENSITY = 0.45;
 /** Flat desert ground (isometric.ts mid sand). */
 const SAND = '#d9c590';
 /** Highlight: an emissive tint added to the selected parts, and their edge lines. */
@@ -768,7 +784,7 @@ function terrainMesh(spec: TerrainSpec, reach: number): THREE.Mesh {
   g.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
   g.setAttribute('color', new THREE.Float32BufferAttribute(colours, 3));
   g.computeVertexNormals();
-  const m = new THREE.MeshLambertMaterial({ vertexColors: true });
+  const m = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 1, metalness: 0 });
   const mesh = new THREE.Mesh(g, m);
   mesh.receiveShadow = true;
   return mesh;
@@ -850,7 +866,7 @@ const NO_LEVEL = -1e30;
  * Both test the fragment's world position, so they need no geometry.
  */
 function installPartShader(mat: THREE.MeshStandardMaterial, level: LevelUniforms | undefined,
-                           cut: { shared: CutShared; axis: { value: THREE.Vector2 }; shell?: { value: THREE.Color } } | undefined,
+                           cut: { shared: CutShared; axis: { value: THREE.Vector2 }; shell?: { value: THREE.Color }; shellFinish?: { value: THREE.Vector2 } } | undefined,
                            fill?: { spec: Fill3D; uniforms: FillUniforms }): void {
   if (!level && !cut && !fill) return;
   const shell = cut?.shell;
@@ -861,7 +877,8 @@ function installPartShader(mat: THREE.MeshStandardMaterial, level: LevelUniforms
     let vertMain = 'vPartWorld = (modelMatrix * vec4(transformed, 1.0)).xyz;';
     if (shell) {
       shader.uniforms.uShell = shell;
-      fragDecl += '\nuniform vec3 uShell;\nvarying float vPartInside;';
+      shader.uniforms.uShellFinish = cut!.shellFinish!;
+      fragDecl += '\nuniform vec3 uShell;\nuniform vec2 uShellFinish;\nvarying float vPartInside;';
       vertDecl += `\nattribute float ${INSIDE_ATTR};\nvarying float vPartInside;`;
       vertMain += `\nvPartInside = ${INSIDE_ATTR};`;
     }
@@ -897,6 +914,11 @@ function installPartShader(mat: THREE.MeshStandardMaterial, level: LevelUniforms
       + (shell ? '\nif (gl_FrontFacing && vPartInside < 0.5) diffuseColor.rgb = uShell;' : '');
     shader.fragmentShader = shader.fragmentShader
       .replace('#include <color_fragment>', `#include <color_fragment>\n${paint}`);
+    if (shell) {
+      // ...with its own finish (roughness, metalness) there too
+      shader.fragmentShader = shader.fragmentShader.replace('#include <metalnessmap_fragment>', `#include <metalnessmap_fragment>
+if (gl_FrontFacing && vPartInside < 0.5) { roughnessFactor = uShellFinish.x; metalnessFactor = uShellFinish.y; }`);
+    }
     if (fill) {
       // Once the surface normal is known (and before any lighting): darken
       // the gaps and tilt the normal by the offset from the nearest centre,
@@ -1065,7 +1087,8 @@ export class View3D {
   private readonly camera: THREE.PerspectiveCamera;
   private readonly controls: OrbitControls;
   private readonly sun: THREE.DirectionalLight;
-  private readonly hemi: THREE.HemisphereLight;
+  private readonly picture: Picture;
+  private skyLight: THREE.WebGLRenderTarget;
   private readonly sky: THREE.Mesh;
   private readonly raycaster = new THREE.Raycaster();
 
@@ -1131,15 +1154,16 @@ export class View3D {
     Object.assign(this.canvas.style, {
       position: 'absolute', left: '0', top: '0', width: '100%', height: '100%', display: 'block', touchAction: 'none',
     });
-    const probe = this.canvas.getContext('webgl2', { antialias: true, powerPreference: 'high-performance' });
+    const probe = this.canvas.getContext('webgl2', { antialias: false, powerPreference: 'high-performance' });
     if (!probe) {
       throw new Error('3D view: this browser could not create a WebGL2 context (WebGL disabled, unsupported, or the GPU is blocklisted).');
     }
     container.appendChild(this.canvas);
     try {
       this.renderer = new THREE.WebGLRenderer({
-        canvas: this.canvas, context: probe, antialias: true, logarithmicDepthBuffer: true,
+        canvas: this.canvas, context: probe, antialias: false, logarithmicDepthBuffer: true,
       });
+      this.picture = new Picture(this.renderer);   // smooths edges itself: the canvas need not
     } catch (e) {
       this.canvas.remove();
       throw new Error(`3D view: could not start WebGL: ${e instanceof Error ? e.message : String(e)}`);
@@ -1167,10 +1191,11 @@ export class View3D {
     this.controls.mouseButtons = { LEFT: THREE.MOUSE.ROTATE, MIDDLE: THREE.MOUSE.DOLLY, RIGHT: THREE.MOUSE.PAN };
     this.controls.touches = { ONE: THREE.TOUCH.ROTATE, TWO: THREE.TOUCH.DOLLY_PAN };
 
-    this.hemi = new THREE.HemisphereLight(SKY_HORIZON, '#b9a570', 1.6);
-    this.scene.add(this.hemi);
-    this.sun = new THREE.DirectionalLight('#fff6e8', 2.4);
+    this.sun = new THREE.DirectionalLight('#fff1dc', SUN_INTENSITY);
     this.sun.castShadow = true;
+    // The sun and the plant stand still, so the shadows are drawn only when
+    // what casts them changes: a new model, or the cutaway hiding a part
+    this.sun.shadow.autoUpdate = false;
     this.sun.shadow.mapSize.set(SHADOW_MAP_SIZE, SHADOW_MAP_SIZE);
     this.scene.add(this.sun);
     this.scene.add(this.sun.target);
@@ -1194,6 +1219,17 @@ export class View3D {
     this.sky.frustumCulled = false;
     this.scene.add(this.sky);
     this.scene.background = new THREE.Color(SKY_HORIZON);
+    this.skyLight = skyLight(this.renderer, skyGeo);
+    this.scene.environment = this.skyLight.texture;
+    // A graphics reset empties the pictures drawn once and kept: draw them again
+    this.canvas.addEventListener('webglcontextrestored', () => {
+      if (this.disposed) return;
+      this.skyLight.dispose();
+      this.skyLight = skyLight(this.renderer, skyGeo);
+      this.scene.environment = this.skyLight.texture;
+      this.sun.shadow.needsUpdate = true;
+    });
+    this.scene.environmentIntensity = SKY_INTENSITY;
     this.scene.fog = new THREE.Fog(SKY_HORIZON, 100, 1000);
     this.scene.add(this.modelGroup);
 
@@ -1321,6 +1357,7 @@ export class View3D {
     this.renderer.setPixelRatio(window.devicePixelRatio || 1);
     if (w > 0 && h > 0) {
       this.renderer.setSize(w, h, false);
+      this.picture.resize();
       this.camera.aspect = w / h;
       const ins = this.usableInsets(w, h);
       if (ins.left || ins.right || ins.top || ins.bottom) {
@@ -1351,7 +1388,12 @@ export class View3D {
     this.sky.position.copy(this.camera.position);
     this.sky.scale.setScalar(this.camera.far * 0.9);
     this.updateCutaway();
-    this.renderer.render(this.scene, this.camera);
+    this.picture.render(this.scene, this.camera);
+  }
+
+  /** Darken corners and the places parts stand on or close to each other (costs graphics time). */
+  setContactShading(on: boolean): void {
+    this.picture.contactShading = on;
   }
 
   /** Width of the wedge cut out of every cutaway shell, degrees (0 = closed shells, 180 = the near half gone). */
@@ -1397,10 +1439,13 @@ export class View3D {
       const cut = rec.cut;
       if (!cut) continue;
       if (cut.wholeAt) {
-        rec.meshes[0].visible = !(open && this.inWedge(cut.axis, cut.wholeAt.x, cut.wholeAt.y));
+        const shown = !(open && this.inWedge(cut.axis, cut.wholeAt.x, cut.wholeAt.y));
+        if (shown !== rec.meshes[0].visible) this.sun.shadow.needsUpdate = true;
+        rec.meshes[0].visible = shown;
         continue;
       }
       // An open shell would shade what it holds with its roof
+      if (rec.meshes[0].castShadow === open) this.sun.shadow.needsUpdate = true;
       rec.meshes[0].castShadow = !open;
       let dx = ex - cut.axis.x, dz = ez - cut.axis.y;
       const n = Math.hypot(dx, dz);
@@ -1600,6 +1645,8 @@ export class View3D {
     this.clearHighlightLines();
     this.highlightLineMaterial.dispose();
     disposeObject(this.scene);
+    this.skyLight.dispose();
+    this.picture.dispose();
     this.renderer.dispose();
     this.renderer.forceContextLoss();
     this.canvas.remove();
@@ -1651,13 +1698,17 @@ export class View3D {
     const cut = part.cutaway ? this.cutRecord(part, cylBuild) : undefined;
     const perFragmentCut = cut && !cut.wholeAt ? { shared: this.cutShared, axis: { value: cut.axis } } : undefined;
     // The shell itself is drawn in its own material outside, its contents' colours inside
-    const shellCut = perFragmentCut && { ...perFragmentCut, shell: { value: rest } };
+    const bare = look.bare ?? look;
+    const shellCut = perFragmentCut && {
+      ...perFragmentCut, shell: { value: rest }, shellFinish: { value: new THREE.Vector2(bare.roughness, bare.metalness) },
+    };
     if (shellCut && !geometry.getAttribute(INSIDE_ATTR)) {
       // A thin shell: no inner skin of its own, its inside is its back
       geometry.setAttribute(INSIDE_ATTR, new THREE.Float32BufferAttribute(new Float32Array(geometry.getAttribute('position').count), 1));
     }
+    const finish = part.color ? look : bare;
     const mat = new THREE.MeshStandardMaterial({
-      color: rest, roughness: look.roughness, metalness: look.metalness,
+      color: rest, roughness: finish.roughness, metalness: finish.metalness,
       // A thin cut shell is seen from inside through its wedge. A thick wall
       // or a slab is not - its section faces close the cut - and drawing its
       // backs would let them show as dashes along the seams between a
@@ -1802,7 +1853,7 @@ export class View3D {
       const g = new THREE.PlaneGeometry(span, span);
       g.rotateX(-Math.PI / 2);
       g.translate(cx, f.z, -cy);
-      mesh = new THREE.Mesh(g, new THREE.MeshLambertMaterial({ color: SAND }));
+      mesh = new THREE.Mesh(g, new THREE.MeshStandardMaterial({ color: SAND, roughness: 1, metalness: 0 }));
       mesh.receiveShadow = true;
       group.add(mesh);
       const z = f.z;
@@ -2086,6 +2137,27 @@ function eventTime(e: Event): number {
   const t = e.timeStamp;
   const now = performance.now();
   return t > 0 && t <= now ? t : now;
+}
+
+/**
+ * The light from all round: our sky over sunlit sand, as three's prefiltered
+ * environment. Made from the drawn sky's own geometry, so what metal
+ * reflects is the sky on the screen.
+ */
+function skyLight(renderer: THREE.WebGLRenderer, skyGeo: THREE.BufferGeometry): THREE.WebGLRenderTarget {
+  const around = new THREE.Scene();
+  const sky = new THREE.Mesh(skyGeo, new THREE.MeshBasicMaterial({ vertexColors: true, side: THREE.BackSide }));
+  sky.scale.setScalar(50);
+  const ground = new THREE.Mesh(new THREE.CircleGeometry(49.9, 48).rotateX(-Math.PI / 2).translate(0, -0.5, 0),
+    new THREE.MeshBasicMaterial({ color: new THREE.Color(SAND).multiplyScalar(0.7) }));
+  around.add(sky, ground);
+  const maker = new THREE.PMREMGenerator(renderer);
+  const target = maker.fromScene(around, 0.01);
+  maker.dispose();
+  sky.material.dispose();
+  ground.geometry.dispose();
+  ground.material.dispose();
+  return target;
 }
 
 function disposeObject(root: THREE.Object3D): void {
