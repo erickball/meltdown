@@ -87,6 +87,7 @@ function inside(part: Part3D, p: Vec3): boolean {
       return false;
     }
     case 'surface':
+    case 'solids':   // detail: no pipe stands on it
       return false;
   }
 }
@@ -144,7 +145,22 @@ function sizeProblems(part: Part3D): string | null {
       return null;
     case 'surface':
       return part.outline.length >= 3 ? null : `${part.outline.length} outline points`;
+    case 'solids':
+      if (part.solids.length === 0) return 'no solids';
+      for (const [i, s] of part.solids.entries()) {
+        const ok = s.kind === 'cylinder' ? s.radius > 0 && (s.radiusEnd ?? 1) > 0 && s.length > 0 && Math.abs(Math.hypot(s.axis.x, s.axis.y, s.axis.z) - 1) < 1e-9
+          : s.kind === 'box' ? s.size.x > 0 && s.size.y > 0 && s.size.z > 0
+          : s.kind === 'plate' ? s.thickness > 0 && s.outline.length >= 3 && planArea(s.outline) > 0 && s.outline.every(q => q.z === s.outline[0].z)
+          : s.innerRadius > 0 && s.outerRadius > s.innerRadius && s.chord > 0 && s.thickness > 0 && s.count >= 1;
+        if (!ok) return `solid ${i} ${JSON.stringify(s)}`;
+      }
+      return null;
   }
+}
+
+/** Signed plan area of an outline: positive when counter-clockwise from above. */
+function planArea(o: Vec3[]): number {
+  return o.reduce((sum, a, i) => { const b = o[(i + 1) % o.length]; return sum + (a.x * b.y - b.x * a.y) / 2; }, 0);
 }
 
 /** Points a part reaches (conservative), to test the bounds against. */
@@ -185,6 +201,14 @@ function extremePoints(part: Part3D): Vec3[] {
       return part.path.flatMap(q => PROBES.map(d => ({ x: q.x + d.x * part.radius, y: q.y + d.y * part.radius, z: q.z + d.z * part.radius })));
     case 'surface':
       return part.outline;
+    case 'solids':
+      return part.solids.flatMap((s): Vec3[] => {
+        const own = { id: part.id, material: part.material };
+        if (s.kind === 'cylinder') return extremePoints({ ...own, ...s, shape: 'cylinder' });
+        if (s.kind === 'box') return extremePoints({ ...own, ...s, shape: 'box' });
+        if (s.kind === 'plate') return s.outline.flatMap(q => [q, { ...q, z: q.z + s.thickness }]);
+        return extremePoints({ ...own, shape: 'cylinder', base: s.base, axis: s.axis, length: 1e-3, radius: s.outerRadius });
+      });
   }
 }
 
@@ -290,10 +314,29 @@ function checkPlant(name: string, rel: string, withSim: boolean, edit?: (plant: 
     return own.length > 0 && !own.some(p => p.cutaway);
   });
   check(`every component something stands inside is cut away (${containers.size})`, closedContainers.length === 0, closedContainers.join(', '));
-  const CUT_TYPES = new Set(['building', 'vessel', 'reactorVessel', 'tank', 'heatExchanger', 'condenser', 'coreBarrel', 'crossVessel']);
+  const CUT_TYPES = new Set(['building', 'vessel', 'reactorVessel', 'tank', 'heatExchanger', 'condenser', 'coreBarrel', 'crossVessel', 'turbine-generator']);
   const wrongCut = model.parts.filter(p => p.cutaway && p.componentId && !CUT_TYPES.has(plant.components.get(p.componentId)!.type))
     .map(p => `${p.id} (${plant.components.get(p.componentId!)!.type})`);
-  check('only shells are cut (no pipe, pump, valve, turbine, pool or electrical part)', wrongCut.length === 0, wrongCut.slice(0, 5).join(', '));
+  check('only shells are cut (no pipe, pump, valve, pool or electrical part)', wrongCut.length === 0, wrongCut.slice(0, 5).join(', '));
+  for (const t of drawn.filter(c => c.type === 'turbine-generator')) {
+    const own = model.parts.filter(p => p.componentId === t.id && !p.id.startsWith('pad:'));
+    const casing = own.filter(p => p.id.startsWith(`${t.id}:casing`));
+    check(`${t.id}: every casing section is coloured, hollow and opened along the shaft`, casing.length > 1 && casing.every(p =>
+      p.shape === 'cylinder' && p.color && p.wall && p.cutaway && p.cutawayShaft));
+    // The rotor turns inside its casing: no blade tip reaches the inner wall
+    const rotor = own.find(p => p.id === `${t.id}:rotor`);
+    const rubs = rotor?.shape !== 'solids' ? ['no rotor'] : rotor.solids.flatMap(s => {
+      if (s.kind !== 'blades') return [];
+      const at = Math.abs(s.base.x - (casing[0] as { base: Vec3 }).base.x);
+      const room = casing.flatMap(p => {
+        if (p.shape !== 'cylinder') return [];
+        const u = at - Math.abs(p.base.x - (casing[0] as { base: Vec3 }).base.x);
+        return u >= 0 && u <= p.length ? [p.radius + ((p.radiusEnd ?? p.radius) - p.radius) * u / p.length - p.wall!] : [];
+      });
+      return room.length > 0 && s.outerRadius < Math.min(...room) ? [] : [`row at ${at.toFixed(2)} m`];
+    });
+    check(`${t.id}: every blade row clears the casing`, rubs.length === 0, rubs.join(', '));
+  }
   const cutWrongly = model.parts.filter(p => p.cutaway && (p.material === 'fuel' || p.shape === 'tube' || p.shape === 'surface')).map(p => p.id);
   check('fuel, pipe runs and water surfaces are never cut', cutWrongly.length === 0, cutWrongly.slice(0, 5).join(', '));
   const badWhole = model.parts.filter(p => (p.cutawayWhole || p.cutawayCentre) && !p.cutaway).map(p => p.id)

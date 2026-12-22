@@ -69,6 +69,13 @@ interface PartBase {
    */
   cutawayWhole?: true;
   /**
+   * With `cutaway`: the wedge is about this line (a point on it and its unit
+   * direction, across the vertical) instead of a vertical one, so a long
+   * machine lying on its side opens along its whole length (a turbine's
+   * casing about its shaft).
+   */
+  cutawayShaft?: { point: Vec3; axis: Vec3 };
+  /**
    * With `cutaway`, on a closed upright cylinder or a box with no `wall`:
    * concrete all the way through (a floor slab), not a shell - the cut
    * shows its section.
@@ -179,7 +186,31 @@ export interface SurfacePart extends PartBase {
   waterBody?: string;
 }
 
-export type Part3D = CylinderPart | BoxPart | TubePart | SurfacePart;
+/**
+ * Many plain solids drawn as one thing, in one material and colour: the
+ * detail of a machine (a bladed rotor, a row of bolts) that would be too
+ * many parts taken one by one.
+ */
+export interface SolidsPart extends PartBase {
+  shape: 'solids';
+  solids: Solid3D[];
+}
+
+/**
+ *  - cylinder, box: as the parts of those names, closed and plain.
+ *  - plate: a flat horizontal plate, `thickness` up from its outline (which
+ *    is counter-clockwise seen from above, all at one z).
+ *  - blades: a ring of `count` flat blades standing out from `innerRadius` to
+ *    `outerRadius` about the axis, `chord` wide, set at `stagger` radians to
+ *    the axis; `base` is the ring's centre.
+ */
+export type Solid3D =
+  | { kind: 'cylinder'; base: Vec3; axis: Vec3; length: number; radius: number; radiusEnd?: number }
+  | { kind: 'box'; center: Vec3; size: Vec3 }
+  | { kind: 'plate'; outline: Vec3[]; thickness: number }
+  | { kind: 'blades'; base: Vec3; axis: Vec3; innerRadius: number; outerRadius: number; chord: number; thickness: number; stagger: number; count: number };
+
+export type Part3D = CylinderPart | BoxPart | TubePart | SurfacePart | SolidsPart;
 
 /** The ground. Either a height field or a flat plane sized to the plant. */
 export interface Ground3D {

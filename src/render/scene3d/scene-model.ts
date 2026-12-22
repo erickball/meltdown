@@ -49,7 +49,7 @@ import {
 import { Point3, liftRoute, slopeRoute, ductContinuation } from '../pipe-run-3d';
 import { foundationsFor, padMargin, PAD_THICKNESS_M } from './foundations';
 import type {
-  Vec3, Part3D, CylinderPart, BoxPart, TubePart, SurfacePart, Material3D, ColorSource3D, Scene3DModel, Ground3D, Fill3D,
+  Vec3, Part3D, CylinderPart, BoxPart, TubePart, SurfacePart, Material3D, ColorSource3D, Scene3DModel, Ground3D, Fill3D, Solid3D,
 } from './types';
 
 /** Flat ground with no terrain reaches this far past the plant, as a fraction of the plant's span (and at least FLAT_MARGIN_MIN_M). */
@@ -316,6 +316,143 @@ function buildingEnvelope(b: BuildingComponent): { round: boolean; w: number; d:
   return { round: false, w: (b.width || 40) + 2 * t, d: (b.length || 40) + 2 * t };
 }
 
+/** The turbine's drawn casing, from steam inlet (at = 0) to exhaust (1): outside radius as a share of the exhaust diameter. */
+const TURBINE_PROFILE: ReadonlyArray<{ at: number; r: number }> = [
+  { at: 0, r: 0.2 }, { at: 0.38, r: 0.24 },     // high-pressure casing
+  { at: 0.46, r: 0.36 },                        // the step up
+  { at: 0.86, r: 0.5 }, { at: 1, r: 0.5 },      // low-pressure casing, then the exhaust hood
+];
+
+/**
+ * A turbine-generator lying along x: a stepped casing opened along the
+ * shaft by the cutaway, the bladed rotor inside it, and the generator on
+ * the shaft beyond the exhaust.
+ *
+ * The component gives the length (w), the exhaust diameter (h) and the way
+ * the steam flows. The rest is proportion: the casing keeps to the outline
+ * the other views draw (40% of the exhaust diameter at the inlet), and the
+ * number of blade rows is only what reads well - `stages` counts the
+ * steam path's lumps in the physics, not wheels. Bodies the pipes land on
+ * are the casing sections themselves.
+ */
+function addTurbineGenerator(ctx: Ctx, t: TurbineGeneratorComponent, z0: number): void {
+  const id = t.id;
+  const { width: w, height: h } = getComponentSize(t);
+  const sgn = t.orientation !== 'right-left' ? 1 : -1;
+  const dir: Vec3 = { x: sgn, y: 0, z: 0 };
+  const cy = t.position.y, zs = z0 + h / 2;
+  const x0 = t.position.x - sgn * w / 2;
+  /** s metres along the shaft from the inlet end, y across, z up from the shaft. */
+  const at = (s: number, y = 0, z = 0): Vec3 => ({ x: x0 + sgn * s, y: cy + y, z: zs + z });
+  const shaft = { point: at(0), axis: dir };
+  const solids = (name: string, material: Material3D, list: Solid3D[], cut = false) => {
+    const p: Part3D = { id: `${id}:${name}`, componentId: id, material, shape: 'solids', solids: list };
+    if (cut) { p.cutaway = true; p.cutawayShaft = shaft; }
+    add(ctx, p, false);
+  };
+  const slab = (s0: number, s1: number, y: number, dy: number, zLo: number, zHi: number): Solid3D =>
+    ({ kind: 'box', center: at((s0 + s1) / 2, y, (zLo + zHi) / 2), size: { x: s1 - s0, y: dy, z: zHi - zLo } });
+  const drum = (s0: number, s1: number, radius: number, radiusEnd = radius): Solid3D =>
+    ({ kind: 'cylinder', base: at(s0), axis: dir, length: s1 - s0, radius, radiusEnd });
+
+  // Casing: one hollow section per step of the profile
+  const wall = 0.03 * h;
+  const prof = TURBINE_PROFILE.map(p => ({ s: p.at * w, r: p.r * h }));
+  const last = prof.length - 2;
+  const radiusAt = (s: number): number => {
+    const k = Math.max(1, prof.findIndex(p => p.s >= s));
+    const a = prof[k - 1], b = prof[k];
+    return a.r + (b.r - a.r) * (s - a.s) / (b.s - a.s);
+  };
+  for (let k = 0; k <= last; k++) {
+    const a = prof[k], b = prof[k + 1];
+    const part = cyl(`${id}:casing${k === 0 ? '' : `-${k + 1}`}`, id, 'machinery', at(a.s), dir, b.s - a.s, a.r, {
+      radiusEnd: b.r, wall, capBase: k === 0 ? 'flat' : 'open', capEnd: k === last ? 'flat' : 'open',
+      cutaway: true, color: flowNode(nodeId(t)),
+    });
+    part.cutawayShaft = shaft;
+    // Neighbouring sections meet rim to rim: those faces are never seen
+    part.joint = { ...(k > 0 ? { below: wall } : {}), ...(k < last ? { above: wall } : {}) };
+    add(ctx, part, true);
+  }
+  // Ring flanges where the sections are bolted together
+  const lip = 0.035 * h, ringT = 0.05 * h;
+  prof.slice(1, -1).forEach((p, k) => {
+    const s0 = p.s - ringT / 2;
+    const r = Math.max(radiusAt(s0), radiusAt(s0 + ringT)) + lip;
+    const inner = Math.min(radiusAt(s0), radiusAt(s0 + ringT)) - wall / 2;
+    const ring = cyl(`${id}:flange-${k + 1}`, id, 'machinery', at(s0), dir, ringT, r,
+      { wall: r - inner, capBase: 'open', capEnd: 'open', cutaway: true });
+    ring.cutawayShaft = shaft;
+    add(ctx, ring, false);
+  });
+  // The joint between the casing's halves, at shaft height, with its bolts
+  const split: Solid3D[] = [];
+  const ledge = 0.05 * h, plateT = 0.05 * h, bolt = 0.03 * h;
+  for (const side of [1, -1]) {
+    const inner = prof.map(p => at(p.s, side * (p.r - wall / 2), -plateT / 2));
+    const outer = prof.map(p => at(p.s, side * (p.r + ledge), -plateT / 2));
+    const loop = [...inner, ...outer.reverse()];
+    // Counter-clockwise from above: out along the inner edge and back along the outer, on the side to the left of the shaft
+    split.push({ kind: 'plate', outline: side * sgn > 0 ? loop : loop.reverse(), thickness: plateT });
+    const n = Math.max(4, Math.round(w / (0.16 * h)));
+    for (let i = 0; i < n; i++) {
+      const s = (i + 0.5) / n * w;
+      split.push({ kind: 'box', center: at(s, side * (radiusAt(s) + 0.55 * ledge), plateT / 2 + bolt / 2), size: { x: bolt, y: bolt, z: bolt } });
+    }
+  }
+  solids('split', 'machinery', split, true);
+
+  // Rotor: the shaft on to the generator, a drum in each casing, and its blade rows
+  const genR = h / 3;
+  const genStart = w + 0.45 * genR, genEnd = w + 2 * genR;
+  const clearance = 0.012 * h;
+  const hpHub = 0.12 * h, lpHub = 0.17 * h;
+  const rotor: Solid3D[] = [
+    drum(wall * 1.5, genStart, 0.06 * h),
+    drum(0.03 * w, 0.4 * w, hpHub),
+    drum(0.4 * w, 0.47 * w, hpHub, lpHub),
+    drum(0.47 * w, 0.87 * w, lpHub),
+  ];
+  const rows = (from: number, to: number, n: number, hub: number, count: number) => {
+    const pitch = (to - from) * w / n;
+    for (let i = 0; i < n; i++) {
+      const s = from * w + (i + 0.5) * pitch;
+      const chord = 0.5 * pitch;
+      const tip = Math.min(radiusAt(s - chord / 2), radiusAt(s + chord / 2)) - wall - clearance;
+      rotor.push({ kind: 'blades', base: at(s), axis: dir, innerRadius: hub * 0.98, outerRadius: tip, chord,
+        thickness: 0.22 * 2 * Math.PI * hub / count, stagger: sgn * 0.6, count });
+    }
+  };
+  rows(0.05, 0.37, 9, hpHub, 44);
+  rows(0.49, 0.85, 5, lpHub, 36);
+  solids('rotor', 'steel', rotor);
+
+  // What it stands on: a pedestal under the inlet end, a bearing between turbine and generator, feet under the exhaust
+  const floor = z0 - zs;
+  solids('pedestals', 'concrete', [
+    slab(0.03 * w, 0.03 * w + 0.35 * h, 0, 0.34 * h, floor, -0.15 * h),
+    slab(w + 0.08 * genR, w + 0.38 * genR, 0, 0.7 * genR, floor, 0.1 * genR),
+  ]);
+  solids('feet', 'machinery', [1, -1].flatMap(side => [0.55, 0.88].map(f =>
+    slab(f * w, f * w + 0.2 * h, side * 0.42 * h, 0.12 * h, floor, -0.1 * h))));
+
+  // Generator: a ribbed frame on its base, cooler housing and terminals on top, exciter on the end
+  const R = 0.86 * genR, body = genEnd - 0.3 * genR - genStart;
+  const gen: Solid3D[] = [drum(genStart, genStart + body, R)];
+  for (let i = 0; i < 6; i++) {
+    const s = genStart + (i + 0.5) / 6 * body;
+    gen.push(drum(s - 0.03 * genR, s + 0.03 * genR, R + 0.07 * genR));
+  }
+  gen.push(slab(genStart, genStart + body, 0, 1.5 * R, floor, -0.55 * R));
+  gen.push(slab(genStart + 0.12 * body, genStart + 0.6 * body, 0, 0.9 * R, 0.6 * R, 1.2 * R));
+  gen.push(drum(genStart + body, genEnd, 0.42 * R));
+  solids('generator', 'electrical', gen);
+  solids('terminals', 'steel', [-0.45, 0, 0.45].map(y => ({
+    kind: 'cylinder', base: at(genStart + 0.8 * body, y * R, 0.7 * R), axis: UP, length: 0.75 * R, radius: 0.07 * R,
+  } as Solid3D)));
+}
+
 function addComponent(ctx: Ctx, c: PlantComponent): void {
   const G = groundAt(ctx, c.position);
   const z0 = baseZ(ctx, c);
@@ -537,21 +674,9 @@ function addComponent(ctx: Ctx, c: PlantComponent): void {
       return;
     }
 
-    case 'turbine-generator': {
-      const t = c as TurbineGeneratorComponent;
-      const w = size.width, h = size.height;
-      const lr = t.orientation !== 'right-left';
-      const dir: Vec3 = { x: lr ? 1 : -1, y: 0, z: 0 };
-      const zAxis = z0 + h / 2;
-      const inletX = cx - dir.x * w / 2;
-      // Casing: small at the HP inlet (40% of the exhaust diameter), full at the exhaust
-      add(ctx, cyl(`${id}:casing`, id, 'machinery', { x: inletX, y: cy, z: zAxis }, dir, w, 0.2 * h,
-        { radiusEnd: 0.5 * h, color: flowNode(nodeId(c)) }), true);
-      // Generator on the shaft beyond the exhaust end (diameter 2/3 of the exhaust)
-      const genR = h / 3;
-      add(ctx, cyl(`${id}:generator`, id, 'machinery', { x: cx + dir.x * w / 2, y: cy, z: zAxis }, dir, 2 * genR, genR), false);
+    case 'turbine-generator':
+      addTurbineGenerator(ctx, c as TurbineGeneratorComponent, z0);
       return;
-    }
 
     case 'turbine-driven-pump': {
       const t = c as TurbineDrivenPumpComponent;
@@ -1094,6 +1219,21 @@ export function buildScene3D(plantState: PlantState): Scene3DModel {
 }
 
 /** Axis-aligned box round every part (empty plant: a unit box at the origin). */
+/** A plain part that reaches exactly as far as a solid does (a ring of blades: the drum its tips sweep, its chord long at most). */
+function solidExtent(s: Solid3D): Exclude<Part3D, { shape: 'solids' }> {
+  const plain = { id: '', material: 'steel' } as const;
+  switch (s.kind) {
+    case 'cylinder': return { ...plain, shape: 'cylinder', base: s.base, axis: s.axis, length: s.length, radius: s.radius, radiusEnd: s.radiusEnd };
+    case 'box': return { ...plain, shape: 'box', center: s.center, size: s.size };
+    case 'plate': return { ...plain, shape: 'surface', outline: [...s.outline, ...s.outline.map(q => ({ ...q, z: q.z + s.thickness }))] };
+    case 'blades': {
+      const h = s.chord / 2;
+      return { ...plain, shape: 'cylinder', axis: s.axis, length: s.chord, radius: s.outerRadius,
+        base: { x: s.base.x - s.axis.x * h, y: s.base.y - s.axis.y * h, z: s.base.z - s.axis.z * h } };
+    }
+  }
+}
+
 function partsBounds(parts: Part3D[]): { min: Vec3; max: Vec3 } {
   const min = { x: Infinity, y: Infinity, z: Infinity };
   const max = { x: -Infinity, y: -Infinity, z: -Infinity };
@@ -1102,7 +1242,7 @@ function partsBounds(parts: Part3D[]): { min: Vec3; max: Vec3 } {
     min.x = Math.min(min.x, x - ex); min.y = Math.min(min.y, y - ey); min.z = Math.min(min.z, z - ez);
     max.x = Math.max(max.x, x + ex); max.y = Math.max(max.y, y + ey); max.z = Math.max(max.z, z + ez);
   };
-  for (const p of parts) {
+  for (const p of parts.flatMap(q => q.shape === 'solids' ? q.solids.map(solidExtent) : [q])) {
     switch (p.shape) {
       case 'cylinder': {
         // An end disc of radius r normal to u reaches r*sqrt(1 - u_i^2) along

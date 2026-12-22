@@ -34,6 +34,11 @@
  * ring (`cutawayWhole`) are hidden whole instead while their centre is in
  * the wedge. Picking ignores a hit in a shell's wedge.
  *
+ * A machine lying along a shaft (`cutawayShaft`: a turbine's casing) is
+ * opened the same way about the shaft instead, along its whole length: the
+ * wedge is the sector of the width set, seen along the shaft, that faces an
+ * eye set back behind the camera along its line of sight.
+ *
  * A cut shell wears its own material (steel, concrete) outside and shows
  * what it holds - the live fluid colour - only on its inside, seen through
  * the wedge: the back of a thin shell, the inner skin of a thick wall.
@@ -91,7 +96,7 @@ import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js
 import { Picture } from './picture';
 import type {
   BoxPart, CylinderPart, Fill3D, Ground3D, GroundHole3D, Material3D, Part3D, PartColor, Scene3DModel,
-  SurfacePart, TubePart, Vec3,
+  SolidsPart, SurfacePart, TubePart, Vec3,
 } from './types';
 import type { TerrainSpec } from '../../terrain-types';
 
@@ -152,6 +157,9 @@ const FRAME_MARGIN = 1.06;
 const GROUND_MIN_REACH = 5000;
 /** ...or this many plant radii, whichever is further. */
 const GROUND_REACH_RADII = 30;
+/** Flat ground: cells across, and the power that crowds them toward the plant (cells of a few metres there, hundreds far out). */
+const GROUND_CELLS = 64;
+const GROUND_SPREAD = 3;
 /** Haze starts and becomes total at these multiples of the plant radius (the radius taken as at least HAZE_MIN_RADIUS). */
 const HAZE_NEAR_RADII = 3;
 const HAZE_FAR_RADII = 28;
@@ -615,6 +623,53 @@ function boxGeometry(p: BoxPart): THREE.BufferGeometry {
   return g;
 }
 
+/** Many plain solids as one mesh. */
+function solidsGeometry(p: SolidsPart): THREE.BufferGeometry {
+  if (p.solids.length === 0) throw new Error(`View3D: part ${p.id} has no solids`);
+  const geoms = p.solids.flatMap((s, i): THREE.BufferGeometry[] => {
+    const id = `${p.id}[${i}]`;
+    switch (s.kind) {
+      case 'cylinder': return [cylinderGeometry({ id, material: p.material, shape: 'cylinder', base: s.base, axis: s.axis,
+        length: s.length, radius: s.radius, radiusEnd: s.radiusEnd }).geometry];
+      case 'box': return [boxGeometry({ id, material: p.material, shape: 'box', center: s.center, size: s.size })];
+      case 'plate': {
+        s.outline.forEach(q => checkFinite(q, `plate ${id}`));
+        if (!(s.thickness > 0)) throw new Error(`View3D: plate ${id} thickness ${s.thickness}`);
+        const g = new THREE.ExtrudeGeometry(new THREE.Shape(s.outline.map(q => new THREE.Vector2(q.x, q.y))),
+          { depth: s.thickness, bevelEnabled: false });
+        g.rotateX(-Math.PI / 2);   // model (x, y, z) -> three (x, z, -y)
+        g.translate(0, s.outline[0].z, 0);
+        return [g];
+      }
+      case 'blades': {
+        checkFinite(s.base, `blades ${id}`);
+        const span = s.outerRadius - s.innerRadius;
+        if (!(span > 0) || !(s.chord > 0) || !(s.thickness > 0) || !(s.count >= 1)) throw new Error(`View3D: bad blades ${id} ${JSON.stringify(s)}`);
+        const turn = new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 1, 0), unitThree(s.axis, `blades ${id} axis`));
+        const at = toThree(s.base);
+        return Array.from({ length: s.count }, (_, k) => {
+          // Made with the axis up and the blade standing out along z
+          const g = new THREE.BoxGeometry(s.thickness, s.chord, span);
+          g.rotateZ(s.stagger);
+          g.translate(0, 0, s.innerRadius + span / 2);
+          g.rotateY((k / s.count) * 2 * Math.PI);
+          g.applyQuaternion(turn);
+          g.translate(at.x, at.y, at.z);
+          return g;
+        });
+      }
+    }
+  });
+  // Merging wants the same attributes in every piece, and all of them indexed or none
+  const plain = geoms.map(g => {
+    const q = g.index ? g.toNonIndexed() : g;
+    if (q !== g) g.dispose();
+    for (const name of Object.keys(q.attributes)) if (name !== 'position' && name !== 'normal') q.deleteAttribute(name);
+    return q;
+  });
+  return merge(plain, `solids ${p.id}`);
+}
+
 function tubeGeometry(p: TubePart): THREE.BufferGeometry | null {
   const r = p.radius;
   if (!(r > 0)) throw new Error(`View3D: tube ${p.id} has bad radius ${r}`);
@@ -839,11 +894,13 @@ interface PartRecord {
 interface LevelUniforms { uLevelY: { value: number }; uLiquid: { value: THREE.Color } }
 
 /** The cutaway state shared by every cut part: the eye the wedges face and cos of the half-width (> 1: closed). */
-interface CutShared { uCutEye: { value: THREE.Vector2 }; uCutCos: { value: number } }
+interface CutShared { uCutEye: { value: THREE.Vector2 }; uCutEye3: { value: THREE.Vector3 }; uCutCos: { value: number } }
 
 interface CutRecord {
   /** Three-axes plan point (x, z) of the vertical line the wedge is about (a shader uniform's value). */
   axis: THREE.Vector2;
+  /** A wedge about a horizontal line instead: a point on it and its direction (three axes). */
+  shaft?: { point: THREE.Vector3; dir: THREE.Vector3 };
   /** A part hidden whole: its own centre (three x, z), tested against the wedge. Otherwise cut per fragment. */
   wholeAt?: THREE.Vector2;
   /** A thick wall's or a slab's two section faces (one per side of the wedge), turned about the axis each frame. */
@@ -866,7 +923,7 @@ const NO_LEVEL = -1e30;
  * Both test the fragment's world position, so they need no geometry.
  */
 function installPartShader(mat: THREE.MeshStandardMaterial, level: LevelUniforms | undefined,
-                           cut: { shared: CutShared; axis: { value: THREE.Vector2 }; shell?: { value: THREE.Color }; shellFinish?: { value: THREE.Vector2 } } | undefined,
+                           cut: { shared: CutShared; axis: { value: THREE.Vector2 }; shaft?: { point: THREE.Vector3; dir: THREE.Vector3 }; shell?: { value: THREE.Color }; shellFinish?: { value: THREE.Vector2 } } | undefined,
                            fill?: { spec: Fill3D; uniforms: FillUniforms }): void {
   if (!level && !cut && !fill) return;
   const shell = cut?.shell;
@@ -887,7 +944,17 @@ function installPartShader(mat: THREE.MeshStandardMaterial, level: LevelUniforms
       shader.uniforms.uLiquid = level.uLiquid;
       fragDecl += '\nuniform float uLevelY;\nuniform vec3 uLiquid;';
     }
-    if (cut) {
+    if (cut?.shaft) {
+      shader.uniforms.uCutEye3 = cut.shared.uCutEye3;
+      shader.uniforms.uCutCos = cut.shared.uCutCos;
+      shader.uniforms.uCutPoint = { value: cut.shaft.point };
+      shader.uniforms.uCutDir = { value: cut.shaft.dir };
+      fragDecl += '\nuniform vec3 uCutEye3;\nuniform float uCutCos;\nuniform vec3 uCutPoint;\nuniform vec3 uCutDir;';
+      // The same test as below, on what is left of the two offsets across the shaft
+      fragMain = '\n  vec3 cutD = vPartWorld - uCutPoint;\n  cutD -= uCutDir * dot(cutD, uCutDir);\n' +
+        '  vec3 cutE = uCutEye3 - uCutPoint;\n  cutE -= uCutDir * dot(cutE, uCutDir);\n' +
+        '  if (dot(cutD, cutE) > uCutCos * length(cutD) * length(cutE)) discard;';
+    } else if (cut) {
       shader.uniforms.uCutEye = cut.shared.uCutEye;
       shader.uniforms.uCutCos = cut.shared.uCutCos;
       shader.uniforms.uCutAxis = cut.axis;
@@ -935,7 +1002,7 @@ if (gl_FrontFacing && vPartInside < 0.5) { roughnessFactor = uShellFinish.x; met
     }
   };
   const fillKey = !fill ? '' : fill.spec.kind === 'rods' ? `F-rods-${fill.spec.lattice}` : `F-${fill.spec.kind}`;
-  mat.customProgramCacheKey = () => `scene3d-part-${level ? 'L' : ''}${cut ? 'C' : ''}${shell ? 'S' : ''}${fillKey}`;
+  mat.customProgramCacheKey = () => `scene3d-part-${level ? 'L' : ''}${cut ? cut.shaft ? 'X' : 'C' : ''}${shell ? 'S' : ''}${fillKey}`;
 }
 
 /** The gaps between rods, tubes and pebbles are drawn this dark (a factor on the part's colour). */
@@ -1113,7 +1180,7 @@ export class View3D {
   private readonly scratchEmissive = new THREE.Color();
   /** Cutaway wedge width (degrees) and the uniforms every cut shell shares. */
   private cutawayDeg = DEFAULT_CUTAWAY_DEG;
-  private readonly cutShared: CutShared = { uCutEye: { value: new THREE.Vector2() }, uCutCos: { value: 2 } };
+  private readonly cutShared: CutShared = { uCutEye: { value: new THREE.Vector2() }, uCutEye3: { value: new THREE.Vector3() }, uCutCos: { value: 2 } };
   /** The cut state wants redoing even if the camera has not moved (new model, new width). */
   private cutDirty = true;
   /**
@@ -1430,9 +1497,12 @@ export class View3D {
     const ex = this.camera.position.x - (hn > 0 ? (hx / hn) * setback : 0);
     const ez = this.camera.position.z - (hn > 0 ? (hz / hn) * setback : 0);
     const cosHalf = open ? Math.cos(half) : 2;   // over 1: nothing is ever in the wedge
-    if (!this.cutDirty && eye.x === ex && eye.y === ez && this.cutShared.uCutCos.value === cosHalf) return;
+    const eye3 = this.cutShared.uCutEye3.value;
+    const e3 = this.camera.position.clone().addScaledVector(fwd, -setback);
+    if (!this.cutDirty && eye.x === ex && eye.y === ez && eye3.equals(e3) && this.cutShared.uCutCos.value === cosHalf) return;
     this.cutDirty = false;
     eye.set(ex, ez);
+    eye3.copy(e3);
     this.cutShared.uCutCos.value = cosHalf;
     const c = Math.cos(half), s = Math.sin(half);
     for (const rec of this.parts.values()) {
@@ -1447,6 +1517,21 @@ export class View3D {
       // An open shell would shade what it holds with its roof
       if (rec.meshes[0].castShadow === open) this.sun.shadow.needsUpdate = true;
       rec.meshes[0].castShadow = !open;
+      if (cut.shaft) {
+        const { point, dir } = cut.shaft;
+        const e = e3.clone().sub(point);
+        e.addScaledVector(dir, -e.dot(dir));
+        const facing = open && e.length() > 0;
+        for (const f of cut.faces) {
+          f.mesh.visible = facing;
+          if (!facing) continue;
+          // The section's own axes: x out from the shaft on this face of the wedge, y along it
+          const out = e.clone().normalize().applyAxisAngle(dir, f.side * half);
+          f.mesh.quaternion.setFromRotationMatrix(
+            new THREE.Matrix4().makeBasis(out, dir, new THREE.Vector3().crossVectors(out, dir)));
+        }
+        continue;
+      }
       let dx = ex - cut.axis.x, dz = ez - cut.axis.y;
       const n = Math.hypot(dx, dz);
       for (const f of cut.faces) f.mesh.visible = open && n > 0;
@@ -1468,6 +1553,18 @@ export class View3D {
     const eye = this.cutShared.uCutEye.value;
     const dx = x - axis.x, dz = z - axis.y, ex = eye.x - axis.x, ez = eye.y - axis.y;
     return dx * ex + dz * ez > cosHalf * Math.hypot(dx, dz) * Math.hypot(ex, ez);
+  }
+
+  /** Is a point (three axes) in the wedge that opens this part? */
+  private isCutAway(cut: CutRecord, p: THREE.Vector3): boolean {
+    if (!cut.shaft) return this.inWedge(cut.axis, p.x, p.z);
+    const cosHalf = this.cutShared.uCutCos.value;
+    if (cosHalf > 1) return false;
+    const { point, dir } = cut.shaft;
+    const d = p.clone().sub(point), e = this.cutShared.uCutEye3.value.clone().sub(point);
+    d.addScaledVector(dir, -d.dot(dir));
+    e.addScaledVector(dir, -e.dot(dir));
+    return d.dot(e) > cosHalf * d.length() * e.length();
   }
 
   pick(point: { x: number; y: number }): Pick3D | null {
@@ -1674,6 +1771,7 @@ export class View3D {
       }
       case 'box': geometry = boxGeometry(part); break;
       case 'tube': geometry = tubeGeometry(part); break;
+      case 'solids': geometry = solidsGeometry(part); break;
       case 'surface': geometry = surfaceGeometry(part); open = true; break;
       default:
         throw new Error(`View3D: unknown part shape "${(part as { shape: unknown }).shape}" (part ${(part as { id: unknown }).id})`);
@@ -1696,7 +1794,7 @@ export class View3D {
       };
     }
     const cut = part.cutaway ? this.cutRecord(part, cylBuild) : undefined;
-    const perFragmentCut = cut && !cut.wholeAt ? { shared: this.cutShared, axis: { value: cut.axis } } : undefined;
+    const perFragmentCut = cut && !cut.wholeAt ? { shared: this.cutShared, axis: { value: cut.axis }, shaft: cut.shaft } : undefined;
     // The shell itself is drawn in its own material outside, its contents' colours inside
     const bare = look.bare ?? look;
     const shellCut = perFragmentCut && {
@@ -1746,6 +1844,7 @@ export class View3D {
 
   /** How a cut part is cut: the wedge's axis and, for a thick upright wall or a slab, its section faces. */
   private cutRecord(part: Part3D, cyl: CylinderBuild | null): CutRecord {
+    if (part.cutawayShaft) return this.shaftCutRecord(part, cyl);
     let centre: Vec3;
     if (part.shape === 'cylinder') {
       centre = isUp(part.axis) ? part.base
@@ -1836,6 +1935,39 @@ export class View3D {
     return rec;
   }
 
+  /** A part opened along a shaft: the wedge's line and, for a hollow cylinder on it, its wall's section on each face. */
+  private shaftCutRecord(part: Part3D, cyl: CylinderBuild | null): CutRecord {
+    const s = part.cutawayShaft!;
+    checkFinite(s.point, `part ${part.id} cutaway shaft`);
+    const point = toThree(s.point), dir = unitThree(s.axis, `part ${part.id} cutaway shaft`);
+    if (part.cutawayWhole || part.cutawayCentre || part.solid || part.showsLevel) {
+      throw new Error(`View3D: part ${part.id} is opened along a shaft, which does not go with cutawayWhole, cutawayCentre, solid or showsLevel`);
+    }
+    const rec: CutRecord = { axis: new THREE.Vector2(point.x, point.z), shaft: { point, dir }, faces: [] };
+    if (part.shape !== 'cylinder' || !cyl?.hollow) return rec;
+    const base = toThree(part.base);
+    const off = base.clone().sub(point);
+    off.addScaledVector(dir, -off.dot(dir));
+    if (off.length() > 1e-6 * (1 + base.length()) || unitThree(part.axis, `cylinder ${part.id} axis`).distanceTo(dir) > 1e-6) {
+      throw new Error(`View3D: hollow part ${part.id} does not lie along the shaft it is opened about`);
+    }
+    const look = MATERIAL_LOOKS[part.material];
+    rec.faceMaterial = new THREE.MeshStandardMaterial({
+      color: new THREE.Color(look.color).multiplyScalar(CUT_FACE_SHADE),
+      roughness: look.roughness, metalness: look.metalness, side: THREE.DoubleSide,
+    });
+    const g = wallSectionGeometry(cyl.strips, `cylinder ${part.id}`);
+    for (const side of [1, -1] as const) {
+      const mesh = new THREE.Mesh(side === 1 ? g : g.clone(), rec.faceMaterial);
+      mesh.position.copy(base);
+      mesh.userData.partId = part.id;
+      mesh.userData.cutFace = true;
+      mesh.receiveShadow = true;
+      rec.faces.push({ mesh, side });
+    }
+    return rec;
+  }
+
   private buildGround(ground: Ground3D, model: Scene3DModel, group: THREE.Group): void {
     const sphere = this.framingSphere(model);
     this.radius = sphere.radius;
@@ -1850,7 +1982,14 @@ export class View3D {
       const f = ground.flat;
       const cx = (f.x0 + f.x1) / 2, cy = (f.y0 + f.y1) / 2;
       const span = Math.max(Math.abs(f.x1 - f.x0), Math.abs(f.y1 - f.y0)) + 2 * this.reach;
-      const g = new THREE.PlaneGeometry(span, span);
+      // Finely divided round the plant and coarsely far out. As one quad
+      // kilometres wide, depth interpolated across it is rough by millimetres
+      // close up, which the contact shading would draw as stripes
+      const g = new THREE.PlaneGeometry(2, 2, GROUND_CELLS, GROUND_CELLS);
+      const at = g.getAttribute('position');
+      const spread = (t: number) => Math.sign(t) * Math.abs(t) ** GROUND_SPREAD * span / 2;
+      for (let i = 0; i < at.count; i++) at.setXY(i, spread(at.getX(i)), spread(at.getY(i)));
+      g.computeBoundingSphere();
       g.rotateX(-Math.PI / 2);
       g.translate(cx, f.z, -cy);
       mesh = new THREE.Mesh(g, new THREE.MeshStandardMaterial({ color: SAND, roughness: 1, metalness: 0 }));
@@ -2030,7 +2169,7 @@ export class View3D {
       const rec = this.parts.get(hit.object.userData.partId as string);
       if (!rec) continue;
       const cut = rec.cut;
-      if (cut && !cut.wholeAt && !hit.object.userData.cutFace && this.inWedge(cut.axis, hit.point.x, hit.point.z)) continue;
+      if (cut && !cut.wholeAt && !hit.object.userData.cutFace && this.isCutAway(cut, hit.point)) continue;
       if (rec.translucent) { seeThrough ??= hit; continue; }
       return hit;
     }
