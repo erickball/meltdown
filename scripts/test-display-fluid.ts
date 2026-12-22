@@ -115,6 +115,22 @@ test('a loaded plant draws without leaving the steam tables', () => {
   }
 });
 
+test('a gas space whose steam is all but gone still draws', () => {
+  // The meltdown preset's core: hot gas, steam consumed by the cladding.
+  const ncg = emptyGasComposition();
+  ncg.N2 = 30; ncg.H2 = 9; ncg.Xe = 19;
+  const at = (steamPressure: number) => getFluidColor({
+    temperature: 2200, pressure: 1.34e5, steamPressure, phase: 'vapor',
+    quality: 1, flowRate: 0, ncg, volume: 8.3,
+  });
+  for (const P of [1e-6, 1e-12, 0]) {
+    assert(at(P) === at(1e-3), `${P} Pa of steam drew ${at(P)}, 1e-3 Pa drew ${at(1e-3)}`);
+  }
+  let threw = false;
+  try { at(-1); } catch { threw = true; }
+  assert(threw, 'a negative steam pressure is a bookkeeping error and must still throw');
+});
+
 // ---------------------------------------------------------------------------
 // 2. The write-back (entering construction mode / starting a live edit)
 // ---------------------------------------------------------------------------
