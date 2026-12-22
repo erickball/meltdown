@@ -6024,7 +6024,7 @@ function buildingWallColor(building: BuildingComponent): { r: number; g: number;
  * thickness, with the reason in the console once.
  */
 const buildingSizingComplaints = new Set<string>();
-function buildingWallThicknessM(building: BuildingComponent): number {
+export function buildingWallThicknessM(building: BuildingComponent): number {
   try {
     return buildingWalls(buildingSpecOf(building), building.pressureRating ?? 0).wall;
   } catch (e) {

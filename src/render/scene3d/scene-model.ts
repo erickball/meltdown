@@ -37,7 +37,9 @@ import {
 } from '../../simulation/hx-bundles';
 import { reactorBarrelExtent } from '../../reactor-geometry';
 import { getComponentElevation } from '../isometric';
-import { getComponentVisualHeight, flowConnectionIdForPlantConnection } from '../components';
+import {
+  getComponentVisualHeight, flowConnectionIdForPlantConnection, buildingExtent, buildingWallThicknessM,
+} from '../components';
 import { getComponentSize } from '../component-size';
 import { GridView, RunEnds } from '../grid-view';
 import {
@@ -96,22 +98,6 @@ function add(ctx: Ctx, part: Part3D, body: boolean): Part3D {
 }
 
 function nodeId(c: PlantComponent): string {
-  // A building divided by floors has no node of its own - it is one per room -
-  // so colour its shell by the BOTTOM room, derived the same way the factory
-  // derives it. Deriving rather than reading simNodeId matters: the scene is
-  // often built before the factory has run and set it, and a stale `bui-rx`
-  // then resolves against nothing (which is how this was found - a 3D part
-  // with a colour source naming a node the simulation does not have).
-  if (c.type === 'building') {
-    const rooms = buildingRooms({
-      elevation: getComponentElevation(c),
-      height: (c as { height?: number }).height ?? 0,
-      floors: (c as { floors?: number[] }).floors,
-      floorThickness: (c as { floorThickness?: number[] }).floorThickness,
-      label: c.label || c.id,
-    });
-    if (rooms.length > 1) return `${c.id}${rooms[0].suffix}`;
-  }
   return c.simNodeId || c.id;
 }
 
@@ -128,6 +114,7 @@ interface CylOpts {
   cutaway?: boolean;
   showsLevel?: boolean;
   fill?: Fill3D;
+  solid?: boolean;
 }
 
 function cyl(id: string, componentId: string, material: Material3D, base: Vec3, axis: Vec3,
@@ -141,6 +128,7 @@ function cyl(id: string, componentId: string, material: Material3D, base: Vec3, 
   if (o.cutaway) p.cutaway = true;
   if (o.showsLevel) p.showsLevel = true;
   if (o.fill) p.fill = o.fill;
+  if (o.solid) p.solid = true;
   return p;
 }
 
@@ -219,12 +207,14 @@ function hxBundle(hx: HeatExchangerComponent, shellRadius: number, length: numbe
 }
 
 function box(id: string, componentId: string, material: Material3D, center: Vec3, size: Vec3,
-             o: { wall?: number; color?: ColorSource3D; cutaway?: boolean; showsLevel?: boolean } = {}): BoxPart {
+             o: { wall?: number; openBase?: boolean; color?: ColorSource3D; cutaway?: boolean; showsLevel?: boolean; solid?: boolean } = {}): BoxPart {
   const p: BoxPart = { id, componentId, material, shape: 'box', center, size };
   if (o.wall !== undefined) p.wall = o.wall;
   if (o.color) p.color = o.color;
   if (o.cutaway) p.cutaway = true;
   if (o.showsLevel) p.showsLevel = true;
+  if (o.openBase) p.openBase = true;
+  if (o.solid) p.solid = true;
   return p;
 }
 
@@ -251,13 +241,79 @@ function domedLength(c: PlantComponent, H: number, R: number, top: boolean, bott
 // ---------------------------------------------------------------------------
 
 /**
- * Absolute z of a component's base. Buildings, switchyards and warehouses
- * are drawn from the ground plane up whatever their elevation field says,
- * as both other views draw them.
+ * Absolute z of a component's base (a building's: its cavity floor).
+ * Switchyards and warehouses are drawn from the ground plane up whatever
+ * their elevation field says, as both other views draw them.
  */
 function baseZ(ctx: Ctx, c: PlantComponent): number {
   const G = groundAt(ctx, c.position);
-  return c.type === 'building' || c.type === 'switchyard' || c.type === 'warehouse' ? G : G + getComponentElevation(c);
+  return c.type === 'switchyard' || c.type === 'warehouse' ? G : G + getComponentElevation(c);
+}
+
+/**
+ * A building: its rooms and the concrete between and round them, from the
+ * same division the simulation makes (buildingRooms).
+ *
+ *  - `:shell<suffix>`, one per room: the walls round it over its own clear
+ *    height, coloured by that room's own node and showing its own level. The
+ *    stored width, length, diameter and height are the CLEAR cavity, so the
+ *    walls stand outside it, as the 2.5D view draws them.
+ *  - `:slab1..n` between rooms and `:roof` on top, full width: concrete,
+ *    whatever the rooms hold. A floor given no thickness divides the rooms
+ *    but has no concrete to draw.
+ *  - `:base`: under a cavity raised above grade, the concrete holding it up;
+ *    under one sunk below grade, its basemat (buildScene3D opens the ground
+ *    over it). At grade the ground itself is the floor.
+ *
+ * Everything but the base is cut away together: a building is drawn to show
+ * what stands in it, and plants often put equipment inside one's footprint
+ * without declaring it contained.
+ */
+function addBuilding(ctx: Ctx, b: BuildingComponent, G: number): void {
+  const id = b.id;
+  const { x, y } = b.position;
+  const t = buildingWallThicknessM(b);
+  const { floor, roof } = buildingExtent(b);
+  const plan = buildingEnvelope(b);
+  const slab = (part: string, bottom: number, thickness: number, cutaway: boolean, joint?: Part3D['joint']) => {
+    const o = { cutaway, solid: cutaway };
+    const p = add(ctx, plan.round
+      ? cyl(`${id}:${part}`, id, 'concrete', { x, y, z: G + bottom }, UP, thickness, plan.w / 2, o)
+      : box(`${id}:${part}`, id, 'concrete', { x, y, z: G + bottom + thickness / 2 }, { x: plan.w, y: plan.d, z: thickness }, o), true);
+    if (joint) p.joint = joint;
+  };
+
+  const rooms = buildingRooms({
+    elevation: floor, height: b.height, floors: b.floors, floorThickness: b.floorThickness, label: b.label || id,
+  });
+  for (const room of rooms) {
+    const partId = `${id}:shell${room.suffix}`;
+    // One node per room, named as the factory names it; an undivided
+    // building keeps its own
+    const o = { wall: t, color: flowNode(room.suffix ? `${id}${room.suffix}` : nodeId(b)), cutaway: true, showsLevel: true };
+    const walls = add(ctx, plan.round
+      ? cyl(partId, id, 'concrete', { x, y, z: G + room.bottom }, UP, room.height, plan.w / 2, { ...o, capBase: 'open', capEnd: 'open' })
+      : box(partId, id, 'concrete', { x, y, z: G + (room.bottom + room.top) / 2 }, { x: plan.w, y: plan.d, z: room.height },
+        { ...o, openBase: true }), true);
+    walls.joint = { below: t, above: t };
+    if (room.slabAbove && room.slabAbove.thickness > 0) {
+      slab(`slab${room.index}`, room.top, room.slabAbove.thickness, true, { below: t, above: t });
+    }
+  }
+  slab('roof', roof, t, true, { below: t });
+  // Whole under the walls: where they are cut away its top is in plain sight
+  if (floor > 0) slab('base', 0, floor, false);
+  else if (floor < 0) slab('base', floor - t, t, false);
+}
+
+/** A building's outside plan size: the clear cavity plus the wall each side. */
+function buildingEnvelope(b: BuildingComponent): { round: boolean; w: number; d: number } {
+  const t = buildingWallThicknessM(b);
+  if (b.shape === 'cylinder') {
+    const D = (b.diameter || 40) + 2 * t;
+    return { round: true, w: D, d: D };
+  }
+  return { round: false, w: (b.width || 40) + 2 * t, d: (b.length || 40) + 2 * t };
 }
 
 function addComponent(ctx: Ctx, c: PlantComponent): void {
@@ -549,28 +605,9 @@ function addComponent(ctx: Ctx, c: PlantComponent): void {
       return;
     }
 
-    case 'building': {
-      // Drawn from the ground plane up whatever its elevation field says, as
-      // both other views draw it
-      // A closed shell (walls and a flat roof, the shape both other views
-      // draw and the volume the physics has), always cut away: a building
-      // is drawn to show what stands in it, and plants often put equipment
-      // inside one's footprint without declaring it contained
-      const b = c as BuildingComponent;
-      if (b.shape === 'cylinder') {
-        add(ctx, cyl(`${id}:shell`, id, 'concrete', { x: cx, y: cy, z: G }, UP, b.height, (b.diameter || 40) / 2, {
-          capBase: 'open', capEnd: 'flat', wall: b.wallThickness, color: flowNode(nodeId(c)), cutaway: true,
-          showsLevel: true,
-        }), true);
-      } else {
-        const shell = box(`${id}:shell`, id, 'concrete', { x: cx, y: cy, z: G + b.height / 2 },
-          { x: b.width || 40, y: b.length || 40, z: b.height },
-          { wall: b.wallThickness, color: flowNode(nodeId(c)), cutaway: true, showsLevel: true });
-        shell.roof = true;
-        add(ctx, shell, true);
-      }
+    case 'building':
+      addBuilding(ctx, c as BuildingComponent, G);
       return;
-    }
 
     case 'crossVessel': {
       const cv = c as CrossVesselComponent;
@@ -1038,9 +1075,16 @@ export function buildScene3D(plantState: PlantState): Scene3DModel {
     ground = { flat: { z: 0, x0: bounds.min.x - m, y0: bounds.min.y - m, x1: bounds.max.x + m, y1: bounds.max.y + m } };
   }
   // A pool sunk into the ground is open to the sky: the ground over its
-  // footprint is cut away (the 2.5D view draws it as a cut-away pit)
+  // footprint is cut away (the 2.5D view draws it as a cut-away pit). So is
+  // the ground a building's basement takes the place of
   const holes: NonNullable<Ground3D['holes']> = [];
   for (const c of components) {
+    if (c.type === 'building' && buildingExtent(c).floor < 0) {
+      const e = buildingEnvelope(c);
+      const { x, y } = c.position;
+      holes.push({ x0: x - e.w / 2, y0: y - e.d / 2, x1: x + e.w / 2, y1: y + e.d / 2, ...(e.round ? { round: true as const } : {}) });
+      continue;
+    }
     if (c.type !== 'pool' || !(baseZ(ctx, c) < groundAt(ctx, c.position))) continue;
     const half = ((c as PoolComponent).side || 12) / 2;
     holes.push({ x0: c.position.x - half, y0: c.position.y - half, x1: c.position.x + half, y1: c.position.y + half });
@@ -1110,6 +1154,8 @@ const GEOMETRY_FIELDS = [
   'fillLevel', 'valveType', 'volume', 'isHydraulicOnly', 'simNodeId', 'targetComponentId',
   'fuelForm', 'actualFuelRodCount', 'rodDiameter', 'pebbleCount', 'pebbleDiameter',
   'tubeCount', 'tubeOD', 'tubeLengthFactor',
+  // A building's rooms, and what sizes its wall (buildingWallThicknessM)
+  'floors', 'floorThickness', 'pressureRating', 'steelFraction', 'steelForm', 'material', 'nqa1',
 ] as const;
 
 const terrainSerial = new WeakMap<TerrainSpec, number>();

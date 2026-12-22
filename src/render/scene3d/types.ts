@@ -69,6 +69,20 @@ interface PartBase {
    */
   cutawayWhole?: true;
   /**
+   * With `cutaway`, on a closed upright cylinder or a box with no `wall`:
+   * concrete all the way through (a floor slab), not a shell - the cut
+   * shows its section.
+   */
+  solid?: true;
+  /**
+   * How far in from its outer edge this upright part's lower (`below`) and
+   * upper (`above`) end face stands against another part's concrete (m): a
+   * wall's ends on the slabs it meets, a slab's rim between two walls. The
+   * renderer leaves that much of the face out. It can never be seen, and
+   * drawn, it shows through as dashes along the joint.
+   */
+  joint?: { below?: number; above?: number };
+  /**
    * The part is the vessel its colour node's water stands in (a tank or
    * vessel shell, a heat exchanger's shell, a condenser): its live colour
    * may carry a liquid level (PartColor.liquid), drawn on it as a
@@ -135,12 +149,12 @@ export interface BoxPart extends PartBase {
   /** Turn about +z in radians, counter-clockwise seen from above. Default 0. */
   yaw?: number;
   /**
-   * A box that is walls only: open at the top (a pool, a rectangular
-   * building) with this wall thickness. Omitted = solid.
+   * A box with walls of this thickness and a floor as thick, open at the
+   * top (a pool). Omitted = solid.
    */
   wall?: number;
-  /** With `wall`: closed by a roof slab of the same thickness (a building), not open at the top. */
-  roof?: boolean;
+  /** With `wall`: the four walls only, no floor (a building's room, whose floor and ceiling are parts of their own). */
+  openBase?: true;
 }
 
 /** A round pipe along a polyline, with mitred/elbowed turns: connection runs and pipe components. */
@@ -173,9 +187,12 @@ export interface Ground3D {
   terrain?: TerrainSpec;
   /** With no terrain: the flat ground's z and plan extent. */
   flat?: { z: number; x0: number; y0: number; x1: number; y1: number };
-  /** Plan rectangles where the ground is cut away: what is sunk into it (a pool) is seen from above. */
-  holes?: Array<{ x0: number; y0: number; x1: number; y1: number }>;
+  /** Plan rectangles where the ground is cut away: what is sunk into it (a pool, a basement) is seen from above. */
+  holes?: GroundHole3D[];
 }
+
+/** A plan rectangle, or with `round` the ellipse that fills it. */
+export interface GroundHole3D { x0: number; y0: number; x1: number; y1: number; round?: true }
 
 export interface Scene3DModel {
   parts: Part3D[];

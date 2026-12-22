@@ -71,9 +71,15 @@ function fixtureA(): Scene3DModel {
     { id: 'ring-header', shape: 'cylinder', componentId: 'ring', material: 'steel', cutaway: true,
       base: v(-30, -20, 5.4), axis: UP, length: 0.6, radius: 5.25, capBase: 'open', capEnd: 'open', wall: 0.5 },
     { id: 'ring-held', shape: 'cylinder', componentId: 'ring-held', material: 'steel', base: v(-30, -20, 0), axis: UP, length: 5, radius: 2, capEnd: 'dome' },
-    // Roofed rectangular building, yawed, cut (box section faces), showing a level
-    { id: 'hall', shape: 'box', componentId: 'hall', material: 'concrete', cutaway: true, showsLevel: true, roof: true,
-      center: v(12, 32, 5), size: v(18, 12, 10), wall: 0.6, yaw: 0.3, color: { kind: 'flowNode', nodeId: 'hall' } },
+    // Rectangular building of two rooms, yawed, cut (box section faces): a flooded lower room, a slab, a dry upper one, a roof
+    { id: 'hall', shape: 'box', componentId: 'hall', material: 'concrete', cutaway: true, showsLevel: true, openBase: true,
+      center: v(12, 32, 2.5), size: v(18, 12, 5), wall: 0.6, joint: { below: 0.6, above: 0.6 }, yaw: 0.3, color: { kind: 'flowNode', nodeId: 'hall' } },
+    { id: 'hall-slab', shape: 'box', componentId: 'hall', material: 'concrete', cutaway: true, solid: true,
+      center: v(12, 32, 5.3), size: v(18, 12, 0.6), joint: { below: 0.6, above: 0.6 }, yaw: 0.3 },
+    { id: 'hall-upper', shape: 'box', componentId: 'hall', material: 'concrete', cutaway: true, showsLevel: true, openBase: true,
+      center: v(12, 32, 7.5), size: v(18, 12, 3.8), wall: 0.6, joint: { below: 0.6, above: 0.6 }, yaw: 0.3, color: { kind: 'flowNode', nodeId: 'hall-upper' } },
+    { id: 'hall-roof', shape: 'box', componentId: 'hall', material: 'concrete', cutaway: true, solid: true,
+      center: v(12, 32, 9.7), size: v(18, 12, 0.6), joint: { below: 0.6 }, yaw: 0.3 },
     // Horizontal drum showing a level (its liquid surface is a band closed by half-ellipses), cut
     { id: 'drum', shape: 'cylinder', componentId: 'drum', material: 'steel', cutaway: true, showsLevel: true,
       base: v(-10, -40, 3), axis: v(1, 0, 0), length: 10, radius: 2, capBase: 'dome', capEnd: 'dome', color: { kind: 'flowNode', nodeId: 'drum' } },

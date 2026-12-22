@@ -27,7 +27,9 @@ import { terrainHeightAt } from '../src/simulation/terrain';
 import { buildScene3D, sceneSignature, connectionKey, perpendiculars } from '../src/render/scene3d/scene-model';
 import { partColors } from '../src/render/scene3d/scene-colors';
 import type { Part3D, Vec3, Scene3DModel } from '../src/render/scene3d/types';
-import type { Connection, PlantComponent, PlantState } from '../src/types';
+import { buildingWallThicknessM } from '../src/render/components';
+import { nodeLiquidLevelFraction } from '../src/simulation/operators/control-system';
+import type { BuildingComponent, Connection, PlantComponent, PlantState } from '../src/types';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 
@@ -400,9 +402,10 @@ checkPlant('Spent-fuel pool level, piped (terrain, sunken pool, sea tank)', '../
   const plant = loadPlant('../src/presets/w4loop.json');
   const model = buildScene3D(plant);
   const shells = model.parts.filter(p => p.componentId && plant.components.get(p.componentId)?.type === 'building');
-  check(`every building shell is cut away, opaque and roofed (${shells.length})`, shells.length > 0 && shells.every(p =>
-    p.cutaway === true && p.opacity === undefined &&
-    (p.shape === 'box' ? p.roof === true : p.shape === 'cylinder' && p.capEnd === 'flat' && p.capBase === 'open')));
+  check(`every building part is cut away and opaque (${shells.length})`,
+    shells.length > 0 && shells.every(p => p.cutaway === true && p.opacity === undefined));
+  const unroofed = [...plant.components.values()].filter(c => c.type === 'building' && !shells.some(p => p.id === `${c.id}:roof` && p.solid));
+  check('every building has a roof slab', unroofed.length === 0, unroofed.map(c => c.id).join(', '));
   const sim = createSimulationFromPlant(plant);
   const colours = partColors(buildScene3D(plant), plant, sim);
   const pzr = colours.get('pzr-1:shell');
@@ -411,6 +414,71 @@ checkPlant('Spent-fuel pool level, piped (terrain, sunken pool, sea tank)', '../
   const flagged = model.parts.filter(p => p.showsLevel).map(p => p.id);
   check('vessel shells show levels, pipe runs do not', flagged.includes('pzr-1:shell') &&
     !model.parts.some(p => p.showsLevel && p.shape === 'tube'));
+}
+for (const shape of ['cylinder', 'rectangle'] as const) {
+  console.log(`\nA ${shape} building divided by floors`);
+  // Bottom and top (absolute z) of an upright part
+  const span = (p: Part3D | undefined): [number, number] => p?.shape === 'cylinder' ? [p.base.z, p.base.z + p.length]
+    : p?.shape === 'box' ? [p.center.z - p.size.z / 2, p.center.z + p.size.z / 2] : [NaN, NaN];
+  const spans = (p: Part3D | undefined, z0: number, z1: number) => {
+    const [a, b] = span(p);
+    return Math.abs(a - z0) < 1e-9 && Math.abs(b - z1) < 1e-9;
+  };
+  const make = (elevation: number, floors: number[], floorThickness: number[]) => {
+    const plant = loadPlant('../src/presets/pwr.json');
+    const b = plant.components.get('bui-1') as BuildingComponent;
+    Object.assign(b, { shape, elevation, floors, floorThickness }, shape === 'rectangle' ? { width: 36, length: 30 } : {});
+    return { plant, b };
+  };
+  const { plant, b } = make(0, [10, 30], [1, 2]);
+  const model = buildScene3D(plant);
+  const part = (id: string, m = model) => m.parts.find(p => p.id === `bui-1:${id}`);
+  const t = buildingWallThicknessM(b);
+  check('each room has its own walls over its clear height',
+    spans(part('shell-r1'), 0, 10) && spans(part('shell-r2'), 11, 30) && spans(part('shell-r3'), 32, 45));
+  check('the slabs fill the gaps between rooms, and the roof stands on the top one',
+    spans(part('slab1'), 10, 11) && spans(part('slab2'), 30, 32) && spans(part('roof'), 45, 45 + t));
+  check('slabs are cut solids of plain concrete', ['slab1', 'slab2', 'roof'].every(s => {
+    const p = part(s);
+    return p?.cutaway && p.solid && !p.color && !p.showsLevel && p.material === 'concrete';
+  }));
+  const room = part('shell-r1'), clear = shape === 'cylinder' ? b.diameter! : b.width!;
+  check('the walls stand outside the clear cavity', Math.abs((room?.shape === 'cylinder' ? 2 * room.radius
+    : room?.shape === 'box' ? room.size.x : NaN) - 2 * t - clear) < 1e-9);
+  check('at grade there is no base under it', !part('base'));
+
+  // Each room's colour and level come from its own node: all start part
+  // flooded, then the middle room is dried out and the top one drained to a fifth
+  (b as { fillLevel?: number }).fillLevel = 0.4;
+  const sim = createSimulationFromPlant(plant);
+  const middle = sim.flowNodes.get('bui-1-r2')!, top = sim.flowNodes.get('bui-1-r3')!;
+  middle.fluid = { ...middle.fluid, phase: 'vapor', quality: 1 };
+  top.fluid = { ...top.fluid, gasVolume: 0.8 * top.volume };
+  const colours = partColors(model, plant, sim);
+  check('every room is coloured', [1, 2, 3].every(k => colours.has(`bui-1:shell-r${k}`)));
+  check('each room shows its own node\'s level', [1, 2, 3].every(k => {
+    const l = nodeLiquidLevelFraction(sim.flowNodes.get(`bui-1-r${k}`)!);
+    const shown = colours.get(`bui-1:shell-r${k}`)!.liquid?.fraction;
+    return l > 0 && l < 1 ? shown === l : shown === undefined;
+  }) && colours.get('bui-1:shell-r1')!.liquid!.fraction > colours.get('bui-1:shell-r3')!.liquid!.fraction + 0.05
+    && colours.get('bui-1:shell-r2')!.liquid === undefined,
+    [1, 2, 3].map(k => `${nodeLiquidLevelFraction(sim.flowNodes.get(`bui-1-r${k}`)!)}/${colours.get(`bui-1:shell-r${k}`)!.liquid?.fraction}`).join(' '));
+
+  // Editing the floors has to redraw them
+  const before = sceneSignature(plant);
+  b.floors = [12, 30];
+  const moved = sceneSignature(plant);
+  b.floorThickness = [1, 3];
+  check('moving or thickening a floor changes the signature', before !== moved && moved !== sceneSignature(plant));
+
+  const raised = buildScene3D(make(6, [16], [0]).plant);
+  check('a raised cavity stands at its elevation, on concrete down to grade',
+    spans(part('base', raised), 0, 6) && !part('base', raised)?.cutaway && spans(part('shell-r1', raised), 6, 16));
+  check('a floor of no thickness divides the rooms but draws no slab',
+    spans(part('shell-r2', raised), 16, 51) && !part('slab1', raised));
+  const sunk = buildScene3D(make(-8, [], []).plant);
+  check('a sunk cavity has a basemat under it and the ground opened over it', spans(part('base', sunk), -8 - t, -8) &&
+    spans(part('shell', sunk), -8, 37) && !!sunk.ground.holes?.some(h => !!h.round === (shape === 'cylinder')));
 }
 {
   console.log('\nCutaway: the Xe-100 RCCS standpipe ring and the reactor internals');

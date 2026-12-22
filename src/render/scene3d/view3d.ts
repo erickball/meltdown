@@ -27,8 +27,9 @@
  * the camera passes over a shell's axis. A thick wall (a building, a core
  * barrel: anything with `wall`) would read as two sheets with a gap at the
  * cut, so its two cut faces are real geometry - the wall's section, turned
- * about the axis each frame to lie on the wedge's two faces. An open shell
- * casts no shadow (its roof would black out what it holds). The pieces of a
+ * about the axis each frame to lie on the wedge's two faces; so are a slab's
+ * (`solid`: a building's floors and roof). An open shell or slab casts no
+ * shadow (a roof would black out what stands under it). The pieces of a
  * ring (`cutawayWhole`) are hidden whole instead while their centre is in
  * the wedge. Picking ignores a hit in a shell's wedge.
  *
@@ -80,7 +81,7 @@ import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import type {
-  BoxPart, CylinderPart, Fill3D, Ground3D, Material3D, Part3D, PartColor, Scene3DModel,
+  BoxPart, CylinderPart, Fill3D, Ground3D, GroundHole3D, Material3D, Part3D, PartColor, Scene3DModel,
   SurfacePart, TubePart, Vec3,
 } from './types';
 import type { TerrainSpec } from '../../terrain-types';
@@ -331,12 +332,14 @@ function cylinderGeometry(p: CylinderPart): CylinderBuild {
 
   // Outer surface, walked base -> end (normals outward)
   const strips: ProfilePoint[][] = [];
-  if (capBase === 'flat') strips.push(line(0, 0, R0, 0, false));
+  const jBase = p.joint?.below ?? 0, jEnd = p.joint?.above ?? 0;   // what is buried in a joint is not drawn
+  if (capBase === 'flat') strips.push(line(0, 0, R0 - (hollow ? 0 : jBase), 0, false));
   else if (capBase === 'dome') strips.push(domeStrip(R0, R0, 0, -1, false, true));
   strips.push(line(R0, 0, R1, L, false));
-  if (capEnd === 'flat') strips.push(line(R1, L, 0, L, false));
+  if (capEnd === 'flat') strips.push(line(R1 - (hollow ? 0 : jEnd), L, 0, L, false));
   else if (capEnd === 'dome') strips.push(domeStrip(R1, R1, L, 1, true, true));
   const innerFrom = strips.length;
+  const rims = new Set<number>();
 
   if (hollow) {
     const w = p.wall!;
@@ -352,7 +355,7 @@ function cylinderGeometry(p: CylinderPart): CylinderBuild {
     // an inner floor (flat) or inner head (dome) set in by the wall.
     const rAt = (h: number) => r0 + (r1 - r0) * (L > 0 ? h / L : 0);
     let hTop = L, hBottom = 0;
-    if (capEnd === 'open') strips.push(line(R1, L, r1, L, false));
+    if (capEnd === 'open') { if (jEnd < w) { rims.add(strips.length); strips.push(line(R1 - jEnd, L, r1, L, false)); } }
     else if (capEnd === 'flat') hTop = L - w;
     if (capBase === 'flat') hBottom = w;
     if (!(hTop > hBottom)) throw new Error(`View3D: cylinder ${p.id} wall ${w} m leaves no inside (length ${L})`);
@@ -361,12 +364,11 @@ function cylinderGeometry(p: CylinderPart): CylinderBuild {
     strips.push(line(rAt(hTop), hTop, rAt(hBottom), hBottom, false));
     if (capBase === 'flat') strips.push(line(rAt(hBottom), hBottom, 0, hBottom, false));
     else if (capBase === 'dome') strips.push(domeStrip(r0, R0 - 2 * w, 0, -1, true, false));
-    if (capBase === 'open') strips.push(line(r0, 0, R0, 0, false));
+    if (capBase === 'open' && jBase < w) { rims.add(strips.length); strips.push(line(r0, 0, R0 - jBase, 0, false)); }
   }
 
   // The inner skin faces what the shell holds; the rims across open ends are wall
-  const insideStrip = strips.map((_, k) => k >= innerFrom
-    && !(capEnd === 'open' && k === innerFrom) && !(capBase === 'open' && k === strips.length - 1));
+  const insideStrip = strips.map((_, k) => k >= innerFrom && !rims.has(k));
   const g = revolve(strips, CYL_SEGMENTS, insideStrip);
   const axis = unitThree(p.axis, `cylinder ${p.id} axis`);
   g.applyQuaternion(new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 1, 0), axis));
@@ -503,8 +505,8 @@ function liquidSection(part: Part3D, cyl: CylinderBuild | null): { n: number; at
   if (part.shape === 'box') {
     const w = part.wall ?? 0;
     const hx = part.size.x / 2 - w, hy = part.size.y / 2 - w;
-    const z0 = part.center.z - part.size.z / 2 + w;
-    const z1 = part.center.z + part.size.z / 2 - (part.roof ? w : 0);
+    const z0 = part.center.z - part.size.z / 2 + (part.openBase ? 0 : w);
+    const z1 = part.center.z + part.size.z / 2;
     const yaw = part.yaw ?? 0;
     const c = Math.cos(yaw), s = Math.sin(yaw);
     const corners = [[-hx, -hy], [hx, -hy], [hx, hy], [-hx, hy]].map(([lx, ly]) => {
@@ -516,6 +518,19 @@ function liquidSection(part: Part3D, cyl: CylinderBuild | null): { n: number; at
   return null;
 }
 
+/** Take the lower and/or upper face off a box geometry (three's axes: the faces across y). */
+function dropEnds(g: THREE.BufferGeometry, lower: boolean, upper: boolean): void {
+  if (!lower && !upper) return;
+  const idx = g.getIndex()!, nrm = g.getAttribute('normal');
+  const keep: number[] = [];
+  for (let i = 0; i < idx.count; i += 3) {
+    const ny = nrm.getY(idx.getX(i));
+    if ((lower && ny < -0.5) || (upper && ny > 0.5)) continue;
+    keep.push(idx.getX(i), idx.getX(i + 1), idx.getX(i + 2));
+  }
+  g.setIndex(keep);
+}
+
 function boxGeometry(p: BoxPart): THREE.BufferGeometry {
   checkFinite(p.center, `box ${p.id} center`);
   const sx = p.size.x, sy = p.size.y, sz = p.size.z;
@@ -523,24 +538,29 @@ function boxGeometry(p: BoxPart): THREE.BufferGeometry {
   let g: THREE.BufferGeometry;
   if (p.wall !== undefined) {
     const w = p.wall;
-    const slabs = p.roof ? 2 : 1;
-    if (!(w > 0) || 2 * w >= sx || 2 * w >= sy || slabs * w >= sz) {
+    const floor = p.openBase ? 0 : w;
+    if (!(w > 0) || 2 * w >= sx || 2 * w >= sy || floor >= sz) {
       throw new Error(`View3D: box ${p.id} wall ${w} m does not fit its size ${JSON.stringify(p.size)}`);
     }
-    // Floor slab (and roof slab), two full-length walls along x, two inset walls along y, the walls
-    // standing between the slabs. Built in model (x, y, z) about the centre.
-    const wallH = sz - slabs * w;
-    const wallZ = p.roof ? 0 : w / 2;
+    // Two full-length walls along x, two inset walls along y, standing on the floor slab if there is
+    // one. Built in model (x, y, z) about the centre.
+    const wallH = sz - floor;
+    const wallZ = floor / 2;
     const pieces: Array<[number, number, number, number, number, number]> = [
-      [0, 0, -sz / 2 + w / 2, sx, sy, w],
       [0, sy / 2 - w / 2, wallZ, sx, w, wallH],
       [0, -sy / 2 + w / 2, wallZ, sx, w, wallH],
       [sx / 2 - w / 2, 0, wallZ, w, sy - 2 * w, wallH],
       [-sx / 2 + w / 2, 0, wallZ, w, sy - 2 * w, wallH],
     ];
-    if (p.roof) pieces.push([0, 0, sz / 2 - w / 2, sx, sy, w]);
+    if (floor > 0) pieces.push([0, 0, -sz / 2 + floor / 2, sx, sy, floor]);
+    // Walls whose ends are buried in a joint are drawn without them
+    const { below = 0, above = 0 } = p.joint ?? {};
+    if ((below > 0 && (floor > 0 || below < w)) || (above > 0 && above < w)) {
+      throw new Error(`View3D: box ${p.id} joint ${JSON.stringify(p.joint)} is not the full thickness of its ${w} m walls`);
+    }
     const geoms = pieces.map(([cx, cy, cz, bx, by, bz]) => {
       const b = new THREE.BoxGeometry(bx, bz, by);
+      dropEnds(b, below > 0, above > 0);
       b.translate(cx, cz, -cy);
       return b;
     });
@@ -558,6 +578,21 @@ function boxGeometry(p: BoxPart): THREE.BufferGeometry {
     g.setAttribute(INSIDE_ATTR, new THREE.Float32BufferAttribute(inside, 1));
   } else {
     g = new THREE.BoxGeometry(sx, sz, sy);
+    const { below = 0, above = 0 } = p.joint ?? {};
+    if (below > 0 || above > 0) {
+      // An end face in a joint is only drawn inside it
+      dropEnds(g, below > 0, above > 0);
+      const geoms = [g];
+      for (const [inset, up] of [[below, -1], [above, 1]] as const) {
+        if (!(inset > 0)) continue;
+        if (2 * inset >= Math.min(sx, sy)) throw new Error(`View3D: box ${p.id} joint ${inset} m leaves nothing of its face`);
+        const f = new THREE.PlaneGeometry(sx - 2 * inset, sy - 2 * inset);
+        f.rotateX(-up * Math.PI / 2);
+        f.translate(0, up * sz / 2, 0);
+        geoms.push(f);
+      }
+      g = merge(geoms, `box ${p.id}`);
+    }
   }
   g.rotateY(p.yaw ?? 0);
   g.translate(...toThree(p.center).toArray());
@@ -744,7 +779,7 @@ function terrainMesh(spec: TerrainSpec, reach: number): THREE.Mesh {
  * are discarded, so a pool sunk into the ground is open to the sky with
  * exactly its own outline, whatever the terrain's cell size.
  */
-function installHoleShader(mat: THREE.Material, holes: Array<{ x0: number; y0: number; x1: number; y1: number }>): void {
+function installHoleShader(mat: THREE.Material, holes: GroundHole3D[]): void {
   // In three's axes a plan rectangle is x in [x0, x1], z in [-y1, -y0]
   const rects = holes.map(h => {
     if (![h.x0, h.y0, h.x1, h.y1].every(Number.isFinite) || !(h.x1 > h.x0) || !(h.y1 > h.y0)) {
@@ -752,15 +787,17 @@ function installHoleShader(mat: THREE.Material, holes: Array<{ x0: number; y0: n
     }
     return new THREE.Vector4(h.x0, -h.y1, h.x1, -h.y0);
   });
+  const round = holes.map(h => h.round ? 1 : 0);
   const n = rects.length;
   mat.onBeforeCompile = (shader) => {
     shader.uniforms.uHoles = { value: rects };
+    shader.uniforms.uHoleRound = { value: round };
     shader.vertexShader = shader.vertexShader
       .replace('#include <common>', '#include <common>\nvarying vec2 vHolePlan;')
       .replace('#include <project_vertex>', '#include <project_vertex>\nvHolePlan = (modelMatrix * vec4(transformed, 1.0)).xz;');
     shader.fragmentShader = shader.fragmentShader
-      .replace('#include <common>', `#include <common>\nuniform vec4 uHoles[${n}];\nvarying vec2 vHolePlan;`)
-      .replace('void main() {', `void main() {\n  for (int i = 0; i < ${n}; i++) {\n    vec4 h = uHoles[i];\n    if (vHolePlan.x > h.x && vHolePlan.x < h.z && vHolePlan.y > h.y && vHolePlan.y < h.w) discard;\n  }`);
+      .replace('#include <common>', `#include <common>\nuniform vec4 uHoles[${n}];\nuniform float uHoleRound[${n}];\nvarying vec2 vHolePlan;`)
+      .replace('void main() {', `void main() {\n  for (int i = 0; i < ${n}; i++) {\n    vec4 h = uHoles[i];\n    vec2 q = abs(2.0 * vHolePlan - h.xy - h.zw) / (h.zw - h.xy);\n    if (uHoleRound[i] > 0.5 ? dot(q, q) < 1.0 : max(q.x, q.y) < 1.0) discard;\n  }`);
   };
   mat.customProgramCacheKey = () => `scene3d-holes-${n}`;
 }
@@ -793,7 +830,7 @@ interface CutRecord {
   axis: THREE.Vector2;
   /** A part hidden whole: its own centre (three x, z), tested against the wedge. Otherwise cut per fragment. */
   wholeAt?: THREE.Vector2;
-  /** A thick wall's two section faces (one per side of the wedge), turned about the axis each frame. */
+  /** A thick wall's or a slab's two section faces (one per side of the wedge), turned about the axis each frame. */
   faces: Array<{ mesh: THREE.Mesh; side: 1 | -1; reshape?: (dx: number, dz: number) => void }>;
   faceMaterial?: THREE.MeshStandardMaterial;
 }
@@ -1621,8 +1658,11 @@ export class View3D {
     }
     const mat = new THREE.MeshStandardMaterial({
       color: rest, roughness: look.roughness, metalness: look.metalness,
-      // A cut shell is seen from inside through its wedge
-      side: open || translucent || perFragmentCut ? THREE.DoubleSide : THREE.FrontSide,
+      // A thin cut shell is seen from inside through its wedge. A thick wall
+      // or a slab is not - its section faces close the cut - and drawing its
+      // backs would let them show as dashes along the seams between a
+      // building's walls and slabs
+      side: open || translucent || (perFragmentCut && !cut!.faces.length) ? THREE.DoubleSide : THREE.FrontSide,
       transparent: translucent, opacity, depthWrite: !translucent,
     });
     const fill = part.shape === 'cylinder' && part.fill ? { spec: part.fill, uniforms: fillUniforms(part, part.fill) } : undefined;
@@ -1653,7 +1693,7 @@ export class View3D {
     return rec;
   }
 
-  /** How a cut part is cut: the wedge's axis and, for a thick upright wall, its section faces. */
+  /** How a cut part is cut: the wedge's axis and, for a thick upright wall or a slab, its section faces. */
   private cutRecord(part: Part3D, cyl: CylinderBuild | null): CutRecord {
     let centre: Vec3;
     if (part.shape === 'cylinder') {
@@ -1682,22 +1722,25 @@ export class View3D {
       });
       return rec.faceMaterial;
     };
-    if (part.shape === 'cylinder' && cyl?.hollow && isUp(part.axis) && !part.cutawayCentre) {
-      // Upright thick wall: its section, turned onto each face of the wedge
+    if (part.solid && (part.cutawayCentre || (part.shape === 'cylinder' ? !isUp(part.axis) || cyl?.hollow || cyl?.open : part.wall !== undefined))) {
+      throw new Error(`View3D: part ${part.id} is a cut solid, but not a closed upright cylinder or a plain box cut about its own centre`);
+    }
+    if (part.shape === 'cylinder' && (cyl?.hollow || part.solid) && cyl && isUp(part.axis) && !part.cutawayCentre) {
+      // Upright thick wall or slab: its section, turned onto each face of the wedge
       const g = wallSectionGeometry(cyl.strips, `cylinder ${part.id}`);
       for (const side of [1, -1] as const) {
         const m = new THREE.Mesh(side === 1 ? g : g.clone(), faceMat());
         m.position.copy(toThree(part.base));
         rec.faces.push({ mesh: m, side });
       }
-    } else if (part.shape === 'box' && part.wall !== undefined && !part.cutawayCentre) {
-      // Walled box: where each face of the wedge leaves the inner and outer
+    } else if (part.shape === 'box' && (part.wall !== undefined || part.solid) && !part.cutawayCentre) {
+      // Walled box or slab: where each face of the wedge leaves the inner and outer
       // walls depends on its direction, so the section is redrawn as it turns
       const w = part.wall, hz = part.size.z / 2;
+      const floor = w === undefined || part.openBase ? 0 : w;
       const hx = part.size.x / 2, hy = part.size.y / 2;
       const yaw = part.yaw ?? 0;
-      const roof = !!part.roof;
-      const quads = roof ? 3 : 2;
+      const quads = floor > 0 ? 2 : 1;
       for (const side of [1, -1] as const) {
         const g = new THREE.BufferGeometry();
         const pos = new THREE.Float32BufferAttribute(new Float32Array(quads * 4 * 3), 3);
@@ -1719,12 +1762,11 @@ export class View3D {
           const ly = -Math.sin(yaw) * mx + Math.cos(yaw) * my;
           const reach = (ax: number, ay: number) => Math.min(
             Math.abs(lx) > 1e-12 ? ax / Math.abs(lx) : Infinity, Math.abs(ly) > 1e-12 ? ay / Math.abs(ly) : Infinity);
-          const tOut = reach(hx, hy), tIn = reach(hx - w, hy - w);
+          const tOut = reach(hx, hy), tIn = w === undefined ? 0 : reach(hx - w, hy - w);
           const rects: Array<[number, number, number, number]> = [
-            [0, tOut, -hz, -hz + w],                       // floor slab
-            [tIn, tOut, -hz + w, roof ? hz - w : hz],      // wall
+            [tIn, tOut, -hz + floor, hz],                  // wall, or the slab right through
           ];
-          if (roof) rects.push([0, tOut, hz - w, hz]);     // roof slab
+          if (floor > 0) rects.push([0, tOut, -hz, -hz + floor]);
           let k = 0;
           for (const [t0, t1, z0, z1] of rects) {
             for (const [t, z] of [[t0, z0], [t1, z0], [t1, z1], [t0, z1]]) pos.setXYZ(k++, t, z, 0);

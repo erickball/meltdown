@@ -15,7 +15,7 @@
 import type { BuildingComponent, PlantComponent, PlantState } from '../../types';
 import { PlanRect, componentFootprint, footprintRect, isGroundLayerComponent } from '../grid-geometry';
 import { getComponentElevation } from '../isometric';
-import { getComponentVisualHeight } from '../components';
+import { getComponentVisualHeight, buildingExtent } from '../components';
 
 export interface Foundation {
   rect: PlanRect;
@@ -42,7 +42,10 @@ export function foundationsFor(plantState: PlantState, components: PlantComponen
   }
   const buildings = components.filter(c => c.type === 'building') as BuildingComponent[];
   const inWall = (r: PlanRect, base: number): boolean => buildings.some(b => {
-    if (base > b.height) return false;
+    // `base` is absolute, so the wall it can be carried by reaches from the
+    // building's own elevation up (buildingExtent)
+    const extent = buildingExtent(b);
+    if (base > extent.roof || base < extent.bottom) return false;
     const t = b.wallThickness;
     if (b.shape === 'cylinder') {
       const R = (b.diameter || 40) / 2;

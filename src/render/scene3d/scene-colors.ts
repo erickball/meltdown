@@ -19,7 +19,7 @@
  * With no simulation (construction mode) the component's own display fluid
  * and temperatures are used, as the 2.5D view does then.
  */
-import type { Fluid, PlantComponent, PlantState, ReactorVesselComponent } from '../../types';
+import type { BuildingComponent, Fluid, PlantComponent, PlantState, ReactorVesselComponent } from '../../types';
 import type { SimulationState, FlowConnection, FlowNode } from '../../simulation';
 import { getFluidColor, getFuelColor, getFuelSurfaceColor, COLORS } from '../colors';
 import { hotRunBody, incandescentIntensity, parseColor } from '../incandescence';
@@ -76,6 +76,15 @@ function displayFluid(c: PlantComponent, nodeId: string): Fluid | undefined {
     const m = /-tube-b(\d+)$/.exec(nodeId);
     if (m) return (r.bundleFluids as Fluid[] | undefined)?.[Number(m[1]) - 1] ?? r.primaryFluid as Fluid | undefined;
     return r.primaryFluid as Fluid | undefined;
+  }
+  if (c.type === 'building') {
+    // A divided building's rooms each have their own fluid once it has run;
+    // before that (or if the floors changed since) all show the building's
+    // own, as the 2.5D view draws them (renderBuildingInterior)
+    const m = /-r(\d+)$/.exec(nodeId);
+    const rooms = r.roomFluids as Fluid[] | undefined;
+    if (m && nodeId !== c.id && rooms?.length === ((c as BuildingComponent).floors?.length ?? 0) + 1) return rooms[Number(m[1]) - 1];
+    return c.fluid;
   }
   if (c.type === 'crossVessel' && nodeId.endsWith('-annulus')) return (r.annulusFluid ?? c.fluid) as Fluid | undefined;
   if (c.type === 'turbine-generator' || c.type === 'turbine-driven-pump') return (r.inletFluid ?? c.fluid) as Fluid | undefined;
@@ -185,11 +194,12 @@ function surfaceHeight(part: SurfacePart, comp: PlantComponent | undefined, node
 /**
  * Liquid level (fraction of the height) a component shows while it is being
  * designed: its own fill level for its main node (what the 2.5D view draws
- * then), else what its display fluid's phase says.
+ * then), else what its display fluid's phase says. A building's fill level
+ * is every room's: the factory starts them all at it.
  */
 function designLevel(c: PlantComponent, nodeId: string, fluid: Fluid): number {
   const fill = (c as { fillLevel?: number }).fillLevel;
-  if (fill !== undefined && nodeId === (c.simNodeId || c.id)) return fill;
+  if (fill !== undefined && (c.type === 'building' || nodeId === (c.simNodeId || c.id))) return fill;
   if (fluid.phase === 'liquid') return 1;
   if (fluid.phase === 'vapor') return 0;
   return getLiquidFraction({}, fluid, false);
