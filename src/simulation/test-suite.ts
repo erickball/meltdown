@@ -4220,16 +4220,20 @@ test('a stroke limit does not swallow the integral', () => {
   const op = new ControlSystemOperator();
   let { state } = pumpLoopRig({ speed: 0.6, flow: 60, suctionP: 20e5, sinkP: 165e5,
     sink: 'boiler', setpoint: 62 });
-  state.components.controllers.get('ctl-p')!.gains = { kp: 1, ki: 0.001 };
-  for (let i = 0; i < 40; i++) {
+  state.components.controllers.get('ctl-p')!.gains = { kp: 0.2, ki: 0.02 };
+  // Ends on the same half of the ring it began on, so the proportional part
+  // is the same at both ends and the difference is the integral alone.
+  for (let i = 0; i <= 40; i++) {
     state.time = i * 0.25;
-    for (const c of state.flowConnections) c.massFlowRate = i % 2 ? 61 : 59;   // mean error +2 kg/s
+    for (const c of state.flowConnections) c.massFlowRate = i % 2 ? 62.9 : 60.9;   // mean error +0.1 kg/s
     state = op.applyConstraints(state, 0.25)!;
   }
-  const out = state.components.controllers.get('ctl-p')!.lastOutput;
-  // 40 scans of ki*e*dt = 0.001 * 2 * 0.25 each
-  assert(out > 0.6 + 0.5 * 40 * 0.001 * 2 * 0.25,
-    `the mean error must move the command, got ${out.toFixed(4)} from 0.6000`);
+  const integral = state.components.controllers.get('ctl-p')!.integral!;
+  // It starts where it balances the first scan's kick, then gains ki*e*dt at
+  // the mean error over 40 scans, plus the one extra scan at +1.1.
+  const started = 0.6 - 0.2 * 1.1;
+  assertClose(integral - started, 0.02 * 0.25 * (40 * 0.1 + 1.1), 1e-9,
+    'every scan of the standing error must reach the integral');
 });
 
 test('a spike too fast for the stroke limit leaves the command where it was', () => {
@@ -4251,6 +4255,47 @@ test('a spike too fast for the stroke limit leaves the command where it was', ()
   }
   const out = state.components.controllers.get('ctl-p')!.lastOutput;
   assertClose(out, 0.6, 1e-9, `ten spikes that each came back must net nothing, got ${out.toFixed(4)} from 0.6000`);
+});
+
+test('an excursion into the end stop leaves the command where it was', () => {
+  // The error climbs far past what the band has room for and comes back,
+  // ringing all the while. At the stop the upward half of each ring has
+  // nowhere to go; if the downward half still counted, the pump would come
+  // back slower than it left.
+  const op = new ControlSystemOperator();
+  let { state } = pumpLoopRig({ speed: 0.9, flow: 60, suctionP: 20e5, sinkP: 165e5,
+    sink: 'boiler', setpoint: 60 });
+  state.components.controllers.get('ctl-p')!.gains = { kp: 0.01, ki: 0 };
+  const { max } = state.components.controllers.get('ctl-p')!.actuator;
+  let highest = 0;
+  for (let i = 0; i <= 160; i++) {
+    const climb = 40 * Math.min(i, 150 - i, 30) / 30;   // up over 30 scans, held, down again
+    state.time = i * 0.25;
+    for (const c of state.flowConnections) c.massFlowRate = 60 - (i >= 150 ? 0 : climb + (i % 2 && climb > 5 ? 4 : 0));
+    state = op.applyConstraints(state, 0.25)!;
+    highest = Math.max(highest, state.components.controllers.get('ctl-p')!.lastOutput);
+  }
+  assertClose(highest, max, 1e-9, 'the pump should have reached its upper limit');
+  const out = state.components.controllers.get('ctl-p')!.lastOutput;
+  assertClose(out, 0.9, 1e-9, `the error is back at zero, so must the command be: got ${out.toFixed(4)} from 0.9000`);
+});
+
+test('a gain that differs on the way up and the way down nets nothing over a cycle', () => {
+  // The auto gains follow the plant, so a pressure spike is climbed at one
+  // gain and descended at another. A proportional-only loop whose error is
+  // back at zero must be back where it began, whatever the gain did between.
+  const op = new ControlSystemOperator();
+  let { state } = pumpLoopRig({ speed: 0.6, flow: 60, suctionP: 20e5, sinkP: 165e5,
+    sink: 'boiler', setpoint: 60 });
+  for (let i = 0; i <= 100; i++) {   // ten triangles of 4 kg/s, ending on the setpoint
+    const phase = i % 10;
+    state.time = i * 0.25;
+    state.components.controllers.get('ctl-p')!.gains = { kp: phase >= 1 && phase <= 5 ? 0.005 : 0.01, ki: 0 };
+    for (const c of state.flowConnections) c.massFlowRate = 60 - 0.8 * (phase <= 5 ? phase : 10 - phase);
+    state = op.applyConstraints(state, 0.25)!;
+  }
+  const out = state.components.controllers.get('ctl-p')!.lastOutput;
+  assertClose(out, 0.6, 1e-9, `ten cycles back to zero error must net nothing, got ${out.toFixed(4)} from 0.6000`);
 });
 
 test('anything that displays a controller can survive an expression', () => {

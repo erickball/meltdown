@@ -3,7 +3,7 @@
  *
  * Executes every ACCEPTED solver step (finalOnly), like a plant DCS scanning
  * its loops: read sensor, derive gains from the current plant state, take one
- * velocity-form PI step, rate-limit and clamp, write the actuator.
+ * PI step, rate-limit and clamp, write the actuator.
  *
  * DESIGN NOTES
  *
@@ -16,9 +16,16 @@
  *   re-evaluated every step, the controller is continuously gain-scheduled
  *   to the operating point.
  *
- * - Velocity form (Δu = Kp·Δe + Ki·e·dt): output clamping gives inherent
- *   anti-windup, and switching auto/manual or retuning is bumpless - there
- *   is no integrator state to initialize, only lastOutput/lastError.
+ * - Position form (u = Kp·e + I, dI = Ki·e·dt), with the integral stored. The
+ *   velocity form (Δu = Kp·Δe + Ki·e·dt) stores nothing but the last output,
+ *   so its proportional part exists only as a running sum of changes, and
+ *   anything that loses one change and not its opposite - a stroke limit, an
+ *   end stop, a gain that moved in between - walks the output away for good.
+ *   Here the proportional part is always exactly Kp·e. The integral is the
+ *   loop's estimate of the STEADY output, so it is held inside the actuator's
+ *   band, which is all the anti-windup there is. It is set from the output on
+ *   the first automatic scan, so starting and leaving manual are bumpless
+ *   unless the error found there asks for more than the band can balance.
  *
  * - Controllers are devices, not physics: rate limits, saturation, and the
  *   rod-controller deadband are properties of real hardware and are allowed
@@ -92,11 +99,9 @@ const ROD_BANDS: Record<string, { band: number; deadband: number }> = {
 export class ControlSystemOperator implements ConstraintOperator {
   name = 'ControlSystem';
   /**
-   * ACCEPTED states only, not candidates. A PI in velocity form carries its
-   * integral in lastOutput and differentiates against lastError, so stepping
-   * it on a candidate that is then rejected rewinds both - and the next
-   * attempt measures its increment against an error from the discarded
-   * branch. In a plant that rejects four steps in five (the Xe-100 does), a
+   * ACCEPTED states only, not candidates. A PI carries its integral
+   * from scan to scan, so stepping it on a candidate that is then rejected
+   * rewinds it. In a plant that rejects four steps in five (the Xe-100 does), a
    * loop asked to raise its output against a sustained +20 kg/s error simply
    * sat there while its computed output oscillated around it. A real DCS
    * scans the plant state it actually has, which is this one.
@@ -140,15 +145,9 @@ export class ControlSystemOperator implements ConstraintOperator {
 
     if (controllers) {
       for (const [, ctl] of newState.components.controllers) {
-        // A loop SCANS - it does not run at solver cadence. The velocity form
-        // increments by kp*(error - lastError), which measures the change
-        // since the last update, so running it every accepted step makes that
-        // term the step-to-step JITTER of the measurement. The solver takes
-        // hundreds of steps a second in a lively plant, so that noise walks
-        // the output around by kp*sigma*sqrt(N) while the integral, which
-        // grows as ki*error*t, is left orders of magnitude behind: the
-        // Xe-100's feed loop sat still against a sustained +20 kg/s error
-        // because the P term was re-rolling the dice 100 times a second.
+        // A loop SCANS - it does not run at solver cadence. The solver takes
+        // hundreds of steps a second in a lively plant, and a loop run at
+        // that rate chases the step-to-step JITTER of its measurement.
         //
         // Real DCS loops scan on a fixed period for exactly this reason, and
         // the lambda tuning below is already written in seconds against one.
@@ -344,49 +343,35 @@ export class ControlSystemOperator implements ConstraintOperator {
         ctl.lastAutoGains = { kp, ki };
       }
 
-      // Velocity-form PI increment, its two parts kept apart (see below)
-      let duFast = kp * (error - ctl.lastError);
-      const duIntegral = ki * error * dt;
+      // The first automatic scan takes the actuator as it finds it.
+      const proportional = kp * error;
+      let integral = ctl.integral ?? ctl.lastOutput - proportional;
 
       // Feedforward (three-element): follow changes in the measured
-      // feedforward flow, converted to actuator units. Velocity form needs
-      // only the CHANGE in feedforward, so an imperfect gA cancels out at
-      // steady state (the PI trim owns the DC value).
+      // feedforward flow, converted to actuator units. Only the CHANGE is
+      // used, so an imperfect gA cancels out at steady state (the PI trim
+      // owns the DC value).
       if (ctl.feedforward) {
         const ff = this.readConnectionFlow(state, ctl.feedforward.targetId, ctl.id);
-        const lastFf = ctl.lastFeedforward ?? ff;
-        duFast += (ff - lastFf) / gA;
+        integral += (ff - (ctl.lastFeedforward ?? ff)) / gA;
         ctl.lastFeedforward = ff;
       }
 
-      // Each part is held to one scan's stroke SEPARATELY. The velocity form
-      // keeps its integral in the command itself, so a single limit on the
-      // sum throws the integral away whenever the proportional kick alone
-      // reaches the limit: a loop ringing between +stroke and -stroke nets
-      // zero per pair of scans however large its standing error, and never
-      // corrects it (the Xe-100 feed loop sat 1.5 kg/s off its trim for an
-      // hour this way). What stops the command running away from a device
-      // that cannot keep up is the limit against the device's ACTUAL
-      // position: it may lead by two scans of stroke and no more.
-      //
-      // What the fast part could not spend is OWED to the next scan, never
-      // dropped. It is a change, not a demand: the increments of a pressure
-      // spike sum to nothing once the spike has passed, and only if all of
-      // them are counted. Dropping the excess made the limiter a ratchet -
-      // a boiler whose pressure jumps 6 bar in one scan and sinks back over
-      // ten had the rise cut to one stroke and the fall counted whole, so
-      // every spike moved the valve the wrong way. On the Xe-100 that beat
-      // the integral better than two to one: the governor walked from 0.22
-      // to 0.07 with steam pressure 16 bar ABOVE its setpoint, and stayed
-      // there with half the steam going round the turbine.
+      // What the loop can have by the next scan: its own band, and no more
+      // than two scans of stroke from where the device actually is.
       const stroke = ctl.actuator.rateLimit * dt;
-      const within = (x: number) => Math.max(-stroke, Math.min(stroke, x));
       const actual = ctl.actual ?? ctl.lastOutput;
-      const fastDue = duFast + (ctl.fastOwed ?? 0);
-      const fastMove = within(fastDue);
-      ctl.fastOwed = fastDue - fastMove;
-      output = ctl.lastOutput + fastMove + within(duIntegral);
-      output = Math.max(actual - 2 * stroke, Math.min(actual + 2 * stroke, output));
+      const lowest = Math.max(ctl.actuator.min, actual - 2 * stroke);
+      const highest = Math.min(ctl.actuator.max, actual + 2 * stroke);
+
+      // The integral moves at most one stroke a scan and stays in the band.
+      // The stroke limit on the COMMAND is no reason to hold it: a ringing
+      // proportional part hits that limit in one direction more than the
+      // other, and an integral that skipped those scans would drift.
+      integral += Math.max(-stroke, Math.min(stroke, ki * error * dt));
+      integral = Math.max(ctl.actuator.min, Math.min(ctl.actuator.max, integral));
+      ctl.integral = integral;
+      output = Math.max(lowest, Math.min(highest, proportional + integral));
     }
 
     // Manual: at most one scan's worth of stroke toward the operator's
@@ -395,7 +380,7 @@ export class ControlSystemOperator implements ConstraintOperator {
     // the plant sees a continuous stroke, never a jump.
     if (ctl.mode === 'manual') {
       const maxStep = ctl.actuator.rateLimit * dt;
-      ctl.fastOwed = 0;   // the operator has the device; nothing is owed to the loop
+      ctl.integral = undefined;   // the operator has the device; auto starts afresh from it
       output = Math.max(ctl.lastOutput - maxStep, Math.min(ctl.lastOutput + maxStep, output));
     }
     // actuator.min/max is the LOOP's authority band - how far the controller

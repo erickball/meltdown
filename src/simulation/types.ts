@@ -1632,9 +1632,11 @@ export interface ControllerState {
    *  the plant sees ever jumps. Undefined until the first step (then the
    *  command). Not used by rod controllers. */
   actual?: number;
-  /** previous feedforward measurement (velocity-form feedforward) */
+  /** previous feedforward measurement (feedforward acts on its change) */
   lastFeedforward?: number;
-  fastOwed?: number;          // Proportional/feedforward move the rate limit has not let through yet (output units)
+  /** integral part of the command (output units); undefined until the first
+   *  automatic scan and while in manual */
+  integral?: number;
   /** auxiliary memory (rod controller: previous reactor power for the
    *  withdrawal-inhibit period estimate) */
   lastAux?: number;

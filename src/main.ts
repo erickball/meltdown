@@ -898,7 +898,7 @@ function init() {
 
   // Rod controller manual/auto toggle: flips every control-rods PID
   // controller between auto and manual. Bumpless in both directions (the
-  // velocity-form controller has no integrator state to wind up).
+  // loop sets its integral from the output it finds).
   const rodModeBtn = document.getElementById('rod-mode-btn') as HTMLButtonElement;
   if (rodModeBtn) {
     rodModeBtn.addEventListener('click', () => {

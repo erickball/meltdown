@@ -276,7 +276,7 @@ export class OperatorActionsPanel {
     }
 
     panel.querySelector('[data-op="ctl-toggle"]')?.addEventListener('click', () => {
-      // control room: instant, bumpless (velocity-form controllers)
+      // control room: instant, bumpless (auto starts from the output it finds)
       this.host.applyToSim((s) => {
         const c = s.components.controllers?.get(id);
         if (!c) return;
