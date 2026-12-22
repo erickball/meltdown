@@ -3804,6 +3804,16 @@ test('a trace of steam too thin to have a frost point leaves the wall dry', () =
   }
 });
 
+test('supercritical steam does not condense on a wall above the critical point', () => {
+  // There is no saturation pressure at 700 K; the accessor stays at the
+  // critical pressure, which 250 bar of steam exceeds.
+  const P = 250e5, T = 800;
+  const total = fillMoles(P, T);
+  const { node, state } = gasSpace({ steamMoles: total, ncgMoles: 0, T, P });
+  assertClose(vaporWallHeatTransfer(node, state, 5, 700).condensation, 0, 1e-12,
+    'a 700 K wall must stay dry');
+});
+
 test('the liquid-water transport fits match IAPWS where it matters', () => {
   // The film resistance runs on these, and water is ten times less viscous
   // at 150 C than at 20 - a single room-temperature value is wrong by that

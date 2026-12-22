@@ -1079,12 +1079,17 @@ function wallAdjacentGas(
   // dew point first did not: a core whose zirconium has eaten its steam down
   // to 1e-11 kg has a frost point below the 150 K the water model reaches, and
   // the lookup threw - on a 500 K wall that was never going to condense.
-  // Past this line the dew point is above T_wall, so it always exists.
+  // Past the pressure test the dew point is above T_wall, so it exists.
+  //
+  // The temperature comparison still follows, for a wall above the critical
+  // point: there is no equilibrium pressure there, the accessor stays at the
+  // critical one, and steam over 220 bar would otherwise "condense" on it.
   const yBulk = nSteam / (nSteam + nNcg);
   const P_steam = yBulk * P;
   const P_wall = Water.saturationPressure(T_wall);
   if (P_steam <= P_wall) return dry;
   const dewPoint = Water.saturationTemperature(P_steam);
+  if (T_wall >= dewPoint) return dry;
 
   const yInterface = Math.min(P_wall / P, 1);
   // Mean molecular weight of each side. The non-condensables' own mean is
