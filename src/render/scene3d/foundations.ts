@@ -13,6 +13,7 @@
  * is carried by its piping / its vessels / the wall when it is up in the air.
  */
 import type { BuildingComponent, PlantComponent, PlantState } from '../../types';
+import { buildingRooms } from '../../simulation/building-rooms';
 import { PlanRect, componentFootprint, footprintRect, isGroundLayerComponent } from '../grid-geometry';
 import { getComponentElevation } from '../isometric';
 import { getComponentVisualHeight, buildingExtent } from '../components';
@@ -32,6 +33,28 @@ export const PAD_THICKNESS_M = 0.2;
 /** How far a pad stands out past its footprint, m (canvas.ts renderPads). */
 export function padMargin(r: PlanRect): number {
   return Math.min(1.5, Math.min(r.x1 - r.x0, r.y1 - r.y0) * 0.09);
+}
+
+/**
+ * The highest building floor at or below `base` under a plan point: a slab's
+ * top, or a raised cavity's own floor (-Infinity: none). What stands in an
+ * upper room stands on that room's floor, not on the ground.
+ */
+export function buildingFloorUnder(buildings: BuildingComponent[], x: number, y: number, base: number): number {
+  let floor = -Infinity;
+  for (const b of buildings) {
+    const dx = Math.abs(x - b.position.x), dy = Math.abs(y - b.position.y);
+    const within = b.shape === 'cylinder' ? Math.hypot(dx, dy) <= (b.diameter || 40) / 2
+      : dx <= (b.width || 40) / 2 && dy <= (b.length || 40) / 2;
+    if (!within) continue;
+    for (const room of buildingRooms({
+      elevation: b.elevation ?? 0, height: b.height, floors: b.floors, floorThickness: b.floorThickness, label: b.label || b.id,
+    })) {
+      // Up to the top of the room: what is above the roof does not stand on a floor under it
+      if (room.bottom <= base && base <= room.top && room.bottom > floor) floor = room.bottom;
+    }
+  }
+  return floor;
 }
 
 export function foundationsFor(plantState: PlantState, components: PlantComponent[]): Map<string, Foundation> {
@@ -77,7 +100,7 @@ export function foundationsFor(plantState: PlantState, components: PlantComponen
   const out = new Map<string, Foundation>();
   for (const s of standing) {
     const { x, y } = s.c.position;
-    let support = -Infinity;
+    let support = buildingFloorUnder(buildings, x, y, s.base);
     for (const o of standing) {
       if (o === s || o.top > s.base || o.top <= support) continue;
       if (x >= o.rect.x0 && x <= o.rect.x1 && y >= o.rect.y0 && y <= o.rect.y1) support = o.top;

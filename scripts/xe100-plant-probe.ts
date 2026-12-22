@@ -75,7 +75,7 @@ function line(state: SimulationState) {
     `${flow(state, 'flow-turbine-1-val-bleed-1').toFixed(1).padStart(10)} ` +
     `${P(state, 'turbine-1-extraction-1').toFixed(1).padStart(10)} ` +
     `${T(state, 'fwh-1-tube').toFixed(1).padStart(9)} ` +
-    `${P(state, 'bui-rx').toFixed(3).padStart(10)} ` +
+    `${P(state, 'bui-rx-r2').toFixed(3).padStart(10)} ` +
     `${P(state, 'bui-sg').toFixed(3).padStart(9)} ` +
     `${T(state, 'tank-sg-1').toFixed(0).padStart(10)}`
   );

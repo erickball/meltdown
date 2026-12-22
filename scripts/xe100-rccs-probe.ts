@@ -79,7 +79,7 @@ function line() {
     `${fT('rccs-panel-1').toFixed(1).padStart(8)} ` +
     `${fT('rccs-panel-2').toFixed(1).padStart(8)} ` +
     `${fT('rccs-tank-1').toFixed(1).padStart(10)} ` +
-    `${fT('bui-rx').toFixed(1).padStart(9)} ` +
+    `${fT('bui-rx-r2').toFixed(1).padStart(9)} ` +
     `${flow('flow-rccs-panel-2-rccs-tank-1').toFixed(2).padStart(8)} ` +
     `${(radDuty() / 1e6).toFixed(3).padStart(10)} ` +
     `${(waterDuty() / 1e6).toFixed(3).padStart(12)} ` +

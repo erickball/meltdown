@@ -25,6 +25,7 @@ import { GridView } from '../src/render/grid-view';
 import { crossVesselJoint } from '../src/render/grid-geometry';
 import { terrainHeightAt } from '../src/simulation/terrain';
 import { buildScene3D, sceneSignature, connectionKey, perpendiculars } from '../src/render/scene3d/scene-model';
+import { buildingFloorUnder, foundationsFor } from '../src/render/scene3d/foundations';
 import { partColors } from '../src/render/scene3d/scene-colors';
 import type { Part3D, Vec3, Scene3DModel } from '../src/render/scene3d/types';
 import { buildingWallThicknessM } from '../src/render/components';
@@ -479,6 +480,16 @@ for (const shape of ['cylinder', 'rectangle'] as const) {
   const sunk = buildScene3D(make(-8, [], []).plant);
   check('a sunk cavity has a basemat under it and the ground opened over it', spans(part('base', sunk), -8 - t, -8) &&
     spans(part('shell', sunk), -8, 37) && !!sunk.ground.holes?.some(h => !!h.round === (shape === 'cylinder')));
+}
+{
+  console.log('\nThe Xe-100 slabs carry what stands on them');
+  const plant = loadPlant('../src/presets/xe100.json');
+  const model = buildScene3D(plant);
+  check('the reactor building has two slabs', ['slab1', 'slab2'].every(s => model.parts.some(p => p.id === `bui-rx:${s}`)));
+  const f = foundationsFor(plant, [...plant.components.values()]);
+  check('the RPV and the RCCS tank stand on their slabs, with no pad on the ground',
+    f.get('rv-1')?.base === 12 && buildingFloorUnder([plant.components.get('bui-rx') as BuildingComponent], 35, 70, 38.17) === 38 &&
+    !model.parts.some(p => p.id === 'pad:rv-1' || p.id === 'pad:rccs-tank-1'));
 }
 {
   console.log('\nCutaway: the Xe-100 RCCS standpipe ring and the reactor internals');

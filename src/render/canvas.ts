@@ -32,6 +32,7 @@ import { unpoweredParts, drawNoPowerBadge, NO_POWER_BADGE_RADIUS } from './power
 import { TerrainScene, TerrainView, buildTerrainScene, viewDatum, basinSurfaces, renderTerrain3D, pickGround, visibleSurfaceAt, waterBodyAt } from './terrain-3d';
 import { terrainHeightAt } from '../simulation/terrain';
 import { Scene3DController } from './scene3d/controller';
+import { buildingFloorUnder } from './scene3d/foundations';
 
 /**
  * Which projection draws the plant: the 2.5D perspective, the tile grid
@@ -3477,7 +3478,7 @@ export class PlantCanvas {
     const out = new Map<string, Foundation>();
     for (const s of standing) {
       const { x, y } = s.c.position;
-      let support = -Infinity;
+      let support = buildingFloorUnder(buildings, x, y, s.base);
       for (const o of standing) {
         if (o === s || o.top > s.base || o.top <= support) continue;
         if (x >= o.rect.x0 && x <= o.rect.x1 && y >= o.rect.y0 && y <= o.rect.y1) support = o.top;

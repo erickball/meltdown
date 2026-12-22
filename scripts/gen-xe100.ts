@@ -161,13 +161,27 @@ if (!(DUCT_CENTERLINE < CORE_BOTTOM_ABS && DUCT_CENTERLINE > RPV_LIFT)) {
 }
 
 // ---------------------------------------------------------------------------
-// Plan layout (metres). The reactor building spans x 28-50, the SG building
-// x 50-64; they share the wall at x = 50 and both run y 67-89.
+// Plan layout (metres). The reactor building's clear space spans x 28-50,
+// the SG building's x 52.7-66.7, and both run y 67-89. A building's width is its
+// CLEAR width and its wall stands outside it, so two halls that share a wall
+// are set that wall's thickness apart: their two walls then stand in the same
+// place, and neither is inside the other's room. The checked-in presets keep
+// a 4 bar rating, which sizes the reactor building's wall at 2.67 m and the SG
+// building's at 2.23 m; the gap is the thicker, and 3 cm so that its outer
+// face is not in the plane of the next room's inner one.
 // ---------------------------------------------------------------------------
-const RX_BLDG = { x: 39, y: 78, width: 22, length: 22, height: 60 };
-const SG_BLDG = { x: 57, y: 78, width: 14, length: 22, height: 26 };
-const SHARED_WALL_X = RX_BLDG.x + RX_BLDG.width / 2;          // 50
-if (SHARED_WALL_X !== SG_BLDG.x - SG_BLDG.width / 2) throw new Error('buildings do not share a wall');
+const SHARED_WALL = 2.7;
+const RX_BLDG = {
+  x: 39, y: 78, width: 22, length: 22, height: 60,
+  // Slabs under the reactor vessel and under the RCCS tank: elevation of the
+  // underside, and thickness
+  floors: [11, 37], floorThickness: [1, 1],
+};
+const SG_BLDG = { x: 59.7, y: 78, width: 14, length: 22, height: 26 };
+const RX_EAST_FACE = RX_BLDG.x + RX_BLDG.width / 2;           // 50
+const SG_WEST_FACE = SG_BLDG.x - SG_BLDG.width / 2;           // 52.7
+if (Math.abs(SG_WEST_FACE - RX_EAST_FACE - SHARED_WALL) > 1e-9) throw new Error('buildings do not share a wall');
+if (!(RX_BLDG.floors[0] + RX_BLDG.floorThickness[0] <= RPV_LIFT)) throw new Error('the lower slab is not under the RPV');
 
 const RPV_X = 44;
 const SG_X = 55, SG_WIDTH = 4.2;
@@ -175,7 +189,7 @@ const RPV_OUTER_FACE = RPV_X + RPV_ID / 2 + RPV_WALL;          // 46.52
 const SG_OUTER_FACE = SG_X - SG_WIDTH / 2;                     // 52.9
 const DUCT_LENGTH = +(SG_OUTER_FACE - RPV_OUTER_FACE).toFixed(2);   // wall to wall, 6.38 m
 const DUCT_X = +((RPV_OUTER_FACE + SG_OUTER_FACE) / 2).toFixed(2);
-if (!(RPV_OUTER_FACE < SHARED_WALL_X && SG_OUTER_FACE > SHARED_WALL_X)) {
+if (!(RPV_OUTER_FACE < RX_EAST_FACE && SG_OUTER_FACE > SG_WEST_FACE)) {
   throw new Error('the cross-vessel must pass through the shared wall');
 }
 
@@ -215,7 +229,7 @@ function heFluid(T: number) {
 // derived from it - the same direction the dialog now works in. It used to be
 // a flat 4 bar regardless of the wall, which could overstate a thin-walled
 // hall and understate a thick-walled one.
-function building(id: string, label: string, b: { x: number; y: number; width: number; length: number; height: number },
+function building(id: string, label: string, b: { x: number; y: number; width: number; length: number; height: number; floors?: number[]; floorThickness?: number[] },
                   portList: Array<[string, number, number, string?]>) {
   const wallThickness = 1.2;
   const steelFraction = 0.05;
@@ -225,6 +239,7 @@ function building(id: string, label: string, b: { x: number; y: number; width: n
     type: 'building', label,
     position: { x: b.x, y: b.y }, rotation: 0, elevation: 0,
     shape: 'rectangle', width: b.width, length: b.length, height: b.height,
+    ...(b.floors ? { floors: b.floors, floorThickness: b.floorThickness } : {}),
     // steelForm explicitly, not left to buildingSpecOf's pre-model default:
     // declaring it is what tells the factory this building was authored
     // against the current wall model, so its thickness and rating are
@@ -245,7 +260,7 @@ building('bui-rx', 'Reactor Building', RX_BLDG, [
 ]);
 building('bui-sg', 'Steam Generator Building', SG_BLDG, [
   ['bui-sg-west', -SG_BLDG.width / 2, 0],
-  ['bui-sg-vent-1', -2, -SG_BLDG.length / 2],  // primary safety valve discharge
+  ['bui-sg-vent-1', SG_X - SG_BLDG.x, -SG_BLDG.length / 2],  // primary safety valve discharge
 ]);
 
 // ---------------------------------------------------------------------------

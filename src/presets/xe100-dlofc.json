@@ -16,6 +16,14 @@
         "width": 22,
         "length": 22,
         "height": 60,
+        "floors": [
+          11,
+          37
+        ],
+        "floorThickness": [
+          1,
+          1
+        ],
         "wallThickness": 1.2,
         "steelFraction": 0.05,
         "pressureRating": 4,
@@ -60,7 +68,7 @@
         "type": "building",
         "label": "Steam Generator Building",
         "position": {
-          "x": 57,
+          "x": 59.7,
           "y": 78
         },
         "rotation": 0,
@@ -85,7 +93,7 @@
           {
             "id": "bui-sg-vent-1",
             "position": {
-              "x": -2,
+              "x": -4.7,
               "y": -11
             },
             "direction": "both"
