@@ -1,3 +1,4 @@
+import { pumpDischargeFlow } from './simulation/operators/pump-curve';
 import { deserializePlantDesign } from './simulation/serialization';
 import type { HistoryEpoch } from './game/state-history';
 import { buildTimeline, formatBandTime, eventIcon } from './game/history-timeline';
@@ -6453,10 +6454,8 @@ function syncSimulationToVisuals(simState: SimulationState, plantState: PlantSta
         let opFlow: number | undefined;
         if (pumpState.running && pumpState.effectiveSpeed > 0.01 &&
             pumpState.connectedFlowPath && pumpState.ratedFlow > 0) {
-          const conn = simState.flowConnections.find(c => c.id === pumpState.connectedFlowPath);
-          if (conn) {
-            opFlow = Math.abs(conn.massFlowRate) / (pumpState.ratedFlow * pumpState.effectiveSpeed);
-          }
+          const flow = pumpDischargeFlow(pumpState, simState.flowConnections);
+          opFlow = Math.abs(flow) / (pumpState.ratedFlow * pumpState.effectiveSpeed);
         }
         (component as unknown as { opFlowFraction?: number }).opFlowFraction = opFlow;
       }

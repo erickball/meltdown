@@ -85,6 +85,7 @@ import { createSurfaceWaterState } from './operators/surface-water';
 import { nodeSoundSpeed, nodeCriticalFluxFactor, NOZZLE_DISCHARGE_COEFF, nodePortElevation } from './operators/connection-hydraulics';
 import { ROUGHNESS_DRAWN_TUBING, type FrictionPassage } from './pipe-friction';
 import { collapseInlineValves } from './collapse-valves';
+import { pumpDischargePaths } from './operators/pump-curve';
 
 // Minimum steam pressure to keep water above freezing (at 1°C = 274.15 K)
 const MIN_STEAM_PRESSURE_PA = saturationPressure(274.15); // ~657 Pa
@@ -2068,15 +2069,9 @@ export function createSimulationFromPlant(plantStateIn: PlantState): SimulationS
           if (!pumpState.connectedFlowPath) {
             pumpState.connectedFlowPath = flowConnection.id;
           } else {
-            // A pump drives exactly ONE discharge path. Additional outlet
-            // connections (e.g. a small spray/bypass tap) are passive
-            // branches fed by the pump node's pressure - letting a later
-            // connection steal connectedFlowPath would silently move the
-            // pump head onto the branch and kill the main loop.
-            console.warn(
-              `[Factory] Pump ${fromComponent.id} has multiple outlet connections: head drives ` +
-              `'${pumpState.connectedFlowPath}'; '${flowConnection.id}' is a passive branch`
-            );
+            // Every line off the outlet is driven by the same impeller, at
+            // the head its curve gives for their combined flow.
+            (pumpState.branchFlowPaths ??= []).push(flowConnection.id);
           }
         }
       }
@@ -2088,8 +2083,9 @@ export function createSimulationFromPlant(plantStateIn: PlantState): SimulationS
       if (fromComponent?.type === 'turbine-driven-pump' &&
           connection.fromPortId.endsWith('pump-discharge')) {
         const pumpState = state.components.pumps.get(fromComponent.id);
-        if (pumpState && !pumpState.connectedFlowPath) {
-          pumpState.connectedFlowPath = flowConnection.id;
+        if (pumpState) {
+          if (!pumpState.connectedFlowPath) pumpState.connectedFlowPath = flowConnection.id;
+          else (pumpState.branchFlowPaths ??= []).push(flowConnection.id);
         }
       }
 
@@ -7192,7 +7188,7 @@ function openLooseValvePorts(id: string, valve: ValveComponent, plantState: Plan
 }
 
 /**
- * A pump built with `dischargeCheck` gets a check valve on the line its
+ * A pump built with `dischargeCheck` gets a check valve on each line its
  * head drives (see PumpComponent.dischargeCheck). It is the same passive
  * CheckValveState a check-valve component makes, keyed to the discharge
  * flow path, so the solver treats it exactly as one: forward flow above a
@@ -7205,12 +7201,14 @@ function fitPumpDischargeChecks(plantState: PlantState, state: SimulationState):
     const pumpState = state.components.pumps.get(id);
     if (!pumpState?.connectedFlowPath) continue;
     if (!state.components.checkValves) state.components.checkValves = new Map();
-    const cvId = `${id}-discharge-check`;
-    state.components.checkValves.set(cvId, {
-      id: cvId,
-      connectedFlowPath: pumpState.connectedFlowPath,
-      crackingPressure: 5e3,   // Pa - a light flap, half a metre of water
-    });
+    for (const [i, path] of pumpDischargePaths(pumpState).entries()) {
+      const cvId = i === 0 ? `${id}-discharge-check` : `${id}-discharge-check-${i + 1}`;
+      state.components.checkValves.set(cvId, {
+        id: cvId,
+        connectedFlowPath: path,
+        crackingPressure: 5e3,   // Pa - a light flap, half a metre of water
+      });
+    }
   }
 }
 
