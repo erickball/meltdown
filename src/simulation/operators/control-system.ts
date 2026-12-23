@@ -35,6 +35,7 @@
  *   a controller silently doing nothing is the worst failure mode.
  */
 
+import { pumpDischargePaths } from './pump-curve';
 import { SimulationState, ControllerState, ControllerSignal, ControllerSensorKind, FlowNode } from '../types';
 import { ConstraintOperator } from '../rk45-solver';
 import { cloneSimulationState } from '../solver';
@@ -820,7 +821,9 @@ export class ControlSystemOperator implements ConstraintOperator {
       case 'pump-speed': {
         const pump = state.components.pumps.get(targetId);
         if (!pump) throw new Error(`[ControlSystem] '${ctl.id}': pump '${targetId}' not found`);
-        const flow = Math.abs(this.readConnectionFlow(state, pump.connectedFlowPath, ctl.id));
+        const paths = pumpDischargePaths(pump);
+        const flow = Math.abs(paths.reduce(
+          (sum, path) => sum + this.readConnectionFlow(state, path, ctl.id), 0));
         // Floor at a fraction of rated so the loop keeps moving while flow
         // is still establishing (below the deadhead speed nothing flows and
         // the true gain is zero).
@@ -840,7 +843,12 @@ export class ControlSystemOperator implements ConstraintOperator {
         // affinity says 105 - a loop tuned on the affinity figure rang
         // between its rate limits). Friction cannot be negative, so the
         // gain is at most the no-friction value 5 s Qr^2 / Q.
-        const conn = state.flowConnections.find(c => c.id === pump.connectedFlowPath);
+        // Of several discharge lines, the one carrying the most flow - the
+        // same choice pumpStaticHead makes at every branch further down.
+        const conn = state.flowConnections
+          .filter(c => paths.includes(c.id))
+          .reduce<SimulationState['flowConnections'][number] | undefined>(
+            (best, c) => !best || c.massFlowRate > best.massFlowRate ? c : best, undefined);
         if (!conn) throw new Error(`[ControlSystem] '${ctl.id}': pump '${targetId}' has no discharge connection '${pump.connectedFlowPath}'`);
         const pumpNode = this.getNode(state, conn.fromNodeId, ctl.id, 'pump');
         const rho = pumpNode.fluid.phase === 'liquid'

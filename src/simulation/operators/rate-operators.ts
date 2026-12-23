@@ -8,6 +8,7 @@
  * Each operator returns StateRates describing dm/dt, dU/dt, dT/dt, etc.
  */
 
+import { pumpDischargeFlow, pumpDischargePaths, pumpDrives } from './pump-curve';
 import {
   SimulationState, FlowNode, ConvectionConnection, FlowConnection, AtmosphereRelease,
   type SpecificHeatModel,
@@ -1635,24 +1636,26 @@ export class HeatGenerationRateOperator implements RateOperator {
     // machine is not recovering work from it.
     for (const [, pump] of state.components.pumps) {
       if (!pump.running || !(pump.effectiveSpeed > 0)) continue;
-      const conn = state.flowConnections.find(c => c.id === pump.connectedFlowPath);
-      if (!conn) continue;
-      const W = conn.massFlowRate;
-      if (!(W > 0)) continue;
-      const fromNode = state.flowNodes.get(conn.fromNodeId);
-      const toNode = state.flowNodes.get(conn.toNodeId);
-      if (!fromNode || !toNode) continue;
-      const h = computeConnectionHydraulics(state, conn, fromNode, toNode);
-      const rho = h.drawComp.rho;
-      const eta = pump.efficiency > 0 ? pump.efficiency : 1;
-      if (!(rho > 0) || !(h.dP_pump > 0)) continue;
-      const shaft = (W * h.dP_pump) / (rho * eta);
-      if (!(shaft > 0) || !Number.isFinite(shaft)) continue;
-      const target = state.flowNodes.get(conn.toNodeId);
-      if (!target || target.isBoundary) continue;
-      const existing = rates.flowNodes.get(conn.toNodeId);
-      if (existing) existing.dEnergy += shaft;
-      else rates.flowNodes.set(conn.toNodeId, { dMass: 0, dEnergy: shaft });
+      for (const path of pumpDischargePaths(pump)) {
+        const conn = state.flowConnections.find(c => c.id === path);
+        if (!conn) continue;
+        const W = conn.massFlowRate;
+        if (!(W > 0)) continue;
+        const fromNode = state.flowNodes.get(conn.fromNodeId);
+        const toNode = state.flowNodes.get(conn.toNodeId);
+        if (!fromNode || !toNode) continue;
+        const h = computeConnectionHydraulics(state, conn, fromNode, toNode);
+        const rho = h.drawComp.rho;
+        const eta = pump.efficiency > 0 ? pump.efficiency : 1;
+        if (!(rho > 0) || !(h.dP_pump > 0)) continue;
+        const shaft = (W * h.dP_pump) / (rho * eta);
+        if (!(shaft > 0) || !Number.isFinite(shaft)) continue;
+        const target = state.flowNodes.get(conn.toNodeId);
+        if (!target || target.isBoundary) continue;
+        const existing = rates.flowNodes.get(conn.toNodeId);
+        if (existing) existing.dEnergy += shaft;
+        else rates.flowNodes.set(conn.toNodeId, { dMass: 0, dEnergy: shaft });
+      }
     }
 
     return rates;
@@ -3131,13 +3134,17 @@ export class FlowDynamicsConstraintOperator implements ConstraintOperator {
     // falling curve enters the steady-state balance alongside friction.
     let a_pump = 0;      // Pa per (kg/s)²
     let dP_shutoff = 0;  // Pa
+    let otherLines = 0;  // kg/s the pump sends down its other discharge lines
     for (const [, pump] of state.components.pumps) {
-      if (pump.connectedFlowPath === conn.id && pump.running && pump.effectiveSpeed > 0) {
+      if (pumpDrives(pump, conn.id) && pump.running && pump.effectiveSpeed > 0) {
         const s = pump.effectiveSpeed;
         const gH = pump.ratedHead * rho_avg * 9.81;
         dP_shutoff = 1.25 * s * s * gH;
         if (pump.ratedFlow > 0) {
           a_pump = 0.25 * gH / (pump.ratedFlow * pump.ratedFlow);
+        }
+        if (pump.branchFlowPaths) {
+          otherLines = pumpDischargeFlow(pump, state.flowConnections) - conn.massFlowRate;
         }
       }
     }
@@ -3155,7 +3162,9 @@ export class FlowDynamicsConstraintOperator implements ConstraintOperator {
     }
 
     // Static driving pressure (pump contribution at zero flow)
-    const dP_static = dP_pressure + dP_gravity + dP_shutoff;
+    // With the pump's other lines held at their flow Qo the head falls as
+    // a_pump*(Q + Qo)²: a constant, a linear and a quadratic part in Q.
+    const dP_static = dP_pressure + dP_gravity + dP_shutoff - a_pump * otherLines * otherLines;
 
     // Steady-state momentum: dP_static - a_pump*Q² = a_lin*Q + a_fric*Q²,
     // the resistance law from the SHARED hydraulics rather than a third copy
@@ -3172,7 +3181,8 @@ export class FlowDynamicsConstraintOperator implements ConstraintOperator {
     };
 
     if (dP_static >= 0) {
-      return quadRoot(dP_static, h.frictionQuadForward + a_pump, h.frictionLinForward);
+      return quadRoot(dP_static, h.frictionQuadForward + a_pump,
+        h.frictionLinForward + 2 * a_pump * otherLines);
     }
     // Reverse flow: pump curve doesn't assist (reverse sees shutoff head, already
     // counted in dP_static), only friction resists

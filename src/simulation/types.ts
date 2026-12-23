@@ -1656,6 +1656,12 @@ export interface PumpState {
   ratedFlow: number;                // kg/s - flow at rated conditions
   efficiency: number;               // 0-1 - pump efficiency for work calculation
   connectedFlowPath: string;        // Flow connection ID this pump drives
+  /**
+   * Further discharge lines off the same outlet. The impeller drives every
+   * line leaving it with one head, set by their COMBINED flow (see
+   * pumpDischargeFlow). Absent when the pump has a single discharge line.
+   */
+  branchFlowPaths?: string[];
   rampUpTime: number;               // seconds - time to reach full speed from stopped
   coastDownTime: number;            // seconds - time to coast to stop when tripped
   npshRequired: number;             // m - NPSH required by pump (NPSHr)

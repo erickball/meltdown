@@ -322,6 +322,9 @@ function repointConnection(state: SimulationState, oldId: string, newId: string)
   state.collapsedConnections.set(oldId, newId);
   for (const pump of state.components.pumps.values()) {
     if (pump.connectedFlowPath === oldId) pump.connectedFlowPath = newId;
+    if (pump.branchFlowPaths?.includes(oldId)) {
+      pump.branchFlowPaths = pump.branchFlowPaths.map(id => id === oldId ? newId : id);
+    }
   }
   for (const valve of state.components.valves.values()) {
     if (valve.connectedFlowPath === oldId) valve.connectedFlowPath = newId;
