@@ -34,7 +34,7 @@ import { easeJogs } from '../src/render/scene3d/pipe-jogs';
 import { shaftSpeeds } from '../src/render/scene3d/shaft-speed';
 import { exhaustDucts } from '../src/render/scene3d/exhaust';
 import { buildingWallThicknessM } from '../src/render/components';
-import { nodeLiquidLevelFraction } from '../src/simulation/operators/control-system';
+import { nodeLiquidLevelFraction, nodePhaseLayers } from '../src/simulation/operators/control-system';
 import type { BuildingComponent, Connection, Fluid, HeatExchangerComponent, PlantComponent, PlantState } from '../src/types';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -717,6 +717,47 @@ for (const f of fs.readdirSync(path.join(HERE, '../src/presets')).filter(f => f.
     if (shell?.shape !== 'box' || piers?.shape !== 'solids') { check(`${f}: the condenser stands on piers`, false); continue; }
     const under = shell.center.z - shell.size.z / 2;
     check(`${f}: the condenser's piers stop short of its floor`, piers.solids.every(q => q.kind === 'box' && q.center.z + q.size.z / 2 < under - 0.01));
+  }
+}
+
+{
+  console.log('\nLevels in a reactor vessel and its barrel, and small things on pads');
+  const plant = loadPlant('../src/presets/w4loop.json');
+  const model = buildScene3D(plant), sim = createSimulationFromPlant(plant);
+  const shell = model.parts.find(p => p.id === 'rv-1:shell')!, barrel = model.parts.find(p => p.id === 'cb-1:barrel')!;
+  const around = shell.levelAround ?? [];
+  check('the vessel\'s own water stands round the barrel, not across it', barrel.shape === 'cylinder' && around.length === 1
+    && around[0].radius === barrel.radius && around[0].bottom === barrel.base.z && Math.abs(around[0].top - barrel.base.z - barrel.length) < 1e-9);
+  check('...and the barrel shows a level of its own', !!barrel.showsLevel && !barrel.levelAround);
+  const rv = sim.flowNodes.get('rv-1')!;
+  Object.assign(rv.fluid, { phase: 'two-phase', quality: 0.03, gasVolume: 0.5 * rv.volume });
+  const layers = (separation: number) => { rv.separation = separation; return nodePhaseLayers(rv); };
+  const collapsed = nodeLiquidLevelFraction(rv), still = layers(1), partly = layers(0.6), mixed = layers(0);
+  check('fully separated, liquid and two-phase level are both the collapsed level', Math.abs(still.liquid - collapsed) < 1e-9 && Math.abs(still.froth - collapsed) < 1e-9);
+  check(`partly, froth stands from below it to above it (${partly.liquid.toFixed(2)} < ${collapsed.toFixed(2)} < ${partly.froth.toFixed(2)})`,
+    partly.liquid < collapsed && partly.froth > collapsed && partly.froth < 1);
+  check('not at all, it is froth from bottom to top', mixed.liquid === 0 && Math.abs(mixed.froth - 1) < 1e-9);
+  layers(0.6);
+  let c = partColors(model, plant, sim).get('rv-1:shell')!;
+  check('the vessel shows liquid, specked froth on it, and clear steam above', c.liquid?.fraction === partly.liquid && c.froth?.from === partly.liquid
+    && c.froth.to === partly.froth && c.froth.mix?.length === 2 && !c.mix);
+  layers(1);
+  c = partColors(model, plant, sim).get('rv-1:shell')!;
+  check('...and no froth once it has separated', !!c.liquid && !(c.froth && c.froth.to - c.froth.from > 1e-9));
+
+  // A barrel with no drawing of its own (a reactor built in the editor): the vessel draws it, with the core's fluid
+  (plant.components.get('cb-1') as { isHydraulicOnly?: boolean }).isHydraulicOnly = true;
+  const built = buildScene3D(plant), inner = built.parts.find(p => p.id === 'rv-1:barrel');
+  check('a barrel the vessel draws for itself shows the core\'s fluid and level', !!inner?.showsLevel && inner.color?.kind === 'flowNode' && inner.color.nodeId === 'cb-1'
+    && built.parts.find(p => p.id === 'rv-1:shell')!.levelAround?.length === 1);
+
+  for (const f of ['w4loop.json', 'pwr.json', 'xe100.json']) {
+    const s = buildScene3D(loadPlant(`../src/presets/${f}`));
+    const sunk = s.parts.filter(p => p.id.startsWith('pad:') && p.shape === 'box').filter(p => {
+      const body = s.parts.find(q => q.id === `${p.componentId}:body`);
+      return body?.shape === 'cylinder' && p.shape === 'box' && p.center.z + p.size.z / 2 > body.base.z;
+    });
+    check(`${f}: no valve or pump body is sunk in its pad`, sunk.length === 0, sunk.map(p => p.id).join(', '));
   }
 }
 

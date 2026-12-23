@@ -842,7 +842,9 @@ interface PartRecord {
    * (shader uniforms), the part's height span, and the liquid surface laid
    * across its inside (absent for shapes with no plain section).
    */
-  level?: { uniforms: LevelUniforms; minY: number; maxY: number; surface?: LiquidSurface };
+  level?: { uniforms: LevelUniforms; minY: number; maxY: number;
+    /** On the clear liquid, and on the froth over it. */
+    surfaces?: { liquid: LiquidSurface; froth: LiquidSurface } };
   cut?: CutRecord;
   specks?: SpeckUniforms;
   bundle?: BundleUniforms;
@@ -850,7 +852,33 @@ interface PartRecord {
   shownSpeed?: number;
 }
 
-interface LevelUniforms { uLevelY: { value: number }; uLiquid: { value: THREE.Color } }
+interface LevelUniforms { uLevelY: { value: number }; uLiquid: { value: THREE.Color };
+  /** Froth from the liquid's top up to here, and what it is a mixture of. */
+  uFrothY: { value: number }; uFroth: { value: THREE.Color }; uFrothSpeck: { value: THREE.Vector4[] }; uFrothSpecks: { value: number } }
+
+function levelUniforms(): LevelUniforms {
+  return { uLevelY: { value: NO_LEVEL }, uLiquid: { value: new THREE.Color() }, uFrothY: { value: NO_LEVEL }, uFroth: { value: new THREE.Color() },
+    uFrothSpeck: { value: Array.from({ length: MAX_SPECKS }, () => new THREE.Vector4()) }, uFrothSpecks: { value: 0 } };
+}
+
+/** The colour of a mixture held in uniforms `list` (`count` of them; none: `plain`) at `world`. */
+const mixGlsl = (list: string, count: string, plain: string) => `
+  if (${count} < 1) return ${plain};
+  vec2 pick = speckPick(world);
+  vec3 c = ${list}[0].rgb;
+  for (int i = 1; i < ${MAX_SPECKS}; i++) if (i < ${count} && pick.x >= ${list}[i - 1].w) c = ${list}[i].rgb;
+  return mix(c, ${plain}, pick.y);`;
+
+/** What stands at a height in a shell showing a level: liquid, froth on it, else what is above them. */
+const LEVEL_GLSL = `
+uniform float uLevelY; uniform vec3 uLiquid;
+uniform float uFrothY; uniform vec3 uFroth; uniform vec4 uFrothSpeck[${MAX_SPECKS}]; uniform int uFrothSpecks;
+vec3 frothColor(vec3 world) {${mixGlsl('uFrothSpeck', 'uFrothSpecks', 'uFroth')}
+}
+vec3 leveled(vec3 above, vec3 world) {
+  return world.y < uLevelY ? uLiquid : world.y < uFrothY ? frothColor(world) : above;
+}
+`;
 
 /** The cutaway state shared by every cut part: the eye the wedges face and cos of the half-width (> 1: closed). */
 interface CutShared { uCutEye: { value: THREE.Vector2 }; uCutEye3: { value: THREE.Vector3 }; uCutCos: { value: number };
@@ -871,6 +899,9 @@ interface CutRecord {
 
 interface LiquidSurface { mesh: THREE.Mesh; material: THREE.MeshStandardMaterial; n: number; at: SectionAt }
 
+/** Plan circles a liquid surface is left out of: (x, z, radius) and the heights each spans. */
+interface SurfaceHoles { uHole: { value: THREE.Vector3[] }; uHoleSpan: { value: THREE.Vector2[] } }
+
 /** World height that puts the level under everything: no liquid shown. */
 const NO_LEVEL = -1e30;
 
@@ -885,9 +916,10 @@ const NO_LEVEL = -1e30;
  */
 function installPartShader(mat: THREE.MeshStandardMaterial, level: LevelUniforms | undefined,
                            cut: { shared: CutShared; axis: { value: THREE.Vector2 }; shaft?: { point: THREE.Vector3; dir: THREE.Vector3 }; shell?: { value: THREE.Color }; shellFinish?: { value: THREE.Vector2 } } | undefined,
-                           fill?: { spec: Fill3D; uniforms: FillUniforms }, specks?: SpeckUniforms, bundle?: BundleUniforms): void {
+                           fill?: { spec: Fill3D; uniforms: FillUniforms }, specks?: SpeckUniforms, bundle?: BundleUniforms, holes?: SurfaceHoles): void {
+  if (level && !specks) throw new Error('View3D: a level belongs to a part in a fluid\'s colour');
   if (bundle && !(fill && specks)) throw new Error('View3D: gaps and bands belong to a fill in a fluid\'s colour');
-  if (!level && !cut && !fill && !specks) return;
+  if (!level && !cut && !fill && !specks && !holes) return;
   const shell = cut?.shell;
   mat.onBeforeCompile = (shader) => {
     let fragDecl = 'varying vec3 vPartWorld;';
@@ -900,11 +932,6 @@ function installPartShader(mat: THREE.MeshStandardMaterial, level: LevelUniforms
       fragDecl += '\nuniform vec3 uShell;\nuniform vec2 uShellFinish;\nvarying float vPartInside;';
       vertDecl += `\nattribute float ${INSIDE_ATTR};\nvarying float vPartInside;`;
       vertMain += `\nvPartInside = ${INSIDE_ATTR};`;
-    }
-    if (level) {
-      shader.uniforms.uLevelY = level.uLevelY;
-      shader.uniforms.uLiquid = level.uLiquid;
-      fragDecl += '\nuniform float uLevelY;\nuniform vec3 uLiquid;';
     }
     if (cut?.shaft) {
       shader.uniforms.uCutEye3 = cut.shared.uCutEye3;
@@ -926,9 +953,19 @@ function installPartShader(mat: THREE.MeshStandardMaterial, level: LevelUniforms
       fragMain = '\n  vec2 cutD = vPartWorld.xz - uCutAxis;\n  vec2 cutE = uCutEye - uCutAxis;\n' +
         '  if (dot(cutD, cutE) > uCutCos * length(cutD) * length(cutE)) discard;';
     }
+    if (holes) {
+      const n = holes.uHole.value.length;
+      Object.assign(shader.uniforms, holes);
+      fragDecl += `\nuniform vec3 uHole[${n}];\nuniform vec2 uHoleSpan[${n}];`;
+      fragMain += `\n  for (int i = 0; i < ${n}; i++) if (vPartWorld.y > uHoleSpan[i].x && vPartWorld.y < uHoleSpan[i].y && distance(vPartWorld.xz, uHole[i].xy) < uHole[i].z) discard;`;
+    }
     if (specks) {
       Object.assign(shader.uniforms, specks);
       fragDecl += SPECK_GLSL;
+    }
+    if (level) {
+      Object.assign(shader.uniforms, level);
+      fragDecl += LEVEL_GLSL;
     }
     if (fill) {
       Object.assign(shader.uniforms, fill.uniforms);
@@ -947,7 +984,7 @@ function installPartShader(mat: THREE.MeshStandardMaterial, level: LevelUniforms
     // The material's colour is the contents' (the space's); the liquid's
     // below the level. A cut shell shows them on its inside only - a thin
     // shell's back, a thick wall's inner skin - and its own wall outside
-    const paint = (bundle ? 'diffuseColor.rgb = bandColor(specked(diffuseColor.rgb, vPartWorld), vPartWorld, dot(vPartWorld - uFillO, uFillA));\n' : specks ? 'diffuseColor.rgb = specked(diffuseColor.rgb, vPartWorld);\n' : '') + (level ? 'if (vPartWorld.y < uLevelY) diffuseColor.rgb = uLiquid;' : '')
+    const paint = (bundle ? 'diffuseColor.rgb = bandColor(specked(diffuseColor.rgb, vPartWorld), vPartWorld, dot(vPartWorld - uFillO, uFillA));\n' : specks ? 'diffuseColor.rgb = specked(diffuseColor.rgb, vPartWorld);\n' : '') + (level ? 'diffuseColor.rgb = leveled(diffuseColor.rgb, vPartWorld);' : '')
       + (shell ? '\nif (gl_FrontFacing && vPartInside < 0.5) diffuseColor.rgb = uShell;' : '');
     shader.fragmentShader = shader.fragmentShader
       .replace('#include <color_fragment>', `#include <color_fragment>\n${paint}`);
@@ -972,7 +1009,7 @@ if (gl_FrontFacing && vPartInside < 0.5) { roughnessFactor = uShellFinish.x; met
     }
   };
   const fillKey = !fill ? '' : fill.spec.kind === 'rods' ? `F-rods-${fill.spec.lattice}` : `F-${fill.spec.kind}`;
-  mat.customProgramCacheKey = () => `scene3d-part-${level ? 'L' : ''}${cut ? cut.shaft ? 'X' : 'C' : ''}${shell ? 'S' : ''}${specks ? 'M' : ''}${bundle ? 'B' : ''}${fillKey}`;
+  mat.customProgramCacheKey = () => `scene3d-part-${level ? 'L' : ''}${cut ? cut.shaft ? 'X' : 'C' : ''}${shell ? 'S' : ''}${specks ? 'M' : ''}${bundle ? 'B' : ''}${holes ? `H${holes.uHole.value.length}` : ''}${fillKey}`;
 }
 
 /** The gaps between rods, tubes and pebbles are drawn this dark (a factor on the part's colour). */
@@ -1001,8 +1038,8 @@ interface BundleUniforms {
   uGapPlain: { value: THREE.Color };
   uGapSpeck: { value: THREE.Vector4[] };
   uGapSpecks: { value: number };
-  uGapLevelY: { value: number };
-  uGapLiquid: { value: THREE.Color };
+  uLevelY: LevelUniforms['uLevelY']; uLiquid: LevelUniforms['uLiquid'];
+  uFrothY: LevelUniforms['uFrothY']; uFroth: LevelUniforms['uFroth']; uFrothSpeck: LevelUniforms['uFrothSpeck']; uFrothSpecks: LevelUniforms['uFrothSpecks'];
 }
 
 function bundleUniforms(): BundleUniforms {
@@ -1011,18 +1048,17 @@ function bundleUniforms(): BundleUniforms {
     uBandCount: { value: 0 }, uBandTo: { value: new Array(MAX_BANDS).fill(0) }, uBandPlain: { value: Array.from({ length: MAX_BANDS }, () => new THREE.Color()) },
     uBandSpeck: { value: list(MAX_BANDS * MAX_SPECKS) }, uBandSpecks: { value: new Array(MAX_BANDS).fill(0) },
     uGapPlain: { value: new THREE.Color(0, 0, 0) }, uGapSpeck: { value: list(MAX_SPECKS) }, uGapSpecks: { value: 0 },
-    uGapLevelY: { value: NO_LEVEL }, uGapLiquid: { value: new THREE.Color() },
+    ...levelUniforms(),
   };
 }
 
 /** What is between the tubes is seen in the shade of them. */
 const GAP_LIGHT = 0.8;
 
-const BUNDLE_GLSL = `
+const BUNDLE_GLSL = `${LEVEL_GLSL}
 uniform int uBandCount; uniform float uBandTo[${MAX_BANDS}]; uniform vec3 uBandPlain[${MAX_BANDS}];
 uniform vec4 uBandSpeck[${MAX_BANDS * MAX_SPECKS}]; uniform int uBandSpecks[${MAX_BANDS}];
 uniform vec3 uGapPlain; uniform vec4 uGapSpeck[${MAX_SPECKS}]; uniform int uGapSpecks;
-uniform float uGapLevelY; uniform vec3 uGapLiquid;
 vec3 bandColor(vec3 plain, vec3 world, float along) {
   if (uBandCount < 1) return plain;
   int k = 0;
@@ -1035,14 +1071,9 @@ vec3 bandColor(vec3 plain, vec3 world, float along) {
   for (int i = 1; i < ${MAX_SPECKS}; i++) if (i < uBandSpecks[k] && pick.x >= uBandSpeck[at + i - 1].w) c = uBandSpeck[at + i].rgb;
   return mix(c, own, pick.y);
 }
-vec3 gapColor(vec3 world) {
-  if (world.y < uGapLevelY) return uGapLiquid;
-  if (uGapSpecks < 1) return uGapPlain;
-  vec2 pick = speckPick(world);
-  vec3 c = uGapSpeck[0].rgb;
-  for (int i = 1; i < ${MAX_SPECKS}; i++) if (i < uGapSpecks && pick.x >= uGapSpeck[i - 1].w) c = uGapSpeck[i].rgb;
-  return mix(c, uGapPlain, pick.y);
+vec3 gapSpace(vec3 world) {${mixGlsl('uGapSpeck', 'uGapSpecks', 'uGapPlain')}
 }
+vec3 gapColor(vec3 world) { return leveled(gapSpace(world), world); }
 `;
 
 interface FillUniforms {
@@ -1377,7 +1408,7 @@ export class View3D {
         parts.set(part.id, rec);
         for (const m of rec.meshes) { group.add(m); pickables.push(m); }
         for (const f of rec.cut?.faces ?? []) { group.add(f.mesh); pickables.push(f.mesh); }
-        if (rec.level?.surface) group.add(rec.level.surface.mesh);
+        if (rec.level?.surfaces) group.add(rec.level.surfaces.liquid.mesh, rec.level.surfaces.froth.mesh);
       }
       this.buildGround(model.ground, model, group);
     } catch (e) {
@@ -1867,7 +1898,7 @@ export class View3D {
       geometry.computeBoundingBox();
       const bb = geometry.boundingBox!;
       level = {
-        uniforms: { uLevelY: { value: NO_LEVEL }, uLiquid: { value: new THREE.Color() } },
+        uniforms: levelUniforms(),
         minY: bb.min.y, maxY: bb.max.y,
       };
     }
@@ -1914,21 +1945,25 @@ export class View3D {
     const rec: PartRecord = { part, meshes: [mesh], materials: [mat], rest, translucent, level, cut, specks, bundle };
     if (level) {
       const sec = liquidSection(part, cylBuild);
-      if (sec) {
+      const around = part.levelAround;
+      const holes: SurfaceHoles | undefined = around && {
+        uHole: { value: around.map(h => new THREE.Vector3(h.x, -h.y, h.radius)) }, uHoleSpan: { value: around.map(h => new THREE.Vector2(h.bottom, h.top)) } };
+      const surface = (sec: { n: number; at: SectionAt }): LiquidSurface => {
         const surfMat = new THREE.MeshStandardMaterial({
           roughness: 0.2, metalness: 0, side: THREE.DoubleSide,
           transparent: true, opacity: LIQUID_SURFACE_OPACITY, depthWrite: false,
         });
         // Cut with its shell: water left standing across the wedge would hang in the air where the wall was
-        installPartShader(surfMat, undefined, perFragmentCut);
+        installPartShader(surfMat, undefined, perFragmentCut, undefined, undefined, undefined, holes);
         const surf = new THREE.Mesh(fanGeometry(sec.n), surfMat);
         surf.visible = false;
         surf.frustumCulled = false;   // its geometry moves with the level
         surf.castShadow = false;
         surf.receiveShadow = false;
         surf.userData.liquidSurface = true;   // not picked: a click goes through to what it covers
-        level.surface = { mesh: surf, material: surfMat, n: sec.n, at: sec.at };
-      }
+        return { mesh: surf, material: surfMat, n: sec.n, at: sec.at };
+      };
+      if (sec) level.surfaces = { liquid: surface(sec), froth: surface(sec) };
     }
     return rec;
   }
@@ -2189,17 +2224,22 @@ export class View3D {
         for (const m of rec.meshes) m.position.y = lift;
       }
       if (rec.level) {
-        const liq = c?.liquid;
-        const u = rec.level.uniforms;
-        const surf = rec.level.surface;
-        if (liq) {
-          if (!(liq.fraction >= 0 && liq.fraction <= 1)) throw new Error(`View3D: part ${id} liquid fraction ${liq.fraction}`);
-          u.uLevelY.value = rec.level.minY + liq.fraction * (rec.level.maxY - rec.level.minY);
-          u.uLiquid.value.setRGB(liq.r, liq.g, liq.b, THREE.SRGBColorSpace);
-          if (surf) this.placeSurface(surf, u.uLevelY.value, u.uLiquid.value);
-        } else {
-          u.uLevelY.value = NO_LEVEL;
-          if (surf) { surf.mesh.visible = false; surf.mesh.userData.y = undefined; }
+        const liq = c?.liquid, froth = c?.froth;
+        const u = rec.level.uniforms, { minY, maxY, surfaces } = rec.level;
+        const at = (fraction: number) => {
+          if (!(fraction >= 0 && fraction <= 1)) throw new Error(`View3D: part ${id} level fraction ${fraction}`);
+          return minY + fraction * (maxY - minY);
+        };
+        u.uLevelY.value = liq ? at(liq.fraction) : NO_LEVEL;
+        if (liq) u.uLiquid.value.setRGB(liq.r, liq.g, liq.b, THREE.SRGBColorSpace);
+        u.uFrothY.value = froth ? at(froth.to) : NO_LEVEL;
+        if (froth) u.uFroth.value.setRGB(froth.r, froth.g, froth.b, THREE.SRGBColorSpace);
+        u.uFrothSpecks.value = writeMix(u.uFrothSpeck.value, 0, froth?.mix);
+        if (surfaces) {
+          // Each surface is as plain to see as the step in vapour share across
+          // it: a bubbly froth has a clear top, a mist's hardly shows
+          this.placeSurface(surfaces.liquid, liq && u.uLevelY.value, u.uLiquid.value, froth ? froth.vapour : 1);
+          this.placeSurface(surfaces.froth, froth && froth.to < 1 ? u.uFrothY.value : undefined, u.uFroth.value, froth ? 1 - froth.vapour : 0);
         }
       }
     }
@@ -2212,8 +2252,13 @@ export class View3D {
       u.uGapPlain.value.copy(shell.materials[0].color);
       u.uGapSpeck.value = shell.specks.uSpeck.value;
       u.uGapSpecks.value = shell.specks.uSpeckCount.value;
-      u.uGapLevelY.value = shell.level.uniforms.uLevelY.value;
-      u.uGapLiquid.value.copy(shell.level.uniforms.uLiquid.value);
+      const v = shell.level.uniforms;
+      u.uLevelY.value = v.uLevelY.value;
+      u.uLiquid.value.copy(v.uLiquid.value);
+      u.uFrothY.value = v.uFrothY.value;
+      u.uFroth.value.copy(v.uFroth.value);
+      u.uFrothSpeck.value = v.uFrothSpeck.value;
+      u.uFrothSpecks.value = v.uFrothSpecks.value;
       const bands = c?.bands ?? [];
       if (bands.length > MAX_BANDS) throw new Error(`View3D: ${id} has ${bands.length} bands`);
       u.uBandCount.value = bands.length;
@@ -2225,9 +2270,11 @@ export class View3D {
     }
   }
 
-  /** Lay a shell's liquid surface at world height y (skipped when it has not moved). */
-  private placeSurface(surf: LiquidSurface, y: number, colour: THREE.Color): void {
+  /** Lay a surface across a shell at world height y (skipped when it has not moved; undefined: there is none), `shown` of the way to its full opacity. */
+  private placeSurface(surf: LiquidSurface, y: number | undefined, colour: THREE.Color, shown: number): void {
+    if (y === undefined) { surf.mesh.visible = false; surf.mesh.userData.y = undefined; return; }
     surf.material.color.copy(colour);
+    surf.material.opacity = LIQUID_SURFACE_OPACITY * shown;
     if (surf.mesh.userData.y === y) return;
     surf.mesh.userData.y = y;
     const outline = surf.at(y);
