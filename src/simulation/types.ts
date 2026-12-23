@@ -1642,6 +1642,18 @@ export interface ControllerState {
   /** false = the cabinet has no power: it neither scans nor moves its
    *  actuator, which stays where it was (fail as-is). Absent = powered. */
   powered?: boolean;
+  /** How long (s) the loop has been pinned at an authority limit with the
+   *  error still demanding more. Reset the moment it comes off the limit or
+   *  the error changes side. See checkAuthority() in control-system.ts. */
+  saturatedFor?: number;
+  /** |error| when the present run of saturation began, so the check can ask
+   *  whether the loop is RECOVERING at its limit or losing, without needing a
+   *  threshold on the error itself. */
+  saturationStartError?: number;
+  /** Set once a run of saturation has been reported, cleared when the loop
+   *  comes off its limit, so a recurrence is reported again but a standing
+   *  condition is not reported every scan. */
+  saturationWarned?: boolean;
 }
 
 export interface PumpState {
