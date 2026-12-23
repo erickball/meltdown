@@ -39,6 +39,9 @@
  * wedge is the sector of the width set, seen along the shaft, that faces an
  * eye set back behind the camera along its line of sight.
  *
+ * A pipe or duct is opened the same way about its own centreline, by a slot
+ * along its whole length (pipework.ts).
+ *
  * A cut shell wears its own material (steel, concrete) outside and shows
  * what it holds - the live fluid colour - only on its inside, seen through
  * the wedge: the back of a thin shell, the inner skin of a thick wall.
@@ -94,9 +97,10 @@ import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { Picture } from './picture';
+import { ductGeometry, installPathShader, tubeGeometry } from './pipework';
 import type {
   BoxPart, CylinderPart, Fill3D, Ground3D, GroundHole3D, Material3D, Part3D, PartColor, Scene3DModel,
-  SolidsPart, SurfacePart, TubePart, Vec3,
+  SolidsPart, SurfacePart, Vec3,
 } from './types';
 import type { TerrainSpec } from '../../terrain-types';
 
@@ -126,6 +130,9 @@ const MATERIAL_LOOKS: Record<Material3D, MaterialLook> = {
   fuel: { color: '#c47a3a', roughness: 0.6, metalness: 0.1 },
   water: { color: '#265e96', roughness: 0.15, metalness: 0 },
 };
+
+/** The outside of pipes and ducts: brighter than a vessel's steel, as jacketed or galvanised pipe is, so a run stands out from what it passes. */
+const PIPE_COLOR = '#b9c2c9';
 
 /** Sky at the zenith and at the horizon (isometric.ts sky gradient); the horizon colour is also the haze. */
 const SKY_TOP = '#a8c8e8';
@@ -217,9 +224,6 @@ const KEY_PAN_DIRS: Record<string, { x: number; y: number }> = {
 
 const CYL_SEGMENTS = 48;
 const DOME_STEPS = 12;
-const TUBE_SEGMENTS = 16;
-/** Bend radius of a pipe elbow in pipe radii (a long-radius elbow is 1.5 diameters = 3 radii; this reads better at plant scale). */
-const ELBOW_BEND_RADII = 1.5;
 
 // ---------------------------------------------------------------------------
 // Axes
@@ -689,89 +693,6 @@ function solidsGeometry(p: SolidsPart): THREE.BufferGeometry {
     return q;
   });
   return merge(plain, `solids ${p.id}`);
-}
-
-function tubeGeometry(p: TubePart): THREE.BufferGeometry | null {
-  const r = p.radius;
-  if (!(r > 0)) throw new Error(`View3D: tube ${p.id} has bad radius ${r}`);
-  // Drop repeated points: a zero-length leg has no direction
-  const pts: THREE.Vector3[] = [];
-  for (const v of p.path) {
-    checkFinite(v, `tube ${p.id} path point`);
-    const t = toThree(v);
-    if (pts.length === 0 || t.distanceTo(pts[pts.length - 1]) > r * 1e-6) pts.push(t);
-  }
-  if (pts.length < 2) return null;
-
-  const n = pts.length;
-  const dirs: THREE.Vector3[] = [];
-  const lens: number[] = [];
-  for (let k = 0; k < n - 1; k++) {
-    const d = pts[k + 1].clone().sub(pts[k]);
-    lens.push(d.length());
-    dirs.push(d.normalize());
-  }
-  // Elbow at each interior point: a torus arc of bend radius ELBOW_BEND_RADII * r,
-  // trimmed back from the corner along both legs. Where a leg is too short to
-  // give the trim (both its ends share its length) the bend is tightened, and
-  // below a bend radius of one pipe radius (where the torus would fold through
-  // itself) the corner is a sphere instead.
-  const trimStart: number[] = new Array(n - 1).fill(0);
-  const trimEnd: number[] = new Array(n - 1).fill(0);
-  const pieces: THREE.BufferGeometry[] = [];
-  const joints: Array<{ k: number; theta: number; tanHalf: number }> = [];
-  for (let k = 1; k < n - 1; k++) {
-    const a = dirs[k - 1], b = dirs[k];
-    const theta = Math.acos(Math.max(-1, Math.min(1, a.dot(b))));
-    joints.push({ k, theta, tanHalf: Math.tan(theta / 2) });
-  }
-  const bends = new Map<number, number>(); // joint index -> bend radius
-  for (const j of joints) {
-    if (j.theta < 1e-4) continue; // straight through: legs meet flush
-    // Each leg gives at most half its length to each of its two ends
-    const avail = Math.min(lens[j.k - 1], lens[j.k]) / 2;
-    const want = ELBOW_BEND_RADII * r;
-    const R = j.theta < Math.PI - 1e-3 ? Math.min(want, avail / j.tanHalf) : 0;
-    if (R > r) {
-      bends.set(j.k, R);
-      trimEnd[j.k - 1] = R * j.tanHalf;
-      trimStart[j.k] = R * j.tanHalf;
-    } else {
-      const s = new THREE.SphereGeometry(r, TUBE_SEGMENTS, Math.max(8, TUBE_SEGMENTS / 2));
-      s.translate(pts[j.k].x, pts[j.k].y, pts[j.k].z);
-      pieces.push(s);
-    }
-  }
-  const up = new THREE.Vector3(0, 1, 0);
-  for (let k = 0; k < n - 1; k++) {
-    const L = lens[k] - trimStart[k] - trimEnd[k];
-    if (!(L > 0)) continue;
-    const c = new THREE.CylinderGeometry(r, r, L, TUBE_SEGMENTS, 1, k !== 0 && k !== n - 2);
-    c.applyQuaternion(new THREE.Quaternion().setFromUnitVectors(up, dirs[k]));
-    const mid = pts[k].clone().addScaledVector(dirs[k], trimStart[k] + L / 2);
-    c.translate(mid.x, mid.y, mid.z);
-    pieces.push(c);
-  }
-  for (const [k, R] of bends) {
-    const a = dirs[k - 1], b = dirs[k];
-    const theta = Math.acos(Math.max(-1, Math.min(1, a.dot(b))));
-    const t = R * Math.tan(theta / 2);
-    const P = pts[k];
-    const S = P.clone().addScaledVector(a, -t);
-    const inward = b.clone().sub(a).normalize();
-    const C = P.clone().addScaledVector(inward, R / Math.cos(theta / 2));
-    // Torus local frame: arc starts at +X (radius from centre), runs toward +Y (the incoming direction)
-    const X = S.clone().sub(C).normalize();
-    const Y = a.clone();
-    const Z = new THREE.Vector3().crossVectors(X, Y);
-    const tor = new THREE.TorusGeometry(R, r, TUBE_SEGMENTS, Math.max(4, Math.ceil(theta / (Math.PI / 2) * 8)), theta);
-    const m = new THREE.Matrix4().makeBasis(X, Y, Z).setPosition(C);
-    tor.applyMatrix4(m);
-    pieces.push(tor);
-  }
-  if (pieces.length === 0) return null;
-  // Torus, sphere and cylinder all carry an index and position/normal/uv, so they merge
-  return merge(pieces, `tube ${p.id}`);
 }
 
 function surfaceGeometry(p: SurfacePart): THREE.BufferGeometry {
@@ -1792,6 +1713,7 @@ export class View3D {
       }
       case 'box': geometry = boxGeometry(part); break;
       case 'tube': geometry = tubeGeometry(part); break;
+      case 'duct': geometry = ductGeometry(part); break;
       case 'solids': geometry = solidsGeometry(part); break;
       case 'surface': geometry = surfaceGeometry(part); open = true; break;
       default:
@@ -1836,7 +1758,13 @@ export class View3D {
       transparent: translucent, opacity, depthWrite: !translucent,
     });
     const fill = part.shape === 'cylinder' && part.fill ? { spec: part.fill, uniforms: fillUniforms(part, part.fill) } : undefined;
-    installPartShader(mat, level?.uniforms, shellCut, fill);
+    if (part.shape === 'tube' || part.shape === 'duct') {
+      if (part.cutaway || part.showsLevel || translucent) throw new Error(`View3D: part ${part.id} is a pipe: opened by its own slot, with no cutaway, level or see-through of its own`);
+      installPathShader(mat, { uCutEye3: this.cutShared.uCutEye3, uCutCos: this.cutShared.uCutCos,
+        uShell: { value: new THREE.Color(PIPE_COLOR) }, uShellFinish: { value: new THREE.Vector2(bare.roughness, bare.metalness) } }, CUT_FACE_SHADE);
+    } else {
+      installPartShader(mat, level?.uniforms, shellCut, fill);
+    }
     const mesh = new THREE.Mesh(geometry, mat);
     mesh.castShadow = part.material !== 'water' && !translucent;   // updateCutaway decides for a cut shell
     mesh.receiveShadow = true;

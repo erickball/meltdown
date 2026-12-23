@@ -48,6 +48,7 @@ import {
 } from '../grid-geometry';
 import { Point3, liftRoute, slopeRoute, ductContinuation } from '../pipe-run-3d';
 import { foundationsFor, padMargin, PAD_THICKNESS_M } from './foundations';
+import { exhaustDucts, ExhaustDuct } from './exhaust';
 import * as equipment from './equipment';
 import type {
   Vec3, Part3D, CylinderPart, BoxPart, TubePart, SurfacePart, Material3D, ColorSource3D, Scene3DModel, Ground3D, Fill3D, Solid3D,
@@ -80,6 +81,8 @@ interface Ctx {
   /** Per component: the solid primitives its nozzles stand on (a subset of its parts, or pipe tube). */
   bodies: Map<string, Part3D[]>;
   usedIds: Set<string>;
+  /** Turbines whose exhaust duct goes on from the open end of the casing. */
+  axialExhausts: ReadonlySet<string>;
 }
 
 function groundAt(ctx: Ctx, p: Point): number {
@@ -372,7 +375,7 @@ function addTurbineGenerator(ctx: Ctx, t: TurbineGeneratorComponent, z0: number)
   for (let k = 0; k <= last; k++) {
     const a = prof[k], b = prof[k + 1];
     const part = cyl(`${id}:casing${k === 0 ? '' : `-${k + 1}`}`, id, 'machinery', at(a.s), dir, b.s - a.s, a.r, {
-      radiusEnd: b.r, wall, capBase: k === 0 ? 'flat' : 'open', capEnd: k === last ? 'flat' : 'open',
+      radiusEnd: b.r, wall, capBase: k === 0 ? 'flat' : 'open', capEnd: k === last && !ctx.axialExhausts.has(id) ? 'flat' : 'open',
       cutaway: true, color: flowNode(nodeId(t)),
     });
     part.cutawayShaft = shaft;
@@ -764,7 +767,7 @@ function addComponent(ctx: Ctx, c: PlantComponent): void {
       }
       add(ctx, {
         id: `${id}:run`, componentId: id, material: 'steel', shape: 'tube', path,
-        radius: (pipe.diameter || 0.3) / 2 + (pipe.thickness || 0), color: flowNode(nodeId(c)),
+        radius: (pipe.diameter || 0.3) / 2 + pipeWall(pipe), wall: pipeWall(pipe), color: flowNode(nodeId(c)),
       } as TubePart, true);
       return;
     }
@@ -1051,6 +1054,10 @@ function quadRoots(A: number, B: number, C: number): number[] {
   return [(-B - sq) / (2 * A), (-B + sq) / (2 * A)];
 }
 
+function cross(a: Vec3, b: Vec3): Vec3 {
+  return { x: a.y * b.z - a.z * b.y, y: a.z * b.x - a.x * b.z, z: a.x * b.y - a.y * b.x };
+}
+
 function dot(a: Vec3, b: Vec3): number {
   return a.x * b.x + a.y * b.y + a.z * b.z;
 }
@@ -1081,6 +1088,23 @@ function isCrossVesselTargetPair(a: PlantComponent, b: PlantComponent): boolean 
 
 function isHydraulicOnly(c: PlantComponent): boolean {
   return !!(c as { isHydraulicOnly?: boolean }).isHydraulicOnly;
+}
+
+/** A pipe's wall as a share of its radius, where the design gives none. */
+const WALL_SHARE = 0.08;
+
+function pipeWall(pipe: PipeComponent): number {
+  return pipe.thickness || WALL_SHARE * (pipe.diameter || 0.3) / 2;
+}
+
+/** Lines bolt on to these through a pair of flanges... */
+function isFlanged(c: PlantComponent): boolean {
+  return c.type === 'pump' || c.type === 'turbine-driven-pump' || c.type === 'valve';
+}
+
+/** ...run straight on into another pipe, and meet anything else at a welded nozzle. */
+function hasNozzle(c: PlantComponent): boolean {
+  return !isFlanged(c) && c.type !== 'pipe';
 }
 
 /** The bore a connection's pipe is drawn with (m). */
@@ -1119,9 +1143,26 @@ function valveLines(ctx: Ctx, v: ValveComponent, d: number): equipment.ValveLine
   return lines;
 }
 
-function addConnections(ctx: Ctx): void {
+/** The exhaust duct, belonging to the pipe or connection it is drawn for: that is what it is coloured by, and what a click on it selects. */
+function addExhaustDuct(ctx: Ctx, d: ExhaustDuct): void {
+  const conn = d.connections[0];
+  const flowId = flowConnectionIdForPlantConnection(conn, ctx.plant);
+  if (!d.pipe && !flowId) throw new Error(`[scene3d] connection ${connectionKey(conn)} has no simulation flow-connection id`);
+  add(ctx, {
+    ...d.shape, shape: 'duct', material: 'steel',
+    ...(d.pipe ? { id: `${d.pipe.id}:run`, componentId: d.pipe.id, color: flowNode(nodeId(d.pipe)) }
+      : { id: `conn:${connectionKey(conn)}`, connectionKey: connectionKey(conn), color: { kind: 'connection' as const, connectionId: flowId! } }),
+  }, false);
+  if (d.deck) {
+    add(ctx, { id: `${d.turbine.id}:deck`, componentId: d.turbine.id, material: 'concrete', shape: 'solids',
+      solids: d.deck(groundAt(ctx, d.turbine.position)) }, false);
+  }
+}
+
+function addConnections(ctx: Ctx, ducted: ReadonlySet<PlantComponent | Connection>): void {
   const keys = new Map<string, number>();
   for (const conn of ctx.plant.connections) {
+    if (ducted.has(conn)) continue;
     const from = ctx.plant.components.get(conn.fromComponentId);
     const to = ctx.plant.components.get(conn.toComponentId);
     // A line to the open air (no component at one end) is a vent, drawn by neither perspective view
@@ -1190,7 +1231,7 @@ function addConnections(ctx: Ctx): void {
     const bore = connectionBore(conn);
     // Bolted flanges where the line meets a pump or a valve
     for (const [end, c, p, q] of [['from', from, path[0], path[1]], ['to', to, path[path.length - 1], path[path.length - 2]]] as const) {
-      if (c.type !== 'pump' && c.type !== 'turbine-driven-pump' && c.type !== 'valve') continue;
+      if (!isFlanged(c)) continue;
       const L = Math.hypot(q.x - p.x, q.y - p.y, q.z - p.z);
       if (!(L > 0)) continue;   // laid with no length: nothing to say which way it leaves
       const dir = { x: (q.x - p.x) / L, y: (q.y - p.y) / L, z: (q.z - p.z) / L };
@@ -1198,7 +1239,8 @@ function addConnections(ctx: Ctx): void {
     }
     add(ctx, {
       id: n === 0 ? `conn:${base}` : `conn:${base}#${n}`,
-      connectionKey: base, material: 'steel', shape: 'tube', path, radius: bore / 2,
+      connectionKey: base, material: 'steel', shape: 'tube', path, radius: bore / 2, wall: WALL_SHARE * bore / 2,
+      ends: { ...(hasNozzle(from) ? { from: 'nozzle' as const } : {}), ...(hasNozzle(to) ? { to: 'nozzle' as const } : {}) },
       color: { kind: 'connection', connectionId: flowId },
     } as TubePart, false);
   }
@@ -1211,15 +1253,20 @@ function addConnections(ctx: Ctx): void {
 export function buildScene3D(plantState: PlantState): Scene3DModel {
   const components = Array.from(plantState.components.values()).filter(c => !isHydraulicOnly(c));
   const ctx: Ctx = {
-    plant: plantState, spec: plantState.terrain, parts: [], bodies: new Map(), usedIds: new Set(),
+    plant: plantState, spec: plantState.terrain, parts: [], bodies: new Map(), usedIds: new Set(), axialExhausts: new Set(),
   };
   currentRuns = grid.planRuns(plantState);
   currentEnds = grid.planRunEnds();
 
   addTerrainWater(ctx);
-  for (const c of components) addComponent(ctx, c);
+  // A turbine's exhaust is a duct of its own, drawn in place of the pipe and connections it stands for
+  const ducts = exhaustDucts(plantState, c => baseZ(ctx, c));
+  const ducted = new Set<PlantComponent | Connection>(ducts.flatMap(d => [...d.connections, ...(d.pipe ? [d.pipe] : [])]));
+  ctx.axialExhausts = new Set(ducts.filter(d => !d.deck).map(d => d.turbine.id));
+  for (const c of components) if (!ducted.has(c)) addComponent(ctx, c);
   addPads(ctx, components);
-  addConnections(ctx);
+  for (const d of ducts) addExhaustDuct(ctx, d);
+  addConnections(ctx, ducted);
 
   const bounds = partsBounds(ctx.parts);
   let ground: Ground3D;
@@ -1307,6 +1354,16 @@ function partsBounds(parts: Part3D[]): { min: Vec3; max: Vec3 } {
       case 'tube':
         for (const q of p.path) grow(q.x, q.y, q.z, p.radius);
         break;
+      case 'duct': {
+        const up = cross(p.axis, p.across);
+        const rib = p.ribs.reduce((h, q) => Math.max(h, q.height), 0);
+        for (const q of p.sections) {
+          const at = (k: 'x' | 'y' | 'z') => p.origin[k] + p.axis[k] * q.s + p.across[k] * q.x + up[k] * q.y;
+          const reach = (k: 'x' | 'y' | 'z') => Math.abs(p.across[k]) * (q.halfWidth + rib) + Math.abs(up[k]) * (q.halfHeight + rib);
+          growXYZ(at('x'), at('y'), at('z'), reach('x'), reach('y'), reach('z'));
+        }
+        break;
+      }
       case 'surface':
         for (const q of p.outline) grow(q.x, q.y, q.z, 0);
         break;

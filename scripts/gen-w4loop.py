@@ -201,7 +201,7 @@ conn("val-break-1", "val-break-1-out", "bui-1", "bui-1-east", 0, 5, 0.031, 2)
 
 # ---------------------------------------------------------------- steam plant
 add({"id": "turbine-1", "type": "turbine-generator", "label": "Turbine-Generator",
-     "position": {"x": 95, "y": 75}, "rotation": 0, "elevation": 0,
+     "position": {"x": 114, "y": 75}, "rotation": 0, "elevation": 12,
      "width": 20, "height": 5, "orientation": "left-right", "generatorEnd": "inlet", "stages": 1,
      "running": True, "power": 0, "ratedPower": 1150000000, "ratedSteamFlow": 1500,
      "efficiency": 0.85, "governorValve": 0.12, "generatorEfficiency": 0.98,
@@ -235,7 +235,7 @@ add({"id": "cond-pump-1", "type": "pump", "label": "Condensate Pump",
      ],
      "fluid": dict(COND), "nqa1": False})
 
-conn("turbine-1", "outlet", "condenser-1", "condenser-1-inlet", 0, 5, 1.0, 5)
+conn("turbine-1", "outlet", "condenser-1", "condenser-1-inlet", 0, 7, 1.0, 5)
 conn("condenser-1", "condenser-1-bottom", "cond-pump-1", "cond-pump-1-inlet", 0.1, 0, 0.3, 3)
 
 for i in range(1, 5):

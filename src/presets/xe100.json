@@ -1364,10 +1364,11 @@
           {
             "id": "outlet",
             "position": {
-              "x": 5,
+              "x": 4,
               "y": 0
             },
-            "direction": "out"
+            "direction": "out",
+            "planSide": "N"
           }
         ],
         "inletFluid": {

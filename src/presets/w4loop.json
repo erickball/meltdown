@@ -990,11 +990,11 @@
         "type": "turbine-generator",
         "label": "Turbine-Generator",
         "position": {
-          "x": 95,
+          "x": 114,
           "y": 75
         },
         "rotation": 0,
-        "elevation": 0,
+        "elevation": 12,
         "width": 20,
         "height": 5,
         "orientation": "left-right",
@@ -3555,7 +3555,7 @@
         "type": "pipe",
         "label": "Pipe: Turbine-Generator to Condenser",
         "position": {
-          "x": 105,
+          "x": 120,
           "y": 75
         },
         "rotation": 0,
@@ -3588,12 +3588,12 @@
           "quality": 0.9,
           "flowRate": 0
         },
-        "elevation": 0,
+        "elevation": 11.5,
         "endPosition": {
-          "x": 112,
+          "x": 120,
           "y": 75
         },
-        "endElevation": 8
+        "endElevation": 10
       }
     ],
     [
@@ -3980,7 +3980,7 @@
       "toComponentId": "condenser-1",
       "toPortId": "condenser-1-inlet",
       "fromElevation": 1.5,
-      "toElevation": 5
+      "toElevation": 7
     },
     {
       "fromComponentId": "condenser-1",

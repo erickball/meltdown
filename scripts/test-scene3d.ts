@@ -27,7 +27,9 @@ import { terrainHeightAt } from '../src/simulation/terrain';
 import { buildScene3D, sceneSignature, connectionKey, perpendiculars } from '../src/render/scene3d/scene-model';
 import { buildingFloorUnder, foundationsFor } from '../src/render/scene3d/foundations';
 import { partColors } from '../src/render/scene3d/scene-colors';
-import type { Part3D, Vec3, Scene3DModel } from '../src/render/scene3d/types';
+import type { DuctPart, DuctSection, Part3D, Vec3, Scene3DModel } from '../src/render/scene3d/types';
+import { tubeGeometry } from '../src/render/scene3d/pipework';
+import { exhaustDucts } from '../src/render/scene3d/exhaust';
 import { buildingWallThicknessM } from '../src/render/components';
 import { nodeLiquidLevelFraction } from '../src/simulation/operators/control-system';
 import type { BuildingComponent, Connection, PlantComponent, PlantState } from '../src/types';
@@ -86,6 +88,7 @@ function inside(part: Part3D, p: Vec3): boolean {
       }
       return false;
     }
+    case 'duct':
     case 'surface':
     case 'solids':   // detail: no pipe stands on it
       return false;
@@ -142,7 +145,18 @@ function sizeProblems(part: Part3D): string | null {
     case 'tube':
       if (!(part.radius > 0)) return `radius ${part.radius}`;
       if (part.path.length < 2) return `${part.path.length} path points`;
+      if (!(part.wall > 0 && part.wall < part.radius)) return `wall ${part.wall} of radius ${part.radius}`;
       return null;
+    case 'duct': {
+      if (part.sections.length < 2) return `${part.sections.length} sections`;
+      if (Math.abs(dot(part.axis, part.across)) > 1e-9) return 'axis and across not perpendicular';
+      const s0 = part.sections[0].s, s1 = part.sections[part.sections.length - 1].s;
+      for (const [i, q] of part.sections.entries()) {
+        if (!(q.halfWidth > 0 && q.halfHeight > 0 && q.round >= 0 && q.round <= 1) || (i > 0 && !(q.s > part.sections[i - 1].s))) return `section ${JSON.stringify(q)}`;
+      }
+      const loose = part.ribs.find(r => !(r.height > 0 && r.thickness > 0 && r.s - r.thickness / 2 > s0 && r.s + r.thickness / 2 < s1));
+      return loose ? `rib ${JSON.stringify(loose)}` : null;
+    }
     case 'surface':
       return part.outline.length >= 3 ? null : `${part.outline.length} outline points`;
     case 'solids':
@@ -213,6 +227,8 @@ function extremePoints(part: Part3D): Vec3[] {
     }
     case 'tube':
       return part.path.flatMap(q => PROBES.map(d => ({ x: q.x + d.x * part.radius, y: q.y + d.y * part.radius, z: q.z + d.z * part.radius })));
+    case 'duct':
+      return part.sections.flatMap(q => ductCorners(part, q));
     case 'surface':
       return part.outline;
     case 'solids':
@@ -225,6 +241,16 @@ function extremePoints(part: Part3D): Vec3[] {
         return extremePoints({ ...own, shape: 'cylinder', base: s.base, axis: s.axis, length: 1e-3, radius: s.outerRadius });
       });
   }
+}
+
+/** The four corners of the box round a duct's outline at one of its sections. */
+function ductCorners(d: DuctPart, q: DuctSection): Vec3[] {
+  const a = d.axis, e = d.across;
+  const up = { x: a.y * e.z - a.z * e.y, y: a.z * e.x - a.x * e.z, z: a.x * e.y - a.y * e.x };
+  return [[-1, -1], [1, -1], [1, 1], [-1, 1]].map(([i, j]) => {
+    const u = q.x + i * q.halfWidth, v = q.y + j * q.halfHeight;
+    return { x: d.origin.x + a.x * q.s + e.x * u + up.x * v, y: d.origin.y + a.y * q.s + e.y * u + up.y * v, z: d.origin.z + a.z * q.s + e.z * u + up.z * v };
+  });
 }
 
 /** Connections the 2.5D view lays as a routed run, with the plant's grid routes (canvas.ts computeConnectionRun). */
@@ -279,9 +305,12 @@ function checkPlant(name: string, rel: string, withSim: boolean, edit?: (plant: 
   const routed = routedConnections(plant);
   const tubes = new Map<string, Part3D>();
   for (const p of model.parts) if (p.shape === 'tube' && p.connectionKey) tubes.set(p.connectionKey, p);
+  // An exhaust duct is drawn for these instead (checked in a section of its own)
+  const ducted = new Set(exhaustDucts(plant, c => c.elevation ?? 0).flatMap(d => d.connections));
   const noTube: string[] = [];
   const offSurface: string[] = [];
   for (const conn of routed) {
+    if (ducted.has(conn)) continue;
     const key = connectionKey(conn);
     const tube = tubes.get(key);
     if (!tube || tube.shape !== 'tube') { noTube.push(key); continue; }
@@ -674,6 +703,57 @@ for (const f of fs.readdirSync(path.join(HERE, '../src/presets')).filter(f => f.
   const sig = sceneSignature(plant);
   tg.generatorEnd = 'exhaust';
   check('...and moves to the exhaust end when told to', sceneSignature(plant) !== sig && genX(buildScene3D(plant))[0] > exhaustEnd);
+}
+{
+  console.log('\nPipes and turbine exhausts');
+  // The mesh of a pipe with an elbow, a corner too tight for one, and nozzles
+  for (const [name, path] of [['elbow', [[0, 0, 0], [5, 0, 0], [5, 5, 0]]], ['tight corner', [[0, 0, 0], [5, 0, 0], [5, 0.2, 0], [9, 0.2, 0]]]] as const) {
+    const g = tubeGeometry({ id: name, material: 'steel', shape: 'tube', radius: 0.5, wall: 0.05,
+      path: path.map(([x, y, z]) => ({ x, y, z })), ends: { from: 'nozzle', to: 'nozzle' } })!;
+    const pos = g.getAttribute('position'), nrm = g.getAttribute('normal'), kind = g.getAttribute('aPathKind'), at = g.getAttribute('aPathPoint'), dir = g.getAttribute('aPathDir');
+    const v = (a: { getX(i: number): number; getY(i: number): number; getZ(i: number): number }, i: number): Vec3 => ({ x: a.getX(i), y: a.getY(i), z: a.getZ(i) });
+    let turned = 0, off = 0;
+    const idx = g.getIndex()!;
+    for (let i = 0; i < idx.count; i += 3) {
+      const [a, b, c] = [0, 1, 2].map(k => idx.getX(i + k));
+      if (kind.getX(a) > 2.5) continue;   // the slot's faces are placed by the shader
+      const p = v(pos, a), q = sub(v(pos, b), p), r = sub(v(pos, c), p);
+      const n = { x: q.y * r.z - q.z * r.y, y: q.z * r.x - q.x * r.z, z: q.x * r.y - q.y * r.x };
+      if (Math.hypot(n.x, n.y, n.z) > 1e-9 && dot(n, v(nrm, a)) < 0) turned++;
+    }
+    for (let i = 0; i < pos.count; i++) {
+      if (kind.getX(i) !== 0) continue;
+      const d = sub(v(pos, i), v(at, i)), u = v(dir, i), s = dot(d, u);
+      if (Math.abs(Math.hypot(d.x - s * u.x, d.y - s * u.y, d.z - s * u.z) - 0.5) > 1e-5) off++;
+    }
+    check(`${name}: every face looks the way its normals do`, turned === 0, `${turned} turned over`);
+    check(`${name}: the pipe is its radius from its centreline all along`, off === 0, `${off} vertices off`);
+    check(`${name}: every number in the mesh is finite`, [pos, nrm, at, dir].every(a => Array.from(a.array).every(Number.isFinite)));
+  }
+
+  const duct = (m: Scene3DModel) => m.parts.find((p): p is DuctPart => p.shape === 'duct');
+  const boxOf = (m: Scene3DModel) => m.parts.find((p): p is Extract<Part3D, { shape: 'box' }> => p.id === 'condenser-1:shell' && p.shape === 'box')!;
+  const inFace = (pts: Vec3[], b: ReturnType<typeof boxOf>, keys: Array<'x' | 'y' | 'z'>) =>
+    pts.every(q => keys.every(k => Math.abs(q[k] - b.center[k]) <= b.size[k] / 2 + 1e-9));
+
+  const w4 = loadPlant('../src/presets/w4loop.json');
+  const m = buildScene3D(w4), d = duct(m)!, b = boxOf(m);
+  check('the 4-loop turbine exhausts straight down, as the pipe the design has there', d?.axis.z === -1 && d.componentId === 'pipe-turbine-1-condenser-1');
+  const foot = ductCorners(d, d.sections[d.sections.length - 1]);
+  check('...onto the top of its condenser, all of it', inFace(foot, b, ['x', 'y']) && foot.every(q => Math.abs(q.z - (b.center.z + b.size.z / 2)) < 1e-9));
+  const deck = m.parts.find(p => p.id === 'turbine-1:deck');
+  const hits = deck?.shape === 'solids' ? deck.solids.filter(s => s.kind === 'box' && (['x', 'y', 'z'] as const).every(k => Math.abs(s.center[k] - b.center[k]) < (s.size[k] + b.size[k]) / 2)).length : -1;
+  check('...from a deck whose columns stand clear of the condenser', hits === 0, `${hits} pieces in it`);
+  const grid = new GridView().planRuns(w4);
+  check('...and the grid view draws no run for it', !Array.from(grid.keys()).some(k => 'id' in k ? k.id === 'pipe-turbine-1-condenser-1' : [k.fromComponentId, k.toComponentId].includes('pipe-turbine-1-condenser-1')));
+
+  const pwr = loadPlant('../src/presets/pwr.json');
+  check('a generator in the way: the exhaust stays a pipe', !duct(buildScene3D(pwr)));
+  (pwr.components.get('turbine-1') as { generatorEnd?: string }).generatorEnd = 'inlet';
+  const pm = buildScene3D(pwr), pd = duct(pm)!, pb = boxOf(pm);
+  const mouth = pd ? ductCorners(pd, pd.sections[pd.sections.length - 1]) : [];
+  check('out of the way: a duct along the shaft into the condenser\'s near side', !!pd && pd.axis.x === 1 && inFace(mouth, pb, ['y', 'z'])
+    && mouth.every(q => Math.abs(q.x - (pb.center.x - pb.size.x / 2)) < 1e-9));
 }
 {
   console.log('\nAn unknown component type throws');

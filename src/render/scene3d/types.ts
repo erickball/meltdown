@@ -166,13 +166,44 @@ export interface BoxPart extends PartBase {
   openBase?: true;
 }
 
-/** A round pipe along a polyline, with mitred/elbowed turns: connection runs and pipe components. */
+/**
+ * A round pipe along a polyline, with elbowed turns: connection runs and
+ * pipe components. The renderer draws its steel outside and opens it by a
+ * slot along its length, toward the camera and as wide as the cutaway, that
+ * shows the live colour on its inside (pipework.ts); it needs no `cutaway`.
+ */
 export interface TubePart extends PartBase {
   shape: 'tube';
   path: Vec3[];
   /** Outer radius. */
   radius: number;
+  /** Wall thickness. */
+  wall: number;
+  /** How each end meets what it joins: a thickened nozzle standing on a vessel's wall. Omitted: it just ends (on a flange, or another pipe). */
+  ends?: { from?: 'nozzle'; to?: 'nozzle' };
 }
+
+/**
+ * A duct built up from plate between two openings (a turbine's exhaust):
+ * straight between sections that all lie in parallel planes across `axis`,
+ * and that may shift sideways, change size, and go from round to square.
+ * Opened by a slot as a tube is.
+ */
+export interface DuctPart extends PartBase {
+  shape: 'duct';
+  origin: Vec3;
+  /** Unit vector the sections are spaced along. */
+  axis: Vec3;
+  /** Unit vector across it, the way a section's width runs; its height runs along axis x across. */
+  across: Vec3;
+  /** In order of `s`. */
+  sections: DuctSection[];
+  /** Stiffening ribs round the outside, by where along the axis they stand. */
+  ribs: Array<{ s: number; height: number; thickness: number }>;
+}
+
+/** Centre x (across), y (axis x across) and half extents of a duct's outline `s` metres along; `round` 0 = rectangle, 1 = ellipse. */
+export interface DuctSection { s: number; x: number; y: number; halfWidth: number; halfHeight: number; round: number }
 
 /** A flat horizontal surface: an open water level in a pool or a terrain water body's polygon. */
 export interface SurfacePart extends PartBase {
@@ -217,7 +248,7 @@ export type Solid3D =
   | { kind: 'plate'; outline: Vec3[]; thickness: number }
   | { kind: 'blades'; base: Vec3; axis: Vec3; innerRadius: number; outerRadius: number; chord: number; thickness: number; stagger: number; count: number };
 
-export type Part3D = CylinderPart | BoxPart | TubePart | SurfacePart | SolidsPart;
+export type Part3D = CylinderPart | BoxPart | TubePart | DuctPart | SurfacePart | SolidsPart;
 
 /** The ground. Either a height field or a flat plane sized to the plant. */
 export interface Ground3D {
