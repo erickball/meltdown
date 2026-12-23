@@ -2,7 +2,8 @@
  * The 3D view: turns a Scene3DModel (types.ts) into three.js meshes and owns
  * the camera, lights, ground and sky.
  *
- * This is the only file that imports three.js; the app loads it lazily
+ * This and picture.ts, which it uses, are the only files that import
+ * three.js; the app loads them lazily
  * (`await import('./scene3d/view3d')`) so the library stays out of the main
  * bundle.
  *
@@ -33,6 +34,14 @@
  * ring (`cutawayWhole`) are hidden whole instead while their centre is in
  * the wedge. Picking ignores a hit in a shell's wedge.
  *
+ * A machine lying along a shaft (`cutawayShaft`: a turbine's casing) is
+ * opened the same way about the shaft instead, along its whole length: the
+ * wedge is the sector of the width set, seen along the shaft, that faces an
+ * eye set back behind the camera along its line of sight.
+ *
+ * A pipe or duct is opened the same way about its own centreline, by a slot
+ * along its whole length (pipework.ts).
+ *
  * A cut shell wears its own material (steel, concrete) outside and shows
  * what it holds - the live fluid colour - only on its inside, seen through
  * the wedge: the back of a thin shell, the inner skin of a thick wall.
@@ -52,6 +61,13 @@
  * pebble shades as a round thing (FILL_GLSL). The pattern is at true size.
  * Where it is too fine for the screen it fades to its own average, and
  * fuel-assembly outlines, drawn at least a pixel wide, take over.
+ *
+ * LIGHT. One sun, which casts the shadows, and the sky: a small picture of
+ * our own sky and ground (skyLight) lights every surface from all round and
+ * is what bare metal reflects. Metal parts are drawn as metal only where
+ * they show their own surface (a shell's outside, a motor); a surface
+ * painted in its fluid's colour stays matt, so the colour reads as the
+ * legend's. picture.ts adds contact shading and puts the result on screen.
  *
  * DEPTH. A site runs to a ground ring thousands of metres out while a valve
  * can be inspected from a metre away, so the renderer uses a logarithmic
@@ -80,9 +96,12 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
+import { Picture } from './picture';
+import { ductGeometry, installPathShader, tubeGeometry } from './pipework';
+import { MAX_SPECKS, SPECK_GLSL, SpeckUniforms, setSpecks, speckUniforms, writeMix } from './specks';
 import type {
   BoxPart, CylinderPart, Fill3D, Ground3D, GroundHole3D, Material3D, Part3D, PartColor, Scene3DModel,
-  SurfacePart, TubePart, Vec3,
+  SolidsPart, SurfacePart, Vec3,
 } from './types';
 import type { TerrainSpec } from '../../terrain-types';
 
@@ -92,24 +111,36 @@ export interface Pick3D { partId: string; componentId?: string; connectionKey?: 
 // Palette: chosen to sit with the 2.5D view (colors.ts steel, the desert
 // ground and sky of isometric.ts, terrain-3d.ts's height tint and water).
 
-interface MaterialLook { color: string; roughness: number; metalness: number }
+interface MaterialLook {
+  color: string; roughness: number; metalness: number;
+  /** The finish where the part shows its own surface rather than a live fluid colour. */
+  bare?: { roughness: number; metalness: number };
+}
 
-// Metalness kept low: with no environment map a metallic surface only
-// darkens, and most steel parts carry a live fluid colour that has to read
-// as the same colour the 2.5D view paints
+// Metalness kept low where a live colour is painted on: most steel parts
+// carry a fluid colour that has to read as the same colour the 2.5D view
+// paints, and metal takes its look from what it reflects
 const MATERIAL_LOOKS: Record<Material3D, MaterialLook> = {
-  steel: { color: '#8a9aab', roughness: 0.5, metalness: 0.08 },
-  machinery: { color: '#6f8291', roughness: 0.55, metalness: 0.08 },
+  steel: { color: '#8a9aab', roughness: 0.45, metalness: 0.08, bare: { roughness: 0.38, metalness: 0.7 } },
+  machinery: { color: '#6f8291', roughness: 0.5, metalness: 0.08, bare: { roughness: 0.42, metalness: 0.5 } },
   concrete: { color: '#bdb6a8', roughness: 0.9, metalness: 0 },
   structure: { color: '#b08d4f', roughness: 0.7, metalness: 0.2 },
   electrical: { color: '#62756a', roughness: 0.6, metalness: 0.15 },
+  porcelain: { color: '#8c5b45', roughness: 0.25, metalness: 0 },
+  dark: { color: '#20262b', roughness: 0.3, metalness: 0.1 },
   fuel: { color: '#c47a3a', roughness: 0.6, metalness: 0.1 },
   water: { color: '#265e96', roughness: 0.15, metalness: 0 },
 };
 
+/** The outside of pipes and ducts: brighter than a vessel's steel, as jacketed or galvanised pipe is, so a run stands out from what it passes. */
+const PIPE_COLOR = '#b9c2c9';
+
 /** Sky at the zenith and at the horizon (isometric.ts sky gradient); the horizon colour is also the haze. */
 const SKY_TOP = '#a8c8e8';
 const SKY_HORIZON = '#d8e8f0';
+/** Sunlight, and the sky's light on everything (a factor on the sky's own drawn brightness). */
+const SUN_INTENSITY = 3.5;
+const SKY_INTENSITY = 0.45;
 /** Flat desert ground (isometric.ts mid sand). */
 const SAND = '#d9c590';
 /** Highlight: an emissive tint added to the selected parts, and their edge lines. */
@@ -136,6 +167,9 @@ const FRAME_MARGIN = 1.06;
 const GROUND_MIN_REACH = 5000;
 /** ...or this many plant radii, whichever is further. */
 const GROUND_REACH_RADII = 30;
+/** Flat ground: cells across, and the power that crowds them toward the plant (cells of a few metres there, hundreds far out). */
+const GROUND_CELLS = 64;
+const GROUND_SPREAD = 3;
 /** Haze starts and becomes total at these multiples of the plant radius (the radius taken as at least HAZE_MIN_RADIUS). */
 const HAZE_NEAR_RADII = 3;
 const HAZE_FAR_RADII = 28;
@@ -170,7 +204,19 @@ const WHEEL_ANCHOR_SLOP_PX = 3;
 const WHEEL_ANCHOR_MAX_RADII = 8;
 
 /** Cutaway wedge width when nothing has set it (degrees). */
-export const DEFAULT_CUTAWAY_DEG = 70;
+export const DEFAULT_CUTAWAY_DEG = 110;
+/** Height given for the floor where there is none (a hole in the ground with no floor listed): far below everything, and finite for the shader. */
+const NO_FLOOR = -1e4;
+/** Turns a second a rotor at rated speed is shown making: slow enough to see the blades, which at 3600 rpm would be a blur. */
+const SHOWN_TURNS_PER_S = 0.25;
+/** Specks repeat after this long (s): a whole number of their changes, small enough for the shader to count in. */
+const SPECK_CYCLE_S = 997;
+/** Time constant with which a shown rotor takes up a change of speed (s). */
+const SPIN_UP_S = 1.5;
+/** The longest step a rotor is turned in one frame (s): past half the spacing of its blades it would seem to run backwards. */
+const SPIN_STEP_MAX_S = 0.04;
+/** A pipe's slot is this much narrower than the wedge in a vessel, so its steel still shows both sides of it (degrees; closed below that). */
+const PIPE_CUT_LESS_DEG = 25;
 /**
  * The wedge points at an eye this many camera-to-target distances behind
  * the camera along its heading (see CUTAWAY in the file comment).
@@ -191,9 +237,6 @@ const KEY_PAN_DIRS: Record<string, { x: number; y: number }> = {
 
 const CYL_SEGMENTS = 48;
 const DOME_STEPS = 12;
-const TUBE_SEGMENTS = 16;
-/** Bend radius of a pipe elbow in pipe radii (a long-radius elbow is 1.5 diameters = 3 radii; this reads better at plant scale). */
-const ELBOW_BEND_RADII = 1.5;
 
 // ---------------------------------------------------------------------------
 // Axes
@@ -317,7 +360,7 @@ interface CylinderBuild {
   innerFrom: number;
 }
 
-function cylinderGeometry(p: CylinderPart): CylinderBuild {
+function cylinderGeometry(p: CylinderPart, segments = CYL_SEGMENTS): CylinderBuild {
   checkFinite(p.base, `cylinder ${p.id} base`);
   const R0 = p.radius;
   const R1 = p.radiusEnd ?? p.radius;
@@ -369,7 +412,7 @@ function cylinderGeometry(p: CylinderPart): CylinderBuild {
 
   // The inner skin faces what the shell holds; the rims across open ends are wall
   const insideStrip = strips.map((_, k) => k >= innerFrom && !rims.has(k));
-  const g = revolve(strips, CYL_SEGMENTS, insideStrip);
+  const g = revolve(strips, segments, insideStrip);
   const axis = unitThree(p.axis, `cylinder ${p.id} axis`);
   g.applyQuaternion(new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 1, 0), axis));
   g.translate(...toThree(p.base).toArray());
@@ -599,87 +642,70 @@ function boxGeometry(p: BoxPart): THREE.BufferGeometry {
   return g;
 }
 
-function tubeGeometry(p: TubePart): THREE.BufferGeometry | null {
-  const r = p.radius;
-  if (!(r > 0)) throw new Error(`View3D: tube ${p.id} has bad radius ${r}`);
-  // Drop repeated points: a zero-length leg has no direction
-  const pts: THREE.Vector3[] = [];
-  for (const v of p.path) {
-    checkFinite(v, `tube ${p.id} path point`);
-    const t = toThree(v);
-    if (pts.length === 0 || t.distanceTo(pts[pts.length - 1]) > r * 1e-6) pts.push(t);
-  }
-  if (pts.length < 2) return null;
-
-  const n = pts.length;
-  const dirs: THREE.Vector3[] = [];
-  const lens: number[] = [];
-  for (let k = 0; k < n - 1; k++) {
-    const d = pts[k + 1].clone().sub(pts[k]);
-    lens.push(d.length());
-    dirs.push(d.normalize());
-  }
-  // Elbow at each interior point: a torus arc of bend radius ELBOW_BEND_RADII * r,
-  // trimmed back from the corner along both legs. Where a leg is too short to
-  // give the trim (both its ends share its length) the bend is tightened, and
-  // below a bend radius of one pipe radius (where the torus would fold through
-  // itself) the corner is a sphere instead.
-  const trimStart: number[] = new Array(n - 1).fill(0);
-  const trimEnd: number[] = new Array(n - 1).fill(0);
-  const pieces: THREE.BufferGeometry[] = [];
-  const joints: Array<{ k: number; theta: number; tanHalf: number }> = [];
-  for (let k = 1; k < n - 1; k++) {
-    const a = dirs[k - 1], b = dirs[k];
-    const theta = Math.acos(Math.max(-1, Math.min(1, a.dot(b))));
-    joints.push({ k, theta, tanHalf: Math.tan(theta / 2) });
-  }
-  const bends = new Map<number, number>(); // joint index -> bend radius
-  for (const j of joints) {
-    if (j.theta < 1e-4) continue; // straight through: legs meet flush
-    // Each leg gives at most half its length to each of its two ends
-    const avail = Math.min(lens[j.k - 1], lens[j.k]) / 2;
-    const want = ELBOW_BEND_RADII * r;
-    const R = j.theta < Math.PI - 1e-3 ? Math.min(want, avail / j.tanHalf) : 0;
-    if (R > r) {
-      bends.set(j.k, R);
-      trimEnd[j.k - 1] = R * j.tanHalf;
-      trimStart[j.k] = R * j.tanHalf;
-    } else {
-      const s = new THREE.SphereGeometry(r, TUBE_SEGMENTS, Math.max(8, TUBE_SEGMENTS / 2));
-      s.translate(pts[j.k].x, pts[j.k].y, pts[j.k].z);
-      pieces.push(s);
+/** Many plain solids as one mesh. */
+function solidsGeometry(p: SolidsPart): THREE.BufferGeometry {
+  if (p.solids.length === 0) throw new Error(`View3D: part ${p.id} has no solids`);
+  const geoms = p.solids.flatMap((s, i): THREE.BufferGeometry[] => {
+    const id = `${p.id}[${i}]`;
+    switch (s.kind) {
+      case 'cylinder': return [cylinderGeometry({ id, material: p.material, shape: 'cylinder', base: s.base, axis: s.axis,
+        length: s.length, radius: s.radius, radiusEnd: s.radiusEnd }, s.sides).geometry];
+      case 'ring': {
+        checkFinite(s.center, `ring ${id}`);
+        const tubeEnd = s.tubeEnd ?? s.tube;
+        if (!(s.tube > 0) || !(tubeEnd > 0) || !(s.radius > Math.max(s.tube, tubeEnd))) {
+          throw new Error(`View3D: bad ring ${id} (radius ${s.radius}, tube ${s.tube} to ${tubeEnd})`);
+        }
+        const g = new THREE.TorusGeometry(s.radius, s.tube, s.tubeEnd ? 16 : 8, s.tubeEnd ? 48 : 32);   // about z
+        if (s.tubeEnd !== undefined) {
+          // Each vertex stands off the bar's middle by its normal: move it out to the radius there
+          const pos = g.getAttribute('position'), nor = g.getAttribute('normal'), uv = g.getAttribute('uv');
+          for (let v = 0; v < pos.count; v++) {
+            const grow = (tubeEnd - s.tube) * uv.getX(v);
+            pos.setXYZ(v, pos.getX(v) + grow * nor.getX(v), pos.getY(v) + grow * nor.getY(v), pos.getZ(v) + grow * nor.getZ(v));
+          }
+        }
+        g.applyQuaternion(new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 0, 1), unitThree(s.axis, `ring ${id} axis`)));
+        g.translate(...toThree(s.center).toArray());
+        return [g];
+      }
+      case 'box': return [boxGeometry({ id, material: p.material, shape: 'box', center: s.center, size: s.size })];
+      case 'plate': {
+        s.outline.forEach(q => checkFinite(q, `plate ${id}`));
+        if (!(s.thickness > 0)) throw new Error(`View3D: plate ${id} thickness ${s.thickness}`);
+        const g = new THREE.ExtrudeGeometry(new THREE.Shape(s.outline.map(q => new THREE.Vector2(q.x, q.y))),
+          { depth: s.thickness, bevelEnabled: false });
+        g.rotateX(-Math.PI / 2);   // model (x, y, z) -> three (x, z, -y)
+        g.translate(0, s.outline[0].z, 0);
+        return [g];
+      }
+      case 'blades': {
+        checkFinite(s.base, `blades ${id}`);
+        const span = s.outerRadius - s.innerRadius;
+        if (!(span > 0) || !(s.chord > 0) || !(s.thickness > 0) || !(s.count >= 1)) throw new Error(`View3D: bad blades ${id} ${JSON.stringify(s)}`);
+        const turn = new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 1, 0), unitThree(s.axis, `blades ${id} axis`));
+        const at = toThree(s.base);
+        return Array.from({ length: s.count }, (_, k) => {
+          // Made with the axis up and the blade standing out along z
+          const g = new THREE.BoxGeometry(s.thickness, s.chord, span);
+          g.rotateZ(s.stagger);
+          g.translate(0, 0, s.innerRadius + span / 2);
+          g.rotateY((k / s.count) * 2 * Math.PI);
+          g.applyQuaternion(turn);
+          g.translate(at.x, at.y, at.z);
+          return g;
+        });
+      }
     }
-  }
-  const up = new THREE.Vector3(0, 1, 0);
-  for (let k = 0; k < n - 1; k++) {
-    const L = lens[k] - trimStart[k] - trimEnd[k];
-    if (!(L > 0)) continue;
-    const c = new THREE.CylinderGeometry(r, r, L, TUBE_SEGMENTS, 1, k !== 0 && k !== n - 2);
-    c.applyQuaternion(new THREE.Quaternion().setFromUnitVectors(up, dirs[k]));
-    const mid = pts[k].clone().addScaledVector(dirs[k], trimStart[k] + L / 2);
-    c.translate(mid.x, mid.y, mid.z);
-    pieces.push(c);
-  }
-  for (const [k, R] of bends) {
-    const a = dirs[k - 1], b = dirs[k];
-    const theta = Math.acos(Math.max(-1, Math.min(1, a.dot(b))));
-    const t = R * Math.tan(theta / 2);
-    const P = pts[k];
-    const S = P.clone().addScaledVector(a, -t);
-    const inward = b.clone().sub(a).normalize();
-    const C = P.clone().addScaledVector(inward, R / Math.cos(theta / 2));
-    // Torus local frame: arc starts at +X (radius from centre), runs toward +Y (the incoming direction)
-    const X = S.clone().sub(C).normalize();
-    const Y = a.clone();
-    const Z = new THREE.Vector3().crossVectors(X, Y);
-    const tor = new THREE.TorusGeometry(R, r, TUBE_SEGMENTS, Math.max(4, Math.ceil(theta / (Math.PI / 2) * 8)), theta);
-    const m = new THREE.Matrix4().makeBasis(X, Y, Z).setPosition(C);
-    tor.applyMatrix4(m);
-    pieces.push(tor);
-  }
-  if (pieces.length === 0) return null;
-  // Torus, sphere and cylinder all carry an index and position/normal/uv, so they merge
-  return merge(pieces, `tube ${p.id}`);
+  });
+  // Merging wants the same attributes in every piece, and all of them indexed or none
+  const plain = geoms.map(g => {
+    const q = g.index ? g.toNonIndexed() : g;
+    if (q !== g) g.dispose();
+    for (const name of Object.keys(q.attributes)) if (name !== 'position' && name !== 'normal') q.deleteAttribute(name);
+    return q;
+  });
+  return merge(plain, `solids ${p.id}`);
 }
 
 function surfaceGeometry(p: SurfacePart): THREE.BufferGeometry {
@@ -768,7 +794,7 @@ function terrainMesh(spec: TerrainSpec, reach: number): THREE.Mesh {
   g.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
   g.setAttribute('color', new THREE.Float32BufferAttribute(colours, 3));
   g.computeVertexNormals();
-  const m = new THREE.MeshLambertMaterial({ vertexColors: true });
+  const m = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 1, metalness: 0 });
   const mesh = new THREE.Mesh(g, m);
   mesh.receiveShadow = true;
   return mesh;
@@ -818,16 +844,24 @@ interface PartRecord {
    */
   level?: { uniforms: LevelUniforms; minY: number; maxY: number; surface?: LiquidSurface };
   cut?: CutRecord;
+  specks?: SpeckUniforms;
+  bundle?: BundleUniforms;
+  /** A rotor's speed as shown now (fraction of rated). */
+  shownSpeed?: number;
 }
 
 interface LevelUniforms { uLevelY: { value: number }; uLiquid: { value: THREE.Color } }
 
 /** The cutaway state shared by every cut part: the eye the wedges face and cos of the half-width (> 1: closed). */
-interface CutShared { uCutEye: { value: THREE.Vector2 }; uCutCos: { value: number } }
+interface CutShared { uCutEye: { value: THREE.Vector2 }; uCutEye3: { value: THREE.Vector3 }; uCutCos: { value: number };
+  /** The same for pipes' slots. */
+  uPathCos: { value: number } }
 
 interface CutRecord {
   /** Three-axes plan point (x, z) of the vertical line the wedge is about (a shader uniform's value). */
   axis: THREE.Vector2;
+  /** A wedge about a horizontal line instead: a point on it and its direction (three axes). */
+  shaft?: { point: THREE.Vector3; dir: THREE.Vector3 };
   /** A part hidden whole: its own centre (three x, z), tested against the wedge. Otherwise cut per fragment. */
   wholeAt?: THREE.Vector2;
   /** A thick wall's or a slab's two section faces (one per side of the wedge), turned about the axis each frame. */
@@ -850,9 +884,10 @@ const NO_LEVEL = -1e30;
  * Both test the fragment's world position, so they need no geometry.
  */
 function installPartShader(mat: THREE.MeshStandardMaterial, level: LevelUniforms | undefined,
-                           cut: { shared: CutShared; axis: { value: THREE.Vector2 }; shell?: { value: THREE.Color } } | undefined,
-                           fill?: { spec: Fill3D; uniforms: FillUniforms }): void {
-  if (!level && !cut && !fill) return;
+                           cut: { shared: CutShared; axis: { value: THREE.Vector2 }; shaft?: { point: THREE.Vector3; dir: THREE.Vector3 }; shell?: { value: THREE.Color }; shellFinish?: { value: THREE.Vector2 } } | undefined,
+                           fill?: { spec: Fill3D; uniforms: FillUniforms }, specks?: SpeckUniforms, bundle?: BundleUniforms): void {
+  if (bundle && !(fill && specks)) throw new Error('View3D: gaps and bands belong to a fill in a fluid\'s colour');
+  if (!level && !cut && !fill && !specks) return;
   const shell = cut?.shell;
   mat.onBeforeCompile = (shader) => {
     let fragDecl = 'varying vec3 vPartWorld;';
@@ -861,7 +896,8 @@ function installPartShader(mat: THREE.MeshStandardMaterial, level: LevelUniforms
     let vertMain = 'vPartWorld = (modelMatrix * vec4(transformed, 1.0)).xyz;';
     if (shell) {
       shader.uniforms.uShell = shell;
-      fragDecl += '\nuniform vec3 uShell;\nvarying float vPartInside;';
+      shader.uniforms.uShellFinish = cut!.shellFinish!;
+      fragDecl += '\nuniform vec3 uShell;\nuniform vec2 uShellFinish;\nvarying float vPartInside;';
       vertDecl += `\nattribute float ${INSIDE_ATTR};\nvarying float vPartInside;`;
       vertMain += `\nvPartInside = ${INSIDE_ATTR};`;
     }
@@ -870,7 +906,17 @@ function installPartShader(mat: THREE.MeshStandardMaterial, level: LevelUniforms
       shader.uniforms.uLiquid = level.uLiquid;
       fragDecl += '\nuniform float uLevelY;\nuniform vec3 uLiquid;';
     }
-    if (cut) {
+    if (cut?.shaft) {
+      shader.uniforms.uCutEye3 = cut.shared.uCutEye3;
+      shader.uniforms.uCutCos = cut.shared.uCutCos;
+      shader.uniforms.uCutPoint = { value: cut.shaft.point };
+      shader.uniforms.uCutDir = { value: cut.shaft.dir };
+      fragDecl += '\nuniform vec3 uCutEye3;\nuniform float uCutCos;\nuniform vec3 uCutPoint;\nuniform vec3 uCutDir;';
+      // The same test as below, on what is left of the two offsets across the shaft
+      fragMain = '\n  vec3 cutD = vPartWorld - uCutPoint;\n  cutD -= uCutDir * dot(cutD, uCutDir);\n' +
+        '  vec3 cutE = uCutEye3 - uCutPoint;\n  cutE -= uCutDir * dot(cutE, uCutDir);\n' +
+        '  if (dot(cutD, cutE) > uCutCos * length(cutD) * length(cutE)) discard;';
+    } else if (cut) {
       shader.uniforms.uCutEye = cut.shared.uCutEye;
       shader.uniforms.uCutCos = cut.shared.uCutCos;
       shader.uniforms.uCutAxis = cut.axis;
@@ -880,9 +926,17 @@ function installPartShader(mat: THREE.MeshStandardMaterial, level: LevelUniforms
       fragMain = '\n  vec2 cutD = vPartWorld.xz - uCutAxis;\n  vec2 cutE = uCutEye - uCutAxis;\n' +
         '  if (dot(cutD, cutE) > uCutCos * length(cutD) * length(cutE)) discard;';
     }
+    if (specks) {
+      Object.assign(shader.uniforms, specks);
+      fragDecl += SPECK_GLSL;
+    }
     if (fill) {
       Object.assign(shader.uniforms, fill.uniforms);
       fragDecl += fillGlsl(fill.spec);
+      if (bundle) {
+        Object.assign(shader.uniforms, bundle);
+        fragDecl += BUNDLE_GLSL;
+      }
     }
     shader.vertexShader = shader.vertexShader
       .replace('#include <common>', `#include <common>\n${vertDecl}`)
@@ -893,10 +947,15 @@ function installPartShader(mat: THREE.MeshStandardMaterial, level: LevelUniforms
     // The material's colour is the contents' (the space's); the liquid's
     // below the level. A cut shell shows them on its inside only - a thin
     // shell's back, a thick wall's inner skin - and its own wall outside
-    const paint = (level ? 'if (vPartWorld.y < uLevelY) diffuseColor.rgb = uLiquid;' : '')
+    const paint = (bundle ? 'diffuseColor.rgb = bandColor(specked(diffuseColor.rgb, vPartWorld), vPartWorld, dot(vPartWorld - uFillO, uFillA));\n' : specks ? 'diffuseColor.rgb = specked(diffuseColor.rgb, vPartWorld);\n' : '') + (level ? 'if (vPartWorld.y < uLevelY) diffuseColor.rgb = uLiquid;' : '')
       + (shell ? '\nif (gl_FrontFacing && vPartInside < 0.5) diffuseColor.rgb = uShell;' : '');
     shader.fragmentShader = shader.fragmentShader
       .replace('#include <color_fragment>', `#include <color_fragment>\n${paint}`);
+    if (shell) {
+      // ...with its own finish (roughness, metalness) there too
+      shader.fragmentShader = shader.fragmentShader.replace('#include <metalnessmap_fragment>', `#include <metalnessmap_fragment>
+if (gl_FrontFacing && vPartInside < 0.5) { roughnessFactor = uShellFinish.x; metalnessFactor = uShellFinish.y; }`);
+    }
     if (fill) {
       // Once the surface normal is known (and before any lighting): darken
       // the gaps and tilt the normal by the offset from the nearest centre,
@@ -906,14 +965,14 @@ function installPartShader(mat: THREE.MeshStandardMaterial, level: LevelUniforms
   {
     gFillN = normalize((vec4(normal, 0.0) * viewMatrix).xyz);
     fillSample(vPartWorld - uFillO);
-    diffuseColor.rgb *= gFillShade;
+    ${bundle ? `diffuseColor.rgb = mix(gapColor(vPartWorld) * ${GAP_LIGHT.toFixed(2)}, diffuseColor.rgb, gFillIn);` : 'diffuseColor.rgb *= gFillShade;'}
     vec3 fillB = gFillN * sqrt(max(1.0 - dot(gFillTilt, gFillTilt), 0.04)) + gFillTilt;
     normal = normalize((viewMatrix * vec4(fillB, 0.0)).xyz);
   }`);
     }
   };
   const fillKey = !fill ? '' : fill.spec.kind === 'rods' ? `F-rods-${fill.spec.lattice}` : `F-${fill.spec.kind}`;
-  mat.customProgramCacheKey = () => `scene3d-part-${level ? 'L' : ''}${cut ? 'C' : ''}${shell ? 'S' : ''}${fillKey}`;
+  mat.customProgramCacheKey = () => `scene3d-part-${level ? 'L' : ''}${cut ? cut.shaft ? 'X' : 'C' : ''}${shell ? 'S' : ''}${specks ? 'M' : ''}${bundle ? 'B' : ''}${fillKey}`;
 }
 
 /** The gaps between rods, tubes and pebbles are drawn this dark (a factor on the part's colour). */
@@ -922,6 +981,69 @@ const FILL_GAP_SHADE = 0.22;
 const FILL_GROUP_SHADE = 0.4;
 /** A pebble's centre is shifted off its lattice point by up to this fraction of the pitch, each way. */
 const FILL_PEBBLE_JITTER = 0.22;
+
+/** Most lengths of different fluid a bundle's tubes are divided into (PartColor.bands). */
+const MAX_BANDS = 3;
+
+/**
+ * What a tube bundle shows beyond one colour: bands of different fluid along
+ * its tubes, and between the tubes what is in the shell round them - its
+ * colour, specks and liquid level as they stand on the shell (`shell`: that
+ * part's own uniforms, copied over each time the colours change).
+ */
+interface BundleUniforms {
+  uBandCount: { value: number };
+  /** Along the axis from the base (m): where each band ends. */
+  uBandTo: { value: number[] };
+  uBandPlain: { value: THREE.Color[] };
+  uBandSpeck: { value: THREE.Vector4[] };
+  uBandSpecks: { value: number[] };
+  uGapPlain: { value: THREE.Color };
+  uGapSpeck: { value: THREE.Vector4[] };
+  uGapSpecks: { value: number };
+  uGapLevelY: { value: number };
+  uGapLiquid: { value: THREE.Color };
+}
+
+function bundleUniforms(): BundleUniforms {
+  const list = (n: number) => Array.from({ length: n }, () => new THREE.Vector4());
+  return {
+    uBandCount: { value: 0 }, uBandTo: { value: new Array(MAX_BANDS).fill(0) }, uBandPlain: { value: Array.from({ length: MAX_BANDS }, () => new THREE.Color()) },
+    uBandSpeck: { value: list(MAX_BANDS * MAX_SPECKS) }, uBandSpecks: { value: new Array(MAX_BANDS).fill(0) },
+    uGapPlain: { value: new THREE.Color(0, 0, 0) }, uGapSpeck: { value: list(MAX_SPECKS) }, uGapSpecks: { value: 0 },
+    uGapLevelY: { value: NO_LEVEL }, uGapLiquid: { value: new THREE.Color() },
+  };
+}
+
+/** What is between the tubes is seen in the shade of them. */
+const GAP_LIGHT = 0.8;
+
+const BUNDLE_GLSL = `
+uniform int uBandCount; uniform float uBandTo[${MAX_BANDS}]; uniform vec3 uBandPlain[${MAX_BANDS}];
+uniform vec4 uBandSpeck[${MAX_BANDS * MAX_SPECKS}]; uniform int uBandSpecks[${MAX_BANDS}];
+uniform vec3 uGapPlain; uniform vec4 uGapSpeck[${MAX_SPECKS}]; uniform int uGapSpecks;
+uniform float uGapLevelY; uniform vec3 uGapLiquid;
+vec3 bandColor(vec3 plain, vec3 world, float along) {
+  if (uBandCount < 1) return plain;
+  int k = 0;
+  for (int i = 0; i < ${MAX_BANDS - 1}; i++) if (i < uBandCount - 1 && along > uBandTo[i]) k = i + 1;
+  vec3 own = uBandPlain[k];
+  if (uBandSpecks[k] < 1) return own;
+  vec2 pick = speckPick(world);
+  int at = k * ${MAX_SPECKS};
+  vec3 c = uBandSpeck[at].rgb;
+  for (int i = 1; i < ${MAX_SPECKS}; i++) if (i < uBandSpecks[k] && pick.x >= uBandSpeck[at + i - 1].w) c = uBandSpeck[at + i].rgb;
+  return mix(c, own, pick.y);
+}
+vec3 gapColor(vec3 world) {
+  if (world.y < uGapLevelY) return uGapLiquid;
+  if (uGapSpecks < 1) return uGapPlain;
+  vec2 pick = speckPick(world);
+  vec3 c = uGapSpeck[0].rgb;
+  for (int i = 1; i < ${MAX_SPECKS}; i++) if (i < uGapSpecks && pick.x >= uGapSpeck[i - 1].w) c = uGapSpeck[i].rgb;
+  return mix(c, uGapPlain, pick.y);
+}
+`;
 
 interface FillUniforms {
   uFillO: { value: THREE.Vector3 }; uFillA: { value: THREE.Vector3 };
@@ -963,6 +1085,7 @@ function fillGlsl(fill: Fill3D): string {
 uniform vec3 uFillO; uniform vec3 uFillA; uniform vec3 uFillU; uniform vec3 uFillV;
 uniform vec4 uFillP;
 float gFillShade = 1.0;
+float gFillIn = 1.0;   // the share of what is seen here that is rod, not gap
 vec3 gFillTilt = vec3(0.0);
 vec3 gFillN = vec3(0.0, 1.0, 0.0);
 // One round thing of radius r seen at offset w (world) from its centre, px the pixel's size:
@@ -973,8 +1096,8 @@ void fillRound(vec3 w, float r, float px, float fade, float cover) {
   vec3 t = w - gFillN * dot(w, gFillN);
   float d = length(t);
   float inside = 1.0 - smoothstep(r - 0.5 * px, r + 0.5 * px, d);
-  float shade = mix(${FILL_GAP_SHADE.toFixed(3)}, 1.0, inside);
-  gFillShade = mix(shade, mix(${FILL_GAP_SHADE.toFixed(3)}, 1.0, cover), fade);
+  gFillIn = mix(inside, cover, fade);
+  gFillShade = mix(${FILL_GAP_SHADE.toFixed(3)}, 1.0, gFillIn);
   gFillTilt = (t / r) * inside * (1.0 - fade);
 }
 float fillCell(float x, float p) { return x - (floor(x / p) + 0.5) * p; }
@@ -1065,7 +1188,8 @@ export class View3D {
   private readonly camera: THREE.PerspectiveCamera;
   private readonly controls: OrbitControls;
   private readonly sun: THREE.DirectionalLight;
-  private readonly hemi: THREE.HemisphereLight;
+  private readonly picture: Picture;
+  private skyLight: THREE.WebGLRenderTarget;
   private readonly sky: THREE.Mesh;
   private readonly raycaster = new THREE.Raycaster();
 
@@ -1090,7 +1214,10 @@ export class View3D {
   private readonly scratchEmissive = new THREE.Color();
   /** Cutaway wedge width (degrees) and the uniforms every cut shell shares. */
   private cutawayDeg = DEFAULT_CUTAWAY_DEG;
-  private readonly cutShared: CutShared = { uCutEye: { value: new THREE.Vector2() }, uCutCos: { value: 2 } };
+  private readonly cutShared: CutShared = { uCutEye: { value: new THREE.Vector2() }, uCutEye3: { value: new THREE.Vector3() }, uCutCos: { value: 2 }, uPathCos: { value: 2 } };
+  /** World size of a pixel at unit distance (specks.ts). */
+  private lastSpin = performance.now();
+  private readonly speckShared = { uPixel: { value: 1e-3 }, uSpeckTime: { value: 0 } };
   /** The cut state wants redoing even if the camera has not moved (new model, new width). */
   private cutDirty = true;
   /**
@@ -1131,15 +1258,16 @@ export class View3D {
     Object.assign(this.canvas.style, {
       position: 'absolute', left: '0', top: '0', width: '100%', height: '100%', display: 'block', touchAction: 'none',
     });
-    const probe = this.canvas.getContext('webgl2', { antialias: true, powerPreference: 'high-performance' });
+    const probe = this.canvas.getContext('webgl2', { antialias: false, powerPreference: 'high-performance' });
     if (!probe) {
       throw new Error('3D view: this browser could not create a WebGL2 context (WebGL disabled, unsupported, or the GPU is blocklisted).');
     }
     container.appendChild(this.canvas);
     try {
       this.renderer = new THREE.WebGLRenderer({
-        canvas: this.canvas, context: probe, antialias: true, logarithmicDepthBuffer: true,
+        canvas: this.canvas, context: probe, antialias: false, logarithmicDepthBuffer: true,
       });
+      this.picture = new Picture(this.renderer);   // smooths edges itself: the canvas need not
     } catch (e) {
       this.canvas.remove();
       throw new Error(`3D view: could not start WebGL: ${e instanceof Error ? e.message : String(e)}`);
@@ -1167,10 +1295,11 @@ export class View3D {
     this.controls.mouseButtons = { LEFT: THREE.MOUSE.ROTATE, MIDDLE: THREE.MOUSE.DOLLY, RIGHT: THREE.MOUSE.PAN };
     this.controls.touches = { ONE: THREE.TOUCH.ROTATE, TWO: THREE.TOUCH.DOLLY_PAN };
 
-    this.hemi = new THREE.HemisphereLight(SKY_HORIZON, '#b9a570', 1.6);
-    this.scene.add(this.hemi);
-    this.sun = new THREE.DirectionalLight('#fff6e8', 2.4);
+    this.sun = new THREE.DirectionalLight('#fff1dc', SUN_INTENSITY);
     this.sun.castShadow = true;
+    // The sun and the plant stand still, so the shadows are drawn only when
+    // what casts them changes: a new model, or the cutaway hiding a part
+    this.sun.shadow.autoUpdate = false;
     this.sun.shadow.mapSize.set(SHADOW_MAP_SIZE, SHADOW_MAP_SIZE);
     this.scene.add(this.sun);
     this.scene.add(this.sun.target);
@@ -1194,6 +1323,17 @@ export class View3D {
     this.sky.frustumCulled = false;
     this.scene.add(this.sky);
     this.scene.background = new THREE.Color(SKY_HORIZON);
+    this.skyLight = skyLight(this.renderer, skyGeo);
+    this.scene.environment = this.skyLight.texture;
+    // A graphics reset empties the pictures drawn once and kept: draw them again
+    this.canvas.addEventListener('webglcontextrestored', () => {
+      if (this.disposed) return;
+      this.skyLight.dispose();
+      this.skyLight = skyLight(this.renderer, skyGeo);
+      this.scene.environment = this.skyLight.texture;
+      this.sun.shadow.needsUpdate = true;
+    });
+    this.scene.environmentIntensity = SKY_INTENSITY;
     this.scene.fog = new THREE.Fog(SKY_HORIZON, 100, 1000);
     this.scene.add(this.modelGroup);
 
@@ -1218,10 +1358,21 @@ export class View3D {
     const group = new THREE.Group();
     const parts = new Map<string, PartRecord>();
     const pickables: THREE.Mesh[] = [];
+    const { terrain, flat } = model.ground;
+    const inside = (h: GroundHole3D, p: Vec3): boolean => {
+      const u = (2 * p.x - h.x0 - h.x1) / (h.x1 - h.x0), v = (2 * p.y - h.y0 - h.y1) / (h.y1 - h.y0);
+      return h.round ? Math.hypot(u, v) <= 1 : Math.abs(u) <= 1 && Math.abs(v) <= 1;
+    };
+    /** The highest surface under a pipe: one its top (`reach` over its centreline) stands clear of. */
+    const under = (reach: number) => (p: Vec3): number => {
+      let z = model.ground.holes?.some(h => inside(h, p)) ? NO_FLOOR : terrain ? terrainHeight(terrain, p.x, p.y) : flat ? flat.z : NO_FLOOR;
+      for (const f of model.ground.floors ?? []) if (f.z > z && f.z < p.z + reach && inside(f, p)) z = f.z;
+      return z;
+    };
     try {
       for (const part of model.parts) {
         if (parts.has(part.id)) throw new Error(`View3D: duplicate part id "${part.id}"`);
-        const rec = this.buildPart(part);
+        const rec = this.buildPart(part, under);
         if (!rec) continue;
         parts.set(part.id, rec);
         for (const m of rec.meshes) { group.add(m); pickables.push(m); }
@@ -1249,6 +1400,32 @@ export class View3D {
     if (this.highlighted.size > 0) this.rebuildHighlightLines();
     this.applyColors();
     if (first) this.frameAll();
+  }
+
+  /**
+   * Move what moves, once a frame: the specks of mixed fluids, and the rotors: `speeds` by component, fractions of rated
+   * speed (one not listed is at rest); null while the plant's clock is
+   * stopped, which stops them where they are. A change of speed is taken up
+   * over a second or two, as a heavy rotor would.
+   */
+  animate(speeds: Map<string, number> | null): void {
+    const now = performance.now();
+    const passed = (now - this.lastSpin) / 1000, dt = Math.min(SPIN_STEP_MAX_S, passed);
+    this.lastSpin = now;
+    if (!speeds) return;
+    this.speckShared.uSpeckTime.value = (this.speckShared.uSpeckTime.value + passed) % SPECK_CYCLE_S;
+    for (const rec of this.parts.values()) {
+      const s = rec.part.spin;
+      if (!s || !rec.part.componentId) continue;
+      const was = rec.shownSpeed ?? 0;
+      const speed = was + ((speeds.get(rec.part.componentId) ?? 0) - was) * (1 - Math.exp(-dt / SPIN_UP_S));
+      rec.shownSpeed = speed;
+      const mesh = rec.meshes[0];
+      const point = toThree(s.point), axis = unitThree(s.axis, `rotor ${rec.part.id} axis`);
+      mesh.quaternion.premultiply(new THREE.Quaternion().setFromAxisAngle(axis, dt * speed * SHOWN_TURNS_PER_S * 2 * Math.PI)).normalize();
+      // The mesh is built in place: turn it about the shaft, not the origin
+      mesh.position.copy(point).sub(point.clone().applyQuaternion(mesh.quaternion));
+    }
   }
 
   setColors(colors: Map<string, PartColor>): void {
@@ -1321,6 +1498,8 @@ export class View3D {
     this.renderer.setPixelRatio(window.devicePixelRatio || 1);
     if (w > 0 && h > 0) {
       this.renderer.setSize(w, h, false);
+      this.speckShared.uPixel.value = 2 * Math.tan((this.camera.fov * Math.PI) / 360) / h;
+      this.picture.resize();
       this.camera.aspect = w / h;
       const ins = this.usableInsets(w, h);
       if (ins.left || ins.right || ins.top || ins.bottom) {
@@ -1351,7 +1530,12 @@ export class View3D {
     this.sky.position.copy(this.camera.position);
     this.sky.scale.setScalar(this.camera.far * 0.9);
     this.updateCutaway();
-    this.renderer.render(this.scene, this.camera);
+    this.picture.render(this.scene, this.camera);
+  }
+
+  /** Darken corners and the places parts stand on or close to each other (costs graphics time). */
+  setContactShading(on: boolean): void {
+    this.picture.contactShading = on;
   }
 
   /** Width of the wedge cut out of every cutaway shell, degrees (0 = closed shells, 180 = the near half gone). */
@@ -1388,20 +1572,43 @@ export class View3D {
     const ex = this.camera.position.x - (hn > 0 ? (hx / hn) * setback : 0);
     const ez = this.camera.position.z - (hn > 0 ? (hz / hn) * setback : 0);
     const cosHalf = open ? Math.cos(half) : 2;   // over 1: nothing is ever in the wedge
-    if (!this.cutDirty && eye.x === ex && eye.y === ez && this.cutShared.uCutCos.value === cosHalf) return;
+    const eye3 = this.cutShared.uCutEye3.value;
+    const e3 = this.camera.position.clone().addScaledVector(fwd, -setback);
+    if (!this.cutDirty && eye.x === ex && eye.y === ez && eye3.equals(e3) && this.cutShared.uCutCos.value === cosHalf) return;
     this.cutDirty = false;
     eye.set(ex, ez);
+    eye3.copy(e3);
     this.cutShared.uCutCos.value = cosHalf;
+    const slot = this.cutawayDeg - PIPE_CUT_LESS_DEG;
+    this.cutShared.uPathCos.value = slot > 0 ? Math.cos(slot / 2 * Math.PI / 180) : 2;
     const c = Math.cos(half), s = Math.sin(half);
     for (const rec of this.parts.values()) {
       const cut = rec.cut;
       if (!cut) continue;
       if (cut.wholeAt) {
-        rec.meshes[0].visible = !(open && this.inWedge(cut.axis, cut.wholeAt.x, cut.wholeAt.y));
+        const shown = !(open && this.inWedge(cut.axis, cut.wholeAt.x, cut.wholeAt.y));
+        if (shown !== rec.meshes[0].visible) this.sun.shadow.needsUpdate = true;
+        rec.meshes[0].visible = shown;
         continue;
       }
       // An open shell would shade what it holds with its roof
+      if (rec.meshes[0].castShadow === open) this.sun.shadow.needsUpdate = true;
       rec.meshes[0].castShadow = !open;
+      if (cut.shaft) {
+        const { point, dir } = cut.shaft;
+        const e = e3.clone().sub(point);
+        e.addScaledVector(dir, -e.dot(dir));
+        const facing = open && e.length() > 0;
+        for (const f of cut.faces) {
+          f.mesh.visible = facing;
+          if (!facing) continue;
+          // The section's own axes: x out from the shaft on this face of the wedge, y along it
+          const out = e.clone().normalize().applyAxisAngle(dir, f.side * half);
+          f.mesh.quaternion.setFromRotationMatrix(
+            new THREE.Matrix4().makeBasis(out, dir, new THREE.Vector3().crossVectors(out, dir)));
+        }
+        continue;
+      }
       let dx = ex - cut.axis.x, dz = ez - cut.axis.y;
       const n = Math.hypot(dx, dz);
       for (const f of cut.faces) f.mesh.visible = open && n > 0;
@@ -1423,6 +1630,18 @@ export class View3D {
     const eye = this.cutShared.uCutEye.value;
     const dx = x - axis.x, dz = z - axis.y, ex = eye.x - axis.x, ez = eye.y - axis.y;
     return dx * ex + dz * ez > cosHalf * Math.hypot(dx, dz) * Math.hypot(ex, ez);
+  }
+
+  /** Is a point (three axes) in the wedge that opens this part? */
+  private isCutAway(cut: CutRecord, p: THREE.Vector3): boolean {
+    if (!cut.shaft) return this.inWedge(cut.axis, p.x, p.z);
+    const cosHalf = this.cutShared.uCutCos.value;
+    if (cosHalf > 1) return false;
+    const { point, dir } = cut.shaft;
+    const d = p.clone().sub(point), e = this.cutShared.uCutEye3.value.clone().sub(point);
+    d.addScaledVector(dir, -d.dot(dir));
+    e.addScaledVector(dir, -e.dot(dir));
+    return d.dot(e) > cosHalf * d.length() * e.length();
   }
 
   pick(point: { x: number; y: number }): Pick3D | null {
@@ -1600,6 +1819,8 @@ export class View3D {
     this.clearHighlightLines();
     this.highlightLineMaterial.dispose();
     disposeObject(this.scene);
+    this.skyLight.dispose();
+    this.picture.dispose();
     this.renderer.dispose();
     this.renderer.forceContextLoss();
     this.canvas.remove();
@@ -1614,7 +1835,7 @@ export class View3D {
     if (this.disposed) throw new Error('View3D: used after dispose()');
   }
 
-  private buildPart(part: Part3D): PartRecord | null {
+  private buildPart(part: Part3D, under: (reach: number) => (p: Vec3) => number): PartRecord | null {
     let geometry: THREE.BufferGeometry | null;
     let open = false;
     let cylBuild: CylinderBuild | null = null;
@@ -1626,7 +1847,9 @@ export class View3D {
         break;
       }
       case 'box': geometry = boxGeometry(part); break;
-      case 'tube': geometry = tubeGeometry(part); break;
+      case 'tube': geometry = tubeGeometry(part, under(part.radius)); break;
+      case 'duct': geometry = ductGeometry(part, under(0)); break;
+      case 'solids': geometry = solidsGeometry(part); break;
       case 'surface': geometry = surfaceGeometry(part); open = true; break;
       default:
         throw new Error(`View3D: unknown part shape "${(part as { shape: unknown }).shape}" (part ${(part as { id: unknown }).id})`);
@@ -1649,15 +1872,19 @@ export class View3D {
       };
     }
     const cut = part.cutaway ? this.cutRecord(part, cylBuild) : undefined;
-    const perFragmentCut = cut && !cut.wholeAt ? { shared: this.cutShared, axis: { value: cut.axis } } : undefined;
+    const perFragmentCut = cut && !cut.wholeAt ? { shared: this.cutShared, axis: { value: cut.axis }, shaft: cut.shaft } : undefined;
     // The shell itself is drawn in its own material outside, its contents' colours inside
-    const shellCut = perFragmentCut && { ...perFragmentCut, shell: { value: rest } };
+    const bare = look.bare ?? look;
+    const shellCut = perFragmentCut && {
+      ...perFragmentCut, shell: { value: rest }, shellFinish: { value: new THREE.Vector2(bare.roughness, bare.metalness) },
+    };
     if (shellCut && !geometry.getAttribute(INSIDE_ATTR)) {
       // A thin shell: no inner skin of its own, its inside is its back
       geometry.setAttribute(INSIDE_ATTR, new THREE.Float32BufferAttribute(new Float32Array(geometry.getAttribute('position').count), 1));
     }
+    const finish = part.color ? look : bare;
     const mat = new THREE.MeshStandardMaterial({
-      color: rest, roughness: look.roughness, metalness: look.metalness,
+      color: rest, roughness: finish.roughness, metalness: finish.metalness,
       // A thin cut shell is seen from inside through its wedge. A thick wall
       // or a slab is not - its section faces close the cut - and drawing its
       // backs would let them show as dashes along the seams between a
@@ -1665,13 +1892,26 @@ export class View3D {
       side: open || translucent || (perFragmentCut && !cut!.faces.length) ? THREE.DoubleSide : THREE.FrontSide,
       transparent: translucent, opacity, depthWrite: !translucent,
     });
+    geometry.computeBoundingBox();
+    const extent = geometry.boundingBox!.getSize(new THREE.Vector3());
+    // A part's blocks are at most a fifth of its narrowest way across
+    const narrow = part.shape === 'tube' ? 2 * part.radius : Math.min(extent.x, extent.y, extent.z);
+    const specks = part.color && part.color.kind !== 'fuel' && part.shape !== 'surface' ? speckUniforms(Math.max(narrow, 1e-3) / 5, this.speckShared) : undefined;
+    const bundle = part.gapsShow ? bundleUniforms() : undefined;
     const fill = part.shape === 'cylinder' && part.fill ? { spec: part.fill, uniforms: fillUniforms(part, part.fill) } : undefined;
-    installPartShader(mat, level?.uniforms, shellCut, fill);
+    if (part.shape === 'tube' || part.shape === 'duct') {
+      if (part.cutaway || part.showsLevel || translucent) throw new Error(`View3D: part ${part.id} is a pipe: opened by its own slot, with no cutaway, level or see-through of its own`);
+      installPathShader(mat, { uCutEye3: this.cutShared.uCutEye3, uCutCos: this.cutShared.uPathCos,
+        uPathRadius: { value: part.shape === 'tube' ? part.radius : Math.max(...part.sections.map(q => Math.max(q.halfWidth, q.halfHeight))) }, ...specks!,
+        uShell: { value: new THREE.Color(PIPE_COLOR) }, uShellFinish: { value: new THREE.Vector2(bare.roughness, bare.metalness) } }, CUT_FACE_SHADE);
+    } else {
+      installPartShader(mat, level?.uniforms, shellCut, fill, specks, bundle);
+    }
     const mesh = new THREE.Mesh(geometry, mat);
     mesh.castShadow = part.material !== 'water' && !translucent;   // updateCutaway decides for a cut shell
     mesh.receiveShadow = true;
     mesh.userData.partId = part.id;
-    const rec: PartRecord = { part, meshes: [mesh], materials: [mat], rest, translucent, level, cut };
+    const rec: PartRecord = { part, meshes: [mesh], materials: [mat], rest, translucent, level, cut, specks, bundle };
     if (level) {
       const sec = liquidSection(part, cylBuild);
       if (sec) {
@@ -1695,6 +1935,7 @@ export class View3D {
 
   /** How a cut part is cut: the wedge's axis and, for a thick upright wall or a slab, its section faces. */
   private cutRecord(part: Part3D, cyl: CylinderBuild | null): CutRecord {
+    if (part.cutawayShaft) return this.shaftCutRecord(part, cyl);
     let centre: Vec3;
     if (part.shape === 'cylinder') {
       centre = isUp(part.axis) ? part.base
@@ -1785,6 +2026,39 @@ export class View3D {
     return rec;
   }
 
+  /** A part opened along a shaft: the wedge's line and, for a hollow cylinder on it, its wall's section on each face. */
+  private shaftCutRecord(part: Part3D, cyl: CylinderBuild | null): CutRecord {
+    const s = part.cutawayShaft!;
+    checkFinite(s.point, `part ${part.id} cutaway shaft`);
+    const point = toThree(s.point), dir = unitThree(s.axis, `part ${part.id} cutaway shaft`);
+    if (part.cutawayWhole || part.cutawayCentre || part.solid || part.showsLevel) {
+      throw new Error(`View3D: part ${part.id} is opened along a shaft, which does not go with cutawayWhole, cutawayCentre, solid or showsLevel`);
+    }
+    const rec: CutRecord = { axis: new THREE.Vector2(point.x, point.z), shaft: { point, dir }, faces: [] };
+    if (part.shape !== 'cylinder' || !cyl?.hollow) return rec;
+    const base = toThree(part.base);
+    const off = base.clone().sub(point);
+    off.addScaledVector(dir, -off.dot(dir));
+    if (off.length() > 1e-6 * (1 + base.length()) || unitThree(part.axis, `cylinder ${part.id} axis`).distanceTo(dir) > 1e-6) {
+      throw new Error(`View3D: hollow part ${part.id} does not lie along the shaft it is opened about`);
+    }
+    const look = MATERIAL_LOOKS[part.material];
+    rec.faceMaterial = new THREE.MeshStandardMaterial({
+      color: new THREE.Color(look.color).multiplyScalar(CUT_FACE_SHADE),
+      roughness: look.roughness, metalness: look.metalness, side: THREE.DoubleSide,
+    });
+    const g = wallSectionGeometry(cyl.strips, `cylinder ${part.id}`);
+    for (const side of [1, -1] as const) {
+      const mesh = new THREE.Mesh(side === 1 ? g : g.clone(), rec.faceMaterial);
+      mesh.position.copy(base);
+      mesh.userData.partId = part.id;
+      mesh.userData.cutFace = true;
+      mesh.receiveShadow = true;
+      rec.faces.push({ mesh, side });
+    }
+    return rec;
+  }
+
   private buildGround(ground: Ground3D, model: Scene3DModel, group: THREE.Group): void {
     const sphere = this.framingSphere(model);
     this.radius = sphere.radius;
@@ -1799,10 +2073,17 @@ export class View3D {
       const f = ground.flat;
       const cx = (f.x0 + f.x1) / 2, cy = (f.y0 + f.y1) / 2;
       const span = Math.max(Math.abs(f.x1 - f.x0), Math.abs(f.y1 - f.y0)) + 2 * this.reach;
-      const g = new THREE.PlaneGeometry(span, span);
+      // Finely divided round the plant and coarsely far out. As one quad
+      // kilometres wide, depth interpolated across it is rough by millimetres
+      // close up, which the contact shading would draw as stripes
+      const g = new THREE.PlaneGeometry(2, 2, GROUND_CELLS, GROUND_CELLS);
+      const at = g.getAttribute('position');
+      const spread = (t: number) => Math.sign(t) * Math.abs(t) ** GROUND_SPREAD * span / 2;
+      for (let i = 0; i < at.count; i++) at.setXY(i, spread(at.getX(i)), spread(at.getY(i)));
+      g.computeBoundingSphere();
       g.rotateX(-Math.PI / 2);
       g.translate(cx, f.z, -cy);
-      mesh = new THREE.Mesh(g, new THREE.MeshLambertMaterial({ color: SAND }));
+      mesh = new THREE.Mesh(g, new THREE.MeshStandardMaterial({ color: SAND, roughness: 1, metalness: 0 }));
       mesh.receiveShadow = true;
       group.add(mesh);
       const z = f.z;
@@ -1890,6 +2171,7 @@ export class View3D {
         em.setRGB(0, 0, 0);
       }
       if (this.highlighted.has(id)) em.add(HIGHLIGHT_TINT);
+      if (rec.specks) setSpecks(rec.specks, c?.mix);
       for (const m of rec.materials) {
         m.color.copy(col);
         m.emissive.copy(em);
@@ -1920,6 +2202,26 @@ export class View3D {
           if (surf) { surf.mesh.visible = false; surf.mesh.userData.y = undefined; }
         }
       }
+    }
+    // Bundles last: what shows between their tubes is their shell's colour, set above
+    for (const [id, rec] of this.parts) {
+      const u = rec.bundle;
+      if (!u) continue;
+      const shell = this.parts.get(rec.part.gapsShow!), c = colors?.get(id);
+      if (!shell?.specks || !shell.level) throw new Error(`View3D: ${id} stands in ${rec.part.gapsShow}, which is not a shell showing a fluid`);
+      u.uGapPlain.value.copy(shell.materials[0].color);
+      u.uGapSpeck.value = shell.specks.uSpeck.value;
+      u.uGapSpecks.value = shell.specks.uSpeckCount.value;
+      u.uGapLevelY.value = shell.level.uniforms.uLevelY.value;
+      u.uGapLiquid.value.copy(shell.level.uniforms.uLiquid.value);
+      const bands = c?.bands ?? [];
+      if (bands.length > MAX_BANDS) throw new Error(`View3D: ${id} has ${bands.length} bands`);
+      u.uBandCount.value = bands.length;
+      bands.forEach((b, i) => {
+        u.uBandTo.value[i] = b.upTo * (rec.part as CylinderPart).length;
+        u.uBandPlain.value[i].setRGB(b.r, b.g, b.b, THREE.SRGBColorSpace);
+        u.uBandSpecks.value[i] = writeMix(u.uBandSpeck.value, i * MAX_SPECKS, b.mix);
+      });
     }
   }
 
@@ -1979,7 +2281,7 @@ export class View3D {
       const rec = this.parts.get(hit.object.userData.partId as string);
       if (!rec) continue;
       const cut = rec.cut;
-      if (cut && !cut.wholeAt && !hit.object.userData.cutFace && this.inWedge(cut.axis, hit.point.x, hit.point.z)) continue;
+      if (cut && !cut.wholeAt && !hit.object.userData.cutFace && this.isCutAway(cut, hit.point)) continue;
       if (rec.translucent) { seeThrough ??= hit; continue; }
       return hit;
     }
@@ -2086,6 +2388,27 @@ function eventTime(e: Event): number {
   const t = e.timeStamp;
   const now = performance.now();
   return t > 0 && t <= now ? t : now;
+}
+
+/**
+ * The light from all round: our sky over sunlit sand, as three's prefiltered
+ * environment. Made from the drawn sky's own geometry, so what metal
+ * reflects is the sky on the screen.
+ */
+function skyLight(renderer: THREE.WebGLRenderer, skyGeo: THREE.BufferGeometry): THREE.WebGLRenderTarget {
+  const around = new THREE.Scene();
+  const sky = new THREE.Mesh(skyGeo, new THREE.MeshBasicMaterial({ vertexColors: true, side: THREE.BackSide }));
+  sky.scale.setScalar(50);
+  const ground = new THREE.Mesh(new THREE.CircleGeometry(49.9, 48).rotateX(-Math.PI / 2).translate(0, -0.5, 0),
+    new THREE.MeshBasicMaterial({ color: new THREE.Color(SAND).multiplyScalar(0.7) }));
+  around.add(sky, ground);
+  const maker = new THREE.PMREMGenerator(renderer);
+  const target = maker.fromScene(around, 0.01);
+  maker.dispose();
+  sky.material.dispose();
+  ground.geometry.dispose();
+  ground.material.dispose();
+  return target;
 }
 
 function disposeObject(root: THREE.Object3D): void {

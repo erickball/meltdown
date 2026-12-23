@@ -114,14 +114,14 @@ function fixtureA(): Scene3DModel {
     { id: 'scaffold', shape: 'box', componentId: 'sg', material: 'structure',
       center: v(8, 3, 0.5), size: v(5, 5, 1) },
     // Pipe run: multi-bend with vertical legs and a duplicated point, through the containment wall to the tank
-    { id: 'pipe1', shape: 'tube', connectionKey: 'rpv:out>tank:in', material: 'steel', radius: 0.4,
+    { id: 'pipe1', shape: 'tube', connectionKey: 'rpv:out>tank:in', material: 'steel', radius: 0.4, wall: 0.08 * 0.4,
       color: { kind: 'connection', connectionId: 'c1' },
       path: [v(2.5, 0, 9), v(5, 0, 9), v(5, 0, 9), v(5, 0, 16), v(5, -10, 16), v(18, -10, 16), v(18, -10, 2.5), v(20, -10, 2.5)] },
     // A run with an oblique bend and short legs (falls back to ball joints)
-    { id: 'pipe2', shape: 'tube', connectionKey: 'tank:out>xfmr:in', material: 'steel', radius: 0.3,
+    { id: 'pipe2', shape: 'tube', connectionKey: 'tank:out>xfmr:in', material: 'steel', radius: 0.3, wall: 0.08 * 0.3,
       path: [v(34, -10, 2.5), v(38, -14, 2.5), v(38, -14, 3), v(38.4, -14, 3), v(40, -20, 6)] },
     // A degenerate run (all points coincide): must draw nothing, not NaN
-    { id: 'pipe0', shape: 'tube', connectionKey: 'x:a>y:b', material: 'steel', radius: 0.3, path: [v(1, 1, 1), v(1, 1, 1)] },
+    { id: 'pipe0', shape: 'tube', connectionKey: 'x:a>y:b', material: 'steel', radius: 0.3, wall: 0.08 * 0.3, path: [v(1, 1, 1), v(1, 1, 1)] },
     // Sea surface over the terrain's low ground
     { id: 'sea', shape: 'surface', material: 'water',
       outline: [v(30, -500, -2), v(600, -500, -2), v(600, 100, -2), v(30, 100, -2)] },
@@ -134,7 +134,7 @@ function fixtureB(): Scene3DModel {
   const parts: Part3D[] = [
     { id: 'b-vessel', shape: 'cylinder', componentId: 'b1', material: 'steel', base: v(0, 0, 0), axis: UP, length: 6, radius: 1.5, capEnd: 'dome' },
     { id: 'b-pump', shape: 'cylinder', componentId: 'b2', material: 'machinery', base: v(6, 0, 0), axis: UP, length: 1.2, radius: 0.6 },
-    { id: 'b-pipe', shape: 'tube', connectionKey: 'b1:o>b2:i', material: 'steel', radius: 0.2, path: [v(1.5, 0, 0.5), v(6, 0, 0.5)] },
+    { id: 'b-pipe', shape: 'tube', connectionKey: 'b1:o>b2:i', material: 'steel', radius: 0.2, wall: 0.08 * 0.2, path: [v(1.5, 0, 0.5), v(6, 0, 0.5)] },
     { id: 'b-valve', shape: 'box', componentId: 'b3', material: 'steel', center: v(3.5, 0, 0.5), size: v(0.3, 0.6, 0.6) },
   ];
   return { parts, ground: { flat: { z: 0, x0: -10, y0: -10, x1: 10, y1: 10 } }, bounds: boundsOf(parts) };

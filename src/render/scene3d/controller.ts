@@ -18,10 +18,13 @@ import type { SimulationState } from '../../simulation';
 import type { View3D, Pick3D } from './view3d';
 import { buildScene3D, sceneSignature, connectionKey } from './scene-model';
 import { partColors } from './scene-colors';
+import { shaftSpeeds } from './shaft-speed';
 import type { Scene3DModel } from './types';
 
 /** A press that moves less than this (px) before release is a click, not an orbit/pan. */
 const CLICK_SLOP_PX = 5;
+/** With no step of the simulation for this long (ms) its clock counts as stopped. */
+const CLOCK_STOPPED_MS = 500;
 
 export type Pick3DResult =
   | { kind: 'component'; componentId: string }
@@ -43,6 +46,7 @@ export class Scene3DController {
   private insets = { left: 0, top: 0, right: 0, bottom: 0 };
   /** Cutaway width the player chose, if any (null: the renderer's default). */
   private cutawayDeg: number | null = null;
+  private contactShading = true;
 
   /** Wall time of the last 3D frame (model sync + colours + render), ms. */
   public lastFrameMs = 0;
@@ -79,6 +83,7 @@ export class Scene3DController {
           const view = new mod.View3D(container);
           view.setInsets(this.insets);
           if (this.cutawayDeg !== null) view.setCutawayAngle(this.cutawayDeg);
+          view.setContactShading(this.contactShading);
           this.container = container;
           this.attachPointer(container);
           return view;
@@ -128,6 +133,15 @@ export class Scene3DController {
     this.view?.setCutawayAngle(degrees);
   }
 
+  /** Contact shading on or off (kept until the renderer loads). */
+  setContactShading(on: boolean): void {
+    this.contactShading = on;
+    this.view?.setContactShading(on);
+  }
+
+  private lastSimTime = NaN;
+  private clockMoved = -Infinity;
+
   /** The renderer, for debugging and probes. */
   get debugView(): View3D | null {
     return this.view;
@@ -159,6 +173,9 @@ export class Scene3DController {
       this.highlightKey = key;
     }
     view.setColors(partColors(this.model, plant, sim));
+    // Rotors turn and specks change while the simulation's clock does (a slow run may go several frames between steps)
+    if (sim && sim.time !== this.lastSimTime) { this.lastSimTime = sim.time; this.clockMoved = t0; }
+    view.animate(sim && t0 - this.clockMoved < CLOCK_STOPPED_MS ? shaftSpeeds(plant, sim) : null);
     view.render();
     this.lastFrameMs = performance.now() - t0;
   }

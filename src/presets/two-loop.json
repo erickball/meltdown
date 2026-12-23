@@ -561,11 +561,11 @@
         "type": "turbine-generator",
         "label": "Turbine-Generator",
         "position": {
-          "x": 75,
+          "x": 84,
           "y": 75
         },
         "rotation": 0,
-        "elevation": 0,
+        "elevation": 9,
         "width": 15,
         "height": 4,
         "orientation": "left-right",
@@ -621,11 +621,11 @@
         "type": "condenser",
         "label": "Condenser",
         "position": {
-          "x": 90,
+          "x": 88.5,
           "y": 75
         },
         "rotation": 0,
-        "elevation": 3,
+        "elevation": 1,
         "width": 10,
         "height": 6,
         "pressureRating": 2,
@@ -670,11 +670,11 @@
         "type": "pump",
         "label": "Condensate Pump",
         "position": {
-          "x": 96,
-          "y": 82
+          "x": 88.5,
+          "y": 83
         },
         "rotation": 0,
-        "elevation": 0,
+        "elevation": -2,
         "diameter": 0.5,
         "running": true,
         "speed": 0.6,
@@ -717,7 +717,7 @@
         "type": "pump",
         "label": "FW Pump A",
         "position": {
-          "x": 84,
+          "x": 80,
           "y": 86
         },
         "rotation": 0,
@@ -764,7 +764,7 @@
         "type": "pump",
         "label": "FW Pump B",
         "position": {
-          "x": 84,
+          "x": 80,
           "y": 90
         },
         "rotation": 0,
@@ -895,6 +895,42 @@
       }
     ],
     [
+      "bui-ctl",
+      {
+        "id": "bui-ctl",
+        "type": "building",
+        "label": "Control Building",
+        "position": {
+          "x": 80,
+          "y": 60
+        },
+        "rotation": 0,
+        "elevation": 0,
+        "shape": "rectangle",
+        "width": 12.5,
+        "length": 9,
+        "height": 5,
+        "wallThickness": 0.6,
+        "steelFraction": 0.05,
+        "pressureRating": 2,
+        "fillLevel": 0,
+        "ports": [],
+        "fluid": {
+          "temperature": 293,
+          "pressure": 101325,
+          "phase": "vapor",
+          "quality": 1,
+          "flowRate": 0
+        },
+        "initialNcg": {
+          "N2": 0.78,
+          "O2": 0.21,
+          "Ar": 0.009
+        },
+        "nqa1": true
+      }
+    ],
+    [
       "ctl-rods-1",
       {
         "id": "ctl-rods-1",
@@ -902,8 +938,8 @@
         "controllerType": "pid",
         "label": "Rod Control (T-cold)",
         "position": {
-          "x": 22,
-          "y": 60
+          "x": 76.5,
+          "y": 62
         },
         "rotation": 0,
         "elevation": 0,
@@ -924,7 +960,8 @@
             "max": 1,
             "rateLimit": 0.001
           }
-        }
+        },
+        "containedBy": "bui-ctl"
       }
     ],
     [
@@ -935,8 +972,8 @@
         "controllerType": "pid",
         "label": "SG Pressure (Governor)",
         "position": {
-          "x": 22,
-          "y": 67
+          "x": 80.0,
+          "y": 62
         },
         "rotation": 0,
         "elevation": 0,
@@ -957,7 +994,8 @@
             "max": 1,
             "rateLimit": 0.05
           }
-        }
+        },
+        "containedBy": "bui-ctl"
       }
     ],
     [
@@ -968,8 +1006,8 @@
         "controllerType": "pid",
         "label": "SG A Level (3-elem FW)",
         "position": {
-          "x": 22,
-          "y": 74
+          "x": 83.5,
+          "y": 62
         },
         "rotation": 0,
         "elevation": 0,
@@ -993,7 +1031,8 @@
             "max": 1,
             "rateLimit": 0.05
           }
-        }
+        },
+        "containedBy": "bui-ctl"
       }
     ],
     [
@@ -1004,8 +1043,8 @@
         "controllerType": "pid",
         "label": "SG B Level (3-elem FW)",
         "position": {
-          "x": 32,
-          "y": 60
+          "x": 76.5,
+          "y": 58
         },
         "rotation": 0,
         "elevation": 0,
@@ -1029,7 +1068,8 @@
             "max": 1,
             "rateLimit": 0.05
           }
-        }
+        },
+        "containedBy": "bui-ctl"
       }
     ],
     [
@@ -1040,8 +1080,8 @@
         "controllerType": "pid",
         "label": "Pzr Pressure (Heaters)",
         "position": {
-          "x": 32,
-          "y": 67
+          "x": 80.0,
+          "y": 58
         },
         "rotation": 0,
         "elevation": 0,
@@ -1061,7 +1101,8 @@
             "max": 3600000,
             "rateLimit": 720000
           }
-        }
+        },
+        "containedBy": "bui-ctl"
       }
     ],
     [
@@ -1072,8 +1113,8 @@
         "controllerType": "pid",
         "label": "Hotwell Level (Cond Pump)",
         "position": {
-          "x": 32,
-          "y": 74
+          "x": 83.5,
+          "y": 58
         },
         "rotation": 0,
         "elevation": 0,
@@ -1094,7 +1135,8 @@
             "max": 1,
             "rateLimit": 0.1
           }
-        }
+        },
+        "containedBy": "bui-ctl"
       }
     ],
     [
@@ -1404,7 +1446,7 @@
         "type": "pipe",
         "label": "Pipe: Turbine-Generator to Condenser",
         "position": {
-          "x": 82.5,
+          "x": 88.5,
           "y": 75
         },
         "rotation": 0,
@@ -1437,12 +1479,12 @@
           "quality": 0.9,
           "flowRate": 0
         },
-        "elevation": 0,
+        "elevation": 8.5,
         "endPosition": {
-          "x": 85,
+          "x": 88.5,
           "y": 75
         },
-        "endElevation": 8,
+        "endElevation": 7,
         "nqa1": true
       }
     ],
@@ -1453,10 +1495,10 @@
         "type": "pipe",
         "label": "Pipe: Condenser to Condensate Pump",
         "position": {
-          "x": 93.25,
-          "y": 78.8
+          "x": 88.5,
+          "y": 79.5
         },
-        "rotation": 0.8621700546672235,
+        "rotation": 1.5707963267948966,
         "diameter": 0.618,
         "thickness": 0.01,
         "length": 4.88,
@@ -1486,12 +1528,12 @@
           "quality": 0,
           "flowRate": 0
         },
-        "elevation": 3.1,
+        "elevation": 1.1,
         "endPosition": {
-          "x": 95.71,
-          "y": 81.66
+          "x": 88.5,
+          "y": 82.5
         },
-        "endElevation": 0,
+        "endElevation": -2,
         "nqa1": true
       }
     ]
@@ -1647,7 +1689,7 @@
       "toComponentId": "condenser-1",
       "toPortId": "condenser-1-inlet",
       "fromElevation": 1.45,
-      "toElevation": 5
+      "toElevation": 6
     },
     {
       "fromComponentId": "condenser-1",

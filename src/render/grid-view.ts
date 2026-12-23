@@ -45,6 +45,7 @@ import { basinSurfaces } from './terrain-3d';
 import { renderFloodDebris } from './debris-fx';
 import { wireRuns, drawTwistedPair, TWIST_PITCH_M } from './wires';
 import { unpoweredParts, drawNoPowerBadge, NO_POWER_BADGE_RADIUS } from './power-badge';
+import { exhaustNecks } from './scene3d/exhaust';
 
 export interface GridCamera {
   /** World point (metres) at the canvas centre. */
@@ -209,6 +210,9 @@ interface ElevationLabel {
 const MIN_SPRITE_TILES = 0.8;
 const MIN_CLICK_TARGET_PX = 24;
 
+/** How much nearer the viewer a turbine over its condenser counts as, m: just enough to be painted after it. */
+const EPS_OVER = 1e-3;
+
 export class GridView {
   static readonly DEFAULT_PPM = 24;
   static readonly MIN_PPM = 5;
@@ -302,8 +306,9 @@ export class GridView {
       parts.push(pts);
     };
 
+    const necks = exhaustNecks(plantState).runs;   // hidden under the turbine they come down from
     for (const c of plantState.components.values()) {
-      if (c.type !== 'pipe' || (c as any).isHydraulicOnly) continue;
+      if (c.type !== 'pipe' || (c as any).isHydraulicOnly || necks.has(c)) continue;
       const pipe = c as PipeComponent;
       const pts = pipeRoute(pipe);
       routes.set(pipe, pts);
@@ -312,7 +317,7 @@ export class GridView {
     for (const conn of plantState.connections) {
       const from = plantState.components.get(conn.fromComponentId);
       const to = plantState.components.get(conn.toComponentId);
-      if (!from && !to) continue;
+      if ((!from && !to) || necks.has(conn)) continue;
 
       // An opening between a component and its container is not a pipe: the
       // inner component's nozzle opens straight into the container's own
@@ -1001,7 +1006,8 @@ export class GridView {
   // ---------------------------------------------------------------------
 
   private drawOrder(plantState: PlantState): PlantComponent[] {
-    const comps = Array.from(plantState.components.values()).filter(c => !(c as any).isHydraulicOnly);
+    const necks = exhaustNecks(plantState);
+    const comps = Array.from(plantState.components.values()).filter(c => !(c as any).isHydraulicOnly && !necks.runs.has(c));
     const depth = new Map<string, number>();
     const depthOf = (c: PlantComponent): number => {
       const cached = depth.get(c.id);
@@ -1024,7 +1030,10 @@ export class GridView {
       // A standpipe ring draws only its back half, so it stands behind the
       // vessel it wraps, not level with it (paintDepthY)
       if (radiantRingOf(c as never)) return paintDepthY(c as never);
-      return footprintRect(c.position, componentFootprint(c)).y0;
+      const y0 = footprintRect(c.position, componentFootprint(c)).y0;
+      // A turbine standing over its condenser is painted after it
+      const under = necks.turbines.get(c.id);
+      return under ? Math.min(y0, footprintRect(under.position, componentFootprint(under)).y0 - EPS_OVER) : y0;
     };
     return comps.sort((a, b) => {
       // Ground-layer things first, then by containment depth, then north to south

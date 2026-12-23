@@ -3784,6 +3784,36 @@ test('a wall above the dew point condenses nothing, continuously', () => {
   assert(at(-10) > at(-1) && at(-1) > at(-0.1), 'and grow monotonically with subcooling');
 });
 
+test('a trace of steam too thin to have a frost point leaves the wall dry', () => {
+  // A melting core's zirconium consumes its steam exponentially, so the
+  // partial pressure passes through every value on its way to nothing. Below
+  // 6e-6 Pa the frost point is colder than the water model goes, and asking
+  // for it stopped the meltdown preset outright - over a wall at 500 K.
+  const P = 1.34e5, T = 2200, T_wall = 505;
+  const total = fillMoles(P, T);
+  const at = (steamPa: number) => {
+    const nSteam = total * steamPa / P;
+    const { node, state } = gasSpace({ steamMoles: nSteam, ncgMoles: total - nSteam, T, P });
+    return vaporWallHeatTransfer(node, state, 5, T_wall);
+  };
+  const thin = at(1e-3);                 // has a frost point
+  for (const steamPa of [1e-5, 1e-6, 1e-9, 1e-15]) {
+    const h = at(steamPa);
+    assertClose(h.condensation, 0, 1e-12, `${steamPa} Pa must not condense at 505 K`);
+    assertClose(h.total / thin.total, 1, 1e-6, `${steamPa} Pa must convect like 1e-3 Pa`);
+  }
+});
+
+test('supercritical steam does not condense on a wall above the critical point', () => {
+  // There is no saturation pressure at 700 K; the accessor stays at the
+  // critical pressure, which 250 bar of steam exceeds.
+  const P = 250e5, T = 800;
+  const total = fillMoles(P, T);
+  const { node, state } = gasSpace({ steamMoles: total, ncgMoles: 0, T, P });
+  assertClose(vaporWallHeatTransfer(node, state, 5, 700).condensation, 0, 1e-12,
+    'a 700 K wall must stay dry');
+});
+
 test('the liquid-water transport fits match IAPWS where it matters', () => {
   // The film resistance runs on these, and water is ten times less viscous
   // at 150 C than at 20 - a single room-temperature value is wrong by that

@@ -46,17 +46,10 @@ add({"id": "bui-1", "type": "building", "label": "Containment",
      "fluid": {"temperature": 293, "pressure": 101325, "phase": "vapor", "quality": 1, "flowRate": 0},
      "initialNcg": {"N2": 0.78, "O2": 0.21, "Ar": 0.009}, "nqa1": True})
 
-# Environment sink for MSSV / AFW-turbine exhaust: a huge vented shed at
-# atmospheric pressure. Steam dumped here is lost to the plant, as it should
-# be; its pressure barely moves (2e6 m3 of air).
-add({"id": "env-1", "type": "building", "label": "Atmosphere (steam discharge)",
-     "position": {"x": 160, "y": 40}, "rotation": 0, "elevation": 0,
-     "shape": "rectangle", "height": 50, "width": 200, "length": 200,
-     "wallThickness": 0.1, "steelFraction": 1.0,
-     "pressureRating": 2, "fillLevel": 0,
-     "ports": [{"id": "env-1-in", "position": {"x": -100, "y": 0}, "direction": "both"}],
-     "fluid": {"temperature": 293, "pressure": 101325, "phase": "vapor", "quality": 1, "flowRate": 0},
-     "initialNcg": {"N2": 0.78, "O2": 0.21, "Ar": 0.009}, "nqa1": False})
+# The MSSVs and the AFW turbine exhaust discharge to the open air: the
+# reserved endpoint "atmosphere" (ENVIRONMENT_NODE_ID in factory.ts), which
+# needs no component. The toElevation is the vent's height above the ground.
+ENV = ("atmosphere", "environment")
 
 # ---------------------------------------------------------------- RPV + core
 add({"id": "rv-1", "type": "reactorVessel", "label": "RPV",
@@ -208,12 +201,12 @@ conn("val-break-1", "val-break-1-out", "bui-1", "bui-1-east", 0, 5, 0.031, 2)
 
 # ---------------------------------------------------------------- steam plant
 add({"id": "turbine-1", "type": "turbine-generator", "label": "Turbine-Generator",
-     "position": {"x": 95, "y": 75}, "rotation": 0, "elevation": 0,
-     "width": 20, "height": 5, "orientation": "left-right", "stages": 1,
+     "position": {"x": 114, "y": 75}, "rotation": 0, "elevation": 12,
+     "width": 20, "height": 5, "orientation": "left-right", "generatorEnd": "inlet", "stages": 1,
      "running": True, "power": 0, "ratedPower": 1150000000, "ratedSteamFlow": 1500,
      "efficiency": 0.85, "governorValve": 0.12, "generatorEfficiency": 0.98,
      "ports": [
-         {"id": "inlet", "position": {"x": -10, "y": 0}, "direction": "in"},
+         {"id": "inlet", "position": {"x": -8, "y": 0}, "direction": "in", "planSide": "S"},
          {"id": "outlet", "position": {"x": 10, "y": 0}, "direction": "out"}
      ],
      "designInletPressure": 6.0e6,
@@ -242,7 +235,7 @@ add({"id": "cond-pump-1", "type": "pump", "label": "Condensate Pump",
      ],
      "fluid": dict(COND), "nqa1": False})
 
-conn("turbine-1", "outlet", "condenser-1", "condenser-1-inlet", 0, 5, 1.0, 5)
+conn("turbine-1", "outlet", "condenser-1", "condenser-1-inlet", 0, 7, 1.0, 5)
 conn("condenser-1", "condenser-1-bottom", "cond-pump-1", "cond-pump-1-inlet", 0.1, 0, 0.3, 3)
 
 for i in range(1, 5):
@@ -260,7 +253,7 @@ for i in range(1, 5):
          "fluid": {"temperature": 549, "pressure": 6.0e6, "phase": "vapor", "quality": 1, "flowRate": 0},
          "nqa1": True})
     conn(f"hx-{i}", f"hx-{i}-shell-1", f"val-mssv-{i}", f"val-mssv-{i}-in", 11, 0, 0.018, 3)
-    conn(f"val-mssv-{i}", f"val-mssv-{i}-out", "env-1", "env-1-in", 0, 20, 0.018, 8)
+    conn(f"val-mssv-{i}", f"val-mssv-{i}-out", *ENV, 0, 20, 0.018, 8)
 
     # feedwater train: cond pump header -> FW pump -> check valve -> SG
     add({"id": f"fw-pump-{i}", "type": "pump", "label": f"FW Pump {'ABCD'[i-1]}",
@@ -308,7 +301,7 @@ add({"id": "afw-td-1", "type": "turbine-driven-pump", "label": "TD AFW Pump",
      "nqa1": True})
 
 conn("hx-1", "hx-1-shell-1", "afw-td-1", "afw-td-1-steam-inlet", 11, 1.2, 0.01, 30)
-conn("afw-td-1", "afw-td-1-steam-exhaust", "env-1", "env-1-in", 1.0, 5, 0.02, 12)
+conn("afw-td-1", "afw-td-1-steam-exhaust", *ENV, 1.0, 5, 0.02, 12)
 conn("cst-1", "cst-1-bottom", "afw-td-1", "afw-td-1-pump-suction", 0.2, 0.3, 0.05, 25, tpt=0)
 
 for i in range(1, 5):

@@ -25,6 +25,8 @@ export type Material3D =
   | 'concrete'    // buildings, pads, pool walls
   | 'structure'   // scaffold and supports
   | 'electrical'  // buses, transformers, breakers, batteries, switchyard gear
+  | 'porcelain'   // high-voltage insulators
+  | 'dark'        // glass, rubber, openings: windows, battery cells, a radiator's core
   | 'fuel'        // core / fuel region
   | 'water';      // an open water surface (pool, terrain water body)
 
@@ -34,7 +36,13 @@ export type Material3D =
  * material's resting colour.
  */
 export type ColorSource3D =
-  | { kind: 'flowNode'; nodeId: string }          // coloured as the fluid in that node
+  /**
+   * Coloured as the fluid in that node. With `tubes`, the node is a heat
+   * exchanger's tube bundle: where the simulation divides it into heating,
+   * boiling and superheating lengths, the part shows those - or, a header at
+   * one `end` of the tubes, the first or last of them.
+   */
+  | { kind: 'flowNode'; nodeId: string; tubes?: { bundle: number; end?: 'inlet' | 'outlet' } }
   | { kind: 'connection'; connectionId: string }  // coloured as the fluid flowing in that flow connection
   | { kind: 'fuel'; componentId: string };        // coloured by fuel temperature
 
@@ -68,6 +76,17 @@ interface PartBase {
    * centre lies inside the wedge (one standpipe of a ring of them).
    */
   cutawayWhole?: true;
+  /**
+   * With `cutaway`: the wedge is about this line (a point on it and its unit
+   * direction, across the vertical) instead of a vertical one, so a long
+   * machine lying on its side opens along its whole length (a turbine's
+   * casing about its shaft).
+   */
+  cutawayShaft?: { point: Vec3; axis: Vec3 };
+  /** On a cylinder with a fill: what shows in the gaps between its tubes is the inside of this part (its shell), level and all. */
+  gapsShow?: string;
+  /** A rotor: turns about this line while its component's shaft does (view3d.ts setShaftSpeeds). */
+  spin?: { point: Vec3; axis: Vec3 };
   /**
    * With `cutaway`, on a closed upright cylinder or a box with no `wall`:
    * concrete all the way through (a floor slab), not a shell - the cut
@@ -157,13 +176,44 @@ export interface BoxPart extends PartBase {
   openBase?: true;
 }
 
-/** A round pipe along a polyline, with mitred/elbowed turns: connection runs and pipe components. */
+/**
+ * A round pipe along a polyline, with elbowed turns: connection runs and
+ * pipe components. The renderer draws its steel outside and opens it by a
+ * slot along its length, toward the camera and as wide as the cutaway, that
+ * shows the live colour on its inside (pipework.ts); it needs no `cutaway`.
+ */
 export interface TubePart extends PartBase {
   shape: 'tube';
   path: Vec3[];
   /** Outer radius. */
   radius: number;
+  /** Wall thickness. */
+  wall: number;
+  /** How each end meets what it joins: a thickened nozzle standing on a vessel's wall. Omitted: it just ends (on a flange, or another pipe). */
+  ends?: { from?: 'nozzle'; to?: 'nozzle' };
 }
+
+/**
+ * A duct built up from plate between two openings (a turbine's exhaust):
+ * straight between sections that all lie in parallel planes across `axis`,
+ * and that may shift sideways, change size, and go from round to square.
+ * Opened by a slot as a tube is.
+ */
+export interface DuctPart extends PartBase {
+  shape: 'duct';
+  origin: Vec3;
+  /** Unit vector the sections are spaced along. */
+  axis: Vec3;
+  /** Unit vector across it, the way a section's width runs; its height runs along axis x across. */
+  across: Vec3;
+  /** In order of `s`. */
+  sections: DuctSection[];
+  /** Stiffening ribs round the outside, by where along the axis they stand. */
+  ribs: Array<{ s: number; height: number; thickness: number }>;
+}
+
+/** Centre x (across), y (axis x across) and half extents of a duct's outline `s` metres along; `round` 0 = rectangle, 1 = ellipse. */
+export interface DuctSection { s: number; x: number; y: number; halfWidth: number; halfHeight: number; round: number }
 
 /** A flat horizontal surface: an open water level in a pool or a terrain water body's polygon. */
 export interface SurfacePart extends PartBase {
@@ -179,7 +229,36 @@ export interface SurfacePart extends PartBase {
   waterBody?: string;
 }
 
-export type Part3D = CylinderPart | BoxPart | TubePart | SurfacePart;
+/**
+ * Many plain solids drawn as one thing, in one material and colour: the
+ * detail of a machine (a bladed rotor, a row of bolts) that would be too
+ * many parts taken one by one.
+ */
+export interface SolidsPart extends PartBase {
+  shape: 'solids';
+  solids: Solid3D[];
+}
+
+/**
+ *  - cylinder, box: as the parts of those names, closed and plain. A small
+ *    cylinder can be drawn with fewer `sides` than the usual (a bolt: 6).
+ *  - ring: a round bar bent into a circle of `radius` (to the bar's middle)
+ *    about the axis; `tube` is the bar's own radius. With `tubeEnd` it widens
+ *    to that over the one turn (a pump's volute).
+ *  - plate: a flat horizontal plate, `thickness` up from its outline (which
+ *    is counter-clockwise seen from above, all at one z).
+ *  - blades: a ring of `count` flat blades standing out from `innerRadius` to
+ *    `outerRadius` about the axis, `chord` wide, set at `stagger` radians to
+ *    the axis; `base` is the ring's centre.
+ */
+export type Solid3D =
+  | { kind: 'cylinder'; base: Vec3; axis: Vec3; length: number; radius: number; radiusEnd?: number; sides?: number }
+  | { kind: 'ring'; center: Vec3; axis: Vec3; radius: number; tube: number; tubeEnd?: number }
+  | { kind: 'box'; center: Vec3; size: Vec3 }
+  | { kind: 'plate'; outline: Vec3[]; thickness: number }
+  | { kind: 'blades'; base: Vec3; axis: Vec3; innerRadius: number; outerRadius: number; chord: number; thickness: number; stagger: number; count: number };
+
+export type Part3D = CylinderPart | BoxPart | TubePart | DuctPart | SurfacePart | SolidsPart;
 
 /** The ground. Either a height field or a flat plane sized to the plant. */
 export interface Ground3D {
@@ -189,7 +268,12 @@ export interface Ground3D {
   flat?: { z: number; x0: number; y0: number; x1: number; y1: number };
   /** Plan rectangles where the ground is cut away: what is sunk into it (a pool, a basement) is seen from above. */
   holes?: GroundHole3D[];
+  /** Level surfaces other than the ground that something may lie on, half sunk in them: pit floors, pads, upper floors. */
+  floors?: Floor3D[];
 }
+
+/** A plan rectangle (or with `round` the ellipse that fills it) at height z. */
+export interface Floor3D extends GroundHole3D { z: number }
 
 /** A plan rectangle, or with `round` the ellipse that fills it. */
 export interface GroundHole3D { x0: number; y0: number; x1: number; y1: number; round?: true }
@@ -216,6 +300,18 @@ export interface PartColor {
    * and lays a liquid surface across the shell's inside there.
    */
   liquid?: { fraction: number; r: number; g: number; b: number };
+  /**
+   * A mixture, drawn as specks of its parts' own colours in proportion to
+   * the space each takes up (fractions sum to 1); r/g/b is then its average.
+   * With `liquid`, what fills the space above the liquid.
+   */
+  mix?: Array<{ r: number; g: number; b: number; fraction: number }>;
+  /**
+   * On a cylinder with a fill: its length divided from the base end into
+   * stretches of different fluids, each reaching to `upTo` (0..1, rising, the
+   * last 1), instead of the one colour above.
+   */
+  bands?: Array<{ upTo: number; r: number; g: number; b: number; mix?: PartColor['mix'] }>;
   /** Only on a surface part: the absolute height it stands at now (omitted: where the model put it). */
   surfaceZ?: number;
 }

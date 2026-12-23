@@ -108,7 +108,10 @@ interface AppSettings {
   deterministicMode?: boolean;
   viewMode?: ViewMode;
   /** 3D view: width of the wedge cut out of shells, degrees. Absent = the renderer's default. */
-  cutawayDeg?: number;
+  /** (Was cutawayDeg, until the default went from 70 to 110: the old one is let go.) */
+  cutaway3dDeg?: number;
+  /** 3D view: darken corners and contacts. Absent = on. */
+  contactShading?: boolean;
   /** Draw the power wiring (electrical model). Absent = shown. */
   showWires?: boolean;
 }
@@ -2645,11 +2648,21 @@ function init() {
       cutawaySlider.value = String(deg);
       if (cutawayValue) cutawayValue.textContent = String(deg);
       plantCanvas.scene3d.setCutawayAngle(deg);
-      if (persist) saveSettings({ ...loadSettings(), cutawayDeg: deg });
+      if (persist) saveSettings({ ...loadSettings(), cutaway3dDeg: deg });
     };
-    const saved = loadSettings().cutawayDeg;
+    const saved = loadSettings().cutaway3dDeg;
     if (typeof saved === 'number' && Number.isFinite(saved) && saved >= 0 && saved <= 180) applyCutaway(saved, false);
     cutawaySlider.addEventListener('input', () => applyCutaway(Number(cutawaySlider.value), true));
+  }
+  const shadingControl = document.getElementById('view3d-shading-control');
+  const shadingBox = document.getElementById('view3d-shading') as HTMLInputElement | null;
+  if (shadingBox) {
+    shadingBox.checked = loadSettings().contactShading !== false;
+    plantCanvas.scene3d.setContactShading(shadingBox.checked);
+    shadingBox.addEventListener('change', () => {
+      plantCanvas.scene3d.setContactShading(shadingBox.checked);
+      saveSettings({ ...loadSettings(), contactShading: shadingBox.checked });
+    });
   }
   /** Bumped per request, so a slow 3D load cannot overrule a later choice. */
   let viewModeRequest = 0;
@@ -2674,6 +2687,7 @@ function init() {
     if (gridViewHint) gridViewHint.style.display = mode === 'grid' ? '' : 'none';
     if (view3dHint) view3dHint.style.display = mode === '3d' ? '' : 'none';
     if (cutawayControl) cutawayControl.style.display = mode === '3d' ? '' : 'none';
+    if (shadingControl) shadingControl.style.display = mode === '3d' ? '' : 'none';
     // Ground pipe is a grid affordance; leaving the grid disarms the tool
     refreshPipeTool();
     if (persist) saveSettings({ ...loadSettings(), viewMode: mode });

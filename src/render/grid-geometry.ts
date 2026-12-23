@@ -24,7 +24,7 @@
  *    kept as drawn. Where several runs share a cell they are laid side by
  *    side for drawing (laneOffsetRoutes) - the stored geometry is unchanged.
  */
-import { Point, PlantComponent, Port, Connection, PlantState, PipeComponent, waterBodyOf, connectionDrawElevation } from '../types';
+import { Point, PlantComponent, Port, Connection, PlantState, PipeComponent, waterBodyOf, connectionDrawElevation, generatorSide } from '../types';
 import { getComponentSize, getDefaultComponentSize } from './component-size';
 
 /** Tile edge length in metres. World coordinates are metres, so this is also the lattice pitch. */
@@ -691,7 +691,8 @@ export interface Obstacle extends PlanRect {
 /**
  * What an automatic route steers around: the footprints of standing
  * equipment. Pipes are runs, not obstacles, and a building is a floor
- * others stand on, so pipes run through it freely.
+ * others stand on, so pipes run through it freely. A turbine's generator
+ * stands outside the turbine's own footprint and is steered around too.
  */
 export function routeObstacles(plantState: PlantState): Obstacle[] {
   const out: Obstacle[] = [];
@@ -700,7 +701,15 @@ export function routeObstacles(plantState: PlantState): Obstacle[] {
     // have to go round the sea.
     if ((c as any).isHydraulicOnly || c.type === 'pipe' || c.type === 'building' ||
         waterBodyOf(c as never)) continue;
-    out.push({ id: c.id, ...footprintRect(c.position, componentFootprint(c)) });
+    const rect = footprintRect(c.position, componentFootprint(c));
+    out.push({ id: c.id, ...rect });
+    if (c.type === 'turbine-generator') {
+      // As the views draw it: one third of the exhaust diameter in radius, on the shaft beyond the casing
+      const genR = c.height / 3;
+      // (from the turbine's middle out, so no route slips between the two along their common edge)
+      const near = c.position.x, far = near + generatorSide(c) * (c.width / 2 + 2 * genR);
+      out.push({ id: c.id, x0: Math.min(near, far), x1: Math.max(near, far), y0: c.position.y - genR, y1: c.position.y + genR });
+    }
   }
   return out;
 }

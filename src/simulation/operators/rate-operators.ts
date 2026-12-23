@@ -1071,11 +1071,27 @@ function wallAdjacentGas(
   // clamped to the table's first row, so a wall at 217 K was reported as
   // sitting in equilibrium with 611 Pa of vapour instead of 1.8 Pa, and a
   // trace-moisture gas loop's walls therefore never deposited at all.
+  //
+  // Whether the wall condenses is asked in PRESSURE: does the bulk hold more
+  // steam than the wall is in equilibrium with? The equilibrium line is
+  // monotone, so that is the same question as T_wall < dew point, but it needs
+  // no inversion and so has an answer for any trace of steam. Asking for the
+  // dew point first did not: a core whose zirconium has eaten its steam down
+  // to 1e-11 kg has a frost point below the 150 K the water model reaches, and
+  // the lookup threw - on a 500 K wall that was never going to condense.
+  // Past the pressure test the dew point is above T_wall, so it exists.
+  //
+  // The temperature comparison still follows, for a wall above the critical
+  // point: there is no equilibrium pressure there, the accessor stays at the
+  // critical one, and steam over 220 bar would otherwise "condense" on it.
   const yBulk = nSteam / (nSteam + nNcg);
-  const dewPoint = Water.saturationTemperature(yBulk * P);
+  const P_steam = yBulk * P;
+  const P_wall = Water.saturationPressure(T_wall);
+  if (P_steam <= P_wall) return dry;
+  const dewPoint = Water.saturationTemperature(P_steam);
   if (T_wall >= dewPoint) return dry;
 
-  const yInterface = Math.min(Water.saturationPressure(T_wall) / P, 1);
+  const yInterface = Math.min(P_wall / P, 1);
   // Mean molecular weight of each side. The non-condensables' own mean is
   // whatever is left once steam is accounted for, and it is the same gas on
   // both sides - only its share changes.
