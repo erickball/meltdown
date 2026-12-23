@@ -49,6 +49,7 @@ import { fileURLToPath } from 'url';
 import { heatExchangerPorts } from '../src/construction/construction-manager';
 import { designWallThickness, crossVesselWalls, buildingWalls } from '../src/simulation/wall-sizing';
 import { reactorBarrelExtent } from '../src/reactor-geometry';
+import { valveVisualHeight } from '../src/types';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const OUT_DIR = process.argv[2] ?? path.join(HERE, '..', 'src', 'presets');
@@ -224,6 +225,7 @@ if (!(RPV_OUTER_FACE < RX_EAST_FACE && SG_OUTER_FACE > SG_WEST_FACE)) {
 const TURBINE_DECK = 7;
 const CONDENSER_BASE = 1;
 const COND_PUMP_PIT = -2;
+const STEAM_LINE_END = { x: 72.5, y: 72, elevation: TURBINE_DECK + 1.3 };   // at the stop valve
 
 const components: Array<[string, any]> = [];
 const connections: any[] = [];
@@ -581,7 +583,7 @@ function pipe(id: string, label: string,
 // 77 kg/s, a comfortable inventory for the throughput. Stainless for the
 // same creep reason as the valves on it (see val-msv-1).
 pipe('pipe-ms-1', 'Main Steam Line',
-  { x: 64.5, y: 72, elevation: STEAM_OUTLET_ABS }, { x: 72.5, y: 72, elevation: TURBINE_DECK + 1.3 },
+  { x: 64.5, y: 72, elevation: STEAM_OUTLET_ABS }, { x: STEAM_LINE_END.x, y: STEAM_LINE_END.y, elevation: STEAM_LINE_END.elevation },
   0.35, { temperature: T_STEAM, pressure: P_STEAM, phase: 'vapor', quality: 1, flowRate: 0 },
   { material: 'stainless-304' });
 
@@ -638,10 +640,14 @@ add('val-msv-1', {
   // superheater-outlet valves are alloy or austenitic for exactly this
   // reason.
   material: 'stainless-304',
-  position: { x: 70, y: 66 }, rotation: 0, elevation: 12,
+  // Due south of the tee off the steam line, its centreline at the line's own
+  // height: a straight level run in from the north, and out to the east, round
+  // the turbine deck to the condenser's south face
+  position: { x: STEAM_LINE_END.x, y: STEAM_LINE_END.y - 5 }, rotation: 0,
+  elevation: STEAM_LINE_END.elevation - valveVisualHeight({ diameter: 0.12 }) / 2,
   diameter: 0.12, opening: 0, volume: 0.1,
   pressureRating: 250, setpoint: 175e5, blowdown: 0.03,
-  ports: ports([['val-msv-1-in', -0.1, 0, 'in'], ['val-msv-1-out', 0.1, 0, 'out']]),
+  ports: ports([['val-msv-1-in', -0.1, 0, 'in', 'N'], ['val-msv-1-out', 0.1, 0, 'out']]),
   fluid: { temperature: T_STEAM, pressure: P_STEAM, phase: 'vapor', quality: 1, flowRate: 0 },
   nqa1: false,
 });
@@ -912,7 +918,7 @@ add('condenser-1', {
   ports: ports([
     ['condenser-1-inlet', 0, -2],                    // turbine exhaust
     ['condenser-1-bottom', 0, 2],                    // hotwell
-    ['condenser-1-dump', -3, -1, 'both', 'W'],       // turbine bypass
+    ['condenser-1-dump', -1, 0, 'both', 'S'],        // turbine bypass
     ['condenser-1-drain', 3, 0, 'both', 'E'],        // LP heater drain
     ['condenser-1-makeup', 3, 1, 'both', 'E'],
   ]),
@@ -1571,9 +1577,9 @@ connect('turbine-1', 'outlet', 'condenser-1', 'condenser-1-inlet',
 // through, discharging into the condenser (full design steam flow at the
 // lift pressure; see val-msv-1 for the sizing)
 connect('pipe-ms-1', 'pipe-ms-1-right', 'val-msv-1', 'val-msv-1-in',
-  { fromElevation: 0, toElevation: 0, flowArea: 0.005, length: 4, resistanceCoeff: 2 });
+  { fromElevation: 0, toElevation: 0, flowArea: 0.005, length: 5, resistanceCoeff: 2 });
 connect('val-msv-1', 'val-msv-1-out', 'condenser-1', 'condenser-1-dump',
-  { fromElevation: 0, toElevation: 3.4, flowArea: 0.005, length: 10, resistanceCoeff: 2 });
+  { fromElevation: 0, toElevation: 3.4, flowArea: 0.005, length: 15, resistanceCoeff: 2 });
 
 // Safety valves, straight off each bundle's steam header and out by the roof
 for (const [n, port] of [[1, 'hx-1-tube-top'], [2, 'hx-1-tube-top-b2']] as const) {

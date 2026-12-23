@@ -945,11 +945,11 @@
         "valveType": "relief",
         "material": "stainless-304",
         "position": {
-          "x": 70,
-          "y": 66
+          "x": 72.5,
+          "y": 67
         },
         "rotation": 0,
-        "elevation": 12,
+        "elevation": 8.180000000000001,
         "diameter": 0.12,
         "opening": 0,
         "volume": 0.1,
@@ -963,7 +963,8 @@
               "x": -0.1,
               "y": 0
             },
-            "direction": "in"
+            "direction": "in",
+            "planSide": "N"
           },
           {
             "id": "val-msv-1-out",
@@ -1542,11 +1543,11 @@
           {
             "id": "condenser-1-dump",
             "position": {
-              "x": -3,
-              "y": -1
+              "x": -1,
+              "y": 0
             },
             "direction": "both",
-            "planSide": "W"
+            "planSide": "S"
           },
           {
             "id": "condenser-1-drain",
@@ -3264,7 +3265,7 @@
       "fromElevation": 0,
       "toElevation": 0,
       "flowArea": 0.005,
-      "length": 4,
+      "length": 5,
       "resistanceCoeff": 2
     },
     {
@@ -3275,7 +3276,7 @@
       "fromElevation": 0,
       "toElevation": 3.4,
       "flowArea": 0.005,
-      "length": 10,
+      "length": 15,
       "resistanceCoeff": 2
     },
     {
