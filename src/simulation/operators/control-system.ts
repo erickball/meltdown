@@ -72,6 +72,15 @@ const LAMBDA_DEFAULTS: Record<string, number> = {
   'otsg-outlet-temperature': 90,
 };
 
+/** How many closed-loop time constants a loop may sit at an authority limit,
+ *  making no progress, before checkAuthority() calls it stuck. A SIMC loop
+ *  settles in a few lambda, so ten of them without the error shrinking is not
+ *  a slow loop - it is a device that cannot do the duty. Generous on purpose:
+ *  this fires on genuine mis-sizing, and a startup transient that pins a valve
+ *  while the plant is still far from its design point must be allowed to
+ *  finish without crying wolf. */
+const AUTHORITY_LAMBDAS = 10;
+
 /** Rod controller proportional bands: full rod speed at this much error,
  *  with a dead band to keep rods from dithering. Power errors are fractions
  *  of nominal; temperature errors are Kelvin (the T_avg program of a real
@@ -391,8 +400,82 @@ export class ControlSystemOperator implements ConstraintOperator {
     const [lo, hi] = ctl.mode === 'manual' ? this.deviceRange(state, ctl) : [ctl.actuator.min, ctl.actuator.max];
     output = Math.max(lo, Math.min(hi, output));
 
+    this.checkAuthority(ctl, output, error, lo, hi, dt);
+
     ctl.lastOutput = output;
     ctl.lastError = error;
+  }
+
+  /**
+   * A LOOP AT ITS LIMIT IS A SIZING PROBLEM, NOT A TUNING PROBLEM - SAY SO.
+   *
+   * When a loop is pinned at an authority limit and the error still demands
+   * more, the plant has no control over that variable at all: no gain, no
+   * scan rate and no amount of retuning will move it, because the device is
+   * already doing everything it can. The model will go on integrating a
+   * perfectly self-consistent plant in which the quantity simply runs away,
+   * and the symptom surfaces somewhere else entirely, generally as a slow
+   * inventory migration that empties one node and floods another until
+   * something downstream fails. By then the failing component looks like the
+   * defect and the real one is several nodes upstream, so this is worth a
+   * loud warning at the moment authority is lost rather than a post-mortem.
+   *
+   * It found exactly that: five feedwater-heater level loops whose drain
+   * valves went fully open within a minute and stayed there, because the
+   * drains could not pass the condensing flow. The shells flooded, their
+   * inventory came out of the condenser, and a condensate pump at the far end
+   * of the plant eventually lost suction and drained. Two separate sessions
+   * read that pump as the defect, and the perturbation that decided WHEN it
+   * happened - a fraction of a percent of initial inventory - made the whole
+   * thing look chaotic rather than simply mis-sized.
+   *
+   * NO THRESHOLD ON THE ERROR. A valve legitimately sits wide open at the
+   * design point with a near-zero error, and picking an epsilon to tell that
+   * apart would be a magic number per sensor kind. Instead the test is
+   * whether the loop is RECOVERING at its limit: |error| is compared against
+   * what it was when this run of saturation began, so a loop that is pinned
+   * but closing on its setpoint says nothing, and only one that is pinned and
+   * no better off is reported.
+   *
+   * THE WINDOW IS THE LOOP'S OWN LAMBDA, not an invented duration: lambda is
+   * the closed-loop time constant its gains were derived from, so a loop that
+   * has made no progress in AUTHORITY_LAMBDAS of them is not slow, it is
+   * stuck. Manual mode is exempt - an operator holding a device at a stop is
+   * an operator's decision, not a loss of authority.
+   */
+  private checkAuthority(
+    ctl: ControllerState, output: number, error: number, lo: number, hi: number, dt: number,
+  ): void {
+    const atHigh = output >= hi && error > 0;
+    const atLow = output <= lo && error < 0;
+    if (ctl.mode === 'manual' || !(atHigh || atLow)) {
+      ctl.saturatedFor = 0;
+      ctl.saturationStartError = undefined;
+      ctl.saturationWarned = false;
+      return;
+    }
+
+    if (ctl.saturationStartError === undefined) ctl.saturationStartError = Math.abs(error);
+    ctl.saturatedFor = (ctl.saturatedFor ?? 0) + dt;
+
+    const lambda = (LAMBDA_DEFAULTS[this.sensorKindOf(ctl)] ?? 30) / Math.max(0.1, ctl.aggressiveness || 1);
+    if (ctl.saturationWarned || ctl.saturatedFor < AUTHORITY_LAMBDAS * lambda) return;
+    // Pinned, but closing on setpoint - the device is winning, just slowly.
+    if (Math.abs(error) < ctl.saturationStartError) return;
+
+    ctl.saturationWarned = true;
+    const limit = atHigh ? `MAXIMUM (${hi})` : `MINIMUM (${lo})`;
+    console.warn(
+      `[ControlSystem] LOSS OF AUTHORITY: '${ctl.id}' has been at its ${limit} for ` +
+      `${ctl.saturatedFor.toFixed(0)} s (${AUTHORITY_LAMBDAS} x its ${lambda.toFixed(0)} s lambda) ` +
+      `and its error is not shrinking: ${error.toExponential(2)} now against ` +
+      `${ctl.saturationStartError.toExponential(2)} when it hit the limit. ` +
+      `Its ${ctl.actuator.kind} on '${'targetId' in ctl.actuator ? ctl.actuator.targetId : '?'}' ` +
+      `cannot hold ${this.sensorKindOf(ctl)} at setpoint, so this variable is UNCONTROLLED. ` +
+      `This is a SIZING problem, not a tuning problem - the device, the line it sits in, or the ` +
+      `driving head is too small for the duty. Expect the error to run away from here, and the ` +
+      `visible failure to appear downstream of it.`
+    );
   }
 
   /**
