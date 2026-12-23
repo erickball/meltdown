@@ -79,9 +79,11 @@ export function condenser(c: { id: string; tubeCount?: number }, o: Vec3, size: 
   }
   kit.solids('cooling', 'machinery', cooling);
   if (o.z > ground + 0.05) {
+    // (short of the shell's floor by a hair, for the same reason as the water boxes)
+    const top = o.z - 0.02;
     const w = 0.12 * size.x, d = 0.16 * size.y, piers: Solid3D[] = [];
     for (const px of [0.1, 0.5, 0.9]) for (const py of [0.12, 0.88]) {
-      piers.push({ kind: 'box', center: { x: o.x + px * size.x, y: o.y + py * size.y, z: (o.z + ground) / 2 }, size: { x: w, y: d, z: o.z - ground } });
+      piers.push({ kind: 'box', center: { x: o.x + px * size.x, y: o.y + py * size.y, z: (top + ground) / 2 }, size: { x: w, y: d, z: top - ground } });
     }
     kit.solids('piers', 'concrete', piers);
   }

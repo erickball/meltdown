@@ -35,7 +35,7 @@ import { shaftSpeeds } from '../src/render/scene3d/shaft-speed';
 import { exhaustDucts } from '../src/render/scene3d/exhaust';
 import { buildingWallThicknessM } from '../src/render/components';
 import { nodeLiquidLevelFraction } from '../src/simulation/operators/control-system';
-import type { BuildingComponent, Connection, PlantComponent, PlantState } from '../src/types';
+import type { BuildingComponent, Connection, Fluid, HeatExchangerComponent, PlantComponent, PlantState } from '../src/types';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 
@@ -673,6 +673,51 @@ for (const f of fs.readdirSync(path.join(HERE, '../src/presets')).filter(f => f.
   const gas = fluidMixture({ ...base, phase: 'vapor', quality: 1, ncg: { ...emptyGasComposition(), H2: 50, N2: 50 } }, false);
   check(`steam with hydrogen and nitrogen is three (${gas?.map(p => p.fraction.toFixed(2)).join(' / ')})`,
     gas?.length === 3 && Math.abs(share(gas) - 1) < 1e-9);
+}
+
+{
+  console.log('\nTube lengths in a once-through boiler, and the shell between tubes');
+  const plant = loadPlant('../src/presets/xe100.json');
+  const model = buildScene3D(plant), sim = createSimulationFromPlant(plant);
+  const boiler = [...plant.components.values()].find(c => c.type === 'heatExchanger' && c.hxType === 'helical') as HeatExchangerComponent;
+  const of = (kind: 'bundle' | 'inlet' | 'outlet') => model.parts.filter(p => p.componentId === boiler.id && p.color?.kind === 'flowNode' && p.color.tubes
+    && (p.color.tubes.end ?? 'bundle') === kind);
+  check('its tubes and both headers are told apart', of('bundle').length === 1 && of('inlet').length > 0 && of('outlet').length > 0);
+  const at = { pressure: 6e6, flowRate: 1 };
+  const fluids: [Fluid, Fluid, Fluid] = [{ ...at, temperature: 450, phase: 'liquid', quality: 0 },
+    { ...at, temperature: 548, phase: 'two-phase', quality: 0.3 }, { ...at, temperature: 780, phase: 'vapor', quality: 1 }];
+  const withLengths = (lengthFracs: [number, number, number]) => {
+    boiler.tubeSections = [{ lengthFracs, fluids }, { lengthFracs, fluids }];   // it has two bundles
+    return partColors(model, plant, sim);
+  };
+  const rgb = (c: { r: number; g: number; b: number } | undefined) => c && [c.r, c.g, c.b].map(v => v.toFixed(4)).join();
+  let c = withLengths([0.2, 0.5, 0.3]);
+  let bands = c.get(of('bundle')[0].id)!.bands!;
+  check(`economizer, boiler and superheater are three bands (up to ${bands.map(b => b.upTo.toFixed(2)).join(', ')})`,
+    bands.length === 3 && Math.abs(bands[0].upTo - 0.2) < 1e-9 && Math.abs(bands[1].upTo - 0.7) < 1e-9 && bands[2].upTo === 1);
+  check('...and only the boiling one is specked', !bands[0].mix && bands[1].mix?.length === 2 && !bands[2].mix);
+  check('...the feed header is the economizer\'s colour and the steam header the superheater\'s',
+    of('inlet').every(p => rgb(c.get(p.id)) === rgb(bands[0])) && of('outlet').every(p => rgb(c.get(p.id)) === rgb(bands[2])));
+  c = withLengths([0.4, 0.6, 0]);
+  bands = c.get(of('bundle')[0].id)!.bands!;
+  check('with no superheat there are two, and the steam header holds the mixture', bands.length === 2 && of('outlet').every(p => c.get(p.id)!.mix?.length === 2));
+  let threw = false;
+  try { withLengths([0.2, 0.2, 0.2]); } catch { threw = true; }
+  check('lengths that leave some of the tube out are refused', threw);
+
+  for (const f of ['xe100.json', 'pwr.json', 'w4loop.json']) {
+    const s = buildScene3D(loadPlant(`../src/presets/${f}`));
+    const bundles = s.parts.filter(p => p.gapsShow);
+    check(`${f}: every bundle of tubes shows its own shell between them (${bundles.length})`, bundles.length > 0 && bundles.every(p => {
+      const shell = s.parts.find(q => q.id === p.gapsShow);
+      return shell?.componentId === p.componentId && shell?.color?.kind === 'flowNode';
+    }));
+    // Faces in one plane flicker as the camera moves
+    const shell = s.parts.find(p => p.id === 'condenser-1:shell'), piers = s.parts.find(p => p.id === 'condenser-1:piers');
+    if (shell?.shape !== 'box' || piers?.shape !== 'solids') { check(`${f}: the condenser stands on piers`, false); continue; }
+    const under = shell.center.z - shell.size.z / 2;
+    check(`${f}: the condenser's piers stop short of its floor`, piers.solids.every(q => q.kind === 'box' && q.center.z + q.size.z / 2 < under - 0.01));
+  }
 }
 
 {

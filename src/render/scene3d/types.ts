@@ -36,7 +36,13 @@ export type Material3D =
  * material's resting colour.
  */
 export type ColorSource3D =
-  | { kind: 'flowNode'; nodeId: string }          // coloured as the fluid in that node
+  /**
+   * Coloured as the fluid in that node. With `tubes`, the node is a heat
+   * exchanger's tube bundle: where the simulation divides it into heating,
+   * boiling and superheating lengths, the part shows those - or, a header at
+   * one `end` of the tubes, the first or last of them.
+   */
+  | { kind: 'flowNode'; nodeId: string; tubes?: { bundle: number; end?: 'inlet' | 'outlet' } }
   | { kind: 'connection'; connectionId: string }  // coloured as the fluid flowing in that flow connection
   | { kind: 'fuel'; componentId: string };        // coloured by fuel temperature
 
@@ -77,6 +83,8 @@ interface PartBase {
    * casing about its shaft).
    */
   cutawayShaft?: { point: Vec3; axis: Vec3 };
+  /** On a cylinder with a fill: what shows in the gaps between its tubes is the inside of this part (its shell), level and all. */
+  gapsShow?: string;
   /** A rotor: turns about this line while its component's shaft does (view3d.ts setShaftSpeeds). */
   spin?: { point: Vec3; axis: Vec3 };
   /**
@@ -298,6 +306,12 @@ export interface PartColor {
    * With `liquid`, what fills the space above the liquid.
    */
   mix?: Array<{ r: number; g: number; b: number; fraction: number }>;
+  /**
+   * On a cylinder with a fill: its length divided from the base end into
+   * stretches of different fluids, each reaching to `upTo` (0..1, rising, the
+   * last 1), instead of the one colour above.
+   */
+  bands?: Array<{ upTo: number; r: number; g: number; b: number; mix?: PartColor['mix'] }>;
   /** Only on a surface part: the absolute height it stands at now (omitted: where the model put it). */
   surfaceZ?: number;
 }

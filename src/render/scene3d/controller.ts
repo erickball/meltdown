@@ -173,9 +173,9 @@ export class Scene3DController {
       this.highlightKey = key;
     }
     view.setColors(partColors(this.model, plant, sim));
-    // Rotors turn while the simulation's clock does (a slow run may go several frames between steps)
+    // Rotors turn and specks change while the simulation's clock does (a slow run may go several frames between steps)
     if (sim && sim.time !== this.lastSimTime) { this.lastSimTime = sim.time; this.clockMoved = t0; }
-    view.turnRotors(sim && t0 - this.clockMoved < CLOCK_STOPPED_MS ? shaftSpeeds(plant, sim) : null);
+    view.animate(sim && t0 - this.clockMoved < CLOCK_STOPPED_MS ? shaftSpeeds(plant, sim) : null);
     view.render();
     this.lastFrameMs = performance.now() - t0;
   }

@@ -98,7 +98,7 @@ import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { Picture } from './picture';
 import { ductGeometry, installPathShader, tubeGeometry } from './pipework';
-import { SPECK_GLSL, SpeckUniforms, setSpecks, speckUniforms } from './specks';
+import { MAX_SPECKS, SPECK_GLSL, SpeckUniforms, setSpecks, speckUniforms, writeMix } from './specks';
 import type {
   BoxPart, CylinderPart, Fill3D, Ground3D, GroundHole3D, Material3D, Part3D, PartColor, Scene3DModel,
   SolidsPart, SurfacePart, Vec3,
@@ -209,6 +209,8 @@ export const DEFAULT_CUTAWAY_DEG = 110;
 const NO_FLOOR = -1e4;
 /** Turns a second a rotor at rated speed is shown making: slow enough to see the blades, which at 3600 rpm would be a blur. */
 const SHOWN_TURNS_PER_S = 0.25;
+/** Specks repeat after this long (s): a whole number of their changes, small enough for the shader to count in. */
+const SPECK_CYCLE_S = 997;
 /** Time constant with which a shown rotor takes up a change of speed (s). */
 const SPIN_UP_S = 1.5;
 /** The longest step a rotor is turned in one frame (s): past half the spacing of its blades it would seem to run backwards. */
@@ -843,6 +845,7 @@ interface PartRecord {
   level?: { uniforms: LevelUniforms; minY: number; maxY: number; surface?: LiquidSurface };
   cut?: CutRecord;
   specks?: SpeckUniforms;
+  bundle?: BundleUniforms;
   /** A rotor's speed as shown now (fraction of rated). */
   shownSpeed?: number;
 }
@@ -882,7 +885,8 @@ const NO_LEVEL = -1e30;
  */
 function installPartShader(mat: THREE.MeshStandardMaterial, level: LevelUniforms | undefined,
                            cut: { shared: CutShared; axis: { value: THREE.Vector2 }; shaft?: { point: THREE.Vector3; dir: THREE.Vector3 }; shell?: { value: THREE.Color }; shellFinish?: { value: THREE.Vector2 } } | undefined,
-                           fill?: { spec: Fill3D; uniforms: FillUniforms }, specks?: SpeckUniforms): void {
+                           fill?: { spec: Fill3D; uniforms: FillUniforms }, specks?: SpeckUniforms, bundle?: BundleUniforms): void {
+  if (bundle && !(fill && specks)) throw new Error('View3D: gaps and bands belong to a fill in a fluid\'s colour');
   if (!level && !cut && !fill && !specks) return;
   const shell = cut?.shell;
   mat.onBeforeCompile = (shader) => {
@@ -929,6 +933,10 @@ function installPartShader(mat: THREE.MeshStandardMaterial, level: LevelUniforms
     if (fill) {
       Object.assign(shader.uniforms, fill.uniforms);
       fragDecl += fillGlsl(fill.spec);
+      if (bundle) {
+        Object.assign(shader.uniforms, bundle);
+        fragDecl += BUNDLE_GLSL;
+      }
     }
     shader.vertexShader = shader.vertexShader
       .replace('#include <common>', `#include <common>\n${vertDecl}`)
@@ -939,7 +947,7 @@ function installPartShader(mat: THREE.MeshStandardMaterial, level: LevelUniforms
     // The material's colour is the contents' (the space's); the liquid's
     // below the level. A cut shell shows them on its inside only - a thin
     // shell's back, a thick wall's inner skin - and its own wall outside
-    const paint = (specks ? 'diffuseColor.rgb = specked(diffuseColor.rgb, vPartWorld);\n' : '') + (level ? 'if (vPartWorld.y < uLevelY) diffuseColor.rgb = uLiquid;' : '')
+    const paint = (bundle ? 'diffuseColor.rgb = bandColor(specked(diffuseColor.rgb, vPartWorld), vPartWorld, dot(vPartWorld - uFillO, uFillA));\n' : specks ? 'diffuseColor.rgb = specked(diffuseColor.rgb, vPartWorld);\n' : '') + (level ? 'if (vPartWorld.y < uLevelY) diffuseColor.rgb = uLiquid;' : '')
       + (shell ? '\nif (gl_FrontFacing && vPartInside < 0.5) diffuseColor.rgb = uShell;' : '');
     shader.fragmentShader = shader.fragmentShader
       .replace('#include <color_fragment>', `#include <color_fragment>\n${paint}`);
@@ -957,14 +965,14 @@ if (gl_FrontFacing && vPartInside < 0.5) { roughnessFactor = uShellFinish.x; met
   {
     gFillN = normalize((vec4(normal, 0.0) * viewMatrix).xyz);
     fillSample(vPartWorld - uFillO);
-    diffuseColor.rgb *= gFillShade;
+    ${bundle ? `diffuseColor.rgb = mix(gapColor(vPartWorld) * ${GAP_LIGHT.toFixed(2)}, diffuseColor.rgb, gFillIn);` : 'diffuseColor.rgb *= gFillShade;'}
     vec3 fillB = gFillN * sqrt(max(1.0 - dot(gFillTilt, gFillTilt), 0.04)) + gFillTilt;
     normal = normalize((viewMatrix * vec4(fillB, 0.0)).xyz);
   }`);
     }
   };
   const fillKey = !fill ? '' : fill.spec.kind === 'rods' ? `F-rods-${fill.spec.lattice}` : `F-${fill.spec.kind}`;
-  mat.customProgramCacheKey = () => `scene3d-part-${level ? 'L' : ''}${cut ? cut.shaft ? 'X' : 'C' : ''}${shell ? 'S' : ''}${specks ? 'M' : ''}${fillKey}`;
+  mat.customProgramCacheKey = () => `scene3d-part-${level ? 'L' : ''}${cut ? cut.shaft ? 'X' : 'C' : ''}${shell ? 'S' : ''}${specks ? 'M' : ''}${bundle ? 'B' : ''}${fillKey}`;
 }
 
 /** The gaps between rods, tubes and pebbles are drawn this dark (a factor on the part's colour). */
@@ -973,6 +981,69 @@ const FILL_GAP_SHADE = 0.22;
 const FILL_GROUP_SHADE = 0.4;
 /** A pebble's centre is shifted off its lattice point by up to this fraction of the pitch, each way. */
 const FILL_PEBBLE_JITTER = 0.22;
+
+/** Most lengths of different fluid a bundle's tubes are divided into (PartColor.bands). */
+const MAX_BANDS = 3;
+
+/**
+ * What a tube bundle shows beyond one colour: bands of different fluid along
+ * its tubes, and between the tubes what is in the shell round them - its
+ * colour, specks and liquid level as they stand on the shell (`shell`: that
+ * part's own uniforms, copied over each time the colours change).
+ */
+interface BundleUniforms {
+  uBandCount: { value: number };
+  /** Along the axis from the base (m): where each band ends. */
+  uBandTo: { value: number[] };
+  uBandPlain: { value: THREE.Color[] };
+  uBandSpeck: { value: THREE.Vector4[] };
+  uBandSpecks: { value: number[] };
+  uGapPlain: { value: THREE.Color };
+  uGapSpeck: { value: THREE.Vector4[] };
+  uGapSpecks: { value: number };
+  uGapLevelY: { value: number };
+  uGapLiquid: { value: THREE.Color };
+}
+
+function bundleUniforms(): BundleUniforms {
+  const list = (n: number) => Array.from({ length: n }, () => new THREE.Vector4());
+  return {
+    uBandCount: { value: 0 }, uBandTo: { value: new Array(MAX_BANDS).fill(0) }, uBandPlain: { value: Array.from({ length: MAX_BANDS }, () => new THREE.Color()) },
+    uBandSpeck: { value: list(MAX_BANDS * MAX_SPECKS) }, uBandSpecks: { value: new Array(MAX_BANDS).fill(0) },
+    uGapPlain: { value: new THREE.Color(0, 0, 0) }, uGapSpeck: { value: list(MAX_SPECKS) }, uGapSpecks: { value: 0 },
+    uGapLevelY: { value: NO_LEVEL }, uGapLiquid: { value: new THREE.Color() },
+  };
+}
+
+/** What is between the tubes is seen in the shade of them. */
+const GAP_LIGHT = 0.8;
+
+const BUNDLE_GLSL = `
+uniform int uBandCount; uniform float uBandTo[${MAX_BANDS}]; uniform vec3 uBandPlain[${MAX_BANDS}];
+uniform vec4 uBandSpeck[${MAX_BANDS * MAX_SPECKS}]; uniform int uBandSpecks[${MAX_BANDS}];
+uniform vec3 uGapPlain; uniform vec4 uGapSpeck[${MAX_SPECKS}]; uniform int uGapSpecks;
+uniform float uGapLevelY; uniform vec3 uGapLiquid;
+vec3 bandColor(vec3 plain, vec3 world, float along) {
+  if (uBandCount < 1) return plain;
+  int k = 0;
+  for (int i = 0; i < ${MAX_BANDS - 1}; i++) if (i < uBandCount - 1 && along > uBandTo[i]) k = i + 1;
+  vec3 own = uBandPlain[k];
+  if (uBandSpecks[k] < 1) return own;
+  vec2 pick = speckPick(world);
+  int at = k * ${MAX_SPECKS};
+  vec3 c = uBandSpeck[at].rgb;
+  for (int i = 1; i < ${MAX_SPECKS}; i++) if (i < uBandSpecks[k] && pick.x >= uBandSpeck[at + i - 1].w) c = uBandSpeck[at + i].rgb;
+  return mix(c, own, pick.y);
+}
+vec3 gapColor(vec3 world) {
+  if (world.y < uGapLevelY) return uGapLiquid;
+  if (uGapSpecks < 1) return uGapPlain;
+  vec2 pick = speckPick(world);
+  vec3 c = uGapSpeck[0].rgb;
+  for (int i = 1; i < ${MAX_SPECKS}; i++) if (i < uGapSpecks && pick.x >= uGapSpeck[i - 1].w) c = uGapSpeck[i].rgb;
+  return mix(c, uGapPlain, pick.y);
+}
+`;
 
 interface FillUniforms {
   uFillO: { value: THREE.Vector3 }; uFillA: { value: THREE.Vector3 };
@@ -1014,6 +1085,7 @@ function fillGlsl(fill: Fill3D): string {
 uniform vec3 uFillO; uniform vec3 uFillA; uniform vec3 uFillU; uniform vec3 uFillV;
 uniform vec4 uFillP;
 float gFillShade = 1.0;
+float gFillIn = 1.0;   // the share of what is seen here that is rod, not gap
 vec3 gFillTilt = vec3(0.0);
 vec3 gFillN = vec3(0.0, 1.0, 0.0);
 // One round thing of radius r seen at offset w (world) from its centre, px the pixel's size:
@@ -1024,8 +1096,8 @@ void fillRound(vec3 w, float r, float px, float fade, float cover) {
   vec3 t = w - gFillN * dot(w, gFillN);
   float d = length(t);
   float inside = 1.0 - smoothstep(r - 0.5 * px, r + 0.5 * px, d);
-  float shade = mix(${FILL_GAP_SHADE.toFixed(3)}, 1.0, inside);
-  gFillShade = mix(shade, mix(${FILL_GAP_SHADE.toFixed(3)}, 1.0, cover), fade);
+  gFillIn = mix(inside, cover, fade);
+  gFillShade = mix(${FILL_GAP_SHADE.toFixed(3)}, 1.0, gFillIn);
   gFillTilt = (t / r) * inside * (1.0 - fade);
 }
 float fillCell(float x, float p) { return x - (floor(x / p) + 0.5) * p; }
@@ -1145,7 +1217,7 @@ export class View3D {
   private readonly cutShared: CutShared = { uCutEye: { value: new THREE.Vector2() }, uCutEye3: { value: new THREE.Vector3() }, uCutCos: { value: 2 }, uPathCos: { value: 2 } };
   /** World size of a pixel at unit distance (specks.ts). */
   private lastSpin = performance.now();
-  private readonly uPixel = { value: 1e-3 };
+  private readonly speckShared = { uPixel: { value: 1e-3 }, uSpeckTime: { value: 0 } };
   /** The cut state wants redoing even if the camera has not moved (new model, new width). */
   private cutDirty = true;
   /**
@@ -1331,16 +1403,17 @@ export class View3D {
   }
 
   /**
-   * Turn the rotors, once a frame: `speeds` by component, fractions of rated
+   * Move what moves, once a frame: the specks of mixed fluids, and the rotors: `speeds` by component, fractions of rated
    * speed (one not listed is at rest); null while the plant's clock is
    * stopped, which stops them where they are. A change of speed is taken up
    * over a second or two, as a heavy rotor would.
    */
-  turnRotors(speeds: Map<string, number> | null): void {
+  animate(speeds: Map<string, number> | null): void {
     const now = performance.now();
-    const dt = Math.min(SPIN_STEP_MAX_S, (now - this.lastSpin) / 1000);
+    const passed = (now - this.lastSpin) / 1000, dt = Math.min(SPIN_STEP_MAX_S, passed);
     this.lastSpin = now;
     if (!speeds) return;
+    this.speckShared.uSpeckTime.value = (this.speckShared.uSpeckTime.value + passed) % SPECK_CYCLE_S;
     for (const rec of this.parts.values()) {
       const s = rec.part.spin;
       if (!s || !rec.part.componentId) continue;
@@ -1425,7 +1498,7 @@ export class View3D {
     this.renderer.setPixelRatio(window.devicePixelRatio || 1);
     if (w > 0 && h > 0) {
       this.renderer.setSize(w, h, false);
-      this.uPixel.value = 2 * Math.tan((this.camera.fov * Math.PI) / 360) / h;
+      this.speckShared.uPixel.value = 2 * Math.tan((this.camera.fov * Math.PI) / 360) / h;
       this.picture.resize();
       this.camera.aspect = w / h;
       const ins = this.usableInsets(w, h);
@@ -1823,7 +1896,8 @@ export class View3D {
     const extent = geometry.boundingBox!.getSize(new THREE.Vector3());
     // A part's blocks are at most a fifth of its narrowest way across
     const narrow = part.shape === 'tube' ? 2 * part.radius : Math.min(extent.x, extent.y, extent.z);
-    const specks = part.color && part.color.kind !== 'fuel' && part.shape !== 'surface' ? speckUniforms(Math.max(narrow, 1e-3) / 5, this.uPixel) : undefined;
+    const specks = part.color && part.color.kind !== 'fuel' && part.shape !== 'surface' ? speckUniforms(Math.max(narrow, 1e-3) / 5, this.speckShared) : undefined;
+    const bundle = part.gapsShow ? bundleUniforms() : undefined;
     const fill = part.shape === 'cylinder' && part.fill ? { spec: part.fill, uniforms: fillUniforms(part, part.fill) } : undefined;
     if (part.shape === 'tube' || part.shape === 'duct') {
       if (part.cutaway || part.showsLevel || translucent) throw new Error(`View3D: part ${part.id} is a pipe: opened by its own slot, with no cutaway, level or see-through of its own`);
@@ -1831,13 +1905,13 @@ export class View3D {
         uPathRadius: { value: part.shape === 'tube' ? part.radius : Math.max(...part.sections.map(q => Math.max(q.halfWidth, q.halfHeight))) }, ...specks!,
         uShell: { value: new THREE.Color(PIPE_COLOR) }, uShellFinish: { value: new THREE.Vector2(bare.roughness, bare.metalness) } }, CUT_FACE_SHADE);
     } else {
-      installPartShader(mat, level?.uniforms, shellCut, fill, specks);
+      installPartShader(mat, level?.uniforms, shellCut, fill, specks, bundle);
     }
     const mesh = new THREE.Mesh(geometry, mat);
     mesh.castShadow = part.material !== 'water' && !translucent;   // updateCutaway decides for a cut shell
     mesh.receiveShadow = true;
     mesh.userData.partId = part.id;
-    const rec: PartRecord = { part, meshes: [mesh], materials: [mat], rest, translucent, level, cut, specks };
+    const rec: PartRecord = { part, meshes: [mesh], materials: [mat], rest, translucent, level, cut, specks, bundle };
     if (level) {
       const sec = liquidSection(part, cylBuild);
       if (sec) {
@@ -2128,6 +2202,26 @@ export class View3D {
           if (surf) { surf.mesh.visible = false; surf.mesh.userData.y = undefined; }
         }
       }
+    }
+    // Bundles last: what shows between their tubes is their shell's colour, set above
+    for (const [id, rec] of this.parts) {
+      const u = rec.bundle;
+      if (!u) continue;
+      const shell = this.parts.get(rec.part.gapsShow!), c = colors?.get(id);
+      if (!shell?.specks || !shell.level) throw new Error(`View3D: ${id} stands in ${rec.part.gapsShow}, which is not a shell showing a fluid`);
+      u.uGapPlain.value.copy(shell.materials[0].color);
+      u.uGapSpeck.value = shell.specks.uSpeck.value;
+      u.uGapSpecks.value = shell.specks.uSpeckCount.value;
+      u.uGapLevelY.value = shell.level.uniforms.uLevelY.value;
+      u.uGapLiquid.value.copy(shell.level.uniforms.uLiquid.value);
+      const bands = c?.bands ?? [];
+      if (bands.length > MAX_BANDS) throw new Error(`View3D: ${id} has ${bands.length} bands`);
+      u.uBandCount.value = bands.length;
+      bands.forEach((b, i) => {
+        u.uBandTo.value[i] = b.upTo * (rec.part as CylinderPart).length;
+        u.uBandPlain.value[i].setRGB(b.r, b.g, b.b, THREE.SRGBColorSpace);
+        u.uBandSpecks.value[i] = writeMix(u.uBandSpeck.value, i * MAX_SPECKS, b.mix);
+      });
     }
   }
 

@@ -19,7 +19,7 @@
  * With no simulation (construction mode) the component's own display fluid
  * and temperatures are used, as the 2.5D view does then.
  */
-import type { BuildingComponent, Fluid, PlantComponent, PlantState, ReactorVesselComponent } from '../../types';
+import type { BuildingComponent, Fluid, HeatExchangerComponent, PlantComponent, PlantState, ReactorVesselComponent } from '../../types';
 import type { SimulationState, FlowConnection, FlowNode } from '../../simulation';
 import { getFluidColor, getFuelColor, getFuelSurfaceColor, getNcgVisualization, getTwoPhaseColors, rgbToString, COLORS, RGB } from '../colors';
 import { hotRunBody, incandescentIntensity, parseColor } from '../incandescence';
@@ -240,6 +240,13 @@ export function fluidMixture(fluid: Fluid, spaceOnly: boolean): Array<{ color: R
   return seen.length > 1 ? seen : null;
 }
 
+/** The fluid at one end of a once-through boiler's tubes: that of the first or last length there is any of (2.5D: setPlenumFills). */
+function endFluid(s: NonNullable<HeatExchangerComponent['tubeSections']>[number], end: 'inlet' | 'outlet'): Fluid {
+  const there = s.fluids.filter((_, i) => s.lengthFracs[i] > 1e-3);
+  if (there.length === 0) throw new Error(`[scene3d] tube lengths ${s.lengthFracs.join(', ')}: none of them has any`);
+  return there[end === 'inlet' ? 0 : there.length - 1];
+}
+
 /** Give a part's colour the mixture's specks, each tinted as `tint` tints the fluid's own colour. */
 function addMix(color: PartColor, mix: ReturnType<typeof fluidMixture>, tint: (css: string) => string = css => css): void {
   if (!mix) return;
@@ -269,10 +276,13 @@ export function partColors(model: Scene3DModel, plantState: PlantState, simState
     if (src.kind === 'flowNode') {
       let fluid: Fluid | undefined;
       let level: number | undefined;
+      // A once-through boiler's lengths, kept on the component by main.ts (syncOtsgTubeSections) for every view
+      const section = simState && src.tubes ? (comp as HeatExchangerComponent | undefined)?.tubeSections?.[src.tubes.bundle] : undefined;
       if (simState) {
         const node = simState.flowNodes.get(src.nodeId) ?? foldedValveNode(simState, src.nodeId);
         if (!node) { warnMissing(`node:${src.nodeId}`, `part ${part.id}: no flow node '${src.nodeId}'`); continue; }
         fluid = nodeFluid(node);
+        if (section && src.tubes!.end) fluid = endFluid(section, src.tubes!.end);
         if (part.showsLevel) level = nodeLiquidLevelFraction(node);
       } else {
         fluid = comp ? displayFluid(comp, src.nodeId) : undefined;
@@ -301,6 +311,22 @@ export function partColors(model: Scene3DModel, plantState: PlantState, simState
         : toPartColor(hotRunBody(css, COLORS.steel, T), incandescentIntensity(T));
       if (level === undefined || level < 1) {
         addMix(color, fluidMixture(fluid, level !== undefined && level > 0), T === undefined ? undefined : own => hotRunBody(own, COLORS.steel, T));
+      }
+      if (section && !src.tubes!.end) {
+        const own = T === undefined ? undefined : (c: string) => hotRunBody(c, COLORS.steel, T);
+        color.bands = [];
+        let upTo = 0;
+        section.fluids.forEach((f, i) => {
+          if (!(section.lengthFracs[i] > 0)) return;   // no such length now (a flooded boiler has no superheat)
+          upTo += section.lengthFracs[i];
+          const css = getFluidColor(f);
+          const band = toPartColor(own ? own(css) : css, 0);
+          addMix(band, fluidMixture(f, false), own);
+          color.bands!.push({ upTo, r: band.r, g: band.g, b: band.b, mix: band.mix });
+        });
+        const last = color.bands[color.bands.length - 1];
+        if (!last || Math.abs(last.upTo - 1) > 1e-3) throw new Error(`[scene3d] ${part.id}: tube lengths add up to ${upTo}, not 1`);
+        last.upTo = 1;
       }
       if (level !== undefined && level > 0 && level < 1) {
         const liq = parseColor(liquidCss());

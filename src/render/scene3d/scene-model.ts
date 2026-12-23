@@ -628,6 +628,8 @@ function addComponent(ctx: Ctx, c: PlantComponent): void {
       const hxType = hx.hxType || 'utube';
       const nb = hxBundleCount(hx);
       const tubeNode = (b: number) => b === 0 ? (hx.simNodeId || hxTubeNodeId(id, 0)) : hxTubeNodeId(id, b);
+      const tubeColor = (bundle: number, end?: 'inlet' | 'outlet'): ColorSource3D =>
+        ({ kind: 'flowNode', nodeId: tubeNode(bundle), tubes: { bundle, ...(end ? { end } : {}) } });
       const shellColor = flowNode(`${id}-shell`);
       const L = hx.plenumLength || 0;
       const horizontal = w > h;
@@ -642,8 +644,10 @@ function addComponent(ctx: Ctx, c: PlantComponent): void {
           console.error(`[scene3d] ${id}: tube bundle not drawn - ${(e as Error).message}`);
           return;
         }
-        add(ctx, cyl(`${id}:bundle`, id, 'steel', base, axis, b.length, b.radius,
-          { capEnd: b.dome ? 'dome' : 'flat', color: flowNode(tubeNode(0)), fill: b.fill }), false);
+        const bundle = cyl(`${id}:bundle`, id, 'steel', base, axis, b.length, b.radius,
+          { capEnd: b.dome ? 'dome' : 'flat', color: tubeColor(0), fill: b.fill });
+        bundle.gapsShow = `${id}:shell`;
+        add(ctx, bundle, false);
       };
       if (!horizontal) {
         addBundle({ x: cx, y: cy, z: z0 }, UP, w / 2, h);
@@ -656,10 +660,10 @@ function addComponent(ctx: Ctx, c: PlantComponent): void {
           for (let b = 0; b < nb; b++) {
             const px = cx - w / 2 + (2 * b + 1) * rp;
             add(ctx, cyl(`${id}:plenum-bottom${b}`, id, 'steel', { x: px, y: cy, z: z0 - L }, UP, L, rp,
-              { color: flowNode(tubeNode(b)) }), true);
+              { color: tubeColor(b, 'inlet') }), true);
             if (hxType !== 'utube') {
               add(ctx, cyl(`${id}:plenum-top${b}`, id, 'steel', { x: px, y: cy, z: z0 + h }, UP, L, rp,
-                { color: flowNode(tubeNode(b)) }), true);
+                { color: tubeColor(b, 'outlet') }), true);
             }
           }
         }
@@ -674,10 +678,10 @@ function addComponent(ctx: Ctx, c: PlantComponent): void {
           for (let b = 0; b < nb; b++) {
             const pz = z0 + h - (2 * b + 1) * rp;
             add(ctx, cyl(`${id}:plenum-west${b}`, id, 'steel', { x: cx - w / 2 - L, y: cy, z: pz }, EAST, L, rp,
-              { color: flowNode(tubeNode(b)) }), true);
+              { color: tubeColor(b, 'inlet') }), true);
             if (hxType !== 'utube') {
               add(ctx, cyl(`${id}:plenum-east${b}`, id, 'steel', { x: cx + w / 2, y: cy, z: pz }, EAST, L, rp,
-                { color: flowNode(tubeNode(b)) }), true);
+                { color: tubeColor(b, 'outlet') }), true);
             }
           }
         }
