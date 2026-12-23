@@ -226,6 +226,13 @@ const CUT_EYE_SETBACK = 1;
 const CUT_FACE_SHADE = 0.8;
 /** Opacity of the liquid surface inside a shell that shows a level. */
 const LIQUID_SURFACE_OPACITY = 0.45;
+/**
+ * A liquid surface is kept this far (m) off the floor and the roof of what
+ * holds it: a film of water on a containment floor would otherwise lie in the
+ * plane of the ground and flicker with it. In a small shell, a hundredth of
+ * its height.
+ */
+const LEVEL_CLEARANCE = 0.02;
 /** Outline points of a liquid surface's curved edges. */
 const LIQUID_ARC_STEPS = 12;
 /** Arrow key -> pan direction: x screen-right, y away from the camera. */
@@ -2236,10 +2243,12 @@ export class View3D {
         if (froth) u.uFroth.value.setRGB(froth.r, froth.g, froth.b, THREE.SRGBColorSpace);
         u.uFrothSpecks.value = writeMix(u.uFrothSpeck.value, 0, froth?.mix);
         if (surfaces) {
+          const off = Math.min(LEVEL_CLEARANCE, 0.01 * (maxY - minY));
+          const clear = (y: number) => minY + off + (y - minY) * (1 - 2 * off / (maxY - minY));
           // Each surface is as plain to see as the step in vapour share across
           // it: a bubbly froth has a clear top, a mist's hardly shows
-          this.placeSurface(surfaces.liquid, liq && u.uLevelY.value, u.uLiquid.value, froth ? froth.vapour : 1);
-          this.placeSurface(surfaces.froth, froth && froth.to < 1 ? u.uFrothY.value : undefined, u.uFroth.value, froth ? 1 - froth.vapour : 0);
+          this.placeSurface(surfaces.liquid, liq && clear(u.uLevelY.value), u.uLiquid.value, froth ? froth.vapour : 1);
+          this.placeSurface(surfaces.froth, froth && froth.to < 1 ? clear(u.uFrothY.value) : undefined, u.uFroth.value, froth ? 1 - froth.vapour : 0);
         }
       }
     }

@@ -6,8 +6,8 @@
  *    partial); the shell's wall metal, when hot enough to glow, shows
  *    through as it does on a 2.5D pipe run (hotRunBody). On a part that
  *    `showsLevel` (a vessel shell) with water standing in it under a space,
- *    the level (the node's own liquidLevelFraction, as the 2.5D view
- *    reads it; the design fill level while building) and the liquid's
+ *    the level (the node's own layers, nodePhaseLayers, as the 2.5D view
+ *    draws them; the design fill level while building) and the liquid's
  *    colour, the part's own colour being the space above.
  *  - a connection: the fluid of its donor end - the end whose fluid the
  *    line is FULL of (display-flow.ts plug-flow ledger), with a separated
