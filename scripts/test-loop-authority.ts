@@ -48,15 +48,18 @@ function levelLoop(plant: Record<string, any>): Record<string, any> {
 }
 
 test('a loop pinned at its limit with a standing error is reported', () => {
-  // A level setpoint far above anything the shell can hold: the feed pump goes
-  // to its maximum and stays there with the error undiminished. aggressiveness
-  // shortens the loop's lambda, and the window is AUTHORITY_LAMBDAS x lambda,
-  // so this is a short run rather than a five-minute one. It still has to
-  // STROKE to the stop first - at rateLimit 0.05/s that is ~20 s before the
-  // window even starts - so the run has to clear both.
+  // A feed pump whose authority band is crushed to nothing: it cannot feed the
+  // shell, so the level falls away from setpoint for as long as the plant
+  // runs and the error GROWS. That is the real shape of the failure - a device
+  // too small for the duty - and it is what separates a runaway from a loop
+  // that is merely stuck at a stop with a constant error.
+  //
+  // aggressiveness shortens the loop's lambda, and the window is
+  // AUTHORITY_LAMBDAS x lambda; the pump also has to STROKE to the stop first,
+  // so the run has to clear both.
   const warns = warningsFrom(p => {
     const ctl = levelLoop(p);
-    ctl.pid.setpoint = 500;
+    ctl.pid.actuator.max = ctl.pid.actuator.min + 0.01;
     ctl.pid.aggressiveness = 20;
   }, 60);
   const authority = warns.filter(w => w.includes('LOSS OF AUTHORITY'));
@@ -70,6 +73,25 @@ test('a loop pinned at its limit with a standing error is reported', () => {
   // Once per run of saturation, not once per scan.
   assert(authority.length === 1,
     `a standing condition should be reported once, got ${authority.length}`);
+});
+
+test('a loop stuck at a stop with a STABLE error is not reported', () => {
+  // A setpoint the shell can never reach: the pump pins at its maximum and
+  // the error sits there, large and constant, because nothing is trying to
+  // remove it. That is the ordinary state of every one-sided device in a
+  // plant - a bypass shut below its setpoint, a makeup valve shut at normal
+  // level - and reporting it would bury the real failures. On the Xe-100 the
+  // 'not shrinking' version of this check flagged the turbine bypass, shut and
+  // behaving correctly, alongside the five drain loops that were genuinely
+  // failing.
+  const warns = warningsFrom(p => {
+    const ctl = levelLoop(p);
+    ctl.pid.setpoint = 500;
+    ctl.pid.aggressiveness = 20;
+  }, 60);
+  const authority = warns.filter(w => w.includes('LOSS OF AUTHORITY'));
+  assert(authority.length === 0,
+    `stuck but stable must not warn, got: ${authority.join(' | ')}`);
 });
 
 test('a healthy plant says nothing about authority', () => {

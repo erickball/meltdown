@@ -81,6 +81,15 @@ const LAMBDA_DEFAULTS: Record<string, number> = {
  *  finish without crying wolf. */
 const AUTHORITY_LAMBDAS = 10;
 
+/** How much bigger the error must have grown, while the device sat at its
+ *  stop, before checkAuthority() calls it a runaway rather than a loop that is
+ *  merely stuck. Dimensionless on purpose - a doubling means the same thing
+ *  for a level, a pressure and a temperature - because the alternative is an
+ *  absolute epsilon per sensor kind. Stuck-but-stable must NOT be reported:
+ *  every one-sided device in a plant sits at its rest position with a
+ *  constant error that nothing is trying to remove. */
+const AUTHORITY_ERROR_GROWTH = 2;
+
 /** Rod controller proportional bands: full rod speed at this much error,
  *  with a dead band to keep rods from dithering. Power errors are fractions
  *  of nominal; temperature errors are Kelvin (the T_avg program of a real
@@ -432,10 +441,11 @@ export class ControlSystemOperator implements ConstraintOperator {
    * NO THRESHOLD ON THE ERROR. A valve legitimately sits wide open at the
    * design point with a near-zero error, and picking an epsilon to tell that
    * apart would be a magic number per sensor kind. Instead the test is
-   * whether the loop is RECOVERING at its limit: |error| is compared against
+   * whether the error is GROWING at the limit: |error| is compared against
    * what it was when this run of saturation began, so a loop that is pinned
-   * but closing on its setpoint says nothing, and only one that is pinned and
-   * no better off is reported.
+   * but closing on its setpoint says nothing - and neither does one that is
+   * pinned and merely STUCK, which is the ordinary state of every one-sided
+   * device sitting at its rest position.
    *
    * THE WINDOW IS THE LOOP'S OWN LAMBDA, not an invented duration: lambda is
    * the closed-loop time constant its gains were derived from, so a loop that
@@ -460,15 +470,31 @@ export class ControlSystemOperator implements ConstraintOperator {
 
     const lambda = (LAMBDA_DEFAULTS[this.sensorKindOf(ctl)] ?? 30) / Math.max(0.1, ctl.aggressiveness || 1);
     if (ctl.saturationWarned || ctl.saturatedFor < AUTHORITY_LAMBDAS * lambda) return;
-    // Pinned, but closing on setpoint - the device is winning, just slowly.
-    if (Math.abs(error) < ctl.saturationStartError) return;
+    // STUCK BUT STABLE IS NOT A RUNAWAY, so the error must be GROWING, not
+    // merely failing to shrink. A one-sided device at its rest position is
+    // the ordinary state of half the plant - a bypass shut with pressure
+    // under its setpoint, a makeup valve shut at normal level - and its error
+    // sits wherever the rest of the plant puts it, constant and harmless,
+    // with nothing trying to shrink it. Accepting 'not shrinking' reported
+    // every one of those: on the Xe-100 it flagged the turbine bypass, shut
+    // and correct, beside the five drain loops that were genuinely failing.
+    // The failing ones grew their error by 5-8x inside the window; the bypass
+    // grew it by float noise, so the test is a FACTOR, not strict growth.
+    //
+    // THE ONE CHOSEN NUMBER IN THIS CHECK. It is at least dimensionless, so
+    // it needs no per-sensor-kind units and no knowledge of the plant - "the
+    // error has doubled while the device sat at its stop" means the same
+    // thing for a level in metres, a pressure in pascals and a temperature in
+    // kelvin. Everything else here is derived: the window from the loop's own
+    // lambda, the comparison from its own error at the start of the run.
+    if (Math.abs(error) <= AUTHORITY_ERROR_GROWTH * ctl.saturationStartError) return;
 
     ctl.saturationWarned = true;
     const limit = atHigh ? `MAXIMUM (${hi})` : `MINIMUM (${lo})`;
     console.warn(
       `[ControlSystem] LOSS OF AUTHORITY: '${ctl.id}' has been at its ${limit} for ` +
       `${ctl.saturatedFor.toFixed(0)} s (${AUTHORITY_LAMBDAS} x its ${lambda.toFixed(0)} s lambda) ` +
-      `and its error is not shrinking: ${error.toExponential(2)} now against ` +
+      `and its error is GROWING: |e| ${Math.abs(error).toExponential(2)} now against ` +
       `${ctl.saturationStartError.toExponential(2)} when it hit the limit. ` +
       `Its ${ctl.actuator.kind} on '${'targetId' in ctl.actuator ? ctl.actuator.targetId : '?'}' ` +
       `cannot hold ${this.sensorKindOf(ctl)} at setpoint, so this variable is UNCONTROLLED. ` +
