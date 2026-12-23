@@ -65,7 +65,8 @@ export function condenser(c: { id: string; tubeCount?: number }, o: Vec3, size: 
   const deep = WATER_BOX * size.y, pipe = 0.07 * size.x;
   const cooling: Solid3D[] = [];
   for (const side of [-1, 1]) {
-    const y = centre.y + side * (size.y + deep) / 2;
+    // (off the shell by a hair: two faces in one plane flicker through each other)
+    const y = centre.y + side * ((size.y + deep) / 2 + 0.02);
     // Cut with the shell: from this side it is what stands in front
     kit.pieces.push({ body: false, part: {
       id: `${c.id}:waterbox${side < 0 ? 'S' : 'N'}`, componentId: c.id, material: 'machinery', shape: 'box', wall: 0.06, cutaway: true, cutawayCentre: centre,

@@ -30,6 +30,8 @@ import { buildingFloorUnder, foundationsFor } from '../src/render/scene3d/founda
 import { fluidMixture, partColors } from '../src/render/scene3d/scene-colors';
 import type { DuctPart, DuctSection, Part3D, Vec3, Scene3DModel } from '../src/render/scene3d/types';
 import { tubeGeometry } from '../src/render/scene3d/pipework';
+import { easeJogs } from '../src/render/scene3d/pipe-jogs';
+import { shaftSpeeds } from '../src/render/scene3d/shaft-speed';
 import { exhaustDucts } from '../src/render/scene3d/exhaust';
 import { buildingWallThicknessM } from '../src/render/components';
 import { nodeLiquidLevelFraction } from '../src/simulation/operators/control-system';
@@ -798,6 +800,44 @@ for (const f of fs.readdirSync(path.join(HERE, '../src/presets')).filter(f => f.
   const mouth = pd ? ductCorners(pd, pd.sections[pd.sections.length - 1]) : [];
   check('out of the way: a duct along the shaft into the condenser\'s near side', !!pd && pd.axis.x === 1 && inFace(mouth, pb, ['y', 'z'])
     && mouth.every(q => Math.abs(q.x - (pb.center.x - pb.size.x / 2)) < 1e-9));
+}
+{
+  console.log('\nJogs in pipe runs, floors under pipes, and turning rotors');
+  const V = (x: number, y: number, z: number): Vec3 => ({ x, y, z });
+  const legs = (p: Vec3[]) => p.slice(1).map((q, i) => Math.hypot(q.x - p[i].x, q.y - p[i].y, q.z - p[i].z));
+  // The Xe-100's line into its feedwater check valve: two short legs running
+  const jog = [V(5.77, -0.19, 0), V(0, -0.19, 0), V(0, 0, 0), V(0, 0, 0.2), V(-0.81, 0, 0.2)];
+  const eased = easeJogs(jog, 0.126);
+  check(`a jog becomes one slant (${jog.length} points to ${eased.length})`, eased.length === 4 && Math.min(...legs(eased)) > 3 * 0.126
+    && eased[0] === jog[0] && eased[3] === jog[4]);
+  const plain = [V(0, 0, 0), V(5, 0, 0), V(5, 5, 0)];
+  check('a run with room for its elbows is left alone', JSON.stringify(easeJogs(plain, 0.1)) === JSON.stringify(plain));
+  const back = [V(0, 0, 0), V(5, 0, 0), V(5, 0.1, 0), V(0, 0.1, 0)];
+  check('so is one that doubles back', JSON.stringify(easeJogs(back, 0.1)) === JSON.stringify(back));
+
+  // A pipe crossing from the ground onto a pad is told the height of each, with no slope between them
+  const g = tubeGeometry({ id: 'over a pad', material: 'steel', shape: 'tube', radius: 0.15, wall: 0.01, path: [V(0, 0, 0.1), V(4, 0, 0.1)] },
+    q => q.x > 2.5 ? 0.2 : 0)!;
+  const at = g.getAttribute('aPathPoint'), under = g.getAttribute('aPathGround');
+  let wrong = 0, xLow = 0, xHigh = 4;
+  for (let i = 0; i < at.count; i++) {
+    if (Math.abs(under.getX(i) - (at.getX(i) > 2.5 ? 0.2 : 0)) > 1e-6) wrong++;
+    if (under.getX(i) < 0.1) xLow = Math.max(xLow, at.getX(i)); else xHigh = Math.min(xHigh, at.getX(i));
+  }
+  check('the floor under a pipe changes where the pad does', wrong === 0 && xHigh - xLow < 1e-3, `${wrong} wrong, step ${xLow} to ${xHigh}`);
+  const pwr = loadPlant('../src/presets/pwr.json'), model = buildScene3D(pwr);
+  check('the condensate pit has a floor for the suction pipe to lie on', !!model.ground.floors?.some(f => Math.abs(f.z + 2) < 1e-9 && f.x0 < 88.5 && f.x1 > 88.5));
+
+  const rotor = model.parts.find(p => p.spin);
+  check('the turbine has a rotor that turns about its shaft', rotor?.id === 'turbine-1:rotor' && Math.abs(rotor.spin!.axis.x) === 1);
+  const sim = createSimulationFromPlant(pwr);
+  const line = sim.flowConnections.find(f => f.toNodeId === 'turbine-1')!;
+  line.massFlowRate = 0;
+  check('no steam: at rest', !shaftSpeeds(pwr, sim).has('turbine-1'));
+  line.massFlowRate = 100;
+  check('steam in: rated speed', shaftSpeeds(pwr, sim).get('turbine-1') === 1);
+  sim.electrical = { elements: { 'turbine-1': { speed: 0.4 } } } as unknown as typeof sim.electrical;
+  check('with the electrical model: the rotor\'s own speed', shaftSpeeds(pwr, sim).get('turbine-1') === 0.4);
 }
 {
   console.log('\nAn unknown component type throws');

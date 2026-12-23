@@ -205,6 +205,14 @@ const WHEEL_ANCHOR_MAX_RADII = 8;
 
 /** Cutaway wedge width when nothing has set it (degrees). */
 export const DEFAULT_CUTAWAY_DEG = 110;
+/** Height given for the floor where there is none (a hole in the ground with no floor listed): far below everything, and finite for the shader. */
+const NO_FLOOR = -1e4;
+/** Turns a second a rotor at rated speed is shown making: slow enough to see the blades, which at 3600 rpm would be a blur. */
+const SHOWN_TURNS_PER_S = 0.25;
+/** Time constant with which a shown rotor takes up a change of speed (s). */
+const SPIN_UP_S = 1.5;
+/** The longest step a rotor is turned in one frame (s): past half the spacing of its blades it would seem to run backwards. */
+const SPIN_STEP_MAX_S = 0.04;
 /** A pipe's slot is this much narrower than the wedge in a vessel, so its steel still shows both sides of it (degrees; closed below that). */
 const PIPE_CUT_LESS_DEG = 25;
 /**
@@ -835,6 +843,8 @@ interface PartRecord {
   level?: { uniforms: LevelUniforms; minY: number; maxY: number; surface?: LiquidSurface };
   cut?: CutRecord;
   specks?: SpeckUniforms;
+  /** A rotor's speed as shown now (fraction of rated). */
+  shownSpeed?: number;
 }
 
 interface LevelUniforms { uLevelY: { value: number }; uLiquid: { value: THREE.Color } }
@@ -1134,6 +1144,7 @@ export class View3D {
   private cutawayDeg = DEFAULT_CUTAWAY_DEG;
   private readonly cutShared: CutShared = { uCutEye: { value: new THREE.Vector2() }, uCutEye3: { value: new THREE.Vector3() }, uCutCos: { value: 2 }, uPathCos: { value: 2 } };
   /** World size of a pixel at unit distance (specks.ts). */
+  private lastSpin = performance.now();
   private readonly uPixel = { value: 1e-3 };
   /** The cut state wants redoing even if the camera has not moved (new model, new width). */
   private cutDirty = true;
@@ -1276,11 +1287,20 @@ export class View3D {
     const parts = new Map<string, PartRecord>();
     const pickables: THREE.Mesh[] = [];
     const { terrain, flat } = model.ground;
-    const groundAt = (x: number, y: number) => terrain ? terrainHeight(terrain, x, y) : flat ? flat.z : -Infinity;
+    const inside = (h: GroundHole3D, p: Vec3): boolean => {
+      const u = (2 * p.x - h.x0 - h.x1) / (h.x1 - h.x0), v = (2 * p.y - h.y0 - h.y1) / (h.y1 - h.y0);
+      return h.round ? Math.hypot(u, v) <= 1 : Math.abs(u) <= 1 && Math.abs(v) <= 1;
+    };
+    /** The highest surface under a pipe: one its top (`reach` over its centreline) stands clear of. */
+    const under = (reach: number) => (p: Vec3): number => {
+      let z = model.ground.holes?.some(h => inside(h, p)) ? NO_FLOOR : terrain ? terrainHeight(terrain, p.x, p.y) : flat ? flat.z : NO_FLOOR;
+      for (const f of model.ground.floors ?? []) if (f.z > z && f.z < p.z + reach && inside(f, p)) z = f.z;
+      return z;
+    };
     try {
       for (const part of model.parts) {
         if (parts.has(part.id)) throw new Error(`View3D: duplicate part id "${part.id}"`);
-        const rec = this.buildPart(part, groundAt);
+        const rec = this.buildPart(part, under);
         if (!rec) continue;
         parts.set(part.id, rec);
         for (const m of rec.meshes) { group.add(m); pickables.push(m); }
@@ -1308,6 +1328,31 @@ export class View3D {
     if (this.highlighted.size > 0) this.rebuildHighlightLines();
     this.applyColors();
     if (first) this.frameAll();
+  }
+
+  /**
+   * Turn the rotors, once a frame: `speeds` by component, fractions of rated
+   * speed (one not listed is at rest); null while the plant's clock is
+   * stopped, which stops them where they are. A change of speed is taken up
+   * over a second or two, as a heavy rotor would.
+   */
+  turnRotors(speeds: Map<string, number> | null): void {
+    const now = performance.now();
+    const dt = Math.min(SPIN_STEP_MAX_S, (now - this.lastSpin) / 1000);
+    this.lastSpin = now;
+    if (!speeds) return;
+    for (const rec of this.parts.values()) {
+      const s = rec.part.spin;
+      if (!s || !rec.part.componentId) continue;
+      const was = rec.shownSpeed ?? 0;
+      const speed = was + ((speeds.get(rec.part.componentId) ?? 0) - was) * (1 - Math.exp(-dt / SPIN_UP_S));
+      rec.shownSpeed = speed;
+      const mesh = rec.meshes[0];
+      const point = toThree(s.point), axis = unitThree(s.axis, `rotor ${rec.part.id} axis`);
+      mesh.quaternion.premultiply(new THREE.Quaternion().setFromAxisAngle(axis, dt * speed * SHOWN_TURNS_PER_S * 2 * Math.PI)).normalize();
+      // The mesh is built in place: turn it about the shaft, not the origin
+      mesh.position.copy(point).sub(point.clone().applyQuaternion(mesh.quaternion));
+    }
   }
 
   setColors(colors: Map<string, PartColor>): void {
@@ -1717,7 +1762,7 @@ export class View3D {
     if (this.disposed) throw new Error('View3D: used after dispose()');
   }
 
-  private buildPart(part: Part3D, groundAt: (x: number, y: number) => number): PartRecord | null {
+  private buildPart(part: Part3D, under: (reach: number) => (p: Vec3) => number): PartRecord | null {
     let geometry: THREE.BufferGeometry | null;
     let open = false;
     let cylBuild: CylinderBuild | null = null;
@@ -1729,8 +1774,8 @@ export class View3D {
         break;
       }
       case 'box': geometry = boxGeometry(part); break;
-      case 'tube': geometry = tubeGeometry(part, groundAt); break;
-      case 'duct': geometry = ductGeometry(part, groundAt); break;
+      case 'tube': geometry = tubeGeometry(part, under(part.radius)); break;
+      case 'duct': geometry = ductGeometry(part, under(0)); break;
       case 'solids': geometry = solidsGeometry(part); break;
       case 'surface': geometry = surfaceGeometry(part); open = true; break;
       default:

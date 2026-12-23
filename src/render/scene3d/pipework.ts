@@ -117,8 +117,8 @@ function turned(m: Mesher, at: Ring, profile: Array<[number, number]>, kind: num
   }
 }
 
-/** `groundAt`: the ground's height (model z) at a plan point. */
-export function tubeGeometry(p: TubePart, groundAt: (x: number, y: number) => number): THREE.BufferGeometry | null {
+/** `groundAt`: the height (model z) of what lies under a point of the centreline: ground, or a floor. */
+export function tubeGeometry(p: TubePart, groundAt: (p: Vec3) => number): THREE.BufferGeometry | null {
   const r = p.radius, ri = p.radius - p.wall;
   if (!(r > 0) || !(p.wall > 0) || !(ri > 0)) throw new Error(`View3D: tube ${p.id} has bad radius ${r}, wall ${p.wall}`);
   // Drop repeated points: a zero-length leg has no direction
@@ -164,10 +164,11 @@ export function tubeGeometry(p: TubePart, groundAt: (x: number, y: number) => nu
     const turnAxis = cross.clone().normalize();
     const turn = (angle: number) => { nx.applyAxisAngle(turnAxis, angle); bx.applyAxisAngle(turnAxis, angle); };
     // An elbow is trimmed back from the corner along both legs; each leg gives at most half its
-    // length to each of its two ends. Under a bend radius of one pipe radius it would fold
+    // length to each of its two ends (an end leg has only one elbow to feed). Under a bend radius of one pipe radius it would fold
     // through itself: the pipe is mitred there instead
     const tanHalf = Math.tan(theta / 2);
-    const R = Math.min(ELBOW_BEND_RADII * r, Math.min(lens[k - 1], lens[k]) / 2 / tanHalf);
+    const spare = (leg: number) => (leg === 0 || leg === n - 2 ? 0.95 : 0.5) * lens[leg];
+    const R = Math.min(ELBOW_BEND_RADII * r, Math.min(spare(k - 1), spare(k)) / tanHalf);
     if (R > r * 1.02) {
       const trim = R * tanHalf;
       const start = pts[k].clone().addScaledVector(a, -trim);
@@ -206,7 +207,7 @@ export function tubeGeometry(p: TubePart, groundAt: (x: number, y: number) => nu
   straight(n - 2, lens[n - 2]);
   run.push(ringAt(pts[n - 1], dirs[n - 2]));
 
-  for (const rings of runs) {
+  for (const rings of runs.map(q => atFloorEdges(q, groundAt))) {
     let outer: number[] | null = null, inner: number[] | null = null;
     let lips: [number[], number[]] | null = null;
     for (const g of rings) {
@@ -239,10 +240,40 @@ export function tubeGeometry(p: TubePart, groundAt: (x: number, y: number) => nu
   return withGround(mergeAll([m.build(), ...balls], `tube ${p.id}`), groundAt);
 }
 
+/** How finely a straight is searched for a change in what lies under it, and the change that counts (m). */
+const FLOOR_SEARCH_M = 0.2, FLOOR_STEP_M = 0.01;
+
+/** The rings with a pair more wherever a straight passes from over one floor to over another, so each side is told its own. */
+function atFloorEdges(rings: Ring[], groundAt: (p: Vec3) => number): Ring[] {
+  const out: Ring[] = [];
+  rings.forEach((a, i) => {
+    out.push(a);
+    const b = rings[i + 1];
+    if (!b || a.d.distanceTo(b.d) > 1e-6) return;
+    const L = a.c.distanceTo(b.c), n = Math.ceil(L / FLOOR_SEARCH_M);
+    const at = (t: number) => a.c.clone().lerp(b.c, t);
+    const under = (t: number) => { const c = at(t); return groundAt({ x: c.x, y: -c.z, z: c.y }); };
+    let g0 = under(0);
+    for (let k = 1; k <= n; k++) {
+      const g1 = under(k / n);
+      if (Math.abs(g1 - g0) > FLOOR_STEP_M) {
+        let lo = (k - 1) / n, hi = k / n;
+        for (let j = 0; j < 12; j++) {
+          const mid = (lo + hi) / 2;
+          if (Math.abs(under(mid) - g0) > FLOOR_STEP_M) hi = mid; else lo = mid;
+        }
+        for (const t of [lo, hi]) if (t > 0 && t < 1) out.push({ c: at(t), d: a.d, n: a.n, b: a.b });
+      }
+      g0 = g1;
+    }
+  });
+  return out;
+}
+
 /** Each vertex told the height of the ground at its centreline point (see BURIED in installPathShader). */
-function withGround(g: THREE.BufferGeometry, groundAt: (x: number, y: number) => number): THREE.BufferGeometry {
+function withGround(g: THREE.BufferGeometry, groundAt: (p: Vec3) => number): THREE.BufferGeometry {
   const c = g.getAttribute(POINT), out = new Float32Array(c.count);
-  for (let i = 0; i < c.count; i++) out[i] = groundAt(c.getX(i), -c.getZ(i));
+  for (let i = 0; i < c.count; i++) out[i] = groundAt({ x: c.getX(i), y: -c.getZ(i), z: c.getY(i) });
   g.setAttribute(GROUND, new THREE.Float32BufferAttribute(out, 1));
   return g;
 }
@@ -284,7 +315,7 @@ export function ductSectionAt(sections: DuctSection[], s: number): DuctSection {
     halfHeight: mix(a.halfHeight, b.halfHeight), round: mix(a.round, b.round) };
 }
 
-export function ductGeometry(p: DuctPart, groundAt: (x: number, y: number) => number): THREE.BufferGeometry {
+export function ductGeometry(p: DuctPart, groundAt: (p: Vec3) => number): THREE.BufferGeometry {
   const o = toThree(p.origin, `duct ${p.id} origin`);
   const axis = toThree(p.axis, `duct ${p.id} axis`), ex = toThree(p.across, `duct ${p.id} across`);
   if (Math.abs(axis.length() - 1) > 1e-6 || Math.abs(ex.length() - 1) > 1e-6 || Math.abs(axis.dot(ex)) > 1e-6) {
@@ -443,7 +474,7 @@ varying float vPathKind;`)
       // (a lip is the slot's own edge, where rounding would decide)
       if (vPathKind > 2.5 || dot(e, cutE) > uCutCos * length(e) * length(cutE)) {
         float t = (cameraPosition.y - vPathGround) / (cameraPosition.y - vPathWorld.y);
-        gl_FragDepth = log2(1.0 + (vFragDepth - 1.0) * t * 0.9998) * logDepthBufFC * 0.5;
+        gl_FragDepth = log2(1.0 + (vFragDepth - 1.0) * t * 0.998) * logDepthBufFC * 0.5;
       }
     }
   }`)

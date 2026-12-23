@@ -18,10 +18,13 @@ import type { SimulationState } from '../../simulation';
 import type { View3D, Pick3D } from './view3d';
 import { buildScene3D, sceneSignature, connectionKey } from './scene-model';
 import { partColors } from './scene-colors';
+import { shaftSpeeds } from './shaft-speed';
 import type { Scene3DModel } from './types';
 
 /** A press that moves less than this (px) before release is a click, not an orbit/pan. */
 const CLICK_SLOP_PX = 5;
+/** With no step of the simulation for this long (ms) its clock counts as stopped. */
+const CLOCK_STOPPED_MS = 500;
 
 export type Pick3DResult =
   | { kind: 'component'; componentId: string }
@@ -136,6 +139,9 @@ export class Scene3DController {
     this.view?.setContactShading(on);
   }
 
+  private lastSimTime = NaN;
+  private clockMoved = -Infinity;
+
   /** The renderer, for debugging and probes. */
   get debugView(): View3D | null {
     return this.view;
@@ -167,6 +173,9 @@ export class Scene3DController {
       this.highlightKey = key;
     }
     view.setColors(partColors(this.model, plant, sim));
+    // Rotors turn while the simulation's clock does (a slow run may go several frames between steps)
+    if (sim && sim.time !== this.lastSimTime) { this.lastSimTime = sim.time; this.clockMoved = t0; }
+    view.turnRotors(sim && t0 - this.clockMoved < CLOCK_STOPPED_MS ? shaftSpeeds(plant, sim) : null);
     view.render();
     this.lastFrameMs = performance.now() - t0;
   }

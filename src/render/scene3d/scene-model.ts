@@ -49,9 +49,10 @@ import {
 import { Point3, liftRoute, slopeRoute, ductContinuation } from '../pipe-run-3d';
 import { buildingFloorUnder, foundationsFor, padMargin, PAD_THICKNESS_M } from './foundations';
 import { exhaustDucts, ExhaustDuct } from './exhaust';
+import { easeJogs } from './pipe-jogs';
 import * as equipment from './equipment';
 import type {
-  Vec3, Part3D, CylinderPart, BoxPart, TubePart, SurfacePart, Material3D, ColorSource3D, Scene3DModel, Ground3D, GroundHole3D, Fill3D, Solid3D,
+  Vec3, Part3D, CylinderPart, BoxPart, TubePart, SurfacePart, Material3D, ColorSource3D, Scene3DModel, Ground3D, GroundHole3D, Floor3D, Fill3D, Solid3D,
 } from './types';
 
 /** Flat ground with no terrain reaches this far past the plant, as a fraction of the plant's span (and at least FLAT_MARGIN_MIN_M). */
@@ -363,9 +364,10 @@ function addTurbineGenerator(ctx: Ctx, t: TurbineGeneratorComponent, z0: number)
   /** s metres along the shaft from the inlet end, y across, z up from the shaft. */
   const at = (s: number, y = 0, z = 0): Vec3 => ({ x: x0 + sgn * s, y: cy + y, z: zs + z });
   const shaft = { point: at(0), axis: dir };
-  const solids = (name: string, material: Material3D, list: Solid3D[], cut = false) => {
+  const solids = (name: string, material: Material3D, list: Solid3D[], cut = false, spins = false) => {
     const p: Part3D = { id: `${id}:${name}`, componentId: id, material, shape: 'solids', solids: list };
     if (cut) { p.cutaway = true; p.cutawayShaft = shaft; }
+    if (spins) p.spin = shaft;
     add(ctx, p, false);
   };
   const slab = (s0: number, s1: number, y: number, dy: number, zLo: number, zHi: number): Solid3D =>
@@ -453,7 +455,7 @@ function addTurbineGenerator(ctx: Ctx, t: TurbineGeneratorComponent, z0: number)
   };
   rows(0.05, 0.37, 9, hpHub, 44);
   rows(0.49, 0.85, 5, lpHub, 36);
-  solids('rotor', 'steel', rotor);
+  solids('rotor', 'steel', rotor, false, true);
 
   // What it stands on: a pedestal under the inlet end, a bearing between turbine and generator, feet under the exhaust
   const floor = z0 - zs;
@@ -860,7 +862,7 @@ const PIT_CLEAR_M = 0.8, PIT_WALL_M = 0.25, PIT_KERB_M = 0.12;
  * to the sky. Things whose pits would run into one another share one.
  * Inside a building's basement the basement is the hole.
  */
-function addPits(ctx: Ctx, components: PlantComponent[]): GroundHole3D[] {
+function addPits(ctx: Ctx, components: PlantComponent[]): Array<GroundHole3D & { floor: number }> {
   const buildings = components.filter(c => c.type === 'building') as BuildingComponent[];
   let pits: Array<{ ids: string[]; x0: number; y0: number; x1: number; y1: number; floor: number; grade: number }> = [];
   for (const [id, f] of foundationsFor(ctx.plant, components)) {
@@ -886,7 +888,7 @@ function addPits(ctx: Ctx, components: PlantComponent[]): GroundHole3D[] {
       block(p.x0, p.x1, p.y0, p.y0 + t, low, top), block(p.x0, p.x1, p.y1 - t, p.y1, low, top),
     ] }, false);
   }
-  return pits.map(({ x0, y0, x1, y1 }) => ({ x0, y0, x1, y1 }));
+  return pits.map(({ x0, y0, x1, y1, floor }) => ({ x0, y0, x1, y1, floor }));
 }
 
 function addPads(ctx: Ctx, components: PlantComponent[]): void {
@@ -930,8 +932,8 @@ function nozzle(ctx: Ctx, conn: Connection, end: 'from' | 'to', c: PlantComponen
     const q = atEnd ? run[run.length - 1] : run[0];
     const ground = groundAt(ctx, q);
     const endElev = atEnd && pipe.endElevation !== undefined ? pipe.endElevation : (pipe.elevation ?? 0);
-    // A connection elevation is measured from the pipe's bottom, half a bore under its centreline
-    return { p: { x: q.x, y: q.y, z: ground + endElev + elev - (pipe.diameter || 0) / 2 }, ground };
+    // End to end: the line joins the pipe on its centreline, wherever in the bore the physics draws from
+    return { p: { x: q.x, y: q.y, z: ground + endElev }, ground };
   }
   const ground = groundAt(ctx, c.position);
   const z0 = baseZ(ctx, c);
@@ -1289,7 +1291,7 @@ function addConnections(ctx: Ctx, ducted: ReadonlySet<PlantComponent | Connectio
     }
     add(ctx, {
       id: n === 0 ? `conn:${base}` : `conn:${base}#${n}`,
-      connectionKey: base, material: 'steel', shape: 'tube', path, radius: bore / 2, wall: WALL_SHARE * bore / 2,
+      connectionKey: base, material: 'steel', shape: 'tube', path: easeJogs(path, bore / 2), radius: bore / 2, wall: WALL_SHARE * bore / 2,
       ends: { ...(hasNozzle(from) ? { from: 'nozzle' as const } : {}), ...(hasNozzle(to) ? { to: 'nozzle' as const } : {}) },
       color: { kind: 'connection', connectionId: flowId },
     } as TubePart, false);
@@ -1331,7 +1333,7 @@ export function buildScene3D(plantState: PlantState): Scene3DModel {
   // A pool sunk into the ground is open to the sky: the ground over its
   // footprint is cut away (the 2.5D view draws it as a cut-away pit). So is
   // the ground a building's basement takes the place of
-  const holes: GroundHole3D[] = [...pits];
+  const holes: GroundHole3D[] = pits.map(({ x0, y0, x1, y1 }) => ({ x0, y0, x1, y1 }));
   for (const c of components) {
     if (c.type === 'building' && buildingExtent(c).floor < 0) {
       const e = buildingEnvelope(c);
@@ -1344,6 +1346,23 @@ export function buildScene3D(plantState: PlantState): Scene3DModel {
     holes.push({ x0: c.position.x - half, y0: c.position.y - half, x1: c.position.x + half, y1: c.position.y + half });
   }
   if (holes.length > 0) ground.holes = holes;
+  // What else a pipe can lie on, half sunk: the floors of pits, pads, and buildings' rooms
+  const floors: Floor3D[] = pits.map(({ floor, ...rect }) => ({ ...rect, z: floor }));
+  for (const p of ctx.parts) {
+    if (p.shape !== 'box' || !p.id.startsWith('pad:')) continue;
+    const { center: c, size: s } = p;
+    floors.push({ x0: c.x - s.x / 2, x1: c.x + s.x / 2, y0: c.y - s.y / 2, y1: c.y + s.y / 2, z: c.z + s.z / 2 });
+  }
+  for (const c of components) {
+    if (c.type !== 'building') continue;
+    const e = buildingEnvelope(c), extent = buildingExtent(c), G = groundAt(ctx, c.position);
+    for (const room of buildingRooms({ elevation: extent.floor, height: c.height, floors: c.floors, floorThickness: c.floorThickness, label: c.label || c.id })) {
+      if (Math.abs(room.bottom) < 1e-9) continue;   // at grade the ground is the floor
+      floors.push({ x0: c.position.x - e.w / 2, x1: c.position.x + e.w / 2, y0: c.position.y - e.d / 2, y1: c.position.y + e.d / 2, z: G + room.bottom,
+        ...(e.round ? { round: true as const } : {}) });
+    }
+  }
+  if (floors.length > 0) ground.floors = floors;
   return { parts: ctx.parts, ground, bounds };
 }
 

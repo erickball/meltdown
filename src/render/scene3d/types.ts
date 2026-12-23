@@ -77,6 +77,8 @@ interface PartBase {
    * casing about its shaft).
    */
   cutawayShaft?: { point: Vec3; axis: Vec3 };
+  /** A rotor: turns about this line while its component's shaft does (view3d.ts setShaftSpeeds). */
+  spin?: { point: Vec3; axis: Vec3 };
   /**
    * With `cutaway`, on a closed upright cylinder or a box with no `wall`:
    * concrete all the way through (a floor slab), not a shell - the cut
@@ -258,7 +260,12 @@ export interface Ground3D {
   flat?: { z: number; x0: number; y0: number; x1: number; y1: number };
   /** Plan rectangles where the ground is cut away: what is sunk into it (a pool, a basement) is seen from above. */
   holes?: GroundHole3D[];
+  /** Level surfaces other than the ground that something may lie on, half sunk in them: pit floors, pads, upper floors. */
+  floors?: Floor3D[];
 }
+
+/** A plan rectangle (or with `round` the ellipse that fills it) at height z. */
+export interface Floor3D extends GroundHole3D { z: number }
 
 /** A plan rectangle, or with `round` the ellipse that fills it. */
 export interface GroundHole3D { x0: number; y0: number; x1: number; y1: number; round?: true }
