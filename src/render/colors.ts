@@ -1,5 +1,6 @@
 import { Fluid } from '../types';
 import {
+  saturationPressure,
   saturationTemperature,
   saturatedLiquidDensity,
   saturatedVaporDensity,
@@ -226,9 +227,27 @@ export function setDebugFluidColor(enabled: boolean): void {
   debugFluidColorCount = 0;
 }
 
+/**
+ * Saturation temperature to color a fluid from: the reference its steam's
+ * energy is measured up from.
+ *
+ * Below the pressure at the cold end of the color table (T_TABLE_MIN, a kelvin
+ * above the triple point) that reference is T_TABLE_MIN itself. Steam that
+ * thin is an ideal gas, whose energy depends on temperature alone, so
+ * u = u_g(T_ref) + cv (T - T_ref) holds at any lower pressure. The frost
+ * point is not needed, and for a trace of steam (a core whose cladding has
+ * consumed it all, a dry helium loop) it lies below anything the water model
+ * covers and the lookup throws, taking the frame with it. A NEGATIVE pressure
+ * still goes to the lookup and still throws: that is a bookkeeping error.
+ */
+function colorReferenceTemp(steamPressure: number): number {
+  if (steamPressure >= 0 && steamPressure < saturationPressure(T_TABLE_MIN)) return T_TABLE_MIN;
+  return getSaturationTemp(steamPressure);
+}
+
 export function getFluidColor(fluid: Fluid): string {
   const T = fluid.temperature;
-  const T_sat = getSaturationTemp(steamPressureOf(fluid));
+  const T_sat = colorReferenceTemp(steamPressureOf(fluid));
 
   // Check for NCG-dominated vapor/gas mixtures
   // When NCG is present in vapor phase, blend steam color with NCG color
