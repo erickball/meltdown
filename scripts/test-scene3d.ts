@@ -770,7 +770,28 @@ for (const f of fs.readdirSync(path.join(HERE, '../src/presets')).filter(f => f.
   const grid = new GridView().planRuns(w4);
   check('...and the grid view draws no run for it', !Array.from(grid.keys()).some(k => 'id' in k ? k.id === 'pipe-turbine-1-condenser-1' : [k.fromComponentId, k.toComponentId].includes('pipe-turbine-1-condenser-1')));
 
+  // Every preset with a turbine stands it on a deck over its condenser, drains that to a pump in a pit, and houses its controllers
+  for (const f of fs.readdirSync(path.join(HERE, '../src/presets')).filter(f => f.endsWith('.json'))) {
+    const plant = loadPlant(`../src/presets/${f}`), all = [...plant.components.values()];
+    if (!all.some(c => c.type === 'turbine-generator')) continue;
+    const s = buildScene3D(plant), n = duct(s), box = boxOf(s);
+    check(`${f}: the turbine exhausts down through its deck onto the condenser`, n?.axis.z === -1 && s.parts.some(p => p.id === 'turbine-1:deck')
+      && inFace(ductCorners(n, n.sections[n.sections.length - 1]), box, ['x', 'y']));
+    const pump = plant.components.get('cond-pump-1')!, pit = s.parts.find(p => p.id === 'pit:cond-pump-1');
+    const hole = s.ground.holes?.some(h => pump.position.x > h.x0 && pump.position.x < h.x1 && pump.position.y > h.y0 && pump.position.y < h.y1);
+    const slab = pit?.shape === 'solids' && pit.solids[0].kind === 'box' ? pit.solids[0].center.z + pit.solids[0].size.z / 2 : NaN;
+    check(`${f}: the condensate pump stands on the floor of an open pit`, !!hole && Math.abs(slab - pump.elevation!) < 1e-9, `floor ${slab}, pump ${pump.elevation}`);
+    check(`${f}: controllers stand in the control building, clear of one another`, all.filter(c => c.type === 'controller').every((c, i, list) => {
+      const b = plant.components.get(c.containedBy ?? '') as BuildingComponent | undefined;
+      return b?.type === 'building' && Math.abs(c.position.x - b.position.x) < b.width! / 2 - 1.25 && Math.abs(c.position.y - b.position.y) < b.length! / 2 - 1.25
+        && list.every((o, j) => i === j || Math.hypot(o.position.x - c.position.x, o.position.y - c.position.y) > 2.5);
+    }));
+  }
+
+  // Side by side at grade, as a user might stand them
   const pwr = loadPlant('../src/presets/pwr.json');
+  Object.assign(pwr.components.get('turbine-1')!, { position: { x: 75, y: 75 }, elevation: 0 });
+  Object.assign(pwr.components.get('condenser-1')!, { position: { x: 90, y: 75 }, elevation: 3 });
   check('a generator in the way: the exhaust stays a pipe', !duct(buildScene3D(pwr)));
   (pwr.components.get('turbine-1') as { generatorEnd?: string }).generatorEnd = 'inlet';
   const pm = buildScene3D(pwr), pd = duct(pm)!, pb = boxOf(pm);

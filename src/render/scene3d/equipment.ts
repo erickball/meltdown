@@ -32,6 +32,61 @@ function across(a: Vec3): [Vec3, Vec3] {
   return [u, { x: a.y * u.z - a.z * u.y, y: a.z * u.x - a.x * u.z, z: a.x * u.y - a.y * u.x }];
 }
 
+/** How far a condenser's water boxes stand out past each side of its shell, as a share of the shell's depth. */
+export const WATER_BOX = 0.13;
+/** Where the tubes are, as shares of the shell's height: over the hotwell, under the steam's way in. */
+const TUBES_FROM = 0.27, TUBES_TO = 0.78;
+/** About how many of its tubes are drawn: tens of thousands at true size are a grey blur. */
+const CONDENSER_TUBES_DRAWN = 600;
+
+/**
+ * What goes with a surface condenser's shell (the shell itself, `size` from
+ * the corner `o`, is the caller's): two bundles of cooling-water tubes lying
+ * across it, a water box closing each end of them with its cooling-water
+ * pipes down into the ground, and the piers it stands on.
+ */
+export function condenser(c: { id: string; tubeCount?: number }, o: Vec3, size: Vec3, ground: number): Piece[] {
+  const kit = new Kit(c.id);
+  const zs = o.z + TUBES_FROM * size.z, ze = o.z + TUBES_TO * size.z;
+  const bundle = 0.4 * size.x;
+  const n = Math.min(CONDENSER_TUBES_DRAWN, c.tubeCount ?? CONDENSER_TUBES_DRAWN);
+  const pitch = Math.sqrt(2 * bundle * (ze - zs) / n);
+  const tubes: Solid3D[] = [];
+  const rows = Math.max(1, Math.floor((ze - zs) / pitch)), cols = Math.max(1, Math.floor(bundle / pitch));
+  for (const mid of [0.27, 0.73]) {
+    for (let j = 0; j < rows; j++) for (let i = 0; i < cols; i++) {
+      const x = o.x + mid * size.x + (i - (cols - 1) / 2 + (j % 2 ? 0.25 : -0.25)) * pitch;
+      tubes.push({ kind: 'cylinder', base: { x, y: o.y + 0.03 * size.y, z: zs + (j + 0.5) * pitch }, axis: { x: 0, y: 1, z: 0 },
+        length: 0.94 * size.y, radius: 0.33 * pitch, sides: 8 });
+    }
+  }
+  kit.solids('tubes', 'steel', tubes);
+  const centre = { x: o.x + size.x / 2, y: o.y + size.y / 2 };
+  const deep = WATER_BOX * size.y, pipe = 0.07 * size.x;
+  const cooling: Solid3D[] = [];
+  for (const side of [-1, 1]) {
+    const y = centre.y + side * (size.y + deep) / 2;
+    // Cut with the shell: from this side it is what stands in front
+    kit.pieces.push({ body: false, part: {
+      id: `${c.id}:waterbox${side < 0 ? 'S' : 'N'}`, componentId: c.id, material: 'machinery', shape: 'box', wall: 0.06, cutaway: true, cutawayCentre: centre,
+      center: { x: centre.x, y, z: (zs + ze) / 2 }, size: { x: 0.92 * size.x, y: deep, z: ze - zs + 0.06 * size.z },
+    } as Part3D });
+    for (const at of [0.27, 0.73]) {
+      const top = zs, foot = ground - 0.5;
+      if (top > foot) cooling.push({ kind: 'cylinder', base: { x: o.x + at * size.x, y, z: foot }, axis: UP, length: top - foot, radius: Math.min(pipe, 0.48 * deep) });
+    }
+  }
+  kit.solids('cooling', 'machinery', cooling);
+  if (o.z > ground + 0.05) {
+    const w = 0.12 * size.x, d = 0.16 * size.y, piers: Solid3D[] = [];
+    for (const px of [0.1, 0.5, 0.9]) for (const py of [0.12, 0.88]) {
+      piers.push({ kind: 'box', center: { x: o.x + px * size.x, y: o.y + py * size.y, z: (o.z + ground) / 2 }, size: { x: w, y: d, z: o.z - ground } });
+    }
+    kit.solids('piers', 'concrete', piers);
+  }
+  return kit.pieces;
+}
+
 /** The parts of one component, gathered as they are described. */
 class Kit {
   readonly pieces: Piece[] = [];

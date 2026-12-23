@@ -26,7 +26,7 @@ import type {
   PlantComponent, PlantState, Connection, PipeComponent, Port, TankComponent, VesselComponent,
   ReactorVesselComponent, CoreBarrelComponent, ValveComponent, SwitchyardComponent, HeatExchangerComponent,
   TurbineGeneratorComponent, TurbineDrivenPumpComponent, BuildingComponent, CrossVesselComponent,
-  PoolComponent, Point,
+  PoolComponent, CondenserComponent, Point,
 } from '../../types';
 import { connectionDrawElevation, generatorSide, radiantRingOf, waterBodyOf } from '../../types';
 import type { TerrainSpec } from '../../terrain-types';
@@ -47,11 +47,11 @@ import {
   verticalNozzle, portSide,
 } from '../grid-geometry';
 import { Point3, liftRoute, slopeRoute, ductContinuation } from '../pipe-run-3d';
-import { foundationsFor, padMargin, PAD_THICKNESS_M } from './foundations';
+import { buildingFloorUnder, foundationsFor, padMargin, PAD_THICKNESS_M } from './foundations';
 import { exhaustDucts, ExhaustDuct } from './exhaust';
 import * as equipment from './equipment';
 import type {
-  Vec3, Part3D, CylinderPart, BoxPart, TubePart, SurfacePart, Material3D, ColorSource3D, Scene3DModel, Ground3D, Fill3D, Solid3D,
+  Vec3, Part3D, CylinderPart, BoxPart, TubePart, SurfacePart, Material3D, ColorSource3D, Scene3DModel, Ground3D, GroundHole3D, Fill3D, Solid3D,
 } from './types';
 
 /** Flat ground with no terrain reaches this far past the plant, as a fraction of the plant's span (and at least FLAT_MARGIN_MIN_M). */
@@ -698,6 +698,8 @@ function addComponent(ctx: Ctx, c: PlantComponent): void {
       const w = size.width, h = size.height;
       add(ctx, box(`${id}:shell`, id, 'steel', { x: cx, y: cy, z: z0 + h / 2 }, { x: w, y: Math.min(w, h), z: h },
         { color: flowNode(nodeId(c)), cutaway: true, showsLevel: true }), true);
+      const deep = Math.min(w, h);
+      addPieces(ctx, equipment.condenser(c as CondenserComponent, { x: cx - w / 2, y: cy - deep / 2, z: z0 }, { x: w, y: deep, z: h }, G));
       return;
     }
 
@@ -849,9 +851,47 @@ function addTerrainWater(ctx: Ctx): void {
   }
 }
 
+/** Clear space round what stands in a pit, and the pit's lining and kerb (m). */
+const PIT_CLEAR_M = 0.8, PIT_WALL_M = 0.25, PIT_KERB_M = 0.12;
+
+/**
+ * Pits: what stands on the ground outdoors but below it (a condensate pump
+ * set low to keep its suction flooded) stands in a concrete-lined pit, open
+ * to the sky. Things whose pits would run into one another share one.
+ * Inside a building's basement the basement is the hole.
+ */
+function addPits(ctx: Ctx, components: PlantComponent[]): GroundHole3D[] {
+  const buildings = components.filter(c => c.type === 'building') as BuildingComponent[];
+  let pits: Array<{ ids: string[]; x0: number; y0: number; x1: number; y1: number; floor: number; grade: number }> = [];
+  for (const [id, f] of foundationsFor(ctx.plant, components)) {
+    const c = ctx.plant.components.get(id)!;
+    if (!f.onGround || !(f.top < 0) || buildingFloorUnder(buildings, c.position.x, c.position.y, f.top) > -Infinity) continue;
+    const m = PIT_CLEAR_M + PIT_WALL_M, G = groundAt(ctx, c.position);
+    let pit = { ids: [id], x0: f.rect.x0 - m, y0: f.rect.y0 - m, x1: f.rect.x1 + m, y1: f.rect.y1 + m, floor: G + f.top, grade: G };
+    for (let hit; (hit = pits.find(q => q.x0 < pit.x1 && q.x1 > pit.x0 && q.y0 < pit.y1 && q.y1 > pit.y0));) {
+      const q = hit;
+      pits = pits.filter(p => p !== q);
+      pit = { ids: [...q.ids, ...pit.ids], x0: Math.min(q.x0, pit.x0), y0: Math.min(q.y0, pit.y0), x1: Math.max(q.x1, pit.x1), y1: Math.max(q.y1, pit.y1),
+        floor: Math.min(q.floor, pit.floor), grade: Math.max(q.grade, pit.grade) };
+    }
+    pits.push(pit);
+  }
+  for (const p of pits) {
+    const t = PIT_WALL_M, top = p.grade + PIT_KERB_M, low = p.floor - t;
+    const block = (x0: number, x1: number, y0: number, y1: number, z0: number, z1: number): Solid3D =>
+      ({ kind: 'box', center: { x: (x0 + x1) / 2, y: (y0 + y1) / 2, z: (z0 + z1) / 2 }, size: { x: x1 - x0, y: y1 - y0, z: z1 - z0 } });
+    add(ctx, { id: `pit:${p.ids.join('+')}`, componentId: p.ids[0], material: 'concrete', shape: 'solids', solids: [
+      block(p.x0, p.x1, p.y0, p.y1, low, p.floor),
+      block(p.x0, p.x0 + t, p.y0, p.y1, low, top), block(p.x1 - t, p.x1, p.y0, p.y1, low, top),
+      block(p.x0, p.x1, p.y0, p.y0 + t, low, top), block(p.x0, p.x1, p.y1 - t, p.y1, low, top),
+    ] }, false);
+  }
+  return pits.map(({ x0, y0, x1, y1 }) => ({ x0, y0, x1, y1 }));
+}
+
 function addPads(ctx: Ctx, components: PlantComponent[]): void {
   for (const [id, f] of foundationsFor(ctx.plant, components)) {
-    if (!f.onGround) continue;
+    if (!f.onGround || f.top < 0) continue;   // (sunk in the ground: its pit has a floor)
     const c = ctx.plant.components.get(id)!;
     const G = groundAt(ctx, c.position);
     const m = padMargin(f.rect);
@@ -1275,6 +1315,7 @@ export function buildScene3D(plantState: PlantState): Scene3DModel {
   ctx.axialExhausts = new Set(ducts.filter(d => !d.deck).map(d => d.turbine.id));
   for (const c of components) if (!ducted.has(c)) addComponent(ctx, c);
   addPads(ctx, components);
+  const pits = addPits(ctx, components);
   for (const d of ducts) addExhaustDuct(ctx, d);
   addConnections(ctx, ducted);
 
@@ -1290,7 +1331,7 @@ export function buildScene3D(plantState: PlantState): Scene3DModel {
   // A pool sunk into the ground is open to the sky: the ground over its
   // footprint is cut away (the 2.5D view draws it as a cut-away pit). So is
   // the ground a building's basement takes the place of
-  const holes: NonNullable<Ground3D['holes']> = [];
+  const holes: GroundHole3D[] = [...pits];
   for (const c of components) {
     if (c.type === 'building' && buildingExtent(c).floor < 0) {
       const e = buildingEnvelope(c);

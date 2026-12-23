@@ -16,6 +16,7 @@ import { generatorSide } from '../../types';
 import { terrainHeightAt } from '../../simulation/terrain';
 import { getComponentSize } from '../component-size';
 import { getComponentElevation } from '../isometric';
+import { WATER_BOX } from './equipment';
 import type { DuctPart, DuctSection, Solid3D, Vec3 } from './types';
 
 export interface ExhaustDuct {
@@ -164,8 +165,9 @@ function turbineDeck(t: TurbineGeneratorComponent, tz: number, c: PlantComponent
   const thick = DECK_THICKNESS * h, col = COLUMN * h, edge = 0.1 * h;
   const gen = generatorSide(t);
   const x0 = t.position.x - L / 2 - (gen < 0 ? 2 * h / 3 : 0) - edge, x1 = t.position.x + L / 2 + (gen > 0 ? 2 * h / 3 : 0) + edge;
-  // Columns clear of the condenser's sides; the deck reaches over them and under the whole machine
-  const yLo = Math.min(cy - cd / 2 - edge - col, t.position.y - h / 2 - edge), yHi = Math.max(cy + cd / 2 + edge + col, t.position.y + h / 2 + edge);
+  // Columns clear of the condenser's water boxes; the deck reaches over them and under the whole machine
+  const boxes = WATER_BOX * cd;
+  const yLo = Math.min(cy - cd / 2 - boxes - edge - col, t.position.y - h / 2 - edge), yHi = Math.max(cy + cd / 2 + boxes + edge + col, t.position.y + h / 2 + edge);
   const box = (xa: number, xb: number, ya: number, yb: number, za: number, zb: number): Solid3D =>
     ({ kind: 'box', center: { x: (xa + xb) / 2, y: (ya + yb) / 2, z: (za + zb) / 2 }, size: { x: xb - xa, y: yb - ya, z: zb - za } });
   // Round the opening: a strip down each side and a piece between them at each end

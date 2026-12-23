@@ -994,7 +994,7 @@
           "y": 75
         },
         "rotation": 0,
-        "elevation": 12,
+        "elevation": 10,
         "width": 20,
         "height": 5,
         "orientation": "left-right",
@@ -1056,7 +1056,7 @@
           "y": 75
         },
         "rotation": 0,
-        "elevation": 3,
+        "elevation": 1,
         "width": 12,
         "height": 7,
         "pressureRating": 2,
@@ -1105,7 +1105,7 @@
           "y": 84
         },
         "rotation": 0,
-        "elevation": 0,
+        "elevation": -2,
         "diameter": 0.6,
         "running": true,
         "speed": 0.6,
@@ -2582,6 +2582,42 @@
       }
     ],
     [
+      "bui-ctl",
+      {
+        "id": "bui-ctl",
+        "type": "building",
+        "label": "Control Building",
+        "position": {
+          "x": 84,
+          "y": 46
+        },
+        "rotation": 0,
+        "elevation": 0,
+        "shape": "rectangle",
+        "width": 23.0,
+        "length": 9,
+        "height": 5,
+        "wallThickness": 0.6,
+        "steelFraction": 0.05,
+        "pressureRating": 2,
+        "fillLevel": 0,
+        "ports": [],
+        "fluid": {
+          "temperature": 293,
+          "pressure": 101325,
+          "phase": "vapor",
+          "quality": 1,
+          "flowRate": 0
+        },
+        "initialNcg": {
+          "N2": 0.78,
+          "O2": 0.21,
+          "Ar": 0.009
+        },
+        "nqa1": true
+      }
+    ],
+    [
       "ctl-rods-1",
       {
         "id": "ctl-rods-1",
@@ -2589,8 +2625,8 @@
         "controllerType": "pid",
         "label": "Rod Control (T-avg)",
         "position": {
-          "x": 6,
-          "y": 40
+          "x": 75.25,
+          "y": 48
         },
         "rotation": 0,
         "elevation": 0,
@@ -2611,7 +2647,8 @@
             "max": 1,
             "rateLimit": 0.001
           }
-        }
+        },
+        "containedBy": "bui-ctl"
       }
     ],
     [
@@ -2622,8 +2659,8 @@
         "controllerType": "pid",
         "label": "SG Pressure (Governor)",
         "position": {
-          "x": 6,
-          "y": 47
+          "x": 78.75,
+          "y": 48
         },
         "rotation": 0,
         "elevation": 0,
@@ -2644,7 +2681,8 @@
             "max": 1,
             "rateLimit": 0.05
           }
-        }
+        },
+        "containedBy": "bui-ctl"
       }
     ],
     [
@@ -2655,8 +2693,8 @@
         "controllerType": "pid",
         "label": "SG A Level (3-elem FW)",
         "position": {
-          "x": 6,
-          "y": 54
+          "x": 82.25,
+          "y": 48
         },
         "rotation": 0,
         "elevation": 0,
@@ -2680,7 +2718,8 @@
             "max": 1,
             "rateLimit": 0.05
           }
-        }
+        },
+        "containedBy": "bui-ctl"
       }
     ],
     [
@@ -2691,8 +2730,8 @@
         "controllerType": "pid",
         "label": "SG B Level (3-elem FW)",
         "position": {
-          "x": 6,
-          "y": 61
+          "x": 85.75,
+          "y": 48
         },
         "rotation": 0,
         "elevation": 0,
@@ -2716,7 +2755,8 @@
             "max": 1,
             "rateLimit": 0.05
           }
-        }
+        },
+        "containedBy": "bui-ctl"
       }
     ],
     [
@@ -2727,8 +2767,8 @@
         "controllerType": "pid",
         "label": "SG C Level (3-elem FW)",
         "position": {
-          "x": 6,
-          "y": 68
+          "x": 89.25,
+          "y": 48
         },
         "rotation": 0,
         "elevation": 0,
@@ -2752,7 +2792,8 @@
             "max": 1,
             "rateLimit": 0.05
           }
-        }
+        },
+        "containedBy": "bui-ctl"
       }
     ],
     [
@@ -2763,8 +2804,8 @@
         "controllerType": "pid",
         "label": "SG D Level (3-elem FW)",
         "position": {
-          "x": 6,
-          "y": 75
+          "x": 92.75,
+          "y": 48
         },
         "rotation": 0,
         "elevation": 0,
@@ -2788,7 +2829,8 @@
             "max": 1,
             "rateLimit": 0.05
           }
-        }
+        },
+        "containedBy": "bui-ctl"
       }
     ],
     [
@@ -2799,8 +2841,8 @@
         "controllerType": "pid",
         "label": "Pzr Pressure (Heaters)",
         "position": {
-          "x": 16,
-          "y": 40
+          "x": 75.25,
+          "y": 44
         },
         "rotation": 0,
         "elevation": 0,
@@ -2820,7 +2862,8 @@
             "max": 1800000,
             "rateLimit": 360000
           }
-        }
+        },
+        "containedBy": "bui-ctl"
       }
     ],
     [
@@ -2831,8 +2874,8 @@
         "controllerType": "pid",
         "label": "Pzr Pressure (Spray)",
         "position": {
-          "x": 16,
-          "y": 47
+          "x": 78.75,
+          "y": 44
         },
         "rotation": 0,
         "elevation": 0,
@@ -2853,7 +2896,8 @@
             "max": 1,
             "rateLimit": 0.05
           }
-        }
+        },
+        "containedBy": "bui-ctl"
       }
     ],
     [
@@ -2864,8 +2908,8 @@
         "controllerType": "pid",
         "label": "Hotwell Level (Cond Pump)",
         "position": {
-          "x": 16,
-          "y": 54
+          "x": 82.25,
+          "y": 44
         },
         "rotation": 0,
         "elevation": 0,
@@ -2886,7 +2930,8 @@
             "max": 1,
             "rateLimit": 0.1
           }
-        }
+        },
+        "containedBy": "bui-ctl"
       }
     ],
     [
@@ -2897,8 +2942,8 @@
         "controllerType": "pid",
         "label": "TD AFW (SG A level)",
         "position": {
-          "x": 16,
-          "y": 61
+          "x": 85.75,
+          "y": 44
         },
         "rotation": 0,
         "elevation": 0,
@@ -2920,7 +2965,8 @@
           },
           "mode": "manual",
           "manualOutput": 0
-        }
+        },
+        "containedBy": "bui-ctl"
       }
     ],
     [
@@ -2931,8 +2977,8 @@
         "controllerType": "scram",
         "label": "Reactor Protection",
         "position": {
-          "x": 16,
-          "y": 68
+          "x": 89.25,
+          "y": 44
         },
         "rotation": 0,
         "elevation": 0,
@@ -2945,7 +2991,8 @@
           "lowPower": 5,
           "highFuelTemp": 0.92,
           "lowCoolantFlow": 3000
-        }
+        },
+        "containedBy": "bui-ctl"
       }
     ],
     [
@@ -3588,12 +3635,12 @@
           "quality": 0.9,
           "flowRate": 0
         },
-        "elevation": 11.5,
+        "elevation": 9.5,
         "endPosition": {
           "x": 120,
           "y": 75
         },
-        "endElevation": 10
+        "endElevation": 8
       }
     ],
     [
@@ -3636,12 +3683,12 @@
           "quality": 0,
           "flowRate": 0
         },
-        "elevation": 3.1,
+        "elevation": 1.1,
         "endPosition": {
           "x": 118,
           "y": 83.46
         },
-        "endElevation": 0
+        "endElevation": -2
       }
     ]
   ],

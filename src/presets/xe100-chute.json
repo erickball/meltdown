@@ -805,7 +805,7 @@
           "x": 72.5,
           "y": 72
         },
-        "endElevation": 5,
+        "endElevation": 8.3,
         "diameter": 0.35,
         "thickness": 0.03,
         "length": 13.85,
@@ -901,7 +901,7 @@
           "y": 72
         },
         "rotation": 0,
-        "elevation": 4,
+        "elevation": 7.3,
         "diameter": 0.3,
         "opening": 1,
         "volume": 0.2,
@@ -1326,7 +1326,7 @@
           "y": 74
         },
         "rotation": 0,
-        "elevation": 0,
+        "elevation": 7,
         "width": 10,
         "height": 3,
         "orientation": "left-right",
@@ -1367,8 +1367,7 @@
               "x": 4,
               "y": 0
             },
-            "direction": "out",
-            "planSide": "N"
+            "direction": "out"
           }
         ],
         "inletFluid": {
@@ -1388,11 +1387,11 @@
         "type": "condenser",
         "label": "Condenser",
         "position": {
-          "x": 78,
-          "y": 88
+          "x": 81,
+          "y": 74
         },
         "rotation": 0,
-        "elevation": 3,
+        "elevation": 1,
         "width": 6,
         "height": 4,
         "coolingWaterTemp": 293,
@@ -1415,6 +1414,24 @@
               "y": 2
             },
             "direction": "both"
+          },
+          {
+            "id": "condenser-1-dump",
+            "position": {
+              "x": -3,
+              "y": -1
+            },
+            "direction": "both",
+            "planSide": "W"
+          },
+          {
+            "id": "condenser-1-drain",
+            "position": {
+              "x": -3,
+              "y": 1
+            },
+            "direction": "both",
+            "planSide": "W"
           }
         ],
         "fluid": {
@@ -1434,11 +1451,11 @@
         "type": "pump",
         "label": "Condensate Pump",
         "position": {
-          "x": 72,
-          "y": 93
+          "x": 80,
+          "y": 82
         },
         "rotation": 0,
-        "elevation": 0,
+        "elevation": -2,
         "diameter": 0.4,
         "running": true,
         "speed": 1,
@@ -1841,6 +1858,42 @@
       }
     ],
     [
+      "bui-ctl",
+      {
+        "id": "bui-ctl",
+        "type": "building",
+        "label": "Control Building",
+        "position": {
+          "x": 80,
+          "y": 58
+        },
+        "rotation": 0,
+        "elevation": 0,
+        "shape": "rectangle",
+        "width": 16.0,
+        "length": 9,
+        "height": 5,
+        "wallThickness": 0.6,
+        "steelFraction": 0.05,
+        "pressureRating": 2,
+        "fillLevel": 0,
+        "ports": [],
+        "fluid": {
+          "temperature": 293,
+          "pressure": 101325,
+          "phase": "vapor",
+          "quality": 1,
+          "flowRate": 0
+        },
+        "initialNcg": {
+          "N2": 0.78,
+          "O2": 0.21,
+          "Ar": 0.009
+        },
+        "nqa1": true
+      }
+    ],
+    [
       "ctl-rods-1",
       {
         "id": "ctl-rods-1",
@@ -1848,7 +1901,7 @@
         "controllerType": "pid",
         "label": "Rod Control (Core Outlet T)",
         "position": {
-          "x": 20,
+          "x": 74.75,
           "y": 60
         },
         "rotation": 0,
@@ -1869,7 +1922,8 @@
             "max": 1,
             "rateLimit": 0.001
           }
-        }
+        },
+        "containedBy": "bui-ctl"
       }
     ],
     [
@@ -1880,8 +1934,8 @@
         "controllerType": "pid",
         "label": "Steam Pressure (Governor)",
         "position": {
-          "x": 20,
-          "y": 67
+          "x": 78.25,
+          "y": 60
         },
         "rotation": 0,
         "elevation": 0,
@@ -1904,7 +1958,8 @@
             "max": 0.45,
             "rateLimit": 0.25
           }
-        }
+        },
+        "containedBy": "bui-ctl"
       }
     ],
     [
@@ -1915,8 +1970,8 @@
         "controllerType": "pid",
         "label": "FW Heater Outlet Temp",
         "position": {
-          "x": 20,
-          "y": 74
+          "x": 81.75,
+          "y": 60
         },
         "rotation": 0,
         "elevation": 0,
@@ -1937,7 +1992,8 @@
             "max": 1,
             "rateLimit": 0.02
           }
-        }
+        },
+        "containedBy": "bui-ctl"
       }
     ],
     [
@@ -1948,8 +2004,8 @@
         "controllerType": "pid",
         "label": "FWH Shell Level",
         "position": {
-          "x": 20,
-          "y": 88
+          "x": 85.25,
+          "y": 60
         },
         "rotation": 0,
         "elevation": 0,
@@ -1971,7 +2027,8 @@
             "max": 1,
             "rateLimit": 0.05
           }
-        }
+        },
+        "containedBy": "bui-ctl"
       }
     ],
     [
@@ -1982,8 +2039,8 @@
         "controllerType": "pid",
         "label": "Feedwater (3-element)",
         "position": {
-          "x": 20,
-          "y": 81
+          "x": 74.75,
+          "y": 56
         },
         "rotation": 0,
         "elevation": 0,
@@ -2040,7 +2097,8 @@
             "max": 1,
             "rateLimit": 0.05
           }
-        }
+        },
+        "containedBy": "bui-ctl"
       }
     ],
     [
@@ -2051,8 +2109,8 @@
         "controllerType": "pid",
         "label": "He Flow (Circulator A Speed)",
         "position": {
-          "x": 20,
-          "y": 95
+          "x": 78.25,
+          "y": 56
         },
         "rotation": 0,
         "elevation": 0,
@@ -2072,7 +2130,8 @@
             "max": 1,
             "rateLimit": 0.02
           }
-        }
+        },
+        "containedBy": "bui-ctl"
       }
     ],
     [
@@ -2083,8 +2142,8 @@
         "controllerType": "pid",
         "label": "He Flow (Circulator B Speed)",
         "position": {
-          "x": 20,
-          "y": 102
+          "x": 81.75,
+          "y": 56
         },
         "rotation": 0,
         "elevation": 0,
@@ -2104,7 +2163,8 @@
             "max": 1,
             "rateLimit": 0.02
           }
-        }
+        },
+        "containedBy": "bui-ctl"
       }
     ]
   ],
@@ -2333,9 +2393,9 @@
       "fromComponentId": "val-msv-1",
       "fromPortId": "val-msv-1-out",
       "toComponentId": "condenser-1",
-      "toPortId": "condenser-1-inlet",
+      "toPortId": "condenser-1-dump",
       "fromElevation": 0,
-      "toElevation": 4,
+      "toElevation": 3.4,
       "flowArea": 0.005,
       "length": 10,
       "resistanceCoeff": 2
@@ -2521,7 +2581,7 @@
       "fromComponentId": "val-fwhdr-1",
       "fromPortId": "val-fwhdr-1-out",
       "toComponentId": "condenser-1",
-      "toPortId": "condenser-1-inlet",
+      "toPortId": "condenser-1-drain",
       "initialFlowPhase": "liquid",
       "initialFlowRate": 25,
       "fromElevation": 0.1,
