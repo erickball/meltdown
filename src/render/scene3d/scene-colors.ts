@@ -21,9 +21,9 @@
  */
 import type { BuildingComponent, Fluid, PlantComponent, PlantState, ReactorVesselComponent } from '../../types';
 import type { SimulationState, FlowConnection, FlowNode } from '../../simulation';
-import { getFluidColor, getFuelColor, getFuelSurfaceColor, COLORS } from '../colors';
+import { getFluidColor, getFuelColor, getFuelSurfaceColor, getNcgVisualization, getTwoPhaseColors, rgbToString, COLORS, RGB } from '../colors';
 import { hotRunBody, incandescentIntensity, parseColor } from '../incandescence';
-import { poolRackColor, getLiquidFraction } from '../components';
+import { poolRackColor, getLiquidFraction, calculateNcgFraction, STEAM_COLOR, STEAM_VISIBILITY_THRESHOLD } from '../components';
 import { nodeLiquidLevelFraction } from '../../simulation/operators/control-system';
 import { PipeContentsTracker } from '../display-flow';
 import { flowPhaseAt } from '../../simulation/operators/connection-hydraulics';
@@ -205,6 +205,52 @@ function designLevel(c: PlantComponent, nodeId: string, fluid: Fluid): number {
   return getLiquidFraction({}, fluid, false);
 }
 
+/**
+ * What a fluid is a mixture of, by the share of the space each part takes
+ * up - what the 2.5D view speckles its cells with (renderZoneWithQuality,
+ * renderNcgOverlay): liquid and vapour by void fraction, the vapour space by
+ * partial pressure. Null for a single fluid, or for plain air, which is
+ * drawn as one colour. `spaceOnly`: the vapour space alone (the liquid is
+ * drawn as a level).
+ */
+export function fluidMixture(fluid: Fluid, spaceOnly: boolean): Array<{ color: RGB; fraction: number }> | null {
+  const parts: Array<{ color: RGB; fraction: number }> = [];
+  let space = 1;
+  let steam = STEAM_COLOR;
+  if (fluid.phase === 'liquid' && !spaceOnly) return null;
+  if (fluid.phase === 'two-phase' && !spaceOnly) {
+    const two = getTwoPhaseColors(fluid);
+    space = two.quality;   // a volume fraction
+    steam = two.vapor;
+    parts.push({ color: two.liquid, fraction: 1 - space });
+  }
+  const gas = calculateNcgFraction(fluid);
+  const viz = gas > 0.01 ? getNcgVisualization(fluid.ncg, fluid.temperature) : null;
+  if (!viz) {
+    if (parts.length === 0) return null;
+    parts.push({ color: steam, fraction: space });
+  } else {
+    const steamShare = 1 - gas < STEAM_VISIBILITY_THRESHOLD ? 0 : 1 - gas;
+    if (steamShare > 0) parts.push({ color: steam, fraction: space * steamShare });
+    const species = viz.isAir ? [{ color: viz.blendedColor, fraction: 1 }] : viz.gasColors;
+    const total = species.reduce((t, g) => t + g.fraction, 0);   // traces are left out of the list
+    for (const g of species) parts.push({ color: g.color, fraction: space * (1 - steamShare) * g.fraction / total });
+  }
+  const seen = parts.filter(p => p.fraction > 1e-4);
+  return seen.length > 1 ? seen : null;
+}
+
+/** Give a part's colour the mixture's specks, each tinted as `tint` tints the fluid's own colour. */
+function addMix(color: PartColor, mix: ReturnType<typeof fluidMixture>, tint: (css: string) => string = css => css): void {
+  if (!mix) return;
+  const total = mix.reduce((t, m) => t + m.fraction, 0);
+  color.mix = mix.map(m => {
+    const c = parseColor(tint(rgbToString(m.color)));
+    return { r: c.r / 255, g: c.g / 255, b: c.b / 255, fraction: m.fraction / total };
+  });
+  for (const k of ['r', 'g', 'b'] as const) color[k] = color.mix.reduce((t, m) => t + m[k] * m.fraction, 0);
+}
+
 function toPartColor(css: string, glow: number): PartColor {
   const c = parseColor(css);
   return { r: c.r / 255, g: c.g / 255, b: c.b / 255, glow };
@@ -253,6 +299,9 @@ export function partColors(model: Scene3DModel, plantState: PlantState, simState
       const color = T === undefined
         ? toPartColor(css, 0)
         : toPartColor(hotRunBody(css, COLORS.steel, T), incandescentIntensity(T));
+      if (level === undefined || level < 1) {
+        addMix(color, fluidMixture(fluid, level !== undefined && level > 0), T === undefined ? undefined : own => hotRunBody(own, COLORS.steel, T));
+      }
       if (level !== undefined && level > 0 && level < 1) {
         const liq = parseColor(liquidCss());
         color.liquid = { fraction: level, r: liq.r / 255, g: liq.g / 255, b: liq.b / 255 };
@@ -284,7 +333,9 @@ export function partColors(model: Scene3DModel, plantState: PlantState, simState
         fluid = fromId ? plantState.components.get(fromId)?.fluid : undefined;
         if (!fluid) continue;
       }
-      out.set(part.id, toPartColor(getFluidColor(fluid), 0));
+      const color = toPartColor(getFluidColor(fluid), 0);
+      addMix(color, fluidMixture(fluid, false));
+      out.set(part.id, color);
       continue;
     }
 

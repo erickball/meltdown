@@ -285,6 +285,12 @@ export interface PartColor {
    * and lays a liquid surface across the shell's inside there.
    */
   liquid?: { fraction: number; r: number; g: number; b: number };
+  /**
+   * A mixture, drawn as specks of its parts' own colours in proportion to
+   * the space each takes up (fractions sum to 1); r/g/b is then its average.
+   * With `liquid`, what fills the space above the liquid.
+   */
+  mix?: Array<{ r: number; g: number; b: number; fraction: number }>;
   /** Only on a surface part: the absolute height it stands at now (omitted: where the model put it). */
   surfaceZ?: number;
 }

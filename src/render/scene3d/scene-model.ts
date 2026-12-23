@@ -153,6 +153,13 @@ const ASSEMBLY_WIDTH = 0.2;
  * straight and U-tube bundles too.
  */
 const BUNDLE_RADIUS_FRACTION = COIL_R_OUT;
+/**
+ * Tubes are drawn this many times too wide, and as far apart, so that there
+ * are 25 times fewer of them: at true size a bundle's thousands of tubes are
+ * a grey blur from anywhere but inside the shell. A bundle with few tubes is
+ * enlarged less, to keep at least so many tubes, or layers of a coil.
+ */
+const TUBE_ENLARGED = 5, TUBES_LEAST = 30, COIL_LAYERS_LEAST = 3;
 
 /**
  * What a core's fuel cylinder is packed with, at true size. The counts and
@@ -194,24 +201,27 @@ function hxBundle(hx: HeatExchangerComponent, shellRadius: number, length: numbe
     const bank = helicalTubeBank(hx);
     // Tube length over bundle height is 1 / sin(winding angle)
     const lambda = hxTubeLengthFactor(hx);
+    const layers = (COIL_R_OUT - COIL_R_IN) * shellRadius / (bank.pitchRatio * diameter);
+    const k = Math.max(1, Math.min(TUBE_ENLARGED, layers / COIL_LAYERS_LEAST));
     return {
       radius: COIL_R_OUT * shellRadius, length, dome: false,
       fill: {
-        kind: 'coil', pitch: bank.pitchRatio * diameter, diameter,
+        kind: 'coil', pitch: k * bank.pitchRatio * diameter, diameter: k * diameter,
         innerRadius: COIL_R_IN * shellRadius, rise: 1 / Math.sqrt(lambda * lambda - 1),
       },
     };
   }
   const radius = BUNDLE_RADIUS_FRACTION * shellRadius;
   const legs = hxType === 'utube' ? 2 * count : count;
-  const pitch = Math.sqrt(Math.PI * radius * radius / (legs * Math.sqrt(3) / 2));
+  const k = Math.max(1, Math.min(TUBE_ENLARGED, Math.sqrt(legs / TUBES_LEAST)));
+  const pitch = k * Math.sqrt(Math.PI * radius * radius / (legs * Math.sqrt(3) / 2));
   if (hxType === 'utube') {
     // The bends fill a 2:1 head whose crown is at the shell's own end
     const straight = length - radius / 2;
     if (!(straight > 0)) throw new Error(`[scene3d] ${hx.id}: a ${length} m shell is too short for the U-bends of a ${radius} m bundle`);
-    return { radius, length: straight, dome: true, fill: { kind: 'rods', lattice: 'triangular', pitch, diameter, bendFrom: straight } };
+    return { radius, length: straight, dome: true, fill: { kind: 'rods', lattice: 'triangular', pitch, diameter: k * diameter, bendFrom: straight } };
   }
-  return { radius, length, dome: false, fill: { kind: 'rods', lattice: 'triangular', pitch, diameter } };
+  return { radius, length, dome: false, fill: { kind: 'rods', lattice: 'triangular', pitch, diameter: k * diameter } };
 }
 
 function box(id: string, componentId: string, material: Material3D, center: Vec3, size: Vec3,

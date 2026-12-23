@@ -23,10 +23,11 @@ import { deserializePlantDesign } from '../src/simulation/serialization';
 import { createSimulationFromPlant } from '../src/simulation';
 import { GridView } from '../src/render/grid-view';
 import { crossVesselJoint } from '../src/render/grid-geometry';
+import { emptyGasComposition } from '../src/simulation/gas-properties';
 import { terrainHeightAt } from '../src/simulation/terrain';
 import { buildScene3D, sceneSignature, connectionKey, perpendiculars } from '../src/render/scene3d/scene-model';
 import { buildingFloorUnder, foundationsFor } from '../src/render/scene3d/foundations';
-import { partColors } from '../src/render/scene3d/scene-colors';
+import { fluidMixture, partColors } from '../src/render/scene3d/scene-colors';
 import type { DuctPart, DuctSection, Part3D, Vec3, Scene3DModel } from '../src/render/scene3d/types';
 import { tubeGeometry } from '../src/render/scene3d/pipework';
 import { exhaustDucts } from '../src/render/scene3d/exhaust';
@@ -598,7 +599,7 @@ for (const shape of ['cylinder', 'rectangle'] as const) {
   check(`no fuel part is cut (${fuel.length})`, fuel.length > 0 && fuel.every(p => !p.cutaway));
 }
 {
-  console.log('\nFill: fuel rods, pebbles and tube bundles at true size');
+  console.log('\nFill: fuel rods and pebbles at true size, tube bundles enlarged');
   const fillOf = (model: ReturnType<typeof buildScene3D>, test: (id: string) => boolean) => {
     const p = model.parts.find(q => test(q.id) && q.shape === 'cylinder' && q.fill);
     return p && p.shape === 'cylinder' ? { part: p, fill: p.fill! } : undefined;
@@ -623,10 +624,17 @@ for (const shape of ['cylinder', 'rectangle'] as const) {
   if (utube?.fill.kind === 'rods') {
     const hx = pwr.components.get(utube.part.componentId!) as { tubeCount: number; height: number; width: number };
     const legs = Math.PI * utube.part.radius ** 2 / (utube.fill.pitch ** 2 * Math.sqrt(3) / 2);
-    check(`two legs per tube (${legs.toFixed(0)} for ${hx.tubeCount} tubes)`, Math.abs(legs - 2 * hx.tubeCount) < 1);
+    check(`tubes drawn 5 times as wide, 25 times fewer (${legs.toFixed(0)} legs for ${hx.tubeCount} tubes)`, Math.abs(25 * legs - 2 * hx.tubeCount) < 1);
     check('the bends reach the shell end and no further', Math.abs(utube.part.length + utube.part.radius / 2 - Math.max(hx.height, hx.width)) < 1e-9);
     check('tubes do not touch', utube.fill.diameter < utube.fill.pitch);
   }
+  const few = loadPlant('../src/presets/pwr.json');
+  (few.components.get(utube!.part.componentId!) as { tubeCount: number }).tubeCount = 10;
+  const small = fillOf(buildScene3D(few), id => id.endsWith(':bundle'));
+  if (small?.fill.kind === 'rods') {
+    const legs = Math.PI * small.part.radius ** 2 / (small.fill.pitch ** 2 * Math.sqrt(3) / 2);
+    check(`a bundle of few tubes keeps them all (${legs.toFixed(0)} legs for 10 tubes)`, Math.abs(legs - 20) < 1e-6);
+  } else check('a bundle of few tubes is still drawn', false);
   const xe = loadPlant('../src/presets/xe100.json');
   const xeModel = buildScene3D(xe);
   const bed = fillOf(xeModel, id => id.endsWith(':fuel'));
@@ -648,6 +656,21 @@ for (const shape of ['cylinder', 'rectangle'] as const) {
 for (const f of fs.readdirSync(path.join(HERE, '../src/presets')).filter(f => f.endsWith('.json'))) {
   if (['xe100.json', 'pwr.json', 'w4loop.json'].includes(f)) continue;
   checkPlant(f, `../src/presets/${f}`, false);
+}
+
+{
+  console.log('\nMixed fluids');
+  const base = { temperature: 400, pressure: 5e5, flowRate: 0 };
+  const share = (m: ReturnType<typeof fluidMixture>) => m!.reduce((t, p) => t + p.fraction, 0);
+  check('liquid alone is not a mixture', fluidMixture({ ...base, phase: 'liquid', quality: 0 }, false) === null);
+  check('steam alone is not a mixture', fluidMixture({ ...base, phase: 'vapor', quality: 1 }, false) === null);
+  const wet = fluidMixture({ ...base, phase: 'two-phase', quality: 0.01 }, false);
+  check(`two-phase water is liquid and vapour by volume (${wet?.map(p => p.fraction.toFixed(2)).join(' / ')})`,
+    wet?.length === 2 && Math.abs(share(wet) - 1) < 1e-9 && wet[1].fraction > 0.5);
+  check('above a level only the vapour space counts', fluidMixture({ ...base, phase: 'two-phase', quality: 0.01 }, true) === null);
+  const gas = fluidMixture({ ...base, phase: 'vapor', quality: 1, ncg: { ...emptyGasComposition(), H2: 50, N2: 50 } }, false);
+  check(`steam with hydrogen and nitrogen is three (${gas?.map(p => p.fraction.toFixed(2)).join(' / ')})`,
+    gas?.length === 3 && Math.abs(share(gas) - 1) < 1e-9);
 }
 
 {
@@ -709,7 +732,7 @@ for (const f of fs.readdirSync(path.join(HERE, '../src/presets')).filter(f => f.
   // The mesh of a pipe with an elbow, a corner too tight for one, and nozzles
   for (const [name, path] of [['elbow', [[0, 0, 0], [5, 0, 0], [5, 5, 0]]], ['tight corner', [[0, 0, 0], [5, 0, 0], [5, 0.2, 0], [9, 0.2, 0]]]] as const) {
     const g = tubeGeometry({ id: name, material: 'steel', shape: 'tube', radius: 0.5, wall: 0.05,
-      path: path.map(([x, y, z]) => ({ x, y, z })), ends: { from: 'nozzle', to: 'nozzle' } })!;
+      path: path.map(([x, y, z]) => ({ x, y, z })), ends: { from: 'nozzle', to: 'nozzle' } }, () => 0)!;
     const pos = g.getAttribute('position'), nrm = g.getAttribute('normal'), kind = g.getAttribute('aPathKind'), at = g.getAttribute('aPathPoint'), dir = g.getAttribute('aPathDir');
     const v = (a: { getX(i: number): number; getY(i: number): number; getZ(i: number): number }, i: number): Vec3 => ({ x: a.getX(i), y: a.getY(i), z: a.getZ(i) });
     let turned = 0, off = 0;

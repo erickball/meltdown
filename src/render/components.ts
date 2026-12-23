@@ -456,10 +456,10 @@ function getFluidColorRGB(fluid: Fluid, isVapor: boolean = false): RGB {
 }
 
 // Steam color for mixed gas rendering (white)
-const STEAM_COLOR: RGB = { r: 255, g: 255, b: 255 };
+export const STEAM_COLOR: RGB = { r: 255, g: 255, b: 255 };
 
 // Threshold below which steam is not shown in mixed-gas rendering
-const STEAM_VISIBILITY_THRESHOLD = 0.02; // 2%
+export const STEAM_VISIBILITY_THRESHOLD = 0.02; // 2%
 
 /**
  * Render NCG (non-condensible gases) in vapor space as a mixed-gas display.
@@ -697,7 +697,7 @@ function renderFlammabilityIndicator(
  *
  * NCG fraction = P_ncg / (P_steam + P_ncg)
  */
-function calculateNcgFraction(fluid: Fluid): number {
+export function calculateNcgFraction(fluid: Fluid): number {
   if (!fluid.ncg) return 0;
   if (fluid.phase === 'liquid') return 0; // NCG only visible in vapor/two-phase
 

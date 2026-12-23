@@ -98,6 +98,7 @@ import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { Picture } from './picture';
 import { ductGeometry, installPathShader, tubeGeometry } from './pipework';
+import { SPECK_GLSL, SpeckUniforms, setSpecks, speckUniforms } from './specks';
 import type {
   BoxPart, CylinderPart, Fill3D, Ground3D, GroundHole3D, Material3D, Part3D, PartColor, Scene3DModel,
   SolidsPart, SurfacePart, Vec3,
@@ -203,7 +204,9 @@ const WHEEL_ANCHOR_SLOP_PX = 3;
 const WHEEL_ANCHOR_MAX_RADII = 8;
 
 /** Cutaway wedge width when nothing has set it (degrees). */
-export const DEFAULT_CUTAWAY_DEG = 70;
+export const DEFAULT_CUTAWAY_DEG = 110;
+/** A pipe's slot is this much narrower than the wedge in a vessel, so its steel still shows both sides of it (degrees; closed below that). */
+const PIPE_CUT_LESS_DEG = 25;
 /**
  * The wedge points at an eye this many camera-to-target distances behind
  * the camera along its heading (see CUTAWAY in the file comment).
@@ -831,12 +834,15 @@ interface PartRecord {
    */
   level?: { uniforms: LevelUniforms; minY: number; maxY: number; surface?: LiquidSurface };
   cut?: CutRecord;
+  specks?: SpeckUniforms;
 }
 
 interface LevelUniforms { uLevelY: { value: number }; uLiquid: { value: THREE.Color } }
 
 /** The cutaway state shared by every cut part: the eye the wedges face and cos of the half-width (> 1: closed). */
-interface CutShared { uCutEye: { value: THREE.Vector2 }; uCutEye3: { value: THREE.Vector3 }; uCutCos: { value: number } }
+interface CutShared { uCutEye: { value: THREE.Vector2 }; uCutEye3: { value: THREE.Vector3 }; uCutCos: { value: number };
+  /** The same for pipes' slots. */
+  uPathCos: { value: number } }
 
 interface CutRecord {
   /** Three-axes plan point (x, z) of the vertical line the wedge is about (a shader uniform's value). */
@@ -866,8 +872,8 @@ const NO_LEVEL = -1e30;
  */
 function installPartShader(mat: THREE.MeshStandardMaterial, level: LevelUniforms | undefined,
                            cut: { shared: CutShared; axis: { value: THREE.Vector2 }; shaft?: { point: THREE.Vector3; dir: THREE.Vector3 }; shell?: { value: THREE.Color }; shellFinish?: { value: THREE.Vector2 } } | undefined,
-                           fill?: { spec: Fill3D; uniforms: FillUniforms }): void {
-  if (!level && !cut && !fill) return;
+                           fill?: { spec: Fill3D; uniforms: FillUniforms }, specks?: SpeckUniforms): void {
+  if (!level && !cut && !fill && !specks) return;
   const shell = cut?.shell;
   mat.onBeforeCompile = (shader) => {
     let fragDecl = 'varying vec3 vPartWorld;';
@@ -906,6 +912,10 @@ function installPartShader(mat: THREE.MeshStandardMaterial, level: LevelUniforms
       fragMain = '\n  vec2 cutD = vPartWorld.xz - uCutAxis;\n  vec2 cutE = uCutEye - uCutAxis;\n' +
         '  if (dot(cutD, cutE) > uCutCos * length(cutD) * length(cutE)) discard;';
     }
+    if (specks) {
+      Object.assign(shader.uniforms, specks);
+      fragDecl += SPECK_GLSL;
+    }
     if (fill) {
       Object.assign(shader.uniforms, fill.uniforms);
       fragDecl += fillGlsl(fill.spec);
@@ -919,7 +929,7 @@ function installPartShader(mat: THREE.MeshStandardMaterial, level: LevelUniforms
     // The material's colour is the contents' (the space's); the liquid's
     // below the level. A cut shell shows them on its inside only - a thin
     // shell's back, a thick wall's inner skin - and its own wall outside
-    const paint = (level ? 'if (vPartWorld.y < uLevelY) diffuseColor.rgb = uLiquid;' : '')
+    const paint = (specks ? 'diffuseColor.rgb = specked(diffuseColor.rgb, vPartWorld);\n' : '') + (level ? 'if (vPartWorld.y < uLevelY) diffuseColor.rgb = uLiquid;' : '')
       + (shell ? '\nif (gl_FrontFacing && vPartInside < 0.5) diffuseColor.rgb = uShell;' : '');
     shader.fragmentShader = shader.fragmentShader
       .replace('#include <color_fragment>', `#include <color_fragment>\n${paint}`);
@@ -944,7 +954,7 @@ if (gl_FrontFacing && vPartInside < 0.5) { roughnessFactor = uShellFinish.x; met
     }
   };
   const fillKey = !fill ? '' : fill.spec.kind === 'rods' ? `F-rods-${fill.spec.lattice}` : `F-${fill.spec.kind}`;
-  mat.customProgramCacheKey = () => `scene3d-part-${level ? 'L' : ''}${cut ? cut.shaft ? 'X' : 'C' : ''}${shell ? 'S' : ''}${fillKey}`;
+  mat.customProgramCacheKey = () => `scene3d-part-${level ? 'L' : ''}${cut ? cut.shaft ? 'X' : 'C' : ''}${shell ? 'S' : ''}${specks ? 'M' : ''}${fillKey}`;
 }
 
 /** The gaps between rods, tubes and pebbles are drawn this dark (a factor on the part's colour). */
@@ -1122,7 +1132,9 @@ export class View3D {
   private readonly scratchEmissive = new THREE.Color();
   /** Cutaway wedge width (degrees) and the uniforms every cut shell shares. */
   private cutawayDeg = DEFAULT_CUTAWAY_DEG;
-  private readonly cutShared: CutShared = { uCutEye: { value: new THREE.Vector2() }, uCutEye3: { value: new THREE.Vector3() }, uCutCos: { value: 2 } };
+  private readonly cutShared: CutShared = { uCutEye: { value: new THREE.Vector2() }, uCutEye3: { value: new THREE.Vector3() }, uCutCos: { value: 2 }, uPathCos: { value: 2 } };
+  /** World size of a pixel at unit distance (specks.ts). */
+  private readonly uPixel = { value: 1e-3 };
   /** The cut state wants redoing even if the camera has not moved (new model, new width). */
   private cutDirty = true;
   /**
@@ -1263,10 +1275,12 @@ export class View3D {
     const group = new THREE.Group();
     const parts = new Map<string, PartRecord>();
     const pickables: THREE.Mesh[] = [];
+    const { terrain, flat } = model.ground;
+    const groundAt = (x: number, y: number) => terrain ? terrainHeight(terrain, x, y) : flat ? flat.z : -Infinity;
     try {
       for (const part of model.parts) {
         if (parts.has(part.id)) throw new Error(`View3D: duplicate part id "${part.id}"`);
-        const rec = this.buildPart(part);
+        const rec = this.buildPart(part, groundAt);
         if (!rec) continue;
         parts.set(part.id, rec);
         for (const m of rec.meshes) { group.add(m); pickables.push(m); }
@@ -1366,6 +1380,7 @@ export class View3D {
     this.renderer.setPixelRatio(window.devicePixelRatio || 1);
     if (w > 0 && h > 0) {
       this.renderer.setSize(w, h, false);
+      this.uPixel.value = 2 * Math.tan((this.camera.fov * Math.PI) / 360) / h;
       this.picture.resize();
       this.camera.aspect = w / h;
       const ins = this.usableInsets(w, h);
@@ -1446,6 +1461,8 @@ export class View3D {
     eye.set(ex, ez);
     eye3.copy(e3);
     this.cutShared.uCutCos.value = cosHalf;
+    const slot = this.cutawayDeg - PIPE_CUT_LESS_DEG;
+    this.cutShared.uPathCos.value = slot > 0 ? Math.cos(slot / 2 * Math.PI / 180) : 2;
     const c = Math.cos(half), s = Math.sin(half);
     for (const rec of this.parts.values()) {
       const cut = rec.cut;
@@ -1700,7 +1717,7 @@ export class View3D {
     if (this.disposed) throw new Error('View3D: used after dispose()');
   }
 
-  private buildPart(part: Part3D): PartRecord | null {
+  private buildPart(part: Part3D, groundAt: (x: number, y: number) => number): PartRecord | null {
     let geometry: THREE.BufferGeometry | null;
     let open = false;
     let cylBuild: CylinderBuild | null = null;
@@ -1712,8 +1729,8 @@ export class View3D {
         break;
       }
       case 'box': geometry = boxGeometry(part); break;
-      case 'tube': geometry = tubeGeometry(part); break;
-      case 'duct': geometry = ductGeometry(part); break;
+      case 'tube': geometry = tubeGeometry(part, groundAt); break;
+      case 'duct': geometry = ductGeometry(part, groundAt); break;
       case 'solids': geometry = solidsGeometry(part); break;
       case 'surface': geometry = surfaceGeometry(part); open = true; break;
       default:
@@ -1757,19 +1774,25 @@ export class View3D {
       side: open || translucent || (perFragmentCut && !cut!.faces.length) ? THREE.DoubleSide : THREE.FrontSide,
       transparent: translucent, opacity, depthWrite: !translucent,
     });
+    geometry.computeBoundingBox();
+    const extent = geometry.boundingBox!.getSize(new THREE.Vector3());
+    // A part's blocks are at most a fifth of its narrowest way across
+    const narrow = part.shape === 'tube' ? 2 * part.radius : Math.min(extent.x, extent.y, extent.z);
+    const specks = part.color && part.color.kind !== 'fuel' && part.shape !== 'surface' ? speckUniforms(Math.max(narrow, 1e-3) / 5, this.uPixel) : undefined;
     const fill = part.shape === 'cylinder' && part.fill ? { spec: part.fill, uniforms: fillUniforms(part, part.fill) } : undefined;
     if (part.shape === 'tube' || part.shape === 'duct') {
       if (part.cutaway || part.showsLevel || translucent) throw new Error(`View3D: part ${part.id} is a pipe: opened by its own slot, with no cutaway, level or see-through of its own`);
-      installPathShader(mat, { uCutEye3: this.cutShared.uCutEye3, uCutCos: this.cutShared.uCutCos,
+      installPathShader(mat, { uCutEye3: this.cutShared.uCutEye3, uCutCos: this.cutShared.uPathCos,
+        uPathRadius: { value: part.shape === 'tube' ? part.radius : Math.max(...part.sections.map(q => Math.max(q.halfWidth, q.halfHeight))) }, ...specks!,
         uShell: { value: new THREE.Color(PIPE_COLOR) }, uShellFinish: { value: new THREE.Vector2(bare.roughness, bare.metalness) } }, CUT_FACE_SHADE);
     } else {
-      installPartShader(mat, level?.uniforms, shellCut, fill);
+      installPartShader(mat, level?.uniforms, shellCut, fill, specks);
     }
     const mesh = new THREE.Mesh(geometry, mat);
     mesh.castShadow = part.material !== 'water' && !translucent;   // updateCutaway decides for a cut shell
     mesh.receiveShadow = true;
     mesh.userData.partId = part.id;
-    const rec: PartRecord = { part, meshes: [mesh], materials: [mat], rest, translucent, level, cut };
+    const rec: PartRecord = { part, meshes: [mesh], materials: [mat], rest, translucent, level, cut, specks };
     if (level) {
       const sec = liquidSection(part, cylBuild);
       if (sec) {
@@ -2029,6 +2052,7 @@ export class View3D {
         em.setRGB(0, 0, 0);
       }
       if (this.highlighted.has(id)) em.add(HIGHLIGHT_TINT);
+      if (rec.specks) setSpecks(rec.specks, c?.mix);
       for (const m of rec.materials) {
         m.color.copy(col);
         m.emissive.copy(em);

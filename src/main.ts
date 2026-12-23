@@ -108,7 +108,8 @@ interface AppSettings {
   deterministicMode?: boolean;
   viewMode?: ViewMode;
   /** 3D view: width of the wedge cut out of shells, degrees. Absent = the renderer's default. */
-  cutawayDeg?: number;
+  /** (Was cutawayDeg, until the default went from 70 to 110: the old one is let go.) */
+  cutaway3dDeg?: number;
   /** 3D view: darken corners and contacts. Absent = on. */
   contactShading?: boolean;
   /** Draw the power wiring (electrical model). Absent = shown. */
@@ -2647,9 +2648,9 @@ function init() {
       cutawaySlider.value = String(deg);
       if (cutawayValue) cutawayValue.textContent = String(deg);
       plantCanvas.scene3d.setCutawayAngle(deg);
-      if (persist) saveSettings({ ...loadSettings(), cutawayDeg: deg });
+      if (persist) saveSettings({ ...loadSettings(), cutaway3dDeg: deg });
     };
-    const saved = loadSettings().cutawayDeg;
+    const saved = loadSettings().cutaway3dDeg;
     if (typeof saved === 'number' && Number.isFinite(saved) && saved >= 0 && saved <= 180) applyCutaway(saved, false);
     cutawaySlider.addEventListener('input', () => applyCutaway(Number(cutawaySlider.value), true));
   }

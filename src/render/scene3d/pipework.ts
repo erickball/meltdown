@@ -19,6 +19,7 @@
  */
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
+import { SPECK_GLSL, SpeckUniforms } from './specks';
 import type { DuctPart, DuctSection, TubePart, Vec3 } from './types';
 
 /** What a vertex belongs to (the KIND attribute). */
@@ -26,7 +27,7 @@ const OUTER = 0;     // outside of the wall: steel, with the slot left out
 const CLOSED = 1;    // bands, nozzles, caps: steel, never cut
 const INNER = 2;     // inside of the wall: the fluid's colour
 const LIP = 3;       // LIP + 0 / LIP + 1: the slot's two cut faces
-const KIND = 'aPathKind', POINT = 'aPathPoint', DIR = 'aPathDir';
+const KIND = 'aPathKind', POINT = 'aPathPoint', DIR = 'aPathDir', GROUND = 'aPathGround';
 
 /** Sides of a round pipe. */
 const SIDES = 20;
@@ -116,7 +117,8 @@ function turned(m: Mesher, at: Ring, profile: Array<[number, number]>, kind: num
   }
 }
 
-export function tubeGeometry(p: TubePart): THREE.BufferGeometry | null {
+/** `groundAt`: the ground's height (model z) at a plan point. */
+export function tubeGeometry(p: TubePart, groundAt: (x: number, y: number) => number): THREE.BufferGeometry | null {
   const r = p.radius, ri = p.radius - p.wall;
   if (!(r > 0) || !(p.wall > 0) || !(ri > 0)) throw new Error(`View3D: tube ${p.id} has bad radius ${r}, wall ${p.wall}`);
   // Drop repeated points: a zero-length leg has no direction
@@ -234,7 +236,15 @@ export function tubeGeometry(p: TubePart): THREE.BufferGeometry | null {
     const taper = Math.min(NOZZLE_LENGTH * r, 0.8 * L), land = NOZZLE_LAND * taper / NOZZLE_LENGTH;
     turned(m, ring, [[-NOZZLE_SUNK * r, NOZZLE_RADII * r], [land, NOZZLE_RADII * r], [taper, r * 1.01], [taper, ri]], CLOSED);
   }
-  return mergeAll([m.build(), ...balls], `tube ${p.id}`);
+  return withGround(mergeAll([m.build(), ...balls], `tube ${p.id}`), groundAt);
+}
+
+/** Each vertex told the height of the ground at its centreline point (see BURIED in installPathShader). */
+function withGround(g: THREE.BufferGeometry, groundAt: (x: number, y: number) => number): THREE.BufferGeometry {
+  const c = g.getAttribute(POINT), out = new Float32Array(c.count);
+  for (let i = 0; i < c.count; i++) out[i] = groundAt(c.getX(i), -c.getZ(i));
+  g.setAttribute(GROUND, new THREE.Float32BufferAttribute(out, 1));
+  return g;
 }
 
 /** A plain geometry given the path attributes of a part that is never cut. */
@@ -274,7 +284,7 @@ export function ductSectionAt(sections: DuctSection[], s: number): DuctSection {
     halfHeight: mix(a.halfHeight, b.halfHeight), round: mix(a.round, b.round) };
 }
 
-export function ductGeometry(p: DuctPart): THREE.BufferGeometry {
+export function ductGeometry(p: DuctPart, groundAt: (x: number, y: number) => number): THREE.BufferGeometry {
   const o = toThree(p.origin, `duct ${p.id} origin`);
   const axis = toThree(p.axis, `duct ${p.id} axis`), ex = toThree(p.across, `duct ${p.id} across`);
   if (Math.abs(axis.length() - 1) > 1e-6 || Math.abs(ex.length() - 1) > 1e-6 || Math.abs(axis.dot(ex)) > 1e-6) {
@@ -333,7 +343,7 @@ export function ductGeometry(p: DuctPart): THREE.BufferGeometry {
     skin(a, b, rib.height, rib.height, OUTER, false);
     skin(b, b, rib.height, 0, OUTER, false);
   }
-  return m.build();
+  return withGround(m.build(), groundAt);
 }
 
 // ---------------------------------------------------------------------------
@@ -346,10 +356,21 @@ export interface PathShaderUniforms {
   uShell: { value: THREE.Color };
   /** The steel's roughness and metalness. */
   uShellFinish: { value: THREE.Vector2 };
+  /** Outer radius of a round pipe (a duct's largest half-width). */
+  uPathRadius: { value: number };
 }
 
-/** The slot (see the file comment). The material's own colour is the fluid's. */
-export function installPathShader(mat: THREE.MeshStandardMaterial, uniforms: PathShaderUniforms, cutFaceShade: number): void {
+/**
+ * The slot (see the file comment). The material's own colour is the fluid's.
+ *
+ * BURIED. A pipe laid at ground level is half in the ground, which hides
+ * the bottom of its outside. Its inside is still shown whole: a point of it
+ * that the ground stands in front of, seen in through the slot of a pipe
+ * that shows above the ground at all, is given the depth of the ground's
+ * own surface there. Everything between the two is underground, so nothing
+ * else changes places with it.
+ */
+export function installPathShader(mat: THREE.MeshStandardMaterial, uniforms: PathShaderUniforms & SpeckUniforms, cutFaceShade: number): void {
   mat.onBeforeCompile = (shader) => {
     Object.assign(shader.uniforms, uniforms);
     shader.vertexShader = shader.vertexShader
@@ -357,6 +378,9 @@ export function installPathShader(mat: THREE.MeshStandardMaterial, uniforms: Pat
 attribute vec3 ${POINT};
 attribute vec3 ${DIR};
 attribute float ${KIND};
+attribute float ${GROUND};
+varying float vPathGround;
+varying vec3 vPathWorld;
 uniform vec3 uCutEye3;
 uniform float uCutCos;
 varying vec3 vPathOff;
@@ -376,6 +400,8 @@ varying float vPathKind;`)
       .replace('#include <begin_vertex>', `#include <begin_vertex>
   if (${KIND} > 2.5) transformed = ${POINT} + length(position - ${POINT}) * lipOut;`)
       .replace('#include <project_vertex>', `#include <project_vertex>
+  vPathGround = ${GROUND};
+  vPathWorld = transformed;
   vPathOff = transformed - ${POINT};
   vPathDir = ${DIR};
   vPathEye = uCutEye3 - ${POINT};
@@ -383,6 +409,10 @@ varying float vPathKind;`)
     shader.fragmentShader = shader.fragmentShader
       .replace('#include <common>', `#include <common>
 uniform float uCutCos;
+uniform float uPathRadius;
+varying float vPathGround;
+varying vec3 vPathWorld;
+${SPECK_GLSL}
 uniform vec3 uShell;
 uniform vec2 uShellFinish;
 varying vec3 vPathOff;
@@ -397,8 +427,26 @@ varying float vPathKind;`)
     if (dot(cutD, cutE) > uCutCos * length(cutD) * length(cutE)) discard;
   }`)
       .replace('#include <color_fragment>', `#include <color_fragment>
+  diffuseColor.rgb = specked(diffuseColor.rgb, vPathWorld);
   if (vPathKind < 1.5) diffuseColor.rgb = uShell;
   else if (vPathKind > 2.5) diffuseColor.rgb = uShell * ${cutFaceShade.toFixed(3)};`)
+      .replace('#include <logdepthbuf_fragment>', `#include <logdepthbuf_fragment>
+  if (vPathKind > 1.5 && vPathWorld.y < vPathGround && cameraPosition.y > vPathGround) {
+    vec3 U = normalize(vPathDir), A = vPathWorld - vPathOff;
+    if (A.y + uPathRadius > vPathGround) {
+      // Where the line of sight enters the pipe, and whether that is in the slot
+      vec3 D = vPathWorld - cameraPosition, O = cameraPosition - A;
+      vec3 d = D - U * dot(D, U), o = O - U * dot(O, U);
+      float a = dot(d, d), b = dot(o, d), c = dot(o, o) - uPathRadius * uPathRadius;
+      vec3 e = o + d * ((-b - sqrt(max(b * b - a * c, 0.0))) / a);
+      vec3 cutE = vPathEye - U * dot(vPathEye, U);
+      // (a lip is the slot's own edge, where rounding would decide)
+      if (vPathKind > 2.5 || dot(e, cutE) > uCutCos * length(e) * length(cutE)) {
+        float t = (cameraPosition.y - vPathGround) / (cameraPosition.y - vPathWorld.y);
+        gl_FragDepth = log2(1.0 + (vFragDepth - 1.0) * t * 0.9998) * logDepthBufFC * 0.5;
+      }
+    }
+  }`)
       .replace('#include <metalnessmap_fragment>', `#include <metalnessmap_fragment>
   if (vPathKind < 1.5) { roughnessFactor = uShellFinish.x; metalnessFactor = uShellFinish.y; }`)
       // The pipe's own closed shape throws the shadows, so its inside lies in its own shade
