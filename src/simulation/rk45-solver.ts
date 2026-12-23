@@ -1912,6 +1912,34 @@ export class RK45Solver {
           if (t2 !== undefined && t2 < tCross) tCross = t2;
         }
       }
+      // A NODE PARKED ON THE LINE IS NOT CROSSING IT.
+      //
+      // The saturation boundary is an ATTRACTOR, not an event: a subcooled
+      // node that starts to flash gains vapour, the vapour raises pressure at
+      // fixed volume, the higher pressure raises T_sat, and that re-subcools
+      // it. Both sides push back toward the line, so the state slides ALONG
+      // it instead of crossing. Measured on the Xe-100 turbine trip,
+      // fw-pump-1 sat there for 40+ s of sim time, alternating between
+      // +3e-2 mL/kg on the liquid side and -6e-1 inside the dome at a quality
+      // of 1.3e-6 - excursions of 5e-5 of v, physically indistinguishable
+      // from saturated liquid - and pinned dt at minDt the whole time with
+      // ZERO rejected steps. Accurate microsecond steps, a million per
+      // simulated second, and the tick never retires its request.
+      //
+      // Such a node must not set this ceiling. Capping cannot help it, and the
+      // doc above already says so: a crossing nearer than the smallest step
+      // the controller will take is one "this ceiling cannot help with". The
+      // asymmetry that makes abstaining safe rather than reckless is that a
+      // crossing faster than minDt gets SPANNED either way - the step still
+      // jumps the knee, because minDt is the floor - so the cap buys no
+      // protection in this regime at all. All it buys is the livelock.
+      //
+      // This is not a threshold: minDt is the solver's own declared step
+      // floor, and is already the floor this function returns. Crossings the
+      // controller CAN resolve are untouched, which is what keeps the
+      // feedwater-isolation-valve case above (a node filling 85 K colder,
+      // with a real crossing a real distance away) capped as it needs to be.
+      if (tCross < this.config.minDt) continue;
       if (tCross < ceiling) { ceiling = tCross; this.lastDomeCrossingNode = id; }
     }
     // Floored at minDt, the same way materialCourantDt ends. A crossing that
