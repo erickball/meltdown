@@ -18,7 +18,7 @@
  *                        by DT kelvin and HOLD it there (a Dirichlet
  *                        boundary on that node, re-imposed every tick - this
  *                        is a probe lever, not conserved physics)
- *   MODE=reversal        trip fw-pump-1 so the feed check valves seat: the
+ *   MODE=reversal        trip both feed pumps so the feed check valves seat: the
  *                        feed goes to zero and reverses, and neither the
  *                        slug nor the pressure may step beyond what the flow
  *                        change itself implies
@@ -72,7 +72,7 @@ console.log(`\n${TUBE} feed probe, MODE=${MODE} from t=${sim.state.time.toFixed(
 console.log(`  inlet donor '${donorId}' at ${(donor0.fluid.temperature - 273.15).toFixed(1)} C` +
   (MODE === 'step' ? ` -> held at ${(Thold - 273.15).toFixed(1)} C` : ''));
 
-const REVERSAL: ScenarioAction[] = [{ kind: 'pump', id: 'fw-pump-1', running: false, speed: 0 }];
+const REVERSAL: ScenarioAction[] = [1, 2].map(n => ({ kind: 'pump', id: `fw-pump-${n}`, running: false, speed: 0 }));
 
 console.log('      t   dt(ms) rej   hFeed     u_a      u1      m1     Ppub    Pold      T3    Wfeed  regime');
 let applied = false;

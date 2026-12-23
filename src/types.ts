@@ -710,6 +710,11 @@ export interface TurbineGeneratorComponent extends ComponentBase {
   width: number;          // Length of turbine (inlet to exhaust) in meters
   height: number;         // Diameter at exhaust end in meters
   orientation: 'left-right' | 'right-left';  // Steam flow direction
+  /**
+   * Which end of the shaft the generator is coupled to. Absent = the
+   * exhaust end. Drawing only: the physics has no shaft layout.
+   */
+  generatorEnd?: 'exhaust' | 'inlet';
   stages: number;         // Number of turbine stages
   running: boolean;
   power: number;          // Current power output in Watts
@@ -1132,6 +1137,11 @@ export function pumpVisualHeight(pump: { diameter?: number }): number {
  */
 export function valveVisualHeight(valve: { diameter?: number }): number {
   return (valve.diameter || 0.2) * 2;
+}
+
+/** Which way along x a turbine's generator lies from its casing: +1 east, -1 west. */
+export function generatorSide(turbine: { orientation: 'left-right' | 'right-left'; generatorEnd?: 'exhaust' | 'inlet' }): 1 | -1 {
+  return (turbine.orientation !== 'right-left') === (turbine.generatorEnd !== 'inlet') ? 1 : -1;
 }
 
 // ============================================================================

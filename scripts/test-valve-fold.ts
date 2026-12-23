@@ -139,4 +139,20 @@ test('both sides unusable keeps the node, and says why for each side', () => {
   assert(state.flowNodes.has('v'), 'the valve node should still be there');
 });
 
+test('two valves in series: every folded run still resolves to a live connection', () => {
+  // up --c-up--> v --c-mid--> w --c-dn--> down. v folds c-up onto c-mid, then
+  // w folds c-mid onto c-dn: the views ask for c-up, which must follow.
+  const state = rig('c-dn');
+  state.components.valves.get('v')!.connectedFlowPath = 'c-mid';
+  state.components.valves.set('w', { id: 'w', position: 1, connectedFlowPath: 'c-dn' } as never);
+  state.flowNodes.set('w', node('w', 0.15));
+  state.flowConnections = [conn('c-up', 'up', 'v'), conn('c-mid', 'v', 'w'), conn('c-dn', 'w', 'down')];
+  const r = collapseInlineValves(state);
+  assert(r.collapsed.length === 2, `both should fold, got ${JSON.stringify(r)}`);
+  for (const id of ['c-up', 'c-mid']) {
+    const to = state.collapsedConnections?.get(id);
+    assert(to === 'c-dn', `${id} should resolve to c-dn, got '${to}'`);
+  }
+});
+
 report('In-line valve folding');

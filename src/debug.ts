@@ -24,7 +24,7 @@ import {
   R_GAS,
   mixtureEnergy,
 } from './simulation/gas-properties';
-import { pumpHeadPressure, pumpHeadFraction } from './simulation/operators/pump-curve';
+import { pumpDischargeFlow, pumpDischargePaths, pumpDrives, pumpHeadPressure, pumpHeadFraction } from './simulation/operators/pump-curve';
 import { describeControllerSignal, primaryControllerSignal } from './simulation/operators/control-system';
 import type { ControllerSignal } from './simulation/types';
 import { hxBundleCount, hxTubeNodeIds } from './simulation/hx-bundles';
@@ -673,12 +673,12 @@ export function updateDebugPanel(
 
       // Show pump info
       for (const [pumpId, pump] of state.components.pumps) {
-        if (pump.connectedFlowPath === conn.id && pump.effectiveSpeed > 0) {
+        if (pumpDrives(pump, conn.id) && pump.effectiveSpeed > 0) {
           const flowIsForward = conn.massFlowRate >= 0;
           const upstreamId = flowIsForward ? conn.fromNodeId : conn.toNodeId;
           const upstreamNode = state.flowNodes.get(upstreamId);
           const rho = upstreamNode ? upstreamNode.fluid.mass / upstreamNode.volume : 750;
-          const dP_pump = pumpHeadPressure(pump, conn.massFlowRate, rho) / 1e5;
+          const dP_pump = pumpHeadPressure(pump, pumpDischargeFlow(pump, state.flowConnections), rho) / 1e5;
           html += ` <span style="color: #8af; font-size: 9px;">[${pumpId}: ${dP_pump >= 0 ? '+' : ''}${dP_pump.toFixed(1)}bar]</span>`;
         }
       }
@@ -1356,7 +1356,7 @@ export function updateComponentDetail(
             const upstreamId = flowIsForward ? conn.fromNodeId : conn.toNodeId;
             const upstreamNode = simState.flowNodes.get(upstreamId);
             const rho = upstreamNode ? upstreamNode.fluid.mass / upstreamNode.volume : 750;
-            const dP_pump = pumpHeadPressure(pumpState, conn.massFlowRate, rho);
+            const dP_pump = pumpHeadPressure(pumpState, pumpDischargeFlow(pumpState, simState.flowConnections), rho);
             html += `<div class="detail-row"><span class="detail-label">Pressure Rise:</span><span class="detail-value" style="color: #8af;" title="From pump curve at current flow: falls from 125% of rated head at shutoff to zero at ~224% of rated flow">${dP_pump >= 0 ? '+' : ''}${(dP_pump/1e5).toFixed(2)} bar</span> <span style="color: #888; font-size: 9px;">(ρ=${rho.toFixed(0)} kg/m³)</span></div>`;
           }
         }
@@ -1367,7 +1367,9 @@ export function updateComponentDetail(
         if (pumpState.connectedFlowPath) {
           const conn = simState.flowConnections.find(c => c.id === pumpState.connectedFlowPath);
           if (conn) {
-            html += `<div class="detail-row"><span class="detail-label">Current Flow:</span><span class="detail-value">${Math.abs(conn.massFlowRate).toFixed(1)} kg/s</span></div>`;
+            const pumpFlow = pumpDischargeFlow(pumpState, simState.flowConnections);
+            const lineCount = pumpDischargePaths(pumpState).length;
+            html += `<div class="detail-row"><span class="detail-label" title="Total flow through the pump. With several discharge lines this is their sum, and it is what sets the head on the pump curve.">Current Flow:</span><span class="detail-value">${Math.abs(pumpFlow).toFixed(1)} kg/s${lineCount > 1 ? ` (${lineCount} lines)` : ''}</span></div>`;
 
             // Pump curve with the live operating point: head fraction vs
             // flow fraction at the current speed. Deadhead (left) is red
@@ -1385,8 +1387,8 @@ export function updateComponentDetail(
                 if (h < 0) break;
                 pts.push(`${px(q).toFixed(1)},${py(h).toFixed(1)}`);
               }
-              const qNow = Math.abs(conn.massFlowRate) / pumpState.ratedFlow;
-              const hNow = Math.max(0, pumpHeadFraction(Math.abs(conn.massFlowRate), pumpState.ratedFlow, s));
+              const qNow = Math.abs(pumpFlow) / pumpState.ratedFlow;
+              const hNow = Math.max(0, pumpHeadFraction(Math.abs(pumpFlow), pumpState.ratedFlow, s));
               const qNorm = qNow / s; // 1 = rated point at this speed
               const hue = qNorm <= 1
                 ? 120 * Math.max(0, Math.min(1, qNorm))
@@ -1960,7 +1962,7 @@ export function updateComponentDetail(
         const upstreamId = flowIsForward ? flowPath.fromNodeId : flowPath.toNodeId;
         const upstreamNode = simState.flowNodes.get(upstreamId);
         const rho = upstreamNode ? upstreamNode.fluid.mass / upstreamNode.volume : 750;
-        const dP_pump = pumpHeadPressure(pump, flowPath.massFlowRate, rho);
+        const dP_pump = pumpHeadPressure(pump, pumpDischargeFlow(pump, simState.flowConnections), rho);
         const currentHead = dP_pump / (rho * 9.81);
         html += `<div class="detail-row"><span class="detail-label">Current Head:</span><span class="detail-value" title="From pump curve at current flow: falls from 125% of rated head at shutoff to zero at ~224% of rated flow">${currentHead.toFixed(1)} m</span></div>`;
         html += `<div class="detail-row"><span class="detail-label">Pressure Rise:</span><span class="detail-value" style="color: #8af;">${dP_pump >= 0 ? '+' : ''}${(dP_pump/1e5).toFixed(2)} bar</span> <span style="color: #888; font-size: 9px;">(ρ=${rho.toFixed(0)} kg/m³)</span></div>`;

@@ -28,6 +28,39 @@ interface PumpLike {
   effectiveSpeed: number; // 0-1
 }
 
+interface PumpLines {
+  connectedFlowPath: string;
+  branchFlowPaths?: string[];
+}
+
+/** Every discharge line this pump's head drives, main line first. */
+export function pumpDischargePaths(pump: PumpLines): string[] {
+  const main = pump.connectedFlowPath ? [pump.connectedFlowPath] : [];
+  return pump.branchFlowPaths ? [...main, ...pump.branchFlowPaths] : main;
+}
+
+/** Whether this pump's head drives the given connection. */
+export function pumpDrives(pump: PumpLines, connId: string): boolean {
+  return pump.connectedFlowPath === connId
+    || (pump.branchFlowPaths !== undefined && pump.branchFlowPaths.includes(connId));
+}
+
+/**
+ * Net flow through the impeller (kg/s): the sum over its discharge lines.
+ * This, not any one line's flow, is what places the pump on its curve - two
+ * lines at 50 kg/s each load it exactly as one line at 100 does.
+ */
+export function pumpDischargeFlow(
+  pump: PumpLines,
+  connections: ReadonlyArray<{ id: string; massFlowRate: number }>,
+): number {
+  let total = 0;
+  for (const id of pumpDischargePaths(pump)) {
+    total += connections.find(c => c.id === id)?.massFlowRate ?? 0;
+  }
+  return total;
+}
+
 /** Head as a fraction of ratedHead at the given flow and speed. */
 export function pumpHeadFraction(massFlowRate: number, ratedFlow: number, effectiveSpeed: number): number {
   const s = effectiveSpeed;

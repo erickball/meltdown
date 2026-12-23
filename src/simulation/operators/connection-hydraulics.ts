@@ -57,7 +57,7 @@ import {
   saturatedLiquidDensity, saturatedVaporDensity, surfaceTension, saturationPressure,
   saturatedLiquidEnergy, saturatedVaporEnergy, liquidViscosity,
 } from '../water-properties';
-import { pumpHeadPressure, pumpHeadSlopeMagnitude } from './pump-curve';
+import { pumpDischargeFlow, pumpDrives, pumpHeadPressure, pumpHeadSlopeMagnitude } from './pump-curve';
 import { nodeGasVolume, twoPhaseLiquidDensity } from '../mixture-properties';
 
 // ============================================================================
@@ -1497,8 +1497,10 @@ export interface ConnectionHydraulics {
   frictionQuadReverse: number;
   frictionLinForward: number;
   frictionLinReverse: number;
-  /** Pump-curve decomposition dP_pump(ṁ) = pumpShutoff − pumpQuad·max(0,ṁ)²
-   *  for a running pump driving this connection (both 0 when none). */
+  /** Pump-curve decomposition dP_pump(Q) = pumpShutoff − pumpQuad·max(0,Q)²
+   *  for a running pump driving this connection (both 0 when none). Q is the
+   *  flow through the impeller: this line's own ṁ when the pump has one
+   *  discharge line, the sum over them when it has several. */
   pumpShutoff: number;       // Pa at current speed
   pumpQuad: number;          // Pa/(kg/s)²
   valveClosed: boolean;      // in-line valve at <1% open
@@ -1875,12 +1877,17 @@ export function computeConnectionHydraulics(
   let dP_pump = 0;
   let pumpShutoff = 0;
   let pumpQuad = 0;
+  let pumpFlow = 0;
   let runningPumpOnOutlet: {
     running: boolean; effectiveSpeed: number; ratedHead: number; ratedFlow: number;
   } | undefined;
   for (const [, pump] of state.components.pumps) {
-    if (pump.connectedFlowPath === conn.id && pump.running && pump.effectiveSpeed > 0) {
+    if (pumpDrives(pump, conn.id) && pump.running && pump.effectiveSpeed > 0) {
       runningPumpOnOutlet = pump;
+      // The curve is read at the flow through the impeller, which is what
+      // leaves by ALL of its discharge lines together.
+      pumpFlow = pump.branchFlowPaths
+        ? pumpDischargeFlow(pump, state.flowConnections) : currentFlow;
       // The head an impeller develops scales with the density of the fluid IN
       // the pump - which is the from-node of its outlet connection (pump
       // components are their own flow nodes). For forward flow this is also
@@ -1902,15 +1909,15 @@ export function computeConnectionHydraulics(
       // down to 0.03 bar, let the sea in at 466 kg/s and burst on the slam.)
       // Priced at the discharge nozzle even for momentary reverse flow: the
       // head is the pump's, not whatever leaks back through it.
-      const pumpDraw = currentFlow >= 0 ? drawComp : drawCompositionAt(
-        pumpNode, conn.fromElevation, Math.abs(currentFlow), conn.fromPhaseTolerance, conn.fromOpeningHeight);
+      const pumpDraw = currentFlow >= 0 && pumpFlow === currentFlow ? drawComp : drawCompositionAt(
+        pumpNode, conn.fromElevation, Math.abs(pumpFlow), conn.fromPhaseTolerance, conn.fromOpeningHeight);
       const pumpRho = pumpDraw.rho;
 
       // Head from the pump curve: falls off with flow, zero at runout - and
       // the whole curve scales down with what the suction can supply
       // (cavitation, vapor in the pump: see pumpHeadFactor)
       const headFactor = pumpHeadFactor(pump, pumpNode, pumpRho);
-      dP_pump = pumpHeadPressure(pump, currentFlow, pumpRho) * headFactor;
+      dP_pump = pumpHeadPressure(pump, pumpFlow, pumpRho) * headFactor;
 
       // Decomposition for implicit momentum: the affinity-law curve is
       // dP(ṁ) = 1.25·s²·ρgH − 0.25·ρgH/Q_r²·max(0,ṁ)², i.e. a constant
@@ -1977,7 +1984,7 @@ export function computeConnectionHydraulics(
   let pumpOnOutlet: { running: boolean; effectiveSpeed: number } | undefined;
   let pumpOnInlet: { running: boolean; effectiveSpeed: number } | undefined;
   for (const [pumpId, pump] of state.components.pumps) {
-    if (pump.connectedFlowPath === conn.id) {
+    if (pumpDrives(pump, conn.id)) {
       pumpOnOutlet = pump;
     }
     if (conn.toNodeId === pumpId) {
@@ -2028,7 +2035,7 @@ export function computeConnectionHydraulics(
   let resistanceSlope = dirFactor * (
     2 * formQuad * Math.abs(currentFlow) + wallFriction.slope);
   if (runningPumpOnOutlet) {
-    resistanceSlope += pumpHeadSlopeMagnitude(runningPumpOnOutlet, currentFlow, rho_flow);
+    resistanceSlope += pumpHeadSlopeMagnitude(runningPumpOnOutlet, pumpFlow, rho_flow);
   }
 
   const checkValve = findCheckValveForConnection(state, conn.id);

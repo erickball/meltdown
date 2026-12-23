@@ -1632,8 +1632,11 @@ export interface ControllerState {
    *  the plant sees ever jumps. Undefined until the first step (then the
    *  command). Not used by rod controllers. */
   actual?: number;
-  /** previous feedforward measurement (velocity-form feedforward) */
+  /** previous feedforward measurement (feedforward acts on its change) */
   lastFeedforward?: number;
+  /** integral part of the command (output units); undefined until the first
+   *  automatic scan and while in manual */
+  integral?: number;
   /** auxiliary memory (rod controller: previous reactor power for the
    *  withdrawal-inhibit period estimate) */
   lastAux?: number;
@@ -1665,6 +1668,12 @@ export interface PumpState {
   ratedFlow: number;                // kg/s - flow at rated conditions
   efficiency: number;               // 0-1 - pump efficiency for work calculation
   connectedFlowPath: string;        // Flow connection ID this pump drives
+  /**
+   * Further discharge lines off the same outlet. The impeller drives every
+   * line leaving it with one head, set by their COMBINED flow (see
+   * pumpDischargeFlow). Absent when the pump has a single discharge line.
+   */
+  branchFlowPaths?: string[];
   rampUpTime: number;               // seconds - time to reach full speed from stopped
   coastDownTime: number;            // seconds - time to coast to stop when tripped
   npshRequired: number;             // m - NPSH required by pump (NPSHr)

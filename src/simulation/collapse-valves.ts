@@ -313,9 +313,18 @@ function repointConnection(state: SimulationState, oldId: string, newId: string)
   // Recorded as well as re-pointed: the views are built from the design, which
   // still has a line for the run that is gone, so they ask by the old id.
   if (!state.collapsedConnections) state.collapsedConnections = new Map();
+  // Two valves in series fold one after the other, so the seat an earlier run
+  // was pointed at can itself be the one going now. Those move on with it: an
+  // entry always names a connection that exists.
+  for (const [from, to] of state.collapsedConnections) {
+    if (to === oldId) state.collapsedConnections.set(from, newId);
+  }
   state.collapsedConnections.set(oldId, newId);
   for (const pump of state.components.pumps.values()) {
     if (pump.connectedFlowPath === oldId) pump.connectedFlowPath = newId;
+    if (pump.branchFlowPaths?.includes(oldId)) {
+      pump.branchFlowPaths = pump.branchFlowPaths.map(id => id === oldId ? newId : id);
+    }
   }
   for (const valve of state.components.valves.values()) {
     if (valve.connectedFlowPath === oldId) valve.connectedFlowPath = newId;

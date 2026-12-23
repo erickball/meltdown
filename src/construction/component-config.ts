@@ -789,6 +789,10 @@ export const componentDefinitions: Record<string, {
         { value: 'left-right', label: 'Inlet Left → Exhaust Right' },
         { value: 'right-left', label: 'Inlet Right → Exhaust Left' }
       ]},
+      { name: 'generatorEnd', type: 'select', label: 'Generator Coupled To', default: 'exhaust', options: [
+        { value: 'exhaust', label: 'Exhaust end' },
+        { value: 'inlet', label: 'Steam inlet end' }
+      ], help: 'Which end of the turbine shaft the generator is drawn at. It changes only the drawing. Pick the inlet end when the exhaust duct or the condenser stands straight beyond the exhaust, where the generator would be in its way.' },
       { name: 'stages', type: 'number', label: 'Number of Stages', default: 3, min: 1, max: 5, step: 1 },
       { name: 'ratedPower', type: 'number', label: 'Rated Power', default: 1000, min: 100, max: 2000, step: 100, unit: 'MW' },
       { name: 'inletPressure', type: 'number', label: 'Inlet Pressure', default: 60, min: 10, max: 250, step: 5, unit: 'bar', help: 'Steam supply (throttle) pressure the machine is built for - sets the rated steam flow and the design point below. The casing itself starts at exhaust pressure (a machine before steam admission holds condenser-side steam, not live steam). After a simulation has run, this shows the CURRENT casing condition (it becomes the restart condition if you edit the turbine).' },

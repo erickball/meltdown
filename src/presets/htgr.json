@@ -315,11 +315,11 @@
         "type": "turbine-generator",
         "label": "Turbine-Generator",
         "position": {
-          "x": 75,
+          "x": 84,
           "y": 75
         },
         "rotation": 0,
-        "elevation": 0,
+        "elevation": 9,
         "width": 15,
         "height": 4,
         "orientation": "left-right",
@@ -375,11 +375,11 @@
         "type": "condenser",
         "label": "Condenser",
         "position": {
-          "x": 90,
+          "x": 88.5,
           "y": 75
         },
         "rotation": 0,
-        "elevation": 3,
+        "elevation": 1,
         "width": 8,
         "height": 6,
         "pressureRating": 2,
@@ -424,11 +424,11 @@
         "type": "pump",
         "label": "Condensate Pump",
         "position": {
-          "x": 96,
-          "y": 82
+          "x": 88.5,
+          "y": 83
         },
         "rotation": 0,
-        "elevation": 0,
+        "elevation": -2,
         "diameter": 0.4,
         "running": true,
         "speed": 0.65,
@@ -471,7 +471,7 @@
         "type": "pump",
         "label": "Feedwater Pump",
         "position": {
-          "x": 84,
+          "x": 80,
           "y": 86
         },
         "rotation": 0,
@@ -722,7 +722,7 @@
         "type": "pipe",
         "label": "Pipe: Turbine-Generator to Condenser",
         "position": {
-          "x": 82.5,
+          "x": 88.5,
           "y": 75
         },
         "rotation": 0,
@@ -755,12 +755,12 @@
           "quality": 0.9,
           "flowRate": 0
         },
-        "elevation": 0,
+        "elevation": 8.5,
         "endPosition": {
-          "x": 86,
+          "x": 88.5,
           "y": 75
         },
-        "endElevation": 8,
+        "endElevation": 7,
         "nqa1": true
       }
     ],
@@ -771,10 +771,10 @@
         "type": "pipe",
         "label": "Pipe: Condenser to Condensate Pump",
         "position": {
-          "x": 92.6,
-          "y": 78.04
+          "x": 88.5,
+          "y": 79.5
         },
-        "rotation": 0.8621700546672251,
+        "rotation": 1.5707963267948966,
         "diameter": 0.564,
         "thickness": 0.01,
         "length": 5.76,
@@ -804,12 +804,12 @@
           "quality": 0,
           "flowRate": 0
         },
-        "elevation": 3.1,
+        "elevation": 1.1,
         "endPosition": {
-          "x": 95.77,
-          "y": 81.73
+          "x": 88.5,
+          "y": 82.5
         },
-        "endElevation": 0,
+        "endElevation": -2,
         "nqa1": true
       }
     ]
@@ -904,7 +904,7 @@
       "toComponentId": "condenser-1",
       "toPortId": "condenser-1-inlet",
       "fromElevation": 1,
-      "toElevation": 5
+      "toElevation": 6
     },
     {
       "fromComponentId": "condenser-1",

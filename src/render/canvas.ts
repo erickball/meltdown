@@ -16,9 +16,10 @@ import { flowPhaseAt } from '../simulation/operators/connection-hydraulics';
 import { PipeContentsTracker } from './display-flow';
 import { getComponentSize, getDefaultComponentSize } from './component-size';
 import { GridView, PortHit, RunEnds } from './grid-view';
+import { exhaustNecks } from './scene3d/exhaust';
 import { PipeOrientation, oppositeOrientation, PlanRect, PortAnchor, componentFootprint, footprintRect, isGroundLayerComponent, pipeRoute, crossVesselJoint, sideVector } from './grid-geometry';
 import { Point3, RunVertex, PieceEnds, liftRoute, slopeRoute, ductContinuation, drawPipeRun, runPieces, splitAtDepths, screenMidpoint } from './pipe-run-3d';
-import { connectionDrawElevation } from '../types';
+import { connectionDrawElevation, generatorSide } from '../types';
 import { steamPartialPressurePa } from '../simulation/resume';
 import { nodeGasVolume } from '../simulation/mixture-properties';
 import { drawFires, collectCladdingFires } from './fire-fx';
@@ -2355,12 +2356,11 @@ export class PlantCanvas {
               y: switchyardProj.pos.y
             };
 
-            // Generator circle position (at exhaust end of turbine)
+            // Generator circle position (beyond the end of the turbine it is coupled to)
             const tgW = tg.width;
             const tgH = tg.height;
             const genR = tgH / 3;
-            const isLeftRight = tg.orientation !== 'right-left';
-            const genLocalX = isLeftRight ? (tgW / 2 + genR) : (-tgW / 2 - genR);
+            const genLocalX = generatorSide(tg) * (tgW / 2 + genR);
 
             // Transform to world coords
             const cos = Math.cos(tg.rotation);
@@ -3108,7 +3108,10 @@ export class PlantCanvas {
     const pieces: PipePiece[] = [];
     this.perspectiveRuns = [];
     this.selectedRunNozzles = [];
+    // An exhaust neck is lost between the turbine and the condenser right under it (the grid gives it no route either)
+    const necks = exhaustNecks(this.plantState).runs;
     for (const connection of this.plantState.connections) {
+      if (necks.has(connection)) continue;
       const fromComponent = this.plantState.components.get(connection.fromComponentId);
       const toComponent = this.plantState.components.get(connection.toComponentId);
       if (!fromComponent || !toComponent) continue;

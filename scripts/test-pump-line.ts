@@ -22,6 +22,7 @@ import {
   pumpPortRole,
 } from '../src/construction/connection-orientation';
 import { createSimulationFromPlant } from '../src/simulation';
+import { computeConnectionHydraulics } from '../src/simulation/operators/connection-hydraulics';
 import { saturationPressure } from '../src/simulation/water-properties';
 import type { PlantComponent, PlantState, Connection } from '../src/types';
 
@@ -130,6 +131,86 @@ test('once oriented, the pump moves water from its inlet tank to its outlet tank
   assert(Math.abs(moved - lost) < 0.05 * moved, `water conserved between the tanks (moved ${moved.toFixed(1)}, lost ${lost.toFixed(1)})`);
   const pumpState = state.components.pumps.get('pum')!;
   assert(pumpState.connectedFlowPath === 'flow-pum-dst', `head drives the discharge line, got ${pumpState.connectedFlowPath}`);
+});
+
+// ---------------------------------------------------------------------------
+// 2b. Several discharge lines off one outlet
+// ---------------------------------------------------------------------------
+
+/** One pump feeding tanks a and b, which stand at different heights. */
+function forkedPlant(liftB: number, areaB = 0.005): { components: Array<[string, PlantComponent]>; connections: Connection[] } {
+  const b = tank('b', 20, 0.3, 300);
+  (b[1] as unknown as { elevation: number }).elevation = liftB;
+  // The casing starts at the tanks' temperature: flushing a hot one shrinks its
+  // water, and the lines are then out of balance for as long as that lasts.
+  const p = pump('pum', 10);
+  (p[1] as unknown as { fluid: unknown }).fluid =
+    { temperature: 300, pressure: 1.5e5, phase: 'liquid', quality: 0, flowRate: 0 };
+  const line = (to: string, flowArea: number, dz: number) => ({
+    fromComponentId: 'pum', fromPortId: 'pum-outlet', toComponentId: to, toPortId: `${to}-bottom`,
+    fromElevation: 0.4, toElevation: 0, flowArea, length: 10 + dz, resistanceCoeff: 5,
+  }) as Connection;
+  return {
+    components: [tank('src', 0, 0.9, 300), p, tank('a', 20, 0.3, 300), b],
+    connections: [
+      { fromComponentId: 'src', fromPortId: 'src-bottom', toComponentId: 'pum', toPortId: 'pum-inlet',
+        fromElevation: 0, toElevation: 0, flowArea: 0.05, length: 10 } as Connection,
+      line('a', 0.005, 0), line('b', areaB, liftB),
+    ],
+  };
+}
+const flowOn = (s: ReturnType<typeof run>, id: string) => s.flowConnections.find(c => c.id === id)!.massFlowRate;
+
+test('a pump drives all its discharge lines, with one head set by their total flow', () => {
+  const { components, connections } = forkedPlant(0);
+  const state = run(buildSim(components, connections), 10, 0.02);
+  const a = flowOn(state, 'flow-pum-a');
+  const b = flowOn(state, 'flow-pum-b');
+  assert(a > 10 && Math.abs(a - b) < 0.01 * a, `identical lines share the flow: ${a.toFixed(2)} / ${b.toFixed(2)} kg/s`);
+  // Curve at the total: H = 20 (1.25 - 0.25 (Q/50)^2)
+  const conn = state.flowConnections.find(c => c.id === 'flow-pum-a')!;
+  const h = computeConnectionHydraulics(state, conn, state.flowNodes.get('pum')!, state.flowNodes.get('a')!);
+  const head = h.dP_pump / (h.rho_flow * 9.81);
+  const expected = 20 * (1.25 - 0.25 * ((a + b) / 50) ** 2);
+  assert(Math.abs(head - expected) < 0.01 * expected, `head ${head.toFixed(2)} m, curve at total flow gives ${expected.toFixed(2)} m`);
+  // ... and the solved flow is in balance with that head
+  const residual = h.dP_driving + h.dP_friction;
+  assert(Math.abs(residual) < 0.02 * h.dP_pump, `line in balance: residual ${residual.toFixed(0)} Pa of ${h.dP_pump.toFixed(0)} Pa`);
+});
+
+test('the higher of two tanks on one pump fills rather than draining into the lower', () => {
+  const { components, connections } = forkedPlant(8);
+  const sim = buildSim(components, connections);
+  const b0 = nodeMass(sim.state, 'b');
+  const state = run(sim, 10, 0.02);
+  const a = flowOn(state, 'flow-pum-a');
+  const b = flowOn(state, 'flow-pum-b');
+  assert(b > 1 && b < a, `both lines forward, the lifted one less: ${a.toFixed(2)} / ${b.toFixed(2)} kg/s`);
+  assert(nodeMass(state, 'b') > b0, 'the higher tank gains water');
+});
+
+test('the split does not depend on the time step or on which line was drawn first', () => {
+  const at = (dt: number, flip: boolean) => {
+    const { components, connections } = forkedPlant(5, 0.003);
+    if (flip) connections.push(connections.splice(1, 1)[0]);
+    const s = run(buildSim(components, connections), 10, dt);
+    return [flowOn(s, 'flow-pum-a'), flowOn(s, 'flow-pum-b')];
+  };
+  const ref = at(0.005, false);
+  for (const [dt, flip] of [[0.1, false], [0.02, true]] as const) {
+    const got = at(dt, flip);
+    got.forEach((w, i) => assert(Math.abs(w - ref[i]) < 0.01 * ref[0],
+      `dt=${dt}${flip ? ', other line first' : ''}: line ${i} ${w.toFixed(3)} vs ${ref[i].toFixed(3)} kg/s`));
+  }
+});
+
+test('a discharge check guards every line of a stopped pump', () => {
+  const { components, connections } = forkedPlant(8);
+  const p = components.find(([id]) => id === 'pum')![1] as unknown as { running: boolean; speed: number; dischargeCheck: boolean };
+  p.running = false; p.speed = 0; p.dischargeCheck = true;
+  const state = run(buildSim(components, connections), 5, 0.02);
+  const b = flowOn(state, 'flow-pum-b');
+  assert(b > -0.01, `the higher tank does not drain back: ${b.toFixed(3)} kg/s`);
 });
 
 // ---------------------------------------------------------------------------

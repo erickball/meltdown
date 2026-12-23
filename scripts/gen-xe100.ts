@@ -24,24 +24,35 @@
  *    pressure vessel.
  *  - A steam and a feedwater isolation valve on each bundle, joining outboard
  *    common main-steam and feedwater pipes; the MSSV/dump on the steam pipe.
- *  - Feedwater-heater extraction bled from the TURBINE (an extraction port),
- *    not from the SG bundles or the main steam line.
+ *  - A regenerative feed train: LP heater, deaerator and HP heater, each on
+ *    its own turbine extraction, with the heater drains cascading backwards
+ *    down the train. Two feed pumps in parallel under the elevated deaerator.
+ *  - Spring safety valves on each steam line inboard of its isolation valve,
+ *    venting outdoors, set above the turbine bypass that dumps to the
+ *    condenser.
  *
  * The comments below explain the design point, each component, each
  * connection and the control philosophy, including the tuning history that
  * produced the numbers.
  *
- * Run: npx tsx scripts/gen-xe100.ts
+ * Run: npx tsx scripts/gen-xe100.ts [outDir]
+ *
+ * outDir defaults to src/presets. The five files there are this script's
+ * output and nothing else: change the plant HERE and re-run, never by editing
+ * the JSON, or the next run silently undoes the edit.
+ * scripts/test-xe100-generator.ts fails when the two disagree.
  */
 
 import * as fs from 'fs';
 import * as path from 'path';
 import { fileURLToPath } from 'url';
 import { heatExchangerPorts } from '../src/construction/construction-manager';
-import { designWallThickness, crossVesselWalls, buildingRatingForWall } from '../src/simulation/wall-sizing';
+import { designWallThickness, crossVesselWalls, buildingWalls } from '../src/simulation/wall-sizing';
 import { reactorBarrelExtent } from '../src/reactor-geometry';
+import { valveVisualHeight } from '../src/types';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
+const OUT_DIR = process.argv[2] ?? path.join(HERE, '..', 'src', 'presets');
 
 // ---------------------------------------------------------------------------
 // Design point
@@ -62,11 +73,25 @@ const T_STEAM = 838;            // K (565 C) main steam
 const T_FEED = 473;             // K (200 C) feedwater
 const P_COND = 7000;            // Pa
 const FEED_FLOW = 77;           // kg/s - design feedwater = design steam flow
+// Feedwater is heated in three steps, each by steam bled from the turbine at
+// the lowest pressure that will do the job, so the steam does as much work as
+// it can first. Bleed flows are the design heat balance of the train:
+//   LP heater   63 kg/s of condensate 39 ->  95 C, 15 MW
+//   deaerator   mixes to saturation at 6 bar, 159 C
+//   HP heater   77 kg/s of feed 162 -> 200 C, 13 MW
 const P_EXTRACTION = 25e5;      // Pa - HP heater bleed point in the turbine
-// A single HP heater lifting 77 kg/s of feed from condensate temperature to
-// 200 C needs ~53 MW = ~25 kg/s of extraction steam - a THIRD of the steam
-// flow, which is what doing five heaters' work in one costs.
-const EXTRACTION_FLOW = 25;     // kg/s - what ~53 MW of heater duty costs
+const P_EXTRACTION_DA = 6.5e5;  // Pa - deaerator bleed
+const P_EXTRACTION_LP = 1.2e5;  // Pa - LP heater bleed
+const EXTRACTION_FLOW = 6.2;    // kg/s - HP heater
+const EXTRACTION_FLOW_DA = 7.6; // kg/s - deaerator
+const EXTRACTION_FLOW_LP = 7.1; // kg/s - LP heater
+const HOTWELL_MAKEUP_LEVEL = 0.6;   // m - the hotwell rides at about 1 m
+const P_DEAERATOR = 6e5;        // Pa - the DA bleed less its line loss
+const T_DEAERATOR = 432;        // K - saturation at P_DEAERATOR
+const T_LP_HEATER = 368;        // K - condensate leaving the LP heater
+// What the condensate pump moves: the feed, less what the deaerator collects
+// from its own bleed and from the HP heater's drain
+const CONDENSATE_FLOW = FEED_FLOW - EXTRACTION_FLOW - EXTRACTION_FLOW_DA;   // 63.2
 
 // Trace steam pressure in the helium spaces. `fluid.pressure` on a gas node is
 // the STEAM partial pressure; the helium is added on top of it from
@@ -165,10 +190,10 @@ if (!(DUCT_CENTERLINE < CORE_BOTTOM_ABS && DUCT_CENTERLINE > RPV_LIFT)) {
 // the SG building's x 52.7-66.7, and both run y 67-89. A building's width is its
 // CLEAR width and its wall stands outside it, so two halls that share a wall
 // are set that wall's thickness apart: their two walls then stand in the same
-// place, and neither is inside the other's room. The checked-in presets keep
-// a 4 bar rating, which sizes the reactor building's wall at 2.67 m and the SG
-// building's at 2.23 m; the gap is the thicker, and 3 cm so that its outer
-// face is not in the plane of the next room's inner one.
+// place, and neither is inside the other's room. P_BUILDING_BAR makes the
+// reactor building's wall 2.67 m and the SG building's 2.23 m; the gap is the
+// thicker, and 3 cm so that its outer face is not in the plane of the next
+// room's inner one.
 // ---------------------------------------------------------------------------
 const SHARED_WALL = 2.7;
 const RX_BLDG = {
@@ -193,6 +218,15 @@ if (!(RPV_OUTER_FACE < RX_EAST_FACE && SG_OUTER_FACE > SG_WEST_FACE)) {
   throw new Error('the cross-vessel must pass through the shared wall');
 }
 
+// The turbine hall. The machine stands on a deck over its own condenser, so
+// the exhaust drops straight down into it, and the condensate pump stands in a
+// pit: the hotwell is at saturation, and the height of the water over the pump
+// is all that keeps it from cavitating.
+const TURBINE_DECK = 7;
+const CONDENSER_BASE = 1;
+const COND_PUMP_PIT = -2;
+const STEAM_LINE_END = { x: 72.5, y: 72, elevation: TURBINE_DECK + 1.3 };   // at the stop valve
+
 const components: Array<[string, any]> = [];
 const connections: any[] = [];
 
@@ -200,9 +234,10 @@ function add(id: string, obj: Record<string, unknown>) {
   components.push([id, Object.assign({ id }, obj)]);
 }
 
-function ports(list: Array<[string, number, number, string?]>) {
-  return list.map(([id, x, y, direction]) => ({
-    id, position: { x, y }, direction: direction || 'both',
+// planSide: the side of the component the nozzle is on in plan (grid view)
+function ports(list: Array<[string, number, number, string?, string?]>) {
+  return list.map(([id, x, y, direction, planSide]) => ({
+    id, position: { x, y }, direction: direction || 'both', ...(planSide ? { planSide } : {}),
   }));
 }
 
@@ -224,17 +259,17 @@ function heFluid(T: number) {
 // A building's `fluid.pressure` is the TOTAL (the factory subtracts the air
 // partials to get the steam partial) - the one component with that
 // convention.
-// A shield structure's thickness is set by what it has to stop, not by what
-// it has to hold, so the thickness is the input here and the rating is
-// derived from it - the same direction the dialog now works in. It used to be
-// a flat 4 bar regardless of the wall, which could overstate a thin-walled
-// hall and understate a thick-walled one.
+// Both halls are built to hold P_BUILDING_BAR, and the wall follows from that:
+// 2.67 m of reinforced concrete for the reactor building, 2.23 m for the SG
+// building. A flat wall carries pressure in bending, so a square hall this
+// size needs far more concrete to hold 4 bar than a cylinder would.
+const P_BUILDING_BAR = 4;
 function building(id: string, label: string, b: { x: number; y: number; width: number; length: number; height: number; floors?: number[]; floorThickness?: number[] },
                   portList: Array<[string, number, number, string?]>) {
-  const wallThickness = 1.2;
   const steelFraction = 0.05;
   const spec = { shape: 'rectangle', width: b.width, length: b.length, height: b.height,
                  steelFraction, steelForm: 'rebar' as const, nqa1: true, label };
+  const wallThickness = buildingWalls(spec, P_BUILDING_BAR).wall;
   add(id, {
     type: 'building', label,
     position: { x: b.x, y: b.y }, rotation: 0, elevation: 0,
@@ -245,7 +280,7 @@ function building(id: string, label: string, b: { x: number; y: number; width: n
     // against the current wall model, so its thickness and rating are
     // checked against each other instead of being taken on trust.
     wallThickness, steelFraction, steelForm: 'rebar',
-    pressureRating: +buildingRatingForWall(spec, wallThickness).toFixed(2),
+    pressureRating: P_BUILDING_BAR,
     fillLevel: 0,
     ports: ports(portList),
     fluid: { temperature: 300, pressure: 101325, phase: 'vapor', quality: 1, flowRate: 0 },
@@ -260,7 +295,7 @@ building('bui-rx', 'Reactor Building', RX_BLDG, [
 ]);
 building('bui-sg', 'Steam Generator Building', SG_BLDG, [
   ['bui-sg-west', -SG_BLDG.width / 2, 0],
-  ['bui-sg-vent-1', SG_X - SG_BLDG.x, -SG_BLDG.length / 2],  // primary safety valve discharge
+  ['bui-sg-vent-1', +(SG_X - SG_BLDG.x).toFixed(2), -SG_BLDG.length / 2],  // primary safety valve discharge
 ]);
 
 // ---------------------------------------------------------------------------
@@ -548,7 +583,7 @@ function pipe(id: string, label: string,
 // 77 kg/s, a comfortable inventory for the throughput. Stainless for the
 // same creep reason as the valves on it (see val-msv-1).
 pipe('pipe-ms-1', 'Main Steam Line',
-  { x: 64.5, y: 72, elevation: STEAM_OUTLET_ABS }, { x: 72.5, y: 72, elevation: 5 },
+  { x: 64.5, y: 72, elevation: STEAM_OUTLET_ABS }, { x: STEAM_LINE_END.x, y: STEAM_LINE_END.y, elevation: STEAM_LINE_END.elevation },
   0.35, { temperature: T_STEAM, pressure: P_STEAM, phase: 'vapor', quality: 1, flowRate: 0 },
   { material: 'stainless-304' });
 
@@ -566,7 +601,7 @@ add('val-tsv-1', {
   type: 'valve', label: 'Turbine Stop Valve',
   valveType: 'gate',
   material: 'stainless-304',
-  position: { x: 74.5, y: 72 }, rotation: 0, elevation: 4,
+  position: { x: 74.5, y: 72 }, rotation: 0, elevation: TURBINE_DECK + 0.3,
   diameter: 0.3, opening: 1, volume: 0.2,
   ports: ports([['val-tsv-1-in', -0.1, 0, 'in'], ['val-tsv-1-out', 0.1, 0, 'out']]),
   fluid: { temperature: T_STEAM, pressure: P_STEAM, phase: 'vapor', quality: 1, flowRate: 0 },
@@ -594,7 +629,7 @@ add('val-tsv-1', {
 // on the turbine it measured ~52 kg/s against ~75 kg/s of generation and a
 // full-load trip compressed the boiler past 200 bar in fifteen seconds.
 add('val-msv-1', {
-  type: 'valve', label: 'Steam Dump / MSSV',
+  type: 'valve', label: 'Turbine Bypass (Steam Dump)',
   valveType: 'relief',
   // Stainless 304H, not the low-alloy default. This body sits on the
   // superheated main steam header, and SA-533B "loses strength fast above
@@ -605,13 +640,41 @@ add('val-msv-1', {
   // superheater-outlet valves are alloy or austenitic for exactly this
   // reason.
   material: 'stainless-304',
-  position: { x: 70, y: 66 }, rotation: 0, elevation: 12,
+  // Due south of the tee off the steam line, its centreline at the line's own
+  // height: a straight level run in from the north, and out to the east, round
+  // the turbine deck to the condenser's south face
+  position: { x: STEAM_LINE_END.x, y: STEAM_LINE_END.y - 5 }, rotation: 0,
+  elevation: STEAM_LINE_END.elevation - valveVisualHeight({ diameter: 0.12 }) / 2,
   diameter: 0.12, opening: 0, volume: 0.1,
   pressureRating: 250, setpoint: 175e5, blowdown: 0.03,
-  ports: ports([['val-msv-1-in', -0.1, 0, 'in'], ['val-msv-1-out', 0.1, 0, 'out']]),
+  ports: ports([['val-msv-1-in', -0.1, 0, 'in', 'N'], ['val-msv-1-out', 0.1, 0, 'out']]),
   fluid: { temperature: T_STEAM, pressure: P_STEAM, phase: 'vapor', quality: 1, flowRate: 0 },
   nqa1: false,
 });
+
+// ---------------------------------------------------------------------------
+// Main steam safety valves: one per bundle, inboard of its isolation valve
+// ---------------------------------------------------------------------------
+// The bypass hangs on the common header, so shutting the isolation valves
+// leaves the boiler with no relief at all. The code safety valves therefore
+// stand between the generator and the isolation valve, where nothing can shut
+// them off, and blow outdoors through the roof, needing neither the condenser
+// nor its vacuum. Set 10 bar above the bypass: a turbine trip should go to
+// the condenser and keep its water, and only a boiler the bypass cannot serve
+// should lift these. Each line passes about half of rated steam flow choked.
+const MSSV_STACK = SG_BLDG.height + 5;   // m above grade, clear of the roof
+for (const [n, x] of [[1, 57], [2, 64.5]] as const) {
+  add(`val-mssv-${n}`, {
+    type: 'valve', label: `Main Steam Safety Valve ${n}`,
+    valveType: 'relief', material: 'stainless-304',
+    position: { x, y: 70 }, rotation: 0, elevation: STEAM_OUTLET_ABS,
+    diameter: 0.12, opening: 0, volume: 0.1,
+    pressureRating: 250, setpoint: 185e5, blowdown: 0.03,
+    ports: ports([[`val-mssv-${n}-in`, -0.1, 0, 'in'], [`val-mssv-${n}-out`, 0.1, 0, 'out']]),
+    fluid: { temperature: T_STEAM, pressure: P_STEAM, phase: 'vapor', quality: 1, flowRate: 0 },
+    nqa1: true, containedBy: 'bui-sg',
+  });
+}
 
 // ---------------------------------------------------------------------------
 // Primary safety valve: SG vessel head -> SG building
@@ -793,17 +856,17 @@ add('val-rccs-vb-1', {
 // ---------------------------------------------------------------------------
 // Secondary: turbine (with an extraction port), condenser, pumps, heater
 // ---------------------------------------------------------------------------
-// The turbine carries an extraction port, which makes it a two-stage
+// The turbine carries three extraction ports, which make it a four-stage
 // machine: the header enters the first stage (the factory's
 // `turbine-1-extraction-1` node, seeded at the 25 bar design interstage
-// pressure and holding a second of rated flow), a fixed nozzle row sized
-// for the design through-flow drops it to the exhaust node, and the heater
-// bleed leaves the first stage sideways through the extraction port - so
-// the extraction line comes off the turbine, at the stage's own outlet
-// state, and its pressure droops with load as a real one does.
+// pressure and holding a second of rated flow), and each stage discharges
+// through a fixed nozzle row, sized for its design through-flow, into the
+// next and the last into the exhaust. A bleed leaves its stage sideways
+// through the port, at that stage's own outlet state, and its pressure droops
+// with load as a real one does.
 add('turbine-1', {
   type: 'turbine-generator', label: 'Turbine-Generator',
-  position: { x: 78, y: 74 }, rotation: 0, elevation: 0,
+  position: { x: 78, y: 74 }, rotation: 0, elevation: TURBINE_DECK,
   width: 10, height: 3, orientation: 'left-right', stages: 1,
   running: true, power: 0,
   ratedPower: 80e6, ratedSteamFlow: 77, efficiency: 0.87,
@@ -821,11 +884,17 @@ add('turbine-1', {
   //    ~15 MW of surplus duty that climbed the boiler 30 bar/s, reversed the
   //    feed dP, and lit a draw-starvation spiral.
   governorValve: 0.25, generatorEfficiency: 0.98,
-  extractionPorts: [{ id: 'extraction-1', pressure: P_EXTRACTION }],
+  extractionPorts: [
+    { id: 'extraction-1', pressure: P_EXTRACTION },
+    { id: 'extraction-2', pressure: P_EXTRACTION_DA },
+    { id: 'extraction-3', pressure: P_EXTRACTION_LP },
+  ],
   ports: ports([
     ['inlet', -5, 0, 'in'],
     ['extraction-1', -2.5, 1.5, 'out'],
-    ['outlet', 5, 0, 'out'],
+    ['extraction-2', 0, 1.5, 'out'],
+    ['extraction-3', 2.5, 1.5, 'out'],
+    ['outlet', 4, 0, 'out'],            // over the condenser
   ]),
   // EXHAUST conditions, not main-steam: this seeds the turbine's exhaust
   // node, which sits DOWNSTREAM of the governor and the stage nozzles - it
@@ -842,20 +911,27 @@ add('turbine-1', {
 
 add('condenser-1', {
   type: 'condenser', label: 'Condenser',
-  position: { x: 78, y: 88 }, rotation: 0, elevation: 3,
+  position: { x: 81, y: 74 }, rotation: 0, elevation: CONDENSER_BASE,
   width: 6, height: 4,
   coolingWaterTemp: 293, coolingWaterFlow: 12000, coolingCapacity: 200e6,
   fillLevel: 0.25,
-  ports: ports([['condenser-1-inlet', 0, -2], ['condenser-1-bottom', 0, 2]]),
+  ports: ports([
+    ['condenser-1-inlet', 0, -2],                    // turbine exhaust
+    ['condenser-1-bottom', 0, 2],                    // hotwell
+    ['condenser-1-dump', -1, 0, 'both', 'S'],        // turbine bypass
+    ['condenser-1-drain', 3, 0, 'both', 'E'],        // LP heater drain
+    ['condenser-1-makeup', 3, 1, 'both', 'E'],
+  ]),
   fluid: { temperature: 312, pressure: P_COND, phase: 'two-phase', quality: 0.5, flowRate: 0 },
   nqa1: false,
 });
 
 add('cond-pump-1', {
   type: 'pump', label: 'Condensate Pump',
-  position: { x: 72, y: 93 }, rotation: 0, elevation: 0,
+  position: { x: 80, y: 82 }, rotation: 0, elevation: COND_PUMP_PIT,
   diameter: 0.4, running: true, speed: 1,
-  ratedFlow: 80, ratedHead: 200, orientation: 'right-left',
+  // Head for the deaerator: 6 bar, 19 m up, plus the level control valve
+  ratedFlow: 80, ratedHead: 200, orientation: 'left-right',
   // The suction run from the hotwell and the discharge header to the feed
   // pump - 0.4 m bore, ~30 m of it. The rating-derived default is 0.32 m3,
   // which is the bare casing and nothing else, and on a station blackout
@@ -863,7 +939,7 @@ add('cond-pump-1', {
   // kg/s, turned over its whole inventory every step, and collapsed the
   // timestep to the floor. Real condensate piping absorbs that.
   volume: 4,
-  ports: ports([['cond-pump-1-inlet', 0.3, 0, 'in'], ['cond-pump-1-outlet', -0.3, 0, 'out']]),
+  ports: ports([['cond-pump-1-inlet', -0.3, 0, 'in'], ['cond-pump-1-outlet', 0.3, 0, 'out']]),
   fluid: { temperature: 312, pressure: P_COND, phase: 'liquid', quality: 0, flowRate: 0 },
   nqa1: false, pressureRating: 40,
 });
@@ -878,22 +954,141 @@ add('cond-pump-1', {
 add('val-cpcv-1', {
   type: 'valve', label: 'Condensate Pump Discharge Check',
   valveType: 'check',
-  position: { x: 69, y: 93 }, rotation: 0, elevation: 0,
+  position: { x: 81.5, y: 88 }, rotation: 0, elevation: 0,
   diameter: 0.25, opening: 1, crackingPressure: 10000, volume: 0.3,
-  ports: ports([['val-cpcv-1-in', 0.1, 0, 'in'], ['val-cpcv-1-out', -0.1, 0, 'out']]),
+  ports: ports([['val-cpcv-1-in', -0.1, 0, 'in'], ['val-cpcv-1-out', 0.1, 0, 'out']]),
   fluid: { temperature: 312, pressure: 2e6, phase: 'liquid', quality: 0, flowRate: 0 },
   nqa1: false, pressureRating: 40,
 });
 
-add('fw-pump-1', {
-  type: 'pump', label: 'Feedwater Pump',
-  position: { x: 66, y: 93 }, rotation: 0, elevation: 0,
-  // 0.665 when initializing at the design point: the pump must hold the TOP
-  // of the feed-train ladder, ~188 bar (boiler 165 + bundle orifices ~20 +
-  // piping), at 77 kg/s: 1.25 s^2 = 0.3194 + 0.25 (77/80)^2. Matching the
-  // boiler pressure instead (0.64) starves the ladder; 0.68 over-delivers
-  // 10 kg/s and packs the boiler off its point. From there ctl-fw-1 drives
-  // the speed.
+// A vertical U-tube feedwater heater: feed in the tubes, bleed steam
+// condensing on the shell, its drain pool level-controlled at the bottom.
+// Both tube nozzles are on the one header under the tube sheet.
+const FWH_HEIGHT = 7;
+const FWH_LEVEL = 2;   // m of drain pool the level controllers hold
+function feedwaterHeater(id: string, label: string, x: number, y: number, o: {
+  tubeCount: number; tubeRating: number; shellRating: number;
+  tube: { temperature: number; pressure: number };
+  shell: { temperature: number; pressure: number; quality: number };
+}) {
+  const tubePorts = heatExchangerPorts({
+    id, isVertical: true, hxType: 'utube',
+    shellDiameter: 1.8, shellLength: FWH_HEIGHT, plenumLength: 0.5, bundleCount: 1,
+  }).filter(p => p.id.includes('-tube-'));
+  const tubeFluid = { ...o.tube, phase: 'liquid', quality: 0, flowRate: 0 };
+  const shellFluid = { ...o.shell, phase: 'two-phase', flowRate: 0 };
+  add(id, {
+    type: 'heatExchanger', label,
+    // Raised by its header's depth so the header stands on the ground
+    position: { x, y }, rotation: 0, elevation: 0.5,
+    width: 1.8, height: FWH_HEIGHT, hxType: 'utube', tubeCount: o.tubeCount,
+    tubeModel: 'lumped',
+    material: 'low-alloy-steel',
+    pressureRating: o.shellRating, tubePressureRating: o.tubeRating, shellPressureRating: o.shellRating,
+    plenumLength: 0.5, tubeOD: 0.019,
+    tubeFluid, primaryFluid: tubeFluid,
+    shellFluid, secondaryFluid: shellFluid,
+    fillLevel: 0.3,
+    ports: [
+      ...tubePorts,                  // -tube-1 (feed in), -tube-2 (feed out)
+      ...ports([
+        [`${id}-shell-1`, -1.1, -3],   // extraction steam in
+        [`${id}-shell-2`, 1.1, 3],     // condensed drain out (bottom)
+      ]),
+    ],
+    nqa1: false,
+  });
+  return nozzleElevation(tubePorts, FWH_HEIGHT, `${id}-tube-1`);   // -0.48
+}
+
+// LP heater. Its shell floats at whatever pressure its steam condenses at, a
+// little under the 1.2 bar stage: there is no valve on the bleed, because the
+// heater takes exactly the steam its cold tubes can condense. Quality 0.0016
+// is FWH_LEVEL of water in the shell at this pressure (it is a mass fraction,
+// and steam this thin weighs almost nothing).
+const LP_TUBE_NOZZLE = feedwaterHeater('fwh-lp-1', 'LP Feedwater Heater', 91, 96, {
+  tubeCount: 900, tubeRating: 40, shellRating: 10,
+  tube: { temperature: T_LP_HEATER, pressure: 19e5 },
+  shell: { temperature: 375, pressure: 1.08e5, quality: 0.0016 },
+});
+
+// Deaerator and feedwater storage tank. An open heater: the condensate falls
+// through the bleed steam and leaves saturated, which is what drives the
+// dissolved air out of it. It is also the feed train's reservoir, 17 m3 or
+// about three and a half minutes of full feed, so the feed pumps do not see
+// the condensate side's every wobble.
+// It has to stand high. The water in it is AT saturation, so the only thing
+// between the feed pumps and cavitation is the height of the leg down to
+// them: 12 m here, plus the level.
+// 2.45 x 6 m, not longer and thinner: the hydrostatic model takes a node's
+// height from its volume (see rccs-tank-1).
+const DA_BASE = 12, DA_HEIGHT = 6, DA_LEVEL = 3.6;
+add('deaerator-1', {
+  type: 'tank', label: 'Deaerator',
+  position: { x: 84, y: 105 }, rotation: 0, elevation: DA_BASE,
+  width: 2.45, height: DA_HEIGHT, wallThickness: 0.015,
+  fillLevel: DA_LEVEL / DA_HEIGHT, pressureRating: 12,
+  ports: ports([
+    ['deaerator-1-cond', 1.22, -2.5],    // condensate in, over the steam
+    ['deaerator-1-steam', 1.22, -2],   // bleed steam in
+    ['deaerator-1-drain', -1.22, -2],    // HP heater drain in, flashing
+    ['deaerator-1-draw-1', -0.6, 3],     // to the feed pumps
+    ['deaerator-1-draw-2', 0.6, 3],
+  ]),
+  fluid: { temperature: T_DEAERATOR, pressure: P_DEAERATOR, phase: 'two-phase', quality: 0, flowRate: 0 },
+  nqa1: false,
+});
+
+// Condensate control valve: holds the deaerator's level by throttling what
+// the condensate pump sends it. The valve takes the pump's spare head.
+add('val-dalcv-1', {
+  type: 'valve', label: 'Condensate Control Valve',
+  valveType: 'globe',
+  position: { x: 89.5, y: 107 }, rotation: 0, elevation: 0,
+  diameter: 0.15, opening: 0.27, volume: 0.1,
+  ports: ports([['val-dalcv-1-in', 0.1, 0, 'in'], ['val-dalcv-1-out', -0.1, 0, 'out']]),
+  fluid: { temperature: T_LP_HEATER, pressure: 18e5, phase: 'liquid', quality: 0, flowRate: 0 },
+  nqa1: false, pressureRating: 40,
+});
+
+// Condensate storage tank and makeup. The steam circuit is closed until a
+// safety valve lifts, and then the water it blows out of the roof is gone for
+// good, so a plant keeps a day tank of clean condensate to replace it. The
+// makeup needs no pump: the condenser is under vacuum and the tank is open to
+// the air, so opening the valve is enough. 200 m3, several times what the
+// whole circuit holds.
+add('tank-cst-1', {
+  type: 'tank', label: 'Condensate Storage Tank',
+  position: { x: 88, y: 118 }, rotation: 0, elevation: 0,
+  width: 6.3, height: 6.4, wallThickness: 0.008,
+  fillLevel: 0.85, pressureRating: 2,
+  ports: ports([['tank-cst-1-draw', 3.1, 3], ['tank-cst-1-vent', 0, -3.2]]),
+  fluid: { temperature: 298, pressure: 3170, phase: 'liquid', quality: 0, flowRate: 0 },
+  initialNcg: AIR,
+  nqa1: false,
+});
+add('val-makeup-1', {
+  type: 'valve', label: 'Condensate Makeup Valve',
+  valveType: 'gate',
+  position: { x: 97, y: 112 }, rotation: 0, elevation: 0,
+  diameter: 0.1, opening: 0, volume: 0.05,
+  ports: ports([['val-makeup-1-in', -0.1, 0, 'in'], ['val-makeup-1-out', 0.1, 0, 'out']]),
+  fluid: { temperature: 298, pressure: 1.5e5, phase: 'liquid', quality: 0, flowRate: 0 },
+  nqa1: false, pressureRating: 16,
+});
+
+// Two feed pumps in parallel, each carrying half the feed, each with its own
+// discharge check and its own speed control. Losing one leaves the other
+// holding its half: the plant has to come down in power to match, as a real
+// one runs back on a feed pump trip.
+for (const [n, y] of [[1, 101], [2, 105]] as const) {
+add(`fw-pump-${n}`, {
+  type: 'pump', label: `Feedwater Pump ${n}`,
+  position: { x: 78, y }, rotation: 0, elevation: 0,
+  // 0.675 when initializing at the design point: the pump must lift 7.5 bar
+  // of suction to the TOP of the feed-train ladder, ~188 bar (boiler 165 +
+  // bundle orifices ~20 + piping), at 38.5 kg/s:
+  // 1.25 s^2 = 0.337 + 0.25 (38.5/40)^2. From there ctl-fw-N drives the speed.
   //
   // How the speed got here, because each step says something about the
   // boiler. Speed picks the pump-curve balance pressure: a passive feed
@@ -915,34 +1110,35 @@ add('fw-pump-1', {
   // starting exactly at it (0.46) left the boiler feedless for the first
   // ~12 s of full primary heat, and the 211-bar spike that built set the
   // governor and the relief cycling hard enough to ring the whole secondary.
-  diameter: 0.4, running: true, speed: 0.665,
+  diameter: 0.3, running: true, speed: 0.675,
   // High rated head + low speed = a STEEP operating curve: delivery varies
   // only ~60% between 165 and 60 bar of back-pressure instead of 2.3x. The
   // flat curve was a flood machine - any pressure sag made the pump
   // over-deliver, cold feed swelled the subcooled section, boiling area
   // collapsed, generation fell, and the sag deepened.
-  ratedFlow: 80, ratedHead: 6000, orientation: 'right-left',
-  // Suction header from the condensate pump plus the pump's own casing (see
+  ratedFlow: 40, ratedHead: 6000, orientation: 'right-left',
+  // The leg down from the deaerator plus the pump's own casing (see
   // cond-pump-1 for why the 0.32 m3 default is not survivable when the line
-  // voids). Smaller than the condensate side: this run is short and the
-  // long haul to the heater sits downstream of the check valve.
-  volume: 2.5,
-  ports: ports([['fw-pump-1-inlet', 0.3, 0, 'in'], ['fw-pump-1-outlet', -0.3, 0, 'out']]),
-  fluid: { temperature: T_FEED, pressure: 2e6, phase: 'liquid', quality: 0, flowRate: 0 },
+  // voids).
+  volume: 1.5,
+  ports: ports([[`fw-pump-${n}-inlet`, 0.3, 0, 'in'], [`fw-pump-${n}-outlet`, -0.3, 0, 'out']]),
+  fluid: { temperature: T_DEAERATOR, pressure: 7.5e5, phase: 'liquid', quality: 0, flowRate: 0 },
   nqa1: false, pressureRating: 250,
 });
 
 // Feed pump discharge check (see val-cpcv-1). Sits on the ladder at the
-// pump's delivery pressure, ~188 bar at design flow.
-add('val-fpcv-1', {
-  type: 'valve', label: 'Feed Pump Discharge Check',
+// pump's delivery pressure, ~188 bar at design flow. In parallel it does a
+// second job: it keeps the running pump from spinning a tripped one backwards.
+add(`val-fpcv-${n}`, {
+  type: 'valve', label: `Feed Pump ${n} Discharge Check`,
   valveType: 'check',
-  position: { x: 66, y: 96.5 }, rotation: 90, elevation: 0,
-  diameter: 0.2, opening: 1, crackingPressure: 10000, volume: 0.3,
-  ports: ports([['val-fpcv-1-in', 0.1, 0, 'in'], ['val-fpcv-1-out', -0.1, 0, 'out']]),
-  fluid: { temperature: T_FEED, pressure: 188e5, phase: 'liquid', quality: 0, flowRate: 0 },
+  position: { x: 74.5, y }, rotation: 0, elevation: 0,
+  diameter: 0.15, opening: 1, crackingPressure: 10000, volume: 0.2,
+  ports: ports([[`val-fpcv-${n}-in`, 0.1, 0, 'in'], [`val-fpcv-${n}-out`, -0.1, 0, 'out']]),
+  fluid: { temperature: T_DEAERATOR + 3, pressure: 188e5, phase: 'liquid', quality: 0, flowRate: 0 },
   nqa1: false, pressureRating: 250,
 });
+}
 
 add('val-fwcv-1', {
   type: 'valve', label: 'FW Check Valve',
@@ -957,73 +1153,31 @@ add('val-fwcv-1', {
   nqa1: true, pressureRating: 250,
 });
 
-// HP feedwater heater. Without one the OTSG gets 40 C condensate and has to
-// do the whole enthalpy rise itself. A real Rankine plant bleeds the turbine
-// to preheat: extraction steam at 25 bar condenses on the shell side and
-// brings the feed up to T_FEED before the SG sees it.
+// HP feedwater heater: the last step, 162 C to T_FEED, on 25 bar bleed.
 // No `extractionSource` here: the bleed point is the turbine's own
 // extraction node, reached through val-bleed-1. (That tag makes a heater
 // shell the turbine's first stage; on an earlier arrangement it turned the
 // bleed into the machine's inlet and the main steam did no work.)
-// U-tube (not once-through): the shell holds a condensing pool with a level
-// to control, which is what the drain valve and ctl-fwhlvl-1 below are for.
-// Both tube nozzles on the one header under the tube sheet
-const FWH_HEIGHT = 7;
-const FWH_TUBE_PORTS = heatExchangerPorts({
-  id: 'fwh-1', isVertical: true, hxType: 'utube',
-  shellDiameter: 1.8, shellLength: FWH_HEIGHT, plenumLength: 0.5, bundleCount: 1,
-}).filter(p => p.id.includes('-tube-'));
-const FWH_TUBE_NOZZLE = nozzleElevation(FWH_TUBE_PORTS, FWH_HEIGHT, 'fwh-1-tube-1');   // -0.48
-add('fwh-1', {
-  type: 'heatExchanger', label: 'HP Feedwater Heater',
-  // Raised by its header's depth so the header stands on the ground
-  position: { x: 69, y: 101 }, rotation: 0, elevation: 0.5,
-  width: 1.8, height: FWH_HEIGHT, hxType: 'utube', tubeCount: 900,
-  tubeModel: 'lumped',
-  material: 'low-alloy-steel',
-  pressureRating: 40, tubePressureRating: 250, shellPressureRating: 40,
-  plenumLength: 0.5, tubeOD: 0.019,
-  // 188 bar, not 170: the feed-train pressure LADDER at design flow is
-  // boiler 165 + bundle orifices ~20 + piping ~2. Nodes seeded a rung low
-  // let the pump hammer the line while the solve re-finds the ladder.
-  tubeFluid: { temperature: 474, pressure: 188e5, phase: 'liquid', quality: 0, flowRate: 0 },
-  primaryFluid: { temperature: 474, pressure: 188e5, phase: 'liquid', quality: 0, flowRate: 0 },
-  // 16.3 bar saturated (204 C): this heater's measured UA is ~17 MW/K -
-  // 3000 kg of tube-side water under square metres of condensing surface -
-  // so it makes its ~55 MW duty at a ~3 K approach over the 200 C feed,
-  // and the shell settles a breath above it. Seeding the shell hotter is
-  // not conservative: at 36 bar the UA drove 435 MW into the tube side's
-  // stiff liquid and its thermal expansion hit 268 bar in half a second.
-  //
-  // QUALITY 0.023, NOT 0.25. This is the level the drain controller below is
-  // asking for. Quality is a MASS fraction: 0.25 of a 13.4 m3 shell at 16
-  // bar is 0.4 m3 of water - a 0.15 m level under a controller holding out
-  // for 2 m. Seeded that way the drain slams to its 2% stop and stays
-  // there. 0.023 is 3.8 m3 of water in 13.4, i.e. 2 m of level in a 7 m
-  // shell, and the loop starts inside its own control band.
-  // (When the bleed was a tap off the 165 bar main steam header, that
-  // mis-seed was fatal: 25 kg/s of extraction went in and 4 went out, the
-  // shell walked from 16 bar to 53 and burst at 64 s, and raising the
-  // shell's rating just moved the rupture to the drain valve at 65 bar.
-  // Bled from the turbine, the 25 bar stage is the most the shell can see.)
-  shellFluid: { temperature: 477, pressure: 16.3e5, phase: 'two-phase', quality: 0.023, flowRate: 0 },
-  secondaryFluid: { temperature: 477, pressure: 16.3e5, phase: 'two-phase', quality: 0.023, flowRate: 0 },
-  fillLevel: 0.3,
-  ports: [
-    ...FWH_TUBE_PORTS,              // fwh-1-tube-1 (feed in), fwh-1-tube-2 (feed out)
-    ...ports([
-      ['fwh-1-shell-1', -1.1, -3],   // extraction steam in
-      ['fwh-1-shell-2', 1.1, 3],     // condensed drain out (bottom)
-    ]),
-  ],
-  nqa1: false,
+// Tubes at 188 bar, not 170: the feed-train pressure LADDER at design flow is
+// boiler 165 + bundle orifices ~20 + piping ~2. Nodes seeded a rung low let
+// the pump hammer the line while the solve re-finds the ladder.
+// Shell at 16.3 bar saturated (204 C): the heater makes its duty at a few K
+// of approach, and the shell settles a breath above the feed it is heating.
+// Seeding it hotter is not conservative: at 36 bar it drove 435 MW into the
+// tube side's stiff liquid and burst it in half a second.
+// QUALITY 0.023, NOT 0.25: it is a MASS fraction, and 0.023 is FWH_LEVEL of
+// water at this pressure. At 0.25 the shell starts nearly dry, the drain
+// slams to its 2% stop and stays there. (When the bleed was a tap off the
+// 165 bar main steam header that was fatal: the shell walked to 53 bar and
+// burst at 64 s. Bled from the turbine, the 25 bar stage is the most it sees.)
+const FWH_TUBE_NOZZLE = feedwaterHeater('fwh-1', 'HP Feedwater Heater', 69, 101, {
+  tubeCount: 900, tubeRating: 250, shellRating: 40,
+  tube: { temperature: 474, pressure: 188e5 },
+  shell: { temperature: 477, pressure: 16.3e5, quality: 0.023 },
 });
 
 // Extraction valve: on the bleed line from the turbine's first stage to the
-// heater shell. The body rides at the stage's ~25 bar, so the line is a
-// real low-pressure extraction line (0.02 m2, a 16" pipe) and the valve
-// starts well open: at 25 bar even a wide-open 0.02 m2 line only passes
-// the ~25 kg/s the heater needs on the 8 bar it has to the shell. It is
+// HP heater shell, throttled by ctl-fwh-1 to hold the feed temperature. It is
 // listed as the `from` end of its outlet connection last, so that is the
 // connection it throttles.
 add('val-bleed-1', {
@@ -1035,7 +1189,7 @@ add('val-bleed-1', {
   // sees the first stage's outlet steam instead.
   material: 'stainless-304',
   position: { x: 74, y: 84 }, rotation: 0, elevation: 2,
-  diameter: 0.16, opening: 0.6,
+  diameter: 0.16, opening: 0.3,
   // The extraction LINE's inventory. This valve is the only node that
   // represents that line, and the factory's lumping pass credits a small
   // node only HALF of each adjacent connection - the other halves go to the
@@ -1050,16 +1204,45 @@ add('val-bleed-1', {
   nqa1: false, pressureRating: 60,
 });
 
-// Drain valve for the heater's condensing shell, cascading to the condenser.
-add('val-fwhdr-1', {
-  type: 'valve', label: 'FWH Drain Valve',
-  valveType: 'gate',
-  position: { x: 74, y: 105 }, rotation: 0, elevation: 0,
-  diameter: 0.1, opening: 0.3,
-  ports: ports([['val-fwhdr-1-in', -0.1, 0], ['val-fwhdr-1-out', 0.1, 0]]),
-  fluid: { temperature: 497, pressure: 25e5, phase: 'liquid', quality: 0, flowRate: 0 },
-  nqa1: false, pressureRating: 60,
-});
+// Non-return valves, one per bleed. A heater shell and the deaerator are pools
+// of saturated water open to the turbine: when a trip collapses the stage
+// pressure that water flashes, and without these the steam goes back through
+// the blading and overspeeds the machine. A control valve is no substitute,
+// since it takes many seconds to stroke shut.
+// The volume is the bleed line's inventory (see val-bleed-1); light flaps,
+// since 0.1 bar of cracking pressure would be a tenth of the LP stage's.
+for (const [id, label, x, y, diameter, volume, pressure] of [
+  ['val-nrv-hp-1', 'HP Heater Bleed Non-Return Valve', 74, 88, 0.16, 0.3, P_EXTRACTION],
+  ['val-nrv-da-1', 'Deaerator Bleed Non-Return Valve', 83.5, 84, 0.3, 1.0, P_EXTRACTION_DA],
+  ['val-nrv-lp-1', 'LP Heater Bleed Non-Return Valve', 87, 84, 0.6, 3.0, P_EXTRACTION_LP],
+] as const) {
+  add(id, {
+    type: 'valve', label, valveType: 'check',
+    position: { x, y }, rotation: 0, elevation: 2,
+    diameter, opening: 1, crackingPressure: 1000, volume,
+    ports: ports([[`${id}-in`, -0.1, 0, 'in'], [`${id}-out`, 0.1, 0, 'out']]),
+    fluid: { temperature: { [P_EXTRACTION]: 500, [P_EXTRACTION_DA]: 440, [P_EXTRACTION_LP]: 380 }[pressure as number], pressure: pressure * 0.97, phase: 'vapor', quality: 1, flowRate: 0 },
+    nqa1: false, pressureRating: 60,
+  });
+}
+
+// Heater drain valves, holding the level in each shell. The drains cascade
+// down the train, each to the next lower-pressure vessel: the HP heater's
+// 200 C drain into the deaerator, where it gives up its heat, and the LP
+// heater's into the condenser.
+for (const [id, label, x, y, opening, temperature, pressure] of [
+  ['val-fwhdr-1', 'HP Heater Drain Valve', 72, 109, 0.15, 475, 16e5],
+  ['val-lphdr-1', 'LP Heater Drain Valve', 95, 93, 0.25, 374, 1.1e5],
+] as const) {
+  add(id, {
+    type: 'valve', label, valveType: 'gate',
+    position: { x, y }, rotation: 0, elevation: 0,
+    diameter: 0.1, opening,
+    ports: ports([[`${id}-in`, -0.1, 0], [`${id}-out`, 0.1, 0]]),
+    fluid: { temperature, pressure, phase: 'liquid', quality: 0, flowRate: 0 },
+    nqa1: false, pressureRating: 60,
+  });
+}
 
 // ---------------------------------------------------------------------------
 // Controls
@@ -1069,15 +1252,28 @@ add('val-fwhdr-1', {
 // feedwater flow follows the steam leaving, trimmed on STEAM OUTLET
 // TEMPERATURE (too little feed and the tube bundle runs away hot, too much
 // and it floods toward saturation). Rods hold core outlet temperature.
-function controller(id: string, label: string, x: number, y: number, pid: Record<string, unknown>) {
+//
+// The panels stand in the control building, three rows of four.
+const CTL_BLDG = { x: 80, y: 57, width: 16, length: 12, height: 5 };
+add('bui-ctl', {
+  type: 'building', label: 'Control Building',
+  position: { x: CTL_BLDG.x, y: CTL_BLDG.y }, rotation: 0, elevation: 0,
+  shape: 'rectangle', width: CTL_BLDG.width, length: CTL_BLDG.length, height: CTL_BLDG.height,
+  wallThickness: 0.6, steelFraction: 0.05, pressureRating: 2,
+  fillLevel: 0, ports: [],
+  fluid: { temperature: 293, pressure: 101325, phase: 'vapor', quality: 1, flowRate: 0 },
+  initialNcg: AIR,
+  nqa1: true,
+});
+function controller(id: string, label: string, row: number, column: number, pid: Record<string, unknown>) {
   add(id, {
     type: 'controller', controllerType: 'pid', label,
-    position: { x, y }, rotation: 0, elevation: 0,
-    width: 2.5, height: 2.5, ports: [], pid,
+    position: { x: CTL_BLDG.x + (column - 1.5) * 3.5, y: CTL_BLDG.y + (1 - row) * 4 }, rotation: 0, elevation: 0,
+    width: 2.5, height: 2.5, ports: [], pid, containedBy: 'bui-ctl',
   });
 }
 
-controller('ctl-rods-1', 'Rod Control (Core Outlet T)', 20, 60, {
+controller('ctl-rods-1', 'Rod Control (Core Outlet T)', 0, 0, {
   sensor: { kind: 'node-temperature', targetId: 'cb-1' },
   setpoint: T_CORE_OUT,
   actuator: { kind: 'control-rods', targetId: '', min: 0, max: 1, rateLimit: 0.001 },
@@ -1102,7 +1298,7 @@ controller('ctl-rods-1', 'Rod Control (Core Outlet T)', 20, 60, {
 //   - an unbounded flow-holding governor railed wide open chasing 77 kg/s
 //     from a flooded boiler that could only generate 65, collapsing the
 //     secondary to 27 bar saturated.
-controller('ctl-msp-1', 'Steam Pressure (Governor)', 20, 67, {
+controller('ctl-msp-1', 'Steam Pressure (Governor)', 0, 1, {
   // Pressure-holding governor, take two. The original attempt at this
   // pairing died in a dry-side death spiral: at low pressure it closed, and
   // a DRY boiler could not raise pressure no matter how bottled, so the
@@ -1136,22 +1332,38 @@ controller('ctl-msp-1', 'Steam Pressure (Governor)', 20, 67, {
 // extraction steal comes straight off turbine work; the full stroke is
 // allowed because at the stage's 25 bar even a wide-open line only passes
 // about what the heater needs (see val-bleed-1).
-controller('ctl-fwh-1', 'FW Heater Outlet Temp', 20, 74, {
+controller('ctl-fwh-1', 'FW Heater Outlet Temp', 1, 2, {
   sensor: { kind: 'node-temperature', targetId: 'fwh-1-tube' },
   setpoint: T_FEED,
   aggressiveness: 1.0,
   actuator: { kind: 'valve-position', targetId: 'val-bleed-1', min: 0, max: 1.0, rateLimit: 0.02 },
 });
 
-// Shell level: high level -> open the drain (hence invert). A minimum 0.02
-// opening keeps the drain from latching shut and flooding the tube bundle,
-// which would kill the heater's duty and take the feed temperature with it.
-controller('ctl-fwhlvl-1', 'FWH Shell Level', 20, 88, {
-  sensor: { kind: 'node-level', targetId: 'fwh-1-shell' },
-  setpoint: 2.0,
-  invert: true,
-  aggressiveness: 1.5,
-  actuator: { kind: 'valve-position', targetId: 'val-fwhdr-1', min: 0.02, max: 1.0, rateLimit: 0.05 },
+// Heater shell levels: high level -> open the drain (hence invert). A minimum
+// 0.02 opening keeps the drain from latching shut and flooding the tube
+// bundle, which would kill the heater's duty.
+for (const [id, label, column, heater, valve] of [
+  ['ctl-fwhlvl-1', 'HP Heater Level', 0, 'fwh-1', 'val-fwhdr-1'],
+  ['ctl-lphlvl-1', 'LP Heater Level', 1, 'fwh-lp-1', 'val-lphdr-1'],
+] as const) {
+  controller(id, label, 2, column, {
+    sensor: { kind: 'node-level', targetId: `${heater}-shell` },
+    setpoint: FWH_LEVEL,
+    invert: true,
+    aggressiveness: 1.5,
+    actuator: { kind: 'valve-position', targetId: valve, min: 0.02, max: 1.0, rateLimit: 0.05 },
+  });
+}
+
+// Deaerator level: the condensate valve makes up whatever the feed pumps take.
+// Slow on purpose. The tank is there to absorb the difference, and cold
+// condensate admitted in a hurry quenches its steam space and drops the feed
+// pumps' suction pressure.
+controller('ctl-dalvl-1', 'Deaerator Level', 2, 2, {
+  sensor: { kind: 'node-level', targetId: 'deaerator-1' },
+  setpoint: DA_LEVEL,
+  aggressiveness: 1.0,
+  actuator: { kind: 'valve-position', targetId: 'val-dalcv-1', min: 0, max: 1.0, rateLimit: 0.02 },
 });
 
 // Three-element feedwater control. Every SINGLE-element active feed loop
@@ -1195,27 +1407,26 @@ controller('ctl-fwhlvl-1', 'FWH Shell Level', 20, 88, {
 // the steam drawn accumulates as inventory and cools the outlet, so the
 // loop rests only where feed equals draw AND the outlet is at T_STEAM.
 const T_STEAM_TRIM_GAIN = 0.1;   // kg/s of feed per kelvin of outlet steam over T_STEAM
-controller('ctl-fw-1', 'Feedwater (3-element)', 20, 81, {
-  sensor: { kind: 'connection-flow', targetId: 'flow-fw-pump-1-val-fpcv-1' },
+// Each pump's loop meters its own discharge and asks for half of the total.
+for (const [n, column] of [[1, 0], [2, 1]] as const) controller(`ctl-fw-${n}`, `Feedwater Pump ${n} (3-element)`, 1, column, {
+  sensor: { kind: 'connection-flow', targetId: `flow-fw-pump-${n}-val-fpcv-${n}` },
   setpoint: {
-    op: 'sum',
-    inputs: [
-      {
-        op: 'sum',
-        inputs: [
-          // Steam leaving the two bundles (through their isolation valves)
-          { kind: 'connection-flow', targetId: 'flow-hx-1-val-msiv-1' },
-          { kind: 'connection-flow', targetId: 'flow-hx-1-val-msiv-2' },
-        ],
-      },
-      // Temperature trim: +T_STEAM_TRIM_GAIN kg/s per kelvin of outlet
-      // steam over T_STEAM, averaged over the two bundles (a once-through
-      // boiler has no level to trim on).
-      ...['hx-1-tube', 'hx-1-tube-b2'].map(targetId => ({
-        op: 'scale' as const, factor: T_STEAM_TRIM_GAIN / 2, offset: -T_STEAM_TRIM_GAIN / 2 * T_STEAM,
-        input: { kind: 'otsg-outlet-temperature' as const, targetId },
-      })),
-    ],
+    op: 'scale', factor: 0.5,
+    input: {
+      op: 'sum',
+      inputs: [
+        // Steam leaving the two bundles (through their isolation valves)
+        { kind: 'connection-flow', targetId: 'flow-hx-1-val-msiv-1' },
+        { kind: 'connection-flow', targetId: 'flow-hx-1-val-msiv-2' },
+        // Temperature trim: +T_STEAM_TRIM_GAIN kg/s per kelvin of outlet
+        // steam over T_STEAM, averaged over the two bundles (a once-through
+        // boiler has no level to trim on).
+        ...['hx-1-tube', 'hx-1-tube-b2'].map(targetId => ({
+          op: 'scale' as const, factor: T_STEAM_TRIM_GAIN / 2, offset: -T_STEAM_TRIM_GAIN / 2 * T_STEAM,
+          input: { kind: 'otsg-outlet-temperature' as const, targetId },
+        })),
+      ],
+    },
   },
   // 2.5, not the 4.0 a bench retune used: against governor/relief cycling
   // the hotter loop swung feed 0 -> 40 kg/s and the swings themselves
@@ -1229,10 +1440,20 @@ controller('ctl-fw-1', 'Feedwater (3-element)', 20, 81, {
   // band - and a loop that dives into it needs seconds of ramp just to get
   // its gradient back while the boiler drains. 0.40 keeps the low end just
   // under the cliff: still nearly zero flow, never out of authority.
-  actuator: { kind: 'pump-speed', targetId: 'fw-pump-1', min: 0.40, max: 1.0, rateLimit: 0.05 },
+  actuator: { kind: 'pump-speed', targetId: `fw-pump-${n}`, min: 0.40, max: 1.0, rateLimit: 0.05 },
 });
 
-// NO hotwell level controller - one was starving the plant. Its 0.80 setpoint
+// Makeup: opens only when the hotwell is short. Set below where the level
+// rides at power, so that in ordinary running the valve is shut and the
+// circuit is closed; what brings it in is water lost outdoors.
+controller('ctl-makeup-1', 'Hotwell Makeup', 2, 3, {
+  sensor: { kind: 'node-level', targetId: 'condenser-1' },
+  setpoint: HOTWELL_MAKEUP_LEVEL,
+  aggressiveness: 1.0,
+  actuator: { kind: 'valve-position', targetId: 'val-makeup-1', min: 0, max: 1.0, rateLimit: 0.05 },
+});
+
+// NO controller holds the hotwell UP to a level by the condensate pump - one was starving the plant. Its 0.80 setpoint
 // needed 115 t of water in a 144 m3 condenser shell when the whole secondary
 // only holds 51 t, so it was unreachable by construction, and the loop
 // answered by driving the condensate pump to its 0.05 minimum. That collapsed
@@ -1241,8 +1462,9 @@ controller('ctl-fw-1', 'Feedwater (3-element)', 20, 81, {
 // the boiler flooded to 23 t, steam pressure sagged, and the governor railed
 // shut trying to raise it. Every symptom of the oscillation traced back here.
 //
-// The condensate pump runs at fixed speed and its own curve regulates: it
-// cannot wind up, cannot rail, and cannot starve what is downstream of it.
+// The condensate pump runs at fixed speed, and the hotwell takes whatever
+// swing the deaerator's level control puts on it. The circuit is closed, so
+// the two levels together say how much water the plant has.
 
 // ---------------------------------------------------------------------------
 // Primary loop connections (helium) - DOWNWARD core flow
@@ -1292,8 +1514,8 @@ for (const [pump, suction] of [['pump-1a', 'tank-sg-suction-a'], ['pump-1b', 'ta
 // 713 C at the outlet instead of 750). Rated speed is the top of the band:
 // the circulators are sized with a few percent in hand at design, and have
 // no overspeed to offer.
-([['pump-1a', 'A', 95], ['pump-1b', 'B', 102]] as const).forEach(([pump, tag, y]) => {
-  controller(`ctl-circ-${tag.toLowerCase()}`, `He Flow (Circulator ${tag} Speed)`, 20, y, {
+([['pump-1a', 'A', 2], ['pump-1b', 'B', 3]] as const).forEach(([pump, tag, column]) => {
+  controller(`ctl-circ-${tag.toLowerCase()}`, `He Flow (Circulator ${tag} Speed)`, 0, column, {
     sensor: { kind: 'connection-flow', targetId: `flow-${pump}-cv-1` },
     setpoint: HE_FLOW_INIT / 2,
     actuator: { kind: 'pump-speed', targetId: pump, min: 0.2, max: 1.0, rateLimit: 0.02 },
@@ -1349,40 +1571,83 @@ connect('val-tsv-1', 'val-tsv-1-out', 'turbine-1', 'inlet',
 // partly flooded - exactly the neck-mounted arrangement of a real LP turbine
 // anyway.
 connect('turbine-1', 'outlet', 'condenser-1', 'condenser-1-inlet',
-  { initialFlowPhase: 'vapor', initialFlowRate: FEED_FLOW - EXTRACTION_FLOW, fromElevation: 0, toElevation: 4, flowArea: 0.5, length: 6 });
+  { initialFlowPhase: 'vapor', initialFlowRate: CONDENSATE_FLOW - EXTRACTION_FLOW_LP, fromElevation: 0, toElevation: 4, flowArea: 0.5, length: 6 });
 
-// Steam dump / MSSV off the main steam line, which both bundles relieve
+// Turbine bypass off the main steam line, which both bundles relieve
 // through, discharging into the condenser (full design steam flow at the
 // lift pressure; see val-msv-1 for the sizing)
 connect('pipe-ms-1', 'pipe-ms-1-right', 'val-msv-1', 'val-msv-1-in',
-  { fromElevation: 0, toElevation: 0, flowArea: 0.005, length: 4, resistanceCoeff: 2 });
-connect('val-msv-1', 'val-msv-1-out', 'condenser-1', 'condenser-1-inlet',
-  { fromElevation: 0, toElevation: 4, flowArea: 0.005, length: 10, resistanceCoeff: 2 });
+  { fromElevation: 0, toElevation: 0, flowArea: 0.005, length: 5, resistanceCoeff: 2 });
+connect('val-msv-1', 'val-msv-1-out', 'condenser-1', 'condenser-1-dump',
+  { fromElevation: 0, toElevation: 3.4, flowArea: 0.005, length: 15, resistanceCoeff: 2 });
 
+// Safety valves, straight off each bundle's steam header and out by the roof
+for (const [n, port] of [[1, 'hx-1-tube-top'], [2, 'hx-1-tube-top-b2']] as const) {
+  connect('hx-1', port, `val-mssv-${n}`, `val-mssv-${n}-in`,
+    { fromElevation: SG_STEAM_NOZZLE, toElevation: 0, flowArea: 0.005, length: 4, resistanceCoeff: 1, fromPhaseTolerance: 0 });
+  connect(`val-mssv-${n}`, `val-mssv-${n}-out`, 'atmosphere', 'environment',
+    { fromElevation: 0, toElevation: MSSV_STACK, flowArea: 0.005, length: 15, resistanceCoeff: 2 });
+}
+
+// Bleeds enter each shell near its top, above the drain pool: a nozzle under
+// water sends that water, not steam, back up the line when a trip turns the
+// flow round. toOpeningHeight is the nozzle's own bore. Without it a line that
+// climbs is taken to see a stretch of the vessel as tall as its climb, and the
+// deaerator's water ran down its bleed line from a nozzle standing in steam.
+const BLEED_NOZZLE = 6.5;
 // Heater extraction: turbine first stage -> extraction valve -> heater
 // shell. The initial flow on the extraction port is what the factory sizes
 // the stage nozzle around (rated flow less this bleed passes on to the
 // exhaust). The valve meters on its outlet connection (listed last).
 connect('turbine-1', 'extraction-1', 'val-bleed-1', 'val-bleed-1-in',
   { initialFlowPhase: 'vapor', initialFlowRate: EXTRACTION_FLOW, fromElevation: 0, toElevation: 0, flowArea: 0.02, length: 10, resistanceCoeff: 2 });
-connect('val-bleed-1', 'val-bleed-1-out', 'fwh-1', 'fwh-1-shell-1',
-  { initialFlowPhase: 'vapor', initialFlowRate: EXTRACTION_FLOW, fromElevation: 0, toElevation: 0, flowArea: 0.02, length: 12, resistanceCoeff: 2 });
+connect('val-bleed-1', 'val-bleed-1-out', 'val-nrv-hp-1', 'val-nrv-hp-1-in',
+  { initialFlowPhase: 'vapor', initialFlowRate: EXTRACTION_FLOW, fromElevation: 0, toElevation: 0, flowArea: 0.02, length: 3, resistanceCoeff: 1 });
+connect('val-nrv-hp-1', 'val-nrv-hp-1-out', 'fwh-1', 'fwh-1-shell-1',
+  { initialFlowPhase: 'vapor', initialFlowRate: EXTRACTION_FLOW, fromElevation: 0, toElevation: BLEED_NOZZLE, toOpeningHeight: 0.16, flowArea: 0.02, length: 12, resistanceCoeff: 1 });
+
+// Deaerator and LP heater bleeds, each through its non-return valve. Bores
+// follow the steam: the lower the stage the bigger the pipe.
+connect('turbine-1', 'extraction-2', 'val-nrv-da-1', 'val-nrv-da-1-in',
+  { initialFlowPhase: 'vapor', initialFlowRate: EXTRACTION_FLOW_DA, fromElevation: 0, toElevation: 0, flowArea: 0.07, length: 10, resistanceCoeff: 2 });
+connect('val-nrv-da-1', 'val-nrv-da-1-out', 'deaerator-1', 'deaerator-1-steam',
+  { initialFlowPhase: 'vapor', initialFlowRate: EXTRACTION_FLOW_DA, fromElevation: 0, toElevation: 5, toOpeningHeight: 0.3, flowArea: 0.07, length: 32, resistanceCoeff: 3 });
+connect('turbine-1', 'extraction-3', 'val-nrv-lp-1', 'val-nrv-lp-1-in',
+  { initialFlowPhase: 'vapor', initialFlowRate: EXTRACTION_FLOW_LP, fromElevation: 0, toElevation: 0, flowArea: 0.28, length: 10, resistanceCoeff: 1 });
+connect('val-nrv-lp-1', 'val-nrv-lp-1-out', 'fwh-lp-1', 'fwh-lp-1-shell-1',
+  { initialFlowPhase: 'vapor', initialFlowRate: EXTRACTION_FLOW_LP, fromElevation: 0, toElevation: BLEED_NOZZLE, toOpeningHeight: 0.6, flowArea: 0.28, length: 15, resistanceCoeff: 1 });
 
 // ---------------------------------------------------------------------------
 // Secondary: condensate and feed train
 // ---------------------------------------------------------------------------
 connect('condenser-1', 'condenser-1-bottom', 'cond-pump-1', 'cond-pump-1-inlet',
-  { initialFlowPhase: 'liquid', initialFlowRate: FEED_FLOW, fromElevation: 0.1, toElevation: 0, flowArea: 0.2, length: 4 });
-// Condensate pump -> discharge check -> feed pump
+  { initialFlowPhase: 'liquid', initialFlowRate: CONDENSATE_FLOW, fromElevation: 0.1, toElevation: 0, flowArea: 0.2, length: 4 });
+// Condensate pump -> discharge check -> LP heater tubes -> control valve ->
+// deaerator, in above the water
 connect('cond-pump-1', 'cond-pump-1-outlet', 'val-cpcv-1', 'val-cpcv-1-in',
-  { initialFlowPhase: 'liquid', initialFlowRate: FEED_FLOW, fromElevation: 0, toElevation: 0, flowArea: 0.05, length: 2 });
-connect('val-cpcv-1', 'val-cpcv-1-out', 'fw-pump-1', 'fw-pump-1-inlet',
-  { initialFlowPhase: 'liquid', initialFlowRate: FEED_FLOW, fromElevation: 0, toElevation: 0, flowArea: 0.05, length: 2 });
-// Feed train: pump -> discharge check -> HP heater tubes -> check valve
-connect('fw-pump-1', 'fw-pump-1-outlet', 'val-fpcv-1', 'val-fpcv-1-in',
-  { initialFlowPhase: 'liquid', initialFlowRate: FEED_FLOW, fromElevation: 0, toElevation: 0, flowArea: 0.05, length: 2 });
-connect('val-fpcv-1', 'val-fpcv-1-out', 'fwh-1', 'fwh-1-tube-1',
-  { initialFlowPhase: 'liquid', initialFlowRate: FEED_FLOW, fromElevation: 0, toElevation: FWH_TUBE_NOZZLE, flowArea: 0.05, length: 2 });
+  { initialFlowPhase: 'liquid', initialFlowRate: CONDENSATE_FLOW, fromElevation: 0, toElevation: 0, flowArea: 0.05, length: 2 });
+connect('val-cpcv-1', 'val-cpcv-1-out', 'fwh-lp-1', 'fwh-lp-1-tube-1',
+  { initialFlowPhase: 'liquid', initialFlowRate: CONDENSATE_FLOW, fromElevation: 0, toElevation: LP_TUBE_NOZZLE, flowArea: 0.05, length: 6 });
+connect('fwh-lp-1', 'fwh-lp-1-tube-2', 'val-dalcv-1', 'val-dalcv-1-in',
+  { initialFlowPhase: 'liquid', initialFlowRate: CONDENSATE_FLOW, fromElevation: LP_TUBE_NOZZLE, toElevation: 0, flowArea: 0.05, length: 7 });
+connect('val-dalcv-1', 'val-dalcv-1-out', 'deaerator-1', 'deaerator-1-cond',
+  { initialFlowPhase: 'liquid', initialFlowRate: CONDENSATE_FLOW, fromElevation: 0, toElevation: 5.5, flowArea: 0.006, length: 24, resistanceCoeff: 2 });
+// Makeup, and the storage tank's vent to the air
+connect('tank-cst-1', 'tank-cst-1-draw', 'val-makeup-1', 'val-makeup-1-in',
+  { fromElevation: 0.3, toElevation: 0, flowArea: 0.0078, length: 8, resistanceCoeff: 1 });
+connect('val-makeup-1', 'val-makeup-1-out', 'condenser-1', 'condenser-1-makeup',
+  { fromElevation: 0, toElevation: 2, flowArea: 0.0078, length: 30, resistanceCoeff: 2 });
+connect('tank-cst-1', 'tank-cst-1-vent', 'atmosphere', 'environment',
+  { fromElevation: 6.4, flowArea: 0.05, length: 1, resistanceCoeff: 2 });
+// Deaerator -> feed pumps -> discharge checks -> HP heater tubes -> check valve
+for (const n of [1, 2]) {
+  connect('deaerator-1', `deaerator-1-draw-${n}`, `fw-pump-${n}`, `fw-pump-${n}-inlet`,
+    { initialFlowPhase: 'liquid', initialFlowRate: FEED_FLOW / 2, fromElevation: 0, toElevation: 0, flowArea: 0.05, length: 20, resistanceCoeff: 1 });
+  connect(`fw-pump-${n}`, `fw-pump-${n}-outlet`, `val-fpcv-${n}`, `val-fpcv-${n}-in`,
+    { initialFlowPhase: 'liquid', initialFlowRate: FEED_FLOW / 2, fromElevation: 0, toElevation: 0, flowArea: 0.025, length: 3 });
+  connect(`val-fpcv-${n}`, `val-fpcv-${n}-out`, 'fwh-1', 'fwh-1-tube-1',
+    { initialFlowPhase: 'liquid', initialFlowRate: FEED_FLOW / 2, fromElevation: 0, toElevation: FWH_TUBE_NOZZLE, flowArea: 0.025, length: 5 });
+}
 connect('fwh-1', 'fwh-1-tube-2', 'val-fwcv-1', 'val-fwcv-1-in',
   { initialFlowPhase: 'liquid', initialFlowRate: FEED_FLOW, fromElevation: FWH_TUBE_NOZZLE, toElevation: 0, flowArea: 0.05, length: 4, resistanceCoeff: 2 });
 // FW check valve -> feedwater line -> feed isolation valves -> bundle
@@ -1404,16 +1669,17 @@ for (const [n, port] of [[1, 'hx-1-tube-bottom'], [2, 'hx-1-tube-bottom-b2']] as
       flowArea: 0.015, length: 6, resistanceCoeff: 600 });
 }
 
-// Heater shell drain cascades to the condenser. Valve-side elevations are
-// pinned to the valve port (0.1 m for a 0.1 m valve) - an earlier toElevation
-// of 3 claimed a 3 m attachment on a 0.2 m-tall valve, which drew the
-// connection line in midair and put a phantom 3 m gravity head across the
-// valve. The lift into the elevated condenser belongs on the condenser side
-// (its inlet sits 3 m up the shell, 6 m absolute).
+// Heater drains. Valve-side elevations are pinned to the valve port (0.1 m
+// for a 0.1 m valve): claiming more draws the line in midair and puts a
+// phantom gravity head across the valve. The lift belongs on the far side.
 connect('fwh-1', 'fwh-1-shell-2', 'val-fwhdr-1', 'val-fwhdr-1-in',
-  { initialFlowPhase: 'liquid', initialFlowRate: EXTRACTION_FLOW, fromElevation: 0, toElevation: 0.1, flowArea: 0.01, length: 8, resistanceCoeff: 4 });
-connect('val-fwhdr-1', 'val-fwhdr-1-out', 'condenser-1', 'condenser-1-inlet',
-  { initialFlowPhase: 'liquid', initialFlowRate: EXTRACTION_FLOW, fromElevation: 0.1, toElevation: 3, flowArea: 0.01, length: 8, resistanceCoeff: 8 });
+  { initialFlowPhase: 'liquid', initialFlowRate: EXTRACTION_FLOW, fromElevation: 0, toElevation: 0.1, flowArea: 0.005, length: 8, resistanceCoeff: 2 });
+connect('val-fwhdr-1', 'val-fwhdr-1-out', 'deaerator-1', 'deaerator-1-drain',
+  { initialFlowPhase: 'liquid', initialFlowRate: EXTRACTION_FLOW, fromElevation: 0.1, toElevation: 5, flowArea: 0.005, length: 28, resistanceCoeff: 4 });
+connect('fwh-lp-1', 'fwh-lp-1-shell-2', 'val-lphdr-1', 'val-lphdr-1-in',
+  { initialFlowPhase: 'liquid', initialFlowRate: EXTRACTION_FLOW_LP, fromElevation: 0, toElevation: 0.1, flowArea: 0.0078, length: 5, resistanceCoeff: 1 });
+connect('val-lphdr-1', 'val-lphdr-1-out', 'condenser-1', 'condenser-1-drain',
+  { initialFlowPhase: 'liquid', initialFlowRate: EXTRACTION_FLOW_LP, fromElevation: 0.1, toElevation: 2, flowArea: 0.0078, length: 18, resistanceCoeff: 2 });
 
 // ---------------------------------------------------------------------------
 // Primary safety valve: off the SG vessel head, discharging into the SG hall
@@ -1458,7 +1724,7 @@ connect('val-rccs-vb-1', 'val-rccs-vb-1-out', 'rccs-tank-1', 'rccs-tank-1-vb',
 
 // ---------------------------------------------------------------------------
 const out = { components, connections };
-const target = path.join(HERE, '..', 'src', 'presets', 'xe100.json');
+const target = path.join(OUT_DIR, 'xe100.json');
 fs.writeFileSync(target, JSON.stringify(out, null, 2) + '\n');
 console.log(`Wrote ${target}: ${components.length} components, ${connections.length} connections`);
 
@@ -1484,6 +1750,7 @@ const stationBlackout = {
       { kind: 'pump', id: 'pump-1a', running: false, speed: 0 },
       { kind: 'pump', id: 'pump-1b', running: false, speed: 0 },
       { kind: 'pump', id: 'fw-pump-1', running: false, speed: 0 },
+      { kind: 'pump', id: 'fw-pump-2', running: false, speed: 0 },
       { kind: 'pump', id: 'cond-pump-1', running: false, speed: 0 },
       // Speed controllers off with the machines they drive, or they wind up
       // commanding a dead machine and slam the speed back the moment anything
@@ -1491,6 +1758,11 @@ const stationBlackout = {
       { kind: 'controller', id: 'ctl-circ-a', mode: 'manual', manualOutput: 0 },
       { kind: 'controller', id: 'ctl-circ-b', mode: 'manual', manualOutput: 0 },
       { kind: 'controller', id: 'ctl-fw-1', mode: 'manual', manualOutput: 0 },
+      { kind: 'controller', id: 'ctl-fw-2', mode: 'manual', manualOutput: 0 },
+      // Nothing left to pump condensate, and the makeup valve is air-operated:
+      // both water valves go shut
+      { kind: 'controller', id: 'ctl-dalvl-1', mode: 'manual', manualOutput: 0 },
+      { kind: 'controller', id: 'ctl-makeup-1', mode: 'manual', manualOutput: 0 },
       // Governor shut with the turbine: fully, a blackout trips it. (It was
       // 0.02 only because the governor actuator once bottomed out there; the
       // leak blew the SG down to the condenser through every blackout.)
@@ -1548,13 +1820,19 @@ const chuteBreak = {
     'where the spilled pebbles heat up under their own decay heat and burn in the air.',
   events: [{
     time: SETTLE,
-    message: 'Defuel chute sheared at the RPV bottom head with station blackout, rods dropped',
+    message: 'Defuel chute sheared at the RPV bottom head with station blackout, rods dropped, steam generator isolated',
     actions: [
       ...stationBlackout.events[0].actions,
       {
         kind: 'burst', id: 'rv-1', area: Math.PI * 0.1 * 0.1, elevation: 0,
         breachMessage: 'Defuel chute sheared at the bottom head - helium and pebbles pouring into the reactor building',
       },
+      // The steam and feed isolation valves shut on the trip, as they do on a
+      // blackout. Left coupled to the dead turbine loop the steam generator's
+      // tubes flood, which the OTSG model could not represent when this was
+      // written.
+      ...['val-msiv-1', 'val-msiv-2', 'val-fwiv-1', 'val-fwiv-2']
+        .map(id => ({ kind: 'valve', id, position: 0 })),
     ],
   }],
 };
@@ -1597,7 +1875,7 @@ for (const [file, scenario] of [
   ['xe100-chute.json', chuteBreak],
   ['xe100-sgtr.json', tubeRupture],
 ] as const) {
-  const t = path.join(HERE, '..', 'src', 'presets', file);
+  const t = path.join(OUT_DIR, file);
   fs.writeFileSync(t, JSON.stringify({ ...out, scenario }, null, 2) + '\n');
   console.log(`Wrote ${t}: ${scenario.events.length} scenario event(s)`);
 }

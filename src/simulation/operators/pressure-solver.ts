@@ -57,6 +57,7 @@
  *   monotonically at the timestep scale instead of oscillating at the acoustic one.
  */
 
+import { pumpDischargePaths } from './pump-curve';
 import {
   SimulationState,
   FlowNode,
@@ -215,6 +216,49 @@ interface ConnEntry {
   D: number;      // conductance (kg/s per Pa)
   iFrom: number;  // matrix index of from-node, -1 if boundary/absent
   iTo: number;    // matrix index of to-node, -1 if boundary/absent
+}
+
+/**
+ * End-of-step flow of one line's backward-Euler momentum equation, and its
+ * conductance there. Closed form of ṁ* = b − G0·(C_lin·ṁ* + C_quad·ṁ*|ṁ*|);
+ * see the predictor in the implicit solve for the derivation.
+ */
+function backwardEulerFlow(
+  h: ConnectionHydraulics, G0: number, b: number, pumpQuad: number,
+): { mStar: number; D: number; C: number } {
+  const C = b >= 0
+    ? h.frictionQuadForward + pumpQuad
+    : h.frictionQuadReverse;
+  const CLin = b >= 0 ? h.frictionLinForward : h.frictionLinReverse;
+  const gC = G0 * C;
+  const a = 1 + G0 * CLin;
+  const disc = Math.sqrt(a * a + 4 * gC * Math.abs(b));
+  let mStar: number;
+  if (a > 0 && gC * Math.abs(b) < 1e-9 * a * a) {
+    // Quadratic resistance negligible over this step - linear limit (also
+    // avoids 0/0 and floating-point cancellation in the closed form).
+    // Only taken for a > 0: at a ≤ 0 this ratio would carry the wrong
+    // sign, and the quadratic branch below is the honest answer there.
+    mStar = b / a;
+  } else if (a >= 0) {
+    // Rationalized root, which is the stable form when a > 0: the other
+    // one differences two nearly equal numbers as g|b| → 0.
+    mStar = Math.sign(b) * (2 * Math.abs(b)) / (disc + a);
+  } else {
+    // a < 0 only where the wall friction's tangent has a negative linear
+    // part (the transition region) AND the step is long enough for
+    // G0·|C_lin| to exceed 1. Here it is the rationalized form that
+    // cancels, so take the direct one. Both give a positive |ṁ*|, since
+    // disc ≥ |a| = −a.
+    mStar = Math.sign(b) * (disc - a) / (2 * gC);
+  }
+
+  // Conductance for the δP coupling, linearized at the END-of-step flow -
+  // consistent with the predictor instead of the stale start-of-step flow.
+  // The tangent's slope there is C_lin + 2·C_quad·|ṁ*|, and the closed
+  // form above makes a + 2·g·|ṁ*| exactly the discriminant, so this is
+  // positive whatever a's sign.
+  return { mStar, D: G0 / disc, C };
 }
 
 /**
@@ -996,6 +1040,29 @@ export class PressureSolver {
       // extrapolation alone. See the seating pass after the solve.
       seated: boolean;
       gas: FlowGas;    // what share of the flow is gas (species weights)
+      dPnf: number;    // driving pressure outside the resistance law (Pa)
+      // Set when this line shares its pump with other discharge lines.
+      header: PumpHeader | null;
+      headCoupling: number; // kg/s lost here per kg/s the shared head answers with
+    }
+
+    // A PUMP WITH SEVERAL DISCHARGE LINES. The head falls with the flow
+    // through the impeller, Q = Σṁ_j over its lines, so the lines are coupled:
+    // each one's momentum row carries −k·Q², not −k·ṁ_i². Electrically it is a
+    // star - one shared (pump) resistance in series with each line's own -
+    // and it is eliminated the same way, leaving only the node pressures as
+    // unknowns:
+    //   ṁ_i = ṁ*_i + D_i·(δp_i − g_i·δQ),   g_i = 2·k_i·Q*
+    //   δQ  = Σ_j D_j·δp_j / (1 + Σ_j D_j·g_j)
+    // with δp_i the pressure correction across line i. Pricing each line on
+    // its own flow instead would hand N lines N pumps' worth of delivery, and
+    // holding the others at their start-of-step flow would be an explicit
+    // coupling between stiff lines. A pump with ONE line never comes here: its
+    // quadratic folds into that line's own resistance below.
+    interface PumpHeader {
+      paths: string[];
+      lines: ImplicitEntry[];
+      idleFlow: number;    // its lines outside this solve (shut, or already banked)
     }
 
     // The gas a flow carries: its NCG mass fraction, split exactly as the
@@ -1130,6 +1197,12 @@ export class PressureSolver {
       }
     }
 
+    const headers: PumpHeader[] = [];
+    for (const [, pump] of state.components.pumps) {
+      if (!pump.branchFlowPaths?.length || !pump.running || !(pump.effectiveSpeed > 0)) continue;
+      headers.push({ paths: pumpDischargePaths(pump), lines: [], idleFlow: 0 });
+    }
+
     for (const conn of state.flowConnections) {
       const fromNode = state.flowNodes.get(conn.fromNodeId);
       const toNode = state.flowNodes.get(conn.toNodeId);
@@ -1238,39 +1311,10 @@ export class PressureSolver {
       // outcome of the solved end-of-step balance: see the seating pass after
       // the solve. The preload stays in dP_nf so the predictor is consistent
       // with the physics when the valve IS open.
-      const C = b >= 0
-        ? h.frictionQuadForward + h.pumpQuad
-        : h.frictionQuadReverse;
-      const CLin = b >= 0 ? h.frictionLinForward : h.frictionLinReverse;
-      const gC = G0 * C;
-      const a = 1 + G0 * CLin;
-      const disc = Math.sqrt(a * a + 4 * gC * Math.abs(b));
-      let mStar: number;
-      if (a > 0 && gC * Math.abs(b) < 1e-9 * a * a) {
-        // Quadratic resistance negligible over this step - linear limit (also
-        // avoids 0/0 and floating-point cancellation in the closed form).
-        // Only taken for a > 0: at a ≤ 0 this ratio would carry the wrong
-        // sign, and the quadratic branch below is the honest answer there.
-        mStar = b / a;
-      } else if (a >= 0) {
-        // Rationalized root, which is the stable form when a > 0: the other
-        // one differences two nearly equal numbers as g|b| → 0.
-        mStar = Math.sign(b) * (2 * Math.abs(b)) / (disc + a);
-      } else {
-        // a < 0 only where the wall friction's tangent has a negative linear
-        // part (the transition region) AND the step is long enough for
-        // G0·|C_lin| to exceed 1. Here it is the rationalized form that
-        // cancels, so take the direct one. Both give a positive |ṁ*|, since
-        // disc ≥ |a| = −a.
-        mStar = Math.sign(b) * (disc - a) / (2 * gC);
-      }
-
-      // Conductance for the δP coupling, linearized at the END-of-step flow -
-      // consistent with the predictor instead of the stale start-of-step flow.
-      // The tangent's slope there is C_lin + 2·C_quad·|ṁ*|, and the closed
-      // form above makes a + 2·g·|ṁ*| exactly the discriminant, so this is
-      // positive whatever a's sign.
-      const D = G0 / disc;
+      const header = headers.find(p => p.paths.includes(conn.id)) ?? null;
+      // A line on a shared pump gets its predictor from solveHeaders, which
+      // needs all of them; what is computed here is its flow at shutoff head.
+      const { mStar, D, C } = backwardEulerFlow(h, G0, b, header ? 0 : h.pumpQuad);
       if (!isFinite(D) || D < 0 || !isFinite(mStar)) {
         throw new Error(
           `[PressureSolver] Invalid implicit momentum for connection '${conn.id}': ` +
@@ -1294,11 +1338,14 @@ export class PressureSolver {
       const choke = computeChokeLimit(
         conn, h.upstreamNode, h.downstreamNode, h.flowPhase, h.rho_flow, h.throatArea);
       const gas = flowGas(conn, h);
-      entries.push({
+      const entry: ImplicitEntry = {
         conn, h, D, m0, mStar, hDonor, G0,
         donorIsFrom: h.upstreamNode === fromNode,
         iFrom, iTo, choke, capped: false, cappedFlow: 0, seated: false, gas,
-      });
+        dPnf: dP_nf, header, headCoupling: 0,
+      };
+      entries.push(entry);
+      header?.lines.push(entry);
       if (corrector && (iFrom >= 0 || iTo >= 0)) {
         banked.push({
           flow: conn.massFlowRate, hDonor,
@@ -1306,6 +1353,68 @@ export class PressureSolver {
         });
       }
     }
+
+    for (const p of headers) {
+      const solved = new Set(p.lines.map(e => e.conn.id));
+      for (const conn of state.flowConnections) {
+        if (p.paths.includes(conn.id) && !solved.has(conn.id)) p.idleFlow += conn.massFlowRate;
+      }
+    }
+
+    // The backward-Euler predictor of every shared pump's lines: the one Q for
+    // which the lines' flows, each at the head left by k·Q², add up to Q. The
+    // sum falls monotonically as Q rises, so the root is unique and lies
+    // between zero and the delivery at shutoff head. Lines the later passes
+    // fix (seated, choked) enter at that flow, so shutting one moves the
+    // others up the curve in the re-solve.
+    const solveHeaders = (): void => {
+      for (const p of headers) {
+        let fixed = p.idleFlow;
+        const free: ImplicitEntry[] = [];
+        for (const e of p.lines) {
+          if (e.capped || e.seated) fixed += e.cappedFlow;
+          else free.push(e);
+        }
+        const delivered = (Q: number): { sum: number; slope: number } => {
+          const q = Math.max(0, Q); // reverse flow sees shutoff head (pump-curve.ts)
+          let sum = fixed;
+          let slope = 0;
+          for (const e of free) {
+            const k = e.h.pumpQuad;
+            const r = backwardEulerFlow(e.h, e.G0, e.m0 + e.G0 * (e.dPnf - k * q * q), 0);
+            e.mStar = r.mStar;
+            e.D = r.D;
+            sum += r.mStar;
+            slope += r.D * 2 * k * q;
+          }
+          return { sum, slope };
+        };
+        let Q = delivered(0).sum;
+        if (Q > 0) {
+          let lo = 0;
+          let hi = Q;
+          for (let iter = 0; ; iter++) {
+            const { sum, slope } = delivered(Q);
+            const excess = sum - Q;
+            if (excess > 0) lo = Q; else hi = Q;
+            if (Math.abs(excess) <= 1e-12 * hi || hi - lo <= 1e-12 * hi) break;
+            if (iter > 200) {
+              throw new Error(
+                `[PressureSolver] No common flow found for the discharge lines ` +
+                `${p.paths.join(', ')}: Q in [${lo}, ${hi}] kg/s, imbalance ${excess} kg/s`);
+            }
+            const newton = Q + excess / (1 + slope);
+            Q = newton > lo && newton < hi && iter < 50 ? newton : 0.5 * (lo + hi);
+          }
+        }
+        const q = Math.max(0, Q);
+        let damping = 1;
+        for (const e of free) damping += e.D * 2 * e.h.pumpQuad * q;
+        for (const e of p.lines) {
+          e.headCoupling = e.capped || e.seated ? 0 : e.D * 2 * e.h.pumpQuad * q / damping;
+        }
+      }
+    };
 
     // Unmodeled energy source rate per node (W): wall heat, direct heating,
     // turbine work, plus whatever arriving fluid deposits beyond the
@@ -1413,9 +1522,21 @@ export class PressureSolver {
         implicitEdgeTo.push(e.iTo);
       }
     }
+    // Lines off one pump also couple the nodes they discharge into.
+    for (const p of headers) {
+      for (const a of p.lines) {
+        for (const b of p.lines) {
+          if (a.iTo >= 0 && b.iTo > a.iTo) {
+            implicitEdgeFrom.push(a.iTo);
+            implicitEdgeTo.push(b.iTo);
+          }
+        }
+      }
+    }
 
     let lastMatrix: Float64Array | null = null;
     const solveNetwork = (): Float64Array => {
+      solveHeaders();
       const M = new Float64Array(n * n);
       const b = new Float64Array(n);
       for (let i = 0; i < n; i++) {
@@ -1463,6 +1584,39 @@ export class PressureSolver {
           if (wTo < worstWeight) { worstWeight = wTo; worstWeightConn = e.conn.id; }
           M[e.iTo * n + e.iTo] += wTo * e.D;
           if (e.iFrom >= 0) M[e.iTo * n + e.iFrom] -= wTo * e.D;
+        }
+      }
+      // The shared head's answer, −headCoupling_i·Σ_j D_j·δp_j on each line.
+      // It leaves every row sum alone, so the dominance argument below holds
+      // as long as no off-diagonal turns positive. With one weight and one
+      // density per pump none can (Σ headCoupling < 1); lines drawing
+      // different fluids from the casing are checked like any other weight.
+      for (const p of headers) {
+        const free = p.lines.filter(e => !e.capped && !e.seated);
+        if (free.length === 0) continue;
+        let sumD = 0;
+        let casingAnswer = 0;
+        for (const e of free) {
+          sumD += e.D;
+          casingAnswer += weightsOf(e)[0] * e.headCoupling;
+        }
+        for (const e of free) {
+          const [wFrom, wTo] = weightsOf(e);
+          const margin = Math.min(
+            e.iFrom >= 0 ? wFrom - casingAnswer : Infinity,
+            e.iTo >= 0 ? wTo * (1 - e.headCoupling * sumD / e.D) : Infinity);
+          if (margin < worstWeight) { worstWeight = margin; worstWeightConn = e.conn.id; }
+          for (const o of free) {
+            const r = e.headCoupling * o.D;
+            if (e.iFrom >= 0) {
+              if (o.iFrom >= 0) M[e.iFrom * n + o.iFrom] -= wFrom * r;
+              if (o.iTo >= 0) M[e.iFrom * n + o.iTo] += wFrom * r;
+            }
+            if (e.iTo >= 0) {
+              if (o.iFrom >= 0) M[e.iTo * n + o.iFrom] += wTo * r;
+              if (o.iTo >= 0) M[e.iTo * n + o.iTo] -= wTo * r;
+            }
+          }
         }
       }
       // WHICH SOLVER, decided by the premise rather than by size.
@@ -1539,7 +1693,14 @@ export class PressureSolver {
       if (e.capped || e.seated) return e.cappedFlow;
       const pFrom = e.iFrom >= 0 ? dP[e.iFrom] : 0;
       const pTo = e.iTo >= 0 ? dP[e.iTo] : 0;
-      return e.mStar + e.D * (pFrom - pTo);
+      const alone = e.mStar + e.D * (pFrom - pTo);
+      if (!e.header) return alone;
+      let headerResponse = 0;
+      for (const o of e.header.lines) {
+        if (o.capped || o.seated) continue;
+        headerResponse += o.D * ((o.iFrom >= 0 ? dP[o.iFrom] : 0) - (o.iTo >= 0 ? dP[o.iTo] : 0));
+      }
+      return alone - e.headCoupling * headerResponse;
     };
 
     // Donor re-pick. The hydraulics name the upstream node from the

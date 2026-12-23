@@ -5,7 +5,7 @@
  *   npx tsx scripts/test-w4loop-scenarios.ts steady   (~900 s plant time)
  *   npx tsx scripts/test-w4loop-scenarios.ts loca     (~400 s plant time)
  *   npx tsx scripts/test-w4loop-scenarios.ts sbo      (~2400 s plant time)
- *   npx tsx scripts/test-w4loop-scenarios.ts all
+ *   npx tsx scripts/test-w4loop-scenarios.ts          (all of them)
  *
  * The extended (severe-accident) SBO lives in scripts/run-w4loop-sbo-extended.ts
  * since it simulates hours of plant time.
@@ -104,7 +104,7 @@ function startAFW(sim: Sim): void {
 // ---------------------------------------------------------------------------
 
 if (enabled('steady')) {
-  test('4-loop plant converges to rated power and holds', () => {
+  test('Steady: 4-loop plant converges to rated power and holds', () => {
     const sim = buildSimFromFile(PRESET);
     const { steady, detector, elapsed } = runUntilSteady(sim, 1200, 0.5, {
       windowSeconds: 60,
@@ -248,7 +248,7 @@ if (enabled('loca')) {
 // ---------------------------------------------------------------------------
 
 if (enabled('sbo')) {
-  test('Station blackout: natural circ + MSSVs + TD AFW hold the plant', () => {
+  test('Station blackout (SBO): natural circ + MSSVs + TD AFW hold the plant', () => {
     const sim = buildSimFromFile(PRESET);
     runProtected(sim, 60, 0.02);
 

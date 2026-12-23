@@ -24,11 +24,11 @@
  */
 import type {
   PlantComponent, PlantState, Connection, PipeComponent, Port, TankComponent, VesselComponent,
-  ReactorVesselComponent, CoreBarrelComponent, ValveComponent, HeatExchangerComponent,
+  ReactorVesselComponent, CoreBarrelComponent, ValveComponent, SwitchyardComponent, HeatExchangerComponent,
   TurbineGeneratorComponent, TurbineDrivenPumpComponent, BuildingComponent, CrossVesselComponent,
-  PoolComponent, Point,
+  PoolComponent, CondenserComponent, Point,
 } from '../../types';
-import { connectionDrawElevation, radiantRingOf, waterBodyOf } from '../../types';
+import { connectionDrawElevation, generatorSide, radiantRingOf, waterBodyOf } from '../../types';
 import type { TerrainSpec } from '../../terrain-types';
 import { terrainHeightAt, buildTerrainModel, cellCenter as terrainCellCenter } from '../../simulation/terrain';
 import { buildingRooms } from '../../simulation/building-rooms';
@@ -47,9 +47,12 @@ import {
   verticalNozzle, portSide,
 } from '../grid-geometry';
 import { Point3, liftRoute, slopeRoute, ductContinuation } from '../pipe-run-3d';
-import { foundationsFor, padMargin, PAD_THICKNESS_M } from './foundations';
+import { buildingFloorUnder, foundationsFor, padMargin, PAD_THICKNESS_M } from './foundations';
+import { exhaustDucts, ExhaustDuct } from './exhaust';
+import { easeJogs } from './pipe-jogs';
+import * as equipment from './equipment';
 import type {
-  Vec3, Part3D, CylinderPart, BoxPart, TubePart, SurfacePart, Material3D, ColorSource3D, Scene3DModel, Ground3D, Fill3D,
+  Vec3, Part3D, CylinderPart, BoxPart, TubePart, SurfacePart, Material3D, ColorSource3D, Scene3DModel, Ground3D, GroundHole3D, Floor3D, Fill3D, Solid3D,
 } from './types';
 
 /** Flat ground with no terrain reaches this far past the plant, as a fraction of the plant's span (and at least FLAT_MARGIN_MIN_M). */
@@ -79,6 +82,8 @@ interface Ctx {
   /** Per component: the solid primitives its nozzles stand on (a subset of its parts, or pipe tube). */
   bodies: Map<string, Part3D[]>;
   usedIds: Set<string>;
+  /** Turbines whose exhaust duct goes on from the open end of the casing. */
+  axialExhausts: ReadonlySet<string>;
 }
 
 function groundAt(ctx: Ctx, p: Point): number {
@@ -95,6 +100,10 @@ function add(ctx: Ctx, part: Part3D, body: boolean): Part3D {
     list.push(part);
   }
   return part;
+}
+
+function addPieces(ctx: Ctx, pieces: equipment.Piece[]): void {
+  for (const p of pieces) add(ctx, p.part, p.body);
 }
 
 function nodeId(c: PlantComponent): string {
@@ -145,6 +154,13 @@ const ASSEMBLY_WIDTH = 0.2;
  * straight and U-tube bundles too.
  */
 const BUNDLE_RADIUS_FRACTION = COIL_R_OUT;
+/**
+ * Tubes are drawn this many times too wide, and as far apart, so that there
+ * are 25 times fewer of them: at true size a bundle's thousands of tubes are
+ * a grey blur from anywhere but inside the shell. A bundle with few tubes is
+ * enlarged less, to keep at least so many tubes, or layers of a coil.
+ */
+const TUBE_ENLARGED = 5, TUBES_LEAST = 30, COIL_LAYERS_LEAST = 3;
 
 /**
  * What a core's fuel cylinder is packed with, at true size. The counts and
@@ -186,24 +202,27 @@ function hxBundle(hx: HeatExchangerComponent, shellRadius: number, length: numbe
     const bank = helicalTubeBank(hx);
     // Tube length over bundle height is 1 / sin(winding angle)
     const lambda = hxTubeLengthFactor(hx);
+    const layers = (COIL_R_OUT - COIL_R_IN) * shellRadius / (bank.pitchRatio * diameter);
+    const k = Math.max(1, Math.min(TUBE_ENLARGED, layers / COIL_LAYERS_LEAST));
     return {
       radius: COIL_R_OUT * shellRadius, length, dome: false,
       fill: {
-        kind: 'coil', pitch: bank.pitchRatio * diameter, diameter,
+        kind: 'coil', pitch: k * bank.pitchRatio * diameter, diameter: k * diameter,
         innerRadius: COIL_R_IN * shellRadius, rise: 1 / Math.sqrt(lambda * lambda - 1),
       },
     };
   }
   const radius = BUNDLE_RADIUS_FRACTION * shellRadius;
   const legs = hxType === 'utube' ? 2 * count : count;
-  const pitch = Math.sqrt(Math.PI * radius * radius / (legs * Math.sqrt(3) / 2));
+  const k = Math.max(1, Math.min(TUBE_ENLARGED, Math.sqrt(legs / TUBES_LEAST)));
+  const pitch = k * Math.sqrt(Math.PI * radius * radius / (legs * Math.sqrt(3) / 2));
   if (hxType === 'utube') {
     // The bends fill a 2:1 head whose crown is at the shell's own end
     const straight = length - radius / 2;
     if (!(straight > 0)) throw new Error(`[scene3d] ${hx.id}: a ${length} m shell is too short for the U-bends of a ${radius} m bundle`);
-    return { radius, length: straight, dome: true, fill: { kind: 'rods', lattice: 'triangular', pitch, diameter, bendFrom: straight } };
+    return { radius, length: straight, dome: true, fill: { kind: 'rods', lattice: 'triangular', pitch, diameter: k * diameter, bendFrom: straight } };
   }
-  return { radius, length, dome: false, fill: { kind: 'rods', lattice: 'triangular', pitch, diameter } };
+  return { radius, length, dome: false, fill: { kind: 'rods', lattice: 'triangular', pitch, diameter: k * diameter } };
 }
 
 function box(id: string, componentId: string, material: Material3D, center: Vec3, size: Vec3,
@@ -316,6 +335,153 @@ function buildingEnvelope(b: BuildingComponent): { round: boolean; w: number; d:
   return { round: false, w: (b.width || 40) + 2 * t, d: (b.length || 40) + 2 * t };
 }
 
+/** The turbine's drawn casing, from steam inlet (at = 0) to exhaust (1): outside radius as a share of the exhaust diameter. */
+const TURBINE_PROFILE: ReadonlyArray<{ at: number; r: number }> = [
+  { at: 0, r: 0.2 }, { at: 0.38, r: 0.24 },     // high-pressure casing
+  { at: 0.46, r: 0.36 },                        // the step up
+  { at: 0.86, r: 0.5 }, { at: 1, r: 0.5 },      // low-pressure casing, then the exhaust hood
+];
+
+/**
+ * A turbine-generator lying along x: a stepped casing opened along the
+ * shaft by the cutaway, the bladed rotor inside it, and the generator on
+ * the shaft beyond the end it is coupled to (generatorEnd).
+ *
+ * The component gives the length (w), the exhaust diameter (h) and the way
+ * the steam flows. The rest is proportion: the casing keeps to the outline
+ * the other views draw (40% of the exhaust diameter at the inlet), and the
+ * number of blade rows is only what reads well - `stages` counts the
+ * steam path's lumps in the physics, not wheels. Bodies the pipes land on
+ * are the casing sections themselves.
+ */
+function addTurbineGenerator(ctx: Ctx, t: TurbineGeneratorComponent, z0: number): void {
+  const id = t.id;
+  const { width: w, height: h } = getComponentSize(t);
+  const sgn = t.orientation !== 'right-left' ? 1 : -1;
+  const dir: Vec3 = { x: sgn, y: 0, z: 0 };
+  const cy = t.position.y, zs = z0 + h / 2;
+  const x0 = t.position.x - sgn * w / 2;
+  /** s metres along the shaft from the inlet end, y across, z up from the shaft. */
+  const at = (s: number, y = 0, z = 0): Vec3 => ({ x: x0 + sgn * s, y: cy + y, z: zs + z });
+  const shaft = { point: at(0), axis: dir };
+  const solids = (name: string, material: Material3D, list: Solid3D[], cut = false, spins = false) => {
+    const p: Part3D = { id: `${id}:${name}`, componentId: id, material, shape: 'solids', solids: list };
+    if (cut) { p.cutaway = true; p.cutawayShaft = shaft; }
+    if (spins) p.spin = shaft;
+    add(ctx, p, false);
+  };
+  const slab = (s0: number, s1: number, y: number, dy: number, zLo: number, zHi: number): Solid3D =>
+    ({ kind: 'box', center: at((s0 + s1) / 2, y, (zLo + zHi) / 2), size: { x: s1 - s0, y: dy, z: zHi - zLo } });
+  const drum = (s0: number, s1: number, radius: number, radiusEnd = radius): Solid3D =>
+    ({ kind: 'cylinder', base: at(s0), axis: dir, length: s1 - s0, radius, radiusEnd });
+
+  // Casing: one hollow section per step of the profile
+  const wall = 0.03 * h;
+  const prof = TURBINE_PROFILE.map(p => ({ s: p.at * w, r: p.r * h }));
+  const last = prof.length - 2;
+  const radiusAt = (s: number): number => {
+    const k = Math.max(1, prof.findIndex(p => p.s >= s));
+    const a = prof[k - 1], b = prof[k];
+    return a.r + (b.r - a.r) * (s - a.s) / (b.s - a.s);
+  };
+  for (let k = 0; k <= last; k++) {
+    const a = prof[k], b = prof[k + 1];
+    const part = cyl(`${id}:casing${k === 0 ? '' : `-${k + 1}`}`, id, 'machinery', at(a.s), dir, b.s - a.s, a.r, {
+      radiusEnd: b.r, wall, capBase: k === 0 ? 'flat' : 'open', capEnd: k === last && !ctx.axialExhausts.has(id) ? 'flat' : 'open',
+      cutaway: true, color: flowNode(nodeId(t)),
+    });
+    part.cutawayShaft = shaft;
+    // Neighbouring sections meet rim to rim: those faces are never seen
+    part.joint = { ...(k > 0 ? { below: wall } : {}), ...(k < last ? { above: wall } : {}) };
+    add(ctx, part, true);
+  }
+  // Ring flanges where the sections are bolted together
+  const lip = 0.035 * h, ringT = 0.05 * h;
+  prof.slice(1, -1).forEach((p, k) => {
+    const s0 = p.s - ringT / 2;
+    const r = Math.max(radiusAt(s0), radiusAt(s0 + ringT)) + lip;
+    const inner = Math.min(radiusAt(s0), radiusAt(s0 + ringT)) - wall / 2;
+    const ring = cyl(`${id}:flange-${k + 1}`, id, 'machinery', at(s0), dir, ringT, r,
+      { wall: r - inner, capBase: 'open', capEnd: 'open', cutaway: true });
+    ring.cutawayShaft = shaft;
+    add(ctx, ring, false);
+  });
+  // The joint between the casing's halves, at shaft height, with its bolts
+  const split: Solid3D[] = [];
+  const ledge = 0.05 * h, plateT = 0.05 * h, bolt = 0.03 * h;
+  for (const side of [1, -1]) {
+    const inner = prof.map(p => at(p.s, side * (p.r - wall / 2), -plateT / 2));
+    const outer = prof.map(p => at(p.s, side * (p.r + ledge), -plateT / 2));
+    const loop = [...inner, ...outer.reverse()];
+    // Counter-clockwise from above: out along the inner edge and back along the outer, on the side to the left of the shaft
+    split.push({ kind: 'plate', outline: side * sgn > 0 ? loop : loop.reverse(), thickness: plateT });
+    const n = Math.max(4, Math.round(w / (0.16 * h)));
+    for (let i = 0; i < n; i++) {
+      const s = (i + 0.5) / n * w;
+      split.push({ kind: 'box', center: at(s, side * (radiusAt(s) + 0.55 * ledge), plateT / 2 + bolt / 2), size: { x: bolt, y: bolt, z: bolt } });
+    }
+  }
+  solids('split', 'machinery', split, true);
+
+  // Rotor: the shaft on to the generator, a drum in each casing, and its blade rows
+  // The generator's own pieces are placed by u, metres beyond the end of the
+  // casing it is coupled to. Coupled at the inlet, the shaft stops inside
+  // the exhaust hood, whose end is then free for the duct
+  const genR = h / 3;
+  const atInlet = generatorSide(t) !== sgn;
+  const beyond = (u: number): number => atInlet ? -u : w + u;
+  const genDrum = (u0: number, u1: number, r: number): Solid3D =>
+    atInlet ? drum(-u1, -u0, r) : drum(w + u0, w + u1, r);
+  const genSlab = (u0: number, u1: number, y: number, dy: number, zLo: number, zHi: number): Solid3D =>
+    atInlet ? slab(-u1, -u0, y, dy, zLo, zHi) : slab(w + u0, w + u1, y, dy, zLo, zHi);
+  const genStart = 0.45 * genR, genEnd = 2 * genR;
+  const clearance = 0.012 * h;
+  const hpHub = 0.12 * h, lpHub = 0.17 * h;
+  const rotor: Solid3D[] = [
+    atInlet ? drum(-genStart, 0.93 * w, 0.06 * h) : drum(wall * 1.5, w + genStart, 0.06 * h),
+    drum(0.03 * w, 0.4 * w, hpHub),
+    drum(0.4 * w, 0.47 * w, hpHub, lpHub),
+    drum(0.47 * w, 0.87 * w, lpHub),
+  ];
+  const rows = (from: number, to: number, n: number, hub: number, count: number) => {
+    const pitch = (to - from) * w / n;
+    for (let i = 0; i < n; i++) {
+      const s = from * w + (i + 0.5) * pitch;
+      const chord = 0.5 * pitch;
+      const tip = Math.min(radiusAt(s - chord / 2), radiusAt(s + chord / 2)) - wall - clearance;
+      rotor.push({ kind: 'blades', base: at(s), axis: dir, innerRadius: hub * 0.98, outerRadius: tip, chord,
+        thickness: 0.22 * 2 * Math.PI * hub / count, stagger: sgn * 0.6, count });
+    }
+  };
+  rows(0.05, 0.37, 9, hpHub, 44);
+  rows(0.49, 0.85, 5, lpHub, 36);
+  solids('rotor', 'steel', rotor, false, true);
+
+  // What it stands on: a pedestal under the inlet end, a bearing between turbine and generator, feet under the exhaust
+  const floor = z0 - zs;
+  solids('pedestals', 'concrete', [
+    slab(0.03 * w, 0.03 * w + 0.35 * h, 0, 0.34 * h, floor, -0.15 * h),
+    genSlab(0.08 * genR, 0.38 * genR, 0, 0.7 * genR, floor, 0.1 * genR),
+  ]);
+  solids('feet', 'machinery', [1, -1].flatMap(side => [0.55, 0.88].map(f =>
+    slab(f * w, f * w + 0.2 * h, side * 0.42 * h, 0.12 * h, floor, -0.1 * h))));
+
+  // Generator: a ribbed frame on its base, cooler housing and terminals on top, exciter on the end
+  const R = 0.86 * genR, body = genEnd - 0.3 * genR - genStart;
+  const gen: Solid3D[] = [genDrum(genStart, genStart + body, R)];
+  for (let i = 0; i < 6; i++) {
+    const s = genStart + (i + 0.5) / 6 * body;
+    gen.push(genDrum(s - 0.03 * genR, s + 0.03 * genR, R + 0.07 * genR));
+  }
+  gen.push(genSlab(genStart, genStart + body, 0, 1.5 * R, floor, -0.55 * R));
+  gen.push(genSlab(genStart + 0.12 * body, genStart + 0.6 * body, 0, 0.9 * R, 0.6 * R, 1.2 * R));
+  gen.push(genDrum(genStart + body, genEnd, 0.42 * R));
+  solids('generator', 'electrical', gen);
+  solids('terminals', 'steel', [-0.45, 0, 0.45].map(y => ({
+    kind: 'cylinder', base: at(beyond(genStart + 0.8 * body), y * R, 0.7 * R), axis: UP, length: 0.75 * R, radius: 0.07 * R,
+  } as Solid3D)));
+}
+
 function addComponent(ctx: Ctx, c: PlantComponent): void {
   const G = groundAt(ctx, c.position);
   const z0 = baseZ(ctx, c);
@@ -419,14 +585,9 @@ function addComponent(ctx: Ctx, c: PlantComponent): void {
       // centre stands at half the visual height (2.2 s) above the base, and
       // its local y runs down: z = centre - y
       const s = ((c as { diameter?: number }).diameter || 0.3) * 1.3;
-      const zc = z0 + 1.1 * s;
-      const color = flowNode(nodeId(c));
-      add(ctx, cyl(`${id}:motor`, id, 'machinery', { x: cx, y: cy, z: zc + 0.05 * s }, UP, 0.9 * s, 0.25 * s), false);
-      add(ctx, cyl(`${id}:coupling`, id, 'steel', { x: cx, y: cy, z: zc - 0.1 * s }, UP, 0.15 * s, 0.1 * s), false);
-      add(ctx, cyl(`${id}:casing`, id, 'steel', { x: cx, y: cy, z: zc - 0.6 * s }, UP, 0.5 * s, 0.375 * s, { color }), true);
-      add(ctx, cyl(`${id}:suction`, id, 'steel', { x: cx, y: cy, z: zc - 0.95 * s }, UP, 0.35 * s, 0.14 * s,
-        { radiusEnd: 0.375 * s, color }), true);
-      add(ctx, cyl(`${id}:inlet`, id, 'steel', { x: cx, y: cy, z: zc - 1.25 * s }, UP, 0.3 * s, 0.14 * s, { color }), true);
+      // A pump hung inside a vessel (a circulator) has no floor under it for legs
+      const holder = c.containedBy ? ctx.plant.components.get(c.containedBy) : undefined;
+      addPieces(ctx, equipment.pump(id, { x: cx, y: cy, z: z0 + 1.1 * s }, s, flowNode(nodeId(c)), !holder || holder.type === 'building'));
       return;
     }
 
@@ -457,20 +618,7 @@ function addComponent(ctx: Ctx, c: PlantComponent): void {
           { color: flowNode(nodeId(c)) }), true);
         return;
       }
-      // Drawn bodies are 1.3x (check, relief, PORV) or 1.15x the bore
-      const k = v.valveType === 'check' || v.valveType === 'relief' || v.valveType === 'porv' ? 1.3 : 1.15;
-      const bodyR = 0.75 * d * k;   // half the drawn body length
-      const bodyH = d * k;
-      const zc = z0 + H / 2;
-      add(ctx, cyl(`${id}:body`, id, 'steel', { x: cx, y: cy, z: zc - bodyH / 2 }, UP, bodyH, bodyR,
-        { color: flowNode(nodeId(c)) }), true);
-      const actuatorH = 0.15 * d;
-      const stemBase = zc + bodyH / 2;
-      const stemLen = z0 + H - actuatorH - stemBase;
-      if (stemLen > 0) {
-        add(ctx, cyl(`${id}:stem`, id, 'steel', { x: cx, y: cy, z: stemBase }, UP, stemLen, 0.08 * d), false);
-      }
-      add(ctx, cyl(`${id}:actuator`, id, 'machinery', { x: cx, y: cy, z: z0 + H - actuatorH }, UP, actuatorH, 0.4 * d), false);
+      addPieces(ctx, equipment.valve(v, { x: cx, y: cy, z: z0 + H / 2 }, d, valveLines(ctx, v, d), flowNode(nodeId(c))));
       return;
     }
 
@@ -480,6 +628,8 @@ function addComponent(ctx: Ctx, c: PlantComponent): void {
       const hxType = hx.hxType || 'utube';
       const nb = hxBundleCount(hx);
       const tubeNode = (b: number) => b === 0 ? (hx.simNodeId || hxTubeNodeId(id, 0)) : hxTubeNodeId(id, b);
+      const tubeColor = (bundle: number, end?: 'inlet' | 'outlet'): ColorSource3D =>
+        ({ kind: 'flowNode', nodeId: tubeNode(bundle), tubes: { bundle, ...(end ? { end } : {}) } });
       const shellColor = flowNode(`${id}-shell`);
       const L = hx.plenumLength || 0;
       const horizontal = w > h;
@@ -494,8 +644,10 @@ function addComponent(ctx: Ctx, c: PlantComponent): void {
           console.error(`[scene3d] ${id}: tube bundle not drawn - ${(e as Error).message}`);
           return;
         }
-        add(ctx, cyl(`${id}:bundle`, id, 'steel', base, axis, b.length, b.radius,
-          { capEnd: b.dome ? 'dome' : 'flat', color: flowNode(tubeNode(0)), fill: b.fill }), false);
+        const bundle = cyl(`${id}:bundle`, id, 'steel', base, axis, b.length, b.radius,
+          { capEnd: b.dome ? 'dome' : 'flat', color: tubeColor(0), fill: b.fill });
+        bundle.gapsShow = `${id}:shell`;
+        add(ctx, bundle, false);
       };
       if (!horizontal) {
         addBundle({ x: cx, y: cy, z: z0 }, UP, w / 2, h);
@@ -508,10 +660,10 @@ function addComponent(ctx: Ctx, c: PlantComponent): void {
           for (let b = 0; b < nb; b++) {
             const px = cx - w / 2 + (2 * b + 1) * rp;
             add(ctx, cyl(`${id}:plenum-bottom${b}`, id, 'steel', { x: px, y: cy, z: z0 - L }, UP, L, rp,
-              { color: flowNode(tubeNode(b)) }), true);
+              { color: tubeColor(b, 'inlet') }), true);
             if (hxType !== 'utube') {
               add(ctx, cyl(`${id}:plenum-top${b}`, id, 'steel', { x: px, y: cy, z: z0 + h }, UP, L, rp,
-                { color: flowNode(tubeNode(b)) }), true);
+                { color: tubeColor(b, 'outlet') }), true);
             }
           }
         }
@@ -526,10 +678,10 @@ function addComponent(ctx: Ctx, c: PlantComponent): void {
           for (let b = 0; b < nb; b++) {
             const pz = z0 + h - (2 * b + 1) * rp;
             add(ctx, cyl(`${id}:plenum-west${b}`, id, 'steel', { x: cx - w / 2 - L, y: cy, z: pz }, EAST, L, rp,
-              { color: flowNode(tubeNode(b)) }), true);
+              { color: tubeColor(b, 'inlet') }), true);
             if (hxType !== 'utube') {
               add(ctx, cyl(`${id}:plenum-east${b}`, id, 'steel', { x: cx + w / 2, y: cy, z: pz }, EAST, L, rp,
-                { color: flowNode(tubeNode(b)) }), true);
+                { color: tubeColor(b, 'outlet') }), true);
             }
           }
         }
@@ -537,34 +689,14 @@ function addComponent(ctx: Ctx, c: PlantComponent): void {
       return;
     }
 
-    case 'turbine-generator': {
-      const t = c as TurbineGeneratorComponent;
-      const w = size.width, h = size.height;
-      const lr = t.orientation !== 'right-left';
-      const dir: Vec3 = { x: lr ? 1 : -1, y: 0, z: 0 };
-      const zAxis = z0 + h / 2;
-      const inletX = cx - dir.x * w / 2;
-      // Casing: small at the HP inlet (40% of the exhaust diameter), full at the exhaust
-      add(ctx, cyl(`${id}:casing`, id, 'machinery', { x: inletX, y: cy, z: zAxis }, dir, w, 0.2 * h,
-        { radiusEnd: 0.5 * h, color: flowNode(nodeId(c)) }), true);
-      // Generator on the shaft beyond the exhaust end (diameter 2/3 of the exhaust)
-      const genR = h / 3;
-      add(ctx, cyl(`${id}:generator`, id, 'machinery', { x: cx + dir.x * w / 2, y: cy, z: zAxis }, dir, 2 * genR, genR), false);
+    case 'turbine-generator':
+      addTurbineGenerator(ctx, c as TurbineGeneratorComponent, z0);
       return;
-    }
 
     case 'turbine-driven-pump': {
       const t = c as TurbineDrivenPumpComponent;
       const w = size.width, h = size.height;
-      const lr = t.orientation !== 'right-left';
-      const dir: Vec3 = { x: lr ? 1 : -1, y: 0, z: 0 };
-      const zAxis = z0 + h / 2;
-      const inletX = cx - dir.x * w / 2;
-      // Turbine over the inlet 60% of the length, pump over the rest
-      add(ctx, cyl(`${id}:turbine`, id, 'machinery', { x: inletX, y: cy, z: zAxis }, dir, 0.6 * w, 0.2 * h,
-        { radiusEnd: 0.5 * h, color: flowNode(nodeId(c)) }), true);
-      add(ctx, cyl(`${id}:pump`, id, 'steel', { x: inletX + dir.x * 0.6 * w, y: cy, z: zAxis }, dir, 0.4 * w, 0.4 * h,
-        { color: flowNode(`${id}-pump`) }), true);
+      addPieces(ctx, equipment.turbineDrivenPump(t, w, h, z0, flowNode(nodeId(c)), flowNode(`${id}-pump`)));
       return;
     }
 
@@ -572,6 +704,8 @@ function addComponent(ctx: Ctx, c: PlantComponent): void {
       const w = size.width, h = size.height;
       add(ctx, box(`${id}:shell`, id, 'steel', { x: cx, y: cy, z: z0 + h / 2 }, { x: w, y: Math.min(w, h), z: h },
         { color: flowNode(nodeId(c)), cutaway: true, showsLevel: true }), true);
+      const deep = Math.min(w, h);
+      addPieces(ctx, equipment.condenser(c as CondenserComponent, { x: cx - w / 2, y: cy - deep / 2, z: z0 }, { x: w, y: deep, z: h }, G));
       return;
     }
 
@@ -583,18 +717,16 @@ function addComponent(ctx: Ctx, c: PlantComponent): void {
     case 'diesel-generator': {
       // Front-view drawings with no plan depth of their own: as deep as the
       // footprint the grid gives them (the smaller drawn dimension)
-      const w = size.width, h = size.height;
-      add(ctx, box(`${id}:box`, id, c.type === 'diesel-generator' ? 'machinery' : 'electrical',
-        { x: cx, y: cy, z: z0 + h / 2 }, { x: w, y: Math.min(w, h), z: h }), true);
+      const w = size.width, h = size.height, depth = Math.min(w, h);
+      addPieces(ctx, equipment.electrical(c, { x: cx - w / 2, y: cy - depth / 2, z: z0 }, w, depth, h));
       return;
     }
 
     case 'switchyard': {
-      // Plan-native: width x depth on the ground. A gravelled slab with the
-      // main transformer bank standing on it
+      // Plan-native: width x depth on the ground
       const w = size.width, d = size.height;
       add(ctx, box(`${id}:slab`, id, 'concrete', { x: cx, y: cy, z: G + 0.1 }, { x: w, y: d, z: 0.2 }), true);
-      add(ctx, box(`${id}:gear`, id, 'electrical', { x: cx, y: cy, z: G + 0.2 + 2 }, { x: 0.3 * w, y: 0.3 * d, z: 4 }), false);
+      addPieces(ctx, equipment.switchyard(c as SwitchyardComponent, w, d, G + 0.2));
       return;
     }
 
@@ -653,7 +785,7 @@ function addComponent(ctx: Ctx, c: PlantComponent): void {
       }
       add(ctx, {
         id: `${id}:run`, componentId: id, material: 'steel', shape: 'tube', path,
-        radius: (pipe.diameter || 0.3) / 2 + (pipe.thickness || 0), color: flowNode(nodeId(c)),
+        radius: (pipe.diameter || 0.3) / 2 + pipeWall(pipe), wall: pipeWall(pipe), color: flowNode(nodeId(c)),
       } as TubePart, true);
       return;
     }
@@ -725,9 +857,47 @@ function addTerrainWater(ctx: Ctx): void {
   }
 }
 
+/** Clear space round what stands in a pit, and the pit's lining and kerb (m). */
+const PIT_CLEAR_M = 0.8, PIT_WALL_M = 0.25, PIT_KERB_M = 0.12;
+
+/**
+ * Pits: what stands on the ground outdoors but below it (a condensate pump
+ * set low to keep its suction flooded) stands in a concrete-lined pit, open
+ * to the sky. Things whose pits would run into one another share one.
+ * Inside a building's basement the basement is the hole.
+ */
+function addPits(ctx: Ctx, components: PlantComponent[]): Array<GroundHole3D & { floor: number }> {
+  const buildings = components.filter(c => c.type === 'building') as BuildingComponent[];
+  let pits: Array<{ ids: string[]; x0: number; y0: number; x1: number; y1: number; floor: number; grade: number }> = [];
+  for (const [id, f] of foundationsFor(ctx.plant, components)) {
+    const c = ctx.plant.components.get(id)!;
+    if (!f.onGround || !(f.top < 0) || buildingFloorUnder(buildings, c.position.x, c.position.y, f.top) > -Infinity) continue;
+    const m = PIT_CLEAR_M + PIT_WALL_M, G = groundAt(ctx, c.position);
+    let pit = { ids: [id], x0: f.rect.x0 - m, y0: f.rect.y0 - m, x1: f.rect.x1 + m, y1: f.rect.y1 + m, floor: G + f.top, grade: G };
+    for (let hit; (hit = pits.find(q => q.x0 < pit.x1 && q.x1 > pit.x0 && q.y0 < pit.y1 && q.y1 > pit.y0));) {
+      const q = hit;
+      pits = pits.filter(p => p !== q);
+      pit = { ids: [...q.ids, ...pit.ids], x0: Math.min(q.x0, pit.x0), y0: Math.min(q.y0, pit.y0), x1: Math.max(q.x1, pit.x1), y1: Math.max(q.y1, pit.y1),
+        floor: Math.min(q.floor, pit.floor), grade: Math.max(q.grade, pit.grade) };
+    }
+    pits.push(pit);
+  }
+  for (const p of pits) {
+    const t = PIT_WALL_M, top = p.grade + PIT_KERB_M, low = p.floor - t;
+    const block = (x0: number, x1: number, y0: number, y1: number, z0: number, z1: number): Solid3D =>
+      ({ kind: 'box', center: { x: (x0 + x1) / 2, y: (y0 + y1) / 2, z: (z0 + z1) / 2 }, size: { x: x1 - x0, y: y1 - y0, z: z1 - z0 } });
+    add(ctx, { id: `pit:${p.ids.join('+')}`, componentId: p.ids[0], material: 'concrete', shape: 'solids', solids: [
+      block(p.x0, p.x1, p.y0, p.y1, low, p.floor),
+      block(p.x0, p.x0 + t, p.y0, p.y1, low, top), block(p.x1 - t, p.x1, p.y0, p.y1, low, top),
+      block(p.x0, p.x1, p.y0, p.y0 + t, low, top), block(p.x0, p.x1, p.y1 - t, p.y1, low, top),
+    ] }, false);
+  }
+  return pits.map(({ x0, y0, x1, y1, floor }) => ({ x0, y0, x1, y1, floor }));
+}
+
 function addPads(ctx: Ctx, components: PlantComponent[]): void {
   for (const [id, f] of foundationsFor(ctx.plant, components)) {
-    if (!f.onGround) continue;
+    if (!f.onGround || f.top < 0) continue;   // (sunk in the ground: its pit has a floor)
     const c = ctx.plant.components.get(id)!;
     const G = groundAt(ctx, c.position);
     const m = padMargin(f.rect);
@@ -749,14 +919,16 @@ type Leave = { side: Side } | { vertical: 'up' | 'down' };
  * ground the component stands on (the run's end vertex rides with it).
  *
  * A pipe's nozzle is its run's end. Anything else: a ray from inside the
- * component's body - its axis at the connection's drawn elevation for a side
- * nozzle (offset by the port's lateral position for a north/south one), or
+ * component's body - its axis at the connection's drawn elevation (a valve's:
+ * its centreline) for a side nozzle (offset by the port's lateral position for a north/south one), or
  * from the middle of its height at the nozzle's plan point for a head nozzle
  * - out through the body's surface; the nozzle is where it leaves.
  */
 function nozzle(ctx: Ctx, conn: Connection, end: 'from' | 'to', c: PlantComponent, port: Port, leave: Leave,
                 planPoint: Point | null): { p: Vec3; ground: number } {
-  const elev = connectionDrawElevation(conn, end, ctx.plant.components);
+  // An inline valve's nozzles are on its own centreline, whatever height the
+  // line was stored at (a preset's valve lines are stored at its base)
+  const elev = c.type === 'valve' ? getComponentVisualHeight(c) / 2 : connectionDrawElevation(conn, end, ctx.plant.components);
   if (c.type === 'pipe') {
     const pipe = c as PipeComponent;
     const run = pipeComponentPath(ctx, pipe);
@@ -764,8 +936,8 @@ function nozzle(ctx: Ctx, conn: Connection, end: 'from' | 'to', c: PlantComponen
     const q = atEnd ? run[run.length - 1] : run[0];
     const ground = groundAt(ctx, q);
     const endElev = atEnd && pipe.endElevation !== undefined ? pipe.endElevation : (pipe.elevation ?? 0);
-    // A connection elevation is measured from the pipe's bottom, half a bore under its centreline
-    return { p: { x: q.x, y: q.y, z: ground + endElev + elev - (pipe.diameter || 0) / 2 }, ground };
+    // End to end: the line joins the pipe on its centreline, wherever in the bore the physics draws from
+    return { p: { x: q.x, y: q.y, z: ground + endElev }, ground };
   }
   const ground = groundAt(ctx, c.position);
   const z0 = baseZ(ctx, c);
@@ -792,8 +964,7 @@ function nozzle(ctx: Ctx, conn: Connection, end: 'from' | 'to', c: PlantComponen
   let tMax = exitThrough(body, origin, dir);
   if (tMax === -Infinity && !('vertical' in leave)) {
     // A side nozzle whose stored elevation lies above or below the drawn
-    // body at that line (a valve's line stored at its base, 0 m, where the
-    // body stands round its mid-height; a turbine inlet at grade): the
+    // body at that line (a turbine inlet at grade): the
     // nozzle meets the body at the nearest height the body has there (a
     // drawing choice only: the physics keeps the stored elevation). "There"
     // is under the port as the front view places it - an east/west nozzle
@@ -939,6 +1110,10 @@ function quadRoots(A: number, B: number, C: number): number[] {
   return [(-B - sq) / (2 * A), (-B + sq) / (2 * A)];
 }
 
+function cross(a: Vec3, b: Vec3): Vec3 {
+  return { x: a.y * b.z - a.z * b.y, y: a.z * b.x - a.x * b.z, z: a.x * b.y - a.y * b.x };
+}
+
 function dot(a: Vec3, b: Vec3): number {
   return a.x * b.x + a.y * b.y + a.z * b.z;
 }
@@ -971,9 +1146,79 @@ function isHydraulicOnly(c: PlantComponent): boolean {
   return !!(c as { isHydraulicOnly?: boolean }).isHydraulicOnly;
 }
 
-function addConnections(ctx: Ctx): void {
+/** A pipe's wall as a share of its radius, where the design gives none. */
+const WALL_SHARE = 0.08;
+
+function pipeWall(pipe: PipeComponent): number {
+  return pipe.thickness || WALL_SHARE * (pipe.diameter || 0.3) / 2;
+}
+
+/** Lines bolt on to these through a pair of flanges... */
+function isFlanged(c: PlantComponent): boolean {
+  return c.type === 'pump' || c.type === 'turbine-driven-pump' || c.type === 'valve';
+}
+
+/** ...run straight on into another pipe, and meet anything else at a welded nozzle. */
+function hasNozzle(c: PlantComponent): boolean {
+  return !isFlanged(c) && c.type !== 'pipe';
+}
+
+/** The bore a connection's pipe is drawn with (m). */
+function connectionBore(conn: Connection): number {
+  return conn.flowArea && conn.flowArea > 0 ? Math.sqrt(4 * conn.flowArea / Math.PI) : 0.3;
+}
+
+/**
+ * The lines on a valve - one per side a line leaves by, the largest where
+ * several share it - so its body can be turned to them. A valve with nothing
+ * connected lies as its front view draws it, east to west.
+ */
+function valveLines(ctx: Ctx, v: ValveComponent, d: number): equipment.ValveLine[] {
+  const lines: equipment.ValveLine[] = [];
+  for (const conn of ctx.plant.connections) {
+    for (const end of ['from', 'to'] as const) {
+      const [own, portId, otherId] = end === 'from' ? [conn.fromComponentId, conn.fromPortId, conn.toComponentId]
+        : [conn.toComponentId, conn.toPortId, conn.fromComponentId];
+      const other = ctx.plant.components.get(otherId);
+      if (own !== v.id || !other || !v.ports.some(p => p.id === portId)) continue;
+      const plan = currentRuns.get(conn);
+      const leave = plan && plan.length >= 2
+        ? leaveOf(v, portId, currentEnds.get(conn)?.[end] ?? null, plan[end === 'from' ? 0 : plan.length - 1])
+        : leaveOf(v, portId, null, other.position);
+      const s = 'vertical' in leave ? null : sideVector(leave.side);
+      const dir = s ? { x: s.x, y: s.y, z: 0 } : { x: 0, y: 0, z: (leave as { vertical: 'up' | 'down' }).vertical === 'up' ? 1 : -1 };
+      const radius = connectionBore(conn) / 2;
+      const same = lines.find(l => dot(l.dir, dir) > 0.999);
+      if (same) same.radius = Math.max(same.radius, radius);
+      else lines.push({ dir, radius });
+    }
+  }
+  if (lines.length === 0) return [EAST, { x: -1, y: 0, z: 0 }].map(dir => ({ dir, radius: d / 2 }));
+  // One line only: the other nozzle stands open opposite it
+  if (lines.length === 1) lines.push({ dir: { x: -lines[0].dir.x, y: -lines[0].dir.y, z: -lines[0].dir.z }, radius: d / 2 });
+  return lines;
+}
+
+/** The exhaust duct, belonging to the pipe or connection it is drawn for: that is what it is coloured by, and what a click on it selects. */
+function addExhaustDuct(ctx: Ctx, d: ExhaustDuct): void {
+  const conn = d.connections[0];
+  const flowId = flowConnectionIdForPlantConnection(conn, ctx.plant);
+  if (!d.pipe && !flowId) throw new Error(`[scene3d] connection ${connectionKey(conn)} has no simulation flow-connection id`);
+  add(ctx, {
+    ...d.shape, shape: 'duct', material: 'steel',
+    ...(d.pipe ? { id: `${d.pipe.id}:run`, componentId: d.pipe.id, color: flowNode(nodeId(d.pipe)) }
+      : { id: `conn:${connectionKey(conn)}`, connectionKey: connectionKey(conn), color: { kind: 'connection' as const, connectionId: flowId! } }),
+  }, false);
+  if (d.deck) {
+    add(ctx, { id: `${d.turbine.id}:deck`, componentId: d.turbine.id, material: 'concrete', shape: 'solids',
+      solids: d.deck(groundAt(ctx, d.turbine.position)) }, false);
+  }
+}
+
+function addConnections(ctx: Ctx, ducted: ReadonlySet<PlantComponent | Connection>): void {
   const keys = new Map<string, number>();
   for (const conn of ctx.plant.connections) {
+    if (ducted.has(conn)) continue;
     const from = ctx.plant.components.get(conn.fromComponentId);
     const to = ctx.plant.components.get(conn.toComponentId);
     // A line to the open air (no component at one end) is a vent, drawn by neither perspective view
@@ -1039,10 +1284,19 @@ function addConnections(ctx: Ctx): void {
     keys.set(base, n + 1);
     const flowId = flowConnectionIdForPlantConnection(conn, ctx.plant);
     if (!flowId) throw new Error(`[scene3d] connection ${base} has no simulation flow-connection id`);
-    const bore = conn.flowArea && conn.flowArea > 0 ? Math.sqrt(4 * conn.flowArea / Math.PI) : 0.3;
+    const bore = connectionBore(conn);
+    // Bolted flanges where the line meets a pump or a valve
+    for (const [end, c, p, q] of [['from', from, path[0], path[1]], ['to', to, path[path.length - 1], path[path.length - 2]]] as const) {
+      if (!isFlanged(c)) continue;
+      const L = Math.hypot(q.x - p.x, q.y - p.y, q.z - p.z);
+      if (!(L > 0)) continue;   // laid with no length: nothing to say which way it leaves
+      const dir = { x: (q.x - p.x) / L, y: (q.y - p.y) / L, z: (q.z - p.z) / L };
+      add(ctx, equipment.pipeFlange(`flange:${base}${n === 0 ? '' : `#${n}`}:${end}`, c.id, p, dir, bore / 2).part, false);
+    }
     add(ctx, {
       id: n === 0 ? `conn:${base}` : `conn:${base}#${n}`,
-      connectionKey: base, material: 'steel', shape: 'tube', path, radius: bore / 2,
+      connectionKey: base, material: 'steel', shape: 'tube', path: easeJogs(path, bore / 2), radius: bore / 2, wall: WALL_SHARE * bore / 2,
+      ends: { ...(hasNozzle(from) ? { from: 'nozzle' as const } : {}), ...(hasNozzle(to) ? { to: 'nozzle' as const } : {}) },
       color: { kind: 'connection', connectionId: flowId },
     } as TubePart, false);
   }
@@ -1055,15 +1309,21 @@ function addConnections(ctx: Ctx): void {
 export function buildScene3D(plantState: PlantState): Scene3DModel {
   const components = Array.from(plantState.components.values()).filter(c => !isHydraulicOnly(c));
   const ctx: Ctx = {
-    plant: plantState, spec: plantState.terrain, parts: [], bodies: new Map(), usedIds: new Set(),
+    plant: plantState, spec: plantState.terrain, parts: [], bodies: new Map(), usedIds: new Set(), axialExhausts: new Set(),
   };
   currentRuns = grid.planRuns(plantState);
   currentEnds = grid.planRunEnds();
 
   addTerrainWater(ctx);
-  for (const c of components) addComponent(ctx, c);
+  // A turbine's exhaust is a duct of its own, drawn in place of the pipe and connections it stands for
+  const ducts = exhaustDucts(plantState, c => baseZ(ctx, c));
+  const ducted = new Set<PlantComponent | Connection>(ducts.flatMap(d => [...d.connections, ...(d.pipe ? [d.pipe] : [])]));
+  ctx.axialExhausts = new Set(ducts.filter(d => !d.deck).map(d => d.turbine.id));
+  for (const c of components) if (!ducted.has(c)) addComponent(ctx, c);
   addPads(ctx, components);
-  addConnections(ctx);
+  const pits = addPits(ctx, components);
+  for (const d of ducts) addExhaustDuct(ctx, d);
+  addConnections(ctx, ducted);
 
   const bounds = partsBounds(ctx.parts);
   let ground: Ground3D;
@@ -1077,7 +1337,7 @@ export function buildScene3D(plantState: PlantState): Scene3DModel {
   // A pool sunk into the ground is open to the sky: the ground over its
   // footprint is cut away (the 2.5D view draws it as a cut-away pit). So is
   // the ground a building's basement takes the place of
-  const holes: NonNullable<Ground3D['holes']> = [];
+  const holes: GroundHole3D[] = pits.map(({ x0, y0, x1, y1 }) => ({ x0, y0, x1, y1 }));
   for (const c of components) {
     if (c.type === 'building' && buildingExtent(c).floor < 0) {
       const e = buildingEnvelope(c);
@@ -1090,10 +1350,47 @@ export function buildScene3D(plantState: PlantState): Scene3DModel {
     holes.push({ x0: c.position.x - half, y0: c.position.y - half, x1: c.position.x + half, y1: c.position.y + half });
   }
   if (holes.length > 0) ground.holes = holes;
+  // What else a pipe can lie on, half sunk: the floors of pits, pads, and buildings' rooms
+  const floors: Floor3D[] = pits.map(({ floor, ...rect }) => ({ ...rect, z: floor }));
+  for (const p of ctx.parts) {
+    if (p.shape !== 'box' || !p.id.startsWith('pad:')) continue;
+    const { center: c, size: s } = p;
+    floors.push({ x0: c.x - s.x / 2, x1: c.x + s.x / 2, y0: c.y - s.y / 2, y1: c.y + s.y / 2, z: c.z + s.z / 2 });
+  }
+  for (const c of components) {
+    if (c.type !== 'building') continue;
+    const e = buildingEnvelope(c), extent = buildingExtent(c), G = groundAt(ctx, c.position);
+    for (const room of buildingRooms({ elevation: extent.floor, height: c.height, floors: c.floors, floorThickness: c.floorThickness, label: c.label || c.id })) {
+      if (Math.abs(room.bottom) < 1e-9) continue;   // at grade the ground is the floor
+      floors.push({ x0: c.position.x - e.w / 2, x1: c.position.x + e.w / 2, y0: c.position.y - e.d / 2, y1: c.position.y + e.d / 2, z: G + room.bottom,
+        ...(e.round ? { round: true as const } : {}) });
+    }
+  }
+  if (floors.length > 0) ground.floors = floors;
   return { parts: ctx.parts, ground, bounds };
 }
 
 /** Axis-aligned box round every part (empty plant: a unit box at the origin). */
+/** A plain part that reaches exactly as far as a solid does (a ring of blades: the drum its tips sweep, its chord long at most). */
+function solidExtent(s: Solid3D): Exclude<Part3D, { shape: 'solids' }> {
+  const plain = { id: '', material: 'steel' } as const;
+  switch (s.kind) {
+    case 'cylinder': return { ...plain, shape: 'cylinder', base: s.base, axis: s.axis, length: s.length, radius: s.radius, radiusEnd: s.radiusEnd };
+    case 'box': return { ...plain, shape: 'box', center: s.center, size: s.size };
+    case 'ring': {
+      const r = Math.max(s.tube, s.tubeEnd ?? s.tube);
+      return { ...plain, shape: 'cylinder', axis: s.axis, length: 2 * r, radius: s.radius + r,
+        base: { x: s.center.x - s.axis.x * r, y: s.center.y - s.axis.y * r, z: s.center.z - s.axis.z * r } };
+    }
+    case 'plate': return { ...plain, shape: 'surface', outline: [...s.outline, ...s.outline.map(q => ({ ...q, z: q.z + s.thickness }))] };
+    case 'blades': {
+      const h = s.chord / 2;
+      return { ...plain, shape: 'cylinder', axis: s.axis, length: s.chord, radius: s.outerRadius,
+        base: { x: s.base.x - s.axis.x * h, y: s.base.y - s.axis.y * h, z: s.base.z - s.axis.z * h } };
+    }
+  }
+}
+
 function partsBounds(parts: Part3D[]): { min: Vec3; max: Vec3 } {
   const min = { x: Infinity, y: Infinity, z: Infinity };
   const max = { x: -Infinity, y: -Infinity, z: -Infinity };
@@ -1102,7 +1399,7 @@ function partsBounds(parts: Part3D[]): { min: Vec3; max: Vec3 } {
     min.x = Math.min(min.x, x - ex); min.y = Math.min(min.y, y - ey); min.z = Math.min(min.z, z - ez);
     max.x = Math.max(max.x, x + ex); max.y = Math.max(max.y, y + ey); max.z = Math.max(max.z, z + ez);
   };
-  for (const p of parts) {
+  for (const p of parts.flatMap(q => q.shape === 'solids' ? q.solids.map(solidExtent) : [q])) {
     switch (p.shape) {
       case 'cylinder': {
         // An end disc of radius r normal to u reaches r*sqrt(1 - u_i^2) along
@@ -1131,6 +1428,16 @@ function partsBounds(parts: Part3D[]): { min: Vec3; max: Vec3 } {
       case 'tube':
         for (const q of p.path) grow(q.x, q.y, q.z, p.radius);
         break;
+      case 'duct': {
+        const up = cross(p.axis, p.across);
+        const rib = p.ribs.reduce((h, q) => Math.max(h, q.height), 0);
+        for (const q of p.sections) {
+          const at = (k: 'x' | 'y' | 'z') => p.origin[k] + p.axis[k] * q.s + p.across[k] * q.x + up[k] * q.y;
+          const reach = (k: 'x' | 'y' | 'z') => Math.abs(p.across[k]) * (q.halfWidth + rib) + Math.abs(up[k]) * (q.halfHeight + rib);
+          growXYZ(at('x'), at('y'), at('z'), reach('x'), reach('y'), reach('z'));
+        }
+        break;
+      }
       case 'surface':
         for (const q of p.outline) grow(q.x, q.y, q.z, 0);
         break;
@@ -1150,8 +1457,8 @@ const GEOMETRY_FIELDS = [
   'innerDiameter', 'outerDiameter', 'wallThickness', 'innerWallThickness', 'hasDome', 'hasBottom',
   'barrelDiameter', 'barrelThickness', 'barrelBottomGap', 'barrelTopGap', 'coreBarrelId',
   'activeFuelHeight', 'coreBottomElevation', 'hxType', 'bundleCount', 'plenumLength', 'shape',
-  'orientation', 'angle', 'endElevation', 'containedBy', 'waterBody', 'rackHeight', 'rackBottomElevation',
-  'fillLevel', 'valveType', 'volume', 'isHydraulicOnly', 'simNodeId', 'targetComponentId',
+  'orientation', 'generatorEnd', 'angle', 'endElevation', 'containedBy', 'waterBody', 'rackHeight', 'rackBottomElevation',
+  'fillLevel', 'valveType', 'offsiteLines', 'volume', 'isHydraulicOnly', 'simNodeId', 'targetComponentId',
   'fuelForm', 'actualFuelRodCount', 'rodDiameter', 'pebbleCount', 'pebbleDiameter',
   'tubeCount', 'tubeOD', 'tubeLengthFactor',
   // A building's rooms, and what sizes its wall (buildingWallThicknessM)
