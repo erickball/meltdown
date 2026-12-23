@@ -1723,6 +1723,13 @@ export class RK45Solver {
   // throwing 'Simulation stuck'. Only an accepted step (or reset()) clears it.
   private consecutiveRejectsAtMinDt = 0;
 
+  // ACCEPTED steps taken at the step floor, consecutively, across advance()
+  // calls - the sibling of consecutiveRejectsAtMinDt for the case where
+  // nothing is being rejected at all. See the floor-pinning warning in the
+  // accept path. Cleared by any step longer than the floor, or by reset().
+  private consecutiveStepsAtFloor = 0;
+  private floorPinningWarned = false;
+
   // Semi-implicit pressure solver - runs BEFORE constraints to pre-condition flow rates
   private pressureSolver: PressureSolver | null = null;
 
@@ -2134,6 +2141,8 @@ export class RK45Solver {
   reset(): void {
     this.currentDt = this.config.initialDt;
     this.consecutiveRejectsAtMinDt = 0;
+    this.consecutiveStepsAtFloor = 0;
+    this.floorPinningWarned = false;
     this.totalSteps = 0;
     this.rejectedSteps = 0;
     this.rejectionStats.clear();
@@ -3196,6 +3205,60 @@ export class RK45Solver {
           windowStartRemaining = remainingTime;
           stepsInWindow = 0;
         }
+
+        // THROTTLED BY A CEILING, BUT STILL ADVANCING - NO GUARD SEES THIS.
+        //
+        // The progress guard above throws when PROGRESS_WINDOW steps advance
+        // the request by less than the FLOOR would cover, so it catches a
+        // plant pinned AT minDt (floating-point accumulation in
+        // `remainingTime -= stepDt` puts `advanced` a hair under `owed`, so
+        // even exactly-minDt stepping trips it). What nothing catches is a
+        // plant pinned somewhere ABOVE the floor: a ceiling holding dt at
+        // 1e-5 s advances 1e-2 s per thousand steps, far more than owed, so
+        // the guard is satisfied - and nothing is rejected, and the error
+        // controller is content because the step is well inside tolerance.
+        // The plant just integrates thousands of times slower than its
+        // maximum step allows, silently, for as long as the condition holds.
+        //
+        // That is invisible to every rejection-based diagnostic in the repo,
+        // which is why the Xe-100 dome-parking case took a session to find:
+        // rejections stayed at ZERO throughout.
+        //
+        // Two conditions, because either alone cries wolf. A CEILING must be
+        // binding rather than the error controller - the controller cutting dt
+        // is it doing its job - and dt must be small relative to the step the
+        // plant is allowed. The error controller and the request-end sliver
+        // are both excluded by name: the first is not a ceiling, the second is
+        // the legitimate short step that ends every tick.
+        //
+        // THE ONE CHOSEN NUMBER is the ratio, and it reuses PROGRESS_WINDOW
+        // rather than inventing a value: more than PROGRESS_WINDOW steps to
+        // cover one maximum step means the plant is paying a thousandfold for
+        // whatever is holding that ceiling down.
+        const ceilingIsThrottling =
+          bindingCeiling !== 'error-controller' && bindingCeiling !== 'request-end' &&
+          stepDt < this.config.maxDt / PROGRESS_WINDOW;
+        if (ceilingIsThrottling) {
+          this.consecutiveStepsAtFloor++;
+          if (this.consecutiveStepsAtFloor >= PROGRESS_WINDOW && !this.floorPinningWarned) {
+            this.floorPinningWarned = true;
+            console.warn(
+              `[RK45] THROTTLED BY A STEP CEILING: ${this.consecutiveStepsAtFloor} consecutive accepted ` +
+              `steps held to ${stepDt.toExponential(2)}s by '${bindingCeiling}', against a maximum step ` +
+              `of ${this.config.maxDt.toExponential(2)}s - ` +
+              `${Math.round(this.config.maxDt / Math.max(stepDt, this.config.minDt))}x slower than this ` +
+              `plant is allowed to run. Nothing is being rejected and the error is inside tolerance, so ` +
+              `this will NOT throw and will NOT appear in any rejection count. Something is holding ` +
+              `'${bindingCeiling}' down continuously - a node sitting on a constraint it cannot leave, ` +
+              `rather than a transient being resolved - and it will stay that way while the condition ` +
+              `lasts.`
+            );
+          }
+        } else if (this.consecutiveStepsAtFloor !== 0) {
+          this.consecutiveStepsAtFloor = 0;
+          this.floorPinningWarned = false;
+        }
+
         if (stepDt <= minDtUsed) {
           minDtUsed = stepDt;
           minDtCeiling = bindingCeiling;

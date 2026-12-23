@@ -194,6 +194,60 @@ function check(ok: boolean, msg: string) {
     `the error reports how much of the request was left`);
 }
 
+// ---------------------------------------------------------------------------
+// 4. THROTTLED BY A CEILING BUT STILL ADVANCING - warned, not thrown.
+// ---------------------------------------------------------------------------
+// The sibling case to everything above, and the one no guard sees. Note which
+// case that is: NOT a plant pinned at minDt, because floating-point
+// accumulation in `remainingTime -= stepDt` leaves `advanced` a hair under
+// `owed`, so even exactly-minDt stepping trips the progress guard (measured -
+// the first version of this check rigged minDt and got a throw).
+//
+// The invisible one is a ceiling holding dt somewhere ABOVE the floor. At
+// 1e-5 s a thousand steps advance 1e-2 s, far more than owed, so the guard is
+// satisfied; nothing is rejected; and the error controller is content because
+// the step is well inside tolerance. The plant simply integrates thousands of
+// times slower than its maximum step allows, for as long as the condition
+// holds. That is the shape the Xe-100 turbine trip hit when fw-pump-1 parked
+// on the saturation line, with rejections at zero throughout.
+//
+// Unlike the progress-window guard above, this one CAN be rigged honestly: a
+// ceiling held down continuously is not a stand-in for the real condition, it
+// IS the real condition. The warning's claim is 'some ceiling is holding dt
+// far below maxDt', and that is exactly what is arranged - the only thing
+// faked is which ceiling.
+{
+  console.log('\n=== Throttled by a ceiling, still advancing: warned, not thrown ===');
+  const sim = buildSimFromFile(path.join(PLANT_DIR, 'suction-lift-8m.json'));
+  const pinned: RateOperator = {
+    name: 'FloorCeiling',
+    computeRates: () => createZeroRates(),
+    // Ten times the floor: legal, advances the request briskly enough that the
+    // progress guard is satisfied, and still far under maxDt.
+    getMaxStableDt: () => 1e-5,
+  };
+  sim.solver.addRateOperator(pinned);
+  const warnings: string[] = [];
+  const realWarn = console.warn;
+  console.warn = (...args: unknown[]) => { warnings.push(args.join(' ')); };
+  let threw = '';
+  try {
+    // Long enough to clear PROGRESS_WINDOW steps at the floor.
+    sim.solver.advance(sim.state, 0.01);
+  } catch (e) {
+    threw = e instanceof Error ? e.message : String(e);
+  } finally {
+    console.warn = realWarn;
+  }
+  const pinnedWarnings = warnings.filter(w => w.includes('THROTTLED BY A STEP CEILING'));
+  check(threw === '', `it does not throw - the request IS being advanced${threw ? ` (threw: ${threw.slice(0, 120)})` : ''}`);
+  check(pinnedWarnings.length > 0, 'it warns that a ceiling is throttling the step');
+  check(pinnedWarnings.some(w => w.includes('FloorCeiling')),
+    'the warning names the ceiling doing the cutting, so no instrumented re-run is needed');
+  check(pinnedWarnings.length === 1,
+    `a standing condition is reported once, not every step (got ${pinnedWarnings.length})`);
+}
+
 console.log();
 if (failures > 0) {
   console.log(`\x1b[31m✗ ${failures} step-livelock check(s) failed\x1b[0m`);
