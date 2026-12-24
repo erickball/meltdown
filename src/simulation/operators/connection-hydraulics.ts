@@ -97,16 +97,32 @@ export function calculateSeparation(node: FlowNode, massFlowRate: number): numbe
   const sigma = surfaceTension(T);
   const rho_f = saturatedLiquidDensity(T);
   const rho_g = saturatedVaporDensity(T);
-  const delta_rho = rho_f - rho_g;
+  // What a drop falls through, and what lifts it, is ALL the gas in the
+  // vapour space: the steam and any air, nitrogen or helium with it.
+  const gasVolume = nodeGasVolume(node);
+  const rho_gas = node.fluid.ncg && gasVolume > 0
+    ? rho_g + ncgTotalMass(node.fluid.ncg) / gasVolume
+    : rho_g;
+  const delta_rho = rho_f - rho_gas;
   if (!(sigma > 0) || !(delta_rho > 0)) return 0;
 
-  // Churn-turbulent drift velocity (Harmathy 1960): in the distorted-bubble
-  // regime the terminal rise speed is INDEPENDENT of bubble size -
-  //   u_inf = 1.53 (sigma g delta_rho / rho_f^2)^(1/4)
-  // - which is what lets the model exist without inventing a diameter (the
-  // previous Stokes form hung everything on a made-up 5 mm bubble).
+  // Terminal speed of a particle big enough to be distorted by its own drag
+  // (Harmathy 1960): surface tension sets its size, so the speed is
+  // INDEPENDENT of diameter -
+  //   u_inf = 1.53 (sigma g delta_rho / rho_c^2)^(1/4)
+  // - which is what lets the model exist without inventing one. rho_c is the
+  // density of what surrounds the particle, and the same law covers both
+  // ends: bubbles rising through liquid (rho_c = rho_f, ~0.25 m/s in
+  // atmospheric water) and drops falling through gas (rho_c = rho_gas, ~6 m/s
+  // in a containment; Ishii & Zuber's constant for drops is 1.41, not 1.53).
+  // In between, neither phase is alone round the particle and it moves
+  // through the mixture, so rho_c is the mixture's own density. That meets
+  // both ends exactly and needs no void at which one phase takes over from
+  // the other. (Using rho_f everywhere gave rain the speed of a bubble, and
+  // hung most of a blowdown's water in the containment atmosphere.)
   const g = 9.81;
-  const u_inf = 1.53 * Math.pow(sigma * g * delta_rho / (rho_f * rho_f), 0.25);
+  const rho_c = nodeBulkDensity(node);
+  const u_inf = 1.53 * Math.pow(sigma * g * delta_rho / (rho_c * rho_c), 0.25);
 
   // Segregation reached within one residence time: a parcel dwells
   // tau = M/mdot while its phases drift apart at u_inf, so the fraction of
@@ -128,7 +144,7 @@ export function calculateSeparation(node: FlowNode, massFlowRate: number): numbe
   const A = node.volume / nodeHeight;
   const x = Math.max(0, Math.min(1, node.fluid.quality ?? 0));
   const j_g = x * mdot / (rho_g * A);
-  const u_flood = 3.2 * Math.pow(sigma * g * delta_rho / (rho_g * rho_g), 0.25);
+  const u_flood = 3.2 * Math.pow(sigma * g * delta_rho / (rho_gas * rho_gas), 0.25);
   const r = j_g / u_flood;
   const separation = sepTime / (1 + r * r);
 

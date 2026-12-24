@@ -300,6 +300,7 @@ function addBuilding(ctx: Ctx, b: BuildingComponent, G: number): void {
       ? cyl(`${id}:${part}`, id, 'concrete', { x, y, z: G + bottom }, UP, thickness, plan.w / 2, o)
       : box(`${id}:${part}`, id, 'concrete', { x, y, z: G + bottom + thickness / 2 }, { x: plan.w, y: plan.d, z: thickness }, o), true);
     if (joint) p.joint = joint;
+    if (cutaway) p.building = true;
   };
 
   const rooms = buildingRooms({
@@ -315,6 +316,7 @@ function addBuilding(ctx: Ctx, b: BuildingComponent, G: number): void {
       : box(partId, id, 'concrete', { x, y, z: G + (room.bottom + room.top) / 2 }, { x: plan.w, y: plan.d, z: room.height },
         { ...o, openBase: true }), true);
     walls.joint = { below: t, above: t };
+    walls.building = true;
     if (room.slabAbove && room.slabAbove.thickness > 0) {
       slab(`slab${room.index}`, room.top, room.slabAbove.thickness, true, { below: t, above: t });
     }
