@@ -26,7 +26,7 @@ import type {
   PlantComponent, PlantState, Connection, PipeComponent, Port, TankComponent, VesselComponent,
   ReactorVesselComponent, CoreBarrelComponent, ValveComponent, SwitchyardComponent, HeatExchangerComponent,
   TurbineGeneratorComponent, TurbineDrivenPumpComponent, BuildingComponent, CrossVesselComponent,
-  PoolComponent, CondenserComponent, Point,
+  PoolComponent, CondenserComponent, WarehouseComponent, Point,
 } from '../../types';
 import { connectionDrawElevation, generatorSide, radiantRingOf, waterBodyOf } from '../../types';
 import type { TerrainSpec } from '../../terrain-types';
@@ -51,6 +51,8 @@ import { buildingFloorUnder, foundationsFor, padMargin, PAD_THICKNESS_M } from '
 import { exhaustDucts, ExhaustDuct } from './exhaust';
 import { easeJogs } from './pipe-jogs';
 import * as equipment from './equipment';
+import { fuelRacks } from './fuel-racks';
+import { stockKey, supplyYard } from './yard';
 import type {
   Vec3, Part3D, CylinderPart, BoxPart, TubePart, SurfacePart, Material3D, ColorSource3D, Scene3DModel, Ground3D, GroundHole3D, Floor3D, Fill3D, Solid3D,
 } from './types';
@@ -736,7 +738,7 @@ function addComponent(ctx: Ctx, c: PlantComponent): void {
     case 'warehouse': {
       // Plan-native: width x depth, as tall as getComponentVisualHeight says
       const w = size.width, d = size.height;
-      add(ctx, box(`${id}:shed`, id, 'structure', { x: cx, y: cy, z: G + H / 2 }, { x: w, y: d, z: H }), true);
+      for (const p of supplyYard(c as WarehouseComponent, { x: cx, y: cy, z: G }, w, d, H)) add(ctx, p, p.id === `${id}:shed`);
       return;
     }
 
@@ -764,18 +766,17 @@ function addComponent(ctx: Ctx, c: PlantComponent): void {
       // at its fill level; the racks on the floor where the model puts them
       const p = c as PoolComponent;
       const side = p.side || 12, D = p.depth || 12, t = p.wallThickness || 1.5;
-      add(ctx, box(`${id}:walls`, id, 'concrete', { x: cx, y: cy, z: z0 + D / 2 }, { x: side, y: side, z: D }, { wall: t }), true);
+      const under = `${id}:water`;
+      add(ctx, box(`${id}:walls`, id, 'concrete', { x: cx, y: cy, z: z0 + D / 2 }, { x: side, y: side, z: D }, { wall: t }), true).under = under;
       const inner = side - 2 * t;
       const floor = z0 + t;
       const zw = floor + (p.fillLevel ?? 0) * (D - t);
       // Laid at the design fill level; the live level moves it (levelRange)
       add(ctx, {
-        id: `${id}:water`, componentId: id, material: 'water', shape: 'surface', color: flowNode(nodeId(c)),
+        id: under, componentId: id, material: 'water', shape: 'surface', opacity: POOL_WATER_OPACITY, color: flowNode(nodeId(c)),
         outline: square(cx, cy, inner / 2, zw), levelRange: { bottom: floor, top: z0 + D },
       } as SurfacePart, false);
-      const rackH = p.rackHeight || 3.66;
-      add(ctx, box(`${id}:racks`, id, 'fuel', { x: cx, y: cy, z: floor + (p.rackBottomElevation ?? 0.5) + rackH / 2 },
-        { x: 0.8 * inner, y: 0.8 * inner, z: rackH }, { color: { kind: 'fuel', componentId: id } }), false);
+      for (const part of fuelRacks(p, { x: cx, y: cy, z: floor }, inner)) add(ctx, { ...part, under }, false);
       return;
     }
 
@@ -816,11 +817,15 @@ function pipeComponentPath(ctx: Ctx, pipe: PipeComponent): Vec3[] {
   return rel.map(p => ({ x: p.x, y: p.y, z: p.z + groundAt(ctx, p) }));
 }
 
+/** A pool's own surface hides this much of what is under it; the depth of water does the rest (water.ts installImmersion). */
+const POOL_WATER_OPACITY = 0.2;
+
 /**
  * Terrain water bodies as level surfaces. The water is drawn as the
  * rectangle round its basin's cells at the body's declared surface: where
  * the ground inside that rectangle stands higher than the water, the ground
- * covers it, so the visible shoreline is the true waterline. A tank that IS
+ * covers it, so the visible shoreline is the true waterline. A side where
+ * there is water at the very edge of the map is open sea. A tank that IS
  * the body (TankComponent.waterBody) colours it from its node.
  */
 function addTerrainWater(ctx: Ctx): void {
@@ -841,8 +846,16 @@ function addTerrainWater(ctx: Ctx): void {
   for (const basin of model.basins) {
     if (!basin.water) continue;
     let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+    const open: NonNullable<SurfacePart['openSides']> = {};
     for (const cell of basin.cells) {
       const p = terrainCellCenter(spec, cell);
+      if (spec.heights[cell] < basin.water.surface) {
+        const col = cell % spec.cols, row = Math.floor(cell / spec.cols);
+        if (col === 0) open.west = true;
+        if (col === spec.cols - 1) open.east = true;
+        if (row === 0) open.south = true;
+        if (row === spec.rows - 1) open.north = true;
+      }
       x0 = Math.min(x0, p.x - half); x1 = Math.max(x1, p.x + half);
       y0 = Math.min(y0, p.y - half); y1 = Math.max(y1, p.y + half);
     }
@@ -852,6 +865,7 @@ function addTerrainWater(ctx: Ctx): void {
       id: `water:${basin.water.id}`, material: 'water', shape: 'surface', waterBody: basin.water.id,
       outline: [{ x: x0, y: y0, z }, { x: x1, y: y0, z }, { x: x1, y: y1, z }, { x: x0, y: y1, z }],
     };
+    if (Object.keys(open).length > 0) part.openSides = open;
     if (owner) {
       part.componentId = owner.id;
       part.color = flowNode(nodeId(owner));
@@ -910,6 +924,9 @@ function keepLevelsOut(ctx: Ctx): void {
   }
 }
 
+/** A tank's floor is drawn this far over its pad: two faces in one plane flicker through each other. */
+const PAD_CLEARANCE_M = 0.02;
+
 function addPads(ctx: Ctx, components: PlantComponent[]): void {
   for (const [id, f] of foundationsFor(ctx.plant, components)) {
     if (!f.onGround || f.top < 0) continue;   // (sunk in the ground: its pit has a floor)
@@ -922,6 +939,12 @@ function addPads(ctx: Ctx, components: PlantComponent[]): void {
     add(ctx, box(`pad:${id}`, id, 'concrete',
       { x: (f.rect.x0 + f.rect.x1) / 2, y: (f.rect.y0 + f.rect.y1) / 2, z: G + rise / 2 },
       { x: f.rect.x1 - f.rect.x0 + 2 * m, y: f.rect.y1 - f.rect.y0 + 2 * m, z: rise }), false);
+    // A flat-bottomed shell set into its pad is seen to have its floor on top of it
+    for (const p of ctx.bodies.get(id) ?? []) {
+      if (p.shape !== 'cylinder' || !p.cutaway || !p.showsLevel || p.axis.z !== 1 || (p.capBase ?? 'flat') !== 'flat') continue;
+      const lift = G + rise + PAD_CLEARANCE_M - p.base.z;
+      if (lift > 0 && lift < p.length) p.floorAt = lift;
+    }
   }
 }
 
@@ -1356,6 +1379,7 @@ export function buildScene3D(plantState: PlantState): Scene3DModel {
   // A pool sunk into the ground is open to the sky: the ground over its
   // footprint is cut away (the 2.5D view draws it as a cut-away pit). So is
   // the ground a building's basement takes the place of
+  const poolFloors: Floor3D[] = [];
   const holes: GroundHole3D[] = pits.map(({ x0, y0, x1, y1 }) => ({ x0, y0, x1, y1 }));
   for (const c of components) {
     if (c.type === 'building' && buildingExtent(c).floor < 0) {
@@ -1365,12 +1389,14 @@ export function buildScene3D(plantState: PlantState): Scene3DModel {
       continue;
     }
     if (c.type !== 'pool' || !(baseZ(ctx, c) < groundAt(ctx, c.position))) continue;
-    const half = ((c as PoolComponent).side || 12) / 2;
+    const half = ((c as PoolComponent).side || 12) / 2, t = (c as PoolComponent).wallThickness || 1.5;
     holes.push({ x0: c.position.x - half, y0: c.position.y - half, x1: c.position.x + half, y1: c.position.y + half });
+    poolFloors.push({ x0: c.position.x - half + t, y0: c.position.y - half + t, x1: c.position.x + half - t, y1: c.position.y + half - t, z: baseZ(ctx, c) + t });
   }
   if (holes.length > 0) ground.holes = holes;
-  // What else a pipe can lie on, half sunk: the floors of pits, pads, and buildings' rooms
-  const floors: Floor3D[] = pits.map(({ floor, ...rect }) => ({ ...rect, z: floor }));
+  // What else a pipe can lie on, half sunk: the floors of pits and pools, pads, and buildings' rooms.
+  // (The camera may go down to them too: into a pool, to look at the fuel)
+  const floors: Floor3D[] = [...pits.map(({ floor, ...rect }) => ({ ...rect, z: floor })), ...poolFloors];
   for (const p of ctx.parts) {
     if (p.shape !== 'box' || !p.id.startsWith('pad:')) continue;
     const { center: c, size: s } = p;
@@ -1476,7 +1502,7 @@ const GEOMETRY_FIELDS = [
   'innerDiameter', 'outerDiameter', 'wallThickness', 'innerWallThickness', 'hasDome', 'hasBottom',
   'barrelDiameter', 'barrelThickness', 'barrelBottomGap', 'barrelTopGap', 'coreBarrelId',
   'activeFuelHeight', 'coreBottomElevation', 'hxType', 'bundleCount', 'plenumLength', 'shape',
-  'orientation', 'generatorEnd', 'angle', 'endElevation', 'containedBy', 'waterBody', 'rackHeight', 'rackBottomElevation',
+  'orientation', 'generatorEnd', 'angle', 'endElevation', 'containedBy', 'waterBody', 'rackHeight', 'rackBottomElevation', 'assemblyCount', 'rodsPerAssembly',
   'fillLevel', 'valveType', 'offsiteLines', 'volume', 'isHydraulicOnly', 'simNodeId', 'targetComponentId',
   'fuelForm', 'actualFuelRodCount', 'rodDiameter', 'pebbleCount', 'pebbleDiameter',
   'tubeCount', 'tubeOD', 'tubeLengthFactor',
@@ -1502,6 +1528,7 @@ export function sceneSignature(plantState: PlantState): string {
       const v = r[k];
       if (v !== undefined) out.push(k, String(v));
     }
+    if (c.type === 'warehouse') out.push(stockKey(c as WarehouseComponent));
     const pipe = c as PipeComponent;
     if (pipe.endPosition) out.push('end', String(pipe.endPosition.x), String(pipe.endPosition.y));
     if (pipe.route) for (const q of pipe.route) out.push(String(q.x), String(q.y));
