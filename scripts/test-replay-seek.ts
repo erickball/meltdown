@@ -80,10 +80,17 @@ solver.onSubstepComplete = (state: SimulationState, stepNumber: number, dt: numb
   }
 };
 
-// 3 sim-seconds in 0.05 s frames - the 20-bar tank bursts along the way
-const FRAMES = 60;
-for (let i = 0; i < FRAMES; i++) {
+// 3 sim-seconds in 0.05 s frames - the 20-bar tank bursts along the way.
+// Counted in plant time, not frames: a frame stops at its wall-clock budget,
+// so how many it takes depends on the machine and on how many steps the tear
+// needs, and a fixed 60 stopped at 0.33 s once the tear was resolved.
+const SECONDS = 3;
+let frames = 0;
+while (loop.getState().time < SECONDS - 1e-9) {
   loop.step(0.05);
+  if (++frames > 5000) {
+    throw new Error(`only reached t=${loop.getState().time} s in ${frames} frames`);
+  }
 }
 
 const headStep = loop.getPositionStep();
@@ -105,13 +112,13 @@ const postBurstSteps = burstSteps.sort((a, b) => a - b);
 test('scenario produced a burst and a healthy dt log', () => {
   assert(postBurstSteps.length > 0, 'tank never burst - scenario no longer exercises the burst path');
   assert(preBurstSteps.length > 0, 'no pre-burst reference steps captured');
-  assert(headStep > FRAMES / 2, `suspiciously few solver steps (${headStep})`);
+  assert(headStep > 30, `suspiciously few solver steps (${headStep})`);
 });
 
 test('snapshot capture is per-frame, not per-substep', () => {
   // Frame snapshots + initial; far fewer than solver steps when steps/frame > 1
-  assert(historyInfo.count <= FRAMES + 2,
-    `${historyInfo.count} snapshots for ${FRAMES} frames - input/frame capture policy broken`);
+  assert(historyInfo.count <= frames + 2,
+    `${historyInfo.count} snapshots for ${frames} frames - input/frame capture policy broken`);
 });
 
 test('seek to a mid-frame step is bit-identical (pre-burst)', () => {

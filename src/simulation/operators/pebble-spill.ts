@@ -520,7 +520,9 @@ export function pebbleSpillFlows(state: SimulationState): PebbleSpillFlow[] {
       if (k < 0) continue;
       const conn = state.flowConnections.find(c => c.id === `break-${bs.nodeId}`);
       if (!conn || !(conn.flowArea > 0)) continue;
-      const holeElevation = bs.breakElevation ?? state.flowNodes.get(bs.nodeId)?.elevation ?? 0;
+      // The LOWER edge of the opening: breakElevation is the middle of a tear
+      const holeElevation = (bs.breakElevation ?? state.flowNodes.get(bs.nodeId)?.elevation ?? 0)
+        - (bs.breakOpeningHeight ?? 0) / 2;
       // An enclosing vessel lets pebbles out only by severing the chute
       if (k > 0 && holeElevation > bed.bedBottomElevation) continue;
       const above = bedTop - Math.max(holeElevation, bed.bedBottomElevation);
