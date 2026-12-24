@@ -162,7 +162,7 @@ import {
   ConnectionHydraulics,
   DrawComposition,
   ChokeLimit,
-  CLOSED_FLOW_DECAY_TAU, governorPositionFor, drawGasMassFraction, drawCompositionAt, zoneDrawEnthalpy,
+  CLOSED_FLOW_DECAY_TAU, governorPositionFor, drawGasMassFraction, drawAtEnd, zoneDrawEnthalpy,
   nodeWaterSpecificEnergy, zoneSteamFraction, connectionInertiaLength } from './connection-hydraulics';
 
 /** The gas share of a flow: NCG mass fraction, moles per kg of that gas, and
@@ -1181,9 +1181,7 @@ export class PressureSolver {
         const iTo = index.get(c.toNodeId) ?? -1;
         if (iFrom < 0 && iTo < 0) continue;
         const donor = state.flowNodes.get(leg.fromIsDonor ? c.fromNodeId : c.toNodeId)!;
-        const comp = leg.fromIsDonor
-          ? drawCompositionAt(donor, c.fromElevation, leg.massFlow, c.fromPhaseTolerance, c.fromOpeningHeight)
-          : drawCompositionAt(donor, c.toElevation, leg.massFlow, c.toPhaseTolerance, c.toOpeningHeight);
+        const comp = drawAtEnd(donor, c, leg.fromIsDonor, leg.massFlow);
         const hDonor = useEnergy ? this.blendedDonorEnthalpy(donor, comp) : 0;
         const ncg = donor.fluid.ncg;
         const gasMass = ncg ? ncgTotalMass(ncg) : 0;
@@ -1727,9 +1725,7 @@ export class PressureSolver {
           const fromSide = w > 0;
           const conn = e.conn;
           const donor = state.flowNodes.get(fromSide ? conn.fromNodeId : conn.toNodeId)!;
-          const comp = fromSide
-            ? drawCompositionAt(donor, conn.fromElevation, w, conn.fromPhaseTolerance, conn.fromOpeningHeight)
-            : drawCompositionAt(donor, conn.toElevation, w, conn.toPhaseTolerance, conn.toOpeningHeight);
+          const comp = drawAtEnd(donor, conn, fromSide, w);
           const hDonor = this.blendedDonorEnthalpy(donor, comp);
           if (!isFinite(hDonor)) {
             throw new Error(

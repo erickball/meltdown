@@ -554,6 +554,10 @@ export interface CoreBarrelComponent extends ComponentBase {
   // As-manufactured failed TRISO particle fraction (defective SiC + matrix
   // heavy-metal contamination), default 5e-5. Drives release in mild accidents.
   trisoDefectFraction?: number;
+  // What the TRISO kernels are made of, default UO2. UCO suppresses the CO
+  // that corrodes the SiC layer of hot UO2 particles (simulation/triso.ts).
+  // Separate from fuelMaterial, which is the rod cores' choice.
+  kernelMaterial?: 'UO2' | 'UCO';
   reflectorThickness?: number;  // Graphite reflector thickness (m), default 0
   /**
    * K - the graphite reflector's starting temperature, both shells. Absent
@@ -1294,13 +1298,14 @@ export interface Connection {
   // Connection elevations (relative to component bottom)
   fromElevation?: number;  // m - height of connection at from component
   toElevation?: number;    // m - height of connection at to component
-  // Phase drawing tolerance (meters) - controls tolerance zone around liquid-vapor interface
-  // Set to 0 for connections at the very bottom or top of a vessel that should
-  // always draw pure liquid or vapor. If not specified, uses default based on separation.
+  // Interface smear for two-phase nodes (meters): waves and slosh blur the
+  // phase boundaries by this much either way (default 0.1). 0 = a still, sharp
+  // surface. It does not promise a pure draw: a nozzle near the surface pulls
+  // the other phase through whatever this says (pullThroughVoid).
   fromPhaseTolerance?: number;  // m - tolerance at from component connection
   toPhaseTolerance?: number;    // m - tolerance at to component connection
   // Vertical extent of the offtake opening (m) - draws average the phase
-  // profile over the opening instead of sampling a point. 0/unset = point.
+  // profile over the opening instead of just the bore. 0/unset = the bore.
   fromOpeningHeight?: number;   // m - opening height at from component
   toOpeningHeight?: number;     // m - opening height at to component
   // Flow parameters (optional, used when creating simulation)

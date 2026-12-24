@@ -230,6 +230,7 @@
         "pebbleDiameter": 60,
         "pebbleCount": 220000,
         "heavyMetalPerPebble": 7,
+        "kernelMaterial": "UCO",
         "enrichment": 0.155,
         "reflectorThickness": 1,
         "thermalPower": 200000000,

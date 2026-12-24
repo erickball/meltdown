@@ -71,10 +71,11 @@ import { hxBundleSuffix, hxBundleCount } from '../simulation/hx-bundles';
 import { orientConnectionByPumpPorts } from './connection-orientation';
 import { hxIsVertical, hasPinnedPortElevations } from './component-properties';
 import { hxShellSideVolume } from '../simulation/hx-bundles';
-import { DEFAULT_TRISO_DEFECT_FRACTION } from '../simulation/triso';
+import { DEFAULT_TRISO_DEFECT_FRACTION, DEFAULT_TRISO_KERNEL } from '../simulation/triso';
 import { designWallThickness, hxTubeWall, crossVesselWalls, crossVesselInsulation, buildingSpecOf, buildingRatingForWall } from '../simulation/wall-sizing';
 import { buildingRooms, parseElevationList, floorThicknessFor } from '../simulation/building-rooms';
 import { DEFAULT_MATERIAL } from '../simulation/materials';
+import { reactorBarrelExtent, reactorVolumes, barrelHeightFromGaps } from '../reactor-geometry';
 
 /**
  * Translate PID controller dialog properties (per-kind setpoint fields in
@@ -1461,6 +1462,7 @@ export class ConstructionManager {
           (core as any).pebbleCount = props.pebbleCount ?? 400000;
           (core as any).heavyMetalPerPebble = props.heavyMetalPerPebble ?? 7;  // g
           (core as any).trisoDefectFraction = props.trisoDefectFraction ?? DEFAULT_TRISO_DEFECT_FRACTION;
+          (core as any).kernelMaterial = props.kernelMaterial ?? DEFAULT_TRISO_KERNEL;
           (core as any).reflectorThickness = props.reflectorThickness ?? 0.8;  // m
         }
 
@@ -1497,28 +1499,12 @@ export class ConstructionManager {
         // z = R - sqrt(R² - r²) from the tangent point with the cylinder
         // This is the "dome intrusion" - how far the dome curves into the cylindrical region
         // Note: barrelDiameter is the CENTER-LINE diameter (to middle of barrel wall)
-        const barrelCenterR = barrelDiameter / 2;
-        const barrelOuterR = barrelCenterR + barrelThickness / 2;
-        const barrelInnerR = barrelCenterR - barrelThickness / 2;
-        const domeIntrusion = vesselR - Math.sqrt(vesselR * vesselR - barrelOuterR * barrelOuterR);
-
-        // Barrel positions are measured from inner geometry (no wall thickness dependence)
-        // Gaps are measured from the inner dome surface at the barrel's outer radius
-        const barrelBottomElev = domeIntrusion + barrelBottomGap;
-        const barrelTopElev = innerHeight - domeIntrusion - barrelTopGap;
-        const barrelHeight = barrelTopElev - barrelBottomElev;
-
-        // Inside barrel volume (cylindrical) - this is the core region
-        const coreVolume = Math.PI * barrelInnerR * barrelInnerR * barrelHeight;
-
-        // Outside barrel volume = total inner vessel volume - barrel region volume
-        // Inner vessel: cylinder of height (innerHeight - 2*vesselR) + two hemispherical domes
-        const innerCylinderHeight = innerHeight - 2 * vesselR;
-        const domeVolume = (4/3) * Math.PI * Math.pow(vesselR, 3) / 2; // hemisphere
-        const cylinderVolume = Math.PI * vesselR * vesselR * innerCylinderHeight;
-        const totalVesselVolume = cylinderVolume + 2 * domeVolume;
-        const barrelRegionVolume = Math.PI * barrelOuterR * barrelOuterR * barrelHeight;
-        const downcomerVolume = totalVesselVolume - barrelRegionVolume;
+        const shape = { height: innerHeight, innerDiameter: vesselDiameter, barrelDiameter, barrelThickness, barrelBottomGap, barrelTopGap };
+        // Measured from inner geometry (no wall thickness dependence), the gaps
+        // from the inner dome surface at the barrel's outer radius
+        const { bottom: barrelBottomElev, height: barrelHeight } = reactorBarrelExtent({ ...shape, wallThickness: 0 });
+        const { core: coreVolume, outside: downcomerVolume, barrelInnerRadius: barrelInnerR } =
+          reactorVolumes(shape, barrelHeight);
 
         // Use initial level from config (default 100%)
         const initialFillLevel = (props.initialLevel !== undefined ? props.initialLevel : 100) / 100;
@@ -4796,6 +4782,9 @@ export class ConstructionManager {
     if (properties.trisoDefectFraction !== undefined) {
       component.trisoDefectFraction = properties.trisoDefectFraction;
     }
+    if (properties.kernelMaterial !== undefined) {
+      component.kernelMaterial = properties.kernelMaterial;
+    }
     if (properties.reflectorThickness !== undefined) {
       component.reflectorThickness = properties.reflectorThickness; // m
     }
@@ -4830,26 +4819,9 @@ export class ConstructionManager {
         form: 'welded', nqa1: (rv as { nqa1?: boolean }).nqa1 ?? true,
         material: (rv as { material?: string }).material, label: rv.label,
       });
-      const vesselR = rv.innerDiameter / 2;
-      // barrelDiameter is CENTER-LINE diameter (to middle of barrel wall)
-      const barrelCenterR = rv.barrelDiameter / 2;
-      const barrelOuterR = barrelCenterR + rv.barrelThickness / 2;
-      const barrelInnerR = barrelCenterR - rv.barrelThickness / 2;
-      const domeIntrusion = vesselR - Math.sqrt(vesselR * vesselR - barrelOuterR * barrelOuterR);
-      const barrelBottomElev = domeIntrusion + rv.barrelBottomGap;
-      const barrelTopElev = rv.height - domeIntrusion - rv.barrelTopGap;
-      const barrelHeight = barrelTopElev - barrelBottomElev;
-
-      // Core volume (inside barrel)
-      const coreVolume = Math.PI * barrelInnerR * barrelInnerR * barrelHeight;
-
-      // Downcomer volume (total vessel - barrel region)
-      const innerCylinderHeight = rv.height - 2 * vesselR;
-      const domeVolume = (4/3) * Math.PI * Math.pow(vesselR, 3) / 2;
-      const cylinderVolume = Math.PI * vesselR * vesselR * innerCylinderHeight;
-      const totalVesselVolume = cylinderVolume + 2 * domeVolume;
-      const barrelRegionVolume = Math.PI * barrelOuterR * barrelOuterR * barrelHeight;
-      const downcomerVolume = totalVesselVolume - barrelRegionVolume;
+      const barrelHeight = barrelHeightFromGaps(rv);
+      const { core: coreVolume, outside: downcomerVolume, barrelInnerRadius: barrelInnerR } =
+        reactorVolumes(rv, barrelHeight);
 
       // Update volumes on vessel and core barrel
       (component as any).volume = downcomerVolume;
@@ -5034,6 +5006,7 @@ export class ConstructionManager {
       container.pebbleCount = coreProperties.pebbleCount ?? 400000;
       container.heavyMetalPerPebble = coreProperties.heavyMetalPerPebble ?? 7; // g
       container.trisoDefectFraction = coreProperties.trisoDefectFraction ?? DEFAULT_TRISO_DEFECT_FRACTION;
+      container.kernelMaterial = coreProperties.kernelMaterial ?? DEFAULT_TRISO_KERNEL;
       container.reflectorThickness = coreProperties.reflectorThickness ?? 0.8; // m
     }
 
@@ -5116,6 +5089,7 @@ export class ConstructionManager {
             (coreBarrel as any).pebbleCount = container.pebbleCount;
             (coreBarrel as any).heavyMetalPerPebble = container.heavyMetalPerPebble;
             (coreBarrel as any).trisoDefectFraction = container.trisoDefectFraction;
+            (coreBarrel as any).kernelMaterial = container.kernelMaterial;
             (coreBarrel as any).reflectorThickness = container.reflectorThickness;
           }
           // Clear from vessel (they belong on core barrel now)
