@@ -219,4 +219,28 @@ test('A check valve passes no exchange: water standing on a seated one stays the
   assert(Math.abs(lost) < 1, `the tank lost ${lost} kg back through its check valve`);
 });
 
+test('A line that climbs to a nozzle in the gas draws gas there, not the water below the nozzle', () => {
+  // 2.4 m of water in the upper tank, its nozzle 1.1 m clear of the surface,
+  // and a 4 m riser up to it. Gas at both ends: there is nothing heavy to fall.
+  const vessel = (id: string, elevation: number, fillLevel: number): [string, PlantComponent] => [id, {
+    id, type: 'tank', label: id,
+    position: { x: 0, y: 0 }, rotation: 0, elevation,
+    width: 2, height: 4, wallThickness: 0.012, fillLevel, pressureRating: 10,
+    fluid: { temperature: T_WATER, pressure: saturationPressure(T_WATER), phase: fillLevel > 0 ? 'two-phase' : 'vapor',
+      quality: fillLevel > 0 ? 1e-5 : 1, flowRate: 0 },
+    initialNcg: { N2: 0.79, O2: 0.21 },
+    ports: [{ id: `${id}-p`, position: { x: 0, y: -1.5 }, direction: 'both' }],
+  } as unknown as PlantComponent];
+  const sim = buildSim([vessel('low', 0, 0), vessel('high', 4, 0.6)], [
+    { fromComponentId: 'low', fromPortId: 'low-p', toComponentId: 'high', toPortId: 'high-p',
+      fromElevation: 3.5, toElevation: 3.5, flowArea: 0.03, length: 4, resistanceCoeff: 1 },
+  ] as unknown as Connection[]);
+  const conn = sim.state.flowConnections[0];
+  conn.massFlowRate = 0;
+  const ex = pathExchange(sim.state, conn);
+  const heavy = ex ? ex.heavy.massFlow / ex.volumeFlow : 0;
+  console.log(`  heavy leg ${ex ? `${heavy.toFixed(2)} kg/m3 at ${ex.heavy.massFlow.toFixed(4)} kg/s` : 'none'}`);
+  assert(heavy < 2, `the heavy stream should be gas, not water: ${heavy} kg/m3`);
+});
+
 report('Exchange flow');

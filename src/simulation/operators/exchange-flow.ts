@@ -313,35 +313,21 @@ export function pathExchange(state: SimulationState, conn: FlowConnection): Path
   // is simply vertical (its length is at least its rise, by geometry).
   const sinTheta = conn.length > 0 ? Math.min(1, Math.abs(dz) / conn.length) : 1;
   const cosTheta = Math.sqrt(1 - sinTheta * sinTheta);
-  // The span of each end the path communicates with. PURE GEOMETRY - the full
-  // rise, whichever way up the densities turn out to be - so that the draws
-  // below do not depend on a stability test that depends on the draws.
-  const H_span = H_opening * cosTheta + Math.abs(dz);
-  if (!(H_span > 0)) return null;
-
-  // The two ends' contents, priced OVER THAT SPAN rather than at a point.
-  // They have to be the same span the layered law integrates across, or the
-  // law is answering a question about geometry its inputs do not describe: a
-  // pump pot holding 0.2 kg of water in 7 m3 reports clear liquid at the
-  // nozzle, and a point sample would then run a 2.4 kg/s liquid leg out of an
-  // inventory that cannot feed it (and chill the pot 25 K re-evaporating what
-  // it pulled). Averaged over the span it reports mostly gas, the density
-  // difference collapses, and the exchange dies on its own - no inventory
-  // test, no rate limiter. A break declares its own opening, so a break's
-  // span is its opening exactly as before.
-  // Clipped at each end to the node's OWN height: a path can only talk to the
-  // part of a node that exists. Handing drawCompositionAt an opening taller
-  // than its node reads off the end of it - a 4.3 m span on a dry pump casing
-  // came back clear liquid at 999 kg/m3, which trickled water into a pump that
-  // has to stay air-bound until it primed (test-pump-placement).
+  // The two ends' contents, each averaged over its own OPENING: the declared
+  // height, or the line's bore when none is. (The net flow samples a point
+  // when none is declared; two streams side by side need the opening they
+  // share.) A film of water on the floor of a pump casing is clear liquid at
+  // the nozzle's height, and only the bore says how little of it is wet. The
+  // line's climb is no part of it: that is outside the vessel, and averaging
+  // over it had a nozzle standing in steam draw the water metres below it.
   const compFrom = drawCompositionAt(
     fromNode, conn.fromElevation, 0, conn.fromPhaseTolerance,
-    conn.fromOpeningHeight ?? spanWithin(H_span, fromNode, H_opening), scratchFrom);
+    conn.fromOpeningHeight ?? conn.hydraulicDiameter, scratchFrom);
   const rhoFrom = compFrom.rho;
   const fLiquidFrom = compFrom.fLiquid, fVaporFrom = compFrom.fVapor;
   const compTo = drawCompositionAt(
     toNode, conn.toElevation, 0, conn.toPhaseTolerance,
-    conn.toOpeningHeight ?? spanWithin(H_span, toNode, H_opening), scratchTo);
+    conn.toOpeningHeight ?? conn.hydraulicDiameter, scratchTo);
   const rhoTo = compTo.rho;
   const fLiquidTo = compTo.fLiquid, fVaporTo = compTo.fVapor;
 
@@ -462,18 +448,6 @@ export function pathExchange(state: SimulationState, conn: FlowConnection): Path
     heavy: { conn, fromIsDonor: heavyIsFrom, massFlow: x * rhoH },
     light: { conn, fromIsDonor: !heavyIsFrom, massFlow: x * rhoL },
   };
-}
-
-/**
- * A span clipped to the node's own height. A node that declares no height has
- * no vertical profile to resolve a span against (drawZonesAt has nothing to
- * stratify), so there the span is the opening itself rather than a reach into
- * a node that cannot answer for it.
- */
-function spanWithin(span: number, node: FlowNode, opening: number): number {
-  const h = node.height;
-  if (!(h !== undefined && h > 0)) return opening;
-  return Math.min(span, h);
 }
 
 function hasContent(node: FlowNode): boolean {
