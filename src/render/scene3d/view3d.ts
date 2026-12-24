@@ -201,8 +201,10 @@ const WHEEL_LINE_PX = 16;
 const PINCH_GAIN = 10;
 /** The point under the cursor is kept for a wheel gesture while the cursor moves under this (px). */
 const WHEEL_ANCHOR_SLOP_PX = 3;
-/** A point under the cursor further than this many orbit radii from the eye (the far ground) is not zoomed toward: the target is. */
-const WHEEL_ANCHOR_MAX_RADII = 8;
+/** Zooming in stops this far from the surface zoomed toward (m): nearer, a notch is millimetres, and backing off again takes as many. */
+const ZOOM_NEAREST = 0.25;
+/** With nothing at all under the cursor or in the middle of the view, a zoom step is measured from at least this share of the plant's radius. */
+const ZOOM_REACH_IN_SKY = 0.1;
 
 /** Cutaway wedge width when nothing has set it (degrees). */
 export const DEFAULT_CUTAWAY_DEG = 110;
@@ -1181,6 +1183,12 @@ void fillSample(vec3 q) {
 `;
 }
 
+/** Is a plan position (model axes) within a rectangle, or the ellipse that fills it? */
+function inPlan(h: GroundHole3D, x: number, y: number): boolean {
+  const u = (2 * x - h.x0 - h.x1) / (h.x1 - h.x0), v = (2 * y - h.y0 - h.y1) / (h.y1 - h.y0);
+  return h.round ? Math.hypot(u, v) <= 1 : Math.abs(u) <= 1 && Math.abs(v) <= 1;
+}
+
 export class View3D {
   private readonly container: HTMLElement;
   private readonly canvas: HTMLCanvasElement;
@@ -1200,6 +1208,8 @@ export class View3D {
   private pickables: THREE.Mesh[] = [];
   private model: Scene3DModel | null = null;
   private groundAt: (x: number, y: number) => number = () => 0;
+  /** Is there a pit here, where the ground is not drawn? */
+  private overHole: (x: number, y: number) => boolean = () => false;
   /** Plant radius and how far out the ground runs, for the camera's far plane. */
   private radius = 1;
   private reach = GROUND_MIN_REACH;
@@ -1237,7 +1247,7 @@ export class View3D {
   /** The ground's mesh, for finding the point under the cursor. */
   private groundMesh: THREE.Mesh | null = null;
   /** The point a wheel gesture zooms about, kept while the cursor stays put (a touchpad sends dozens of events a second). */
-  private wheelAnchor: { x: number; y: number; point: THREE.Vector3 | null; eye: THREE.Vector3; target: THREE.Vector3; held: boolean } | null = null;
+  private wheelAnchor: { x: number; y: number; point: THREE.Vector3; eye: THREE.Vector3; target: THREE.Vector3; ahead: boolean } | null = null;
   private readonly onWheel = (e: WheelEvent) => this.wheelZoom(e);
   private readonly onPointerDownFirst = (e: PointerEvent) => {
     // A press in the view takes the keyboard away from the toolbar (a slider
@@ -1360,14 +1370,10 @@ export class View3D {
     const parts = new Map<string, PartRecord>();
     const pickables: THREE.Mesh[] = [];
     const { terrain, flat } = model.ground;
-    const inside = (h: GroundHole3D, p: Vec3): boolean => {
-      const u = (2 * p.x - h.x0 - h.x1) / (h.x1 - h.x0), v = (2 * p.y - h.y0 - h.y1) / (h.y1 - h.y0);
-      return h.round ? Math.hypot(u, v) <= 1 : Math.abs(u) <= 1 && Math.abs(v) <= 1;
-    };
     /** The highest surface under a pipe: one its top (`reach` over its centreline) stands clear of. */
     const under = (reach: number) => (p: Vec3): number => {
-      let z = model.ground.holes?.some(h => inside(h, p)) ? NO_FLOOR : terrain ? terrainHeight(terrain, p.x, p.y) : flat ? flat.z : NO_FLOOR;
-      for (const f of model.ground.floors ?? []) if (f.z > z && f.z < p.z + reach && inside(f, p)) z = f.z;
+      let z = model.ground.holes?.some(h => inPlan(h, p.x, p.y)) ? NO_FLOOR : terrain ? terrainHeight(terrain, p.x, p.y) : flat ? flat.z : NO_FLOOR;
+      for (const f of model.ground.floors ?? []) if (f.z > z && f.z < p.z + reach && inPlan(f, p.x, p.y)) z = f.z;
       return z;
     };
     try {
@@ -1670,37 +1676,47 @@ export class View3D {
     this.dropKeys();
   }
 
-  /** Move the eye toward (factor > 1) or away from (factor < 1) the orbit target. */
+  /** Move the eye toward (factor > 1) or away from (factor < 1) what the middle of the view looks at. */
   zoomBy(factor: number): void {
     if (!(factor > 0) || !Number.isFinite(factor)) throw new Error(`View3D: zoom factor ${factor}`);
-    this.zoomAbout(this.controls.target.clone(), 1 / factor);
+    this.zoomAbout(this.pointAhead(), 1 / factor);
+  }
+
+  /** Scale the eye's distance from the point P by s, within the distance limits and over the ground (zoomStep). */
+  private zoomAbout(P: THREE.Vector3, s: number): void {
+    if (!this.model) return;
+    const eye = this.camera.position, target = this.controls.target;
+    const { eye: e, target: t } = zoomStep(eye, target, P, s, {
+      nearest: ZOOM_NEAREST,
+      minDistance: this.controls.minDistance,
+      maxDistance: this.controls.maxDistance,
+      center: this.framingSphere(this.model).center,
+      clearance: EYE_CLEARANCE,
+      ground: (x, z) => this.groundAt(x, -z),
+    });
+    eye.set(e.x, e.y, e.z);
+    target.set(t.x, t.y, t.z);
+    this.controls.update();
   }
 
   /**
-   * Scale the eye and the orbit target together about the point P by s, as
-   * far as the distance limits and the ground allow (zoomStep). Returns
-   * whether P stayed where it was on the screen.
+   * What to zoom about when the cursor is on nothing: what the middle of the
+   * view looks at, or with nothing there either, a point ahead. Never just
+   * the orbit target, which may be a hand's breadth from the eye: steps
+   * toward it would shrink to nothing.
    */
-  private zoomAbout(P: THREE.Vector3, s: number): boolean {
+  private pointAhead(): THREE.Vector3 {
     const eye = this.camera.position, target = this.controls.target;
-    const step = zoomStep(eye, target, P, s, {
-      minDistance: this.controls.minDistance,
-      maxDistance: this.controls.maxDistance,
-      eyeFits: p => p.y >= this.groundAt(p.x, -p.z) + EYE_CLEARANCE,
-      targetFits: p => p.y >= this.groundAt(p.x, -p.z),
-    });
-    const { eye: e, target: t } = step;
-    eye.set(e.x, e.y, e.z);
-    target.set(t.x, t.y, t.z);
-    this.keepAboveGround();   // backing into a hill lifts the eye over it
-    this.controls.update();
-    return step.held;
+    const dir = target.clone().sub(eye).normalize();
+    this.raycaster.set(eye, dir);
+    return this.pointAlongRay()
+      ?? eye.clone().addScaledVector(dir, Math.max(eye.distanceTo(target), ZOOM_REACH_IN_SKY * this.radius));
   }
 
   /**
    * Wheel: a mouse wheel, a touchpad's two-finger scroll, or its pinch
    * (ctrl+wheel). Zooms about the point under the cursor; with nothing
-   * there (sky) or only the far ground, about the orbit target. Taken from
+   * there (sky) or only the far ground, about what is ahead. Taken from
    * the controls, so it acts whatever they think a pointer is doing, and
    * never left to the browser (a pinch would zoom the page).
    */
@@ -1723,16 +1739,16 @@ export class View3D {
     // same point - unless the turning cutaway uncovers something else
     let a = this.wheelAnchor;
     const eye = this.camera.position, target = this.controls.target;
-    // (or the ground made a zoom out let go of the point: zooming in again
-    // then looks for what is under the cursor now)
+    // (A point ahead is not under the cursor, so something may come under it.)
     // (moved: by more than rounding - each frame's controls update recomputes the eye)
     const still = (p: THREE.Vector3, q: THREE.Vector3) => p.distanceTo(q) <= 1e-9 * (1 + eye.distanceTo(target));
     if (!a || Math.hypot(x - a.x, y - a.y) > WHEEL_ANCHOR_SLOP_PX || !still(a.eye, eye) || !still(a.target, target)
-      || (!a.held && s < 1)) {
-      a = { x, y, point: this.pointUnder(x, y), eye: new THREE.Vector3(), target: new THREE.Vector3(), held: true };
+      || a.ahead) {
+      const under = this.pointUnder(x, y);
+      a = { x, y, point: under ?? this.pointAhead(), eye: new THREE.Vector3(), target: new THREE.Vector3(), ahead: under === null };
       this.wheelAnchor = a;
     }
-    if (!this.zoomAbout(a.point ?? target.clone(), s)) a.held = false;
+    this.zoomAbout(a.point, s);
     a.eye.copy(eye);
     a.target.copy(target);
   }
@@ -1744,16 +1760,23 @@ export class View3D {
     this.camera.updateMatrixWorld();
     this.updateCutaway();
     this.raycaster.setFromCamera(new THREE.Vector2((x / w) * 2 - 1, -(y / h) * 2 + 1), this.camera);
+    return this.pointAlongRay();
+  }
+
+  /** The nearest drawn surface (or ground) along the raycaster's ray; null for nothing, or only what lies beyond the whole plant. */
+  private pointAlongRay(): THREE.Vector3 | null {
+    if (!this.model) return null;
     let best: number = Infinity;
     const hits = this.raycaster.intersectObjects(this.pickables, false);
     const hit = this.chooseHitIntersection(hits);
     if (hit) best = hit.distance;
     if (this.groundMesh) {
-      const g = this.raycaster.intersectObject(this.groundMesh, false)[0];
+      // (the ground is not drawn over a pit: look on through it)
+      const g = this.raycaster.intersectObject(this.groundMesh, false).find(q => !this.overHole(q.point.x, -q.point.z));
       if (g && g.distance < best) best = g.distance;
     }
-    const radius = this.camera.position.distanceTo(this.controls.target);
-    if (!(best < WHEEL_ANCHOR_MAX_RADII * radius)) return null;
+    const { center, radius } = this.framingSphere(this.model);
+    if (!(best < this.raycaster.ray.origin.distanceTo(center) + radius)) return null;
     return this.raycaster.ray.at(best, new THREE.Vector3());
   }
 
@@ -2076,6 +2099,16 @@ export class View3D {
     } else {
       throw new Error('View3D: model.ground has neither terrain nor flat');
     }
+    const holes = ground.holes ?? [], floors = ground.floors ?? [];
+    this.overHole = (x, y) => holes.some(h => inPlan(h, x, y));
+    // In a pit, what the camera stays above is the pit's lowest floor
+    const grade = this.groundAt;
+    this.groundAt = (x, y) => {
+      const z = grade(x, y);
+      if (!this.overHole(x, y)) return z;
+      const below = floors.filter(f => f.z < z && inPlan(f, x, y)).map(f => f.z);
+      return below.length > 0 ? Math.min(...below) : z;
+    };
     if (ground.holes && ground.holes.length > 0) installHoleShader(mesh.material as THREE.Material, ground.holes);
     this.groundMesh = mesh;
   }
