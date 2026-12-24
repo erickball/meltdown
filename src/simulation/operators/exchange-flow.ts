@@ -118,7 +118,8 @@
  * against cold, and liquid against gas - a hole in a wall and a pipe under
  * the one law, differing only in the geometry each declares. A shut valve or
  * governor stops the exchange with the flow (the trade needs the path open).
- * A check valve never passes one, seated or open: see pathExchange.
+ * A check valve passes none, seated or (a simplification) open: see
+ * pathExchange.
  * Holes in horizontal surfaces (Epstein's floor/ceiling exchange, where the
  * two streams must share one opening plane rather than stack across it) are
  * not modelled.
@@ -225,12 +226,19 @@ export function pathExchange(state: SimulationState, conn: FlowConnection): Path
   const restriction = connectionRestriction(state, conn, toNode);
   if (restriction.valveClosed || restriction.governorClosed) return null;
 
-  // Nor does a check valve, in either state. An exchange is half backward by
-  // definition: seated, the disc is a wall to both streams, and open, it is
-  // held off its seat only by a forward flow that fills the bore. The net
-  // flow cannot say this for us - the two legs cancel, so a line trading
+  // Nor does a check valve. Seated, the disc is a wall to both streams. The
+  // net flow cannot say this for us - the two legs cancel, so a line trading
   // water for steam straight through a seated valve reads as no flow at all.
   // (Unguarded, a deaerator drained down its bleed line onto the turbine.)
+  //
+  // OPEN, passing none is a SIMPLIFICATION (agreed with Erick, 2026-12-23).
+  // It is right where the cracking pressure beats the buoyancy head across
+  // the bore, g*drho*D - 10 kPa against 3 kPa for water and steam in a 0.3 m
+  // line - since the pressure drop is then forward everywhere on the disc. A
+  // wide valve with a light flap, barely open, would really let a little
+  // back. The disc's lift is not modelled, so there is no honest area to give
+  // that trickle, and blocking only the seated state would switch the whole
+  // exchange on and off as the net flow hovers about zero.
   if (findCheckValveForConnection(state, conn.id)) return null;
 
   // The loss coefficient: a break declares a discharge coefficient, a pipe a
