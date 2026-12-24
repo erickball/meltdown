@@ -175,4 +175,12 @@ test('a tank draining into another passes gas before it is dry, and nothing is l
   assert(Math.abs(now - total) < 1e-3 * total, `water conserved: ${total.toFixed(2)} -> ${now.toFixed(2)} kg`);
 });
 
+test('a top nozzle well clear of the water draws all gas, to rounding', () => {
+  // The neck of a condenser that stopped an HTGR run: the average's steps are
+  // far too thin there to be had by subtracting heights
+  const v = pullThroughVoid(6, 6, 43, 0, 4.599605804120816, 2.42, 184.8412429752344,
+    997.2032300949606, 0.021980035757543995, 1.1261291051526994, 1.4744094161508987, 0.7904668763513764);
+  assert(Math.abs(v - 1) < 1e-12, `1 - v = ${1 - v}`);
+});
+
 report('Pull-through');

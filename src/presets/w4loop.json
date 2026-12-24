@@ -1060,7 +1060,7 @@
         "height": 7,
         "pressureRating": 2,
         "heatRejection": 0,
-        "fillLevel": 0.08,
+        "fillLevel": 0.145,
         "coolingWaterTemp": 293,
         "coolingWaterFlow": 90000,
         "coolingCapacity": 2400000000,
@@ -2920,7 +2920,7 @@
             "kind": "node-level",
             "targetId": "condenser-1"
           },
-          "setpoint": 0.6,
+          "setpoint": 1,
           "invert": true,
           "actuator": {
             "kind": "pump-speed",
