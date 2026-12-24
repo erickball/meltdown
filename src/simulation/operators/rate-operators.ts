@@ -65,7 +65,7 @@ import {
   computeConnectionHydraulics,
   computeChokeLimit,
   connectionRestriction,
-  drawCompositionAt,
+  drawAtEnd,
   DrawComposition,
   nodeVaporDensity,
   CLOSED_FLOW_DECAY_TAU,
@@ -2193,7 +2193,7 @@ function atmosphereReleaseRates(rates: StateRates): AtmosphereRelease {
 }
 
 export class FlowRateOperator implements RateOperator {
-  // Reusable scratch for drawCompositionAt on the per-stage pricing loop -
+  // Reusable scratch for drawAtEnd on the per-stage pricing loop -
   // consumed within each iteration, never retained (see the `out` param).
   private drawScratch: DrawComposition = {
     phase: 'mixture', fLiquid: 0, fMixture: 1, fVapor: 0,
@@ -2231,31 +2231,22 @@ export class FlowRateOperator implements RateOperator {
       let upstreamNode: FlowNode;
       let upstreamId: string;
       let downstreamId: string;
-      let upstreamElevation: number | undefined;
-      let upstreamPhaseTolerance: number | undefined;
-      let upstreamOpeningHeight: number | undefined;
 
       if (massFlow >= 0) {
         upstreamNode = fromNode;
         upstreamId = conn.fromNodeId;
         downstreamId = conn.toNodeId;
-        upstreamElevation = conn.fromElevation;
-        upstreamPhaseTolerance = conn.fromPhaseTolerance;
-        upstreamOpeningHeight = conn.fromOpeningHeight;
       } else {
         upstreamNode = toNode;
         upstreamId = conn.toNodeId;
         downstreamId = conn.fromNodeId;
-        upstreamElevation = conn.toElevation;
-        upstreamPhaseTolerance = conn.toPhaseTolerance;
-        upstreamOpeningHeight = conn.toOpeningHeight;
       }
 
       const absMassFlow = Math.abs(massFlow);
 
       const { flowPhase, energyFlow, h_up } = this.transportDraw(
         rates, state, upstreamNode, upstreamId, downstreamId,
-        upstreamElevation, upstreamPhaseTolerance, upstreamOpeningHeight, absMassFlow);
+        conn, massFlow >= 0, absMassFlow);
 
       // Store flow phase on connection for debug display
       conn.currentFlowPhase = flowPhase;
@@ -2278,10 +2269,10 @@ export class FlowRateOperator implements RateOperator {
       const toNode = state.flowNodes.get(c.toNodeId)!;
       if (leg.fromIsDonor) {
         this.transportDraw(rates, state, fromNode, c.fromNodeId, c.toNodeId,
-          c.fromElevation, c.fromPhaseTolerance, c.fromOpeningHeight, leg.massFlow);
+          c, true, leg.massFlow);
       } else {
         this.transportDraw(rates, state, toNode, c.toNodeId, c.fromNodeId,
-          c.toElevation, c.toPhaseTolerance, c.toOpeningHeight, leg.massFlow);
+          c, false, leg.massFlow);
       }
     }
 
@@ -2314,8 +2305,8 @@ export class FlowRateOperator implements RateOperator {
 
 
   /**
-   * Move `absMassFlow` of what `upstreamNode` delivers through an opening at
-   * `upstreamElevation` into `downstreamId`: water, gas species and their
+   * Move `absMassFlow` of what `upstreamNode` delivers through its end of
+   * `conn` (the from-end when `fromEnd`) into `downstreamId`: water, gas species and their
    * enthalpy, with gas crossing into a boundary node booked as environmental
    * release. The one transport of a draw - a connection's net flow and a
    * break's exchange legs (exchange-flow.ts) both go through it.
@@ -2323,11 +2314,9 @@ export class FlowRateOperator implements RateOperator {
   private transportDraw(
     rates: StateRates, state: SimulationState,
     upstreamNode: FlowNode, upstreamId: string, downstreamId: string,
-    upstreamElevation: number | undefined, upstreamPhaseTolerance: number | undefined,
-    upstreamOpeningHeight: number | undefined, absMassFlow: number,
+    conn: FlowConnection, fromEnd: boolean, absMassFlow: number,
   ): { flowPhase: 'liquid' | 'vapor' | 'mixture'; energyFlow: number; h_up: number } {
-    const priced = this.priceDraw(
-      upstreamNode, upstreamElevation, absMassFlow, upstreamPhaseTolerance, upstreamOpeningHeight);
+    const priced = this.priceDraw(upstreamNode, conn, fromEnd, absMassFlow);
     const { flowPhase, waterShare, steamShare, waterEnthalpyFlux, h_up, gasMassInSpace, TGas } = priced;
     const upNcg = upstreamNode.fluid.ncg;
 
@@ -2428,30 +2417,20 @@ export class FlowRateOperator implements RateOperator {
    */
   priceDraw(
     upstreamNode: FlowNode,
-    upstreamElevation: number | undefined,
+    conn: FlowConnection,
+    fromEnd: boolean,
     absMassFlow: number,
-    upstreamPhaseTolerance: number | undefined,
-    upstreamOpeningHeight: number | undefined,
   ): { flowPhase: 'liquid' | 'vapor' | 'mixture'; waterShare: number; steamShare: number;
        waterEnthalpyFlux: number; h_up: number; gasMassInSpace: number; TGas: number } {
     // Determine what phase is actually flowing based on connection elevation
     // For two-phase nodes, we need to use phase-specific enthalpy
     // Pass mass flow rate so separation calculation can account for turbulence
-    const comp = drawCompositionAt(
-      upstreamNode, upstreamElevation, absMassFlow, upstreamPhaseTolerance, upstreamOpeningHeight,
-      this.drawScratch, false);
+    const comp = drawAtEnd(upstreamNode, conn, fromEnd, absMassFlow, this.drawScratch, false);
     const flowPhase = comp.phase;
 
-    // Check if we're trying to draw more of a phase than is available.
-    // If the flow rate would drain the phase too quickly, use mixture instead.
-    // This prevents unrealistic phase separation when flow exceeds what the
-    // interface can supply. (Approved fallback - discussed with user)
-    //
-    // A pure draw that its zone cannot supply (drained more than ten times
-    // a second, or empty) has already come back as the mixture from
-    // drawCompositionAt - the same answer the momentum solve priced the
-    // line with. It used to be decided here, after the solve, and the two
-    // disagreed (see zoneCanSupply in connection-hydraulics.ts).
+    // A flow larger than its zone can feed has already come back with the
+    // other phase in it (pullThroughVoid in connection-hydraulics.ts) - the
+    // same answer the momentum solve priced the line with.
 
     // The connection's mass flow is TOTAL mixture flow (the momentum
     // solvers use bulk density including NCG), so when the flowing phase
@@ -2533,16 +2512,14 @@ const drawPricer = new FlowRateOperator();
  * same numbers the transport credits the receiving node with.
  */
 export function priceDrawAt(
-  donor: FlowNode, elevation: number | undefined, absMassFlow: number,
-  phaseTolerance: number | undefined, openingHeight: number | undefined,
+  donor: FlowNode, conn: FlowConnection, fromEnd: boolean, absMassFlow: number,
 ): { waterShare: number; h: number } {
-  const p = drawPricer.priceDraw(donor, elevation, absMassFlow, phaseTolerance, openingHeight);
+  const p = drawPricer.priceDraw(donor, conn, fromEnd, absMassFlow);
   return { waterShare: p.waterShare, h: p.h_up };
 }
 
 export function connectionDrawEnthalpy(donor: FlowNode, conn: FlowConnection): number {
-  return drawPricer.priceDraw(donor, conn.fromElevation, Math.abs(conn.massFlowRate),
-    conn.fromPhaseTolerance, conn.fromOpeningHeight).h_up;
+  return drawPricer.priceDraw(donor, conn, true, Math.abs(conn.massFlowRate)).h_up;
 }
 
 /** One steam turbine's expansion: its shaft power and what each stage node gives up for it. */
@@ -3085,19 +3062,14 @@ export class FlowDynamicsConstraintOperator implements ConstraintOperator {
       conn.steadyStateFlow = targetFlow;
 
       // Flow phase for display: the same draw the transport prices the line
-      // with (drawCompositionAt). This used to be its own estimate - a node
+      // with (drawAtEnd). This used to be its own estimate - a node
       // height from sqrt(V / (pi/4)), a 10%-of-height interface band - and
       // labelled a vapour-space draw off a squat tank 'liquid' while the line
       // was carrying air.
       const forward = conn.massFlowRate >= 0;
       const upstreamNode = forward ? fromNode : toNode;
-      conn.currentFlowPhase = drawCompositionAt(
-        upstreamNode,
-        forward ? conn.fromElevation : conn.toElevation,
-        Math.abs(conn.massFlowRate),
-        forward ? conn.fromPhaseTolerance : conn.toPhaseTolerance,
-        forward ? conn.fromOpeningHeight : conn.toOpeningHeight,
-        undefined, false).phase;
+      conn.currentFlowPhase = drawAtEnd(
+        upstreamNode, conn, forward, conn.massFlowRate, undefined, false).phase;
 
       // === PHYSICAL CONSTRAINTS ON FLOW ===
 
@@ -3494,16 +3466,12 @@ export class ChokedFlowDisplayOperator implements ConstraintOperator {
       const currentFlow = conn.massFlowRate;
       const upstreamNode = currentFlow >= 0 ? fromNode : toNode;
       const downstreamNode = currentFlow >= 0 ? toNode : fromNode;
-      const upstreamElevation = currentFlow >= 0 ? conn.fromElevation : conn.toElevation;
-      const upstreamTolerance = currentFlow >= 0 ? conn.fromPhaseTolerance : conn.toPhaseTolerance;
 
       // Phase and density come from the SAME helpers the momentum operators
       // use. This operator used to carry its own copies, which drifted: it
       // could report a vapor line choked while the momentum equation was
       // pushing liquid down it.
-      const upstreamOpening = currentFlow >= 0 ? conn.fromOpeningHeight : conn.toOpeningHeight;
-      const comp = drawCompositionAt(
-        upstreamNode, upstreamElevation, currentFlow, upstreamTolerance, upstreamOpening);
+      const comp = drawAtEnd(upstreamNode, conn, currentFlow >= 0, currentFlow);
       const flowPhase = comp.phase;
       if (flowPhase === 'liquid') {
         conn.isChoked = false;

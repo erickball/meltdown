@@ -54,7 +54,7 @@ function terrain(): TerrainSpec {
 function fixtureA(): Scene3DModel {
   const parts: Part3D[] = [
     // Containment building: open-bottomed concrete shell with a domed roof and a thick wall, cut away
-    { id: 'cont', shape: 'cylinder', componentId: 'containment', material: 'concrete', cutaway: true,
+    { id: 'cont', building: true, shape: 'cylinder', componentId: 'containment', material: 'concrete', cutaway: true,
       base: v(0, 0, 0), axis: UP, length: 22, radius: 14, capBase: 'open', capEnd: 'dome', wall: 0.8 },
     // Reactor vessel inside it: vertical, both heads domed, cut away, showing a level (a liquid surface in its domed head)
     { id: 'rpv', shape: 'cylinder', componentId: 'rpv', material: 'steel', cutaway: true, showsLevel: true,
@@ -72,13 +72,13 @@ function fixtureA(): Scene3DModel {
       base: v(-30, -20, 5.4), axis: UP, length: 0.6, radius: 5.25, capBase: 'open', capEnd: 'open', wall: 0.5 },
     { id: 'ring-held', shape: 'cylinder', componentId: 'ring-held', material: 'steel', base: v(-30, -20, 0), axis: UP, length: 5, radius: 2, capEnd: 'dome' },
     // Rectangular building of two rooms, yawed, cut (box section faces): a flooded lower room, a slab, a dry upper one, a roof
-    { id: 'hall', shape: 'box', componentId: 'hall', material: 'concrete', cutaway: true, showsLevel: true, openBase: true,
+    { id: 'hall', building: true, shape: 'box', componentId: 'hall', material: 'concrete', cutaway: true, showsLevel: true, openBase: true,
       center: v(12, 32, 2.5), size: v(18, 12, 5), wall: 0.6, joint: { below: 0.6, above: 0.6 }, yaw: 0.3, color: { kind: 'flowNode', nodeId: 'hall' } },
-    { id: 'hall-slab', shape: 'box', componentId: 'hall', material: 'concrete', cutaway: true, solid: true,
+    { id: 'hall-slab', building: true, shape: 'box', componentId: 'hall', material: 'concrete', cutaway: true, solid: true,
       center: v(12, 32, 5.3), size: v(18, 12, 0.6), joint: { below: 0.6, above: 0.6 }, yaw: 0.3 },
-    { id: 'hall-upper', shape: 'box', componentId: 'hall', material: 'concrete', cutaway: true, showsLevel: true, openBase: true,
+    { id: 'hall-upper', building: true, shape: 'box', componentId: 'hall', material: 'concrete', cutaway: true, showsLevel: true, openBase: true,
       center: v(12, 32, 7.5), size: v(18, 12, 3.8), wall: 0.6, joint: { below: 0.6, above: 0.6 }, yaw: 0.3, color: { kind: 'flowNode', nodeId: 'hall-upper' } },
-    { id: 'hall-roof', shape: 'box', componentId: 'hall', material: 'concrete', cutaway: true, solid: true,
+    { id: 'hall-roof', building: true, shape: 'box', componentId: 'hall', material: 'concrete', cutaway: true, solid: true,
       center: v(12, 32, 9.7), size: v(18, 12, 0.6), joint: { below: 0.6 }, yaw: 0.3 },
     // Horizontal drum showing a level (its liquid surface is a band closed by half-ellipses), cut
     { id: 'drum', shape: 'cylinder', componentId: 'drum', material: 'steel', cutaway: true, showsLevel: true,

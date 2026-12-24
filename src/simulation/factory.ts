@@ -67,11 +67,13 @@ import * as Water from './water-properties';
 import { PlantState, PlantComponent, Connection, AmbientSettings, ReactorVesselComponent, CoreBarrelComponent, RadiantSurface,
   PumpComponent, ValveComponent, pumpMotorElevation, pumpVisualHeight, valveVisualHeight } from '../types';
 import { describeControllerSignal } from './operators/control-system';
+import { reactorVolumes, barrelHeightFromGaps } from '../reactor-geometry';
 import { hxBundleCount, hxTubeNodeId, hxTubeMetalId, hxBundleIndexFromPortId,
   hxTubeLength, hxTubeInnerDiameter, helicalTubeBank, tubeBankMinFlowArea,
   hxTubeVolumes, hxShellDiameter, hxBundleHeight, hxShellSideVolume, hxMigrateTubeCount,
   tubeBankRowLossCoefficient } from './hx-bundles';
 import { assignFlowConnectionIds } from './connection-ids';
+import { STRENGTH_SCATTER_SIGMA_LN, fractionWeakerThan, tubeStrengthFactor } from './tube-strength';
 import {
   TURBINE_ISENTROPIC_EFFICIENCY, DEFAULT_DEGREE_OF_REACTION, DEFAULT_GENERATOR_POLES,
   DEFAULT_GRID_FREQUENCY_HZ, synchronousRpm, optimumBladeSpeedRatio, optimumBladeDiameter,
@@ -952,8 +954,11 @@ export function createSimulationFromPlant(plantStateIn: PlantState): SimulationS
     // single room with an empty suffix for the undivided case, so the node
     // keeps the bare component id it always had.
     const rooms = component.type === 'building' ? buildingRoomsOf(component) : [undefined];
+    const barrel = component.type === 'reactorVessel' && component.coreBarrelId
+      ? plantState.components.get(component.coreBarrelId) as CoreBarrelComponent | undefined
+      : undefined;
     const flowNodes = rooms
-      .map(room => createFlowNodeFromComponent(component, room))
+      .map(room => createFlowNodeFromComponent(component, room, barrel))
       .filter((n): n is FlowNode => n !== null);
     for (const flowNode of flowNodes) {
       flowNode.position = { x: component.position.x, y: component.position.y };
@@ -2538,10 +2543,14 @@ function containerNodeIdFor(
  * own slice of the building rather than the whole envelope. Passing none is
  * the same as passing the single room an undivided building has, so every
  * other component type ignores it.
+ *
+ * `coreBarrel` is for reactor vessels: the barrel standing in this one, which
+ * is what the vessel's own node does not contain.
  */
 function createFlowNodeFromComponent(
   component: PlantComponent,
-  room?: BuildingRoom
+  room?: BuildingRoom,
+  coreBarrel?: CoreBarrelComponent
 ): FlowNode | null {
   const elevation = absoluteBase(component);
 
@@ -2997,13 +3006,15 @@ function createFlowNodeFromComponent(
       // Reactor vessel IS the downcomer region - creates its own flow node
       const rv = component as ReactorVesselComponent;
 
-      // Use stored volume from construction manager (includes dome geometry)
-      // Fallback to simplified calculation if not available
+      // The vessel's stored volume if it has one (a design that fills part of
+      // the space with something else states it), otherwise everything inside
+      // the vessel that is not inside the barrel: the ring, the lower plenum
+      // and the space over the core. (This used to be the ring alone, on a
+      // node still as tall as the whole vessel - a fifth of a BWR's water.)
       const vesselInnerRadius = rv.innerDiameter / 2;
-      const barrelOuterRadius = rv.barrelDiameter / 2 + rv.barrelThickness;
-      const effectiveHeight = rv.height - rv.barrelBottomGap - rv.barrelTopGap;
-      const calculatedVolume = Math.PI * (vesselInnerRadius * vesselInnerRadius - barrelOuterRadius * barrelOuterRadius) * effectiveHeight;
-      const downcomerVolume = (rv as any).volume !== undefined ? (rv as any).volume : calculatedVolume;
+      const { outside, barrelOuterRadius } =
+        reactorVolumes(rv, coreBarrel ? coreBarrel.height : barrelHeightFromGaps(rv));
+      const downcomerVolume: number = (rv as any).volume !== undefined ? (rv as any).volume : outside;
 
       // Use fillLevel to determine the liquid/vapor split
       const fillLevel = rv.fillLevel !== undefined ? rv.fillLevel : 1.0;
@@ -3039,7 +3050,7 @@ function createFlowNodeFromComponent(
         label: component.label || 'Reactor Vessel (Downcomer)',
         fluid,
         volume: downcomerVolume,
-        hydraulicDiameter: rv.innerDiameter - rv.barrelDiameter - 2 * rv.barrelThickness, // Annular gap
+        hydraulicDiameter: 2 * (vesselInnerRadius - barrelOuterRadius), // Annular gap
         flowArea: Math.PI * (vesselInnerRadius * vesselInnerRadius - barrelOuterRadius * barrelOuterRadius),
         height: rv.height,
         elevation,
@@ -7322,18 +7333,6 @@ function collapseFields(
   };
 }
 
-/**
- * Spread of a wall's real strength about its material's typical ultimate,
- * as a log-normal sigma. Heat-to-heat ultimate strength of a plate or forging
- * grade scatters by ~5-8% (CoV), and burst tests of vessels land within
- * about +/-10% of the ultimate-strength prediction; 0.07 covers both. The
- * median is 1 on purpose: the creep fits in materials.ts are normalised to
- * those same typical ultimates, so a median above 1 would quietly loosen
- * every creep life the fits were calibrated for. Log-normal because a
- * strength cannot go negative, so nothing needs a floor.
- */
-const STRENGTH_SCATTER_SIGMA_LN = 0.07;
-
 /** One draw of a wall's strength factor (median 1, log-normal). */
 function drawStrengthFactor(): number {
   // Box-Muller; 1 - u keeps the log argument in (0, 1]
@@ -7501,6 +7500,11 @@ function initializeBurstStates(
           isBurst: false,
           currentBreakFraction: 0,
           breakSizeSeed: simulationRandom() * 10000,
+          wallThickness: shellThickness,
+          wallInnerDiameter: shellDiameter,
+          wallLength: shellLength,
+          // hxShellWall takes the longer dimension as the axis
+          wallIsVertical: (hx.height || 1) >= (hx.width || 1),
         });
         // The shell is the boundary against whatever holds the exchanger: it
         // is gauged against, and breaks into, the container (an OTSG inside
@@ -7530,7 +7534,17 @@ function initializeBurstStates(
       for (let b = 0; b < nBundles; b++) {
         const tubeNodeId = hxTubeNodeId(compId, b);
         if (!state.flowNodes.has(tubeNodeId)) continue;
-        const tubeStrength = drawStrengthFactor();
+        // The bundle's tubes are each a wall with a strength of its own
+        // (tube-strength.ts). What bursts first is the weakest of them, so
+        // that is the tube this boundary's thresholds describe; the draw
+        // decides where in its slot of the distribution it falls.
+        const tubeCount = Math.round(hx.tubeCount / nBundles);
+        if (!(tubeCount >= 1)) {
+          throw new Error(`[Factory] ${compId}: ${hx.tubeCount} tubes in ${nBundles} bundle(s) ` +
+            `leaves a bundle with no tube to burst`);
+        }
+        const tubeStrengthOffset = fractionWeakerThan(drawStrengthFactor());
+        const tubeStrength = tubeStrengthFactor(1, tubeCount, tubeStrengthOffset);
         // The same wall hxTubeBore cuts the bore from: tubeOD is the OUTER
         // diameter, so the bore is what is left inside two walls
         const tubeThickness = hxTubeWall(hx, tubeOD);
@@ -7566,6 +7580,11 @@ function initializeBurstStates(
           isBurst: false,
           currentBreakFraction: 0,
           breakSizeSeed: simulationRandom() * 10000,
+          wallThickness: tubeThickness,
+          wallInnerDiameter: tubeOD - 2 * tubeThickness,
+          wallLength: hxTubeLength(hx),
+          tubeCount,
+          tubeStrengthOffset,
           isTubeSide: true,
           shellNodeId,  // Tube bursts go to shell (gauge pressure comparison)
         });
@@ -7630,6 +7649,9 @@ function initializeBurstStates(
           currentBreakFraction: 0,
           breakSizeSeed: simulationRandom() * 10000,
           wallNodeId: `${compId}-shell-wall`,
+          wallThickness: cv.wallThickness,
+          wallInnerDiameter: cv.outerDiameter - 2 * cv.wallThickness,
+          wallLength: cv.length,
         });
       }
 
@@ -7656,6 +7678,9 @@ function initializeBurstStates(
           isNestedBoundary: true,
           shellNodeId: annulusNodeId,  // gauge is inner-vs-annulus
           wallNodeId: `${compId}-wall`,
+          wallThickness: cv.innerWallThickness,
+          wallInnerDiameter: cv.innerDiameter,
+          wallLength: cv.length,
         });
       }
       continue;

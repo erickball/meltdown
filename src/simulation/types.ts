@@ -957,19 +957,17 @@ export interface FlowConnection {
   fromElevation?: number;           // m - height of connection at from node
   toElevation?: number;             // m - height of connection at to node
 
-  // Phase drawing tolerance for two-phase nodes (meters)
-  // Controls the tolerance zone around the liquid-vapor interface.
-  // A connection within this distance of the interface draws mixture.
-  // Set to 0 for connections at the very bottom or top of a vessel that should
-  // always draw pure liquid or vapor regardless of calculated interface position.
-  // If not specified, uses default tolerance based on separation factor.
+  // Interface smear for two-phase nodes (meters): waves and slosh blur the
+  // phase boundaries by this much either way (default 0.1). 0 = a still, sharp
+  // surface. It does not promise a pure draw: a nozzle near the surface pulls
+  // the other phase through whatever this says (pullThroughVoid).
   fromPhaseTolerance?: number;      // m - tolerance at fromNode connection
   toPhaseTolerance?: number;        // m - tolerance at toNode connection
 
   // Vertical extent of the offtake opening (m). A draw samples the node's
   // phase profile averaged over [elevation - h/2, elevation + h/2] instead
   // of at a point, so a level sweeping past a finite opening crossfades the
-  // drawn density/enthalpy instead of stepping. Unset or 0 = point sample.
+  // drawn density/enthalpy instead of stepping. Unset or 0 = the bore.
   fromOpeningHeight?: number;       // m - opening height at fromNode
   toOpeningHeight?: number;         // m - opening height at toNode
 
@@ -2120,6 +2118,19 @@ export interface BurstState {
   // For HX tube-side: track shell node for differential pressure
   isTubeSide?: boolean;
   shellNodeId?: string;
+
+  // ---- A tube bundle is many walls behind one node (tube-strength.ts). Its
+  // tubes fail one at a time, weakest first; `burstPressure` is the weakest
+  // tube's until one fails, then the latest failed one's.
+  /** Tubes in this bundle. Unset for everything that is a single wall. */
+  tubeCount?: number;
+  /** Where in the strength distribution this bundle's tubes sit, (0, 1). */
+  tubeStrengthOffset?: number;
+  /** How many have ruptured. `creepDamage` is then the next one's. */
+  tubesFailed?: number;
+  /** How many were over their strength on the last accepted step: a tube
+   *  after the first fails when it is over on two in a row. */
+  tubesOverloaded?: number;
 
   // Any OTHER boundary nested inside `shellNodeId` rather than facing
   // containment - a coaxial duct's inner liner sits in its annulus exactly the
