@@ -69,6 +69,9 @@
  * painted in its fluid's colour stays matt, so the colour reads as the
  * legend's. picture.ts adds contact shading and puts the result on screen.
  *
+ * CONCRETE carries the marks of its casting: form panels, tie holes,
+ * blotches, rain streaks (concrete.ts).
+ *
  * DEPTH. A site runs to a ground ring thousands of metres out while a valve
  * can be inspected from a metre away, so the renderer uses a logarithmic
  * depth buffer and sets near/far every frame from the camera's distance to
@@ -98,6 +101,7 @@ import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { Picture } from './picture';
 import { ductGeometry, installPathShader, tubeGeometry } from './pipework';
+import { installConcrete } from './concrete';
 import { SunShade, castOutdoorsOnly, installSunShade, roomsOf } from './sunshade';
 import { MAX_SPECKS, SPECK_GLSL, SpeckUniforms, setSpecks, speckUniforms, writeMix } from './specks';
 import type {
@@ -1914,6 +1918,7 @@ export class View3D {
       installPartShader(mat, level?.uniforms, shellCut, fill, specks, bundle);
     }
     const mesh = new THREE.Mesh(geometry, mat);
+    if (part.material === 'concrete') installConcrete(mat, part, geometry.boundingBox!, !!shellCut && !part.solid);
     installSunShade(mat, this.sunShade, !shellCut ? 'plain' : !part.building ? 'vessel' : part.solid ? 'plain' : 'wall');
     mesh.castShadow = part.material !== 'water' && !translucent;
     mesh.receiveShadow = true;
