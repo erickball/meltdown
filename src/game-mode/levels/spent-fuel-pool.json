@@ -244,7 +244,7 @@
    "toPortId": "environment",
    "fromElevation": 10.5,
    "fromOpeningHeight": 0.3,
-   "flowArea": 10.8,
+   "flowArea": 1,
    "length": 10,
    "resistanceCoeff": 2
   },
