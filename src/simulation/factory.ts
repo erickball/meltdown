@@ -72,6 +72,7 @@ import { hxBundleCount, hxTubeNodeId, hxTubeMetalId, hxBundleIndexFromPortId,
   hxTubeVolumes, hxShellDiameter, hxBundleHeight, hxShellSideVolume, hxMigrateTubeCount,
   tubeBankRowLossCoefficient } from './hx-bundles';
 import { assignFlowConnectionIds } from './connection-ids';
+import { STRENGTH_SCATTER_SIGMA_LN, fractionWeakerThan, tubeStrengthFactor } from './tube-strength';
 import {
   TURBINE_ISENTROPIC_EFFICIENCY, DEFAULT_DEGREE_OF_REACTION, DEFAULT_GENERATOR_POLES,
   DEFAULT_GRID_FREQUENCY_HZ, synchronousRpm, optimumBladeSpeedRatio, optimumBladeDiameter,
@@ -7320,18 +7321,6 @@ function collapseFields(
   };
 }
 
-/**
- * Spread of a wall's real strength about its material's typical ultimate,
- * as a log-normal sigma. Heat-to-heat ultimate strength of a plate or forging
- * grade scatters by ~5-8% (CoV), and burst tests of vessels land within
- * about +/-10% of the ultimate-strength prediction; 0.07 covers both. The
- * median is 1 on purpose: the creep fits in materials.ts are normalised to
- * those same typical ultimates, so a median above 1 would quietly loosen
- * every creep life the fits were calibrated for. Log-normal because a
- * strength cannot go negative, so nothing needs a floor.
- */
-const STRENGTH_SCATTER_SIGMA_LN = 0.07;
-
 /** One draw of a wall's strength factor (median 1, log-normal). */
 function drawStrengthFactor(): number {
   // Box-Muller; 1 - u keeps the log argument in (0, 1]
@@ -7499,6 +7488,11 @@ function initializeBurstStates(
           isBurst: false,
           currentBreakFraction: 0,
           breakSizeSeed: simulationRandom() * 10000,
+          wallThickness: shellThickness,
+          wallInnerDiameter: shellDiameter,
+          wallLength: shellLength,
+          // hxShellWall takes the longer dimension as the axis
+          wallIsVertical: (hx.height || 1) >= (hx.width || 1),
         });
         // The shell is the boundary against whatever holds the exchanger: it
         // is gauged against, and breaks into, the container (an OTSG inside
@@ -7528,7 +7522,17 @@ function initializeBurstStates(
       for (let b = 0; b < nBundles; b++) {
         const tubeNodeId = hxTubeNodeId(compId, b);
         if (!state.flowNodes.has(tubeNodeId)) continue;
-        const tubeStrength = drawStrengthFactor();
+        // The bundle's tubes are each a wall with a strength of its own
+        // (tube-strength.ts). What bursts first is the weakest of them, so
+        // that is the tube this boundary's thresholds describe; the draw
+        // decides where in its slot of the distribution it falls.
+        const tubeCount = Math.round(hx.tubeCount / nBundles);
+        if (!(tubeCount >= 1)) {
+          throw new Error(`[Factory] ${compId}: ${hx.tubeCount} tubes in ${nBundles} bundle(s) ` +
+            `leaves a bundle with no tube to burst`);
+        }
+        const tubeStrengthOffset = fractionWeakerThan(drawStrengthFactor());
+        const tubeStrength = tubeStrengthFactor(1, tubeCount, tubeStrengthOffset);
         // The same wall hxTubeBore cuts the bore from: tubeOD is the OUTER
         // diameter, so the bore is what is left inside two walls
         const tubeThickness = hxTubeWall(hx, tubeOD);
@@ -7564,6 +7568,11 @@ function initializeBurstStates(
           isBurst: false,
           currentBreakFraction: 0,
           breakSizeSeed: simulationRandom() * 10000,
+          wallThickness: tubeThickness,
+          wallInnerDiameter: tubeOD - 2 * tubeThickness,
+          wallLength: hxTubeLength(hx),
+          tubeCount,
+          tubeStrengthOffset,
           isTubeSide: true,
           shellNodeId,  // Tube bursts go to shell (gauge pressure comparison)
         });
@@ -7628,6 +7637,9 @@ function initializeBurstStates(
           currentBreakFraction: 0,
           breakSizeSeed: simulationRandom() * 10000,
           wallNodeId: `${compId}-shell-wall`,
+          wallThickness: cv.wallThickness,
+          wallInnerDiameter: cv.outerDiameter - 2 * cv.wallThickness,
+          wallLength: cv.length,
         });
       }
 
@@ -7654,6 +7666,9 @@ function initializeBurstStates(
           isNestedBoundary: true,
           shellNodeId: annulusNodeId,  // gauge is inner-vs-annulus
           wallNodeId: `${compId}-wall`,
+          wallThickness: cv.innerWallThickness,
+          wallInnerDiameter: cv.innerDiameter,
+          wallLength: cv.length,
         });
       }
       continue;

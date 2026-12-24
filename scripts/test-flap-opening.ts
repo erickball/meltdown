@@ -61,7 +61,8 @@ const tearRig = state();
     if (!(tearRunningPressure(b, 3 * l) <= tearRunningPressure(b, l))) {
       check(false, `${id}: a longer tear needs less pressure`);
     }
-    if (!(v > 50 && v < 450)) check(false, `${id}: tears at a ductile crack's speed`, `${v} m/s`);
+    // Hundreds of m/s; the thinnest walls (1 mm tubing) are the fastest
+    if (!(v > 50 && v < 500)) check(false, `${id}: tears at a ductile crack's speed`, `${v} m/s`);
   }
   check(checked > 10, `every sized wall tears and opens at its burst pressure (${checked} walls)`);
 }
@@ -90,6 +91,7 @@ function runTear(
   const b0 = cur.burstStates!.get(nodeId)!;
   b0.isBurst = true;
   b0.currentBreakFraction = 0;
+  if (b0.tubeCount !== undefined) b0.tubesFailed = 1; // a bundle ruptures a tube at a time
   const p0 = b0.burstPressure * overpressure;
   opts.setup?.(b0, cur);
   let t = 0, steps = 0;

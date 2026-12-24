@@ -29,6 +29,7 @@ import {
   MATERIALS, DEFAULT_MATERIAL, hotStrengthFactor, rebarHotStrengthFactor,
   modulusRetentionFactor, yieldRetentionFactor, type StructuralMaterial,
 } from '../materials';
+import { tubeStrengthFactor, tubesWeakerThan } from '../tube-strength';
 
 /**
  * How many accepted steps a pressure-threshold crossing may stay on probation
@@ -582,6 +583,11 @@ export class BurstCheckOperator implements ConstraintOperator {
         }
       }
 
+      if (burstState.isBurst && burstState.tubeCount !== undefined &&
+          dt !== undefined && dt > 0) {
+        failMoreTubes(burstState, gaugePressure, wallT, dt, newState);
+      }
+
       // Faces that border another modelled volume - the slab between two
       // rooms - judged on the difference across themselves rather than
       // against the container, and opening between the two when they go.
@@ -944,6 +950,7 @@ export class BurstCheckOperator implements ConstraintOperator {
     burstState.isBurst = true;
     burstState.isCollapse = isCollapse;
     burstState.burstTime = state.time;
+    if (burstState.tubeCount !== undefined) countFailedTubes(burstState, 1, burstState.wallTemperature);
 
     // For pipes, assign break location along the length using the seed for determinism
     if (burstState.breakLocation === undefined) {
@@ -991,7 +998,7 @@ export class BurstCheckOperator implements ConstraintOperator {
       ? ` - its ${burstState.burstFace} gave way. NOTE: structural debris and ` +
         `damage to anything behind that face (vessel, cooling panels, rod drives, ` +
         `lines crossing it) are NOT modelled`
-      : '';
+      : burstState.tubeCount !== undefined ? ` - one tube of ${burstState.tubeCount}` : '';
     state.pendingEvents.push({
       type: 'component-burst',
       message: `LOCA: ${burstState.componentLabel} ${failureType}${elevationStr} at ${(pressure / 1e5).toFixed(1)} bar differential (${thresholdLabel} threshold: ${(thresholdPressure / 1e5).toFixed(1)} bar)${faceNote}`,
@@ -1131,6 +1138,96 @@ function createBreakConnection(
 }
 
 /**
+ * Record that `failed` tubes of a bundle have now gone, and hand the creep
+ * account over to the next weakest one.
+ *
+ * Every tube has carried the same load at the same temperature, so their
+ * damage differs only through their strength: a Larson-Miller life goes as
+ * strength^(B/T), and the next tube's damage is the last one's scaled by
+ * that. Exact at constant temperature; for a changing one it uses today's,
+ * and neighbouring tubes are close enough in strength for that not to matter.
+ */
+function countFailedTubes(
+  burstState: BurstState, failed: number, wallT: number | undefined
+): void {
+  const count = burstState.tubeCount!, offset = burstState.tubeStrengthOffset!;
+  const before = burstState.tubesFailed ?? 0;
+  burstState.tubesFailed = failed;
+  if (failed >= count || !burstState.creepDamage || wallT === undefined) return;
+  const m = MATERIALS[burstState.material ?? DEFAULT_MATERIAL];
+  burstState.creepDamage *= Math.pow(
+    tubeStrengthFactor(before + 1, count, offset) / tubeStrengthFactor(failed + 1, count, offset),
+    m.lmB / wallT);
+}
+
+/**
+ * After a bundle's first rupture, see whether the load has reached any more of
+ * its tubes. One leaking tube barely changes the pressure across the others,
+ * so nothing else follows from the first failure by itself: the next goes when
+ * the pressure rises to its strength, or creep reaches it.
+ */
+function failMoreTubes(
+  burstState: BurstState, gaugePressure: number, wallT: number, dt: number,
+  state: SimulationState
+): void {
+  const count = burstState.tubeCount!, offset = burstState.tubeStrengthOffset!;
+  const before = burstState.tubesFailed ?? 0;
+  if (before >= count) return;
+  const weakest = tubeStrengthFactor(1, count, offset);
+  // The thresholds a tube of median strength would have, hot. burstPressure
+  // cannot be used for this: a rupture overwrites it (creep, a planted flaw).
+  const t = burstState.wallThickness!;
+  const m = MATERIALS[burstState.material ?? DEFAULT_MATERIAL];
+  const medianCold = 2 * t * m.ultimateMPa * 1e6 / (burstState.wallInnerDiameter! + 2 * t);
+
+  const reached = burstState.isCollapse
+    ? weakest * -gaugePressure / effectiveThreshold(burstState, true)
+    : gaugePressure / (medianCold * (burstState.hotStrengthFactor ?? 1));
+  // Over on two accepted steps running, for the reason a first rupture is
+  // retested (considerRupture): one accepted step can be a residual.
+  const over = tubesWeakerThan(reached, count, offset);
+  let failed = Math.max(before, Math.min(over, burstState.tubesOverloaded ?? 0));
+  burstState.tubesOverloaded = over;
+  if (failed > before && !burstState.isCollapse) {
+    burstState.burstPressure = medianCold * tubeStrengthFactor(failed, count, offset);
+    burstState.isCreepRupture = false;
+  }
+
+  if (failed === before && !burstState.isCollapse && gaugePressure > 0) {
+    const next = tubeStrengthFactor(before + 1, count, offset);
+    const life = creepRuptureTime(gaugePressure / (medianCold * next), wallT, burstState.material);
+    if (Number.isFinite(life) && life > 0) {
+      burstState.creepDamage = (burstState.creepDamage ?? 0) + dt / life;
+      if (burstState.creepDamage >= 1) {
+        // Everything weak enough to have used up its life by now goes with it
+        const spent = next * Math.pow(burstState.creepDamage, wallT / m.lmB);
+        failed = Math.max(before + 1, tubesWeakerThan(spent, count, offset));
+        burstState.burstPressure = gaugePressure;
+        burstState.isCreepRupture = true;
+      }
+    }
+  }
+  if (failed === before) return;
+  countFailedTubes(burstState, failed, wallT);
+
+  // Said each time the number doubles: a bundle going in a severe accident
+  // would otherwise fill the log with thousands of single tubes.
+  if (before === 0 || Math.floor(Math.log2(failed)) > Math.floor(Math.log2(before))) {
+    if (!state.pendingEvents) state.pendingEvents = [];
+    state.pendingEvents.push({
+      type: 'component-burst',
+      message: `TUBE RUPTURES: ${burstState.componentLabel} now has ${failed} of ${count} tubes ` +
+        `${burstState.isCollapse ? 'collapsed' : burstState.isCreepRupture ? 'creep-ruptured' : 'ruptured'} ` +
+        `at ${(Math.abs(gaugePressure) / 1e5).toFixed(1)} bar across them`,
+      data: {
+        nodeId: burstState.nodeId, componentId: burstState.componentId,
+        tubesFailed: failed, tubeCount: count, pressure: gaugePressure, wallTemperature: wallT,
+      },
+    });
+  }
+}
+
+/**
  * Break area as a fraction of the node's flow area.
  *
  * The tear model where the factory sized a wall for this boundary, the old
@@ -1144,6 +1241,12 @@ function createBreakConnection(
  * A SCRIPTED break is the size the scenario or the operator asked for, and
  * stays that size unless the wall is also taken past its own strength - the
  * same condition the interpolation has always applied to it.
+ *
+ * A TUBE BUNDLE's hole is one tube's times the tubes that have gone. A tube
+ * discharges through its bore, so however far it has split it passes no more
+ * than two bores' worth, one from each side: a tube broken in two. Later tubes
+ * open as the first one did - a tube tears that far in a few tenths of a
+ * millisecond, which is not worth following again each time.
  */
 function breakFractionFor(
   burstState: BurstState,
@@ -1161,8 +1264,21 @@ function breakFractionFor(
     !burstState.isCollapse &&
     !burstState.isMeltThrough &&
     node !== undefined && node.flowArea > 0;
+  const tubes = burstState.tubeCount;
+  const tubesFailed = burstState.tubesFailed ?? 0;
   if (!tears) {
-    return calculateBreakFraction(pressure, thresholdPressure, config, burstState.breakSizeSeed);
+    return calculateBreakFraction(pressure, thresholdPressure, config, burstState.breakSizeSeed) *
+      (tubes !== undefined ? tubesFailed / tubes : 1);
+  }
+  if (tubes !== undefined) {
+    if (tubesFailed === 0) return 0; // scripted, and nothing has failed by itself
+    const bothEnds = Math.PI / 2 * burstState.wallInnerDiameter! ** 2;
+    let perTube = openTear(burstState, node!, pressure, dt ?? 0);
+    if (perTube >= bothEnds) {
+      perTube = bothEnds;
+      burstState.flapStepHint = undefined;
+    }
+    return Math.min(config.maxBreakFraction, tubesFailed * perTube / node!.flowArea);
   }
   if (burstState.isScripted && burstState.tearStart === undefined &&
       !(pressure > thresholdPressure)) {
