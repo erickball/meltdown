@@ -70,7 +70,7 @@
  * legend's. picture.ts adds contact shading and puts the result on screen.
  *
  * CONCRETE carries the marks of its casting: form panels, tie holes,
- * blotches, rain streaks (concrete.ts).
+ * blotches, rain streaks (concrete.ts). The ground is sand and gravel (sand.ts).
  *
  * DEPTH. A site runs to a ground ring thousands of metres out while a valve
  * can be inspected from a metre away, so the renderer uses a logarithmic
@@ -102,6 +102,7 @@ import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js
 import { Picture } from './picture';
 import { ductGeometry, installPathShader, tubeGeometry } from './pipework';
 import { installConcrete } from './concrete';
+import { installSand } from './sand';
 import { SunShade, castOutdoorsOnly, installSunShade, roomsOf } from './sunshade';
 import { MAX_SPECKS, SPECK_GLSL, SpeckUniforms, setSpecks, speckUniforms, writeMix } from './specks';
 import type {
@@ -754,15 +755,19 @@ function terrainMesh(spec: TerrainSpec, reach: number): THREE.Mesh {
   if (heights.length !== cols * rows) {
     throw new Error(`View3D: terrain has ${heights.length} heights for ${cols} x ${rows} cells`);
   }
-  // Vertices at the cell centres plus a ring carried far out at the edge heights (terrain-3d.ts's mesh)
-  const lineOf = (o: number, n: number) => {
-    const out = [o - reach];
-    for (let k = 0; k < n; k++) out.push(o + k * cellSize);
-    out.push(o + (n - 1) * cellSize + reach);
-    return out;
-  };
+  // Vertices at the cell centres, plus rings carried far out at the edge
+  // heights (terrain-3d.ts's mesh has one). Each ring is wider than the last
+  // by the same factor: one ring kilometres wide would show stripes, as one
+  // flat quad does (buildGround)
+  const RINGS = 24;
+  const out = Array.from({ length: RINGS }, (_, k) => cellSize * (reach / cellSize) ** (k / (RINGS - 1)));
+  const lineOf = (o: number, n: number) => [
+    ...out.map(d => o - d).reverse(),
+    ...Array.from({ length: n }, (_, k) => o + k * cellSize),
+    ...out.map(d => o + (n - 1) * cellSize + d),
+  ];
   const xs = lineOf(origin.x, cols), ys = lineOf(origin.y, rows);
-  const nx = cols + 2, ny = rows + 2;
+  const nx = xs.length, ny = ys.length;
   let hMin = Infinity, hMax = -Infinity;
   for (const h of heights) { if (h < hMin) hMin = h; if (h > hMax) hMax = h; }
   const span = Math.max(1, hMax - hMin);
@@ -770,9 +775,9 @@ function terrainMesh(spec: TerrainSpec, reach: number): THREE.Mesh {
   const colours: number[] = [];
   const c = new THREE.Color();
   for (let j = 0; j < ny; j++) {
-    const cj = Math.max(0, Math.min(rows - 1, j - 1));
+    const cj = Math.max(0, Math.min(rows - 1, j - RINGS));
     for (let i = 0; i < nx; i++) {
-      const ci = Math.max(0, Math.min(cols - 1, i - 1));
+      const ci = Math.max(0, Math.min(cols - 1, i - RINGS));
       const h = heights[cj * cols + ci];
       positions.push(xs[i], h, -ys[j]);
       // terrain-3d.ts groundColour's height tint (valley green to hilltop tan) over sand; the light does the slope shading
@@ -2104,6 +2109,7 @@ export class View3D {
       throw new Error('View3D: model.ground has neither terrain nor flat');
     }
     if (ground.holes && ground.holes.length > 0) installHoleShader(mesh.material as THREE.Material, ground.holes);
+    installSand(mesh.material as THREE.Material, this.sunShade.uToSun);
     installSunShade(mesh.material as THREE.Material, this.sunShade, 'plain');
     this.groundMesh = mesh;
   }
