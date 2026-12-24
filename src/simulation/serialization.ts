@@ -18,6 +18,7 @@ import { cloneSimulationState } from './solver';
 import {
   DECAY_HEAT_GROUPS, LEGACY_DECAY_HEAT_GROUPS_V1, migrateDecayHeatPools,
 } from './operators/neutronics';
+import { DEFAULT_TRISO_KERNEL } from './triso';
 
 export const SIM_STATE_VERSION = 1;
 
@@ -53,6 +54,23 @@ export function serializeSimulationState(state: SimulationState): unknown {
     pendingEvents: undefined,
     scenario: s.scenario ? { events: s.scenario.events, fired: s.scenario.fired } : undefined,
   };
+}
+
+/**
+ * TRISO fuel saved before the kernel was a choice does not say what it is. A
+ * design that does not say is UO2 (triso.ts), so its saved state is too. The
+ * life already consumed is kept as saved. Returns the nodes it labelled.
+ */
+export function labelTrisoKernels(state: SimulationState): string[] {
+  const labelled: string[] = [];
+  for (const [id, node] of state.thermalNodes) {
+    const fp = node.fissionProducts;
+    if (fp?.trisoDefectFraction !== undefined && fp.trisoKernel === undefined) {
+      fp.trisoKernel = DEFAULT_TRISO_KERNEL;
+      labelled.push(id);
+    }
+  }
+  return labelled;
 }
 
 export function deserializeSimulationState(data: Record<string, unknown>): SimulationState {
@@ -99,6 +117,13 @@ export function deserializeSimulationState(data: Record<string, unknown>): Simul
     console.warn(
       `[Serialization] Migrated ${pools.length} decay-heat pools to the ${DECAY_HEAT_GROUPS.length}-group ` +
       `set (long-lived groups seeded from the slowest saved power average).`);
+  }
+
+  const unlabelled = labelTrisoKernels(state);
+  if (unlabelled.length > 0) {
+    console.warn(
+      `[Serialization] TRISO fuel saved without a kernel material is taken as ` +
+      `${DEFAULT_TRISO_KERNEL}: ${unlabelled.join(', ')}.`);
   }
   return state;
 }

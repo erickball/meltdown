@@ -36,6 +36,7 @@ import {
   serializePlantDesign,
   mapAwareReplacer,
   mapAwareReviver,
+  labelTrisoKernels,
 } from '../simulation/serialization';
 
 export const CAR_BUNDLE_VERSION = 1;
@@ -516,6 +517,9 @@ export async function decodeCarBundle(base64: string): Promise<CarBundle> {
       `${SIM_STATE_VERSION}. Check out the build it names (${wire.build}) to reproduce it.`
     );
   }
+  // States from before the TRISO kernel was a choice, as deserializeSimulationState
+  labelTrisoKernels(wire.simState);
+  for (const snap of wire.history?.snapshots ?? []) labelTrisoKernels(snap.state);
   return {
     version: wire.version,
     simStateVersion: wire.simStateVersion,

@@ -30,7 +30,7 @@ import {
 import * as Water from '../water-properties';
 import { solveMixtureState, nodeGasVolume, type MixtureState } from '../mixture-properties';
 import { simulationConfig } from '../types';
-import { sicDamageRate, trisoFailedFraction } from '../triso';
+import { sicDamageRate, trisoFailedFraction, type TrisoKernel } from '../triso';
 import {
   totalMoles,
   totalMass as ncgTotalMass,
@@ -68,7 +68,7 @@ import {
   DrawComposition,
   nodeVaporDensity,
   CLOSED_FLOW_DECAY_TAU,
-  pressureAtConnection,
+  pressureAtEnd,
   zoneWaterShare,
   zoneWaterEnthalpy,
   zoneSteamFraction,
@@ -3014,11 +3014,6 @@ export class FluidStateConstraintOperator implements ConstraintOperator {
 export class FlowDynamicsConstraintOperator implements ConstraintOperator {
   name = 'FlowDynamics';
 
-  /** Pressure at a connection point inside a node: the shared model (connection-hydraulics). */
-  private getPressureAtConnection(node: FlowNode, connectionElevation?: number, openingHeight?: number): number {
-    return pressureAtConnection(node, connectionElevation, openingHeight);
-  }
-
   applyConstraints(state: SimulationState): SimulationState {
     return this.applyImpl(cloneSimulationState(state));
   }
@@ -3072,8 +3067,8 @@ export class FlowDynamicsConstraintOperator implements ConstraintOperator {
     state: SimulationState
   ): number {
     // Pressure difference with hydrostatic adjustment at connection points
-    const P_from = this.getPressureAtConnection(fromNode, conn.fromElevation, conn.fromOpeningHeight);
-    const P_to = this.getPressureAtConnection(toNode, conn.toElevation, conn.toOpeningHeight);
+    const P_from = pressureAtEnd(fromNode, conn, true);
+    const P_to = pressureAtEnd(toNode, conn, false);
     const dP_pressure = P_from - P_to;
 
     // Gravity head
@@ -4038,6 +4033,8 @@ export class FissionProductReleaseOperator implements RateOperator {
         T: number; oxide: number; target: string;
         /** Node whose own trisoDamage this location ages, when it has one. */
         damageNodeId?: string;
+        /** Kernel of the particles here; absent for fuel that is not TRISO. */
+        kernel?: TrisoKernel;
         /** Consumed particle life AT this location. */
         damage: number;
         /**
@@ -4052,7 +4049,7 @@ export class FissionProductReleaseOperator implements RateOperator {
       }> = [
         {
           T: node.temperature, oxide: node.mass, target: fp.associatedCoolantNode,
-          damageNodeId: id, damage: fp.trisoDamage ?? 0, ledgerId: id,
+          damageNodeId: id, kernel: fp.trisoKernel, damage: fp.trisoDamage ?? 0, ledgerId: id,
         },
       ];
       for (const loc of node.meltLocations ?? []) {
@@ -4067,6 +4064,7 @@ export class FissionProductReleaseOperator implements RateOperator {
             oxide: fuelOxideMass(melt),
             target: loc.releaseTo ?? fp.associatedCoolantNode,
             damageNodeId: own ? loc.nodeId : undefined,
+            kernel: own?.trisoKernel ?? fp.trisoKernel,
             damage: own?.trisoDamage ?? fp.trisoDamage ?? 0,
             ledgerId: own ? loc.nodeId : id,
           });
@@ -4133,8 +4131,14 @@ export class FissionProductReleaseOperator implements RateOperator {
         // averaging the damage is not the same as averaging the failures.
         for (const loc of locations) {
           if (!loc.damageNodeId) continue;
+          if (!loc.kernel) {
+            throw new Error(
+              `[FissionProductRelease] TRISO fuel at '${loc.damageNodeId}' does not say what its ` +
+              `kernels are (trisoKernel) - particle life cannot be aged without it.`
+            );
+          }
           const r = rates.thermalNodes.get(loc.damageNodeId) || { dTemperature: 0 };
-          r.dTrisoDamage = (r.dTrisoDamage ?? 0) + sicDamageRate(loc.T);
+          r.dTrisoDamage = (r.dTrisoDamage ?? 0) + sicDamageRate(loc.T, loc.kernel);
           rates.thermalNodes.set(loc.damageNodeId, r);
         }
         // The sealed share is then per location too: what is still behind
