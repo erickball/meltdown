@@ -788,7 +788,7 @@ function addComponent(ctx: Ctx, c: PlantComponent): void {
         return;
       }
       add(ctx, {
-        id: `${id}:run`, componentId: id, material: 'steel', shape: 'tube', path,
+        id: `${id}:run`, componentId: id, material: 'steel', shape: 'tube', path: easeJogs(path, (pipe.diameter || 0.3) / 2 + pipeWall(pipe)),
         radius: (pipe.diameter || 0.3) / 2 + pipeWall(pipe), wall: pipeWall(pipe), color: flowNode(nodeId(c)),
       } as TubePart, true);
       return;
@@ -1256,6 +1256,38 @@ function addExhaustDuct(ctx: Ctx, d: ExhaustDuct): void {
   }
 }
 
+/**
+ * Finish a pipe whose own end stands on what it joins, at `at`: a nozzle or
+ * flange there, as a line would have. A design may hold such an end on the far side
+ * of a vessel from where the pipe goes: the pipe is then drawn from where it
+ * comes out of the near side, not through the inside.
+ */
+function landPipe(ctx: Ctx, pipe: PipeComponent, at: Vec3, onto: PlantComponent): void {
+  const run = ctx.parts.find((p): p is TubePart => p.id === `${pipe.id}:run` && p.shape === 'tube');
+  if (!run || onto.type === 'pipe') return;
+  const off = (p: Vec3) => Math.hypot(p.x - at.x, p.y - at.y, p.z - at.z);
+  const path = [...run.path], end = off(path[0]) <= off(path[path.length - 1]) ? 'from' : 'to';
+  if (end === 'to') path.reverse();
+  const way = (k: number) => {
+    const p = path[k], q = path[k + 1], L = Math.hypot(q.x - p.x, q.y - p.y, q.z - p.z);
+    return { L, dir: { x: (q.x - p.x) / L, y: (q.y - p.y) / L, z: (q.z - p.z) / L } };
+  };
+  if (isFlanged(onto)) {
+    add(ctx, equipment.pipeFlange(`flange:${pipe.id}:${end}`, onto.id, path[0], way(0).dir, run.radius).part, false);
+    return;
+  }
+  const body = ctx.bodies.get(onto.id) ?? [];
+  for (let k = 0; k + 1 < path.length; k++) {
+    const { L, dir } = way(k), through = exitThrough(body, path[k], dir);
+    if (k === 0 && !(through > run.radius)) break;   // it leaves straight from the wall
+    if (!(through < L)) continue;                    // still inside at the next corner
+    const p = path[k], out = [{ x: p.x + dir.x * through, y: p.y + dir.y * through, z: p.z + dir.z * through }, ...path.slice(k + 1)];
+    run.path = end === 'to' ? out.reverse() : out;
+    break;
+  }
+  run.ends = { ...run.ends, [end]: 'nozzle' };
+}
+
 function addConnections(ctx: Ctx, ducted: ReadonlySet<PlantComponent | Connection>): void {
   const keys = new Map<string, number>();
   for (const conn of ctx.plant.connections) {
@@ -1319,7 +1351,13 @@ function addConnections(ctx: Ctx, ducted: ReadonlySet<PlantComponent | Connectio
         path = ductContinuation(a.p, b.p);
       }
     }
-    if (!path || path.length < 2) continue;
+    if (!path) continue;
+    if (path.length < 2) {
+      // The two already meet: the pipe's own end is the joint
+      if (from.type === 'pipe') landPipe(ctx, from as PipeComponent, path[0], to);
+      if (to.type === 'pipe') landPipe(ctx, to as PipeComponent, path[0], from);
+      continue;
+    }
     const base = connectionKey(conn);
     const n = keys.get(base) ?? 0;
     keys.set(base, n + 1);
@@ -1370,7 +1408,7 @@ export function buildScene3D(plantState: PlantState): Scene3DModel {
   const bounds = partsBounds(ctx.parts);
   let ground: Ground3D;
   if (plantState.terrain) {
-    ground = { terrain: plantState.terrain };
+    ground = { terrain: plantState.terrain, drainage: buildTerrainModel(plantState.terrain) };
   } else {
     const span = Math.max(bounds.max.x - bounds.min.x, bounds.max.y - bounds.min.y);
     const m = Math.max(FLAT_MARGIN_MIN_M, FLAT_MARGIN_FRACTION * span);

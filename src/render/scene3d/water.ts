@@ -15,6 +15,9 @@
  * under it (its walls, the racks) takes on the water's colour with depth
  * (installImmersion).
  *
+ * STANDING WATER on the ground (a leak's puddle, what a wave leaves) is
+ * still: thin at its edge, dark where it is deep.
+ *
  * The water moves while the plant's clock does, as the rotors do.
  */
 import * as THREE from 'three';
@@ -23,7 +26,7 @@ import { NOISE_GLSL, noiseTexture } from './noise';
 /** Shared by all water: seconds the water has been moving. */
 export interface WaterClock { uWaterTime: { value: number } }
 
-/** Per vertex of a sea: the height of the ground under it. */
+/** Per vertex of a sea or a puddle: the height of the ground under it. */
 export const BED_ATTR = 'aBed';
 
 const WAVES_GLSL = `${NOISE_GLSL}
@@ -105,13 +108,22 @@ export function installPool(mat: THREE.MeshStandardMaterial, clock: WaterClock):
     '');
 }
 
-function install(mat: THREE.MeshStandardMaterial, clock: WaterClock, kind: 'sea' | 'pool', extra: string, colour: string, slope: string, finish: string): void {
+/** ...standing water's. Its geometry carries BED_ATTR. */
+export function installPuddle(mat: THREE.MeshStandardMaterial, clock: WaterClock): void {
+  install(mat, clock, 'puddle', 'varying float vWaterBed;\n', `float depth = vWaterWorld.y - vWaterBed;
+diffuseColor.rgb = mix(vec3(0.05, 0.27, 0.42), diffuseColor.rgb, 1.0 - exp(-max(depth, 0.0) / 0.8));
+diffuseColor.a = smoothstep(0.0, 0.03, depth) * max(0.82, 1.0 - exp(-max(depth, 0.0) / 0.7));`,
+    'float wpx = waterPx(); vec2 slope = waveTrain(vWaterWorld.xz, 1.7, 0.03, vec2(0.8, 0.6), 0.15, wpx) + waveTrain(vWaterWorld.xz, 0.5, 0.03, vec2(-0.5, 0.87), 0.1, wpx);',
+    '');
+}
+
+function install(mat: THREE.MeshStandardMaterial, clock: WaterClock, kind: 'sea' | 'pool' | 'puddle', extra: string, colour: string, slope: string, finish: string): void {
   const before = mat.onBeforeCompile, key = mat.customProgramCacheKey();
   mat.onBeforeCompile = (shader, renderer) => {
     before.call(mat, shader, renderer);
     shader.uniforms.uWaterTime = clock.uWaterTime;
     shader.uniforms.uNoise = { value: noiseTexture() };
-    const bed = kind === 'sea';
+    const bed = kind !== 'pool';
     shader.vertexShader = put(put(shader.vertexShader, '#include <common>',
       `varying vec3 vWaterWorld;${bed ? `\nattribute float ${BED_ATTR};\nvarying float vWaterBed;` : ''}`),
       '#include <project_vertex>', `vWaterWorld = (modelMatrix * vec4(transformed, 1.0)).xyz;${bed ? `\nvWaterBed = ${BED_ATTR};` : ''}`);

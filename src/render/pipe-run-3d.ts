@@ -14,6 +14,7 @@
  * the caller's.
  */
 import { Point } from '../types';
+import { TILE_M } from './grid-geometry';
 import { hotColor, hotRunBody, heatHalo } from './incandescence';
 
 export interface Point3 {
@@ -116,6 +117,14 @@ export function runPieces(pts: RunVertex[]): RunPiece[] {
 const EPS = 1e-6;
 
 /**
+ * Two nozzles nearer than this in plan (m) have no run between them to lay:
+ * it is the half tile a route steps out of a footprint before it turns, so a
+ * route between them could only step out and come back. A pipe component's end
+ * drawn on the wall of what it joins is the usual case.
+ */
+const MET_M = TILE_M / 2;
+
+/**
  * The 3D polyline of a run from nozzle `a` to nozzle `b` along a plan route.
  *
  * `plan` starts on a's footprint edge and ends on b's (grid anchors); the
@@ -131,11 +140,15 @@ const EPS = 1e-6;
  * vessel head to a higher partner, down out of a bottom head to a lower one -
  * the plumb leg is that nozzle's own riser, and the run travels at the
  * partner's elevation.
+ *
+ * Nozzles that already meet (MET_M) are joined directly, whatever the plan
+ * route does; ones at the same point give a single point, nothing to draw.
  */
 export function liftRoute(
   a: Point3, aAxis: 'x' | 'y', plan: Point[], b: Point3, bAxis: 'x' | 'y',
   aVertical: 'up' | 'down' | null = null, bVertical: 'up' | 'down' | null = null,
 ): Point3[] {
+  if (Math.hypot(b.x - a.x, b.y - a.y) < MET_M) return simplify3([a, b]);
   const route = plan.length >= 2 ? plan : [{ x: a.x, y: a.y }, { x: b.x, y: b.y }];
   const n = route.length - 1;
   const aLow = a.z < b.z;

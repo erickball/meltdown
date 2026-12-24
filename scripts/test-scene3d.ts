@@ -23,6 +23,7 @@ import { deserializePlantDesign } from '../src/simulation/serialization';
 import { createSimulationFromPlant } from '../src/simulation';
 import { GridView } from '../src/render/grid-view';
 import { crossVesselJoint } from '../src/render/grid-geometry';
+import { ConstructionManager } from '../src/construction/construction-manager';
 import { emptyGasComposition } from '../src/simulation/gas-properties';
 import { terrainHeightAt } from '../src/simulation/terrain';
 import { buildScene3D, sceneSignature, connectionKey, perpendiculars } from '../src/render/scene3d/scene-model';
@@ -316,7 +317,13 @@ function checkPlant(name: string, rel: string, withSim: boolean, edit?: (plant: 
     if (ducted.has(conn)) continue;
     const key = connectionKey(conn);
     const tube = tubes.get(key);
-    if (!tube || tube.shape !== 'tube') { noTube.push(key); continue; }
+    if (!tube || tube.shape !== 'tube') {
+      // A pipe whose own end already stands on what it joins needs no line between: its end is the joint
+      const runs = [conn.fromComponentId, conn.toComponentId].map(id => model.parts.find(p => p.id === `${id}:run`));
+      const met = runs.every(q => q) || runs.some(q => q?.shape === 'tube' && (q.ends || model.parts.some(p => p.id.startsWith(`flange:${q.componentId}:`))));
+      if (!met) noTube.push(key);
+      continue;
+    }
     for (const [end, compId] of [[tube.path[0], conn.fromComponentId], [tube.path[tube.path.length - 1], conn.toComponentId]] as const) {
       const comp = plant.components.get(compId) as PlantComponent;
       // A tank that is a terrain water body has nothing solid: its nozzle is the plan anchor
@@ -491,6 +498,27 @@ checkPlant('Spent-fuel pool level, piped (terrain, sunken pool, sea tank)', '../
   // The sea lies along the map's east side and runs off its north and south ones; the land is to the west
   check('the sea is open to the north, east and south, and not to the west', sea?.shape === 'surface' &&
     JSON.stringify(Object.keys(sea.openSides ?? {}).sort()) === '["east","north","south"]', JSON.stringify(sea?.shape === 'surface' && sea.openSides));
+
+  // Water left on the ground: every hollow has its drainage to stand in
+  check('the ground knows its hollows', model.ground.drainage?.basins.some(b => !b.water) === true);
+
+  // A pipe laid from a tank meets it on the wall it leaves by, with no loop at either end and none of it inside the tank
+  for (const [from, to, zFrom, zTo] of [['tank-a-out', 'pool-makeup-e', 3.5, 11], ['tank-a-out', 'tank-b-out', 3.5, 3], ['tank-b-out', 'pool-makeup-e', 0.4, 11]] as const) {
+    const design = loadPlant('../src/game-mode/levels/spent-fuel-pool.json');
+    const parts = [...design.components], lines = [...design.connections];
+    const cm = new ConstructionManager(design);   // (it clears the plant it is handed)
+    for (const [id, c] of parts) design.components.set(id, c);
+    design.connections = lines;
+    const laid = cm.createConnectionWithPipe(from, to, 0.07, 50, zFrom, zTo);
+    const drawn = buildScene3D(design);
+    const tubes = drawn.parts.filter(p => p.shape === 'tube');
+    const loops = tubes.filter(t => t.shape === 'tube' && t.path.length > 3 && Math.hypot(t.path[0].x - t.path[t.path.length - 1].x, t.path[0].y - t.path[t.path.length - 1].y) < 1);
+    check(`${from} to ${to}: no loop where the pipe meets its ends`, laid && tubes.length > 0 && loops.length === 0, loops.map(t => t.id).join(', '));
+    const tank = drawn.parts.find(p => p.id === `${from.slice(0, 6)}:shell`)!;
+    const mids = tubes.flatMap(t => t.shape === 'tube' ? t.path.slice(1).map((q, i) => ({ x: (q.x + t.path[i].x) / 2, y: (q.y + t.path[i].y) / 2, z: (q.z + t.path[i].z) / 2 })) : []);
+    check(`${from} to ${to}: no pipe runs through the tank`, mids.every(q => !inside(tank, q)));
+    check(`${from} to ${to}: the pipe has a nozzle on the tank`, tubes.some(t => t.shape === 'tube' && t.ends?.from === 'nozzle' && onSurface([tank], t.path[0], 0.05)));
+  }
 
   // A tank set into its pad shows its floor over the pad, and still stands where it stood
   for (const id of ['tank-a', 'tank-b']) {

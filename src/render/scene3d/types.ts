@@ -11,6 +11,7 @@
  * of axes to its own convention; nothing upstream of it should.
  */
 import type { TerrainSpec } from '../../terrain-types';
+import type { TerrainModel } from '../../simulation/terrain';
 
 export interface Vec3 {
   x: number;
@@ -295,6 +296,8 @@ export type Part3D = CylinderPart | BoxPart | TubePart | DuctPart | SurfacePart 
 
 /** The ground. Either a height field or a flat plane sized to the plant. */
 export interface Ground3D {
+  /** The terrain's drainage: which hollow each cell runs to, where water left on the ground stands (View3D.setPuddles). */
+  drainage?: TerrainModel;
   /** The plant's terrain, if it has one (heights are absolute z, as in the spec). */
   terrain?: TerrainSpec;
   /** With no terrain: the flat ground's z and plan extent. */

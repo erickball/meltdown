@@ -106,7 +106,7 @@ import { Picture } from './picture';
 import { ductGeometry, installPathShader, tubeGeometry } from './pipework';
 import { installConcrete } from './concrete';
 import { installSand } from './sand';
-import { BED_ATTR, Immersion, WaterClock, immersion, installImmersion, installPool, installSea } from './water';
+import { BED_ATTR, Immersion, WaterClock, immersion, installImmersion, installPool, installPuddle, installSea } from './water';
 import { installSheeting } from './sheeting';
 import { SunShade, castOutdoorsOnly, installSunShade, roomsOf } from './sunshade';
 import { MAX_SPECKS, SPECK_GLSL, SpeckUniforms, setSpecks, speckUniforms, writeMix } from './specks';
@@ -115,6 +115,7 @@ import type {
   Solid3D, SolidsPart, SurfacePart, Vec3,
 } from './types';
 import type { TerrainSpec } from '../../terrain-types';
+import type { TerrainModel } from '../../simulation/terrain';
 
 export interface Pick3D { partId: string; componentId?: string; connectionKey?: string }
 
@@ -839,6 +840,50 @@ function seaGeometry(p: SurfacePart, spec: TerrainSpec, reach: number): THREE.Bu
   return g;
 }
 
+/**
+ * The water standing in one hollow of the ground: a flat sheet at height 0
+ * (moved to where it stands) on the ground's own triangles, so its edge is
+ * the true waterline. Only triangles with a corner of this hollow under
+ * water are part of it - lower ground over the ridge is not - so they are
+ * sorted by that corner's height (`lows`): the first so many are wet.
+ */
+function puddleGeometry(land: TerrainModel, basin: number, reach: number): { geometry: THREE.BufferGeometry; lows: number[] } {
+  const { origin, cellSize, cols, rows, heights } = land.spec;
+  const out = ringReaches(cellSize, reach), R = TERRAIN_RINGS;
+  const at = (o: number, n: number, k: number) => k < R ? o - out[R - 1 - k] : k < R + n ? o + (k - R) * cellSize : o + (n - 1) * cellSize + out[k - R - n];
+  const cellOf = (i: number, j: number) => Math.max(0, Math.min(rows - 1, j - R)) * cols + Math.max(0, Math.min(cols - 1, i - R));
+  const positions: number[] = [], normals: number[] = [], bed: number[] = [];
+  const vertexOf = new Map<number, number>();
+  const nx = cols + 2 * R, ny = rows + 2 * R;
+  const vertex = (i: number, j: number): number => {
+    const key = j * nx + i;
+    let v = vertexOf.get(key);
+    if (v === undefined) {
+      vertexOf.set(key, v = bed.length);
+      positions.push(at(origin.x, cols, i), 0, -at(origin.y, rows, j));
+      normals.push(0, 1, 0);
+      bed.push(heights[cellOf(i, j)]);
+    }
+    return v;
+  };
+  const tris: Array<{ low: number; v: number[] }> = [];
+  for (let j = 0; j < ny - 1; j++) for (let i = 0; i < nx - 1; i++) {
+    // (split as terrainMesh splits them)
+    for (const tri of [[[i, j], [i + 1, j], [i + 1, j + 1]], [[i, j], [i + 1, j + 1], [i, j + 1]]]) {
+      let low = Infinity;
+      for (const [a, b] of tri) { const c = cellOf(a, b); if (land.basinOf[c] === basin) low = Math.min(low, heights[c]); }
+      if (low < Infinity) tris.push({ low, v: tri.map(([a, b]) => vertex(a, b)) });
+    }
+  }
+  tris.sort((a, b) => a.low - b.low);
+  const geometry = new THREE.BufferGeometry();
+  geometry.setIndex(tris.flatMap(t => t.v));
+  geometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geometry.setAttribute('normal', new THREE.Float32BufferAttribute(normals, 3));
+  geometry.setAttribute(BED_ATTR, new THREE.Float32BufferAttribute(bed, 1));
+  return { geometry, lows: tris.map(t => t.low) };
+}
+
 /** The beach: ground up to this far over the sea is bare sand, and by the second height it has its usual colour (m). */
 const BEACH_TO = [1.2, 4.5];
 
@@ -1364,6 +1409,8 @@ export class View3D {
   private radius = 1;
   private reach = GROUND_MIN_REACH;
 
+  /** Water standing on the ground, by hollow: made when a hollow first holds some. */
+  private readonly puddles = new Map<number, { mesh: THREE.Mesh; lows: number[] }>();
   private readonly waterClock: WaterClock = { uWaterTime: { value: 0 } };
   private insets = { left: 0, top: 0, right: 0, bottom: 0 };
   private lastColors: Map<string, PartColor> | null = null;
@@ -1561,6 +1608,7 @@ export class View3D {
     this.scene.remove(this.modelGroup);
     disposeObject(this.modelGroup);
     this.modelGroup = group;
+    this.puddles.clear();   // (they went with the old group)
     this.parts = parts;
     this.pickables = pickables;
     this.model = model;
@@ -1598,6 +1646,41 @@ export class View3D {
       mesh.quaternion.premultiply(new THREE.Quaternion().setFromAxisAngle(axis, dt * speed * SHOWN_TURNS_PER_S * 2 * Math.PI)).normalize();
       // The mesh is built in place: turn it about the shaft, not the origin
       mesh.position.copy(point).sub(point.clone().applyQuaternion(mesh.quaternion));
+    }
+  }
+
+  /**
+   * The water standing on the ground: the height of its surface by hollow
+   * (terrain-3d.ts basinSurfaces). Declared water bodies are parts of the
+   * model and are skipped here.
+   */
+  setPuddles(surfaces: Map<number, number>): void {
+    const ground = this.model?.ground, land = ground?.drainage;
+    if (!land) return;
+    for (const [id, p] of this.puddles) if (!surfaces.has(id)) p.mesh.visible = false;
+    for (const [id, z] of surfaces) {
+      if (land.basins[id].water) continue;
+      if (!Number.isFinite(z)) throw new Error(`View3D: water standing in hollow ${id} at height ${z}`);
+      let p = this.puddles.get(id);
+      if (!p) {
+        const { geometry, lows } = puddleGeometry(land, id, this.reach);
+        const look = MATERIAL_LOOKS.water;
+        const mat = new THREE.MeshStandardMaterial({ color: look.color, roughness: look.roughness, metalness: look.metalness, transparent: true });
+        // The ground is open over a sunken pool or a pit: no water lies across the opening
+        if (ground.holes && ground.holes.length > 0) installHoleShader(mat, ground.holes);
+        installPuddle(mat, this.waterClock);
+        installSunShade(mat, this.sunShade, 'plain');
+        const mesh = new THREE.Mesh(geometry, mat);
+        mesh.receiveShadow = true;
+        mesh.renderOrder = -1;   // as the sea is
+        this.modelGroup.add(mesh);
+        this.puddles.set(id, p = { mesh, lows });
+      }
+      let wet = 0;
+      for (let hi = p.lows.length; wet < hi;) { const mid = (wet + hi) >> 1; if (p.lows[mid] < z) wet = mid + 1; else hi = mid; }
+      p.mesh.position.y = z;
+      p.mesh.geometry.setDrawRange(0, 3 * wet);
+      p.mesh.visible = wet > 0;
     }
   }
 
