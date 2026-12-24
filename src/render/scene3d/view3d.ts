@@ -70,7 +70,7 @@
  * legend's. picture.ts adds contact shading and puts the result on screen.
  *
  * CONCRETE carries the marks of its casting: form panels, tie holes,
- * blotches, rain streaks (concrete.ts). The ground is sand and gravel (sand.ts).
+ * blotches, rain streaks (concrete.ts). The ground is sand (sand.ts).
  *
  * DEPTH. A site runs to a ground ring thousands of metres out while a valve
  * can be inspected from a metre away, so the renderer uses a logarithmic
@@ -2109,7 +2109,7 @@ export class View3D {
       throw new Error('View3D: model.ground has neither terrain nor flat');
     }
     if (ground.holes && ground.holes.length > 0) installHoleShader(mesh.material as THREE.Material, ground.holes);
-    installSand(mesh.material as THREE.Material, this.sunShade.uToSun);
+    installSand(mesh.material as THREE.Material);
     installSunShade(mesh.material as THREE.Material, this.sunShade, 'plain');
     this.groundMesh = mesh;
   }
