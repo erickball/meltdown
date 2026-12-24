@@ -264,6 +264,16 @@ function openFlap(burstState: BurstState, gaugePressure: number, dt: number): nu
     // A plastic hinge dissipates: it can slow the flap but not reverse it.
     rate = Math.max(0, rate + accel * dt);
     theta += rate * dt;
+    // At pi the flap lies folded back flat against the outside of its own
+    // wall, and the wall stops it. Without the stop it kept turning (13 rad
+    // on a relief tank) and accelerating for as long as the node held
+    // pressure, and the step it asked for below shrank with it - a LOCA sat
+    // at tens of microseconds resolving a hole that had finished opening.
+    // The hinge is plastic, so there is no rebound: it stays where it lands.
+    if (theta >= Math.PI) {
+      theta = Math.PI;
+      rate = 0;
+    }
   }
   burstState.flapAngle = theta;
   burstState.flapRate = rate;
@@ -272,7 +282,9 @@ function openFlap(burstState: BurstState, gaugePressure: number, dt: number): nu
   // that is the rate over the target rotation; before it has started, the
   // time to reach that rotation from rest under the current acceleration.
   const accelNow = (mDrive - mPlastic) / inertia;
-  if (rate > 0) {
+  if (theta >= Math.PI) {
+    burstState.flapStepHint = undefined; // folded back: fully open
+  } else if (rate > 0) {
     burstState.flapStepHint = FLAP_STEP_RADIANS / rate;
   } else if (accelNow > 0) {
     burstState.flapStepHint = Math.sqrt(2 * FLAP_STEP_RADIANS / accelNow);
@@ -282,7 +294,7 @@ function openFlap(burstState: BurstState, gaugePressure: number, dt: number): nu
 
   // The gap the flap's tip has swept away from where it started: the chord,
   // so it stays geometric all the way round to a fully folded-back flap.
-  const opening = 2 * l * Math.sin(Math.min(Math.PI, theta) / 2);
+  const opening = 2 * l * Math.sin(theta / 2);
   return tearLength * opening;
 }
 
