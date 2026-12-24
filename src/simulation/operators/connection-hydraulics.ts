@@ -1150,13 +1150,27 @@ export function pullThroughVoid(
     Math.min(mouthReach(PULL_SIDE_LIQUID ** 5 * perV * share * share, r, true), lo);
 
   // Surface heights beyond which the draw is pure. Nearly every draw in a
-  // plant is out here, and costs no more than this.
+  // plant is out here. For a nozzle facing one way that is settled by putting
+  // the gap to the surface into the onset condition, without solving it.
+  if (wSide === 1) {
+    const over = b1 - hi, under = lo - b2;
+    if (over >= 0 && over * Math.pow(r + over, 4) >= PULL_SIDE_GAS ** 5 * perL) return 0;
+    if (under >= 0 && under * Math.pow(r + under, 4) >= PULL_SIDE_LIQUID ** 5 * perV) return 1;
+  } else if (wBottom === 1) {
+    if (b1 >= 0 && b1 * Math.pow(b1 * b1 + r * r / 2, 2) >= PULL_DOWN ** 5 * perL) return 0;
+  } else if (wTop === 1) {
+    const under = H - b2;
+    if (under >= 0 && under * Math.pow(under * under + r * r / 2, 2) >= PULL_UP ** 5 * perV) return 1;
+  }
   const zPureLiquid = (wSide > 0 ? wSide * (hi + above(1)) : 0)
     + (wBottom > 0 ? wBottom * down(1) : 0) + wTop * H;
   if (zPureLiquid <= b1) return 0;
   const zPureVapor = (wSide > 0 ? wSide * (lo - below(1)) : 0)
     + (wTop > 0 ? wTop * (H - up(1)) : 0);
   if (zPureVapor >= b2) return 1;
+  // A reach of nothing (a pipe or valve has no height to draw from): the
+  // profile at that point
+  if (zPureLiquid <= zPureVapor) return voidAt(zPureLiquid, b1, b2, alphaBar);
 
   const lnX0 = Math.log(1.15 / (1 + Math.sqrt(rhoL / rhoV)));
   const tiny = 1e-9 * H;
@@ -1196,6 +1210,7 @@ export function pullThroughVoid(
       sum += (v - vPrev) * (dz > tiny ? (IPrev - I) / dz
         : voidAt(0.5 * (z + zPrev), b1, b2, alphaBar));
     }
+    if (z <= b1) break;            // water from here down
     vPrev = v; zPrev = z; IPrev = I;
   }
   return sum;
