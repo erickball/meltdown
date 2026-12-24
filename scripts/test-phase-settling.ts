@@ -12,7 +12,7 @@
 import { test, assert, assertBetween, report } from './lib/sim-harness';
 import type { FlowNode, PhaseTraffic } from '../src/simulation/types';
 import {
-  driftScales, driftSpeed as speedAt, nodeVoidProfile, profileLayers, SmearedProfile, type VoidProfile,
+  driftScales, driftSpeed as speedAt, nodeVoidProfile, profileLayers, SmearedProfile, openingAboveLevel, type VoidProfile,
 } from '../src/simulation/operators/phase-profile';
 import { steamGrowth } from '../src/simulation/operators/phase-traffic';
 import { nodeGasVolume, solveMixtureState } from '../src/simulation/mixture-properties';
@@ -161,6 +161,15 @@ test('The profile always holds the steam the node holds, and moves smoothly', ()
       }
     }
   }
+});
+
+test('Froth round a nozzle is not steam space, however much steam is in it', () => {
+  const n = node(T72, 0.7);
+  n.phaseTraffic = traffic(0, [5, 10, 20], [0.2, -10, 0], [10, 0, -20]);
+  const level = nodeVoidProfile(n).level;
+  assert(openingAboveLevel(n, 6, 0.4) === 0, 'half steam at 6 m, and still under the level');
+  assert(openingAboveLevel(n, level + 0.3, 0.4) === 1, 'clear of it');
+  assertBetween(openingAboveLevel(n, level, 0.4), 0.49, 0.51, 'half out of it');
 });
 
 test('The steam made by heat and flashing is what the steam tables say', () => {

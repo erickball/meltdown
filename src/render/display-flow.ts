@@ -27,7 +27,7 @@
 
 import type { Fluid } from '../types';
 import type { SimulationState, FlowConnection, FlowNode } from '../simulation';
-import { drawCompositionAt, flowPhaseAt, type DrawComposition } from '../simulation/operators/connection-hydraulics';
+import { drawAtEnd, drawCompositionAt, zoneWaterShare, type DrawComposition } from '../simulation/operators/connection-hydraulics';
 import { nodeGasVolume } from '../simulation/mixture-properties';
 import { steamPartialPressurePa } from '../simulation/resume';
 import { stateAtPh } from '../simulation/turbine-expansion';
@@ -191,9 +191,13 @@ export function lineFluid(flow: FlowConnection, donor: FlowNode, end: PipeEnd): 
   }
 
   if (fluid.phase === 'two-phase') {
-    const phase = flowPhaseAt(donor, elevation, flow.massFlowRate);
-    if (phase === 'liquid') { fluid.phase = 'liquid'; fluid.quality = 0; }
-    else if (phase === 'vapor') { fluid.phase = 'vapor'; fluid.quality = 1; }
+    // The steam in the stream itself, not in the node: a drain under a froth
+    // can carry a trace of it, and that is still a line full of water.
+    const draw = drawAtEnd(donor, flow, forward, Math.abs(flow.massFlowRate), drawScratch, false);
+    const steam = draw.wVapor * zoneWaterShare(donor, 'vapor');
+    if (draw.wVapor === 0) { fluid.phase = 'liquid'; fluid.quality = 0; }
+    else if (draw.wLiquid === 0) { fluid.phase = 'vapor'; fluid.quality = 1; }
+    else fluid.quality = steam / (steam + draw.wLiquid);
   }
   return fluid;
 }

@@ -422,6 +422,19 @@ export function profileLayers(p: VoidProfile): {
   };
 }
 
+/**
+ * The part of an opening (centre `elevation`, `size` high) that stands above
+ * the two-phase level, where steam or gas is what surrounds it: 0 to 1. Froth
+ * is not that, however much steam is in it: water let into it does not spray.
+ */
+export function openingAboveLevel(node: FlowNode, elevation: number | undefined, size: number): number {
+  if (node.fluid.phase !== 'two-phase') return node.fluid.phase === 'vapor' ? 1 : 0;
+  const p = nodeVoidProfile(node), H = p.height;
+  const mid = elevation === undefined ? H / 2 : Math.max(0, Math.min(H, elevation));
+  const lo = Math.max(0, mid - size / 2), hi = Math.min(H, mid + size / 2);
+  return hi > lo ? 1 - below(p.level, lo, hi) : mid > p.level ? 1 : 0;
+}
+
 /** How far the phases stand apart: 1 with a sharp surface between clear water
  *  and dry steam, 0 for one mixture throughout. For readouts. */
 export function profileSeparation(p: VoidProfile): number {

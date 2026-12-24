@@ -1280,18 +1280,6 @@ function otsgProfileDraw(
   return comp;
 }
 
-/** Label-only view of drawCompositionAt, for callers that just branch. */
-export function flowPhaseAt(
-  node: FlowNode,
-  connectionElevation?: number,
-  massFlowRate: number = 0,
-  phaseTolerance?: number,
-): 'liquid' | 'vapor' | 'mixture' {
-  return drawCompositionAt(node, connectionElevation, massFlowRate, phaseTolerance).phase;
-}
-
-
-
 /**
  * Calculate sound speed for choked flow detection.
  * Accounts for NCG presence using mixture properties.

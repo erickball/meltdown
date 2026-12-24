@@ -16,6 +16,7 @@
 import { test, assert, report, buildSimFromFile, run } from './lib/sim-harness';
 import { PipeContentsTracker, lineFluid } from '../src/render/display-flow';
 import { drawCompositionAt } from '../src/simulation/operators/connection-hydraulics';
+import { saturatedLiquidDensity, saturatedVaporDensity, saturationPressure } from '../src/simulation/water-properties';
 import type { SimulationState, FlowConnection, FlowNode } from '../src/simulation/types';
 
 const PIPE_AREA = 0.01;    // m²
@@ -178,6 +179,27 @@ if (process.argv.includes('--preset')) {
     }
   });
 }
+
+test('a drain with a trace of steam in it is a line full of water', () => {
+  // A deep pool with a little boiling in it: its bottom nozzle draws a few
+  // bubbles, and the pool as a whole is half steam by volume
+  const T = 550, rhoL = saturatedLiquidDensity(T), rhoV = saturatedVaporDensity(T);
+  const pool = {
+    id: 'a', volume: 100, height: 10,
+    fluid: {
+      temperature: T, pressure: saturationPressure(T), phase: 'two-phase', internalEnergy: 0, gasVolume: 50,
+      mass: 50 * (rhoL + rhoV), quality: rhoV / (rhoL + rhoV),
+    },
+    phaseTraffic: { boiling: 20, ends: [] },
+  } as unknown as FlowNode;
+  const line = (z: number) => lineFluid({
+    ...fakeState(0, 50).flowConnections[0], fromElevation: z, hydraulicDiameter: 0.2,
+  } as FlowConnection, pool, 'from');
+  const drain = line(0.3), top = line(9.8);
+  assert(drain.phase === 'two-phase' && drain.quality! > 0 && drain.quality! < 0.1 * pool.fluid.quality,
+    `the drain's own quality, not the pool's ${pool.fluid.quality}: ${drain.quality}`);
+  assert(top.phase === 'vapor', `steam off the top: ${top.phase}`);
+});
 
 test('a line off a once-through boiler tube shows the water at its nozzle, not the tube average', () => {
   const sim = buildSimFromFile('src/presets/xe100.json');
