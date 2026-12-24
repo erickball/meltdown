@@ -25,6 +25,9 @@ import {
   FissionProductReleaseOperator, fuelOxideMass,
 } from '../src/simulation/operators/rate-operators';
 
+// The Xe-100's kernels; the preset check below holds it to this
+const KERNEL = 'UCO';
+
 let failures = 0;
 function check(ok: boolean, msg: string) {
   console.log(`  ${ok ? 'ok  ' : 'FAIL'}   ${msg}`);
@@ -38,10 +41,10 @@ console.log('\n=== The damage clock ===');
 console.log('     T (K)   damage rate (1/s)   relative to 1300 K');
 console.log('  ' + '-'.repeat(52));
 for (const T of [900, 1300, 1700, 2100]) {
-  console.log(`  ${T.toString().padStart(8)}   ${sicDamageRate(T).toExponential(3).padStart(17)}   ` +
-    `${(sicDamageRate(T) / sicDamageRate(1300)).toExponential(2).padStart(18)}`);
+  console.log(`  ${T.toString().padStart(8)}   ${sicDamageRate(T, KERNEL).toExponential(3).padStart(17)}   ` +
+    `${(sicDamageRate(T, KERNEL) / sicDamageRate(1300, KERNEL)).toExponential(2).padStart(18)}`);
 }
-check(sicDamageRate(1700) > 100 * sicDamageRate(1300),
+check(sicDamageRate(1700, KERNEL) > 100 * sicDamageRate(1300, KERNEL),
   'the clock runs orders of magnitude faster when hot, so a hot minority of ' +
   'the fuel dominates - which is why one averaged integral will not do');
 
@@ -60,12 +63,16 @@ const coreFuel = st.thermalNodes.get(bed.fuelNodeId)!;
 check(coreFuel.fissionProducts?.trisoDefectFraction !== undefined,
   'the core is TRISO fuel, so the sealed-inventory path is live');
 
+check(coreFuel.fissionProducts?.trisoKernel === KERNEL, 'the Xe-100 burns UCO kernels');
+
 const heap = bed.heaps.reduce((a, b) =>
   st.flowNodes.get(b.regionNodeId)!.fluid.temperature <
   st.flowNodes.get(a.regionNodeId)!.fluid.temperature ? b : a);
 const shellFuel = heap.shells.map(s => st.thermalNodes.get(s.fuelNodeId)!);
 check(shellFuel.every(n => n.fissionProducts?.trisoDamage !== undefined),
   `every one of the ${shellFuel.length} heap shells has its own damage integral`);
+check(shellFuel.every(n => n.fissionProducts?.trisoKernel === KERNEL),
+  'and knows its pebbles are the same UCO fuel the core is made of');
 check(shellFuel.every(n => n.fissionProducts!.nobleGas === 0 &&
   n.fissionProducts!.volatile === 0),
   'and STARTS with no inventory of its own - an empty shell has no pebbles ' +
@@ -114,7 +121,7 @@ console.log('\n=== A hot heap ages while a cold core does not ===');
   check(heapRates[0] > 1e3 * Math.max(coreRate, Number.MIN_VALUE),
     `the hot pile ages vastly faster than the cold core ` +
     `(${heapRates[0].toExponential(1)} vs ${coreRate.toExponential(1)} /s)`);
-  check(Math.abs(heapRates[0] - sicDamageRate(1500)) < 1e-12 * sicDamageRate(1500),
+  check(Math.abs(heapRates[0] - sicDamageRate(1500, KERNEL)) < 1e-12 * sicDamageRate(1500, KERNEL),
     "each shell's rate is sicDamageRate at ITS OWN temperature, not a blend");
 
   // Drive the damage forward and check the failure fractions diverge - this is

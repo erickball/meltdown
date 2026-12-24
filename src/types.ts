@@ -554,6 +554,10 @@ export interface CoreBarrelComponent extends ComponentBase {
   // As-manufactured failed TRISO particle fraction (defective SiC + matrix
   // heavy-metal contamination), default 5e-5. Drives release in mild accidents.
   trisoDefectFraction?: number;
+  // What the TRISO kernels are made of, default UO2. UCO suppresses the CO
+  // that corrodes the SiC layer of hot UO2 particles (simulation/triso.ts).
+  // Separate from fuelMaterial, which is the rod cores' choice.
+  kernelMaterial?: 'UO2' | 'UCO';
   reflectorThickness?: number;  // Graphite reflector thickness (m), default 0
   /**
    * K - the graphite reflector's starting temperature, both shells. Absent
