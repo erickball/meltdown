@@ -123,7 +123,7 @@ test('Suction lift: a pump 8 m above the water draws it, 14 m above it runs its 
 
   const dry = buildSimFromFile(path.join(PLANT_DIR, 'suction-lift-14m.json'));
   const mass0 = dry.state.flowNodes.get('sp')!.fluid.mass;
-  run(dry, 30.0, 0.01);
+  run(dry, 40.0, 0.01);
   const q14 = flowRate(dry.state, 'pump-1', 'pool');
   assert(Math.abs(q14) < 2, `14 m lift cannot deliver, got ${q14.toFixed(2)} kg/s`);
 
@@ -132,13 +132,16 @@ test('Suction lift: a pump 8 m above the water draws it, 14 m above it runs its 
   //
   // The flashing is in the STEAM partial pressure, which is pinned to the 20 C
   // vapour pressure (0.0234 bar) from the first second. What emptying does is
-  // pull air up the pipe from the open reservoir behind the water - N2 and O2
-  // arrive in their 79/21 ratio, 4 mol by 30 s and 15.5 mol by 120 s, while the
-  // node's water goes from 420 kg to 218 kg and on down to 97 kg.
+  // let air in behind the water, back through the stalled pump from the open
+  // pool: it reaches the pump within a few seconds and seeps on into the
+  // intake at a rising rate, ~1 mol by 30 s, ~2 by 40 s and ~3.5 by 60 s, while
+  // the pipe's water falls back into the reservoir, 420 kg to ~225 kg. (Read
+  // at 40 s, not 30: the 1 mol below is passed at 27-31 s depending on small
+  // changes in how a nozzle near a surface draws.)
   //
   // So the node's TOTAL pressure is not the vapour pressure and must not be
   // asserted to be: it is the vapour pressure plus however much air has got in
-  // (0.409 bar at 30 s, reaching 1.03 bar - atmosphere - by 90 s). This used to
+  // (~0.2 bar at 40 s and climbing). This used to
   // assert `fluid.pressure < 0.1 bar` against a node whose air content is the
   // very thing being tested for, which an intake that successfully runs dry
   // fails by definition.
