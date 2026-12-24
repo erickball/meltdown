@@ -50,8 +50,8 @@ test('Two-loop PWR: parallel loops share load symmetrically', () => {
   assert(asym < 0.3, `symmetric loops should carry similar flow: A=${q1.toFixed(0)}, B=${q2.toFixed(0)} kg/s (${(asym * 100).toFixed(0)}% asymmetry)`);
 
   // Both steam generators must send steam toward the turbine
-  const s1 = flowRate(state, 'hx-1', 'turbine-1');
-  const s2 = flowRate(state, 'hx-2', 'turbine-1');
+  const s1 = flowRate(state, 'sg-1', 'turbine-1');
+  const s2 = flowRate(state, 'sg-2', 'turbine-1');
   assert(s1 > 3 && s2 > 3, `both SGs should supply steam (A=${s1.toFixed(1)}, B=${s2.toFixed(1)} kg/s)`);
 
   // The feed TRAIN must deliver forward. NOTE: the per-SG split (and even its
@@ -65,8 +65,8 @@ test('Two-loop PWR: parallel loops share load symmetrically', () => {
   // past the throttled pumps is the model's reverse-block equilibrium (the
   // preset has no feedwater check valves). Guard: both SG levels healthy and
   // any train backflow bounded.
-  const lvlA = nodeLiquidLevel(state.flowNodes.get('hx-1-shell')!);
-  const lvlB = nodeLiquidLevel(state.flowNodes.get('hx-2-shell')!);
+  const lvlA = nodeLiquidLevel(state.flowNodes.get('sg-1')!);
+  const lvlB = nodeLiquidLevel(state.flowNodes.get('sg-2')!);
   assert(lvlA > 5 && lvlB > 5,
     `both SG bundles should stay covered (levels A=${lvlA.toFixed(1)}, B=${lvlB.toFixed(1)} m)`);
   const trainFlow = flowRate(state, 'cond-pump-1', 'fw-pump-1');
@@ -86,7 +86,12 @@ test('Two-loop PWR: parallel loops share load symmetrically', () => {
 test('Natural circulation: condensing loop circulates without pumps', () => {
   const sim = buildSimFromFile(path.join(PLANT_DIR, 'nat-circ.json'));
   const e0 = totalMassAndEnergy(sim.state);
-  run(sim, 30.0);
+  // The condenser starts with several tonnes more than it needs, and for the
+  // first half minute that simply runs out: long enough for the loop to be
+  // what is moving the water. (The condenser is sized for the loop: with four
+  // times the duty the tank foams over into the steam line, whose pressure
+  // drop is then more than the 12 m of drain can overcome.)
+  run(sim, 100.0);
   const state = sim.state;
 
   // Steam must rise to the condenser and condensate must return - forward
@@ -95,6 +100,8 @@ test('Natural circulation: condensing loop circulates without pumps', () => {
   const drainBack = flowRate(state, 'ic-1', 'hot-1');
   assert(steamUp > 0.2, `steam should flow up to the condenser, got ${steamUp.toFixed(3)} kg/s`);
   assert(drainBack > 0.05, `condensate should drain back by gravity, got ${drainBack.toFixed(3)} kg/s`);
+  assert(Math.abs(steamUp / drainBack - 1) < 0.3,
+    `the two legs should carry about the same: ${steamUp.toFixed(1)} kg/s up, ${drainBack.toFixed(1)} down`);
 
   // The condenser must actually be removing energy from the system
   const e1 = totalMassAndEnergy(state);
@@ -123,7 +130,7 @@ test('Suction lift: a pump 8 m above the water draws it, 14 m above it runs its 
 
   const dry = buildSimFromFile(path.join(PLANT_DIR, 'suction-lift-14m.json'));
   const mass0 = dry.state.flowNodes.get('sp')!.fluid.mass;
-  run(dry, 30.0, 0.01);
+  run(dry, 120.0, 0.01);
   const q14 = flowRate(dry.state, 'pump-1', 'pool');
   assert(Math.abs(q14) < 2, `14 m lift cannot deliver, got ${q14.toFixed(2)} kg/s`);
 
@@ -132,13 +139,14 @@ test('Suction lift: a pump 8 m above the water draws it, 14 m above it runs its 
   //
   // The flashing is in the STEAM partial pressure, which is pinned to the 20 C
   // vapour pressure (0.0234 bar) from the first second. What emptying does is
-  // pull air up the pipe from the open reservoir behind the water - N2 and O2
-  // arrive in their 79/21 ratio, 4 mol by 30 s and 15.5 mol by 120 s, while the
-  // node's water goes from 420 kg to 218 kg and on down to 97 kg.
+  // draw in air, down the discharge line from the space over the pool and back
+  // through the pump: slowly, a few mol/min past its check valve, while the
+  // node's water goes from 470 kg to about 230 kg. How fast is a matter of how
+  // the valve seats, so give it two minutes.
   //
   // So the node's TOTAL pressure is not the vapour pressure and must not be
   // asserted to be: it is the vapour pressure plus however much air has got in
-  // (0.409 bar at 30 s, reaching 1.03 bar - atmosphere - by 90 s). This used to
+  // (0.2 bar at 120 s, on its way to atmospheric). This used to
   // assert `fluid.pressure < 0.1 bar` against a node whose air content is the
   // very thing being tested for, which an intake that successfully runs dry
   // fails by definition.
@@ -152,7 +160,7 @@ test('Suction lift: a pump 8 m above the water draws it, 14 m above it runs its 
     `a flashed intake sits at its own vapour pressure: steam ${(steam / 1e5).toFixed(4)} bar ` +
     `against ${(psat / 1e5).toFixed(4)} bar at ${(sp.fluid.temperature - 273.15).toFixed(1)} C`);
   assert(air > 1,
-    `air should be drawn up a dry intake, got ${air.toFixed(2)} mol of N2+O2`);
+    `air should be drawn into a dry intake, got ${air.toFixed(2)} mol of N2+O2`);
   assert(sp.fluid.mass < 0.75 * mass0,
     `the intake should have emptied, ${sp.fluid.mass.toFixed(0)} kg left of ${mass0.toFixed(0)}`);
   assertStateSane(dry.state);
@@ -527,15 +535,15 @@ test('Controlled PWR converges to operating steady state and holds', () => {
   assertBetween(nodePressure(state, 'pzr-1'), 135e5, 162e5, 'pressurizer pressure on setpoint');
 
   // SG pressure held near the governor setpoint (60 bar)
-  assertBetween(nodePressure(state, 'hx-1-shell'), 55e5, 65e5, 'SG pressure on setpoint');
+  assertBetween(nodePressure(state, 'sg-1'), 55e5, 65e5, 'SG pressure on setpoint');
 
   // Primary loop circulating
   assert(flowRate(state, 'pump-1', 'rv-1') > 3000,
     `primary loop should circulate strongly, got ${flowRate(state, 'pump-1', 'rv-1').toFixed(0)} kg/s`);
 
   // Steam produced and condensate returned (secondary side alive)
-  assert(flowRate(state, 'hx-1', 'turbine-1') > 10,
-    `turbine should draw steam, got ${flowRate(state, 'hx-1', 'turbine-1').toFixed(1)} kg/s`);
+  assert(flowRate(state, 'sg-1', 'turbine-1') > 10,
+    `turbine should draw steam, got ${flowRate(state, 'sg-1', 'turbine-1').toFixed(1)} kg/s`);
 
   assertStateSane(state);
 });

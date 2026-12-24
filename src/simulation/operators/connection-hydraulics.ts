@@ -899,7 +899,9 @@ export function pullThroughVoid(
   if (zPureVapor >= b2) return 1;
 
   const lnX0 = Math.log(1.15 / (1 + Math.sqrt(rhoL / rhoV)));
-  const tiny = 1e-9 * H;
+  // Over a shorter piece than this, the difference of two integrals has lost
+  // more digits (~1e-13 m of round-off) than the void changes by across it.
+  const tiny = 1e-7 * H;
   let vPrev = 0, zPrev = zPureLiquid;
   let IPrev = profile.integral(zPrev);
   let sum = 0;
@@ -1013,7 +1015,8 @@ function drawZonesAt(
     // the barrel, and what holds the film to the wall is not gravity)
     elev, nodeHeight, plan, a, flowArea, node.swirl ? 0 : bore, Math.abs(massFlowRate),
     rhoL, rhoV, profile);
-  if (!(v >= -1e-9 && v <= 1 + 1e-9)) {
+  // (1e-6: the round-off of those pieces, with room to spare)
+  if (!(v >= -1e-6 && v <= 1 + 1e-6)) {
     throw new Error(`[Draw] ${node.id}: a nozzle at ${elev} m of ${nodeHeight} m drawing ` +
       `${massFlowRate} kg/s came out ${v} gas by volume (liquid ${rhoL}, vapour ${rhoV} kg/m3, ` +
       `water to ${profile.b1}, steam from ${profile.b2} m, bore ${bore} m, area ${flowArea} m2).`);

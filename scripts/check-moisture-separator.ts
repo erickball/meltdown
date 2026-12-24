@@ -176,11 +176,17 @@ function buildRig(rig: Rig) {
         toComponentId: 'turbine-2', toPortId: 'inlet',
         fromElevation: 5.5, toElevation: 0, flowArea: 0.6, length: 6,
       });
-      // Live steam through the tubes, condensate back to the condenser
+      // Live steam through the tubes, condensate back to the condenser: tapped
+      // where the first steam generator's own steam line leaves it
+      const main = conns.find(c => c.toComponentId === 'turbine-1');
+      if (!main) throw new Error('the two-loop plant has no steam line to turbine-1');
+      const steamLine = {
+        fromComponentId: main.fromComponentId, fromPortId: main.fromPortId, fromElevation: main.fromElevation,
+      };
       conns.push({
-        fromComponentId: 'hx-1', fromPortId: 'hx-1-shell-1',
+        ...steamLine,
         toComponentId: 'reheater', toPortId: 'reheater-tube-1',
-        fromElevation: 11, toElevation: 5, flowArea: 0.02, length: 30,
+        toElevation: 5, flowArea: 0.02, length: 30,
       });
       conns.push({
         fromComponentId: 'reheater', fromPortId: 'reheater-tube-2',
