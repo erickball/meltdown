@@ -37,13 +37,14 @@ function advance(secs: number, dt = 0.05) {
     sim.state = sim.solver.advance(sim.state, dt).state;
     sim.state.pendingEvents = [];
     const after = sim.state.thermalNodes.get(fuelId)!.temperature;
-    expectedDamage += 0.5 * (sicDamageRate(before) + sicDamageRate(after)) * (sim.state.time - t);
+    expectedDamage += 0.5 * (sicDamageRate(before, kernel) + sicDamageRate(after, kernel)) * (sim.state.time - t);
   }
 }
 
 const fuelEntry = [...sim.state.thermalNodes].find(([, n]) => n.fissionProducts?.trisoDefectFraction !== undefined);
 if (!fuelEntry) throw new Error(`${PRESET} has no TRISO fuel node`);
 const fuelId = fuelEntry[0];
+const kernel = fuelEntry[1].fissionProducts!.trisoKernel!;
 const fuel = () => sim.state.thermalNodes.get(fuelId)!;
 const fp = () => fuel().fissionProducts!;
 

@@ -983,6 +983,11 @@ export const componentDefinitions: Record<string, {
       { name: 'heavyMetalPerPebble', type: 'number', label: 'Heavy Metal per Pebble', default: 7, min: 1, max: 30, step: 0.5, unit: 'g',
         dependsOn: { field: 'fuelForm', value: 'pebbles' },
         help: 'Uranium mass in the TRISO kernels of each pebble (~7 g is typical)' },
+      { name: 'kernelMaterial', type: 'select', label: 'Kernel Material', default: 'UO2', options: [
+        { value: 'UO2', label: 'UO₂ (oxide)' },
+        { value: 'UCO', label: 'UCO (oxide + carbide)' },
+      ], dependsOn: { field: 'fuelForm', value: 'pebbles' },
+        help: 'What the fuel kernel inside each TRISO particle is made of. Fission in UO₂ frees oxygen that forms carbon monoxide, which corrodes the silicon carbide layer when the fuel overheats. The carbide in UCO takes up that oxygen. In 300 h furnace tests at 1600 C about 0.2-0.9% of the cesium escaped from UO₂ fuel (at about 10% burnup) and almost none from UCO. The choice changes how long particles survive when hot; power and reactivity are the same.' },
       { name: 'trisoDefectFraction', type: 'number', label: 'TRISO Defect Fraction', default: 5e-5, min: 0, max: 0.01, step: 1e-5,
         dependsOn: { field: 'fuelForm', value: 'pebbles' },
         help: 'Fraction of TRISO particles that come out of the factory with a defective or missing SiC layer (plus uranium contamination of the pebble matrix). Intact particles hold their fission products to ~1600 C; these do not, so they set the release in every mild accident. Good modern fuel: 1e-5 to 1e-4 (5e-5 = 5 in 100,000).' },

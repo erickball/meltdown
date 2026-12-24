@@ -430,7 +430,7 @@
         "height": 6,
         "pressureRating": 2,
         "heatRejection": 0,
-        "fillLevel": 0.08,
+        "fillLevel": 0.17,
         "coolingWaterTemp": 293,
         "coolingWaterFlow": 50000,
         "coolingCapacity": 680000000,

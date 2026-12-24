@@ -166,7 +166,7 @@ export function pipeFlange(id: string, componentId: string, p: Vec3, dir: Vec3, 
  * views draw them (components.ts renderPump), which is where the ports are.
  * `stands`: it has something under it for its legs to stand on.
  */
-export function pump(id: string, mid: Vec3, s: number, color: ColorSource3D, stands: boolean): Piece[] {
+export function pump(id: string, mid: Vec3, s: number, color: ColorSource3D | undefined, stands: boolean): Piece[] {
   const k = new Kit(id);
   const u = upright(mid, s);
   k.cylinder('casing', 'steel', u.at(0, 0, -0.6), UP, 0.5 * s, 0.375 * s, { color, body: true });
@@ -253,7 +253,7 @@ export interface ValveLine { dir: Vec3; radius: number }
  * views, which stack drawings by it, draw a stub of an actuator instead.
  * (Blowout panels are not valves of this kind: scene-model.ts draws them.)
  */
-export function valve(v: ValveComponent, mid: Vec3, d: number, lines: ValveLine[], color: ColorSource3D): Piece[] {
+export function valve(v: ValveComponent, mid: Vec3, d: number, lines: ValveLine[], color: ColorSource3D | undefined): Piece[] {
   const k = new Kit(v.id);
   const u = upright(mid, d);
   const flow = lines[0].dir;

@@ -506,6 +506,28 @@ export function pressureAtConnection(
 }
 
 /**
+ * Pressure at one end of a connection: pressureAtConnection over that end's
+ * opening, which is the stated height or, with none stated, the line's bore -
+ * the same nozzle drawAtEnd draws through, so a line half under water both
+ * carries and feels half of it.
+ *
+ * A bore only stands upright in a side wall. Within a radius of the floor or
+ * roof the nozzle turns to face up or down (as pullThroughVoid has it) and
+ * its height shrinks to nothing, so it always fits inside the node: a drain
+ * in the floor of an empty tank must not feel water standing below the floor.
+ */
+export function pressureAtEnd(node: FlowNode, conn: FlowConnection, fromEnd: boolean): number {
+  const stated = fromEnd ? conn.fromElevation : conn.toElevation;
+  const opening = fromEnd ? conn.fromOpeningHeight : conn.toOpeningHeight;
+  if (opening !== undefined && opening > 0) return pressureAtConnection(node, stated, opening);
+  const elev = nodePortElevation(node, stated);
+  const h = node.height ?? Math.cbrt(node.volume);
+  const half = node.isBoundary ? conn.hydraulicDiameter / 2
+    : Math.max(0, Math.min(conn.hydraulicDiameter / 2, elev, h - elev));
+  return pressureAtConnection(node, stated, 2 * half);
+}
+
+/**
  * How much of its rated head a pump develops given what is in its suction.
  *
  * The head itself already scales with the density of what the pump holds
@@ -1077,13 +1099,27 @@ function mouthReach(h5: number, a: number, side: boolean): number {
   throw new Error(`[Draw] no reach found for a mouth of radius ${a} m (h_b^5 = ${h5} m^5).`);
 }
 
-/** Integral up to height z of a void profile that is 0 below b1, 1 above b2
- *  and zeta^(1/alphaBar - 1) across the froth between them. */
-function voidIntegral(z: number, b1: number, b2: number, alphaBar: number): number {
-  if (z <= b1) return 0;
-  const froth = (b2 - b1) * alphaBar;
-  if (z >= b2) return froth + (z - b2);
-  return alphaBar > 0 ? froth * Math.pow((z - b1) / (b2 - b1), 1 / alphaBar) : 0;
+/**
+ * Mean from height zA to zB of a void profile that is 0 below b1, 1 above b2
+ * and zeta^(1/alphaBar - 1) across the froth between them. Each layer's part is
+ * worked from its own thickness, never as the difference of two integrals from
+ * the floor: over a thin step that difference is mostly rounding, and came out
+ * as more than all gas.
+ */
+function meanVoid(zA: number, zB: number, b1: number, b2: number, alphaBar: number): number {
+  const lo = Math.min(zA, zB), hi = Math.max(zA, zB);
+  if (hi <= b1) return 0;
+  if (lo >= b2) return 1;
+  if (!(hi > lo)) return voidAt(lo, b1, b2, alphaBar);
+  let gas = hi > b2 ? hi - b2 : 0;
+  const top = Math.min(hi, b2), bottom = Math.max(lo, b1);
+  if (alphaBar > 0 && top > bottom) {
+    // t^n - s^n, with n = 1/alphaBar and s/t = 1 - (top - bottom)/(top - b1)
+    const n = 1 / alphaBar;
+    gas -= (b2 - b1) * alphaBar * Math.pow((top - b1) / (b2 - b1), n)
+      * Math.expm1(n * Math.log1p(-(top - bottom) / (top - b1)));
+  }
+  return gas / (hi - lo);
 }
 
 /** Local void of that profile at a point. */
@@ -1173,9 +1209,7 @@ export function pullThroughVoid(
   if (zPureLiquid <= zPureVapor) return voidAt(zPureLiquid, b1, b2, alphaBar);
 
   const lnX0 = Math.log(1.15 / (1 + Math.sqrt(rhoL / rhoV)));
-  const tiny = 1e-9 * H;
   let vPrev = 0, zPrev = zPureLiquid;
-  let IPrev = voidIntegral(zPrev, b1, b2, alphaBar);
   let sum = 0;
   for (let i = 1; i < PULL_R.length; i++) {
     const R = PULL_R[i];
@@ -1204,14 +1238,9 @@ export function pullThroughVoid(
       z += wTop * (H + (R < 0 ? R * up(xt) : 0));
     }
     const v = last ? 1 : x * rhoL / (x * rhoL + (1 - x) * rhoV);
-    const I = voidIntegral(z, b1, b2, alphaBar);
-    if (v !== vPrev) {
-      const dz = zPrev - z;
-      sum += (v - vPrev) * (dz > tiny ? (IPrev - I) / dz
-        : voidAt(0.5 * (z + zPrev), b1, b2, alphaBar));
-    }
+    if (v !== vPrev) sum += (v - vPrev) * meanVoid(z, zPrev, b1, b2, alphaBar);
     if (z <= b1) break;            // water from here down
-    vPrev = v; zPrev = z; IPrev = I;
+    vPrev = v; zPrev = z;
   }
   return sum;
 }
@@ -2053,9 +2082,9 @@ export function computeConnectionHydraulics(
   // === Driving pressures ===
 
   // Pressure difference at connection points, with hydrostatic adjustment
-  // (averaged over each end's opening where it has a height)
-  const P_from = pressureAtConnection(fromNode, conn.fromElevation, conn.fromOpeningHeight);
-  const P_to = pressureAtConnection(toNode, conn.toElevation, conn.toOpeningHeight);
+  // (averaged over each end's opening)
+  const P_from = pressureAtEnd(fromNode, conn, true);
+  const P_to = pressureAtEnd(toNode, conn, false);
   const dP_pressure = P_from - P_to;
 
   // Gravity head (positive = downward flow is favored) - uses the density of
