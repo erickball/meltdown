@@ -12,16 +12,13 @@ import {
   renderDebugGrid,
 } from './isometric';
 import { getFluidColor, renderColorLegend } from './colors';
-import { flowPhaseAt } from '../simulation/operators/connection-hydraulics';
-import { PipeContentsTracker } from './display-flow';
+import { PipeContentsTracker, lineFluid } from './display-flow';
 import { getComponentSize, getDefaultComponentSize } from './component-size';
 import { GridView, PortHit, RunEnds } from './grid-view';
 import { exhaustNecks } from './scene3d/exhaust';
 import { PipeOrientation, oppositeOrientation, PlanRect, PortAnchor, componentFootprint, footprintRect, isGroundLayerComponent, pipeRoute, crossVesselJoint, sideVector } from './grid-geometry';
 import { Point3, RunVertex, PieceEnds, liftRoute, slopeRoute, ductContinuation, drawPipeRun, runPieces, splitAtDepths, screenMidpoint } from './pipe-run-3d';
 import { connectionDrawElevation, generatorSide } from '../types';
-import { steamPartialPressurePa } from '../simulation/resume';
-import { nodeGasVolume } from '../simulation/mixture-properties';
 import { drawFires, collectCladdingFires } from './fire-fx';
 import { drawBreaks, collectBreaks, breakAnchorLookup, ScreenBox, BreakAnchor, collectDischarges, drawDischarges } from './break-fx';
 import { collectPebbleSpill, drawPebbleSpill, RegionFloor } from './pebble-spill-fx';
@@ -3654,51 +3651,18 @@ export class PlantCanvas {
 
     const flowId = flowConnectionIdForPlantConnection(connection, this.plantState);
     if (!flowId) return componentFluid;
-    const flow = this.simState.flowConnections.find(f => f.id === flowId);
+    // A valve with no node of its own has the line on one side merged into the other's
+    const liveId = this.simState.collapsedConnections?.get(flowId) ?? flowId;
+    const flow = this.simState.flowConnections.find(f => f.id === liveId);
     if (!flow) return componentFluid;
 
     // Donor node: the end whose fluid the line is actually FULL of, which is
     // not the instantaneous flow direction on a line that only sloshes (see
     // display-flow.ts). Stagnant lines show the upstream node, matching the
     // drawn direction.
-    const forward = this.pipeContents.donorEnd(flow) === 'from';
-    const donorId = forward ? flow.fromNodeId : flow.toNodeId;
-    const donor = this.simState.flowNodes.get(donorId);
-    if (!donor) return componentFluid;
-
-    // getFluidColor needs the node volume to recover NCG partial pressure,
-    // and the steam partial said outright: a node's own `pressure` is the
-    // TOTAL, which read as steam paints a helium line half steam (peach).
-    // Labelled the way the per-frame sync labels a component's fluid.
-    const fluid: Fluid = {
-      ...donor.fluid,
-      volume: donor.volume,
-      gasVolume: nodeGasVolume(donor),
-      steamPressure: steamPartialPressurePa(donor),
-      flowRate: flow.massFlowRate,
-    };
-
-    // A separated two-phase node feeds liquid from a bottom nozzle and vapor
-    // from a top one. Paint the line that phase rather than the node's bulk
-    // mixture color. `flow.currentFlowPhase` is the answer for the node the
-    // INSTANTANEOUS sign picked, so it is the wrong end whenever the ledger
-    // above disagrees; ask the same draw sampler the physics uses about the
-    // donor we actually chose, at the port on that end.
-    if (fluid.phase === 'two-phase') {
-      const phase = flowPhaseAt(
-        donor,
-        forward ? flow.fromElevation : flow.toElevation,
-        flow.massFlowRate
-      );
-      if (phase === 'liquid') {
-        fluid.phase = 'liquid';
-        fluid.quality = 0;
-      } else if (phase === 'vapor') {
-        fluid.phase = 'vapor';
-        fluid.quality = 1;
-      }
-    }
-    return fluid;
+    const end = this.pipeContents.donorEnd(flow);
+    const donor = this.simState.flowNodes.get(end === 'from' ? flow.fromNodeId : flow.toNodeId);
+    return donor ? lineFluid(flow, donor, end) : componentFluid;
   }
 
   /**

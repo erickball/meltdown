@@ -45,6 +45,14 @@ export interface Fluid {
    */
   liquidLevelFraction?: number;
   /**
+   * Where the fluid stands in layers, as fractions of the component's height
+   * (simulation nodePhaseLayers): clear liquid up to `liquid`, froth from
+   * there to `froth` (the two-phase level), clear vapour above. What the
+   * drawings show; liquidLevelFraction is the collapsed level readouts give.
+   * Written by syncSimulationToVisuals.
+   */
+  phaseLayers?: { liquid: number; froth: number };
+  /**
    * Steam partial pressure (Pa) - the pressure the steam tables are to be
    * evaluated at for this fluid.
    *

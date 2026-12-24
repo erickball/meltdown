@@ -39,7 +39,6 @@ import {
   rgbToString,
   COLORS,
   massQualityToVolumeFraction,
-  getSaturationTemp,
   getNcgVisualization,
   steamPressureOf,
   RGB,
@@ -228,96 +227,16 @@ export function getLiquidFraction(component: any, fluid: Fluid, isSimulating: bo
 }
 
 /**
- * Render stratified two-phase fluid with vapor on top, liquid on bottom.
- * Used for tanks, pressurizers, vessels, HX shell sides, condensers.
- *
- * When separation < 1, each zone is shown as a mixture with pixelated rendering:
- * - Liquid zone has effective quality = (1 - separation) × actual_quality
- * - Vapor zone has effective quality = separation + (1 - separation) × actual_quality
- *
- * @param ctx - Canvas context
- * @param fluid - Fluid state (must be two-phase)
- * @param x - Left edge of render area
- * @param y - Top edge of render area (vapor starts here)
- * @param width - Width of render area
- * @param height - Total height of render area
- * @param liquidFraction - Volume fraction of liquid (0-1)
- * @param separation - Phase separation factor (0 = fully mixed, 1 = fully separated)
+ * Where a component's fluid stands in layers, as fractions of its height:
+ * clear liquid up to `liquid`, froth from there to `froth` (the two-phase
+ * level), the vapour space above. Running, these are the simulation node's
+ * own (nodePhaseLayers, which the 3D view draws too). While building, or
+ * for a fluid the sync does not reach, the liquid stands clear at its level.
  */
-function renderStratifiedTwoPhase(
-  ctx: CanvasRenderingContext2D,
-  fluid: Fluid,
-  x: number,
-  y: number,
-  width: number,
-  height: number,
-  liquidFraction: number,
-  separation: number = 1
-): void {
-  const liquidHeight = height * liquidFraction;
-  const vaporHeight = height - liquidHeight;
-
-  // Get actual mass quality and convert to volume fraction for visual rendering
-  // Volume fraction represents what fraction of SPACE is occupied by vapor
-  // Pass fluid for NCG-aware pressure correction
-  const massQuality = fluid.quality ?? 0.5;
-  const volumeFraction = massQualityToVolumeFraction(massQuality, fluid.pressure, fluid);
-
-  // Saturation temperature for coloring - set by the steam partial pressure,
-  // which the fluid states outright (see steamPressureOf)
-  const T_sat = getSaturationTemp(steamPressureOf(fluid));
-
-  // Get base colors at saturation
-  const { liquid: liquidColor, vapor: vaporColor } = getTwoPhaseColors(fluid);
-
-  // Draw vapor space (top)
-  if (vaporHeight > 0) {
-    // Vapor zone effective quality: pure vapor at separation=1, mixture at separation=0
-    // Use volume fraction so visual pixel distribution matches spatial distribution
-    const vaporZoneQuality = separation + (1 - separation) * volumeFraction;
-
-    if (separation >= 0.99) {
-      // Nearly fully separated: draw as pure vapor
-      // Preserve NCG and volume info for proper color blending
-      const vaporFluid: Fluid = {
-        temperature: T_sat,
-        pressure: fluid.pressure,
-        steamPressure: fluid.steamPressure,
-        phase: 'vapor',
-        flowRate: 0,
-        ncg: fluid.ncg,
-        volume: fluid.volume,
-      };
-      ctx.fillStyle = getFluidColor(vaporFluid);
-      ctx.fillRect(x, y, width, vaporHeight);
-    } else {
-      // Partial separation: draw pixelated mixture
-      renderZoneWithQuality(ctx, x, y, width, vaporHeight, liquidColor, vaporColor, vaporZoneQuality);
-    }
-  }
-
-  // Draw liquid zone (bottom)
-  if (liquidHeight > 0) {
-    // Liquid zone effective quality: pure liquid at separation=1, mixture at separation=0
-    // Use volume fraction so visual pixel distribution matches spatial distribution
-    const liquidZoneQuality = (1 - separation) * volumeFraction;
-
-    if (separation >= 0.99) {
-      // Nearly fully separated: draw as pure liquid
-      const liquidFluid: Fluid = {
-        temperature: T_sat,
-        pressure: fluid.pressure,
-        steamPressure: fluid.steamPressure,
-        phase: 'liquid',
-        flowRate: 0,
-      };
-      ctx.fillStyle = getFluidColor(liquidFluid);
-      ctx.fillRect(x, y + vaporHeight, width, liquidHeight);
-    } else {
-      // Partial separation: draw pixelated mixture
-      renderZoneWithQuality(ctx, x, y + vaporHeight, width, liquidHeight, liquidColor, vaporColor, liquidZoneQuality);
-    }
-  }
+export function getPhaseLayers(component: any, fluid: Fluid, isSimulating: boolean): { liquid: number; froth: number } {
+  if (fluid.phaseLayers && (isSimulating || component.fillLevel === undefined)) return fluid.phaseLayers;
+  const level = getLiquidFraction(component, fluid, isSimulating);
+  return { liquid: level, froth: level };
 }
 
 /**
@@ -727,17 +646,10 @@ export function calculateNcgFraction(fluid: Fluid): number {
 }
 
 /**
- * Render fluid with NCG overlay if present.
- * This wraps the standard fluid rendering and adds NCG visualization.
- *
- * Uses liquidFraction to stratify the display:
- * - If liquidFraction is between 0 and 1, shows stratified liquid/vapor
- * - NCG in vapor space is rendered using mixed-gas pixelated display
- *
- * For vapor space with NCG:
- * - When NCG > 1%: renderNcgOverlay handles the entire vapor space as a mixed-gas
- *   display (steam as white pixels + NCG species as their colors)
- * - When NCG <= 1%: render pure steam
+ * Render a fluid in its layers (getPhaseLayers): clear liquid at the bottom,
+ * froth specked by its void fraction on it, and the vapour space on top.
+ * With more than 1% non-condensible gas the vapour space is specked by what
+ * it is a mixture of (renderNcgOverlay), otherwise it is plain steam.
  */
 export function renderFluidWithNcg(
   ctx: CanvasRenderingContext2D,
@@ -746,106 +658,34 @@ export function renderFluidWithNcg(
   y: number,
   width: number,
   height: number,
-  liquidFraction: number,
-  separation: number = 1,
+  layers: { liquid: number; froth: number },
   pixelSize: number = 4
 ): void {
-  // Check NCG fraction upfront - if high enough, renderNcgOverlay will handle vapor space
   const ncgFrac = calculateNcgFraction(fluid);
-  const hasSignificantNcg = ncgFrac > 0.01;
+  const ncgViz = ncgFrac > 0.01 ? getNcgVisualization(fluid.ncg, fluid.temperature) : null;
+  const liquidHeight = height * layers.liquid;
+  const vaporHeight = height * (1 - layers.froth);
+  const frothHeight = height - liquidHeight - vaporHeight;
 
-  // Determine if we should render stratified (liquid + vapor)
-  // Use stratification if:
-  // 1. Explicitly two-phase, OR
-  // 2. liquidFraction is between 0 and 1 (partial fill)
-  const isStratified = fluid.phase === 'two-phase' ||
-    (liquidFraction > 0.001 && liquidFraction < 0.999);
-
-  if (isStratified) {
-    const liquidHeight = height * liquidFraction;
-    const vaporHeight = height - liquidHeight;
-
-    if (fluid.phase === 'two-phase') {
-      if (hasSignificantNcg) {
-        // With significant NCG, render liquid portion only (vapor handled by NCG overlay)
-        // For two-phase, still need to render the liquid zone
-        if (liquidHeight > 0) {
-          const T_sat = getSaturationTemp(steamPressureOf(fluid));
-          const { liquid: liquidColor } = getTwoPhaseColors(fluid);
-          const massQuality = fluid.quality ?? 0.5;
-          const volumeFraction = massQualityToVolumeFraction(massQuality, fluid.pressure, fluid);
-
-          // Liquid zone effective quality
-          const liquidZoneQuality = (1 - separation) * volumeFraction;
-
-          if (separation >= 0.99) {
-            // Pure liquid zone
-            const liquidFluid: Fluid = {
-              temperature: T_sat,
-              pressure: fluid.pressure,
-              steamPressure: fluid.steamPressure,
-              phase: 'liquid',
-              flowRate: 0,
-            };
-            ctx.fillStyle = getFluidColor(liquidFluid);
-            ctx.fillRect(x, y + vaporHeight, width, liquidHeight);
-          } else {
-            // Mixed liquid zone (pixelated)
-            const { vapor: vaporColor } = getTwoPhaseColors(fluid);
-            renderZoneWithQuality(ctx, x, y + vaporHeight, width, liquidHeight,
-              liquidColor, vaporColor, liquidZoneQuality);
-          }
-        }
-      } else {
-        // No significant NCG - use normal two-phase rendering
-        renderStratifiedTwoPhase(ctx, fluid, x, y, width, height, liquidFraction, separation);
-      }
-    } else {
-      // Simple stratification for partial fill with single-phase fluid
-      // Liquid region (bottom) - full opacity, always rendered
-      if (liquidHeight > 0) {
-        const liquidFluid: Fluid = { ...fluid, phase: 'liquid' };
-        ctx.fillStyle = getFluidColor(liquidFluid);
-        ctx.fillRect(x, y + vaporHeight, width, liquidHeight);
-      }
-
-      // Vapor region (top) - only render if NCG is low (otherwise NCG overlay handles it)
-      if (vaporHeight > 0 && !hasSignificantNcg) {
-        const vaporFluid: Fluid = { ...fluid, phase: 'vapor' };
-        ctx.fillStyle = getFluidColor(vaporFluid);
-        ctx.fillRect(x, y, width, vaporHeight);
-      }
-    }
-  } else {
-    // Single phase fills entire region
-    if (fluid.phase === 'vapor' && hasSignificantNcg) {
-      // Vapor with significant NCG - NCG overlay will handle entire region
-      // Don't draw steam here to avoid blending issues
-    } else {
-      // Pure liquid, or vapor with negligible NCG - draw normally
-      ctx.fillStyle = getFluidColor(fluid);
-      ctx.fillRect(x, y, width, height);
-    }
-  }
-
-  // Render NCG mixed-gas display in vapor space
-  const ncgViz = getNcgVisualization(fluid.ncg, fluid.temperature);
-  if (!ncgViz || ncgFrac <= 0.01) return;
-
-  // NCG is only visible in vapor space
-  if (isStratified) {
-    const vaporHeight = height * (1 - liquidFraction);
-    if (vaporHeight > 0) {
+  if (vaporHeight > 0) {
+    if (ncgViz) {
       renderNcgOverlay(ctx, ncgViz, x, y, width, vaporHeight, ncgFrac, pixelSize);
+    } else {
+      ctx.fillStyle = getFluidColor({ ...fluid, phase: 'vapor', quality: 1 });
+      ctx.fillRect(x, y, width, vaporHeight);
     }
-  } else if (fluid.phase === 'vapor' || liquidFraction < 0.001) {
-    // Pure vapor - NCG covers the whole region
-    renderNcgOverlay(ctx, ncgViz, x, y, width, height, ncgFrac, pixelSize);
   }
-  // For pure liquid, NCG is dissolved and not visible
+  if (frothHeight > 0) {
+    const { liquid, vapor, quality } = getTwoPhaseColors(fluid);   // quality: a volume fraction
+    renderZoneWithQuality(ctx, x, y + vaporHeight, width, frothHeight, liquid, vapor, quality, pixelSize);
+  }
+  if (liquidHeight > 0) {
+    ctx.fillStyle = getFluidColor({ ...fluid, phase: 'liquid', quality: 0 });
+    ctx.fillRect(x, y + height - liquidHeight, width, liquidHeight);
+  }
 
   // Render flammability indicator if hydrogen is present in vapor space
-  if (fluid.ncg && fluid.ncg.H2 > 0 && (fluid.phase !== 'liquid' || liquidFraction < 0.999)) {
+  if (fluid.ncg && fluid.ncg.H2 > 0 && vaporHeight > 0) {
     // Calculate steam mole fraction for inerting check
     // Steam partial pressure = P_total - P_ncg
     const R = 8.314; // J/(mol·K)
@@ -865,7 +705,6 @@ export function renderFluidWithNcg(
 
     if (flammabilityStatus !== 'safe') {
       // Position indicator in center of vapor space
-      const vaporHeight = isStratified ? height * (1 - liquidFraction) : height;
       const indicatorSize = Math.min(width, vaporHeight) * 0.4;
       const indicatorX = x + width / 2;
       const indicatorY = y + vaporHeight / 2;
@@ -1027,10 +866,9 @@ function renderTank(ctx: CanvasRenderingContext2D, tank: TankComponent, view: Vi
   const innerH = h - wallPx * 2;
 
   if (tank.fluid) {
-    const liquidFraction = getLiquidFraction(tank, tank.fluid, isSimulating);
-    const separation = tank.fluid.separation ?? 1;
+    const layers = getPhaseLayers(tank, tank.fluid, isSimulating);
     // Use renderFluidWithNcg which handles both water/steam and NCG overlay
-    renderFluidWithNcg(ctx, tank.fluid, -innerW / 2, -innerH / 2, innerW, innerH, liquidFraction, separation);
+    renderFluidWithNcg(ctx, tank.fluid, -innerW / 2, -innerH / 2, innerW, innerH, layers);
   } else {
     // Empty - dark interior
     ctx.fillStyle = '#111';
@@ -1096,8 +934,8 @@ function renderStandpipeRing(
   for (const x of xs) ctx.rect(x - boreW / 2, -h / 2, boreW, h);
   ctx.clip();
   if (tank.fluid) {
-    const liquidFraction = getLiquidFraction(tank, tank.fluid, isSimulating);
-    renderFluidWithNcg(ctx, tank.fluid, -R, -h / 2, 2 * R, h, liquidFraction, tank.fluid.separation ?? 1);
+    const layers = getPhaseLayers(tank, tank.fluid, isSimulating);
+    renderFluidWithNcg(ctx, tank.fluid, -R, -h / 2, 2 * R, h, layers);
   } else {
     ctx.fillStyle = '#111';
     ctx.fillRect(-R, -h / 2, 2 * R, h);
@@ -1164,11 +1002,11 @@ function renderPool(
   // Contents: the same fluid/NCG colouring every other vessel uses (so steam,
   // air and hydrogen read the same here as in a tank), with the racks drawn
   // over it and the water then washed back over the racks so both are legible.
-  const liquidFraction = pool.fluid ? getLiquidFraction(pool, pool.fluid, isSimulating) : 0;
+  const layers = pool.fluid ? getPhaseLayers(pool, pool.fluid, isSimulating) : { liquid: 0, froth: 0 };
   ctx.fillStyle = '#0b1418';
   ctx.fillRect(innerX, innerY, innerW, innerH);
   if (pool.fluid) {
-    renderFluidWithNcg(ctx, pool.fluid, innerX, innerY, innerW, innerH, liquidFraction, 1);
+    renderFluidWithNcg(ctx, pool.fluid, innerX, innerY, innerW, innerH, layers);
   }
 
   // Fuel racks standing on the floor, where the model puts them
@@ -1206,7 +1044,7 @@ function renderPool(
   // The water washed back over the racks, and a bright surface line: the
   // level is the one number that matters here, so it has to be visible even
   // where the racks stand in front of it.
-  const waterPx = innerH * Math.max(0, Math.min(1, liquidFraction));
+  const waterPx = innerH * layers.froth;
   if (waterPx > 0) {
     const hot = (pool.fluid?.temperature ?? 300) > 368;
     ctx.fillStyle = hot ? 'rgba(170, 205, 225, 0.45)' : 'rgba(25, 100, 200, 0.62)';
@@ -1244,14 +1082,9 @@ function renderPipe(ctx: CanvasRenderingContext2D, pipe: PipeComponent, view: Vi
 
   // Inner pipe (fluid space)
   if (pipe.fluid) {
-    // Pipes are well-mixed (liquidFraction based on quality, no stratification)
-    // Pass fluid for NCG-aware pressure correction
-    const massQuality = pipe.fluid.quality ?? 0;
-    const liquidFraction = pipe.fluid.phase === 'two-phase'
-      ? 1 - massQualityToVolumeFraction(massQuality, pipe.fluid.pressure, pipe.fluid)
-      : (pipe.fluid.phase === 'liquid' ? 1 : 0);
-    const separation = 0; // Pipes don't stratify (horizontal flow)
-    renderFluidWithNcg(ctx, pipe.fluid, 0, -innerD / 2, length, innerD, liquidFraction, separation, 3);
+    // Pipes are well mixed: two-phase fluid is froth all the way up
+    renderFluidWithNcg(ctx, pipe.fluid, 0, -innerD / 2, length, innerD,
+      { liquid: pipe.fluid.phase === 'liquid' ? 1 : 0, froth: pipe.fluid.phase === 'vapor' ? 0 : 1 }, 3);
   } else {
     ctx.fillStyle = '#111';
     ctx.fillRect(0, -innerD / 2, length, innerD);
@@ -1637,9 +1470,8 @@ function renderVessel(ctx: CanvasRenderingContext2D, vessel: VesselComponent, vi
 
   // Fill with fluid color - stratified for two-phase (like pressurizers)
   if (vessel.fluid) {
-    const liquidFraction = getLiquidFraction(vessel, vessel.fluid, isSimulating);
-    const separation = vessel.fluid.separation ?? 1;
-    renderFluidWithNcg(ctx, vessel.fluid, -innerR, -h / 2, innerR * 2, h, liquidFraction, separation);
+    const layers = getPhaseLayers(vessel, vessel.fluid, isSimulating);
+    renderFluidWithNcg(ctx, vessel.fluid, -innerR, -h / 2, innerR * 2, h, layers);
   } else {
     ctx.fillStyle = '#111';
     ctx.fillRect(-innerR, -h / 2, innerR * 2, h);
@@ -1864,9 +1696,8 @@ function renderReactorVessel(ctx: CanvasRenderingContext2D, vessel: ReactorVesse
   // Legacy: outsideBarrelFluid was the downcomer (fallback to vessel.fluid)
   const downcomerFluid = (vessel as any).outsideBarrelFluid ?? vessel.fluid;
   if (downcomerFluid) {
-    const liquidFraction = getLiquidFraction(vessel, downcomerFluid, isSimulating);
-    const separation = downcomerFluid.separation ?? 1;
-    renderFluidWithNcg(ctx, downcomerFluid, -innerR, -h / 2, innerR * 2, h, liquidFraction, separation);
+    const layers = getPhaseLayers(vessel, downcomerFluid, isSimulating);
+    renderFluidWithNcg(ctx, downcomerFluid, -innerR, -h / 2, innerR * 2, h, layers);
   } else {
     ctx.fillStyle = '#111';
     ctx.fillRect(-innerR, -h / 2, innerR * 2, h);
@@ -1897,9 +1728,8 @@ function renderReactorVessel(ctx: CanvasRenderingContext2D, vessel: ReactorVesse
   ctx.clip();
 
   if (coreFluid) {
-    const liquidFraction = getLiquidFraction(vessel, coreFluid, isSimulating);
-    const separation = coreFluid.separation ?? 1;
-    renderFluidWithNcg(ctx, coreFluid, -barrelInnerR, barrelTopY, barrelInnerR * 2, barrelHeight, liquidFraction, separation);
+    const layers = getPhaseLayers(vessel, coreFluid, isSimulating);
+    renderFluidWithNcg(ctx, coreFluid, -barrelInnerR, barrelTopY, barrelInnerR * 2, barrelHeight, layers);
   } else {
     ctx.fillStyle = '#111';
     ctx.fillRect(-barrelInnerR, barrelTopY, barrelInnerR * 2, barrelHeight);
@@ -2384,8 +2214,8 @@ function valveBodyCavity(ctx: CanvasRenderingContext2D, d: number, bodySize: num
 /**
  * The fluid in a valve body, drawn the way a vessel's is (renderFluidWithNcg):
  * with a level when the node's phases have separated, as a blend of the two
- * when they have not - both from the node's own synced liquid level and
- * separation, so the picture says what the model does. `cavity` traces
+ * when they have not - from the node's own synced layers, so the picture
+ * says what the model does. `cavity` traces
  * where the fluid is; `box` is that region's extent in the valve's frame.
  *
  * The surface is level on SCREEN whichever way the valve is turned (the 2.5D
@@ -2415,7 +2245,7 @@ function renderValveFluid(
   }
   const x0 = Math.min(...xs), y0 = Math.min(...ys);
   renderFluidWithNcg(ctx, valve.fluid, x0, y0, Math.max(...xs) - x0, Math.max(...ys) - y0,
-    getLiquidFraction(valve, valve.fluid, true), valve.fluid.separation ?? 0, 2);
+    getPhaseLayers(valve, valve.fluid, true), 2);
   ctx.restore();
 }
 
@@ -2830,12 +2660,11 @@ function renderHeatExchanger(ctx: CanvasRenderingContext2D, hx: HeatExchangerCom
 
   if (hx.secondaryFluid) {
     // HX shell side always uses quality-based calculation (no stored fillLevel)
-    const liquidFraction = getLiquidFraction(hx, hx.secondaryFluid, true);
-    const separation = hx.secondaryFluid.separation ?? 1;
+    const layers = getPhaseLayers(hx, hx.secondaryFluid, true);
     // For clipped region, draw a larger rect that fills the clip area
     const fluidW = hxType === 'utube' ? (isHorizontal ? innerW + bulgeRadius : innerW) : innerW;
     const fluidH = hxType === 'utube' ? (isHorizontal ? innerH : innerH + bulgeRadius) : innerH;
-    renderFluidWithNcg(ctx, hx.secondaryFluid, innerLeft, innerTop - (hxType === 'utube' && !isHorizontal ? bulgeRadius : 0), fluidW, fluidH, liquidFraction, separation);
+    renderFluidWithNcg(ctx, hx.secondaryFluid, innerLeft, innerTop - (hxType === 'utube' && !isHorizontal ? bulgeRadius : 0), fluidW, fluidH, layers);
   } else {
     ctx.fillStyle = '#111';
     ctx.fillRect(innerLeft, innerTop - (hxType === 'utube' && !isHorizontal ? bulgeRadius : 0),
@@ -3719,9 +3548,8 @@ function renderCondenser(ctx: CanvasRenderingContext2D, condenser: CondenserComp
   if (condenser.fluid) {
     // Condenser always uses quality-based calculation (no stored fillLevel)
     // Condensers often have air ingress (NCG), which will be rendered in vapor space
-    const liquidFraction = getLiquidFraction(condenser, condenser.fluid, true);
-    const separation = condenser.fluid.separation ?? 1;
-    renderFluidWithNcg(ctx, condenser.fluid, innerLeft, innerTop, innerW, innerH, liquidFraction, separation);
+    const layers = getPhaseLayers(condenser, condenser.fluid, true);
+    renderFluidWithNcg(ctx, condenser.fluid, innerLeft, innerTop, innerW, innerH, layers);
   } else {
     ctx.fillStyle = '#111';
     ctx.fillRect(innerLeft, innerTop, innerW, innerH);
@@ -6242,10 +6070,10 @@ export function renderBuildingInterior(
     if (h <= 0) return;
     const fluid = perRoom ? fluids[i] : building.fluid;
     if (fluid) {
-      const liquidFraction = getLiquidFraction(building, fluid, isSimulating);
+      const layers = getPhaseLayers(building, fluid, isSimulating);
       ctx.globalAlpha = 0.65;
       renderFluidWithNcg(ctx, fluid, x, yTop, w, h,
-        liquidFraction, fluid.separation ?? 1, 6);
+        layers, 6);
       ctx.globalAlpha = 1.0;
     } else {
       ctx.fillStyle = 'rgba(26, 26, 26, 0.65)';
@@ -6523,9 +6351,8 @@ function renderBuilding(
     ctx.fillRect(-w / 2, -h / 2, w, h);
 
     if (building.fluid) {
-      const liquidFraction = getLiquidFraction(building, building.fluid, isSimulating);
-      const separation = building.fluid.separation ?? 1;
-      renderFluidWithNcg(ctx, building.fluid, -innerW / 2, -innerH / 2, innerW, innerH, liquidFraction, separation, 6);
+      const layers = getPhaseLayers(building, building.fluid, isSimulating);
+      renderFluidWithNcg(ctx, building.fluid, -innerW / 2, -innerH / 2, innerW, innerH, layers, 6);
     } else {
       ctx.fillStyle = '#1a1a1a';
       ctx.fillRect(-innerW / 2, -innerH / 2, innerW, innerH);

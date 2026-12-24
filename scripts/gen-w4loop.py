@@ -175,7 +175,7 @@ add({"id": "val-srv-1", "type": "valve", "label": "Pzr Safety Valve", "valveType
      "nqa1": True, "containedBy": "bui-1"})
 add({"id": "prt-1", "type": "tank", "label": "Pressurizer Relief Tank",
      "position": {"x": 58, "y": 62}, "rotation": 0, "elevation": 0,
-     "width": 3.6, "height": 5, "wallThickness": 0.04, "fillLevel": 0.75, "pressureRating": 7,
+     "width": 3.6, "height": 5, "fillLevel": 0.75, "pressureRating": 7,
      "ports": [{"id": "prt-1-in", "position": {"x": 0, "y": -2.5}, "direction": "both"}],
      "fluid": {"temperature": 320, "pressure": 10500, "phase": "two-phase", "quality": 0.001, "flowRate": 0},
      "initialNcg": {"N2": 0.9}, "nqa1": True, "containedBy": "bui-1"})

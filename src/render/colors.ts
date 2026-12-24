@@ -93,9 +93,10 @@ export function rgbToString(c: RGB, alpha: number = 1): string {
 // Internal-energy-based fluid color scale
 // ============================================================================
 // All water/steam colors derive from specific internal energy (kJ/kg):
-// deep blue for cold liquid, fading to white at the critical-point energy
-// (~2030 kJ/kg), then through very pale yellow at the maximum saturated-vapor
-// energy (~2604 kJ/kg) into yellow/orange for strongly superheated steam.
+// deep blue for cold liquid, fading to a pale blue at the critical-point energy
+// (~2030 kJ/kg) and to white a little above it, staying close to white past the
+// maximum saturated-vapor energy (~2604 kJ/kg), then into yellow/orange for
+// strongly superheated steam.
 // Two-phase nodes get a natural visual split (liquid at u_f, vapor at u_g)
 // that fades as pressure approaches critical, where u_f and u_g converge.
 
@@ -115,9 +116,9 @@ const ENERGY_COLOR_STOPS: EnergyStop[] = [
   { u: 420,  color: { r: 30, g: 80, b: 160 } },   // ~100°C liquid - dark blue
   { u: 850,  color: { r: 50, g: 120, b: 200 } },  // ~200°C liquid - medium blue
   { u: 1640, color: { r: 120, g: 180, b: 240 } }, // ~344°C liquid (PWR) - light blue
-  { u: 2030, color: { r: 255, g: 255, b: 255 } }, // critical-point energy - white
-  { u: 2604, color: { r: 255, g: 250, b: 208 } }, // max saturated vapor - very pale yellow
-  { u: 3100, color: { r: 255, g: 240, b: 130 } }, // superheated steam - yellow
+  { u: 2200, color: { r: 255, g: 255, b: 255 } }, // a little past critical (2030, a pale blue) - white
+  { u: 2604, color: { r: 255, g: 254, b: 238 } }, // max saturated vapor - barely off white
+  { u: 3250, color: { r: 255, g: 240, b: 130 } }, // superheated steam - yellow
   { u: 3700, color: { r: 255, g: 140, b: 50 } },  // strongly superheated - orange
 ];
 
@@ -145,7 +146,7 @@ function clampTableT(T: number): number {
 
 /**
  * Saturated liquid color at a given saturation temperature: the color of
- * u_f(T_sat). Converges to white as T_sat approaches critical.
+ * u_f(T_sat). Converges to the critical point's pale blue as T_sat approaches critical.
  */
 function getSaturatedLiquidColor(T_sat: number): RGB {
   if (T_sat >= T_CRITICAL) return getEnergyColor(2030e3);
@@ -154,7 +155,7 @@ function getSaturatedLiquidColor(T_sat: number): RGB {
 
 /**
  * Saturated vapor color at a given saturation temperature: the color of
- * u_g(T_sat). Pale yellow at typical pressures, converging to white near critical.
+ * u_g(T_sat). Nearly white at typical pressures, converging to pale blue near critical.
  */
 function getSaturatedVaporColor(T_sat: number): RGB {
   if (T_sat >= T_CRITICAL) return getEnergyColor(2030e3);
@@ -418,9 +419,8 @@ function getTemperatureColor(T: number, T_sat: number, phase: 'liquid' | 'vapor'
     throw new Error(`[Colors] getTemperatureColor called for two-phase without quality. ` +
       `Use getFluidColor instead. T=${T.toFixed(1)}K, T_sat=${T_sat.toFixed(1)}K`);
   } else {
-    // Vapor/steam: u ≈ u_g(T_sat) + cv·(T − T_sat). White near the critical
-    // energy, pale yellow for typical saturated steam, orange when strongly
-    // superheated.
+    // Vapor/steam: u ≈ u_g(T_sat) + cv·(T − T_sat). Nearly white for typical
+    // saturated steam, yellow then orange when strongly superheated.
     const u_sat = saturatedVaporEnergy(clampTableT(Math.min(T_sat, T)));
     const superheat = Math.max(0, T - T_sat);
     return getEnergyColor(u_sat + vaporCv(T) * superheat);
@@ -536,11 +536,9 @@ export const isApproximatelyAir = isApproximatelyPureAir;
 
 /**
  * Get the color for air - blends N₂ and O₂ colors.
- * Air is ~78% N₂ (gray-blue) + ~21% O₂ (reddish pink).
+ * Air is ~78% N₂ (gray-blue) + ~21% O₂ (green): a pale grey-green.
  */
 export function getAirColor(): RGB {
-  // N₂ color: #b8b8c8 = rgb(184, 184, 200)
-  // O₂ color: #e8a0a0 = rgb(232, 160, 160)
   // Blend at ~78% N₂, ~22% O₂
   const n2 = hexToRGBColor(GAS_PROPERTIES.N2.color);
   const o2 = hexToRGBColor(GAS_PROPERTIES.O2.color);
@@ -737,16 +735,14 @@ export function getNcgVisualization(ncg: GasComposition | undefined, temperature
 /**
  * Water color stops for legend gradient (cold liquid up to critical energy)
  */
-const WATER_GRADIENT_STOPS: RGB[] = ENERGY_COLOR_STOPS
-  .filter(s => s.u <= 2030)
-  .map(s => s.color);
+const WATER_GRADIENT_STOPS: RGB[] = [
+  ...ENERGY_COLOR_STOPS.filter(s => s.u < 2030).map(s => s.color), getEnergyColor(2030e3)];
 
 /**
  * Steam color stops for legend gradient (critical energy through superheated)
  */
-const STEAM_GRADIENT_STOPS: RGB[] = ENERGY_COLOR_STOPS
-  .filter(s => s.u >= 2030)
-  .map(s => s.color);
+const STEAM_GRADIENT_STOPS: RGB[] = [
+  getEnergyColor(2030e3), ...ENERGY_COLOR_STOPS.filter(s => s.u > 2030).map(s => s.color)];
 
 /**
  * Legend item definition
