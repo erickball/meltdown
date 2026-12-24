@@ -34,7 +34,7 @@
 
 import { PlantState, PlantComponent, Connection } from '../types';
 import { SimulationState } from '../simulation';
-import { drawCompositionAt } from '../simulation/operators/connection-hydraulics';
+import { drawAtEnd, drawCompositionAt } from '../simulation/operators/connection-hydraulics';
 import { breakConnectionId } from '../simulation/operators/burst-operator';
 
 /** A component's drawn rectangle on screen. */
@@ -229,7 +229,7 @@ export function collectBreaks(
     // plume otherwise. Its density over the opening's area turns the mass
     // flow into the speed the discharge leaves at.
     const draw = conn && node
-      ? drawCompositionAt(node, conn.fromElevation, flow, conn.fromPhaseTolerance, conn.fromOpeningHeight)
+      ? drawAtEnd(node, conn, true, flow)
       : null;
     const liquid = draw ? draw.wLiquid + draw.wMixture >= 0.5 : node ? node.fluid.phase !== 'vapor' : true;
     const speed = draw && conn && draw.rho > 0 && conn.flowArea > 0
@@ -518,12 +518,10 @@ export function collectDischarges(
     const downNode = simState.flowNodes.get(forward ? conn.toNodeId : conn.fromNodeId);
     if (!upNode || !downNode) continue;
     const q = Math.abs(m);
-    const up = drawCompositionAt(upNode,
-      forward ? conn.fromElevation : conn.toElevation, q,
-      forward ? conn.fromPhaseTolerance : conn.toPhaseTolerance,
-      forward ? conn.fromOpeningHeight : conn.toOpeningHeight);
+    const up = drawAtEnd(upNode, conn, forward, q);
     const liquidShare = up.wLiquid + up.wMixture;
     if (!(liquidShare > 0)) continue;
+    // What the mouth opens INTO: the zones beside it, with no pull (nothing is drawn here)
     const down = drawCompositionAt(downNode,
       forward ? conn.toElevation : conn.fromElevation, q,
       forward ? conn.toPhaseTolerance : conn.fromPhaseTolerance,

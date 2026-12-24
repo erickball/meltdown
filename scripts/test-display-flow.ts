@@ -15,7 +15,8 @@
 
 import { test, assert, report, buildSimFromFile, run } from './lib/sim-harness';
 import { PipeContentsTracker, lineFluid } from '../src/render/display-flow';
-import { drawCompositionAt } from '../src/simulation/operators/connection-hydraulics';
+import { drawAtEnd, drawCompositionAt } from '../src/simulation/operators/connection-hydraulics';
+import { getFluidColor } from '../src/render/colors';
 import type { SimulationState, FlowConnection, FlowNode } from '../src/simulation/types';
 
 const PIPE_AREA = 0.01;    // m²
@@ -202,6 +203,27 @@ test('a line off a once-through boiler tube shows the water at its nozzle, not t
   const boiling = at(ev.lengthFracs[0] + ev.lengthFracs[1] / 2);
   assert(boiling.phase === 'two-phase' && Math.abs(boiling.temperature - ev.TSat) < 1,
     `the boiling length shows ${boiling.phase} at ${boiling.temperature.toFixed(1)} K`);
+});
+
+test('steam pulled down a condenser outlet shows in its line', () => {
+  const sim = buildSimFromFile('src/presets/pwr.json');
+  run(sim, 1, 0.05);
+  const isCondenser = (id: string) => /^condenser/.test(id) && sim.state.flowNodes.get(id)!.fluid.phase === 'two-phase';
+  const line = sim.state.flowConnections.find(c => isCondenser(c.fromNodeId) && c.fromElevation !== undefined
+    && c.fromElevation < 0.5);
+  assert(!!line, 'the preset has no drain off a two-phase condenser any more');
+  const cond = sim.state.flowNodes.get(line!.fromNodeId)!;
+  const at = (kgPerS: number) => {
+    const flow = { ...line!, massFlowRate: kgPerS };
+    return { fluid: lineFluid(flow, cond, 'from'), draw: drawAtEnd(cond, flow, true, kgPerS) };
+  };
+  const trickle = at(1), torrent = at(5000);
+  assert(trickle.fluid.phase === 'liquid', `a trickle shows ${trickle.fluid.phase}`);
+  assert(torrent.fluid.phase === 'two-phase', `5000 kg/s shows ${torrent.fluid.phase}`);
+  const q = torrent.fluid.quality!;
+  assert(q > 0 && Math.abs(q - torrent.draw.wVapor) <= 0.05 * torrent.draw.wVapor + 1e-12,
+    `the line shows quality ${q}, the draw carries ${torrent.draw.wVapor}`);
+  assert(getFluidColor(trickle.fluid) !== getFluidColor(torrent.fluid), 'the steam does not show in the colour');
 });
 
 report('pipe contents tracker tests');

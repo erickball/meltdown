@@ -27,7 +27,7 @@
 
 import type { Fluid } from '../types';
 import type { SimulationState, FlowConnection, FlowNode } from '../simulation';
-import { drawCompositionAt, flowPhaseAt, type DrawComposition } from '../simulation/operators/connection-hydraulics';
+import { drawAtEnd, zoneWaterShare, type DrawComposition } from '../simulation/operators/connection-hydraulics';
 import { nodeGasVolume } from '../simulation/mixture-properties';
 import { steamPartialPressurePa } from '../simulation/resume';
 import { stateAtPh } from '../simulation/turbine-expansion';
@@ -96,9 +96,7 @@ export class PipeContentsTracker {
       // interface moves)
       const donor = state.flowNodes.get(conn.massFlowRate >= 0 ? conn.fromNodeId : conn.toNodeId);
       if (!donor) continue;
-      const elevation = conn.massFlowRate >= 0 ? conn.fromElevation : conn.toElevation;
-      const rho = drawCompositionAt(
-        donor, elevation, conn.massFlowRate, undefined, undefined, drawScratch).rho;
+      const rho = drawAtEnd(donor, conn, conn.massFlowRate >= 0, conn.massFlowRate, drawScratch).rho;
       if (!(rho > 0)) continue;
 
       const swept = line.fromVolume + (conn.massFlowRate / rho) * dt;
@@ -153,6 +151,9 @@ export class PipeContentsTracker {
  *    `flow.currentFlowPhase` answers for the node the INSTANTANEOUS sign
  *    picked, the wrong end whenever the ledger disagrees, so the physics'
  *    draw sampler is asked about the donor actually chosen.
+ *  - A nozzle near the surface, or in the froth, takes some of each: the line
+ *    is that mixture, at the quality the draw has (steam pulled down into a
+ *    drain, water lifted into a steam line), again not the node's bulk.
  *  - A once-through boiler tube is one node holding feedwater, boiling water
  *    and superheated steam, whose own temperature is an average no nozzle
  *    ever sees. Its line shows the state its axial profile has at the nozzle,
@@ -171,14 +172,11 @@ export function lineFluid(flow: FlowConnection, donor: FlowNode, end: PipeEnd): 
     flowRate: flow.massFlowRate,
   };
   const forward = end === 'from';
-  const elevation = forward ? flow.fromElevation : flow.toElevation;
 
   // (Above the critical pressure there is no dome and the tube has no sections)
   const tube = donor.otsg?.lastEval;
   if (tube && tube.P < P_CRITICAL) {
-    const draw = drawCompositionAt(donor, elevation, flow.massFlowRate,
-      forward ? flow.fromPhaseTolerance : flow.toPhaseTolerance,
-      forward ? flow.fromOpeningHeight : flow.toOpeningHeight, drawScratch);
+    const draw = drawAtEnd(donor, flow, forward, flow.massFlowRate, drawScratch);
     if (!draw.hZone) throw new Error(`[lineFluid] ${flow.id}: boiler tube ${donor.id} gave a draw with no enthalpy`);
     const h = draw.wLiquid * draw.hZone[0] + draw.wMixture * draw.hZone[1] + draw.wVapor * draw.hZone[2];
     const at = stateAtPh(tube.P, h);
@@ -191,9 +189,14 @@ export function lineFluid(flow: FlowConnection, donor: FlowNode, end: PipeEnd): 
   }
 
   if (fluid.phase === 'two-phase') {
-    const phase = flowPhaseAt(donor, elevation, flow.massFlowRate);
-    if (phase === 'liquid') { fluid.phase = 'liquid'; fluid.quality = 0; }
-    else if (phase === 'vapor') { fluid.phase = 'vapor'; fluid.quality = 1; }
+    const draw = drawAtEnd(donor, flow, forward, flow.massFlowRate, drawScratch);
+    if (draw.phase === 'liquid') { fluid.phase = 'liquid'; fluid.quality = 0; }
+    else if (draw.phase === 'vapor') { fluid.phase = 'vapor'; fluid.quality = 1; }
+    else {
+      // Quality is steam over WATER: the gas riding with the steam is left out
+      const steam = draw.wVapor * zoneWaterShare(donor, 'vapor');
+      fluid.quality = steam / (steam + draw.wLiquid);
+    }
   }
   return fluid;
 }
