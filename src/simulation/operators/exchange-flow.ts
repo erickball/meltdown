@@ -118,13 +118,14 @@
  * against cold, and liquid against gas - a hole in a wall and a pipe under
  * the one law, differing only in the geometry each declares. A shut valve or
  * governor stops the exchange with the flow (the trade needs the path open).
+ * A check valve never passes one, seated or open: see pathExchange.
  * Holes in horizontal surfaces (Epstein's floor/ceiling exchange, where the
  * two streams must share one opening plane rather than stack across it) are
  * not modelled.
  */
 
 import { SimulationState, FlowConnection, FlowNode } from '../types';
-import { DrawComposition, drawCompositionAt, connectionRestriction } from './connection-hydraulics';
+import { DrawComposition, drawCompositionAt, connectionRestriction, findCheckValveForConnection } from './connection-hydraulics';
 import { surfaceTension } from '../water-properties';
 
 const G = 9.81;
@@ -207,7 +208,7 @@ const scratchTo: DrawComposition = {
 
 /**
  * The exchange along one path, or null when there is none (equal densities,
- * nothing on one end, a shut valve, a net flow beyond what the path can carry
+ * nothing on one end, a shut valve, a check valve, a net flow beyond what the path can carry
  * against a counter-current, or a gas-liquid interface its bore holds up).
  */
 export function pathExchange(state: SimulationState, conn: FlowConnection): PathExchange | null {
@@ -223,6 +224,14 @@ export function pathExchange(state: SimulationState, conn: FlowConnection): Path
   // zero through the same switch.
   const restriction = connectionRestriction(state, conn, toNode);
   if (restriction.valveClosed || restriction.governorClosed) return null;
+
+  // Nor does a check valve, in either state. An exchange is half backward by
+  // definition: seated, the disc is a wall to both streams, and open, it is
+  // held off its seat only by a forward flow that fills the bore. The net
+  // flow cannot say this for us - the two legs cancel, so a line trading
+  // water for steam straight through a seated valve reads as no flow at all.
+  // (Unguarded, a deaerator drained down its bleed line onto the turbine.)
+  if (findCheckValveForConnection(state, conn.id)) return null;
 
   // The loss coefficient: a break declares a discharge coefficient, a pipe a
   // K-factor, and Cd = 1/sqrt(K) is the same statement (see header). The
