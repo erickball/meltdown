@@ -15,6 +15,14 @@ export interface Point {
 // Import GasComposition type for NCG support
 import type { GasComposition } from './simulation/gas-properties';
 
+/** Water up to `liquid`, froth on to `froth`, the steam space above, as
+ *  fractions of the height; and the share of each that is steam and gas
+ *  (left out: clear water, the fluid's own mean, clear steam). */
+export interface PhaseLayers {
+  liquid: number; froth: number;
+  liquidVoid?: number; frothVoid?: number; spaceVoid?: number;
+}
+
 export interface Fluid {
   temperature: number;  // Kelvin
   pressure: number;     // Pascals
@@ -51,7 +59,7 @@ export interface Fluid {
    * drawings show; liquidLevelFraction is the collapsed level readouts give.
    * Written by syncSimulationToVisuals.
    */
-  phaseLayers?: { liquid: number; froth: number };
+  phaseLayers?: PhaseLayers;
   /**
    * Steam partial pressure (Pa) - the pressure the steam tables are to be
    * evaluated at for this fluid.

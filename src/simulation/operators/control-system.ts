@@ -38,16 +38,17 @@
 import { pumpDischargePaths } from './pump-curve';
 import { SimulationState, ControllerState, ControllerSignal, ControllerSensorKind, FlowNode } from '../types';
 import { ConstraintOperator } from '../rk45-solver';
+import type { PhaseLayers } from '../../types';
 import { cloneSimulationState } from '../solver';
 import { saturationPressure } from '../water-properties';
 import { nodeGasVolume } from '../mixture-properties';
+import { nodeVoidProfile, profileLayers } from './phase-profile';
 import { evaluateOtsgSections, otsgMetalZones } from './otsg-operator';
 import { otsgZoneOverlaps } from '../otsg';
 import { nodeHeatCapacity } from './rate-operators';
 import {
   nodeLiquidDensity,
   calculateLiquidLevelWithObstructions,
-  calculateSeparation,
 } from './connection-hydraulics';
 
 /**
@@ -1075,26 +1076,19 @@ function nodeLiquidVolume(node: FlowNode): number {
 }
 
 /**
- * Where a node's fluid stands in layers, as fractions of its height: clear
- * liquid up to `liquid`, froth from there to `froth` (the two-phase level),
- * clear vapour above. These are the layers the draws at each connection come
- * from (connection-hydraulics, before its allowance for waves): the separated
- * share of each phase has gone to its own end and the rest is mixed between.
+ * Where a node's fluid stands in layers, as fractions of its height: water up
+ * to `liquid`, froth from there to `froth` (the two-phase level), and the
+ * steam space above, each with its mean void. Water with steam carried down
+ * into it has a void over 0, and a steam space with spray in it one under 1.
+ * This is the same profile the draws at each connection come from
+ * (phase-profile.ts), before their allowance for waves.
  */
-export function nodePhaseLayers(node: FlowNode): { liquid: number; froth: number } {
+export function nodePhaseLayers(node: FlowNode): PhaseLayers {
   if (node.fluid.phase !== 'two-phase') {
     const level = nodeLiquidLevelFraction(node);
-    return { liquid: level, froth: level };
+    return { liquid: level, froth: level, liquidVoid: 0, frothVoid: 0, spaceVoid: 1 };
   }
-  const height = node.height ?? Math.cbrt(node.volume);
-  if (!(height > 0)) return { liquid: 0, froth: 1 };   // no height to settle over: all froth
-  // (No flow has been worked out before the first step: that is a still node)
-  const separation = node.separation ?? calculateSeparation(node, 0);
-  const liquidVolume = nodeLiquidVolume(node);
-  return {
-    liquid: calculateLiquidLevelWithObstructions(node, separation * liquidVolume) / height,
-    froth: calculateLiquidLevelWithObstructions(node, node.volume - separation * (node.volume - liquidVolume)) / height,
-  };
+  return profileLayers(nodeVoidProfile(node));
 }
 
 export function nodeLiquidLevel(node: FlowNode): number {

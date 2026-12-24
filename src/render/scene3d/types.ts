@@ -309,9 +309,11 @@ export interface PartColor {
    * the liquid fills `fraction` (0..1) of the part's height from its lowest
    * point and has this sRGB colour; r/g/b above are then the space above.
    * The renderer paints the shell's inside below that height in this colour
-   * and lays a liquid surface across the shell's inside there.
+   * and lays a liquid surface across the shell's inside there. With steam
+   * carried down into it, `vapour` is the share of it that is vapour and
+   * `mix` what it is specked with.
    */
-  liquid?: { fraction: number; r: number; g: number; b: number };
+  liquid?: { fraction: number; r: number; g: number; b: number; vapour?: number; mix?: PartColor['mix'] };
   /**
    * With `showsLevel`: liquid and vapour that have not separated, standing
    * from the top of the liquid (`from`) up to the two-phase level (`to`), as

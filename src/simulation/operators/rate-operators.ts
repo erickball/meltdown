@@ -59,7 +59,6 @@ import {
   waterVaporParticipant,
 } from '../graphite';
 import {
-  calculateSeparation,
   calculateLiquidLevelWithObstructions,
   findCheckValveForConnection,
   computeConnectionHydraulics,
@@ -84,8 +83,6 @@ import { exchangeLegs } from './exchange-flow';
 // semi-implicit PressureSolver). Re-export the utilities that other modules
 // historically imported from here.
 export {
-  calculateSeparation,
-  setSeparationDebug,
   calculateLiquidLevelWithObstructions,
   calculateVolumeAtElevation,
   findCheckValveForConnection,
@@ -2998,24 +2995,6 @@ export class FluidStateConstraintOperator implements ConstraintOperator {
       // steam in a gas loop lower still.
       if (!isFinite(flowNode.fluid.pressure) || flowNode.fluid.pressure < Water.modelMinPressure() || flowNode.fluid.pressure > 50e6) {
         console.warn(`[FluidState] Invalid pressure in ${nodeId}: ${flowNode.fluid.pressure}Pa, mass=${flowNode.fluid.mass.toFixed(1)}kg, vol=${flowNode.volume.toFixed(3)}m³, ρ=${(flowNode.fluid.mass/flowNode.volume).toFixed(1)}kg/m³`);
-      }
-    }
-
-    // Calculate phase separation for all two-phase nodes
-    // This must be done after phase is determined, and needs flow connection data
-    const nodeMassFlows = new Map<string, number>();
-    for (const conn of newState.flowConnections) {
-      const absFlow = Math.abs(conn.massFlowRate);
-      nodeMassFlows.set(conn.fromNodeId, (nodeMassFlows.get(conn.fromNodeId) ?? 0) + absFlow);
-      nodeMassFlows.set(conn.toNodeId, (nodeMassFlows.get(conn.toNodeId) ?? 0) + absFlow);
-    }
-
-    for (const [nodeId, flowNode] of newState.flowNodes) {
-      if (flowNode.fluid.phase === 'two-phase') {
-        const totalFlow = nodeMassFlows.get(nodeId) ?? 0;
-        flowNode.separation = calculateSeparation(flowNode, totalFlow);
-      } else {
-        flowNode.separation = undefined;  // Only meaningful for two-phase
       }
     }
 

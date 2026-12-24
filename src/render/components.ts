@@ -19,6 +19,7 @@ import {
   WarehouseComponent,
   ViewState,
   Fluid,
+  PhaseLayers,
   Point,
   PlantState,
   Connection,
@@ -233,7 +234,7 @@ export function getLiquidFraction(component: any, fluid: Fluid, isSimulating: bo
  * own (nodePhaseLayers, which the 3D view draws too). While building, or
  * for a fluid the sync does not reach, the liquid stands clear at its level.
  */
-export function getPhaseLayers(component: any, fluid: Fluid, isSimulating: boolean): { liquid: number; froth: number } {
+export function getPhaseLayers(component: any, fluid: Fluid, isSimulating: boolean): PhaseLayers {
   if (fluid.phaseLayers && (isSimulating || component.fillLevel === undefined)) return fluid.phaseLayers;
   const level = getLiquidFraction(component, fluid, isSimulating);
   return { liquid: level, froth: level };
@@ -648,6 +649,7 @@ export function calculateNcgFraction(fluid: Fluid): number {
 /**
  * Render a fluid in its layers (getPhaseLayers): clear liquid at the bottom,
  * froth specked by its void fraction on it, and the vapour space on top.
+ * Steam carried down into the water and spray in the steam speck those too.
  * With more than 1% non-condensible gas the vapour space is specked by what
  * it is a mixture of (renderNcgOverlay), otherwise it is plain steam.
  */
@@ -658,7 +660,7 @@ export function renderFluidWithNcg(
   y: number,
   width: number,
   height: number,
-  layers: { liquid: number; froth: number },
+  layers: PhaseLayers,
   pixelSize: number = 4
 ): void {
   const ncgFrac = calculateNcgFraction(fluid);
@@ -675,11 +677,20 @@ export function renderFluidWithNcg(
       ctx.fillRect(x, y, width, vaporHeight);
     }
   }
+  const spaceVoid = layers.spaceVoid ?? 1, liquidVoid = layers.liquidVoid ?? 0;
+  if (vaporHeight > 0 && spaceVoid < 0.995) {
+    // Under half a cell in a hundred there is nothing to see
+    const { liquid, vapor } = getTwoPhaseColors(fluid);
+    renderZoneWithQuality(ctx, x, y, width, vaporHeight, liquid, vapor, spaceVoid, pixelSize);
+  }
   if (frothHeight > 0) {
     const { liquid, vapor, quality } = getTwoPhaseColors(fluid);   // quality: a volume fraction
-    renderZoneWithQuality(ctx, x, y + vaporHeight, width, frothHeight, liquid, vapor, quality, pixelSize);
+    renderZoneWithQuality(ctx, x, y + vaporHeight, width, frothHeight, liquid, vapor, layers.frothVoid ?? quality, pixelSize);
   }
-  if (liquidHeight > 0) {
+  if (liquidHeight > 0 && liquidVoid > 0.005) {
+    const { liquid, vapor } = getTwoPhaseColors(fluid);
+    renderZoneWithQuality(ctx, x, y + height - liquidHeight, width, liquidHeight, liquid, vapor, liquidVoid, pixelSize);
+  } else if (liquidHeight > 0) {
     ctx.fillStyle = getFluidColor({ ...fluid, phase: 'liquid', quality: 0 });
     ctx.fillRect(x, y + height - liquidHeight, width, liquidHeight);
   }

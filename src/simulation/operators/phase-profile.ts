@@ -1,0 +1,436 @@
+/**
+ * Where the steam and the water stand in a two-phase node.
+ *
+ * Steam that enters below the surface has to rise through the water to reach
+ * the steam space, and while it is on its way it is froth. Water that enters
+ * above the surface has to fall through the steam, and while it is on its way
+ * it is spray. Neither mixes anything beyond its own path: a feedwater ring a
+ * hand's breadth over the level wets a hand's breadth of steam, and a riser
+ * that lets go of its steam at the top of an annulus froths the water above
+ * that point, not below it. So what is in transit at each height follows from
+ * what enters where, how fast it drifts, and what sweeps it along:
+ *
+ *   void in the water     a(z) = S / (S + O + A u)
+ *
+ *   S   steam entering (or boiling off) below z, m3/s
+ *   O   water leaving above z: it takes bubbles with it
+ *   u   how fast steam drifts through a mixture of that void (Harmathy, on
+ *       the density of the mixture itself)
+ *
+ * and the same with the phases exchanged for the water in the steam. With no
+ * through-flow this is the pool void law S/(S + A u); with a flow much faster
+ * than the drift it is the void of the stream itself, i.e. no slip.
+ *
+ * Carry-under and carryover: water going down faster than bubbles rise takes
+ * steam down with it, the share 1 - u/v of what enters it, and steam going up
+ * faster than drops fall takes water up by the same rule.
+ *
+ * The two-phase level is then wherever it has to be for the node to hold the
+ * steam it holds, so no profile here can create or lose any.
+ *
+ * What enters and leaves is the node's PhaseTraffic: phase-traffic.ts updates
+ * it once per accepted step, following the flows over the time the phases
+ * take to cross the node.
+ */
+import type { FlowNode, PhaseTraffic } from '../types';
+import { surfaceTension, saturatedLiquidDensity, saturatedVaporDensity } from '../water-properties';
+import { nodeGasVolume } from '../mixture-properties';
+import { totalMass as ncgTotalMass, totalMoles, M_H2O_KG_PER_MOL } from '../gas-properties';
+
+const g = 9.81;
+
+/** What the settling speeds depend on, at a node's temperature. */
+export interface DriftScales {
+  rhoL: number;
+  /** All the gas in the vapour space: steam and any air, nitrogen, helium. */
+  rhoV: number;
+  /** 1.53 (sigma g drho)^(1/4): the drift speed is this over the root of the
+   *  density round the particle. */
+  k: number;
+}
+
+/**
+ * Terminal speed of a particle big enough to be distorted by its own drag
+ * (Harmathy 1960): surface tension sets its size, so the speed does not
+ * depend on the diameter,
+ *   u = 1.53 (sigma g drho / rho_c^2)^(1/4)
+ * with rho_c the density of what is round it. The one law covers bubbles in
+ * water (~0.25 m/s at 1 atm) and drops in gas (~6 m/s in a containment; Ishii
+ * & Zuber's constant for drops is 1.41). In between, neither phase is alone
+ * round the particle and rho_c is the mixture's own density. Surface tension
+ * and density difference both vanish at the critical point, and u with them.
+ */
+export function driftScales(node: FlowNode): DriftScales {
+  const T = node.fluid.temperature;
+  const rhoL = saturatedLiquidDensity(T);
+  const gasVolume = nodeGasVolume(node);
+  const rhoV = saturatedVaporDensity(T)
+    + (node.fluid.ncg && gasVolume > 0 ? ncgTotalMass(node.fluid.ncg) / gasVolume : 0);
+  const drho = rhoL - rhoV;
+  return { rhoL, rhoV, k: drho > 0 ? 1.53 * Math.pow(surfaceTension(T) * g * drho, 0.25) : 0 };
+}
+
+/** Drift speed through a mixture of the given void. */
+export function driftSpeed(s: DriftScales, voidFraction: number): number {
+  return s.k / Math.sqrt(s.rhoL + voidFraction * (s.rhoV - s.rhoL));
+}
+
+/** A void profile: straight between heights, with a step wherever one piece
+ *  ends at a different void from the next one's start. */
+export interface VoidProfile {
+  height: number;
+  /** The two-phase level: froth below, spray or clear steam above. */
+  level: number;
+  z0: number[]; z1: number[];
+  a0: number[]; a1: number[];
+  /** First and second integral of the void at each piece's bottom, and at the top. */
+  I: number[]; J: number[];
+  /** Everything below `clearTo` is water with no steam in it, everything
+   *  above `dryFrom` steam with no water in it (+-Infinity: nowhere). */
+  clearTo: number; dryFrom: number;
+}
+
+function finishProfile(height: number, level: number, z: number[], lo: number[], hi: number[]): VoidProfile {
+  const p: VoidProfile = {
+    height, level, z0: [], z1: [], a0: lo, a1: hi, I: [0], J: [0], clearTo: Infinity, dryFrom: -Infinity,
+  };
+  for (let i = 0; i < lo.length; i++) {
+    const h = z[i + 1] - z[i], a = lo[i], b = hi[i];
+    p.z0.push(z[i]); p.z1.push(z[i + 1]);
+    p.I.push(p.I[i] + 0.5 * (a + b) * h);
+    p.J.push(p.J[i] + p.I[i] * h + (2 * a + b) * h * h / 6);
+    if ((a > 0 || b > 0) && p.clearTo === Infinity) p.clearTo = z[i];
+    if (a < 1 || b < 1) p.dryFrom = z[i + 1];
+  }
+  if (p.clearTo <= 0) p.clearTo = -Infinity;
+  if (p.dryFrom >= height) p.dryFrom = Infinity;
+  return p;
+}
+
+/** Two layers with a sharp surface between them. */
+export function sharpProfile(height: number, level: number): VoidProfile {
+  if (level <= 0) return finishProfile(height, 0, [0, height], [1], [1]);
+  if (level >= height) return finishProfile(height, height, [0, height], [0], [0]);
+  return finishProfile(height, level, [0, level, height], [0, 1], [0, 1]);
+}
+
+function integrals(p: VoidProfile, z: number, out: { I: number; J: number }): void {
+  let i = 0;
+  const n = p.z0.length;
+  while (i < n - 1 && z > p.z1[i]) i++;
+  const s = z - p.z0[i], h = p.z1[i] - p.z0[i];
+  const slope = h > 0 ? (p.a1[i] - p.a0[i]) / h : 0;
+  out.I = p.I[i] + p.a0[i] * s + 0.5 * slope * s * s;
+  out.J = p.J[i] + p.I[i] * s + 0.5 * p.a0[i] * s * s + slope * s * s * s / 6;
+}
+
+/**
+ * A void profile as a nozzle meets it: waves and slosh move the surface by
+ * +-`t`, so the void at a height is the profile's mean over that much of it.
+ * The water that would slosh below the floor or above the ceiling stays in
+ * the node (the profile is folded back there), so the smearing moves water
+ * about and never adds any; and waves are no taller than the vessel.
+ */
+export class SmearedProfile {
+  /** No steam below b1, no water above b2. */
+  b1 = 0; b2 = 0;
+  private p!: VoidProfile;
+  private t = 0;
+  private readonly s = { I: 0, J: 0 };
+
+  set(p: VoidProfile, tolerance: number): this {
+    this.p = p;
+    this.t = Math.min(Math.max(0, tolerance), p.height / 2);
+    this.b1 = p.clearTo - this.t;
+    this.b2 = p.dryFrom + this.t;
+    return this;
+  }
+
+  /** Integral of the unsmeared profile, folded at the floor and the ceiling. */
+  private fold(z: number, second: boolean): number {
+    const { p, s } = this, H = p.height, n = p.I.length - 1;
+    if (z < 0) { integrals(p, -z, s); return second ? s.J : -s.I; }
+    if (z > H) {
+      const x = z - H;
+      integrals(p, H - x, s);
+      return second ? 2 * p.I[n] * x + s.J : 2 * p.I[n] - s.I;
+    }
+    integrals(p, z, s);
+    return second ? s.J : s.I;
+  }
+
+  /** Integral of the void from the floor up to z. */
+  integral(z: number): number {
+    if (z <= this.b1) return 0;
+    const p = this.p, t = this.t;
+    if (z >= this.b2) return p.I[p.I.length - 1] - (p.height - z);
+    return t > 0 ? (this.fold(z + t, true) - this.fold(z - t, true)) / (2 * t) : this.fold(z, false);
+  }
+
+  /** Void at z. */
+  at(z: number): number {
+    if (z <= this.b1) return 0;
+    if (z >= this.b2) return 1;
+    const p = this.p, t = this.t;
+    if (t > 0) return Math.max(0, Math.min(1, (this.fold(z + t, false) - this.fold(z - t, false)) / (2 * t)));
+    let i = 0;
+    while (i < p.z0.length - 1 && z > p.z1[i]) i++;
+    const h = p.z1[i] - p.z0[i];
+    return p.a0[i] + (h > 0 ? (p.a1[i] - p.a0[i]) * (z - p.z0[i]) / h : 0);
+  }
+}
+
+/**
+ * Share of the mixture that a dispersed phase takes up when `S` m3/s of it
+ * drifts through and T m3/s in all is swept along with it:
+ *   x = S / (T + A u(x)),   u = k / sqrt(rho),   rho = rhoC + x (rhoD - rhoC)
+ * In w = sqrt(rho) that is a cubic with one positive root whichever phase is
+ * the dispersed one.
+ */
+function holdup(S: number, T: number, A: number, k: number, rhoC: number, rhoD: number): number {
+  if (!(S > 0)) return 0;
+  const d = rhoC - rhoD;                 // x = (rhoC - w^2) / d
+  const c2 = A * k, c1 = S * d - T * rhoC, c0 = -rhoC * c2;
+  // f(w) = T w^3 + c2 w^2 + c1 w + c0: negative at 0, one sign change
+  let lo = Math.sqrt(Math.min(rhoC, rhoD)), hi = Math.sqrt(Math.max(rhoC, rhoD));
+  let w = Math.sqrt(rhoC);
+  for (let i = 0; i < 60; i++) {
+    const f = ((T * w + c2) * w + c1) * w + c0;
+    if (f > 0) hi = w; else lo = w;
+    const df = (3 * T * w + 2 * c2) * w + c1;
+    let next = w - f / df;
+    if (!(next >= lo && next <= hi)) next = 0.5 * (lo + hi);
+    if (Math.abs(next - w) <= 1e-13 * w) { w = next; break; }
+    w = next;
+  }
+  return (rhoC - w * w) / d;
+}
+
+/**
+ * Share taken up by a dispersed phase at each grid point.
+ *
+ * Index 0 is the end the phase drifts away from (the floor for bubbles, the
+ * ceiling for drops). `src[i]` is what enters between that end and point i,
+ * `with_[i]` the other phase leaving beyond i (it sweeps the particles the way
+ * they are going), `against[i]` the other phase moving the opposite way at i.
+ * `through[i]` returns what drifts past i.
+ */
+function dispersed(
+  src: number[], with_: number[], against: number[], A: number,
+  k: number, rhoC: number, rhoD: number, through: number[],
+): number[] {
+  const n = src.length;
+  // Carried backwards: of all that has entered a stream going the other way,
+  // the share 1 - u/v goes with it. If the stream slows down further on, what
+  // it can no longer hold turns round there.
+  const back = new Array<number>(n).fill(0);
+  let entered = 0;
+  for (let i = n - 1; i >= 0; i--) {
+    const add = i < n - 1 ? src[i + 1] - src[i] : 0;
+    entered += add;
+    const Q = against[i];
+    if (!(entered > 0) || !(Q > 0)) continue;
+    const speed = (W: number): number => k / Math.sqrt(rhoC + W / (W + Q) * (rhoD - rhoC));
+    const share = (W: number): number => entered * Math.max(0, 1 - A * speed(W) / Q);
+    if (!(share(0) > 0)) continue;
+    let lo = 0, hi = entered;
+    for (let j = 0; j < 50; j++) { const m = 0.5 * (lo + hi); if (share(m) > m) lo = m; else hi = m; }
+    back[i] = Math.min(hi, (i < n - 1 ? back[i + 1] : 0) + add);
+  }
+  const out = new Array<number>(n);
+  for (let i = 0; i < n; i++) {
+    const S = Math.max(0, src[i] + back[i] - back[0]);
+    through[i] = S;
+    const fwd = holdup(S, S + with_[i], A, k, rhoC, rhoD);
+    const bwd = back[i] > 0 ? back[i] / (back[i] + against[i]) : 0;
+    out[i] = 1 - (1 - fwd) * (1 - bwd);
+  }
+  return out;
+}
+
+/** The part of a span lying below z, 0 to 1. */
+const below = (z: number, lo: number, hi: number): number => z <= lo ? 0 : z >= hi ? 1 : (z - lo) / (hi - lo);
+
+/** The last profile worked out from each traffic record: every draw on a
+ *  stage asks for the same one. */
+const cache = new WeakMap<PhaseTraffic, { V: number; T: number; m: number; p: VoidProfile }>();
+
+/** Where the steam and the water stand in a two-phase node. */
+export function nodeVoidProfile(node: FlowNode): VoidProfile {
+  const V = node.volume;
+  const H = node.height ?? Math.cbrt(V);
+  const gas = Math.max(0, Math.min(V, nodeGasVolume(node)));
+  if (!(H > 0)) {
+    // No height to settle over: one mixture
+    const a = gas / V;
+    return finishProfile(1, 1, [0, 1], [a], [a]);
+  }
+  if (node.internalObstructions?.length) {
+    throw new Error(`[PhaseProfile] ${node.id}: internal obstructions change its plan area with height, ` +
+      `which the void profile does not follow.`);
+  }
+  const traffic = node.phaseTraffic;
+  const still = H * (1 - gas / V);
+  if (!traffic || !(gas > 0) || !(gas < V)) return sharpProfile(H, still);
+  const hit = cache.get(traffic);
+  if (hit && hit.V === gas && hit.T === node.fluid.temperature && hit.m === node.fluid.mass) return hit.p;
+  const p = trafficProfile(node, traffic, H, gas, still);
+  cache.set(traffic, { V: gas, T: node.fluid.temperature, m: node.fluid.mass, p });
+  return p;
+}
+
+function trafficProfile(node: FlowNode, traffic: PhaseTraffic, H: number, gas: number, still: number): VoidProfile {
+  const A = node.volume / H;
+  const s = driftScales(node);
+  const bulk = gas / node.volume;
+  // At the critical point the phases are one fluid
+  if (!(s.k > 0)) return finishProfile(H, H, [0, H], [bulk], [bulk]);
+
+  // Moles per m3 of the vapour space: what a mole of steam or gas arriving takes up
+  const ncg = node.fluid.ncg;
+  const molar = saturatedVaporDensity(node.fluid.temperature) / M_H2O_KG_PER_MOL + (ncg ? totalMoles(ncg) / gas : 0);
+  // Water arriving cold, or the pressure rising, condenses steam: first what
+  // is arriving, before it gets anywhere.
+  let steamIn = 0;
+  for (const e of traffic.ends) if (e.steam > 0) steamIn += e.steam;
+  const kept = traffic.boiling < 0 && steamIn > 0 ? 1 - Math.min(1, -traffic.boiling / steamIn) : 1;
+
+  const spans: Array<{ lo: number; hi: number; liquid: number; vapour: number }> = [];
+  for (const e of traffic.ends) {
+    const steam = e.steam > 0 ? e.steam * kept : e.steam;
+    spans.push({ lo: e.lo, hi: e.hi, liquid: e.liquid / s.rhoL, vapour: (steam / M_H2O_KG_PER_MOL + e.gas) / molar });
+  }
+  const marks = [0, H];
+  for (const e of spans) marks.push(e.lo, e.hi);
+  if (traffic.boiling > 0) {
+    // Heat and flashing make steam all through the water
+    spans.push({ lo: 0, hi: still, liquid: 0, vapour: traffic.boiling / M_H2O_KG_PER_MOL / molar });
+    for (const f of [0.02, 0.08, 0.2, 0.4, 0.7, 1]) marks.push(f * still);
+  }
+  const z = marks.sort((a, b) => a - b).filter((v, i) => i === 0 || v > marks[i - 1]);
+  const n = z.length;
+
+  const inL = new Array<number>(n).fill(0), inV = inL.slice(), outL = inL.slice(), outV = inL.slice();
+  for (const e of spans) {
+    for (let i = 0; i < n; i++) {
+      const f = below(z[i], e.lo, e.hi);
+      if (e.liquid > 0) inL[i] += f * e.liquid; else outL[i] -= f * e.liquid;
+      if (e.vapour > 0) inV[i] += f * e.vapour; else outV[i] -= f * e.vapour;
+    }
+  }
+  const e = n - 1;
+  // Bubbles in the water
+  const up = new Array<number>(n);
+  const aL = dispersed(
+    inV, outL.map(v => outL[e] - v), outL.map((v, i) => Math.max(0, v - inL[i])), A, s.k, s.rhoL, s.rhoV, up);
+  // Drops in the steam: the same thing the other way up
+  const flip = (f: (i: number) => number): number[] => z.map((_, j) => f(e - j));
+  const drops = dispersed(
+    flip(i => inL[e] - inL[i]), flip(i => outV[i]),
+    flip(i => Math.max(0, (outV[e] - outV[i]) - (inV[e] - inV[i]))), A, s.k, s.rhoV, s.rhoL, new Array<number>(n));
+  // Where the froth would hold more steam than the spray over it, the two are
+  // the same mixture and there is no surface between them
+  const aV = z.map((_, i) => Math.max(aL[i], 1 - drops[e - i]));
+
+  // The level: where the froth below it and the spray above it hold between
+  // them the steam the node holds.
+  const mean = gas / A;
+  let IL = 0, IV = 0;
+  for (let i = 0; i < e; i++) {
+    const h = z[i + 1] - z[i];
+    IL += 0.5 * (aL[i] + aL[i + 1]) * h;
+    IV += 0.5 * (aV[i] + aV[i + 1]) * h;
+  }
+  let level: number;
+  let heights = z, lo: number[], hi: number[];
+  if (mean <= IL) {
+    // Not enough steam yet for the bubbles these flows would keep in the
+    // water: froth to the ceiling, with what there is
+    level = H;
+    const a = aL.map(v => v * mean / IL);
+    lo = a.slice(0, e); hi = a.slice(1);
+  } else if (mean >= IV) {
+    // Not enough water for the drops: spray to the floor
+    level = 0;
+    const f = (H - mean) / (H - IV);
+    const a = aV.map(v => 1 - (1 - v) * f);
+    lo = a.slice(0, e); hi = a.slice(1);
+  } else {
+    let need = IV - mean, i = 0;
+    for (; i < e - 1; i++) {
+      const d = 0.5 * (aV[i] - aL[i] + aV[i + 1] - aL[i + 1]) * (z[i + 1] - z[i]);
+      if (d >= need) break;
+      need -= d;
+    }
+    const h = z[i + 1] - z[i], d0 = aV[i] - aL[i], d1 = aV[i + 1] - aL[i + 1];
+    const x = Math.min(h, 2 * need / (d0 + Math.sqrt(Math.max(0, d0 * d0 + 2 * (d1 - d0) * need / h))));
+    level = z[i] + x;
+    const at = (a: number[]): number => a[i] + (a[i + 1] - a[i]) * x / h;
+    heights = [...z.slice(0, i + 1), level, ...z.slice(i + 1)];
+    lo = [...aL.slice(0, i + 1), at(aV), ...aV.slice(i + 1, e)];
+    hi = [...aL.slice(1, i + 1), at(aL), ...aV.slice(i + 1)];
+  }
+
+  // Steam coming up through the surface faster than the Kutateladze flooding
+  // velocity (Ku = 3.2) does not let the water it tears off fall back. By the
+  // same rule as the drops above, the share 1 - u/v goes with it, and that
+  // much of the column is one churned mixture. Steam let in above the surface
+  // does not come through it. (Slower steam still throws some spray, which
+  // falls back; what little reaches a high outlet is left out.)
+  let i = 0;
+  while (i < e - 1 && level > z[i + 1]) i++;
+  const through = up[i] + (up[i + 1] - up[i]) * (level - z[i]) / (z[i + 1] - z[i]);
+  const flood = 3.2 * s.k / 1.53 / Math.sqrt(s.rhoV);
+  const churned = through > A * flood ? 1 - A * flood / through : 0;
+  const blend = (v: number): number => v + churned * (bulk - v);
+  const p = finishProfile(H, level, heights, lo.map(blend), hi.map(blend));
+  const held = p.I[p.I.length - 1];
+  if (!(Math.abs(held - mean) <= 1e-6 * H)) {
+    throw new Error(`[PhaseProfile] ${node.id}: the void profile holds ${held * A} m3 of vapour, the node ` +
+      `${gas} m3 (level ${level} of ${H} m, froth alone ${IL * A}, spray alone ${IV * A}).`);
+  }
+  return p;
+}
+
+/**
+ * The profile in three layers, for drawing: up to `liquid`, on to `froth` (the
+ * two-phase level), and above it, as fractions of the height, with the mean
+ * void of each. The lower two are divided where that shows the profile best.
+ */
+export function profileLayers(p: VoidProfile): {
+  liquid: number; froth: number; liquidVoid: number; frothVoid: number; spaceVoid: number;
+} {
+  const H = p.height, out = { I: 0, J: 0 };
+  const I = (z: number): number => { integrals(p, z, out); return out.I; };
+  const meanVoid = (a: number, b: number): number | undefined => b - a > 1e-9 * H ? (I(b) - I(a)) / (b - a) : undefined;
+  let split = p.level, best = 0;
+  if (Number.isFinite(p.clearTo) && p.clearTo < p.level) split = p.clearTo;
+  else if (p.level > 0) {
+    for (const z of p.z1) {
+      if (z >= p.level) break;
+      const a = meanVoid(0, z), b = meanVoid(z, p.level);
+      if (a === undefined || b === undefined) continue;
+      const gain = z * (p.level - z) * (b - a) * (b - a);   // variance explained
+      if (gain > best) { best = gain; split = z; }
+    }
+  }
+  return {
+    liquid: split / H, froth: p.level / H,
+    liquidVoid: meanVoid(0, split) ?? 0,
+    frothVoid: meanVoid(split, p.level) ?? 0,
+    spaceVoid: meanVoid(p.level, H) ?? 1,
+  };
+}
+
+/** How far the phases stand apart: 1 with a sharp surface between clear water
+ *  and dry steam, 0 for one mixture throughout. For readouts. */
+export function profileSeparation(p: VoidProfile): number {
+  const H = p.height, bulk = p.I[p.I.length - 1] / H;
+  if (!(bulk > 0 && bulk < 1)) return 1;
+  let sq = 0;
+  for (let i = 0; i < p.a0.length; i++) {
+    const a = p.a0[i], b = p.a1[i];
+    sq += (a * a + a * b + b * b) / 3 * (p.z1[i] - p.z0[i]);
+  }
+  return (sq / H - bulk * bulk) / (bulk * (1 - bulk));
+}

@@ -18,7 +18,7 @@
  * With no simulation (construction mode) the component's own display fluid
  * and temperatures are used, as the 2.5D view does then.
  */
-import type { BuildingComponent, Fluid, HeatExchangerComponent, PlantComponent, PlantState, ReactorVesselComponent } from '../../types';
+import type { BuildingComponent, Fluid, HeatExchangerComponent, PhaseLayers, PlantComponent, PlantState, ReactorVesselComponent } from '../../types';
 import type { SimulationState, FlowConnection, FlowNode } from '../../simulation';
 import { getFluidColor, getFuelColor, getFuelSurfaceColor, getNcgVisualization, getTwoPhaseColors, rgbToString, COLORS, RGB } from '../colors';
 import { hotRunBody, incandescentIntensity, parseColor } from '../incandescence';
@@ -209,16 +209,17 @@ function designLevel(c: PlantComponent, nodeId: string, fluid: Fluid): number {
  * renderNcgOverlay): liquid and vapour by void fraction, the vapour space by
  * partial pressure. Null for a single fluid, or for plain air, which is
  * drawn as one colour. `spaceOnly`: the vapour space alone (the liquid is
- * drawn as a level).
+ * drawn as a level). `voidFraction`: the void of the layer being drawn, where
+ * that is not the fluid's own mean.
  */
-export function fluidMixture(fluid: Fluid, spaceOnly: boolean): Array<{ color: RGB; fraction: number }> | null {
+export function fluidMixture(fluid: Fluid, spaceOnly: boolean, voidFraction?: number): Array<{ color: RGB; fraction: number }> | null {
   const parts: Array<{ color: RGB; fraction: number }> = [];
   let space = 1;
   let steam = STEAM_COLOR;
   if (fluid.phase === 'liquid' && !spaceOnly) return null;
   if (fluid.phase === 'two-phase' && !spaceOnly) {
     const two = getTwoPhaseColors(fluid);
-    space = two.quality;   // a volume fraction
+    space = voidFraction ?? two.quality;   // a volume fraction
     steam = two.vapor;
     parts.push({ color: two.liquid, fraction: 1 - space });
   }
@@ -275,6 +276,7 @@ export function partColors(model: Scene3DModel, plantState: PlantState, simState
       let fluid: Fluid | undefined;
       let level: number | undefined;   // clear liquid up to here
       let top: number | undefined;     // and froth on it up to here: the two-phase level
+      let layers: PhaseLayers | undefined;
       // A once-through boiler's lengths, kept on the component by main.ts (syncOtsgTubeSections) for every view
       const section = simState && src.tubes ? (comp as HeatExchangerComponent | undefined)?.tubeSections?.[src.tubes.bundle] : undefined;
       if (simState) {
@@ -282,7 +284,7 @@ export function partColors(model: Scene3DModel, plantState: PlantState, simState
         if (!node) { warnMissing(`node:${src.nodeId}`, `part ${part.id}: no flow node '${src.nodeId}'`); continue; }
         fluid = nodeFluid(node);
         if (section && src.tubes!.end) fluid = endFluid(section, src.tubes!.end);
-        if (part.showsLevel) ({ liquid: level, froth: top } = nodePhaseLayers(node));
+        if (part.showsLevel) ({ liquid: level, froth: top } = layers = nodePhaseLayers(node));
       } else {
         fluid = comp ? displayFluid(comp, src.nodeId) : undefined;
         if (!fluid) continue;
@@ -309,7 +311,9 @@ export function partColors(model: Scene3DModel, plantState: PlantState, simState
         ? toPartColor(css, 0)
         : toPartColor(hotRunBody(css, COLORS.steel, T), incandescentIntensity(T));
       if (level === undefined || level < 1) {
-        addMix(color, fluidMixture(fluid, top !== undefined && top > 0), T === undefined ? undefined : own => hotRunBody(own, COLORS.steel, T));
+        // Spray in the space over the level specks it (under half a percent there is nothing to see)
+        const spray = layers !== undefined && (layers.spaceVoid ?? 1) < 0.995;
+        addMix(color, fluidMixture(fluid, !spray && top !== undefined && top > 0, spray ? layers!.spaceVoid : undefined), T === undefined ? undefined : own => hotRunBody(own, COLORS.steel, T));
       }
       if (section && !src.tubes!.end) {
         const own = T === undefined ? undefined : (c: string) => hotRunBody(c, COLORS.steel, T);
@@ -330,11 +334,18 @@ export function partColors(model: Scene3DModel, plantState: PlantState, simState
       if (level !== undefined && level > 0 && level < 1) {
         const liq = parseColor(liquidCss());
         color.liquid = { fraction: level, r: liq.r / 255, g: liq.g / 255, b: liq.b / 255 };
+        const down = layers?.liquidVoid ?? 0;
+        if (down > 0.005) {
+          const own = toPartColor(liquidCss(), 0);
+          addMix(own, fluidMixture(fluid, false, down));
+          color.liquid = { fraction: level, vapour: down, r: own.r, g: own.g, b: own.b, mix: own.mix };
+        }
       }
       if (level !== undefined && top! > level) {
         const froth = toPartColor(getFluidColor(fluid), 0);
-        addMix(froth, fluidMixture(fluid, false));
-        color.froth = { from: level, to: top!, vapour: getTwoPhaseColors(fluid).quality, r: froth.r, g: froth.g, b: froth.b, mix: froth.mix };
+        const vapour = layers?.frothVoid ?? getTwoPhaseColors(fluid).quality;
+        addMix(froth, fluidMixture(fluid, false, vapour));
+        color.froth = { from: level, to: top!, vapour, r: froth.r, g: froth.g, b: froth.b, mix: froth.mix };
       }
       out.set(part.id, color);
       continue;

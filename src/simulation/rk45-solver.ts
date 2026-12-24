@@ -25,6 +25,7 @@ import { type GasComposition, ALL_GAS_SPECIES, emptyGasComposition, totalMass as
 import { MODEL_MIN_TEMPERATURE, modelMinPressure, minimumSpecificEnergy, distanceToSaturationLine } from './water-properties';
 import { nodeWaterSpecificEnergy } from './operators/connection-hydraulics';
 import { exchangeLegs } from './operators/exchange-flow';
+import { updatePhaseTraffic } from './operators/phase-traffic';
 
 /**
  * Internal energy (J) of a node's non-condensible gas at the coldest
@@ -2442,6 +2443,9 @@ export class RK45Solver {
 
   private applyPostAcceptConstraints(state: SimulationState, dt: number): SimulationState {
     let result = state;
+    // The accepted step's own flows and rates set where the phases stand for
+    // the next one. Runs on every path that accepts a step, replay included.
+    updatePhaseTraffic(result, this.lastAcceptedFlowRates, dt);
     for (const op of this.constraintOperators) {
       if (!op.postAcceptOnly) continue;
       const t0 = performance.now();

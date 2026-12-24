@@ -395,6 +395,25 @@ export interface OtsgSteamProfile {
   v: number[];
 }
 
+/**
+ * Water, steam and gas crossing a node's boundary, followed over the time the
+ * phases take to cross the node (operators/phase-traffic.ts). The record is
+ * replaced each step and never changed in place, so copies may share it.
+ */
+export interface PhaseTraffic {
+  /** One per connection end, open from `lo` to `hi` metres above the node's
+   *  floor. Rates are positive into the node. */
+  ends: Array<{
+    id: string; lo: number; hi: number;
+    liquid: number;                 // kg/s
+    steam: number;                  // kg/s
+    gas: number;                    // mol/s, non-condensible
+  }>;
+  /** Steam made inside the node by heat and flashing, kg/s; negative when it
+   *  condenses. */
+  boiling: number;
+}
+
 export interface FlowNode {
   id: string;
   label: string;
@@ -437,11 +456,14 @@ export interface FlowNode {
   // comes out of the water properties' sub-triple branch. See
   // docs/ice-vapor-region.md.)
 
-  // Phase separation factor (calculated by FlowRateOperator)
-  // 0 = fully mixed (uniform quality throughout)
-  // 1 = fully separated (pure liquid at bottom, pure vapor at top)
-  // Used by renderer to show appropriate pixelation in each zone
-  separation?: number;              // 0-1, degree of phase separation
+  // How far the phases stand apart: 1 with a sharp surface between clear
+  // water and dry steam, 0 for one mixture throughout. A readout; the draws
+  // and the views use the void profile itself (operators/phase-profile.ts).
+  separation?: number;
+  // What has been crossing this node's boundary, phase by phase, which is
+  // what its void profile is worked out from. Two-phase nodes only; absent
+  // until the first step, when the phases stand still and apart.
+  phaseTraffic?: PhaseTraffic;
 
   // CsI aerosol plated out onto this node's surfaces (mol). Deposited
   // activity stays put - it no longer rides gas transport toward the

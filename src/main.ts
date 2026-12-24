@@ -40,7 +40,6 @@ import {
   enableCalculationDebug,
   getCalculationDebugLog,
   preloadWaterProperties,
-  setSeparationDebug,
   getTurbineCondenserState,
   hxBundleCount,
   hxTubeNodeIds,
@@ -167,7 +166,6 @@ declare global {
       calculateWaterState: typeof calculateWaterState;
       enableCalculationDebug: typeof enableCalculationDebug;
       getCalculationDebugLog: typeof getCalculationDebugLog;
-      setSeparationDebug: typeof setSeparationDebug;
       getState: () => SimulationState | null;
       pause: () => void;
       resume: () => void;
@@ -6084,7 +6082,6 @@ function init() {
     calculateWaterState,
     enableCalculationDebug,
     getCalculationDebugLog,
-    setSeparationDebug,
     getState: () => gameLoop.getState(),
     pause: () => gameLoop.pause(),
     resume: () => gameLoop.resume(),
