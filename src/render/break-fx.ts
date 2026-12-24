@@ -519,6 +519,9 @@ export function collectDischarges(
     const upNode = simState.flowNodes.get(forward ? conn.fromNodeId : conn.toNodeId);
     const downNode = simState.flowNodes.get(forward ? conn.toNodeId : conn.fromNodeId);
     if (!upNode || !downNode) continue;
+    // What enters or leaves a separator does so through its many barrels, a mist
+    // the vessel round it shows in its steam; it is no jet from a nozzle
+    if (upNode.swirl || downNode.swirl) continue;
     const q = Math.abs(m);
     const up = drawCompositionAt(upNode,
       forward ? conn.fromElevation : conn.toElevation, q,
