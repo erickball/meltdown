@@ -276,9 +276,7 @@ export function classifyOtsgFlows(
     // either way - so the feed end's standing enthalpy is read whether or not
     // anything is flowing.
     const arriving = w > 0 || (atFeedEnd && st.net)
-      ? priceDrawAt(other, isTo ? conn.fromElevation : conn.toElevation, Math.abs(w),
-          isTo ? conn.fromPhaseTolerance : conn.toPhaseTolerance,
-          isTo ? conn.fromOpeningHeight : conn.toOpeningHeight)
+      ? priceDrawAt(other, conn, isTo, Math.abs(w))
       : undefined;
     if (atFeedEnd && st.net && arriving && arriving.waterShare > 0) {
       const wSub = subcooledShare(arriving.h);

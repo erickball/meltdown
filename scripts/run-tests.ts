@@ -76,6 +76,7 @@ const TESTS: TestDef[] = [
   { file: 'scripts/test-car-bundle.ts', fast: true },
   { file: 'scripts/test-jack-history-tools.ts', fast: true },
   { file: 'scripts/test-pump-line.ts', fast: true },
+  { file: 'scripts/test-pull-through.ts', fast: true },
   { file: 'scripts/test-pump-placement.ts', fast: false },
   { file: 'scripts/test-pipe-fill.ts', fast: true },
   { file: 'scripts/test-pipe-endpoints.ts', fast: true },

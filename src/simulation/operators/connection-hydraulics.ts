@@ -669,9 +669,9 @@ export function nodeVaporDensity(node: FlowNode): number {
  * What a connection draws from a node, as a composition rather than a bare
  * label. The node's vertical phase profile has three zones (clarified pool /
  * froth / clear vapor for tanks; economizer / boiling / superheat for OTSG
- * partitions); the offtake samples them either at a point (openingHeight
- * unset or 0) or averaged over its opening [elev - h/2, elev + h/2]. All
- * strips of the opening share one velocity, so zone AREA fractions weight
+ * partitions); the offtake samples them over its opening
+ * [elev - h/2, elev + h/2] (its bore where no openingHeight is stated) and as
+ * far beyond it as its flow pulls the surface (pullThroughVoid). All strips of the opening share one velocity, so zone AREA fractions weight
  * densities directly and MASS-flow weights are rho-weighted area fractions -
  * a level sweeping past a finite opening crossfades the drawn density and
  * enthalpy instead of stepping.
@@ -947,14 +947,201 @@ export function drawCompositionAt(
   openingHeight?: number,
   out?: DrawComposition,
   needRho: boolean = true,
+  flowArea: number = 0,
+  bore: number = 0,
 ): DrawComposition {
   const comp = drawZonesAt(
-    node, connectionElevation, massFlowRate, phaseTolerance, openingHeight, out, needRho);
+    node, connectionElevation, massFlowRate, phaseTolerance, openingHeight, out, needRho,
+    flowArea, bore);
   // A bundle's shell hands each nozzle the gas at ITS place on the profile.
   if (node.shellGasProfile) {
     comp.dTGas = shellDrawTemperature(node, connectionElevation) - node.fluid.temperature;
   }
   return comp;
+}
+
+/**
+ * What a connection draws from the node at one of its ends: drawCompositionAt
+ * with that end's elevation, tolerance and opening, and the nozzle's bore -
+ * without which there is no pull-through (a point has no reach). Every
+ * operator that asks what a line is carrying asks it here, so the momentum
+ * solve, the pressure closure and the transport cannot answer for different
+ * nozzles.
+ */
+export function drawAtEnd(
+  node: FlowNode, conn: FlowConnection, fromEnd: boolean, massFlowRate: number,
+  out?: DrawComposition, needRho: boolean = true,
+): DrawComposition {
+  return fromEnd
+    ? drawCompositionAt(node, conn.fromElevation, massFlowRate, conn.fromPhaseTolerance,
+      conn.fromOpeningHeight, out, needRho, conn.flowArea, conn.hydraulicDiameter)
+    : drawCompositionAt(node, conn.toElevation, massFlowRate, conn.toPhaseTolerance,
+      conn.toOpeningHeight, out, needRho, conn.flowArea, conn.hydraulicDiameter);
+}
+
+// ============================================================================
+// Pull-through: how far from its nozzle a draw reaches
+// ============================================================================
+//
+// Water leaving by a nozzle pulls the surface above it down, and once the
+// surface is within a certain depth the gas comes through with it; gas leaving
+// by a nozzle above the surface lifts water the same way. The off-take model
+// is the UK one used in RELAP5/MOD3 (Bryce, NUREG/IA-0096, 1993, after Ardron
+// & Bryce and Smoglie & Reimann). Onset depth, eqs (1)-(2):
+//
+//   h_b = K W_k^0.4 / (g rho_k drho)^0.2
+//
+// with k the CONTINUOUS phase (water for a drain, gas for a vent) and W_k its
+// own share of the flow. Gas mass fraction drawn, eqs (3)-(5), with R the
+// surface's height over the nozzle in units of h_b and
+// x0 = 1.15/(1 + sqrt(rho_f/rho_g)):
+//
+//   down:  x = x0^(2.5R)    [1 - R(1+R)/2 x0^(1-R)]^0.5     R: 0 .. 1
+//   side:  x = x0^(1 + C R) [1 - R(1+R)/2 x0^(1-R)]^0.5     R: -1 .. 1
+//   up:    x = R^(3.25 (1-R)^2)                             R: 0 .. 1
+//
+// A bottom nozzle's draw is all gas when the last of the water is gone, and
+// the water a shallow puddle gives up falls continuously to nothing with its
+// depth. That is what limits a draw from a nearly empty zone.
+//
+// The surface position is written as a function of what is drawn, not the
+// other way round: at each R the correlation gives x, x gives W_k, and W_k
+// gives h_b, so the coupling between the draw and its own onset depth is
+// solved exactly with no iteration. (Bryce, section 4: evaluated at last
+// step's phase flows instead, it "is an invitation to instability".)
+//
+// Two limits the correlations do not cover, being for a small branch on a
+// large pipe:
+//  - the surface cannot be outside the node, so h_b is limited to the room
+//    between the opening and the floor or ceiling (section 3.7);
+//  - the surface dips because the fluid speeds up into the nozzle, by
+//    rho/2 (u_n^2 - u_s^2). h_b^5 goes as that head, hence the factor
+//    (1 - (A/A_s)^2)^0.2: a nozzle as wide as its vessel pulls nothing down.
+const PULL_DOWN = 1.50, PULL_UP = 1.67, PULL_SIDE_GAS = 0.75, PULL_SIDE_LIQUID = 0.69;
+const PULL_SIDE_C_GAS = 1.09;   // surface above the nozzle; 1.00 below it
+
+/** The heights R the drawn mix is evaluated at; it is linear between them. */
+const PULL_R = [1, 0.99, 0.97, 0.94, 0.9, 0.85, 0.79, 0.72, 0.64, 0.56, 0.48, 0.4, 0.32, 0.25,
+  0.18, 0.12, 0.06, 0.02, 0,
+  -0.04, -0.1, -0.17, -0.24, -0.32, -0.41, -0.5, -0.6, -0.7, -0.8, -0.9, -0.96, -1];
+const PULL_UP_X = PULL_R.map(r => r < 0 ? Math.pow(-r, 3.25 * (1 + r) * (1 + r)) : 0);
+
+/** Integral up to height z of a void profile that is 0 below b1, 1 above b2
+ *  and zeta^(1/alphaBar - 1) across the froth between them. */
+function voidIntegral(z: number, b1: number, b2: number, alphaBar: number): number {
+  if (z <= b1) return 0;
+  const froth = (b2 - b1) * alphaBar;
+  if (z >= b2) return froth + (z - b2);
+  return alphaBar > 0 ? froth * Math.pow((z - b1) / (b2 - b1), 1 / alphaBar) : 0;
+}
+
+/** Local void of that profile at a point. */
+function voidAt(z: number, b1: number, b2: number, alphaBar: number): number {
+  if (z <= b1) return 0;
+  if (z >= b2) return 1;
+  return alphaBar > 0 ? Math.pow((z - b1) / (b2 - b1), (1 - alphaBar) / alphaBar) : 0;
+}
+
+/**
+ * Gas share by volume of what a nozzle draws from a node whose void profile
+ * is voidAt(z; b1, b2, alphaBar).
+ *
+ * For a sharp surface at height z the pull-through model gives the void drawn,
+ * v(z), falling from 1 to 0 as z rises past the nozzle. A froth or a sloshing
+ * band is a spread of surface positions whose distribution is the profile
+ * itself (there is gas at z exactly when the surface is below z), so the draw
+ * is v averaged over that spread; by parts, the profile averaged with the
+ * weight -dv/dz. With no flow the weight collapses onto the opening and this
+ * is the profile averaged over the opening's height.
+ */
+export function pullThroughVoid(
+  elev: number, H: number, plan: number, openingHeight: number,
+  flowArea: number, bore: number, massFlow: number,
+  rhoL: number, rhoV: number, b1: number, b2: number, alphaBar: number,
+): number {
+  // Which way the nozzle faces is where it is: a bore whose centre is closer
+  // to the floor than its own radius cannot be in the side wall. Between the
+  // two the nozzle is on the turn of the shell, and is part of each. A
+  // stated opening height is a tall hole in the side.
+  const r = bore / 2;
+  let wBottom = 0, wTop = 0;
+  if (!(openingHeight > 0) && r > 0) {
+    wBottom = 1 - Math.min(1, elev / r);
+    wTop = 1 - Math.min(1, (H - elev) / r);
+    const both = wBottom + wTop;
+    if (both > 1) { wBottom /= both; wTop /= both; }
+  }
+  const wSide = 1 - wBottom - wTop;
+  const half = openingHeight > 0 ? openingHeight / 2 : r;
+  const lo = Math.max(0, elev - half), hi = Math.min(H, elev + half);
+
+  // Reach per (kg/s)^0.4 with each phase as the continuous one. Several equal
+  // openings (a lumped bundle: more area than its bore accounts for) share
+  // the flow between them.
+  const drho = rhoL - rhoV;
+  const beta = flowArea / plan;
+  const contraction = beta < 1 ? Math.pow(1 - beta * beta, 0.2) : 0;
+  let reach = 0;
+  if (bore > 0 && massFlow > 0 && contraction > 0) {
+    const count = flowArea / (Math.PI * bore * bore / 4);
+    reach = contraction * Math.pow(massFlow / count, 0.4);
+  }
+  // No density difference, no stratification to respect: the draw reaches
+  // everything (the room limit below then sets it).
+  const perL = reach > 0 ? (drho > 0 ? reach / Math.pow(9.81 * rhoL * drho, 0.2) : Infinity) : 0;
+  const perV = reach > 0 ? (drho > 0 ? reach / Math.pow(9.81 * rhoV * drho, 0.2) : Infinity) : 0;
+
+  // Surface heights beyond which the draw is pure. Nearly every draw in a
+  // plant is out here, and costs no more than this.
+  const zPureLiquid = wSide * (hi + Math.min(PULL_SIDE_GAS * perL, H - hi))
+    + wBottom * Math.min(PULL_DOWN * perL, H) + wTop * H;
+  if (zPureLiquid <= b1) return 0;
+  const zPureVapor = wSide * (lo - Math.min(PULL_SIDE_LIQUID * perV, lo))
+    + wTop * (H - Math.min(PULL_UP * perV, H));
+  if (zPureVapor >= b2) return 1;
+
+  const lnX0 = Math.log(1.15 / (1 + Math.sqrt(rhoL / rhoV)));
+  const tiny = 1e-9 * H;
+  let vPrev = 0, zPrev = zPureLiquid;
+  let IPrev = voidIntegral(zPrev, b1, b2, alphaBar);
+  let sum = 0;
+  for (let i = 1; i < PULL_R.length; i++) {
+    const R = PULL_R[i];
+    const last = i === PULL_R.length - 1;
+    const bracket = Math.sqrt(1 - 0.5 * R * (1 + R) * Math.exp((1 - R) * lnX0));
+    let x = 0, z = 0;
+    if (wSide > 0) {
+      const xs = last ? 1 : Math.exp((1 + (R > 0 ? PULL_SIDE_C_GAS : 1) * R) * lnX0) * bracket;
+      const vs = xs * rhoL / (xs * rhoL + (1 - xs) * rhoV);
+      x += wSide * xs;
+      z += wSide * (hi - vs * (hi - lo) + (R > 0
+        ? R * Math.min(PULL_SIDE_GAS * perL * Math.pow(1 - xs, 0.4), H - hi)
+        : R * Math.min(PULL_SIDE_LIQUID * perV * Math.pow(xs, 0.4), lo)));
+    }
+    if (wBottom > 0) {
+      if (R > 0) {
+        const xb = Math.exp(2.5 * R * lnX0) * bracket;
+        x += wBottom * xb;
+        z += wBottom * R * Math.min(PULL_DOWN * perL * Math.pow(1 - xb, 0.4), H);
+      } else {
+        x += wBottom;
+      }
+    }
+    if (wTop > 0) {
+      const xt = PULL_UP_X[i];
+      x += wTop * xt;
+      z += wTop * (H + (R < 0 ? R * Math.min(PULL_UP * perV * Math.pow(xt, 0.4), H) : 0));
+    }
+    const v = last ? 1 : x * rhoL / (x * rhoL + (1 - x) * rhoV);
+    const I = voidIntegral(z, b1, b2, alphaBar);
+    if (v !== vPrev) {
+      const dz = zPrev - z;
+      sum += (v - vPrev) * (dz > tiny ? (IPrev - I) / dz
+        : voidAt(0.5 * (z + zPrev), b1, b2, alphaBar));
+    }
+    vPrev = v; zPrev = z; IPrev = I;
+  }
+  return sum;
 }
 
 function drawZonesAt(
@@ -965,6 +1152,8 @@ function drawZonesAt(
   openingHeight: number | undefined,
   out: DrawComposition | undefined,
   needRho: boolean,
+  flowArea: number,
+  bore: number,
 ): DrawComposition {
   // Hot-path notes: callers that consume the result within their own loop
   // iteration pass a reusable `out` scratch (the rate operator prices every
@@ -1047,74 +1236,26 @@ function drawZonesAt(
   }
   const fMixture = Math.max(0, 1 - fLiquid - fVapor);
 
-  // Pure draws skip straight to the label - if the zone can supply the
-  // flow. A zone that would be drained more than ten times a second (or
-  // that holds nothing) cannot be what is flowing: the draw is the mixture.
-  // This is decided HERE, where the momentum solve and the transport both
-  // read it, so the line is priced at the density of what actually moves.
-  // (It used to be applied to the transport alone, after the momentum solve
-  // had priced the line as gas: a primed casing with a millimetre of air at
-  // its top pushed a few kg/s of "gas" up a line that was carrying water.)
-  if (fMixture === 0 && fVapor === 0) {
-    return zoneCanSupply(node, 'liquid', massFlowRate)
-      ? fillPure(node, 'liquid', out, needRho)
-      : fillComp(out, 'mixture', 0, 1, 0, 0, 1, 0, needRho ? nodeBulkDensity(node) : 0);
-  }
-  if (fMixture === 0 && fLiquid === 0) {
-    return zoneCanSupply(node, 'vapor', massFlowRate)
-      ? fillPure(node, 'vapor', out, needRho)
-      : fillComp(out, 'mixture', 0, 1, 0, 0, 1, 0, needRho ? nodeBulkDensity(node) : 0);
-  }
-
-  // Tank froth: void fraction ramps across the physical froth span
-  // [zL, zV] as alpha(zeta) = zeta^n with n = 1/alphaBar - 1 - zero at the
-  // pool boundary, one at the clear-vapor boundary, and integrating exactly
-  // to the froth's mean void alphaBar. A froth draw is therefore a
-  // liquid/vapor PAIR of streams split by the local (or opening-averaged)
-  // void, not a flat bulk sample: the drawn density and enthalpy vary
-  // continuously with elevation through the whole node, and the froth's
-  // weight lands on the liquid/vapor prices whose endpoint draws it
-  // matches at the zone boundaries.
-  // The ramp spans the LABEL boundaries [b1, b2] - the physical froth
-  // padded by the interface smear - so a settled tank's tolerance band
-  // reads as the wave-averaged crossfade it represents, and the profile
-  // meets the pure zones exactly where the labels switch. (tol = 0 with a
-  // sharp interface leaves a genuine step: that is what declaring zero
-  // tolerance means.)
-  let alphaAp: number;
-  const span = b2 - b1;
-  if (span > 0) {
-    const sLo = Math.max(lo, Math.min(hi, b1));
-    const sHi = Math.min(hi, Math.max(lo, b2));
-    let zetaA: number, zetaB: number;
-    if (hi - lo > 0 && sHi > sLo) {
-      zetaA = (sLo - b1) / span;
-      zetaB = (sHi - b1) / span;
-    } else {
-      zetaA = zetaB = Math.max(0, Math.min(1, (elev - b1) / span));
-    }
-    if (alphaBar <= 0) alphaAp = 0;
-    else if (alphaBar >= 1) alphaAp = 1;
-    else if (zetaB > zetaA) {
-      // Mean of zeta^n over [zetaA, zetaB]: alphaBar (zetaB^(1/alphaBar) -
-      // zetaA^(1/alphaBar)) / (zetaB - zetaA)  [n + 1 = 1/alphaBar]
-      const inv = 1 / alphaBar;
-      alphaAp = alphaBar * (Math.pow(zetaB, inv) - Math.pow(zetaA, inv)) / (zetaB - zetaA);
-    } else {
-      alphaAp = Math.pow(zetaA, (1 - alphaBar) / alphaBar);
-    }
-  } else {
-    alphaAp = elev > b1 ? 1 : 0;
-  }
-
+  // What the nozzle draws is the profile over as much of the node's height as
+  // its flow reaches (pullThroughVoid). The fractions above stay what they
+  // say - the opening's own area in each zone - while the mass weights and
+  // the density are those of the stream.
   const rhoL = nodeLiquidDensity(node);
   const rhoV = nodeVaporDensity(node);
-  const rhoFroth = alphaAp * rhoV + (1 - alphaAp) * rhoL;
-  const rho = fLiquid * rhoL + fMixture * rhoFroth + fVapor * rhoV;
-  const wLiquid = (fLiquid * rhoL + fMixture * (1 - alphaAp) * rhoL) / rho;
-  const wVapor = Math.max(0, 1 - wLiquid);
-  const phase = fMixture > 0 ? 'mixture' : (fVapor > 0 && fLiquid > 0 ? 'mixture' : (fVapor > 0 ? 'vapor' : 'liquid'));
-  return fillComp(out, phase, fLiquid, fMixture, fVapor, wLiquid, 0, wVapor, rho);
+  const plan = nodeHeight > 0 ? node.volume / nodeHeight : Infinity;
+  const v = pullThroughVoid(
+    elev, nodeHeight, plan, a, flowArea, bore, Math.abs(massFlowRate),
+    rhoL, rhoV, b1, b2, alphaBar);
+  if (!(v >= -1e-9 && v <= 1 + 1e-9)) {
+    throw new Error(`[Draw] ${node.id}: a nozzle at ${elev} m of ${nodeHeight} m drawing ` +
+      `${massFlowRate} kg/s came out ${v} gas by volume (liquid ${rhoL}, vapour ${rhoV} kg/m3, ` +
+      `zones ${b1} / ${b2} m, mean void ${alphaBar}, bore ${bore} m, area ${flowArea} m2).`);
+  }
+  if (v <= 0) return fillPure(node, 'liquid', out, needRho);
+  if (v >= 1) return fillPure(node, 'vapor', out, needRho);
+  const rho = v * rhoV + (1 - v) * rhoL;
+  const wVapor = v * rhoV / rho;
+  return fillComp(out, 'mixture', fLiquid, fMixture, fVapor, 1 - wVapor, 0, wVapor, rho);
 }
 
 function fillComp(
@@ -1132,23 +1273,6 @@ function fillComp(
   out.hZone = undefined;
   out.dTGas = undefined;
   return out;
-}
-
-/**
- * Whether a two-phase node's zone holds enough to be what a flow of this
- * size is made of. The vapour zone is the steam AND any gas sharing the
- * space; the liquid zone is the liquid. A last-resort backstop rather than
- * a physical model (a real zone can drain fast, and boiling or flashing
- * replenishes it through the energy books): the limit is ten times the
- * zone's mass per second, and an empty zone supplies nothing.
- */
-function zoneCanSupply(node: FlowNode, zone: 'liquid' | 'vapor', massFlowRate: number): boolean {
-  const quality = Math.max(0, Math.min(1, node.fluid.quality ?? 0));
-  const zoneMass = zone === 'vapor'
-    ? node.fluid.mass * quality + (node.fluid.ncg ? ncgTotalMass(node.fluid.ncg) : 0)
-    : node.fluid.mass * (1 - quality);
-  const maxDrainRate = 10; // per second
-  return zoneMass >= 1e-6 && Math.abs(massFlowRate) <= maxDrainRate * zoneMass;
 }
 
 function fillPure(
@@ -1180,10 +1304,10 @@ function fillPure(
  * each smooth piece of the profile, so the result is continuous in the
  * limits). A point opening is the same thing with nothing to integrate.
  *
- * No zoneCanSupply backstop here: what a section can supply is the
+ * No pull-through here: that needs a free surface over a nozzle, and a tube
+ * has sections in series instead. What a section can supply is the
  * partition's business (the economizer ledger debits what leaves it, the
- * other two are re-solved from the node's totals), and the backstop's
- * mixture fallback was the node BULK - a state no point of the tube is in.
+ * other two are re-solved from the node's totals).
  */
 function otsgProfileDraw(
   node: FlowNode, elev: number, height: number, openingHeight: number,
@@ -1844,15 +1968,10 @@ export function computeConnectionHydraulics(
   // moving. Bulk density includes NCG mass (a helium loop is all NCG).
   const upstreamNode = currentFlow >= 0 ? fromNode : toNode;
   const downstreamNode = currentFlow >= 0 ? toNode : fromNode;
-  const upstreamElevation = currentFlow >= 0 ? conn.fromElevation : conn.toElevation;
-  const upstreamPhaseTolerance = currentFlow >= 0 ? conn.fromPhaseTolerance : conn.toPhaseTolerance;
-
-  const upstreamOpeningHeight = currentFlow >= 0 ? conn.fromOpeningHeight : conn.toOpeningHeight;
 
   // What is flowing, from the shared draw composition (density crossfades
   // over a finite opening instead of stepping at the zone boundaries).
-  const drawComp = drawCompositionAt(
-    upstreamNode, upstreamElevation, currentFlow, upstreamPhaseTolerance, upstreamOpeningHeight);
+  const drawComp = drawAtEnd(upstreamNode, conn, currentFlow >= 0, currentFlow);
   const flowPhase = drawComp.phase;
   const rho_flow = drawComp.rho;
 
@@ -1909,8 +2028,8 @@ export function computeConnectionHydraulics(
       // down to 0.03 bar, let the sea in at 466 kg/s and burst on the slam.)
       // Priced at the discharge nozzle even for momentary reverse flow: the
       // head is the pump's, not whatever leaks back through it.
-      const pumpDraw = currentFlow >= 0 && pumpFlow === currentFlow ? drawComp : drawCompositionAt(
-        pumpNode, conn.fromElevation, Math.abs(pumpFlow), conn.fromPhaseTolerance, conn.fromOpeningHeight);
+      const pumpDraw = currentFlow >= 0 && pumpFlow === currentFlow ? drawComp
+        : drawAtEnd(pumpNode, conn, true, Math.abs(pumpFlow));
       const pumpRho = pumpDraw.rho;
 
       // Head from the pump curve: falls off with flow, zero at runout - and
@@ -1955,10 +2074,7 @@ export function computeConnectionHydraulics(
   let stagnant = false;
   {
     const otherNode = currentFlow >= 0 ? toNode : fromNode;
-    const otherElevation = currentFlow >= 0 ? conn.toElevation : conn.fromElevation;
-    const otherTolerance = currentFlow >= 0 ? conn.toPhaseTolerance : conn.fromPhaseTolerance;
-    const otherOpening = currentFlow >= 0 ? conn.toOpeningHeight : conn.fromOpeningHeight;
-    const otherDraw = drawCompositionAt(otherNode, otherElevation, -currentFlow, otherTolerance, otherOpening, undefined, true);
+    const otherDraw = drawAtEnd(otherNode, conn, currentFlow < 0, -currentFlow);
     const gravityOther = -otherDraw.rho * g * dz;
     // Driving terms with each end's own fluid in the line
     const drivingHere = dP_pressure + dP_gravity + dP_pump;

@@ -25,7 +25,7 @@ import { SimulationState, FlowNode } from '../types';
 import { RateOperator, ConstraintOperator, StateRates, createZeroRates } from '../rk45-solver';
 import { cloneSimulationState } from '../solver';
 import { TerrainModel, cellAt, surfaceAtVolume, volumeAtSurface, wettedArea, DEFAULT_INFILTRATION } from '../terrain';
-import { drawCompositionAt, nodeLiquidDensity } from './connection-hydraulics';
+import { drawAtEnd, nodeLiquidDensity } from './connection-hydraulics';
 
 /** A water body's surface: a level, or a ramp from one level to another over a scenario event. */
 export interface WaterBodyState {
@@ -117,19 +117,14 @@ export class SurfaceWaterRateOperator implements RateOperator {
       if (!from || !to) continue;
       let source: FlowNode | undefined;
       let mdot = 0;
-      let elevation: number | undefined;
-      let tolerance: number | undefined;
-      let opening: number | undefined;
       if (to.isBoundary && !from.isBoundary && conn.massFlowRate > 0) {
         source = from; mdot = conn.massFlowRate;
-        elevation = conn.fromElevation; tolerance = conn.fromPhaseTolerance; opening = conn.fromOpeningHeight;
       } else if (from.isBoundary && !to.isBoundary && conn.massFlowRate < 0) {
         source = to; mdot = -conn.massFlowRate;
-        elevation = conn.toElevation; tolerance = conn.toPhaseTolerance; opening = conn.toOpeningHeight;
       }
       if (!source || !source.position || mdot <= 0) continue;
       // Mass share of the draw that is liquid (vapor rises away)
-      const draw = drawCompositionAt(source, elevation, conn.massFlowRate, tolerance, opening, undefined, false);
+      const draw = drawAtEnd(source, conn, source === from, conn.massFlowRate, undefined, false);
       const liquidShare = draw.wLiquid + draw.wMixture * (1 - Math.max(0, Math.min(1, source.fluid.quality ?? 0)));
       if (liquidShare <= 0) continue;
       const cell = cellAt(model.spec, source.position);

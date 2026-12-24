@@ -954,19 +954,17 @@ export interface FlowConnection {
   fromElevation?: number;           // m - height of connection at from node
   toElevation?: number;             // m - height of connection at to node
 
-  // Phase drawing tolerance for two-phase nodes (meters)
-  // Controls the tolerance zone around the liquid-vapor interface.
-  // A connection within this distance of the interface draws mixture.
-  // Set to 0 for connections at the very bottom or top of a vessel that should
-  // always draw pure liquid or vapor regardless of calculated interface position.
-  // If not specified, uses default tolerance based on separation factor.
+  // Interface smear for two-phase nodes (meters): waves and slosh blur the
+  // phase boundaries by this much either way (default 0.1). 0 = a still, sharp
+  // surface. It does not promise a pure draw: a nozzle near the surface pulls
+  // the other phase through whatever this says (pullThroughVoid).
   fromPhaseTolerance?: number;      // m - tolerance at fromNode connection
   toPhaseTolerance?: number;        // m - tolerance at toNode connection
 
   // Vertical extent of the offtake opening (m). A draw samples the node's
   // phase profile averaged over [elevation - h/2, elevation + h/2] instead
   // of at a point, so a level sweeping past a finite opening crossfades the
-  // drawn density/enthalpy instead of stepping. Unset or 0 = point sample.
+  // drawn density/enthalpy instead of stepping. Unset or 0 = the bore.
   fromOpeningHeight?: number;       // m - opening height at fromNode
   toOpeningHeight?: number;         // m - opening height at toNode
 
