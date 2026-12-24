@@ -67,6 +67,7 @@ import * as Water from './water-properties';
 import { PlantState, PlantComponent, Connection, AmbientSettings, ReactorVesselComponent, CoreBarrelComponent, RadiantSurface,
   PumpComponent, ValveComponent, pumpMotorElevation, pumpVisualHeight, valveVisualHeight } from '../types';
 import { describeControllerSignal } from './operators/control-system';
+import { reactorVolumes, barrelHeightFromGaps } from '../reactor-geometry';
 import { hxBundleCount, hxTubeNodeId, hxTubeMetalId, hxBundleIndexFromPortId,
   hxTubeLength, hxTubeInnerDiameter, helicalTubeBank, tubeBankMinFlowArea,
   hxTubeVolumes, hxShellDiameter, hxBundleHeight, hxShellSideVolume, hxMigrateTubeCount,
@@ -953,8 +954,11 @@ export function createSimulationFromPlant(plantStateIn: PlantState): SimulationS
     // single room with an empty suffix for the undivided case, so the node
     // keeps the bare component id it always had.
     const rooms = component.type === 'building' ? buildingRoomsOf(component) : [undefined];
+    const barrel = component.type === 'reactorVessel' && component.coreBarrelId
+      ? plantState.components.get(component.coreBarrelId) as CoreBarrelComponent | undefined
+      : undefined;
     const flowNodes = rooms
-      .map(room => createFlowNodeFromComponent(component, room))
+      .map(room => createFlowNodeFromComponent(component, room, barrel))
       .filter((n): n is FlowNode => n !== null);
     for (const flowNode of flowNodes) {
       flowNode.position = { x: component.position.x, y: component.position.y };
@@ -2538,10 +2542,14 @@ function containerNodeIdFor(
  * own slice of the building rather than the whole envelope. Passing none is
  * the same as passing the single room an undivided building has, so every
  * other component type ignores it.
+ *
+ * `coreBarrel` is for reactor vessels: the barrel standing in this one, which
+ * is what the vessel's own node does not contain.
  */
 function createFlowNodeFromComponent(
   component: PlantComponent,
-  room?: BuildingRoom
+  room?: BuildingRoom,
+  coreBarrel?: CoreBarrelComponent
 ): FlowNode | null {
   const elevation = absoluteBase(component);
 
@@ -2997,13 +3005,15 @@ function createFlowNodeFromComponent(
       // Reactor vessel IS the downcomer region - creates its own flow node
       const rv = component as ReactorVesselComponent;
 
-      // Use stored volume from construction manager (includes dome geometry)
-      // Fallback to simplified calculation if not available
+      // The vessel's stored volume if it has one (a design that fills part of
+      // the space with something else states it), otherwise everything inside
+      // the vessel that is not inside the barrel: the ring, the lower plenum
+      // and the space over the core. (This used to be the ring alone, on a
+      // node still as tall as the whole vessel - a fifth of a BWR's water.)
       const vesselInnerRadius = rv.innerDiameter / 2;
-      const barrelOuterRadius = rv.barrelDiameter / 2 + rv.barrelThickness;
-      const effectiveHeight = rv.height - rv.barrelBottomGap - rv.barrelTopGap;
-      const calculatedVolume = Math.PI * (vesselInnerRadius * vesselInnerRadius - barrelOuterRadius * barrelOuterRadius) * effectiveHeight;
-      const downcomerVolume = (rv as any).volume !== undefined ? (rv as any).volume : calculatedVolume;
+      const { outside, barrelOuterRadius } =
+        reactorVolumes(rv, coreBarrel ? coreBarrel.height : barrelHeightFromGaps(rv));
+      const downcomerVolume: number = (rv as any).volume !== undefined ? (rv as any).volume : outside;
 
       // Use fillLevel to determine the liquid/vapor split
       const fillLevel = rv.fillLevel !== undefined ? rv.fillLevel : 1.0;
@@ -3039,7 +3049,7 @@ function createFlowNodeFromComponent(
         label: component.label || 'Reactor Vessel (Downcomer)',
         fluid,
         volume: downcomerVolume,
-        hydraulicDiameter: rv.innerDiameter - rv.barrelDiameter - 2 * rv.barrelThickness, // Annular gap
+        hydraulicDiameter: 2 * (vesselInnerRadius - barrelOuterRadius), // Annular gap
         flowArea: Math.PI * (vesselInnerRadius * vesselInnerRadius - barrelOuterRadius * barrelOuterRadius),
         height: rv.height,
         elevation,
