@@ -29,8 +29,8 @@
  * barrel: anything with `wall`) would read as two sheets with a gap at the
  * cut, so its two cut faces are real geometry - the wall's section, turned
  * about the axis each frame to lie on the wedge's two faces; so are a slab's
- * (`solid`: a building's floors and roof). An open shell or slab casts no
- * shadow (a roof would black out what stands under it). The pieces of a
+ * (`solid`: a building's floors and roof). The sun sees every shell closed
+ * (sunshade.ts). The pieces of a
  * ring (`cutawayWhole`) are hidden whole instead while their centre is in
  * the wedge. Picking ignores a hit in a shell's wedge.
  *
@@ -62,12 +62,15 @@
  * Where it is too fine for the screen it fades to its own average, and
  * fuel-assembly outlines, drawn at least a pixel wide, take over.
  *
- * LIGHT. One sun, which casts the shadows, and the sky: a small picture of
+ * LIGHT. One sun, which casts the shadows (sunshade.ts says where), and the sky: a small picture of
  * our own sky and ground (skyLight) lights every surface from all round and
  * is what bare metal reflects. Metal parts are drawn as metal only where
  * they show their own surface (a shell's outside, a motor); a surface
  * painted in its fluid's colour stays matt, so the colour reads as the
  * legend's. picture.ts adds contact shading and puts the result on screen.
+ *
+ * CONCRETE carries the marks of its casting: form panels, tie holes,
+ * blotches, rain streaks (concrete.ts). The ground is sand (sand.ts).
  *
  * DEPTH. A site runs to a ground ring thousands of metres out while a valve
  * can be inspected from a metre away, so the renderer uses a logarithmic
@@ -94,10 +97,14 @@
  * wheel or move arrives that shows no button is down after all.
  */
 import * as THREE from 'three';
+import { zoomStep } from './zoom';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { Picture } from './picture';
 import { ductGeometry, installPathShader, tubeGeometry } from './pipework';
+import { installConcrete } from './concrete';
+import { installSand } from './sand';
+import { SunShade, castOutdoorsOnly, installSunShade, roomsOf } from './sunshade';
 import { MAX_SPECKS, SPECK_GLSL, SpeckUniforms, setSpecks, speckUniforms, writeMix } from './specks';
 import type {
   BoxPart, CylinderPart, Fill3D, Ground3D, GroundHole3D, Material3D, Part3D, PartColor, Scene3DModel,
@@ -200,8 +207,10 @@ const WHEEL_LINE_PX = 16;
 const PINCH_GAIN = 10;
 /** The point under the cursor is kept for a wheel gesture while the cursor moves under this (px). */
 const WHEEL_ANCHOR_SLOP_PX = 3;
-/** A point under the cursor further than this many orbit radii from the eye (the far ground) is not zoomed toward: the target is. */
-const WHEEL_ANCHOR_MAX_RADII = 8;
+/** Zooming in stops this far from the surface zoomed toward (m): nearer, a notch is millimetres, and backing off again takes as many. */
+const ZOOM_NEAREST = 0.25;
+/** With nothing at all under the cursor or in the middle of the view, a zoom step is measured from at least this share of the plant's radius. */
+const ZOOM_REACH_IN_SKY = 0.1;
 
 /** Cutaway wedge width when nothing has set it (degrees). */
 export const DEFAULT_CUTAWAY_DEG = 110;
@@ -226,6 +235,13 @@ const CUT_EYE_SETBACK = 1;
 const CUT_FACE_SHADE = 0.8;
 /** Opacity of the liquid surface inside a shell that shows a level. */
 const LIQUID_SURFACE_OPACITY = 0.45;
+/**
+ * A liquid surface is kept this far (m) off the floor and the roof of what
+ * holds it: a film of water on a containment floor would otherwise lie in the
+ * plane of the ground and flicker with it. In a small shell, a hundredth of
+ * its height.
+ */
+const LEVEL_CLEARANCE = 0.02;
 /** Outline points of a liquid surface's curved edges. */
 const LIQUID_ARC_STEPS = 12;
 /** Arrow key -> pan direction: x screen-right, y away from the camera. */
@@ -749,15 +765,19 @@ function terrainMesh(spec: TerrainSpec, reach: number): THREE.Mesh {
   if (heights.length !== cols * rows) {
     throw new Error(`View3D: terrain has ${heights.length} heights for ${cols} x ${rows} cells`);
   }
-  // Vertices at the cell centres plus a ring carried far out at the edge heights (terrain-3d.ts's mesh)
-  const lineOf = (o: number, n: number) => {
-    const out = [o - reach];
-    for (let k = 0; k < n; k++) out.push(o + k * cellSize);
-    out.push(o + (n - 1) * cellSize + reach);
-    return out;
-  };
+  // Vertices at the cell centres, plus rings carried far out at the edge
+  // heights (terrain-3d.ts's mesh has one). Each ring is wider than the last
+  // by the same factor: one ring kilometres wide would show stripes, as one
+  // flat quad does (buildGround)
+  const RINGS = 24;
+  const out = Array.from({ length: RINGS }, (_, k) => cellSize * (reach / cellSize) ** (k / (RINGS - 1)));
+  const lineOf = (o: number, n: number) => [
+    ...out.map(d => o - d).reverse(),
+    ...Array.from({ length: n }, (_, k) => o + k * cellSize),
+    ...out.map(d => o + (n - 1) * cellSize + d),
+  ];
   const xs = lineOf(origin.x, cols), ys = lineOf(origin.y, rows);
-  const nx = cols + 2, ny = rows + 2;
+  const nx = xs.length, ny = ys.length;
   let hMin = Infinity, hMax = -Infinity;
   for (const h of heights) { if (h < hMin) hMin = h; if (h > hMax) hMax = h; }
   const span = Math.max(1, hMax - hMin);
@@ -765,9 +785,9 @@ function terrainMesh(spec: TerrainSpec, reach: number): THREE.Mesh {
   const colours: number[] = [];
   const c = new THREE.Color();
   for (let j = 0; j < ny; j++) {
-    const cj = Math.max(0, Math.min(rows - 1, j - 1));
+    const cj = Math.max(0, Math.min(rows - 1, j - RINGS));
     for (let i = 0; i < nx; i++) {
-      const ci = Math.max(0, Math.min(cols - 1, i - 1));
+      const ci = Math.max(0, Math.min(cols - 1, i - RINGS));
       const h = heights[cj * cols + ci];
       positions.push(xs[i], h, -ys[j]);
       // terrain-3d.ts groundColour's height tint (valley green to hilltop tan) over sand; the light does the slope shading
@@ -842,7 +862,9 @@ interface PartRecord {
    * (shader uniforms), the part's height span, and the liquid surface laid
    * across its inside (absent for shapes with no plain section).
    */
-  level?: { uniforms: LevelUniforms; minY: number; maxY: number; surface?: LiquidSurface };
+  level?: { uniforms: LevelUniforms; minY: number; maxY: number;
+    /** On the clear liquid, and on the froth over it. */
+    surfaces?: { liquid: LiquidSurface; froth: LiquidSurface } };
   cut?: CutRecord;
   specks?: SpeckUniforms;
   bundle?: BundleUniforms;
@@ -850,7 +872,33 @@ interface PartRecord {
   shownSpeed?: number;
 }
 
-interface LevelUniforms { uLevelY: { value: number }; uLiquid: { value: THREE.Color } }
+interface LevelUniforms { uLevelY: { value: number }; uLiquid: { value: THREE.Color };
+  /** Froth from the liquid's top up to here, and what it is a mixture of. */
+  uFrothY: { value: number }; uFroth: { value: THREE.Color }; uFrothSpeck: { value: THREE.Vector4[] }; uFrothSpecks: { value: number } }
+
+function levelUniforms(): LevelUniforms {
+  return { uLevelY: { value: NO_LEVEL }, uLiquid: { value: new THREE.Color() }, uFrothY: { value: NO_LEVEL }, uFroth: { value: new THREE.Color() },
+    uFrothSpeck: { value: Array.from({ length: MAX_SPECKS }, () => new THREE.Vector4()) }, uFrothSpecks: { value: 0 } };
+}
+
+/** The colour of a mixture held in uniforms `list` (`count` of them; none: `plain`) at `world`. */
+const mixGlsl = (list: string, count: string, plain: string) => `
+  if (${count} < 1) return ${plain};
+  vec2 pick = speckPick(world);
+  vec3 c = ${list}[0].rgb;
+  for (int i = 1; i < ${MAX_SPECKS}; i++) if (i < ${count} && pick.x >= ${list}[i - 1].w) c = ${list}[i].rgb;
+  return mix(c, ${plain}, pick.y);`;
+
+/** What stands at a height in a shell showing a level: liquid, froth on it, else what is above them. */
+const LEVEL_GLSL = `
+uniform float uLevelY; uniform vec3 uLiquid;
+uniform float uFrothY; uniform vec3 uFroth; uniform vec4 uFrothSpeck[${MAX_SPECKS}]; uniform int uFrothSpecks;
+vec3 frothColor(vec3 world) {${mixGlsl('uFrothSpeck', 'uFrothSpecks', 'uFroth')}
+}
+vec3 leveled(vec3 above, vec3 world) {
+  return world.y < uLevelY ? uLiquid : world.y < uFrothY ? frothColor(world) : above;
+}
+`;
 
 /** The cutaway state shared by every cut part: the eye the wedges face and cos of the half-width (> 1: closed). */
 interface CutShared { uCutEye: { value: THREE.Vector2 }; uCutEye3: { value: THREE.Vector3 }; uCutCos: { value: number };
@@ -871,6 +919,9 @@ interface CutRecord {
 
 interface LiquidSurface { mesh: THREE.Mesh; material: THREE.MeshStandardMaterial; n: number; at: SectionAt }
 
+/** Plan circles a liquid surface is left out of: (x, z, radius) and the heights each spans. */
+interface SurfaceHoles { uHole: { value: THREE.Vector3[] }; uHoleSpan: { value: THREE.Vector2[] } }
+
 /** World height that puts the level under everything: no liquid shown. */
 const NO_LEVEL = -1e30;
 
@@ -885,9 +936,10 @@ const NO_LEVEL = -1e30;
  */
 function installPartShader(mat: THREE.MeshStandardMaterial, level: LevelUniforms | undefined,
                            cut: { shared: CutShared; axis: { value: THREE.Vector2 }; shaft?: { point: THREE.Vector3; dir: THREE.Vector3 }; shell?: { value: THREE.Color }; shellFinish?: { value: THREE.Vector2 } } | undefined,
-                           fill?: { spec: Fill3D; uniforms: FillUniforms }, specks?: SpeckUniforms, bundle?: BundleUniforms): void {
+                           fill?: { spec: Fill3D; uniforms: FillUniforms }, specks?: SpeckUniforms, bundle?: BundleUniforms, holes?: SurfaceHoles): void {
+  if (level && !specks) throw new Error('View3D: a level belongs to a part in a fluid\'s colour');
   if (bundle && !(fill && specks)) throw new Error('View3D: gaps and bands belong to a fill in a fluid\'s colour');
-  if (!level && !cut && !fill && !specks) return;
+  if (!level && !cut && !fill && !specks && !holes) return;
   const shell = cut?.shell;
   mat.onBeforeCompile = (shader) => {
     let fragDecl = 'varying vec3 vPartWorld;';
@@ -900,11 +952,6 @@ function installPartShader(mat: THREE.MeshStandardMaterial, level: LevelUniforms
       fragDecl += '\nuniform vec3 uShell;\nuniform vec2 uShellFinish;\nvarying float vPartInside;';
       vertDecl += `\nattribute float ${INSIDE_ATTR};\nvarying float vPartInside;`;
       vertMain += `\nvPartInside = ${INSIDE_ATTR};`;
-    }
-    if (level) {
-      shader.uniforms.uLevelY = level.uLevelY;
-      shader.uniforms.uLiquid = level.uLiquid;
-      fragDecl += '\nuniform float uLevelY;\nuniform vec3 uLiquid;';
     }
     if (cut?.shaft) {
       shader.uniforms.uCutEye3 = cut.shared.uCutEye3;
@@ -926,9 +973,19 @@ function installPartShader(mat: THREE.MeshStandardMaterial, level: LevelUniforms
       fragMain = '\n  vec2 cutD = vPartWorld.xz - uCutAxis;\n  vec2 cutE = uCutEye - uCutAxis;\n' +
         '  if (dot(cutD, cutE) > uCutCos * length(cutD) * length(cutE)) discard;';
     }
+    if (holes) {
+      const n = holes.uHole.value.length;
+      Object.assign(shader.uniforms, holes);
+      fragDecl += `\nuniform vec3 uHole[${n}];\nuniform vec2 uHoleSpan[${n}];`;
+      fragMain += `\n  for (int i = 0; i < ${n}; i++) if (vPartWorld.y > uHoleSpan[i].x && vPartWorld.y < uHoleSpan[i].y && distance(vPartWorld.xz, uHole[i].xy) < uHole[i].z) discard;`;
+    }
     if (specks) {
       Object.assign(shader.uniforms, specks);
       fragDecl += SPECK_GLSL;
+    }
+    if (level) {
+      Object.assign(shader.uniforms, level);
+      fragDecl += LEVEL_GLSL;
     }
     if (fill) {
       Object.assign(shader.uniforms, fill.uniforms);
@@ -947,7 +1004,7 @@ function installPartShader(mat: THREE.MeshStandardMaterial, level: LevelUniforms
     // The material's colour is the contents' (the space's); the liquid's
     // below the level. A cut shell shows them on its inside only - a thin
     // shell's back, a thick wall's inner skin - and its own wall outside
-    const paint = (bundle ? 'diffuseColor.rgb = bandColor(specked(diffuseColor.rgb, vPartWorld), vPartWorld, dot(vPartWorld - uFillO, uFillA));\n' : specks ? 'diffuseColor.rgb = specked(diffuseColor.rgb, vPartWorld);\n' : '') + (level ? 'if (vPartWorld.y < uLevelY) diffuseColor.rgb = uLiquid;' : '')
+    const paint = (bundle ? 'diffuseColor.rgb = bandColor(specked(diffuseColor.rgb, vPartWorld), vPartWorld, dot(vPartWorld - uFillO, uFillA));\n' : specks ? 'diffuseColor.rgb = specked(diffuseColor.rgb, vPartWorld);\n' : '') + (level ? 'diffuseColor.rgb = leveled(diffuseColor.rgb, vPartWorld);' : '')
       + (shell ? '\nif (gl_FrontFacing && vPartInside < 0.5) diffuseColor.rgb = uShell;' : '');
     shader.fragmentShader = shader.fragmentShader
       .replace('#include <color_fragment>', `#include <color_fragment>\n${paint}`);
@@ -972,7 +1029,7 @@ if (gl_FrontFacing && vPartInside < 0.5) { roughnessFactor = uShellFinish.x; met
     }
   };
   const fillKey = !fill ? '' : fill.spec.kind === 'rods' ? `F-rods-${fill.spec.lattice}` : `F-${fill.spec.kind}`;
-  mat.customProgramCacheKey = () => `scene3d-part-${level ? 'L' : ''}${cut ? cut.shaft ? 'X' : 'C' : ''}${shell ? 'S' : ''}${specks ? 'M' : ''}${bundle ? 'B' : ''}${fillKey}`;
+  mat.customProgramCacheKey = () => `scene3d-part-${level ? 'L' : ''}${cut ? cut.shaft ? 'X' : 'C' : ''}${shell ? 'S' : ''}${specks ? 'M' : ''}${bundle ? 'B' : ''}${holes ? `H${holes.uHole.value.length}` : ''}${fillKey}`;
 }
 
 /** The gaps between rods, tubes and pebbles are drawn this dark (a factor on the part's colour). */
@@ -1001,8 +1058,8 @@ interface BundleUniforms {
   uGapPlain: { value: THREE.Color };
   uGapSpeck: { value: THREE.Vector4[] };
   uGapSpecks: { value: number };
-  uGapLevelY: { value: number };
-  uGapLiquid: { value: THREE.Color };
+  uLevelY: LevelUniforms['uLevelY']; uLiquid: LevelUniforms['uLiquid'];
+  uFrothY: LevelUniforms['uFrothY']; uFroth: LevelUniforms['uFroth']; uFrothSpeck: LevelUniforms['uFrothSpeck']; uFrothSpecks: LevelUniforms['uFrothSpecks'];
 }
 
 function bundleUniforms(): BundleUniforms {
@@ -1011,18 +1068,17 @@ function bundleUniforms(): BundleUniforms {
     uBandCount: { value: 0 }, uBandTo: { value: new Array(MAX_BANDS).fill(0) }, uBandPlain: { value: Array.from({ length: MAX_BANDS }, () => new THREE.Color()) },
     uBandSpeck: { value: list(MAX_BANDS * MAX_SPECKS) }, uBandSpecks: { value: new Array(MAX_BANDS).fill(0) },
     uGapPlain: { value: new THREE.Color(0, 0, 0) }, uGapSpeck: { value: list(MAX_SPECKS) }, uGapSpecks: { value: 0 },
-    uGapLevelY: { value: NO_LEVEL }, uGapLiquid: { value: new THREE.Color() },
+    ...levelUniforms(),
   };
 }
 
 /** What is between the tubes is seen in the shade of them. */
 const GAP_LIGHT = 0.8;
 
-const BUNDLE_GLSL = `
+const BUNDLE_GLSL = `${LEVEL_GLSL}
 uniform int uBandCount; uniform float uBandTo[${MAX_BANDS}]; uniform vec3 uBandPlain[${MAX_BANDS}];
 uniform vec4 uBandSpeck[${MAX_BANDS * MAX_SPECKS}]; uniform int uBandSpecks[${MAX_BANDS}];
 uniform vec3 uGapPlain; uniform vec4 uGapSpeck[${MAX_SPECKS}]; uniform int uGapSpecks;
-uniform float uGapLevelY; uniform vec3 uGapLiquid;
 vec3 bandColor(vec3 plain, vec3 world, float along) {
   if (uBandCount < 1) return plain;
   int k = 0;
@@ -1035,14 +1091,9 @@ vec3 bandColor(vec3 plain, vec3 world, float along) {
   for (int i = 1; i < ${MAX_SPECKS}; i++) if (i < uBandSpecks[k] && pick.x >= uBandSpeck[at + i - 1].w) c = uBandSpeck[at + i].rgb;
   return mix(c, own, pick.y);
 }
-vec3 gapColor(vec3 world) {
-  if (world.y < uGapLevelY) return uGapLiquid;
-  if (uGapSpecks < 1) return uGapPlain;
-  vec2 pick = speckPick(world);
-  vec3 c = uGapSpeck[0].rgb;
-  for (int i = 1; i < ${MAX_SPECKS}; i++) if (i < uGapSpecks && pick.x >= uGapSpeck[i - 1].w) c = uGapSpeck[i].rgb;
-  return mix(c, uGapPlain, pick.y);
+vec3 gapSpace(vec3 world) {${mixGlsl('uGapSpeck', 'uGapSpecks', 'uGapPlain')}
 }
+vec3 gapColor(vec3 world) { return leveled(gapSpace(world), world); }
 `;
 
 interface FillUniforms {
@@ -1180,6 +1231,12 @@ void fillSample(vec3 q) {
 `;
 }
 
+/** Is a plan position (model axes) within a rectangle, or the ellipse that fills it? */
+function inPlan(h: GroundHole3D, x: number, y: number): boolean {
+  const u = (2 * x - h.x0 - h.x1) / (h.x1 - h.x0), v = (2 * y - h.y0 - h.y1) / (h.y1 - h.y0);
+  return h.round ? Math.hypot(u, v) <= 1 : Math.abs(u) <= 1 && Math.abs(v) <= 1;
+}
+
 export class View3D {
   private readonly container: HTMLElement;
   private readonly canvas: HTMLCanvasElement;
@@ -1188,6 +1245,8 @@ export class View3D {
   private readonly camera: THREE.PerspectiveCamera;
   private readonly controls: OrbitControls;
   private readonly sun: THREE.DirectionalLight;
+  private readonly indoorSun: THREE.DirectionalLight;
+  private sunShade: SunShade = { rooms: { plan: [], span: [], round: [] }, uToSun: { value: new THREE.Vector3(0, 1, 0) }, uSunDepthPerM: { value: 0 } };
   private readonly picture: Picture;
   private skyLight: THREE.WebGLRenderTarget;
   private readonly sky: THREE.Mesh;
@@ -1199,6 +1258,8 @@ export class View3D {
   private pickables: THREE.Mesh[] = [];
   private model: Scene3DModel | null = null;
   private groundAt: (x: number, y: number) => number = () => 0;
+  /** Is there a pit here, where the ground is not drawn? */
+  private overHole: (x: number, y: number) => boolean = () => false;
   /** Plant radius and how far out the ground runs, for the camera's far plane. */
   private radius = 1;
   private reach = GROUND_MIN_REACH;
@@ -1236,7 +1297,7 @@ export class View3D {
   /** The ground's mesh, for finding the point under the cursor. */
   private groundMesh: THREE.Mesh | null = null;
   /** The point a wheel gesture zooms about, kept while the cursor stays put (a touchpad sends dozens of events a second). */
-  private wheelAnchor: { x: number; y: number; point: THREE.Vector3 | null; eye: THREE.Vector3; target: THREE.Vector3 } | null = null;
+  private wheelAnchor: { x: number; y: number; point: THREE.Vector3; eye: THREE.Vector3; target: THREE.Vector3; ahead: boolean } | null = null;
   private readonly onWheel = (e: WheelEvent) => this.wheelZoom(e);
   private readonly onPointerDownFirst = (e: PointerEvent) => {
     // A press in the view takes the keyboard away from the toolbar (a slider
@@ -1301,8 +1362,13 @@ export class View3D {
     // what casts them changes: a new model, or the cutaway hiding a part
     this.sun.shadow.autoUpdate = false;
     this.sun.shadow.mapSize.set(SHADOW_MAP_SIZE, SHADOW_MAP_SIZE);
-    this.scene.add(this.sun);
-    this.scene.add(this.sun.target);
+    // The same sun as it shines indoors: no light of its own, only its shadow map (sunshade.ts).
+    // The shader reads the two maps by number, in the order added here
+    this.indoorSun = new THREE.DirectionalLight('#ffffff', 0);
+    this.indoorSun.castShadow = true;
+    this.indoorSun.shadow.autoUpdate = false;
+    this.indoorSun.shadow.mapSize.set(SHADOW_MAP_SIZE, SHADOW_MAP_SIZE);
+    for (const light of [this.sun, this.indoorSun]) this.scene.add(light, light.target);
 
     // Sky: a gradient sphere that follows the eye, horizon colour to zenith colour
     const skyGeo = new THREE.SphereGeometry(1, 32, 16);
@@ -1331,7 +1397,7 @@ export class View3D {
       this.skyLight.dispose();
       this.skyLight = skyLight(this.renderer, skyGeo);
       this.scene.environment = this.skyLight.texture;
-      this.sun.shadow.needsUpdate = true;
+      this.redrawShadows();
     });
     this.scene.environmentIntensity = SKY_INTENSITY;
     this.scene.fog = new THREE.Fog(SKY_HORIZON, 100, 1000);
@@ -1359,16 +1425,13 @@ export class View3D {
     const parts = new Map<string, PartRecord>();
     const pickables: THREE.Mesh[] = [];
     const { terrain, flat } = model.ground;
-    const inside = (h: GroundHole3D, p: Vec3): boolean => {
-      const u = (2 * p.x - h.x0 - h.x1) / (h.x1 - h.x0), v = (2 * p.y - h.y0 - h.y1) / (h.y1 - h.y0);
-      return h.round ? Math.hypot(u, v) <= 1 : Math.abs(u) <= 1 && Math.abs(v) <= 1;
-    };
     /** The highest surface under a pipe: one its top (`reach` over its centreline) stands clear of. */
     const under = (reach: number) => (p: Vec3): number => {
-      let z = model.ground.holes?.some(h => inside(h, p)) ? NO_FLOOR : terrain ? terrainHeight(terrain, p.x, p.y) : flat ? flat.z : NO_FLOOR;
-      for (const f of model.ground.floors ?? []) if (f.z > z && f.z < p.z + reach && inside(f, p)) z = f.z;
+      let z = model.ground.holes?.some(h => inPlan(h, p.x, p.y)) ? NO_FLOOR : terrain ? terrainHeight(terrain, p.x, p.y) : flat ? flat.z : NO_FLOOR;
+      for (const f of model.ground.floors ?? []) if (f.z > z && f.z < p.z + reach && inPlan(f, p.x, p.y)) z = f.z;
       return z;
     };
+    this.sunShade = { ...this.sunShade, rooms: roomsOf(model.parts) };
     try {
       for (const part of model.parts) {
         if (parts.has(part.id)) throw new Error(`View3D: duplicate part id "${part.id}"`);
@@ -1377,8 +1440,9 @@ export class View3D {
         parts.set(part.id, rec);
         for (const m of rec.meshes) { group.add(m); pickables.push(m); }
         for (const f of rec.cut?.faces ?? []) { group.add(f.mesh); pickables.push(f.mesh); }
-        if (rec.level?.surface) group.add(rec.level.surface.mesh);
+        if (rec.level?.surfaces) group.add(rec.level.surfaces.liquid.mesh, rec.level.surfaces.froth.mesh);
       }
+      unshadeContents(parts);
       this.buildGround(model.ground, model, group);
     } catch (e) {
       disposeObject(group);
@@ -1553,8 +1617,7 @@ export class View3D {
 
   /**
    * Point every wedge at the eye: the shared uniforms, each thick wall's
-   * section faces, the ring pieces hidden whole, and which shells may cast
-   * shadows. Cheap (a few numbers per cut part), so done every frame.
+   * section faces, and the ring pieces hidden whole. Cheap (a few numbers per cut part), so done every frame.
    */
   private updateCutaway(): void {
     const half = (this.cutawayDeg / 2) * Math.PI / 180;
@@ -1587,13 +1650,10 @@ export class View3D {
       if (!cut) continue;
       if (cut.wholeAt) {
         const shown = !(open && this.inWedge(cut.axis, cut.wholeAt.x, cut.wholeAt.y));
-        if (shown !== rec.meshes[0].visible) this.sun.shadow.needsUpdate = true;
+        if (shown !== rec.meshes[0].visible) this.redrawShadows();
         rec.meshes[0].visible = shown;
         continue;
       }
-      // An open shell would shade what it holds with its roof
-      if (rec.meshes[0].castShadow === open) this.sun.shadow.needsUpdate = true;
-      rec.meshes[0].castShadow = !open;
       if (cut.shaft) {
         const { point, dir } = cut.shaft;
         const e = e3.clone().sub(point);
@@ -1669,56 +1729,47 @@ export class View3D {
     this.dropKeys();
   }
 
-  /** Move the eye toward (factor > 1) or away from (factor < 1) the orbit target. */
+  /** Move the eye toward (factor > 1) or away from (factor < 1) what the middle of the view looks at. */
   zoomBy(factor: number): void {
     if (!(factor > 0) || !Number.isFinite(factor)) throw new Error(`View3D: zoom factor ${factor}`);
-    this.zoomAbout(this.controls.target.clone(), 1 / factor);
+    this.zoomAbout(this.pointAhead(), 1 / factor);
+  }
+
+  /** Scale the eye's distance from the point P by s, within the distance limits and over the ground (zoomStep). */
+  private zoomAbout(P: THREE.Vector3, s: number): void {
+    if (!this.model) return;
+    const eye = this.camera.position, target = this.controls.target;
+    const { eye: e, target: t } = zoomStep(eye, target, P, s, {
+      nearest: ZOOM_NEAREST,
+      minDistance: this.controls.minDistance,
+      maxDistance: this.controls.maxDistance,
+      center: this.framingSphere(this.model).center,
+      clearance: EYE_CLEARANCE,
+      ground: (x, z) => this.groundAt(x, -z),
+    });
+    eye.set(e.x, e.y, e.z);
+    target.set(t.x, t.y, t.z);
+    this.controls.update();
   }
 
   /**
-   * Scale the eye and the orbit target together about the point P by s
-   * (eye' = P + (eye - P) s, the same for the target): the orbit radius
-   * scales by exactly s, the view's angles do not change, and P stays where
-   * it is on the screen. s is limited, never the result corrected: the
-   * radius stays within the controls' min/max distance, and when the full
-   * step would put the eye or the target below the ground the step is cut
-   * back to the largest that does not.
+   * What to zoom about when the cursor is on nothing: what the middle of the
+   * view looks at, or with nothing there either, a point ahead. Never just
+   * the orbit target, which may be a hand's breadth from the eye: steps
+   * toward it would shrink to nothing.
    */
-  private zoomAbout(P: THREE.Vector3, s: number): void {
+  private pointAhead(): THREE.Vector3 {
     const eye = this.camera.position, target = this.controls.target;
-    const r = eye.distanceTo(target);
-    if (!(r > 0)) return;
-    const lo = this.controls.minDistance, hi = this.controls.maxDistance;
-    if (r * s < lo) s = Math.min(1, lo / r);
-    if (r * s > hi) s = Math.max(1, hi / r);
-    const at = (k: number) => ({
-      e: P.clone().addScaledVector(eye.clone().sub(P), k),
-      t: P.clone().addScaledVector(target.clone().sub(P), k),
-    });
-    const fits = (k: number) => {
-      const { e, t } = at(k);
-      return e.y >= this.groundAt(e.x, -e.z) + EYE_CLEARANCE && t.y >= this.groundAt(t.x, -t.z);
-    };
-    if (!fits(s) && fits(1)) {
-      // Bisect between no step (fits) and the full one (does not)
-      let ok = 1, bad = s;
-      for (let i = 0; i < 30; i++) {
-        const mid = (ok + bad) / 2;
-        if (fits(mid)) ok = mid; else bad = mid;
-      }
-      s = ok;
-    }
-    if (s === 1) return;
-    const { e, t } = at(s);
-    eye.copy(e);
-    target.copy(t);
-    this.controls.update();
+    const dir = target.clone().sub(eye).normalize();
+    this.raycaster.set(eye, dir);
+    return this.pointAlongRay()
+      ?? eye.clone().addScaledVector(dir, Math.max(eye.distanceTo(target), ZOOM_REACH_IN_SKY * this.radius));
   }
 
   /**
    * Wheel: a mouse wheel, a touchpad's two-finger scroll, or its pinch
    * (ctrl+wheel). Zooms about the point under the cursor; with nothing
-   * there (sky) or only the far ground, about the orbit target. Taken from
+   * there (sky) or only the far ground, about what is ahead. Taken from
    * the controls, so it acts whatever they think a pointer is doing, and
    * never left to the browser (a pinch would zoom the page).
    */
@@ -1741,13 +1792,16 @@ export class View3D {
     // same point - unless the turning cutaway uncovers something else
     let a = this.wheelAnchor;
     const eye = this.camera.position, target = this.controls.target;
+    // (A point ahead is not under the cursor, so something may come under it.)
     // (moved: by more than rounding - each frame's controls update recomputes the eye)
     const still = (p: THREE.Vector3, q: THREE.Vector3) => p.distanceTo(q) <= 1e-9 * (1 + eye.distanceTo(target));
-    if (!a || Math.hypot(x - a.x, y - a.y) > WHEEL_ANCHOR_SLOP_PX || !still(a.eye, eye) || !still(a.target, target)) {
-      a = { x, y, point: this.pointUnder(x, y), eye: new THREE.Vector3(), target: new THREE.Vector3() };
+    if (!a || Math.hypot(x - a.x, y - a.y) > WHEEL_ANCHOR_SLOP_PX || !still(a.eye, eye) || !still(a.target, target)
+      || a.ahead) {
+      const under = this.pointUnder(x, y);
+      a = { x, y, point: under ?? this.pointAhead(), eye: new THREE.Vector3(), target: new THREE.Vector3(), ahead: under === null };
       this.wheelAnchor = a;
     }
-    this.zoomAbout(a.point ?? target.clone(), s);
+    this.zoomAbout(a.point, s);
     a.eye.copy(eye);
     a.target.copy(target);
   }
@@ -1759,16 +1813,23 @@ export class View3D {
     this.camera.updateMatrixWorld();
     this.updateCutaway();
     this.raycaster.setFromCamera(new THREE.Vector2((x / w) * 2 - 1, -(y / h) * 2 + 1), this.camera);
+    return this.pointAlongRay();
+  }
+
+  /** The nearest drawn surface (or ground) along the raycaster's ray; null for nothing, or only what lies beyond the whole plant. */
+  private pointAlongRay(): THREE.Vector3 | null {
+    if (!this.model) return null;
     let best: number = Infinity;
     const hits = this.raycaster.intersectObjects(this.pickables, false);
     const hit = this.chooseHitIntersection(hits);
     if (hit) best = hit.distance;
     if (this.groundMesh) {
-      const g = this.raycaster.intersectObject(this.groundMesh, false)[0];
+      // (the ground is not drawn over a pit: look on through it)
+      const g = this.raycaster.intersectObject(this.groundMesh, false).find(q => !this.overHole(q.point.x, -q.point.z));
       if (g && g.distance < best) best = g.distance;
     }
-    const radius = this.camera.position.distanceTo(this.controls.target);
-    if (!(best < WHEEL_ANCHOR_MAX_RADII * radius)) return null;
+    const { center, radius } = this.framingSphere(this.model);
+    if (!(best < this.raycaster.ray.origin.distanceTo(center) + radius)) return null;
     return this.raycaster.ray.at(best, new THREE.Vector3());
   }
 
@@ -1867,7 +1928,7 @@ export class View3D {
       geometry.computeBoundingBox();
       const bb = geometry.boundingBox!;
       level = {
-        uniforms: { uLevelY: { value: NO_LEVEL }, uLiquid: { value: new THREE.Color() } },
+        uniforms: levelUniforms(),
         minY: bb.min.y, maxY: bb.max.y,
       };
     }
@@ -1908,27 +1969,34 @@ export class View3D {
       installPartShader(mat, level?.uniforms, shellCut, fill, specks, bundle);
     }
     const mesh = new THREE.Mesh(geometry, mat);
-    mesh.castShadow = part.material !== 'water' && !translucent;   // updateCutaway decides for a cut shell
+    if (part.material === 'concrete') installConcrete(mat, part, geometry.boundingBox!, !!shellCut && !part.solid);
+    installSunShade(mat, this.sunShade, !shellCut ? 'plain' : !part.building ? 'vessel' : part.solid ? 'plain' : 'wall');
+    mesh.castShadow = part.material !== 'water' && !translucent;
     mesh.receiveShadow = true;
+    if (part.building) castOutdoorsOnly(mesh, this.indoorSun.shadow.camera);
     mesh.userData.partId = part.id;
     const rec: PartRecord = { part, meshes: [mesh], materials: [mat], rest, translucent, level, cut, specks, bundle };
     if (level) {
       const sec = liquidSection(part, cylBuild);
-      if (sec) {
+      const around = part.levelAround;
+      const holes: SurfaceHoles | undefined = around && {
+        uHole: { value: around.map(h => new THREE.Vector3(h.x, -h.y, h.radius)) }, uHoleSpan: { value: around.map(h => new THREE.Vector2(h.bottom, h.top)) } };
+      const surface = (sec: { n: number; at: SectionAt }): LiquidSurface => {
         const surfMat = new THREE.MeshStandardMaterial({
           roughness: 0.2, metalness: 0, side: THREE.DoubleSide,
           transparent: true, opacity: LIQUID_SURFACE_OPACITY, depthWrite: false,
         });
         // Cut with its shell: water left standing across the wedge would hang in the air where the wall was
-        installPartShader(surfMat, undefined, perFragmentCut);
+        installPartShader(surfMat, undefined, perFragmentCut, undefined, undefined, undefined, holes);
         const surf = new THREE.Mesh(fanGeometry(sec.n), surfMat);
         surf.visible = false;
         surf.frustumCulled = false;   // its geometry moves with the level
         surf.castShadow = false;
         surf.receiveShadow = false;
         surf.userData.liquidSurface = true;   // not picked: a click goes through to what it covers
-        level.surface = { mesh: surf, material: surfMat, n: sec.n, at: sec.at };
-      }
+        return { mesh: surf, material: surfMat, n: sec.n, at: sec.at };
+      };
+      if (sec) level.surfaces = { liquid: surface(sec), froth: surface(sec) };
     }
     return rec;
   }
@@ -2021,7 +2089,7 @@ export class View3D {
       f.mesh.userData.partId = part.id;
       f.mesh.userData.cutFace = true;
       f.mesh.castShadow = false;
-      f.mesh.receiveShadow = true;
+      f.mesh.receiveShadow = false;   // inside the closed shell the sun sees
     }
     return rec;
   }
@@ -2053,7 +2121,6 @@ export class View3D {
       mesh.position.copy(base);
       mesh.userData.partId = part.id;
       mesh.userData.cutFace = true;
-      mesh.receiveShadow = true;
       rec.faces.push({ mesh, side });
     }
     return rec;
@@ -2091,7 +2158,19 @@ export class View3D {
     } else {
       throw new Error('View3D: model.ground has neither terrain nor flat');
     }
+    const holes = ground.holes ?? [], floors = ground.floors ?? [];
+    this.overHole = (x, y) => holes.some(h => inPlan(h, x, y));
+    // In a pit, what the camera stays above is the pit's lowest floor
+    const grade = this.groundAt;
+    this.groundAt = (x, y) => {
+      const z = grade(x, y);
+      if (!this.overHole(x, y)) return z;
+      const below = floors.filter(f => f.z < z && inPlan(f, x, y)).map(f => f.z);
+      return below.length > 0 ? Math.min(...below) : z;
+    };
     if (ground.holes && ground.holes.length > 0) installHoleShader(mesh.material as THREE.Material, ground.holes);
+    installSand(mesh.material as THREE.Material);
+    installSunShade(mesh.material as THREE.Material, this.sunShade, 'plain');
     this.groundMesh = mesh;
   }
 
@@ -2136,22 +2215,31 @@ export class View3D {
     return { min, max };
   }
 
+  private redrawShadows(): void {
+    this.sun.shadow.needsUpdate = true;
+    this.indoorSun.shadow.needsUpdate = true;
+  }
+
   private fitLightsAndHaze(): void {
     if (!this.model) return;
     const { center, radius } = this.framingSphere(this.model);
     const toSun = unitThree(TO_SUN_MODEL, 'sun direction');
-    this.sun.target.position.copy(center);
-    this.sun.position.copy(center).addScaledVector(toSun, radius * 2);
-    const cam = this.sun.shadow.camera;
-    cam.left = -radius; cam.right = radius; cam.top = radius; cam.bottom = -radius;
-    cam.near = radius * 0.5;
-    cam.far = radius * 3.5;
-    cam.updateProjectionMatrix();
     const texel = (2 * radius) / SHADOW_MAP_SIZE;
-    this.sun.shadow.bias = -0.0002;
-    this.sun.shadow.normalBias = texel * 1.5;
-    this.sun.shadow.radius = 3;
-    this.sun.shadow.needsUpdate = true;
+    for (const sun of [this.sun, this.indoorSun]) {
+      sun.target.position.copy(center);
+      sun.position.copy(center).addScaledVector(toSun, radius * 2);
+      const cam = sun.shadow.camera;
+      cam.left = -radius; cam.right = radius; cam.top = radius; cam.bottom = -radius;
+      cam.near = radius * 0.5;
+      cam.far = radius * 3.5;
+      cam.updateProjectionMatrix();
+      sun.shadow.bias = -0.0002;
+      sun.shadow.normalBias = texel * 1.5;
+      sun.shadow.radius = 3;
+    }
+    this.sunShade.uToSun.value.copy(toSun);
+    this.sunShade.uSunDepthPerM.value = 1 / (radius * 3.5 - radius * 0.5);
+    this.redrawShadows();
     const hazeR = Math.max(radius, HAZE_MIN_RADIUS);
     const fog = this.scene.fog as THREE.Fog;
     fog.near = hazeR * HAZE_NEAR_RADII;
@@ -2189,17 +2277,24 @@ export class View3D {
         for (const m of rec.meshes) m.position.y = lift;
       }
       if (rec.level) {
-        const liq = c?.liquid;
-        const u = rec.level.uniforms;
-        const surf = rec.level.surface;
-        if (liq) {
-          if (!(liq.fraction >= 0 && liq.fraction <= 1)) throw new Error(`View3D: part ${id} liquid fraction ${liq.fraction}`);
-          u.uLevelY.value = rec.level.minY + liq.fraction * (rec.level.maxY - rec.level.minY);
-          u.uLiquid.value.setRGB(liq.r, liq.g, liq.b, THREE.SRGBColorSpace);
-          if (surf) this.placeSurface(surf, u.uLevelY.value, u.uLiquid.value);
-        } else {
-          u.uLevelY.value = NO_LEVEL;
-          if (surf) { surf.mesh.visible = false; surf.mesh.userData.y = undefined; }
+        const liq = c?.liquid, froth = c?.froth;
+        const u = rec.level.uniforms, { minY, maxY, surfaces } = rec.level;
+        const at = (fraction: number) => {
+          if (!(fraction >= 0 && fraction <= 1)) throw new Error(`View3D: part ${id} level fraction ${fraction}`);
+          return minY + fraction * (maxY - minY);
+        };
+        u.uLevelY.value = liq ? at(liq.fraction) : NO_LEVEL;
+        if (liq) u.uLiquid.value.setRGB(liq.r, liq.g, liq.b, THREE.SRGBColorSpace);
+        u.uFrothY.value = froth ? at(froth.to) : NO_LEVEL;
+        if (froth) u.uFroth.value.setRGB(froth.r, froth.g, froth.b, THREE.SRGBColorSpace);
+        u.uFrothSpecks.value = writeMix(u.uFrothSpeck.value, 0, froth?.mix);
+        if (surfaces) {
+          const off = Math.min(LEVEL_CLEARANCE, 0.01 * (maxY - minY));
+          const clear = (y: number) => minY + off + (y - minY) * (1 - 2 * off / (maxY - minY));
+          // Each surface is as plain to see as the step in vapour share across
+          // it: a bubbly froth has a clear top, a mist's hardly shows
+          this.placeSurface(surfaces.liquid, liq && clear(u.uLevelY.value), u.uLiquid.value, froth ? froth.vapour : 1);
+          this.placeSurface(surfaces.froth, froth && froth.to < 1 ? clear(u.uFrothY.value) : undefined, u.uFroth.value, froth ? 1 - froth.vapour : 0);
         }
       }
     }
@@ -2212,8 +2307,13 @@ export class View3D {
       u.uGapPlain.value.copy(shell.materials[0].color);
       u.uGapSpeck.value = shell.specks.uSpeck.value;
       u.uGapSpecks.value = shell.specks.uSpeckCount.value;
-      u.uGapLevelY.value = shell.level.uniforms.uLevelY.value;
-      u.uGapLiquid.value.copy(shell.level.uniforms.uLiquid.value);
+      const v = shell.level.uniforms;
+      u.uLevelY.value = v.uLevelY.value;
+      u.uLiquid.value.copy(v.uLiquid.value);
+      u.uFrothY.value = v.uFrothY.value;
+      u.uFroth.value.copy(v.uFroth.value);
+      u.uFrothSpeck.value = v.uFrothSpeck.value;
+      u.uFrothSpecks.value = v.uFrothSpecks.value;
       const bands = c?.bands ?? [];
       if (bands.length > MAX_BANDS) throw new Error(`View3D: ${id} has ${bands.length} bands`);
       u.uBandCount.value = bands.length;
@@ -2225,9 +2325,11 @@ export class View3D {
     }
   }
 
-  /** Lay a shell's liquid surface at world height y (skipped when it has not moved). */
-  private placeSurface(surf: LiquidSurface, y: number, colour: THREE.Color): void {
+  /** Lay a surface across a shell at world height y (skipped when it has not moved; undefined: there is none), `shown` of the way to its full opacity. */
+  private placeSurface(surf: LiquidSurface, y: number | undefined, colour: THREE.Color, shown: number): void {
+    if (y === undefined) { surf.mesh.visible = false; surf.mesh.userData.y = undefined; return; }
     surf.material.color.copy(colour);
+    surf.material.opacity = LIQUID_SURFACE_OPACITY * shown;
     if (surf.mesh.userData.y === y) return;
     surf.mesh.userData.y = y;
     const outline = surf.at(y);
@@ -2409,6 +2511,37 @@ function skyLight(renderer: THREE.WebGLRenderer, skyGeo: THREE.BufferGeometry): 
   ground.geometry.dispose();
   ground.material.dispose();
   return target;
+}
+
+/**
+ * The sun sees a cut shell closed, so what it holds would lie in its shade.
+ * A part that is mostly in one component's shells (at least half of the box
+ * round it: a turbine's rotor lies in a casing of two sections and runs on
+ * to the generator) takes no shadow.
+ */
+function unshadeContents(parts: Map<string, PartRecord>): void {
+  const boxes = [...parts.values()].map(rec => {
+    const box = rec.meshes[0].geometry.boundingBox!.clone();
+    return { rec, box, volume: volumeOf(box) };
+  });
+  const shells = boxes.filter(({ rec }) => rec.cut && !rec.cut.wholeAt && !rec.part.building && !rec.part.solid && rec.part.shape === 'cylinder');
+  for (const { rec, box, volume } of boxes) {
+    if (rec.part.building || !(volume > 0)) continue;
+    const held = new Map<string | undefined, number>();
+    for (const s of shells) {
+      // A shell is not in one smaller than itself (a vessel in its own nozzle ring)
+      if (s.rec === rec || (rec.cut && s.volume < volume)) continue;
+      const id = s.rec.part.componentId;
+      held.set(id, (held.get(id) ?? 0) + volumeOf(box.clone().intersect(s.box)));
+    }
+    if (Math.max(0, ...held.values()) >= volume / 2) rec.meshes[0].receiveShadow = false;
+  }
+}
+
+function volumeOf(b: THREE.Box3): number {
+  if (b.isEmpty()) return 0;
+  const s = b.getSize(new THREE.Vector3());
+  return s.x * s.y * s.z;
 }
 
 function disposeObject(root: THREE.Object3D): void {
