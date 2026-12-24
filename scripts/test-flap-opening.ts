@@ -14,7 +14,7 @@
  */
 import { buildSimFromFile } from './lib/sim-harness';
 import {
-  BurstCheckOperator, applyScriptedBurst, tearRunningPressure, tearSpeed,
+  BurstCheckOperator, applyScriptedBurst, externalPressureFor, tearRunningPressure, tearSpeed,
 } from '../src/simulation/operators/burst-operator';
 import type { SimulationState, BurstState } from '../src/simulation/types';
 
@@ -101,8 +101,9 @@ function runTear(
     // Short enough to resolve the prescribed history as well as the opening:
     // one step longer than the relief would push at full pressure throughout.
     const dt = Math.min(hint ?? 1e-3, relief / 20, 1e-3) * (opts.stepScale ?? 1);
+    // Over whatever is outside THIS wall: for a tube that is its shell
     cur.flowNodes.get(fluidId)!.fluid.pressure =
-      (node.containerId ? cur.flowNodes.get(node.containerId)!.fluid.pressure : 101325) +
+      externalPressureFor(node, cur, cur.burstStates!.get(nodeId)!) +
       p0 * Math.exp(-t / relief);
     cur = quiet(() => op.applyConstraints(cur, dt));
     t += dt;
