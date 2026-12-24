@@ -2116,6 +2116,19 @@ export interface BurstState {
   isTubeSide?: boolean;
   shellNodeId?: string;
 
+  // ---- A tube bundle is many walls behind one node (tube-strength.ts). Its
+  // tubes fail one at a time, weakest first; `burstPressure` is the weakest
+  // tube's until one fails, then the latest failed one's.
+  /** Tubes in this bundle. Unset for everything that is a single wall. */
+  tubeCount?: number;
+  /** Where in the strength distribution this bundle's tubes sit, (0, 1). */
+  tubeStrengthOffset?: number;
+  /** How many have ruptured. `creepDamage` is then the next one's. */
+  tubesFailed?: number;
+  /** How many were over their strength on the last accepted step: a tube
+   *  after the first fails when it is over on two in a row. */
+  tubesOverloaded?: number;
+
   // Any OTHER boundary nested inside `shellNodeId` rather than facing
   // containment - a coaxial duct's inner liner sits in its annulus exactly the
   // way tubes sit in a shell. Gauge pressure is the differential across this

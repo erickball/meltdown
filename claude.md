@@ -4,35 +4,31 @@ In windows file paths, always use backslashes. Using forward slashes will cause 
 ## PROJECT GUIDELINES
 This project is intended as a sandbox environment with game-like aspects, to allow users to experiment with a wide variety of reactor designs. We don't need perfect accuracy, but I want all the qualitative behavior to be physically plausible, so a knowledgeable engineer looking at the simulation would not be able to tell anything is off unless they check the numbers. That also means it needs to be robust to weird configurations and poorly set up initial conditions by having a fully internally consistent physics model. It is best to avoid special cases, hard-coded values, thresholds, hysteresis, clamping, and other simplifications that may cause unstable simulation behavior. If normal methods fail (especially related to calculating water properties) any fallback assumptions must come with a very noticeable error message. Don't clamp anything. If simplifications or heuristics are needed, please discuss with me before adding them. The components should be generic building blocks as much as possible. This sandbox can simulate PWRs, BWRs, advanced reactors, or new and weird ideas for reactor designs. All the physics needs to be robust to all configurations the user might throw at us. To get there, we should follow the "anti-robustness principle" - fail loudly so we can find the source of the problem. Do not add band-aids.
 Whenever there's something potentially confusing in an interface, add a tooltip to explain.
-**The full `npm test` runs ONCE per change, at the end.** It takes about 6
-minutes, and running it after every step is the largest avoidable waste of
-time in this repo - a session can easily spend more time re-running the suite
-than on the change itself. Do not decide per-step whether a change is
-"substantive" enough to deserve it; that judgement is what produces the repeat
-runs. Work outward from the cheapest check that could fail:
+**The full `npm test` is for physics and solver changes only, ONCE per change,
+at the end.** Several sessions work here at once, and when each of them runs the
+full suite the CPU locks up for everyone. Work outward from the cheapest check
+that could fail:
 
 - `npx tsx scripts/run-tests.ts <word>` - only the tests whose file name
   contains that word, usually seconds. **This is the default while a change is
   in progress.** A rendering change runs the rendering tests, and nothing else
   can tell you anything new yet.
-- `npm run test:fast` - about 90 s. Run when you believe the change is done,
-  before saying so.
-- `npm test` - about 6 minutes, in parallel. Once, before landing on master.
+- `npm run test:fast` - about 90 s on an idle machine. Once, when you believe
+  the change is done, before saying so. **For anything that is not physics or
+  the solver, this is the last check before landing.** Where no test beyond the
+  matching ones could be affected (a view, a dialog, a tooltip, a dev script),
+  `npm run typecheck` and the matching tests are enough on their own.
+- `npm test` - about 6 minutes on an idle machine, in parallel. Once, before
+  landing on master, and only if the change can alter what the simulation
+  computes: the physics, water and gas properties, the operators, the solver,
+  how a plant is turned into a simulation, or the controllers. That is most of
+  `src/simulation/`, wherever the code happens to live.
 
-**One exception to that last run, and only this one.** A change confined to
-`scripts/` that nothing else in the repo imports needs `npm run typecheck` and
-`npm run test:fast` only - dev tooling is the case, like `dev-preview.ts`, a
-probe script, or a one-shot patch script. The full suite reaches `src/` only
-through the tests, so a file no test imports cannot change what any of them do.
-This does NOT cover:
-- anything under `src/`, however small, including a comment - it is compiled
-  into the thing the tests exercise;
-- a test itself, or a check script: run it, and `test:fast`;
-- anything the suite runs THROUGH - `run-tests.ts`, `scripts/lib/*`, any
-  harness a test imports. Breaking one of those breaks every test that uses it,
-  which is exactly what the full suite is for.
-Check by grepping for the filename rather than assuming; if anything imports
-it, the ladder above applies.
+Decide which applies from what the change can affect, not from its size: a
+one-line edit to a correlation gets the full suite, a large rendering rework
+does not. Changing something many tests run THROUGH (`run-tests.ts`,
+`scripts/lib/*`, a harness) gets `test:fast` plus the tests that import it: grep
+for the filename to find them.
 
 New tests go in the TESTS list in `scripts/run-tests.ts` (no longer in
 package.json); mark one `fast: true` if it runs in a few seconds, so it joins
@@ -53,8 +49,8 @@ Style note: please avoid starting a response by telling me I'm right, unless I s
 Multiple Claude sessions often run in this repo at the same time, sharing this working tree. Manage all branching, merging, and pushing yourself, without being asked:
 - For any task that edits code, do NOT edit the shared tree directly. Create a git worktree with a fresh feature branch (EnterWorktree) and work there. This is what keeps parallel sessions from trampling each other.
 - Stage files explicitly by name. Never use `git add -A` or `git add .` (another session's stray files may be present).
-- When the work is complete and `npm test` passes: merge the latest master into your branch, then merge the branch into master and push to origin.
-  - **What to re-run after each merge, and nothing more.** A merge that says `Already up to date`, or that fast-forwards, has produced a tree that was already tested - run nothing. A merge that brings real changes in gets `npm run test:fast`; it only needs the full suite if it had conflicts to resolve, or touched physics or the solver. Merging `master` into `xenergy` is the same question: `test:fast`, and the full suite only if it conflicted. Do NOT re-run the full suite on `xenergy` just because the commits are now on a second branch - they are the same commits, and they were tested on `master`. The goal is that master (the source of the deployed version) always accumulates every finished feature/fix from every session. Do not leave finished work stranded on a feature branch or unpushed.
+- When the work is complete and the checks it needs have passed (PROJECT GUIDELINES: the full `npm test` only for physics or the solver): merge the latest master into your branch, then merge the branch into master and push to origin.
+  - **What to re-run after each merge, and nothing more.** A merge that says `Already up to date`, or that fast-forwards, has produced a tree that was already tested - run nothing. A merge that brings real changes in gets `npm run test:fast`; it only needs the full suite if your own change is to physics or the solver AND the merge had conflicts to resolve in that code, or brought in other physics or solver changes. Merging `master` into `xenergy` is the same question: `test:fast`, and the full suite only if it conflicted in physics or solver code. Do NOT re-run the full suite on `xenergy` just because the commits are now on a second branch - they are the same commits, and they were checked on `master`. The goal is that master (the source of the deployed version) always accumulates every finished feature/fix from every session. Do not leave finished work stranded on a feature branch or unpushed.
 - **A change Erick would judge by LOOKING at it waits for him to look.** Anything whose result is visual - rendering, the 2.5D/3D/grid views, UI, dialogs, tooltips, layout - is not finished when its tests pass, because tests have repeatedly passed on a thing that was invisible, the wrong colour, or missing entirely on screen. So for visual work: finish it, test it, screenshot it yourself, then run `npm run preview -- <your-branch>` and tell him it is waiting at http://localhost:3010/, NAMING the branch so he can restart it himself (`npm run preview -- --list` shows every branch with a worktree, which is every session in flight). Land it only once he says so. Physics, solver, tooling and anything with no visual result still lands autonomously, as below.
   - `scripts/dev-preview.ts` serves `xenergy` with your branch merged in, which is the only tree that shows generic work against the real plant: your branch is off `master`, which carries no Xe-100 presets. That is also why screenshotting your own branch alone means hand-patching a preset, and why a preset edit made to get a screenshot must never be committed.
   - It must be run from the main checkout, so `ExitWorktree` first - the same isolation rule as below. It is a snapshot: after a fix, run it again.
