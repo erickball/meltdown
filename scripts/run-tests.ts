@@ -43,6 +43,7 @@ const TESTS: TestDef[] = [
   { file: 'src/simulation/test-suite.ts', fast: true },
   { file: 'scripts/check-accumulate-rates.ts', fast: true },
   { file: 'scripts/test-hx-geometry.ts', fast: true },
+  { file: 'scripts/test-vessel-volume.ts', fast: true },
   { file: 'scripts/test-flow-physics.ts', fast: true },
   { file: 'scripts/test-phase-settling.ts', fast: true },
   { file: 'scripts/test-gas-cushion-tangent.ts', fast: true },
