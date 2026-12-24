@@ -1,11 +1,15 @@
 /**
  * Save/restore a RUNNING simulation as plain JSON.
  *
- * SimulationState is Map-heavy but otherwise plain data: no typed arrays, no
- * object cycles (nodes reference each other by string id), and no live RNG
- * (the burst randomness is drawn at creation and stored in BurstState). So a
- * faithful snapshot is exactly cloneSimulationState() with every Map spelled
- * as an entries array — and restore is the inverse.
+ * SimulationState is Map-heavy but otherwise nearly plain data: no object
+ * cycles (nodes reference each other by string id), and no live RNG (the
+ * burst randomness is drawn at creation and stored in BurstState). So a
+ * faithful snapshot is cloneSimulationState() with every Map spelled as an
+ * entries array — and restore is the inverse. The exceptions are the values
+ * JSON cannot hold, which are derived again on the way in: the ground model's
+ * typed arrays and infinite spill heights, and a bus's infinite rating (see
+ * restoreDerivedState). scripts/test-save-standing-water.ts compares whole
+ * states field by field, so a new one missed here fails there.
  *
  * The snapshot must travel WITH the plant design that produced it: loading
  * rebuilds the solver/operators from the design, then swaps this state in.
@@ -19,6 +23,10 @@ import {
   DECAY_HEAT_GROUPS, LEGACY_DECAY_HEAT_GROUPS_V1, migrateDecayHeatPools,
 } from './operators/neutronics';
 import { DEFAULT_TRISO_KERNEL } from './triso';
+import { buildTerrainModel, type TerrainModel } from './terrain';
+import {
+  createSurfaceWaterState, type SurfaceWaterState, type WaterBodyState,
+} from './operators/surface-water';
 
 export const SIM_STATE_VERSION = 1;
 
@@ -50,6 +58,15 @@ export function serializeSimulationState(state: SimulationState): unknown {
     collapsedConnections: s.collapsedConnections
       ? Array.from(s.collapsedConnections.entries())
       : undefined,
+    // The ground model is derived from its spec, and holds typed arrays and
+    // infinities that JSON would mangle: only the spec travels
+    terrain: s.terrain ? { spec: s.terrain.spec } : undefined,
+    surfaceWater: s.surfaceWater
+      ? {
+          volumes: Array.from(s.surfaceWater.volumes.entries()),
+          bodies: Array.from(s.surfaceWater.bodies.entries()),
+        }
+      : undefined,
     // transient, consumed each step - not worth persisting
     pendingEvents: undefined,
     scenario: s.scenario ? { events: s.scenario.events, fired: s.scenario.fired } : undefined,
@@ -73,7 +90,83 @@ export function labelTrisoKernels(state: SimulationState): string[] {
   return labelled;
 }
 
-export function deserializeSimulationState(data: Record<string, unknown>): SimulationState {
+/**
+ * Rebuild the parts of a state that are derived from the design and that JSON
+ * cannot carry, for a state that has been through JSON by either route (this
+ * file's serialize pair, or the Map-aware replacer/reviver).
+ *
+ *  - The ground model holds Int32Array/Float64Array columns, which JSON turns
+ *    into objects with no length, and an infinite spill height, which it turns
+ *    into null. Read back like that, a puddle has no surface, never soaks
+ *    away, and overflows a basin that seems to hold nothing.
+ *  - A bus has no rating of its own (Infinity), which JSON turns into null.
+ *
+ * Pass the same `models` for a batch of states of one plant and they share
+ * one ground model, as live states do (it is never mutated).
+ */
+export function restoreDerivedState(
+  state: SimulationState, models: Map<string, TerrainModel> = new Map()
+): void {
+  if (state.terrain) {
+    const spec = state.terrain.spec;
+    if (!spec) throw new Error('[Serialization] Saved state has terrain but no height field to rebuild it from');
+    const key = JSON.stringify(spec);
+    let model = models.get(key);
+    if (!model) {
+      model = buildTerrainModel(spec);
+      models.set(key, model);
+    }
+    state.terrain = model;
+  }
+  for (const e of Object.values(state.electrical?.elements ?? {})) {
+    if (e.kind === 'bus') e.ratingW = Infinity;
+  }
+}
+
+/**
+ * Read the water on the ground back. Saves made before 2026-12-24 wrote both
+ * Maps as {}, so what was standing is not in the file. Such a save still
+ * opens, on dry ground with each water body at its design level, and says so
+ * through `onLoss`: the caller must put that in front of whoever loaded it.
+ */
+function restoreSurfaceWater(
+  saved: { volumes?: unknown; bodies?: unknown },
+  terrain: TerrainModel | undefined,
+  time: number,
+  onLoss: (message: string) => void
+): SurfaceWaterState {
+  const { volumes, bodies } = saved;
+  if (Array.isArray(volumes) && Array.isArray(bodies)) {
+    return {
+      volumes: new Map(volumes as Array<[number, number]>),
+      bodies: new Map(bodies as Array<[string, WaterBodyState]>),
+    };
+  }
+  const isEmptyObject = (v: unknown): boolean =>
+    v !== null && typeof v === 'object' && !Array.isArray(v) && Object.keys(v).length === 0;
+  if (!isEmptyObject(volumes) || !isEmptyObject(bodies)) {
+    throw new Error('[Serialization] Saved surface water is in no format this build knows - refusing to guess at it.');
+  }
+  if (!terrain) throw new Error('[Serialization] Saved state has surface water but no terrain for it to stand on');
+  const fresh = createSurfaceWaterState(terrain);
+  const names = Array.from(fresh.bodies.keys());
+  onLoss(
+    `This save (t=${time.toFixed(0)} s) is from a build that did not store the water on the ground. ` +
+    'Any puddles or flooding it had are lost: the ground starts dry' +
+    (names.length > 0
+      ? `, and ${names.join(', ')} ${names.length > 1 ? 'are' : 'is'} back at the design level (any surge under way is gone).`
+      : '.'));
+  return fresh;
+}
+
+/**
+ * @param onLoss told, in words fit for the user, when the save is missing
+ *   something that cannot be recovered. Logs an error unless overridden.
+ */
+export function deserializeSimulationState(
+  data: Record<string, unknown>,
+  onLoss: (message: string) => void = message => console.error(`[Serialization] ${message}`)
+): SimulationState {
   const version = data.version;
   if (version !== SIM_STATE_VERSION) {
     throw new Error(
@@ -105,6 +198,11 @@ export function deserializeSimulationState(data: Record<string, unknown>): Simul
     scenario: d.scenario ? { events: (d.scenario as any).events, fired: (d.scenario as any).fired } : undefined,
   } as unknown as SimulationState;
   delete (state as unknown as Record<string, unknown>).version;
+
+  restoreDerivedState(state);
+  if (d.surfaceWater) {
+    state.surfaceWater = restoreSurfaceWater(d.surfaceWater, state.terrain, state.time, onLoss);
+  }
 
   // Decay-heat groups grew from 4 to 8 (long-lived groups for day-scale
   // accidents). A save from the 4-group build is migrated explicitly -
@@ -182,9 +280,9 @@ export function deserializePlantDesign(input: Record<string, unknown>): PlantSta
  * Lets a whole nest of sim states, history snapshots and solver contexts be
  * stringified in one pass without cloning each state first (the history's
  * snapshots are already detached copies, and JSON.stringify never mutates).
- * The revived object has real Maps back, so a sim state that went through
- * this pair is usable directly - no per-field conversion list to keep in
- * sync with SimulationState.
+ * The revived object has real Maps back, so there is no per-field conversion
+ * list to keep in sync with SimulationState; a sim state that went through
+ * this pair needs only restoreDerivedState before it is used.
  */
 export function mapAwareReplacer(this: unknown, _key: string, value: unknown): unknown {
   if (value instanceof Map) return { __map: Array.from(value.entries()) };
