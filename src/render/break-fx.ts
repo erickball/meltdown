@@ -35,6 +35,7 @@
 import { PlantState, PlantComponent, Connection } from '../types';
 import { SimulationState } from '../simulation';
 import { drawCompositionAt } from '../simulation/operators/connection-hydraulics';
+import { openingAboveLevel } from '../simulation/operators/phase-profile';
 import { breakConnectionId } from '../simulation/operators/burst-operator';
 
 /** A component's drawn rectangle on screen. */
@@ -253,7 +254,8 @@ export function collectBreaks(
         let at = (lo + hi) / 2;
         if (draw) {
           // The jet leaves from the wetted part, a plume from the dry part
-          const wet = (draw.fLiquid + draw.fMixture) * (hi - lo);
+          const dry = node.otsg ? draw.fVapor : openingAboveLevel(node, centre, opening);
+          const wet = (1 - dry) * (hi - lo);
           at = liquid ? lo + wet / 2 : lo + wet + (hi - lo - wet) / 2;
         }
         band = { lo: lo / H, hi: hi / H, at: at / H };
@@ -517,6 +519,9 @@ export function collectDischarges(
     const upNode = simState.flowNodes.get(forward ? conn.fromNodeId : conn.toNodeId);
     const downNode = simState.flowNodes.get(forward ? conn.toNodeId : conn.fromNodeId);
     if (!upNode || !downNode) continue;
+    // What enters or leaves a separator does so through its many barrels, a mist
+    // the vessel round it shows in its steam; it is no jet from a nozzle
+    if (upNode.swirl || downNode.swirl) continue;
     const q = Math.abs(m);
     const up = drawCompositionAt(upNode,
       forward ? conn.fromElevation : conn.toElevation, q,
@@ -524,11 +529,13 @@ export function collectDischarges(
       forward ? conn.fromOpeningHeight : conn.toOpeningHeight);
     const liquidShare = up.wLiquid + up.wMixture;
     if (!(liquidShare > 0)) continue;
-    const down = drawCompositionAt(downNode,
-      forward ? conn.toElevation : conn.fromElevation, q,
-      forward ? conn.toPhaseTolerance : conn.fromPhaseTolerance,
-      forward ? conn.toOpeningHeight : conn.fromOpeningHeight, undefined, false);
-    const gasShare = down.fVapor;
+    const bore = conn.hydraulicDiameter > 0 ? conn.hydraulicDiameter : Math.sqrt(4 * conn.flowArea / Math.PI);
+    const inlet = forward ? conn.toElevation : conn.fromElevation;
+    const opening = (forward ? conn.toOpeningHeight : conn.fromOpeningHeight) || bore;
+    // (A once-through boiler tube has sections up it, not a level)
+    const gasShare = downNode.otsg
+      ? drawCompositionAt(downNode, inlet, q, undefined, opening, undefined, false).fVapor
+      : openingAboveLevel(downNode, inlet, opening);
     if (!(gasShare > 0)) continue;
 
     const downEnd = forward ? toEnd : fromEnd;
@@ -541,7 +548,6 @@ export function collectDischarges(
       ? Math.atan2(c.y - p.y, c.x - p.x)     // into the receiving component
       : Math.atan2(p.y - c.y, p.x - c.x);    // out of the discharging one
     const ppm = view.pxPerMeter(at.component);
-    const bore = conn.hydraulicDiameter > 0 ? conn.hydraulicDiameter : Math.sqrt(4 * conn.flowArea / Math.PI);
     out.push({
       origin: { x: p.x, y: p.y, angle, span: Math.max(6, 2 * bore * ppm), pxPerMeter: ppm },
       flow: q * liquidShare * gasShare,

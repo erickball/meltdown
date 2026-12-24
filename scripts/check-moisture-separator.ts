@@ -18,7 +18,7 @@
  *
  * with NO separator logic anywhere. The separation is supposed to fall out
  * of the stratification the flow model already does: a two-phase node with
- * vertical extent separates (calculateSeparation), and a draw is priced by
+ * vertical extent separates (phase-profile.ts), and a draw is priced by
  * the ZONE at the opening's elevation (drawCompositionAt / zoneWaterShare in
  * operators/connection-hydraulics.ts), so a port at the top of the drum
  * takes vapour and a port at the bottom takes water, for the same reason a
@@ -106,14 +106,16 @@ function buildRig(rig: Rig) {
       fromElevation: 0, toElevation: 0, flowArea: 0.6, length: 10,
     });
   } else {
-    // The moisture separator: a plain vertical tank, 4 m across and 8 m
-    // tall, seeded with a shallow pool so it has a liquid zone to drain
+    // The moisture separator: a plain vertical tank, 6 m across and 8 m
+    // tall. The width is what makes it work: the steam goes up it at about
+    // 2 m/s and drops fall at 3. (4 m across, at 4 m/s, it lifts some of
+    // them and the LP gets 2% wet steam.) Seeded with a shallow pool so it has a liquid zone to drain
     // from and a vapour space to draw from. NOTHING about it says
     // "separator" - the stratification does the work.
     comps.set('msr-drum', {
       id: 'msr-drum', type: 'tank', label: 'Moisture Separator',
       position: { x: 78, y: 88 }, rotation: 0, elevation: 2,
-      width: 4, height: 8, wallThickness: 0.03, fillLevel: 0.15,
+      width: 6, height: 8, wallThickness: 0.03, fillLevel: 0.15,
       pressureRating: 25,
       ports: [
         { id: 'msr-drum-top', position: { x: 0, y: -4 }, direction: 'both' },
@@ -174,11 +176,17 @@ function buildRig(rig: Rig) {
         toComponentId: 'turbine-2', toPortId: 'inlet',
         fromElevation: 5.5, toElevation: 0, flowArea: 0.6, length: 6,
       });
-      // Live steam through the tubes, condensate back to the condenser
+      // Live steam through the tubes, condensate back to the condenser: tapped
+      // where the first steam generator's own steam line leaves it
+      const main = conns.find(c => c.toComponentId === 'turbine-1');
+      if (!main) throw new Error('the two-loop plant has no steam line to turbine-1');
+      const steamLine = {
+        fromComponentId: main.fromComponentId, fromPortId: main.fromPortId, fromElevation: main.fromElevation,
+      };
       conns.push({
-        fromComponentId: 'hx-1', fromPortId: 'hx-1-shell-1',
+        ...steamLine,
         toComponentId: 'reheater', toPortId: 'reheater-tube-1',
-        fromElevation: 11, toElevation: 5, flowArea: 0.02, length: 30,
+        toElevation: 5, flowArea: 0.02, length: 30,
       });
       conns.push({
         fromComponentId: 'reheater', fromPortId: 'reheater-tube-2',

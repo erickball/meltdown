@@ -206,6 +206,75 @@
       }
     ],
     [
+      "sg-1",
+      {
+        "id": "sg-1",
+        "type": "tank",
+        "label": "SG A Vessel",
+        "position": {
+          "x": 63,
+          "y": 70
+        },
+        "rotation": 0,
+        "elevation": 1,
+        "width": 5.13,
+        "height": 20,
+        "fillLevel": 0.273,
+        "pressureRating": 100,
+        "ports": [
+          {
+            "id": "sg-1-steam",
+            "position": {
+              "x": 0,
+              "y": -10
+            },
+            "direction": "both"
+          },
+          {
+            "id": "sg-1-feedwater",
+            "position": {
+              "x": 2.565,
+              "y": -2
+            },
+            "direction": "both"
+          },
+          {
+            "id": "sg-1-downcomer",
+            "position": {
+              "x": -2.565,
+              "y": 9.7
+            },
+            "direction": "both"
+          },
+          {
+            "id": "sg-1-separator-steam",
+            "position": {
+              "x": 0.5,
+              "y": -6.5
+            },
+            "direction": "both"
+          },
+          {
+            "id": "sg-1-separator-drain",
+            "position": {
+              "x": -2.565,
+              "y": -2.5
+            },
+            "direction": "both"
+          }
+        ],
+        "fluid": {
+          "temperature": 549,
+          "pressure": 6000000,
+          "phase": "two-phase",
+          "quality": 0,
+          "flowRate": 0
+        },
+        "nqa1": true,
+        "containedBy": "bui-1"
+      }
+    ],
+    [
       "hx-1",
       {
         "id": "hx-1",
@@ -223,7 +292,7 @@
         "tubeCount": 5626,
         "pressureRating": 100,
         "tubePressureRating": 172,
-        "shellPressureRating": 100,
+        "shellPressureRating": 20,
         "plenumLength": 1,
         "tubeOD": 0.0175,
         "ports": [
@@ -246,16 +315,16 @@
           {
             "id": "hx-1-shell-1",
             "position": {
-              "x": -2,
-              "y": -6
+              "x": 0,
+              "y": -6.5
             },
             "direction": "both"
           },
           {
             "id": "hx-1-shell-2",
             "position": {
-              "x": 2,
-              "y": 0
+              "x": -2.25,
+              "y": 6.2
             },
             "direction": "both"
           }
@@ -271,11 +340,69 @@
           "temperature": 549,
           "pressure": 6000000,
           "phase": "two-phase",
-          "quality": 0.02,
+          "quality": 0.05,
           "flowRate": 0
         },
         "nqa1": true,
-        "containedBy": "bui-1"
+        "containedBy": "sg-1"
+      }
+    ],
+    [
+      "sep-1",
+      {
+        "id": "sep-1",
+        "type": "separator",
+        "label": "SG A Separators",
+        "position": {
+          "x": 63,
+          "y": 70
+        },
+        "rotation": 0,
+        "elevation": 14,
+        "units": 3,
+        "barrelDiameter": 1,
+        "height": 3,
+        "vaneAngle": 45,
+        "lossCoefficient": 8,
+        "skimmerFraction": 0.3,
+        "width": 2.501110699893027,
+        "fillLevel": 0.25,
+        "pressureRating": 20,
+        "ports": [
+          {
+            "id": "sep-1-inlet",
+            "position": {
+              "x": 0,
+              "y": 1.5
+            },
+            "direction": "both"
+          },
+          {
+            "id": "sep-1-steam",
+            "position": {
+              "x": 0,
+              "y": -1.5
+            },
+            "direction": "both"
+          },
+          {
+            "id": "sep-1-drain",
+            "position": {
+              "x": 1.2505553499465134,
+              "y": 1.05
+            },
+            "direction": "both"
+          }
+        ],
+        "fluid": {
+          "temperature": 549,
+          "pressure": 6000000,
+          "phase": "two-phase",
+          "quality": 0.2,
+          "flowRate": 0
+        },
+        "nqa1": true,
+        "containedBy": "sg-1"
       }
     ],
     [
@@ -327,6 +454,75 @@
       }
     ],
     [
+      "sg-2",
+      {
+        "id": "sg-2",
+        "type": "tank",
+        "label": "SG B Vessel",
+        "position": {
+          "x": 33,
+          "y": 70
+        },
+        "rotation": 0,
+        "elevation": 1,
+        "width": 5.13,
+        "height": 20,
+        "fillLevel": 0.273,
+        "pressureRating": 100,
+        "ports": [
+          {
+            "id": "sg-2-steam",
+            "position": {
+              "x": 0,
+              "y": -10
+            },
+            "direction": "both"
+          },
+          {
+            "id": "sg-2-feedwater",
+            "position": {
+              "x": 2.565,
+              "y": -2
+            },
+            "direction": "both"
+          },
+          {
+            "id": "sg-2-downcomer",
+            "position": {
+              "x": -2.565,
+              "y": 9.7
+            },
+            "direction": "both"
+          },
+          {
+            "id": "sg-2-separator-steam",
+            "position": {
+              "x": 0.5,
+              "y": -6.5
+            },
+            "direction": "both"
+          },
+          {
+            "id": "sg-2-separator-drain",
+            "position": {
+              "x": -2.565,
+              "y": -2.5
+            },
+            "direction": "both"
+          }
+        ],
+        "fluid": {
+          "temperature": 549,
+          "pressure": 6000000,
+          "phase": "two-phase",
+          "quality": 0,
+          "flowRate": 0
+        },
+        "nqa1": true,
+        "containedBy": "bui-1"
+      }
+    ],
+    [
       "hx-2",
       {
         "id": "hx-2",
@@ -344,7 +540,7 @@
         "tubeCount": 5626,
         "pressureRating": 100,
         "tubePressureRating": 172,
-        "shellPressureRating": 100,
+        "shellPressureRating": 20,
         "plenumLength": 1,
         "tubeOD": 0.0175,
         "ports": [
@@ -367,16 +563,16 @@
           {
             "id": "hx-2-shell-1",
             "position": {
-              "x": -2,
-              "y": -6
+              "x": 0,
+              "y": -6.5
             },
             "direction": "both"
           },
           {
             "id": "hx-2-shell-2",
             "position": {
-              "x": 2,
-              "y": 0
+              "x": -2.25,
+              "y": 6.2
             },
             "direction": "both"
           }
@@ -392,11 +588,69 @@
           "temperature": 549,
           "pressure": 6000000,
           "phase": "two-phase",
-          "quality": 0.02,
+          "quality": 0.05,
           "flowRate": 0
         },
         "nqa1": true,
-        "containedBy": "bui-1"
+        "containedBy": "sg-2"
+      }
+    ],
+    [
+      "sep-2",
+      {
+        "id": "sep-2",
+        "type": "separator",
+        "label": "SG B Separators",
+        "position": {
+          "x": 33,
+          "y": 70
+        },
+        "rotation": 0,
+        "elevation": 14,
+        "units": 3,
+        "barrelDiameter": 1,
+        "height": 3,
+        "vaneAngle": 45,
+        "lossCoefficient": 8,
+        "skimmerFraction": 0.3,
+        "width": 2.501110699893027,
+        "fillLevel": 0.25,
+        "pressureRating": 20,
+        "ports": [
+          {
+            "id": "sep-2-inlet",
+            "position": {
+              "x": 0,
+              "y": 1.5
+            },
+            "direction": "both"
+          },
+          {
+            "id": "sep-2-steam",
+            "position": {
+              "x": 0,
+              "y": -1.5
+            },
+            "direction": "both"
+          },
+          {
+            "id": "sep-2-drain",
+            "position": {
+              "x": 1.2505553499465134,
+              "y": 1.05
+            },
+            "direction": "both"
+          }
+        ],
+        "fluid": {
+          "temperature": 549,
+          "pressure": 6000000,
+          "phase": "two-phase",
+          "quality": 0.2,
+          "flowRate": 0
+        },
+        "nqa1": true,
+        "containedBy": "sg-2"
       }
     ],
     [
@@ -448,6 +702,75 @@
       }
     ],
     [
+      "sg-3",
+      {
+        "id": "sg-3",
+        "type": "tank",
+        "label": "SG C Vessel",
+        "position": {
+          "x": 63,
+          "y": 90
+        },
+        "rotation": 0,
+        "elevation": 1,
+        "width": 5.13,
+        "height": 20,
+        "fillLevel": 0.273,
+        "pressureRating": 100,
+        "ports": [
+          {
+            "id": "sg-3-steam",
+            "position": {
+              "x": 0,
+              "y": -10
+            },
+            "direction": "both"
+          },
+          {
+            "id": "sg-3-feedwater",
+            "position": {
+              "x": 2.565,
+              "y": -2
+            },
+            "direction": "both"
+          },
+          {
+            "id": "sg-3-downcomer",
+            "position": {
+              "x": -2.565,
+              "y": 9.7
+            },
+            "direction": "both"
+          },
+          {
+            "id": "sg-3-separator-steam",
+            "position": {
+              "x": 0.5,
+              "y": -6.5
+            },
+            "direction": "both"
+          },
+          {
+            "id": "sg-3-separator-drain",
+            "position": {
+              "x": -2.565,
+              "y": -2.5
+            },
+            "direction": "both"
+          }
+        ],
+        "fluid": {
+          "temperature": 549,
+          "pressure": 6000000,
+          "phase": "two-phase",
+          "quality": 0,
+          "flowRate": 0
+        },
+        "nqa1": true,
+        "containedBy": "bui-1"
+      }
+    ],
+    [
       "hx-3",
       {
         "id": "hx-3",
@@ -465,7 +788,7 @@
         "tubeCount": 5626,
         "pressureRating": 100,
         "tubePressureRating": 172,
-        "shellPressureRating": 100,
+        "shellPressureRating": 20,
         "plenumLength": 1,
         "tubeOD": 0.0175,
         "ports": [
@@ -488,16 +811,16 @@
           {
             "id": "hx-3-shell-1",
             "position": {
-              "x": -2,
-              "y": -6
+              "x": 0,
+              "y": -6.5
             },
             "direction": "both"
           },
           {
             "id": "hx-3-shell-2",
             "position": {
-              "x": 2,
-              "y": 0
+              "x": -2.25,
+              "y": 6.2
             },
             "direction": "both"
           }
@@ -513,11 +836,69 @@
           "temperature": 549,
           "pressure": 6000000,
           "phase": "two-phase",
-          "quality": 0.02,
+          "quality": 0.05,
           "flowRate": 0
         },
         "nqa1": true,
-        "containedBy": "bui-1"
+        "containedBy": "sg-3"
+      }
+    ],
+    [
+      "sep-3",
+      {
+        "id": "sep-3",
+        "type": "separator",
+        "label": "SG C Separators",
+        "position": {
+          "x": 63,
+          "y": 90
+        },
+        "rotation": 0,
+        "elevation": 14,
+        "units": 3,
+        "barrelDiameter": 1,
+        "height": 3,
+        "vaneAngle": 45,
+        "lossCoefficient": 8,
+        "skimmerFraction": 0.3,
+        "width": 2.501110699893027,
+        "fillLevel": 0.25,
+        "pressureRating": 20,
+        "ports": [
+          {
+            "id": "sep-3-inlet",
+            "position": {
+              "x": 0,
+              "y": 1.5
+            },
+            "direction": "both"
+          },
+          {
+            "id": "sep-3-steam",
+            "position": {
+              "x": 0,
+              "y": -1.5
+            },
+            "direction": "both"
+          },
+          {
+            "id": "sep-3-drain",
+            "position": {
+              "x": 1.2505553499465134,
+              "y": 1.05
+            },
+            "direction": "both"
+          }
+        ],
+        "fluid": {
+          "temperature": 549,
+          "pressure": 6000000,
+          "phase": "two-phase",
+          "quality": 0.2,
+          "flowRate": 0
+        },
+        "nqa1": true,
+        "containedBy": "sg-3"
       }
     ],
     [
@@ -569,6 +950,75 @@
       }
     ],
     [
+      "sg-4",
+      {
+        "id": "sg-4",
+        "type": "tank",
+        "label": "SG D Vessel",
+        "position": {
+          "x": 33,
+          "y": 90
+        },
+        "rotation": 0,
+        "elevation": 1,
+        "width": 5.13,
+        "height": 20,
+        "fillLevel": 0.273,
+        "pressureRating": 100,
+        "ports": [
+          {
+            "id": "sg-4-steam",
+            "position": {
+              "x": 0,
+              "y": -10
+            },
+            "direction": "both"
+          },
+          {
+            "id": "sg-4-feedwater",
+            "position": {
+              "x": 2.565,
+              "y": -2
+            },
+            "direction": "both"
+          },
+          {
+            "id": "sg-4-downcomer",
+            "position": {
+              "x": -2.565,
+              "y": 9.7
+            },
+            "direction": "both"
+          },
+          {
+            "id": "sg-4-separator-steam",
+            "position": {
+              "x": 0.5,
+              "y": -6.5
+            },
+            "direction": "both"
+          },
+          {
+            "id": "sg-4-separator-drain",
+            "position": {
+              "x": -2.565,
+              "y": -2.5
+            },
+            "direction": "both"
+          }
+        ],
+        "fluid": {
+          "temperature": 549,
+          "pressure": 6000000,
+          "phase": "two-phase",
+          "quality": 0,
+          "flowRate": 0
+        },
+        "nqa1": true,
+        "containedBy": "bui-1"
+      }
+    ],
+    [
       "hx-4",
       {
         "id": "hx-4",
@@ -586,7 +1036,7 @@
         "tubeCount": 5626,
         "pressureRating": 100,
         "tubePressureRating": 172,
-        "shellPressureRating": 100,
+        "shellPressureRating": 20,
         "plenumLength": 1,
         "tubeOD": 0.0175,
         "ports": [
@@ -609,16 +1059,16 @@
           {
             "id": "hx-4-shell-1",
             "position": {
-              "x": -2,
-              "y": -6
+              "x": 0,
+              "y": -6.5
             },
             "direction": "both"
           },
           {
             "id": "hx-4-shell-2",
             "position": {
-              "x": 2,
-              "y": 0
+              "x": -2.25,
+              "y": 6.2
             },
             "direction": "both"
           }
@@ -634,11 +1084,69 @@
           "temperature": 549,
           "pressure": 6000000,
           "phase": "two-phase",
-          "quality": 0.02,
+          "quality": 0.05,
           "flowRate": 0
         },
         "nqa1": true,
-        "containedBy": "bui-1"
+        "containedBy": "sg-4"
+      }
+    ],
+    [
+      "sep-4",
+      {
+        "id": "sep-4",
+        "type": "separator",
+        "label": "SG D Separators",
+        "position": {
+          "x": 33,
+          "y": 90
+        },
+        "rotation": 0,
+        "elevation": 14,
+        "units": 3,
+        "barrelDiameter": 1,
+        "height": 3,
+        "vaneAngle": 45,
+        "lossCoefficient": 8,
+        "skimmerFraction": 0.3,
+        "width": 2.501110699893027,
+        "fillLevel": 0.25,
+        "pressureRating": 20,
+        "ports": [
+          {
+            "id": "sep-4-inlet",
+            "position": {
+              "x": 0,
+              "y": 1.5
+            },
+            "direction": "both"
+          },
+          {
+            "id": "sep-4-steam",
+            "position": {
+              "x": 0,
+              "y": -1.5
+            },
+            "direction": "both"
+          },
+          {
+            "id": "sep-4-drain",
+            "position": {
+              "x": 1.2505553499465134,
+              "y": 1.05
+            },
+            "direction": "both"
+          }
+        ],
+        "fluid": {
+          "temperature": 549,
+          "pressure": 6000000,
+          "phase": "two-phase",
+          "quality": 0.2,
+          "flowRate": 0
+        },
+        "nqa1": true,
+        "containedBy": "sg-4"
       }
     ],
     [
@@ -1060,7 +1568,7 @@
         "height": 7,
         "pressureRating": 2,
         "heatRejection": 0,
-        "fillLevel": 0.08,
+        "fillLevel": 0.145,
         "coolingWaterTemp": 293,
         "coolingWaterFlow": 90000,
         "coolingCapacity": 2400000000,
@@ -2593,7 +3101,7 @@
         "rotation": 0,
         "elevation": 0,
         "shape": "rectangle",
-        "width": 23.0,
+        "width": 23,
         "length": 9,
         "height": 5,
         "wallThickness": 0.6,
@@ -2669,7 +3177,7 @@
         "pid": {
           "sensor": {
             "kind": "node-pressure",
-            "targetId": "hx-1-shell"
+            "targetId": "sg-1"
           },
           "setpoint": 6000000,
           "invert": true,
@@ -2703,12 +3211,12 @@
         "pid": {
           "sensor": {
             "kind": "node-level",
-            "targetId": "hx-1-shell"
+            "targetId": "sg-1"
           },
-          "setpoint": 8.5,
+          "setpoint": 13,
           "feedforward": {
             "kind": "connection-flow",
-            "targetId": "flow-hx-1-turbine-1"
+            "targetId": "flow-sg-1-turbine-1"
           },
           "actuator": {
             "kind": "pump-speed",
@@ -2740,12 +3248,12 @@
         "pid": {
           "sensor": {
             "kind": "node-level",
-            "targetId": "hx-2-shell"
+            "targetId": "sg-2"
           },
-          "setpoint": 8.5,
+          "setpoint": 13,
           "feedforward": {
             "kind": "connection-flow",
-            "targetId": "flow-hx-2-turbine-1"
+            "targetId": "flow-sg-2-turbine-1"
           },
           "actuator": {
             "kind": "pump-speed",
@@ -2777,12 +3285,12 @@
         "pid": {
           "sensor": {
             "kind": "node-level",
-            "targetId": "hx-3-shell"
+            "targetId": "sg-3"
           },
-          "setpoint": 8.5,
+          "setpoint": 13,
           "feedforward": {
             "kind": "connection-flow",
-            "targetId": "flow-hx-3-turbine-1"
+            "targetId": "flow-sg-3-turbine-1"
           },
           "actuator": {
             "kind": "pump-speed",
@@ -2814,12 +3322,12 @@
         "pid": {
           "sensor": {
             "kind": "node-level",
-            "targetId": "hx-4-shell"
+            "targetId": "sg-4"
           },
-          "setpoint": 8.5,
+          "setpoint": 13,
           "feedforward": {
             "kind": "connection-flow",
-            "targetId": "flow-hx-4-turbine-1"
+            "targetId": "flow-sg-4-turbine-1"
           },
           "actuator": {
             "kind": "pump-speed",
@@ -2920,7 +3428,7 @@
             "kind": "node-level",
             "targetId": "condenser-1"
           },
-          "setpoint": 0.6,
+          "setpoint": 1,
           "invert": true,
           "actuator": {
             "kind": "pump-speed",
@@ -2952,9 +3460,9 @@
         "pid": {
           "sensor": {
             "kind": "node-level",
-            "targetId": "hx-1-shell"
+            "targetId": "sg-1"
           },
-          "setpoint": 8,
+          "setpoint": 12.5,
           "actuator": {
             "kind": "governor-valve",
             "targetId": "afw-td-1",
@@ -4045,22 +4553,22 @@
       "toElevation": 0
     },
     {
-      "fromComponentId": "hx-1",
-      "fromPortId": "hx-1-shell-1",
+      "fromComponentId": "sg-1",
+      "fromPortId": "sg-1-steam",
       "toComponentId": "turbine-1",
       "toPortId": "inlet",
-      "fromElevation": 11,
+      "fromElevation": 19.9,
       "toElevation": 0,
       "flowArea": 0.1,
       "length": 40,
       "initialFlowRate": 320
     },
     {
-      "fromComponentId": "hx-1",
-      "fromPortId": "hx-1-shell-1",
+      "fromComponentId": "sg-1",
+      "fromPortId": "sg-1-steam",
       "toComponentId": "val-mssv-1",
       "toPortId": "val-mssv-1-in",
-      "fromElevation": 11,
+      "fromElevation": 19.9,
       "toElevation": 0,
       "flowArea": 0.018,
       "length": 3
@@ -4098,30 +4606,30 @@
     {
       "fromComponentId": "val-fwcv-1",
       "fromPortId": "val-fwcv-1-out",
-      "toComponentId": "hx-1",
-      "toPortId": "hx-1-shell-2",
+      "toComponentId": "sg-1",
+      "toPortId": "sg-1-feedwater",
       "fromElevation": 0,
-      "toElevation": 6,
+      "toElevation": 12,
       "flowArea": 0.09,
       "length": 7
     },
     {
-      "fromComponentId": "hx-2",
-      "fromPortId": "hx-2-shell-1",
+      "fromComponentId": "sg-2",
+      "fromPortId": "sg-2-steam",
       "toComponentId": "turbine-1",
       "toPortId": "inlet",
-      "fromElevation": 11,
+      "fromElevation": 19.9,
       "toElevation": 0,
       "flowArea": 0.1,
       "length": 40,
       "initialFlowRate": 320
     },
     {
-      "fromComponentId": "hx-2",
-      "fromPortId": "hx-2-shell-1",
+      "fromComponentId": "sg-2",
+      "fromPortId": "sg-2-steam",
       "toComponentId": "val-mssv-2",
       "toPortId": "val-mssv-2-in",
-      "fromElevation": 11,
+      "fromElevation": 19.9,
       "toElevation": 0,
       "flowArea": 0.018,
       "length": 3
@@ -4159,30 +4667,30 @@
     {
       "fromComponentId": "val-fwcv-2",
       "fromPortId": "val-fwcv-2-out",
-      "toComponentId": "hx-2",
-      "toPortId": "hx-2-shell-2",
+      "toComponentId": "sg-2",
+      "toPortId": "sg-2-feedwater",
       "fromElevation": 0,
-      "toElevation": 6,
+      "toElevation": 12,
       "flowArea": 0.09,
       "length": 7
     },
     {
-      "fromComponentId": "hx-3",
-      "fromPortId": "hx-3-shell-1",
+      "fromComponentId": "sg-3",
+      "fromPortId": "sg-3-steam",
       "toComponentId": "turbine-1",
       "toPortId": "inlet",
-      "fromElevation": 11,
+      "fromElevation": 19.9,
       "toElevation": 0,
       "flowArea": 0.1,
       "length": 40,
       "initialFlowRate": 320
     },
     {
-      "fromComponentId": "hx-3",
-      "fromPortId": "hx-3-shell-1",
+      "fromComponentId": "sg-3",
+      "fromPortId": "sg-3-steam",
       "toComponentId": "val-mssv-3",
       "toPortId": "val-mssv-3-in",
-      "fromElevation": 11,
+      "fromElevation": 19.9,
       "toElevation": 0,
       "flowArea": 0.018,
       "length": 3
@@ -4220,30 +4728,30 @@
     {
       "fromComponentId": "val-fwcv-3",
       "fromPortId": "val-fwcv-3-out",
-      "toComponentId": "hx-3",
-      "toPortId": "hx-3-shell-2",
+      "toComponentId": "sg-3",
+      "toPortId": "sg-3-feedwater",
       "fromElevation": 0,
-      "toElevation": 6,
+      "toElevation": 12,
       "flowArea": 0.09,
       "length": 7
     },
     {
-      "fromComponentId": "hx-4",
-      "fromPortId": "hx-4-shell-1",
+      "fromComponentId": "sg-4",
+      "fromPortId": "sg-4-steam",
       "toComponentId": "turbine-1",
       "toPortId": "inlet",
-      "fromElevation": 11,
+      "fromElevation": 19.9,
       "toElevation": 0,
       "flowArea": 0.1,
       "length": 40,
       "initialFlowRate": 320
     },
     {
-      "fromComponentId": "hx-4",
-      "fromPortId": "hx-4-shell-1",
+      "fromComponentId": "sg-4",
+      "fromPortId": "sg-4-steam",
       "toComponentId": "val-mssv-4",
       "toPortId": "val-mssv-4-in",
-      "fromElevation": 11,
+      "fromElevation": 19.9,
       "toElevation": 0,
       "flowArea": 0.018,
       "length": 3
@@ -4281,19 +4789,19 @@
     {
       "fromComponentId": "val-fwcv-4",
       "fromPortId": "val-fwcv-4-out",
-      "toComponentId": "hx-4",
-      "toPortId": "hx-4-shell-2",
+      "toComponentId": "sg-4",
+      "toPortId": "sg-4-feedwater",
       "fromElevation": 0,
-      "toElevation": 6,
+      "toElevation": 12,
       "flowArea": 0.09,
       "length": 7
     },
     {
-      "fromComponentId": "hx-1",
-      "fromPortId": "hx-1-shell-1",
+      "fromComponentId": "sg-1",
+      "fromPortId": "sg-1-steam",
       "toComponentId": "afw-td-1",
       "toPortId": "afw-td-1-steam-inlet",
-      "fromElevation": 11,
+      "fromElevation": 19.9,
       "toElevation": 1.2,
       "flowArea": 0.01,
       "length": 30
@@ -4332,10 +4840,10 @@
     {
       "fromComponentId": "val-afwcv-1",
       "fromPortId": "val-afwcv-1-out",
-      "toComponentId": "hx-1",
-      "toPortId": "hx-1-shell-2",
+      "toComponentId": "sg-1",
+      "toPortId": "sg-1-feedwater",
       "fromElevation": 0,
-      "toElevation": 6,
+      "toElevation": 12,
       "flowArea": 0.008,
       "length": 8
     },
@@ -4352,10 +4860,10 @@
     {
       "fromComponentId": "val-afwcv-2",
       "fromPortId": "val-afwcv-2-out",
-      "toComponentId": "hx-2",
-      "toPortId": "hx-2-shell-2",
+      "toComponentId": "sg-2",
+      "toPortId": "sg-2-feedwater",
       "fromElevation": 0,
-      "toElevation": 6,
+      "toElevation": 12,
       "flowArea": 0.008,
       "length": 8
     },
@@ -4372,10 +4880,10 @@
     {
       "fromComponentId": "val-afwcv-3",
       "fromPortId": "val-afwcv-3-out",
-      "toComponentId": "hx-3",
-      "toPortId": "hx-3-shell-2",
+      "toComponentId": "sg-3",
+      "toPortId": "sg-3-feedwater",
       "fromElevation": 0,
-      "toElevation": 6,
+      "toElevation": 12,
       "flowArea": 0.008,
       "length": 8
     },
@@ -4392,10 +4900,10 @@
     {
       "fromComponentId": "val-afwcv-4",
       "fromPortId": "val-afwcv-4-out",
-      "toComponentId": "hx-4",
-      "toPortId": "hx-4-shell-2",
+      "toComponentId": "sg-4",
+      "toPortId": "sg-4-feedwater",
       "fromElevation": 0,
-      "toElevation": 6,
+      "toElevation": 12,
       "flowArea": 0.008,
       "length": 8
     },
@@ -4552,6 +5060,202 @@
       "toElevation": 6,
       "flowArea": 0.03,
       "length": 15
+    },
+    {
+      "fromComponentId": "sg-1",
+      "fromPortId": "sg-1-downcomer",
+      "toComponentId": "hx-1",
+      "toPortId": "hx-1-shell-2",
+      "fromElevation": 0.3,
+      "toElevation": 0.3,
+      "flowArea": 1.5,
+      "length": 5,
+      "resistanceCoeff": 60,
+      "initialFlowRate": 1000
+    },
+    {
+      "fromComponentId": "hx-1",
+      "fromPortId": "hx-1-shell-1",
+      "toComponentId": "sep-1",
+      "toPortId": "sep-1-inlet",
+      "fromElevation": 12,
+      "fromOpeningHeight": 2,
+      "toElevation": 0,
+      "flowArea": 2.36,
+      "length": 2,
+      "resistanceCoeff": 20,
+      "initialFlowRate": 1000
+    },
+    {
+      "fromComponentId": "sep-1",
+      "fromPortId": "sep-1-steam",
+      "toComponentId": "sg-1",
+      "toPortId": "sg-1-separator-steam",
+      "fromElevation": 3,
+      "toElevation": 16.5,
+      "flowArea": 1.65,
+      "length": 1,
+      "resistanceCoeff": 1.5,
+      "initialFlowRate": 250
+    },
+    {
+      "fromComponentId": "sep-1",
+      "fromPortId": "sep-1-drain",
+      "toComponentId": "sg-1",
+      "toPortId": "sg-1-separator-drain",
+      "fromElevation": 0.45,
+      "toElevation": 12.5,
+      "flowArea": 1,
+      "length": 2,
+      "resistanceCoeff": 3,
+      "initialFlowRate": 750
+    },
+    {
+      "fromComponentId": "sg-2",
+      "fromPortId": "sg-2-downcomer",
+      "toComponentId": "hx-2",
+      "toPortId": "hx-2-shell-2",
+      "fromElevation": 0.3,
+      "toElevation": 0.3,
+      "flowArea": 1.5,
+      "length": 5,
+      "resistanceCoeff": 60,
+      "initialFlowRate": 1000
+    },
+    {
+      "fromComponentId": "hx-2",
+      "fromPortId": "hx-2-shell-1",
+      "toComponentId": "sep-2",
+      "toPortId": "sep-2-inlet",
+      "fromElevation": 12,
+      "fromOpeningHeight": 2,
+      "toElevation": 0,
+      "flowArea": 2.36,
+      "length": 2,
+      "resistanceCoeff": 20,
+      "initialFlowRate": 1000
+    },
+    {
+      "fromComponentId": "sep-2",
+      "fromPortId": "sep-2-steam",
+      "toComponentId": "sg-2",
+      "toPortId": "sg-2-separator-steam",
+      "fromElevation": 3,
+      "toElevation": 16.5,
+      "flowArea": 1.65,
+      "length": 1,
+      "resistanceCoeff": 1.5,
+      "initialFlowRate": 250
+    },
+    {
+      "fromComponentId": "sep-2",
+      "fromPortId": "sep-2-drain",
+      "toComponentId": "sg-2",
+      "toPortId": "sg-2-separator-drain",
+      "fromElevation": 0.45,
+      "toElevation": 12.5,
+      "flowArea": 1,
+      "length": 2,
+      "resistanceCoeff": 3,
+      "initialFlowRate": 750
+    },
+    {
+      "fromComponentId": "sg-3",
+      "fromPortId": "sg-3-downcomer",
+      "toComponentId": "hx-3",
+      "toPortId": "hx-3-shell-2",
+      "fromElevation": 0.3,
+      "toElevation": 0.3,
+      "flowArea": 1.5,
+      "length": 5,
+      "resistanceCoeff": 60,
+      "initialFlowRate": 1000
+    },
+    {
+      "fromComponentId": "hx-3",
+      "fromPortId": "hx-3-shell-1",
+      "toComponentId": "sep-3",
+      "toPortId": "sep-3-inlet",
+      "fromElevation": 12,
+      "fromOpeningHeight": 2,
+      "toElevation": 0,
+      "flowArea": 2.36,
+      "length": 2,
+      "resistanceCoeff": 20,
+      "initialFlowRate": 1000
+    },
+    {
+      "fromComponentId": "sep-3",
+      "fromPortId": "sep-3-steam",
+      "toComponentId": "sg-3",
+      "toPortId": "sg-3-separator-steam",
+      "fromElevation": 3,
+      "toElevation": 16.5,
+      "flowArea": 1.65,
+      "length": 1,
+      "resistanceCoeff": 1.5,
+      "initialFlowRate": 250
+    },
+    {
+      "fromComponentId": "sep-3",
+      "fromPortId": "sep-3-drain",
+      "toComponentId": "sg-3",
+      "toPortId": "sg-3-separator-drain",
+      "fromElevation": 0.45,
+      "toElevation": 12.5,
+      "flowArea": 1,
+      "length": 2,
+      "resistanceCoeff": 3,
+      "initialFlowRate": 750
+    },
+    {
+      "fromComponentId": "sg-4",
+      "fromPortId": "sg-4-downcomer",
+      "toComponentId": "hx-4",
+      "toPortId": "hx-4-shell-2",
+      "fromElevation": 0.3,
+      "toElevation": 0.3,
+      "flowArea": 1.5,
+      "length": 5,
+      "resistanceCoeff": 60,
+      "initialFlowRate": 1000
+    },
+    {
+      "fromComponentId": "hx-4",
+      "fromPortId": "hx-4-shell-1",
+      "toComponentId": "sep-4",
+      "toPortId": "sep-4-inlet",
+      "fromElevation": 12,
+      "fromOpeningHeight": 2,
+      "toElevation": 0,
+      "flowArea": 2.36,
+      "length": 2,
+      "resistanceCoeff": 20,
+      "initialFlowRate": 1000
+    },
+    {
+      "fromComponentId": "sep-4",
+      "fromPortId": "sep-4-steam",
+      "toComponentId": "sg-4",
+      "toPortId": "sg-4-separator-steam",
+      "fromElevation": 3,
+      "toElevation": 16.5,
+      "flowArea": 1.65,
+      "length": 1,
+      "resistanceCoeff": 1.5,
+      "initialFlowRate": 250
+    },
+    {
+      "fromComponentId": "sep-4",
+      "fromPortId": "sep-4-drain",
+      "toComponentId": "sg-4",
+      "toPortId": "sg-4-separator-drain",
+      "fromElevation": 0.45,
+      "toElevation": 12.5,
+      "flowArea": 1,
+      "length": 2,
+      "resistanceCoeff": 3,
+      "initialFlowRate": 750
     }
   ]
 }

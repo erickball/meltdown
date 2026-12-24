@@ -426,6 +426,11 @@ export function hasPresetSupport(type: string): boolean {
  * stock line, a placed component's `design`) must say so loudly rather than
  * quietly building something else.
  */
+/** A pump's bore (m) from its rated flow (kg/s): about 0.3 m for a small one, 1.1 m for a reactor coolant pump. */
+export function pumpBoreForFlow(ratedFlow: number): number {
+  return 0.2 + Math.sqrt(ratedFlow / 1000) * 0.4;
+}
+
 export function getPresetById(id: string): ComponentPreset | null {
   return builtinPresets.find(p => p.id === id)
     ?? loadCustomPresets().find(p => p.id === id)

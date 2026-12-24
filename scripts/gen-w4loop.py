@@ -216,7 +216,7 @@ add({"id": "turbine-1", "type": "turbine-generator", "label": "Turbine-Generator
 
 add({"id": "condenser-1", "type": "condenser", "label": "Condenser",
      "position": {"x": 118, "y": 75}, "rotation": 0, "elevation": 3,
-     "width": 12, "height": 7, "pressureRating": 2, "heatRejection": 0, "fillLevel": 0.08,
+     "width": 12, "height": 7, "pressureRating": 2, "heatRejection": 0, "fillLevel": 0.145,
      "coolingWaterTemp": 293, "coolingWaterFlow": 90000, "coolingCapacity": 2400000000, "tubeCount": 40000,
      "ports": [
          {"id": "condenser-1-inlet", "position": {"x": -5, "y": -3.5}, "direction": "in"},
@@ -431,7 +431,7 @@ controller("ctl-pzrs-1", "Pzr Pressure (Spray)", {
 
 controller("ctl-hwl-1", "Hotwell Level (Cond Pump)", {
     "sensor": {"kind": "node-level", "targetId": "condenser-1"},
-    "setpoint": 0.6, "invert": True,
+    "setpoint": 1, "invert": True,
     "actuator": {"kind": "pump-speed", "targetId": "cond-pump-1", "min": 0.05, "max": 1, "rateLimit": 0.1}
 }, 64)
 

@@ -25,6 +25,7 @@ import { type GasComposition, ALL_GAS_SPECIES, emptyGasComposition, totalMass as
 import { MODEL_MIN_TEMPERATURE, modelMinPressure, minimumSpecificEnergy, distanceToSaturationLine } from './water-properties';
 import { nodeWaterSpecificEnergy } from './operators/connection-hydraulics';
 import { exchangeLegs } from './operators/exchange-flow';
+import { updatePhaseTraffic } from './operators/phase-traffic';
 
 /**
  * Internal energy (J) of a node's non-condensible gas at the coldest
@@ -99,6 +100,13 @@ export interface StateRates {
 // Operator Interfaces
 // ============================================================================
 
+/**
+ * How far (dt x fastestRate) an operator may relax within a step and still be
+ * held at its first-stage rates. Holding costs a relative error of half this
+ * in the operator's own contribution to the step.
+ */
+const HOLD_MAX_CHANGE = 1e-3;
+
 export interface RateOperator {
   /** Human-readable name for profiling */
   name: string;
@@ -111,6 +119,16 @@ export interface RateOperator {
    * application instead of being integrated by RK45.
    */
   providesFlowMomentum?: boolean;
+
+  /**
+   * Present on an operator that may be evaluated once per step: a bound on how
+   * fast (1/s) it relaxes anything, for the state computeRates last saw. Where
+   * a step moves it by less than HOLD_MAX_CHANGE the first stage's rates are
+   * held through the other six; otherwise every stage evaluates it, as for any
+   * other operator. Held, it is first-order in dt and the error estimate
+   * cannot see it, which is why the change has to be negligible.
+   */
+  readonly fastestRate?: number;
 
   /**
    * Compute the rates of change for this physics domain.
@@ -1711,6 +1729,8 @@ const C = [0, 1/5, 3/10, 4/5, 8/9, 1, 1];
 
 export class RK45Solver {
   private rateOperators: RateOperator[] = [];
+  /** First-stage rates of the operators being held through this step (fastestRate). */
+  private heldRates: Map<RateOperator, StateRates> = new Map();
   private constraintOperators: ConstraintOperator[] = [];
   private operatorPairingChecked = false;
   private config: RK45Config;
@@ -2256,8 +2276,12 @@ export class RK45Solver {
    * Pass alreadyConstrained=true when the caller just ran applyAllConstraints on
    * this state - constraint operators are algebraic, so re-applying them would
    * only burn time (water-property lookups dominate the step cost).
+   *
+   * stepDt is the step's length on its first stage, which decides there which
+   * operators to hold (fastestRate), and undefined on stages 2-7, which reuse
+   * what it held.
    */
-  private computeTotalRates(state: SimulationState, alreadyConstrained = false): StateRates | null {
+  private computeTotalRates(state: SimulationState, alreadyConstrained = false, stepDt?: number): StateRates | null {
     // Quick sanity check before constraints to avoid crashing water properties
     const preCheck = checkPreConstraintSanity(state);
     if (!preCheck.safe) {
@@ -2323,7 +2347,12 @@ export class RK45Solver {
         if (op.providesFlowMomentum && implicitMomentum) continue;
         failingOp = op.name;
         const t0 = performance.now();
-        const opRates = op.computeRates(constrainedState);
+        const held = stepDt === undefined ? this.heldRates.get(op) : undefined;
+        const opRates = held ?? op.computeRates(constrainedState);
+        if (stepDt !== undefined && op.fastestRate !== undefined
+          && stepDt * op.fastestRate < HOLD_MAX_CHANGE) {
+          this.heldRates.set(op, opRates);
+        }
         this.operatorTimes.set(op.name, (this.operatorTimes.get(op.name) || 0) + (performance.now() - t0));
         accumulateRates(totalRates, opRates);
       }
@@ -2486,6 +2515,9 @@ export class RK45Solver {
 
   private applyPostAcceptConstraints(state: SimulationState, dt: number): SimulationState {
     let result = state;
+    // The accepted step's own flows and rates set where the phases stand for
+    // the next one. Runs on every path that accepts a step, replay included.
+    updatePhaseTraffic(result, this.lastAcceptedFlowRates, dt);
     for (const op of this.constraintOperators) {
       if (!op.postAcceptOnly) continue;
       const t0 = performance.now();
@@ -2688,7 +2720,8 @@ export class RK45Solver {
     const k: StateRates[] = [];
 
     // k1 = f(t, y)
-    const k0 = this.computeTotalRates(state);
+    this.heldRates.clear();
+    const k0 = this.computeTotalRates(state, false, dt);
     if (k0 === null) {
       // Initial state is catastrophically bad - return failure
       return {

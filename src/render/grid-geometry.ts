@@ -618,9 +618,15 @@ function pathPreferringAxis(from: Point, to: Point, axis: 'x' | 'y'): Point[] {
  * The full route between two ports when nobody has drawn one: out of the
  * first port, then between the two out-cells - steering around other
  * equipment when the obstacles are given, a single bend otherwise - and
- * into the second.
+ * into the second. A loose pipe end (no face to step out of) that already
+ * lies at the other port is joined to it directly: stepping out and coming
+ * back would draw a loop on the wall.
  */
 export function autoRoute(a: PortAnchor, b: PortAnchor, obstacles?: Obstacle[]): Point[] {
+  if ((!a.out || !b.out) && Math.hypot(b.point.x - a.point.x, b.point.y - a.point.y) < TILE_M / 2) {
+    // Square to the face there is, where the two are a little off one another
+    return manhattanPath(a.point, b.point, (a.out ? leaveAxis(a.side) === 'x' : leaveAxis(b.side) === 'y') ? 'x' : 'y');
+  }
   if (obstacles) {
     const direct = directRoute(a, b, obstacles);
     if (direct) return direct;

@@ -11,6 +11,7 @@
  * of axes to its own convention; nothing upstream of it should.
  */
 import type { TerrainSpec } from '../../terrain-types';
+import type { TerrainModel } from '../../simulation/terrain';
 
 export interface Vec3 {
   x: number;
@@ -25,6 +26,7 @@ export type Material3D =
   | 'concrete'    // buildings, pads, pool walls
   | 'structure'   // scaffold and supports
   | 'electrical'  // buses, transformers, breakers, batteries, switchyard gear
+  | 'sheeting'    // profiled steel sheet: a shed's walls and roof
   | 'porcelain'   // high-voltage insulators
   | 'dark'        // glass, rubber, openings: windows, battery cells, a radiator's core
   | 'fuel'        // core / fuel region
@@ -121,6 +123,8 @@ interface PartBase {
    * space above it over the rest.
    */
   showsLevel?: boolean;
+  /** The part stands in a pool: what of it is under that water surface (a surface part's id) takes on the water's colour with depth. */
+  under?: string;
 }
 
 /**
@@ -144,6 +148,12 @@ export interface CylinderPart extends PartBase {
   capEnd?: 'flat' | 'dome' | 'open';
   /** Wall thickness for an open-ended shell (so it reads as a wall, not a sheet). Ignored for closed cylinders. */
   wall?: number;
+  /**
+   * On a closed upright cylinder with a flat base that is cut away: its
+   * floor is seen this far above `base` (m). A tank at grade is set into its
+   * pad, whose top would otherwise cover the floor, and the water on it.
+   */
+  floorAt?: number;
   /** What the cylinder is packed with, when it stands for many small things (see Fill3D). */
   fill?: Fill3D;
 }
@@ -165,11 +175,15 @@ export interface CylinderPart extends PartBase {
  *    `pitch` apart along the axis, climbing at `rise` (the tangent of the
  *    winding angle), wound opposite ways in alternate layers.
  *  - pebbles: a packed bed of spheres, one per `pitch` cube of the bed.
+ *  - assemblies: square bundles of `across` x `across` upright rods, one in
+ *    the middle of each `groupPitch` square counted from a corner (on a
+ *    solids part whose boxes are the bundles).
  */
 export type Fill3D =
   | { kind: 'rods'; lattice: 'square' | 'triangular'; pitch: number; diameter: number; groupPitch?: number; bendFrom?: number }
   | { kind: 'coil'; pitch: number; diameter: number; innerRadius: number; rise: number }
-  | { kind: 'pebbles'; pitch: number; diameter: number };
+  | { kind: 'pebbles'; pitch: number; diameter: number }
+  | { kind: 'assemblies'; pitch: number; diameter: number; groupPitch: number; across: number };
 
 /** A rectangular box, optionally turned about the vertical. */
 export interface BoxPart extends PartBase {
@@ -239,6 +253,12 @@ export interface SurfacePart extends PartBase {
   levelRange?: { bottom: number; top: number };
   /** A terrain water body (its id): the surface follows the body's live level (PartColor.surfaceZ). */
   waterBody?: string;
+  /**
+   * With `waterBody`: the sides of the outline's rectangle where the water
+   * runs off the edge of the mapped ground. It is open sea there, and drawn
+   * on to the horizon (as the ground is, at its edge heights).
+   */
+  openSides?: { west?: true; east?: true; south?: true; north?: true };
 }
 
 /**
@@ -249,6 +269,8 @@ export interface SurfacePart extends PartBase {
 export interface SolidsPart extends PartBase {
   shape: 'solids';
   solids: Solid3D[];
+  /** The solids are bundles of upright rods, laid out from `base`. */
+  fill?: { base: Vec3; fill: Extract<Fill3D, { kind: 'assemblies' }> };
 }
 
 /**
@@ -274,6 +296,8 @@ export type Part3D = CylinderPart | BoxPart | TubePart | DuctPart | SurfacePart 
 
 /** The ground. Either a height field or a flat plane sized to the plant. */
 export interface Ground3D {
+  /** The terrain's drainage: which hollow each cell runs to, where water left on the ground stands (View3D.setPuddles). */
+  drainage?: TerrainModel;
   /** The plant's terrain, if it has one (heights are absolute z, as in the spec). */
   terrain?: TerrainSpec;
   /** With no terrain: the flat ground's z and plan extent. */
@@ -309,9 +333,11 @@ export interface PartColor {
    * the liquid fills `fraction` (0..1) of the part's height from its lowest
    * point and has this sRGB colour; r/g/b above are then the space above.
    * The renderer paints the shell's inside below that height in this colour
-   * and lays a liquid surface across the shell's inside there.
+   * and lays a liquid surface across the shell's inside there. With steam
+   * carried down into it, `vapour` is the share of it that is vapour and
+   * `mix` what it is specked with.
    */
-  liquid?: { fraction: number; r: number; g: number; b: number };
+  liquid?: { fraction: number; r: number; g: number; b: number; vapour?: number; mix?: PartColor['mix'] };
   /**
    * With `showsLevel`: liquid and vapour that have not separated, standing
    * from the top of the liquid (`from`) up to the two-phase level (`to`), as

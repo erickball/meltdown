@@ -165,6 +165,7 @@ const PALETTE_TO_STORED: Record<string, ComponentType> = {
 
   'reactor-vessel': 'reactorVessel',
   'cross-vessel': 'crossVessel',
+  'separator': 'separator',
   'building': 'building',
   'pool': 'pool',
   'warehouse': 'warehouse',
@@ -266,6 +267,7 @@ export function typeDisplayName(type: ComponentType, plural = false): string {
     'switchyard': ['switchyard', 'switchyards'],
     'building': ['building', 'buildings'],
     'crossVessel': ['cross-vessel', 'cross-vessels'],
+    'separator': ['steam separator', 'steam separators'],
     'pool': ['pool', 'pools'],
     'warehouse': ['warehouse', 'warehouses'],
     'bus': ['bus', 'buses'],

@@ -40,7 +40,6 @@ import {
   enableCalculationDebug,
   getCalculationDebugLog,
   preloadWaterProperties,
-  setSeparationDebug,
   getTurbineCondenserState,
   hxBundleCount,
   hxTubeNodeIds,
@@ -167,7 +166,6 @@ declare global {
       calculateWaterState: typeof calculateWaterState;
       enableCalculationDebug: typeof enableCalculationDebug;
       getCalculationDebugLog: typeof getCalculationDebugLog;
-      setSeparationDebug: typeof setSeparationDebug;
       getState: () => SimulationState | null;
       pause: () => void;
       resume: () => void;
@@ -214,6 +212,7 @@ function getPidDynamicChoices(plantState: PlantState): Record<string, Array<{ id
       case 'vessel':
       case 'condenser':
       case 'crossVessel':
+      case 'separator':
       case 'pool':
       case 'coreBarrel':
         flowNodes.push({ id, label });
@@ -3122,7 +3121,11 @@ function init() {
   function restoreSimStateIfPresent(data: Record<string, unknown>): void {
     if (!data.simState) return;
     try {
-      const restored = deserializeSimulationState(data.simState as Record<string, unknown>);
+      const losses: string[] = [];
+      const restored = deserializeSimulationState(data.simState as Record<string, unknown>, message => {
+        console.error(`[Load] ${message}`);
+        losses.push(message);
+      });
       setMode('simulation');
       if (currentMode !== 'simulation') {
         // career mode vetoed the switch (e.g. not built yet)
@@ -3138,6 +3141,7 @@ function init() {
       // display, debug pane, etc. against the restored state explicitly
       refreshDisplayAfterRestore();
       showNotification(`Simulation restored at t=${restored.time.toFixed(0)} s (paused)`, 'info');
+      for (const message of losses) showNotification(message, 'warning', 20000);
     } catch (e) {
       console.error('[Load] Failed to restore simulation state:', e);
       showNotification(`Design loaded, but restoring the running simulation failed: ${String(e)}`, 'error');
@@ -6085,7 +6089,6 @@ function init() {
     calculateWaterState,
     enableCalculationDebug,
     getCalculationDebugLog,
-    setSeparationDebug,
     getState: () => gameLoop.getState(),
     pause: () => gameLoop.pause(),
     resume: () => gameLoop.resume(),
