@@ -53,7 +53,7 @@
  *
  * It is scaled by the throat area, so a part-open valve diffuses in
  * proportion and a shut one not at all - the same geometry the momentum
- * equation and the exchange law are throttled by.
+ * equation and the exchange law are throttled by. A check valve passes none.
  *
  * SCOPE: the NCG species diffuse; the WATER does not. The water is a lumped
  * mass-and-energy pair rather than a gas-space species, so diffusing it
@@ -73,7 +73,7 @@ import {
 import { nodeGasVolume } from '../mixture-properties';
 import { liquidThermalConductivity } from '../water-properties';
 import { waterThermalConductivity } from '../steam-transport';
-import { connectionRestriction } from './connection-hydraulics';
+import { connectionRestriction, findCheckValveForConnection } from './connection-hydraulics';
 
 const WATER_MOLAR_MASS = 0.018015; // kg/mol
 
@@ -148,6 +148,9 @@ export class PathDiffusionRateOperator implements RateOperator {
       // same geometry the momentum equation and the exchange law see.
       const restriction = connectionRestriction(state, conn, toNode);
       if (restriction.valveClosed || restriction.governorClosed) continue;
+      // A check valve is shut to it too: seated there is no open throat, and
+      // off its seat the forward flow sweeps it away (see pathExchange)
+      if (findCheckValveForConnection(state, conn.id)) continue;
       const AoverL = restriction.throatArea / L;
       if (!(AoverL > 0)) continue;
 
