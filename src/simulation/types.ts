@@ -2154,7 +2154,17 @@ export interface BurstState {
   /** Length (m) of the wall, which is how long a tear in it can run. */
   wallLength?: number;
 
-  // ---- Flap opening (see burst-operator.ts openFlap)
+  /** The wall's length runs up and down (a tank or vessel), so a tear along
+   *  it spans a range of levels. False for anything that lies flat. */
+  wallIsVertical?: boolean;
+
+  // ---- The running tear (see burst-operator.ts openTear). Where its two
+  // tips are, in metres along the wall from its start (the bottom, for an
+  // upright one). Undefined until the wall splits. Only ever moves apart.
+  tearStart?: number;
+  tearEnd?: number;
+
+  // ---- Flap opening (see burst-operator.ts openTear)
   // A rupture does not open its hole instantly: the torn wall is a hinged
   // flap of steel with mass, pushed out by the pressure and resisted by the
   // plastic hinge at its root. Integrating that is what lets the break size
@@ -2166,7 +2176,7 @@ export interface BurstState {
   /** Flap angular rate (rad/s). Never negative: a plastic hinge absorbs the
    *  swing rather than springing back. */
   flapRate?: number;
-  /** The step length (s) this flap wants, so the solver can resolve the
+  /** The step length (s) the tear and its flap want, so the solver can resolve the
    *  opening instead of stepping straight over it. Sub-millisecond for a thin
    *  wall at high pressure; see RK45Solver.refineForRuptureCandidates. */
   flapStepHint?: number;

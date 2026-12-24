@@ -7826,6 +7826,8 @@ function initializeBurstStates(
           wallThickness: wall.thickness,
           wallInnerDiameter: wall.innerDiameter,
           wallLength: wall.length,
+          wallIsVertical: component.type === 'tank' || component.type === 'vessel' ||
+            component.type === 'reactorVessel' || component.type === 'coreBarrel',
         } : {}),
       };
 

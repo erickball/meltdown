@@ -14,7 +14,7 @@
  */
 
 import { test, assert, report, buildSimFromFile, run } from './lib/sim-harness';
-import { PipeContentsTracker } from '../src/render/display-flow';
+import { PipeContentsTracker, lineFluid } from '../src/render/display-flow';
 import { drawCompositionAt } from '../src/simulation/operators/connection-hydraulics';
 import type { SimulationState, FlowConnection, FlowNode } from '../src/simulation/types';
 
@@ -178,5 +178,30 @@ if (process.argv.includes('--preset')) {
     }
   });
 }
+
+test('a line off a once-through boiler tube shows the water at its nozzle, not the tube average', () => {
+  const sim = buildSimFromFile('src/presets/xe100.json');
+  run(sim, 1, 0.05);
+  const flow = sim.state.flowConnections.find(c => c.id === 'flow-hx-1-val-msiv-1');
+  assert(!!flow, 'the preset has no line from hx-1 to val-msiv-1 any more');
+  const tube = sim.state.flowNodes.get(flow!.fromNodeId)!;
+  const ev = tube.otsg!.lastEval!;
+
+  const steam = lineFluid(flow!, tube, 'from');
+  assert(steam.phase === 'vapor', `the steam line shows ${steam.phase}`);
+  assert(Math.abs(steam.temperature - ev.TSteamOut) < 5,
+    `the steam line shows ${steam.temperature.toFixed(1)} K, the tube offers ${ev.TSteamOut.toFixed(1)} K`);
+  assert(steam.temperature > ev.TSat + 50, `no superheat: ${steam.temperature.toFixed(1)} K, saturation ${ev.TSat.toFixed(1)} K`);
+
+  // The same tube through a nozzle at its foot, and one in the boiling length
+  const at = (fraction: number) => lineFluid(
+    { ...flow!, fromElevation: fraction * tube.height!, fromOpeningHeight: 0 }, tube, 'from');
+  const feed = at(0);
+  assert(feed.phase === 'liquid' && feed.temperature < ev.TSat - 20,
+    `the foot of the tube shows ${feed.phase} at ${feed.temperature.toFixed(1)} K, saturation ${ev.TSat.toFixed(1)} K`);
+  const boiling = at(ev.lengthFracs[0] + ev.lengthFracs[1] / 2);
+  assert(boiling.phase === 'two-phase' && Math.abs(boiling.temperature - ev.TSat) < 1,
+    `the boiling length shows ${boiling.phase} at ${boiling.temperature.toFixed(1)} K`);
+});
 
 report('pipe contents tracker tests');
