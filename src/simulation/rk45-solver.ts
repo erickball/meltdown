@@ -1956,6 +1956,13 @@ export class RK45Solver {
       // controller CAN resolve are untouched, which is what keeps the
       // feedwater-isolation-valve case above (a node filling 85 K colder,
       // with a real crossing a real distance away) capped as it needs to be.
+      //
+      // This is now a BACKSTOP, not the main guard. The second-pass estimate
+      // above independently stopped promising a crossing to a node whose gap
+      // is not closing at all, which was the larger half of the same problem
+      // (a core losing mass as it heats, riding just off a receding line).
+      // The two are independent: that one fixes a WRONG estimate, this one
+      // declines to act on a RIGHT estimate that is too near to act on.
       if (tCross < this.config.minDt) continue;
       if (tCross < ceiling) { ceiling = tCross; this.lastDomeCrossingNode = id; }
     }

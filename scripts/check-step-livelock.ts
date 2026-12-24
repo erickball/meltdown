@@ -272,8 +272,11 @@ function check(ok: boolean, msg: string) {
   console.warn = (...args: unknown[]) => { warnings.push(args.join(' ')); };
   let threw = '';
   try {
-    // Long enough to clear PROGRESS_WINDOW steps at the floor.
-    sim.solver.advance(sim.state, 0.01);
+    // Comfortably MORE than PROGRESS_WINDOW steps, not exactly it. At 1e-5 a
+    // request of 0.01 s is exactly 1000 steps, and the last of those is cut by
+    // 'request-end' rather than the ceiling, so only 999 are attributed to it
+    // and the warning never fires - which is how this check first failed.
+    sim.solver.advance(sim.state, 0.02);
   } catch (e) {
     threw = e instanceof Error ? e.message : String(e);
   } finally {
