@@ -212,6 +212,7 @@ function getPidDynamicChoices(plantState: PlantState): Record<string, Array<{ id
       case 'vessel':
       case 'condenser':
       case 'crossVessel':
+      case 'separator':
       case 'pool':
       case 'coreBarrel':
         flowNodes.push({ id, label });

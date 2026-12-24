@@ -75,6 +75,8 @@ export function getComponentSize(component: PlantComponent): { width: number; he
       const d = bldg.shape === 'cylinder' ? (bldg.diameter || 40) : (bldg.length || 40);
       return { width: w, height: d };
     }
+    case 'separator':
+      return { width: component.width, height: component.height };
     case 'crossVessel':
       // Cross-vessel: length is horizontal extent, outerDiameter is the height/depth
       return { width: (component as any).length || 3, height: (component as any).outerDiameter || 1 };
@@ -137,6 +139,8 @@ export function getDefaultComponentSize(componentType: string): { width: number;
       return { width: 12, height: 12 };
     case 'core':
       return { width: 3.4, height: 3.4 };
+    case 'separator':
+      return { width: 2, height: 1.8 };
     case 'cross-vessel':
       return { width: 3, height: 1 };
     // Electrical equipment (front view: width across, height up)

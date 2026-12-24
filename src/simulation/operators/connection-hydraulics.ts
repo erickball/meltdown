@@ -59,142 +59,19 @@ import {
 } from '../water-properties';
 import { pumpDischargeFlow, pumpDrives, pumpHeadPressure, pumpHeadSlopeMagnitude } from './pump-curve';
 import { nodeGasVolume, twoPhaseLiquidDensity } from '../mixture-properties';
-import { nodeVoidProfile, SmearedProfile } from './phase-profile';
+import { columnGravity, levelOf, nodeVoidProfile, SmearedProfile } from './phase-profile';
 
 // ============================================================================
 // Liquid Level Calculation with Internal Obstructions
 // ============================================================================
 
 /**
- * Calculate liquid level in a node that may contain internal obstructions.
- *
- * For nodes with internal components (e.g., reactor vessel with core barrel),
- * the available cross-sectional area varies with elevation. This function
- * computes the liquid level accounting for this variation.
- *
- * Given liquid volume V_liq, we need to find height h such that:
- *   V_liq = ∫₀ʰ A(z) dz
- *
- * where A(z) = A_outer - Σ A_obstruction(z) for obstructions present at elevation z.
- *
- * @param node The flow node
- * @param liquidVolume Volume of liquid to fill (m³)
- * @returns Liquid level height from node bottom (m)
+ * Height the liquid stands to in a node, over the plan area it really has at
+ * each height (planAreas: less whatever stands inside it).
  */
 export function calculateLiquidLevelWithObstructions(node: FlowNode, liquidVolume: number): number {
   const nodeHeight = node.height ?? Math.cbrt(node.volume);
-  if (nodeHeight <= 0) return 0;
-
-  // Base cross-sectional area (total volume / height)
-  const baseArea = node.volume / nodeHeight;
-
-  // If no obstructions, simple calculation
-  if (!node.internalObstructions || node.internalObstructions.length === 0) {
-    return Math.min(nodeHeight, liquidVolume / baseArea);
-  }
-
-  // Build sorted list of elevation breakpoints where area changes
-  const breakpoints = new Set<number>([0, nodeHeight]);
-  for (const obs of node.internalObstructions) {
-    if (obs.bottomElevation > 0 && obs.bottomElevation < nodeHeight) {
-      breakpoints.add(obs.bottomElevation);
-    }
-    if (obs.topElevation > 0 && obs.topElevation < nodeHeight) {
-      breakpoints.add(obs.topElevation);
-    }
-  }
-  const sortedBreakpoints = Array.from(breakpoints).sort((a, b) => a - b);
-
-  // Calculate area at a given elevation
-  const getAreaAt = (z: number): number => {
-    let area = baseArea;
-    for (const obs of node.internalObstructions!) {
-      if (z >= obs.bottomElevation && z < obs.topElevation) {
-        area -= obs.crossSectionalArea;
-      }
-    }
-    return Math.max(0, area); // Never negative
-  };
-
-  // Integrate piecewise to find liquid level
-  let volumeAccumulated = 0;
-
-  for (let i = 0; i < sortedBreakpoints.length - 1; i++) {
-    const z_low = sortedBreakpoints[i];
-    const z_high = sortedBreakpoints[i + 1];
-    const sliceArea = getAreaAt((z_low + z_high) / 2); // Area is constant in this slice
-    const sliceHeight = z_high - z_low;
-    const sliceVolume = sliceArea * sliceHeight;
-
-    if (volumeAccumulated + sliceVolume >= liquidVolume) {
-      // Liquid level is within this slice
-      const remainingVolume = liquidVolume - volumeAccumulated;
-      const levelInSlice = sliceArea > 0 ? remainingVolume / sliceArea : 0;
-      return z_low + levelInSlice;
-    }
-
-    volumeAccumulated += sliceVolume;
-  }
-
-  // Liquid volume exceeds node capacity - return max height
-  return nodeHeight;
-}
-
-/**
- * Calculate the total available volume in a node up to a given elevation,
- * accounting for internal obstructions.
- *
- * This is the inverse operation of calculateLiquidLevelWithObstructions.
- *
- * @param node The flow node
- * @param elevation Height from node bottom (m)
- * @returns Volume available up to that elevation (m³)
- */
-export function calculateVolumeAtElevation(node: FlowNode, elevation: number): number {
-  const nodeHeight = node.height ?? Math.cbrt(node.volume);
-  if (nodeHeight <= 0 || elevation <= 0) return 0;
-
-  const clampedElevation = Math.min(elevation, nodeHeight);
-  const baseArea = node.volume / nodeHeight;
-
-  // If no obstructions, simple calculation
-  if (!node.internalObstructions || node.internalObstructions.length === 0) {
-    return baseArea * clampedElevation;
-  }
-
-  // Build sorted list of elevation breakpoints
-  const breakpoints = new Set<number>([0, clampedElevation]);
-  for (const obs of node.internalObstructions) {
-    if (obs.bottomElevation > 0 && obs.bottomElevation < clampedElevation) {
-      breakpoints.add(obs.bottomElevation);
-    }
-    if (obs.topElevation > 0 && obs.topElevation < clampedElevation) {
-      breakpoints.add(obs.topElevation);
-    }
-  }
-  const sortedBreakpoints = Array.from(breakpoints).sort((a, b) => a - b);
-
-  // Calculate area at a given elevation
-  const getAreaAt = (z: number): number => {
-    let area = baseArea;
-    for (const obs of node.internalObstructions!) {
-      if (z >= obs.bottomElevation && z < obs.topElevation) {
-        area -= obs.crossSectionalArea;
-      }
-    }
-    return Math.max(0, area);
-  };
-
-  // Integrate piecewise
-  let totalVolume = 0;
-  for (let i = 0; i < sortedBreakpoints.length - 1; i++) {
-    const z_low = sortedBreakpoints[i];
-    const z_high = sortedBreakpoints[i + 1];
-    const sliceArea = getAreaAt((z_low + z_high) / 2);
-    totalVolume += sliceArea * (z_high - z_low);
-  }
-
-  return totalVolume;
+  return nodeHeight > 0 ? levelOf(node, liquidVolume) : 0;
 }
 
 // ============================================================================
@@ -349,7 +226,7 @@ export function pressureAtConnection(
   connectionElevation?: number,
   openingHeight?: number,
 ): number {
-  const g = 9.81;
+  const g = columnGravity(node);
   const baseP = node.fluid.pressure;
   const nodeHeight = node.height ?? Math.cbrt(node.volume);
   if (nodeHeight <= 0) return baseP;
@@ -1132,7 +1009,9 @@ function drawZonesAt(
   const rhoV = nodeVaporDensity(node);
   const plan = nodeHeight > 0 ? node.volume / nodeHeight : Infinity;
   const v = pullThroughVoid(
-    elev, nodeHeight, plan, a, flowArea, bore, Math.abs(massFlowRate),
+    // (Nothing is pulled through to a separator's skimmer: it is as wide as
+    // the barrel, and what holds the film to the wall is not gravity)
+    elev, nodeHeight, plan, a, flowArea, node.swirl ? 0 : bore, Math.abs(massFlowRate),
     rhoL, rhoV, profile);
   if (!(v >= -1e-9 && v <= 1 + 1e-9)) {
     throw new Error(`[Draw] ${node.id}: a nozzle at ${elev} m of ${nodeHeight} m drawing ` +

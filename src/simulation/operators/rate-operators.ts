@@ -84,7 +84,6 @@ import { exchangeLegs } from './exchange-flow';
 // historically imported from here.
 export {
   calculateLiquidLevelWithObstructions,
-  calculateVolumeAtElevation,
   findCheckValveForConnection,
 } from './connection-hydraulics';
 

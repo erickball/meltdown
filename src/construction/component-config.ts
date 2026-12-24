@@ -21,6 +21,7 @@ import {
 } from '../game/stock';
 import type { ComponentType, StockLine } from '../types';
 import { turbineExtractionSlots, extractionSlotField } from '../types';
+import { separatorBankWidth } from '../separator-geometry';
 import {
   designWallThickness, hxTubeWall, crossVesselWalls, type WallForm,
   maxDesignPressureBar, maxDesignPressureAnyMaterialBar,
@@ -1373,6 +1374,42 @@ export const componentDefinitions: Record<string, {
           return (rods * Math.PI * d * (p.rackHeight || 3.66)).toFixed(0);
         }
       },
+    ]
+  },
+
+  'separator': {
+    displayName: 'Steam Separator',
+    options: [
+      { name: 'name', type: 'text', label: 'Name', default: 'Steam Separator' },
+      { name: 'nqa1', type: 'checkbox', label: 'Use nuclear quality assurance standard', default: true, help: NQA1_HELP },
+      MATERIAL_OPTION,
+      { name: 'elevation', type: 'number', label: 'Elevation (Bottom)', default: 0, min: -50, max: 100, step: 0.5, unit: 'm',
+        help: 'Height of the foot of the barrels above ground level. Stand them above the water their drain returns to: that head is what pushes the water out.' },
+      { name: 'units', type: 'number', label: 'Number of Barrels', default: 50, min: 1, max: 1000, step: 1,
+        help: 'Barrels side by side, sharing the flow. Fewer barrels spin the flow faster and separate better, up to the speed at which the drain can no longer take the water, and the pressure drop goes up with the square of the flow through each. A BWR runs about 50 kg/s of mixture through a 0.22 m barrel.' },
+      { name: 'barrelDiameter', type: 'number', label: 'Barrel Diameter', default: 0.22, min: 0.02, max: 5, step: 0.01, unit: 'm',
+        help: 'Inside diameter of one barrel. About 0.22 m in a BWR, 0.5 m in a steam generator, where the pressure drop has to be small.' },
+      { name: 'height', type: 'number', label: 'Barrel Length', default: 1.8, min: 0.1, max: 10, step: 0.1, unit: 'm',
+        help: 'The longer the barrel, the more time the water has to reach the wall.' },
+      { name: 'vaneAngle', type: 'number', label: 'Vane Angle', default: 45, min: 0, max: 80, step: 5, unit: '\u00b0',
+        help: 'Angle of the swirl vanes\' exit from straight up. The spin is the upward speed times the tangent of this; at 45\u00b0 the flow goes round as fast as it goes up, which throws the water to the wall with some 50 times the pull of gravity in a BWR. 0 = straight vanes, no spin.' },
+      { name: 'skimmerFraction', type: 'number', label: 'Pick-off Area', default: 0.3, min: 0.02, max: 0.9, step: 0.05,
+        help: 'Share of the barrel\'s cross-section, next to the wall, that the pick-off ring sends to the drain. The water film has to fit in it: a thicker film spills into the steam outlet, a thinner one lets steam out with the water. The wetter the mixture coming in, the more it needs.' },
+      { name: 'lossCoefficient', type: 'number', label: 'Loss Coefficient', default: 8, min: 0, max: 100, step: 1,
+        help: 'Pressure lost in the vanes and the pick-off ring, as a multiple of the velocity head in the barrel. It is charged on the line that joins the inlet. Steeper vanes cost more.' },
+      { name: 'pressureRating', type: 'number', label: 'Pressure Rating', default: 20, min: 0.1, max: SHELL_RATING_MAX, step: 5, unit: 'bar',
+        codeLimit: (p) => codeRatingLimit('seamless', 'inner')({ ...p, diameter: p.barrelDiameter }),
+        help: 'Pressure difference a barrel\'s wall holds. Inside a vessel that is only the drop through the separator; standing in the open it is the full steam pressure.' + CODE_LIMIT_HELP },
+      { name: 'initialLevel', type: 'number', label: 'Initial Water Content', default: 20, min: 0, max: 100, step: 5, unit: '%', help: 'Share of the barrels\' volume that starts as water, at saturation' },
+      { name: 'initialPressure', type: 'number', label: 'Steam Pressure', default: 70, min: 0.01, max: 221, step: 1, unit: 'bar', help: 'Steam partial pressure (NCG adds to total). For two-phase, determines saturation temperature.' },
+      { name: 'initialTemperature', type: 'number', label: 'Initial Temperature', default: 286, min: 20, max: 374, step: 5, unit: '\u00b0C', help: 'For two-phase, calculated from saturation pressure' },
+      { name: 'initialNcg', type: 'ncg', label: 'Non-Condensible Gases', default: {}, help: 'Add gases like N\u2082, O\u2082, H\u2082, He to the steam' },
+      { name: 'bankWidth', type: 'calculated', label: 'Bank Diameter', default: 0, unit: 'm', help: 'Room the barrels take up side by side. It has to fit in the vessel they stand in.',
+        calculate: (p) => separatorBankWidth(p.units || 1, p.barrelDiameter || 0.22).toFixed(2) },
+      { name: 'flowArea', type: 'calculated', label: 'Flow Area', default: 0, unit: 'm\u00b2',
+        calculate: (p) => ((p.units || 1) * Math.PI * (p.barrelDiameter || 0.22) ** 2 / 4).toFixed(3) },
+      { name: 'wallThickness', type: 'calculated', label: 'Barrel Wall', default: 0, unit: 'mm', help: WALL_HELP,
+        calculate: (p) => dialogWallMm(p.pressureRating || 20, p.barrelDiameter || 0.22, 'seamless', p.nqa1, p.material, 1) },
     ]
   },
 

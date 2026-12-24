@@ -313,6 +313,10 @@ export function componentBuildMassKg(component: PlantComponent): number {
       // the fuel standing in it.
       return vesselSteelMass(num(c.innerDiameter, 3), num(c.height, 4), 10, false) * 1.4;
 
+    case 'separator':
+      return 2 * num(c.units, 1) * num(c.height, 1)
+        * pipeSteelMassPerMetre(num(c.barrelDiameter, 0.22), num(c.pressureRating, 20));
+
     case 'crossVessel':
       return vesselSteelMass(num(c.outerDiameter, num(c.diameter, 1)), num(c.length, 5),
         num(c.pressureRating, 60));

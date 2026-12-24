@@ -467,6 +467,14 @@ export interface FlowNode {
   // what its void profile is worked out from. Two-phase nodes only; absent
   // until the first step, when the phases stand still and apart.
   phaseTraffic?: PhaseTraffic;
+  /** A swirl separator's barrels (phase-profile.ts, "Swirl separators"). */
+  swirl?: {
+    units: number;                  // barrels in parallel
+    diameter: number;               // m, inside one barrel
+    vaneTangent: number;            // tangential over axial velocity
+    /** Axial velocity through the barrels, m/s: kept by phase-traffic.ts. */
+    speed: number;
+  };
 
   // CsI aerosol plated out onto this node's surfaces (mol). Deposited
   // activity stays put - it no longer rides gas transport toward the

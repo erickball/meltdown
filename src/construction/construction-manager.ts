@@ -65,7 +65,8 @@ import {
   ALL_GAS_SPECIES,
   GasSpecies
 } from '../simulation/gas-properties';
-import { PidControllerConfig } from '../types';
+import { PidControllerConfig, SeparatorComponent } from '../types';
+import { separatorBankWidth, separatorPorts } from '../separator-geometry';
 import { hxBundleSuffix, hxBundleCount } from '../simulation/hx-bundles';
 import { orientConnectionByPumpPorts } from './connection-orientation';
 import { hxIsVertical, hasPinnedPortElevations } from './component-properties';
@@ -464,6 +465,34 @@ export class ConstructionManager {
         if (props.initialNcg) {
           (tank as any).initialNcg = props.initialNcg;
         }
+        break;
+      }
+
+      case 'separator': {
+        const units = Math.round(props.units);
+        const width = separatorBankWidth(units, props.barrelDiameter);
+        const separator: SeparatorComponent = {
+          id,
+          type: 'separator',
+          label: props.name || 'Steam Separator',
+          position: { x: worldX, y: worldY },
+          rotation: 0,
+          elevation: props.elevation ?? 0,
+          units,
+          barrelDiameter: props.barrelDiameter,
+          height: props.height,
+          vaneAngle: props.vaneAngle,
+          lossCoefficient: props.lossCoefficient,
+          skimmerFraction: props.skimmerFraction,
+          width,
+          fillLevel: props.initialLevel / 100,
+          pressureRating: props.pressureRating,
+          ports: separatorPorts(id, width, props.height),
+          fluid: defaultFluid,
+          ...(props.initialNcg ? { initialNcg: props.initialNcg } : {}),
+        };
+        this.plantState.components.set(id, separator);
+        (separator as any).nqa1 = props.nqa1 ?? true;
         break;
       }
 
@@ -4096,6 +4125,17 @@ export class ConstructionManager {
       if (component.type === 'valve') {
         this.refreshPinnedConnectionElevations(component as PlantComponent);
       }
+    }
+    if (component.type === 'separator') {
+      for (const key of ['barrelDiameter', 'vaneAngle', 'lossCoefficient', 'skimmerFraction']) {
+        if (properties[key] !== undefined) component[key] = properties[key];
+      }
+      if (properties.units !== undefined) component.units = Math.round(properties.units);
+      component.width = separatorBankWidth(component.units, component.barrelDiameter);
+      for (const p of separatorPorts(component.id, component.width, component.height)) {
+        component.ports.find((o: Port) => o.id === p.id).position = p.position;
+      }
+      this.refreshPinnedConnectionElevations(component as PlantComponent);
     }
     if (properties.length !== undefined) {
       component.length = properties.length;

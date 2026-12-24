@@ -46,6 +46,7 @@ const TESTS: TestDef[] = [
   { file: 'scripts/test-vessel-volume.ts', fast: true },
   { file: 'scripts/test-flow-physics.ts', fast: true },
   { file: 'scripts/test-phase-settling.ts', fast: true },
+  { file: 'scripts/test-separator.ts', fast: true },
   { file: 'scripts/test-gas-cushion-tangent.ts', fast: true },
   { file: 'scripts/test-valve-fold.ts', fast: true },
   { file: 'scripts/test-replay-seek.ts', fast: true },

@@ -50,6 +50,31 @@ function span(node: FlowNode, elevation: number | undefined, opening: number | u
 }
 
 /**
+ * How fast the flow goes up each swirl separator's barrels, which is what
+ * makes it spin: the volume entering over their cross-section. What is in the
+ * barrel keeps its spin until it has been replaced.
+ */
+function updateSwirl(state: SimulationState, dt: number): void {
+  for (const [id, node] of state.flowNodes) {
+    const swirl = node.swirl;
+    if (!swirl) continue;
+    let volume = 0;
+    for (const c of state.flowConnections) {
+      const into = c.massFlowRate >= 0 ? c.toNodeId : c.fromNodeId;
+      if (into !== id || c.massFlowRate === 0) continue;
+      const donor = state.flowNodes.get(c.massFlowRate >= 0 ? c.fromNodeId : c.toNodeId);
+      if (!donor) throw new Error(`[PhaseTraffic] ${id}: ${c.id} comes from nowhere.`);
+      volume += Math.abs(c.massFlowRate) / drawAtEnd(donor, c, c.massFlowRate >= 0, Math.abs(c.massFlowRate)).rho;
+    }
+    const area = swirl.units * Math.PI * swirl.diameter * swirl.diameter / 4;
+    const f = 1 - Math.exp(-dt * volume / node.volume);
+    const speed = swirl.speed + f * (volume / area - swirl.speed);
+    if (!Number.isFinite(speed)) throw new Error(`[PhaseTraffic] ${id}: flows through at ${speed} m/s.`);
+    node.swirl = { ...swirl, speed };
+  }
+}
+
+/**
  * Bring every node's traffic up to the step just accepted.
  *
  * The phases in transit are not made by the flow at this instant but by what
@@ -96,6 +121,8 @@ export function updatePhaseTraffic(state: SimulationState, rates: NodeRates | un
       if (sign > 0) n.through += w;
     }
   }
+
+  updateSwirl(state, dt);
 
   for (const [id, node] of state.flowNodes) {
     if (node.fluid.phase !== 'two-phase') { node.phaseTraffic = undefined; node.separation = undefined; continue; }

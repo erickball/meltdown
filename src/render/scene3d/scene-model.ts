@@ -51,6 +51,7 @@ import { buildingFloorUnder, foundationsFor, padMargin, PAD_THICKNESS_M } from '
 import { exhaustDucts, ExhaustDuct } from './exhaust';
 import { easeJogs } from './pipe-jogs';
 import * as equipment from './equipment';
+import { separatorBarrelPositions } from '../../separator-geometry';
 import type {
   Vec3, Part3D, CylinderPart, BoxPart, TubePart, SurfacePart, Material3D, ColorSource3D, Scene3DModel, Ground3D, GroundHole3D, Floor3D, Fill3D, Solid3D,
 } from './types';
@@ -530,6 +531,21 @@ function addComponent(ctx: Ctx, c: PlantComponent): void {
       }
       add(ctx, cyl(`${id}:shell`, id, 'steel', { x: cx, y: cy, z: z0 }, UP, H, size.width / 2,
         { color: flowNode(nodeId(c)), cutaway: true, showsLevel: true }), true);
+      return;
+    }
+
+    case 'separator': {
+      // The barrels, standing in their bank
+      const r = c.barrelDiameter / 2;
+      separatorBarrelPositions(c.units, c.barrelDiameter).forEach((p, k) => {
+        const barrel = cyl(`${id}:barrel${k}`, id, 'steel', { x: cx + p.x, y: cy + p.y, z: z0 }, UP, H, r,
+          { color: flowNode(nodeId(c)), cutaway: true });
+        barrel.cutawayCentre = { x: cx, y: cy };
+        barrel.cutawayWhole = true;
+        add(ctx, barrel, false);
+      });
+      // Nozzles stand on the bank as a whole
+      ctx.bodies.set(id, [cyl(`${id}:body`, id, 'steel', { x: cx, y: cy, z: z0 }, UP, H, c.width / 2)]);
       return;
     }
 

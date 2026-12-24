@@ -39,6 +39,38 @@ import { totalMass as ncgTotalMass, totalMoles, M_H2O_KG_PER_MOL } from '../gas-
 
 const g = 9.81;
 
+/**
+ * Swirl separators
+ *
+ * Fixed vanes at the foot of a round barrel set the flow spinning, and the
+ * water goes to the wall as in any other node it goes to the floor, only
+ * faster: v_t^2/r is tens of g. So a separator's height coordinate is read as
+ * the share of its cross-section counted from the wall inwards: "low down" is
+ * the film on the wall, "high up" the steam core, and the drain and the steam
+ * outlet are openings over the outer and the inner part of it.
+ *
+ * Settling onto a wall of area pi D L over a mean depth D/4 is the same thing,
+ * in that coordinate, as settling down the barrel 4L/D times as fast; gravity
+ * still settles along the barrel, and the two add. With no flow there is no
+ * swirl, and what is left is a small upright tank.
+ */
+export function swirlAcceleration(node: FlowNode): number {
+  const w = node.swirl;
+  if (!w) return 0;
+  const tangential = w.speed * w.vaneTangent;
+  return tangential * tangential / (w.diameter / 2);
+}
+
+/**
+ * What a node's own columns weigh with: gravity, and in a spinning barrel the
+ * push of the film on the wall. That is a_c over a depth of D/4 where gravity
+ * has L, which comes to rho v_t^2/2 from the wall to the axis.
+ */
+export function columnGravity(node: FlowNode): number {
+  if (!node.swirl) return g;
+  return g + swirlAcceleration(node) * node.swirl.diameter / (4 * node.height!);
+}
+
 /** What the settling speeds depend on, at a node's temperature. */
 export interface DriftScales {
   rhoL: number;
@@ -67,12 +99,40 @@ export function driftScales(node: FlowNode): DriftScales {
   const rhoV = saturatedVaporDensity(T)
     + (node.fluid.ncg && gasVolume > 0 ? ncgTotalMass(node.fluid.ncg) / gasVolume : 0);
   const drho = rhoL - rhoV;
-  return { rhoL, rhoV, k: drho > 0 ? 1.53 * Math.pow(surfaceTension(T) * g * drho, 0.25) : 0 };
+  if (!(drho > 0)) return { rhoL, rhoV, k: 0 };
+  // (see swirlAcceleration for the second term)
+  const pull = Math.pow(g, 0.25) + (node.swirl
+    ? 4 * node.height! / node.swirl.diameter * Math.pow(swirlAcceleration(node), 0.25) : 0);
+  return { rhoL, rhoV, k: 1.53 * Math.pow(surfaceTension(T) * drho, 0.25) * pull };
 }
 
 /** Drift speed through a mixture of the given void. */
 export function driftSpeed(s: DriftScales, voidFraction: number): number {
   return s.k / Math.sqrt(s.rhoL + voidFraction * (s.rhoV - s.rhoL));
+}
+
+/**
+ * A node's plan area by height: constant pieces [z[i], z[i+1]) of area[i].
+ * What stands inside it (internalObstructions) takes room out of the heights
+ * it spans; the node's volume is what is left.
+ */
+export function planAreas(node: FlowNode): { z: number[]; area: number[] } {
+  const H = node.height ?? Math.cbrt(node.volume);
+  const inside = node.internalObstructions;
+  if (!inside?.length) return { z: [0, H], area: [node.volume / H] };
+  let taken = 0;
+  for (const o of inside) taken += o.crossSectionalArea * (Math.min(H, o.topElevation) - Math.max(0, o.bottomElevation));
+  const full = (node.volume + taken) / H;
+  const z = [0, H, ...inside.flatMap(o => [o.bottomElevation, o.topElevation])]
+    .filter(v => v >= 0 && v <= H).sort((a, b) => a - b).filter((v, i, all) => i === 0 || v > all[i - 1]);
+  const area = z.slice(1).map((top, i) => {
+    const mid = (top + z[i]) / 2;
+    let a = full;
+    for (const o of inside) if (mid > o.bottomElevation && mid < o.topElevation) a -= o.crossSectionalArea;
+    if (!(a > 0)) throw new Error(`[PhaseProfile] ${node.id}: what stands inside it leaves no room ${mid} m up.`);
+    return a;
+  });
+  return { z, area };
 }
 
 /** A void profile: straight between heights, with a step wherever one piece
@@ -216,7 +276,7 @@ function holdup(S: number, T: number, A: number, k: number, rhoC: number, rhoD: 
  * `through[i]` returns what drifts past i.
  */
 function dispersed(
-  src: number[], with_: number[], against: number[], A: number,
+  src: number[], with_: number[], against: number[], A: number[],
   k: number, rhoC: number, rhoD: number, through: number[],
 ): number[] {
   const n = src.length;
@@ -231,7 +291,7 @@ function dispersed(
     const Q = against[i];
     if (!(entered > 0) || !(Q > 0)) continue;
     const speed = (W: number): number => k / Math.sqrt(rhoC + W / (W + Q) * (rhoD - rhoC));
-    const share = (W: number): number => entered * Math.max(0, 1 - A * speed(W) / Q);
+    const share = (W: number): number => entered * Math.max(0, 1 - A[i] * speed(W) / Q);
     if (!(share(0) > 0)) continue;
     let lo = 0, hi = entered;
     for (let j = 0; j < 50; j++) { const m = 0.5 * (lo + hi); if (share(m) > m) lo = m; else hi = m; }
@@ -241,7 +301,7 @@ function dispersed(
   for (let i = 0; i < n; i++) {
     const S = Math.max(0, src[i] + back[i] - back[0]);
     through[i] = S;
-    const fwd = holdup(S, S + with_[i], A, k, rhoC, rhoD);
+    const fwd = holdup(S, S + with_[i], A[i], k, rhoC, rhoD);
     const bwd = back[i] > 0 ? back[i] / (back[i] + against[i]) : 0;
     out[i] = 1 - (1 - fwd) * (1 - bwd);
   }
@@ -250,6 +310,18 @@ function dispersed(
 
 /** The part of a span lying below z, 0 to 1. */
 const below = (z: number, lo: number, hi: number): number => z <= lo ? 0 : z >= hi ? 1 : (z - lo) / (hi - lo);
+
+/** The height `liquid` m3 of still water stands to in a node. */
+export function levelOf(node: FlowNode, liquid: number): number {
+  const { z, area } = planAreas(node);
+  let left = liquid;
+  for (let i = 0; i < area.length; i++) {
+    const piece = area[i] * (z[i + 1] - z[i]);
+    if (left < piece) return z[i] + left / area[i];
+    left -= piece;
+  }
+  return z[z.length - 1];
+}
 
 /** The last profile worked out from each traffic record: every draw on a
  *  stage asks for the same one. */
@@ -265,12 +337,8 @@ export function nodeVoidProfile(node: FlowNode): VoidProfile {
     const a = gas / V;
     return finishProfile(1, 1, [0, 1], [a], [a]);
   }
-  if (node.internalObstructions?.length) {
-    throw new Error(`[PhaseProfile] ${node.id}: internal obstructions change its plan area with height, ` +
-      `which the void profile does not follow.`);
-  }
   const traffic = node.phaseTraffic;
-  const still = H * (1 - gas / V);
+  const still = levelOf(node, V - gas);
   if (!traffic || !(gas > 0) || !(gas < V)) return sharpProfile(H, still);
   const hit = cache.get(traffic);
   if (hit && hit.V === gas && hit.T === node.fluid.temperature && hit.m === node.fluid.mass) return hit.p;
@@ -280,7 +348,7 @@ export function nodeVoidProfile(node: FlowNode): VoidProfile {
 }
 
 function trafficProfile(node: FlowNode, traffic: PhaseTraffic, H: number, gas: number, still: number): VoidProfile {
-  const A = node.volume / H;
+  const plan = planAreas(node);
   const s = driftScales(node);
   const bulk = gas / node.volume;
   // At the critical point the phases are one fluid
@@ -307,6 +375,16 @@ function trafficProfile(node: FlowNode, traffic: PhaseTraffic, H: number, gas: n
     spans.push({ lo: 0, hi: still, liquid: 0, vapour: traffic.boiling / M_H2O_KG_PER_MOL / molar });
     for (const f of [0.02, 0.08, 0.2, 0.4, 0.7, 1]) marks.push(f * still);
   }
+  // A step in the plan area is a very short slope, so the profile sees both sides
+  const edge = 1e-6 * H;
+  for (const b of plan.z.slice(1, -1)) marks.push(b - edge, b + edge);
+  const areaAt = (h: number): number => {
+    let i = 0;
+    while (i < plan.area.length - 1 && h > plan.z[i + 1] + edge) i++;
+    const over = h - (plan.z[i + 1] - edge);
+    return i < plan.area.length - 1 && over > 0
+      ? plan.area[i] + (plan.area[i + 1] - plan.area[i]) * over / (2 * edge) : plan.area[i];
+  };
   const z = marks.sort((a, b) => a - b).filter((v, i) => i === 0 || v > marks[i - 1]);
   const n = z.length;
 
@@ -319,6 +397,10 @@ function trafficProfile(node: FlowNode, traffic: PhaseTraffic, H: number, gas: n
     }
   }
   const e = n - 1;
+  const A = z.map(areaAt);
+  /** Volume of steam over a piece `h` high, the void and the area both straight along it. */
+  const held = (h: number, a0: number, a1: number, A0: number, A1: number): number =>
+    h * (2 * a0 * A0 + a0 * A1 + a1 * A0 + 2 * a1 * A1) / 6;
   // Bubbles in the water
   const up = new Array<number>(n);
   const aL = dispersed(
@@ -327,43 +409,53 @@ function trafficProfile(node: FlowNode, traffic: PhaseTraffic, H: number, gas: n
   const flip = (f: (i: number) => number): number[] => z.map((_, j) => f(e - j));
   const drops = dispersed(
     flip(i => inL[e] - inL[i]), flip(i => outV[i]),
-    flip(i => Math.max(0, (outV[e] - outV[i]) - (inV[e] - inV[i]))), A, s.k, s.rhoV, s.rhoL, new Array<number>(n));
+    flip(i => Math.max(0, (outV[e] - outV[i]) - (inV[e] - inV[i]))), flip(i => A[i]), s.k, s.rhoV, s.rhoL, new Array<number>(n));
   // Where the froth would hold more steam than the spray over it, the two are
   // the same mixture and there is no surface between them
   const aV = z.map((_, i) => Math.max(aL[i], 1 - drops[e - i]));
 
   // The level: where the froth below it and the spray above it hold between
   // them the steam the node holds.
-  const mean = gas / A;
   let IL = 0, IV = 0;
   for (let i = 0; i < e; i++) {
     const h = z[i + 1] - z[i];
-    IL += 0.5 * (aL[i] + aL[i + 1]) * h;
-    IV += 0.5 * (aV[i] + aV[i + 1]) * h;
+    IL += held(h, aL[i], aL[i + 1], A[i], A[i + 1]);
+    IV += held(h, aV[i], aV[i + 1], A[i], A[i + 1]);
   }
   let level: number;
   let heights = z, lo: number[], hi: number[];
-  if (mean <= IL) {
+  if (gas <= IL) {
     // Not enough steam yet for the bubbles these flows would keep in the
     // water: froth to the ceiling, with what there is
     level = H;
-    const a = aL.map(v => v * mean / IL);
+    const a = aL.map(v => v * gas / IL);
     lo = a.slice(0, e); hi = a.slice(1);
-  } else if (mean >= IV) {
+  } else if (gas >= IV) {
     // Not enough water for the drops: spray to the floor
     level = 0;
-    const f = (H - mean) / (H - IV);
+    const f = (node.volume - gas) / (node.volume - IV);
     const a = aV.map(v => 1 - (1 - v) * f);
     lo = a.slice(0, e); hi = a.slice(1);
   } else {
-    let need = IV - mean, i = 0;
+    // How much more steam the piece from z[i] up to z[i] + x would hold as
+    // steam space than as froth
+    const more = (i: number, x: number): number => {
+      const h = z[i + 1] - z[i], d0 = aV[i] - aL[i];
+      return held(x, d0, d0 + (aV[i + 1] - aL[i + 1] - d0) * x / h, A[i], A[i] + (A[i + 1] - A[i]) * x / h);
+    };
+    let need = IV - gas, i = 0;
     for (; i < e - 1; i++) {
-      const d = 0.5 * (aV[i] - aL[i] + aV[i + 1] - aL[i + 1]) * (z[i + 1] - z[i]);
+      const d = more(i, z[i + 1] - z[i]);
       if (d >= need) break;
       need -= d;
     }
-    const h = z[i + 1] - z[i], d0 = aV[i] - aL[i], d1 = aV[i + 1] - aL[i + 1];
-    const x = Math.min(h, 2 * need / (d0 + Math.sqrt(Math.max(0, d0 * d0 + 2 * (d1 - d0) * need / h))));
+    const h = z[i + 1] - z[i];
+    let below_ = 0, above = h;
+    for (let j = 0; j < 60 && above - below_ > 1e-14 * H; j++) {
+      const m = 0.5 * (below_ + above);
+      if (more(i, m) < need) below_ = m; else above = m;
+    }
+    const x = 0.5 * (below_ + above);
     level = z[i] + x;
     const at = (a: number[]): number => a[i] + (a[i + 1] - a[i]) * x / h;
     heights = [...z.slice(0, i + 1), level, ...z.slice(i + 1)];
@@ -381,13 +473,17 @@ function trafficProfile(node: FlowNode, traffic: PhaseTraffic, H: number, gas: n
   while (i < e - 1 && level > z[i + 1]) i++;
   const through = up[i] + (up[i + 1] - up[i]) * (level - z[i]) / (z[i + 1] - z[i]);
   const flood = 3.2 * s.k / 1.53 / Math.sqrt(s.rhoV);
-  const churned = through > A * flood ? 1 - A * flood / through : 0;
+  const surface = areaAt(level);
+  const churned = through > surface * flood ? 1 - surface * flood / through : 0;
   const blend = (v: number): number => v + churned * (bulk - v);
   const p = finishProfile(H, level, heights, lo.map(blend), hi.map(blend));
-  const held = p.I[p.I.length - 1];
-  if (!(Math.abs(held - mean) <= 1e-6 * H)) {
-    throw new Error(`[PhaseProfile] ${node.id}: the void profile holds ${held * A} m3 of vapour, the node ` +
-      `${gas} m3 (level ${level} of ${H} m, froth alone ${IL * A}, spray alone ${IV * A}).`);
+  let total = 0;
+  for (let j = 0; j < lo.length; j++) {
+    total += held(heights[j + 1] - heights[j], p.a0[j], p.a1[j], areaAt(heights[j]), areaAt(heights[j + 1]));
+  }
+  if (!(Math.abs(total - gas) <= 1e-6 * node.volume)) {
+    throw new Error(`[PhaseProfile] ${node.id}: the void profile holds ${total} m3 of vapour, the node ` +
+      `${gas} m3 (level ${level} of ${H} m, froth alone ${IL}, spray alone ${IV}).`);
   }
   return p;
 }
