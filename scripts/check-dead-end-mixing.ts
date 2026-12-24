@@ -19,6 +19,7 @@
 import { test, assert, assertBetween, report, buildSim, run } from './lib/sim-harness';
 import { saturationPressure, surfaceTension } from '../src/simulation/water-properties';
 import { pathExchange } from '../src/simulation/operators/exchange-flow';
+import { createZeroRates } from '../src/simulation/rk45-solver';
 import { PathDiffusionRateOperator } from '../src/simulation/operators/path-diffusion';
 import { totalMoles, GAS_PROPERTIES } from '../src/simulation/gas-properties';
 import type { SimulationState } from '../src/simulation/types';
@@ -314,6 +315,33 @@ test('Diffusion is the floor it claims to be: orders below the exchange it backs
   console.log(`  diffusion ${dHe.toExponential(2)} mol/s vs exchange ${exHe.toExponential(2)} mol/s: ` +
     `exchange is ${ratio.toExponential(1)}x faster`);
   assert(ratio > 1e3, `the exchange should dwarf diffusion, ratio only ${ratio.toExponential(2)}`);
+});
+
+test('A slow operator is held through a step, a fast one is not', () => {
+  const callsPerStep = (fastestRate: number) => {
+    const { sim } = joined(gasTank('lo', 0, AIR, 1.5), gasTank('hi', 0, AIR, 1.5));
+    let calls = 0;
+    sim.solver.addRateOperator({
+      name: 'Counter', fastestRate,
+      computeRates: () => { calls++; return createZeroRates(); },
+    });
+    const r = sim.solver.advance(sim.state, 0.01);
+    return calls / (r.metrics.subcycleCount + r.metrics.retriesThisFrame);
+  };
+  const slow = callsPerStep(1e-5), fast = callsPerStep(100);
+  console.log(`  evaluations per step: ${slow} at 1e-5 /s, ${fast} at 100 /s`);
+  assert(slow === 1, `an operator slow beside the step should be evaluated once, was ${slow} times`);
+  assert(fast === 7, `one the step moves should be evaluated at every stage, was ${fast} times`);
+
+  // and diffusion itself: slow in a tank
+  const { sim } = joined(gasTank('lo', 0, { N2: 1 }, 1.5), gasTank('hi', 0, { He: 1 }, 1.5, 400));
+  const op = new PathDiffusionRateOperator();
+  const rates = op.computeRates(sim.state);
+  const lo = rates.flowNodes.get('lo')!;
+  const seen = Math.abs(lo.dNcg!.N2) / moles(sim.state, 'lo', 'N2');
+  console.log(`  diffusion between two tanks: bound ${op.fastestRate.toExponential(1)} /s, nitrogen leaving at ${seen.toExponential(1)} /s`);
+  assert(op.fastestRate >= seen, 'the reported rate must bound what is really happening');
+  assert(op.fastestRate < 1e-3, 'and two tanks on a line are slow');
 });
 
 report('Dead-end mixing');

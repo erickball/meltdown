@@ -15,7 +15,7 @@
 import { test, assert, assertBetween, report, buildSim, run } from './lib/sim-harness';
 import { saturationPressure, surfaceTension } from '../src/simulation/water-properties';
 import { applyScriptedBurst } from '../src/simulation/operators/burst-operator';
-import { pathExchange } from '../src/simulation/operators/exchange-flow';
+import { pathExchange, neutralPlane } from '../src/simulation/operators/exchange-flow';
 import { drawCompositionAt } from '../src/simulation/operators/connection-hydraulics';
 import type { PlantComponent, Connection } from '../src/types';
 
@@ -241,6 +241,52 @@ test('A line that climbs to a nozzle in the gas draws gas there, not the water b
   const heavy = ex ? ex.heavy.massFlow / ex.volumeFlow : 0;
   console.log(`  heavy leg ${ex ? `${heavy.toFixed(2)} kg/m3 at ${ex.heavy.massFlow.toFixed(4)} kg/s` : 'none'}`);
   assert(heavy < 2, `the heavy stream should be gas, not water: ${heavy} kg/m3`);
+});
+
+test('The neutral plane solve lands where plain bisection does', () => {
+  let seed = 1, worst = 0;
+  const rnd = () => { seed = (seed * 16807) % 2147483647; return seed / 2147483647; };
+  for (let n = 0; n < 5000; n++) {
+    const H = 10 ** (-3 + 4 * rnd()), kh = 10 ** (-5 + 5 * rnd());
+    const kl = kh * 10 ** (2 * rnd());       // up to 100:1, water against gas is ~30:1
+    const p = H * Math.sqrt(H);
+    // Anywhere the extent can carry, and hard up against either end of it
+    const edge = 10 ** (-12 * rnd());
+    const share = n % 3 === 0 ? rnd() : n % 3 === 1 ? edge : 1 - edge;
+    const qNet = -kl * p + share * (kh + kl) * p;
+    if (!(qNet > -kl * p && qNet < kh * p)) continue;
+    let lo = 0, hi = H;
+    for (let i = 0; i < 200; i++) {
+      const z = 0.5 * (lo + hi);
+      if (kh * z ** 1.5 - kl * (H - z) ** 1.5 < qNet) lo = z; else hi = z;
+    }
+    worst = Math.max(worst, Math.abs(neutralPlane(qNet, H, kh, kl) - lo) / H);
+  }
+  console.log(`  worst disagreement ${worst.toExponential(1)} of the extent over 5000 cases`);
+  assert(worst < 1e-12, `the two solves disagree by ${worst} of the extent`);
+});
+
+test('The early rule-out never cuts a trade short of the net flow that ends it', () => {
+  // The layered law ends the trade at C sqrt(2 g H drho rho_donor), C = 2/3 Cd A.
+  // The rule-out works from bounds on the densities, so if a bound were too
+  // tight the trade would stop below that.
+  const { sim, conn } = torn();
+  const tank = sim.state.flowNodes.get(conn.fromNodeId)!, room = sim.state.flowNodes.get(conn.toNodeId)!;
+  const rhoT = drawCompositionAt(tank, conn.fromElevation, 0, conn.fromPhaseTolerance, conn.fromOpeningHeight).rho;
+  const rhoR = drawCompositionAt(room, conn.toElevation, 0, conn.toPhaseTolerance, conn.toOpeningHeight).rho;
+  assert(rhoT > rhoR, 'the tank should be the heavy end');
+  for (const [dir, rhoDonor] of [[1, rhoT], [-1, rhoR]] as const) {
+    let lo = 0, hi = 1e5;
+    for (let i = 0; i < 100; i++) {
+      conn.massFlowRate = dir * 0.5 * (lo + hi);
+      if (pathExchange(sim.state, conn)) lo = 0.5 * (lo + hi); else hi = 0.5 * (lo + hi);
+    }
+    const law = (2 / 3) * conn.breakDischargeCoeff! * conn.flowArea
+      * Math.sqrt(2 * 9.81 * TEAR_H * (rhoT - rhoR) * rhoDonor);
+    console.log(`  net flow ${dir > 0 ? 'out' : 'in'}: the trade ends at ${lo.toFixed(4)} kg/s, the law says ${law.toFixed(4)}`);
+    // Capillary retention takes ~0.01% off a 40 cm tear
+    assertBetween(lo / law, 0.999, 1.00001, 'where the trade ends, against the law');
+  }
 });
 
 report('Exchange flow');
