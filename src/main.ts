@@ -56,7 +56,7 @@ import {
   commitLivePlantEdit,
   revertLivePlantEdit,
   LiveEditSnapshot,
-  nodeLiquidLevelFraction,
+  nodeLiquidLevelFraction, nodePhaseLayers,
   steamPartialPressurePa,
   terrainHeightAt,
 } from './simulation';
@@ -6205,6 +6205,7 @@ function syncSimulationToVisuals(simState: SimulationState, plantState: PlantSta
         component.primaryFluid.gasVolume = nodeGasVolume(primaryNode);
         component.primaryFluid.steamPressure = steamPartialPressurePa(primaryNode);
         component.primaryFluid.liquidLevelFraction = nodeLiquidLevelFraction(primaryNode);
+        component.primaryFluid.phaseLayers = nodePhaseLayers(primaryNode);
       }
 
       // Extra tube bundles: each is its own flow path and can be in a
@@ -6230,6 +6231,7 @@ function syncSimulationToVisuals(simState: SimulationState, plantState: PlantSta
           fluids[b].gasVolume = nodeGasVolume(bundleNode);
           fluids[b].steamPressure = steamPartialPressurePa(bundleNode);
           fluids[b].liquidLevelFraction = nodeLiquidLevelFraction(bundleNode);
+          fluids[b].phaseLayers = nodePhaseLayers(bundleNode);
         });
       }
 
@@ -6249,6 +6251,7 @@ function syncSimulationToVisuals(simState: SimulationState, plantState: PlantSta
         component.secondaryFluid.gasVolume = nodeGasVolume(secondaryNode);
         component.secondaryFluid.steamPressure = steamPartialPressurePa(secondaryNode);
         component.secondaryFluid.liquidLevelFraction = nodeLiquidLevelFraction(secondaryNode);
+        component.secondaryFluid.phaseLayers = nodePhaseLayers(secondaryNode);
       }
       continue;
     }
@@ -6278,6 +6281,7 @@ function syncSimulationToVisuals(simState: SimulationState, plantState: PlantSta
         cv.annulusFluid.gasVolume = nodeGasVolume(annulusNode);
         cv.annulusFluid.steamPressure = steamPartialPressurePa(annulusNode);
         cv.annulusFluid.liquidLevelFraction = nodeLiquidLevelFraction(annulusNode);
+        cv.annulusFluid.phaseLayers = nodePhaseLayers(annulusNode);
       }
     }
 
@@ -6316,6 +6320,7 @@ function syncSimulationToVisuals(simState: SimulationState, plantState: PlantSta
           component.fluid.gasVolume = nodeGasVolume(vesselNode);
         component.fluid.steamPressure = steamPartialPressurePa(vesselNode);
           component.fluid.liquidLevelFraction = nodeLiquidLevelFraction(vesselNode);
+          component.fluid.phaseLayers = nodePhaseLayers(vesselNode);
         }
         // Core barrel syncs automatically via normal component loop (it has its own fluid)
         // Sync fuel temperature and bed level from the core's thermal nodes.
@@ -6355,6 +6360,7 @@ function syncSimulationToVisuals(simState: SimulationState, plantState: PlantSta
           component.fluid.gasVolume = nodeGasVolume(insideNode);
         component.fluid.steamPressure = steamPartialPressurePa(insideNode);
           component.fluid.liquidLevelFraction = nodeLiquidLevelFraction(insideNode);
+          component.fluid.phaseLayers = nodePhaseLayers(insideNode);
         }
       }
       // Sync fluid from outside barrel region (downcomer) to outsideBarrelFluid
@@ -6380,6 +6386,7 @@ function syncSimulationToVisuals(simState: SimulationState, plantState: PlantSta
           rv.outsideBarrelFluid.gasVolume = nodeGasVolume(outsideNode);
         rv.outsideBarrelFluid.steamPressure = steamPartialPressurePa(outsideNode);
           rv.outsideBarrelFluid.liquidLevelFraction = nodeLiquidLevelFraction(outsideNode);
+          rv.outsideBarrelFluid.phaseLayers = nodePhaseLayers(outsideNode);
         }
       }
       // Sync fuel temperature if present
@@ -6406,6 +6413,7 @@ function syncSimulationToVisuals(simState: SimulationState, plantState: PlantSta
         component.fluid.gasVolume = nodeGasVolume(simNode);
         component.fluid.steamPressure = steamPartialPressurePa(simNode);
         component.fluid.liquidLevelFraction = nodeLiquidLevelFraction(simNode);
+        component.fluid.phaseLayers = nodePhaseLayers(simNode);
         // A building divided by floors has a fluid PER ROOM, and `fluid` above
         // is only its bottom one (simNodeId). The views need all of them to
         // draw the rooms as what they are - each at its own pressure, its own
@@ -6430,6 +6438,7 @@ function syncSimulationToVisuals(simState: SimulationState, plantState: PlantSta
               gasVolume: nodeGasVolume(n),
               steamPressure: steamPartialPressurePa(n),
               liquidLevelFraction: nodeLiquidLevelFraction(n),
+              phaseLayers: nodePhaseLayers(n),
               flowRate: 0,
             } : undefined;
           }).filter((f): f is NonNullable<typeof f> => f !== undefined);

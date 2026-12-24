@@ -15,6 +15,11 @@
  * screenshot cannot assert.
  */
 (globalThis as { window?: unknown }).window = { devicePixelRatio: 1 };
+// The scratch bitmap specks are written into on their way to the canvas
+(globalThis as { document?: unknown }).document = { createElement: () => ({
+  width: 0, height: 0,
+  getContext: () => ({ createImageData: (w: number, h: number) => ({ data: new Uint8ClampedArray(w * h * 4) }), putImageData: () => {} }),
+}) };
 
 import { renderBuildingInterior, renderBuildingSlabs } from '../src/render/components';
 import type { BuildingComponent, Fluid } from '../src/types';
@@ -206,6 +211,22 @@ console.log('\nA FLOODED ROOM UNDER A DRY ONE');
     'and flooding the TOP room draws differently from flooding the bottom - ' +
     'which one envelope-wide level could never tell apart');
   check(topWet !== allDry, 'as does flooding the top room at all');
+}
+
+console.log('\nWATER THAT HAS NOT SETTLED STANDS AS FROTH, UP TO THE TWO-PHASE LEVEL');
+{
+  // One 40 m room, clear water to 10 m and froth on it to 25 m. The drawing
+  // has to show those two levels, not the 13 m its liquid would collapse to
+  const mixed = fluid({ phase: 'two-phase', quality: 0.002, liquidLevelFraction: 0.325, phaseLayers: { liquid: 0.25, froth: 0.625 } });
+  const b = { ...stack(undefined, null), fluid: mixed } as BuildingComponent;
+  const fills = draw(b).filter(c => c.op === 'fillRect' && c.args[2] === 200 && c.args[3] > 1)
+    .map(c => ({ top: elevOf(c.args[1]), bottom: elevOf(c.args[1] + c.args[3]) }));
+  const has = (bottom: number, top: number) => fills.some(f => Math.abs(f.bottom - bottom) < 0.01 && Math.abs(f.top - top) < 0.01);
+  const got = `got ${fills.map(f => `${f.bottom.toFixed(1)}-${f.top.toFixed(1)}`).join(', ')}`;
+  check(has(0, 10), 'clear water from the floor to 10 m', got);
+  check(has(10, 25), 'froth from there to 25 m', got);
+  check(has(25, 40), 'and clear steam above', got);
+  check(!fills.some(f => Math.abs(f.top - 13) < 0.5), 'with nothing at the collapsed level', got);
 }
 
 console.log(`\n${failures === 0 ? 'ALL CHECKS PASSED' : `${failures} CHECK(S) FAILED`}`);
