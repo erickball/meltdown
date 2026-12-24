@@ -24,7 +24,8 @@ import { test, assert, report, buildSimFromPlantJson, run, flowRate } from './li
 import { saturationPressure } from '../src/simulation/water-properties';
 import { cellAt } from '../src/simulation/terrain';
 import { nodeLiquidLevelFraction, nodeLiquidLevel } from '../src/simulation';
-import { pressureAtConnection } from '../src/simulation/operators/connection-hydraulics';
+import { pressureAtConnection, pressureAtEnd } from '../src/simulation/operators/connection-hydraulics';
+import type { FlowConnection } from '../src/simulation/types';
 import { waveCasualties, washAwayElevation } from '../src/simulation/wave-casualties';
 import { serializePlantDesign, deserializePlantDesign } from '../src/simulation/serialization';
 import { getStock, spend, chargeForComponent } from '../src/game/stock';
@@ -510,6 +511,29 @@ test('A tall crack keeps draining below its centre, down to its bottom', () => {
   assert(level0 < 3.5, `the test needs the surface below the crack's centre, got ${level0.toFixed(2)} m`);
   assert(brk.massFlowRate > 1, `the wetted part of the crack should drain, got ${brk.massFlowRate.toFixed(2)} kg/s`);
   assert(level1 < level0 - 0.02, `and the level fall, ${level0.toFixed(3)} -> ${level1.toFixed(3)} m`);
+});
+
+test('A nozzle with no opening stated feels pressure over its bore, as it draws over it', () => {
+  const sim = buildSimFromPlantJson({ components: [tank('t', 30, 0.5)], connections: [], terrain });
+  const t = sim.state.flowNodes.get('t')!;
+  const level = nodeLiquidLevel(t), H = t.height!, D = 1;
+  const line = (elev: number, opening?: number) => pressureAtEnd(t, {
+    fromElevation: elev, fromOpeningHeight: opening, hydraulicDiameter: D,
+  } as FlowConnection, true);
+
+  // Centred on the surface: half the bore is under water, and the mean head
+  // over the whole of it is rho g D / 8. A point there feels none.
+  const head = line(level) - t.fluid.pressure;
+  console.log(`    ${D} m nozzle centred on the surface: ${head.toFixed(0)} Pa of head`);
+  assert(Math.abs(head / (1000 * 9.81 * D / 8) - 1) < 0.02, `rho g D/8 = 1226 Pa, got ${head}`);
+  assert(line(level) === line(level, D), 'leaving the opening blank is the same as stating the bore');
+
+  // Well clear of the surface, and flush with the floor and roof, it is its
+  // centre: no head from water beyond the vessel's own walls
+  for (const z of [0, level / 2, (level + H) / 2, H]) {
+    const point = pressureAtConnection(t, z);
+    assert(Math.abs(line(z) - point) < 1e-6 * point, `at ${z.toFixed(2)} m: ${line(z)} Pa vs ${point} at its centre`);
+  }
 });
 
 report('Pump placement');

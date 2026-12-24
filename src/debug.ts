@@ -34,7 +34,7 @@ import { exposedParticleFraction } from './simulation/operators/graphite-oxidati
 import { basematErodedDepth } from './simulation/operators/mcci';
 import { trisoFailedFraction } from './simulation/triso';
 import type { FlowNode } from './simulation/types';
-import { pressureAtConnection } from './simulation/operators/connection-hydraulics';
+import { pressureAtEnd } from './simulation/operators/connection-hydraulics';
 import { terrainHeightAt } from './simulation/terrain';
 import {
   formatMetres, stockedLines, stockLineDisplayName, pipeSpecDisplayName,
@@ -161,11 +161,6 @@ function formatDensity(rho: number): string {
   } else {
     return rho.toFixed(1);    // e.g., "975.3" (extra digit vs previous)
   }
-}
-
-/** Pressure at a connection point: the same model the flow solver uses. */
-function getPressureAtConnectionDebug(node: FlowNode, connectionElevation?: number, openingHeight?: number): number {
-  return pressureAtConnection(node, connectionElevation, openingHeight);
 }
 
 /** Pressure solver status for debug panel display */
@@ -639,8 +634,8 @@ export function updateDebugPanel(
       // Get node pressures for ΔP display (including hydrostatic at connection elevation)
       const fromNode = state.flowNodes.get(conn.fromNodeId);
       const toNode = state.flowNodes.get(conn.toNodeId);
-      const P_from = fromNode ? getPressureAtConnectionDebug(fromNode, conn.fromElevation, conn.fromOpeningHeight) / 1e5 : 0;
-      const P_to = toNode ? getPressureAtConnectionDebug(toNode, conn.toElevation, conn.toOpeningHeight) / 1e5 : 0;
+      const P_from = fromNode ? pressureAtEnd(fromNode, conn, true) / 1e5 : 0;
+      const P_to = toNode ? pressureAtEnd(toNode, conn, false) / 1e5 : 0;
       const dP = P_from - P_to;
 
       // Show flow phase indicator with color

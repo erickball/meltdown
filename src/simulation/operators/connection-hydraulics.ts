@@ -506,6 +506,28 @@ export function pressureAtConnection(
 }
 
 /**
+ * Pressure at one end of a connection: pressureAtConnection over that end's
+ * opening, which is the stated height or, with none stated, the line's bore -
+ * the same nozzle drawAtEnd draws through, so a line half under water both
+ * carries and feels half of it.
+ *
+ * A bore only stands upright in a side wall. Within a radius of the floor or
+ * roof the nozzle turns to face up or down (as pullThroughVoid has it) and
+ * its height shrinks to nothing, so it always fits inside the node: a drain
+ * in the floor of an empty tank must not feel water standing below the floor.
+ */
+export function pressureAtEnd(node: FlowNode, conn: FlowConnection, fromEnd: boolean): number {
+  const stated = fromEnd ? conn.fromElevation : conn.toElevation;
+  const opening = fromEnd ? conn.fromOpeningHeight : conn.toOpeningHeight;
+  if (opening !== undefined && opening > 0) return pressureAtConnection(node, stated, opening);
+  const elev = nodePortElevation(node, stated);
+  const h = node.height ?? Math.cbrt(node.volume);
+  const half = node.isBoundary ? conn.hydraulicDiameter / 2
+    : Math.max(0, Math.min(conn.hydraulicDiameter / 2, elev, h - elev));
+  return pressureAtConnection(node, stated, 2 * half);
+}
+
+/**
  * How much of its rated head a pump develops given what is in its suction.
  *
  * The head itself already scales with the density of what the pump holds
@@ -1997,9 +2019,9 @@ export function computeConnectionHydraulics(
   // === Driving pressures ===
 
   // Pressure difference at connection points, with hydrostatic adjustment
-  // (averaged over each end's opening where it has a height)
-  const P_from = pressureAtConnection(fromNode, conn.fromElevation, conn.fromOpeningHeight);
-  const P_to = pressureAtConnection(toNode, conn.toElevation, conn.toOpeningHeight);
+  // (averaged over each end's opening)
+  const P_from = pressureAtEnd(fromNode, conn, true);
+  const P_to = pressureAtEnd(toNode, conn, false);
   const dP_pressure = P_from - P_to;
 
   // Gravity head (positive = downward flow is favored) - uses the density of
