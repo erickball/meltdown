@@ -94,6 +94,7 @@
  * wheel or move arrives that shows no button is down after all.
  */
 import * as THREE from 'three';
+import { zoomStep } from './zoom';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { Picture } from './picture';
@@ -1236,7 +1237,7 @@ export class View3D {
   /** The ground's mesh, for finding the point under the cursor. */
   private groundMesh: THREE.Mesh | null = null;
   /** The point a wheel gesture zooms about, kept while the cursor stays put (a touchpad sends dozens of events a second). */
-  private wheelAnchor: { x: number; y: number; point: THREE.Vector3 | null; eye: THREE.Vector3; target: THREE.Vector3 } | null = null;
+  private wheelAnchor: { x: number; y: number; point: THREE.Vector3 | null; eye: THREE.Vector3; target: THREE.Vector3; held: boolean } | null = null;
   private readonly onWheel = (e: WheelEvent) => this.wheelZoom(e);
   private readonly onPointerDownFirst = (e: PointerEvent) => {
     // A press in the view takes the keyboard away from the toolbar (a slider
@@ -1676,43 +1677,24 @@ export class View3D {
   }
 
   /**
-   * Scale the eye and the orbit target together about the point P by s
-   * (eye' = P + (eye - P) s, the same for the target): the orbit radius
-   * scales by exactly s, the view's angles do not change, and P stays where
-   * it is on the screen. s is limited, never the result corrected: the
-   * radius stays within the controls' min/max distance, and when the full
-   * step would put the eye or the target below the ground the step is cut
-   * back to the largest that does not.
+   * Scale the eye and the orbit target together about the point P by s, as
+   * far as the distance limits and the ground allow (zoomStep). Returns
+   * whether P stayed where it was on the screen.
    */
-  private zoomAbout(P: THREE.Vector3, s: number): void {
+  private zoomAbout(P: THREE.Vector3, s: number): boolean {
     const eye = this.camera.position, target = this.controls.target;
-    const r = eye.distanceTo(target);
-    if (!(r > 0)) return;
-    const lo = this.controls.minDistance, hi = this.controls.maxDistance;
-    if (r * s < lo) s = Math.min(1, lo / r);
-    if (r * s > hi) s = Math.max(1, hi / r);
-    const at = (k: number) => ({
-      e: P.clone().addScaledVector(eye.clone().sub(P), k),
-      t: P.clone().addScaledVector(target.clone().sub(P), k),
+    const step = zoomStep(eye, target, P, s, {
+      minDistance: this.controls.minDistance,
+      maxDistance: this.controls.maxDistance,
+      eyeFits: p => p.y >= this.groundAt(p.x, -p.z) + EYE_CLEARANCE,
+      targetFits: p => p.y >= this.groundAt(p.x, -p.z),
     });
-    const fits = (k: number) => {
-      const { e, t } = at(k);
-      return e.y >= this.groundAt(e.x, -e.z) + EYE_CLEARANCE && t.y >= this.groundAt(t.x, -t.z);
-    };
-    if (!fits(s) && fits(1)) {
-      // Bisect between no step (fits) and the full one (does not)
-      let ok = 1, bad = s;
-      for (let i = 0; i < 30; i++) {
-        const mid = (ok + bad) / 2;
-        if (fits(mid)) ok = mid; else bad = mid;
-      }
-      s = ok;
-    }
-    if (s === 1) return;
-    const { e, t } = at(s);
-    eye.copy(e);
-    target.copy(t);
+    const { eye: e, target: t } = step;
+    eye.set(e.x, e.y, e.z);
+    target.set(t.x, t.y, t.z);
+    this.keepAboveGround();   // backing into a hill lifts the eye over it
     this.controls.update();
+    return step.held;
   }
 
   /**
@@ -1741,13 +1723,16 @@ export class View3D {
     // same point - unless the turning cutaway uncovers something else
     let a = this.wheelAnchor;
     const eye = this.camera.position, target = this.controls.target;
+    // (or the ground made a zoom out let go of the point: zooming in again
+    // then looks for what is under the cursor now)
     // (moved: by more than rounding - each frame's controls update recomputes the eye)
     const still = (p: THREE.Vector3, q: THREE.Vector3) => p.distanceTo(q) <= 1e-9 * (1 + eye.distanceTo(target));
-    if (!a || Math.hypot(x - a.x, y - a.y) > WHEEL_ANCHOR_SLOP_PX || !still(a.eye, eye) || !still(a.target, target)) {
-      a = { x, y, point: this.pointUnder(x, y), eye: new THREE.Vector3(), target: new THREE.Vector3() };
+    if (!a || Math.hypot(x - a.x, y - a.y) > WHEEL_ANCHOR_SLOP_PX || !still(a.eye, eye) || !still(a.target, target)
+      || (!a.held && s < 1)) {
+      a = { x, y, point: this.pointUnder(x, y), eye: new THREE.Vector3(), target: new THREE.Vector3(), held: true };
       this.wheelAnchor = a;
     }
-    this.zoomAbout(a.point ?? target.clone(), s);
+    if (!this.zoomAbout(a.point ?? target.clone(), s)) a.held = false;
     a.eye.copy(eye);
     a.target.copy(target);
   }
