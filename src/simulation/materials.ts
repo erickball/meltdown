@@ -44,6 +44,11 @@ export interface MaterialCreepData {
    *  a rating sizes the wall at (wall-sizing.ts): min(S_u/3, 2S_y/3) under
    *  Section III, min(S_u/3.5, 2S_y/3) under Section VIII. */
   yieldMPa: number;
+  /** Upper-shelf Charpy V-notch energy (J, full-size specimen): how much work
+   *  a running tear costs. Sets the pressure a tear stops at and how fast it
+   *  runs (burst-operator.ts openTear). Upper shelf only - there is no
+   *  brittle transition in this model, cold or irradiated. */
+  charpyJ: number;
   /** Temperature above which this alloy is outside its qualified range (K).
    *  Not a cliff - creep already handles the physics - but useful for UI. */
   serviceLimitK: number;
@@ -123,6 +128,8 @@ export const MATERIALS: Record<StructuralMaterial, MaterialCreepData> = {
     ultimateMPa: 550,
     // SA-533 B Cl.1 minimum: S_m = 183 MPa (the ASME tabulated 184), VIII 157
     yieldMPa: 345,
+    // 75 ft-lb: the unirradiated upper-shelf minimum in 10 CFR 50 App. G
+    charpyJ: 102,
     serviceLimitK: 700,
     costFactor: 1,
     // EN 1993-1-2 Table 3.1, k_y,theta for carbon structural steel - the code
@@ -198,6 +205,8 @@ export const MATERIALS: Record<StructuralMaterial, MaterialCreepData> = {
     ultimateMPa: 515,
     // SA-240/312 304H minimum: yield-governed, S = 137 MPa under either code
     yieldMPa: 205,
+    // ~150 ft-lb at room temperature, annealed (Jacquet 304/304L data sheet)
+    charpyJ: 200,
     serviceLimitK: 1090,
     // ~$8/kg against ~$4/kg for SA-533B plate
     costFactor: 2,
@@ -273,6 +282,9 @@ export const MATERIALS: Record<StructuralMaterial, MaterialCreepData> = {
     ultimateMPa: 500,
     // SB-407 800H minimum ~170: yield-governed, S = 113 MPa under either code
     yieldMPa: 170,
+    // Annealed Alloy 800 plate, 106-108 ft-lb (Special Metals alloy 800
+    // bulletin, Table 10); 800H itself is not tabulated annealed
+    charpyJ: 145,
     serviceLimitK: 1173,
     // Nickel alloy, ~$30/kg
     costFactor: 7.5,

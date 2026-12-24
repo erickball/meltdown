@@ -196,7 +196,7 @@ export const GAS_PROPERTIES: Record<GasSpecies, GasPropertyData> = {
     rotationalModes: 1,         // linear
     vibrationalTemperatures: [2274],      // 1580 cm-1
     formationEnthalpy: 0,       // element in its reference state
-    color: '#d05050',           // red
+    color: '#80c080',           // green - tints air
     name: 'Oxygen',
     formula: 'O₂'
   },
@@ -208,7 +208,7 @@ export const GAS_PROPERTIES: Record<GasSpecies, GasPropertyData> = {
     rotationalModes: 1,         // linear
     vibrationalTemperatures: [6332],      // 4401 cm-1 - stiffest bond here
     formationEnthalpy: 0,       // element in its reference state
-    color: '#80c080',           // green
+    color: '#d05050',           // red
     name: 'Hydrogen',
     formula: 'H₂'
   },
@@ -232,7 +232,7 @@ export const GAS_PROPERTIES: Record<GasSpecies, GasPropertyData> = {
     rotationalModes: 1,         // linear
     vibrationalTemperatures: [3122],      // 2170 cm-1
     formationEnthalpy: -110530,
-    color: '#404040',           // dark gray (almost black)
+    color: '#7a1a1a',           // dark red
     name: 'Carbon Monoxide',
     formula: 'CO'
   },
