@@ -14,6 +14,7 @@ import type { LatticeParams } from './lattice';
 import type { StructuralMaterial } from './materials';
 import type { FuelKey } from './fuels';
 import type { SolidMaterial, FuelGap } from './solid-properties';
+import type { TrisoKernel } from './triso';
 import type { FrictionPassage } from './pipe-friction';
 
 /**
@@ -266,7 +267,9 @@ export interface ThermalNode {
     //   trisoDefectFraction  as-manufactured failed fraction (0-1)
     //   trisoDamage          consumed particle life, integral dt/t_med(T);
     //                        the failed fraction is DERIVED from it
+    //   trisoKernel          UO2 or UCO; sets how fast that life is consumed
     trisoDefectFraction?: number;
+    trisoKernel?: TrisoKernel;
     trisoDamage?: number;
   };
 

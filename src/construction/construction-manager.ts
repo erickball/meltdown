@@ -70,7 +70,7 @@ import { hxBundleSuffix, hxBundleCount } from '../simulation/hx-bundles';
 import { orientConnectionByPumpPorts } from './connection-orientation';
 import { hxIsVertical, hasPinnedPortElevations } from './component-properties';
 import { hxShellSideVolume } from '../simulation/hx-bundles';
-import { DEFAULT_TRISO_DEFECT_FRACTION } from '../simulation/triso';
+import { DEFAULT_TRISO_DEFECT_FRACTION, DEFAULT_TRISO_KERNEL } from '../simulation/triso';
 import { designWallThickness, hxTubeWall, crossVesselWalls, crossVesselInsulation, buildingSpecOf, buildingRatingForWall } from '../simulation/wall-sizing';
 import { buildingRooms, parseElevationList, floorThicknessFor } from '../simulation/building-rooms';
 import { DEFAULT_MATERIAL } from '../simulation/materials';
@@ -1460,6 +1460,7 @@ export class ConstructionManager {
           (core as any).pebbleCount = props.pebbleCount ?? 400000;
           (core as any).heavyMetalPerPebble = props.heavyMetalPerPebble ?? 7;  // g
           (core as any).trisoDefectFraction = props.trisoDefectFraction ?? DEFAULT_TRISO_DEFECT_FRACTION;
+          (core as any).kernelMaterial = props.kernelMaterial ?? DEFAULT_TRISO_KERNEL;
           (core as any).reflectorThickness = props.reflectorThickness ?? 0.8;  // m
         }
 
@@ -4795,6 +4796,9 @@ export class ConstructionManager {
     if (properties.trisoDefectFraction !== undefined) {
       component.trisoDefectFraction = properties.trisoDefectFraction;
     }
+    if (properties.kernelMaterial !== undefined) {
+      component.kernelMaterial = properties.kernelMaterial;
+    }
     if (properties.reflectorThickness !== undefined) {
       component.reflectorThickness = properties.reflectorThickness; // m
     }
@@ -5033,6 +5037,7 @@ export class ConstructionManager {
       container.pebbleCount = coreProperties.pebbleCount ?? 400000;
       container.heavyMetalPerPebble = coreProperties.heavyMetalPerPebble ?? 7; // g
       container.trisoDefectFraction = coreProperties.trisoDefectFraction ?? DEFAULT_TRISO_DEFECT_FRACTION;
+      container.kernelMaterial = coreProperties.kernelMaterial ?? DEFAULT_TRISO_KERNEL;
       container.reflectorThickness = coreProperties.reflectorThickness ?? 0.8; // m
     }
 
@@ -5115,6 +5120,7 @@ export class ConstructionManager {
             (coreBarrel as any).pebbleCount = container.pebbleCount;
             (coreBarrel as any).heavyMetalPerPebble = container.heavyMetalPerPebble;
             (coreBarrel as any).trisoDefectFraction = container.trisoDefectFraction;
+            (coreBarrel as any).kernelMaterial = container.kernelMaterial;
             (coreBarrel as any).reflectorThickness = container.reflectorThickness;
           }
           // Clear from vessel (they belong on core barrel now)

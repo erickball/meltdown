@@ -22,7 +22,8 @@ import { NeutronicsRateOperator, FissionProductReleaseOperator } from './operato
 import { RK45Solver } from './rk45-solver.js';
 import { beverlooMassFlow, heapGeometry } from './operators/pebble-spill.js';
 import { burnFrontDecayLength, layerWeights, exposedParticleFraction } from './operators/graphite-oxidation.js';
-import { sicDamageRate, trisoFailedFraction, thermalFailureFraction, erfc } from './triso.js';
+import { sicDamageRate, trisoFailedFraction, thermalFailureFraction, erfc, type TrisoKernel } from './triso.js';
+import { labelTrisoKernels } from './serialization.js';
 import { ControlSystemOperator, describeControllerSignal,
   primaryControllerSignal } from './operators/control-system.js';
 import {
@@ -1245,10 +1246,10 @@ test('legacy 4-group decay pools migrate by matching time constants', () => {
 category('TRISO');
 
 // Failed fraction after holding a constant kernel temperature for some hours
-const trisoHold = (T: number, hours: number) =>
-  thermalFailureFraction(sicDamageRate(T) * hours * 3600);
+const trisoHold = (T: number, hours: number, kernel: TrisoKernel = 'UCO') =>
+  thermalFailureFraction(sicDamageRate(T, kernel) * hours * 3600);
 
-test('TRISO failure reproduces the heating-test anchors', () => {
+test('UCO TRISO failure reproduces the heating-test anchors', () => {
   // 1600 C is the design-basis conduction-cooldown peak: no SiC failures
   // in 500 h at KUFA or AGR-1. 1700 C: none in ~4000 AGR-1 particles.
   const f1600 = trisoHold(1873, 500);
@@ -1264,13 +1265,32 @@ test('TRISO failure reproduces the heating-test anchors', () => {
   assert(f2100 > 0.05 && f2100 < 0.8, `2100 C / 20 h should be tens of percent, got ${f2100.toFixed(3)}`);
 });
 
+test('UO2 TRISO fails as the AGR-2 UO2 compacts did', () => {
+  // Cesium release, within a factor of 3 (the two 1600 C compacts alone
+  // differ by more than 4): ORNL/TM-2020/1451
+  const near = (f: number, data: number, what: string) =>
+    assert(f > data / 3 && f < data * 3, `${what}: data ${data}, got ${f.toExponential(2)}`);
+  near(trisoHold(1773, 400, 'UO2'), 1 / 1543, '1500 C / 400 h');
+  near(trisoHold(1873, 300, 'UO2'), Math.sqrt(2.1e-3 * 9.3e-3), '1600 C / 300 h');
+  near(trisoHold(1973, 162, 'UO2'), 8.7e-2, '1700 C / 162 h');
+  // Three years at a normal operating temperature must fail nothing
+  assert(trisoHold(1373, 26000, 'UO2') < 1e-6, 'UO2 particles must survive normal operation');
+  // CO corrosion only ever adds wear, whatever the temperature
+  for (let T = 300; T <= 3500; T += 50) {
+    assert(sicDamageRate(T, 'UO2') >= sicDamageRate(T, 'UCO'), `UO2 outlived UCO at ${T} K`);
+  }
+  let threw = false;
+  try { sicDamageRate(1873, undefined as unknown as TrisoKernel); } catch { threw = true; }
+  assert(threw, 'an unknown kernel must be rejected loudly');
+});
+
 test('TRISO 50 K/h ramp: failures start near 2000 C, ~all gone by 2500 C', () => {
   // Nabielek et al. 1989 ramp tests: Cs release approaches 100% at 2500 C
   let D = 0;
   let fAt2000 = 0;
   const dt = 60; // s
   for (let T = 1873; T < 2773; T += 50 * dt / 3600) {
-    D += sicDamageRate(T) * dt;
+    D += sicDamageRate(T, 'UCO') * dt;
     if (fAt2000 === 0 && T >= 2273) fAt2000 = thermalFailureFraction(D);
   }
   const fEnd = thermalFailureFraction(D);
@@ -1294,8 +1314,8 @@ test('TRISO failed fraction is smooth and monotone from zero damage', () => {
   // and must not become NaN moles of Xe in the coolant
   assert(thermalFailureFraction(-3e-27) === 0, 'a trial-stage D slightly below zero means no failures');
   // No overflow at either end of the temperature range
-  assert(sicDamageRate(50) === 0 || sicDamageRate(50) > 0, 'cold damage rate must be finite');
-  assert(Number.isFinite(sicDamageRate(4000)), 'hot damage rate must be finite');
+  assert(sicDamageRate(50, 'UO2') === 0 || sicDamageRate(50, 'UO2') > 0, 'cold damage rate must be finite');
+  assert(Number.isFinite(sicDamageRate(4000, 'UO2')), 'hot damage rate must be finite');
 });
 
 test('erfc keeps relative accuracy deep in the tail', () => {
@@ -1318,7 +1338,7 @@ test('intact TRISO particles hold their inventory; failed ones release it', () =
       fissionProducts: {
         nobleGas: 140, volatile: 50, initialNobleGas: 140, initialVolatile: 50,
         associatedCoolantNode: 'core',
-        ...(triso ? { trisoDefectFraction: 1e-4, trisoDamage: damage } : {}),
+        ...(triso ? { trisoDefectFraction: 1e-4, trisoKernel: 'UCO', trisoDamage: damage } : {}),
       },
     }]]),
     flowNodes: new Map([['core', {
@@ -1339,6 +1359,20 @@ test('intact TRISO particles hold their inventory; failed ones release it', () =
   const expected = 1 - (1 - 1e-4) * 0.5;
   assert(Math.abs(half.dFpVolatile! / bare.dFpVolatile! - expected) < 1e-6,
     `at D = 1 about half should release, got ${(half.dFpVolatile! / bare.dFpVolatile!).toFixed(4)}`);
+});
+
+test('states saved before the kernel was a choice load as UO2, damage intact', () => {
+  const node = (fissionProducts: any) => ({ fissionProducts }) as any;
+  const state = { thermalNodes: new Map([
+    ['old', node({ nobleGas: 1, volatile: 1, trisoDefectFraction: 5e-5, trisoDamage: 0.2 })],
+    ['new', node({ nobleGas: 1, volatile: 1, trisoDefectFraction: 5e-5, trisoKernel: 'UCO', trisoDamage: 0.1 })],
+    ['rods', node({ nobleGas: 1, volatile: 1 })],
+  ]) } as any;
+  assert(labelTrisoKernels(state).join() === 'old', 'only the unlabelled TRISO node is touched');
+  const fp = (id: string) => state.thermalNodes.get(id).fissionProducts;
+  assert(fp('old').trisoKernel === 'UO2' && fp('old').trisoDamage === 0.2, 'old fuel is UO2 with its damage kept');
+  assert(fp('new').trisoKernel === 'UCO', 'a labelled kernel is left alone');
+  assert(fp('rods').trisoKernel === undefined, 'rod fuel has no kernel');
 });
 
 // ============================================================================
