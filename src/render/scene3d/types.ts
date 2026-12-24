@@ -83,6 +83,12 @@ interface PartBase {
    * casing about its shaft).
    */
   cutawayShaft?: { point: Vec3; axis: Vec3 };
+  /**
+   * With `cutaway`: a building's concrete - a room's walls (an upright shell
+   * with a `wall`), or with `solid` a slab or roof. What stands in a room
+   * casts its shadow in that room only (sunshade.ts).
+   */
+  building?: true;
   /** On a cylinder with a fill: what shows in the gaps between its tubes is the inside of this part (its shell), level and all. */
   gapsShow?: string;
   /** A rotor: turns about this line while its component's shaft does (view3d.ts setShaftSpeeds). */

@@ -29,8 +29,8 @@
  * barrel: anything with `wall`) would read as two sheets with a gap at the
  * cut, so its two cut faces are real geometry - the wall's section, turned
  * about the axis each frame to lie on the wedge's two faces; so are a slab's
- * (`solid`: a building's floors and roof). An open shell or slab casts no
- * shadow (a roof would black out what stands under it). The pieces of a
+ * (`solid`: a building's floors and roof). The sun sees every shell closed
+ * (sunshade.ts). The pieces of a
  * ring (`cutawayWhole`) are hidden whole instead while their centre is in
  * the wedge. Picking ignores a hit in a shell's wedge.
  *
@@ -62,7 +62,7 @@
  * Where it is too fine for the screen it fades to its own average, and
  * fuel-assembly outlines, drawn at least a pixel wide, take over.
  *
- * LIGHT. One sun, which casts the shadows, and the sky: a small picture of
+ * LIGHT. One sun, which casts the shadows (sunshade.ts says where), and the sky: a small picture of
  * our own sky and ground (skyLight) lights every surface from all round and
  * is what bare metal reflects. Metal parts are drawn as metal only where
  * they show their own surface (a shell's outside, a motor); a surface
@@ -98,6 +98,7 @@ import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { Picture } from './picture';
 import { ductGeometry, installPathShader, tubeGeometry } from './pipework';
+import { SunShade, castOutdoorsOnly, installSunShade, roomsOf } from './sunshade';
 import { MAX_SPECKS, SPECK_GLSL, SpeckUniforms, setSpecks, speckUniforms, writeMix } from './specks';
 import type {
   BoxPart, CylinderPart, Fill3D, Ground3D, GroundHole3D, Material3D, Part3D, PartColor, Scene3DModel,
@@ -1188,6 +1189,8 @@ export class View3D {
   private readonly camera: THREE.PerspectiveCamera;
   private readonly controls: OrbitControls;
   private readonly sun: THREE.DirectionalLight;
+  private readonly indoorSun: THREE.DirectionalLight;
+  private sunShade: SunShade = { rooms: { plan: [], span: [], round: [] }, uToSun: { value: new THREE.Vector3(0, 1, 0) }, uSunDepthPerM: { value: 0 } };
   private readonly picture: Picture;
   private skyLight: THREE.WebGLRenderTarget;
   private readonly sky: THREE.Mesh;
@@ -1301,8 +1304,13 @@ export class View3D {
     // what casts them changes: a new model, or the cutaway hiding a part
     this.sun.shadow.autoUpdate = false;
     this.sun.shadow.mapSize.set(SHADOW_MAP_SIZE, SHADOW_MAP_SIZE);
-    this.scene.add(this.sun);
-    this.scene.add(this.sun.target);
+    // The same sun as it shines indoors: no light of its own, only its shadow map (sunshade.ts).
+    // The shader reads the two maps by number, in the order added here
+    this.indoorSun = new THREE.DirectionalLight('#ffffff', 0);
+    this.indoorSun.castShadow = true;
+    this.indoorSun.shadow.autoUpdate = false;
+    this.indoorSun.shadow.mapSize.set(SHADOW_MAP_SIZE, SHADOW_MAP_SIZE);
+    for (const light of [this.sun, this.indoorSun]) this.scene.add(light, light.target);
 
     // Sky: a gradient sphere that follows the eye, horizon colour to zenith colour
     const skyGeo = new THREE.SphereGeometry(1, 32, 16);
@@ -1331,7 +1339,7 @@ export class View3D {
       this.skyLight.dispose();
       this.skyLight = skyLight(this.renderer, skyGeo);
       this.scene.environment = this.skyLight.texture;
-      this.sun.shadow.needsUpdate = true;
+      this.redrawShadows();
     });
     this.scene.environmentIntensity = SKY_INTENSITY;
     this.scene.fog = new THREE.Fog(SKY_HORIZON, 100, 1000);
@@ -1369,6 +1377,7 @@ export class View3D {
       for (const f of model.ground.floors ?? []) if (f.z > z && f.z < p.z + reach && inside(f, p)) z = f.z;
       return z;
     };
+    this.sunShade = { ...this.sunShade, rooms: roomsOf(model.parts) };
     try {
       for (const part of model.parts) {
         if (parts.has(part.id)) throw new Error(`View3D: duplicate part id "${part.id}"`);
@@ -1379,6 +1388,7 @@ export class View3D {
         for (const f of rec.cut?.faces ?? []) { group.add(f.mesh); pickables.push(f.mesh); }
         if (rec.level?.surface) group.add(rec.level.surface.mesh);
       }
+      unshadeContents(parts);
       this.buildGround(model.ground, model, group);
     } catch (e) {
       disposeObject(group);
@@ -1553,8 +1563,7 @@ export class View3D {
 
   /**
    * Point every wedge at the eye: the shared uniforms, each thick wall's
-   * section faces, the ring pieces hidden whole, and which shells may cast
-   * shadows. Cheap (a few numbers per cut part), so done every frame.
+   * section faces, and the ring pieces hidden whole. Cheap (a few numbers per cut part), so done every frame.
    */
   private updateCutaway(): void {
     const half = (this.cutawayDeg / 2) * Math.PI / 180;
@@ -1587,13 +1596,10 @@ export class View3D {
       if (!cut) continue;
       if (cut.wholeAt) {
         const shown = !(open && this.inWedge(cut.axis, cut.wholeAt.x, cut.wholeAt.y));
-        if (shown !== rec.meshes[0].visible) this.sun.shadow.needsUpdate = true;
+        if (shown !== rec.meshes[0].visible) this.redrawShadows();
         rec.meshes[0].visible = shown;
         continue;
       }
-      // An open shell would shade what it holds with its roof
-      if (rec.meshes[0].castShadow === open) this.sun.shadow.needsUpdate = true;
-      rec.meshes[0].castShadow = !open;
       if (cut.shaft) {
         const { point, dir } = cut.shaft;
         const e = e3.clone().sub(point);
@@ -1908,8 +1914,10 @@ export class View3D {
       installPartShader(mat, level?.uniforms, shellCut, fill, specks, bundle);
     }
     const mesh = new THREE.Mesh(geometry, mat);
-    mesh.castShadow = part.material !== 'water' && !translucent;   // updateCutaway decides for a cut shell
+    installSunShade(mat, this.sunShade, !shellCut ? 'plain' : !part.building ? 'vessel' : part.solid ? 'plain' : 'wall');
+    mesh.castShadow = part.material !== 'water' && !translucent;
     mesh.receiveShadow = true;
+    if (part.building) castOutdoorsOnly(mesh, this.indoorSun.shadow.camera);
     mesh.userData.partId = part.id;
     const rec: PartRecord = { part, meshes: [mesh], materials: [mat], rest, translucent, level, cut, specks, bundle };
     if (level) {
@@ -2021,7 +2029,7 @@ export class View3D {
       f.mesh.userData.partId = part.id;
       f.mesh.userData.cutFace = true;
       f.mesh.castShadow = false;
-      f.mesh.receiveShadow = true;
+      f.mesh.receiveShadow = false;   // inside the closed shell the sun sees
     }
     return rec;
   }
@@ -2053,7 +2061,6 @@ export class View3D {
       mesh.position.copy(base);
       mesh.userData.partId = part.id;
       mesh.userData.cutFace = true;
-      mesh.receiveShadow = true;
       rec.faces.push({ mesh, side });
     }
     return rec;
@@ -2092,6 +2099,7 @@ export class View3D {
       throw new Error('View3D: model.ground has neither terrain nor flat');
     }
     if (ground.holes && ground.holes.length > 0) installHoleShader(mesh.material as THREE.Material, ground.holes);
+    installSunShade(mesh.material as THREE.Material, this.sunShade, 'plain');
     this.groundMesh = mesh;
   }
 
@@ -2136,22 +2144,31 @@ export class View3D {
     return { min, max };
   }
 
+  private redrawShadows(): void {
+    this.sun.shadow.needsUpdate = true;
+    this.indoorSun.shadow.needsUpdate = true;
+  }
+
   private fitLightsAndHaze(): void {
     if (!this.model) return;
     const { center, radius } = this.framingSphere(this.model);
     const toSun = unitThree(TO_SUN_MODEL, 'sun direction');
-    this.sun.target.position.copy(center);
-    this.sun.position.copy(center).addScaledVector(toSun, radius * 2);
-    const cam = this.sun.shadow.camera;
-    cam.left = -radius; cam.right = radius; cam.top = radius; cam.bottom = -radius;
-    cam.near = radius * 0.5;
-    cam.far = radius * 3.5;
-    cam.updateProjectionMatrix();
     const texel = (2 * radius) / SHADOW_MAP_SIZE;
-    this.sun.shadow.bias = -0.0002;
-    this.sun.shadow.normalBias = texel * 1.5;
-    this.sun.shadow.radius = 3;
-    this.sun.shadow.needsUpdate = true;
+    for (const sun of [this.sun, this.indoorSun]) {
+      sun.target.position.copy(center);
+      sun.position.copy(center).addScaledVector(toSun, radius * 2);
+      const cam = sun.shadow.camera;
+      cam.left = -radius; cam.right = radius; cam.top = radius; cam.bottom = -radius;
+      cam.near = radius * 0.5;
+      cam.far = radius * 3.5;
+      cam.updateProjectionMatrix();
+      sun.shadow.bias = -0.0002;
+      sun.shadow.normalBias = texel * 1.5;
+      sun.shadow.radius = 3;
+    }
+    this.sunShade.uToSun.value.copy(toSun);
+    this.sunShade.uSunDepthPerM.value = 1 / (radius * 3.5 - radius * 0.5);
+    this.redrawShadows();
     const hazeR = Math.max(radius, HAZE_MIN_RADIUS);
     const fog = this.scene.fog as THREE.Fog;
     fog.near = hazeR * HAZE_NEAR_RADII;
@@ -2409,6 +2426,37 @@ function skyLight(renderer: THREE.WebGLRenderer, skyGeo: THREE.BufferGeometry): 
   ground.geometry.dispose();
   ground.material.dispose();
   return target;
+}
+
+/**
+ * The sun sees a cut shell closed, so what it holds would lie in its shade.
+ * A part that is mostly in one component's shells (at least half of the box
+ * round it: a turbine's rotor lies in a casing of two sections and runs on
+ * to the generator) takes no shadow.
+ */
+function unshadeContents(parts: Map<string, PartRecord>): void {
+  const boxes = [...parts.values()].map(rec => {
+    const box = rec.meshes[0].geometry.boundingBox!.clone();
+    return { rec, box, volume: volumeOf(box) };
+  });
+  const shells = boxes.filter(({ rec }) => rec.cut && !rec.cut.wholeAt && !rec.part.building && !rec.part.solid && rec.part.shape === 'cylinder');
+  for (const { rec, box, volume } of boxes) {
+    if (rec.part.building || !(volume > 0)) continue;
+    const held = new Map<string | undefined, number>();
+    for (const s of shells) {
+      // A shell is not in one smaller than itself (a vessel in its own nozzle ring)
+      if (s.rec === rec || (rec.cut && s.volume < volume)) continue;
+      const id = s.rec.part.componentId;
+      held.set(id, (held.get(id) ?? 0) + volumeOf(box.clone().intersect(s.box)));
+    }
+    if (Math.max(0, ...held.values()) >= volume / 2) rec.meshes[0].receiveShadow = false;
+  }
+}
+
+function volumeOf(b: THREE.Box3): number {
+  if (b.isEmpty()) return 0;
+  const s = b.getSize(new THREE.Vector3());
+  return s.x * s.y * s.z;
 }
 
 function disposeObject(root: THREE.Object3D): void {

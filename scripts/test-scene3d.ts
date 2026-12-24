@@ -496,6 +496,8 @@ checkPlant('Spent-fuel pool level, piped (terrain, sunken pool, sea tank)', '../
   check(`every building part is cut away and opaque (${shells.length})`,
     shells.length > 0 && shells.every(p => p.cutaway === true && p.opacity === undefined));
   const unroofed = [...plant.components.values()].filter(c => c.type === 'building' && !shells.some(p => p.id === `${c.id}:roof` && p.solid));
+  const loose = model.parts.filter(p => p.cutaway && !p.building && plant.components.get(p.componentId ?? '')?.type === 'building');
+  check('every building wall, floor and roof says it is one (its shadow falls outdoors only)', loose.length === 0, loose.map(p => p.id).join(', '));
   check('every building has a roof slab', unroofed.length === 0, unroofed.map(c => c.id).join(', '));
   const sim = createSimulationFromPlant(plant);
   const colours = partColors(buildScene3D(plant), plant, sim);
