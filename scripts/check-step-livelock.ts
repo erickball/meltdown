@@ -37,6 +37,11 @@
  *     own documentation always claimed and what the arithmetic now actually
  *     delivers. Checked directly, at the degenerate geometry, so a future
  *     rewrite of that function cannot quietly reintroduce the cancellation.
+ *  2b. A LINE THAT RECEDES IS NOT A CROSSING. A node losing mass while it is
+ *     heated can ride just off the line with the line moving away as fast as
+ *     the node approaches. Predicting the crossing at constant energy put it a
+ *     microsecond away on every step, and a 4-loop core pinned its whole plant
+ *     at minDt that way. A crossing that is real must still be capped.
  *  3. A CEILING THAT UNDERCUTS minDt FAILS LOUDLY. Any ceiling proposing a
  *     step below the solver's declared floor is a bug in that ceiling, and
  *     the loop now throws naming it rather than spinning. An operator whose
@@ -165,6 +170,41 @@ function check(ok: boolean, msg: string) {
   }
   check(capped === 0,
     `a node ON the saturated-liquid line is never capped below minDt (${probed.join(', ')})`);
+}
+
+// ---------------------------------------------------------------------------
+// 2b. A receding line is not a crossing; a real one is still landed on
+// ---------------------------------------------------------------------------
+{
+  const sim = buildSimFromFile(path.join(PLANT_DIR, 'suction-lift-8m.json'));
+  const state = sim.state;
+  const node = state.flowNodes.get('sp')!;
+  const solver = sim.solver as unknown as {
+    domeCrossingDt(x: typeof state): number;
+    lastDomeCrossingNode: string;
+    lastAcceptedFlowRates?: Map<string, { dMass: number; dEnergy: number }>;
+  };
+  // Hot liquid a hair to the liquid side of the line, losing mass.
+  const u = 1.6e6;
+  const onLine = distanceToSaturationLine(u, 1e-3).v_f_closest * 1e-6;
+  const v = onLine * (1 - 1e-6);
+  node.fluid.mass = node.volume / v;
+  node.fluid.internalEnergy = u * node.fluid.mass;
+  node.fluid.phase = 'liquid';
+  for (const c of state.flowConnections) c.massFlowRate = 0;
+  const conn = state.flowConnections.find(c => c.toNodeId === 'sp' || c.fromNodeId === 'sp')!;
+  conn.massFlowRate = conn.fromNodeId === 'sp' ? 5 : -5;
+  const ceilingWith = (dEnergy: number): number => {
+    solver.lastAcceptedFlowRates = new Map([['sp', { dMass: -5, dEnergy }]]);
+    return solver.domeCrossingDt(state);
+  };
+  const steadyU = ceilingWith(-5 * u);          // u constant: reaches the line
+  const expected = node.fluid.mass * 1e-6 / 5;  // 1 ppm of its mass at 5 kg/s
+  check(Math.abs(steadyU / expected - 1) < 0.01,
+    `a node really crossing is capped at its crossing (${steadyU.toExponential(3)} s, expected ${expected.toExponential(3)} s)`);
+  ceilingWith(+5 * u);                          // heated hard: the line recedes
+  check(solver.lastDomeCrossingNode !== 'sp',
+    `a node whose line recedes as it approaches is not capped (ceiling set by '${solver.lastDomeCrossingNode}')`);
 }
 
 // ---------------------------------------------------------------------------

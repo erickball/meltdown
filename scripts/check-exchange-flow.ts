@@ -166,4 +166,81 @@ test('The torn tank drains down to the tear while air comes in, then stops', () 
     `the tank should have drained to the tear (${(waterAtTear / 1e3).toFixed(1)} t), holds ${(tnk.fluid.mass / 1e3).toFixed(1)} t`);
 });
 
+// A tank of water standing over an empty one, on a riser whose check valve
+// lets flow UP only: heavy over light, which is what drives an exchange.
+function checkedRiser() {
+  const vessel = (id: string, elevation: number, fillLevel: number): [string, PlantComponent] => [id, {
+    id, type: 'tank', label: id,
+    position: { x: 0, y: 0 }, rotation: 0, elevation,
+    width: 2, height: 4, wallThickness: 0.012, fillLevel, pressureRating: 10,
+    fluid: { temperature: T_WATER, pressure: saturationPressure(T_WATER), phase: fillLevel > 0 ? 'two-phase' : 'vapor',
+      quality: fillLevel > 0 ? 1e-5 : 1, flowRate: 0 },
+    initialNcg: { N2: 0.79, O2: 0.21 },
+    ports: [{ id: `${id}-p`, position: { x: 0, y: fillLevel > 0 ? 2 : -2 }, direction: 'both' }],
+  } as unknown as PlantComponent];
+  const valve: [string, PlantComponent] = ['chk', {
+    id: 'chk', type: 'valve', valveType: 'check', label: 'Check',
+    position: { x: 0, y: 0 }, rotation: 0, elevation: 7,
+    diameter: 0.2, opening: 0, crackingPressure: 1000, volume: 0.1, pressureRating: 10,
+    fluid: { temperature: T_WATER, pressure: saturationPressure(T_WATER), phase: 'vapor', quality: 1, flowRate: 0 },
+    initialNcg: { N2: 0.79, O2: 0.21 },
+    ports: [{ id: 'chk-in', position: { x: -0.1, y: 0 }, direction: 'in' }, { id: 'chk-out', position: { x: 0.1, y: 0 }, direction: 'out' }],
+  } as unknown as PlantComponent];
+  const sim = buildSim([vessel('low', 0, 0), vessel('high', 10, 0.8), valve], [
+    { fromComponentId: 'low', fromPortId: 'low-p', toComponentId: 'chk', toPortId: 'chk-in',
+      fromElevation: 4, toElevation: 0, flowArea: 0.03, length: 3, resistanceCoeff: 1 },
+    { fromComponentId: 'chk', fromPortId: 'chk-out', toComponentId: 'high', toPortId: 'high-p',
+      fromElevation: 0, toElevation: 0, flowArea: 0.03, length: 3, resistanceCoeff: 1 },
+  ] as unknown as Connection[]);
+  const guard = [...sim.state.components.checkValves!.values()][0];
+  const conn = sim.state.flowConnections.find(c => c.id === guard.connectedFlowPath)!;
+  return { sim, conn };
+}
+
+test('A check valve passes no exchange: water standing on a seated one stays there', () => {
+  const open = checkedRiser();
+  open.sim.state.components.checkValves!.clear();
+  open.conn.massFlowRate = 0;
+  const q = pathExchange(open.sim.state, open.conn);
+  assert(q !== null, 'the same riser with no check valve should overturn, or this test shows nothing');
+
+  const { sim, conn } = checkedRiser();
+  conn.massFlowRate = 0;
+  assert(pathExchange(sim.state, conn) === null, 'seated, it is a wall to both streams');
+  conn.massFlowRate = 0.01;
+  assert(pathExchange(sim.state, conn) === null, 'nor does anything come back past a barely open one');
+  conn.massFlowRate = 0;
+
+  const highWater = sim.state.flowNodes.get('high')!.fluid.mass;
+  run(sim, 60, 0.5);
+  const lost = highWater - sim.state.flowNodes.get('high')!.fluid.mass;
+  console.log(`  unguarded riser trades ${(q!.volumeFlow * 1e3).toFixed(1)} L/s each way; ` +
+    `check valve in: ${lost.toFixed(3)} kg of ${highWater.toFixed(0)} lost in 60 s`);
+  assert(Math.abs(lost) < 1, `the tank lost ${lost} kg back through its check valve`);
+});
+
+test('A line that climbs to a nozzle in the gas draws gas there, not the water below the nozzle', () => {
+  // 2.4 m of water in the upper tank, its nozzle 1.1 m clear of the surface,
+  // and a 4 m riser up to it. Gas at both ends: there is nothing heavy to fall.
+  const vessel = (id: string, elevation: number, fillLevel: number): [string, PlantComponent] => [id, {
+    id, type: 'tank', label: id,
+    position: { x: 0, y: 0 }, rotation: 0, elevation,
+    width: 2, height: 4, wallThickness: 0.012, fillLevel, pressureRating: 10,
+    fluid: { temperature: T_WATER, pressure: saturationPressure(T_WATER), phase: fillLevel > 0 ? 'two-phase' : 'vapor',
+      quality: fillLevel > 0 ? 1e-5 : 1, flowRate: 0 },
+    initialNcg: { N2: 0.79, O2: 0.21 },
+    ports: [{ id: `${id}-p`, position: { x: 0, y: -1.5 }, direction: 'both' }],
+  } as unknown as PlantComponent];
+  const sim = buildSim([vessel('low', 0, 0), vessel('high', 4, 0.6)], [
+    { fromComponentId: 'low', fromPortId: 'low-p', toComponentId: 'high', toPortId: 'high-p',
+      fromElevation: 3.5, toElevation: 3.5, flowArea: 0.03, length: 4, resistanceCoeff: 1 },
+  ] as unknown as Connection[]);
+  const conn = sim.state.flowConnections[0];
+  conn.massFlowRate = 0;
+  const ex = pathExchange(sim.state, conn);
+  const heavy = ex ? ex.heavy.massFlow / ex.volumeFlow : 0;
+  console.log(`  heavy leg ${ex ? `${heavy.toFixed(2)} kg/m3 at ${ex.heavy.massFlow.toFixed(4)} kg/s` : 'none'}`);
+  assert(heavy < 2, `the heavy stream should be gas, not water: ${heavy} kg/m3`);
+});
+
 report('Exchange flow');

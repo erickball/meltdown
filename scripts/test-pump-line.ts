@@ -258,16 +258,19 @@ test('a mostly-air pump pot draining its water does not chill', () => {
   const m0 = pot.fluid.mass;
   let T0 = 0;
   let minT = Infinity;
-  const state = run(sim, 20, 0.02, (s) => {
+  const state = run(sim, 80, 0.1, (s) => {
     const T = s.flowNodes.get('pot')!.fluid.temperature;
     if (T0 === 0) T0 = T;  // after the first constraint pass has priced the edited inventory
     minT = Math.min(minT, T);
   });
   const end = state.flowNodes.get('pot')!;
   const drainedFraction = 1 - end.fluid.mass / m0;
-  const story = `${(drainedFraction * 100).toFixed(1)}% of ${m0.toFixed(0)} kg left in 20 s; T fell ` +
+  const story = `${(drainedFraction * 100).toFixed(1)}% of ${m0.toFixed(0)} kg left in 80 s; T fell ` +
     `${(T0 - minT).toFixed(3)} K from ${(T0 - 273.15).toFixed(2)} C, now ${(end.fluid.temperature - 273.15).toFixed(2)} C`;
-  assert(drainedFraction > 0.2, `the pot drained (${story})`);
+  // The water lies ~4 cm deep over a 16 cm drain, so the drain runs as a weir
+  // with air coming through, not as a full pipe: a fifth of it in 20 s, where
+  // it used to be all of it (pull-through, 2026-12-23) - hence the longer run.
+  assert(drainedFraction > 0.4, `the pot drained (${story})`);
   // What a draining pot legitimately loses: the steam its gas space holds
   // (Dalton: ~0.5 kg over 6.5 m3 at 320 K, priced properly since the gas
   // was moved to the vapour space on 2026-09-10) leaves with the froth at

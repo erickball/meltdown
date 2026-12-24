@@ -47,6 +47,7 @@ import { nodeHeatCapacity } from './rate-operators';
 import {
   nodeLiquidDensity,
   calculateLiquidLevelWithObstructions,
+  calculateSeparation,
 } from './connection-hydraulics';
 
 /**
@@ -1180,6 +1181,29 @@ export function nodeLiquidLevelFraction(node: FlowNode): number {
  */
 function nodeLiquidVolume(node: FlowNode): number {
   return node.volume - Math.max(0, Math.min(node.volume, nodeGasVolume(node)));
+}
+
+/**
+ * Where a node's fluid stands in layers, as fractions of its height: clear
+ * liquid up to `liquid`, froth from there to `froth` (the two-phase level),
+ * clear vapour above. These are the layers the draws at each connection come
+ * from (connection-hydraulics, before its allowance for waves): the separated
+ * share of each phase has gone to its own end and the rest is mixed between.
+ */
+export function nodePhaseLayers(node: FlowNode): { liquid: number; froth: number } {
+  if (node.fluid.phase !== 'two-phase') {
+    const level = nodeLiquidLevelFraction(node);
+    return { liquid: level, froth: level };
+  }
+  const height = node.height ?? Math.cbrt(node.volume);
+  if (!(height > 0)) return { liquid: 0, froth: 1 };   // no height to settle over: all froth
+  // (No flow has been worked out before the first step: that is a still node)
+  const separation = node.separation ?? calculateSeparation(node, 0);
+  const liquidVolume = nodeLiquidVolume(node);
+  return {
+    liquid: calculateLiquidLevelWithObstructions(node, separation * liquidVolume) / height,
+    froth: calculateLiquidLevelWithObstructions(node, node.volume - separation * (node.volume - liquidVolume)) / height,
+  };
 }
 
 export function nodeLiquidLevel(node: FlowNode): number {

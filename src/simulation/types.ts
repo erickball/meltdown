@@ -14,6 +14,7 @@ import type { LatticeParams } from './lattice';
 import type { StructuralMaterial } from './materials';
 import type { FuelKey } from './fuels';
 import type { SolidMaterial, FuelGap } from './solid-properties';
+import type { TrisoKernel } from './triso';
 import type { FrictionPassage } from './pipe-friction';
 
 /**
@@ -266,7 +267,9 @@ export interface ThermalNode {
     //   trisoDefectFraction  as-manufactured failed fraction (0-1)
     //   trisoDamage          consumed particle life, integral dt/t_med(T);
     //                        the failed fraction is DERIVED from it
+    //   trisoKernel          UO2 or UCO; sets how fast that life is consumed
     trisoDefectFraction?: number;
+    trisoKernel?: TrisoKernel;
     trisoDamage?: number;
   };
 
@@ -954,19 +957,17 @@ export interface FlowConnection {
   fromElevation?: number;           // m - height of connection at from node
   toElevation?: number;             // m - height of connection at to node
 
-  // Phase drawing tolerance for two-phase nodes (meters)
-  // Controls the tolerance zone around the liquid-vapor interface.
-  // A connection within this distance of the interface draws mixture.
-  // Set to 0 for connections at the very bottom or top of a vessel that should
-  // always draw pure liquid or vapor regardless of calculated interface position.
-  // If not specified, uses default tolerance based on separation factor.
+  // Interface smear for two-phase nodes (meters): waves and slosh blur the
+  // phase boundaries by this much either way (default 0.1). 0 = a still, sharp
+  // surface. It does not promise a pure draw: a nozzle near the surface pulls
+  // the other phase through whatever this says (pullThroughVoid).
   fromPhaseTolerance?: number;      // m - tolerance at fromNode connection
   toPhaseTolerance?: number;        // m - tolerance at toNode connection
 
   // Vertical extent of the offtake opening (m). A draw samples the node's
   // phase profile averaged over [elevation - h/2, elevation + h/2] instead
   // of at a point, so a level sweeping past a finite opening crossfades the
-  // drawn density/enthalpy instead of stepping. Unset or 0 = point sample.
+  // drawn density/enthalpy instead of stepping. Unset or 0 = the bore.
   fromOpeningHeight?: number;       // m - opening height at fromNode
   toOpeningHeight?: number;         // m - opening height at toNode
 
@@ -2130,6 +2131,19 @@ export interface BurstState {
   isTubeSide?: boolean;
   shellNodeId?: string;
 
+  // ---- A tube bundle is many walls behind one node (tube-strength.ts). Its
+  // tubes fail one at a time, weakest first; `burstPressure` is the weakest
+  // tube's until one fails, then the latest failed one's.
+  /** Tubes in this bundle. Unset for everything that is a single wall. */
+  tubeCount?: number;
+  /** Where in the strength distribution this bundle's tubes sit, (0, 1). */
+  tubeStrengthOffset?: number;
+  /** How many have ruptured. `creepDamage` is then the next one's. */
+  tubesFailed?: number;
+  /** How many were over their strength on the last accepted step: a tube
+   *  after the first fails when it is over on two in a row. */
+  tubesOverloaded?: number;
+
   // Any OTHER boundary nested inside `shellNodeId` rather than facing
   // containment - a coaxial duct's inner liner sits in its annulus exactly the
   // way tubes sit in a shell. Gauge pressure is the differential across this
@@ -2163,7 +2177,17 @@ export interface BurstState {
   /** Length (m) of the wall, which is how long a tear in it can run. */
   wallLength?: number;
 
-  // ---- Flap opening (see burst-operator.ts openFlap)
+  /** The wall's length runs up and down (a tank or vessel), so a tear along
+   *  it spans a range of levels. False for anything that lies flat. */
+  wallIsVertical?: boolean;
+
+  // ---- The running tear (see burst-operator.ts openTear). Where its two
+  // tips are, in metres along the wall from its start (the bottom, for an
+  // upright one). Undefined until the wall splits. Only ever moves apart.
+  tearStart?: number;
+  tearEnd?: number;
+
+  // ---- Flap opening (see burst-operator.ts openTear)
   // A rupture does not open its hole instantly: the torn wall is a hinged
   // flap of steel with mass, pushed out by the pressure and resisted by the
   // plastic hinge at its root. Integrating that is what lets the break size
@@ -2175,7 +2199,7 @@ export interface BurstState {
   /** Flap angular rate (rad/s). Never negative: a plastic hinge absorbs the
    *  swing rather than springing back. */
   flapRate?: number;
-  /** The step length (s) this flap wants, so the solver can resolve the
+  /** The step length (s) the tear and its flap want, so the solver can resolve the
    *  opening instead of stepping straight over it. Sub-millisecond for a thin
    *  wall at high pressure; see RK45Solver.refineForRuptureCandidates. */
   flapStepHint?: number;

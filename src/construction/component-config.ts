@@ -28,6 +28,21 @@ import {
 } from '../simulation/wall-sizing';
 import { MATERIALS, DEFAULT_MATERIAL, type StructuralMaterial } from '../simulation/materials';
 import { buildingRooms, parseElevationList, floorThicknessFor } from '../simulation/building-rooms';
+import { reactorVolumes, barrelHeightFromGaps } from '../reactor-geometry';
+
+/** One of a reactor vessel's two volumes for the dialog, from the values typed so far. */
+function dialogVesselVolume(p: Record<string, any>, which: 'core' | 'outside'): string {
+  const v = {
+    height: p.height ?? 12, innerDiameter: p.innerDiameter ?? 4.4,
+    barrelDiameter: p.barrelDiameter ?? 3.4, barrelThickness: p.barrelThickness ?? 0.05,
+    barrelBottomGap: p.barrelBottomGap ?? 1, barrelTopGap: p.barrelTopGap ?? 0,
+  };
+  try {
+    return reactorVolumes(v, barrelHeightFromGaps(v))[which].toFixed(1);
+  } catch {
+    return 'does not fit';   // half-typed or impossible dimensions: say so where the number would be
+  }
+}
 
 // Minimum steam pressure to keep water above freezing (at 1°C = 274.15 K)
 const MIN_STEAM_PRESSURE_PA = saturationPressure(274.15); // ~657 Pa
@@ -394,39 +409,12 @@ export const componentDefinitions: Record<string, {
       },
       { name: 'insideVolume', type: 'calculated', label: 'Inside Barrel Volume', default: 0, unit: 'm³',
         calculate: (p) => {
-          const vesselR = (p.innerDiameter ?? 4.4) / 2;
-          // barrelDiameter is CENTER-LINE diameter (to middle of barrel wall)
-          const barrelCenterR = (p.barrelDiameter ?? 3.4) / 2;
-          const barrelThickness = p.barrelThickness ?? 0.05;
-          const barrelOuterR = barrelCenterR + barrelThickness / 2;
-          const barrelInnerR = barrelCenterR - barrelThickness / 2;
-          const innerHeight = p.height ?? 12; // Inner height - volumes don't depend on wall thickness
-          // Calculate dome intrusion at barrel outer radius
-          const domeIntrusion = vesselR - Math.sqrt(vesselR * vesselR - barrelOuterR * barrelOuterR);
-          // Barrel height (no wall thickness in formula since height is inner dimension)
-          const barrelH = innerHeight - 2 * domeIntrusion - (p.barrelBottomGap ?? 1) - (p.barrelTopGap ?? 0);
-          return (Math.PI * barrelInnerR * barrelInnerR * barrelH).toFixed(1);
+          return dialogVesselVolume(p, 'core');
         }
       },
       { name: 'outsideVolume', type: 'calculated', label: 'Annulus Volume', default: 0, unit: 'm³',
         calculate: (p) => {
-          const vesselR = (p.innerDiameter ?? 4.4) / 2;
-          // barrelDiameter is CENTER-LINE diameter (to middle of barrel wall)
-          const barrelCenterR = (p.barrelDiameter ?? 3.4) / 2;
-          const barrelThickness = p.barrelThickness ?? 0.05;
-          const barrelOuterR = barrelCenterR + barrelThickness / 2;
-          const innerHeight = p.height ?? 12; // Inner height - volumes don't depend on wall thickness
-          // Calculate dome intrusion at barrel outer radius
-          const domeIntrusion = vesselR - Math.sqrt(vesselR * vesselR - barrelOuterR * barrelOuterR);
-          // Barrel height (no wall thickness in formula)
-          const barrelH = innerHeight - 2 * domeIntrusion - (p.barrelBottomGap ?? 1) - (p.barrelTopGap ?? 0);
-          // Total inner vessel volume (cylinder + 2 hemispherical domes)
-          const innerCylinderH = innerHeight - 2 * vesselR;
-          const domeVol = (4/3) * Math.PI * Math.pow(vesselR, 3) / 2;
-          const cylVol = Math.PI * vesselR * vesselR * innerCylinderH;
-          const totalVol = cylVol + 2 * domeVol;
-          const barrelVol = Math.PI * barrelOuterR * barrelOuterR * barrelH;
-          return (totalVol - barrelVol).toFixed(1);
+          return dialogVesselVolume(p, 'outside');
         }
       }
     ]
@@ -995,6 +983,11 @@ export const componentDefinitions: Record<string, {
       { name: 'heavyMetalPerPebble', type: 'number', label: 'Heavy Metal per Pebble', default: 7, min: 1, max: 30, step: 0.5, unit: 'g',
         dependsOn: { field: 'fuelForm', value: 'pebbles' },
         help: 'Uranium mass in the TRISO kernels of each pebble (~7 g is typical)' },
+      { name: 'kernelMaterial', type: 'select', label: 'Kernel Material', default: 'UO2', options: [
+        { value: 'UO2', label: 'UO₂ (oxide)' },
+        { value: 'UCO', label: 'UCO (oxide + carbide)' },
+      ], dependsOn: { field: 'fuelForm', value: 'pebbles' },
+        help: 'What the fuel kernel inside each TRISO particle is made of. Fission in UO₂ frees oxygen that forms carbon monoxide, which corrodes the silicon carbide layer when the fuel overheats. The carbide in UCO takes up that oxygen. In 300 h furnace tests at 1600 C about 0.2-0.9% of the cesium escaped from UO₂ fuel (at about 10% burnup) and almost none from UCO. The choice changes how long particles survive when hot; power and reactivity are the same.' },
       { name: 'trisoDefectFraction', type: 'number', label: 'TRISO Defect Fraction', default: 5e-5, min: 0, max: 0.01, step: 1e-5,
         dependsOn: { field: 'fuelForm', value: 'pebbles' },
         help: 'Fraction of TRISO particles that come out of the factory with a defective or missing SiC layer (plus uranium contamination of the pebble matrix). Intact particles hold their fission products to ~1600 C; these do not, so they set the release in every mild accident. Good modern fuel: 1e-5 to 1e-4 (5e-5 = 5 in 100,000).' },

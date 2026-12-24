@@ -12,8 +12,9 @@ import { formatMetres } from '../game/stock';
 const OPENING_HEIGHT_TIP =
   "Vertical size of the offtake opening at this end. The draw averages the " +
   "vessel's liquid / froth / vapor profile over this span, so a moving level " +
-  "hands off between phases gradually instead of stepping. Empty or 0 samples " +
-  "a single point at the connection elevation.";
+  "hands off between phases gradually instead of stepping. Empty or 0 uses " +
+  "the line's own bore. Near a water surface, a strong flow also pulls the " +
+  "other phase in from beyond the opening.";
 
 // Shared tooltip for every "Absolute: x m" readout
 const ABSOLUTE_TIP =
@@ -55,7 +56,7 @@ export interface ConnectionEditResult {
   toElevation: number;
   flowArea: number;
   length: number;
-  fromOpeningHeight?: number;  // m - offtake opening height; undefined = point sample
+  fromOpeningHeight?: number;  // m - offtake opening height; undefined = the line's bore
   toOpeningHeight?: number;    // m
 }
 
@@ -721,7 +722,7 @@ export class ConnectionDialog {
 
     if (this.isEditMode) {
       // Edit mode - return just the edited values. Opening heights: empty
-      // or 0 means "point sample" and is stored as undefined.
+      // or 0 means "the line's own bore" and is stored as undefined.
       const parseOpening = (id: string): number | undefined => {
         const el = document.getElementById(id) as HTMLInputElement | null;
         const v = el ? parseFloat(el.value) : NaN;
@@ -928,7 +929,7 @@ export class ConnectionDialog {
     const fromOpenGroup = document.createElement('div');
     fromOpenGroup.className = 'form-group';
     const fromOpenLabel = document.createElement('label');
-    fromOpenLabel.textContent = 'From Opening Height (m, 0 = point)';
+    fromOpenLabel.textContent = 'From Opening Height (m, 0 = pipe bore)';
     fromOpenLabel.setAttribute('for', 'from-opening-height');
     fromOpenLabel.title = OPENING_HEIGHT_TIP;
     fromOpenGroup.appendChild(fromOpenLabel);
@@ -936,7 +937,7 @@ export class ConnectionDialog {
     fromOpenInput.type = 'number';
     fromOpenInput.id = 'from-opening-height';
     fromOpenInput.value = connection.fromOpeningHeight ? String(connection.fromOpeningHeight) : '';
-    fromOpenInput.placeholder = 'point sample';
+    fromOpenInput.placeholder = 'pipe bore';
     fromOpenInput.min = '0';
     fromOpenInput.step = '0.1';
     fromOpenInput.title = OPENING_HEIGHT_TIP;
@@ -979,7 +980,7 @@ export class ConnectionDialog {
     const toOpenGroup = document.createElement('div');
     toOpenGroup.className = 'form-group';
     const toOpenLabel = document.createElement('label');
-    toOpenLabel.textContent = 'To Opening Height (m, 0 = point)';
+    toOpenLabel.textContent = 'To Opening Height (m, 0 = pipe bore)';
     toOpenLabel.setAttribute('for', 'to-opening-height');
     toOpenLabel.title = OPENING_HEIGHT_TIP;
     toOpenGroup.appendChild(toOpenLabel);
@@ -987,7 +988,7 @@ export class ConnectionDialog {
     toOpenInput.type = 'number';
     toOpenInput.id = 'to-opening-height';
     toOpenInput.value = connection.toOpeningHeight ? String(connection.toOpeningHeight) : '';
-    toOpenInput.placeholder = 'point sample';
+    toOpenInput.placeholder = 'pipe bore';
     toOpenInput.min = '0';
     toOpenInput.step = '0.1';
     toOpenInput.title = OPENING_HEIGHT_TIP;

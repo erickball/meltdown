@@ -1857,8 +1857,8 @@ export class RK45Solver {
       const m0 = f.mass;
       // The crossing is where v = v_f(u). Both v = V/m and u = U_water/m move
       // as the node fills, so this is solved in TWO PASSES rather than one:
-      // pass 1 locates the line at the node's current u, pass 2 relocates it
-      // at the u the node will actually have when it gets there. v_f varies
+      // pass 1 locates the line at the node's current u, pass 2 corrects it
+      // for the way the line itself moves as the node's u changes. v_f varies
       // ~1 mL/kg per 2 K along the saturated-liquid line, and the FEEDWATER
       // ISOLATION VALVE that motivated all this fills with condensate some
       // 85 K colder than itself - enough that the one-pass estimate lands
@@ -1907,16 +1907,26 @@ export class RK45Solver {
       if (t1 === undefined) continue;
       let tCross = t1;
       if (dEnergy !== undefined) {
-        // u at the first-pass crossing: water energy and mass both advanced
-        // over t1. dEnergy is the node's total, which for a condensed node is
-        // dominated by its water; using it directly keeps this to arithmetic
-        // already on hand.
-        const mAtCross = m0 + rate * t1;
-        if (mAtCross > 0) {
-          const uAtCross = (u0 * m0 + dEnergy * t1) / mAtCross;
-          const t2 = crossingTime(uAtCross);
-          // The nearer crossing is the one that must not be spanned.
-          if (t2 !== undefined && t2 < tCross) tCross = t2;
+        // Pass 1 held u fixed, and the line does not hold still: it moves
+        // with u. So ask how far from it the node really is at t1, with its
+        // mass AND energy both advanced, and take the crossing from the rate
+        // at which that gap is closing.
+        //
+        // The gap can fail to close at all. A core losing mass while the fuel
+        // heats what is left has its line recede as fast as it approaches,
+        // and it rides just off the line indefinitely. Pass 1 alone promises
+        // such a node a crossing a microsecond away on every step, so the
+        // earlier version, which took the nearer of the two passes, pinned
+        // the whole plant at minDt with nothing being rejected. A gap that is
+        // not closing is not a crossing, and is not capped.
+        const mAt = m0 + rate * t1;
+        if (mAt > 0) {
+          const uAt = (u0 * m0 + dEnergy * t1) / mAt;
+          const gap0 = distanceToSaturationLine(u0, v0).distance;
+          const gap1 = distanceToSaturationLine(uAt, V / mAt).distance;
+          const closed = 1 - gap1 / gap0; // fraction of the gap gone by t1
+          if (!(closed > 0)) continue;
+          tCross = t1 / closed;
         }
       }
       // A NODE PARKED ON THE LINE IS NOT CROSSING IT.

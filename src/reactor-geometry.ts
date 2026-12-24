@@ -34,3 +34,55 @@ export function reactorBarrelExtent(v: BarrelGeometrySource): { bottom: number; 
   const top = v.height - v.wallThickness - domeIntrusion - v.barrelTopGap;
   return { bottom, top, height: top - bottom };
 }
+
+export interface ReactorVolumes {
+  /** The whole cavity: a cylinder closed by two hemispherical heads (m³). */
+  total: number;
+  /** Inside the barrel, before any fuel or pebbles displace it (m³). */
+  core: number;
+  /**
+   * Everything else: the downcomer ring, the plenum under the barrel and the
+   * space over it up to the top head (m³). One flow node holds all of it.
+   */
+  outside: number;
+  barrelInnerRadius: number;
+  barrelOuterRadius: number;
+}
+
+/**
+ * The two volumes a reactor vessel is divided into by its barrel.
+ *
+ * `barrelHeight` is the height of the barrel actually standing in the vessel.
+ * It is asked for rather than worked out from the gaps, because a barrel is a
+ * component of its own and a preset may give it a height its vessel's gap
+ * fields do not add up to.
+ */
+export function reactorVolumes(
+  v: Pick<BarrelGeometrySource, 'height' | 'innerDiameter' | 'barrelDiameter' | 'barrelThickness'>,
+  barrelHeight: number,
+): ReactorVolumes {
+  const R = v.innerDiameter / 2;
+  const barrelOuterRadius = v.barrelDiameter / 2 + v.barrelThickness / 2;
+  const barrelInnerRadius = v.barrelDiameter / 2 - v.barrelThickness / 2;
+  if (!(v.height >= 2 * R)) {
+    throw new Error(`[reactorVolumes] a vessel ${v.innerDiameter} m across needs to be at least that ` +
+      `tall to hold its two hemispherical heads, and this one is ${v.height} m`);
+  }
+  if (!(barrelOuterRadius < R) || !(barrelHeight > 0) || !(barrelHeight < v.height)) {
+    throw new Error(`[reactorVolumes] a barrel ${(2 * barrelOuterRadius).toFixed(3)} m across and ` +
+      `${barrelHeight} m high does not fit in a vessel ${v.innerDiameter} m across and ${v.height} m high`);
+  }
+  const total = Math.PI * R * R * (v.height - 2 * R) + (4 / 3) * Math.PI * R * R * R;
+  return {
+    total,
+    core: Math.PI * barrelInnerRadius * barrelInnerRadius * barrelHeight,
+    outside: total - Math.PI * barrelOuterRadius * barrelOuterRadius * barrelHeight,
+    barrelInnerRadius,
+    barrelOuterRadius,
+  };
+}
+
+/** Height of a barrel drawn from its vessel's gaps, over the vessel's INNER height (m). */
+export function barrelHeightFromGaps(v: Omit<BarrelGeometrySource, 'wallThickness'>): number {
+  return reactorBarrelExtent({ ...v, wallThickness: 0 }).height;
+}

@@ -277,15 +277,11 @@ if (!plain || !sep || !msr) {
   check(sep.inletWetness < plain.inletWetness,
     `the drum dries the crossover steam on its own: ${(100 * plain.inletWetness).toFixed(2)}% -> ` +
     `${(100 * sep.inletWetness).toFixed(2)}% at the LP inlet, with no separator logic anywhere`);
-  // Dry to within a rounding error of the quality, not bit-exactly dry. The
-  // claim is that the drum delivers DRY steam rather than merely drier steam,
-  // and `=== 0` tests the float instead of the claim: a node one ulp inside
-  // the dome (quality 1 - 2^-52, wetness 2.2e-16) is dry steam that happens to
-  // classify as two-phase. Which side of that boundary it lands on moves with
-  // the pressure closure's linearisation reference - this branch sits 0.0 K
-  // into superheat where xenergy sits 0.6 K below it - so an exact-equality
-  // check here is really a check on a solver detail several layers away.
-  check(sep.inletWetness < 1e-9, 'the drum hands the LP dry steam, not merely drier steam');
+  // Dry as a drum is dry: a few droplets go over with the steam it lifts off
+  // the pool under its outlet (pullThroughVoid), 0.01% here. Real drums are
+  // specified at 0.1-0.25%. Zero would be a drum with no carryover at all,
+  // which is what this asserted (< 1e-9) while a nozzle was a point.
+  check(sep.inletWetness < 1e-3, 'the drum hands the LP dry steam, not merely drier steam');
   check(msr.superheat > sep.superheat + 1,
     `the reheater then pushes it clear of saturation: ${sep.superheat.toFixed(1)} K -> ` +
     `${msr.superheat.toFixed(1)} K of superheat at the LP inlet`);
