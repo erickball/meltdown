@@ -1023,17 +1023,31 @@ export function drawAtEnd(
 // The surface position is written as a function of what is drawn, not the
 // other way round: at each R the correlation gives x, x gives W_k, and W_k
 // gives h_b, so the coupling between the draw and its own onset depth is
-// solved exactly with no iteration. (Bryce, section 4: evaluated at last
-// step's phase flows instead, it "is an invitation to instability".)
+// consistent by construction. (Bryce, section 4: evaluated at last step's
+// phase flows instead, it "is an invitation to instability".)
 //
-// Two limits the correlations do not cover, being for a small branch on a
-// large pipe:
+// K for a drain is the vortex-free 1.17 (Smoglie, KfK 3861, fig. 27), not
+// Bryce's 1.5, which lies between that and the 2.0 of a drain left to swirl:
+// a plant's drains have vortex breakers.
+//
+// Three limits the correlations do not cover, being for a small, fast branch
+// on a large pipe (Froude number squared 200 to 5000, against ~0.1 for a
+// condenser's outlet):
+//  - eq (1) is the pull of a POINT: speed Q/(2 pi h^2) at the surface, onset
+//    where its head reaches a fixed fraction of h. A real mouth of radius a is
+//    never approached faster than the pipe runs. With the speed over a disc,
+//    Q/(2 pi (h^2 + a^2/2)) on its axis and Q/(2 pi (a + s)^2) at s beyond its
+//    lip, the same onset condition is
+//      h (h^2 + a^2/2)^2 = h_b^5      over or under the nozzle
+//      s (a + s)^4       = h_b^5      above or below a side one
+//    which is h_b again for a small mouth, and for a wide slow one a dip of
+//    the order of its velocity head;
 //  - the surface cannot be outside the node, so h_b is limited to the room
 //    between the opening and the floor or ceiling (section 3.7);
 //  - the surface dips because the fluid speeds up into the nozzle, by
 //    rho/2 (u_n^2 - u_s^2). h_b^5 goes as that head, hence the factor
 //    (1 - (A/A_s)^2)^0.2: a nozzle as wide as its vessel pulls nothing down.
-const PULL_DOWN = 1.50, PULL_UP = 1.67, PULL_SIDE_GAS = 0.75, PULL_SIDE_LIQUID = 0.69;
+const PULL_DOWN = 1.17, PULL_UP = 1.67, PULL_SIDE_GAS = 0.75, PULL_SIDE_LIQUID = 0.69;
 const PULL_SIDE_C_GAS = 1.09;   // surface above the nozzle; 1.00 below it
 
 /** The heights R the drawn mix is evaluated at; it is linear between them. */
@@ -1041,6 +1055,27 @@ const PULL_R = [1, 0.99, 0.97, 0.94, 0.9, 0.85, 0.79, 0.72, 0.64, 0.56, 0.48, 0.
   0.18, 0.12, 0.06, 0.02, 0,
   -0.04, -0.1, -0.17, -0.24, -0.32, -0.41, -0.5, -0.6, -0.7, -0.8, -0.9, -0.96, -1];
 const PULL_UP_X = PULL_R.map(r => r < 0 ? Math.pow(-r, 3.25 * (1 + r) * (1 + r)) : 0);
+
+/**
+ * How far a mouth of radius `a` pulls the surface: the root of the onset
+ * condition above, given the point-sink depth to the fifth power. Both left
+ * sides are convex and increasing, so Newton from above falls straight to it.
+ */
+function mouthReach(h5: number, a: number, side: boolean): number {
+  if (!(h5 > 0)) return 0;
+  if (h5 === Infinity) return Infinity;
+  const b = a * a / 2;
+  let h = Math.min(Math.pow(h5, 0.2), h5 / (side ? a * a * a * a : b * b));
+  for (let i = 0; i < 60; i++) {
+    const q = side ? (a + h) * (a + h) : h * h + b;
+    const f = h * q * q - h5;
+    const df = side ? q * (a + h) * (a + 5 * h) : q * (5 * h * h + b);
+    const dh = f / df;
+    h -= dh;
+    if (Math.abs(dh) <= 1e-9 * h) return h;
+  }
+  throw new Error(`[Draw] no reach found for a mouth of radius ${a} m (h_b^5 = ${h5} m^5).`);
+}
 
 /** Integral up to height z of a void profile that is 0 below b1, 1 above b2
  *  and zeta^(1/alphaBar - 1) across the froth between them. */
@@ -1091,29 +1126,36 @@ export function pullThroughVoid(
   const half = openingHeight > 0 ? openingHeight / 2 : r;
   const lo = Math.max(0, elev - half), hi = Math.min(H, elev + half);
 
-  // Reach per (kg/s)^0.4 with each phase as the continuous one. Several equal
-  // openings (a lumped bundle: more area than its bore accounts for) share
-  // the flow between them.
+  // h_b^5 per K^5 and per share squared of the flow, with each phase as the
+  // continuous one. Several equal openings (a lumped bundle: more area than
+  // its bore accounts for) share the flow between them.
   const drho = rhoL - rhoV;
   const beta = flowArea / plan;
-  const contraction = beta < 1 ? Math.pow(1 - beta * beta, 0.2) : 0;
-  let reach = 0;
-  if (bore > 0 && massFlow > 0 && contraction > 0) {
-    const count = flowArea / (Math.PI * bore * bore / 4);
-    reach = contraction * Math.pow(massFlow / count, 0.4);
+  let perL = 0, perV = 0;
+  if (bore > 0 && massFlow > 0 && beta < 1) {
+    const each = massFlow / (flowArea / (Math.PI * bore * bore / 4));
+    const head = (1 - beta * beta) * each * each / 9.81;
+    // No density difference, no stratification to respect: the draw reaches
+    // everything (the room limit below then sets it).
+    perL = drho > 0 ? head / (rhoL * drho) : Infinity;
+    perV = drho > 0 ? head / (rhoV * drho) : Infinity;
   }
-  // No density difference, no stratification to respect: the draw reaches
-  // everything (the room limit below then sets it).
-  const perL = reach > 0 ? (drho > 0 ? reach / Math.pow(9.81 * rhoL * drho, 0.2) : Infinity) : 0;
-  const perV = reach > 0 ? (drho > 0 ? reach / Math.pow(9.81 * rhoV * drho, 0.2) : Infinity) : 0;
+  const down = (share: number): number =>
+    Math.min(mouthReach(PULL_DOWN ** 5 * perL * share * share, r, false), H);
+  const up = (share: number): number =>
+    Math.min(mouthReach(PULL_UP ** 5 * perV * share * share, r, false), H);
+  const above = (share: number): number =>
+    Math.min(mouthReach(PULL_SIDE_GAS ** 5 * perL * share * share, r, true), H - hi);
+  const below = (share: number): number =>
+    Math.min(mouthReach(PULL_SIDE_LIQUID ** 5 * perV * share * share, r, true), lo);
 
   // Surface heights beyond which the draw is pure. Nearly every draw in a
   // plant is out here, and costs no more than this.
-  const zPureLiquid = wSide * (hi + Math.min(PULL_SIDE_GAS * perL, H - hi))
-    + wBottom * Math.min(PULL_DOWN * perL, H) + wTop * H;
+  const zPureLiquid = (wSide > 0 ? wSide * (hi + above(1)) : 0)
+    + (wBottom > 0 ? wBottom * down(1) : 0) + wTop * H;
   if (zPureLiquid <= b1) return 0;
-  const zPureVapor = wSide * (lo - Math.min(PULL_SIDE_LIQUID * perV, lo))
-    + wTop * (H - Math.min(PULL_UP * perV, H));
+  const zPureVapor = (wSide > 0 ? wSide * (lo - below(1)) : 0)
+    + (wTop > 0 ? wTop * (H - up(1)) : 0);
   if (zPureVapor >= b2) return 1;
 
   const lnX0 = Math.log(1.15 / (1 + Math.sqrt(rhoL / rhoV)));
@@ -1131,14 +1173,13 @@ export function pullThroughVoid(
       const vs = xs * rhoL / (xs * rhoL + (1 - xs) * rhoV);
       x += wSide * xs;
       z += wSide * (hi - vs * (hi - lo) + (R > 0
-        ? R * Math.min(PULL_SIDE_GAS * perL * Math.pow(1 - xs, 0.4), H - hi)
-        : R * Math.min(PULL_SIDE_LIQUID * perV * Math.pow(xs, 0.4), lo)));
+        ? R * above(1 - xs) : R * below(xs)));
     }
     if (wBottom > 0) {
       if (R > 0) {
         const xb = Math.exp(2.5 * R * lnX0) * bracket;
         x += wBottom * xb;
-        z += wBottom * R * Math.min(PULL_DOWN * perL * Math.pow(1 - xb, 0.4), H);
+        z += wBottom * R * down(1 - xb);
       } else {
         x += wBottom;
       }
@@ -1146,7 +1187,7 @@ export function pullThroughVoid(
     if (wTop > 0) {
       const xt = PULL_UP_X[i];
       x += wTop * xt;
-      z += wTop * (H + (R < 0 ? R * Math.min(PULL_UP * perV * Math.pow(xt, 0.4), H) : 0));
+      z += wTop * (H + (R < 0 ? R * up(xt) : 0));
     }
     const v = last ? 1 : x * rhoL / (x * rhoL + (1 - x) * rhoV);
     const I = voidIntegral(z, b1, b2, alphaBar);
