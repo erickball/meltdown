@@ -1213,7 +1213,7 @@ export class PressureSolver {
         const iTo = index.get(c.toNodeId) ?? -1;
         if (iFrom < 0 && iTo < 0) continue;
         const donor = state.flowNodes.get(leg.fromIsDonor ? c.fromNodeId : c.toNodeId)!;
-        const comp = drawAtEnd(donor, c, leg.fromIsDonor, leg.massFlow);
+        const comp = leg.draw;
         const hDonor = useEnergy ? this.blendedDonorEnthalpy(donor, comp) : 0;
         const ncg = donor.fluid.ncg;
         const gasMass = ncg ? ncgTotalMass(ncg) : 0;

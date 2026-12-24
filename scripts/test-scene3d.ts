@@ -23,6 +23,7 @@ import { deserializePlantDesign } from '../src/simulation/serialization';
 import { createSimulationFromPlant } from '../src/simulation';
 import { GridView } from '../src/render/grid-view';
 import { crossVesselJoint } from '../src/render/grid-geometry';
+import { ConstructionManager } from '../src/construction/construction-manager';
 import { emptyGasComposition } from '../src/simulation/gas-properties';
 import { terrainHeightAt } from '../src/simulation/terrain';
 import { buildScene3D, sceneSignature, connectionKey, perpendiculars } from '../src/render/scene3d/scene-model';
@@ -35,7 +36,7 @@ import { shaftSpeeds } from '../src/render/scene3d/shaft-speed';
 import { exhaustDucts } from '../src/render/scene3d/exhaust';
 import { buildingWallThicknessM } from '../src/render/components';
 import { nodeLiquidLevelFraction, nodePhaseLayers } from '../src/simulation/operators/control-system';
-import type { BuildingComponent, Connection, Fluid, HeatExchangerComponent, PlantComponent, PlantState } from '../src/types';
+import type { BuildingComponent, Connection, Fluid, HeatExchangerComponent, PlantComponent, PlantState, WarehouseComponent } from '../src/types';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 
@@ -316,7 +317,13 @@ function checkPlant(name: string, rel: string, withSim: boolean, edit?: (plant: 
     if (ducted.has(conn)) continue;
     const key = connectionKey(conn);
     const tube = tubes.get(key);
-    if (!tube || tube.shape !== 'tube') { noTube.push(key); continue; }
+    if (!tube || tube.shape !== 'tube') {
+      // A pipe whose own end already stands on what it joins needs no line between: its end is the joint
+      const runs = [conn.fromComponentId, conn.toComponentId].map(id => model.parts.find(p => p.id === `${id}:run`));
+      const met = runs.every(q => q) || runs.some(q => q?.shape === 'tube' && (q.ends || model.parts.some(p => p.id.startsWith(`flange:${q.componentId}:`))));
+      if (!met) noTube.push(key);
+      continue;
+    }
     for (const [end, compId] of [[tube.path[0], conn.fromComponentId], [tube.path[tube.path.length - 1], conn.toComponentId]] as const) {
       const comp = plant.components.get(compId) as PlantComponent;
       // A tank that is a terrain water body has nothing solid: its nozzle is the plan anchor
@@ -361,7 +368,7 @@ function checkPlant(name: string, rel: string, withSim: boolean, edit?: (plant: 
     return own.length > 0 && !own.some(p => p.cutaway);
   });
   check(`every component something stands inside is cut away (${containers.size})`, closedContainers.length === 0, closedContainers.join(', '));
-  const CUT_TYPES = new Set(['building', 'vessel', 'reactorVessel', 'tank', 'heatExchanger', 'condenser', 'coreBarrel', 'separator', 'crossVessel', 'turbine-generator']);
+  const CUT_TYPES = new Set(['building', 'vessel', 'reactorVessel', 'tank', 'heatExchanger', 'condenser', 'coreBarrel', 'separator', 'crossVessel', 'turbine-generator', 'warehouse']);
   const wrongCut = model.parts.filter(p => p.cutaway && p.componentId && !CUT_TYPES.has(plant.components.get(p.componentId)!.type))
     .map(p => `${p.id} (${plant.components.get(p.componentId!)!.type})`);
   check('only shells are cut (no pipe, pump, valve, pool or electrical part)', wrongCut.length === 0, wrongCut.slice(0, 5).join(', '));
@@ -487,6 +494,84 @@ checkPlant('Spent-fuel pool level, piped (terrain, sunken pool, sea tank)', '../
     `z ${wc?.surfaceZ}`);
   const seaBody = sim.surfaceWater?.bodies.get('sea');
   check('the sea surface follows its body', !!seaBody && colours.get('water:sea')?.surfaceZ === seaBody.surface);
+
+  // The sea lies along the map's east side and runs off its north and south ones; the land is to the west
+  check('the sea is open to the north, east and south, and not to the west', sea?.shape === 'surface' &&
+    JSON.stringify(Object.keys(sea.openSides ?? {}).sort()) === '["east","north","south"]', JSON.stringify(sea?.shape === 'surface' && sea.openSides));
+
+  // Water left on the ground: every hollow has its drainage to stand in
+  check('the ground knows its hollows', model.ground.drainage?.basins.some(b => !b.water) === true);
+
+  // A pipe laid from a tank meets it on the wall it leaves by, with no loop at either end and none of it inside the tank
+  for (const [from, to, zFrom, zTo] of [['tank-a-out', 'pool-makeup-e', 3.5, 11], ['tank-a-out', 'tank-b-out', 3.5, 3], ['tank-b-out', 'pool-makeup-e', 0.4, 11]] as const) {
+    const design = loadPlant('../src/game-mode/levels/spent-fuel-pool.json');
+    const parts = [...design.components], lines = [...design.connections];
+    const cm = new ConstructionManager(design);   // (it clears the plant it is handed)
+    for (const [id, c] of parts) design.components.set(id, c);
+    design.connections = lines;
+    const laid = cm.createConnectionWithPipe(from, to, 0.07, 50, zFrom, zTo);
+    const drawn = buildScene3D(design);
+    const tubes = drawn.parts.filter(p => p.shape === 'tube');
+    const loops = tubes.filter(t => t.shape === 'tube' && t.path.length > 3 && Math.hypot(t.path[0].x - t.path[t.path.length - 1].x, t.path[0].y - t.path[t.path.length - 1].y) < 1);
+    check(`${from} to ${to}: no loop where the pipe meets its ends`, laid && tubes.length > 0 && loops.length === 0, loops.map(t => t.id).join(', '));
+    const tank = drawn.parts.find(p => p.id === `${from.slice(0, 6)}:shell`)!;
+    const mids = tubes.flatMap(t => t.shape === 'tube' ? t.path.slice(1).map((q, i) => ({ x: (q.x + t.path[i].x) / 2, y: (q.y + t.path[i].y) / 2, z: (q.z + t.path[i].z) / 2 })) : []);
+    check(`${from} to ${to}: no pipe runs through the tank`, mids.every(q => !inside(tank, q)));
+    check(`${from} to ${to}: the pipe has a nozzle on the tank`, tubes.some(t => t.shape === 'tube' && t.ends?.from === 'nozzle' && onSurface([tank], t.path[0], 0.05)));
+  }
+
+  // A tank set into its pad shows its floor over the pad, and still stands where it stood
+  for (const id of ['tank-a', 'tank-b']) {
+    const own = model.parts.find(p => p.id === `${id}:shell`), pad = model.parts.find(p => p.id === `pad:${id}`);
+    const over = own?.shape === 'cylinder' && pad?.shape === 'box' && own.floorAt !== undefined
+      ? own.base.z + own.floorAt - (pad.center.z + pad.size.z / 2) : NaN;
+    check(`${id}: its floor shows just over its pad`, over > 0 && over < 0.05, `${over} m`);
+  }
+
+  // The pool's water is seen through, and what stands in it knows it
+  check('the pool water is see-through', water?.opacity !== undefined && water.opacity < 0.5);
+  const inPool = model.parts.filter(p => p.componentId === 'pool' && p !== water);
+  check(`everything in the pool is under its water (${inPool.length})`, inPool.length >= 4 && inPool.every(p => p.under === 'pool:water'));
+  const fuel = model.parts.find(p => p.id === 'pool:fuel');
+  const stored = plant.components.get('pool') as PlantComponent & { assemblyCount: number; rackHeight: number; rackBottomElevation: number };
+  check(`one bundle of rods per stored assembly (${stored.assemblyCount})`, fuel?.shape === 'solids' && fuel.solids.length === stored.assemblyCount);
+  if (fuel?.shape === 'solids' && fuel.fill && water?.shape === 'surface') {
+    const f = fuel.fill.fill, width = (fuel.solids[0] as { size: Vec3 }).size.x;
+    check('the bundles do not touch, and their rods fill them exactly', width < f.groupPitch && Math.abs(f.across * f.pitch - width) < 1e-9 && f.diameter < f.pitch);
+    const low = water.levelRange!.bottom + stored.rackBottomElevation, high = low + stored.rackHeight;
+    check('they stand within the racks\' own height', fuel.solids.every(b => b.kind === 'box' && b.center.z - b.size.z / 2 >= low - 1e-9 && b.center.z + b.size.z / 2 <= high + 1e-9));
+    check('the fuel is coloured from the racks\' temperature', colours.has('pool:fuel') && colours.has('pool:racks'));
+  }
+
+  // The yard shows what is left in it, and is drawn anew when that changes
+  const yard = plant.components.get('yard') as WarehouseComponent;
+  const count = (m: Scene3DModel) => {
+    const pipe = m.parts.find(p => p.id === 'yard:pipe');
+    return { sticks: pipe?.shape === 'solids' ? pipe.solids.length : 0,
+      machines: new Set(m.parts.flatMap(p => /^yard:stock\d+/.exec(p.id) ?? [])).size };
+  };
+  const full = count(model), sig = sceneSignature(plant);
+  check('the yard holds a stick per 20 m of pipe, and each pump and valve', full.sticks === 15 && full.machines === 4, JSON.stringify(full));
+  const shed = model.parts.find(p => p.id === 'yard:shed');
+  check('the shed opens with the cutaway', !!shed?.cutaway);
+  check('what is in the yard selects the yard', model.parts.filter(p => p.id.startsWith('yard:')).every(p => p.componentId === 'yard'));
+  const loose = model.parts.filter(p => p.id.startsWith('yard:') && p.shape === 'solids' && shed?.shape === 'box').flatMap(p =>
+    p.shape !== 'solids' || shed?.shape !== 'box' ? [] : p.solids.filter(s => s.kind === 'box' &&
+      (Math.abs(s.center.x - shed.center.x) + s.size.x / 2 > shed.size.x / 2 || Math.abs(s.center.y - shed.center.y) + s.size.y / 2 > shed.size.y / 2)).map(() => p.id));
+  check('nothing in the yard sticks out through its walls', loose.length === 0, loose.join(', '));
+  yard.stock.pipeMeters -= 5;
+  check('a few metres of pipe that leave the stack as it is do not redraw it', sceneSignature(plant) === sig);
+  yard.stock.pipeMeters -= 95;
+  yard.stock.components.find(l => l.type === 'pump')!.count -= 1;
+  const left = count(buildScene3D(plant));
+  check('taking pipe and a pump out of the yard redraws it with less', sceneSignature(plant) !== sig && left.sticks === 10 && left.machines === 3, JSON.stringify(left));
+  yard.stock.pipeMeters = 0;
+  yard.stock.components = [];
+  check('an empty yard is an empty shed', JSON.stringify(count(buildScene3D(plant))) === '{"sticks":0,"machines":0}');
+  yard.stock.components = [{ type: 'heatExchanger', count: 40 }];
+  yard.stock.pipeMeters = 1e5;
+  const heaped = count(buildScene3D(plant));
+  check('a yard with more than it has room for fills up and stops', heaped.machines > 0 && heaped.machines < 40 && heaped.sticks < 5000, JSON.stringify(heaped));
 }
 {
   console.log('\nBuildings and levels');

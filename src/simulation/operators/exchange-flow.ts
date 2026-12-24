@@ -105,8 +105,18 @@
  * equal volumes at equal pressure - i.e. equal moles of gas - so the trade
  * does not pump one up against the other.
  *
- * What each leg carries (water, steam, gas, enthalpy) is priced exactly like
- * any draw through that path (FlowRateOperator.priceDraw), and the pressure
+ * LAYERED ENDS. An opening the surface cuts across has water low in it and
+ * gas high, and the two do not cross as a blend: the water runs out along the
+ * bottom, over a weir, and the gas above it stands against gas. So where
+ * either end is layered over the opening the same law is integrated layer by
+ * layer (layeredStreams): the pressure difference is piecewise linear in
+ * height, with the slope each pair of facing fluids gives it, and every strip
+ * moves its own donor's fluid at that strip's density. With one fluid on each
+ * side it is the closed form above.
+ *
+ * What each leg carries is the mix of the strips that run its way, handed on
+ * with it (ExchangeLeg.draw) so that it is priced (FlowRateOperator.priceDraw)
+ * as exactly the fluid it was sized as, and the pressure
  * solver books the legs as fixed flows so its closure sees their mass and
  * enthalpy. Their throughput is also what the material-Courant ceiling
  * limits the step by (rk45-solver.materialCourantDt): on a dead end the legs
@@ -126,7 +136,10 @@
  */
 
 import { SimulationState, FlowConnection, FlowNode } from '../types';
-import { DrawComposition, drawCompositionAt, connectionRestriction, findCheckValveForConnection } from './connection-hydraulics';
+import {
+  DrawComposition, drawAtEnd, drawCompositionAt, connectionRestriction, findCheckValveForConnection,
+  nodeLiquidDensity, nodeVaporDensity, openingVoids,
+} from './connection-hydraulics';
 import { surfaceTension } from '../water-properties';
 
 const G = 9.81;
@@ -177,6 +190,16 @@ export interface ExchangeLeg {
   fromIsDonor: boolean;
   /** kg/s, positive */
   massFlow: number;
+  /**
+   * What the stream is made of - the very composition its volume was turned
+   * into mass with. Whoever moves the leg prices it from this and never from
+   * a draw of its own: a draw at the leg's mass flow reaches past the opening
+   * (pullThroughVoid) for fluid the leg was not sized on, and then the two
+   * legs no longer move equal volumes. At the brim of a full pool that turned
+   * a 0.3 m3/s trade into 25 m3/s of air leaving with the water, which the
+   * vent's net flow had to suck back in.
+   */
+  draw: DrawComposition;
 }
 
 export interface PathExchange {
@@ -196,13 +219,252 @@ function layerFlows(z: number, H: number, kh: number, kl: number): { Qh: number;
   };
 }
 
-// Scratch for the two draws, consumed within each pathExchange call and never
-// retained (only densities and phase weights are read out of them).
+/**
+ * The neutral plane at which Q_h - Q_l = qNet, for a qNet the extent can carry
+ * (the caller has checked it lies between the two ends). Inside [0, H] that is
+ *
+ *     kh z^1.5 - kl (H - z)^1.5 = qNet
+ *
+ * whose left side rises monotonically, with a slope that is zero nowhere: so
+ * Newton, falling back to bisection whenever a step would leave the bracket.
+ * It lands on the same root as bisecting to the last bit, in about 5 passes.
+ */
+export function neutralPlane(qNet: number, H: number, kh: number, kl: number): number {
+  let lo = 0, hi = H;
+  // Start on the chord between the ends' net flows
+  const p = H * Math.sqrt(H);
+  let z = H * (qNet + kl * p) / ((kh + kl) * p);
+  for (let i = 0; i < 100; i++) {
+    const sz = Math.sqrt(z), sr = Math.sqrt(H - z);
+    const f = kh * z * sz - kl * (H - z) * sr - qNet;
+    if (f === 0) return z;
+    if (f < 0) lo = z; else hi = z;
+    let next = z - f / (1.5 * (kh * sz + kl * sr));
+    if (!(next > lo && next < hi)) next = 0.5 * (lo + hi);
+    if (Math.abs(next - z) <= 1e-15 * H) return next;
+    z = next;
+  }
+  throw new Error(`[ExchangeFlow] no neutral plane found: qNet=${qNet} m3/s, H=${H} m, kh=${kh}, kl=${kl}.`);
+}
+
+/**
+ * The least and greatest density any draw from a node can have. A draw is a
+ * mix of the node's liquid and its vapour, so it lies between the two; a
+ * single-phase node draws only the one. A boiler tube's draw comes off its
+ * axial profile instead, and is left unbounded.
+ */
+function drawDensityBounds(node: FlowNode, out: { lo: number; hi: number }): void {
+  if (node.otsg?.lastEval) { out.lo = 0; out.hi = Infinity; return; }
+  const phase = node.fluid.phase;
+  if (phase === 'vapor') { out.lo = out.hi = nodeVaporDensity(node); return; }
+  const rhoL = nodeLiquidDensity(node);
+  if (phase === 'liquid') { out.lo = out.hi = rhoL; return; }
+  const rhoV = nodeVaporDensity(node);
+  out.lo = Math.min(rhoL, rhoV);
+  out.hi = Math.max(rhoL, rhoV);
+}
+
+/** One fluid's share of an opening. Layers run from the bottom up. */
+interface Layer {
+  /** Share of the opening's height */
+  f: number;
+  rho: number;
+  /** Mass weights of the node's three draw zones in this layer */
+  w: [number, number, number];
+  /** Volume shares of water and of gas, for the interfacial limits */
+  liquid: number;
+  gas: number;
+}
+
+/**
+ * What stands across an opening, bottom to top. A boiler tube has its
+ * sections there; any other two-phase node what its void profile has.
+ */
+function openingLayers(
+  node: FlowNode, comp: DrawComposition,
+  elevation: number | undefined, phaseTolerance: number | undefined, opening: number,
+): Layer[] {
+  const uniform = (): Layer[] => [{
+    f: 1, rho: comp.rho, w: [comp.wLiquid, comp.wMixture, comp.wVapor], liquid: comp.fLiquid, gas: comp.fVapor,
+  }];
+  if (comp.hZone) {
+    const f = [comp.fLiquid, comp.fMixture, comp.fVapor];
+    // A band this thin is the rounding left over from 1 - fLiquid - fVapor,
+    // and its density would be noise over noise.
+    const there = [0, 1, 2].filter(k => f[k] > 1e-9);
+    if (there.length === 1) return uniform();
+    const total = there.reduce((s, k) => s + f[k], 0);
+    const w = [comp.wLiquid, comp.wMixture, comp.wVapor];
+    return there.map(k => ({
+      f: f[k] / total, rho: w[k] * comp.rho / f[k],
+      w: [k === 0 ? 1 : 0, k === 1 ? 1 : 0, k === 2 ? 1 : 0],
+      liquid: k === 0 ? 1 : 0, gas: k === 2 ? 1 : 0,
+    }));
+  }
+  // (In a separator the water stands on the wall all round the opening, not
+  // in the bottom of it: nothing to layer by height)
+  if (comp.phase !== 'mixture' || node.swirl) return uniform();
+  const layers = openingVoids(node, elevation, phaseTolerance, opening);
+  if (layers.length === 1) return uniform();
+  const rhoL = nodeLiquidDensity(node), rhoV = nodeVaporDensity(node);
+  return layers.map(({ f, gas }) => {
+    const rho = gas * rhoV + (1 - gas) * rhoL;
+    const wV = gas * rhoV / rho;
+    return { f, rho, w: [1 - wV, 0, wV], liquid: 1 - gas, gas };
+  });
+}
+
+/** One of the two streams through a layered opening. */
+interface Stream { Q: number; draw: DrawComposition }
+
+/** Mean of sqrt(d) over the part of a strip where d > 0, times that part's
+ *  share of the strip; d runs linearly from d0 to d1. */
+function meanRoot(d0: number, d1: number): number {
+  if (d0 <= 0 && d1 <= 0) return 0;
+  const a = Math.sqrt(Math.max(0, d0)), b = Math.sqrt(Math.max(0, d1));
+  const part = d0 > 0 && d1 > 0 ? 1 : Math.max(d0, d1) / Math.abs(d0 - d1);
+  return part * (2 / 3) * (a * a + a * b + b * b) / (a + b);
+}
+
+/**
+ * The two streams through an opening whose ends are layered.
+ *
+ * d(z) = (P_heavyEnd - P_lightEnd) at height z is piecewise linear: within
+ * each strip it falls at g (rho_heavyEnd - rho_lightEnd). One constant is
+ * free, and it is the one that gives the net volume flow. Where d > 0 the
+ * heavy end's fluid at that height crosses, where d < 0 the light end's does,
+ * each at sqrt(2|d|/rho) by its own density.
+ *
+ * Returns null when no height is left for a counter-current at this net flow.
+ */
+function layeredStreams(
+  heavyLayers: Layer[], lightLayers: Layer[], H: number, CdW: number, qNet: number,
+  compHeavy: DrawComposition, compLight: DrawComposition,
+): { heavy: Stream; light: Stream } | null {
+  // Strips: between every pair of neighbouring layer boundaries of either end
+  const strips: Array<{ h: number; i: number; j: number; d0: number; d1: number }> = [];
+  let i = 0, j = 0, z = 0, topI = heavyLayers[0].f, topJ = lightLayers[0].f, d = 0;
+  let dMin = 0, dMax = 0;
+  while (i < heavyLayers.length && j < lightLayers.length) {
+    const top = Math.min(topI, topJ);
+    const h = (top - z) * H;
+    if (h > 0) {
+      const d1 = d - G * (heavyLayers[i].rho - lightLayers[j].rho) * h;
+      strips.push({ h, i, j, d0: d, d1 });
+      d = d1; z = top;
+      dMin = Math.min(dMin, d); dMax = Math.max(dMax, d);
+    }
+    if (topI <= topJ) { i++; if (i < heavyLayers.length) topI += heavyLayers[i].f; }
+    else { j++; if (j < lightLayers.length) topJ += lightLayers[j].f; }
+  }
+  if (!(dMax > dMin)) return null;
+
+  const qHeavy = heavyLayers.map(() => 0), qLight = lightLayers.map(() => 0);
+  const net = (c: number): number => {
+    qHeavy.fill(0); qLight.fill(0);
+    let sum = 0;
+    for (const s of strips) {
+      const up = CdW * s.h * Math.SQRT2;
+      const out = up * meanRoot(s.d0 + c, s.d1 + c) / Math.sqrt(heavyLayers[s.i].rho);
+      const back = up * meanRoot(-s.d0 - c, -s.d1 - c) / Math.sqrt(lightLayers[s.j].rho);
+      qHeavy[s.i] += out; qLight[s.j] += back;
+      sum += out - back;
+    }
+    return sum;
+  };
+  // net(c) rises with c. At either end of this range one stream is gone.
+  let lo = -dMax, hi = -dMin;
+  let fLo = net(lo) - qNet, fHi = net(hi) - qNet;
+  if (!(fLo < 0) || !(fHi > 0)) return null;
+  // Regula falsi (Illinois), with a bisection whenever two passes have not
+  // halved the bracket: net(c) goes as a square root where a strip of like
+  // fluids reverses, and the secant alone crawls there.
+  let c = 0, side = 0, width = hi - lo;
+  for (let n = 0; ; n++) {
+    if (n > 200) {
+      throw new Error(`[ExchangeFlow] no neutral plane found in a layered opening: qNet=${qNet} m3/s, ` +
+        `H=${H} m, bracket ${lo}..${hi} Pa.`);
+    }
+    c = (lo * fHi - hi * fLo) / (fHi - fLo);
+    if (n % 3 === 2) {
+      if (hi - lo > 0.5 * width) c = 0.5 * (lo + hi);
+      width = hi - lo;
+    }
+    if (!(c > lo && c < hi)) c = 0.5 * (lo + hi);
+    const f = net(c) - qNet;
+    if (f === 0 || hi - lo <= 1e-14 * (dMax - dMin) || c === lo || c === hi) break;
+    if (f < 0) { lo = c; fLo = f; if (side === -1) fHi *= 0.5; side = -1; }
+    else { hi = c; fHi = f; if (side === 1) fLo *= 0.5; side = 1; }
+  }
+  const stream = (layers: Layer[], q: number[], comp: DrawComposition): Stream => {
+    let Q = 0, m = 0;
+    const w = [0, 0, 0];
+    for (let k = 0; k < layers.length; k++) {
+      const mk = q[k] * layers[k].rho;
+      Q += q[k]; m += mk;
+      for (let s = 0; s < 3; s++) w[s] += mk * layers[k].w[s];
+    }
+    if (!(Q > 0)) return { Q: 0, draw: comp };
+    const wL = w[0] / m, wM = w[1] / m, wV = w[2] / m;
+    // Volume shares, for the interfacial limits
+    let fL = 0, fV = 0;
+    for (let k = 0; k < layers.length; k++) {
+      fL += layers[k].liquid * q[k] / Q;
+      fV += layers[k].gas * q[k] / Q;
+    }
+    return { Q, draw: {
+      ...comp, phase: wL === 1 ? 'liquid' : wV === 1 ? 'vapor' : 'mixture',
+      fLiquid: fL, fMixture: Math.max(0, 1 - fL - fV), fVapor: fV,
+      wLiquid: wL, wMixture: wM, wVapor: wV, rho: m / Q,
+    } };
+  };
+  return { heavy: stream(heavyLayers, qHeavy, compHeavy), light: stream(lightLayers, qLight, compLight) };
+}
+
+const boundsFrom = { lo: 0, hi: 0 }, boundsTo = { lo: 0, hi: 0 };
+
+/**
+ * Whether a path could trade with a given end the heavy one, judged on the
+ * density bounds alone - an upper bound on what pathExchange would work out
+ * from the draws, so a "no" is certain and a "maybe" settles nothing.
+ *
+ * With H the extent and C = (2/3) Cd A sqrt(2 g H), a counter-current survives
+ * only while the net MASS flow is under
+ *   C sqrt(drho rho_h)  running the heavy fluid's way (heavy donor), or
+ *   C sqrt(drho rho_l)  running the light fluid's way,
+ * (|qNet| < k H^1.5 in the layered law, times the donor's density). Capillary
+ * retention only lowers these. Each is taken at the densities that make it
+ * largest. A layered end can do better than a uniform one, up to the whole
+ * head over the whole opening (1 for 2/3) and with its lightest fluid moving
+ * the volume, so a two-phase end is given that much.
+ */
+function mayTrade(
+  heavy: { lo: number; hi: number }, light: { lo: number; hi: number },
+  H: number, CdA: number, wHeavyWay: number,
+): boolean {
+  if (!(H > 0)) return false;
+  const dRhoMax = heavy.hi - light.lo;
+  if (!(dRhoMax > 0)) return false;
+  const donor = wHeavyWay >= 0 ? heavy : light;
+  const layered = heavy.hi > heavy.lo || light.hi > light.lo;
+  const wMax = CdA * Math.sqrt(2 * G * H * dRhoMax)
+    * (layered ? donor.hi / Math.sqrt(donor.lo) : (2 / 3) * Math.sqrt(donor.hi));
+  // The margin is for rounding: the bound and the full answer reach the same
+  // number by different arithmetic.
+  return Math.abs(wHeavyWay) <= wMax * (1 + 1e-9);
+}
+
+// Scratch for the draws, consumed within each pathExchange call and never
+// retained (a leg takes a copy).
 const scratchFrom: DrawComposition = {
   phase: 'mixture', fLiquid: 0, fMixture: 1, fVapor: 0,
   wLiquid: 0, wMixture: 1, wVapor: 0, rho: 0,
 };
 const scratchTo: DrawComposition = {
+  phase: 'mixture', fLiquid: 0, fMixture: 1, fVapor: 0,
+  wLiquid: 0, wMixture: 1, wVapor: 0, rho: 0,
+};
+const scratchNet: DrawComposition = {
   phase: 'mixture', fLiquid: 0, fMixture: 1, fVapor: 0,
   wLiquid: 0, wMixture: 1, wVapor: 0, rho: 0,
 };
@@ -313,6 +575,19 @@ export function pathExchange(state: SimulationState, conn: FlowConnection): Path
   // is simply vertical (its length is at least its rise, by geometry).
   const sinTheta = conn.length > 0 ? Math.min(1, Math.abs(dz) / conn.length) : 1;
   const cosTheta = Math.sqrt(1 - sinTheta * sinTheta);
+  const acrossBore = H_opening * cosTheta, rise = Math.abs(dz);
+
+  // Most paths carry far too much net flow, or slope the wrong way, for
+  // anything to run against it, and the density bounds alone show that. Asked
+  // before the draws, which are what this routine costs.
+  drawDensityBounds(fromNode, boundsFrom);
+  drawDensityBounds(toNode, boundsTo);
+  const w = conn.massFlowRate;
+  if (!mayTrade(boundsFrom, boundsTo, acrossBore + (dz < 0 ? 1 : -1) * rise, Cd * A, w)
+    && !mayTrade(boundsTo, boundsFrom, acrossBore + (dz > 0 ? 1 : -1) * rise, Cd * A, -w)) {
+    return null;
+  }
+
   // The two ends' contents, each averaged over its own OPENING: the declared
   // height, or the line's bore when none is. (The net flow samples a point
   // when none is declared; two streams side by side need the opening they
@@ -342,7 +617,7 @@ export function pathExchange(state: SimulationState, conn: FlowConnection): Path
   // plus the rise if the path is upside down, less the rise it would have to
   // lift the heavy fluid through if it is not.
   const heavyIsUpper = heavyIsFrom ? dz < 0 : dz > 0;
-  const H = H_opening * cosTheta + (heavyIsUpper ? 1 : -1) * Math.abs(dz);
+  const H = acrossBore + (heavyIsUpper ? 1 : -1) * rise;
   if (!(H > 0)) return null;        // nothing left after paying the lift
   const W = A / H;
 
@@ -377,25 +652,40 @@ export function pathExchange(state: SimulationState, conn: FlowConnection): Path
   const kl = (2 / 3) * Cd * W * headFactor * Math.sqrt(2 * G * dRho / rhoL);
 
   // The connection's net volume flow, signed in the heavy fluid's direction
-  // of travel (heavy end -> light end), at the density of what it carries
-  const w = conn.massFlowRate;
-  const rhoDonor = w >= 0 ? rhoFrom : rhoTo;
+  // of travel (heavy end -> light end), at the density of what it carries:
+  // the same draw the momentum solve and the transport give it
+  const rhoDonor = w === 0 ? 1
+    : drawAtEnd(w > 0 ? fromNode : toNode, conn, w > 0, w, scratchNet).rho;
   const qFromTo = w / rhoDonor;
   const qNet = heavyIsFrom ? qFromTo : -qFromTo;
 
-  // Q_h - Q_l rises monotonically with z_n; past either end of the extent
-  // one layer is gone and nothing runs counter to the other
-  const atBottom = layerFlows(0, H, kh, kl);
-  const atTop = layerFlows(H, H, kh, kl);
-  if (!(qNet > atBottom.Qh - atBottom.Ql) || !(qNet < atTop.Qh - atTop.Ql)) return null;
-  let lo = 0, hi = H;
-  for (let i = 0; i < 60; i++) {
-    const mid = 0.5 * (lo + hi);
-    const f = layerFlows(mid, H, kh, kl);
-    if (f.Qh - f.Ql < qNet) lo = mid; else hi = mid;
+  const layersFrom = openingLayers(fromNode, compFrom, conn.fromElevation, conn.fromPhaseTolerance,
+    conn.fromOpeningHeight ?? conn.hydraulicDiameter);
+  const layersTo = openingLayers(toNode, compTo, conn.toElevation, conn.toPhaseTolerance,
+    conn.toOpeningHeight ?? conn.hydraulicDiameter);
+  let x: number, drawH: DrawComposition, drawL: DrawComposition, phiStreams: number;
+  if (layersFrom.length === 1 && layersTo.length === 1) {
+    // Q_h - Q_l rises monotonically with z_n; past either end of the extent
+    // one layer is gone and nothing runs counter to the other
+    const atBottom = layerFlows(0, H, kh, kl);
+    const atTop = layerFlows(H, H, kh, kl);
+    if (!(qNet > atBottom.Qh - atBottom.Ql) || !(qNet < atTop.Qh - atTop.Ql)) return null;
+    const f = layerFlows(neutralPlane(qNet, H, kh, kl), H, kh, kl);
+    x = Math.min(f.Qh, f.Ql);
+    drawH = { ...(heavyIsFrom ? compFrom : compTo) };
+    drawL = { ...(heavyIsFrom ? compTo : compFrom) };
+    phiStreams = phiInterface;
+  } else {
+    const s = layeredStreams(
+      heavyIsFrom ? layersFrom : layersTo, heavyIsFrom ? layersTo : layersFrom,
+      H, Cd * W * headFactor, qNet,
+      heavyIsFrom ? compFrom : compTo, heavyIsFrom ? compTo : compFrom);
+    if (!s) return null;
+    x = Math.min(s.heavy.Q, s.light.Q);
+    drawH = s.heavy.draw;
+    drawL = s.light.draw;
+    phiStreams = drawH.fLiquid * drawL.fVapor;
   }
-  const f = layerFlows(0.5 * (lo + hi), H, kh, kl);
-  let x = Math.min(f.Qh, f.Ql);
   if (!(x > 0)) return null;
 
   // Counter-current flooding, in series with the layered law (resistances on
@@ -431,11 +721,11 @@ export function pathExchange(state: SimulationState, conn: FlowConnection): Path
   // gas-against-gas trade by any reading. For a same-phase pair the heavy
   // draw holds no liquid area at all, so phi is exactly 0 and this is a
   // robust gate rather than a knife edge; where it does bite, the exchange
-  const phiFlood = phiInterface * ductLikeness(conn);
+  const phiFlood = phiStreams * ductLikeness(conn);
   if (phiFlood > 0) {
     const D = conn.hydraulicDiameter;
-    const quarter = Math.pow(rhoL, 0.25) + Math.pow(rhoH, 0.25);
-    const qFlood = A * WALLIS_C * WALLIS_C * Math.sqrt(G * D * dRho) / (quarter * quarter);
+    const quarter = Math.pow(drawL.rho, 0.25) + Math.pow(drawH.rho, 0.25);
+    const qFlood = A * WALLIS_C * WALLIS_C * Math.sqrt(G * D * Math.abs(drawH.rho - drawL.rho)) / (quarter * quarter);
     if (!(qFlood > 0)) return null;
     const ratio = x / qFlood;
     x /= Math.sqrt(1 + phiFlood * ratio * ratio);
@@ -445,8 +735,8 @@ export function pathExchange(state: SimulationState, conn: FlowConnection): Path
   return {
     conn,
     volumeFlow: x,
-    heavy: { conn, fromIsDonor: heavyIsFrom, massFlow: x * rhoH },
-    light: { conn, fromIsDonor: !heavyIsFrom, massFlow: x * rhoL },
+    heavy: { conn, fromIsDonor: heavyIsFrom, massFlow: x * drawH.rho, draw: drawH },
+    light: { conn, fromIsDonor: !heavyIsFrom, massFlow: x * drawL.rho, draw: drawL },
   };
 }
 

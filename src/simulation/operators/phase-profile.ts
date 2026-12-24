@@ -227,6 +227,27 @@ export class SmearedProfile {
     return t > 0 ? (this.fold(z + t, true) - this.fold(z - t, true)) / (2 * t) : this.fold(z, false);
   }
 
+  /**
+   * Mean void between two heights. What lies in clear water or dry steam is
+   * counted from its own thickness, so only the part between b1 and b2 is a
+   * difference of two integrals; and over a piece so short that the difference
+   * has lost more digits (~1e-13 m) than the void changes by across it, the
+   * void in the middle is the mean. (The bounds take off its last rounding.)
+   */
+  mean(zA: number, zB: number): number {
+    const lo = Math.min(zA, zB), hi = Math.max(zA, zB);
+    if (hi <= this.b1) return 0;
+    if (lo >= this.b2) return 1;
+    const a = Math.max(lo, this.b1), b = Math.min(hi, this.b2), d = b - a;
+    const inner = d > 1e-7 * this.p.height
+      ? Math.max(0, Math.min(1, (this.integral(b) - this.integral(a)) / d)) : this.at(0.5 * (a + b));
+    return hi > lo ? (inner * d + (hi - b)) / (hi - lo) : inner;
+  }
+
+  /** The two-phase level, and how far the waves reach to either side of it. */
+  get level(): number { return this.p.level; }
+  get waves(): number { return this.t; }
+
   /** Void at z. */
   at(z: number): number {
     if (z <= this.b1) return 0;

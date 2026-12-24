@@ -69,6 +69,8 @@
  * painted in its fluid's colour stays matt, so the colour reads as the
  * legend's. picture.ts adds contact shading and puts the result on screen.
  *
+ * WATER in the open - the sea, a pool - is water.ts's.
+ *
  * CONCRETE carries the marks of its casting: form panels, tie holes,
  * blotches, rain streaks (concrete.ts). The ground is sand (sand.ts).
  *
@@ -104,13 +106,16 @@ import { Picture } from './picture';
 import { ductGeometry, installPathShader, tubeGeometry } from './pipework';
 import { installConcrete } from './concrete';
 import { installSand } from './sand';
+import { BED_ATTR, Immersion, WaterClock, immersion, installImmersion, installPool, installPuddle, installSea } from './water';
+import { installSheeting } from './sheeting';
 import { SunShade, castOutdoorsOnly, installSunShade, roomsOf } from './sunshade';
 import { MAX_SPECKS, SPECK_GLSL, SpeckUniforms, setSpecks, speckUniforms, writeMix } from './specks';
 import type {
   BoxPart, CylinderPart, Fill3D, Ground3D, GroundHole3D, Material3D, Part3D, PartColor, Scene3DModel,
-  SolidsPart, SurfacePart, Vec3,
+  Solid3D, SolidsPart, SurfacePart, Vec3,
 } from './types';
 import type { TerrainSpec } from '../../terrain-types';
+import type { TerrainModel } from '../../simulation/terrain';
 
 export interface Pick3D { partId: string; componentId?: string; connectionKey?: string }
 
@@ -133,6 +138,7 @@ const MATERIAL_LOOKS: Record<Material3D, MaterialLook> = {
   concrete: { color: '#bdb6a8', roughness: 0.9, metalness: 0 },
   structure: { color: '#b08d4f', roughness: 0.7, metalness: 0.2 },
   electrical: { color: '#62756a', roughness: 0.6, metalness: 0.15 },
+  sheeting: { color: '#9aa9ad', roughness: 0.55, metalness: 0.25 },
   porcelain: { color: '#8c5b45', roughness: 0.25, metalness: 0 },
   dark: { color: '#20262b', roughness: 0.3, metalness: 0.1 },
   fuel: { color: '#c47a3a', roughness: 0.6, metalness: 0.1 },
@@ -428,7 +434,16 @@ function cylinderGeometry(p: CylinderPart, segments = CYL_SEGMENTS): CylinderBui
 
   // The inner skin faces what the shell holds; the rims across open ends are wall
   const insideStrip = strips.map((_, k) => k >= innerFrom && !rims.has(k));
-  const g = revolve(strips, segments, insideStrip);
+  let drawn = strips;
+  if (p.floorAt !== undefined) {
+    if (hollow || open || capBase !== 'flat' || !(p.floorAt > 0 && p.floorAt < L)) {
+      throw new Error(`View3D: cylinder ${p.id} floorAt ${p.floorAt}: only for a closed, flat-based one, within its length (${L})`);
+    }
+    // Not part of the shell's profile (which the liquid's section is read off): only drawn
+    drawn = [...strips, line(R0 + (R1 - R0) * p.floorAt / L, p.floorAt, 0, p.floorAt, false)];
+    insideStrip.push(true);
+  }
+  const g = revolve(drawn, segments, insideStrip);
   const axis = unitThree(p.axis, `cylinder ${p.id} axis`);
   g.applyQuaternion(new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 1, 0), axis));
   g.translate(...toThree(p.base).toArray());
@@ -658,9 +673,33 @@ function boxGeometry(p: BoxPart): THREE.BufferGeometry {
   return g;
 }
 
+/** Plain boxes as one mesh, written straight into its arrays: a pool's racks are thousands of them, slow to make one by one and merge. */
+function plainBoxes(id: string, boxes: Array<{ center: Vec3; size: Vec3 }>): THREE.BufferGeometry {
+  const unit = new THREE.BoxGeometry(1, 1, 1).toNonIndexed();
+  const at = unit.getAttribute('position').array, up = unit.getAttribute('normal').array, n = at.length;
+  const positions = new Float32Array(n * boxes.length), normals = new Float32Array(n * boxes.length);
+  boxes.forEach(({ center: c, size: q }, k) => {
+    checkFinite(c, `box ${id}[${k}] center`);
+    if (!(q.x > 0) || !(q.y > 0) || !(q.z > 0)) throw new Error(`View3D: box ${id}[${k}] has bad size ${JSON.stringify(q)}`);
+    for (let i = 0; i < n; i += 3) {
+      positions[k * n + i] = c.x + at[i] * q.x;
+      positions[k * n + i + 1] = c.z + at[i + 1] * q.z;
+      positions[k * n + i + 2] = -c.y + at[i + 2] * q.y;
+    }
+    normals.set(up, k * n);
+  });
+  unit.dispose();
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+  g.setAttribute('normal', new THREE.BufferAttribute(normals, 3));
+  return g;
+}
+
 /** Many plain solids as one mesh. */
 function solidsGeometry(p: SolidsPart): THREE.BufferGeometry {
   if (p.solids.length === 0) throw new Error(`View3D: part ${p.id} has no solids`);
+  const boxes = p.solids.filter((s): s is Extract<Solid3D, { kind: 'box' }> => s.kind === 'box');
+  if (boxes.length === p.solids.length) return plainBoxes(p.id, boxes);
   const geoms = p.solids.flatMap((s, i): THREE.BufferGeometry[] => {
     const id = `${p.id}[${i}]`;
     switch (s.kind) {
@@ -760,17 +799,104 @@ function terrainHeight(spec: TerrainSpec, x: number, y: number): number {
   return (h(i0, j0) * (1 - tx) + h(i1, j0) * tx) * (1 - ty) + (h(i0, j1) * (1 - tx) + h(i1, j1) * tx) * ty;
 }
 
-function terrainMesh(spec: TerrainSpec, reach: number): THREE.Mesh {
+/** Far beyond the map's own cells the ground (and an open sea) goes on in rings this many wide. */
+const TERRAIN_RINGS = 24;
+/**
+ * How far out each ring stands. Each is wider than the last by the same
+ * factor: one ring kilometres wide would show stripes, as one flat quad does
+ * (buildGround).
+ */
+function ringReaches(cellSize: number, reach: number): number[] {
+  return Array.from({ length: TERRAIN_RINGS }, (_, k) => cellSize * (reach / cellSize) ** (k / (TERRAIN_RINGS - 1)));
+}
+
+/** A sea: the water body's sheet, on the ground's own grid, knowing the ground's height under it (water.ts). */
+function seaGeometry(p: SurfacePart, spec: TerrainSpec, reach: number): THREE.BufferGeometry {
+  const xsAll = p.outline.map(q => q.x), ysAll = p.outline.map(q => q.y), z = p.outline[0].z;
+  const open = p.openSides ?? {};
+  const linesOf = (lo: number, hi: number, o: number, n: number, below?: true, above?: true): number[] => {
+    const first = o, last = o + (n - 1) * spec.cellSize;
+    const at = [lo, ...Array.from({ length: n }, (_, k) => o + k * spec.cellSize).filter(v => v > lo && v < hi), hi];
+    const out = ringReaches(spec.cellSize, reach);
+    return [...(below ? out.map(d => first - d).reverse().filter(v => v < lo) : []), ...at, ...(above ? out.map(d => last + d).filter(v => v > hi) : [])];
+  };
+  const xs = linesOf(Math.min(...xsAll), Math.max(...xsAll), spec.origin.x, spec.cols, open.west, open.east);
+  const ys = linesOf(Math.min(...ysAll), Math.max(...ysAll), spec.origin.y, spec.rows, open.south, open.north);
+  const positions: number[] = [], normals: number[] = [], bed: number[] = [], indices: number[] = [];
+  for (const y of ys) for (const x of xs) {
+    positions.push(x, z, -y);
+    normals.push(0, 1, 0);
+    bed.push(terrainHeight(spec, x, y));
+  }
+  for (let j = 0; j < ys.length - 1; j++) for (let i = 0; i < xs.length - 1; i++) {
+    const a = j * xs.length + i, c = a + xs.length;
+    indices.push(a, a + 1, c + 1, a, c + 1, c);
+  }
+  const g = new THREE.BufferGeometry();
+  g.setIndex(indices);
+  g.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  g.setAttribute('normal', new THREE.Float32BufferAttribute(normals, 3));
+  g.setAttribute(BED_ATTR, new THREE.Float32BufferAttribute(bed, 1));
+  return g;
+}
+
+/**
+ * The water standing in one hollow of the ground: a flat sheet at height 0
+ * (moved to where it stands) on the ground's own triangles, so its edge is
+ * the true waterline. Only triangles with a corner of this hollow under
+ * water are part of it - lower ground over the ridge is not - so they are
+ * sorted by that corner's height (`lows`): the first so many are wet.
+ */
+function puddleGeometry(land: TerrainModel, basin: number, reach: number): { geometry: THREE.BufferGeometry; lows: number[] } {
+  const { origin, cellSize, cols, rows, heights } = land.spec;
+  const out = ringReaches(cellSize, reach), R = TERRAIN_RINGS;
+  const at = (o: number, n: number, k: number) => k < R ? o - out[R - 1 - k] : k < R + n ? o + (k - R) * cellSize : o + (n - 1) * cellSize + out[k - R - n];
+  const cellOf = (i: number, j: number) => Math.max(0, Math.min(rows - 1, j - R)) * cols + Math.max(0, Math.min(cols - 1, i - R));
+  const positions: number[] = [], normals: number[] = [], bed: number[] = [];
+  const vertexOf = new Map<number, number>();
+  const nx = cols + 2 * R, ny = rows + 2 * R;
+  const vertex = (i: number, j: number): number => {
+    const key = j * nx + i;
+    let v = vertexOf.get(key);
+    if (v === undefined) {
+      vertexOf.set(key, v = bed.length);
+      positions.push(at(origin.x, cols, i), 0, -at(origin.y, rows, j));
+      normals.push(0, 1, 0);
+      bed.push(heights[cellOf(i, j)]);
+    }
+    return v;
+  };
+  const tris: Array<{ low: number; v: number[] }> = [];
+  for (let j = 0; j < ny - 1; j++) for (let i = 0; i < nx - 1; i++) {
+    // (split as terrainMesh splits them)
+    for (const tri of [[[i, j], [i + 1, j], [i + 1, j + 1]], [[i, j], [i + 1, j + 1], [i, j + 1]]]) {
+      let low = Infinity;
+      for (const [a, b] of tri) { const c = cellOf(a, b); if (land.basinOf[c] === basin) low = Math.min(low, heights[c]); }
+      if (low < Infinity) tris.push({ low, v: tri.map(([a, b]) => vertex(a, b)) });
+    }
+  }
+  tris.sort((a, b) => a.low - b.low);
+  const geometry = new THREE.BufferGeometry();
+  geometry.setIndex(tris.flatMap(t => t.v));
+  geometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geometry.setAttribute('normal', new THREE.Float32BufferAttribute(normals, 3));
+  geometry.setAttribute(BED_ATTR, new THREE.Float32BufferAttribute(bed, 1));
+  return { geometry, lows: tris.map(t => t.low) };
+}
+
+/** The beach: ground up to this far over the sea is bare sand, and by the second height it has its usual colour (m). */
+const BEACH_TO = [1.2, 4.5];
+
+/** `seas`: the heights open seas stand at. */
+function terrainMesh(spec: TerrainSpec, reach: number, seas: number[]): THREE.Mesh {
   const { origin, cellSize, cols, rows, heights } = spec;
   if (heights.length !== cols * rows) {
     throw new Error(`View3D: terrain has ${heights.length} heights for ${cols} x ${rows} cells`);
   }
   // Vertices at the cell centres, plus rings carried far out at the edge
-  // heights (terrain-3d.ts's mesh has one). Each ring is wider than the last
-  // by the same factor: one ring kilometres wide would show stripes, as one
-  // flat quad does (buildGround)
-  const RINGS = 24;
-  const out = Array.from({ length: RINGS }, (_, k) => cellSize * (reach / cellSize) ** (k / (RINGS - 1)));
+  // heights (terrain-3d.ts's mesh has one)
+  const RINGS = TERRAIN_RINGS;
+  const out = ringReaches(cellSize, reach);
   const lineOf = (o: number, n: number) => [
     ...out.map(d => o - d).reverse(),
     ...Array.from({ length: n }, (_, k) => o + k * cellSize),
@@ -783,7 +909,7 @@ function terrainMesh(spec: TerrainSpec, reach: number): THREE.Mesh {
   const span = Math.max(1, hMax - hMin);
   const positions: number[] = [];
   const colours: number[] = [];
-  const c = new THREE.Color();
+  const c = new THREE.Color(), beach = new THREE.Color('#e3d3a4');
   for (let j = 0; j < ny; j++) {
     const cj = Math.max(0, Math.min(rows - 1, j - RINGS));
     for (let i = 0; i < nx; i++) {
@@ -798,6 +924,7 @@ function terrainMesh(spec: TerrainSpec, reach: number): THREE.Mesh {
         ((55 + 55 * t) * 0.5 + 144 * 0.5) / 255,
         THREE.SRGBColorSpace,
       );
+      for (const sea of seas) c.lerp(beach, 1 - THREE.MathUtils.smoothstep(h - sea, BEACH_TO[0], BEACH_TO[1]));
       colours.push(c.r, c.g, c.b);
     }
   }
@@ -868,6 +995,8 @@ interface PartRecord {
   cut?: CutRecord;
   specks?: SpeckUniforms;
   bundle?: BundleUniforms;
+  /** On a pool's water: what it tells the parts that stand in it. */
+  wet?: Immersion;
   /** A rotor's speed as shown now (fraction of rated). */
   shownSpeed?: number;
 }
@@ -940,7 +1069,7 @@ const NO_LEVEL = -1e30;
  * Both test the fragment's world position, so they need no geometry.
  */
 function installPartShader(mat: THREE.MeshStandardMaterial, level: LevelUniforms | undefined,
-                           cut: { shared: CutShared; axis: { value: THREE.Vector2 }; shaft?: { point: THREE.Vector3; dir: THREE.Vector3 }; shell?: { value: THREE.Color }; shellFinish?: { value: THREE.Vector2 } } | undefined,
+                           cut: { shared: CutShared; axis: { value: THREE.Vector2 }; shaft?: { point: THREE.Vector3; dir: THREE.Vector3 }; closed?: boolean; shell?: { value: THREE.Color }; shellFinish?: { value: THREE.Vector2 } } | undefined,
                            fill?: { spec: Fill3D; uniforms: FillUniforms }, specks?: SpeckUniforms, bundle?: BundleUniforms, holes?: SurfaceHoles): void {
   if (level && !specks) throw new Error('View3D: a level belongs to a part in a fluid\'s colour');
   if (bundle && !(fill && specks)) throw new Error('View3D: gaps and bands belong to a fill in a fluid\'s colour');
@@ -976,7 +1105,11 @@ function installPartShader(mat: THREE.MeshStandardMaterial, level: LevelUniforms
       // In the wedge when the angle between (fragment - axis) and (eye - axis)
       // is under the half-width; on the axis itself (either length 0) never
       fragMain = '\n  vec2 cutD = vPartWorld.xz - uCutAxis;\n  vec2 cutE = uCutEye - uCutAxis;\n' +
-        '  if (dot(cutD, cutE) > uCutCos * length(cutD) * length(cutE)) discard;';
+        (cut.closed
+          // The section face that closes this cut covers part of a pixel at its edge, and a discard takes
+          // whole ones: kept a pixel further, the two leave no gap for the sky to show through as dashes
+          ? '  float cutIn = dot(cutD, cutE) / max(length(cutD) * length(cutE), 1e-9) - uCutCos;\n  if (cutIn > min(fwidth(cutIn), 0.02)) discard;'
+          : '  if (dot(cutD, cutE) > uCutCos * length(cutD) * length(cutE)) discard;');
     }
     if (holes) {
       const n = holes.uHole.value.length;
@@ -1034,7 +1167,7 @@ if (gl_FrontFacing && vPartInside < 0.5) { roughnessFactor = uShellFinish.x; met
     }
   };
   const fillKey = !fill ? '' : fill.spec.kind === 'rods' ? `F-rods-${fill.spec.lattice}` : `F-${fill.spec.kind}`;
-  mat.customProgramCacheKey = () => `scene3d-part-${level ? 'L' : ''}${cut ? cut.shaft ? 'X' : 'C' : ''}${shell ? 'S' : ''}${specks ? 'M' : ''}${bundle ? 'B' : ''}${holes ? `H${holes.uHole.value.length}` : ''}${fillKey}`;
+  mat.customProgramCacheKey = () => `scene3d-part-${level ? 'L' : ''}${cut ? cut.shaft ? 'X' : cut.closed ? 'CF' : 'C' : ''}${shell ? 'S' : ''}${specks ? 'M' : ''}${bundle ? 'B' : ''}${holes ? `H${holes.uHole.value.length}` : ''}${fillKey}`;
 }
 
 /** The gaps between rods, tubes and pebbles are drawn this dark (a factor on the part's colour). */
@@ -1109,7 +1242,7 @@ interface FillUniforms {
   uFillP: { value: THREE.Vector4 };
 }
 
-function fillUniforms(part: CylinderPart, fill: Fill3D): FillUniforms {
+function fillUniforms(part: { id: string; base: Vec3; axis: Vec3 }, fill: Fill3D): FillUniforms {
   if (!(fill.pitch > 0) || !(fill.diameter > 0)) {
     throw new Error(`View3D: part ${part.id} fill has pitch ${fill.pitch}, diameter ${fill.diameter}`);
   }
@@ -1121,6 +1254,7 @@ function fillUniforms(part: CylinderPart, fill: Fill3D): FillUniforms {
   const v = new THREE.Vector3().crossVectors(a, u);
   let p3 = 0, p4 = 0;
   if (fill.kind === 'rods') { p3 = fill.groupPitch ?? 0; p4 = fill.bendFrom ?? 1e30; }
+  else if (fill.kind === 'assemblies') { p3 = fill.groupPitch; p4 = fill.across; }
   else if (fill.kind === 'coil') {
     if (!(fill.innerRadius >= 0) || !(fill.rise > 0)) throw new Error(`View3D: part ${part.id} coil inner radius ${fill.innerRadius}, rise ${fill.rise}`);
     p3 = fill.innerRadius; p4 = fill.rise;
@@ -1190,6 +1324,17 @@ void fillSample(vec3 q) {
     float line = (1.0 - smoothstep(lw, lw + px, e)) * (1.0 - smoothstep(0.12, 0.3, px / g));
     gFillShade *= mix(1.0, ${FILL_GROUP_SHADE.toFixed(3)}, line);
   }
+}
+`;
+  }
+  if (fill.kind === 'assemblies') {
+    return head + `
+void fillSample(vec3 q) {
+  float p = uFillP.x, r = uFillP.y, g = uFillP.z, n = uFillP.w;
+  // From a corner of this square's own bundle, so its rods sit whole within it
+  float a = fillCell(dot(q, uFillU), g) + 0.5 * n * p, b = fillCell(dot(q, uFillV), g) + 0.5 * n * p;
+  ${fade}
+  fillRound(fillCell(a, p) * uFillU + fillCell(b, p) * uFillV, r, px, fade, 0.7);
 }
 `;
   }
@@ -1270,6 +1415,9 @@ export class View3D {
   private radius = 1;
   private reach = GROUND_MIN_REACH;
 
+  /** Water standing on the ground, by hollow: made when a hollow first holds some. */
+  private readonly puddles = new Map<number, { mesh: THREE.Mesh; lows: number[] }>();
+  private readonly waterClock: WaterClock = { uWaterTime: { value: 0 } };
   private insets = { left: 0, top: 0, right: 0, bottom: 0 };
   private lastColors: Map<string, PartColor> | null = null;
   private highlighted = new Set<string>();
@@ -1438,10 +1586,17 @@ export class View3D {
       return z;
     };
     this.sunShade = { ...this.sunShade, rooms: roomsOf(model.parts) };
+    this.reach = Math.max(GROUND_MIN_REACH, GROUND_REACH_RADII * this.framingSphere(model).radius);
+    // What stands in a pool shares its water's height and colour
+    const pools = new Map(model.parts.flatMap((p): Array<[string, Immersion]> => {
+      if (p.shape !== 'surface' || !p.levelRange) return [];
+      const xs = p.outline.map(q => q.x), ys = p.outline.map(q => q.y);
+      return [[p.id, immersion(new THREE.Vector4(Math.min(...xs), -Math.max(...ys), Math.max(...xs), -Math.min(...ys)))]];
+    }));
     try {
       for (const part of model.parts) {
         if (parts.has(part.id)) throw new Error(`View3D: duplicate part id "${part.id}"`);
-        const rec = this.buildPart(part, under);
+        const rec = this.buildPart(part, under, terrain, pools);
         if (!rec) continue;
         parts.set(part.id, rec);
         for (const m of rec.meshes) { group.add(m); pickables.push(m); }
@@ -1459,6 +1614,7 @@ export class View3D {
     this.scene.remove(this.modelGroup);
     disposeObject(this.modelGroup);
     this.modelGroup = group;
+    this.puddles.clear();   // (they went with the old group)
     this.parts = parts;
     this.pickables = pickables;
     this.model = model;
@@ -1483,6 +1639,7 @@ export class View3D {
     const passed = (now - this.lastSpin) / 1000, dt = Math.min(SPIN_STEP_MAX_S, passed);
     this.lastSpin = now;
     if (!speeds) return;
+    this.waterClock.uWaterTime.value += passed;
     this.speckShared.uSpeckTime.value = (this.speckShared.uSpeckTime.value + passed) % SPECK_CYCLE_S;
     for (const rec of this.parts.values()) {
       const s = rec.part.spin;
@@ -1495,6 +1652,41 @@ export class View3D {
       mesh.quaternion.premultiply(new THREE.Quaternion().setFromAxisAngle(axis, dt * speed * SHOWN_TURNS_PER_S * 2 * Math.PI)).normalize();
       // The mesh is built in place: turn it about the shaft, not the origin
       mesh.position.copy(point).sub(point.clone().applyQuaternion(mesh.quaternion));
+    }
+  }
+
+  /**
+   * The water standing on the ground: the height of its surface by hollow
+   * (terrain-3d.ts basinSurfaces). Declared water bodies are parts of the
+   * model and are skipped here.
+   */
+  setPuddles(surfaces: Map<number, number>): void {
+    const ground = this.model?.ground, land = ground?.drainage;
+    if (!land) return;
+    for (const [id, p] of this.puddles) if (!surfaces.has(id)) p.mesh.visible = false;
+    for (const [id, z] of surfaces) {
+      if (land.basins[id].water) continue;
+      if (!Number.isFinite(z)) throw new Error(`View3D: water standing in hollow ${id} at height ${z}`);
+      let p = this.puddles.get(id);
+      if (!p) {
+        const { geometry, lows } = puddleGeometry(land, id, this.reach);
+        const look = MATERIAL_LOOKS.water;
+        const mat = new THREE.MeshStandardMaterial({ color: look.color, roughness: look.roughness, metalness: look.metalness, transparent: true });
+        // The ground is open over a sunken pool or a pit: no water lies across the opening
+        if (ground.holes && ground.holes.length > 0) installHoleShader(mat, ground.holes);
+        installPuddle(mat, this.waterClock);
+        installSunShade(mat, this.sunShade, 'plain');
+        const mesh = new THREE.Mesh(geometry, mat);
+        mesh.receiveShadow = true;
+        mesh.renderOrder = -1;   // as the sea is
+        this.modelGroup.add(mesh);
+        this.puddles.set(id, p = { mesh, lows });
+      }
+      let wet = 0;
+      for (let hi = p.lows.length; wet < hi;) { const mid = (wet + hi) >> 1; if (p.lows[mid] < z) wet = mid + 1; else hi = mid; }
+      p.mesh.position.y = z;
+      p.mesh.geometry.setDrawRange(0, 3 * wet);
+      p.mesh.visible = wet > 0;
     }
   }
 
@@ -1902,7 +2094,7 @@ export class View3D {
     if (this.disposed) throw new Error('View3D: used after dispose()');
   }
 
-  private buildPart(part: Part3D, under: (reach: number) => (p: Vec3) => number): PartRecord | null {
+  private buildPart(part: Part3D, under: (reach: number) => (p: Vec3) => number, terrain: TerrainSpec | undefined, pools: Map<string, Immersion>): PartRecord | null {
     let geometry: THREE.BufferGeometry | null;
     let open = false;
     let cylBuild: CylinderBuild | null = null;
@@ -1917,7 +2109,11 @@ export class View3D {
       case 'tube': geometry = tubeGeometry(part, under(part.radius)); break;
       case 'duct': geometry = ductGeometry(part, under(0)); break;
       case 'solids': geometry = solidsGeometry(part); break;
-      case 'surface': geometry = surfaceGeometry(part); open = true; break;
+      case 'surface':
+        if (part.waterBody && !terrain) throw new Error(`View3D: water ${part.id} is part of a terrain the model has none of`);
+        geometry = part.waterBody ? seaGeometry(part, terrain!, this.reach) : surfaceGeometry(part);
+        open = !part.waterBody;
+        break;
       default:
         throw new Error(`View3D: unknown part shape "${(part as { shape: unknown }).shape}" (part ${(part as { id: unknown }).id})`);
     }
@@ -1939,7 +2135,7 @@ export class View3D {
       };
     }
     const cut = part.cutaway ? this.cutRecord(part, cylBuild) : undefined;
-    const perFragmentCut = cut && !cut.wholeAt ? { shared: this.cutShared, axis: { value: cut.axis }, shaft: cut.shaft } : undefined;
+    const perFragmentCut = cut && !cut.wholeAt ? { shared: this.cutShared, axis: { value: cut.axis }, shaft: cut.shaft, closed: cut.faces.length > 0 } : undefined;
     // The shell itself is drawn in its own material outside, its contents' colours inside
     const bare = look.bare ?? look;
     const shellCut = perFragmentCut && {
@@ -1965,7 +2161,9 @@ export class View3D {
     const narrow = part.shape === 'tube' ? 2 * part.radius : Math.min(extent.x, extent.y, extent.z);
     const specks = part.color && part.color.kind !== 'fuel' && part.shape !== 'surface' ? speckUniforms(Math.max(narrow, 1e-3) / 5, this.speckShared) : undefined;
     const bundle = part.gapsShow ? bundleUniforms() : undefined;
-    const fill = part.shape === 'cylinder' && part.fill ? { spec: part.fill, uniforms: fillUniforms(part, part.fill) } : undefined;
+    const fill = part.shape === 'cylinder' && part.fill ? { spec: part.fill, uniforms: fillUniforms(part, part.fill) }
+      : part.shape === 'solids' && part.fill ? { spec: part.fill.fill,
+        uniforms: fillUniforms({ id: part.id, base: part.fill.base, axis: { x: 0, y: 0, z: 1 } }, part.fill.fill) } : undefined;
     if (part.shape === 'tube' || part.shape === 'duct') {
       if (part.cutaway || part.showsLevel || translucent) throw new Error(`View3D: part ${part.id} is a pipe: opened by its own slot, with no cutaway, level or see-through of its own`);
       installPathShader(mat, { uCutEye3: this.cutShared.uCutEye3, uCutCos: this.cutShared.uPathCos,
@@ -1976,12 +2174,24 @@ export class View3D {
     }
     const mesh = new THREE.Mesh(geometry, mat);
     if (part.material === 'concrete') installConcrete(mat, part, geometry.boundingBox!, !!shellCut && !part.solid);
+    if (part.material === 'sheeting') installSheeting(mat);
+    if (part.under) {
+      const wet = pools.get(part.under);
+      if (!wet) throw new Error(`View3D: part ${part.id} stands in ${part.under}, which is no pool's water`);
+      installImmersion(mat, wet);
+    }
+    if (part.shape === 'surface' && part.waterBody) {
+      installSea(mat, this.waterClock);
+      mat.transparent = true;
+      // Before the other see-through things: it writes depth, so it does not paint over one in front of it
+      mesh.renderOrder = -1;
+    } else if (part.shape === 'surface' && part.levelRange) installPool(mat, this.waterClock);
     installSunShade(mat, this.sunShade, !shellCut ? 'plain' : !part.building ? 'vessel' : part.solid ? 'plain' : 'wall');
     mesh.castShadow = part.material !== 'water' && !translucent;
     mesh.receiveShadow = true;
     if (part.building) castOutdoorsOnly(mesh, this.indoorSun.shadow.camera);
     mesh.userData.partId = part.id;
-    const rec: PartRecord = { part, meshes: [mesh], materials: [mat], rest, translucent, level, cut, specks, bundle };
+    const rec: PartRecord = { part, meshes: [mesh], materials: [mat], rest, translucent, level, cut, specks, bundle, wet: pools.get(part.id) };
     if (level) {
       const sec = liquidSection(part, cylBuild);
       const around = part.levelAround;
@@ -2135,11 +2345,10 @@ export class View3D {
   private buildGround(ground: Ground3D, model: Scene3DModel, group: THREE.Group): void {
     const sphere = this.framingSphere(model);
     this.radius = sphere.radius;
-    this.reach = Math.max(GROUND_MIN_REACH, GROUND_REACH_RADII * sphere.radius);
     let mesh: THREE.Mesh;
     if (ground.terrain) {
       const spec = ground.terrain;
-      mesh = terrainMesh(spec, this.reach);
+      mesh = terrainMesh(spec, this.reach, model.parts.flatMap(p => p.shape === 'surface' && p.openSides ? [p.outline[0].z] : []));
       group.add(mesh);
       this.groundAt = (x, y) => terrainHeight(spec, x, y);
     } else if (ground.flat) {
@@ -2281,6 +2490,10 @@ export class View3D {
         if (z !== undefined && !Number.isFinite(z)) throw new Error(`View3D: part ${id} surface height ${z}`);
         const lift = z === undefined ? 0 : z - rec.part.outline[0].z;
         for (const m of rec.meshes) m.position.y = lift;
+        if (rec.wet) {
+          rec.wet.uWetY.value = rec.part.outline[0].z + lift;
+          rec.wet.uWetColour.value.copy(rec.materials[0].color);
+        }
       }
       if (rec.level) {
         const liq = c?.liquid, froth = c?.froth;

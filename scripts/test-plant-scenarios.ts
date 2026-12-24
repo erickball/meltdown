@@ -649,7 +649,12 @@ test('Spent fuel pool: warms at its rack power, drains through a cracked liner i
   assert(leakHigh > 200, `a cracked liner under ~6.7 m of water should run hard, got ${leakHigh.toFixed(0)} kg/s`);
   assertBetween(levelHigh, 6.3, 7.0, 'pool level 200 s after the crack opens (m)');
 
-  run(sim, 3800.0, 0.05);       // t = 4120 s
+  // From here on the water only runs down, so the solver picks its own step,
+  // up to 0.5 s. The tick is a CAP on that step: at the 50 ms used above, these
+  // 4100 s were 82,000 steps the error control never asked for, 5-6 minutes on
+  // an idle machine and past the stall watchdog's 15 on a busy one.
+  const DRAIN_TICK = 0.5;
+  run(sim, 3800.0, DRAIN_TICK); // t = 4120 s
   const levelLow = level();
   const leakLow = breakFlow();
   assert(levelLow < 1.0, `the pool should be nearly drained by t=4000 s, level ${levelLow.toFixed(2)} m`);
@@ -678,7 +683,7 @@ test('Spent fuel pool: warms at its rack power, drains through a cracked liner i
   const levelBeforeMakeup = level();
   const mu = sim.state.components.pumps.get('mu-pump')!;
   mu.running = true;
-  run(sim, 300.0, 0.05);
+  run(sim, 300.0, DRAIN_TICK);
   assert(flowRate(sim.state, 'mu-pump', 'pool') > 10,
     `the make-up pump should deliver, got ${flowRate(sim.state, 'mu-pump', 'pool').toFixed(1)} kg/s`);
   assert(level() > levelBeforeMakeup,

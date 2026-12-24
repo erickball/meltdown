@@ -3121,7 +3121,11 @@ function init() {
   function restoreSimStateIfPresent(data: Record<string, unknown>): void {
     if (!data.simState) return;
     try {
-      const restored = deserializeSimulationState(data.simState as Record<string, unknown>);
+      const losses: string[] = [];
+      const restored = deserializeSimulationState(data.simState as Record<string, unknown>, message => {
+        console.error(`[Load] ${message}`);
+        losses.push(message);
+      });
       setMode('simulation');
       if (currentMode !== 'simulation') {
         // career mode vetoed the switch (e.g. not built yet)
@@ -3137,6 +3141,7 @@ function init() {
       // display, debug pane, etc. against the restored state explicitly
       refreshDisplayAfterRestore();
       showNotification(`Simulation restored at t=${restored.time.toFixed(0)} s (paused)`, 'info');
+      for (const message of losses) showNotification(message, 'warning', 20000);
     } catch (e) {
       console.error('[Load] Failed to restore simulation state:', e);
       showNotification(`Design loaded, but restoring the running simulation failed: ${String(e)}`, 'error');

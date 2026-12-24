@@ -275,6 +275,7 @@ function shorelineX(y: number): number {
 /** Pool geometry. The rack top (0.5 + 3.66 m) is the level the fuel needs. */
 const POOL_SIDE = 9;
 const POOL_DEPTH = 10.5;
+const RIM_OPENING = 0.3;                 // m - height of the gap in the rim the pool spills through
 const RACK_BOTTOM = 0.5;
 const RACK_HEIGHT = 3.66;
 
@@ -442,11 +443,16 @@ const components: Array<[string, Record<string, unknown>]> = [
 
 const connections = [
   // The pool is open to the sky: a flow path from the rim to the air, at the
-  // same physical point, so it carries no standing head.
+  // same physical point, so it carries no standing head. It is a
+  // wide, shallow gap in the pool's edge, 3.3 m by 0.3 m: a pool filled to the
+  // brim spills through it in a thin sheet. (With no height given it was a hole
+  // 1.13 m across, reaching half a metre down into the water. Opening the whole
+  // 36 m of rim instead trades hot moist air with the sky ten times as fast:
+  // the pool runs cooler and the solver takes four times the steps.)
   {
     fromComponentId: 'pool', fromPortId: 'pool-vent',
     toComponentId: 'atmosphere', toPortId: 'environment',
-    fromElevation: POOL_DEPTH,
+    fromElevation: POOL_DEPTH, fromOpeningHeight: RIM_OPENING,
     flowArea: 1.0, length: 10, resistanceCoeff: 2,
   },
   // The liner crack itself is not a component: the earthquake opens it as a

@@ -51,6 +51,16 @@
  * has at zero density difference, where the error controller would otherwise
  * have nothing but an infinite-slope term to step along.
  *
+ * ONCE PER STEP. The rates are worked out at the start of each solver step and
+ * held for the whole of it, rather than redone at all seven Runge-Kutta
+ * stages: agreed with Erick, 2026-12-24. That makes this one term first-order
+ * in the step, which costs nothing on something this slow - its own rate,
+ * D A/(L V) or k A/(L m c), was 3e-5 /s at the fastest over nine plants -
+ * and it was a fifth of a small plant's run time. A gas pocket of a few
+ * millilitres on a short wide line could be fast, so the operator reports how
+ * fast it is (fastestRate) and the solver goes back to every stage where the
+ * step does not resolve it (HOLD_MAX_CHANGE).
+ *
  * It is scaled by the throat area, so a part-open valve diffuses in
  * proportion and a shut one not at all - the same geometry the momentum
  * equation and the exchange law are throttled by. A check valve passes none.
@@ -125,8 +135,26 @@ function nodeFluidConductivity(node: FlowNode): number {
   return k;
 }
 
+/**
+ * The least heat capacity (J/K) a node's contents could have: its water as
+ * ideal steam (Cv = 3R), its gas monatomic (Cv = 3R/2). For fastestRate, which
+ * wants a bound; an infinite boundary holds infinitely much.
+ */
+function leastHeatCapacity(node: FlowNode): number {
+  if (node.isBoundary) return Infinity;
+  const R = 8.314;
+  const f = node.fluid;
+  return 3 * R * f.mass / WATER_MOLAR_MASS + (f.ncg ? 1.5 * R * totalMoles(f.ncg) : 0);
+}
+
 export class PathDiffusionRateOperator implements RateOperator {
   name = 'PathDiffusion';
+  /**
+   * 1/s, for the state computeRates last saw: an upper bound on how fast this
+   * operator relaxes anything. The conductances of all the paths together,
+   * each over what its ends hold.
+   */
+  fastestRate = 0;
 
   // Reused across connections within one computeRates call; never retained.
   private meanComp: GasComposition = emptyGasComposition();
@@ -134,6 +162,7 @@ export class PathDiffusionRateOperator implements RateOperator {
 
   computeRates(state: SimulationState): StateRates {
     const rates = createZeroRates();
+    this.fastestRate = 0;
 
     for (const conn of state.flowConnections) {
       const fromNode = state.flowNodes.get(conn.fromNodeId);
@@ -202,6 +231,7 @@ export class PathDiffusionRateOperator implements RateOperator {
 
     // Fickian flux per species, positive = from -> to
     let sumFlux = 0;
+    let DMax = 0;
     for (let i = 0; i < ALL_GAS_SPECIES.length; i++) {
       const species = ALL_GAS_SPECIES[i];
       const c_from = (ncgFrom?.[species] ?? 0) / V_from;
@@ -214,10 +244,14 @@ export class PathDiffusionRateOperator implements RateOperator {
           `[PathDiffusion] non-physical diffusivity for ${species}: D=${D} m2/s ` +
           `at T=${T_mean} K, P=${P_mean} Pa (mixture ${nTotal} mol, steam ${nSteamMean} mol).`);
       }
+      if (D > DMax) DMax = D;
       const J = D * AoverL * dc;
       this.flux[i] = J;
       sumFlux += J;
     }
+
+    this.fastestRate += DMax * AoverL
+      * ((fromNode.isBoundary ? 0 : 1 / V_from) + (toNode.isBoundary ? 0 : 1 / V_to));
 
     // Relative to the molar-average velocity: diffusion swaps moles, it does
     // not move them (see header). Exactly zero net molar flux by construction.
@@ -268,5 +302,7 @@ export class PathDiffusionRateOperator implements RateOperator {
     }
     this.nodeRates(rates, fromId).dEnergy -= q;
     this.nodeRates(rates, toId).dEnergy += q;
+    this.fastestRate += k_path * AoverL
+      * (1 / leastHeatCapacity(fromNode) + 1 / leastHeatCapacity(toNode));
   }
 }
