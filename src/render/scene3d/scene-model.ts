@@ -44,9 +44,10 @@ import { getComponentSize } from '../component-size';
 import { GridView, RunEnds } from '../grid-view';
 import {
   PortAnchor, Side, componentFootprint, footprintRect, pipeRoute, crossVesselJoint, sideVector,
-  verticalNozzle, portSide,
+  verticalNozzle, portSide, partnerReference,
 } from '../grid-geometry';
 import { Point3, liftRoute, slopeRoute, ductContinuation } from '../pipe-run-3d';
+import { Solid, RunRequest, clearRun, ifClear, meetsBody, holdersOf, sharedRoom } from '../clear-run';
 import { buildingFloorUnder, foundationsFor, padMargin, PAD_THICKNESS_M } from './foundations';
 import { exhaustDucts, ExhaustDuct } from './exhaust';
 import { easeJogs } from './pipe-jogs';
@@ -1151,6 +1152,11 @@ function quadRoots(A: number, B: number, C: number): number[] {
   return [(-B - sq) / (2 * A), (-B + sq) / (2 * A)];
 }
 
+/** The point `t` metres from `p` along the unit vector `d`. */
+function at3(p: Vec3, d: Vec3, t: number): Vec3 {
+  return { x: p.x + d.x * t, y: p.y + d.y * t, z: p.z + d.z * t };
+}
+
 function cross(a: Vec3, b: Vec3): Vec3 {
   return { x: a.y * b.z - a.z * b.y, y: a.z * b.x - a.x * b.z, z: a.x * b.y - a.y * b.x };
 }
@@ -1181,6 +1187,13 @@ function isCrossVesselTargetPair(a: PlantComponent, b: PlantComponent): boolean 
   const cv = a.type === 'crossVessel' ? a : b.type === 'crossVessel' ? b : undefined;
   const mateId = cv ? (cv as CrossVesselComponent).targetComponentId : undefined;
   return !!mateId && (mateId === a.id || mateId === b.id);
+}
+
+/** Two buildings whose outsides touch or overlap. */
+export function sharesWall(a: PlantComponent, b: PlantComponent): boolean {
+  if (a.type !== 'building' || b.type !== 'building') return false;
+  const p = buildingEnvelope(a as BuildingComponent), q = buildingEnvelope(b as BuildingComponent);
+  return Math.abs(a.position.x - b.position.x) <= (p.w + q.w) / 2 && Math.abs(a.position.y - b.position.y) <= (p.d + q.d) / 2;
 }
 
 function isHydraulicOnly(c: PlantComponent): boolean {
@@ -1288,8 +1301,146 @@ function landPipe(ctx: Ctx, pipe: PipeComponent, at: Vec3, onto: PlantComponent)
   run.ends = { ...run.ends, [end]: 'nozzle' };
 }
 
+// ---------------------------------------------------------------------------
+// What pipe runs keep out of
+// ---------------------------------------------------------------------------
+
+/** Detail that stands out from its component far enough for a pipe to run into it. */
+const OUTSTANDING = ['motor', 'generator', 'pedestals', 'piers', 'cooling'];
+/** Things that are ground, or that lines are meant to cross: a building is a floor and walls, not a solid. */
+const NOT_SOLID = new Set(['pipe', 'building', 'switchyard', 'pool', 'warehouse']);
+
+/**
+ * The plant's equipment as solids for the run planner (clear-run.ts). A
+ * cone is as wide as its wide end. A bank of standpipes is open between the
+ * tubes and round what it cools, so it is no obstacle, and nor is a
+ * turbine's deck slab, which its lines go down through; the columns are.
+ */
+function solidsOf(ctx: Ctx): Solid[] {
+  const out: Solid[] = [];
+  const round = (owner: string, c: { base: Vec3; axis: Vec3; length: number; radius: number; radiusEnd?: number; capBase?: string; capEnd?: string }) => {
+    const { base, axis, length } = c, end = c.radiusEnd ?? c.radius;
+    out.push({ owner, kind: 'cylinder', base, axis, length, radius: Math.max(c.radius, end) });
+    if (c.capBase === 'dome') out.push({ owner, kind: 'head', centre: base, axis: { x: -axis.x, y: -axis.y, z: -axis.z }, radius: c.radius });
+    if (c.capEnd === 'dome') out.push({ owner, kind: 'head', centre: { x: base.x + axis.x * length, y: base.y + axis.y * length, z: base.z + axis.z * length }, axis, radius: end });
+  };
+  const block = (owner: string, c: Vec3, size: Vec3) => out.push({ owner, kind: 'box',
+    lo: { x: c.x - size.x / 2, y: c.y - size.y / 2, z: c.z - size.z / 2 }, hi: { x: c.x + size.x / 2, y: c.y + size.y / 2, z: c.z + size.z / 2 } });
+  for (const p of ctx.parts) {
+    const c = p.componentId ? ctx.plant.components.get(p.componentId) : undefined;
+    if (!c || NOT_SOLID.has(c.type) || (c.type === 'tank' && radiantRingOf(c as TankComponent))) continue;
+    const name = p.id.slice(c.id.length + 1);
+    if (p.shape === 'solids') {
+      const deck = p.id === `${c.id}:deck`;
+      if (!deck && !OUTSTANDING.includes(name)) continue;
+      for (const q of p.solids) {
+        if (deck && !(q.kind === 'box' && q.size.z > Math.max(q.size.x, q.size.y))) continue;
+        // (the columns are their own thing: a line from the turbine goes round them like any other)
+        const owner = deck ? p.id : c.id;
+        if (q.kind === 'cylinder') round(owner, q);
+        else if (q.kind === 'box') block(owner, q.center, q.size);
+      }
+    } else if (p.id.startsWith('pad:') || p.id.startsWith('flange:')) continue;
+    else if (p.shape === 'cylinder' && !p.fill) round(c.id, p);
+    else if (p.shape === 'box') block(c.id, p.center, p.size);
+    else if (p.shape === 'duct') {
+      const up = cross(p.axis, p.across);
+      const lo = { x: Infinity, y: Infinity, z: Infinity }, hi = { x: -Infinity, y: -Infinity, z: -Infinity };
+      for (const q of p.sections) for (const k of ['x', 'y', 'z'] as const) {
+        const mid = p.origin[k] + p.axis[k] * q.s + p.across[k] * q.x + up[k] * q.y;
+        const reach = Math.abs(p.across[k]) * q.halfWidth + Math.abs(up[k]) * q.halfHeight;
+        lo[k] = Math.min(lo[k], mid - reach); hi[k] = Math.max(hi[k], mid + reach);
+      }
+      out.push({ owner: p.id, kind: 'box', lo, hi });
+    }
+  }
+  return out;
+}
+
+/**
+ * The same solids for the 2.5D view, without building the rest of the scene.
+ * `runs` and `ends` are its own grid layout, which valves are turned to.
+ */
+export function equipmentSolids(plant: PlantState, runs: Map<Connection | PipeComponent, Point[]>, ends: Map<Connection, RunEnds>): Solid[] {
+  const ctx: Ctx = { plant, spec: plant.terrain, parts: [], bodies: new Map(), usedIds: new Set(), axialExhausts: new Set() };
+  currentRuns = runs;
+  currentEnds = ends;
+  const ducts = exhaustDucts(plant, c => baseZ(ctx, c));
+  for (const c of plant.components.values()) if (!isHydraulicOnly(c) && !NOT_SOLID.has(c.type)) addComponent(ctx, c);
+  for (const d of ducts) addExhaustDuct(ctx, d);
+  return solidsOf(ctx);
+}
+
+/** The unit vector a nozzle points along, out of its component. */
+function pointing(leave: Leave): Vec3 {
+  if ('vertical' in leave) return { x: 0, y: 0, z: leave.vertical === 'up' ? 1 : -1 };
+  const v = sideVector(leave.side);
+  return { x: v.x, y: v.y, z: 0 };
+}
+
+/**
+ * Which way a line leaves its nozzle, at `rise` above the ground, bound for
+ * `toward`. A nozzle on the underside of something standing on the ground has
+ * no room under it for a pipe, so its line comes out sideways.
+ */
+function leavingBy(leave: Leave, p: Point, rise: number, radius: number, toward: Point): Leave {
+  if (!('vertical' in leave) || leave.vertical === 'up' || rise < -radius || rise >= 2 * radius) return leave;
+  const dx = toward.x - p.x, dy = toward.y - p.y;
+  return { side: Math.abs(dx) >= Math.abs(dy) ? (dx >= 0 ? 'E' : 'W') : (dy >= 0 ? 'N' : 'S') };
+}
+
+/** The same for the 2.5D view, which finds its own nozzles (null for a pipe's end, which points nowhere in particular). */
+export function nozzleDirection(c: PlantComponent, portId: string, anchor: PortAnchor | null, p: Point3, radius: number, toward: Point): Vec3 | null {
+  if (c.type === 'pipe') return null;
+  const dir = pointing(leavingBy(leaveOf(c, portId, anchor, toward), p, p.z, radius, toward));
+  // Drawn on one flank of the component, it leaves by that flank, whichever way its line is bound
+  const flank = p.x - c.position.x;
+  return dir.x * flank < 0 ? { ...dir, x: -dir.x } : dir;
+}
+
+/**
+ * A pipe component's run, kept out of what it does not join. Its ends are
+ * where the design has them. `path` is absolute, like the solids.
+ */
+export function clearPipeRun(plant: PlantState, solids: Solid[], pipe: PipeComponent, path: Vec3[], plan: Point[], ground: (p: Point) => number): Vec3[] {
+  const joined: PlantComponent[] = [];
+  for (const conn of plant.connections) {
+    const far = conn.fromComponentId === pipe.id ? conn.toComponentId : conn.toComponentId === pipe.id ? conn.fromComponentId : null;
+    const c = far ? plant.components.get(far) : undefined;
+    if (c) joined.push(c);
+  }
+  const holders = holdersOf(plant.components, pipe, pipe);
+  // What it joins is where it ends (landPipe finishes it there), not something to go round
+  for (const c of joined) for (const id of [c.id, ...holdersOf(plant.components, c, c)]) holders.add(id);
+  const radius = (pipe.diameter || 0.3) / 2 + pipeWall(pipe);
+  const clear = clearRun(solids, { path, radius, fromDir: null, toDir: null, from: pipe.id, to: pipe.id, holders, room: null, plan, ground });
+  if (!clear) warnOnce(`run:${pipe.id}`, `[scene3d] no way round for pipe ${pipe.id}: its run is drawn through what is in its way`);
+  return clear ?? path;
+}
+
 function addConnections(ctx: Ctx, ducted: ReadonlySet<PlantComponent | Connection>): void {
   const keys = new Map<string, number>();
+  const solids = solidsOf(ctx);
+  for (const p of ctx.parts) {
+    const pipe = p.shape === 'tube' && p.id === `${p.componentId}:run` ? ctx.plant.components.get(p.componentId!) as PipeComponent : null;
+    if (!pipe || p.shape !== 'tube') continue;
+    p.path = clearPipeRun(ctx.plant, solids, pipe, p.path, currentRuns.get(pipe) ?? pipeRoute(pipe), q => groundAt(ctx, q));
+  }
+  /** A connection's nozzle, and the way it points (null for a pipe's end). */
+  const end = (conn: Connection, which: 'from' | 'to', c: PlantComponent, port: Port, leave: Leave, planPoint: Point | null, toward: Point) => {
+    let n = nozzle(ctx, conn, which, c, port, leave, planPoint);
+    if (c.type === 'pipe') return { ...n, dir: null };
+    const r = connectionBore(conn) / 2;
+    const out = leavingBy(leave, n.p, n.p.z - n.ground, r, toward);
+    if (out !== leave) {
+      // ...at the foot of that side
+      const foot = { x: c.position.x, y: c.position.y, z: n.ground + 1.5 * r };
+      const t = exitThrough(ctx.bodies.get(c.id) ?? [], foot, pointing(out));
+      if (t === -Infinity) return { ...n, dir: pointing(leave) };
+      n = { ...n, p: at3(foot, pointing(out), t) };
+    }
+    return { ...n, dir: pointing(out) };
+  };
   for (const conn of ctx.plant.connections) {
     if (ducted.has(conn)) continue;
     const from = ctx.plant.components.get(conn.fromComponentId);
@@ -1301,8 +1452,11 @@ function addConnections(ctx: Ctx, ducted: ReadonlySet<PlantComponent | Connectio
     if (!fromPort || !toPort) continue;
     // An opening between a component and its own container: no pipe
     if (from.containedBy === to.id || to.containedBy === from.id) continue;
+    // Nor between two buildings that share a wall: it is a way through it
+    if (sharesWall(from, to)) continue;
 
     let path: Vec3[] | null = null;
+    let fromDir: Vec3 | null, toDir: Vec3 | null, room: string | null = sharedRoom(ctx.plant.components, from, to), plan: Point[] = [];
     const joint = crossVesselJoint(conn, ctx.plant);
     if (joint) {
       if (joint.kind === 'flush') continue;   // nozzle to nozzle at the weld: nothing between them
@@ -1313,19 +1467,27 @@ function addConnections(ctx: Ctx, ducted: ReadonlySet<PlantComponent | Connectio
       const duct = ductIsFrom ? from : to, other = ductIsFrom ? to : from;
       const ductPort = ductIsFrom ? fromPort : toPort, otherPort = ductIsFrom ? toPort : fromPort;
       const ductEnd = ductIsFrom ? 'from' : 'to', otherEnd = ductIsFrom ? 'to' : 'from';
-      const a = nozzle(ctx, conn, ductEnd, duct, ductPort, leaveOf(duct, ductPort.id, null, null), null);
-      const b = nozzle(ctx, conn, otherEnd, other, otherPort, leaveOf(other, otherPort.id, null, duct.position), null);
+      const a = end(conn, ductEnd, duct, ductPort, leaveOf(duct, ductPort.id, null, null), null, other.position);
+      const b = end(conn, otherEnd, other, otherPort, leaveOf(other, otherPort.id, null, duct.position), null, duct.position);
       const laid = ductContinuation(a.p, b.p);
       path = ductIsFrom ? laid : laid.reverse();
+      [fromDir, toDir] = ductIsFrom ? [a.dir, b.dir] : [b.dir, a.dir];
+      room = joint.mate.id;
     } else if (isCrossVesselTargetPair(from, to)) {
       continue;   // drawn mating face to face (canvas.ts isCrossVesselTargetPair)
     } else {
-      const plan = currentRuns.get(conn);
-      if (plan && plan.length >= 2) {
+      const laidOut = currentRuns.get(conn);
+      if (laidOut && laidOut.length >= 2) {
+        plan = laidOut;
         const ends = currentEnds.get(conn);
         const fa = ends?.from ?? null, ta = ends?.to ?? null;
-        const a = nozzle(ctx, conn, 'from', from, fromPort, leaveOf(from, fromPort.id, fa, plan[0]), fa?.point ?? null);
-        const b = nozzle(ctx, conn, 'to', to, toPort, leaveOf(to, toPort.id, ta, plan[plan.length - 1]), ta?.point ?? null);
+        const a = end(conn, 'from', from, fromPort, leaveOf(from, fromPort.id, fa, plan[0]), fa?.point ?? null, partnerReference(to, toPort.id));
+        const b = end(conn, 'to', to, toPort, leaveOf(to, toPort.id, ta, plan[plan.length - 1]), ta?.point ?? null, partnerReference(from, fromPort.id));
+        [fromDir, toDir] = [a.dir, b.dir];
+        // A pipe laid up to the body of what it joins, or on into it, ends at its wall, and that is the joint
+        const sunk = from.type === 'pipe' && !isFlanged(to) && meetsBody(solids, to.id, a.p, connectionBore(conn) / 2) ? [from, a.p, to] as const
+          : to.type === 'pipe' && !isFlanged(from) && meetsBody(solids, from.id, b.p, connectionBore(conn) / 2) ? [to, b.p, from] as const : null;
+        if (sunk) { landPipe(ctx, sunk[0] as PipeComponent, sunk[1], sunk[2]); continue; }
         const axisOf = (c: PlantComponent, anchor: PortAnchor | null, endPt: Point): 'x' | 'y' => {
           if (anchor) return anchor.side === 'E' || anchor.side === 'W' ? 'x' : 'y';
           if (c.type === 'pipe') return 'x';
@@ -1346,8 +1508,9 @@ function addConnections(ctx: Ctx, ducted: ReadonlySet<PlantComponent | Connectio
         // No plan route: both ends in one vessel's section view (or a route
         // the grid could not find). A square run between the two nozzles,
         // each leaving toward the other
-        const a = nozzle(ctx, conn, 'from', from, fromPort, leaveOf(from, fromPort.id, null, to.position), null);
-        const b = nozzle(ctx, conn, 'to', to, toPort, leaveOf(to, toPort.id, null, from.position), null);
+        const a = end(conn, 'from', from, fromPort, leaveOf(from, fromPort.id, null, to.position), null, to.position);
+        const b = end(conn, 'to', to, toPort, leaveOf(to, toPort.id, null, from.position), null, from.position);
+        [fromDir, toDir] = [a.dir, b.dir];
         path = ductContinuation(a.p, b.p);
       }
     }
@@ -1358,6 +1521,13 @@ function addConnections(ctx: Ctx, ducted: ReadonlySet<PlantComponent | Connectio
       if (to.type === 'pipe') landPipe(ctx, to as PipeComponent, path[0], from);
       continue;
     }
+    const request: RunRequest = {
+      path, radius: connectionBore(conn) / 2, fromDir, toDir, from: from.id, to: to.id,
+      holders: holdersOf(ctx.plant.components, from, to), room, plan, ground: p => groundAt(ctx, p),
+    };
+    const clear = clearRun(solids, request);
+    if (!clear) warnOnce(`run:${connectionKey(conn)}`, `[scene3d] no way round for ${connectionKey(conn)}: its run is drawn through what is in its way`);
+    path = clear ?? path;
     const base = connectionKey(conn);
     const n = keys.get(base) ?? 0;
     keys.set(base, n + 1);
@@ -1374,7 +1544,7 @@ function addConnections(ctx: Ctx, ducted: ReadonlySet<PlantComponent | Connectio
     }
     add(ctx, {
       id: n === 0 ? `conn:${base}` : `conn:${base}#${n}`,
-      connectionKey: base, material: 'steel', shape: 'tube', path: easeJogs(path, bore / 2), radius: bore / 2, wall: WALL_SHARE * bore / 2,
+      connectionKey: base, material: 'steel', shape: 'tube', path: ifClear(solids, { ...request, path }, easeJogs(path, bore / 2)), radius: bore / 2, wall: WALL_SHARE * bore / 2,
       ends: { ...(hasNozzle(from) ? { from: 'nozzle' as const } : {}), ...(hasNozzle(to) ? { to: 'nozzle' as const } : {}) },
       color: { kind: 'connection', connectionId: flowId },
     } as TubePart, false);

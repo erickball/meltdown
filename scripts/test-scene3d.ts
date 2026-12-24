@@ -26,7 +26,7 @@ import { crossVesselJoint } from '../src/render/grid-geometry';
 import { ConstructionManager } from '../src/construction/construction-manager';
 import { emptyGasComposition } from '../src/simulation/gas-properties';
 import { terrainHeightAt } from '../src/simulation/terrain';
-import { buildScene3D, sceneSignature, connectionKey, perpendiculars } from '../src/render/scene3d/scene-model';
+import { buildScene3D, sceneSignature, connectionKey, perpendiculars, sharesWall } from '../src/render/scene3d/scene-model';
 import { buildingFloorUnder, foundationsFor } from '../src/render/scene3d/foundations';
 import { fluidMixture, partColors } from '../src/render/scene3d/scene-colors';
 import type { DuctPart, DuctSection, Part3D, Vec3, Scene3DModel } from '../src/render/scene3d/types';
@@ -314,7 +314,8 @@ function checkPlant(name: string, rel: string, withSim: boolean, edit?: (plant: 
   const noTube: string[] = [];
   const offSurface: string[] = [];
   for (const conn of routed) {
-    if (ducted.has(conn)) continue;
+    // (nor is a way through the wall two buildings share a pipe)
+    if (ducted.has(conn) || sharesWall(plant.components.get(conn.fromComponentId)!, plant.components.get(conn.toComponentId)!)) continue;
     const key = connectionKey(conn);
     const tube = tubes.get(key);
     if (!tube || tube.shape !== 'tube') {

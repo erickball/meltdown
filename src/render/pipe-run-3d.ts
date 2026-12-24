@@ -203,7 +203,7 @@ export function ductContinuation(duct: Point3, other: Point3): Point3[] {
 }
 
 /** Drop repeated vertices and the middle of straight runs (they would draw as elbows). */
-function simplify3(pts: Point3[]): Point3[] {
+export function simplify3(pts: Point3[]): Point3[] {
   const dedup: Point3[] = [];
   for (const p of pts) {
     const q = dedup[dedup.length - 1];
