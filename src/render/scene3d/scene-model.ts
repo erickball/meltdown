@@ -560,7 +560,8 @@ function addComponent(ctx: Ctx, c: PlantComponent): void {
         const ext = reactorBarrelExtent(rv);
         add(ctx, cyl(`${id}:barrel`, id, 'steel', { x: cx, y: cy, z: z0 + ext.bottom }, UP, ext.height,
           rv.barrelDiameter / 2 + rv.barrelThickness,
-          { capBase: 'open', capEnd: 'open', wall: rv.barrelThickness, cutaway: true }), false);
+          { capBase: 'open', capEnd: 'open', wall: rv.barrelThickness, cutaway: true,
+            ...(barrel ? { color: flowNode(nodeId(barrel)), showsLevel: true } : {}) }), false);
       }
       return;
     }
@@ -569,7 +570,7 @@ function addComponent(ctx: Ctx, c: PlantComponent): void {
       const cb = c as CoreBarrelComponent;
       const Ro = cb.innerDiameter / 2 + cb.thickness;
       add(ctx, cyl(`${id}:barrel`, id, 'steel', { x: cx, y: cy, z: z0 }, UP, H, Ro, {
-        capBase: 'open', capEnd: 'open', wall: cb.thickness, color: flowNode(nodeId(c)), cutaway: true,
+        capBase: 'open', capEnd: 'open', wall: cb.thickness, color: flowNode(nodeId(c)), cutaway: true, showsLevel: true,
       }), false);
       if (cb.activeFuelHeight !== undefined) {
         add(ctx, cyl(`${id}:fuel`, id, 'fuel', { x: cx, y: cy, z: z0 + (cb.coreBottomElevation ?? 0) }, UP,
@@ -897,15 +898,30 @@ function addPits(ctx: Ctx, components: PlantComponent[]): Array<GroundHole3D & {
   return pits.map(({ x0, y0, x1, y1, floor }) => ({ x0, y0, x1, y1, floor }));
 }
 
+/** A shell's own water stands round what it holds that has fluid of its own (types.ts levelAround). */
+function keepLevelsOut(ctx: Ctx): void {
+  const shells = ctx.parts.filter((p): p is CylinderPart => p.shape === 'cylinder' && !!p.showsLevel && Math.abs(p.axis.z) === 1);
+  for (const shell of shells) {
+    const within = shells.filter(p => p !== shell && (p.componentId === shell.componentId ? p.id.endsWith(':barrel')
+      : ctx.plant.components.get(p.componentId!)?.containedBy === shell.componentId));
+    if (within.length === 0) continue;
+    shell.levelAround = within.map(p => ({ x: p.base.x, y: p.base.y, radius: p.radius,
+      bottom: Math.min(p.base.z, p.base.z + p.axis.z * p.length), top: Math.max(p.base.z, p.base.z + p.axis.z * p.length) }));
+  }
+}
+
 function addPads(ctx: Ctx, components: PlantComponent[]): void {
   for (const [id, f] of foundationsFor(ctx.plant, components)) {
     if (!f.onGround || f.top < 0) continue;   // (sunk in the ground: its pit has a floor)
     const c = ctx.plant.components.get(id)!;
     const G = groundAt(ctx, c.position);
     const m = padMargin(f.rect);
+    // What stands at grade is set into its pad, but by no more than a tenth
+    // of its height: a small valve is not buried in it
+    const rise = Math.min(PAD_THICKNESS_M, f.top + 0.1 * getComponentVisualHeight(c));
     add(ctx, box(`pad:${id}`, id, 'concrete',
-      { x: (f.rect.x0 + f.rect.x1) / 2, y: (f.rect.y0 + f.rect.y1) / 2, z: G + PAD_THICKNESS_M / 2 },
-      { x: f.rect.x1 - f.rect.x0 + 2 * m, y: f.rect.y1 - f.rect.y0 + 2 * m, z: PAD_THICKNESS_M }), false);
+      { x: (f.rect.x0 + f.rect.x1) / 2, y: (f.rect.y0 + f.rect.y1) / 2, z: G + rise / 2 },
+      { x: f.rect.x1 - f.rect.x0 + 2 * m, y: f.rect.y1 - f.rect.y0 + 2 * m, z: rise }), false);
   }
 }
 
@@ -1323,6 +1339,7 @@ export function buildScene3D(plantState: PlantState): Scene3DModel {
   ctx.axialExhausts = new Set(ducts.filter(d => !d.deck).map(d => d.turbine.id));
   for (const c of components) if (!ducted.has(c)) addComponent(ctx, c);
   addPads(ctx, components);
+  keepLevelsOut(ctx);
   const pits = addPits(ctx, components);
   for (const d of ducts) addExhaustDuct(ctx, d);
   addConnections(ctx, ducted);

@@ -91,6 +91,12 @@ interface PartBase {
   building?: true;
   /** On a cylinder with a fill: what shows in the gaps between its tubes is the inside of this part (its shell), level and all. */
   gapsShow?: string;
+  /**
+   * With `showsLevel`: upright round things standing in this shell with
+   * their own fluid inside (a core barrel in its vessel). The liquid's
+   * surface is not laid across them between the heights they span.
+   */
+  levelAround?: Array<{ x: number; y: number; radius: number; bottom: number; top: number }>;
   /** A rotor: turns about this line while its component's shaft does (view3d.ts setShaftSpeeds). */
   spin?: { point: Vec3; axis: Vec3 };
   /**
@@ -306,6 +312,14 @@ export interface PartColor {
    * and lays a liquid surface across the shell's inside there.
    */
   liquid?: { fraction: number; r: number; g: number; b: number };
+  /**
+   * With `showsLevel`: liquid and vapour that have not separated, standing
+   * from the top of the liquid (`from`) up to the two-phase level (`to`), as
+   * fractions of the part's height. `vapour` is the share of it that is
+   * vapour; r/g/b and `mix` are as for the part's own colour, which is then
+   * the clear space above.
+   */
+  froth?: { from: number; to: number; vapour: number; r: number; g: number; b: number; mix?: PartColor['mix'] };
   /**
    * A mixture, drawn as specks of its parts' own colours in proportion to
    * the space each takes up (fractions sum to 1); r/g/b is then its average.

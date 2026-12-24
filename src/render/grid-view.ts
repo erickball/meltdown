@@ -17,7 +17,7 @@ import {
   PIPE_METRES_PER_STICK,
 } from '../game/stock';
 import { SimulationState } from '../simulation';
-import { renderComponent, getComponentVisualHeight, ConnectionScreenEndpoints, formatGaugeValue, renderFluidWithNcg, getLiquidFraction, poolRackColor, openingArrowEndpoints } from './components';
+import { renderComponent, getComponentVisualHeight, ConnectionScreenEndpoints, formatGaugeValue, renderFluidWithNcg, getPhaseLayers, poolRackColor, openingArrowEndpoints } from './components';
 import { connectionLabelLines, drawConnectionLabel } from './connection-label';
 import { poolReadout, poolStateLabel } from './pool-readout';
 import { buildGhost, drawBuildProgress } from '../game/build-queue';
@@ -1611,8 +1611,8 @@ export class GridView {
       shape();
       ctx.clip();
       ctx.globalAlpha = 0.55;
-      const liquidFraction = getLiquidFraction(b, b.fluid, !f.constructionMode);
-      renderFluidWithNcg(ctx, b.fluid, tl.x, tl.y, w, h, liquidFraction, b.fluid.separation ?? 1, 6);
+      const layers = getPhaseLayers(b, b.fluid, !f.constructionMode);
+      renderFluidWithNcg(ctx, b.fluid, tl.x, tl.y, w, h, layers, 6);
       ctx.restore();
     }
 
