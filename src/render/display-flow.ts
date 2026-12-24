@@ -25,8 +25,13 @@
  * SimulationState, so it cannot perturb the physics, saves, or replay.
  */
 
-import type { SimulationState, FlowConnection } from '../simulation';
-import { drawCompositionAt, type DrawComposition } from '../simulation/operators/connection-hydraulics';
+import type { Fluid } from '../types';
+import type { SimulationState, FlowConnection, FlowNode } from '../simulation';
+import { drawCompositionAt, flowPhaseAt, type DrawComposition } from '../simulation/operators/connection-hydraulics';
+import { nodeGasVolume } from '../simulation/mixture-properties';
+import { steamPartialPressurePa } from '../simulation/resume';
+import { stateAtPh } from '../simulation/turbine-expansion';
+import { P_CRITICAL, tempOfSubcooledU } from '../simulation/otsg';
 
 /** Reusable scratch for the per-frame draw sampling below (one call per
  *  connection per frame; the result is consumed immediately). */
@@ -136,4 +141,59 @@ export class PipeContentsTracker {
     if (!line || !(pipeVolume > 0)) return NaN;
     return line.fromVolume / pipeVolume;
   }
+}
+
+/**
+ * The fluid a line is full of: what its donor node (the end `donorEnd` names)
+ * gives up at the line's own nozzle, labelled for getFluidColor. Every view
+ * colours its lines from this.
+ *
+ *  - A separated two-phase node feeds liquid from a bottom nozzle and vapour
+ *    from a top one: the line is that phase, not the node's bulk mixture.
+ *    `flow.currentFlowPhase` answers for the node the INSTANTANEOUS sign
+ *    picked, the wrong end whenever the ledger disagrees, so the physics'
+ *    draw sampler is asked about the donor actually chosen.
+ *  - A once-through boiler tube is one node holding feedwater, boiling water
+ *    and superheated steam, whose own temperature is an average no nozzle
+ *    ever sees. Its line shows the state its axial profile has at the nozzle,
+ *    the one the transport prices the draw at - so a steam line is the colour
+ *    of the superheated steam in it.
+ */
+export function lineFluid(flow: FlowConnection, donor: FlowNode, end: PipeEnd): Fluid {
+  // getFluidColor needs the node volume to recover NCG partial pressure, and
+  // the steam partial said outright: a node's own `pressure` is the TOTAL,
+  // which read as steam paints a helium line half steam (peach).
+  const fluid: Fluid = {
+    ...donor.fluid,
+    volume: donor.volume,
+    gasVolume: nodeGasVolume(donor),
+    steamPressure: steamPartialPressurePa(donor),
+    flowRate: flow.massFlowRate,
+  };
+  const forward = end === 'from';
+  const elevation = forward ? flow.fromElevation : flow.toElevation;
+
+  // (Above the critical pressure there is no dome and the tube has no sections)
+  const tube = donor.otsg?.lastEval;
+  if (tube && tube.P < P_CRITICAL) {
+    const draw = drawCompositionAt(donor, elevation, flow.massFlowRate,
+      forward ? flow.fromPhaseTolerance : flow.toPhaseTolerance,
+      forward ? flow.fromOpeningHeight : flow.toOpeningHeight, drawScratch);
+    if (!draw.hZone) throw new Error(`[lineFluid] ${flow.id}: boiler tube ${donor.id} gave a draw with no enthalpy`);
+    const h = draw.wLiquid * draw.hZone[0] + draw.wMixture * draw.hZone[1] + draw.wVapor * draw.hZone[2];
+    const at = stateAtPh(tube.P, h);
+    fluid.phase = at.phase;
+    fluid.quality = at.quality;
+    // stateAtPh reads subcooled water as saturated: its temperature is in its energy
+    fluid.temperature = at.phase === 'liquid' ? tempOfSubcooledU(at.u) : at.T;
+    fluid.steamPressure = tube.P;
+    return fluid;
+  }
+
+  if (fluid.phase === 'two-phase') {
+    const phase = flowPhaseAt(donor, elevation, flow.massFlowRate);
+    if (phase === 'liquid') { fluid.phase = 'liquid'; fluid.quality = 0; }
+    else if (phase === 'vapor') { fluid.phase = 'vapor'; fluid.quality = 1; }
+  }
+  return fluid;
 }

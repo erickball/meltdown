@@ -10,9 +10,8 @@
  *    reads it; the design fill level while building) and the liquid's
  *    colour, the part's own colour being the space above.
  *  - a connection: the fluid of its donor end - the end whose fluid the
- *    line is FULL of (display-flow.ts plug-flow ledger), with a separated
- *    two-phase donor giving the phase at that nozzle - exactly as canvas.ts
- *    getConnectionFluid picks it. Runs carry no wall glow (the 2.5D runs do
+ *    line is FULL of (display-flow.ts plug-flow ledger), as it is at that
+ *    nozzle (lineFluid, which the 2.5D view uses too). Runs carry no wall glow (the 2.5D runs do
  *    not either).
  *  - fuel: getFuelColor of the fuel temperature; a pool's racks
  *    poolRackColor of the cladding temperature.
@@ -25,8 +24,7 @@ import { getFluidColor, getFuelColor, getFuelSurfaceColor, getNcgVisualization, 
 import { hotRunBody, incandescentIntensity, parseColor } from '../incandescence';
 import { poolRackColor, getLiquidFraction, calculateNcgFraction, STEAM_COLOR, STEAM_VISIBILITY_THRESHOLD } from '../components';
 import { nodeLiquidLevelFraction } from '../../simulation/operators/control-system';
-import { PipeContentsTracker } from '../display-flow';
-import { flowPhaseAt } from '../../simulation/operators/connection-hydraulics';
+import { PipeContentsTracker, lineFluid } from '../display-flow';
 import { nodeGasVolume } from '../../simulation/mixture-properties';
 import { steamPartialPressurePa } from '../../simulation/resume';
 import { coreGrid, coreCells } from '../../simulation/core-grid';
@@ -342,16 +340,10 @@ export function partColors(model: Scene3DModel, plantState: PlantState, simState
         const redirect = simState.collapsedConnections?.get(src.connectionId);
         const flow = flows.get(src.connectionId) ?? (redirect ? flows.get(redirect) : undefined);
         if (!flow) { warnMissing(`flow:${src.connectionId}`, `part ${part.id}: no flow connection '${src.connectionId}'`); continue; }
-        const forward = tracker.donorEnd(flow) === 'from';
-        const donor = simState.flowNodes.get(forward ? flow.fromNodeId : flow.toNodeId);
+        const end = tracker.donorEnd(flow);
+        const donor = simState.flowNodes.get(end === 'from' ? flow.fromNodeId : flow.toNodeId);
         if (!donor) { warnMissing(`donor:${flow.id}`, `part ${part.id}: flow connection ${flow.id} has no donor node`); continue; }
-        fluid = nodeFluid(donor);
-        fluid.flowRate = flow.massFlowRate;
-        if (fluid.phase === 'two-phase') {
-          const phase = flowPhaseAt(donor, forward ? flow.fromElevation : flow.toElevation, flow.massFlowRate);
-          if (phase === 'liquid') { fluid.phase = 'liquid'; fluid.quality = 0; }
-          else if (phase === 'vapor') { fluid.phase = 'vapor'; fluid.quality = 1; }
-        }
+        fluid = lineFluid(flow, donor, end);
       } else {
         // Construction mode: the from component's own fluid (canvas.ts getConnectionFluid)
         const key = part.connectionKey;
