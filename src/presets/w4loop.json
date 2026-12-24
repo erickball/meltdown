@@ -910,7 +910,6 @@
         "elevation": 0,
         "width": 3.6,
         "height": 5,
-        "wallThickness": 0.04,
         "fillLevel": 0.75,
         "pressureRating": 7,
         "ports": [
