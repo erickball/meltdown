@@ -2269,10 +2269,10 @@ export class FlowRateOperator implements RateOperator {
       const toNode = state.flowNodes.get(c.toNodeId)!;
       if (leg.fromIsDonor) {
         this.transportDraw(rates, state, fromNode, c.fromNodeId, c.toNodeId,
-          c, true, leg.massFlow);
+          c, true, leg.massFlow, leg.draw);
       } else {
         this.transportDraw(rates, state, toNode, c.toNodeId, c.fromNodeId,
-          c, false, leg.massFlow);
+          c, false, leg.massFlow, leg.draw);
       }
     }
 
@@ -2315,8 +2315,10 @@ export class FlowRateOperator implements RateOperator {
     rates: StateRates, state: SimulationState,
     upstreamNode: FlowNode, upstreamId: string, downstreamId: string,
     conn: FlowConnection, fromEnd: boolean, absMassFlow: number,
+    /** What the stream is made of, for an exchange leg (which is sized by it). */
+    draw?: DrawComposition,
   ): { flowPhase: 'liquid' | 'vapor' | 'mixture'; energyFlow: number; h_up: number } {
-    const priced = this.priceDraw(upstreamNode, conn, fromEnd, absMassFlow);
+    const priced = this.priceDraw(upstreamNode, conn, fromEnd, absMassFlow, draw);
     const { flowPhase, waterShare, steamShare, waterEnthalpyFlux, h_up, gasMassInSpace, TGas } = priced;
     const upNcg = upstreamNode.fluid.ncg;
 
@@ -2420,12 +2422,14 @@ export class FlowRateOperator implements RateOperator {
     conn: FlowConnection,
     fromEnd: boolean,
     absMassFlow: number,
+    /** What the draw is made of, when it is already known (an exchange leg). */
+    draw?: DrawComposition,
   ): { flowPhase: 'liquid' | 'vapor' | 'mixture'; waterShare: number; steamShare: number;
        waterEnthalpyFlux: number; h_up: number; gasMassInSpace: number; TGas: number } {
     // Determine what phase is actually flowing based on connection elevation
     // For two-phase nodes, we need to use phase-specific enthalpy
     // Pass mass flow rate so separation calculation can account for turbulence
-    const comp = drawAtEnd(upstreamNode, conn, fromEnd, absMassFlow, this.drawScratch, false);
+    const comp = draw ?? drawAtEnd(upstreamNode, conn, fromEnd, absMassFlow, this.drawScratch, false);
     const flowPhase = comp.phase;
 
     // A flow larger than its zone can feed has already come back with the
@@ -2513,8 +2517,9 @@ const drawPricer = new FlowRateOperator();
  */
 export function priceDrawAt(
   donor: FlowNode, conn: FlowConnection, fromEnd: boolean, absMassFlow: number,
+  draw?: DrawComposition,
 ): { waterShare: number; h: number } {
-  const p = drawPricer.priceDraw(donor, conn, fromEnd, absMassFlow);
+  const p = drawPricer.priceDraw(donor, conn, fromEnd, absMassFlow, draw);
   return { waterShare: p.waterShare, h: p.h_up };
 }
 

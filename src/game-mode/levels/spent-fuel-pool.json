@@ -243,7 +243,8 @@
    "toComponentId": "atmosphere",
    "toPortId": "environment",
    "fromElevation": 10.5,
-   "flowArea": 1,
+   "fromOpeningHeight": 0.3,
+   "flowArea": 10.8,
    "length": 10,
    "resistanceCoeff": 2
   },
