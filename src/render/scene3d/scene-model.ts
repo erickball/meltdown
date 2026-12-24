@@ -24,7 +24,7 @@
  */
 import type {
   PlantComponent, PlantState, Connection, PipeComponent, Port, TankComponent, VesselComponent,
-  ReactorVesselComponent, CoreBarrelComponent, ValveComponent, SwitchyardComponent, HeatExchangerComponent,
+  ReactorVesselComponent, SeparatorComponent, CoreBarrelComponent, ValveComponent, SwitchyardComponent, HeatExchangerComponent,
   TurbineGeneratorComponent, TurbineDrivenPumpComponent, BuildingComponent, CrossVesselComponent,
   PoolComponent, CondenserComponent, Point,
 } from '../../types';
@@ -61,6 +61,9 @@ const FLAT_MARGIN_FRACTION = 0.5;
 const FLAT_MARGIN_MIN_M = 30;
 
 const UP: Vec3 = { x: 0, y: 0, z: 1 };
+
+/** How far up a separator's barrel its swirl vanes are drawn: clear of whatever its foot stands in. */
+const SWIRL_VANE_HEIGHT = 0.5;
 const EAST: Vec3 = { x: 1, y: 0, z: 0 };
 
 /**
@@ -535,15 +538,27 @@ function addComponent(ctx: Ctx, c: PlantComponent): void {
     }
 
     case 'separator': {
-      // The barrels, standing in their bank
-      const r = c.barrelDiameter / 2;
+      // The barrels, standing in their bank. Each is whole but for a window
+      // on its own axis halfway up, where the vanes that set the flow
+      // spinning stand round their hub
+      const r = c.barrelDiameter / 2, wall = 0.04 * r, hub = 0.3 * r, chord = 0.8 * r;
+      const vanes: Solid3D[] = [];
       separatorBarrelPositions(c.units, c.barrelDiameter).forEach((p, k) => {
-        const barrel = cyl(`${id}:barrel${k}`, id, 'steel', { x: cx + p.x, y: cy + p.y, z: z0 }, UP, H, r,
-          { color: flowNode(nodeId(c)), cutaway: true });
-        barrel.cutawayCentre = { x: cx, y: cy };
-        barrel.cutawayWhole = true;
-        add(ctx, barrel, false);
+        const foot = { x: cx + p.x, y: cy + p.y, z: z0 };
+        const mid = { ...foot, z: z0 + SWIRL_VANE_HEIGHT * H };
+        const lo = Math.max(0, SWIRL_VANE_HEIGHT * H - chord), hi = Math.min(H, SWIRL_VANE_HEIGHT * H + chord);
+        for (const [name, from, to] of [['foot', 0, lo], ['window', lo, hi], ['top', hi, H]] as const) {
+          if (!(to > from)) continue;
+          add(ctx, cyl(`${id}:barrel${k}-${name}`, id, 'steel', { ...foot, z: z0 + from }, UP, to - from, r,
+            { capBase: 'open', capEnd: 'open', wall, color: flowNode(nodeId(c)), ...(name === 'window' ? { cutaway: true as const } : {}) }), false);
+        }
+        vanes.push(
+          { kind: 'cylinder', base: { ...mid, z: mid.z - chord / 2 }, axis: UP, length: chord, radius: hub },
+          { kind: 'cylinder', base: { ...mid, z: mid.z + chord / 2 }, axis: UP, length: hub, radius: hub, radiusEnd: 0.1 * hub },
+          { kind: 'blades', base: mid, axis: UP, innerRadius: 0.95 * hub, outerRadius: r - wall, chord, thickness: 0.05 * r,
+            stagger: c.vaneAngle * Math.PI / 180, count: 8 });
       });
+      add(ctx, { id: `${id}:vanes`, componentId: id, material: 'machinery', shape: 'solids', solids: vanes }, false);
       // Nozzles stand on the bank as a whole
       ctx.bodies.set(id, [cyl(`${id}:body`, id, 'steel', { x: cx, y: cy, z: z0 }, UP, H, c.width / 2)]);
       return;
@@ -1249,6 +1264,15 @@ function addExhaustDuct(ctx: Ctx, d: ExhaustDuct): void {
   }
 }
 
+/** Whether the feet of a separator's barrels are inside the other component's shell, head and all: they are its risers then. */
+function standsIn(ctx: Ctx, sep: PlantComponent, other: PlantComponent): boolean {
+  if (sep.type !== 'separator') return false;
+  const { x, y } = sep.position, foot = baseZ(ctx, sep), reach = (sep as SeparatorComponent).width / 2;
+  return (ctx.bodies.get(other.id) ?? []).some(b => b.shape === 'cylinder' && Math.abs(b.axis.z) > 0.999
+    && foot >= b.base.z && foot < b.base.z + b.length + (b.capEnd === 'dome' ? b.radius / 2 : 0)
+    && Math.hypot(x - b.base.x, y - b.base.y) + reach <= b.radius);
+}
+
 function addConnections(ctx: Ctx, ducted: ReadonlySet<PlantComponent | Connection>): void {
   const keys = new Map<string, number>();
   for (const conn of ctx.plant.connections) {
@@ -1262,6 +1286,9 @@ function addConnections(ctx: Ctx, ducted: ReadonlySet<PlantComponent | Connectio
     if (!fromPort || !toPort) continue;
     // An opening between a component and its own container: no pipe
     if (from.containedBy === to.id || to.containedBy === from.id) continue;
+
+    // Nor between a separator and what its barrels already stand in
+    if (standsIn(ctx, from, to) || standsIn(ctx, to, from)) continue;
 
     let path: Vec3[] | null = null;
     const joint = crossVesselJoint(conn, ctx.plant);

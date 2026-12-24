@@ -535,15 +535,15 @@ test('Controlled PWR converges to operating steady state and holds', () => {
   assertBetween(nodePressure(state, 'pzr-1'), 135e5, 162e5, 'pressurizer pressure on setpoint');
 
   // SG pressure held near the governor setpoint (60 bar)
-  assertBetween(nodePressure(state, 'sg-1'), 55e5, 65e5, 'SG pressure on setpoint');
+  assertBetween(nodePressure(state, 'hx-1-shell'), 55e5, 65e5, 'SG pressure on setpoint');
 
   // Primary loop circulating
   assert(flowRate(state, 'pump-1', 'rv-1') > 3000,
     `primary loop should circulate strongly, got ${flowRate(state, 'pump-1', 'rv-1').toFixed(0)} kg/s`);
 
   // Steam produced and condensate returned (secondary side alive)
-  assert(flowRate(state, 'sg-1', 'turbine-1') > 10,
-    `turbine should draw steam, got ${flowRate(state, 'sg-1', 'turbine-1').toFixed(1)} kg/s`);
+  assert(flowRate(state, 'hx-1', 'turbine-1') > 10,
+    `turbine should draw steam, got ${flowRate(state, 'hx-1', 'turbine-1').toFixed(1)} kg/s`);
 
   assertStateSane(state);
 });

@@ -1,3 +1,4 @@
+import { separatorBarrelPositions } from '../separator-geometry';
 import {
   PlantComponent,
   TankComponent,
@@ -897,7 +898,7 @@ function renderTank(ctx: CanvasRenderingContext2D, tank: TankComponent, view: Vi
 }
 
 /**
- * A bank of swirl separators, front view: the barrels of the bank's near half,
+ * A bank of swirl separators, front view: the barrels that show from in front,
  * each cut open to show the water film on its wall and the steam core inside
  * it, as thick as the simulation has them.
  */
@@ -906,26 +907,50 @@ function renderSeparator(ctx: CanvasRenderingContext2D, s: SeparatorComponent, v
   const D = s.barrelDiameter * z;
   const wall = Math.min(Math.max(1, drawnWallThickness(s, 0.005) * z), D / 4);
   const bore = D - 2 * wall;
-  // Front to back is not seen here: a row across the bank stands for it
-  const count = s.units <= 1 ? 1 : Math.max(2, Math.floor(s.width / (1.3 * s.barrelDiameter)));
-  const span = (s.width - s.barrelDiameter) * z;
+  // Those a viewer in front of the bank sees, the farther ones first
+  const seen: number[] = [];
+  for (const p of separatorBarrelPositions(s.units, s.barrelDiameter).sort((a, b) => a.y - b.y)) {
+    if (!seen.some(x => Math.abs(x - p.x) < 0.3 * s.barrelDiameter)) seen.push(p.x);
+  }
+  seen.reverse();
   const layers = s.fluid ? getPhaseLayers(s, s.fluid, isSimulating) : { liquid: 0, froth: 0 };
   // The level is the share of the cross-section the film takes, from the wall in
   const core = bore * Math.sqrt(Math.max(0, 1 - layers.froth));
   const endHalo = beginHeatHalo(ctx, s.wallTemperature);
-  for (let k = 0; k < count; k++) {
-    const x = count > 1 ? -span / 2 + span * k / (count - 1) : 0;
+  // The swirl vanes, round their hub halfway up: the leaning edges of the near ones
+  const hub = 0.3 * bore, chord = 0.4 * D, lean = chord / 2 * Math.tan(s.vaneAngle * Math.PI / 180);
+  const drawVanes = (x: number): void => {
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(x - bore / 2, -chord / 2, bore, chord);
+    ctx.clip();
+    ctx.strokeStyle = '#3c444c';
+    ctx.lineWidth = Math.max(1, 0.05 * D);
+    for (const at of [-0.42, -0.25, 0, 0.25, 0.42]) {
+      ctx.beginPath();
+      ctx.moveTo(x + at * bore - lean, chord / 2);
+      ctx.lineTo(x + at * bore + lean, -chord / 2);
+      ctx.stroke();
+    }
+    ctx.restore();
+    ctx.fillStyle = '#5a646e';
+    ctx.fillRect(x - hub / 2, -chord / 2, hub, chord);
+  };
+  for (const at of seen) {
+    const x = at * z;
     ctx.fillStyle = hotColor(COLORS.steel, s.wallTemperature);
     ctx.fillRect(x - D / 2, -h / 2, D, h);
     if (!s.fluid) {
       ctx.fillStyle = '#111';
       ctx.fillRect(x - bore / 2, -h / 2, bore, h);
+      drawVanes(x);
       continue;
     }
     renderFluidWithNcg(ctx, s.fluid, x - bore / 2, -h / 2, bore, h, { ...layers, liquid: 1, froth: 1 });
     if (core > 0) {
       renderFluidWithNcg(ctx, s.fluid, x - core / 2, -h / 2, core, h, { ...layers, liquid: 0, froth: 0 });
     }
+    drawVanes(x);
   }
   endHalo();
 }
