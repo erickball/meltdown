@@ -34,7 +34,7 @@ import { exposedParticleFraction } from './simulation/operators/graphite-oxidati
 import { basematErodedDepth } from './simulation/operators/mcci';
 import { trisoFailedFraction } from './simulation/triso';
 import type { FlowNode } from './simulation/types';
-import { pressureAtConnection } from './simulation/operators/connection-hydraulics';
+import { pressureAtEnd } from './simulation/operators/connection-hydraulics';
 import { terrainHeightAt } from './simulation/terrain';
 import {
   formatMetres, stockedLines, stockLineDisplayName, pipeSpecDisplayName,
@@ -161,11 +161,6 @@ function formatDensity(rho: number): string {
   } else {
     return rho.toFixed(1);    // e.g., "975.3" (extra digit vs previous)
   }
-}
-
-/** Pressure at a connection point: the same model the flow solver uses. */
-function getPressureAtConnectionDebug(node: FlowNode, connectionElevation?: number, openingHeight?: number): number {
-  return pressureAtConnection(node, connectionElevation, openingHeight);
 }
 
 /** Pressure solver status for debug panel display */
@@ -412,7 +407,7 @@ export function updateDebugPanel(
         if (fp?.trisoDefectFraction !== undefined) {
           const failed = trisoFailedFraction(fp.trisoDamage ?? 0, fp.trisoDefectFraction);
           const cls = failed > 1e-3 ? 'debug-danger' : failed > 2 * fp.trisoDefectFraction ? 'debug-warning' : 'debug-value';
-          html += ` <span class="${cls}" title="TRISO particles with a failed SiC layer: the as-manufactured defect fraction plus particles that have used up their life at temperature. Intact particles hold all their fission products; only failed ones release. Failures are negligible at the 1600 C design limit, begin after ~200 h at 1800 C, and run away above ~2100 C.">SiC failed ${failed < 1e-3 ? failed.toExponential(1) : (failed * 100).toFixed(1) + '%'}</span>`;
+          html += ` <span class="${cls}" title="TRISO particles with a failed SiC layer: the as-manufactured defect fraction plus particles that have used up their life at temperature. Intact particles hold all their fission products; only failed ones release. ${fp.trisoKernel === 'UCO' ? 'These are UCO kernels: failures are negligible at 1600 C, begin after ~200 h at 1800 C, and run away above ~2100 C.' : 'These are UO2 kernels, whose carbon monoxide corrodes the SiC: just under 1% fail in 300 h at 1600 C, about one in ten in 100 h at 1800 C.'}">SiC failed ${failed < 1e-3 ? failed.toExponential(1) : (failed * 100).toFixed(1) + '%'}</span>`;
         }
         // Melt pool inventories (corium / ex-vessel debris)
         if ((id.endsWith('-corium') || id.endsWith('-corium-ex')) && node.mass > 2) {
@@ -639,8 +634,8 @@ export function updateDebugPanel(
       // Get node pressures for ΔP display (including hydrostatic at connection elevation)
       const fromNode = state.flowNodes.get(conn.fromNodeId);
       const toNode = state.flowNodes.get(conn.toNodeId);
-      const P_from = fromNode ? getPressureAtConnectionDebug(fromNode, conn.fromElevation, conn.fromOpeningHeight) / 1e5 : 0;
-      const P_to = toNode ? getPressureAtConnectionDebug(toNode, conn.toElevation, conn.toOpeningHeight) / 1e5 : 0;
+      const P_from = fromNode ? pressureAtEnd(fromNode, conn, true) / 1e5 : 0;
+      const P_to = toNode ? pressureAtEnd(toNode, conn, false) / 1e5 : 0;
       const dP = P_from - P_to;
 
       // Show flow phase indicator with color
@@ -1510,12 +1505,12 @@ export function updateComponentDetail(
             html += `<div class="detail-row"><span class="detail-label">Rated Power:</span><span class="detail-value">${ratedMW.toFixed(0)} MWt</span></div>`;
           }
           if (barrel.fuelForm === 'pebbles') {
-            html += `<div class="detail-row"><span class="detail-label">Fuel Form:</span><span class="detail-value">${(barrel.pebbleCount as number)?.toLocaleString()} TRISO pebbles</span></div>`;
+            html += `<div class="detail-row"><span class="detail-label">Fuel Form:</span><span class="detail-value">${(barrel.pebbleCount as number)?.toLocaleString()} TRISO pebbles (${barrel.kernelMaterial ?? 'UO2'} kernels)</span></div>`;
           } else {
             html += `<div class="detail-row"><span class="detail-label">Fuel Rods:</span><span class="detail-value">${(barrel.actualFuelRodCount as number)?.toLocaleString()}</span></div>`;
           }
           if (barrel.enrichment !== undefined) {
-            html += `<div class="detail-row"><span class="detail-label">Enrichment:</span><span class="detail-value">${((barrel.enrichment as number) * 100).toFixed(1)}% U-235 ${barrel.fuelMaterial ?? ''}</span></div>`;
+            html += `<div class="detail-row"><span class="detail-label">Enrichment:</span><span class="detail-value">${((barrel.enrichment as number) * 100).toFixed(1)}% U-235 ${barrel.fuelForm === 'pebbles' ? '' : barrel.fuelMaterial ?? ''}</span></div>`;
           }
           if (barrel.activeFuelHeight !== undefined) {
             html += `<div class="detail-row"><span class="detail-label">Active Height:</span><span class="detail-value">${(barrel.activeFuelHeight as number).toFixed(2)} m</span></div>`;

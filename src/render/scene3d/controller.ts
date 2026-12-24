@@ -16,6 +16,7 @@
 import type { PlantState, Connection } from '../../types';
 import type { SimulationState } from '../../simulation';
 import type { View3D, Pick3D } from './view3d';
+import { basinSurfaces } from '../terrain-3d';
 import { buildScene3D, sceneSignature, connectionKey } from './scene-model';
 import { partColors } from './scene-colors';
 import { shaftSpeeds } from './shaft-speed';
@@ -173,6 +174,8 @@ export class Scene3DController {
       this.highlightKey = key;
     }
     view.setColors(partColors(this.model, plant, sim));
+    const land = this.model.ground.drainage;
+    if (land) view.setPuddles(basinSurfaces(land, sim?.surfaceWater));
     // Rotors turn and specks change while the simulation's clock does (a slow run may go several frames between steps)
     if (sim && sim.time !== this.lastSimTime) { this.lastSimTime = sim.time; this.clockMoved = t0; }
     view.animate(sim && t0 - this.clockMoved < CLOCK_STOPPED_MS ? shaftSpeeds(plant, sim) : null);

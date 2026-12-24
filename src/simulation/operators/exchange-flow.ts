@@ -126,7 +126,10 @@
  */
 
 import { SimulationState, FlowConnection, FlowNode } from '../types';
-import { DrawComposition, drawCompositionAt, connectionRestriction, findCheckValveForConnection } from './connection-hydraulics';
+import {
+  DrawComposition, drawCompositionAt, connectionRestriction, findCheckValveForConnection,
+  nodeLiquidDensity, nodeVaporDensity,
+} from './connection-hydraulics';
 import { surfaceTension } from '../water-properties';
 
 const G = 9.81;
@@ -194,6 +197,80 @@ function layerFlows(z: number, H: number, kh: number, kl: number): { Qh: number;
     Qh: kh * (p(z) - p(z - H)),
     Ql: kl * (p(H - z) - p(-z)),
   };
+}
+
+/**
+ * The neutral plane at which Q_h - Q_l = qNet, for a qNet the extent can carry
+ * (the caller has checked it lies between the two ends). Inside [0, H] that is
+ *
+ *     kh z^1.5 - kl (H - z)^1.5 = qNet
+ *
+ * whose left side rises monotonically, with a slope that is zero nowhere: so
+ * Newton, falling back to bisection whenever a step would leave the bracket.
+ * It lands on the same root as bisecting to the last bit, in about 5 passes.
+ */
+export function neutralPlane(qNet: number, H: number, kh: number, kl: number): number {
+  let lo = 0, hi = H;
+  // Start on the chord between the ends' net flows
+  const p = H * Math.sqrt(H);
+  let z = H * (qNet + kl * p) / ((kh + kl) * p);
+  for (let i = 0; i < 100; i++) {
+    const sz = Math.sqrt(z), sr = Math.sqrt(H - z);
+    const f = kh * z * sz - kl * (H - z) * sr - qNet;
+    if (f === 0) return z;
+    if (f < 0) lo = z; else hi = z;
+    let next = z - f / (1.5 * (kh * sz + kl * sr));
+    if (!(next > lo && next < hi)) next = 0.5 * (lo + hi);
+    if (Math.abs(next - z) <= 1e-15 * H) return next;
+    z = next;
+  }
+  throw new Error(`[ExchangeFlow] no neutral plane found: qNet=${qNet} m3/s, H=${H} m, kh=${kh}, kl=${kl}.`);
+}
+
+/**
+ * The least and greatest density any draw from a node can have. A draw is a
+ * mix of the node's liquid and its vapour, so it lies between the two; a
+ * single-phase node draws only the one. A boiler tube's draw comes off its
+ * axial profile instead, and is left unbounded.
+ */
+function drawDensityBounds(node: FlowNode, out: { lo: number; hi: number }): void {
+  if (node.otsg?.lastEval) { out.lo = 0; out.hi = Infinity; return; }
+  const phase = node.fluid.phase;
+  if (phase === 'vapor') { out.lo = out.hi = nodeVaporDensity(node); return; }
+  const rhoL = nodeLiquidDensity(node);
+  if (phase === 'liquid') { out.lo = out.hi = rhoL; return; }
+  const rhoV = nodeVaporDensity(node);
+  out.lo = Math.min(rhoL, rhoV);
+  out.hi = Math.max(rhoL, rhoV);
+}
+
+const boundsFrom = { lo: 0, hi: 0 }, boundsTo = { lo: 0, hi: 0 };
+
+/**
+ * Whether a path could trade with a given end the heavy one, judged on the
+ * density bounds alone - an upper bound on what pathExchange would work out
+ * from the draws, so a "no" is certain and a "maybe" settles nothing.
+ *
+ * With H the extent and C = (2/3) Cd A sqrt(2 g H), a counter-current survives
+ * only while the net MASS flow is under
+ *   C sqrt(drho rho_h)  running the heavy fluid's way (heavy donor), or
+ *   C sqrt(drho rho_l)  running the light fluid's way,
+ * (|qNet| < k H^1.5 in the layered law, times the donor's density). Capillary
+ * retention only lowers these. Each is taken at the densities that make it
+ * largest.
+ */
+function mayTrade(
+  heavy: { lo: number; hi: number }, light: { lo: number; hi: number },
+  H: number, CdA: number, wHeavyWay: number,
+): boolean {
+  if (!(H > 0)) return false;
+  const dRhoMax = heavy.hi - light.lo;
+  if (!(dRhoMax > 0)) return false;
+  const rhoDonorMax = wHeavyWay >= 0 ? heavy.hi : Math.min(light.hi, heavy.hi);
+  const wMax = (2 / 3) * CdA * Math.sqrt(2 * G * H * dRhoMax) * Math.sqrt(rhoDonorMax);
+  // The margin is for rounding: the bound and the full answer reach the same
+  // number by different arithmetic.
+  return Math.abs(wHeavyWay) <= wMax * (1 + 1e-9);
 }
 
 // Scratch for the two draws, consumed within each pathExchange call and never
@@ -313,35 +390,34 @@ export function pathExchange(state: SimulationState, conn: FlowConnection): Path
   // is simply vertical (its length is at least its rise, by geometry).
   const sinTheta = conn.length > 0 ? Math.min(1, Math.abs(dz) / conn.length) : 1;
   const cosTheta = Math.sqrt(1 - sinTheta * sinTheta);
-  // The span of each end the path communicates with. PURE GEOMETRY - the full
-  // rise, whichever way up the densities turn out to be - so that the draws
-  // below do not depend on a stability test that depends on the draws.
-  const H_span = H_opening * cosTheta + Math.abs(dz);
-  if (!(H_span > 0)) return null;
+  const acrossBore = H_opening * cosTheta, rise = Math.abs(dz);
 
-  // The two ends' contents, priced OVER THAT SPAN rather than at a point.
-  // They have to be the same span the layered law integrates across, or the
-  // law is answering a question about geometry its inputs do not describe: a
-  // pump pot holding 0.2 kg of water in 7 m3 reports clear liquid at the
-  // nozzle, and a point sample would then run a 2.4 kg/s liquid leg out of an
-  // inventory that cannot feed it (and chill the pot 25 K re-evaporating what
-  // it pulled). Averaged over the span it reports mostly gas, the density
-  // difference collapses, and the exchange dies on its own - no inventory
-  // test, no rate limiter. A break declares its own opening, so a break's
-  // span is its opening exactly as before.
-  // Clipped at each end to the node's OWN height: a path can only talk to the
-  // part of a node that exists. Handing drawCompositionAt an opening taller
-  // than its node reads off the end of it - a 4.3 m span on a dry pump casing
-  // came back clear liquid at 999 kg/m3, which trickled water into a pump that
-  // has to stay air-bound until it primed (test-pump-placement).
+  // Most paths carry far too much net flow, or slope the wrong way, for
+  // anything to run against it, and the density bounds alone show that. Asked
+  // before the draws, which are what this routine costs.
+  drawDensityBounds(fromNode, boundsFrom);
+  drawDensityBounds(toNode, boundsTo);
+  const w = conn.massFlowRate;
+  if (!mayTrade(boundsFrom, boundsTo, acrossBore + (dz < 0 ? 1 : -1) * rise, Cd * A, w)
+    && !mayTrade(boundsTo, boundsFrom, acrossBore + (dz > 0 ? 1 : -1) * rise, Cd * A, -w)) {
+    return null;
+  }
+
+  // The two ends' contents, each averaged over its own OPENING: the declared
+  // height, or the line's bore when none is. (The net flow samples a point
+  // when none is declared; two streams side by side need the opening they
+  // share.) A film of water on the floor of a pump casing is clear liquid at
+  // the nozzle's height, and only the bore says how little of it is wet. The
+  // line's climb is no part of it: that is outside the vessel, and averaging
+  // over it had a nozzle standing in steam draw the water metres below it.
   const compFrom = drawCompositionAt(
     fromNode, conn.fromElevation, 0, conn.fromPhaseTolerance,
-    conn.fromOpeningHeight ?? spanWithin(H_span, fromNode, H_opening), scratchFrom);
+    conn.fromOpeningHeight ?? conn.hydraulicDiameter, scratchFrom);
   const rhoFrom = compFrom.rho;
   const fLiquidFrom = compFrom.fLiquid, fVaporFrom = compFrom.fVapor;
   const compTo = drawCompositionAt(
     toNode, conn.toElevation, 0, conn.toPhaseTolerance,
-    conn.toOpeningHeight ?? spanWithin(H_span, toNode, H_opening), scratchTo);
+    conn.toOpeningHeight ?? conn.hydraulicDiameter, scratchTo);
   const rhoTo = compTo.rho;
   const fLiquidTo = compTo.fLiquid, fVaporTo = compTo.fVapor;
 
@@ -356,7 +432,7 @@ export function pathExchange(state: SimulationState, conn: FlowConnection): Path
   // plus the rise if the path is upside down, less the rise it would have to
   // lift the heavy fluid through if it is not.
   const heavyIsUpper = heavyIsFrom ? dz < 0 : dz > 0;
-  const H = H_opening * cosTheta + (heavyIsUpper ? 1 : -1) * Math.abs(dz);
+  const H = acrossBore + (heavyIsUpper ? 1 : -1) * rise;
   if (!(H > 0)) return null;        // nothing left after paying the lift
   const W = A / H;
 
@@ -392,7 +468,6 @@ export function pathExchange(state: SimulationState, conn: FlowConnection): Path
 
   // The connection's net volume flow, signed in the heavy fluid's direction
   // of travel (heavy end -> light end), at the density of what it carries
-  const w = conn.massFlowRate;
   const rhoDonor = w >= 0 ? rhoFrom : rhoTo;
   const qFromTo = w / rhoDonor;
   const qNet = heavyIsFrom ? qFromTo : -qFromTo;
@@ -402,13 +477,7 @@ export function pathExchange(state: SimulationState, conn: FlowConnection): Path
   const atBottom = layerFlows(0, H, kh, kl);
   const atTop = layerFlows(H, H, kh, kl);
   if (!(qNet > atBottom.Qh - atBottom.Ql) || !(qNet < atTop.Qh - atTop.Ql)) return null;
-  let lo = 0, hi = H;
-  for (let i = 0; i < 60; i++) {
-    const mid = 0.5 * (lo + hi);
-    const f = layerFlows(mid, H, kh, kl);
-    if (f.Qh - f.Ql < qNet) lo = mid; else hi = mid;
-  }
-  const f = layerFlows(0.5 * (lo + hi), H, kh, kl);
+  const f = layerFlows(neutralPlane(qNet, H, kh, kl), H, kh, kl);
   let x = Math.min(f.Qh, f.Ql);
   if (!(x > 0)) return null;
 
@@ -462,18 +531,6 @@ export function pathExchange(state: SimulationState, conn: FlowConnection): Path
     heavy: { conn, fromIsDonor: heavyIsFrom, massFlow: x * rhoH },
     light: { conn, fromIsDonor: !heavyIsFrom, massFlow: x * rhoL },
   };
-}
-
-/**
- * A span clipped to the node's own height. A node that declares no height has
- * no vertical profile to resolve a span against (drawZonesAt has nothing to
- * stratify), so there the span is the opening itself rather than a reach into
- * a node that cannot answer for it.
- */
-function spanWithin(span: number, node: FlowNode, opening: number): number {
-  const h = node.height;
-  if (!(h !== undefined && h > 0)) return opening;
-  return Math.min(span, h);
 }
 
 function hasContent(node: FlowNode): boolean {

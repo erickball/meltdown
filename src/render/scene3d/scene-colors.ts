@@ -370,12 +370,12 @@ export function partColors(model: Scene3DModel, plantState: PlantState, simState
       if (simState) warnMissing(`fuel:${src.componentId}`, `part ${part.id}: no fuel temperature for ${src.componentId}`);
       continue;
     }
-    if (fuelComp?.type === 'pool') {
+    if (fuelComp?.type === 'pool' && !(part.shape === 'solids' && part.fill)) {
       const c = poolRackColor(T);
       out.set(part.id, { r: c.r / 255, g: c.g / 255, b: c.b / 255, glow: incandescentIntensity(T) });
     } else {
       // Drawn as rods or pebbles, the fuel shows its cladding or graphite, not a dark block
-      const fill = part.shape === 'cylinder' ? part.fill : undefined;
+      const fill = part.shape === 'cylinder' ? part.fill : part.shape === 'solids' ? part.fill?.fill : undefined;
       const css = fill ? getFuelSurfaceColor(T, fill.kind === 'pebbles' ? 'pebbles' : 'rods') : getFuelColor(T);
       out.set(part.id, toPartColor(css, incandescentIntensity(T)));
     }

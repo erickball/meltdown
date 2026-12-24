@@ -52,7 +52,7 @@ import {
 import { designStress, designCodeFor, jointEfficiency, componentWall, hxShellWall, hxTubeWall, crossVesselInsulation, buildingWalls, buildingSpecOf, buildingBurstFace } from './wall-sizing';
 import { NBG_18, A3_3 } from './graphite';
 import { gammaShellShares, type GammaShell } from './gamma-deposition';
-import { DEFAULT_TRISO_DEFECT_FRACTION } from './triso';
+import { DEFAULT_TRISO_DEFECT_FRACTION, DEFAULT_TRISO_KERNEL } from './triso';
 import { saturationTemperature, saturationPressure } from './water-properties';
 import {
   saturationAtP,
@@ -1219,6 +1219,7 @@ export function createSimulationFromPlant(plantStateIn: PlantState): SimulationS
           // SiC and only failed particles release (triso.ts).
           ...(isPebbleBed ? {
             trisoDefectFraction: coreComp.trisoDefectFraction ?? DEFAULT_TRISO_DEFECT_FRACTION,
+            trisoKernel: coreComp.kernelMaterial ?? DEFAULT_TRISO_KERNEL,
             trisoDamage: 0,
           } : {}),
         };
@@ -3587,7 +3588,7 @@ export function corePebbleGeometry(component: PlantComponent) {
   const heavyMetalPerPebble = (vessel.heavyMetalPerPebble ?? 7) / 1000; // kg
   const activeHeight = vessel.activeFuelHeight ?? vessel.height ?? 4; // m
   const pebbleVolume = (Math.PI / 6) * Math.pow(pebbleDiameter, 3); // m³ each
-  // UO2 mass = HM * (270/238); TRISO kernel compound density ~10500 kg/m³
+  // UO2 mass = HM * (270/238), used for UCO too (~2% lighter); TRISO kernel compound density ~10500 kg/m³
   const fuelMassPerPebble = heavyMetalPerPebble * (270 / 238);
   const kernelVolumePerPebble = fuelMassPerPebble / 10500;
   const graphiteMassPerPebble =
@@ -6890,6 +6891,7 @@ function createPebbleSpillNodes(plantState: PlantState, state: SimulationState):
               volatile: 0,
               associatedCoolantNode: regionId,
               trisoDefectFraction: fuel.fissionProducts.trisoDefectFraction,
+              trisoKernel: fuel.fissionProducts.trisoKernel,
               trisoDamage: fuel.fissionProducts.trisoDamage ?? 0,
             },
           } : {}),

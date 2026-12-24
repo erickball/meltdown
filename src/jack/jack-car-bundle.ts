@@ -36,6 +36,8 @@ import {
   serializePlantDesign,
   mapAwareReplacer,
   mapAwareReviver,
+  labelTrisoKernels,
+  restoreDerivedState,
 } from '../simulation/serialization';
 
 export const CAR_BUNDLE_VERSION = 1;
@@ -516,6 +518,13 @@ export async function decodeCarBundle(base64: string): Promise<CarBundle> {
       `${SIM_STATE_VERSION}. Check out the build it names (${wire.build}) to reproduce it.`
     );
   }
+  // States from before the TRISO kernel was a choice, as deserializeSimulationState
+  labelTrisoKernels(wire.simState);
+  for (const snap of wire.history?.snapshots ?? []) labelTrisoKernels(snap.state);
+  // The reviver brings Maps back, but not typed arrays or infinities
+  const models = new Map();
+  restoreDerivedState(wire.simState, models);
+  for (const snap of wire.history?.snapshots ?? []) restoreDerivedState(snap.state, models);
   return {
     version: wire.version,
     simStateVersion: wire.simStateVersion,

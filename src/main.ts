@@ -61,7 +61,7 @@ import {
   terrainHeightAt,
 } from './simulation';
 import { DECAY_HEAT_GROUPS } from './simulation/operators/neutronics';
-import { DEFAULT_TRISO_DEFECT_FRACTION } from './simulation/triso';
+import { DEFAULT_TRISO_DEFECT_FRACTION, DEFAULT_TRISO_KERNEL } from './simulation/triso';
 import { DEFAULT_AMBIENT_K, DEFAULT_AMBIENT_RH } from './simulation/factory';
 import {
   getStock, componentsRemaining, pipeMetersRemaining, storedTypeForPaletteKey,
@@ -2264,6 +2264,7 @@ function init() {
       pebbleCount: barrel.pebbleCount ?? 400000,
       heavyMetalPerPebble: barrel.heavyMetalPerPebble ?? 7,
       trisoDefectFraction: barrel.trisoDefectFraction ?? DEFAULT_TRISO_DEFECT_FRACTION,
+      kernelMaterial: barrel.kernelMaterial ?? DEFAULT_TRISO_KERNEL,
       reflectorThickness: barrel.reflectorThickness ?? 0.8,
       enrichmentPct: (barrel.enrichment ?? 0.05) * 100,
       fuelMaterial: barrel.fuelMaterial ?? 'UO2',
@@ -3121,7 +3122,11 @@ function init() {
   function restoreSimStateIfPresent(data: Record<string, unknown>): void {
     if (!data.simState) return;
     try {
-      const restored = deserializeSimulationState(data.simState as Record<string, unknown>);
+      const losses: string[] = [];
+      const restored = deserializeSimulationState(data.simState as Record<string, unknown>, message => {
+        console.error(`[Load] ${message}`);
+        losses.push(message);
+      });
       setMode('simulation');
       if (currentMode !== 'simulation') {
         // career mode vetoed the switch (e.g. not built yet)
@@ -3137,6 +3142,7 @@ function init() {
       // display, debug pane, etc. against the restored state explicitly
       refreshDisplayAfterRestore();
       showNotification(`Simulation restored at t=${restored.time.toFixed(0)} s (paused)`, 'info');
+      for (const message of losses) showNotification(message, 'warning', 20000);
     } catch (e) {
       console.error('[Load] Failed to restore simulation state:', e);
       showNotification(`Design loaded, but restoring the running simulation failed: ${String(e)}`, 'error');

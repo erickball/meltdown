@@ -339,7 +339,7 @@ add('cb-1', {
   nqa1: true, containedBy: 'rv-1',
   // Xe-100 pebble: 60 mm graphite sphere, ~7 g heavy metal, 15.5% enriched
   fuelForm: 'pebbles', pebbleDiameter: 60, pebbleCount: 220000,
-  heavyMetalPerPebble: 7, enrichment: 0.155,
+  heavyMetalPerPebble: 7, kernelMaterial: 'UCO', enrichment: 0.155,
   reflectorThickness: 1.0, thermalPower: THERMAL_POWER,
   initialNcg: HE,
 });
