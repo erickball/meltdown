@@ -262,9 +262,13 @@ export function getFluidColor(fluid: Fluid): string {
     const vaporColor = getSaturatedVaporColor(T_sat);
     // Default to 50% quality if undefined
     const quality = fluid.quality ?? 0.5;
-    let blended = lerpRGB(liquidColor, vaporColor, quality);
+    // Each phase by the share of the SPACE it fills, as the speckled drawings
+    // show it (getTwoPhaseColors): at condenser pressure, steam filling a
+    // quarter of a pipe is a hundred-thousandth of the mass in it.
+    const space = massQualityToVolumeFraction(quality, fluid.pressure, fluid);
+    let gasColor = vaporColor;
 
-    // If NCG is present, blend with NCG color based on partial pressure fraction
+    // If NCG is present it shares that space with the steam, by partial pressure.
     // This prevents abrupt color changes when steam transitions to two-phase
     if (ncgMoles > 0 && fluid.ncg && ncgGasVolume(fluid) > 0) {
       const P_ncg = ncgMoles * R_GAS * T / ncgGasVolume(fluid);
@@ -279,16 +283,16 @@ export function getFluidColor(fluid: Fluid): string {
 
       if (ncgFraction > 0.001) {
         const ncgColor = getNcgColor(fluid.ncg, T);
-        blended = lerpRGB(blended, ncgColor, ncgFraction);
+        gasColor = lerpRGB(vaporColor, ncgColor, ncgFraction);
         if (debugFluidColor && debugFluidColorCount < 25) {
-          console.log(`  -> blending with ncgColor: r=${ncgColor.r}, g=${ncgColor.g}, b=${ncgColor.b}, result: r=${blended.r.toFixed(0)}, g=${blended.g.toFixed(0)}, b=${blended.b.toFixed(0)}`);
+          console.log(`  -> blending with ncgColor: r=${ncgColor.r}, g=${ncgColor.g}, b=${ncgColor.b}, gas space: r=${gasColor.r.toFixed(0)}, g=${gasColor.g.toFixed(0)}, b=${gasColor.b.toFixed(0)}`);
         }
       }
     } else if (debugFluidColor && ncgMoles > 0 && debugFluidColorCount++ < 20) {
       console.log(`[getFluidColor] TWO-PHASE (no blend): ncgMoles=${ncgMoles.toFixed(1)}, vol=${fluid.volume}, hasNcg=${!!fluid.ncg}`);
     }
 
-    return rgbToString(blended, 1.0);  // Use same opacity as vapor for consistency
+    return rgbToString(lerpRGB(liquidColor, gasColor, space), 1.0);  // Use same opacity as vapor for consistency
   }
 
   // Handle vapor explicitly - always use steam colors regardless of temperature

@@ -15,7 +15,7 @@
       "id": "ic-1", "type": "condenser", "label": "Isolation Condenser",
       "position": {"x": 60, "y": 60}, "rotation": 0, "elevation": 12,
       "width": 4, "height": 3, "pressureRating": 50, "heatRejection": 0, "fillLevel": 0.15,
-      "coolingWaterTemp": 293, "coolingWaterFlow": 2000, "coolingCapacity": 40000000, "tubeCount": 1500,
+      "coolingWaterTemp": 293, "coolingWaterFlow": 2000, "coolingCapacity": 10000000, "tubeCount": 1500,
       "ports": [
         {"id": "ic-1-inlet", "position": {"x": -2, "y": -1.5}, "direction": "in"},
         {"id": "ic-1-bottom", "position": {"x": 0, "y": 1.5}, "direction": "out"}

@@ -19,7 +19,7 @@ import { PlantState, turbineExtractionSlots, extractionSlotField } from '../src/
 // updateComponent) covers. Cores, controllers and switchyards go through
 // their own paths or need plant context, so they are not built here.
 const TYPES = [
-  'tank', 'pressurizer', 'pipe', 'valve', 'check-valve', 'relief-valve',
+  'tank', 'pressurizer', 'separator', 'pipe', 'valve', 'check-valve', 'relief-valve',
   'porv', 'pump', 'heat-exchanger', 'condenser', 'turbine-generator',
   'turbine-driven-pump', 'pool', 'building',
   'bus', 'transformer', 'breaker', 'diesel-generator', 'battery',
@@ -111,6 +111,8 @@ function perturbedProps(defKey: string): Record<string, any> {
   }
   // Bundle count is rounded to an integer by the write path
   if (props.bundleCount !== undefined) props.bundleCount = 2;
+  // ...and so are a separator's barrels
+  if (props.barrelDiameter !== undefined) props.units = 80;
   return props;
 }
 

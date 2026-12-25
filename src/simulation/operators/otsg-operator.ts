@@ -56,7 +56,7 @@ import {
 } from '../otsg';
 import { nodeHeatCapacity, priceDrawAt, vaporPropsFor, naturalConvectionCoeff, type VaporFluidProps } from './rate-operators';
 import { pathExchange } from './exchange-flow';
-import { drawCompositionAt, shellDrawTemperature } from './connection-hydraulics';
+import { type DrawComposition, drawCompositionAt, shellDrawTemperature } from './connection-hydraulics';
 import { solveMixtureState } from '../mixture-properties';
 
 // Tube-side film coefficients live in otsg.ts so the factory's design-point
@@ -158,6 +158,8 @@ interface NodeStream {
   w: number;
   /** true for the connection's own net flow, false for an exchange leg */
   net: boolean;
+  /** An exchange leg's own composition (ExchangeLeg.draw) */
+  draw?: DrawComposition;
 }
 
 /** Everything flowing through `id`'s openings: each connection's net flow,
@@ -172,7 +174,7 @@ function nodeStreams(state: SimulationState, id: string): NodeStream[] {
     const ex = pathExchange(state, conn);
     if (ex) {
       for (const leg of [ex.heavy, ex.light]) {
-        out.push({ conn, isTo, w: leg.fromIsDonor === isTo ? leg.massFlow : -leg.massFlow, net: false });
+        out.push({ conn, isTo, w: leg.fromIsDonor === isTo ? leg.massFlow : -leg.massFlow, net: false, draw: leg.draw });
       }
     }
   }
@@ -276,7 +278,7 @@ export function classifyOtsgFlows(
     // either way - so the feed end's standing enthalpy is read whether or not
     // anything is flowing.
     const arriving = w > 0 || (atFeedEnd && st.net)
-      ? priceDrawAt(other, conn, isTo, Math.abs(w))
+      ? priceDrawAt(other, conn, isTo, Math.abs(w), st.draw)
       : undefined;
     if (atFeedEnd && st.net && arriving && arriving.waterShare > 0) {
       const wSub = subcooledShare(arriving.h);
@@ -349,7 +351,7 @@ export function classifyOtsgFlows(
       // Only the LIQUID share needs booking - the boiling and superheat
       // masses are derived from the totals - and it is the elevation's to
       // answer: water leaving at 5 m came out of whatever section holds 5 m.
-      const compOut = drawCompositionAt(node, elevHere, -w, tolHere, openHere, undefined, false);
+      const compOut = st.draw ?? drawCompositionAt(node, elevHere, -w, tolHere, openHere, undefined, false);
       const liq = -w * compOut.wLiquid;
       WLiquidOut += liq;
       // The enthalpy that water leaves the economizer with: its state at

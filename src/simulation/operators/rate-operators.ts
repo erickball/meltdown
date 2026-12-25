@@ -59,7 +59,6 @@ import {
   waterVaporParticipant,
 } from '../graphite';
 import {
-  calculateSeparation,
   calculateLiquidLevelWithObstructions,
   findCheckValveForConnection,
   computeConnectionHydraulics,
@@ -84,10 +83,7 @@ import { exchangeLegs } from './exchange-flow';
 // semi-implicit PressureSolver). Re-export the utilities that other modules
 // historically imported from here.
 export {
-  calculateSeparation,
-  setSeparationDebug,
   calculateLiquidLevelWithObstructions,
-  calculateVolumeAtElevation,
   findCheckValveForConnection,
 } from './connection-hydraulics';
 
@@ -2269,10 +2265,10 @@ export class FlowRateOperator implements RateOperator {
       const toNode = state.flowNodes.get(c.toNodeId)!;
       if (leg.fromIsDonor) {
         this.transportDraw(rates, state, fromNode, c.fromNodeId, c.toNodeId,
-          c, true, leg.massFlow);
+          c, true, leg.massFlow, leg.draw);
       } else {
         this.transportDraw(rates, state, toNode, c.toNodeId, c.fromNodeId,
-          c, false, leg.massFlow);
+          c, false, leg.massFlow, leg.draw);
       }
     }
 
@@ -2315,8 +2311,10 @@ export class FlowRateOperator implements RateOperator {
     rates: StateRates, state: SimulationState,
     upstreamNode: FlowNode, upstreamId: string, downstreamId: string,
     conn: FlowConnection, fromEnd: boolean, absMassFlow: number,
+    /** What the stream is made of, for an exchange leg (which is sized by it). */
+    draw?: DrawComposition,
   ): { flowPhase: 'liquid' | 'vapor' | 'mixture'; energyFlow: number; h_up: number } {
-    const priced = this.priceDraw(upstreamNode, conn, fromEnd, absMassFlow);
+    const priced = this.priceDraw(upstreamNode, conn, fromEnd, absMassFlow, draw);
     const { flowPhase, waterShare, steamShare, waterEnthalpyFlux, h_up, gasMassInSpace, TGas } = priced;
     const upNcg = upstreamNode.fluid.ncg;
 
@@ -2420,12 +2418,14 @@ export class FlowRateOperator implements RateOperator {
     conn: FlowConnection,
     fromEnd: boolean,
     absMassFlow: number,
+    /** What the draw is made of, when it is already known (an exchange leg). */
+    draw?: DrawComposition,
   ): { flowPhase: 'liquid' | 'vapor' | 'mixture'; waterShare: number; steamShare: number;
        waterEnthalpyFlux: number; h_up: number; gasMassInSpace: number; TGas: number } {
     // Determine what phase is actually flowing based on connection elevation
     // For two-phase nodes, we need to use phase-specific enthalpy
     // Pass mass flow rate so separation calculation can account for turbulence
-    const comp = drawAtEnd(upstreamNode, conn, fromEnd, absMassFlow, this.drawScratch, false);
+    const comp = draw ?? drawAtEnd(upstreamNode, conn, fromEnd, absMassFlow, this.drawScratch, false);
     const flowPhase = comp.phase;
 
     // A flow larger than its zone can feed has already come back with the
@@ -2513,8 +2513,9 @@ const drawPricer = new FlowRateOperator();
  */
 export function priceDrawAt(
   donor: FlowNode, conn: FlowConnection, fromEnd: boolean, absMassFlow: number,
+  draw?: DrawComposition,
 ): { waterShare: number; h: number } {
-  const p = drawPricer.priceDraw(donor, conn, fromEnd, absMassFlow);
+  const p = drawPricer.priceDraw(donor, conn, fromEnd, absMassFlow, draw);
   return { waterShare: p.waterShare, h: p.h_up };
 }
 
@@ -2998,24 +2999,6 @@ export class FluidStateConstraintOperator implements ConstraintOperator {
       // steam in a gas loop lower still.
       if (!isFinite(flowNode.fluid.pressure) || flowNode.fluid.pressure < Water.modelMinPressure() || flowNode.fluid.pressure > 50e6) {
         console.warn(`[FluidState] Invalid pressure in ${nodeId}: ${flowNode.fluid.pressure}Pa, mass=${flowNode.fluid.mass.toFixed(1)}kg, vol=${flowNode.volume.toFixed(3)}m³, ρ=${(flowNode.fluid.mass/flowNode.volume).toFixed(1)}kg/m³`);
-      }
-    }
-
-    // Calculate phase separation for all two-phase nodes
-    // This must be done after phase is determined, and needs flow connection data
-    const nodeMassFlows = new Map<string, number>();
-    for (const conn of newState.flowConnections) {
-      const absFlow = Math.abs(conn.massFlowRate);
-      nodeMassFlows.set(conn.fromNodeId, (nodeMassFlows.get(conn.fromNodeId) ?? 0) + absFlow);
-      nodeMassFlows.set(conn.toNodeId, (nodeMassFlows.get(conn.toNodeId) ?? 0) + absFlow);
-    }
-
-    for (const [nodeId, flowNode] of newState.flowNodes) {
-      if (flowNode.fluid.phase === 'two-phase') {
-        const totalFlow = nodeMassFlows.get(nodeId) ?? 0;
-        flowNode.separation = calculateSeparation(flowNode, totalFlow);
-      } else {
-        flowNode.separation = undefined;  // Only meaningful for two-phase
       }
     }
 

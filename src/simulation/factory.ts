@@ -64,11 +64,12 @@ import {
 import { tubeSinglePhaseFilm } from './operators/otsg-operator';
 import { waterThermalConductivity } from './steam-transport';
 import * as Water from './water-properties';
+import { separatorFlowArea, separatorOpening, separatorPortKind, separatorVolume } from '../separator-geometry';
 import { PlantState, PlantComponent, Connection, AmbientSettings, ReactorVesselComponent, CoreBarrelComponent, RadiantSurface,
   PumpComponent, ValveComponent, pumpMotorElevation, pumpVisualHeight, valveVisualHeight } from '../types';
 import { describeControllerSignal } from './operators/control-system';
 import { reactorVolumes, barrelHeightFromGaps } from '../reactor-geometry';
-import { hxBundleCount, hxTubeNodeId, hxTubeMetalId, hxBundleIndexFromPortId,
+import { hxIsVertical, hxBundleCount, hxTubeNodeId, hxTubeMetalId, hxBundleIndexFromPortId,
   hxTubeLength, hxTubeInnerDiameter, helicalTubeBank, tubeBankMinFlowArea,
   hxTubeVolumes, hxShellDiameter, hxBundleHeight, hxShellSideVolume, hxMigrateTubeCount,
   tubeBankRowLossCoefficient } from './hx-bundles';
@@ -958,7 +959,7 @@ export function createSimulationFromPlant(plantStateIn: PlantState): SimulationS
       ? plantState.components.get(component.coreBarrelId) as CoreBarrelComponent | undefined
       : undefined;
     const flowNodes = rooms
-      .map(room => createFlowNodeFromComponent(component, room, barrel))
+      .map(room => createFlowNodeFromComponent(component, room, barrel, tankContents(component, plantState)))
       .filter((n): n is FlowNode => n !== null);
     for (const flowNode of flowNodes) {
       flowNode.position = { x: component.position.x, y: component.position.y };
@@ -2547,21 +2548,55 @@ function containerNodeIdFor(
  * `coreBarrel` is for reactor vessels: the barrel standing in this one, which
  * is what the vessel's own node does not contain.
  */
+/**
+ * What stands inside a tank and takes up room there: heat exchangers and
+ * separator banks, with heights above the tank's floor. A tank that states
+ * its own volume has already said what room there is.
+ */
+function tankContents(tank: PlantComponent, plantState: PlantState): NonNullable<FlowNode['internalObstructions']> {
+  if (tank.type !== 'tank' || (tank as { volume?: number }).volume !== undefined) return [];
+  const out: NonNullable<FlowNode['internalObstructions']> = [];
+  for (const c of plantState.components.values()) {
+    if (c.containedBy !== tank.id) continue;
+    let height: number, area: number;
+    if (c.type === 'heatExchanger') {
+      const wall = hxShellWall(c);
+      const D = wall.innerDiameter + 2 * wall.thickness;
+      if (hxIsVertical(c)) { height = c.height; area = Math.PI * D * D / 4; }
+      else { height = D; area = Math.PI * D / 4 * wall.length; }   // lying down: its volume, spread over its height
+    } else if (c.type === 'separator') {
+      const D = c.barrelDiameter + 2 * (componentWall(c, c.pressureRating)?.thickness ?? 0);
+      height = c.height; area = c.units * Math.PI * D * D / 4;
+    } else continue;
+    const base = (c.elevation ?? 0) - (tank.elevation ?? 0);
+    const bottom = Math.max(0, base), top = Math.min(tank.height, base + height);
+    if (top > bottom) out.push({ bottomElevation: bottom, topElevation: top, crossSectionalArea: area });
+  }
+  return out;
+}
+
 function createFlowNodeFromComponent(
   component: PlantComponent,
   room?: BuildingRoom,
-  coreBarrel?: CoreBarrelComponent
+  coreBarrel?: CoreBarrelComponent,
+  contents: NonNullable<FlowNode['internalObstructions']> = []
 ): FlowNode | null {
   const elevation = absoluteBase(component);
 
   switch (component.type) {
+    case 'separator':
     case 'tank': {
+      const separator = component.type === 'separator' ? component : undefined;
       const tank = component as any;
       // Use stored volume if available (e.g., for reactor vessel regions),
       // otherwise calculate from dimensions (cylindrical approximation)
-      const volume = tank.volume !== undefined
+      const volume = separator ? separatorVolume(separator) : tank.volume !== undefined
         ? tank.volume
-        : Math.PI * Math.pow(tank.width / 2, 2) * tank.height;
+        : Math.PI * Math.pow(tank.width / 2, 2) * tank.height
+          - contents.reduce((v, o) => v + o.crossSectionalArea * (o.topElevation - o.bottomElevation), 0);
+      if (!(volume > 0)) {
+        throw new Error(`[Factory] '${component.id}': what stands inside it takes up more room than it has.`);
+      }
 
       // Use fillLevel to determine the liquid/vapor split
       // fillLevel is 0-1, default to 1.0 (full) if not specified
@@ -2613,10 +2648,17 @@ function createFlowNodeFromComponent(
         label: component.label || 'Tank',
         fluid,
         volume,
-        hydraulicDiameter: Math.min(tank.width, tank.height),
-        flowArea: tank.width * (tank.width || 1),
+        hydraulicDiameter: separator?.barrelDiameter ?? Math.min(tank.width, tank.height),
+        flowArea: separator ? separatorFlowArea(separator) : tank.width * (tank.width || 1),
         height: tank.height,
         elevation,
+        ...(contents.length > 0 ? { internalObstructions: contents } : {}),
+        ...(separator ? {
+          swirl: {
+            units: separator.units, diameter: separator.barrelDiameter,
+            vaneTangent: Math.tan(separator.vaneAngle * Math.PI / 180), speed: 0,
+          },
+        } : {}),
         // Immersion heaters (e.g. pressurizer): capacity bounds any
         // heater-power controller actuator targeting this node
         heaterCapacity: tank.heaterCapacity,
@@ -5149,8 +5191,17 @@ function createFlowConnectionFromPlantConnection(
     component: PlantComponent | undefined,
     stated: number | undefined,
   ): number | undefined => (component?.type === 'pipe' ? 0 : stated);
-  const localFrom = localElevationOf(fromComponent, connection.fromElevation);
-  const localTo = localElevationOf(toComponent, connection.toElevation);
+  // A separator's ports open onto parts of its cross-section (the film on the
+  // wall, the steam core), not onto heights the connection could state
+  const separatorEnd = (component: PlantComponent | undefined, portId: string) =>
+    component?.type === 'separator'
+      ? { s: component, port: separatorPortKind(component.id, portId),
+        ...separatorOpening(component, separatorPortKind(component.id, portId)) }
+      : undefined;
+  const fromSep = separatorEnd(fromComponent, connection.fromPortId);
+  const toSep = separatorEnd(toComponent, connection.toPortId);
+  const localFrom = fromSep?.elevation ?? localElevationOf(fromComponent, connection.fromElevation);
+  const localTo = toSep?.elevation ?? localElevationOf(toComponent, connection.toElevation);
   const pointOf = (
     component: PlantComponent | undefined,
     nodeId: string,
@@ -5178,7 +5229,10 @@ function createFlowConnectionFromPlantConnection(
   const elevationChange = toPoint - fromPoint;
 
   // Use flow area from plant connection if provided, otherwise estimate from components
-  let flowArea = connection.flowArea ?? 0.1; // Use plant connection's flowArea if set
+  // (a line off a separator is as wide as the part of the barrels it opens onto)
+  const separatorArea = [fromSep, toSep].filter(e => e !== undefined)
+    .map(e => separatorFlowArea(e.s) * e.share);
+  let flowArea = connection.flowArea ?? (separatorArea.length > 0 ? Math.min(...separatorArea) : 0.1);
   // The bore the area implies, taking the section round. A connection that
   // states an area has stated its bore with it, and the two have to agree:
   // this used to be a flat 0.3 m for every line not touching a pipe, so a
@@ -5270,6 +5324,13 @@ function createFlowConnectionFromPlantConnection(
     }
   }
 
+  // The vanes and the pick-off ring are charged on the line into the
+  // separator, on that line's own area
+  let resistanceCoeff = connection.resistanceCoeff ?? 5;
+  for (const e of [fromSep, toSep]) {
+    if (e?.port === 'inlet') resistanceCoeff += e.s.lossCoefficient * (flowArea / separatorFlowArea(e.s)) ** 2;
+  }
+
   return {
     id: `flow-${connection.fromComponentId}-${connection.toComponentId}`,
     fromNodeId,
@@ -5280,10 +5341,10 @@ function createFlowConnectionFromPlantConnection(
     elevation: elevationChange,
     fromElevation: connFromElevation,
     toElevation: connToElevation,
-    fromPhaseTolerance,
-    toPhaseTolerance,
-    fromOpeningHeight: connection.fromOpeningHeight,
-    toOpeningHeight: connection.toOpeningHeight,
+    fromPhaseTolerance: fromSep?.tolerance ?? fromPhaseTolerance,
+    toPhaseTolerance: toSep?.tolerance ?? toPhaseTolerance,
+    fromOpeningHeight: fromSep?.openingHeight ?? connection.fromOpeningHeight,
+    toOpeningHeight: toSep?.openingHeight ?? connection.toOpeningHeight,
     // FORM-loss coefficient: user-specifiable per connection (loop hydraulics
     // are a real design lever - the default 5 costs a PWR primary loop ~30%
     // of its rated flow), default 5.
@@ -5296,7 +5357,7 @@ function createFlowConnectionFromPlantConnection(
     // at 5 deliberately - every preset's hydraulics were tuned against it,
     // and the geometric friction a plant pipe adds on top (f*L/D is ~0.06 for
     // a 2 m run of 0.7 m bore) is far too small to replace it.
-    resistanceCoeff: connection.resistanceCoeff ?? 5,
+    resistanceCoeff,
     // Wall roughness, where the connection says. Unset leaves the default
     // (commercial steel pipe) to connectionFrictionPassages.
     ...((connection as any).roughness !== undefined
@@ -6128,6 +6189,14 @@ function createWallThermalNodes(plantState: PlantState, state: SimulationState):
         thickness = wallOf(id, component)?.thickness ?? 0;
         if (policy === 'thick' && thickness <= thickMin) continue;
         area = Math.PI * comp.diameter * comp.length;
+        break;
+      }
+      case 'separator': {
+        if (policy === 'rpv-bui') continue;
+        thickness = wallOf(id, component)?.thickness ?? 0;
+        if (policy === 'thick' && thickness <= thickMin) continue;
+        faceDiameter = component.barrelDiameter;
+        area = component.units * Math.PI * component.barrelDiameter * component.height;
         break;
       }
       case 'pump':
@@ -7851,7 +7920,7 @@ function initializeBurstStates(
           wallThickness: wall.thickness,
           wallInnerDiameter: wall.innerDiameter,
           wallLength: wall.length,
-          wallIsVertical: component.type === 'tank' || component.type === 'vessel' ||
+          wallIsVertical: component.type === 'tank' || component.type === 'separator' || component.type === 'vessel' ||
             component.type === 'reactorVessel' || component.type === 'coreBarrel',
         } : {}),
       };

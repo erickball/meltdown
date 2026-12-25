@@ -16,7 +16,7 @@ import { test, assert, assertBetween, report, buildSim, run } from './lib/sim-ha
 import { saturationPressure, surfaceTension } from '../src/simulation/water-properties';
 import { applyScriptedBurst } from '../src/simulation/operators/burst-operator';
 import { pathExchange, neutralPlane } from '../src/simulation/operators/exchange-flow';
-import { drawCompositionAt } from '../src/simulation/operators/connection-hydraulics';
+import { drawAtEnd, drawCompositionAt } from '../src/simulation/operators/connection-hydraulics';
 import type { PlantComponent, Connection } from '../src/types';
 
 const T_WATER = 300;
@@ -286,6 +286,107 @@ test('The early rule-out never cuts a trade short of the net flow that ends it',
     console.log(`  net flow ${dir > 0 ? 'out' : 'in'}: the trade ends at ${lo.toFixed(4)} kg/s, the law says ${law.toFixed(4)}`);
     // Capillary retention takes ~0.01% off a 40 cm tear
     assertBetween(lo / law, 0.999, 1.00001, 'where the trade ends, against the law');
+  }
+});
+
+// The tank torn right at its water line: water across the bottom part of the
+// opening, air above it, air outside.
+function tornAtSurface(wetShare: number) {
+  const { sim, conn } = torn();
+  const tnk = sim.state.flowNodes.get('tnk')!;
+  conn.fromPhaseTolerance = 0;                // a flat surface, no slosh band
+  let lo = 0, hi = 16;                        // raise the hole until that much of it is wet
+  for (let i = 0; i < 60; i++) {
+    conn.fromElevation = 0.5 * (lo + hi);
+    const wet = drawCompositionAt(tnk, conn.fromElevation, 0, 0, TEAR_H).fLiquid;
+    if (wet > wetShare) lo = conn.fromElevation; else hi = conn.fromElevation;
+  }
+  conn.massFlowRate = 0;
+  return { sim, conn, tnk, bld: sim.state.flowNodes.get('bld')! };
+}
+
+/** The same opening cut into thin strips: net flow, and each way's, at a
+ *  given pressure difference across its bottom edge. */
+function strips(c: number, wet: number, rhoW: number, rhoAir: number, rhoOut: number, Cd: number) {
+  const n = 20000, dz = TEAR_H / n, W = TEAR_A / TEAR_H;
+  let d = c, out = 0, water = 0, back = 0;
+  for (let i = 0; i < n; i++) {
+    const inWater = (i + 0.5) / n < wet, rho = inWater ? rhoW : rhoAir;
+    const mid = d - 9.81 * (rho - rhoOut) * dz / 2;
+    if (mid > 0) { const q = Cd * W * dz * Math.sqrt(2 * mid / rho); out += q; if (inWater) water += q; }
+    else back += Cd * W * dz * Math.sqrt(-2 * mid / rhoOut);
+    d -= 9.81 * (rho - rhoOut) * dz;
+  }
+  return { out, water, back };
+}
+
+test('An opening the surface cuts across spills water off the bottom, not a blend', () => {
+  for (const wetShare of [0.15, 0.5, 0.85]) {
+    const { sim, conn, tnk, bld } = tornAtSurface(wetShare);
+    conn.length = 1e-6;                       // a bare hole: no share of the Wallis duct limit
+    const ex = pathExchange(sim.state, conn)!;
+    assert(ex !== null, 'a half-covered hole should spill');
+    const zone = (e: number) => drawCompositionAt(tnk, e, 0, 0, 0.001).rho;
+    const rhoW = zone(1), rhoAir = zone(15.5);
+    const rhoOut = drawCompositionAt(bld, conn.toElevation, 0, conn.toPhaseTolerance, TEAR_H).rho;
+    const Cd = conn.breakDischargeCoeff!;
+    let lo = -1e4, hi = 1e4;
+    for (let i = 0; i < 80; i++) {
+      const c = 0.5 * (lo + hi), q = strips(c, wetShare, rhoW, rhoAir, rhoOut, Cd);
+      if (q.out < q.back) lo = c; else hi = c;
+    }
+    const brute = strips(hi, wetShare, rhoW, rhoAir, rhoOut, Cd);
+    const spill = ex.heavy.massFlow * ex.heavy.draw.wLiquid;
+    console.log(`  ${(wetShare * 100).toFixed(0)}% wet: ${spill.toFixed(1)} kg/s of water over the edge ` +
+      `(strip by strip ${(brute.water * rhoW).toFixed(1)}), stream at ${ex.heavy.draw.rho.toFixed(0)} kg/m3`);
+    assertBetween(spill / (brute.water * rhoW), 0.99, 1.01, 'water spilled, against the strip sum');
+    assertBetween(ex.volumeFlow / brute.back, 0.99, 1.01, 'air returning, against the strip sum');
+    assertBetween(ex.heavy.draw.rho * brute.out / (brute.water * rhoW + (brute.out - brute.water) * rhoAir),
+      0.99, 1.01, 'density of what leaves, against the strip sum');
+  }
+});
+
+test('What each leg is billed as fills exactly the volume it was sized at', () => {
+  // The legs were once sized on the opening and priced by a draw that reached
+  // past it: at the brim of a pool 0.3 m3/s of trade was billed as 25 m3/s of air.
+  for (const wetShare of [0.05, 0.3, 0.6, 0.95]) {
+    const { sim, conn } = tornAtSurface(wetShare);
+    conn.fromPhaseTolerance = undefined;      // with the slosh band, so there is a froth layer too
+    for (const w of [0, 0.05, -0.05, 2]) {
+      conn.massFlowRate = w;
+      const ex = pathExchange(sim.state, conn);
+      if (!ex) continue;
+      for (const leg of [ex.heavy, ex.light]) {
+        const d = leg.draw;
+        assertBetween(leg.massFlow / d.rho / ex.volumeFlow, 1 - 1e-9, 1 + 1e-9, 'leg volume over traded volume');
+        assertBetween(d.wLiquid + d.wMixture + d.wVapor, 1 - 1e-9, 1 + 1e-9, 'mass shares');
+        assertBetween(d.fLiquid + d.fMixture + d.fVapor, 1 - 1e-9, 1 + 1e-9, 'volume shares');
+      }
+    }
+  }
+});
+
+test('Over a layered opening the early rule-out does not cut the trade short either', () => {
+  for (const wetShare of [0.15, 0.85]) for (const dir of [1, -1]) {
+    const { sim, conn, tnk, bld } = tornAtSurface(wetShare);
+    const rhoW = drawCompositionAt(tnk, 1, 0, 0, 0.001).rho, rhoAir = drawCompositionAt(tnk, 15.5, 0, 0, 0.001).rho;
+    const rhoOut = drawCompositionAt(bld, conn.toElevation, 0, conn.toPhaseTolerance, TEAR_H).rho;
+    // The trade ends where the last strip stops running the other way
+    const drop = 9.81 * (rhoW - rhoOut) * wetShare * TEAR_H + 9.81 * (rhoAir - rhoOut) * (1 - wetShare) * TEAR_H;
+    const q = strips(dir > 0 ? Math.max(drop, 9.81 * (rhoW - rhoOut) * wetShare * TEAR_H) : 0,
+      wetShare, rhoW, rhoAir, rhoOut, conn.breakDischargeCoeff!);
+    const limit = dir > 0 ? q.out : q.back;
+    // Just inside it, whatever mass flow that volume is at the draw's own density
+    let lo = 0, hi = 1e4;
+    for (let i = 0; i < 100; i++) {
+      const w = 0.5 * (lo + hi);
+      const rho = drawAtEnd(dir > 0 ? tnk : bld, conn, dir > 0, w).rho;
+      if (w / rho < 0.97 * limit) lo = w; else hi = w;
+    }
+    conn.massFlowRate = dir * lo;
+    console.log(`  ${(wetShare * 100).toFixed(0)}% wet, net ${dir > 0 ? 'out' : 'in'} ${lo.toFixed(2)} kg/s (97% of the limit): ` +
+      `${pathExchange(sim.state, conn) ? 'still trades' : 'NO TRADE'}`);
+    assert(pathExchange(sim.state, conn) !== null, 'the trade was cut short of its own limit');
   }
 });
 

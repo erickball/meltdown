@@ -1002,11 +1002,14 @@ interface PartRecord {
 }
 
 interface LevelUniforms { uLevelY: { value: number }; uLiquid: { value: THREE.Color };
+  /** Steam carried down into the liquid: what it is then a mixture of (none: clear). */
+  uLiquidSpeck: { value: THREE.Vector4[] }; uLiquidSpecks: { value: number };
   /** Froth from the liquid's top up to here, and what it is a mixture of. */
   uFrothY: { value: number }; uFroth: { value: THREE.Color }; uFrothSpeck: { value: THREE.Vector4[] }; uFrothSpecks: { value: number } }
 
 function levelUniforms(): LevelUniforms {
-  return { uLevelY: { value: NO_LEVEL }, uLiquid: { value: new THREE.Color() }, uFrothY: { value: NO_LEVEL }, uFroth: { value: new THREE.Color() },
+  return { uLevelY: { value: NO_LEVEL }, uLiquid: { value: new THREE.Color() },
+    uLiquidSpeck: { value: Array.from({ length: MAX_SPECKS }, () => new THREE.Vector4()) }, uLiquidSpecks: { value: 0 }, uFrothY: { value: NO_LEVEL }, uFroth: { value: new THREE.Color() },
     uFrothSpeck: { value: Array.from({ length: MAX_SPECKS }, () => new THREE.Vector4()) }, uFrothSpecks: { value: 0 } };
 }
 
@@ -1020,12 +1023,14 @@ const mixGlsl = (list: string, count: string, plain: string) => `
 
 /** What stands at a height in a shell showing a level: liquid, froth on it, else what is above them. */
 const LEVEL_GLSL = `
-uniform float uLevelY; uniform vec3 uLiquid;
+uniform float uLevelY; uniform vec3 uLiquid; uniform vec4 uLiquidSpeck[${MAX_SPECKS}]; uniform int uLiquidSpecks;
 uniform float uFrothY; uniform vec3 uFroth; uniform vec4 uFrothSpeck[${MAX_SPECKS}]; uniform int uFrothSpecks;
 vec3 frothColor(vec3 world) {${mixGlsl('uFrothSpeck', 'uFrothSpecks', 'uFroth')}
 }
+vec3 liquidColor(vec3 world) {${mixGlsl('uLiquidSpeck', 'uLiquidSpecks', 'uLiquid')}
+}
 vec3 leveled(vec3 above, vec3 world) {
-  return world.y < uLevelY ? uLiquid : world.y < uFrothY ? frothColor(world) : above;
+  return world.y < uLevelY ? liquidColor(world) : world.y < uFrothY ? frothColor(world) : above;
 }
 `;
 
@@ -1192,6 +1197,7 @@ interface BundleUniforms {
   uGapSpeck: { value: THREE.Vector4[] };
   uGapSpecks: { value: number };
   uLevelY: LevelUniforms['uLevelY']; uLiquid: LevelUniforms['uLiquid'];
+  uLiquidSpeck: LevelUniforms['uLiquidSpeck']; uLiquidSpecks: LevelUniforms['uLiquidSpecks'];
   uFrothY: LevelUniforms['uFrothY']; uFroth: LevelUniforms['uFroth']; uFrothSpeck: LevelUniforms['uFrothSpeck']; uFrothSpecks: LevelUniforms['uFrothSpecks'];
 }
 
@@ -2498,6 +2504,7 @@ export class View3D {
         };
         u.uLevelY.value = liq ? at(liq.fraction) : NO_LEVEL;
         if (liq) u.uLiquid.value.setRGB(liq.r, liq.g, liq.b, THREE.SRGBColorSpace);
+        u.uLiquidSpecks.value = writeMix(u.uLiquidSpeck.value, 0, liq?.mix);
         u.uFrothY.value = froth ? at(froth.to) : NO_LEVEL;
         if (froth) u.uFroth.value.setRGB(froth.r, froth.g, froth.b, THREE.SRGBColorSpace);
         u.uFrothSpecks.value = writeMix(u.uFrothSpeck.value, 0, froth?.mix);
@@ -2506,7 +2513,7 @@ export class View3D {
           const clear = (y: number) => minY + off + (y - minY) * (1 - 2 * off / (maxY - minY));
           // Each surface is as plain to see as the step in vapour share across
           // it: a bubbly froth has a clear top, a mist's hardly shows
-          this.placeSurface(surfaces.liquid, liq && clear(u.uLevelY.value), u.uLiquid.value, froth ? froth.vapour : 1);
+          this.placeSurface(surfaces.liquid, liq && clear(u.uLevelY.value), u.uLiquid.value, Math.max(0, (froth ? froth.vapour : 1) - (liq?.vapour ?? 0)));
           this.placeSurface(surfaces.froth, froth && froth.to < 1 ? clear(u.uFrothY.value) : undefined, u.uFroth.value, froth ? 1 - froth.vapour : 0);
         }
       }
@@ -2523,6 +2530,8 @@ export class View3D {
       const v = shell.level.uniforms;
       u.uLevelY.value = v.uLevelY.value;
       u.uLiquid.value.copy(v.uLiquid.value);
+      u.uLiquidSpeck.value = v.uLiquidSpeck.value;
+      u.uLiquidSpecks.value = v.uLiquidSpecks.value;
       u.uFrothY.value = v.uFrothY.value;
       u.uFroth.value.copy(v.uFroth.value);
       u.uFrothSpeck.value = v.uFrothSpeck.value;

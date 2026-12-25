@@ -8,6 +8,7 @@
  */
 import { test, assert, report, buildSim, run, nodeMass } from './lib/sim-harness';
 import { pullThroughVoid } from '../src/simulation/operators/connection-hydraulics';
+import { sharpProfile, SmearedProfile } from '../src/simulation/operators/phase-profile';
 import { saturationPressure } from '../src/simulation/water-properties';
 import type { PlantComponent, Connection } from '../src/types';
 
@@ -16,9 +17,12 @@ const H = 10, PLAN = 50, D = 0.3, A = Math.PI * D * D / 4;
 const X0 = 1.15 / (1 + Math.sqrt(RL / RV));
 const contraction = Math.pow(1 - (A / PLAN) ** 2, 0.2);
 
+/** A surface at `level` in a node `h` high, blurred by waves of +-`waves`. */
+const surface = (h: number, level: number, waves = 0): SmearedProfile => new SmearedProfile().set(sharpProfile(h, level), waves);
+
 /** Void drawn with a sharp surface at `level`. */
 const drawn = (elev: number, level: number, W: number, rL = RL, rV = RV, a = 0): number =>
-  pullThroughVoid(elev, H, PLAN, a, A, D, W, rL, rV, level, level, 0.5);
+  pullThroughVoid(elev, H, PLAN, a, A, D, W, rL, rV, surface(H, level));
 const quality = (v: number, rL = RL, rV = RV): number => v * rV / (v * rV + (1 - v) * rL);
 const onset = (K: number, Wk: number, rk: number, rL = RL, rV = RV): number =>
   contraction * K * Math.pow(Wk, 0.4) / Math.pow(9.81 * rk * (rL - rV), 0.2);
@@ -84,7 +88,7 @@ test('a small fast nozzle has the published onset depth, a wide slow one far les
   // under 0.44 m of water carries no steam.
   const bore = 0.564, area = Math.PI * bore * bore / 4;
   const v = (level: number, elev: number): number =>
-    pullThroughVoid(elev, 6, 64, 0, area, bore, 192, 998, 0.022, level, level, 0.9);
+    pullThroughVoid(elev, 6, 64, 0, area, bore, 192, 998, 0.022, surface(6, level));
   assert(v(0.44, 0.1) === 0, 'condenser outlet, 0.44 m of water: steam drawn');
   assert(v(0.2, 0.1) > 0, 'but it does once the water is down to the pipe');
   const top = 3 + bore / 2, head = 0.77 ** 2 / (2 * 9.81);
@@ -117,13 +121,13 @@ test('with no flow a nozzle draws what is across its bore', () => {
 test('a nozzle as wide as its vessel draws the vessel', () => {
   // A full-bore pipe node: no contraction, no room, no separation of phases
   const pipe = (level: number): number =>
-    pullThroughVoid(D / 2, D, D, 0, A, D, 500, RL, RV, level, level, 0.5);
+    pullThroughVoid(D / 2, D, D, 0, A, D, 500, RL, RV, surface(D, level));
   close(pipe(D * 0.25), 0.75, 1e-9, 'quarter-full pipe');
   // and one draining out of its whole lower end
-  assert(pullThroughVoid(0, H, A, 0, A, D, 500, RL, RV, 1, 1, 0.5) === 0, 'no dip in a plug');
+  assert(pullThroughVoid(0, H, A, 0, A, D, 500, RL, RV, surface(H, 1)) === 0, 'no dip in a plug');
 });
 
-test('nothing steps: level, flow, nozzle height and froth all move the draw smoothly', () => {
+test('nothing steps: level, flow, nozzle height and waves all move the draw smoothly', () => {
   const sweep = (name: string, f: (s: number) => number, limit: number): void => {
     let last = f(0), worst = 0;
     for (let i = 1; i <= 4000; i++) { const v = f(i / 4000); worst = Math.max(worst, Math.abs(v - last)); last = v; }
@@ -133,7 +137,7 @@ test('nothing steps: level, flow, nozzle height and froth all move the draw smoo
   sweep('level past a side nozzle', s => drawn(5, 4 + 2 * s, 50), 0.02);
   sweep('flow', s => drawn(0, 0.2, 400 * s), 0.02);
   sweep('nozzle height, floor to wall', s => drawn(0.4 * s, 0.2, 50), 0.02);
-  sweep('froth', s => pullThroughVoid(1, H, PLAN, 0, A, D, 50, RL, RV, 1 - s, 1 + 2 * s, 0.6), 0.02);
+  sweep('waves', s => pullThroughVoid(1, H, PLAN, 0, A, D, 50, RL, RV, surface(H, 1 + 0.4 * s, 1.5 * s)), 0.02);
   // Water over the nozzle only ever displaces gas from the draw
   for (const [e, W] of [[0, 50], [0.08, 50], [5, 50], [9.95, 5], [H, 5]]) {
     let last = 1;
@@ -179,7 +183,7 @@ test('a top nozzle well clear of the water draws all gas, to rounding', () => {
   // The neck of a condenser that stopped an HTGR run: the average's steps are
   // far too thin there to be had by subtracting heights
   const v = pullThroughVoid(6, 6, 43, 0, 4.599605804120816, 2.42, 184.8412429752344,
-    997.2032300949606, 0.021980035757543995, 1.1261291051526994, 1.4744094161508987, 0.7904668763513764);
+    997.2032300949606, 0.021980035757543995, surface(6, 1.3, 0.174));
   assert(Math.abs(v - 1) < 1e-12, `1 - v = ${1 - v}`);
 });
 

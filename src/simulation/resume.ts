@@ -162,6 +162,7 @@ export function writeSimulationStateToPlant(sim: SimulationState, plant: PlantSt
     const node = sim.flowNodes.get(id);
 
     switch (c.type) {
+      case 'separator':
       case 'tank': {
         if (!node) break;
         writeFluidIC(c, node);

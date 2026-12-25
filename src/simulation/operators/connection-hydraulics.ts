@@ -54,249 +54,24 @@ import {
 import { waterViscosity } from '../steam-transport';
 import {
   soundSpeed, criticalPressureRatio, WaterState,
-  saturatedLiquidDensity, saturatedVaporDensity, surfaceTension, saturationPressure,
+  saturatedLiquidDensity, saturatedVaporDensity, saturationPressure,
   saturatedLiquidEnergy, saturatedVaporEnergy, liquidViscosity,
 } from '../water-properties';
 import { pumpDischargeFlow, pumpDrives, pumpHeadPressure, pumpHeadSlopeMagnitude } from './pump-curve';
 import { nodeGasVolume, twoPhaseLiquidDensity } from '../mixture-properties';
-
-// ============================================================================
-// Phase Separation Calculation (shared utility)
-// ============================================================================
-
-/**
- * Calculate phase separation factor for a two-phase node.
- * separation = 0 means fully mixed (homogeneous)
- * separation = 1 means fully separated (distinct liquid and vapor regions)
- *
- * This is used by both rendering (to show pixelation) and flow calculations
- * (to determine what phase flows out of connections at different elevations).
- */
-// Debug flag for separation calculation
-let separationDebugEnabled = false;
-let separationDebugLastLog = 0;
-
-export function setSeparationDebug(enabled: boolean): void {
-  separationDebugEnabled = enabled;
-}
-
-export function calculateSeparation(node: FlowNode, massFlowRate: number): number {
-  // A node with explicitly zero height has no vertical extent to stratify
-  // over - a geometric statement, not a component-type exemption. (The old
-  // id-prefix list - pumps, pipes, valves always mixed - is gone: a small,
-  // hard-driven volume comes out mixed below because its residence time is
-  // short, and a STAGNANT vertical pipe genuinely does stratify.)
-  if (node.height === 0) return 0;
-  const nodeHeight = node.height ?? Math.cbrt(node.volume);
-
-  // Interface physics at the node's (saturation) temperature. Both the
-  // density difference and the surface tension vanish at the critical
-  // point, taking the drift velocity - and so the separation - smoothly to
-  // zero: near-critical fluid does not stratify, with no special case.
-  const T = node.fluid.temperature;
-  const sigma = surfaceTension(T);
-  const rho_f = saturatedLiquidDensity(T);
-  const rho_g = saturatedVaporDensity(T);
-  // What a drop falls through, and what lifts it, is ALL the gas in the
-  // vapour space: the steam and any air, nitrogen or helium with it.
-  const gasVolume = nodeGasVolume(node);
-  const rho_gas = node.fluid.ncg && gasVolume > 0
-    ? rho_g + ncgTotalMass(node.fluid.ncg) / gasVolume
-    : rho_g;
-  const delta_rho = rho_f - rho_gas;
-  if (!(sigma > 0) || !(delta_rho > 0)) return 0;
-
-  // Terminal speed of a particle big enough to be distorted by its own drag
-  // (Harmathy 1960): surface tension sets its size, so the speed is
-  // INDEPENDENT of diameter -
-  //   u_inf = 1.53 (sigma g delta_rho / rho_c^2)^(1/4)
-  // - which is what lets the model exist without inventing one. rho_c is the
-  // density of what surrounds the particle, and the same law covers both
-  // ends: bubbles rising through liquid (rho_c = rho_f, ~0.25 m/s in
-  // atmospheric water) and drops falling through gas (rho_c = rho_gas, ~6 m/s
-  // in a containment; Ishii & Zuber's constant for drops is 1.41, not 1.53).
-  // In between, neither phase is alone round the particle and it moves
-  // through the mixture, so rho_c is the mixture's own density. That meets
-  // both ends exactly and needs no void at which one phase takes over from
-  // the other. (Using rho_f everywhere gave rain the speed of a bubble, and
-  // hung most of a blowdown's water in the containment atmosphere.)
-  const g = 9.81;
-  const rho_c = nodeBulkDensity(node);
-  const u_inf = 1.53 * Math.pow(sigma * g * delta_rho / (rho_c * rho_c), 0.25);
-
-  // Segregation reached within one residence time: a parcel dwells
-  // tau = M/mdot while its phases drift apart at u_inf, so the fraction of
-  // the height they clear is L/(L + h) with L = u_inf tau - smoothly 0 for
-  // a flow-through blender, 1 for a still tank, no clamp anywhere.
-  const mdot = Math.abs(massFlowRate);
-  const sepTime = mdot > 0
-    ? (() => { const L = u_inf * node.fluid.mass / mdot; return L / (L + nodeHeight); })()
-    : 1;
-
-  // Carryover re-mixing: vapor percolating up through the interface faster
-  // than the Kutateladze flooding velocity (Ku = 3.2) entrains droplets and
-  // churns the column. Superficial velocity over the vessel's own
-  // cross-section V/h. (No liquid-velocity term: liquid throughput limits
-  // how much of the PASSING liquid degasses, which is exactly what the
-  // residence-time factor above already expresses - counting it again here
-  // would call every vessel with strong recirculation fully mixed, the same
-  // failure shape the old turbulence heuristic had.)
-  const A = node.volume / nodeHeight;
-  const x = Math.max(0, Math.min(1, node.fluid.quality ?? 0));
-  const j_g = x * mdot / (rho_g * A);
-  const u_flood = 3.2 * Math.pow(sigma * g * delta_rho / (rho_gas * rho_gas), 0.25);
-  const r = j_g / u_flood;
-  const separation = sepTime / (1 + r * r);
-
-  if (separationDebugEnabled && node.id.toLowerCase().startsWith('con-')) {
-    const now = Date.now();
-    if (now - separationDebugLastLog > 1000) {
-      separationDebugLastLog = now;
-      console.log(`[Sep] ${node.id}: h=${nodeHeight.toFixed(2)}m A=${A.toFixed(2)}m2 ` +
-        `x=${(x * 100).toFixed(1)}% mdot=${mdot.toFixed(1)}kg/s | sigma=${(sigma * 1e3).toFixed(1)}mN/m ` +
-        `u_inf=${u_inf.toFixed(3)}m/s u_flood=${u_flood.toFixed(2)}m/s | ` +
-        `j_g=${j_g.toFixed(3)} sepTime=${sepTime.toFixed(2)} ` +
-        `r=${r.toFixed(2)} sep=${(separation * 100).toFixed(0)}%`);
-    }
-  }
-  return separation;
-}
-
+import { columnGravity, levelOf, nodeVoidProfile, SmearedProfile } from './phase-profile';
 
 // ============================================================================
 // Liquid Level Calculation with Internal Obstructions
 // ============================================================================
 
 /**
- * Calculate liquid level in a node that may contain internal obstructions.
- *
- * For nodes with internal components (e.g., reactor vessel with core barrel),
- * the available cross-sectional area varies with elevation. This function
- * computes the liquid level accounting for this variation.
- *
- * Given liquid volume V_liq, we need to find height h such that:
- *   V_liq = ∫₀ʰ A(z) dz
- *
- * where A(z) = A_outer - Σ A_obstruction(z) for obstructions present at elevation z.
- *
- * @param node The flow node
- * @param liquidVolume Volume of liquid to fill (m³)
- * @returns Liquid level height from node bottom (m)
+ * Height the liquid stands to in a node, over the plan area it really has at
+ * each height (planAreas: less whatever stands inside it).
  */
 export function calculateLiquidLevelWithObstructions(node: FlowNode, liquidVolume: number): number {
   const nodeHeight = node.height ?? Math.cbrt(node.volume);
-  if (nodeHeight <= 0) return 0;
-
-  // Base cross-sectional area (total volume / height)
-  const baseArea = node.volume / nodeHeight;
-
-  // If no obstructions, simple calculation
-  if (!node.internalObstructions || node.internalObstructions.length === 0) {
-    return Math.min(nodeHeight, liquidVolume / baseArea);
-  }
-
-  // Build sorted list of elevation breakpoints where area changes
-  const breakpoints = new Set<number>([0, nodeHeight]);
-  for (const obs of node.internalObstructions) {
-    if (obs.bottomElevation > 0 && obs.bottomElevation < nodeHeight) {
-      breakpoints.add(obs.bottomElevation);
-    }
-    if (obs.topElevation > 0 && obs.topElevation < nodeHeight) {
-      breakpoints.add(obs.topElevation);
-    }
-  }
-  const sortedBreakpoints = Array.from(breakpoints).sort((a, b) => a - b);
-
-  // Calculate area at a given elevation
-  const getAreaAt = (z: number): number => {
-    let area = baseArea;
-    for (const obs of node.internalObstructions!) {
-      if (z >= obs.bottomElevation && z < obs.topElevation) {
-        area -= obs.crossSectionalArea;
-      }
-    }
-    return Math.max(0, area); // Never negative
-  };
-
-  // Integrate piecewise to find liquid level
-  let volumeAccumulated = 0;
-
-  for (let i = 0; i < sortedBreakpoints.length - 1; i++) {
-    const z_low = sortedBreakpoints[i];
-    const z_high = sortedBreakpoints[i + 1];
-    const sliceArea = getAreaAt((z_low + z_high) / 2); // Area is constant in this slice
-    const sliceHeight = z_high - z_low;
-    const sliceVolume = sliceArea * sliceHeight;
-
-    if (volumeAccumulated + sliceVolume >= liquidVolume) {
-      // Liquid level is within this slice
-      const remainingVolume = liquidVolume - volumeAccumulated;
-      const levelInSlice = sliceArea > 0 ? remainingVolume / sliceArea : 0;
-      return z_low + levelInSlice;
-    }
-
-    volumeAccumulated += sliceVolume;
-  }
-
-  // Liquid volume exceeds node capacity - return max height
-  return nodeHeight;
-}
-
-/**
- * Calculate the total available volume in a node up to a given elevation,
- * accounting for internal obstructions.
- *
- * This is the inverse operation of calculateLiquidLevelWithObstructions.
- *
- * @param node The flow node
- * @param elevation Height from node bottom (m)
- * @returns Volume available up to that elevation (m³)
- */
-export function calculateVolumeAtElevation(node: FlowNode, elevation: number): number {
-  const nodeHeight = node.height ?? Math.cbrt(node.volume);
-  if (nodeHeight <= 0 || elevation <= 0) return 0;
-
-  const clampedElevation = Math.min(elevation, nodeHeight);
-  const baseArea = node.volume / nodeHeight;
-
-  // If no obstructions, simple calculation
-  if (!node.internalObstructions || node.internalObstructions.length === 0) {
-    return baseArea * clampedElevation;
-  }
-
-  // Build sorted list of elevation breakpoints
-  const breakpoints = new Set<number>([0, clampedElevation]);
-  for (const obs of node.internalObstructions) {
-    if (obs.bottomElevation > 0 && obs.bottomElevation < clampedElevation) {
-      breakpoints.add(obs.bottomElevation);
-    }
-    if (obs.topElevation > 0 && obs.topElevation < clampedElevation) {
-      breakpoints.add(obs.topElevation);
-    }
-  }
-  const sortedBreakpoints = Array.from(breakpoints).sort((a, b) => a - b);
-
-  // Calculate area at a given elevation
-  const getAreaAt = (z: number): number => {
-    let area = baseArea;
-    for (const obs of node.internalObstructions!) {
-      if (z >= obs.bottomElevation && z < obs.topElevation) {
-        area -= obs.crossSectionalArea;
-      }
-    }
-    return Math.max(0, area);
-  };
-
-  // Integrate piecewise
-  let totalVolume = 0;
-  for (let i = 0; i < sortedBreakpoints.length - 1; i++) {
-    const z_low = sortedBreakpoints[i];
-    const z_high = sortedBreakpoints[i + 1];
-    const sliceArea = getAreaAt((z_low + z_high) / 2);
-    totalVolume += sliceArea * (z_high - z_low);
-  }
-
-  return totalVolume;
+  return nodeHeight > 0 ? levelOf(node, liquidVolume) : 0;
 }
 
 // ============================================================================
@@ -451,7 +226,7 @@ export function pressureAtConnection(
   connectionElevation?: number,
   openingHeight?: number,
 ): number {
-  const g = 9.81;
+  const g = columnGravity(node);
   const baseP = node.fluid.pressure;
   const nodeHeight = node.height ?? Math.cbrt(node.volume);
   if (nodeHeight <= 0) return baseP;
@@ -1100,38 +875,8 @@ function mouthReach(h5: number, a: number, side: boolean): number {
 }
 
 /**
- * Mean from height zA to zB of a void profile that is 0 below b1, 1 above b2
- * and zeta^(1/alphaBar - 1) across the froth between them. Each layer's part is
- * worked from its own thickness, never as the difference of two integrals from
- * the floor: over a thin step that difference is mostly rounding, and came out
- * as more than all gas.
- */
-function meanVoid(zA: number, zB: number, b1: number, b2: number, alphaBar: number): number {
-  const lo = Math.min(zA, zB), hi = Math.max(zA, zB);
-  if (hi <= b1) return 0;
-  if (lo >= b2) return 1;
-  if (!(hi > lo)) return voidAt(lo, b1, b2, alphaBar);
-  let gas = hi > b2 ? hi - b2 : 0;
-  const top = Math.min(hi, b2), bottom = Math.max(lo, b1);
-  if (alphaBar > 0 && top > bottom) {
-    // t^n - s^n, with n = 1/alphaBar and s/t = 1 - (top - bottom)/(top - b1)
-    const n = 1 / alphaBar;
-    gas -= (b2 - b1) * alphaBar * Math.pow((top - b1) / (b2 - b1), n)
-      * Math.expm1(n * Math.log1p(-(top - bottom) / (top - b1)));
-  }
-  return gas / (hi - lo);
-}
-
-/** Local void of that profile at a point. */
-function voidAt(z: number, b1: number, b2: number, alphaBar: number): number {
-  if (z <= b1) return 0;
-  if (z >= b2) return 1;
-  return alphaBar > 0 ? Math.pow((z - b1) / (b2 - b1), (1 - alphaBar) / alphaBar) : 0;
-}
-
-/**
  * Gas share by volume of what a nozzle draws from a node whose void profile
- * is voidAt(z; b1, b2, alphaBar).
+ * is `profile` (phase-profile.ts).
  *
  * For a sharp surface at height z the pull-through model gives the void drawn,
  * v(z), falling from 1 to 0 as z rises past the nozzle. A froth or a sloshing
@@ -1144,8 +889,9 @@ function voidAt(z: number, b1: number, b2: number, alphaBar: number): number {
 export function pullThroughVoid(
   elev: number, H: number, plan: number, openingHeight: number,
   flowArea: number, bore: number, massFlow: number,
-  rhoL: number, rhoV: number, b1: number, b2: number, alphaBar: number,
+  rhoL: number, rhoV: number, profile: SmearedProfile,
 ): number {
+  const { b1, b2 } = profile;
   // Which way the nozzle faces is where it is: a bore whose centre is closer
   // to the floor than its own radius cannot be in the side wall. Between the
   // two the nozzle is on the turn of the shell, and is part of each. A
@@ -1206,7 +952,7 @@ export function pullThroughVoid(
   if (zPureVapor >= b2) return 1;
   // A reach of nothing (a pipe or valve has no height to draw from): the
   // profile at that point
-  if (zPureLiquid <= zPureVapor) return voidAt(zPureLiquid, b1, b2, alphaBar);
+  if (zPureLiquid <= zPureVapor) return profile.at(zPureLiquid);
 
   const lnX0 = Math.log(1.15 / (1 + Math.sqrt(rhoL / rhoV)));
   let vPrev = 0, zPrev = zPureLiquid;
@@ -1238,11 +984,39 @@ export function pullThroughVoid(
       z += wTop * (H + (R < 0 ? R * up(xt) : 0));
     }
     const v = last ? 1 : x * rhoL / (x * rhoL + (1 - x) * rhoV);
-    if (v !== vPrev) sum += (v - vPrev) * meanVoid(z, zPrev, b1, b2, alphaBar);
+    if (v !== vPrev) sum += (v - vPrev) * profile.mean(z, zPrev);
     if (z <= b1) break;            // water from here down
     vPrev = v; zPrev = z;
   }
   return sum;
+}
+
+const drawProfile = new SmearedProfile();
+
+/**
+ * What stands across an opening of a two-phase node, bottom to top: what is
+ * under the waves, the band they sweep, and what is over them, each with its
+ * own mean void. `f` is its share of the opening. (Everything under the level
+ * may hold bubbles and everything over it drops: phase-profile.ts.)
+ */
+export function openingVoids(
+  node: FlowNode, elevation: number | undefined, phaseTolerance: number | undefined, openingHeight: number,
+): Array<{ f: number; gas: number }> {
+  const profile = drawProfile.set(nodeVoidProfile(node), phaseTolerance ?? 0.1);
+  const H = node.height ?? Math.cbrt(node.volume);
+  const elev = elevation === undefined ? H / 2 : Math.max(0, Math.min(H, elevation));
+  const lo = Math.max(0, elev - openingHeight / 2), hi = Math.min(H, elev + openingHeight / 2);
+  if (!(hi > lo)) return [{ f: 1, gas: profile.at(elev) }];
+  const out: Array<{ f: number; gas: number }> = [];
+  let z = lo;
+  for (const cut of [profile.level - profile.waves, profile.level + profile.waves, hi]) {
+    const top = Math.min(hi, cut), f = (top - z) / (hi - lo);
+    // (Thinner than this and its height is rounding)
+    if (!(f > 1e-9)) continue;
+    out.push({ f, gas: profile.mean(z, top) });
+    z = top;
+  }
+  return out;
 }
 
 function drawZonesAt(
@@ -1286,56 +1060,20 @@ function drawZonesAt(
   // own axial profile at the opening.
   if (node.otsg?.lastEval) return otsgProfileDraw(node, elev, nodeHeight, openingHeight ?? 0, out);
 
-  // Zone boundaries b1 (top of liquid zone) and b2 (bottom of vapor zone),
-  // and the froth's void profile between them (see below).
-  let b1: number, b2: number;
-  let alphaBar = 0;
-  {
-    const separation = calculateSeparation(node, massFlowRate);
-    // Partial separation LAYERS the node rather than smearing it: the
-    // separated share of the liquid has clarified into a pool at the bottom
-    // (sep * V_liq), the separated share of the vapor into a clear space at
-    // the top (sep * V_vap), and everything else is froth in between. At
-    // sep = 1 this is a sharp interface, at sep = 0 all froth - continuously.
-    // The split is the node's own: its vapour space as the mixture solve left
-    // it (nodeGasVolume), everything else liquid. (This used to recompute the
-    // liquid volume from the mass over a density FIT, 1000 - 0.08*T_C, which
-    // is 0.05% light at 12 C - enough, in a pump pot of ~8 m3, to "fill" the
-    // 3.5 L of air the solve said was there. The draw at the casing's top
-    // nozzle then saw no gas zone at all, took pure liquid, and the air could
-    // never vent: it sat in the casing as a stiff spring for as long as the
-    // pump ran. The fit is 3-4% off near 100 and 200 C, so every hot tank's
-    // interface was being drawn somewhere its equation of state did not
-    // put it.)
-    const vaporVolume = Math.max(0, Math.min(node.volume, nodeGasVolume(node)));
-    const liquidVolume = node.volume - vaporVolume;
-    const zLiquid = calculateLiquidLevelWithObstructions(node, separation * liquidVolume);
-    const zVapor = calculateLiquidLevelWithObstructions(node, node.volume - separation * vaporVolume);
-    // Interface smear: waves and slosh blur the zone boundaries by ~10 cm; a
-    // connection's explicit phaseTolerance overrides.
-    const tolerance = phaseTolerance !== undefined ? phaseTolerance : 0.1;
-    b1 = zLiquid - tolerance;
-    b2 = zVapor + tolerance;
-    // The froth's mean void equals the node's bulk void: the froth holds the
-    // same (1 - sep) share of each phase, so sep cancels.
-    alphaBar = Math.max(0, Math.min(1, vaporVolume / node.volume));
-  }
+  // Where the node's steam and water stand (phase-profile.ts), as a nozzle
+  // meets it: waves and slosh blur the profile by ~10 cm, or by the
+  // connection's own phaseTolerance. It is the same for every line on the
+  // node, and it is what the views draw.
+  const profile = drawProfile.set(nodeVoidProfile(node), phaseTolerance ?? 0.1);
 
-  // Opening-area fraction in each zone.
+  // The opening's area, shared between water and gas as the profile has them
+  // across it (at a point, if no opening is declared).
   const a = openingHeight ?? 0;
   const lo = Math.max(0, elev - a / 2);
   const hi = Math.min(nodeHeight, elev + a / 2);
-  let fLiquid: number, fVapor: number;
-  if (hi - lo > 0) {
-    fLiquid = Math.max(0, Math.min(hi, b1) - lo) / (hi - lo);
-    fVapor = Math.max(0, hi - Math.max(lo, b2)) / (hi - lo);
-  } else {
-    // Point sample - the openingHeight-unset limit, preserving the exact
-    // comparison semantics the point model always had.
-    fLiquid = elev < b1 ? 1 : 0;
-    fVapor = elev > b2 ? 1 : 0;
-  }
-  const fMixture = Math.max(0, 1 - fLiquid - fVapor);
+  const fVapor = hi - lo > 0
+    ? profile.mean(lo, hi) : profile.at(elev);
+  const fLiquid = 1 - fVapor;
 
   // What the nozzle draws is the profile over as much of the node's height as
   // its flow reaches (pullThroughVoid). The fractions above stay what they
@@ -1345,18 +1083,20 @@ function drawZonesAt(
   const rhoV = nodeVaporDensity(node);
   const plan = nodeHeight > 0 ? node.volume / nodeHeight : Infinity;
   const v = pullThroughVoid(
-    elev, nodeHeight, plan, a, flowArea, bore, Math.abs(massFlowRate),
-    rhoL, rhoV, b1, b2, alphaBar);
+    // (Nothing is pulled through to a separator's skimmer: it is as wide as
+    // the barrel, and what holds the film to the wall is not gravity)
+    elev, nodeHeight, plan, a, flowArea, node.swirl ? 0 : bore, Math.abs(massFlowRate),
+    rhoL, rhoV, profile);
   if (!(v >= -1e-9 && v <= 1 + 1e-9)) {
     throw new Error(`[Draw] ${node.id}: a nozzle at ${elev} m of ${nodeHeight} m drawing ` +
       `${massFlowRate} kg/s came out ${v} gas by volume (liquid ${rhoL}, vapour ${rhoV} kg/m3, ` +
-      `zones ${b1} / ${b2} m, mean void ${alphaBar}, bore ${bore} m, area ${flowArea} m2).`);
+      `water to ${profile.b1}, steam from ${profile.b2} m, bore ${bore} m, area ${flowArea} m2).`);
   }
   if (v <= 0) return fillPure(node, 'liquid', out, needRho);
   if (v >= 1) return fillPure(node, 'vapor', out, needRho);
   const rho = v * rhoV + (1 - v) * rhoL;
   const wVapor = v * rhoV / rho;
-  return fillComp(out, 'mixture', fLiquid, fMixture, fVapor, 1 - wVapor, 0, wVapor, rho);
+  return fillComp(out, 'mixture', fLiquid, 0, fVapor, 1 - wVapor, 0, wVapor, rho);
 }
 
 function fillComp(
@@ -1514,18 +1254,6 @@ function otsgProfileDraw(
   comp.hZone = hZone;
   return comp;
 }
-
-/** Label-only view of drawCompositionAt, for callers that just branch. */
-export function flowPhaseAt(
-  node: FlowNode,
-  connectionElevation?: number,
-  massFlowRate: number = 0,
-  phaseTolerance?: number,
-): 'liquid' | 'vapor' | 'mixture' {
-  return drawCompositionAt(node, connectionElevation, massFlowRate, phaseTolerance).phase;
-}
-
-
 
 /**
  * Calculate sound speed for choked flow detection.
