@@ -176,7 +176,7 @@ body {
   padding: 0 15px;
   display: flex;
   align-items: center;
-  gap: 14px;
+  gap: 12px;
   font-size: 13px;
   font-family: 'Consolas', monospace;
   border-top: 1px solid #333;
@@ -191,14 +191,15 @@ body {
   text-overflow: ellipsis;
 }
 
-#mouse-pos { width: 24ch; }
+#mouse-pos { width: 22ch; }
 #sim-time { width: 25ch; }
-#sim-steps { width: 14ch; }
+#sim-steps { width: 13ch; }
 #wall-time { width: 15ch; }
 #sim-speed { width: 13ch; }
-#sim-skipped { width: 15ch; }
-#perf-dt { width: 14ch; }
-#perf-step { width: 15ch; }
+#sim-skipped { width: 18ch; }
+/* Only slow mode fills this; otherwise its room goes to the limit readout */
+#status-bar #sim-skipped:empty { display: none; }
+#perf-dt { width: 26ch; }
 /* Last, so it takes whatever width is left */
 #status-bar #perf-limit { flex: 1 1 0; min-width: 0; }
 

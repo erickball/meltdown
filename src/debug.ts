@@ -914,8 +914,9 @@ export function updateDebugPanel(
     const el = document.getElementById(id);
     if (el) el.textContent = text;
   };
-  setText('perf-dt', `dt: ${(metrics.actualDt * 1000).toFixed(2)} ms`);
-  setText('perf-step', `Step: ${metrics.lastStepWallTime.toFixed(1)} ms`);
+  // Whole milliseconds are plenty until the number gets small
+  const ms = (x: number): string => `${x.toFixed(x >= 10 ? 0 : x >= 1 ? 1 : 2)} ms`;
+  setText('perf-dt', `dt: ${ms(metrics.actualDt * 1000)} (took ${ms(metrics.lastStepWallTime)})`);
   setText('perf-limit', `Limit: ${metrics.dtLimitedBy}`);
 }
 
