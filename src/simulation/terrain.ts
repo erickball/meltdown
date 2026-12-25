@@ -86,9 +86,9 @@ export function cellCenter(spec: TerrainSpec, cell: number): Point {
 /**
  * Drainage: which basin each cell belongs to, and the basins themselves.
  * Steepest descent with path compression; a cell with no lower neighbour is
- * a sink. Flat ties resolve to the first lower-or-equal neighbour found
- * along a fixed order, which is enough for a game map (a perfectly flat
- * plateau becomes one basin at its first cell).
+ * a sink, unless it lies on level ground that has a way down elsewhere, and
+ * then it drains to the nearest one. Level ground with no way down is one
+ * basin.
  */
 export function buildTerrainModel(spec: TerrainSpec): TerrainModel {
   const { cols, rows, heights } = spec;
@@ -113,6 +113,25 @@ export function buildTerrainModel(spec: TerrainSpec): TerrainModel {
       down[c] = best;
     }
   }
+  const LEVEL = 1e-9;
+  // Level ground with a way down somewhere along its edge drains to the
+  // nearest one: the ways down spread back across the flat a cell at a time.
+  // Without this a flat is all sinks, and joining them up (below) joined
+  // whatever the flat touches - a terrace with a hollow in it and a slope
+  // beyond put the hollow and the sea at the foot of the slope in one basin.
+  const drained: number[] = [];
+  for (let c = 0; c < n; c++) if (down[c] >= 0) drained.push(c);
+  for (let k = 0; k < drained.length; k++) {
+    const c = drained[k], i = c % cols, j = Math.floor(c / cols);
+    for (const [di, dj] of NEIGHBOURS) {
+      const ni = i + di, nj = j + dj;
+      if (ni < 0 || ni >= cols || nj < 0 || nj >= rows) continue;
+      const nc = nj * cols + ni;
+      if (down[nc] >= 0 || Math.abs(heights[nc] - heights[c]) >= LEVEL) continue;
+      down[nc] = c;
+      drained.push(nc);
+    }
+  }
   // Sink of every cell, with path compression
   const sinkOf = new Int32Array(n).fill(-1);
   const resolve = (c: number): number => {
@@ -127,9 +146,9 @@ export function buildTerrainModel(spec: TerrainSpec): TerrainModel {
   };
   for (let c = 0; c < n; c++) resolve(c);
 
-  // Flat ground: neighbouring sinks at the same height (a level shoreline,
-  // a plateau, the whole sea) are one basin, not one per cell. Union the
-  // sinks across level neighbours, then label by the root sink.
+  // Flat ground with no way down: neighbouring sinks at the same height (a
+  // valley floor, a plateau with a lip, the whole sea) are one basin, not one
+  // per cell. Union the sinks across level neighbours, then label by the root.
   const parent = new Int32Array(n);
   for (let c = 0; c < n; c++) parent[c] = c;
   const find = (c: number): number => {
@@ -137,7 +156,6 @@ export function buildTerrainModel(spec: TerrainSpec): TerrainModel {
     return c;
   };
   const union = (a: number, b: number) => { const ra = find(a), rb = find(b); if (ra !== rb) parent[ra] = rb; };
-  const LEVEL = 1e-9;
   for (let j = 0; j < rows; j++) {
     for (let i = 0; i < cols; i++) {
       const c = j * cols + i;

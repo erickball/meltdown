@@ -11,6 +11,8 @@
  *      straddles its interface hands each kilogram over at the enthalpy of
  *      the water actually leaving. The upstream tank's temperature must not
  *      run away (it fell 5 K/s in the report).
+ *   4. A pump that has stopped with a little gas under its discharge nozzle,
+ *      its check valve held shut by the water it delivers into, starts again.
  *
  *   npx tsx scripts/test-pump-line.ts
  */
@@ -24,6 +26,7 @@ import {
 import { createSimulationFromPlant } from '../src/simulation';
 import { computeConnectionHydraulics } from '../src/simulation/operators/connection-hydraulics';
 import { saturationPressure } from '../src/simulation/water-properties';
+import { emptyGasComposition } from '../src/simulation/gas-properties';
 import type { PlantComponent, PlantState, Connection } from '../src/types';
 
 // ---------------------------------------------------------------------------
@@ -290,5 +293,59 @@ test('a mostly-air pump pot draining its water does not chill', () => {
   // is not a return of it.
   assert(T0 - minT < 5, `pot stayed near its temperature (${story})`);
 });
+
+// ---------------------------------------------------------------------------
+// 4. Starting against a shut check valve with gas under the nozzle
+// ---------------------------------------------------------------------------
+// The casing's discharge nozzle is at its very top. With no flow it draws only
+// what is right there, so a film of gas 0.05 mm deep priced the pump's head at
+// the density of air: no head, no flow, and the pump ran for good against a
+// check valve it could not open (hot-and-dry level, 2026-12-24).
+
+for (const moles of [0.05, 1]) {
+  test(`a stopped pump with ${moles} mol of gas in its casing starts again`, () => {
+    const [, high] = tank('high', 20, 0.5, 288);
+    (high as { elevation: number }).elevation = 6;
+    const [, p] = pump('pmp', 10) as [string, PlantComponent & Record<string, unknown>];
+    p.dischargeCheck = true;
+    const line = (from: string, fp: string, to: string, tp: string, fe: number, te: number): Connection => ({
+      fromComponentId: from, fromPortId: fp, toComponentId: to, toPortId: tp,
+      fromElevation: fe, toElevation: te, flowArea: 0.03, length: 12,
+    } as Connection);
+    const vent = (id: string): Connection => ({
+      fromComponentId: id, fromPortId: `${id}-side`, toComponentId: 'atmosphere', toPortId: 'environment',
+      fromElevation: 6, toElevation: 6, flowArea: 0.05, length: 1,
+    } as Connection);
+    const top = createSimulationFromPlant({
+      components: new Map([tank('low', 0, 0.5, 288), pump('pmp', 10)]), connections: [], simTime: 0,
+    } as unknown as PlantState).flowNodes.get('pmp')!.height!;
+    const sim = buildSim([tank('low', 0, 0.5, 288), ['high', high], ['pmp', p]], [
+      line('low', 'low-bottom', 'pmp', 'pmp-inlet', 0.4, 0),
+      line('pmp', 'pmp-outlet', 'high', 'high-bottom', top, 0.4),
+      vent('low'), vent('high'),
+    ]);
+    const thePump = () => [...sim.state.components.pumps.values()][0];
+    const delivered = () => sim.state.flowConnections.find(c => c.fromNodeId === 'pmp')!.massFlowRate;
+    run(sim, 40, 0.1);   // long enough to push the line's air out
+    const before = delivered();
+    thePump().running = false;
+    run(sim, 20, 0.1);
+
+    // Swap a bubble of nitrogen for the water it displaces
+    const casing = sim.state.flowNodes.get('pmp')!;
+    const share = moles * 8.314 * casing.fluid.temperature / casing.fluid.pressure / casing.volume;
+    casing.fluid.ncg = { ...emptyGasComposition(), N2: moles };
+    casing.fluid.mass *= 1 - share;
+    casing.fluid.internalEnergy *= 1 - share;
+    run(sim, 2, 0.1);
+    assert(Math.abs(delivered()) < 0.01, `the check valve holds the delivery head (${delivered().toFixed(3)} kg/s)`);
+
+    thePump().running = true;
+    run(sim, 40, 0.1);
+    assert(before > 10, `the pump delivered before it was stopped (${before.toFixed(1)} kg/s)`);
+    assert(Math.abs(delivered() / before - 1) < 0.1,
+      `and delivers the same again: ${delivered().toFixed(1)} kg/s against ${before.toFixed(1)}`);
+  });
+}
 
 report('Pump line (CAR BZ1bOwQ0oLXY0q8jG1hU)');

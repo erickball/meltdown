@@ -9,39 +9,35 @@
  *
  *   npx tsx scripts/gen-spent-fuel-pool.ts
  *
- * The map, west to east, is a base profile in x that a seeded noise field
- * then bends (see `heightAt`):
- *   x <=  100 m   the pool bench, a flat pad cut 1 m into the plateau at
- *                 +13 m, holding the pool, its liner-crack line, the two
- *                 storage tanks and the supply yard. The pad is a CLOSED
- *                 depression, so water leaving the pool lands on the pad and
- *                 soaks into the ground there instead of running to the sea.
- *   100..110 m    plateau rim, +14 m (the pad's lip)
- *   110..176 m    the hillside, +14 m down to +2 m
+ * The site is a hillside with a CUT in it. North of y = 75 m is the upper
+ * bench, a flat pad at +13 m with the supply yard on it. South of y = 70 m is
+ * the terrace, flat at +6.7 m, and between them a 6.3 m bank. The pool is
+ * built into that bank: its rim is level with the bench behind it, and its
+ * south face stands bare from the terrace up. The terrace is level with the
+ * TOP OF THE FUEL, so that is where a crack in the bare face stops leaking.
+ *
+ *   x <= 100 m    the bench and, below it, the terrace with the two tanks
+ *   100..176 m    the hillside, falling to +2 m
  *   176..218 m    the shore bench, +2.0 m down to +1.4 m
  *   218..234 m    the beach face, +1.4 m down to -2 m
  *   x >=  234 m   the sea floor, falling away offshore from -2 m to -9 m by
- *                 x = 290 m and flat beyond, declared as the water body `sea` with its
- *                 surface at 0 m. How deep the water is depends on how far
- *                 out you go, which is the whole question of where to stand
- *                 the intake pump.
+ *                 x = 290 m and flat beyond, declared as the water body `sea`
+ *                 with its surface at 0 m.
  *
- * The obstacles the level is built around fall straight out of that and out
- * of the yard's pump (a vertical wet-pit machine delivered DRY, its motor on
- * a 6 m column - see `pump-service-water-lp` in component-presets.ts):
- *   - a pump standing on the pad is ~13 m above the sea surface, well past
- *     what an atmosphere can push up an intake (~10.3 m before NPSH), so its
- *     suction line flashes and it delivers nothing;
- *   - a pump standing on the shore is full of air and cannot prime itself,
- *     so it delivers nothing either. It has to stand IN the sea, deep enough
- *     for the water to flood its bowl and shallow enough that its motor is
- *     still above the surface: somewhere on the first few tens of metres of
- *     sea floor;
- *   - the scripted tsunami takes the sea to +12.6 m, a few tens of centimetres
- *     under the pad itself, so anything built anywhere but the bench is under
- *     water until it drains back - and a wave that closes over a component
- *     TAKES it (src/simulation/wave-casualties.ts): a pump built in the sea
- *     before the wave is a pump the yard no longer has.
+ * What there is to work with, and what each costs:
+ *   - THE SEA never runs out. The yard's pump (a vertical wet-pit machine
+ *     delivered DRY, its motor on a 6 m column - `pump-service-water-lp` in
+ *     component-presets.ts) has to stand IN it to prime, and the tsunami
+ *     takes whatever is down there: it runs to +6 m, just under the terrace.
+ *   - THE TANKS, PUMPED. The same pump beside a tank on the terrace floods
+ *     from it and can use nearly all of it. Safe from the wave, but finite,
+ *     and everything above the crack's foot runs straight out again.
+ *   - TANK A, UNPUMPED. Its water starts TANK_A.head metres above the pool's
+ *     rim, so over the rim only the top slice of it runs in by itself, and
+ *     that is not enough however it is timed. Let in low through the pool's
+ *     wall, just above the crack's foot, nearly all of it will come - which
+ *     is enough if the line is throttled to a trickle and held shut until the
+ *     pool has drained to the crack's foot.
  *
  * THE NOISE (added 2026-09-08) exists to stop the site reading as a ramp
  * between two shelves, and it is applied in the two ways that cannot damage
@@ -62,7 +58,7 @@
 import * as fs from 'fs';
 import * as path from 'path';
 import { fileURLToPath } from 'url';
-import { buildTerrainModel, terrainHeightAt } from '../src/simulation/terrain';
+import { buildTerrainModel, cellAt, terrainHeightAt } from '../src/simulation/terrain';
 
 const OUT = path.join(
   path.dirname(fileURLToPath(import.meta.url)),
@@ -72,13 +68,13 @@ const OUT = path.join(
 // Terrain
 // ---------------------------------------------------------------------------
 
-const CELL = 10;
+const CELL = 5;
 /**
- * The SITE: the 30 x 16 cells (x = 0..290, y = 0..150 m) every number and
+ * The SITE: the 59 x 31 cells (x = 0..290, y = 0..150 m) every number and
  * check below is written in. Cell indices in this file are site indices.
  */
-const COLS = 30;
-const ROWS = 16;
+const COLS = 59;
+const ROWS = 31;
 /**
  * Open country round the site on every side, in cells (80 m), so the player
  * has room to look round it. It is the same landscape carried on - the
@@ -86,7 +82,7 @@ const ROWS = 16;
  * offshore - and none of the site's cells change: they are computed from the
  * same site indices, negative out here.
  */
-const MARGIN = 8;
+const MARGIN = 16;
 const GRID_COLS = COLS + 2 * MARGIN;
 const GRID_ROWS = ROWS + 2 * MARGIN;
 /**
@@ -97,29 +93,27 @@ const GRID_ROWS = ROWS + 2 * MARGIN;
  * it still looks as it did. The noise field is sampled at the mirrored
  * northing (MAP_N - y) so the landscape is the same one, cell for cell.
  */
-const MAP_N = (ROWS - 1) * CELL;
+const MAP_N = (ROWS - 1) * CELL;   // 150 m
 
-/** Pad (flat bench) extent in CELL INDICES, so its edges land on cell centres. */
-const PAD_C0 = 2, PAD_C1 = 10;    // x = 20 .. 100 m
-const PAD_R0 = 3, PAD_R1 = 11;    // y = 30 .. 110 m
-const PAD_HEIGHT = 13.0;
+/** The upper bench (plan m): flat, the pool's rim level with it. */
+const BENCH = { x0: 20, x1: 100, y0: 75, y1: 110 };
+const BENCH_HEIGHT = 13.0;
+/** The terrace at the pool's foot (plan m): flat, both tanks stand on it. */
+const TERRACE = { x0: 35, x1: 100, y0: 20, y1: 70 };
+const TERRACE_HEIGHT = 6.7;
 /**
- * The pad is flat except for a shallow TROUGH along its west edge: PAD_DISH
- * metres deep at the pad's west side, shelving up to the flat 13.0 m bench
- * PAD_TROUGH_WIDTH metres in. Water leaving the pool runs across the flat
- * bench to the trough and collects there instead of spreading one
- * centimetre deep over the whole pad (a perfectly flat pad is one basin, and
- * any puddle on it wets all 8100 m2 at once). The pool's liner tears on its
- * WEST wall, so the puddle stands on the side the spray goes. Everything -
- * pool, tanks, yard - stands on the flat bench, and the wave (12.6 m) stops
- * short of the trough's floor.
- *
- * (This was a dish centred on the pool until 2026-09-12, which put the
- * puddle in a ring round the pool whichever way the tear faced.)
+ * The leak's puddle stands in a shallow hollow in the terrace, in front of
+ * the pool's bare face and clear of the tanks. (A perfectly flat terrace is
+ * one basin, and the leak would wet all of it a few centimetres deep.)
  */
-const PAD_DISH = 0.35;
-const PAD_TROUGH_WIDTH = 20;
-const POOL_X = 50, POOL_Y = 75;
+const HOLLOW = { x: 58, y: 56, rx: 17, ry: 12 };
+const HOLLOW_DEPTH = 0.5;
+/** Depth of the hollow at a place: a shallow bowl with a ragged edge, level with the terrace outside it. */
+function hollowDepth(x: number, y: number): number {
+  const r = Math.hypot((x - HOLLOW.x) / HOLLOW.rx, (y - HOLLOW.y) / HOLLOW.ry) + 0.15 * valueNoise(x, y, 11, 77);
+  return HOLLOW_DEPTH * smoothstep(clamp01(1.6 * (1 - r)));
+}
+const POOL_X = 60, POOL_Y = 72.5;
 /**
  * The sea floor: a shelf that shelves gently from the water's edge, then
  * drops away. The sea gets deeper the farther out you go: an intake pump's
@@ -185,19 +179,33 @@ function profile(x: number): number {
   return lerp(SEA_SHELF_DEPTH, SEA_FLOOR_DEEP, clamp01((x - 234 - SEA_SHELF_RUN) / (SEA_FLOOR_RUN - SEA_SHELF_RUN)));
 }
 
-/** Distance from the flat bench, in cells (0 inside it). */
-function padDistance(col: number, row: number): number {
-  const dx = Math.max(PAD_C0 - col, col - PAD_C1, 0);
-  const dy = Math.max(PAD_R0 - row, row - PAD_R1, 0);
-  return Math.hypot(dx, dy);
+/** Distance from a flat, m (0 on it). */
+function distanceTo(f: { x0: number; x1: number; y0: number; y1: number }, x: number, y: number): number {
+  return Math.hypot(Math.max(f.x0 - x, x - f.x1, 0), Math.max(f.y0 - y, y - f.y1, 0));
+}
+const onFlat = (f: { x0: number; x1: number; y0: number; y1: number }, x: number, y: number) => distanceTo(f, x, y) === 0;
+
+/** How much of the noise this place gets: none on or right beside a flat, all of it 32 m out. */
+function flatTaper(x: number, y: number): number {
+  return clamp01((Math.min(distanceTo(BENCH, x, y), distanceTo(TERRACE, x, y)) - 12) / 20);
+}
+
+/** The cross-section through the terrace: high ground inland, the terrace, then down to the shore. */
+function terraceProfile(x: number): number {
+  if (x <= TERRACE.x0) return lerp(TERRACE_HEIGHT, 14.0, smoothstep(clamp01((TERRACE.x0 - x) / 25)));
+  if (x <= TERRACE.x1) return TERRACE_HEIGHT;
+  if (x <= 160) return lerp(TERRACE_HEIGHT, 2.0, (x - TERRACE.x1) / 60);
+  return Math.min(2.0, profile(x));
 }
 
 /**
- * How much of the noise this cell gets: none on or right beside the bench
- * (its lip has to stay above it), full two cells out.
+ * Which cross-section a place belongs to: 1 = the terrace's, 0 = the bench's.
+ * One cell wide where the pool is built into the bank, easing out to a broad
+ * slope beyond the flats so that the bank runs out into the hillside.
  */
-function padTaper(col: number, row: number): number {
-  return clamp01((padDistance(col, row) - 1.2) / 2.0);
+function terraceShare(x: number, y: number): number {
+  const width = 5 + Math.max(0, x - TERRACE.x1);
+  return smoothstep(clamp01((BENCH.y0 - y) / width));
 }
 
 /** Peak lateral wander of the profile, in metres. */
@@ -213,24 +221,17 @@ function warpTaper(x: number): number {
   return 1 - clamp01((x - 218) / 30);
 }
 
-/** The pad's trough: how far below PAD_HEIGHT the ground is at plan x. */
-function padDip(x: number): number {
-  const t = (x - PAD_C0 * CELL) / PAD_TROUGH_WIDTH;
-  return t >= 1 ? 0 : PAD_DISH * (1 - Math.max(0, t));
-}
-
 /** Ground height (m) at a cell centre. */
 function heightAt(col: number, row: number): number {
   const x = col * CELL, y = row * CELL;
-  if (col >= PAD_C0 && col <= PAD_C1 && row >= PAD_R0 && row <= PAD_R1) {
-    return Number((PAD_HEIGHT - padDip(x)).toFixed(3));
-  }
+  if (onFlat(BENCH, x, y)) return BENCH_HEIGHT;
+  if (onFlat(TERRACE, x, y)) return Number((TERRACE_HEIGHT - hollowDepth(x, y)).toFixed(3));
 
-  const damp = padTaper(col, row);
+  const damp = flatTaper(x, y);
   const yNoise = MAP_N - y;   // see MAP_N
   // Lateral wander: bends the coastline and every contour with it
   const shift = WARP_AMP * fbm(x * 0.35, yNoise, 95, 3, 2) * warpTaper(x) * damp;
-  const base = profile(x + shift);
+  const base = lerp(profile(x + shift), terraceProfile(x + shift), terraceShare(x, y));
   // Vertical relief: only above the shore bench, so nothing the level's
   // numbers depend on moves
   const amp = VERT_AMP * clamp01((base - 2.2) / 3.0) * damp;
@@ -250,10 +251,7 @@ const terrain = {
   rows: GRID_ROWS,
   heights,
   // How fast standing water soaks into the ground, m/s. The model's default
-  // (1e-4) drinks 810 kg/s off the pad, more than the crack ever passes, so
-  // no puddle ever stood. At 3e-5 the full trough (1800 m2) drinks ~54 kg/s;
-  // a leak bigger than that for long enough brims it over onto the bench.
-  // A pump standing in it is fine - its motor is half a metre up.
+  // (1e-4) drinks a puddle as fast as the crack fills it.
   infiltration: 3e-5,
   waters: [{ id: 'sea', seed: { x: 270, y: 75 }, surface: 0 }],
 };
@@ -273,11 +271,21 @@ function shorelineX(y: number): number {
 // ---------------------------------------------------------------------------
 
 /** Pool geometry. The rack top (0.5 + 3.66 m) is the level the fuel needs. */
-const POOL_SIDE = 9;
+const POOL_SIDE = 5;
 const POOL_DEPTH = 10.5;
 const RIM_OPENING = 0.3;                 // m - height of the gap in the rim the pool spills through
 const RACK_BOTTOM = 0.5;
 const RACK_HEIGHT = 3.66;
+/** The pool's floor, absolute: the rim is level with the bench. */
+const POOL_FLOOR = BENCH_HEIGHT - POOL_DEPTH;
+/** Its `elevation` is above LOCAL ground, and the ground under it is the bank. */
+const POOL_ELEVATION = Number((POOL_FLOOR - terrainHeightAt(terrain, { x: POOL_X, y: POOL_Y })).toFixed(4));
+/** Where the terrace meets the bare face, m above the pool floor. */
+const GRADE_ON_POOL = TERRACE_HEIGHT - POOL_FLOOR;
+
+/** Tank A: how far its water starts above the pool's rim. The slice that will run in without a pump. */
+const TANK_A = { width: 6, height: 8, head: 1.0 };
+const TANK_A_FILL = (BENCH_HEIGHT + TANK_A.head - TERRACE_HEIGHT) / TANK_A.height;
 
 /** Vapour pressures (Pa) at the initial temperatures, IAPWS to 4 figures. */
 const PSAT_45C = 9593;
@@ -328,13 +336,13 @@ const components: Array<[string, Record<string, unknown>]> = [
   ['pool', {
     id: 'pool', type: 'pool', label: 'Spent Fuel Pool',
     position: { x: POOL_X, y: POOL_Y }, rotation: 0,
-    elevation: -POOL_DEPTH,          // sunk to grade: the rim is at pad level
-    side: POOL_SIDE, depth: POOL_DEPTH, wallThickness: 1.2,
-    fillLevel: 0.8,                  // 8.4 m of water over a 10.5 m basin
-    // 10 MW of decay heat: 170 t of fuel and clad is 5.2e7 J/K, so a dry
-    // rack climbs ~190 K per 1000 s. (Was 8 MW; raised 2026-09-09 to put more
-    // urgency behind an uncovered rack.)
-    fuelPower: 10.0e6,
+    elevation: POOL_ELEVATION,       // built into the bank: rim level with the bench, south face bare
+    side: POOL_SIDE, depth: POOL_DEPTH, wallThickness: 0.6,
+    fillLevel: 0.8,                  // 8.4 m of water in a 10.5 m basin
+    // A whole core, taken out in a hurry a couple of days after shutdown.
+    // What the level turns on is how fast the water left below the crack
+    // boils away: at 20 MW, ~8 kg/s.
+    fuelPower: 20.0e6, fuelAgeDays: 3,
     assemblyCount: 250, rodsPerAssembly: 264,
     rodDiameter: 9.5, cladThickness: 0.6,
     rackHeight: RACK_HEIGHT, rackBottomElevation: RACK_BOTTOM,
@@ -347,9 +355,9 @@ const components: Array<[string, Record<string, unknown>]> = [
     // above the water also means a pump has to lift to the rim whatever the
     // level is, so its delivery does not grow as the pool empties.
     ports: [
-      { id: 'pool-vent', position: { x: 0, y: -4.5 }, direction: 'both' },
-      { id: 'pool-makeup-w', position: { x: -4.5, y: -POOL_DEPTH / 2 }, direction: 'both' },
-      { id: 'pool-makeup-e', position: { x: 4.5, y: -POOL_DEPTH / 2 }, direction: 'both' },
+      { id: 'pool-vent', position: { x: 0, y: -POOL_DEPTH / 2 }, direction: 'both' },
+      { id: 'pool-makeup-w', position: { x: -POOL_SIDE / 2, y: -POOL_DEPTH / 2 }, direction: 'both' },
+      { id: 'pool-makeup-e', position: { x: POOL_SIDE / 2, y: -POOL_DEPTH / 2 }, direction: 'both' },
     ],
     fluid: { temperature: 318.15, pressure: PSAT_45C, phase: 'two-phase', quality: 0.0001, flowRate: 0 },
     // The pool is open to the sky, so its gas is air at ambient pressure LESS
@@ -363,22 +371,22 @@ const components: Array<[string, Record<string, unknown>]> = [
 
   ['tank-a', {
     id: 'tank-a', type: 'tank', label: 'Demineralised Water Tank',
-    position: { x: 85, y: 95 }, rotation: 0, elevation: 0,
-    width: 14, height: 7, wallThickness: 0.05,
-    fillLevel: 0.78,                 // 841 m3 of a 1078 m3 tank
+    position: { x: 85, y: 58 }, rotation: 0, elevation: 0,
+    width: TANK_A.width, height: TANK_A.height, wallThickness: 0.05,
+    fillLevel: Number(TANK_A_FILL.toFixed(4)),   // its water stands TANK_A.head over the pool's rim
     pressureRating: 2,
     ports: [
-      { id: 'tank-a-out', position: { x: 7, y: 0 }, direction: 'both' },
-      { id: 'tank-a-vent', position: { x: 0, y: -3.5 }, direction: 'both' },
+      { id: 'tank-a-out', position: { x: TANK_A.width / 2, y: 0 }, direction: 'both' },
+      { id: 'tank-a-vent', position: { x: 0, y: -TANK_A.height / 2 }, direction: 'both' },
     ],
     fluid: { temperature: AMBIENT_K, pressure: PSAT_15C, phase: 'two-phase', quality: 0.0001, flowRate: 0 },
     initialNcg: { N2: 0.786, O2: 0.210 },
   }],
   ['tank-b', {
     id: 'tank-b', type: 'tank', label: 'Fire Water Tank',
-    position: { x: 85, y: 50 }, rotation: 0, elevation: 0,
+    position: { x: 85, y: 32 }, rotation: 0, elevation: 0,
     width: 10, height: 6, wallThickness: 0.05,
-    fillLevel: 0.80,                 // 377 m3 of a 471 m3 tank
+    fillLevel: 0.80,                 // 377 m3 of a 471 m3 tank, its surface below the pool's rim
     pressureRating: 2,
     ports: [
       { id: 'tank-b-out', position: { x: 5, y: 0 }, direction: 'both' },
@@ -424,13 +432,12 @@ const components: Array<[string, Record<string, unknown>]> = [
     width: 12, depth: 8,
     // Fully specified: the yard hands out ONE pump design and ONE line size,
     // so placing from it asks the player where the part goes, not what it is.
-    // The pump is the wet-pit service water machine (120 kg/s at 12 m, dry,
-    // motor on a 6 m column): it only works standing in the sea, and from
-    // there it lifts ~65 kg/s to the pool's rim (12.7 m up: above its rated
-    // head, so it runs well down its curve) - less than the tear passes, so
-    // the tanks have to carry the difference for the whole watch.
+    // The pump is the wet-pit service water machine (120 kg/s at 20 m, dry,
+    // motor on a 6 m column): it needs water standing over its bowl, in the
+    // sea or beside a tank, and from the sea it lifts to the pool's rim, 13 m
+    // up, with head to spare.
     stock: {
-      pipeMeters: 300,
+      pipeMeters: 480,
       pipeSpec: 'spec-12in-service',
       components: [
         { type: 'pump', design: 'pump-service-water-lp', count: 2 },
@@ -466,7 +473,7 @@ const connections = [
   {
     fromComponentId: 'tank-a', fromPortId: 'tank-a-vent',
     toComponentId: 'atmosphere', toPortId: 'environment',
-    fromElevation: 7,
+    fromElevation: TANK_A.height,
     flowArea: 0.05, length: 3, resistanceCoeff: 2,
   },
   {
@@ -495,25 +502,18 @@ const connections = [
 const QUAKE = 1200;          // s - the aftershock cracks the liner (20 s of wall time at 60x)
 
 /**
- * The tear the aftershock leaves: one long crack up the west wall, from just
- * above the foot of the racks to the rim. As the level sweeps down the
- * opening the draw crossfades from water to air, with no threshold, no
- * valve, no special case. The scripted burst's `elevation` is the CENTRE of
- * the opening.
- *
- * It faces WEST (CRACK_BEARING): the spray goes that way and so does the
- * water, into the trough along the pad's west edge (see padDip) - the puddle
- * stands on the side the pool is leaking from, not all round it.
- *
- * NOT RE-TUNED for this geometry (2026-09-12): CRACK_AREA is the old knee-
- * height tear's 0.0170 m2.
+ * The tear the aftershock leaves: one long crack down the pool's bare south
+ * face, from near the rim to the ground. Its foot is a hand's breadth over the
+ * top of the racks, so the leak runs itself out with the fuel just covered,
+ * and what is left goes by boiling. The scripted burst's `elevation` is the
+ * CENTRE of the opening.
  */
-const CRACK_AREA = 0.0170;               // m2
-const CRACK_BOTTOM = RACK_BOTTOM + 0.3;  // m above the pool floor - just above the foot of the fuel
-const CRACK_TOP = POOL_DEPTH;            // m - the rim
-const CRACK_OPENING = CRACK_TOP - CRACK_BOTTOM;
-const CRACK_ELEVATION = (CRACK_BOTTOM + CRACK_TOP) / 2;
-const CRACK_BEARING = 270;               // deg - west, towards the trough
+const CRACK_AREA = 0.033;                // m2
+const CRACK_BOTTOM = GRADE_ON_POOL + 0.05;   // m above the pool floor - where the wall meets the terrace
+const CRACK_TOP = POOL_DEPTH - 1;        // m
+const CRACK_OPENING = Number((CRACK_TOP - CRACK_BOTTOM).toFixed(4));
+const CRACK_ELEVATION = Number(((CRACK_BOTTOM + CRACK_TOP) / 2).toFixed(4));
+const CRACK_BEARING = 180;               // deg - south, over the terrace
 // Everything after the quake is written as an offset from it rather than as
 // an absolute time, so moving QUAKE moves the whole sequence with it.
 //
@@ -528,31 +528,24 @@ const CRACK_BEARING = 270;               // deg - west, towards the trough
 const WAVE_IN = QUAKE + 54 * 60;     // s - the sea starts climbing
 const TSUNAMI_WARN = WAVE_IN - 900;  // s - the warning, no physics
 /**
- * How high the wave runs, and how fast it comes and goes.
- *
- * +12.6 m is just under the +13 m bench: the water climbs the whole hillside
- * and stops a few tens of centimetres short of the pad, so ANY pump not on
- * the bench goes under - and the only dry ground left is the one place a pump
- * cannot lift the sea from. A tsunami is a long wave, minutes rather than the
- * hour and a half this used to take, so it stands at the peak briefly and
- * then drains back to sea level inside six minutes. The draining is also what
- * strands the debris it carried up the hillside.
+ * How high the wave runs, and how fast it comes and goes: up the hillside to
+ * just under the terrace, so everything between the sea and the terrace goes
+ * and the pool, the tanks and whatever stands beside them do not. A tsunami
+ * is a long wave, minutes long, so it stands at the peak briefly and then
+ * drains back to sea level inside six minutes. The draining is also what
+ * strands the debris it carried up.
  */
-const WAVE_PEAK = 12.6;      // m - just below the +13 m bench
+const WAVE_PEAK = 6.0;       // m - just below the +6.7 m terrace and its hollow
 const WAVE_RISE = 180;       // s - sea level to the peak
 const WAVE_HOLD = 120;       // s - held at the peak
 const WAVE_FALL = 240;       // s - peak back to sea level
 const WAVE_OUT = WAVE_IN + WAVE_RISE + WAVE_HOLD;  // s - it starts falling back
-// 8 sim hours. Long enough that a pool nobody feeds does not merely uncover
-// its racks inside the level - with the tear now opening at 20 s it boils dry
-// at 4.4 h, the cladding starts to burn at 5.5 h and the release limit goes at
-// 6.0 h. A six-hour clock let a do-nothing run WIN, with the fuel dry and on
-// fire, before the consequence arrived.
+// 8 sim hours: comfortably past the release from a pool nobody feeds.
 const LEVEL_END = 28800;     // s - 8 sim hours
 
 const scenario = {
   description:
-    'An earthquake cracks the spent fuel pool liner; the tsunami behind it runs most of the ' +
+    'An earthquake cracks the spent fuel pool liner; the tsunami behind it runs half ' +
     'way up the hill and drains back inside ten minutes. Keep the fuel covered for eight hours.',
   events: [
     {
@@ -564,8 +557,8 @@ const scenario = {
           kind: 'burst', id: 'pool',
           area: CRACK_AREA, elevation: CRACK_ELEVATION, openingHeight: CRACK_OPENING,
           bearing: CRACK_BEARING,
-          breachMessage: 'AFTERSHOCK: the pool liner has split down the west wall. ' +
-            'Water is running out onto the pad.',
+          breachMessage: 'AFTERSHOCK: the pool has split down its south wall, from the rim to the ground. ' +
+            'Water is pouring out onto the terrace.',
         },
       ],
     },
@@ -576,8 +569,8 @@ const scenario = {
     },
     {
       time: WAVE_IN,
-      message: 'THE WAVE IS COMING IN. It is running right up the hill - everything below ' +
-        'the bench goes under.',
+      message: 'THE WAVE IS COMING IN. It is running up the hill - everything below ' +
+        'the terrace goes under.',
       actions: [{ kind: 'water-level', id: 'sea', surface: WAVE_PEAK, over: WAVE_RISE }],
     },
     {
@@ -594,51 +587,28 @@ const scenario = {
 
 const problems: string[] = [];
 const at = (x: number, y: number) => terrainHeightAt(terrain, { x, y });
-/** Height of a cell by SITE index. */
-const cell = (c: number, r: number) => heights[(r + MARGIN) * GRID_COLS + c + MARGIN];
 
-for (let r = PAD_R0; r <= PAD_R1; r++) {
-  for (let c = PAD_C0; c <= PAD_C1; c++) {
-    const h = cell(c, r);
-    if (!(h <= PAD_HEIGHT && h >= PAD_HEIGHT - PAD_DISH)) {
-      problems.push(`bench cell ${c},${r} is ${h} m, outside the dish ${PAD_HEIGHT - PAD_DISH}..${PAD_HEIGHT}`);
-    }
-  }
+// The flats are flat, and everything on them stands on them
+for (const [what, x, y, h] of [
+  ['tank-a', 85, 58, TERRACE_HEIGHT], ['tank-b', 85, 32, TERRACE_HEIGHT], ['the yard', 60, 100, BENCH_HEIGHT],
+  ['the ground at the bare face', POOL_X, POOL_Y - POOL_SIDE / 2, TERRACE_HEIGHT],
+] as const) {
+  if (Math.abs(at(x, y) - h) > 0.02) problems.push(`${what} stands on ${at(x, y).toFixed(3)} m, not ${h} m`);
 }
-// The dish must stay above the wave, or the tsunami fills the pool from above
-if (!(PAD_HEIGHT - PAD_DISH > 12.6)) problems.push(`the dish bottom ${PAD_HEIGHT - PAD_DISH} m is not above the 12.6 m wave`);
-// The tanks and the yard stand on the rim of the dish, within a few
-// centimetres of the pad's datum (the bilinear ground between cells lets
-// the dish's edge reach them faintly; that is the ground they stand on, and
-// the factory reads it, so there is no phantom head - just a datum a
-// hand's breadth off the nominal 13.0)
-for (const [what, x, y] of [['tank-a', 85, 95], ['tank-b', 85, 50], ['the yard', 60, 100], ['the pool', POOL_X, POOL_Y]] as const) {
-  if (!(at(x, y) <= PAD_HEIGHT && at(x, y) >= PAD_HEIGHT - 0.05)) {
-    problems.push(`${what} stands on ${at(x, y).toFixed(3)} m, not the ${PAD_HEIGHT} m rim`);
-  }
-}
-// The pool's whole footprint stands on the flat bench, clear of the trough:
-// the water the tear throws west has to run AWAY from it
-for (const dx of [-POOL_SIDE / 2 - 1.2, POOL_SIDE / 2 + 1.2]) {
-  if (at(POOL_X + dx, POOL_Y) !== PAD_HEIGHT) {
-    problems.push(`the pool's ${dx < 0 ? 'west' : 'east'} wall stands on ${at(POOL_X + dx, POOL_Y).toFixed(3)} m, not the flat ${PAD_HEIGHT} m bench`);
-  }
-}
-// The trough is the pad's low ground, and it is on the side the tear faces
-if (!(at(PAD_C0 * CELL, POOL_Y) < PAD_HEIGHT)) problems.push(`there is no trough at the pad's west edge`);
-if (!(CRACK_BEARING === 270)) problems.push(`the tear faces ${CRACK_BEARING} deg, but the trough is to the west (270)`);
-// The bench is a closed depression: every cell touching it must stand above it
-for (let r = PAD_R0 - 1; r <= PAD_R1 + 1; r++) {
-  for (let c = PAD_C0 - 1; c <= PAD_C1 + 1; c++) {
-    if (c >= PAD_C0 && c <= PAD_C1 && r >= PAD_R0 && r <= PAD_R1) continue;
-    if (!(cell(c, r) >= PAD_HEIGHT + 0.5)) {
-      problems.push(`bench lip ${c},${r} is ${cell(c, r)} m, not clear of the ${PAD_HEIGHT} m bench`);
-    }
-  }
-}
+const poolBase = at(POOL_X, POOL_Y) + POOL_ELEVATION;
+if (Math.abs(poolBase - POOL_FLOOR) > 1e-3) problems.push(`the pool floor is at ${poolBase.toFixed(3)} m, not ${POOL_FLOOR}`);
+// The bank behind the pool reaches its rim; the crack's foot is over the fuel and at the ground
+if (Math.abs(at(POOL_X, POOL_Y + POOL_SIDE / 2) - BENCH_HEIGHT) > 1e-6) problems.push(`the ground behind the pool is ${at(POOL_X, POOL_Y + POOL_SIDE / 2)} m, not the bench`);
+const overFuel = CRACK_BOTTOM - RACK_BOTTOM - RACK_HEIGHT;
+if (!(overFuel > 0 && overFuel < 0.3)) problems.push(`the crack's foot is ${overFuel.toFixed(2)} m over the racks`);
+// Tank A can run into the pool by itself, tank B cannot
+if (!(TERRACE_HEIGHT + 0.8 * 6 < BENCH_HEIGHT)) problems.push('tank B stands high enough to run into the pool unpumped');
+if (!(TANK_A_FILL < 0.97)) problems.push(`tank A would be ${(100 * TANK_A_FILL).toFixed(0)}% full`);
+// The wave stops short of the terrace's lowest ground
+if (!(TERRACE_HEIGHT - HOLLOW_DEPTH > WAVE_PEAK)) problems.push(`the terrace's hollow is not above the ${WAVE_PEAK} m wave`);
 // The shore bench, where the answer's pump stands, and the bench the trapped
 // pump stands on (test-game-levels.ts checks 2 and 3)
-if (at(95, 75) !== PAD_HEIGHT) problems.push(`the trapped pump's ground is ${at(95, 75)} m, not ${PAD_HEIGHT}`);
+if (Math.abs(at(95, 68) - TERRACE_HEIGHT) > 1e-6) problems.push(`the trapped pump's ground is ${at(95, 68)} m, not ${TERRACE_HEIGHT}`);
 const shoreH = at(200, 75);
 if (!(shoreH >= 1.4 && shoreH <= 2.0)) problems.push(`the shore pump's ground is ${shoreH.toFixed(2)} m, outside 1.4..2.0`);
 // The sea tank's base: its half-full 8 m body puts the water at 0 m only if
@@ -658,6 +628,9 @@ if (!(at(280, 75) < -6)) problems.push(`the sea at x=280 is only ${at(280, 75).t
 // Nothing below sea level may drain anywhere but the sea, or it would render
 // as a dry hole in the water (and hold a puddle the player cannot reach).
 const model = buildTerrainModel(terrain);
+// The leak lands in the basin under the pool's centre: that has to be the terrace's hollow
+const leakBasin = model.basinOf[cellAt(terrain, { x: POOL_X, y: POOL_Y })];
+if (leakBasin !== model.basinOf[cellAt(terrain, { x: 60, y: 50 })]) problems.push("the leak does not run into the terrace's hollow");
 const seaBasin = model.basins.find(b => b.water?.id === 'sea');
 if (!seaBasin) problems.push('the terrain has no basin carrying the water body `sea`');
 else {
@@ -689,7 +662,7 @@ console.log(`Wrote ${OUT}`);
 console.log(`  terrain ${GRID_COLS} x ${GRID_ROWS} cells of ${CELL} m (the ${COLS} x ${ROWS} site plus ${MARGIN * CELL} m all round); ` +
   `relief ${hMin.toFixed(1)} .. ${hMax.toFixed(1)} m ` +
   `(seed ${SEED}, warp ${WARP_AMP} m, relief noise ${VERT_AMP} m)`);
-console.log(`  bench ${PAD_HEIGHT} m (trough ${PAD_DISH} m deep along its west edge), shore at (200,75) ${shoreH.toFixed(2)} m, ` +
+console.log(`  bench ${BENCH_HEIGHT} m, terrace ${TERRACE_HEIGHT} m, tank A ${(100 * TANK_A_FILL).toFixed(1)}% full, shore at (200,75) ${shoreH.toFixed(2)} m, ` +
   `sea floor ${at(236, 75).toFixed(1)} m at the edge, ${at(290, 75).toFixed(1)} m at x=290`);
 console.log(`  shoreline at y=75 is x=${shorelineX(75).toFixed(1)} m; sea nozzle at x=${SEA_PORT_X} ` +
   `(${SEA_INTAKE_DEPTH} m down), body at x=${SEA_X} on ${seaGround.toFixed(2)} m (elevation ${SEA_ELEVATION})`);

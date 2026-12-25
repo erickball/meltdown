@@ -1,12 +1,8 @@
 # Level 1: HOT AND DRY (the spent fuel pool)
 
 The first career level. No reactor, no turbine, no money: a spent fuel pool on
-a bench above the sea, an earthquake that cracks its liner, and eight hours
-to keep the fuel under water with what is in the yard.
-
-**Updated 2026-09-08** - see the section "Uncovery is not the loss" at the end:
-the crack is now a scripted burst, the clock is eight hours, running the racks
-dry no longer ends the level, and the run-dry divergence is fixed.
+a hillside above the sea, an earthquake that cracks its bare wall, and eight
+hours to keep the fuel under water with what is in the yard.
 
 Files:
 
@@ -18,246 +14,130 @@ Files:
 | Headless checks | `scripts/test-game-levels.ts` (`npm run test:levels`, key `sfp`) |
 | Tuning probe | `scripts/probe-sfp-level.ts` |
 
-Do **not** hand-edit `spent-fuel-pool.json`: the terrain is a 46x32 height
+Do **not** hand-edit `spent-fuel-pool.json`: the terrain is a 91x63 height
 field and every structure's elevation depends on standing on a flat bench.
 Edit `scripts/gen-spent-fuel-pool.ts` and re-run `npx tsx
 scripts/gen-spent-fuel-pool.ts`.
 
 ---
 
-## The map
+## The map (rebuilt 2026-12-24)
 
-Terrain: the site is 30 x 16 cells of 10 m (x 0..290, y 0..150 m), heights
-piecewise linear in x and constant in y (before the noise). Since 2026-09-12
-the field carries on 80 m past the site on every side (46 x 32 cells, origin
-at -80, -80) - the same plateau, coast and deep sea continued, so the player
-has room to look round; the site's own cells did not change.
+The pool used to be sunk to its rim in a cliff-top bench, and drained most of
+the way out through a crack nobody could see. It is now built into a bank,
+with one face standing bare. The site is 59 x 31 cells of 5 m, carried on
+80 m past its edges on every side.
 
-| x (m) | ground | what it is |
+| where | ground | what it is |
 | --- | --- | --- |
-| 20..100, y 40..120 | **+13.0 flat** | the pool bench - pool, crack line, both tanks, the yard |
-| elsewhere x <= 110 | +14.0 | plateau rim (the bench's lip) |
-| 110..185 | +14.0 -> +2.0 | the hillside |
-| 185..215 | +2.0 -> +1.4 | the shore bench |
-| 215..232 | +1.4 -> -4.0 | the beach face |
-| x >= 232 | -4.0 flat | sea shelf; terrain water body `sea`, surface 0 m |
+| x 20..100, y 75..110 | **+13.0 flat** | the upper bench, level with the pool's rim; the supply yard |
+| x 35..100, y 20..70 | **+6.7 flat** | the terrace, level with the **top of the fuel**; both tanks |
+| between them | 6.3 m bank | the pool is built into it, its south face bare to the terrace |
+| (58, 56), 17 x 12 m | 0.5 m hollow | where the leak collects as a puddle, in front of the face |
+| x 100..176 | falling to +2 | the hillside |
+| x 176..218 | +2.0 to +1.4 | the shore bench |
+| x 218..234 | to -2 | the beach face |
+| x >= 234 | -2 to -9 | the sea floor, shelving; water body `sea`, surface 0 m |
 
-The bench is **flat on purpose**: component `elevation` is height above local
-ground, so a sloping bench would give the pool, its crack valve and the tanks
-subtly different datums and a phantom head between them. It is also a **closed
-depression**, so water leaving the pool lands on the bench and soaks in there
-(default infiltration 1e-4 m/s over ~8100 m2 = ~810 kg/s, more than the leak
-ever runs, so no puddle actually stands - see "Tuning knobs").
-
-Two obstacles fall straight out of the ground:
-
-* **Suction lift.** A pump on the bench stands 13.3 m above the sea surface.
-  The atmosphere can push water up about 10.3 m before it boils, less the
-  pump's NPSH: the intake flashes and it delivers nothing. Measured: **-0.0
-  kg/s, suction node two-phase at 0.175 bar.**
-* **The tsunami.** The sea goes to **+12.6 m**, which is above everything
-  except the +13 m bench itself, so a pump anywhere but the bench is under
-  water - and the bench is the one place a pump cannot lift the sea from. A
-  flooded pump coasts down and cannot restart until the water is gone, which
-  here takes minutes, not hours.
+**The terrace is what makes the level.** The crack runs from near the rim down
+to the ground. Its foot is 5 cm above the terrace, which is 9 cm above the top
+of the racks, so the leak runs itself out with the fuel just covered. What
+happens next is boiling, not draining, and it can be beaten with a trickle.
 
 ## The plant as it starts
 
 | id | what | numbers |
 | --- | --- | --- |
-| `pool` | Spent Fuel Pool | 9 x 9 x 10.5 m, sunk to grade; 250 assemblies x 264 rods; **8.0 MW**; 170 t of fuel+clad; racks 0.50..4.16 m above the floor; 660 t of 45 C water at 8.35 m |
-| `crack` | Liner Crack (valve, **shut**) | 0.024 m2, 0.4 m up the pool wall over a 0.8 m opening; a 2 m3 node so it is not a water hammer |
-| `tank-a` | Demineralised Water Tank | 14 m x 7 m, 78% full = **840 t** at 15 C |
-| `tank-b` | Fire Water Tank | 10 m x 6 m, 80% full = **377 t** at 15 C |
-| `sea` | The Sea (a tank) | 34 m x 8 m on the -4 m shelf, half full so its surface is 0 m = 11 300 t |
-| `yard` | Supply Yard (warehouse) | **300 m of 12-inch service water pipe, 2 Low-Pressure Service Water Pumps, 2 Service Water Isolation valves** - fully specified, see below |
+| `pool` | Spent Fuel Pool | 5 x 5 x 10.5 m, 8.4 m of water at 45 C; 250 assemblies three days out of a reactor, **20 MW**; racks 0.50..4.16 m above the floor |
+| `tank-a` | Demineralised Water Tank | 6 m across, 8 m tall, about 206 t; its water starts **1.0 m above the pool's rim** |
+| `tank-b` | Fire Water Tank | 10 m across, 6 m tall, 377 t; its water is below the rim |
+| `sea` | The Sea | surface at 0 m, 13 m below the rim, effectively endless |
+| `yard` | Supply Yard | 480 m of 12-inch service pipe, 2 Wet-Pit Service Water Pumps (120 kg/s at 20 m, delivered dry), 2 isolation valves |
 
-Plus a vent from the pool rim to `atmosphere` (no standing head), and the
-crack's own line to `atmosphere`.
-
-Nothing else. No pumps, no make-up line: the player builds all of it, live.
+The pool vents through a 3.3 m x 0.3 m gap in its rim. Both tanks breathe.
 
 ## Timeline
 
-Eight sim hours at 60x = **eight real minutes**. Re-timed 2026-09-08: the
-night's earthquake is what took the power out before the player arrived, and
-what happens on watch is the AFTERSHOCK. Everything after it keeps the
-intervals it was tuned with (warning +300 s, wave +1200 s), so the gap the
-tanks have to cover is unchanged in shape and much shorter in fact.
+Eight simulated hours at 60x, so eight real minutes.
 
-**The aftershock is timed in WALL seconds** (corrected 2026-09-09): twenty
-seconds of the player's own time, which at this level's 60x is `QUAKE = 1200`
-simulated seconds. Written as 20 simulated seconds it landed a third of a
-second after TAKE THE WATCH and read as instantaneous. `QUAKE` is in simulated
-seconds, so it is 20 x `LevelDef.simSpeed`; change the speed and it wants
-changing with it. `scripts/test-game-levels.ts sfp` check [0b] pins the wall
-number, the two offsets, and that nothing is due at t=0.
+| sim t (s) | event |
+| --- | --- |
+| **1200** | **AFTERSHOCK**, 20 s of wall time in. The south wall splits. |
+| 3540 | tsunami warning |
+| **4440** | the wave: 0 to +6 m in 180 s, held 120 s, gone by 4980 s |
+| 28800 | **win**, if less than 1.0 on the release index has got out |
 
-**The wave is 54 minutes behind the aftershock** (changed 2026-09-09; it was
-20). That gap is the level: it is long enough that the tanks are a real
-inventory decision rather than a formality, long enough that a pump built at
-the shore before the water arrives is a pump that will be under it, and long
-enough to build anything the player wants to build - which matters now that
-building costs simulated time (see [[build-queue]]). `WAVE_IN` is written as
-`QUAKE + 54*60` and the warning as `WAVE_IN - 900`, so the whole sequence
-still moves with the aftershock.
+The wave stops short of the terrace, so the pool and both tanks are safe and
+anything at the shore is not. `QUAKE` is 20 x `LevelDef.simSpeed`; the wave and
+the warning are offsets from it.
 
-| sim t | real t | event |
+Left alone (`SFP_ONLY=1`): the racks begin to uncover at 4480 s, the pool is dry
+at 15,600 s, the cladding passes 900 C at 17,000 s and the release limit goes
+at **17,460 s**.
+
+## The ways to win
+
+Each of these is a plan in `SFP_PLANS` in `scripts/test-game-levels.ts`, built
+through the same connection code the game uses and checked to win or lose as
+listed.
+
+| plan | result | what happens |
 | --- | --- | --- |
-| 0 | 0:00 | Start. Pool 8.35 m, 45 C, warming 2.9 mK/s. Nothing leaking. |
-| **1200** | 0:20 | **AFTERSHOCK** - a scripted burst tears the liner. Leak starts at ~144 kg/s. |
-| 3540 | 0:59 | Tsunami warning (message only), a quarter of an hour ahead of the water. |
-| **4440** | 1:14 | **The wave**: sea ramps 0 -> +12.6 m over 180 s. The shore (+1.7 m) is under at ~t=4480. |
-| 4620 | 1:17 | Peak. Everything below the +13 m bench is under water. |
-| 4740 | 1:19 | The sea drains back to 0 over 240 s; the shore is workable again by ~t=4960. |
-| 28800 | 8:00 | **Win**, if the fuel is still covered. |
+| **`sea`**: a pump standing in the sea, started after the wave | **wins** | ~120 kg/s for ever; the pool sits at 8.5 m and cools to 53 C. Built before the wave it is swept away. |
+| **`tank-pump`**: a pump on the big tank, valve at 5% | **wins** | ~22 kg/s holds the pool at the crack's foot until the tank is empty at ~19,000 s; what is in the pool lasts the rest, ending at 1.4 m |
+| `tank-pump-open`: the same, valve wide open at once | loses at 20,780 s | the whole tank goes out through the crack |
+| **`gravity-low`**: tank A through a valve at 5%, into the pool 5 m above its floor, opened at 3000 s | **wins** | 187 t runs in; ends at 2.2 m |
+| `gravity-low-open`: the same, wide open at once | loses at 22,360 s | the tank goes out through the crack |
+| `gravity-rim`: tank A over the rim, held back to 11,000 s | loses at 27,860 s | only the top metre of the tank will run, 28 t |
 
-The wave carries floating debris (`src/render/debris-fx.ts`, drawn by the grid
-view): logs, drums, crates and a boat, seeded along the water's edge when the
-body first stands more than 0.5 m above its own level, each riding at its own
-draught so it climbs the slope as the water rises - and stranded where it
-grounds when the water goes, which leaves the hillside littered above the old
-shoreline. Decoration only; the simulation neither writes it nor reads it.
-
-### Unfed (measured, `SFP_ONLY=1`)
-
-*The two tables below were measured on the OLD clock (quake at 2400 s). The
-shape is unchanged; subtract 2380 s for the times as they now stand, and see
-the re-measured numbers at the bottom of this document.*
-
-| t (s) | pool level (m) | leak (kg/s) | water (C) | clad (C) |
-| --- | --- | --- | --- | --- |
-| 2700 | 7.79 | 144 | 52.6 | 53.3 |
-| 3900 | 5.77 | 123 | 56.9 | 57.5 |
-| **5040** | **4.16** | ~105 | ~59 | ~60 | racks uncover
-| 6300 | 2.69 | 80 | 70.8 | 71.6 |
-| **6240** | | | | | **level goal lost** (1200 s of uncovery)
-| 8700 | 0.86 | 37 | 98.6 | 100.7 |
-| 10800 | 0.40 | 1 | 99.9 | 205 |
-
-So doing nothing loses at **t = 6240 s (1:44 of real time)**, about a minute
-after the quake. Note it is the *level* limit that fires, not the clad limit:
-the residual 25 t of water boiling at 100 C holds the clad near 240 C for
-hours. The clad limit is the backstop for a genuinely dry pool.
-
-### Fed (measured, `SFP_ONLY=4`: sea pump from t=2410, tank line open 3700..9600)
-
-| t (s) | pool (m) | clad (C) | tanks (t) | shore pump |
-| --- | --- | --- | --- | --- |
-| 1800 | 8.36 | 51 | 1216 | stopped |
-| 3600 | 10.10 | 41 | 1216 | running |
-| 5400 | 9.39 | 38 | 1020 | **FLOODED** |
-| 7200 | 8.28 | 37 | 832 | **FLOODED** |
-| 9000 | 8.08 | 34 | 666 | running again |
-| 21600 | 10.4 | 20 | 614 | running |
-
-Minimum level 5.65 m against a 4.16 m rack top, peak clad 52 C, zero seconds
-of uncovery, shore pump drowned at t=3720 and restarted at t=8680. The tanks
-give up 602 t of their 1217 t: real pressure, real margin.
+The arithmetic a player can do: 20 MW boils about 8 kg/s, which over the seven
+and a half hours after the aftershock is roughly 200 t. Two tanks hold 583 t.
+So there is plenty, provided it is not put in above the foot of the crack,
+where it runs straight back out.
 
 ## Rules
 
-* **`liveBuild: true`** - built while it runs. `liveBuildAllowed()` in main.ts
-  is `!gameMode?.active || gameMode.liveBuild`, so the palette, the connect
-  tool and the edit section stay up in simulation mode and every change goes
-  through `commitLiveEdit` (which stops the clock for the gesture, so opening
-  a dialog does not cost the player sim time). Pressing CONSTRUCTION is
-  **refused** rather than billed as an outage: `beforeModeSwitch` returns
-  false with the reason, and the button wears `.tool-unavailable` with that
-  reason as its tooltip.
-* **`economy: 'none'`** - no loan, interest, revenue, price or bankruptcy. The
-  HUD hides cash/loan/price/MWe (`GameHud.setEconomyVisible`), the
-  overnight-cost panel stays down, and BUILD IT becomes **TAKE THE WATCH**,
-  which just starts the clock. The limit on building is the warehouse.
-* **`simSpeed: 60`, `view: 'grid'`** - set on the level, applied through the
-  host (`setSimSpeed`, `setViewMode`). The tile grid is the only view that
-  draws terrain.
-* **Goal** `{ kind: 'survive', seconds: 21600 }` - a new GoalDef kind: done
-  when the level has been *operated* for that much sim time.
-* **Hazards** (new `LevelDef.hazards`, a way to lose rather than a goal):
-  * `{ kind: 'level', nodeId: 'pool', minMetres: 4.16, graceSeconds: 1200 }` -
-    the rack top. Breach must be **continuous**: the clock resets the moment
-    the level recovers, so make-up that catches up in time is not punished.
-  * `{ kind: 'temperature', nodeId: 'pool-clad', limitC: 600 }` - Zircaloy has
-    almost no strength left at 600 C and its steam reaction turns
-    self-sustaining not far above 800 C (Baker-Just runs away from ~827 C).
-    600 C is the last point at which the fuel is still recoverable.
-* Random career events are off (`warmupSeconds: Infinity`, empty pool). All
-  the trouble is in the plant's own `scenario` block, on a fixed clock, and
-  those events now show in the career HUD ticker and event log as well as the
-  usual notification.
-* `palette: ['pump', 'pipe', 'valve']`, `maxRelease: 0.01`.
-
-## What the player can do (and what they will find out)
-
-* The tanks stand on the same bench as the pool rim with the pool floor 10.5 m
-  below their feet, so **they gravity-feed the pool with no pump at all** -
-  their water surface is 5.5 m above the pool rim. That is not a bug, it is
-  what the geometry says, and it is the cheapest answer to the wave. It is
-  also why an *un-valved* tank line drains 1200 t in about 90 sim-minutes:
-  the headless answer key throttles with a valve, and a player who leaves it
-  open will watch the yard's water go over the pool rim and out of the vent.
-* **The yard's parts are fully specified.** The pump is the
-  `pump-service-water-lp` design (200 kg/s at 60 m, 16 bar casing, NPSHr 5 m)
-  and the pipe is `spec-12in-service` (0.3 m bore, 16 bar). Placing from the
-  yard offers no design choice at all - the palette button IS the design, and
-  the placement dialog locks every field but the name and the elevation. See
-  [warehouse-stock.md](warehouse-stock.md).
-* That pump measures **352 kg/s** from the shore into the pool (check `[3]`)
-  against a crack that passes ~144 kg/s at the start and ~100 kg/s near the
-  racks: it keeps up with the leak and refills the pool in tens of minutes,
-  not instantly. From the bench it delivers **-0.0 kg/s** - the suction lift
-  flashes its intake - which is the level's first obstacle, unchanged.
-  Before this the palette handed out a 1000 kg/s generic pump, which simply
-  pushed tank water out of the vent ten times faster; one of the four HUD
-  hints still warns about oversizing.
-* The sea is the only lasting source, and reaching it needs a pump *at the
-  shore*, which means waiting out the wave. A pump on the bench delivers zero.
+* **`liveBuild: true`**: built while it runs. Pressing CONSTRUCTION is refused
+  with the reason.
+* **`economy: 'none'`**: no money; the limit on building is the yard.
+* **`simSpeed: 60`, `view: 'grid'`**: set on the level.
+* **Goal** `survive`, 28,800 s. **Loss**: `maxRelease: 1.0`, or cladding at
+  1800 C. Uncovering the fuel does not end the level.
+* Random career events are off; everything is in the plant's `scenario` block.
 
 ## Tuning knobs
 
-Everything below is in `scripts/gen-spent-fuel-pool.ts` unless said otherwise.
+All in `scripts/gen-spent-fuel-pool.ts` unless said otherwise.
 
 | Knob | Now | Effect |
 | --- | --- | --- |
-| crack `flowArea` | 0.024 m2 | the whole drain schedule. Uncovery time scales ~1/area. |
-| `fuelPower` | 8.0 MW | how fast an uncovered rack heats: 170 t of fuel+clad is 5.2e7 J/K, so 8 MW is ~155 K per 1000 s once genuinely dry. |
-| `assemblyCount` | 250 | fuel+clad mass, hence that same rate |
-| tank `fillLevel` | 0.78 / 0.80 (1217 t) | how long the player can ride out the 54 minutes to the wave and the ten it takes to pass. The answer key draws 474 t of it and finishes with 61% left; shrink the tanks if that wants to be tighter. |
-| `QUAKE` / `TSUNAMI_WARN` / `WAVE_IN` / `WAVE_OUT` / `LEVEL_END` | 1200 / 3540 / 4440 / 4740 / 28800 s | pacing. `QUAKE` is 20 s of WALL time at the level's 60x; `WAVE_IN` is `QUAKE + 54*60` and `TSUNAMI_WARN` is `WAVE_IN - 900`, so moving the aftershock moves the sequence with it. The 54 minutes is what the tanks have to cover. |
-| `WAVE_PEAK` / `WAVE_RISE` / `WAVE_HOLD` / `WAVE_FALL` | 12.6 m / 180 / 120 / 240 s | how far up the hill the sea gets and how long anything down there stays stopped. The peak must stay UNDER the 13 m bench or the pool floods too. |
-| `simSpeed` | 60 | eight sim hours in eight real minutes |
-| hazard `graceSeconds` | 1200 s (20 real s at 60x) | how forgiving a dip below the racks is |
-| terrain `infiltration` | default 1e-4 m/s | at ~2e-5 the bench would hold a visible puddle instead of drinking the leak - but then a make-up pump standing on the bench would eventually be flooded by it, which is why it is left at the default |
-
-## Measured performance
-
-* Unfed headless run: **140x realtime** over the first 600 s at dt = 0.25 s,
-  falling as the crack node stiffens late in the drain (the pool memory note
-  predicted this).
-* In the browser at 60x the status bar reads a steady 60x (no auto-slow). Asked
-  for 100x it achieves **91-95x**, so 60x has comfortable headroom - which is
-  the number that matters, since 60x is what the level sets.
+| `TERRACE_HEIGHT` | 6.7 m | where the leak stops, against a rack top at +6.66 m |
+| `CRACK_AREA` | 0.033 m2 | how fast the pool falls to that level |
+| `fuelPower` | 20 MW | the boil-off, so the size of the make-up problem |
+| `POOL_SIDE` | 5 m | how much water stands over and among the fuel, so how long it lasts |
+| `TANK_A.head` | 1.0 m | the slice of tank A that will run in over the rim by itself |
+| `TANK_A.width` | 6 m | how much water that slice is |
+| `WAVE_PEAK` | 6.0 m | must stay under the terrace, or the wave takes the tanks |
+| pump `ratedHead` (component-presets.ts) | 20 m | must clear the 13 m from sea to rim plus 200 m of pipe |
+| `maxRelease` (levels.ts) | 1.0 | how much has to get out before the level is lost |
 
 ## Known gaps
 
-* **No `reference.design`.** The in-game "SHOW ME THE ANSWER" button is not
-  wired for this level; the headless check `[4]` is the answer expressed as a
-  static plant driven by scenario actions, not as the live edits a player
-  makes. Building the real reference fragment is the obvious next job.
-* **The sea tank and the terrain sea are two different things.** The tank is
-  the inventory a pump draws from; the terrain water body of the same name is
-  the flooding surface. The tsunami raises the surface but not the tank's own
-  level, so a shore pump does not see the extra suction head the real wave
-  would give it. This is a pre-existing limitation of the terrain model ("a
-  puddle cannot be pumped from"), not something this level introduced.
-* ~~**A pump or a valve run dry against air diverges.**~~ FIXED 2026-09-08 -
-  see below. It was three things and none of them was in water-properties.
-* The control-rod / boron / SCRAM panel and the "MW to Grid" readout are up
-  for a plant with no reactor and no turbine. Harmless, and pre-existing for
-  any such sandbox plant, but it is noise on a level aimed at newcomers.
+* **No `reference.design`**, so "SHOW ME THE ANSWER" is not wired here.
+* **The rack is one temperature.** Half-uncovered fuel is cooled by the water
+  round its feet as if it were all wet, so it stays near 100 C until the pool
+  is nearly dry. Real fuel would overheat at the top first, hours sooner.
+* **The sea tank and the terrain sea are two things.** The wave raises the
+  surface but not the suction head of a pump standing in it.
+* The control-rod, boron and SCRAM controls show for a plant with no reactor.
 
 ---
+
+# History
+
+Everything below was written about earlier versions of the site: a pool sunk
+in a cliff-top bench, 1200 t of tanks, a 12.6 m wave. The reasoning still
+holds; the numbers do not.
 
 ## Uncovery is not the loss (2026-09-08)
 

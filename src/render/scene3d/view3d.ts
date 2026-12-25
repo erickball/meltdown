@@ -108,6 +108,8 @@ import { installConcrete } from './concrete';
 import { installSand } from './sand';
 import { BED_ATTR, Immersion, WaterClock, immersion, installImmersion, installPool, installPuddle, installSea } from './water';
 import { installSheeting } from './sheeting';
+import { BreakSpray } from './spray';
+import type { BreakMark3D } from './break-marks';
 import { SunShade, castOutdoorsOnly, installSunShade, roomsOf } from './sunshade';
 import { MAX_SPECKS, SPECK_GLSL, SpeckUniforms, setSpecks, speckUniforms, writeMix } from './specks';
 import type {
@@ -1411,6 +1413,8 @@ export class View3D {
 
   /** Water standing on the ground, by hollow: made when a hollow first holds some. */
   private readonly puddles = new Map<number, { mesh: THREE.Mesh; lows: number[] }>();
+  /** The breaks, by the node that burst. */
+  private readonly breaks = new Map<string, BreakSpray>();
   private readonly waterClock: WaterClock = { uWaterTime: { value: 0 } };
   private insets = { left: 0, top: 0, right: 0, bottom: 0 };
   private lastColors: Map<string, PartColor> | null = null;
@@ -1681,6 +1685,16 @@ export class View3D {
       p.mesh.position.y = z;
       p.mesh.geometry.setDrawRange(0, 3 * wet);
       p.mesh.visible = wet > 0;
+    }
+  }
+
+  /** The cracks in the plant and what comes out of them (break-marks.ts), once a frame. */
+  setBreaks(marks: BreakMark3D[]): void {
+    for (const [id, b] of this.breaks) if (!marks.some(m => m.id === id)) { b.dispose(); this.breaks.delete(id); }
+    for (const m of marks) {
+      let b = this.breaks.get(m.id);
+      if (!b) { this.breaks.set(m.id, b = new BreakSpray()); this.scene.add(b.group); }
+      b.update(m, this.waterClock.uWaterTime.value);
     }
   }
 
@@ -2069,6 +2083,7 @@ export class View3D {
     this.container.removeEventListener('wheel', this.onWheel, true);
     this.dropKeys();
     this.controls.dispose();
+    this.setBreaks([]);
     this.clearHighlightLines();
     this.highlightLineMaterial.dispose();
     disposeObject(this.scene);

@@ -16,6 +16,8 @@
  *
  * Run: npx tsx scripts/test-scene3d.ts
  */
+import { breakMarks3D } from '../src/render/scene3d/break-marks';
+import { applyScriptedBurst } from '../src/simulation/operators/burst-operator';
 import * as fs from 'fs';
 import * as path from 'path';
 import { fileURLToPath } from 'url';
@@ -495,6 +497,23 @@ checkPlant('Spent-fuel pool level, piped (terrain, sunken pool, sea tank)', '../
   const seaBody = sim.surfaceWater?.bodies.get('sea');
   check('the sea surface follows its body', !!seaBody && colours.get('water:sea')?.surfaceZ === seaBody.surface);
 
+  // The aftershock's crack: on the wall it faces, from the ground up, with the water coming down on the terrace
+  {
+    const none = breakMarks3D(plant, sim, model, () => undefined);
+    const tear = plant.scenario!.events.flatMap(e => e.actions).find(a => a.kind === 'burst') as { area: number; elevation: number; openingHeight: number; bearing: number };
+    applyScriptedBurst(sim, 'pool', tear);
+    const conn = sim.flowConnections.find(c => c.id === 'break-pool')!;
+    conn.massFlowRate = 100;
+    const [m] = breakMarks3D(plant, sim, model, () => undefined);
+    const foot = terrainHeightAt(plant.terrain, { x: pool.position.x, y: pool.position.y - half - 1.5 });
+    check('nothing is broken before the aftershock', none.length === 0);
+    check('the crack is on the pool\'s bare face', !!m && Math.abs(m.foot.x - pool.position.x) < 1e-6 && Math.abs(m.foot.y - (pool.position.y - half)) < 1e-6 && m.out.y < -0.999, JSON.stringify(m));
+    check('it runs from just over the ground toward the rim, wet up to the water', !!m && m.foot.z > foot && m.foot.z < foot + 1 && m.top > m.wet && m.wet > m.foot.z && m.liquid, JSON.stringify(m));
+    check('the water comes down on the ground, at the speed the flow and the opening make', !!m && Math.abs(m.land - foot) < 1e-9 && m.speed > 1 && m.area === tear.area, JSON.stringify(m));
+    const raised = breakMarks3D(plant, sim, model, () => foot + 0.2)[0];
+    check('or on the water standing there', Math.abs(raised.land - (foot + 0.2)) < 1e-9);
+  }
+
   // The sea lies along the map's east side and runs off its north and south ones; the land is to the west
   check('the sea is open to the north, east and south, and not to the west', sea?.shape === 'surface' &&
     JSON.stringify(Object.keys(sea.openSides ?? {}).sort()) === '["east","north","south"]', JSON.stringify(sea?.shape === 'surface' && sea.openSides));
@@ -551,7 +570,7 @@ checkPlant('Spent-fuel pool level, piped (terrain, sunken pool, sea tank)', '../
       machines: new Set(m.parts.flatMap(p => /^yard:stock\d+/.exec(p.id) ?? [])).size };
   };
   const full = count(model), sig = sceneSignature(plant);
-  check('the yard holds a stick per 20 m of pipe, and each pump and valve', full.sticks === 15 && full.machines === 4, JSON.stringify(full));
+  check('the yard holds a stick per 20 m of pipe, and each pump and valve', full.sticks === 24 && full.machines === 4, JSON.stringify(full));
   const shed = model.parts.find(p => p.id === 'yard:shed');
   check('the shed opens with the cutaway', !!shed?.cutaway);
   check('what is in the yard selects the yard', model.parts.filter(p => p.id.startsWith('yard:')).every(p => p.componentId === 'yard'));
@@ -564,7 +583,7 @@ checkPlant('Spent-fuel pool level, piped (terrain, sunken pool, sea tank)', '../
   yard.stock.pipeMeters -= 95;
   yard.stock.components.find(l => l.type === 'pump')!.count -= 1;
   const left = count(buildScene3D(plant));
-  check('taking pipe and a pump out of the yard redraws it with less', sceneSignature(plant) !== sig && left.sticks === 10 && left.machines === 3, JSON.stringify(left));
+  check('taking pipe and a pump out of the yard redraws it with less', sceneSignature(plant) !== sig && left.sticks === 19 && left.machines === 3, JSON.stringify(left));
   yard.stock.pipeMeters = 0;
   yard.stock.components = [];
   check('an empty yard is an empty shed', JSON.stringify(count(buildScene3D(plant))) === '{"sticks":0,"machines":0}');

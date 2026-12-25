@@ -2117,20 +2117,26 @@ export function computeConnectionHydraulics(
       // nothing (gas-locked) regardless of what leaks backward through it.
       const pumpNode = fromNode;
       // The density the head is paid in is that of the fluid the impeller
-      // actually delivers into this line - the draw at the pump's own
-      // discharge nozzle. Euler's turbomachine equation fixes the specific
-      // work, g*H per kg; the pressure rise is that times the density of
-      // what passes through. A gas circulator's draw is its gas, a primed
-      // pump's its liquid (the NCG mass is in the draw's density either way).
-      // A casing still half full of air while its nozzle draws that air gets
-      // the gas head: a centrifugal impeller is not a vacuum pump. (This was
-      // the casing's BULK density, so a dry pump started in the sea put a
-      // half-water head on the air it was pushing out, pulled its own casing
-      // down to 0.03 bar, let the sea in at 466 kg/s and burst on the slam.)
-      // Priced at the discharge nozzle even for momentary reverse flow: the
-      // head is the pump's, not whatever leaks back through it.
-      const pumpDraw = currentFlow >= 0 && pumpFlow === currentFlow ? drawComp
-        : drawAtEnd(pumpNode, conn, true, Math.abs(pumpFlow));
+      // works on. Euler's turbomachine equation fixes the specific work, g*H
+      // per kg; the pressure rise is that times the density of what passes
+      // through. It is the draw at the pump's own discharge nozzle, so a gas
+      // circulator's is its gas, a primed pump's its liquid, and a casing
+      // still half full of air mostly that air: a centrifugal impeller is not
+      // a vacuum pump. (This was the casing's BULK density, so a dry pump
+      // started in the sea put a half-water head on the air it was pushing
+      // out, pulled its own casing down to 0.03 bar, let the sea in at 466
+      // kg/s and burst on the slam.)
+      //
+      // How far that draw reaches is set by the flow the impeller turns over,
+      // not by what gets away down the line: against a shut check valve it
+      // churns its casing all the same. Asked at the line's flow, a pump that
+      // had stopped with a film of gas 0.05 mm deep under its nozzle drew
+      // pure gas at zero flow, so it made no head, so nothing opened the
+      // check valve, and it never started again - though 3 g/s would have
+      // brought the water through. The impeller's own turnover is its duty
+      // flow at its speed (affinity law), or the line's where that is more.
+      const turnover = Math.max(pump.effectiveSpeed * pump.ratedFlow, Math.abs(pumpFlow));
+      const pumpDraw = drawAtEnd(pumpNode, conn, true, turnover);
       const pumpRho = pumpDraw.rho;
 
       // Head from the pump curve: falls off with flow, zero at runout - and

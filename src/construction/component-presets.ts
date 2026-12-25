@@ -68,8 +68,8 @@ const builtinPresets: ComponentPreset[] = [
   },
   {
     id: 'pump-service-water-lp', type: 'pump', name: 'Wet-Pit Service Water Pump',
-    description: 'A vertical intake pump: the bowl at the bottom of a 6 m column, the motor on top. It stands IN the water - the bowl under the surface, the motor above it - and the water fills it; delivered dry, it cannot prime itself, so on dry land it only pumps air. A hundred-odd kg/s at twelve metres of head: enough to push sea water up into a tank a few metres above it, not enough to fill a pool on a hill in a hurry. Low casing rating - it belongs on a 16 bar service line, not on anything pressurized.',
-    properties: { nqa1: false, type: 'centrifugal', ratedFlow: 120, ratedHead: 12, pressureRating: 16, ratedRpm: 1200, efficiency: 78, npshRequired: 1.5, motorElevation: 6, initialFill: 'dry', dischargeCheck: true, initialState: 'on' },
+    description: 'A vertical intake pump: the bowl at the bottom of a 6 m column, the motor on top. It stands IN the water - the bowl under the surface, the motor above it - and the water fills it; delivered dry, it cannot prime itself, so on dry land it only pumps air. A hundred-odd kg/s at twenty metres of head: enough to push sea water up a hillside. Low casing rating - it belongs on a 16 bar service line, not on anything pressurized.',
+    properties: { nqa1: false, type: 'centrifugal', ratedFlow: 120, ratedHead: 20, pressureRating: 16, ratedRpm: 1200, efficiency: 78, npshRequired: 1.5, motorElevation: 6, initialFill: 'dry', dischargeCheck: true, initialState: 'on' },
   },
 
   // ------------------------------------------------------------- tanks

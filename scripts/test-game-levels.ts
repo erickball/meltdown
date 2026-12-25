@@ -241,25 +241,22 @@ async function runCheck(key: string, check: LevelCheck, simSecondsOverride?: num
 //      the cladding oxidises, and the radiological release passes the level's
 //      limit before the clock runs out. Uncovery itself is no longer a loss -
 //      the run continues so the player can watch (and still fix) it.
-//   2. THE SUCTION-LIFT TRAP. A pump standing on the pool bench, 13 m above
-//      the sea, must NOT deliver: the atmosphere cannot push water that high
-//      and its intake flashes.
-//   3. THE SHORE PUMP. The same pump moved down to the shore must deliver
-//      real flow UP to the pool.
-//   4. SIX HOURS. Tank make-up through the flood, the shore pump before and
-//      after it, and the pool stays over the racks for the whole level -
-//      with the tsunami drowning the shore pump in the middle and it
-//      restarting on its own when the water goes.
+//   2. WHERE THE PUMP CAN STAND. Delivered dry, it pumps nothing from the
+//      terrace, 6.7 m over the sea, nor from the shore, nor so far out that
+//      its motor is under water. Standing in the shallows it delivers.
+//   4. THE WAYS TO WIN, each beside the careless version of itself that must
+//      not (SFP_PLANS). Easiest first: the sea pump once the wave has gone;
+//      a pump on the big tank, throttled; the other tank by gravity through
+//      the pool's wall, low down and throttled. Over the rim, gravity has
+//      only the top metre of that tank to give, and that is not enough.
 //
-// Check 4 is the level's answer key expressed as a static plant driven by
-// scenario actions rather than as live edits; the in-game reference design
-// (LevelDef.reference) is still to be built.
+// Check 4 plays each plan as a static plant driven by scenario actions rather
+// than as live edits; the in-game reference design (LevelDef.reference) is
+// still to be built.
 
 const SFP_LEVEL = 'src/game-mode/levels/spent-fuel-pool.json';
 /** Rack top: the level the pool must stay above (rackBottom + rackHeight). */
 const SFP_RACK_TOP = 4.16;
-/** Grace the level allows below the rack top before it is a loss. */
-const SFP_GRACE = 1200;
 /** The level's clock (LevelDef goal `survive`). */
 const SFP_CLOCK = 28800;
 /** The level's release limit (LevelDef.maxRelease). */
@@ -273,14 +270,10 @@ const SFP_QUAKE_WALL_S = 20;
 /**
  * The gap between the aftershock and the wave, and between the warning and
  * the water. Fifty-four minutes is what the two site tanks have to cover on
- * their own: the shore is unusable until the sea has been and gone, so the
- * gravity feed is the whole of the make-up until then.
+ * their own: the shore is unusable until the sea has been and gone.
  */
 const SFP_WAVE_AFTER_QUAKE_S = 54 * 60;
 const SFP_WARN_BEFORE_WAVE_S = 15 * 60;
-/** How far the answer opens the tank valve once the sea pump carries its share (SFP_THROTTLE=x to tune). */
-const SFP_ANSWER_TANK_THROTTLE = process.env.SFP_THROTTLE ? parseFloat(process.env.SFP_THROTTLE) : 0.3;
-
 type PlantJsonRW = {
   components: Array<[string, Record<string, unknown>]>;
   connections: Array<Record<string, unknown>>;
@@ -440,6 +433,75 @@ function sfpBuild(plant: PlantJsonRW, runs: SfpRun[]): {
   };
 }
 
+/** A yard valve on the terrace, shut. */
+function sfpValve(id: string, x: number, y: number): [string, Record<string, unknown>] {
+  return [id, {
+    id, type: 'valve', label: 'Make-up Valve', position: { x, y }, rotation: 0, elevation: 0,
+    diameter: 0.3, volume: 0.3, valveType: 'gate', opening: 0,
+    ports: [
+      { id: `${id}-in`, position: { x: -0.5, y: 0 }, direction: 'both' },
+      { id: `${id}-out`, position: { x: 0.5, y: 0 }, direction: 'both' },
+    ],
+    fluid: { temperature: 288.15, pressure: 101325, phase: 'liquid', quality: 0, flowRate: 0 },
+    pressureRating: 20,
+  }];
+}
+
+interface SfpPlan {
+  name: string; wins: boolean; why: string;
+  parts: Array<[string, Record<string, unknown>]>;
+  runs: () => SfpRun[];
+  actions: Array<{ at: number; id: string } & ({ kind: 'pump' } | { kind: 'valve'; position: number })>;
+}
+
+/** Tank A to the pool through a valve, entering the pool at `entry` m above its floor. */
+const sfpGravity = (entry: number) => () => [
+  sfpLine('tank-a', 'tank-a-out', 'mv', 'mv-in', 0.4, 0.3, 12, SFP_PIPE_AREA),
+  sfpLine('mv', 'mv-out', 'pool', 'pool-makeup-e', 0.3, entry, 25, SFP_PIPE_AREA)];
+const SFP_RIM = 10.5;
+/** Pump beside the big tank (its water is below the pool's rim, so it needs one), in over the rim. */
+const sfpTankPump = () => [
+  sfpLine('tank-b', 'tank-b-out', 'tp', 'tp-inlet', 0.4, sfpPumpNozzle(), 5, SFP_PIPE_AREA),
+  sfpLine('tp', 'tp-outlet', 'mv', 'mv-in', sfpPumpNozzle(), 0.3, 8, SFP_PIPE_AREA),
+  sfpLine('mv', 'mv-out', 'pool', 'pool-makeup-e', 0.3, SFP_RIM, 55, SFP_PIPE_AREA)];
+
+/** Every plan is on the level's clock: aftershock 1200 s, wave 4440 s, sea back down 4980 s. */
+const SFP_PLANS: SfpPlan[] = [
+  {
+    name: 'sea', wins: true, why: 'sea water never runs out',
+    parts: [sfpPump('sea-pump', 'Sea Pump', 236, 75)],
+    runs: () => [
+      sfpLine('sea', 'sea-out', 'sea-pump', 'sea-pump-inlet', sfpSeaIntakeElevation(), sfpPumpNozzle(), 12, SFP_PIPE_AREA),
+      sfpLine('sea-pump', 'sea-pump-outlet', 'pool', 'pool-makeup-e', sfpPumpNozzle(), SFP_RIM, 200, SFP_PIPE_AREA)],
+    actions: [{ at: 5400, id: 'sea-pump', kind: 'pump' }],
+  },
+  {
+    name: 'tank-pump', wins: true, why: 'the big tank, throttled, outlasts most of the night and the pool the rest',
+    parts: [sfpPump('tp', 'Tank Pump', 95, 32), sfpValve('mv', 95, 40)], runs: sfpTankPump,
+    actions: [{ at: 3000, id: 'tp', kind: 'pump' }, { at: 3000, id: 'mv', kind: 'valve', position: 0.05 }],
+  },
+  {
+    name: 'tank-pump-open', wins: false, why: 'unthrottled, one tank runs out through the crack',
+    parts: [sfpPump('tp', 'Tank Pump', 95, 32), sfpValve('mv', 95, 40)], runs: sfpTankPump,
+    actions: [{ at: 1500, id: 'tp', kind: 'pump' }, { at: 1500, id: 'mv', kind: 'valve', position: 1 }],
+  },
+  {
+    name: 'gravity-low', wins: true, why: 'let in low through the wall, most of the tank will run by itself',
+    parts: [sfpValve('mv', 76, 60)], runs: sfpGravity(5),
+    actions: [{ at: 3000, id: 'mv', kind: 'valve', position: 0.05 }],
+  },
+  {
+    name: 'gravity-low-open', wins: false, why: 'wide open from the start, it runs out through the crack',
+    parts: [sfpValve('mv', 76, 60)], runs: sfpGravity(5),
+    actions: [{ at: 1500, id: 'mv', kind: 'valve', position: 1 }],
+  },
+  {
+    name: 'gravity-rim', wins: false, why: 'over the rim only the top metre of the tank will run, however well it is timed',
+    parts: [sfpValve('mv', 76, 60)], runs: sfpGravity(SFP_RIM),
+    actions: [{ at: 11000, id: 'mv', kind: 'valve', position: 1 }],
+  },
+];
+
 /** Pool water level (m above the pool floor). */
 function sfpLevel(state: ReturnType<typeof createSimulationFromPlant>): number {
   return nodeLiquidLevel(state.flowNodes.get('pool')!);
@@ -453,7 +515,8 @@ async function runSpentFuelPoolChecks(): Promise<boolean> {
   console.log(`\n=== Level 1: HOT AND DRY (spent fuel pool) ===`);
   let pass = true;
   const fail = (m: string) => { console.log(`  FAIL: ${m}`); pass = false; };
-  // SFP_ONLY=1|23|4 runs one sub-check while tuning the level.
+  // SFP_ONLY=1|23|4 or a plan's name runs one part while tuning the level;
+  // SFP_VERBOSE=1 prints how each plan is getting on.
   const only = process.env.SFP_ONLY;
   const wants = (n: string) => !only || only.includes(n);
 
@@ -562,12 +625,12 @@ async function runSpentFuelPoolChecks(): Promise<boolean> {
   // -- 2 & 3. Where the pump can stand ------------------------------------
   // The same pump, same pipe, same pool: only the ground under it differs.
   // The yard's pump is a wet-pit machine delivered DRY (a casing full of
-  // air): on the bench or on the shore the sea cannot reach up into it and
+  // air): on the terrace or on the shore the sea cannot reach up into it and
   // it pumps nothing; standing in the sea it floods, primes and delivers;
   // too far out and the sea is over its motor before it starts.
   const seaIntake = sfpSeaIntakeElevation();
   for (const spot of (wants('2') ? [
-    { name: 'pool bench (+13 m)', id: 'trap', x: 95, y: 75, suction: 150, discharge: 45, deliver: false, drowned: false },
+    { name: 'terrace (+6.7 m)', id: 'trap', x: 95, y: 68, suction: 145, discharge: 45, deliver: false, drowned: false },
     { name: 'shore (+1.7 m)', id: 'shore', x: 200, y: 75, suction: 30, discharge: 170, deliver: false, drowned: false },
     { name: 'in the sea (x=236, ~2 m of water)', id: 'wet', x: 236, y: 75, suction: 12, discharge: 200, deliver: true, drowned: false },
     { name: 'too far out (x=282, ~7 m of water)', id: 'deep', x: 282, y: 75, suction: 60, discharge: 250, deliver: false, drowned: true },
@@ -606,7 +669,8 @@ async function runSpentFuelPoolChecks(): Promise<boolean> {
       `${SFP_PUMP.ratedHead} m, on ${getPipeSpecById(SFP_YARD_PIPE_SPEC)!.label})`);
     if (spot.deliver) {
       if (!(q > 40)) fail(`a pump standing in the sea should push water up to the pool, got ${q.toFixed(1)} kg/s`);
-      if (!(q < 90)) fail(`the pump is meant to be modest - well under the tear's ~105 kg/s at the racks, got ${q.toFixed(1)} kg/s`);
+      // Running out along its curve: more than its rated flow, not twice it
+      if (!(q < 1.5 * SFP_PUMP.ratedFlow)) fail(`the pump is meant to be modest, got ${q.toFixed(1)} kg/s`);
       // Primed = full of water. A casing can keep a bubble of its air (a
       // fraction of a percent of it) and still read 'two-phase'; what the
       // impeller cares about is the liquid it stands in.
@@ -629,139 +693,57 @@ async function runSpentFuelPoolChecks(): Promise<boolean> {
     }
   }
 
-  // -- 4. Eight hours: sea pump either side of the wave, tanks through it ---
-  if (wants('4')) {
+  // -- 4. The ways to win, and the careless version of each ----------------
+  for (const plan of SFP_PLANS) {
+    if (!wants('4') && !(only ?? '').split(',').includes(plan.name)) continue;
     const plant = sfpPlant();
-    plant.components.push(
-      // Standing in the sea (there is nowhere else it works), stopped until
-      // the wave has been and gone. It is there from the start so that the
-      // wave rule can be checked against it (a pump the wave closes over is
-      // one the app removes: src/simulation/wave-casualties.ts decides, and
-      // this test asks it), but it is only started afterwards - the answer
-      // a player gives is to BUILD it afterwards, which comes to the same.
-      sfpPump('shore-pump', 'Sea Pump', 236, 75),
-      // The tank line needs no pump: both tanks stand on the bench with the
-      // pool sunk 10.5 m below their feet, so they feed it by gravity. What
-      // it needs is a valve, because 1200 t of gravity feed left open runs
-      // out long before the wave does.
-      ['tank-valve', {
-        id: 'tank-valve', type: 'valve', label: 'Tank Make-up Valve',
-        position: { x: 78, y: 88 }, rotation: 0, elevation: 0,
-        diameter: 0.2, volume: 0.3, valveType: 'gate', opening: 0,
-        ports: [
-          { id: 'tank-valve-in', position: { x: -0.5, y: 0 }, direction: 'both' },
-          { id: 'tank-valve-out', position: { x: 0.5, y: 0 }, direction: 'both' },
-        ],
-        fluid: { temperature: 288.15, pressure: 101325, phase: 'liquid', quality: 0, flowRate: 0 },
-        pressureRating: 20,
-      }] as [string, Record<string, unknown>]);
-    const built = sfpBuild(plant, [
-      sfpLine('sea', 'sea-out', 'shore-pump', 'shore-pump-inlet', seaIntake, sfpPumpNozzle(), 12, SFP_PIPE_AREA),
-      sfpLine('shore-pump', 'shore-pump-outlet', 'pool', 'pool-makeup-e', sfpPumpNozzle(), sfpPoolPortElevation('pool-makeup-e'), 200, SFP_PIPE_AREA),
-      sfpLine('tank-a', 'tank-a-out', 'tank-valve', 'tank-valve-in', 0.4, 0.3, 20, 0.03),
-      sfpLine('tank-b', 'tank-b-out', 'tank-valve', 'tank-valve-in', 0.4, 0.3, 45, 0.03),
-      sfpLine('tank-valve', 'tank-valve-out', 'pool', 'pool-makeup-w', 0.3, 10.5, 30, 0.03)]);
-    const seaFeed = built.lastHop[1];
-    const tankFeed = built.lastHop[4];
-    console.log(`      (the answer takes ${built.metres.toFixed(0)} m of pipe; the yard holds ${built.stockMetres.toFixed(0)} m)`);
+    plant.components.push(...plan.parts);
+    const built = sfpBuild(plant, plan.runs());
     if (built.metres > built.stockMetres) {
-      fail(`the answer needs ${built.metres.toFixed(0)} m of pipe and the yard holds ${built.stockMetres.toFixed(0)} m - a player could not build it`);
+      fail(`${plan.name}: needs ${built.metres.toFixed(0)} m of pipe and the yard holds ${built.stockMetres.toFixed(0)} m`);
     }
-    // The operator's actions, as scenario events instead of live edits, and
-    // in the order the fifty-four-minute gap forces: the TANK LINE FIRST,
-    // because it is the only make-up there is while the tsunami is on its way,
-    // and the SEA PUMP ONLY AFTER THE WATER HAS GONE BACK DOWN, because
-    // anything running on the shore before that is drowned by it. The tanks
-    // therefore have to carry the leak on their own from the tear to the far
-    // side of the wave - which is the point of the gap. Times track the
-    // level's own clock (scripts/gen-spent-fuel-pool.ts): aftershock 1200 s,
-    // wave in 4440 s, back to sea level 4980 s.
-    // The sea pump cannot beat the tear on its own (it is rated for a few
-    // tens of kg/s against a full pool, ~90 against an empty one, and the
-    // tear passes ~105 kg/s at the rack top), so the tanks are not a bridge
-    // to the pump - they are the other half of the make-up for the whole
-    // watch, and the play is to THROTTLE them to the shortfall so that 1200
-    // tonnes lasts eight hours. Times track the level's own clock
-    // (scripts/gen-spent-fuel-pool.ts): aftershock 1200 s, wave in 4440 s,
-    // back to sea level 4980 s.
-    plant.scenario!.events.push(
-      { time: 1260, message: 'Liner is gone: opening the tank make-up', actions: [
-        { kind: 'valve', id: 'tank-valve', position: 1 },
-      ] },
-      { time: 5100, message: 'The sea is back down: sea pump on the line', actions: [
-        { kind: 'pump', id: 'shore-pump', running: true, speed: 1 },
-      ] },
-      { time: 5700, message: 'Sea pump has what it can carry; throttling the tank line to the shortfall', actions: [
-        { kind: 'valve', id: 'tank-valve', position: SFP_ANSWER_TANK_THROTTLE },
-      ] });
+    plant.scenario!.events.push(...plan.actions.map(a => ({ time: a.at, message: a.kind, actions: [
+      a.kind === 'pump' ? { kind: 'pump', id: a.id, running: true, speed: 1 } : { kind: 'valve', id: a.id, position: a.position },
+    ] })));
     const sim = buildSimFromPlantJson(built.plant as never);
-    const tankMass = () => sim.state.flowNodes.get('tank-a')!.fluid.mass +
-      sim.state.flowNodes.get('tank-b')!.fluid.mass;
-    const tanks0 = tankMass();
-    let minTanks = tanks0;
-    let minLevel = Infinity;
-    let maxClad = -Infinity;
-    let uncoveredSince = -1;
-    let worstUncovered = 0;
-    let floodedAt = -1;
-    let recoveredAt = -1;
-    let takenAt = -1;
-    let lastLog = 0;
     const plantForWave = {
       components: new Map(built.plant.components as Array<[string, never]>),
       connections: built.plant.connections, terrain: plant.terrain, scenario: plant.scenario,
     } as unknown as PlantState;
-    let maxPuddle = 0;
-    while (sim.state.time < 28800) {
+    const tankMass = () => ['tank-a', 'tank-b'].reduce((m, id) => m + sim.state.flowNodes.get(id)!.fluid.mass, 0);
+    const tanks0 = tankMass();
+    const feed = built.lastHop[built.lastHop.length - 1];
+    const taken = new Set<string>();
+    let lostAt = -1, minLevel = Infinity, maxClad = -Infinity, maxPuddle = 0, uncovered = 0, lastLog = 0;
+    while (sim.state.time < SFP_CLOCK && lostAt < 0) {
       run(sim, 20, 0.5);
       sim.state.pendingEvents = [];
       const lvl = sfpLevel(sim.state);
       minLevel = Math.min(minLevel, lvl);
-      minTanks = Math.min(minTanks, tankMass());
+      if (lvl < SFP_RACK_TOP) uncovered += 20;
       maxClad = Math.max(maxClad, sfpCladC(sim.state));
-      if (lvl < SFP_RACK_TOP) {
-        if (uncoveredSince < 0) uncoveredSince = sim.state.time;
-        worstUncovered = Math.max(worstUncovered, sim.state.time - uncoveredSince);
-      } else {
-        uncoveredSince = -1;
-      }
-      const shore = sim.state.components.pumps.get('shore-pump')!;
-      if (shore.flooded && floodedAt < 0) floodedAt = sim.state.time;
-      if (floodedAt > 0 && !shore.flooded && recoveredAt < 0) recoveredAt = sim.state.time;
-      if (takenAt < 0 && waveCasualties(plantForWave, sim.state).some(c => c.id === 'shore-pump')) takenAt = sim.state.time;
-      // The leak's puddle on the pad (the basin under the pool)
-      const padBasin = sim.state.terrain!.basinOf[cellAt(sim.state.terrain!.spec, { x: 50, y: 75 })];
-      maxPuddle = Math.max(maxPuddle, sim.state.surfaceWater!.volumes.get(padBasin) ?? 0);
-      if (sim.state.time - lastLog >= 1800) {
+      for (const c of waveCasualties(plantForWave, sim.state)) taken.add(c.id);
+      const basin = sim.state.terrain!.basinOf[cellAt(sim.state.terrain!.spec, sim.state.flowNodes.get('pool')!.position!)];
+      maxPuddle = Math.max(maxPuddle, sim.state.surfaceWater!.volumes.get(basin) ?? 0);
+      const rel = sim.state.environmentalRelease as Record<string, number> | undefined;
+      if (60 * (rel?.CsI ?? 0) + 0.02 * (rel?.Xe ?? 0) >= SFP_MAX_RELEASE) lostAt = sim.state.time;
+      if (process.env.SFP_VERBOSE && sim.state.time - lastLog >= 1000) {
         lastLog = sim.state.time;
-        console.log(`      t=${sim.state.time.toFixed(0).padStart(5)}s  pool ${lvl.toFixed(2)} m  ` +
-          `clad ${sfpCladC(sim.state).toFixed(0)} C  ` +
-          `tanks ${(tankMass() / 1000).toFixed(0)} t (${flowRate(sim.state, tankFeed, 'pool').toFixed(0)} kg/s)  ` +
-          `sea pump ${shore.flooded ? 'DROWNED' : 'clear'} (${shore.effectiveSpeed.toFixed(2)}, ${flowRate(sim.state, seaFeed, 'pool').toFixed(0)} kg/s, ` +
-          `casing ${(() => {
-            const c = sim.state.flowNodes.get('shore-pump')!;
-            return `${c.fluid.phase} ${(100 * (c.fluid.gasVolume ?? 0) / c.volume).toFixed(1)}% gas ${(c.fluid.pressure / 1e5).toFixed(3)} bar`;
-          })()})  ` +
-          `puddle ${(sim.state.surfaceWater!.volumes.get(padBasin) ?? 0).toFixed(0)} m3`);
+        console.log(`      ${plan.name} t=${sim.state.time.toFixed(0)}s  pool ${lvl.toFixed(2)} m, clad ${sfpCladC(sim.state).toFixed(0)} C, ` +
+          `feed ${flowRate(sim.state, feed, 'pool').toFixed(1)} kg/s, tanks ${(tankMass() / 1000).toFixed(0)} t`);
       }
     }
-    console.log(`  [4] eight hours: min pool level ${minLevel.toFixed(2)} m (racks at ${SFP_RACK_TOP} m), ` +
-      `peak clad ${maxClad.toFixed(0)} C, longest uncovery ${worstUncovered.toFixed(0)} s, ` +
-      `sea pump drowned at t=${floodedAt.toFixed(0)} s (the wave would take it at t=${takenAt.toFixed(0)} s) ` +
-      `and clear again at t=${recoveredAt.toFixed(0)} s; ` +
-      `tanks ${(tanks0 / 1000).toFixed(0)} t -> ${(minTanks / 1000).toFixed(0)} t ` +
-      `(${((tanks0 - minTanks) / 1000).toFixed(0)} t drawn, ` +
-      `${(100 * minTanks / tanks0).toFixed(0)}% left); the leak's puddle peaked at ${maxPuddle.toFixed(0)} m3`);
-    if (!(takenAt > 0)) fail('the wave must close over a pump standing in the sea (its motor is 6 m up)');
-    if (!(maxPuddle > 50)) fail(`the leak should stand as a puddle on the pad, it peaked at ${maxPuddle.toFixed(0)} m3`);
-    if (!(minTanks > 0.05 * tanks0)) {
-      fail(`the tanks must still hold a margin at the end, they fell to ` +
-        `${(minTanks / 1000).toFixed(0)} t of ${(tanks0 / 1000).toFixed(0)} t`);
-    }
-    if (!(worstUncovered < SFP_GRACE)) fail(`the answer must keep the racks covered, uncovered for ${worstUncovered.toFixed(0)} s`);
-    if (!(maxClad < 600)) fail(`cladding must stay below the 600 C limit, peaked at ${maxClad.toFixed(0)} C`);
-    if (!(floodedAt > 0)) fail('the tsunami must drown a pump standing in the sea');
-    if (!(recoveredAt > floodedAt)) fail('the sea pump must clear once the sea has gone back down');
+    const won = lostAt < 0;
+    console.log(`  [4] ${plan.name}: ${won ? 'WON' : `lost at t=${lostAt.toFixed(0)} s`}; lowest level ${minLevel.toFixed(2)} m, ` +
+      `fuel not fully covered for ${uncovered} s, hottest clad ${maxClad.toFixed(0)} C, ` +
+      `${((tanks0 - tankMass()) / 1000).toFixed(0)} of ${(tanks0 / 1000).toFixed(0)} t of tank water used, ` +
+      `${built.metres.toFixed(0)} m of pipe, puddle peaked at ${maxPuddle.toFixed(0)} m3` +
+      `${taken.size > 0 ? `; the wave would take ${[...taken].join(', ')}` : ''}`);
+    if (won !== plan.wins) fail(`${plan.name} should ${plan.wins ? 'win' : 'lose'}: ${plan.why}`);
+    if (!(maxPuddle > 50)) fail(`the leak should stand as a puddle on the terrace, it peaked at ${maxPuddle.toFixed(0)} m3`);
+    const seaPump = plan.parts.some(p => p[0] === 'sea-pump');
+    if (seaPump !== taken.has('sea-pump')) fail(`the wave should take a pump standing in the sea and nothing on the terrace, it takes ${[...taken].join(', ') || 'nothing'}`);
+    if ([...taken].some(id => id.startsWith('tank'))) fail('the wave must stop short of the terrace');
   }
 
   console.log(`\n[sfp] -> ${pass ? 'PASS' : 'FAIL'}`);

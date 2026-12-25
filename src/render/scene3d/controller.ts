@@ -17,8 +17,10 @@ import type { PlantState, Connection } from '../../types';
 import type { SimulationState } from '../../simulation';
 import type { View3D, Pick3D } from './view3d';
 import { basinSurfaces } from '../terrain-3d';
+import { cellAt } from '../../simulation/terrain';
 import { buildScene3D, sceneSignature, connectionKey } from './scene-model';
 import { partColors } from './scene-colors';
+import { breakMarks3D } from './break-marks';
 import { shaftSpeeds } from './shaft-speed';
 import type { Scene3DModel } from './types';
 
@@ -175,7 +177,9 @@ export class Scene3DController {
     }
     view.setColors(partColors(this.model, plant, sim));
     const land = this.model.ground.drainage;
-    if (land) view.setPuddles(basinSurfaces(land, sim?.surfaceWater));
+    const standing = land && basinSurfaces(land, sim?.surfaceWater);
+    if (standing) view.setPuddles(standing);
+    view.setBreaks(breakMarks3D(plant, sim, this.model, p => standing?.get(land!.basinOf[cellAt(land!.spec, p)])));
     // Rotors turn and specks change while the simulation's clock does (a slow run may go several frames between steps)
     if (sim && sim.time !== this.lastSimTime) { this.lastSimTime = sim.time; this.clockMoved = t0; }
     view.animate(sim && t0 - this.clockMoved < CLOCK_STOPPED_MS ? shaftSpeeds(plant, sim) : null);

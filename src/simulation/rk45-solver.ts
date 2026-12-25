@@ -1864,6 +1864,14 @@ export class RK45Solver {
       // Same floor as materialCourantDt: a dying sliver must not drag the
       // whole plant's dt down through this ceiling.
       if (!(f.mass >= 0.1)) continue;
+      // With gas in the space being filled there is no knee: the pocket
+      // stiffens along a curve all the way to solid liquid, and the pressure
+      // solve prices the step along that curve (PressureSolver.fillingRow).
+      // Stopping at the line does harm there. A pump casing passing 150 kg/s
+      // with a thimble of air in it sits a gram short of full, its inflow
+      // falling as the pocket stiffens; each cut took it part of the way at
+      // the rate it started with, and the steps shrank towards nothing.
+      if (rate > 0 && f.ncg && ncgTotalMoles(f.ncg) > 0) continue;
       const V = node.volume;
       const u0 = nodeWaterSpecificEnergy(node);
       const m0 = f.mass;

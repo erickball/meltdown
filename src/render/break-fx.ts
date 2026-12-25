@@ -33,7 +33,7 @@
  */
 
 import { PlantState, PlantComponent, Connection } from '../types';
-import { SimulationState } from '../simulation';
+import { SimulationState, BurstState } from '../simulation';
 import { drawCompositionAt } from '../simulation/operators/connection-hydraulics';
 import { breakConnectionId } from '../simulation/operators/burst-operator';
 
@@ -190,6 +190,65 @@ export function breakAnchorInFrame(
   return { x: at.x, y: at.y, angle, span, scale: box.scale ?? 1, pxPerMeter: box.pxPerMeter, crack };
 }
 
+/** What a break is passing and where in its node it is: the simulation's own numbers, before any projection. */
+export interface BreakDischarge {
+  /** kg/s crossing the break right now (+ = out of the component). */
+  flow: number;
+  /** Mean speed of the discharge through the opening, m/s. */
+  speed: number;
+  /** Area of the opening, m2 (0 until the break has its connection). */
+  area: number;
+  /** Whether what is coming out is liquid (a jet) or gas (a plume). */
+  liquid: boolean;
+  /** Plan bearing the break faces, radians (0 = east, pi/2 = north). */
+  bearing: number;
+  /**
+   * The opening, in metres above the node's bottom: `lo`..`hi` the crack,
+   * `wet` the top of the part of it under water, `at` where the discharge
+   * leaves. Null when nothing says how high the break is.
+   */
+  opening: { lo: number; hi: number; wet: number; at: number; nodeHeight: number } | null;
+}
+
+export function breakDischarge(bs: BurstState, simState: SimulationState): BreakDischarge {
+  const conn = simState.flowConnections.find(c => c.id === breakConnectionId(bs));
+  const node = simState.flowNodes.get(bs.nodeId);
+  const flow = conn?.massFlowRate ?? 0;
+
+  // What the break is drawing, zone by zone up the opening (liquid at the
+  // bottom, froth, gas at the top): a jet if liquid carries the mass, a
+  // plume otherwise. Its density over the opening's area turns the mass
+  // flow into the speed the discharge leaves at.
+  const draw = conn && node
+    ? drawCompositionAt(node, conn.fromElevation, flow, conn.fromPhaseTolerance, conn.fromOpeningHeight)
+    : null;
+  const liquid = draw ? draw.wLiquid + draw.wMixture >= 0.5 : node ? node.fluid.phase !== 'vapor' : true;
+  const speed = draw && conn && draw.rho > 0 && conn.flowArea > 0
+    ? Math.abs(flow) / (draw.rho * conn.flowArea)
+    : 0;
+
+  // The break connection's own `fromElevation` (the opening's centre) is
+  // the authority; a burst that has not made its connection yet falls back
+  // to the absolute elevation the burst state recorded.
+  let opening: BreakDischarge['opening'] = null;
+  if (node && node.height) {
+    const H = node.height;
+    const centre = conn?.fromElevation !== undefined ? conn.fromElevation
+      : bs.breakElevation !== undefined ? bs.breakElevation - (node.elevation ?? 0)
+      : undefined;
+    if (centre !== undefined) {
+      const tall = conn?.fromOpeningHeight ?? bs.breakOpeningHeight ?? 0;
+      const lo = Math.max(0, Math.min(H, centre - tall / 2));
+      const hi = Math.max(0, Math.min(H, centre + tall / 2));
+      const wet = lo + (draw ? (draw.fLiquid + draw.fMixture) * (hi - lo) : liquid ? hi - lo : 0);
+      // The jet leaves from the wetted part, a plume from the dry part
+      const at = !draw ? (lo + hi) / 2 : liquid ? (lo + wet) / 2 : (wet + hi) / 2;
+      opening = { lo, hi, wet, at, nodeHeight: H };
+    }
+  }
+  return { flow, speed, area: conn?.flowArea ?? 0, liquid, bearing: conn?.breakDirection ?? 0, opening };
+}
+
 /**
  * Collect every open break in the plant, in screen coordinates.
  *
@@ -220,46 +279,10 @@ export function collectBreaks(
     const box = boundsFor(component);
     if (!box || !(box.w > 0) || !(box.h > 0)) continue;
 
-    const conn = simState.flowConnections.find(c => c.id === breakConnectionId(bs));
-    const node = simState.flowNodes.get(nodeId);
-    const flow = conn?.massFlowRate ?? 0;
-
-    // What the break is drawing, zone by zone up the opening (liquid at the
-    // bottom, froth, gas at the top): a jet if liquid carries the mass, a
-    // plume otherwise. Its density over the opening's area turns the mass
-    // flow into the speed the discharge leaves at.
-    const draw = conn && node
-      ? drawCompositionAt(node, conn.fromElevation, flow, conn.fromPhaseTolerance, conn.fromOpeningHeight)
+    const { flow, speed, liquid, bearing, opening } = breakDischarge(bs, simState);
+    const band: Band | null = opening
+      ? { lo: opening.lo / opening.nodeHeight, hi: opening.hi / opening.nodeHeight, at: opening.at / opening.nodeHeight }
       : null;
-    const liquid = draw ? draw.wLiquid + draw.wMixture >= 0.5 : node ? node.fluid.phase !== 'vapor' : true;
-    const speed = draw && conn && draw.rho > 0 && conn.flowArea > 0
-      ? Math.abs(flow) / (draw.rho * conn.flowArea)
-      : 0;
-
-    // The opening as fractions of the node's height. The break connection's
-    // own `fromElevation` (the opening's centre) is the authority; a burst
-    // that has not made its connection yet falls back to the absolute
-    // elevation the burst state recorded.
-    let band: Band | null = null;
-    if (node && node.height) {
-      const H = node.height;
-      const centre = conn?.fromElevation !== undefined ? conn.fromElevation
-        : bs.breakElevation !== undefined ? bs.breakElevation - (node.elevation ?? 0)
-        : undefined;
-      if (centre !== undefined) {
-        const opening = conn?.fromOpeningHeight ?? bs.breakOpeningHeight ?? 0;
-        const lo = Math.max(0, Math.min(H, centre - opening / 2));
-        const hi = Math.max(0, Math.min(H, centre + opening / 2));
-        let at = (lo + hi) / 2;
-        if (draw) {
-          // The jet leaves from the wetted part, a plume from the dry part
-          const wet = (draw.fLiquid + draw.fMixture) * (hi - lo);
-          at = liquid ? lo + wet / 2 : lo + wet + (hi - lo - wet) / 2;
-        }
-        band = { lo: lo / H, hi: hi / H, at: at / H };
-      }
-    }
-    const bearing = conn?.breakDirection ?? 0;
     const angle = screenAngle(component, bearing);
     const frame = frameFor?.(component) ?? null;
     marks.push({

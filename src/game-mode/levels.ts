@@ -39,7 +39,7 @@ export const LEVELS: LevelDef[] = [
   {
     id: 'spent-fuel-pool',
     title: 'LEVEL 1: HOT AND DRY',
-    tagline: 'A cracked fuel pool on a cliff, and the sea a long way below it.',
+    tagline: 'A fuel pool built into a hillside, and a crack down the side that shows.',
     stockPlant: spentFuelPool,
 
     // No money on this job at all: what you can build is what is in the yard.
@@ -51,10 +51,9 @@ export const LEVELS: LevelDef[] = [
     interestAPR: 0,
 
     // Eight sim hours at 60x is eight real minutes. The plant is tiny (one
-    // pool, three tanks, whatever the player puts up) so the solver keeps up.
+    // pool, two tanks, the sea, whatever the player puts up) so the solver keeps up.
     simSpeed: 60,
-    // The tile grid is the only view that draws terrain, and this level IS
-    // its terrain.
+    // The view pipe is laid in: along the ground, tile by tile.
     view: 'grid',
     // Build with the plant running: there is no outage while fuel is heating.
     liveBuild: true,
@@ -115,12 +114,13 @@ export const LEVELS: LevelDef[] = [
       { who: 'grubb', mood: 'neutral', text: 'Cooling is back on the line in the morning. Go home.' },
     ],
     hints: [
-      'Watch the pool level readout - the racks are 4.16 m tall, and everything below that number is trouble.',
-      'Uncovering the fuel does not end the job. The pool boils dry, the cladding burns in the steam and then in the air, and you lose when activity actually gets out. Water put back late is still water put back.',
-      'The crack passes about 100 kg/s once the level is down near the racks. The tanks are the only make-up that can beat it - and a valve is what makes 1200 tonnes last eight hours instead of three.',
-      "The yard's pumps come DRY. A pump full of air cannot pull water up to itself: stand it IN the sea, bowl under the water, and the sea fills it. Its motor is on a six-metre column - keep that above the surface, so not too far out.",
-      "The sea pump lifts to the pool's rim, which is above its rated head: expect a few tens of kg/s, not a flood. It is the make-up that never runs out, not the one that keeps up.",
-      'When the wave comes it runs nearly to the top of the hill, and whatever it closes over it TAKES - a pump standing in the sea is a pump you no longer have. Build it after the water has gone back down.',
+      'Watch the pool level readout. The fuel is 4.16 m tall, and the crack stops at the ground, just above it: the leak runs itself out with the fuel barely covered. After that the water goes by boiling, about 8 kg/s.',
+      'So it does not take much water to hold the pool - but anything above the foot of the crack runs straight back out onto the ground. A valve set to a trickle beats one thrown wide open.',
+      'The sea never runs out. A yard pump comes DRY and cannot pull water up to itself: stand it IN the sea, bowl under the water and motor above it, and the sea fills it. It will lift to the rim of the pool.',
+      'When the wave comes it stops just short of the tanks, and whatever it closes over it TAKES. A pump standing in the sea is a pump you no longer have. Build it after the water has gone back down.',
+      'A pump beside a tank works too: water runs down into it from the tank, and the wave cannot reach it. Two tanks are about 580 tonnes. Do the sum before you open the valve.',
+      'No pump at all? One tank stands a little higher than the pool, so a pipe from it runs by itself - but only its top metre, if the pipe goes in over the rim. Enter lower down the wall and more of it will come.',
+      'Uncovering the fuel does not end the job. The pool boils dry, the cladding burns, and you lose when activity actually gets out. Water put back late is still water put back.',
       'A pump with a line missing on either side starts stopped: its open nozzle faces the air. Select it to START it, or to run it slower.',
     ],
   },

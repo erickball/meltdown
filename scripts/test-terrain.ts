@@ -58,6 +58,22 @@ console.log('Basins');
   check('open slope drains to the sea', m.basinOf[top] === seaBasin!.id);
   check('every cell has a basin', Array.from(m.basinOf).every(b => b >= 0));
 }
+{
+  // A level terrace (x 0..60) with a shallow hollow in it at x 10..20 and a
+  // slope to the sea beyond: the hollow and the sea are two basins, and the
+  // terrace between them drains to whichever is nearer
+  const cols = 12, rows = 5, heights: number[] = [];
+  for (let j = 0; j < rows; j++) for (let i = 0; i < cols; i++)
+    heights.push(i > 6 ? 7 - 2 * (i - 6) : (i === 1 || i === 2) && j === 2 ? 6.6 : 7);
+  const s: TerrainSpec = { origin: { x: 0, y: 0 }, cellSize: 10, cols, rows, heights, waters: [{ id: 'sea', seed: { x: 110, y: 20 }, surface: 0 }] };
+  const m = buildTerrainModel(s);
+  const at = (x: number, y = 20) => m.basins[m.basinOf[cellAt(s, { x, y })]];
+  check('a hollow in a level terrace is not the sea at the foot of the slope beyond', at(10) !== at(110) && !at(10).water);
+  check('level ground drains to the nearest way down', at(30) === at(10) && at(0, 40) === at(10) && at(60) === at(110) && at(50) === at(110));
+  check('and the hollow spills over the terrace', near(at(10).spillHeight, 7) && at(10).spillTo === at(110).id, `${at(10).spillHeight} -> ${at(10).spillTo}`);
+  const flat = buildTerrainModel(flatTerrain({ x: 0, y: 0 }, 5, 4, 4, 7));
+  check('level ground with no way down is one basin', flat.basins.length === 1);
+}
 
 console.log('Stage-storage');
 {
