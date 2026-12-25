@@ -909,13 +909,16 @@ export function updateDebugPanel(
     resetSolverProfile();
   }
 
-  // Update perf info in status bar
-  const perfInfo = document.getElementById('perf-info');
-  if (perfInfo) {
-    perfInfo.textContent = `dt: ${(metrics.actualDt * 1000).toFixed(2)}ms (${metrics.dtLimitedBy}) | wall: ${metrics.lastStepWallTime.toFixed(1)}ms | RT: ${metrics.realTimeRatio.toFixed(2)}x`;
-    perfInfo.style.color = metrics.realTimeRatio < 0.5 ? '#f55' :
-                          metrics.realTimeRatio < 0.95 ? '#fa0' : '#aaa';
-  }
+  // Solver readouts in the status bar, one fixed slot each
+  const setText = (id: string, text: string): void => {
+    const el = document.getElementById(id);
+    if (el) el.textContent = text;
+  };
+  // Whole milliseconds are plenty until the number gets small
+  const ms = (x: number): string => `${x.toFixed(x >= 10 ? 0 : x >= 1 ? 1 : 2)} ms`;
+  setText('perf-dt', `dt: ${ms(metrics.actualDt * 1000)} (took ${ms(metrics.avgStepWallTime)})`);
+  // Every value this can take is explained in #perf-limit's tooltip (index.html)
+  setText('perf-limit', `Limit: ${metrics.dtLimitedBy}`);
 }
 
 /**

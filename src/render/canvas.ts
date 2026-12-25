@@ -213,7 +213,8 @@ export class PlantCanvas {
   } | null = null;
 
   // Callbacks
-  public onMouseMove?: (worldPos: Point) => void;
+  /** Plan position under the pointer; null in the 3D view when it is over the sky. */
+  public onMouseMove?: (worldPos: Point | null) => void;
   public onComponentSelect?: (componentId: string | null) => void;
   public onComponentMove?: (componentId: string, newPosition: Point) => void;
   /** Grid view: a pipe was laid from one port to another (plan length in metres). */
@@ -239,6 +240,7 @@ export class PlantCanvas {
 
     if (!canvas.parentElement) throw new Error('PlantCanvas: the canvas must be in the document (the 3D view layers under it)');
     this.scene3d = new Scene3DController(canvas.parentElement);
+    this.scene3d.onHover = (p) => this.onMouseMove?.(p);
     this.scene3d.onPick = (hit) => {
       if (hit.kind === 'component') {
         this.selectComponent(hit.componentId);

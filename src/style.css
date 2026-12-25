@@ -94,6 +94,15 @@ body {
   overflow-x: hidden;
 }
 
+/* Status text of unpredictable length. The toolbar is as wide as its widest
+   content, so this asks for no width of its own and then fills whatever the
+   controls settled on: long messages wrap instead of widening the toolbar. */
+#toolbar .toolbar-status {
+  width: 0;
+  min-width: 100%;
+  overflow-wrap: break-word;
+}
+
 #toolbar::-webkit-scrollbar {
   width: 6px;
 }
@@ -159,17 +168,40 @@ body {
   left: 1px;
   right: 1px;
   background: rgba(20, 20, 35, 0.95);
-  padding: 8px 15px;
+  /* One line, always: each readout has a slot of its own, wide enough for its
+     longest ordinary value (ch is exact in a monospace font), so nothing moves
+     when a neighbour's text changes length. Anything longer is cut off with an
+     ellipsis rather than wrapping. */
+  height: 32px;
+  padding: 0 15px;
   display: flex;
-  gap: 30px;
+  align-items: center;
+  gap: 12px;
   font-size: 13px;
   font-family: 'Consolas', monospace;
   border-top: 1px solid #333;
+  overflow: hidden;
 }
 
 #status-bar span {
   color: #aaa;
+  flex: none;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
 }
+
+#mouse-pos { width: 22ch; }
+#sim-time { width: 25ch; }
+#sim-steps { width: 13ch; }
+#wall-time { width: 15ch; }
+#sim-speed { width: 13ch; }
+#sim-skipped { width: 18ch; }
+/* Only slow mode fills this; otherwise its room goes to the limit readout */
+#status-bar #sim-skipped:empty { display: none; }
+#perf-dt { width: 26ch; }
+/* Last, so it takes whatever width is left */
+#status-bar #perf-limit { flex: 1 1 0; min-width: 0; }
 
 #legend {
   position: absolute;
@@ -428,10 +460,6 @@ body {
   color: #888;
   display: inline-block;
   min-width: 100px;
-}
-
-#perf-info {
-  margin-left: auto;
 }
 
 /* Component Detail Panel */

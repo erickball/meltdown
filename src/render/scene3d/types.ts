@@ -94,6 +94,12 @@ interface PartBase {
   /** On a cylinder with a fill: what shows in the gaps between its tubes is the inside of this part (its shell), level and all. */
   gapsShow?: string;
   /**
+   * On a cylinder with a fill: only what lies between two planes across this
+   * unit direction is drawn, `from` to `to` metres from the axis. Several
+   * tube bundles in one shell are the same cylinder of tubes, a slice each.
+   */
+  slice?: { across: Vec3; from: number; to: number };
+  /**
    * With `showsLevel`: upright round things standing in this shell with
    * their own fluid inside (a core barrel in its vessel). The liquid's
    * surface is not laid across them between the heights they span.

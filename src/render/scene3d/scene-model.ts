@@ -671,9 +671,10 @@ function addComponent(ctx: Ctx, c: PlantComponent): void {
       const shellColor = flowNode(`${id}-shell`);
       const L = hx.plenumLength || 0;
       const horizontal = w > h;
-      // The tubes, as one bundle in the first bundle's colour (several bundles
-      // sharing a shell are not told apart), standing whole inside the cut shell
-      const addBundle = (base: Vec3, axis: Vec3, shellR: number, len: number) => {
+      // The tubes, standing whole inside the cut shell. Bundles sharing a shell
+      // are drawn as one cylinder of tubes divided evenly `across` it, each
+      // share in its own bundle's colours and in line with that bundle's headers
+      const addBundles = (base: Vec3, axis: Vec3, across: Vec3, shellR: number, len: number) => {
         let b: ReturnType<typeof hxBundle>;
         try {
           b = hxBundle(hx, shellR, len);
@@ -682,13 +683,16 @@ function addComponent(ctx: Ctx, c: PlantComponent): void {
           console.error(`[scene3d] ${id}: tube bundle not drawn - ${(e as Error).message}`);
           return;
         }
-        const bundle = cyl(`${id}:bundle`, id, 'steel', base, axis, b.length, b.radius,
-          { capEnd: b.dome ? 'dome' : 'flat', color: tubeColor(0), fill: b.fill });
-        bundle.gapsShow = `${id}:shell`;
-        add(ctx, bundle, false);
+        for (let i = 0; i < nb; i++) {
+          const bundle = cyl(`${id}:bundle${i || ''}`, id, 'steel', base, axis, b.length, b.radius,
+            { capEnd: b.dome ? 'dome' : 'flat', color: tubeColor(i), fill: b.fill });
+          bundle.gapsShow = `${id}:shell`;
+          if (nb > 1) bundle.slice = { across, from: shellR * (2 * i / nb - 1), to: shellR * (2 * (i + 1) / nb - 1) };
+          add(ctx, bundle, false);
+        }
       };
       if (!horizontal) {
-        addBundle({ x: cx, y: cy, z: z0 }, UP, w / 2, h);
+        addBundles({ x: cx, y: cy, z: z0 }, UP, EAST, w / 2, h);
         // Upright shell; a U-tube's bend bulges out of the top
         add(ctx, cyl(`${id}:shell`, id, 'steel', { x: cx, y: cy, z: z0 }, UP, h, w / 2, {
           capEnd: hxType === 'utube' ? 'dome' : 'flat', color: shellColor, cutaway: true, showsLevel: true,
@@ -707,7 +711,7 @@ function addComponent(ctx: Ctx, c: PlantComponent): void {
         }
       } else {
         const zAxis = z0 + h / 2;
-        addBundle({ x: cx - w / 2, y: cy, z: zAxis }, EAST, h / 2, w);
+        addBundles({ x: cx - w / 2, y: cy, z: zAxis }, EAST, { x: 0, y: 0, z: -1 }, h / 2, w);
         add(ctx, cyl(`${id}:shell`, id, 'steel', { x: cx - w / 2, y: cy, z: zAxis }, EAST, w, h / 2, {
           capEnd: hxType === 'utube' ? 'dome' : 'flat', color: shellColor, cutaway: true, showsLevel: true,
         }), true);
