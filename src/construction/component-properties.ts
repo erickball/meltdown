@@ -31,7 +31,7 @@ import { turbineExtractionSlots, extractionSlotField, extractionSlotPortId } fro
  * on the shell.
  */
 export function hasPinnedPortElevations(component: Record<string, any>): boolean {
-  return component.type === 'pump' || component.type === 'valve';
+  return component.type === 'pump' || component.type === 'valve' || component.type === 'separator';
 }
 
 /**
@@ -118,7 +118,8 @@ export function mapComponentTypeToDefinition(type: string, component?: Record<st
     'warehouse': 'warehouse',
     'building': 'building',
     'pool': 'pool',
-    'crossVessel': 'cross-vessel'
+    'crossVessel': 'cross-vessel',
+    'separator': 'separator'
   };
   return mapping[type] || type;
 }

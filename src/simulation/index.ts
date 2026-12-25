@@ -58,7 +58,6 @@ export {
   ChokedFlowDisplayOperator,  // Sets conn.isChoked for debug display
 } from './operators/rate-operators';
 export {
-  setSeparationDebug,  // Debug toggle for phase separation calculation
 } from './operators/rate-operators';
 export {
   HydrogenCombustionRateOperator,  // 2H₂ + O₂ → 2H₂O deflagration (continuous rate)

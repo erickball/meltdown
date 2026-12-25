@@ -1,3 +1,4 @@
+import { separatorBarrelPositions } from '../separator-geometry';
 import {
   PlantComponent,
   TankComponent,
@@ -15,10 +16,12 @@ import {
   SwitchyardComponent,
   BuildingComponent,
   CrossVesselComponent,
+  SeparatorComponent,
   PoolComponent,
   WarehouseComponent,
   ViewState,
   Fluid,
+  PhaseLayers,
   Point,
   PlantState,
   Connection,
@@ -233,7 +236,7 @@ export function getLiquidFraction(component: any, fluid: Fluid, isSimulating: bo
  * own (nodePhaseLayers, which the 3D view draws too). While building, or
  * for a fluid the sync does not reach, the liquid stands clear at its level.
  */
-export function getPhaseLayers(component: any, fluid: Fluid, isSimulating: boolean): { liquid: number; froth: number } {
+export function getPhaseLayers(component: any, fluid: Fluid, isSimulating: boolean): PhaseLayers {
   if (fluid.phaseLayers && (isSimulating || component.fillLevel === undefined)) return fluid.phaseLayers;
   const level = getLiquidFraction(component, fluid, isSimulating);
   return { liquid: level, froth: level };
@@ -648,6 +651,7 @@ export function calculateNcgFraction(fluid: Fluid): number {
 /**
  * Render a fluid in its layers (getPhaseLayers): clear liquid at the bottom,
  * froth specked by its void fraction on it, and the vapour space on top.
+ * Steam carried down into the water and spray in the steam speck those too.
  * With more than 1% non-condensible gas the vapour space is specked by what
  * it is a mixture of (renderNcgOverlay), otherwise it is plain steam.
  */
@@ -658,7 +662,7 @@ export function renderFluidWithNcg(
   y: number,
   width: number,
   height: number,
-  layers: { liquid: number; froth: number },
+  layers: PhaseLayers,
   pixelSize: number = 4
 ): void {
   const ncgFrac = calculateNcgFraction(fluid);
@@ -675,11 +679,20 @@ export function renderFluidWithNcg(
       ctx.fillRect(x, y, width, vaporHeight);
     }
   }
+  const spaceVoid = layers.spaceVoid ?? 1, liquidVoid = layers.liquidVoid ?? 0;
+  if (vaporHeight > 0 && spaceVoid < 0.995) {
+    // Under half a cell in a hundred there is nothing to see
+    const { liquid, vapor } = getTwoPhaseColors(fluid);
+    renderZoneWithQuality(ctx, x, y, width, vaporHeight, liquid, vapor, spaceVoid, pixelSize);
+  }
   if (frothHeight > 0) {
     const { liquid, vapor, quality } = getTwoPhaseColors(fluid);   // quality: a volume fraction
-    renderZoneWithQuality(ctx, x, y + vaporHeight, width, frothHeight, liquid, vapor, quality, pixelSize);
+    renderZoneWithQuality(ctx, x, y + vaporHeight, width, frothHeight, liquid, vapor, layers.frothVoid ?? quality, pixelSize);
   }
-  if (liquidHeight > 0) {
+  if (liquidHeight > 0 && liquidVoid > 0.005) {
+    const { liquid, vapor } = getTwoPhaseColors(fluid);
+    renderZoneWithQuality(ctx, x, y + height - liquidHeight, width, liquidHeight, liquid, vapor, liquidVoid, pixelSize);
+  } else if (liquidHeight > 0) {
     ctx.fillStyle = getFluidColor({ ...fluid, phase: 'liquid', quality: 0 });
     ctx.fillRect(x, y + height - liquidHeight, width, liquidHeight);
   }
@@ -786,6 +799,9 @@ export function renderComponent(
     case 'building':
       renderBuilding(ctx, component as BuildingComponent, view, isSimulating, worldToScreenFn, isSelected);
       break;
+    case 'separator':
+      renderSeparator(ctx, component, view, isSimulating);
+      break;
     case 'crossVessel':
       renderCrossVessel(ctx, component as CrossVesselComponent, view, isSimulating, worldToScreenFn);
       break;
@@ -879,6 +895,64 @@ function renderTank(ctx: CanvasRenderingContext2D, tank: TankComponent, view: Vi
   ctx.strokeStyle = COLORS.steelHighlight;
   ctx.lineWidth = 1;
   ctx.strokeRect(-w / 2, -h / 2, w, h);
+}
+
+/**
+ * A bank of swirl separators, front view: the barrels that show from in front,
+ * each cut open to show the water film on its wall and the steam core inside
+ * it, as thick as the simulation has them.
+ */
+function renderSeparator(ctx: CanvasRenderingContext2D, s: SeparatorComponent, view: ViewState, isSimulating: boolean): void {
+  const z = view.zoom, h = s.height * z;
+  const D = s.barrelDiameter * z;
+  const wall = Math.min(Math.max(1, drawnWallThickness(s, 0.005) * z), D / 4);
+  const bore = D - 2 * wall;
+  // Those a viewer in front of the bank sees, the farther ones first
+  const seen: number[] = [];
+  for (const p of separatorBarrelPositions(s.units, s.barrelDiameter).sort((a, b) => a.y - b.y)) {
+    if (!seen.some(x => Math.abs(x - p.x) < 0.3 * s.barrelDiameter)) seen.push(p.x);
+  }
+  seen.reverse();
+  const layers = s.fluid ? getPhaseLayers(s, s.fluid, isSimulating) : { liquid: 0, froth: 0 };
+  // The level is the share of the cross-section the film takes, from the wall in
+  const core = bore * Math.sqrt(Math.max(0, 1 - layers.froth));
+  const endHalo = beginHeatHalo(ctx, s.wallTemperature);
+  // The swirl vanes, round their hub halfway up: the leaning edges of the near ones
+  const hub = 0.3 * bore, chord = 0.4 * D, lean = chord / 2 * Math.tan(s.vaneAngle * Math.PI / 180);
+  const drawVanes = (x: number): void => {
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(x - bore / 2, -chord / 2, bore, chord);
+    ctx.clip();
+    ctx.strokeStyle = '#3c444c';
+    ctx.lineWidth = Math.max(1, 0.05 * D);
+    for (const at of [-0.42, -0.25, 0, 0.25, 0.42]) {
+      ctx.beginPath();
+      ctx.moveTo(x + at * bore - lean, chord / 2);
+      ctx.lineTo(x + at * bore + lean, -chord / 2);
+      ctx.stroke();
+    }
+    ctx.restore();
+    ctx.fillStyle = '#5a646e';
+    ctx.fillRect(x - hub / 2, -chord / 2, hub, chord);
+  };
+  for (const at of seen) {
+    const x = at * z;
+    ctx.fillStyle = hotColor(COLORS.steel, s.wallTemperature);
+    ctx.fillRect(x - D / 2, -h / 2, D, h);
+    if (!s.fluid) {
+      ctx.fillStyle = '#111';
+      ctx.fillRect(x - bore / 2, -h / 2, bore, h);
+      drawVanes(x);
+      continue;
+    }
+    renderFluidWithNcg(ctx, s.fluid, x - bore / 2, -h / 2, bore, h, { ...layers, liquid: 1, froth: 1 });
+    if (core > 0) {
+      renderFluidWithNcg(ctx, s.fluid, x - core / 2, -h / 2, core, h, { ...layers, liquid: 0, froth: 0 });
+    }
+    drawVanes(x);
+  }
+  endHalo();
 }
 
 /**
@@ -4637,6 +4711,11 @@ export function getComponentBounds(component: PlantComponent, view: ViewState): 
       const whH = getComponentVisualHeight(component) * view.zoom;
       return { x: -whW / 2, y: -whH / 2, width: whW, height: whH };
     }
+    case 'separator':
+      return {
+        x: -component.width * view.zoom / 2 - 5, y: -component.height * view.zoom / 2 - 5,
+        width: component.width * view.zoom + 10, height: component.height * view.zoom + 10,
+      };
     case 'crossVessel':
       const cv = component as CrossVesselComponent;
       const cvLength = cv.length * view.zoom;

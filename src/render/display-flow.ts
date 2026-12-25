@@ -189,14 +189,13 @@ export function lineFluid(flow: FlowConnection, donor: FlowNode, end: PipeEnd): 
   }
 
   if (fluid.phase === 'two-phase') {
-    const draw = drawAtEnd(donor, flow, forward, flow.massFlowRate, drawScratch);
-    if (draw.phase === 'liquid') { fluid.phase = 'liquid'; fluid.quality = 0; }
-    else if (draw.phase === 'vapor') { fluid.phase = 'vapor'; fluid.quality = 1; }
-    else {
-      // Quality is steam over WATER: the gas riding with the steam is left out
-      const steam = draw.wVapor * zoneWaterShare(donor, 'vapor');
-      fluid.quality = steam / (steam + draw.wLiquid);
-    }
+    // The steam in the stream itself, not in the node: a drain under a froth
+    // can carry a trace of it, and that is still a line full of water.
+    const draw = drawAtEnd(donor, flow, forward, Math.abs(flow.massFlowRate), drawScratch, false);
+    const steam = draw.wVapor * zoneWaterShare(donor, 'vapor');
+    if (draw.wVapor === 0) { fluid.phase = 'liquid'; fluid.quality = 0; }
+    else if (draw.wLiquid === 0) { fluid.phase = 'vapor'; fluid.quality = 1; }
+    else fluid.quality = steam / (steam + draw.wLiquid);
   }
   return fluid;
 }

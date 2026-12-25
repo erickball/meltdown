@@ -1322,6 +1322,31 @@ export function estimateComponentCost(
         nqa1,
       });
 
+    case 'separator': {
+      // Barrels, vanes and rings, all shop work: twice the bare tubes' steel
+      const wall = designWallThickness({
+        pressureBar: props.pressureRating, diameter: props.barrelDiameter, measuredOn: 'inner', form: 'seamless',
+        nqa1: props.nqa1 ?? true, material: props.material, label: props.label ?? 'separator',
+      });
+      const steelMass = 2 * props.units * Math.PI * props.barrelDiameter * wall * props.height * STEEL_DENSITY;
+      const materialCost = steelMass * STEEL_PLATE_PRICE * alloyPriceFactor(props.material);
+      const fabricationCost = materialCost * FABRICATION_MULTIPLIERS.reactorVessel;
+      const installationCost = (materialCost + fabricationCost) * INSTALLATION_MULTIPLIERS.pressureVessel;
+      const subtotal = materialCost + fabricationCost + installationCost;
+      const nqa1Premium = nqa1 ? subtotal * (NQA1_MULTIPLIER - 1) : 0;
+
+      return {
+        materialCost, fabricationCost, installationCost, subtotal, nqa1Premium,
+        total: subtotal + nqa1Premium,
+        breakdown: {
+          'Barrels and vanes': materialCost,
+          'Fabrication': fabricationCost,
+          'Installation': installationCost,
+          ...(nqa1 ? { 'NQA-1 premium': nqa1Premium } : {}),
+        },
+      };
+    }
+
     case 'cross-vessel': {
       // Cross-vessel is a structural extension of the parent vessel
       // Cost includes both outer shell and inner hot leg pipe

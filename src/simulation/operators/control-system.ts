@@ -38,16 +38,17 @@
 import { pumpDischargePaths } from './pump-curve';
 import { SimulationState, ControllerState, ControllerSignal, ControllerSensorKind, FlowNode } from '../types';
 import { ConstraintOperator } from '../rk45-solver';
+import type { PhaseLayers } from '../../types';
 import { cloneSimulationState } from '../solver';
 import { saturationPressure } from '../water-properties';
 import { nodeGasVolume } from '../mixture-properties';
+import { nodeVoidProfile, profileLayers } from './phase-profile';
 import { evaluateOtsgSections, otsgMetalZones } from './otsg-operator';
 import { otsgZoneOverlaps } from '../otsg';
 import { nodeHeatCapacity } from './rate-operators';
 import {
   nodeLiquidDensity,
   calculateLiquidLevelWithObstructions,
-  calculateSeparation,
 } from './connection-hydraulics';
 
 /**
@@ -80,6 +81,24 @@ const LAMBDA_DEFAULTS: Record<string, number> = {
   // on (processIntegratingGain) and left it crawling back for an hour.
   'otsg-outlet-temperature': 90,
 };
+
+/** How many closed-loop time constants a loop may sit at an authority limit,
+ *  making no progress, before checkAuthority() calls it stuck. A SIMC loop
+ *  settles in a few lambda, so ten of them without the error shrinking is not
+ *  a slow loop - it is a device that cannot do the duty. Generous on purpose:
+ *  this fires on genuine mis-sizing, and a startup transient that pins a valve
+ *  while the plant is still far from its design point must be allowed to
+ *  finish without crying wolf. */
+const AUTHORITY_LAMBDAS = 10;
+
+/** How much bigger the error must have grown, while the device sat at its
+ *  stop, before checkAuthority() calls it a runaway rather than a loop that is
+ *  merely stuck. Dimensionless on purpose - a doubling means the same thing
+ *  for a level, a pressure and a temperature - because the alternative is an
+ *  absolute epsilon per sensor kind. Stuck-but-stable must NOT be reported:
+ *  every one-sided device in a plant sits at its rest position with a
+ *  constant error that nothing is trying to remove. */
+const AUTHORITY_ERROR_GROWTH = 2;
 
 /** Rod controller proportional bands: full rod speed at this much error,
  *  with a dead band to keep rods from dithering. Power errors are fractions
@@ -393,8 +412,99 @@ export class ControlSystemOperator implements ConstraintOperator {
     const [lo, hi] = ctl.mode === 'manual' ? this.deviceRange(state, ctl) : [ctl.actuator.min, ctl.actuator.max];
     output = Math.max(lo, Math.min(hi, output));
 
+    this.checkAuthority(ctl, output, error, lo, hi, dt);
+
     ctl.lastOutput = output;
     ctl.lastError = error;
+  }
+
+  /**
+   * A LOOP AT ITS LIMIT IS A SIZING PROBLEM, NOT A TUNING PROBLEM - SAY SO.
+   *
+   * When a loop is pinned at an authority limit and the error still demands
+   * more, the plant has no control over that variable at all: no gain, no
+   * scan rate and no amount of retuning will move it, because the device is
+   * already doing everything it can. The model will go on integrating a
+   * perfectly self-consistent plant in which the quantity simply runs away,
+   * and the symptom surfaces somewhere else entirely, generally as a slow
+   * inventory migration that empties one node and floods another until
+   * something downstream fails. By then the failing component looks like the
+   * defect and the real one is several nodes upstream, so this is worth a
+   * loud warning at the moment authority is lost rather than a post-mortem.
+   *
+   * It found exactly that: five feedwater-heater level loops whose drain
+   * valves went fully open within a minute and stayed there, because the
+   * drains could not pass the condensing flow. The shells flooded, their
+   * inventory came out of the condenser, and a condensate pump at the far end
+   * of the plant eventually lost suction and drained. Two separate sessions
+   * read that pump as the defect, and the perturbation that decided WHEN it
+   * happened - a fraction of a percent of initial inventory - made the whole
+   * thing look chaotic rather than simply mis-sized.
+   *
+   * NO THRESHOLD ON THE ERROR. A valve legitimately sits wide open at the
+   * design point with a near-zero error, and picking an epsilon to tell that
+   * apart would be a magic number per sensor kind. Instead the test is
+   * whether the error is GROWING at the limit: |error| is compared against
+   * what it was when this run of saturation began, so a loop that is pinned
+   * but closing on its setpoint says nothing - and neither does one that is
+   * pinned and merely STUCK, which is the ordinary state of every one-sided
+   * device sitting at its rest position.
+   *
+   * THE WINDOW IS THE LOOP'S OWN LAMBDA, not an invented duration: lambda is
+   * the closed-loop time constant its gains were derived from, so a loop that
+   * has made no progress in AUTHORITY_LAMBDAS of them is not slow, it is
+   * stuck. Manual mode is exempt - an operator holding a device at a stop is
+   * an operator's decision, not a loss of authority.
+   */
+  private checkAuthority(
+    ctl: ControllerState, output: number, error: number, lo: number, hi: number, dt: number,
+  ): void {
+    const atHigh = output >= hi && error > 0;
+    const atLow = output <= lo && error < 0;
+    if (ctl.mode === 'manual' || !(atHigh || atLow)) {
+      ctl.saturatedFor = 0;
+      ctl.saturationStartError = undefined;
+      ctl.saturationWarned = false;
+      return;
+    }
+
+    if (ctl.saturationStartError === undefined) ctl.saturationStartError = Math.abs(error);
+    ctl.saturatedFor = (ctl.saturatedFor ?? 0) + dt;
+
+    const lambda = (LAMBDA_DEFAULTS[this.sensorKindOf(ctl)] ?? 30) / Math.max(0.1, ctl.aggressiveness || 1);
+    if (ctl.saturationWarned || ctl.saturatedFor < AUTHORITY_LAMBDAS * lambda) return;
+    // STUCK BUT STABLE IS NOT A RUNAWAY, so the error must be GROWING, not
+    // merely failing to shrink. A one-sided device at its rest position is
+    // the ordinary state of half the plant - a bypass shut with pressure
+    // under its setpoint, a makeup valve shut at normal level - and its error
+    // sits wherever the rest of the plant puts it, constant and harmless,
+    // with nothing trying to shrink it. Accepting 'not shrinking' reported
+    // every one of those: on the Xe-100 it flagged the turbine bypass, shut
+    // and correct, beside the five drain loops that were genuinely failing.
+    // The failing ones grew their error by 5-8x inside the window; the bypass
+    // grew it by float noise, so the test is a FACTOR, not strict growth.
+    //
+    // THE ONE CHOSEN NUMBER IN THIS CHECK. It is at least dimensionless, so
+    // it needs no per-sensor-kind units and no knowledge of the plant - "the
+    // error has doubled while the device sat at its stop" means the same
+    // thing for a level in metres, a pressure in pascals and a temperature in
+    // kelvin. Everything else here is derived: the window from the loop's own
+    // lambda, the comparison from its own error at the start of the run.
+    if (Math.abs(error) <= AUTHORITY_ERROR_GROWTH * ctl.saturationStartError) return;
+
+    ctl.saturationWarned = true;
+    const limit = atHigh ? `MAXIMUM (${hi})` : `MINIMUM (${lo})`;
+    console.warn(
+      `[ControlSystem] LOSS OF AUTHORITY: '${ctl.id}' has been at its ${limit} for ` +
+      `${ctl.saturatedFor.toFixed(0)} s (${AUTHORITY_LAMBDAS} x its ${lambda.toFixed(0)} s lambda) ` +
+      `and its error is GROWING: |e| ${Math.abs(error).toExponential(2)} now against ` +
+      `${ctl.saturationStartError.toExponential(2)} when it hit the limit. ` +
+      `Its ${ctl.actuator.kind} on '${'targetId' in ctl.actuator ? ctl.actuator.targetId : '?'}' ` +
+      `cannot hold ${this.sensorKindOf(ctl)} at setpoint, so this variable is UNCONTROLLED. ` +
+      `This is a SIZING problem, not a tuning problem - the device, the line it sits in, or the ` +
+      `driving head is too small for the duty. Expect the error to run away from here, and the ` +
+      `visible failure to appear downstream of it.`
+    );
   }
 
   /**
@@ -1075,26 +1185,19 @@ function nodeLiquidVolume(node: FlowNode): number {
 }
 
 /**
- * Where a node's fluid stands in layers, as fractions of its height: clear
- * liquid up to `liquid`, froth from there to `froth` (the two-phase level),
- * clear vapour above. These are the layers the draws at each connection come
- * from (connection-hydraulics, before its allowance for waves): the separated
- * share of each phase has gone to its own end and the rest is mixed between.
+ * Where a node's fluid stands in layers, as fractions of its height: water up
+ * to `liquid`, froth from there to `froth` (the two-phase level), and the
+ * steam space above, each with its mean void. Water with steam carried down
+ * into it has a void over 0, and a steam space with spray in it one under 1.
+ * This is the same profile the draws at each connection come from
+ * (phase-profile.ts), before their allowance for waves.
  */
-export function nodePhaseLayers(node: FlowNode): { liquid: number; froth: number } {
+export function nodePhaseLayers(node: FlowNode): PhaseLayers {
   if (node.fluid.phase !== 'two-phase') {
     const level = nodeLiquidLevelFraction(node);
-    return { liquid: level, froth: level };
+    return { liquid: level, froth: level, liquidVoid: 0, frothVoid: 0, spaceVoid: 1 };
   }
-  const height = node.height ?? Math.cbrt(node.volume);
-  if (!(height > 0)) return { liquid: 0, froth: 1 };   // no height to settle over: all froth
-  // (No flow has been worked out before the first step: that is a still node)
-  const separation = node.separation ?? calculateSeparation(node, 0);
-  const liquidVolume = nodeLiquidVolume(node);
-  return {
-    liquid: calculateLiquidLevelWithObstructions(node, separation * liquidVolume) / height,
-    froth: calculateLiquidLevelWithObstructions(node, node.volume - separation * (node.volume - liquidVolume)) / height,
-  };
+  return profileLayers(nodeVoidProfile(node));
 }
 
 export function nodeLiquidLevel(node: FlowNode): number {
