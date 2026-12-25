@@ -14,6 +14,7 @@
 import { PoolComponent, Fluid } from '../types';
 import { SimulationState } from '../simulation';
 import { getCladdingOxidationPower } from '../simulation/operators/rate-operators';
+import { hottest, rackOxidationPower, rackOxidized, rackSections } from '../simulation/rack-sections';
 import { fireIntensity } from './fire-fx';
 import { getLiquidFraction } from './components';
 
@@ -21,10 +22,10 @@ import { getLiquidFraction } from './components';
  * The one word that says what is happening to the fuel.
  *
  *  - `covered`    - water stands over the top of the active fuel.
- *  - `uncovering` - the level is inside the fuel band: part of the rack is
+ *  - `uncovering` - the surface is inside the fuel band: part of the rack is
  *                   in steam, which is where the heat-transfer model stops
  *                   taking the whole surface to liquid.
- *  - `uncovered`  - the level is below the bottom of the fuel.
+ *  - `uncovered`  - the surface is below the bottom of the fuel.
  *  - `dry`        - no liquid left in the pool at all.
  *  - `oxidising`  - the cladding is reacting, but the chemistry is still
  *                   smaller than the decay heat.
@@ -35,22 +36,27 @@ export type PoolState =
   'covered' | 'uncovering' | 'uncovered' | 'dry' | 'oxidising' | 'burning';
 
 export interface PoolReadout {
-  /** Depth of liquid standing on the floor (m). */
+  /** Depth the water would stand to with no bubbles in it (m). */
   level: number;
+  /** Where the surface is (m): the top of the froth while the pool boils,
+   *  the same as `level` when it does not. The rods below it are wet. */
+  surface: number;
   /** Floor-to-rim depth of the basin (m). */
   depth: number;
   /** Bottom and top of the ACTIVE FUEL above the floor (m). */
   rackBottom: number;
   rackTop: number;
-  /** level - rackTop: positive is water over the fuel. */
+  /** surface - rackTop: positive is water over the fuel. */
   overFuel: number;
-  /** Fraction of the active fuel band standing under water (0-1). */
+  /** Fraction of the active fuel band standing in water or froth (0-1). */
   coveredFraction: number;
   /** Water temperature (K), and whether it is at its own saturation. */
   waterK: number;
-  /** Cladding (rack) and pellet temperatures (K); null with no simulation. */
+  /** Hottest cladding (rack) and pellet temperatures (K); null with no simulation. */
   cladK: number | null;
   pelletK: number | null;
+  /** Cladding temperature by section of the rack, bottom first (K). */
+  sectionsK: number[] | null;
   /** Decay heat the stored fuel makes (W). */
   decayW: number;
   /** Chemical power the cladding released this step (W). */
@@ -77,8 +83,8 @@ function poolState(r: Omit<PoolReadout, 'state'>): PoolState {
   if (r.oxidationW > 0 && r.oxidationW >= r.decayW) return 'burning';
   if (r.reacting) return 'oxidising';
   if (r.level <= 0) return 'dry';
-  if (r.level >= r.rackTop) return 'covered';
-  if (r.level > r.rackBottom) return 'uncovering';
+  if (r.surface >= r.rackTop) return 'covered';
+  if (r.surface > r.rackBottom) return 'uncovering';
   return 'uncovered';
 }
 
@@ -96,31 +102,31 @@ export function poolReadout(
 ): PoolReadout {
   const depth = pool.depth || 12;
   const level = getLiquidFraction(pool, pool.fluid ?? ({} as Fluid), isSimulating) * depth;
+  const surface = isSimulating && pool.fluid?.phaseLayers ? pool.fluid.phaseLayers.froth * depth : level;
   const rackBottom = pool.rackBottomElevation ?? 0.5;
   const rackTop = rackBottom + (pool.rackHeight || 3.66);
   const band = Math.max(rackTop - rackBottom, 1e-9);
 
-  const cladNode = simState?.thermalNodes.get(`${pool.id}-clad`) ?? null;
-  const pelletNode = simState?.thermalNodes.get(`${pool.id}-pellets`) ?? null;
-  const oxidationW = simState
-    ? (getCladdingOxidationPower().get(`${pool.id}-clad`) ?? 0)
-    : 0;
+  const rack = simState ? rackSections(simState, pool.id) : null;
+  const oxidationW = rack ? rackOxidationPower(rack.clad, getCladdingOxidationPower()) : 0;
 
   const base = {
     level,
+    surface,
     depth,
     rackBottom,
     rackTop,
-    overFuel: level - rackTop,
-    coveredFraction: Math.max(0, Math.min(1, (level - rackBottom) / band)),
+    overFuel: surface - rackTop,
+    coveredFraction: Math.max(0, Math.min(1, (surface - rackBottom) / band)),
     waterK: pool.fluid?.temperature ?? 293.15,
     // The rack temperature synced onto the component is the same node; read
     // the node itself when there is one so the panel never lags a frame.
-    cladK: cladNode ? cladNode.temperature : (pool.rackTemperature ?? null),
-    pelletK: pelletNode ? pelletNode.temperature : null,
+    cladK: rack ? hottest(rack.clad) : (pool.rackTemperature ?? null),
+    pelletK: rack ? hottest(rack.pellets) : null,
+    sectionsK: rack ? rack.clad.map(c => c.temperature) : null,
     decayW: pool.fuelPower ?? 0,
     oxidationW,
-    oxidizedFraction: cladNode?.oxidation?.oxidizedFraction ?? 0,
+    oxidizedFraction: rack ? rackOxidized(rack.clad) : 0,
     reacting: fireIntensity(oxidationW) > 0,
   };
   return { ...base, state: poolState(base) };

@@ -966,6 +966,13 @@ export interface ConvectionConnection {
   flowPassageArea?: number;
   flowHydraulicDiameter?: number;
 
+  /** One section of a rod bundle cut up by height. Its part out of the water
+   *  is cooled by the gas coming up through the sections below it, not by the
+   *  node's average gas (operators/rising-gas.ts). `edge` is the length round
+   *  the bundle's foot that gas can come in under (m). Needs tubeBottomElevation,
+   *  tubeHeight, flowPassageArea and flowHydraulicDiameter. */
+  risingGas?: { column: string; edge: number };
+
   // Surface area follows mass/initialMass of this thermal node (the pebbles
   // still in a draining bed; see ThermalConnection.scaleWithMassOf).
   scaleWithMassOf?: string;

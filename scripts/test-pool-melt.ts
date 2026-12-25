@@ -13,6 +13,7 @@
  *   npx tsx scripts/test-pool-melt.ts
  */
 
+import { hottest, rackSections } from '../src/simulation/rack-sections';
 import * as fs from 'fs';
 import * as path from 'path';
 import { test, assert, report, buildSimFromPlantJson, run } from './lib/sim-harness';
@@ -39,26 +40,27 @@ function drainedPool(rackK: number) {
 test('Molten rack cladding slumps onto the pool floor and attacks the slab', () => {
   const sim = drainedPool(2750);
   const s0 = sim.state;
-  const clad0 = s0.thermalNodes.get('pool-clad')!;
-  const pellets0 = s0.thermalNodes.get('pool-pellets')!;
+  const rack0 = rackSections(s0, 'pool')!;
+  const clad0 = rack0.clad[0], pellets0 = rack0.pellets[0];
   assert(clad0.relocatesTo === 'pool-corium-ex', `clad should relocate to the floor debris bed, got ${clad0.relocatesTo}`);
   assert(pellets0.relocatesTo === 'pool-corium-ex', `pellets should relocate to the floor debris bed, got ${pellets0.relocatesTo}`);
   assert(pellets0.meltLocations?.some(l => l.nodeId === 'pool-corium-ex' && l.releaseTo === 'pool') === true,
     'decay heat and fission products should follow the fuel onto the floor');
   assert(meltFraction(clad0) > 0.5, `clad at 2750 K should be well molten (melt fraction ${meltFraction(clad0).toFixed(2)})`);
-  const cladMass0 = clad0.mass;
+  const total = (nodes: Array<{ mass: number }>): number => nodes.reduce((m, n) => m + n.mass, 0);
+  const cladMass0 = total(rack0.clad);
   const slab0 = s0.thermalNodes.get('pool-basemat')!.mass;
 
   let hottestSolid = 0;
   let gasMax = 0;
   run(sim, 1800, 0.5, (st) => {
-    const solids = ['pool-pellets', 'pool-clad', 'pool-corium-ex'].map(id => st.thermalNodes.get(id)!.temperature);
-    hottestSolid = Math.max(hottestSolid, ...solids);
+    const rack = rackSections(st, 'pool')!;
+    hottestSolid = Math.max(hottestSolid, hottest([...rack.pellets, ...rack.clad, st.thermalNodes.get('pool-corium-ex')!]));
     gasMax = Math.max(gasMax, st.flowNodes.get('pool')!.fluid.temperature);
   });
 
   const st = sim.state;
-  const clad = st.thermalNodes.get('pool-clad')!;
+  const clad = { mass: total(rackSections(st, 'pool')!.clad) };
   const debris = st.thermalNodes.get('pool-corium-ex')!;
   const slab = st.thermalNodes.get('pool-basemat')!;
   const relocated = cladMass0 - clad.mass;

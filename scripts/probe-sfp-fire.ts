@@ -11,6 +11,7 @@
 import * as path from 'path';
 import { fileURLToPath } from 'url';
 import { buildSimFromFile, run } from './lib/sim-harness';
+import { hottest, rackOxidationPower, rackOxidized, rackSections } from '../src/simulation/rack-sections';
 import { nodeLiquidLevel } from '../src/simulation';
 import { getCladdingOxidationPower } from '../src/simulation/operators/rate-operators';
 
@@ -24,8 +25,8 @@ const every = process.argv[4] ? parseFloat(process.argv[4]) : 600;
 
 const sim = buildSimFromFile(FILE);
 const pool = () => sim.state.flowNodes.get('pool')!;
-const clad = () => sim.state.thermalNodes.get('pool-clad')!;
-const fuel = () => sim.state.thermalNodes.get('pool-pellets')!;
+const clad = () => rackSections(sim.state, 'pool')!.clad;
+const fuel = () => rackSections(sim.state, 'pool')!.pellets;
 
 const from = process.argv[5] ? parseFloat(process.argv[5]) : 0;
 console.log('     t/s  level/m  Twater/C   Tclad/C  Tfuel/C   O2/mol  ' +
@@ -39,17 +40,17 @@ try {
     if (sim.state.time >= next && sim.state.time >= from) {
       next = sim.state.time + every;
       const p = pool();
-      const oxP = getCladdingOxidationPower().get('pool-clad') ?? 0;
+      const oxP = rackOxidationPower(clad(), getCladdingOxidationPower());
       const rel = sim.state.environmentalRelease as Record<string, number> | undefined;
       const xe = rel?.Xe ?? 0, csi = rel?.CsI ?? 0;
       console.log(
         `${sim.state.time.toFixed(0).padStart(8)} ${nodeLiquidLevel(p).toFixed(2).padStart(8)} ` +
         `${(p.fluid.temperature - 273.15).toFixed(1).padStart(9)} ` +
-        `${(clad().temperature - 273.15).toFixed(1).padStart(9)} ` +
-        `${(fuel().temperature - 273.15).toFixed(1).padStart(8)} ` +
+        `${(hottest(clad()) - 273.15).toFixed(1).padStart(9)} ` +
+        `${(hottest(fuel()) - 273.15).toFixed(1).padStart(8)} ` +
         `${(p.fluid.ncg?.O2 ?? 0).toFixed(0).padStart(8)} ` +
         `${(oxP / 1e6).toFixed(3).padStart(11)} ` +
-        `${((clad().oxidation?.oxidizedFraction ?? 0) * 100).toFixed(2).padStart(7)} ` +
+        `${(rackOxidized(clad()) * 100).toFixed(2).padStart(7)} ` +
         `${p.fluid.mass.toExponential(3).padStart(12)} ` +
         `${(p.fluid.pressure / 1e5).toFixed(4).padStart(10)} ` +
         `${Object.values(p.fluid.ncg ?? {}).reduce((a: number, b) => a + (b as number), 0).toFixed(0).padStart(9)} ` +

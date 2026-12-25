@@ -1735,7 +1735,7 @@ export class GridView {
     const origin = this.worldToScreen({ x: 0, y: 0 });
 
     const r = poolReadout(pool, f.simState, !f.constructionMode);
-    const lf = Math.max(0, Math.min(1, r.level / Math.max(r.depth, 1e-6)));
+    const lf = Math.max(0, Math.min(1, r.surface / Math.max(r.depth, 1e-6)));
 
     const poly = (pts: Point[]) => {
       ctx.beginPath();
@@ -1827,13 +1827,13 @@ export class GridView {
     // wetting the rack surface.
     const wBot = Math.max(0, Math.min(1, r.rackBottom / Math.max(r.depth, 1e-6)));
     const wTop = Math.max(wBot, Math.min(1, r.rackTop / Math.max(r.depth, 1e-6)));
-    const rack = poolRackColor(r.cladK ?? r.waterK);
+    const racks = (r.sectionsK ?? [r.cladK ?? r.waterK]).map(poolRackColor);
     const cells = Math.max(2, Math.min(8, Math.round(Math.sqrt(pool.assemblyCount || 800) / 4)));
     const inset = 0.10;
     const pitch = (1 - 2 * inset) / cells;
     const gap = pitch * 0.16;
 
-    const rackShade = (base: number) => {
+    const rackShade = (base: number, rack = racks[racks.length - 1]) => {
       // Steel grey, glowing at the cladding's blackbody colour. The three
       // faces differ only in how much light they get.
       const rC = Math.round(rack.r * base);
@@ -1848,9 +1848,16 @@ export class GridView {
         const v0 = inset + j * pitch + gap / 2, v1 = inset + (j + 1) * pitch - gap / 2;
         for (let i = cells - 1; i >= 0; i--) {     // east first: the lit face
           const u0 = inset + i * pitch + gap / 2, u1 = inset + (i + 1) * pitch - gap / 2;
-          fillPoly([P(u0, v0, wHi), P(u1, v0, wHi), P(u1, v1, wHi), P(u0, v1, wHi)], rackShade(1.15));
-          fillPoly([P(u0, v1, wHi), P(u1, v1, wHi), P(u1, v1, wLo), P(u0, v1, wLo)], rackShade(0.85));
-          fillPoly([P(u1, v0, wHi), P(u1, v1, wHi), P(u1, v1, wLo), P(u1, v0, wLo)], rackShade(0.62));
+          let top = racks[0];
+          racks.forEach((c, k) => {                // the sections, each at its own glow
+            const lo = Math.max(wLo, wBot + (wTop - wBot) * k / racks.length);
+            const hi = Math.min(wHi, wBot + (wTop - wBot) * (k + 1) / racks.length);
+            if (!(hi > lo)) return;
+            fillPoly([P(u0, v1, hi), P(u1, v1, hi), P(u1, v1, lo), P(u0, v1, lo)], rackShade(0.85, c));
+            fillPoly([P(u1, v0, hi), P(u1, v1, hi), P(u1, v1, lo), P(u1, v0, lo)], rackShade(0.62, c));
+            top = c;
+          });
+          fillPoly([P(u0, v0, wHi), P(u1, v0, wHi), P(u1, v1, wHi), P(u0, v1, wHi)], rackShade(1.15, top));
         }
       }
     };
@@ -1947,11 +1954,15 @@ export class GridView {
       // one thing this drawing exists to show.
       const state = poolStateLabel(r.state);
       const lines: Array<{ text: string; color: string }> = [
-        { text: `${formatGaugeValue(r.level)} m  (${r.overFuel >= 0 ? '+' : ''}` +
+        { text: `${formatGaugeValue(r.surface)} m  (${r.overFuel >= 0 ? '+' : ''}` +
             `${formatGaugeValue(r.overFuel)} m over fuel)`, color: 'rgba(240, 245, 250, 0.97)' },
         { text: state.text + (r.cladK !== null
             ? `   rack ${(r.cladK - 273.15).toFixed(0)} °C` : ''), color: state.color },
       ];
+      // Boiling: what stands there is froth, and less of it is water
+      if (r.surface - r.level > 0.1) {
+        lines.splice(1, 0, { text: `froth: ${formatGaugeValue(r.level)} m of water`, color: 'rgba(200, 220, 235, 0.95)' });
+      }
       if (r.reacting) {
         lines.push({
           text: `oxidation ${(r.oxidationW / 1e6).toFixed(1)} MW  ` +

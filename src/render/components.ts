@@ -1099,9 +1099,13 @@ function renderPool(
       ctx.fillStyle = `rgba(${c.r}, ${c.g}, ${c.b}, ${(0.35 * glow).toFixed(3)})`;
       ctx.fillRect(rackX - 3, rackY - 3, rackW + 6, rackH + 6);
     }
-    const rc = poolRackColor(rackK);
-    ctx.fillStyle = `rgb(${rc.r}, ${rc.g}, ${rc.b})`;
-    ctx.fillRect(rackX, rackY, rackW, rackH);
+    const sections = pool.rackSectionK ?? [rackK];
+    sections.forEach((K, i) => {
+      const rc = poolRackColor(K);
+      ctx.fillStyle = `rgb(${rc.r}, ${rc.g}, ${rc.b})`;
+      const top = rackY + rackH * (1 - (i + 1) / sections.length);
+      ctx.fillRect(rackX, top, rackW, rackY + rackH * (1 - i / sections.length) - top);
+    });
     // Assembly cells
     const cells = Math.max(3, Math.min(16, Math.round(rackW / Math.max(4, view.zoom * 0.8))));
     ctx.strokeStyle = 'rgba(0, 0, 0, 0.45)';

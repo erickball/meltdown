@@ -46,7 +46,8 @@ export type ColorSource3D =
    */
   | { kind: 'flowNode'; nodeId: string; tubes?: { bundle: number; end?: 'inlet' | 'outlet' } }
   | { kind: 'connection'; connectionId: string }  // coloured as the fluid flowing in that flow connection
-  | { kind: 'fuel'; componentId: string };        // coloured by fuel temperature
+  /** Coloured by fuel temperature; `at` is how far up the fuel (0-1), where it is not all at one */
+  | { kind: 'fuel'; componentId: string; at?: number };
 
 interface PartBase {
   /** Unique within the scene; stable while the plant is unchanged (the renderer keys meshes and colours by it). */

@@ -28,6 +28,7 @@ import { PipeContentsTracker, lineFluid } from '../display-flow';
 import { nodeGasVolume } from '../../simulation/mixture-properties';
 import { steamPartialPressurePa } from '../../simulation/resume';
 import { coreGrid, coreCells } from '../../simulation/core-grid';
+import { hottest, rackSections } from '../../simulation/rack-sections';
 import { massWeightedTemp } from '../../simulation/operators/neutronics';
 import type { Scene3DModel, PartColor, SurfacePart } from './types';
 
@@ -133,9 +134,13 @@ function nodalizedFuelTemperature(
 }
 
 function fuelTemperature(c: PlantComponent | undefined, componentId: string, plant: PlantState,
-                         sim: SimulationState | null): number | undefined {
+                         sim: SimulationState | null, upFrom0?: number): number | undefined {
   if (c?.type === 'pool') {
-    return sim ? sim.thermalNodes.get(`${componentId}-clad`)?.temperature
+    const rack = sim && rackSections(sim, componentId);
+    if (rack && upFrom0 !== undefined) {
+      return rack.clad[Math.min(rack.clad.length - 1, Math.floor(upFrom0 * rack.clad.length))].temperature;
+    }
+    return sim ? rack ? hottest(rack.clad) : undefined
       : (c as { rackTemperature?: number }).rackTemperature;
   }
   if (!sim) return (c as { fuelTemperature?: number } | undefined)?.fuelTemperature;
@@ -376,7 +381,7 @@ export function partColors(model: Scene3DModel, plantState: PlantState, simState
 
     // Fuel
     const fuelComp = plantState.components.get(src.componentId);
-    const T = fuelTemperature(fuelComp, src.componentId, plantState, simState);
+    const T = fuelTemperature(fuelComp, src.componentId, plantState, simState, src.at);
     if (T === undefined) {
       if (simState) warnMissing(`fuel:${src.componentId}`, `part ${part.id}: no fuel temperature for ${src.componentId}`);
       continue;

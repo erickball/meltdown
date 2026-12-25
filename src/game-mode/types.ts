@@ -42,9 +42,10 @@ export type GoalDef =
  */
 export type HazardDef =
   /**
-   * A thermal node (fuel, cladding, a wall) that must stay below `limitC`.
+   * Thermal nodes (fuel, cladding, a wall) of which the hottest must stay
+   * below `limitC`.
    */
-  | { kind: 'temperature'; nodeId: string; limitC: number; label: string; consequence: string }
+  | { kind: 'temperature'; nodeIds: string[]; limitC: number; label: string; consequence: string }
   /**
    * A flow node whose liquid level must stay at or above `minMetres` (metres
    * above the node's own base). A dip is allowed for `graceSeconds` of

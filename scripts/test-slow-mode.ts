@@ -10,6 +10,7 @@
  *   npx tsx scripts/test-slow-mode.ts
  */
 import { buildSimFromFile, test, assert, report } from './lib/sim-harness';
+import { hottest, rackSections } from '../src/simulation/rack-sections';
 import { SlowModeController } from '../src/simulation/slow-mode';
 import type { SimulationState } from '../src/simulation/types';
 
@@ -24,7 +25,7 @@ function observe(s: SimulationState): Obs {
     t: s.time,
     poolMass: pool.fluid.mass,
     poolT: pool.fluid.temperature,
-    pelletT: s.thermalNodes.get('pool-pellets')!.temperature,
+    pelletT: hottest(rackSections(s, 'pool')!.pellets),
     ar: pool.fluid.ncg?.Ar ?? 0,
   };
 }

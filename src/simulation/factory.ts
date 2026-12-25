@@ -32,6 +32,7 @@ import {
   DEFAULT_STARTUP_SOURCE_RATE, massWeightedTemp, coreCoolantAggregate,
 } from './operators/neutronics';
 import { CONCRETE_DENSITY } from './operators/mcci';
+import { RACK_SECTIONS, rackCladId, rackPelletsId } from './rack-sections';
 import {
   coreGrid, coreCells, ringMidRadiusFraction, type CoreGrid,
 } from './core-grid';
@@ -1326,10 +1327,12 @@ export function createSimulationFromPlant(plantStateIn: PlantState): SimulationS
     // ------------------------------------------------------------------
     // Spent-fuel racks: the same rod bundle a core is made of, standing in
     // a pool, with a CONSTANT heat generation instead of neutronics. The
-    // heat path is pellets -> cladding (conduction) -> water (convection),
-    // and the convection connection carries the rack's vertical extent, so
-    // a falling level uncovers the rods through exactly the wetted-fraction
-    // model a core uses - nothing here is pool-specific physics.
+    // heat path is pellets -> cladding (conduction) -> water (convection).
+    //
+    // The rack is cut into sections one above the other (rack-sections.ts),
+    // each with its share of everything: a falling level uncovers them from
+    // the top, and those out of the water are cooled by what comes up through
+    // the ones below (operators/rising-gas.ts).
     // ------------------------------------------------------------------
     if (component.type === 'pool') {
       const pool = component as any;
@@ -1338,41 +1341,45 @@ export function createSimulationFromPlant(plantStateIn: PlantState): SimulationS
       const waterT = poolNode?.fluid.temperature ?? 303.15;
       const rackT = pool.rackTemperature ?? waterT;
 
-      state.thermalNodes.set(`${id}-pellets`, {
-        id: `${id}-pellets`,
-        label: `${component.label || 'Pool'} Fuel`,
-        temperature: rackT,
-        mass: geo.fuelMass,
-        ...solidNodeProperties('uo2', rackT),
-        characteristicLength: geo.pelletRadius,
-        surfaceArea: 2 * Math.PI * geo.pelletRadius * geo.activeHeight * geo.rodCount,
-        heatGeneration: pool.fuelPower ?? 0,
-        maxTemperature: 2800,
-        meltingPoint: 2800,
-        latentHeatFusion: 274e3,
-      });
-      state.thermalNodes.set(`${id}-clad`, {
-        id: `${id}-clad`,
-        label: `${component.label || 'Pool'} Cladding`,
-        temperature: rackT,
-        mass: geo.cladMass,
-        ...solidNodeProperties('zircaloy', rackT),
-        characteristicLength: geo.cladThickness,
-        surfaceArea: geo.rodOuterArea,
-        heatGeneration: 0,
-        maxTemperature: 1500,
-        meltingPoint: 2100,
-        latentHeatFusion: 225e3,
-        // Zr oxidation on uncovered racks - in steam while there is water
-        // left to boil, and in AIR once there is not. The exothermic
-        // runaway, the hydrogen and the metal it eats are the real
-        // spent-fuel hazard (CladdingOxidationRateOperator).
-        oxidation: {
-          oxidizedFraction: 0,
-          totalZrMass: geo.cladMass,
-          associatedCoolantNode: id,
-        },
-      });
+      const share = 1 / RACK_SECTIONS;
+      const where = (k: number): string => ` (section ${k + 1} of ${RACK_SECTIONS} from the bottom)`;
+      for (let k = 0; k < RACK_SECTIONS; k++) {
+        state.thermalNodes.set(rackPelletsId(id, k), {
+          id: rackPelletsId(id, k),
+          label: `${component.label || 'Pool'} Fuel${where(k)}`,
+          temperature: rackT,
+          mass: geo.fuelMass * share,
+          ...solidNodeProperties('uo2', rackT),
+          characteristicLength: geo.pelletRadius,
+          surfaceArea: 2 * Math.PI * geo.pelletRadius * geo.activeHeight * geo.rodCount * share,
+          heatGeneration: (pool.fuelPower ?? 0) * share,
+          maxTemperature: 2800,
+          meltingPoint: 2800,
+          latentHeatFusion: 274e3,
+        });
+        state.thermalNodes.set(rackCladId(id, k), {
+          id: rackCladId(id, k),
+          label: `${component.label || 'Pool'} Cladding${where(k)}`,
+          temperature: rackT,
+          mass: geo.cladMass * share,
+          ...solidNodeProperties('zircaloy', rackT),
+          characteristicLength: geo.cladThickness,
+          surfaceArea: geo.rodOuterArea * share,
+          heatGeneration: 0,
+          maxTemperature: 1500,
+          meltingPoint: 2100,
+          latentHeatFusion: 225e3,
+          // Zr oxidation on uncovered racks - in steam while there is water
+          // left to boil, and in AIR once there is not. The exothermic
+          // runaway, the hydrogen and the metal it eats are the real
+          // spent-fuel hazard (CladdingOxidationRateOperator).
+          oxidation: {
+            oxidizedFraction: 0,
+            totalZrMass: geo.cladMass * share,
+            associatedCoolantNode: id,
+          },
+        });
+      }
 
       // What is actually radioactive in there. The pool states its DECAY
       // HEAT, not a reactor power, so the inventory is derived from the heat
@@ -1382,17 +1389,18 @@ export function createSimulationFromPlant(plantStateIn: PlantState): SimulationS
       // it was discharged) instead of a magic number, and a pool of
       // month-old fuel comes out ~30x hotter in curies than one of
       // decade-old fuel at the same 8 MW, which is the truth of it.
-      const fpFuel = state.thermalNodes.get(`${id}-pellets`);
-      if (fpFuel && (pool.fuelPower ?? 0) > 0) {
+      if ((pool.fuelPower ?? 0) > 0) {
         const ratedPower = ratedPowerFromDecayHeat(
           pool.fuelPower ?? 0, (pool.fuelAgeDays ?? DEFAULT_FUEL_AGE_DAYS) * 86400);
-        fpFuel.fissionProducts = {
-          nobleGas: 700e-9 * ratedPower,
-          volatile: 250e-9 * ratedPower,
-          initialNobleGas: 700e-9 * ratedPower,
-          initialVolatile: 250e-9 * ratedPower,
-          associatedCoolantNode: id,
-        };
+        for (let k = 0; k < RACK_SECTIONS; k++) {
+          state.thermalNodes.get(rackPelletsId(id, k))!.fissionProducts = {
+            nobleGas: 700e-9 * ratedPower * share,
+            volatile: 250e-9 * ratedPower * share,
+            initialNobleGas: 700e-9 * ratedPower * share,
+            initialVolatile: 250e-9 * ratedPower * share,
+            associatedCoolantNode: id,
+          };
+        }
         console.log(`[Factory] Pool ${id}: ${(pool.fuelPower! / 1e6).toFixed(1)} MW of decay heat at ` +
           `${((pool.fuelAgeDays ?? DEFAULT_FUEL_AGE_DAYS)).toFixed(0)} days out of the reactor is the ` +
           `tail of a ${(ratedPower / 1e9).toFixed(2)} GWt core - ` +
@@ -1409,14 +1417,16 @@ export function createSimulationFromPlant(plantStateIn: PlantState): SimulationS
       // drained rack had nowhere to put its decay heat once the chimney
       // through the pool could not carry it, and simply kept heating.
       {
-        const pellets = state.thermalNodes.get(`${id}-pellets`)!;
-        const clad = state.thermalNodes.get(`${id}-clad`)!;
         const debrisId = `${id}-corium-ex`;
-        pellets.initialMass = pellets.mass;
-        clad.initialMass = clad.mass;
-        pellets.relocatesTo = debrisId;
-        clad.relocatesTo = debrisId;
-        pellets.meltLocations = [{ nodeId: debrisId, releaseTo: id }];
+        for (let k = 0; k < RACK_SECTIONS; k++) {
+          const pellets = state.thermalNodes.get(rackPelletsId(id, k))!;
+          const clad = state.thermalNodes.get(rackCladId(id, k))!;
+          pellets.initialMass = pellets.mass;
+          clad.initialMass = clad.mass;
+          pellets.relocatesTo = debrisId;
+          clad.relocatesTo = debrisId;
+          pellets.meltLocations = [{ nodeId: debrisId, releaseTo: id }];
+        }
         const floorArea = (pool.side ?? 12) * (pool.side ?? 12);
         const slab = pool.wallThickness ?? 1.2;   // m - the floor slab
         state.thermalNodes.set(debrisId, {
@@ -1461,31 +1471,35 @@ export function createSimulationFromPlant(plantStateIn: PlantState): SimulationS
       // default but a fact: this is DISCHARGED fuel. It has spent four to six
       // years in a core, so irradiation swelling and clad creepdown have shut
       // its gap - there is no such thing as a fresh gap in a spent-fuel rack.
-      state.thermalConnections.push({
-        id: `conduction-${id}-pellets-clad`,
-        fromNodeId: `${id}-pellets`,
-        toNodeId: `${id}-clad`,
-        conductance: 0,
-        rodConduction: {
-          pelletRadius: geo.pelletRadius,
-          cladThickness: geo.cladThickness,
-          rodOuterArea: geo.rodOuterArea,
-          fuelMaterial: 'uo2',
-          cladMaterial: 'zircaloy',
-          gap: defaultFuelGap(createGasComposition({ He: 1 })),
-        },
-      });
-      state.convectionConnections.push({
-        id: `convection-${id}-racks`,
-        thermalNodeId: `${id}-clad`,
-        flowNodeId: id,
-        surfaceArea: geo.rodOuterArea,
-        characteristicDiameter: geo.rodDiameter,
-        flowPassageArea: geo.freeFlowArea,
-        flowHydraulicDiameter: geo.flowHydraulicDiameter,
-        tubeBottomElevation: geo.bottomElevation,
-        tubeHeight: geo.activeHeight,
-      });
+      for (let k = 0; k < RACK_SECTIONS; k++) {
+        state.thermalConnections.push({
+          id: `conduction-${id}-pellets-clad-${k + 1}`,
+          fromNodeId: rackPelletsId(id, k),
+          toNodeId: rackCladId(id, k),
+          conductance: 0,
+          rodConduction: {
+            pelletRadius: geo.pelletRadius,
+            cladThickness: geo.cladThickness,
+            rodOuterArea: geo.rodOuterArea * share,
+            fuelMaterial: 'uo2',
+            cladMaterial: 'zircaloy',
+            gap: defaultFuelGap(createGasComposition({ He: 1 })),
+          },
+        });
+        state.convectionConnections.push({
+          id: `convection-${id}-racks-${k + 1}`,
+          thermalNodeId: rackCladId(id, k),
+          flowNodeId: id,
+          surfaceArea: geo.rodOuterArea * share,
+          characteristicDiameter: geo.rodDiameter,
+          flowPassageArea: geo.freeFlowArea,
+          flowHydraulicDiameter: geo.flowHydraulicDiameter,
+          tubeBottomElevation: geo.bottomElevation + geo.activeHeight * k * share,
+          tubeHeight: geo.activeHeight * share,
+          // Gas comes in under the rack all round
+          risingGas: { column: `${id}-racks`, edge: 4 * (pool.side ?? 12) },
+        });
+      }
       console.log(
         `[Factory] Pool ${id}: ${geo.rodCount} rods, ${geo.rodOuterArea.toFixed(0)} m2 wetted, ` +
         `${((geo.fuelMass + geo.cladMass) / 1000).toFixed(0)} t of fuel at ` +

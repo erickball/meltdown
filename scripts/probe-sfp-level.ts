@@ -9,6 +9,7 @@
 import * as path from 'path';
 import { fileURLToPath } from 'url';
 import { buildSimFromFile, run } from './lib/sim-harness';
+import { hottest, rackSections } from '../src/simulation/rack-sections';
 import { nodeLiquidLevel } from '../src/simulation';
 import { terrainHeightAt } from '../src/simulation/terrain';
 
@@ -21,7 +22,7 @@ const dt = process.argv[3] ? parseFloat(process.argv[3]) : 0.25;
 
 const sim = buildSimFromFile(FILE);
 const pool = () => sim.state.flowNodes.get('pool')!;
-const clad = () => sim.state.thermalNodes.get('pool-clad')!;
+const clad = () => rackSections(sim.state, 'pool')!.clad;
 const spec = sim.state.terrain!.spec;
 
 console.log(`pool ground ${terrainHeightAt(spec, pool().position!).toFixed(2)} m, ` +
@@ -48,7 +49,7 @@ while (sim.state.time < seconds) {
     console.log(
       `${sim.state.time.toFixed(0).padStart(9)}  ${nodeLiquidLevel(pool()).toFixed(2).padStart(8)}  ` +
       `${(leakConn?.massFlowRate ?? 0).toFixed(1).padStart(10)}  ${(pool().fluid.temperature - 273.15).toFixed(1).padStart(10)}  ` +
-      `${(clad().temperature - 273.15).toFixed(1).padStart(10)}  ${puddle.toFixed(1).padStart(14)}`);
+      `${(hottest(clad()) - 273.15).toFixed(1).padStart(10)}  ${puddle.toFixed(1).padStart(14)}`);
   }
   sim.state.pendingEvents = [];
 }

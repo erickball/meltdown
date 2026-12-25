@@ -281,6 +281,8 @@ export interface PoolComponent extends ComponentBase {
   rackBottomElevation: number; // m - bottom of the active fuel above the pool floor
   /** Initial rack metal temperature (K). Defaults to the water temperature. */
   rackTemperature?: number;
+  /** Cladding temperature by section, bottom first (K). For drawing; set from the simulation. */
+  rackSectionK?: number[];
   /**
    * How long the stored fuel has been out of the reactor (days). Nothing in
    * the thermal model uses it - `fuelPower` is the heat, stated directly -

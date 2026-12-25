@@ -44,11 +44,17 @@ to the ground. Its foot is 5 cm above the terrace, which is 9 cm above the top
 of the racks, so the leak runs itself out with the fuel just covered. What
 happens next is boiling, not draining, and it can be beaten with a trickle.
 
+**A boiling pool froths.** Bubbles swell the water to nearly twice its own
+height. That keeps the rods wet after there is too little still water to cover
+them, and it also slops water out of the crack from below its foot, so the pool
+loses more, faster, just after it starts to boil. The readout gives both: the
+surface, and how much water it is made of.
+
 ## The plant as it starts
 
 | id | what | numbers |
 | --- | --- | --- |
-| `pool` | Spent Fuel Pool | 5 x 5 x 10.5 m, 8.4 m of water at 45 C; 250 assemblies three days out of a reactor, **20 MW**; racks 0.50..4.16 m above the floor |
+| `pool` | Spent Fuel Pool | 5 x 5 x 10.5 m, 8.4 m of water at 45 C; 250 assemblies three days out of a reactor, **12 MW** (the tail of a 3.3 GWt core); racks 0.50..4.16 m above the floor |
 | `tank-a` | Demineralised Water Tank | 6 m across, 8 m tall, about 206 t; its water starts **1.0 m above the pool's rim** |
 | `tank-b` | Fire Water Tank | 10 m across, 6 m tall, 377 t; its water is below the rim |
 | `sea` | The Sea | surface at 0 m, 13 m below the rim, effectively endless |
@@ -71,9 +77,10 @@ The wave stops short of the terrace, so the pool and both tanks are safe and
 anything at the shore is not. `QUAKE` is 20 x `LevelDef.simSpeed`; the wave and
 the warning are offsets from it.
 
-Left alone (`SFP_ONLY=1`): the racks begin to uncover at 4480 s, the pool is dry
-at 15,600 s, the cladding passes 900 C at 17,000 s and the release limit goes
-at **17,460 s**.
+Left alone (`SFP_ONLY=1`): the water boils from about 3400 s, the froth drops
+below the top of the racks at 7540 s, the top of the cladding passes 900 C at
+14,440 s and the release limit goes at **15,520 s**, with about a metre of water
+still boiling in the bottom of the pool.
 
 ## The ways to win
 
@@ -83,15 +90,15 @@ listed.
 
 | plan | result | what happens |
 | --- | --- | --- |
-| **`sea`**: a pump standing in the sea, started after the wave | **wins** | ~120 kg/s for ever; the pool sits at 8.5 m and cools to 53 C. Built before the wave it is swept away. |
-| **`tank-pump`**: a pump on the big tank, valve at 5% | **wins** | ~22 kg/s holds the pool at the crack's foot until the tank is empty at ~19,000 s; what is in the pool lasts the rest, ending at 1.4 m |
-| `tank-pump-open`: the same, valve wide open at once | loses at 20,780 s | the whole tank goes out through the crack |
-| **`gravity-low`**: tank A through a valve at 5%, into the pool 5 m above its floor, opened at 3000 s | **wins** | 187 t runs in; ends at 2.2 m |
-| `gravity-low-open`: the same, wide open at once | loses at 22,360 s | the tank goes out through the crack |
-| `gravity-rim`: tank A over the rim, held back to 11,000 s | loses at 27,860 s | only the top metre of the tank will run, 28 t |
+| **`sea`**: a pump standing in the sea, started after the wave | **wins** | ~120 kg/s for ever; the pool fills to 8.5 m and cools to 36 C. Built before the wave it is swept away. |
+| **`tank-pump`**: a pump on the big tank, valve at 5% | **wins** | ~22 kg/s holds the pool at the crack's foot until the tank is empty at ~18,000 s; the top of the rack comes out at ~24,000 s and is at 776 C when the clock runs out. A tighter valve does better. |
+| `tank-pump-open`: the same, valve wide open at once | loses at 18,960 s | the whole tank goes out through the crack |
+| **`gravity-low`**: tank A through a valve at 5%, into the pool 5 m above its floor, opened at 3000 s | **wins** | 186 t runs in; the froth ends a hand's breadth below the top of the racks, still near 100 C |
+| `gravity-low-open`: the same, wide open at once | loses at 21,480 s | the tank goes out through the crack |
+| `gravity-rim`: tank A over the rim, held back to 11,000 s | loses at 20,420 s | only the top metre of the tank will run, about 36 t |
 
-The arithmetic a player can do: 20 MW boils about 8 kg/s, which over the seven
-and a half hours after the aftershock is roughly 200 t. Two tanks hold 583 t.
+The arithmetic a player can do: 12 MW boils about 5 kg/s, which over the seven
+and a half hours after the aftershock is roughly 130 t. Two tanks hold 583 t.
 So there is plenty, provided it is not put in above the foot of the crack,
 where it runs straight back out.
 
@@ -113,7 +120,7 @@ All in `scripts/gen-spent-fuel-pool.ts` unless said otherwise.
 | --- | --- | --- |
 | `TERRACE_HEIGHT` | 6.7 m | where the leak stops, against a rack top at +6.66 m |
 | `CRACK_AREA` | 0.033 m2 | how fast the pool falls to that level |
-| `fuelPower` | 20 MW | the boil-off, so the size of the make-up problem |
+| `fuelPower` | 12 MW | the boil-off, so the size of the make-up problem |
 | `POOL_SIDE` | 5 m | how much water stands over and among the fuel, so how long it lasts |
 | `TANK_A.head` | 1.0 m | the slice of tank A that will run in over the rim by itself |
 | `TANK_A.width` | 6 m | how much water that slice is |
@@ -124,9 +131,6 @@ All in `scripts/gen-spent-fuel-pool.ts` unless said otherwise.
 ## Known gaps
 
 * **No `reference.design`**, so "SHOW ME THE ANSWER" is not wired here.
-* **The rack is one temperature.** Half-uncovered fuel is cooled by the water
-  round its feet as if it were all wet, so it stays near 100 C until the pool
-  is nearly dry. Real fuel would overheat at the top first, hours sooner.
 * **The sea tank and the terrain sea are two things.** The wave raises the
   surface but not the suction head of a pump standing in it.
 * The control-rod, boron and SCRAM controls show for a plant with no reactor.
@@ -134,6 +138,13 @@ All in `scripts/gen-spent-fuel-pool.ts` unless said otherwise.
 ---
 
 # History
+
+**2026-12-25: the rack in eight sections, 20 MW to 12 MW.** With one
+temperature for the whole rack, half-uncovered fuel stayed near 100 C until the
+pool was dry. In sections (see [pool-component.md](pool-component.md)) the top
+overheats as soon as the froth leaves it. At 20 MW that lost the level at
+9500 s, too soon for a first level; 12 MW puts the unfed loss back about where
+it was.
 
 Everything below was written about earlier versions of the site: a pool sunk
 in a cliff-top bench, 1200 t of tanks, a 12.6 m wave. The reasoning still

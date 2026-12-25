@@ -15,17 +15,25 @@ together by `createFlowNodeFromComponent` / the pool block in
   water capacity (`side² × depth` less what the fuel rods displace),
   `flowArea` = the plan area. Liquid, vapour and air, boiling and drying out
   through the same (u, v) state everything else uses.
-- **Two ThermalNodes**, exactly as a reactor core has: `<id>-pellets` (UO₂,
-  carrying the constant `fuelPower`) and `<id>-clad` (Zircaloy, carrying the
-  Zr-steam oxidation block), joined by a conduction connection whose
-  conductance is the same series rod resistance a core uses (pellet interior
-  r/4k + gas gap + half the clad wall).
-- **One ConvectionConnection** from the cladding to the pool water, carrying
-  `tubeBottomElevation` = the rack bottom and `tubeHeight` = the active fuel
-  length. That is the whole uncovery model: `effectiveSurfaceAreas` splits
-  the rod surface between liquid and vapour by where the obstruction-aware
-  liquid level falls in that band, and the boiling curve / vapour-side
-  correlations do the rest. A core does the identical thing.
+- **Eight sections of rack, one above the other** (`RACK_SECTIONS` in
+  `rack-sections.ts`), each with two ThermalNodes as a reactor core has:
+  `<id>-pellets-k` (UO2, carrying an eighth of `fuelPower`) and `<id>-clad-k`
+  (Zircaloy, with its own oxide layer and fission products), k = 1 at the
+  bottom. The pair is joined by the same series rod resistance a core uses
+  (pellet interior r/4k + gas gap + half the clad wall). Read them through
+  `rackSections()`; the panel, the hazard and the save file use the hottest.
+- **One ConvectionConnection per section** to the pool water, with that
+  section's bottom elevation and height. `effectiveSurfaceAreas` splits its
+  surface into wet and dry at the top of the FROTH (`nodeVoidProfile`): bubbles
+  swell a boiling pool to nearly twice the height of its water, and rods
+  standing in froth are held at boiling. A hole in the wall spills at the same
+  surface.
+- **The sections that are out of it are cooled by what comes up through them**
+  (`operators/rising-gas.ts`, `ConvectionConnection.risingGas`). While water or
+  froth is in the rack that is the steam the covered sections boil off, which
+  gets hotter section by section, so the top goes first. Once the surface is
+  below the foot of the rack it is a draught of the pool's own gas, driven by
+  the column's buoyancy and limited by the gap under the rack.
 
 Rack geometry comes from the assembly count and the rod design
 (`poolRackGeometry`), so the wetted surface, the metal mass and the passage
@@ -119,10 +127,14 @@ for any node.
 
 ## Approximations (deliberate, and where they bite)
 
-- **One lumped rack.** Like a core, the pool has a single cladding node, so
-  a half-uncovered rack has one temperature. Partial uncovery is a wetted
-  AREA fraction, not an axial profile: the covered part pins the whole rack
-  near saturation until the water is below the fuel entirely.
+- **Sections meet only through the gas.** No conduction along the rods and no
+  radiation between sections, or from the rack to the walls.
+- **Gas goes one way.** Room gas does not mix down into the top of a rack that
+  steam is rising through, the draught's return path beside the rack has no
+  resistance of its own, and the steam and oxygen each section reacts with is
+  the pool's, not what the sections under it have left over.
+- **The rack is even across.** Every assembly is the same age and there is no
+  hot corner.
 - **Rod displacement is smeared over the depth.** The node is one prism, so
   the rods' volume is taken out of its cross-section rather than declared as
   a band. Inventory is exact; the level reads a few centimetres low across

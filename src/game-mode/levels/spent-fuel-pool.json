@@ -16,7 +16,7 @@
     "depth": 10.5,
     "wallThickness": 0.6,
     "fillLevel": 0.8,
-    "fuelPower": 20000000,
+    "fuelPower": 12000000,
     "fuelAgeDays": 3,
     "assemblyCount": 250,
     "rodsPerAssembly": 264,

@@ -1632,7 +1632,7 @@ export function updateComponentDetail(
 
       html += `<div class="detail-row"><span class="detail-label" ` +
         `title="Derived from the numbers below: covered while water stands over the ` +
-        `top of the active fuel, uncovering once the level is inside the fuel band, ` +
+        `top of the active fuel, uncovering once the surface is inside the fuel band, ` +
         `and burning once the cladding's chemical power has passed the decay heat - ` +
         `the point at which the fire is the larger heat source and drives itself.">` +
         `Fuel:</span><span class="detail-value" style="color: ${state.color}; ` +
@@ -1641,11 +1641,13 @@ export function updateComponentDetail(
       html += '<div class="detail-section">';
       html += '<div class="detail-section-title">Stored Fuel</div>';
       html += `<div class="detail-row"><span class="detail-label" ` +
-        `title="The Zircaloy cladding of the stored assemblies - one lumped rack ` +
-        `node. This is what oxidises, and what the drawing glows with.">` +
-        `Rack (clad):</span><span class="detail-value">${K(r.cladK)}</span></div>`;
+        `title="The hottest of the Zircaloy cladding. The rack is followed in sections ` +
+        `one above the other: those out of the water are cooled only by the steam ` +
+        `coming up from below, which gets hotter on the way, so the top goes first. ` +
+        `From bottom to top now: ${(r.sectionsK ?? []).map(k => K(k)).join(', ')}.">` +
+        `Rack (hottest clad):</span><span class="detail-value">${K(r.cladK)}</span></div>`;
       html += `<div class="detail-row"><span class="detail-label" ` +
-        `title="Inside the UO2 pellets, across the same rod conductance a reactor ` +
+        `title="Inside the hottest UO2 pellets, across the same rod conductance a reactor ` +
         `core uses. It runs a little above the cladding because the heat is made ` +
         `here.">Pellets:</span><span class="detail-value">${K(r.pelletK)}</span></div>`;
       html += `<div class="detail-row"><span class="detail-label" ` +
@@ -1675,18 +1677,24 @@ export function updateComponentDetail(
       html += '<div class="detail-section">';
       html += '<div class="detail-section-title">Water</div>';
       html += `<div class="detail-row"><span class="detail-label" ` +
-        `title="Depth of liquid standing on the pool floor.">Level:</span>` +
+        `title="Depth the water would stand to with no steam bubbles in it: how much ` +
+        `water is left. It is where the surface settles if the boiling stops.">Water:</span>` +
         `<span class="detail-value">${r.level.toFixed(2)} m of ${r.depth.toFixed(1)} m` +
         `</span></div>`;
       html += `<div class="detail-row"><span class="detail-label" ` +
-        `title="Water above the TOP of the active fuel. Negative means the racks are ` +
+        `title="Where the surface is. Boiling swells the water into froth that stands ` +
+        `higher than the water alone would. Froth cools the fuel it covers, but it also ` +
+        `spills out of a hole that the water alone would not reach.">Surface:</span>` +
+        `<span class="detail-value">${r.surface.toFixed(2)} m</span></div>`;
+      html += `<div class="detail-row"><span class="detail-label" ` +
+        `title="Surface above the TOP of the active fuel. Negative means the racks are ` +
         `standing out of the water and the uncovered part is cooled by steam or air ` +
         `instead.">Over fuel:</span><span class="detail-value" ` +
         `style="color: ${r.overFuel >= 0 ? '#7f7' : '#f77'};">` +
         `${r.overFuel >= 0 ? '+' : ''}${r.overFuel.toFixed(2)} m</span></div>`;
       html += `<div class="detail-row"><span class="detail-label" ` +
-        `title="How much of the active fuel band is under water. The heat-transfer ` +
-        `model splits the rack surface at exactly this line.">Fuel covered:</span>` +
+        `title="How much of the active fuel band stands in water or froth. The ` +
+        `heat-transfer model splits the rack surface at exactly this line.">Fuel covered:</span>` +
         `<span class="detail-value">${(r.coveredFraction * 100).toFixed(0)} %</span></div>`;
       html += `<div class="detail-row"><span class="detail-label">Top of fuel:</span>` +
         `<span class="detail-value">${r.rackTop.toFixed(2)} m above the floor</span></div>`;
