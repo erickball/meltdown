@@ -31,7 +31,7 @@ import { terrainHeightAt } from '../src/simulation/terrain';
 import { buildScene3D, sceneSignature, connectionKey, perpendiculars, sharesWall } from '../src/render/scene3d/scene-model';
 import { buildingFloorUnder, foundationsFor } from '../src/render/scene3d/foundations';
 import { fluidMixture, partColors } from '../src/render/scene3d/scene-colors';
-import type { DuctPart, DuctSection, Part3D, Vec3, Scene3DModel } from '../src/render/scene3d/types';
+import type { CylinderPart, DuctPart, DuctSection, Part3D, Vec3, Scene3DModel } from '../src/render/scene3d/types';
 import { tubeGeometry } from '../src/render/scene3d/pipework';
 import { easeJogs } from '../src/render/scene3d/pipe-jogs';
 import { shaftSpeeds } from '../src/render/scene3d/shaft-speed';
@@ -789,7 +789,7 @@ for (const f of fs.readdirSync(path.join(HERE, '../src/presets')).filter(f => f.
   const boiler = [...plant.components.values()].find(c => c.type === 'heatExchanger' && c.hxType === 'helical') as HeatExchangerComponent;
   const of = (kind: 'bundle' | 'inlet' | 'outlet') => model.parts.filter(p => p.componentId === boiler.id && p.color?.kind === 'flowNode' && p.color.tubes
     && (p.color.tubes.end ?? 'bundle') === kind);
-  check('its tubes and both headers are told apart', of('bundle').length === 1 && of('inlet').length > 0 && of('outlet').length > 0);
+  check('its tubes and both headers are told apart', of('bundle').length === 2 && of('inlet').length > 0 && of('outlet').length > 0);
   const at = { pressure: 6e6, flowRate: 1 };
   const fluids: [Fluid, Fluid, Fluid] = [{ ...at, temperature: 450, phase: 'liquid', quality: 0 },
     { ...at, temperature: 548, phase: 'two-phase', quality: 0.3 }, { ...at, temperature: 780, phase: 'vapor', quality: 1 }];
@@ -808,6 +808,21 @@ for (const f of fs.readdirSync(path.join(HERE, '../src/presets')).filter(f => f.
   c = withLengths([0.4, 0.6, 0]);
   bands = c.get(of('bundle')[0].id)!.bands!;
   check('with no superheat there are two, and the steam header holds the mixture', bands.length === 2 && of('outlet').every(p => c.get(p.id)!.mix?.length === 2));
+  // Two bundles in one shell: the same tubes, a half each, in their own colours
+  const halves = of('bundle') as CylinderPart[];
+  check('the two bundles are halves of one cylinder of tubes', halves[0].radius === halves[1].radius
+    && JSON.stringify(halves[0].fill) === JSON.stringify(halves[1].fill) && halves[0].slice!.to === 0 && halves[1].slice!.from === 0
+    && -halves[0].slice!.from >= halves[0].radius && halves[1].slice!.to >= halves[1].radius);
+  check('...each in line with its own headers', of('inlet').concat(of('outlet')).every(p => {
+    if (p.shape !== 'cylinder' || p.color?.kind !== 'flowNode') return false;
+    const { bundle } = p.color.tubes!, half = halves.find(q => q.color?.kind === 'flowNode' && q.color.tubes!.bundle === bundle)!;
+    const { across, from, to } = half.slice!;
+    const at = (p.base.x - half.base.x) * across.x + (p.base.y - half.base.y) * across.y + (p.base.z - half.base.z) * across.z;
+    return at > from && at < to;
+  }));
+  boiler.tubeSections = [{ lengthFracs: [0.2, 0.5, 0.3], fluids }, { lengthFracs: [0.4, 0.6, 0], fluids }];
+  c = partColors(model, plant, sim);
+  check('...and shows its own lengths of fluid', c.get(halves[0].id)!.bands!.length === 3 && c.get(halves[1].id)!.bands!.length === 2);
   let threw = false;
   try { withLengths([0.2, 0.2, 0.2]); } catch { threw = true; }
   check('lengths that leave some of the tube out are refused', threw);
