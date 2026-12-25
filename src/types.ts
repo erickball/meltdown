@@ -438,6 +438,14 @@ export interface ValveComponent extends ComponentBase {
   type: 'valve';
   diameter: number;
   opening: number;      // 0 = closed, 1 = fully open
+  /**
+   * Bore of the opening through the seat with the valve wide open (m), when
+   * that is smaller than the pipe - a control valve's trim is sized for the
+   * pressure drop it has to take, not for the line it stands in. The valve
+   * then has a loss of its own (seatFormLoss) on top of its line's. Omitted:
+   * it opens to the full bore of the line, and throttles that line's loss.
+   */
+  seatDiameter?: number;
   valveType: 'gate' | 'globe' | 'ball' | 'butterfly' | 'check' | 'relief' | 'porv' | 'blowout';
   pressureRating?: number;    // Body design pressure (bar) - sets burst point and cost
   // Check valve properties

@@ -47,6 +47,7 @@ import {
   verticalNozzle, portSide, partnerReference,
 } from '../grid-geometry';
 import { Point3, liftRoute, slopeRoute, ductContinuation } from '../pipe-run-3d';
+import { valveSpool } from '../valve-spool';
 import { Solid, RunRequest, clearRun, ifClear, meetsBody, holdersOf, sharedRoom } from '../clear-run';
 import { buildingFloorUnder, foundationsFor, padMargin, PAD_THICKNESS_M } from './foundations';
 import { exhaustDucts, ExhaustDuct } from './exhaust';
@@ -670,9 +671,10 @@ function addComponent(ctx: Ctx, c: PlantComponent): void {
       const shellColor = flowNode(`${id}-shell`);
       const L = hx.plenumLength || 0;
       const horizontal = w > h;
-      // The tubes, as one bundle in the first bundle's colour (several bundles
-      // sharing a shell are not told apart), standing whole inside the cut shell
-      const addBundle = (base: Vec3, axis: Vec3, shellR: number, len: number) => {
+      // The tubes, standing whole inside the cut shell. Bundles sharing a shell
+      // are drawn as one cylinder of tubes divided evenly `across` it, each
+      // share in its own bundle's colours and in line with that bundle's headers
+      const addBundles = (base: Vec3, axis: Vec3, across: Vec3, shellR: number, len: number) => {
         let b: ReturnType<typeof hxBundle>;
         try {
           b = hxBundle(hx, shellR, len);
@@ -681,13 +683,16 @@ function addComponent(ctx: Ctx, c: PlantComponent): void {
           console.error(`[scene3d] ${id}: tube bundle not drawn - ${(e as Error).message}`);
           return;
         }
-        const bundle = cyl(`${id}:bundle`, id, 'steel', base, axis, b.length, b.radius,
-          { capEnd: b.dome ? 'dome' : 'flat', color: tubeColor(0), fill: b.fill });
-        bundle.gapsShow = `${id}:shell`;
-        add(ctx, bundle, false);
+        for (let i = 0; i < nb; i++) {
+          const bundle = cyl(`${id}:bundle${i || ''}`, id, 'steel', base, axis, b.length, b.radius,
+            { capEnd: b.dome ? 'dome' : 'flat', color: tubeColor(i), fill: b.fill });
+          bundle.gapsShow = `${id}:shell`;
+          if (nb > 1) bundle.slice = { across, from: shellR * (2 * i / nb - 1), to: shellR * (2 * (i + 1) / nb - 1) };
+          add(ctx, bundle, false);
+        }
       };
       if (!horizontal) {
-        addBundle({ x: cx, y: cy, z: z0 }, UP, w / 2, h);
+        addBundles({ x: cx, y: cy, z: z0 }, UP, EAST, w / 2, h);
         // Upright shell; a U-tube's bend bulges out of the top
         add(ctx, cyl(`${id}:shell`, id, 'steel', { x: cx, y: cy, z: z0 }, UP, h, w / 2, {
           capEnd: hxType === 'utube' ? 'dome' : 'flat', color: shellColor, cutaway: true, showsLevel: true,
@@ -706,7 +711,7 @@ function addComponent(ctx: Ctx, c: PlantComponent): void {
         }
       } else {
         const zAxis = z0 + h / 2;
-        addBundle({ x: cx - w / 2, y: cy, z: zAxis }, EAST, h / 2, w);
+        addBundles({ x: cx - w / 2, y: cy, z: zAxis }, EAST, { x: 0, y: 0, z: -1 }, h / 2, w);
         add(ctx, cyl(`${id}:shell`, id, 'steel', { x: cx - w / 2, y: cy, z: zAxis }, EAST, w, h / 2, {
           capEnd: hxType === 'utube' ? 'dome' : 'flat', color: shellColor, cutaway: true, showsLevel: true,
         }), true);
@@ -1272,7 +1277,8 @@ function valveLines(ctx: Ctx, v: ValveComponent, d: number): equipment.ValveLine
         : leaveOf(v, portId, null, other.position);
       const s = 'vertical' in leave ? null : sideVector(leave.side);
       const dir = s ? { x: s.x, y: s.y, z: 0 } : { x: 0, y: 0, z: (leave as { vertical: 'up' | 'down' }).vertical === 'up' ? 1 : -1 };
-      const radius = connectionBore(conn) / 2;
+      const spool = valveSpool(conn, connectionBore(conn), ctx.plant.components);
+      const radius = (spool?.end === end ? spool.bore : connectionBore(conn)) / 2;
       const same = lines.find(l => dot(l.dir, dir) > 0.999);
       if (same) same.radius = Math.max(same.radius, radius);
       else lines.push({ dir, radius });
@@ -1577,18 +1583,20 @@ function addConnections(ctx: Ctx, ducted: ReadonlySet<PlantComponent | Connectio
     const flowId = flowConnectionIdForPlantConnection(conn, ctx.plant);
     if (!flowId) throw new Error(`[scene3d] connection ${base} has no simulation flow-connection id`);
     const bore = connectionBore(conn);
+    const spool = valveSpool(conn, bore, ctx.plant.components);
     // Bolted flanges where the line meets a pump or a valve
     for (const [end, c, p, q] of [['from', from, path[0], path[1]], ['to', to, path[path.length - 1], path[path.length - 2]]] as const) {
       if (!isFlanged(c)) continue;
       const L = Math.hypot(q.x - p.x, q.y - p.y, q.z - p.z);
       if (!(L > 0)) continue;   // laid with no length: nothing to say which way it leaves
       const dir = { x: (q.x - p.x) / L, y: (q.y - p.y) / L, z: (q.z - p.z) / L };
-      add(ctx, equipment.pipeFlange(`flange:${base}${n === 0 ? '' : `#${n}`}:${end}`, c.id, p, dir, bore / 2).part, false);
+      add(ctx, equipment.pipeFlange(`flange:${base}${n === 0 ? '' : `#${n}`}:${end}`, c.id, p, dir, (spool?.end === end ? spool.bore : bore) / 2).part, false);
     }
     add(ctx, {
       id: n === 0 ? `conn:${base}` : `conn:${base}#${n}`,
       connectionKey: base, material: 'steel', shape: 'tube', path: ifClear(solids, { ...request, path }, easeJogs(path, bore / 2)), radius: bore / 2, wall: WALL_SHARE * bore / 2,
       ends: { ...(hasNozzle(from) ? { from: 'nozzle' as const } : {}), ...(hasNozzle(to) ? { to: 'nozzle' as const } : {}) },
+      ...(spool ? { spool: { end: spool.end, radius: spool.bore / 2 } } : {}),
       color: { kind: 'connection', connectionId: flowId },
     } as TubePart, false);
   }
@@ -1749,7 +1757,7 @@ function partsBounds(parts: Part3D[]): { min: Vec3; max: Vec3 } {
 
 /** Fields that shape or place a component's drawing (never live state). */
 const GEOMETRY_FIELDS = [
-  'type', 'elevation', 'rotation', 'width', 'height', 'depth', 'side', 'length', 'diameter', 'thickness',
+  'type', 'elevation', 'rotation', 'width', 'height', 'depth', 'side', 'length', 'diameter', 'seatDiameter', 'thickness',
   'innerDiameter', 'outerDiameter', 'wallThickness', 'innerWallThickness', 'hasDome', 'hasBottom',
   'barrelDiameter', 'barrelThickness', 'barrelBottomGap', 'barrelTopGap', 'coreBarrelId',
   'activeFuelHeight', 'coreBottomElevation', 'hxType', 'bundleCount', 'plenumLength', 'shape',

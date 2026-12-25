@@ -3488,12 +3488,20 @@ function createPumpStateFromComponent(component: PlantComponent): PumpState | nu
  */
 function createValveStateFromComponent(component: PlantComponent): ValveState | null {
   const valve = component as any;
+  const seat = valve.seatDiameter;
+  if (seat !== undefined && !(seat > 0 && seat <= valve.diameter)) {
+    throw new Error(
+      `[Factory] valve '${component.id}' has a seat bore of ${seat} m in a ${valve.diameter} m body - ` +
+      `the opening through a seat is larger than zero and no larger than the body around it`
+    );
+  }
 
   return {
     id: component.id,
     position: valve.opening ?? 1.0,
     failPosition: 0,
     connectedFlowPath: '', // Set later when connections are processed
+    ...(seat !== undefined ? { seatArea: Math.PI * seat * seat / 4 } : {}),
   };
 }
 

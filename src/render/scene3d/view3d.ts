@@ -1072,7 +1072,7 @@ const NO_LEVEL = -1e30;
  */
 function installPartShader(mat: THREE.MeshStandardMaterial, level: LevelUniforms | undefined,
                            cut: { shared: CutShared; axis: { value: THREE.Vector2 }; shaft?: { point: THREE.Vector3; dir: THREE.Vector3 }; closed?: boolean; shell?: { value: THREE.Color }; shellFinish?: { value: THREE.Vector2 } } | undefined,
-                           fill?: { spec: Fill3D; uniforms: FillUniforms }, specks?: SpeckUniforms, bundle?: BundleUniforms, holes?: SurfaceHoles): void {
+                           fill?: { spec: Fill3D; uniforms: FillUniforms; slice?: SliceUniforms }, specks?: SpeckUniforms, bundle?: BundleUniforms, holes?: SurfaceHoles): void {
   if (level && !specks) throw new Error('View3D: a level belongs to a part in a fluid\'s colour');
   if (bundle && !(fill && specks)) throw new Error('View3D: gaps and bands belong to a fill in a fluid\'s colour');
   if (!level && !cut && !fill && !specks && !holes) return;
@@ -1118,6 +1118,12 @@ function installPartShader(mat: THREE.MeshStandardMaterial, level: LevelUniforms
       Object.assign(shader.uniforms, holes);
       fragDecl += `\nuniform vec3 uHole[${n}];\nuniform vec2 uHoleSpan[${n}];`;
       fragMain += `\n  for (int i = 0; i < ${n}; i++) if (vPartWorld.y > uHoleSpan[i].x && vPartWorld.y < uHoleSpan[i].y && distance(vPartWorld.xz, uHole[i].xy) < uHole[i].z) discard;`;
+    }
+    if (fill?.slice) {
+      Object.assign(shader.uniforms, fill.slice);
+      fragDecl += '\nuniform vec3 uSliceAcross;\nuniform vec2 uSliceSpan;';
+      // The slices of one cylinder have the same faces, so each pixel belongs to exactly one of them
+      fragMain += '\n  float sliceAt = dot(vPartWorld, uSliceAcross);\n  if (sliceAt < uSliceSpan.x || sliceAt >= uSliceSpan.y) discard;';
     }
     if (specks) {
       Object.assign(shader.uniforms, specks);
@@ -1169,7 +1175,7 @@ if (gl_FrontFacing && vPartInside < 0.5) { roughnessFactor = uShellFinish.x; met
     }
   };
   const fillKey = !fill ? '' : fill.spec.kind === 'rods' ? `F-rods-${fill.spec.lattice}` : `F-${fill.spec.kind}`;
-  mat.customProgramCacheKey = () => `scene3d-part-${level ? 'L' : ''}${cut ? cut.shaft ? 'X' : cut.closed ? 'CF' : 'C' : ''}${shell ? 'S' : ''}${specks ? 'M' : ''}${bundle ? 'B' : ''}${holes ? `H${holes.uHole.value.length}` : ''}${fillKey}`;
+  mat.customProgramCacheKey = () => `scene3d-part-${level ? 'L' : ''}${cut ? cut.shaft ? 'X' : cut.closed ? 'CF' : 'C' : ''}${shell ? 'S' : ''}${specks ? 'M' : ''}${bundle ? 'B' : ''}${holes ? `H${holes.uHole.value.length}` : ''}${fill?.slice ? 'W' : ''}${fillKey}`;
 }
 
 /** The gaps between rods, tubes and pebbles are drawn this dark (a factor on the part's colour). */
@@ -1236,6 +1242,18 @@ vec3 gapSpace(vec3 world) {${mixGlsl('uGapSpeck', 'uGapSpecks', 'uGapPlain')}
 }
 vec3 gapColor(vec3 world) { return leveled(gapSpace(world), world); }
 `;
+
+/** A part's slice (PartBase.slice): the direction across it and the span kept, as world distances along that. */
+interface SliceUniforms { uSliceAcross: { value: THREE.Vector3 }; uSliceSpan: { value: THREE.Vector2 } }
+
+function sliceUniforms(part: CylinderPart): SliceUniforms | undefined {
+  if (!part.slice) return undefined;
+  const { from, to } = part.slice;
+  if (!(from < to)) throw new Error(`View3D: part ${part.id} is sliced from ${from} to ${to}`);
+  const across = unitThree(part.slice.across, `cylinder ${part.id} slice`);
+  const at = toThree(part.base).dot(across);
+  return { uSliceAcross: { value: across }, uSliceSpan: { value: new THREE.Vector2(at + from, at + to) } };
+}
 
 interface FillUniforms {
   uFillO: { value: THREE.Vector3 }; uFillA: { value: THREE.Vector3 };
@@ -1932,6 +1950,12 @@ export class View3D {
     return out;
   }
 
+  /** Plan position (model x, y) of the drawn surface or ground under a point (px from the view's top-left corner); null over the sky. */
+  planPointAt(point: { x: number; y: number }): { x: number; y: number } | null {
+    const p = this.pointUnder(point.x, point.y, Infinity);
+    return p && { x: p.x, y: -p.z };
+  }
+
   setVisible(visible: boolean): void {
     this.visible = visible;
     this.canvas.style.display = visible ? 'block' : 'none';
@@ -2018,18 +2042,18 @@ export class View3D {
     a.target.copy(target);
   }
 
-  /** The drawn surface (or ground) under a view point, px; null for sky or the far distance. */
-  private pointUnder(x: number, y: number): THREE.Vector3 | null {
+  /** The drawn surface (or ground) under a view point, px; null for sky or anything beyond `reach` (see pointAlongRay). */
+  private pointUnder(x: number, y: number, reach?: number): THREE.Vector3 | null {
     const w = this.container.clientWidth, h = this.container.clientHeight;
     if (!(w > 0 && h > 0)) return null;
     this.camera.updateMatrixWorld();
     this.updateCutaway();
     this.raycaster.setFromCamera(new THREE.Vector2((x / w) * 2 - 1, -(y / h) * 2 + 1), this.camera);
-    return this.pointAlongRay();
+    return this.pointAlongRay(reach);
   }
 
-  /** The nearest drawn surface (or ground) along the raycaster's ray; null for nothing, or only what lies beyond the whole plant. */
-  private pointAlongRay(): THREE.Vector3 | null {
+  /** The nearest drawn surface (or ground) along the raycaster's ray; null for nothing, or only what lies beyond `reach` (m; by default, beyond the whole plant). */
+  private pointAlongRay(reach?: number): THREE.Vector3 | null {
     if (!this.model) return null;
     let best: number = Infinity;
     const hits = this.raycaster.intersectObjects(this.pickables, false);
@@ -2041,7 +2065,7 @@ export class View3D {
       if (g && g.distance < best) best = g.distance;
     }
     const { center, radius } = this.framingSphere(this.model);
-    if (!(best < this.raycaster.ray.origin.distanceTo(center) + radius)) return null;
+    if (!(best < (reach ?? this.raycaster.ray.origin.distanceTo(center) + radius))) return null;
     return this.raycaster.ray.at(best, new THREE.Vector3());
   }
 
@@ -2176,7 +2200,8 @@ export class View3D {
     const narrow = part.shape === 'tube' ? 2 * part.radius : Math.min(extent.x, extent.y, extent.z);
     const specks = part.color && part.color.kind !== 'fuel' && part.shape !== 'surface' ? speckUniforms(Math.max(narrow, 1e-3) / 5, this.speckShared) : undefined;
     const bundle = part.gapsShow ? bundleUniforms() : undefined;
-    const fill = part.shape === 'cylinder' && part.fill ? { spec: part.fill, uniforms: fillUniforms(part, part.fill) }
+    if (part.slice && !(part.shape === 'cylinder' && part.fill)) throw new Error(`View3D: part ${part.id} is sliced but is no cylinder with a fill`);
+    const fill = part.shape === 'cylinder' && part.fill ? { spec: part.fill, uniforms: fillUniforms(part, part.fill), slice: sliceUniforms(part) }
       : part.shape === 'solids' && part.fill ? { spec: part.fill.fill,
         uniforms: fillUniforms({ id: part.id, base: part.fill.base, axis: { x: 0, y: 0, z: 1 } }, part.fill.fill) } : undefined;
     if (part.shape === 'tube' || part.shape === 'duct') {

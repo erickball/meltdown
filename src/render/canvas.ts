@@ -16,6 +16,7 @@ import { PipeContentsTracker, lineFluid } from './display-flow';
 import { getComponentSize, getDefaultComponentSize } from './component-size';
 import { GridView, PortHit, RunEnds } from './grid-view';
 import { exhaustNecks } from './scene3d/exhaust';
+import { valveSpool, withSpool } from './valve-spool';
 import { Solid, clearRun, holdersOf, meetsBody, sharedRoom } from './clear-run';
 import { clearPipeRun, equipmentSolids, nozzleDirection, sceneSignature, sharesWall } from './scene3d/scene-model';
 import { PipeOrientation, oppositeOrientation, PlanRect, PortAnchor, componentFootprint, footprintRect, isGroundLayerComponent, pipeRoute, crossVesselJoint, sideVector, partnerReference } from './grid-geometry';
@@ -212,7 +213,8 @@ export class PlantCanvas {
   } | null = null;
 
   // Callbacks
-  public onMouseMove?: (worldPos: Point) => void;
+  /** Plan position under the pointer; null in the 3D view when it is over the sky. */
+  public onMouseMove?: (worldPos: Point | null) => void;
   public onComponentSelect?: (componentId: string | null) => void;
   public onComponentMove?: (componentId: string, newPosition: Point) => void;
   /** Grid view: a pipe was laid from one port to another (plan length in metres). */
@@ -238,6 +240,7 @@ export class PlantCanvas {
 
     if (!canvas.parentElement) throw new Error('PlantCanvas: the canvas must be in the document (the 3D view layers under it)');
     this.scene3d = new Scene3DController(canvas.parentElement);
+    this.scene3d.onHover = (p) => this.onMouseMove?.(p);
     this.scene3d.onPick = (hit) => {
       if (hit.kind === 'component') {
         this.selectComponent(hit.componentId);
@@ -3330,7 +3333,7 @@ export class PlantCanvas {
       nozzleDirection(fromComponent, connection.fromPortId, fromAnchor, a, bore / 2, partnerReference(toComponent, connection.toPortId)),
       nozzleDirection(toComponent, connection.toPortId, toAnchor, b, bore / 2, partnerReference(fromComponent, connection.fromPortId)),
       sharedRoom(this.plantState.components, fromComponent, toComponent));
-    const pts = this.projectRun(path, bore);
+    const pts = this.projectRun(path, bore, valveSpool(connection, bore, this.plantState.components));
     return pts ? { pts, scale: (a.scale + b.scale) / 2 } : null;
   }
 
@@ -3483,12 +3486,12 @@ export class PlantCanvas {
    * wholly in front of or wholly behind each component rather than keyed by
    * a depth somewhere between its ends.
    */
-  private projectRun(path: Point3[], bore: number): RunVertex[] | null {
+  private projectRun(path: Point3[], bore: number, spool: ReturnType<typeof valveSpool> = null): RunVertex[] | null {
     const pts: RunVertex[] = [];
-    for (const p of splitAtDepths(path, this.paintCuts)) {
+    for (const p of splitAtDepths(withSpool(path, bore, spool), this.paintCuts)) {
       const s = this.worldToScreenPerspective({ x: p.x, y: p.y }, p.z);
       if (s.scale <= 0) return null;
-      pts.push({ x: s.pos.x, y: s.pos.y, w: Math.max(3, bore * s.scale * 50), d: p.y, cut: p.cut });
+      pts.push({ x: s.pos.x, y: s.pos.y, w: Math.max(3, (p.bore ?? bore) * s.scale * 50), d: p.y, cut: p.cut });
     }
     return pts.length >= 2 ? pts : null;
   }

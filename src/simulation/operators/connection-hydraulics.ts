@@ -1468,7 +1468,8 @@ export interface ConnectionRestriction {
   valveOpenFraction: number;  // in-line valve position (1 = no valve)
   governorPosition: number;   // turbine governor position (1 = none/wide open)
   openFraction: number;       // valveOpenFraction · governorPosition, floored
-  throatArea: number;         // geometric area reduced by openFraction (m²)
+  throatArea: number;         // smallest area open to the flow (m²)
+  seatRatio?: number;         // open seat area / pipe area, for a valve with a seat of its own
   valveClosed: boolean;
   governorClosed: boolean;
 }
@@ -1487,6 +1488,10 @@ export interface ConnectionRestriction {
  * then sits a factor 1/frac too high - so a nearly shut valve, the one place
  * choking is physically certain, could never reach it.
  *
+ * That is for a valve as wide as its line. One with a seat of its own
+ * (ValveState.seatArea) has its throat there, whatever pipe it stands in, and
+ * its loss is that throat's, added to the line's (throttledFormK).
+ *
  * The 0.01 floor is the pre-existing one from the K-factor path, kept here so
  * both uses stay exactly consistent at the shut limit.
  */
@@ -1496,9 +1501,11 @@ export function connectionRestriction(
   toNode: FlowNode
 ): ConnectionRestriction {
   let valveOpenFraction = 1.0;
+  let seatArea: number | undefined;
   for (const [, valve] of state.components.valves) {
     if (valve.connectedFlowPath === conn.id) {
       valveOpenFraction = valve.position;
+      seatArea = valve.seatArea;
     }
   }
 
@@ -1514,10 +1521,34 @@ export function connectionRestriction(
     valveOpenFraction,
     governorPosition,
     openFraction,
-    throatArea: A * openFraction,
+    // A seat wider than its pipe leaves the pipe the narrowest place
+    throatArea: seatArea === undefined ? A * openFraction : Math.min(A, seatArea * openFraction),
+    ...(seatArea === undefined ? {} : { seatRatio: seatArea * openFraction / A }),
     valveClosed: valveOpenFraction < 0.01,
     governorClosed: governorValve !== undefined && governorValve < 0.01,
   };
+}
+
+/**
+ * Form loss of a passage of `ratio` times the pipe's area let into the pipe,
+ * referred to the velocity in the PIPE: the flow contracts into the narrower
+ * of the two (0.5·(1-r)) and is let out of it suddenly (Borda-Carnot,
+ * (1-r)²), both on the velocity in the narrow part. Nothing at ratio 1, from
+ * either side; tends to the 1.5 velocity heads of a sharp hole as it closes.
+ */
+export function seatFormLoss(ratio: number): number {
+  if (!(ratio > 0)) throw new Error(`[ConnectionHydraulics] a valve seat ${ratio} times its pipe's area is not an opening`);
+  const step = (r: number) => (1 - r) * (1 - r) + 0.5 * (1 - r);
+  return ratio <= 1 ? step(ratio) / (ratio * ratio) : step(1 / ratio);
+}
+
+/**
+ * A line's form loss with its valve and governor where they stand, referred
+ * to the line's own area. A valve with a seat adds the seat's loss to the
+ * line's fittings; one without scales the line's, K/frac².
+ */
+export function throttledFormK(K_line: number, r: ConnectionRestriction): number {
+  return r.seatRatio !== undefined ? K_line + seatFormLoss(r.seatRatio) : K_line / (r.openFraction * r.openFraction);
 }
 
 /**
@@ -1944,11 +1975,11 @@ export function computeConnectionHydraulics(
   }
 
   // Form losses: Reynolds-independent K the component declares. Throttling
-  // increases them as K/frac² (see connectionRestriction - the same fraction
+  // increases them, as K/frac² or by the valve's own seat (see connectionRestriction - the same fraction
   // defines the throat area). Wall friction below is deliberately NOT scaled:
   // shutting a valve adds a form loss, it does not lengthen the pipe.
   const K_form_base = connectionFormK(conn);
-  const K_form = K_form_base / (restriction.openFraction * restriction.openFraction);
+  const K_form = throttledFormK(K_form_base, restriction);
 
   // Wall friction over every wetted passage, at the Reynolds number the
   // current flow implies (pipe-friction.ts). This is the piece that used to

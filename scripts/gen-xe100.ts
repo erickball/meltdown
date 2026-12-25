@@ -602,7 +602,7 @@ add('val-tsv-1', {
   valveType: 'gate',
   material: 'stainless-304',
   position: { x: 74.5, y: 72 }, rotation: 0, elevation: TURBINE_DECK + 0.3,
-  diameter: 0.3, opening: 1, volume: 0.2,
+  diameter: 0.3, seatDiameter: 0.16, opening: 1, volume: 0.2,
   ports: ports([['val-tsv-1-in', -0.1, 0, 'in'], ['val-tsv-1-out', 0.1, 0, 'out']]),
   fluid: { temperature: T_STEAM, pressure: P_STEAM, phase: 'vapor', quality: 1, flowRate: 0 },
   nqa1: false, pressureRating: 250,
@@ -1040,12 +1040,14 @@ add('deaerator-1', {
 });
 
 // Condensate control valve: holds the deaerator's level by throttling what
-// the condensate pump sends it. The valve takes the pump's spare head.
+// the condensate pump sends it. The valve takes the pump's spare head, so its
+// seat is a third of the bore of its line: at full bore it would hold the
+// level barely cracked open.
 add('val-dalcv-1', {
   type: 'valve', label: 'Condensate Control Valve',
   valveType: 'globe',
   position: { x: 89.5, y: 107 }, rotation: 0, elevation: 0,
-  diameter: 0.15, opening: 0.27, volume: 0.1,
+  diameter: 0.2, seatDiameter: 0.08, opening: 0.27, volume: 0.1,
   ports: ports([['val-dalcv-1-in', 0.1, 0, 'in'], ['val-dalcv-1-out', -0.1, 0, 'out']]),
   fluid: { temperature: T_LP_HEATER, pressure: 18e5, phase: 'liquid', quality: 0, flowRate: 0 },
   nqa1: false, pressureRating: 40,
@@ -1551,10 +1553,11 @@ for (const [n, port] of [[1, 'hx-1-tube-top'], [2, 'hx-1-tube-top-b2']] as const
 }
 // Main steam line -> stop valve (header bore, no area stated so it takes
 // the pipe's) -> turbine first stage. ALL the steam enters here, the bleed
-// included, so the governed line is 0.02 m2, chosen so the design 77 kg/s
+// included, so the seat it is governed at (val-tsv-1) is 0.02 m2, chosen so the design 77 kg/s
 // passes at the design drop and the governor's 0.25 start. The throttling
-// drop from the header is taken across this governed inlet connection, so
-// its area is what sets the steam flow at a given governor opening. A
+// drop from the header is taken there, so its area is what sets the steam
+// flow at a given governor opening; the pipe on to the turbine is the
+// header's bore. A
 // once-through bundle has no two-phase pool to pin its pressure, so an
 // oversized inlet simply blows the tube side down in seconds.
 connect('pipe-ms-1', 'pipe-ms-1-right', 'val-tsv-1', 'val-tsv-1-in',
@@ -1562,7 +1565,7 @@ connect('pipe-ms-1', 'pipe-ms-1-right', 'val-tsv-1', 'val-tsv-1-in',
     resistanceCoeff: 1 });
 connect('val-tsv-1', 'val-tsv-1-out', 'turbine-1', 'inlet',
   { initialFlowPhase: 'vapor', initialFlowRate: FEED_FLOW, fromElevation: 0, toElevation: 0,
-    flowArea: 0.02, length: 3, resistanceCoeff: 2 });
+    flowArea: 0.0962, length: 3, resistanceCoeff: 2 });
 // NO turbine-exhaust pipe: at 0.07 bar a duct of any plausible size holds
 // only a few kg of vapor while the whole exhaust flow passes through it, so
 // it pins the plant's timestep via the throughput sanity check (it was the
@@ -1631,7 +1634,7 @@ connect('val-cpcv-1', 'val-cpcv-1-out', 'fwh-lp-1', 'fwh-lp-1-tube-1',
 connect('fwh-lp-1', 'fwh-lp-1-tube-2', 'val-dalcv-1', 'val-dalcv-1-in',
   { initialFlowPhase: 'liquid', initialFlowRate: CONDENSATE_FLOW, fromElevation: LP_TUBE_NOZZLE, toElevation: 0, flowArea: 0.05, length: 7 });
 connect('val-dalcv-1', 'val-dalcv-1-out', 'deaerator-1', 'deaerator-1-cond',
-  { initialFlowPhase: 'liquid', initialFlowRate: CONDENSATE_FLOW, fromElevation: 0, toElevation: 5.5, flowArea: 0.006, length: 24, resistanceCoeff: 2 });
+  { initialFlowPhase: 'liquid', initialFlowRate: CONDENSATE_FLOW, fromElevation: 0, toElevation: 5.5, flowArea: 0.05, length: 24, resistanceCoeff: 2 });
 // Makeup, and the storage tank's vent to the air
 connect('tank-cst-1', 'tank-cst-1-draw', 'val-makeup-1', 'val-makeup-1-in',
   { fromElevation: 0.3, toElevation: 0, flowArea: 0.0078, length: 8, resistanceCoeff: 1 });

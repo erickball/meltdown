@@ -104,10 +104,10 @@
           <div class="scram-controls" style="margin-top: 10px;">
             <button id="scram-btn" class="sim-btn" style="background: #d00; color: white; font-weight: bold;">SCRAM</button>
             <button id="reset-scram-btn" class="sim-btn" style="display: none;">Reset SCRAM</button>
-            <div id="scram-indicator" style="display: none; color: #d00; font-weight: bold; margin-top: 5px;">
+            <div class="toolbar-status" id="scram-indicator" style="display: none; color: #d00; font-weight: bold; margin-top: 5px;">
               ⚠️ REACTOR SCRAMMED
             </div>
-            <div id="core-damage-indicator" style="display: none; color: #e80; font-weight: bold; margin-top: 5px;"
+            <div class="toolbar-status" id="core-damage-indicator" style="display: none; color: #e80; font-weight: bold; margin-top: 5px;"
                  title="Core damage state: fuel melt fraction and fission products released from overheated fuel. Environment lines show the fraction of the core's radionuclide inventory that has escaped the plant.">
             </div>
           </div>
@@ -337,11 +337,36 @@
         </details>
       </div>
       <div id="status-bar">
-        <span id="mouse-pos">X: 0, Y: 0</span>
-        <span id="sim-time" title="Simulated plant time: seconds, and the same time in decimal hours (the unit scenarios, level clocks and decay-heat curves are written in), followed by the number of solver steps taken to get here.">Time: 0.000 s (0 h), 0 steps</span>
-        <span id="wall-time" title="Wall-clock time this run has spent actually running, in seconds (m:ss past a minute) and in decimal hours. Paused time is not counted, and the clock restarts whenever the simulation is rebuilt - including on the way back from a construction visit, which keeps its simulated time but starts a fresh wall clock.">Wall: 0.0 s (0 h)</span>
-        <span id="sim-speed" title="Simulated seconds per real second, averaged over the last 2 seconds of wall time (a single frame's ratio jumps around too much to read). If the simulation cannot keep up, the speed it is trying to reach follows in brackets.">Speed: 1x</span>
-        <span id="perf-info">dt: 0ms</span>
+        <span id="mouse-pos" title="Plan position under the mouse pointer, in metres: on the ground in the 2D and 2.5D views, and on whatever the pointer touches in the 3D view (dashes when that is only sky).">X: 0.0m, Y: 0.0m</span>
+        <span id="sim-time" title="Simulated plant time: seconds, and the same time in decimal hours (the unit scenarios, level clocks and decay-heat curves are written in).">Time: 0.000 s (0 h)</span>
+        <span id="sim-steps" title="Solver steps taken to get to this time.">0 steps</span>
+        <span id="wall-time" title="Wall-clock seconds this run has spent actually running. Paused time is not counted, and the clock restarts whenever the simulation is rebuilt - including on the way back from a construction visit, which keeps its simulated time but starts a fresh wall clock.">Wall: 0.0 s</span>
+        <span id="sim-speed" title="Simulated seconds per real second, averaged over the last 2 seconds of wall time. Red when the simulation cannot keep up with the speed it is trying to reach.">Speed: -</span>
+        <span id="sim-skipped"></span>
+        <span id="perf-dt" title="Simulated time covered by one solver step (the shortest one, when a screen update takes several), and in brackets the real time the computer took per step, on average over that update.">dt: 0.00 ms (took 0.00 ms)</span>
+        <span id="perf-limit" title="What kept the solver from taking a longer step:
+
+request-end: nothing. The step was only cut short to finish at this screen update.
+
+error-controller: accuracy. Something is changing fast enough that a longer step would be too inaccurate, or the step has already reached the Max timestep setting. The debug panel lists the biggest error sources.
+
+material-courant: fluid is passing through a small component so fast that a longer step would replace too much of what it holds in one go.
+
+dome-crossing:(component): the water there is about to become completely liquid, which makes it suddenly much stiffer. The step is cut to land on that moment.
+
+operator:Neutronics: the reactor is close to or above prompt critical, so its power can change extremely fast.
+
+operator:HydrogenCombustion: a flame could cross a component full of flammable gas (hydrogen or carbon monoxide) in a very short time.
+
+operator:FuelPoolSpreading: spilled liquid fuel is spreading quickly over its floor.
+
+operator:DiffusionFlame: a burning fuel pool is using up its fuel quickly.
+
+pre-sanity-fail: a single step gave an impossible result and was thrown away.
+
+single-step: you advanced the simulation by hand, one step at a time.
+
+none, RK45: nothing has been calculated yet.">Limit: none</span>
       </div>
       <div id="construction-cost-panel" style="display: none;">
         <div id="cost-header">

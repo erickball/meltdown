@@ -19,6 +19,7 @@
  */
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
+import { spoolLengths } from '../valve-spool';
 import { SPECK_GLSL, SpeckUniforms } from './specks';
 import type { DuctPart, DuctSection, TubePart, Vec3 } from './types';
 
@@ -89,8 +90,8 @@ class Mesher {
   }
 }
 
-/** A cross-section of a pipe: centre, direction, two axes across it, and for a mitred corner the plane it is cut on. */
-interface Ring { c: THREE.Vector3; d: THREE.Vector3; n: THREE.Vector3; b: THREE.Vector3; mitre?: THREE.Vector3 }
+/** A cross-section of a pipe: centre, direction, two axes across it, and for a mitred corner the plane it is cut on. `r`: outer radius, where it is not the pipe's own. */
+interface Ring { r?: number; c: THREE.Vector3; d: THREE.Vector3; n: THREE.Vector3; b: THREE.Vector3; mitre?: THREE.Vector3 }
 
 /** The strips of a surface about one ring: vertices once round (first = last) at radius r. */
 function round(m: Mesher, ring: Ring, r: number, kind: number, normal: (q: THREE.Vector3) => THREE.Vector3): number[] {
@@ -146,7 +147,22 @@ export function tubeGeometry(p: TubePart, groundAt: (p: Vec3) => number): THREE.
   let nx = new THREE.Vector3().crossVectors(d0, Math.abs(d0.y) < 0.9 ? new THREE.Vector3(0, 1, 0) : new THREE.Vector3(1, 0, 0)).normalize();
   let bx = new THREE.Vector3().crossVectors(d0, nx);
   const ringAt = (c: THREE.Vector3, d: THREE.Vector3, mitre?: THREE.Vector3): Ring => ({ c, d, n: nx.clone(), b: bx.clone(), mitre });
-  run.push(ringAt(pts[0], d0));
+  // The narrow length at a throttling valve, and how much of its leg an elbow has to leave it
+  const spool = p.spool;
+  if (spool && !(spool.radius > 0 && spool.radius < r)) throw new Error(`View3D: tube ${p.id} narrows to ${spool.radius} from ${r}`);
+  const spoolLeg = !spool ? -1 : spool.end === 'from' ? 0 : n - 2;
+  const spoolRun = spool ? spoolLengths(2 * spool.radius, 2 * r, lens[spoolLeg]) : null;
+  /** The rings of the spool, going away from the valve. */
+  const spoolRings = (from: THREE.Vector3, away: THREE.Vector3, d: THREE.Vector3): Ring[] => [
+    { ...ringAt(from.clone(), d), r: spool!.radius },
+    { ...ringAt(from.clone().addScaledVector(away, spoolRun!.narrow), d), r: spool!.radius },
+    ringAt(from.clone().addScaledVector(away, spoolRun!.full), d),
+  ];
+  if (spoolLeg === 0 && spool!.end === 'from') {
+    const rings = spoolRings(pts[0], d0, d0);
+    run.push(...rings);
+    bands.push(rings[2]);
+  } else run.push(ringAt(pts[0], d0));
   let legFrom = 0;   // where the current leg's straight part starts, from its first point
   const straight = (k: number, to: number) => {
     // Weld bands where a long straight is made of several lengths of pipe
@@ -167,7 +183,8 @@ export function tubeGeometry(p: TubePart, groundAt: (p: Vec3) => number): THREE.
     // length to each of its two ends (an end leg has only one elbow to feed). Under a bend radius of one pipe radius it would fold
     // through itself: the pipe is mitred there instead
     const tanHalf = Math.tan(theta / 2);
-    const spare = (leg: number) => (leg === 0 || leg === n - 2 ? 0.95 : 0.5) * lens[leg];
+    const spare = (leg: number) => leg === spoolLeg ? 0.95 * (lens[leg] - spoolRun!.full)
+      : (leg === 0 || leg === n - 2 ? 0.95 : 0.5) * lens[leg];
     const R = Math.min(ELBOW_BEND_RADII * r, Math.min(spare(k - 1), spare(k)) / tanHalf);
     if (R > r * 1.02) {
       const trim = R * tanHalf;
@@ -205,24 +222,42 @@ export function tubeGeometry(p: TubePart, groundAt: (p: Vec3) => number): THREE.
     }
   }
   straight(n - 2, lens[n - 2]);
-  run.push(ringAt(pts[n - 1], dirs[n - 2]));
+  if (spool?.end === 'to') {
+    const rings = spoolRings(pts[n - 1], dirs[n - 2].clone().negate(), dirs[n - 2]).reverse();
+    run.push(...rings);
+    bands.push(rings[0]);
+  } else run.push(ringAt(pts[n - 1], dirs[n - 2]));
 
-  for (const rings of runs.map(q => atFloorEdges(q, groundAt))) {
+  for (const rings of runs.map(q => atFloorEdges(q, r, groundAt))) {
     let outer: number[] | null = null, inner: number[] | null = null;
-    let lips: [number[], number[]] | null = null;
+    let lips: [number[], number[]] | null = null, before: Ring | null = null;
     for (const g of rings) {
-      const o = round(m, g, r, OUTER, q => q);
-      const i = round(m, g, ri, INNER, q => q.clone().negate());
+      const ro = g.r ?? r, rin = ro * ri / r;
+      // A reducer's sides face back along the pipe: its own vertices at both ends, so the pipe either side stays smooth
+      const r0 = before ? before.r ?? r : ro;
+      if (before && r0 !== ro) {
+        const L = before.c.distanceTo(g.c), slope = (r0 - ro) / L;
+        const facing = (q: THREE.Vector3) => q.clone().addScaledVector(g.d, slope).normalize();
+        outer = round(m, before, r0, OUTER, facing);
+        inner = round(m, before, r0 * ri / r, INNER, q => facing(q).negate());
+        m.strip(outer, round(m, g, ro, OUTER, facing), false);
+        m.strip(inner, round(m, g, rin, INNER, q => facing(q).negate()), true);
+        outer = inner = null;
+      }
+      const o = round(m, g, ro, OUTER, q => q);
+      const i = round(m, g, rin, INNER, q => q.clone().negate());
       // The slot's faces: a point at each radius of the wall, swung to its place by the shader
-      const lip = [0, 1].map(side => [ri, r].map(rr =>
+      const lip = [0, 1].map(side => [rin, ro].map(rr =>
         m.vertex(g.c.clone().addScaledVector(g.n, rr), g.b, g.c, g.d, LIP + side))) as [number[], number[]];
-      if (outer && inner && lips) {
+      if (outer && inner) {
         m.strip(outer, o, false);
         m.strip(inner, i, true);
+      }
+      if (lips) {
         m.strip(lips[0], lip[0], false);
         m.strip(lips[1], lip[1], true);
       }
-      outer = o; inner = i; lips = lip;
+      outer = o; inner = i; lips = lip; before = g;
     }
   }
   const w = BAND_WIDTH * r / 2, R = (1 + BAND_HEIGHT) * r;
@@ -231,8 +266,9 @@ export function tubeGeometry(p: TubePart, groundAt: (p: Vec3) => number): THREE.
   const back = { ...last, d: last.d.clone().negate(), b: last.b.clone().negate() };   // looking in from the far end
   for (const [end, ring, L] of [[p.ends?.from, first, lens[0]], [p.ends?.to, back, lens[n - 2]]] as const) {
     // Closed off, seen from outside as steel and from inside as what the pipe holds
-    turned(m, ring, [[0, 0], [0, r]], CLOSED);
-    turned(m, ring, [[0, ri], [0, 0]].map(([s, q]) => [s + 1e-3 * r, q]) as Array<[number, number]>, INNER);
+    const ro = ring.r ?? r;
+    turned(m, ring, [[0, 0], [0, ro]], CLOSED);
+    turned(m, ring, [[0, ro * ri / r], [0, 0]].map(([s, q]) => [s + 1e-3 * r, q]) as Array<[number, number]>, INNER);
     if (end !== 'nozzle') continue;
     const taper = Math.min(NOZZLE_LENGTH * r, 0.8 * L), land = NOZZLE_LAND * taper / NOZZLE_LENGTH;
     turned(m, ring, [[-NOZZLE_SUNK * r, NOZZLE_RADII * r], [land, NOZZLE_RADII * r], [taper, r * 1.01], [taper, ri]], CLOSED);
@@ -243,8 +279,8 @@ export function tubeGeometry(p: TubePart, groundAt: (p: Vec3) => number): THREE.
 /** How finely a straight is searched for a change in what lies under it, and the change that counts (m). */
 const FLOOR_SEARCH_M = 0.2, FLOOR_STEP_M = 0.01;
 
-/** The rings with a pair more wherever a straight passes from over one floor to over another, so each side is told its own. */
-function atFloorEdges(rings: Ring[], groundAt: (p: Vec3) => number): Ring[] {
+/** The rings with a pair more wherever a straight passes from over one floor to over another, so each side is told its own. `full`: the pipe's own radius. */
+function atFloorEdges(rings: Ring[], full: number, groundAt: (p: Vec3) => number): Ring[] {
   const out: Ring[] = [];
   rings.forEach((a, i) => {
     out.push(a);
@@ -262,7 +298,9 @@ function atFloorEdges(rings: Ring[], groundAt: (p: Vec3) => number): Ring[] {
           const mid = (lo + hi) / 2;
           if (Math.abs(under(mid) - g0) > FLOOR_STEP_M) hi = mid; else lo = mid;
         }
-        for (const t of [lo, hi]) if (t > 0 && t < 1) out.push({ c: at(t), d: a.d, n: a.n, b: a.b });
+        for (const t of [lo, hi]) if (t > 0 && t < 1) {
+          out.push({ c: at(t), d: a.d, n: a.n, b: a.b, ...(a.r === undefined && b.r === undefined ? {} : { r: (a.r ?? full) * (1 - t) + (b.r ?? full) * t }) });
+        }
       }
       g0 = g1;
     }

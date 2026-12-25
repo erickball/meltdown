@@ -13,7 +13,7 @@
  * The 3D canvas sits in its own container UNDER the 2D canvas, which stays
  * on top (transparent, pointer-events off) to draw the colour legend.
  */
-import type { PlantState, Connection } from '../../types';
+import type { PlantState, Connection, Point } from '../../types';
 import type { SimulationState } from '../../simulation';
 import type { View3D, Pick3D } from './view3d';
 import { basinSurfaces } from '../terrain-3d';
@@ -55,6 +55,10 @@ export class Scene3DController {
   public lastFrameMs = 0;
   /** A click (no drag) in the 3D view, resolved to what it hit. */
   public onPick?: (hit: Pick3DResult) => void;
+  /** Plan position of what is under the pointer (null: sky), when the pointer has moved. */
+  public onHover?: (planPos: Point | null) => void;
+  /** Where the pointer has moved to since the last frame (client px), not yet looked up. */
+  private hover: { x: number; y: number } | null = null;
 
   /** `host` is the element the 2D canvas lives in; the 3D canvas goes in a layer under it. */
   constructor(host: HTMLElement) {
@@ -184,6 +188,12 @@ export class Scene3DController {
     if (sim && sim.time !== this.lastSimTime) { this.lastSimTime = sim.time; this.clockMoved = t0; }
     view.animate(sim && t0 - this.clockMoved < CLOCK_STOPPED_MS ? shaftSpeeds(plant, sim) : null);
     view.render();
+    // Looked up once a frame, however many moves the mouse reports in between
+    if (this.hover && this.container) {
+      const r = this.container.getBoundingClientRect();
+      this.onHover?.(view.planPointAt({ x: this.hover.x - r.left, y: this.hover.y - r.top }));
+      this.hover = null;
+    }
     this.lastFrameMs = performance.now() - t0;
   }
 
@@ -191,6 +201,10 @@ export class Scene3DController {
     el.addEventListener('pointerdown', (e) => {
       if (e.button !== 0 || !e.isPrimary) { this.press = null; return; }
       this.press = { id: e.pointerId, x: e.clientX, y: e.clientY };
+    });
+    el.addEventListener('pointermove', (e) => {
+      // Not while a button is down: that is turning or panning the camera
+      if (e.isPrimary && e.buttons === 0) this.hover = { x: e.clientX, y: e.clientY };
     });
     el.addEventListener('pointerup', (e) => {
       const p = this.press;

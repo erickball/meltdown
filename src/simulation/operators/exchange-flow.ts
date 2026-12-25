@@ -137,7 +137,7 @@
 
 import { SimulationState, FlowConnection, FlowNode } from '../types';
 import {
-  DrawComposition, drawAtEnd, drawCompositionAt, connectionRestriction, findCheckValveForConnection,
+  DrawComposition, drawAtEnd, drawCompositionAt, connectionRestriction, throttledFormK, findCheckValveForConnection,
   nodeLiquidDensity, nodeVaporDensity, openingVoids,
 } from './connection-hydraulics';
 import { surfaceTension } from '../water-properties';
@@ -527,7 +527,7 @@ export function pathExchange(state: SimulationState, conn: FlowConnection): Path
     // stays a FORM-loss K with its old default, and the path's wall friction
     // is only felt by the net flow.
     const K_base = conn.resistanceCoeff || 10;
-    const K_eff = K_base / (restriction.openFraction * restriction.openFraction);
+    const K_eff = throttledFormK(K_base, restriction);
     if (!(K_eff > 0)) {
       throw new Error(`[ExchangeFlow] path '${conn.id}' has no usable resistance (K=${K_eff}, base=${conn.resistanceCoeff}).`);
     }
