@@ -25,6 +25,7 @@ import { type GasComposition, ALL_GAS_SPECIES, emptyGasComposition, totalMass as
 import { MODEL_MIN_TEMPERATURE, modelMinPressure, minimumSpecificEnergy, distanceToSaturationLine } from './water-properties';
 import { nodeWaterSpecificEnergy } from './operators/connection-hydraulics';
 import { exchangeLegs } from './operators/exchange-flow';
+import { updatePhaseTraffic } from './operators/phase-traffic';
 
 /**
  * Internal energy (J) of a node's non-condensible gas at the coldest
@@ -1742,6 +1743,13 @@ export class RK45Solver {
   // throwing 'Simulation stuck'. Only an accepted step (or reset()) clears it.
   private consecutiveRejectsAtMinDt = 0;
 
+  // ACCEPTED steps taken at the step floor, consecutively, across advance()
+  // calls - the sibling of consecutiveRejectsAtMinDt for the case where
+  // nothing is being rejected at all. See the floor-pinning warning in the
+  // accept path. Cleared by any step longer than the floor, or by reset().
+  private consecutiveStepsAtFloor = 0;
+  private floorPinningWarned = false;
+
   // Semi-implicit pressure solver - runs BEFORE constraints to pre-condition flow rates
   private pressureSolver: PressureSolver | null = null;
 
@@ -1949,6 +1957,41 @@ export class RK45Solver {
           tCross = t1 / closed;
         }
       }
+      // A NODE PARKED ON THE LINE IS NOT CROSSING IT.
+      //
+      // The saturation boundary is an ATTRACTOR, not an event: a subcooled
+      // node that starts to flash gains vapour, the vapour raises pressure at
+      // fixed volume, the higher pressure raises T_sat, and that re-subcools
+      // it. Both sides push back toward the line, so the state slides ALONG
+      // it instead of crossing. Measured on the Xe-100 turbine trip,
+      // fw-pump-1 sat there for 40+ s of sim time, alternating between
+      // +3e-2 mL/kg on the liquid side and -6e-1 inside the dome at a quality
+      // of 1.3e-6 - excursions of 5e-5 of v, physically indistinguishable
+      // from saturated liquid - and pinned dt at minDt the whole time with
+      // ZERO rejected steps. Accurate microsecond steps, a million per
+      // simulated second, and the tick never retires its request.
+      //
+      // Such a node must not set this ceiling. Capping cannot help it, and the
+      // doc above already says so: a crossing nearer than the smallest step
+      // the controller will take is one "this ceiling cannot help with". The
+      // asymmetry that makes abstaining safe rather than reckless is that a
+      // crossing faster than minDt gets SPANNED either way - the step still
+      // jumps the knee, because minDt is the floor - so the cap buys no
+      // protection in this regime at all. All it buys is the livelock.
+      //
+      // This is not a threshold: minDt is the solver's own declared step
+      // floor, and is already the floor this function returns. Crossings the
+      // controller CAN resolve are untouched, which is what keeps the
+      // feedwater-isolation-valve case above (a node filling 85 K colder,
+      // with a real crossing a real distance away) capped as it needs to be.
+      //
+      // This is now a BACKSTOP, not the main guard. The second-pass estimate
+      // above independently stopped promising a crossing to a node whose gap
+      // is not closing at all, which was the larger half of the same problem
+      // (a core losing mass as it heats, riding just off a receding line).
+      // The two are independent: that one fixes a WRONG estimate, this one
+      // declines to act on a RIGHT estimate that is too near to act on.
+      if (tCross < this.config.minDt) continue;
       if (tCross < ceiling) { ceiling = tCross; this.lastDomeCrossingNode = id; }
     }
     // Floored at minDt, the same way materialCourantDt ends. A crossing that
@@ -2171,6 +2214,8 @@ export class RK45Solver {
   reset(): void {
     this.currentDt = this.config.initialDt;
     this.consecutiveRejectsAtMinDt = 0;
+    this.consecutiveStepsAtFloor = 0;
+    this.floorPinningWarned = false;
     this.totalSteps = 0;
     this.rejectedSteps = 0;
     this.rejectionStats.clear();
@@ -2478,6 +2523,9 @@ export class RK45Solver {
 
   private applyPostAcceptConstraints(state: SimulationState, dt: number): SimulationState {
     let result = state;
+    // The accepted step's own flows and rates set where the phases stand for
+    // the next one. Runs on every path that accepts a step, replay included.
+    updatePhaseTraffic(result, this.lastAcceptedFlowRates, dt);
     for (const op of this.constraintOperators) {
       if (!op.postAcceptOnly) continue;
       const t0 = performance.now();
@@ -3243,6 +3291,60 @@ export class RK45Solver {
           windowStartRemaining = remainingTime;
           stepsInWindow = 0;
         }
+
+        // THROTTLED BY A CEILING, BUT STILL ADVANCING - NO GUARD SEES THIS.
+        //
+        // The progress guard above throws when PROGRESS_WINDOW steps advance
+        // the request by less than the FLOOR would cover, so it catches a
+        // plant pinned AT minDt (floating-point accumulation in
+        // `remainingTime -= stepDt` puts `advanced` a hair under `owed`, so
+        // even exactly-minDt stepping trips it). What nothing catches is a
+        // plant pinned somewhere ABOVE the floor: a ceiling holding dt at
+        // 1e-5 s advances 1e-2 s per thousand steps, far more than owed, so
+        // the guard is satisfied - and nothing is rejected, and the error
+        // controller is content because the step is well inside tolerance.
+        // The plant just integrates thousands of times slower than its
+        // maximum step allows, silently, for as long as the condition holds.
+        //
+        // That is invisible to every rejection-based diagnostic in the repo,
+        // which is why the Xe-100 dome-parking case took a session to find:
+        // rejections stayed at ZERO throughout.
+        //
+        // Two conditions, because either alone cries wolf. A CEILING must be
+        // binding rather than the error controller - the controller cutting dt
+        // is it doing its job - and dt must be small relative to the step the
+        // plant is allowed. The error controller and the request-end sliver
+        // are both excluded by name: the first is not a ceiling, the second is
+        // the legitimate short step that ends every tick.
+        //
+        // THE ONE CHOSEN NUMBER is the ratio, and it reuses PROGRESS_WINDOW
+        // rather than inventing a value: more than PROGRESS_WINDOW steps to
+        // cover one maximum step means the plant is paying a thousandfold for
+        // whatever is holding that ceiling down.
+        const ceilingIsThrottling =
+          bindingCeiling !== 'error-controller' && bindingCeiling !== 'request-end' &&
+          stepDt < this.config.maxDt / PROGRESS_WINDOW;
+        if (ceilingIsThrottling) {
+          this.consecutiveStepsAtFloor++;
+          if (this.consecutiveStepsAtFloor >= PROGRESS_WINDOW && !this.floorPinningWarned) {
+            this.floorPinningWarned = true;
+            console.warn(
+              `[RK45] THROTTLED BY A STEP CEILING: ${this.consecutiveStepsAtFloor} consecutive accepted ` +
+              `steps held to ${stepDt.toExponential(2)}s by '${bindingCeiling}', against a maximum step ` +
+              `of ${this.config.maxDt.toExponential(2)}s - ` +
+              `${Math.round(this.config.maxDt / Math.max(stepDt, this.config.minDt))}x slower than this ` +
+              `plant is allowed to run. Nothing is being rejected and the error is inside tolerance, so ` +
+              `this will NOT throw and will NOT appear in any rejection count. Something is holding ` +
+              `'${bindingCeiling}' down continuously - a node sitting on a constraint it cannot leave, ` +
+              `rather than a transient being resolved - and it will stay that way while the condition ` +
+              `lasts.`
+            );
+          }
+        } else if (this.consecutiveStepsAtFloor !== 0) {
+          this.consecutiveStepsAtFloor = 0;
+          this.floorPinningWarned = false;
+        }
+
         if (stepDt <= minDtUsed) {
           minDtUsed = stepDt;
           minDtCeiling = bindingCeiling;

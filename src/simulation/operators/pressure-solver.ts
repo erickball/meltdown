@@ -1127,27 +1127,22 @@ export class PressureSolver {
     // arrival") and the excess reaches the closure one step late, through
     // the measured source q.
     //
-    // That is about a node with no liquid to hold it at saturation. While
-    // liquid stands in it the pressure is P_sat(T) plus the gas, the tangent
-    // is the exact one (twoPhaseTangent), and leaving the arrival for the next
-    // step is unstable at ANY step size as soon as the heat a kilogram brings
-    // moves the pressure more than the kilogram does: a cold pipe holding air
-    // and a little condensate, open to the steam over a boiling pool, took a
-    // gulp and gave it back on alternate steps, at whatever step the error
-    // control let it (2026-12-24: 0.07 s steps in place of 0.5 s).
+    // The split is the node's heat capacity, the same one β is built on:
+    // θ_i = C_gas / C_total (a two-phase node's latent buffer counts as
+    // water). θ = 1 for a helium space, 0 for pure water or steam - exactly
+    // the equilibrated-arrival closure - and continuous in between, so a
+    // steam-air space slides from one to the other as it dries or floods.
     //
-    // So the gas's share is its share of the node's heat capacity, the one β
-    // is built on (a two-phase node's latent buffer counts as water), and of
-    // the water's share the part held at saturation goes in the step with it:
-    //   θ_i = g + (1 − g)·(1 − x)·e,   g = C_gas / C_total
-    // with x the quality and e fading from 1 to 0 at the dome edge
-    // (heldBySaturation). θ = 1 for a helium space, 0 for dry steam or a node
-    // full of liquid - exactly the equilibrated-arrival closure - and
-    // continuous in between. The fade is needed on the liquid side: there β is
-    // itself a blend and not the exact tangent, and billing arrivals on it
-    // stalled a pump body hunting across the bubble line (test-pump-placement).
-    // Only stability rides on the choice: q makes up the rest a step later, so
-    // where the flows are steady every θ gives the same answer.
+    // None of that is in the way of an arrival that is itself made of
+    // saturated water and steam, going into a node that is: mixed into it at
+    // its own temperature it changes how much there is of each, and cannot
+    // take the node out of the dome. So for a two-phase node the part of the
+    // excess that lies between its own h_f and h_g is billed in the step too,
+    // and only what is colder than the one or hotter than the other lags.
+    // It matters where a node is flushed quickly by a stream of another steam
+    // content: a steam separator (half a second's worth of flow, 8% steam in
+    // and 13% held) swung +-0.2 bar from step to step on the lag alone.
+    // With implicitArrivalEnergy off, θ = 0 everywhere.
     //
     // Either way q is computed against this SAME transport model, so the
     // closure reproduces the true dU/dt exactly whenever flows are
@@ -1156,25 +1151,27 @@ export class PressureSolver {
     const arrivalInStep = useEnergy && this.config.implicitArrivalEnergy !== false;
     const beta = new Float64Array(n);
     const hNode = new Float64Array(n);
-    // How far the liquid holds node i at saturation: its share of the water,
-    // faded to zero at the dome edge over the zone the gas cushion (and the
-    // tangent it comes from) blends across. cushionBlend is 1 well inside the
-    // dome, 1/2 on its edge and falling outside, and 0 with no vapour space.
-    const heldBySaturation = (i: number): number =>
-      nodeList[i].fluid.phase === 'two-phase' && cushionBlend[i] > 0.5
-        ? (2 * cushionBlend[i] - 1) * (1 - nodeList[i].fluid.quality) : 0;
     // θ_i: share of an arrival's enthalpy excess billed in the step
     const theta = new Float64Array(n);
+    // What water can arrive at and be billed in the step: h_f to h_g of a
+    // two-phase node, its own bulk enthalpy alone for any other.
+    const hSatLiquid = new Float64Array(n), hSatVapor = new Float64Array(n);
     if (useEnergy) {
       for (let i = 0; i < n; i++) {
         const node = nodeList[i];
         const slope = this.energyComplianceSlope(node);
         beta[i] = slope.beta;
-        if (arrivalInStep) {
-          const share = slope.gasShare;
-          theta[i] = share + (1 - share) * heldBySaturation(i);
-        }
+        if (arrivalInStep) theta[i] = slope.gasShare;
         hNode[i] = this.referenceEnthalpy(node);
+        // (A once-through boiler's tube is not one saturated node: it has
+        // sections, and a pressure response of its own)
+        if (arrivalInStep && beta[i] > 0 && node.fluid.phase === 'two-phase' && !node.otsg) {
+          const T = node.fluid.temperature, Psat = saturationPressure(T);
+          hSatLiquid[i] = saturatedLiquidEnergy(T) + Psat / saturatedLiquidDensity(T);
+          hSatVapor[i] = saturatedVaporEnergy(T) + Psat / saturatedVaporDensity(T);
+        } else {
+          hSatLiquid[i] = hSatVapor[i] = hNode[i];
+        }
         if (!isFinite(beta[i]) || !isFinite(hNode[i]) || !(theta[i] >= 0 && theta[i] <= 1)) {
           throw new Error(
             `[PressureSolver] Invalid energy compliance for '${node.id}': ` +
@@ -1185,6 +1182,16 @@ export class PressureSolver {
         }
       }
     }
+
+    // Enthalpy an arrival at node i is billed at in the step: the donor's for
+    // the gas share theta of the node; for the rest, as much of the donor's as
+    // water and steam at saturation can bring (a stream that is mostly gas has
+    // an enthalpy that says nothing about its water, so by the water's share).
+    const hArrive = (i: number, hDonor: number, g: FlowGas): number => {
+      const saturated = Math.max(hSatLiquid[i], Math.min(hSatVapor[i], hDonor));
+      const water = hNode[i] + (1 - g.y) * (saturated - hNode[i]);
+      return theta[i] * hDonor + (1 - theta[i]) * water;
+    };
 
     // Fixed flow contributions from connections that don't participate in
     // the solve (closed valves / held check valves, whose flows decay to
@@ -1454,7 +1461,7 @@ export class PressureSolver {
     // core's fluid node is the extreme case (fuel reheats the vapor as fast
     // as outflow removes it). Estimated as (last accepted step's TOTAL
     // dEnergy) minus (this closure's transport model at the current flows:
-    // outflows at donor enthalpy, inflows at theta*h_donor + (1 - theta)*h_node,
+    // outflows at donor enthalpy, inflows at hArrive,
     // see the arrival comment above) -
     // so the closure's dU matches reality exactly whenever flows are
     // unchanged. One step stale during transients; zero (behave like the
@@ -1466,24 +1473,20 @@ export class PressureSolver {
     // the banked transport twice).
     if (useEnergy && lastEnergyRates && !corrector) {
       const transport = new Float64Array(n);
-      // Enthalpy an arrival is billed at on the receiving row: the donor's
-      // for the gas share θ of the node, its own bulk h for the rest.
-      const hArrive = (i: number, hDonor: number): number =>
-        theta[i] * hDonor + (1 - theta[i]) * hNode[i];
       const addTransport = (
-        flow: number, hDonor: number, donorIsFrom: boolean, iFrom: number, iTo: number
+        flow: number, hDonor: number, donorIsFrom: boolean, iFrom: number, iTo: number, gas: FlowGas
       ): void => {
         // Signed flow: positive = from->to. The donor side loses fluid at
         // the donor enthalpy; the receiving side gains at hArrive.
         if (iFrom >= 0) {
-          transport[iFrom] -= flow * (donorIsFrom ? hDonor : hArrive(iFrom, hDonor));
+          transport[iFrom] -= flow * (donorIsFrom ? hDonor : hArrive(iFrom, hDonor, gas));
         }
         if (iTo >= 0) {
-          transport[iTo] += flow * (donorIsFrom ? hArrive(iTo, hDonor) : hDonor);
+          transport[iTo] += flow * (donorIsFrom ? hArrive(iTo, hDonor, gas) : hDonor);
         }
       };
-      for (const f of fixedFlows) addTransport(f.flow, f.hDonor, f.donorIsFrom, f.iFrom, f.iTo);
-      for (const e of entries) addTransport(e.m0, e.hDonor, e.donorIsFrom, e.iFrom, e.iTo);
+      for (const f of fixedFlows) addTransport(f.flow, f.hDonor, f.donorIsFrom, f.iFrom, f.iTo, f.gas);
+      for (const e of entries) addTransport(e.m0, e.hDonor, e.donorIsFrom, e.iFrom, e.iTo, e.gas);
       for (let i = 0; i < n; i++) {
         const last = lastEnergyRates.get(nodeList[i].id);
         q[i] = last !== undefined ? last.dEnergy - transport[i] : 0;
@@ -1497,9 +1500,9 @@ export class PressureSolver {
     // anomaly of the drawn phase into the same c-normalized closure (φ = 1
     // recovers the pure mass-compliance system; the weight reads the LIVE
     // c_i so the secant-compliance pass stays consistent on the re-solve).
-    // The receiving node's row takes 1 + θ_i·(h_donor - h_i)·β_i·c_i·dt:
-    // the in-step share of the arrival excess (see the transport-model
-    // comment above; θ = 0 is the equilibrated arrival, weight 1).
+    // The receiving node's row takes 1 + (h_arrive - h_i)·β_i·c_i·dt: the
+    // in-step share of the arrival excess (see the transport-model comment
+    // above; h_arrive = h_i is the equilibrated arrival, weight 1).
     // The heat-source rate enters the
     // RHS as the equivalent inflow c_i·β_i·q_i·dt. The weighted system is
     // mildly non-symmetric; partial pivoting handles it, and a genuinely
@@ -1529,7 +1532,7 @@ export class PressureSolver {
     const rowWeight = (i: number, hFlow: number, g: FlowGas, isDonor: boolean): number =>
       i < 0 ? 1
         : isDonor ? donorWeight(i, hFlow, g)
-        : arrivalWeight(i, g) + (theta[i] > 0 ? theta[i] * (hFlow - hNode[i]) * beta[i] * c[i] * dt : 0);
+        : arrivalWeight(i, g) + (useEnergy ? (hArrive(i, hFlow, g) - hNode[i]) * beta[i] * c[i] * dt : 0);
     const weightsOf = (f: {
       hDonor: number; donorIsFrom: boolean; iFrom: number; iTo: number; gas: FlowGas;
     }): [number, number] => [
@@ -1983,20 +1986,21 @@ export class PressureSolver {
       // exactly as the advection operator does).
       const hB = useEnergy ? hNode : new Float64Array(n);
       if (!useEnergy) for (let i = 0; i < n; i++) hB[i] = this.referenceEnthalpy(nodeList[i]);
+      const arriving = (i: number, hDon: number, gas: FlowGas): number => useEnergy ? hArrive(i, hDon, gas) : hB[i];
       const add = (
-        flow: number, hDon: number, donorIsFrom: boolean, iFrom: number, iTo: number
+        flow: number, hDon: number, donorIsFrom: boolean, iFrom: number, iTo: number, gas: FlowGas
       ): void => {
         if (iFrom >= 0) {
           dMdt![iFrom] -= flow;
-          dUdt![iFrom] -= flow * (donorIsFrom ? hDon : theta[iFrom] * hDon + (1 - theta[iFrom]) * hB[iFrom]);
+          dUdt![iFrom] -= flow * (donorIsFrom ? hDon : arriving(iFrom, hDon, gas));
         }
         if (iTo >= 0) {
           dMdt![iTo] += flow;
-          dUdt![iTo] += flow * (donorIsFrom ? theta[iTo] * hDon + (1 - theta[iTo]) * hB[iTo] : hDon);
+          dUdt![iTo] += flow * (donorIsFrom ? arriving(iTo, hDon, gas) : hDon);
         }
       };
-      for (const f of fixedFlows) add(f.flow, f.hDonor, f.donorIsFrom, f.iFrom, f.iTo);
-      for (const e of entries) add(flowOf(e), e.hDonor, e.donorIsFrom, e.iFrom, e.iTo);
+      for (const f of fixedFlows) add(f.flow, f.hDonor, f.donorIsFrom, f.iFrom, f.iTo, f.gas);
+      for (const e of entries) add(flowOf(e), e.hDonor, e.donorIsFrom, e.iFrom, e.iTo, e.gas);
       for (let i = 0; i < n; i++) dUdt[i] += q[i];
     }
 

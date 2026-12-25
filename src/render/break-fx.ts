@@ -34,7 +34,8 @@
 
 import { PlantState, PlantComponent, Connection } from '../types';
 import { SimulationState, BurstState } from '../simulation';
-import { drawCompositionAt } from '../simulation/operators/connection-hydraulics';
+import { drawAtEnd, drawCompositionAt } from '../simulation/operators/connection-hydraulics';
+import { openingAboveLevel } from '../simulation/operators/phase-profile';
 import { breakConnectionId } from '../simulation/operators/burst-operator';
 
 /** A component's drawn rectangle on screen. */
@@ -220,7 +221,7 @@ export function breakDischarge(bs: BurstState, simState: SimulationState): Break
   // plume otherwise. Its density over the opening's area turns the mass
   // flow into the speed the discharge leaves at.
   const draw = conn && node
-    ? drawCompositionAt(node, conn.fromElevation, flow, conn.fromPhaseTolerance, conn.fromOpeningHeight)
+    ? drawAtEnd(node, conn, true, flow)
     : null;
   const liquid = draw ? draw.wLiquid + draw.wMixture >= 0.5 : node ? node.fluid.phase !== 'vapor' : true;
   const speed = draw && conn && draw.rho > 0 && conn.flowArea > 0
@@ -240,7 +241,8 @@ export function breakDischarge(bs: BurstState, simState: SimulationState): Break
       const tall = conn?.fromOpeningHeight ?? bs.breakOpeningHeight ?? 0;
       const lo = Math.max(0, Math.min(H, centre - tall / 2));
       const hi = Math.max(0, Math.min(H, centre + tall / 2));
-      const wet = lo + (draw ? (draw.fLiquid + draw.fMixture) * (hi - lo) : liquid ? hi - lo : 0);
+      const dry = !draw ? (liquid ? 0 : 1) : node.otsg ? draw.fVapor : openingAboveLevel(node, centre, tall);
+      const wet = lo + (1 - dry) * (hi - lo);
       // The jet leaves from the wetted part, a plume from the dry part
       const at = !draw ? (lo + hi) / 2 : liquid ? (lo + wet) / 2 : (wet + hi) / 2;
       opening = { lo, hi, wet, at, nodeHeight: H };
@@ -540,18 +542,20 @@ export function collectDischarges(
     const upNode = simState.flowNodes.get(forward ? conn.fromNodeId : conn.toNodeId);
     const downNode = simState.flowNodes.get(forward ? conn.toNodeId : conn.fromNodeId);
     if (!upNode || !downNode) continue;
+    // What enters or leaves a separator does so through its many barrels, a mist
+    // the vessel round it shows in its steam; it is no jet from a nozzle
+    if (upNode.swirl || downNode.swirl) continue;
     const q = Math.abs(m);
-    const up = drawCompositionAt(upNode,
-      forward ? conn.fromElevation : conn.toElevation, q,
-      forward ? conn.fromPhaseTolerance : conn.toPhaseTolerance,
-      forward ? conn.fromOpeningHeight : conn.toOpeningHeight);
+    const up = drawAtEnd(upNode, conn, forward, q);
     const liquidShare = up.wLiquid + up.wMixture;
     if (!(liquidShare > 0)) continue;
-    const down = drawCompositionAt(downNode,
-      forward ? conn.toElevation : conn.fromElevation, q,
-      forward ? conn.toPhaseTolerance : conn.fromPhaseTolerance,
-      forward ? conn.toOpeningHeight : conn.fromOpeningHeight, undefined, false);
-    const gasShare = down.fVapor;
+    const bore = conn.hydraulicDiameter > 0 ? conn.hydraulicDiameter : Math.sqrt(4 * conn.flowArea / Math.PI);
+    const inlet = forward ? conn.toElevation : conn.fromElevation;
+    const opening = (forward ? conn.toOpeningHeight : conn.fromOpeningHeight) || bore;
+    // (A once-through boiler tube has sections up it, not a level)
+    const gasShare = downNode.otsg
+      ? drawCompositionAt(downNode, inlet, q, undefined, opening, undefined, false).fVapor
+      : openingAboveLevel(downNode, inlet, opening);
     if (!(gasShare > 0)) continue;
 
     const downEnd = forward ? toEnd : fromEnd;
@@ -564,7 +568,6 @@ export function collectDischarges(
       ? Math.atan2(c.y - p.y, c.x - p.x)     // into the receiving component
       : Math.atan2(p.y - c.y, p.x - c.x);    // out of the discharging one
     const ppm = view.pxPerMeter(at.component);
-    const bore = conn.hydraulicDiameter > 0 ? conn.hydraulicDiameter : Math.sqrt(4 * conn.flowArea / Math.PI);
     out.push({
       origin: { x: p.x, y: p.y, angle, span: Math.max(6, 2 * bore * ppm), pxPerMeter: ppm },
       flow: q * liquidShare * gasShare,

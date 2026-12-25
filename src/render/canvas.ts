@@ -16,7 +16,9 @@ import { PipeContentsTracker, lineFluid } from './display-flow';
 import { getComponentSize, getDefaultComponentSize } from './component-size';
 import { GridView, PortHit, RunEnds } from './grid-view';
 import { exhaustNecks } from './scene3d/exhaust';
-import { PipeOrientation, oppositeOrientation, PlanRect, PortAnchor, componentFootprint, footprintRect, isGroundLayerComponent, pipeRoute, crossVesselJoint, sideVector } from './grid-geometry';
+import { Solid, clearRun, holdersOf, meetsBody, sharedRoom } from './clear-run';
+import { clearPipeRun, equipmentSolids, nozzleDirection, sceneSignature, sharesWall } from './scene3d/scene-model';
+import { PipeOrientation, oppositeOrientation, PlanRect, PortAnchor, componentFootprint, footprintRect, isGroundLayerComponent, pipeRoute, crossVesselJoint, sideVector, partnerReference } from './grid-geometry';
 import { Point3, RunVertex, PieceEnds, liftRoute, slopeRoute, ductContinuation, drawPipeRun, runPieces, splitAtDepths, screenMidpoint } from './pipe-run-3d';
 import { connectionDrawElevation, generatorSide } from '../types';
 import { drawFires, collectCladdingFires } from './fire-fx';
@@ -119,6 +121,9 @@ export class PlantCanvas {
   private planEnds: Map<Connection, RunEnds> = new Map();
   /** Each connection's screen run, worked out once per 2.5D frame (cleared with planRuns). */
   private runMemo = new Map<Connection, { pts: RunVertex[]; scale: number } | null>();
+  /** What the runs keep out of, and the runs laid round it, for as long as the plant keeps its shape (sceneSignature). */
+  private equipment: { shape: string; solids: Solid[] | null; runs: Map<Connection | PipeComponent, { asked: string; path: Point3[] }> } =
+    { shape: '', solids: null, runs: new Map() };
   /** The two ends of the selected line's run as last drawn, for the rings over them. */
   private selectedRunNozzles: RunVertex[] = [];
   /**
@@ -2005,6 +2010,8 @@ export class PlantCanvas {
     this.planRuns = this.grid.planRuns(this.plantState);
     this.planEnds = this.grid.planRunEnds();
     this.runMemo.clear();
+    const shape = sceneSignature(this.plantState);
+    if (shape !== this.equipment.shape) this.equipment = { shape, solids: null, runs: new Map() };
     const foundations = this.foundationsFor(sortedComponents);
 
     mark('sort');
@@ -2742,7 +2749,7 @@ export class PlantCanvas {
     switch (component.type) {
       case 'tank': case 'pump': case 'vessel': case 'valve': case 'heatExchanger':
       case 'turbine-generator': case 'turbine-driven-pump': case 'condenser':
-      case 'reactorVessel': case 'controller':
+      case 'reactorVessel': case 'controller': case 'separator':
         break;
       default:
         return null;
@@ -3286,12 +3293,14 @@ export class PlantCanvas {
     // to the nozzle it serves - a pipe, as it is in the plant
     if (joint?.kind === 'inside' && !joint.crossVesselPortId.includes('annulus')) {
       return this.ductContinuationRun(connection, joint.crossVessel === fromComponent,
-        fromComponent, storedFromPort, toComponent, storedToPort);
+        fromComponent, storedFromPort, toComponent, storedToPort, joint.mate);
     }
     // Otherwise a cross-vessel at a vessel it is welded to (or at its named
     // target) is not piped across the plant: flush at the weld, or a short
     // line inside
     if (joint || this.isCrossVesselTargetPair(fromComponent, toComponent)) return null;
+    // Two buildings that share a wall: a way through it, not a pipe
+    if (sharesWall(fromComponent, toComponent)) return null;
     const plan = this.planRuns.get(connection);
     if (!plan || plan.length < 2) return null;
     const ends = this.planEnds.get(connection);
@@ -3308,10 +3317,19 @@ export class PlantCanvas {
     // anchor is on (an end inside a section view: read off the route)
     const axisOf = (c: PlantComponent, anchor: PortAnchor | null, end: Point): 'x' | 'y' =>
       anchor ? (anchor.side === 'E' || anchor.side === 'W' ? 'x' : 'y') : this.leaveAxis(c, end);
-    const path = liftRoute(a, axisOf(fromComponent, fromAnchor, plan[0]), plan,
+    const lifted = liftRoute(a, axisOf(fromComponent, fromAnchor, plan[0]), plan,
       b, axisOf(toComponent, toAnchor, plan[plan.length - 1]),
       fromAnchor?.vertical ?? null, toAnchor?.vertical ?? null);
     const bore = connection.flowArea && connection.flowArea > 0 ? Math.sqrt(4 * connection.flowArea / Math.PI) : 0.3;
+    // A pipe laid up to the body of what it joins, or on into it, meets it there: the joint is all there is to draw
+    const joins = (pipe: PlantComponent, end: Point3, body: PlantComponent) => pipe.type === 'pipe' && body.type !== 'pipe' &&
+      body.type !== 'pump' && body.type !== 'turbine-driven-pump' && body.type !== 'valve' &&
+      meetsBody(this.solids(), body.id, this.aboveDatum(end), bore / 2);
+    if (joins(fromComponent, a, toComponent) || joins(toComponent, b, fromComponent)) return null;
+    const path = this.clearOfEquipment(connection, fromComponent, toComponent, lifted, plan, bore / 2,
+      nozzleDirection(fromComponent, connection.fromPortId, fromAnchor, a, bore / 2, partnerReference(toComponent, connection.toPortId)),
+      nozzleDirection(toComponent, connection.toPortId, toAnchor, b, bore / 2, partnerReference(fromComponent, connection.fromPortId)),
+      sharedRoom(this.plantState.components, fromComponent, toComponent));
     const pts = this.projectRun(path, bore);
     return pts ? { pts, scale: (a.scale + b.scale) / 2 } : null;
   }
@@ -3327,7 +3345,8 @@ export class PlantCanvas {
     fromComponent: PlantComponent,
     storedFromPort: { position: Point },
     toComponent: PlantComponent,
-    storedToPort: { position: Point }
+    storedToPort: { position: Point },
+    mate: PlantComponent
   ): { pts: RunVertex[]; scale: number } | null {
     const fromPort = this.portForConnectionDrawing(fromComponent, storedFromPort, toComponent, storedToPort);
     const toPort = this.portForConnectionDrawing(toComponent, storedToPort, fromComponent, storedFromPort);
@@ -3336,8 +3355,11 @@ export class PlantCanvas {
     if (!a || !b) return null;
     // Laid from the duct, then put in the connection's own from -> to order
     // (the flow arrow reads its direction off the run)
-    const path = ductIsFrom ? ductContinuation(a, b) : ductContinuation(b, a).reverse();
     const bore = connection.flowArea && connection.flowArea > 0 ? Math.sqrt(4 * connection.flowArea / Math.PI) : 0.3;
+    const path = this.clearOfEquipment(connection, fromComponent, toComponent,
+      ductIsFrom ? ductContinuation(a, b) : ductContinuation(b, a).reverse(), [], bore / 2,
+      nozzleDirection(fromComponent, connection.fromPortId, null, a, bore / 2, toComponent.position),
+      nozzleDirection(toComponent, connection.toPortId, null, b, bore / 2, fromComponent.position), mate.id);
     const pts = this.projectRun(path, bore);
     return pts ? { pts, scale: (a.scale + b.scale) / 2 } : null;
   }
@@ -3398,7 +3420,60 @@ export class PlantCanvas {
     const plan = this.planRuns.get(pipe) ?? pipeRoute(pipe);
     const startZ = pipe.elevation ?? 0;
     const path = slopeRoute(plan, startZ, pipe.endElevation ?? startZ);
-    return this.projectRun(path, pipe.diameter || 0.3);
+    return this.projectRun(this.keptClear(pipe, path, plan, () =>
+      clearPipeRun(this.plantState, this.solids(), pipe, path.map(p => this.aboveDatum(p)), plan, p => this.terrainAt(p))), pipe.diameter || 0.3);
+  }
+
+  /** Height of the ground at a plan point (0 without terrain). */
+  private terrainAt(p: Point): number {
+    return this.plantState.terrain ? terrainHeightAt(this.plantState.terrain, p) : 0;
+  }
+
+  /** A run's vertex, whose height is above the ground under it, in absolute height. */
+  private aboveDatum(p: Point3): Point3 {
+    return { x: p.x, y: p.y, z: p.z + this.terrainAt(p) };
+  }
+
+  /**
+   * The plant's equipment as the solids runs keep out of (the 3D view's own,
+   * so both views lay the same way round), worked out again when anything
+   * that shapes the plant changes.
+   */
+  private solids(): Solid[] {
+    const e = this.equipment;
+    if (!e.solids) e.solids = equipmentSolids(this.plantState, this.planRuns, this.planEnds);
+    return e.solids;
+  }
+
+  /** A run kept from the last frame, or laid by `lay` (absolute heights in, heights above the ground under each vertex out). */
+  private keptClear(key: Connection | PipeComponent, path: Point3[], plan: Point[], lay: () => Point3[]): Point3[] {
+    // To the millimetre: a nozzle is read back off the screen, and wanders in the last digits as the camera moves
+    const mm = (v: number) => Math.round(v * 1000);
+    const asked = path.map(p => `${mm(p.x)},${mm(p.y)},${mm(p.z)}`).join(' ') + '|' + plan.map(p => `${mm(p.x)},${mm(p.y)}`).join(' ');
+    const kept = this.equipment.runs.get(key);
+    if (kept?.asked === asked) return kept.path;
+    const laid = lay().map(p => ({ x: p.x, y: p.y, z: p.z - this.terrainAt(p) }));
+    this.equipment.runs.set(key, { asked, path: laid });
+    return laid;
+  }
+
+  /** A connection's run as lifted, or laid again where that would take it through something solid (clear-run.ts). */
+  private clearOfEquipment(
+    connection: Connection, from: PlantComponent, to: PlantComponent, path: Point3[], plan: Point[], radius: number,
+    fromDir: Point3 | null, toDir: Point3 | null, room: string | null
+  ): Point3[] {
+    return this.keptClear(connection, path, plan, () => {
+      const asLaid = path.map(p => this.aboveDatum(p));
+      const clear = clearRun(this.solids(), {
+        path: asLaid, radius, fromDir, toDir, from: from.id, to: to.id,
+        holders: holdersOf(this.plantState.components, from, to), room, plan, ground: p => this.terrainAt(p),
+      });
+      if (!clear) {
+        console.error(`[2.5D] no way round for ${connection.fromComponentId}:${connection.fromPortId} -> ` +
+          `${connection.toComponentId}:${connection.toPortId}: its run is drawn through what is in its way`);
+      }
+      return clear ?? asLaid;
+    });
   }
 
   /**

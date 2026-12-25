@@ -9,7 +9,7 @@ import { buildSimFromPlantJson, run, flowRate } from './lib/sim-harness';
 import { getPresetById, getPipeSpecById, pipeSpecFlowArea } from '../src/construction/component-presets';
 import { nodeLiquidLevelFraction, steamPartialPressurePa } from '../src/simulation';
 import { totalMoles } from '../src/simulation/gas-properties';
-import { drawCompositionAt, calculateSeparation } from '../src/simulation/operators/connection-hydraulics';
+import { drawCompositionAt } from '../src/simulation/operators/connection-hydraulics';
 
 const x = parseFloat(process.argv[2] || '236');
 const seconds = parseFloat(process.argv[3] || '60');
@@ -75,7 +75,7 @@ while (t < seconds) {
   if (process.env.DRAW) {
     const dc = sim.state.flowConnections.find(cn => cn.fromNodeId === 'pmp')!;
     const d = drawCompositionAt(c, dc.fromElevation, dc.massFlowRate, dc.fromPhaseTolerance, dc.fromOpeningHeight);
-    console.log(`     draw@${dc.fromElevation?.toFixed(3)} tol=${dc.fromPhaseTolerance} sep=${calculateSeparation(c, dc.massFlowRate).toFixed(2)} -> ${d.phase} wL=${d.wLiquid.toFixed(2)} wV=${d.wVapor.toFixed(2)} rho=${d.rho.toFixed(1)} h=${c.height} gasV=${(c.fluid.gasVolume ?? -1).toFixed(2)} x=${c.fluid.quality.toExponential(2)}`);
+    console.log(`     draw@${dc.fromElevation?.toFixed(3)} tol=${dc.fromPhaseTolerance} sep=${c.separation?.toFixed(2)} -> ${d.phase} wL=${d.wLiquid.toFixed(2)} wV=${d.wVapor.toFixed(2)} rho=${d.rho.toFixed(1)} h=${c.height} gasV=${(c.fluid.gasVolume ?? -1).toFixed(2)} x=${c.fluid.quality.toExponential(2)}`);
   }
   console.log(`${t.toFixed(1).padStart(6)}  ${(c.fluid.pressure / 1e5).toFixed(3).padStart(8)}  ${(steamPartialPressurePa(c) / 1e5).toFixed(3).padStart(7)}  ${(c.fluid.ncg ? totalMoles(c.fluid.ncg) : 0).toFixed(0).padStart(7)}  ${c.fluid.phase.padEnd(9)}  ${(100 * nodeLiquidLevelFraction(c)).toFixed(0).padStart(4)}  ${c.fluid.mass.toFixed(0).padStart(5)}  ${flowRate(sim.state, 'sea', 'pmp').toFixed(1).padStart(11)}  ${toPool.toFixed(1).padStart(12)}  ${p().effectiveSpeed.toFixed(2)}  ${p().flooded ? 'Y' : 'n'}        ${(maxP / 1e5).toFixed(2)}`);
 }

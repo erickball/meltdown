@@ -138,7 +138,7 @@
 import { SimulationState, FlowConnection, FlowNode } from '../types';
 import {
   DrawComposition, drawAtEnd, drawCompositionAt, connectionRestriction, findCheckValveForConnection,
-  nodeLiquidDensity, nodeVaporDensity,
+  nodeLiquidDensity, nodeVaporDensity, openingVoids,
 } from './connection-hydraulics';
 import { surfaceTension } from '../water-properties';
 
@@ -271,35 +271,46 @@ interface Layer {
   rho: number;
   /** Mass weights of the node's three draw zones in this layer */
   w: [number, number, number];
+  /** Volume shares of water and of gas, for the interfacial limits */
+  liquid: number;
+  gas: number;
 }
 
-/** What stands across an opening, bottom to top: water, froth, gas. */
-function openingLayers(node: FlowNode, comp: DrawComposition): Layer[] {
-  const f = [comp.fLiquid, comp.fMixture, comp.fVapor];
-  // A band this thin is the rounding left over from 1 - fLiquid - fVapor,
-  // and its density would be noise over noise.
-  const there = [0, 1, 2].filter(k => f[k] > 1e-9);
-  if (there.length === 1) {
-    return [{ f: 1, rho: comp.rho, w: [comp.wLiquid, comp.wMixture, comp.wVapor] }];
-  }
-  const total = there.reduce((s, k) => s + f[k], 0);
+/**
+ * What stands across an opening, bottom to top. A boiler tube has its
+ * sections there; any other two-phase node what its void profile has.
+ */
+function openingLayers(
+  node: FlowNode, comp: DrawComposition,
+  elevation: number | undefined, phaseTolerance: number | undefined, opening: number,
+): Layer[] {
+  const uniform = (): Layer[] => [{
+    f: 1, rho: comp.rho, w: [comp.wLiquid, comp.wMixture, comp.wVapor], liquid: comp.fLiquid, gas: comp.fVapor,
+  }];
   if (comp.hZone) {
-    // A boiler tube's sections, each at its own mean density
+    const f = [comp.fLiquid, comp.fMixture, comp.fVapor];
+    // A band this thin is the rounding left over from 1 - fLiquid - fVapor,
+    // and its density would be noise over noise.
+    const there = [0, 1, 2].filter(k => f[k] > 1e-9);
+    if (there.length === 1) return uniform();
+    const total = there.reduce((s, k) => s + f[k], 0);
     const w = [comp.wLiquid, comp.wMixture, comp.wVapor];
     return there.map(k => ({
       f: f[k] / total, rho: w[k] * comp.rho / f[k],
       w: [k === 0 ? 1 : 0, k === 1 ? 1 : 0, k === 2 ? 1 : 0],
+      liquid: k === 0 ? 1 : 0, gas: k === 2 ? 1 : 0,
     }));
   }
+  // (In a separator the water stands on the wall all round the opening, not
+  // in the bottom of it: nothing to layer by height)
+  if (comp.phase !== 'mixture' || node.swirl) return uniform();
+  const layers = openingVoids(node, elevation, phaseTolerance, opening);
+  if (layers.length === 1) return uniform();
   const rhoL = nodeLiquidDensity(node), rhoV = nodeVaporDensity(node);
-  return there.map(k => {
-    if (k === 0) return { f: f[0] / total, rho: rhoL, w: [1, 0, 0] };
-    if (k === 2) return { f: f[2] / total, rho: rhoV, w: [0, 0, 1] };
-    // The froth holds whatever the opening's mean leaves over
-    const rho = (comp.rho - f[0] * rhoL - f[2] * rhoV) / f[1];
-    const gas = rhoL > rhoV ? (rhoL - rho) / (rhoL - rhoV) : 0;
+  return layers.map(({ f, gas }) => {
+    const rho = gas * rhoV + (1 - gas) * rhoL;
     const wV = gas * rhoV / rho;
-    return { f: f[1] / total, rho, w: [1 - wV, 0, wV] };
+    return { f, rho, w: [1 - wV, 0, wV], liquid: 1 - gas, gas };
   });
 }
 
@@ -395,12 +406,11 @@ function layeredStreams(
     }
     if (!(Q > 0)) return { Q: 0, draw: comp };
     const wL = w[0] / m, wM = w[1] / m, wV = w[2] / m;
-    // Volume shares, for the interfacial limits: pure water and pure gas
-    // layers by where they stand, a froth as its own
+    // Volume shares, for the interfacial limits
     let fL = 0, fV = 0;
     for (let k = 0; k < layers.length; k++) {
-      if (layers[k].w[0] === 1) fL += q[k] / Q;
-      else if (layers[k].w[2] === 1) fV += q[k] / Q;
+      fL += layers[k].liquid * q[k] / Q;
+      fV += layers[k].gas * q[k] / Q;
     }
     return { Q, draw: {
       ...comp, phase: wL === 1 ? 'liquid' : wV === 1 ? 'vapor' : 'mixture',
@@ -649,7 +659,10 @@ export function pathExchange(state: SimulationState, conn: FlowConnection): Path
   const qFromTo = w / rhoDonor;
   const qNet = heavyIsFrom ? qFromTo : -qFromTo;
 
-  const layersFrom = openingLayers(fromNode, compFrom), layersTo = openingLayers(toNode, compTo);
+  const layersFrom = openingLayers(fromNode, compFrom, conn.fromElevation, conn.fromPhaseTolerance,
+    conn.fromOpeningHeight ?? conn.hydraulicDiameter);
+  const layersTo = openingLayers(toNode, compTo, conn.toElevation, conn.toPhaseTolerance,
+    conn.toOpeningHeight ?? conn.hydraulicDiameter);
   let x: number, drawH: DrawComposition, drawL: DrawComposition, phiStreams: number;
   if (layersFrom.length === 1 && layersTo.length === 1) {
     // Q_h - Q_l rises monotonically with z_n; past either end of the extent

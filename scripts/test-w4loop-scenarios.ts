@@ -132,7 +132,7 @@ if (enabled('steady')) {
         `pressurizer below setpoint (${(pzrP / 1e5).toFixed(1)} bar) without heaters driving recovery`);
     }
     assertBetween(pzrP, 118e5, 162e5, 'pressurizer pressure on/recovering to setpoint');
-    assertBetween(nodePressure(state, 'hx-1-shell'), 55e5, 65e5, 'SG pressure on setpoint');
+    assertBetween(nodePressure(state, 'sg-1'), 55e5, 65e5, 'SG pressure on setpoint');
 
     // All four loops circulating symmetrically
     // Cold legs run through baked pipe components (pump-N -> pipe-pump-N-rv-1
@@ -263,7 +263,7 @@ if (enabled('sbo')) {
     runProtected(sim, 2400, 0.02, () => {
       const mssv = sim.state.components.valves.get('val-mssv-1')!;
       if (mssv.reliefOpen) mssvLifted = true;
-      maxSgP = Math.max(maxSgP, nodePressure(sim.state, 'hx-1-shell'));
+      maxSgP = Math.max(maxSgP, nodePressure(sim.state, 'sg-1'));
       maxPzrP = Math.max(maxPzrP, nodePressure(sim.state, 'pzr-1'));
       maxAfwSpeed = Math.max(maxAfwSpeed, sim.state.components.pumps.get('afw-td-1')!.effectiveSpeed);
       if (sim.state.time - lastLog >= 60) {
@@ -271,7 +271,7 @@ if (enabled('sbo')) {
         const loops = [1, 2, 3, 4].map(i => flowRate(sim.state, `pipe-pump-${i}-rv-1`, 'rv-1').toFixed(0)).join('/');
         console.log(`  [sbo t=${sim.state.time.toFixed(0)}s] ` +
           `loops=${loops}kg/s core=${flowRate(sim.state, 'rv-1', 'cb-1').toFixed(0)}kg/s ` +
-          `SG_P=${(nodePressure(sim.state, 'hx-1-shell') / 1e5).toFixed(1)}bar ` +
+          `SG_P=${(nodePressure(sim.state, 'sg-1') / 1e5).toFixed(1)}bar ` +
           `SG_L=${sgLevels(sim).map(l => l.toFixed(1)).join('/')}m ` +
           `pzr=${(nodePressure(sim.state, 'pzr-1') / 1e5).toFixed(1)}bar ` +
           `afw_v=${sim.state.components.pumps.get('afw-td-1')!.effectiveSpeed.toFixed(2)} ` +

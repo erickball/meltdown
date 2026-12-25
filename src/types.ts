@@ -15,6 +15,14 @@ export interface Point {
 // Import GasComposition type for NCG support
 import type { GasComposition } from './simulation/gas-properties';
 
+/** Water up to `liquid`, froth on to `froth`, the steam space above, as
+ *  fractions of the height; and the share of each that is steam and gas
+ *  (left out: clear water, the fluid's own mean, clear steam). */
+export interface PhaseLayers {
+  liquid: number; froth: number;
+  liquidVoid?: number; frothVoid?: number; spaceVoid?: number;
+}
+
 export interface Fluid {
   temperature: number;  // Kelvin
   pressure: number;     // Pascals
@@ -51,7 +59,7 @@ export interface Fluid {
    * drawings show; liquidLevelFraction is the collapsed level readouts give.
    * Written by syncSimulationToVisuals.
    */
-  phaseLayers?: { liquid: number; froth: number };
+  phaseLayers?: PhaseLayers;
   /**
    * Steam partial pressure (Pa) - the pressure the steam tables are to be
    * evaluated at for this fluid.
@@ -94,6 +102,7 @@ export type ComponentType =
   | 'switchyard'
   | 'building'
   | 'crossVessel'
+  | 'separator'
   | 'pool'
   | 'warehouse'
   // Electrical distribution (only built/used when PlantState.electrical is on)
@@ -1006,6 +1015,21 @@ export interface BuildingComponent extends ComponentBase {
   initialNcg?: { [species: string]: number };
 }
 
+/** A bank of swirl separator barrels: see separator-geometry.ts. */
+export interface SeparatorComponent extends ComponentBase {
+  type: 'separator';
+  units: number;
+  barrelDiameter: number;     // m, inside one barrel
+  height: number;             // m, barrel length
+  vaneAngle: number;          // degrees from the axis
+  lossCoefficient: number;
+  skimmerFraction: number;    // 0-1 of the cross-section, at the wall
+  width: number;              // m, the bank as drawn (separatorBankWidth)
+  fillLevel: number;          // 0-1
+  pressureRating: number;     // bar, across a barrel's wall
+  initialNcg?: { [species: string]: number };
+}
+
 // Cross-vessel pipe - a structural extension of a vessel that allows a hot pipe to pass through
 // The cross-vessel is a protrusion of the parent vessel's pressure boundary, containing an
 // internal hot leg pipe. The space between the inner pipe and outer wall is continuous with
@@ -1264,6 +1288,7 @@ export type PlantComponent =
   | SwitchyardComponent
   | BuildingComponent
   | CrossVesselComponent
+  | SeparatorComponent
   | PoolComponent
   | WarehouseComponent
   | BusComponent

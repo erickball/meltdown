@@ -28,7 +28,7 @@ import { crossVesselJoint } from '../src/render/grid-geometry';
 import { ConstructionManager } from '../src/construction/construction-manager';
 import { emptyGasComposition } from '../src/simulation/gas-properties';
 import { terrainHeightAt } from '../src/simulation/terrain';
-import { buildScene3D, sceneSignature, connectionKey, perpendiculars } from '../src/render/scene3d/scene-model';
+import { buildScene3D, sceneSignature, connectionKey, perpendiculars, sharesWall } from '../src/render/scene3d/scene-model';
 import { buildingFloorUnder, foundationsFor } from '../src/render/scene3d/foundations';
 import { fluidMixture, partColors } from '../src/render/scene3d/scene-colors';
 import type { DuctPart, DuctSection, Part3D, Vec3, Scene3DModel } from '../src/render/scene3d/types';
@@ -316,7 +316,8 @@ function checkPlant(name: string, rel: string, withSim: boolean, edit?: (plant: 
   const noTube: string[] = [];
   const offSurface: string[] = [];
   for (const conn of routed) {
-    if (ducted.has(conn)) continue;
+    // (nor is a way through the wall two buildings share a pipe)
+    if (ducted.has(conn) || sharesWall(plant.components.get(conn.fromComponentId)!, plant.components.get(conn.toComponentId)!)) continue;
     const key = connectionKey(conn);
     const tube = tubes.get(key);
     if (!tube || tube.shape !== 'tube') {
@@ -370,7 +371,7 @@ function checkPlant(name: string, rel: string, withSim: boolean, edit?: (plant: 
     return own.length > 0 && !own.some(p => p.cutaway);
   });
   check(`every component something stands inside is cut away (${containers.size})`, closedContainers.length === 0, closedContainers.join(', '));
-  const CUT_TYPES = new Set(['building', 'vessel', 'reactorVessel', 'tank', 'heatExchanger', 'condenser', 'coreBarrel', 'crossVessel', 'turbine-generator', 'warehouse']);
+  const CUT_TYPES = new Set(['building', 'vessel', 'reactorVessel', 'tank', 'heatExchanger', 'condenser', 'coreBarrel', 'separator', 'crossVessel', 'turbine-generator', 'warehouse']);
   const wrongCut = model.parts.filter(p => p.cutaway && p.componentId && !CUT_TYPES.has(plant.components.get(p.componentId)!.type))
     .map(p => `${p.id} (${plant.components.get(p.componentId!)!.type})`);
   check('only shells are cut (no pipe, pump, valve, pool or electrical part)', wrongCut.length === 0, wrongCut.slice(0, 5).join(', '));
@@ -656,7 +657,7 @@ for (const shape of ['cylinder', 'rectangle'] as const) {
   check('each room shows its own node\'s level', [1, 2, 3].every(k => {
     const l = nodeLiquidLevelFraction(sim.flowNodes.get(`bui-1-r${k}`)!);
     const shown = colours.get(`bui-1:shell-r${k}`)!.liquid?.fraction;
-    return l > 0 && l < 1 ? shown === l : shown === undefined;
+    return l > 0 && l < 1 ? Math.abs(shown! - l) < 1e-9 : shown === undefined;
   }) && colours.get('bui-1:shell-r1')!.liquid!.fraction > colours.get('bui-1:shell-r3')!.liquid!.fraction + 0.05
     && colours.get('bui-1:shell-r2')!.liquid === undefined,
     [1, 2, 3].map(k => `${nodeLiquidLevelFraction(sim.flowNodes.get(`bui-1-r${k}`)!)}/${colours.get(`bui-1:shell-r${k}`)!.liquid?.fraction}`).join(' '));
@@ -837,17 +838,22 @@ for (const f of fs.readdirSync(path.join(HERE, '../src/presets')).filter(f => f.
   check('...and the barrel shows a level of its own', !!barrel.showsLevel && !barrel.levelAround);
   const rv = sim.flowNodes.get('rv-1')!;
   Object.assign(rv.fluid, { phase: 'two-phase', quality: 0.03, gasVolume: 0.5 * rv.volume });
-  const layers = (separation: number) => { rv.separation = separation; return nodePhaseLayers(rv); };
-  const collapsed = nodeLiquidLevelFraction(rv), still = layers(1), partly = layers(0.6), mixed = layers(0);
-  check('fully separated, liquid and two-phase level are both the collapsed level', Math.abs(still.liquid - collapsed) < 1e-9 && Math.abs(still.froth - collapsed) < 1e-9);
-  check(`partly, froth stands from below it to above it (${partly.liquid.toFixed(2)} < ${collapsed.toFixed(2)} < ${partly.froth.toFixed(2)})`,
-    partly.liquid < collapsed && partly.froth > collapsed && partly.froth < 1);
-  check('not at all, it is froth from bottom to top', mixed.liquid === 0 && Math.abs(mixed.froth - 1) < 1e-9);
-  layers(0.6);
+  // Steam let in `below` of the way up (kg/s), and out at the top
+  const layers = (steam: number, below = 0.2) => {
+    const H = rv.height!, end = (id: string, z: number, w: number) => ({ id, lo: z, hi: z + 0.02 * H, liquid: 0, steam: w, gas: 0 });
+    rv.phaseTraffic = { boiling: 0, ends: [end('in', below * H, steam), end('out', 0.98 * H, -steam)] };
+    return nodePhaseLayers(rv);
+  };
+  const collapsed = nodeLiquidLevelFraction(rv), still = layers(0), partly = layers(20), full = layers(1e4, 0);
+  check('with nothing passing, liquid and two-phase level are both the collapsed level', Math.abs(still.froth - collapsed) < 1e-9 && still.liquidVoid === 0);
+  check(`steam passing stands as froth from its inlet to above it (${partly.liquid.toFixed(2)} < ${collapsed.toFixed(2)} < ${partly.froth.toFixed(2)})`,
+    Math.abs(partly.liquid - 0.2) < 0.03 && partly.froth > collapsed && partly.froth < 1);
+  check('a great deal of it froths the whole height', Math.abs(full.froth - 1) < 1e-9);
+  layers(20);
   let c = partColors(model, plant, sim).get('rv-1:shell')!;
   check('the vessel shows liquid, specked froth on it, and clear steam above', c.liquid?.fraction === partly.liquid && c.froth?.from === partly.liquid
     && c.froth.to === partly.froth && c.froth.mix?.length === 2 && !c.mix);
-  layers(1);
+  layers(0);
   c = partColors(model, plant, sim).get('rv-1:shell')!;
   check('...and no froth once it has separated', !!c.liquid && !(c.froth && c.froth.to - c.froth.from > 1e-9));
 
