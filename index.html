@@ -337,11 +337,15 @@
         </details>
       </div>
       <div id="status-bar">
-        <span id="mouse-pos">X: 0, Y: 0</span>
-        <span id="sim-time" title="Simulated plant time: seconds, and the same time in decimal hours (the unit scenarios, level clocks and decay-heat curves are written in), followed by the number of solver steps taken to get here.">Time: 0.000 s (0 h), 0 steps</span>
-        <span id="wall-time" title="Wall-clock time this run has spent actually running, in seconds (m:ss past a minute) and in decimal hours. Paused time is not counted, and the clock restarts whenever the simulation is rebuilt - including on the way back from a construction visit, which keeps its simulated time but starts a fresh wall clock.">Wall: 0.0 s (0 h)</span>
-        <span id="sim-speed" title="Simulated seconds per real second, averaged over the last 2 seconds of wall time (a single frame's ratio jumps around too much to read). If the simulation cannot keep up, the speed it is trying to reach follows in brackets.">Speed: 1x</span>
-        <span id="perf-info">dt: 0ms</span>
+        <span id="mouse-pos" title="Position on the ground under the mouse pointer, in metres.">X: 0.0m, Y: 0.0m</span>
+        <span id="sim-time" title="Simulated plant time: seconds, and the same time in decimal hours (the unit scenarios, level clocks and decay-heat curves are written in).">Time: 0.000 s (0 h)</span>
+        <span id="sim-steps" title="Solver steps taken to get to this time.">0 steps</span>
+        <span id="wall-time" title="Wall-clock seconds this run has spent actually running. Paused time is not counted, and the clock restarts whenever the simulation is rebuilt - including on the way back from a construction visit, which keeps its simulated time but starts a fresh wall clock.">Wall: 0.0 s</span>
+        <span id="sim-speed" title="Simulated seconds per real second, averaged over the last 2 seconds of wall time. Red when the simulation cannot keep up with the speed it is trying to reach.">Speed: -</span>
+        <span id="sim-skipped"></span>
+        <span id="perf-dt" title="Simulated time covered by the solver's latest step.">dt: 0.00 ms</span>
+        <span id="perf-step" title="Real time the computer took to work out the latest solver step.">Step: 0.0 ms</span>
+        <span id="perf-limit" title="What is keeping the solver from taking a longer step.">Limit: none</span>
       </div>
       <div id="construction-cost-panel" style="display: none;">
         <div id="cost-header">

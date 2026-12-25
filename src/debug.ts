@@ -909,13 +909,14 @@ export function updateDebugPanel(
     resetSolverProfile();
   }
 
-  // Update perf info in status bar
-  const perfInfo = document.getElementById('perf-info');
-  if (perfInfo) {
-    perfInfo.textContent = `dt: ${(metrics.actualDt * 1000).toFixed(2)}ms (${metrics.dtLimitedBy}) | wall: ${metrics.lastStepWallTime.toFixed(1)}ms | RT: ${metrics.realTimeRatio.toFixed(2)}x`;
-    perfInfo.style.color = metrics.realTimeRatio < 0.5 ? '#f55' :
-                          metrics.realTimeRatio < 0.95 ? '#fa0' : '#aaa';
-  }
+  // Solver readouts in the status bar, one fixed slot each
+  const setText = (id: string, text: string): void => {
+    const el = document.getElementById(id);
+    if (el) el.textContent = text;
+  };
+  setText('perf-dt', `dt: ${(metrics.actualDt * 1000).toFixed(2)} ms`);
+  setText('perf-step', `Step: ${metrics.lastStepWallTime.toFixed(1)} ms`);
+  setText('perf-limit', `Limit: ${metrics.dtLimitedBy}`);
 }
 
 /**

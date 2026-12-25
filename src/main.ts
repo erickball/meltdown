@@ -428,20 +428,22 @@ function init() {
   // wherever simulated time moves - a frame, a manual step, or a seek.
   gameLoop.onSimAdvance = (simTime: number) => buildQueue.tick(simTime);
 
+  // The status-bar speed readout refreshes at most this often while running
+  const SPEED_READOUT_INTERVAL_MS = 500;
+  let lastSpeedReadoutMs = -Infinity;
+
   gameLoop.onStateUpdate = (state: SimulationState, metrics: SolverMetrics) => {
     // Career-mode bookkeeping (revenue, objectives, random events)
     gameMode?.onSimUpdate(state);
     // A wave that has closed over something the player built takes it
     checkWaveCasualties(state);
-    // Update time display
-    const timeDisplay = document.getElementById('sim-time');
-    if (timeDisplay) {
-      timeDisplay.textContent = `Time: ${formatClock(state.time)}, ${metrics.totalSteps} steps`;
-    }
+    updateSimTimeDisplay(state.time, metrics.totalSteps);
 
     // Wall clock and achieved speed
     updateWallTimeDisplay();
-    updateAchievedSpeedDisplay();
+    if (performance.now() - lastSpeedReadoutMs >= SPEED_READOUT_INTERVAL_MS) {
+      updateAchievedSpeedDisplay();
+    }
 
     // Keep the toolbar speed readout in sync: auto-slowdown and its silent
     // recovery ramp change the effective speed without any user input
@@ -469,9 +471,6 @@ function init() {
 
       // Core damage / radiological release banner
       updateCoreDamageIndicator(state);
-
-      // Persistent performance bubble: solver slower than the requested speed
-      updateSlowSimBubble(metrics, gameLoop.getTargetSimSpeed());
 
       // Update component detail panel if something is selected
       if (selectedComponentId) {
@@ -962,71 +961,59 @@ function init() {
     return `${seconds.toFixed(decimals)} s (${formatGaugeValue(seconds / 3600)} h)`;
   }
 
-  /** Wall clock, compact: 12.3 s below a minute, then 3:05, then 1:02:33. */
-  function formatWallTime(seconds: number): string {
-    if (seconds < 60) return `${seconds.toFixed(1)} s`;
-    const h = Math.floor(seconds / 3600);
-    const m = Math.floor((seconds % 3600) / 60);
-    const s = Math.floor(seconds % 60);
-    const mm = String(m).padStart(2, '0');
-    const ss = String(s).padStart(2, '0');
-    return h > 0 ? `${h}:${mm}:${ss}` : `${m}:${ss}`;
+  function updateSimTimeDisplay(simTime: number, steps: number): void {
+    const timeEl = document.getElementById('sim-time');
+    if (timeEl) timeEl.textContent = `Time: ${formatClock(simTime)}`;
+    const stepsEl = document.getElementById('sim-steps');
+    if (stepsEl) stepsEl.textContent = `${steps} steps`;
   }
 
   function updateWallTimeDisplay(): void {
     const el = document.getElementById('wall-time');
-    if (!el) return;
-    const wall = gameLoop.getRunningWallTime();
-    el.textContent = `Wall: ${formatWallTime(wall)} (${formatGaugeValue(wall / 3600)} h)`;
+    if (el) el.textContent = `Wall: ${gameLoop.getRunningWallTime().toFixed(1)} s`;
   }
 
   /**
-   * Status-bar speed: what the simulation is ACHIEVING, with the speed it is
-   * trying to reach in brackets whenever it cannot keep up. The achieved
-   * figure is averaged over a couple of seconds of wall time by the game loop
-   * - a single frame's ratio swings too wildly to read.
+   * Status-bar speed: what the simulation is ACHIEVING, averaged over a couple
+   * of seconds of wall time by the game loop. The per-frame caller also holds
+   * it to one update per SPEED_READOUT_INTERVAL_MS so the digits can be read;
+   * a rewind, a rebuild or a slow-mode toggle refreshes it at once. It turns
+   * red when the plant cannot keep up, and the tooltip says with what.
    */
   const SIM_SPEED_TITLE = document.getElementById('sim-speed')?.title ?? '';
   function updateAchievedSpeedDisplay(): void {
-    const el = document.getElementById('sim-speed');
-    if (!el) return;
-    const commanded = gameLoop.getSimSpeed();
-    const target = gameLoop.getTargetSimSpeed();
-    const achieved = gameLoop.getAchievedSpeed();
-
-    if (achieved === null) {
-      // Nothing has run yet, so there is no achieved speed to report. Show the
-      // request rather than inventing a measurement.
-      el.textContent = `Speed: ${formatRequestedSpeed(commanded)}x`;
-      el.style.color = '#aaa';
-      return;
-    }
-
-    // 10% slack, the same the loop's own falling-behind test uses, so ordinary
-    // frame jitter on a plant that IS keeping up does not flicker the readout.
-    const lagging = achieved < commanded * 0.9;
-    let text = `Speed: ${formatAchievedSpeed(achieved)}x`;
-    if (lagging) text += ` [${formatRequestedSpeed(commanded)}x]`;
-    // Auto-slowdown holding the speed below what the user asked for is a
-    // deliberate choice, not lag, so it gets its own words.
-    if (commanded < target - 0.001) {
-      text += ` (auto-slow from ${formatRequestedSpeed(target)}x)`;
-    }
-    // Slow mode: say how much plant time the jumps have skipped, and why the
-    // last window did not jump (the drift was not smooth enough, an event...)
+    lastSpeedReadoutMs = performance.now();
     const slow = gameLoop.getSlowModeStatus();
-    if (slow) {
-      text += ` · slow mode: ${formatGaugeValue(slow.jumpedSeconds / 3600)} h skipped`;
-      el.title = slow.lastHold
-        ? `Slow mode is integrating normally: ${slow.lastHold}`
-        : slow.last
-          ? `Slow mode: last jump skipped ${slow.last.jump.toFixed(0)} s (limited by ${slow.last.limitedBy}); ${slow.jumps} jumps so far`
-          : 'Slow mode: measuring the plant drift';
-    } else {
-      el.title = SIM_SPEED_TITLE;
+
+    const el = document.getElementById('sim-speed');
+    if (el) {
+      const commanded = gameLoop.getSimSpeed();
+      const target = gameLoop.getTargetSimSpeed();
+      const achieved = gameLoop.getAchievedSpeed();
+      // Nothing has run yet: no measurement, so no number
+      el.textContent = achieved === null ? 'Speed: -' : `Speed: ${formatAchievedSpeed(achieved)}x`;
+      // 10% slack, the same the loop's own falling-behind test uses, so ordinary
+      // frame jitter on a plant that IS keeping up does not flicker the readout.
+      const lagging = achieved !== null && achieved < commanded * 0.9;
+      el.style.color = lagging && !slow ? '#ff4444' : '#aaa';
+      el.title = `${SIM_SPEED_TITLE}\n\nTrying for ${formatRequestedSpeed(commanded)}x` +
+        (commanded < target - 0.001
+          ? ` (auto-slowdown is holding it below the requested ${formatRequestedSpeed(target)}x).`
+          : '.');
     }
-    el.textContent = text;
-    el.style.color = lagging && !slow ? '#ff4444' : '#aaa';
+
+    // Slow mode: how much plant time the jumps have skipped, and in the tooltip
+    // why the last window did not jump (the drift was not smooth, an event...)
+    const skippedEl = document.getElementById('sim-skipped');
+    if (skippedEl) {
+      skippedEl.textContent = slow ? `Skipped: ${formatGaugeValue(slow.jumpedSeconds / 3600)} h` : '';
+      skippedEl.title = !slow ? ''
+        : slow.lastHold
+          ? `Slow mode is integrating normally: ${slow.lastHold}`
+          : slow.last
+            ? `Slow mode: last jump skipped ${slow.last.jump.toFixed(0)} s (limited by ${slow.last.limitedBy}); ${slow.jumps} jumps so far`
+            : 'Slow mode: measuring the plant drift';
+    }
   }
 
   function updateSpeedDisplay() {
@@ -1098,10 +1085,7 @@ function init() {
     plantCanvas.setSimState(state);
 
     // Update time display - use step number from history, not solver
-    const timeDisplay = document.getElementById('sim-time');
-    if (timeDisplay) {
-      timeDisplay.textContent = `Time: ${formatClock(state.time)}, ${historyInfo.currentStepNumber} steps`;
-    }
+    updateSimTimeDisplay(state.time, historyInfo.currentStepNumber);
     updateWallTimeDisplay();
     updateAchievedSpeedDisplay();
 
@@ -6718,99 +6702,6 @@ function showNotification(message: string, type: 'info' | 'warning' | 'error' = 
   // events the player must not miss (bursts hold for 30 s unless dismissed)
   const duration = durationMs ?? (type === 'error' ? 5000 : type === 'warning' ? 4000 : 3000);
   setTimeout(remove, duration);
-}
-
-// ============================================================================
-// Persistent "running slower than requested" bubble
-// ============================================================================
-// One bubble that appears while the solver can't keep up with the REQUESTED
-// sim speed (which may still be faster than real time - e.g. 1.6x when the
-// player asked for 2x), updates its readout in place, and disappears on
-// recovery. Unlike showNotification pop-ups it never stacks or re-fires.
-// Dismissing it hides it until the next distinct slowdown episode.
-let slowSimBubble: HTMLDivElement | null = null;
-let slowSimBubbleText: HTMLSpanElement | null = null;
-let slowSimBubbleDismissed = false;
-let slowSimLastBehindMs = -Infinity;
-
-function updateSlowSimBubble(metrics: SolverMetrics, targetSpeed: number): void {
-  // isFallingBehind is a per-frame verdict that can flicker under marginal
-  // load; hold the bubble for 2 s past the last "behind" frame so it doesn't
-  // blink (UI smoothing only - the metric itself is untouched).
-  const nowMs = performance.now();
-  if (metrics.isFallingBehind) slowSimLastBehindMs = nowMs;
-  if (nowMs - slowSimLastBehindMs > 2000) {
-    slowSimBubbleDismissed = false;
-    if (slowSimBubble) {
-      slowSimBubble.remove();
-      slowSimBubble = null;
-      slowSimBubbleText = null;
-    }
-    return;
-  }
-  if (slowSimBubbleDismissed) return;
-
-  if (!slowSimBubble) {
-    slowSimBubble = document.createElement('div');
-    slowSimBubble.className = 'sim-notification';
-    slowSimBubble.title = 'The physics solver cannot keep up with the requested '
-      + 'simulation speed on this machine. Nothing is wrong with the simulation - '
-      + 'sim time just advances more slowly than the speed setting asks for. '
-      + 'Lower the sim speed setting to make the readout honest, or ignore this.';
-    slowSimBubble.style.cssText = `
-      position: fixed;
-      top: 20px;
-      left: 50%;
-      transform: translateX(-50%);
-      padding: 8px 18px;
-      border-radius: 6px;
-      font-family: monospace;
-      font-size: 13px;
-      z-index: 1999;
-      box-shadow: 0 4px 12px rgba(0, 0, 0, 0.4);
-      max-width: 80%;
-      text-align: center;
-      display: flex;
-      align-items: center;
-      gap: 12px;
-      background: #1a3a5a;
-      border: 1px solid #4488aa;
-      color: #d0e8ff;
-      opacity: 0.9;
-    `;
-
-    slowSimBubbleText = document.createElement('span');
-    slowSimBubbleText.style.flex = '1';
-    slowSimBubble.appendChild(slowSimBubbleText);
-
-    const closeBtn = document.createElement('button');
-    closeBtn.textContent = '×';
-    closeBtn.title = 'Dismiss until the next slowdown';
-    closeBtn.style.cssText = `
-      background: transparent;
-      border: none;
-      color: inherit;
-      font-size: 18px;
-      line-height: 1;
-      cursor: pointer;
-      padding: 0 2px;
-      opacity: 0.7;
-    `;
-    closeBtn.addEventListener('click', () => {
-      slowSimBubbleDismissed = true;
-      slowSimBubble?.remove();
-      slowSimBubble = null;
-      slowSimBubbleText = null;
-    });
-    slowSimBubble.appendChild(closeBtn);
-    document.body.appendChild(slowSimBubble);
-  }
-
-  const fmt = (x: number) => x >= 10 ? x.toFixed(0) : x >= 1 ? x.toFixed(1) : x.toFixed(2);
-  if (slowSimBubbleText && metrics.isFallingBehind) {
-    slowSimBubbleText.textContent =
-      `Simulation running at ${fmt(metrics.realTimeRatio)}x (requested ${fmt(targetSpeed)}x)`;
-  }
 }
 
 // Show a dialog asking if user wants to place component inside a container
