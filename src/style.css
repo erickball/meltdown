@@ -94,6 +94,15 @@ body {
   overflow-x: hidden;
 }
 
+/* Status text of unpredictable length. The toolbar is as wide as its widest
+   content, so this asks for no width of its own and then fills whatever the
+   controls settled on: long messages wrap instead of widening the toolbar. */
+#toolbar .toolbar-status {
+  width: 0;
+  min-width: 100%;
+  overflow-wrap: break-word;
+}
+
 #toolbar::-webkit-scrollbar {
   width: 6px;
 }
