@@ -34,6 +34,7 @@ import { fluidMixture, partColors } from '../src/render/scene3d/scene-colors';
 import type { CylinderPart, DuctPart, DuctSection, Part3D, Vec3, Scene3DModel } from '../src/render/scene3d/types';
 import { tubeGeometry } from '../src/render/scene3d/pipework';
 import { controllerScreens, loopReadings } from '../src/render/scene3d/controller-display';
+import { gauges3D, heatColor } from '../src/render/scene3d/gauges';
 import { ReadoutPlaces } from '../src/render/scene3d/readouts';
 import { easeJogs } from '../src/render/scene3d/pipe-jogs';
 import { shaftSpeeds } from '../src/render/scene3d/shaft-speed';
@@ -1088,10 +1089,20 @@ for (const f of fs.readdirSync(path.join(HERE, '../src/presets')).filter(f => f.
     });
     check(`${f}: every flow path in sight has a place for its arrow`, lost.length === 0, lost.map(c => c.id).join(', '));
     check(`${f}: the core's power has a place`, !!places.extents.get(sim.neutronics.coreId!), String(sim.neutronics.coreId));
+    const gauges = gauges3D(plant, sim, places);
+    const feet = new Map(gauges.map(g => [`${g.foot.x},${g.foot.y},${g.foot.z},${g.place}`, g]));
+    check(`${f}: every gauge on a vessel stands over it`, gauges.every(g => {
+      const e = places.extents.get(g.on)!;
+      return plant.components.get(g.on)!.type !== 'tank' || (g.foot.x > e.min.x - 1e-9 && g.foot.x < e.max.x + 1e-9);
+    }));
+    check(`${f}: every gauge has a place of its own and a size`, gauges.length > 10 && feet.size === gauges.length
+      && gauges.every(g => g.dial > 0.3 && g.dial < 3 && [g.foot.x, g.foot.y, g.foot.z].every(Number.isFinite)), `${feet.size} places, ${gauges.length} gauges`);
     const sig = sceneSignature(plant), b = plant.components.get(walls[0].componentId!)!;
     b.label = 'Renamed';
     check(`${f}: renaming a building redraws it`, sceneSignature(plant) !== sig);
   }
+  check('a gauge\'s temperature goes from blue, cold, to red at the melting point', heatColor(250, 1700) === 'rgb(90,165,255)'
+    && heatColor(1700, 1700) === 'rgb(255,55,40)' && heatColor(2500, 1700) === heatColor(1700, 1700) && heatColor((1700 + 273.15) / 2, 1700) === 'rgb(250,230,70)');
   const plant = loadPlant('../src/presets/xe100.json'), sim = createSimulationFromPlant(plant), ctl = sim.components.controllers.get('ctl-fw-1')!;
   check('a setpoint made of boiler readings is unknown before the first scan', loopReadings(sim, ctl).setpoint === null);
   ctl.lastScanTime = 0; ctl.lastError = 2;

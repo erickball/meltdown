@@ -5486,7 +5486,7 @@ export function gaugeNodesByComponent(simState: SimulationState, plantState: Pla
  *  - core barrels / contained regions with no own rating: inherit the parent
  * Returns undefined when nothing has a rating (gauge falls back to abs scale).
  */
-function resolveDesignPressureBar(
+export function resolveDesignPressureBar(
   component: PlantComponent,
   nodeId: string,
   plantState: PlantState
@@ -5640,35 +5640,7 @@ export function renderPressureGauge(
       gaugePos = { x: gaugeX, y: topY - stemLengthPx };
     }
 
-    // Gauge parameters - scale with perspective
-    const baseGaugeRadius = 20;
-    const gaugeRadius = baseGaugeRadius * gaugeScale;
-    const maxPressure = 220e5; // 220 bar in Pa
-
-    // node.fluid.pressure is already TOTAL pressure (steam + NCG) from constraint operator
-    // No need to add NCG again - it was added in FluidStateConstraintOperator
-    const totalPressure = node.fluid.pressure;
-    const pressureBar = totalPressure / 1e5; // Convert to bar
-
-    // Calculate the angle for the current pressure (arc goes from -135° to +135°, i.e., 270° total)
-    const startAngle = -Math.PI * 0.75; // -135°
-    const totalArcAngle = Math.PI * 1.5; // 270°
-
-    // Fill fraction: gauge full scale is 4/3 of the component's DESIGN pressure,
-    // so design pressure reads at 3/4 full and the final quarter (design -> 4/3
-    // design) is a redline over-pressure zone. Without a rating, fall back to the
-    // old absolute 0-220 bar scale.
-    // The rating is GAUGE; the dial reads absolute, so the design point on it
-    // is the rating plus whatever is pressing on the outside
-    const ratingBar = resolveDesignPressureBar(component, nodeId, plantState);
-    const designBar = (ratingBar && ratingBar > 0)
-      ? designPressureAbsBar(node, ratingBar, simState)
-      : undefined;
-    const REDLINE_START = 0.75; // fraction of the arc where design pressure sits
-    const pressureFraction = (designBar && designBar > 0)
-      ? Math.min(1, Math.max(0, (pressureBar / designBar) * REDLINE_START))
-      : Math.min(1, Math.max(0, totalPressure / maxPressure));
-    const currentAngle = startAngle + pressureFraction * totalArcAngle;
+    const gaugeRadius = DIAL_RADIUS * gaugeScale;
 
     // Draw stem from top of component to gauge
     ctx.save();
@@ -5680,112 +5652,152 @@ export function renderPressureGauge(
     ctx.stroke();
     ctx.restore();
 
-    // Draw the gauge
-    ctx.save();
-    ctx.translate(gaugePos.x, gaugePos.y);
+    drawPressureDial(ctx, simState, plantState, component, node, gaugePos.x, gaugePos.y, gaugeScale);
+  }
+}
 
-    // Draw gauge background
+/** A pressure dial's radius at scale 1 (px). */
+export const DIAL_RADIUS = 20;
+
+/** The dial itself, centred on a point: a node's pressure against its component's design pressure. */
+export function drawPressureDial(
+  ctx: CanvasRenderingContext2D, simState: SimulationState, plantState: PlantState,
+  component: PlantComponent, node: FlowNode, x: number, y: number, gaugeScale: number
+): void {
+  // Gauge parameters - scale with perspective
+  const gaugeRadius = DIAL_RADIUS * gaugeScale;
+  const maxPressure = 220e5; // 220 bar in Pa
+
+  // node.fluid.pressure is already TOTAL pressure (steam + NCG) from constraint operator
+  // No need to add NCG again - it was added in FluidStateConstraintOperator
+  const totalPressure = node.fluid.pressure;
+  const pressureBar = totalPressure / 1e5; // Convert to bar
+
+  // Calculate the angle for the current pressure (arc goes from -135° to +135°, i.e., 270° total)
+  const startAngle = -Math.PI * 0.75; // -135°
+  const totalArcAngle = Math.PI * 1.5; // 270°
+
+  // Fill fraction: gauge full scale is 4/3 of the component's DESIGN pressure,
+  // so design pressure reads at 3/4 full and the final quarter (design -> 4/3
+  // design) is a redline over-pressure zone. Without a rating, fall back to the
+  // old absolute 0-220 bar scale.
+  // The rating is GAUGE; the dial reads absolute, so the design point on it
+  // is the rating plus whatever is pressing on the outside
+  const ratingBar = resolveDesignPressureBar(component, node.id, plantState);
+  const designBar = (ratingBar && ratingBar > 0)
+    ? designPressureAbsBar(node, ratingBar, simState)
+    : undefined;
+  const REDLINE_START = 0.75; // fraction of the arc where design pressure sits
+  const pressureFraction = (designBar && designBar > 0)
+    ? Math.min(1, Math.max(0, (pressureBar / designBar) * REDLINE_START))
+    : Math.min(1, Math.max(0, totalPressure / maxPressure));
+  const currentAngle = startAngle + pressureFraction * totalArcAngle;
+
+  // Draw the gauge
+  ctx.save();
+  ctx.translate(x, y);
+
+  // Draw gauge background
+  ctx.beginPath();
+  ctx.arc(0, 0, gaugeRadius, 0, Math.PI * 2);
+  ctx.fillStyle = 'rgba(20, 22, 28, 0.95)';
+  ctx.fill();
+  ctx.strokeStyle = '#555';
+  ctx.lineWidth = 1.5 * gaugeScale;
+  ctx.stroke();
+
+  // Draw background arc. When the component has a design rating, the normal
+  // band (0 .. design = 0..3/4 of the arc) is dark gray and the last quarter
+  // (design .. 4/3 design) is a dark-red REDLINE zone.
+  const arcWidth = 4 * gaugeScale;
+  const arcRadius = gaugeRadius - arcWidth / 2 - 1;
+  if (designBar && designBar > 0) {
+    const redlineAngle = startAngle + REDLINE_START * totalArcAngle;
+    // Normal band
+    ctx.beginPath();
+    ctx.arc(0, 0, arcRadius, startAngle, redlineAngle);
+    ctx.strokeStyle = '#333';
+    ctx.lineWidth = arcWidth;
+    ctx.lineCap = 'butt';
+    ctx.stroke();
+    // Redline band (dark red)
+    ctx.beginPath();
+    ctx.arc(0, 0, arcRadius, redlineAngle, startAngle + totalArcAngle);
+    ctx.strokeStyle = '#5a1414';
+    ctx.lineWidth = arcWidth;
+    ctx.lineCap = 'butt';
+    ctx.stroke();
+  } else {
+    ctx.beginPath();
+    ctx.arc(0, 0, arcRadius, startAngle, startAngle + totalArcAngle);
+    ctx.strokeStyle = '#333';
+    ctx.lineWidth = arcWidth;
+    ctx.lineCap = 'round';
+    ctx.stroke();
+  }
+
+  // Draw colored arc up to current pressure
+  // Color transitions based on typical reactor pressure ranges:
+  // Red (<1 bar) - vacuum/loss of pressure
+  // Green (1-40 bar) - normal low pressure range
+  // Yellow (40-80 bar) - BWR/secondary pressures
+  // White (80-160 bar) - normal PWR primary range
+  // Orange (160+ bar) - high pressure
+  if (pressureFraction > 0) {
+    // Determine color based on pressure
+    let arcColor: string;
+    if (pressureBar < 1) {
+      arcColor = '#c44'; // Red - vacuum/low
+    } else if (pressureBar < 40) {
+      arcColor = '#4c4'; // Green - normal low
+    } else if (pressureBar < 80) {
+      arcColor = '#cc4'; // Yellow - BWR/secondary
+    } else if (pressureBar < 160) {
+      arcColor = '#ddd'; // White - normal PWR primary
+    } else {
+      arcColor = '#c84'; // Orange - high
+    }
+
+    ctx.beginPath();
+    ctx.arc(0, 0, arcRadius, startAngle, currentAngle);
+    ctx.strokeStyle = arcColor;
+    ctx.lineWidth = arcWidth;
+    ctx.lineCap = 'butt';
+    ctx.stroke();
+  }
+
+  // Over design pressure: flash the gauge ring red so the redline can't be
+  // missed even when zoomed out
+  if (designBar && designBar > 0 && pressureBar > designBar) {
+    const pulse = 0.45 + 0.55 * Math.abs(Math.sin(Date.now() / 180));
     ctx.beginPath();
     ctx.arc(0, 0, gaugeRadius, 0, Math.PI * 2);
-    ctx.fillStyle = 'rgba(20, 22, 28, 0.95)';
-    ctx.fill();
-    ctx.strokeStyle = '#555';
-    ctx.lineWidth = 1.5 * gaugeScale;
+    ctx.strokeStyle = `rgba(255, 60, 40, ${pulse.toFixed(3)})`;
+    ctx.lineWidth = 3 * gaugeScale;
     ctx.stroke();
-
-    // Draw background arc. When the component has a design rating, the normal
-    // band (0 .. design = 0..3/4 of the arc) is dark gray and the last quarter
-    // (design .. 4/3 design) is a dark-red REDLINE zone.
-    const arcWidth = 4 * gaugeScale;
-    const arcRadius = gaugeRadius - arcWidth / 2 - 1;
-    if (designBar && designBar > 0) {
-      const redlineAngle = startAngle + REDLINE_START * totalArcAngle;
-      // Normal band
-      ctx.beginPath();
-      ctx.arc(0, 0, arcRadius, startAngle, redlineAngle);
-      ctx.strokeStyle = '#333';
-      ctx.lineWidth = arcWidth;
-      ctx.lineCap = 'butt';
-      ctx.stroke();
-      // Redline band (dark red)
-      ctx.beginPath();
-      ctx.arc(0, 0, arcRadius, redlineAngle, startAngle + totalArcAngle);
-      ctx.strokeStyle = '#5a1414';
-      ctx.lineWidth = arcWidth;
-      ctx.lineCap = 'butt';
-      ctx.stroke();
-    } else {
-      ctx.beginPath();
-      ctx.arc(0, 0, arcRadius, startAngle, startAngle + totalArcAngle);
-      ctx.strokeStyle = '#333';
-      ctx.lineWidth = arcWidth;
-      ctx.lineCap = 'round';
-      ctx.stroke();
-    }
-
-    // Draw colored arc up to current pressure
-    // Color transitions based on typical reactor pressure ranges:
-    // Red (<1 bar) - vacuum/loss of pressure
-    // Green (1-40 bar) - normal low pressure range
-    // Yellow (40-80 bar) - BWR/secondary pressures
-    // White (80-160 bar) - normal PWR primary range
-    // Orange (160+ bar) - high pressure
-    if (pressureFraction > 0) {
-      // Determine color based on pressure
-      let arcColor: string;
-      if (pressureBar < 1) {
-        arcColor = '#c44'; // Red - vacuum/low
-      } else if (pressureBar < 40) {
-        arcColor = '#4c4'; // Green - normal low
-      } else if (pressureBar < 80) {
-        arcColor = '#cc4'; // Yellow - BWR/secondary
-      } else if (pressureBar < 160) {
-        arcColor = '#ddd'; // White - normal PWR primary
-      } else {
-        arcColor = '#c84'; // Orange - high
-      }
-
-      ctx.beginPath();
-      ctx.arc(0, 0, arcRadius, startAngle, currentAngle);
-      ctx.strokeStyle = arcColor;
-      ctx.lineWidth = arcWidth;
-      ctx.lineCap = 'butt';
-      ctx.stroke();
-    }
-
-    // Over design pressure: flash the gauge ring red so the redline can't be
-    // missed even when zoomed out
-    if (designBar && designBar > 0 && pressureBar > designBar) {
-      const pulse = 0.45 + 0.55 * Math.abs(Math.sin(Date.now() / 180));
-      ctx.beginPath();
-      ctx.arc(0, 0, gaugeRadius, 0, Math.PI * 2);
-      ctx.strokeStyle = `rgba(255, 60, 40, ${pulse.toFixed(3)})`;
-      ctx.lineWidth = 3 * gaugeScale;
-      ctx.stroke();
-    }
-
-    // Draw pressure value in center, to three significant figures
-    // Scale font size with gauge, no minimum so it scales to zero at extreme distances
-    const valueFontSize = 12 * gaugeScale;
-    ctx.font = `bold ${valueFontSize}px monospace`;
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    // Draw text outline for crispness
-    ctx.strokeStyle = 'rgba(20, 22, 28, 0.8)';
-    ctx.lineWidth = 2 * gaugeScale;
-    const pressureText = formatGaugeValue(pressureBar);
-    ctx.strokeText(pressureText, 0, -1 * gaugeScale);
-    ctx.fillStyle = '#fff';
-    ctx.fillText(pressureText, 0, -1 * gaugeScale);
-
-    // Draw "bar" unit below the value
-    const unitFontSize = 7 * gaugeScale;
-    ctx.font = `${unitFontSize}px monospace`;
-    ctx.fillStyle = '#999';
-    ctx.fillText('bar', 0, 7 * gaugeScale);
-
-    ctx.restore();
   }
+
+  // Draw pressure value in center, to three significant figures
+  // Scale font size with gauge, no minimum so it scales to zero at extreme distances
+  const valueFontSize = 12 * gaugeScale;
+  ctx.font = `bold ${valueFontSize}px monospace`;
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  // Draw text outline for crispness
+  ctx.strokeStyle = 'rgba(20, 22, 28, 0.8)';
+  ctx.lineWidth = 2 * gaugeScale;
+  const pressureText = formatGaugeValue(pressureBar);
+  ctx.strokeText(pressureText, 0, -1 * gaugeScale);
+  ctx.fillStyle = '#fff';
+  ctx.fillText(pressureText, 0, -1 * gaugeScale);
+
+  // Draw "bar" unit below the value
+  const unitFontSize = 7 * gaugeScale;
+  ctx.font = `${unitFontSize}px monospace`;
+  ctx.fillStyle = '#999';
+  ctx.fillText('bar', 0, 7 * gaugeScale);
+
+  ctx.restore();
 }
 
 // Only flow nodes at least this large get a thermometer (keeps pipes/valves uncluttered)

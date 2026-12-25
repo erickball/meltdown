@@ -110,6 +110,8 @@ import { BED_ATTR, Immersion, WaterClock, immersion, installImmersion, installPo
 import { installSheeting } from './sheeting';
 import { BreakSpray } from './spray';
 import { SignBoards } from './sign-boards';
+import { GaugePosts } from './gauge-posts';
+import type { Gauge3D } from './gauges';
 import type { ScreenContent } from './controller-display';
 import type { BreakMark3D } from './break-marks';
 import { SunShade, castOutdoorsOnly, installSunShade, roomsOf } from './sunshade';
@@ -1430,6 +1432,7 @@ export class View3D {
   private parts = new Map<string, PartRecord>();
   private pickables: THREE.Mesh[] = [];
   private signs: SignBoards | null = null;
+  private readonly gauges = new GaugePosts();
   /** Farthest across the plan any building's room reaches (m). */
   private widestRoom = 0;
   private model: Scene3DModel | null = null;
@@ -1582,7 +1585,7 @@ export class View3D {
     });
     this.scene.environmentIntensity = SKY_INTENSITY;
     this.scene.fog = new THREE.Fog(SKY_HORIZON, 100, 1000);
-    this.scene.add(this.modelGroup);
+    this.scene.add(this.modelGroup, this.gauges.group);
 
     this.controlsIdleState = (this.controls as unknown as { state: number }).state;
 
@@ -1646,6 +1649,7 @@ export class View3D {
     disposeObject(this.modelGroup);
     this.signs?.dispose();
     this.signs = signs;
+    this.gauges.clear();
     this.modelGroup = group;
     this.puddles.clear();   // (they went with the old group)
     this.parts = parts;
@@ -1742,6 +1746,11 @@ export class View3D {
   /** What the controllers' screens say (null: dark); asked for as often as they are written, of those near enough to read. */
   setScreens(content: (controllerId: string) => ScreenContent[] | null): void {
     this.signs?.writeScreens(p => this.project(p)?.perMetre ?? null, content);
+  }
+
+  /** The gauges standing on the plant (none: put away). */
+  setGauges(gauges: Gauge3D[]): void {
+    this.gauges.set(gauges, p => this.project(p)?.perMetre ?? null, (p, id) => this.surfaceUnder(p, id));
   }
 
   /**
@@ -1859,6 +1868,7 @@ export class View3D {
     this.sky.position.copy(this.camera.position);
     this.sky.scale.setScalar(this.camera.far * 0.9);
     this.updateCutaway();
+    this.gauges.face(this.camera);
     this.picture.render(this.scene, this.camera);
   }
 
@@ -2094,6 +2104,13 @@ export class View3D {
     return this.pointAlongRay(reach);
   }
 
+  /** The height at which a line straight down from a point meets a component; null if it misses it. */
+  private surfaceUnder(p: Vec3, componentId: string): number | null {
+    const own = this.pickables.filter(o => this.parts.get(o.userData.partId as string)?.part.componentId === componentId && !o.userData.cutFace);
+    this.raycaster.set(new THREE.Vector3(p.x, p.z + 0.05, -p.y), new THREE.Vector3(0, -1, 0));
+    return this.raycaster.intersectObjects(own, false)[0]?.point.y ?? null;
+  }
+
   /** The nearest drawn surface (or ground) along the raycaster's ray; null for nothing, or only what lies beyond `reach` (m; by default, beyond the whole plant). */
   private pointAlongRay(reach?: number): THREE.Vector3 | null {
     if (!this.model) return null;
@@ -2156,6 +2173,7 @@ export class View3D {
     this.dropKeys();
     this.controls.dispose();
     this.setBreaks([]);
+    this.gauges.dispose();
     this.signs?.dispose();
     this.clearHighlightLines();
     this.highlightLineMaterial.dispose();

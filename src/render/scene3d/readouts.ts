@@ -1,16 +1,17 @@
 /**
  * What the 3D view writes over its picture, on the 2D canvas in front of it:
- * the core's power, and, as the player asks for them, flow arrows, gauges and
- * names. The arrows, dials and thermometers are the 2.5D view's own
- * (components.ts); this only finds where in 3D each belongs. Drawn on the
- * glass, they show through whatever stands in front.
+ * the core's power, and, as the player asks for them, flow arrows and names.
+ * The arrows are the 2.5D view's own (components.ts); this only finds where in
+ * 3D each belongs. Drawn on the glass, they show through whatever stands in
+ * front. (Gauges do not: they are things in the scene, gauges.ts.)
  *
  * No three.js here: the camera comes in as `project`.
  */
-import type { Connection, PlantComponent, PlantState, Point, ViewState } from '../../types';
+import type { Connection, PlantComponent, PlantState, Point } from '../../types';
+import { radiantRingOf } from '../../types';
 import { getReactorPowerState, type SimulationState } from '../../simulation';
 import {
-  drawCorePowerLabel, drawFlowArrow, findPlantConnectionForFlowId, gaugeNodesByComponent, renderPressureGauge, renderThermometers,
+  drawCorePowerLabel, drawFlowArrow, findPlantConnectionForFlowId,
 } from '../components';
 import { getComponentSize } from '../component-size';
 import { portSide, sideVector } from '../grid-geometry';
@@ -32,7 +33,6 @@ export type Project = (p: Vec3) => { x: number; y: number; perMetre: number } | 
 
 /** Screen px per metre at the 2.5D view's nominal distance, which the readouts' sizes are reckoned from. */
 const NOMINAL_PX_PER_M = 50;
-const NOMINAL_VIEW: ViewState = { offsetX: 0, offsetY: 0, zoom: NOMINAL_PX_PER_M };
 const LABEL_PX = 12;
 /** A part smaller than this on the glass (px) goes without its name. */
 const LABEL_LEAST_PX = 10;
@@ -60,11 +60,15 @@ function halfway(path: Vec3[]): FlowMark | null {
 }
 
 /** What of a model the readouts hang on, worked out once for it. */
+/** How far from a condenser's side its gauges stand, and how high over its foot, which may be a little under the ground (m). */
+const BESIDE = 0.6, EYE_LEVEL = 1.8;
+
 export class ReadoutPlaces {
   readonly extents = new Map<string, Extent>();
   private readonly runs = new Map<string, FlowMark>();
   private readonly pipes = new Map<string, Vec3[]>();
   private readonly fuels = new Map<string, Vec3>();
+  private readonly bores = new Map<string, number>();
   private readonly marks = new Map<string, FlowMark | null>();
 
   constructor(private readonly plant: PlantState, model: Scene3DModel) {
@@ -72,6 +76,7 @@ export class ReadoutPlaces {
     for (const p of model.parts) {
       if (p.color?.kind === 'fuel') this.fuels.set(p.color.componentId, mid(partsBounds([p])));
       if (p.shape === 'tube') {
+        if (p.componentId && p.id === `${p.componentId}:run`) this.bores.set(p.componentId, p.radius);
         const m = p.color?.kind === 'connection' ? halfway(p.path) : null;
         if (m && p.color?.kind === 'connection') this.runs.set(p.color.connectionId, m);
         if (p.componentId && p.id === `${p.componentId}:run`) this.pipes.set(p.componentId, p.path);
@@ -94,6 +99,47 @@ export class ReadoutPlaces {
     const e = this.extents.get(id), pipe = this.pipes.get(id);
     if (!e) return null;
     return (pipe && halfway(pipe)?.at) ?? { ...mid(e), z: e.max.z };
+  }
+
+  /**
+   * Where a component's gauges stand, `on` which component, and how tall the
+   * component is (a pipe: how wide). On top of it, but for:
+   *  - what is inside a vessel: on top of the vessel
+   *  - a condenser, and the exhaust duct onto it: on the floor beside it, for
+   *    the duct covers its top and the turbine's deck is close over it
+   *  - a ring of panels: on its rim, clear of what it is round
+   */
+  gaugeFoot(id: string): { foot: Vec3; tall: number; on: string; lift?: number } | null {
+    const e = this.extents.get(id), t = this.top(id), c = this.plant.components.get(id), r = this.bores.get(id);
+    if (!e || !t || !c) return null;
+    if (r !== undefined) return { foot: { ...t, z: t.z + r }, tall: 2 * r, on: id };
+    const tall = e.max.z - e.min.z;
+    const condenser = c.type === 'condenser' ? id : c.type === 'pipe' ? this.condenserUnder(id) : null, below = condenser && this.extents.get(condenser);
+    if (condenser && below) return { foot: { x: mid(below).x, y: below.min.y - BESIDE, z: below.min.z }, tall, on: condenser, lift: EYE_LEVEL };
+    if (radiantRingOf(c as never)) return { foot: { ...t, x: e.min.x }, tall, on: id };
+    const vessel = this.vesselRound(id, t), over = vessel && this.top(vessel);
+    return vessel && over ? { foot: over, tall, on: vessel } : { foot: t, tall, on: id };
+  }
+
+  /** The condenser a pipe drawn as an exhaust duct (it has no run) leads to. */
+  private condenserUnder(pipeId: string): string | null {
+    for (const k of this.plant.connections) {
+      const other = k.fromComponentId === pipeId ? k.toComponentId : k.toComponentId === pipeId ? k.fromComponentId : null;
+      if (other && this.plant.components.get(other)?.type === 'condenser') return other;
+    }
+    return null;
+  }
+
+  /** The vessel a point of a component is shut in, the tallest if several. */
+  private vesselRound(id: string, p: Vec3): string | null {
+    let best: string | null = null, top = p.z + 0.01;
+    for (const [other, e] of this.extents) {
+      const c = this.plant.components.get(other);
+      if (other === id || !c || (c.type !== 'tank' && c.type !== 'reactorVessel') || radiantRingOf(c as never)) continue;
+      const m = mid(e), r = Math.min(e.max.x - e.min.x, e.max.y - e.min.y) / 2;
+      if (e.max.z > top && e.min.z < p.z && Math.hypot(p.x - m.x, p.y - m.y) < r) { best = other; top = e.max.z; }
+    }
+    return best;
   }
 
   /** Where the arrow of a flow connection goes; null when neither end of it is drawn. */
@@ -151,7 +197,6 @@ export function drawReadouts3D(ctx: CanvasRenderingContext2D, plant: PlantState,
   if (show.labels) drawNames(ctx, plant, places, project);
   if (!sim) return;
   if (show.flowArrows) drawArrows(ctx, sim, places, breaks, project);
-  if (show.gauges) drawGauges(ctx, plant, sim, places, project);
   const rp = getReactorPowerState(), core = rp.coreId ? places.extents.get(rp.coreId) : undefined;
   if (!core) return;
   // Over the middle of the fuel, as in the other views
@@ -173,20 +218,6 @@ function drawArrows(ctx: CanvasRenderingContext2D, sim: SimulationState, places:
     if (!p || !q) continue;
     const d: Point = { x: q.x - p.x, y: q.y - p.y };
     drawFlowArrow(ctx, sim, conn, { x: p.x - d.x, y: p.y - d.y }, { x: p.x + d.x, y: p.y + d.y }, readoutScale(p.perMetre / NOMINAL_PX_PER_M));
-  }
-}
-
-function drawGauges(ctx: CanvasRenderingContext2D, plant: PlantState, sim: SimulationState, places: ReadoutPlaces, project: Project): void {
-  const at = (id: string) => { const t = places.top(id); return t && project(t); };
-  const groups = [...gaugeNodesByComponent(sim, plant)].flatMap(([id, nodes]) => { const p = at(id); return p ? [{ nodes, p }] : []; });
-  groups.sort((a, b) => a.p.perMetre - b.p.perMetre);   // the nearest last, over the rest
-  const bounds = (c: PlantComponent) => {
-    const p = at(c.id), e = places.extents.get(c.id);
-    return p && e ? { topCenter: { x: p.x, y: p.y }, scale: p.perMetre / NOMINAL_PX_PER_M, width: p.perMetre * (e.max.x - e.min.x) } : null;
-  };
-  for (const { nodes } of groups) {
-    renderPressureGauge(ctx, sim, plant, NOMINAL_VIEW, bounds, nodes);
-    renderThermometers(ctx, sim, plant, NOMINAL_VIEW, bounds, nodes);
   }
 }
 

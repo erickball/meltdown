@@ -22,6 +22,7 @@ import { buildScene3D, sceneSignature, connectionKey } from './scene-model';
 import { partColors } from './scene-colors';
 import { breakMarks3D } from './break-marks';
 import { shaftSpeeds } from './shaft-speed';
+import { gauges3D } from './gauges';
 import { controllerScreens } from './controller-display';
 import { ReadoutPlaces, drawReadouts3D, type Readouts3D } from './readouts';
 import type { Scene3DModel } from './types';
@@ -203,6 +204,7 @@ export class Scene3DController {
       const c = plant.components.get(id);
       return c?.type === 'controller' ? controllerScreens(c, plant, sim) : null;
     });
+    view.setGauges(this.readouts.gauges && sim && this.places ? gauges3D(plant, sim, this.places) : []);
     view.render();
     if (this.places) drawReadouts3D(glass, plant, sim, this.places, breaks, this.readouts, p => view.project(p));
     // Looked up once a frame, however many moves the mouse reports in between
