@@ -1932,6 +1932,12 @@ export class View3D {
     return out;
   }
 
+  /** Plan position (model x, y) of the drawn surface or ground under a point (px from the view's top-left corner); null over the sky. */
+  planPointAt(point: { x: number; y: number }): { x: number; y: number } | null {
+    const p = this.pointUnder(point.x, point.y, Infinity);
+    return p && { x: p.x, y: -p.z };
+  }
+
   setVisible(visible: boolean): void {
     this.visible = visible;
     this.canvas.style.display = visible ? 'block' : 'none';
@@ -2018,18 +2024,18 @@ export class View3D {
     a.target.copy(target);
   }
 
-  /** The drawn surface (or ground) under a view point, px; null for sky or the far distance. */
-  private pointUnder(x: number, y: number): THREE.Vector3 | null {
+  /** The drawn surface (or ground) under a view point, px; null for sky or anything beyond `reach` (see pointAlongRay). */
+  private pointUnder(x: number, y: number, reach?: number): THREE.Vector3 | null {
     const w = this.container.clientWidth, h = this.container.clientHeight;
     if (!(w > 0 && h > 0)) return null;
     this.camera.updateMatrixWorld();
     this.updateCutaway();
     this.raycaster.setFromCamera(new THREE.Vector2((x / w) * 2 - 1, -(y / h) * 2 + 1), this.camera);
-    return this.pointAlongRay();
+    return this.pointAlongRay(reach);
   }
 
-  /** The nearest drawn surface (or ground) along the raycaster's ray; null for nothing, or only what lies beyond the whole plant. */
-  private pointAlongRay(): THREE.Vector3 | null {
+  /** The nearest drawn surface (or ground) along the raycaster's ray; null for nothing, or only what lies beyond `reach` (m; by default, beyond the whole plant). */
+  private pointAlongRay(reach?: number): THREE.Vector3 | null {
     if (!this.model) return null;
     let best: number = Infinity;
     const hits = this.raycaster.intersectObjects(this.pickables, false);
@@ -2041,7 +2047,7 @@ export class View3D {
       if (g && g.distance < best) best = g.distance;
     }
     const { center, radius } = this.framingSphere(this.model);
-    if (!(best < this.raycaster.ray.origin.distanceTo(center) + radius)) return null;
+    if (!(best < (reach ?? this.raycaster.ray.origin.distanceTo(center) + radius))) return null;
     return this.raycaster.ray.at(best, new THREE.Vector3());
   }
 

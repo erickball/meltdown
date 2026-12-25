@@ -337,14 +337,36 @@
         </details>
       </div>
       <div id="status-bar">
-        <span id="mouse-pos" title="Position on the ground under the mouse pointer, in metres.">X: 0.0m, Y: 0.0m</span>
+        <span id="mouse-pos" title="Plan position under the mouse pointer, in metres: on the ground in the 2D and 2.5D views, and on whatever the pointer touches in the 3D view (dashes when that is only sky).">X: 0.0m, Y: 0.0m</span>
         <span id="sim-time" title="Simulated plant time: seconds, and the same time in decimal hours (the unit scenarios, level clocks and decay-heat curves are written in).">Time: 0.000 s (0 h)</span>
         <span id="sim-steps" title="Solver steps taken to get to this time.">0 steps</span>
         <span id="wall-time" title="Wall-clock seconds this run has spent actually running. Paused time is not counted, and the clock restarts whenever the simulation is rebuilt - including on the way back from a construction visit, which keeps its simulated time but starts a fresh wall clock.">Wall: 0.0 s</span>
         <span id="sim-speed" title="Simulated seconds per real second, averaged over the last 2 seconds of wall time. Red when the simulation cannot keep up with the speed it is trying to reach.">Speed: -</span>
         <span id="sim-skipped"></span>
-        <span id="perf-dt" title="Simulated time covered by the solver's latest step, and in brackets the real time the computer took to work it out.">dt: 0.00 ms (took 0.00 ms)</span>
-        <span id="perf-limit" title="What is keeping the solver from taking a longer step.">Limit: none</span>
+        <span id="perf-dt" title="Simulated time covered by one solver step (the shortest one, when a screen update takes several), and in brackets the real time the computer took per step, on average over that update.">dt: 0.00 ms (took 0.00 ms)</span>
+        <span id="perf-limit" title="What kept the solver from taking a longer step:
+
+request-end: nothing. The step was only cut short to finish at this screen update.
+
+error-controller: accuracy. Something is changing fast enough that a longer step would be too inaccurate, or the step has already reached the Max timestep setting. The debug panel lists the biggest error sources.
+
+material-courant: fluid is passing through a small component so fast that a longer step would replace too much of what it holds in one go.
+
+dome-crossing:(component): the water there is about to become completely liquid, which makes it suddenly much stiffer. The step is cut to land on that moment.
+
+operator:Neutronics: the reactor is close to or above prompt critical, so its power can change extremely fast.
+
+operator:HydrogenCombustion: a flame could cross a component full of flammable gas (hydrogen or carbon monoxide) in a very short time.
+
+operator:FuelPoolSpreading: spilled liquid fuel is spreading quickly over its floor.
+
+operator:DiffusionFlame: a burning fuel pool is using up its fuel quickly.
+
+pre-sanity-fail: a single step gave an impossible result and was thrown away.
+
+single-step: you advanced the simulation by hand, one step at a time.
+
+none, RK45: nothing has been calculated yet.">Limit: none</span>
       </div>
       <div id="construction-cost-panel" style="display: none;">
         <div id="cost-header">

@@ -732,7 +732,9 @@ function init() {
   plantCanvas.onMouseMove = (worldPos) => {
     const posDisplay = document.getElementById('mouse-pos');
     if (posDisplay) {
-      posDisplay.textContent = 'X: ' + worldPos.x.toFixed(1) + 'm, Y: ' + worldPos.y.toFixed(1) + 'm';
+      posDisplay.textContent = worldPos
+        ? 'X: ' + worldPos.x.toFixed(1) + 'm, Y: ' + worldPos.y.toFixed(1) + 'm'
+        : 'X: -, Y: -';
     }
   };
 

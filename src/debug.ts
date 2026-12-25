@@ -916,7 +916,8 @@ export function updateDebugPanel(
   };
   // Whole milliseconds are plenty until the number gets small
   const ms = (x: number): string => `${x.toFixed(x >= 10 ? 0 : x >= 1 ? 1 : 2)} ms`;
-  setText('perf-dt', `dt: ${ms(metrics.actualDt * 1000)} (took ${ms(metrics.lastStepWallTime)})`);
+  setText('perf-dt', `dt: ${ms(metrics.actualDt * 1000)} (took ${ms(metrics.avgStepWallTime)})`);
+  // Every value this can take is explained in #perf-limit's tooltip (index.html)
   setText('perf-limit', `Limit: ${metrics.dtLimitedBy}`);
 }
 
