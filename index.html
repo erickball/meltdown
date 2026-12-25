@@ -250,6 +250,17 @@
              title="Darkens corners, and the places where parts stand on or close to each other, which makes shapes and distances easier to read. It is only a drawing effect. Turn it off if the 3D view runs slowly on your graphics hardware.">
           <label for="view3d-shading"><input type="checkbox" id="view3d-shading" checked /> Contact shading</label>
         </div>
+        <div id="view3d-readouts-control" style="display: none; margin: 8px 0; max-width: 220px; font-size: 11px;">
+          <label style="display: block; margin: 3px 0; cursor: pointer;"
+                 title="An arrow on every line that is carrying 1 kg/s or more, pointing the way it flows, with the mass flow. Bigger arrows carry more. A pulsing ring marks a line running faster than good practice, or choked.">
+            <input type="checkbox" id="view3d-flow-arrows" /> Flow arrows</label>
+          <label style="display: block; margin: 3px 0; cursor: pointer;"
+                 title="A pressure dial (bar) on every component that holds fluid, and a thermometer (°C) on the larger ones. On the dial, the red band starts at the component's design pressure. They are drawn over the picture, so they show through walls.">
+            <input type="checkbox" id="view3d-gauges" /> Pressure and temperature gauges</label>
+          <label style="display: block; margin: 3px 0; cursor: pointer;"
+                 title="The name of each component. Where names would overlap, the larger component's is shown: zoom in to see the others.">
+            <input type="checkbox" id="view3d-labels" /> Component labels</label>
+        </div>
         <div id="view-angle-control" class="slider-control" style="margin: 8px 0;"
              title="Camera angle above horizontal: low = looking across the site, high = looking down from above. Ctrl+scroll on the canvas also adjusts this. Does not change magnification - use Zoom for that.">
           <label for="view-elevation" style="font-size: 11px;">View Angle (ctrl+scroll wheel): <span id="view-elevation-value">30</span>°</label>

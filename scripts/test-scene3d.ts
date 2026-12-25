@@ -33,10 +33,12 @@ import { buildingFloorUnder, foundationsFor } from '../src/render/scene3d/founda
 import { fluidMixture, partColors } from '../src/render/scene3d/scene-colors';
 import type { CylinderPart, DuctPart, DuctSection, Part3D, Vec3, Scene3DModel } from '../src/render/scene3d/types';
 import { tubeGeometry } from '../src/render/scene3d/pipework';
+import { controllerScreens, loopReadings } from '../src/render/scene3d/controller-display';
+import { ReadoutPlaces } from '../src/render/scene3d/readouts';
 import { easeJogs } from '../src/render/scene3d/pipe-jogs';
 import { shaftSpeeds } from '../src/render/scene3d/shaft-speed';
 import { exhaustDucts } from '../src/render/scene3d/exhaust';
-import { buildingWallThicknessM } from '../src/render/components';
+import { buildingWallThicknessM, findPlantConnectionForFlowId } from '../src/render/components';
 import { nodeLiquidLevelFraction, nodePhaseLayers } from '../src/simulation/operators/control-system';
 import type { BuildingComponent, Connection, Fluid, HeatExchangerComponent, PlantComponent, PlantState, WarehouseComponent } from '../src/types';
 
@@ -1051,6 +1053,50 @@ for (const f of fs.readdirSync(path.join(HERE, '../src/presets')).filter(f => f.
   check('steam in: rated speed', shaftSpeeds(pwr, sim).get('turbine-1') === 1);
   sim.electrical = { elements: { 'turbine-1': { speed: 0.4 } } } as unknown as typeof sim.electrical;
   check('with the electrical model: the rotor\'s own speed', shaftSpeeds(pwr, sim).get('turbine-1') === 0.4);
+}
+{
+  console.log('\nPlaques, controllers\' screens and readouts');
+  for (const f of ['xe100', 'pwr', 'w4loop', 'bwr']) {
+    const plant = loadPlant(`../src/presets/${f}.json`), model = buildScene3D(plant), signs = model.signs ?? [];
+    const walls = model.parts.filter(p => p.building && !p.solid);
+    check(`${f}: every room has a plaque on each of its four sides, naming its building`, walls.length > 0 && walls.every(w => {
+      const on = signs.filter(q => q.part === w.id && q.kind === 'plaque');
+      return on.length === 4 && on.every(q => q.lines![0] === plant.components.get(w.componentId!)!.label);
+    }));
+    check(`${f}: they hang on the inside, two thirds of the way up, facing in`, walls.every(w => signs.filter(q => q.part === w.id).every(q => {
+      if (w.shape !== 'box' && w.shape !== 'cylinder') return false;
+      const m = w.shape === 'box' ? { ...w.center, z: w.center.z - w.size.z / 2 } : w.base, tall = w.shape === 'box' ? w.size.z : w.length;
+      const out = -((q.center.x - m.x) * q.facing.x + (q.center.y - m.y) * q.facing.y);
+      const reach = w.shape === 'cylinder' ? w.radius - w.wall! : (q.facing.x ? w.size.x : w.size.y) / 2 - w.wall!;
+      return out < reach && out > reach - 0.15 && Math.abs(q.center.z - m.z - tall * 2 / 3) < 1e-6;
+    })));
+
+    const sim = createSimulationFromPlant(plant), before = JSON.stringify([...sim.flowNodes]);
+    const desks = [...plant.components.values()].filter(c => c.type === 'controller');
+    check(`${f}: each controller's screens carry its reading, setpoint and output`, desks.length > 0 && desks.every(c => {
+      const text = controllerScreens(c, plant, sim)!.map(q => q.lines.map(l => l.text).join('\n'));
+      return text.every(t => t.length > 0 && !/NaN|undefined|Infinity/.test(t)) && (c.controllerType === 'scram' || (text[1].includes('SETPOINT') && !text[2].includes('--')));
+    }));
+    check(`${f}: reading them leaves the simulation as it was`, JSON.stringify([...sim.flowNodes]) === before);
+
+    const places = new ReadoutPlaces(plant, model);
+    // (a turbine's stages pass steam to one another inside its casing, out of sight)
+    const lost = sim.flowConnections.filter(c => {
+      if (!c.openPort && !findPlantConnectionForFlowId(c.id, plant)) return false;
+      const m = places.flow(c.id, c.openPort);
+      return !m || ![...Object.values(m.at), ...Object.values(m.dir)].every(Number.isFinite) || Math.abs(Math.hypot(m.dir.x, m.dir.y, m.dir.z) - 1) > 1e-6;
+    });
+    check(`${f}: every flow path in sight has a place for its arrow`, lost.length === 0, lost.map(c => c.id).join(', '));
+    check(`${f}: the core's power has a place`, !!places.extents.get(sim.neutronics.coreId!), String(sim.neutronics.coreId));
+    const sig = sceneSignature(plant), b = plant.components.get(walls[0].componentId!)!;
+    b.label = 'Renamed';
+    check(`${f}: renaming a building redraws it`, sceneSignature(plant) !== sig);
+  }
+  const plant = loadPlant('../src/presets/xe100.json'), sim = createSimulationFromPlant(plant), ctl = sim.components.controllers.get('ctl-fw-1')!;
+  check('a setpoint made of boiler readings is unknown before the first scan', loopReadings(sim, ctl).setpoint === null);
+  ctl.lastScanTime = 0; ctl.lastError = 2;
+  const r = loopReadings(sim, ctl);
+  check('and after it, is the flow plus the loop\'s error', Math.abs(r.setpoint! - r.measured! - 2) < 1e-9);
 }
 {
   console.log('\nAn unknown component type throws');

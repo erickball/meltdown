@@ -55,6 +55,7 @@ import * as equipment from './equipment';
 import { separatorBarrelPositions } from '../../separator-geometry';
 import { fuelRacks } from './fuel-racks';
 import { stockKey, supplyYard } from './yard';
+import { buildingPlaques, controllerSigns } from './signs';
 import type {
   Vec3, Part3D, CylinderPart, BoxPart, TubePart, SurfacePart, Material3D, ColorSource3D, Scene3DModel, Ground3D, GroundHole3D, Floor3D, Fill3D, Solid3D,
 } from './types';
@@ -1667,7 +1668,9 @@ export function buildScene3D(plantState: PlantState): Scene3DModel {
     }
   }
   if (floors.length > 0) ground.floors = floors;
-  return { parts: ctx.parts, ground, bounds };
+  const signs = [...buildingPlaques(plantState, ctx.parts, partsBounds),
+    ...components.flatMap(c => c.type === 'controller' ? controllerSigns(c, baseZ(ctx, c)) : [])];
+  return { parts: ctx.parts, signs, ground, bounds };
 }
 
 /** Axis-aligned box round every part (empty plant: a unit box at the origin). */
@@ -1691,7 +1694,7 @@ function solidExtent(s: Solid3D): Exclude<Part3D, { shape: 'solids' }> {
   }
 }
 
-function partsBounds(parts: Part3D[]): { min: Vec3; max: Vec3 } {
+export function partsBounds(parts: Part3D[]): { min: Vec3; max: Vec3 } {
   const min = { x: Infinity, y: Infinity, z: Infinity };
   const max = { x: -Infinity, y: -Infinity, z: -Infinity };
   const grow = (x: number, y: number, z: number, r: number) => growXYZ(x, y, z, r, r, r);
@@ -1763,6 +1766,8 @@ const GEOMETRY_FIELDS = [
   'tubeCount', 'tubeOD', 'tubeLengthFactor',
   // A building's rooms, and what sizes its wall (buildingWallThicknessM)
   'floors', 'floorThickness', 'pressureRating', 'steelFraction', 'steelForm', 'material', 'nqa1',
+  // Written on a building's plaques and a controller's nameplate
+  'label',
 ] as const;
 
 const terrainSerial = new WeakMap<TerrainSpec, number>();

@@ -109,6 +109,8 @@ import { installSand } from './sand';
 import { BED_ATTR, Immersion, WaterClock, immersion, installImmersion, installPool, installPuddle, installSea } from './water';
 import { installSheeting } from './sheeting';
 import { BreakSpray } from './spray';
+import { SignBoards } from './sign-boards';
+import type { ScreenContent } from './controller-display';
 import type { BreakMark3D } from './break-marks';
 import { SunShade, castOutdoorsOnly, installSunShade, roomsOf } from './sunshade';
 import { MAX_SPECKS, SPECK_GLSL, SpeckUniforms, setSpecks, speckUniforms, writeMix } from './specks';
@@ -1427,6 +1429,7 @@ export class View3D {
   private modelGroup = new THREE.Group();
   private parts = new Map<string, PartRecord>();
   private pickables: THREE.Mesh[] = [];
+  private signs: SignBoards | null = null;
   private model: Scene3DModel | null = null;
   private groundAt: (x: number, y: number) => number = () => 0;
   /** Is there a pit here, where the ground is not drawn? */
@@ -1600,6 +1603,7 @@ export class View3D {
     const group = new THREE.Group();
     const parts = new Map<string, PartRecord>();
     const pickables: THREE.Mesh[] = [];
+    let signs: SignBoards | null = null;
     const { terrain, flat } = model.ground;
     /** The highest surface under a pipe: one its top (`reach` over its centreline) stands clear of. */
     const under = (reach: number) => (p: Vec3): number => {
@@ -1627,7 +1631,10 @@ export class View3D {
       }
       unshadeContents(parts);
       this.buildGround(model.ground, model, group);
+      signs = new SignBoards(model.signs ?? [], m => installSunShade(m, this.sunShade, 'plain'));
+      for (const m of signs.meshes) { group.add(m); pickables.push(m); }
     } catch (e) {
+      signs?.dispose();
       disposeObject(group);
       throw e;
     }
@@ -1635,6 +1642,8 @@ export class View3D {
     this.clearHighlightLines();
     this.scene.remove(this.modelGroup);
     disposeObject(this.modelGroup);
+    this.signs?.dispose();
+    this.signs = signs;
     this.modelGroup = group;
     this.puddles.clear();   // (they went with the old group)
     this.parts = parts;
@@ -1720,6 +1729,24 @@ export class View3D {
       if (!b) { this.breaks.set(m.id, b = new BreakSpray()); this.scene.add(b.group); }
       b.update(m, this.waterClock.uWaterTime.value);
     }
+  }
+
+  /** What the controllers' screens say (null: dark); asked for as often as they are written, of those near enough to read. */
+  setScreens(content: (controllerId: string) => ScreenContent[] | null): void {
+    this.signs?.writeScreens(p => this.project(p)?.perMetre ?? null, content);
+  }
+
+  /**
+   * Where a point of the model is in the last picture drawn: px from the
+   * view's top-left corner, and how many px a metre is there. Null when it
+   * is not in front of the eye.
+   */
+  project(p: Vec3): { x: number; y: number; perMetre: number } | null {
+    const w = this.container.clientWidth, h = this.container.clientHeight;
+    const v = toThree(p).applyMatrix4(this.camera.matrixWorldInverse), away = -v.z;
+    if (!(away > this.camera.near)) return null;
+    v.applyMatrix4(this.camera.projectionMatrix);
+    return { x: (v.x + 1) / 2 * w, y: (1 - v.y) / 2 * h, perMetre: this.camera.projectionMatrix.elements[5] * h / 2 / away };
   }
 
   setColors(colors: Map<string, PartColor>): void {
@@ -1874,6 +1901,10 @@ export class View3D {
     this.cutShared.uCutCos.value = cosHalf;
     const slot = this.cutawayDeg - PIPE_CUT_LESS_DEG;
     this.cutShared.uPathCos.value = slot > 0 ? Math.cos(slot / 2 * Math.PI / 180) : 2;
+    this.signs?.hideCut((part, p) => {
+      const cut = this.parts.get(part)?.cut;
+      return !!cut && this.isCutAway(cut, p);
+    });
     const c = Math.cos(half), s = Math.sin(half);
     for (const rec of this.parts.values()) {
       const cut = rec.cut;
@@ -2114,6 +2145,7 @@ export class View3D {
     this.dropKeys();
     this.controls.dispose();
     this.setBreaks([]);
+    this.signs?.dispose();
     this.clearHighlightLines();
     this.highlightLineMaterial.dispose();
     disposeObject(this.scene);

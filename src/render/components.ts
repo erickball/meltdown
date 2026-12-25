@@ -1672,8 +1672,13 @@ function renderCorePowerLabel(
   const rp = getReactorPowerState();
   if (!rp.coreId || !coreIds.includes(rp.coreId)) return;
 
-  const label = formatCorePowerLabel(rp.thermalPower);
-  const fontSize = 17 * readoutScale(view.zoom / 50);
+  drawCorePowerLabel(ctx, rp.thermalPower, 0, y, view.zoom / 50);
+}
+
+/** The core power readout, centred on a point; `rawScale` as readoutScale takes it. */
+export function drawCorePowerLabel(ctx: CanvasRenderingContext2D, thermalPowerW: number, x: number, y: number, rawScale: number): void {
+  const label = formatCorePowerLabel(thermalPowerW);
+  const fontSize = 17 * readoutScale(rawScale);
   ctx.save();
   ctx.font = `bold ${fontSize}px monospace`;
   ctx.textAlign = 'center';
@@ -1683,13 +1688,13 @@ function renderCorePowerLabel(
   ctx.lineJoin = 'round';
   ctx.strokeStyle = 'rgba(255, 45, 0, 0.45)';
   ctx.lineWidth = fontSize * 0.7;
-  ctx.strokeText(label, 0, y);
+  ctx.strokeText(label, x, y);
   ctx.strokeStyle = '#e02010';
   ctx.lineWidth = fontSize / 5;
-  ctx.strokeText(label, 0, y);
+  ctx.strokeText(label, x, y);
   // Crisp white text on top
   ctx.fillStyle = '#fff';
-  ctx.fillText(label, 0, y);
+  ctx.fillText(label, x, y);
   ctx.restore();
 }
 
@@ -3681,7 +3686,7 @@ function renderCondenser(ctx: CanvasRenderingContext2D, condenser: CondenserComp
 
 /** Cabinet title for a PID controller: its label split into up to two lines,
  *  falling back to a name derived from the actuator kind. */
-function controllerTitleLines(controller: ControllerComponent): string[] {
+export function controllerTitleLines(controller: ControllerComponent): string[] {
   const actuatorNames: Record<string, string> = {
     'control-rods': 'ROD CONTROL',
     'governor-valve': 'GOVERNOR',
@@ -5159,118 +5164,139 @@ export function renderFlowConnectionArrows(
       toScreenPos = fromScreenPos;
     }
 
-    // Calculate midpoint in screen space
-    const screenPos: Point = {
-      x: (fromScreenPos.x + toScreenPos.x) / 2,
-      y: (fromScreenPos.y + toScreenPos.y) / 2,
-    };
-
-    // Calculate angle from "from" to "to" in screen space
-    const dx = toScreenPos.x - fromScreenPos.x;
-    const dy = toScreenPos.y - fromScreenPos.y;
-    let angle = Math.atan2(dy, dx);
-
-    // Reverse direction for negative flow
-    if (conn.massFlowRate < 0) {
-      angle += Math.PI;
-    }
-
-    // Calculate arrow size based on mass flow rate (square root scaling)
-    // Scale: 0 kg/s -> 8px, 10000 kg/s -> 80px (sqrt(10000) = 100, so 8 + 100*0.72 = 80)
-    const massFlow = Math.min(10000, Math.abs(conn.massFlowRate));
-    const baseArrowSize = Math.max(8, 8 + Math.sqrt(massFlow) * 0.72);
-    const perspectiveMultiplier = getPortScreenPos ? readoutScale(arrowScale) : 1;
-    const arrowSize = baseArrowSize * perspectiveMultiplier;
-    if (onArrow) {
+    const arrow = drawFlowArrow(ctx, simState, conn, fromScreenPos, toScreenPos, getPortScreenPos ? readoutScale(arrowScale) : 1);
+    if (onArrow && arrow) {
       const drawnFor = standIn ?? findPlantConnectionForFlowId(conn.id, plantState);
-      if (drawnFor) onArrow(drawnFor, screenPos.x, screenPos.y, arrowSize);
+      if (drawnFor) onArrow(drawnFor, arrow.x, arrow.y, arrow.size);
     }
+  }
+}
 
-    // Flow velocity from the upstream node's bulk density: erosion/vibration
-    // territory earns a pulsing halo around the arrow (orange = high, red =
-    // very high or choked). Thresholds sit above normal full-power service
-    // (PWR primary legs run 15-18 m/s liquid; main steam ~40-60 m/s) so the
-    // halo means "beyond design practice", not "operating".
-    const upstream = conn.massFlowRate >= 0 ? fromNode : toNode;
-    // bulk density must include NCG mass or gas loops (He plants) divide by ~0
-    const upstreamMass = upstream.fluid.mass +
-      (upstream.fluid.ncg ? ncgTotalMass(upstream.fluid.ncg) : 0);
-    const rho = upstream.volume > 0 ? upstreamMass / upstream.volume : 0;
-    const velocity = rho > 0 && conn.flowArea > 0
-      ? Math.abs(conn.massFlowRate) / (rho * conn.flowArea)
-      : 0;
-    const [warnVel, dangerVel] =
-      upstream.fluid.phase === 'liquid' ? [20, 35] :
-      upstream.fluid.phase === 'vapor' ? [90, 180] : [30, 60];
-    const choked = conn.isChoked === true;
-    const overVel = choked || velocity >= warnVel;
-    if (overVel) {
-      const severe = choked || velocity >= dangerVel;
-      const pulse = 0.35 + 0.45 * Math.abs(Math.sin(Date.now() / 200));
-      ctx.save();
-      ctx.beginPath();
-      ctx.arc(screenPos.x, screenPos.y, arrowSize * 1.15 + 4, 0, Math.PI * 2);
-      ctx.strokeStyle = severe
-        ? `rgba(255, 60, 40, ${pulse.toFixed(3)})`
-        : `rgba(255, 170, 0, ${pulse.toFixed(3)})`;
-      ctx.lineWidth = 3 * perspectiveMultiplier;
-      ctx.stroke();
-      ctx.restore();
-    }
+/**
+ * One flow path's arrow, midway between two screen points and pointing from
+ * the first to the second (back again when the flow is negative), with its
+ * flow rate. `perspectiveMultiplier` is the readout scale there. Returns
+ * where it went.
+ */
+export function drawFlowArrow(
+  ctx: CanvasRenderingContext2D,
+  simState: SimulationState,
+  conn: SimulationState['flowConnections'][number],
+  fromScreenPos: Point,
+  toScreenPos: Point,
+  perspectiveMultiplier: number
+): { x: number; y: number; size: number } | null {
+  const fromNode = simState.flowNodes.get(conn.fromNodeId);
+  const toNode = simState.flowNodes.get(conn.toNodeId);
+  if (!fromNode || !toNode) return null;
 
-    // Draw arrow
+  // Calculate midpoint in screen space
+  const screenPos: Point = {
+    x: (fromScreenPos.x + toScreenPos.x) / 2,
+    y: (fromScreenPos.y + toScreenPos.y) / 2,
+  };
+
+  // Calculate angle from "from" to "to" in screen space
+  const dx = toScreenPos.x - fromScreenPos.x;
+  const dy = toScreenPos.y - fromScreenPos.y;
+  let angle = Math.atan2(dy, dx);
+
+  // Reverse direction for negative flow
+  if (conn.massFlowRate < 0) {
+    angle += Math.PI;
+  }
+
+  // Calculate arrow size based on mass flow rate (square root scaling)
+  // Scale: 0 kg/s -> 8px, 10000 kg/s -> 80px (sqrt(10000) = 100, so 8 + 100*0.72 = 80)
+  const massFlow = Math.min(10000, Math.abs(conn.massFlowRate));
+  const baseArrowSize = Math.max(8, 8 + Math.sqrt(massFlow) * 0.72);
+  const arrowSize = baseArrowSize * perspectiveMultiplier;
+
+  // Flow velocity from the upstream node's bulk density: erosion/vibration
+  // territory earns a pulsing halo around the arrow (orange = high, red =
+  // very high or choked). Thresholds sit above normal full-power service
+  // (PWR primary legs run 15-18 m/s liquid; main steam ~40-60 m/s) so the
+  // halo means "beyond design practice", not "operating".
+  const upstream = conn.massFlowRate >= 0 ? fromNode : toNode;
+  // bulk density must include NCG mass or gas loops (He plants) divide by ~0
+  const upstreamMass = upstream.fluid.mass +
+    (upstream.fluid.ncg ? ncgTotalMass(upstream.fluid.ncg) : 0);
+  const rho = upstream.volume > 0 ? upstreamMass / upstream.volume : 0;
+  const velocity = rho > 0 && conn.flowArea > 0
+    ? Math.abs(conn.massFlowRate) / (rho * conn.flowArea)
+    : 0;
+  const [warnVel, dangerVel] =
+    upstream.fluid.phase === 'liquid' ? [20, 35] :
+    upstream.fluid.phase === 'vapor' ? [90, 180] : [30, 60];
+  const choked = conn.isChoked === true;
+  const overVel = choked || velocity >= warnVel;
+  if (overVel) {
+    const severe = choked || velocity >= dangerVel;
+    const pulse = 0.35 + 0.45 * Math.abs(Math.sin(Date.now() / 200));
     ctx.save();
-    ctx.translate(screenPos.x, screenPos.y);
-    ctx.rotate(angle);
-
-    // Arrow color: green for positive flow, red for negative flow
-    if (conn.massFlowRate >= 0) {
-      ctx.fillStyle = 'rgba(100, 255, 100, 0.9)';
-    } else {
-      ctx.fillStyle = 'rgba(255, 100, 100, 0.9)';
-    }
-
-    // Draw arrow shape
     ctx.beginPath();
-    ctx.moveTo(arrowSize, 0);
-    ctx.lineTo(-arrowSize / 2, -arrowSize / 2);
-    ctx.lineTo(-arrowSize / 4, 0);
-    ctx.lineTo(-arrowSize / 2, arrowSize / 2);
-    ctx.closePath();
-    ctx.fill();
-
-    // Draw outline
-    ctx.strokeStyle = 'rgba(0, 0, 0, 0.5)';
-    ctx.lineWidth = 1;
+    ctx.arc(screenPos.x, screenPos.y, arrowSize * 1.15 + 4, 0, Math.PI * 2);
+    ctx.strokeStyle = severe
+      ? `rgba(255, 60, 40, ${pulse.toFixed(3)})`
+      : `rgba(255, 170, 0, ${pulse.toFixed(3)})`;
+    ctx.lineWidth = 3 * perspectiveMultiplier;
     ctx.stroke();
-
-    ctx.restore();
-
-    // Draw flow rate label
-    ctx.save();
-    const fontSize = 10 * perspectiveMultiplier;
-    ctx.font = `${fontSize}px monospace`;
-    ctx.fillStyle = '#000';
-    ctx.strokeStyle = '#fff';
-    ctx.lineWidth = 2 * perspectiveMultiplier;
-    ctx.textAlign = 'center';
-    const label = `${conn.massFlowRate.toFixed(0)} kg/s`;
-    // Position label above or below the arrow based on angle
-    const labelOffset = arrowSize + 8 * perspectiveMultiplier;
-    const labelX = screenPos.x;
-    const labelY = screenPos.y - labelOffset;
-    ctx.strokeText(label, labelX, labelY);
-    ctx.fillText(label, labelX, labelY);
-    // High-velocity connections also print the velocity so the halo is
-    // self-explanatory
-    if (overVel) {
-      const velLabel = choked ? `CHOKED ${velocity.toFixed(0)} m/s` : `${velocity.toFixed(0)} m/s`;
-      ctx.fillStyle = choked || velocity >= dangerVel ? '#c22' : '#a60';
-      ctx.strokeText(velLabel, labelX, labelY + fontSize + 2);
-      ctx.fillText(velLabel, labelX, labelY + fontSize + 2);
-    }
     ctx.restore();
   }
+
+  // Draw arrow
+  ctx.save();
+  ctx.translate(screenPos.x, screenPos.y);
+  ctx.rotate(angle);
+
+  // Arrow color: green for positive flow, red for negative flow
+  if (conn.massFlowRate >= 0) {
+    ctx.fillStyle = 'rgba(100, 255, 100, 0.9)';
+  } else {
+    ctx.fillStyle = 'rgba(255, 100, 100, 0.9)';
+  }
+
+  // Draw arrow shape
+  ctx.beginPath();
+  ctx.moveTo(arrowSize, 0);
+  ctx.lineTo(-arrowSize / 2, -arrowSize / 2);
+  ctx.lineTo(-arrowSize / 4, 0);
+  ctx.lineTo(-arrowSize / 2, arrowSize / 2);
+  ctx.closePath();
+  ctx.fill();
+
+  // Draw outline
+  ctx.strokeStyle = 'rgba(0, 0, 0, 0.5)';
+  ctx.lineWidth = 1;
+  ctx.stroke();
+
+  ctx.restore();
+
+  // Draw flow rate label
+  ctx.save();
+  const fontSize = 10 * perspectiveMultiplier;
+  ctx.font = `${fontSize}px monospace`;
+  ctx.fillStyle = '#000';
+  ctx.strokeStyle = '#fff';
+  ctx.lineWidth = 2 * perspectiveMultiplier;
+  ctx.textAlign = 'center';
+  const label = `${conn.massFlowRate.toFixed(0)} kg/s`;
+  // Position label above or below the arrow based on angle
+  const labelOffset = arrowSize + 8 * perspectiveMultiplier;
+  const labelX = screenPos.x;
+  const labelY = screenPos.y - labelOffset;
+  ctx.strokeText(label, labelX, labelY);
+  ctx.fillText(label, labelX, labelY);
+  // High-velocity connections also print the velocity so the halo is
+  // self-explanatory
+  if (overVel) {
+    const velLabel = choked ? `CHOKED ${velocity.toFixed(0)} m/s` : `${velocity.toFixed(0)} m/s`;
+    ctx.fillStyle = choked || velocity >= dangerVel ? '#c22' : '#a60';
+    ctx.strokeText(velLabel, labelX, labelY + fontSize + 2);
+    ctx.fillText(velLabel, labelX, labelY + fontSize + 2);
+  }
+  ctx.restore();
+  return { x: screenPos.x, y: screenPos.y, size: arrowSize };
 }
 
 // ============================================================================
@@ -5408,7 +5434,7 @@ export function findPlantConnectionForFlowId(flowId: string, plantState: PlantSt
  * Find the visual component corresponding to a flow node.
  * Matches by simNodeId, heat-exchanger tube/shell suffix, or direct ID.
  */
-function findComponentForFlowNode(nodeId: string, plantState: PlantState): PlantComponent | undefined {
+export function findComponentForFlowNode(nodeId: string, plantState: PlantState): PlantComponent | undefined {
   for (const [compId, comp] of plantState.components) {
     const simNodeId = (comp as { simNodeId?: string }).simNodeId;
     // Exact simNodeId match

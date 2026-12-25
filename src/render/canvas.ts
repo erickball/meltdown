@@ -1913,7 +1913,7 @@ export class PlantCanvas {
       // The plant is drawn by the 3D view under this canvas; only the legend stays here
       ctx.clearRect(0, 0, rect.width, rect.height);
       // Designing: the components' own display fluids, as the 2.5D view draws them then
-      this.scene3d.renderFrame(this.plantState, this.constructionMode ? null : this.simState,
+      this.scene3d.renderFrame(ctx, this.plantState, this.constructionMode ? null : this.simState,
         { componentId: this.selectedComponentId, connection: this.selectedConnection });
       this.lastFrameMs = this.scene3d.lastFrameMs;
       renderColorLegend(ctx, rect.width, rect.height);

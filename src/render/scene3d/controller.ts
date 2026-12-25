@@ -22,6 +22,8 @@ import { buildScene3D, sceneSignature, connectionKey } from './scene-model';
 import { partColors } from './scene-colors';
 import { breakMarks3D } from './break-marks';
 import { shaftSpeeds } from './shaft-speed';
+import { controllerScreens } from './controller-display';
+import { ReadoutPlaces, drawReadouts3D, type Readouts3D } from './readouts';
 import type { Scene3DModel } from './types';
 
 /** A press that moves less than this (px) before release is a click, not an orbit/pan. */
@@ -50,6 +52,8 @@ export class Scene3DController {
   /** Cutaway width the player chose, if any (null: the renderer's default). */
   private cutawayDeg: number | null = null;
   private contactShading = true;
+  private readouts: Readouts3D = { flowArrows: false, gauges: false, labels: false };
+  private places: ReadoutPlaces | null = null;
 
   /** Wall time of the last 3D frame (model sync + colours + render), ms. */
   public lastFrameMs = 0;
@@ -146,6 +150,11 @@ export class Scene3DController {
     this.view?.setContactShading(on);
   }
 
+  /** Which readouts are drawn over the picture. */
+  setReadouts(show: Partial<Readouts3D>): void {
+    this.readouts = { ...this.readouts, ...show };
+  }
+
   private lastSimTime = NaN;
   private clockMoved = -Infinity;
 
@@ -154,7 +163,8 @@ export class Scene3DController {
     return this.view;
   }
 
-  renderFrame(plant: PlantState, sim: SimulationState | null,
+  /** Draw a frame; `glass` is the 2D canvas in front, for what is written over the picture. */
+  renderFrame(glass: CanvasRenderingContext2D, plant: PlantState, sim: SimulationState | null,
               selection: { componentId: string | null; connection: Connection | null }): void {
     const view = this.view;
     if (!view) return;
@@ -165,6 +175,7 @@ export class Scene3DController {
       const model = buildScene3D(plant);
       view.setModel(model);
       this.model = model;
+      this.places = new ReadoutPlaces(plant, model);
       this.signature = sig;
       this.highlightKey = '';   // re-apply the selection to the new parts
     }
@@ -183,11 +194,17 @@ export class Scene3DController {
     const land = this.model.ground.drainage;
     const standing = land && basinSurfaces(land, sim?.surfaceWater);
     if (standing) view.setPuddles(standing);
-    view.setBreaks(breakMarks3D(plant, sim, this.model, p => standing?.get(land!.basinOf[cellAt(land!.spec, p)])));
+    const breaks = breakMarks3D(plant, sim, this.model, p => standing?.get(land!.basinOf[cellAt(land!.spec, p)]));
+    view.setBreaks(breaks);
     // Rotors turn and specks change while the simulation's clock does (a slow run may go several frames between steps)
     if (sim && sim.time !== this.lastSimTime) { this.lastSimTime = sim.time; this.clockMoved = t0; }
     view.animate(sim && t0 - this.clockMoved < CLOCK_STOPPED_MS ? shaftSpeeds(plant, sim) : null);
+    view.setScreens(id => {
+      const c = plant.components.get(id);
+      return c?.type === 'controller' ? controllerScreens(c, plant, sim) : null;
+    });
     view.render();
+    if (this.places) drawReadouts3D(glass, plant, sim, this.places, breaks, this.readouts, p => view.project(p));
     // Looked up once a frame, however many moves the mouse reports in between
     if (this.hover && this.container) {
       const r = this.container.getBoundingClientRect();

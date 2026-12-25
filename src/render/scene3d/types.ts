@@ -320,8 +320,31 @@ export interface Floor3D extends GroundHole3D { z: number }
 /** A plan rectangle, or with `round` the ellipse that fills it. */
 export interface GroundHole3D { x0: number; y0: number; x1: number; y1: number; round?: true }
 
+/**
+ * A flat board with writing on it, standing upright: a plaque on a wall, or
+ * the screen of a controller's desk (whose text is live: controller-display.ts).
+ */
+export interface Sign3D {
+  id: string;
+  /** The part it is fixed to: a click on it is a click on that, and where that is cut away it goes too. */
+  part: string;
+  kind: 'plaque' | 'screen';
+  /** Middle of its face, and the plan direction (unit) the face looks. */
+  center: Vec3;
+  facing: { x: number; y: number };
+  width: number;
+  height: number;
+  /** How far the board goes back from its face (m). */
+  depth: number;
+  /** A plaque's writing, the first line largest. */
+  lines?: string[];
+  /** On a screen: the controller, and which of its screens (from the left). */
+  shows?: { controllerId: string; screen: 0 | 1 | 2 };
+}
+
 export interface Scene3DModel {
   parts: Part3D[];
+  signs?: Sign3D[];
   ground: Ground3D;
   /** Axis-aligned box around every part (not the ground): what the camera frames on entry. */
   bounds: { min: Vec3; max: Vec3 };

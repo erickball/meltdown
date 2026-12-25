@@ -93,6 +93,7 @@ import { JackManager } from './jack/jack-manager';
 import { executeJackTool, fileCarReport, carSavesToFile } from './jack/jack-tools-exec';
 import { refreshLivePlots, getOpenPlotInputs, restorePlots } from './jack/jack-history';
 import { closeAllPlots, getPlotDrawnWindow } from './jack/jack-plot';
+import type { Readouts3D } from './render/scene3d/readouts';
 import { saveHistoryRecord, loadHistoryRecord, deleteHistoryRecord } from './game/history-store';
 
 // Throttle debug panel updates to reduce flickering
@@ -112,6 +113,8 @@ interface AppSettings {
   cutaway3dDeg?: number;
   /** 3D view: darken corners and contacts. Absent = on. */
   contactShading?: boolean;
+  /** 3D view: which readouts are drawn over the picture. Absent = none. */
+  readouts3d?: Partial<Readouts3D>;
   /** Draw the power wiring (electrical model). Absent = shown. */
   showWires?: boolean;
 }
@@ -2651,6 +2654,18 @@ function init() {
       saveSettings({ ...loadSettings(), contactShading: shadingBox.checked });
     });
   }
+  const readoutsControl = document.getElementById('view3d-readouts-control');
+  for (const [id, key] of [['view3d-flow-arrows', 'flowArrows'], ['view3d-gauges', 'gauges'], ['view3d-labels', 'labels']] as const) {
+    const box = document.getElementById(id) as HTMLInputElement | null;
+    if (!box) continue;
+    box.checked = loadSettings().readouts3d?.[key] === true;
+    plantCanvas.scene3d.setReadouts({ [key]: box.checked });
+    box.addEventListener('change', () => {
+      plantCanvas.scene3d.setReadouts({ [key]: box.checked });
+      const settings = loadSettings();
+      saveSettings({ ...settings, readouts3d: { ...settings.readouts3d, [key]: box.checked } });
+    });
+  }
   /** Bumped per request, so a slow 3D load cannot overrule a later choice. */
   let viewModeRequest = 0;
   async function applyViewMode(mode: ViewMode, persist: boolean): Promise<void> {
@@ -2675,6 +2690,7 @@ function init() {
     if (view3dHint) view3dHint.style.display = mode === '3d' ? '' : 'none';
     if (cutawayControl) cutawayControl.style.display = mode === '3d' ? '' : 'none';
     if (shadingControl) shadingControl.style.display = mode === '3d' ? '' : 'none';
+    if (readoutsControl) readoutsControl.style.display = mode === '3d' ? '' : 'none';
     // Ground pipe is a grid affordance; leaving the grid disarms the tool
     refreshPipeTool();
     if (persist) saveSettings({ ...loadSettings(), viewMode: mode });
