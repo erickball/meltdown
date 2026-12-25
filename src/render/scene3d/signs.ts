@@ -7,7 +7,7 @@ import type { ControllerComponent, PlantState } from '../../types';
 import { controllerTitleLines } from '../components';
 import { getComponentSize } from '../component-size';
 import { terrainHeightAt } from '../../simulation/terrain';
-import type { Part3D, Sign3D, Vec3 } from './types';
+import { CYL_SEGMENTS, type Part3D, type Sign3D, type Vec3 } from './types';
 
 /** How far up the wall a plaque hangs. */
 const UP_THE_WALL = 2 / 3;
@@ -62,9 +62,10 @@ export function buildingPlaques(plant: PlantState, parts: Part3D[], boundsOf: (p
         const width = Math.min(PLAQUE_WIDTH, 2 * half * WALL_SHARE, tall * HEIGHT_SHARE / ratio), height = width * ratio;
         if (!(width > 0)) return;
         const at = (shift: number): Pick<Sign3D, 'center' | 'facing' | 'depth'> => {
-          // On a round wall the board's edges touch it and its middle stands off
+          // On a round wall the board's edges touch it and its middle stands off.
+          // (Drawn with flat sides, the wall comes in as near as the middle of one)
           const a = round ? shift / reach : 0, u = { x: ox * Math.cos(a) - oy * Math.sin(a), y: oy * Math.cos(a) + ox * Math.sin(a) };
-          const out = (round ? Math.sqrt(reach * reach - width * width / 4) : reach) - PLAQUE_THICK, along = round ? 0 : shift;
+          const out = (round ? Math.sqrt((reach * Math.cos(Math.PI / CYL_SEGMENTS)) ** 2 - width * width / 4) : reach) - PLAQUE_THICK, along = round ? 0 : shift;
           return { center: { x: mid.x + u.x * out - oy * along, y: mid.y + u.y * out + ox * along, z }, facing: { x: -u.x, y: -u.y }, depth: reach - out };
         };
         const clear = ({ center: q, facing: f }: ReturnType<typeof at>): boolean => {

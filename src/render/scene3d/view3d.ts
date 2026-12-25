@@ -118,6 +118,7 @@ import type {
   BoxPart, CylinderPart, Fill3D, Ground3D, GroundHole3D, Material3D, Part3D, PartColor, Scene3DModel,
   Solid3D, SolidsPart, SurfacePart, Vec3,
 } from './types';
+import { CYL_SEGMENTS } from './types';
 import type { TerrainSpec } from '../../terrain-types';
 import type { TerrainModel } from '../../simulation/terrain';
 
@@ -261,7 +262,6 @@ const KEY_PAN_DIRS: Record<string, { x: number; y: number }> = {
   ArrowLeft: { x: -1, y: 0 }, ArrowRight: { x: 1, y: 0 }, ArrowUp: { x: 0, y: 1 }, ArrowDown: { x: 0, y: -1 },
 };
 
-const CYL_SEGMENTS = 48;
 const DOME_STEPS = 12;
 
 // ---------------------------------------------------------------------------
@@ -1430,6 +1430,8 @@ export class View3D {
   private parts = new Map<string, PartRecord>();
   private pickables: THREE.Mesh[] = [];
   private signs: SignBoards | null = null;
+  /** Farthest across the plan any building's room reaches (m). */
+  private widestRoom = 0;
   private model: Scene3DModel | null = null;
   private groundAt: (x: number, y: number) => number = () => 0;
   /** Is there a pit here, where the ground is not drawn? */
@@ -1648,6 +1650,12 @@ export class View3D {
     this.puddles.clear();   // (they went with the old group)
     this.parts = parts;
     this.pickables = pickables;
+    this.widestRoom = 0;
+    for (const { part, meshes } of parts.values()) {
+      if (!part.building || part.solid) continue;
+      const size = meshes[0].geometry.boundingBox!.getSize(new THREE.Vector3());
+      this.widestRoom = Math.max(this.widestRoom, Math.hypot(size.x, size.z));
+    }
     this.model = model;
     this.scene.add(group);
     this.cutDirty = true;
@@ -1889,8 +1897,11 @@ export class View3D {
     const hn = Math.hypot(hx, hz);
     const setback = CUT_EYE_SETBACK * this.camera.position.distanceTo(this.controls.target);
     const eye = this.cutShared.uCutEye.value;
-    const ex = this.camera.position.x - (hn > 0 ? (hx / hn) * setback : 0);
-    const ez = this.camera.position.z - (hn > 0 ? (hz / hn) * setback : 0);
+    // From inside a building it stands right outside, behind: going up to a
+    // wall to read what is on it must not turn the wedge onto that wall
+    const back = Math.max(setback, this.widestRoom);
+    const ex = this.camera.position.x - (hn > 0 ? (hx / hn) * back : 0);
+    const ez = this.camera.position.z - (hn > 0 ? (hz / hn) * back : 0);
     const cosHalf = open ? Math.cos(half) : 2;   // over 1: nothing is ever in the wedge
     const eye3 = this.cutShared.uCutEye3.value;
     const e3 = this.camera.position.clone().addScaledVector(fwd, -setback);

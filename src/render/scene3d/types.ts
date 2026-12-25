@@ -19,6 +19,9 @@ export interface Vec3 {
   z: number;
 }
 
+/** Flat sides a round part is drawn with. */
+export const CYL_SEGMENTS = 48;
+
 /** What a part is made of, as far as its resting appearance goes. */
 export type Material3D =
   | 'steel'       // pressure boundary: vessels, pipe, pump casings, valve bodies
