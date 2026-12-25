@@ -1750,6 +1750,8 @@ export interface ValveState {
   position: number;                 // 0 = closed, 1 = fully open
   failPosition: number;             // Position on loss of power/signal
   connectedFlowPath: string;        // Flow connection ID
+  /** Area through the seat wide open (m²), from ValveComponent.seatDiameter. Absent = the full bore of the line. */
+  seatArea?: number;
   /**
    * The flow node this valve body's fluid is in. Absent = the valve has a
    * node of its own, under its own id; set = that node was folded into a

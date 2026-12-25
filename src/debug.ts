@@ -1974,6 +1974,9 @@ export function updateComponentDetail(
       html += '<div class="detail-section-title">Valve Control</div>';
       const posColor = valve.position > 0.9 ? '#7f7' : valve.position < 0.1 ? '#f55' : '#fa0';
       html += `<div class="detail-row"><span class="detail-label">Position:</span><span class="detail-value" style="color: ${posColor};">${(valve.position * 100).toFixed(0)}% open</span></div>`;
+      if (valve.seatArea !== undefined) {
+        html += `<div class="detail-row"><span class="detail-label">Seat Bore:</span><span class="detail-value" title="Width of the opening through the valve when it is wide open. The pressure drop is taken here.">${(1000 * Math.sqrt(4 * valve.seatArea / Math.PI)).toFixed(0)} mm</span></div>`;
+      }
       html += `<div class="detail-row"><span class="detail-label">Fail Position:</span><span class="detail-value">${(valve.failPosition * 100).toFixed(0)}%</span></div>`;
       if (valve.relief) {
         const reseat = valve.relief.setpoint * (1 - valve.relief.blowdown);

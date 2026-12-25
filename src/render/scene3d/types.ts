@@ -217,6 +217,8 @@ export interface TubePart extends PartBase {
   wall: number;
   /** How each end meets what it joins: a thickened nozzle standing on a vessel's wall. Omitted: it just ends (on a flange, or another pipe). */
   ends?: { from?: 'nozzle'; to?: 'nozzle' };
+  /** It leaves a throttling valve at this end narrower, by this outer radius, and opens out to its own (valve-spool.ts). */
+  spool?: { end: 'from' | 'to'; radius: number };
 }
 
 /**

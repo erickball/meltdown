@@ -480,6 +480,7 @@ export const componentDefinitions: Record<string, {
         { value: 'butterfly', label: 'Butterfly Valve' }
       ]},
       { name: 'diameter', type: 'number', label: 'Diameter', default: 0.3, min: 0.05, max: 2, step: 0.05, unit: 'm' },
+      { name: 'seatDiameter', type: 'number', label: 'Seat Bore', default: 0, min: 0, max: 2, step: 0.005, unit: 'm', help: 'Width of the opening through the valve when it is wide open. A control valve usually has one much narrower than its pipe, so that it takes a real pressure drop and works near mid-stroke instead of barely cracked open. 0 = as wide as the pipe. Cannot be wider than the valve.' },
       { name: 'pressureRating', type: 'number', label: 'Pressure Rating', default: 155, min: 1, max: BODY_RATING_MAX, step: 5, unit: 'bar', codeLimit: codeRatingLimit('seamless', 'inner'), help: 'Body design pressure - the burst point and cost follow the rating you pick. Rate for the highest pressure the valve will see in service.' + CODE_LIMIT_HELP },
       { name: 'initialPosition', type: 'number', label: 'Initial Position', default: 100, min: 0, max: 100, step: 5, unit: '%', help: '0% = closed, 100% = open' },
       { name: 'matchUpstream', type: 'checkbox', label: 'Match upstream conditions', default: true, help: 'Automatically set initial P/T from connected upstream component' },
@@ -489,7 +490,7 @@ export const componentDefinitions: Record<string, {
       // Cv ≈ 29.84 * d² for gate/ball (full bore), less for globe/butterfly
       { name: 'cv', type: 'calculated', label: 'Flow Coefficient (Cv)', default: 0,
         calculate: (p) => {
-          const d = p.diameter || 0.3;  // m
+          const d = p.seatDiameter || p.diameter || 0.3;  // m
           const d_in = d * 39.37;  // Convert to inches for Cv formula
           // Cv = 29.84 * d² for full-bore valves (gate, ball)
           // Reduced for globe (~60%) and butterfly (~80%)
