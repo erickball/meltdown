@@ -1893,13 +1893,17 @@ const chuteBreak = {
 // scripted burst of one bundle's tube node, which discharges into the shell
 // the way any tube failure does. 3e-4 m2 is a single severed 19 mm tube,
 // double-ended (~2.3e-4 m2) with a little margin, 5 m up the bundle.
+// The fault comes early, not after SETTLE: the plant starts close enough to its
+// design point, and what this preset is for only begins at the rupture.
+const SGTR_TRIP = 20;  // s, turbine trip
+const SGTR_BREAK = 40; // s, tube rupture
 const tubeRupture = {
-  description: 'Turbine trip at t=400 s bottles the boiler toward the dump setpoint, then at ' +
-    't=550 s an SG tube ruptures: 165-bar steam into 60-bar helium, carried to the hot ' +
+  description: 'Turbine trip at t=20 s bottles the boiler toward the dump setpoint, then at ' +
+    't=40 s an SG tube ruptures: 165-bar steam into 60-bar helium, carried to the hot ' +
     'graphite where it gasifies to H2 and CO.',
   events: [
     {
-      time: SETTLE,
+      time: SGTR_TRIP,
       message: 'Turbine tripped - boiler bottling up',
       // Trip first: at the settled state the tube side runs NEAR primary
       // pressure, so an at-power rupture would mostly just swap a little
@@ -1911,7 +1915,7 @@ const tubeRupture = {
       ],
     },
     {
-      time: SETTLE + 150,
+      time: SGTR_BREAK,
       message: 'SG tube ruptured (full 3e-4 m2 double-ended)',
       actions: [{
         kind: 'burst', id: 'hx-1-tube', area: 3e-4, elevation: 5,

@@ -27,6 +27,7 @@
  * slightly negative for it) and the relief path.
  */
 
+import * as fs from 'fs';
 import * as path from 'path';
 import { fileURLToPath } from 'url';
 import { buildSimFromFile } from './lib/sim-harness';
@@ -46,7 +47,8 @@ const PRESET = process.env.PRESET ??
     scenario === 'sgtr' ? 'xe100-sgtr.json' : scenario === 'dlofc' ? 'xe100-dlofc.json' :
     scenario === 'chute' ? 'xe100-chute.json' : 'xe100-sbo.json');
 const seconds = parseFloat(process.argv[3] ?? '1800');
-const SETTLE = 400; // s to steady state before the fault
+// Settle until the sequence's first event, whenever that preset puts it
+const SETTLE = Math.min(...(JSON.parse(fs.readFileSync(PRESET, 'utf-8')) as { scenario: { events: Array<{ time: number }> } }).scenario.events.map(e => e.time));
 
 const sim = buildSimFromFile(PRESET);
 const wallStart = performance.now();

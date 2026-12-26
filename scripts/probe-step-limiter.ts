@@ -41,7 +41,7 @@ function report() {
   steps = 0; rej = 0; wallLast = now; tLast = s.time; tubesLast = sim.solver.stiffOtsgTubeSteps;
 }
 
-while (sim.state.time < end) {
+while (end - sim.state.time > 1e-9) { // advance() ignores a request under 1e-10 s, so a rounding remainder would spin here
   const r = sim.solver.advance(sim.state, Math.min(0.5, end - sim.state.time));
   sim.state = r.state;
   sim.state.pendingEvents = [];
