@@ -3408,8 +3408,8 @@ function init() {
       },
       {
         label: 'Xe-100 SG Tube Rupture', data: xe100SgtrPresetData,
-        tooltip: 'The Xe-100 with a scripted turbine trip at t = 400 s (the boiler bottles up ' +
-          'toward the dump setpoint) followed by an SG tube rupture at t = 550 s: one tube ' +
+        tooltip: 'The Xe-100 with a scripted turbine trip at t = 20 s (the boiler bottles up ' +
+          'toward the dump setpoint) followed by an SG tube rupture at t = 40 s: one tube ' +
           'severed, 165-bar steam into 60-bar helium, carried to the hot graphite where it ' +
           'gasifies to H₂ and CO. Both events fire automatically; notifications mark them.',
       },
