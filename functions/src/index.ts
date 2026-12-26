@@ -12,8 +12,10 @@ initializeApp();
 
 const anthropicApiKey = defineSecret("ANTHROPIC_API_KEY");
 
-const MODEL = "claude-opus-5-5";
-// Opus 5.5's safety classifiers (cyber, bio) can decline a harmless request -
+// Every Claude ID is a pinned version (there is no "opus-latest" alias). When
+// changing it, update PRICES and check the new model's migration guide.
+const MODEL = "claude-opus-5-6";
+// Opus 5.6's safety classifiers (cyber, bio) can decline a harmless request -
 // a reactor sandbox talks about meltdowns and releases all day. When that
 // happens the API re-runs the same request on this model inside the same
 // call, so a false positive costs a slightly pricier reply instead of a
