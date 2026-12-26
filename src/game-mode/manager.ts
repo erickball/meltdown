@@ -35,6 +35,12 @@ export interface GameHost {
   loadPlantData(data: unknown): void;
   /** Empty the plant. */
   clearPlant(): void;
+  /**
+   * The plant as it stands, in the same format loadPlantData takes: what is
+   * still being installed counts as built, and components hold the conditions
+   * the running simulation has them at.
+   */
+  captureDesign(): Record<string, unknown>;
   showNotification(message: string, type: 'info' | 'warning' | 'error'): void;
   /** Re-sync the sim toolbar (e.g. pause/resume button) with the game loop's actual run state. */
   refreshSimControls?(): void;
@@ -131,16 +137,19 @@ export class GameModeManager {
   // begins so runs don't inherit the previous run's final state
   private designSnapshot: Map<string, unknown> | null = null;
 
-  // Post-mortem material: the design as built (so a failed level can be
-  // retried from the same design instead of the stock plant) plus run peaks
-  // for the diagnostics summary.
-  private capturedDesign: unknown | null = null;
+  // Run peaks for the diagnostics summary
   private runPeakFuelTemp = 0;
   private runPeakMWe = 0;
   // Once a release trips the limit we let the plant keep running for ~15 s
   // (the player watches it unfold) before the boss steps in. This guards
   // against re-arming and against other end conditions preempting it.
   private releaseArmed = false;
+  /**
+   * Takes down an alarm banner that is waiting to end the level, and stops
+   * its timer. Set while one is up: leaving the level has to call it, or the
+   * alarm outlives the run it belongs to and ends the next one.
+   */
+  private cancelPendingEnd: (() => void) | null = null;
   /**
    * The player pressed KEEP GOING on a result screen. The verdict stands (the
    * unlock and the best score were recorded when it arrived) but the plant is
@@ -283,7 +292,6 @@ export class GameModeManager {
     this.burstThisRun = [];
     this.firedEvents = [];
     this.firedKinds = new Set();
-    this.capturedDesign = null;
     this.runPeakFuelTemp = 0;
     this.runPeakMWe = 0;
     this.releaseArmed = false;
@@ -351,6 +359,7 @@ export class GameModeManager {
   }
 
   private teardownLevel(): void {
+    this.cancelPendingEnd?.();
     this.dialogue.dismiss();
     this.hud.hide();
     this.operatorPanel.hide();
@@ -1170,13 +1179,28 @@ export class GameModeManager {
     };
   }
 
-  /** Snapshot the plant as built so a failed level can be retried from it. */
-  private captureDesign(): unknown {
-    return {
-      components: Array.from(this.host.plantState.components.entries())
-        .map(([id, c]) => [id, JSON.parse(JSON.stringify(c))]),
-      connections: JSON.parse(JSON.stringify(this.host.plantState.connections)),
-    };
+  /**
+   * The plant as built, for retrying a failed level from the start.
+   *
+   * What stood there when the run began goes back to how it was then - the
+   * run has since emptied it, heated it or broken it. Two things about it are
+   * kept from the end of the run because they belong to what was built since:
+   * the ports the new lines are connected to, and what is left in the yard.
+   * Whatever was added during the run has no earlier condition to go back to,
+   * and starts as it stands.
+   */
+  private captureDesign(): Record<string, unknown> {
+    const design = this.host.captureDesign();
+    design.components = (design.components as Array<[string, Record<string, unknown>]>).map(([id, now]) => {
+      const start = this.designSnapshot?.get(id) as Record<string, unknown> | undefined;
+      if (!start) return [id, now];
+      return [id, {
+        ...JSON.parse(JSON.stringify(start)),
+        ...(now.ports !== undefined ? { ports: now.ports } : {}),
+        ...(now.stock !== undefined ? { stock: now.stock } : {}),
+      }];
+    });
+    return design;
   }
 
   /** Post-mortem summary lines for the failure screen. */
@@ -1205,12 +1229,11 @@ export class GameModeManager {
 
   /** Common tail for both failure modes: dialogue, then the choice screen. */
   private failureChoices(title: string, headline: string[], lines: DialogueLine[]): void {
-    this.capturedDesign = this.captureDesign();
     const diagnostics = this.runDiagnostics(headline);
     this.dialogue.show(lines, () => {
       this.choiceOverlay(title, [], [
         ...(this.builtOnce
-          ? [{ label: 'RETRY WITH THIS DESIGN', action: () => this.startLevel(this.levelIndex, { design: this.capturedDesign ?? undefined }) }]
+          ? [{ label: 'RETRY WITH THIS DESIGN', action: () => this.startLevel(this.levelIndex, { design: this.captureDesign() }) }]
           : []),
         { label: 'START OVER', action: () => this.startLevel(this.levelIndex) },
         ...(this.level?.reference
@@ -1257,10 +1280,15 @@ export class GameModeManager {
       '☢ RADIOLOGICAL RELEASE',
       'Containment is breached and venting. The plant is still running...'
     );
-    window.setTimeout(() => {
-      banner.remove();
+    const timer = window.setTimeout(() => {
+      this.cancelPendingEnd?.();
       this.radiologicalFailure();
     }, 15000);
+    this.cancelPendingEnd = () => {
+      this.cancelPendingEnd = null;
+      clearTimeout(timer);
+      banner.remove();
+    };
   }
 
   private radiologicalFailure(): void {
@@ -1328,12 +1356,8 @@ export class GameModeManager {
     `;
     document.body.appendChild(overlay);
     const countEl = overlay.querySelector('.gm-accident-count') as HTMLElement | null;
-    let done = false;
     const finish = () => {
-      if (done) return;
-      done = true;
-      clearInterval(timer);
-      overlay.remove();
+      this.cancelPendingEnd?.();
       proceed();
     };
     const timer = window.setInterval(() => {
@@ -1341,6 +1365,11 @@ export class GameModeManager {
       if (remaining <= 0) { finish(); return; }
       if (countEl) countEl.textContent = `(${remaining})`;
     }, 1000);
+    this.cancelPendingEnd = () => {
+      this.cancelPendingEnd = null;
+      clearInterval(timer);
+      overlay.remove();
+    };
     overlay.querySelector('.gm-accident-continue')?.addEventListener('click', finish);
   }
 

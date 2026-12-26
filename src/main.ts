@@ -360,8 +360,9 @@ function init() {
     isPaused: true,
   };
 
-  // Empty simulation state - will be created when user starts simulation
-  const simState: SimulationState = {
+  // Empty simulation state - what there is before a plant has been started, and
+  // again after a career level puts a new plant on the site
+  const createEmptySimState = (): SimulationState => ({
     time: 0,
     flowNodes: new Map(),
     flowConnections: [],
@@ -400,7 +401,8 @@ function init() {
       checkValves: new Map(),
       controllers: new Map(),
     },
-  };
+  });
+  const simState = createEmptySimState();
 
   // Initialize canvas renderer
   const plantCanvas = new PlantCanvas(canvas, plantState);
@@ -4392,8 +4394,10 @@ function init() {
       // Leaving simulation mode: write the live state back into the
       // components' initial conditions (so edit dialogs show current
       // conditions) and save the state so re-entering simulation mode
-      // resumes it - except for components the user edits meanwhile
-      if (previousMode === 'simulation') {
+      // resumes it - except for components the user edits meanwhile. Only if
+      // that state IS this plant's: a plant loaded while the previous one ran
+      // (simDesign null) starts from its own conditions, not from the old run's
+      if (previousMode === 'simulation' && simDesign !== null) {
         const liveState = gameLoop.getState();
         if (liveState && liveState.flowNodes.size > 0) {
           writeSimulationStateToPlant(liveState, plantState);
@@ -5950,19 +5954,37 @@ function init() {
     }
   }
 
+  /**
+   * Put a career level's plant on the site with nothing left of the last run:
+   * its simulation, clock, history, plots and damage reports all go, and the
+   * app is back in construction mode. The level's briefing is read over this.
+   */
+  function startOnNewPlant(data: unknown): void {
+    gameLoop.pause();
+    closeAllPlots();
+    selectedComponentId = null;
+    plantCanvas.clearSelection();
+    deserializePlantState(data);
+    gameLoop.setSimulationState(createEmptySimState());
+    setMode('construction');
+    refreshDisplayAfterRestore();
+    updateScramDisplay();
+    updateConstructionCostPanel();
+  }
+
   // Career mode: constructed here so it can close over the plant/save
   // helpers; the title screen below offers CAREER or SANDBOX.
   gameMode = new GameModeManager({
     plantState,
     gameLoop,
     setMode,
-    loadPlantData: (data: unknown) => {
-      deserializePlantState(data);
-      updateConstructionCostPanel();
-    },
-    clearPlant: () => {
-      deserializePlantState({ components: [], connections: [] });
-      updateConstructionCostPanel();
+    loadPlantData: (data: unknown) => startOnNewPlant(data),
+    clearPlant: () => startOnNewPlant({ components: [], connections: [] }),
+    captureDesign: () => {
+      buildQueue.finishAll();
+      const live = gameLoop.getState();
+      if (simDesign !== null && live.flowNodes.size > 0) writeSimulationStateToPlant(live, plantState);
+      return serializePlantDesign(plantState);
     },
     showNotification,
     refreshSimControls: () => updatePauseButton(),
