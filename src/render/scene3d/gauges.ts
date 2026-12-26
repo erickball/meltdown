@@ -9,6 +9,7 @@
 import type { PlantComponent, PlantState } from '../../types';
 import type { FlowNode, SimulationState } from '../../simulation';
 import { DIAL_RADIUS, designPressureAbsBar, drawPressureDial, findComponentForFlowNode, formatGaugeValue, gaugeNodesByComponent, resolveDesignPressureBar } from '../components';
+import { MATERIALS, resolveMaterial } from '../../simulation/materials';
 import type { ReadoutPlaces } from './readouts';
 import type { Vec3 } from './types';
 
@@ -37,17 +38,33 @@ const DIAL_SCALE = 0.3, DIAL_SMALL = 2;
 /** Spacing of posts in a row, in faces. */
 const APART = 1.1;
 
-/** Melting points (K): carbon steel, and concrete's breakdown to a melt. */
-const STEEL_MELTS = 1700, CONCRETE_MELTS = 1500;
 const COLD = 273.15;
+/** Where Zircaloy cladding is down to half its room-temperature tensile strength (K): PNNL-17700's correlation. */
+const ZIRCALOY_HALF = 695;
+/** Graphite does not weaken as it heats, so a pebble bed goes by the accepted limit of the fuel in it (K). */
+const PEBBLE_LIMIT = 1600 + COLD;
 
-/** Blue at freezing, through green, yellow and orange, to red at the melting point. */
+const halfStrength = new Map<string | undefined, number>();
+
+/** The temperature (K) at which an alloy is down to half its cold strength, by the curve its walls burst on. */
+export function halfStrengthK(material: string | undefined): number {
+  let T = halfStrength.get(material);
+  if (T === undefined) {
+    const curve = MATERIALS[resolveMaterial(material)].hotStrength, k = curve.findIndex(([, f]) => f <= 0.5);
+    const [t0, f0] = curve[k - 1], [t1, f1] = curve[k];
+    T = COLD + t0 + (t1 - t0) * (f0 - 0.5) / (f0 - f1);
+    halfStrength.set(material, T);
+  }
+  return T;
+}
+
+/** Blue at freezing, through green, yellow and orange, to red where the solid has lost half its strength. */
 const HEAT: Array<[number, [number, number, number]]> = [
   [0, [90, 165, 255]], [0.25, [80, 225, 110]], [0.5, [250, 230, 70]], [0.75, [255, 150, 40]], [1, [255, 55, 40]],
 ];
 
-export function heatColor(T: number, melts: number): string {
-  const f = (T - COLD) / (melts - COLD);
+export function heatColor(T: number, weak: number): string {
+  const f = (T - COLD) / (weak - COLD);
   const k = HEAT.findIndex(([at]) => f <= at);
   if (k === 0) return `rgb(${HEAT[0][1].join(',')})`;
   if (k < 0) return `rgb(${HEAT[HEAT.length - 1][1].join(',')})`;
@@ -55,19 +72,20 @@ export function heatColor(T: number, melts: number): string {
   return `rgb(${ca.map((v, i) => Math.round(v + (cb[i] - v) * t)).join(',')})`;
 }
 
-/** The solid a gauge's fluid is held by, or cools: its temperature and melting point. The fluid's own temperature where it is not modelled. */
-export function solidState(c: PlantComponent, node: FlowNode, sim: SimulationState): { T: number; melts: number } {
+/** The solid a gauge's fluid is held by, or cools: its temperature, and that at which it is down to half its strength. The fluid's own temperature where it is not modelled. */
+export function solidState(c: PlantComponent, node: FlowNode, sim: SimulationState): { T: number; weak: number } {
   const clad = [...sim.thermalNodes.values()].filter(t => t.id.startsWith(`${node.id}-clad`));
   if (clad.length > 0) {
     const hottest = clad.reduce((a, b) => b.temperature > a.temperature ? b : a);
-    return { T: hottest.temperature, melts: hottest.meltingPoint ?? hottest.maxTemperature };
+    return { T: hottest.temperature, weak: hottest.conductivityModel === 'graphite' ? PEBBLE_LIMIT : ZIRCALOY_HALF };
   }
   // A heat exchanger's tubes (a once-through one's are in zones: the hottest), a duct's outer shell, or the component's wall
   const tubes = node.id.replace(/-tube(?=$|-b\d+$)/, '-tubes');
   const own = tubes === node.id ? [] : [...sim.thermalNodes.values()].filter(t => t.id === tubes || t.id.startsWith(`${tubes}-z`));
   const solid = own.length > 0 ? own.reduce((a, b) => b.temperature > a.temperature ? b : a)
     : sim.thermalNodes.get(node.id.endsWith('-annulus') ? `${c.id}-shell-wall` : `${c.id}-wall`);
-  return { T: solid?.temperature ?? node.fluid.temperature, melts: c.type === 'building' ? CONCRETE_MELTS : STEEL_MELTS };
+  // (a concrete wall's strength is its reinforcing bar's, which is the default steel's)
+  return { T: solid?.temperature ?? node.fluid.temperature, weak: halfStrengthK(c.type === 'building' ? undefined : c.material) };
 }
 
 export function gauges3D(plant: PlantState, sim: SimulationState, places: ReadoutPlaces): Gauge3D[] {
@@ -93,7 +111,7 @@ export function gauges3D(plant: PlantState, sim: SimulationState, places: Readou
       x += width(dial);
       nodeIds.forEach((nodeId, place) => {
         const node = sim.flowNodes.get(nodeId)!, c = findComponentForFlowNode(nodeId, plant)!;
-        const solid = solidState(c, node, sim), color = heatColor(solid.T, solid.melts);
+        const solid = solidState(c, node, sim), color = heatColor(solid.T, solid.weak);
         const temperature = `${Math.round(node.fluid.temperature - COLD)}°C`;
         // Which of several: "Shell" of "Steam Generator Shell", or the component's own name
         const name = c.label || c.id;

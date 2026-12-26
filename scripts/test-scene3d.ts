@@ -34,7 +34,8 @@ import { fluidMixture, partColors } from '../src/render/scene3d/scene-colors';
 import type { CylinderPart, DuctPart, DuctSection, Part3D, Vec3, Scene3DModel } from '../src/render/scene3d/types';
 import { tubeGeometry } from '../src/render/scene3d/pipework';
 import { controllerScreens, loopReadings } from '../src/render/scene3d/controller-display';
-import { gauges3D, heatColor } from '../src/render/scene3d/gauges';
+import { hotStrengthFactor } from '../src/simulation/materials';
+import { gauges3D, halfStrengthK, heatColor } from '../src/render/scene3d/gauges';
 import { ReadoutPlaces } from '../src/render/scene3d/readouts';
 import { easeJogs } from '../src/render/scene3d/pipe-jogs';
 import { shaftSpeeds } from '../src/render/scene3d/shaft-speed';
@@ -1101,8 +1102,10 @@ for (const f of fs.readdirSync(path.join(HERE, '../src/presets')).filter(f => f.
     b.label = 'Renamed';
     check(`${f}: renaming a building redraws it`, sceneSignature(plant) !== sig);
   }
-  check('a gauge\'s temperature goes from blue, cold, to red at the melting point', heatColor(250, 1700) === 'rgb(90,165,255)'
+  check('a gauge\'s temperature goes from blue, cold, to red at half strength', heatColor(250, 1700) === 'rgb(90,165,255)'
     && heatColor(1700, 1700) === 'rgb(255,55,40)' && heatColor(2500, 1700) === heatColor(1700, 1700) && heatColor((1700 + 273.15) / 2, 1700) === 'rgb(250,230,70)');
+  check('half strength is where the burst model has it', (['low-alloy-steel', 'stainless-304', 'alloy-800h'] as const)
+    .every(m => Math.abs(hotStrengthFactor(m, halfStrengthK(m)) - 0.5) < 1e-9));
   const plant = loadPlant('../src/presets/xe100.json'), sim = createSimulationFromPlant(plant), ctl = sim.components.controllers.get('ctl-fw-1')!;
   check('a setpoint made of boiler readings is unknown before the first scan', loopReadings(sim, ctl).setpoint === null);
   ctl.lastScanTime = 0; ctl.lastError = 2;
