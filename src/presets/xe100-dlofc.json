@@ -2833,41 +2833,55 @@
             "targetId": "flow-fw-pump-1-val-fpcv-1"
           },
           "setpoint": {
-            "op": "scale",
-            "factor": 0.5,
-            "input": {
-              "op": "sum",
-              "inputs": [
-                {
-                  "kind": "connection-flow",
-                  "targetId": "flow-hx-1-val-msiv-1"
-                },
-                {
-                  "kind": "connection-flow",
-                  "targetId": "flow-hx-1-val-msiv-2"
-                },
-                {
-                  "op": "scale",
-                  "factor": 0.05,
-                  "offset": -41.900000000000006,
-                  "input": {
-                    "kind": "otsg-outlet-temperature",
-                    "targetId": "hx-1-tube"
+            "op": "min",
+            "inputs": [
+              {
+                "op": "const",
+                "value": 44
+              },
+              {
+                "op": "diff",
+                "inputs": [
+                  {
+                    "op": "sum",
+                    "inputs": [
+                      {
+                        "kind": "connection-flow",
+                        "targetId": "flow-hx-1-val-msiv-1"
+                      },
+                      {
+                        "kind": "connection-flow",
+                        "targetId": "flow-hx-1-val-msiv-2"
+                      },
+                      {
+                        "op": "scale",
+                        "factor": 0.05,
+                        "offset": -41.900000000000006,
+                        "input": {
+                          "kind": "otsg-outlet-temperature",
+                          "targetId": "hx-1-tube"
+                        }
+                      },
+                      {
+                        "op": "scale",
+                        "factor": 0.05,
+                        "offset": -41.900000000000006,
+                        "input": {
+                          "kind": "otsg-outlet-temperature",
+                          "targetId": "hx-1-tube-b2"
+                        }
+                      }
+                    ]
+                  },
+                  {
+                    "kind": "connection-flow",
+                    "targetId": "flow-fw-pump-2-val-fpcv-2"
                   }
-                },
-                {
-                  "op": "scale",
-                  "factor": 0.05,
-                  "offset": -41.900000000000006,
-                  "input": {
-                    "kind": "otsg-outlet-temperature",
-                    "targetId": "hx-1-tube-b2"
-                  }
-                }
-              ]
-            }
+                ]
+              }
+            ]
           },
-          "aggressiveness": 2.5,
+          "aggressiveness": 1.25,
           "scanPeriod": 0.25,
           "actuator": {
             "kind": "pump-speed",
@@ -2902,41 +2916,55 @@
             "targetId": "flow-fw-pump-2-val-fpcv-2"
           },
           "setpoint": {
-            "op": "scale",
-            "factor": 0.5,
-            "input": {
-              "op": "sum",
-              "inputs": [
-                {
-                  "kind": "connection-flow",
-                  "targetId": "flow-hx-1-val-msiv-1"
-                },
-                {
-                  "kind": "connection-flow",
-                  "targetId": "flow-hx-1-val-msiv-2"
-                },
-                {
-                  "op": "scale",
-                  "factor": 0.05,
-                  "offset": -41.900000000000006,
-                  "input": {
-                    "kind": "otsg-outlet-temperature",
-                    "targetId": "hx-1-tube"
+            "op": "min",
+            "inputs": [
+              {
+                "op": "const",
+                "value": 44
+              },
+              {
+                "op": "diff",
+                "inputs": [
+                  {
+                    "op": "sum",
+                    "inputs": [
+                      {
+                        "kind": "connection-flow",
+                        "targetId": "flow-hx-1-val-msiv-1"
+                      },
+                      {
+                        "kind": "connection-flow",
+                        "targetId": "flow-hx-1-val-msiv-2"
+                      },
+                      {
+                        "op": "scale",
+                        "factor": 0.05,
+                        "offset": -41.900000000000006,
+                        "input": {
+                          "kind": "otsg-outlet-temperature",
+                          "targetId": "hx-1-tube"
+                        }
+                      },
+                      {
+                        "op": "scale",
+                        "factor": 0.05,
+                        "offset": -41.900000000000006,
+                        "input": {
+                          "kind": "otsg-outlet-temperature",
+                          "targetId": "hx-1-tube-b2"
+                        }
+                      }
+                    ]
+                  },
+                  {
+                    "kind": "connection-flow",
+                    "targetId": "flow-fw-pump-1-val-fpcv-1"
                   }
-                },
-                {
-                  "op": "scale",
-                  "factor": 0.05,
-                  "offset": -41.900000000000006,
-                  "input": {
-                    "kind": "otsg-outlet-temperature",
-                    "targetId": "hx-1-tube-b2"
-                  }
-                }
-              ]
-            }
+                ]
+              }
+            ]
           },
-          "aggressiveness": 2.5,
+          "aggressiveness": 1.25,
           "scanPeriod": 0.25,
           "actuator": {
             "kind": "pump-speed",
@@ -3004,7 +3032,54 @@
             "kind": "connection-flow",
             "targetId": "flow-pump-1a-cv-1"
           },
-          "setpoint": 39.284241126672036,
+          "setpoint": {
+            "op": "min",
+            "inputs": [
+              {
+                "op": "const",
+                "value": 39.284241126672036
+              },
+              {
+                "op": "sum",
+                "inputs": [
+                  {
+                    "op": "scale",
+                    "factor": 0.5254904981879506,
+                    "input": {
+                      "kind": "connection-flow",
+                      "targetId": "flow-fw-pump-1-val-fpcv-1"
+                    }
+                  },
+                  {
+                    "op": "scale",
+                    "factor": 0.5254904981879506,
+                    "input": {
+                      "kind": "connection-flow",
+                      "targetId": "flow-fw-pump-2-val-fpcv-2"
+                    }
+                  },
+                  {
+                    "op": "scale",
+                    "factor": -0.025,
+                    "offset": 20.950000000000003,
+                    "input": {
+                      "kind": "otsg-outlet-temperature",
+                      "targetId": "hx-1-tube"
+                    }
+                  },
+                  {
+                    "op": "scale",
+                    "factor": -0.025,
+                    "offset": 20.950000000000003,
+                    "input": {
+                      "kind": "otsg-outlet-temperature",
+                      "targetId": "hx-1-tube-b2"
+                    }
+                  }
+                ]
+              }
+            ]
+          },
           "actuator": {
             "kind": "pump-speed",
             "targetId": "pump-1a",
@@ -3037,7 +3112,54 @@
             "kind": "connection-flow",
             "targetId": "flow-pump-1b-cv-1"
           },
-          "setpoint": 39.284241126672036,
+          "setpoint": {
+            "op": "min",
+            "inputs": [
+              {
+                "op": "const",
+                "value": 39.284241126672036
+              },
+              {
+                "op": "sum",
+                "inputs": [
+                  {
+                    "op": "scale",
+                    "factor": 0.5254904981879506,
+                    "input": {
+                      "kind": "connection-flow",
+                      "targetId": "flow-fw-pump-1-val-fpcv-1"
+                    }
+                  },
+                  {
+                    "op": "scale",
+                    "factor": 0.5254904981879506,
+                    "input": {
+                      "kind": "connection-flow",
+                      "targetId": "flow-fw-pump-2-val-fpcv-2"
+                    }
+                  },
+                  {
+                    "op": "scale",
+                    "factor": -0.025,
+                    "offset": 20.950000000000003,
+                    "input": {
+                      "kind": "otsg-outlet-temperature",
+                      "targetId": "hx-1-tube"
+                    }
+                  },
+                  {
+                    "op": "scale",
+                    "factor": -0.025,
+                    "offset": 20.950000000000003,
+                    "input": {
+                      "kind": "otsg-outlet-temperature",
+                      "targetId": "hx-1-tube-b2"
+                    }
+                  }
+                ]
+              }
+            ]
+          },
           "actuator": {
             "kind": "pump-speed",
             "targetId": "pump-1b",

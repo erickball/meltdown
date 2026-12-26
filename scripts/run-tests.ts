@@ -62,6 +62,7 @@ const TESTS: TestDef[] = [
   { file: 'scripts/test-tube-rupture.ts', fast: true },
   { file: 'scripts/test-hot-strength.ts', fast: true },
   { file: 'scripts/test-xe100-generator.ts', fast: true },
+  { file: 'scripts/test-xe100-feed-share.ts', fast: true },
   { file: 'scripts/test-building-rooms.ts', fast: true },
   { file: 'scripts/test-building-room-wiring.ts', fast: true },
   { file: 'scripts/test-building-room-drawing.ts', fast: true },

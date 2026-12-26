@@ -85,6 +85,7 @@ const P_EXTRACTION_LP = 1.2e5;  // Pa - LP heater bleed
 const EXTRACTION_FLOW = 6.2;    // kg/s - HP heater
 const EXTRACTION_FLOW_DA = 7.6; // kg/s - deaerator
 const EXTRACTION_FLOW_LP = 7.1; // kg/s - LP heater
+const FEED_PUMP_RATED_FLOW = 40; // kg/s - each of the two feed pumps
 const HOTWELL_MAKEUP_LEVEL = 0.6;   // m - the hotwell rides at about 1 m
 const P_DEAERATOR = 6e5;        // Pa - the DA bleed less its line loss
 const T_DEAERATOR = 432;        // K - saturation at P_DEAERATOR
@@ -1080,9 +1081,9 @@ add('val-makeup-1', {
 });
 
 // Two feed pumps in parallel, each carrying half the feed, each with its own
-// discharge check and its own speed control. Losing one leaves the other
-// holding its half: the plant has to come down in power to match, as a real
-// one runs back on a feed pump trip.
+// discharge check and its own speed control. Losing one leaves the other at
+// its limit, a little over half: the circulators cut the helium to match, the
+// rods follow, and the plant runs back in power, as a real one does.
 for (const [n, y] of [[1, 101], [2, 105]] as const) {
 add(`fw-pump-${n}`, {
   type: 'pump', label: `Feedwater Pump ${n}`,
@@ -1118,7 +1119,7 @@ add(`fw-pump-${n}`, {
   // flat curve was a flood machine - any pressure sag made the pump
   // over-deliver, cold feed swelled the subcooled section, boiling area
   // collapsed, generation fell, and the sag deepened.
-  ratedFlow: 40, ratedHead: 6000, orientation: 'right-left',
+  ratedFlow: FEED_PUMP_RATED_FLOW, ratedHead: 6000, orientation: 'right-left',
   // The leg down from the deaerator plus the pump's own casing (see
   // cond-pump-1 for why the 0.32 m3 default is not survivable when the line
   // voids).
@@ -1409,33 +1410,52 @@ controller('ctl-dalvl-1', 'Deaerator Level', 2, 2, {
 // the steam drawn accumulates as inventory and cools the outlet, so the
 // loop rests only where feed equals draw AND the outlet is at T_STEAM.
 const T_STEAM_TRIM_GAIN = 0.1;   // kg/s of feed per kelvin of outlet steam over T_STEAM
-// Each pump's loop meters its own discharge and asks for half of the total.
+// The same reading off both bundles, averaged, as a flow correction.
+const steamTemperatureTrim = (gain: number) => ['hx-1-tube', 'hx-1-tube-b2'].map(targetId => ({
+  op: 'scale' as const, factor: gain / 2, offset: -gain / 2 * T_STEAM,
+  input: { kind: 'otsg-outlet-temperature' as const, targetId },
+}));
+const feedPumpFlow = (n: number) => ({
+  kind: 'connection-flow' as const, targetId: `flow-fw-pump-${n}-val-fpcv-${n}`,
+});
+
+// Each pump makes up whatever the OTHER one is not delivering, up to its own
+// limit. Asking each for half of the demand works only while both run: the
+// demand is the steam flow, and a boiler on one pump boils what that pump
+// gives it, so the survivor's half is half of its own delivery and the two
+// walk down together. They stop where the temperature trim alone is the whole
+// feed - 18 kg/s, with the steam 180 K hot and staying there (F = (F + trim)/2,
+// so trim = F).
+//
+// The limit is a pump's 10% margin over its rating. The curve would let one
+// pump run out to 72 kg/s, 80% over, which no feed pump is allowed to do; the
+// plant runs back instead (see the circulators below).
+const FEED_PUMP_LIMIT = 1.1 * FEED_PUMP_RATED_FLOW;   // kg/s
 for (const [n, column] of [[1, 0], [2, 1]] as const) controller(`ctl-fw-${n}`, `Feedwater Pump ${n} (3-element)`, 1, column, {
-  sensor: { kind: 'connection-flow', targetId: `flow-fw-pump-${n}-val-fpcv-${n}` },
+  sensor: feedPumpFlow(n),
   setpoint: {
-    op: 'scale', factor: 0.5,
-    input: {
-      op: 'sum',
-      inputs: [
-        // Steam leaving the two bundles (through their isolation valves)
-        { kind: 'connection-flow', targetId: 'flow-hx-1-val-msiv-1' },
-        { kind: 'connection-flow', targetId: 'flow-hx-1-val-msiv-2' },
-        // Temperature trim: +T_STEAM_TRIM_GAIN kg/s per kelvin of outlet
-        // steam over T_STEAM, averaged over the two bundles (a once-through
-        // boiler has no level to trim on).
-        ...['hx-1-tube', 'hx-1-tube-b2'].map(targetId => ({
-          op: 'scale' as const, factor: T_STEAM_TRIM_GAIN / 2, offset: -T_STEAM_TRIM_GAIN / 2 * T_STEAM,
-          input: { kind: 'otsg-outlet-temperature' as const, targetId },
-        })),
-      ],
-    },
+    op: 'min',
+    inputs: [
+      { op: 'const', value: FEED_PUMP_LIMIT },
+      { op: 'diff', inputs: [
+        { op: 'sum', inputs: [
+          // Steam leaving the two bundles (through their isolation valves)
+          { kind: 'connection-flow', targetId: 'flow-hx-1-val-msiv-1' },
+          { kind: 'connection-flow', targetId: 'flow-hx-1-val-msiv-2' },
+          ...steamTemperatureTrim(T_STEAM_TRIM_GAIN),
+        ] },
+        feedPumpFlow(3 - n),
+      ] },
+    ],
   },
-  // 2.5, not the 4.0 a bench retune used: against governor/relief cycling
+  // Both pumps answer the same error, so together they are twice as fast as
+  // either: 1.25 each is 2.5 for the feed as a whole. 2.5, not the 4.0 a bench
+  // retune used: against governor/relief cycling
   // the hotter loop swung feed 0 -> 40 kg/s and the swings themselves
   // cornered the boiler's books. 2.5 still turns the auto-tune's 120 s
   // integral time (glacial against 40 kg/s errors) into ~50 s, without
   // chasing every relief pop.
-  aggressiveness: 2.5,
+  aggressiveness: 1.25,
   scanPeriod: 0.25,   // feedwater control on the same fast-plant footing
   // min 0.40, not 0.05: below the ~0.47 deadhead the pump moves no water at
   // boiler pressure, so everything under the cliff is one dead actuator
@@ -1516,10 +1536,39 @@ for (const [pump, suction] of [['pump-1a', 'tank-sg-suction-a'], ['pump-1b', 'ta
 // 713 C at the outlet instead of 750). Rated speed is the top of the band:
 // the circulators are sized with a few percent in hand at design, and have
 // no overspeed to offer.
+//
+// The helium is also held to what the feed can cool. Heat the feed cannot take
+// up can only come out as hotter steam, so the ratio of the two flows IS the
+// steam temperature, and with the feed pumps at their limit the circulators
+// are the only hand left on it. HE_FEED_MARGIN keeps this limit clear of the
+// design flow in ordinary running; when feed falls short it takes over, and the
+// temperature trim takes off most of what is left.
+//
+// The margin also has to stay when feed is short. On one feed pump it leaves
+// steam about 35 K over 565 C, and that is what holds the pump at its limit and
+// so fixes the load. Feed follows steam and steam follows helium: a program
+// that cuts helium faster than feed (tried: 1.2 kg per kg) puts nothing at the
+// bottom of that circle, and the plant ran itself down past 40% power with
+// pump capacity to spare.
+//
+// Rods hold the core outlet, so reactor power comes down with the helium.
+const HE_FEED_MARGIN = 1.03;       // helium per kg of feed, over the design ratio
+const HE_STEAM_TRIM_GAIN = 0.1;    // kg/s of helium off, per kelvin of steam over T_STEAM
 ([['pump-1a', 'A', 2], ['pump-1b', 'B', 3]] as const).forEach(([pump, tag, column]) => {
   controller(`ctl-circ-${tag.toLowerCase()}`, `He Flow (Circulator ${tag} Speed)`, 0, column, {
     sensor: { kind: 'connection-flow', targetId: `flow-${pump}-cv-1` },
-    setpoint: HE_FLOW_INIT / 2,
+    setpoint: {
+      op: 'min',
+      inputs: [
+        { op: 'const', value: HE_FLOW_INIT / 2 },
+        { op: 'sum', inputs: [
+          ...[1, 2].map(n => ({
+            op: 'scale' as const, factor: HE_FEED_MARGIN * HE_FLOW_INIT / 2 / FEED_FLOW, input: feedPumpFlow(n),
+          })),
+          ...steamTemperatureTrim(-HE_STEAM_TRIM_GAIN / 2),
+        ] },
+      ],
+    },
     actuator: { kind: 'pump-speed', targetId: pump, min: 0.2, max: 1.0, rateLimit: 0.02 },
   });
 });
