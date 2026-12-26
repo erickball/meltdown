@@ -966,6 +966,13 @@ export interface ConvectionConnection {
   flowPassageArea?: number;
   flowHydraulicDiameter?: number;
 
+  /** One section of a rod bundle cut up by height. Its part out of the water
+   *  is cooled by the gas coming up through the sections below it, not by the
+   *  node's average gas (operators/rising-gas.ts). `edge` is the length round
+   *  the bundle's foot that gas can come in under (m). Needs tubeBottomElevation,
+   *  tubeHeight, flowPassageArea and flowHydraulicDiameter. */
+  risingGas?: { column: string; edge: number };
+
   // Surface area follows mass/initialMass of this thermal node (the pebbles
   // still in a draining bed; see ThermalConnection.scaleWithMassOf).
   scaleWithMassOf?: string;
@@ -1750,6 +1757,8 @@ export interface ValveState {
   position: number;                 // 0 = closed, 1 = fully open
   failPosition: number;             // Position on loss of power/signal
   connectedFlowPath: string;        // Flow connection ID
+  /** Area through the seat wide open (m²), from ValveComponent.seatDiameter. Absent = the full bore of the line. */
+  seatArea?: number;
   /**
    * The flow node this valve body's fluid is in. Absent = the valve has a
    * node of its own, under its own id; set = that node was folded into a

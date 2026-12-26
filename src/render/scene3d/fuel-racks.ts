@@ -11,6 +11,7 @@
  *    draw racks on, not at a rack maker's cell size, which the pool has none of.
  */
 import type { PoolComponent } from '../../types';
+import { RACK_SECTIONS } from '../../simulation/rack-sections';
 import type { Solid3D, SolidsPart, Vec3 } from './types';
 
 /** Share of the pool's inside width the racks cover (as the 2.5D and grid views draw them). */
@@ -41,12 +42,15 @@ export function fuelRacks(p: PoolComponent, floor: Vec3, inner: number): SolidsP
   const block = (x: number, y: number, dx: number, dy: number, lo: number, hi: number): Solid3D =>
     ({ kind: 'box', center: { x, y, z: (lo + hi) / 2 }, size: { x: dx, y: dy, z: hi - lo } });
 
-  const rods: Solid3D[] = [], fittings: Solid3D[] = [], holes: Solid3D[] = [];
+  // The rods are cut where the simulation cuts them, so each length glows on its own
+  const rods: Solid3D[][] = Array.from({ length: RACK_SECTIONS }, () => []);
+  const cut = (i: number): number => i === 0 ? rodsFrom : i === RACK_SECTIONS ? rodsTo : z0 + i / RACK_SECTIONS * H;
+  const fittings: Solid3D[] = [], holes: Solid3D[] = [];
   const rodsFrom = z0 + FOOT * H, rodsTo = z1 - HEAD * H;
   const rim = 0.09 * width;
   for (let k = 0; k < n; k++) {
     const x = x0 + (k % side + 0.5) * cell, y = y0 + (Math.floor(k / side) + 0.5) * cell;
-    rods.push(block(x, y, width, width, rodsFrom, rodsTo));
+    rods.forEach((part, i) => part.push(block(x, y, width, width, cut(i), cut(i + 1))));
     fittings.push(block(x, y, 0.94 * width, 0.94 * width, z0, rodsFrom));
     for (let s = 0; s < SPACERS; s++) {
       const z = rodsFrom + (s + 0.5) / SPACERS * (rodsTo - rodsFrom);
@@ -79,12 +83,17 @@ export function fuelRacks(p: PoolComponent, floor: Vec3, inner: number): SolidsP
   }
 
   const live = { componentId: p.id, shape: 'solids' as const, color: { kind: 'fuel' as const, componentId: p.id } };
-  return [
-    { ...live, id: `${p.id}:racks`, material: 'steel', solids: rack },
-    { ...live, id: `${p.id}:fuel`, material: 'fuel', solids: rods, fill: {
+  const fuel = rods.map((solids, i): SolidsPart => ({
+    ...live, id: `${p.id}:fuel:${i + 1}`, material: 'fuel', solids,
+    color: { kind: 'fuel', componentId: p.id, at: (i + 0.5) / RACK_SECTIONS },
+    fill: {
       base: { x: x0, y: y0, z: z0 },
       fill: { kind: 'assemblies', pitch: width / across, diameter: width / across / ROD_PITCH, groupPitch: cell, across },
-    } },
+    },
+  }));
+  return [
+    { ...live, id: `${p.id}:racks`, material: 'steel', solids: rack },
+    ...fuel,
     { ...live, id: `${p.id}:fittings`, material: 'steel', solids: fittings },
     { id: `${p.id}:flowholes`, componentId: p.id, shape: 'solids', material: 'dark', solids: holes },
   ];

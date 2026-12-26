@@ -556,15 +556,19 @@ checkPlant('Spent-fuel pool level, piped (terrain, sunken pool, sea tank)', '../
   check('the pool water is see-through', water?.opacity !== undefined && water.opacity < 0.5);
   const inPool = model.parts.filter(p => p.componentId === 'pool' && p !== water);
   check(`everything in the pool is under its water (${inPool.length})`, inPool.length >= 4 && inPool.every(p => p.under === 'pool:water'));
-  const fuel = model.parts.find(p => p.id === 'pool:fuel');
+  const lengths = model.parts.filter(p => p.id.startsWith('pool:fuel:'));
+  const fuel = lengths[lengths.length - 1];
   const stored = plant.components.get('pool') as PlantComponent & { assemblyCount: number; rackHeight: number; rackBottomElevation: number };
   check(`one bundle of rods per stored assembly (${stored.assemblyCount})`, fuel?.shape === 'solids' && fuel.solids.length === stored.assemblyCount);
   if (fuel?.shape === 'solids' && fuel.fill && water?.shape === 'surface') {
     const f = fuel.fill.fill, width = (fuel.solids[0] as { size: Vec3 }).size.x;
     check('the bundles do not touch, and their rods fill them exactly', width < f.groupPitch && Math.abs(f.across * f.pitch - width) < 1e-9 && f.diameter < f.pitch);
     const low = water.levelRange!.bottom + stored.rackBottomElevation, high = low + stored.rackHeight;
-    check('they stand within the racks\' own height', fuel.solids.every(b => b.kind === 'box' && b.center.z - b.size.z / 2 >= low - 1e-9 && b.center.z + b.size.z / 2 <= high + 1e-9));
-    check('the fuel is coloured from the racks\' temperature', colours.has('pool:fuel') && colours.has('pool:racks'));
+    const spans = lengths.map(p => p.shape === 'solids' ? p.solids[0] as { center: Vec3; size: Vec3 } : null!).map(b => [b.center.z - b.size.z / 2, b.center.z + b.size.z / 2]);
+    check('they stand within the racks\' own height, one length on top of the next',
+      spans[0][0] >= low - 1e-9 && spans[spans.length - 1][1] <= high + 1e-9 && spans.every((b, i) => b[1] > b[0] && (i === 0 || Math.abs(b[0] - spans[i - 1][1]) < 1e-9)));
+    check('the fuel is coloured from the racks\' temperature, each length from its own section',
+      lengths.every(p => colours.has(p.id)) && colours.has('pool:racks'));
   }
 
   // The yard shows what is left in it, and is drawn anew when that changes

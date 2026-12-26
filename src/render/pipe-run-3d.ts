@@ -67,10 +67,10 @@ const WHOLE_RUN: PieceEnds = { start: true, end: true };
  * `depths` need not be sorted. The split is linear in world space, which is
  * exactly where the leg is straight, so the cut lands on the pipe's own line.
  */
-export function splitAtDepths(path: Point3[], depths: number[]): Array<Point3 & { cut?: boolean }> {
+export function splitAtDepths(path: Array<Point3 & { bore?: number; cut?: boolean }>, depths: number[]): Array<Point3 & { bore?: number; cut?: boolean }> {
   if (path.length < 2 || depths.length === 0) return path;
   const sorted = [...depths].sort((a, b) => a - b);
-  const out: Array<Point3 & { cut?: boolean }> = [path[0]];
+  const out: Array<Point3 & { bore?: number; cut?: boolean }> = [path[0]];
   for (let i = 1; i < path.length; i++) {
     const a = path[i - 1], b = path[i];
     const lo = Math.min(a.y, b.y), hi = Math.max(a.y, b.y);
@@ -80,7 +80,8 @@ export function splitAtDepths(path: Point3[], depths: number[]): Array<Point3 & 
       if (b.y < a.y) inside.reverse();
       for (const d of inside) {
         const t = (d - a.y) / (b.y - a.y);
-        out.push({ x: a.x + (b.x - a.x) * t, y: d, z: a.z + (b.z - a.z) * t, cut: true });
+        out.push({ x: a.x + (b.x - a.x) * t, y: d, z: a.z + (b.z - a.z) * t, cut: true,
+          ...(a.bore !== undefined && b.bore !== undefined ? { bore: a.bore + (b.bore - a.bore) * t } : {}) });
       }
     }
     out.push(b);
@@ -314,6 +315,8 @@ export function drawPipeRun(
     let nx = -(b.y - a.y) / len, ny = (b.x - a.x) / len;
     if (ny > 0 || (Math.abs(ny) < EPS && nx > 0)) { nx = -nx; ny = -ny; }
     ctx.lineWidth = Math.max(1, w * 0.22);
+    // Square between two divisions of one straight: round ends would show through each other
+    ctx.lineCap = a.cut && b.cut ? 'butt' : 'round';
     ctx.beginPath();
     ctx.moveTo(a.x + nx * w * 0.22, a.y + ny * w * 0.22);
     ctx.lineTo(b.x + nx * w * 0.22, b.y + ny * w * 0.22);

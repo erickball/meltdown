@@ -341,8 +341,9 @@ const components: Array<[string, Record<string, unknown>]> = [
     fillLevel: 0.8,                  // 8.4 m of water in a 10.5 m basin
     // A whole core, taken out in a hurry a couple of days after shutdown.
     // What the level turns on is how fast the water left below the crack
-    // boils away: at 20 MW, ~8 kg/s.
-    fuelPower: 20.0e6, fuelAgeDays: 3,
+    // boils away: at 12 MW, ~5 kg/s. (Three days out of the reactor that is
+    // the tail of a 3.3 GWt core.)
+    fuelPower: 12.0e6, fuelAgeDays: 3,
     assemblyCount: 250, rodsPerAssembly: 264,
     rodDiameter: 9.5, cladThickness: 0.6,
     rackHeight: RACK_HEIGHT, rackBottomElevation: RACK_BOTTOM,

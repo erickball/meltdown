@@ -58,7 +58,8 @@ import type { RK45Solver } from './rk45-solver';
 import type { SolverMetrics } from './types';
 import { nodeHeatCapacity, PROMPT_JUMP_MARGIN } from './operators/rate-operators';
 import { DECAY_HEAT_GROUPS, normalizedNeutronSource } from './operators/neutronics';
-import { distanceToSaturationLine } from './water-properties';
+import { distanceToSaturationLine, saturatedLiquidDensity } from './water-properties';
+import { nodeVoidProfile, planAreas } from './operators/phase-profile';
 import { nodeWaterSpecificEnergy } from './operators/connection-hydraulics';
 
 /** One measurement window's straight-line fits (see tryJump) */
@@ -1053,6 +1054,35 @@ export class SlowModeController {
       // it any more.
       if (mEdge > f.mass) hi[i] = Math.min(hi[i], mEdge);
       else if (mEdge < f.mass) lo[i] = Math.max(lo[i], mEdge);
+    }
+
+    // SO IS EACH SECTION OF A ROD BUNDLE THE WATER REACHES NEXT. A section
+    // that has just come out of the water stops being held at boiling and
+    // starts to heat up (operators/rising-gas.ts), and no fit made before that
+    // can say so: a jump over it left the top of a spent-fuel rack 13 K behind.
+    for (let i = 0; i < N; i++) {
+      const key = this.keys[i];
+      if (!key.endsWith('.m')) continue;
+      const node = s.flowNodes.get(key.slice(0, -2));
+      if (!node || node.fluid.phase !== 'two-phase') continue;
+      const rhoL = saturatedLiquidDensity(node.fluid.temperature);
+      const { z, area } = planAreas(node);
+      const under = (h: number): number =>
+        area.reduce((v, a, k) => v + a * Math.max(0, Math.min(h, z[k + 1]) - z[k]), 0);
+      // (the surface that uncovers a section is the froth's, and the froth
+      // comes down as water leaves it with the share of water it has now)
+      const profile = nodeVoidProfile(node);
+      const froth = under(profile.level);
+      const liquid = node.fluid.mass * (1 - node.fluid.quality) / rhoL;
+      const water = froth > 0 ? Math.min(liquid, froth) / froth : 1;
+      for (const c of s.convectionConnections) {
+        if (!c.risingGas || c.flowNodeId !== node.id) continue;
+        for (const edge of [c.tubeBottomElevation!, c.tubeBottomElevation! + c.tubeHeight!]) {
+          const mEdge = node.fluid.mass + rhoL * water * (under(edge) - froth);
+          if (mEdge > node.fluid.mass) hi[i] = Math.min(hi[i], mEdge);
+          else if (mEdge < node.fluid.mass) lo[i] = Math.max(lo[i], mEdge);
+        }
+      }
     }
 
     // Earlier windows are comparable only with the same slot structure

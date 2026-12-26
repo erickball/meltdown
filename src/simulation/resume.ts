@@ -52,6 +52,7 @@ import * as Water from './water-properties';
 import { hxBundleCount, hxTubeNodeId } from './hx-bundles';
 import { assignFlowConnectionIds } from './connection-ids';
 import { createSimulationFromPlant } from './factory';
+import { meanTemperature, rackSections } from './rack-sections';
 import { carryElectricalState, writeElectricalToPlant } from './electrical';
 
 // ============================================================================
@@ -377,8 +378,8 @@ export function writeSimulationStateToPlant(sim: SimulationState, plant: PlantSt
     }
     // Spent-fuel racks carry their own metal temperature back, so a pool
     // whose racks have heated up does not come back cold from a mode switch
-    const rackNode = sim.thermalNodes.get(`${id}-pellets`);
-    if (rackNode) c.rackTemperature = rackNode.temperature;
+    const rack = rackSections(sim, id);
+    if (rack) c.rackTemperature = meanTemperature(rack.pellets);
     if (sim.neutronics.coreId === id) {
       c.controlRodPosition = sim.neutronics.controlRodPosition;
     }
@@ -400,7 +401,7 @@ export function writeSimulationStateToPlant(sim: SimulationState, plant: PlantSt
  */
 const VOLATILE_COMPONENT_KEYS = new Set([
   'simNodeId', 'simPumpId', 'simValveId',
-  'tubeSections', 'bundleFluids', 'opFlowFraction',
+  'tubeSections', 'bundleFluids', 'opFlowFraction', 'rackSectionK',
   'stock',
   // Build-queue bookkeeping (src/game/build-queue.ts). `buildProgress` moves
   // every frame and `pendingRemoval` is set on a part that is still running

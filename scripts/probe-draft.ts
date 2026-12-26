@@ -5,6 +5,7 @@
  *
  *   npx tsx scripts/probe-draft.ts [tearElevation=0.4] [seconds=300]
  */
+import { rackOxidationPower, rackSections } from '../src/simulation/rack-sections';
 import * as fs from 'fs';
 import * as path from 'path';
 import { buildSimFromPlantJson, run } from './lib/sim-harness';
@@ -36,7 +37,7 @@ for (let i = 0; i < seconds; i++) {
     origLog(`t=${String(i + 1).padStart(4)}  tear ${tear ? tear.massFlowRate.toFixed(3).padStart(7) : '   n/a'}  vent ${vent.massFlowRate.toFixed(3).padStart(7)}  ` +
       `P ${(node.fluid.pressure / 1e5).toFixed(4)}  T ${(node.fluid.temperature - 273.15).toFixed(0)} C  ${node.fluid.phase}  ` +
       `mass ${node.fluid.mass.toFixed(2)} kg  gasV ${(node.fluid.gasVolume ?? -1).toFixed(1)}  moles ${moles.toFixed(0)}  ` +
-      `O2 ${(100 * node.fluid.ncg!.O2 / moles).toFixed(2)}%  ox ${((getCladdingOxidationPower().get('pool-clad') ?? 0) / 1e6).toFixed(2)} MW`);
+      `O2 ${(100 * node.fluid.ncg!.O2 / moles).toFixed(2)}%  ox ${(rackOxidationPower(rackSections(sim.state, 'pool')!.clad, getCladdingOxidationPower()) / 1e6).toFixed(2)} MW`);
   }
 }
 origLog(`mean air in over the last 100 s: ${(airIn / n).toFixed(3)} kg/s; NET in through the tear ${(netIn / n).toFixed(3)} kg/s; mean vent out ${(ventOut / n).toFixed(3)} kg/s`);

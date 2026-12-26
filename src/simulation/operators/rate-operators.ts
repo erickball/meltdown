@@ -11,7 +11,7 @@
 import { pumpDischargeFlow, pumpDischargePaths, pumpDrives } from './pump-curve';
 import {
   SimulationState, FlowNode, ConvectionConnection, FlowConnection, AtmosphereRelease,
-  type SpecificHeatModel,
+  type SpecificHeatModel, type ThermalNode,
 } from '../types';
 import {
   solidSpecificHeat, solidThermalConductivity, fuelPinConductance,
@@ -77,6 +77,8 @@ import {
   drawGasTemperature,
 } from './connection-hydraulics';
 import { exchangeLegs } from './exchange-flow';
+import { nodeVoidProfile } from './phase-profile';
+import { risingGasFor, risingGasHeat, type RisingGas } from './rising-gas';
 
 // Shared per-connection hydraulics now live in connection-hydraulics.ts (one
 // model consumed by both this file's explicit momentum operator and the
@@ -184,6 +186,24 @@ export function fuelOxideMass(node: {
 }): number {
   return Math.max(0,
     node.mass - (node.metal?.zr ?? 0) - (node.metal?.fe ?? 0) - (node.slagMass ?? 0));
+}
+
+/**
+ * How much of a melt's fuel oxide came from this fuel node (kg). All of it,
+ * unless several fuel nodes slump onto the same heap (the sections of a rack):
+ * then each owns what it has lost.
+ */
+export function meltOxideFrom(state: SimulationState, fuel: ThermalNode, melt: ThermalNode): number {
+  const oxide = fuelOxideMass(melt);
+  const lost = (n: ThermalNode): number => (n.initialMass ?? n.mass) - n.mass;
+  let sources = 0, total = 0;
+  for (const [, n] of state.thermalNodes) {
+    if (!n.meltLocations?.some(l => l.nodeId === melt.id)) continue;
+    sources++;
+    total += lost(n);
+  }
+  if (sources <= 1) return oxide;
+  return total > 0 ? oxide * lost(fuel) / total : 0;
 }
 
 /**
@@ -530,6 +550,8 @@ export interface ConvectionNodeProps {
   liquid: Map<string, LiquidFluidProps>;
   vapor: Map<string, VaporFluidProps>;
   throughput: Map<string, number>;
+  /** Gas going up through each rod bundle cut into sections (rising-gas.ts). */
+  rising: Map<string, RisingGas>;
 }
 
 interface LiquidFluidProps {
@@ -541,7 +563,12 @@ export interface VaporFluidProps {
 }
 
 export function makeConvectionNodeProps(state: SimulationState): ConvectionNodeProps {
-  return { liquid: new Map(), vapor: new Map(), throughput: nodeThroughputTable(state) };
+  const cache: ConvectionNodeProps =
+    { liquid: new Map(), vapor: new Map(), throughput: nodeThroughputTable(state), rising: new Map() };
+  // Now, on the state as it stands: a caller may be about to nudge one wall
+  // to see what its own heat does
+  for (const conn of state.convectionConnections) if (conn.risingGas) risingGasFor(state, conn, cache);
+  return cache;
 }
 
 function liquidPropsFor(
@@ -747,6 +774,14 @@ export function convectionPairHeat(
   const h_liquid = liquidArea > 0
     ? liquidWallHeatTransfer(flowNode, state, conn, D_flow, D_heater, cache).total
     : 0;
+  if (conn.risingGas) {
+    // The gas passing over the exposed part is what comes up between the
+    // rods. A wall below the dew point condenses the room's steam besides.
+    const condensing = vaporArea > 0 && dT < 0
+      ? vaporWallHeatTransfer(flowNode, state, D_flow, thermalNode.temperature, conn, cache).condensation : 0;
+    return h_liquid * liquidArea * dT + condensing * vaporArea * dT
+      + risingGasHeat(state, conn, flowNode, thermalNode.temperature, vaporArea, cache);
+  }
   const h_vapor = vaporArea > 0
     ? vaporWallHeatTransfer(flowNode, state, D_flow, thermalNode.temperature, conn, cache).total
     : 0;
@@ -1563,7 +1598,7 @@ export class HeatGenerationRateOperator implements RateOperator {
         for (const loc of node.meltLocations ?? []) {
           const melt = state.thermalNodes.get(loc.nodeId);
           if (melt && melt.mass > 2) {
-            const oxide = fuelOxideMass(melt);
+            const oxide = meltOxideFrom(state, node, melt);
             if (oxide > 0) {
               meltNodes.push({ melt, oxide });
               oxideTotal += oxide;
@@ -1583,8 +1618,17 @@ export class HeatGenerationRateOperator implements RateOperator {
         rates.thermalNodes.set(id, fuelRates);
       } else if (node.heatGeneration > 0) {
         // Other heat-generating nodes use their fixed rate
-        const dT = node.heatGeneration / nodeHeatCapacity(node);
-        rates.thermalNodes.set(id, { dTemperature: dT });
+        const add = (to: ThermalNode, q: number): void => {
+          const r = rates.thermalNodes.get(to.id) || { dTemperature: 0 };
+          r.dTemperature += q / nodeHeatCapacity(to);
+          rates.thermalNodes.set(to.id, r);
+        };
+        // Fuel that has slumped takes its decay heat with it
+        const heap = node.relocatesTo && node.initialMass && node.meltLocations?.length
+          ? state.thermalNodes.get(node.relocatesTo) : undefined;
+        const here = heap ? node.mass / node.initialMass! : 1;
+        add(node, node.heatGeneration * here);
+        if (heap && here < 1) add(heap, node.heatGeneration * (1 - here));
       }
     }
 
@@ -3518,10 +3562,19 @@ export function effectiveSurfaceAreas(
   if (phase === 'liquid') return { liquidArea: conn.surfaceArea, vaporArea: 0 };
   if (phase === 'vapor') return { liquidArea: 0, vaporArea: conn.surfaceArea };
 
-  const quality = flowNode.fluid.quality ?? 0;
-  const liquidMass = flowNode.fluid.mass * (1 - quality);
-  const liquidVolume = liquidMass / Water.saturatedLiquidDensity(flowNode.fluid.temperature);
-  const liquidLevel = calculateLiquidLevelWithObstructions(flowNode, liquidVolume);
+  // Rods in sections are wet to the top of the FROTH: the bubbles swell the
+  // water up over them, and rods standing in froth are held at boiling as
+  // surely as rods in clear water. It is also the surface a hole in the wall
+  // spills at. Bundles in one piece still go by the still-water level.
+  let liquidLevel: number;
+  if (conn.risingGas) {
+    liquidLevel = nodeVoidProfile(flowNode).level;
+  } else {
+    const quality = flowNode.fluid.quality ?? 0;
+    const liquidMass = flowNode.fluid.mass * (1 - quality);
+    const liquidVolume = liquidMass / Water.saturatedLiquidDensity(flowNode.fluid.temperature);
+    liquidLevel = calculateLiquidLevelWithObstructions(flowNode, liquidVolume);
+  }
 
   const tubeBottom = conn.tubeBottomElevation;
   let submergedFraction: number;
@@ -4065,7 +4118,7 @@ export class FissionProductReleaseOperator implements RateOperator {
           const own = melt.fissionProducts;
           locations.push({
             T: melt.temperature,
-            oxide: fuelOxideMass(melt),
+            oxide: meltOxideFrom(state, node, melt),
             target: loc.releaseTo ?? fp.associatedCoolantNode,
             damageNodeId: own ? loc.nodeId : undefined,
             kernel: own?.trisoKernel ?? fp.trisoKernel,

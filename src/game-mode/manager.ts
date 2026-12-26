@@ -554,12 +554,12 @@ export class GameModeManager {
     const state = this.host.gameLoop.getState();
     if (!state || !this.level?.hazards) return;
     for (const h of this.level.hazards) {
-      const found = h.kind === 'temperature'
-        ? state.thermalNodes.has(h.nodeId)
-        : state.flowNodes.has(h.nodeId);
-      if (!found) {
+      const missing = h.kind === 'temperature'
+        ? h.nodeIds.find(id => !state.thermalNodes.has(id))
+        : state.flowNodes.has(h.nodeId) ? undefined : h.nodeId;
+      if (missing !== undefined) {
         throw new Error(
-          `[Career] Level '${this.level.id}' watches ${h.kind} node '${h.nodeId}', ` +
+          `[Career] Level '${this.level.id}' watches ${h.kind} node '${missing}', ` +
           `which the plant it just built does not have. Fix the level's hazards ` +
           `or its stock plant - a limit on a node that does not exist can never fire.`);
       }
@@ -1035,11 +1035,11 @@ export class GameModeManager {
   private checkHazards(state: SimulationState): { hazard: HazardDef; detail: string } | null {
     if (!this.level?.hazards) return null;
     for (const h of this.level.hazards) {
-      const key = `${h.kind}:${h.nodeId}`;
+      const key = `${h.kind}:${h.kind === 'temperature' ? h.nodeIds.join() : h.nodeId}`;
       if (h.kind === 'temperature') {
-        const node = state.thermalNodes.get(h.nodeId);
-        if (!node) return { hazard: h, detail: `${h.label} is no longer part of the plant.` };
-        const c = node.temperature - 273.15;
+        const nodes = h.nodeIds.map(id => state.thermalNodes.get(id));
+        if (nodes.some(n => !n)) return { hazard: h, detail: `${h.label} is no longer part of the plant.` };
+        const c = Math.max(...nodes.map(n => n!.temperature)) - 273.15;
         if (c >= h.limitC) {
           return { hazard: h, detail: `${h.label} reached ${c.toFixed(0)} °C - the limit is ${h.limitC} °C.` };
         }

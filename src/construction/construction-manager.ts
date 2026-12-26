@@ -676,6 +676,7 @@ export class ConstructionManager {
           position: { x: worldX, y: worldY },
           rotation: 0,
           diameter: props.diameter,
+          ...(props.seatDiameter > 0 ? { seatDiameter: props.seatDiameter } : {}),
           opening: props.initialPosition / 100,
           valveType: props.type || 'gate',
           pressureRating: props.pressureRating,
@@ -4126,6 +4127,11 @@ export class ConstructionManager {
       if (component.type === 'valve') {
         this.refreshPinnedConnectionElevations(component as PlantComponent);
       }
+    }
+    if (component.type === 'valve' && properties.seatDiameter !== undefined) {
+      // 0 in the dialog is a valve as wide as its pipe, stored as no seat at all
+      if (properties.seatDiameter > 0) component.seatDiameter = properties.seatDiameter;
+      else delete component.seatDiameter;
     }
     if (component.type === 'separator') {
       for (const key of ['barrelDiameter', 'vaneAngle', 'lossCoefficient', 'skimmerFraction']) {

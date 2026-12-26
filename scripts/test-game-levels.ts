@@ -25,9 +25,11 @@ import { buildSimFromPlantJson, run, flowRate } from './lib/sim-harness';
 import {
   getPresetById, getPipeSpecById, pipeSpecFlowArea,
 } from '../src/construction/component-presets';
+import { hottest, rackOxidationPower, rackOxidized, rackSections } from '../src/simulation/rack-sections';
 import { nodeLiquidLevel, nodeLiquidLevelFraction, cellAt } from '../src/simulation';
 import { waveCasualties } from '../src/simulation/wave-casualties';
 import { getCladdingOxidationPower } from '../src/simulation/operators/rate-operators';
+import { nodeVoidProfile } from '../src/simulation/operators/phase-profile';
 import {
   createSimulationFromPlant,
   setSimulationRandomSeed,
@@ -282,7 +284,8 @@ type PlantJsonRW = {
 };
 
 function sfpPlant(): PlantJsonRW {
-  return JSON.parse(fs.readFileSync(path.resolve(process.cwd(), SFP_LEVEL), 'utf-8'));
+  const plant = JSON.parse(fs.readFileSync(path.resolve(process.cwd(), SFP_LEVEL), 'utf-8'));
+  return plant;
 }
 
 /**
@@ -507,8 +510,14 @@ function sfpLevel(state: ReturnType<typeof createSimulationFromPlant>): number {
   return nodeLiquidLevel(state.flowNodes.get('pool')!);
 }
 
+/** Top of the froth in the pool (m above the floor): what the rods stand in. */
+function sfpFroth(state: ReturnType<typeof createSimulationFromPlant>): number {
+  const pool = state.flowNodes.get('pool')!;
+  return pool.fluid.phase === 'two-phase' ? nodeVoidProfile(pool).level : sfpLevel(state);
+}
+
 function sfpCladC(state: ReturnType<typeof createSimulationFromPlant>): number {
-  return state.thermalNodes.get('pool-clad')!.temperature - 273.15;
+  return hottest(rackSections(state, 'pool')!.clad) - 273.15;
 }
 
 async function runSpentFuelPoolChecks(): Promise<boolean> {
@@ -584,42 +593,46 @@ async function runSpentFuelPoolChecks(): Promise<boolean> {
 
   // -- 1. Nobody home: the tear alone must lose the level ------------------
   // The loss is no longer "the water went below the racks". It is what a real
-  // one is judged on: the pool boils dry, the cladding burns, and activity
-  // reaches the environment. The level's maxRelease is the line.
+  // one is judged on: the top of the rack comes out of the froth, overheats on
+  // steam alone and burns in it, and activity reaches the environment. That
+  // happens with water still boiling round the bottom of the fuel. The level's
+  // maxRelease is the line.
   if (wants('1')) {
     const sim = buildSimFromPlantJson(sfpPlant() as never);
     const level0 = sfpLevel(sim.state);
-    const clad = () => sim.state.thermalNodes.get('pool-clad')!;
+    const clad = () => rackSections(sim.state, 'pool')!.clad;
     let firstUncovered = -1;
-    let dryAt = -1;
     let ignitedAt = -1;        // clad past 900 C, where an air fire sustains
     let lostAt = -1;
-    let peakOx = 0;
+    let peakOx = 0, lastLog = 0;
     while (sim.state.time < SFP_CLOCK && lostAt < 0) {
       run(sim, 20, 0.5);
       sim.state.pendingEvents = [];
       const lvl = sfpLevel(sim.state);
-      if (lvl < SFP_RACK_TOP && firstUncovered < 0) firstUncovered = sim.state.time;
-      if (lvl <= 0.01 && dryAt < 0) dryAt = sim.state.time;
+      if (process.env.SFP_VERBOSE && sim.state.time - lastLog >= 500) {
+        lastLog = sim.state.time;
+        console.log(`      unfed t=${sim.state.time.toFixed(0)}s  pool ${lvl.toFixed(2)} m (froth ${sfpFroth(sim.state).toFixed(2)}), clad ${sfpCladC(sim.state).toFixed(0)} C`);
+      }
+      if (sfpFroth(sim.state) < SFP_RACK_TOP && firstUncovered < 0) firstUncovered = sim.state.time;
       if (sfpCladC(sim.state) > 900 && ignitedAt < 0) ignitedAt = sim.state.time;
-      peakOx = Math.max(peakOx, getCladdingOxidationPower().get('pool-clad') ?? 0);
+      peakOx = Math.max(peakOx, rackOxidationPower(clad(), getCladdingOxidationPower()));
       const rel = sim.state.environmentalRelease as Record<string, number> | undefined;
       const severity = 60 * (rel?.CsI ?? 0) + 0.02 * (rel?.Xe ?? 0);
       if (severity >= SFP_MAX_RELEASE) lostAt = sim.state.time;
     }
     const rel = sim.state.environmentalRelease as Record<string, number> | undefined;
     console.log(`  [1] unfed: level ${level0.toFixed(2)} m -> ${sfpLevel(sim.state).toFixed(2)} m; ` +
-      `racks uncovered t=${firstUncovered.toFixed(0)} s, boiled dry t=${dryAt.toFixed(0)} s, ` +
+      `racks uncovered t=${firstUncovered.toFixed(0)} s, ` +
       `clad past 900 C t=${ignitedAt.toFixed(0)} s (peak oxidation ${(peakOx / 1e6).toFixed(1)} MW), ` +
       `release limit t=${lostAt.toFixed(0)} s; clad ${sfpCladC(sim.state).toFixed(0)} C, ` +
-      `${((clad().oxidation?.oxidizedFraction ?? 0) * 100).toFixed(2)}% of the cladding gone, ` +
+      `${(rackOxidized(clad()) * 100).toFixed(2)}% of the cladding gone, ` +
       `${(rel?.CsI ?? 0).toExponential(2)} mol CsI out`);
     if (firstUncovered < 0) fail('an unfed pool must uncover its racks inside the level');
-    if (dryAt < 0) fail('an unfed pool must BOIL DRY inside the level, not just uncover');
-    if (ignitedAt < 0) fail('dry racks must heat past 900 C inside the level');
+    if (ignitedAt < 0) fail('uncovered racks must heat past 900 C inside the level');
     if (!(peakOx > 1e6)) fail(`cladding oxidation must become a real heat source, peaked at ${(peakOx / 1e6).toFixed(2)} MW`);
     if (lostAt < 0) fail('an unfed pool must pass the release limit before the clock runs out');
-    if (lostAt > 0 && dryAt > 0 && !(lostAt > dryAt)) fail('the release must follow the dry-out, not precede it');
+    // An hour (a minute of the player's time) between seeing it and losing it
+    if (lostAt > 0 && !(lostAt > firstUncovered + 3600)) fail('there must be time to act between the fuel uncovering and the release');
   }
 
   // -- 2 & 3. Where the pump can stand ------------------------------------
@@ -720,7 +733,7 @@ async function runSpentFuelPoolChecks(): Promise<boolean> {
       sim.state.pendingEvents = [];
       const lvl = sfpLevel(sim.state);
       minLevel = Math.min(minLevel, lvl);
-      if (lvl < SFP_RACK_TOP) uncovered += 20;
+      if (sfpFroth(sim.state) < SFP_RACK_TOP) uncovered += 20;
       maxClad = Math.max(maxClad, sfpCladC(sim.state));
       for (const c of waveCasualties(plantForWave, sim.state)) taken.add(c.id);
       const basin = sim.state.terrain!.basinOf[cellAt(sim.state.terrain!.spec, sim.state.flowNodes.get('pool')!.position!)];
@@ -729,7 +742,7 @@ async function runSpentFuelPoolChecks(): Promise<boolean> {
       if (60 * (rel?.CsI ?? 0) + 0.02 * (rel?.Xe ?? 0) >= SFP_MAX_RELEASE) lostAt = sim.state.time;
       if (process.env.SFP_VERBOSE && sim.state.time - lastLog >= 1000) {
         lastLog = sim.state.time;
-        console.log(`      ${plan.name} t=${sim.state.time.toFixed(0)}s  pool ${lvl.toFixed(2)} m, clad ${sfpCladC(sim.state).toFixed(0)} C, ` +
+        console.log(`      ${plan.name} t=${sim.state.time.toFixed(0)}s  pool ${lvl.toFixed(2)} m (froth ${sfpFroth(sim.state).toFixed(2)}), clad ${sfpCladC(sim.state).toFixed(0)} C, ` +
           `feed ${flowRate(sim.state, feed, 'pool').toFixed(1)} kg/s, tanks ${(tankMass() / 1000).toFixed(0)} t`);
       }
     }

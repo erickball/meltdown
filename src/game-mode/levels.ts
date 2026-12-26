@@ -7,6 +7,7 @@
  */
 
 import { LevelDef } from './types';
+import { RACK_SECTIONS, rackCladId } from '../simulation/rack-sections';
 import spentFuelPool from './levels/spent-fuel-pool.json';
 import level1Site from './levels/level1-site.json';
 import level1ReactorSolution from './levels/level1-reactor-solution.json';
@@ -64,9 +65,9 @@ export const LEVELS: LevelDef[] = [
     // UNCOVERING THE FUEL IS NOT THE LOSS. It used to be - a level hazard on
     // the pool level ended the run twenty minutes after the water went below
     // the racks - and that hid the actual accident behind a rule. The run now
-    // continues: the pool boils dry, the racks heat up, the cladding starts to
-    // burn, and what ends it is what a real accident is judged on, which is
-    // what gets OUT.
+    // continues: the pool boils down, the top of the racks comes out and heats
+    // up on nothing but steam, the cladding starts to burn, and
+    // what ends it is what a real accident is judged on, which is what gets OUT.
     //
     // 60 x (mol CsI) + 0.02 x (mol Xe) is the release index
     // (game-mode/consequences.ts); 1.0 is "a genuine release ... this one makes
@@ -82,7 +83,7 @@ export const LEVELS: LevelDef[] = [
       // the assemblies are collapsing into the bottom of the pool whatever
       // the fence monitors say.
       {
-        kind: 'temperature', nodeId: 'pool-clad', limitC: 1800,
+        kind: 'temperature', nodeIds: Array.from({ length: RACK_SECTIONS }, (_, k) => rackCladId('pool', k)), limitC: 1800,
         label: 'Cladding temperature',
         consequence:
           'The cladding reached its melting point. The racks are collapsing into ' +
@@ -114,13 +115,13 @@ export const LEVELS: LevelDef[] = [
       { who: 'grubb', mood: 'neutral', text: 'Cooling is back on the line in the morning. Go home.' },
     ],
     hints: [
-      'Watch the pool level readout. The fuel is 4.16 m tall, and the crack stops at the ground, just above it: the leak runs itself out with the fuel barely covered. After that the water goes by boiling, about 8 kg/s.',
+      'Watch the pool level readout. The fuel is 4.16 m tall, and the crack stops at the ground, just above it: the leak runs itself out with the fuel barely covered. After that the water goes by boiling, about 5 kg/s - and faster at first, because a boiling pool froths up and slops out of the crack.',
       'So it does not take much water to hold the pool - but anything above the foot of the crack runs straight back out onto the ground. A valve set to a trickle beats one thrown wide open.',
       'The sea never runs out. A yard pump comes DRY and cannot pull water up to itself: stand it IN the sea, bowl under the water and motor above it, and the sea fills it. It will lift to the rim of the pool.',
       'When the wave comes it stops just short of the tanks, and whatever it closes over it TAKES. A pump standing in the sea is a pump you no longer have. Build it after the water has gone back down.',
       'A pump beside a tank works too: water runs down into it from the tank, and the wave cannot reach it. Two tanks are about 580 tonnes. Do the sum before you open the valve.',
       'No pump at all? One tank stands a little higher than the pool, so a pipe from it runs by itself - but only its top metre, if the pipe goes in over the rim. Enter lower down the wall and more of it will come.',
-      'Uncovering the fuel does not end the job. The pool boils dry, the cladding burns, and you lose when activity actually gets out. Water put back late is still water put back.',
+      'Uncovering the fuel does not end the job. The top of it comes out first and heats up with only steam to cool it, then the cladding burns, and you lose when activity actually gets out. Water put back late is still water put back.',
       'A pump with a line missing on either side starts stopped: its open nozzle faces the air. Select it to START it, or to run it slower.',
     ],
   },

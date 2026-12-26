@@ -12,6 +12,7 @@
  * Run: npx tsx scripts/test-plant-scenarios.ts   (also part of `npm test`)
  */
 
+import { hottest, rackOxidationPower, rackOxidized, rackSections } from '../src/simulation/rack-sections';
 import {
   test, assert, assertBetween, report,
   buildSim, buildSimFromFile, buildSimFromPlantJson, run, runUntilSteady, flowRate, nodeMass, nodePressure, totalMassAndEnergy,
@@ -596,7 +597,7 @@ test('Spent fuel pool: warms at its rack power, drains through a cracked liner i
   // vapour as the level sweeps down through the tear.
   const sim = buildSimFromFile(path.join(PLANT_DIR, 'pool-level1.json'));
   const pool = () => sim.state.flowNodes.get('pool')!;
-  const clad = () => sim.state.thermalNodes.get('pool-clad')!;
+  const clad = () => rackSections(sim.state, 'pool')!.clad;
   const level = () => nodeLiquidLevel(pool());
   const spec = sim.state.terrain!.spec;
 
@@ -665,7 +666,7 @@ test('Spent fuel pool: warms at its rack power, drains through a cracked liner i
   assert(leakLow > 1, `the crack should still be running, got ${leakLow.toFixed(2)} kg/s`);
 
   // The racks are uncovering, so they are running hotter than the water
-  assert(clad().temperature > pool().fluid.temperature,
+  assert(hottest(clad()) > pool().fluid.temperature,
     'uncovering racks must run above the water they no longer sit in');
   assertStateSane(sim.state, ['pool']);
 
@@ -722,23 +723,23 @@ test('Zircaloy fire: dry racks burn faster in air, and the fire eats its own oxy
   };
 
   const measure = (sim: ReturnType<typeof buildSimFromPlantJson>) => {
-    const clad = () => sim.state.thermalNodes.get('pool-clad')!;
+    const clad = () => rackSections(sim.state, 'pool')!.clad;
     const node = () => sim.state.flowNodes.get('pool')!;
     const o2Start = node().fluid.ncg!.O2;
-    let peakOxPower = 0, peakClad = clad().temperature, o2Min = o2Start;
+    let peakOxPower = 0, peakClad = hottest(clad()), o2Min = o2Start;
     for (let i = 0; i < 300; i++) {
-      run(sim, 1, 0.02);
+      run(sim, 1, 0.1);   // (the tick caps the step, and the solver wants 0.1 s here)
       sim.state.pendingEvents = [];
-      peakOxPower = Math.max(peakOxPower, getCladdingOxidationPower().get('pool-clad') ?? 0);
-      peakClad = Math.max(peakClad, clad().temperature);
+      peakOxPower = Math.max(peakOxPower, rackOxidationPower(rackSections(sim.state, 'pool')!.clad, getCladdingOxidationPower()));
+      peakClad = Math.max(peakClad, hottest(clad()));
       o2Min = Math.min(o2Min, node().fluid.ncg!.O2);
     }
     return {
       o2Start, o2Min, peakOxPower, peakClad,
-      endClad: clad().temperature,
-      burned: clad().oxidation!.oxidizedFraction,
-      endOxPower: getCladdingOxidationPower().get('pool-clad') ?? 0,
-      decay: sim.state.thermalNodes.get('pool-pellets')!.heatGeneration,
+      endClad: hottest(clad()),
+      burned: rackOxidized(clad()),
+      endOxPower: rackOxidationPower(rackSections(sim.state, 'pool')!.clad, getCladdingOxidationPower()),
+      decay: rackSections(sim.state, 'pool')!.pellets.reduce((q, p) => q + p.heatGeneration, 0),
     };
   };
 
@@ -932,16 +933,16 @@ test('Natural draft feeds a Zircaloy fire: a floor tear plus a rim vent keeps th
   // through the vent, averaged over many cycles.
   const measure = (sim: ReturnType<typeof buildSimFromPlantJson>) => {
     const node = () => sim.state.flowNodes.get('pool')!;
-    const clad = () => sim.state.thermalNodes.get('pool-clad')!.oxidation!;
-    const zrMass = clad().totalZrMass;
+    const clad = () => ({ oxidizedFraction: rackOxidized(rackSections(sim.state, 'pool')!.clad) });
+    const zrMass = rackSections(sim.state, 'pool')!.clad.reduce((m, c) => m + c.oxidation!.totalZrMass, 0);
     const o2Start = node().fluid.ncg!.O2;
     let peakOxPower = 0;
     let netIn = 0, netVent = 0, samples = 0;
     let oxidizedAt200 = NaN;
     for (let i = 0; i < 400; i++) {
-      run(sim, 1, 0.02);
+      run(sim, 1, 0.1);   // (the tick caps the step, and the solver wants 0.1 s here)
       sim.state.pendingEvents = [];
-      peakOxPower = Math.max(peakOxPower, getCladdingOxidationPower().get('pool-clad') ?? 0);
+      peakOxPower = Math.max(peakOxPower, rackOxidationPower(rackSections(sim.state, 'pool')!.clad, getCladdingOxidationPower()));
       if (i === 199) oxidizedAt200 = clad().oxidizedFraction;
       if (i >= 200) {
         const tear = sim.state.flowConnections.find(c => c.id === 'break-pool');
@@ -960,14 +961,14 @@ test('Natural draft feeds a Zircaloy fire: a floor tear plus a rim vent keeps th
       tearFlow: -netIn / samples,           // mean over the last 200 s, + = out of the pool
       ventFlow: netVent / samples,          // mean over the last 200 s, + = out
       airIn: netIn / samples,               // mean NET inflow through the tear
-      endOxPower: getCladdingOxidationPower().get('pool-clad') ?? 0,
+      endOxPower: rackOxidationPower(rackSections(sim.state, 'pool')!.clad, getCladdingOxidationPower()),
       // Metal actually consumed over the last 200 s, kg Zr/s. This is the
       // CONSERVED measure of the burn: oxidizedFraction is integrated on
       // accepted steps, where getCladdingOxidationPower is the last rate
       // evaluation of any stage and says so in its own header (display only).
       zrRate: (clad().oxidizedFraction - oxidizedAt200) * zrMass / 200,
       gasT: n.fluid.temperature,
-      decay: sim.state.thermalNodes.get('pool-pellets')!.heatGeneration,
+      decay: rackSections(sim.state, 'pool')!.pellets.reduce((q, p) => q + p.heatGeneration, 0),
     };
   };
 

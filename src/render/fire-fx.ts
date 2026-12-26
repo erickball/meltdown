@@ -200,7 +200,11 @@ export function collectCladdingFires(
   const out: FireSource[] = [];
   let seed = 1;
   for (const componentId of componentIds) {
-    const power = powerByNode.get(`${componentId}-clad`);
+    // (a spent-fuel rack's cladding is one node to a section)
+    let power: number | undefined;
+    for (const [id, p] of powerByNode) {
+      if (id === `${componentId}-clad` || id.startsWith(`${componentId}-clad-`)) power = (power ?? 0) + p;
+    }
     if (power === undefined) continue;
     const intensity = fireIntensity(power);
     if (intensity <= 0) continue;
