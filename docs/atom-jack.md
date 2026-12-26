@@ -63,6 +63,13 @@ npx firebase-tools deploy --only functions --project unityriskresearch
 The **hosting** side ships Jack only when a build containing `src/jack/` is
 deployed (`npm run build && npx firebase-tools deploy --only hosting`).
 
+## Model upgrades
+
+Claude model IDs are pinned versions, with no "latest" alias. Every Monday
+`.github/workflows/jack-model-watch.yml` runs `scripts/check-jack-model.ts`,
+which opens a GitHub issue when Anthropic lists a newer Opus than the `MODEL`
+in `functions/src/index.ts`. Closing the issue skips that version.
+
 ## Local dev
 
 The client talks to the production function by default (its CORS allows
