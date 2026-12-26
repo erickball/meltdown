@@ -2919,9 +2919,33 @@ export class RK45Solver {
   }
 
   /**
-   * Compute optimal timestep from error estimate
+   * The step at which the larger of the two error estimates would just meet
+   * its tolerance (with the safety factor). Both are on the relTol scale.
+   *
+   * Each estimate gets the exponent of its OWN order, because they measure
+   * two different integrators:
+   *  - `error` is the embedded RK45 difference over the stage rates, whose
+   *    local error is O(dt^5).
+   *  - `closureError` is the pressure-flow solve, which is not part of the
+   *    Runge-Kutta stages at all: it is one linearized backward-Euler solve
+   *    per step with the flows held constant across it, a first-order method
+   *    whose LOCAL error is O(dt^2).
+   * scripts/probe-error-order.ts measures both orders on any plant.
+   *
+   * Over tolerance, the flow solve's true exponent of 1/2 says how far to
+   * shrink. (Sizing it with 1/5 under-corrected: an error ten times over
+   * tolerance shrank the step by 0.57 where it needs 0.28, so one kick cost
+   * three or four rejected attempts in a row.) Within tolerance the step
+   * grows by the damped gain of 1/5 instead. The order-2 slope only holds for
+   * a smooth step; at working step sizes the measured slope wanders between 0
+   * and 3 as valves and phase edges move, so growing by the full 1/2
+   * overshoots and gets rejected. Measured 2026-12-26 against a 5 ms
+   * reference (PWR, BWR, Xe-100): 1/2 both ways saves no attempts on calm
+   * transients and has up to twice the error; this form halves the rejections
+   * where the plant is being kicked, at unchanged error. The two meet at the
+   * tolerance, so the step is a continuous function of the error.
    */
-  private computeOptimalDt(error: number, dt: number): number {
+  private computeOptimalDt(error: number, closureError: number, dt: number): number {
     const tol = this.config.relTol; // Use relative tolerance
 
     // A non-finite error means some rate went NaN/Inf (a broken stage state).
@@ -2929,16 +2953,14 @@ export class RK45Solver {
     // poisons currentDt permanently - Math.max(NaN, minDt) is NaN, every
     // subsequent comparison is false, and the solver spins forever without
     // even tripping the stuck-detector.
-    if (!isFinite(error) || !isFinite(dt)) {
+    if (!isFinite(error) || !isFinite(closureError) || !isFinite(dt)) {
       return Math.max((isFinite(dt) ? dt : this.config.initialDt) * this.config.minShrinkFactor, this.config.minDt);
     }
 
-    if (error === 0) {
-      return dt * this.config.maxGrowthFactor;
-    }
-
-    // Optimal dt factor: (tol / error)^(1/5) for 5th order method
-    const factor = this.config.safetyFactor * Math.pow(tol / error, 0.2);
+    // A zero error gives an infinite factor, which the growth limit bounds.
+    const closureExponent = closureError > tol ? 1 / 2 : 1 / 5;
+    const factor = this.config.safetyFactor *
+      Math.min(Math.pow(tol / error, 1 / 5), Math.pow(tol / closureError, closureExponent));
 
     // Clamp the factor
     const clampedFactor = Math.max(
@@ -3226,7 +3248,8 @@ export class RK45Solver {
 
       // Combine RK45 error with sanity check and closure error
       // Sanity score > 1 means something suspicious happened
-      const effectiveError = Math.max(error, sanityScore * this.config.relTol, closureError);
+      const explicitError = Math.max(error, sanityScore * this.config.relTol);
+      const effectiveError = Math.max(explicitError, closureError);
 
       // Accept or reject based on combined error. A non-finite error is never
       // acceptable - not even at minimum dt - because it means some rate went
@@ -3365,7 +3388,7 @@ export class RK45Solver {
         // controller wanted: growing from the cut length instead made every
         // advance() that ended on a sliver (a caller's output grid a rounding
         // error off the solver's) restart from that sliver and climb back.
-        this.currentDt = this.computeOptimalDt(effectiveError, stepDt);
+        this.currentDt = this.computeOptimalDt(explicitError, closureError, stepDt);
         // RESTORE THE CONTROLLER'S STEP PAST A CUT ONLY IF THE CUT'S REASON IS
         // ACTUALLY GONE. Both cuts above shorten the step for a reason that
         // says nothing against the step the controller wanted, so growing from
@@ -3447,7 +3470,7 @@ export class RK45Solver {
             this.lastSanityFailLog = now;
           }
         } else {
-          this.currentDt = this.computeOptimalDt(effectiveError, stepDt);
+          this.currentDt = this.computeOptimalDt(explicitError, closureError, stepDt);
         }
 
         // Don't let dt shrink below minimum
@@ -3609,7 +3632,8 @@ export class RK45Solver {
 
     const closureNorm = this.closureErrorNorm(state, constrainedState, this.currentDt);
     const closureError = this.flowErrorInControl() ? closureNorm * (this.config.relTol / this.config.closureTol) : 0;
-    const effectiveError = Math.max(error, sanityScore * this.config.relTol, closureError);
+    const explicitError = Math.max(error, sanityScore * this.config.relTol);
+    const effectiveError = Math.max(explicitError, closureError);
 
     const metrics: SolverMetrics = {
       currentDt: this.currentDt,
@@ -3639,7 +3663,7 @@ export class RK45Solver {
 
     // Adjust dt for next step based on combined error
     const takenDt = this.currentDt; // the dt this step was actually taken with
-    this.currentDt = this.computeOptimalDt(effectiveError, this.currentDt);
+    this.currentDt = this.computeOptimalDt(explicitError, closureError, this.currentDt);
 
     // Notify listener of accepted substep (for state history recording)
     this.onSubstepComplete?.(constrainedState, this.totalSteps, takenDt);
