@@ -914,6 +914,12 @@ export interface ThermalConnection {
    * shrinks with it.
    */
   scaleWithMassOf?: string;
+
+  /** Stamped by the solver each step attempt when this path relaxes faster
+   *  than the step: the constant duty (W, from-node to to-node) it carries
+   *  through the stages instead of the live conductance. See
+   *  operators/stiff-convection.ts. Transient - re-stamped every step. */
+  implicitDuty?: number;
 }
 
 export interface ConvectionConnection {

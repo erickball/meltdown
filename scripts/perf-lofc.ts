@@ -199,7 +199,7 @@ console.log(`steps=${stats.totalSteps} rejected=${stats.rejectedSteps} ` +
   `wall/step=${(1e3 * wallSec / Math.max(1, stats.totalSteps)).toFixed(3)}ms`);
 
 console.log(`secant-compliance re-solves: ${sim.solver.secantResolveSteps}  ` +
-  `stiff wall-fluid pair-attempts: ${sim.solver.stiffConvectionPairSteps}`);
+  `stiff heat-exchange pair-attempts: ${sim.solver.stiffConvectionPairSteps}`);
 
 console.log('\noperator wall time:');
 for (const [name, ms] of [...opTotals.entries()].sort((a, b) => b[1] - a[1])) {

@@ -1,5 +1,6 @@
 /**
- * Wall-fluid exchange the explicit stages cannot integrate at this step.
+ * Heat exchange the explicit stages cannot integrate at this step: between a
+ * wall and its fluid, or between two solids.
  *
  * A wall and the fluid against it relax toward each other at
  *   1/tau = g (1/C_wall + 1/C_fluid),
@@ -60,15 +61,24 @@
  * capacity (the gas's energy is n Cv T by the mixture model's convention).
  *
  * The wall gives up exactly what the fluid receives.
+ *
+ * SOLIDS. Two solids joined by a conduction path (ThermalConnection) are the
+ * same relaxation and take part on the same terms: same criterion, same
+ * coupled solve, in one piece with any stiff walls they touch. The fuel
+ * kernels of a pebble bed are half a millimetre across and follow their
+ * matrix within ~50 ms - and since both the path and the heat capacities
+ * scale with the number of pebbles, a one-kilogram heap on the floor is
+ * exactly as fast as the core, so every pebble-bed plant had its step held
+ * near 170 ms by it.
  */
 
-import { SimulationState, ConvectionConnection, FlowNode } from '../types';
+import { SimulationState, ConvectionConnection, ThermalConnection, FlowNode } from '../types';
 import { solveMixtureState } from '../mixture-properties';
 import { ALL_GAS_SPECIES, GAS_PROPERTIES, totalMass as ncgTotalMass } from '../gas-properties';
 import type { StateRates } from '../rk45-solver';
 import {
   convectionPairHeat, makeConvectionNodeProps, getConvectionHeatRates,
-  recordConvectionHeatRate, fluidHeatCapacity, nodeHeatCapacity,
+  recordConvectionHeatRate, fluidHeatCapacity, nodeHeatCapacity, conductionConductance,
 } from './rate-operators';
 
 /** Relative size of every differencing step here (wall temperature, fluid
@@ -141,12 +151,12 @@ export function symmetricEigen(a: number[][]): { values: number[]; vectors: numb
  *
  * `capacity[i]` (J/K) and `heating[i]` (W, total at the step's start with
  * the edges' own duties included) describe node i; each edge runs from a wall
- * node to a fluid node with tangent conductance g (W/K) and start duty q0
- * (W, wall to fluid). Pure linear algebra - exported for the tests.
+ * node (or one of two solids) to a fluid node (or the other solid) with
+ * tangent conductance g (W/K) and start duty q0 (W, from to to). Pure linear algebra - exported for the tests.
  */
 export function coupledMeanDuties(
   capacity: number[], heating: number[],
-  edges: Array<{ wall: number; fluid: number; g: number; q0: number }>,
+  edges: Array<{ from: number; to: number; g: number; q0: number }>,
   dt: number,
 ): number[] {
   const n = capacity.length;
@@ -155,10 +165,10 @@ export function coupledMeanDuties(
   const S: number[][] = [];
   for (let i = 0; i < n; i++) S.push(new Array<number>(n).fill(0));
   for (const e of edges) {
-    S[e.wall][e.wall] += e.g * d[e.wall] * d[e.wall];
-    S[e.fluid][e.fluid] += e.g * d[e.fluid] * d[e.fluid];
-    S[e.wall][e.fluid] -= e.g * d[e.wall] * d[e.fluid];
-    S[e.fluid][e.wall] -= e.g * d[e.wall] * d[e.fluid];
+    S[e.from][e.from] += e.g * d[e.from] * d[e.from];
+    S[e.to][e.to] += e.g * d[e.to] * d[e.to];
+    S[e.from][e.to] -= e.g * d[e.from] * d[e.to];
+    S[e.to][e.from] -= e.g * d[e.from] * d[e.to];
   }
   const { values, vectors } = symmetricEigen(S);
   // mean(x) = dt * D V phi2(-lambda dt) V^T D F
@@ -174,7 +184,7 @@ export function coupledMeanDuties(
     for (let k = 0; k < n; k++) s += vectors[i][k] * proj[k];
     xMean[i] = dt * d[i] * s;
   }
-  return edges.map(e => e.q0 + e.g * (xMean[e.wall] - xMean[e.fluid]));
+  return edges.map(e => e.q0 + e.g * (xMean[e.from] - xMean[e.to]));
 }
 
 /** Unstamp every pair: the next rate evaluation sees the live correlations. */
@@ -183,6 +193,7 @@ export function clearStiffConvection(state: SimulationState): void {
     conn.implicitThisStep = false;
     conn.implicitDuty = undefined;
   }
+  for (const conn of state.thermalConnections) conn.implicitDuty = undefined;
 }
 
 /** How a fluid node's temperature answers its inventory at fixed volume. */
@@ -229,12 +240,14 @@ export function applyStiffConvection(
   state: SimulationState, k0: StateRates, dt: number, advection?: StateRates,
 ): number {
   const conns = state.convectionConnections;
-  if (conns.length === 0) return 0;
   const cache = makeConvectionNodeProps(state);
   const liveQ = getConvectionHeatRates();
 
   // --- Which pairs are stiff at this step -------------------------------
-  interface Stiff { conn: ConvectionConnection; g: number; q0: number; wall: number; fluid: number }
+  interface Stiff {
+    g: number; q0: number; from: number; to: number;
+    pair: { wall: ConvectionConnection } | { solids: ThermalConnection };
+  }
   const stiff: Stiff[] = [];
   const index = new Map<string, number>();
   const kinds: Array<{ wallId?: string; fluidId?: string }> = [];
@@ -287,9 +300,39 @@ export function applyStiffConvection(
         `the convection operator must have evaluated this state`);
     }
     stiff.push({
-      conn, g, q0,
-      wall: nodeIndex('w:' + conn.thermalNodeId, { wallId: conn.thermalNodeId }),
-      fluid: nodeIndex('f:' + conn.flowNodeId, { fluidId: conn.flowNodeId }),
+      pair: { wall: conn }, g, q0,
+      from: nodeIndex('w:' + conn.thermalNodeId, { wallId: conn.thermalNodeId }),
+      to: nodeIndex('f:' + conn.flowNodeId, { fluidId: conn.flowNodeId }),
+    });
+  }
+  for (const conn of state.thermalConnections) {
+    const a = state.thermalNodes.get(conn.fromNodeId);
+    const b = state.thermalNodes.get(conn.toNodeId);
+    if (!a || !b) continue;
+    const Ca = nodeHeatCapacity(a), Cb = nodeHeatCapacity(b);
+    if (!(Ca > 0) || !(Cb > 0)) continue;
+    const T = a.temperature, h = DIFF_STEP * T;
+    const heat = (): number =>
+      conductionConductance(state, conn, a, b) * (a.temperature - b.temperature);
+    const q0 = heat();
+    let g: number;
+    try {
+      a.temperature = T + h;
+      const qUp = heat();
+      a.temperature = T - h;
+      g = (qUp - heat()) / (2 * h);
+    } finally {
+      a.temperature = T;
+    }
+    if (!Number.isFinite(g)) {
+      throw new Error(`[StiffConvection] conduction path '${conn.id}' has a non-finite conductance ` +
+        `at ${T} K / ${b.temperature} K`);
+    }
+    if (!(dt * g * (1 / Ca + 1 / Cb) > 1)) continue;
+    stiff.push({
+      pair: { solids: conn }, g, q0,
+      from: nodeIndex('w:' + conn.fromNodeId, { wallId: conn.fromNodeId }),
+      to: nodeIndex('w:' + conn.toNodeId, { wallId: conn.toNodeId }),
     });
   }
   if (stiff.length === 0) return 0;
@@ -333,10 +376,10 @@ export function applyStiffConvection(
     while (parent[i] !== i) { parent[i] = parent[parent[i]]; i = parent[i]; }
     return i;
   };
-  for (const s of stiff) parent[find(s.wall)] = find(s.fluid);
+  for (const s of stiff) parent[find(s.from)] = find(s.to);
   const pieces = new Map<number, Stiff[]>();
   for (const s of stiff) {
-    const root = find(s.wall);
+    const root = find(s.from);
     const list = pieces.get(root);
     if (list) list.push(s); else pieces.set(root, [s]);
   }
@@ -349,23 +392,32 @@ export function applyStiffConvection(
       if (j === undefined) { j = cap.length; local.set(i, j); cap.push(capacity[i]); heat.push(heating[i]); }
       return j;
     };
-    const localEdges = edges.map(e => ({ wall: at(e.wall), fluid: at(e.fluid), g: e.g, q0: e.q0 }));
+    const localEdges = edges.map(e => ({ from: at(e.from), to: at(e.to), g: e.g, q0: e.q0 }));
     const duties = coupledMeanDuties(cap, heat, localEdges, dt);
+    // k0 holds each pair at q0; the step holds it at the duty
+    const heatSolid = (id: string, change: number): void => {
+      const r = k0.thermalNodes.get(id) ?? { dTemperature: 0 };
+      r.dTemperature += change / nodeHeatCapacity(state.thermalNodes.get(id)!);
+      k0.thermalNodes.set(id, r);
+    };
     edges.forEach((e, j) => {
       const duty = duties[j];
+      const conn = 'wall' in e.pair ? e.pair.wall : e.pair.solids;
       if (!Number.isFinite(duty)) {
-        throw new Error(`[StiffConvection] pair '${e.conn.id}' got a non-finite duty ` +
+        throw new Error(`[StiffConvection] pair '${conn.id}' got a non-finite duty ` +
           `(g=${e.g} W/K, q0=${e.q0} W, dt=${dt} s)`);
       }
-      e.conn.implicitThisStep = true;
-      e.conn.implicitDuty = duty;
-      recordConvectionHeatRate(e.conn.id, duty);
-      // k0 holds this pair at q0; the step holds it at the duty
+      conn.implicitDuty = duty;
       const change = duty - e.q0;
-      const wallId = e.conn.thermalNodeId, fluidId = e.conn.flowNodeId;
-      const wr = k0.thermalNodes.get(wallId) ?? { dTemperature: 0 };
-      wr.dTemperature -= change / nodeHeatCapacity(state.thermalNodes.get(wallId)!);
-      k0.thermalNodes.set(wallId, wr);
+      if ('solids' in e.pair) {
+        heatSolid(e.pair.solids.fromNodeId, -change);
+        heatSolid(e.pair.solids.toNodeId, change);
+        return;
+      }
+      e.pair.wall.implicitThisStep = true;
+      recordConvectionHeatRate(conn.id, duty);
+      heatSolid(e.pair.wall.thermalNodeId, -change);
+      const fluidId = e.pair.wall.flowNodeId;
       const fr = k0.flowNodes.get(fluidId) ?? { dMass: 0, dEnergy: 0 };
       fr.dEnergy += change;
       k0.flowNodes.set(fluidId, fr);

@@ -18,7 +18,9 @@ import {
   computeReactivityComponents, neutronSourceRate, normalizedNeutronSource,
   FISSION_ENERGY, DECAY_HEAT_GROUPS, LEGACY_DECAY_HEAT_GROUPS_V1, migrateDecayHeatPools,
 } from './operators/neutronics.js';
-import { NeutronicsRateOperator, FissionProductReleaseOperator } from './operators/rate-operators.js';
+import {
+  NeutronicsRateOperator, FissionProductReleaseOperator, ConductionRateOperator,
+} from './operators/rate-operators.js';
 import { RK45Solver } from './rk45-solver.js';
 import { beverlooMassFlow, heapGeometry } from './operators/pebble-spill.js';
 import { burnFrontDecayLength, layerWeights, exposedParticleFraction } from './operators/graphite-oxidation.js';
@@ -85,7 +87,9 @@ import {
 import { saturatedLiquidEnergy, saturatedLiquidDensity } from './water-properties.js';
 import { tubeWaterState, classifyOtsgFlows, completeStiffOtsgTubes } from './operators/otsg-operator.js';
 import { createZeroRates } from './rk45-solver.js';
-import { coupledMeanDuties, phi2, symmetricEigen } from './operators/stiff-convection.js';
+import {
+  applyStiffConvection, clearStiffConvection, coupledMeanDuties, phi2, symmetricEigen,
+} from './operators/stiff-convection.js';
 import {
   binaryDiffusivity,
   diffusivityInMixture,
@@ -3404,7 +3408,7 @@ test('a sealed, unheated wall-fluid pair gets the two-body relaxation', () => {
   for (const dt of [0.1 * tau, tau, 30 * tau]) {
     // Each node's heating at the start is just the pair's own duty
     const [q] = coupledMeanDuties([Cw, Cf], [-g * dT, g * dT],
-      [{ wall: 0, fluid: 1, g, q0: g * dT }], dt);
+      [{ from: 0, to: 1, g, q0: g * dT }], dt);
     const exact = dT * (Cw * Cf / (Cw + Cf)) * (1 - Math.exp(-dt / tau)) / dt;
     assertClose(q, exact, 1e-9 * exact, `step-mean duty at dt = ${(dt / tau).toFixed(1)} tau`);
   }
@@ -3418,7 +3422,7 @@ test('a pair in steady state is handed back exactly its own duty', () => {
   const q0 = 9.3e8;
   for (const dt of [0.01, 0.1, 10]) {
     const [q] = coupledMeanDuties([1e7, 1.5e8], [0, 0],
-      [{ wall: 0, fluid: 1, g: 4e7, q0 }], dt);
+      [{ from: 0, to: 1, g: 4e7, q0 }], dt);
     assertClose(q, q0, 1e-9 * q0, `duty at dt = ${dt} s`);
   }
 });
@@ -3430,7 +3434,7 @@ test('a heated wall settles on the duty that balances its heating', () => {
   const Cw = 1e6, Cf = 1e12, g = 5e7, q0 = 2e8, R = 9e8;
   const k = g * (1 / Cw + 1 / Cf);
   const dt = 2;
-  const [q] = coupledMeanDuties([Cw, Cf], [R - q0, q0], [{ wall: 0, fluid: 1, g, q0 }], dt);
+  const [q] = coupledMeanDuties([Cw, Cf], [R - q0, q0], [{ from: 0, to: 1, g, q0 }], dt);
   const exact = R + (q0 - R) * (1 - Math.exp(-k * dt)) / (k * dt);
   assertClose(q, exact, 1e-6 * exact, 'step-mean duty of a driven wall');
 });
@@ -3449,7 +3453,7 @@ test('a tube wall between two fluids is solved as one system', () => {
   const heating = [drift[0] + q0a, drift[1] - q0a - q0b, drift[2] + q0b];
   const dt = 0.5;                      // wall tau ~ 13 ms
   const [qa, qb] = coupledMeanDuties(C, heating,
-    [{ wall: 1, fluid: 0, g: g1, q0: q0a }, { wall: 1, fluid: 2, g: g2, q0: q0b }], dt);
+    [{ from: 1, to: 0, g: g1, q0: q0a }, { from: 1, to: 2, g: g2, q0: q0b }], dt);
   const x = T.slice();
   const N = 200000, h = dt / N;
   let sa = 0, sb = 0;
@@ -3464,6 +3468,48 @@ test('a tube wall between two fluids is solved as one system', () => {
   assertClose(qb, sb / dt, 2e-4 * Math.abs(sb / dt), 'cold-side duty');
   assertClose((drift[1] - qa - qb) * dt / C[1], x[1] - T[1], 1e-3 * Math.abs(x[1] - T[1]) + 1e-6,
     'the wall ends where the brute-force integration puts it');
+});
+
+test('a solid pair faster than the step is integrated exactly, and only then', () => {
+  // Fuel kernels in their pebble matrix: heated at a constant rate, tau 50 ms.
+  // The step-mean duty and both end temperatures must match the closed form
+  // of the two-body problem at steps long against tau, where the explicit
+  // stages diverge; below tau the path must be left to the stages.
+  const m1 = 100, m2 = 1500, cp = 300, heat = 4e6;      // W into the kernels
+  const C1 = m1 * cp, C2 = m2 * cp, dT = 20;
+  const tau = 0.05, g = 1 / (tau * (1 / C1 + 1 / C2));
+  const build = () => ({
+    flowNodes: new Map(), flowConnections: [],
+    thermalNodes: new Map([
+      ['k', { id: 'k', temperature: 900 + dT, mass: m1, specificHeat: cp }],
+      ['m', { id: 'm', temperature: 900, mass: m2, specificHeat: cp }],
+    ]),
+    thermalConnections: [{ id: 'c', fromNodeId: 'k', toNodeId: 'm', conductance: g }],
+    convectionConnections: [], radiationConnections: [],
+  } as unknown as SimulationState);
+  const op = new ConductionRateOperator();
+  for (const dt of [0.4 * tau, 2 * tau, 40 * tau]) {
+    const state = build();
+    const k0 = op.computeRates(state);
+    k0.thermalNodes.get('k')!.dTemperature += heat / C1;
+    const stamped = applyStiffConvection(state, k0, dt);
+    assert(stamped === (dt > tau ? 1 : 0), `${stamped} paths stamped at dt = ${dt / tau} tau`);
+    if (!stamped) continue;
+    // d(dT)/dt = heat/C1 - dT/tau, so dT relaxes to heat*tau/C1
+    const settled = heat * tau / C1;
+    const meanDT = settled + (dT - settled) * (1 - Math.exp(-dt / tau)) * tau / dt;
+    const duty = state.thermalConnections[0].implicitDuty!;
+    assertClose(duty, g * meanDT, 1e-9 * g * meanDT, `step-mean duty at dt = ${dt / tau} tau`);
+    // The stages see that duty too, and the first stage was corrected to it
+    const later = op.computeRates(state).thermalNodes;
+    assertClose(later.get('m')!.dTemperature, duty / C2, 1e-9 * duty / C2, 'later stages carry the duty');
+    const r1 = k0.thermalNodes.get('k')!.dTemperature, r2 = k0.thermalNodes.get('m')!.dTemperature;
+    assertClose(r1 * C1 + r2 * C2, heat, 1e-6 * heat, 'energy: only the source heats the pair');
+    const endDT = settled + (dT - settled) * Math.exp(-dt / tau);
+    assertClose(dT + (r1 - r2) * dt, endDT, 1e-6 * settled, 'the pair ends at the exact difference');
+    clearStiffConvection(state);
+    assert(state.thermalConnections[0].implicitDuty === undefined, 'cleared for the next step');
+  }
 });
 
 test('the eigen-solve and phi2 hold up at their awkward ends', () => {

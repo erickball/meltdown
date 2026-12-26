@@ -11,7 +11,7 @@
 import { pumpDischargeFlow, pumpDischargePaths, pumpDrives } from './pump-curve';
 import {
   SimulationState, FlowNode, ConvectionConnection, FlowConnection, AtmosphereRelease,
-  type SpecificHeatModel, type ThermalNode,
+  type SpecificHeatModel, type ThermalNode, type ThermalConnection,
 } from '../types';
 import {
   solidSpecificHeat, solidThermalConductivity, fuelPinConductance,
@@ -269,6 +269,115 @@ export function nodeHeatCapacity(node: {
 // Conduction Rate Operator
 // ============================================================================
 
+/**
+ * Conductance of one solid-to-solid heat path (W/K) at the live temperatures
+ * of its two nodes, scaled by how much of the path is still there.
+ */
+export function conductionConductance(
+  state: SimulationState, conn: ThermalConnection, node1: ThermalNode, node2: ThermalNode,
+): number {
+  // Solid conduction, plus (optionally) a packed bed whose effective
+  // conductivity is recomputed from the live gas and temperature, plus
+  // gray-body radiation across a gap. All three are parallel paths
+  // between the same pair of nodes and simply add.
+  let conductance = conn.conductance;
+
+  if (conn.packedBed) {
+    const bed = conn.packedBed;
+    const gasNode = state.flowNodes.get(bed.gasNodeId);
+    // A packed bed's conduction depends on what fills its voids, so
+    // there is no defensible default here. Guessing air would quietly
+    // set the wrong conductivity on the one heat path that decides
+    // whether a gas reactor survives a loss of flow.
+    if (!gasNode) {
+      throw new Error(
+        `[Conduction] Packed-bed connection '${conn.id}' names gas node ` +
+        `'${bed.gasNodeId}', which does not exist. The bed's effective ` +
+        `conductivity depends on the gas filling its voids and cannot be ` +
+        `evaluated without it.`
+      );
+    }
+    // Null OR empty: an all-zeros GasComposition is a truthy object, so a
+    // bare `!ncg` let a bed whose gas had been pumped out past this guard
+    // and on to a fictitious air conductivity - the exact case the message
+    // below says is undefined.
+    if (!gasNode.fluid.ncg || !(totalMoles(gasNode.fluid.ncg) > 0)) {
+      throw new Error(
+        `[Conduction] Packed-bed connection '${conn.id}': flow node ` +
+        `'${bed.gasNodeId}' carries no non-condensable gas inventory ` +
+        `(${gasNode.fluid.ncg ? totalMoles(gasNode.fluid.ncg) : 'null'} mol), so the ` +
+        `bed's void conductivity is undefined. A packed bed is only wired for ` +
+        `gas-cooled cores - a water-filled bed would need the water ` +
+        `conductivity path instead.`
+      );
+    }
+    // Mean of the two node temperatures drives the bed's radiative and
+    // solid conductivities - the bed physically spans between them.
+    const T_bed = 0.5 * (node1.temperature + node2.temperature);
+    const kGas = mixtureThermalConductivity(gasNode.fluid.ncg, T_bed);
+    const kSolid = graphiteThermalConductivity(T_bed, {
+      ...NBG_18, k300: bed.solidK300,
+    });
+    const kEff = bedEffectiveConductivity(
+      kGas, kSolid, bed.voidFraction, T_bed,
+      bed.particleDiameter, bed.emissivity,
+    );
+    // Bed resistance in series with the receiving structure's own
+    // conduction path, if one was supplied.
+    const seriesR = bed.seriesShapeFactor
+      ? 1 / (graphiteThermalConductivity(T_bed, {
+          ...NBG_18, k300: bed.seriesK300 ?? NBG_18.k300,
+        }) * bed.seriesShapeFactor)
+      : 0;
+    conductance += 1 / (1 / (kEff * bed.shapeFactor) + seriesR);
+  }
+
+  if (conn.rodConduction) {
+    // Fuel pin: pellet interior, pellet-clad gap and half the clad wall in
+    // series, all three re-evaluated from the live node temperatures. The
+    // connection is wired fuel -> clad, so node1 is the pellet and node2
+    // the cladding, which is the order fuelPinConductance expects.
+    const rod = conn.rodConduction;
+    conductance += rod.rodOuterArea * fuelPinConductance(
+      rod.pelletRadius, rod.cladThickness, rod.gap,
+      rod.fuelMaterial, rod.cladMaterial,
+      node1.temperature, node2.temperature,
+    );
+  }
+
+  if (conn.graphiteConduction) {
+    const path = conn.graphiteConduction;
+    const T_path = 0.5 * (node1.temperature + node2.temperature);
+    const kGraphite = graphiteThermalConductivity(
+      T_path, { ...NBG_18, k300: path.k300 },
+    );
+    // Series resistances: a fixed one where the receiving structure's
+    // conduction does not move, and a live one where it does (the steel
+    // barrel's k halves between cold and 800 C, and here it is on a
+    // conduction path rather than behind a film, so it is worth
+    // re-evaluating). The receiving node's own temperature drives it -
+    // this is ITS half-thickness, not the gradient's mean.
+    let seriesR = path.seriesConductance ? 1 / path.seriesConductance : 0;
+    if (path.seriesSolid) {
+      seriesR += 1 / (solidThermalConductivity(
+        path.seriesSolid.material, node2.temperature) * path.seriesSolid.shapeFactor);
+    }
+    conductance += 1 / (1 / (kGraphite * path.shapeFactor) + seriesR);
+  }
+
+  if (conn.radiationCoeff) {
+    // Linearise onto the same conductance so the sign and the
+    // accumulation below stay shared. T1^4-T2^4 = (T1-T2)(T1+T2)(T1^2+T2^2),
+    // so the (T1-T2) factor divides out exactly - no division by dT, and
+    // no singularity when the two nodes are at the same temperature.
+    const T1 = node1.temperature, T2 = node2.temperature;
+    conductance += SIGMA_SB * conn.radiationCoeff *
+      (T1 + T2) * (T1 * T1 + T2 * T2);
+  }
+
+  return conductance * massScale(state, conn.scaleWithMassOf);
+}
+
 export class ConductionRateOperator implements RateOperator {
   name = 'Conduction';
 
@@ -282,109 +391,11 @@ export class ConductionRateOperator implements RateOperator {
 
       if (!node1 || !node2) continue;
 
-      // Solid conduction, plus (optionally) a packed bed whose effective
-      // conductivity is recomputed from the live gas and temperature, plus
-      // gray-body radiation across a gap. All three are parallel paths
-      // between the same pair of nodes and simply add.
-      let conductance = conn.conductance;
-
-      if (conn.packedBed) {
-        const bed = conn.packedBed;
-        const gasNode = state.flowNodes.get(bed.gasNodeId);
-        // A packed bed's conduction depends on what fills its voids, so
-        // there is no defensible default here. Guessing air would quietly
-        // set the wrong conductivity on the one heat path that decides
-        // whether a gas reactor survives a loss of flow.
-        if (!gasNode) {
-          throw new Error(
-            `[Conduction] Packed-bed connection '${conn.id}' names gas node ` +
-            `'${bed.gasNodeId}', which does not exist. The bed's effective ` +
-            `conductivity depends on the gas filling its voids and cannot be ` +
-            `evaluated without it.`
-          );
-        }
-        // Null OR empty: an all-zeros GasComposition is a truthy object, so a
-        // bare `!ncg` let a bed whose gas had been pumped out past this guard
-        // and on to a fictitious air conductivity - the exact case the message
-        // below says is undefined.
-        if (!gasNode.fluid.ncg || !(totalMoles(gasNode.fluid.ncg) > 0)) {
-          throw new Error(
-            `[Conduction] Packed-bed connection '${conn.id}': flow node ` +
-            `'${bed.gasNodeId}' carries no non-condensable gas inventory ` +
-            `(${gasNode.fluid.ncg ? totalMoles(gasNode.fluid.ncg) : 'null'} mol), so the ` +
-            `bed's void conductivity is undefined. A packed bed is only wired for ` +
-            `gas-cooled cores - a water-filled bed would need the water ` +
-            `conductivity path instead.`
-          );
-        }
-        // Mean of the two node temperatures drives the bed's radiative and
-        // solid conductivities - the bed physically spans between them.
-        const T_bed = 0.5 * (node1.temperature + node2.temperature);
-        const kGas = mixtureThermalConductivity(gasNode.fluid.ncg, T_bed);
-        const kSolid = graphiteThermalConductivity(T_bed, {
-          ...NBG_18, k300: bed.solidK300,
-        });
-        const kEff = bedEffectiveConductivity(
-          kGas, kSolid, bed.voidFraction, T_bed,
-          bed.particleDiameter, bed.emissivity,
-        );
-        // Bed resistance in series with the receiving structure's own
-        // conduction path, if one was supplied.
-        const seriesR = bed.seriesShapeFactor
-          ? 1 / (graphiteThermalConductivity(T_bed, {
-              ...NBG_18, k300: bed.seriesK300 ?? NBG_18.k300,
-            }) * bed.seriesShapeFactor)
-          : 0;
-        conductance += 1 / (1 / (kEff * bed.shapeFactor) + seriesR);
-      }
-
-      if (conn.rodConduction) {
-        // Fuel pin: pellet interior, pellet-clad gap and half the clad wall in
-        // series, all three re-evaluated from the live node temperatures. The
-        // connection is wired fuel -> clad, so node1 is the pellet and node2
-        // the cladding, which is the order fuelPinConductance expects.
-        const rod = conn.rodConduction;
-        conductance += rod.rodOuterArea * fuelPinConductance(
-          rod.pelletRadius, rod.cladThickness, rod.gap,
-          rod.fuelMaterial, rod.cladMaterial,
-          node1.temperature, node2.temperature,
-        );
-      }
-
-      if (conn.graphiteConduction) {
-        const path = conn.graphiteConduction;
-        const T_path = 0.5 * (node1.temperature + node2.temperature);
-        const kGraphite = graphiteThermalConductivity(
-          T_path, { ...NBG_18, k300: path.k300 },
-        );
-        // Series resistances: a fixed one where the receiving structure's
-        // conduction does not move, and a live one where it does (the steel
-        // barrel's k halves between cold and 800 C, and here it is on a
-        // conduction path rather than behind a film, so it is worth
-        // re-evaluating). The receiving node's own temperature drives it -
-        // this is ITS half-thickness, not the gradient's mean.
-        let seriesR = path.seriesConductance ? 1 / path.seriesConductance : 0;
-        if (path.seriesSolid) {
-          seriesR += 1 / (solidThermalConductivity(
-            path.seriesSolid.material, node2.temperature) * path.seriesSolid.shapeFactor);
-        }
-        conductance += 1 / (1 / (kGraphite * path.shapeFactor) + seriesR);
-      }
-
-      if (conn.radiationCoeff) {
-        // Linearise onto the same conductance so the sign and the
-        // accumulation below stay shared. T1^4-T2^4 = (T1-T2)(T1+T2)(T1^2+T2^2),
-        // so the (T1-T2) factor divides out exactly - no division by dT, and
-        // no singularity when the two nodes are at the same temperature.
-        const T1 = node1.temperature, T2 = node2.temperature;
-        conductance += SIGMA_SB * conn.radiationCoeff *
-          (T1 + T2) * (T1 * T1 + T2 * T2);
-      }
-
-      conductance *= massScale(state, conn.scaleWithMassOf);
-
-      // Heat flow from node1 to node2 (W)
-      const Q = conductance * (node1.temperature - node2.temperature);
+      // Heat flow from node1 to node2 (W). A path stamped by the solver (it
+      // relaxes faster than the step - see stiff-convection.ts) carries the
+      // step's constant duty.
+      const Q = conn.implicitDuty ??
+        conductionConductance(state, conn, node1, node2) * (node1.temperature - node2.temperature);
 
       // Temperature rate: dT/dt = Q / C_eff (latent-heat plateau included)
       const dT1 = -Q / nodeHeatCapacity(node1);
