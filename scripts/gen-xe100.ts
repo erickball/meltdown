@@ -1922,26 +1922,18 @@ const chuteBreak = {
 // the way any tube failure does. 3e-4 m2 is a single severed 19 mm tube,
 // double-ended (~2.3e-4 m2) with a little margin, 5 m up the bundle.
 // The fault comes early, not after SETTLE: the plant starts close enough to its
-// design point, and what this preset is for only begins at the rupture.
-const SGTR_TRIP = 20;  // s, turbine trip
+// design point, and what this preset is for only begins at the rupture. It
+// comes at power, as a real one does, with nothing scripted after it: tripping
+// and isolating the steam generator is the operator's move. (A turbine trip
+// used to come first, from when steam pressure sagged to near the helium's and
+// an at-power rupture would only have swapped a little gas. The governor holds
+// 165 bar now, about 100 bar over the helium.)
 const SGTR_BREAK = 40; // s, tube rupture
 const tubeRupture = {
-  description: 'Turbine trip at t=20 s bottles the boiler toward the dump setpoint, then at ' +
-    't=40 s an SG tube ruptures: 165-bar steam into 60-bar helium, carried to the hot ' +
-    'graphite where it gasifies to H2 and CO.',
+  description: 'At t=40 s, at full power, an SG tube ruptures: steam at about 160 bar into ' +
+    '60-bar helium, carried to the hot graphite where it gasifies to H2 and CO. Nothing ' +
+    'trips by itself.',
   events: [
-    {
-      time: SGTR_TRIP,
-      message: 'Turbine tripped - boiler bottling up',
-      // Trip first: at the settled state the tube side runs NEAR primary
-      // pressure, so an at-power rupture would mostly just swap a little
-      // gas. Trip-then-rupture is the sequence that drives real water
-      // ingress, and it is a bona fide compound accident.
-      actions: [
-        { kind: 'controller', id: 'ctl-msp-1', mode: 'manual', manualOutput: 0.02 },
-        { kind: 'turbine-governor', id: 'turbine-1', value: 0.02 },
-      ],
-    },
     {
       time: SGTR_BREAK,
       message: 'SG tube ruptured (full 3e-4 m2 double-ended)',
