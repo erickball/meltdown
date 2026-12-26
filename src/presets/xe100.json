@@ -944,7 +944,7 @@
         "id": "val-msv-1",
         "type": "valve",
         "label": "Turbine Bypass (Steam Dump)",
-        "valveType": "relief",
+        "valveType": "globe",
         "material": "stainless-304",
         "position": {
           "x": 72.5,
@@ -956,8 +956,6 @@
         "opening": 0,
         "volume": 0.1,
         "pressureRating": 250,
-        "setpoint": 17500000,
-        "blowdown": 0.03,
         "ports": [
           {
             "id": "val-msv-1-in",
@@ -2668,6 +2666,45 @@
             "min": 0.05,
             "max": 0.45,
             "rateLimit": 0.25
+          }
+        },
+        "containedBy": "bui-ctl"
+      }
+    ],
+    [
+      "ctl-dump-1",
+      {
+        "id": "ctl-dump-1",
+        "type": "controller",
+        "controllerType": "pid",
+        "label": "Turbine Bypass (Steam Dump)",
+        "position": {
+          "x": 85.25,
+          "y": 57
+        },
+        "rotation": 0,
+        "elevation": 0,
+        "width": 2.5,
+        "height": 2.5,
+        "ports": [],
+        "pid": {
+          "sensor": {
+            "kind": "node-pressure",
+            "targetId": "pipe-ms-1"
+          },
+          "setpoint": 17500000,
+          "invert": true,
+          "gains": {
+            "kp": 5e-7,
+            "ki": 1e-7
+          },
+          "scanPeriod": 0.1,
+          "actuator": {
+            "kind": "valve-position",
+            "targetId": "val-msv-1",
+            "min": 0,
+            "max": 1,
+            "rateLimit": 1
           }
         },
         "containedBy": "bui-ctl"

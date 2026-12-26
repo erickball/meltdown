@@ -569,6 +569,8 @@ function pipe(id: string, label: string,
   });
 }
 
+const P_DUMP = 175e5; // Pa, header pressure the turbine bypass holds
+
 // Main steam header: from the SG building wall down to the turbine floor.
 // Both bundles discharge into it through their isolation valves, and the
 // turbine (through its stop valve) and the steam dump both draw from it -
@@ -610,14 +612,14 @@ add('val-tsv-1', {
 });
 
 // ---------------------------------------------------------------------------
-// Steam dump / MSSV: main steam line -> condenser (turbine bypass duty)
+// Steam dump: main steam line -> condenser (turbine bypass duty)
 // ---------------------------------------------------------------------------
 // With the governor shut the boiler is bottled while the helium keeps
-// delivering heat, so main-steam pressure climbs. Lifts at 175 bar: it must
-// catch the boil-off spike well before ~190, where superheated-steam
+// delivering heat, so main-steam pressure climbs. Throttled by ctl-dump-1 to
+// hold 175 bar: it must catch the boil-off spike well before ~190, where superheated-steam
 // property evaluation approaches the (u,v) grid's dome-top fringe.
 // Tapped off the header through a 0.005 m2 line; the outlet matches it. That
-// is the full design steam flow at the lift pressure, which is what a
+// is the full design steam flow at that pressure, which is what a
 // turbine trip at power asks of it: the heater extraction is bled from the
 // turbine, so a trip takes the bleed away with the machine and ALL 77 kg/s
 // has to leave through the dump. Sizing history: the original 0.01 m2 line
@@ -631,7 +633,7 @@ add('val-tsv-1', {
 // full-load trip compressed the boiler past 200 bar in fifteen seconds.
 add('val-msv-1', {
   type: 'valve', label: 'Turbine Bypass (Steam Dump)',
-  valveType: 'relief',
+  valveType: 'globe',
   // Stainless 304H, not the low-alloy default. This body sits on the
   // superheated main steam header, and SA-533B "loses strength fast above
   // ~700 K" by the material table's own note - at the 565 C design outlet it
@@ -647,7 +649,7 @@ add('val-msv-1', {
   position: { x: STEAM_LINE_END.x, y: STEAM_LINE_END.y - 5 }, rotation: 0,
   elevation: STEAM_LINE_END.elevation - valveVisualHeight({ diameter: 0.12 }) / 2,
   diameter: 0.12, opening: 0, volume: 0.1,
-  pressureRating: 250, setpoint: 175e5, blowdown: 0.03,
+  pressureRating: 250,
   ports: ports([['val-msv-1-in', -0.1, 0, 'in', 'N'], ['val-msv-1-out', 0.1, 0, 'out']]),
   fluid: { temperature: T_STEAM, pressure: P_STEAM, phase: 'vapor', quality: 1, flowRate: 0 },
   nqa1: false,
@@ -1327,6 +1329,30 @@ controller('ctl-msp-1', 'Steam Pressure (Governor)', 0, 1, {
   // slower can.
   scanPeriod: 0.1,
   actuator: { kind: 'governor-valve', targetId: 'turbine-1', min: 0.05, max: 0.45, rateLimit: 0.25 },
+});
+
+// Turbine bypass: holds the header at P_DUMP when the turbine cannot take the
+// steam, and stays shut otherwise. It was a pop valve with 3% blowdown, and
+// chattered: fully open it passes a full plant's steam, the header holds about
+// a second of that, and so it slammed open and shut once a second for as long
+// as the turbine was off. Throttling is what a real bypass does; the safety
+// valves above it are the pop valves.
+//
+// The gains are set by hand because the automatic ones answer to the wrong
+// inventory. They are sized from the sensed node alone, the ~90 kg in the
+// header, but the boiler tubes stand open to it and hold most of what sets
+// the pressure: 10 bar high opened the valve 3%, and the safety valves
+// chattered instead. Sensing a bundle would give the right inventory and the
+// wrong pressure once that bundle is isolated. Full stroke over 20 bar holds
+// a full-power turbine trip to 179 bar here, which keeps the bundles just under
+// the 185 bar safeties; half that band rings, and a slower integral lifts them.
+controller('ctl-dump-1', 'Turbine Bypass (Steam Dump)', 1, 3, {
+  sensor: { kind: 'node-pressure', targetId: 'pipe-ms-1' },
+  setpoint: P_DUMP,
+  invert: true,
+  gains: { kp: 1 / 20e5, ki: 1 / 100e5 },
+  scanPeriod: 0.1,
+  actuator: { kind: 'valve-position', targetId: 'val-msv-1', min: 0, max: 1, rateLimit: 1 },
 });
 
 // Feedwater heater outlet temperature, trimmed by the extraction valve. The
