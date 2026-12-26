@@ -286,23 +286,9 @@ export class GameModeManager {
     this.ledger = new Ledger(level.startingCash, level.interestAPR, level.basePowerPrice);
     this.eventEngine = new RandomEventEngine(level.events);
     this.builtOnce = false;
-    this.operatedSeconds = 0;
-    this.powerHoldStart = null;
-    this.powerHoldDone = false;
-    this.burstThisRun = [];
-    this.firedEvents = [];
-    this.firedKinds = new Set();
-    this.runPeakFuelTemp = 0;
-    this.runPeakMWe = 0;
-    this.releaseArmed = false;
-    this.continuing = null;
-    this.pendingCasualties = [];
-    this.survivedCasualties = 0;
     this.speedHintShown = false;
-    this.steadySamples = [];
     this.designSnapshot = null;
-    this.hazardBreachStart = new Map();
-    this.hazardWarned = new Set();
+    this.resetProgress();
     this.host.setPaletteFilter?.(level.palette ?? null);
     if (level.view) this.host.setViewMode?.(level.view);
 
@@ -356,6 +342,72 @@ export class GameModeManager {
         if (straightToWatch) this.onPrimaryAction();
       }, straightToWatch ? 'TAKE THE WATCH' : undefined);
     }
+  }
+
+  /** Everything the level has recorded about how it is going, back to nothing. */
+  private resetProgress(): void {
+    this.runHighWater = 0;
+    this.operatedSeconds = 0;
+    this.powerHoldStart = null;
+    this.powerHoldDone = false;
+    this.burstThisRun = [];
+    this.firedEvents = [];
+    this.firedKinds = new Set();
+    this.runPeakFuelTemp = 0;
+    this.runPeakMWe = 0;
+    this.releaseArmed = false;
+    this.continuing = null;
+    this.pendingCasualties = [];
+    this.survivedCasualties = 0;
+    this.steadySamples = [];
+    this.hazardBreachStart = new Map();
+    this.hazardWarned = new Set();
+  }
+
+  /**
+   * A saved plant is about to replace the one on the site (the Save / Load
+   * dialog). Whatever the level was about to do because of the old plant is
+   * called off. `savedAt` is the time of the running simulation the save
+   * carries, or null if it holds a design alone.
+   *
+   * A level without money is entirely its plant and its clock, so it goes to
+   * where the save is: on watch at that time, or waiting to start. One with
+   * money keeps its account and its objectives - the bank does not forget a
+   * loan because the plant was swapped - and stops for an outage if there is
+   * no running simulation to go on with.
+   *
+   * Returns whether the level goes on in simulation mode.
+   */
+  beforePlantLoad(savedAt: number | null): boolean {
+    if (!this.level || (this.phase !== 'operation' && this.phase !== 'construction')) return false;
+    this.cancelPendingEnd?.();
+    this.eventEngine?.disarm();
+    if (this.economyOff) {
+      this.resetProgress();
+      this.hud.clearEvents();
+      this.builtOnce = savedAt !== null;
+      this.operatedSeconds = savedAt ?? 0;
+    } else {
+      this.burstThisRun = [];
+      this.releaseArmed = false;
+      this.powerHoldStart = null;
+      this.hazardBreachStart = new Map();
+      this.hazardWarned = new Set();
+    }
+    this.runHighWater = savedAt ?? 0;
+    const running = savedAt !== null && this.builtOnce && (this.economyOff || this.phase === 'operation');
+    if (running) {
+      // A saved run does not say what its plant was like at the start; the
+      // level does, for the part of the plant it supplied (see captureDesign)
+      const stock = this.level.stockPlant as { components: Array<[string, unknown]> } | undefined;
+      this.designSnapshot = new Map(JSON.parse(JSON.stringify(stock?.components ?? [])));
+      if (!this.continuing) this.eventEngine?.arm(this.firedKinds);
+    }
+    this.setPhase(running ? 'operation' : 'construction');
+    this.host.setConstructionAvailable?.(!(running && this.level.liveBuild), NO_OUTAGE_REASON);
+    this.hud.setGoals(this.goalProgress());
+    this.hud.setClock(running ? this.levelClock() : null);
+    return running;
   }
 
   private teardownLevel(): void {

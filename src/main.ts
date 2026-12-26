@@ -3163,16 +3163,15 @@ function init() {
       }
 
       const data = JSON.parse(json);
-      closeAllPlots(); // old panels reference the previous plant's history
-      deserializePlantState(data);
-      adoptScenarioName(name);
-      restoreSimStateIfPresent(data);
+      loadSavedPlant(data, name);
+      const load = plantLoads;
 
       // Rewind history + Jack's plot panels come back asynchronously
       // (IndexedDB); plots wait for the history so they draw the full past
       if (data.simState) {
         loadHistoryRecord(name)
           .then((record) => {
+            if (load !== plantLoads) return; // another plant has been loaded since
             if (record && record.version === 1) {
               gameLoop.importHistory(record.history as ReturnType<typeof gameLoop.exportHistory>);
               updateHistoryInfo();
@@ -3188,7 +3187,7 @@ function init() {
               'warning', 10000);
           })
           .finally(() => {
-            if (data.jackPlots) {
+            if (data.jackPlots && load === plantLoads) {
               const n = restorePlots(
                 data.jackPlots,
                 (a, b) => gameLoop.getHistoryStates(a, b),
@@ -3341,10 +3340,8 @@ function init() {
       // migration passes) mutate component objects in place, so clone before loading
       // to avoid corrupting the preset for future loads in this session.
       const data = JSON.parse(JSON.stringify(presetData));
-      deserializePlantState(data);
       // Presets ship a description but no name - the catalog button is it
-      adoptScenarioName(label);
-      updateConstructionCostPanel();
+      loadSavedPlant(data, label);
       showNotification(`Loaded '${label}' preset`, 'info');
       cleanup();
     };
@@ -3545,12 +3542,8 @@ function init() {
             return;
           }
 
-          // Load directly into plant state
-          deserializePlantState(data);
-          adoptScenarioName(file.name.replace(/\.json$/i, ''));
-          updateConstructionCostPanel();
+          loadSavedPlant(data, file.name.replace(/\.json$/i, ''));
           showNotification(`Imported '${file.name}'`, 'info');
-          restoreSimStateIfPresent(data);
           cleanup();
         } catch (err) {
           console.error('[Import] Failed to parse JSON:', err);
@@ -5955,21 +5948,45 @@ function init() {
   }
 
   /**
-   * Put a career level's plant on the site with nothing left of the last run:
-   * its simulation, clock, history, plots and damage reports all go, and the
-   * app is back in construction mode. The level's briefing is read over this.
+   * Put a different plant on the site with nothing left of the last run: its
+   * simulation, clock, history, plots and damage reports all go, and the app
+   * is back in construction mode - unless `staySimulating`, for a caller about
+   * to put a saved run in its place.
    */
-  function startOnNewPlant(data: unknown): void {
+  let plantLoads = 0;
+  function startOnNewPlant(data: unknown, staySimulating = false): void {
+    plantLoads++;
     gameLoop.pause();
+    updatePauseButton();
     closeAllPlots();
     selectedComponentId = null;
     plantCanvas.clearSelection();
     deserializePlantState(data);
-    gameLoop.setSimulationState(createEmptySimState());
-    setMode('construction');
+    const empty = createEmptySimState();
+    gameLoop.setSimulationState(empty);
+    plantCanvas.setSimState(empty);
+    if (!staySimulating) setMode('construction');
     refreshDisplayAfterRestore();
     updateScramDisplay();
     updateConstructionCostPanel();
+  }
+
+  /**
+   * Load a plant the user picked - a save, a preset or a file - and the
+   * running simulation it carries, if it carries one.
+   */
+  function loadSavedPlant(data: Record<string, unknown>, name?: string): void {
+    const saved = data.simState as { time: number } | undefined;
+    const running = gameMode?.beforePlantLoad(saved ? saved.time : null) ?? false;
+    startOnNewPlant(data, running);
+    if (name !== undefined) adoptScenarioName(name);
+    restoreSimStateIfPresent(data);
+    if (running && gameLoop.getState().flowNodes.size === 0) {
+      // The saved run could not be restored (and the user has been told why):
+      // what is left is a design that has not been started
+      gameMode?.beforePlantLoad(null);
+      setMode('construction');
+    }
   }
 
   // Career mode: constructed here so it can close over the plant/save
@@ -6054,9 +6071,7 @@ function init() {
   // brings it back (paused at its time) - a fetched CAR's design.json carries
   // one, and it is the state the report is about.
   (window as any).__meltdownDebug.loadPlantData = (data: unknown) => {
-    deserializePlantState(data);
-    updateConstructionCostPanel();
-    restoreSimStateIfPresent(data as Record<string, unknown>);
+    loadSavedPlant(data as Record<string, unknown>);
   };
 
   // Electrical controls and palette for the plant we start with. Here, not at
