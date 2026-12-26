@@ -58,13 +58,18 @@ test('and never for more than 110% of its rating', () => {
   assertBetween(demands(40, 0, DESIGN_FEED).pump1, 44 - 1e-6, 44 + 1e-6, 'the survivor');
 });
 
-test('helium runs at design while there is feed for it, and comes down with the feed when there is not', () => {
-  const cold = Math.max(0, hot) * 0.1;
-  assertBetween(demands(40, 40, DESIGN_FEED + 3).helium, DESIGN_HELIUM - cold - 0.01, DESIGN_HELIUM + 0.01, 'at design');
-  // 103% of the design ratio to the feed, less the trim (which moves with the
-  // outlet temperature, as above)
-  const program = 1.03 * DESIGN_HELIUM * 38.5 / DESIGN_FEED;
-  assertBetween(demands(38.5, 0, 38.5).helium, program - cold - 1, program - cold + 1, 'on one pump');
+test('helium is limited by the feed the running pumps could deliver, not by what they are delivering', () => {
+  const trim = 0.1 * hot;
+  const limit = (available: number) => 0.95 * DESIGN_HELIUM * available / DESIGN_FEED - trim;
+  // Both pumps running: the same allowance at half feed as at full. Helium that
+  // followed the feed down took the steam, and then the feed, down with it.
+  for (const flow of [38.5, 25, 15]) {
+    const expected = Math.min(DESIGN_HELIUM, limit(88));
+    assertBetween(demands(flow, flow, 2 * flow).helium, expected - 1, expected + 1, `both pumps at ${flow} kg/s`);
+  }
+  // One stopped: half the plant, whichever is left
+  assertBetween(demands(44, 0, 44).helium, limit(44) - 1, limit(44) + 1, 'pump 1 only');
+  assertBetween(demands(0, 44, 44).helium, limit(44) - 1, limit(44) + 1, 'pump 2 only');
 });
 
 report('Xe-100 feed share');

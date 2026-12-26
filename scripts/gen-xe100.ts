@@ -1537,23 +1537,25 @@ for (const [pump, suction] of [['pump-1a', 'tank-sg-suction-a'], ['pump-1b', 'ta
 // the circulators are sized with a few percent in hand at design, and have
 // no overspeed to offer.
 //
-// The helium is also held to what the feed can cool. Heat the feed cannot take
-// up can only come out as hotter steam, so the ratio of the two flows IS the
-// steam temperature, and with the feed pumps at their limit the circulators
-// are the only hand left on it. HE_FEED_MARGIN keeps this limit clear of the
-// design flow in ordinary running; when feed falls short it takes over, and the
-// temperature trim takes off most of what is left.
+// The helium is also held to what the feed pumps can cool. Heat the feed cannot
+// take up can only come out as hotter steam, so with the feed at its limit the
+// circulators are the only hand left on steam temperature. Rods hold the core
+// outlet, so reactor power comes down with the helium.
 //
-// The margin also has to stay when feed is short. On one feed pump it leaves
-// steam about 35 K over 565 C, and that is what holds the pump at its limit and
-// so fixes the load. Feed follows steam and steam follows helium: a program
-// that cuts helium faster than feed (tried: 1.2 kg per kg) puts nothing at the
-// bottom of that circle, and the plant ran itself down past 40% power with
-// pump capacity to spare.
-//
-// Rods hold the core outlet, so reactor power comes down with the helium.
-const HE_FEED_MARGIN = 1.03;       // helium per kg of feed, over the design ratio
+// The limit is set by the feed the running pumps COULD deliver, not the feed
+// they are delivering. Feed follows steam and steam follows helium, so helium
+// that followed feed would close a circle with nothing in it to fix the load:
+// tried, and any shortfall fed on itself (the hot start took helium to 50 kg/s
+// and left the steam hotter). A pump counts for its whole limit once it moves a
+// quarter of it, and for nothing when it is stopped.
+const HE_FEED_MARGIN = 0.95;       // helium per kg of available feed, over the design ratio
 const HE_STEAM_TRIM_GAIN = 0.1;    // kg/s of helium off, per kelvin of steam over T_STEAM
+const feedPumpAvailable = (n: number) => ({
+  op: 'min' as const, inputs: [
+    { op: 'const' as const, value: FEED_PUMP_LIMIT },
+    { op: 'scale' as const, factor: 4, input: feedPumpFlow(n) },
+  ],
+});
 ([['pump-1a', 'A', 2], ['pump-1b', 'B', 3]] as const).forEach(([pump, tag, column]) => {
   controller(`ctl-circ-${tag.toLowerCase()}`, `He Flow (Circulator ${tag} Speed)`, 0, column, {
     sensor: { kind: 'connection-flow', targetId: `flow-${pump}-cv-1` },
@@ -1563,7 +1565,7 @@ const HE_STEAM_TRIM_GAIN = 0.1;    // kg/s of helium off, per kelvin of steam ov
         { op: 'const', value: HE_FLOW_INIT / 2 },
         { op: 'sum', inputs: [
           ...[1, 2].map(n => ({
-            op: 'scale' as const, factor: HE_FEED_MARGIN * HE_FLOW_INIT / 2 / FEED_FLOW, input: feedPumpFlow(n),
+            op: 'scale' as const, factor: HE_FEED_MARGIN * HE_FLOW_INIT / 2 / FEED_FLOW, input: feedPumpAvailable(n),
           })),
           ...steamTemperatureTrim(-HE_STEAM_TRIM_GAIN / 2),
         ] },

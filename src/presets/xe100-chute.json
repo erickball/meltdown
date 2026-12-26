@@ -3044,18 +3044,44 @@
                 "inputs": [
                   {
                     "op": "scale",
-                    "factor": 0.5254904981879506,
+                    "factor": 0.4846757022121875,
                     "input": {
-                      "kind": "connection-flow",
-                      "targetId": "flow-fw-pump-1-val-fpcv-1"
+                      "op": "min",
+                      "inputs": [
+                        {
+                          "op": "const",
+                          "value": 44
+                        },
+                        {
+                          "op": "scale",
+                          "factor": 4,
+                          "input": {
+                            "kind": "connection-flow",
+                            "targetId": "flow-fw-pump-1-val-fpcv-1"
+                          }
+                        }
+                      ]
                     }
                   },
                   {
                     "op": "scale",
-                    "factor": 0.5254904981879506,
+                    "factor": 0.4846757022121875,
                     "input": {
-                      "kind": "connection-flow",
-                      "targetId": "flow-fw-pump-2-val-fpcv-2"
+                      "op": "min",
+                      "inputs": [
+                        {
+                          "op": "const",
+                          "value": 44
+                        },
+                        {
+                          "op": "scale",
+                          "factor": 4,
+                          "input": {
+                            "kind": "connection-flow",
+                            "targetId": "flow-fw-pump-2-val-fpcv-2"
+                          }
+                        }
+                      ]
                     }
                   },
                   {
@@ -3124,18 +3150,44 @@
                 "inputs": [
                   {
                     "op": "scale",
-                    "factor": 0.5254904981879506,
+                    "factor": 0.4846757022121875,
                     "input": {
-                      "kind": "connection-flow",
-                      "targetId": "flow-fw-pump-1-val-fpcv-1"
+                      "op": "min",
+                      "inputs": [
+                        {
+                          "op": "const",
+                          "value": 44
+                        },
+                        {
+                          "op": "scale",
+                          "factor": 4,
+                          "input": {
+                            "kind": "connection-flow",
+                            "targetId": "flow-fw-pump-1-val-fpcv-1"
+                          }
+                        }
+                      ]
                     }
                   },
                   {
                     "op": "scale",
-                    "factor": 0.5254904981879506,
+                    "factor": 0.4846757022121875,
                     "input": {
-                      "kind": "connection-flow",
-                      "targetId": "flow-fw-pump-2-val-fpcv-2"
+                      "op": "min",
+                      "inputs": [
+                        {
+                          "op": "const",
+                          "value": 44
+                        },
+                        {
+                          "op": "scale",
+                          "factor": 4,
+                          "input": {
+                            "kind": "connection-flow",
+                            "targetId": "flow-fw-pump-2-val-fpcv-2"
+                          }
+                        }
+                      ]
                     }
                   },
                   {
