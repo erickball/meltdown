@@ -1,13 +1,13 @@
 /**
  * What the 3D view writes over its picture, on the 2D canvas in front of it:
- * the core's power, and, as the player asks for them, flow arrows and names.
+ * the core's power, the temperature of stored fuel out of its water, and, as the player asks for them, flow arrows and names.
  * The arrows are the 2.5D view's own (components.ts); this only finds where in
  * 3D each belongs. Drawn on the glass, they show through whatever stands in
  * front. (Gauges do not: they are things in the scene, gauges.ts.)
  *
  * No three.js here: the camera comes in as `project`.
  */
-import type { Connection, PlantComponent, PlantState, Point } from '../../types';
+import type { Connection, PlantComponent, PlantState, Point, PoolComponent } from '../../types';
 import { radiantRingOf } from '../../types';
 import { getReactorPowerState, type SimulationState } from '../../simulation';
 import {
@@ -15,6 +15,8 @@ import {
 } from '../components';
 import { getComponentSize } from '../component-size';
 import { portSide, sideVector } from '../grid-geometry';
+import { drawFuelPeak } from '../fuel-temperature';
+import { exposedFuelPeak, poolReadout } from '../pool-readout';
 import { getComponentElevation } from '../isometric';
 import { readoutScale } from '../readout-scale';
 import { terrainHeightAt } from '../../simulation/terrain';
@@ -67,14 +69,15 @@ export class ReadoutPlaces {
   readonly extents = new Map<string, Extent>();
   private readonly runs = new Map<string, FlowMark>();
   private readonly pipes = new Map<string, Vec3[]>();
-  private readonly fuels = new Map<string, Vec3>();
+  private readonly fuels = new Map<string, Extent>();
   private readonly bores = new Map<string, number>();
   private readonly marks = new Map<string, FlowMark | null>();
 
   constructor(private readonly plant: PlantState, model: Scene3DModel) {
-    const own = new Map<string, Part3D[]>();
+    const own = new Map<string, Part3D[]>(), fuels = new Map<string, Part3D[]>();
     for (const p of model.parts) {
-      if (p.color?.kind === 'fuel') this.fuels.set(p.color.componentId, mid(partsBounds([p])));
+      // (a pool's racks glow with the fuel in them, but are not it)
+      if (p.color?.kind === 'fuel' && p.material === 'fuel') fuels.set(p.color.componentId, [...fuels.get(p.color.componentId) ?? [], p]);
       if (p.shape === 'tube') {
         if (p.componentId && p.id === `${p.componentId}:run`) this.bores.set(p.componentId, p.radius);
         const m = p.color?.kind === 'connection' ? halfway(p.path) : null;
@@ -87,11 +90,18 @@ export class ReadoutPlaces {
       if (list) list.push(p); else own.set(p.componentId, [p]);
     }
     for (const [id, parts] of own) this.extents.set(id, partsBounds(parts));
+    for (const [id, parts] of fuels) this.fuels.set(id, partsBounds(parts));
   }
 
-  /** The middle of a core's fuel, where it is drawn as such. */
-  fuel(coreId: string): Vec3 | null {
-    return this.fuels.get(coreId) ?? null;
+  /** The middle of a core's or a pool's fuel, `at` of the way up it, where it is drawn as such. */
+  fuel(id: string, at = 0.5): Vec3 | null {
+    const e = this.fuels.get(id);
+    return e ? { ...mid(e), z: e.min.z + at * (e.max.z - e.min.z) } : null;
+  }
+
+  /** The space a core's or a pool's fuel takes up. */
+  fuelExtent(id: string): Extent | null {
+    return this.fuels.get(id) ?? null;
   }
 
   /** The top of a component, where its gauges and name go: a pipe's, over the middle of its run. */
@@ -197,6 +207,12 @@ export function drawReadouts3D(ctx: CanvasRenderingContext2D, plant: PlantState,
   if (show.labels) drawNames(ctx, plant, places, project);
   if (!sim) return;
   if (show.flowArrows) drawArrows(ctx, sim, places, breaks, project);
+  for (const c of plant.components.values()) {
+    const peak = c.type === 'pool' ? exposedFuelPeak(poolReadout(c as PoolComponent, sim, true)) : null;
+    const spot = peak && places.fuel(c.id, peak.at), p = spot && project(spot);
+    const e = places.fuelExtent(c.id);
+    if (p && e) drawFuelPeak(ctx, peak!.K, p.x, p.y, 0.7 * (e.max.x - e.min.x) * p.perMetre, p.perMetre / NOMINAL_PX_PER_M);
+  }
   const rp = getReactorPowerState(), core = rp.coreId ? places.extents.get(rp.coreId) : undefined;
   if (!core) return;
   // Over the middle of the fuel, as in the other views

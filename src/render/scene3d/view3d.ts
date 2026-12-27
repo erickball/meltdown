@@ -111,6 +111,7 @@ import { installSand } from './sand';
 import { BED_ATTR, FOAM_VOID, Immersion, WaterClock, immersion, installImmersion, installPool, installPuddle, installSea } from './water';
 import { installSheeting } from './sheeting';
 import { BreakSpray } from './spray';
+import { Flames } from './flames';
 import { GroundStream } from './stream';
 import type { Runoff } from '../runoff';
 import { SignBoards } from './sign-boards';
@@ -118,6 +119,7 @@ import { GaugePosts } from './gauge-posts';
 import type { Gauge3D } from './gauges';
 import type { ScreenContent } from './controller-display';
 import type { BreakMark3D } from './break-marks';
+import type { Fire3D } from './fires';
 import { SunShade, castOutdoorsOnly, installSunShade, roomsOf } from './sunshade';
 import { MAX_SPECKS, SPECK_GLSL, SpeckUniforms, setSpecks, speckUniforms, writeMix } from './specks';
 import type {
@@ -1494,6 +1496,7 @@ export class View3D {
   private readonly puddles = new Map<number, { mesh: THREE.Mesh; lows: number[] }>();
   /** The breaks, by the node that burst. */
   private readonly breaks = new Map<string, BreakSpray>();
+  private readonly fires = new Map<string, Flames>();
   /** Water running over the ground, by the connection it comes out of. */
   private readonly streams = new Map<string, GroundStream>();
   private readonly waterClock: WaterClock = { uWaterTime: { value: 0 } };
@@ -1791,6 +1794,16 @@ export class View3D {
       let b = this.breaks.get(m.id);
       if (!b) { this.breaks.set(m.id, b = new BreakSpray()); this.scene.add(b.group); }
       b.update(m, this.waterClock.uWaterTime.value);
+    }
+  }
+
+  /** What is burning (fires.ts), once a frame. */
+  setFires(fires: Fire3D[]): void {
+    for (const [id, f] of this.fires) if (!fires.some(k => k.id === id)) { f.dispose(); this.fires.delete(id); }
+    for (const k of fires) {
+      let f = this.fires.get(k.id);
+      if (!f) { this.fires.set(k.id, f = new Flames()); this.scene.add(f.group); }
+      f.update(k, this.waterClock.uWaterTime.value);
     }
   }
 
@@ -2259,6 +2272,7 @@ export class View3D {
     this.dropKeys();
     this.controls.dispose();
     this.setBreaks([]);
+    this.setFires([]);
     this.setRunoff([]);
     this.gauges.dispose();
     this.signs?.dispose();

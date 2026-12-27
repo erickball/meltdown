@@ -182,6 +182,15 @@ function drawSmoke(
 // Collecting the fires from the simulation
 // ============================================================================
 
+/** Chemical power of a component's cladding (W); undefined where none of it is reported. (A spent-fuel rack's is one node to a section.) */
+export function claddingPower(componentId: string, powerByNode: ReadonlyMap<string, number>): number | undefined {
+  let power: number | undefined;
+  for (const [id, p] of powerByNode) {
+    if (id === `${componentId}-clad` || id.startsWith(`${componentId}-clad-`)) power = (power ?? 0) + p;
+  }
+  return power;
+}
+
 /**
  * Every cladding node releasing chemical power, as a fire source over the
  * component it belongs to.
@@ -200,11 +209,7 @@ export function collectCladdingFires(
   const out: FireSource[] = [];
   let seed = 1;
   for (const componentId of componentIds) {
-    // (a spent-fuel rack's cladding is one node to a section)
-    let power: number | undefined;
-    for (const [id, p] of powerByNode) {
-      if (id === `${componentId}-clad` || id.startsWith(`${componentId}-clad-`)) power = (power ?? 0) + p;
-    }
+    const power = claddingPower(componentId, powerByNode);
     if (power === undefined) continue;
     const intensity = fireIntensity(power);
     if (intensity <= 0) continue;
