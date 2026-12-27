@@ -21,9 +21,11 @@
  *    assigns connectedFlowPath to whichever connection it processed last.
  *  - A valve with any other number of connections is a header as well as a
  *    valve (two tube bundles joining at a stop valve) and keeps its node.
- *  - A neighbour that cannot take the body is skipped, and the node is kept
- *    only if NEITHER can: a boundary (the inventory would vanish) or a
- *    moving-boundary OTSG tube (its geometry is not the node volume alone).
+ *  - A neighbour that cannot take the body is skipped: a boundary (the
+ *    inventory would vanish) or a moving-boundary OTSG tube (its geometry is
+ *    not the node volume alone). If NEITHER can and one of them is a
+ *    boundary, the volume is dropped - see where it is done. Otherwise the
+ *    node is kept.
  *    The Xe-100 MSIVs are the case that needs the fallback - OTSG tube on
  *    the open side, ordinary main-steam pipe on the seat side - and leaving
  *    them unfolded cost 1402 of 2574 step rejections on the SGTR preset.
@@ -84,7 +86,8 @@ import {
 import { connectionFrictionPassages } from './operators/connection-hydraulics';
 
 export interface ValveCollapseReport {
-  collapsed: Array<{ valveId: string; hostId: string; volume: number }>;
+  /** `dropped`: the host is a boundary, so the volume went nowhere. */
+  collapsed: Array<{ valveId: string; hostId: string; volume: number; dropped: boolean }>;
   kept: Array<{ valveId: string; reason: string }>;
 }
 
@@ -145,7 +148,11 @@ export function collapseInlineValves(state: SimulationState): ValveCollapseRepor
       { absorbed: open, survivor: seat },
       { absorbed: seat, survivor: open },
     ];
-    let chosen: { absorbed: FlowConnection; survivor: FlowConnection; host: FlowNode; hostId: string } | null = null;
+    /** `bodyId`: the node whose fluid the body stands in - the host, unless
+     *  the host is a boundary and took nothing (below). */
+    let chosen: {
+      absorbed: FlowConnection; survivor: FlowConnection; host: FlowNode; hostId: string; bodyId: string;
+    } | null = null;
     const why: string[] = [];
     for (const { absorbed, survivor } of candidates) {
       const id = absorbed.fromNodeId === valveId ? absorbed.toNodeId : absorbed.fromNodeId;
@@ -156,18 +163,35 @@ export function collapseInlineValves(state: SimulationState): ValveCollapseRepor
       if (h.otsg) { why.push(`${side} side is the OTSG tube '${id}'`); continue; }
       const otherId = survivor.fromNodeId === valveId ? survivor.toNodeId : survivor.fromNodeId;
       if (otherId === id) { why.push('both sides are the same node'); continue; }
-      chosen = { absorbed, survivor, host: h, hostId: id };
+      chosen = { absorbed, survivor, host: h, hostId: id, bodyId: id };
       break;
+    }
+    // Neither side can take the volume, and one of them is a boundary: the
+    // Xe-100's main steam safety valves, a boiler tube on one side and the
+    // outside air on the other. A boundary holds any volume without changing,
+    // so the body folds into it by going: its 0.15 m3 leaves the books at
+    // build time, before anything has run, and the line runs from the tube
+    // through the valve to the boundary. What the valve is IN is still the
+    // tube's fluid, at the nozzle its line leaves by.
+    if (!chosen) {
+      for (const { absorbed, survivor } of candidates) {
+        const id = absorbed.fromNodeId === valveId ? absorbed.toNodeId : absorbed.fromNodeId;
+        const bodyId = survivor.fromNodeId === valveId ? survivor.toNodeId : survivor.fromNodeId;
+        const h = state.flowNodes.get(id)!;
+        if (!h.isBoundary || state.flowNodes.get(bodyId)!.isBoundary) continue;
+        chosen = { absorbed, survivor, host: h, hostId: id, bodyId };
+        break;
+      }
     }
     if (!chosen) {
       report.kept.push({ valveId, reason: why.join('; ') });
       continue;
     }
-    const { absorbed, survivor, host, hostId } = chosen;
+    const { absorbed, survivor, host, hostId, bodyId } = chosen;
     // The survivor carries the valve from here on, whichever it started as.
     valve.connectedFlowPath = survivor.id;
 
-    mergeContents(host, node);
+    if (!host.isBoundary) mergeContents(host, node);
 
     // The absorbed run, in series with the survivor's.
     //
@@ -214,14 +238,34 @@ export function collapseInlineValves(state: SimulationState): ValveCollapseRepor
 
     state.flowConnections = state.flowConnections.filter((c: FlowConnection) => c !== absorbed);
     state.flowNodes.delete(valveId);
-    valve.bodyNodeId = hostId;
+    valve.bodyNodeId = bodyId;
     repointConnection(state, absorbed.id, survivor.id);
-    repointNode(state, valveId, hostId);
+    repointNode(state, valveId, bodyId);
     // The valve's metal now sees the fluid it is actually sitting in
     for (const cv of state.convectionConnections ?? []) {
-      if (cv.flowNodeId === valveId) cv.flowNodeId = hostId;
+      if (cv.flowNodeId !== valveId) continue;
+      cv.flowNodeId = bodyId;
+      if (host.isBoundary) {
+        // One place on a boiler tube, not the tube: the steam at the nozzle,
+        // past the body's own bore as before.
+        cv.nozzleFlowId = survivor.id;
+        cv.characteristicDiameter ??= node.hydraulicDiameter;
+        cv.flowPassageArea ??= node.flowArea;
+      }
     }
-    report.collapsed.push({ valveId, hostId, volume: node.volume });
+    if (host.isBoundary) {
+      valve.bodyAtNozzle = true;
+      const burst = state.burstStates?.get(valveId);
+      if (burst) {
+        const atTube = survivor.fromNodeId === bodyId ? survivor.fromElevation : survivor.toElevation;
+        if (atTube === undefined) {
+          throw new Error(`[collapseInlineValves] ${valveId}: line '${survivor.id}' does not say how high on ` +
+            `'${bodyId}' it joins, so there is no telling what a hole in the valve would let out`);
+        }
+        burst.fixedBreakElevation = state.flowNodes.get(bodyId)!.elevation + atTube;
+      }
+    }
+    report.collapsed.push({ valveId, hostId, volume: node.volume, dropped: host.isBoundary === true });
   }
   return report;
 }
