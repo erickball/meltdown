@@ -48,6 +48,8 @@ export interface TerrainModel {
   /** Basin id per cell. */
   basinOf: Int32Array;
   basins: Basin[];
+  /** The cell each cell drains to next, or -1 where the water stops. */
+  down: Int32Array;
 }
 
 const NEIGHBOURS: Array<[number, number]> = [
@@ -210,7 +212,7 @@ export function buildTerrainModel(spec: TerrainSpec): TerrainModel {
     if (b.water) throw new Error(`[terrain] water bodies '${b.water.id}' and '${w.id}' share a basin`);
     b.water = w;
   }
-  return { spec, basinOf, basins };
+  return { spec, basinOf, basins, down };
 }
 
 const EPS = 1e-9;

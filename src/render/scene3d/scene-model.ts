@@ -235,7 +235,7 @@ function hxBundle(hx: HeatExchangerComponent, shellRadius: number, length: numbe
 }
 
 function box(id: string, componentId: string, material: Material3D, center: Vec3, size: Vec3,
-             o: { wall?: number; openBase?: boolean; color?: ColorSource3D; cutaway?: boolean; showsLevel?: boolean; solid?: boolean } = {}): BoxPart {
+             o: { wall?: number; openBase?: boolean; color?: ColorSource3D; cutaway?: boolean; showsLevel?: boolean; solid?: boolean; basin?: boolean } = {}): BoxPart {
   const p: BoxPart = { id, componentId, material, shape: 'box', center, size };
   if (o.wall !== undefined) p.wall = o.wall;
   if (o.color) p.color = o.color;
@@ -243,6 +243,7 @@ function box(id: string, componentId: string, material: Material3D, center: Vec3
   if (o.showsLevel) p.showsLevel = true;
   if (o.openBase) p.openBase = true;
   if (o.solid) p.solid = true;
+  if (o.basin) p.basin = true;
   return p;
 }
 
@@ -805,7 +806,7 @@ function addComponent(ctx: Ctx, c: PlantComponent): void {
       const p = c as PoolComponent;
       const side = p.side || 12, D = p.depth || 12, t = p.wallThickness || 1.5;
       const under = `${id}:water`;
-      add(ctx, box(`${id}:walls`, id, 'concrete', { x: cx, y: cy, z: z0 + D / 2 }, { x: side, y: side, z: D }, { wall: t }), true).under = under;
+      add(ctx, box(`${id}:walls`, id, 'concrete', { x: cx, y: cy, z: z0 + D / 2 }, { x: side, y: side, z: D }, { wall: t, cutaway: true, basin: true }), true).under = under;
       const inner = side - 2 * t;
       const floor = z0 + t;
       const zw = floor + (p.fillLevel ?? 0) * (D - t);
@@ -1650,7 +1651,7 @@ export function buildScene3D(plantState: PlantState): Scene3DModel {
     }
     if (c.type !== 'pool' || !(baseZ(ctx, c) < groundAt(ctx, c.position))) continue;
     const half = ((c as PoolComponent).side || 12) / 2, t = (c as PoolComponent).wallThickness || 1.5;
-    holes.push({ x0: c.position.x - half, y0: c.position.y - half, x1: c.position.x + half, y1: c.position.y + half });
+    holes.push({ x0: c.position.x - half, y0: c.position.y - half, x1: c.position.x + half, y1: c.position.y + half, earthTo: baseZ(ctx, c) });
     poolFloors.push({ x0: c.position.x - half + t, y0: c.position.y - half + t, x1: c.position.x + half - t, y1: c.position.y + half - t, z: baseZ(ctx, c) + t });
   }
   if (holes.length > 0) ground.holes = holes;

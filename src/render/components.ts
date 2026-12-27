@@ -1,3 +1,4 @@
+import { drawBubbles } from './bubbles';
 import { separatorBarrelPositions } from '../separator-geometry';
 import {
   PlantComponent,
@@ -1127,6 +1128,9 @@ function renderPool(
     const hot = (pool.fluid?.temperature ?? 300) > 368;
     ctx.fillStyle = hot ? 'rgba(170, 205, 225, 0.45)' : 'rgba(25, 100, 200, 0.62)';
     ctx.fillRect(innerX, innerY + innerH - waterPx, innerW, waterPx);
+    if (isSimulating) {
+      drawBubbles(ctx, (a, z) => ({ x: innerX + a * innerW, y: innerY + innerH * (1 - z) }), innerW, innerH, layers, performance.now(), 0);
+    }
     ctx.strokeStyle = 'rgba(190, 225, 245, 0.95)';
     ctx.lineWidth = Math.max(1, h * 0.006);
     ctx.beginPath();
