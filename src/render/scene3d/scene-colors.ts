@@ -302,6 +302,11 @@ export function partColors(model: Scene3DModel, plantState: PlantState, simState
         const color = toPartColor(liquidCss(), 0);
         const z = surfaceHeight(part, comp, src.nodeId, fluid, simState);
         if (z !== undefined) color.surfaceZ = z;
+        const boiling = part.levelRange && simState?.flowNodes.get(src.nodeId);
+        if (boiling) {
+          const l = nodePhaseLayers(boiling), { bottom, top } = part.levelRange!;
+          color.boil = { at: bottom + l.liquid * (top - bottom), below: l.liquidVoid ?? 0, above: l.frothVoid ?? 0 };
+        }
         out.set(part.id, color);
         continue;
       }

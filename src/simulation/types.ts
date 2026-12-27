@@ -585,8 +585,9 @@ export interface FlowNode {
       q0: number;
       zoneQ2: number[];
       zoneQ3: number[];
-      /** each zone's share of the stiff section's area (boiling section
-       *  on the pinned arm, superheat section on the free arm) */
+      /** how the zones divide a change of the stiff duty: on the pinned arm
+       *  each zone's boiling conductance (W/K), on the free arm its share of
+       *  the superheat section's area */
       share: number[];
       zoneRate?: number[];
     };

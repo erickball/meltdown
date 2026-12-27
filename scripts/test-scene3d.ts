@@ -27,7 +27,8 @@ import { GridView } from '../src/render/grid-view';
 import { crossVesselJoint } from '../src/render/grid-geometry';
 import { ConstructionManager } from '../src/construction/construction-manager';
 import { emptyGasComposition } from '../src/simulation/gas-properties';
-import { terrainHeightAt } from '../src/simulation/terrain';
+import { cellAt, terrainHeightAt } from '../src/simulation/terrain';
+import { groundRunoff } from '../src/render/runoff';
 import { buildScene3D, sceneSignature, connectionKey, perpendiculars, sharesWall } from '../src/render/scene3d/scene-model';
 import { buildingFloorUnder, foundationsFor } from '../src/render/scene3d/foundations';
 import { fluidMixture, partColors } from '../src/render/scene3d/scene-colors';
@@ -375,10 +376,10 @@ function checkPlant(name: string, rel: string, withSim: boolean, edit?: (plant: 
     return own.length > 0 && !own.some(p => p.cutaway);
   });
   check(`every component something stands inside is cut away (${containers.size})`, closedContainers.length === 0, closedContainers.join(', '));
-  const CUT_TYPES = new Set(['building', 'vessel', 'reactorVessel', 'tank', 'heatExchanger', 'condenser', 'coreBarrel', 'separator', 'crossVessel', 'turbine-generator', 'warehouse']);
+  const CUT_TYPES = new Set(['building', 'vessel', 'reactorVessel', 'tank', 'heatExchanger', 'condenser', 'coreBarrel', 'separator', 'crossVessel', 'turbine-generator', 'warehouse', 'pool']);
   const wrongCut = model.parts.filter(p => p.cutaway && p.componentId && !CUT_TYPES.has(plant.components.get(p.componentId)!.type))
     .map(p => `${p.id} (${plant.components.get(p.componentId!)!.type})`);
-  check('only shells are cut (no pipe, pump, valve, pool or electrical part)', wrongCut.length === 0, wrongCut.slice(0, 5).join(', '));
+  check('only shells are cut (no pipe, pump, valve or electrical part)', wrongCut.length === 0, wrongCut.slice(0, 5).join(', '));
   for (const t of drawn.filter(c => c.type === 'turbine-generator')) {
     const own = model.parts.filter(p => p.componentId === t.id && !p.id.startsWith('pad:'));
     const casing = own.filter(p => p.id.startsWith(`${t.id}:casing`));
@@ -491,11 +492,14 @@ checkPlant('Spent-fuel pool level, piped (terrain, sunken pool, sea tank)', '../
   const half = ((pool as { side?: number }).side || 12) / 2;
   check('the ground is cut away over the sunken pool', !!model.ground.holes?.some(h =>
     Math.abs(h.x0 - (pool.position.x - half)) < 1e-9 && Math.abs(h.y1 - (pool.position.y + half)) < 1e-9));
+  check('the pool\'s walls are cut away and its floor is not, with the earth behind them',
+    !!walls?.cutaway && walls.shape === 'box' && walls.basin === true && !!model.ground.holes?.some(h => h.earthTo !== undefined && Math.abs(h.earthTo - (walls.center.z - walls.size.z / 2)) < 1e-9));
   // Live heights: the pool's water at its node's level across its depth, the sea at its body's surface
   const sim = createSimulationFromPlant(plant);
   const colours = partColors(model, plant, sim);
   const water = model.parts.find(p => p.id === 'pool:water');
   const wc = colours.get('pool:water');
+  check('the pool\'s water says how much of it is vapour', !!wc?.boil && wc.boil.below >= 0 && wc.boil.above >= 0 && wc.boil.above < 1, JSON.stringify(wc?.boil));
   check('the pool water stands between its floor and rim', !!water && water.shape === 'surface' && !!water.levelRange &&
     wc?.surfaceZ !== undefined && wc.surfaceZ >= water.levelRange.bottom && wc.surfaceZ <= water.levelRange.top,
     `z ${wc?.surfaceZ}`);
@@ -517,6 +521,21 @@ checkPlant('Spent-fuel pool level, piped (terrain, sunken pool, sea tank)', '../
     check('the water comes down on the ground, at the speed the flow and the opening make', !!m && Math.abs(m.land - foot) < 1e-9 && m.speed > 1 && m.area === tear.area, JSON.stringify(m));
     const raised = breakMarks3D(plant, sim, model, () => foot + 0.2)[0];
     check('or on the water standing there', Math.abs(raised.land - (foot + 0.2)) < 1e-9);
+
+    // It runs off over the ground to where the simulation puts it
+    const ground = (p: { x: number; y: number }) => terrainHeightAt(plant.terrain, p);
+    const [dry] = groundRunoff(plant, sim), hollow = sim.terrain!.basins[sim.terrain!.basinOf[cellAt(plant.terrain, pool.position)]];
+    check('the leak runs from the foot of the cracked wall', !!dry && Math.hypot(dry.path[0].x - m.foot.x, dry.path[0].y - m.foot.y) < 1e-6 && dry.width > 0 && dry.speed > 0, JSON.stringify(dry?.path[0]));
+    const end = dry.path[dry.path.length - 1];
+    check('down to the bottom of the hollow its water is put in', Math.abs(ground(end) - hollow.sinkHeight) < 1e-6 && ground(end) < ground(dry.path[0]), `${ground(end)} against ${hollow.sinkHeight}`);
+    const inPool = dry.path.slice(1).filter(p => Math.abs(p.x - pool.position.x) < half && Math.abs(p.y - pool.position.y) < half);
+    check('and not back through the pool', inPool.length === 0);
+    sim.surfaceWater!.volumes.set(hollow.id, 60);
+    const [wet] = groundRunoff(plant, sim);
+    check('with water standing there, only to its edge', !!wet && wet.path.length < dry.path.length && ground(wet.path[wet.meets]) < wet.surface && ground(wet.path[wet.meets - 1]) >= wet.surface);
+    conn.massFlowRate = 0;
+    check('and nothing runs when nothing leaks', groundRunoff(plant, sim).length === 0);
+    sim.surfaceWater!.volumes.delete(hollow.id);
   }
 
   // The sea lies along the map's east side and runs off its north and south ones; the land is to the west

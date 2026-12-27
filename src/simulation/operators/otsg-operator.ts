@@ -520,6 +520,11 @@ export function tubeSinglePhaseFilm(
  *  applies. See the block comment above. */
 export const NU_STILL_TUBE = 3.66;
 
+/** A single-phase section's film: its conductance over the whole bundle's area
+ *  and the still tube's share of it (W/K), and the coefficient itself
+ *  (W/m2-K) where there was a fluid to evaluate one on. */
+export interface SinglePhaseFilm { full: number; still: number; film?: number }
+
 /** Specific heat (J/kg-K) at temperature T on a steam isobar - the slope of
  *  the segment T sits in, the same chord the stream march spends its
  *  conductance against (approachWall). Throws rather than guess: a Prandtl
@@ -566,7 +571,7 @@ function isobarCp(iso: SteamIsobar, T: number, nodeId: string): number {
  */
 export function otsgSteamFilmConductance(
   node: FlowNode, ev: OtsgEval, WSteam: number,
-): { full: number; still: number } {
+): SinglePhaseFilm {
   const cfg = node.otsg!;
   const s3 = ev.sections[2];
   const flat = { full: H_TUBE_STEAM * cfg.heatArea, still: 0 };
@@ -594,8 +599,7 @@ export function otsgSteamFilmConductance(
   const h = tubeSinglePhaseFilm(
     s3.T, rho, cp, waterThermalConductivity(s3.T, rho), G, bore);
   if (!(h.full > 0)) return { full: 0, still: 0 };   // no fluid to have a film
-  cfg.hSteamFilm = h.full;   // for the next step's wall pin, which precedes the eval
-  return { full: h.full * cfg.heatArea, still: h.still * cfg.heatArea };
+  return { full: h.full * cfg.heatArea, still: h.still * cfg.heatArea, film: h.full };
 }
 
 /** The superheat film conductance (W/K) the wall pin should close on: the
@@ -639,7 +643,7 @@ function pinSteamFilmConductance(node: FlowNode): number {
  */
 export function otsgLiquidFilmConductance(
   node: FlowNode, ev: OtsgEval, WLiquid: number,
-): { full: number; still: number } {
+): SinglePhaseFilm {
   const cfg = node.otsg!;
   const s1 = ev.sections[0];
   const flat = { full: H_TUBE_LIQUID * cfg.heatArea, still: 0 };
@@ -663,8 +667,7 @@ export function otsgLiquidFilmConductance(
   const h = tubeSinglePhaseFilm(
     s1.T, rho, liquidSpecificHeat(s1.T), liquidThermalConductivity(s1.T), G, bore);
   if (!(h.full > 0)) return { full: 0, still: 0 };   // no fluid to have a film
-  cfg.hLiquidFilm = h.full;   // for the next step's wall pin, which precedes the eval
-  return { full: h.full * cfg.heatArea, still: h.still * cfg.heatArea };
+  return { full: h.full * cfg.heatArea, still: h.still * cfg.heatArea, film: h.full };
 }
 
 /**
@@ -1221,7 +1224,9 @@ function publishedEval(ev: OtsgEval, dPdm: number): NonNullable<NonNullable<Flow
  */
 export function evaluateOtsgSections(
   state: SimulationState, id: string, node: FlowNode,
-  opts?: { exact?: boolean },
+  /** `exact` solves the partition rather than riding its tangent; `tangent:
+   *  false` leaves the new tangent out, for a state nobody will ride from. */
+  opts?: { exact?: boolean; tangent?: boolean },
 ): { ev: OtsgEval; flows: OtsgFlows; water: { pressure: number; energy: number; gasPressure: number }; exact: boolean } {
   const cfg = node.otsg;
   if (!cfg) {
@@ -1318,7 +1323,7 @@ export function evaluateOtsgSections(
     { m1: cfg.m1, U1: cfg.U1, uFRef: cfg.uFRef },
     { tubeVolume: node.volume, tubeLength: 1, heatArea: cfg.heatArea },
     otsgWallPin(state, node, flows),
-    PStart, { hFeed: flows.hFeed },
+    PStart, opts?.tangent === false ? undefined : { hFeed: flows.hFeed },
   );
   // Anchor the tangent from the closure's own implicit-function derivatives
   // (OtsgEval.tangent): residual evaluations at the solved pressure, not
@@ -1559,35 +1564,32 @@ export function otsgWaterSideDuties(
  * term alone. With q the stiff duty and R everything else the tube's energy
  * receives (feed, steam out, Q1, and in the pinned arm the constant Q3 -
  * read from the first stage's rates, which are evaluated with the stiff duty
- * left out; completeStiffOtsgTubes), q' = -k (q + R), so
+ * left out; completeStiffOtsgTubes), the free arm takes q' = -k (q + R), so
  *   q(t) = (q0 + R) e^{-kt} - R,   integral = (q0 + R)(1 - e^{-k dt})/k - R dt.
  * Leaving R out relaxes q toward zero - the fixed point of a sealed tube -
  * and on a flowing evaporator that under-booked the boiling by two thirds at
  * a 55 ms step (feed and steam out hold q at -R in steady state, which this
- * form returns exactly: q0 = -R gives q0 dt). Boiling cannot go negative on a
- * wall above saturation: when R > 0 (other heat closing the section) q stops
- * at zero at t* = ln((q0 + R)/R)/k, and the integral is q0/k - R t* if that
- * falls inside the step. The mass route of the drift (feed arriving changes
- * Q2 at fixed energy) is not linearized: in steady state it is zero, in a
- * transient it is the ordinary first-order splitting error.
+ * form returns exactly: q0 = -R gives q0 dt). The pinned arm solves the same
+ * balance against the duty at the END of the step instead of one tangent at
+ * its start, because boiling is not linear in the tube's energy and does not
+ * answer mass and energy alike: see pinnedArmIntegral, which is this formula
+ * wherever the duty is linear.
  *
  * Zones: in both arms each zone's duty is H a_z (T_z - T_fluid) with ONE
  * fluid temperature for all of them (T_sat under the boiling section, T3
- * under free steam), and what relaxes over the step is that one temperature.
- * So the zones share the relaxation by area while their differences - heat
- * carried from metal above the fluid's temperature to metal below it - are
- * not stiff and stay whole: zone z gives Q_z - (a_z / A)(q0 - integral/dt),
- * plus, in the pinned arm, its Q3 whole. NEVER by scaling each zone's duty by
- * integral/(q0 dt). On the free arm that suppressed the mixing and drove the
- * feed-end metal 11 K colder in 120 s. On the pinned arm it is unbounded: a
- * boiling section lying over metal both hotter and colder than saturation
- * (a tripped bundle whose section has slid over the cold feed end) has a q0
- * that is the small difference of megawatts, and the ratio multiplied every
- * zone's duty by it - 679 W against a 4.6 MW mean threw the zones 80 GW
- * apart and left metal below absolute zero in one accepted step. (The area
- * split is exact for the pressure route, where T_sat moves under the whole
- * film; for the length route, where the change really sits at the moving
- * boundary, it spreads it over the section.)
+ * under free steam). A change of that temperature reaches the zones by
+ * conductance; the differences between them - heat carried from metal above
+ * the fluid's temperature to metal below it - belong to each zone's own
+ * metal. On the pinned arm that relaxes over the step too (pinnedZoneDuties);
+ * under free steam, whose film moves the metal at under 0.5 /s, it is held.
+ * NEVER share by scaling each zone's duty by integral/(q0 dt). On the free
+ * arm that suppressed the mixing and drove the feed-end metal 11 K colder in
+ * 120 s. On the pinned arm it is unbounded: a boiling section lying over
+ * metal both hotter and colder than saturation (a tripped bundle whose
+ * section has slid over the cold feed end) has a q0 that is the small
+ * difference of megawatts, and the ratio multiplied every zone's duty by it -
+ * 679 W against a 4.6 MW mean threw the zones 80 GW apart and left metal
+ * below absolute zero in one accepted step.
  *
  * The metal gives up exactly what the water receives. Where k*dt <= 1, or
  * the tube is flooded (no seam), the stages are the better integrator and
@@ -1600,53 +1602,16 @@ export function stampStiffOtsgTubes(state: SimulationState, dt: number): number 
     if (!cfg) continue;
     cfg.wallImplicit = undefined;
     if (node.isBoundary || !(node.fluid.mass > 0)) continue;
-    const { ev, flows } = evaluateOtsgSections(state, id, node, { exact: true });
+    const { ev } = evaluateOtsgSections(state, id, node, { exact: true });
     if (ev.regime !== 'superheat' && ev.regime !== 'dryout') continue;
     const [, s2, s3] = ev.sections;
     if (!(s3.mass > 0)) continue;
     const zoneT = otsgMetalZones(state, node).map(z => z.temperature);
-    // The duty pass with the films the stamp's own q0/zoneQ2/zoneQ3 are then
-    // APPLIED as the step's constant duties - so they have to be the films the
-    // rate operator would have used, or the stiff path hands the metal a
-    // different number than the explicit path would.
-    //
-    // The two single-phase conductances are deliberately NOT passed here, and
-    // that predates this change: otsgSteamFilmConductance and
-    // otsgLiquidFilmConductance cache onto cfg for the next step's wall pin,
-    // and the probe evals below would write a perturbed state's film into that
-    // cache. The three films taken here are pure functions of their arguments,
-    // so there is nothing to pollute.
-    const dutiesOf = (e: OtsgEval, f: OtsgFlows) => otsgWaterSideDuties(
-      e, f, zoneT, cfg.heatArea,
-      undefined, undefined,
-      otsgBoilingFilm(node, e, f));
-    const d = dutiesOf(ev, flows);
+    const d = stiffWallDuties(state, id, node).d;
     if (s2.mass > 0) {
-      if (!(d.Q2 > 0)) continue;
-      const u2 = s2.hBar - ev.P * s2.vBar;
-      const u3 = s3.hBar - ev.P * s3.vBar;
-      const closeSection = s2.mass * (u3 - u2);
-      if (!(closeSection > 0)) continue;
-      // The probe stays inside the boiling section so the slope is this arm's
-      const dU = Math.min(0.5 * closeSection, 1e-4 * Math.abs(node.fluid.internalEnergy));
-      const probe: FlowNode = {
-        ...node,
-        fluid: { ...node.fluid, internalEnergy: node.fluid.internalEnergy + dU },
-        otsg: { ...cfg, partitionCache: undefined, partitionLin: undefined },
-      };
-      const moved = evaluateOtsgSections(state, id, probe, { exact: true });
-      const k = Math.max(d.Q2 / closeSection,
-        -(dutiesOf(moved.ev, moved.flows).Q2 - d.Q2) / dU);
-      if (!(k * dt > 1)) continue;
-      const N = zoneT.length;
-      const ov = otsgZoneOverlaps(
-        [ev.sections[0].lengthFrac, ev.sections[1].lengthFrac, ev.sections[2].lengthFrac], N);
-      const L2 = ov.reduce((a, o) => a + o[1], 0);
-      if (!(L2 > 0)) continue;
-      cfg.wallImplicit = {
-        arm: 'pinned', k, q0: d.Q2, zoneQ2: d.zoneQ2, zoneQ3: d.zoneQ3,
-        share: ov.map(o => o[1] / L2),
-      };
+      const w = pinnedWallStamp(state, id, node);
+      if (!w || !(w.k * dt > 1)) continue;
+      cfg.wallImplicit = w;
     } else {
       if (d.Q3 === 0) continue;
       // Probe toward where Q3 is heading, a thousandth of the tube's energy;
@@ -1659,9 +1624,9 @@ export function stampStiffOtsgTubes(state: SimulationState, dt: number): number 
           fluid: { ...node.fluid, internalEnergy: node.fluid.internalEnergy + dU },
           otsg: { ...cfg, partitionCache: undefined, partitionLin: undefined },
         };
-        const moved = evaluateOtsgSections(state, id, probe, { exact: true });
+        const moved = stiffWallDuties(state, id, probe);
         if (moved.ev.sections[1].mass > 0) continue;
-        k = -(dutiesOf(moved.ev, moved.flows).Q3 - d.Q3) / dU;
+        k = -(moved.d.Q3 - d.Q3) / dU;
         break;
       }
       if (!(k * dt > 1)) continue;
@@ -1681,6 +1646,220 @@ export function stampStiffOtsgTubes(state: SimulationState, dt: number): number 
 }
 
 /**
+ * The pinned arm's stamp for a tube as it stands, whatever the step: its
+ * duties, how fast the boiling duty answers the tube's energy (k), and how the
+ * zones share it. Null for a tube with no boiling section between an
+ * economizer and pinned steam, or whose boiling runs backwards.
+ */
+function pinnedWallStamp(state: SimulationState, id: string, node: FlowNode): StiffWallStamp | null {
+  const cfg = node.otsg!;
+  const { ev, flows } = evaluateOtsgSections(state, id, node, { exact: true });
+  if (ev.regime !== 'superheat' && ev.regime !== 'dryout') return null;
+  const [, s2, s3] = ev.sections;
+  if (!(s2.mass > 0 && s3.mass > 0)) return null;
+  // On the films the rate operator uses: q0/zoneQ2/zoneQ3 are applied as the
+  // step's constant duties. This once left the two single-phase films to
+  // otsgWaterSideDuties' flat defaults, so a tube lost 15 of its 37 MW of
+  // superheat on every step long enough to be stamped and got it back on every
+  // step that was not - an Xe-100 at 565 C steam rang on that by 1-2 bar.
+  const { d } = stiffWallDuties(state, id, node);
+  if (!(d.Q2 > 0)) return null;
+  const u2 = s2.hBar - ev.P * s2.vBar;
+  const u3 = s3.hBar - ev.P * s3.vBar;
+  const closeSection = s2.mass * (u3 - u2);
+  if (!(closeSection > 0)) return null;
+  // The probe stays inside the boiling section so the slope is this arm's
+  const dU = Math.min(0.5 * closeSection, 1e-4 * Math.abs(node.fluid.internalEnergy));
+  const moved = stiffWallDuties(state, id, {
+    ...node,
+    fluid: { ...node.fluid, internalEnergy: node.fluid.internalEnergy + dU },
+    otsg: { ...cfg, partitionCache: undefined, partitionLin: undefined },
+  });
+  const k = Math.max(d.Q2 / closeSection, -(moved.d.Q2 - d.Q2) / dU);
+  // Each zone's boiling conductance, W/K: how its duty answers its own metal,
+  // with the sections where they are
+  const T = otsgMetalZones(state, node).map(z => z.temperature);
+  const dT = 1e-3;
+  const warmer = otsgWaterSideDuties(ev, flows, T.map(t => t + dT), cfg.heatArea,
+    otsgSteamFilmConductance(node, ev, flows.WSteamOut),
+    otsgLiquidFilmConductance(node, ev, flows.WFeed),
+    otsgBoilingFilm(node, ev, flows));
+  const share = warmer.zoneQ2.map((q, j) => (q - d.zoneQ2[j]) / dT);
+  if (!(share.reduce((a, g) => a + g, 0) > 0)) return null;
+  return { arm: 'pinned', k, q0: d.Q2, zoneQ2: d.zoneQ2, zoneQ3: d.zoneQ3, share };
+}
+
+/**
+ * The boiling duty's integral over the step (J), for a tube on the pinned arm.
+ *
+ * E = dt [ (1 - th) q0 + th Q2(state at the END of the step) ]
+ *
+ * with th = 1/(1 - e^-z) - 1/z, z = k dt: the exponentially fitted implicit
+ * step. Where the duty is linear in the tube's state it is the exponential
+ * integral exactly (th runs from the trapezoid's 1/2 at small z to backward
+ * Euler's 1 at large z), and the end state is the whole tube's - moved along
+ * everything k0 is doing to it (mass, energy, the economizer's ledger, the
+ * metal) plus E itself, taken out of the metal. Two things the closed form
+ * this replaces could not carry:
+ *
+ *  - THE DUTY IS NOT LINEAR. Its slope is set by where the top of the boiling
+ *    section stands: over metal a few kelvin above saturation the front can
+ *    slide a long way for a megawatt, and one metal zone further on (60 K
+ *    hotter on an Xe-100 at 565 C steam) it cannot. The measured k runs from
+ *    23 to 260 /s across a zone edge. One tangent at the start books boiling
+ *    the tube does not have at the end.
+ *  - MASS LEAVES WITH THE ENERGY. Steam drawn off takes its enthalpy and its
+ *    volume; the same joules taken from a tube that keeps its mass drop the
+ *    pressure, and so raise the boiling, several times as much. Counting only
+ *    the energy was exact while feed and steam balanced and over-answered
+ *    every movement of the steam draw.
+ *
+ * Together they kept an Xe-100 at 565 C steam wandering by 0.7 bar at 100 ms
+ * steps, with a quarter of them rejected, on a state whose own equations
+ * (steps of 3-20 ms) sit still.
+ *
+ * Q2 falls as E rises, so the residual crosses once: a safeguarded secant,
+ * started from the closed form's answer. Boiling that runs out inside the
+ * step needs no case of its own - Q2 of a closed section is what the metal
+ * colder than saturation condenses, usually zero.
+ */
+function pinnedArmIntegral(
+  id: string, w: StiffWallStamp, dt: number, R: number, boilingAtEnd: (E: number) => number,
+): number {
+  const { k, q0 } = w;
+  const z = k * dt;
+  const th = 1 / (1 - Math.exp(-z)) - 1 / z;
+  const g = (E: number): number => dt * ((1 - th) * q0 + th * boilingAtEnd(E)) - E;
+  // To a part in 1e4 of what the zones exchange - not of their sum, which can
+  // be the small difference of megawatts. Tight because the tube is: what is
+  // left goes into the pressure at a third of a pascal per joule, 0.005 bar
+  // from 34 MW over 0.4 s (a part in 1e3 was 0.05 bar of noise on every step).
+  const tol = 1e-4 * dt * w.zoneQ2.reduce((a, q) => a + Math.abs(q), 0);
+  let E = (q0 + R) * (1 - Math.exp(-z)) / k - R * dt, gE = g(E);
+  let lo = NaN, gLo = NaN, hi = NaN, gHi = NaN, side = 0, slope = 1 + th * z;
+  // Done when E is known, by a small residual or a closed bracket: where the
+  // partition itself steps, so does the duty, and the answer is the step.
+  for (let i = 0; Math.abs(gE) > tol && !(hi - lo <= tol); i++) {
+    if (i === 60) {
+      throw new Error(`[OTSG] stiff wall exchange on '${id}' does not settle: ${(E / dt / 1e6).toFixed(3)} MW ` +
+        `over ${dt} s is ${(gE / dt / 1e6).toFixed(3)} MW from what its end state boils ` +
+        `(k=${k}, q0=${q0}, bracket ${lo / dt} - ${hi / dt} W).`);
+    }
+    if (gE > 0) {
+      lo = E; gLo = gE;
+      if (side === 1) gHi *= 0.5;   // Illinois, as in the partition's own solves
+      side = 1;
+    } else {
+      hi = E; gHi = gE;
+      if (side === -1) gLo *= 0.5;
+      side = -1;
+    }
+    // Until both sides are known: the slope the stamp measured, then the one
+    // last seen (k can be ten times too steep for where the step ends). g
+    // falls by at least a joule per joule, as Q2 only falls with E.
+    let next = E + gE / slope;
+    if (!Number.isNaN(lo) && !Number.isNaN(hi)) {
+      next = lo + (hi - lo) * gLo / (gLo - gHi);
+      // Every third one halves: across a step in the duty secants creep up on
+      // one side
+      if (!(next > lo && next < hi) || (i > 5 && i % 3 === 0)) next = 0.5 * (lo + hi);
+    }
+    const gNext = g(next);
+    slope = Math.max(1, (gE - gNext) / (next - E));
+    E = next;
+    gE = gNext;
+  }
+  return E;
+}
+
+type StiffWallStamp = NonNullable<NonNullable<FlowNode['otsg']>['wallImplicit']>;
+
+/**
+ * Each zone's step-mean duty (W, boiling + steam) on the pinned arm, given
+ * what the boiling section takes altogether (E, J).
+ *
+ * What the zones share is the fluid's temperature. Each zone's own metal
+ * relaxes as well, on the heat it is left with: dT/dt = (G - q)/C and
+ * dq/dt = g dT/dt, so its mean duty is
+ *     G + (q0 - G) phi,     phi = (1 - e^-x)/x,   x = g dt / C
+ * and a shift of the fluid's temperature reaches it as g phi. The shift is
+ * whatever makes the zones add up to E. For x -> 0 that is each zone's
+ * starting duty whole and the change shared by conductance.
+ *
+ * Holding the starting duty whole at any step was the rule here until
+ * 2026-12-27, on the argument that the zones' differences are not stiff. They
+ * are not at 50 ms; but the zone at the top of the boiling section has 27 of
+ * its 34 MW and relaxes at 8 /s, and a constant duty against that is unstable
+ * above 2/8 s. Its metal swung 17 K a step at 0.45 s, and the tube's pressure
+ * 2 bar with it, every flow held still.
+ */
+function pinnedZoneDuties(
+  w: StiffWallStamp, zones: ReturnType<typeof otsgMetalZones>, k0: StateRates, dt: number,
+): (E: number) => number[] {
+  const own: number[] = [], answers: number[] = [];
+  let ownTotal = 0, answerTotal = 0;
+  zones.forEach((z, j) => {
+    const C = nodeHeatCapacity(z);
+    const x = w.share[j] * dt / C;
+    const phi = x === 0 ? 1 : -Math.expm1(-x) / x;
+    // Everything else heating this zone; the first stage left both stiff
+    // duties out of it
+    const G = (k0.thermalNodes.get(z.id)?.dTemperature ?? 0) * C - w.zoneQ3[j];
+    own[j] = x === 0 ? w.zoneQ2[j] : G + (w.zoneQ2[j] - G) * phi;
+    answers[j] = w.share[j] * phi;
+    ownTotal += own[j];
+    answerTotal += answers[j];
+  });
+  return E => own.map((q, j) => q + w.zoneQ3[j] - answers[j] / answerTotal * (ownTotal - E / dt));
+}
+
+/** What a stamped tube boils at the end of a step in which the stiff duty has
+ *  put E joules into it: the tube moved along everything else k0 is doing to
+ *  it, and its metal along with it. */
+export function tubeBoilingAtEnd(
+  state: SimulationState, id: string, node: FlowNode, w: StiffWallStamp, k0: StateRates, dt: number,
+): (E: number) => number {
+  const cfg = node.otsg!;
+  const zones = otsgMetalZones(state, node);
+  const rest = k0.flowNodes.get(id) ?? { dMass: 0, dEnergy: 0 };
+  const dEnergy = rest.dEnergy + w.zoneQ3.reduce((a, b) => a + b, 0);
+  const zoneDuties = pinnedZoneDuties(w, zones, k0, dt);
+  return (E: number): number => {
+    const duties = zoneDuties(E);
+    const thermalNodes = new Map(state.thermalNodes);
+    zones.forEach((z, j) => {
+      const dT = dt * ((k0.thermalNodes.get(z.id)?.dTemperature ?? 0) - duties[j] / nodeHeatCapacity(z));
+      thermalNodes.set(z.id, { ...z, temperature: z.temperature + dT });
+    });
+    const end: FlowNode = {
+      ...node,
+      fluid: {
+        ...node.fluid,
+        mass: node.fluid.mass + dt * rest.dMass,
+        internalEnergy: node.fluid.internalEnergy + dt * dEnergy + E,
+      },
+      otsg: {
+        ...cfg,
+        m1: cfg.m1 + dt * (rest.dOtsgM1 ?? 0),
+        U1: cfg.U1 + dt * (rest.dOtsgU1 ?? 0),
+        partitionCache: undefined, partitionLin: undefined,
+      },
+    };
+    return stiffWallDuties({ ...state, thermalNodes }, id, end).d.Q2;
+  };
+}
+
+/** The duties of a tube on the rate operator's own films. */
+function stiffWallDuties(state: SimulationState, id: string, node: FlowNode) {
+  const { ev, flows } = evaluateOtsgSections(state, id, node, { exact: true, tangent: false });
+  const zoneT = otsgMetalZones(state, node).map(z => z.temperature);
+  return { ev, flows, d: otsgWaterSideDuties(ev, flows, zoneT, node.otsg!.heatArea,
+    otsgSteamFilmConductance(node, ev, flows.WSteamOut),
+    otsgLiquidFilmConductance(node, ev, flows.WFeed),
+    otsgBoilingFilm(node, ev, flows)) };
+}
+
+/**
  * Second half of the stiff wall exchange (see stampStiffOtsgTubes): with the
  * first stage's rates k0 in hand - evaluated with the stamped tubes' stiff
  * duty left out, so k0's tube energy rate is R (less the pinned arm's
@@ -1688,12 +1867,15 @@ export function stampStiffOtsgTubes(state: SimulationState, dt: number): number 
  * and add them to k0, which was evaluated before they existed. Later stages
  * get them from the rate operator.
  */
-export function completeStiffOtsgTubes(state: SimulationState, k0: StateRates, dt: number): void {
+export function completeStiffOtsgTubes(
+  state: SimulationState, k0: StateRates, dt: number,
+  /** The pinned arm's end-of-step duty; a test hands in one it knows. */
+  boilingAtEnd: typeof tubeBoilingAtEnd = tubeBoilingAtEnd,
+): void {
   for (const [id, node] of state.flowNodes) {
     const w = node.otsg?.wallImplicit;
     if (!w) continue;
     const zones = otsgMetalZones(state, node);
-    const N = zones.length;
     const nodeRates = k0.flowNodes.get(id) ?? { dMass: 0, dEnergy: 0 };
     // The duty the stamp holds constant over the step: the steam's under a
     // boiling section, and on the free arm whatever is condensing on metal
@@ -1702,26 +1884,21 @@ export function completeStiffOtsgTubes(state: SimulationState, k0: StateRates, d
     const QConst = (w.arm === 'pinned' ? w.zoneQ3 : w.zoneQ2).reduce((a, b) => a + b, 0);
     const R = nodeRates.dEnergy + QConst;
     const { k, q0 } = w;
-    // Boiling stops at zero inside the step when other heat closes the section
-    const tStop = w.arm === 'pinned' && R > 0 ? Math.log((q0 + R) / R) / k : Infinity;
-    const integral = tStop < dt
-      ? q0 / k - R * tStop
+    const integral = w.arm === 'pinned'
+      ? pinnedArmIntegral(id, w, dt, R, boilingAtEnd(state, id, node, w, k0, dt))
       : (q0 + R) * (1 - Math.exp(-k * dt)) / k - R * dt;
     if (!Number.isFinite(integral)) {
       throw new Error(`[OTSG] stiff wall exchange on '${id}' produced a non-finite duty ` +
         `(arm ${w.arm}, k=${k}, q0=${q0}, R=${R}, dt=${dt})`);
     }
     const qMean = integral / dt;
-    const zoneRate = new Array<number>(N);
-    // The step-mean duty differs from the starting one by (q0 - qMean), and
-    // the zones under the stiff section give that difference up by area;
-    // what each zone was exchanging at the start stays whole.
-    const notRelaxed = q0 - qMean;
-    if (w.arm === 'pinned') {
-      for (let j = 0; j < N; j++) zoneRate[j] = w.zoneQ2[j] + w.zoneQ3[j] - w.share[j] * notRelaxed;
-    } else {
-      for (let j = 0; j < N; j++) zoneRate[j] = w.zoneQ2[j] + w.zoneQ3[j] - w.share[j] * notRelaxed;
-    }
+    // Free arm: the step-mean duty differs from the starting one by
+    // (q0 - qMean), and the zones under the steam give that difference up by
+    // area; what each was exchanging at the start stays whole (steam's film
+    // moves a zone's metal at under 0.5 /s).
+    const zoneRate = w.arm === 'pinned'
+      ? pinnedZoneDuties(w, zones, k0, dt)(integral)
+      : w.zoneQ2.map((q, j) => q + w.zoneQ3[j] - w.share[j] * (q0 - qMean));
     w.zoneRate = zoneRate;
     let total = 0;
     zones.forEach((z, j) => {
@@ -1798,10 +1975,12 @@ export class OtsgRateOperator implements RateOperator {
       // film is the forced one composed with the still-tube one, which is what
       // makes the standing contribution fade in as the flow fades out instead
       // of standing beside it.
+      const steamFilm = otsgSteamFilmConductance(node, ev, flows.WSteamOut);
+      const liquidFilm = otsgLiquidFilmConductance(node, ev, flows.WFeed);
+      if (steamFilm.film !== undefined) cfg.hSteamFilm = steamFilm.film;
+      if (liquidFilm.film !== undefined) cfg.hLiquidFilm = liquidFilm.film;
       const { Q1, Q2, Q3, zoneQ, zoneQ2, zoneQ3 } = otsgWaterSideDuties(
-        ev, flows, zoneT, cfg.heatArea,
-        otsgSteamFilmConductance(node, ev, flows.WSteamOut),
-        otsgLiquidFilmConductance(node, ev, flows.WFeed),
+        ev, flows, zoneT, cfg.heatArea, steamFilm, liquidFilm,
         otsgBoilingFilm(node, ev, flows));
       // A tube stamped for this step (stampStiffOtsgTubes) takes its boiling
       // + superheat exchange as the step's constant zone duties instead of

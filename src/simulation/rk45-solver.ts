@@ -2739,7 +2739,6 @@ export class RK45Solver {
         errorRates: createZeroRates(),
       };
     }
-    if (this.lastStiffOtsgTubes > 0) completeStiffOtsgTubes(state, k0, dt);
     // Both of these PROJECT the state forward by dt to decide what is stiff,
     // and a projection is not a state the model has agreed to: at too long a
     // dt it can land somewhere water-properties cannot resolve and throw from
@@ -2749,11 +2748,12 @@ export class RK45Solver {
     // above it, 8 g of water in it at the first instant, projected to a 150 K
     // gas and took the sublimation floor out with it.)
     try {
+      if (this.lastStiffOtsgTubes > 0) completeStiffOtsgTubes(state, k0, dt);
       this.lastStiffConvectionPairs = applyStiffConvection(state, k0, dt, this.candidateAdvectionTendency);
     } catch (e) {
       const message = e instanceof Error ? e.message : String(e);
-      console.warn(`[RK45] Stiff-convection projection threw, rejecting step: ${message}`);
-      lastStageFailureReason = `the stiff-convection projection threw: ${message}`;
+      console.warn(`[RK45] Stiff wall-exchange projection threw, rejecting step: ${message}`);
+      lastStageFailureReason = `the stiff wall-exchange projection threw: ${message}`;
       return { newState: state, error: 1e10, k: [], errorRates: createZeroRates() };
     }
     this.stiffConvectionPairSteps += this.lastStiffConvectionPairs;
@@ -2839,8 +2839,16 @@ export class RK45Solver {
     // The stiff-tube stamps belong to this step's stages; an evaluation of
     // the candidate (constraints, displays, the next attempt) sees the live
     // duties again.
-    if (this.lastStiffOtsgTubes > 0) {
-      for (const node of newState.flowNodes.values()) if (node.otsg) node.otsg.wallImplicit = undefined;
+    // Its partition is solved in full, too. The tangent the stages ride knows
+    // nothing of the metal having moved and is trusted to 0.4% (0.7 bar on a
+    // 165 bar boiler): good enough for a stage's rates, but this is the
+    // pressure the plant reads and the next step starts from. Published off
+    // the tangent it stood 0.4 bar out and jumped each time the anchor was
+    // renewed. The next attempt asks for this same solve and finds it cached.
+    for (const node of newState.flowNodes.values()) {
+      if (!node.otsg) continue;
+      node.otsg.wallImplicit = undefined;
+      node.otsg.partitionLin = undefined;
     }
     if (this.lastStiffConvectionPairs > 0) clearStiffConvection(newState);
 

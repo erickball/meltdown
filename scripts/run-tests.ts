@@ -128,6 +128,7 @@ const TESTS: TestDef[] = [
   { file: 'scripts/check-atmosphere-release.ts', fast: true },
   { file: 'scripts/test-slow-mode.ts', fast: false },
   { file: 'scripts/test-otsg-flow-directions.ts', fast: false },
+  { file: 'scripts/test-otsg-stiff-step.ts', fast: true },
   { file: 'scripts/test-steam-transport.ts', fast: true },
   { file: 'scripts/test-core-grid.ts', fast: true },
   { file: 'scripts/test-core-reflector.ts', fast: true },

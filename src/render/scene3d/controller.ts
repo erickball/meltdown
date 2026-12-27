@@ -21,6 +21,7 @@ import { cellAt } from '../../simulation/terrain';
 import { buildScene3D, sceneSignature, connectionKey } from './scene-model';
 import { partColors } from './scene-colors';
 import { breakMarks3D } from './break-marks';
+import { groundRunoff } from '../runoff';
 import { shaftSpeeds } from './shaft-speed';
 import { gauges3D } from './gauges';
 import { controllerScreens } from './controller-display';
@@ -164,9 +165,10 @@ export class Scene3DController {
     return this.view;
   }
 
-  /** Draw a frame; `glass` is the 2D canvas in front, for what is written over the picture. */
+  /** Draw a frame; `glass` is the 2D canvas in front, for what is written over the picture; `jolt` is how far ground motion has moved the picture (px). */
   renderFrame(glass: CanvasRenderingContext2D, plant: PlantState, sim: SimulationState | null,
-              selection: { componentId: string | null; connection: Connection | null }): void {
+              selection: { componentId: string | null; connection: Connection | null },
+              jolt: { x: number; y: number } | null = null): void {
     const view = this.view;
     if (!view) return;
     const t0 = performance.now();
@@ -191,12 +193,14 @@ export class Scene3DController {
         : conn ? { connectionKey: connectionKey(conn) } : null);
       this.highlightKey = key;
     }
+    view.setJolt(jolt?.x ?? 0, jolt?.y ?? 0);
     view.setColors(partColors(this.model, plant, sim));
     const land = this.model.ground.drainage;
     const standing = land && basinSurfaces(land, sim?.surfaceWater);
     if (standing) view.setPuddles(standing);
     const breaks = breakMarks3D(plant, sim, this.model, p => standing?.get(land!.basinOf[cellAt(land!.spec, p)]));
     view.setBreaks(breaks);
+    view.setRunoff(groundRunoff(plant, sim));
     // Rotors turn and specks change while the simulation's clock does (a slow run may go several frames between steps)
     if (sim && sim.time !== this.lastSimTime) { this.lastSimTime = sim.time; this.clockMoved = t0; }
     view.animate(sim && t0 - this.clockMoved < CLOCK_STOPPED_MS ? shaftSpeeds(plant, sim) : null);
