@@ -1724,18 +1724,18 @@ function pinnedWallStamp(state: SimulationState, id: string, node: FlowNode): St
  * colder than saturation condenses, usually zero.
  */
 function pinnedArmIntegral(
-  id: string, w: StiffWallStamp, dt: number, boilingAtEnd: (E: number) => number,
+  id: string, w: StiffWallStamp, dt: number, R: number, boilingAtEnd: (E: number) => number,
 ): number {
   const { k, q0 } = w;
   const z = k * dt;
   const th = 1 / (1 - Math.exp(-z)) - 1 / z;
   const g = (E: number): number => dt * ((1 - th) * q0 + th * boilingAtEnd(E)) - E;
-  // To a part in 1e5 of what the zones exchange - not of their sum, which can
+  // To a part in 1e4 of what the zones exchange - not of their sum, which can
   // be the small difference of megawatts. Tight because the tube is: what is
-  // left goes into the pressure at a third of a pascal per joule, so a part in
-  // 1e3 of 34 MW over 0.4 s was 0.05 bar of noise on every step.
-  const tol = 1e-5 * dt * w.zoneQ2.reduce((a, q) => a + Math.abs(q), 0);
-  let E = q0 * dt, gE = g(E);
+  // left goes into the pressure at a third of a pascal per joule, 0.005 bar
+  // from 34 MW over 0.4 s (a part in 1e3 was 0.05 bar of noise on every step).
+  const tol = 1e-4 * dt * w.zoneQ2.reduce((a, q) => a + Math.abs(q), 0);
+  let E = (q0 + R) * (1 - Math.exp(-z)) / k - R * dt, gE = g(E);
   let lo = NaN, gLo = NaN, hi = NaN, gHi = NaN, side = 0;
   // Done when E is known, by a small residual or a closed bracket: where the
   // partition itself steps, so does the duty, and the answer is the step.
@@ -1881,7 +1881,7 @@ export function completeStiffOtsgTubes(
     const R = nodeRates.dEnergy + QConst;
     const { k, q0 } = w;
     const integral = w.arm === 'pinned'
-      ? pinnedArmIntegral(id, w, dt, boilingAtEnd(state, id, node, w, k0, dt))
+      ? pinnedArmIntegral(id, w, dt, R, boilingAtEnd(state, id, node, w, k0, dt))
       : (q0 + R) * (1 - Math.exp(-k * dt)) / k - R * dt;
     if (!Number.isFinite(integral)) {
       throw new Error(`[OTSG] stiff wall exchange on '${id}' produced a non-finite duty ` +
