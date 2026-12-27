@@ -74,7 +74,7 @@ export class ReadoutPlaces {
   constructor(private readonly plant: PlantState, model: Scene3DModel) {
     const own = new Map<string, Part3D[]>();
     for (const p of model.parts) {
-      if (p.color?.kind === 'fuel') this.fuels.set(p.color.componentId, mid(partsBounds([p])));
+      if (p.color?.kind === 'fuel' && p.componentId === p.color.componentId) this.fuels.set(p.color.componentId, mid(partsBounds([p])));
       if (p.shape === 'tube') {
         if (p.componentId && p.id === `${p.componentId}:run`) this.bores.set(p.componentId, p.radius);
         const m = p.color?.kind === 'connection' ? halfway(p.path) : null;

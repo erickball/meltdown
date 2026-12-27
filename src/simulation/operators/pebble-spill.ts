@@ -10,6 +10,10 @@
  *     falls toward the hole;
  *   - a hole in an ENCLOSING vessel at or below the bottom of the bed: that
  *     severs the chute, and the bed drains through the vessel's opening.
+ * A core whose defuel chute is a pipe of its own (pebble-chute.ts) has it
+ * instead of the one supposed here: a hole anywhere in that pipe drains the
+ * bed, no faster than the pipe's bore passes pebbles, into the room the pipe
+ * stands in - and a hole in the vessel lets out gas only.
  * A break higher up an enclosing vessel lets gas out but no pebbles - the
  * barrel is still in the way. The pebbles land in whatever region the
  * break opens into (the break connection's target), on a heap of their own.
@@ -529,7 +533,13 @@ export function pebbleSpillFlows(state: SimulationState): PebbleSpillFlow[] {
       if (!(above > 0)) continue;
       const movable = pebbleMass * above / (bedTop - bed.bedBottomElevation);
 
-      const orifice = Math.sqrt(4 * conn.flowArea / Math.PI);
+      let orifice = Math.sqrt(4 * conn.flowArea / Math.PI);
+      if (bed.chuteNodeIds.includes(bs.nodeId)) {
+        const chute = state.flowNodes.get(bs.nodeId);
+        if (!chute) throw new Error(`[PebbleSpill] bed '${bedNode.id}': chute node '${bs.nodeId}' is missing`);
+        // A pipe torn open wider than its bore still feeds the hole through the bore
+        orifice = Math.min(orifice, chute.hydraulicDiameter);
+      }
       const W0 = beverlooMassFlow(bed.bulkDensity, orifice, bed.pebbleDiameter);
       if (!(W0 > 0)) continue;
       const flowingZone = bed.bulkDensity * orifice * orifice * orifice;

@@ -157,6 +157,28 @@ console.log(`Pebble spill check on ${path.basename(PRESET)}`);
     `in a ${(roomT - 273.15).toFixed(0)} C room)`);
 }
 
+// --- 2b. Which hole is the way out ---------------------------------------------
+// A chute that is a pipe of its own is the only one: a hole in the vessel under
+// the bed lets out gas alone. A core without one still drains through its
+// vessel's bottom.
+{
+  const { sim, bed } = build();
+  const [chute] = bed.chuteNodeIds;
+  check(chute === 'pipe-chute-1' && bed.boundaryNodeIds.length === 2, `the Xe-100 drains through its chute ('${chute}')`);
+  const base = sim.state.flowNodes.get('rv-1')!.elevation;
+  applyScriptedBurst(sim.state, 'rv-1', { area: Math.PI * 0.1 * 0.1, elevation: 0 });
+  check(base < bed.bedBottomElevation && pebbleSpillFlows(sim.state).length === 0, 'a hole in its vessel under the bed spills no pebbles');
+  applyScriptedBurst(sim.state, chute, { fraction: 2, elevation: 0 });
+  const [f] = pebbleSpillFlows(sim.state);
+  const bore = sim.state.flowNodes.get(chute)!.hydraulicDiameter;
+  check(f.orificeDiameter === bore, `a chute cut clean through spills no faster than its ${bore.toFixed(2)} m bore passes`);
+  check(f.regionNodeId === 'bui-rx-r1', `into the room its lower end is in ('${f.regionNodeId}'), under the reactor's floor`);
+
+  const plain = buildSimFromFile(path.join(HERE, '..', 'src', 'presets', 'htgr.json'));
+  applyScriptedBurst(plain.state, 'rv-1', { area: Math.PI * 0.1 * 0.1, elevation: 0 });
+  check(pebbleSpillFlows(plain.state).length === 1, 'a core with no chute pipe drains through a hole in the bottom of its vessel');
+}
+
 // --- 3. Side hole in the barrel ----------------------------------------------
 {
   const { sim, bedId, bed } = build();

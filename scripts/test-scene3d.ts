@@ -26,6 +26,7 @@ import { createSimulationFromPlant } from '../src/simulation';
 import { GridView } from '../src/render/grid-view';
 import { crossVesselJoint } from '../src/render/grid-geometry';
 import { ConstructionManager } from '../src/construction/construction-manager';
+import { drawnWithCore } from '../src/pebble-chute';
 import { emptyGasComposition } from '../src/simulation/gas-properties';
 import { terrainHeightAt } from '../src/simulation/terrain';
 import { buildScene3D, sceneSignature, connectionKey, perpendiculars, sharesWall } from '../src/render/scene3d/scene-model';
@@ -321,6 +322,7 @@ function checkPlant(name: string, rel: string, withSim: boolean, edit?: (plant: 
   const offSurface: string[] = [];
   for (const conn of routed) {
     // (nor is a way through the wall two buildings share a pipe)
+    if (drawnWithCore(conn, plant.connections, plant.components)) continue;
     if (ducted.has(conn) || sharesWall(plant.components.get(conn.fromComponentId)!, plant.components.get(conn.toComponentId)!)) continue;
     const key = connectionKey(conn);
     const tube = tubes.get(key);

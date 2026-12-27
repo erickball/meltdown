@@ -366,6 +366,11 @@ export interface PipeComponent extends ComponentBase {
   // NCG initial conditions (partial pressures in bar) - the air a run laid
   // to a dry pump starts with (see ConstructionManager.dryRunAir)
   initialNcg?: { [species: string]: number };
+  /**
+   * Stands full of fuel pebbles: joined to a pebble core, it is the core's
+   * defuel chute (pebble-chute.ts), and a hole in it lets the bed out.
+   */
+  pebbleChute?: boolean;
 }
 
 export interface PumpComponent extends ComponentBase {

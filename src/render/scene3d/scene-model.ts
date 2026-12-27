@@ -56,6 +56,7 @@ import * as equipment from './equipment';
 import { separatorBarrelPositions } from '../../separator-geometry';
 import { fuelRacks } from './fuel-racks';
 import { pebbleBedShape } from '../pebble-bed-shape';
+import { chuteUnderBed, coreOfChute, drawnWithCore } from '../../pebble-chute';
 import { stockKey, supplyYard } from './yard';
 import { buildingPlaques, controllerSigns } from './signs';
 import type {
@@ -197,8 +198,9 @@ function coreFill(cb: CoreBarrelComponent, radius: number, height: number): Fill
 
 /**
  * A pebble bed: its straight part, the heap on it, the hopper under it and
- * the chute down to the inside of the reactor vessel's bottom (or, with no
- * vessel round it, to the barrel's own end at `barrelZ`). `bottom` is the
+ * the chute down to the pipe that carries it on (chuteUnderBed), else to the
+ * inside of the reactor vessel's bottom, else to the barrel's own end at
+ * `barrelZ`. `bottom` is the
  * bottom of the cylinder the simulation has.
  */
 function addPebbleBed(ctx: Ctx, cb: CoreBarrelComponent, height: number, bottom: Vec3, barrelZ: number): void {
@@ -209,8 +211,9 @@ function addPebbleBed(ctx: Ctx, cb: CoreBarrelComponent, height: number, bottom:
   for (const v of ctx.plant.components.values()) {
     if (v.type === 'reactorVessel' && (v as ReactorVesselComponent).coreBarrelId === id) vessel = v as ReactorVesselComponent;
   }
-  const floorZ = vessel ? baseZ(ctx, vessel) + vessel.wallThickness : barrelZ;
-  const s = pebbleBedShape(R, height, fill.diameter, floorZ - bottom.z);
+  const chute = chuteUnderBed(cb, ctx.plant.connections, ctx.plant.components);
+  const floorZ = chute ? groundAt(ctx, chute.pipe.position) + chute.top : vessel ? baseZ(ctx, vessel) + vessel.wallThickness : barrelZ;
+  const s = pebbleBedShape(R, height, fill.diameter, floorZ - bottom.z, chute?.pipe.diameter);
   const piece = (name: string, from: number, to: number, r0: number, r1: number) => {
     if (!(to > from)) return;
     add(ctx, cyl(`${id}:${name}`, id, 'fuel', { ...bottom, z: bottom.z + from }, UP, to - from, r0, {
@@ -858,14 +861,25 @@ function addComponent(ctx: Ctx, c: PlantComponent): void {
     case 'pipe': {
       const pipe = c as PipeComponent;
       const path = pipeComponentPath(ctx, pipe);
+      // A defuel chute is full of pebbles, so it is their colour its open side shows
+      const core = coreOfChute(pipe, ctx.plant.connections, ctx.plant.components) as CoreBarrelComponent | undefined;
       if (path.length < 2) {
         console.error(`[scene3d] pipe ${id} has a zero-length run - nothing to draw`);
         return;
       }
       add(ctx, {
         id: `${id}:run`, componentId: id, material: 'steel', shape: 'tube', path: easeJogs(path, (pipe.diameter || 0.3) / 2 + pipeWall(pipe)),
-        radius: (pipe.diameter || 0.3) / 2 + pipeWall(pipe), wall: pipeWall(pipe), color: flowNode(nodeId(c)),
+        radius: (pipe.diameter || 0.3) / 2 + pipeWall(pipe), wall: pipeWall(pipe), color: core ? { kind: 'fuel', componentId: core.id } : flowNode(nodeId(c)),
       } as TubePart, true);
+      if (core?.activeFuelHeight !== undefined) {
+        // The pebbles standing in it, seen where the pipe is cut open
+        const fill = coreFill(core, core.innerDiameter / 2, core.activeFuelHeight);
+        for (let i = 1; i < path.length; i++) {
+          const a = path[i - 1], b = path[i], L = Math.hypot(b.x - a.x, b.y - a.y, b.z - a.z);
+          add(ctx, cyl(`${id}:pebbles${i}`, id, 'fuel', a, { x: (b.x - a.x) / L, y: (b.y - a.y) / L, z: (b.z - a.z) / L }, L,
+            0.98 * pipe.diameter / 2, { color: { kind: 'fuel', componentId: core.id }, fill }), false);
+        }
+      }
       return;
     }
 
@@ -1538,6 +1552,8 @@ function addConnections(ctx: Ctx, ducted: ReadonlySet<PlantComponent | Connectio
     if (from.containedBy === to.id || to.containedBy === from.id) continue;
     // Nor between two buildings that share a wall: it is a way through it
     if (sharesWall(from, to)) continue;
+    // Nor down a defuel chute that carries on from under the bed: drawn with the core
+    if (drawnWithCore(conn, ctx.plant.connections, ctx.plant.components)) continue;
 
     // Nor between a separator and what its barrels already stand in
     if (standsIn(ctx, from, to) || standsIn(ctx, to, from)) continue;
@@ -1803,7 +1819,7 @@ const GEOMETRY_FIELDS = [
   'activeFuelHeight', 'coreBottomElevation', 'hxType', 'bundleCount', 'plenumLength', 'shape',
   'orientation', 'generatorEnd', 'angle', 'endElevation', 'containedBy', 'waterBody', 'rackHeight', 'rackBottomElevation', 'assemblyCount', 'rodsPerAssembly',
   'fillLevel', 'valveType', 'offsiteLines', 'volume', 'isHydraulicOnly', 'simNodeId', 'targetComponentId',
-  'fuelForm', 'actualFuelRodCount', 'rodDiameter', 'pebbleCount', 'pebbleDiameter',
+  'pebbleChute', 'fuelForm', 'actualFuelRodCount', 'rodDiameter', 'pebbleCount', 'pebbleDiameter',
   'tubeCount', 'tubeOD', 'tubeLengthFactor',
   // A building's rooms, and what sizes its wall (buildingWallThicknessM)
   'floors', 'floorThickness', 'pressureRating', 'steelFraction', 'steelForm', 'material', 'nqa1',

@@ -51,7 +51,8 @@ import {
   wallSegmentThicknesses,
 } from './solid-properties';
 import { designStress, designCodeFor, jointEfficiency, componentWall, hxShellWall, hxTubeWall, crossVesselInsulation, buildingWalls, buildingSpecOf, buildingBurstFace } from './wall-sizing';
-import { NBG_18, A3_3 } from './graphite';
+import { NBG_18, A3_3, packedPebbleLoss } from './graphite';
+import { pebbleChutesOf } from '../pebble-chute';
 import { gammaShellShares, type GammaShell } from './gamma-deposition';
 import { DEFAULT_TRISO_DEFECT_FRACTION, DEFAULT_TRISO_KERNEL } from './triso';
 import { saturationTemperature, saturationPressure } from './water-properties';
@@ -67,7 +68,7 @@ import { waterThermalConductivity } from './steam-transport';
 import * as Water from './water-properties';
 import { separatorFlowArea, separatorOpening, separatorPortKind, separatorVolume } from '../separator-geometry';
 import { PlantState, PlantComponent, Connection, AmbientSettings, ReactorVesselComponent, CoreBarrelComponent, RadiantSurface,
-  PumpComponent, ValveComponent, pumpMotorElevation, pumpVisualHeight, valveVisualHeight } from '../types';
+  PumpComponent, PipeComponent, ValveComponent, pumpMotorElevation, pumpVisualHeight, valveVisualHeight } from '../types';
 import { describeControllerSignal } from './operators/control-system';
 import { reactorVolumes, barrelHeightFromGaps } from '../reactor-geometry';
 import { hxIsVertical, hxBundleCount, hxTubeNodeId, hxTubeMetalId, hxBundleIndexFromPortId,
@@ -2539,9 +2540,15 @@ function containerNodeIdFor(
   const rooms = buildingRoomsOf(container);
   if (rooms.length === 1) return fallback;
 
-  const base = absoluteBase(component);
+  // A pipe's own elevation is that of the end it was laid from; its base is its lower end
+  const ends = [absoluteBase(component)];
+  if (component.type === 'pipe') {
+    const pipe = component as any;
+    ends.push(terrainHeightAt(buildTerrain, pipe.endPosition ?? pipe.position) + (pipe.endElevation ?? pipe.elevation ?? 0));
+  }
+  const base = Math.min(...ends);
   const room = roomAt(rooms, base);
-  const top = base + ((component as any).height ?? 0);
+  const top = Math.max(...ends) + ((component as any).height ?? 0);
   if (top > room.top) {
     const spanned = rooms.filter(r => r.bottom < top && r.top > base).map(r => r.index);
     console.log(
@@ -2683,7 +2690,8 @@ function createFlowNodeFromComponent(
     case 'pipe': {
       const pipe = component as any;
       const radius = pipe.diameter / 2;
-      const volume = Math.PI * radius * radius * pipe.length;
+      // Standing full of pebbles, it has only the gaps between them for fluid
+      const volume = Math.PI * radius * radius * pipe.length * (pipe.pebbleChute ? PEBBLE_BED_VOID_FRACTION : 1);
       const pressure = Math.max(pipe.fluid?.pressure ?? 1e6, MIN_STEAM_PRESSURE_PA);
       const phase = pipe.fluid?.phase || 'liquid';
       const quality = pipe.fluid?.quality ?? 0;
@@ -5352,6 +5360,14 @@ function createFlowConnectionFromPlantConnection(
   for (const e of [fromSep, toSep]) {
     if (e?.port === 'inlet') resistanceCoeff += e.s.lossCoefficient * (flowArea / separatorFlowArea(e.s)) ** 2;
   }
+  // A defuel chute stands full of pebbles, from the core down to the pipe's
+  // node at the middle of its run
+  for (const [chute, core] of [[fromComponent, toComponent], [toComponent, fromComponent]] as const) {
+    const pipe = chute as PipeComponent | undefined;
+    if (pipe?.type !== 'pipe' || !pipe.pebbleChute || (core as any)?.fuelForm !== 'pebbles') continue;
+    const bore = Math.PI * pipe.diameter * pipe.diameter / 4;
+    resistanceCoeff += packedPebbleLoss(length + pipe.length / 2, corePebbleGeometry(core!).pebbleDiameter) * (flowArea / bore) ** 2;
+  }
 
   return {
     id: `flow-${connection.fromComponentId}-${connection.toComponentId}`,
@@ -6856,6 +6872,8 @@ function createPebbleSpillNodes(plantState: PlantState, state: SimulationState):
     // not a vessel (a building floor is where heaps land, not a way out).
     const boundaryNodeIds: string[] = [coolantNodeId];
     const regions: string[] = [];
+    const chuteNodeIds: string[] = [];
+    const chutes = pebbleChutesOf(component, plantState.connections, plantState.components);
     let comp: any = component;
     while (comp?.containedBy) {
       const container = plantState.components.get(comp.containedBy) as any;
@@ -6869,8 +6887,22 @@ function createPebbleSpillNodes(plantState: PlantState, state: SimulationState):
       if (!state.flowNodes.has(regionId)) break;
       regions.push(regionId);
       if (container.type !== 'reactorVessel' && container.type !== 'vessel') break;
+      // A chute of its own is the only way down out of the vessel
+      if (chutes.length > 0) break;
       boundaryNodeIds.push(regionId);
       comp = container;
+    }
+    for (const { pipe } of chutes) {
+      const container = pipe.containedBy ? plantState.components.get(pipe.containedBy) : undefined;
+      const regionId = container ? containerNodeIdFor(pipe, container, state) : undefined;
+      if (regionId === undefined || !state.flowNodes.has(regionId) || !state.flowNodes.has(pipe.id)) {
+        console.warn(`[Factory] Defuel chute ${pipe.id} is not inside anything - pebbles cannot spill ` +
+          `from it (a break in it has nowhere for them to land). Put it in a building.`);
+        continue;
+      }
+      boundaryNodeIds.push(pipe.id);
+      chuteNodeIds.push(pipe.id);
+      if (!regions.includes(regionId)) regions.push(regionId);
     }
     if (regions.length === 0) {
       console.warn(`[Factory] Pebble core ${id} is not inside anything - pebble spill disabled ` +
@@ -7011,6 +7043,7 @@ function createPebbleSpillNodes(plantState: PlantState, state: SimulationState):
       bedBottomElevation,
       bedHeight: pebbleGeo.activeHeight,
       boundaryNodeIds,
+      chuteNodeIds,
       heaps,
     };
     console.log(`[Factory] Pebble spill: ${id} can drain through breaks in ${boundaryNodeIds.join(', ')} ` +

@@ -37,12 +37,12 @@ export interface PebbleBedShape {
   apex: number;
 }
 
-/** `floor` is the height the chute runs down to (negative: below the bed). */
-export function pebbleBedShape(radius: number, height: number, pebbleDiameter: number, floor: number): PebbleBedShape {
+/** `floor` is the height the chute runs down to (negative: below the bed), `chuteBore` its bore where it is a pipe with one. */
+export function pebbleBedShape(radius: number, height: number, pebbleDiameter: number, floor: number, chuteBore = CHUTE_BORE_PEBBLES * pebbleDiameter): PebbleBedShape {
   if (!(radius > 0) || !(height > 0) || !(pebbleDiameter > 0) || !Number.isFinite(floor)) {
     throw new Error(`[pebbleBedShape] radius ${radius} m, height ${height} m, pebbles ${pebbleDiameter} m, chute floor ${floor} m`);
   }
-  const chuteRadius = Math.min(CHUTE_BORE_PEBBLES * pebbleDiameter, radius) / 2;
+  const chuteRadius = Math.min(chuteBore, radius) / 2;
   // A bed wider than it is tall has no room for cones this steep: flatten both alike
   const flatten = Math.min(1, height / radius);
   const heap = radius * Math.tan(PEBBLE_REPOSE_ANGLE) * flatten;
@@ -81,18 +81,25 @@ function volumeBelow(s: PebbleBedShape, apex: number): number {
 /**
  * Height of the heap's peak with `fill` of the as-built pebbles left. A bed
  * draining from below goes down as one body with its surface unchanged while
- * it is deep, so the cone is simply lowered.
+ * it is deep, so the cone is simply lowered. `below` is what a pipe under the
+ * chute holds (m3), which is the last to run out.
  */
-export function bedApexAt(s: PebbleBedShape, fill: number): number {
+export function bedApexAt(s: PebbleBedShape, fill: number, below = 0): number {
   if (fill === 1) return s.apex;
   if (!(fill >= 0 && fill < 1)) throw new Error(`[pebbleBedShape] bed fill fraction ${fill}`);
-  const want = fill * volumeBelow(s, s.apex);
+  const want = fill * (volumeBelow(s, s.apex) + below) - below;
+  if (want <= 0) return s.chuteBottom;
   let lo = s.chuteBottom, hi = s.apex;
   for (let i = 0; i < 40; i++) {
     const mid = (lo + hi) / 2;
     if (volumeBelow(s, mid) < want) lo = mid; else hi = mid;
   }
   return (lo + hi) / 2;
+}
+
+/** How full the pipe under the chute is, holding `below` m3, with `fill` of the as-built pebbles left. */
+export function chutePipeFillAt(s: PebbleBedShape, fill: number, below: number): number {
+  return Math.min(1, fill * (volumeBelow(s, s.apex) + below) / below);
 }
 
 /** Height of the pebbles' surface at radius r, with the heap's peak at `apex`. */

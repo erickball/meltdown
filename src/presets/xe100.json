@@ -793,6 +793,60 @@
       }
     ],
     [
+      "pipe-chute-1",
+      {
+        "id": "pipe-chute-1",
+        "type": "pipe",
+        "label": "Defuel Chute",
+        "position": {
+          "x": 44,
+          "y": 78
+        },
+        "rotation": 0,
+        "elevation": 4,
+        "endPosition": {
+          "x": 44,
+          "y": 78
+        },
+        "endElevation": 12.173588988882294,
+        "diameter": 0.48,
+        "thickness": 0.009341983317886932,
+        "length": 8.17,
+        "ports": [
+          {
+            "id": "pipe-chute-1-left",
+            "position": {
+              "x": 0,
+              "y": 0
+            },
+            "direction": "both"
+          },
+          {
+            "id": "pipe-chute-1-right",
+            "position": {
+              "x": 0,
+              "y": 0
+            },
+            "direction": "both"
+          }
+        ],
+        "fluid": {
+          "temperature": 533,
+          "pressure": 700,
+          "phase": "vapor",
+          "quality": 1,
+          "flowRate": 0
+        },
+        "nqa1": true,
+        "pressureRating": 70,
+        "pebbleChute": true,
+        "containedBy": "bui-rx",
+        "initialNcg": {
+          "He": 60
+        }
+      }
+    ],
+    [
       "pipe-ms-1",
       {
         "id": "pipe-ms-1",
@@ -3284,6 +3338,18 @@
       "toElevation": 0.9,
       "flowArea": 0.78,
       "length": 3,
+      "resistanceCoeff": 1.5
+    },
+    {
+      "fromComponentId": "cb-1",
+      "fromPortId": "cb-1-bottom",
+      "toComponentId": "pipe-chute-1",
+      "toPortId": "pipe-chute-1-right",
+      "initialFlowRate": 0,
+      "fromElevation": 0,
+      "toElevation": 0,
+      "flowArea": 0.181,
+      "length": 3.33,
       "resistanceCoeff": 1.5
     },
     {

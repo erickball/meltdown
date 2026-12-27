@@ -392,7 +392,8 @@ export function partColors(model: Scene3DModel, plantState: PlantState, simState
     } else {
       // Drawn as rods or pebbles, the fuel shows its cladding or graphite, not a dark block
       const fill = part.shape === 'cylinder' ? part.fill : part.shape === 'solids' ? part.fill?.fill : undefined;
-      const css = fill ? getFuelSurfaceColor(T, fill.kind === 'pebbles' ? 'pebbles' : 'rods') : getFuelColor(T);
+      // (the only pipe coloured by fuel is a defuel chute, full of pebbles)
+      const css = fill || part.shape === 'tube' ? getFuelSurfaceColor(T, !fill || fill.kind === 'pebbles' ? 'pebbles' : 'rods') : getFuelColor(T);
       out.set(part.id, toPartColor(css, incandescentIntensity(T)));
     }
   }

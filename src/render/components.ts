@@ -50,6 +50,7 @@ import {
 import { incandescentColor, incandescentIntensity, hotColor } from './incandescence';
 import { evaluateFlammability, FlammabilityStatus, totalMass as ncgTotalMass } from '../simulation/gas-properties';
 import { readoutScale } from './readout-scale';
+import { chuteUnderBed, chuteVolume } from '../pebble-chute';
 import { bedApexAt, bedRadiusAt, bedSurfaceAt, pebbleBedShape, type PebbleBedShape } from './pebble-bed-shape';
 import { componentWall, hxShellWall, buildingWalls, buildingSpecOf } from '../simulation/wall-sizing';
 import { renderElectricalComponent } from './electrical-components';
@@ -1866,11 +1867,14 @@ function renderReactorVessel(ctx: CanvasRenderingContext2D, vessel: ReactorVesse
     const reflectorThicknessWorld = coreBarrel?.reflectorThickness ?? 0;
     const reflectorThicknessPx = reflectorThicknessWorld * view.zoom;
     // A pebble bed's heap, hopper and chute, the chute running down to the
-    // inside of the vessel's bottom (pebble-bed-shape.ts)
+    // pipe that carries it on, else to the inside of the vessel's bottom
+    // (pebble-bed-shape.ts)
+    const chute = coreBarrel && plantState ? chuteUnderBed(coreBarrel, plantState.connections, plantState.components) : undefined;
     const pebbleDiameterWorld = (coreBarrel?.pebbleDiameter ?? 60) / 1000;
     const bed = fuelForm === 'pebbles'
       ? pebbleBedShape(coreDiameterWorld / 2, coreHeightWorld, pebbleDiameterWorld,
-          vessel.wallThickness - barrelExtent.bottom - coreBottomElevWorld)
+          (chute ? chute.top - (vessel.elevation ?? 0) : vessel.wallThickness) - barrelExtent.bottom - coreBottomElevWorld,
+          chute?.pipe.diameter)
       : undefined;
     const bedBaseY = coreTop + coreHeightPx;
     if (reflectorThicknessPx > 0) {
@@ -1978,7 +1982,7 @@ function renderReactorVessel(ctx: CanvasRenderingContext2D, vessel: ReactorVesse
       ctx.fillRect(-chuteR - chuteWallPx, chuteTopY, chuteWallPx, chuteLengthPx);
       ctx.fillRect(chuteR, chuteTopY, chuteWallPx, chuteLengthPx);
       renderPebbleBed(ctx, bed, bedBaseY, fuelColor, pebbleDiameterWorld,
-        view.zoom, coreBarrel?.bedFillFraction ?? 1);
+        view.zoom, coreBarrel?.bedFillFraction ?? 1, chute ? chuteVolume(chute.pipe) : 0);
     } else {
       // Calculate grid dimensions based on rod pitch
       const rodPitchMm = (coreBarrel as any)?.rodPitch ?? (vessel as any).rodPitch ?? 12.6;
@@ -2234,7 +2238,8 @@ function pebbleSpacePath(ctx: CanvasRenderingContext2D, bed: PebbleBedShape, bas
  * BOTTOM so that draining moves the surface and leaves the pebbles beneath it
  * where they were, and a pebble whose centre is above the surface is dropped
  * rather than clipped, so the surface comes out as ragged as a real bed's
- * instead of razor-cut.
+ * instead of razor-cut. `pipeHolds` is what the pipe under the chute holds
+ * (m3), the last to empty.
  */
 function renderPebbleBed(
   ctx: CanvasRenderingContext2D,
@@ -2243,7 +2248,8 @@ function renderPebbleBed(
   fuelColor: string,
   pebbleDiameterWorld: number,
   zoom: number,
-  fillFraction: number = 1
+  fillFraction: number = 1,
+  pipeHolds = 0,
 ): void {
   const areaPx = bed.radius * 2 * (bed.apex - bed.hopperBottom) * zoom * zoom;
   if (!(areaPx > 0)) return;
@@ -2261,7 +2267,7 @@ function renderPebbleBed(
   const r = dPx / 2;
   const rowHeight = dPx * 0.866; // hex close packing
   const coreRadiusPx = bed.radius * zoom;
-  const apex = bedApexAt(bed, fillFraction);
+  const apex = bedApexAt(bed, fillFraction, pipeHolds);
   const topY = baseY - apex * zoom;
 
   ctx.save();
@@ -2310,6 +2316,44 @@ function renderPebbleBed(
     }
   }
 
+  ctx.restore();
+}
+
+/**
+ * The pebbles standing in a defuel chute, over its run as projected (`pts`,
+ * each with the bore's width there), full up to `fill` of its length from its
+ * lower end.
+ */
+export function renderChutePebbles(
+  ctx: CanvasRenderingContext2D, pts: ReadonlyArray<{ x: number; y: number; w: number }>, lowerEnd: 'start' | 'end',
+  fill: number, pebblesAcross: number, fuelColor: string,
+): void {
+  const run = lowerEnd === 'start' ? [...pts] : [...pts].reverse();
+  const lengths = run.slice(1).map((p, i) => Math.hypot(p.x - run[i].x, p.y - run[i].y));
+  let left = fill * lengths.reduce((a, b) => a + b, 0);
+  ctx.save();
+  ctx.fillStyle = fuelColor;
+  ctx.strokeStyle = '#333';
+  ctx.lineWidth = 1;
+  let row = 0;
+  for (let i = 0; i < lengths.length && left > 0; i++) {
+    const a = run[i], b = run[i + 1], L = lengths[i];
+    if (!(L > 0)) continue;
+    const ux = (b.x - a.x) / L, uy = (b.y - a.y) / L;
+    // As many across as fit, but none smaller than can be seen
+    const w = (a.w + b.w) / 2, n = Math.max(1, Math.floor(Math.min(pebblesAcross, w / 4))), d = w / n;
+    for (let s = d / 2; s < Math.min(L, left); s += 0.866 * d, row++) {
+      const count = row % 2 && n > 1 ? n - 1 : n;
+      for (let k = 0; k < count; k++) {
+        const across = (k - (count - 1) / 2) * d;
+        ctx.beginPath();
+        ctx.arc(a.x + ux * s - uy * across, a.y + uy * s + ux * across, 0.47 * d, 0, Math.PI * 2);
+        ctx.fill();
+        if (d > 5) ctx.stroke();
+      }
+    }
+    left -= L;
+  }
   ctx.restore();
 }
 
