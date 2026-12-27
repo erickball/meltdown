@@ -2454,7 +2454,7 @@ export function createSimulationFromPlant(plantStateIn: PlantState): SimulationS
       `${valveFold.collapsed.length === 1 ? 'body' : 'bodies'} into their neighbours` +
       (valveFold.kept.length > 0 ? `, kept ${valveFold.kept.length}` : ''));
     for (const c of valveFold.collapsed) {
-      console.log(`[Factory]   ${c.valveId} -> ${c.hostId} (${c.volume.toFixed(4)} m3)`);
+      console.log(`[Factory]   ${c.valveId} -> ${c.hostId} (${c.volume.toFixed(4)} m3${c.dropped ? ', dropped' : ''})`);
     }
     for (const k of valveFold.kept) {
       console.log(`[Factory]   kept ${k.valveId}: ${k.reason}`);

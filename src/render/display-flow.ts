@@ -30,8 +30,7 @@ import type { SimulationState, FlowConnection, FlowNode } from '../simulation';
 import { drawAtEnd, zoneWaterShare, type DrawComposition } from '../simulation/operators/connection-hydraulics';
 import { nodeGasVolume } from '../simulation/mixture-properties';
 import { steamPartialPressurePa } from '../simulation/resume';
-import { stateAtPh } from '../simulation/turbine-expansion';
-import { P_CRITICAL, tempOfSubcooledU } from '../simulation/otsg';
+import { nozzleFluid } from '../simulation/operators/nozzle-fluid';
 
 /** Reusable scratch for the per-frame draw sampling below (one call per
  *  connection per frame; the result is consumed immediately). */
@@ -173,18 +172,12 @@ export function lineFluid(flow: FlowConnection, donor: FlowNode, end: PipeEnd): 
   };
   const forward = end === 'from';
 
-  // (Above the critical pressure there is no dome and the tube has no sections)
-  const tube = donor.otsg?.lastEval;
-  if (tube && tube.P < P_CRITICAL) {
-    const draw = drawAtEnd(donor, flow, forward, flow.massFlowRate, drawScratch);
-    if (!draw.hZone) throw new Error(`[lineFluid] ${flow.id}: boiler tube ${donor.id} gave a draw with no enthalpy`);
-    const h = draw.wLiquid * draw.hZone[0] + draw.wMixture * draw.hZone[1] + draw.wVapor * draw.hZone[2];
-    const at = stateAtPh(tube.P, h);
+  const at = nozzleFluid(donor, flow, forward);
+  if (at) {
     fluid.phase = at.phase;
     fluid.quality = at.quality;
-    // stateAtPh reads subcooled water as saturated: its temperature is in its energy
-    fluid.temperature = at.phase === 'liquid' ? tempOfSubcooledU(at.u) : at.T;
-    fluid.steamPressure = tube.P;
+    fluid.temperature = at.temperature;
+    fluid.steamPressure = at.pressure;
     return fluid;
   }
 
