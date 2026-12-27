@@ -1284,7 +1284,7 @@ function fillUniforms(part: { id: string; base: Vec3; axis: Vec3 }, fill: Fill3D
     p3 = fill.innerRadius; p4 = fill.rise;
   }
   return {
-    uFillO: { value: toThree(part.base) }, uFillA: { value: a }, uFillU: { value: u }, uFillV: { value: v },
+    uFillO: { value: toThree((fill.kind === 'pebbles' && fill.origin) || part.base) }, uFillA: { value: a }, uFillU: { value: u }, uFillV: { value: v },
     uFillP: { value: new THREE.Vector4(fill.pitch, fill.diameter / 2, p3, p4) },
   };
 }

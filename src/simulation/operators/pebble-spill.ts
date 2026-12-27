@@ -195,7 +195,7 @@ const BEVERLOO_K = 1.5;
 const G = 9.81;
 /** Angle of repose of a heap of graphite spheres (smooth spheres pile at
  *  ~22-25 degrees). Sets how tall and how wide a heap of a given mass is. */
-const REPOSE_ANGLE = 25 * Math.PI / 180;
+export const PEBBLE_REPOSE_ANGLE = 25 * Math.PI / 180;
 const SIGMA_SB = 5.670374419e-8;
 
 /**
@@ -218,10 +218,10 @@ export function heapGeometry(mass: number, bulkDensity: number): {
   volume: number; radius: number; height: number; area: number;
 } {
   const volume = mass / bulkDensity;
-  const tanA = Math.tan(REPOSE_ANGLE);
+  const tanA = Math.tan(PEBBLE_REPOSE_ANGLE);
   const radius = Math.cbrt(3 * volume / (Math.PI * tanA));
   const height = radius * tanA;
-  const area = Math.PI * radius * radius / Math.cos(REPOSE_ANGLE);
+  const area = Math.PI * radius * radius / Math.cos(PEBBLE_REPOSE_ANGLE);
   return { volume, radius, height, area };
 }
 

@@ -123,9 +123,9 @@ function onSurface(parts: Part3D[], p: Vec3, delta: number): boolean {
   return anyIn && anyOut;
 }
 
-/** The parts a nozzle of this component may stand on: its own, less pads and surfaces. */
+/** The parts a nozzle of this component may stand on: its own, less pads and surfaces, and a pebble core's chute, which passes down through the opening in the barrel's bottom. */
 function standingParts(model: Scene3DModel, id: string): Part3D[] {
-  return model.parts.filter(p => p.componentId === id && !p.id.startsWith('pad:') && p.shape !== 'surface');
+  return model.parts.filter(p => p.componentId === id && !p.id.startsWith('pad:') && !/:(fuel-)?chute$/.test(p.id) && p.shape !== 'surface');
 }
 
 // ---------------------------------------------------------------------------
@@ -144,7 +144,7 @@ function sizeProblems(part: Part3D): string | null {
       const n = Math.hypot(part.axis.x, part.axis.y, part.axis.z);
       if (Math.abs(n - 1) > 1e-9) return `axis length ${n}`;
       if (!(part.radius > 0) || !(part.length > 0)) return `radius ${part.radius} length ${part.length}`;
-      if (part.radiusEnd !== undefined && !(part.radiusEnd > 0)) return `radiusEnd ${part.radiusEnd}`;
+      if (part.radiusEnd !== undefined && !(part.radiusEnd >= 0)) return `radiusEnd ${part.radiusEnd}`;
       if (part.wall !== undefined && !(part.wall > 0)) return `wall ${part.wall}`;
       return null;
     }
@@ -759,6 +759,22 @@ for (const shape of ['cylinder', 'rectangle'] as const) {
   if (bed?.fill.kind === 'pebbles') {
     const packing = Math.PI / 6 * bed.fill.diameter ** 3 / bed.fill.pitch ** 3;
     check(`packed like a pebble bed (${(packing * 100).toFixed(0)}% solid)`, packing > 0.5 && packing < 0.7);
+  }
+  {
+    // Heap, straight part and hopper hold what the simulated cylinder does, end to end down to the vessel's floor
+    const cb = [...xe.components.values()].find(c => c.type === 'coreBarrel') as unknown as { id: string; innerDiameter: number; activeFuelHeight: number };
+    const bits = ['fuel-chute', 'fuel-hopper', 'fuel', 'fuel-heap'].map(n => xeModel.parts.find(p => p.id === `${cb.id}:${n}`));
+    const cyls = bits.flatMap(p => p?.shape === 'cylinder' ? [p] : []);
+    check('the bed has a chute, a hopper, a straight part and a heap', cyls.length === 4);
+    const vol = cyls.slice(1).reduce((v, p) => {
+      const a = p.radius, b = p.radiusEnd ?? p.radius;
+      return v + Math.PI * p.length * (a * a + a * b + b * b) / 3;
+    }, 0);
+    const want = Math.PI * (cb.innerDiameter / 2) ** 2 * cb.activeFuelHeight;
+    check(`the drawn bed holds the simulated volume (${vol.toFixed(2)} vs ${want.toFixed(2)} m3)`, Math.abs(vol / want - 1) < 1e-9);
+    check('its pieces meet', cyls.slice(1).every((p, i) => Math.abs(cyls[i].base.z + cyls[i].length - p.base.z) < 1e-9
+      && Math.abs((cyls[i].radiusEnd ?? cyls[i].radius) - p.radius) < 1e-9));
+    check('the heap comes to a point and the hopper narrows downward', cyls[3].radiusEnd === 0 && cyls[1].radius < cyls[1].radiusEnd!);
   }
   const coil = xeModel.parts.find(p => p.shape === 'cylinder' && p.fill?.kind === 'coil');
   check('Xe-100 steam generator has a helical coil', !!coil);

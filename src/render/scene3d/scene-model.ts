@@ -55,6 +55,7 @@ import { easeJogs } from './pipe-jogs';
 import * as equipment from './equipment';
 import { separatorBarrelPositions } from '../../separator-geometry';
 import { fuelRacks } from './fuel-racks';
+import { pebbleBedShape } from '../pebble-bed-shape';
 import { stockKey, supplyYard } from './yard';
 import { buildingPlaques, controllerSigns } from './signs';
 import type {
@@ -192,6 +193,40 @@ function coreFill(cb: CoreBarrelComponent, radius: number, height: number): Fill
     kind: 'rods', lattice: 'square', pitch, diameter,
     groupPitch: Math.max(1, Math.round(ASSEMBLY_WIDTH / pitch)) * pitch,
   };
+}
+
+/**
+ * A pebble bed: its straight part, the heap on it, the hopper under it and
+ * the chute down to the inside of the reactor vessel's bottom (or, with no
+ * vessel round it, to the barrel's own end at `barrelZ`). `bottom` is the
+ * bottom of the cylinder the simulation has.
+ */
+function addPebbleBed(ctx: Ctx, cb: CoreBarrelComponent, height: number, bottom: Vec3, barrelZ: number): void {
+  const id = cb.id, R = cb.innerDiameter / 2;
+  const fill = coreFill(cb, R, height);
+  if (fill.kind !== 'pebbles') throw new Error(`[scene3d] ${id}: a pebble bed filled with ${fill.kind}`);
+  let vessel: ReactorVesselComponent | undefined;
+  for (const v of ctx.plant.components.values()) {
+    if (v.type === 'reactorVessel' && (v as ReactorVesselComponent).coreBarrelId === id) vessel = v as ReactorVesselComponent;
+  }
+  const floorZ = vessel ? baseZ(ctx, vessel) + vessel.wallThickness : barrelZ;
+  const s = pebbleBedShape(R, height, fill.diameter, floorZ - bottom.z);
+  const piece = (name: string, from: number, to: number, r0: number, r1: number) => {
+    if (!(to > from)) return;
+    add(ctx, cyl(`${id}:${name}`, id, 'fuel', { ...bottom, z: bottom.z + from }, UP, to - from, r0, {
+      radiusEnd: r1, color: { kind: 'fuel', componentId: id }, fill: { ...fill, origin: bottom },
+    }), false);
+  };
+  piece('fuel-chute', s.chuteBottom, s.hopperBottom, s.chuteRadius, s.chuteRadius);
+  piece('fuel-hopper', s.hopperBottom, s.hopperTop, s.chuteRadius, R);
+  piece('fuel-heap', s.shoulder, s.apex, R, 0);
+  // Last: the power readout stands on the last fuel part (readouts.ts)
+  piece('fuel', s.hopperTop, s.shoulder, R, R);
+  if (s.hopperBottom > s.chuteBottom) {
+    const wall = 0.1 * s.chuteRadius;
+    add(ctx, cyl(`${id}:chute`, id, 'steel', { ...bottom, z: bottom.z + s.chuteBottom }, UP,
+      s.hopperBottom - s.chuteBottom, s.chuteRadius + 1.5 * wall, { capBase: 'open', capEnd: 'open', wall, cutaway: true }), false);
+  }
 }
 
 /**
@@ -608,7 +643,9 @@ function addComponent(ctx: Ctx, c: PlantComponent): void {
       add(ctx, cyl(`${id}:barrel`, id, 'steel', { x: cx, y: cy, z: z0 }, UP, H, Ro, {
         capBase: 'open', capEnd: 'open', wall: cb.thickness, color: flowNode(nodeId(c)), cutaway: true, showsLevel: true,
       }), false);
-      if (cb.activeFuelHeight !== undefined) {
+      if (cb.activeFuelHeight !== undefined && cb.fuelForm === 'pebbles') {
+        addPebbleBed(ctx, cb, cb.activeFuelHeight, { x: cx, y: cy, z: z0 + (cb.coreBottomElevation ?? 0) }, z0);
+      } else if (cb.activeFuelHeight !== undefined) {
         add(ctx, cyl(`${id}:fuel`, id, 'fuel', { x: cx, y: cy, z: z0 + (cb.coreBottomElevation ?? 0) }, UP,
           cb.activeFuelHeight, cb.innerDiameter / 2, {
             color: { kind: 'fuel', componentId: id },

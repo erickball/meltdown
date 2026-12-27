@@ -184,7 +184,9 @@ export interface CylinderPart extends PartBase {
  *    from `innerRadius` out (inside it a plain central column), turns
  *    `pitch` apart along the axis, climbing at `rise` (the tangent of the
  *    winding angle), wound opposite ways in alternate layers.
- *  - pebbles: a packed bed of spheres, one per `pitch` cube of the bed.
+ *  - pebbles: a packed bed of spheres, one per `pitch` cube of the bed,
+ *    counted from `origin` (default the part's base): parts of one bed share
+ *    it, so the pebbles run on across the joins.
  *  - assemblies: square bundles of `across` x `across` upright rods, one in
  *    the middle of each `groupPitch` square counted from a corner (on a
  *    solids part whose boxes are the bundles).
@@ -192,7 +194,7 @@ export interface CylinderPart extends PartBase {
 export type Fill3D =
   | { kind: 'rods'; lattice: 'square' | 'triangular'; pitch: number; diameter: number; groupPitch?: number; bendFrom?: number }
   | { kind: 'coil'; pitch: number; diameter: number; innerRadius: number; rise: number }
-  | { kind: 'pebbles'; pitch: number; diameter: number }
+  | { kind: 'pebbles'; pitch: number; diameter: number; origin?: Vec3 }
   | { kind: 'assemblies'; pitch: number; diameter: number; groupPitch: number; across: number };
 
 /** A rectangular box, optionally turned about the vertical. */

@@ -50,6 +50,7 @@ import {
 import { incandescentColor, incandescentIntensity, hotColor } from './incandescence';
 import { evaluateFlammability, FlammabilityStatus, totalMass as ncgTotalMass } from '../simulation/gas-properties';
 import { readoutScale } from './readout-scale';
+import { bedApexAt, bedRadiusAt, bedSurfaceAt, pebbleBedShape, type PebbleBedShape } from './pebble-bed-shape';
 import { componentWall, hxShellWall, buildingWalls, buildingSpecOf } from '../simulation/wall-sizing';
 import { renderElectricalComponent } from './electrical-components';
 import type { BreakAnchor } from './break-fx';
@@ -1864,7 +1865,27 @@ function renderReactorVessel(ctx: CanvasRenderingContext2D, vessel: ReactorVesse
     // forced cooling is gone, so a core that has one should show it.
     const reflectorThicknessWorld = coreBarrel?.reflectorThickness ?? 0;
     const reflectorThicknessPx = reflectorThicknessWorld * view.zoom;
+    // A pebble bed's heap, hopper and chute, the chute running down to the
+    // inside of the vessel's bottom (pebble-bed-shape.ts)
+    const pebbleDiameterWorld = (coreBarrel?.pebbleDiameter ?? 60) / 1000;
+    const bed = fuelForm === 'pebbles'
+      ? pebbleBedShape(coreDiameterWorld / 2, coreHeightWorld, pebbleDiameterWorld,
+          vessel.wallThickness - barrelExtent.bottom - coreBottomElevWorld)
+      : undefined;
+    const bedBaseY = coreTop + coreHeightPx;
     if (reflectorThicknessPx > 0) {
+      ctx.save();
+      if (bed) {
+        // The block is hollow where the pebbles are and in the gas space over
+        // the heap: what the barrel holds shows there, above a bed that has
+        // drained too
+        ctx.beginPath();
+        ctx.rect(-coreRadiusPx - reflectorThicknessPx, coreTop - reflectorThicknessPx,
+          (coreRadiusPx + reflectorThicknessPx) * 2, coreHeightPx + 2 * reflectorThicknessPx);
+        pebbleSpacePath(ctx, bed, bedBaseY, view.zoom,
+          Math.max(coreTop - reflectorThicknessPx, bedBaseY - (bed.apex + 2 * pebbleDiameterWorld) * view.zoom));
+        ctx.clip('evenodd');
+      }
       ctx.fillStyle = COLORS.graphite;
       ctx.fillRect(
         -coreRadiusPx - reflectorThicknessPx,
@@ -1872,6 +1893,7 @@ function renderReactorVessel(ctx: CanvasRenderingContext2D, vessel: ReactorVesse
         (coreRadiusPx + reflectorThicknessPx) * 2,
         coreHeightPx + 2 * reflectorThicknessPx,
       );
+      ctx.restore();
     }
 
     // Control rods go on top of the fuel, drawn by a closure only so the
@@ -1943,12 +1965,19 @@ function renderReactorVessel(ctx: CanvasRenderingContext2D, vessel: ReactorVesse
       }
     };
 
-    if (fuelForm === 'pebbles') {
+    if (bed) {
       // Packed bed of graphite TRISO pebbles - no rod lattice to draw. A bed
       // that has spilled is drawn with its surface fallen, so the core does
       // not read as full while the model has it draining onto the floor.
-      const pebbleDiameterWorld = (coreBarrel?.pebbleDiameter ?? 60) / 1000;
-      renderPebbleBed(ctx, coreRadiusPx, coreTop, coreHeightPx, fuelColor, pebbleDiameterWorld,
+      // The chute's own pipe goes in first, its wall showing either side.
+      const chuteWallPx = Math.max(1, 0.1 * bed.chuteRadius * view.zoom);
+      const chuteR = bed.chuteRadius * view.zoom;
+      const chuteTopY = bedBaseY - bed.hopperBottom * view.zoom;
+      const chuteLengthPx = (bed.hopperBottom - bed.chuteBottom) * view.zoom;
+      ctx.fillStyle = COLORS.steelDark;
+      ctx.fillRect(-chuteR - chuteWallPx, chuteTopY, chuteWallPx, chuteLengthPx);
+      ctx.fillRect(chuteR, chuteTopY, chuteWallPx, chuteLengthPx);
+      renderPebbleBed(ctx, bed, bedBaseY, fuelColor, pebbleDiameterWorld,
         view.zoom, coreBarrel?.bedFillFraction ?? 1);
     } else {
       // Calculate grid dimensions based on rod pitch
@@ -2173,32 +2202,51 @@ function renderReactorVessel(ctx: CanvasRenderingContext2D, vessel: ReactorVesse
 }
 
 /**
+ * Adds the outline of the space a pebble bed stands in: chute, hopper and
+ * straight side, up to screen height `topY`. `baseY` is the screen height of
+ * the bed's nominal bottom, which the shape's heights are measured from.
+ */
+function pebbleSpacePath(ctx: CanvasRenderingContext2D, bed: PebbleBedShape, baseY: number, zoom: number, topY: number): void {
+  const R = bed.radius * zoom, rc = bed.chuteRadius * zoom;
+  const y = (z: number) => baseY - z * zoom;
+  ctx.moveTo(-R, topY);
+  ctx.lineTo(R, topY);
+  ctx.lineTo(R, y(bed.hopperTop));
+  ctx.lineTo(rc, y(bed.hopperBottom));
+  ctx.lineTo(rc, y(bed.chuteBottom));
+  ctx.lineTo(-rc, y(bed.chuteBottom));
+  ctx.lineTo(-rc, y(bed.hopperBottom));
+  ctx.lineTo(-R, y(bed.hopperTop));
+  ctx.closePath();
+}
+
+/**
  * Draw a packed bed of fuel pebbles (graphite spheres with dispersed TRISO
- * kernels) in the active core region. Pebbles use the same temperature
- * color as rod pellets with a dark graphite rim. The drawing is
- * representative, not 1:1: pebbles are floored at a visible pixel size and
- * thinned so a full core stays cheap to draw at any zoom.
+ * kernels): the core, the heap on top of it and the hopper and chute below.
+ * Pebbles use the same temperature color as rod pellets with a dark graphite
+ * rim. The drawing is representative, not 1:1: pebbles are floored at a
+ * visible pixel size and thinned so a full core stays cheap to draw at any
+ * zoom.
  *
  * `fillFraction` is how much of the bed is still there (1 = as built), which
  * falls as pebbles spill out through a break - see PebbleSpillRateOperator,
  * whose own bed height falls the same way. The rows are laid out from the
  * BOTTOM so that draining moves the surface and leaves the pebbles beneath it
  * where they were, and a pebble whose centre is above the surface is dropped
- * rather than clipped, so the surface comes out as ragged as a real drained
- * bed instead of razor-cut.
+ * rather than clipped, so the surface comes out as ragged as a real bed's
+ * instead of razor-cut.
  */
 function renderPebbleBed(
   ctx: CanvasRenderingContext2D,
-  coreRadiusPx: number,
-  coreTop: number,
-  coreHeightPx: number,
+  bed: PebbleBedShape,
+  baseY: number,
   fuelColor: string,
   pebbleDiameterWorld: number,
   zoom: number,
   fillFraction: number = 1
 ): void {
-  const areaPx = coreRadiusPx * 2 * coreHeightPx;
-  if (areaPx <= 0) return;
+  const areaPx = bed.radius * 2 * (bed.apex - bed.hopperBottom) * zoom * zoom;
+  if (!(areaPx > 0)) return;
   // Floored at a visible size: in here the pebbles are the TEXTURE of a solid
   // mass whose extent is given by the core, so inflating them costs nothing.
   // Spilled pebbles are sized the other way (pebble-spill-fx.ts) - out there
@@ -2212,30 +2260,48 @@ function renderPebbleBed(
   );
   const r = dPx / 2;
   const rowHeight = dPx * 0.866; // hex close packing
-  const bedBottom = coreTop + coreHeightPx;
-  const surfaceY = coreTop + (1 - fillFraction) * coreHeightPx;
+  const coreRadiusPx = bed.radius * zoom;
+  const apex = bedApexAt(bed, fillFraction);
+  const topY = baseY - apex * zoom;
 
   ctx.save();
   ctx.beginPath();
-  ctx.rect(-coreRadiusPx, coreTop, coreRadiusPx * 2, coreHeightPx);
+  pebbleSpacePath(ctx, bed, baseY, zoom, Math.min(topY - dPx, baseY - bed.hopperTop * zoom));
   ctx.clip();
+
+  // The gaps between pebbles are in their shade. Kept a radius under the
+  // surface, so the pebbles alone make its edge.
+  const surfaceEdgeY = baseY - bedSurfaceAt(bed, apex, bed.radius) * zoom + r;
+  const floorY = baseY - bed.chuteBottom * zoom;
+  ctx.fillStyle = COLORS.graphite;
+  ctx.beginPath();
+  ctx.moveTo(0, topY + r);
+  ctx.lineTo(coreRadiusPx, surfaceEdgeY);
+  ctx.lineTo(coreRadiusPx, Math.max(floorY, surfaceEdgeY));
+  ctx.lineTo(-coreRadiusPx, Math.max(floorY, surfaceEdgeY));
+  ctx.lineTo(-coreRadiusPx, surfaceEdgeY);
+  ctx.closePath();
+  ctx.fill();
 
   ctx.fillStyle = fuelColor;
   ctx.strokeStyle = '#333';
   ctx.lineWidth = 1;
 
   let row = 0;
-  for (let cy = bedBottom - r; cy > coreTop - r; cy -= rowHeight, row++) {
+  for (let cy = baseY - bed.chuteBottom * zoom - r; cy > topY - r; cy -= rowHeight, row++) {
+    // Widest the space gets over this row's height
+    const reach = bedRadiusAt(bed, (baseY - cy + r) / zoom) * zoom + r;
     const xStart = -coreRadiusPx + (row % 2 === 1 ? r : 0);
     let col = 0;
     for (let cx = xStart + r; cx < coreRadiusPx + r; cx += dPx, col++) {
+      if (Math.abs(cx) > reach) continue;
       // Deterministic per-pebble jitter so the bed looks poured, not gridded,
       // and doesn't shimmer between frames
       const h1 = Math.sin(row * 127.1 + col * 311.7) * 43758.5453;
       const h2 = Math.sin(row * 269.5 + col * 183.3) * 28001.8384;
       const jx = ((h1 - Math.floor(h1)) - 0.5) * r * 0.6;
       const jy = ((h2 - Math.floor(h2)) - 0.5) * r * 0.4;
-      if (cy + jy < surfaceY) continue;
+      if ((baseY - cy - jy) / zoom > bedSurfaceAt(bed, apex, (cx + jx) / zoom)) continue;
 
       ctx.beginPath();
       ctx.arc(cx + jx, cy + jy, r * 0.95, 0, Math.PI * 2);
