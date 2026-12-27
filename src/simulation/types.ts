@@ -2006,6 +2006,13 @@ export interface PressureSolverConfig {
    *  flow) instead of leaving that heat at the last step's flows. Off, the
    *  solve over-corrects and the shell flow alternates from step to step. */
   flowSourceSlopes?: boolean;
+  /**
+   * Take a boiler tube's row of the flow solve from the step the tube is about
+   * to take (otsgStepResponse): its wall boils back most of what a steam draw
+   * costs within the step, so its pressure follows the draw instead of
+   * accumulating it. Off, it is priced as a stiffness like any other node.
+   */
+  otsgStepRows?: boolean;
   /** Re-price connections whose SOLVED flow reversed against the
    *  start-of-step direction from their real donor, and re-solve (up to a
    *  few passes). Without it the closure bills a reversing flow at the
@@ -2036,6 +2043,7 @@ export const DEFAULT_PRESSURE_SOLVER_CONFIG: PressureSolverConfig = {
   eosSecantCompliance: true,
   implicitArrivalEnergy: true,
   flowSourceSlopes: true,
+  otsgStepRows: true,
   donorRepick: true,
 };
 

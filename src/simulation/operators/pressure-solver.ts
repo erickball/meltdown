@@ -156,7 +156,7 @@ if (SOLVE_PROFILE) {
   });
 }
 import { exchangeLegs } from './exchange-flow';
-import { otsgDutyFlowSlopes } from './otsg-operator';
+import { otsgDutyFlowSlopes, otsgStepResponse, type TubeLine } from './otsg-operator';
 import {
   computeConnectionHydraulics,
   computeChokeLimit,
@@ -1526,6 +1526,35 @@ export class PressureSolver {
       }
     }
 
+    // BOILER TUBES answer over the step, not with a stiffness: see
+    // otsgStepResponse. With r_j the tube's end pressure per kg/s of line j
+    // and dP0 its change at the present flows w_j, the row is
+    //   δP = dP0 + Σ r_j (ẇ_j - w_j),
+    // divided through by r_s, the largest of them, so that
+    // c = 1/r_s and each line is weighted by r_j/r_s like any other row's.
+    // Nothing in it is a step late, so q and β have no part in it.
+    interface TubeRow { slopes: Map<FlowConnection, number>; perSteam: number; source: number }
+    const tubeRows = new Map<number, TubeRow>();
+    if (useEnergy && !corrector && this.config.otsgStepRows !== false) {
+      for (let i = 0; i < n; i++) {
+        if (!nodeList[i].otsg) continue;
+        const lines: TubeLine[] = [];
+        const add = (f: { iFrom: number; iTo: number; hDonor: number }, w: number, conn?: FlowConnection): void => {
+          if (f.iFrom === i) lines.push({ conn, into: -1, w, h: f.hDonor });
+          if (f.iTo === i) lines.push({ conn, into: 1, w, h: f.hDonor });
+        };
+        for (const f of fixedFlows) add(f, f.flow);
+        for (const e of entries) add(e, e.m0, e.conn);
+        const row = otsgStepResponse(state, nodeList[i].id, nodeList[i], dt, lines);
+        if (!row) continue;
+        let source = row.dP;
+        for (const [conn, slope] of row.slopes) source -= slope * conn.massFlowRate;
+        c[i] = 1 / row.perSteam;
+        beta[i] = 0;
+        tubeRows.set(i, { slopes: row.slopes, perSteam: row.perSteam, source: source / row.perSteam });
+      }
+    }
+
     // Assemble and solve (diag(c) + weighted Laplacian(D)) δP = net predicted
     // inflow. Capped connections contribute as fixed flows with zero
     // conductance. A connection's contribution to its DONOR node's row is
@@ -1570,10 +1599,13 @@ export class PressureSolver {
       hDonor: number; donorIsFrom: boolean; iFrom: number; iTo: number; gas: FlowGas; conn?: FlowConnection;
     }): [number, number] => {
       const [slopeFrom, slopeTo] = slopeOf(f.conn);
+      const tubeFrom = tubeRows.get(f.iFrom), tubeTo = tubeRows.get(f.iTo);
+      const tubeWeight = (row: TubeRow, sign: 1 | -1): number =>
+        f.conn ? sign * (row.slopes.get(f.conn) ?? 0) / row.perSteam : 0;
       return [
-        rowWeight(f.iFrom, f.hDonor, f.gas, f.donorIsFrom)
+        tubeFrom ? tubeWeight(tubeFrom, -1) : rowWeight(f.iFrom, f.hDonor, f.gas, f.donorIsFrom)
           - (slopeFrom === 0 || f.iFrom < 0 ? 0 : slopeFrom * beta[f.iFrom] * c[f.iFrom] * dt),
-        rowWeight(f.iTo, f.hDonor, f.gas, !f.donorIsFrom)
+        tubeTo ? tubeWeight(tubeTo, 1) : rowWeight(f.iTo, f.hDonor, f.gas, !f.donorIsFrom)
           + (slopeTo === 0 || f.iTo < 0 ? 0 : slopeTo * beta[f.iTo] * c[f.iTo] * dt),
       ];
     };
@@ -1618,7 +1650,9 @@ export class PressureSolver {
       for (let i = 0; i < n; i++) {
         M[i * n + i] = c[i];
         b[i] = -room[i];
-        if (useEnergy) b[i] += c[i] * beta[i] * q[i] * dt;
+        const tube = tubeRows.get(i);
+        if (tube) b[i] += tube.source;
+        else if (useEnergy) b[i] += c[i] * beta[i] * q[i] * dt;
       }
       for (const f of fixedFlows) {
         const [wFrom, wTo] = weightsOf(f);
@@ -2052,6 +2086,8 @@ export class PressureSolver {
     const filling = new Map<number, { soft: number; moles: number }>();
     if (!corrector) this.lastSecantNodes.clear();
     for (let i = 0; i < n; i++) {
+      // A boiler tube's row is already its answer over the whole step
+      if (tubeRows.has(i)) continue;
       const node = nodeList[i];
       // The gas CUSHION as this step will leave it. gasCushion prices the
       // pocket at its start-of-step size, and a pocket stiffens

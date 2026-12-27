@@ -1604,50 +1604,16 @@ export function stampStiffOtsgTubes(state: SimulationState, dt: number): number 
     if (!cfg) continue;
     cfg.wallImplicit = undefined;
     if (node.isBoundary || !(node.fluid.mass > 0)) continue;
-    const { ev, flows } = evaluateOtsgSections(state, id, node, { exact: true });
+    const { ev } = evaluateOtsgSections(state, id, node, { exact: true });
     if (ev.regime !== 'superheat' && ev.regime !== 'dryout') continue;
     const [, s2, s3] = ev.sections;
     if (!(s3.mass > 0)) continue;
     const zoneT = otsgMetalZones(state, node).map(z => z.temperature);
-    // The duty pass on the SAME films the rate operator uses: the stamp's own
-    // q0/zoneQ2/zoneQ3 are applied as the step's constant duties. This once
-    // left the two single-phase films to otsgWaterSideDuties' flat defaults
-    // (they were kept out because evaluating them wrote the pin's film cache;
-    // they no longer do), so a tube lost 15 of its 37 MW of superheat on
-    // every step long enough to be stamped and got it back on every step that
-    // was not - an Xe-100 at 565 C steam rang on that by 1-2 bar.
-    const dutiesOf = (e: OtsgEval, f: OtsgFlows) => otsgWaterSideDuties(
-      e, f, zoneT, cfg.heatArea,
-      otsgSteamFilmConductance(node, e, f.WSteamOut),
-      otsgLiquidFilmConductance(node, e, f.WFeed),
-      otsgBoilingFilm(node, e, f));
-    const d = dutiesOf(ev, flows);
+    const d = stiffWallDuties(state, id, node).d;
     if (s2.mass > 0) {
-      if (!(d.Q2 > 0)) continue;
-      const u2 = s2.hBar - ev.P * s2.vBar;
-      const u3 = s3.hBar - ev.P * s3.vBar;
-      const closeSection = s2.mass * (u3 - u2);
-      if (!(closeSection > 0)) continue;
-      // The probe stays inside the boiling section so the slope is this arm's
-      const dU = Math.min(0.5 * closeSection, 1e-4 * Math.abs(node.fluid.internalEnergy));
-      const probe: FlowNode = {
-        ...node,
-        fluid: { ...node.fluid, internalEnergy: node.fluid.internalEnergy + dU },
-        otsg: { ...cfg, partitionCache: undefined, partitionLin: undefined },
-      };
-      const moved = evaluateOtsgSections(state, id, probe, { exact: true, tangent: false });
-      const k = Math.max(d.Q2 / closeSection,
-        -(dutiesOf(moved.ev, moved.flows).Q2 - d.Q2) / dU);
-      if (!(k * dt > 1)) continue;
-      const N = zoneT.length;
-      const ov = otsgZoneOverlaps(
-        [ev.sections[0].lengthFrac, ev.sections[1].lengthFrac, ev.sections[2].lengthFrac], N);
-      const L2 = ov.reduce((a, o) => a + o[1], 0);
-      if (!(L2 > 0)) continue;
-      cfg.wallImplicit = {
-        arm: 'pinned', k, q0: d.Q2, zoneQ2: d.zoneQ2, zoneQ3: d.zoneQ3,
-        share: ov.map(o => o[1] / L2),
-      };
+      const w = pinnedWallStamp(state, id, node);
+      if (!w || !(w.k * dt > 1)) continue;
+      cfg.wallImplicit = w;
     } else {
       if (d.Q3 === 0) continue;
       // Probe toward where Q3 is heading, a thousandth of the tube's energy;
@@ -1660,9 +1626,9 @@ export function stampStiffOtsgTubes(state: SimulationState, dt: number): number 
           fluid: { ...node.fluid, internalEnergy: node.fluid.internalEnergy + dU },
           otsg: { ...cfg, partitionCache: undefined, partitionLin: undefined },
         };
-        const moved = evaluateOtsgSections(state, id, probe, { exact: true, tangent: false });
+        const moved = stiffWallDuties(state, id, probe);
         if (moved.ev.sections[1].mass > 0) continue;
-        k = -(dutiesOf(moved.ev, moved.flows).Q3 - d.Q3) / dU;
+        k = -(moved.d.Q3 - d.Q3) / dU;
         break;
       }
       if (!(k * dt > 1)) continue;
@@ -1679,6 +1645,147 @@ export function stampStiffOtsgTubes(state: SimulationState, dt: number): number 
     n++;
   }
   return n;
+}
+
+/**
+ * The pinned arm's stamp for a tube as it stands, whatever the step: its
+ * duties, how fast the boiling duty answers the tube's energy (k), and how the
+ * zones share it. Null for a tube with no boiling section between an
+ * economizer and pinned steam, or whose boiling runs backwards.
+ */
+function pinnedWallStamp(state: SimulationState, id: string, node: FlowNode): StiffWallStamp | null {
+  const cfg = node.otsg!;
+  const { ev } = evaluateOtsgSections(state, id, node, { exact: true });
+  if (ev.regime !== 'superheat' && ev.regime !== 'dryout') return null;
+  const [, s2, s3] = ev.sections;
+  if (!(s2.mass > 0 && s3.mass > 0)) return null;
+  // On the films the rate operator uses: q0/zoneQ2/zoneQ3 are applied as the
+  // step's constant duties. This once left the two single-phase films to
+  // otsgWaterSideDuties' flat defaults, so a tube lost 15 of its 37 MW of
+  // superheat on every step long enough to be stamped and got it back on every
+  // step that was not - an Xe-100 at 565 C steam rang on that by 1-2 bar.
+  const { d } = stiffWallDuties(state, id, node);
+  if (!(d.Q2 > 0)) return null;
+  const u2 = s2.hBar - ev.P * s2.vBar;
+  const u3 = s3.hBar - ev.P * s3.vBar;
+  const closeSection = s2.mass * (u3 - u2);
+  if (!(closeSection > 0)) return null;
+  // The probe stays inside the boiling section so the slope is this arm's
+  const dU = Math.min(0.5 * closeSection, 1e-4 * Math.abs(node.fluid.internalEnergy));
+  const moved = stiffWallDuties(state, id, {
+    ...node,
+    fluid: { ...node.fluid, internalEnergy: node.fluid.internalEnergy + dU },
+    otsg: { ...cfg, partitionCache: undefined, partitionLin: undefined },
+  });
+  const k = Math.max(d.Q2 / closeSection, -(moved.d.Q2 - d.Q2) / dU);
+  const ov = otsgZoneOverlaps(
+    [ev.sections[0].lengthFrac, ev.sections[1].lengthFrac, ev.sections[2].lengthFrac], d.zoneQ2.length);
+  const L2 = ov.reduce((a, o) => a + o[1], 0);
+  if (!(L2 > 0)) return null;
+  return { arm: 'pinned', k, q0: d.Q2, zoneQ2: d.zoneQ2, zoneQ3: d.zoneQ3, share: ov.map(o => o[1] / L2) };
+}
+
+/** One line into or out of a tube, for otsgStepResponse: `into` is +1 where
+ *  from->to flow enters the tube, w that flow and h the enthalpy it carries
+ *  (J/kg). `conn` is the line whose flow the solve is about to choose; without
+ *  one the flow is settled. */
+export interface TubeLine { conn?: FlowConnection; into: 1 | -1; w: number; h: number }
+
+/**
+ * How far a boiler tube's pressure moves over a step, and how much of that
+ * each line's flow decides: the tube's row of the flow solve.
+ *
+ * Every other node's row is a stiffness: what stays in it raises its pressure,
+ * and the heat it takes is last step's. A boiler tube answers differently.
+ * Draw a kilogram of steam and the pressure starts down at 6 bar/kg, the
+ * saturation temperature goes with it, and within 20 ms the metal is boiling
+ * the difference back: at 0.1 s a kg/s of draw has cost 0.07 bar, at 0.4 s
+ * 0.10 bar, and then no more. Pressure FOLLOWS the draw; it does not
+ * accumulate it. Priced as a stiffness (0.2 bar at 0.4 s, from wherever the
+ * last step's draw left it) each solve corrected for a deviation the new draw
+ * removes by itself, and the steam flow and the pressure reversed on every
+ * step above ~0.2 s, growing to +-0.4 bar on an Xe-100 at 565 C steam.
+ *
+ * So the row is read off the step the tube is about to take: the same rates
+ * and the same end-state boiling solve (pinnedArmIntegral), run at the flows
+ * as they are, and once more with each line's flow moved a little.
+ *
+ * Returns the pressure change at the present flows (Pa) and its slope with
+ * each line's from->to flow (Pa per kg/s), with the largest of them as the
+ * scale to write the row in; null where the tube has no such
+ * response to give (no boiling section, one fluid, gas in the tube), which
+ * leaves it on the general row.
+ */
+export function otsgStepResponse(
+  state: SimulationState, id: string, node: FlowNode, dt: number, lines: TubeLine[],
+): { dP: number; slopes: Map<FlowConnection, number>; perSteam: number } | null {
+  const cfg = node.otsg;
+  if (!cfg || tubeWaterState(node).gasPressure > 0) return null;
+  const base = pinnedWallStamp(state, id, node);
+  if (!base) return null;
+  const shell = state.flowNodes.get(cfg.shellNodeId);
+  if (!shell) return null; // the rate operator reports a missing shell
+  const zones = otsgMetalZones(state, node);
+  const gasQ = otsgGasDuties(state, shell, zones.map(z => z.temperature), cfg.heatArea, cfg.gasShare ?? 1);
+
+  const slope = { value: NaN };
+  const end = (guess?: number, extra?: { h: number; w: number }): { P: number; E: number } => {
+    const { ev, flows, d } = stiffWallDuties(state, id, node);
+    const w: StiffWallStamp = { ...base, q0: d.Q2, zoneQ2: d.zoneQ2, zoneQ3: d.zoneQ3 };
+    let dMass = 0, dEnergy = d.Q1;
+    for (const l of lines) {
+      const q = l.into * (l.conn ? l.conn.massFlowRate : l.w);
+      dMass += q; dEnergy += q * l.h;
+    }
+    if (extra) { dMass += extra.w; dEnergy += extra.w * extra.h; }
+    const book = economizerRates(ev, flows, d.Q1, d.Q2, d.Q3);
+    const k0 = createZeroRates();
+    k0.flowNodes.set(id, { dMass, dEnergy, dOtsgM1: book.dM1, dOtsgU1: book.dU1 });
+    zones.forEach((z, j) => k0.thermalNodes.set(z.id, {
+      dTemperature: (gasQ[j] - (d.zoneQ[j] - d.zoneQ2[j] - d.zoneQ3[j])) / nodeHeatCapacity(z),
+    }));
+    const boiling = tubeBoilingAtEnd(state, id, node, w, k0, dt);
+    let P = NaN;
+    if (Number.isNaN(slope.value)) slope.value = 1 + w.k * dt;
+    const E = pinnedArmIntegral(id, w, dt, e => { const Q = boiling(e); P = boiling.pressure(); return Q; }, guess, slope);
+    return { P, E };
+  };
+
+  const at0 = end();
+  // A hundredth of what passes through, or a millionth of what the tube
+  // holds where nothing does
+  let through = 0;
+  for (const l of lines) through += Math.abs(l.conn ? l.conn.massFlowRate : l.w);
+  const dw = 0.005 * through + 1e-6 * node.fluid.mass / dt;
+  const slopes = new Map<FlowConnection, number>();
+  // What a draw of steam takes out of the metal is a good first guess for the
+  // next line that draws steam
+  let perSteam = 0, drawE = 0;
+  for (const l of lines) {
+    if (!l.conn) continue;
+    const draws = l.into * l.conn.massFlowRate < 0;
+    const w = l.conn.massFlowRate;
+    // away from zero: a line changes what it carries when it turns round
+    const step = w < 0 ? -dw : dw;
+    l.conn.massFlowRate = w + step;
+    try {
+      const e = end(at0.E + (draws ? drawE * l.into * step : 0));
+      const r = (e.P - at0.P) / step;
+      slopes.set(l.conn, r);
+      perSteam = Math.max(perSteam, Math.abs(r));
+      if (draws) drawE = (e.E - at0.E) / (l.into * step);
+    } finally { l.conn.massFlowRate = w; }
+  }
+  if (slopes.size === 0) {
+    // Bottled up: nothing the solve chooses reaches it, so any scale serves
+    const h = evaluateOtsgSections(state, id, node, { exact: true }).ev.hSteamOut;
+    perSteam = Math.abs(end(at0.E, { h, w: -dw }).P - at0.P) / dw;
+  }
+  if (!isFinite(at0.P) || !(perSteam > 0)) {
+    throw new Error(`[OTSG] tube '${id}' does not answer the flow through it: ${perSteam} Pa per kg/s over ` +
+      `${dt} s (end pressure ${at0.P} Pa).`);
+  }
+  return { dP: at0.P - node.fluid.pressure, slopes, perSteam };
 }
 
 /**
@@ -1716,18 +1823,24 @@ export function stampStiffOtsgTubes(state: SimulationState, dt: number): number 
  * colder than saturation condenses, usually zero.
  */
 function pinnedArmIntegral(
-  id: string, w: StiffWallStamp, dt: number, boilingAtEnd: (E: number) => number,
+  id: string, w: StiffWallStamp, dt: number, boilingAtEnd: (E: number) => number, guess?: number,
+  /** How far g falls per joule of E, where already measured. */
+  slope?: { value: number },
 ): number {
   const { k, q0 } = w;
   const z = k * dt;
   const th = 1 / (1 - Math.exp(-z)) - 1 / z;
   const g = (E: number): number => dt * ((1 - th) * q0 + th * boilingAtEnd(E)) - E;
-  // To a part in 1e3 of what the zones exchange - not of their sum, which can
-  // be the small difference of megawatts. What is left is the step's own error.
-  const tol = 1e-3 * dt * w.zoneQ2.reduce((a, q) => a + Math.abs(q), 0);
-  let E = q0 * dt, gE = g(E);
+  // To a part in 1e5 of what the zones exchange - not of their sum, which can
+  // be the small difference of megawatts. Tight because the tube is: what is
+  // left goes into the pressure at a third of a pascal per joule, so a part in
+  // 1e3 of 34 MW over 0.4 s was 0.05 bar of noise on every step.
+  const tol = 1e-5 * dt * w.zoneQ2.reduce((a, q) => a + Math.abs(q), 0);
+  let E = guess ?? q0 * dt, gE = g(E);
   let lo = NaN, gLo = NaN, hi = NaN, gHi = NaN, side = 0;
-  for (let i = 0; Math.abs(gE) > tol; i++) {
+  // Done when E is known, by a small residual or a closed bracket: where the
+  // partition itself steps, so does the duty, and the answer is the step.
+  for (let i = 0; Math.abs(gE) > tol && !(hi - lo <= tol); i++) {
     if (i === 60) {
       throw new Error(`[OTSG] stiff wall exchange on '${id}' does not settle: ${(E / dt / 1e6).toFixed(3)} MW ` +
         `over ${dt} s is ${(gE / dt / 1e6).toFixed(3)} MW from what its end state boils ` +
@@ -1743,13 +1856,16 @@ function pinnedArmIntegral(
       side = -1;
     }
     // Until both sides are known, the slope the stamp measured
-    let next = E + gE / (1 + th * z);
+    let next = E + gE / (slope?.value ?? 1 + th * z);
     if (!Number.isNaN(lo) && !Number.isNaN(hi)) {
       next = lo + (hi - lo) * gLo / (gLo - gHi);
       if (!(next > lo && next < hi)) next = 0.5 * (lo + hi);
     }
+    const gOld = gE, EOld = E;
     E = next;
     gE = g(E);
+    const seen = (gOld - gE) / (E - EOld);
+    if (slope && seen >= 1) slope.value = seen;
   }
   return E;
 }
@@ -1761,12 +1877,13 @@ type StiffWallStamp = NonNullable<NonNullable<FlowNode['otsg']>['wallImplicit']>
  *  it, and its metal along with it. */
 export function tubeBoilingAtEnd(
   state: SimulationState, id: string, node: FlowNode, w: StiffWallStamp, k0: StateRates, dt: number,
-): (E: number) => number {
+): ((E: number) => number) & { pressure: () => number } {
   const cfg = node.otsg!;
+  let P = NaN;
   const zones = otsgMetalZones(state, node);
   const rest = k0.flowNodes.get(id) ?? { dMass: 0, dEnergy: 0 };
   const dEnergy = rest.dEnergy + w.zoneQ3.reduce((a, b) => a + b, 0);
-  return (E: number): number => {
+  const at = (E: number): number => {
     const thermalNodes = new Map(state.thermalNodes);
     zones.forEach((z, j) => {
       const taken = (w.zoneQ3[j] + w.zoneQ2[j]) * dt - w.share[j] * (w.q0 * dt - E);
@@ -1787,15 +1904,18 @@ export function tubeBoilingAtEnd(
         partitionCache: undefined, partitionLin: undefined,
       },
     };
-    return stiffWallDuties({ ...state, thermalNodes }, id, end).d.Q2;
+    const { ev, d } = stiffWallDuties({ ...state, thermalNodes }, id, end);
+    P = ev.P;
+    return d.Q2;
   };
+  return Object.assign(at, { /** the tube's pressure at the last E asked about */ pressure: () => P });
 }
 
 /** The duties of a tube on the rate operator's own films. */
 function stiffWallDuties(state: SimulationState, id: string, node: FlowNode) {
   const { ev, flows } = evaluateOtsgSections(state, id, node, { exact: true, tangent: false });
   const zoneT = otsgMetalZones(state, node).map(z => z.temperature);
-  return { ev, d: otsgWaterSideDuties(ev, flows, zoneT, node.otsg!.heatArea,
+  return { ev, flows, d: otsgWaterSideDuties(ev, flows, zoneT, node.otsg!.heatArea,
     otsgSteamFilmConductance(node, ev, flows.WSteamOut),
     otsgLiquidFilmConductance(node, ev, flows.WFeed),
     otsgBoilingFilm(node, ev, flows)) };
@@ -1812,7 +1932,7 @@ function stiffWallDuties(state: SimulationState, id: string, node: FlowNode) {
 export function completeStiffOtsgTubes(
   state: SimulationState, k0: StateRates, dt: number,
   /** The pinned arm's end-of-step duty; a test hands in one it knows. */
-  boilingAtEnd: typeof tubeBoilingAtEnd = tubeBoilingAtEnd,
+  boilingAtEnd: (...a: Parameters<typeof tubeBoilingAtEnd>) => (E: number) => number = tubeBoilingAtEnd,
 ): void {
   for (const [id, node] of state.flowNodes) {
     const w = node.otsg?.wallImplicit;
@@ -1858,6 +1978,33 @@ export function completeStiffOtsgTubes(
   }
 }
 
+/** The economizer's own books (see the rate operator): d(m1)/dt and d(U1)/dt. */
+function economizerRates(
+  ev: OtsgEval, flows: OtsgFlows, Q1: number, Q2: number, Q3: number,
+): { dM1: number; dU1: number } {
+  const { WFeed, HFeed, hFeed, WSteamOut, WLiquidOut } = flows;
+  // A domeless tube (supercritical) has no phase boundary for the
+  // transit balance to move - otsgRates' interface algebra divides by
+  // widths that do not exist there and returns garbage that once walked
+  // the ledger from 227 to 373 kg in a second. The ledger holds still
+  // and resumes when the dome comes back.
+  let dM1 = 0, dU1 = 0;
+  if (ev.regime !== 'supercritical') {
+    // The feed is priced at what actually arrived (each stream at its
+    // own enthalpy), not at the feed end's standing figure.
+    const r = otsgRates(ev, WFeed, WFeed > 0 ? HFeed / WFeed : hFeed, WSteamOut, Q1, Q2, Q3);
+    const m1Now = ev.sections[0].mass;
+    const w1 = m1Now / (m1Now + 1);
+    const WSlugOut = w1 * WLiquidOut;
+    // Enthalpy out at the nozzle's own point on the profile, less the
+    // boundary work of the volume the slug gives up (its mean specific
+    // volume per kg, the same volume dm1 is priced with in otsgRates).
+    dM1 = r.dm1 - WSlugOut;
+    dU1 = r.dU1 - w1 * (flows.HLiquidOut - WLiquidOut * ev.P * ev.sections[0].vBar);
+  }
+  return { dM1, dU1 };
+}
+
 export class OtsgRateOperator implements RateOperator {
   name = 'OTSG';
 
@@ -1884,7 +2031,7 @@ export class OtsgRateOperator implements RateOperator {
       // node's totals with this bundle's own metal as the superheat pin -
       // one shared path for operator, sensors, checks and probes.
       const { ev, flows } = evaluateOtsgSections(state, id, node);
-      const { WFeed, HFeed, hFeed, WSteamOut, WLiquidOut } = flows;
+      const { WLiquidOut } = flows;
 
       // (The draw-enthalpy cache otsg.lastEval is owned by
       // OtsgPartitionConstraintOperator, which runs on every state before
@@ -1971,25 +2118,7 @@ export class OtsgRateOperator implements RateOperator {
       // left with. The boiling/superheat split (and the pressure) are
       // solved, not stepped.
       // ----------------------------------------------------------------
-      // A domeless tube (supercritical) has no phase boundary for the
-      // transit balance to move - otsgRates' interface algebra divides by
-      // widths that do not exist there and returns garbage that once walked
-      // the ledger from 227 to 373 kg in a second. The ledger holds still
-      // and resumes when the dome comes back.
-      let dM1 = 0, dU1 = 0;
-      if (ev.regime !== 'supercritical') {
-        // The feed is priced at what actually arrived (each stream at its
-        // own enthalpy), not at the feed end's standing figure.
-        const r = otsgRates(ev, WFeed, WFeed > 0 ? HFeed / WFeed : hFeed, WSteamOut, Q1, Q2, Q3);
-        const m1Now = ev.sections[0].mass;
-        const w1 = m1Now / (m1Now + 1);
-        const WSlugOut = w1 * WLiquidOut;
-        // Enthalpy out at the nozzle's own point on the profile, less the
-        // boundary work of the volume the slug gives up (its mean specific
-        // volume per kg, the same volume dm1 is priced with in otsgRates).
-        dM1 = r.dm1 - WSlugOut;
-        dU1 = r.dU1 - w1 * (flows.HLiquidOut - WLiquidOut * ev.P * ev.sections[0].vBar);
-      }
+      const { dM1, dU1 } = economizerRates(ev, flows, Q1, Q2, Q3);
 
       const nodeRates = rates.flowNodes.get(id) ?? { dMass: 0, dEnergy: 0 };
       nodeRates.dEnergy += QWaterTotal;
