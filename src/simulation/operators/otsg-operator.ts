@@ -1182,7 +1182,9 @@ function publishedEval(ev: OtsgEval, dPdm: number): NonNullable<NonNullable<Flow
  */
 export function evaluateOtsgSections(
   state: SimulationState, id: string, node: FlowNode,
-  opts?: { exact?: boolean },
+  /** `exact` solves the partition rather than riding its tangent; `tangent:
+   *  false` leaves the new tangent out, for a state nobody will ride from. */
+  opts?: { exact?: boolean; tangent?: boolean },
 ): { ev: OtsgEval; flows: OtsgFlows; water: { pressure: number; energy: number; gasPressure: number }; exact: boolean } {
   const cfg = node.otsg;
   if (!cfg) {
@@ -1279,7 +1281,7 @@ export function evaluateOtsgSections(
     { m1: cfg.m1, U1: cfg.U1, uFRef: cfg.uFRef },
     { tubeVolume: node.volume, tubeLength: 1, heatArea: cfg.heatArea },
     otsgWallPin(state, node, flows),
-    PStart, { hFeed: flows.hFeed },
+    PStart, opts?.tangent === false ? undefined : { hFeed: flows.hFeed },
   );
   // Anchor the tangent from the closure's own implicit-function derivatives
   // (OtsgEval.tangent): residual evaluations at the solved pressure, not
@@ -1520,17 +1522,16 @@ export function otsgWaterSideDuties(
  * term alone. With q the stiff duty and R everything else the tube's energy
  * receives (feed, steam out, Q1, and in the pinned arm the constant Q3 -
  * read from the first stage's rates, which are evaluated with the stiff duty
- * left out; completeStiffOtsgTubes), q' = -k (q + R), so
+ * left out; completeStiffOtsgTubes), the free arm takes q' = -k (q + R), so
  *   q(t) = (q0 + R) e^{-kt} - R,   integral = (q0 + R)(1 - e^{-k dt})/k - R dt.
  * Leaving R out relaxes q toward zero - the fixed point of a sealed tube -
  * and on a flowing evaporator that under-booked the boiling by two thirds at
  * a 55 ms step (feed and steam out hold q at -R in steady state, which this
- * form returns exactly: q0 = -R gives q0 dt). Boiling cannot go negative on a
- * wall above saturation: when R > 0 (other heat closing the section) q stops
- * at zero at t* = ln((q0 + R)/R)/k, and the integral is q0/k - R t* if that
- * falls inside the step. The mass route of the drift (feed arriving changes
- * Q2 at fixed energy) is not linearized: in steady state it is zero, in a
- * transient it is the ordinary first-order splitting error.
+ * form returns exactly: q0 = -R gives q0 dt). The pinned arm solves the same
+ * balance against the duty at the END of the step instead of one tangent at
+ * its start, because boiling is not linear in the tube's energy and does not
+ * answer mass and energy alike: see pinnedArmIntegral, which is this formula
+ * wherever the duty is linear.
  *
  * Zones: in both arms each zone's duty is H a_z (T_z - T_fluid) with ONE
  * fluid temperature for all of them (T_sat under the boiling section, T3
@@ -1592,7 +1593,7 @@ export function stampStiffOtsgTubes(state: SimulationState, dt: number): number 
         fluid: { ...node.fluid, internalEnergy: node.fluid.internalEnergy + dU },
         otsg: { ...cfg, partitionCache: undefined, partitionLin: undefined },
       };
-      const moved = evaluateOtsgSections(state, id, probe, { exact: true });
+      const moved = evaluateOtsgSections(state, id, probe, { exact: true, tangent: false });
       const k = Math.max(d.Q2 / closeSection,
         -(dutiesOf(moved.ev, moved.flows).Q2 - d.Q2) / dU);
       if (!(k * dt > 1)) continue;
@@ -1617,7 +1618,7 @@ export function stampStiffOtsgTubes(state: SimulationState, dt: number): number 
           fluid: { ...node.fluid, internalEnergy: node.fluid.internalEnergy + dU },
           otsg: { ...cfg, partitionCache: undefined, partitionLin: undefined },
         };
-        const moved = evaluateOtsgSections(state, id, probe, { exact: true });
+        const moved = evaluateOtsgSections(state, id, probe, { exact: true, tangent: false });
         if (moved.ev.sections[1].mass > 0) continue;
         k = -(dutiesOf(moved.ev, moved.flows).Q3 - d.Q3) / dU;
         break;
@@ -1639,6 +1640,126 @@ export function stampStiffOtsgTubes(state: SimulationState, dt: number): number 
 }
 
 /**
+ * The boiling duty's integral over the step (J), for a tube on the pinned arm.
+ *
+ * E = dt [ (1 - th) q0 + th Q2(state at the END of the step) ]
+ *
+ * with th = 1/(1 - e^-z) - 1/z, z = k dt: the exponentially fitted implicit
+ * step. Where the duty is linear in the tube's state it is the exponential
+ * integral exactly (th runs from the trapezoid's 1/2 at small z to backward
+ * Euler's 1 at large z), and the end state is the whole tube's - moved along
+ * everything k0 is doing to it (mass, energy, the economizer's ledger, the
+ * metal) plus E itself, taken out of the metal. Two things the closed form
+ * this replaces could not carry:
+ *
+ *  - THE DUTY IS NOT LINEAR. Its slope is set by where the top of the boiling
+ *    section stands: over metal a few kelvin above saturation the front can
+ *    slide a long way for a megawatt, and one metal zone further on (60 K
+ *    hotter on an Xe-100 at 565 C steam) it cannot. The measured k runs from
+ *    23 to 260 /s across a zone edge. One tangent at the start books boiling
+ *    the tube does not have at the end.
+ *  - MASS LEAVES WITH THE ENERGY. Steam drawn off takes its enthalpy and its
+ *    volume; the same joules taken from a tube that keeps its mass drop the
+ *    pressure, and so raise the boiling, several times as much. Counting only
+ *    the energy was exact while feed and steam balanced and over-answered
+ *    every movement of the steam draw.
+ *
+ * Together they kept an Xe-100 at 565 C steam wandering by 0.7 bar at 100 ms
+ * steps, with a quarter of them rejected, on a state whose own equations
+ * (steps of 3-20 ms) sit still. With this it holds to 0.02 bar at 220 ms.
+ *
+ * Q2 falls as E rises, so the residual crosses once: a safeguarded secant,
+ * started from the closed form's answer. Boiling that runs out inside the
+ * step needs no case of its own - Q2 of a closed section is what the metal
+ * colder than saturation condenses, usually zero.
+ */
+function pinnedArmIntegral(
+  id: string, w: StiffWallStamp, dt: number, boilingAtEnd: (E: number) => number,
+): number {
+  const { k, q0 } = w;
+  const z = k * dt;
+  const th = 1 / (1 - Math.exp(-z)) - 1 / z;
+  const g = (E: number): number => dt * ((1 - th) * q0 + th * boilingAtEnd(E)) - E;
+  // To a part in 1e3 of what the zones exchange - not of their sum, which can
+  // be the small difference of megawatts. What is left is the step's own error.
+  const tol = 1e-3 * dt * w.zoneQ2.reduce((a, q) => a + Math.abs(q), 0);
+  let E = q0 * dt, gE = g(E);
+  let lo = NaN, gLo = NaN, hi = NaN, gHi = NaN, side = 0;
+  for (let i = 0; Math.abs(gE) > tol; i++) {
+    if (i === 60) {
+      throw new Error(`[OTSG] stiff wall exchange on '${id}' does not settle: ${(E / dt / 1e6).toFixed(3)} MW ` +
+        `over ${dt} s is ${(gE / dt / 1e6).toFixed(3)} MW from what its end state boils ` +
+        `(k=${k}, q0=${q0}, bracket ${lo / dt} - ${hi / dt} W).`);
+    }
+    if (gE > 0) {
+      lo = E; gLo = gE;
+      if (side === 1) gHi *= 0.5;   // Illinois, as in the partition's own solves
+      side = 1;
+    } else {
+      hi = E; gHi = gE;
+      if (side === -1) gLo *= 0.5;
+      side = -1;
+    }
+    // Until both sides are known, the slope the stamp measured
+    let next = E + gE / (1 + th * z);
+    if (!Number.isNaN(lo) && !Number.isNaN(hi)) {
+      next = lo + (hi - lo) * gLo / (gLo - gHi);
+      if (!(next > lo && next < hi)) next = 0.5 * (lo + hi);
+    }
+    E = next;
+    gE = g(E);
+  }
+  return E;
+}
+
+type StiffWallStamp = NonNullable<NonNullable<FlowNode['otsg']>['wallImplicit']>;
+
+/** What a stamped tube boils at the end of a step in which the stiff duty has
+ *  put E joules into it: the tube moved along everything else k0 is doing to
+ *  it, and its metal along with it. */
+export function tubeBoilingAtEnd(
+  state: SimulationState, id: string, node: FlowNode, w: StiffWallStamp, k0: StateRates, dt: number,
+): (E: number) => number {
+  const cfg = node.otsg!;
+  const zones = otsgMetalZones(state, node);
+  const rest = k0.flowNodes.get(id) ?? { dMass: 0, dEnergy: 0 };
+  const dEnergy = rest.dEnergy + w.zoneQ3.reduce((a, b) => a + b, 0);
+  return (E: number): number => {
+    const thermalNodes = new Map(state.thermalNodes);
+    zones.forEach((z, j) => {
+      const taken = (w.zoneQ3[j] + w.zoneQ2[j]) * dt - w.share[j] * (w.q0 * dt - E);
+      const dT = (k0.thermalNodes.get(z.id)?.dTemperature ?? 0) * dt - taken / nodeHeatCapacity(z);
+      thermalNodes.set(z.id, { ...z, temperature: z.temperature + dT });
+    });
+    const end: FlowNode = {
+      ...node,
+      fluid: {
+        ...node.fluid,
+        mass: node.fluid.mass + dt * rest.dMass,
+        internalEnergy: node.fluid.internalEnergy + dt * dEnergy + E,
+      },
+      otsg: {
+        ...cfg,
+        m1: cfg.m1 + dt * (rest.dOtsgM1 ?? 0),
+        U1: cfg.U1 + dt * (rest.dOtsgU1 ?? 0),
+        partitionCache: undefined, partitionLin: undefined,
+      },
+    };
+    return stiffWallDuties({ ...state, thermalNodes }, id, end).d.Q2;
+  };
+}
+
+/** The duties of a tube on the rate operator's own films. */
+function stiffWallDuties(state: SimulationState, id: string, node: FlowNode) {
+  const { ev, flows } = evaluateOtsgSections(state, id, node, { exact: true, tangent: false });
+  const zoneT = otsgMetalZones(state, node).map(z => z.temperature);
+  return { ev, d: otsgWaterSideDuties(ev, flows, zoneT, node.otsg!.heatArea,
+    otsgSteamFilmConductance(node, ev, flows.WSteamOut),
+    otsgLiquidFilmConductance(node, ev, flows.WFeed),
+    otsgBoilingFilm(node, ev, flows)) };
+}
+
+/**
  * Second half of the stiff wall exchange (see stampStiffOtsgTubes): with the
  * first stage's rates k0 in hand - evaluated with the stamped tubes' stiff
  * duty left out, so k0's tube energy rate is R (less the pinned arm's
@@ -1646,7 +1767,11 @@ export function stampStiffOtsgTubes(state: SimulationState, dt: number): number 
  * and add them to k0, which was evaluated before they existed. Later stages
  * get them from the rate operator.
  */
-export function completeStiffOtsgTubes(state: SimulationState, k0: StateRates, dt: number): void {
+export function completeStiffOtsgTubes(
+  state: SimulationState, k0: StateRates, dt: number,
+  /** The pinned arm's end-of-step duty; a test hands in one it knows. */
+  boilingAtEnd: typeof tubeBoilingAtEnd = tubeBoilingAtEnd,
+): void {
   for (const [id, node] of state.flowNodes) {
     const w = node.otsg?.wallImplicit;
     if (!w) continue;
@@ -1660,10 +1785,8 @@ export function completeStiffOtsgTubes(state: SimulationState, k0: StateRates, d
     const QConst = (w.arm === 'pinned' ? w.zoneQ3 : w.zoneQ2).reduce((a, b) => a + b, 0);
     const R = nodeRates.dEnergy + QConst;
     const { k, q0 } = w;
-    // Boiling stops at zero inside the step when other heat closes the section
-    const tStop = w.arm === 'pinned' && R > 0 ? Math.log((q0 + R) / R) / k : Infinity;
-    const integral = tStop < dt
-      ? q0 / k - R * tStop
+    const integral = w.arm === 'pinned'
+      ? pinnedArmIntegral(id, w, dt, boilingAtEnd(state, id, node, w, k0, dt))
       : (q0 + R) * (1 - Math.exp(-k * dt)) / k - R * dt;
     if (!Number.isFinite(integral)) {
       throw new Error(`[OTSG] stiff wall exchange on '${id}' produced a non-finite duty ` +

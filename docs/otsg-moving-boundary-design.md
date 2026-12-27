@@ -426,8 +426,8 @@ profile's mean energy (bulk modulus ~1200 MPa at 230 C, ~40 at 355 C). On a
 solid tube that is three quarters of all the compliance there is (0.50 bar/kg
 against the 1.6 the mean-energy liquid alone gives), and leaving it to the
 outer refit loop made that loop overshoot its own fixed point by 3x a round.
-The factor is now carried into the pressure solve with its slope about the
-pressure it was fitted at; the fixed point is unchanged.
+The factor is solved at each trial pressure, together with the superheat pin
+(see "The pin belongs inside the pressure solve", below).
 
 Measured on the flooded bundle, forcing in cold feed: 178 bar with 68 kg of
 leftovers, 185.0 bar as the last steam goes, then 0.50 bar/kg through the
@@ -503,7 +503,24 @@ with 227 kg in the tube and 128 MW where 3b settles at 175 kg and 113 MW -
 closer to the seeded design point (222 kg slug, 200 MW), which is a separate
 open item.
 
-**Still open.** The fold (§3a) is untouched: `reconcileSlug` is still
+**The pin belongs inside the pressure solve (2026-12-27).** The superheat pin
+du3 = u3 - u_g and `vRatio1` both depend on the pressure being solved for.
+Until this date an outer loop held them, solved for pressure, then refreshed
+them, for at most five rounds. On the Xe-100 with outlet steam near 565 C the
+slope of that substitution at its fixed point is about -1.9, so it diverged,
+and the tube published whichever round it stopped on: pressure jumped by up to
+0.9 bar between neighbouring states, at any time step, and the plant rang.
+Now each trial pressure solves its own pin (safeguarded secant) and its own
+factor (substitution), and only then is the residual sum(m v) - V taken.
+Holding du3 while pressure moves was also what folded the residual there, so
+one inventory had two pressures; with the pin answered at each pressure the
+residual is monotone on that state. A pin or factor that does not settle
+throws. What remains: with only the hottest one to three metal zones dry, near
+156-160 bar, the residual is shallow and a scan of neighbouring states still
+finds occasional steps of up to ~0.9 bar (13 in 4,620 solves, against 108 in
+12,131 of up to 3 bar before).
+
+**Still open.** The general fold (§3a): `reconcileSlug` is still
 evaluated at the walk's TRIAL pressure, and near-critical states can still
 present several roots. Its mechanism was pinned down on 2026-12-12 and it
 needs a superheat pin above saturation (du3 > 0; with du3 = 0 a scan of 128
@@ -751,8 +768,18 @@ toward the cold metal itself, down the isobar's extension below saturation, at
 the dry steam film's 1.2 kW/m²K.
 
 The stiff-tube stamp carries it: on the pinned arm it is part of the Q2 the
-stamp relaxes; on the free arm (no boiling section) it is held constant over
+stamp integrates; on the free arm (no boiling section) it is held constant over
 the step with the steam's duty relaxing around it.
+
+**What the stamp integrates (2026-12-27).** The stamp prices the single-phase
+sections on the same film functions as the rate operator. It used to take
+their defaults, which dropped 15 of 37 MW of superheat duty per Xe-100 tube on
+every step long enough to be stamped (over ~19 ms). On the pinned arm the
+step's boiling energy is `dt [(1 - theta) Q2(start) + theta Q2(end)]`, with
+`theta = 1/(1 - e^-z) - 1/z` and `z = k dt`, Q2(end) being the duty at the
+state the step ends in, mass change included. That is exact for a duty linear
+in the tube's energy, whatever z is, and needs no slope that holds across the
+step: the slope runs from 23 to 260 /s as the boundary crosses a metal zone.
 
 ## 6. Empty sections — the part the literature does with switches
 

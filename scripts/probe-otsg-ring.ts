@@ -3,10 +3,10 @@
  *
  * One line per <every> seconds for each tube of a bundle: pressure, section
  * masses and lengths, duties, metal zones, feed and steam flow, and the outlet
- * temperature. `x` marks an exact partition solve, `~` one riding the tangent.
+ * temperature.
  *
  * Usage: npx tsx scripts/probe-otsg-ring.ts <preset.json> <snapshot> <seconds> [every]
- * Env:   TUBES=hx-1-tube,hx-1-tube-b2   MAXDT=0.5
+ * Env:   TUBES=hx-1-tube,hx-1-tube-b2   MAXDT=0.5   WALL=<s, stop after>
  */
 import * as fs from 'fs';
 import { buildSimFromFile } from './lib/sim-harness';
@@ -43,4 +43,4 @@ while (sim.state.time < end - 1e-9 && Date.now() - wall0 < parseFloat(process.en
       `Tm=${zoneT.map(T => (T - 273.15).toFixed(0)).join('/')} ${ev.regime}`);
   }
 }
-out(`steps=${s.totalSteps} rejected=${s.rejectedSteps} wall=${((Date.now() - wall0) / 1000).toFixed(0)}s pin=${JSON.stringify((globalThis as any).__k)}`);
+out(`steps=${s.totalSteps} rejected=${s.rejectedSteps} wall=${((Date.now() - wall0) / 1000).toFixed(0)}s`);
