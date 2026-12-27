@@ -164,9 +164,10 @@ export class Scene3DController {
     return this.view;
   }
 
-  /** Draw a frame; `glass` is the 2D canvas in front, for what is written over the picture. */
+  /** Draw a frame; `glass` is the 2D canvas in front, for what is written over the picture; `jolt` is how far ground motion has moved the picture (px). */
   renderFrame(glass: CanvasRenderingContext2D, plant: PlantState, sim: SimulationState | null,
-              selection: { componentId: string | null; connection: Connection | null }): void {
+              selection: { componentId: string | null; connection: Connection | null },
+              jolt: { x: number; y: number } | null = null): void {
     const view = this.view;
     if (!view) return;
     const t0 = performance.now();
@@ -191,6 +192,7 @@ export class Scene3DController {
         : conn ? { connectionKey: connectionKey(conn) } : null);
       this.highlightKey = key;
     }
+    view.setJolt(jolt?.x ?? 0, jolt?.y ?? 0);
     view.setColors(partColors(this.model, plant, sim));
     const land = this.model.ground.drainage;
     const standing = land && basinSurfaces(land, sim?.surfaceWater);

@@ -210,6 +210,12 @@ export interface BoxPart extends PartBase {
   wall?: number;
   /** With `wall`: the four walls only, no floor (a building's room, whose floor and ceiling are parts of their own). */
   openBase?: true;
+  /**
+   * With `wall` and `cutaway`: a basin open to the sky (a pool). Only its
+   * walls are cut - what stands in it stands on its floor - and the sun
+   * shines into it, where the inside of a vessel is lit evenly.
+   */
+  basin?: true;
 }
 
 /**
@@ -324,7 +330,9 @@ export interface Ground3D {
 export interface Floor3D extends GroundHole3D { z: number }
 
 /** A plan rectangle, or with `round` the ellipse that fills it. */
-export interface GroundHole3D { x0: number; y0: number; x1: number; y1: number; round?: true }
+export interface GroundHole3D { x0: number; y0: number; x1: number; y1: number; round?: true;
+  /** The sides of the hole are drawn as cut earth from the ground down to this height: what is seen where the wall that lines it is cut away. */
+  earthTo?: number }
 
 /**
  * A flat board with writing on it, standing upright: a plaque on a wall, or

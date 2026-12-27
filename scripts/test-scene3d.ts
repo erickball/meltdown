@@ -375,10 +375,10 @@ function checkPlant(name: string, rel: string, withSim: boolean, edit?: (plant: 
     return own.length > 0 && !own.some(p => p.cutaway);
   });
   check(`every component something stands inside is cut away (${containers.size})`, closedContainers.length === 0, closedContainers.join(', '));
-  const CUT_TYPES = new Set(['building', 'vessel', 'reactorVessel', 'tank', 'heatExchanger', 'condenser', 'coreBarrel', 'separator', 'crossVessel', 'turbine-generator', 'warehouse']);
+  const CUT_TYPES = new Set(['building', 'vessel', 'reactorVessel', 'tank', 'heatExchanger', 'condenser', 'coreBarrel', 'separator', 'crossVessel', 'turbine-generator', 'warehouse', 'pool']);
   const wrongCut = model.parts.filter(p => p.cutaway && p.componentId && !CUT_TYPES.has(plant.components.get(p.componentId)!.type))
     .map(p => `${p.id} (${plant.components.get(p.componentId!)!.type})`);
-  check('only shells are cut (no pipe, pump, valve, pool or electrical part)', wrongCut.length === 0, wrongCut.slice(0, 5).join(', '));
+  check('only shells are cut (no pipe, pump, valve or electrical part)', wrongCut.length === 0, wrongCut.slice(0, 5).join(', '));
   for (const t of drawn.filter(c => c.type === 'turbine-generator')) {
     const own = model.parts.filter(p => p.componentId === t.id && !p.id.startsWith('pad:'));
     const casing = own.filter(p => p.id.startsWith(`${t.id}:casing`));
@@ -491,6 +491,8 @@ checkPlant('Spent-fuel pool level, piped (terrain, sunken pool, sea tank)', '../
   const half = ((pool as { side?: number }).side || 12) / 2;
   check('the ground is cut away over the sunken pool', !!model.ground.holes?.some(h =>
     Math.abs(h.x0 - (pool.position.x - half)) < 1e-9 && Math.abs(h.y1 - (pool.position.y + half)) < 1e-9));
+  check('the pool\'s walls are cut away and its floor is not, with the earth behind them',
+    !!walls?.cutaway && walls.shape === 'box' && walls.basin === true && !!model.ground.holes?.some(h => h.earthTo !== undefined && Math.abs(h.earthTo - (walls.center.z - walls.size.z / 2)) < 1e-9));
   // Live heights: the pool's water at its node's level across its depth, the sea at its body's surface
   const sim = createSimulationFromPlant(plant);
   const colours = partColors(model, plant, sim);

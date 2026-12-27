@@ -1980,7 +1980,8 @@ export class PlantCanvas {
       ctx.clearRect(0, 0, rect.width, rect.height);
       // Designing: the components' own display fluids, as the 2.5D view draws them then
       this.scene3d.renderFrame(ctx, this.plantState, this.constructionMode ? null : this.simState,
-        { componentId: this.selectedComponentId, connection: this.selectedConnection });
+        { componentId: this.selectedComponentId, connection: this.selectedConnection },
+        this.shake.offset(rect.width, rect.height));
       this.lastFrameMs = this.scene3d.lastFrameMs;
       renderColorLegend(ctx, rect.width, rect.height);
       this.frameAborted = false;
@@ -4532,8 +4533,8 @@ export class PlantCanvas {
   }
 
   /**
-   * Jolt the camera for `seconds` of real time (a scenario earthquake). Both
-   * views honour it; nothing in the plant moves.
+   * Jolt the camera for `seconds` of real time (a scenario earthquake). Every
+   * view honours it; nothing in the plant moves.
    */
   public startShake(seconds: number, amplitude?: number): void {
     this.shake.start(seconds, amplitude);
