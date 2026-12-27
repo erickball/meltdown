@@ -297,6 +297,17 @@ function makeSolver(configIn: ConstructorParameters<typeof RK45Solver>[0]): RK45
       },
     };
   }
+  // A/B override for heat billed with the flow that brings it: FLOW_SLOPES=0.
+  const slopesEnv = process.env.FLOW_SLOPES;
+  if (slopesEnv !== undefined && config.pressureSolver !== false) {
+    config = {
+      ...config,
+      pressureSolver: {
+        ...(typeof config.pressureSolver === 'object' ? config.pressureSolver : {}),
+        flowSourceSlopes: slopesEnv === '1',
+      },
+    };
+  }
   // A/B override for the donor re-pick of reversed flows: DONOR_REPICK=0.
   const repickEnv = process.env.DONOR_REPICK;
   if (repickEnv !== undefined && config.pressureSolver !== false) {
