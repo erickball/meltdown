@@ -91,7 +91,7 @@ listed.
 | plan | result | what happens |
 | --- | --- | --- |
 | **`sea`**: a pump standing in the sea, started after the wave | **wins** | ~120 kg/s for ever; the pool fills to 8.5 m and cools to 36 C. Built before the wave it is swept away. |
-| **`tank-pump`**: a pump on the big tank, valve at 5% | **wins** | ~22 kg/s holds the pool at the crack's foot until the tank is empty at ~18,000 s; the top of the rack comes out at ~24,000 s and is at 776 C when the clock runs out. A tighter valve does better. |
+| **`tank-pump`**: a pump on the big tank, valve at 5% | **wins** | ~22 kg/s holds the pool at the crack's foot until the tank is empty at ~18,000 s; the top of the rack comes out at ~24,000 s and is at 882 C when the clock runs out (776 C before the 2026-12-27 froth fix). A tighter valve does better. |
 | `tank-pump-open`: the same, valve wide open at once | loses at 18,960 s | the whole tank goes out through the crack |
 | **`gravity-low`**: tank A through a valve at 5%, into the pool 5 m above its floor, opened at 3000 s | **wins** | 186 t runs in; the froth ends a hand's breadth below the top of the racks, still near 100 C |
 | `gravity-low-open`: the same, wide open at once | loses at 21,480 s | the tank goes out through the crack |
