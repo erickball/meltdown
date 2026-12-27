@@ -27,7 +27,8 @@ import { GridView } from '../src/render/grid-view';
 import { crossVesselJoint } from '../src/render/grid-geometry';
 import { ConstructionManager } from '../src/construction/construction-manager';
 import { emptyGasComposition } from '../src/simulation/gas-properties';
-import { terrainHeightAt } from '../src/simulation/terrain';
+import { cellAt, terrainHeightAt } from '../src/simulation/terrain';
+import { groundRunoff } from '../src/render/runoff';
 import { buildScene3D, sceneSignature, connectionKey, perpendiculars, sharesWall } from '../src/render/scene3d/scene-model';
 import { buildingFloorUnder, foundationsFor } from '../src/render/scene3d/foundations';
 import { fluidMixture, partColors } from '../src/render/scene3d/scene-colors';
@@ -498,6 +499,7 @@ checkPlant('Spent-fuel pool level, piped (terrain, sunken pool, sea tank)', '../
   const colours = partColors(model, plant, sim);
   const water = model.parts.find(p => p.id === 'pool:water');
   const wc = colours.get('pool:water');
+  check('the pool\'s water says how much of it is vapour', !!wc?.boil && wc.boil.below >= 0 && wc.boil.above >= 0 && wc.boil.above < 1, JSON.stringify(wc?.boil));
   check('the pool water stands between its floor and rim', !!water && water.shape === 'surface' && !!water.levelRange &&
     wc?.surfaceZ !== undefined && wc.surfaceZ >= water.levelRange.bottom && wc.surfaceZ <= water.levelRange.top,
     `z ${wc?.surfaceZ}`);
@@ -519,6 +521,21 @@ checkPlant('Spent-fuel pool level, piped (terrain, sunken pool, sea tank)', '../
     check('the water comes down on the ground, at the speed the flow and the opening make', !!m && Math.abs(m.land - foot) < 1e-9 && m.speed > 1 && m.area === tear.area, JSON.stringify(m));
     const raised = breakMarks3D(plant, sim, model, () => foot + 0.2)[0];
     check('or on the water standing there', Math.abs(raised.land - (foot + 0.2)) < 1e-9);
+
+    // It runs off over the ground to where the simulation puts it
+    const ground = (p: { x: number; y: number }) => terrainHeightAt(plant.terrain, p);
+    const [dry] = groundRunoff(plant, sim), hollow = sim.terrain!.basins[sim.terrain!.basinOf[cellAt(plant.terrain, pool.position)]];
+    check('the leak runs from the foot of the cracked wall', !!dry && Math.hypot(dry.path[0].x - m.foot.x, dry.path[0].y - m.foot.y) < 1e-6 && dry.width > 0 && dry.speed > 0, JSON.stringify(dry?.path[0]));
+    const end = dry.path[dry.path.length - 1];
+    check('down to the bottom of the hollow its water is put in', Math.abs(ground(end) - hollow.sinkHeight) < 1e-6 && ground(end) < ground(dry.path[0]), `${ground(end)} against ${hollow.sinkHeight}`);
+    const inPool = dry.path.slice(1).filter(p => Math.abs(p.x - pool.position.x) < half && Math.abs(p.y - pool.position.y) < half);
+    check('and not back through the pool', inPool.length === 0);
+    sim.surfaceWater!.volumes.set(hollow.id, 60);
+    const [wet] = groundRunoff(plant, sim);
+    check('with water standing there, only to its edge', !!wet && wet.path.length < dry.path.length && ground(wet.path[wet.meets]) < wet.surface && ground(wet.path[wet.meets - 1]) >= wet.surface);
+    conn.massFlowRate = 0;
+    check('and nothing runs when nothing leaks', groundRunoff(plant, sim).length === 0);
+    sim.surfaceWater!.volumes.delete(hollow.id);
   }
 
   // The sea lies along the map's east side and runs off its north and south ones; the land is to the west

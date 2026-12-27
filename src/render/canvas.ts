@@ -30,6 +30,7 @@ import { collectPebbleSpill, drawPebbleSpill, RegionFloor } from './pebble-spill
 import { buildGhost, drawBuildProgress } from '../game/build-queue';
 import { getCladdingOxidationPower } from '../simulation/operators/rate-operators';
 import { CameraShake } from './camera-shake';
+import { drawRunoff, groundRunoff } from './runoff';
 import { wireRuns, drawTwistedPair, TWIST_PITCH_M } from './wires';
 import { unpoweredParts, drawNoPowerBadge, NO_POWER_BADGE_RADIUS } from './power-badge';
 import { TerrainScene, TerrainView, buildTerrainScene, viewDatum, basinSurfaces, renderTerrain3D, pickGround, visibleSurfaceAt, waterBodyAt } from './terrain-3d';
@@ -2766,6 +2767,13 @@ export class PlantCanvas {
 
       // Draw burst overlays (the warning border and the break-size label)
       renderBurstOverlays(ctx, this.simState, this.plantState, this.view, getScreenBounds, anchorFor);
+
+      // Water running away over the ground: from the foot of a wall, so in front of it
+      if (scene) {
+        const view = this.terrainView(rect.width, rect.height), [[a, b, c]] = view.bounds;
+        drawRunoff(ctx, groundRunoff(this.plantState, this.simState), p => a * p.x + b * p.y + c < 0 ? null
+          : view.project(p.x, p.y, visibleSurfaceAt(scene, surfaces!, p) - scene.datum), performance.now());
+      }
 
       // The crack and what is coming out of it - the same drawing the grid
       // uses, on the same anchor, scaled by the break's own mass flow.

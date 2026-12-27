@@ -403,4 +403,9 @@ export interface PartColor {
   bands?: Array<{ upTo: number; r: number; g: number; b: number; mix?: PartColor['mix'] }>;
   /** Only on a surface part: the absolute height it stands at now (omitted: where the model put it). */
   surfaceZ?: number;
+  /**
+   * With `surfaceZ`, on a pool that boils: the share of the water that is
+   * vapour, below the absolute height `at` and from there up to the surface.
+   */
+  boil?: { at: number; below: number; above: number };
 }

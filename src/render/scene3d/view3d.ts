@@ -108,9 +108,11 @@ import { Picture } from './picture';
 import { ductGeometry, installPathShader, tubeGeometry } from './pipework';
 import { installConcrete } from './concrete';
 import { installSand } from './sand';
-import { BED_ATTR, Immersion, WaterClock, immersion, installImmersion, installPool, installPuddle, installSea } from './water';
+import { BED_ATTR, FOAM_VOID, Immersion, WaterClock, immersion, installImmersion, installPool, installPuddle, installSea } from './water';
 import { installSheeting } from './sheeting';
 import { BreakSpray } from './spray';
+import { GroundStream } from './stream';
+import type { Runoff } from '../runoff';
 import { SignBoards } from './sign-boards';
 import { GaugePosts } from './gauge-posts';
 import type { Gauge3D } from './gauges';
@@ -1492,6 +1494,8 @@ export class View3D {
   private readonly puddles = new Map<number, { mesh: THREE.Mesh; lows: number[] }>();
   /** The breaks, by the node that burst. */
   private readonly breaks = new Map<string, BreakSpray>();
+  /** Water running over the ground, by the connection it comes out of. */
+  private readonly streams = new Map<string, GroundStream>();
   private readonly waterClock: WaterClock = { uWaterTime: { value: 0 } };
   private insets = { left: 0, top: 0, right: 0, bottom: 0 };
   private lastColors: Map<string, PartColor> | null = null;
@@ -1668,7 +1672,7 @@ export class View3D {
     const pools = new Map(model.parts.flatMap((p): Array<[string, Immersion]> => {
       if (p.shape !== 'surface' || !p.levelRange) return [];
       const xs = p.outline.map(q => q.x), ys = p.outline.map(q => q.y);
-      return [[p.id, immersion(new THREE.Vector4(Math.min(...xs), -Math.max(...ys), Math.max(...xs), -Math.min(...ys)))]];
+      return [[p.id, immersion(new THREE.Vector4(Math.min(...xs), -Math.max(...ys), Math.max(...xs), -Math.min(...ys)), p.levelRange.bottom)]];
     }));
     try {
       for (const part of model.parts) {
@@ -1729,6 +1733,7 @@ export class View3D {
     this.lastSpin = now;
     if (!speeds) return;
     this.waterClock.uWaterTime.value += passed;
+    for (const s of this.streams.values()) s.move(passed);
     this.speckShared.uSpeckTime.value = (this.speckShared.uSpeckTime.value + passed) % SPECK_CYCLE_S;
     for (const rec of this.parts.values()) {
       const s = rec.part.spin;
@@ -1786,6 +1791,21 @@ export class View3D {
       let b = this.breaks.get(m.id);
       if (!b) { this.breaks.set(m.id, b = new BreakSpray()); this.scene.add(b.group); }
       b.update(m, this.waterClock.uWaterTime.value);
+    }
+  }
+
+  /** The water running over the ground to where it stands (../runoff.ts), once a frame. */
+  setRunoff(streams: Runoff[]): void {
+    for (const [id, s] of this.streams) if (!streams.some(r => r.id === id)) { s.dispose(); this.streams.delete(id); }
+    const spec = this.model?.ground.terrain;
+    if (!spec) return;
+    for (const r of streams) {
+      let s = this.streams.get(r.id);
+      if (!s) {
+        this.streams.set(r.id, s = new GroundStream(mat => installSunShade(mat, this.sunShade, 'plain')));
+        this.scene.add(s.mesh);
+      }
+      s.update(r, spec);
     }
   }
 
@@ -2239,6 +2259,7 @@ export class View3D {
     this.dropKeys();
     this.controls.dispose();
     this.setBreaks([]);
+    this.setRunoff([]);
     this.gauges.dispose();
     this.signs?.dispose();
     this.clearHighlightLines();
@@ -2345,14 +2366,14 @@ export class View3D {
     if (part.under) {
       const wet = pools.get(part.under);
       if (!wet) throw new Error(`View3D: part ${part.id} stands in ${part.under}, which is no pool's water`);
-      installImmersion(mat, wet);
+      installImmersion(mat, wet, this.waterClock);
     }
     if (part.shape === 'surface' && part.waterBody) {
       installSea(mat, this.waterClock);
       mat.transparent = true;
       // Before the other see-through things: it writes depth, so it does not paint over one in front of it
       mesh.renderOrder = -1;
-    } else if (part.shape === 'surface' && part.levelRange) installPool(mat, this.waterClock);
+    } else if (part.shape === 'surface' && part.levelRange) installPool(mat, this.waterClock, pools.get(part.id)!);
     installSunShade(mat, this.sunShade, !shellCut || (part.shape === 'box' && part.basin) ? 'plain' : !part.building ? 'vessel' : part.solid ? 'plain' : 'wall');
     mesh.castShadow = part.material !== 'water' && !translucent;
     mesh.receiveShadow = true;
@@ -2673,7 +2694,12 @@ export class View3D {
         for (const m of rec.meshes) m.position.y = lift;
         if (rec.wet) {
           rec.wet.uWetY.value = rec.part.outline[0].z + lift;
-          rec.wet.uWetColour.value.copy(rec.materials[0].color);
+          const boil = c?.boil;
+          rec.wet.uWetSplit.value = boil?.at ?? NO_LEVEL;
+          rec.wet.uWetVoid.value.set(boil?.below ?? 0, boil?.above ?? 0);
+          // Foam hides what is under it from the contact shading too, which goes by depth
+          const under = !boil ? 0 : boil.at < rec.wet.uWetY.value - 0.01 ? boil.above : boil.below;
+          for (const m of rec.materials) m.depthWrite = under >= FOAM_VOID;
         }
       }
       if (rec.level) {

@@ -42,6 +42,8 @@ import { TerrainSpec } from '../terrain-types';
 import { TerrainModel, buildTerrainModel, terrainHeightAt, cellAt as terrainCellAt } from '../simulation/terrain';
 import { contourPolylines, ContourSet } from './terrain-contours';
 import { basinSurfaces } from './terrain-3d';
+import { drawRunoff, groundRunoff } from './runoff';
+import { drawBubbles } from './bubbles';
 import { renderFloodDebris } from './debris-fx';
 import { wireRuns, drawTwistedPair, TWIST_PITCH_M } from './wires';
 import { unpoweredParts, drawNoPowerBadge, NO_POWER_BADGE_RADIUS } from './power-badge';
@@ -1297,6 +1299,7 @@ export class GridView {
 
     this.renderGround(ctx, f);
     this.renderTerrain(ctx, f);
+    drawRunoff(ctx, groundRunoff(f.plantState, f.simState), p => this.worldToScreen(p), performance.now());
 
     // Ground layer: building floors and switchyards, in plan
     for (const c of order) {
@@ -1889,6 +1892,13 @@ export class GridView {
       };
       cutFace([P(0, 1, lf), P(1, 1, lf), P(1, 1, 0), P(0, 1, 0)], 1.0);   // south cut
       cutFace([P(0, 0, lf), P(0, 1, lf), P(0, 1, 0), P(0, 0, 0)], 0.85);  // west cut
+      // Boiling, bubbles climb through it, and it stands higher for them
+      const layers = !f.constructionMode ? pool.fluid?.phaseLayers : undefined;
+      if (layers) {
+        const faces: Array<[(a: number, w: number) => Point, number]> = [[(a, w) => P(a, 1, w), W - SH], [(a, w) => P(0, a, w), Dy]];
+        faces.forEach(([at, across], k) => drawBubbles(ctx, at, across, Hz, layers, performance.now(), k));
+        drawBubbles(ctx, (a, b) => P(a, 1 - b, lf), W - SH, Dy, { liquid: 0, froth: 1, frothVoid: layers.froth - layers.liquid > 0.001 ? layers.frothVoid : layers.liquidVoid }, 0, 2);
+      }
       // The free surface itself, drawn as a line all the way round the cut
       ctx.strokeStyle = 'rgba(215, 240, 250, 0.9)';
       ctx.lineWidth = Math.max(1, Math.min(2.5, H * 0.008));
