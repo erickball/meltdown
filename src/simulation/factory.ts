@@ -1925,10 +1925,12 @@ export function createSimulationFromPlant(plantStateIn: PlantState): SimulationS
       const wallVolume = Math.PI * (outerRadius * outerRadius - innerRadius * innerRadius) * innerLength;
       const wallMass = wallVolume * steelDensity;
 
-      // Initial wall temperature - average of hot and cold side
+      // Initial wall temperature - average of hot and cold side. Behind
+      // insulation the metal has the whole of that resistance between it and
+      // the hot gas and only a film to the annulus, so it runs with the annulus.
       const hotTemp = cv.fluid?.temperature || 593;  // Hot leg temp
       const coldTemp = cv.annulusFluid?.temperature || 565;  // Cold leg/annulus temp
-      const wallTemp = (hotTemp + coldTemp) / 2;
+      const wallTemp = insulation.resistance > 0 ? coldTemp : (hotTemp + coldTemp) / 2;
 
       const cvThermalNode: ThermalNode = {
         id: `${id}-wall`,
@@ -5541,27 +5543,26 @@ function createReflectorThermalNodes(plantState: PlantState, state: SimulationSt
     // plant spends three hours taking it out of the helium: fission power
     // starts 3.5 MW high and decays as the graphite fills.
     //
-    // ONE value for both shells, deliberately. They settle far apart (519 C
-    // inner against 348 C outer on the Xe-100) but the thing that takes hours
-    // is the reflector's TOTAL energy, not its internal gradient - graphite
-    // conduction between the shells is quick next to a 205 t warm-up. So a
-    // mass-mean start leaves each shell wrong in opposite directions and the
-    // NET deficit near zero, which is what the transient is made of.
+    // One value starts both shells at the mass mean, which gets the
+    // reflector's TOTAL energy right: that is the part that takes hours. They
+    // settle far apart, though (some 170 K on the Xe-100), and the gradient
+    // moves heat while it forms, so both can be given.
     //
     // It also moves refReflectorTemp with it, since that defaults to the
     // reflector's initial mass-mean: starting at the settled temperature puts
     // the reflector's reactivity feedback at zero where the plant actually
     // runs, instead of carrying a standing offset from a cold guess.
-    const explicitStart = (coreComp as { reflectorStartTemperature?: number })
+    const start = (coreComp as { reflectorStartTemperature?: number | { inner: number; outer: number } })
       .reflectorStartTemperature;
-    if (explicitStart !== undefined && !(explicitStart > 0)) {
+    const explicitStart = typeof start === 'number' ? { inner: start, outer: start } : start;
+    if (explicitStart !== undefined && !(explicitStart.inner > 0 && explicitStart.outer > 0)) {
       throw new Error(
-        `[Factory] Core ${id}: reflectorStartTemperature is ${explicitStart} K, which is not a ` +
+        `[Factory] Core ${id}: reflectorStartTemperature is ${JSON.stringify(start)}, which is not a ` +
         `temperature. Give it the settled graphite temperature in kelvin, or drop it to let the ` +
         `coolant-based derivation stand.`);
     }
-    const outerStart = explicitStart ?? startNode.fluid.temperature;
-    const innerStart = explicitStart ?? (coolantNode
+    const outerStart = explicitStart?.outer ?? startNode.fluid.temperature;
+    const innerStart = explicitStart?.inner ?? (coolantNode
       ? 0.5 * (coolantNode.fluid.temperature + outerStart)
       : outerStart);
     const shell = (
