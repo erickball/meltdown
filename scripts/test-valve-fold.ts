@@ -163,9 +163,11 @@ test('the Xe-100 safety valves: no node, metal at the outlet steam temperature, 
   run(5);
   const wall = sim.state.thermalNodes.get(cv.thermalNodeId)!;
   const tube = sim.state.flowNodes.get('hx-1-tube')!;
-  const outlet = tube.otsg!.lastEval!.TSteamOut;
-  // The steam runs hotter than design in the start-up and heats the metal,
-  // which the tube's average would be cooling hard
+  // Metal halfway between the two temperatures it could be seeing: the steam
+  // at the outlet heats it, where the tube's average would cool it
+  wall.temperature = (tube.otsg!.lastEval!.TSteamOut + tube.fluid.temperature) / 2;
+  run(5.5);
+  const outlet = sim.state.flowNodes.get('hx-1-tube')!.otsg!.lastEval!.TSteamOut;
   const intoSteam = getConvectionHeatRates().get(cv.id)!;
   assert(outlet > wall.temperature && wall.temperature > tube.fluid.temperature && intoSteam < 0,
     `wall at ${wall.temperature.toFixed(1)} K gives its steam ${intoSteam.toFixed(0)} W; the outlet steam's ${outlet.toFixed(0)} K should heat it ` +
