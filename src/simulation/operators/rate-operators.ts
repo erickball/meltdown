@@ -804,6 +804,44 @@ export function convectionPairHeat(
   return U_liquid * liquidArea * dT + U_vapor * vaporArea * dT;
 }
 
+/**
+ * How much the heat every node takes from its walls changes per kg/s of flow
+ * through each of its connections: for the flow solve (sourceSlope in
+ * pressure-solver.ts). A wall film sees the flow only as its node's
+ * throughput, half the sum of |w| over the node's connections, so one slope
+ * per node serves them all. Calls back with the node, the connection and
+ * d(heat INTO the node)/dw, J per kg of from->to flow.
+ */
+export function convectionFlowSlopes(
+  state: SimulationState, visit: (nodeId: string, conn: FlowConnection, slope: number) => void,
+): void {
+  const cache = makeConvectionNodeProps(state);
+  const table = cache.throughput;
+  const moved: ConvectionNodeProps = { ...cache, throughput: new Map(table) };
+  const dG = new Map<string, number>();
+  for (const [id, G] of table) {
+    const d = 1e-3 * (1 + G);
+    dG.set(id, d);
+    moved.throughput.set(id, G + d);
+  }
+  const slopes = new Map<string, number>();
+  for (const conn of state.convectionConnections) {
+    const node = state.flowNodes.get(conn.flowNodeId);
+    if (!node || node.isBoundary || !state.thermalNodes.has(conn.thermalNodeId)) continue;
+    const d = dG.get(conn.flowNodeId);
+    if (d === undefined) continue; // nothing is connected to it
+    const dQ = convectionPairHeat(state, conn, moved) - convectionPairHeat(state, conn, cache);
+    slopes.set(conn.flowNodeId, (slopes.get(conn.flowNodeId) ?? 0) + dQ / d);
+  }
+  for (const conn of state.flowConnections) {
+    const half = conn.massFlowRate < 0 ? -0.5 : 0.5;
+    for (const id of [conn.fromNodeId, conn.toNodeId]) {
+      const slope = slopes.get(id);
+      if (slope) visit(id, conn, half * slope);
+    }
+  }
+}
+
 export class ConvectionRateOperator implements RateOperator {
   name = 'Convection';
 
@@ -2586,6 +2624,13 @@ export interface TurbineExpansion {
   power: number;
   /** [stage node id, work taken out of that node's steam (W)], in chain order. */
   stageWork: Array<[string, number]>;
+  /**
+   * How each stage's work moves with the flow that feeds it: [stage node id,
+   * the connection the steam arrives through, work per kg of its from->to
+   * flow (J/kg)]. Empty while the machine is swallowing all it can, because
+   * the work then no longer rises with the steam offered.
+   */
+  workSlopes: Array<[string, FlowConnection, number]>;
 }
 
 /**
@@ -2631,6 +2676,7 @@ export function expandTurbines(state: SimulationState): TurbineExpansion[] {
     // the machine is there to use: in the Xe-100 preset the node sat at
     // 0.109 bar against a 165 bar boiler.
     let inletMassFlow = 0;
+    const inletConns: FlowConnection[] = [];
     let inletP = 0;
     let inletEnthalpyNum = 0;
     let outletNodeId: string | null = null;
@@ -2639,6 +2685,7 @@ export function expandTurbines(state: SimulationState): TurbineExpansion[] {
       // Flow into the machine's first node from outside it
       if (conn.toNodeId === firstId && conn.massFlowRate > 0 && !inMachine(conn.fromNodeId)) {
         inletMassFlow += conn.massFlowRate;
+        inletConns.push(conn);
         const donor = state.flowNodes.get(conn.fromNodeId);
         if (donor) {
           // The enthalpy the flow machinery actually advects down this
@@ -2736,6 +2783,7 @@ export function expandTurbines(state: SimulationState): TurbineExpansion[] {
 
     let turbinePower = 0;
     const stageWork: Array<[string, number]> = [];
+    const workSlopes: TurbineExpansion['workSlopes'] = [];
     for (let k = 0; k < chain.length; k++) {
       const node = chain[k];
       const P_stage = k === chain.length - 1 ? P_out : node.fluid.pressure;
@@ -2769,10 +2817,23 @@ export function expandTurbines(state: SimulationState): TurbineExpansion[] {
       const charged = arriving[k] * swallowFrac;
       turbinePower += charged * result.work;
       stageWork.push([node.id, charged * result.work]);
+      if (swallowFrac === 1) {
+        if (k === 0) {
+          for (const conn of inletConns) workSlopes.push([node.id, conn, result.work]);
+        } else {
+          for (const conn of state.flowConnections) {
+            if (conn.toNodeId === node.id && conn.fromNodeId === chain[k - 1].id) {
+              if (conn.massFlowRate > 0) workSlopes.push([node.id, conn, result.work]);
+            } else if (conn.fromNodeId === node.id && conn.toNodeId === chain[k - 1].id) {
+              if (conn.massFlowRate < 0) workSlopes.push([node.id, conn, -result.work]);
+            }
+          }
+        }
+      }
       inletState = result.outlet;
     }
 
-    out.push({ machineId: turbineNodeId, power: turbinePower, stageWork });
+    out.push({ machineId: turbineNodeId, power: turbinePower, stageWork, workSlopes });
   }
   return out;
 }
