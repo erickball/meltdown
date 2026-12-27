@@ -1736,7 +1736,7 @@ function pinnedArmIntegral(
   // from 34 MW over 0.4 s (a part in 1e3 was 0.05 bar of noise on every step).
   const tol = 1e-4 * dt * w.zoneQ2.reduce((a, q) => a + Math.abs(q), 0);
   let E = (q0 + R) * (1 - Math.exp(-z)) / k - R * dt, gE = g(E);
-  let lo = NaN, gLo = NaN, hi = NaN, gHi = NaN, side = 0;
+  let lo = NaN, gLo = NaN, hi = NaN, gHi = NaN, side = 0, slope = 1 + th * z;
   // Done when E is known, by a small residual or a closed bracket: where the
   // partition itself steps, so does the duty, and the answer is the step.
   for (let i = 0; Math.abs(gE) > tol && !(hi - lo <= tol); i++) {
@@ -1754,16 +1754,20 @@ function pinnedArmIntegral(
       if (side === -1) gLo *= 0.5;
       side = -1;
     }
-    // Until both sides are known, the slope the stamp measured
-    let next = E + gE / (1 + th * z);
+    // Until both sides are known: the slope the stamp measured, then the one
+    // last seen (k can be ten times too steep for where the step ends). g
+    // falls by at least a joule per joule, as Q2 only falls with E.
+    let next = E + gE / slope;
     if (!Number.isNaN(lo) && !Number.isNaN(hi)) {
       next = lo + (hi - lo) * gLo / (gLo - gHi);
       // Every third one halves: across a step in the duty secants creep up on
       // one side
       if (!(next > lo && next < hi) || (i > 5 && i % 3 === 0)) next = 0.5 * (lo + hi);
     }
+    const gNext = g(next);
+    slope = Math.max(1, (gE - gNext) / (next - E));
     E = next;
-    gE = g(E);
+    gE = gNext;
   }
   return E;
 }
