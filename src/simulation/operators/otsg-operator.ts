@@ -948,6 +948,48 @@ export function otsgGasDuties(
 }
 
 /**
+ * How much each once-through bundle's shell-side heat changes per kg/s of
+ * flow through each of the shell's connections: for the flow solve, which
+ * moves those flows and holds everything else about the duty where the last
+ * step left it (see flowSourceSlopes in pressure-solver.ts).
+ *
+ * Calls back with the shell, the connection and d(heat INTO the shell)/dw,
+ * J per kg of from->to flow. The slope is the march's own, by a small
+ * difference taken away from zero flow, where the duty has a corner.
+ */
+export function otsgDutyFlowSlopes(
+  state: SimulationState, visit: (shellId: string, conn: FlowConnection, slope: number) => void,
+): void {
+  const bundles = new Map<string, Array<{ zoneT: number[]; area: number; share: number }>>();
+  for (const [, node] of state.flowNodes) {
+    const cfg = node.otsg;
+    if (!cfg) continue;
+    const list = bundles.get(cfg.shellNodeId) ?? [];
+    list.push({ zoneT: otsgZoneTemps(state, node), area: cfg.heatArea, share: cfg.gasShare ?? 1 });
+    bundles.set(cfg.shellNodeId, list);
+  }
+  for (const [shellId, list] of bundles) {
+    const shell = state.flowNodes.get(shellId);
+    if (!shell) continue; // the rate operator reports a missing shell
+    const duty = (): number => {
+      let q = 0;
+      for (const b of list) for (const z of otsgGasDuties(state, shell, b.zoneT, b.area, b.share)) q += z;
+      return q;
+    };
+    const base = duty();
+    for (const conn of state.flowConnections) {
+      if (conn.fromNodeId !== shellId && conn.toNodeId !== shellId) continue;
+      const w = conn.massFlowRate;
+      const dw = (w < 0 ? -1 : 1) * 1e-3 * (1 + Math.abs(w));
+      conn.massFlowRate = w + dw;
+      const moved = duty();
+      conn.massFlowRate = w;
+      visit(shellId, conn, -(moved - base) / dw);
+    }
+  }
+}
+
+/**
  * Publish every bundle shell's gas profile (FlowNode.shellGasProfile) for
  * this state: the temperature of the gas leaving each metal zone, which is
  * what a nozzle there draws. Parallel bundles in one shell each pass their

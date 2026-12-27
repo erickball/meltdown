@@ -1997,10 +1997,15 @@ export interface PressureSolverConfig {
    *  flip-flop of the whole loop at dt >= ~50 ms that nothing damps.
    *  On: the share theta = C_gas/C_total of the node's heat capacity is
    *  billed at the donor's enthalpy in the step (a gas's pressure answers
-   *  arriving energy linearly); the water's share keeps the lagged billing
-   *  (its tangent over-extrapolates across the dome). Pure water/steam
-   *  nodes are unchanged. */
+   *  arriving energy linearly); the water's share is billed as far as it
+   *  cannot carry the node across the dome (dry steam into dry steam in full,
+   *  a two-phase node between its own h_f and h_g) and lags beyond that. */
   implicitArrivalEnergy?: boolean;
+  /** Bill each kilogram of flow for the heat its passing makes a node give up
+   *  or take up (a once-through boiler's shell-side duty, the heat off a wall
+   *  such as the core's, the work of a turbine stage) instead of leaving that heat at the last step's flows. Off, the
+   *  solve over-corrects and the shell flow alternates from step to step. */
+  flowSourceSlopes?: boolean;
   /** Re-price connections whose SOLVED flow reversed against the
    *  start-of-step direction from their real donor, and re-solve (up to a
    *  few passes). Without it the closure bills a reversing flow at the
@@ -2030,6 +2035,7 @@ export const DEFAULT_PRESSURE_SOLVER_CONFIG: PressureSolverConfig = {
   outerResolve: false,
   eosSecantCompliance: true,
   implicitArrivalEnergy: true,
+  flowSourceSlopes: true,
   donorRepick: true,
 };
 
