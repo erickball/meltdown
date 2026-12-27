@@ -1,7 +1,7 @@
 import { ViewState, Point, PlantState, PlantComponent, ControllerComponent, SwitchyardComponent, TurbineGeneratorComponent, Connection, Fluid, Port, PipeComponent, waterBodyOf, paintDepthY } from '../types';
 import { SimulationState, getReactorPowerState, getTurbineCondenserState, pebbleSpillFlows, pebbleHeapStates } from '../simulation';
 import { ComponentSpriteCache, LayerCache, quantizedKey, keyAnimates } from './sprite-cache';
-import { renderComponent, getTimeSeed, formatCorePowerLabel, worldToScreen, renderFlowConnectionArrows, renderPressureGauge, renderThermometers, gaugeNodesByComponent, ConnectionScreenEndpoints, renderBurstOverlays, standInInfo, renderBuildingFloor, renderBuildingFrontEdge, projectCircleToEllipse, buildingExtent, flowConnectionIdForPlantConnection, openingArrowEndpoints, getComponentVisualHeight, findPlantConnectionForFlowId } from './components';
+import { renderComponent, getTimeSeed, formatCorePowerLabel, worldToScreen, renderFlowConnectionArrows, renderPressureGauge, renderThermometers, gaugeNodesByComponent, ConnectionScreenEndpoints, renderBurstOverlays, standInInfo, renderBuildingFloor, renderBuildingFrontEdge, projectCircleToEllipse, buildingExtent, buildingWallThicknessM, flowConnectionIdForPlantConnection, openingArrowEndpoints, getComponentVisualHeight, findPlantConnectionForFlowId } from './components';
 import { connectionLabelLines, drawConnectionLabel } from './connection-label';
 import {
   IsometricConfig,
@@ -23,7 +23,9 @@ import { PipeOrientation, oppositeOrientation, PlanRect, PortAnchor, componentFo
 import { Point3, RunVertex, PieceEnds, liftRoute, slopeRoute, ductContinuation, drawPipeRun, runPieces, splitAtDepths, screenMidpoint } from './pipe-run-3d';
 import { connectionDrawElevation, generatorSide } from '../types';
 import { drawFires, collectCladdingFires } from './fire-fx';
-import { drawBreaks, collectBreaks, breakAnchorLookup, ScreenBox, BreakAnchor, collectDischarges, drawDischarges } from './break-fx';
+import { nodeSpace, projectedRoom, uprightRoom, pipeRoom, type NodeSpace, type ScreenRoom } from './spray-room';
+import { nodeLiquidLevelFraction } from '../simulation/operators/control-system';
+import { drawBreaks, collectBreaks, breakAnchorLookup, ScreenBox, ObliqueFrame, BreakAnchor, collectDischarges, drawDischarges } from './break-fx';
 import { collectPebbleSpill, drawPebbleSpill, RegionFloor } from './pebble-spill-fx';
 import { buildGhost, drawBuildProgress } from '../game/build-queue';
 import { getCladdingOxidationPower } from '../simulation/operators/rate-operators';
@@ -1004,7 +1006,51 @@ export class PlantCanvas {
         return b && b.height !== undefined ? { x: b.topCenter.x, y: b.topCenter.y + b.height / 2 } : null;
       },
       pxPerMeter: comp => this.pxPerMeterAt(comp),
+      roomFor: (nodeId, receiving, comp, at) => {
+        // A building is drawn round what is in it, and by the room
+        const space = receiving && receiving.type !== 'building' ? { component: receiving } : nodeSpace(this.plantState, nodeId);
+        return space && this.sprayRoom(space, nodeId, comp, at);
+      },
     }, flowId => findPlantConnectionForFlowId(flowId, this.plantState));
+  }
+
+  /**
+   * A space as this view draws it, for a spray leaving `at` over `source`.
+   * Null where it has no walls on screen: terrain water, and the grid, which
+   * is a plan.
+   */
+  private sprayRoom(space: NodeSpace, nodeId: string, source: PlantComponent, at: Point): ScreenRoom | null {
+    if (this.viewMode !== 'perspective') return null;
+    const { component: c, room } = space;
+    if (waterBodyOf(c as never)) return null;
+    if (c.type === 'pipe') {
+      const run = this.pipeComponentRun(c);
+      return run && pipeRoom(run);
+    }
+    const node = this.simState?.flowNodes.get(nodeId);
+    const level = node ? nodeLiquidLevelFraction(node) : 0;
+    if (c.type === 'building' && room) {
+      const { x, y } = c.position;
+      // (A round shell is drawn with its wall inside its radius, a square one with it outside)
+      const halfW = c.shape === 'cylinder' ? (c.diameter || 40) / 2 - buildingWallThicknessM(c) : (c.width || 40) / 2;
+      const halfD = c.shape === 'cylinder' ? halfW : (c.length || 40) / 2;
+      const around = c.shape === 'cylinder'
+        ? Array.from({ length: 48 }, (_, i) => ({ x: x + halfW * Math.cos(i * Math.PI / 24), y: y + halfW * Math.sin(i * Math.PI / 24) }))
+        : [{ x: x - halfW, y: y - halfD }, { x: x + halfW, y: y - halfD }, { x: x + halfW, y: y + halfD }, { x: x - halfW, y: y + halfD }];
+      const end = source.type === 'pipe' ? source.endPosition : undefined;
+      const from = end ? { x: (source.position.x + end.x) / 2, y: (source.position.y + end.y) / 2 } : source.position;
+      return projectedRoom(around, room.bottom, room.top, room.bottom + level * room.height, from, at.y,
+        (p, elevation) => this.worldToScreenPerspective(p, elevation).pos);
+    }
+    const b = this.getComponentScreenBounds(c);
+    if (!b || !(b.width! > 0) || !(b.height! > 0)) return null;
+    const wallM = c.type === 'reactorVessel' || c.type === 'vessel' ? c.wallThickness : 0;
+    const rv = c.type === 'reactorVessel';
+    return uprightRoom(
+      { x: b.topCenter.x - b.width! / 2, y: b.topCenter.y, w: b.width!, h: b.height! },
+      Math.max(2, wallM * b.width! / this.getComponentSize(c).width),
+      { top: rv || (c.type === 'vessel' && c.hasDome), bottom: rv || (c.type === 'vessel' && c.hasBottom) },
+      level);
   }
 
   private currentBreaks() {
@@ -1018,9 +1064,22 @@ export class PlantCanvas {
       };
     };
     // A component the grid draws as a cut-away (the pool) has a height on
-    // screen after all: its break stands on the wall in that projection
-    const frameFor = (comp: PlantComponent) =>
-      this.viewMode === 'grid' ? this.grid.obliqueFrame(comp) : null;
+    // screen after all: its break stands on the wall in that projection. So
+    // does a building's in 2.5D, which is drawn as a solid round its contents.
+    const frameFor = (comp: PlantComponent): ObliqueFrame | null => {
+      if (this.viewMode === 'grid') return this.grid.obliqueFrame(comp);
+      if (comp.type !== 'building') return null;
+      const round = comp.shape === 'cylinder';
+      const w = round ? comp.diameter || 40 : comp.width || 40, d = round ? w : comp.length || 40;
+      return (u, v, up) => {
+        let x = u - 0.5, y = 0.5 - v;
+        // From the square round the circle in to the circle
+        const r = Math.hypot(x, y);
+        if (round && r > 0) { const k = Math.max(Math.abs(x), Math.abs(y)) / r; x *= k; y *= k; }
+        return this.worldToScreenPerspective(
+          { x: comp.position.x + x * w, y: comp.position.y + y * d }, buildingExtent(comp).floor + up * comp.height).pos;
+      };
+    };
     const screenAngle = (comp: PlantComponent, bearing: number): number => {
       const p = comp.position;
       const q = { x: p.x + Math.cos(bearing), y: p.y + Math.sin(bearing) };
@@ -1029,7 +1088,13 @@ export class PlantCanvas {
       const b = this.viewMode === 'grid' ? this.grid.worldToScreen(q) : this.worldToScreenPerspective(q, elev).pos;
       return Math.atan2(b.y - a.y, b.x - a.x);
     };
-    return collectBreaks(this.plantState, this.simState, boundsFor, this.viewMode === 'grid', screenAngle, frameFor);
+    return collectBreaks(this.plantState, this.simState, boundsFor, this.viewMode === 'grid', screenAngle, frameFor, {
+      roomFor: (nodeId, comp, at) => {
+        const space = nodeSpace(this.plantState, nodeId);
+        return space && this.sprayRoom(space, nodeId, comp, at);
+      },
+      withinOwn: (nodeId, comp) => nodeSpace(this.plantState, nodeId)?.component === comp,
+    });
   }
 
   public getComponentScreenBounds(component: PlantComponent): { topCenter: Point; scale: number; width?: number; height?: number } | null {
