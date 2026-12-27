@@ -3,7 +3,8 @@
  * a building's room, a vessel, the shell round a tube bundle. Every pressure
  * boundary of a few plants is broken in turn, and each drop and puff the 3D
  * view places is looked for outside the walls; then the 2.5D view's drops are
- * drawn in rooms of each kind it has.
+ * drawn in rooms of each kind it has. Each break is also looked for at the
+ * elevation it was made at.
  */
 import * as fs from 'fs';
 import * as path from 'path';
@@ -15,7 +16,8 @@ import { applyScriptedBurst, breakConnectionId } from '../src/simulation/operato
 import { buildScene3D } from '../src/render/scene3d/scene-model';
 import { breakMarks3D, roomReach } from '../src/render/scene3d/break-marks';
 import { BreakSpray } from '../src/render/scene3d/spray';
-import { drawSpray } from '../src/render/break-fx';
+import { collectBreaks, drawSpray } from '../src/render/break-fx';
+import { getComponentVisualHeight } from '../src/render/components';
 import { nodeSpace, outlineExit, pipeRoom, projectedRoom, uprightRoom, type ScreenRoom } from '../src/render/spray-room';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -30,7 +32,8 @@ for (const preset of ['pwr', 'bwr', 'xe100']) {
   const plant = deserializePlantDesign(JSON.parse(fs.readFileSync(path.join(here, `../src/presets/${preset}.json`), 'utf8')));
   const model = buildScene3D(plant);
   const nodes = [...createSimulationFromPlant(plant).burstStates!.keys()];
-  let indoors = 0, unwalled: string[] = [], stray: string[] = [], tubes = 0;
+  let indoors = 0, unwalled: string[] = [], stray: string[] = [], tubes = 0, heights = 0;
+  const misplaced: string[] = [];
   for (const id of nodes) {
     const sim = createSimulationFromPlant(plant);
     // (A slab between two rooms is a boundary of its own, on no one node's wall)
@@ -41,6 +44,17 @@ for (const preset of ['pwr', 'bwr', 'xe100']) {
     conn.massFlowRate = 800;
     const mark = breakMarks3D(plant, sim, model, () => undefined).find(m => m.id === id);
     if (!mark) continue;
+    if (node.height) {
+      heights++;
+      const want = node.elevation + node.height / 2, comp = plant.components.get(sim.burstStates!.get(id)!.componentId)!;
+      const got = (mark.foot.z + mark.top) / 2;
+      if (Math.abs(got - want) > 1e-6) misplaced.push(`${id} 3D ${got.toFixed(2)} not ${want.toFixed(2)}`);
+      // 100 px a metre, from the component's own base up
+      const tall = getComponentVisualHeight(comp) * 100;
+      const [flat] = collectBreaks(plant, sim, () => ({ x: 0, y: -tall, w: 1e5, h: tall, pxPerMeter: 100 }), false, () => 0);
+      const up = -flat.anchor.y / 100 + (comp.elevation ?? 0);
+      if (Math.abs(up - want) > 1e-6) misplaced.push(`${id} 2.5D ${up.toFixed(2)} not ${want.toFixed(2)}`);
+    }
     if (!nodeSpace(plant, conn.toNodeId)) { if (mark.room) stray.push(`${id}: walls in the open`); continue; }
     if (!mark.room) { unwalled.push(`${id} -> ${conn.toNodeId}`); continue; }
     indoors++;
@@ -67,6 +81,7 @@ for (const preset of ['pwr', 'bwr', 'xe100']) {
     }
   }
   check(`every space with walls is found (${indoors} breaks indoors)`, indoors > 0 && unwalled.length === 0, unwalled.join('; '));
+  check(`a break is drawn at the elevation it is at (${heights})`, heights > 0 && misplaced.length === 0, misplaced.join('; '));
   check('nothing sprayed gets outside them', stray.length === 0, `${stray.length}: ${stray.slice(0, 4).join('; ')}`);
   if (preset === 'xe100') check('a tube bursts inside the shell round it', tubes > 0);
 }

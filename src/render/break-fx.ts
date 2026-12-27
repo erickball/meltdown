@@ -40,6 +40,8 @@ import { SimulationState, BurstState } from '../simulation';
 import { drawAtEnd, drawCompositionAt } from '../simulation/operators/connection-hydraulics';
 import { openingAboveLevel } from '../simulation/operators/phase-profile';
 import { breakConnectionId } from '../simulation/operators/burst-operator';
+import { terrainHeightAt } from '../simulation/terrain';
+import { getComponentVisualHeight } from './components';
 import type { ScreenRoom } from './spray-room';
 
 /** A component's drawn rectangle on screen. */
@@ -95,7 +97,7 @@ export interface BreakMark {
   room?: ScreenRoom;
 }
 
-/** The opening as fractions of the node's height: `lo`..`hi` the crack, `at` where the discharge leaves. */
+/** The opening as fractions of the component's drawn height: `lo`..`hi` the crack, `at` where the discharge leaves. */
 type Band = { lo: number; hi: number; at: number };
 
 /**
@@ -110,7 +112,7 @@ function breakSpan(box: ScreenBox, fraction: number): number {
 /**
  * The one place a break is turned into a crack on a component.
  *
- * `band` is the opening as fractions of the node's height (0 = bottom,
+ * `band` is the opening as fractions of the drawn height (0 = bottom,
  * 1 = top): `lo`..`hi` for the crack and `at` for where the discharge
  * leaves, or null when nothing said. In a plan the fractions only set how
  * much of the wall the crack runs along; in an elevation they are the
@@ -220,9 +222,9 @@ export interface BreakDischarge {
   /**
    * The opening, in metres above the node's bottom: `lo`..`hi` the crack,
    * `wet` the top of the part of it under water, `at` where the discharge
-   * leaves. Null when nothing says how high the break is.
+   * leaves; `nodeBase` is that bottom's absolute elevation. Null when nothing says how high the break is.
    */
-  opening: { lo: number; hi: number; wet: number; at: number; nodeHeight: number } | null;
+  opening: { lo: number; hi: number; wet: number; at: number; nodeHeight: number; nodeBase: number } | null;
 }
 
 export function breakDischarge(bs: BurstState, simState: SimulationState): BreakDischarge {
@@ -259,10 +261,24 @@ export function breakDischarge(bs: BurstState, simState: SimulationState): Break
       const wet = lo + (1 - dry) * (hi - lo);
       // The jet leaves from the wetted part, a plume from the dry part
       const at = !draw ? (lo + hi) / 2 : liquid ? (lo + wet) / 2 : (wet + hi) / 2;
-      opening = { lo, hi, wet, at, nodeHeight: H };
+      opening = { lo, hi, wet, at, nodeHeight: H, nodeBase: node.elevation ?? 0 };
     }
   }
   return { into: conn?.toNodeId, flow, speed, area: conn?.flowArea ?? 0, liquid, bearing: conn?.breakDirection ?? 0, opening };
+}
+
+/**
+ * The opening as shares of the height its component is DRAWN with. A node is
+ * not always as tall as its drawing (a pump's is its casing, a room's is one
+ * storey of its building), so this goes by true elevation, not by how far up
+ * the node it is. A pool is the exception: its drawing stretches the node over
+ * its depth, water and all, and the crack goes where that water is.
+ */
+export function drawnBand(component: PlantComponent, o: NonNullable<BreakDischarge['opening']>, plant: PlantState): Band {
+  const pool = component.type === 'pool';
+  const up = pool ? 0 : o.nodeBase - terrainHeightAt(plant.terrain, component.position) - (component.elevation ?? 0);
+  const tall = pool ? o.nodeHeight : getComponentVisualHeight(component);
+  return { lo: (up + o.lo) / tall, hi: (up + o.hi) / tall, at: (up + o.at) / tall };
 }
 
 /**
@@ -304,9 +320,7 @@ export function collectBreaks(
     if (!drawn || !(drawn.w > 0) || !(drawn.h > 0)) continue;
 
     const { into, flow, speed, liquid, bearing, opening } = breakDischarge(bs, simState);
-    const band: Band | null = opening
-      ? { lo: opening.lo / opening.nodeHeight, hi: opening.hi / opening.nodeHeight, at: opening.at / opening.nodeHeight }
-      : null;
+    const band = opening && drawnBand(component, opening, plantState);
     const angle = screenAngle(component, bearing);
     const frame = frameFor?.(component) ?? null;
     const box = into !== undefined && rooms?.withinOwn(into, component)

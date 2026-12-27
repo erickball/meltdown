@@ -25,7 +25,7 @@ import { connectionDrawElevation, generatorSide } from '../types';
 import { drawFires, collectCladdingFires } from './fire-fx';
 import { nodeSpace, projectedRoom, uprightRoom, pipeRoom, type NodeSpace, type ScreenRoom } from './spray-room';
 import { nodeLiquidLevelFraction } from '../simulation/operators/control-system';
-import { drawBreaks, collectBreaks, breakAnchorLookup, ScreenBox, BreakAnchor, collectDischarges, drawDischarges } from './break-fx';
+import { drawBreaks, collectBreaks, breakAnchorLookup, ScreenBox, ObliqueFrame, BreakAnchor, collectDischarges, drawDischarges } from './break-fx';
 import { collectPebbleSpill, drawPebbleSpill, RegionFloor } from './pebble-spill-fx';
 import { buildGhost, drawBuildProgress } from '../game/build-queue';
 import { getCladdingOxidationPower } from '../simulation/operators/rate-operators';
@@ -1064,9 +1064,22 @@ export class PlantCanvas {
       };
     };
     // A component the grid draws as a cut-away (the pool) has a height on
-    // screen after all: its break stands on the wall in that projection
-    const frameFor = (comp: PlantComponent) =>
-      this.viewMode === 'grid' ? this.grid.obliqueFrame(comp) : null;
+    // screen after all: its break stands on the wall in that projection. So
+    // does a building's in 2.5D, which is drawn as a solid round its contents.
+    const frameFor = (comp: PlantComponent): ObliqueFrame | null => {
+      if (this.viewMode === 'grid') return this.grid.obliqueFrame(comp);
+      if (comp.type !== 'building') return null;
+      const round = comp.shape === 'cylinder';
+      const w = round ? comp.diameter || 40 : comp.width || 40, d = round ? w : comp.length || 40;
+      return (u, v, up) => {
+        let x = u - 0.5, y = 0.5 - v;
+        // From the square round the circle in to the circle
+        const r = Math.hypot(x, y);
+        if (round && r > 0) { const k = Math.max(Math.abs(x), Math.abs(y)) / r; x *= k; y *= k; }
+        return this.worldToScreenPerspective(
+          { x: comp.position.x + x * w, y: comp.position.y + y * d }, buildingExtent(comp).floor + up * comp.height).pos;
+      };
+    };
     const screenAngle = (comp: PlantComponent, bearing: number): number => {
       const p = comp.position;
       const q = { x: p.x + Math.cos(bearing), y: p.y + Math.sin(bearing) };

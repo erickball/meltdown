@@ -155,13 +155,15 @@ export function breakMarks3D(plant: PlantState, sim: SimulationState | null, mod
       ? own.filter(p => p !== into && p.color?.kind === 'flowNode' && p.color.nodeId === bs.nodeId) : [];
     const body = (biggest(inner) ?? biggest(own))?.body;
     if (!body) continue;
-    // A pool's water stands on its floor, not on the underside of it
+    // A pool's water is drawn standing on its floor, over the depth above
+    // that, and the crack goes by the water; anything else is where it is
     const water = model.parts.find(p => p.shape === 'surface' && p.componentId === bs.componentId && p.levelRange);
-    const range = water?.shape === 'surface' && water.levelRange ? water.levelRange : body;
+    const range = water?.shape === 'surface' && water.levelRange ? water.levelRange : null;
     const out = { x: Math.cos(d.bearing), y: Math.sin(d.bearing) };
     const r = body.reach(out.x, out.y);
-    const o = d.opening ?? { lo: 0.5, hi: 0.5, wet: 0.5, at: 0.5, nodeHeight: 1 };
-    const z = (h: number) => range.bottom + (h / o.nodeHeight) * (range.top - range.bottom);
+    // (With no height to be at, halfway up)
+    const o = d.opening ?? { lo: 0, hi: 0, wet: 0, nodeHeight: 1, nodeBase: (body.bottom + body.top) / 2 };
+    const z = (h: number) => range ? range.bottom + (h / o.nodeHeight) * (range.top - range.bottom) : o.nodeBase + h;
     const x = body.x + out.x * r, y = body.y + out.y * r;
     const below = { x: x + out.x * LANDING_OUT, y: y + out.y * LANDING_OUT };
     // It comes down on the ground, the water standing there, or the floor its component stands on
