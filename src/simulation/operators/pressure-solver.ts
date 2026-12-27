@@ -156,6 +156,7 @@ if (SOLVE_PROFILE) {
   });
 }
 import { exchangeLegs } from './exchange-flow';
+import { otsgDutyFlowSlopes } from './otsg-operator';
 import {
   computeConnectionHydraulics,
   computeChokeLimit,
@@ -1193,12 +1194,43 @@ export class PressureSolver {
       return theta[i] * hDonor + (1 - theta[i]) * water;
     };
 
+    // HEAT THAT FOLLOWS THE FLOW. q (below) carries every node's heat source
+    // from the last step at that step's flows, which is right for a source the
+    // flow does not move. Some are nearly proportional to it: a once-through
+    // boiler takes 0.7 MJ out of every kilogram of helium that passes. With
+    // that left to q, a solve that raises the flow expects no more cooling
+    // than before, overshoots the pressure, and corrects the other way next
+    // step - after a tube rupture the Xe-100's shell flow alternated between
+    // 34 and 137 kg/s, period 2, on every step above ~40 ms, and the step
+    // size sat where that used up the tolerance.
+    //
+    // So each kilogram is billed for the heat it brings with it: the slope of
+    // the source with this connection's flow (J per kg of from->to flow), in
+    // the row of the node whose source it is. q is measured against the same
+    // transport model, so with the flows unchanged nothing is counted twice.
+    const sourceSlope = new Map<string, [number, number]>();
+    if (useEnergy && !corrector && this.config.flowSourceSlopes !== false) {
+      const add = (nodeId: string, conn: FlowConnection, slope: number): void => {
+        const s = sourceSlope.get(conn.id) ?? [0, 0];
+        s[conn.fromNodeId === nodeId ? 0 : 1] += slope;
+        sourceSlope.set(conn.id, s);
+      };
+      otsgDutyFlowSlopes(state, add);
+    }
+    // (Wall convection grows with the flow as well, and is NOT in here. Tried
+    // 2026-12-27: in a core holding steam in its helium the lagged part of the
+    // arrivals' energy and the lagged heat pull opposite ways, and billing
+    // only the heat in the step set the whole loop swinging +-65 kg/s.)
+    const NO_SLOPE: [number, number] = [0, 0];
+    const slopeOf = (conn?: FlowConnection): [number, number] => (conn && sourceSlope.get(conn.id)) ?? NO_SLOPE;
+
     // Fixed flow contributions from connections that don't participate in
     // the solve (closed valves / held check valves, whose flows decay to
     // zero) - folded into the RHS with the same donor-enthalpy weighting as
     // live connections.
     const fixedFlows: Array<{
       flow: number; hDonor: number; donorIsFrom: boolean; iFrom: number; iTo: number; gas: FlowGas;
+      conn?: FlowConnection;
     }> = [];
     // Corrector mode: each participating connection's PREDICTOR flow, whose
     // transport the probe state already banked. Subtracted from the closure
@@ -1291,7 +1323,7 @@ export class PressureSolver {
           const hDonor = useEnergy ? this.blendedDonorEnthalpy(h.upstreamNode, h.drawComp) : 0;
           const donorIsFrom = h.upstreamNode === fromNode;
           const gas = flowGas(conn, h);
-          fixedFlows.push({ flow: mNew, hDonor, donorIsFrom, iFrom, iTo, gas });
+          fixedFlows.push({ flow: mNew, hDonor, donorIsFrom, iFrom, iTo, gas, conn });
           if (corrector) banked.push({ flow: w1, hDonor, donorIsFrom, iFrom, iTo, gas });
         }
         continue;
@@ -1474,19 +1506,20 @@ export class PressureSolver {
     if (useEnergy && lastEnergyRates && !corrector) {
       const transport = new Float64Array(n);
       const addTransport = (
-        flow: number, hDonor: number, donorIsFrom: boolean, iFrom: number, iTo: number, gas: FlowGas
+        flow: number, hDonor: number, donorIsFrom: boolean, iFrom: number, iTo: number, gas: FlowGas,
+        [slopeFrom, slopeTo]: [number, number]
       ): void => {
         // Signed flow: positive = from->to. The donor side loses fluid at
         // the donor enthalpy; the receiving side gains at hArrive.
         if (iFrom >= 0) {
-          transport[iFrom] -= flow * (donorIsFrom ? hDonor : hArrive(iFrom, hDonor, gas));
+          transport[iFrom] -= flow * ((donorIsFrom ? hDonor : hArrive(iFrom, hDonor, gas)) - slopeFrom);
         }
         if (iTo >= 0) {
-          transport[iTo] += flow * (donorIsFrom ? hArrive(iTo, hDonor, gas) : hDonor);
+          transport[iTo] += flow * ((donorIsFrom ? hArrive(iTo, hDonor, gas) : hDonor) + slopeTo);
         }
       };
-      for (const f of fixedFlows) addTransport(f.flow, f.hDonor, f.donorIsFrom, f.iFrom, f.iTo, f.gas);
-      for (const e of entries) addTransport(e.m0, e.hDonor, e.donorIsFrom, e.iFrom, e.iTo, e.gas);
+      for (const f of fixedFlows) addTransport(f.flow, f.hDonor, f.donorIsFrom, f.iFrom, f.iTo, f.gas, slopeOf(f.conn));
+      for (const e of entries) addTransport(e.m0, e.hDonor, e.donorIsFrom, e.iFrom, e.iTo, e.gas, slopeOf(e.conn));
       for (let i = 0; i < n; i++) {
         const last = lastEnergyRates.get(nodeList[i].id);
         q[i] = last !== undefined ? last.dEnergy - transport[i] : 0;
@@ -1534,11 +1567,16 @@ export class PressureSolver {
         : isDonor ? donorWeight(i, hFlow, g)
         : arrivalWeight(i, g) + (useEnergy ? (hArrive(i, hFlow, g) - hNode[i]) * beta[i] * c[i] * dt : 0);
     const weightsOf = (f: {
-      hDonor: number; donorIsFrom: boolean; iFrom: number; iTo: number; gas: FlowGas;
-    }): [number, number] => [
-      rowWeight(f.iFrom, f.hDonor, f.gas, f.donorIsFrom),
-      rowWeight(f.iTo, f.hDonor, f.gas, !f.donorIsFrom),
-    ];
+      hDonor: number; donorIsFrom: boolean; iFrom: number; iTo: number; gas: FlowGas; conn?: FlowConnection;
+    }): [number, number] => {
+      const [slopeFrom, slopeTo] = slopeOf(f.conn);
+      return [
+        rowWeight(f.iFrom, f.hDonor, f.gas, f.donorIsFrom)
+          - (slopeFrom === 0 || f.iFrom < 0 ? 0 : slopeFrom * beta[f.iFrom] * c[f.iFrom] * dt),
+        rowWeight(f.iTo, f.hDonor, f.gas, !f.donorIsFrom)
+          + (slopeTo === 0 || f.iTo < 0 ? 0 : slopeTo * beta[f.iTo] * c[f.iTo] * dt),
+      ];
+    };
     // Off-diagonal pattern for the sparse factorization, over EVERY entry
     // rather than only the ones currently carrying a flow response. A capped
     // or seated connection contributes no conductance this pass, and the
@@ -1870,58 +1908,63 @@ export class PressureSolver {
     // momentum says so.
     let anySeated = false;
     let anyCapped = false;
-    for (const e of entries) {
-      if (!e.h.checkValve || e.capped || e.seated) continue;
-      const w = flowOf(e);
-      if (w < 0) {
-        // WHY THE SOLVED FLOW ALONE CANNOT DECIDE THE DISC. The driving
-        // pressure the disc actually responds to is dP_nf - the port
-        // pressures, gravity and the pump's shutoff head, less the spring
-        // preload the component already carries. When that is ADVERSE the
-        // predictor has already taken the reverse branch, and a reversed
-        // solved flow is the end-of-step balance agreeing: the valve seats
-        // and passes exactly zero.
-        //
-        // When it is FORWARD, a reversed solved flow is arithmetic, not
-        // physics. A short liquid line's conductance dwarfs its nodes'
-        // compliances (D/c = 146 on the Xe-100 feed train), so the solve has
-        // to null essentially all of a predictor that ran the full head
-        // across bare pipe, and the returned flow is mStar + D·δP - two
-        // numbers agreeing to a fraction of a percent. Any linearization
-        // error in δP flips its sign. Measured: a dead-headed feedwater
-        // heater at 271 bar against a 115 bar valve body (156 bar forward,
-        // cracking 0.1 bar) predicted mStar = +3945 kg/s and the solve
-        // returned -107 kg/s. Seating on that is self-confirming - zero flow
-        // preserves the head - so the valve stayed shut for 140 consecutive
-        // ticks while the trapped heater heated on to 289 bar, then
-        // equalized in ONE step: 253 kg/s and 317 bar in the valve body,
-        // which burst it.
-        //
-        // So a forward-headed disc stays OPEN, and the flow it carries is
-        // the one physical quantity the cancellation cannot corrupt: the
-        // flow that equalizes the two nodes over this step. Moving w·dt
-        // kilograms lowers the source by w/c_from Pa and raises the receiver
-        // by w/c_to, so equalization is at w = dP_nf/(1/c_from + 1/c_to) -
-        // the same limit the two-node solve tends to when D >> c, built from
-        // the compliances the solver already has. It is a bound, applied
-        // exactly like the choked-flow cap above (fix the flow, re-solve
-        // once), and it only ever reduces a flow the solve already wanted:
-        // min(mStar, w_eq). A boundary node absorbs without limit, so its
-        // 1/c term is zero; with both ends boundaries there is nothing to
-        // equalize and the predictor stands.
-        const dPnf = e.h.dP_pressure + e.h.dP_gravity + e.h.pumpShutoff - e.h.crackingPressure;
-        if (dPnf > 0 && e.mPredicted > 0) {
-          const invC = (e.iFrom >= 0 ? 1 / c[e.iFrom] : 0) + (e.iTo >= 0 ? 1 / c[e.iTo] : 0);
-          e.capped = true;
-          e.cappedFlow = invC > 0 ? Math.min(e.mPredicted, dPnf / invC) : e.mPredicted;
-          anyCapped = true;
-        } else {
-          e.seated = true;
-          e.cappedFlow = 0;
-          anySeated = true;
+    const seatCheckValves = (): boolean => {
+      let changed = false;
+      for (const e of entries) {
+        if (!e.h.checkValve || e.capped || e.seated) continue;
+        const w = flowOf(e);
+        if (w < 0) {
+          // WHY THE SOLVED FLOW ALONE CANNOT DECIDE THE DISC. The driving
+          // pressure the disc actually responds to is dP_nf - the port
+          // pressures, gravity and the pump's shutoff head, less the spring
+          // preload the component already carries. When that is ADVERSE the
+          // predictor has already taken the reverse branch, and a reversed
+          // solved flow is the end-of-step balance agreeing: the valve seats
+          // and passes exactly zero.
+          //
+          // When it is FORWARD, a reversed solved flow is arithmetic, not
+          // physics. A short liquid line's conductance dwarfs its nodes'
+          // compliances (D/c = 146 on the Xe-100 feed train), so the solve has
+          // to null essentially all of a predictor that ran the full head
+          // across bare pipe, and the returned flow is mStar + D·δP - two
+          // numbers agreeing to a fraction of a percent. Any linearization
+          // error in δP flips its sign. Measured: a dead-headed feedwater
+          // heater at 271 bar against a 115 bar valve body (156 bar forward,
+          // cracking 0.1 bar) predicted mStar = +3945 kg/s and the solve
+          // returned -107 kg/s. Seating on that is self-confirming - zero flow
+          // preserves the head - so the valve stayed shut for 140 consecutive
+          // ticks while the trapped heater heated on to 289 bar, then
+          // equalized in ONE step: 253 kg/s and 317 bar in the valve body,
+          // which burst it.
+          //
+          // So a forward-headed disc stays OPEN, and the flow it carries is
+          // the one physical quantity the cancellation cannot corrupt: the
+          // flow that equalizes the two nodes over this step. Moving w·dt
+          // kilograms lowers the source by w/c_from Pa and raises the receiver
+          // by w/c_to, so equalization is at w = dP_nf/(1/c_from + 1/c_to) -
+          // the same limit the two-node solve tends to when D >> c, built from
+          // the compliances the solver already has. It is a bound, applied
+          // exactly like the choked-flow cap above (fix the flow, re-solve
+          // once), and it only ever reduces a flow the solve already wanted:
+          // min(mStar, w_eq). A boundary node absorbs without limit, so its
+          // 1/c term is zero; with both ends boundaries there is nothing to
+          // equalize and the predictor stands.
+          const dPnf = e.h.dP_pressure + e.h.dP_gravity + e.h.pumpShutoff - e.h.crackingPressure;
+          if (dPnf > 0 && e.mPredicted > 0) {
+            const invC = (e.iFrom >= 0 ? 1 / c[e.iFrom] : 0) + (e.iTo >= 0 ? 1 / c[e.iTo] : 0);
+            e.capped = true;
+            e.cappedFlow = invC > 0 ? Math.min(e.mPredicted, dPnf / invC) : e.mPredicted;
+            anyCapped = changed = true;
+          } else {
+            e.seated = true;
+            e.cappedFlow = 0;
+            anySeated = changed = true;
+          }
         }
       }
-    }
+      return changed;
+    };
+    seatCheckValves();
 
     // The seating pass runs BEFORE the choke caps, and the network is
     // re-solved here once a valve seats: a cap decided against flows the
@@ -1988,19 +2031,20 @@ export class PressureSolver {
       if (!useEnergy) for (let i = 0; i < n; i++) hB[i] = this.referenceEnthalpy(nodeList[i]);
       const arriving = (i: number, hDon: number, gas: FlowGas): number => useEnergy ? hArrive(i, hDon, gas) : hB[i];
       const add = (
-        flow: number, hDon: number, donorIsFrom: boolean, iFrom: number, iTo: number, gas: FlowGas
+        flow: number, hDon: number, donorIsFrom: boolean, iFrom: number, iTo: number, gas: FlowGas,
+        [slopeFrom, slopeTo]: [number, number]
       ): void => {
         if (iFrom >= 0) {
           dMdt![iFrom] -= flow;
-          dUdt![iFrom] -= flow * (donorIsFrom ? hDon : arriving(iFrom, hDon, gas));
+          dUdt![iFrom] -= flow * ((donorIsFrom ? hDon : arriving(iFrom, hDon, gas)) - slopeFrom);
         }
         if (iTo >= 0) {
           dMdt![iTo] += flow;
-          dUdt![iTo] += flow * (donorIsFrom ? arriving(iTo, hDon, gas) : hDon);
+          dUdt![iTo] += flow * ((donorIsFrom ? arriving(iTo, hDon, gas) : hDon) + slopeTo);
         }
       };
-      for (const f of fixedFlows) add(f.flow, f.hDonor, f.donorIsFrom, f.iFrom, f.iTo, f.gas);
-      for (const e of entries) add(flowOf(e), e.hDonor, e.donorIsFrom, e.iFrom, e.iTo, e.gas);
+      for (const f of fixedFlows) add(f.flow, f.hDonor, f.donorIsFrom, f.iFrom, f.iTo, f.gas, slopeOf(f.conn));
+      for (const e of entries) add(flowOf(e), e.hDonor, e.donorIsFrom, e.iFrom, e.iTo, e.gas, slopeOf(e.conn));
       for (let i = 0; i < n; i++) dUdt[i] += q[i];
     }
 
@@ -2161,6 +2205,15 @@ export class PressureSolver {
         dP = solveNetwork();
       }
     }
+
+    // The solves since the seating pass can have turned a check valve's flow
+    // round: a heater that the first solve let 8 kg/s into turns out, on the
+    // stiffer row, to push back. Left as solved, the reverse flow is one the
+    // step will not make (FlowDynamicsConstraintOperator stops it at the
+    // disc), and the nodes on either side are mispredicted by all it carries
+    // on every step the valve stays shut. A valve seated here stays seated, so
+    // this ends.
+    while (seatCheckValves()) dP = solveNetwork();
 
     // Apply end-of-step flows and refresh per-connection display state.
     for (const e of entries) {

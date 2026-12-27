@@ -2001,6 +2001,11 @@ export interface PressureSolverConfig {
    *  (its tangent over-extrapolates across the dome). Pure water/steam
    *  nodes are unchanged. */
   implicitArrivalEnergy?: boolean;
+  /** Bill each kilogram of flow for the heat its passing makes a node give up
+   *  (a once-through boiler's shell-side duty, nearly proportional to the gas
+   *  flow) instead of leaving that heat at the last step's flows. Off, the
+   *  solve over-corrects and the shell flow alternates from step to step. */
+  flowSourceSlopes?: boolean;
   /** Re-price connections whose SOLVED flow reversed against the
    *  start-of-step direction from their real donor, and re-solve (up to a
    *  few passes). Without it the closure bills a reversing flow at the
@@ -2030,6 +2035,7 @@ export const DEFAULT_PRESSURE_SOLVER_CONFIG: PressureSolverConfig = {
   outerResolve: false,
   eosSecantCompliance: true,
   implicitArrivalEnergy: true,
+  flowSourceSlopes: true,
   donorRepick: true,
 };
 
