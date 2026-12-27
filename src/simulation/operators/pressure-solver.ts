@@ -75,6 +75,7 @@ import {
   saturatedVaporDensity,
   saturatedLiquidEnergy,
   saturatedVaporEnergy,
+  saturationTemperature,
   latentHeat,
   iceCv,
   liquidCv,
@@ -156,22 +157,56 @@ if (SOLVE_PROFILE) {
   });
 }
 import { exchangeLegs } from './exchange-flow';
-import { otsgDutyFlowSlopes, otsgStepResponse, type TubeLine } from './otsg-operator';
+import { otsgDutyFlowSlopes } from './otsg-operator';
+import { convectionFlowSlopes, expandTurbines } from './rate-operators';
 import {
   computeConnectionHydraulics,
   computeChokeLimit,
   ConnectionHydraulics,
   DrawComposition,
   ChokeLimit,
-  CLOSED_FLOW_DECAY_TAU, governorPositionFor, drawGasMassFraction, drawAtEnd, zoneDrawEnthalpy,
+  CLOSED_FLOW_DECAY_TAU, governorPositionFor, drawGasMassFraction, drawAtEnd, zoneDrawEnthalpy, zoneWaterShare, zoneWaterEnthalpy,
   nodeWaterSpecificEnergy, zoneSteamFraction, connectionInertiaLength } from './connection-hydraulics';
 
 /** The gas share of a flow: NCG mass fraction, moles per kg of that gas, and
  *  the gas's molar heat capacity at constant volume (J/mol-K). */
-interface FlowGas { y: number; molPerKg: number; cv: number }
+interface FlowGas { y: number; molPerKg: number; cv: number;
+  /** Specific enthalpy of the water in the flow (J/kg), where gas shares it;
+   *  unset for a flow that is all water, whose own enthalpy it is. */
+  hWater?: number }
+
+/** Specific enthalpy (J/kg) of the water in a draw off `node`: each zone's
+ *  water at that zone's price, as the transport books it. */
+function drawnWaterEnthalpy(node: FlowNode, comp: DrawComposition): number | undefined {
+  let water = 0, flux = 0;
+  const zone = (z: 'liquid' | 'mixture' | 'vapor', w: number): void => {
+    if (!(w > 0)) return;
+    const share = w * zoneWaterShare(node, z);
+    if (!(share > 0)) return;
+    water += share;
+    flux += share * zoneWaterEnthalpy(node, z, comp);
+  };
+  zone('liquid', comp.wLiquid);
+  zone('mixture', comp.wMixture);
+  zone('vapor', comp.wVapor);
+  return water > 0 ? flux / water : undefined;
+}
+
+/** Specific enthalpy (J/kg) of saturated steam at the pressure of the steam in
+ *  a node of dry steam; NaN above the critical pressure, where there is none. */
+function drySteamLimit(node: FlowNode): number {
+  const f = node.fluid;
+  const pGas = f.ncg ? ncgTotalMoles(f.ncg) * R_GAS * f.temperature / node.volume : 0;
+  const pSteam = f.pressure - pGas;
+  if (!(pSteam > 0) || pSteam >= P_CRITICAL) return NaN;
+  const T = saturationTemperature(pSteam);
+  return saturatedVaporEnergy(T) + pSteam / saturatedVaporDensity(T);
+}
 
 /** Lowest temperature of the liquid-vapour saturation table (the triple point). */
 const T_TRIPLE = 273.16;
+/** Critical pressure of water (Pa): above it there is no saturated steam. */
+const P_CRITICAL = 22.064e6;
 
 /**
  * Tangent pressure response of a saturated (liquid + vapour, with or without
@@ -1086,7 +1121,8 @@ export class PressureSolver {
       const y = conn.implicitAdvection
         ? gasMass / (gasMass + up.fluid.mass)
         : drawGasMassFraction(up, h.drawComp);
-      return { y, molPerKg: ncgTotalMoles(ncg!) / gasMass, cv: ncgMixtureCv(ncg!, up.fluid.temperature) };
+      return { y, molPerKg: ncgTotalMoles(ncg!) / gasMass, cv: ncgMixtureCv(ncg!, up.fluid.temperature),
+        hWater: drawnWaterEnthalpy(up, h.drawComp) };
     };
 
     // Energy-coupled compliance: beta_i = dP/dU at constant (m, V) and the
@@ -1143,6 +1179,20 @@ export class PressureSolver {
     // It matters where a node is flushed quickly by a stream of another steam
     // content: a steam separator (half a second's worth of flow, 8% steam in
     // and 13% held) swung +-0.2 bar from step to step on the lag alone.
+    //
+    // Nor is it in the way of steam arriving in a node of dry steam: hotter
+    // or cooler, as long as the water in it is no colder than saturated steam
+    // at the node's own steam pressure, the mixture stays dry and its
+    // pressure answers the energy as a gas's does. That arrival is billed in
+    // full, and a colder one down to saturated steam, with the rest lagging as
+    // before (the check-valve body above is that case). This has to go
+    // together with the heat the flow picks up on its way through
+    // (sourceSlope): a core passes on as wall heat about what it receives
+    // short of its outlet enthalpy, so with only one of the two in the step
+    // the closure sees a large imbalance that is not there. After a tube
+    // rupture, with a third of the Xe-100 core's heat capacity in steam,
+    // billing either alone made the steps no longer or shorter, and the wall
+    // heat alone swung the loop by 25 kg/s every step.
     // With implicitArrivalEnergy off, θ = 0 everywhere.
     //
     // Either way q is computed against this SAME transport model, so the
@@ -1157,6 +1207,9 @@ export class PressureSolver {
     // What water can arrive at and be billed in the step: h_f to h_g of a
     // two-phase node, its own bulk enthalpy alone for any other.
     const hSatLiquid = new Float64Array(n), hSatVapor = new Float64Array(n);
+    // A node of dry steam: the enthalpy of saturated steam at its own steam
+    // pressure, NaN for any other
+    const hDryAbove = new Float64Array(n).fill(NaN);
     if (useEnergy) {
       for (let i = 0; i < n; i++) {
         const node = nodeList[i];
@@ -1172,6 +1225,10 @@ export class PressureSolver {
           hSatVapor[i] = saturatedVaporEnergy(T) + Psat / saturatedVaporDensity(T);
         } else {
           hSatLiquid[i] = hSatVapor[i] = hNode[i];
+        }
+        if (arrivalInStep && beta[i] > 0 && node.fluid.phase === 'vapor' && node.fluid.mass > 0
+          && !(node.fluid.iceFraction ?? 0) && !node.otsg) {
+          hDryAbove[i] = drySteamLimit(node);
         }
         if (!isFinite(beta[i]) || !isFinite(hNode[i]) || !(theta[i] >= 0 && theta[i] <= 1)) {
           throw new Error(
@@ -1189,6 +1246,11 @@ export class PressureSolver {
     // water and steam at saturation can bring (a stream that is mostly gas has
     // an enthalpy that says nothing about its water, so by the water's share).
     const hArrive = (i: number, hDonor: number, g: FlowGas): number => {
+      const dry = hDryAbove[i];
+      if (dry === dry) {
+        const hWater = g.hWater ?? hDonor;
+        return hWater >= dry ? hDonor : hDonor + (1 - g.y) * (1 - theta[i]) * (dry - hWater);
+      }
       const saturated = Math.max(hSatLiquid[i], Math.min(hSatVapor[i], hDonor));
       const water = hNode[i] + (1 - g.y) * (saturated - hNode[i]);
       return theta[i] * hDonor + (1 - theta[i]) * water;
@@ -1208,6 +1270,10 @@ export class PressureSolver {
     // the source with this connection's flow (J per kg of from->to flow), in
     // the row of the node whose source it is. q is measured against the same
     // transport model, so with the flows unchanged nothing is counted twice.
+    //
+    // Three sources move with the flow like this: the boiler's duty, the heat
+    // a wall film gives any stream passing it (the core above all), and the
+    // work a turbine stage takes out of each kilogram.
     const sourceSlope = new Map<string, [number, number]>();
     if (useEnergy && !corrector && this.config.flowSourceSlopes !== false) {
       const add = (nodeId: string, conn: FlowConnection, slope: number): void => {
@@ -1216,11 +1282,11 @@ export class PressureSolver {
         sourceSlope.set(conn.id, s);
       };
       otsgDutyFlowSlopes(state, add);
+      convectionFlowSlopes(state, add);
+      for (const machine of expandTurbines(state)) {
+        for (const [nodeId, conn, work] of machine.workSlopes) add(nodeId, conn, -work);
+      }
     }
-    // (Wall convection grows with the flow as well, and is NOT in here. Tried
-    // 2026-12-27: in a core holding steam in its helium the lagged part of the
-    // arrivals' energy and the lagged heat pull opposite ways, and billing
-    // only the heat in the step set the whole loop swinging +-65 kg/s.)
     const NO_SLOPE: [number, number] = [0, 0];
     const slopeOf = (conn?: FlowConnection): [number, number] => (conn && sourceSlope.get(conn.id)) ?? NO_SLOPE;
 
@@ -1257,7 +1323,8 @@ export class PressureSolver {
         const ncg = donor.fluid.ncg;
         const gasMass = ncg ? ncgTotalMass(ncg) : 0;
         const gas: FlowGas = gasMass > 0
-          ? { y: drawGasMassFraction(donor, comp), molPerKg: ncgTotalMoles(ncg!) / gasMass, cv: ncgMixtureCv(ncg!, donor.fluid.temperature) }
+          ? { y: drawGasMassFraction(donor, comp), molPerKg: ncgTotalMoles(ncg!) / gasMass, cv: ncgMixtureCv(ncg!, donor.fluid.temperature),
+            hWater: drawnWaterEnthalpy(donor, comp) }
           : NO_GAS;
         fixedFlows.push({
           flow: leg.fromIsDonor ? leg.massFlow : -leg.massFlow,
@@ -1526,35 +1593,6 @@ export class PressureSolver {
       }
     }
 
-    // BOILER TUBES answer over the step, not with a stiffness: see
-    // otsgStepResponse. With r_j the tube's end pressure per kg/s of line j
-    // and dP0 its change at the present flows w_j, the row is
-    //   δP = dP0 + Σ r_j (ẇ_j - w_j),
-    // divided through by r_s, the largest of them, so that
-    // c = 1/r_s and each line is weighted by r_j/r_s like any other row's.
-    // Nothing in it is a step late, so q and β have no part in it.
-    interface TubeRow { slopes: Map<FlowConnection, number>; perSteam: number; source: number }
-    const tubeRows = new Map<number, TubeRow>();
-    if (useEnergy && !corrector && this.config.otsgStepRows !== false) {
-      for (let i = 0; i < n; i++) {
-        if (!nodeList[i].otsg) continue;
-        const lines: TubeLine[] = [];
-        const add = (f: { iFrom: number; iTo: number; hDonor: number }, w: number, conn?: FlowConnection): void => {
-          if (f.iFrom === i) lines.push({ conn, into: -1, w, h: f.hDonor });
-          if (f.iTo === i) lines.push({ conn, into: 1, w, h: f.hDonor });
-        };
-        for (const f of fixedFlows) add(f, f.flow);
-        for (const e of entries) add(e, e.m0, e.conn);
-        const row = otsgStepResponse(state, nodeList[i].id, nodeList[i], dt, lines);
-        if (!row) continue;
-        let source = row.dP;
-        for (const [conn, slope] of row.slopes) source -= slope * conn.massFlowRate;
-        c[i] = 1 / row.perSteam;
-        beta[i] = 0;
-        tubeRows.set(i, { slopes: row.slopes, perSteam: row.perSteam, source: source / row.perSteam });
-      }
-    }
-
     // Assemble and solve (diag(c) + weighted Laplacian(D)) δP = net predicted
     // inflow. Capped connections contribute as fixed flows with zero
     // conductance. A connection's contribution to its DONOR node's row is
@@ -1599,13 +1637,10 @@ export class PressureSolver {
       hDonor: number; donorIsFrom: boolean; iFrom: number; iTo: number; gas: FlowGas; conn?: FlowConnection;
     }): [number, number] => {
       const [slopeFrom, slopeTo] = slopeOf(f.conn);
-      const tubeFrom = tubeRows.get(f.iFrom), tubeTo = tubeRows.get(f.iTo);
-      const tubeWeight = (row: TubeRow, sign: 1 | -1): number =>
-        f.conn ? sign * (row.slopes.get(f.conn) ?? 0) / row.perSteam : 0;
       return [
-        tubeFrom ? tubeWeight(tubeFrom, -1) : rowWeight(f.iFrom, f.hDonor, f.gas, f.donorIsFrom)
+        rowWeight(f.iFrom, f.hDonor, f.gas, f.donorIsFrom)
           - (slopeFrom === 0 || f.iFrom < 0 ? 0 : slopeFrom * beta[f.iFrom] * c[f.iFrom] * dt),
-        tubeTo ? tubeWeight(tubeTo, 1) : rowWeight(f.iTo, f.hDonor, f.gas, !f.donorIsFrom)
+        rowWeight(f.iTo, f.hDonor, f.gas, !f.donorIsFrom)
           + (slopeTo === 0 || f.iTo < 0 ? 0 : slopeTo * beta[f.iTo] * c[f.iTo] * dt),
       ];
     };
@@ -1650,9 +1685,7 @@ export class PressureSolver {
       for (let i = 0; i < n; i++) {
         M[i * n + i] = c[i];
         b[i] = -room[i];
-        const tube = tubeRows.get(i);
-        if (tube) b[i] += tube.source;
-        else if (useEnergy) b[i] += c[i] * beta[i] * q[i] * dt;
+        if (useEnergy) b[i] += c[i] * beta[i] * q[i] * dt;
       }
       for (const f of fixedFlows) {
         const [wFrom, wTo] = weightsOf(f);
@@ -1911,6 +1944,7 @@ export class PressureSolver {
               y: conn.implicitAdvection ? gasMass / (gasMass + donor.fluid.mass) : drawGasMassFraction(donor, comp),
               molPerKg: ncgTotalMoles(ncg!) / gasMass,
               cv: ncgMixtureCv(ncg!, donor.fluid.temperature),
+              hWater: drawnWaterEnthalpy(donor, comp),
             }
             : NO_GAS;
           e.hDonor = hDonor;
@@ -2086,8 +2120,6 @@ export class PressureSolver {
     const filling = new Map<number, { soft: number; moles: number }>();
     if (!corrector) this.lastSecantNodes.clear();
     for (let i = 0; i < n; i++) {
-      // A boiler tube's row is already its answer over the whole step
-      if (tubeRows.has(i)) continue;
       const node = nodeList[i];
       // The gas CUSHION as this step will leave it. gasCushion prices the
       // pocket at its start-of-step size, and a pocket stiffens

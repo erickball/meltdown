@@ -781,6 +781,21 @@ state the step ends in, mass change included. That is exact for a duty linear
 in the tube's energy, whatever z is, and needs no slope that holds across the
 step: the slope runs from 23 to 260 /s as the boundary crosses a metal zone.
 
+Each zone's metal relaxes over the step as well. With g its boiling
+conductance, C its heat capacity and G the rest of its heat, its mean duty is
+`G + (q0 - G) phi`, `phi = (1 - e^-x)/x`, `x = g dt / C`, and the change the
+whole section makes is shared by g phi. Until this date a zone's starting duty
+was held whole. The zone at the top of the boiling section carries most of the
+duty and relaxes at 8 /s, so above 0.25 s that was an unstable explicit step:
+its metal swung 17 K a step at 0.45 s and the tube 2 bar, with every flow held
+still.
+
+**The state a step ends in is solved in full.** The stages ride the
+partition's tangent, which is trusted to 0.4% of pressure and does not know the
+metal moved. The step's end state used to publish that too and stood up to 0.4
+bar out until the anchor was renewed. It now drops the tangent
+(rk45-solver.ts); the next step needs the same solve and finds it cached.
+
 ## 6. Empty sections — the part the literature does with switches
 
 Classical moving-boundary implementations track section *lengths* and need

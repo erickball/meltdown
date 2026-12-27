@@ -2,21 +2,25 @@
  * The boiler tube's two solves that a 565 C Xe-100 rang on (2026-12-27).
  *
  * Its steam outlet swung 540-585 C with nothing disturbing it, and a third of
- * the solver's steps were rejected, for two reasons:
+ * the solver's steps were rejected, for three reasons:
  *
  *  - the superheat the metal gives the steam section was found by repeated
  *    substitution, on a map too steep to converge (slope -1.9 at the state
  *    below), and whichever round it was stopped on was published;
  *  - a step long enough to take the wall exchange implicitly did it with the
- *    flat default films, 15 MW of superheat short of the rate operator's.
+ *    flat default films, 15 MW of superheat short of the rate operator's;
+ *  - the same step held each metal zone's starting duty whole, which is
+ *    unstable once it is longer than 2 / (the zone's own 8 /s).
  *
  * Usage: npx tsx scripts/test-otsg-stiff-step.ts
  */
 import { evaluateOtsgPartition, marchSteamStreams, superheatOverlaps, isobarAt } from '../src/simulation/otsg';
 import {
   evaluateOtsgSections, stampStiffOtsgTubes, otsgWaterSideDuties, otsgZoneTemps,
-  otsgSteamFilmConductance, otsgLiquidFilmConductance, otsgBoilingFilm,
+  otsgSteamFilmConductance, otsgLiquidFilmConductance, otsgBoilingFilm, completeStiffOtsgTubes,
 } from '../src/simulation/operators/otsg-operator';
+import { createZeroRates } from '../src/simulation/rk45-solver';
+import type { SimulationState } from '../src/simulation/types';
 import { buildSimFromFile, test, assert, assertBetween, report } from './lib/sim-harness';
 
 const plant = buildSimFromFile('src/presets/xe100.json');
@@ -69,6 +73,24 @@ test('a stiff step gives the steam the duty the rate operator does', () => {
     otsgBoilingFilm(node, ev, flows));
   const Q3 = node.otsg!.wallImplicit!.zoneQ3.reduce((a, b) => a + b, 0);
   assertBetween(Q3 / live.Q3, 0.999, 1.001, 'superheat duty of the stiff step over the rate operator\'s');
+});
+
+test('a metal zone out of balance relaxes over a long step without reversing', () => {
+  // Two zones 5 K either side of the temperature at which they boil what they
+  // are given: the total never changes, so each just decays, by e^-(g dt/C).
+  const C = 1e6, g = 8e6, dt = 0.5, G = 2e7, off = 5;
+  const metal = new Map([[ 'hot', off ], [ 'cold', -off ]].map(([id, d]) =>
+    [id as string, { id, mass: 2000, specificHeat: 500, temperature: 630 + (d as number) }]));
+  const zoneQ2 = [G + g * off, G - g * off];
+  const node = { id: 'tube', otsg: { metalNodeIds: ['hot', 'cold'],
+    wallImplicit: { arm: 'pinned', k: 50, q0: 2 * G, zoneQ2, zoneQ3: [0, 0], share: [g, g] } } };
+  const state = { flowNodes: new Map([['tube', node]]), thermalNodes: metal } as unknown as SimulationState;
+  const k0 = createZeroRates();
+  for (const id of metal.keys()) k0.thermalNodes.set(id, { dTemperature: G / C });
+  completeStiffOtsgTubes(state, k0, dt, () => () => 2 * G);
+  const left = off + dt * k0.thermalNodes.get('hot')!.dTemperature;
+  const exact = off * Math.exp(-g * dt / C);
+  assertBetween(left, 0.99 * exact, 1.01 * exact, 'K the hot zone is still out by');
 });
 
 report('OTSG stiff step');

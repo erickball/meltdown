@@ -585,8 +585,9 @@ export interface FlowNode {
       q0: number;
       zoneQ2: number[];
       zoneQ3: number[];
-      /** each zone's share of the stiff section's area (boiling section
-       *  on the pinned arm, superheat section on the free arm) */
+      /** how the zones divide a change of the stiff duty: on the pinned arm
+       *  each zone's boiling conductance (W/K), on the free arm its share of
+       *  the superheat section's area */
       share: number[];
       zoneRate?: number[];
     };
@@ -1997,22 +1998,15 @@ export interface PressureSolverConfig {
    *  flip-flop of the whole loop at dt >= ~50 ms that nothing damps.
    *  On: the share theta = C_gas/C_total of the node's heat capacity is
    *  billed at the donor's enthalpy in the step (a gas's pressure answers
-   *  arriving energy linearly); the water's share keeps the lagged billing
-   *  (its tangent over-extrapolates across the dome). Pure water/steam
-   *  nodes are unchanged. */
+   *  arriving energy linearly); the water's share is billed as far as it
+   *  cannot carry the node across the dome (dry steam into dry steam in full,
+   *  a two-phase node between its own h_f and h_g) and lags beyond that. */
   implicitArrivalEnergy?: boolean;
   /** Bill each kilogram of flow for the heat its passing makes a node give up
-   *  (a once-through boiler's shell-side duty, nearly proportional to the gas
-   *  flow) instead of leaving that heat at the last step's flows. Off, the
+   *  or take up (a once-through boiler's shell-side duty, the heat off a wall
+   *  such as the core's, the work of a turbine stage) instead of leaving that heat at the last step's flows. Off, the
    *  solve over-corrects and the shell flow alternates from step to step. */
   flowSourceSlopes?: boolean;
-  /**
-   * Take a boiler tube's row of the flow solve from the step the tube is about
-   * to take (otsgStepResponse): its wall boils back most of what a steam draw
-   * costs within the step, so its pressure follows the draw instead of
-   * accumulating it. Off, it is priced as a stiffness like any other node.
-   */
-  otsgStepRows?: boolean;
   /** Re-price connections whose SOLVED flow reversed against the
    *  start-of-step direction from their real donor, and re-solve (up to a
    *  few passes). Without it the closure bills a reversing flow at the
@@ -2043,7 +2037,6 @@ export const DEFAULT_PRESSURE_SOLVER_CONFIG: PressureSolverConfig = {
   eosSecantCompliance: true,
   implicitArrivalEnergy: true,
   flowSourceSlopes: true,
-  otsgStepRows: true,
   donorRepick: true,
 };
 
