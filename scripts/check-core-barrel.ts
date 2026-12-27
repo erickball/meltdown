@@ -9,7 +9,8 @@
  * bare barrel (water reactors) is steel between the core coolant and the
  * downcomer.
  */
-import { buildSimFromFile, test, assert, assertBetween, report } from './lib/sim-harness';
+import * as fs from 'fs';
+import { buildSimFromFile, buildSimFromPlantJson, test, assert, assertBetween, report } from './lib/sim-harness';
 import { ConductionRateOperator } from '../src/simulation/operators/rate-operators';
 import { nodeHeatCapacity } from '../src/simulation';
 import { graphiteThermalConductivity, NBG_18 } from '../src/simulation/graphite';
@@ -99,12 +100,36 @@ test('the reflector is two shells with graphite between them', () => {
   assert(!!link?.graphiteConduction, 'the shells must be joined by graphite conduction');
   const bed = s.thermalConnections.find(c => c.id === 'conduction-cb-1-bed-reflector')!;
   assert(bed.toNodeId === 'cb-1-reflector', 'the bed conducts into the inner shell');
+});
 
-  // Inner shell starts between the core gas and the cold side; outer on the cold side
-  const Tcore = s.flowNodes.get('cb-1')!.fluid.temperature;
-  const Tcold = s.flowNodes.get('rv-1')!.fluid.temperature;
-  assert(outer.temperature === Tcold, 'outer shell starts at the inlet gas temperature');
-  assertBetween(inner.temperature, Tcold + 1, Tcore - 1, 'inner shell start temperature (K)');
+test('the solids start where the core says, and otherwise where the coolant puts them', () => {
+  const plant = JSON.parse(fs.readFileSync('src/presets/xe100.json', 'utf-8'));
+  const core = plant.components.find((c: [string, unknown]) => c[0] === 'cb-1')[1];
+  const starts = () => {
+    const s = buildSimFromPlantJson(plant).state;
+    const T = (id: string) => s.thermalNodes.get(id)!.temperature;
+    return {
+      inner: T('cb-1-reflector'), outer: T('cb-1-reflector-outer'), matrix: T('cb-1-clad'),
+      hot: s.flowNodes.get('cb-1')!.fluid.temperature, cold: s.flowNodes.get('rv-1')!.fluid.temperature,
+    };
+  };
+
+  core.reflectorStartTemperature = { inner: 880, outer: 580 };
+  core.matrixStartTemperature = 1100;
+  const given = starts();
+  assert(given.inner === 880 && given.outer === 580, `shells as given, got ${given.inner} and ${given.outer} K`);
+  assert(given.matrix === 1100, `pebble graphite as given, got ${given.matrix} K`);
+
+  core.reflectorStartTemperature = 700;
+  const one = starts();
+  assert(one.inner === 700 && one.outer === 700, 'one number starts both shells');
+
+  delete core.reflectorStartTemperature;
+  delete core.matrixStartTemperature;
+  const derived = starts();
+  assert(derived.outer === derived.cold, 'outer shell starts at the inlet gas temperature');
+  assertBetween(derived.inner, derived.cold + 1, derived.hot - 1, 'inner shell start temperature (K)');
+  assertBetween(derived.matrix, derived.hot - 1, derived.hot + 1, 'pebble graphite at the core gas temperature (K)');
 });
 
 test('a bare barrel is steel between the core coolant and the downcomer', () => {
