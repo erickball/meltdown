@@ -4406,6 +4406,7 @@ function init() {
       if (simControls) simControls.style.display = 'none';
       if (advancedSolverSection) advancedSolverSection.style.display = 'none';
       if (constructionControls) constructionControls.style.display = 'block';
+      openSaveLoadBtn.style.display = '';
       if (editSection) editSection.style.display = 'block';
       // The overnight-cost readout is a money panel: a level with no economy
       // (nothing is bought, the warehouse is the limit) leaves it down.
@@ -4484,6 +4485,8 @@ function init() {
       if (simControls) simControls.style.display = 'block';
       if (advancedSolverSection) advancedSolverSection.style.display = 'block';
       if (constructionControls) constructionControls.style.display = canBuildLive ? 'block' : 'none';
+      // Loading a plant swaps the design, so it goes with the build tools
+      openSaveLoadBtn.style.display = canBuildLive ? '' : 'none';
       if (constructionCostPanel) constructionCostPanel.style.display = 'none';
       if (editSection) editSection.style.display = canBuildLive ? 'block' : 'none';
       // Start from the placement tool: move mode is construction-only (see
