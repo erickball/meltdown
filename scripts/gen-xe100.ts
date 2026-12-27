@@ -98,17 +98,22 @@ const CONDENSATE_FLOW = FEED_FLOW - EXTRACTION_FLOW - EXTRACTION_FLOW_DA;   // 6
 // ten minutes of it filling its boiler and warming its graphite. If a change
 // moves the operating point, the start drifts for a while; read them off again.
 const START = {
-  sgHeliumOut: 514,      // K - helium off the bundles, and the vessel space it fills
-  annulus: 521,          // K - the cold return, warmed a little on its way back
-  coreIn: 528,           // K
-  coreOut: 1015,         // K
-  shellMean: 624,        // K - the shell-side helium, averaged up the bundles
-  pebbles: 1115,         // K
-  kernels: 1135,         // K
-  reflector: { inner: 889, outer: 587 },  // K
-  economizer: 0.725,     // of the tube length, feed end
-  superheater: 0.127,    // of the tube length, steam end
-  feed: 480,             // K - leaving the HP heater
+  sgHeliumOut: 503,      // K - helium off the bundles, and the vessel space it fills
+  annulus: 509,          // K - the cold return, warmed a little on its way back
+  coreIn: 522,           // K
+  coreOut: 994,         // K
+  shellMean: 619,        // K - the shell-side helium, averaged up the bundles
+  pebbles: 1095,         // K
+  kernels: 1114,         // K
+  reflector: { inner: 872, outer: 578 },  // K
+  economizer: 0.724,     // of the tube length, feed end
+  superheater: 0.102,    // of the tube length, steam end
+  // The boiler is filled as if each section were heated evenly along its
+  // length. The settled one takes more heat at the cold end of each, so it
+  // stands a little warmer in the middle; filling between end temperatures
+  // this much higher puts the same heat in it.
+  boilerFill: { feed: 481, steam: 850 },  // K
+  feed: 475,             // K - leaving the HP heater
   condensate: 304,       // K
   condenserPressure: 4450, // Pa - saturation at that
 };
@@ -442,7 +447,7 @@ add('hx-1', {
   // slug ledger and metal temperatures this partition implies - a plant
   // initialized at its design state should simply STAY there instead of
   // boiling through the whole startup transient every session.
-  initialSections: { pressureBar: 165, TFeedK: START.feed, TSteamK: T_STEAM, L1: START.economizer, L3: START.superheater, flowKgs: FEED_FLOW / 2 },
+  initialSections: { pressureBar: 165, TFeedK: START.boilerFill.feed, TSteamK: START.boilerFill.steam, L1: START.economizer, L3: START.superheater, flowKgs: FEED_FLOW / 2 },
   material: 'alloy-800h',
   pressureRating: P_DESIGN_BAR, tubePressureRating: 200, shellPressureRating: P_DESIGN_BAR,
   plenumLength: SG_PLENUM, tubeOD: 0.019,
@@ -478,7 +483,7 @@ function circulator(id: string, label: string, x: number, orientation: string) {
   add(id, {
     type: 'pump', label,
     position: { x, y: 78 }, rotation: 0, elevation: CIRCULATOR_BASE,
-    diameter: 0.9, running: true, speed: 0.94,
+    diameter: 0.9, running: true, speed: 0.93,
     ratedFlow: 40, ratedHead: 2600, orientation, dischargeCheck: true,
     ports: orientation === 'right-left'
       ? ports([[`${id}-inlet`, 0.5, 0, 'in'], [`${id}-outlet`, -0.5, 0, 'out']])
@@ -908,7 +913,7 @@ add('turbine-1', {
   //  - a start only ~10% short of generation (MEASURED at 165 bar) left
   //    ~15 MW of surplus duty that climbed the boiler 30 bar/s, reversed the
   //    feed dP, and lit a draw-starvation spiral.
-  governorValve: 0.256, generatorEfficiency: 0.98,
+  governorValve: 0.258, generatorEfficiency: 0.98,
   extractionPorts: [
     { id: 'extraction-1', pressure: P_EXTRACTION },
     { id: 'extraction-2', pressure: P_EXTRACTION_DA },
@@ -1137,7 +1142,7 @@ add(`fw-pump-${n}`, {
   // starting exactly at it (0.46) left the boiler feedless for the first
   // ~12 s of full primary heat, and the 211-bar spike that built set the
   // governor and the relief cycling hard enough to ring the whole secondary.
-  diameter: 0.3, running: true, speed: 0.679,
+  diameter: 0.3, running: true, speed: 0.678,
   // High rated head + low speed = a STEEP operating curve: delivery varies
   // only ~60% between 165 and 60 bar of back-pressure instead of 2.3x. The
   // flat curve was a flood machine - any pressure sag made the pump
@@ -1200,7 +1205,7 @@ add('val-fwcv-1', {
 const FWH_TUBE_NOZZLE = feedwaterHeater('fwh-1', 'HP Feedwater Heater', 69, 101, {
   tubeCount: 900, tubeRating: 250, shellRating: 40,
   tube: { temperature: START.feed, pressure: 188e5 },
-  shell: { temperature: 485, pressure: 19.8e5, quality: 0.028 },
+  shell: { temperature: 479, pressure: 17.7e5, quality: 0.026 },
 });
 
 // Extraction valve: on the bleed line from the turbine's first stage to the
@@ -1216,7 +1221,7 @@ add('val-bleed-1', {
   // sees the first stage's outlet steam instead.
   material: 'stainless-304',
   position: { x: 74, y: 84 }, rotation: 0, elevation: 2,
-  diameter: 0.16, opening: 0.232,
+  diameter: 0.16, opening: 0.175,
   // The extraction LINE's inventory. This valve is the only node that
   // represents that line, and the factory's lumping pass credits a small
   // node only HALF of each adjacent connection - the other halves go to the
@@ -1258,7 +1263,7 @@ for (const [id, label, x, y, diameter, volume, pressure] of [
 // 200 C drain into the deaerator, where it gives up its heat, and the LP
 // heater's into the condenser.
 for (const [id, label, x, y, opening, temperature, pressure] of [
-  ['val-fwhdr-1', 'HP Heater Drain Valve', 72, 109, 0.081, 485, 19.7e5],
+  ['val-fwhdr-1', 'HP Heater Drain Valve', 72, 109, 0.079, 479, 17.6e5],
   ['val-lphdr-1', 'LP Heater Drain Valve', 95, 93, 0.128, 374, 1.1e5],
 ] as const) {
   add(id, {
