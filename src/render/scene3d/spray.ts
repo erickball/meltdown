@@ -7,11 +7,12 @@
  * they hold the volume that is in the air (flow times the time it takes to
  * fall), they leave the part of the crack that is under water at the
  * discharge's own speed, faster the deeper, and fall under gravity to what is
- * below. A gas comes out as puffs that spread and fade. They move while the
+ * below. In a room they stop at its walls and run down them. A gas comes out as
+ * puffs that spread and fade. They move while the
  * plant's clock does.
  */
 import * as THREE from 'three';
-import type { BreakMark3D } from './break-marks';
+import { roomReach, type BreakMark3D } from './break-marks';
 
 const G = 9.81;
 const DROPS = 700, PUFFS = 60;
@@ -60,7 +61,7 @@ export class BreakSpray {
     const mesh = m.liquid ? this.drops : this.puffs, n = m.liquid ? DROPS : PUFFS;
     // Plant z is up; three's y is
     const out = new THREE.Vector3(m.out.x, 0, -m.out.y), side = new THREE.Vector3(-out.z, 0, out.x);
-    const at = new THREE.Vector3(), v = new THREE.Vector3(), turn = new THREE.Quaternion(), size = new THREE.Vector3(), M = new THREE.Matrix4();
+    const at = new THREE.Vector3(), way = new THREE.Vector3(), v = new THREE.Vector3(), turn = new THREE.Quaternion(), size = new THREE.Vector3(), M = new THREE.Matrix4();
     const lo = m.liquid ? m.foot.z : m.wet, hi = m.liquid ? m.wet : m.top;
     // The water's surface stands in the opening: the flow goes as the root of
     // the depth below it. An opening wholly under water runs even.
@@ -72,20 +73,32 @@ export class BreakSpray {
       const speed = m.speed * (surfaceIn ? 1.5 * Math.sqrt(depth) : 1);
       const flight = m.liquid ? Math.sqrt(2 * Math.max(z0 - m.land, 0.01) / G) : PUFF_S;
       const tau = ((seconds / flight + hash(s + 1)) % 1) * flight;
-      const gone = speed * tau, spread = m.liquid ? JET_SPREAD : PUFF_SPREAD;
-      at.set(m.foot.x, z0, -m.foot.y).addScaledVector(out, CRACK_OFF_WALL + gone * (1 + spread * (hash(s + 3) - 0.5)))
-        .addScaledVector(side, 2 * spread * gone * (hash(s + 2) - 0.5));
+      let gone = speed * tau;
+      const spread = m.liquid ? JET_SPREAD : PUFF_SPREAD;
+      way.copy(out).multiplyScalar(1 + spread * (hash(s + 3) - 0.5)).addScaledVector(side, 2 * spread * (hash(s + 2) - 0.5));
+      at.set(m.foot.x, z0, -m.foot.y).addScaledVector(out, CRACK_OFF_WALL);
+      /** How much of the way to the wall is open to something this big across its middle. */
+      const open = (z: number, margin: number) => m.room ? roomReach(m.room, at.x, -at.z, way.x, -way.z, z, margin) : Infinity;
       const r = Math.cbrt(volume * flight / n * 3 / (4 * Math.PI));
       if (m.liquid) {
+        const w = r / Math.cbrt(STRETCH);
         at.y -= G * tau * tau / 2;
         v.copy(out).multiplyScalar(speed); v.y = -G * tau;
+        // Its nose gets to the wall first; from then on it only falls
+        const nose = w * STRETCH * speed / v.length();
+        if (gone + nose >= open(at.y, 0)) { gone = Math.min(gone, open(at.y, w)); v.set(0, -1, 0); }
         turn.setFromUnitVectors(UP, v.normalize());
-        const w = r / Math.cbrt(STRETCH);
         size.set(w, w * STRETCH, w);
       } else {
+        // A puff is squeezed by a space it does not fit in
+        const free = m.room ? Math.min(open(z0, 0) * way.length(), m.room.top - m.room.bottom) / 2 : Infinity;
+        const w = Math.min(r * (0.6 + tau / flight), free);
+        gone = Math.min(gone, open(z0, w));
+        if (m.room) at.y = Math.min(Math.max(at.y, m.room.bottom + w), m.room.top - w);
         turn.identity();
-        size.setScalar(r * (0.6 + tau / flight));
+        size.setScalar(w);
       }
+      at.addScaledVector(way, gone);
       mesh.setMatrixAt(k, M.compose(at, turn, size));
     }
     mesh.instanceMatrix.needsUpdate = true;

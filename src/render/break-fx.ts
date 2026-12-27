@@ -27,6 +27,9 @@
  * it draws is proportional to the mass flow, so a trickle drips down the wall
  * and a stopped leak shows nothing.
  *
+ * It stays in the space it comes out into (spray-room.ts): what reaches a wall
+ * runs down it to the floor.
+ *
  * A scripted burst (a scenario action, e.g. an earthquake tearing a pool
  * liner) and a pressure burst are the same object here, because they are the
  * same object in the simulation: one BurstState and one break connection.
@@ -37,6 +40,7 @@ import { SimulationState, BurstState } from '../simulation';
 import { drawAtEnd, drawCompositionAt } from '../simulation/operators/connection-hydraulics';
 import { openingAboveLevel } from '../simulation/operators/phase-profile';
 import { breakConnectionId } from '../simulation/operators/burst-operator';
+import type { ScreenRoom } from './spray-room';
 
 /** A component's drawn rectangle on screen. */
 export interface ScreenBox {
@@ -87,6 +91,8 @@ export interface BreakMark {
   /** Whether what is coming out is liquid (a jet) or gas (a plume). */
   liquid: boolean;
   seed: number;
+  /** The space it comes out into; absent in the open. */
+  room?: ScreenRoom;
 }
 
 /** The opening as fractions of the node's height: `lo`..`hi` the crack, `at` where the discharge leaves. */
@@ -191,8 +197,16 @@ export function breakAnchorInFrame(
   return { x: at.x, y: at.y, angle, span, scale: box.scale ?? 1, pxPerMeter: box.pxPerMeter, crack };
 }
 
+/**
+ * How much of a shell's width the tubes in it are taken to fill: a tube that
+ * breaks does so in there, not on the shell.
+ */
+const INNER_WIDTH = 0.5;
+
 /** What a break is passing and where in its node it is: the simulation's own numbers, before any projection. */
 export interface BreakDischarge {
+  /** The node on the other side of the break (undefined until it has its connection). */
+  into: string | undefined;
   /** kg/s crossing the break right now (+ = out of the component). */
   flow: number;
   /** Mean speed of the discharge through the opening, m/s. */
@@ -248,7 +262,7 @@ export function breakDischarge(bs: BurstState, simState: SimulationState): Break
       opening = { lo, hi, wet, at, nodeHeight: H };
     }
   }
-  return { flow, speed, area: conn?.flowArea ?? 0, liquid, bearing: conn?.breakDirection ?? 0, opening };
+  return { into: conn?.toNodeId, flow, speed, area: conn?.flowArea ?? 0, liquid, bearing: conn?.breakDirection ?? 0, opening };
 }
 
 /**
@@ -260,6 +274,10 @@ export function breakDischarge(bs: BurstState, simState: SimulationState): Break
  * north) at the component onto a direction on the caller's screen.
  * `frameFor` hands over the projection of a component the view draws as a
  * solid, which then decides where the crack stands instead of the box.
+ * `roomFor` finds the space a node is, as the caller draws it, for a spray
+ * leaving `at` over `component`; and `withinOwn` says that node is another part
+ * of the same component (a tube bursting into its shell), whose break is then
+ * placed inside it.
  * Returns an empty array when nothing has burst, so the caller can skip the
  * whole layer in the overwhelmingly common case.
  */
@@ -269,7 +287,11 @@ export function collectBreaks(
   boundsFor: (component: PlantComponent) => ScreenBox | null,
   plan: boolean,
   screenAngle: (component: PlantComponent, bearing: number) => number,
-  frameFor?: (component: PlantComponent) => ObliqueFrame | null
+  frameFor?: (component: PlantComponent) => ObliqueFrame | null,
+  rooms?: {
+    roomFor: (nodeId: string, component: PlantComponent, at: { x: number; y: number }) => ScreenRoom | null;
+    withinOwn: (nodeId: string, component: PlantComponent) => boolean;
+  }
 ): BreakMark[] {
   if (!simState || !simState.burstStates || simState.burstStates.size === 0) return [];
   const marks: BreakMark[] = [];
@@ -278,26 +300,31 @@ export function collectBreaks(
     const nodeId = bs.nodeId;
     const component = plantState.components.get(bs.componentId);
     if (!component) continue;
-    const box = boundsFor(component);
-    if (!box || !(box.w > 0) || !(box.h > 0)) continue;
+    const drawn = boundsFor(component);
+    if (!drawn || !(drawn.w > 0) || !(drawn.h > 0)) continue;
 
-    const { flow, speed, liquid, bearing, opening } = breakDischarge(bs, simState);
+    const { into, flow, speed, liquid, bearing, opening } = breakDischarge(bs, simState);
     const band: Band | null = opening
       ? { lo: opening.lo / opening.nodeHeight, hi: opening.hi / opening.nodeHeight, at: opening.at / opening.nodeHeight }
       : null;
     const angle = screenAngle(component, bearing);
     const frame = frameFor?.(component) ?? null;
+    const box = into !== undefined && rooms?.withinOwn(into, component)
+      ? { ...drawn, x: drawn.x + drawn.w * (1 - INNER_WIDTH) / 2, w: drawn.w * INNER_WIDTH }
+      : drawn;
+    const anchor = frame
+      ? breakAnchorInFrame(frame, box, angle, bearing, band, bs.currentBreakFraction)
+      : breakAnchorOn(box, angle, band, plan, bs.currentBreakFraction);
     marks.push({
       nodeId,
       box,
-      anchor: frame
-        ? breakAnchorInFrame(frame, box, angle, bearing, band, bs.currentBreakFraction)
-        : breakAnchorOn(box, angle, band, plan, bs.currentBreakFraction),
+      anchor,
       fraction: bs.currentBreakFraction,
       flow,
       speed,
       liquid,
       seed: bs.breakSizeSeed,
+      room: (into !== undefined && rooms?.roomFor(into, component, anchor)) || undefined,
     });
   }
   return marks;
@@ -385,7 +412,8 @@ const G = 9.81;
  * under gravity, both at the view's own metres-to-pixels. A full-bore jet
  * arcs out from the wall, a trickle runs down it, and a leak that has
  * stopped draws nothing, with no switch anywhere to get out of step with the
- * model. `timeMs` animates it.
+ * model. `timeMs` animates it. In a `room` a drop goes out no further than the
+ * wall, and down no further than the floor.
  */
 export function drawSpray(
   ctx: CanvasRenderingContext2D,
@@ -394,7 +422,8 @@ export function drawSpray(
   speed: number,
   liquid: boolean,
   seed: number,
-  timeMs: number
+  timeMs: number,
+  room?: ScreenRoom
 ): void {
   const q = Math.abs(flow);
   if (!(q > 0)) return;
@@ -408,16 +437,32 @@ export function drawSpray(
   const ppm = a.pxPerMeter;
   ctx.save();
   ctx.globalCompositeOperation = 'source-over';
+  if (room) {
+    ctx.beginPath();
+    for (const loop of room.outline) {
+      loop.forEach((p, i) => i === 0 ? ctx.moveTo(p.x, p.y) : ctx.lineTo(p.x, p.y));
+      ctx.closePath();
+    }
+    ctx.clip();
+  }
   for (let k = 0; k < drops; k++) {
     const s = seed + 50 + k * 5.31;
     const age = ((t / flight) * (0.8 + 0.4 * hash(s)) + hash(s + 1)) % 1;
     const tau = age * flight;
-    const out = speed * tau * ppm;                          // along the jet
+    let out = speed * tau * ppm;                            // along the jet
     const fall = liquid ? 0.5 * G * tau * tau * ppm : 0;    // down the screen
     const spread = (hash(s + 2) - 0.5) * 0.5;
-    const px = a.x + dx * out + nx * out * spread;
-    const py = a.y + dy * out + ny * out * spread + fall;
     const r = r0 * (1 + 1.5 * age);
+    const ux = dx + nx * spread, uy = dy + ny * spread;
+    let floor = Infinity;
+    if (room) {
+      const limits = room.limits(a.x, a.y, ux, uy);
+      out = Math.min(out, Math.max(0, limits.reach - r / Math.hypot(ux, uy)));
+      floor = limits.floor(out) - r;
+    }
+    const px = a.x + ux * out;
+    const along = a.y + uy * out;
+    const py = Math.min(along + fall, Math.max(along, floor));
     const alpha = (1 - age) * (liquid ? 0.55 : 0.35);
     ctx.fillStyle = liquid
       ? `rgba(120, 175, 220, ${alpha.toFixed(3)})`
@@ -441,7 +486,7 @@ export function drawBreaks(
 ): void {
   for (const m of marks) {
     drawCrack(ctx, m.anchor, m.seed);
-    if (m.flow > 0) drawSpray(ctx, m.anchor, m.flow, m.speed, m.liquid, m.seed, timeMs);
+    if (m.flow > 0) drawSpray(ctx, m.anchor, m.flow, m.speed, m.liquid, m.seed, timeMs, m.room);
   }
 }
 
@@ -469,6 +514,8 @@ export interface Discharge {
   /** Mean speed through the path, m/s. */
   speed: number;
   seed: number;
+  /** The space it comes out into; absent in the open. */
+  room?: ScreenRoom;
 }
 
 /** How the calling view places things: a nozzle, a component's middle, its metres-to-pixels. */
@@ -476,6 +523,11 @@ export interface DischargeView {
   portScreen: (component: PlantComponent, portId: string) => { x: number; y: number } | null;
   centreOf: (component: PlantComponent) => { x: number; y: number } | null;
   pxPerMeter: (component: PlantComponent) => number;
+  /**
+   * The space a spray leaving `at`, a nozzle of `component`, comes out into:
+   * the inside of `receiving` where that is what it enters, else node `nodeId`.
+   */
+  roomFor?: (nodeId: string, receiving: PlantComponent | null, component: PlantComponent, at: { x: number; y: number }) => ScreenRoom | null;
 }
 
 function hashString(s: string): number {
@@ -573,6 +625,7 @@ export function collectDischarges(
       flow: q * liquidShare * gasShare,
       speed: up.rho > 0 && conn.flowArea > 0 ? q / (up.rho * conn.flowArea) : 0,
       seed: hashString(conn.id),
+      room: view.roomFor?.(downNode.id, downEnd?.component ?? null, at.component, p) ?? undefined,
     });
   }
   return out;
@@ -580,7 +633,7 @@ export function collectDischarges(
 
 /** Draw every discharge's spray (see collectDischarges). */
 export function drawDischarges(ctx: CanvasRenderingContext2D, discharges: Discharge[], timeMs: number): void {
-  for (const d of discharges) drawSpray(ctx, d.origin, d.flow, d.speed, true, d.seed, timeMs);
+  for (const d of discharges) drawSpray(ctx, d.origin, d.flow, d.speed, true, d.seed, timeMs, d.room);
 }
 
 /** Look a resolved break up by the node that burst. */

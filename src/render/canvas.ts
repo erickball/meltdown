@@ -1,7 +1,7 @@
 import { ViewState, Point, PlantState, PlantComponent, ControllerComponent, SwitchyardComponent, TurbineGeneratorComponent, Connection, Fluid, Port, PipeComponent, waterBodyOf, paintDepthY } from '../types';
 import { SimulationState, getReactorPowerState, getTurbineCondenserState, pebbleSpillFlows, pebbleHeapStates } from '../simulation';
 import { ComponentSpriteCache, LayerCache, quantizedKey, keyAnimates } from './sprite-cache';
-import { renderComponent, getTimeSeed, formatCorePowerLabel, worldToScreen, renderFlowConnectionArrows, renderPressureGauge, renderThermometers, gaugeNodesByComponent, ConnectionScreenEndpoints, renderBurstOverlays, standInInfo, renderBuildingFloor, renderBuildingFrontEdge, projectCircleToEllipse, buildingExtent, flowConnectionIdForPlantConnection, openingArrowEndpoints, getComponentVisualHeight, findPlantConnectionForFlowId } from './components';
+import { renderComponent, getTimeSeed, formatCorePowerLabel, worldToScreen, renderFlowConnectionArrows, renderPressureGauge, renderThermometers, gaugeNodesByComponent, ConnectionScreenEndpoints, renderBurstOverlays, standInInfo, renderBuildingFloor, renderBuildingFrontEdge, projectCircleToEllipse, buildingExtent, buildingWallThicknessM, flowConnectionIdForPlantConnection, openingArrowEndpoints, getComponentVisualHeight, findPlantConnectionForFlowId } from './components';
 import { connectionLabelLines, drawConnectionLabel } from './connection-label';
 import {
   IsometricConfig,
@@ -23,6 +23,8 @@ import { PipeOrientation, oppositeOrientation, PlanRect, PortAnchor, componentFo
 import { Point3, RunVertex, PieceEnds, liftRoute, slopeRoute, ductContinuation, drawPipeRun, runPieces, splitAtDepths, screenMidpoint } from './pipe-run-3d';
 import { connectionDrawElevation, generatorSide } from '../types';
 import { drawFires, collectCladdingFires } from './fire-fx';
+import { nodeSpace, projectedRoom, uprightRoom, pipeRoom, type NodeSpace, type ScreenRoom } from './spray-room';
+import { nodeLiquidLevelFraction } from '../simulation/operators/control-system';
 import { drawBreaks, collectBreaks, breakAnchorLookup, ScreenBox, BreakAnchor, collectDischarges, drawDischarges } from './break-fx';
 import { collectPebbleSpill, drawPebbleSpill, RegionFloor } from './pebble-spill-fx';
 import { buildGhost, drawBuildProgress } from '../game/build-queue';
@@ -1004,7 +1006,51 @@ export class PlantCanvas {
         return b && b.height !== undefined ? { x: b.topCenter.x, y: b.topCenter.y + b.height / 2 } : null;
       },
       pxPerMeter: comp => this.pxPerMeterAt(comp),
+      roomFor: (nodeId, receiving, comp, at) => {
+        // A building is drawn round what is in it, and by the room
+        const space = receiving && receiving.type !== 'building' ? { component: receiving } : nodeSpace(this.plantState, nodeId);
+        return space && this.sprayRoom(space, nodeId, comp, at);
+      },
     }, flowId => findPlantConnectionForFlowId(flowId, this.plantState));
+  }
+
+  /**
+   * A space as this view draws it, for a spray leaving `at` over `source`.
+   * Null where it has no walls on screen: terrain water, and the grid, which
+   * is a plan.
+   */
+  private sprayRoom(space: NodeSpace, nodeId: string, source: PlantComponent, at: Point): ScreenRoom | null {
+    if (this.viewMode !== 'perspective') return null;
+    const { component: c, room } = space;
+    if (waterBodyOf(c as never)) return null;
+    if (c.type === 'pipe') {
+      const run = this.pipeComponentRun(c);
+      return run && pipeRoom(run);
+    }
+    const node = this.simState?.flowNodes.get(nodeId);
+    const level = node ? nodeLiquidLevelFraction(node) : 0;
+    if (c.type === 'building' && room) {
+      const { x, y } = c.position;
+      // (A round shell is drawn with its wall inside its radius, a square one with it outside)
+      const halfW = c.shape === 'cylinder' ? (c.diameter || 40) / 2 - buildingWallThicknessM(c) : (c.width || 40) / 2;
+      const halfD = c.shape === 'cylinder' ? halfW : (c.length || 40) / 2;
+      const around = c.shape === 'cylinder'
+        ? Array.from({ length: 48 }, (_, i) => ({ x: x + halfW * Math.cos(i * Math.PI / 24), y: y + halfW * Math.sin(i * Math.PI / 24) }))
+        : [{ x: x - halfW, y: y - halfD }, { x: x + halfW, y: y - halfD }, { x: x + halfW, y: y + halfD }, { x: x - halfW, y: y + halfD }];
+      const end = source.type === 'pipe' ? source.endPosition : undefined;
+      const from = end ? { x: (source.position.x + end.x) / 2, y: (source.position.y + end.y) / 2 } : source.position;
+      return projectedRoom(around, room.bottom, room.top, room.bottom + level * room.height, from, at.y,
+        (p, elevation) => this.worldToScreenPerspective(p, elevation).pos);
+    }
+    const b = this.getComponentScreenBounds(c);
+    if (!b || !(b.width! > 0) || !(b.height! > 0)) return null;
+    const wallM = c.type === 'reactorVessel' || c.type === 'vessel' ? c.wallThickness : 0;
+    const rv = c.type === 'reactorVessel';
+    return uprightRoom(
+      { x: b.topCenter.x - b.width! / 2, y: b.topCenter.y, w: b.width!, h: b.height! },
+      Math.max(2, wallM * b.width! / this.getComponentSize(c).width),
+      { top: rv || (c.type === 'vessel' && c.hasDome), bottom: rv || (c.type === 'vessel' && c.hasBottom) },
+      level);
   }
 
   private currentBreaks() {
@@ -1029,7 +1075,13 @@ export class PlantCanvas {
       const b = this.viewMode === 'grid' ? this.grid.worldToScreen(q) : this.worldToScreenPerspective(q, elev).pos;
       return Math.atan2(b.y - a.y, b.x - a.x);
     };
-    return collectBreaks(this.plantState, this.simState, boundsFor, this.viewMode === 'grid', screenAngle, frameFor);
+    return collectBreaks(this.plantState, this.simState, boundsFor, this.viewMode === 'grid', screenAngle, frameFor, {
+      roomFor: (nodeId, comp, at) => {
+        const space = nodeSpace(this.plantState, nodeId);
+        return space && this.sprayRoom(space, nodeId, comp, at);
+      },
+      withinOwn: (nodeId, comp) => nodeSpace(this.plantState, nodeId)?.component === comp,
+    });
   }
 
   public getComponentScreenBounds(component: PlantComponent): { topCenter: Point; scale: number; width?: number; height?: number } | null {
