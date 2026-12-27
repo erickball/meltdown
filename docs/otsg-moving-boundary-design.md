@@ -518,7 +518,9 @@ residual is monotone on that state. A pin or factor that does not settle
 throws. What remains: with only the hottest one to three metal zones dry, near
 156-160 bar, the residual is shallow and a scan of neighbouring states still
 finds occasional steps of up to ~0.9 bar (13 in 4,620 solves, against 108 in
-12,131 of up to 3 bar before).
+12,131 of up to 3 bar before). On a plant started at its settled point the
+fold itself (next) is close by: 0.1-0.3 MJ below the operating state, 154 and
+167 bar pack the same inventory.
 
 **Still open.** The general fold (§3a): `reconcileSlug` is still
 evaluated at the walk's TRIAL pressure, and near-critical states can still

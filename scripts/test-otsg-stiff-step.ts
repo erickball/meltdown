@@ -86,6 +86,7 @@ test('a metal zone out of balance relaxes over a long step without reversing', (
     wallImplicit: { arm: 'pinned', k: 50, q0: 2 * G, zoneQ2, zoneQ3: [0, 0], share: [g, g] } } };
   const state = { flowNodes: new Map([['tube', node]]), thermalNodes: metal } as unknown as SimulationState;
   const k0 = createZeroRates();
+  k0.flowNodes.set('tube', { dMass: 0, dEnergy: -2 * G }); // steam carries off what is boiled
   for (const id of metal.keys()) k0.thermalNodes.set(id, { dTemperature: G / C });
   completeStiffOtsgTubes(state, k0, dt, () => () => 2 * G);
   const left = off + dt * k0.thermalNodes.get('hot')!.dTemperature;
