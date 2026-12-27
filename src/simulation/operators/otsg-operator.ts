@@ -520,6 +520,11 @@ export function tubeSinglePhaseFilm(
  *  applies. See the block comment above. */
 export const NU_STILL_TUBE = 3.66;
 
+/** A single-phase section's film: its conductance over the whole bundle's area
+ *  and the still tube's share of it (W/K), and the coefficient itself
+ *  (W/m2-K) where there was a fluid to evaluate one on. */
+export interface SinglePhaseFilm { full: number; still: number; film?: number }
+
 /** Specific heat (J/kg-K) at temperature T on a steam isobar - the slope of
  *  the segment T sits in, the same chord the stream march spends its
  *  conductance against (approachWall). Throws rather than guess: a Prandtl
@@ -566,7 +571,7 @@ function isobarCp(iso: SteamIsobar, T: number, nodeId: string): number {
  */
 export function otsgSteamFilmConductance(
   node: FlowNode, ev: OtsgEval, WSteam: number,
-): { full: number; still: number } {
+): SinglePhaseFilm {
   const cfg = node.otsg!;
   const s3 = ev.sections[2];
   const flat = { full: H_TUBE_STEAM * cfg.heatArea, still: 0 };
@@ -594,8 +599,7 @@ export function otsgSteamFilmConductance(
   const h = tubeSinglePhaseFilm(
     s3.T, rho, cp, waterThermalConductivity(s3.T, rho), G, bore);
   if (!(h.full > 0)) return { full: 0, still: 0 };   // no fluid to have a film
-  cfg.hSteamFilm = h.full;   // for the next step's wall pin, which precedes the eval
-  return { full: h.full * cfg.heatArea, still: h.still * cfg.heatArea };
+  return { full: h.full * cfg.heatArea, still: h.still * cfg.heatArea, film: h.full };
 }
 
 /** The superheat film conductance (W/K) the wall pin should close on: the
@@ -639,7 +643,7 @@ function pinSteamFilmConductance(node: FlowNode): number {
  */
 export function otsgLiquidFilmConductance(
   node: FlowNode, ev: OtsgEval, WLiquid: number,
-): { full: number; still: number } {
+): SinglePhaseFilm {
   const cfg = node.otsg!;
   const s1 = ev.sections[0];
   const flat = { full: H_TUBE_LIQUID * cfg.heatArea, still: 0 };
@@ -663,8 +667,7 @@ export function otsgLiquidFilmConductance(
   const h = tubeSinglePhaseFilm(
     s1.T, rho, liquidSpecificHeat(s1.T), liquidThermalConductivity(s1.T), G, bore);
   if (!(h.full > 0)) return { full: 0, still: 0 };   // no fluid to have a film
-  cfg.hLiquidFilm = h.full;   // for the next step's wall pin, which precedes the eval
-  return { full: h.full * cfg.heatArea, still: h.still * cfg.heatArea };
+  return { full: h.full * cfg.heatArea, still: h.still * cfg.heatArea, film: h.full };
 }
 
 /**
@@ -1563,20 +1566,17 @@ export function stampStiffOtsgTubes(state: SimulationState, dt: number): number 
     const [, s2, s3] = ev.sections;
     if (!(s3.mass > 0)) continue;
     const zoneT = otsgMetalZones(state, node).map(z => z.temperature);
-    // The duty pass with the films the stamp's own q0/zoneQ2/zoneQ3 are then
-    // APPLIED as the step's constant duties - so they have to be the films the
-    // rate operator would have used, or the stiff path hands the metal a
-    // different number than the explicit path would.
-    //
-    // The two single-phase conductances are deliberately NOT passed here, and
-    // that predates this change: otsgSteamFilmConductance and
-    // otsgLiquidFilmConductance cache onto cfg for the next step's wall pin,
-    // and the probe evals below would write a perturbed state's film into that
-    // cache. The three films taken here are pure functions of their arguments,
-    // so there is nothing to pollute.
+    // The duty pass on the SAME films the rate operator uses: the stamp's own
+    // q0/zoneQ2/zoneQ3 are applied as the step's constant duties. This once
+    // left the two single-phase films to otsgWaterSideDuties' flat defaults
+    // (they were kept out because evaluating them wrote the pin's film cache;
+    // they no longer do), so a tube lost 15 of its 37 MW of superheat on
+    // every step long enough to be stamped and got it back on every step that
+    // was not - an Xe-100 at 565 C steam rang on that by 1-2 bar.
     const dutiesOf = (e: OtsgEval, f: OtsgFlows) => otsgWaterSideDuties(
       e, f, zoneT, cfg.heatArea,
-      undefined, undefined,
+      otsgSteamFilmConductance(node, e, f.WSteamOut),
+      otsgLiquidFilmConductance(node, e, f.WFeed),
       otsgBoilingFilm(node, e, f));
     const d = dutiesOf(ev, flows);
     if (s2.mass > 0) {
@@ -1756,10 +1756,12 @@ export class OtsgRateOperator implements RateOperator {
       // film is the forced one composed with the still-tube one, which is what
       // makes the standing contribution fade in as the flow fades out instead
       // of standing beside it.
+      const steamFilm = otsgSteamFilmConductance(node, ev, flows.WSteamOut);
+      const liquidFilm = otsgLiquidFilmConductance(node, ev, flows.WFeed);
+      if (steamFilm.film !== undefined) cfg.hSteamFilm = steamFilm.film;
+      if (liquidFilm.film !== undefined) cfg.hLiquidFilm = liquidFilm.film;
       const { Q1, Q2, Q3, zoneQ, zoneQ2, zoneQ3 } = otsgWaterSideDuties(
-        ev, flows, zoneT, cfg.heatArea,
-        otsgSteamFilmConductance(node, ev, flows.WSteamOut),
-        otsgLiquidFilmConductance(node, ev, flows.WFeed),
+        ev, flows, zoneT, cfg.heatArea, steamFilm, liquidFilm,
         otsgBoilingFilm(node, ev, flows));
       // A tube stamped for this step (stampStiffOtsgTubes) takes its boiling
       // + superheat exchange as the step's constant zone duties instead of
