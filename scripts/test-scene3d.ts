@@ -17,6 +17,7 @@
  * Run: npx tsx scripts/test-scene3d.ts
  */
 import { breakMarks3D } from '../src/render/scene3d/break-marks';
+import { pebbleFlight, pebbleSpill3D } from '../src/render/scene3d/pebble-marks';
 import { applyScriptedBurst } from '../src/simulation/operators/burst-operator';
 import * as fs from 'fs';
 import * as path from 'path';
@@ -777,6 +778,25 @@ for (const shape of ['cylinder', 'rectangle'] as const) {
     check('its pieces meet', cyls.slice(1).every((p, i) => Math.abs(cyls[i].base.z + cyls[i].length - p.base.z) < 1e-9
       && Math.abs((cyls[i].radiusEnd ?? cyls[i].radius) - p.radius) < 1e-9));
     check('the heap comes to a point and the hopper narrows downward', cyls[3].radiusEnd === 0 && cyls[1].radius < cyls[1].radiusEnd!);
+  }
+  {
+    // The chute broken under the vessel: pebbles fall from the hole to the floor of the room it is in, onto a heap there
+    const sim = createSimulationFromPlant(xe);
+    const spill = () => pebbleSpill3D(sim, breakMarks3D(xe, sim, xeModel, () => undefined));
+    const none = spill();
+    check('no pebbles are loose before anything breaks', none.streams.length === 0 && none.heaps.length === 0);
+    const pipe = xe.components.get('pipe-chute-1') as unknown as { position: Vec3; diameter: number; elevation: number; endElevation: number };
+    applyScriptedBurst(sim, 'pipe-chute-1', { area: 0.0314, elevation: 0 });
+    for (const n of sim.thermalNodes.values()) if (n.pebbleBed) for (const h of n.pebbleBed.heaps) for (const s of h.shells) sim.thermalNodes.get(s.matrixNodeId)!.mass = 2000;
+    const { streams: [s], heaps } = spill(), h = heaps[0];
+    const room = breakMarks3D(xe, sim, xeModel, () => undefined)[0].room!;
+    check('they fall from the hole in the chute', !!s && Math.abs(Math.hypot(s.hole.x - pipe.position.x, s.hole.y - pipe.position.y) - pipe.diameter / 2) < 0.1
+      && s.hole.z > Math.min(pipe.elevation, pipe.endElevation) && s.hole.z < Math.max(pipe.elevation, pipe.endElevation), JSON.stringify(s));
+    check('to the floor of the room, in the time a fall takes', !!s && s.floor === room.bottom && s.hole.z - s.floor > 1
+      && Math.abs(pebbleFlight(s) - Math.sqrt(2 * (s.hole.z - s.floor - s.diameter / 2) / 9.81)) < 1e-9 && s.rate * pebbleFlight(s) > 1 && s.rate * pebbleFlight(s) < 2000,
+      s && `${(s.rate * pebbleFlight(s)).toFixed(0)} in the air`);
+    check('onto one heap, standing on that floor under the hole', heaps.length === 1 && h.base.z === room.bottom && h.height > 0.5
+      && Math.hypot(h.base.x - s.hole.x, h.base.y - s.hole.y) < 1e-6, JSON.stringify(h));
   }
   const coil = xeModel.parts.find(p => p.shape === 'cylinder' && p.fill?.kind === 'coil');
   check('Xe-100 steam generator has a helical coil', !!coil);

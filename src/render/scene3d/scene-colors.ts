@@ -267,6 +267,11 @@ function toPartColor(css: string, glow: number): PartColor {
   return { r: c.r / 255, g: c.g / 255, b: c.b / 255, glow };
 }
 
+/** Fuel pebbles at a temperature, K, wherever they are. */
+export function pebbleColor(T: number): PartColor {
+  return toPartColor(getFuelSurfaceColor(T, 'pebbles'), incandescentIntensity(T));
+}
+
 export function partColors(model: Scene3DModel, plantState: PlantState, simState: SimulationState | null): Map<string, PartColor> {
   const out = new Map<string, PartColor>();
   if (simState) tracker.update(simState);

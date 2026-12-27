@@ -51,7 +51,7 @@ import { incandescentColor, incandescentIntensity, hotColor } from './incandesce
 import { evaluateFlammability, FlammabilityStatus, totalMass as ncgTotalMass } from '../simulation/gas-properties';
 import { readoutScale } from './readout-scale';
 import { chuteUnderBed, chuteVolume } from '../pebble-chute';
-import { bedApexAt, bedRadiusAt, bedSurfaceAt, pebbleBedShape, type PebbleBedShape } from './pebble-bed-shape';
+import { bedApexAt, bedRadiusAt, bedSurfaceAt, drawnPebbleDiameter, pebbleBedShape, type PebbleBedShape } from './pebble-bed-shape';
 import { componentWall, hxShellWall, buildingWalls, buildingSpecOf } from '../simulation/wall-sizing';
 import { renderElectricalComponent } from './electrical-components';
 import type { BreakAnchor } from './break-fx';
@@ -2251,19 +2251,8 @@ function renderPebbleBed(
   fillFraction: number = 1,
   pipeHolds = 0,
 ): void {
-  const areaPx = bed.radius * 2 * (bed.apex - bed.hopperBottom) * zoom * zoom;
-  if (!(areaPx > 0)) return;
-  // Floored at a visible size: in here the pebbles are the TEXTURE of a solid
-  // mass whose extent is given by the core, so inflating them costs nothing.
-  // Spilled pebbles are sized the other way (pebble-spill-fx.ts) - out there
-  // the size of the stream and the pile is the information.
-  const minDiameterPx = 5;
-  const maxPebblesDrawn = 1200;
-  const dPx = Math.max(
-    pebbleDiameterWorld * zoom,
-    minDiameterPx,
-    Math.sqrt(areaPx / (maxPebblesDrawn * 0.866))
-  );
+  if (!(zoom > 0)) return;
+  const dPx = drawnPebbleDiameter(bed, pebbleDiameterWorld, zoom) * zoom;
   const r = dPx / 2;
   const rowHeight = dPx * 0.866; // hex close packing
   const coreRadiusPx = bed.radius * zoom;
@@ -2322,39 +2311,56 @@ function renderPebbleBed(
 /**
  * The pebbles standing in a defuel chute, over its run as projected (`pts`,
  * each with the bore's width there), full up to `fill` of its length from its
- * lower end.
+ * lower end. `perBore` is the size they are drawn at in the core
+ * (drawnPebbleDiameter) over the chute's bore.
  */
 export function renderChutePebbles(
   ctx: CanvasRenderingContext2D, pts: ReadonlyArray<{ x: number; y: number; w: number }>, lowerEnd: 'start' | 'end',
-  fill: number, pebblesAcross: number, fuelColor: string,
+  fill: number, perBore: number, fuelColor: string,
 ): void {
   const run = lowerEnd === 'start' ? [...pts] : [...pts].reverse();
   const lengths = run.slice(1).map((p, i) => Math.hypot(p.x - run[i].x, p.y - run[i].y));
   let left = fill * lengths.reduce((a, b) => a + b, 0);
-  ctx.save();
-  ctx.fillStyle = fuelColor;
-  ctx.strokeStyle = '#333';
-  ctx.lineWidth = 1;
   let row = 0;
   for (let i = 0; i < lengths.length && left > 0; i++) {
     const a = run[i], b = run[i + 1], L = lengths[i];
     if (!(L > 0)) continue;
     const ux = (b.x - a.x) / L, uy = (b.y - a.y) / L;
-    // As many across as fit, but none smaller than can be seen
-    const w = (a.w + b.w) / 2, n = Math.max(1, Math.floor(Math.min(pebblesAcross, w / 4))), d = w / n;
-    for (let s = d / 2; s < Math.min(L, left); s += 0.866 * d, row++) {
-      const count = row % 2 && n > 1 ? n - 1 : n;
-      for (let k = 0; k < count; k++) {
-        const across = (k - (count - 1) / 2) * d;
+    const w = (a.w + b.w) / 2, d = perBore * w, r = d / 2, full = Math.min(L, left);
+    ctx.save();
+    // Packed as they are in the core: cut off at the wall, the gaps in shade
+    // to a radius under their surface
+    ctx.beginPath();
+    ctx.moveTo(a.x - uy * a.w / 2, a.y + ux * a.w / 2);
+    ctx.lineTo(b.x - uy * b.w / 2, b.y + ux * b.w / 2);
+    ctx.lineTo(b.x + uy * b.w / 2, b.y - ux * b.w / 2);
+    ctx.lineTo(a.x + uy * a.w / 2, a.y - ux * a.w / 2);
+    ctx.closePath();
+    ctx.clip();
+    ctx.strokeStyle = COLORS.graphite;
+    ctx.lineWidth = Math.max(a.w, b.w);
+    ctx.beginPath();
+    ctx.moveTo(a.x, a.y);
+    const backed = full < L ? Math.max(0, full - r) : L;
+    ctx.lineTo(a.x + ux * backed, a.y + uy * backed);
+    ctx.stroke();
+    ctx.fillStyle = fuelColor;
+    ctx.strokeStyle = '#333';
+    ctx.lineWidth = 1;
+    const m = Math.ceil(w / d / 2 + 0.5);
+    for (let s = r; s < full; s += 0.866 * d, row++) {
+      for (let k = -m; k <= m; k++) {
+        const across = (k + (row % 2) / 2) * d;
+        if (Math.abs(across) > w / 2 + r) continue;
         ctx.beginPath();
-        ctx.arc(a.x + ux * s - uy * across, a.y + uy * s + ux * across, 0.47 * d, 0, Math.PI * 2);
+        ctx.arc(a.x + ux * s - uy * across, a.y + uy * s + ux * across, r * 0.95, 0, Math.PI * 2);
         ctx.fill();
-        if (d > 5) ctx.stroke();
+        ctx.stroke();
       }
     }
+    ctx.restore();
     left -= L;
   }
-  ctx.restore();
 }
 
 function renderValve(ctx: CanvasRenderingContext2D, valve: ValveComponent, view: ViewState, connections?: Connection[]): void {

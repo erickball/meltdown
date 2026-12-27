@@ -109,6 +109,8 @@ import { installSand } from './sand';
 import { BED_ATTR, Immersion, WaterClock, immersion, installImmersion, installPool, installPuddle, installSea } from './water';
 import { installSheeting } from './sheeting';
 import { BreakSpray } from './spray';
+import { PebbleSpillView } from './pebble-spill';
+import type { PebbleSpill3D } from './pebble-marks';
 import { SignBoards } from './sign-boards';
 import { GaugePosts } from './gauge-posts';
 import type { Gauge3D } from './gauges';
@@ -1447,6 +1449,13 @@ export class View3D {
   private readonly puddles = new Map<number, { mesh: THREE.Mesh; lows: number[] }>();
   /** The breaks, by the node that burst. */
   private readonly breaks = new Map<string, BreakSpray>();
+  private readonly pebbles = new PebbleSpillView(h => {
+    const mat = new THREE.MeshStandardMaterial({ roughness: MATERIAL_LOOKS.fuel.roughness, metalness: MATERIAL_LOOKS.fuel.metalness });
+    const spec: Fill3D = { kind: 'pebbles', pitch: h.pitch, diameter: h.diameter };
+    installPartShader(mat, undefined, undefined, { spec, uniforms: fillUniforms({ id: h.id, base: h.base, axis: { x: 0, y: 0, z: 1 } }, spec) });
+    installSunShade(mat, this.sunShade, 'plain');
+    return mat;
+  });
   private readonly waterClock: WaterClock = { uWaterTime: { value: 0 } };
   private insets = { left: 0, top: 0, right: 0, bottom: 0 };
   private lastColors: Map<string, PartColor> | null = null;
@@ -1585,7 +1594,7 @@ export class View3D {
     });
     this.scene.environmentIntensity = SKY_INTENSITY;
     this.scene.fog = new THREE.Fog(SKY_HORIZON, 100, 1000);
-    this.scene.add(this.modelGroup, this.gauges.group);
+    this.scene.add(this.modelGroup, this.gauges.group, this.pebbles.group);
 
     this.controlsIdleState = (this.controls as unknown as { state: number }).state;
 
@@ -1617,6 +1626,7 @@ export class View3D {
       return z;
     };
     this.sunShade = { ...this.sunShade, rooms: roomsOf(model.parts) };
+    this.pebbles.clear();   // their shade goes by the rooms
     this.reach = Math.max(GROUND_MIN_REACH, GROUND_REACH_RADII * this.framingSphere(model).radius);
     // What stands in a pool shares its water's height and colour
     const pools = new Map(model.parts.flatMap((p): Array<[string, Immersion]> => {
@@ -1741,6 +1751,11 @@ export class View3D {
       if (!b) { this.breaks.set(m.id, b = new BreakSpray()); this.scene.add(b.group); }
       b.update(m, this.waterClock.uWaterTime.value);
     }
+  }
+
+  /** Fuel pebbles falling out of the breaks and the heaps they lie in (pebble-marks.ts), once a frame. */
+  setPebbleSpill(spill: PebbleSpill3D): void {
+    this.pebbles.update(spill, this.waterClock.uWaterTime.value);
   }
 
   /** What the controllers' screens say (null: dark); asked for as often as they are written, of those near enough to read. */
@@ -2173,6 +2188,7 @@ export class View3D {
     this.dropKeys();
     this.controls.dispose();
     this.setBreaks([]);
+    this.pebbles.clear();
     this.gauges.dispose();
     this.signs?.dispose();
     this.clearHighlightLines();

@@ -21,6 +21,7 @@ import { cellAt } from '../../simulation/terrain';
 import { buildScene3D, sceneSignature, connectionKey } from './scene-model';
 import { partColors } from './scene-colors';
 import { breakMarks3D } from './break-marks';
+import { pebbleSpill3D } from './pebble-marks';
 import { shaftSpeeds } from './shaft-speed';
 import { gauges3D } from './gauges';
 import { controllerScreens } from './controller-display';
@@ -197,6 +198,7 @@ export class Scene3DController {
     if (standing) view.setPuddles(standing);
     const breaks = breakMarks3D(plant, sim, this.model, p => standing?.get(land!.basinOf[cellAt(land!.spec, p)]));
     view.setBreaks(breaks);
+    view.setPebbleSpill(pebbleSpill3D(sim, breaks));
     // Rotors turn and specks change while the simulation's clock does (a slow run may go several frames between steps)
     if (sim && sim.time !== this.lastSimTime) { this.lastSimTime = sim.time; this.clockMoved = t0; }
     view.animate(sim && t0 - this.clockMoved < CLOCK_STOPPED_MS ? shaftSpeeds(plant, sim) : null);

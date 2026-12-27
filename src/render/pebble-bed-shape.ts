@@ -57,6 +57,20 @@ export function pebbleBedShape(radius: number, height: number, pebbleDiameter: n
   return { radius, chuteRadius, chuteBottom: Math.min(floor, hopperBottom), hopperBottom, hopperTop, shoulder, apex: shoulder + heap };
 }
 
+/** Smallest a pebble is drawn, px, and the most of them drawn across a bed's section. */
+const MIN_DRAWN_PX = 5, MAX_DRAWN = 1200;
+
+/**
+ * Diameter (m) the 2.5D view draws a bed's pebbles at, with `pxPerMeter` at
+ * the bed: life size, unless that is too small to see or would take too many
+ * of them. The pebbles in its chute, falling out of a break and lying in a
+ * heap are the same ones, and are drawn at this size too.
+ */
+export function drawnPebbleDiameter(s: PebbleBedShape, pebbleDiameter: number, pxPerMeter: number): number {
+  const area = 2 * s.radius * (s.apex - s.hopperBottom);
+  return Math.max(pebbleDiameter, MIN_DRAWN_PX / pxPerMeter, Math.sqrt(area / (MAX_DRAWN * 0.866)));
+}
+
 /** Inside radius of the space the pebbles stand in at height z (0 below the chute). */
 export function bedRadiusAt(s: PebbleBedShape, z: number): number {
   if (z >= s.hopperTop) return s.radius;

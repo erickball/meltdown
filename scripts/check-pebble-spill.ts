@@ -32,8 +32,9 @@ import {
   beverlooMassFlow, heapGeometry, pebbleSpillFlows, pebbleHeapStates,
 } from '../src/simulation/operators/pebble-spill';
 import {
-  pebbleMass, fallingColumnSection, drawnPebbleDiameter, pebbleRimColor,
+  pebbleMass, fallingColumnSection, collectPebbleSpill, pebbleRimColor,
 } from '../src/render/pebble-spill-fx';
+import { drawnPebbleDiameter, pebbleBedShape } from '../src/render/pebble-bed-shape';
 import { getFuelColor } from '../src/render/colors';
 import { relocatedFuelFraction } from '../src/simulation/operators/corium';
 import { pieceFraction } from '../src/simulation/operators/rate-operators';
@@ -289,13 +290,17 @@ console.log(`Pebble spill check on ${path.basename(PRESET)}`);
   check(atFloor.fill < 0.2,
     `and strings the pebbles out with gaps instead (${(atFloor.fill * 100).toFixed(0)}% packed)`);
 
-  // The one exaggeration in the drawing: pebbles at 2x, uniformly, so they
-  // still scale with the camera. The cone and the column width stay real.
-  check(Math.abs(drawnPebbleDiameter(f.pebbleDiameter) - 2 * f.pebbleDiameter) < 1e-12,
-    `a pebble is drawn at twice life size (${(drawnPebbleDiameter(f.pebbleDiameter) * 1000).toFixed(0)} mm ` +
-    `for a ${(f.pebbleDiameter * 1000).toFixed(0)} mm pebble)`);
-  check(Math.abs(sec(speed).diameter - f.orificeDiameter) < 1e-12,
-    'and the exaggeration does not touch the column width or the cone');
+  // Spilled pebbles are drawn at the size they are in the core, stream and heap alike
+  const placed = collectPebbleSpill(
+    pebbleSpillFlows(sim.state), pebbleHeapStates(sim.state), () => 900,
+    () => ({ y: 500, x0: 0, x1: 1000, pxPerMeter: 20 }), () => ({ x: 500, y: 300, angle: 0 }), () => 500, () => 0.15);
+  check(placed.streams.length > 0 && placed.streams.every(s => s.drawnDiameter === 0.15)
+    && placed.heapMarks.length > 0 && placed.heapMarks.every(h => Math.abs(h.pebbleDiameterPx - 3) < 1e-12),
+    'the falling pebbles and the heap are drawn at the size the core\'s are');
+  const drawnBed = pebbleBedShape(1.2, 9, f.pebbleDiameter, -2);
+  check(drawnPebbleDiameter(drawnBed, f.pebbleDiameter, 1e4) >= f.pebbleDiameter
+    && Math.abs(drawnPebbleDiameter(drawnBed, f.pebbleDiameter, 10) - 0.5) < 1e-12,
+    'which is never under life size, nor too small to be seen');
 
   // The rim must stay the pebbles' own colour: a fixed dark rim is most of a
   // small cone, which turned a zoomed-out heap into the outline colour
