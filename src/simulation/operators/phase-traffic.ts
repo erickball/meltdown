@@ -5,11 +5,12 @@
  */
 import type { FlowNode, PhaseTraffic, SimulationState } from '../types';
 import { drawAtEnd, zoneWaterShare } from './connection-hydraulics';
+import { dryRodHeat } from './rising-gas';
 import { driftScales, driftSpeed, profileSeparation, nodeVoidProfile } from './phase-profile';
 import { nodeGasVolume } from '../mixture-properties';
 import { averageMolecularWeight, mixtureCv, totalMoles } from '../gas-properties';
 import {
-  saturatedLiquidDensity, saturatedVaporDensity, saturatedLiquidEnergy, saturatedVaporEnergy,
+  saturatedLiquidDensity, saturatedVaporDensity, saturatedLiquidEnergy, saturatedVaporEnergy, latentHeat,
 } from '../water-properties';
 
 type NodeRates = Map<string, { dMass: number; dEnergy: number }>;
@@ -123,6 +124,7 @@ export function updatePhaseTraffic(state: SimulationState, rates: NodeRates | un
   }
 
   updateSwirl(state, dt);
+  const dryHeat = dryRodHeat(state);
 
   for (const [id, node] of state.flowNodes) {
     if (node.fluid.phase !== 'two-phase') { node.phaseTraffic = undefined; node.separation = undefined; continue; }
@@ -130,7 +132,12 @@ export function updatePhaseTraffic(state: SimulationState, rates: NodeRates | un
     if (node.otsg) { node.phaseTraffic = undefined; continue; }
     const n = now.get(id) ?? { ends: [], through: 0, steam: 0 };
     const r = rates?.get(id);
-    const boiling = r ? steamGrowth(node, r.dMass, r.dEnergy) - n.steam : 0;
+    // One temperature for the node means the heat its steam takes up over the
+    // water boils water too. That steam comes off the surface: it raises no
+    // bubbles below it, and is left out here.
+    const overWater = dryHeat.get(id);
+    const offSurface = overWater ? overWater / latentHeat(node.fluid.temperature) : 0;
+    const boiling = r ? steamGrowth(node, r.dMass, r.dEnergy) - n.steam - offSurface : 0;
     const old = node.phaseTraffic;
     let traffic: PhaseTraffic;
     if (!old) {

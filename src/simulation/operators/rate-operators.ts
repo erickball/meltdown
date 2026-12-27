@@ -77,7 +77,7 @@ import {
   drawGasTemperature,
 } from './connection-hydraulics';
 import { exchangeLegs } from './exchange-flow';
-import { nodeVoidProfile } from './phase-profile';
+import { meanVoid, nodeVoidProfile } from './phase-profile';
 import { risingGasFor, risingGasHeat, type RisingGas } from './rising-gas';
 
 // Shared per-connection hydraulics now live in connection-hydraulics.ts (one
@@ -3634,21 +3634,26 @@ export function effectiveSurfaceAreas(
   if (phase === 'liquid') return { liquidArea: conn.surfaceArea, vaporArea: 0 };
   if (phase === 'vapor') return { liquidArea: 0, vaporArea: conn.surfaceArea };
 
-  // Rods in sections are wet to the top of the FROTH: the bubbles swell the
-  // water up over them, and rods standing in froth are held at boiling as
-  // surely as rods in clear water. It is also the surface a hole in the wall
-  // spills at. Bundles in one piece still go by the still-water level.
-  let liquidLevel: number;
-  if (conn.risingGas) {
-    liquidLevel = nodeVoidProfile(flowNode).level;
-  } else {
-    const quality = flowNode.fluid.quality ?? 0;
-    const liquidMass = flowNode.fluid.mass * (1 - quality);
-    const liquidVolume = liquidMass / Water.saturatedLiquidDensity(flowNode.fluid.temperature);
-    liquidLevel = calculateLiquidLevelWithObstructions(flowNode, liquidVolume);
-  }
-
   const tubeBottom = conn.tubeBottomElevation;
+
+  // Rods in sections stand in the FROTH: bubbles swell the water up over them.
+  // At each height the water touches the share of the rods it fills of the
+  // room there, and steam has the rest. Rods near boiling do not notice (the
+  // share touched carries their heat a degree or two hotter). Rods too hot to
+  // wet do: they give thin froth less than clear water, by the 1 - void that
+  // is usual on the critical heat flux and on film boiling at low flow
+  // (Griffith; RELAP5). So water blown high up a hot rack does not touch
+  // more rod for being spread thinner. Bundles in one piece still go by the
+  // still-water level.
+  if (conn.risingGas) {
+    const wet = 1 - meanVoid(nodeVoidProfile(flowNode), tubeBottom, tubeBottom + conn.tubeHeight);
+    return { liquidArea: conn.surfaceArea * wet, vaporArea: conn.surfaceArea * (1 - wet) };
+  }
+  const quality = flowNode.fluid.quality ?? 0;
+  const liquidMass = flowNode.fluid.mass * (1 - quality);
+  const liquidVolume = liquidMass / Water.saturatedLiquidDensity(flowNode.fluid.temperature);
+  const liquidLevel = calculateLiquidLevelWithObstructions(flowNode, liquidVolume);
+
   let submergedFraction: number;
   if (liquidLevel <= tubeBottom) {
     submergedFraction = 0;

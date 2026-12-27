@@ -184,6 +184,15 @@ function integrals(p: VoidProfile, z: number, out: { I: number; J: number }): vo
   out.J = p.J[i] + p.I[i] * s + 0.5 * p.a0[i] * s * s + slope * s * s * s / 6;
 }
 
+/** Mean void between two heights inside the node. */
+export function meanVoid(p: VoidProfile, lo: number, hi: number): number {
+  const out = { I: 0, J: 0 };
+  integrals(p, hi, out);
+  const top = out.I;
+  integrals(p, lo, out);
+  return Math.max(0, Math.min(1, (top - out.I) / (hi - lo)));
+}
+
 /**
  * A void profile as a nozzle meets it: waves and slosh move the surface by
  * +-`t`, so the void at a height is the profile's mean over that much of it.

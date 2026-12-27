@@ -23,11 +23,19 @@ together by `createFlowNodeFromComponent` / the pool block in
   (pellet interior r/4k + gas gap + half the clad wall). Read them through
   `rackSections()`; the panel, the hazard and the save file use the hottest.
 - **One ConvectionConnection per section** to the pool water, with that
-  section's bottom elevation and height. `effectiveSurfaceAreas` splits its
-  surface into wet and dry at the top of the FROTH (`nodeVoidProfile`): bubbles
-  swell a boiling pool to nearly twice the height of its water, and rods
-  standing in froth are held at boiling. A hole in the wall spills at the same
-  surface.
+  section's bottom elevation and height. The rods stand in the FROTH
+  (`nodeVoidProfile`): bubbles swell a boiling pool to nearly twice the height
+  of its water. At each height `effectiveSurfaceAreas` gives the water the share
+  of the rods it fills of the room there, and steam the rest. That is enough to
+  hold rods near boiling at boiling, all the way up the froth; rods too hot to
+  wet give thin froth little. Until 2026-12-27 everything under the froth's top
+  counted as standing in clear water. When the froth reached a hot section,
+  film boiling over all of it (~300 MW) blew the froth up to the next one, and
+  an unfed level 1 quenched its whole rack in 50 s at 3 bar.
+- **Heat the exposed rods give the steam raises no bubbles.** The pool is one
+  temperature, so that heat boils water too, but off the surface. It is left out
+  of `PhaseTraffic.boiling` (`dryRodHeat`), which sets how far the froth swells
+  and how much steam comes up through the rack.
 - **The sections that are out of it are cooled by what comes up through them**
   (`operators/rising-gas.ts`, `ConvectionConnection.risingGas`). While water or
   froth is in the rack that is the steam the covered sections boil off, which
@@ -114,6 +122,28 @@ The crack's valve component is placed at the crack's own depth
 Ports: a vent on the rim (N), a drain at the bottom (S), and make-up nozzles
 on both sides. Connection elevations are heights above the pool FLOOR, as
 for any node.
+
+## Late in an unfed level 1: the froth meets hot rods
+
+Measured 2026-12-27 on level 1 with nobody at it. When the top section's
+cladding catches fire (~14,900 s) the froth lifts onto section 3 and part of the
+rack is cooled: 10 t boil off in about two minutes at up to 1.24 bar, three
+sections go back to boiling, and the top one drops from 1870 to 1070 K. It
+reheats and burns from 17,500 s.
+
+- **Rates.** Sections over ~600 K lose 5-7 K/s in froth that is about 85%
+  steam, some 80 W/m2K, which is what reflood tests give for dispersed flow.
+- **Not the step size or the sections.** A 50 ms step cap gives the same
+  numbers from the same state, and 24 sections give the same event (1.22 bar).
+- **What lifts the froth is not right yet.** The hydrogen of the fire dilutes
+  the steam over the pool, the one-temperature node cools to stay saturated at
+  its steam's share of the pressure, and what that evaporates is counted as
+  bubbles. It really comes off the surface: bubbles need the whole pressure.
+  Taking it and the reaction's own steam out of `PhaseTraffic.boiling` was tried
+  and gives the right boiling rate (heat into the water / h_fg) up to the fire,
+  but the froth still reaches section 3 once the fire is burning, 100-250 s
+  later and at a higher peak (1.5-1.8 bar). Not merged. Whether a real pool
+  would do this at that point is open.
 
 ## Drawing
 
