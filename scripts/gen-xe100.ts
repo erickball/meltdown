@@ -1911,13 +1911,15 @@ const depressurizedCooldown = {
 // at the Beverloo rate - ~8 kg/s, the whole core in an hour and a half -
 // onto that room's floor, where the hot pebbles pile up in air
 // (PebbleSpillRateOperator). Station blackout as in the DLOFC.
+// It comes early, as the tube rupture below does.
+const CHUTE_BREAK = 40; // s
 const chuteBreak = {
-  description: 'Defuel chute break at t=400 s: the pipe the pebbles leave the core by ' +
+  description: 'Defuel chute break at t=40 s: the pipe the pebbles leave the core by ' +
     'breaks in the room below the reactor, with station blackout; the rods drop. Helium blows down through the 0.2 m ' +
     'opening and the pebble bed drains out through it onto that room\'s floor, ' +
     'where the spilled pebbles heat up under their own decay heat and burn in the air.',
   events: [{
-    time: SETTLE,
+    time: CHUTE_BREAK,
     message: 'Defuel chute broken below the RPV with station blackout, rods dropped, steam generator isolated',
     actions: [
       ...stationBlackout.events[0].actions,

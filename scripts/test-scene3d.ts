@@ -17,6 +17,7 @@
  * Run: npx tsx scripts/test-scene3d.ts
  */
 import { breakMarks3D } from '../src/render/scene3d/break-marks';
+import { drainedPipes, pebbleLevels } from '../src/render/scene3d/pebble-levels';
 import { pebbleFlight, pebbleSpill3D } from '../src/render/scene3d/pebble-marks';
 import { applyScriptedBurst } from '../src/simulation/operators/burst-operator';
 import * as fs from 'fs';
@@ -778,6 +779,37 @@ for (const shape of ['cylinder', 'rectangle'] as const) {
     check('its pieces meet', cyls.slice(1).every((p, i) => Math.abs(cyls[i].base.z + cyls[i].length - p.base.z) < 1e-9
       && Math.abs((cyls[i].radiusEnd ?? cyls[i].radius) - p.radius) < 1e-9));
     check('the heap comes to a point and the hopper narrows downward', cyls[3].radiusEnd === 0 && cyls[1].radius < cyls[1].radiusEnd!);
+  }
+  {
+    // Draining, the bed goes down as one body, holding what is left of it, and the pipe under it empties last
+    const core = [...xe.components.values()].find(c => c.type === 'coreBarrel') as unknown as { id: string; bedFillFraction?: number };
+    const levels = (fill: number) => { core.bedFillFraction = fill; return pebbleLevels(xeModel, xe); };
+    const volume = (m: ReturnType<typeof levels>) => [...m.values()].reduce((v, p) => {
+      const a = p.radius, b = p.radiusEnd ?? p.radius;
+      return v + Math.PI * p.length * (a * a + a * b + b * b) / 3;
+    }, 0);
+    const full = levels(1);
+    check('a full bed stands as it is built', full.size === 5 && [...full].every(([id, s]) => {
+      const p = xeModel.parts.find(q => q.id === id)!;
+      return p.shape === 'cylinder' && Math.abs(p.length - s.length) < 1e-9 && Math.abs(p.base.z - s.base.z) < 1e-9 && Math.abs(p.radius - s.radius) < 1e-9;
+    }));
+    const wrong: string[] = [];
+    let top = Infinity;
+    for (let i = 99; i >= 0; i--) {
+      const m = levels(i / 100), share = volume(m) / volume(full);
+      const apex = Math.max(...[...m].filter(([, p]) => p.length > 0).map(([id, p]) => p.base.z + Math.max(0, p.length * (xeModel.parts.find(q => q.id === id) as CylinderPart).axis.z)));
+      const run = ['fuel-chute', 'fuel-hopper', 'fuel', 'fuel-heap'].map(n => m.get(`${core.id}:${n}`)!).filter(p => p.length > 0);
+      if (Math.abs(share - i / 100) > 0.005) wrong.push(`${i}%: holds ${(share * 100).toFixed(1)}%`);
+      if (i > 0 && !(apex < top)) wrong.push(`${i}%: surface did not go down`);
+      if (run.some((p, k) => k > 0 && (Math.abs(run[k - 1].base.z + run[k - 1].length - p.base.z) > 1e-9 || Math.abs(run[k - 1].radiusEnd! - p.radius) > 1e-9))) wrong.push(`${i}%: pieces apart`);
+      top = apex;
+    }
+    check('draining, it holds what is left and its surface goes down', wrong.length === 0, wrong.slice(0, 5).join('; '));
+    levels(0.5);
+    const half = drainedPipes(xeModel, xe).size;
+    levels(0.005);
+    check('the pipe under it is full until the core is empty', half === 0 && drainedPipes(xeModel, xe).get('pipe-chute-1') !== undefined);
+    core.bedFillFraction = undefined;
   }
   {
     // The chute broken under the vessel: pebbles fall from the hole to the floor of the room it is in, onto a heap there

@@ -10,6 +10,7 @@
  * axes every component `position` uses), z up. The renderer does the change
  * of axes to its own convention; nothing upstream of it should.
  */
+import type { PebbleBedShape } from '../pebble-bed-shape';
 import type { TerrainSpec } from '../../terrain-types';
 import type { TerrainModel } from '../../simulation/terrain';
 
@@ -350,8 +351,22 @@ export interface Sign3D {
   shows?: { controllerId: string; screen: 0 | 1 | 2 };
 }
 
+/** A pebble core's bed and the pipes it drains through, as built: pebble-levels.ts lowers them as they empty. */
+export interface PebbleBed3D {
+  coreId: string;
+  shape: PebbleBedShape;
+  /** What the shape's heights are measured from, on the bed's axis. */
+  bottom: Vec3;
+  /** Pebbles in a pipe under the bed on its axis, m3: the last to leave. */
+  below: number;
+  /** Its defuel pipes: the parts drawn as the pebbles in each, from its lower end up. */
+  pipes: Array<{ pipeId: string; nodeId: string; volume: number; legs: Array<{ partId: string; baseIsLower: boolean }> }>;
+}
+
 export interface Scene3DModel {
   parts: Part3D[];
+  /** Pebble cores' beds. */
+  beds?: PebbleBed3D[];
   signs?: Sign3D[];
   ground: Ground3D;
   /** Axis-aligned box around every part (not the ground): what the camera frames on entry. */

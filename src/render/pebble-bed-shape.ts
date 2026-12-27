@@ -116,6 +116,36 @@ export function chutePipeFillAt(s: PebbleBedShape, fill: number, below: number):
   return Math.min(1, fill * (volumeBelow(s, s.apex) + below) / below);
 }
 
+/** A length of the bed: heights and the radius at each. */
+export interface BedPiece { from: number; to: number; radiusFrom: number; radiusTo: number }
+
+/**
+ * The bed with the heap's peak at `apex`, bottom to top: what is left in the
+ * chute, the hopper and the straight side, each up to where the surface meets
+ * the wall, and the heap from there. A piece with nothing in it has no length.
+ */
+export function bedPieces(s: PebbleBedShape, apex: number): { chute: BedPiece; hopper: BedPiece; side: BedPiece; heap: BedPiece } {
+  const slope = (s.apex - s.shoulder) / s.radius;
+  // Where the surface meets the wall: on the side, else on the hopper, else in the chute, else it is a heap on the chute's floor
+  let meets = apex - slope * s.radius;
+  if (meets < s.hopperTop) {
+    const widens = (s.radius - s.chuteRadius) / (s.hopperTop - s.hopperBottom);
+    meets = (apex - slope * (s.chuteRadius - widens * s.hopperBottom)) / (1 + slope * widens);
+    if (!(meets >= s.hopperBottom)) meets = Math.max(s.chuteBottom, apex - slope * s.chuteRadius);
+  }
+  const piece = (from: number, to: number, radiusFrom: number, radiusTo: number): BedPiece => {
+    if (meets >= to) return { from, to, radiusFrom, radiusTo };
+    const top = Math.max(from, meets);
+    return { from, to: top, radiusFrom, radiusTo: radiusFrom + (radiusTo - radiusFrom) * (top - from) / (to - from) };
+  };
+  return {
+    chute: piece(s.chuteBottom, s.hopperBottom, s.chuteRadius, s.chuteRadius),
+    hopper: piece(s.hopperBottom, s.hopperTop, s.chuteRadius, s.radius),
+    side: piece(s.hopperTop, s.shoulder, s.radius, s.radius),
+    heap: { from: meets, to: Math.max(meets, apex), radiusFrom: Math.max(0, (apex - meets) / slope), radiusTo: 0 },
+  };
+}
+
 /** Height of the pebbles' surface at radius r, with the heap's peak at `apex`. */
 export function bedSurfaceAt(s: PebbleBedShape, apex: number, r: number): number {
   return apex - Math.abs(r) * (s.apex - s.shoulder) / s.radius;

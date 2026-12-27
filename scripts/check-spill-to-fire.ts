@@ -10,7 +10,7 @@
  * whose graphite oxidises - with every operator in the plant running at once
  * and the solver choosing its own timesteps? This runs the whole thing.
  *
- * It bursts the chute directly rather than waiting for the preset's t=400 s
+ * It bursts the chute directly rather than waiting for the preset's t=40 s
  * event, because the point is the spill-to-fire path and not the timing.
  */
 

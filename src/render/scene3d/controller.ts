@@ -22,6 +22,7 @@ import { buildScene3D, sceneSignature, connectionKey } from './scene-model';
 import { partColors } from './scene-colors';
 import { breakMarks3D } from './break-marks';
 import { pebbleSpill3D } from './pebble-marks';
+import { pebbleLevels } from './pebble-levels';
 import { shaftSpeeds } from './shaft-speed';
 import { gauges3D } from './gauges';
 import { controllerScreens } from './controller-display';
@@ -192,6 +193,7 @@ export class Scene3DController {
         : conn ? { connectionKey: connectionKey(conn) } : null);
       this.highlightKey = key;
     }
+    view.setShapes(pebbleLevels(this.model, plant));
     view.setColors(partColors(this.model, plant, sim));
     const land = this.model.ground.drainage;
     const standing = land && basinSurfaces(land, sim?.surfaceWater);

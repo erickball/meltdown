@@ -20,6 +20,7 @@
  */
 import type { BuildingComponent, Fluid, HeatExchangerComponent, PhaseLayers, PlantComponent, PlantState, ReactorVesselComponent } from '../../types';
 import type { SimulationState, FlowConnection, FlowNode } from '../../simulation';
+import { drainedPipes } from './pebble-levels';
 import { getFluidColor, getFuelColor, getFuelSurfaceColor, getNcgVisualization, getTwoPhaseColors, rgbToString, COLORS, RGB } from '../colors';
 import { hotRunBody, incandescentIntensity, parseColor } from '../incandescence';
 import { poolRackColor, getLiquidFraction, calculateNcgFraction, STEAM_COLOR, STEAM_VISIBILITY_THRESHOLD } from '../components';
@@ -277,9 +278,14 @@ export function partColors(model: Scene3DModel, plantState: PlantState, simState
   if (simState) tracker.update(simState);
   const flows = simState ? flowById(simState) : null;
 
+  const drained = drainedPipes(model, plantState);
+
   for (const part of model.parts) {
-    const src = part.color;
+    let src = part.color;
     if (!src) continue;
+    // A defuel pipe is the colour of its pebbles while it is full of them, then of what takes their place
+    const gas = part.shape === 'tube' && src.kind === 'fuel' ? drained.get(part.componentId!) : undefined;
+    if (gas !== undefined) src = { kind: 'flowNode', nodeId: gas };
     const comp = part.componentId ? plantState.components.get(part.componentId) : undefined;
 
     if (src.kind === 'flowNode') {

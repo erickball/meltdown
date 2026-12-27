@@ -111,6 +111,7 @@ import { installSheeting } from './sheeting';
 import { BreakSpray } from './spray';
 import { PebbleSpillView } from './pebble-spill';
 import type { PebbleSpill3D } from './pebble-marks';
+import type { CylinderShape } from './pebble-levels';
 import { SignBoards } from './sign-boards';
 import { GaugePosts } from './gauge-posts';
 import type { Gauge3D } from './gauges';
@@ -1005,6 +1006,8 @@ interface PartRecord {
   bundle?: BundleUniforms;
   /** On a pool's water: what it tells the parts that stand in it. */
   wet?: Immersion;
+  /** The size it is drawn at now, where that is not as the model has it (setShapes). */
+  shape?: CylinderShape;
   /** A rotor's speed as shown now (fraction of rated). */
   shownSpeed?: number;
 }
@@ -1751,6 +1754,26 @@ export class View3D {
       if (!b) { this.breaks.set(m.id, b = new BreakSpray()); this.scene.add(b.group); }
       b.update(m, this.waterClock.uWaterTime.value);
     }
+  }
+
+  /** Cylinders that stand otherwise than the model has them, as they do now (pebble-levels.ts), once a frame. */
+  setShapes(shapes: Map<string, CylinderShape>): void {
+    let outlined = false;
+    for (const [id, now] of shapes) {
+      const rec = this.parts.get(id);
+      if (rec?.part.shape !== 'cylinder' || rec.level || rec.cut) throw new Error(`View3D: part ${id} is no plain cylinder to reshape`);
+      const was = rec.shape ?? rec.part;
+      if (was.length === now.length && was.radius === now.radius && (was.radiusEnd ?? was.radius) === (now.radiusEnd ?? now.radius)
+        && was.base.x === now.base.x && was.base.y === now.base.y && was.base.z === now.base.z) continue;
+      rec.shape = now;
+      const mesh = rec.meshes[0];
+      mesh.geometry.dispose();
+      // (nothing left of it: a shape with no faces, for the picker and the outline too)
+      mesh.geometry = now.length > 0 ? cylinderGeometry({ ...rec.part, ...now }).geometry
+        : new THREE.BufferGeometry().setAttribute('position', new THREE.Float32BufferAttribute([], 3));
+      outlined ||= this.highlighted.has(id);
+    }
+    if (outlined) this.rebuildHighlightLines();
   }
 
   /** Fuel pebbles falling out of the breaks and the heaps they lie in (pebble-marks.ts), once a frame. */
