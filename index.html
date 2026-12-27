@@ -23,6 +23,10 @@
           <button id="mode-simulation" class="mode-btn" title="Run the plant. Returning from Construction resumes where you left off; any components you edited (re)initialize from their edited settings instead. You can keep building while it runs: placing, deleting, connecting and editing all rebuild the simulation in place, at the same simulated time, and the rewind history is kept across every rebuild.">▶️ Simulation</button>
         </div>
 
+        <!-- Save/Load: shown in both modes, except where a career level locks
+             the design while it runs (main.ts hides it with the build tools). -->
+        <button id="open-save-load-btn" class="mode-btn" style="margin-top: 8px;">💾 Save / Load</button>
+
         <!-- What this plant is called and what is scripted to happen to it
              (PlantState.scenario). Collapsed by default, like the advanced
              solver settings: a plant with no scenario has nothing to say
@@ -123,6 +127,69 @@
           </div>
         </div>
 
+        <hr />
+        <h3>View</h3>
+        <div style="font-size: 11px; color: #888; margin: 4px 0;">Scroll to zoom</div>
+        <div class="view-mode-controls">
+          <button id="view-mode-grid" class="view-mode-btn"
+                  title="Top-down tile grid, like a factory-building game: components snap to 1 m tiles and sit on foundation pads, connection points face neighbouring tiles, and pipes run along the grid. In Connect mode, press on a connection point and drag (or click, then click) to lay a pipe; Esc or right-click abandons it. Click a pipe run to see it (click again to edit it while building).">⊞ 2D</button>
+          <button id="view-mode-perspective" class="view-mode-btn active"
+                  title="2.5D perspective view of the site, with camera angle and elevation.">2.5D</button>
+          <button id="view-mode-3d" class="view-mode-btn"
+                  title="True 3D view of the plant, for looking only: you cannot place, move or connect anything here - switch to 2D or 2.5D to edit. Left-drag orbits, right-drag pans, the scroll wheel zooms toward the cursor, and the arrow keys pan (hold them). Click a component or pipe run to select it. Live fluid colours show while the plant runs. Loads on first use and needs WebGL.">3D</button>
+        </div>
+        <div id="grid-view-hint" style="display: none; font-size: 11px; color: #888; margin: 4px 0; max-width: 250px;">
+          Components snap to tiles. Connect: drag from a connection point to lay pipe along the grid; release (or click) on another point to finish. Esc cancels.
+        </div>
+        <div id="view3d-hint" style="display: none; font-size: 11px; color: #888; margin: 4px 0; max-width: 220px;"
+             title="The 3D view is for looking only. Switch to 2D or 2.5D to build or edit.">
+          View only. Left-drag orbits, right-drag pans, scroll zooms, arrow keys pan. Click to select.
+        </div>
+        <div id="view3d-cutaway-control" class="slider-control" style="display: none; margin: 8px 0; max-width: 220px;"
+             title="Buildings, vessels, tanks, heat-exchanger shells and turbine casings are drawn with a wedge cut out of them so you can see inside. This sets how wide the wedge is: 0 closes every shell, 180 removes the whole near half. The wedge always faces you and turns as you orbit, and nested shells (containment, reactor vessel, core barrel) are each cut, so you see all the way in. A turbine opens along its shaft, to show the rotor. Pipes and ducts open along their whole length, by 25 degrees less, and the colour inside is the fluid in them. Liquid inside shows as a translucent surface at its level.">
+          <label for="view3d-cutaway" style="font-size: 11px;">Cutaway: <span id="view3d-cutaway-value">110</span>°</label>
+          <input type="range" id="view3d-cutaway" min="0" max="180" step="10" value="110" style="width: 100%;" />
+        </div>
+        <div id="view3d-shading-control" style="display: none; margin: 8px 0; max-width: 220px; font-size: 11px;"
+             title="Darkens corners, and the places where parts stand on or close to each other, which makes shapes and distances easier to read. It is only a drawing effect. Turn it off if the 3D view runs slowly on your graphics hardware.">
+          <label for="view3d-shading"><input type="checkbox" id="view3d-shading" checked /> Contact shading</label>
+        </div>
+        <div id="view3d-readouts-control" style="display: none; margin: 8px 0; max-width: 220px; font-size: 11px;">
+          <label style="display: block; margin: 3px 0; cursor: pointer;"
+                 title="An arrow on every line that is carrying 1 kg/s or more, pointing the way it flows, with the mass flow. Bigger arrows carry more. A pulsing ring marks a line running faster than good practice, or choked.">
+            <input type="checkbox" id="view3d-flow-arrows" /> Flow arrows</label>
+          <label style="display: block; margin: 3px 0; cursor: pointer;"
+                 title="A gauge standing on every component that holds fluid: its pressure (bar) on the dial, and its temperature under it. The red band on the dial starts at the component's design pressure. The number is the fluid's temperature; its colour says how near the component's own metal is to losing its strength, from blue (cold) through green, yellow and orange to red (half its cold strength gone: about 590 °C for ordinary steel, 650 °C for stainless, 805 °C for Alloy 800H, 420 °C for fuel cladding). Graphite does not weaken with heat, so a pebble bed turns red at its fuel's limit, 1600 °C. Gauges are part of the scene: walls hide them, and you zoom in to read them.">
+            <input type="checkbox" id="view3d-gauges" /> Pressure and temperature gauges</label>
+          <label style="display: block; margin: 3px 0; cursor: pointer;"
+                 title="The name of each component. Where names would overlap, the larger component's is shown: zoom in to see the others.">
+            <input type="checkbox" id="view3d-labels" /> Component labels</label>
+        </div>
+        <div id="view-angle-control" class="slider-control" style="margin: 8px 0;"
+             title="Camera angle above horizontal: low = looking across the site, high = looking down from above. Ctrl+scroll on the canvas also adjusts this. Does not change magnification - use Zoom for that.">
+          <label for="view-elevation" style="font-size: 11px;">View Angle (ctrl+scroll wheel): <span id="view-elevation-value">30</span>°</label>
+          <input type="range" id="view-elevation" min="10" max="50" value="30" style="width: 100%;" />
+        </div>
+        <div id="view-zoom-control" class="slider-control" style="margin: 8px 0;"
+             title="Magnify the 2.5D view without changing the camera angle. Scroll wheel on the canvas also zooms (Ctrl+scroll changes the view angle instead); the Zoom +/- buttons work too.">
+          <label for="view-zoom" style="font-size: 11px;">Zoom: <span id="view-zoom-value">100</span>%</label>
+          <input type="range" id="view-zoom" min="-70" max="70" value="0" style="width: 100%;" />
+        </div>
+        <button id="zoom-in">Zoom +</button>
+        <button id="zoom-out">Zoom -</button>
+        <button id="reset-view">Reset View</button>
+        <button id="toggle-fullscreen" title="Fill the screen (also keeps the cursor from slipping off the edge while edge-scrolling). Esc or F11 exits.">⛶ Fullscreen</button>
+        <div style="font-size: 11px; color: #888; margin: 6px 0 2px;">Drag or use arrow keys to navigate</div>
+        <label style="display: flex; align-items: center; gap: 6px; margin-top: 8px; font-size: 11px; cursor: pointer;"
+               title="Pan the camera by moving the mouse to the edge of the view, like an RTS. Push all the way to the very edge even where a panel is in the way.">
+          <input type="checkbox" id="edge-pan-toggle" style="cursor: pointer;" />
+          Edge-scroll panning
+        </label>
+        <label style="display: flex; align-items: center; gap: 6px; margin-top: 4px; font-size: 11px; cursor: pointer;"
+               title="Draw the power wiring between each supply and what it feeds (only plants using the electrical power model have any). Live wires are copper-coloured, dead ones grey. Up close each cable is a twisted pair; zoomed out it reads as a dotted line.">
+          <input type="checkbox" id="show-wires-toggle" style="cursor: pointer;" checked />
+          Show power wiring
+        </label>
         <!-- Construction Controls Section -->
         <div class="construction-controls" id="construction-controls">
           <hr />
@@ -205,9 +272,6 @@
           <button id="pipe-rotate-btn" class="mode-btn" style="display: none; margin-top: 6px;"
                   title="Turn the pipe section you are about to drop a quarter turn, between east-west and north-south. The preview shows which way it will lie. Keyboard: R. A section only meets a neighbour end to end, so the rotation decides which of the four tiles around it a piece can join.">Rotate section (R)</button>
         </div>
-        <!-- Save/Load Section -->
-        <hr />
-        <button id="open-save-load-btn" class="mode-btn">💾 Save / Load</button>
         </div>
 
         <!-- Edit tools. Connect works while the plant runs (new pipes start at
@@ -223,69 +287,7 @@
           <div id="connection-status">Select first component...</div>
         </div>
         </div>
-        <hr />
-        <h3>View</h3>
-        <div style="font-size: 11px; color: #888; margin: 4px 0;">Scroll to zoom</div>
-        <div class="view-mode-controls">
-          <button id="view-mode-grid" class="view-mode-btn"
-                  title="Top-down tile grid, like a factory-building game: components snap to 1 m tiles and sit on foundation pads, connection points face neighbouring tiles, and pipes run along the grid. In Connect mode, press on a connection point and drag (or click, then click) to lay a pipe; Esc or right-click abandons it. Click a pipe run to see it (click again to edit it while building).">⊞ 2D</button>
-          <button id="view-mode-perspective" class="view-mode-btn active"
-                  title="2.5D perspective view of the site, with camera angle and elevation.">2.5D</button>
-          <button id="view-mode-3d" class="view-mode-btn"
-                  title="True 3D view of the plant, for looking only: you cannot place, move or connect anything here - switch to 2D or 2.5D to edit. Left-drag orbits, right-drag pans, the scroll wheel zooms toward the cursor, and the arrow keys pan (hold them). Click a component or pipe run to select it. Live fluid colours show while the plant runs. Loads on first use and needs WebGL.">3D</button>
-        </div>
-        <div id="grid-view-hint" style="display: none; font-size: 11px; color: #888; margin: 4px 0; max-width: 250px;">
-          Components snap to tiles. Connect: drag from a connection point to lay pipe along the grid; release (or click) on another point to finish. Esc cancels.
-        </div>
-        <div id="view3d-hint" style="display: none; font-size: 11px; color: #888; margin: 4px 0; max-width: 220px;"
-             title="The 3D view is for looking only. Switch to 2D or 2.5D to build or edit.">
-          View only. Left-drag orbits, right-drag pans, scroll zooms, arrow keys pan. Click to select.
-        </div>
-        <div id="view3d-cutaway-control" class="slider-control" style="display: none; margin: 8px 0; max-width: 220px;"
-             title="Buildings, vessels, tanks, heat-exchanger shells and turbine casings are drawn with a wedge cut out of them so you can see inside. This sets how wide the wedge is: 0 closes every shell, 180 removes the whole near half. The wedge always faces you and turns as you orbit, and nested shells (containment, reactor vessel, core barrel) are each cut, so you see all the way in. A turbine opens along its shaft, to show the rotor. Pipes and ducts open along their whole length, by 25 degrees less, and the colour inside is the fluid in them. Liquid inside shows as a translucent surface at its level.">
-          <label for="view3d-cutaway" style="font-size: 11px;">Cutaway: <span id="view3d-cutaway-value">110</span>°</label>
-          <input type="range" id="view3d-cutaway" min="0" max="180" step="10" value="110" style="width: 100%;" />
-        </div>
-        <div id="view3d-shading-control" style="display: none; margin: 8px 0; max-width: 220px; font-size: 11px;"
-             title="Darkens corners, and the places where parts stand on or close to each other, which makes shapes and distances easier to read. It is only a drawing effect. Turn it off if the 3D view runs slowly on your graphics hardware.">
-          <label for="view3d-shading"><input type="checkbox" id="view3d-shading" checked /> Contact shading</label>
-        </div>
-        <div id="view3d-readouts-control" style="display: none; margin: 8px 0; max-width: 220px; font-size: 11px;">
-          <label style="display: block; margin: 3px 0; cursor: pointer;"
-                 title="An arrow on every line that is carrying 1 kg/s or more, pointing the way it flows, with the mass flow. Bigger arrows carry more. A pulsing ring marks a line running faster than good practice, or choked.">
-            <input type="checkbox" id="view3d-flow-arrows" /> Flow arrows</label>
-          <label style="display: block; margin: 3px 0; cursor: pointer;"
-                 title="A gauge standing on every component that holds fluid: its pressure (bar) on the dial, and its temperature under it. The red band on the dial starts at the component's design pressure. The number is the fluid's temperature; its colour says how near the component's own metal is to losing its strength, from blue (cold) through green, yellow and orange to red (half its cold strength gone: about 590 °C for ordinary steel, 650 °C for stainless, 805 °C for Alloy 800H, 420 °C for fuel cladding). Graphite does not weaken with heat, so a pebble bed turns red at its fuel's limit, 1600 °C. Gauges are part of the scene: walls hide them, and you zoom in to read them.">
-            <input type="checkbox" id="view3d-gauges" /> Pressure and temperature gauges</label>
-          <label style="display: block; margin: 3px 0; cursor: pointer;"
-                 title="The name of each component. Where names would overlap, the larger component's is shown: zoom in to see the others.">
-            <input type="checkbox" id="view3d-labels" /> Component labels</label>
-        </div>
-        <div id="view-angle-control" class="slider-control" style="margin: 8px 0;"
-             title="Camera angle above horizontal: low = looking across the site, high = looking down from above. Ctrl+scroll on the canvas also adjusts this. Does not change magnification - use Zoom for that.">
-          <label for="view-elevation" style="font-size: 11px;">View Angle (ctrl+scroll wheel): <span id="view-elevation-value">30</span>°</label>
-          <input type="range" id="view-elevation" min="10" max="50" value="30" style="width: 100%;" />
-        </div>
-        <div id="view-zoom-control" class="slider-control" style="margin: 8px 0;"
-             title="Magnify the 2.5D view without changing the camera angle. Scroll wheel on the canvas also zooms (Ctrl+scroll changes the view angle instead); the Zoom +/- buttons work too.">
-          <label for="view-zoom" style="font-size: 11px;">Zoom: <span id="view-zoom-value">100</span>%</label>
-          <input type="range" id="view-zoom" min="-70" max="70" value="0" style="width: 100%;" />
-        </div>
-        <button id="zoom-in">Zoom +</button>
-        <button id="zoom-out">Zoom -</button>
-        <button id="reset-view">Reset View</button>
-        <button id="toggle-fullscreen" title="Fill the screen (also keeps the cursor from slipping off the edge while edge-scrolling). Esc or F11 exits.">⛶ Fullscreen</button>
-        <div style="font-size: 11px; color: #888; margin: 6px 0 2px;">Drag or use arrow keys to navigate</div>
-        <label style="display: flex; align-items: center; gap: 6px; margin-top: 8px; font-size: 11px; cursor: pointer;"
-               title="Pan the camera by moving the mouse to the edge of the view, like an RTS. Push all the way to the very edge even where a panel is in the way.">
-          <input type="checkbox" id="edge-pan-toggle" style="cursor: pointer;" />
-          Edge-scroll panning
-        </label>
-        <label style="display: flex; align-items: center; gap: 6px; margin-top: 4px; font-size: 11px; cursor: pointer;"
-               title="Draw the power wiring between each supply and what it feeds (only plants using the electrical power model have any). Live wires are copper-coloured, dead ones grey. Up close each cable is a twisted pair; zoomed out it reads as a dotted line.">
-          <input type="checkbox" id="show-wires-toggle" style="cursor: pointer;" checked />
-          Show power wiring
-        </label>
+
           <!-- Advanced solver settings live at the BOTTOM of the toolbar: they
              are the last thing anyone needs and the first thing that got in the
              way of the controls above. Shown/hidden with the simulation
