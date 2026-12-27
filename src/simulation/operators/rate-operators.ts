@@ -79,6 +79,7 @@ import {
 import { exchangeLegs } from './exchange-flow';
 import { nodeVoidProfile } from './phase-profile';
 import { risingGasFor, risingGasHeat, type RisingGas } from './rising-gas';
+import { nodeAtNozzle } from './nozzle-fluid';
 
 // Shared per-connection hydraulics now live in connection-hydraulics.ts (one
 // model consumed by both this file's explicit momentum operator and the
@@ -563,6 +564,9 @@ export interface ConvectionNodeProps {
   throughput: Map<string, number>;
   /** Gas going up through each rod bundle cut into sections (rising-gas.ts). */
   rising: Map<string, RisingGas>;
+  /** For each wall that touches its node at one nozzle (nozzleFlowId), by the
+   *  pair's id: the node as that wall finds it. */
+  nozzle: Map<string, FlowNode>;
 }
 
 interface LiquidFluidProps {
@@ -575,10 +579,24 @@ export interface VaporFluidProps {
 
 export function makeConvectionNodeProps(state: SimulationState): ConvectionNodeProps {
   const cache: ConvectionNodeProps =
-    { liquid: new Map(), vapor: new Map(), throughput: nodeThroughputTable(state), rising: new Map() };
+    { liquid: new Map(), vapor: new Map(), throughput: nodeThroughputTable(state), rising: new Map(), nozzle: new Map() };
   // Now, on the state as it stands: a caller may be about to nudge one wall
   // to see what its own heat does
-  for (const conn of state.convectionConnections) if (conn.risingGas) risingGasFor(state, conn, cache);
+  for (const conn of state.convectionConnections) {
+    if (conn.risingGas) risingGasFor(state, conn, cache);
+    if (conn.nozzleFlowId) {
+      const node = state.flowNodes.get(conn.flowNodeId);
+      const flow = state.flowConnections.find(c => c.id === conn.nozzleFlowId);
+      if (!node || !flow) {
+        throw new Error(`[Convection] pair '${conn.id}' stands at the nozzle of '${conn.nozzleFlowId}' on ` +
+          `'${conn.flowNodeId}', and ${node ? 'that connection' : 'that node'} does not exist`);
+      }
+      const at = nodeAtNozzle(node, flow, `nozzle-${conn.id}`);
+      cache.nozzle.set(conn.id, at);
+      // What washes the wall is its own line's flow, not the tube's
+      if (at !== node) cache.throughput.set(at.id, Math.abs(flow.massFlowRate));
+    }
+  }
   return cache;
 }
 
@@ -755,7 +773,7 @@ export function convectionPairHeat(
   state: SimulationState, conn: ConvectionConnection, cache: ConvectionNodeProps,
 ): number {
   const thermalNode = state.thermalNodes.get(conn.thermalNodeId);
-  const flowNode = state.flowNodes.get(conn.flowNodeId);
+  const flowNode = cache.nozzle.get(conn.id) ?? state.flowNodes.get(conn.flowNodeId);
   if (!thermalNode || !flowNode) {
     throw new Error(`[Convection] pair '${conn.id}' names a missing node ` +
       `('${conn.thermalNodeId}' / '${conn.flowNodeId}')`);

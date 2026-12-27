@@ -934,6 +934,11 @@ export interface ConvectionConnection {
    *  every step. */
   implicitThisStep?: boolean;
   implicitDuty?: number;
+  /** This wall touches the fluid node only where this flow connection leaves
+   *  it (a valve body on a boiler tube's outlet), so it exchanges heat with
+   *  the fluid standing there and not with the node's average. See
+   *  operators/nozzle-fluid.ts. */
+  nozzleFlowId?: string;
 
   // Heat transfer parameters
   surfaceArea: number;              // m² - total wetted surface area (when fully submerged)
@@ -1776,6 +1781,10 @@ export interface ValveState {
    * valve is sitting in, a controller sensing it, its wall's burst state.
    */
   bodyNodeId?: string;
+  /** The body is not IN bodyNodeId but at the nozzle its line leaves it by: a
+   *  boiler tube, whose fluid differs from end to end. Its volume was dropped
+   *  at build (the line's other end is a boundary). */
+  bodyAtNozzle?: boolean;
   // Relief valve / PORV pressure actuation (set for valveType 'relief'/'porv').
   // The valve is a spring-loaded (relief) or pilot-operated (porv) device: it
   // pops open when the sensed pressure reaches setpoint and reseats when the
@@ -1827,6 +1836,8 @@ export interface CheckValveState {
   /** As ValveState.bodyNodeId - set when this body was folded into a
    *  neighbour. Read through `valveBodyNodeId()`. */
   bodyNodeId?: string;
+  /** As ValveState.bodyAtNozzle. */
+  bodyAtNozzle?: boolean;
   crackingPressure: number;         // Pa - minimum forward ΔP to open (typically 5-50 kPa)
   // Check valves are passive - they open when forward pressure exceeds crackingPressure,
   // and close when flow reverses. No position tracking needed.
@@ -2178,6 +2189,10 @@ export interface BurstState {
   // Elevation of break relative to component bottom (m)
   // Calculated at burst time based on component height and seed
   breakElevation?: number;
+  /** Absolute elevation (m) any break in this wall opens at, where the wall is
+   *  in one known place on its node (a valve body at a boiler tube's nozzle).
+   *  Absent = drawn at random over the node's height. */
+  fixedBreakElevation?: number;
 
   // For HX tube-side: track shell node for differential pressure
   isTubeSide?: boolean;
