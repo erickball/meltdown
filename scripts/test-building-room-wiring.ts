@@ -304,6 +304,44 @@ console.log('\nTHE SLAB WEIGHS SOMETHING, AND WEIGHT ONLY PUSHES DOWN');
   }
 }
 
+console.log('\nA ROUND BUILDING HAS FLAT FLOORS, NOT DOMED ONES');
+{
+  const ROUND = { shape: 'cylinder' as const, diameter: 40, height: 40, steelFraction: 0.05,
+    steelForm: 'rebar' as const, nqa1: true, label: 'round' };
+  const round = (thickness: number) => {
+    const p = plant([20], [thickness]);
+    const b = p.components[0][1];
+    delete b.width; delete b.length;
+    Object.assign(b, { shape: 'cylinder', diameter: 40,
+      pressureRating: +buildingRatingForWall(ROUND, WALL).toFixed(2) });
+    const s = build(p).state;
+    return { s, slab: s.burstStates!.get('bui-1-r1')!.neighbourFaces![0],
+      strength: s.burstStates!.get('bui-1-r1')!.strengthFactor! };
+  };
+  // Bending, from the edge moment q R^2 / 8 of a disc built into its wall,
+  // against k S t^2 with half of the 5% steel each way at 620 MPa
+  const thin = round(0.3);
+  const k = 0.0125 * (1 - 0.0125);
+  const bending = 8 * k * 620e6 * thin.strength * 0.3 ** 2 / 20 ** 2;
+  check(near(thin.slab.threshold / bending, 1, 1e-6),
+    'a thin one gives way in bending, as a disc held at its edge',
+    `${thin.slab.threshold} vs ${bending}`);
+  // Shear, the whole load over the whole edge: q R / 2 against 0.17 sqrt(f'c) 0.9 t
+  const thick = round(1.5);
+  const shear = 2 * 0.17 * Math.sqrt(27.6) * 1e6 * 0.9 * 1.5 / 20;
+  check(near(thick.slab.threshold / shear, 1, 1e-6),
+    'a thick one shears off round its edge', `${thick.slab.threshold} vs ${shear}`);
+  check(near(thin.slab.area, Math.PI * 400, 1e-6), 'and it opens the whole round plan');
+
+  const { s } = thin;
+  s.flowNodes.get('bui-1-r2')!.fluid.pressure =
+    s.flowNodes.get('bui-1-r1')!.fluid.pressure + 1.01 * thin.slab.threshold;
+  const out = new BurstCheckOperator().applyConstraints(s, 1e-6);
+  check(out.burstStates!.get('bui-1-r1')!.neighbourFaces![0].failed === true &&
+    !out.burstStates!.get('bui-1-r2')!.isBurst,
+    'pressure above drops the floor while the walls hold');
+}
+
 console.log('\nROOMS ARE SEALED UNLESS SOMETHING CONNECTS THEM');
 {
   // A floor with no penetration is a floor. Rooms must NOT be silently

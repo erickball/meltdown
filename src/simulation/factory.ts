@@ -50,7 +50,7 @@ import {
   defaultFuelGap, type FuelGap, type SolidMaterial,
   wallSegmentThicknesses,
 } from './solid-properties';
-import { designStress, designCodeFor, jointEfficiency, componentWall, hxShellWall, hxTubeWall, crossVesselInsulation, buildingWalls, buildingSpecOf, buildingBurstFace, buildingWallDensity } from './wall-sizing';
+import { designStress, designCodeFor, jointEfficiency, componentWall, hxShellWall, hxTubeWall, crossVesselInsulation, buildingWalls, buildingSpecOf, buildingBurstFace, buildingWallDensity, floorSlabStrength } from './wall-sizing';
 import { NBG_18, A3_3, packedPebbleLoss } from './graphite';
 import { pebbleChutesOf } from '../pebble-chute';
 import { gammaShellShares, type GammaShell } from './gamma-deposition';
@@ -7915,25 +7915,13 @@ function initializeBurstStates(
         burstFace = first.mode === "membrane" ? first.face : `${first.face} (${first.mode})`;
         // The slab above this room, judged on the DIFFERENCE across it rather
         // than against the outdoors, and declared only by the room below so a
-        // pair do not each fail half of it. Its threshold is the same panel
-        // calculation as any face, on the slab's own thickness over the
-        // building's plan - which is the span a floor slab actually has.
+        // pair do not each fail half of it. Its strength is a flat panel's, on
+        // the slab's own thickness over the building's plan - which is the span
+        // a floor slab actually has.
         if (burstRoom?.slabAbove && burstRoom.slabAbove.thickness > 0) {
           const plan = buildingSpecOf(component);
-          // The slab's thickness has to go through faceThickness.roof, not
-          // through walls.roof: a declared face thickness WINS over the
-          // fallback, so a building that names its roof would otherwise have
-          // every one of its slabs judged as that roof. (It did - all three
-          // Xe-100 slabs read 0.914 m, the cavity ceiling's figure.)
-          const slabOnly = buildingBurstFace(
-            {
-              ...plan,
-              height: burstRoom.height,
-              faceThickness: { ...plan.faceThickness, roof: burstRoom.slabAbove.thickness },
-              internalFaces: ['north', 'south', 'east', 'west'],
-            },
-            { ...walls, roof: burstRoom.slabAbove.thickness },
-            strengthFactor);
+          const slabOnly = floorSlabStrength(
+            { ...plan, height: burstRoom.height }, walls, burstRoom.slabAbove.thickness, strengthFactor);
           const above = buildingRoomsOf(component)
             .find(r => r.index === burstRoom.slabAbove!.neighbourIndex)!;
           // The panel calculation above takes its load to be all gas pressure,

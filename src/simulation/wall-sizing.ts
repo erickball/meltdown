@@ -460,20 +460,30 @@ const CONCRETE_COMPRESSIVE_STRENGTH = 27.6e6;  // Pa (4000 psi)
 function panelShearPressure(
   panel: Panel, thickness: number, f: number, basis: SteelBasis
 ): number {
-  const perUnitWidth = basis.plate
+  return 2 * shearPerUnitWidth(thickness, f, basis) / panel.b;
+}
+
+/** The shear (N/m) a wall or slab carries per metre of its edge. */
+function shearPerUnitWidth(thickness: number, f: number, basis: SteelBasis): number {
+  return basis.plate
     // Steel shear yield over the plate's own thickness
     ? 0.6 * basis.S * f * thickness
     // ACI 318: V_c = 0.17 sqrt(f'c) b_w d, d = 0.9 t, per metre of width
     : 0.17 * Math.sqrt(CONCRETE_COMPRESSIVE_STRENGTH * 1e-6) * 1e6 * 0.9 * thickness;
-  return 2 * perUnitWidth / panel.b;
+}
+
+/** The steel's share of the section working in one direction, and the k in
+ *  the bending strength M = k S t^2 per metre of width. */
+function bendingSection(f: number, basis: SteelBasis): { phi: number; k: number } {
+  // Rebar runs both ways: half the steel per direction
+  const phi = basis.plate ? f : f / 2;
+  return { phi, k: (phi / 2) * (1 - phi / 2) };  // k = 1/4 for solid plate: S t^2/4 = 1.5 S t^2/6
 }
 
 /** Panel thickness (m) for pressure P (Pa) on the steel basis given:
  *  N/(phiN S t) + M/(k S t^2) = 1 with the steel in two face layers. */
 function panelThickness(panel: Panel, P: number, f: number, basis: SteelBasis): number {
-  // Rebar runs both ways: half the steel per direction
-  const phi = basis.plate ? f : f / 2;
-  const k = (phi / 2) * (1 - phi / 2);  // = 1/4 for solid plate: S t^2/4 = 1.5 S t^2/6
+  const { phi, k } = bendingSection(f, basis);
   const M = roarkBeta1(panel.a / panel.b) * P * panel.b * panel.b / 6;
   const a = panel.N / (phi * basis.S);
   const c = M / (k * basis.S);
@@ -701,6 +711,48 @@ export function buildingBurstFace(
   return shearest < lo
     ? { pressure: shearest, face: shearFace, mode: 'shear' }
     : { pressure: lo, face: flexuralFace, mode: 'flexure' };
+}
+
+/**
+ * The load (Pa) at which a floor slab between two rooms gives way, from either
+ * side: a flat panel built into the walls around it, by bending or by shear at
+ * its edge, whichever comes first.
+ *
+ * A round building's slab is a flat disc. It is not the building's dome, which
+ * carries pressure as a membrane and is far stronger for its thickness. For a
+ * disc of radius R with a fixed edge under uniform load q (Roark):
+ *   bending   the largest moment is at the edge, M = q R^2 / 8
+ *   shear     the whole load over the whole edge, V = q pi R^2 / (2 pi R) = q R / 2
+ * The shell around it takes the pressure on itself as hoop tension, so unlike
+ * a rectangle's walls it does not pull on the slab.
+ *
+ * `spec.height` is the height of the room below.
+ */
+export function floorSlabStrength(
+  spec: BuildingSpec, walls: BuildingWalls, thickness: number, strengthFactor: number
+): { pressure: number; mode: 'flexure' | 'shear' | 'membrane' } {
+  if (spec.shape === 'rectangle') {
+    // The slab's thickness has to go through faceThickness.roof, not only
+    // through walls.roof: a declared face thickness WINS over the fallback, so
+    // a building that names its roof would otherwise have every one of its
+    // slabs judged as that roof. (It did - all three Xe-100 slabs read
+    // 0.914 m, the cavity ceiling's figure.)
+    return buildingBurstFace(
+      {
+        ...spec,
+        faceThickness: { ...spec.faceThickness, roof: thickness },
+        internalFaces: ['north', 'south', 'east', 'west'],
+      },
+      { ...walls, roof: thickness },
+      strengthFactor);
+  }
+  const f = checkSteel(spec);
+  const u = steelBasis(spec, true);
+  const basis = { ...u, S: u.S * strengthFactor };
+  const R = (spec.diameter ?? 40) / 2;
+  const flexure = 8 * bendingSection(f, basis).k * basis.S * thickness ** 2 / R ** 2;
+  const shear = 2 * shearPerUnitWidth(thickness, f, basis) / R;
+  return shear < flexure ? { pressure: shear, mode: 'shear' } : { pressure: flexure, mode: 'flexure' };
 }
 
 /**
