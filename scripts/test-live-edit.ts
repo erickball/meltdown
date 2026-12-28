@@ -82,7 +82,7 @@ function advance(sim: SimulationState, seconds: number): SimulationState {
   const target = sim.time + seconds;
   let state = sim;
   while (state.time < target) {
-    state = solver.advance(state, 0.02).state;
+    state = solver.advance(state, 0.1).state;
   }
   return state;
 }

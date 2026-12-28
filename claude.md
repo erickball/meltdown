@@ -13,12 +13,12 @@ that could fail:
   contains that word, usually seconds. **This is the default while a change is
   in progress.** A rendering change runs the rendering tests, and nothing else
   can tell you anything new yet.
-- `npm run test:fast` - about 90 s on an idle machine. Once, when you believe
+- `npm run test:fast` - about a minute on an idle machine. Once, when you believe
   the change is done, before saying so. **For anything that is not physics or
   the solver, this is the last check before landing.** Where no test beyond the
   matching ones could be affected (a view, a dialog, a tooltip, a dev script),
   `npm run typecheck` and the matching tests are enough on their own.
-- `npm test` - about 6 minutes on an idle machine, in parallel. Once, before
+- `npm test` - about 3 minutes on an idle machine, in parallel. Once, before
   landing on master, and only if the change can alter what the simulation
   computes: the physics, water and gas properties, the operators, the solver,
   how a plant is turned into a simulation, or the controllers. That is most of
@@ -37,7 +37,7 @@ rest.
 
 New tests go in the TESTS list in `scripts/run-tests.ts` (no longer in
 package.json); mark one `fast: true` if it runs in a few seconds, so it joins
-the 90 s set.
+the fast set.
 All three start with `npm run typecheck` (tsc over `src`, then over
 `scripts` via `scripts/tsconfig.json`) and runs no test if it fails - about 5 s.
 `scripts/` is type-checked too, and must stay that way: the tests run through

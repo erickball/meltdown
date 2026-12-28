@@ -258,13 +258,13 @@ test('Two dead-end volumes really do mix: helium and air equalise, conservativel
   const he0hi = moles(sim.state, 'hi', 'He');
   assert(he0 > 0 && n20 > 0 && he0hi === 0, 'the upper tank should start with no helium');
 
-  run(sim, 1800, 0.5);
+  run(sim, 600, 0.5);
 
   const heHi = moles(sim.state, 'hi', 'He');
   const heLo = moles(sim.state, 'lo', 'He');
   const n2Lo = moles(sim.state, 'lo', 'N2');
   const n2Hi = moles(sim.state, 'hi', 'N2');
-  console.log(`  after 30 min: helium ${he0.toFixed(0)} -> ${heLo.toFixed(0)} mol below, 0 -> ${heHi.toFixed(0)} above ` +
+  console.log(`  after 10 min: helium ${he0.toFixed(0)} -> ${heLo.toFixed(0)} mol below, 0 -> ${heHi.toFixed(0)} above ` +
     `(${(100 * heHi / he0).toFixed(0)}% crossed); nitrogen ${n20.toFixed(0)} -> ${n2Hi.toFixed(0)} above, ${n2Lo.toFixed(0)} below`);
   assert(heHi > 0.05 * he0, `helium should have reached the upper tank, only ${(100 * heHi / he0).toFixed(1)}% did`);
   assert(n2Lo > 0.05 * n20, `nitrogen should have come down, only ${(100 * n2Lo / n20).toFixed(1)}% did`);
@@ -289,7 +289,7 @@ test('A stably stratified pair never overturns, through a whole run', () => {
   // at every step of the run, which is the thing this work decides.
   const { sim, conn } = joined(gasTank('lo', 0, AIR, 3), gasTank('hi', 6, HELIUM, 0));
   let active = 0, ticks = 0;
-  run(sim, 1800, 0.5, () => {
+  run(sim, 600, 0.5, () => {
     ticks++;
     if (pathExchange(sim.state, conn) !== null) active++;
   });

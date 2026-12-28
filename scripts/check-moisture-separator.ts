@@ -229,7 +229,9 @@ for (const rig of ['plain', 'separator', 'msr'] as Rig[]) {
   let sim: ReturnType<typeof buildRig>;
   try {
     sim = buildRig(rig);
-    run(sim, 200, 0.5);
+    // The drum works within a minute; the reheater's metal takes three to warm
+    // through and superheat the steam.
+    run(sim, rig === 'msr' ? 200 : 80, 0.5);
   } catch (e) {
     console.log = log;
     console.log(`  BUILD/RUN FAILED: ${(e as Error).message}`);

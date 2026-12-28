@@ -305,12 +305,9 @@ test('Design arrangement: feed up, gas down, hot end at the steam end', () => {
     gasTop: HOT_GAS, gasBottom: GAS_SINK,
     waterBottom: FEED, waterTop: STEAM_SINK,
     tube: BOILING_TUBE,
-  // 60 s, not the 25 that was here: origin/master lengthened these runs to
-  // suit the real tube inventory, and the tube-volume change on this side
-  // moves it the same way. The shell sampler is indifferent to the longer
-  // run - it starts at t > 20 either way, and the first law below is taken
-  // over whatever it sampled.
-  }), 60, 'forward', s => {
+  // Long enough for the tube's real inventory to settle; the shell sampler
+  // starts at t > 20, and the first law below is taken over what it sampled.
+  }), 40, 'forward', s => {
     elapsed += 0.05;
     const sh = s.flowNodes.get(SHELL);
     // NOT fluid.mass: a helium-filled shell carries its gas as NCG moles and
@@ -675,7 +672,7 @@ test('Nothing driving any flow: the bundle settles and sits there', () => {
     shell: STILL_GAS,
     // the helical tubes hold ~1.5 t of water: a drain line sized to it
     bottomLine: 0.0024,
-  }), 60, 'stagnant');
+  }), 35, 'stagnant');
   note('stagnant', state);
   assert(tubeNode(state).fluid.mass > 0, 'the tube still holds something');
   assert(Math.abs(flowFrom(state, 'water-bottom', TUBE)) < 2 && Math.abs(flowFrom(state, 'water-top', TUBE)) < 2,

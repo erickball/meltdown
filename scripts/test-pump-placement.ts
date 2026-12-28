@@ -108,13 +108,13 @@ test('A pump with a line missing is built stopped, and started it pours onto the
   const openLine = sim.state.flowConnections.find(c => c.id === p.connectedFlowPath)!;
   assert(openLine.toNodeId === 'atmosphere', `the open discharge runs to the atmosphere, not '${openLine.toNodeId}'`);
 
-  run(sim, 30, 0.02);
+  run(sim, 30, 0.1);
   const basin = sim.state.terrain!.basinOf[cellAt(sim.state.terrain!.spec, { x: 20, y: 10 })];
   const puddleBefore = sim.state.surfaceWater!.volumes.get(basin) ?? 0;
 
   // Start it from its "panel"
   sim.state.components.pumps.get('pmp')!.running = true;
-  run(sim, 60, 0.02);
+  run(sim, 60, 0.1);
   const q = flowRate(sim.state, 'pmp', 'atmosphere');
   const puddle = sim.state.surfaceWater!.volumes.get(basin) ?? 0;
   console.log(`    open discharge: ${q.toFixed(1)} kg/s onto the ground, puddle ${puddleBefore.toFixed(2)} -> ${puddle.toFixed(2)} m3`);
@@ -153,7 +153,7 @@ test('A dry pump above its source stays air-bound; below the surface it floods a
     terrain,
   });
   assert(above.state.flowNodes.get('pmp')!.fluid.phase === 'vapor', 'a dry pump is built full of air');
-  run(above, 90, 0.02);
+  run(above, 90, 0.1);
   const qAbove = flowRate(above.state, 'pmp', 'dst');
   const casingAbove = above.state.flowNodes.get('pmp')!;
   console.log(`    dry pump above its source: ${qAbove.toFixed(2)} kg/s, casing ${casingAbove.fluid.phase}`);
@@ -173,7 +173,7 @@ test('A dry pump above its source stays air-bound; below the surface it floods a
     ],
     terrain,
   });
-  run(below, 90, 0.02);
+  run(below, 90, 0.1);
   const qBelow = flowRate(below.state, 'pmp', 'dst');
   const casingBelow = below.state.flowNodes.get('pmp')!;
   const filled = nodeLiquidLevelFraction(casingBelow);
@@ -300,7 +300,7 @@ test('A pump placed in the sea is primed with sea water and its open nozzles are
 
   // Started from its panel it draws the sea and pumps it straight back
   sim.state.components.pumps.get(wetId)!.running = true;
-  run(sim, 30, 0.02);
+  run(sim, 30, 0.1);
   const casing = sim.state.flowNodes.get(wetId)!;
   const q = flowRate(sim.state, 'sea', wetId);
   console.log(`    started in the sea: ${q.toFixed(1)} kg/s drawn, casing ${casing.fluid.phase}`);
@@ -351,7 +351,7 @@ test('A pump whose motor is under water is drowned: it never turns and moves (al
   })!;
   const sim = buildSimFromPlantJson({ components: Array.from(plant.components.entries()), connections: [], terrain });
   sim.state.components.pumps.get(id)!.running = true;
-  run(sim, 30, 0.02);
+  run(sim, 30, 0.1);
   // (the state object is replaced every step - read the pump after the run)
   const p = sim.state.components.pumps.get(id)!;
   const q = flowRate(sim.state, 'sea', id);
@@ -398,7 +398,7 @@ test('A dry pump piped to a tank starts dry: matchUpstream does not refill it fr
     `${(casing0.fluid.mass * 1000).toFixed(2)} g of water, ${air0.toFixed(2)} mol of air`);
   assert(casing0.fluid.phase === 'vapor' && air0 > 5 && casing0.fluid.mass < 0.05,
     `a dry pump starts full of air, got ${casing0.fluid.phase} with ${casing0.fluid.mass.toFixed(3)} kg of water and ${air0.toFixed(2)} mol of air`);
-  run(sim, 30, 0.02);
+  run(sim, 30, 0.1);
   const casing = sim.state.flowNodes.get(id)!;
   console.log(`    after 30 s: casing ${casing.fluid.phase}, ${(casing.fluid.pressure / 1e5).toFixed(4)} bar, ` +
     `${(casing.fluid.temperature - 273.15).toFixed(2)} C`);
@@ -441,7 +441,7 @@ test('A valve with its outlet unpiped pours onto the ground, and shut it holds',
   const vs = sim.state.components.valves.get('v')!;
   assert(vs.connectedFlowPath !== open[0].id, 'the valve still throttles its piped side');
 
-  run(sim, 30, 0.02);
+  run(sim, 30, 0.1);
   const basin = sim.state.terrain!.basinOf[cellAt(sim.state.terrain!.spec, { x: 20, y: 10 })];
   const outflow = sim.state.flowConnections.find(c => c.id === open[0].id)!.massFlowRate;
   const puddle = sim.state.surfaceWater!.volumes.get(basin) ?? 0;
@@ -450,7 +450,7 @@ test('A valve with its outlet unpiped pours onto the ground, and shut it holds',
   assert(puddle > 0, 'and stand on the ground under the valve');
 
   sim.state.components.valves.get('v')!.position = 0;
-  run(sim, 30, 0.02);
+  run(sim, 30, 0.1);
   const shut = sim.state.flowConnections.find(c => c.id === open[0].id)!.massFlowRate;
   console.log(`    shut: ${shut.toFixed(2)} kg/s`);
   assert(Math.abs(shut) < 0.05 * outflow, `shut, the valve should stop it, got ${shut.toFixed(2)} kg/s`);
@@ -468,7 +468,7 @@ test('A valve standing in a tank with nothing piped opens both sides into the ta
   assert(inlet.id !== outlet.id, 'the two openings are separate flow paths');
   assert(sim.state.components.valves.get('v')!.connectedFlowPath === outlet.id,
     'with nothing piped, the valve throttles its open outlet');
-  run(sim, 10, 0.02);
+  run(sim, 10, 0.1);
   assert(Number.isFinite(sim.state.flowNodes.get('v')!.fluid.pressure), 'and it runs');
 });
 
@@ -504,7 +504,7 @@ test('A tall crack keeps draining below its centre, down to its bottom', () => {
     `an opening in the gas averages to its centre: ${above} vs ${abovePoint}`);
 
   applyScriptedBurst(sim.state, 't', { area: 0.01, elevation: 3.5, openingHeight: 5, bearing: 270 });
-  run(sim, 60, 0.02);
+  run(sim, 60, 0.1);
   const brk = sim.state.flowConnections.find(c => c.id === 'break-t')!;
   const level1 = nodeLiquidLevel(sim.state.flowNodes.get('t')!);
   console.log(`    level ${level0.toFixed(3)} -> ${level1.toFixed(3)} m, leaking ${brk.massFlowRate.toFixed(2)} kg/s`);

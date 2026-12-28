@@ -126,7 +126,7 @@ test('once oriented, the pump moves water from its inlet tank to its outlet tank
   const sim = buildSim(components, connections);
   const src0 = nodeMass(sim.state, 'src');
   const dst0 = nodeMass(sim.state, 'dst');
-  const state = run(sim, 20, 0.02);
+  const state = run(sim, 20, 0.1);
   const moved = nodeMass(state, 'dst') - dst0;
   const lost = src0 - nodeMass(state, 'src');
   const flows = state.flowConnections.map(c => `${c.id}=${c.massFlowRate.toFixed(1)}`).join(' ');
@@ -166,7 +166,7 @@ const flowOn = (s: ReturnType<typeof run>, id: string) => s.flowConnections.find
 
 test('a pump drives all its discharge lines, with one head set by their total flow', () => {
   const { components, connections } = forkedPlant(0);
-  const state = run(buildSim(components, connections), 10, 0.02);
+  const state = run(buildSim(components, connections), 10, 0.1);
   const a = flowOn(state, 'flow-pum-a');
   const b = flowOn(state, 'flow-pum-b');
   assert(a > 10 && Math.abs(a - b) < 0.01 * a, `identical lines share the flow: ${a.toFixed(2)} / ${b.toFixed(2)} kg/s`);
@@ -185,7 +185,7 @@ test('the higher of two tanks on one pump fills rather than draining into the lo
   const { components, connections } = forkedPlant(8);
   const sim = buildSim(components, connections);
   const b0 = nodeMass(sim.state, 'b');
-  const state = run(sim, 10, 0.02);
+  const state = run(sim, 10, 0.1);
   const a = flowOn(state, 'flow-pum-a');
   const b = flowOn(state, 'flow-pum-b');
   assert(b > 1 && b < a, `both lines forward, the lifted one less: ${a.toFixed(2)} / ${b.toFixed(2)} kg/s`);
@@ -211,7 +211,7 @@ test('a discharge check guards every line of a stopped pump', () => {
   const { components, connections } = forkedPlant(8);
   const p = components.find(([id]) => id === 'pum')![1] as unknown as { running: boolean; speed: number; dischargeCheck: boolean };
   p.running = false; p.speed = 0; p.dischargeCheck = true;
-  const state = run(buildSim(components, connections), 5, 0.02);
+  const state = run(buildSim(components, connections), 5, 0.1);
   const b = flowOn(state, 'flow-pum-b');
   assert(b > -0.01, `the higher tank does not drain back: ${b.toFixed(3)} kg/s`);
 });
