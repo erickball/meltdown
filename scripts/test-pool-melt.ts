@@ -17,8 +17,8 @@ import { hottest, rackSections } from '../src/simulation/rack-sections';
 import * as fs from 'fs';
 import * as path from 'path';
 import { test, assert, report, buildSimFromPlantJson, run } from './lib/sim-harness';
-import { wireSavedRelocation } from '../src/simulation/operators/corium';
-import { meltFraction } from '../src/simulation/operators/rate-operators';
+import { CoriumRelocationRateOperator, fallingMeltHeat, wireSavedRelocation } from '../src/simulation/operators/corium';
+import { meltFraction, nodeHeatCapacity, solidHeatContent } from '../src/simulation/operators/rate-operators';
 import type { SimulationState, ThermalNode } from '../src/simulation/types';
 
 // Run from the repo root, as npm test does
@@ -96,6 +96,28 @@ test('A save from before explicit relocation wiring keeps relocating its core', 
   assert(JSON.stringify(fuel.meltLocations) ===
     JSON.stringify([{ nodeId: 'core-corium' }, { nodeId: 'core-corium-ex', releaseTo: 'bldg' }]),
     `melt locations ${JSON.stringify(fuel.meltLocations)}`);
+});
+
+test('Melt takes all its heat with it, and gives part of it to the water it falls through', () => {
+  const comps = new Map<string, any>(fixture.components);
+  const pool = { ...comps.get('pool'), fillLevel: 0.1 };
+  const s = buildSimFromPlantJson({ components: [['pool', pool]], connections: [] } as any).state;
+  const r = rackSections(s, 'pool')!, fuel = r.pellets[r.pellets.length - 1];
+  const node = s.flowNodes.get('pool')!, debris = s.thermalNodes.get('pool-corium-ex')!;
+  fuel.temperature = 2900; debris.temperature = 1900; debris.mass = 3000;
+  const rates = new CoriumRelocationRateOperator().computeRates(s);
+  const moved = -rates.thermalNodes.get(fuel.id)!.dMass!;
+  const toWater = rates.flowNodes.get('pool')!.dEnergy;
+  const debrisRates = rates.thermalNodes.get(debris.id)!;
+  const toDebris = debrisRates.dMass! * solidHeatContent(debris) + debrisRates.dTemperature * nodeHeatCapacity(debris);
+  const held = solidHeatContent(fuel);
+  console.log(`      ${moved.toFixed(1)} kg/s of melt holding ${(held / 1e3).toFixed(0)} kJ/kg: ${(toWater / moved / 1e3).toFixed(0)} to the water, ${(toDebris / moved / 1e3).toFixed(0)} to the bed`);
+  assert(moved > 0 && Math.abs((toWater + toDebris) / (moved * held) - 1) < 1e-6, `${toWater + toDebris} W arrives of ${moved * held} W`);
+  // About 0.9 MJ/kg to bring UO2 to melting, and 0.27 to melt it
+  assert(held > 1.0e6 && held < 1.7e6, `${held} J/kg`);
+  const f = [0, 0.1, 1, 5].map(z => fallingMeltHeat(fuel, node, z));
+  console.log(`      falling through 0.1, 1 and 5 m of water: ${f.slice(1).map(x => (x / 1e3).toFixed(0)).join(', ')} kJ/kg`);
+  assert(f[0] === 0 && f[1] > 0 && f[2] > f[1] && f[3] > f[2] && f[3] < held, `heat given up on the way: ${f}`);
 });
 
 report('Pool melt and relocation');

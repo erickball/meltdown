@@ -17,9 +17,11 @@
  * - Mass leaves the fuel/clad node at that node's temperature (energy rides
  *   with mass; a uniform node's temperature is unchanged by mass leaving,
  *   so only dMass is needed on the source).
- * - The corium node mixes the arriving mass in: dT = sum(r_i*cp_i*(T_i-T))
- *   / C_eff(corium), with C_eff from nodeHeatCapacity so the pool's own
- *   melting plateau participates.
+ * - It takes its heat with it, the heat of fusion included
+ *   (solidHeatContent). What is over water gives some of that up on the way
+ *   down (fallingMeltHeat); the corium node mixes in the rest:
+ *   dT = sum(r_i*(h_i - h)) / C_eff(corium), with C_eff from
+ *   nodeHeatCapacity so the pool's own melting plateau participates.
  * - Fission-product INVENTORY stays booked on the fuel node (per-node
  *   initial-inventory fractions keep meaning); FissionProductReleaseOperator
  *   evaluates the release temperature as max(fuel, corium) so relocated
@@ -51,10 +53,51 @@
  * pool natural-convection focusing.
  */
 
-import { SimulationState } from '../types';
+import type { FlowNode, SimulationState, ThermalNode } from '../types';
 import { RateOperator, StateRates, createZeroRates, ThermalNodeRates } from '../rk45-solver';
-import { meltFraction, nodeHeatCapacity } from './rate-operators';
+import { boilingCurve, meltFraction, nodeHeatCapacity, solidHeatContent } from './rate-operators';
+import { saturatedLiquidDensity } from '../water-properties';
 import { nodeLiquidLevel } from './control-system';
+
+/** Surface tension of molten UO2-ZrO2 (N/m). */
+const MELT_SURFACE_TENSION = 0.5;
+/** Drag coefficient of a blunt drop falling fast. */
+const DROP_DRAG = 0.45;
+
+/**
+ * Heat a kilogram of melt running off the rods gives the water it falls
+ * through, J/kg.
+ *
+ * It falls as drops: as big as can hold together at the speed they fall at
+ * (critical Weber number 12 at terminal velocity; ~5 mm, and 3-5 mm is what
+ * the FARO tests found of UO2-ZrO2 poured into water). On the way they boil
+ * the water around them, by film boiling and radiation while they are hot. A
+ * metre takes a second, in which a drop loses about a third of its heat; the
+ * rest goes to the bed on the floor. Steam explosions are not modelled.
+ */
+export function fallingMeltHeat(melt: ThermalNode, node: FlowNode, depth: number): number {
+  const Tw = node.fluid.temperature;
+  if (!(depth > 0) || !(melt.temperature > Tw)) return 0;
+  const g = 9.81, rhoW = saturatedLiquidDensity(Tw), lighter = CORIUM_DENSITY - rhoW;
+  const d = Math.sqrt(9 * DROP_DRAG * MELT_SURFACE_TENSION / (g * lighter));
+  let left = depth / Math.sqrt(4 * g * lighter * d / (3 * DROP_DRAG * rhoW));
+  // Cool it in small steps until it has reached the floor
+  const drop = { ...melt }, start = solidHeatContent(melt);
+  let held = start;
+  const step = (melt.temperature - Tw) / 100;
+  for (let i = 0; i < 99; i++) {
+    const h = boilingCurve(Tw, node.fluid.pressure, drop.temperature, d).h_phaseChange;
+    const flux = h * (drop.temperature - Tw);
+    drop.temperature -= step;
+    const next = solidHeatContent(drop);
+    const time = (held - next) * CORIUM_DENSITY * d / (6 * flux);
+    if (!(time > 0)) throw new Error(`[CoriumRelocation] melt from ${melt.id} takes ${time} s to cool to ${drop.temperature} K in water.`);
+    if (time >= left) return start - held + (held - next) * left / time;
+    left -= time;
+    held = next;
+  }
+  return start - held;
+}
 
 export class CoriumRelocationRateOperator implements RateOperator {
   name = 'CoriumRelocation';
@@ -105,7 +148,14 @@ export class CoriumRelocationRateOperator implements RateOperator {
       if (source.oxidation) {
         arrival.zr += r * Math.max(0, 1 - source.oxidation.oxidizedFraction);
       }
-      arrival.mixing += r * source.specificHeat * (source.temperature - target.temperature);
+      const pool = target.associatedVesselNode ? state.flowNodes.get(target.associatedVesselNode) : undefined;
+      const lost = pool && pool.fluid.phase !== 'vapor' ? fallingMeltHeat(source, pool, nodeLiquidLevel(pool)) : 0;
+      if (lost > 0) {
+        const wet = rates.flowNodes.get(pool!.id) || { dMass: 0, dEnergy: 0 };
+        wet.dEnergy += r * lost;
+        rates.flowNodes.set(pool!.id, wet);
+      }
+      arrival.mixing += r * (solidHeatContent(source) - lost - solidHeatContent(target));
     }
     for (const [targetId, arrival] of arrivals) {
       const target = state.thermalNodes.get(targetId)!;
@@ -161,6 +211,7 @@ export class CoriumRelocationRateOperator implements RateOperator {
               rates.thermalNodes.set(coriumId, corRates);
               const flowRates = rates.flowNodes.get(vesselId!) || { dMass: 0, dEnergy: 0 };
               flowRates.dEnergy += Q;
+              flowRates.dFloorHeat = (flowRates.dFloorHeat ?? 0) + Q;
               rates.flowNodes.set(vesselId!, flowRates);
             }
           }
@@ -197,7 +248,7 @@ export class CoriumRelocationRateOperator implements RateOperator {
             rates.thermalNodes.set(headNode.id, headRates);
             poured += rSteel;
             feFlow += rSteel;
-            mixPower += rSteel * headNode.specificHeat * (headNode.temperature - debris.temperature);
+            mixPower += rSteel * (solidHeatContent(headNode) - solidHeatContent(debris));
           }
 
           // The pool pours through the hole (gravity drain, down to the
@@ -218,7 +269,7 @@ export class CoriumRelocationRateOperator implements RateOperator {
             zrFlow += zrOut;
             feFlow += feOut;
             slagFlow += slagOut;
-            mixPower += rPour * corium.specificHeat * (corium.temperature - debris.temperature);
+            mixPower += rPour * (solidHeatContent(corium) - solidHeatContent(debris));
           }
 
           if (poured > 0) {

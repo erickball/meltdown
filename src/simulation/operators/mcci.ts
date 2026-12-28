@@ -250,6 +250,7 @@ export class McciRateOperator implements RateOperator {
           (debris.temperature - building.fluid.temperature);
         debRates.dTemperature -= Q / C_debris;
         bldRates.dEnergy += Q;
+        bldRates.dFloorHeat = (bldRates.dFloorHeat ?? 0) + Q;
       }
       if (wet < 1) {
         const Tg = building.fluid.temperature;

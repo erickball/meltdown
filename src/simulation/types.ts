@@ -415,9 +415,14 @@ export interface PhaseTraffic {
   }>;
   /** Steam made in the node's water by heat and flashing, kg/s; negative when
    *  it condenses. Not what comes off its surface: made by the heat of
-   *  rods standing out of it (dryRodHeat in rising-gas.ts) or of a fire over
+   *  rods standing out of it (rodHeat in rising-gas.ts) or of a fire over
    *  it, or drawn off by gas diluting the steam (phase-traffic.ts). */
   boiling: number;
+  /** The part of `boiling` made at a known height, between `lo` and `hi`
+   *  metres above the floor: on each section of a rod bundle, on debris lying
+   *  on the floor. It lifts only the water above it. The rest is made (or
+   *  condensed) all through the still water. kg/s. */
+  made?: Array<{ id: string; lo: number; hi: number; steam: number }>;
 }
 
 export interface FlowNode {

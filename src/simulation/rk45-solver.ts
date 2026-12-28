@@ -56,6 +56,9 @@ export interface FlowNodeRates {
    *  evaporation raises no bubbles (phase-traffic.ts). */
   dGasSteam?: number;
   dGasHeat?: number;
+  /** Heat the water takes from hot debris lying on the floor, W. Part of
+   *  dEnergy: it says where that steam is made (phase-traffic.ts). */
+  dFloorHeat?: number;
 }
 
 export interface FlowConnectionRates {
@@ -278,6 +281,9 @@ export function addRates(a: StateRates, b: StateRates): StateRates {
     if (aRates.dGasHeat !== undefined || bRates.dGasHeat !== undefined) {
       combined.dGasHeat = (aRates.dGasHeat ?? 0) + (bRates.dGasHeat ?? 0);
     }
+    if (aRates.dFloorHeat !== undefined || bRates.dFloorHeat !== undefined) {
+      combined.dFloorHeat = (aRates.dFloorHeat ?? 0) + (bRates.dFloorHeat ?? 0);
+    }
     result.flowNodes.set(id, combined);
   }
 
@@ -426,6 +432,7 @@ export function accumulateRates(target: StateRates, source: StateRates, factor =
     }
     if (r.dGasSteam !== undefined) t.dGasSteam = (t.dGasSteam ?? 0) + r.dGasSteam * factor;
     if (r.dGasHeat !== undefined) t.dGasHeat = (t.dGasHeat ?? 0) + r.dGasHeat * factor;
+    if (r.dFloorHeat !== undefined) t.dFloorHeat = (t.dFloorHeat ?? 0) + r.dFloorHeat * factor;
     if (r.dNcg) {
       if (!t.dNcg) t.dNcg = emptyGasComposition();
       for (const species of ALL_GAS_SPECIES) {
@@ -532,6 +539,7 @@ export function scaleRates(rates: StateRates, factor: number): StateRates {
     }
     if (r.dGasSteam !== undefined) scaled.dGasSteam = r.dGasSteam * factor;
     if (r.dGasHeat !== undefined) scaled.dGasHeat = r.dGasHeat * factor;
+    if (r.dFloorHeat !== undefined) scaled.dFloorHeat = r.dFloorHeat * factor;
     result.flowNodes.set(id, scaled);
   }
 
