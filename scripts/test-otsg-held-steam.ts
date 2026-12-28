@@ -73,7 +73,7 @@ test('the mix recovers over the time its water takes to boil through', () => {
   const t = tube(165e5, 0.5, 0.15, 150e3, 400e3);
   const ev = evaluateOtsgPartition(t.massTotal, t.UTotal, { ...t.slug, steamExcess: 2 },
     { tubeVolume: 1, tubeLength: 1, heatArea: 100 },
-    { zoneTemps: Array.from({ length: 40 }, (_, i) => 500 + 9 * i), hA3Full: 1e6, WSteam: 10 }, t.P0);
+    { zoneTemps: Array.from({ length: 40 }, (_, i) => 500 + 9 * i), hA3Full: 1e6, hA1Full: 1e6, WSteam: 10 }, t.P0);
   const m2 = ev.sections[1].mass, Q2 = 5e6;
   assert((ev.steamExcess ?? 0) !== 0 && m2 > 0, 'the tube carries no excess to recover from');
   const tau = m2 * (ev.sat.h_g - ev.sat.h_f) / Q2;
