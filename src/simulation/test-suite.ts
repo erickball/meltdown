@@ -3376,23 +3376,26 @@ test('a stamped boiling section shares its relaxation by area, however small its
   const dEnergy0 = -1.162e7;
   const k0 = createZeroRates();
   k0.flowNodes.set('tube', { dMass: 0, dEnergy: dEnergy0 });
-  completeStiffOtsgTubes(state, k0, dt);
-
+  // A tube whose boiling answers its energy linearly, where the fitted step
+  // is supposed to BE the exponential integral.
   const R = dEnergy0 + Q3;
+  completeStiffOtsgTubes(state, k0, dt, () => E => q0 - k * (E + R * dt));
+
   const qMean = ((q0 + R) * (1 - Math.exp(-k * dt)) / k - R * dt) / dt;
   assert(qMean > 1e3 * q0, 'the test must sit where the mean duty dwarfs the starting one');
   const zr = wallImplicit.zoneRate!;
-  assertClose(zr.reduce((a, b) => a + b, 0), qMean + Q3, 1e-6 * qMean,
+  const tol = 2e-3 * zoneQ2.reduce((a, q) => a + Math.abs(q), 0);
+  assertClose(zr.reduce((a, b) => a + b, 0), qMean + Q3, tol,
     'the zones together give the water the step-mean boiling duty plus Q3');
   for (let j = 0; j < zoneIds.length; j++) {
-    assertClose(zr[j], zoneQ2[j] + zoneQ3[j] + share[j] * (qMean - q0), 1e-6 * qMean,
+    assertClose(zr[j], zoneQ2[j] + zoneQ3[j] + share[j] * (qMean - q0), tol,
       `zone ${j + 1} keeps its own duty and takes its area share of the change`);
     assert(Math.abs(zr[j]) < 1e7,
       `zone ${j + 1} duty must stay on the scale of the duties it was built from, got ${zr[j].toExponential(2)} W`);
     assertClose(k0.thermalNodes.get(zoneIds[j])!.dTemperature, -zr[j] / (500 * 500), 1e-9,
       `zone ${j + 1} metal gives up exactly what the water receives`);
   }
-  assertClose(k0.flowNodes.get('tube')!.dEnergy, dEnergy0 + qMean + Q3, 1e-6 * qMean,
+  assertClose(k0.flowNodes.get('tube')!.dEnergy, dEnergy0 + qMean + Q3, tol,
     'and the tube books the same total');
 });
 

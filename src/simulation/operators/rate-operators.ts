@@ -77,8 +77,10 @@ import {
   drawGasTemperature,
 } from './connection-hydraulics';
 import { exchangeLegs } from './exchange-flow';
-import { nodeVoidProfile } from './phase-profile';
+import { meanVoid, nodeVoidProfile } from './phase-profile';
 import { risingGasFor, risingGasHeat, type RisingGas } from './rising-gas';
+import { nodeAtNozzle } from './nozzle-fluid';
+import { rodAxialConductance } from './rod-axial-heat';
 
 // Shared per-connection hydraulics now live in connection-hydraulics.ts (one
 // model consumed by both this file's explicit momentum operator and the
@@ -265,6 +267,21 @@ export function nodeHeatCapacity(node: {
   return C;
 }
 
+/**
+ * Heat a kilogram of a solid holds over what it held at 300 K, J/kg: the
+ * integral of the heat capacity above, the heat of fusion included as far as
+ * it has melted. For matter that moves from one node to another and takes its
+ * heat with it.
+ */
+export function solidHeatContent(node: Parameters<typeof nodeHeatCapacity>[0]): number {
+  const T0 = 300, n = 64, T = node.temperature;
+  // (nodeHeatCapacity without its melting term, which is far too narrow for these steps)
+  const cp = (t: number): number => nodeHeatCapacity({ ...node, mass: 1, temperature: t, latentHeatFusion: undefined });
+  let sum = 0;
+  for (let i = 0; i <= n; i++) sum += (i === 0 || i === n ? 1 : i % 2 ? 4 : 2) * cp(T0 + (T - T0) * i / n);
+  return sum * (T - T0) / (3 * n) + meltFraction(node) * (node.latentHeatFusion ?? 0);
+}
+
 // ============================================================================
 // Conduction Rate Operator
 // ============================================================================
@@ -344,6 +361,8 @@ export function conductionConductance(
       node1.temperature, node2.temperature,
     );
   }
+
+  if (conn.rodAxial) conductance += rodAxialConductance(state, conn, node1, node2);
 
   if (conn.graphiteConduction) {
     const path = conn.graphiteConduction;
@@ -563,6 +582,9 @@ export interface ConvectionNodeProps {
   throughput: Map<string, number>;
   /** Gas going up through each rod bundle cut into sections (rising-gas.ts). */
   rising: Map<string, RisingGas>;
+  /** For each wall that touches its node at one nozzle (nozzleFlowId), by the
+   *  pair's id: the node as that wall finds it. */
+  nozzle: Map<string, FlowNode>;
 }
 
 interface LiquidFluidProps {
@@ -575,10 +597,24 @@ export interface VaporFluidProps {
 
 export function makeConvectionNodeProps(state: SimulationState): ConvectionNodeProps {
   const cache: ConvectionNodeProps =
-    { liquid: new Map(), vapor: new Map(), throughput: nodeThroughputTable(state), rising: new Map() };
+    { liquid: new Map(), vapor: new Map(), throughput: nodeThroughputTable(state), rising: new Map(), nozzle: new Map() };
   // Now, on the state as it stands: a caller may be about to nudge one wall
   // to see what its own heat does
-  for (const conn of state.convectionConnections) if (conn.risingGas) risingGasFor(state, conn, cache);
+  for (const conn of state.convectionConnections) {
+    if (conn.risingGas) risingGasFor(state, conn, cache);
+    if (conn.nozzleFlowId) {
+      const node = state.flowNodes.get(conn.flowNodeId);
+      const flow = state.flowConnections.find(c => c.id === conn.nozzleFlowId);
+      if (!node || !flow) {
+        throw new Error(`[Convection] pair '${conn.id}' stands at the nozzle of '${conn.nozzleFlowId}' on ` +
+          `'${conn.flowNodeId}', and ${node ? 'that connection' : 'that node'} does not exist`);
+      }
+      const at = nodeAtNozzle(node, flow, `nozzle-${conn.id}`);
+      cache.nozzle.set(conn.id, at);
+      // What washes the wall is its own line's flow, not the tube's
+      if (at !== node) cache.throughput.set(at.id, Math.abs(flow.massFlowRate));
+    }
+  }
   return cache;
 }
 
@@ -755,7 +791,7 @@ export function convectionPairHeat(
   state: SimulationState, conn: ConvectionConnection, cache: ConvectionNodeProps,
 ): number {
   const thermalNode = state.thermalNodes.get(conn.thermalNodeId);
-  const flowNode = state.flowNodes.get(conn.flowNodeId);
+  const flowNode = cache.nozzle.get(conn.id) ?? state.flowNodes.get(conn.flowNodeId);
   if (!thermalNode || !flowNode) {
     throw new Error(`[Convection] pair '${conn.id}' names a missing node ` +
       `('${conn.thermalNodeId}' / '${conn.flowNodeId}')`);
@@ -2290,6 +2326,7 @@ export class FlowRateOperator implements RateOperator {
   };
 
   name = 'FluidFlow';
+  movesFluid = true;
 
   computeRates(state: SimulationState): StateRates {
     const rates = createZeroRates();
@@ -2407,6 +2444,7 @@ export class FlowRateOperator implements RateOperator {
     /** What the stream is made of, for an exchange leg (which is sized by it). */
     draw?: DrawComposition,
   ): { flowPhase: 'liquid' | 'vapor' | 'mixture'; energyFlow: number; h_up: number } {
+    if (!draw) upstreamNode = upstreamNode.outflowState ?? upstreamNode;
     const priced = this.priceDraw(upstreamNode, conn, fromEnd, absMassFlow, draw);
     const { flowPhase, waterShare, steamShare, waterEnthalpyFlux, h_up, gasMassInSpace, TGas } = priced;
     const upNcg = upstreamNode.fluid.ncg;
@@ -2515,6 +2553,7 @@ export class FlowRateOperator implements RateOperator {
     draw?: DrawComposition,
   ): { flowPhase: 'liquid' | 'vapor' | 'mixture'; waterShare: number; steamShare: number;
        waterEnthalpyFlux: number; h_up: number; gasMassInSpace: number; TGas: number } {
+    if (!draw) upstreamNode = upstreamNode.outflowState ?? upstreamNode;
     // Determine what phase is actually flowing based on connection elevation
     // For two-phase nodes, we need to use phase-specific enthalpy
     // Pass mass flow rate so separation calculation can account for turbulence
@@ -3634,21 +3673,26 @@ export function effectiveSurfaceAreas(
   if (phase === 'liquid') return { liquidArea: conn.surfaceArea, vaporArea: 0 };
   if (phase === 'vapor') return { liquidArea: 0, vaporArea: conn.surfaceArea };
 
-  // Rods in sections are wet to the top of the FROTH: the bubbles swell the
-  // water up over them, and rods standing in froth are held at boiling as
-  // surely as rods in clear water. It is also the surface a hole in the wall
-  // spills at. Bundles in one piece still go by the still-water level.
-  let liquidLevel: number;
-  if (conn.risingGas) {
-    liquidLevel = nodeVoidProfile(flowNode).level;
-  } else {
-    const quality = flowNode.fluid.quality ?? 0;
-    const liquidMass = flowNode.fluid.mass * (1 - quality);
-    const liquidVolume = liquidMass / Water.saturatedLiquidDensity(flowNode.fluid.temperature);
-    liquidLevel = calculateLiquidLevelWithObstructions(flowNode, liquidVolume);
-  }
-
   const tubeBottom = conn.tubeBottomElevation;
+
+  // Rods in sections stand in the FROTH: bubbles swell the water up over them.
+  // At each height the water touches the share of the rods it fills of the
+  // room there, and steam has the rest. Rods near boiling do not notice (the
+  // share touched carries their heat a degree or two hotter). Rods too hot to
+  // wet do: they give thin froth less than clear water, by the 1 - void that
+  // is usual on the critical heat flux and on film boiling at low flow
+  // (Griffith; RELAP5). So water blown high up a hot rack does not touch
+  // more rod for being spread thinner. Bundles in one piece still go by the
+  // still-water level.
+  if (conn.risingGas) {
+    const wet = 1 - meanVoid(nodeVoidProfile(flowNode), tubeBottom, tubeBottom + conn.tubeHeight);
+    return { liquidArea: conn.surfaceArea * wet, vaporArea: conn.surfaceArea * (1 - wet) };
+  }
+  const quality = flowNode.fluid.quality ?? 0;
+  const liquidMass = flowNode.fluid.mass * (1 - quality);
+  const liquidVolume = liquidMass / Water.saturatedLiquidDensity(flowNode.fluid.temperature);
+  const liquidLevel = calculateLiquidLevelWithObstructions(flowNode, liquidVolume);
+
   let submergedFraction: number;
   if (liquidLevel <= tubeBottom) {
     submergedFraction = 0;
@@ -4050,6 +4094,12 @@ export class CladdingOxidationRateOperator implements RateOperator {
       sensibleIn += molZrAir * speciesEnergy('O2', T_gas);
 
       coolantRates.dEnergy += sensibleOut - sensibleIn;
+      if (coolantNode.fluid.phase === 'two-phase') {
+        // The steam used up, and what the hot hydrogen gives the gas on cooling
+        coolantRates.dGasSteam = (coolantRates.dGasSteam ?? 0) - steamMassRate;
+        coolantRates.dGasHeat = (coolantRates.dGasHeat ?? 0) +
+          molH2O * (speciesEnergy('H2', T) - speciesEnergy('H2', T_gas));
+      }
       rates.flowNodes.set(ox.associatedCoolantNode, coolantRates);
 
       // The metal pays the difference out of the reaction heat, so the books

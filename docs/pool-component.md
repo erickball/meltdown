@@ -23,11 +23,19 @@ together by `createFlowNodeFromComponent` / the pool block in
   (pellet interior r/4k + gas gap + half the clad wall). Read them through
   `rackSections()`; the panel, the hazard and the save file use the hottest.
 - **One ConvectionConnection per section** to the pool water, with that
-  section's bottom elevation and height. `effectiveSurfaceAreas` splits its
-  surface into wet and dry at the top of the FROTH (`nodeVoidProfile`): bubbles
-  swell a boiling pool to nearly twice the height of its water, and rods
-  standing in froth are held at boiling. A hole in the wall spills at the same
-  surface.
+  section's bottom elevation and height. The rods stand in the FROTH
+  (`nodeVoidProfile`): bubbles swell a boiling pool to nearly twice the height
+  of its water. At each height `effectiveSurfaceAreas` gives the water the share
+  of the rods it fills of the room there, and steam the rest. That is enough to
+  hold rods near boiling at boiling, all the way up the froth; rods too hot to
+  wet give thin froth little. Until 2026-12-27 everything under the froth's top
+  counted as standing in clear water. When the froth reached a hot section,
+  film boiling over all of it (~300 MW) blew the froth up to the next one, and
+  an unfed level 1 quenched its whole rack in 50 s at 3 bar.
+- **Heat the exposed rods give the steam raises no bubbles.** The pool is one
+  temperature, so that heat boils water too, but off the surface. It is left out
+  of `PhaseTraffic.boiling` (`rodHeat`), which sets how far the froth swells
+  and how much steam comes up through the rack.
 - **The sections that are out of it are cooled by what comes up through them**
   (`operators/rising-gas.ts`, `ConvectionConnection.risingGas`). While water or
   froth is in the rack that is the steam the covered sections boil off, which
@@ -115,6 +123,51 @@ Ports: a vent on the rim (N), a drain at the bottom (S), and make-up nozzles
 on both sides. Connection elevations are heights above the pool FLOOR, as
 for any node.
 
+## Late in an unfed level 1: fire, then melt
+
+Measured 2026-12-28 on level 1 with nobody at it.
+
+- **~15,000 s, the top section's cladding burns** and goes from 1650 K to
+  melting (~2880 K) in about 150 s. The froth stays where the heat in the water
+  holds it, and the pool reaches 1.04 bar. (Until 2026-12-28 the fire lifted the
+  froth onto the hot sections, and part of the rack was quenched at 1.25 bar.)
+- **From ~15,000 s the top section melts** and falls through about a metre of
+  water; the next one down follows at ~17,000 s. The pool stays under 1.05 bar
+  and at most ~38 kg/s of steam leaves. The melt does make steam at the bottom,
+  but the froth that lifts thins on its way up the rack instead of quenching
+  all of it.
+- **~17,800 s, the pool is dry.**
+
+(Until later the same day there was a surge to 1.8 bar at ~15,340 s. It came
+from the froth model, below.)
+
+Steam lifts the water above the place where it is made, not the water under it.
+`PhaseTraffic.made` lists the steam made at known heights: by each rack section
+under water, and by melt and debris at the floor. Only the rest of `boiling` is
+spread evenly through the still water. The froth's void at a height comes from
+the steam passing it, and a section out of the water is cooled by the steam
+made below it. Before this, all steam was spread from the floor up: froth
+reaching a hot section made steam that lifted the whole column to the next one,
+and the rack quenched itself from stored heat.
+
+Melt carries all its heat when it leaves the rods, sensible and fusion. It
+falls as ~5 mm drops at ~1 m/s in film boiling, which gives the water about a
+quarter of the heat in the first metre. The rest goes to the debris bed, and
+from there to the water over it (`fallingMelt` in `corium.ts`, `mcci.ts`).
+
+What raises no bubbles, and is left out of `PhaseTraffic.boiling`:
+
+- heat from rods standing out of the water (`rodHeat(...).dry`);
+- heat that reactions leave in the gas over the water, and the steam they make
+  or use up (`dGasHeat`, `dGasSteam` in `FlowNodeRates`, set by the hydrogen,
+  cladding, graphite and pool-fire operators);
+- water cooling because gas dilutes the steam over it (`dilutionHeat` in
+  `phase-traffic.ts`): vapour leaves the surface against its own share of the
+  pressure, a bubble has to push back all of it.
+
+What is left matches the heat put into the water / h_fg through the whole fire.
+Not split off yet: steam condensing on cold walls over the water, which still
+counts against the boiling.
 ## Drawing
 
 - **2D (grid)**: a ground-layer component like a building — a square hole
@@ -127,8 +180,13 @@ for any node.
 
 ## Approximations (deliberate, and where they bite)
 
-- **Sections meet only through the gas.** No conduction along the rods and no
-  radiation between sections, or from the rack to the walls.
+- **The rack radiates only to itself.** Heat goes from section to section along
+  the rods (`rod-axial-heat.ts`): conduction in pellets and cladding, a few tens
+  of kW, and radiation down the passages between them, several MW from a
+  section that is burning. The passages are taken at the bundle's mean width.
+  What the top of the rack radiates into the room and the sides to the walls is
+  left out: there is no wall to take it, and by the same formula it would be
+  the larger part of what a section at 2500 C gives off.
 - **Gas goes one way.** Room gas does not mix down into the top of a rack that
   steam is rising through, the draught's return path beside the rack has no
   resistance of its own, and the steam and oxygen each section reacts with is

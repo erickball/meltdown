@@ -123,13 +123,24 @@ export function poolReadout(
     // the node itself when there is one so the panel never lags a frame.
     cladK: rack ? hottest(rack.clad) : (pool.rackTemperature ?? null),
     pelletK: rack ? hottest(rack.pellets) : null,
-    sectionsK: rack ? rack.clad.map(c => c.temperature) : null,
+    sectionsK: rack ? rack.clad.map(c => c.temperature) : (pool.rackSectionK ?? null),
     decayW: pool.fuelPower ?? 0,
     oxidationW,
     oxidizedFraction: rack ? rackOxidized(rack.clad) : 0,
     reacting: fireIntensity(oxidationW) > 0,
   };
   return { ...base, state: poolState(base) };
+}
+
+/**
+ * The hottest cladding, once the top of the fuel is out of the water: how hot
+ * (K), and how far up the fuel (0-1) the middle of its section is. Null while
+ * the fuel is covered, when all of it is within a few degrees of the water.
+ */
+export function exposedFuelPeak(r: PoolReadout): { K: number; at: number } | null {
+  if (r.surface >= r.rackTop || r.cladK === null) return null;
+  const all = r.sectionsK ?? [r.cladK], K = Math.max(...all);
+  return { K, at: (all.indexOf(K) + 0.5) / all.length };
 }
 
 /** The state word as the interface spells it, and the colour it is drawn in. */

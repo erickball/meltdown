@@ -283,6 +283,8 @@ export interface PoolComponent extends ComponentBase {
   rackTemperature?: number;
   /** Cladding temperature by section, bottom first (K). For drawing; set from the simulation. */
   rackSectionK?: number[];
+  /** Share of each section's fuel that has not melted and run off, bottom first. For drawing; set from the simulation. */
+  rackSectionLeft?: number[];
   /**
    * How long the stored fuel has been out of the reactor (days). Nothing in
    * the thermal model uses it - `fuelPower` is the heat, stated directly -
@@ -597,8 +599,17 @@ export interface CoreBarrelComponent extends ComponentBase {
    * It also sets `refReflectorTemp` when that is not given explicitly, so the
    * reflector's reactivity feedback starts from where the plant runs rather
    * than from a cold guess.
+   *
+   * Give the two shells separately when both are known: the gradient between
+   * them is worth megawatts of its own while it forms.
    */
-  reflectorStartTemperature?: number;
+  reflectorStartTemperature?: number | { inner: number; outer: number };
+  /**
+   * K - starting temperature of a pebble bed's graphite. Absent, it starts at
+   * the coolant temperature, which for a core at power is 100 K or so cold and
+   * takes about half a minute of full power to make up.
+   */
+  matrixStartTemperature?: number;
   /** Fraction of the as-built pebble bed still in the core, 1 = full. Falls as
    *  pebbles spill out through a break (PebbleSpillRateOperator); the drawn bed
    *  surface falls with it. Absent = full, for a core that cannot spill. */

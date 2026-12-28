@@ -1,0 +1,140 @@
+/**
+ * What leaves a node DURING a step.
+ *
+ * The pressure-flow solve fixes the flows for a whole step, but what those
+ * flows carry goes on changing as the node they leave fills, empties or is
+ * replaced. What they carry over the step is what the node holds ON AVERAGE.
+ *
+ * A mixed volume flushed z times over in a step goes from its start to its end
+ * exponentially, and its average lies a share
+ *
+ *   phi(z) = 1/(1 - exp(-z)) - 1/z
+ *
+ * of the way along: halfway where little of it is replaced, all the way where
+ * it has long forgotten the start (a steam exhaust line holds 40 ms of flow).
+ * Drawing at that state gives the exact end state for constant inflow, and is
+ * stable at any step.
+ *
+ * The solve prices every node's outlets there (pressure-solver.ts). The
+ * integrator's stages follow the change themselves, except in a node replaced
+ * more than once: an explicit method blows up a little over three replacements
+ * per step, so there they book the average too - the same draw at both ends of
+ * the line, so nothing is lost but the detail within the step.
+ */
+import type { FlowConnection, FlowNode, SimulationState } from '../types';
+import { drawAtEnd, drawGasMassFraction, zoneDrawEnthalpy } from './connection-hydraulics';
+import { solveMixtureState } from '../mixture-properties';
+import { ALL_GAS_SPECIES, totalMass, type GasComposition } from '../gas-properties';
+
+/** A line taking fluid out of a node. */
+export interface OutLine { conn: FlowConnection; fromEnd: boolean; flow: number }
+
+const inventory = (node: FlowNode): number =>
+  node.fluid.mass + (node.fluid.ncg ? totalMass(node.fluid.ncg) : 0);
+
+/** How many times over a step's outflow replaces what the node holds. */
+export function turnover(node: FlowNode, out: OutLine[], dt: number): number {
+  let flow = 0;
+  for (const l of out) flow += l.flow;
+  return dt * flow / inventory(node);
+}
+
+/** Every node's out-lines at the flows the state carries. */
+export function outLines(state: SimulationState): Map<string, OutLine[]> {
+  const lines = new Map<string, OutLine[]>();
+  for (const conn of state.flowConnections) {
+    if (conn.massFlowRate === 0) continue;
+    const fromEnd = conn.massFlowRate > 0, id = fromEnd ? conn.fromNodeId : conn.toNodeId;
+    const line = { conn, fromEnd, flow: Math.abs(conn.massFlowRate) };
+    const have = lines.get(id);
+    if (have) have.push(line); else lines.set(id, [line]);
+  }
+  return lines;
+}
+
+/** Enthalpy per kg of everything a line takes, as the transport prices it. */
+export function outEnthalpy(node: FlowNode, line: OutLine): number {
+  const d = drawAtEnd(node, line.conn, line.fromEnd, line.flow);
+  return (d.wLiquid > 0 ? d.wLiquid * zoneDrawEnthalpy(node, 'liquid', d) : 0)
+    + (d.wMixture > 0 ? d.wMixture * zoneDrawEnthalpy(node, 'mixture', d) : 0)
+    + (d.wVapor > 0 ? d.wVapor * zoneDrawEnthalpy(node, 'vapor', d) : 0);
+}
+
+/** The node holding `mass` kg of water, `energy` J and `ncg` instead. */
+export function withInventory(node: FlowNode, mass: number, energy: number, ncg: GasComposition | undefined): FlowNode {
+  const s = solveMixtureState(mass, energy, node.volume, ncg, node.fluid.temperature);
+  return {
+    ...node, fluid: {
+      ...node.fluid, ncg, mass, internalEnergy: energy, temperature: s.temperature, pressure: s.pressure,
+      quality: s.quality, phase: s.phase, gasVolume: s.gasVolume, iceFraction: s.iceFraction,
+    },
+  };
+}
+
+/** How a node's inventory is changing: kg/s of water, mol/s of each gas, W. */
+export interface NetRates { dMass: number; dEnergy: number; dNcg?: Partial<GasComposition> }
+
+/** Moles after `dt` at the given rates. */
+export function gasAfter(node: FlowNode, dNcg: Partial<GasComposition> | undefined, dt: number): GasComposition | undefined {
+  const ncg = node.fluid.ncg;
+  if (!ncg || !dNcg) return ncg;
+  const after = { ...ncg };
+  for (const s of ALL_GAS_SPECIES) after[s] += dt * (dNcg[s] ?? 0);
+  return after;
+}
+
+/** How far from its start to its end a node's average over a step lies, when the
+ *  step replaces it z times. */
+export function averageShare(z: number): number {
+  // (The series, where the two terms cancel)
+  return z < 1e-2 ? 0.5 + z / 12 : 1 / -Math.expm1(-z) - 1 / z;
+}
+
+// The average state only sets the PRICE of what leaves; the books are kept by the
+// transport. A ten-thousandth of the node's energy is ~0.2 kJ/kg, and asking
+// for much less runs into the grain of the steam tables.
+const PRICE_TOLERANCE = 1e-4;
+
+/**
+ * A node's average state over a step of dt: U = U0 + phi dt (in - W h(U)), and
+ * the same for its water and gas. `net` are its rates with everything leaving
+ * at the node's present state.
+ */
+export function averageState(node: FlowNode, dt: number, net: NetRates, out: OutLine[]): FlowNode {
+  const z = turnover(node, out, dt), span = averageShare(z) * dt;
+  // A node full of liquid holds what it holds: any mass the solve still has it
+  // gaining is an imbalance not yet settled, and 5% more water in the same room
+  // is 100 MPa. What it sends out depends on its energy per kilogram alone.
+  const full = node.fluid.phase === 'liquid';
+  const mass = node.fluid.mass + (full ? 0 : span * net.dMass);
+  if (!(mass >= 0)) throw new Error(`[FlushedNode] ${node.id}: ${mass} kg of water left after ${span} s`);
+
+  let entering = net.dEnergy - (full ? net.dMass * outEnthalpy(node, out[0]) : 0), gasFlow = 0;
+  for (const l of out) {
+    entering += l.flow * outEnthalpy(node, l);
+    if (node.fluid.ncg) gasFlow += l.flow * drawGasMassFraction(node, drawAtEnd(node, l.conn, l.fromEnd, l.flow));
+  }
+  let ncg = node.fluid.ncg;
+  if (ncg && net.dNcg) {
+    const held = totalMass(ncg), replaced = held > 0 ? span * gasFlow / held : 0;
+    ncg = gasAfter(node, net.dNcg, span / (1 + replaced));
+  }
+
+  const at = (energy: number): { state: FlowNode; short: number } => {
+    const state = withInventory(node, mass, energy, ncg);
+    let leaving = 0;
+    for (const l of out) leaving += l.flow * outEnthalpy(state, l);
+    return { state, short: energy - node.fluid.internalEnergy - span * (entering - leaving) };
+  };
+  // Secant, from the present energy per kilogram
+  let Ua = node.fluid.internalEnergy * (inventory(node) + mass - node.fluid.mass) / inventory(node), a = at(Ua);
+  if (Math.abs(a.short) <= PRICE_TOLERANCE * Math.abs(Ua)) return a.state;
+  let Ub = Ua - a.short / (1 + averageShare(z) * z), b = at(Ub);
+  for (let i = 0; i < 30; i++) {
+    if (Math.abs(b.short) <= PRICE_TOLERANCE * Math.abs(Ub)) return b.state;
+    const Uc = Ub - b.short * (Ub - Ua) / (b.short - a.short);
+    Ua = Ub; a = b; Ub = Uc; b = at(Ub);
+  }
+  throw new Error(`[FlushedNode] ${node.id}: no average state found (replaced ${z.toFixed(1)} times, ` +
+    `${b.short} J short of ${Ub} J, ${mass} kg, ${node.fluid.phase})`);
+}

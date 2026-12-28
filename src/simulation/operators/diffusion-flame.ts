@@ -587,7 +587,12 @@ export class DiffusionFlameRateOperator implements RateOperator {
         unaccounted = toStructures;
       }
 
-      gRates.dEnergy += Math.max(0, power - radiatedTotal) + unaccounted;
+      const toGas = Math.max(0, power - radiatedTotal) + unaccounted;
+      gRates.dEnergy += toGas;
+      if (gas.fluid.phase === 'two-phase') {
+        gRates.dGasSteam = (gRates.dGasSteam ?? 0) + condensedBurnt * prod.H2O * 0.018015;
+        gRates.dGasHeat = (gRates.dGasHeat ?? 0) + toGas;
+      }
       rates.flowNodes.set(gasId!, gRates);
 
       const diagEntry = this.diagnostics.get(id);

@@ -308,6 +308,17 @@ function makeSolver(configIn: ConstructorParameters<typeof RK45Solver>[0]): RK45
       },
     };
   }
+  // A/B override for outlets priced where the step takes a node: DRAWS_FOLLOW=0.
+  const drawsEnv = process.env.DRAWS_FOLLOW;
+  if (drawsEnv !== undefined && config.pressureSolver !== false) {
+    config = {
+      ...config,
+      pressureSolver: {
+        ...(typeof config.pressureSolver === 'object' ? config.pressureSolver : {}),
+        drawsFollowStep: drawsEnv === '1',
+      },
+    };
+  }
   // A/B override for the donor re-pick of reversed flows: DONOR_REPICK=0.
   const repickEnv = process.env.DONOR_REPICK;
   if (repickEnv !== undefined && config.pressureSolver !== false) {

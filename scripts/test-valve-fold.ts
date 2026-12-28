@@ -17,8 +17,9 @@
  *   npx tsx scripts/test-valve-fold.ts   (also part of `npm test`)
  */
 
-import { test, assert, report } from './lib/sim-harness';
+import { test, assert, report, buildSimFromFile } from './lib/sim-harness';
 import { collapseInlineValves, valveBodyNodeId } from '../src/simulation/collapse-valves';
+import { connectionDrawEnthalpy, getConvectionHeatRates } from '../src/simulation/operators/rate-operators';
 import type { SimulationState, FlowNode, FlowConnection } from '../src/simulation/types';
 
 function node(id: string, volume: number, extra: Partial<FlowNode> = {}): FlowNode {
@@ -128,13 +129,68 @@ test('the absorbed run is added to the survivor, not discarded', () => {
     `inertiaLength should carry the absorbed run, got ${survivor.inertiaLength}`);
 });
 
-test('both sides unusable keeps the node, and says why for each side', () => {
-  const state = rig('c-dn', { isBoundary: true });
+test('a boiler tube on one side and a boundary on the other drops the volume', () => {
+  for (const seat of ['c-up', 'c-dn'] as const) {
+    const state = rig(seat, { otsg: {} as never, elevation: 3 });
+    state.flowNodes.get('down')!.isBoundary = true;
+    state.flowConnections[0].fromElevation = 14;
+    state.convectionConnections = [{ id: 'cv', thermalNodeId: 'v-wall', flowNodeId: 'v', surfaceArea: 1 }];
+    state.burstStates = new Map([['v', { nodeId: 'v', boundaryId: 'v' }]]) as never;
+    const r = collapseInlineValves(state);
+    assert(r.kept.length === 0 && r.collapsed[0].dropped, `expected a drop, got ${JSON.stringify(r)}`);
+    assert(!state.flowNodes.has('v'), 'the valve node should be gone');
+    assert(state.flowNodes.get('up')!.volume === 20, 'the tube must not grow');
+    assert(state.flowNodes.get('down')!.volume === 8, 'the boundary must not grow');
+    const [line, ...rest] = state.flowConnections;
+    assert(rest.length === 0 && line.fromNodeId === 'up' && line.toNodeId === 'down', 'one line, tube to boundary');
+    const valve = state.components.valves.get('v')!;
+    assert(valve.connectedFlowPath === line.id, 'the valve must throttle the line that is left');
+    assert(valveBodyNodeId(valve) === 'up' && valve.bodyAtNozzle === true, 'the body stands at the tube nozzle');
+    assert(state.convectionConnections[0].flowNodeId === 'up' &&
+      state.convectionConnections[0].nozzleFlowId === line.id, 'the wall should see the nozzle, not the whole tube');
+    const burst = (state.burstStates as SimulationState['burstStates'])!.get('v')!;
+    assert(burst.nodeId === 'up' && burst.fixedBreakElevation === 17, `break at 17 m, got ${burst.fixedBreakElevation}`);
+  }
+});
+
+test('the Xe-100 safety valves: no node, metal at the outlet steam temperature, lift and vent steam', () => {
+  const sim = buildSimFromFile('src/presets/xe100.json', { minDt: 1e-6, maxDt: 0.5, relTol: 1e-3 });
+  const run = (until: number): void => {
+    while (sim.state.time < until) sim.state = sim.solver.advance(sim.state, 0.5).state;
+  };
+  assert(!sim.state.flowNodes.has('val-mssv-1'), 'val-mssv-1 should have no node');
+  const cv = sim.state.convectionConnections.find(c => c.id === 'convection-val-mssv-1-wall')!;
+  run(5);
+  const wall = sim.state.thermalNodes.get(cv.thermalNodeId)!;
+  const tube = sim.state.flowNodes.get('hx-1-tube')!;
+  // Metal halfway between the two temperatures it could be seeing: the steam
+  // at the outlet heats it, where the tube's average would cool it
+  wall.temperature = (tube.otsg!.lastEval!.TSteamOut + tube.fluid.temperature) / 2;
+  run(5.5);
+  const outlet = sim.state.flowNodes.get('hx-1-tube')!.otsg!.lastEval!.TSteamOut;
+  const intoSteam = getConvectionHeatRates().get(cv.id)!;
+  assert(outlet > wall.temperature && wall.temperature > tube.fluid.temperature && intoSteam < 0,
+    `wall at ${wall.temperature.toFixed(1)} K gives its steam ${intoSteam.toFixed(0)} W; the outlet steam's ${outlet.toFixed(0)} K should heat it ` +
+    `(the tube's average is ${tube.fluid.temperature.toFixed(0)} K)`);
+  // Held open by hand: it passes steam, straight from the tube to the outside
+  const valve = sim.state.components.valves.get('val-mssv-1')!;
+  valve.relief = { ...valve.relief!, controlMode: 'open' };
+  // Valves move at the end of a step and one step can be the whole 0.5 s, so
+  // the flow is read after several
+  run(7);
+  const line = sim.state.flowConnections.find(c => c.id === valve.connectedFlowPath)!;
+  const h = connectionDrawEnthalpy(sim.state.flowNodes.get('hx-1-tube')!, line);
+  assert(line.toNodeId === 'atmosphere' && line.massFlowRate > 5, `flow to outside air, got ${line.massFlowRate} kg/s`);
+  assert(h > 2.8e6, `superheated steam should leave, got ${(h / 1e6).toFixed(2)} MJ/kg`);
+});
+
+test('neither side usable and no boundary: the node is kept, and says why for each side', () => {
+  const state = rig('c-dn', { otsg: {} as never });
   state.flowNodes.get('down')!.otsg = {} as never;
   const r = collapseInlineValves(state);
   assert(r.collapsed.length === 0, 'nothing should fold');
   assert(r.kept.length === 1, `the node should be kept, got ${JSON.stringify(r.kept)}`);
-  assert(/boundary/.test(r.kept[0].reason) && /OTSG/.test(r.kept[0].reason),
+  assert(/open side.*OTSG/.test(r.kept[0].reason) && /seat side.*OTSG/.test(r.kept[0].reason),
     `the reason should name both refusals, got '${r.kept[0].reason}'`);
   assert(state.flowNodes.has('v'), 'the valve node should still be there');
 });

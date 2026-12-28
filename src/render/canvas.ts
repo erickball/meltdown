@@ -1,4 +1,4 @@
-import { ViewState, Point, PlantState, PlantComponent, ControllerComponent, SwitchyardComponent, TurbineGeneratorComponent, Connection, Fluid, Port, PipeComponent, CoreBarrelComponent, waterBodyOf, paintDepthY } from '../types';
+import { ViewState, Point, PlantState, PlantComponent, ControllerComponent, SwitchyardComponent, TurbineGeneratorComponent, Connection, Fluid, Port, PipeComponent, CoreBarrelComponent, PoolComponent, waterBodyOf, paintDepthY } from '../types';
 import { SimulationState, getReactorPowerState, getTurbineCondenserState, pebbleSpillFlows, pebbleHeapStates } from '../simulation';
 import { ComponentSpriteCache, LayerCache, quantizedKey, keyAnimates } from './sprite-cache';
 import { renderComponent, renderChutePebbles, getTimeSeed, formatCorePowerLabel, worldToScreen, renderFlowConnectionArrows, renderPressureGauge, renderThermometers, gaugeNodesByComponent, ConnectionScreenEndpoints, renderBurstOverlays, standInInfo, renderBuildingFloor, renderBuildingFrontEdge, projectCircleToEllipse, buildingExtent, buildingWallThicknessM, flowConnectionIdForPlantConnection, openingArrowEndpoints, getComponentVisualHeight, findPlantConnectionForFlowId } from './components';
@@ -25,6 +25,7 @@ import { PipeOrientation, oppositeOrientation, PlanRect, PortAnchor, componentFo
 import { Point3, RunVertex, PieceEnds, liftRoute, slopeRoute, ductContinuation, drawPipeRun, runPieces, splitAtDepths, screenMidpoint } from './pipe-run-3d';
 import { connectionDrawElevation, generatorSide } from '../types';
 import { drawFires, collectCladdingFires } from './fire-fx';
+import { drawPoolMelt, poolMelt } from './melt-fx';
 import { nodeSpace, projectedRoom, uprightRoom, pipeRoom, type NodeSpace, type ScreenRoom } from './spray-room';
 import { nodeLiquidLevelFraction } from '../simulation/operators/control-system';
 import { drawBreaks, collectBreaks, breakAnchorLookup, ScreenBox, ObliqueFrame, BreakAnchor, collectDischarges, drawDischarges } from './break-fx';
@@ -32,6 +33,9 @@ import { collectPebbleSpill, drawPebbleSpill, RegionFloor } from './pebble-spill
 import { buildGhost, drawBuildProgress } from '../game/build-queue';
 import { getCladdingOxidationPower } from '../simulation/operators/rate-operators';
 import { CameraShake } from './camera-shake';
+import { drawFuelPeak } from './fuel-temperature';
+import { exposedFuelPeak, poolReadout } from './pool-readout';
+import { drawRunoff, groundRunoff } from './runoff';
 import { wireRuns, drawTwistedPair, TWIST_PITCH_M } from './wires';
 import { unpoweredParts, drawNoPowerBadge, NO_POWER_BADGE_RADIUS } from './power-badge';
 import { TerrainScene, TerrainView, buildTerrainScene, viewDatum, basinSurfaces, renderTerrain3D, pickGround, visibleSurfaceAt, waterBodyAt } from './terrain-3d';
@@ -404,7 +408,7 @@ export class PlantCanvas {
       // join too, so a click right on a drawn line picks the line; the
       // component's body anywhere else still picks the component.
       if (!this.moveMode && !this.placementPreview) {
-        const arrowConn = this.arrowAt({ x, y }) ??
+        const arrowConn = this.arrowAt({ x, y })?.conn ??
           (this.viewMode === 'grid' ? null : this.perspectiveRunAt({ x, y }));
         if (arrowConn) {
           const again = arrowConn === this.selectedConnection;
@@ -888,6 +892,13 @@ export class PlantCanvas {
       (componentId) => {
         const comp = this.plantState.components.get(componentId);
         if (!comp) return null;
+        // In a pool, from the upper half of the racks
+        if (comp.type === 'pool') {
+          const fuel = this.poolFuelOnScreen(comp as PoolComponent, getScreenBounds);
+          if (!fuel) return null;
+          const top = fuel.at(1), h = fuel.at(0.5).y - top.y;
+          return { x: top.x - fuel.width / 2, y: top.y, w: fuel.width, h };
+        }
         const b = getScreenBounds(comp);
         if (!b) return null;
         const w = b.width ?? 40;
@@ -904,6 +915,69 @@ export class PlantCanvas {
         };
       });
     drawFires(ctx, sources, performance.now());
+  }
+
+  /** Where the racks of a pool are in a flat view: the middle of them at a share of their height, how wide they are, and the scale there (as readoutScale takes it). */
+  private poolFuelOnScreen(
+    pool: PoolComponent,
+    getScreenBounds: (comp: PlantComponent) => { topCenter: Point; scale: number; width?: number; height?: number } | null
+  ): { at: (share: number) => Point; width: number; scale: number } | null {
+    const up = (share: number) => (pool.rackBottomElevation + share * pool.rackHeight) / pool.depth;
+    if (this.viewMode === 'grid') {
+      const P = this.grid.obliqueFrame(pool);
+      return P && { at: s => P(0.5, 0.9, up(s)), width: P(0.9, 0.9, 0).x - P(0.1, 0.9, 0).x, scale: this.grid.cam.ppm / 50 };
+    }
+    const b = getScreenBounds(pool);
+    if (!b || !b.width || !b.height) return null;
+    const { topCenter: top, height, width } = b;
+    return {
+      at: s => ({ x: top.x, y: top.y + height * (1 - up(s)) }),
+      width: 0.8 * width * (1 - 2 * pool.wallThickness / pool.side), scale: b.scale,
+    };
+  }
+
+  /** Fuel that has melted, falling into its pool and lying on the floor (melt-fx.ts). It falls while the plant's clock runs. */
+  private renderMelt(
+    ctx: CanvasRenderingContext2D,
+    getScreenBounds: (comp: PlantComponent) => { topCenter: Point; scale: number; width?: number; height?: number } | null
+  ): void {
+    const sim = this.simState, now = performance.now();
+    if (!sim) return;
+    if (sim.time !== this.meltClock.simTime) { this.meltClock.simTime = sim.time; this.meltClock.moved = now; }
+    if (now - this.meltClock.moved < 500) this.meltClock.seconds += Math.min(0.1, (now - this.meltClock.frame) / 1000);
+    this.meltClock.frame = now;
+    for (const c of this.plantState.components.values()) {
+      if (c.type !== 'pool') continue;
+      const pool = c as PoolComponent, melt = poolMelt(pool, sim);
+      if (!melt) continue;
+      if (this.viewMode === 'grid') {
+        const P = this.grid.obliqueFrame(pool);
+        if (P) drawPoolMelt(ctx, melt, (a, z) => P(a, 0.92, z / pool.depth), this.meltClock.seconds);
+        continue;
+      }
+      const b = getScreenBounds(pool);
+      if (!b?.width || !b.height) continue;
+      // The drawing's floor lies a wall's thickness up (components.ts renderPool)
+      const { topCenter: top, width, height } = b, wall = pool.wallThickness, inside = width * (1 - 2 * wall / pool.side);
+      drawPoolMelt(ctx, { ...melt, surface: melt.surface * (1 - wall / pool.depth) },
+        (a, z) => ({ x: top.x + (a - 0.5) * inside, y: top.y + height * (1 - (wall + z) / pool.depth) }), this.meltClock.seconds);
+    }
+  }
+  private readonly meltClock = { simTime: NaN, moved: -Infinity, frame: 0, seconds: 0 };
+
+  /** How hot stored fuel standing out of its water has got (fuel-temperature.ts). */
+  private renderFuelPeaks(
+    ctx: CanvasRenderingContext2D,
+    getScreenBounds: (comp: PlantComponent) => { topCenter: Point; scale: number; width?: number; height?: number } | null
+  ): void {
+    for (const c of this.plantState.components.values()) {
+      if (c.type !== 'pool') continue;
+      const peak = exposedFuelPeak(poolReadout(c as PoolComponent, this.simState, true));
+      const fuel = peak && this.poolFuelOnScreen(c as PoolComponent, getScreenBounds);
+      if (!fuel) continue;
+      const p = fuel.at(peak!.at);
+      drawFuelPeak(ctx, peak!.K, p.x, p.y, 0.7 * fuel.width, fuel.scale);
+    }
   }
 
   /**
@@ -2000,13 +2074,17 @@ export class PlantCanvas {
     const dtSeconds = this.lastFrameTime === null ? 0 : Math.min(0.1, (now - this.lastFrameTime) / 1000);
     this.lastFrameTime = now;
     this.updateEdgePan(dtSeconds);
+    this.flowArrowHits = [];   // the view being drawn fills it
 
     if (this.viewMode === '3d') {
       // The plant is drawn by the 3D view under this canvas; only the legend stays here
       ctx.clearRect(0, 0, rect.width, rect.height);
       // Designing: the components' own display fluids, as the 2.5D view draws them then
       this.scene3d.renderFrame(ctx, this.plantState, this.constructionMode ? null : this.simState,
-        { componentId: this.selectedComponentId, connection: this.selectedConnection });
+        { componentId: this.selectedComponentId, connection: this.selectedConnection },
+        this.shake.offset(rect.width, rect.height),
+        (conn, x, y, size) => this.flowArrowHits.push({ conn, x, y, size }));
+      this.drawHoveredArrowLabel(ctx, this.scene3d.pointer, rect.width, rect.height);
       this.lastFrameMs = this.scene3d.lastFrameMs;
       renderColorLegend(ctx, rect.width, rect.height);
       this.frameAborted = false;
@@ -2015,6 +2093,7 @@ export class PlantCanvas {
 
     if (this.viewMode === 'grid') {
       this.renderGridFrame(ctx, rect.width, rect.height);
+      this.drawHoveredArrowLabel(ctx, this.restingPointer(), rect.width, rect.height);
       this.frameAborted = false;
       return;
     }
@@ -2772,7 +2851,6 @@ export class PlantCanvas {
       // elevation offsets) come from the projection
       const getPortScreenPos = (comp: PlantComponent, port: { position: Point }) => this.getPortScreenPosition(comp, port);
       const getConnScreenPos = (fromComp: PlantComponent, toComp: PlantComponent, conn: Connection) => this.getConnectionScreenEndpoints(fromComp, toComp, conn);
-      this.flowArrowHits = [];
       renderFlowConnectionArrows(ctx, this.simState, this.plantState, this.view, getPortScreenPos, getConnScreenPos,
         (conn, x, y, size) => this.flowArrowHits.push({ conn, x, y, size }), anchorFor);
     } else {
@@ -2792,6 +2870,13 @@ export class PlantCanvas {
       // Draw burst overlays (the warning border and the break-size label)
       renderBurstOverlays(ctx, this.simState, this.plantState, this.view, getScreenBounds, anchorFor);
 
+      // Water running away over the ground: from the foot of a wall, so in front of it
+      if (scene) {
+        const view = this.terrainView(rect.width, rect.height), [[a, b, c]] = view.bounds;
+        drawRunoff(ctx, groundRunoff(this.plantState, this.simState), p => a * p.x + b * p.y + c < 0 ? null
+          : view.project(p.x, p.y, visibleSurfaceAt(scene, surfaces!, p) - scene.datum), performance.now());
+      }
+
       // The crack and what is coming out of it - the same drawing the grid
       // uses, on the same anchor, scaled by the break's own mass flow.
       drawBreaks(ctx, breaks, performance.now());
@@ -2803,7 +2888,9 @@ export class PlantCanvas {
       // Cladding that is burning. The intensity is the chemical power the
       // oxidation operator released, so the flames rise as the reaction runs
       // away and die back as the metal or the oxygen is used up.
+      this.renderMelt(ctx, getScreenBounds);
       this.renderFires(ctx, getScreenBounds);
+      this.renderFuelPeaks(ctx, getScreenBounds);
     }
 
     // The selected flow path's label, over everything the plant draws
@@ -2818,6 +2905,7 @@ export class PlantCanvas {
 
     // Draw color legend at bottom of canvas
     renderColorLegend(ctx, rect.width, rect.height);
+    this.drawHoveredArrowLabel(ctx, this.restingPointer(), rect.width, rect.height);
 
     this.frameAborted = false;
   }
@@ -4571,8 +4659,8 @@ export class PlantCanvas {
   }
 
   /**
-   * Jolt the camera for `seconds` of real time (a scenario earthquake). Both
-   * views honour it; nothing in the plant moves.
+   * Jolt the camera for `seconds` of real time (a scenario earthquake). Every
+   * view honours it; nothing in the plant moves.
    */
   public startShake(seconds: number, amplitude?: number): void {
     this.shake.start(seconds, amplitude);
@@ -4656,7 +4744,7 @@ export class PlantCanvas {
       return hit.kind === 'connection' ? hit.connection : null;
     }
     const arrow = this.arrowAt(screenPos);
-    if (arrow) return arrow;
+    if (arrow) return arrow.conn;
     if (this.viewMode === 'grid') return this.grid.connectionAt(screenPos, this.plantState);
     return this.perspectiveRunAt(screenPos);
   }
@@ -4675,12 +4763,12 @@ export class PlantCanvas {
   }
 
   /** The flow arrow under a screen point, if any (nearest wins). */
-  private arrowAt(screenPos: Point): Connection | null {
-    let best: Connection | null = null;
+  private arrowAt(screenPos: Point): { conn: Connection; x: number; y: number; size: number } | null {
+    let best: { conn: Connection; x: number; y: number; size: number } | null = null;
     let bestD = Infinity;
     for (const a of this.flowArrowHits) {
       const d = Math.hypot(screenPos.x - a.x, screenPos.y - a.y);
-      if (d <= a.size + 4 && d < bestD) { bestD = d; best = a.conn; }
+      if (d <= a.size + 4 && d < bestD) { bestD = d; best = a; }
     }
     return best;
   }
@@ -4716,6 +4804,26 @@ export class PlantCanvas {
     const lines = connectionLabelLines(conn, this.plantState, this.simState,
       (c, from) => this.getConnectionFluid(c, from), this.buildMode);
     if (lines) drawConnectionLabel(ctx, anchor, lines, width, height);
+  }
+
+  /** Where the mouse rests over the 2D and 2.5D views: not off the canvas, nor in the middle of a drag. */
+  private restingPointer(): Point | null {
+    return this.mouseOverCanvas && !this.isDragging && !this.isMovingComponent ? this.lastMouseScreen : null;
+  }
+
+  /**
+   * What the flow arrow under the pointer is for, in any view: the label a
+   * selected flow path has. An arrow is drawn over everything, so the pipe
+   * it seems to lie on may not be the one it belongs to.
+   */
+  private drawHoveredArrowLabel(ctx: CanvasRenderingContext2D, pointer: Point | null, width: number, height: number): void {
+    const hit = pointer && this.arrowAt(pointer);
+    // Selected, it has its label already (the 3D view draws none)
+    if (!hit || (this.viewMode !== '3d' && hit.conn === this.selectedConnection)) return;
+    const lines = connectionLabelLines(hit.conn, this.plantState, this.simState,
+      (c, from) => this.getConnectionFluid(c, from), false);
+    // Clear of the ring a fast flow has round its arrow
+    if (lines) drawConnectionLabel(ctx, hit, lines, width, height, Math.max(14, hit.size * 1.15 + 10));
   }
 
   private selectConnection(conn: Connection | null, again: boolean = false): void {
@@ -4953,7 +5061,6 @@ export class PlantCanvas {
         this.grid.connectionScreenEndpoints(conn, this.plantState);
       const breaks = this.currentBreaks();
       const anchorFor = breakAnchorLookup(breaks);
-      this.flowArrowHits = [];
       renderFlowConnectionArrows(ctx, this.simState, this.plantState, this.view, getPortScreenPos, getConnScreenPos,
         (conn, x, y, size) => this.flowArrowHits.push({ conn, x, y, size }), anchorFor);
       this.drawSelectedArrowRing(ctx);
@@ -4967,7 +5074,9 @@ export class PlantCanvas {
       // discharge running out across the ground (break-fx.ts).
       drawBreaks(ctx, breaks, performance.now());
       drawDischarges(ctx, this.currentDischarges(), performance.now());
+      this.renderMelt(ctx, getScreenBounds);
       this.renderFires(ctx, getScreenBounds);
+      this.renderFuelPeaks(ctx, getScreenBounds);
       // The grid labels the runs it lays itself; a flow path with no run (a
       // break, an open nozzle) is labelled at its arrow
       if (standInInfo(this.selectedConnection)) this.drawSelectedFlowPathLabel(ctx, width, height);

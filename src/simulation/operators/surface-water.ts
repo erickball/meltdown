@@ -99,6 +99,39 @@ export function isPumpDrowned(
   return surface !== undefined && surface > pump.motorElevation;
 }
 
+/** Liquid leaving the plant onto the ground: through which connection, over which plan point, into which basin (m³/s). */
+export interface GroundDischarge { connectionId: string; source: { x: number; y: number }; basin: number; volumeFlow: number }
+
+/** Liquid crossing into a boundary node lands on the ground under its source. */
+export function groundDischarges(state: SimulationState): GroundDischarge[] {
+  const model = state.terrain;
+  const out: GroundDischarge[] = [];
+  if (!model) return out;
+  for (const conn of state.flowConnections) {
+    const from = state.flowNodes.get(conn.fromNodeId);
+    const to = state.flowNodes.get(conn.toNodeId);
+    if (!from || !to) continue;
+    let source: FlowNode | undefined;
+    let mdot = 0;
+    if (to.isBoundary && !from.isBoundary && conn.massFlowRate > 0) {
+      source = from; mdot = conn.massFlowRate;
+    } else if (from.isBoundary && !to.isBoundary && conn.massFlowRate < 0) {
+      source = to; mdot = -conn.massFlowRate;
+    }
+    if (!source || !source.position || mdot <= 0) continue;
+    // Mass share of the draw that is liquid (vapor rises away)
+    const draw = drawAtEnd(source, conn, source === from, conn.massFlowRate, undefined, false);
+    const liquidShare = draw.wLiquid + draw.wMixture * (1 - Math.max(0, Math.min(1, source.fluid.quality ?? 0)));
+    if (liquidShare <= 0) continue;
+    out.push({
+      connectionId: conn.id, source: source.position,
+      basin: model.basinOf[cellAt(model.spec, source.position)],
+      volumeFlow: mdot * liquidShare / nodeLiquidDensity(source),
+    });
+  }
+  return out;
+}
+
 export class SurfaceWaterRateOperator implements RateOperator {
   name = 'SurfaceWater';
 
@@ -110,26 +143,7 @@ export class SurfaceWaterRateOperator implements RateOperator {
     const out = new Map<number, number>();
     const add = (basin: number, dV: number) => out.set(basin, (out.get(basin) ?? 0) + dV);
 
-    // Liquid crossing into a boundary node lands on the ground under its source
-    for (const conn of state.flowConnections) {
-      const from = state.flowNodes.get(conn.fromNodeId);
-      const to = state.flowNodes.get(conn.toNodeId);
-      if (!from || !to) continue;
-      let source: FlowNode | undefined;
-      let mdot = 0;
-      if (to.isBoundary && !from.isBoundary && conn.massFlowRate > 0) {
-        source = from; mdot = conn.massFlowRate;
-      } else if (from.isBoundary && !to.isBoundary && conn.massFlowRate < 0) {
-        source = to; mdot = -conn.massFlowRate;
-      }
-      if (!source || !source.position || mdot <= 0) continue;
-      // Mass share of the draw that is liquid (vapor rises away)
-      const draw = drawAtEnd(source, conn, source === from, conn.massFlowRate, undefined, false);
-      const liquidShare = draw.wLiquid + draw.wMixture * (1 - Math.max(0, Math.min(1, source.fluid.quality ?? 0)));
-      if (liquidShare <= 0) continue;
-      const cell = cellAt(model.spec, source.position);
-      add(model.basinOf[cell], mdot * liquidShare / nodeLiquidDensity(source));
-    }
+    for (const d of groundDischarges(state)) add(d.basin, d.volumeFlow);
 
     // Open ground drinks every puddle through its wetted area
     const k = model.spec.infiltration ?? DEFAULT_INFILTRATION;

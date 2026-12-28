@@ -95,6 +95,7 @@ const TESTS: TestDef[] = [
   { file: 'scripts/test-pipe-fill.ts', fast: true },
   { file: 'scripts/test-pipe-endpoints.ts', fast: true },
   { file: 'scripts/test-pool-melt.ts', fast: true },
+  { file: 'scripts/test-melt-fx.ts', fast: true },
   { file: 'scripts/check-triso-release.ts', fast: false },
   { file: 'scripts/check-triso-locations.ts', fast: true },
   { file: 'scripts/check-pebble-spill.ts', fast: false },
@@ -128,10 +129,13 @@ const TESTS: TestDef[] = [
   { file: 'scripts/check-atmosphere-release.ts', fast: true },
   { file: 'scripts/test-slow-mode.ts', fast: false },
   { file: 'scripts/test-otsg-flow-directions.ts', fast: false },
+  { file: 'scripts/test-otsg-stiff-step.ts', fast: true },
+  { file: 'scripts/test-otsg-held-steam.ts', fast: true },
   { file: 'scripts/test-steam-transport.ts', fast: true },
   { file: 'scripts/test-core-grid.ts', fast: true },
   { file: 'scripts/test-core-reflector.ts', fast: true },
   { file: 'scripts/check-pipe-friction.ts', fast: true },
+  { file: 'scripts/test-draws-follow-step.ts', fast: false },
   { file: 'scripts/test-plant-scenarios.ts', fast: false },
 ];
 

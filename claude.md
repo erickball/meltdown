@@ -30,6 +30,11 @@ does not. Changing something many tests run THROUGH (`run-tests.ts`,
 `scripts/lib/*`, a harness) gets `test:fast` plus the tests that import it: grep
 for the filename to find them.
 
+The same goes for simulations you launch yourself (level runs, probes,
+recordings). If other sessions are also using the machine, prefer to have no more
+than 4 going at a time from one session, counting background runs, and queue the
+rest.
+
 New tests go in the TESTS list in `scripts/run-tests.ts` (no longer in
 package.json); mark one `fast: true` if it runs in a few seconds, so it joins
 the 90 s set.

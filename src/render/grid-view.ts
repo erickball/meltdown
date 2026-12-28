@@ -17,7 +17,7 @@ import {
   PIPE_METRES_PER_STICK,
 } from '../game/stock';
 import { SimulationState } from '../simulation';
-import { renderComponent, getComponentVisualHeight, ConnectionScreenEndpoints, formatGaugeValue, renderFluidWithNcg, getPhaseLayers, poolRackColor, openingArrowEndpoints } from './components';
+import { renderComponent, getComponentVisualHeight, ConnectionScreenEndpoints, formatGaugeValue, renderFluidWithNcg, getPhaseLayers, assemblyWidth, poolRackColor, openingArrowEndpoints } from './components';
 import { connectionLabelLines, drawConnectionLabel } from './connection-label';
 import { poolReadout, poolStateLabel } from './pool-readout';
 import { buildGhost, drawBuildProgress } from '../game/build-queue';
@@ -42,6 +42,8 @@ import { TerrainSpec } from '../terrain-types';
 import { TerrainModel, buildTerrainModel, terrainHeightAt, cellAt as terrainCellAt } from '../simulation/terrain';
 import { contourPolylines, ContourSet } from './terrain-contours';
 import { basinSurfaces } from './terrain-3d';
+import { drawRunoff, groundRunoff } from './runoff';
+import { drawBubbles } from './bubbles';
 import { renderFloodDebris } from './debris-fx';
 import { wireRuns, drawTwistedPair, TWIST_PITCH_M } from './wires';
 import { unpoweredParts, drawNoPowerBadge, NO_POWER_BADGE_RADIUS } from './power-badge';
@@ -1297,6 +1299,7 @@ export class GridView {
 
     this.renderGround(ctx, f);
     this.renderTerrain(ctx, f);
+    drawRunoff(ctx, groundRunoff(f.plantState, f.simState), p => this.worldToScreen(p), performance.now());
 
     // Ground layer: building floors and switchyards, in plan
     for (const c of order) {
@@ -1842,22 +1845,27 @@ export class GridView {
       return `rgb(${Math.max(0, Math.min(255, rC))}, ${Math.max(0, Math.min(255, gC))}, ` +
         `${Math.max(0, Math.min(255, bC))})`;
     };
+    const left = !f.constructionMode ? pool.rackSectionLeft : undefined;
     const drawRacks = (wLo: number, wHi: number) => {
       if (!(wHi > wLo) || pitch * Math.min(W, Dy) < 1.5) return;
       for (let j = 0; j < cells; j++) {            // north to south: painter order
         const v0 = inset + j * pitch + gap / 2, v1 = inset + (j + 1) * pitch - gap / 2;
         for (let i = cells - 1; i >= 0; i--) {     // east first: the lit face
           const u0 = inset + i * pitch + gap / 2, u1 = inset + (i + 1) * pitch - gap / 2;
-          let top = racks[0];
+          let top = racks[0], s = 0;
           racks.forEach((c, k) => {                // the sections, each at its own glow
             const lo = Math.max(wLo, wBot + (wTop - wBot) * k / racks.length);
             const hi = Math.min(wHi, wBot + (wTop - wBot) * (k + 1) / racks.length);
             if (!(hi > lo)) return;
-            fillPoly([P(u0, v1, hi), P(u1, v1, hi), P(u1, v1, lo), P(u0, v1, lo)], rackShade(0.85, c));
-            fillPoly([P(u1, v0, hi), P(u1, v1, hi), P(u1, v1, lo), P(u1, v0, lo)], rackShade(0.62, c));
+            // Melting, it gets thinner
+            s = left ? 0.5 * (1 - assemblyWidth(left[k] ?? 1, i + cells * j)) : 0;
+            const [ua, ub, va, vb] = [u0 + s * (u1 - u0), u1 - s * (u1 - u0), v0 + s * (v1 - v0), v1 - s * (v1 - v0)];
+            fillPoly([P(ua, vb, hi), P(ub, vb, hi), P(ub, vb, lo), P(ua, vb, lo)], rackShade(0.85, c));
+            fillPoly([P(ub, va, hi), P(ub, vb, hi), P(ub, vb, lo), P(ub, va, lo)], rackShade(0.62, c));
             top = c;
           });
-          fillPoly([P(u0, v0, wHi), P(u1, v0, wHi), P(u1, v1, wHi), P(u0, v1, wHi)], rackShade(1.15, top));
+          const du = s * (u1 - u0), dv = s * (v1 - v0);
+          fillPoly([P(u0 + du, v0 + dv, wHi), P(u1 - du, v0 + dv, wHi), P(u1 - du, v1 - dv, wHi), P(u0 + du, v1 - dv, wHi)], rackShade(1.15, top));
         }
       }
     };
@@ -1889,6 +1897,13 @@ export class GridView {
       };
       cutFace([P(0, 1, lf), P(1, 1, lf), P(1, 1, 0), P(0, 1, 0)], 1.0);   // south cut
       cutFace([P(0, 0, lf), P(0, 1, lf), P(0, 1, 0), P(0, 0, 0)], 0.85);  // west cut
+      // Boiling, bubbles climb through it, and it stands higher for them
+      const layers = !f.constructionMode ? pool.fluid?.phaseLayers : undefined;
+      if (layers) {
+        const faces: Array<[(a: number, w: number) => Point, number]> = [[(a, w) => P(a, 1, w), W - SH], [(a, w) => P(0, a, w), Dy]];
+        faces.forEach(([at, across], k) => drawBubbles(ctx, at, across, Hz, layers, performance.now(), k));
+        drawBubbles(ctx, (a, b) => P(a, 1 - b, lf), W - SH, Dy, { liquid: 0, froth: 1, frothVoid: layers.froth - layers.liquid > 0.001 ? layers.frothVoid : layers.liquidVoid }, 0, 2);
+      }
       // The free surface itself, drawn as a line all the way round the cut
       ctx.strokeStyle = 'rgba(215, 240, 250, 0.9)';
       ctx.lineWidth = Math.max(1, Math.min(2.5, H * 0.008));

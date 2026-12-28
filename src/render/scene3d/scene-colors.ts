@@ -18,7 +18,7 @@
  * With no simulation (construction mode) the component's own display fluid
  * and temperatures are used, as the 2.5D view does then.
  */
-import type { BuildingComponent, Fluid, HeatExchangerComponent, PhaseLayers, PlantComponent, PlantState, ReactorVesselComponent } from '../../types';
+import type { BuildingComponent, Fluid, HeatExchangerComponent, PhaseLayers, PlantComponent, PlantState, PoolComponent, ReactorVesselComponent } from '../../types';
 import type { SimulationState, FlowConnection, FlowNode } from '../../simulation';
 import { drainedPipes } from './pebble-levels';
 import { getFluidColor, getFuelColor, getFuelSurfaceColor, getNcgVisualization, getTwoPhaseColors, rgbToString, COLORS, RGB } from '../colors';
@@ -27,6 +27,7 @@ import { poolRackColor, getLiquidFraction, calculateNcgFraction, STEAM_COLOR, ST
 import { nodePhaseLayers } from '../../simulation/operators/control-system';
 import { PipeContentsTracker, lineFluid } from '../display-flow';
 import { nodeGasVolume } from '../../simulation/mixture-properties';
+import { nodeAtNozzle } from '../../simulation/operators/nozzle-fluid';
 import { steamPartialPressurePa } from '../../simulation/resume';
 import { coreGrid, coreCells } from '../../simulation/core-grid';
 import { hottest, rackSections } from '../../simulation/rack-sections';
@@ -175,7 +176,11 @@ function fuelTemperature(c: PlantComponent | undefined, componentId: string, pla
 function foldedValveNode(simState: SimulationState, nodeId: string): FlowNode | undefined {
   const valve = simState.components.valves.get(nodeId)
     ?? simState.components.checkValves?.get(nodeId);
-  return valve?.bodyNodeId ? simState.flowNodes.get(valve.bodyNodeId) : undefined;
+  const host = valve?.bodyNodeId ? simState.flowNodes.get(valve.bodyNodeId) : undefined;
+  if (!host || !valve!.bodyAtNozzle) return host;
+  const line = simState.flowConnections.find(c => c.id === valve!.connectedFlowPath);
+  if (!line) throw new Error(`[scene3d] valve '${nodeId}' names line '${valve!.connectedFlowPath}', which does not exist`);
+  return nodeAtNozzle(host, line, nodeId);
 }
 
 /**
@@ -313,6 +318,11 @@ export function partColors(model: Scene3DModel, plantState: PlantState, simState
         const color = toPartColor(liquidCss(), 0);
         const z = surfaceHeight(part, comp, src.nodeId, fluid, simState);
         if (z !== undefined) color.surfaceZ = z;
+        const boiling = part.levelRange && simState?.flowNodes.get(src.nodeId);
+        if (boiling) {
+          const l = nodePhaseLayers(boiling), { bottom, top } = part.levelRange!;
+          color.boil = { at: bottom + l.liquid * (top - bottom), below: l.liquidVoid ?? 0, above: l.frothVoid ?? 0 };
+        }
         out.set(part.id, color);
         continue;
       }
@@ -405,7 +415,11 @@ export function partColors(model: Scene3DModel, plantState: PlantState, simState
       const fill = part.shape === 'cylinder' ? part.fill : part.shape === 'solids' ? part.fill?.fill : undefined;
       // (the only pipe coloured by fuel is a defuel chute, full of pebbles)
       const css = fill || part.shape === 'tube' ? getFuelSurfaceColor(T, !fill || fill.kind === 'pebbles' ? 'pebbles' : 'rods') : getFuelColor(T);
-      out.set(part.id, toPartColor(css, incandescentIntensity(T)));
+      const color = toPartColor(css, incandescentIntensity(T));
+      // What of it has melted away is not there to see
+      const left = fuelComp?.type === 'pool' && src.at !== undefined ? (fuelComp as PoolComponent).rackSectionLeft : undefined;
+      if (left) color.left = left[Math.min(left.length - 1, Math.floor(src.at! * left.length))];
+      out.set(part.id, color);
     }
   }
   return out;

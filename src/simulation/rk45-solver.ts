@@ -1,3 +1,4 @@
+import { averageState, outLines, turnover } from './operators/flushed-node';
 import { fireDueScenarioEvents } from './scenario';
 import { applyStiffConvection, clearStiffConvection } from './operators/stiff-convection';
 /**
@@ -17,7 +18,7 @@ import { applyStiffConvection, clearStiffConvection } from './operators/stiff-co
  * - Solver combines rates using RK45 and adjusts timestep based on error
  */
 
-import { SimulationState, SolverMetrics, ErrorContributor, PressureSolverConfig, DEFAULT_PRESSURE_SOLVER_CONFIG, SANITY_PRESSURE_TOLERANCE, SANITY_PRESSURE_SCALE_FLOOR, AtmosphereRelease } from './types';
+import { SimulationState, SolverMetrics, ErrorContributor, PressureSolverConfig, DEFAULT_PRESSURE_SOLVER_CONFIG, SANITY_PRESSURE_TOLERANCE, SANITY_PRESSURE_SCALE_FLOOR, AtmosphereRelease, NodeRateRecord } from './types';
 import { cloneSimulationState } from './solver';
 import { PressureSolver } from './operators/pressure-solver';
 import { stampStiffOtsgTubes, completeStiffOtsgTubes } from './operators/otsg-operator';
@@ -47,7 +48,17 @@ export interface FlowNodeRates {
   dNcg?: GasComposition;  // mol/s - rate of NCG moles change (optional, only if NCG present)
   dOtsgM1?: number;       // kg/s - OTSG subcooled-section mass rate (its partition state)
   dOtsgU1?: number;       // W    - and its energy rate: the slug carries its own
+  dOtsgSteam?: number;    // kg/s - OTSG steam beyond the developed boiling section's (OtsgSlug.steamExcess)
   dDepositedCsI?: number; // mol/s - CsI aerosol plating out onto this node's surfaces
+  /** What a reaction over a node's water does to the gas there: kg/s of steam it
+   *  makes (less what it uses up), and W of heat it leaves in the gas. Part of
+   *  dMass and dEnergy, not on top of them: they say how much of the node's
+   *  evaporation raises no bubbles (phase-traffic.ts). */
+  dGasSteam?: number;
+  dGasHeat?: number;
+  /** Heat the water takes from hot debris lying on the floor, W. Part of
+   *  dEnergy: it says where that steam is made (phase-traffic.ts). */
+  dFloorHeat?: number;
 }
 
 export interface FlowConnectionRates {
@@ -119,6 +130,11 @@ export interface RateOperator {
    * application instead of being integrated by RK45.
    */
   providesFlowMomentum?: boolean;
+
+  /** Marks the operator that carries fluid from node to node. The pressure
+   *  solve prices that transport itself, and wants every other source of a
+   *  node's energy apart from it. */
+  movesFluid?: boolean;
 
   /**
    * Present on an operator that may be evaluated once per step: a bound on how
@@ -247,6 +263,9 @@ export function addRates(a: StateRates, b: StateRates): StateRates {
     if (aRates.dOtsgU1 !== undefined || bRates.dOtsgU1 !== undefined) {
       combined.dOtsgU1 = (aRates.dOtsgU1 ?? 0) + (bRates.dOtsgU1 ?? 0);
     }
+    if (aRates.dOtsgSteam !== undefined || bRates.dOtsgSteam !== undefined) {
+      combined.dOtsgSteam = (aRates.dOtsgSteam ?? 0) + (bRates.dOtsgSteam ?? 0);
+    }
     if (aRates.dNcg || bRates.dNcg) {
       combined.dNcg = emptyGasComposition();
       for (const species of ALL_GAS_SPECIES) {
@@ -255,6 +274,15 @@ export function addRates(a: StateRates, b: StateRates): StateRates {
     }
     if (aRates.dDepositedCsI !== undefined || bRates.dDepositedCsI !== undefined) {
       combined.dDepositedCsI = (aRates.dDepositedCsI ?? 0) + (bRates.dDepositedCsI ?? 0);
+    }
+    if (aRates.dGasSteam !== undefined || bRates.dGasSteam !== undefined) {
+      combined.dGasSteam = (aRates.dGasSteam ?? 0) + (bRates.dGasSteam ?? 0);
+    }
+    if (aRates.dGasHeat !== undefined || bRates.dGasHeat !== undefined) {
+      combined.dGasHeat = (aRates.dGasHeat ?? 0) + (bRates.dGasHeat ?? 0);
+    }
+    if (aRates.dFloorHeat !== undefined || bRates.dFloorHeat !== undefined) {
+      combined.dFloorHeat = (aRates.dFloorHeat ?? 0) + (bRates.dFloorHeat ?? 0);
     }
     result.flowNodes.set(id, combined);
   }
@@ -398,9 +426,13 @@ export function accumulateRates(target: StateRates, source: StateRates, factor =
     t.dEnergy += r.dEnergy * factor;
     if (r.dOtsgM1 !== undefined) t.dOtsgM1 = (t.dOtsgM1 ?? 0) + r.dOtsgM1 * factor;
     if (r.dOtsgU1 !== undefined) t.dOtsgU1 = (t.dOtsgU1 ?? 0) + r.dOtsgU1 * factor;
+    if (r.dOtsgSteam !== undefined) t.dOtsgSteam = (t.dOtsgSteam ?? 0) + r.dOtsgSteam * factor;
     if (r.dDepositedCsI !== undefined) {
       t.dDepositedCsI = (t.dDepositedCsI ?? 0) + r.dDepositedCsI * factor;
     }
+    if (r.dGasSteam !== undefined) t.dGasSteam = (t.dGasSteam ?? 0) + r.dGasSteam * factor;
+    if (r.dGasHeat !== undefined) t.dGasHeat = (t.dGasHeat ?? 0) + r.dGasHeat * factor;
+    if (r.dFloorHeat !== undefined) t.dFloorHeat = (t.dFloorHeat ?? 0) + r.dFloorHeat * factor;
     if (r.dNcg) {
       if (!t.dNcg) t.dNcg = emptyGasComposition();
       for (const species of ALL_GAS_SPECIES) {
@@ -495,6 +527,7 @@ export function scaleRates(rates: StateRates, factor: number): StateRates {
     // Scale NCG rates if present
     if (r.dOtsgM1 !== undefined) scaled.dOtsgM1 = r.dOtsgM1 * factor;
     if (r.dOtsgU1 !== undefined) scaled.dOtsgU1 = r.dOtsgU1 * factor;
+    if (r.dOtsgSteam !== undefined) scaled.dOtsgSteam = r.dOtsgSteam * factor;
     if (r.dNcg) {
       scaled.dNcg = emptyGasComposition();
       for (const species of ALL_GAS_SPECIES) {
@@ -504,6 +537,9 @@ export function scaleRates(rates: StateRates, factor: number): StateRates {
     if (r.dDepositedCsI !== undefined) {
       scaled.dDepositedCsI = r.dDepositedCsI * factor;
     }
+    if (r.dGasSteam !== undefined) scaled.dGasSteam = r.dGasSteam * factor;
+    if (r.dGasHeat !== undefined) scaled.dGasHeat = r.dGasHeat * factor;
+    if (r.dFloorHeat !== undefined) scaled.dFloorHeat = r.dFloorHeat * factor;
     result.flowNodes.set(id, scaled);
   }
 
@@ -626,6 +662,9 @@ export function applyRatesToState(state: SimulationState, rates: StateRates, dt:
       // floors absorb float residue (the rates are constructed to vanish as
       // the section empties); the ceiling is the physical statement that one
       // section cannot hold more water than the whole node does.
+      if (node.otsg && node.otsg.steamExcess !== undefined && nodeRates.dOtsgSteam !== undefined) {
+        node.otsg.steamExcess += nodeRates.dOtsgSteam * dt;
+      }
       if (node.otsg && nodeRates.dOtsgM1 !== undefined) {
         const m1Raw = node.otsg.m1 + nodeRates.dOtsgM1 * dt;
         const U1Raw = node.otsg.U1 + (nodeRates.dOtsgU1 ?? 0) * dt;
@@ -929,6 +968,11 @@ export function computeRatesNorm(rates: StateRates, state: SimulationState): num
       if (r.dOtsgM1 !== undefined && node.fluid.mass > 0) {
         const relM1Rate = r.dOtsgM1 / node.fluid.mass;
         sumSq += relM1Rate * relM1Rate;
+        count++;
+      }
+      if (r.dOtsgSteam !== undefined && node.fluid.mass > 0) {
+        const relSteamRate = r.dOtsgSteam / node.fluid.mass;
+        sumSq += relSteamRate * relSteamRate;
         count++;
       }
       // The slug's ENERGY is integrated state too, and it is measured
@@ -1731,6 +1775,8 @@ export class RK45Solver {
   private rateOperators: RateOperator[] = [];
   /** First-stage rates of the operators being held through this step (fastestRate). */
   private heldRates: Map<RateOperator, StateRates> = new Map();
+  // What the fluid-moving operator returned for the stage evaluated last
+  private stageTransport: StateRates = createZeroRates();
   private constraintOperators: ConstraintOperator[] = [];
   private operatorPairingChecked = false;
   private config: RK45Config;
@@ -1757,10 +1803,10 @@ export class RK45Solver {
   // and the most recent ACCEPTED step. The accepted rates feed the implicit
   // pressure solve's heat-source estimate: total dU/dt minus flow transport
   // is the wall-heat/work the closure cannot otherwise see.
-  private candidateFlowRates?: Map<string, { dMass: number; dEnergy: number }>;
+  private candidateFlowRates?: Map<string, NodeRateRecord>;
   // The implicit advection pass's per-node applied rates for the CURRENT
   // step attempt (see step()); merged into candidateFlowRates.
-  private candidateAdvectionRates?: Map<string, { dMass: number; dEnergy: number }>;
+  private candidateAdvectionRates?: Map<string, NodeRateRecord>;
   // Frozen advection tendency T0 for the CURRENT step attempt (mitigation B):
   // the solved flows' donor-cell rates at the step-start state, injected into
   // intermediate stage STATES (weight c_i) but never into the stage rates -
@@ -1780,7 +1826,7 @@ export class RK45Solver {
   public explicitFallbackSteps = 0;
   private lastSwingRejectLog = 0;
 
-  private lastAcceptedFlowRates?: Map<string, { dMass: number; dEnergy: number }>;
+  private lastAcceptedFlowRates?: Map<string, NodeRateRecord>;
 
   // Flag to dynamically enable/disable pressure solver at runtime
   public pressureSolverEnabled: boolean = true;
@@ -2113,6 +2159,34 @@ export class RK45Solver {
   }
   public lastClosureDetail?: { predicted: number; mismatch: number; response: number; c: number; mass: number };
 
+  // Nodes priced at their average state, summed over all attempts.
+  public flushedNodeSteps = 0;
+
+  /**
+   * Find the nodes this step's flow replaces more than once, stamp them with
+   * their average state over the step, and re-book the first stage's transport at
+   * those prices (the later stages read the stamp). Only while the flows are
+   * fixed for the step, i.e. with implicit momentum. See flushed-node.ts.
+   */
+  private stampFlushedNodes(state: SimulationState, k0: StateRates, dt: number): number {
+    const config = this.pressureSolver?.config;
+    if (!config || !this.implicitMomentumActive() || config.drawsFollowStep === false || config.implicitAdvection) return 0;
+    let stamped = 0;
+    for (const [id, out] of outLines(state)) {
+      const node = state.flowNodes.get(id);
+      if (!node || node.isBoundary || node.otsg || !(turnover(node, out, dt) > 1)) continue;
+      node.outflowState = averageState(node, dt, k0.flowNodes.get(id)!, out);
+      stamped++;
+    }
+    if (stamped > 0) {
+      const live = this.stageTransport;
+      this.stageTransport = this.rateOperators.find(op => op.movesFluid)!.computeRates(state);
+      accumulateRates(k0, live, -1);
+      accumulateRates(k0, this.stageTransport);
+    }
+    return stamped;
+  }
+
   // Stiff wall-fluid pairs exchanged implicitly on the last attempt, and the
   // running total over all attempts (diagnostics).
   public lastStiffConvectionPairs = 0;
@@ -2363,6 +2437,7 @@ export class RK45Solver {
         }
         this.operatorTimes.set(op.name, (this.operatorTimes.get(op.name) || 0) + (performance.now() - t0));
         accumulateRates(totalRates, opRates);
+        if (op.movesFluid) this.stageTransport = opRates;
       }
     } catch (e) {
       const message = e instanceof Error ? e.message : String(e);
@@ -2739,7 +2814,14 @@ export class RK45Solver {
         errorRates: createZeroRates(),
       };
     }
-    if (this.lastStiffOtsgTubes > 0) completeStiffOtsgTubes(state, k0, dt);
+    try {
+      this.flushedNodeSteps += this.stampFlushedNodes(state, k0, dt);
+    } catch (e) {
+      const message = e instanceof Error ? e.message : String(e);
+      console.warn(`[RK45] Flushed-node end state failed, rejecting step: ${message}`);
+      lastStageFailureReason = `the end state of a flushed node failed: ${message}`;
+      return { newState: state, error: 1e10, k: [], errorRates: createZeroRates() };
+    }
     // Both of these PROJECT the state forward by dt to decide what is stiff,
     // and a projection is not a state the model has agreed to: at too long a
     // dt it can land somewhere water-properties cannot resolve and throw from
@@ -2749,15 +2831,17 @@ export class RK45Solver {
     // above it, 8 g of water in it at the first instant, projected to a 150 K
     // gas and took the sublimation floor out with it.)
     try {
+      if (this.lastStiffOtsgTubes > 0) completeStiffOtsgTubes(state, k0, dt);
       this.lastStiffConvectionPairs = applyStiffConvection(state, k0, dt, this.candidateAdvectionTendency);
     } catch (e) {
       const message = e instanceof Error ? e.message : String(e);
-      console.warn(`[RK45] Stiff-convection projection threw, rejecting step: ${message}`);
-      lastStageFailureReason = `the stiff-convection projection threw: ${message}`;
+      console.warn(`[RK45] Stiff wall-exchange projection threw, rejecting step: ${message}`);
+      lastStageFailureReason = `the stiff wall-exchange projection threw: ${message}`;
       return { newState: state, error: 1e10, k: [], errorRates: createZeroRates() };
     }
     this.stiffConvectionPairSteps += this.lastStiffConvectionPairs;
     k[0] = k0;
+    const transports = [this.stageTransport];
 
     // k2 through k7
     for (let i = 1; i <= 6; i++) {
@@ -2828,6 +2912,7 @@ export class RK45Solver {
         };
       }
       k[i] = ki;
+      transports.push(this.stageTransport);
     }
 
     // Compute 5th order solution: y5 = y + dt * sum(B5[i] * k[i])
@@ -2839,8 +2924,17 @@ export class RK45Solver {
     // The stiff-tube stamps belong to this step's stages; an evaluation of
     // the candidate (constraints, displays, the next attempt) sees the live
     // duties again.
-    if (this.lastStiffOtsgTubes > 0) {
-      for (const node of newState.flowNodes.values()) if (node.otsg) node.otsg.wallImplicit = undefined;
+    // Its partition is solved in full, too. The tangent the stages ride knows
+    // nothing of the metal having moved and is trusted to 0.4% (0.7 bar on a
+    // 165 bar boiler): good enough for a stage's rates, but this is the
+    // pressure the plant reads and the next step starts from. Published off
+    // the tangent it stood 0.4 bar out and jumped each time the anchor was
+    // renewed. The next attempt asks for this same solve and finds it cached.
+    for (const node of newState.flowNodes.values()) {
+      node.outflowState = undefined;
+      if (!node.otsg) continue;
+      node.otsg.wallImplicit = undefined;
+      node.otsg.partitionLin = undefined;
     }
     if (this.lastStiffConvectionPairs > 0) clearStiffConvection(newState);
 
@@ -2873,17 +2967,28 @@ export class RK45Solver {
     // applied OUTSIDE the rates must be folded back in here - otherwise q
     // double-subtracts it for every implicitly-advected node.
     if (this.candidateAdvectionRates) {
-      const merged = new Map<string, { dMass: number; dEnergy: number }>();
+      const merged = new Map<string, NodeRateRecord>();
       for (const [id, r] of solution5Rates.flowNodes) {
         const adv = this.candidateAdvectionRates.get(id);
         merged.set(id, adv
-          ? { dMass: r.dMass + adv.dMass, dEnergy: r.dEnergy + adv.dEnergy }
-          : { dMass: r.dMass, dEnergy: r.dEnergy });
+          ? { ...r, dMass: r.dMass + adv.dMass, dEnergy: r.dEnergy + adv.dEnergy }
+          : r);
       }
       this.candidateFlowRates = merged;
     } else {
       this.candidateFlowRates = solution5Rates.flowNodes;
     }
+    // What no flow carried, apart: the same weighting over the stages
+    const record = new Map<string, NodeRateRecord>();
+    for (const [id, r] of this.candidateFlowRates) {
+      let source = 0;
+      for (let i = 0; i < 7; i++) {
+        if (B5[i] === 0) continue;
+        source += B5[i] * ((k[i].flowNodes.get(id)?.dEnergy ?? 0) - (transports[i].flowNodes.get(id)?.dEnergy ?? 0));
+      }
+      record.set(id, { ...r, source });
+    }
+    this.candidateFlowRates = record;
 
     // Sanity check final state before returning
     const finalCheck = checkPreConstraintSanity(newState);
@@ -3696,20 +3801,20 @@ export class RK45Solver {
   }
 
   /** Copy of the cross-step flow-rates context, for storing in a snapshot. */
-  getFlowRatesContext(): Map<string, { dMass: number; dEnergy: number }> | undefined {
+  getFlowRatesContext(): Map<string, NodeRateRecord> | undefined {
     if (!this.lastAcceptedFlowRates) return undefined;
-    const copy = new Map<string, { dMass: number; dEnergy: number }>();
+    const copy = new Map<string, NodeRateRecord>();
     for (const [k, v] of this.lastAcceptedFlowRates) copy.set(k, { ...v });
     return copy;
   }
 
   /** Restore the cross-step flow-rates context from a snapshot. */
-  setFlowRatesContext(ctx: Map<string, { dMass: number; dEnergy: number }> | undefined): void {
+  setFlowRatesContext(ctx: Map<string, NodeRateRecord> | undefined): void {
     if (!ctx) {
       this.lastAcceptedFlowRates = undefined;
       return;
     }
-    const copy = new Map<string, { dMass: number; dEnergy: number }>();
+    const copy = new Map<string, NodeRateRecord>();
     for (const [k, v] of ctx) copy.set(k, { ...v });
     this.lastAcceptedFlowRates = copy;
   }

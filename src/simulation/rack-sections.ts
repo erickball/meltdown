@@ -32,6 +32,14 @@ export function rackSections(state: SimulationState, poolId: string): RackSectio
   return out.clad.length > 0 ? out : null;
 }
 
+/** Share of each section's fuel and cladding still standing, bottom first. */
+export function sectionsLeft(rack: RackSections): number[] {
+  return rack.pellets.map((p, k) => {
+    const c = rack.clad[k];
+    return (p.mass + c.mass) / ((p.initialMass ?? p.mass) + (c.initialMass ?? c.mass));
+  });
+}
+
 export const hottest = (nodes: ThermalNode[]): number => Math.max(...nodes.map(n => n.temperature));
 
 export function meanTemperature(nodes: ThermalNode[]): number {

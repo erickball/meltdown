@@ -167,7 +167,7 @@ gave; with nothing subcooled at the inlet the weights vanish together with
 (h_f - h_in), so it tends to h_f and the economizer degenerates to zero
 subcooling continuously.
 
-**KNOWN OPEN: the volume residual can fold.** The boundary move
+**CLOSED 2026-12-28 (end of §3c): the volume residual could fold.** The boundary move
 (`reconcileSlugMass`) is evaluated at the walk's TRIAL pressure, which closes
 a positive feedback loop inside the root find: a higher trial pressure leaves
 more of the tube subcooled, the bigger slug takes mass at the cold profile
@@ -426,8 +426,8 @@ profile's mean energy (bulk modulus ~1200 MPa at 230 C, ~40 at 355 C). On a
 solid tube that is three quarters of all the compliance there is (0.50 bar/kg
 against the 1.6 the mean-energy liquid alone gives), and leaving it to the
 outer refit loop made that loop overshoot its own fixed point by 3x a round.
-The factor is now carried into the pressure solve with its slope about the
-pressure it was fitted at; the fixed point is unchanged.
+The factor is solved at each trial pressure, together with the superheat pin
+(see "The pin belongs inside the pressure solve", below).
 
 Measured on the flooded bundle, forcing in cold feed: 178 bar with 68 kg of
 leftovers, 185.0 bar as the last steam goes, then 0.50 bar/kg through the
@@ -503,21 +503,55 @@ with 227 kg in the tube and 128 MW where 3b settles at 175 kg and 113 MW -
 closer to the seeded design point (222 kg slug, 200 MW), which is a separate
 open item.
 
-**Still open.** The fold (§3a) is untouched: `reconcileSlug` is still
-evaluated at the walk's TRIAL pressure, and near-critical states can still
-present several roots. Its mechanism was pinned down on 2026-12-12 and it
-needs a superheat pin above saturation (du3 > 0; with du3 = 0 a scan of 128
-synthetic states found none): moving a kilogram of saturated liquid across
-the 1-2 boundary leaves the boiling section x-bar u_fg short or long against
-its fixed mean quality, and the closure settles that against STEAM at the
-pinned u3, whose volume per joule is about half again the tie line's. So the
-residual carries a term + rho_slug (du_f/dP) x-bar u_fg (kappa_3 - kappa_tie)
-that does not vanish at the reference, on both sides of it, and it beats
-compression whenever the economizer is long and shallowly subcooled next to
-a small boiling section (201 of 432 synthetic states with du3 = 200-600
-kJ/kg, e.g. 40 bar, 70% economizer at 50 kJ/kg mean subcooling). A real
-boundary move at fixed totals is steam-neutral; the fixed-mean boiling
-profile is what converts it. `subcooledSectionMean` survives only to seed the
+**The pin belongs inside the pressure solve (2026-12-27).** The superheat pin
+du3 = u3 - u_g and `vRatio1` both depend on the pressure being solved for.
+Until this date an outer loop held them, solved for pressure, then refreshed
+them, for at most five rounds. On the Xe-100 with outlet steam near 565 C the
+slope of that substitution at its fixed point is about -1.9, so it diverged,
+and the tube published whichever round it stopped on: pressure jumped by up to
+0.9 bar between neighbouring states, at any time step, and the plant rang.
+Now each trial pressure solves its own pin (safeguarded secant) and its own
+factor (substitution), and only then is the residual sum(m v) - V taken.
+Holding du3 while pressure moves was also what folded the residual there, so
+one inventory had two pressures; with the pin answered at each pressure the
+residual is monotone on that state. A pin or factor that does not settle
+throws. What remains: with only the hottest one to three metal zones dry, near
+156-160 bar, the residual is shallow and a scan of neighbouring states still
+finds occasional steps of up to ~0.9 bar (13 in 4,620 solves, against 108 in
+12,131 of up to 3 bar before). On a plant started at its settled point the
+fold itself (next) is close by: 0.1-0.3 MJ below the operating state, 154 and
+167 bar pack the same inventory.
+
+**The steam is held through a pressure move (2026-12-28; closes the general
+fold of §3a).** Mechanism, pinned down on 2026-12-12: moving a kilogram of
+saturated liquid across the 1-2 boundary leaves the boiling section x-bar
+u_fg short or long against its fixed mean quality, and the closure settled
+that against STEAM at the pinned u3, whose volume per joule is about half
+again the tie line's. A real boundary move at fixed totals is steam-neutral.
+
+So the split of the leftovers is now read at `PRef`, the pressure the ledger
+was last published at, and the steam mass is held while the trial pressure
+moves; the boiling section's mean quality is whatever its energy says, and on
+the tie line that fixes its volume whatever its profile. `steamExcess` records
+how far the steam then stands from a developed section's, and fades as
+
+    d(steamExcess)/dt = - steamExcess Q2 / (m2 h_fg)
+
+the time the section's water takes to boil through it (`steamExcessRate`). At
+zero excess the closure is the previous one exactly, so steady states do not
+move. The mixture's two ends bound the held mass: all liquid (steam condenses
+onto it until it is saturated) and all vapour (what more there is superheats).
+
+`scripts/probe-otsg-fold.ts`, 864 synthetic tubes, 40-180 bar: volume rising
+with pressure in 310 and several pressures in 216 before, none in either now,
+including the 820 whose mixture reaches one of its ends inside the scan.
+
+What this is not: the developed split itself still has the fold as a function
+of pressure, so at fixed contents a tube could drift from one of its pressures
+to the other over a boil-through time, where it used to jump. And the whole
+section recovers at one rate; a real tube would see the change travel up it.
+
+`subcooledSectionMean` survives only to seed the
 design point and to build test fixtures - no runtime path prices a section
 from a feed enthalpy any more.
 
@@ -751,8 +785,33 @@ toward the cold metal itself, down the isobar's extension below saturation, at
 the dry steam film's 1.2 kW/m²K.
 
 The stiff-tube stamp carries it: on the pinned arm it is part of the Q2 the
-stamp relaxes; on the free arm (no boiling section) it is held constant over
+stamp integrates; on the free arm (no boiling section) it is held constant over
 the step with the steam's duty relaxing around it.
+
+**What the stamp integrates (2026-12-27).** The stamp prices the single-phase
+sections on the same film functions as the rate operator. It used to take
+their defaults, which dropped 15 of 37 MW of superheat duty per Xe-100 tube on
+every step long enough to be stamped (over ~19 ms). On the pinned arm the
+step's boiling energy is `dt [(1 - theta) Q2(start) + theta Q2(end)]`, with
+`theta = 1/(1 - e^-z) - 1/z` and `z = k dt`, Q2(end) being the duty at the
+state the step ends in, mass change included. That is exact for a duty linear
+in the tube's energy, whatever z is, and needs no slope that holds across the
+step: the slope runs from 23 to 260 /s as the boundary crosses a metal zone.
+
+Each zone's metal relaxes over the step as well. With g its boiling
+conductance, C its heat capacity and G the rest of its heat, its mean duty is
+`G + (q0 - G) phi`, `phi = (1 - e^-x)/x`, `x = g dt / C`, and the change the
+whole section makes is shared by g phi. Until this date a zone's starting duty
+was held whole. The zone at the top of the boiling section carries most of the
+duty and relaxes at 8 /s, so above 0.25 s that was an unstable explicit step:
+its metal swung 17 K a step at 0.45 s and the tube 2 bar, with every flow held
+still.
+
+**The state a step ends in is solved in full.** The stages ride the
+partition's tangent, which is trusted to 0.4% of pressure and does not know the
+metal moved. The step's end state used to publish that too and stood up to 0.4
+bar out until the anchor was renewed. It now drops the tangent
+(rk45-solver.ts); the next step needs the same solve and finds it cached.
 
 ## 6. Empty sections — the part the literature does with switches
 

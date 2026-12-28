@@ -65,13 +65,11 @@ const P_HE_BAR = 60;            // primary helium pressure (bar)
 const P_DESIGN_BAR = 70;
 const T_CORE_IN = 533;          // K (260 C)
 const T_CORE_OUT = 1023;        // K (750 C)
-const T_SG_HE_OUT = T_CORE_IN;  // helium leaves the SG at core inlet temperature
 const THERMAL_POWER = 200e6;    // W
 
 const P_STEAM = 165e5;          // Pa - once-through SG outlet
 const T_STEAM = 838;            // K (565 C) main steam
 const T_FEED = 473;             // K (200 C) feedwater
-const P_COND = 7000;            // Pa
 const FEED_FLOW = 77;           // kg/s - design feedwater = design steam flow
 // Feedwater is heated in three steps, each by steam bled from the turbine at
 // the lowest pressure that will do the job, so the steam does as much work as
@@ -93,6 +91,32 @@ const T_LP_HEATER = 368;        // K - condensate leaving the LP heater
 // What the condensate pump moves: the feed, less what the deaerator collects
 // from its own bleed and from the HP heater's drain
 const CONDENSATE_FLOW = FEED_FLOW - EXTRACTION_FLOW - EXTRACTION_FLOW_DA;   // 63.2
+
+// Where the plant settles, read off runs of this preset (probe-xe100-load.ts).
+// These are not design inputs: the numbers above decide where it goes, and these
+// only start it there, so that a session opens on a plant at power and not on
+// ten minutes of it filling its boiler and warming its graphite. If a change
+// moves the operating point, the start drifts for a while; read them off again.
+const START = {
+  sgHeliumOut: 503,      // K - helium off the bundles, and the vessel space it fills
+  annulus: 509,          // K - the cold return, warmed a little on its way back
+  coreIn: 522,           // K
+  coreOut: 994,         // K
+  shellMean: 619,        // K - the shell-side helium, averaged up the bundles
+  pebbles: 1095,         // K
+  kernels: 1114,         // K
+  reflector: { inner: 872, outer: 578 },  // K
+  economizer: 0.724,     // of the tube length, feed end
+  superheater: 0.102,    // of the tube length, steam end
+  // The boiler is filled as if each section were heated evenly along its
+  // length. The settled one takes more heat at the cold end of each, so it
+  // stands a little warmer in the middle; filling between end temperatures
+  // this much higher puts the same heat in it.
+  boilerFill: { feed: 481, steam: 850 },  // K
+  feed: 475,             // K - leaving the HP heater
+  condensate: 304,       // K
+  condenserPressure: 4450, // Pa - saturation at that
+};
 
 // Trace steam pressure in the helium spaces. `fluid.pressure` on a gas node is
 // the STEAM partial pressure; the helium is added on top of it from
@@ -320,7 +344,7 @@ add('rv-1', {
     ['rv-1-cold-leg', -RPV_ID / 2, RPV_HEIGHT / 2 - (DUCT_CENTERLINE - RPV_LIFT)],
     ['rv-1-core-in', 0, RPV_HEIGHT / 2 - (BARREL.top + BARREL_TOP_GAP / 2)],        // top plenum, over the barrel
   ]),
-  fluid: heFluid(T_CORE_IN),
+  fluid: heFluid(START.coreIn),
   nqa1: true, containedBy: 'bui-rx', initialNcg: HE,
 });
 
@@ -328,7 +352,8 @@ add('cb-1', {
   type: 'coreBarrel', label: 'Pebble Core',
   position: { x: RPV_X, y: 78 }, rotation: 0, elevation: RPV_LIFT + BARREL.bottom,
   innerDiameter: 2.4, thickness: 0.06, height: CORE_BARREL_HEIGHT, bottomGap: BARREL_GAP, topGap: BARREL_TOP_GAP,
-  fuelRodCount: 8, fuelTemperature: 900, fuelMeltingPoint: 2800,
+  fuelRodCount: 8, fuelTemperature: START.kernels, matrixStartTemperature: START.pebbles,
+  reflectorStartTemperature: START.reflector, fuelMeltingPoint: 2800,
   activeFuelHeight: 8.9, coreBottomElevation: CORE_BOTTOM_IN_BARREL,
   controlRodCount: 6, controlRodPosition: 0.85,
   initializeCritical: true, excessReactivity: 0.025,
@@ -336,7 +361,7 @@ add('cb-1', {
   // On the barrel's ends. Helium enters the top and leaves the bottom
   // (downward core flow), but the ports are named for where they are.
   ports: ports([['cb-1-top', 0, -CORE_BARREL_HEIGHT / 2], ['cb-1-bottom', 0, CORE_BARREL_HEIGHT / 2]]),
-  fluid: heFluid(T_CORE_OUT),
+  fluid: heFluid(START.coreOut),
   nqa1: true, containedBy: 'rv-1',
   // Xe-100 pebble: 60 mm graphite sphere, ~7 g heavy metal, 15.5% enriched
   fuelForm: 'pebbles', pebbleDiameter: 60, pebbleCount: 220000,
@@ -368,7 +393,7 @@ add('tank-sg-1', {
     ['tank-sg-suction-b', 1.0, SG_VESSEL_HEIGHT / 2 - SG_SUCTION_ELEVATION],   // circulator B suction
     ['tank-sg-top', 0, -SG_VESSEL_HEIGHT / 2],   // primary safety valve nozzle on the head
   ]),
-  fluid: heFluid(T_CORE_IN),
+  fluid: heFluid(START.sgHeliumOut),
   nqa1: true, containedBy: 'bui-sg', initialNcg: HE,
 });
 
@@ -414,13 +439,15 @@ add('hx-1', {
   // tubes packed into this shell made each coil absurdly short.
   width: SG_BUNDLE_WIDTH, height: SG_BUNDLE_HEIGHT, hxType: 'helical', tubeCount: 300,
   tubeModel: 'moving-boundary', bundleCount: 2,
-  // Start AT the operating point: 165 bar with the economizer holding the
-  // bottom quarter, boiling the middle, and the superheater running
-  // saturation -> 565 C in the top 35%. The factory builds the node totals,
+  // Start AT the operating point: 165 bar with the economizer over most of the
+  // tube, a short boiling length, and the superheater running saturation -> 565 C
+  // in the top eighth. The lengths are what the heat transfer leaves, not a
+  // choice: started at 25/40/35% the tubes held half the water they settle at,
+  // and steam ran 100 K hot for the six minutes the feed took to make it up. The factory builds the node totals,
   // slug ledger and metal temperatures this partition implies - a plant
   // initialized at its design state should simply STAY there instead of
   // boiling through the whole startup transient every session.
-  initialSections: { pressureBar: 165, TFeedK: T_FEED, TSteamK: T_STEAM, L1: 0.25, L3: 0.35, flowKgs: FEED_FLOW / 2 },
+  initialSections: { pressureBar: 165, TFeedK: START.boilerFill.feed, TSteamK: START.boilerFill.steam, L1: START.economizer, L3: START.superheater, flowKgs: FEED_FLOW / 2 },
   material: 'alloy-800h',
   pressureRating: P_DESIGN_BAR, tubePressureRating: 200, shellPressureRating: P_DESIGN_BAR,
   plenumLength: SG_PLENUM, tubeOD: 0.019,
@@ -433,8 +460,8 @@ add('hx-1', {
   ],
   tubeFluid: { temperature: 624, pressure: P_STEAM, phase: 'two-phase', quality: 0.22, flowRate: 0 },
   primaryFluid: { temperature: 624, pressure: P_STEAM, phase: 'two-phase', quality: 0.22, flowRate: 0 },
-  shellFluid: { temperature: (T_CORE_OUT + T_CORE_IN) / 2, pressure: P_TRACE_STEAM, phase: 'vapor', quality: 1, flowRate: 0 },
-  secondaryFluid: { temperature: (T_CORE_OUT + T_CORE_IN) / 2, pressure: P_TRACE_STEAM, phase: 'vapor', quality: 1, flowRate: 0 },
+  shellFluid: { temperature: START.shellMean, pressure: P_TRACE_STEAM, phase: 'vapor', quality: 1, flowRate: 0 },
+  secondaryFluid: { temperature: START.shellMean, pressure: P_TRACE_STEAM, phase: 'vapor', quality: 1, flowRate: 0 },
   shellInitialNcg: HE,
   nqa1: true, containedBy: 'tank-sg-1',
 });
@@ -456,12 +483,12 @@ function circulator(id: string, label: string, x: number, orientation: string) {
   add(id, {
     type: 'pump', label,
     position: { x, y: 78 }, rotation: 0, elevation: CIRCULATOR_BASE,
-    diameter: 0.9, running: true, speed: 1,
+    diameter: 0.9, running: true, speed: 0.93,
     ratedFlow: 40, ratedHead: 2600, orientation, dischargeCheck: true,
     ports: orientation === 'right-left'
       ? ports([[`${id}-inlet`, 0.5, 0, 'in'], [`${id}-outlet`, -0.5, 0, 'out']])
       : ports([[`${id}-inlet`, -0.5, 0, 'in'], [`${id}-outlet`, 0.5, 0, 'out']]),
-    fluid: heFluid(T_SG_HE_OUT),
+    fluid: heFluid(START.sgHeliumOut),
     nqa1: true, containedBy: 'tank-sg-1', initialNcg: HE, pressureRating: P_DESIGN_BAR,
   });
 }
@@ -506,8 +533,8 @@ add('cv-1', {
     ['cv-1-annulus-1', -DUCT_LENGTH / 2, ANNULUS_NOZZLE_DROP],  // RPV end: cold return out
     ['cv-1-annulus-2', DUCT_LENGTH / 2, ANNULUS_NOZZLE_DROP],   // SG end: circulator discharge in
   ]),
-  fluid: heFluid(T_CORE_OUT),          // inner pipe: hot leg
-  annulusFluid: heFluid(T_SG_HE_OUT),  // annulus: cold return
+  fluid: heFluid(START.coreOut),       // inner pipe: hot leg
+  annulusFluid: heFluid(START.annulus),  // annulus: cold return
   initialNcg: HE,
   annulusInitialNcg: HE,
   nqa1: true, containedBy: 'bui-rx',
@@ -717,7 +744,7 @@ add('val-prel-1', {
   diameter: 0.1, opening: 0, volume: 0.1,
   pressureRating: P_DESIGN_BAR, setpoint: 75e5, blowdown: 0.03,
   ports: ports([['val-prel-1-in', -0.1, 0, 'in'], ['val-prel-1-out', 0.1, 0, 'out']]),
-  fluid: heFluid(T_SG_HE_OUT),
+  fluid: heFluid(START.sgHeliumOut),
   nqa1: true, containedBy: 'bui-sg', initialNcg: HE,
 });
 
@@ -790,7 +817,7 @@ const rccsPanel = (id: string, elevation: number, pressure: number, half: string
   // Seeded on the static ladder under a water surface 39.6 m above the lower
   // panel's base. A rung out here is a standing wave in a loop with no pump
   // to absorb it.
-  fluid: { temperature: 318, pressure, phase: 'liquid', quality: 0, flowRate: 0 },
+  fluid: { temperature: 326, pressure, phase: 'liquid', quality: 0, flowRate: 0 },
   nqa1: true, containedBy: 'bui-rx',
 });
 rccsPanel('rccs-panel-1', RCCS_LIFT + 0, 4.72e5, 'lower');
@@ -900,7 +927,7 @@ add('turbine-1', {
   //  - a start only ~10% short of generation (MEASURED at 165 bar) left
   //    ~15 MW of surplus duty that climbed the boiler 30 bar/s, reversed the
   //    feed dP, and lit a draw-starvation spiral.
-  governorValve: 0.25, generatorEfficiency: 0.98,
+  governorValve: 0.258, generatorEfficiency: 0.98,
   extractionPorts: [
     { id: 'extraction-1', pressure: P_EXTRACTION },
     { id: 'extraction-2', pressure: P_EXTRACTION_DA },
@@ -922,7 +949,7 @@ add('turbine-1', {
   // condenser at ~7000 kg/s and shockwaved the whole secondary - the real
   // mechanism behind the old 'starting the governor open wrecks every
   // control scheme' rule.
-  inletFluid: { temperature: 315, pressure: 9000, phase: 'vapor', quality: 1, flowRate: 0 },
+  inletFluid: { temperature: 361, pressure: 0.66e5, phase: 'two-phase', quality: 0.79, flowRate: 0 },
   nqa1: false,
 });
 
@@ -939,7 +966,7 @@ add('condenser-1', {
     ['condenser-1-drain', 3, 0, 'both', 'E'],        // LP heater drain
     ['condenser-1-makeup', 3, 1, 'both', 'E'],
   ]),
-  fluid: { temperature: 312, pressure: P_COND, phase: 'two-phase', quality: 0.5, flowRate: 0 },
+  fluid: { temperature: START.condensate, pressure: START.condenserPressure, phase: 'two-phase', quality: 0.5, flowRate: 0 },
   nqa1: false,
 });
 
@@ -957,7 +984,7 @@ add('cond-pump-1', {
   // timestep to the floor. Real condensate piping absorbs that.
   volume: 4,
   ports: ports([['cond-pump-1-inlet', -0.3, 0, 'in'], ['cond-pump-1-outlet', 0.3, 0, 'out']]),
-  fluid: { temperature: 312, pressure: P_COND, phase: 'liquid', quality: 0, flowRate: 0 },
+  fluid: { temperature: START.condensate, pressure: START.condenserPressure, phase: 'liquid', quality: 0, flowRate: 0 },
   nqa1: false, pressureRating: 40,
 });
 
@@ -974,7 +1001,7 @@ add('val-cpcv-1', {
   position: { x: 81.5, y: 88 }, rotation: 0, elevation: 0,
   diameter: 0.25, opening: 1, crackingPressure: 10000, volume: 0.3,
   ports: ports([['val-cpcv-1-in', -0.1, 0, 'in'], ['val-cpcv-1-out', 0.1, 0, 'out']]),
-  fluid: { temperature: 312, pressure: 2e6, phase: 'liquid', quality: 0, flowRate: 0 },
+  fluid: { temperature: START.condensate, pressure: 2e6, phase: 'liquid', quality: 0, flowRate: 0 },
   nqa1: false, pressureRating: 40,
 });
 
@@ -1064,7 +1091,7 @@ add('val-dalcv-1', {
   type: 'valve', label: 'Condensate Control Valve',
   valveType: 'globe',
   position: { x: 89.5, y: 107 }, rotation: 0, elevation: 0,
-  diameter: 0.2, seatDiameter: 0.08, opening: 0.27, volume: 0.1,
+  diameter: 0.2, seatDiameter: 0.08, opening: 0.299, volume: 0.1,
   ports: ports([['val-dalcv-1-in', 0.1, 0, 'in'], ['val-dalcv-1-out', -0.1, 0, 'out']]),
   fluid: { temperature: T_LP_HEATER, pressure: 18e5, phase: 'liquid', quality: 0, flowRate: 0 },
   nqa1: false, pressureRating: 40,
@@ -1129,7 +1156,7 @@ add(`fw-pump-${n}`, {
   // starting exactly at it (0.46) left the boiler feedless for the first
   // ~12 s of full primary heat, and the 211-bar spike that built set the
   // governor and the relief cycling hard enough to ring the whole secondary.
-  diameter: 0.3, running: true, speed: 0.675,
+  diameter: 0.3, running: true, speed: 0.678,
   // High rated head + low speed = a STEEP operating curve: delivery varies
   // only ~60% between 165 and 60 bar of back-pressure instead of 2.3x. The
   // flat curve was a flood machine - any pressure sag made the pump
@@ -1168,7 +1195,7 @@ add('val-fwcv-1', {
   diameter: 0.2, opening: 1, crackingPressure: 10000, volume: 0.3,
   ports: ports([['val-fwcv-1-in', 0.1, 0, 'in'], ['val-fwcv-1-out', -0.1, 0, 'out']]),
   // On the ladder: boiler + orifice drop (see fwh-1 tube comment)
-  fluid: { temperature: T_FEED, pressure: 186e5, phase: 'liquid', quality: 0, flowRate: 0 },
+  fluid: { temperature: START.feed, pressure: 190e5, phase: 'liquid', quality: 0, flowRate: 0 },
   nqa1: true, pressureRating: 250,
 });
 
@@ -1191,8 +1218,8 @@ add('val-fwcv-1', {
 // burst at 64 s. Bled from the turbine, the 25 bar stage is the most it sees.)
 const FWH_TUBE_NOZZLE = feedwaterHeater('fwh-1', 'HP Feedwater Heater', 69, 101, {
   tubeCount: 900, tubeRating: 250, shellRating: 40,
-  tube: { temperature: 474, pressure: 188e5 },
-  shell: { temperature: 477, pressure: 16.3e5, quality: 0.023 },
+  tube: { temperature: START.feed, pressure: 188e5 },
+  shell: { temperature: 479, pressure: 17.7e5, quality: 0.026 },
 });
 
 // Extraction valve: on the bleed line from the turbine's first stage to the
@@ -1208,7 +1235,7 @@ add('val-bleed-1', {
   // sees the first stage's outlet steam instead.
   material: 'stainless-304',
   position: { x: 74, y: 84 }, rotation: 0, elevation: 2,
-  diameter: 0.16, opening: 0.3,
+  diameter: 0.16, opening: 0.175,
   // The extraction LINE's inventory. This valve is the only node that
   // represents that line, and the factory's lumping pass credits a small
   // node only HALF of each adjacent connection - the other halves go to the
@@ -1250,8 +1277,8 @@ for (const [id, label, x, y, diameter, volume, pressure] of [
 // 200 C drain into the deaerator, where it gives up its heat, and the LP
 // heater's into the condenser.
 for (const [id, label, x, y, opening, temperature, pressure] of [
-  ['val-fwhdr-1', 'HP Heater Drain Valve', 72, 109, 0.15, 475, 16e5],
-  ['val-lphdr-1', 'LP Heater Drain Valve', 95, 93, 0.25, 374, 1.1e5],
+  ['val-fwhdr-1', 'HP Heater Drain Valve', 72, 109, 0.079, 479, 17.6e5],
+  ['val-lphdr-1', 'LP Heater Drain Valve', 95, 93, 0.128, 374, 1.1e5],
 ] as const) {
   add(id, {
     type: 'valve', label, valveType: 'gate',
@@ -1803,13 +1830,13 @@ connect('val-prel-1', 'val-prel-1-out', 'bui-sg', 'bui-sg-vent-1',
 // under the panel's roof, pushed all 3 t of water out into the tank, blew
 // down and reflooded - every few minutes, for hours (xe100-sbo, 2026-11-15).
 connect('rccs-tank-1', 'rccs-tank-1-draw', 'rccs-panel-1', 'rccs-panel-1-in',
-  { initialFlowPhase: 'liquid', initialFlowRate: 10, fromElevation: 0, toElevation: 0,
+  { initialFlowPhase: 'liquid', initialFlowRate: 6.5, fromElevation: 0, toElevation: 0,
     flowArea: 0.0177, length: 32, resistanceCoeff: 8 });
 connect('rccs-panel-1', 'rccs-panel-1-out', 'rccs-panel-2', 'rccs-panel-2-in',
-  { initialFlowPhase: 'liquid', initialFlowRate: 10, fromElevation: 10, toElevation: 0,
+  { initialFlowPhase: 'liquid', initialFlowRate: 6.5, fromElevation: 10, toElevation: 0,
     flowArea: 0.0177, length: 10, resistanceCoeff: 2 });
 connect('rccs-panel-2', 'rccs-panel-2-out', 'rccs-tank-1', 'rccs-tank-1-return',
-  { initialFlowPhase: 'liquid', initialFlowRate: 10, fromElevation: 10, toElevation: 0,
+  { initialFlowPhase: 'liquid', initialFlowRate: 6.5, fromElevation: 10, toElevation: 0,
     flowArea: 0.0177, length: 18, resistanceCoeff: 6 });
 connect('rccs-tank-1', 'rccs-tank-1-vent', 'val-rccs-1', 'val-rccs-1-in',
   { fromElevation: 16, toElevation: 0, flowArea: 0.008, length: 3, resistanceCoeff: 2 });

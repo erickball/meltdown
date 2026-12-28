@@ -30,7 +30,8 @@ import { crossVesselJoint } from '../src/render/grid-geometry';
 import { ConstructionManager } from '../src/construction/construction-manager';
 import { drawnWithCore } from '../src/pebble-chute';
 import { emptyGasComposition } from '../src/simulation/gas-properties';
-import { terrainHeightAt } from '../src/simulation/terrain';
+import { cellAt, terrainHeightAt } from '../src/simulation/terrain';
+import { groundRunoff } from '../src/render/runoff';
 import { buildScene3D, sceneSignature, connectionKey, perpendiculars, sharesWall } from '../src/render/scene3d/scene-model';
 import { buildingFloorUnder, foundationsFor } from '../src/render/scene3d/foundations';
 import { fluidMixture, partColors } from '../src/render/scene3d/scene-colors';
@@ -39,6 +40,11 @@ import { tubeGeometry } from '../src/render/scene3d/pipework';
 import { controllerScreens, loopReadings } from '../src/render/scene3d/controller-display';
 import { hotStrengthFactor } from '../src/simulation/materials';
 import { gauges3D, halfStrengthK, heatColor } from '../src/render/scene3d/gauges';
+import { fireIntensity, flameHeight, tongueGrown } from '../src/render/fire-fx';
+import { fires3D } from '../src/render/scene3d/fires';
+import { exposedFuelPeak, poolReadout } from '../src/render/pool-readout';
+import { rackSections } from '../src/simulation/rack-sections';
+import type { PoolComponent } from '../src/types';
 import { ReadoutPlaces } from '../src/render/scene3d/readouts';
 import { easeJogs } from '../src/render/scene3d/pipe-jogs';
 import { shaftSpeeds } from '../src/render/scene3d/shaft-speed';
@@ -379,10 +385,10 @@ function checkPlant(name: string, rel: string, withSim: boolean, edit?: (plant: 
     return own.length > 0 && !own.some(p => p.cutaway);
   });
   check(`every component something stands inside is cut away (${containers.size})`, closedContainers.length === 0, closedContainers.join(', '));
-  const CUT_TYPES = new Set(['building', 'vessel', 'reactorVessel', 'tank', 'heatExchanger', 'condenser', 'coreBarrel', 'separator', 'crossVessel', 'turbine-generator', 'warehouse']);
+  const CUT_TYPES = new Set(['building', 'vessel', 'reactorVessel', 'tank', 'heatExchanger', 'condenser', 'coreBarrel', 'separator', 'crossVessel', 'turbine-generator', 'warehouse', 'pool']);
   const wrongCut = model.parts.filter(p => p.cutaway && p.componentId && !CUT_TYPES.has(plant.components.get(p.componentId)!.type))
     .map(p => `${p.id} (${plant.components.get(p.componentId!)!.type})`);
-  check('only shells are cut (no pipe, pump, valve, pool or electrical part)', wrongCut.length === 0, wrongCut.slice(0, 5).join(', '));
+  check('only shells are cut (no pipe, pump, valve or electrical part)', wrongCut.length === 0, wrongCut.slice(0, 5).join(', '));
   for (const t of drawn.filter(c => c.type === 'turbine-generator')) {
     const own = model.parts.filter(p => p.componentId === t.id && !p.id.startsWith('pad:'));
     const casing = own.filter(p => p.id.startsWith(`${t.id}:casing`));
@@ -495,11 +501,14 @@ checkPlant('Spent-fuel pool level, piped (terrain, sunken pool, sea tank)', '../
   const half = ((pool as { side?: number }).side || 12) / 2;
   check('the ground is cut away over the sunken pool', !!model.ground.holes?.some(h =>
     Math.abs(h.x0 - (pool.position.x - half)) < 1e-9 && Math.abs(h.y1 - (pool.position.y + half)) < 1e-9));
+  check('the pool\'s walls are cut away and its floor is not, with the earth behind them',
+    !!walls?.cutaway && walls.shape === 'box' && walls.basin === true && !!model.ground.holes?.some(h => h.earthTo !== undefined && Math.abs(h.earthTo - (walls.center.z - walls.size.z / 2)) < 1e-9));
   // Live heights: the pool's water at its node's level across its depth, the sea at its body's surface
   const sim = createSimulationFromPlant(plant);
   const colours = partColors(model, plant, sim);
   const water = model.parts.find(p => p.id === 'pool:water');
   const wc = colours.get('pool:water');
+  check('the pool\'s water says how much of it is vapour', !!wc?.boil && wc.boil.below >= 0 && wc.boil.above >= 0 && wc.boil.above < 1, JSON.stringify(wc?.boil));
   check('the pool water stands between its floor and rim', !!water && water.shape === 'surface' && !!water.levelRange &&
     wc?.surfaceZ !== undefined && wc.surfaceZ >= water.levelRange.bottom && wc.surfaceZ <= water.levelRange.top,
     `z ${wc?.surfaceZ}`);
@@ -521,6 +530,21 @@ checkPlant('Spent-fuel pool level, piped (terrain, sunken pool, sea tank)', '../
     check('the water comes down on the ground, at the speed the flow and the opening make', !!m && Math.abs(m.land - foot) < 1e-9 && m.speed > 1 && m.area === tear.area, JSON.stringify(m));
     const raised = breakMarks3D(plant, sim, model, () => foot + 0.2)[0];
     check('or on the water standing there', Math.abs(raised.land - (foot + 0.2)) < 1e-9);
+
+    // It runs off over the ground to where the simulation puts it
+    const ground = (p: { x: number; y: number }) => terrainHeightAt(plant.terrain, p);
+    const [dry] = groundRunoff(plant, sim), hollow = sim.terrain!.basins[sim.terrain!.basinOf[cellAt(plant.terrain, pool.position)]];
+    check('the leak runs from the foot of the cracked wall', !!dry && Math.hypot(dry.path[0].x - m.foot.x, dry.path[0].y - m.foot.y) < 1e-6 && dry.width > 0 && dry.speed > 0, JSON.stringify(dry?.path[0]));
+    const end = dry.path[dry.path.length - 1];
+    check('down to the bottom of the hollow its water is put in', Math.abs(ground(end) - hollow.sinkHeight) < 1e-6 && ground(end) < ground(dry.path[0]), `${ground(end)} against ${hollow.sinkHeight}`);
+    const inPool = dry.path.slice(1).filter(p => Math.abs(p.x - pool.position.x) < half && Math.abs(p.y - pool.position.y) < half);
+    check('and not back through the pool', inPool.length === 0);
+    sim.surfaceWater!.volumes.set(hollow.id, 60);
+    const [wet] = groundRunoff(plant, sim);
+    check('with water standing there, only to its edge', !!wet && wet.path.length < dry.path.length && ground(wet.path[wet.meets]) < wet.surface && ground(wet.path[wet.meets - 1]) >= wet.surface);
+    conn.massFlowRate = 0;
+    check('and nothing runs when nothing leaks', groundRunoff(plant, sim).length === 0);
+    sim.surfaceWater!.volumes.delete(hollow.id);
   }
 
   // The sea lies along the map's east side and runs off its north and south ones; the land is to the west
@@ -572,7 +596,7 @@ checkPlant('Spent-fuel pool level, piped (terrain, sunken pool, sea tank)', '../
     check('they stand within the racks\' own height, one length on top of the next',
       spans[0][0] >= low - 1e-9 && spans[spans.length - 1][1] <= high + 1e-9 && spans.every((b, i) => b[1] > b[0] && (i === 0 || Math.abs(b[0] - spans[i - 1][1]) < 1e-9)));
     check('the fuel is coloured from the racks\' temperature, each length from its own section',
-      lengths.every(p => colours.has(p.id)) && colours.has('pool:racks'));
+      lengths.every(p => colours.has(p.id)) && colours.has('pool:racks:1'));
   }
 
   // The yard shows what is left in it, and is drawn anew when that changes
@@ -1167,6 +1191,12 @@ for (const f of fs.readdirSync(path.join(HERE, '../src/presets')).filter(f => f.
       return !m || ![...Object.values(m.at), ...Object.values(m.dir)].every(Number.isFinite) || Math.abs(Math.hypot(m.dir.x, m.dir.y, m.dir.z) - 1) > 1e-6;
     });
     check(`${f}: every flow path in sight has a place for its arrow`, lost.length === 0, lost.map(c => c.id).join(', '));
+    // The two buildings' thick walls overlap in plan, which had turned this one round
+    if (sim.flowConnections.some(c => c.id === 'flow-bui-rx-bui-sg')) {
+      const leak = places.flow('flow-bui-rx-bui-sg')!;
+      check(`${f}: the opening from the reactor building to the boiler's points at the boiler's`,
+        leak.dir.x > 0.99, JSON.stringify(leak));
+    }
     check(`${f}: the core's power has a place`, !!places.extents.get(sim.neutronics.coreId!), String(sim.neutronics.coreId));
     const gauges = gauges3D(plant, sim, places);
     const feet = new Map(gauges.map(g => [`${g.foot.x},${g.foot.y},${g.foot.z},${g.place}`, g]));
@@ -1189,6 +1219,29 @@ for (const f of fs.readdirSync(path.join(HERE, '../src/presets')).filter(f => f.
   ctl.lastScanTime = 0; ctl.lastError = 2;
   const r = loopReadings(sim, ctl);
   check('and after it, is the flow plus the loop\'s error', Math.abs(r.setpoint! - r.measured! - 2) < 1e-9);
+}
+{
+  console.log('\nStored fuel out of its water is tagged with its hottest temperature');
+  const plant = loadPlant('../src/game-mode/levels/spent-fuel-pool.json'), sim = createSimulationFromPlant(plant);
+  const pool = [...plant.components.values()].find(c => c.type === 'pool') as PoolComponent;
+  const clad = rackSections(sim, pool.id)!.clad, places = new ReadoutPlaces(plant, buildScene3D(plant));
+  clad.forEach((c, k) => { c.temperature = 380 + 10 * k; });
+  clad[5].temperature = 900;
+  const r = poolReadout(pool, sim, true), under = { ...r, surface: r.rackTop }, out = { ...r, surface: r.rackTop - 0.01 };
+  check('not while the water covers it', exposedFuelPeak(under) === null);
+  const peak = exposedFuelPeak(out);
+  check('once it does not, by the hottest section and where that is', peak?.K === 900 && peak.at === 5.5 / clad.length, JSON.stringify(peak));
+  const at = places.fuel(pool.id, peak!.at)!, lo = places.fuel(pool.id, 0)!, hi = places.fuel(pool.id, 1)!;
+  check('the tag points at that height of the fuel as drawn', Math.abs(hi.z - lo.z - 0.92 * pool.rackHeight) < 0.01 && at.z > lo.z && at.z < hi.z,
+    `${lo.z.toFixed(2)}..${hi.z.toFixed(2)}, ${at.z.toFixed(2)}`);
+  const burning = new Map(clad.map((c, k): [string, number] => [c.id, k * 1e6])), fires = fires3D(plant, burning, places);
+  check('cladding that burns is on fire, as hard as all its sections together', fires.length === 1 && fires[0].id === pool.id
+    && fires[0].intensity === fireIntensity(28e6) && fires[0].lid === null && fires[0].max.z === hi.z);
+  const size = (W: number) => { const i = fireIntensity(W); return flameHeight(i) * tongueGrown(0, 40, i); };
+  const sizes = Array.from({ length: 400 }, (_, k) => size(1e5 * 10 ** (k / 160)));
+  check('a fire grows from nothing, with no jump', sizes[0] === 0 && sizes[399] > 3
+    && sizes.every((s, k) => k === 0 || (s >= sizes[k - 1] && s - sizes[k - 1] < 0.06)), String(Math.max(...sizes.map((s, k) => k ? s - sizes[k - 1] : 0))));
+  check('and that barely reacts is not', fires3D(plant, new Map([[clad[7].id, 1e4]]), places).length === 0);
 }
 {
   console.log('\nAn unknown component type throws');

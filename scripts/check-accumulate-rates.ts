@@ -26,6 +26,7 @@ function makeRates(seed: { s: number }, nodeIds: string[], thermalIds: string[],
     const fr: any = { dMass: rnd(seed) * 10 - 5, dEnergy: rnd(seed) * 1e6 };
     if (opts.optionals) {
       fr.dOtsgM1 = rnd(seed) * 3;
+      fr.dOtsgSteam = rnd(seed) * 3;
       fr.dDepositedCsI = rnd(seed) * 1e-3;
     }
     if (opts.ncg) {

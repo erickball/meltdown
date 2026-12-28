@@ -61,6 +61,8 @@ import {
   marchLiquidStreams, economizerOverlaps, liquidProfileAtShift,
   boilingMeanVolume, boilingMeanQuality, superheatedStateAtPT,
   tubeBoilingSuperheatForFlux, subcooledLiquidV,
+  tempOfSubcooledU, liquidEnergyOfH,
+  buildSteamIsobar, isobarAt, isobarTempAtH, isobarTempAtU,
   otsgZoneOverlaps, OTSG_METAL_ZONES,
 } from './otsg';
 import { tubeSinglePhaseFilm } from './operators/otsg-operator';
@@ -1500,6 +1502,33 @@ export function createSimulationFromPlant(plantStateIn: PlantState): SimulationS
           // Gas comes in under the rack all round
           risingGas: { column: `${id}-racks`, edge: 4 * (pool.side ?? 12) },
         });
+        if (k === 0) continue;
+        // Along the rods from the section below: what keeps a burning section
+        // from standing at 2500 C on top of one that hardly glows
+        const length = geo.activeHeight * share;
+        state.thermalConnections.push({
+          id: `conduction-${id}-pellets-${k}-${k + 1}`,
+          fromNodeId: rackPelletsId(id, k - 1),
+          toNodeId: rackPelletsId(id, k),
+          conductance: 0,
+          rodAxial: { material: 'uo2', length },
+        }, {
+          id: `conduction-${id}-clad-${k}-${k + 1}`,
+          fromNodeId: rackCladId(id, k - 1),
+          toNodeId: rackCladId(id, k),
+          conductance: 0,
+          rodAxial: {
+            material: 'zircaloy', length,
+            channel: {
+              area: geo.freeFlowArea,
+              hydraulicDiameter: geo.flowHydraulicDiameter,
+              rodArea: geo.rodOuterArea * share,
+              emissivity: 0.8,   // oxidized cladding, as in film boiling
+              flowNodeId: id,
+              bottom: geo.bottomElevation + (k - 0.5) * length,
+            },
+          },
+        });
       }
       console.log(
         `[Factory] Pool ${id}: ${geo.rodCount} rods, ${geo.rodOuterArea.toFixed(0)} m2 wetted, ` +
@@ -1648,10 +1677,6 @@ export function createSimulationFromPlant(plantStateIn: PlantState): SimulationS
             const vBarFull = boilingMeanVolume(sat.v_f, sat.v_g, 1);
             const x2Bar = boilingMeanQuality(sat.v_f, sat.v_g, 1);
             const u2Bar = sat.u_f + x2Bar * (sat.u_g - sat.u_f);
-            // The superheat section's MEAN state: its stream runs saturation
-            // -> TSteam, so the mean sits midway under the linear profile.
-            const TMean3 = 0.5 * (sat.T + init.TSteamK);
-            const sh = superheatedStateAtPT(P, TMean3);
             const V = tubeNode.volume;
             const L2 = 1 - init.L1 - init.L3;
             if (!(init.L1 > 0 && init.L3 > 0 && L2 > 0)) {
@@ -1666,9 +1691,9 @@ export function createSimulationFromPlant(plantStateIn: PlantState): SimulationS
             // cold metal3 reads below saturation to the superheat pin and
             // dumps the whole superheat section on the first evaluation.
             //   economizer: Q1 = w (h_f - h_feed), spread over the section as
-            //     a uniform flux - so the water rises linearly from the feed
-            //     to saturation and the wall stands a constant film drop above
-            //     it (the RAMP, see below);
+            //     a uniform flux - so the water's ENTHALPY rises linearly from
+            //     the feed to saturation and the wall stands a constant film
+            //     drop above it (the RAMP, see below);
             //   evaporator: Q2 = w h_fg across its isothermal film;
             //   superheater: the wall that makes the PIN reproduce the mean
             //     steam temperature this partition was built at - partition
@@ -1680,6 +1705,35 @@ export function createSimulationFromPlant(plantStateIn: PlantState): SimulationS
             const CP_STEAM = 3000;
             const Q1 = w * (sat.h_f - hFeed);
             const Q2 = w * (sat.h_g - sat.h_f);
+            // A uniform flux puts the stream's ENTHALPY on a straight line, not
+            // its temperature: at 165 bar steam's cp is several times larger
+            // just off the dome than at the outlet, and water's climbs all the
+            // way to saturation, so a line in temperature starts the steam 40 K
+            // too hot low in the superheater and the feed 10 K too cold through
+            // the economizer - a boiler that then gains water for minutes while
+            // it makes up the heat. Both sections are read off the tables along
+            // the isobar instead.
+            const ramp = (s: number, from: number, len: number) =>
+              Math.min(1, Math.max(0, (s - from) / len));
+            const shOut = superheatedStateAtPT(P, init.TSteamK);
+            const hSteamOut = shOut.u + P * shOut.v;
+            const isobar = buildSteamIsobar(P, sat, init.TSteamK);
+            const TSteamAt = (s: number) => isobarTempAtH(isobar,
+              sat.h_g + (hSteamOut - sat.h_g) * ramp(s, init.L1 + L2, init.L3));
+            const TLiquidAt = (s: number) => tempOfSubcooledU(liquidEnergyOfH(
+              hFeed + (sat.h_f - hFeed) * ramp(s, 0, init.L1), P));
+            // What the superheat section holds: the mass and energy of that
+            // profile, added up along its length.
+            const SH_SLICES = 32;
+            let rho3 = 0, rhoU3 = 0;
+            for (let i = 0; i < SH_SLICES; i++) {
+              const T = TSteamAt(init.L1 + L2 + init.L3 * (i + 0.5) / SH_SLICES);
+              const v = isobarAt(isobar, 'v', T);
+              rho3 += 1 / v / SH_SLICES;
+              rhoU3 += isobarAt(isobar, 'u', T) / v / SH_SLICES;
+            }
+            const u3Bar = rhoU3 / rho3;
+            const TMean3 = isobarTempAtU(isobar, u3Bar);
             // The evaporator's wall sits exactly the superheat above saturation
             // that its own flow-boiling film needs to pass Q2 over A2 - the
             // SAME correlation the operator's duty pass runs
@@ -1720,7 +1774,6 @@ export function createSimulationFromPlant(plantStateIn: PlantState): SimulationS
             const shBore = tubeNode.hydraulicDiameter;
             const shFlowArea = tubeNode.flowArea *
               (shBore / tubeNode.hydraulicDiameter) ** 2;
-            const rho3 = 1 / sh.v;
             const h3 = tubeSinglePhaseFilm(
               TMean3, rho3, CP_STEAM, waterThermalConductivity(TMean3, rho3),
               w / shFlowArea, shBore);
@@ -1738,18 +1791,13 @@ export function createSimulationFromPlant(plantStateIn: PlantState): SimulationS
             // 100 K error at t=0 on a plant that was supposed to start at its
             // design point, and the recovery took an hour of plant time.
             //
-            // Same construction as the economizer: the steam's own linear rise
-            // from saturation to the design outlet, with a constant film drop
-            // above it. Its mean is TMean3 + dTFilm3, a few kelvin off the flat
-            // wall it replaces, so the pin still reproduces the partition this
-            // was built at - what changes is that the metal at the steam end is
-            // now hot enough to hand over the steam the design point asks for.
-            const shOut = superheatedStateAtPT(P, init.TSteamK);
-            const Q3 = w * (shOut.u + P * shOut.v - sat.h_g);
+            // Same construction as the economizer: the steam's own rise from
+            // saturation to the design outlet, with a constant film drop above
+            // it, so the metal at the steam end is hot enough to hand over the
+            // steam the design point asks for.
+            const Q3 = w * (hSteamOut - sat.h_g);
             const dTFilm3 = Q3 / hA3;
-            const TWall3At = (s: number) =>
-              sat.T + (init.TSteamK - sat.T) *
-                Math.min(1, Math.max(0, (s - (init.L1 + L2)) / init.L3)) + dTFilm3;
+            const TWall3At = (s: number) => TSteamAt(s) + dTFilm3;
             // THE ECONOMIZER WALL RAMPS, and it has to: the section's SHAPE is
             // read off this metal (marchLiquidStreams, fitLiquidShape), so a
             // flat seed hands the closure a uniform profile, the ledger starts
@@ -1758,16 +1806,16 @@ export function createSimulationFromPlant(plantStateIn: PlantState): SimulationS
             // built with. (Measured before this change, the profile's cold end
             // dipped tens of kJ/kg under the feed for a minute or two while
             // they settled, which is the whole reason the ledger check needed a
-            // persistence window.) A uniform flux puts the water on a straight
-            // line from the feed to saturation and the wall a constant film
-            // drop above it, which is the same Q1 the mean-stream form carried,
-            // distributed instead of averaged.
+            // persistence window.) A uniform flux puts the water's enthalpy on a
+            // straight line from the feed to saturation and the wall a constant
+            // film drop above it, which is the same Q1 the mean-stream form
+            // carried, distributed instead of averaged.
             // The economizer's own combined film, on its own mean state and
             // the bore it occupies (the feed end).
             const ecoBore = tubeNode.hydraulicDiameter;
             const ecoFlowArea = tubeNode.flowArea *
               (ecoBore / tubeNode.hydraulicDiameter) ** 2;
-            const T1Mean = 0.5 * (init.TFeedK + sat.T);
+            const T1Mean = TLiquidAt(0.5 * init.L1);
             const h1 = tubeSinglePhaseFilm(
               T1Mean, 1 / subcooledLiquidV(Water.saturatedLiquidEnergy(T1Mean), P),
               Water.liquidSpecificHeat(T1Mean), Water.liquidThermalConductivity(T1Mean),
@@ -1780,8 +1828,7 @@ export function createSimulationFromPlant(plantStateIn: PlantState): SimulationS
             // evaluation a section tens of kelvin off its own metal.
             tubeNode.otsg!.hLiquidFilm = h1.full;
             tubeNode.otsg!.hSteamFilm = h3.full;
-            const TWall1At = (s: number) =>
-              init.TFeedK + (sat.T - init.TFeedK) * Math.min(1, Math.max(0, s / init.L1)) + dTFilm1;
+            const TWall1At = (s: number) => TLiquidAt(s) + dTFilm1;
             // Each zone takes the section walls it lies under, by length.
             const seedOv = otsgZoneOverlaps([init.L1, L2, init.L3], nZones);
             const seedZoneTemps = metalIds.map((mid, k) => {
@@ -1807,9 +1854,9 @@ export function createSimulationFromPlant(plantStateIn: PlantState): SimulationS
             const v1 = seedProfile.vBar;
             const m1 = (init.L1 * V) / v1;
             const m2 = (L2 * V) / vBarFull;
-            const m3 = (init.L3 * V) / sh.v;
+            const m3 = init.L3 * V * rho3;
             tubeNode.fluid.mass = m1 + m2 + m3;
-            tubeNode.fluid.internalEnergy = m1 * u1b + m2 * u2Bar + m3 * sh.u;
+            tubeNode.fluid.internalEnergy = m1 * u1b + m2 * u2Bar + m3 * u3Bar;
             tubeNode.fluid.pressure = P;
             tubeNode.fluid.temperature = sat.T;
             tubeNode.fluid.phase = 'two-phase';
@@ -1926,10 +1973,12 @@ export function createSimulationFromPlant(plantStateIn: PlantState): SimulationS
       const wallVolume = Math.PI * (outerRadius * outerRadius - innerRadius * innerRadius) * innerLength;
       const wallMass = wallVolume * steelDensity;
 
-      // Initial wall temperature - average of hot and cold side
+      // Initial wall temperature - average of hot and cold side. Behind
+      // insulation the metal has the whole of that resistance between it and
+      // the hot gas and only a film to the annulus, so it runs with the annulus.
       const hotTemp = cv.fluid?.temperature || 593;  // Hot leg temp
       const coldTemp = cv.annulusFluid?.temperature || 565;  // Cold leg/annulus temp
-      const wallTemp = (hotTemp + coldTemp) / 2;
+      const wallTemp = insulation.resistance > 0 ? coldTemp : (hotTemp + coldTemp) / 2;
 
       const cvThermalNode: ThermalNode = {
         id: `${id}-wall`,
@@ -2433,7 +2482,7 @@ export function createSimulationFromPlant(plantStateIn: PlantState): SimulationS
       `${valveFold.collapsed.length === 1 ? 'body' : 'bodies'} into their neighbours` +
       (valveFold.kept.length > 0 ? `, kept ${valveFold.kept.length}` : ''));
     for (const c of valveFold.collapsed) {
-      console.log(`[Factory]   ${c.valveId} -> ${c.hostId} (${c.volume.toFixed(4)} m3)`);
+      console.log(`[Factory]   ${c.valveId} -> ${c.hostId} (${c.volume.toFixed(4)} m3${c.dropped ? ', dropped' : ''})`);
     }
     for (const k of valveFold.kept) {
       console.log(`[Factory]   kept ${k.valveId}: ${k.reason}`);
@@ -5557,27 +5606,26 @@ function createReflectorThermalNodes(plantState: PlantState, state: SimulationSt
     // plant spends three hours taking it out of the helium: fission power
     // starts 3.5 MW high and decays as the graphite fills.
     //
-    // ONE value for both shells, deliberately. They settle far apart (519 C
-    // inner against 348 C outer on the Xe-100) but the thing that takes hours
-    // is the reflector's TOTAL energy, not its internal gradient - graphite
-    // conduction between the shells is quick next to a 205 t warm-up. So a
-    // mass-mean start leaves each shell wrong in opposite directions and the
-    // NET deficit near zero, which is what the transient is made of.
+    // One value starts both shells at the mass mean, which gets the
+    // reflector's TOTAL energy right: that is the part that takes hours. They
+    // settle far apart, though (some 170 K on the Xe-100), and the gradient
+    // moves heat while it forms, so both can be given.
     //
     // It also moves refReflectorTemp with it, since that defaults to the
     // reflector's initial mass-mean: starting at the settled temperature puts
     // the reflector's reactivity feedback at zero where the plant actually
     // runs, instead of carrying a standing offset from a cold guess.
-    const explicitStart = (coreComp as { reflectorStartTemperature?: number })
+    const start = (coreComp as { reflectorStartTemperature?: number | { inner: number; outer: number } })
       .reflectorStartTemperature;
-    if (explicitStart !== undefined && !(explicitStart > 0)) {
+    const explicitStart = typeof start === 'number' ? { inner: start, outer: start } : start;
+    if (explicitStart !== undefined && !(explicitStart.inner > 0 && explicitStart.outer > 0)) {
       throw new Error(
-        `[Factory] Core ${id}: reflectorStartTemperature is ${explicitStart} K, which is not a ` +
+        `[Factory] Core ${id}: reflectorStartTemperature is ${JSON.stringify(start)}, which is not a ` +
         `temperature. Give it the settled graphite temperature in kelvin, or drop it to let the ` +
         `coolant-based derivation stand.`);
     }
-    const outerStart = explicitStart ?? startNode.fluid.temperature;
-    const innerStart = explicitStart ?? (coolantNode
+    const outerStart = explicitStart?.outer ?? startNode.fluid.temperature;
+    const innerStart = explicitStart?.inner ?? (coolantNode
       ? 0.5 * (coolantNode.fluid.temperature + outerStart)
       : outerStart);
     const shell = (

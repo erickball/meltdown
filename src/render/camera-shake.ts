@@ -2,7 +2,7 @@
  * Camera shake: the view jolting during ground motion.
  *
  * This is a RENDER effect and nothing else. It lives entirely in the canvas
- * transform, so no component moves, no hit test changes and the simulation
+ * transform (in the 3D view, in the camera's projection), so no component moves, no hit test changes and the simulation
  * never hears about it - a scenario's `shake` action queues an event, the
  * canvas starts one of these, and every frame until it runs out the whole
  * picture is drawn from a slightly different place.

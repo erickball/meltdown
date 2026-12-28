@@ -213,6 +213,12 @@ export interface BoxPart extends PartBase {
   wall?: number;
   /** With `wall`: the four walls only, no floor (a building's room, whose floor and ceiling are parts of their own). */
   openBase?: true;
+  /**
+   * With `wall` and `cutaway`: a basin open to the sky (a pool). Only its
+   * walls are cut - what stands in it stands on its floor - and the sun
+   * shines into it, where the inside of a vessel is lit evenly.
+   */
+  basin?: true;
 }
 
 /**
@@ -327,7 +333,9 @@ export interface Ground3D {
 export interface Floor3D extends GroundHole3D { z: number }
 
 /** A plan rectangle, or with `round` the ellipse that fills it. */
-export interface GroundHole3D { x0: number; y0: number; x1: number; y1: number; round?: true }
+export interface GroundHole3D { x0: number; y0: number; x1: number; y1: number; round?: true;
+  /** The sides of the hole are drawn as cut earth from the ground down to this height: what is seen where the wall that lines it is cut away. */
+  earthTo?: number }
 
 /**
  * A flat board with writing on it, standing upright: a plaque on a wall, or
@@ -380,6 +388,8 @@ export interface PartColor {
   b: number;
   /** Emissive strength 0..1 for glowing-hot parts; 0 when not incandescent. */
   glow: number;
+  /** Stored fuel: the share of its rods still standing (all of them when absent). */
+  left?: number;
   /**
    * Only on a part that `showsLevel`, holding liquid with a space above it:
    * the liquid fills `fraction` (0..1) of the part's height from its lowest
@@ -412,4 +422,9 @@ export interface PartColor {
   bands?: Array<{ upTo: number; r: number; g: number; b: number; mix?: PartColor['mix'] }>;
   /** Only on a surface part: the absolute height it stands at now (omitted: where the model put it). */
   surfaceZ?: number;
+  /**
+   * With `surfaceZ`, on a pool that boils: the share of the water that is
+   * vapour, below the absolute height `at` and from there up to the surface.
+   */
+  boil?: { at: number; below: number; above: number };
 }

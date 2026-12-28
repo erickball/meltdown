@@ -1,4 +1,5 @@
 import type { ScenarioEvent } from './scenario-types';
+import type { FlowNodeRates } from './rk45-solver';
 import type { TerrainModel } from './terrain';
 import type { SurfaceWaterState } from './operators/surface-water';
 /**
@@ -416,9 +417,16 @@ export interface PhaseTraffic {
     steam: number;                  // kg/s
     gas: number;                    // mol/s, non-condensible
   }>;
-  /** Steam made inside the node by heat and flashing, kg/s; negative when it
-   *  condenses. */
+  /** Steam made in the node's water by heat and flashing, kg/s; negative when
+   *  it condenses. Not what comes off its surface: made by the heat of
+   *  rods standing out of it (rodHeat in rising-gas.ts) or of a fire over
+   *  it, or drawn off by gas diluting the steam (phase-traffic.ts). */
   boiling: number;
+  /** The part of `boiling` made at a known height, between `lo` and `hi`
+   *  metres above the floor: on each section of a rod bundle, on debris lying
+   *  on the floor. It lifts only the water above it. The rest is made (or
+   *  condensed) all through the still water. kg/s. */
+  made?: Array<{ id: string; lo: number; hi: number; steam: number }>;
 }
 
 export interface FlowNode {
@@ -467,6 +475,11 @@ export interface FlowNode {
   // water and dry steam, 0 for one mixture throughout. A readout; the draws
   // and the views use the void profile itself (operators/phase-profile.ts).
   separation?: number;
+  // The node as it is on average over the step, for one the step's own flow
+  // replaces more than once: what leaves it is priced there
+  // (operators/flushed-node.ts). Stamped on the integrator's working copy
+  // after the first stage, never on an accepted state.
+  outflowState?: FlowNode;
   // What has been crossing this node's boundary, phase by phase, which is
   // what its void profile is worked out from. Two-phase nodes only; absent
   // until the first step, when the phases stand still and apart.
@@ -562,6 +575,11 @@ export interface FlowNode {
      *  on the way up - otsg.ts reconcileSlug); written back with the pair
      *  from exact partition solves only. Undefined until the first solve. */
     uFRef?: number;
+    /** kg, integrated - steam standing beyond what a developed boiling
+     *  section would have handed on, measured at PRef (Pa), the pressure the
+     *  partition was last published at. See OtsgSlug. */
+    steamExcess?: number;
+    PRef?: number;
     heatArea: number;        // m2 - this bundle's tube heat-transfer area
     shellNodeId: string;     // gas-side flow node
     /** Fraction of the shell stream this bundle sees (1 when it is the only
@@ -589,8 +607,9 @@ export interface FlowNode {
       q0: number;
       zoneQ2: number[];
       zoneQ3: number[];
-      /** each zone's share of the stiff section's area (boiling section
-       *  on the pinned arm, superheat section on the free arm) */
+      /** how the zones divide a change of the stiff duty: on the pinned arm
+       *  each zone's boiling conductance (W/K), on the free arm its share of
+       *  the superheat section's area */
       share: number[];
       zoneRate?: number[];
     };
@@ -609,7 +628,7 @@ export interface FlowNode {
     partitionLin?: {
       m: number; U: number; m1: number; U1: number; uFRef?: number;
       P: number;
-      dPdm: number; dPdU: number; dPdm1: number; dPdU1: number;
+      dPdm: number; dPdU: number; dPdm1: number; dPdU1: number; dPdExcess: number;
       ev: unknown;
     };
     /** Derived cache: the full partition evaluation for exactly these
@@ -624,6 +643,7 @@ export interface FlowNode {
       forM1: number;
       forU1: number;
       forUFRef?: number;
+      forSteamExcess?: number;
       ev: unknown;
       /** false when the entry rode the partitionLin tangent: its sections
        *  are the anchor's, good for stage rates but not for invariants -
@@ -882,6 +902,30 @@ export interface ThermalConnection {
     gap: FuelGap;
   };
 
+  /**
+   * Heat going along a rod bundle, from the middle of one section of it to the
+   * middle of the next: conduction in what is left of the material, and (with
+   * `channel`) radiation up and down the passages between the rods. See
+   * operators/rod-axial-heat.ts. The connection is wired lower -> upper.
+   */
+  rodAxial?: {
+    material: SolidMaterial;
+    /** Middle of one section to the middle of the next (m) */
+    length: number;
+    channel?: {
+      /** Cross-section of the passages between the rods (m2) */
+      area: number;
+      hydraulicDiameter: number;
+      /** Rod outside of one section (m2) */
+      rodArea: number;
+      emissivity: number;
+      /** What the bundle stands in, and how high above that node's bottom the
+       *  middle of the lower section is (m): water shuts the passages. */
+      flowNodeId: string;
+      bottom: number;
+    };
+  };
+
   graphiteConduction?: {
     /** Shape factor (m): conductance = k(T) * shapeFactor */
     shapeFactor: number;
@@ -937,6 +981,11 @@ export interface ConvectionConnection {
    *  every step. */
   implicitThisStep?: boolean;
   implicitDuty?: number;
+  /** This wall touches the fluid node only where this flow connection leaves
+   *  it (a valve body on a boiler tube's outlet), so it exchanges heat with
+   *  the fluid standing there and not with the node's average. See
+   *  operators/nozzle-fluid.ts. */
+  nozzleFlowId?: string;
 
   // Heat transfer parameters
   surfaceArea: number;              // m² - total wetted surface area (when fully submerged)
@@ -1779,6 +1828,10 @@ export interface ValveState {
    * valve is sitting in, a controller sensing it, its wall's burst state.
    */
   bodyNodeId?: string;
+  /** The body is not IN bodyNodeId but at the nozzle its line leaves it by: a
+   *  boiler tube, whose fluid differs from end to end. Its volume was dropped
+   *  at build (the line's other end is a boundary). */
+  bodyAtNozzle?: boolean;
   // Relief valve / PORV pressure actuation (set for valveType 'relief'/'porv').
   // The valve is a spring-loaded (relief) or pilot-operated (porv) device: it
   // pops open when the sensed pressure reaches setpoint and reseats when the
@@ -1830,6 +1883,8 @@ export interface CheckValveState {
   /** As ValveState.bodyNodeId - set when this body was folded into a
    *  neighbour. Read through `valveBodyNodeId()`. */
   bodyNodeId?: string;
+  /** As ValveState.bodyAtNozzle. */
+  bodyAtNozzle?: boolean;
   crackingPressure: number;         // Pa - minimum forward ΔP to open (typically 5-50 kPa)
   // Check valves are passive - they open when forward pressure exceeds crackingPressure,
   // and close when flow reverses. No position tracking needed.
@@ -2010,6 +2065,12 @@ export interface PressureSolverConfig {
    *  such as the core's, the work of a turbine stage) instead of leaving that heat at the last step's flows. Off, the
    *  solve over-corrects and the shell flow alternates from step to step. */
   flowSourceSlopes?: boolean;
+  /** Price what a node's outlets carry at the state the step takes it to, not
+   *  the one it starts in: halfway for a node that drifts, at the end for one
+   *  replaced within the step (operators/flushed-node.ts; the integrator's
+   *  stages do the same for those). Off, a steam separator holds the PWR and
+   *  BWR to ~90 ms steps and the turbine exhaust line to ~130 ms. */
+  drawsFollowStep?: boolean;
   /** Re-price connections whose SOLVED flow reversed against the
    *  start-of-step direction from their real donor, and re-solve (up to a
    *  few passes). Without it the closure bills a reversing flow at the
@@ -2024,6 +2085,12 @@ export interface PressureSolverConfig {
  *  guard can never disagree about what "too big" means. */
 export const SANITY_PRESSURE_TOLERANCE = 0.2;
 export const SANITY_PRESSURE_SCALE_FLOOR = 2e5; // Pa
+
+/** A flow node's rates over the last accepted step. */
+export interface NodeRateRecord extends FlowNodeRates {
+  /** The part of dEnergy that no flow carried: heat, work, reactions (W). */
+  source?: number;
+}
 
 /** Default configuration for pressure solver */
 export const DEFAULT_PRESSURE_SOLVER_CONFIG: PressureSolverConfig = {
@@ -2040,6 +2107,7 @@ export const DEFAULT_PRESSURE_SOLVER_CONFIG: PressureSolverConfig = {
   eosSecantCompliance: true,
   implicitArrivalEnergy: true,
   flowSourceSlopes: true,
+  drawsFollowStep: true,
   donorRepick: true,
 };
 
@@ -2181,6 +2249,10 @@ export interface BurstState {
   // Elevation of break relative to component bottom (m)
   // Calculated at burst time based on component height and seed
   breakElevation?: number;
+  /** Absolute elevation (m) any break in this wall opens at, where the wall is
+   *  in one known place on its node (a valve body at a boiler tube's nozzle).
+   *  Absent = drawn at random over the node's height. */
+  fixedBreakElevation?: number;
 
   // For HX tube-side: track shell node for differential pressure
   isTubeSide?: boolean;

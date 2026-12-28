@@ -27,7 +27,7 @@
  */
 
 import { serializeSimulationState, deserializeSimulationState } from '../simulation/serialization';
-import type { SimulationState } from '../simulation/types';
+import type { NodeRateRecord, SimulationState } from '../simulation/types';
 import type { StateHistory, HistoryEvent, HistoryEpoch, FlowRatesContext } from './state-history';
 
 export const HISTORY_BUNDLE_KIND = 'meltdown-history-bundle';
@@ -46,7 +46,7 @@ export interface BundleSnapshot {
   epoch: number;
   seq: number;
   /** Map entries, or null when the snapshot had no solver context. */
-  flowRates: Array<[string, { dMass: number; dEnergy: number }]> | null;
+  flowRates: Array<[string, NodeRateRecord]> | null;
   /** serializeSimulationState output. */
   state: unknown;
 }
@@ -248,7 +248,7 @@ export interface RestoredSnapshot {
   epoch: number;
   seq: number;
   state: SimulationState;
-  flowRates: Map<string, { dMass: number; dEnergy: number }> | undefined;
+  flowRates: Map<string, NodeRateRecord> | undefined;
 }
 
 /** Restore one snapshot (by index) into a live state. */

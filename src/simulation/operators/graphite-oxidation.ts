@@ -270,6 +270,8 @@ export class GraphiteOxidationRateOperator implements RateOperator {
       // from it at the graphite's own temperature.
       let sensibleIn = 0;       // W
       let sensibleOut = 0;      // W
+      let productsAtGas = 0;    // W, sensibleOut had they come off at the gas's temperature
+      let steamUsed = 0;        // kg/s
       const diagCarbon = { O2: 0, H2O: 0, CO2: 0 } as Record<GraphiteOxidant, number>;
       const diagEta = { O2: 1, H2O: 1, CO2: 1 } as Record<GraphiteOxidant, number>;
       const f_CO = coFraction(T);
@@ -338,6 +340,9 @@ export class GraphiteOxidationRateOperator implements RateOperator {
             sensibleOut += carbonMolRate * (
               f_CO * speciesEnergy('CO', T) +
               (1 - f_CO) * speciesEnergy('CO2', T));
+            productsAtGas += carbonMolRate * (
+              f_CO * speciesEnergy('CO', T_gas) +
+              (1 - f_CO) * speciesEnergy('CO2', T_gas));
             break;
           case 'H2O': {
             // Steam is water, not an NCG: it leaves the flow node's mass, and
@@ -349,6 +354,9 @@ export class GraphiteOxidationRateOperator implements RateOperator {
             sensibleIn += steamMassRate * steamSpecificEnergy(gasNode);
             sensibleOut += carbonMolRate * (
               speciesEnergy('CO', T) + speciesEnergy('H2', T));
+            productsAtGas += carbonMolRate * (
+              speciesEnergy('CO', T_gas) + speciesEnergy('H2', T_gas));
+            steamUsed += steamMassRate;
             break;
           }
           case 'CO2':
@@ -356,6 +364,7 @@ export class GraphiteOxidationRateOperator implements RateOperator {
             gasRates.dNcg.CO += 2 * carbonMolRate;
             sensibleIn += oxidantMolRate * speciesEnergy('CO2', T_gas);
             sensibleOut += 2 * carbonMolRate * speciesEnergy('CO', T);
+            productsAtGas += 2 * carbonMolRate * speciesEnergy('CO', T_gas);
             break;
         }
       }
@@ -366,6 +375,11 @@ export class GraphiteOxidationRateOperator implements RateOperator {
       // products are born on the carbon surface, so they arrive at the
       // graphite's temperature rather than at absolute zero.
       gasRates.dEnergy += sensibleOut - sensibleIn;
+      if (gasNode.fluid.phase === 'two-phase') {
+        // The steam used up, and what the hot products give the gas on cooling
+        gasRates.dGasSteam = (gasRates.dGasSteam ?? 0) - steamUsed;
+        gasRates.dGasHeat = (gasRates.dGasHeat ?? 0) + sensibleOut - productsAtGas;
+      }
 
       // The carbon leaves the solid as MASS, and a thermal node's mass is a
       // state separate from its temperature: dropping the mass at fixed

@@ -158,7 +158,7 @@
           }
         ],
         "fluid": {
-          "temperature": 533,
+          "temperature": 522,
           "pressure": 700,
           "phase": "vapor",
           "quality": 1,
@@ -189,7 +189,12 @@
         "bottomGap": 1.5,
         "topGap": 3.847177977764588,
         "fuelRodCount": 8,
-        "fuelTemperature": 900,
+        "fuelTemperature": 1114,
+        "matrixStartTemperature": 1095,
+        "reflectorStartTemperature": {
+          "inner": 872,
+          "outer": 578
+        },
         "fuelMeltingPoint": 2800,
         "activeFuelHeight": 8.9,
         "coreBottomElevation": 0.4,
@@ -218,7 +223,7 @@
           }
         ],
         "fluid": {
-          "temperature": 1023,
+          "temperature": 994,
           "pressure": 700,
           "phase": "vapor",
           "quality": 1,
@@ -291,7 +296,7 @@
           }
         ],
         "fluid": {
-          "temperature": 533,
+          "temperature": 503,
           "pressure": 700,
           "phase": "vapor",
           "quality": 1,
@@ -324,10 +329,10 @@
         "bundleCount": 2,
         "initialSections": {
           "pressureBar": 165,
-          "TFeedK": 473,
-          "TSteamK": 838,
-          "L1": 0.25,
-          "L3": 0.35,
+          "TFeedK": 481,
+          "TSteamK": 850,
+          "L1": 0.724,
+          "L3": 0.102,
           "flowKgs": 38.5
         },
         "material": "alloy-800h",
@@ -401,14 +406,14 @@
           "flowRate": 0
         },
         "shellFluid": {
-          "temperature": 778,
+          "temperature": 619,
           "pressure": 700,
           "phase": "vapor",
           "quality": 1,
           "flowRate": 0
         },
         "secondaryFluid": {
-          "temperature": 778,
+          "temperature": 619,
           "pressure": 700,
           "phase": "vapor",
           "quality": 1,
@@ -435,7 +440,7 @@
         "elevation": 16,
         "diameter": 0.9,
         "running": true,
-        "speed": 1,
+        "speed": 0.93,
         "ratedFlow": 40,
         "ratedHead": 2600,
         "orientation": "right-left",
@@ -459,7 +464,7 @@
           }
         ],
         "fluid": {
-          "temperature": 533,
+          "temperature": 503,
           "pressure": 700,
           "phase": "vapor",
           "quality": 1,
@@ -487,7 +492,7 @@
         "elevation": 16,
         "diameter": 0.9,
         "running": true,
-        "speed": 1,
+        "speed": 0.93,
         "ratedFlow": 40,
         "ratedHead": 2600,
         "orientation": "right-left",
@@ -511,7 +516,7 @@
           }
         ],
         "fluid": {
-          "temperature": 533,
+          "temperature": 503,
           "pressure": 700,
           "phase": "vapor",
           "quality": 1,
@@ -583,14 +588,14 @@
           }
         ],
         "fluid": {
-          "temperature": 1023,
+          "temperature": 994,
           "pressure": 700,
           "phase": "vapor",
           "quality": 1,
           "flowRate": 0
         },
         "annulusFluid": {
-          "temperature": 533,
+          "temperature": 509,
           "pressure": 700,
           "phase": "vapor",
           "quality": 1,
@@ -1175,7 +1180,7 @@
           }
         ],
         "fluid": {
-          "temperature": 533,
+          "temperature": 503,
           "pressure": 700,
           "phase": "vapor",
           "quality": 1,
@@ -1233,7 +1238,7 @@
           }
         ],
         "fluid": {
-          "temperature": 318,
+          "temperature": 326,
           "pressure": 472000,
           "phase": "liquid",
           "quality": 0,
@@ -1288,7 +1293,7 @@
           }
         ],
         "fluid": {
-          "temperature": 318,
+          "temperature": 326,
           "pressure": 375000,
           "phase": "liquid",
           "quality": 0,
@@ -1491,7 +1496,7 @@
         "ratedPower": 80000000,
         "ratedSteamFlow": 77,
         "efficiency": 0.87,
-        "governorValve": 0.25,
+        "governorValve": 0.258,
         "generatorEfficiency": 0.98,
         "extractionPorts": [
           {
@@ -1550,10 +1555,10 @@
           }
         ],
         "inletFluid": {
-          "temperature": 315,
-          "pressure": 9000,
-          "phase": "vapor",
-          "quality": 1,
+          "temperature": 361,
+          "pressure": 66000,
+          "phase": "two-phase",
+          "quality": 0.79,
           "flowRate": 0
         },
         "nqa1": false
@@ -1623,8 +1628,8 @@
           }
         ],
         "fluid": {
-          "temperature": 312,
-          "pressure": 7000,
+          "temperature": 304,
+          "pressure": 4450,
           "phase": "two-phase",
           "quality": 0.5,
           "flowRate": 0
@@ -1670,8 +1675,8 @@
           }
         ],
         "fluid": {
-          "temperature": 312,
-          "pressure": 7000,
+          "temperature": 304,
+          "pressure": 4450,
           "phase": "liquid",
           "quality": 0,
           "flowRate": 0
@@ -1716,7 +1721,7 @@
           }
         ],
         "fluid": {
-          "temperature": 312,
+          "temperature": 304,
           "pressure": 2000000,
           "phase": "liquid",
           "quality": 0,
@@ -1899,7 +1904,7 @@
         "elevation": 0,
         "diameter": 0.2,
         "seatDiameter": 0.08,
-        "opening": 0.27,
+        "opening": 0.299,
         "volume": 0.1,
         "ports": [
           {
@@ -2039,7 +2044,7 @@
         "elevation": 0,
         "diameter": 0.3,
         "running": true,
-        "speed": 0.675,
+        "speed": 0.678,
         "ratedFlow": 40,
         "ratedHead": 6000,
         "orientation": "right-left",
@@ -2133,7 +2138,7 @@
         "elevation": 0,
         "diameter": 0.3,
         "running": true,
-        "speed": 0.675,
+        "speed": 0.678,
         "ratedFlow": 40,
         "ratedHead": 6000,
         "orientation": "right-left",
@@ -2249,8 +2254,8 @@
           }
         ],
         "fluid": {
-          "temperature": 473,
-          "pressure": 18600000,
+          "temperature": 475,
+          "pressure": 19000000,
           "phase": "liquid",
           "quality": 0,
           "flowRate": 0
@@ -2283,30 +2288,30 @@
         "plenumLength": 0.5,
         "tubeOD": 0.019,
         "tubeFluid": {
-          "temperature": 474,
+          "temperature": 475,
           "pressure": 18800000,
           "phase": "liquid",
           "quality": 0,
           "flowRate": 0
         },
         "primaryFluid": {
-          "temperature": 474,
+          "temperature": 475,
           "pressure": 18800000,
           "phase": "liquid",
           "quality": 0,
           "flowRate": 0
         },
         "shellFluid": {
-          "temperature": 477,
-          "pressure": 1630000,
-          "quality": 0.023,
+          "temperature": 479,
+          "pressure": 1770000,
+          "quality": 0.026,
           "phase": "two-phase",
           "flowRate": 0
         },
         "secondaryFluid": {
-          "temperature": 477,
-          "pressure": 1630000,
-          "quality": 0.023,
+          "temperature": 479,
+          "pressure": 1770000,
+          "quality": 0.026,
           "phase": "two-phase",
           "flowRate": 0
         },
@@ -2363,7 +2368,7 @@
         "rotation": 0,
         "elevation": 2,
         "diameter": 0.16,
-        "opening": 0.3,
+        "opening": 0.175,
         "volume": 0.3,
         "ports": [
           {
@@ -2546,7 +2551,7 @@
         "rotation": 0,
         "elevation": 0,
         "diameter": 0.1,
-        "opening": 0.15,
+        "opening": 0.079,
         "ports": [
           {
             "id": "val-fwhdr-1-in",
@@ -2566,8 +2571,8 @@
           }
         ],
         "fluid": {
-          "temperature": 475,
-          "pressure": 1600000,
+          "temperature": 479,
+          "pressure": 1760000,
           "phase": "liquid",
           "quality": 0,
           "flowRate": 0
@@ -2590,7 +2595,7 @@
         "rotation": 0,
         "elevation": 0,
         "diameter": 0.1,
-        "opening": 0.25,
+        "opening": 0.128,
         "ports": [
           {
             "id": "val-lphdr-1-in",
@@ -4024,7 +4029,7 @@
       "toComponentId": "rccs-panel-1",
       "toPortId": "rccs-panel-1-in",
       "initialFlowPhase": "liquid",
-      "initialFlowRate": 10,
+      "initialFlowRate": 6.5,
       "fromElevation": 0,
       "toElevation": 0,
       "flowArea": 0.0177,
@@ -4037,7 +4042,7 @@
       "toComponentId": "rccs-panel-2",
       "toPortId": "rccs-panel-2-in",
       "initialFlowPhase": "liquid",
-      "initialFlowRate": 10,
+      "initialFlowRate": 6.5,
       "fromElevation": 10,
       "toElevation": 0,
       "flowArea": 0.0177,
@@ -4050,7 +4055,7 @@
       "toComponentId": "rccs-tank-1",
       "toPortId": "rccs-tank-1-return",
       "initialFlowPhase": "liquid",
-      "initialFlowRate": 10,
+      "initialFlowRate": 6.5,
       "fromElevation": 10,
       "toElevation": 0,
       "flowArea": 0.0177,

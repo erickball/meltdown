@@ -40,7 +40,7 @@ const APART = 1.1;
 
 const COLD = 273.15;
 /** Where Zircaloy cladding is down to half its room-temperature tensile strength (K): PNNL-17700's correlation. */
-const ZIRCALOY_HALF = 695;
+export const ZIRCALOY_HALF = 695;
 /** Graphite does not weaken as it heats, so a pebble bed goes by the accepted limit of the fuel in it (K). */
 const PEBBLE_LIMIT = 1600 + COLD;
 

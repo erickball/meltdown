@@ -1,3 +1,4 @@
+import { drawBubbles } from './bubbles';
 import { separatorBarrelPositions } from '../separator-geometry';
 import {
   PlantComponent,
@@ -1059,6 +1060,12 @@ export function poolRackColor(rackTemperatureK: number): RGB {
   return incandescentColor(RACK_STEEL, rackTemperatureK);
 }
 
+/** How wide the k-th assembly still is where `left` of the fuel is standing, as a share of its width. */
+export function assemblyWidth(left: number, k: number): number {
+  const x = Math.sin(k * 91.7 + 13.1) * 21374.1234;
+  return Math.sqrt(Math.max(0, left)) ** (0.5 + (x - Math.floor(x)));
+}
+
 function renderPool(
   ctx: CanvasRenderingContext2D, pool: PoolComponent, view: ViewState, isSimulating: boolean
 ): void {
@@ -1102,14 +1109,20 @@ function renderPool(
       ctx.fillRect(rackX - 3, rackY - 3, rackW + 6, rackH + 6);
     }
     const sections = pool.rackSectionK ?? [rackK];
+    const cells = Math.max(3, Math.min(16, Math.round(rackW / Math.max(4, view.zoom * 0.8))));
     sections.forEach((K, i) => {
       const rc = poolRackColor(K);
       ctx.fillStyle = `rgb(${rc.r}, ${rc.g}, ${rc.b})`;
-      const top = rackY + rackH * (1 - (i + 1) / sections.length);
-      ctx.fillRect(rackX, top, rackW, rackY + rackH * (1 - i / sections.length) - top);
+      const top = rackY + rackH * (1 - (i + 1) / sections.length), high = rackY + rackH * (1 - i / sections.length) - top;
+      const left = pool.rackSectionLeft?.[i] ?? 1;
+      if (left > 0.999) { ctx.fillRect(rackX, top, rackW, high); return; }
+      // Melting: every assembly gets thinner, some sooner than others
+      for (let k = 0; k < cells; k++) {
+        const wide = rackW / cells * assemblyWidth(left, k);
+        ctx.fillRect(rackX + rackW * (k + 0.5) / cells - wide / 2, top, wide, high);
+      }
     });
     // Assembly cells
-    const cells = Math.max(3, Math.min(16, Math.round(rackW / Math.max(4, view.zoom * 0.8))));
     ctx.strokeStyle = 'rgba(0, 0, 0, 0.45)';
     ctx.lineWidth = 1;
     ctx.beginPath();
@@ -1129,6 +1142,9 @@ function renderPool(
     const hot = (pool.fluid?.temperature ?? 300) > 368;
     ctx.fillStyle = hot ? 'rgba(170, 205, 225, 0.45)' : 'rgba(25, 100, 200, 0.62)';
     ctx.fillRect(innerX, innerY + innerH - waterPx, innerW, waterPx);
+    if (isSimulating) {
+      drawBubbles(ctx, (a, z) => ({ x: innerX + a * innerW, y: innerY + innerH * (1 - z) }), innerW, innerH, layers, performance.now(), 0);
+    }
     ctx.strokeStyle = 'rgba(190, 225, 245, 0.95)';
     ctx.lineWidth = Math.max(1, h * 0.006);
     ctx.beginPath();
