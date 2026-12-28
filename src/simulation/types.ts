@@ -464,6 +464,7 @@ export interface FlowNode {
   // water and dry steam, 0 for one mixture throughout. A readout; the draws
   // and the views use the void profile itself (operators/phase-profile.ts).
   separation?: number;
+  outflowState?: FlowNode;
   // What has been crossing this node's boundary, phase by phase, which is
   // what its void profile is worked out from. Two-phase nodes only; absent
   // until the first step, when the phases stand still and apart.

@@ -1,3 +1,4 @@
+import { drawEnthalpy, flushedState, turnover, type Leaving } from './operators/flushed-node';
 import { fireDueScenarioEvents } from './scenario';
 import { applyStiffConvection, clearStiffConvection } from './operators/stiff-convection';
 /**
@@ -119,6 +120,8 @@ export interface RateOperator {
    * application instead of being integrated by RK45.
    */
   providesFlowMomentum?: boolean;
+
+  movesFluid?: boolean;
 
   /**
    * Present on an operator that may be evaluated once per step: a bound on how
@@ -1731,6 +1734,7 @@ export class RK45Solver {
   private rateOperators: RateOperator[] = [];
   /** First-stage rates of the operators being held through this step (fastestRate). */
   private heldRates: Map<RateOperator, StateRates> = new Map();
+  private stageTransport: StateRates['flowNodes'] = new Map();
   private constraintOperators: ConstraintOperator[] = [];
   private operatorPairingChecked = false;
   private config: RK45Config;
@@ -2363,6 +2367,7 @@ export class RK45Solver {
         }
         this.operatorTimes.set(op.name, (this.operatorTimes.get(op.name) || 0) + (performance.now() - t0));
         accumulateRates(totalRates, opRates);
+        if (op.movesFluid) this.stageTransport = opRates.flowNodes;
       }
     } catch (e) {
       const message = e instanceof Error ? e.message : String(e);
@@ -2739,6 +2744,39 @@ export class RK45Solver {
         errorRates: createZeroRates(),
       };
     }
+    if (process.env.FLUSH) {
+      try {
+        const leaving = new Map<string, Leaving[]>();
+        for (const c of state.flowConnections) {
+          if (c.massFlowRate === 0) continue;
+          const id = c.massFlowRate > 0 ? c.fromNodeId : c.toNodeId;
+          const l = { conn: c, fromEnd: c.massFlowRate > 0, w: Math.abs(c.massFlowRate) };
+          const have = leaving.get(id); if (have) have.push(l); else leaving.set(id, [l]);
+        }
+        let any = false;
+        for (const [id, ls] of leaving) {
+          const node = state.flowNodes.get(id)!;
+          if (node.isBoundary || node.otsg) continue;
+          if (!(turnover(node, ls.reduce((a, l) => a + l.w, 0), dt) > 1)) continue;
+          const r = k0.flowNodes.get(id)!;
+          let power = r.dEnergy;
+          for (const l of ls) power += l.w * drawEnthalpy(node, l);
+          node.outflowState = flushedState(node, dt, r.dMass, power, ls, r.dNcg as any);
+          any = true;
+        }
+        if (any) {
+          const op = this.rateOperators.find(o => o.movesFluid)!;
+          const old = this.stageTransport, now = op.computeRates(state);
+          accumulateRates(k0, { ...createZeroRates(), flowNodes: old } as StateRates, -1);
+          accumulateRates(k0, { ...createZeroRates(), flowNodes: now.flowNodes } as StateRates, 1);
+          this.stageTransport = now.flowNodes;
+        }
+      } catch (e) {
+        lastStageFailureReason = `flushed node: ${e instanceof Error ? e.message : e}`;
+        console.warn(lastStageFailureReason);
+        return { newState: state, error: 1e10, k: [], errorRates: createZeroRates() };
+      }
+    }
     // Both of these PROJECT the state forward by dt to decide what is stiff,
     // and a projection is not a state the model has agreed to: at too long a
     // dt it can land somewhere water-properties cannot resolve and throw from
@@ -2758,6 +2796,7 @@ export class RK45Solver {
     }
     this.stiffConvectionPairSteps += this.lastStiffConvectionPairs;
     k[0] = k0;
+    const transports = [this.stageTransport];
 
     // k2 through k7
     for (let i = 1; i <= 6; i++) {
@@ -2828,6 +2867,7 @@ export class RK45Solver {
         };
       }
       k[i] = ki;
+      transports.push(this.stageTransport);
     }
 
     // Compute 5th order solution: y5 = y + dt * sum(B5[i] * k[i])
@@ -2846,6 +2886,7 @@ export class RK45Solver {
     // the tangent it stood 0.4 bar out and jumped each time the anchor was
     // renewed. The next attempt asks for this same solve and finds it cached.
     for (const node of newState.flowNodes.values()) {
+      node.outflowState = undefined;
       if (!node.otsg) continue;
       node.otsg.wallImplicit = undefined;
       node.otsg.partitionLin = undefined;
@@ -2890,7 +2931,17 @@ export class RK45Solver {
       }
       this.candidateFlowRates = merged;
     } else {
-      this.candidateFlowRates = solution5Rates.flowNodes;
+      this.candidateFlowRates = process.env.QEND ? k[6].flowNodes : solution5Rates.flowNodes;
+    }
+    if (process.env.SRC) {
+      const m = new Map<string, any>();
+      for (const [id, r] of this.candidateFlowRates) {
+        let source = 0;
+        if (process.env.SRC === 'end') source = (k[6].flowNodes.get(id)?.dEnergy ?? 0) - (transports[6].get(id)?.dEnergy ?? 0);
+        else for (let i = 0; i < 7; i++) source += B5[i] * ((k[i].flowNodes.get(id)?.dEnergy ?? 0) - (transports[i].get(id)?.dEnergy ?? 0));
+        m.set(id, { ...r, source });
+      }
+      this.candidateFlowRates = m;
     }
 
     // Sanity check final state before returning

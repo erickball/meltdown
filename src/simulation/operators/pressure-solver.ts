@@ -91,7 +91,8 @@ import {
   ALL_GAS_SPECIES,
   emptyGasComposition,
 } from '../gas-properties';
-import { nodeGasVolume } from '../mixture-properties';
+import { flushedState, turnover, type Leaving } from './flushed-node';
+import { nodeGasVolume, solveMixtureState } from '../mixture-properties';
 import {
   analyzeSpdPattern, factorizeSpdFromDense, solveSpdFactor,
   factorizeLuInto, solveLuFactor, createLuWorkspace,
@@ -1571,13 +1572,15 @@ export class PressureSolver {
     // pricing it again would double-count it (the same disease as pricing
     // the banked transport twice).
     if (useEnergy && lastEnergyRates && !corrector) {
-      const transport = new Float64Array(n);
+      const transport = new Float64Array(n), moved = new Float64Array(n);
       const addTransport = (
         flow: number, hDonor: number, donorIsFrom: boolean, iFrom: number, iTo: number, gas: FlowGas,
         [slopeFrom, slopeTo]: [number, number]
       ): void => {
         // Signed flow: positive = from->to. The donor side loses fluid at
         // the donor enthalpy; the receiving side gains at hArrive.
+        if (iFrom >= 0) moved[iFrom] -= flow * hDonor;
+        if (iTo >= 0) moved[iTo] += flow * hDonor;
         if (iFrom >= 0) {
           transport[iFrom] -= flow * ((donorIsFrom ? hDonor : hArrive(iFrom, hDonor, gas)) - slopeFrom);
         }
@@ -1589,7 +1592,8 @@ export class PressureSolver {
       for (const e of entries) addTransport(e.m0, e.hDonor, e.donorIsFrom, e.iFrom, e.iTo, e.gas, slopeOf(e.conn));
       for (let i = 0; i < n; i++) {
         const last = lastEnergyRates.get(nodeList[i].id);
-        q[i] = last !== undefined ? last.dEnergy - transport[i] : 0;
+        const src = (last as any)?.source;
+        q[i] = last === undefined ? 0 : (src !== undefined ? src + moved[i] : last.dEnergy) - transport[i];
       }
     }
 
@@ -1954,6 +1958,40 @@ export class PressureSolver {
         if (!flipped) break;
         dP = solveNetwork();
         this.donorRepickResolves++;
+      }
+    }
+
+    if (process.env.MID && useEnergy && !corrector) {
+      for (let pass = 0; pass < Number(process.env.MID); pass++) {
+        const dM = new Float64Array(n), dU = new Float64Array(n);
+        const put = (w: number, h: number, dif: boolean, a: number, b: number, g: FlowGas, sl: [number, number]) => {
+          if (a >= 0) { dM[a] -= w; dU[a] -= w * ((dif ? h : hArrive(a, h, g)) - sl[0]); }
+          if (b >= 0) { dM[b] += w; dU[b] += w * ((dif ? hArrive(b, h, g) : h) + sl[1]); }
+        };
+        for (const f of fixedFlows) put(f.flow, f.hDonor, f.donorIsFrom, f.iFrom, f.iTo, f.gas, slopeOf(f.conn));
+        for (const e of entries) put(flowOf(e), e.hDonor, e.donorIsFrom, e.iFrom, e.iTo, e.gas, slopeOf(e.conn));
+        const mid: Array<FlowNode | null> = nodeList.map((node, i) => {
+          if (node.otsg || (node.fluid.phase !== 'two-phase' && !process.env.MIDALL)) return null;
+          if (process.env.FLUSH) {
+            const ls: Leaving[] = []; let power = dU[i] + q[i];
+            for (const e of entries) {
+              const w = flowOf(e);
+              if (w === 0 || (w > 0 ? e.iFrom : e.iTo) !== i || (w > 0) !== e.donorIsFrom) continue;
+              ls.push({ conn: e.conn, fromEnd: w > 0, w: Math.abs(w) }); power += Math.abs(w) * e.hDonor;
+            }
+            if (turnover(node, ls.reduce((a, l) => a + l.w, 0), dt) > 1) return flushedState(node, dt, dM[i], power, ls);
+          }
+          const m = node.fluid.mass + 0.5 * dt * dM[i], U = node.fluid.internalEnergy + 0.5 * dt * (dU[i] + q[i]);
+          const w = solveMixtureState(m, U, node.volume, node.fluid.ncg, node.fluid.temperature);
+          return { ...node, fluid: { ...node.fluid, mass: m, internalEnergy: U, temperature: w.temperature, pressure: w.pressure, quality: w.quality, phase: w.phase, gasVolume: w.gasVolume, iceFraction: w.iceFraction } };
+        });
+        for (const e of entries) {
+          const w = flowOf(e), i = e.donorIsFrom ? e.iFrom : e.iTo;
+          const donor = i >= 0 ? mid[i] : null;
+          if (!donor || w === 0 || (w > 0) !== e.donorIsFrom) continue;
+          e.hDonor = this.blendedDonorEnthalpy(donor, drawAtEnd(donor, e.conn, w > 0, w));
+        }
+        dP = solveNetwork();
       }
     }
 
@@ -2345,6 +2383,7 @@ export class PressureSolver {
         this.lastPredictedDP.set(nodeList[i].id, dP[i]);
         this.lastComplianceUsed.set(nodeList[i].id, c[i]);
       }
+      if (process.env.DBG_LEDGER) { const moved: any[] = []; for (const f of [...fixedFlows.map(f => ({ ...f, w: f.flow })), ...entries.map(e => ({ ...e, w: flowOf(e) }))] as any[]) { const sl = slopeOf(f.conn); moved.push({ id: f.conn?.id, w: f.w, a: f.iFrom, b: f.iTo, ha: (f.donorIsFrom ? f.hDonor : hArrive(f.iFrom, f.hDonor, f.gas)) - sl[0], hb: (f.donorIsFrom ? hArrive(f.iTo, f.hDonor, f.gas) : f.hDonor) + sl[1] }); } (this as any).dbg = { beta, hNode, q, moved }; }
       this.lastClosure = lastMatrix
         ? { ids: nodeList.map(nd => nd.id), c: Float64Array.from(c), M: lastMatrix, dP: Float64Array.from(dP) }
         : null;
