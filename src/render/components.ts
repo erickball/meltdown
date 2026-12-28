@@ -56,6 +56,8 @@ import { bedApexAt, bedRadiusAt, bedSurfaceAt, drawnPebbleDiameter, pebbleBedSha
 import { componentWall, hxShellWall, buildingWalls, buildingSpecOf } from '../simulation/wall-sizing';
 import { renderElectricalComponent } from './electrical-components';
 import type { BreakAnchor } from './break-fx';
+import { isSlabFlow, type BrokenSlab } from './slab-break';
+import { drawTornSlab } from './slab-break-draw';
 import { describeControllerSignal, primaryControllerSignal } from '../simulation/operators/control-system';
 import { buildingRooms } from '../simulation/building-rooms';
 
@@ -756,7 +758,9 @@ export function renderComponent(
   connections?: Connection[],
   isSimulating: boolean = false,
   plantState?: PlantState,
-  worldToScreenFn?: WorldToScreenFn
+  worldToScreenFn?: WorldToScreenFn,
+  /** A building's floor slabs that have given way (slab-break.ts). */
+  broken: readonly BrokenSlab[] = []
 ): void {
   // Note: Context is already transformed to component position by caller
   // We no longer transform here to support isometric projection
@@ -800,7 +804,7 @@ export function renderComponent(
       renderSwitchyard(ctx, component as SwitchyardComponent, view, plantState, worldToScreenFn);
       break;
     case 'building':
-      renderBuilding(ctx, component as BuildingComponent, view, isSimulating, worldToScreenFn, isSelected);
+      renderBuilding(ctx, component as BuildingComponent, view, isSimulating, worldToScreenFn, isSelected, broken);
       break;
     case 'separator':
       renderSeparator(ctx, component, view, isSimulating);
@@ -5163,7 +5167,10 @@ export function renderFlowConnectionArrows(
   onArrow?: (plantConn: Connection, x: number, y: number, size: number) => void,
   // Where each break is on screen (break-fx's anchors for this frame). A
   // break's arrow sits on its crack, pointing the way the discharge goes.
-  breakAnchorFor?: (nodeId: string) => BreakAnchor | null
+  breakAnchorFor?: (nodeId: string) => BreakAnchor | null,
+  // The same for the hole a failed floor slab left, pointing up through it.
+  // Absent (a plan, which has no up) = no arrow for those
+  slabAnchorFor?: (flowId: string) => BreakAnchor | null
 ): void {
   for (const conn of simState.flowConnections) {
     const fromNode = simState.flowNodes.get(conn.fromNodeId);
@@ -5186,7 +5193,8 @@ export function renderFlowConnectionArrows(
       // arrow hangs off the crack break-fx drew, leaving the way the spray
       // leaves (and pointing back in when the break is drawing air in). No
       // anchor = the burst component is not drawn this frame.
-      const a = breakAnchorFor?.(conn.burstSourceNodeId ?? conn.fromNodeId) ?? null;
+      const a = (isSlabFlow(conn, simState) ? slabAnchorFor?.(conn.id)
+        : breakAnchorFor?.(conn.burstSourceNodeId ?? conn.fromNodeId)) ?? null;
       if (!a) continue;
       fromScreenPos = { x: a.x, y: a.y };
       toScreenPos = { x: a.x + Math.cos(a.angle) * 2 * a.span, y: a.y + Math.sin(a.angle) * 2 * a.span };
@@ -6354,7 +6362,8 @@ export function renderBuildingSlabs(
   x: number,
   w: number,
   yOf: (elevation: number) => number,
-  wallColor: { r: number; g: number; b: number }
+  wallColor: { r: number; g: number; b: number },
+  broken: readonly BrokenSlab[] = []
 ): void {
   const rooms = buildingRooms({
     elevation: building.elevation ?? 0,
@@ -6378,6 +6387,14 @@ export function renderBuildingSlabs(
     const ySlabTop = yOf(room.top + room.slabAbove.thickness);
     const ySlabBottom = yOf(room.top);
     if (ySlabBottom <= ySlabTop) continue;
+    // One that has given way is what is left of it, with a hole in the middle
+    const torn = broken.find(s => s.index === room.index);
+    if (torn) {
+      ctx.save();
+      drawTornSlab(ctx, torn, m => x + w * (m / torn.half.x + 1) / 2, yOf, wallColor);
+      ctx.restore();
+      continue;
+    }
     ctx.fillRect(x, ySlabTop, w, ySlabBottom - ySlabTop);
     ctx.strokeRect(x, ySlabTop, w, ySlabBottom - ySlabTop);
   }
@@ -6389,7 +6406,8 @@ function renderBuilding(
   view: ViewState,
   isSimulating: boolean = false,
   worldToScreenFn?: WorldToScreenFn,
-  isSelected: boolean = false
+  isSelected: boolean = false,
+  broken: readonly BrokenSlab[] = []
 ): void {
   // Get dimensions
   const faceWidth = building.shape === 'cylinder' ? (building.diameter || 40) : (building.width || 40);
@@ -6479,7 +6497,7 @@ function renderBuilding(
           : projectCircleToEllipse(worldToScreenFn, pos, r, elev).cy;
       renderBuildingInterior(ctx, building, isSimulating, innerX, innerW, cylinderYOf);
       // Still inside the shell clip, so a slab cannot spill past the curve
-      renderBuildingSlabs(ctx, building, innerX, innerW, cylinderYOf, wallColor);
+      renderBuildingSlabs(ctx, building, innerX, innerW, cylinderYOf, wallColor, broken);
       ctx.restore();
 
       // Shell outline and roof rim
@@ -6567,7 +6585,7 @@ function renderBuilding(
       renderBuildingInterior(ctx, building, isSimulating, innerX, innerW, faceYOf);
       // The slabs between them are structure, so they are drawn whether or not
       // the simulation is running and whether or not the rooms have fluids
-      renderBuildingSlabs(ctx, building, innerX, innerW, faceYOf, wallColor);
+      renderBuildingSlabs(ctx, building, innerX, innerW, faceYOf, wallColor, broken);
 
       // Highlight edges on back wall
       ctx.strokeStyle = wallHighlightStr;

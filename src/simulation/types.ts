@@ -2401,6 +2401,10 @@ export interface BurstState {
     /** m2 - the opening it leaves when it goes. */
     area: number;
     failed?: boolean;
+    /** How it went: when (s), whether it was pushed TOWARD the neighbour
+     *  (that side was the lower pressure) or in on this room, and the
+     *  differential across it (Pa). Read only by the views, which draw it. */
+    failure?: { time: number; towardNeighbour: boolean; differential: number };
   }>;
   isCreepRupture?: boolean;          // True if the failure was creep-driven
   // True once the vessel lower head has melted through (corium attack).

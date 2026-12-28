@@ -65,6 +65,7 @@ const TESTS: TestDef[] = [
   { file: 'scripts/test-xe100-feed-share.ts', fast: true },
   { file: 'scripts/test-building-rooms.ts', fast: true },
   { file: 'scripts/test-building-room-wiring.ts', fast: true },
+  { file: 'scripts/test-slab-break.ts', fast: true },
   { file: 'scripts/test-building-room-drawing.ts', fast: true },
   { file: 'scripts/test-building-wall-fill-align.ts', fast: true },
   { file: 'scripts/test-building-room-editing.ts', fast: true },

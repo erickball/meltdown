@@ -305,13 +305,17 @@ export interface SolidsPart extends PartBase {
  *  - blades: a ring of `count` flat blades standing out from `innerRadius` to
  *    `outerRadius` about the axis, `chord` wide, set at `stagger` radians to
  *    the axis; `base` is the ring's centre.
+ *  - block: a solid with six four-cornered faces that need not be square to
+ *    each other (a tongue of torn concrete): the corners of its lower face,
+ *    counter-clockwise seen from above, then those of its upper face over them.
  */
 export type Solid3D =
   | { kind: 'cylinder'; base: Vec3; axis: Vec3; length: number; radius: number; radiusEnd?: number; sides?: number }
   | { kind: 'ring'; center: Vec3; axis: Vec3; radius: number; tube: number; tubeEnd?: number }
   | { kind: 'box'; center: Vec3; size: Vec3 }
   | { kind: 'plate'; outline: Vec3[]; thickness: number }
-  | { kind: 'blades'; base: Vec3; axis: Vec3; innerRadius: number; outerRadius: number; chord: number; thickness: number; stagger: number; count: number };
+  | { kind: 'blades'; base: Vec3; axis: Vec3; innerRadius: number; outerRadius: number; chord: number; thickness: number; stagger: number; count: number }
+  | { kind: 'block'; lower: [Vec3, Vec3, Vec3, Vec3]; upper: [Vec3, Vec3, Vec3, Vec3] };
 
 export type Part3D = CylinderPart | BoxPart | TubePart | DuctPart | SurfacePart | SolidsPart;
 

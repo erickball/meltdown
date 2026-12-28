@@ -185,6 +185,7 @@ function sizeProblems(part: Part3D): string | null {
           : s.kind === 'box' ? s.size.x > 0 && s.size.y > 0 && s.size.z > 0
           : s.kind === 'ring' ? s.tube > 0 && s.radius > s.tube && Math.abs(Math.hypot(s.axis.x, s.axis.y, s.axis.z) - 1) < 1e-9
           : s.kind === 'plate' ? s.thickness > 0 && s.outline.length >= 3 && planArea(s.outline) > 0 && s.outline.every(q => q.z === s.outline[0].z)
+          : s.kind === 'block' ? [...s.lower, ...s.upper].every(q => Number.isFinite(q.x + q.y + q.z)) && s.lower.every((q, k) => s.upper[k].z > q.z)
           : s.innerRadius > 0 && s.outerRadius > s.innerRadius && s.chord > 0 && s.thickness > 0 && s.count >= 1;
         if (!ok) return `solid ${i} ${JSON.stringify(s)}`;
       }
@@ -257,6 +258,7 @@ function extremePoints(part: Part3D): Vec3[] {
         if (s.kind === 'box') return extremePoints({ ...own, ...s, shape: 'box' });
         if (s.kind === 'ring') return extremePoints({ ...own, shape: 'cylinder', base: s.center, axis: s.axis, length: s.tube, radius: s.radius + s.tube });
         if (s.kind === 'plate') return s.outline.flatMap(q => [q, { ...q, z: q.z + s.thickness }]);
+        if (s.kind === 'block') return [...s.lower, ...s.upper];
         return extremePoints({ ...own, shape: 'cylinder', base: s.base, axis: s.axis, length: 1e-3, radius: s.outerRadius });
       });
   }
