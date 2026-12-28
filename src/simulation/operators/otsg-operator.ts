@@ -1234,11 +1234,17 @@ export function evaluateOtsgSections(
       `moving-boundary boiler tube node.`);
   }
   const water = tubeWaterState(node);
-  // Warm start the pressure solve from the node's last PUBLISHED pressure
-  // (the partition's own, once OtsgPartitionConstraintOperator has run once)
-  // less the gas partial; the very first evaluation starts from the uniform
-  // read, which is all there is at t=0.
-  const PStart = Math.max(800, node.fluid.pressure - water.gasPressure);
+  // Warm start the pressure solve from the partition's own last PUBLISHED
+  // pressure. Not from node.fluid.pressure: inside a constraint pass the fluid
+  // operator has just overwritten that with the uniform read of the whole tube
+  // (75 bar on an Xe-100 bundle standing at 165), and the search then tried 18
+  // pressures where it needs 4 - and the flows below were classified against
+  // the saturation at 75 bar. The very first evaluation starts from the
+  // uniform read, which is all there is at t=0; so does an empty tube, which
+  // has no partition and answers with whatever it is given here.
+  const PStart = cfg.lastEval && node.fluid.mass > 0
+    ? cfg.lastEval.P
+    : Math.max(800, node.fluid.pressure - water.gasPressure);
   // A tube whose partition has never been published has nothing for its
   // nozzles to be read off - which section stands at each one is the
   // partition's answer, and classifying the flows needs it. That is the
