@@ -123,28 +123,36 @@ Ports: a vent on the rim (N), a drain at the bottom (S), and make-up nozzles
 on both sides. Connection elevations are heights above the pool FLOOR, as
 for any node.
 
-## Late in an unfed level 1: the froth meets hot rods
+## Late in an unfed level 1: fire, then melt
 
-Measured 2026-12-27 on level 1 with nobody at it. When the top section's
-cladding catches fire (~14,900 s) the froth lifts onto section 3 and part of the
-rack is cooled: 10 t boil off in about two minutes at up to 1.24 bar, three
-sections go back to boiling, and the top one drops from 1870 to 1070 K. It
-reheats and burns from 17,500 s.
+Measured 2026-12-28 on level 1 with nobody at it.
 
-- **Rates.** Sections over ~600 K lose 5-7 K/s in froth that is about 85%
-  steam, some 80 W/m2K, which is what reflood tests give for dispersed flow.
-- **Not the step size or the sections.** A 50 ms step cap gives the same
-  numbers from the same state, and 24 sections give the same event (1.22 bar).
-- **What lifts the froth is not right yet.** The hydrogen of the fire dilutes
-  the steam over the pool, the one-temperature node cools to stay saturated at
-  its steam's share of the pressure, and what that evaporates is counted as
-  bubbles. It really comes off the surface: bubbles need the whole pressure.
-  Taking it and the reaction's own steam out of `PhaseTraffic.boiling` was tried
-  and gives the right boiling rate (heat into the water / h_fg) up to the fire,
-  but the froth still reaches section 3 once the fire is burning, 100-250 s
-  later and at a higher peak (1.5-1.8 bar). Not merged. Whether a real pool
-  would do this at that point is open.
+- **~15,000 s, the top section's cladding burns** and goes from 1650 K to
+  melting (~2880 K) in about 150 s. The froth stays where the heat in the water
+  holds it, and the pool reaches 1.04 bar. (Until 2026-12-28 the fire lifted the
+  froth onto the hot sections, and part of the rack was quenched at 1.25 bar.)
+- **~15,340 s, a steam surge from the melt.** By then 5 t of molten fuel lies on
+  the floor under 0.9 m of water and gives it ~12 MW (~0.5 MW/m2). That steam
+  does come up through the water. The froth climbs onto hot sections, which
+  boil more, up to 1.8 bar; about 11 t of water goes and most of the rack
+  cools. The same with a 50 ms step cap. What sets it off is physical; how big
+  it gets depends on how fast a whole section (46 cm) can be wetted at once,
+  and is uncertain.
+- **~17,000 s, the pool is dry** and the rack heats up again.
 
+What raises no bubbles, and is left out of `PhaseTraffic.boiling`:
+
+- heat from rods standing out of the water (`dryRodHeat`);
+- heat that reactions leave in the gas over the water, and the steam they make
+  or use up (`dGasHeat`, `dGasSteam` in `FlowNodeRates`, set by the hydrogen,
+  cladding, graphite and pool-fire operators);
+- water cooling because gas dilutes the steam over it (`dilutionHeat` in
+  `phase-traffic.ts`): vapour leaves the surface against its own share of the
+  pressure, a bubble has to push back all of it.
+
+What is left matches the heat put into the water / h_fg through the whole fire.
+Not split off yet: steam condensing on cold walls over the water, which still
+counts against the boiling.
 ## Drawing
 
 - **2D (grid)**: a ground-layer component like a building — a square hole

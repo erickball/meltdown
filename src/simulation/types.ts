@@ -413,8 +413,9 @@ export interface PhaseTraffic {
     gas: number;                    // mol/s, non-condensible
   }>;
   /** Steam made in the node's water by heat and flashing, kg/s; negative when
-   *  it condenses. Not what the heat of rods standing out of the water makes
-   *  (see dryRodHeat in rising-gas.ts): that never passes through the water. */
+   *  it condenses. Not what comes off its surface: made by the heat of
+   *  rods standing out of it (dryRodHeat in rising-gas.ts) or of a fire over
+   *  it, or drawn off by gas diluting the steam (phase-traffic.ts). */
   boiling: number;
 }
 
