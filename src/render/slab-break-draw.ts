@@ -3,6 +3,7 @@
  * side for the 2.5D view, which cuts its buildings open, and from above for
  * the grid.
  */
+import { hotColor, parseColor } from './incandescence';
 import { dustNow, piecesNow, type BrokenSlab, type P3, type PieceNow } from './slab-break';
 
 type Rgb = { r: number; g: number; b: number };
@@ -98,6 +99,12 @@ export function drawTornSlab(ctx: CanvasRenderingContext2D, s: BrokenSlab, xOf: 
   dust(ctx, s, at, pxPerM);
 }
 
+/** A piece of a pool's cover, as hot as it is; `k` shades it when it is cold. */
+export function pieceColor(K: number, k: number): string {
+  const c = parseColor('#b4afa5');
+  return hotColor(`rgb(${Math.round(c.r * k)}, ${Math.round(c.g * k)}, ${Math.round(c.b * k)})`, K);
+}
+
 /** A lump of concrete seen from the side, corners knocked off. */
 function piece(ctx: CanvasRenderingContext2D, p: PieceNow, s: BrokenSlab, xOf: (m: number) => number, yOf: (e: number) => number, wall: Rgb): void {
   const hx = p.size.x / 2, hz = p.size.z / 2, c = Math.cos(p.angle), n = Math.sin(p.angle);
@@ -110,7 +117,8 @@ function piece(ctx: CanvasRenderingContext2D, p: PieceNow, s: BrokenSlab, xOf: (
   // Ends in the order that goes round: each corner's pair is turned to suit
   corners.sort((q, r) => Math.atan2(q[1], q[0]) - Math.atan2(r[1], r[0]));
   polygon(ctx, corners.map(([a, b]) => ({ x: xOf(p.x + a * hx * c - b * hz * n), y: yOf(p.z + a * hx * n + b * hz * c) })));
-  ctx.fillStyle = shade(wall, 0.72 + 0.22 * hash(seed + 9));
+  const k = 0.72 + 0.22 * hash(seed + 9);
+  ctx.fillStyle = s.coverK !== undefined ? pieceColor(s.coverK, k) : shade(wall, k);
   ctx.strokeStyle = shade(wall, 0.4);
   ctx.lineWidth = 1;
   ctx.fill();
@@ -189,10 +197,11 @@ export function labelTornSlabs(ctx: CanvasRenderingContext2D, slabs: readonly Br
   ctx.textBaseline = 'top';
   // The highest first, as they are seen from above
   slabs.filter(s => s.way !== 0).sort((p, q) => q.bottom - p.bottom).forEach((s, i) => {
-    const text = `Floor at ${s.bottom.toFixed(0)} m blown ${s.way > 0 ? 'UP' : 'DOWN'}`;
+    const text = s.coverK !== undefined ? `Cover ${s.way > 0 ? 'blown off' : 'fell in'}` : `Floor at ${s.bottom.toFixed(0)} m blown ${s.way > 0 ? 'UP' : 'DOWN'}`;
     if (ctx.measureText(text).width > 2.4 * s.half.x * pxPerM) return;
     const foot = at({ x: 0, y: -s.half.y });
-    const y = foot.y + 4 + i * font * 1.2;
+    // A pool's outline runs just outside its wall, dashed while it is broken: its words go under that
+    const y = foot.y + (s.coverK !== undefined ? 14 : 4) + i * font * 1.2;
     ctx.lineWidth = 3;
     ctx.strokeStyle = 'rgba(0, 0, 0, 0.8)';
     ctx.strokeText(text, foot.x, y);

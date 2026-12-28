@@ -43,8 +43,8 @@ import { TerrainModel, buildTerrainModel, terrainHeightAt, cellAt as terrainCell
 import { contourPolylines, ContourSet } from './terrain-contours';
 import { basinSurfaces } from './terrain-3d';
 import { drawRunoff, groundRunoff } from './runoff';
-import { brokenSlabs } from './slab-break';
-import { drawTornSlabPlan, labelTornSlabs } from './slab-break-draw';
+import { brokenSlabs, dustNow, piecesNow, type BrokenSlab } from './slab-break';
+import { drawTornSlabPlan, labelTornSlabs, pieceColor } from './slab-break-draw';
 import { drawBubbles } from './bubbles';
 import { renderFloodDebris } from './debris-fx';
 import { wireRuns, drawTwistedPair, TWIST_PITCH_M } from './wires';
@@ -1344,9 +1344,11 @@ export class GridView {
     }
     this.renderElevationLabels(ctx, labels);
     if (!f.constructionMode) for (const c of order) {
-      if (c.type !== 'building') continue;
+      if (c.type !== 'building' && c.type !== 'pool') continue;
       const { position } = c;
-      labelTornSlabs(ctx, brokenSlabs(c, f.simState), p => this.worldToScreen({ x: position.x + p.x, y: position.y + p.y }), this.cam.ppm);
+      // (A pool's goes outside its wall: the crack in it has its own label)
+      const out = c.type === 'pool' ? (c as PoolComponent).wallThickness || 1.5 : 0;
+      labelTornSlabs(ctx, brokenSlabs(c, f.simState), p => this.worldToScreen({ x: position.x + p.x, y: position.y + p.y - out }), this.cam.ppm);
     }
 
     this.renderBuildProgress(ctx, f);
@@ -1711,6 +1713,58 @@ export class GridView {
     return this.poolFrame(component as PoolComponent)?.P ?? null;
   }
 
+  /** A pool's cover that has fallen in: the torn strip left on the north wall, and the pieces on their way down or on the racks. */
+  private renderFallenCover(ctx: CanvasRenderingContext2D, s: BrokenSlab, P: (u: number, v: number, w: number) => Point, rackTop: number, Hz: number): void {
+    const fall = Math.max(s.bottom - s.floorBelow, 1e-6);
+    const at = (p: { x: number; y: number; z: number }) =>
+      P((p.x / s.half.x + 1) / 2, (1 - p.y / s.half.y) / 2, 1 - (s.bottom - p.z) / fall * (1 - rackTop));
+    const quad = (pts: Point[], fill: string) => {
+      ctx.beginPath();
+      pts.forEach((p, i) => i === 0 ? ctx.moveTo(p.x, p.y) : ctx.lineTo(p.x, p.y));
+      ctx.closePath();
+      ctx.fillStyle = fill;
+      ctx.fill();
+      ctx.strokeStyle = 'rgba(40, 40, 40, 0.8)';
+      ctx.lineWidth = 1;
+      ctx.stroke();
+    };
+    ctx.save();
+    ctx.lineJoin = 'round';
+    for (const { edges: [a, b], bars } of s.tongues) {
+      if ((a[0].y + b[0].y) / 2 < 0.9 * s.half.y) continue;   // the near walls are cut away
+      ctx.strokeStyle = '#6b3f2a';
+      ctx.lineWidth = Math.max(1, Hz * 0.006);
+      for (const line of bars) {
+        ctx.beginPath();
+        line.map(at).forEach((p, i) => i === 0 ? ctx.moveTo(p.x, p.y) : ctx.lineTo(p.x, p.y));
+        ctx.stroke();
+      }
+      for (const i of [0, 1]) quad([a[i], b[i], b[i + 1], a[i + 1]].map(at), i ? '#8d8a82' : '#a5a29a');
+    }
+    // Farthest and lowest first
+    const now = piecesNow(s).sort((p, q) => q.y - p.y || p.z - q.z);
+    now.forEach((p, k) => {
+      const c = Math.cos(p.about / 3), n = Math.sin(p.about / 3), hx = p.size.x / 2, hy = p.size.y / 2;
+      const top = [[-1, -0.7], [-0.6, -1], [0.8, -1], [1, -0.4], [0.9, 1], [-0.7, 0.9]].map(([a, b]) =>
+        ({ x: p.x + a * hx * c - b * hy * n, y: p.y + a * hx * n + b * hy * c, z: p.z + p.size.z / 2 }));
+      const shade = 0.75 + 0.2 * ((k * 0.618) % 1);
+      quad(top.map(q => at({ ...q, z: q.z - p.size.z })), pieceColor(s.coverK ?? 300, shade * 0.6));
+      quad(top.map(at), pieceColor(s.coverK ?? 300, shade));
+    });
+    for (const d of dustNow(s)) {
+      const c = at(d), rPx = d.r / fall * (1 - rackTop) * Hz;
+      if (!(rPx > 0)) continue;
+      const g = ctx.createRadialGradient(c.x, c.y, 0, c.x, c.y, rPx);
+      g.addColorStop(0, `rgba(206, 199, 186, ${d.alpha})`);
+      g.addColorStop(1, 'rgba(206, 199, 186, 0)');
+      ctx.fillStyle = g;
+      ctx.beginPath();
+      ctx.arc(c.x, c.y, rPx, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.restore();
+  }
+
   /**
    * A spent-fuel pool as a cut-away three-quarter view.
    *
@@ -1958,7 +2012,9 @@ export class GridView {
     // --- the cover -----------------------------------------------------------
     // Sawn off along the far walls, so that the pool can still be looked into:
     // the strip left on the north wall, its section and a rim of its underside
-    if ((pool.coverThickness ?? 0) > 0) {
+    const fallen = f.constructionMode ? undefined : brokenSlabs(pool, f.simState)[0];
+    if (fallen) this.renderFallenCover(ctx, fallen, P, r.rackTop / Math.max(r.depth, 1e-6), Hz);
+    else if ((pool.coverThickness ?? 0) > 0) {
       const thick = Math.max(2, pool.coverThickness! / Math.max(r.depth, 1e-6) * Hz), v = 0.16;
       const up = (p: Point): Point => ({ x: p.x, y: p.y - thick });
       const a = P(0, 0, 1), b = P(1, 0, 1), c = P(1, v, 1), d = P(0, v, 1);

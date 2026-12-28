@@ -44,6 +44,7 @@ import { poolReadout, poolStateLabel } from './render/pool-readout';
 import { designPressureAbsBar } from './render/components';
 import { pumpMotorElevation } from './types';
 import { nodeLiquidLevelFraction } from './simulation';
+import { poolCoverFallen } from './simulation/pool-structure';
 import { nodeGasVolume } from './simulation/mixture-properties';
 import type { PlantStock, PoolComponent } from './types';
 import { electricalDetailHtml, powerSupplyRows, wireElectricalButtons } from './electrical-panel';
@@ -1650,7 +1651,7 @@ export function updateComponentDetail(
       // same source the cut-away drawing on the grid uses; the picture and
       // the panel cannot drift apart.
       const pool = component as unknown as PoolComponent;
-      const r = poolReadout(pool, simState, true);
+      const r = poolReadout(pool, simState, true), coverIn = poolCoverFallen(simState, pool.id);
       const state = poolStateLabel(r.state);
       const K = (k: number | null) => k === null ? '--' : `${(k - 273.15).toFixed(0)} °C`;
 
@@ -1682,8 +1683,8 @@ export function updateComponentDetail(
       }
       if (pool.coverFaceK !== undefined) {
         html += `<div class="detail-row"><span class="detail-label" ` +
-          `title="Underside of the concrete slab over the pool.">` +
-          `Cover (underside):</span><span class="detail-value">${K(pool.coverFaceK)}</span></div>`;
+          `title="${coverIn ? 'The concrete slab that was over the pool lies in pieces on the racks. This is the side facing the fuel.' : 'Underside of the concrete slab over the pool. The steel holding it up is a little above it; when that is too hot the cover falls in.'}">` +
+          `${coverIn ? 'Fallen cover' : 'Cover (underside)'}:</span><span class="detail-value">${K(pool.coverFaceK)}</span></div>`;
       }
       html += `<div class="detail-row"><span class="detail-label" ` +
         `title="Decay heat of the stored assemblies. Constant in this model - the ` +

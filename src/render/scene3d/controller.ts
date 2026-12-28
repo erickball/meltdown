@@ -181,7 +181,7 @@ export class Scene3DController {
     if (!view) return;
     const t0 = performance.now();
     this.plant = plant;
-    const broken = [...plant.components.values()].flatMap(c => c.type === 'building' ? brokenSlabs(c, sim) : []);
+    const broken = [...plant.components.values()].flatMap(c => brokenSlabs(c, sim));
     const sig = `${sceneSignature(plant)}#${brokenSlabKey(broken)}`;
     if (sig !== this.signature || !this.model) {
       const model = buildScene3D(plant, broken);
@@ -217,7 +217,7 @@ export class Scene3DController {
     view.setSlabDebris(slabs);
     view.setPebbleSpill(pebbleSpill3D(sim, breaks));
     view.setRunoff(groundRunoff(plant, sim));
-    view.setFires(sim && this.places ? fires3D(plant, getCladdingOxidationPower(), this.places) : []);
+    view.setFires(sim && this.places ? fires3D(plant, getCladdingOxidationPower(), this.places, new Set(broken.map(s => s.buildingId))) : []);
     view.setMelts(sim ? melts3D(plant, sim, this.model) : []);
     // Rotors turn and specks change while the simulation's clock does (a slow run may go several frames between steps)
     if (sim && sim.time !== this.lastSimTime) { this.lastSimTime = sim.time; this.clockMoved = t0; }

@@ -1,5 +1,5 @@
 /**
- * A floor slab that has given way, as something to draw: the torn rim left
+ * A floor slab, or a pool's cover, that has given way, as something to draw: the torn rim left
  * round the hole, the pieces of what was in the hole, and the dust.
  *
  * ONE description for all three views, in metres in the building's own frame
@@ -19,10 +19,11 @@
  * no debris; the rim is left so that there is a hole to see, and the pieces
  * hit nothing but the building.
  */
-import type { BuildingComponent } from '../types';
+import type { BuildingComponent, PlantComponent, PoolComponent } from '../types';
 import type { SimulationState } from '../simulation';
 import { buildingRooms } from '../simulation/building-rooms';
 import { slabConnectionId } from '../simulation/operators/burst-operator';
+import { poolCoverId } from '../simulation/rack-sections';
 
 const G = 9.81;
 const CONCRETE_DENSITY = 2400;
@@ -90,6 +91,8 @@ export interface BrokenSlab {
   ceilingAbove: number;
   speed: number;
   seed: number;
+  /** A pool's cover, not a building's floor: its pieces' temperature (K), which glow when it is high enough. */
+  coverK?: number;
 }
 
 /** A slab with the plan position of its building's centre and the ground's height there. */
@@ -127,7 +130,7 @@ function wallPoints(round: boolean, hx: number, hy: number): Array<{ x: number; 
   });
 }
 
-type Shape = Omit<BrokenSlab, 'age'>;
+type Shape = Omit<BrokenSlab, 'age' | 'coverK'>;
 
 function shapeOf(o: { buildingId: string; index: number; flowId: string; round: boolean; hx: number; hy: number; bottom: number; top: number;
                       floorBelow: number; roomBelow: number; ceilingAbove: number; way: 1 | -1 | 0; differential: number; seed: number }): Shape {
@@ -221,9 +224,35 @@ function shapeOf(o: { buildingId: string; index: number; flowId: string; round: 
 /** What a break looks like does not change once it has happened; only its age does. */
 const shapes = new Map<string, { key: string; shape: Shape }>();
 
-/** The slabs of a building that have given way, lowest first. */
-export function brokenSlabs(b: BuildingComponent, sim: SimulationState | null): BrokenSlab[] {
-  if (!sim?.burstStates || !b.floors?.length) return [];
+/** A pool's cover once it has fallen in: its pieces come down on the racks. */
+function brokenCover(p: PoolComponent, sim: SimulationState): BrokenSlab[] {
+  const bs = sim.burstStates?.get(p.id), face = bs?.neighbourFaces?.find(f => f.poolCover);
+  if (!bs || !face?.failed || !face.failure) return [];
+  const side = p.side || 12, half = side / 2 - (p.wallThickness || 1.5), rim = (p.elevation ?? 0) + (p.depth || 12);
+  const rack = (p.elevation ?? 0) + (p.wallThickness || 1.5) + p.rackBottomElevation + p.rackHeight;
+  const o = { buildingId: p.id, index: 0, flowId: slabConnectionId(bs.nodeId, face.neighbourNodeId), round: false, hx: half, hy: half,
+    bottom: rim, top: rim + (p.coverThickness ?? 0), floorBelow: rack, roomBelow: rack, ceilingAbove: Infinity,
+    way: (face.failure.towardNeighbour ? 1 : -1) as 1 | -1, differential: face.failure.differential, seed: bs.breakSizeSeed };
+  // (All through: the pieces show every side)
+  const first = poolCoverId(p.id);
+  let heat = 0, mass = 0;
+  for (const n of sim.thermalNodes.values()) if (n.id === first || n.id.startsWith(`${first}-`)) { heat += n.mass * n.temperature; mass += n.mass; }
+  return [{ ...remembered(o), age: Math.max(0, sim.time - face.failure.time), ...(mass > 0 ? { coverK: heat / mass } : {}) }];
+}
+
+function remembered(o: Parameters<typeof shapeOf>[0]): Shape {
+  const key = Object.values(o).join(), id = `${o.buildingId}:${o.index}`;
+  let made = shapes.get(id);
+  if (made?.key !== key) shapes.set(id, made = { key, shape: shapeOf(o) });
+  return made!.shape;
+}
+
+/** The slabs of a building that have given way, lowest first; or a pool's cover. */
+export function brokenSlabs(c: PlantComponent, sim: SimulationState | null): BrokenSlab[] {
+  if (!sim?.burstStates) return [];
+  if (c.type === 'pool') return brokenCover(c as PoolComponent, sim);
+  const b = c as BuildingComponent;
+  if (c.type !== 'building' || !b.floors?.length) return [];
   let rooms: ReturnType<typeof buildingRooms> | null = null;
   const out: BrokenSlab[] = [];
   const gone = (nodeId: string) => !!sim.burstStates!.get(nodeId)?.neighbourFaces?.some(f => f.failed);
@@ -248,11 +277,7 @@ export function brokenSlabs(b: BuildingComponent, sim: SimulationState | null): 
       const o = { buildingId: b.id, index: below.index, flowId: slabConnectionId(bs.nodeId, face.neighbourNodeId), round, hx, hy, bottom: below.top, top: below.top + below.slabAbove.thickness,
         floorBelow: rooms[lands].bottom, roomBelow: below.bottom, ceilingAbove: above.top, way: f ? (f.towardNeighbour ? 1 : -1) as 1 | -1 : 0 as const,
         differential: f?.differential ?? 0, seed: bs.breakSizeSeed };
-      const key = Object.values(o).join();
-      const id = `${b.id}:${below.index}`;
-      let made = shapes.get(id);
-      if (made?.key !== key) shapes.set(id, made = { key, shape: shapeOf(o) });
-      out.push({ ...made!.shape, age: f ? Math.max(0, sim.time - f.time) : Infinity });
+      out.push({ ...remembered(o), age: f ? Math.max(0, sim.time - f.time) : Infinity });
     }
   }
   return out.sort((p, q) => p.index - q.index);

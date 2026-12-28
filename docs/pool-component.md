@@ -55,6 +55,17 @@ together by `createFlowNodeFromComponent` / the pool block in
   against the boiling. The ground behind the walls takes no heat; the cover gives
   its own to the air over it.
 
+- **The cover can fall in** (`poolCoverFace`, `dropPoolCover`). It is a floor
+  slab to the burst check (`BurstState.neighbourFaces`), lying on the rim and
+  carrying its own weight on the steel near its underside. The steel is taken
+  at 1% of the volume, a tenth of the thickness in, and weakens with its own
+  temperature, not the pool's. Level 1's cover carries 14 times its weight cold.
+  It goes when its steel is near 870 C, or after half an hour at about 820 C by
+  creep. The pool is then open over its whole area, and gas and air trade through
+  the hole by Epstein's law for a hole in a ceiling. The pieces lie on the rack
+  with the heat they had, hiding 63% of it (1 - 1/e, as pieces scattered at random
+  would). The rack heats them, and they and the walls radiate to the sky.
+
 Rack geometry comes from the assembly count and the rod design
 (`poolRackGeometry`), so the wetted surface, the metal mass and the passage
 the water rises through all follow from what the user built.
@@ -193,6 +204,9 @@ Heat between the gas and the concrete over the water is left out in the same way
   drawn where the model puts them, under its cover.
 - **3D**: the walls and the cover open with the cutaway. What faces the fuel is
   a coat on the concrete (`BoxPart.skin`) coloured by its temperature.
+- **A cover that has fallen in** is drawn by the code for buildings' floor slabs
+  (`slab-break.ts`): the torn rim with its bars, the dust, and the pieces on the
+  rack, as hot as they are.
 - In every view the walls over the fuel and the underside of the cover glow when
   they are hot enough to.
 
@@ -208,6 +222,9 @@ Heat between the gas and the concrete over the water is left out in the same way
   from the fuel to the rim.
 - **Hot concrete stays where it is.** At 1500 K it takes up its heat of
   decomposition and melting. It gives off no gas and drips no slag on the fuel.
+- **A fallen cover breaks nothing.** The pieces do no damage to the racks, do not
+  slow the draught through them, and stay at the height of the top of the rack
+  when the fuel under them has melted away. The whole slab goes at once.
 - **Gas goes one way.** Room gas does not mix down into the top of a rack that
   steam is rising through, the draught's return path beside the rack has no
   resistance of its own, and the steam and oxygen each section reacts with is

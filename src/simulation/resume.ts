@@ -53,6 +53,7 @@ import { hxBundleCount, hxTubeNodeId } from './hx-bundles';
 import { assignFlowConnectionIds } from './connection-ids';
 import { createSimulationFromPlant } from './factory';
 import { meanTemperature, rackSections } from './rack-sections';
+import { dropPoolCover } from './pool-structure';
 import { carryElectricalState, writeElectricalToPlant } from './electrical';
 
 // ============================================================================
@@ -726,6 +727,7 @@ export function transplantSimulationState(
       if (!fresh.burstStates.has(burstId)) continue;
       if (dirty.has(burstId) || isDirtyOwner(burstId)) continue;
       fresh.burstStates.set(burstId, savedBurst);
+      if (savedBurst.neighbourFaces?.some(f => f.poolCover && f.failed)) dropPoolCover(fresh, savedBurst.componentId);
     }
   }
 

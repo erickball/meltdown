@@ -6,6 +6,7 @@
  * Only view3d.ts imports this (it pulls in three.js).
  */
 import * as THREE from 'three';
+import { hotColor, incandescentIntensity } from '../incandescence';
 import { brokenSlabKey, dustNow, piecesNow, type PlacedSlab } from '../slab-break';
 
 /** Whether a plan point is in the part of a building, given its centre, that the cutaway leaves out. */
@@ -44,6 +45,12 @@ class Debris {
 
   /** True when any piece may have moved, or gone into the cutaway or come out of it. */
   update({ slab, x, y, ground }: PlacedSlab, isCut: IsCut): boolean {
+    if (slab.coverK !== undefined) {
+      // Pieces of a pool's cover, as hot as it was and has become
+      const mat = this.pieces.material as THREE.MeshStandardMaterial;
+      mat.emissive.set(hotColor('#8f8d86', slab.coverK));
+      mat.emissiveIntensity = incandescentIntensity(slab.coverK);
+    }
     const puffs = dustNow(slab).slice(0, MOST_PUFFS);
     const M = new THREE.Matrix4(), turn = new THREE.Quaternion(), at = new THREE.Vector3(), size = new THREE.Vector3();
     this.dust.visible = puffs.length > 0;

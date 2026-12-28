@@ -759,7 +759,7 @@ export function renderComponent(
   isSimulating: boolean = false,
   plantState?: PlantState,
   worldToScreenFn?: WorldToScreenFn,
-  /** A building's floor slabs that have given way (slab-break.ts). */
+  /** A building's floor slabs, or a pool's cover, that have given way (slab-break.ts). */
   broken: readonly BrokenSlab[] = []
 ): void {
   // Note: Context is already transformed to component position by caller
@@ -813,7 +813,7 @@ export function renderComponent(
       renderCrossVessel(ctx, component as CrossVesselComponent, view, isSimulating, worldToScreenFn);
       break;
     case 'pool':
-      renderPool(ctx, component as PoolComponent, view, isSimulating);
+      renderPool(ctx, component as PoolComponent, view, isSimulating, broken[0]);
       break;
     case 'warehouse':
       renderWarehouse(ctx, component as WarehouseComponent, view);
@@ -1071,7 +1071,7 @@ export function assemblyWidth(left: number, k: number): number {
 }
 
 function renderPool(
-  ctx: CanvasRenderingContext2D, pool: PoolComponent, view: ViewState, isSimulating: boolean
+  ctx: CanvasRenderingContext2D, pool: PoolComponent, view: ViewState, isSimulating: boolean, fallen?: BrokenSlab
 ): void {
   const w = (pool.side || 12) * view.zoom;
   const h = (pool.depth || 12) * view.zoom;
@@ -1172,17 +1172,21 @@ function renderPool(
   if (isSimulating) {
     faceGlow(pool.wallFaceK, innerX, innerY, innerX + deep, innerY);
     faceGlow(pool.wallFaceK, innerX + innerW, innerY, innerX + innerW - deep, innerY);
-    faceGlow(pool.coverFaceK, innerX, innerY, innerX, innerY + deep);
+    if (!fallen) faceGlow(pool.coverFaceK, innerX, innerY, innerX, innerY + deep);
   }
 
   // The cover, a slab across the rim
   const coverPx = (pool.coverThickness ?? 0) * view.zoom;
   if (coverPx > 0) {
-    ctx.fillStyle = '#97968f';
-    ctx.fillRect(-w / 2, -h / 2 - coverPx, w, coverPx);
-    ctx.strokeStyle = '#5c5c58';
-    ctx.lineWidth = 1;
-    ctx.strokeRect(-w / 2, -h / 2 - coverPx, w, coverPx);
+    // (Fallen in, what is left of it lies on the walls)
+    for (const [x, across] of fallen ? [[-w / 2, wallPx], [w / 2 - wallPx, wallPx]] : [[-w / 2, w]]) {
+      ctx.fillStyle = '#97968f';
+      ctx.fillRect(x, -h / 2 - coverPx, across, coverPx);
+      ctx.strokeStyle = '#5c5c58';
+      ctx.lineWidth = 1;
+      ctx.strokeRect(x, -h / 2 - coverPx, across, coverPx);
+    }
+    if (fallen) drawTornSlab(ctx, fallen, m => m * view.zoom, z => -h / 2 - (z - fallen.bottom) * view.zoom, { r: 151, g: 150, b: 143 });
   }
 
   // Liner + rim

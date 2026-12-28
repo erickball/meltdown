@@ -11,8 +11,12 @@
  *
  * Concrete that reaches 1500 K takes up its heat of decomposition and melting
  * and stays where it is. Its gases, and slag dripping on the fuel, are left out.
+ *
+ * The cover holds itself up by the steel near its underside, and falls in when
+ * that is too hot to (poolCoverFace, dropPoolCover).
  */
-import type { PoolEnclosure, SimulationState, ThermalNode } from './types';
+import type { BurstState, PoolEnclosure, SimulationState, ThermalNode } from './types';
+import { buildingWallDensity, floorSlabStrength } from './wall-sizing';
 import { SOLID_DENSITY, solidNodeProperties, wallSegmentThicknesses } from './solid-properties';
 import { poolCoverId, poolWallId } from './rack-sections';
 import { CONCRETE_ABLATION_T, CONCRETE_DECOMPOSITION_ENTHALPY } from './operators/mcci';
@@ -20,6 +24,12 @@ import { solidHeatContent } from './operators/rate-operators';
 
 /** Bare concrete, sooty or wet. */
 const CONCRETE_EMISSIVITY = 0.9;
+
+/** Steel in the cover, by volume: a quarter of a percent each way near each face, a light slab's. */
+const COVER_STEEL = 0.01;
+
+/** Pieces with the slab's whole area, thrown down anyhow, hide this much of what they land on. */
+const RUBBLE_HIDES = 1 - Math.exp(-1);
 
 export interface PoolStructureSpec {
   poolId: string;
@@ -124,4 +134,81 @@ export function addPoolStructure(state: SimulationState, s: PoolStructureSpec): 
   }
   console.log(`[Factory] Pool ${s.poolId}: ${height.toFixed(2)} m of wall over the fuel` +
     (covered ? ` under a ${(s.coverThickness * 1000).toFixed(0)} mm concrete cover` : ', open to the sky'));
+}
+
+/**
+ * The cover as a slab that can give way (BurstState.neighbourFaces): what it
+ * carries besides its own weight, and where the steel is that it hangs on. It
+ * lies on the rim, so it bends down in the middle and the steel near its
+ * underside does the work - at the depth the slab formulas put it, a tenth of
+ * the thickness in.
+ */
+export function poolCoverFace(state: SimulationState, poolId: string, side: number, thickness: number, label: string): NonNullable<BurstState['neighbourFaces']>[number] {
+  const first = poolCoverId(poolId), layers: ThermalNode[] = [];
+  for (let id = first; state.thermalNodes.has(id); id = `${first}-${layers.length + 1}`) layers.push(state.thermalNodes.get(id)!);
+  const outer = state.convectionConnections.find(c => c.id === `convection-${first}-outer`);
+  if (!outer || layers.length === 0) throw new Error(`[Factory] Pool '${poolId}' has a ${thickness} m cover with no temperatures of its own.`);
+  // (Nothing pulls at its edges: height 0)
+  const { pressure } = floorSlabStrength(
+    { shape: 'rectangle', width: side, length: side, height: 0, steelFraction: COVER_STEEL, steelForm: 'rebar', label },
+    { wall: thickness, roof: thickness, wallArea: 0, roofArea: side * side, steelVolume: 0, concreteVolume: 0 }, thickness, 1);
+  const ownWeight = buildingWallDensity(COVER_STEEL) * 9.81 * thickness;
+  if (ownWeight > pressure) {
+    console.warn(`[Factory] ${label}: its cover CANNOT HOLD ITSELF UP over ${side} m and will fall in as soon as the ` +
+      `simulation runs. Make it thicker, or the pool narrower.`);
+  }
+  const depth = 0.1 * thickness;
+  const middles = layers.map((_, i) => layers.slice(0, i).reduce((z, n) => z + n.characteristicLength, 0) + layers[i].characteristicLength / 2);
+  const next = middles.findIndex(z => z > depth), b = next < 0 ? layers.length - 1 : next, a = Math.max(0, b - 1);
+  // (Nearer the face than the middle of the first layer, it is as hot as that layer)
+  const share = b === a || next < 0 ? 1 : (depth - middles[a]) / (middles[b] - middles[a]);
+  return {
+    name: 'cover', neighbourNodeId: outer.flowNodeId, threshold: pressure, ownWeight, area: side * side,
+    bars: { layers: [layers[a].id, layers[b].id], share, depth }, poolCover: true,
+  };
+}
+
+/**
+ * The cover has given way: the pool is open to what it stands in, and the
+ * pieces lie on the rack with the heat they had. They stay there, whatever
+ * becomes of the fuel under them. Does nothing the second time.
+ */
+export function dropPoolCover(state: SimulationState, poolId: string): void {
+  const wall = poolWallId(poolId), cover = poolCoverId(poolId);
+  const outer = state.convectionConnections.find(c => c.id === `convection-${cover}-outer`);
+  if (!outer) return;
+  const outside = outer.flowNodeId, top = outer.thermalNodeId;
+  const was = state.convectionConnections.find(c => c.id === `convection-${cover}`)!;
+  const { from: _from, to: _to, coverEmissivity: _cover, ...space } = was.enclosure!;
+  const box: Omit<PoolEnclosure, 'from' | 'to'> = { ...space, rubble: RUBBLE_HIDES };
+  const rackId = box.rackNodeId;
+
+  // (New objects throughout: other copies of the state share these)
+  state.convectionConnections = state.convectionConnections
+    .filter(c => c !== outer)
+    .map(c => c === was
+      ? { ...c, thermalNodeId: top, surfaceArea: 2 * was.surfaceArea, tubeBottomElevation: box.rackTop, tubeHeight: state.thermalNodes.get(top)!.characteristicLength,
+          enclosure: { ...box, from: 'rubble' as const, to: 'water' as const } }
+      : c.enclosure?.poolId === poolId ? { ...c, enclosure: { ...box, from: c.enclosure.from, to: c.enclosure.to } } : c);
+  for (const [from, id] of [['rack', rackId], ['wall', wall], ['rubble', top]] as const) {
+    state.convectionConnections.push({
+      id: `radiation-${poolId}-${from}-sky`, thermalNodeId: id, flowNodeId: outside, surfaceArea: 0,
+      enclosure: { ...box, from, to: 'cover' },
+    });
+  }
+  state.thermalConnections = state.thermalConnections
+    .filter(c => !(c.enclosure?.poolId === poolId && (c.enclosure.from === 'cover' || c.enclosure.to === 'cover')))
+    .map(c => c.enclosure?.poolId === poolId ? { ...c, enclosure: { ...box, from: c.enclosure.from, to: c.enclosure.to } } : c);
+  state.thermalConnections.push({
+    id: `radiation-${poolId}-racks-rubble`, fromNodeId: rackId, toNodeId: cover, conductance: 0,
+    enclosure: { ...box, from: 'rack', to: 'rubble' },
+  }, {
+    id: `radiation-${wall}-rubble`, fromNodeId: wall, toNodeId: top, conductance: 0,
+    enclosure: { ...box, from: 'wall', to: 'rubble' },
+  });
+}
+
+/** Whether a pool's cover has fallen in. */
+export function poolCoverFallen(state: Pick<SimulationState, 'burstStates'>, poolId: string): boolean {
+  return !!state.burstStates?.get(poolId)?.neighbourFaces?.some(f => f.poolCover && f.failed);
 }

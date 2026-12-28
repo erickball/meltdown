@@ -18,6 +18,10 @@
  * level. The surfaces' radiosities are eliminated from the network
  * (star-mesh), which leaves an area for every pair: Q = sigma X (Ta^4 - Tb^4).
  *
+ * A COVER THAT HAS FALLEN IN lies in pieces on the rack. They hide `rubble` of
+ * it: that share of the passages heats their undersides, and their tops face
+ * the space in its place.
+ *
  * Left out: steam in the space absorbing some of it, the vent's opening, and
  * what the sides of the rack give the walls beside it.
  */
@@ -60,18 +64,29 @@ export function enclosureArea(state: SimulationState, e: PoolEnclosure): number 
   const grey = (area: number, emissivity: number): number => area * emissivity / (1 - emissivity);
 
   // Conductances: the bodies, then the radiosities at the bottom, wall and cover
-  const at: Record<Body, number> = { rack: 0, water: 1, wall: 2, cover: 3 };
-  const n = 7, G = Array.from({ length: n }, () => new Array<number>(n).fill(0));
+  const at: Record<Body, number> = { rack: 0, water: 1, wall: 2, cover: 3, rubble: 7 };
+  const n = 9, G = Array.from({ length: n }, () => new Array<number>(n).fill(0));
   const join = (a: number, b: number, g: number): void => { G[a][b] += g; G[b][a] += g; };
-  if (open > 0 && rods > 0) join(0, 4, open / (e.reach / (4 / 3 * e.hydraulicDiameter * e.channelArea) + 1 / rods));
+  // (7 and 8: the pieces, and the radiosity over them)
+  const hidden = open * (e.rubble ?? 0);
+  if (open > 0 && rods > 0) {
+    const mouth = 1 / (e.reach / (4 / 3 * e.hydraulicDiameter * e.channelArea) + 1 / rods);
+    join(0, 4, (open - hidden) * mouth);
+    if (hidden > 0) join(0, 7, 1 / (1 / (hidden * mouth) + 1 / grey(hidden * plan, e.wallEmissivity)));
+  }
   if (open < 1) join(1, 4, (1 - open) * grey(plan, WATER_EMISSIVITY));
   if (height > 0) join(2, 5, grey(4 * e.side * height, e.wallEmissivity));
   const cover = e.coverEmissivity === undefined ? 3 : 6;   // (the sky has no surface of its own)
   if (cover === 6) join(3, 6, grey(plan, e.coverEmissivity!));
-  join(4, cover, across);
-  join(4, 5, plan - across);
+  join(4, cover, (1 - hidden) * across);
+  join(4, 5, (1 - hidden) * (plan - across));
+  if (hidden > 0) {
+    join(7, 8, grey(hidden * plan, e.wallEmissivity));
+    join(8, cover, hidden * across);
+    join(8, 5, hidden * (plan - across));
+  }
   join(cover, 5, plan - across);
-  for (const k of [4, 5, 6]) {
+  for (const k of [4, 5, 6, 8]) {
     const all = G[k].reduce((s, g) => s + g, 0);
     if (!(all > 0)) continue;
     for (let i = 0; i < n; i++) {

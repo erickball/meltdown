@@ -10,6 +10,11 @@ import { buildSimFromPlantJson, run, test, assert, report } from './lib/sim-harn
 import { poolCoverId, poolWallId, rackSections, RACK_SECTIONS } from '../src/simulation/rack-sections';
 import { enclosureArea, facingSquares } from '../src/simulation/operators/pool-enclosure';
 import { conductionConductance, convectionPairHeat, makeConvectionNodeProps } from '../src/simulation/operators/rate-operators';
+import { BurstCheckOperator } from '../src/simulation/operators/burst-operator';
+import { dropPoolCover, poolCoverFallen } from '../src/simulation/pool-structure';
+import { captureResumeSnapshot, transplantSimulationState } from '../src/simulation/resume';
+import { createSimulationFromPlant } from '../src/simulation';
+import type { PlantState } from '../src/types';
 import type { PoolEnclosure, SimulationState } from '../src/simulation/types';
 
 const LEVEL = 'src/game-mode/levels/spent-fuel-pool.json';
@@ -121,6 +126,85 @@ test('Hot concrete is not taken for the metal that holds the pool\'s pressure', 
   run(sim, 5, 0.5);
   const b = sim.state.burstStates!.get('pool')!, gas = sim.state.flowNodes.get('pool')!.fluid.temperature;
   assert(b.wallTemperature! < gas + 5 && (b.hotStrengthFactor ?? 1) === 1, `holds pressure as metal at ${b.wallTemperature} K, strength ${b.hotStrengthFactor}`);
+});
+
+// --- the cover falling in ---------------------------------------------------
+const op = new BurstCheckOperator();
+const cover = (s: SimulationState) => s.burstStates!.get('pool')!.neighbourFaces![0];
+const heatCover = (s: SimulationState, K: number): void => {
+  for (const n of s.thermalNodes.values()) if (n.id.startsWith(poolCoverId('pool'))) n.temperature = K;
+};
+/** One check of the cover at `K` throughout, `dt` s long. */
+const checkedAt = (s: SimulationState, K: number, dt = 0.1): SimulationState => {
+  heatCover(s, K);
+  return op.applyConstraints(s, dt);
+};
+
+test('The cover holds itself up cold and hot, until its steel is too hot', () => {
+  const s = pool(0.94).state, f = cover(s);
+  console.log(`      weighs ${(f.ownWeight / 1e3).toFixed(1)} kPa, carries ${(f.threshold / 1e3).toFixed(0)} kPa cold, steel ${(f.bars!.depth * 1000).toFixed(0)} mm in`);
+  assert(f.threshold > 5 * f.ownWeight && f.neighbourNodeId === 'atmosphere', JSON.stringify(f));
+  assert(!cover(checkedAt(s, 300)).failed && !cover(checkedAt(s, 1000)).failed, 'it should hold at 300 K and 1000 K');
+  const gone = checkedAt(s, 1250);
+  assert(cover(gone).failed === true && cover(gone).failure?.towardNeighbour === false, 'at 1250 K it should fall, and down');
+  assert(!cover(s).failed, 'the state it was tried on keeps its cover');
+  assert(gone.pendingEvents!.some(e => /COVER FELL IN/.test(e.message)), 'and it is said');
+});
+
+test('Its steel is judged where it is, not at the face', () => {
+  const s = pool(0.94).state;
+  heatCover(s, 700);
+  s.thermalNodes.get(poolCoverId('pool'))!.temperature = 1500;
+  assert(!cover(op.applyConstraints(s, 0.1)).failed, 'a skin at 1500 K over steel at 700 K should not bring it down');
+});
+
+test('Steel that can carry it for a while stretches until it parts', () => {
+  let s = pool(0.94).state, t = 0;
+  while (!cover(s).failed && t < 20 * 3600) { s = checkedAt(s, 1090, 60); s.time += 60; t += 60; }
+  console.log(`      at ${1090 - 273} C it holds for ${(t / 60).toFixed(0)} min`);
+  assert(t > 600 && t < 3 * 3600, `${t} s`);
+});
+
+test('Fallen in, it opens the pool and lies on the rack with its heat', () => {
+  const s = pool(0.94).state;
+  heatTop(s, 2300);
+  const mass = (q: SimulationState) => Array.from(q.thermalNodes.values()).filter(n => n.id.startsWith('pool-cover')).reduce((m, n) => m + n.mass, 0);
+  const before = link(s, 'radiation-pool-racks-wall') + link(s, 'radiation-pool-racks-cover');
+  const gone = checkedAt(s, 1250), cache = makeConvectionNodeProps(gone);
+  const conn = gone.flowConnections.find(c => c.id === 'slab-pool-atmosphere')!;
+  assert(!!conn && conn.flowArea === 25, 'a hole the size of the pool');
+  assert(mass(gone) === mass(s), 'none of it is lost');
+  assert(!gone.convectionConnections.some(c => c.id === 'convection-pool-cover-outer'), 'nothing is left up there to warm the air');
+  const e = gone.thermalConnections.find(c => c.id === 'radiation-pool-racks-rubble')!.enclosure!;
+  const x = (from: PoolEnclosure['from'], to: PoolEnclosure['to']) => enclosureArea(gone, { ...e, from, to });
+  for (const [a, b] of [['rack', 'rubble'], ['rack', 'wall'], ['rack', 'cover'], ['rubble', 'wall'], ['rubble', 'cover'], ['wall', 'cover']] as const) {
+    assert(x(a, b) > 0 && Math.abs(x(a, b) - x(b, a)) < 1e-9, `${a}-${b}: ${x(a, b)} and ${x(b, a)} m2`);
+  }
+  const sky = ['rack', 'wall', 'rubble'].map(b => convectionPairHeat(gone, gone.convectionConnections.find(c => c.id === `radiation-pool-${b}-sky`)!, cache));
+  const total = link(gone, 'radiation-pool-racks-rubble') + link(gone, 'radiation-pool-racks-wall') + sky[0];
+  console.log(`      off the rack ${(before / 1e6).toFixed(1)} MW before, ${(total / 1e6).toFixed(1)} after; to the sky ${sky.map(q => (q / 1e6).toFixed(2)).join(' ')} MW from rack, walls, pieces`);
+  assert(sky.every(q => q > 0) && total > 0.5 * before && total < 1.2 * before, 'the rack still gives off about what it did');
+  const again = JSON.stringify(gone.convectionConnections);
+  dropPoolCover(gone, 'pool');
+  assert(JSON.stringify(gone.convectionConnections) === again, 'it falls only once');
+});
+
+test('Air and hot gas trade through the hole as Epstein measured', () => {
+  const conn = checkedAt(pool(0.94).state, 1250).flowConnections.find(c => c.id === 'slab-pool-atmosphere')!;
+  const D = Math.sqrt(4 * 25 / Math.PI), law = conn.breakDischargeCoeff! / 3 * 25 * Math.sqrt(conn.fromOpeningHeight!);
+  assert(Math.abs(law / (0.055 * D ** 2.5) - 1) < 1e-9, `${law} against ${0.055 * D ** 2.5}`);
+});
+
+test('A cover that has fallen in stays down when the plant is built on', () => {
+  const p = JSON.parse(fs.readFileSync(LEVEL, 'utf8'));
+  delete p.scenario;
+  const plant = { ...p, components: new Map(p.components) } as PlantState;
+  const live = checkedAt(createSimulationFromPlant(plant), 1250);
+  const snap = captureResumeSnapshot(live, plant);
+  const fresh = createSimulationFromPlant(plant);
+  transplantSimulationState(fresh, snap, plant);
+  const ids = (s: SimulationState) => [...s.convectionConnections, ...s.thermalConnections, ...s.flowConnections].map(c => c.id).sort().join();
+  assert(poolCoverFallen(fresh, 'pool') && ids(fresh) === ids(live), 'the rebuilt pool should be open, its links those of the live one');
 });
 
 report('pool enclosure');

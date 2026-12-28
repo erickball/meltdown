@@ -982,8 +982,8 @@ export interface ThermalConnection {
  * other, and the shape of that space (operators/pool-enclosure.ts).
  */
 export interface PoolEnclosure {
-  from: 'rack' | 'water' | 'wall' | 'cover';
-  to: 'rack' | 'water' | 'wall' | 'cover';
+  from: 'rack' | 'water' | 'wall' | 'cover' | 'rubble';
+  to: 'rack' | 'water' | 'wall' | 'cover' | 'rubble';
   poolId: string;
   side: number;                     // m - square in plan
   depth: number;                    // m - floor to cover
@@ -997,6 +997,8 @@ export interface PoolEnclosure {
   wallEmissivity: number;
   /** Absent: no cover, and the sky in its place. */
   coverEmissivity?: number;
+  /** Share of the rack that the pieces of a cover that fell in hide. */
+  rubble?: number;
 }
 
 export interface ConvectionConnection {
@@ -2443,6 +2445,16 @@ export interface BurstState {
     ownWeight: number;
     /** m2 - the opening it leaves when it goes. */
     area: number;
+    /** Where the steel that carries it is, if the slab has temperatures of its
+     *  own: between the middles of two of its layers, `share` of the way from
+     *  the first, `depth` m from the face on this room's side. Otherwise it
+     *  weakens with the room's walls. */
+    bars?: { layers: [string, string]; share: number; depth: number };
+    /** It is a pool's cover: it falls on the rack and lets the fuel see out (dropPoolCover). */
+    poolCover?: true;
+    /** Share used up of how long that steel holds this load as hot as it has
+     *  been (Larson-Miller): it goes at 1. Only counted with `bars`. */
+    creepDamage?: number;
     failed?: boolean;
     /** How it went: when (s), whether it was pushed TOWARD the neighbour
      *  or in on this room, by the gas and its own weight together, and the

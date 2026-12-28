@@ -391,15 +391,18 @@ function addBuilding(ctx: Ctx, b: BuildingComponent, G: number, broken: readonly
 }
 
 /** What is left in place of a slab that has given way. */
-function addTornSlab(ctx: Ctx, b: BuildingComponent, G: number, s: BrokenSlab, plan: ReturnType<typeof buildingEnvelope>, t: number, roomBelow: string): void {
+function addTornSlab(ctx: Ctx, b: { id: string; position: { x: number; y: number } }, G: number, s: BrokenSlab,
+                     plan: ReturnType<typeof buildingEnvelope>, t: number, roomBelow?: string): void {
   const id = b.id, { x, y } = b.position, thick = s.top - s.bottom;
   const o = { wall: t, cutaway: true };
   const rim = add(ctx, plan.round
     ? cyl(`${id}:slab${s.index}-rim`, id, 'concrete', { x, y, z: G + s.bottom }, UP, thick, plan.w / 2, { ...o, capBase: 'open', capEnd: 'open' })
     : box(`${id}:slab${s.index}-rim`, id, 'concrete', { x, y, z: G + (s.bottom + s.top) / 2 }, { x: plan.w, y: plan.d, z: thick }, { ...o, openBase: true }), true);
-  rim.joint = { below: t, above: t };
-  rim.building = true;
-  rim.roomBelow = roomBelow;
+  rim.joint = roomBelow ? { below: t, above: t } : { below: t };
+  if (roomBelow) {
+    rim.building = true;
+    rim.roomBelow = roomBelow;
+  }
   // Each tongue stands in the cutaway or out of it as one piece
   const cut = { cutaway: true as const, cutawayWhole: true as const, cutawayCentre: { x, y } };
   const at = (p: Vec3, up = 0): Vec3 => ({ x: x + p.x, y: y + p.y, z: G + p.z + up });
@@ -901,7 +904,11 @@ function addComponent(ctx: Ctx, c: PlantComponent): void {
         add(ctx, { ...box(`${id}:lining`, id, 'concrete', { x: cx, y: cy, z: (over + z1 - LINING_M) / 2 }, { x: clear - 0.002, y: clear - 0.002, z: z1 - over - LINING_M },
           { wall: LINING_M, openBase: true, skin: true, cutaway: true, color: { kind: 'solidNode', nodeId: poolWallId(id) } }), under }, false);
       }
-      if (cover > 0) {
+      const fallen = ctx.broken?.find(s => s.buildingId === id);
+      if (fallen) {
+        addTornSlab(ctx, p, G, fallen, { round: false, w: side, d: side }, t);
+        ctx.parts.find(q => q.id === `${id}:walls`)!.joint = { above: t };
+      } else if (cover > 0) {
         add(ctx, box(`${id}:cover`, id, 'concrete', { x: cx, y: cy, z: z1 + cover / 2 }, { x: side, y: side, z: cover }, { cutaway: true, solid: true }), false).joint = { below: t };
         ctx.parts.find(q => q.id === `${id}:walls`)!.joint = { above: t };
         add(ctx, { ...box(`${id}:soffit`, id, 'concrete', { x: cx, y: cy, z: z1 - LINING_M / 2 }, { x: clear - 0.002, y: clear - 0.002, z: LINING_M },

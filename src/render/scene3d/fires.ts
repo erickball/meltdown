@@ -19,18 +19,20 @@ export interface Fire3D {
   lid: number | null;
 }
 
-function lidOver(c: PlantComponent, top: number): number | null {
+function lidOver(c: PlantComponent, top: number, broken: ReadonlySet<string>): number | null {
   if (c.type !== 'pool') return top;
+  if (broken.has(c.id)) return null;   // fallen in
   const cover = c.coverThickness ?? 0;
   return cover > 0 ? top - cover : null;
 }
 
-export function fires3D(plant: PlantState, powerByNode: ReadonlyMap<string, number>, places: ReadoutPlaces): Fire3D[] {
+/** `broken`: the pools whose cover has gone. */
+export function fires3D(plant: PlantState, powerByNode: ReadonlyMap<string, number>, places: ReadoutPlaces, broken: ReadonlySet<string> = new Set()): Fire3D[] {
   const out: Fire3D[] = [];
   for (const c of plant.components.values()) {
     const power = claddingPower(c.id, powerByNode), intensity = power === undefined ? 0 : fireIntensity(power);
     const fuel = intensity > 0 ? places.fuelExtent(c.id) : null;
-    if (fuel) out.push({ id: c.id, min: fuel.min, max: fuel.max, intensity, lid: lidOver(c, places.extents.get(c.id)!.max.z) });
+    if (fuel) out.push({ id: c.id, min: fuel.min, max: fuel.max, intensity, lid: lidOver(c, places.extents.get(c.id)!.max.z, broken) });
   }
   return out;
 }

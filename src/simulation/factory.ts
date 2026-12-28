@@ -33,7 +33,7 @@ import {
 } from './operators/neutronics';
 import { CONCRETE_DENSITY } from './operators/mcci';
 import { RACK_SECTIONS, rackCladId, rackPelletsId } from './rack-sections';
-import { addPoolStructure } from './pool-structure';
+import { addPoolStructure, poolCoverFace } from './pool-structure';
 import { OXIDIZED_CLAD_EMISSIVITY } from './operators/rod-axial-heat';
 import {
   coreGrid, coreCells, ringMidRadiusFraction, type CoreGrid,
@@ -7988,6 +7988,13 @@ function initializeBurstStates(
         // Which hot-strength curve this wall weakens along: reinforcing bar
         // has its own, and no MATERIALS entry to carry it
         wallIsRebar = (spec.steelForm ?? 'rebar') === 'rebar';
+      }
+      if (component.type === 'pool' && ((component as PoolComponent).coverThickness ?? 0) > 0) {
+        const pool = component as PoolComponent;
+        const face = poolCoverFace(state, compId, pool.side ?? 12, pool.coverThickness!, component.label || compId);
+        neighbourFaces = [face];
+        console.log(`[Factory] ${compId}: its cover weighs ${(face.ownWeight / 1e3).toFixed(1)} kPa and carries ` +
+          `${(face.threshold / 1e3).toFixed(0)} kPa cold, on steel ${(face.bars!.depth * 1000).toFixed(0)} mm above its underside`);
       }
       // Buckling cannot be computed without t/D - that is not a modelling
       // choice, it is what the Windenburg-Trilling and long-cylinder forms are

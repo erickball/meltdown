@@ -6,6 +6,7 @@
  * pushed; every view is drawn from that record, so the debris goes the way
  * the pressure did; and a rewind puts the slab back, able to fail again.
  */
+import { readFileSync } from 'fs';
 import { buildSimFromPlantJson } from './lib/sim-harness';
 import { buildingRatingForWall } from '../src/simulation/wall-sizing';
 import { BurstCheckOperator } from '../src/simulation/operators/burst-operator';
@@ -135,6 +136,29 @@ console.log('\nTOO WEAK TO CARRY ITSELF');
   const after = quietly(() => op.applyConstraints(state, 0.1));
   check(faceOf(after).failure?.towardNeighbour === false && brokenSlabs(building, after)[0]?.way === -1,
     'it falls, though the room below has the higher pressure');
+}
+
+console.log('\nA POOL\'S COVER');
+{
+  const p = JSON.parse(readFileSync('src/game-mode/levels/spent-fuel-pool.json', 'utf8'));
+  delete p.scenario;
+  const pool = p.components.find((c: [string, any]) => c[0] === 'pool')[1];
+  const after = quietly(() => {
+    const { state } = buildSimFromPlantJson(JSON.parse(JSON.stringify(p)));
+    for (const n of state.thermalNodes.values()) if (n.id.startsWith('pool-cover')) n.temperature = 1250;
+    return op.applyConstraints(state, 0.1);
+  });
+  const plantState = { components: new Map([[pool.id, pool]]), connections: [] } as unknown as PlantState;
+  const parts = (broken: ReturnType<typeof brokenSlabs>) => buildScene3D(plantState, broken).parts;
+  after.time += 60;
+  const [s] = brokenSlabs(pool, after), whole = parts([]), torn = parts([s]);
+  check(s?.way === -1 && Math.abs(s.coverK! - 1250) < 1e-6, 'it fell, as hot as it was', JSON.stringify(s?.coverK));
+  const rack = whole.find(q => q.id.startsWith('pool:rack'));
+  check(!!rack && piecesNow(s).every(q => q.z > s.floorBelow && q.z < s.bottom), 'the pieces lie on the racks');
+  const ids = torn.map(q => q.id);
+  check(whole.some(q => q.id === 'pool:cover') && !ids.includes('pool:cover') && !ids.includes('pool:soffit'), 'the 3D model has no cover any more');
+  check(ids.includes('pool:slab0-rim') && ids.includes('pool:slab0-torn0'), 'but its torn rim');
+  check(isSlabFlow(after.flowConnections.find(c => c.id === s.flowId)!, after), 'and the arrow stands in the hole');
 }
 
 console.log('\nTWO FLOORS AT ONCE');

@@ -143,6 +143,9 @@ All in `scripts/gen-spent-fuel-pool.ts` unless said otherwise.
 into the space over it (see [pool-component.md](pool-component.md)). Every plan
 ends as before; the losing ones last about ten minutes longer.
 
+The cover falls in at about 23,700 s if nobody acts, two hours after the
+release limit has ended the level.
+
 **2026-12-25: the rack in eight sections, 20 MW to 12 MW.** With one
 temperature for the whole rack, half-uncovered fuel stayed near 100 C until the
 pool was dry. In sections (see [pool-component.md](pool-component.md)) the top

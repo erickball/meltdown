@@ -29,6 +29,7 @@ import {
   MATERIALS, DEFAULT_MATERIAL, hotStrengthFactor, rebarHotStrengthFactor,
   modulusRetentionFactor, yieldRetentionFactor, type StructuralMaterial,
 } from '../materials';
+import { dropPoolCover } from '../pool-structure';
 import { tubeStrengthFactor, tubesWeakerThan } from '../tube-strength';
 
 /**
@@ -602,8 +603,17 @@ export class BurstCheckOperator implements ConstraintOperator {
         const netLoad = differential - face.ownWeight;
         const across = Math.abs(differential);
         const towardNeighbour = netLoad > 0;
-        const threshold = face.threshold * (burstState.hotStrengthFactor ?? 1);
-        if (Math.abs(netLoad) <= threshold) continue;
+        const barsK = face.bars && slabBarTemperature(newState, face.bars);
+        const strength = barsK !== undefined ? rebarHotStrengthFactor(barsK) : burstState.hotStrengthFactor ?? 1;
+        const threshold = face.threshold * strength;
+        // Hot steel also stretches until it parts under a load it can carry
+        // for a while (against its cold strength, as for a wall above)
+        const damage = (face.creepDamage ?? 0) + (barsK !== undefined && dt !== undefined && dt > 0
+          ? dt / creepRuptureTime(Math.abs(netLoad) / face.threshold, barsK) : 0);
+        if (Math.abs(netLoad) <= threshold && damage < 1) {
+          if (barsK !== undefined) burstState.neighbourFaces = burstState.neighbourFaces!.map(f => f === face ? { ...f, creepDamage: damage } : f);
+          continue;
+        }
 
         // A new list, not a mark on the old one: cloning a state copies the
         // burst state but shares this array, so writing into it would break
@@ -636,12 +646,20 @@ export class BurstCheckOperator implements ConstraintOperator {
             // stage rather than guessing one, which is how this was found.
             breakDischargeCoeff: config.breakDischargeCoeff,
             breakFraction: 1,
+            fromOpeningHeight: floorHoleHeight(face.area, config.breakDischargeCoeff),
+            toOpeningHeight: floorHoleHeight(face.area, config.breakDischargeCoeff),
           });
         }
+        if (face.poolCover) dropPoolCover(newState, burstState.componentId);
         if (!newState.pendingEvents) newState.pendingEvents = [];
         newState.pendingEvents.push({
           type: 'component-burst',
-          message: `SLAB FAILURE: ${burstState.componentLabel} ${face.name} gave way ` +
+          message: face.poolCover && barsK !== undefined && !towardNeighbour
+            ? `COVER FELL IN: ${burstState.componentLabel}'s concrete cover gave way under its own weight. The steel in it, ` +
+              `${(face.bars!.depth * 1000).toFixed(0)} mm above the underside, had reached ${(barsK - 273.15).toFixed(0)} C` +
+              `${damage >= 1 ? ', and stretched until it parted' : `, which leaves it ${(100 * strength).toFixed(0)}% of its strength`}. The pool is open to the air, and the pieces lie on the fuel racks. ` +
+              `NOTE: what they break is NOT modelled`
+            : `SLAB FAILURE: ${burstState.componentLabel} ${face.name} gave way ` +
             `${towardNeighbour ? 'upward' : 'downward'} at ${(across / 1e5).toFixed(2)} bar across it, ` +
             `pushing ${differential > 0 ? 'up' : 'down'} (it weighs ` +
             `${(face.ownWeight / 1e5).toFixed(2)} bar, and carries ` +
@@ -1068,6 +1086,28 @@ export class BurstCheckOperator implements ConstraintOperator {
  */
 export function breakConnectionId(burstState: BurstState): string {
   return `break-${burstState.boundaryId}`;
+}
+
+/** How hot the steel is that a slab hangs on (K), between two of its layers. */
+function slabBarTemperature(state: SimulationState, bars: NonNullable<NonNullable<BurstState['neighbourFaces']>[number]['bars']>): number {
+  const [a, b] = bars.layers.map(id => {
+    const n = state.thermalNodes.get(id);
+    if (!n) throw new Error(`[BurstCheck] a slab's steel is in layer '${id}', which does not exist.`);
+    return n.temperature;
+  });
+  return a + (b - a) * bars.share;
+}
+
+/**
+ * The opening height (m) that makes the exchange law of a hole in a wall,
+ * Cd A sqrt(g' H) / 3 each way (exchange-flow.ts), give what a hole in a floor
+ * or ceiling does: 0.055 sqrt(g' D^5) for one much wider than it is deep
+ * (Epstein 1988), D its diameter. Without it the two streams would be stacked
+ * over the hole's whole width, and trade several times too fast.
+ */
+function floorHoleHeight(area: number, dischargeCoeff: number): number {
+  const D = Math.sqrt(4 * area / Math.PI);
+  return (3 * 0.055 / dischargeCoeff) ** 2 * D ** 5 / area ** 2;
 }
 
 /** The flow path a failed slab opens between the room that declares it and its neighbour. */
