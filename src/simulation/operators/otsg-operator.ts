@@ -41,7 +41,7 @@ import {
   evaluateOtsgPartition,
   otsgRates,
   otsgZoneOverlaps,
-  reconcileSlug,
+  reconcileSlug, steamExcessAt, steamExcessRate,
   saturationAtP,
   OtsgEval,
   OtsgWallPin,
@@ -65,6 +65,7 @@ import {
   H_TUBE_LIQUID, H_TUBE_BOILING, H_TUBE_STEAM,
   tubeFlowBoilingFilm, tubeFilmCondensation,
 } from '../otsg';
+import type { OtsgSlug } from '../otsg';
 import { tubeSideFilm, waterThermalConductivity } from '../steam-transport';
 import { liquidSpecificHeat, liquidThermalConductivity } from '../water-properties';
 
@@ -1197,6 +1198,11 @@ function otsgShellThroughput(shell: FlowNode, state: SimulationState): number {
 /** What a solved partition publishes on its node for everything that draws
  *  from the tube: the states at its ends, where its section boundaries sit,
  *  and the axial profile a nozzle part-way up reads. */
+/** The tube's integrated partition state, as the closure takes it. */
+function otsgLedger(cfg: NonNullable<FlowNode['otsg']>): OtsgSlug {
+  return { m1: cfg.m1, U1: cfg.U1, uFRef: cfg.uFRef, steamExcess: cfg.steamExcess, PRef: cfg.PRef };
+}
+
 function publishedEval(ev: OtsgEval, dPdm: number): NonNullable<NonNullable<FlowNode['otsg']>['lastEval']> {
   return {
     P: ev.P,
@@ -1259,7 +1265,7 @@ export function evaluateOtsgSections(
   if (!cfg.lastEval && node.fluid.mass > 0) {
     const ev0 = evaluateOtsgPartition(
       node.fluid.mass, water.energy,
-      { m1: cfg.m1, U1: cfg.U1, uFRef: cfg.uFRef },
+      otsgLedger(cfg),
       { tubeVolume: node.volume, tubeLength: 1, heatArea: cfg.heatArea },
       { zoneTemps: otsgZoneTemps(state, node), hA3Full: pinSteamFilmConductance(node), WSteam: 0,
         hA1Full: pinLiquidFilmConductance(node) },
@@ -1277,7 +1283,7 @@ export function evaluateOtsgSections(
   // each was ~95% of the simulation's property traffic.
   const c = cfg.partitionCache;
   if (c && c.forMass === node.fluid.mass && c.forEnergy === water.energy && c.forM1 === cfg.m1 &&
-      c.forU1 === cfg.U1 && c.forUFRef === cfg.uFRef && (c.exact || !opts?.exact)) {
+      c.forU1 === cfg.U1 && c.forUFRef === cfg.uFRef && c.forSteamExcess === cfg.steamExcess && (c.exact || !opts?.exact)) {
     return { ev: c.ev as OtsgEval, flows, water, exact: c.exact };
   }
   // Diagnostics, tests and once-per-step consumers ask for exact: the
@@ -1302,7 +1308,11 @@ export function evaluateOtsgSections(
     const dm1 = here.m1 - evA.sections[0].mass;
     const U1A = evA.sections[0].mass * (evA.sections[0].hBar - lin.P * evA.sections[0].vBar);
     const dU1 = here.U1 - U1A;
-    const P = lin.P + lin.dPdm * dm + lin.dPdU * dU + lin.dPdm1 * dm1 + lin.dPdU1 * dU1;
+    // The steam excess is compared the same way, restated at the anchor's
+    // pressure. (An anchor whose steam floated off its pin has none.)
+    const dExcess = steamExcessAt(lin.P, node.fluid.mass, water.energy, otsgLedger(cfg), evA.u3 - satA.u_g)
+      - (evA.steamExcess ?? 0);
+    const P = lin.P + lin.dPdm * dm + lin.dPdU * dU + lin.dPdm1 * dm1 + lin.dPdU1 * dU1 + lin.dPdExcess * dExcess;
     // The state bands above bound how stale the anchor's SECTIONS are; this
     // one bounds the linearization itself, in the only variable the tangent
     // predicts. It matters because the tube's pressure is not equally
@@ -1318,15 +1328,16 @@ export function evaluateOtsgSections(
     if (Math.abs(dm) < BAND * lin.m && Math.abs(dU) < BAND * Math.abs(lin.U) &&
         Math.abs(dm1) < BAND * Math.max(evA.sections[0].mass, 0.02 * lin.m) &&
         Math.abs(dU1) < BAND * Math.max(U1A, 0.02 * Math.abs(lin.U)) &&
+        Math.abs(dExcess) < BAND * lin.m &&
         Math.abs(P - lin.P) < BAND * lin.P) {
-      const ev: OtsgEval = { ...evA, P };
-      cfg.partitionCache = { forMass: node.fluid.mass, forEnergy: water.energy, forM1: cfg.m1, forU1: cfg.U1, forUFRef: cfg.uFRef, ev, exact: false };
+      const ev: OtsgEval = { ...evA, P, steamExcess: (evA.steamExcess ?? 0) + dExcess };
+      cfg.partitionCache = { forMass: node.fluid.mass, forEnergy: water.energy, forM1: cfg.m1, forU1: cfg.U1, forUFRef: cfg.uFRef, forSteamExcess: cfg.steamExcess, ev, exact: false };
       return { ev, flows, water, exact: false };
     }
   }
   const ev = evaluateOtsgPartition(
     node.fluid.mass, water.energy,
-    { m1: cfg.m1, U1: cfg.U1, uFRef: cfg.uFRef },
+    otsgLedger(cfg),
     { tubeVolume: node.volume, tubeLength: 1, heatArea: cfg.heatArea },
     otsgWallPin(state, node, flows),
     PStart, opts?.tangent === false ? undefined : { hFeed: flows.hFeed },
@@ -1338,9 +1349,9 @@ export function evaluateOtsgSections(
   cfg.partitionLin = ev.tangent
     ? { m: node.fluid.mass, U: water.energy, m1: cfg.m1, U1: cfg.U1, uFRef: cfg.uFRef, P: ev.P,
         dPdm: ev.tangent.dPdm, dPdU: ev.tangent.dPdU, dPdm1: ev.tangent.dPdm1,
-        dPdU1: ev.tangent.dPdU1, ev }
+        dPdU1: ev.tangent.dPdU1, dPdExcess: ev.tangent.dPdExcess, ev }
     : undefined;
-  cfg.partitionCache = { forMass: node.fluid.mass, forEnergy: water.energy, forM1: cfg.m1, forU1: cfg.U1, forUFRef: cfg.uFRef, ev, exact: true };
+  cfg.partitionCache = { forMass: node.fluid.mass, forEnergy: water.energy, forM1: cfg.m1, forU1: cfg.U1, forUFRef: cfg.uFRef, forSteamExcess: cfg.steamExcess, ev, exact: true };
   return { ev, flows, water, exact: true };
 }
 
@@ -1848,6 +1859,7 @@ export function tubeBoilingAtEnd(
         ...cfg,
         m1: cfg.m1 + dt * (rest.dOtsgM1 ?? 0),
         U1: cfg.U1 + dt * (rest.dOtsgU1 ?? 0),
+        steamExcess: cfg.steamExcess === undefined ? undefined : cfg.steamExcess + dt * (rest.dOtsgSteam ?? 0),
         partitionCache: undefined, partitionLin: undefined,
       },
     };
@@ -2036,7 +2048,7 @@ export class OtsgRateOperator implements RateOperator {
       // widths that do not exist there and returns garbage that once walked
       // the ledger from 227 to 373 kg in a second. The ledger holds still
       // and resumes when the dome comes back.
-      let dM1 = 0, dU1 = 0;
+      let dM1 = 0, dU1 = 0, dSteam = 0;
       if (ev.regime !== 'supercritical') {
         // The feed is priced at what actually arrived (each stream at its
         // own enthalpy), not at the feed end's standing figure.
@@ -2048,6 +2060,7 @@ export class OtsgRateOperator implements RateOperator {
         // boundary work of the volume the slug gives up (its mean specific
         // volume per kg, the same volume dm1 is priced with in otsgRates).
         dM1 = r.dm1 - WSlugOut;
+        dSteam = steamExcessRate(ev, Q2);
         dU1 = r.dU1 - w1 * (flows.HLiquidOut - WLiquidOut * ev.P * ev.sections[0].vBar);
       }
 
@@ -2055,6 +2068,7 @@ export class OtsgRateOperator implements RateOperator {
       nodeRates.dEnergy += QWaterTotal;
       nodeRates.dOtsgM1 = (nodeRates.dOtsgM1 ?? 0) + dM1;
       nodeRates.dOtsgU1 = (nodeRates.dOtsgU1 ?? 0) + dU1;
+      nodeRates.dOtsgSteam = (nodeRates.dOtsgSteam ?? 0) + dSteam;
       rates.flowNodes.set(id, nodeRates);
 
       const shellRates = rates.flowNodes.get(cfg.shellNodeId) ?? { dMass: 0, dEnergy: 0 };
@@ -2135,12 +2149,14 @@ export class OtsgPartitionConstraintOperator implements ConstraintOperator {
         // (OtsgEval.uTop1).
         const uRef = ev.uTop1 ?? ev.sat.u_f;
         node.otsg.uFRef = uRef;
+        node.otsg.steamExcess = ev.steamExcess ?? 0;
+        node.otsg.PRef = ev.P;
         // Replace, never mutate: the cache and tangent objects are shared by
         // every clone of this state (otsg is spread-copied). The tangent
         // anchor is left alone - its band test reconciles both sides to the
         // anchor's pressure, so re-basing this state does not move it.
         if (node.otsg.partitionCache) {
-          node.otsg.partitionCache = { ...node.otsg.partitionCache, forM1: m1New, forU1: U1New, forUFRef: uRef };
+          node.otsg.partitionCache = { ...node.otsg.partitionCache, forM1: m1New, forU1: U1New, forUFRef: uRef, forSteamExcess: node.otsg.steamExcess };
         }
       }
       // Refresh the draw-enthalpy cache HERE, where every state passes -

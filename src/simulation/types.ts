@@ -571,6 +571,11 @@ export interface FlowNode {
      *  on the way up - otsg.ts reconcileSlug); written back with the pair
      *  from exact partition solves only. Undefined until the first solve. */
     uFRef?: number;
+    /** kg, integrated - steam standing beyond what a developed boiling
+     *  section would have handed on, measured at PRef (Pa), the pressure the
+     *  partition was last published at. See OtsgSlug. */
+    steamExcess?: number;
+    PRef?: number;
     heatArea: number;        // m2 - this bundle's tube heat-transfer area
     shellNodeId: string;     // gas-side flow node
     /** Fraction of the shell stream this bundle sees (1 when it is the only
@@ -619,7 +624,7 @@ export interface FlowNode {
     partitionLin?: {
       m: number; U: number; m1: number; U1: number; uFRef?: number;
       P: number;
-      dPdm: number; dPdU: number; dPdm1: number; dPdU1: number;
+      dPdm: number; dPdU: number; dPdm1: number; dPdU1: number; dPdExcess: number;
       ev: unknown;
     };
     /** Derived cache: the full partition evaluation for exactly these
@@ -634,6 +639,7 @@ export interface FlowNode {
       forM1: number;
       forU1: number;
       forUFRef?: number;
+      forSteamExcess?: number;
       ev: unknown;
       /** false when the entry rode the partitionLin tangent: its sections
        *  are the anchor's, good for stage rates but not for invariants -
