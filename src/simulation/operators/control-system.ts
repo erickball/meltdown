@@ -1,9 +1,12 @@
 /**
  * ControlSystemOperator - auto-tuned process controllers.
  *
- * Executes every ACCEPTED solver step (finalOnly), like a plant DCS scanning
- * its loops: read sensor, derive gains from the current plant state, take one
- * PI step, rate-limit and clamp, write the actuator.
+ * Loops are continuous. Before a step, each actuator is put where it is
+ * expected to be over it (beginStep); once the step is ACCEPTED the loop is
+ * solved over the same stretch: read sensor, derive gains from the current
+ * plant state, integrate, move the actuator at its rate limit
+ * (applyConstraints). What the step got wrong by the difference is part of the
+ * error it is held to (stepError).
  *
  * DESIGN NOTES
  *
@@ -24,7 +27,7 @@
  *   Here the proportional part is always exactly Kp·e. The integral is the
  *   loop's estimate of the STEADY output, so it is held inside the actuator's
  *   band, which is all the anti-windup there is. It is set from the output on
- *   the first automatic scan, so starting and leaving manual are bumpless
+ *   going to automatic, so starting and leaving manual are bumpless
  *   unless the error found there asks for more than the band can balance.
  *
  * - Controllers are devices, not physics: rate limits, saturation, and the
@@ -52,18 +55,13 @@ import {
 } from './connection-hydraulics';
 
 /**
- * Seconds between controller scans. A real DCS scans its loops at 0.1-1 s;
- * this sits in the middle and is comfortably faster than the fastest lambda
- * below (5 s for flow), so the loop still resolves its own dynamics.
+ * Seconds between scans of the cabinet a loop stands for. A real DCS scans at
+ * 0.1-1 s; this sits in the middle and is comfortably faster than the fastest
+ * lambda below (5 s for flow). It sets the loop's lag (see `lagged`).
  * Per-controller override: `scanPeriod`.
  */
 const DEFAULT_SCAN_PERIOD = 0.5;
 
-/** When a loop next scans (sim time, s): at once, if it never has. One
- *  expression for the solver to land a step on and the scan to test, so that
- *  rounding cannot put them on different sides of it. */
-const scanDue = (ctl: ControllerState): number =>
-  (ctl.lastScanTime ?? -Infinity) + (ctl.scanPeriod ?? DEFAULT_SCAN_PERIOD);
 
 /** Default closed-loop time constants per sensor kind (s), before the
  *  aggressiveness scaling. Chosen like DCS commissioning defaults: slow
@@ -126,22 +124,108 @@ const ROD_BANDS: Record<string, { band: number; deadband: number }> = {
 export class ControlSystemOperator implements ConstraintOperator {
   name = 'ControlSystem';
   /**
-   * ACCEPTED states only, not candidates. A PI carries its integral
-   * from scan to scan, so stepping it on a candidate that is then rejected
-   * rewinds it. In a plant that rejects four steps in five (the Xe-100 does), a
-   * loop asked to raise its output against a sustained +20 kg/s error simply
-   * sat there while its computed output oscillated around it. A real DCS
-   * scans the plant state it actually has, which is this one.
+   * ACCEPTED states only, not candidates. A PI carries its integral from step
+   * to step, so stepping it on a candidate that is then rejected rewinds it.
    */
   postAcceptOnly = true;
 
-  /** The next scan of any loop with power to run it. */
-  nextActionTime(state: SimulationState): number {
-    let next = Infinity;
+  /**
+   * Put every actuator where it will be, on average, over a step of dt: on its
+   * way to what its loop last asked for, at its rate limit. The step's flows
+   * and heat are worked out for that position; where it really got to is
+   * settled from the state the step ends in (applyConstraints).
+   */
+  beginStep(state: SimulationState, dt: number): void {
     for (const [, ctl] of state.components.controllers ?? []) {
-      if (ctl.powered !== false && scanDue(ctl) > state.time) next = Math.min(next, scanDue(ctl));
+      if (this.cannotMove(state, ctl)) { ctl.planned = undefined; continue; }
+      const from = this.actuatorPosition(state, ctl);
+      ctl.actual = from;
+      ctl.planned = this.stroke(ctl, from, dt);
+      if (ctl.actuator.kind === 'control-rods') {
+        // reactivity is worked out stage by stage, so the rods move with it
+        state.neutronics.controlRodSpeed = (ctl.planned - from) / dt;
+      } else {
+        // A pump's own inertia follows its speed setting through the stages.
+        this.writeActuator(state, ctl, ctl.actuator.kind === 'pump-speed' ? ctl.planned : (from + ctl.planned) / 2);
+      }
     }
-    return next;
+  }
+
+  /**
+   * What the step got wrong by not knowing how the loops would answer it. The
+   * plant was given each actuator where beginStep expected it; `to`, the state
+   * that came of it, says where the loop would have had it. The difference,
+   * over the step, is flow (or heat, or reactivity) that should have been
+   * otherwise: as a share of what the loop controls, the worst of them.
+   */
+  stepError(to: SimulationState, dt: number): { id: string; relative: number } {
+    const worst = { id: '', relative: 0 };
+    for (const [id, ctl] of to.components.controllers ?? []) {
+      if (ctl.planned === undefined || this.cannotMove(to, ctl)) continue;
+      const loop = { ...ctl, saturationWarned: true };   // a look ahead: the loop itself is not moved
+      this.updateController(to, loop, dt);
+      const missed = Math.abs(this.stroke(loop, ctl.actual!, dt) - ctl.planned) / 2;
+      const relative = missed * this.shareOfControlled(to, ctl, dt);
+      if (relative > worst.relative) { worst.id = id; worst.relative = relative; }
+    }
+    return worst;
+  }
+
+  /** What the actuator out by one unit for dt does to what its loop controls,
+   *  as a share of it: of the water in the node it watches (of its energy, for
+   *  a heater), of the flow it holds, or of the reactor's power. */
+  private shareOfControlled(state: SimulationState, ctl: ControllerState, dt: number): number {
+    if (ctl.actuator.kind === 'control-rods') {
+      return this.rodPowerGain(state.neutronics);
+    }
+    const flow = this.actuatorFlowGain(state, ctl);
+    const { kind, targetId } = this.primaryLeaf(ctl.sensor)!;
+    if (kind === 'connection-flow') return flow / Math.max(flow, Math.abs(this.readConnectionFlow(state, targetId, ctl.id)));
+    if (kind === 'reactor-power') throw new Error(`[ControlSystem] '${ctl.id}': reactor power is controlled by rods, not a ${ctl.actuator.kind}`);
+    const { fluid } = this.getNode(state, targetId, ctl.id, 'sensor');
+    return flow * dt / (ctl.actuator.kind === 'heater-power' ? Math.abs(fluid.internalEnergy) : fluid.mass);
+  }
+
+  /** Fraction by which power jumps for each unit of rod travel: the prompt jump,
+   *  worth/(beta - rho), short of prompt critical. */
+  private rodPowerGain(n: SimulationState['neutronics']): number {
+    return n.controlRodWorth / Math.max(n.delayedNeutronFraction, Math.abs(n.delayedNeutronFraction - n.reactivity));
+  }
+
+  /** How much the loop's error changes for each unit of power (fraction of
+   *  nominal), at once: nothing, unless it reads reactor power. */
+  private errorPerPower(state: SimulationState, ctl: ControllerState): number {
+    const n = state.neutronics;
+    const errorAt = (power: number): number => {
+      const s = { ...state, neutronics: { ...n, power } };
+      const over = this.readSensor(s, ctl) - this.readSetpoint(s, ctl);
+      return ctl.invert ? over : -over;
+    };
+    return (errorAt(n.power + n.nominalPower) - errorAt(n.power));
+  }
+
+  /** No drive: a dead cabinet, a motor valve on a dead bus, or tripped rods. */
+  private cannotMove(state: SimulationState, ctl: ControllerState): boolean {
+    return ctl.powered === false ||
+      (ctl.actuator.kind === 'valve-position' && state.components.valves.get(ctl.actuator.targetId)?.powered === false) ||
+      (ctl.actuator.kind === 'control-rods' && state.neutronics.scrammed);
+  }
+
+  private actuatorPosition(state: SimulationState, ctl: ControllerState): number {
+    return ctl.actuator.kind === 'control-rods' ? state.neutronics.controlRodPosition : ctl.actual ?? ctl.lastOutput;
+  }
+
+  /** Where the actuator gets to from `from` in dt. Rods are driven at a speed,
+   *  everything else to a position. */
+  private stroke(ctl: ControllerState, from: number, dt: number): number {
+    const most = ctl.actuator.rateLimit * dt;
+    if (ctl.actuator.kind === 'control-rods') {
+      let move = (ctl.rodDemand ?? 0) * most;
+      // an operator's demand is a place to stop at
+      if (ctl.mode === 'manual') move = Math.sign(move) * Math.min(Math.abs(move), Math.abs((ctl.manualOutput ?? from) - from));
+      return Math.max(ctl.actuator.min, Math.min(ctl.actuator.max, from + move));
+    }
+    return Math.max(from - most, Math.min(from + most, ctl.lastOutput));
   }
 
   applyConstraints(state: SimulationState, dt?: number): SimulationState {
@@ -159,6 +243,7 @@ export class ControlSystemOperator implements ConstraintOperator {
     if (dt === undefined || !(dt > 0)) return state;
 
     const newState = cloneSimulationState(state);
+    newState.neutronics.controlRodSpeed = 0;
 
     if (hasRelief) {
       this.updateReliefValves(newState, dt);
@@ -179,52 +264,19 @@ export class ControlSystemOperator implements ConstraintOperator {
       n.boronPpm = current + step;
     }
 
-    if (controllers) {
-      for (const [, ctl] of newState.components.controllers) {
-        // A loop SCANS - it does not run at solver cadence. The solver takes
-        // hundreds of steps a second in a lively plant, and a loop run at
-        // that rate chases the step-to-step JITTER of its measurement.
-        //
-        // Real DCS loops scan on a fixed period for exactly this reason, and
-        // the lambda tuning below is already written in seconds against one.
-        // A cabinet without power does not scan. Its clock stops with it, so
-        // the first scan after the power returns measures the whole outage.
-        if (ctl.powered === false) continue;
-        if (state.time < scanDue(ctl)) continue;
-        const since = state.time - (ctl.lastScanTime ?? -Infinity);
-        ctl.lastScanTime = state.time;
-        this.updateController(newState, ctl, Number.isFinite(since) ? since : dt);
-      }
-      // The actuators move EVERY step, toward the command the last scan
-      // left, at their rate limit. A scan used to write its command straight
-      // to the plant, so a governor with a 2 s stroke scanned at 0.1 s jumped
-      // 5% at a time and a boiler with dP/dm in the bars-per-kilogram range
-      // took each feed step as a 1.5 bar kick - a discontinuity no error
-      // controller can price, and the largest thing left in the closure
-      // error of the Xe-100. Real actuators stroke continuously; the loop's
-      // rate limit already IS that stroke rate, so this only moves where the
-      // limit is applied: from the command to the device.
-      for (const [, ctl] of newState.components.controllers) {
-        if (ctl.actuator.kind === 'control-rods') continue;
-        // Nothing drives the actuator without power - neither a dead cabinet
-        // nor a motor-operated valve on a dead bus: it stays where it is.
-        if (ctl.powered === false) continue;
-        if (ctl.actuator.kind === 'valve-position' &&
-            newState.components.valves.get(ctl.actuator.targetId)?.powered === false) continue;
-        this.slewActuator(newState, ctl, dt);
-      }
+    for (const [, loop] of newState.components.controllers ?? []) {
+      if (loop.powered !== false) this.updateController(newState, loop, dt);
+      // Rods are where the step took them, which is what its power came of.
+      const reached = this.cannotMove(newState, loop) || (loop.actuator.kind === 'control-rods' && loop.planned !== undefined)
+        ? loop.planned   // it moved through the step, and stops where that left it
+        : this.stroke(loop, loop.planned !== undefined ? loop.actual! : this.actuatorPosition(newState, loop), dt);
+      loop.planned = undefined;
+      if (reached === undefined || (loop.actuator.kind === 'control-rods' && newState.neutronics.scrammed)) continue;
+      loop.actual = reached;
+      this.writeActuator(newState, loop, reached);
+      if (loop.actuator.kind === 'control-rods') loop.lastOutput = reached;
     }
     return newState;
-  }
-
-  /** Move the actuator toward the loop's command at its rate limit. */
-  private slewActuator(state: SimulationState, ctl: ControllerState, dt: number): void {
-    const command = ctl.lastOutput;
-    const actual = ctl.actual ?? command;
-    const maxStep = ctl.actuator.rateLimit * dt;
-    const next = Math.max(actual - maxStep, Math.min(actual + maxStep, command));
-    ctl.actual = next;
-    this.writeActuator(state, ctl, next);
   }
 
   /**
@@ -340,11 +392,12 @@ export class ControlSystemOperator implements ConstraintOperator {
     const setpoint = this.readSetpoint(state, ctl);
     // Positive error must always demand MORE output; invert flags
     // reverse-acting loops (spray on pressure, steam valve on upstream P).
-    const error = ctl.invert ? pv - setpoint : setpoint - pv;
+    const error = this.lagged(ctl, 'error', ctl.invert ? pv - setpoint : setpoint - pv, dt);
 
     let output: number;
     if (ctl.mode === 'manual') {
       output = ctl.manualOutput ?? ctl.lastOutput;
+      ctl.integral = undefined;   // the operator has the device; auto starts afresh from it
     } else {
       // Gains in output units: PI acts in flow units (kg/s) or watts, then
       // converts through the actuator flow gain.
@@ -355,15 +408,12 @@ export class ControlSystemOperator implements ConstraintOperator {
         kp = ctl.gains.kp;
         ki = ctl.gains.ki;
       } else if (this.sensorKindOf(ctl) === 'connection-flow') {
-        // A flow answers its actuator within the scan - the momentum solve is
-        // implicit - so to a sampled loop it is a STATIC gain, not an
-        // integrator. A proportional term on a static process is positive
-        // feedback through the one-scan delay: the increment kp*(e - e_last)
-        // is answered a scan later by its own mirror image, a pole at
-        // -kp*gain however fast the loop scans. SIMC for a pure gain is
-        // integral-only, Ki = 1/(gain*lambda): the flow closes on its
-        // setpoint as exp(-t/lambda), and the loop tolerates a gain estimate
-        // off by 2*lambda/scan before it rings.
+        // A flow answers its actuator at once - the momentum solve is
+        // implicit - so to the loop it is a STATIC gain, not an integrator. A
+        // proportional term on a static process is positive feedback through
+        // the loop's own lag. SIMC for a pure gain is integral-only,
+        // Ki = 1/(gain*lambda): the flow closes on its setpoint as
+        // exp(-t/lambda).
         const lambda = LAMBDA_DEFAULTS['connection-flow'] / Math.max(0.1, ctl.aggressiveness || 1);
         kp = 0;
         ki = 1 / (lambda * gA);
@@ -379,46 +429,28 @@ export class ControlSystemOperator implements ConstraintOperator {
         ctl.lastAutoGains = { kp, ki };
       }
 
-      // The first automatic scan takes the actuator as it finds it.
-      const proportional = kp * error;
-      let integral = ctl.integral ?? ctl.lastOutput - proportional;
+      // Going to automatic takes the actuator as it finds it.
+      const proportional = kp * error.now;
+      let integral = ctl.integral ?? (ctl.actual ?? ctl.lastOutput) - proportional;
 
       // Feedforward (three-element): follow changes in the measured
       // feedforward flow, converted to actuator units. Only the CHANGE is
       // used, so an imperfect gA cancels out at steady state (the PI trim
       // owns the DC value).
       if (ctl.feedforward) {
-        const ff = this.readConnectionFlow(state, ctl.feedforward.targetId, ctl.id);
-        integral += (ff - (ctl.lastFeedforward ?? ff)) / gA;
-        ctl.lastFeedforward = ff;
+        const ff = this.lagged(ctl, 'feedforward', this.readConnectionFlow(state, ctl.feedforward.targetId, ctl.id), dt);
+        integral += (ff.now - ff.before) / gA;
       }
 
-      // What the loop can have by the next scan: its own band, and no more
-      // than two scans of stroke from where the device actually is.
-      const stroke = ctl.actuator.rateLimit * dt;
-      const actual = ctl.actual ?? ctl.lastOutput;
-      const lowest = Math.max(ctl.actuator.min, actual - 2 * stroke);
-      const highest = Math.min(ctl.actuator.max, actual + 2 * stroke);
-
-      // The integral moves at most one stroke a scan and stays in the band.
-      // The stroke limit on the COMMAND is no reason to hold it: a ringing
-      // proportional part hits that limit in one direction more than the
-      // other, and an integral that skipped those scans would drift.
-      integral += Math.max(-stroke, Math.min(stroke, ki * error * dt));
+      // The integral keeps to the loop's band, and to the speed the device
+      // can follow it at.
+      const most = ctl.actuator.rateLimit * dt;
+      integral += Math.max(-most, Math.min(most, ki * error.integral));
       integral = Math.max(ctl.actuator.min, Math.min(ctl.actuator.max, integral));
       ctl.integral = integral;
-      output = Math.max(lowest, Math.min(highest, proportional + integral));
+      output = proportional + integral;
     }
 
-    // Manual: at most one scan's worth of stroke toward the operator's
-    // demand. The command is what the actuator can reach by the next scan;
-    // the device itself is moved toward it step by step (slewActuator), so
-    // the plant sees a continuous stroke, never a jump.
-    if (ctl.mode === 'manual') {
-      const maxStep = ctl.actuator.rateLimit * dt;
-      ctl.integral = undefined;   // the operator has the device; auto starts afresh from it
-      output = Math.max(ctl.lastOutput - maxStep, Math.min(ctl.lastOutput + maxStep, output));
-    }
     // actuator.min/max is the LOOP's authority band - how far the controller
     // may drive the device on its own (a governor trim held to 0.05-0.45).
     // An operator in manual is not the loop: the device goes wherever the
@@ -427,10 +459,31 @@ export class ControlSystemOperator implements ConstraintOperator {
     const [lo, hi] = ctl.mode === 'manual' ? this.deviceRange(state, ctl) : [ctl.actuator.min, ctl.actuator.max];
     output = Math.max(lo, Math.min(hi, output));
 
-    this.checkAuthority(ctl, output, error, lo, hi, dt);
+    this.checkAuthority(ctl, output, error.now, lo, hi, dt);
 
     ctl.lastOutput = output;
-    ctl.lastError = error;
+    ctl.lastError = error.now;
+  }
+
+  /**
+   * A measurement as the loop has it: through a first-order lag, which is the
+   * transmitter's and the filter's in a real cabinet. A loop that scans acts on
+   * average half a scan late, so that is the lag, and the loop keeps the phase
+   * and the smoothing of the scan it stands for without the plant having to
+   * stop at every one. Solved exactly for a measurement that moves in a
+   * straight line over dt, so a step much longer than the lag is as good as a
+   * short one.
+   */
+  private lagged(ctl: ControllerState, name: string, measured: number, dt: number): { before: number; now: number; integral: number } {
+    const lag = (ctl.scanPeriod ?? DEFAULT_SCAN_PERIOD) / 2;
+    const last = ctl.signals?.[name] ?? { measured, lagged: measured };
+    const behind = lag * (measured - last.measured) / dt;   // how far a steady ramp leaves it
+    const now = measured - behind + (last.lagged - last.measured + behind) * Math.exp(-dt / lag);
+    ctl.signals = { ...ctl.signals, [name]: { measured, lagged: now } };
+    return {
+      before: last.lagged, now,
+      integral: (last.measured + measured) / 2 * dt - lag * (now - last.lagged),
+    };
   }
 
   /**
@@ -538,6 +591,8 @@ export class ControlSystemOperator implements ConstraintOperator {
       // Track the scrammed rod position so recovery is bumpless
       ctl.lastOutput = n.controlRodPosition;
       ctl.lastError = 0;
+      ctl.signals = undefined;
+      ctl.rodDemand = 0;
       return;
     }
 
@@ -550,7 +605,7 @@ export class ControlSystemOperator implements ConstraintOperator {
     }
     const pv = this.readSensor(state, ctl);
     const setpoint = this.readSetpoint(state, ctl);
-    const error = ctl.invert ? pv - setpoint : setpoint - pv;
+    const error = this.lagged(ctl, 'error', ctl.invert ? pv - setpoint : setpoint - pv, dt);
 
     // Lead (rate) compensation, as in a real rod controller's lead-lag: act
     // on the PROJECTED error ~40 s ahead. Against the loop's transport delay,
@@ -558,46 +613,61 @@ export class ControlSystemOperator implements ConstraintOperator {
     // closing, over-inserts by whole dollars, and limit-cycles the plant
     // between power bursts and shutdowns.
     const LEAD_SECONDS = 40;
-    const dErrDt = (error - ctl.lastError) / dt;
-    const leadTerm = Math.max(-2 * bands.band, Math.min(2 * bands.band, LEAD_SECONDS * dErrDt));
-    const errProjected = error + leadTerm;
 
-    let velocityDemand = 0;
-    if (ctl.mode === 'manual') {
-      const target = ctl.manualOutput ?? n.controlRodPosition;
-      velocityDemand = Math.sign(target - n.controlRodPosition);
-    } else if (Math.abs(errProjected) > bands.deadband) {
-      velocityDemand = Math.max(-1, Math.min(1, errProjected / bands.band));
-    }
-
-    // Withdrawal inhibit on short reactor period (real RODC feature): near
-    // zero power there is no thermal feedback, so continued withdrawal
-    // accumulates reactivity that later overshoots violently. If power is
-    // already rising with a period under ~20 s, further withdrawal waits for
-    // the thermal feedback to catch up. Insertion is never inhibited.
-    const prevPower = ctl.lastAux ?? n.power;
-    const powerRate = (n.power - prevPower) / (dt * Math.max(n.power, 1e-6 * n.nominalPower));
-    if (velocityDemand > 0 && powerRate > 0.05) {
-      velocityDemand = 0;
-    }
-    ctl.lastAux = n.power;
-
+    // Power answers the rods at once (the prompt jump), so how fast the error
+    // and the power are changing depends on how fast the rods are asked to go.
+    // The demand is solved together with that answer. Read off the rate that
+    // the last demand gave, it swings from full in to full out at every step
+    // longer than the few milliseconds the loop closes in. What is measured is
+    // split into what the rods did and what everything else did, both through
+    // the same lag; only the rods' part follows the demand.
+    const power = this.lagged(ctl, 'power', n.power / n.nominalPower, dt);
+    const rods = this.lagged(ctl, 'rods', n.controlRodPosition, dt);
+    const rodsMoved = (rods.now - rods.before) / dt;
+    const powerPerRod = this.rodPowerGain(n) * n.power / n.nominalPower;
+    const errorPerRod = this.errorPerPower(state, ctl) * powerPerRod;
+    const errorRate = (error.now - error.before) / dt - errorPerRod * rodsMoved;
+    const powerRate = (power.now - power.before) / dt - powerPerRod * rodsMoved;
     // Rod-withdrawal permissive: never withdraw above the power limit
     // (default rated power). A temperature-mode controller has no intrinsic
     // power ceiling - with a strong SG, T_cold barely depends on power, so
     // chasing a T setpoint would ratchet power indefinitely.
-    const powerLimit = ctl.powerLimit ?? 1.0;
-    if (velocityDemand > 0 && n.power >= powerLimit * n.nominalPower) {
-      velocityDemand = 0;
+    const atPowerLimit = n.power >= (ctl.powerLimit ?? 1.0) * n.nominalPower;
+
+    /** What the controller asks for (fraction of full speed) of a plant whose
+     *  rods are moving at `moving` of it. */
+    const asks = (moving: number): number => {
+      const speed = moving * ctl.actuator.rateLimit;
+      const lead = LEAD_SECONDS * (errorRate + errorPerRod * speed);
+      const errProjected = error.now + Math.max(-2 * bands.band, Math.min(2 * bands.band, lead));
+      if (Math.abs(errProjected) <= bands.deadband) return 0;
+      const demand = Math.max(-1, Math.min(1, errProjected / bands.band));
+      // Withdrawal inhibit on short reactor period (real RODC feature): near
+      // zero power there is no thermal feedback, so continued withdrawal
+      // accumulates reactivity that later overshoots violently. If power is
+      // already rising with a period under ~20 s, further withdrawal waits for
+      // the thermal feedback to catch up. Insertion is never inhibited.
+      const perSecond = (powerRate + powerPerRod * speed) / Math.max(n.power / n.nominalPower, 1e-6);
+      return demand > 0 && (atPowerLimit || perSecond > 0.05) ? 0 : demand;
+    };
+
+    let velocityDemand: number;
+    if (ctl.mode === 'manual') {
+      velocityDemand = Math.sign((ctl.manualOutput ?? n.controlRodPosition) - n.controlRodPosition);
+    } else {
+      // The faster the rods go the less is asked of them, so the two meet at
+      // one speed. Where the ask drops to nothing (the deadband's edge, the
+      // period limit) that is the speed which holds the plant at the edge.
+      let lo = -1, hi = 1;
+      for (let i = 0; i < 50; i++) {
+        const mid = (lo + hi) / 2;
+        if (asks(mid) > mid) lo = mid; else hi = mid;
+      }
+      velocityDemand = (lo + hi) / 2;
     }
 
-    const newPos = Math.max(
-      ctl.actuator.min,
-      Math.min(ctl.actuator.max, n.controlRodPosition + velocityDemand * ctl.actuator.rateLimit * dt)
-    );
-    n.controlRodPosition = newPos;
-    ctl.lastOutput = newPos;
-    ctl.lastError = error;
+    ctl.rodDemand = velocityDemand;
+    ctl.lastError = error.now;
   }
 
   // ==========================================================================
@@ -1124,6 +1194,9 @@ export class ControlSystemOperator implements ConstraintOperator {
         node.heaterPower = Math.min(output, cap);
         return;
       }
+      case 'control-rods':
+        state.neutronics.controlRodPosition = output;
+        return;
       default:
         throw new Error(`[ControlSystem] '${ctl.id}': unknown actuator kind '${kind}'`);
     }

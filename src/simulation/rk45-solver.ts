@@ -84,6 +84,7 @@ export interface NeutronicsRates {
   dPower: number;                    // W/s - rate of power change
   dPrecursorConcentration: number;   // 1/s - rate of precursor change
   dDecayHeatPools?: number[];        // W/s - rate of change per decay-heat group
+  dControlRodPosition?: number;      // 1/s - rods being driven
 }
 
 export interface PumpRates {
@@ -196,13 +197,18 @@ export interface ConstraintOperator {
   postAcceptOnly?: boolean;
 
   /**
-   * When this operator next acts at a set time (sim time, s), Infinity if it
-   * has nothing scheduled. The solver lands a step on it. An operator that
-   * acts at whatever step boundary comes next acts at a time the step size
-   * chose, and no error estimate sees that: the BWR's startup power was 9%
-   * out on its controllers' scan times alone.
+   * Called on the working copy of the state before a step of dt is worked out,
+   * to put what this operator moves where the step should see it. Its
+   * application to the accepted state settles where that really got to.
    */
-  nextActionTime?(state: SimulationState): number;
+  beginStep?(state: SimulationState, dt: number): void;
+
+  /**
+   * What a step went wrong by for expecting, in beginStep, something other than
+   * the state it led to calls for: a share of whatever that acts on, which the
+   * step is held to as it is to the flow solve's own error.
+   */
+  stepError?(to: SimulationState, dt: number): { id: string; relative: number };
 
   /**
    * Apply algebraic constraints to the state (e.g., thermodynamic consistency).
@@ -357,6 +363,9 @@ export function addRates(a: StateRates, b: StateRates): StateRates {
     dPower: a.neutronics.dPower + b.neutronics.dPower,
     dPrecursorConcentration: a.neutronics.dPrecursorConcentration + b.neutronics.dPrecursorConcentration,
   };
+  if (a.neutronics.dControlRodPosition || b.neutronics.dControlRodPosition) {
+    result.neutronics.dControlRodPosition = (a.neutronics.dControlRodPosition ?? 0) + (b.neutronics.dControlRodPosition ?? 0);
+  }
   if (a.neutronics.dDecayHeatPools || b.neutronics.dDecayHeatPools) {
     const aPools = a.neutronics.dDecayHeatPools ?? [];
     const bPools = b.neutronics.dDecayHeatPools ?? [];
@@ -483,6 +492,9 @@ export function accumulateRates(target: StateRates, source: StateRates, factor =
   target.neutronics.dPower += source.neutronics.dPower * factor;
   target.neutronics.dPrecursorConcentration +=
     source.neutronics.dPrecursorConcentration * factor;
+  if (source.neutronics.dControlRodPosition) {
+    target.neutronics.dControlRodPosition = (target.neutronics.dControlRodPosition ?? 0) + source.neutronics.dControlRodPosition * factor;
+  }
   if (source.neutronics.dDecayHeatPools) {
     const src = source.neutronics.dDecayHeatPools;
     let pools = target.neutronics.dDecayHeatPools;
@@ -603,6 +615,9 @@ export function scaleRates(rates: StateRates, factor: number): StateRates {
     dPower: rates.neutronics.dPower * factor,
     dPrecursorConcentration: rates.neutronics.dPrecursorConcentration * factor,
   };
+  if (rates.neutronics.dControlRodPosition) {
+    result.neutronics.dControlRodPosition = rates.neutronics.dControlRodPosition * factor;
+  }
   if (rates.neutronics.dDecayHeatPools) {
     result.neutronics.dDecayHeatPools = rates.neutronics.dDecayHeatPools.map(r => r * factor);
   }
@@ -855,6 +870,7 @@ export function applyRatesToState(state: SimulationState, rates: StateRates, dt:
   // Apply neutronics rates
   newState.neutronics.power += rates.neutronics.dPower * dt;
   newState.neutronics.precursorConcentration += rates.neutronics.dPrecursorConcentration * dt;
+  if (rates.neutronics.dControlRodPosition) newState.neutronics.controlRodPosition += rates.neutronics.dControlRodPosition * dt;
   if (rates.neutronics.dDecayHeatPools) {
     const pools = newState.neutronics.decayHeatPools ?? [];
     rates.neutronics.dDecayHeatPools.forEach((r, i) => {
@@ -1571,7 +1587,7 @@ export interface RK45Config {
   // Timestep bounds
   minDt: number;              // s - absolute minimum timestep
   maxDt: number;              // s - maximum timestep. No limit unless one is asked for: what
-                              // bounds a step is its error and the times things are due
+                              // bounds a step is its error
   initialDt: number;          // s - initial timestep guess
 
   // Error tolerances
@@ -2167,6 +2183,17 @@ export class RK45Solver {
     this.lastClosureError = m.rms;
     return m.rms;
   }
+
+  /** The worst stepError of this attempt. */
+  private actuatorError(to: SimulationState, dt: number): number {
+    this.lastActuatorError = { id: '', relative: 0 };
+    for (const op of this.constraintOperators) {
+      const e = op.stepError?.(to, dt);
+      if (e && e.relative > this.lastActuatorError.relative) this.lastActuatorError = e;
+    }
+    return this.lastActuatorError.relative;
+  }
+  public lastActuatorError = { id: '', relative: 0 };
   public lastClosureDetail?: { predicted: number; mismatch: number; response: number; c: number; mass: number };
 
   // Nodes priced at their average state, summed over all attempts.
@@ -2606,16 +2633,6 @@ export class RK45Solver {
     }
   }
 
-  /** The earliest time still ahead at which an operator is due to act. */
-  private nextActionTime(state: SimulationState): number {
-    let next = Infinity;
-    for (const op of this.constraintOperators) {
-      const t = op.nextActionTime?.(state) ?? Infinity;
-      if (t > state.time) next = Math.min(next, t);
-    }
-    return next;
-  }
-
   private applyPostAcceptConstraints(state: SimulationState, dt: number): SimulationState {
     let result = state;
     // The accepted step's own flows and rates set where the phases stand for
@@ -2734,9 +2751,12 @@ export class RK45Solver {
     this.candidateAdvectionRates = undefined;
     this.candidateAdvectionTendency = undefined;
     this.candidateStartFlows = undefined;
+    // The step works on its own copy, never the caller's state.
+    state = cloneSimulationState(state);
+    for (const op of this.constraintOperators) op.beginStep?.(state, dt);
     if (this.implicitMomentumActive() && this.pressureSolver) {
       const t0 = performance.now();
-      const solvedState = cloneSimulationState(state);
+      const solvedState = state;
       if (this.pressureSolver.config.implicitAdvection && this.pressureSolver.config.outerResolve) {
         const w0 = new Map<string, number>();
         for (const conn of state.flowConnections) w0.set(conn.id, conn.massFlowRate);
@@ -2804,12 +2824,8 @@ export class RK45Solver {
         return { newState: state, error: 1e10, k: [], errorRates: createZeroRates() };
       }
       this.operatorTimes.set('PressureSolver', (this.operatorTimes.get('PressureSolver') || 0) + (performance.now() - t0));
-      state = solvedState;
     }
 
-    // The step stamps its own working copy (stiff wall-fluid pairs, stiff
-    // boiler tubes), never the caller's state.
-    if (!(this.implicitMomentumActive() && this.pressureSolver)) state = cloneSimulationState(state);
     // Every wall-fluid pair live for the first stage; the ones this step
     // cannot resolve are found from its rates (see stiff-convection.ts).
     clearStiffConvection(state);
@@ -3263,18 +3279,6 @@ export class RK45Solver {
           bindingCeiling = `dome-crossing:${crossingNode}`;
         }
       }
-      // Land ON the time an operator is next due to act (nextActionTime).
-      const actionTime = this.nextActionTime(currentState);
-      const toAction = Math.max(actionTime - currentState.time, this.config.minDt);
-      if (toAction <= stepDt) {
-        stepDt = toAction;
-        // time + dt can round to just short of the time that dt was the
-        // distance to, which would leave the action to the step after. The
-        // rounding is settled in dt, and not by setting the clock, because a
-        // replay has only the logged dt to repeat the step from.
-        if (currentState.time + stepDt < actionTime) stepDt += actionTime * Number.EPSILON;
-        bindingCeiling = 'scheduled-action';
-      }
       // THE STEP FLOOR IS A CONTRACT, AND A CEILING THAT BREAKS IT IS A BUG.
       //
       // Everything above this line is a ceiling computed from the state, and
@@ -3380,7 +3384,8 @@ export class RK45Solver {
       // Closure-consistency error of the implicit pressure-flow solve: what
       // the solve predicted for this step's pressures against what the EOS
       // produced, as mispredicted inventory (see closureErrorNorm).
-      const closureNorm = this.closureErrorNorm(currentState, constrainedState, stepDt);
+      const closureNorm = Math.max(this.closureErrorNorm(currentState, constrainedState, stepDt),
+        this.actuatorError(constrainedState, stepDt));
       // Scaled so that closureTol reads on the same scale as relTol below.
       const closureError = this.flowErrorInControl() ? closureNorm * (this.config.relTol / this.config.closureTol) : 0;
 
@@ -3425,7 +3430,9 @@ export class RK45Solver {
         }
 
         flowSolveError = closureError > error
-          ? { nodeId: this.lastClosureNode, relative: this.lastClosureNodeRel } : undefined;
+          ? (this.lastActuatorError.relative > this.lastClosureError
+            ? { nodeId: this.lastActuatorError.id, relative: this.lastActuatorError.relative, controller: true }
+            : { nodeId: this.lastClosureNode, relative: this.lastClosureNodeRel }) : undefined;
         currentState = constrainedState;
         currentState.time += stepDt;
         this.lastAcceptedFlowRates = this.candidateFlowRates;
@@ -3526,11 +3533,10 @@ export class RK45Solver {
         // error off the solver's) restart from that sliver and climb back.
         this.currentDt = this.computeOptimalDt(explicitError, closureError, stepDt);
         // RESTORE THE CONTROLLER'S STEP PAST A CUT ONLY IF THE CUT'S REASON IS
-        // ACTUALLY GONE. The cuts above shorten the step for a reason that
-        // says nothing against the step the controller wanted (landing on a
-        // scheduled action is a third, as sure not to recur as the request's
-        // end: the action has been taken), so growing from the cut length would make the controller climb back geometrically
-        // from it - the thing this restore exists to prevent. But they
+        // ACTUALLY GONE. Both cuts above shorten the step for a reason that
+        // says nothing against the step the controller wanted, so growing from
+        // the cut length would make the controller climb back geometrically
+        // from it - the thing this restore exists to prevent. But the two cuts
         // differ in whether the reason survives the step:
         //
         //  - The request-end cut cannot recur. remainingTime is now zero (or
@@ -3566,6 +3572,7 @@ export class RK45Solver {
         const closureBound = sanityScore <= 1 && isFinite(effectiveError) && closureError > error;
         this.onStepRejected?.(currentState, constrainedState, stepDt,
           sanityScore > 1 ? lastSanityFailureReason
+            : closureBound && this.lastActuatorError.relative > this.lastClosureError ? `${this.lastActuatorError.id}: controller error ${this.lastActuatorError.relative.toExponential(2)} vs tol ${this.config.closureTol.toExponential(1)}`
             : closureBound ? `${this.lastClosureNode}: closure error ${this.lastClosureError.toExponential(2)} vs tol ${this.config.closureTol.toExponential(1)} (node rel ${this.lastClosureNodeRel.toExponential(2)})`
             : (isFinite(effectiveError) ? `rk45-error ${effectiveError.toExponential(2)}` : 'nan-error'));
 
@@ -3657,7 +3664,7 @@ export class RK45Solver {
    * path an accepted candidate takes - the pre-constraint sanity check, the
    * full constraint chain (pressure, temperature, phase, OTSG partition) -
    * then the post-accept operators with dt = jump, so their accumulators
-   * (creep damage, controller scans, actuator stroke, electrical stores) see
+   * (creep damage, control loops, actuator stroke, electrical stores) see
    * the jump as one long accepted step. Throws if the jumped state is not a
    * state the model can evaluate; the caller treats that as a rejection.
    */
@@ -3763,12 +3770,14 @@ export class RK45Solver {
       console.warn(`[RK45 singleStep] Sanity check warning: score=${sanityScore.toFixed(2)}`);
     }
 
+    this.actuatorError(constrainedState, this.currentDt);
     constrainedState.time += this.currentDt;
     this.lastAcceptedFlowRates = this.candidateFlowRates;
     // singleStep always accepts - run the irreversible-outcome operators too
     constrainedState = this.applyPostAcceptConstraints(constrainedState, this.currentDt);
 
-    const closureNorm = this.closureErrorNorm(state, constrainedState, this.currentDt);
+    const closureNorm = Math.max(this.closureErrorNorm(state, constrainedState, this.currentDt),
+      this.lastActuatorError.relative);
     const closureError = this.flowErrorInControl() ? closureNorm * (this.config.relTol / this.config.closureTol) : 0;
     const explicitError = Math.max(error, sanityScore * this.config.relTol);
     const effectiveError = Math.max(explicitError, closureError);

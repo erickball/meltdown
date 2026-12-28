@@ -1,5 +1,5 @@
 /**
- * The Xe-100's feed and helium flow controls, read off one scan of the loops
+ * The Xe-100's feed and helium flow controls, read off one step of the loops
  * with the flows set by hand (no plant is run, so this takes seconds).
  *
  * What broke: each feed pump was asked for half of the steam flow. With one
@@ -15,7 +15,7 @@ import { buildSimFromFile, test, assertBetween, assert, report } from './lib/sim
 const DESIGN_FEED = 77, DESIGN_HELIUM = 200e6 / (5195 * (1023 - 533));   // kg/s
 const base = buildSimFromFile('src/presets/xe100.json').state;
 const tube = base.flowNodes.get('hx-1-tube')!;
-/** Steam over 565 C at the outlet of the state the loops are scanned on */
+/** Steam over 565 C at the outlet of the state the loops read */
 const hot = evaluateOtsgSections(base, 'hx-1-tube', tube).ev.TSteamOut - 838;
 
 /** What each loop is asking for, with these flows in the plant (kg/s). */

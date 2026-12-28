@@ -1218,8 +1218,8 @@ for (const f of distinctPresets()) {
   check('half strength is where the burst model has it', (['low-alloy-steel', 'stainless-304', 'alloy-800h'] as const)
     .every(m => Math.abs(hotStrengthFactor(m, halfStrengthK(m)) - 0.5) < 1e-9));
   const plant = loadPlant('../src/presets/xe100.json'), sim = createSimulationFromPlant(plant), ctl = sim.components.controllers.get('ctl-fw-1')!;
-  check('a setpoint made of boiler readings is unknown before the first scan', loopReadings(sim, ctl).setpoint === null);
-  ctl.lastScanTime = 0; ctl.lastError = 2;
+  check('a setpoint made of boiler readings is unknown until the loop has run', loopReadings(sim, ctl).setpoint === null);
+  ctl.signals = {}; ctl.lastError = 2;
   const r = loopReadings(sim, ctl);
   check('and after it, is the flow plus the loop\'s error', Math.abs(r.setpoint! - r.measured! - 2) < 1e-9);
 }

@@ -17,11 +17,15 @@ the user ever tuning a PID.*
 2. **Controllers are devices, not physics.** Unlike the physics model, they
    MAY have deadbands, rate limits, and saturation — real controllers do.
    The physics stays clamp-free.
-3. **Sampled control, like a real DCS.** Controllers execute once per
-   accepted solver step (5–500 ms — faster than any real plant DCS scan).
-   They live in a `finalOnly` constraint operator, so RK45 stage states and
-   rejected steps never see partial controller updates, and controller state
-   (integrator) is part of `SimulationState` so save/rewind works.
+3. **Continuous control, with a scan's delay.** A real DCS scans at 0.1–1 s;
+   an analog cabinet does not scan at all. Loops are solved as continuous ones
+   behind a lag of half their `scanPeriod`, which is the delay a scan costs on
+   average, so nothing has to stop at each scan. What that gives up is the
+   trouble a scan rate itself can cause (a loop unstable because it scans too
+   slowly). The plant is given each actuator where it is expected to be over
+   the step; where the loop would really have had it is part of the error the
+   step is held to (`stepError`). Loops are advanced on accepted steps only, and
+   their state is part of `SimulationState` so save/rewind works.
 4. **Generic building blocks.** One `ControllerState` shape covers every
    loop; "loop templates" only choose how gains are derived. Any sensor can
    drive any actuator, including nonsensical pairings (the identification

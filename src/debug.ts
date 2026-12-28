@@ -194,7 +194,6 @@ export function updateDebugPanel(
     // Format dt limiter - shorten operator names
     let limiterDisplay = metrics.dtLimitedBy;
     if (limiterDisplay === 'config.maxDt') limiterDisplay = 'maxDt';
-    if (limiterDisplay === 'scheduled-action') limiterDisplay = 'controller scan due';
     if (limiterDisplay.startsWith('operator:')) limiterDisplay = limiterDisplay.slice('operator:'.length);
 
     // Build error contributors display - always reserve space for 3 lines to prevent layout jumping
@@ -206,12 +205,15 @@ export function updateDebugPanel(
     // The controller weighs two estimates. When the flow solve's is the larger,
     // the RK45 contributors are not what set the step either.
     if (metrics.dtLimitedBy === 'error-controller' && metrics.flowSolveError) {
-      const { nodeId, relative } = metrics.flowSolveError;
-      const tip = 'The flow solve predicts how each pressure will change over the step. This component ended the step ' +
+      const { nodeId, relative, controller } = metrics.flowSolveError;
+      const tip = controller
+        ? 'The step has to assume where each controller will move its valve, pump, heater or rods before it knows what the ' +
+          'plant will do. This one ended up furthest from that, by this share of what it controls.'
+        : 'The flow solve predicts how each pressure will change over the step. This component ended the step ' +
         'furthest from its prediction, so the flows in and out of it were off by this share of what it holds.';
       errorContributorsHtml = `<br><span class="debug-label" style="font-size: 10px;">Error sources:</span><br>` +
         `<span title="${tip}" style="color: #aaa; font-size: 10px; margin-left: 12px;">• ${nodeId} ` +
-        `<span style="color: #7af;">flow solve</span>: off by ${(relative * 100).toPrecision(2)}% of its contents</span>` +
+        `<span style="color: #7af;">${controller ? 'controller' : 'flow solve'}</span>: off by ${(relative * 100).toPrecision(2)}% of ${controller ? 'what it controls' : 'its contents'}</span>` +
         `<br>${emptyLine}<br>${emptyLine}`;
     } else if (metrics.dtLimitedBy === 'error-controller' && metrics.topErrorContributors && metrics.topErrorContributors.length > 0) {
       const typeLabels: Record<string, string> = {

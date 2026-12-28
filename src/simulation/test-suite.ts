@@ -4125,12 +4125,7 @@ test('an expression made only of constants is refused - nothing to follow', () =
     `a constant-only measurement must be refused, got: ${message || '(no error)'}`);
 });
 
-test('a loop scans on its own period, not on the solver step', () => {
-  // The velocity form increments by kp*(error - lastError), so running it
-  // every accepted step makes that term the step-to-step JITTER of the
-  // measurement rather than its change over a control interval. A lively
-  // plant takes hundreds of steps a second, and that noise walks the output
-  // around far faster than the integral can move it.
+test('a loop does the same in one long step as in many short ones, and does not chase jitter', () => {
   const op = new ControlSystemOperator();
   const build = (scanPeriod?: number) => {
     const ctl = {
@@ -4159,26 +4154,28 @@ test('a loop scans on its own period, not on the solver step', () => {
     return state;
   };
 
-  // Ten solver steps inside one scan period: exactly one update.
-  let s = build(0.5);
-  let updates = 0;
-  for (let i = 0; i < 10; i++) {
-    const before = s.components.controllers.get('ctl-x')!.lastScanTime;
-    s.time = i * 0.02;
-    s = op.applyConstraints(s, 0.02)!;
-    if (s.components.controllers.get('ctl-x')!.lastScanTime !== before) updates++;
-  }
-  assertClose(updates, 1, 0, `one scan period should give one update, got ${updates}`);
+  // A flow that climbs steadily at 2 kg/s per second, watched for 2 s
+  const after = (steps: number, jitter = 0): ControllerState => {
+    let s = build(0.5);
+    s.components.controllers.get('ctl-x')!.gains = { kp: 0.002, ki: 0.001 };
+    const dt = 2 / steps;
+    // the loop has been watching from before the climb began
+    s = op.applyConstraints(s, 1e-9)!;
+    for (let i = 1; i <= steps; i++) {
+      s.time = i * dt;
+      s.flowConnections[0].massFlowRate = 5 + 2 * i * dt + (i % 2 ? jitter : -jitter);
+      s = op.applyConstraints(s, dt)!;
+    }
+    return s.components.controllers.get('ctl-x')!;
+  };
+  const once = after(1), often = after(200);
+  assertClose(once.lastError, often.lastError, 1e-6, 'the lagged error');
+  assertClose(once.integral!, often.integral!, 1e-6, 'the integral');
+  assertClose(often.lastError, 20 - 4 + 0.25 * 2 * (1 - Math.exp(-8)), 1e-6, 'a ramp is seen half a scan late');
 
-  // Past the period, it scans again - and the increment uses the ELAPSED
-  // scan time, so the integral advances by the interval rather than by a
-  // solver step.
-  s.time = 0.6;
-  s = op.applyConstraints(s, 0.02)!;
-  const ctl = s.components.controllers.get('ctl-x')!;
-  assertClose(ctl.lastScanTime ?? -1, 0.6, 1e-9, 'the scan is stamped at the time it ran');
-  assert(ctl.lastOutput > 0.5,
-    `a +20 kg/s error must raise the command, got ${ctl.lastOutput.toFixed(4)}`);
+  // Jitter from step to step reaches the proportional part cut to about a
+  // fiftieth here, where a loop acting on each reading would take it whole.
+  assertClose(after(200, 1).lastError, often.lastError, 0.05, 'and the jitter is smoothed out');
 });
 
 /** A pump lifting from a liquid suction node through a liquid line into a
@@ -4256,9 +4253,9 @@ test('a pump lifting into a boiler is far more sensitive than the affinity law',
 });
 
 test('a flow loop is integral-only and closes on its setpoint without ringing', () => {
-  // The plant: flow answers speed within the scan, at the true pump gain.
+  // The plant: flow answers speed at once, at the true pump gain.
   // The loop must walk onto a new setpoint monotonically - a proportional
-  // term here rings through the one-scan delay.
+  // term here rings through the loop's lag.
   const op = new ControlSystemOperator();
   const rho = 865, gHr = rho * 9.81 * 6000, hStatic = (165e5 - 20e5) / gHr;
   const flowAt = (speed: number) => {
@@ -4286,11 +4283,18 @@ test('a flow loop is integral-only and closes on its setpoint without ringing', 
     `and should not have overshot, worst ${Math.min(...errors).toFixed(3)} kg/s`);
 });
 
+/** Hold every flow where it is until the loop's lag has caught up with it. */
+const letLagSettle = (op: ControlSystemOperator, state: SimulationState, flow: number): SimulationState => {
+  for (const c of state.flowConnections) c.massFlowRate = flow;
+  for (let i = 0; i < 40; i++) state = op.applyConstraints(state, 0.25)!;
+  return state;
+};
+
 test('a stroke limit does not swallow the integral', () => {
   // Hand gains with a proportional term large enough to hit the stroke
-  // limit on every scan, and a measurement that alternates so the kicks
+  // limit at every reading, and a measurement that alternates so the kicks
   // cancel. Under a single limit on the sum the command nets zero per pair
-  // of scans and a standing error is never corrected.
+  // of readings and a standing error is never corrected.
   const op = new ControlSystemOperator();
   let { state } = pumpLoopRig({ speed: 0.6, flow: 60, suctionP: 20e5, sinkP: 165e5,
     sink: 'boiler', setpoint: 62 });
@@ -4302,12 +4306,14 @@ test('a stroke limit does not swallow the integral', () => {
     for (const c of state.flowConnections) c.massFlowRate = i % 2 ? 62.9 : 60.9;   // mean error +0.1 kg/s
     state = op.applyConstraints(state, 0.25)!;
   }
+  state = letLagSettle(op, state, 62);
   const integral = state.components.controllers.get('ctl-p')!.integral!;
-  // It starts where it balances the first scan's kick, then gains ki*e*dt at
-  // the mean error over 40 scans, plus the one extra scan at +1.1.
+  // It starts where it balances the first reading, then gains ki*e*dt at the
+  // mean error over 40 readings, plus the one extra at +1.1, plus the first
+  // reading again for the step that led up to it.
   const started = 0.6 - 0.2 * 1.1;
-  assertClose(integral - started, 0.02 * 0.25 * (40 * 0.1 + 1.1), 1e-9,
-    'every scan of the standing error must reach the integral');
+  assertClose(integral - started, 0.02 * 0.25 * (40 * 0.1 + 1.1 + 1.1), 1e-9,
+    'all of the standing error must reach the integral');
 });
 
 test('a spike too fast for the stroke limit leaves the command where it was', () => {
@@ -4327,6 +4333,7 @@ test('a spike too fast for the stroke limit leaves the command where it was', ()
     for (const c of state.flowConnections) c.massFlowRate = sawtooth(i);
     state = op.applyConstraints(state, 0.25)!;
   }
+  state = letLagSettle(op, state, 60);
   const out = state.components.controllers.get('ctl-p')!.lastOutput;
   assertClose(out, 0.6, 1e-9, `ten spikes that each came back must net nothing, got ${out.toFixed(4)} from 0.6000`);
 });
@@ -4368,6 +4375,7 @@ test('a gain that differs on the way up and the way down nets nothing over a cyc
     for (const c of state.flowConnections) c.massFlowRate = 60 - 0.8 * (phase <= 5 ? phase : 10 - phase);
     state = op.applyConstraints(state, 0.25)!;
   }
+  state = letLagSettle(op, state, 60);
   const out = state.components.controllers.get('ctl-p')!.lastOutput;
   assertClose(out, 0.6, 1e-9, `ten cycles back to zero error must net nothing, got ${out.toFixed(4)} from 0.6000`);
 });

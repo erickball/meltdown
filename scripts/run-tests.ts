@@ -29,8 +29,8 @@ interface TestDef { file: string; fast: boolean }
 // test-rack-sections 40 s, test-otsg-flow-directions 37 s,
 // check-moisture-separator 30 s, test-loop-authority 27 s, test-slow-mode 26 s,
 // check-pebble-spill 25 s, check-triso-release 18 s, test-pump-placement 17 s,
-// test-draws-follow-step 14 s, test-scan-landing 12 s. Of the others only test-pump-line (19 s) takes
-// over 10 s, and most take about 1. When a change is in one of those areas,
+// test-draws-follow-step 14 s, test-continuous-loops 80 s. Of the others only
+// test-pump-line (19 s) takes over 10 s, and most take about 1. When a change is in one of those areas,
 // run the fast set plus that test by name (e.g. `--fast` then `slow-mode`).
 //
 // The tests are started in this order, long ones first, and the first two set
@@ -137,7 +137,7 @@ const TESTS: TestDef[] = [
   { file: 'scripts/test-core-reflector.ts', fast: true },
   { file: 'scripts/check-pipe-friction.ts', fast: true },
   { file: 'scripts/test-draws-follow-step.ts', fast: false },
-  { file: 'scripts/test-scan-landing.ts', fast: false },
+  { file: 'scripts/test-continuous-loops.ts', fast: false },
 ];
 
 const args = process.argv.slice(2);
