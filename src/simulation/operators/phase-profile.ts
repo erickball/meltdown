@@ -377,6 +377,35 @@ export function nodeVoidProfile(node: FlowNode): VoidProfile {
   return p;
 }
 
+/**
+ * Steam coming up through the water past each of the heights `at` (rising
+ * order), kg/s: what is made below it. What is not made at a known height is
+ * made evenly through the still water; where that is steam condensing it takes
+ * away what has come up so far, and no more than that.
+ */
+export function steamRising(traffic: PhaseTraffic, still: number, at: number[], extra = 0): number[] {
+  const located = traffic.made ?? [];
+  let rest = traffic.boiling + extra;
+  for (const m of located) rest -= m.steam;
+  const stops = [0, still, ...at];
+  for (const m of located) stops.push(m.lo, m.hi);
+  stops.sort((a, b) => a - b);
+  const made = (z: number): number => {
+    let s = rest * below(z, 0, still);
+    for (const m of located) s += m.steam * below(z, m.lo, m.hi);
+    return s;
+  };
+  const out: number[] = [];
+  let up = 0, was = 0, j = 0;
+  for (const z of stops) {
+    const now = made(z);
+    up = Math.max(0, up + now - was);
+    was = now;
+    while (j < at.length && at[j] <= z) { out.push(up); j++; }
+  }
+  return out;
+}
+
 function trafficProfile(node: FlowNode, traffic: PhaseTraffic, H: number, gas: number, still: number): VoidProfile {
   const plan = planAreas(node);
   const s = driftScales(node);
@@ -400,7 +429,11 @@ function trafficProfile(node: FlowNode, traffic: PhaseTraffic, H: number, gas: n
   }
   const marks = [0, H];
   for (const e of spans) marks.push(e.lo, e.hi);
-  if (traffic.boiling > 0) {
+  const located = traffic.made ?? [];
+  if (located.length > 0) {
+    for (const m of located) marks.push(m.lo, 0.5 * (m.lo + m.hi), m.hi);
+    for (const f of [0.02, 0.08, 0.2, 0.4, 0.7, 1]) marks.push(f * still);
+  } else if (traffic.boiling > 0) {
     // Heat and flashing make steam all through the water
     spans.push({ lo: 0, hi: still, liquid: 0, vapour: traffic.boiling / M_H2O_KG_PER_MOL / molar });
     for (const f of [0.02, 0.08, 0.2, 0.4, 0.7, 1]) marks.push(f * still);
@@ -425,6 +458,11 @@ function trafficProfile(node: FlowNode, traffic: PhaseTraffic, H: number, gas: n
       if (e.liquid > 0) inL[i] += f * e.liquid; else outL[i] -= f * e.liquid;
       if (e.vapour > 0) inV[i] += f * e.vapour; else outV[i] -= f * e.vapour;
     }
+  }
+  if (located.length > 0) {
+    // (What condensed the steam arriving has been taken off that already)
+    const used = traffic.boiling < 0 ? steamIn * (1 - kept) : 0;
+    steamRising(traffic, still, z, used).forEach((w, i) => { inV[i] += w / M_H2O_KG_PER_MOL / molar; });
   }
   const e = n - 1;
   const A = z.map(areaAt);

@@ -266,6 +266,21 @@ export function nodeHeatCapacity(node: {
   return C;
 }
 
+/**
+ * Heat a kilogram of a solid holds over what it held at 300 K, J/kg: the
+ * integral of the heat capacity above, the heat of fusion included as far as
+ * it has melted. For matter that moves from one node to another and takes its
+ * heat with it.
+ */
+export function solidHeatContent(node: Parameters<typeof nodeHeatCapacity>[0]): number {
+  const T0 = 300, n = 64, T = node.temperature;
+  // (nodeHeatCapacity without its melting term, which is far too narrow for these steps)
+  const cp = (t: number): number => nodeHeatCapacity({ ...node, mass: 1, temperature: t, latentHeatFusion: undefined });
+  let sum = 0;
+  for (let i = 0; i <= n; i++) sum += (i === 0 || i === n ? 1 : i % 2 ? 4 : 2) * cp(T0 + (T - T0) * i / n);
+  return sum * (T - T0) / (3 * n) + meltFraction(node) * (node.latentHeatFusion ?? 0);
+}
+
 // ============================================================================
 // Conduction Rate Operator
 // ============================================================================

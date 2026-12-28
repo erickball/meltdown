@@ -6,7 +6,7 @@
 import type { FlowNode, PhaseTraffic, SimulationState } from '../types';
 import type { FlowNodeRates } from '../rk45-solver';
 import { drawAtEnd, zoneWaterShare } from './connection-hydraulics';
-import { dryRodHeat } from './rising-gas';
+import { rodHeat } from './rising-gas';
 import { driftScales, driftSpeed, profileSeparation, nodeVoidProfile } from './phase-profile';
 import { nodeGasVolume } from '../mixture-properties';
 import { ALL_GAS_SPECIES, R_GAS, averageMolecularWeight, mixtureCv, totalMoles } from '../gas-properties';
@@ -174,7 +174,7 @@ export function updatePhaseTraffic(state: SimulationState, rates: NodeRates | un
   }
 
   updateSwirl(state, dt);
-  const dryHeat = dryRodHeat(state);
+  const rods = rodHeat(state);
 
   for (const [id, node] of state.flowNodes) {
     if (node.fluid.phase !== 'two-phase') { node.phaseTraffic = undefined; node.separation = undefined; continue; }
@@ -186,23 +186,36 @@ export function updatePhaseTraffic(state: SimulationState, rates: NodeRates | un
     // water boils water too: from rods standing out of it, from a fire. That
     // steam comes off the surface: it raises no bubbles below it, and is left
     // out here, with what reactions in the gas make or use up themselves.
-    const overWater = (dryHeat.get(id) ?? 0) + (r?.dGasHeat ?? 0);
+    const overWater = (rods.get(id)?.dry ?? 0) + (r?.dGasHeat ?? 0);
     let boiling = 0;
+    // Steam lifts the water above the place where it is made, not below it
+    const perKg = evaporationHeat(node.fluid.temperature);
+    let made: NonNullable<PhaseTraffic['made']> = [];
     if (r) {
+      for (const w of rods.get(id)?.wet ?? []) made.push({ id: w.id, lo: w.lo, hi: w.hi, steam: w.heat / perKg });
+      if (r.dFloorHeat) made.push({ id: 'floor', lo: 0, hi: 0, steam: r.dFloorHeat / perKg });
       const change = saturatedChange(node, r.dMass, r.dEnergy);
       const surface = overWater + dilutionHeat(node, r, change);
       boiling = change.steam - n.steam - (r.dGasSteam ?? 0)
-        - (surface !== 0 ? surface / evaporationHeat(node.fluid.temperature) : 0);
+        - (surface !== 0 ? surface / perKg : 0);
     }
     const old = node.phaseTraffic;
     let traffic: PhaseTraffic;
     if (!old) {
-      traffic = { ends: n.ends, boiling };
+      traffic = { ends: n.ends, boiling, made };
     } else {
       const H = node.height ?? Math.cbrt(node.volume);
       const u = driftSpeed(driftScales(node), nodeGasVolume(node) / node.volume);
       const f = H > 0 ? 1 - Math.exp(-dt * (u / H + n.through / node.fluid.mass)) : 1;
       const was = new Map(old.ends.map(e => [e.id, e]));
+      const wasMade = new Map((old.made ?? []).map(m => [m.id, m]));
+      // What has stopped fades out over the same time
+      const still = new Set(made.map(m => m.id));
+      for (const m of wasMade.values()) if (!still.has(m.id) && f < 1) made.push({ ...m, steam: 0 });
+      made = made.map(m => {
+        const o = wasMade.get(m.id)?.steam ?? 0;
+        return { ...m, steam: o + f * (m.steam - o) };
+      });
       traffic = {
         ends: n.ends.map(e => {
           const o = was.get(e.id);
@@ -212,12 +225,16 @@ export function updatePhaseTraffic(state: SimulationState, rates: NodeRates | un
           };
         }),
         boiling: old.boiling + f * (boiling - old.boiling),
+        made,
       };
     }
     for (const e of traffic.ends) {
       if (!Number.isFinite(e.liquid + e.steam + e.gas)) {
         throw new Error(`[PhaseTraffic] ${id}: ${e.id} carries ${e.liquid} kg/s water, ${e.steam} kg/s steam, ${e.gas} mol/s gas.`);
       }
+    }
+    for (const m of made) {
+      if (!Number.isFinite(m.steam + m.lo + m.hi)) throw new Error(`[PhaseTraffic] ${id}: ${m.id} makes ${m.steam} kg/s of steam between ${m.lo} and ${m.hi} m.`);
     }
     if (!Number.isFinite(traffic.boiling)) throw new Error(`[PhaseTraffic] ${id}: boiling at ${traffic.boiling} kg/s.`);
     node.phaseTraffic = traffic;

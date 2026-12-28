@@ -11,6 +11,7 @@ import { nodeLiquidLevel } from '../src/simulation';
 import { hottest, rackSections, RACK_SECTIONS } from '../src/simulation/rack-sections';
 import { makeConvectionNodeProps, convectionPairHeat } from '../src/simulation/operators/rate-operators';
 import { nodeVoidProfile } from '../src/simulation/operators/phase-profile';
+import { rodHeat } from '../src/simulation/operators/rising-gas';
 import { cloneSimulationState } from '../src/simulation/solver';
 import type { SimulationState } from '../src/simulation/types';
 
@@ -33,6 +34,8 @@ const clad = (s: SimulationState): number[] => rackSections(s, 'pool')!.clad.map
 const rising = (s: SimulationState) => makeConvectionNodeProps(s).rising.get('pool-racks')!;
 /** Top of the froth, m above the floor: the rods below it are wet. */
 const froth = (s: SimulationState): number => nodeVoidProfile(s.flowNodes.get('pool')!).level;
+/** Heat the rods give the water, W. */
+const toWater = (s: SimulationState): number => rodHeat(s).get('pool')!.wet.reduce((q, w) => q + w.heat, 0);
 const say = (T: number[]): string => T.map(t => t.toFixed(0)).join(' ');
 
 test('The sections add up to the rack', () => {
@@ -51,7 +54,7 @@ test('Under water every section stays at boiling', () => {
 });
 
 test('Froth keeps the rods it covers at boiling', () => {
-  const sim = pool(2.6);
+  const sim = pool(2.7);
   run(sim, 200, 0.5);
   const still = nodeLiquidLevel(sim.state.flowNodes.get('pool')!), top = froth(sim.state);
   assert(still < 0.65 * (BOTTOM + HIGH) && top > BOTTOM + HIGH, `the froth of ${still.toFixed(2)} m of water should stand over the rack, it reaches ${top.toFixed(2)} m`);
@@ -127,10 +130,8 @@ test('Heat given to steam over the water does not swell the froth', () => {
   const r = rackSections(sim.state, 'pool')!;
   for (let k = 5; k < RACK_SECTIONS; k++) r.clad[k].temperature = r.pellets[k].temperature = 1000;
   run(sim, 40, 0.5);
-  const s = sim.state, cache = makeConvectionNodeProps(s);
-  const heat = s.convectionConnections.filter(c => c.risingGas).map(c => convectionPairHeat(s, c, cache));
-  const sum = (q: number[]): number => q.reduce((x, y) => x + y, 0);
-  const wet = sum(heat.slice(0, 3)), dry = sum(heat.slice(3)), made = s.flowNodes.get('pool')!.phaseTraffic!.boiling;
+  const s = sim.state;
+  const wet = toWater(s), dry = rodHeat(s).get('pool')!.dry, made = s.flowNodes.get('pool')!.phaseTraffic!.boiling;
   console.log(`      froth to ${froth(s).toFixed(2)} m, ${made.toFixed(2)} kg/s made in the water by ${(wet / 1e6).toFixed(1)} MW, with ${(dry / 1e6).toFixed(1)} MW going to the steam over it`);
   assert(dry > 0.2 * wet, `only ${dry} W into the steam`);
   assert(Math.abs(made * HFG / wet - 1) < 0.1, `${made.toFixed(2)} kg/s of bubbles, against ${(wet / HFG).toFixed(2)} from the heat put into the water`);
@@ -162,13 +163,47 @@ test('Cladding burning over the water does not swell the froth', () => {
   top.oxidation!.oxidizedFraction = 0.1;
   top.temperature = r.pellets[RACK_SECTIONS - 1].temperature = 1650;
   run(sim, 60, 0.5);
-  const s = sim.state, n = s.flowNodes.get('pool')!, cache = makeConvectionNodeProps(s);
-  const wet = s.convectionConnections.filter(c => c.risingGas).slice(0, 3).reduce((q, c) => q + convectionPairHeat(s, c, cache), 0);
+  const s = sim.state, n = s.flowNodes.get('pool')!;
+  const wet = toWater(s);
   const made = n.phaseTraffic!.boiling, H2 = n.fluid.ncg!.H2;
   console.log(`      ${H2.toFixed(0)} mol of hydrogen over it, water ${(T0 - n.fluid.temperature).toFixed(1)} K cooler, froth ${before.toFixed(2)} -> ${froth(s).toFixed(2)} m, ${made.toFixed(2)} kg/s made in the water by ${(wet / 1e6).toFixed(1)} MW`);
   assert(H2 > 100, `only ${H2.toFixed(0)} mol of hydrogen, so nothing is burning`);
   assert(T0 - n.fluid.temperature > 1, 'hydrogen in the steam should let the water evaporate cooler');
   assert(Math.abs(made * HFG / wet - 1) < 0.15, `${made.toFixed(2)} kg/s of bubbles, against ${(wet / HFG).toFixed(2)} from the heat put into the water`);
+});
+
+test('Steam lifts the water above the rods it is made on, not the water below them', () => {
+  const sim = pool(1.4);
+  run(sim, 200, 0.5);
+  const n = sim.state.flowNodes.get('pool')!, still = nodeLiquidLevel(n);
+  const at = (lo: number, hi: number, z: number) => {
+    n.phaseTraffic = { ends: [], boiling: 10, made: [{ id: 'x', lo, hi, steam: 10 }] };
+    const p = nodeVoidProfile(n);
+    let i = 0;
+    while (i < p.z0.length - 1 && z > p.z1[i]) i++;
+    return { level: p.level, void: p.a0[i] };
+  };
+  const low = at(0, 0, 0.5 * still), high = at(0.8 * still, still, 0.5 * still);
+  console.log(`      10 kg/s made on the floor: froth to ${low.level.toFixed(2)} m; made near the surface: ${high.level.toFixed(2)} m, over ${still.toFixed(2)} m of water`);
+  assert(low.void > 0.3 && high.void === 0, `void half-way up: ${low.void} with steam from the floor, ${high.void} with steam from near the surface`);
+  assert(high.level < still + 0.5 * (low.level - still), 'steam made near the surface should lift far less water');
+});
+
+test('Froth from melt on the floor quenches the rods it reaches, not the whole hot rack', () => {
+  const sim = pool(0.94);
+  run(sim, 60, 0.5);
+  // The unattended level, 15,170 s in
+  const r = rackSections(sim.state, 'pool')!;
+  [371, 372, 547, 768, 960, 1135, 1355, 2700].forEach((T, k) => { r.clad[k].temperature = r.pellets[k].temperature = T; });
+  r.clad[RACK_SECTIONS - 1].oxidation!.oxidizedFraction = 1;   // burnt out by then
+  const debris = sim.state.thermalNodes.get('pool-corium-ex')!;
+  debris.mass = 5300; debris.temperature = 2000;
+  let P = 0;
+  for (let t = 0; t < 90; t++) { run(sim, 1, 0.5); P = Math.max(P, sim.state.flowNodes.get('pool')!.fluid.pressure); }
+  const T = clad(sim.state);
+  console.log(`      peak ${(P / 1e5).toFixed(2)} bar, froth ${froth(sim.state).toFixed(2)} m, clad ${say(T)} C`);
+  assert(P < 1.3e5, `the pool reached ${(P / 1e5).toFixed(2)} bar`);
+  for (let k = 4; k < RACK_SECTIONS; k++) assert(T[k] > 550, `section ${k + 1} was cooled to ${T[k].toFixed(0)} C`);
 });
 
 report('rack sections');
