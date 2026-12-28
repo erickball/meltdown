@@ -2147,6 +2147,10 @@ export interface SolverMetrics {
 
   // Error contributors - top sources of RK45 error
   topErrorContributors: ErrorContributor[];
+  // Set when the flow solve's own error, not the RK45 error above, was the
+  // larger of the two on the last accepted step: the node it was worst at, and
+  // how much of that node's contents its flows were wrong by.
+  flowSolveError?: { nodeId: string; relative: number };
 
   // Performance ratio
   realTimeRatio: number;            // sim_time / wall_time (< 1 means falling behind)
