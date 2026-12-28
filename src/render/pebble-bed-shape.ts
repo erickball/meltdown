@@ -96,11 +96,13 @@ function volumeBelow(s: PebbleBedShape, apex: number): number {
  * Height of the heap's peak with `fill` of the as-built pebbles left. A bed
  * draining from below goes down as one body with its surface unchanged while
  * it is deep, so the cone is simply lowered. `below` is what a pipe under the
- * chute holds (m3), which is the last to run out.
+ * chute holds (m3), which is the last to run out. More than the as-built
+ * pebbles (a full bed is, by rounding: its mass and its burn-off are
+ * integrated apart) lift the heap up the straight side.
  */
 export function bedApexAt(s: PebbleBedShape, fill: number, below = 0): number {
-  if (fill === 1) return s.apex;
-  if (!(fill >= 0 && fill < 1)) throw new Error(`[pebbleBedShape] bed fill fraction ${fill}`);
+  if (!(fill >= 0 && fill < Infinity)) throw new Error(`[pebbleBedShape] bed fill fraction ${fill}`);
+  if (fill >= 1) return s.apex + (fill - 1) * (volumeBelow(s, s.apex) + below) / (Math.PI * s.radius * s.radius);
   const want = fill * (volumeBelow(s, s.apex) + below) - below;
   if (want <= 0) return s.chuteBottom;
   let lo = s.chuteBottom, hi = s.apex;
@@ -141,7 +143,7 @@ export function bedPieces(s: PebbleBedShape, apex: number): { chute: BedPiece; h
   return {
     chute: piece(s.chuteBottom, s.hopperBottom, s.chuteRadius, s.chuteRadius),
     hopper: piece(s.hopperBottom, s.hopperTop, s.chuteRadius, s.radius),
-    side: piece(s.hopperTop, s.shoulder, s.radius, s.radius),
+    side: { from: s.hopperTop, to: Math.max(s.hopperTop, meets), radiusFrom: s.radius, radiusTo: s.radius },
     heap: { from: meets, to: Math.max(meets, apex), radiusFrom: Math.max(0, (apex - meets) / slope), radiusTo: 0 },
   };
 }

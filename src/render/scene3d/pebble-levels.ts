@@ -10,7 +10,7 @@ import type { CoreBarrelComponent, PlantState } from '../../types';
 import { bedApexAt, bedPieces, chutePipeFillAt, type BedPiece } from '../pebble-bed-shape';
 import type { CylinderPart, PebbleBed3D, Scene3DModel } from './types';
 
-/** The surface is drawn to the nearest this, m, so a slow drain does not remake it every frame. */
+/** The surface is drawn to about the nearest this, m (a whole number of them in the as-built bed), so a slow drain does not remake it every frame. */
 const STEP = 0.005;
 
 /** Where a cylinder stands now; no length: nothing is left of it. */
@@ -26,7 +26,8 @@ export function pebbleLevels(model: Scene3DModel, plant: PlantState): Map<string
   const parts = new Map(model.parts.map(p => [p.id, p]));
   for (const bed of model.beds) {
     const { shape, bottom } = bed, fill = fillOf(bed, plant);
-    const apex = fill === 1 ? shape.apex : shape.chuteBottom + Math.round((bedApexAt(shape, fill, bed.below) - shape.chuteBottom) / STEP) * STEP;
+    const depth = shape.apex - shape.chuteBottom, steps = Math.ceil(depth / STEP);
+    const apex = shape.chuteBottom + depth * (Math.round((bedApexAt(shape, fill, bed.below) - shape.chuteBottom) / depth * steps) / steps);
     const put = (name: string, p: BedPiece) => {
       const id = `${bed.coreId}:${name}`;
       if (parts.has(id)) out.set(id, { base: { ...bottom, z: bottom.z + p.from }, length: p.to - p.from, radius: p.radiusFrom, radiusEnd: p.radiusTo });

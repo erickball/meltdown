@@ -793,6 +793,10 @@ for (const shape of ['cylinder', 'rectangle'] as const) {
       const p = xeModel.parts.find(q => q.id === id)!;
       return p.shape === 'cylinder' && Math.abs(p.length - s.length) < 1e-9 && Math.abs(p.base.z - s.base.z) < 1e-9 && Math.abs(p.radius - s.radius) < 1e-9;
     }));
+    // Mass and burn-off are integrated apart, so a full bed reads a rounding either side of 1
+    check('a rounding over or under full is drawn as full, and more pebbles stand higher', [1 + 4e-16, 1 - 4e-16].every(f =>
+      [...levels(f)].every(([id, s]) => Math.abs(s.length - full.get(id)!.length) < 1e-9 && Math.abs(s.base.z - full.get(id)!.base.z) < 1e-9))
+      && Math.abs(volume(levels(1.05)) / volume(full) - 1.05) < 0.005);
     const wrong: string[] = [];
     let top = Infinity;
     for (let i = 99; i >= 0; i--) {

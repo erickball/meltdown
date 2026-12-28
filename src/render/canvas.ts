@@ -1496,6 +1496,12 @@ export class PlantCanvas {
     };
   }
 
+  /** Drawing is in CSS px, on a canvas with the screen's own pixels. */
+  private scaleToScreen(): void {
+    const dpr = window.devicePixelRatio || 1;
+    this.ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  }
+
   public resize(): void {
     const rect = this.canvas.getBoundingClientRect();
     const dpr = window.devicePixelRatio || 1;
@@ -1503,10 +1509,7 @@ export class PlantCanvas {
     this.canvas.width = rect.width * dpr;
     this.canvas.height = rect.height * dpr;
 
-    // Reset transform before scaling (setting canvas.width already resets it,
-    // but be explicit to avoid issues)
-    this.ctx.setTransform(1, 0, 0, 1, 0, 0);
-    this.ctx.scale(dpr, dpr);
+    this.scaleToScreen();
     this.grid.setViewportSize(rect.width, rect.height);
     this.scene3d.resize();
   }
@@ -1975,6 +1978,7 @@ export class PlantCanvas {
     if (this.frameAborted) {
       this.frameAborted = false;
       (this.ctx as CanvasRenderingContext2D & { reset?: () => void }).reset?.();
+      this.scaleToScreen();   // reset() takes the screen's scaling with it
     }
     this.frameAborted = true;
     try {
