@@ -596,6 +596,20 @@ function pipe(id: string, label: string,
   });
 }
 
+// Defuel chute: carries on from the chute under the bed, out through the
+// RPV's bottom head and the floor slab, to the fuel handling room below. It
+// stands full of pebbles and open to the core's helium. Laid from its lower
+// end; the fuel handling machine that closes it off is not modelled. Eight
+// pebbles across, so that they do not bridge.
+const CHUTE_BORE = 0.48, CHUTE_FOOT = 4;
+pipe('pipe-chute-1', 'Defuel Chute',
+  { x: RPV_X, y: 78, elevation: CHUTE_FOOT }, { x: RPV_X, y: 78, elevation: RPV_LIFT },
+  CHUTE_BORE, heFluid(T_CORE_IN), {
+    pebbleChute: true, containedBy: 'bui-rx', initialNcg: HE,
+    pressureRating: P_DESIGN_BAR,
+    thickness: designWallThickness({ pressureBar: P_DESIGN_BAR, diameter: CHUTE_BORE, measuredOn: 'inner', form: 'seamless', nqa1: true }),
+  });
+
 const P_DUMP = 175e5; // Pa, header pressure the turbine bypass holds
 
 // Main steam header: from the SG building wall down to the turbine floor.
@@ -1561,6 +1575,10 @@ connect('rv-1', 'rv-1-core-in', 'cb-1', 'cb-1-top',
 // Core bottom -> hot gas duct inner pipe, at the duct centerline
 connect('cb-1', 'cb-1-bottom', 'cv-1', 'cv-1-inner-in',
   { initialFlowRate: HE_FLOW_INIT, fromElevation: 0, toElevation: DUCT_OD / 2, flowArea: 0.78, length: 3, resistanceCoeff: 1.5 });
+// Core bottom -> defuel chute: a dead end, full of pebbles
+connect('cb-1', 'cb-1-bottom', 'pipe-chute-1', 'pipe-chute-1-right',
+  { initialFlowRate: 0, fromElevation: 0, toElevation: 0, flowArea: +(Math.PI * CHUTE_BORE ** 2 / 4).toFixed(4),
+    length: +BARREL.bottom.toFixed(2), resistanceCoeff: 1.5 });
 // Duct inner pipe -> bundle shell top
 connect('cv-1', 'cv-1-inner-out', 'hx-1', 'hx-1-shell-1',
   { initialFlowRate: HE_FLOW_INIT, fromElevation: DUCT_OD / 2, toElevation: SG_BUNDLE_HEIGHT, flowArea: 0.78, length: 3, resistanceCoeff: 1.5 });
@@ -1914,25 +1932,27 @@ const depressurizedCooldown = {
   }],
 };
 
-// Defuel chute break: the pebble discharge line under the core shears off
-// where it leaves the RPV's bottom head. The 0.2 m opening (a few pebble
+// Defuel chute break: the chute cracks open in the fuel handling room under
+// the reactor, halfway down its run. The 0.2 m opening (a few pebble
 // diameters) both blows the primary down and lets the bed drain through it
 // at the Beverloo rate - ~8 kg/s, the whole core in an hour and a half -
-// onto the reactor building floor, where the hot pebbles pile up in air
+// onto that room's floor, where the hot pebbles pile up in air
 // (PebbleSpillRateOperator). Station blackout as in the DLOFC.
+// It comes early, as the tube rupture below does.
+const CHUTE_BREAK = 40; // s
 const chuteBreak = {
-  description: 'Defuel chute break at t=400 s: the pebble discharge line shears off at the ' +
-    'RPV bottom head with station blackout; the rods drop. Helium blows down through the 0.2 m ' +
-    'opening and the pebble bed drains out through it onto the reactor building floor, ' +
+  description: 'Defuel chute break at t=40 s: the pipe the pebbles leave the core by ' +
+    'breaks in the room below the reactor, with station blackout; the rods drop. Helium blows down through the 0.2 m ' +
+    'opening and the pebble bed drains out through it onto that room\'s floor, ' +
     'where the spilled pebbles heat up under their own decay heat and burn in the air.',
   events: [{
-    time: SETTLE,
-    message: 'Defuel chute sheared at the RPV bottom head with station blackout, rods dropped, steam generator isolated',
+    time: CHUTE_BREAK,
+    message: 'Defuel chute broken below the RPV with station blackout, rods dropped, steam generator isolated',
     actions: [
       ...stationBlackout.events[0].actions,
       {
-        kind: 'burst', id: 'rv-1', area: Math.PI * 0.1 * 0.1, elevation: 0,
-        breachMessage: 'Defuel chute sheared at the bottom head - helium and pebbles pouring into the reactor building',
+        kind: 'burst', id: 'pipe-chute-1', area: Math.PI * 0.1 * 0.1, elevation: 0,
+        breachMessage: 'Defuel chute broken - helium and pebbles pouring into the room below the reactor',
       },
       // The steam and feed isolation valves shut on the trip, as they do on a
       // blackout. Left coupled to the dead turbine loop the steam generator's

@@ -312,7 +312,7 @@ test('Pump loop settles near curve/friction operating point', () => {
     ]
   );
   const before = totalMassAndEnergy(sim.state);
-  run(sim, 25.0);
+  run(sim, 25.0, 0.1);
   const state = sim.state;
   const q = flowRate(state, 'pmp', 'tb');
   assertBetween(q, 216 * 0.65, 216 * 1.35, 'loop flow vs analytic operating point (216 kg/s)');
@@ -340,7 +340,7 @@ test('Deadheaded pump stalls at shutoff head without runaway', () => {
       makeConn({ from: 'pmp', to: 'dead', flowArea: 0.05 }),
     ]
   );
-  run(sim, 40.0);
+  run(sim, 40.0, 0.1);
   const state = sim.state;
   const pDead = nodePressure(state, 'dead');
   const pSrc = nodePressure(state, 'src');
@@ -413,7 +413,7 @@ test('Connected tanks equalize liquid levels', () => {
   );
   const dm0 = nodeMass(sim.state, 'full') - nodeMass(sim.state, 'empty');
   assert(dm0 > 1000, `initial mass imbalance should be large, got ${dm0.toFixed(0)} kg`);
-  run(sim, 30.0);
+  run(sim, 30.0, 0.1);
   const dm = nodeMass(sim.state, 'full') - nodeMass(sim.state, 'empty');
   assert(dm < 0.6 * dm0,
     `levels should equalize: imbalance only fell ${dm0.toFixed(0)} -> ${dm.toFixed(0)} kg in 30 s`);
@@ -429,7 +429,7 @@ test('Sealed saturated tanks on a liquid line alone hold their levels apart (ste
     [makeConn({ from: 'full', to: 'empty', flowArea: 0.05, length: 1, fromElevation: 0.05, toElevation: 0.05 })]
   );
   const dm0 = nodeMass(sim.state, 'full') - nodeMass(sim.state, 'empty');
-  run(sim, 30.0);
+  run(sim, 30.0, 0.1);
   const dm = nodeMass(sim.state, 'full') - nodeMass(sim.state, 'empty');
   const full = sim.state.flowNodes.get('full')!;
   const empty = sim.state.flowNodes.get('empty')!;

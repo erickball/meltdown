@@ -721,3 +721,16 @@ function anchorEffectiveness(
 
   return thieleEffectiveness(L_c * Math.sqrt(k_v / D_eff));
 }
+
+/**
+ * Form-loss coefficient of a length of pipe packed with pebbles, on the
+ * velocity it would have empty: the KTA 3102.3 pebble-bed correlation,
+ * dp = psi (1-e)/e^3 (L/d) rho V^2/2 with psi = 320/Re' + 6/Re'^0.1. psi is
+ * taken at Re' = 1e5, where a chute blowing down is; the second term falls
+ * only a fifth for each decade.
+ */
+export function packedPebbleLoss(length: number, pebbleDiameter: number): number {
+  const Re = 1e5, e = PEBBLE_BED_VOID_FRACTION;
+  const psi = 320 / Re + 6 / Math.pow(Re, 0.1);
+  return psi * (1 - e) / (e * e * e) * length / pebbleDiameter;
+}

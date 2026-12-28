@@ -200,6 +200,15 @@ export function deserializeSimulationState(
   delete (state as unknown as Record<string, unknown>).version;
 
   restoreDerivedState(state);
+  // Saves from before floor slabs had weight do not say what theirs weigh
+  const weightless = Array.from(state.burstStates?.values() ?? [])
+    .flatMap(b => b.neighbourFaces ?? []).filter(f => f.ownWeight === undefined);
+  if (weightless.length > 0) {
+    for (const f of weightless) f.ownWeight = 0;
+    onLoss(
+      `This save (t=${state.time.toFixed(0)} s) is from a build that did not count the weight of floor slabs. ` +
+      'Until the plant is rebuilt, its slabs fail as if they weighed nothing: too easily upward, not easily enough downward.');
+  }
   if (d.surfaceWater) {
     state.surfaceWater = restoreSurfaceWater(d.surfaceWater, state.terrain, state.time, onLoss);
   }

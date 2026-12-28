@@ -32,6 +32,7 @@ import { connectionDrawElevation, generatorSide, radiantRingOf, waterBodyOf } fr
 import type { TerrainSpec } from '../../terrain-types';
 import { terrainHeightAt, buildTerrainModel, cellCenter as terrainCellCenter } from '../../simulation/terrain';
 import { buildingRooms } from '../../simulation/building-rooms';
+import type { BrokenSlab } from '../slab-break';
 import {
   hxBundleCount, hxTubeNodeId, helicalTubeBank, hxTubeLengthFactor, COIL_R_IN, COIL_R_OUT,
 } from '../../simulation/hx-bundles';
@@ -56,10 +57,12 @@ import * as equipment from './equipment';
 import { separatorBarrelPositions } from '../../separator-geometry';
 import { fuelRacks } from './fuel-racks';
 import { poolCoverId, poolWallId } from '../../simulation/rack-sections';
+import { bedPieces, pebbleBedShape, type BedPiece } from '../pebble-bed-shape';
+import { chuteUnderBed, chuteVolume, coreOfChute, drawnWithCore } from '../../pebble-chute';
 import { stockKey, supplyYard } from './yard';
 import { buildingPlaques, controllerSigns } from './signs';
 import type {
-  Vec3, Part3D, CylinderPart, BoxPart, TubePart, SurfacePart, Material3D, ColorSource3D, Scene3DModel, Ground3D, GroundHole3D, Floor3D, Fill3D, Solid3D,
+  Vec3, Part3D, CylinderPart, BoxPart, TubePart, SurfacePart, Material3D, ColorSource3D, PebbleBed3D, Scene3DModel, Ground3D, GroundHole3D, Floor3D, Fill3D, Solid3D,
 } from './types';
 
 /** Flat ground with no terrain reaches this far past the plant, as a fraction of the plant's span (and at least FLAT_MARGIN_MIN_M). */
@@ -92,8 +95,13 @@ interface Ctx {
   /** Per component: the solid primitives its nozzles stand on (a subset of its parts, or pipe tube). */
   bodies: Map<string, Part3D[]>;
   usedIds: Set<string>;
+  /** Pebble cores' beds, and the pipes that drain them by core. */
+  beds: Array<Omit<PebbleBed3D, 'pipes'>>;
+  chutes: Array<PebbleBed3D['pipes'][number] & { coreId: string }>;
   /** Turbines whose exhaust duct goes on from the open end of the casing. */
   axialExhausts: ReadonlySet<string>;
+  /** Floor slabs that have given way. */
+  broken?: readonly BrokenSlab[];
 }
 
 function groundAt(ctx: Ctx, p: Point): number {
@@ -196,6 +204,44 @@ function coreFill(cb: CoreBarrelComponent, radius: number, height: number): Fill
 }
 
 /**
+ * A pebble bed: its straight part, the heap on it, the hopper under it and
+ * the chute down to the pipe that carries it on (chuteUnderBed), else to the
+ * inside of the reactor vessel's bottom, else to the barrel's own end at
+ * `barrelZ`. `bottom` is the
+ * bottom of the cylinder the simulation has.
+ */
+function addPebbleBed(ctx: Ctx, cb: CoreBarrelComponent, height: number, bottom: Vec3, barrelZ: number): void {
+  const id = cb.id, R = cb.innerDiameter / 2;
+  const fill = coreFill(cb, R, height);
+  if (fill.kind !== 'pebbles') throw new Error(`[scene3d] ${id}: a pebble bed filled with ${fill.kind}`);
+  let vessel: ReactorVesselComponent | undefined;
+  for (const v of ctx.plant.components.values()) {
+    if (v.type === 'reactorVessel' && (v as ReactorVesselComponent).coreBarrelId === id) vessel = v as ReactorVesselComponent;
+  }
+  const chute = chuteUnderBed(cb, ctx.plant.connections, ctx.plant.components);
+  const floorZ = chute ? groundAt(ctx, chute.pipe.position) + chute.top : vessel ? baseZ(ctx, vessel) + vessel.wallThickness : barrelZ;
+  const s = pebbleBedShape(R, height, fill.diameter, floorZ - bottom.z, chute?.pipe.diameter);
+  ctx.beds.push({ coreId: id, shape: s, bottom, below: chute ? chuteVolume(chute.pipe) : 0 });
+  const piece = (name: string, { from, to, radiusFrom: r0, radiusTo: r1 }: BedPiece) => {
+    if (!(to > from)) return;
+    add(ctx, cyl(`${id}:${name}`, id, 'fuel', { ...bottom, z: bottom.z + from }, UP, to - from, r0, {
+      radiusEnd: r1, color: { kind: 'fuel', componentId: id }, fill: { ...fill, origin: bottom },
+    }), false);
+  };
+  const pieces = bedPieces(s, s.apex);
+  piece('fuel-chute', pieces.chute);
+  piece('fuel-hopper', pieces.hopper);
+  piece('fuel-heap', pieces.heap);
+  // Last: the power readout stands on the last fuel part (readouts.ts)
+  piece('fuel', pieces.side);
+  if (s.hopperBottom > s.chuteBottom) {
+    const wall = 0.1 * s.chuteRadius;
+    add(ctx, cyl(`${id}:chute`, id, 'steel', { ...bottom, z: bottom.z + s.chuteBottom }, UP,
+      s.hopperBottom - s.chuteBottom, s.chuteRadius + 1.5 * wall, { capBase: 'open', capEnd: 'open', wall, cutaway: true }), false);
+  }
+}
+
+/**
  * A heat exchanger's tube bundle: the cylinder inside the shell the tubes
  * fill, and the pattern they make. `length` is the shell's along its axis.
  * Straight and U-tube bundles are on a triangular lattice that spreads the
@@ -292,6 +338,9 @@ function baseZ(ctx: Ctx, c: PlantComponent): number {
  *  - `:slab1..n` between rooms and `:roof` on top, full width: concrete,
  *    whatever the rooms hold. A floor given no thickness divides the rooms
  *    but has no concrete to draw.
+ *  - a slab that has given way (slab-break.ts) is instead `:slab<n>-rim`, what
+ *    of it is built into the walls, and `:slab<n>-torn<k>` with `-bars<k>`,
+ *    the bent tongues left round the hole.
  *  - `:base`: under a cavity raised above grade, the concrete holding it up;
  *    under one sunk below grade, its basemat (buildScene3D opens the ground
  *    over it). At grade the ground itself is the floor.
@@ -300,7 +349,7 @@ function baseZ(ctx: Ctx, c: PlantComponent): number {
  * what stands in it, and plants often put equipment inside one's footprint
  * without declaring it contained.
  */
-function addBuilding(ctx: Ctx, b: BuildingComponent, G: number): void {
+function addBuilding(ctx: Ctx, b: BuildingComponent, G: number, broken: readonly BrokenSlab[]): void {
   const id = b.id;
   const { x, y } = b.position;
   const t = buildingWallThicknessM(b);
@@ -329,7 +378,9 @@ function addBuilding(ctx: Ctx, b: BuildingComponent, G: number): void {
         { ...o, openBase: true }), true);
     walls.joint = { below: t, above: t };
     walls.building = true;
-    if (room.slabAbove && room.slabAbove.thickness > 0) {
+    const torn = broken.find(s => s.buildingId === id && s.index === room.index);
+    if (torn) addTornSlab(ctx, b, G, torn, plan, t, partId);
+    else if (room.slabAbove && room.slabAbove.thickness > 0) {
       slab(`slab${room.index}`, room.top, room.slabAbove.thickness, true, { below: t, above: t });
     }
   }
@@ -338,6 +389,37 @@ function addBuilding(ctx: Ctx, b: BuildingComponent, G: number): void {
   if (floor > 0) slab('base', 0, floor, false);
   else if (floor < 0) slab('base', floor - t, t, false);
 }
+
+/** What is left in place of a slab that has given way. */
+function addTornSlab(ctx: Ctx, b: BuildingComponent, G: number, s: BrokenSlab, plan: ReturnType<typeof buildingEnvelope>, t: number, roomBelow: string): void {
+  const id = b.id, { x, y } = b.position, thick = s.top - s.bottom;
+  const o = { wall: t, cutaway: true };
+  const rim = add(ctx, plan.round
+    ? cyl(`${id}:slab${s.index}-rim`, id, 'concrete', { x, y, z: G + s.bottom }, UP, thick, plan.w / 2, { ...o, capBase: 'open', capEnd: 'open' })
+    : box(`${id}:slab${s.index}-rim`, id, 'concrete', { x, y, z: G + (s.bottom + s.top) / 2 }, { x: plan.w, y: plan.d, z: thick }, { ...o, openBase: true }), true);
+  rim.joint = { below: t, above: t };
+  rim.building = true;
+  rim.roomBelow = roomBelow;
+  // Each tongue stands in the cutaway or out of it as one piece
+  const cut = { cutaway: true as const, cutawayWhole: true as const, cutawayCentre: { x, y } };
+  const at = (p: Vec3, up = 0): Vec3 => ({ x: x + p.x, y: y + p.y, z: G + p.z + up });
+  s.tongues.forEach(({ edges: [a, c], bars }, k) => {
+    add(ctx, { id: `${id}:slab${s.index}-torn${k}`, componentId: id, material: 'concrete', shape: 'solids', ...cut,
+      solids: [0, 1].map((i): Solid3D => {
+        const ring = [a[i], c[i], c[i + 1], a[i + 1]];
+        return { kind: 'block', lower: ring.map(p => at(p)) as [Vec3, Vec3, Vec3, Vec3], upper: ring.map(p => at(p, thick)) as [Vec3, Vec3, Vec3, Vec3] };
+      }) }, false);
+    add(ctx, { id: `${id}:slab${s.index}-bars${k}`, componentId: id, material: 'steel', shape: 'solids', ...cut,
+      solids: bars.flatMap(line => line.slice(1).map((q, i): Solid3D => {
+        const p = line[i], length = Math.hypot(q.x - p.x, q.y - p.y, q.z - p.z);
+        return { kind: 'cylinder', base: at(p), axis: { x: (q.x - p.x) / length, y: (q.y - p.y) / length, z: (q.z - p.z) / length },
+          length, radius: TORN_BAR_RADIUS, sides: 6 };
+      })) }, false);
+  });
+}
+
+/** Reinforcing bars sticking out of a torn slab are drawn this thick (m): about twice a real one, to be seen. */
+const TORN_BAR_RADIUS = 0.04;
 
 /** A building's outside plan size: the clear cavity plus the wall each side. */
 function buildingEnvelope(b: BuildingComponent): { round: boolean; w: number; d: number } {
@@ -611,7 +693,9 @@ function addComponent(ctx: Ctx, c: PlantComponent): void {
       add(ctx, cyl(`${id}:barrel`, id, 'steel', { x: cx, y: cy, z: z0 }, UP, H, Ro, {
         capBase: 'open', capEnd: 'open', wall: cb.thickness, color: flowNode(nodeId(c)), cutaway: true, showsLevel: true,
       }), false);
-      if (cb.activeFuelHeight !== undefined) {
+      if (cb.activeFuelHeight !== undefined && cb.fuelForm === 'pebbles') {
+        addPebbleBed(ctx, cb, cb.activeFuelHeight, { x: cx, y: cy, z: z0 + (cb.coreBottomElevation ?? 0) }, z0);
+      } else if (cb.activeFuelHeight !== undefined) {
         add(ctx, cyl(`${id}:fuel`, id, 'fuel', { x: cx, y: cy, z: z0 + (cb.coreBottomElevation ?? 0) }, UP,
           cb.activeFuelHeight, cb.innerDiameter / 2, {
             color: { kind: 'fuel', componentId: id },
@@ -784,7 +868,7 @@ function addComponent(ctx: Ctx, c: PlantComponent): void {
     }
 
     case 'building':
-      addBuilding(ctx, c as BuildingComponent, G);
+      addBuilding(ctx, c as BuildingComponent, G, ctx.broken ?? []);
       return;
 
     case 'crossVessel': {
@@ -836,14 +920,29 @@ function addComponent(ctx: Ctx, c: PlantComponent): void {
     case 'pipe': {
       const pipe = c as PipeComponent;
       const path = pipeComponentPath(ctx, pipe);
+      // A defuel chute is full of pebbles, so it is their colour its open side shows
+      const core = coreOfChute(pipe, ctx.plant.connections, ctx.plant.components) as CoreBarrelComponent | undefined;
       if (path.length < 2) {
         console.error(`[scene3d] pipe ${id} has a zero-length run - nothing to draw`);
         return;
       }
       add(ctx, {
         id: `${id}:run`, componentId: id, material: 'steel', shape: 'tube', path: easeJogs(path, (pipe.diameter || 0.3) / 2 + pipeWall(pipe)),
-        radius: (pipe.diameter || 0.3) / 2 + pipeWall(pipe), wall: pipeWall(pipe), color: flowNode(nodeId(c)),
+        radius: (pipe.diameter || 0.3) / 2 + pipeWall(pipe), wall: pipeWall(pipe), color: core ? { kind: 'fuel', componentId: core.id } : flowNode(nodeId(c)),
       } as TubePart, true);
+      if (core?.activeFuelHeight !== undefined) {
+        // The pebbles standing in it, seen where the pipe is cut open
+        const fill = coreFill(core, core.innerDiameter / 2, core.activeFuelHeight);
+        const upward = path[path.length - 1].z > path[0].z;
+        const legs: PebbleBed3D['pipes'][number]['legs'] = [];
+        for (let i = 1; i < path.length; i++) {
+          const a = path[i - 1], b = path[i], L = Math.hypot(b.x - a.x, b.y - a.y, b.z - a.z);
+          add(ctx, cyl(`${id}:pebbles${i}`, id, 'fuel', a, { x: (b.x - a.x) / L, y: (b.y - a.y) / L, z: (b.z - a.z) / L }, L,
+            0.98 * pipe.diameter / 2, { color: { kind: 'fuel', componentId: core.id }, fill }), false);
+          legs.push({ partId: `${id}:pebbles${i}`, baseIsLower: upward });
+        }
+        ctx.chutes.push({ coreId: core.id, pipeId: id, nodeId: nodeId(c), volume: chuteVolume(pipe), legs: upward ? legs : legs.reverse() });
+      }
       return;
     }
 
@@ -1427,7 +1526,7 @@ function solidsOf(ctx: Ctx): Solid[] {
  * `runs` and `ends` are its own grid layout, which valves are turned to.
  */
 export function equipmentSolids(plant: PlantState, runs: Map<Connection | PipeComponent, Point[]>, ends: Map<Connection, RunEnds>): Solid[] {
-  const ctx: Ctx = { plant, spec: plant.terrain, parts: [], bodies: new Map(), usedIds: new Set(), axialExhausts: new Set() };
+  const ctx: Ctx = { plant, spec: plant.terrain, parts: [], bodies: new Map(), usedIds: new Set(), beds: [], chutes: [], axialExhausts: new Set() };
   currentRuns = runs;
   currentEnds = ends;
   const ducts = exhaustDucts(plant, c => baseZ(ctx, c));
@@ -1519,6 +1618,8 @@ function addConnections(ctx: Ctx, ducted: ReadonlySet<PlantComponent | Connectio
     if (from.containedBy === to.id || to.containedBy === from.id) continue;
     // Nor between two buildings that share a wall: it is a way through it
     if (sharesWall(from, to)) continue;
+    // Nor down a defuel chute that carries on from under the bed: drawn with the core
+    if (drawnWithCore(conn, ctx.plant.connections, ctx.plant.components)) continue;
 
     // Nor between a separator and what its barrels already stand in
     if (standsIn(ctx, from, to) || standsIn(ctx, to, from)) continue;
@@ -1625,10 +1726,10 @@ function addConnections(ctx: Ctx, ducted: ReadonlySet<PlantComponent | Connectio
 // Model
 // ---------------------------------------------------------------------------
 
-export function buildScene3D(plantState: PlantState): Scene3DModel {
+export function buildScene3D(plantState: PlantState, broken: readonly BrokenSlab[] = []): Scene3DModel {
   const components = Array.from(plantState.components.values()).filter(c => !isHydraulicOnly(c));
   const ctx: Ctx = {
-    plant: plantState, spec: plantState.terrain, parts: [], bodies: new Map(), usedIds: new Set(), axialExhausts: new Set(),
+    plant: plantState, spec: plantState.terrain, parts: [], bodies: new Map(), usedIds: new Set(), beds: [], chutes: [], axialExhausts: new Set(), broken,
   };
   currentRuns = grid.planRuns(plantState);
   currentEnds = grid.planRunEnds();
@@ -1692,7 +1793,8 @@ export function buildScene3D(plantState: PlantState): Scene3DModel {
   if (floors.length > 0) ground.floors = floors;
   const signs = [...buildingPlaques(plantState, ctx.parts, partsBounds),
     ...components.flatMap(c => c.type === 'controller' ? controllerSigns(c, baseZ(ctx, c)) : [])];
-  return { parts: ctx.parts, signs, ground, bounds };
+  const beds = ctx.beds.map(b => ({ ...b, pipes: ctx.chutes.filter(c => c.coreId === b.coreId) }));
+  return { parts: ctx.parts, beds, signs, ground, bounds };
 }
 
 /** Axis-aligned box round every part (empty plant: a unit box at the origin). */
@@ -1708,6 +1810,7 @@ function solidExtent(s: Solid3D): Exclude<Part3D, { shape: 'solids' }> {
         base: { x: s.center.x - s.axis.x * r, y: s.center.y - s.axis.y * r, z: s.center.z - s.axis.z * r } };
     }
     case 'plate': return { ...plain, shape: 'surface', outline: [...s.outline, ...s.outline.map(q => ({ ...q, z: q.z + s.thickness }))] };
+    case 'block': return { ...plain, shape: 'surface', outline: [...s.lower, ...s.upper] };
     case 'blades': {
       const h = s.chord / 2;
       return { ...plain, shape: 'cylinder', axis: s.axis, length: s.chord, radius: s.outerRadius,
@@ -1784,7 +1887,7 @@ const GEOMETRY_FIELDS = [
   'activeFuelHeight', 'coreBottomElevation', 'hxType', 'bundleCount', 'plenumLength', 'shape',
   'orientation', 'generatorEnd', 'angle', 'endElevation', 'containedBy', 'waterBody', 'rackHeight', 'rackBottomElevation', 'assemblyCount', 'rodsPerAssembly',
   'fillLevel', 'valveType', 'offsiteLines', 'volume', 'isHydraulicOnly', 'simNodeId', 'targetComponentId',
-  'fuelForm', 'actualFuelRodCount', 'rodDiameter', 'pebbleCount', 'pebbleDiameter',
+  'pebbleChute', 'fuelForm', 'actualFuelRodCount', 'rodDiameter', 'pebbleCount', 'pebbleDiameter',
   'tubeCount', 'tubeOD', 'tubeLengthFactor',
   // A building's rooms, and what sizes its wall (buildingWallThicknessM)
   'floors', 'floorThickness', 'pressureRating', 'steelFraction', 'steelForm', 'material', 'nqa1',

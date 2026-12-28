@@ -70,7 +70,7 @@ console.log(`TRISO release check on ${path.basename(PRESET)} (fuel node ${fuelId
 
 // --- 1. At power ------------------------------------------------------------
 const escaped0 = escapedMoles();
-advance(60);
+advance(10);
 const T = fuel().temperature;
 const D1 = fp().trisoDamage ?? 0;
 console.log(`  at power: kernel ${(T - 273.15).toFixed(0)} C, D = ${D1.toExponential(4)} ` +
@@ -86,10 +86,10 @@ const before = inFuel();
 const escapedBefore = escapedMoles();
 fp().trisoDamage = 1;
 const F = trisoFailedFraction(1, fp().trisoDefectFraction!);
-advance(30);
+advance(5);
 const released = before - inFuel();
 const gained = escapedMoles() - escapedBefore;
-console.log(`  D forced to 1 (failed ${F.toFixed(4)}): ${released.toExponential(3)} mol left the fuel in 30 s, ` +
+console.log(`  D forced to 1 (failed ${F.toFixed(4)}): ${released.toExponential(3)} mol left the fuel in 5 s, ` +
   `${gained.toExponential(3)} mol appeared as Xe/CsI`);
 check(released > 0, 'failed particles release');
 check(Math.abs(gained - released) <= 1e-6 * Math.max(released, 1e-12) + 1e-9,

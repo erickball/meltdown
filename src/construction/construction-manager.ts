@@ -650,6 +650,7 @@ export class ConstructionManager {
         this.plantState.components.set(id, pipe);
         (pipe as any).nqa1 = props.nqa1 ?? false;
         (pipe as any).roughness = props.roughness ?? 0.0001; // m
+        if (props.pebbleChute === true) pipe.pebbleChute = true;
         if (props.initialNcg) {
           (pipe as any).initialNcg = props.initialNcg;
         }
@@ -4426,6 +4427,9 @@ export class ConstructionManager {
       if (properties.dischargeCheck !== undefined) {
         component.dischargeCheck = properties.dischargeCheck === true;
       }
+    }
+    if (properties.pebbleChute !== undefined && component.type === 'pipe') {
+      component.pebbleChute = properties.pebbleChute === true;
     }
     if (properties.orientation !== undefined && component.type === 'pump') {
       // Store orientation - rendering handles transforms internally

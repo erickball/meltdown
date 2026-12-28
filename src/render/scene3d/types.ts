@@ -10,6 +10,7 @@
  * axes every component `position` uses), z up. The renderer does the change
  * of axes to its own convention; nothing upstream of it should.
  */
+import type { PebbleBedShape } from '../pebble-bed-shape';
 import type { TerrainSpec } from '../../terrain-types';
 import type { TerrainModel } from '../../simulation/terrain';
 
@@ -97,6 +98,8 @@ interface PartBase {
    * casts its shadow in that room only (sunshade.ts).
    */
   building?: true;
+  /** With `building`, on what is left of a floor slab that has gone: the room below it, which now goes up through the slab's thickness. */
+  roomBelow?: string;
   /** On a cylinder with a fill: what shows in the gaps between its tubes is the inside of this part (its shell), level and all. */
   gapsShow?: string;
   /**
@@ -186,7 +189,9 @@ export interface CylinderPart extends PartBase {
  *    from `innerRadius` out (inside it a plain central column), turns
  *    `pitch` apart along the axis, climbing at `rise` (the tangent of the
  *    winding angle), wound opposite ways in alternate layers.
- *  - pebbles: a packed bed of spheres, one per `pitch` cube of the bed.
+ *  - pebbles: a packed bed of spheres, one per `pitch` cube of the bed,
+ *    counted from `origin` (default the part's base): parts of one bed share
+ *    it, so the pebbles run on across the joins.
  *  - assemblies: square bundles of `across` x `across` upright rods, one in
  *    the middle of each `groupPitch` square counted from a corner (on a
  *    solids part whose boxes are the bundles).
@@ -194,7 +199,7 @@ export interface CylinderPart extends PartBase {
 export type Fill3D =
   | { kind: 'rods'; lattice: 'square' | 'triangular'; pitch: number; diameter: number; groupPitch?: number; bendFrom?: number }
   | { kind: 'coil'; pitch: number; diameter: number; innerRadius: number; rise: number }
-  | { kind: 'pebbles'; pitch: number; diameter: number }
+  | { kind: 'pebbles'; pitch: number; diameter: number; origin?: Vec3 }
   | { kind: 'assemblies'; pitch: number; diameter: number; groupPitch: number; across: number };
 
 /** A rectangular box, optionally turned about the vertical. */
@@ -310,13 +315,17 @@ export interface SolidsPart extends PartBase {
  *  - blades: a ring of `count` flat blades standing out from `innerRadius` to
  *    `outerRadius` about the axis, `chord` wide, set at `stagger` radians to
  *    the axis; `base` is the ring's centre.
+ *  - block: a solid with six four-cornered faces that need not be square to
+ *    each other (a tongue of torn concrete): the corners of its lower face,
+ *    counter-clockwise seen from above, then those of its upper face over them.
  */
 export type Solid3D =
   | { kind: 'cylinder'; base: Vec3; axis: Vec3; length: number; radius: number; radiusEnd?: number; sides?: number }
   | { kind: 'ring'; center: Vec3; axis: Vec3; radius: number; tube: number; tubeEnd?: number }
   | { kind: 'box'; center: Vec3; size: Vec3 }
   | { kind: 'plate'; outline: Vec3[]; thickness: number }
-  | { kind: 'blades'; base: Vec3; axis: Vec3; innerRadius: number; outerRadius: number; chord: number; thickness: number; stagger: number; count: number };
+  | { kind: 'blades'; base: Vec3; axis: Vec3; innerRadius: number; outerRadius: number; chord: number; thickness: number; stagger: number; count: number }
+  | { kind: 'block'; lower: [Vec3, Vec3, Vec3, Vec3]; upper: [Vec3, Vec3, Vec3, Vec3] };
 
 export type Part3D = CylinderPart | BoxPart | TubePart | DuctPart | SurfacePart | SolidsPart;
 
@@ -364,8 +373,22 @@ export interface Sign3D {
   shows?: { controllerId: string; screen: 0 | 1 | 2 };
 }
 
+/** A pebble core's bed and the pipes it drains through, as built: pebble-levels.ts lowers them as they empty. */
+export interface PebbleBed3D {
+  coreId: string;
+  shape: PebbleBedShape;
+  /** What the shape's heights are measured from, on the bed's axis. */
+  bottom: Vec3;
+  /** Pebbles in a pipe under the bed on its axis, m3: the last to leave. */
+  below: number;
+  /** Its defuel pipes: the parts drawn as the pebbles in each, from its lower end up. */
+  pipes: Array<{ pipeId: string; nodeId: string; volume: number; legs: Array<{ partId: string; baseIsLower: boolean }> }>;
+}
+
 export interface Scene3DModel {
   parts: Part3D[];
+  /** Pebble cores' beds. */
+  beds?: PebbleBed3D[];
   signs?: Sign3D[];
   ground: Ground3D;
   /** Axis-aligned box around every part (not the ground): what the camera frames on entry. */

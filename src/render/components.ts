@@ -51,9 +51,13 @@ import {
 import { incandescentColor, incandescentIntensity, hotColor } from './incandescence';
 import { evaluateFlammability, FlammabilityStatus, totalMass as ncgTotalMass } from '../simulation/gas-properties';
 import { readoutScale } from './readout-scale';
+import { chuteUnderBed, chuteVolume } from '../pebble-chute';
+import { bedApexAt, bedRadiusAt, bedSurfaceAt, drawnPebbleDiameter, pebbleBedShape, type PebbleBedShape } from './pebble-bed-shape';
 import { componentWall, hxShellWall, buildingWalls, buildingSpecOf } from '../simulation/wall-sizing';
 import { renderElectricalComponent } from './electrical-components';
 import type { BreakAnchor } from './break-fx';
+import { isSlabFlow, type BrokenSlab } from './slab-break';
+import { drawTornSlab } from './slab-break-draw';
 import { describeControllerSignal, primaryControllerSignal } from '../simulation/operators/control-system';
 import { buildingRooms } from '../simulation/building-rooms';
 
@@ -754,7 +758,9 @@ export function renderComponent(
   connections?: Connection[],
   isSimulating: boolean = false,
   plantState?: PlantState,
-  worldToScreenFn?: WorldToScreenFn
+  worldToScreenFn?: WorldToScreenFn,
+  /** A building's floor slabs that have given way (slab-break.ts). */
+  broken: readonly BrokenSlab[] = []
 ): void {
   // Note: Context is already transformed to component position by caller
   // We no longer transform here to support isometric projection
@@ -798,7 +804,7 @@ export function renderComponent(
       renderSwitchyard(ctx, component as SwitchyardComponent, view, plantState, worldToScreenFn);
       break;
     case 'building':
-      renderBuilding(ctx, component as BuildingComponent, view, isSimulating, worldToScreenFn, isSelected);
+      renderBuilding(ctx, component as BuildingComponent, view, isSimulating, worldToScreenFn, isSelected, broken);
       break;
     case 'separator':
       renderSeparator(ctx, component, view, isSimulating);
@@ -1908,7 +1914,30 @@ function renderReactorVessel(ctx: CanvasRenderingContext2D, vessel: ReactorVesse
     // forced cooling is gone, so a core that has one should show it.
     const reflectorThicknessWorld = coreBarrel?.reflectorThickness ?? 0;
     const reflectorThicknessPx = reflectorThicknessWorld * view.zoom;
+    // A pebble bed's heap, hopper and chute, the chute running down to the
+    // pipe that carries it on, else to the inside of the vessel's bottom
+    // (pebble-bed-shape.ts)
+    const chute = coreBarrel && plantState ? chuteUnderBed(coreBarrel, plantState.connections, plantState.components) : undefined;
+    const pebbleDiameterWorld = (coreBarrel?.pebbleDiameter ?? 60) / 1000;
+    const bed = fuelForm === 'pebbles'
+      ? pebbleBedShape(coreDiameterWorld / 2, coreHeightWorld, pebbleDiameterWorld,
+          (chute ? chute.top - (vessel.elevation ?? 0) : vessel.wallThickness) - barrelExtent.bottom - coreBottomElevWorld,
+          chute?.pipe.diameter)
+      : undefined;
+    const bedBaseY = coreTop + coreHeightPx;
     if (reflectorThicknessPx > 0) {
+      ctx.save();
+      if (bed) {
+        // The block is hollow where the pebbles are and in the gas space over
+        // the heap: what the barrel holds shows there, above a bed that has
+        // drained too
+        ctx.beginPath();
+        ctx.rect(-coreRadiusPx - reflectorThicknessPx, coreTop - reflectorThicknessPx,
+          (coreRadiusPx + reflectorThicknessPx) * 2, coreHeightPx + 2 * reflectorThicknessPx);
+        pebbleSpacePath(ctx, bed, bedBaseY, view.zoom,
+          Math.max(coreTop - reflectorThicknessPx, bedBaseY - (bed.apex + 2 * pebbleDiameterWorld) * view.zoom));
+        ctx.clip('evenodd');
+      }
       ctx.fillStyle = COLORS.graphite;
       ctx.fillRect(
         -coreRadiusPx - reflectorThicknessPx,
@@ -1916,6 +1945,7 @@ function renderReactorVessel(ctx: CanvasRenderingContext2D, vessel: ReactorVesse
         (coreRadiusPx + reflectorThicknessPx) * 2,
         coreHeightPx + 2 * reflectorThicknessPx,
       );
+      ctx.restore();
     }
 
     // Control rods go on top of the fuel, drawn by a closure only so the
@@ -1987,13 +2017,20 @@ function renderReactorVessel(ctx: CanvasRenderingContext2D, vessel: ReactorVesse
       }
     };
 
-    if (fuelForm === 'pebbles') {
+    if (bed) {
       // Packed bed of graphite TRISO pebbles - no rod lattice to draw. A bed
       // that has spilled is drawn with its surface fallen, so the core does
       // not read as full while the model has it draining onto the floor.
-      const pebbleDiameterWorld = (coreBarrel?.pebbleDiameter ?? 60) / 1000;
-      renderPebbleBed(ctx, coreRadiusPx, coreTop, coreHeightPx, fuelColor, pebbleDiameterWorld,
-        view.zoom, coreBarrel?.bedFillFraction ?? 1);
+      // The chute's own pipe goes in first, its wall showing either side.
+      const chuteWallPx = Math.max(1, 0.1 * bed.chuteRadius * view.zoom);
+      const chuteR = bed.chuteRadius * view.zoom;
+      const chuteTopY = bedBaseY - bed.hopperBottom * view.zoom;
+      const chuteLengthPx = (bed.hopperBottom - bed.chuteBottom) * view.zoom;
+      ctx.fillStyle = COLORS.steelDark;
+      ctx.fillRect(-chuteR - chuteWallPx, chuteTopY, chuteWallPx, chuteLengthPx);
+      ctx.fillRect(chuteR, chuteTopY, chuteWallPx, chuteLengthPx);
+      renderPebbleBed(ctx, bed, bedBaseY, fuelColor, pebbleDiameterWorld,
+        view.zoom, coreBarrel?.bedFillFraction ?? 1, chute ? chuteVolume(chute.pipe) : 0);
     } else {
       // Calculate grid dimensions based on rod pitch
       const rodPitchMm = (coreBarrel as any)?.rodPitch ?? (vessel as any).rodPitch ?? 12.6;
@@ -2217,69 +2254,97 @@ function renderReactorVessel(ctx: CanvasRenderingContext2D, vessel: ReactorVesse
 }
 
 /**
+ * Adds the outline of the space a pebble bed stands in: chute, hopper and
+ * straight side, up to screen height `topY`. `baseY` is the screen height of
+ * the bed's nominal bottom, which the shape's heights are measured from.
+ */
+function pebbleSpacePath(ctx: CanvasRenderingContext2D, bed: PebbleBedShape, baseY: number, zoom: number, topY: number): void {
+  const R = bed.radius * zoom, rc = bed.chuteRadius * zoom;
+  const y = (z: number) => baseY - z * zoom;
+  ctx.moveTo(-R, topY);
+  ctx.lineTo(R, topY);
+  ctx.lineTo(R, y(bed.hopperTop));
+  ctx.lineTo(rc, y(bed.hopperBottom));
+  ctx.lineTo(rc, y(bed.chuteBottom));
+  ctx.lineTo(-rc, y(bed.chuteBottom));
+  ctx.lineTo(-rc, y(bed.hopperBottom));
+  ctx.lineTo(-R, y(bed.hopperTop));
+  ctx.closePath();
+}
+
+/**
  * Draw a packed bed of fuel pebbles (graphite spheres with dispersed TRISO
- * kernels) in the active core region. Pebbles use the same temperature
- * color as rod pellets with a dark graphite rim. The drawing is
- * representative, not 1:1: pebbles are floored at a visible pixel size and
- * thinned so a full core stays cheap to draw at any zoom.
+ * kernels): the core, the heap on top of it and the hopper and chute below.
+ * Pebbles use the same temperature color as rod pellets with a dark graphite
+ * rim. The drawing is representative, not 1:1: pebbles are floored at a
+ * visible pixel size and thinned so a full core stays cheap to draw at any
+ * zoom.
  *
  * `fillFraction` is how much of the bed is still there (1 = as built), which
  * falls as pebbles spill out through a break - see PebbleSpillRateOperator,
  * whose own bed height falls the same way. The rows are laid out from the
  * BOTTOM so that draining moves the surface and leaves the pebbles beneath it
  * where they were, and a pebble whose centre is above the surface is dropped
- * rather than clipped, so the surface comes out as ragged as a real drained
- * bed instead of razor-cut.
+ * rather than clipped, so the surface comes out as ragged as a real bed's
+ * instead of razor-cut. `pipeHolds` is what the pipe under the chute holds
+ * (m3), the last to empty.
  */
 function renderPebbleBed(
   ctx: CanvasRenderingContext2D,
-  coreRadiusPx: number,
-  coreTop: number,
-  coreHeightPx: number,
+  bed: PebbleBedShape,
+  baseY: number,
   fuelColor: string,
   pebbleDiameterWorld: number,
   zoom: number,
-  fillFraction: number = 1
+  fillFraction: number = 1,
+  pipeHolds = 0,
 ): void {
-  const areaPx = coreRadiusPx * 2 * coreHeightPx;
-  if (areaPx <= 0) return;
-  // Floored at a visible size: in here the pebbles are the TEXTURE of a solid
-  // mass whose extent is given by the core, so inflating them costs nothing.
-  // Spilled pebbles are sized the other way (pebble-spill-fx.ts) - out there
-  // the size of the stream and the pile is the information.
-  const minDiameterPx = 5;
-  const maxPebblesDrawn = 1200;
-  const dPx = Math.max(
-    pebbleDiameterWorld * zoom,
-    minDiameterPx,
-    Math.sqrt(areaPx / (maxPebblesDrawn * 0.866))
-  );
+  if (!(zoom > 0)) return;
+  const dPx = drawnPebbleDiameter(bed, pebbleDiameterWorld, zoom) * zoom;
   const r = dPx / 2;
   const rowHeight = dPx * 0.866; // hex close packing
-  const bedBottom = coreTop + coreHeightPx;
-  const surfaceY = coreTop + (1 - fillFraction) * coreHeightPx;
+  const coreRadiusPx = bed.radius * zoom;
+  const apex = bedApexAt(bed, fillFraction, pipeHolds);
+  const topY = baseY - apex * zoom;
 
   ctx.save();
   ctx.beginPath();
-  ctx.rect(-coreRadiusPx, coreTop, coreRadiusPx * 2, coreHeightPx);
+  pebbleSpacePath(ctx, bed, baseY, zoom, Math.min(topY - dPx, baseY - bed.hopperTop * zoom));
   ctx.clip();
+
+  // The gaps between pebbles are in their shade. Kept a radius under the
+  // surface, so the pebbles alone make its edge.
+  const surfaceEdgeY = baseY - bedSurfaceAt(bed, apex, bed.radius) * zoom + r;
+  const floorY = baseY - bed.chuteBottom * zoom;
+  ctx.fillStyle = COLORS.graphite;
+  ctx.beginPath();
+  ctx.moveTo(0, topY + r);
+  ctx.lineTo(coreRadiusPx, surfaceEdgeY);
+  ctx.lineTo(coreRadiusPx, Math.max(floorY, surfaceEdgeY));
+  ctx.lineTo(-coreRadiusPx, Math.max(floorY, surfaceEdgeY));
+  ctx.lineTo(-coreRadiusPx, surfaceEdgeY);
+  ctx.closePath();
+  ctx.fill();
 
   ctx.fillStyle = fuelColor;
   ctx.strokeStyle = '#333';
   ctx.lineWidth = 1;
 
   let row = 0;
-  for (let cy = bedBottom - r; cy > coreTop - r; cy -= rowHeight, row++) {
+  for (let cy = baseY - bed.chuteBottom * zoom - r; cy > topY - r; cy -= rowHeight, row++) {
+    // Widest the space gets over this row's height
+    const reach = bedRadiusAt(bed, (baseY - cy + r) / zoom) * zoom + r;
     const xStart = -coreRadiusPx + (row % 2 === 1 ? r : 0);
     let col = 0;
     for (let cx = xStart + r; cx < coreRadiusPx + r; cx += dPx, col++) {
+      if (Math.abs(cx) > reach) continue;
       // Deterministic per-pebble jitter so the bed looks poured, not gridded,
       // and doesn't shimmer between frames
       const h1 = Math.sin(row * 127.1 + col * 311.7) * 43758.5453;
       const h2 = Math.sin(row * 269.5 + col * 183.3) * 28001.8384;
       const jx = ((h1 - Math.floor(h1)) - 0.5) * r * 0.6;
       const jy = ((h2 - Math.floor(h2)) - 0.5) * r * 0.4;
-      if (cy + jy < surfaceY) continue;
+      if ((baseY - cy - jy) / zoom > bedSurfaceAt(bed, apex, (cx + jx) / zoom)) continue;
 
       ctx.beginPath();
       ctx.arc(cx + jx, cy + jy, r * 0.95, 0, Math.PI * 2);
@@ -2289,6 +2354,61 @@ function renderPebbleBed(
   }
 
   ctx.restore();
+}
+
+/**
+ * The pebbles standing in a defuel chute, over its run as projected (`pts`,
+ * each with the bore's width there), full up to `fill` of its length from its
+ * lower end. `perBore` is the size they are drawn at in the core
+ * (drawnPebbleDiameter) over the chute's bore.
+ */
+export function renderChutePebbles(
+  ctx: CanvasRenderingContext2D, pts: ReadonlyArray<{ x: number; y: number; w: number }>, lowerEnd: 'start' | 'end',
+  fill: number, perBore: number, fuelColor: string,
+): void {
+  const run = lowerEnd === 'start' ? [...pts] : [...pts].reverse();
+  const lengths = run.slice(1).map((p, i) => Math.hypot(p.x - run[i].x, p.y - run[i].y));
+  let left = fill * lengths.reduce((a, b) => a + b, 0);
+  let row = 0;
+  for (let i = 0; i < lengths.length && left > 0; i++) {
+    const a = run[i], b = run[i + 1], L = lengths[i];
+    if (!(L > 0)) continue;
+    const ux = (b.x - a.x) / L, uy = (b.y - a.y) / L;
+    const w = (a.w + b.w) / 2, d = perBore * w, r = d / 2, full = Math.min(L, left);
+    ctx.save();
+    // Packed as they are in the core: cut off at the wall, the gaps in shade
+    // to a radius under their surface
+    ctx.beginPath();
+    ctx.moveTo(a.x - uy * a.w / 2, a.y + ux * a.w / 2);
+    ctx.lineTo(b.x - uy * b.w / 2, b.y + ux * b.w / 2);
+    ctx.lineTo(b.x + uy * b.w / 2, b.y - ux * b.w / 2);
+    ctx.lineTo(a.x + uy * a.w / 2, a.y - ux * a.w / 2);
+    ctx.closePath();
+    ctx.clip();
+    ctx.strokeStyle = COLORS.graphite;
+    ctx.lineWidth = Math.max(a.w, b.w);
+    ctx.beginPath();
+    ctx.moveTo(a.x, a.y);
+    const backed = full < L ? Math.max(0, full - r) : L;
+    ctx.lineTo(a.x + ux * backed, a.y + uy * backed);
+    ctx.stroke();
+    ctx.fillStyle = fuelColor;
+    ctx.strokeStyle = '#333';
+    ctx.lineWidth = 1;
+    const m = Math.ceil(w / d / 2 + 0.5);
+    for (let s = r; s < full; s += 0.866 * d, row++) {
+      for (let k = -m; k <= m; k++) {
+        const across = (k + (row % 2) / 2) * d;
+        if (Math.abs(across) > w / 2 + r) continue;
+        ctx.beginPath();
+        ctx.arc(a.x + ux * s - uy * across, a.y + uy * s + ux * across, r * 0.95, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+      }
+    }
+    ctx.restore();
+    left -= L;
+  }
 }
 
 function renderValve(ctx: CanvasRenderingContext2D, valve: ValveComponent, view: ViewState, connections?: Connection[]): void {
@@ -5075,7 +5195,10 @@ export function renderFlowConnectionArrows(
   onArrow?: (plantConn: Connection, x: number, y: number, size: number) => void,
   // Where each break is on screen (break-fx's anchors for this frame). A
   // break's arrow sits on its crack, pointing the way the discharge goes.
-  breakAnchorFor?: (nodeId: string) => BreakAnchor | null
+  breakAnchorFor?: (nodeId: string) => BreakAnchor | null,
+  // The same for the hole a failed floor slab left, pointing up through it.
+  // Absent (a plan, which has no up) = no arrow for those
+  slabAnchorFor?: (flowId: string) => BreakAnchor | null
 ): void {
   for (const conn of simState.flowConnections) {
     const fromNode = simState.flowNodes.get(conn.fromNodeId);
@@ -5098,7 +5221,8 @@ export function renderFlowConnectionArrows(
       // arrow hangs off the crack break-fx drew, leaving the way the spray
       // leaves (and pointing back in when the break is drawing air in). No
       // anchor = the burst component is not drawn this frame.
-      const a = breakAnchorFor?.(conn.burstSourceNodeId ?? conn.fromNodeId) ?? null;
+      const a = (isSlabFlow(conn, simState) ? slabAnchorFor?.(conn.id)
+        : breakAnchorFor?.(conn.burstSourceNodeId ?? conn.fromNodeId)) ?? null;
       if (!a) continue;
       fromScreenPos = { x: a.x, y: a.y };
       toScreenPos = { x: a.x + Math.cos(a.angle) * 2 * a.span, y: a.y + Math.sin(a.angle) * 2 * a.span };
@@ -6266,7 +6390,8 @@ export function renderBuildingSlabs(
   x: number,
   w: number,
   yOf: (elevation: number) => number,
-  wallColor: { r: number; g: number; b: number }
+  wallColor: { r: number; g: number; b: number },
+  broken: readonly BrokenSlab[] = []
 ): void {
   const rooms = buildingRooms({
     elevation: building.elevation ?? 0,
@@ -6290,6 +6415,14 @@ export function renderBuildingSlabs(
     const ySlabTop = yOf(room.top + room.slabAbove.thickness);
     const ySlabBottom = yOf(room.top);
     if (ySlabBottom <= ySlabTop) continue;
+    // One that has given way is what is left of it, with a hole in the middle
+    const torn = broken.find(s => s.index === room.index);
+    if (torn) {
+      ctx.save();
+      drawTornSlab(ctx, torn, m => x + w * (m / torn.half.x + 1) / 2, yOf, wallColor);
+      ctx.restore();
+      continue;
+    }
     ctx.fillRect(x, ySlabTop, w, ySlabBottom - ySlabTop);
     ctx.strokeRect(x, ySlabTop, w, ySlabBottom - ySlabTop);
   }
@@ -6301,7 +6434,8 @@ function renderBuilding(
   view: ViewState,
   isSimulating: boolean = false,
   worldToScreenFn?: WorldToScreenFn,
-  isSelected: boolean = false
+  isSelected: boolean = false,
+  broken: readonly BrokenSlab[] = []
 ): void {
   // Get dimensions
   const faceWidth = building.shape === 'cylinder' ? (building.diameter || 40) : (building.width || 40);
@@ -6391,7 +6525,7 @@ function renderBuilding(
           : projectCircleToEllipse(worldToScreenFn, pos, r, elev).cy;
       renderBuildingInterior(ctx, building, isSimulating, innerX, innerW, cylinderYOf);
       // Still inside the shell clip, so a slab cannot spill past the curve
-      renderBuildingSlabs(ctx, building, innerX, innerW, cylinderYOf, wallColor);
+      renderBuildingSlabs(ctx, building, innerX, innerW, cylinderYOf, wallColor, broken);
       ctx.restore();
 
       // Shell outline and roof rim
@@ -6479,7 +6613,7 @@ function renderBuilding(
       renderBuildingInterior(ctx, building, isSimulating, innerX, innerW, faceYOf);
       // The slabs between them are structure, so they are drawn whether or not
       // the simulation is running and whether or not the rooms have fluids
-      renderBuildingSlabs(ctx, building, innerX, innerW, faceYOf, wallColor);
+      renderBuildingSlabs(ctx, building, innerX, innerW, faceYOf, wallColor, broken);
 
       // Highlight edges on back wall
       ctx.strokeStyle = wallHighlightStr;

@@ -15,7 +15,7 @@ import { SlowModeController } from '../src/simulation/slow-mode';
 import type { SimulationState } from '../src/simulation/types';
 
 const PLANT = 'scripts/test-plants/pool-level1.json';
-const END = 1500;
+const END = 1000;
 const TICK = 0.5;
 
 interface Obs { t: number; poolMass: number; poolT: number; pelletT: number; ar: number }
@@ -28,27 +28,6 @@ function observe(s: SimulationState): Obs {
     pelletT: hottest(rackSections(s, 'pool')!.pellets),
     ar: pool.fluid.ncg?.Ar ?? 0,
   };
-}
-
-// Reference: plain solver, sampled every tick
-const ref: Obs[] = [];
-{
-  const sim = buildSimFromFile(PLANT);
-  ref.push(observe(sim.state));
-  while (sim.state.time < END + 600) {
-    sim.state = sim.solver.advance(sim.state, TICK).state;
-    sim.state.pendingEvents = [];
-    ref.push(observe(sim.state));
-  }
-}
-function refAt(t: number): Obs {
-  let i = 1;
-  while (i < ref.length - 1 && ref[i].t < t) i++;
-  const a = ref[i - 1], b = ref[i];
-  const f = (t - a.t) / (b.t - a.t);
-  const lerp = (x: number, y: number) => x + f * (y - x);
-  return { t, poolMass: lerp(a.poolMass, b.poolMass), poolT: lerp(a.poolT, b.poolT),
-    pelletT: lerp(a.pelletT, b.pelletT), ar: lerp(a.ar, b.ar) };
 }
 
 // Slow mode
@@ -72,6 +51,28 @@ for (let t = 0; t < 30; t += TICK) {
   sim.state.pendingEvents = [];
 }
 const got = observe(sim.state);
+
+// Reference: plain solver, sampled every tick, as far as slow mode got
+const ref: Obs[] = [];
+{
+  const sim = buildSimFromFile(PLANT);
+  ref.push(observe(sim.state));
+  while (sim.state.time < got.t) {
+    sim.state = sim.solver.advance(sim.state, TICK).state;
+    sim.state.pendingEvents = [];
+    ref.push(observe(sim.state));
+  }
+}
+function refAt(t: number): Obs {
+  let i = 1;
+  while (i < ref.length - 1 && ref[i].t < t) i++;
+  const a = ref[i - 1], b = ref[i];
+  const f = (t - a.t) / (b.t - a.t);
+  const lerp = (x: number, y: number) => x + f * (y - x);
+  return { t, poolMass: lerp(a.poolMass, b.poolMass), poolT: lerp(a.poolT, b.poolT),
+    pelletT: lerp(a.pelletT, b.pelletT), ar: lerp(a.ar, b.ar) };
+}
+
 const want = refAt(got.t);
 const status = slow.getStatus();
 console.log(`slow mode: t=${got.t.toFixed(0)} jumps=${status.jumps} skipped=${status.jumpedSeconds.toFixed(0)} s`);

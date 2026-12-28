@@ -20,6 +20,12 @@
  *     the bed itself uses, so a spilled core that is heating up under its own
  *     decay heat glows the way the bed would.
  *
+ * The pebbles are drawn at the size they are in the core, which is larger than
+ * life where a real one would be too small to see (pebble-bed-shape.ts
+ * drawnPebbleDiameter). The heap's cone and the falling column's width are
+ * real, since their size is information; the column's lower limit of one
+ * pebble across is the drawn pebble, so the chain of pebbles sits inside it.
+ *
  * The heap sits under the component the pebbles came out of rather than in the
  * middle of the room, so the pile is where the break is.
  */
@@ -31,42 +37,6 @@ import { PEBBLE_BED_VOID_FRACTION, PebbleSpillFlow, PebbleHeapState } from '../s
 const G = 9.81;
 /** Enough to read as a stream; a full chute shear only wants ~60 at a time. */
 const MAX_PEBBLES_DRAWN = 240;
-/**
- * Spilled pebbles are drawn at twice their real diameter.
- *
- * This is the one deliberate exaggeration in here, and it is small and
- * uniform: pebbles SCALE with the camera, so the stream and the heap keep
- * their proportions against each other and against the plant, but at true
- * size a 60 mm pebble is about a pixel at the zoom the plant is usually looked
- * at, which is too fine to read. Doubling costs a factor of two in apparent
- * pebble size and buys a stream and a heap texture that are legible without
- * going in close.
- *
- * It applies to the pebbles ONLY. The heap's cone, and the width of the
- * falling column, are real dimensions and are drawn at real size - they are
- * the things whose size carries information. (The column's lower limit of one
- * pebble across is drawn at the exaggerated pebble, so the chain of pebbles
- * still sits inside its own column.)
- *
- * The bed inside the core exaggerates more freely still, because there the
- * pebbles are the texture of a solid mass whose extent the core already gives.
- */
-const PEBBLE_DRAW_SCALE = 2;
-/** Below a pixel a canvas arc fades to nothing, and a spill that is happening
- *  should not disappear altogether. */
-const MIN_PEBBLE_DIAMETER_PX = 1;
-/**
- * Cap on the pebbles drawn over a heap's face. Past this the heap's pebbles
- * are drawn larger than life so the count stays bounded - the same thinning
- * the core's bed uses, and the cone itself is still exactly its real size.
- */
-const MAX_HEAP_PEBBLES_DRAWN = 1200;
-
-/** Diameter a pebble of `d` metres is drawn at, in metres (see PEBBLE_DRAW_SCALE). */
-export function drawnPebbleDiameter(d: number): number {
-  return d * PEBBLE_DRAW_SCALE;
-}
-
 /**
  * The rim round a pebble or a heap: its own colour, darkened.
  *
@@ -96,7 +66,7 @@ export interface PebbleStream {
   y: number;
   /** Direction they leave in (radians, screen coordinates). */
   angle: number;
-  /** Screen y of the floor they land on. */
+  /** Screen y of what they land on: the floor, or the heap there. */
   floorY: number;
   /** Screen pixels per metre at the break. */
   pxPerMeter: number;
@@ -106,8 +76,8 @@ export interface PebbleStream {
   speed: number;
   /** Mass of one pebble, kg. */
   pebbleMass: number;
-  /** Pebble diameter, m. */
-  pebbleDiameter: number;
+  /** Diameter the pebbles are drawn at, m. */
+  drawnDiameter: number;
   /** Diameter of the hole they are coming out of, m - the stream's width. */
   orificeDiameter: number;
   /** Temperature colour of the pebbles coming out. */
@@ -124,7 +94,7 @@ export interface PebbleHeapMark {
   /** Half-width and height of the cone on screen. */
   radiusPx: number;
   heightPx: number;
-  /** Pebble diameter on screen, for the pebbles drawn over the cone's face. */
+  /** Diameter on screen the pebbles in the cone are drawn at. */
   pebbleDiameterPx: number;
   /** Temperature colour of the heap. */
   color: string;
@@ -154,13 +124,20 @@ export interface RegionFloor {
   pxPerMeter: number;
 }
 
+/** How long one pebble is in the air, s: the fall from the hole, at the launch velocity's own downward component. */
+function flightTime(s: PebbleStream): number {
+  const drop = Math.max(0, (s.floorY - s.y) / s.pxPerMeter);
+  const vy = s.speed * Math.sin(s.angle);
+  return (Math.sqrt(vy * vy + 2 * G * drop) - vy) / G;
+}
+
 /**
  * Place every pebble discharge and every heap in the current view.
  *
  * `floorOf` gives the region a spill lands in; `breakAt` the opening the
  * pebbles leave through (break-fx's anchor, so the stream starts at the crack
  * the view already drew); `sourceAt` the screen x of whatever the pebbles came
- * out of. A spill whose region the view is not drawing is skipped - there is
+ * out of; `drawnDiameter` the size (m) that bed's pebbles are drawn at. A spill whose region the view is not drawing is skipped - there is
  * nowhere to put it.
  *
  * A heap piles up under the HOLE it fell out of, not under the middle of the
@@ -173,7 +150,8 @@ export function collectPebbleSpill(
   bedTemperature: (bedMatrixNodeId: string) => number | undefined,
   floorOf: (regionNodeId: string) => RegionFloor | null,
   breakAt: (breakNodeId: string) => { x: number; y: number; angle: number } | null,
-  sourceAt: (sourceMatrixNodeId: string) => number | null
+  sourceAt: (sourceMatrixNodeId: string) => number | null,
+  drawnDiameter: (bedMatrixNodeId: string) => number,
 ): { streams: PebbleStream[]; heapMarks: PebbleHeapMark[] } {
   const streams: PebbleStream[] = [];
   for (let i = 0; i < flows.length; i++) {
@@ -196,7 +174,7 @@ export function collectPebbleSpill(
       massFlow: f.massFlow,
       speed: f.massFlow / (f.bulkDensity * area),
       pebbleMass: pebbleMass(f.bulkDensity, f.pebbleDiameter),
-      pebbleDiameter: f.pebbleDiameter,
+      drawnDiameter: drawnDiameter(f.bedMatrixNodeId),
       orificeDiameter: f.orificeDiameter,
       color: getFuelColor(T ?? 300),
       seed: i * 97.3,
@@ -217,13 +195,23 @@ export function collectPebbleSpill(
       floorY: floor.y,
       radiusPx,
       heightPx: h.height * floor.pxPerMeter,
-      pebbleDiameterPx: drawnPebbleDiameter(h.pebbleDiameter) * floor.pxPerMeter,
+      pebbleDiameterPx: drawnDiameter(h.sourceMatrixNodeId) * floor.pxPerMeter,
       // The SURFACE temperature, not the pile's mean: the outside of the heap
       // is the only part anything can see glowing, and with the shells it can
       // sit well below the middle.
       color: getFuelColor(h.surfaceTemperature),
       seed: i * 53.7,
     });
+  }
+
+  // Pebbles land on the pile that is there already, at its height where they come down
+  for (const s of streams) {
+    const x = s.x + Math.cos(s.angle) * s.speed * flightTime(s) * s.pxPerMeter;
+    const floorY = s.floorY;
+    for (const h of heapMarks) {
+      if (h.floorY !== floorY || Math.abs(x - h.x) >= h.radiusPx) continue;
+      s.floorY = Math.min(s.floorY, floorY - h.heightPx * (1 - Math.abs(x - h.x) / h.radiusPx));
+    }
   }
 
   return { streams, heapMarks };
@@ -238,49 +226,55 @@ export function collectPebbleSpill(
 export function drawPebbleHeap(ctx: CanvasRenderingContext2D, h: PebbleHeapMark): void {
   if (!(h.radiusPx >= 1 && h.heightPx >= 1)) return;
   const apexY = h.floorY - h.heightPx;
-
-  ctx.save();
-  ctx.beginPath();
-  ctx.moveTo(h.x - h.radiusPx, h.floorY);
-  ctx.lineTo(h.x, apexY);
-  ctx.lineTo(h.x + h.radiusPx, h.floorY);
-  ctx.closePath();
-  ctx.fillStyle = h.color;
-  ctx.fill();
-  // Rim in the heap's own colour, darkened - at a distance the rim is most of
+  const d = h.pebbleDiameterPx, r = d / 2;
+  // Rims in the heap's own colour, darkened - at a distance the rim is most of
   // a small cone, and a fixed dark one turned the whole heap into the outline
   // colour instead of hot graphite
-  ctx.strokeStyle = pebbleRimColor(h.color);
-  ctx.lineWidth = 1;
-  ctx.stroke();
+  const rim = pebbleRimColor(h.color);
 
-  // Individual pebbles over the cone's face, on the same hex pitch and with
-  // the same jitter the bed in the core is drawn with. Thinned only when there
-  // would be too many to draw: the cone's own size is never touched, so the
-  // heap stays true to scale however far out the camera is - it is the texture
-  // on its face that gets coarse.
-  const faceAreaPx = h.radiusPx * h.heightPx;
-  const d = Math.max(
-    h.pebbleDiameterPx,
-    Math.sqrt(faceAreaPx / (MAX_HEAP_PEBBLES_DRAWN * 0.866)),
-  );
-  if (d * 3 < Math.min(h.radiusPx, h.heightPx)) {
-    ctx.clip();
+  ctx.save();
+  ctx.strokeStyle = rim;
+  ctx.lineWidth = 1;
+  // The cone, drawn in by `inset` from its sloping sides
+  const slope = h.heightPx / h.radiusPx;
+  const cone = (inset: number) => {
+    ctx.beginPath();
+    ctx.moveTo(h.x - h.radiusPx + inset / slope, h.floorY);
+    ctx.lineTo(h.x, apexY + inset);
+    ctx.lineTo(h.x + h.radiusPx - inset / slope, h.floorY);
+    ctx.closePath();
+    ctx.fill();
+  };
+  if (d >= h.heightPx) {
+    // Lower than one pebble: only the cone has a size to show
     ctx.fillStyle = h.color;
-    const r = d / 2;
-    let row = 0;
-    for (let cy = h.floorY - r; cy > apexY; cy -= d * 0.866, row++) {
-      const xStart = h.x - h.radiusPx + (row % 2 === 1 ? r : 0);
-      let col = 0;
-      for (let cx = xStart + r; cx < h.x + h.radiusPx; cx += d, col++) {
-        const jx = (hash(h.seed + row * 31.4 + col * 7.7) - 0.5) * r * 0.6;
-        const jy = (hash(h.seed + row * 17.3 + col * 23.1) - 0.5) * r * 0.4;
-        ctx.beginPath();
-        ctx.arc(cx + jx, cy + jy, r * 0.95, 0, Math.PI * 2);
-        ctx.fill();
-        // Only outline a pebble big enough for the line not to swallow it
-        if (r > 2) ctx.stroke();
-      }
+    cone(0);
+    ctx.stroke();
+    ctx.restore();
+    return;
+  }
+
+  // As the bed in the core is drawn: the gaps in shade to a radius under the
+  // surface, and every pebble whose centre is in the cone on the same hex
+  // pitch with the same jitter, standing on the floor
+  ctx.beginPath();
+  ctx.rect(h.x - h.radiusPx - d, apexY - d, 2 * (h.radiusPx + d), h.heightPx + d);
+  ctx.clip();
+  ctx.fillStyle = rim;
+  cone(r);
+  ctx.fillStyle = h.color;
+  const across = Math.ceil(h.radiusPx / d) + 1;
+  let row = 0;
+  for (let cy = h.floorY - r; cy > apexY; cy -= d * 0.866, row++) {
+    for (let col = -across; col <= across; col++) {
+      const cx = h.x + col * d + (row % 2) * r;
+      const jx = (hash(h.seed + row * 31.4 + col * 7.7) - 0.5) * r * 0.6;
+      const jy = (hash(h.seed + row * 17.3 + col * 23.1) - 0.5) * r * 0.4;
+      if (h.floorY - cy - jy > h.heightPx - Math.abs(cx + jx - h.x) * slope) continue;
+      ctx.beginPath();
+      ctx.arc(cx + jx, cy + jy, r * 0.95, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
     }
   }
   ctx.restore();
@@ -357,7 +351,7 @@ function drawFallingColumn(
     // The one-pebble lower limit is the DRAWN pebble, so the chain of pebbles
     // still sits inside its own column. The width itself is the real orifice.
     const sec = fallingColumnSection(
-      s.orificeDiameter, drawnPebbleDiameter(s.pebbleDiameter), v0, v);
+      s.orificeDiameter, s.drawnDiameter, v0, v);
     const w = sec.diameter * ppm;
     const nx = -vyr / v, ny = vx / v;   // normal to the path
     ribs.push({
@@ -394,8 +388,7 @@ function drawFallingColumn(
  *
  * The pebbles are drawn over the COLUMN they make (see drawFallingColumn),
  * which is what keeps a spill legible once the camera is far enough back that
- * a 60 mm pebble is under a pixel. Both are real dimensions; nothing here is
- * inflated to be seen.
+ * a pebble is a few pixels.
  */
 export function drawPebbleStream(
   ctx: CanvasRenderingContext2D,
@@ -405,19 +398,14 @@ export function drawPebbleStream(
   const ppm = s.pxPerMeter;
   if (!(s.massFlow > 0) || !(ppm > 0) || !(s.pebbleMass > 0)) return;
 
-  // How long one pebble is in the air: the fall from the hole to the floor,
-  // at the launch velocity's own downward component.
-  const drop = Math.max(0, (s.floorY - s.y) / ppm);
-  const vy = s.speed * Math.sin(s.angle);
-  const flight = (Math.sqrt(vy * vy + 2 * G * drop) - vy) / G;
+  const flight = flightTime(s);
   if (!(flight > 0)) return;
 
   const perSecond = s.massFlow / s.pebbleMass;
   const count = Math.min(MAX_PEBBLES_DRAWN, Math.round(perSecond * flight));
   if (count < 1) return;
 
-  const r = Math.max(
-    MIN_PEBBLE_DIAMETER_PX, drawnPebbleDiameter(s.pebbleDiameter) * ppm) / 2;
+  const r = s.drawnDiameter * ppm / 2;
   const dx = Math.cos(s.angle), dy = Math.sin(s.angle);
   const t = timeMs / 1000;
 

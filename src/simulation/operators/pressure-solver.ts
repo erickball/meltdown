@@ -736,7 +736,10 @@ export class PressureSolver {
    * Choked flow is a post-solve cap: capped connections become fixed-flow
    * sources (conductance dropped from the Laplacian) and the system is
    * re-solved once so neighbors see the capped flow (one RELAP-style outer
-   * iteration).
+   * iteration). The cap itself follows the upstream node's pressure through
+   * the step: a small node behind a choked opening empties many times over in
+   * one, and drained at its start-of-step pressure throughout it over- and
+   * undershot on alternate steps.
    */
   /**
    * Nearly-implicit advection (docs/implicit-energy-advection-design.md).
@@ -1082,6 +1085,10 @@ export class PressureSolver {
       choke: ChokeLimit | null;
       capped: boolean;
       cappedFlow: number;
+      // Choked: the node it draws from (-1 for a boundary) and what the capped
+      // flow gains per Pa of that node's pressure change over the step.
+      capNode: number;
+      capSlope: number;
       // Check valve seated this step: flow exactly zero, no conductance.
       // Decided on the disc's DRIVING pressure (cracking preload included)
       // confirmed by a reversed solved flow - never on the predictor's
@@ -1485,7 +1492,7 @@ export class PressureSolver {
       const entry: ImplicitEntry = {
         conn, h, D, m0, mStar, hDonor, G0,
         donorIsFrom: h.upstreamNode === fromNode,
-        iFrom, iTo, choke, capped: false, cappedFlow: 0, seated: false, gas,
+        iFrom, iTo, choke, capped: false, cappedFlow: 0, capNode: -1, capSlope: 0, seated: false, gas,
         pricedAt: conn.massFlowRate, dPnf: dP_nf, mPredicted: mStar, forward: b >= 0, header, headCoupling: 0,
       };
       entries.push(entry);
@@ -1731,12 +1738,29 @@ export class PressureSolver {
       // costs about as much as the factorization.
       let worstWeight = Infinity;
       let worstWeightConn = '';
+      // What a choked line puts in the RECEIVING row depends on the upstream
+      // pressure alone, so there it has no share on the diagonal to cancel it
+      // and eats into the row's margin, which starts as the compliance.
+      const rowMargin = Float64Array.from(c);
       for (const e of entries) {
         const flowFixed = e.capped || e.seated;
         const flow = flowFixed ? e.cappedFlow : e.mStar;
         const [wFrom, wTo] = weightsOf(e);
         if (e.iFrom >= 0) b[e.iFrom] -= wFrom * flow;
         if (e.iTo >= 0) b[e.iTo] += wTo * flow;
+        if (e.capSlope !== 0) {
+          const j = e.capNode;
+          if (e.iFrom >= 0) {
+            M[e.iFrom * n + j] += wFrom * e.capSlope;
+            rowMargin[e.iFrom] += wFrom * e.capSlope;
+          }
+          if (e.iTo >= 0) {
+            M[e.iTo * n + j] -= wTo * e.capSlope;
+            rowMargin[e.iTo] -= wTo * e.capSlope;
+          }
+          const margin = Math.min(e.iFrom >= 0 ? wFrom : Infinity, e.iTo >= 0 ? wTo : Infinity);
+          if (margin < worstWeight) { worstWeight = margin; worstWeightConn = e.conn.id; }
+        }
         if (flowFixed) continue;
         if (e.iFrom >= 0) {
           if (wFrom < worstWeight) { worstWeight = wFrom; worstWeightConn = e.conn.id; }
@@ -1797,6 +1821,14 @@ export class PressureSolver {
       // only the flow-physics fixtures missed this, as none of them has a
       // boiler - which is why the premise is tested every step rather than
       // once in a benchmark.
+      for (const e of entries) {
+        if (e.capSlope === 0) continue;
+        const receiver = e.capNode === e.iFrom ? e.iTo : e.iFrom;
+        if (receiver >= 0 && !(rowMargin[receiver] > 0) && worstWeight >= 0) {
+          worstWeight = -1;
+          worstWeightConn = e.conn.id;
+        }
+      }
       const dominant = worstWeight >= 0;
       if (!dominant) {
         solverChoice.denseSteps++;
@@ -1853,7 +1885,9 @@ export class PressureSolver {
 
     let dP = solveNetwork();
     const flowOf = (e: ImplicitEntry): number => {
-      if (e.capped || e.seated) return e.cappedFlow;
+      if (e.capped || e.seated) {
+        return e.cappedFlow + (e.capSlope !== 0 ? e.capSlope * dP[e.capNode] : 0);
+      }
       const pFrom = e.iFrom >= 0 ? dP[e.iFrom] : 0;
       const pTo = e.iTo >= 0 ? dP[e.iTo] : 0;
       const alone = e.mStar + e.D * (pFrom - pTo);
@@ -1946,7 +1980,8 @@ export class PressureSolver {
     // sits near zero the choice barely moves the solve and the iteration
     // settles; a flow still flipping after the last pass is near zero by
     // the same argument and stays as solved.
-    if (useEnergy && this.config.donorRepick !== false) {
+    const repickDonors = (): void => {
+      if (!useEnergy || this.config.donorRepick === false) return;
       for (let pass = 0; pass < DONOR_REPICK_PASSES; pass++) {
         let flipped = false;
         for (const e of entries) {
@@ -1992,7 +2027,8 @@ export class PressureSolver {
         dP = solveNetwork();
         this.donorRepickResolves++;
       }
-    }
+    };
+    repickDonors();
 
     // Check-valve seating pass: an open check valve whose SOLVED end-of-step
     // flow came out reversed seats - flow exactly zero, conductance dropped -
@@ -2080,7 +2116,17 @@ export class PressureSolver {
     // - and then the breaker seated, leaving the capped line draining a body
     // that nothing fed: a -5.5 bar correction and a rejected step, every
     // step above ~100 ms.)
-    if (anySeated || anyCapped) dP = solveNetwork();
+    //
+    // Nor do the resistances and donors of the solve before it hold: that one
+    // ran every check valve open, and a hot deaerator blowing back into an
+    // evacuated turbine raised its stages by thousands of Pa. Left at those
+    // tangents, the re-solve still carried enough of it to cap the lines
+    // between the stages as choked, with a few Pa across them.
+    if (anySeated || anyCapped) {
+      dP = solveNetwork();
+      settleResistance();
+      repickDonors();
+    }
 
     // Post-solve choked-flow capping. The sonic bound uses the same discharge
     // coefficients and 0.95 near-sonic margin as the explicit operator.
@@ -2094,8 +2140,23 @@ export class PressureSolver {
       if (Math.abs(m1) > capMag) {
         e.capped = true;
         e.cappedFlow = (m1 >= 0 ? 1 : -1) * capMag;
+        e.capNode = e.donorIsFrom ? e.iFrom : e.iTo;
+        if (e.capNode >= 0) {
+          e.capSlope = e.cappedFlow * e.choke.pressureExponent / nodeList[e.capNode].fluid.pressure;
+        }
         anyChoked = true;
       }
+    }
+    // Until here a choked line ran as if it had no sonic bound, and drew its
+    // surroundings after it: with a 0.2 m hole in the Xe-100's defuelling
+    // chute the first solve reversed the line above the core, which was then
+    // priced at the core's 1040 K and stayed so once the cap had turned it
+    // back - 2.3 MW too much on every step. So the resistances and the donors
+    // are taken again at the flows there are with the caps on.
+    if (anyChoked) {
+      dP = solveNetwork();
+      settleResistance();
+      repickDonors();
     }
 
     // What the flows carry changes while they run: a steam separator holds a
@@ -2107,7 +2168,6 @@ export class PressureSolver {
     // network is solved again.
     // Once is enough: re-pricing moves a node's own rates by a few percent.
     if (useEnergy && !corrector && this.config.drawsFollowStep !== false && !this.config.implicitAdvection) {
-      if (anyChoked) dP = solveNetwork();
       const net: NetRates[] = nodeList.map((_, i) => ({ dMass: 0, dEnergy: q[i] }));
       const out: OutLine[][] = nodeList.map(() => []);
       const book = (

@@ -339,8 +339,12 @@ export interface ThermalNode {
     bedBottomElevation: number;     // m, absolute
     bedHeight: number;              // m, as built (the bed shortens as it drains)
     /** Flow nodes a break in which can let pebbles out: the bed's own
-     *  coolant node, then each enclosing vessel outward. */
+     *  coolant node, then its defuel chutes - or, with none, each
+     *  enclosing vessel outward. */
     boundaryNodeIds: string[];
+    /** Those of them that are defuel chutes (pebble-chute.ts): pebbles come
+     *  out of a hole in one no faster than its bore passes them. */
+    chuteNodeIds: string[];
     /** Where spilled pebbles pile up, one heap per region a break can open
      *  into (keyed by that region's flow node). Each heap is a cone divided
      *  into nested shells, innermost FIRST (see pebble-spill.ts). */
@@ -2176,6 +2180,10 @@ export interface SolverMetrics {
 
   // Error contributors - top sources of RK45 error
   topErrorContributors: ErrorContributor[];
+  // Set when the flow solve's own error, not the RK45 error above, was the
+  // larger of the two on the last accepted step: the node it was worst at, and
+  // how much of that node's contents its flows were wrong by.
+  flowSolveError?: { nodeId: string; relative: number };
 
   // Performance ratio
   realTimeRatio: number;            // sim_time / wall_time (< 1 means falling behind)
@@ -2424,12 +2432,22 @@ export interface BurstState {
   neighbourFaces?: Array<{
     name: string;
     neighbourNodeId: string;
-    /** Pa - the differential this face gives way at, before the temperature
-     *  derating applied live (hotStrengthFactor). */
+    /** Pa - the net load this face gives way at, either way, before the
+     *  temperature derating applied live (hotStrengthFactor). Net of
+     *  `ownWeight`: the gas has to lift the slab before it can break it
+     *  upward, and has its help breaking it downward. */
     threshold: number;
+    /** Pa - the slab's weight per unit area, pressing it toward THIS room,
+     *  which is the one below. Hot steel weakens and weight does not, so it is
+     *  kept apart from the threshold rather than folded into it. */
+    ownWeight: number;
     /** m2 - the opening it leaves when it goes. */
     area: number;
     failed?: boolean;
+    /** How it went: when (s), whether it was pushed TOWARD the neighbour
+     *  or in on this room, by the gas and its own weight together, and the
+     *  size of the pressure differential across it (Pa). Read only by the views, which draw it. */
+    failure?: { time: number; towardNeighbour: boolean; differential: number };
   }>;
   isCreepRupture?: boolean;          // True if the failure was creep-driven
   // True once the vessel lower head has melted through (corium attack).

@@ -52,8 +52,9 @@ import {
   defaultFuelGap, type FuelGap, type SolidMaterial,
   wallSegmentThicknesses,
 } from './solid-properties';
-import { designStress, designCodeFor, jointEfficiency, componentWall, hxShellWall, hxTubeWall, crossVesselInsulation, buildingWalls, buildingSpecOf, buildingBurstFace } from './wall-sizing';
-import { NBG_18, A3_3 } from './graphite';
+import { designStress, designCodeFor, jointEfficiency, componentWall, hxShellWall, hxTubeWall, crossVesselInsulation, buildingWalls, buildingSpecOf, buildingBurstFace, buildingWallDensity, floorSlabStrength } from './wall-sizing';
+import { NBG_18, A3_3, packedPebbleLoss } from './graphite';
+import { pebbleChutesOf } from '../pebble-chute';
 import { gammaShellShares, type GammaShell } from './gamma-deposition';
 import { DEFAULT_TRISO_DEFECT_FRACTION, DEFAULT_TRISO_KERNEL } from './triso';
 import { saturationTemperature, saturationPressure } from './water-properties';
@@ -71,7 +72,7 @@ import { waterThermalConductivity } from './steam-transport';
 import * as Water from './water-properties';
 import { separatorFlowArea, separatorOpening, separatorPortKind, separatorVolume } from '../separator-geometry';
 import { PlantState, PoolComponent, PlantComponent, Connection, AmbientSettings, ReactorVesselComponent, CoreBarrelComponent, RadiantSurface,
-  PumpComponent, ValveComponent, pumpMotorElevation, pumpVisualHeight, valveVisualHeight } from '../types';
+  PumpComponent, PipeComponent, ValveComponent, pumpMotorElevation, pumpVisualHeight, valveVisualHeight } from '../types';
 import { describeControllerSignal } from './operators/control-system';
 import { reactorVolumes, barrelHeightFromGaps } from '../reactor-geometry';
 import { hxIsVertical, hxBundleCount, hxTubeNodeId, hxTubeMetalId, hxBundleIndexFromPortId,
@@ -2594,9 +2595,15 @@ function containerNodeIdFor(
   const rooms = buildingRoomsOf(container);
   if (rooms.length === 1) return fallback;
 
-  const base = absoluteBase(component);
+  // A pipe's own elevation is that of the end it was laid from; its base is its lower end
+  const ends = [absoluteBase(component)];
+  if (component.type === 'pipe') {
+    const pipe = component as any;
+    ends.push(terrainHeightAt(buildTerrain, pipe.endPosition ?? pipe.position) + (pipe.endElevation ?? pipe.elevation ?? 0));
+  }
+  const base = Math.min(...ends);
   const room = roomAt(rooms, base);
-  const top = base + ((component as any).height ?? 0);
+  const top = Math.max(...ends) + ((component as any).height ?? 0);
   if (top > room.top) {
     const spanned = rooms.filter(r => r.bottom < top && r.top > base).map(r => r.index);
     console.log(
@@ -2738,7 +2745,8 @@ function createFlowNodeFromComponent(
     case 'pipe': {
       const pipe = component as any;
       const radius = pipe.diameter / 2;
-      const volume = Math.PI * radius * radius * pipe.length;
+      // Standing full of pebbles, it has only the gaps between them for fluid
+      const volume = Math.PI * radius * radius * pipe.length * (pipe.pebbleChute ? PEBBLE_BED_VOID_FRACTION : 1);
       const pressure = Math.max(pipe.fluid?.pressure ?? 1e6, MIN_STEAM_PRESSURE_PA);
       const phase = pipe.fluid?.phase || 'liquid';
       const quality = pipe.fluid?.quality ?? 0;
@@ -5407,6 +5415,14 @@ function createFlowConnectionFromPlantConnection(
   for (const e of [fromSep, toSep]) {
     if (e?.port === 'inlet') resistanceCoeff += e.s.lossCoefficient * (flowArea / separatorFlowArea(e.s)) ** 2;
   }
+  // A defuel chute stands full of pebbles, from the core down to the pipe's
+  // node at the middle of its run
+  for (const [chute, core] of [[fromComponent, toComponent], [toComponent, fromComponent]] as const) {
+    const pipe = chute as PipeComponent | undefined;
+    if (pipe?.type !== 'pipe' || !pipe.pebbleChute || (core as any)?.fuelForm !== 'pebbles') continue;
+    const bore = Math.PI * pipe.diameter * pipe.diameter / 4;
+    resistanceCoeff += packedPebbleLoss(length + pipe.length / 2, corePebbleGeometry(core!).pebbleDiameter) * (flowArea / bore) ** 2;
+  }
 
   return {
     id: `flow-${connection.fromComponentId}-${connection.toComponentId}`,
@@ -6365,7 +6381,7 @@ function createWallThermalNodes(plantState: PlantState, state: SimulationState):
       const steelFrac = comp.steelFraction;
       const steelRho = steelFrac * SOLID_DENSITY['carbon-steel'];
       const concreteRho = (1 - steelFrac) * SOLID_DENSITY['concrete'];
-      const rhoEff = steelRho + concreteRho;
+      const rhoEff = buildingWallDensity(steelFrac);
       cp = (steelRho * solidSpecificHeat('carbon-steel', startTemperature) +
         concreteRho * solidSpecificHeat('concrete', startTemperature)) / rhoEff;
       conductivity = 1 / (
@@ -6930,6 +6946,8 @@ function createPebbleSpillNodes(plantState: PlantState, state: SimulationState):
     // not a vessel (a building floor is where heaps land, not a way out).
     const boundaryNodeIds: string[] = [coolantNodeId];
     const regions: string[] = [];
+    const chuteNodeIds: string[] = [];
+    const chutes = pebbleChutesOf(component, plantState.connections, plantState.components);
     let comp: any = component;
     while (comp?.containedBy) {
       const container = plantState.components.get(comp.containedBy) as any;
@@ -6943,8 +6961,22 @@ function createPebbleSpillNodes(plantState: PlantState, state: SimulationState):
       if (!state.flowNodes.has(regionId)) break;
       regions.push(regionId);
       if (container.type !== 'reactorVessel' && container.type !== 'vessel') break;
+      // A chute of its own is the only way down out of the vessel
+      if (chutes.length > 0) break;
       boundaryNodeIds.push(regionId);
       comp = container;
+    }
+    for (const { pipe } of chutes) {
+      const container = pipe.containedBy ? plantState.components.get(pipe.containedBy) : undefined;
+      const regionId = container ? containerNodeIdFor(pipe, container, state) : undefined;
+      if (regionId === undefined || !state.flowNodes.has(regionId) || !state.flowNodes.has(pipe.id)) {
+        console.warn(`[Factory] Defuel chute ${pipe.id} is not inside anything - pebbles cannot spill ` +
+          `from it (a break in it has nowhere for them to land). Put it in a building.`);
+        continue;
+      }
+      boundaryNodeIds.push(pipe.id);
+      chuteNodeIds.push(pipe.id);
+      if (!regions.includes(regionId)) regions.push(regionId);
     }
     if (regions.length === 0) {
       console.warn(`[Factory] Pebble core ${id} is not inside anything - pebble spill disabled ` +
@@ -7085,6 +7117,7 @@ function createPebbleSpillNodes(plantState: PlantState, state: SimulationState):
       bedBottomElevation,
       bedHeight: pebbleGeo.activeHeight,
       boundaryNodeIds,
+      chuteNodeIds,
       heaps,
     };
     console.log(`[Factory] Pebble spill: ${id} can drain through breaks in ${boundaryNodeIds.join(', ')} ` +
@@ -7908,31 +7941,32 @@ function initializeBurstStates(
         burstFace = first.mode === "membrane" ? first.face : `${first.face} (${first.mode})`;
         // The slab above this room, judged on the DIFFERENCE across it rather
         // than against the outdoors, and declared only by the room below so a
-        // pair do not each fail half of it. Its threshold is the same panel
-        // calculation as any face, on the slab's own thickness over the
-        // building's plan - which is the span a floor slab actually has.
+        // pair do not each fail half of it. Its strength is a flat panel's, on
+        // the slab's own thickness over the building's plan - which is the span
+        // a floor slab actually has.
         if (burstRoom?.slabAbove && burstRoom.slabAbove.thickness > 0) {
           const plan = buildingSpecOf(component);
-          // The slab's thickness has to go through faceThickness.roof, not
-          // through walls.roof: a declared face thickness WINS over the
-          // fallback, so a building that names its roof would otherwise have
-          // every one of its slabs judged as that roof. (It did - all three
-          // Xe-100 slabs read 0.914 m, the cavity ceiling's figure.)
-          const slabOnly = buildingBurstFace(
-            {
-              ...plan,
-              height: burstRoom.height,
-              faceThickness: { ...plan.faceThickness, roof: burstRoom.slabAbove.thickness },
-              internalFaces: ['north', 'south', 'east', 'west'],
-            },
-            { ...walls, roof: burstRoom.slabAbove.thickness },
-            strengthFactor);
+          const slabOnly = floorSlabStrength(
+            { ...plan, height: burstRoom.height }, walls, burstRoom.slabAbove.thickness, strengthFactor);
           const above = buildingRoomsOf(component)
             .find(r => r.index === burstRoom.slabAbove!.neighbourIndex)!;
+          // The panel calculation above takes its load to be all gas pressure,
+          // so the slab's own weight is not in it yet. Only the slab: what
+          // stands on it, and water pooled on it, are not counted.
+          const ownWeight = buildingWallDensity(plan.steelFraction) * 9.81 * burstRoom.slabAbove.thickness;
+          if (ownWeight > slabOnly.pressure) {
+            console.warn(
+              `[Factory] ${simNodeId}: its ceiling slab CANNOT HOLD ITSELF UP and will fall as soon ` +
+              `as the simulation runs. ${burstRoom.slabAbove.thickness} m of it weighs ` +
+              `${(ownWeight / 1e5).toFixed(2)} bar and it carries ${(slabOnly.pressure / 1e5).toFixed(2)} ` +
+              `bar across this plan, which it spans wall to wall: no columns or beams are modelled. ` +
+              `Make it thicker, give it more steel, or make the building narrower.`);
+          }
           neighbourFaces = [{
             name: 'ceiling slab',
             neighbourNodeId: `${compId}${above.suffix}`,
             threshold: slabOnly.pressure,
+            ownWeight,
             area: (plan.shape === 'rectangle')
               ? (plan.width ?? 40) * (plan.length ?? 40)
               : Math.PI * ((plan.diameter ?? 40) / 2) ** 2,
@@ -7945,8 +7979,10 @@ function initializeBurstStates(
             `(${(burstPressure / 6894.76).toFixed(0)} psig)` +
             (neighbourFaces
               ? `; its ${burstFace === 'roof' ? '' : ''}ceiling slab goes at ` +
-                `${(neighbourFaces[0].threshold / 1e5).toFixed(2)} bar ACROSS it ` +
-                `(${(neighbourFaces[0].threshold / 6894.76).toFixed(0)} psi)`
+                `${((neighbourFaces[0].threshold + neighbourFaces[0].ownWeight) / 1e5).toFixed(2)} bar ` +
+                `ACROSS it from below, ` +
+                `${((neighbourFaces[0].threshold - neighbourFaces[0].ownWeight) / 1e5).toFixed(2)} bar from ` +
+                `above (its own weight is ${(neighbourFaces[0].ownWeight / 1e5).toFixed(2)} bar)`
               : ''));
         }
         // Which hot-strength curve this wall weakens along: reinforcing bar

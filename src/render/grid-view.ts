@@ -43,6 +43,8 @@ import { TerrainModel, buildTerrainModel, terrainHeightAt, cellAt as terrainCell
 import { contourPolylines, ContourSet } from './terrain-contours';
 import { basinSurfaces } from './terrain-3d';
 import { drawRunoff, groundRunoff } from './runoff';
+import { brokenSlabs } from './slab-break';
+import { drawTornSlabPlan, labelTornSlabs } from './slab-break-draw';
 import { drawBubbles } from './bubbles';
 import { renderFloodDebris } from './debris-fx';
 import { wireRuns, drawTwistedPair, TWIST_PITCH_M } from './wires';
@@ -1341,6 +1343,11 @@ export class GridView {
       f.afterSprite?.(ctx, c);
     }
     this.renderElevationLabels(ctx, labels);
+    if (!f.constructionMode) for (const c of order) {
+      if (c.type !== 'building') continue;
+      const { position } = c;
+      labelTornSlabs(ctx, brokenSlabs(c, f.simState), p => this.worldToScreen({ x: position.x + p.x, y: position.y + p.y }), this.cam.ppm);
+    }
 
     this.renderBuildProgress(ctx, f);
     this.renderNoPowerBadges(ctx, f);
@@ -1616,6 +1623,17 @@ export class GridView {
       ctx.globalAlpha = 0.55;
       const layers = getPhaseLayers(b, b.fluid, !f.constructionMode);
       renderFluidWithNcg(ctx, b.fluid, tl.x, tl.y, w, h, layers, 6);
+      ctx.restore();
+    }
+
+    // A floor slab that has given way: the hole, seen from above. The highest
+    // one is what a plan looks down on
+    const torn = f.constructionMode ? undefined : brokenSlabs(b, f.simState).pop();
+    if (torn) {
+      ctx.save();
+      shape();
+      ctx.clip();
+      drawTornSlabPlan(ctx, torn, p => this.worldToScreen({ x: b.position.x + p.x, y: b.position.y + p.y }), this.cam.ppm);
       ctx.restore();
     }
 

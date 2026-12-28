@@ -21,13 +21,11 @@ const nothing: any = new Proxy(function () {}, {
 
 import * as fs from 'fs';
 import * as path from 'path';
-import { fileURLToPath } from 'url';
+import { distinctPresets, PRESETS } from './lib/presets';
 import type { Connection, PipeComponent, PlantComponent, PlantState } from '../src/types';
 import type { Part3D, TubePart, Vec3 } from '../src/render/scene3d/types';
 import type { RunRequest, Solid } from '../src/render/clear-run';
 
-const HERE = path.dirname(fileURLToPath(import.meta.url));
-const PRESETS = path.join(HERE, '../src/presets');
 
 /**
  * Runs that no route could draw clear, because of where the preset stands the
@@ -150,9 +148,10 @@ async function main(): Promise<void> {
   const { PlantCanvas } = await import('../src/render/canvas');
   const { clearRun, runIsClear } = await import('../src/render/clear-run');
   const { terrainHeightAt } = await import('../src/simulation/terrain');
+  const { drawnWithCore } = await import('../src/pebble-chute');
 
   const files = process.argv.length > 2 ? process.argv.slice(2)
-    : fs.readdirSync(PRESETS).filter(f => f.endsWith('.json')).map(f => path.join(PRESETS, f));
+    : distinctPresets().map(f => path.join(PRESETS, f));
   for (const file of files) {
     const plant = deserializePlantDesign(JSON.parse(fs.readFileSync(file, 'utf8')));
     const name = path.basename(file, '.json');
@@ -189,6 +188,8 @@ async function main(): Promise<void> {
     for (const conn of plant.connections) {
       const from = plant.components.get(conn.fromComponentId), to = plant.components.get(conn.toComponentId);
       if (!from || !to || ducted.has(conn)) continue;
+      // (the inside of a defuel chute is drawn with the core, not as a run)
+      if (drawnWithCore(conn, plant.connections, plant.components)) continue;
       const fp = from.ports.find(p => p.id === conn.fromPortId), tp = to.ports.find(p => p.id === conn.toPortId);
       if (!fp || !tp) continue;
       laid = null;

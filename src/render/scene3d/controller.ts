@@ -17,10 +17,13 @@ import type { PlantState, Connection, Point } from '../../types';
 import type { SimulationState } from '../../simulation';
 import type { View3D, Pick3D } from './view3d';
 import { basinSurfaces } from '../terrain-3d';
-import { cellAt } from '../../simulation/terrain';
+import { cellAt, terrainHeightAt } from '../../simulation/terrain';
+import { brokenSlabs, brokenSlabKey, type PlacedSlab } from '../slab-break';
 import { buildScene3D, sceneSignature, connectionKey } from './scene-model';
 import { partColors } from './scene-colors';
 import { breakMarks3D } from './break-marks';
+import { pebbleSpill3D } from './pebble-marks';
+import { pebbleLevels } from './pebble-levels';
 import { groundRunoff } from '../runoff';
 import { shaftSpeeds } from './shaft-speed';
 import { fires3D } from './fires';
@@ -178,9 +181,10 @@ export class Scene3DController {
     if (!view) return;
     const t0 = performance.now();
     this.plant = plant;
-    const sig = sceneSignature(plant);
+    const broken = [...plant.components.values()].flatMap(c => c.type === 'building' ? brokenSlabs(c, sim) : []);
+    const sig = `${sceneSignature(plant)}#${brokenSlabKey(broken)}`;
     if (sig !== this.signature || !this.model) {
-      const model = buildScene3D(plant);
+      const model = buildScene3D(plant, broken);
       view.setModel(model);
       this.model = model;
       this.places = new ReadoutPlaces(plant, model);
@@ -198,6 +202,7 @@ export class Scene3DController {
         : conn ? { connectionKey: connectionKey(conn) } : null);
       this.highlightKey = key;
     }
+    view.setShapes(pebbleLevels(this.model, plant));
     view.setJolt(jolt?.x ?? 0, jolt?.y ?? 0);
     view.setColors(partColors(this.model, plant, sim));
     const land = this.model.ground.drainage;
@@ -205,6 +210,12 @@ export class Scene3DController {
     if (standing) view.setPuddles(standing);
     const breaks = breakMarks3D(plant, sim, this.model, p => standing?.get(land!.basinOf[cellAt(land!.spec, p)]));
     view.setBreaks(breaks);
+    const slabs: PlacedSlab[] = broken.map(slab => {
+      const at = plant.components.get(slab.buildingId)!.position;
+      return { slab, x: at.x, y: at.y, ground: plant.terrain ? terrainHeightAt(plant.terrain, at) : 0 };
+    });
+    view.setSlabDebris(slabs);
+    view.setPebbleSpill(pebbleSpill3D(sim, breaks));
     view.setRunoff(groundRunoff(plant, sim));
     view.setFires(sim && this.places ? fires3D(plant, getCladdingOxidationPower(), this.places) : []);
     view.setMelts(sim ? melts3D(plant, sim, this.model) : []);
@@ -217,7 +228,7 @@ export class Scene3DController {
     });
     view.setGauges(this.readouts.gauges && sim && this.places ? gauges3D(plant, sim, this.places) : []);
     view.render();
-    if (this.places) drawReadouts3D(glass, plant, sim, this.places, breaks, this.readouts, p => view.project(p), onArrow);
+    if (this.places) drawReadouts3D(glass, plant, sim, this.places, breaks, slabs, this.readouts, p => view.project(p), onArrow);
     // Looked up once a frame, however many moves the mouse reports in between
     if (this.hover && this.container) {
       const r = this.container.getBoundingClientRect();
