@@ -933,13 +933,21 @@ export class ControlSystemOperator implements ConstraintOperator {
         const pump = state.components.pumps.get(targetId);
         if (!pump) throw new Error(`[ControlSystem] '${ctl.id}': pump '${targetId}' not found`);
         const paths = pumpDischargePaths(pump);
-        const flow = Math.abs(paths.reduce(
+        const live = Math.abs(paths.reduce(
           (sum, path) => sum + this.readConnectionFlow(state, path, ctl.id), 0));
+        // A three-element loop is tuned at the point it is making for: the
+        // flow it has to match, at its own estimate of the steady speed. The
+        // flow of the moment is what the loop is moving, and near deadhead
+        // the slope changes a hundredfold with it: with a level still metres
+        // off, kp*error then swings with the feed and drives it, 0 to
+        // 190 kg/s and back every 3 s on a PWR.
+        const steady = ctl.feedforward && ctl.integral !== undefined;
+        const flow = steady ? Math.abs(this.readConnectionFlow(state, ctl.feedforward!.targetId, ctl.id)) : live;
         // Floor at a fraction of rated so the loop keeps moving while flow
         // is still establishing (below the deadhead speed nothing flows and
         // the true gain is zero).
         const floor = pump.ratedFlow * 0.3;
-        const s = pump.effectiveSpeed;
+        const s = steady ? ctl.integral! : pump.effectiveSpeed;
         if (!(flow > 0) || !(s > 0)) return floor;
         // The pump curve H = Hr(1.25 s^2 - 0.25 q^2) meets a system curve
         // h0 + c q^2 (static head plus friction). Differentiating the

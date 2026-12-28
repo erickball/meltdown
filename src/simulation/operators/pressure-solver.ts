@@ -65,6 +65,7 @@ import {
   PressureSolverConfig,
   DEFAULT_PRESSURE_SOLVER_CONFIG,
   SANITY_PRESSURE_SCALE_FLOOR,
+  NodeRateRecord,
 } from '../types';
 import {
   numericalBulkModulus,
@@ -91,8 +92,8 @@ import {
   ALL_GAS_SPECIES,
   emptyGasComposition,
 } from '../gas-properties';
-import { flushedState, turnover, type Leaving } from './flushed-node';
-import { nodeGasVolume, solveMixtureState } from '../mixture-properties';
+import { flushedState, gasAfter, outEnthalpy, turnover, withInventory, type NetRates, type OutLine } from './flushed-node';
+import { nodeGasVolume } from '../mixture-properties';
 import {
   analyzeSpdPattern, factorizeSpdFromDense, solveSpdFactor,
   factorizeLuInto, solveLuFactor, createLuWorkspace,
@@ -492,7 +493,7 @@ export class PressureSolver {
   solve(
     state: SimulationState,
     dt: number,
-    lastEnergyRates?: Map<string, { dMass: number; dEnergy: number }>,
+    lastEnergyRates?: Map<string, NodeRateRecord>,
     // Corrector mode (outerResolve): the state IS the predictor's end state
     // (transport applied, pressures re-derived), and the solve is one Picard
     // sweep of the fully-coupled backward-Euler step around it. startFlows
@@ -1053,7 +1054,7 @@ export class PressureSolver {
     nodeList: FlowNode[],
     c: Float64Array,
     n: number,
-    lastEnergyRates: Map<string, { dMass: number; dEnergy: number }> | undefined,
+    lastEnergyRates: Map<string, NodeRateRecord> | undefined,
     corrector: { startFlows: Map<string, number> } | undefined,
     cushionBlend: Float64Array,
     cushionPerMole: Float64Array,
@@ -1297,7 +1298,7 @@ export class PressureSolver {
     // live connections.
     const fixedFlows: Array<{
       flow: number; hDonor: number; donorIsFrom: boolean; iFrom: number; iTo: number; gas: FlowGas;
-      conn?: FlowConnection;
+      conn?: FlowConnection; donor?: FlowNode;
     }> = [];
     // Corrector mode: each participating connection's PREDICTOR flow, whose
     // transport the probe state already banked. Subtracted from the closure
@@ -1329,7 +1330,7 @@ export class PressureSolver {
           : NO_GAS;
         fixedFlows.push({
           flow: leg.fromIsDonor ? leg.massFlow : -leg.massFlow,
-          hDonor, donorIsFrom: leg.fromIsDonor, iFrom, iTo, gas,
+          hDonor, donorIsFrom: leg.fromIsDonor, iFrom, iTo, gas, donor,
         });
       }
     }
@@ -1391,7 +1392,7 @@ export class PressureSolver {
           const hDonor = useEnergy ? this.blendedDonorEnthalpy(h.upstreamNode, h.drawComp) : 0;
           const donorIsFrom = h.upstreamNode === fromNode;
           const gas = flowGas(conn, h);
-          fixedFlows.push({ flow: mNew, hDonor, donorIsFrom, iFrom, iTo, gas, conn });
+          fixedFlows.push({ flow: mNew, hDonor, donorIsFrom, iFrom, iTo, gas, conn, donor: h.upstreamNode });
           if (corrector) banked.push({ flow: w1, hDonor, donorIsFrom, iFrom, iTo, gas });
         }
         continue;
@@ -1559,20 +1560,27 @@ export class PressureSolver {
     // (heat in = net enthalpy exported by through-flow) reads as steadily
     // depressurizing and the solve biases flows to "compensate"; a degrading
     // core's fluid node is the extreme case (fuel reheats the vapor as fast
-    // as outflow removes it). Estimated as (last accepted step's TOTAL
-    // dEnergy) minus (this closure's transport model at the current flows:
-    // outflows at donor enthalpy, inflows at hArrive,
-    // see the arrival comment above) -
+    // as outflow removes it). It is what the operators that do not move fluid
+    // gave the node over the last accepted step, plus the difference between
+    // what the current flows bring at their donors' enthalpy and what this
+    // closure bills them at (hArrive and the slopes, see above) -
     // so the closure's dU matches reality exactly whenever flows are
     // unchanged. One step stale during transients; zero (behave like the
     // mass-only closure) when no history exists yet.
+    //
+    // Taken from the operators and not as (total dEnergy - transport): the
+    // last step's transport was priced at last step's draws, and those move
+    // with the step and with the void profile after it. The difference of two
+    // ~3 GW enthalpy flows priced a thousandth apart read as 3-5 MW of heat in
+    // a steam separator that has none.
     const q = new Float64Array(n);
     // Corrector mode: no q term - the step's unmodeled heat is already
     // integrated into the probe state the solve linearizes around, and
     // pricing it again would double-count it (the same disease as pricing
     // the banked transport twice).
     if (useEnergy && lastEnergyRates && !corrector) {
-      const transport = new Float64Array(n), moved = new Float64Array(n);
+      const transport = new Float64Array(n);
+      const moved = new Float64Array(n);
       const addTransport = (
         flow: number, hDonor: number, donorIsFrom: boolean, iFrom: number, iTo: number, gas: FlowGas,
         [slopeFrom, slopeTo]: [number, number]
@@ -1592,8 +1600,9 @@ export class PressureSolver {
       for (const e of entries) addTransport(e.m0, e.hDonor, e.donorIsFrom, e.iFrom, e.iTo, e.gas, slopeOf(e.conn));
       for (let i = 0; i < n; i++) {
         const last = lastEnergyRates.get(nodeList[i].id);
-        const src = (last as any)?.source;
-        q[i] = last === undefined ? 0 : (src !== undefined ? src + moved[i] : last.dEnergy) - transport[i];
+        if (last === undefined) continue;
+        // (No `source`: a rate record from a save made before 2026-12-28)
+        q[i] = (last.source !== undefined ? last.source + moved[i] : last.dEnergy) - transport[i];
       }
     }
 
@@ -1961,40 +1970,6 @@ export class PressureSolver {
       }
     }
 
-    if (process.env.MID && useEnergy && !corrector) {
-      for (let pass = 0; pass < Number(process.env.MID); pass++) {
-        const dM = new Float64Array(n), dU = new Float64Array(n);
-        const put = (w: number, h: number, dif: boolean, a: number, b: number, g: FlowGas, sl: [number, number]) => {
-          if (a >= 0) { dM[a] -= w; dU[a] -= w * ((dif ? h : hArrive(a, h, g)) - sl[0]); }
-          if (b >= 0) { dM[b] += w; dU[b] += w * ((dif ? hArrive(b, h, g) : h) + sl[1]); }
-        };
-        for (const f of fixedFlows) put(f.flow, f.hDonor, f.donorIsFrom, f.iFrom, f.iTo, f.gas, slopeOf(f.conn));
-        for (const e of entries) put(flowOf(e), e.hDonor, e.donorIsFrom, e.iFrom, e.iTo, e.gas, slopeOf(e.conn));
-        const mid: Array<FlowNode | null> = nodeList.map((node, i) => {
-          if (node.otsg || (node.fluid.phase !== 'two-phase' && !process.env.MIDALL)) return null;
-          if (process.env.FLUSH) {
-            const ls: Leaving[] = []; let power = dU[i] + q[i];
-            for (const e of entries) {
-              const w = flowOf(e);
-              if (w === 0 || (w > 0 ? e.iFrom : e.iTo) !== i || (w > 0) !== e.donorIsFrom) continue;
-              ls.push({ conn: e.conn, fromEnd: w > 0, w: Math.abs(w) }); power += Math.abs(w) * e.hDonor;
-            }
-            if (turnover(node, ls.reduce((a, l) => a + l.w, 0), dt) > 1) return flushedState(node, dt, dM[i], power, ls);
-          }
-          const m = node.fluid.mass + 0.5 * dt * dM[i], U = node.fluid.internalEnergy + 0.5 * dt * (dU[i] + q[i]);
-          const w = solveMixtureState(m, U, node.volume, node.fluid.ncg, node.fluid.temperature);
-          return { ...node, fluid: { ...node.fluid, mass: m, internalEnergy: U, temperature: w.temperature, pressure: w.pressure, quality: w.quality, phase: w.phase, gasVolume: w.gasVolume, iceFraction: w.iceFraction } };
-        });
-        for (const e of entries) {
-          const w = flowOf(e), i = e.donorIsFrom ? e.iFrom : e.iTo;
-          const donor = i >= 0 ? mid[i] : null;
-          if (!donor || w === 0 || (w > 0) !== e.donorIsFrom) continue;
-          e.hDonor = this.blendedDonorEnthalpy(donor, drawAtEnd(donor, e.conn, w > 0, w));
-        }
-        dP = solveNetwork();
-      }
-    }
-
     // Check-valve seating pass: an open check valve whose SOLVED end-of-step
     // flow came out reversed seats - flow exactly zero, conductance dropped -
     // and the network is re-solved once so its neighbours see the seated
@@ -2097,6 +2072,62 @@ export class PressureSolver {
         e.cappedFlow = (m1 >= 0 ? 1 : -1) * capMag;
         anyChoked = true;
       }
+    }
+
+    // What the flows carry changes while they run: a steam separator holds a
+    // third of a second's flow, and as it fills its drain goes from 1320 to
+    // 1350 kJ/kg within one step. Billed at the start-of-step mix throughout,
+    // the solve was wrong by 2 MJ, 0.35 bar, on every step above ~90 ms. So
+    // the flows just solved say where each node is going, its outlets are
+    // priced there (halfway for a node that drifts, at the end for one the
+    // step replaces - see flushed-node.ts) and the network is solved again.
+    // Once is enough: re-pricing moves a node's own rates by a few percent.
+    if (useEnergy && !corrector && this.config.drawsFollowStep !== false && !this.config.implicitAdvection) {
+      if (anyChoked) dP = solveNetwork();
+      const net: NetRates[] = nodeList.map((_, i) => ({ dMass: 0, dEnergy: q[i] }));
+      const out: OutLine[][] = nodeList.map(() => []);
+      const book = (
+        flow: number, f: { hDonor: number; donorIsFrom: boolean; iFrom: number; iTo: number; gas: FlowGas; conn?: FlowConnection },
+        donor: FlowNode | undefined,
+      ): void => {
+        const [slopeFrom, slopeTo] = slopeOf(f.conn);
+        const hFrom = (f.donorIsFrom ? f.hDonor : hArrive(f.iFrom, f.hDonor, f.gas)) - slopeFrom;
+        const hTo = (f.donorIsFrom ? hArrive(f.iTo, f.hDonor, f.gas) : f.hDonor) + slopeTo;
+        for (const [i, into, h] of [[f.iFrom, -flow, hFrom], [f.iTo, flow, hTo]]) {
+          if (i < 0) continue;
+          net[i].dMass += into * (1 - f.gas.y);
+          net[i].dEnergy += into * h;
+          const ncg = donor?.fluid.ncg;
+          if (!(f.gas.y > 0) || !ncg) continue;
+          const perKg = into * f.gas.y / ncgTotalMass(ncg), rates = net[i].dNcg ??= {};
+          for (const s of ALL_GAS_SPECIES) rates[s] = (rates[s] ?? 0) + perKg * ncg[s];
+        }
+      };
+      for (const f of fixedFlows) book(f.flow, f, f.donor);
+      for (const e of entries) {
+        const flow = flowOf(e), conn = e.conn;
+        book(flow, e, state.flowNodes.get(e.donorIsFrom ? conn.fromNodeId : conn.toNodeId));
+        const i = e.donorIsFrom ? e.iFrom : e.iTo;
+        if (i >= 0 && flow !== 0 && flow > 0 === e.donorIsFrom) out[i].push({ conn, fromEnd: flow > 0, flow: Math.abs(flow) });
+      }
+      const during = nodeList.map((node, i): FlowNode | null => {
+        // (A once-through boiler's tube has sections, and outlets of its own)
+        if (node.otsg || out[i].length === 0) return null;
+        if (turnover(node, out[i], dt) > 1) return flushedState(node, dt, net[i], out[i]);
+        // What leaves one phase changes only as fast as the node warms
+        if (node.fluid.phase !== 'two-phase') return null;
+        return withInventory(node, node.fluid.mass + 0.5 * dt * net[i].dMass,
+          node.fluid.internalEnergy + 0.5 * dt * net[i].dEnergy, gasAfter(node, net[i].dNcg, 0.5 * dt));
+      });
+      let repriced = false;
+      for (const e of entries) {
+        const flow = flowOf(e), i = e.donorIsFrom ? e.iFrom : e.iTo;
+        const donor = i >= 0 ? during[i] : null;
+        if (!donor || flow === 0 || flow > 0 !== e.donorIsFrom) continue;
+        e.hDonor = outEnthalpy(donor, { conn: e.conn, fromEnd: flow > 0, flow: Math.abs(flow) });
+        repriced = true;
+      }
+      if (repriced) dP = solveNetwork();
     }
 
     // Secant compliance correction for saturation-dome-edge crossings.
@@ -2383,7 +2414,6 @@ export class PressureSolver {
         this.lastPredictedDP.set(nodeList[i].id, dP[i]);
         this.lastComplianceUsed.set(nodeList[i].id, c[i]);
       }
-      if (process.env.DBG_LEDGER) { const moved: any[] = []; for (const f of [...fixedFlows.map(f => ({ ...f, w: f.flow })), ...entries.map(e => ({ ...e, w: flowOf(e) }))] as any[]) { const sl = slopeOf(f.conn); moved.push({ id: f.conn?.id, w: f.w, a: f.iFrom, b: f.iTo, ha: (f.donorIsFrom ? f.hDonor : hArrive(f.iFrom, f.hDonor, f.gas)) - sl[0], hb: (f.donorIsFrom ? hArrive(f.iTo, f.hDonor, f.gas) : f.hDonor) + sl[1] }); } (this as any).dbg = { beta, hNode, q, moved }; }
       this.lastClosure = lastMatrix
         ? { ids: nodeList.map(nd => nd.id), c: Float64Array.from(c), M: lastMatrix, dP: Float64Array.from(dP) }
         : null;

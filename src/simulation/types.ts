@@ -464,6 +464,10 @@ export interface FlowNode {
   // water and dry steam, 0 for one mixture throughout. A readout; the draws
   // and the views use the void profile itself (operators/phase-profile.ts).
   separation?: number;
+  // The node as it stands at the end of the step, for one the step's own flow
+  // replaces more than once: what leaves it is priced there
+  // (operators/flushed-node.ts). Stamped on the integrator's working copy
+  // after the first stage, never on an accepted state.
   outflowState?: FlowNode;
   // What has been crossing this node's boundary, phase by phase, which is
   // what its void profile is worked out from. Two-phase nodes only; absent
@@ -2020,6 +2024,12 @@ export interface PressureSolverConfig {
    *  such as the core's, the work of a turbine stage) instead of leaving that heat at the last step's flows. Off, the
    *  solve over-corrects and the shell flow alternates from step to step. */
   flowSourceSlopes?: boolean;
+  /** Price what a node's outlets carry at the state the step takes it to, not
+   *  the one it starts in: halfway for a node that drifts, at the end for one
+   *  replaced within the step (operators/flushed-node.ts; the integrator's
+   *  stages do the same for those). Off, a steam separator holds the PWR and
+   *  BWR to ~90 ms steps and the turbine exhaust line to ~130 ms. */
+  drawsFollowStep?: boolean;
   /** Re-price connections whose SOLVED flow reversed against the
    *  start-of-step direction from their real donor, and re-solve (up to a
    *  few passes). Without it the closure bills a reversing flow at the
@@ -2034,6 +2044,14 @@ export interface PressureSolverConfig {
  *  guard can never disagree about what "too big" means. */
 export const SANITY_PRESSURE_TOLERANCE = 0.2;
 export const SANITY_PRESSURE_SCALE_FLOOR = 2e5; // Pa
+
+/** A flow node's rates over the last accepted step. */
+export interface NodeRateRecord {
+  dMass: number;
+  dEnergy: number;
+  /** The part of dEnergy that no flow carried: heat, work, reactions (W). */
+  source?: number;
+}
 
 /** Default configuration for pressure solver */
 export const DEFAULT_PRESSURE_SOLVER_CONFIG: PressureSolverConfig = {
@@ -2050,6 +2068,7 @@ export const DEFAULT_PRESSURE_SOLVER_CONFIG: PressureSolverConfig = {
   eosSecantCompliance: true,
   implicitArrivalEnergy: true,
   flowSourceSlopes: true,
+  drawsFollowStep: true,
   donorRepick: true,
 };
 

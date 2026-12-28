@@ -2426,7 +2426,7 @@ export class FlowRateOperator implements RateOperator {
     /** What the stream is made of, for an exchange leg (which is sized by it). */
     draw?: DrawComposition,
   ): { flowPhase: 'liquid' | 'vapor' | 'mixture'; energyFlow: number; h_up: number } {
-    upstreamNode = upstreamNode.outflowState ?? upstreamNode;
+    if (!draw) upstreamNode = upstreamNode.outflowState ?? upstreamNode;
     const priced = this.priceDraw(upstreamNode, conn, fromEnd, absMassFlow, draw);
     const { flowPhase, waterShare, steamShare, waterEnthalpyFlux, h_up, gasMassInSpace, TGas } = priced;
     const upNcg = upstreamNode.fluid.ncg;
@@ -2535,6 +2535,7 @@ export class FlowRateOperator implements RateOperator {
     draw?: DrawComposition,
   ): { flowPhase: 'liquid' | 'vapor' | 'mixture'; waterShare: number; steamShare: number;
        waterEnthalpyFlux: number; h_up: number; gasMassInSpace: number; TGas: number } {
+    if (!draw) upstreamNode = upstreamNode.outflowState ?? upstreamNode;
     // Determine what phase is actually flowing based on connection elevation
     // For two-phase nodes, we need to use phase-specific enthalpy
     // Pass mass flow rate so separation calculation can account for turbulence
