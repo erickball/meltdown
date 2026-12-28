@@ -1117,6 +1117,12 @@ for (const f of fs.readdirSync(path.join(HERE, '../src/presets')).filter(f => f.
       return !m || ![...Object.values(m.at), ...Object.values(m.dir)].every(Number.isFinite) || Math.abs(Math.hypot(m.dir.x, m.dir.y, m.dir.z) - 1) > 1e-6;
     });
     check(`${f}: every flow path in sight has a place for its arrow`, lost.length === 0, lost.map(c => c.id).join(', '));
+    // The two buildings' thick walls overlap in plan, which had turned this one round
+    if (sim.flowConnections.some(c => c.id === 'flow-bui-rx-bui-sg')) {
+      const leak = places.flow('flow-bui-rx-bui-sg')!;
+      check(`${f}: the opening from the reactor building to the boiler's points at the boiler's, and says what it is`,
+        leak.dir.x > 0.99 && places.throughWall('flow-bui-rx-bui-sg') && !places.throughWall('flow-cv-1-hx-1'), JSON.stringify(leak));
+    }
     check(`${f}: the core's power has a place`, !!places.extents.get(sim.neutronics.coreId!), String(sim.neutronics.coreId));
     const gauges = gauges3D(plant, sim, places);
     const feet = new Map(gauges.map(g => [`${g.foot.x},${g.foot.y},${g.foot.z},${g.place}`, g]));
