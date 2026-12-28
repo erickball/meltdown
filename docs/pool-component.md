@@ -180,8 +180,13 @@ counts against the boiling.
 
 ## Approximations (deliberate, and where they bite)
 
-- **Sections meet only through the gas.** No conduction along the rods and no
-  radiation between sections, or from the rack to the walls.
+- **The rack radiates only to itself.** Heat goes from section to section along
+  the rods (`rod-axial-heat.ts`): conduction in pellets and cladding, a few tens
+  of kW, and radiation down the passages between them, several MW from a
+  section that is burning. The passages are taken at the bundle's mean width.
+  What the top of the rack radiates into the room and the sides to the walls is
+  left out: there is no wall to take it, and by the same formula it would be
+  the larger part of what a section at 2500 C gives off.
 - **Gas goes one way.** Room gas does not mix down into the top of a rack that
   steam is rising through, the draught's return path beside the rack has no
   resistance of its own, and the steam and oxygen each section reacts with is

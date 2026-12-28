@@ -80,6 +80,7 @@ import { exchangeLegs } from './exchange-flow';
 import { meanVoid, nodeVoidProfile } from './phase-profile';
 import { risingGasFor, risingGasHeat, type RisingGas } from './rising-gas';
 import { nodeAtNozzle } from './nozzle-fluid';
+import { rodAxialConductance } from './rod-axial-heat';
 
 // Shared per-connection hydraulics now live in connection-hydraulics.ts (one
 // model consumed by both this file's explicit momentum operator and the
@@ -360,6 +361,8 @@ export function conductionConductance(
       node1.temperature, node2.temperature,
     );
   }
+
+  if (conn.rodAxial) conductance += rodAxialConductance(state, conn, node1, node2);
 
   if (conn.graphiteConduction) {
     const path = conn.graphiteConduction;
