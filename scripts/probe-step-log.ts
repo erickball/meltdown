@@ -16,7 +16,7 @@ const argv = process.argv.slice(2);
 const opt = (n: string) => { const i = argv.indexOf(n); return i >= 0 ? argv[i + 1] : undefined; };
 const out = console.log.bind(console);
 console.log = () => {}; console.warn = () => {}; console.error = () => {};
-const sim = buildSimFromFile(argv[0], { minDt: 1e-6, maxDt: 0.5, relTol: 1e-3,
+const sim = buildSimFromFile(argv[0], { minDt: 1e-6, relTol: 1e-3,
   ...(argv.includes('--browser') ? { deterministicMode: false, maxWallTimeMs: 5 } : {}) });
 const from = opt('--from');
 if (from) sim.state = deserializeSimulationState(JSON.parse(fs.readFileSync(from, 'utf-8')));

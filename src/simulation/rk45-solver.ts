@@ -196,6 +196,15 @@ export interface ConstraintOperator {
   postAcceptOnly?: boolean;
 
   /**
+   * When this operator next acts at a set time (sim time, s), Infinity if it
+   * has nothing scheduled. The solver lands a step on it. An operator that
+   * acts at whatever step boundary comes next acts at a time the step size
+   * chose, and no error estimate sees that: the BWR's startup power was 9%
+   * out on its controllers' scan times alone.
+   */
+  nextActionTime?(state: SimulationState): number;
+
+  /**
    * Apply algebraic constraints to the state (e.g., thermodynamic consistency).
    * Returns a new state with constraints satisfied.
    *
@@ -1561,7 +1570,8 @@ export function checkStateSanity(
 export interface RK45Config {
   // Timestep bounds
   minDt: number;              // s - absolute minimum timestep
-  maxDt: number;              // s - maximum timestep
+  maxDt: number;              // s - maximum timestep. No limit unless one is asked for: what
+                              // bounds a step is its error and the times things are due
   initialDt: number;          // s - initial timestep guess
 
   // Error tolerances
@@ -1686,7 +1696,7 @@ export interface RK45Config {
 
 const DEFAULT_RK45_CONFIG: RK45Config = {
   minDt: 1e-6,
-  maxDt: 1.0,
+  maxDt: Infinity,
   initialDt: 0.001,
 
   // relTol was tuned empirically (2026-07, RELTOL sweeps on the PWR/BWR/
@@ -2596,6 +2606,16 @@ export class RK45Solver {
     }
   }
 
+  /** The earliest time still ahead at which an operator is due to act. */
+  private nextActionTime(state: SimulationState): number {
+    let next = Infinity;
+    for (const op of this.constraintOperators) {
+      const t = op.nextActionTime?.(state) ?? Infinity;
+      if (t > state.time) next = Math.min(next, t);
+    }
+    return next;
+  }
+
   private applyPostAcceptConstraints(state: SimulationState, dt: number): SimulationState {
     let result = state;
     // The accepted step's own flows and rates set where the phases stand for
@@ -3243,6 +3263,18 @@ export class RK45Solver {
           bindingCeiling = `dome-crossing:${crossingNode}`;
         }
       }
+      // Land ON the time an operator is next due to act (nextActionTime).
+      const actionTime = this.nextActionTime(currentState);
+      const toAction = Math.max(actionTime - currentState.time, this.config.minDt);
+      if (toAction <= stepDt) {
+        stepDt = toAction;
+        // time + dt can round to just short of the time that dt was the
+        // distance to, which would leave the action to the step after. The
+        // rounding is settled in dt, and not by setting the clock, because a
+        // replay has only the logged dt to repeat the step from.
+        if (currentState.time + stepDt < actionTime) stepDt += actionTime * Number.EPSILON;
+        bindingCeiling = 'scheduled-action';
+      }
       // THE STEP FLOOR IS A CONTRACT, AND A CEILING THAT BREAKS IT IS A BUG.
       //
       // Everything above this line is a ceiling computed from the state, and
@@ -3435,7 +3467,7 @@ export class RK45Solver {
         // the guard is satisfied - and nothing is rejected, and the error
         // controller is content because the step is well inside tolerance.
         // The plant just integrates thousands of times slower than its
-        // maximum step allows, silently, for as long as the condition holds.
+        // error requires, silently, for as long as the condition holds.
         //
         // That is invisible to every rejection-based diagnostic in the repo,
         // which is why the Xe-100 dome-parking case took a session to find:
@@ -3443,29 +3475,25 @@ export class RK45Solver {
         //
         // Two conditions, because either alone cries wolf. A CEILING must be
         // binding rather than the error controller - the controller cutting dt
-        // is it doing its job - and dt must be small relative to the step the
-        // plant is allowed. The error controller and the request-end sliver
+        // is it doing its job - and dt must be small. The error controller and the request-end sliver
         // are both excluded by name: the first is not a ceiling, the second is
         // the legitimate short step that ends every tick.
         //
-        // THE ONE CHOSEN NUMBER is the ratio, and it reuses PROGRESS_WINDOW
+        // THE ONE CHOSEN NUMBER is how small, and it reuses PROGRESS_WINDOW
         // rather than inventing a value: more than PROGRESS_WINDOW steps to
-        // cover one maximum step means the plant is paying a thousandfold for
-        // whatever is holding that ceiling down.
+        // cover one second of plant time. It only decides when to warn.
         const ceilingIsThrottling =
           bindingCeiling !== 'error-controller' && bindingCeiling !== 'request-end' &&
-          stepDt < this.config.maxDt / PROGRESS_WINDOW;
+          stepDt < 1 / PROGRESS_WINDOW;
         if (ceilingIsThrottling) {
           this.consecutiveStepsAtFloor++;
           if (this.consecutiveStepsAtFloor >= PROGRESS_WINDOW && !this.floorPinningWarned) {
             this.floorPinningWarned = true;
             console.warn(
               `[RK45] THROTTLED BY A STEP CEILING: ${this.consecutiveStepsAtFloor} consecutive accepted ` +
-              `steps held to ${stepDt.toExponential(2)}s by '${bindingCeiling}', against a maximum step ` +
-              `of ${this.config.maxDt.toExponential(2)}s - ` +
-              `${Math.round(this.config.maxDt / Math.max(stepDt, this.config.minDt))}x slower than this ` +
-              `plant is allowed to run. Nothing is being rejected and the error is inside tolerance, so ` +
-              `this will NOT throw and will NOT appear in any rejection count. Something is holding ` +
+              `steps held to ${stepDt.toExponential(2)}s by '${bindingCeiling}', ` +
+              `${Math.round(1 / stepDt)} steps for each second of plant time. Nothing is being rejected ` +
+              `and the error is inside tolerance, so this will NOT throw and will NOT appear in any rejection count. Something is holding ` +
               `'${bindingCeiling}' down continuously - a node sitting on a constraint it cannot leave, ` +
               `rather than a transient being resolved - and it will stay that way while the condition ` +
               `lasts.`
@@ -3498,10 +3526,11 @@ export class RK45Solver {
         // error off the solver's) restart from that sliver and climb back.
         this.currentDt = this.computeOptimalDt(explicitError, closureError, stepDt);
         // RESTORE THE CONTROLLER'S STEP PAST A CUT ONLY IF THE CUT'S REASON IS
-        // ACTUALLY GONE. Both cuts above shorten the step for a reason that
-        // says nothing against the step the controller wanted, so growing from
-        // the cut length would make the controller climb back geometrically
-        // from it - the thing this restore exists to prevent. But the two cuts
+        // ACTUALLY GONE. The cuts above shorten the step for a reason that
+        // says nothing against the step the controller wanted (landing on a
+        // scheduled action is a third, as sure not to recur as the request's
+        // end: the action has been taken), so growing from the cut length would make the controller climb back geometrically
+        // from it - the thing this restore exists to prevent. But they
         // differ in whether the reason survives the step:
         //
         //  - The request-end cut cannot recur. remainingTime is now zero (or

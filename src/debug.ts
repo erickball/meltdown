@@ -194,6 +194,7 @@ export function updateDebugPanel(
     // Format dt limiter - shorten operator names
     let limiterDisplay = metrics.dtLimitedBy;
     if (limiterDisplay === 'config.maxDt') limiterDisplay = 'maxDt';
+    if (limiterDisplay === 'scheduled-action') limiterDisplay = 'controller scan due';
     if (limiterDisplay.startsWith('operator:')) limiterDisplay = limiterDisplay.slice('operator:'.length);
 
     // Build error contributors display - always reserve space for 3 lines to prevent layout jumping
@@ -284,7 +285,7 @@ export function updateDebugPanel(
       <span class="debug-label">Sim time:</span> <span class="debug-value">${simTimeStr}</span> <span style="color: #888;">(${metrics.totalSteps.toLocaleString()} steps)</span>${historyWarning}<br>
       <span class="debug-label">Target dt:</span> ${formatValue(metrics.currentDt * 1000, 'ms')}<br>
       <span class="debug-label">Actual dt:</span> ${formatValue(metrics.actualDt * 1000, 'ms')} <span style="color: #888;">(${limiterDisplay})</span><br>
-      <span class="debug-label">Stability limit:</span> ${formatValue(metrics.maxStableDt * 1000, 'ms')} <span style="color: #888;">(${metrics.stabilityLimitedBy}, ×0.8→${formatValue(metrics.maxStableDt * 0.8 * 1000, 'ms')})</span><br>
+      <span class="debug-label">Stability limit:</span> ${metrics.maxStableDt === Infinity ? 'none' : `${formatValue(metrics.maxStableDt * 1000, 'ms')} <span style="color: #888;">(${metrics.stabilityLimitedBy}, ×0.8→${formatValue(metrics.maxStableDt * 0.8 * 1000, 'ms')})</span>`}<br>
       <span class="debug-label">Wall time:</span> ${formatValue(metrics.lastStepWallTime, 'ms', 16, 33)}<br>
       <span class="debug-label">RT Ratio:</span> <span class="${rtRatioClass}">${metrics.realTimeRatio.toFixed(3)}x</span>${pressureSolverHtml}${errorContributorsHtml}
     `;

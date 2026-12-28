@@ -59,6 +59,12 @@ import {
  */
 const DEFAULT_SCAN_PERIOD = 0.5;
 
+/** When a loop next scans (sim time, s): at once, if it never has. One
+ *  expression for the solver to land a step on and the scan to test, so that
+ *  rounding cannot put them on different sides of it. */
+const scanDue = (ctl: ControllerState): number =>
+  (ctl.lastScanTime ?? -Infinity) + (ctl.scanPeriod ?? DEFAULT_SCAN_PERIOD);
+
 /** Default closed-loop time constants per sensor kind (s), before the
  *  aggressiveness scaling. Chosen like DCS commissioning defaults: slow
  *  enough to be robust to the k' estimate being off by 2-3x. */
@@ -129,6 +135,15 @@ export class ControlSystemOperator implements ConstraintOperator {
    */
   postAcceptOnly = true;
 
+  /** The next scan of any loop with power to run it. */
+  nextActionTime(state: SimulationState): number {
+    let next = Infinity;
+    for (const [, ctl] of state.components.controllers ?? []) {
+      if (ctl.powered !== false && scanDue(ctl) > state.time) next = Math.min(next, scanDue(ctl));
+    }
+    return next;
+  }
+
   applyConstraints(state: SimulationState, dt?: number): SimulationState {
     const controllers = state.components.controllers;
     const boronPending = state.neutronics.boronTargetPpm !== undefined &&
@@ -175,8 +190,8 @@ export class ControlSystemOperator implements ConstraintOperator {
         // A cabinet without power does not scan. Its clock stops with it, so
         // the first scan after the power returns measures the whole outage.
         if (ctl.powered === false) continue;
+        if (state.time < scanDue(ctl)) continue;
         const since = state.time - (ctl.lastScanTime ?? -Infinity);
-        if (since < (ctl.scanPeriod ?? DEFAULT_SCAN_PERIOD)) continue;
         ctl.lastScanTime = state.time;
         this.updateController(newState, ctl, Number.isFinite(since) ? since : dt);
       }
