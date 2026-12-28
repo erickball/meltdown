@@ -32,8 +32,8 @@
  *    The gap closes as the water reaches the bundle, so the draught dies away
  *    as the steam takes over.
  *
- * Not in here: heat conducted or radiated from one section to the next (some
- * 1% of the decay heat of a hot bundle), and gas mixing down into the bundle
+ * Heat also goes from one section to the next along the rods, mostly by
+ * radiation: rod-axial-heat.ts. Not modelled: gas mixing down into the bundle
  * from above while water closes the bottom.
  */
 import type { ConvectionConnection, FlowNode, SimulationState } from '../types';

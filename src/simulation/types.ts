@@ -898,6 +898,30 @@ export interface ThermalConnection {
     gap: FuelGap;
   };
 
+  /**
+   * Heat going along a rod bundle, from the middle of one section of it to the
+   * middle of the next: conduction in what is left of the material, and (with
+   * `channel`) radiation up and down the passages between the rods. See
+   * operators/rod-axial-heat.ts. The connection is wired lower -> upper.
+   */
+  rodAxial?: {
+    material: SolidMaterial;
+    /** Middle of one section to the middle of the next (m) */
+    length: number;
+    channel?: {
+      /** Cross-section of the passages between the rods (m2) */
+      area: number;
+      hydraulicDiameter: number;
+      /** Rod outside of one section (m2) */
+      rodArea: number;
+      emissivity: number;
+      /** What the bundle stands in, and how high above that node's bottom the
+       *  middle of the lower section is (m): water shuts the passages. */
+      flowNodeId: string;
+      bottom: number;
+    };
+  };
+
   graphiteConduction?: {
     /** Shape factor (m): conductance = k(T) * shapeFactor */
     shapeFactor: number;

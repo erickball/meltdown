@@ -1501,6 +1501,33 @@ export function createSimulationFromPlant(plantStateIn: PlantState): SimulationS
           // Gas comes in under the rack all round
           risingGas: { column: `${id}-racks`, edge: 4 * (pool.side ?? 12) },
         });
+        if (k === 0) continue;
+        // Along the rods from the section below: what keeps a burning section
+        // from standing at 2500 C on top of one that hardly glows
+        const length = geo.activeHeight * share;
+        state.thermalConnections.push({
+          id: `conduction-${id}-pellets-${k}-${k + 1}`,
+          fromNodeId: rackPelletsId(id, k - 1),
+          toNodeId: rackPelletsId(id, k),
+          conductance: 0,
+          rodAxial: { material: 'uo2', length },
+        }, {
+          id: `conduction-${id}-clad-${k}-${k + 1}`,
+          fromNodeId: rackCladId(id, k - 1),
+          toNodeId: rackCladId(id, k),
+          conductance: 0,
+          rodAxial: {
+            material: 'zircaloy', length,
+            channel: {
+              area: geo.freeFlowArea,
+              hydraulicDiameter: geo.flowHydraulicDiameter,
+              rodArea: geo.rodOuterArea * share,
+              emissivity: 0.8,   // oxidized cladding, as in film boiling
+              flowNodeId: id,
+              bottom: geo.bottomElevation + (k - 0.5) * length,
+            },
+          },
+        });
       }
       console.log(
         `[Factory] Pool ${id}: ${geo.rodCount} rods, ${geo.rodOuterArea.toFixed(0)} m2 wetted, ` +

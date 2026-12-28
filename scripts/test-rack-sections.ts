@@ -9,7 +9,7 @@ import * as fs from 'fs';
 import { buildSimFromPlantJson, run, test, assert, report } from './lib/sim-harness';
 import { nodeLiquidLevel } from '../src/simulation';
 import { hottest, rackSections, RACK_SECTIONS } from '../src/simulation/rack-sections';
-import { makeConvectionNodeProps, convectionPairHeat } from '../src/simulation/operators/rate-operators';
+import { conductionConductance, makeConvectionNodeProps, convectionPairHeat } from '../src/simulation/operators/rate-operators';
 import { nodeVoidProfile } from '../src/simulation/operators/phase-profile';
 import { rodHeat } from '../src/simulation/operators/rising-gas';
 import { cloneSimulationState } from '../src/simulation/solver';
@@ -204,6 +204,37 @@ test('Froth from melt on the floor quenches the rods it reaches, not the whole h
   console.log(`      peak ${(P / 1e5).toFixed(2)} bar, froth ${froth(sim.state).toFixed(2)} m, clad ${say(T)} C`);
   assert(P < 1.3e5, `the pool reached ${(P / 1e5).toFixed(2)} bar`);
   for (let k = 4; k < RACK_SECTIONS; k++) assert(T[k] > 550, `section ${k + 1} was cooled to ${T[k].toFixed(0)} C`);
+});
+
+test('A burning section heats the one below it along the rods, and not through water', () => {
+  const sim = pool(0.94);
+  run(sim, 5, 0.5);
+  const s = sim.state, r = rackSections(s, 'pool')!, top = RACK_SECTIONS - 1;
+  const link = (what: string, k: number) => {
+    const c = s.thermalConnections.find(c => c.id === `conduction-pool-${what}-${k}-${k + 1}`)!;
+    const a = s.thermalNodes.get(c.fromNodeId)!, b = s.thermalNodes.get(c.toNodeId)!;
+    return conductionConductance(s, c, a, b) * (b.temperature - a.temperature);
+  };
+  for (const n of [r.clad[top], r.pellets[top]]) n.temperature = 2600;
+  for (const n of [r.clad[top - 1], r.pellets[top - 1]]) n.temperature = 1250;
+  // By hand: 4/3 D A / L of black-body difference, and UO2 at ~3 W/m-K
+  const L = HIGH / RACK_SECTIONS, D = 0.0409, A = 25 - 66000 * Math.PI * 0.0095 ** 2 / 4;
+  const light = 4 / 3 * D * A / L * 5.67e-8 * (2600 ** 4 - 1250 ** 4);
+  const clad = link('clad', top), pellets = link('pellets', top);
+  console.log(`      ${(clad / 1e6).toFixed(2)} MW down the passages and cladding (${(light / 1e6).toFixed(2)} by hand), ${(pellets / 1e3).toFixed(0)} kW down the pellets`);
+  assert(Math.abs(clad / light - 1) < 0.05, `${clad} W, by hand ${light}`);
+  assert(pellets > 1e4 && pellets < 0.05 * clad, `${pellets} W down the pellets`);
+  // Melted away, it has nothing to radiate with
+  const m = r.clad[top].mass;
+  r.clad[top].mass = 1e-5 * m;
+  assert(link('clad', top) < 0.02 * clad, `${link('clad', top)} W with the top section gone`);
+  r.clad[top].mass = m;
+  // Two hot sections under water: only what the metal conducts
+  for (const n of [r.clad[0], r.pellets[0]]) n.temperature = 1250;
+  for (const n of [r.clad[1], r.pellets[1]]) n.temperature = 2600;
+  const dry = link('clad', 1);
+  s.flowNodes.get('pool')!.fluid.phase = 'liquid';
+  assert(link('clad', 1) < 0.05 * clad && dry <= clad, `${link('clad', 1)} W through water, ${dry} before`);
 });
 
 report('rack sections');
