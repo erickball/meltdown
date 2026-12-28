@@ -133,6 +133,7 @@ const TESTS: TestDef[] = [
   { file: 'scripts/test-core-grid.ts', fast: true },
   { file: 'scripts/test-core-reflector.ts', fast: true },
   { file: 'scripts/check-pipe-friction.ts', fast: true },
+  { file: 'scripts/test-draws-follow-step.ts', fast: false },
   { file: 'scripts/test-plant-scenarios.ts', fast: false },
 ];
 

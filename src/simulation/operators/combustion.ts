@@ -592,6 +592,12 @@ export class HydrogenCombustionRateOperator implements RateOperator {
         rH2 * HydrogenCombustionRateOperator.DELTA_U +
         rCO * HydrogenCombustionRateOperator.DELTA_U_CO +
         created - consumed;
+      if (node.fluid.phase === 'two-phase') {
+        nodeRates.dGasSteam = (nodeRates.dGasSteam ?? 0) + waterRate;
+        nodeRates.dGasHeat = (nodeRates.dGasHeat ?? 0) +
+          rH2 * HydrogenCombustionRateOperator.DELTA_U +
+          rCO * HydrogenCombustionRateOperator.DELTA_U_CO;
+      }
       rates.flowNodes.set(id, nodeRates);
     }
 

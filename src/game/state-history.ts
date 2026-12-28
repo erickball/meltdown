@@ -15,7 +15,7 @@
  *   history), maximum 1000 total; when over limit, thin old ones.
  */
 
-import { SimulationState } from '../simulation/types';
+import { NodeRateRecord, SimulationState } from '../simulation/types';
 import { cloneSimulationState } from '../simulation/solver';
 
 /** What triggered a snapshot - 'input' snapshots supersede the frame
@@ -27,7 +27,7 @@ export type SnapshotKind = 'initial' | 'frame' | 'input' | 'rebuild';
 
 /** The solver's cross-step memory: last accepted flow rates feed the next
  *  step's implicit pressure solve, so exact replay must restore them. */
-export type FlowRatesContext = Map<string, { dMass: number; dEnergy: number }> | undefined;
+export type FlowRatesContext = Map<string, NodeRateRecord> | undefined;
 
 export interface StateSnapshot {
   state: SimulationState;

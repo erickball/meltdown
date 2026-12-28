@@ -1,4 +1,4 @@
-import { ViewState, Point, PlantState, PlantComponent, ControllerComponent, SwitchyardComponent, TurbineGeneratorComponent, Connection, Fluid, Port, PipeComponent, waterBodyOf, paintDepthY } from '../types';
+import { ViewState, Point, PlantState, PlantComponent, ControllerComponent, SwitchyardComponent, TurbineGeneratorComponent, Connection, Fluid, Port, PipeComponent, PoolComponent, waterBodyOf, paintDepthY } from '../types';
 import { SimulationState, getReactorPowerState, getTurbineCondenserState, pebbleSpillFlows, pebbleHeapStates } from '../simulation';
 import { ComponentSpriteCache, LayerCache, quantizedKey, keyAnimates } from './sprite-cache';
 import { renderComponent, getTimeSeed, formatCorePowerLabel, worldToScreen, renderFlowConnectionArrows, renderPressureGauge, renderThermometers, gaugeNodesByComponent, ConnectionScreenEndpoints, renderBurstOverlays, standInInfo, renderBuildingFloor, renderBuildingFrontEdge, projectCircleToEllipse, buildingExtent, buildingWallThicknessM, flowConnectionIdForPlantConnection, openingArrowEndpoints, getComponentVisualHeight, findPlantConnectionForFlowId } from './components';
@@ -30,6 +30,8 @@ import { collectPebbleSpill, drawPebbleSpill, RegionFloor } from './pebble-spill
 import { buildGhost, drawBuildProgress } from '../game/build-queue';
 import { getCladdingOxidationPower } from '../simulation/operators/rate-operators';
 import { CameraShake } from './camera-shake';
+import { drawFuelPeak } from './fuel-temperature';
+import { exposedFuelPeak, poolReadout } from './pool-readout';
 import { drawRunoff, groundRunoff } from './runoff';
 import { wireRuns, drawTwistedPair, TWIST_PITCH_M } from './wires';
 import { unpoweredParts, drawNoPowerBadge, NO_POWER_BADGE_RADIUS } from './power-badge';
@@ -887,6 +889,13 @@ export class PlantCanvas {
       (componentId) => {
         const comp = this.plantState.components.get(componentId);
         if (!comp) return null;
+        // In a pool, from the upper half of the racks
+        if (comp.type === 'pool') {
+          const fuel = this.poolFuelOnScreen(comp as PoolComponent, getScreenBounds);
+          if (!fuel) return null;
+          const top = fuel.at(1), h = fuel.at(0.5).y - top.y;
+          return { x: top.x - fuel.width / 2, y: top.y, w: fuel.width, h };
+        }
         const b = getScreenBounds(comp);
         if (!b) return null;
         const w = b.width ?? 40;
@@ -903,6 +912,40 @@ export class PlantCanvas {
         };
       });
     drawFires(ctx, sources, performance.now());
+  }
+
+  /** Where the racks of a pool are in a flat view: the middle of them at a share of their height, how wide they are, and the scale there (as readoutScale takes it). */
+  private poolFuelOnScreen(
+    pool: PoolComponent,
+    getScreenBounds: (comp: PlantComponent) => { topCenter: Point; scale: number; width?: number; height?: number } | null
+  ): { at: (share: number) => Point; width: number; scale: number } | null {
+    const up = (share: number) => (pool.rackBottomElevation + share * pool.rackHeight) / pool.depth;
+    if (this.viewMode === 'grid') {
+      const P = this.grid.obliqueFrame(pool);
+      return P && { at: s => P(0.5, 0.9, up(s)), width: P(0.9, 0.9, 0).x - P(0.1, 0.9, 0).x, scale: this.grid.cam.ppm / 50 };
+    }
+    const b = getScreenBounds(pool);
+    if (!b || !b.width || !b.height) return null;
+    const { topCenter: top, height, width } = b;
+    return {
+      at: s => ({ x: top.x, y: top.y + height * (1 - up(s)) }),
+      width: 0.8 * width * (1 - 2 * pool.wallThickness / pool.side), scale: b.scale,
+    };
+  }
+
+  /** How hot stored fuel standing out of its water has got (fuel-temperature.ts). */
+  private renderFuelPeaks(
+    ctx: CanvasRenderingContext2D,
+    getScreenBounds: (comp: PlantComponent) => { topCenter: Point; scale: number; width?: number; height?: number } | null
+  ): void {
+    for (const c of this.plantState.components.values()) {
+      if (c.type !== 'pool') continue;
+      const peak = exposedFuelPeak(poolReadout(c as PoolComponent, this.simState, true));
+      const fuel = peak && this.poolFuelOnScreen(c as PoolComponent, getScreenBounds);
+      if (!fuel) continue;
+      const p = fuel.at(peak!.at);
+      drawFuelPeak(ctx, peak!.K, p.x, p.y, 0.7 * fuel.width, fuel.scale);
+    }
   }
 
   /**
@@ -2787,6 +2830,7 @@ export class PlantCanvas {
       // oxidation operator released, so the flames rise as the reaction runs
       // away and die back as the metal or the oxygen is used up.
       this.renderFires(ctx, getScreenBounds);
+      this.renderFuelPeaks(ctx, getScreenBounds);
     }
 
     // The selected flow path's label, over everything the plant draws
@@ -4938,6 +4982,7 @@ export class PlantCanvas {
       drawBreaks(ctx, breaks, performance.now());
       drawDischarges(ctx, this.currentDischarges(), performance.now());
       this.renderFires(ctx, getScreenBounds);
+      this.renderFuelPeaks(ctx, getScreenBounds);
       // The grid labels the runs it lays itself; a flow path with no run (a
       // break, an open nozzle) is labelled at its arrow
       if (standInInfo(this.selectedConnection)) this.drawSelectedFlowPathLabel(ctx, width, height);

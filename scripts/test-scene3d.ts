@@ -37,6 +37,11 @@ import { tubeGeometry } from '../src/render/scene3d/pipework';
 import { controllerScreens, loopReadings } from '../src/render/scene3d/controller-display';
 import { hotStrengthFactor } from '../src/simulation/materials';
 import { gauges3D, halfStrengthK, heatColor } from '../src/render/scene3d/gauges';
+import { fireIntensity, flameHeight, tongueGrown } from '../src/render/fire-fx';
+import { fires3D } from '../src/render/scene3d/fires';
+import { exposedFuelPeak, poolReadout } from '../src/render/pool-readout';
+import { rackSections } from '../src/simulation/rack-sections';
+import type { PoolComponent } from '../src/types';
 import { ReadoutPlaces } from '../src/render/scene3d/readouts';
 import { easeJogs } from '../src/render/scene3d/pipe-jogs';
 import { shaftSpeeds } from '../src/render/scene3d/shaft-speed';
@@ -1134,6 +1139,29 @@ for (const f of fs.readdirSync(path.join(HERE, '../src/presets')).filter(f => f.
   ctl.lastScanTime = 0; ctl.lastError = 2;
   const r = loopReadings(sim, ctl);
   check('and after it, is the flow plus the loop\'s error', Math.abs(r.setpoint! - r.measured! - 2) < 1e-9);
+}
+{
+  console.log('\nStored fuel out of its water is tagged with its hottest temperature');
+  const plant = loadPlant('../src/game-mode/levels/spent-fuel-pool.json'), sim = createSimulationFromPlant(plant);
+  const pool = [...plant.components.values()].find(c => c.type === 'pool') as PoolComponent;
+  const clad = rackSections(sim, pool.id)!.clad, places = new ReadoutPlaces(plant, buildScene3D(plant));
+  clad.forEach((c, k) => { c.temperature = 380 + 10 * k; });
+  clad[5].temperature = 900;
+  const r = poolReadout(pool, sim, true), under = { ...r, surface: r.rackTop }, out = { ...r, surface: r.rackTop - 0.01 };
+  check('not while the water covers it', exposedFuelPeak(under) === null);
+  const peak = exposedFuelPeak(out);
+  check('once it does not, by the hottest section and where that is', peak?.K === 900 && peak.at === 5.5 / clad.length, JSON.stringify(peak));
+  const at = places.fuel(pool.id, peak!.at)!, lo = places.fuel(pool.id, 0)!, hi = places.fuel(pool.id, 1)!;
+  check('the tag points at that height of the fuel as drawn', Math.abs(hi.z - lo.z - 0.92 * pool.rackHeight) < 0.01 && at.z > lo.z && at.z < hi.z,
+    `${lo.z.toFixed(2)}..${hi.z.toFixed(2)}, ${at.z.toFixed(2)}`);
+  const burning = new Map(clad.map((c, k): [string, number] => [c.id, k * 1e6])), fires = fires3D(plant, burning, places);
+  check('cladding that burns is on fire, as hard as all its sections together', fires.length === 1 && fires[0].id === pool.id
+    && fires[0].intensity === fireIntensity(28e6) && fires[0].lid === null && fires[0].max.z === hi.z);
+  const size = (W: number) => { const i = fireIntensity(W); return flameHeight(i) * tongueGrown(0, 40, i); };
+  const sizes = Array.from({ length: 400 }, (_, k) => size(1e5 * 10 ** (k / 160)));
+  check('a fire grows from nothing, with no jump', sizes[0] === 0 && sizes[399] > 3
+    && sizes.every((s, k) => k === 0 || (s >= sizes[k - 1] && s - sizes[k - 1] < 0.06)), String(Math.max(...sizes.map((s, k) => k ? s - sizes[k - 1] : 0))));
+  check('and that barely reacts is not', fires3D(plant, new Map([[clad[7].id, 1e4]]), places).length === 0);
 }
 {
   console.log('\nAn unknown component type throws');

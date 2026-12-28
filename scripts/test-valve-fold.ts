@@ -175,7 +175,9 @@ test('the Xe-100 safety valves: no node, metal at the outlet steam temperature, 
   // Held open by hand: it passes steam, straight from the tube to the outside
   const valve = sim.state.components.valves.get('val-mssv-1')!;
   valve.relief = { ...valve.relief!, controlMode: 'open' };
-  run(6);
+  // Valves move at the end of a step and one step can be the whole 0.5 s, so
+  // the flow is read after several
+  run(7);
   const line = sim.state.flowConnections.find(c => c.id === valve.connectedFlowPath)!;
   const h = connectionDrawEnthalpy(sim.state.flowNodes.get('hx-1-tube')!, line);
   assert(line.toNodeId === 'atmosphere' && line.massFlowRate > 5, `flow to outside air, got ${line.massFlowRate} kg/s`);
