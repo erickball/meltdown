@@ -7,6 +7,7 @@
  * Only view3d.ts imports this (it pulls in three.js).
  */
 import * as THREE from 'three';
+import { flameHeight, tongueGrown } from '../fire-fx';
 import type { Fire3D } from './fires';
 import { NOISE_GLSL, noiseTexture } from './noise';
 
@@ -17,6 +18,7 @@ const PUFF_S = 9, PLUME = 26;
 const PLACE_GLSL = `
 #include <common>
 #include <logdepthbuf_pars_vertex>
+attribute float aGrown;  // a tongue's share of its full size
 attribute vec4 aAt;      // where across the fuel (0-1, 0-1), and two numbers of its own
 uniform vec3 uMin, uMax; // the top of the fuel
 uniform float uTime, uIntensity, uTall;
@@ -34,8 +36,7 @@ void main() {
   float mid = 1.0 - 0.55 * length(aAt.xy * 2.0 - 1.0) / 1.42;
   float tall = uTall * mid * (0.6 + 0.4 * aAt.w) * (0.88 + 0.12 * sin(uTime * (2.0 + aAt.w) + vOwn));
   float wide = (0.09 + 0.08 * aAt.w) * (uMax.x - uMin.x) + 0.12 * tall;
-  // Fewer of them in a small fire
-  if (aAt.w > 0.25 + 0.8 * uIntensity) tall = wide = 0.0;
+  tall *= aGrown; wide *= aGrown;
   vec3 p = at + across(at) * position.x * wide + vec3(0.0, position.y * tall, 0.0);
   gl_Position = projectionMatrix * viewMatrix * vec4(p, 1.0);
   #include <logdepthbuf_vertex>
@@ -88,7 +89,7 @@ varying float vOwn, vAge;
 void main() {
   #include <logdepthbuf_fragment>
   float r = length(vAt) + 0.55 * noiseAt(vec3(vAt * 1.6 + vOwn, vOwn + uTime * 0.2)) + 0.25 * noiseAt(vec3(vAt * 3.7 - vOwn, uTime * 0.3));
-  float a = (1.0 - smoothstep(0.25, 0.95, r)) * smoothstep(1.0, 0.85, length(vAt)) * smoothstep(0.0, 0.12, vAge) * (1.0 - vAge) * (0.16 + 0.34 * uIntensity);
+  float a = (1.0 - smoothstep(0.25, 0.95, r)) * smoothstep(1.0, 0.85, length(vAt)) * smoothstep(0.0, 0.12, vAge) * (1.0 - vAge) * 0.5 * sqrt(uIntensity);
   gl_FragColor = vec4(vec3(mix(0.035, 0.22, vAge)) * a, a);
 }`;
 
@@ -103,6 +104,7 @@ function pieces(n: number, low: number, seed: number): THREE.InstancedBufferGeom
   g.setIndex([0, 1, 2, 0, 2, 3]);
   for (let k = 0; k < 4 * n; k++) at[k] = hash(seed + k * 1.37);
   g.setAttribute('aAt', new THREE.InstancedBufferAttribute(at, 4));
+  g.setAttribute('aGrown', new THREE.InstancedBufferAttribute(new Float32Array(n), 1));
   g.instanceCount = n;
   return g;
 }
@@ -132,7 +134,10 @@ export class Flames {
   }
 
   update(f: Fire3D, seconds: number): void {
-    const u = this.uniforms, half = (f.max.z - f.min.z) / 2, tall = half * (0.7 + 2.5 * f.intensity);
+    const u = this.uniforms, half = (f.max.z - f.min.z) / 2, tall = half * flameHeight(f.intensity);
+    const grown = this.flames.geometry.getAttribute('aGrown') as THREE.InstancedBufferAttribute;
+    for (let k = 0; k < TONGUES; k++) grown.setX(k, tongueGrown(k, TONGUES, f.intensity));
+    grown.needsUpdate = true;
     u.uTime.value = seconds;
     u.uIntensity.value = f.intensity;
     u.uTall.value = f.lid === null ? tall : Math.min(tall, f.lid - f.max.z);

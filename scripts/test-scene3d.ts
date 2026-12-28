@@ -37,7 +37,7 @@ import { tubeGeometry } from '../src/render/scene3d/pipework';
 import { controllerScreens, loopReadings } from '../src/render/scene3d/controller-display';
 import { hotStrengthFactor } from '../src/simulation/materials';
 import { gauges3D, halfStrengthK, heatColor } from '../src/render/scene3d/gauges';
-import { fireIntensity } from '../src/render/fire-fx';
+import { fireIntensity, flameHeight, tongueGrown } from '../src/render/fire-fx';
 import { fires3D } from '../src/render/scene3d/fires';
 import { exposedFuelPeak, poolReadout } from '../src/render/pool-readout';
 import { rackSections } from '../src/simulation/rack-sections';
@@ -1157,6 +1157,10 @@ for (const f of fs.readdirSync(path.join(HERE, '../src/presets')).filter(f => f.
   const burning = new Map(clad.map((c, k): [string, number] => [c.id, k * 1e6])), fires = fires3D(plant, burning, places);
   check('cladding that burns is on fire, as hard as all its sections together', fires.length === 1 && fires[0].id === pool.id
     && fires[0].intensity === fireIntensity(28e6) && fires[0].lid === null && fires[0].max.z === hi.z);
+  const size = (W: number) => { const i = fireIntensity(W); return flameHeight(i) * tongueGrown(0, 40, i); };
+  const sizes = Array.from({ length: 400 }, (_, k) => size(1e5 * 10 ** (k / 160)));
+  check('a fire grows from nothing, with no jump', sizes[0] === 0 && sizes[399] > 3
+    && sizes.every((s, k) => k === 0 || (s >= sizes[k - 1] && s - sizes[k - 1] < 0.06)), String(Math.max(...sizes.map((s, k) => k ? s - sizes[k - 1] : 0))));
   check('and that barely reacts is not', fires3D(plant, new Map([[clad[7].id, 1e4]]), places).length === 0);
 }
 {

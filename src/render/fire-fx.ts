@@ -56,6 +56,17 @@ export function fireIntensity(powerW: number, referenceW = FULL_FIRE_POWER): num
   return Math.max(0, Math.min(1, t));
 }
 
+/** Height of the flames, in heights of what they rise from: none at no intensity, so that a fire grows from nothing. */
+export function flameHeight(intensity: number): number {
+  return 3.2 * Math.pow(intensity, 0.7);
+}
+
+/** How far the k-th of n tongues has grown (0-1): they come up one after another as the fire does, all of them by full intensity. */
+export function tongueGrown(k: number, n: number, intensity: number): number {
+  const t = Math.max(0, Math.min(1, (intensity - 0.75 * k / n) / 0.25));
+  return t * t * (3 - 2 * t);
+}
+
 /** Deterministic 0..1 hash of an integer-ish seed. */
 function hash(n: number): number {
   const x = Math.sin(n * 127.1 + 311.7) * 43758.5453;
@@ -85,11 +96,11 @@ export function drawFires(
     ctx.globalCompositeOperation = 'lighter';
 
     // More tongues, taller and brighter, as the fire develops.
-    const tongues = Math.max(3, Math.round(4 + 10 * i));
-    const baseHeight = src.h * (0.5 + 2.5 * i);
+    const tongues = 14;
+    const baseHeight = src.h * flameHeight(i);
 
     for (let k = 0; k < tongues; k++) {
-      const s = src.seed + k * 7.13;
+      const s = src.seed + k * 7.13, grown = tongueGrown(k, tongues, i);
       const px = src.x + src.w * (0.08 + 0.84 * hash(s));
       const py = src.y + src.h * (0.15 + 0.7 * hash(s + 1.7));
 
@@ -98,11 +109,11 @@ export function drawFires(
       const phase = 6.283 * hash(s + 3.1);
       const flicker = 0.55 + 0.45 * Math.sin(t * speed * 2.7 + phase)
         * Math.sin(t * speed * 1.31 + phase * 1.7);
-      const height = baseHeight * (0.45 + 0.75 * hash(s + 4.9)) * flicker;
+      const height = baseHeight * (0.45 + 0.75 * hash(s + 4.9)) * flicker * grown;
       if (height < 1) continue;
       const lean = (hash(s + 5.5) - 0.5) * height * 0.5
         + Math.sin(t * speed * 0.9 + phase) * height * 0.18;
-      const width = Math.max(1.5, src.w * (0.05 + 0.10 * hash(s + 6.7)) + height * 0.10);
+      const width = Math.max(1.5, src.w * (0.05 + 0.10 * hash(s + 6.7)) * grown + height * 0.10);
 
       // Body of the tongue: hot core low, orange upper, transparent tip.
       const grad = ctx.createLinearGradient(px, py, px + lean * 0.6, py - height);
