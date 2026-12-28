@@ -12,7 +12,9 @@ import { BurstCheckOperator } from '../src/simulation/operators/burst-operator';
 import { cloneSimulationState } from '../src/simulation/solver';
 import { brokenSlabKey, brokenSlabs, dustNow, isSlabFlow, piecesNow } from '../src/render/slab-break';
 import { buildScene3D } from '../src/render/scene3d/scene-model';
-import type { BuildingComponent, PlantState } from '../src/types';
+import { frothColor } from '../src/render/scene3d/scene-colors';
+import { roomsOf } from '../src/render/scene3d/sunshade';
+import type { BuildingComponent, Fluid, PlantState } from '../src/types';
 
 let failures = 0;
 const check = (ok: boolean, what: string, detail = ''): void => {
@@ -103,6 +105,11 @@ for (const shape of ['rectangle', 'cylinder'] as const) {
     const intact = ids(brokenSlabs(building, earlier)), torn = ids([s]);
     check(intact.includes('bui-1:slab1') && !intact.some(i => i.includes('torn')), 'the 3D model has the whole slab before');
     check(!torn.includes('bui-1:slab1') && torn.includes('bui-1:slab1-rim') && torn.includes('bui-1:slab1-torn0'), 'and the torn one after');
+    // Every shader is written for the number of rooms: one more, and the 3D view stops for seconds to make them all again
+    const rooms = (broken: ReturnType<typeof brokenSlabs>) => roomsOf(buildScene3D(plantState, broken).parts);
+    const was = rooms([]), now = rooms([s]);
+    check(was.span.length === 2 && now.span.length === 2, 'the sun finds two rooms, before and after', `${was.span.length}, ${now.span.length}`);
+    check(Math.abs(now.span[0].y - was.span[0].y - 0.5) < 1e-9, 'the lower going up through the lost floor');
 
     console.log('  REWOUND');
     check(faceOf(earlier).failed !== true && faceOf(pushed) !== faceOf(after), 'the failure did not reach back into the earlier state');
@@ -158,6 +165,15 @@ for (const way of [1, -1] as const) {
   check(end.flowConnections.some(c => c.id.startsWith('slab-')), 'the hole is there');
   check(Math.abs(lo - hi) < 0.1 * faceOf(end).threshold, 'and the two rooms level out through it', `${lo.toFixed(0)} vs ${hi.toFixed(0)} Pa`);
   check(faceOf(before).failed !== true, 'while the state from before still has its slab');
+}
+
+console.log('\nA FILM OF WATER ON THE FLOOR DOES NOT CHANGE COLOUR AS THE LAST STEAM LEAVES IT');
+{
+  // The room over it is nearly all gas, so the node's own mean colour is pale
+  const film = { ...rig('rectangle').state.flowNodes.get('bui-1-r1')!.fluid, phase: 'two-phase' as const, quality: 0.3 } as unknown as Fluid;
+  const [some, none] = [2e-4, 5e-5].map(share => frothColor(film, share));
+  check((['r', 'g', 'b'] as const).every(k => Math.abs(some[k] - none[k]) < 0.02), 'its froth is the colour of water either side of that',
+    [some, none].map(c => [c.r, c.g, c.b].map(x => x.toFixed(2)).join('/')).join(' vs '));
 }
 
 console.log(`\n${failures === 0 ? 'ALL CHECKS PASSED' : `${failures} CHECK(S) FAILED`}`);

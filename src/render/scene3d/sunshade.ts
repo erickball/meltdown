@@ -47,17 +47,21 @@ export interface Rooms {
 
 export function roomsOf(parts: Part3D[]): Rooms {
   const rooms: Rooms = { plan: [], span: [], round: [] };
+  // A lost floor adds no room: every material's shader is written for the number there are
+  const opened = new Map(parts.flatMap(p => p.roomBelow === undefined ? [] : [[p.roomBelow, p] as const]));
   for (const p of parts) {
-    if (!p.building || p.solid) continue;
+    if (!p.building || p.solid || p.roomBelow !== undefined) continue;
+    const gone = opened.get(p.id);
+    const up = !gone ? 0 : gone.shape === 'box' ? gone.size.z : gone.shape === 'cylinder' ? gone.length : 0;
     if (p.shape === 'box') {
       const yaw = p.yaw ?? 0;
       rooms.plan.push(new THREE.Vector4(p.center.x, -p.center.y, p.size.x / 2 - FACE_SLOP, p.size.y / 2 - FACE_SLOP));
-      rooms.span.push(new THREE.Vector4(p.center.z - p.size.z / 2 - FLOOR_SLOP, p.center.z + p.size.z / 2 + FLOOR_SLOP, Math.cos(yaw), Math.sin(yaw)));
+      rooms.span.push(new THREE.Vector4(p.center.z - p.size.z / 2 - FLOOR_SLOP, p.center.z + p.size.z / 2 + up + FLOOR_SLOP, Math.cos(yaw), Math.sin(yaw)));
       rooms.round.push(0);
     } else if (p.shape === 'cylinder' && p.axis.z === 1) {
       const r = Math.max(p.radius, p.radiusEnd ?? p.radius) - FACE_SLOP;
       // A domed roof is part of the room's own wall: the room goes up into it
-      const top = p.base.z + p.length + (p.capEnd === 'dome' ? p.radius / 2 : 0);
+      const top = p.base.z + p.length + (p.capEnd === 'dome' ? p.radius / 2 : 0) + up;
       rooms.plan.push(new THREE.Vector4(p.base.x, -p.base.y, r, r));
       rooms.span.push(new THREE.Vector4(p.base.z - FLOOR_SLOP, top + FLOOR_SLOP, 1, 0));
       rooms.round.push(1);

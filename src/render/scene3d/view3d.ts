@@ -1560,6 +1560,12 @@ export class View3D {
   private readonly highlightLineMaterial = new THREE.LineBasicMaterial({ color: HIGHLIGHT_EDGE });
   private visible = true;
   private disposed = false;
+  /**
+   * Frees what the last model was drawn with, once the new one has been.
+   * three.js drops a shader with the last material using it, so freed any
+   * sooner, every shader is made again: seconds, in the middle of an accident.
+   */
+  private retired: Array<() => void> = [];
   private readonly scratch = new THREE.Color();
   private readonly scratchEmissive = new THREE.Color();
   /** Cutaway wedge width (degrees) and the uniforms every cut shell shares. */
@@ -1724,7 +1730,9 @@ export class View3D {
     };
     this.sunShade = { ...this.sunShade, rooms: roomsOf(model.parts) };
     this.pebbles.clear();   // their shade goes by the rooms
-    this.rubble.clear();
+    this.freeRetired();   // (a model that was never drawn)
+    this.retired.push(this.rubble.clear());
+    if (model.parts.some(p => p.building && p.solid)) this.rubble.prepare();
     this.reach = Math.max(GROUND_MIN_REACH, GROUND_REACH_RADII * this.framingSphere(model).radius);
     // What stands in a pool shares its water's height and colour
     const pools = new Map(model.parts.flatMap((p): Array<[string, Immersion]> => {
@@ -1753,9 +1761,9 @@ export class View3D {
     }
 
     this.clearHighlightLines();
-    this.scene.remove(this.modelGroup);
-    disposeObject(this.modelGroup);
-    this.signs?.dispose();
+    const old = this.modelGroup, oldSigns = this.signs;
+    this.scene.remove(old);
+    this.retired.push(() => { disposeObject(old); oldSigns?.dispose(); });
     this.signs = signs;
     this.gauges.clear();
     this.modelGroup = group;
@@ -2063,6 +2071,12 @@ export class View3D {
     this.updateCutaway();
     this.gauges.face(this.camera);
     this.picture.render(this.scene, this.camera);
+    this.freeRetired();
+  }
+
+  private freeRetired(): void {
+    for (const free of this.retired) free();
+    this.retired = [];
   }
 
   /** Darken corners and the places parts stand on or close to each other (costs graphics time). */
@@ -2368,7 +2382,8 @@ export class View3D {
     this.controls.dispose();
     this.setBreaks([]);
     this.pebbles.clear();
-    this.rubble.clear();
+    this.freeRetired();
+    this.rubble.clear()();
     this.setFires([]);
     this.setMelts([]);
     this.setRunoff([]);

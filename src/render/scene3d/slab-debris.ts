@@ -83,6 +83,8 @@ class Debris {
 export class SlabDebrisView {
   readonly group = new THREE.Group();
   private readonly shown = new Map<string, Debris>();
+  /** Draws nothing, but has the shaders made with the rest of the scene's: made as a floor goes, they would stop the picture. */
+  private idle: Debris | null = null;
 
   /** `concrete` makes the material of the pieces. */
   constructor(private readonly concrete: () => THREE.Material) {}
@@ -110,8 +112,20 @@ export class SlabDebrisView {
     return moved;
   }
 
-  /** Put everything away, to be made afresh on the next update. */
-  clear(): void {
-    this.update([], () => false);
+  /** Get ready for floors to go. */
+  prepare(): void {
+    if (this.idle) return;
+    this.idle = new Debris('', 1, this.concrete());
+    this.idle.pieces.count = this.idle.dust.count = 0;
+    this.group.add(this.idle.pieces, this.idle.dust);
+  }
+
+  /** Put everything away, to be made afresh on the next update; the result frees what it took. */
+  clear(): () => void {
+    const old = [...this.shown.values(), ...(this.idle ? [this.idle] : [])];
+    this.shown.clear();
+    this.idle = null;
+    for (const d of old) this.group.remove(d.pieces, d.dust);
+    return () => { for (const d of old) d.dispose(); };
   }
 }

@@ -377,7 +377,7 @@ function addBuilding(ctx: Ctx, b: BuildingComponent, G: number, broken: readonly
     walls.joint = { below: t, above: t };
     walls.building = true;
     const torn = broken.find(s => s.buildingId === id && s.index === room.index);
-    if (torn) addTornSlab(ctx, b, G, torn, plan, t);
+    if (torn) addTornSlab(ctx, b, G, torn, plan, t, partId);
     else if (room.slabAbove && room.slabAbove.thickness > 0) {
       slab(`slab${room.index}`, room.top, room.slabAbove.thickness, true, { below: t, above: t });
     }
@@ -389,7 +389,7 @@ function addBuilding(ctx: Ctx, b: BuildingComponent, G: number, broken: readonly
 }
 
 /** What is left in place of a slab that has given way. */
-function addTornSlab(ctx: Ctx, b: BuildingComponent, G: number, s: BrokenSlab, plan: ReturnType<typeof buildingEnvelope>, t: number): void {
+function addTornSlab(ctx: Ctx, b: BuildingComponent, G: number, s: BrokenSlab, plan: ReturnType<typeof buildingEnvelope>, t: number, roomBelow: string): void {
   const id = b.id, { x, y } = b.position, thick = s.top - s.bottom;
   const o = { wall: t, cutaway: true };
   const rim = add(ctx, plan.round
@@ -397,6 +397,7 @@ function addTornSlab(ctx: Ctx, b: BuildingComponent, G: number, s: BrokenSlab, p
     : box(`${id}:slab${s.index}-rim`, id, 'concrete', { x, y, z: G + (s.bottom + s.top) / 2 }, { x: plan.w, y: plan.d, z: thick }, { ...o, openBase: true }), true);
   rim.joint = { below: t, above: t };
   rim.building = true;
+  rim.roomBelow = roomBelow;
   // Each tongue stands in the cutaway or out of it as one piece
   const cut = { cutaway: true as const, cutawayWhole: true as const, cutawayCentre: { x, y } };
   const at = (p: Vec3, up = 0): Vec3 => ({ x: x + p.x, y: y + p.y, z: G + p.z + up });

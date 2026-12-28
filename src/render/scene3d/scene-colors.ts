@@ -273,6 +273,18 @@ function toPartColor(css: string, glow: number): PartColor {
   return { r: c.r / 255, g: c.g / 255, b: c.b / 255, glow };
 }
 
+/**
+ * A layer of froth with this share of steam in it. One with next to none (or
+ * next to no water) is no mixture: that is the colour of what it is, not the
+ * whole node's mean, which over a film of water is that of the space above.
+ */
+export function frothColor(fluid: Fluid, vapour: number): PartColor {
+  const two = getTwoPhaseColors(fluid);
+  const color = toPartColor(rgbToString(vapour < 0.5 ? two.liquid : two.vapor), 0);
+  addMix(color, fluidMixture(fluid, false, vapour));
+  return color;
+}
+
 /** Fuel pebbles at a temperature, K, wherever they are. */
 export function pebbleColor(T: number): PartColor {
   return toPartColor(getFuelSurfaceColor(T, 'pebbles'), incandescentIntensity(T));
@@ -368,9 +380,8 @@ export function partColors(model: Scene3DModel, plantState: PlantState, simState
         }
       }
       if (level !== undefined && top! > level) {
-        const froth = toPartColor(getFluidColor(fluid), 0);
         const vapour = layers?.frothVoid ?? getTwoPhaseColors(fluid).quality;
-        addMix(froth, fluidMixture(fluid, false, vapour));
+        const froth = frothColor(fluid, vapour);
         color.froth = { from: level, to: top!, vapour, r: froth.r, g: froth.g, b: froth.b, mix: froth.mix };
       }
       out.set(part.id, color);

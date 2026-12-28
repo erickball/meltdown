@@ -96,6 +96,8 @@ interface PartBase {
    * casts its shadow in that room only (sunshade.ts).
    */
   building?: true;
+  /** With `building`, on what is left of a floor slab that has gone: the room below it, which now goes up through the slab's thickness. */
+  roomBelow?: string;
   /** On a cylinder with a fill: what shows in the gaps between its tubes is the inside of this part (its shell), level and all. */
   gapsShow?: string;
   /**
