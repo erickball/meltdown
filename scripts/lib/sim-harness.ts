@@ -52,6 +52,7 @@ import { noteProgress } from './stall-watchdog';
 interface TestResult {
   name: string;
   passed: boolean;
+  seconds: number;
   error?: string;
 }
 
@@ -76,12 +77,14 @@ export function test(name: string, fn: () => void) {
   // Arms the stall watchdog on the first test, and marks progress on every one.
   // A test that never returns kills the process instead of orphaning it.
   noteProgress(name);
+  const t0 = performance.now();
+  const seconds = () => (performance.now() - t0) / 1000;
   try {
     fn();
-    results.push({ name, passed: true });
+    results.push({ name, passed: true, seconds: seconds() });
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
-    results.push({ name, passed: false, error: message });
+    results.push({ name, passed: false, seconds: seconds(), error: message });
   }
 }
 
@@ -110,7 +113,7 @@ export function report(suiteName: string): never {
 
   for (const r of results) {
     const symbol = r.passed ? '\x1b[32m✓\x1b[0m' : '\x1b[31m✗\x1b[0m';
-    console.log(`${symbol} ${r.name}`);
+    console.log(`${symbol} ${r.name}${r.seconds >= 1 ? ` (${r.seconds.toFixed(0)} s)` : ''}`);
     if (!r.passed) console.log(`    ${r.error}`);
   }
 

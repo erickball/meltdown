@@ -24,24 +24,25 @@ import * as os from 'os';
 
 interface TestDef { file: string; fast: boolean }
 
-// `fast: false` marks the long ones (wall time with the whole list running
-// 8 at a time, 2026-11-16): check-triso-release 296 s, check-pebble-spill
-// 278 s, test-pump-placement 170 s, test-otsg-flow-directions 112 s,
-// test-slow-mode 74 s, test-electrical-plant 72 s, and (2026-12-22)
-// check-moisture-separator 289 s, three plants in series. Every other test took
-// 12-46 s. When a change is in one of those areas, run the fast set plus
-// that test by name (e.g. `--fast` then `slow-mode`).
+// `fast: false` marks the long ones (wall time running 4 at a time on 4 cores,
+// 2026-12-28): test-plant-scenarios 134 s, check-spill-to-fire 132 s,
+// test-rack-sections 40 s, test-otsg-flow-directions 37 s,
+// check-moisture-separator 30 s, test-loop-authority 27 s, test-slow-mode 26 s,
+// check-pebble-spill 25 s, check-triso-release 18 s, test-pump-placement 17 s,
+// test-draws-follow-step 14 s. Of the others only test-pump-line (19 s) takes
+// over 10 s, and most take about 1. When a change is in one of those areas,
+// run the fast set plus that test by name (e.g. `--fast` then `slow-mode`).
 //
-// test-plant-scenarios is the longest at ~290 s and sets the wall time of a
-// full run on its own (299 s against 130 s without it, measured 2026-12-17,
-// which is why it goes first in the queue). It was outside this list - reachable
-// only as `npm run test:plants` - and three of its assertions had drifted out
-// of agreement with the model without anything complaining (95b7aaf). Breadth
-// across plant shapes is the whole point of it, so it runs with the rest now,
-// and the price is that `npm test` is as long as this one suite.
+// The tests are started in this order, long ones first, and the first two set
+// the wall time of a full run.
+//
+// What makes a test long is usually its tick: the dt given to run() CAPS the
+// solver's step, so 20 ms costs five times what 100 ms does and buys nothing
+// unless the test is about the step.
 const TESTS: TestDef[] = [
+  { file: 'scripts/test-plant-scenarios.ts', fast: false },
+  { file: 'scripts/check-spill-to-fire.ts', fast: false },
   { file: 'src/simulation/test-suite.ts', fast: true },
-  { file: 'scripts/check-accumulate-rates.ts', fast: true },
   { file: 'scripts/test-hx-geometry.ts', fast: true },
   { file: 'scripts/test-vessel-volume.ts', fast: true },
   { file: 'scripts/test-flow-physics.ts', fast: true },
@@ -52,7 +53,7 @@ const TESTS: TestDef[] = [
   { file: 'scripts/test-condensing-line.ts', fast: true },
   { file: 'scripts/test-valve-fold.ts', fast: true },
   { file: 'scripts/test-valve-seat.ts', fast: true },
-  { file: 'scripts/test-loop-authority.ts', fast: true },
+  { file: 'scripts/test-loop-authority.ts', fast: false },
   { file: 'scripts/test-replay-seek.ts', fast: true },
   { file: 'scripts/test-history-epochs.ts', fast: true },
   { file: 'scripts/test-history-bundle.ts', fast: true },
@@ -79,7 +80,7 @@ const TESTS: TestDef[] = [
   { file: 'scripts/test-zoom-3d.ts', fast: true },
   { file: 'scripts/test-stock.ts', fast: true },
   { file: 'scripts/test-electrical.ts', fast: true },
-  { file: 'scripts/test-electrical-plant.ts', fast: false },
+  { file: 'scripts/test-electrical-plant.ts', fast: true },
   { file: 'scripts/test-build-queue.ts', fast: true },
   { file: 'scripts/test-scenario-details.ts', fast: true },
   { file: 'scripts/test-terrain.ts', fast: true },
@@ -101,7 +102,6 @@ const TESTS: TestDef[] = [
   { file: 'scripts/check-pebble-spill.ts', fast: false },
   { file: 'scripts/check-heap-shells.ts', fast: true },
   { file: 'scripts/check-graphite-fire.ts', fast: true },
-  { file: 'scripts/check-spill-to-fire.ts', fast: false },
   { file: 'scripts/check-otsg-flooded-tube.ts', fast: true },
   { file: 'scripts/check-caloric-model.ts', fast: true },
   { file: 'scripts/check-gas-mixing-rules.ts', fast: true },
@@ -136,7 +136,6 @@ const TESTS: TestDef[] = [
   { file: 'scripts/test-core-reflector.ts', fast: true },
   { file: 'scripts/check-pipe-friction.ts', fast: true },
   { file: 'scripts/test-draws-follow-step.ts', fast: false },
-  { file: 'scripts/test-plant-scenarios.ts', fast: false },
 ];
 
 const args = process.argv.slice(2);
@@ -152,8 +151,9 @@ interface Result { file: string; ok: boolean; seconds: number; tail: string }
 function run(t: TestDef): Promise<Result> {
   return new Promise(resolve => {
     const t0 = performance.now();
-    // shell: true so `npx` resolves on Windows (npx.cmd)
-    const child = spawn('npx', ['tsx', t.file], { shell: true, stdio: ['ignore', 'pipe', 'pipe'] });
+    // node with tsx loaded, not `npx tsx`: npx adds a third of a second to
+    // each test, which for most of them is half of what they take
+    const child = spawn(process.execPath, ['--import', 'tsx', t.file], { stdio: ['ignore', 'pipe', 'pipe'] });
     const lines: string[] = [];
     const keep = (buf: Buffer) => {
       for (const l of buf.toString().split(/\r?\n/)) { lines.push(l); if (lines.length > 60) lines.shift(); }
@@ -173,7 +173,7 @@ function run(t: TestDef): Promise<Result> {
  * tsc over src and over scripts, before any test runs. The tests go through
  * tsx, which STRIPS the types without checking them, so without this a script
  * can read a field that no longer exists and get undefined (and then NaN)
- * where a compiler would have stopped it. ~5 s against a 6-minute run.
+ * where a compiler would have stopped it. ~5 s against a 3-minute run.
  *
  * Skipped by NO_TYPECHECK=1, for the case where a test has to be run against
  * a tree that is mid-edit somewhere else.
@@ -185,7 +185,7 @@ async function typecheck(): Promise<boolean> {
   let ok = true;
   for (const p of projects) {
     const out = await new Promise<{ code: number; text: string }>(resolve => {
-      // shell: true so `npx` resolves on Windows (npx.cmd), as in run() below
+      // shell: true so `npx` resolves on Windows (npx.cmd)
       const child = spawn('npx', ['tsc', '-p', p], { shell: true });
       let text = '';
       child.stdout.on('data', (b: Buffer) => { text += b.toString(); });

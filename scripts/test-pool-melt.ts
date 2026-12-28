@@ -53,7 +53,7 @@ test('Molten rack cladding slumps onto the pool floor and attacks the slab', () 
 
   let hottestSolid = 0;
   let gasMax = 0;
-  run(sim, 1800, 0.5, (st) => {
+  run(sim, 900, 0.5, (st) => {
     const rack = rackSections(st, 'pool')!;
     hottestSolid = Math.max(hottestSolid, hottest([...rack.pellets, ...rack.clad, st.thermalNodes.get('pool-corium-ex')!]));
     gasMax = Math.max(gasMax, st.flowNodes.get('pool')!.fluid.temperature);
@@ -64,7 +64,7 @@ test('Molten rack cladding slumps onto the pool floor and attacks the slab', () 
   const debris = st.thermalNodes.get('pool-corium-ex')!;
   const slab = st.thermalNodes.get('pool-basemat')!;
   const relocated = cladMass0 - clad.mass;
-  console.log(`    after 30 min: clad ${(clad.mass / 1e3).toFixed(1)} of ${(cladMass0 / 1e3).toFixed(1)} t, ` +
+  console.log(`    after 15 min: clad ${(clad.mass / 1e3).toFixed(1)} of ${(cladMass0 / 1e3).toFixed(1)} t, ` +
     `debris ${(debris.mass / 1e3).toFixed(1)} t at ${(debris.temperature - 273.15).toFixed(0)} C ` +
     `(Zr ${((debris.metal?.zr ?? 0) / 1e3).toFixed(1)} t, slag ${((debris.slagMass ?? 0) / 1e3).toFixed(2)} t), ` +
     `slab eroded ${((slab0 - slab.mass) / 1e3).toFixed(2)} t, gas peak ${(gasMax - 273.15).toFixed(0)} C`);

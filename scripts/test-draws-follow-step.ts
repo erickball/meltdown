@@ -86,7 +86,7 @@ const water = (s: { flowNodes: Map<string, FlowNode> }): number => {
   return m;
 };
 
-await test('PWR: a separator is given no heat, long steps hold, and no water is lost', () => {
+await test('PWR: a separator is given no heat, long steps hold, no water is lost, and feedwater settles', () => {
   const sim = buildSimFromFile('src/presets/pwr.json', { minDt: 1e-6, maxDt: 0.5, relTol: 1e-3 });
   const m0 = water(sim.state);
   let stamped = 0;
@@ -101,10 +101,8 @@ await test('PWR: a separator is given no heat, long steps hold, and no water is 
   assert(Math.abs(source) < 2e5, `the separator reads ${(source / 1e6).toFixed(2)} MW of heat`);
   assert(solver.totalSteps < 150, `${solver.totalSteps} steps for 15 s`);
   assert(Math.abs(water(sim.state) - m0) < 1e-6 * m0, `water went from ${m0} to ${water(sim.state)} kg`);
-});
 
-await test('PWR: feedwater settles after a cold start instead of swinging', () => {
-  const sim = buildSimFromFile('src/presets/pwr.json', { minDt: 1e-6, maxDt: 0.5, relTol: 1e-3 });
+  // Run on: feedwater settles after the cold start instead of swinging
   const feed: number[] = [];
   while (sim.state.time < 90) {
     sim.state = sim.solver.advance(sim.state, 0.5).state;

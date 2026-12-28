@@ -1,27 +1,15 @@
 /**
- * A dev server on `xenergy` plus whatever branches you name, for looking at
+ * A dev server on `master` plus whatever branches you name, for looking at
  * finished work before it lands.
  *
  *   npm run preview -- --list            # what there is to preview
- *   npm run preview                      # xenergy as it stands
- *   npm run preview -- slab-frame        # xenergy + that branch
+ *   npm run preview                      # master as it stands
+ *   npm run preview -- slab-frame        # master + that branch
  *   npm run preview -- fix-a fix-b       # and more than one
  *   npm run preview -- --port 3011 fix-a
+ *   npm run preview -- --base other fix-a  # on another branch than master
  *
- * WHY THIS EXISTS, rather than a long-lived `dev` branch. What there is to
- * look at is almost never a branch: generic work is branched off `master`,
- * which deliberately carries no Xe-100 presets, so a feature branch on its own
- * cannot show the plant the work is meant to be judged against. The tree worth
- * serving is `xenergy` WITH that branch merged in - and no branch is that
- * tree.
- *
- * A standing `dev` branch could be, but it would have to be based on
- * `xenergy` to hold the design data, and that makes it a one-way door: see
- * claude.md on branching. Anything authored on it could never reach `master`.
- * That is how 147 commits got stranded, and a branch whose whole purpose is to
- * be convenient is exactly the one people would author on.
- *
- * So the preview tree is DISPOSABLE and nothing is ever authored in it. It
+ * The preview tree is DISPOSABLE and nothing is ever authored in it. It
  * sits on a detached HEAD, is rebuilt from scratch on every run, and its merge
  * commits belong to no branch - so it cannot drift out of sync, and there is
  * nothing in it that could be forgotten about. Rebuild it by running this
@@ -36,14 +24,15 @@ import { existsSync } from 'fs';
 import * as path from 'path';
 
 const PREVIEW_DIR = path.join('.claude', 'worktrees', 'preview');
-const BASE = 'xenergy';
 
 const args = process.argv.slice(2);
 let port = '3010';
+let base = 'master';
 let list = false;
 const branches: string[] = [];
 for (let i = 0; i < args.length; i++) {
   if (args[i] === '--port') { port = args[++i]; continue; }
+  if (args[i] === '--base') { base = args[++i]; continue; }
   if (args[i] === '--list' || args[i] === '-l') { list = true; continue; }
   branches.push(args[i]);
 }
@@ -81,13 +70,10 @@ function listCandidates(): void {
     // things to preview
     if (!ref || path.resolve(where) === path.resolve(root)) continue;
     const [subject, when] = git(root, 'log', '-1', '--format=%s%n%cr', ref).split('\n');
-    // Counted against the BASE the preview merges into, not against master.
-    // Against master a branch cut from xenergy reads as hundreds of commits
-    // ahead - all of them xenergy's, none of them the work - while a branch
-    // whose work has already landed reads the same as an empty one. Against
-    // xenergy the number is what this preview would actually add.
+    // Counted against the base the preview merges into, so the number is what
+    // this preview would actually add.
     let ahead = '?';
-    try { ahead = git(root, 'rev-list', '--count', `${BASE}..${ref}`); } catch { /* no base */ }
+    try { ahead = git(root, 'rev-list', '--count', `${base}..${ref}`); } catch { /* no base */ }
     rows.push({ branch: ref, where: path.basename(where), subject, when, ahead });
   }
   // A branch with nothing to add is not a thing to preview: previewing it
@@ -100,23 +86,23 @@ function listCandidates(): void {
   live.sort((a, b) => Number(b.ahead) - Number(a.ahead));
   const alsoNote = landed > 0
     ? `  (${landed} other worktree${landed === 1 ? '' : 's'} hold${landed === 1 ? 's' : ''} ` +
-      `nothing that is not already in ${BASE})\n`
+      `nothing that is not already in ${base})\n`
     : '';
   if (live.length === 0) {
     console.log(`\nNothing is waiting to be previewed - every branch with a worktree is ` +
-      `already in ${BASE}.\n${alsoNote}\`npm run preview\` on its own serves ${BASE} as it stands.\n`);
+      `already in ${base}.\n${alsoNote}\`npm run preview\` on its own serves ${base} as it stands.\n`);
     return;
   }
-  console.log(`\nWaiting to be previewed, by what it would add to ${BASE}:\n`);
+  console.log(`\nWaiting to be previewed, by what it would add to ${base}:\n`);
   const w = Math.max(...live.map(r => r.branch.length));
   for (const r of live) {
     const adds = r.ahead === '?'
-      ? `cannot tell what it would add - no ${BASE} to compare against`
+      ? `cannot tell what it would add - no ${base} to compare against`
       : `${r.ahead} commit${r.ahead === '1' ? '' : 's'} to add`;
     console.log(`  ${r.branch.padEnd(w)}  ${adds}`);
     console.log(`  ${' '.repeat(w)}  ${r.when}, in ${r.where}: ${r.subject}`);
   }
-  console.log(`\n${alsoNote}  npm run preview -- <branch>   to serve ${BASE} with one merged in\n`);
+  console.log(`\n${alsoNote}  npm run preview -- <branch>   to serve ${base} with one merged in\n`);
 }
 
 if (list) { listCandidates(); process.exit(0); }
@@ -133,15 +119,15 @@ for (const b of branches) {
 // Resetting it in place reaches the same state with none of that risk.
 if (!existsSync(path.join(root, PREVIEW_DIR))) {
   console.log(`[preview] creating ${PREVIEW_DIR}`);
-  git(root, 'worktree', 'add', '--detach', PREVIEW_DIR, BASE);
+  git(root, 'worktree', 'add', '--detach', PREVIEW_DIR, base);
 }
 const dir = path.join(root, PREVIEW_DIR);
 
-console.log(`[preview] resetting to ${BASE}`);
+console.log(`[preview] resetting to ${base}`);
 git(dir, 'reset', '--hard');
 git(dir, 'clean', '-fd');
-git(dir, 'checkout', '--detach', BASE);
-console.log(`[preview]   ${BASE} is at ${git(dir, 'log', '--oneline', '-1')}`);
+git(dir, 'checkout', '--detach', base);
+console.log(`[preview]   ${base} is at ${git(dir, 'log', '--oneline', '-1')}`);
 
 for (const b of branches) {
   console.log(`[preview] merging ${b}`);
@@ -152,22 +138,18 @@ for (const b of branches) {
       try { return git(dir, 'diff', '--name-only', '--diff-filter=U'); } catch { return ''; }
     })();
     try { git(dir, 'merge', '--abort'); } catch { /* nothing to abort */ }
-    die(`'${b}' does not merge cleanly into ${BASE}:\n${conflicted}\n\n` +
+    die(`'${b}' does not merge cleanly into ${base}:\n${conflicted}\n\n` +
       `Do NOT resolve it here: the preview's commits belong to no branch and ` +
       `are thrown away on the next run, so the resolution would be lost and ` +
       `the same conflict would come back at the real merge.\n` +
-      `If the conflict is with something only ${BASE} has - package.json's ` +
-      `scripts block is the usual one - then this is the conflict the ` +
-      `master-into-${BASE} merge will hit, and resolving it there is the ` +
-      `answer; land the branch on master and resolve once. If it is with work ` +
-      `that has reached master since you branched, merge master into your ` +
-      `branch and try again.`);
+      `If it is with work that has reached ${base} since you branched, merge ` +
+      `that into your branch and try again.`);
   }
   console.log(`[preview]   ${b} is at ${git(root, 'log', '--oneline', '-1', b)}`);
 }
 
 console.log(
-  `\n[preview] serving ${branches.length ? `${BASE} + ${branches.join(' + ')}` : BASE} ` +
+  `\n[preview] serving ${branches.length ? `${base} + ${branches.join(' + ')}` : base} ` +
   `on http://localhost:${port}/\n` +
   `[preview] this is a SNAPSHOT - run the command again to pick up new commits\n`);
 
