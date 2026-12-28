@@ -202,7 +202,17 @@ export function updateDebugPanel(
     // Only meaningful when the error controller is what actually set dt - under
     // any other ceiling the error norm is not what shortened the step, and
     // listing its contributors invites chasing the wrong term.
-    if (metrics.dtLimitedBy === 'error-controller' && metrics.topErrorContributors && metrics.topErrorContributors.length > 0) {
+    // The controller weighs two estimates. When the flow solve's is the larger,
+    // the RK45 contributors are not what set the step either.
+    if (metrics.dtLimitedBy === 'error-controller' && metrics.flowSolveError) {
+      const { nodeId, relative } = metrics.flowSolveError;
+      const tip = 'The flow solve predicts how each pressure will change over the step. This component ended the step ' +
+        'furthest from its prediction, so the flows in and out of it were off by this share of what it holds.';
+      errorContributorsHtml = `<br><span class="debug-label" style="font-size: 10px;">Error sources:</span><br>` +
+        `<span title="${tip}" style="color: #aaa; font-size: 10px; margin-left: 12px;">• ${nodeId} ` +
+        `<span style="color: #7af;">flow solve</span>: off by ${(relative * 100).toPrecision(2)}% of its contents</span>` +
+        `<br>${emptyLine}<br>${emptyLine}`;
+    } else if (metrics.dtLimitedBy === 'error-controller' && metrics.topErrorContributors && metrics.topErrorContributors.length > 0) {
       const typeLabels: Record<string, string> = {
         'mass': 'mass',
         'energy': 'energy',

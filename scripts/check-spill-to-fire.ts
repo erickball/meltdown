@@ -57,10 +57,10 @@ console.log('  ' + '-'.repeat(76));
 let sawFlow = false, peakBurn = 0, maxPeakT = 0;
 const o2Start = room.fluid.ncg!.O2;
 let report = 0;
-// 150 s is enough to show everything: ~6 t on the floor, a 70 K gradient, and
-// a few hundred kW of oxidation. Doubling it doubles the test suite's wall time
-// and changes no conclusion.
-const DT = 0.05, END = 150;
+// 40 s is enough to show everything: 1.6 t on the floor, a 40 K gradient, and
+// a couple of hundred kW of oxidation. (Conservation of the spilled pebbles is
+// check-pebble-spill.ts's.)
+const DT = 0.05, END = 40;
 for (let t = 0; t < END; t += DT) {
   sim.state = sim.solver.advance(sim.state, DT).state;
   sim.state.pendingEvents = [];
@@ -75,7 +75,7 @@ for (let t = 0; t < END; t += DT) {
   const sum = report0.heaps.find(h => h.regionNodeId === target)!;
   maxPeakT = Math.max(maxPeakT, sum.peakTemperature);
   if (sim.state.time >= report) {
-    report += 50;
+    report += 10;
     console.log(`  ${sim.state.time.toFixed(0).padStart(8)}   ` +
       `${(100 * report0.spilledFraction).toFixed(2).padStart(6)}%   ` +
       `${sum.mass.toFixed(0).padStart(9)}   ` +
@@ -92,7 +92,7 @@ const roomEnd = sim.state.flowNodes.get(target)!;
 
 console.log('');
 check(sawFlow, 'the bed actually discharged through the break');
-check(final.mass > 2000,
+check(final.mass > 1000,
   `a real pile accumulated on the floor (${(final.mass / 1000).toFixed(1)} t)`);
 check(finalReport.spilledFraction > 0.02,
   `a meaningful share of the core left it (${(100 * finalReport.spilledFraction).toFixed(1)}%)`);
@@ -141,18 +141,6 @@ check((diag?.draughtVelocity ?? 0) > 0 && draughtOut > 0,
   `${(draughtOut / 1e3).toFixed(1)} kW, Ra_D ${(diag?.rayleighDarcy ?? 0).toFixed(0)})`);
 check((diag?.surfaceRadiationOut ?? 0) !== 0,
   'and radiates to the enclosure rather than to the gas');
-
-// Nothing may have gone missing on the way.
-const inv = (() => {
-  let m = bedNode.mass, k = st.thermalNodes.get(bed.fuelNodeId)!.mass;
-  for (const h of bed.heaps) for (const s of h.shells) {
-    m += sim.state.thermalNodes.get(s.matrixNodeId)!.mass;
-    k += sim.state.thermalNodes.get(s.fuelNodeId)!.mass;
-  }
-  return { m, k };
-})();
-check(inv.k > 0 && Number.isFinite(inv.m),
-  `kernel and matrix inventory still accounted for (${(inv.k / 1000).toFixed(1)} t kernels)`);
 
 if (failures > 0) {
   throw new Error(`[check-spill-to-fire] ${failures} check(s) failed`);

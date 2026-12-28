@@ -20,6 +20,7 @@ import { exposedFuelPeak, poolReadout } from '../pool-readout';
 import { getComponentElevation } from '../isometric';
 import { readoutScale } from '../readout-scale';
 import { terrainHeightAt } from '../../simulation/terrain';
+import { isSlabFlow, type PlacedSlab } from '../slab-break';
 import type { BreakMark3D } from './break-marks';
 import { partsBounds } from './scene-model';
 import type { Part3D, Scene3DModel, Vec3 } from './types';
@@ -209,10 +210,10 @@ export class ReadoutPlaces {
 }
 
 export function drawReadouts3D(ctx: CanvasRenderingContext2D, plant: PlantState, sim: SimulationState | null, places: ReadoutPlaces,
-                               breaks: BreakMark3D[], show: Readouts3D, project: Project, onArrow?: OnArrow): void {
+                               breaks: BreakMark3D[], slabs: readonly PlacedSlab[], show: Readouts3D, project: Project, onArrow?: OnArrow): void {
   if (show.labels) drawNames(ctx, plant, places, project);
   if (!sim) return;
-  if (show.flowArrows) drawArrows(ctx, plant, sim, places, breaks, project, onArrow);
+  if (show.flowArrows) drawArrows(ctx, plant, sim, places, breaks, slabs, project, onArrow);
   for (const c of plant.components.values()) {
     const peak = c.type === 'pool' ? exposedFuelPeak(poolReadout(c as PoolComponent, sim, true)) : null;
     const spot = peak && places.fuel(c.id, peak.at), p = spot && project(spot);
@@ -226,11 +227,15 @@ export function drawReadouts3D(ctx: CanvasRenderingContext2D, plant: PlantState,
   if (at) drawCorePowerLabel(ctx, rp.thermalPower, at.x, at.y, at.perMetre / NOMINAL_PX_PER_M);
 }
 
-function drawArrows(ctx: CanvasRenderingContext2D, plant: PlantState, sim: SimulationState, places: ReadoutPlaces, breaks: BreakMark3D[], project: Project, onArrow?: OnArrow): void {
+function drawArrows(ctx: CanvasRenderingContext2D, plant: PlantState, sim: SimulationState, places: ReadoutPlaces, breaks: BreakMark3D[], slabs: readonly PlacedSlab[], project: Project, onArrow?: OnArrow): void {
   for (const conn of sim.flowConnections) {
     if (Math.abs(conn.massFlowRate) < 1) continue;   // as the other views
     let m: FlowMark | null;
-    if (conn.isBreakConnection) {
+    if (isSlabFlow(conn, sim)) {
+      // Straight up through the middle of the hole, not at any crack in the room's walls
+      const s = slabs.find(k => k.slab.flowId === conn.id);
+      m = s ? { at: { x: s.x, y: s.y, z: s.ground + (s.slab.bottom + s.slab.top) / 2 }, dir: { x: 0, y: 0, z: 1 } } : null;
+    } else if (conn.isBreakConnection) {
       const b = breaks.find(k => k.id === (conn.burstSourceNodeId ?? conn.fromNodeId));
       m = b ? { at: { ...b.foot, z: (b.foot.z + b.top) / 2 }, dir: { ...b.out, z: 0 } } : null;
     } else m = places.flow(conn.id, conn.openPort);

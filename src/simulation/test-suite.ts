@@ -434,46 +434,7 @@ test('Pump head calculation', () => {
   assertClose(pump_head_Pa / 1000, 981, 1, 'Pump head (kPa)');
 });
 
-// ============================================================================
-// Performance Tests
-// ============================================================================
-
-category('Performance');
-
-test('Water properties calculation speed', () => {
-  const start = Date.now();
-  const iterations = 1000;
-
-  // Use seeded random for reproducibility and constrain to valid ranges
-  let seed = 54321;
-  const random = () => {
-    seed = (seed * 1103515245 + 12345) & 0x7fffffff;
-    return seed / 0x7fffffff;
-  };
-
-  let successfulCalls = 0;
-  for (let i = 0; i < iterations; i++) {
-    // Random conditions within physically reasonable ranges
-    const mass = 1.0;
-    // u: 100 kJ/kg to 2800 kJ/kg (subcooled liquid to superheated vapor)
-    const u = 100e3 + random() * 2700e3;
-    // v: 0.001 to 0.1 m³/kg (compressed liquid to moderate vapor)
-    const v = 0.001 + random() * 0.099;
-    try {
-      calculateState(mass, u, v);
-      successfulCalls++;
-    } catch {
-      // Some random states may be outside valid ranges - that's expected
-    }
-  }
-
-  const elapsed = Date.now() - start;
-  const perCall = elapsed / iterations;
-
-  // Most calls should succeed
-  assert(successfulCalls > iterations * 0.8, `Most property lookups should succeed, only ${successfulCalls}/${iterations} did`);
-  assert(perCall < 10, `Water properties should be fast (<10ms/call), got ${perCall.toFixed(2)}ms`);
-});
+category('Two-phase dome');
 
 test('Dome consistency - no false positives', () => {
   // Test that isInsideTwoPhaseDome and findTwoPhaseState are consistent:

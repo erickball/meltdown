@@ -1609,6 +1609,9 @@ export interface ChokeLimit {
   critRatio: number;      // critical P_down/P_up ratio (0 = never chokes)
   actualRatio: number;    // current P_down/P_up
   chokedByRatio: boolean; // pressure ratio is below critical
+  /** d ln(m_dot_choked) / d ln(P_up): how the bound follows the upstream
+   *  pressure as the node expands or is compressed. */
+  pressureExponent: number;
 }
 
 /**
@@ -1654,6 +1657,10 @@ export function computeChokeLimit(
     critRatio,
     actualRatio,
     chokedByRatio: critRatio > 0 && actualRatio < critRatio,
+    // The bound goes as rho*c. Along an isentrope dln(rho)/dlnP = P/(rho c^2),
+    // which is what a sound speed is, and c goes as sqrt(P/rho): together half
+    // of 1 + P/(rho c^2), or (g+1)/2g for an ideal gas (0.8 for helium).
+    pressureExponent: 0.5 * (1 + P_up / (rho_flow * c * c)),
   };
 }
 

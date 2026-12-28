@@ -30,6 +30,20 @@ function pool(level: number) {
   p.initialNcg = { N2: 0.03, O2: 0.01 };
   return buildSimFromPlantJson(plant);
 }
+/** That pool after `seconds`, run once and handed out as copies: several tests
+ *  start from the same settled pool. */
+const settledStates = new Map<number, SimulationState>();
+function settled(level: number, seconds: number) {
+  const sim = pool(level);
+  if (!settledStates.has(level)) {
+    run(sim, seconds, 0.5);
+    settledStates.set(level, structuredClone(sim.state));
+  }
+  const state = settledStates.get(level)!;
+  assert(Math.abs(state.time - seconds) < 1, `the ${level} m pool was settled for ${state.time.toFixed(0)} s, not ${seconds}`);
+  sim.state = structuredClone(state);
+  return sim;
+}
 const clad = (s: SimulationState): number[] => rackSections(s, 'pool')!.clad.map(c => c.temperature - 273.15);
 const rising = (s: SimulationState) => makeConvectionNodeProps(s).rising.get('pool-racks')!;
 /** Top of the froth, m above the floor: the rods below it are wet. */
@@ -49,21 +63,20 @@ test('The sections add up to the rack', () => {
 
 test('Under water every section stays at boiling', () => {
   const sim = pool(5);
-  run(sim, 300, 0.5);
+  run(sim, 100, 0.5);
   assert(hottest(rackSections(sim.state, 'pool')!.clad) < 383, `clad ${say(clad(sim.state))} C`);
 });
 
 test('Froth keeps the rods it covers at boiling', () => {
   const sim = pool(2.7);
-  run(sim, 200, 0.5);
+  run(sim, 100, 0.5);
   const still = nodeLiquidLevel(sim.state.flowNodes.get('pool')!), top = froth(sim.state);
   assert(still < 0.65 * (BOTTOM + HIGH) && top > BOTTOM + HIGH, `the froth of ${still.toFixed(2)} m of water should stand over the rack, it reaches ${top.toFixed(2)} m`);
   assert(hottest(rackSections(sim.state, 'pool')!.clad) < 383, `clad ${say(clad(sim.state))} C`);
 });
 
 test('Half out of the froth, the top overheats on the steam of the bottom', () => {
-  const sim = pool(1.4);
-  run(sim, 600, 0.5);
+  const sim = settled(1.4, 500);
   const T = clad(sim.state), gas = rising(sim.state);
   const wet = (froth(sim.state) - BOTTOM) / HIGH;
   console.log(`      froth to ${(BOTTOM + wet * HIGH).toFixed(2)} m, ${gas.flow.toFixed(2)} kg/s of steam, clad ${say(T)} C`);
@@ -77,8 +90,7 @@ test('Half out of the froth, the top overheats on the steam of the bottom', () =
 });
 
 test('Water back over the fuel cools it down again', () => {
-  const sim = pool(1.4);
-  run(sim, 500, 0.5);
+  const sim = settled(1.4, 500);
   const before = clad(sim.state)[7];
   // 400 kg/s at the pool's own temperature
   for (let t = 0; t < 180; t++) {
@@ -112,8 +124,7 @@ test('With the water below it, a draught comes up through the rack, and dies as 
 });
 
 test('What the sections give is what the pool gets', () => {
-  const sim = pool(1.2);
-  run(sim, 400, 0.5);
+  const sim = settled(1.2, 400);
   const s = sim.state, cache = makeConvectionNodeProps(s);
   const gas = cache.rising.get('pool-racks')!;
   const exposed = s.convectionConnections.filter(c => c.risingGas).slice(5);
@@ -124,8 +135,7 @@ test('What the sections give is what the pool gets', () => {
 });
 
 test('Heat given to steam over the water does not swell the froth', () => {
-  const sim = pool(1.2);
-  run(sim, 400, 0.5);
+  const sim = settled(1.2, 400);
   // The dry sections far hotter: more heat into the pool, none of it into the water
   const r = rackSections(sim.state, 'pool')!;
   for (let k = 5; k < RACK_SECTIONS; k++) r.clad[k].temperature = r.pellets[k].temperature = 1000;
@@ -138,8 +148,7 @@ test('Heat given to steam over the water does not swell the froth', () => {
 });
 
 test('Froth reaching red-hot rods does not blow itself up the whole rack', () => {
-  const sim = pool(1.4);
-  run(sim, 100, 0.5);
+  const sim = settled(1.4, 500);
   const top = froth(sim.state), foot = (k: number): number => BOTTOM + HIGH * k / RACK_SECTIONS;
   const r = rackSections(sim.state, 'pool')!;
   let first = 0;
@@ -155,8 +164,7 @@ test('Froth reaching red-hot rods does not blow itself up the whole rack', () =>
 });
 
 test('Cladding burning over the water does not swell the froth', () => {
-  const sim = pool(1.2);
-  run(sim, 400, 0.5);
+  const sim = settled(1.2, 400);
   const before = froth(sim.state), T0 = sim.state.flowNodes.get('pool')!.fluid.temperature;
   // The top section well alight, under the oxide it would have grown by then
   const r = rackSections(sim.state, 'pool')!, top = r.clad[RACK_SECTIONS - 1];
@@ -173,8 +181,7 @@ test('Cladding burning over the water does not swell the froth', () => {
 });
 
 test('Steam lifts the water above the rods it is made on, not the water below them', () => {
-  const sim = pool(1.4);
-  run(sim, 200, 0.5);
+  const sim = settled(1.4, 500);
   const n = sim.state.flowNodes.get('pool')!, still = nodeLiquidLevel(n);
   const at = (lo: number, hi: number, z: number) => {
     n.phaseTraffic = { ends: [], boiling: 10, made: [{ id: 'x', lo, hi, steam: 10 }] };

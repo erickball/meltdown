@@ -36,6 +36,7 @@ import { CameraShake } from './camera-shake';
 import { drawFuelPeak } from './fuel-temperature';
 import { exposedFuelPeak, poolReadout } from './pool-readout';
 import { drawRunoff, groundRunoff } from './runoff';
+import { brokenSlabs } from './slab-break';
 import { wireRuns, drawTwistedPair, TWIST_PITCH_M } from './wires';
 import { unpoweredParts, drawNoPowerBadge, NO_POWER_BADGE_RADIUS } from './power-badge';
 import { TerrainScene, TerrainView, buildTerrainScene, viewDatum, basinSurfaces, renderTerrain3D, pickGround, visibleSurfaceAt, waterBodyAt } from './terrain-3d';
@@ -2765,7 +2766,8 @@ export class PlantCanvas {
       } else {
         const isometricView: ViewState = { ...this.view, zoom: projectedZoom };
         ctx.scale(1, componentVerticalScale);
-        renderComponent(ctx, component, isometricView, isSelected, true, this.plantState.connections, isSimulating, this.plantState, worldToScreenFn);
+        renderComponent(ctx, component, isometricView, isSelected, true, this.plantState.connections, isSimulating, this.plantState, worldToScreenFn,
+          component.type === 'building' && isSimulating ? brokenSlabs(component, this.simState) : []);
         // Reset scale so the elevation label's text isn't squished
         ctx.scale(1, 1 / componentVerticalScale);
       }
@@ -2852,7 +2854,7 @@ export class PlantCanvas {
       const getPortScreenPos = (comp: PlantComponent, port: { position: Point }) => this.getPortScreenPosition(comp, port);
       const getConnScreenPos = (fromComp: PlantComponent, toComp: PlantComponent, conn: Connection) => this.getConnectionScreenEndpoints(fromComp, toComp, conn);
       renderFlowConnectionArrows(ctx, this.simState, this.plantState, this.view, getPortScreenPos, getConnScreenPos,
-        (conn, x, y, size) => this.flowArrowHits.push({ conn, x, y, size }), anchorFor);
+        (conn, x, y, size) => this.flowArrowHits.push({ conn, x, y, size }), anchorFor, id => this.slabAnchor(id));
     } else {
       // Debug: log once if simState is not set
       if (!this._simStateWarningLogged) {
@@ -4519,6 +4521,20 @@ export class PlantCanvas {
     } else {
       this.highlightedPort = null;
     }
+  }
+
+  /** The middle of the hole a failed floor slab left, in the 2.5D view: on the plane its building's rooms are drawn on. */
+  private slabAnchor(flowId: string): BreakAnchor | null {
+    for (const c of this.plantState.components.values()) {
+      if (c.type !== 'building') continue;
+      const s = brokenSlabs(c, this.simState).find(k => k.flowId === flowId);
+      if (!s) continue;
+      const back = c.shape === 'cylinder' ? 0 : s.half.y + buildingWallThicknessM(c);
+      const { pos, scale } = this.worldToScreenPerspective({ x: c.position.x, y: c.position.y + back }, (s.bottom + s.top) / 2);
+      // (The arrow goes one span along from the anchor)
+      return { x: pos.x, y: pos.y + 1, angle: -Math.PI / 2, span: 1, crack: { x0: pos.x, y0: pos.y, x1: pos.x, y1: pos.y }, scale, pxPerMeter: this.pxPerMeterAt(c) };
+    }
+    return null;
   }
 
   public setSimState(state: SimulationState): void {

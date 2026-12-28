@@ -112,6 +112,8 @@ import { BED_ATTR, FOAM_VOID, Immersion, WaterClock, immersion, installImmersion
 import { installSheeting } from './sheeting';
 import { BreakSpray } from './spray';
 import { PebbleSpillView } from './pebble-spill';
+import { SlabDebrisView } from './slab-debris';
+import type { PlacedSlab } from '../slab-break';
 import type { PebbleSpill3D } from './pebble-marks';
 import type { CylinderShape } from './pebble-levels';
 import { Flames } from './flames';
@@ -715,6 +717,23 @@ function plainBoxes(id: string, boxes: Array<{ center: Vec3; size: Vec3 }>): THR
   return g;
 }
 
+/** A `block` solid: flat faces, each with its own corners. */
+function blockGeometry(s: Extract<Solid3D, { kind: 'block' }>, id: string): THREE.BufferGeometry {
+  for (const p of [...s.lower, ...s.upper]) checkFinite(p, `block ${id} corner`);
+  const lo = s.lower.map(toThree), hi = s.upper.map(toThree);
+  const faces = [[lo[3], lo[2], lo[1], lo[0]], hi, ...[0, 1, 2, 3].map(i => [lo[i], lo[(i + 1) % 4], hi[(i + 1) % 4], hi[i]])];
+  // (A bent face is two triangles, each flat)
+  const g = new THREE.BufferGeometry().setFromPoints(faces.flatMap(([a, b, c, d]) => [a, b, c, a, c, d]));
+  g.computeVertexNormals();
+  return g;
+}
+
+/** The middle of some solids, in plan. */
+function solidsMiddle(p: SolidsPart): Vec3 {
+  const at = p.solids.flatMap(s => s.kind === 'block' ? s.lower : s.kind === 'box' || s.kind === 'ring' ? [s.center] : s.kind === 'plate' ? s.outline : [s.base]);
+  return { x: at.reduce((n, q) => n + q.x, 0) / at.length, y: at.reduce((n, q) => n + q.y, 0) / at.length, z: 0 };
+}
+
 /** Many plain solids as one mesh. */
 function solidsGeometry(p: SolidsPart): THREE.BufferGeometry {
   if (p.solids.length === 0) throw new Error(`View3D: part ${p.id} has no solids`);
@@ -754,6 +773,7 @@ function solidsGeometry(p: SolidsPart): THREE.BufferGeometry {
         g.translate(0, s.outline[0].z, 0);
         return [g];
       }
+      case 'block': return [blockGeometry(s, id)];
       case 'blades': {
         checkFinite(s.base, `blades ${id}`);
         const span = s.outerRadius - s.innerRadius;
@@ -1522,6 +1542,12 @@ export class View3D {
     installSunShade(mat, this.sunShade, 'plain');
     return mat;
   });
+  private readonly rubble = new SlabDebrisView(() => {
+    const look = MATERIAL_LOOKS.concrete;
+    const mat = new THREE.MeshStandardMaterial({ color: look.color, roughness: look.roughness, metalness: look.metalness, flatShading: true });
+    installSunShade(mat, this.sunShade, 'plain');
+    return mat;
+  });
   private readonly fires = new Map<string, Flames>();
   private readonly melts = new Map<string, MeltFall>();
   /** Water running over the ground, by the connection it comes out of. */
@@ -1534,6 +1560,12 @@ export class View3D {
   private readonly highlightLineMaterial = new THREE.LineBasicMaterial({ color: HIGHLIGHT_EDGE });
   private visible = true;
   private disposed = false;
+  /**
+   * Frees what the last model was drawn with, once the new one has been.
+   * three.js drops a shader with the last material using it, so freed any
+   * sooner, every shader is made again: seconds, in the middle of an accident.
+   */
+  private retired: Array<() => void> = [];
   private readonly scratch = new THREE.Color();
   private readonly scratchEmissive = new THREE.Color();
   /** Cutaway wedge width (degrees) and the uniforms every cut shell shares. */
@@ -1665,7 +1697,7 @@ export class View3D {
     });
     this.scene.environmentIntensity = SKY_INTENSITY;
     this.scene.fog = new THREE.Fog(SKY_HORIZON, 100, 1000);
-    this.scene.add(this.modelGroup, this.gauges.group, this.pebbles.group);
+    this.scene.add(this.modelGroup, this.gauges.group, this.pebbles.group, this.rubble.group);
 
     this.controlsIdleState = (this.controls as unknown as { state: number }).state;
 
@@ -1698,6 +1730,9 @@ export class View3D {
     };
     this.sunShade = { ...this.sunShade, rooms: roomsOf(model.parts) };
     this.pebbles.clear();   // their shade goes by the rooms
+    this.freeRetired();   // (a model that was never drawn)
+    this.retired.push(this.rubble.clear());
+    if (model.parts.some(p => p.building && p.solid)) this.rubble.prepare();
     this.reach = Math.max(GROUND_MIN_REACH, GROUND_REACH_RADII * this.framingSphere(model).radius);
     // What stands in a pool shares its water's height and colour
     const pools = new Map(model.parts.flatMap((p): Array<[string, Immersion]> => {
@@ -1726,9 +1761,9 @@ export class View3D {
     }
 
     this.clearHighlightLines();
-    this.scene.remove(this.modelGroup);
-    disposeObject(this.modelGroup);
-    this.signs?.dispose();
+    const old = this.modelGroup, oldSigns = this.signs;
+    this.scene.remove(old);
+    this.retired.push(() => { disposeObject(old); oldSigns?.dispose(); });
     this.signs = signs;
     this.gauges.clear();
     this.modelGroup = group;
@@ -1848,6 +1883,11 @@ export class View3D {
   /** Fuel pebbles falling out of the breaks and the heaps they lie in (pebble-marks.ts), once a frame. */
   setPebbleSpill(spill: PebbleSpill3D): void {
     this.pebbles.update(spill, this.waterClock.uWaterTime.value);
+  }
+
+  /** The pieces and dust of floor slabs that gave way (slab-break.ts), once a frame. */
+  setSlabDebris(debris: PlacedSlab[]): void {
+    if (this.rubble.update(debris, (c, p) => this.inWedge(new THREE.Vector2(c.x, -c.y), p.x, -p.y))) this.redrawShadows();
   }
 
   /** What is burning (fires.ts), once a frame. */
@@ -2031,6 +2071,12 @@ export class View3D {
     this.updateCutaway();
     this.gauges.face(this.camera);
     this.picture.render(this.scene, this.camera);
+    this.freeRetired();
+  }
+
+  private freeRetired(): void {
+    for (const free of this.retired) free();
+    this.retired = [];
   }
 
   /** Darken corners and the places parts stand on or close to each other (costs graphics time). */
@@ -2336,6 +2382,8 @@ export class View3D {
     this.controls.dispose();
     this.setBreaks([]);
     this.pebbles.clear();
+    this.freeRetired();
+    this.rubble.clear()();
     this.setFires([]);
     this.setMelts([]);
     this.setRunoff([]);
@@ -2493,6 +2541,8 @@ export class View3D {
         : { x: part.base.x + part.axis.x * part.length / 2, y: part.base.y + part.axis.y * part.length / 2, z: 0 };
     } else if (part.shape === 'box') {
       centre = part.center;
+    } else if (part.shape === 'solids' && part.cutawayWhole) {
+      centre = solidsMiddle(part);
     } else {
       throw new Error(`View3D: part ${part.id} is a ${part.shape} - only cylinders and boxes can be cut away`);
     }
@@ -2520,7 +2570,7 @@ export class View3D {
       });
       return rec.faceMaterial;
     };
-    if (part.solid && (part.cutawayCentre || (part.shape === 'cylinder' ? !isUp(part.axis) || cyl?.hollow || cyl?.open : part.wall !== undefined))) {
+    if (part.solid && (part.cutawayCentre || (part.shape === 'cylinder' ? !isUp(part.axis) || cyl?.hollow || cyl?.open : part.shape !== 'box' || part.wall !== undefined))) {
       throw new Error(`View3D: part ${part.id} is a cut solid, but not a closed upright cylinder or a plain box cut about its own centre`);
     }
     if (part.shape === 'cylinder' && (cyl?.hollow || part.solid) && cyl && isUp(part.axis) && !part.cutawayCentre) {

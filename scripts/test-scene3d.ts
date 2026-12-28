@@ -22,6 +22,7 @@ import { pebbleFlight, pebbleSpill3D } from '../src/render/scene3d/pebble-marks'
 import { applyScriptedBurst } from '../src/simulation/operators/burst-operator';
 import * as fs from 'fs';
 import * as path from 'path';
+import { distinctPresets } from './lib/presets';
 import { fileURLToPath } from 'url';
 import { deserializePlantDesign } from '../src/simulation/serialization';
 import { createSimulationFromPlant } from '../src/simulation';
@@ -185,6 +186,7 @@ function sizeProblems(part: Part3D): string | null {
           : s.kind === 'box' ? s.size.x > 0 && s.size.y > 0 && s.size.z > 0
           : s.kind === 'ring' ? s.tube > 0 && s.radius > s.tube && Math.abs(Math.hypot(s.axis.x, s.axis.y, s.axis.z) - 1) < 1e-9
           : s.kind === 'plate' ? s.thickness > 0 && s.outline.length >= 3 && planArea(s.outline) > 0 && s.outline.every(q => q.z === s.outline[0].z)
+          : s.kind === 'block' ? [...s.lower, ...s.upper].every(q => Number.isFinite(q.x + q.y + q.z)) && s.lower.every((q, k) => s.upper[k].z > q.z)
           : s.innerRadius > 0 && s.outerRadius > s.innerRadius && s.chord > 0 && s.thickness > 0 && s.count >= 1;
         if (!ok) return `solid ${i} ${JSON.stringify(s)}`;
       }
@@ -257,6 +259,7 @@ function extremePoints(part: Part3D): Vec3[] {
         if (s.kind === 'box') return extremePoints({ ...own, ...s, shape: 'box' });
         if (s.kind === 'ring') return extremePoints({ ...own, shape: 'cylinder', base: s.center, axis: s.axis, length: s.tube, radius: s.radius + s.tube });
         if (s.kind === 'plate') return s.outline.flatMap(q => [q, { ...q, z: q.z + s.thickness }]);
+        if (s.kind === 'block') return [...s.lower, ...s.upper];
         return extremePoints({ ...own, shape: 'cylinder', base: s.base, axis: s.axis, length: 1e-3, radius: s.outerRadius });
       });
   }
@@ -868,7 +871,7 @@ for (const shape of ['cylinder', 'rectangle'] as const) {
   (pwr.components.get(rods!.part.componentId!) as { actualFuelRodCount?: number }).actualFuelRodCount = 20000;
   check('changing the rod count changes the scene signature', sceneSignature(pwr) !== before);
 }
-for (const f of fs.readdirSync(path.join(HERE, '../src/presets')).filter(f => f.endsWith('.json'))) {
+for (const f of distinctPresets()) {
   if (['xe100.json', 'pwr.json', 'w4loop.json'].includes(f)) continue;
   checkPlant(f, `../src/presets/${f}`, false);
 }
@@ -1092,7 +1095,7 @@ for (const f of fs.readdirSync(path.join(HERE, '../src/presets')).filter(f => f.
   check('...and the grid view draws no run for it', !Array.from(grid.keys()).some(k => 'id' in k ? k.id === 'pipe-turbine-1-condenser-1' : [k.fromComponentId, k.toComponentId].includes('pipe-turbine-1-condenser-1')));
 
   // Every preset with a turbine stands it on a deck over its condenser, drains that to a pump in a pit, and houses its controllers
-  for (const f of fs.readdirSync(path.join(HERE, '../src/presets')).filter(f => f.endsWith('.json'))) {
+  for (const f of distinctPresets()) {
     const plant = loadPlant(`../src/presets/${f}`), all = [...plant.components.values()];
     if (!all.some(c => c.type === 'turbine-generator')) continue;
     const s = buildScene3D(plant), n = duct(s), box = boxOf(s);

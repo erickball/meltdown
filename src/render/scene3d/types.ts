@@ -96,6 +96,8 @@ interface PartBase {
    * casts its shadow in that room only (sunshade.ts).
    */
   building?: true;
+  /** With `building`, on what is left of a floor slab that has gone: the room below it, which now goes up through the slab's thickness. */
+  roomBelow?: string;
   /** On a cylinder with a fill: what shows in the gaps between its tubes is the inside of this part (its shell), level and all. */
   gapsShow?: string;
   /**
@@ -305,13 +307,17 @@ export interface SolidsPart extends PartBase {
  *  - blades: a ring of `count` flat blades standing out from `innerRadius` to
  *    `outerRadius` about the axis, `chord` wide, set at `stagger` radians to
  *    the axis; `base` is the ring's centre.
+ *  - block: a solid with six four-cornered faces that need not be square to
+ *    each other (a tongue of torn concrete): the corners of its lower face,
+ *    counter-clockwise seen from above, then those of its upper face over them.
  */
 export type Solid3D =
   | { kind: 'cylinder'; base: Vec3; axis: Vec3; length: number; radius: number; radiusEnd?: number; sides?: number }
   | { kind: 'ring'; center: Vec3; axis: Vec3; radius: number; tube: number; tubeEnd?: number }
   | { kind: 'box'; center: Vec3; size: Vec3 }
   | { kind: 'plate'; outline: Vec3[]; thickness: number }
-  | { kind: 'blades'; base: Vec3; axis: Vec3; innerRadius: number; outerRadius: number; chord: number; thickness: number; stagger: number; count: number };
+  | { kind: 'blades'; base: Vec3; axis: Vec3; innerRadius: number; outerRadius: number; chord: number; thickness: number; stagger: number; count: number }
+  | { kind: 'block'; lower: [Vec3, Vec3, Vec3, Vec3]; upper: [Vec3, Vec3, Vec3, Vec3] };
 
 export type Part3D = CylinderPart | BoxPart | TubePart | DuctPart | SurfacePart | SolidsPart;
 

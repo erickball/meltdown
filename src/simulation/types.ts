@@ -2147,6 +2147,10 @@ export interface SolverMetrics {
 
   // Error contributors - top sources of RK45 error
   topErrorContributors: ErrorContributor[];
+  // Set when the flow solve's own error, not the RK45 error above, was the
+  // larger of the two on the last accepted step: the node it was worst at, and
+  // how much of that node's contents its flows were wrong by.
+  flowSolveError?: { nodeId: string; relative: number };
 
   // Performance ratio
   realTimeRatio: number;            // sim_time / wall_time (< 1 means falling behind)
@@ -2407,6 +2411,10 @@ export interface BurstState {
     /** m2 - the opening it leaves when it goes. */
     area: number;
     failed?: boolean;
+    /** How it went: when (s), whether it was pushed TOWARD the neighbour
+     *  or in on this room, by the gas and its own weight together, and the
+     *  size of the pressure differential across it (Pa). Read only by the views, which draw it. */
+    failure?: { time: number; towardNeighbour: boolean; differential: number };
   }>;
   isCreepRupture?: boolean;          // True if the failure was creep-driven
   // True once the vessel lower head has melted through (corium attack).

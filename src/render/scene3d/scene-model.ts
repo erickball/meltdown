@@ -32,6 +32,7 @@ import { connectionDrawElevation, generatorSide, radiantRingOf, waterBodyOf } fr
 import type { TerrainSpec } from '../../terrain-types';
 import { terrainHeightAt, buildTerrainModel, cellCenter as terrainCellCenter } from '../../simulation/terrain';
 import { buildingRooms } from '../../simulation/building-rooms';
+import type { BrokenSlab } from '../slab-break';
 import {
   hxBundleCount, hxTubeNodeId, helicalTubeBank, hxTubeLengthFactor, COIL_R_IN, COIL_R_OUT,
 } from '../../simulation/hx-bundles';
@@ -98,6 +99,8 @@ interface Ctx {
   chutes: Array<PebbleBed3D['pipes'][number] & { coreId: string }>;
   /** Turbines whose exhaust duct goes on from the open end of the casing. */
   axialExhausts: ReadonlySet<string>;
+  /** Floor slabs that have given way. */
+  broken?: readonly BrokenSlab[];
 }
 
 function groundAt(ctx: Ctx, p: Point): number {
@@ -333,6 +336,9 @@ function baseZ(ctx: Ctx, c: PlantComponent): number {
  *  - `:slab1..n` between rooms and `:roof` on top, full width: concrete,
  *    whatever the rooms hold. A floor given no thickness divides the rooms
  *    but has no concrete to draw.
+ *  - a slab that has given way (slab-break.ts) is instead `:slab<n>-rim`, what
+ *    of it is built into the walls, and `:slab<n>-torn<k>` with `-bars<k>`,
+ *    the bent tongues left round the hole.
  *  - `:base`: under a cavity raised above grade, the concrete holding it up;
  *    under one sunk below grade, its basemat (buildScene3D opens the ground
  *    over it). At grade the ground itself is the floor.
@@ -341,7 +347,7 @@ function baseZ(ctx: Ctx, c: PlantComponent): number {
  * what stands in it, and plants often put equipment inside one's footprint
  * without declaring it contained.
  */
-function addBuilding(ctx: Ctx, b: BuildingComponent, G: number): void {
+function addBuilding(ctx: Ctx, b: BuildingComponent, G: number, broken: readonly BrokenSlab[]): void {
   const id = b.id;
   const { x, y } = b.position;
   const t = buildingWallThicknessM(b);
@@ -370,7 +376,9 @@ function addBuilding(ctx: Ctx, b: BuildingComponent, G: number): void {
         { ...o, openBase: true }), true);
     walls.joint = { below: t, above: t };
     walls.building = true;
-    if (room.slabAbove && room.slabAbove.thickness > 0) {
+    const torn = broken.find(s => s.buildingId === id && s.index === room.index);
+    if (torn) addTornSlab(ctx, b, G, torn, plan, t, partId);
+    else if (room.slabAbove && room.slabAbove.thickness > 0) {
       slab(`slab${room.index}`, room.top, room.slabAbove.thickness, true, { below: t, above: t });
     }
   }
@@ -379,6 +387,37 @@ function addBuilding(ctx: Ctx, b: BuildingComponent, G: number): void {
   if (floor > 0) slab('base', 0, floor, false);
   else if (floor < 0) slab('base', floor - t, t, false);
 }
+
+/** What is left in place of a slab that has given way. */
+function addTornSlab(ctx: Ctx, b: BuildingComponent, G: number, s: BrokenSlab, plan: ReturnType<typeof buildingEnvelope>, t: number, roomBelow: string): void {
+  const id = b.id, { x, y } = b.position, thick = s.top - s.bottom;
+  const o = { wall: t, cutaway: true };
+  const rim = add(ctx, plan.round
+    ? cyl(`${id}:slab${s.index}-rim`, id, 'concrete', { x, y, z: G + s.bottom }, UP, thick, plan.w / 2, { ...o, capBase: 'open', capEnd: 'open' })
+    : box(`${id}:slab${s.index}-rim`, id, 'concrete', { x, y, z: G + (s.bottom + s.top) / 2 }, { x: plan.w, y: plan.d, z: thick }, { ...o, openBase: true }), true);
+  rim.joint = { below: t, above: t };
+  rim.building = true;
+  rim.roomBelow = roomBelow;
+  // Each tongue stands in the cutaway or out of it as one piece
+  const cut = { cutaway: true as const, cutawayWhole: true as const, cutawayCentre: { x, y } };
+  const at = (p: Vec3, up = 0): Vec3 => ({ x: x + p.x, y: y + p.y, z: G + p.z + up });
+  s.tongues.forEach(({ edges: [a, c], bars }, k) => {
+    add(ctx, { id: `${id}:slab${s.index}-torn${k}`, componentId: id, material: 'concrete', shape: 'solids', ...cut,
+      solids: [0, 1].map((i): Solid3D => {
+        const ring = [a[i], c[i], c[i + 1], a[i + 1]];
+        return { kind: 'block', lower: ring.map(p => at(p)) as [Vec3, Vec3, Vec3, Vec3], upper: ring.map(p => at(p, thick)) as [Vec3, Vec3, Vec3, Vec3] };
+      }) }, false);
+    add(ctx, { id: `${id}:slab${s.index}-bars${k}`, componentId: id, material: 'steel', shape: 'solids', ...cut,
+      solids: bars.flatMap(line => line.slice(1).map((q, i): Solid3D => {
+        const p = line[i], length = Math.hypot(q.x - p.x, q.y - p.y, q.z - p.z);
+        return { kind: 'cylinder', base: at(p), axis: { x: (q.x - p.x) / length, y: (q.y - p.y) / length, z: (q.z - p.z) / length },
+          length, radius: TORN_BAR_RADIUS, sides: 6 };
+      })) }, false);
+  });
+}
+
+/** Reinforcing bars sticking out of a torn slab are drawn this thick (m): about twice a real one, to be seen. */
+const TORN_BAR_RADIUS = 0.04;
 
 /** A building's outside plan size: the clear cavity plus the wall each side. */
 function buildingEnvelope(b: BuildingComponent): { round: boolean; w: number; d: number } {
@@ -827,7 +866,7 @@ function addComponent(ctx: Ctx, c: PlantComponent): void {
     }
 
     case 'building':
-      addBuilding(ctx, c as BuildingComponent, G);
+      addBuilding(ctx, c as BuildingComponent, G, ctx.broken ?? []);
       return;
 
     case 'crossVessel': {
@@ -1670,10 +1709,10 @@ function addConnections(ctx: Ctx, ducted: ReadonlySet<PlantComponent | Connectio
 // Model
 // ---------------------------------------------------------------------------
 
-export function buildScene3D(plantState: PlantState): Scene3DModel {
+export function buildScene3D(plantState: PlantState, broken: readonly BrokenSlab[] = []): Scene3DModel {
   const components = Array.from(plantState.components.values()).filter(c => !isHydraulicOnly(c));
   const ctx: Ctx = {
-    plant: plantState, spec: plantState.terrain, parts: [], bodies: new Map(), usedIds: new Set(), beds: [], chutes: [], axialExhausts: new Set(),
+    plant: plantState, spec: plantState.terrain, parts: [], bodies: new Map(), usedIds: new Set(), beds: [], chutes: [], axialExhausts: new Set(), broken,
   };
   currentRuns = grid.planRuns(plantState);
   currentEnds = grid.planRunEnds();
@@ -1754,6 +1793,7 @@ function solidExtent(s: Solid3D): Exclude<Part3D, { shape: 'solids' }> {
         base: { x: s.center.x - s.axis.x * r, y: s.center.y - s.axis.y * r, z: s.center.z - s.axis.z * r } };
     }
     case 'plate': return { ...plain, shape: 'surface', outline: [...s.outline, ...s.outline.map(q => ({ ...q, z: q.z + s.thickness }))] };
+    case 'block': return { ...plain, shape: 'surface', outline: [...s.lower, ...s.upper] };
     case 'blades': {
       const h = s.chord / 2;
       return { ...plain, shape: 'cylinder', axis: s.axis, length: s.chord, radius: s.outerRadius,
