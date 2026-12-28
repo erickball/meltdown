@@ -2116,7 +2116,17 @@ export class PressureSolver {
     // - and then the breaker seated, leaving the capped line draining a body
     // that nothing fed: a -5.5 bar correction and a rejected step, every
     // step above ~100 ms.)
-    if (anySeated || anyCapped) dP = solveNetwork();
+    //
+    // Nor do the resistances and donors of the solve before it hold: that one
+    // ran every check valve open, and a hot deaerator blowing back into an
+    // evacuated turbine raised its stages by thousands of Pa. Left at those
+    // tangents, the re-solve still carried enough of it to cap the lines
+    // between the stages as choked, with a few Pa across them.
+    if (anySeated || anyCapped) {
+      dP = solveNetwork();
+      settleResistance();
+      repickDonors();
+    }
 
     // Post-solve choked-flow capping. The sonic bound uses the same discharge
     // coefficients and 0.95 near-sonic margin as the explicit operator.

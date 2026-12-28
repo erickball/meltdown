@@ -4,7 +4,8 @@
  * pipe, the resistance a line is solved with, and the gain a feedwater loop is
  * scheduled on. Together these held the PWR and BWR to ~90 ms steps. And how a
  * choked opening drains the small node behind it, which held the Xe-100 with its
- * defuelling chute broken to ~40 ms.
+ * defuelling chute broken to ~40 ms; and what the choke test makes of a turbine
+ * shut in behind its check valves.
  *
  *   npx tsx scripts/test-draws-follow-step.ts   (also part of `npm test`)
  */
@@ -182,6 +183,26 @@ await test('Xe-100, chute broken: a small node behind a choked hole empties smoo
   assert(!solver.rejectionStats.has('stage-failure'), `${solver.rejectionStats.get('stage-failure')} steps could not be taken at all`);
   assert(turns < 0.25 * steps, `the chute's pressure turned round ${turns} times in ${steps} steps`);
   assert(worst < 2e-4, `the solve mispredicts the vessel or core by ${worst} of its pressure in a step`);
+
+  // The turbine is shut in by now and its stages stand at condenser vacuum,
+  // behind check valves on lines from a hot deaerator and heaters. Nothing is
+  // left to choke the lines between them.
+  until(80);
+  let choked = 0;
+  solver.onSubstepComplete = s => {
+    for (const c of s.flowConnections) {
+      if (!c.isChoked || !c.fromNodeId.startsWith('turbine-1')) continue;
+      const ratio = (at: typeof s): number => {
+        const a = at.flowNodes.get(c.fromNodeId)!.fluid.pressure, b = at.flowNodes.get(c.toNodeId)!.fluid.pressure;
+        return Math.min(a, b) / Math.max(a, b);
+      };
+      if (Math.min(ratio(last), ratio(s)) > 0.7) choked++;
+    }
+    last = s;
+  };
+  last = sim.state;
+  until(95);
+  assert(choked === 0, `a line inside the shut-in turbine was called choked ${choked} times with next to no pressure across it`);
 });
 
 report('Draws that follow the step');
