@@ -337,7 +337,7 @@ const components: Array<[string, Record<string, unknown>]> = [
     id: 'pool', type: 'pool', label: 'Spent Fuel Pool',
     position: { x: POOL_X, y: POOL_Y }, rotation: 0,
     elevation: POOL_ELEVATION,       // built into the bank: rim level with the bench, south face bare
-    side: POOL_SIDE, depth: POOL_DEPTH, wallThickness: 0.6,
+    side: POOL_SIDE, depth: POOL_DEPTH, wallThickness: 0.6, coverThickness: 0.3,
     fillLevel: 0.8,                  // 8.4 m of water in a 10.5 m basin
     // A whole core, taken out in a hurry a couple of days after shutdown.
     // What the level turns on is how fast the water left below the crack

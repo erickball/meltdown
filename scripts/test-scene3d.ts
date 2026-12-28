@@ -579,7 +579,13 @@ checkPlant('Spent-fuel pool level, piped (terrain, sunken pool, sea tank)', '../
   // The pool's water is seen through, and what stands in it knows it
   check('the pool water is see-through', water?.opacity !== undefined && water.opacity < 0.5);
   const inPool = model.parts.filter(p => p.componentId === 'pool' && p !== water);
-  check(`everything in the pool is under its water (${inPool.length})`, inPool.length >= 4 && inPool.every(p => p.under === 'pool:water'));
+  const slab = inPool.find(p => p.id === 'pool:cover'), pit = inPool.find(p => p.id === 'pool:walls');
+  check(`everything in the pool is under its water (${inPool.length})`, inPool.length >= 4 && inPool.every(p => p === slab || p.under === 'pool:water'));
+  check('its cover lies on its walls and opens with the cutaway', slab?.shape === 'box' && pit?.shape === 'box' && !!slab.cutaway && !!slab.solid
+    && Math.abs(slab.center.z - slab.size.z / 2 - (pit.center.z + pit.size.z / 2)) < 1e-9 && slab.size.z === 0.3);
+  const coats = inPool.filter(p => p.shape === 'box' && p.skin);
+  check('the wall over the fuel and the underside of the cover show how hot they are', coats.length === 2
+    && coats.every(p => p.color?.kind === 'solidNode' && sim.thermalNodes.has(p.color.nodeId)), coats.map(p => p.id).join(', '));
   const lengths = model.parts.filter(p => p.id.startsWith('pool:fuel:'));
   const fuel = lengths[lengths.length - 1];
   const stored = plant.components.get('pool') as PlantComponent & { assemblyCount: number; rackHeight: number; rackBottomElevation: number };
@@ -1162,7 +1168,11 @@ for (const f of fs.readdirSync(path.join(HERE, '../src/presets')).filter(f => f.
     `${lo.z.toFixed(2)}..${hi.z.toFixed(2)}, ${at.z.toFixed(2)}`);
   const burning = new Map(clad.map((c, k): [string, number] => [c.id, k * 1e6])), fires = fires3D(plant, burning, places);
   check('cladding that burns is on fire, as hard as all its sections together', fires.length === 1 && fires[0].id === pool.id
-    && fires[0].intensity === fireIntensity(28e6) && fires[0].lid === null && fires[0].max.z === hi.z);
+    && fires[0].intensity === fireIntensity(28e6) && fires[0].max.z === hi.z);
+  const pit = buildScene3D(plant).parts.find(p => p.id === 'pool:walls')!;
+  check('its flames stop at the pool\'s cover', pit.shape === 'box' && Math.abs(fires[0].lid! - (pit.center.z + pit.size.z / 2)) < 1e-6, `${fires[0].lid}`);
+  pool.coverThickness = 0;
+  check('and rise into the open where it has none', fires3D(plant, burning, new ReadoutPlaces(plant, buildScene3D(plant)))[0].lid === null);
   const size = (W: number) => { const i = fireIntensity(W); return flameHeight(i) * tongueGrown(0, 40, i); };
   const sizes = Array.from({ length: 400 }, (_, k) => size(1e5 * 10 ** (k / 160)));
   check('a fire grows from nothing, with no jump', sizes[0] === 0 && sizes[399] > 3

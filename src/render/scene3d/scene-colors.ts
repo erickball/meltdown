@@ -21,7 +21,7 @@
 import type { BuildingComponent, Fluid, HeatExchangerComponent, PhaseLayers, PlantComponent, PlantState, PoolComponent, ReactorVesselComponent } from '../../types';
 import type { SimulationState, FlowConnection, FlowNode } from '../../simulation';
 import { getFluidColor, getFuelColor, getFuelSurfaceColor, getNcgVisualization, getTwoPhaseColors, rgbToString, COLORS, RGB } from '../colors';
-import { hotRunBody, incandescentIntensity, parseColor } from '../incandescence';
+import { hotColor, hotRunBody, incandescentIntensity, parseColor } from '../incandescence';
 import { poolRackColor, getLiquidFraction, calculateNcgFraction, STEAM_COLOR, STEAM_VISIBILITY_THRESHOLD } from '../components';
 import { nodePhaseLayers } from '../../simulation/operators/control-system';
 import { PipeContentsTracker, lineFluid } from '../display-flow';
@@ -267,6 +267,9 @@ function addMix(color: PartColor, mix: ReturnType<typeof fluidMixture>, tint: (c
   for (const k of ['r', 'g', 'b'] as const) color[k] = color.mix.reduce((t, m) => t + m[k] * m.fraction, 0);
 }
 
+/** Concrete that a part shows the temperature of, when it is cold. */
+const BARE_CONCRETE = '#8f8d86';
+
 function toPartColor(css: string, glow: number): PartColor {
   const c = parseColor(css);
   return { r: c.r / 255, g: c.g / 255, b: c.b / 255, glow };
@@ -386,6 +389,13 @@ export function partColors(model: Scene3DModel, plantState: PlantState, simState
       const color = toPartColor(getFluidColor(fluid), 0);
       addMix(color, fluidMixture(fluid, false));
       out.set(part.id, color);
+      continue;
+    }
+
+    if (src.kind === 'solidNode') {
+      const K = simState?.thermalNodes.get(src.nodeId)?.temperature;
+      const c = hotColor(BARE_CONCRETE, K);
+      out.set(part.id, toPartColor(c, K === undefined ? 0 : incandescentIntensity(K)));
       continue;
     }
 

@@ -1151,6 +1151,34 @@ function renderPool(
     ctx.stroke();
   }
 
+  // The walls over the fuel glow at their inside face, and light the room
+  const overFuel = Math.max(0, rackY - innerY);
+  const faceGlow = (K: number | undefined, x0: number, y0: number, x1: number, y1: number): void => {
+    if (K === undefined || !(incandescentIntensity(K) > 0.005)) return;
+    const c = incandescentColor({ r: 0, g: 0, b: 0 }, K), g = ctx.createLinearGradient(x0, y0, x1, y1);
+    g.addColorStop(0, `rgba(${c.r}, ${c.g}, ${c.b}, 0.95)`);
+    g.addColorStop(0.35, `rgba(${c.r}, ${c.g}, ${c.b}, ${(0.3 * incandescentIntensity(K)).toFixed(3)})`);
+    g.addColorStop(1, `rgba(${c.r}, ${c.g}, ${c.b}, 0)`);
+    ctx.fillStyle = g;
+    ctx.fillRect(Math.min(x0, x1), y0 === y1 ? innerY : Math.min(y0, y1), x0 === x1 ? innerW : Math.abs(x1 - x0), y0 === y1 ? overFuel : Math.abs(y1 - y0));
+  };
+  const deep = 0.12 * innerW;
+  if (isSimulating) {
+    faceGlow(pool.wallFaceK, innerX, innerY, innerX + deep, innerY);
+    faceGlow(pool.wallFaceK, innerX + innerW, innerY, innerX + innerW - deep, innerY);
+    faceGlow(pool.coverFaceK, innerX, innerY, innerX, innerY + deep);
+  }
+
+  // The cover, a slab across the rim
+  const coverPx = (pool.coverThickness ?? 0) * view.zoom;
+  if (coverPx > 0) {
+    ctx.fillStyle = '#97968f';
+    ctx.fillRect(-w / 2, -h / 2 - coverPx, w, coverPx);
+    ctx.strokeStyle = '#5c5c58';
+    ctx.lineWidth = 1;
+    ctx.strokeRect(-w / 2, -h / 2 - coverPx, w, coverPx);
+  }
+
   // Liner + rim
   ctx.strokeStyle = '#c9d2d6';
   ctx.lineWidth = Math.max(1, wallPx * 0.15);

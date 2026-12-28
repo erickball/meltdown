@@ -33,6 +33,8 @@ import {
 } from './operators/neutronics';
 import { CONCRETE_DENSITY } from './operators/mcci';
 import { RACK_SECTIONS, rackCladId, rackPelletsId } from './rack-sections';
+import { addPoolStructure } from './pool-structure';
+import { OXIDIZED_CLAD_EMISSIVITY } from './operators/rod-axial-heat';
 import {
   coreGrid, coreCells, ringMidRadiusFraction, type CoreGrid,
 } from './core-grid';
@@ -68,7 +70,7 @@ import { tubeSinglePhaseFilm } from './operators/otsg-operator';
 import { waterThermalConductivity } from './steam-transport';
 import * as Water from './water-properties';
 import { separatorFlowArea, separatorOpening, separatorPortKind, separatorVolume } from '../separator-geometry';
-import { PlantState, PlantComponent, Connection, AmbientSettings, ReactorVesselComponent, CoreBarrelComponent, RadiantSurface,
+import { PlantState, PoolComponent, PlantComponent, Connection, AmbientSettings, ReactorVesselComponent, CoreBarrelComponent, RadiantSurface,
   PumpComponent, ValveComponent, pumpMotorElevation, pumpVisualHeight, valveVisualHeight } from '../types';
 import { describeControllerSignal } from './operators/control-system';
 import { reactorVolumes, barrelHeightFromGaps } from '../reactor-geometry';
@@ -1522,7 +1524,7 @@ export function createSimulationFromPlant(plantStateIn: PlantState): SimulationS
               area: geo.freeFlowArea,
               hydraulicDiameter: geo.flowHydraulicDiameter,
               rodArea: geo.rodOuterArea * share,
-              emissivity: 0.8,   // oxidized cladding, as in film boiling
+              emissivity: OXIDIZED_CLAD_EMISSIVITY,
               flowNodeId: id,
               bottom: geo.bottomElevation + (k - 0.5) * length,
             },
@@ -2222,6 +2224,10 @@ export function createSimulationFromPlant(plantStateIn: PlantState): SimulationS
   // reason for the ordering: both walls have to exist before they can see
   // each other.
   createRadiantSurfaceConnections(plantState, state);
+
+  // The concrete round the space over a pool's racks (needs the pool's own node
+  // and those of the building it may stand in)
+  createPoolStructures(plantState, state);
 
   // MCCI pass: ex-vessel debris bed + basemat for cores whose vessel stands
   // inside a building. Runs after ALL flow nodes exist (the containment may
@@ -5970,6 +5976,26 @@ function createReflectorThermalNodes(plantState: PlantState, state: SimulationSt
       `${NBG_18.name} graphite, ${refGeo.thickness.toFixed(2)} m thick, ` +
       `radiating ${exchangeArea.toFixed(1)} m2 (effective) to ${wallId}`
     );
+  }
+}
+
+function createPoolStructures(plantState: PlantState, state: SimulationState): void {
+  for (const [id, component] of plantState.components) {
+    if (component.type !== 'pool' || !state.flowNodes.has(id)) continue;
+    const pool = component as PoolComponent, geo = poolRackGeometry(component);
+    const top = rackCladId(id, RACK_SECTIONS - 1);
+    const holder = component.containedBy ? plantState.components.get(component.containedBy) : undefined;
+    const room = holder ? containerNodeIdFor(component, holder, state) : undefined;
+    addPoolStructure(state, {
+      poolId: id, label: component.label || 'Pool',
+      side: pool.side ?? 12, depth: pool.depth ?? 12,
+      wallThickness: pool.wallThickness ?? 1.2, coverThickness: pool.coverThickness ?? 0,
+      rackTop: geo.bottomElevation + geo.activeHeight,
+      rackNodeId: top, reach: geo.activeHeight / RACK_SECTIONS / 2,
+      channelArea: geo.freeFlowArea, hydraulicDiameter: geo.flowHydraulicDiameter,
+      rodArea: geo.rodOuterArea / RACK_SECTIONS, rodEmissivity: OXIDIZED_CLAD_EMISSIVITY,
+      outsideNodeId: room && state.flowNodes.has(room) ? room : ENVIRONMENT_NODE_ID,
+    });
   }
 }
 

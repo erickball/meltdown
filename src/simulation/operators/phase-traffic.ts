@@ -7,6 +7,7 @@ import type { FlowNode, PhaseTraffic, SimulationState } from '../types';
 import type { FlowNodeRates } from '../rk45-solver';
 import { drawAtEnd, zoneWaterShare } from './connection-hydraulics';
 import { rodHeat } from './rising-gas';
+import { heatFromAbove, makeConvectionNodeProps } from './rate-operators';
 import { driftScales, driftSpeed, profileSeparation, nodeVoidProfile } from './phase-profile';
 import { nodeGasVolume } from '../mixture-properties';
 import { ALL_GAS_SPECIES, R_GAS, averageMolecularWeight, mixtureCv, totalMoles } from '../gas-properties';
@@ -175,6 +176,7 @@ export function updatePhaseTraffic(state: SimulationState, rates: NodeRates | un
 
   updateSwirl(state, dt);
   const rods = rodHeat(state);
+  const above = state.convectionConnections.some(c => c.enclosure) ? heatFromAbove(state, makeConvectionNodeProps(state)) : undefined;
 
   for (const [id, node] of state.flowNodes) {
     if (node.fluid.phase !== 'two-phase') { node.phaseTraffic = undefined; node.separation = undefined; continue; }
@@ -183,10 +185,11 @@ export function updatePhaseTraffic(state: SimulationState, rates: NodeRates | un
     const n = now.get(id) ?? { ends: [], through: 0, steam: 0 };
     const r = rates?.get(id);
     // One temperature for the node means the heat its steam takes up over the
-    // water boils water too: from rods standing out of it, from a fire. That
+    // water boils water too: from rods standing out of it, from a fire, from
+    // hot walls (cold ones, condensing it, take away as much). That
     // steam comes off the surface: it raises no bubbles below it, and is left
     // out here, with what reactions in the gas make or use up themselves.
-    const overWater = (rods.get(id)?.dry ?? 0) + (r?.dGasHeat ?? 0);
+    const overWater = (rods.get(id)?.dry ?? 0) + (r?.dGasHeat ?? 0) + (above?.get(id) ?? 0);
     let boiling = 0;
     // Steam lifts the water above the place where it is made, not below it
     const perKg = evaporationHeat(node.fluid.temperature);

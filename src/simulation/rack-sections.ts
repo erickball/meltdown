@@ -13,6 +13,11 @@ export const RACK_SECTIONS = 8;
 export const rackPelletsId = (poolId: string, k: number): string => `${poolId}-pellets-${k + 1}`;
 export const rackCladId = (poolId: string, k: number): string => `${poolId}-clad-${k + 1}`;
 
+/** The inside faces of the pool's walls over the fuel and of its cover (pool-structure.ts).
+ *  Not `<id>-wall`: that is the metal holding a component's pressure, and burst-operator.ts lets it tear when it is hot. */
+export const poolWallId = (poolId: string): string => `${poolId}-upper-walls`;
+export const poolCoverId = (poolId: string): string => `${poolId}-cover`;
+
 export interface RackSections { pellets: ThermalNode[]; clad: ThermalNode[] }
 
 /** The rack's sections, bottom first; null where the plant has no such rack.

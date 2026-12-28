@@ -3,7 +3,7 @@
  * the oxidation operator says (../fire-fx.ts, which draws the other views').
  * Pure - no three.js; flames.ts draws them.
  */
-import type { PlantState } from '../../types';
+import type { PlantComponent, PlantState } from '../../types';
 import { claddingPower, fireIntensity } from '../fire-fx';
 import type { ReadoutPlaces } from './readouts';
 import type { Vec3 } from './types';
@@ -15,8 +15,14 @@ export interface Fire3D {
   max: Vec3;
   /** 0-1. */
   intensity: number;
-  /** Flames stop short of this height: the top of the vessel the fuel is in. None over a pool, whose smoke goes up into the open. */
+  /** Flames stop short of this height: the top of the vessel the fuel is in. None over a pool with no cover, whose smoke goes up into the open. */
   lid: number | null;
+}
+
+function lidOver(c: PlantComponent, top: number): number | null {
+  if (c.type !== 'pool') return top;
+  const cover = c.coverThickness ?? 0;
+  return cover > 0 ? top - cover : null;
 }
 
 export function fires3D(plant: PlantState, powerByNode: ReadonlyMap<string, number>, places: ReadoutPlaces): Fire3D[] {
@@ -24,7 +30,7 @@ export function fires3D(plant: PlantState, powerByNode: ReadonlyMap<string, numb
   for (const c of plant.components.values()) {
     const power = claddingPower(c.id, powerByNode), intensity = power === undefined ? 0 : fireIntensity(power);
     const fuel = intensity > 0 ? places.fuelExtent(c.id) : null;
-    if (fuel) out.push({ id: c.id, min: fuel.min, max: fuel.max, intensity, lid: c.type === 'pool' ? null : places.extents.get(c.id)!.max.z });
+    if (fuel) out.push({ id: c.id, min: fuel.min, max: fuel.max, intensity, lid: lidOver(c, places.extents.get(c.id)!.max.z) });
   }
   return out;
 }

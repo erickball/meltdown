@@ -1859,6 +1859,7 @@ export class ConstructionManager {
           side,
           depth,
           wallThickness: props.wallThickness ?? 1.5,
+          coverThickness: props.coverThickness ?? 0,
           fillLevel: poolFill,
           fuelPower: (props.fuelPower ?? 5) * 1e6,   // MW -> W
           assemblyCount: props.assemblyCount ?? 800,
@@ -4208,7 +4209,7 @@ export class ConstructionManager {
     // has no pressure field of its own - it is open to the air, so its steam
     // pressure follows the water temperature.
     if (component.type === 'pool') {
-      for (const field of ['side', 'depth', 'wallThickness', 'assemblyCount',
+      for (const field of ['side', 'depth', 'wallThickness', 'coverThickness', 'assemblyCount',
                            'rodsPerAssembly', 'rackHeight', 'rackBottomElevation',
                            'fuelAgeDays'] as const) {
         if (properties[field] !== undefined) component[field] = properties[field];

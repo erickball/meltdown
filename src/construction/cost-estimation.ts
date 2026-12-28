@@ -1108,6 +1108,7 @@ export function estimateSpentFuelPoolCost(props: {
   side: number;             // m
   depth: number;            // m
   wallThickness: number;    // m
+  coverThickness?: number;  // m
   assemblyCount: number;
   nqa1: boolean;
 }): CostEstimate {
@@ -1115,7 +1116,7 @@ export function estimateSpentFuelPoolCost(props: {
   // 6 mm stainless liner, seam-welded over a leak-chase channel system
   const linerMass = surfaceArea * 0.006 * 7850; // kg
   const steelCost = linerMass * 22;             // $/kg installed
-  const concreteVolume = surfaceArea * props.wallThickness;
+  const concreteVolume = surfaceArea * props.wallThickness + props.side * props.side * (props.coverThickness ?? 0);
   const concreteCost = concreteVolume * 1.308 * 800; // $/yd3, heavily reinforced
   const excavationCost = props.side * props.side * props.depth * 250; // $/m3 of hole
   // High-density borated-steel storage cells, one per assembly
@@ -1318,6 +1319,7 @@ export function estimateComponentCost(
         side: props.side || 12,
         depth: props.depth || 12,
         wallThickness: props.wallThickness || 1.5,
+        coverThickness: props.coverThickness ?? 0,
         assemblyCount: props.assemblyCount || 800,
         nqa1,
       });

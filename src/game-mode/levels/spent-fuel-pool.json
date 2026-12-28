@@ -15,6 +15,7 @@
     "side": 5,
     "depth": 10.5,
     "wallThickness": 0.6,
+    "coverThickness": 0.3,
     "fillLevel": 0.8,
     "fuelPower": 12000000,
     "fuelAgeDays": 3,

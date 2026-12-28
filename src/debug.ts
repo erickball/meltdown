@@ -1664,6 +1664,17 @@ export function updateComponentDetail(
         `title="Inside the hottest UO2 pellets, across the same rod conductance a reactor ` +
         `core uses. It runs a little above the cladding because the heat is made ` +
         `here.">Pellets:</span><span class="detail-value">${K(r.pelletK)}</span></div>`;
+      if (pool.wallFaceK !== undefined) {
+        html += `<div class="detail-row"><span class="detail-label" ` +
+          `title="Inside face of the concrete walls over the fuel. Fuel standing out of the ` +
+          `water radiates at them; they soak the heat up and radiate it back.">` +
+          `Walls over the fuel:</span><span class="detail-value">${K(pool.wallFaceK)}</span></div>`;
+      }
+      if (pool.coverFaceK !== undefined) {
+        html += `<div class="detail-row"><span class="detail-label" ` +
+          `title="Underside of the concrete slab over the pool.">` +
+          `Cover (underside):</span><span class="detail-value">${K(pool.coverFaceK)}</span></div>`;
+      }
       html += `<div class="detail-row"><span class="detail-label" ` +
         `title="Decay heat of the stored assemblies. Constant in this model - the ` +
         `pool does not know how to shut itself off.">Decay power:</span>` +

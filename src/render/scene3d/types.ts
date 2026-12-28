@@ -50,7 +50,9 @@ export type ColorSource3D =
   | { kind: 'flowNode'; nodeId: string; tubes?: { bundle: number; end?: 'inlet' | 'outlet' } }
   | { kind: 'connection'; connectionId: string }  // coloured as the fluid flowing in that flow connection
   /** Coloured by fuel temperature; `at` is how far up the fuel (0-1), where it is not all at one */
-  | { kind: 'fuel'; componentId: string; at?: number };
+  | { kind: 'fuel'; componentId: string; at?: number }
+  /** Its own material, glowing at the temperature of that thermal node */
+  | { kind: 'solidNode'; nodeId: string };
 
 interface PartBase {
   /** Unique within the scene; stable while the plant is unchanged (the renderer keys meshes and colours by it). */
@@ -208,6 +210,12 @@ export interface BoxPart extends PartBase {
    * top (a pool). Omitted = solid.
    */
   wall?: number;
+  /**
+   * A coat on concrete that is another part, in a colour of its own: only
+   * what faces the inside is drawn - the inner sides with `wall`, or with
+   * `solid` the underside - so the cutaway shows no thickness of it.
+   */
+  skin?: true;
   /** With `wall`: the four walls only, no floor (a building's room, whose floor and ceiling are parts of their own). */
   openBase?: true;
   /**

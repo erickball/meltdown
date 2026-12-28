@@ -81,6 +81,7 @@ import { meanVoid, nodeVoidProfile } from './phase-profile';
 import { risingGasFor, risingGasHeat, type RisingGas } from './rising-gas';
 import { nodeAtNozzle } from './nozzle-fluid';
 import { rodAxialConductance } from './rod-axial-heat';
+import { enclosureConductance, enclosureHeat } from './pool-enclosure';
 
 // Shared per-connection hydraulics now live in connection-hydraulics.ts (one
 // model consumed by both this file's explicit momentum operator and the
@@ -363,6 +364,14 @@ export function conductionConductance(
   }
 
   if (conn.rodAxial) conductance += rodAxialConductance(state, conn, node1, node2);
+
+  if (conn.layers) {
+    const { material, area, from, to } = conn.layers;
+    conductance += area / (from / 2 / solidThermalConductivity(material, node1.temperature)
+      + to / 2 / solidThermalConductivity(material, node2.temperature));
+  }
+
+  if (conn.enclosure) conductance += enclosureConductance(state, conn.enclosure, node1.temperature, node2.temperature);
 
   if (conn.graphiteConduction) {
     const path = conn.graphiteConduction;
@@ -832,12 +841,34 @@ export function convectionPairHeat(
   const h_vapor = vaporArea > 0
     ? vaporWallHeatTransfer(flowNode, state, D_flow, thermalNode.temperature, conn, cache).total
     : 0;
+  // (over a rack; it does not go by way of the film)
+  const radiated = conn.enclosure
+    ? enclosureHeat(state, conn.enclosure, thermalNode.temperature, flowNode.fluid.temperature) : 0;
   // A layer between film and metal (insulation) adds in series per unit
   // area: U = 1/(1/h + R).
   const R = conn.seriesResistance ?? 0;
   const U_liquid = R > 0 ? h_liquid / (1 + h_liquid * R) : h_liquid;
   const U_vapor = R > 0 ? h_vapor / (1 + h_vapor * R) : h_vapor;
-  return U_liquid * liquidArea * dT + U_vapor * vaporArea * dT;
+  return U_liquid * liquidArea * dT + U_vapor * vaporArea * dT + radiated;
+}
+
+/**
+ * What the walls and cover over a rack give a pool's gas and the surface of its
+ * water (W): heat that goes in from above and raises no bubbles. Negative where
+ * steam is condensing on them.
+ */
+export function heatFromAbove(state: SimulationState, cache: ConvectionNodeProps): Map<string, number> {
+  const heat = new Map<string, number>();
+  for (const conn of state.convectionConnections) {
+    if (!conn.enclosure || conn.flowNodeId !== conn.enclosure.poolId) continue;
+    const node = state.flowNodes.get(conn.flowNodeId)!, wall = state.thermalNodes.get(conn.thermalNodeId)!;
+    const { vaporArea } = effectiveSurfaceAreas(conn, node);
+    const film = vaporArea > 0
+      ? vaporArea * vaporWallHeatTransfer(node, state, conn.characteristicDiameter!, wall.temperature, conn, cache).total
+        * (wall.temperature - node.fluid.temperature) : 0;
+    heat.set(node.id, (heat.get(node.id) ?? 0) + film + enclosureHeat(state, conn.enclosure, wall.temperature, node.fluid.temperature));
+  }
+  return heat;
 }
 
 /**

@@ -43,13 +43,26 @@ together by `createFlowNodeFromComponent` / the pool block in
   below the foot of the rack it is a draught of the pool's own gas, driven by
   the column's buoyancy and limited by the gap under the rack.
 
+- **The concrete round the space over the fuel** (`pool-structure.ts`): the
+  walls from the top of the fuel to the rim, and the cover if there is one, each
+  in layers that are thin at the face. The top section of the rack radiates to
+  them (`operators/pool-enclosure.ts`): water or rack below, walls, and cover are
+  three grey surfaces, and the space between them grows as the level falls. At
+  2600 K, level 1's rack gives off 10 MW this way, 9 to the walls and 1.5 to the
+  cover. With no cover the heat that goes up is lost to the sky, or to the
+  building the pool stands in. Steam condenses on the walls while they are colder
+  than it. That is heat lost by the gas, not by bubbles, so it does not count
+  against the boiling. The ground behind the walls takes no heat; the cover gives
+  its own to the air over it.
+
 Rack geometry comes from the assembly count and the rod design
 (`poolRackGeometry`), so the wetted surface, the metal mass and the passage
 the water rises through all follow from what the user built.
 
-## Sunken, and open to the sky
+## Sunken, and open to the atmosphere
 
-Neither is a special case.
+Neither is a special case. A cover does not close the pool: the steam's way out
+is the vent, whatever the cover is.
 
 - `elevation` means "base above the LOCAL GROUND" everywhere in this model
   (`absoluteBase` in factory.ts). A pool of depth *D* placed at grade is
@@ -111,7 +124,8 @@ The crack's valve component is placed at the crack's own depth
 |---|---|---|
 | Elevation (Floor) | `elevation` | above local ground; `-depth` puts the rim at grade |
 | Side Length / Depth | `side`, `depth` | square in plan |
-| Wall Thickness | `wallThickness` | drawn concrete; the pool is not a pressure vessel |
+| Wall Thickness | `wallThickness` | the pool is not a pressure vessel; above the fuel the concrete takes up heat |
+| Cover Thickness | `coverThickness` | a concrete slab at the rim; 0 = open to the sky. Level 1 has 0.3 m |
 | Decay Heat | `fuelPower` (W) | **constant** — no decay curve |
 | Stored Assemblies, Rods per Assembly, Rod Diameter, Cladding Thickness | as named | rod design → surface, metal mass, flow passage |
 | Active Fuel Height, Rack Bottom | `rackHeight`, `rackBottomElevation` | the band uncovery acts over |
@@ -127,16 +141,15 @@ for any node.
 
 Measured 2026-12-28 on level 1 with nobody at it.
 
-- **~15,000 s, the top section's cladding burns** and goes from 1650 K to
-  melting (~2880 K) in about 150 s. The froth stays where the heat in the water
-  holds it, and the pool reaches 1.04 bar. (Until 2026-12-28 the fire lifted the
-  froth onto the hot sections, and part of the rack was quenched at 1.25 bar.)
-- **From ~15,000 s the top section melts** and falls through about a metre of
-  water; the next one down follows at ~17,000 s. The pool stays under 1.05 bar
-  and at most ~38 kg/s of steam leaves. The melt does make steam at the bottom,
-  but the froth that lifts thins on its way up the rack instead of quenching
-  all of it.
-- **~17,800 s, the pool is dry.**
+- **~15,800 s, the top section's cladding burns**, goes from 1500 K to melting
+  (~2880 K) within a few minutes, and drips. The walls and the cover it shines on
+  pass 1100 C and glow. The froth stays where the heat in the water holds it, and
+  the pool peaks at 1.07 bar.
+- **The next two sections down follow** by 16,500 s, falling through what water
+  is left. The froth that lifts thins on its way up the rack instead of
+  quenching all of it.
+- **~17,300 s, the pool is dry**, with 12 t on the floor. From there the rest of
+  the rack heats slowly while the top cools by radiating.
 
 (Until later the same day there was a surge to 1.8 bar at ~15,340 s. It came
 from the froth model, below.)
@@ -166,8 +179,9 @@ What raises no bubbles, and is left out of `PhaseTraffic.boiling`:
   pressure, a bubble has to push back all of it.
 
 What is left matches the heat put into the water / h_fg through the whole fire.
-Not split off yet: steam condensing on cold walls over the water, which still
-counts against the boiling.
+Heat between the gas and the concrete over the water is left out in the same way
+(`heatFromAbove`).
+
 ## Drawing
 
 - **2D (grid)**: a ground-layer component like a building — a square hole
@@ -176,17 +190,24 @@ counts against the boiling.
   the top-of-fuel marked on it, and a numeric readout of the level and the
   margin over the fuel. The racks redden as the cladding heats.
 - **2.5D**: a front-view concrete box with the water level and the racks
-  drawn where the model puts them.
+  drawn where the model puts them, under its cover.
+- **3D**: the walls and the cover open with the cutaway. What faces the fuel is
+  a coat on the concrete (`BoxPart.skin`) coloured by its temperature.
+- In every view the walls over the fuel and the underside of the cover glow when
+  they are hot enough to.
 
 ## Approximations (deliberate, and where they bite)
 
-- **The rack radiates only to itself.** Heat goes from section to section along
-  the rods (`rod-axial-heat.ts`): conduction in pellets and cladding, a few tens
-  of kW, and radiation down the passages between them, several MW from a
-  section that is burning. The passages are taken at the bundle's mean width.
-  What the top of the rack radiates into the room and the sides to the walls is
-  left out: there is no wall to take it, and by the same formula it would be
-  the larger part of what a section at 2500 C gives off.
+- **Only the top of the rack radiates into the room.** Inside it, heat goes from
+  section to section along the rods (`rod-axial-heat.ts`): conduction in pellets
+  and cladding, a few tens of kW, and radiation down the passages between them,
+  several MW from a section that is burning. The passages are taken at the
+  bundle's mean width. What the rack's sides give the walls beside it is left out.
+- **The space over the fuel is a plain box.** Steam does not absorb what crosses
+  it, the vent is no opening in it, and all four walls are at one temperature
+  from the fuel to the rim.
+- **Hot concrete stays where it is.** At 1500 K it takes up its heat of
+  decomposition and melting. It gives off no gas and drips no slag on the fuel.
 - **Gas goes one way.** Room gas does not mix down into the top of a rack that
   steam is rising through, the draught's return path beside the rack has no
   resistance of its own, and the steam and oxygen each section reacts with is
@@ -198,9 +219,8 @@ counts against the boiling.
   a band. Inventory is exact; the level reads a few centimetres low across
   the rack band. (`internalObstructions` would make the level exact but
   would put `node.volume` at odds with the water it actually holds.)
-- **No wall node.** A buried pool is surrounded by concrete and soil, not by
-  the air the generic outer-wall path would connect it to, so it is
-  adiabatic through its walls: all the rack power goes into the water.
+- **The walls below the top of the fuel take no heat.** They stand in the water
+  until late, and are buried behind.
 - ~~**No fission-product inventory.**~~ ADDED 2026-09-08. The pool states its
   DECAY HEAT, not a reactor power, so the inventory is derived from the heat
   plus one stated assumption - `fuelAgeDays` (default 30, a freshly offloaded

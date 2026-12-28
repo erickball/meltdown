@@ -922,6 +922,13 @@ export interface ThermalConnection {
     };
   };
 
+  /** Conduction between two layers of one slab (thicknesses in m), half of each
+   *  at its own temperature. */
+  layers?: { material: SolidMaterial; area: number; from: number; to: number };
+
+  /** Radiation over a spent-fuel rack. */
+  enclosure?: PoolEnclosure;
+
   graphiteConduction?: {
     /** Shape factor (m): conductance = k(T) * shapeFactor */
     shapeFactor: number;
@@ -964,6 +971,28 @@ export interface ThermalConnection {
    *  through the stages instead of the live conductance. See
    *  operators/stiff-convection.ts. Transient - re-stamped every step. */
   implicitDuty?: number;
+}
+
+/**
+ * Two of the bodies round the space over a spent-fuel rack that radiate at each
+ * other, and the shape of that space (operators/pool-enclosure.ts).
+ */
+export interface PoolEnclosure {
+  from: 'rack' | 'water' | 'wall' | 'cover';
+  to: 'rack' | 'water' | 'wall' | 'cover';
+  poolId: string;
+  side: number;                     // m - square in plan
+  depth: number;                    // m - floor to cover
+  rackTop: number;                  // m above the floor - top of the fuel
+  rackNodeId: string;               // cladding of the rack's top section
+  reach: number;                    // m - from the middle of that section to its top
+  channelArea: number;              // m2 - passages between the rods
+  hydraulicDiameter: number;        // m - of those
+  rodArea: number;                  // m2 - rod outside in that section
+  rodEmissivity: number;
+  wallEmissivity: number;
+  /** Absent: no cover, and the sky in its place. */
+  coverEmissivity?: number;
 }
 
 export interface ConvectionConnection {
@@ -1027,6 +1056,10 @@ export interface ConvectionConnection {
    *  the bundle's foot that gas can come in under (m). Needs tubeBottomElevation,
    *  tubeHeight, flowPassageArea and flowHydraulicDiameter. */
   risingGas?: { column: string; edge: number };
+
+  /** Besides its film, this surface radiates to the water (or, over a pool with
+   *  no cover, to the sky: then flowNodeId is what the pool stands in). */
+  enclosure?: PoolEnclosure;
 
   // Surface area follows mass/initialMass of this thermal node (the pebbles
   // still in a draining bed; see ThermalConnection.scaleWithMassOf).

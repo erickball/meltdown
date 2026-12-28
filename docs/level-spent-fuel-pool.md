@@ -54,7 +54,7 @@ surface, and how much water it is made of.
 
 | id | what | numbers |
 | --- | --- | --- |
-| `pool` | Spent Fuel Pool | 5 x 5 x 10.5 m, 8.4 m of water at 45 C; 250 assemblies three days out of a reactor, **12 MW** (the tail of a 3.3 GWt core); racks 0.50..4.16 m above the floor |
+| `pool` | Spent Fuel Pool | 5 x 5 x 10.5 m, 8.4 m of water at 45 C; 250 assemblies three days out of a reactor, **12 MW** (the tail of a 3.3 GWt core); racks 0.50..4.16 m above the floor; a 0.3 m concrete cover |
 | `tank-a` | Demineralised Water Tank | 6 m across, 8 m tall, about 206 t; its water starts **1.0 m above the pool's rim** |
 | `tank-b` | Fire Water Tank | 10 m across, 6 m tall, 377 t; its water is below the rim |
 | `sea` | The Sea | surface at 0 m, 13 m below the rim, effectively endless |
@@ -78,8 +78,8 @@ anything at the shore is not. `QUAKE` is 20 x `LevelDef.simSpeed`; the wave and
 the warning are offsets from it.
 
 Left alone (`SFP_ONLY=1`): the water boils from about 3400 s, the froth drops
-below the top of the racks at 6600 s, the top of the cladding passes 900 C at
-13,760 s and the release limit goes at **14,920 s**, with about a metre of water
+below the top of the racks at 6640 s, the top of the cladding passes 900 C at
+14,160 s and the release limit goes at **15,500 s**, with about a metre of water
 still boiling in the bottom of the pool.
 
 ## The ways to win
@@ -91,11 +91,11 @@ listed.
 | plan | result | what happens |
 | --- | --- | --- |
 | **`sea`**: a pump standing in the sea, started after the wave | **wins** | ~120 kg/s for ever; the pool fills to 8.5 m and cools to 36 C. Built before the wave it is swept away. |
-| **`tank-pump`**: a pump on the big tank, valve at 5% | **wins** | ~22 kg/s holds the pool at the crack's foot until the tank is empty at ~18,000 s; the top of the rack comes out at ~24,000 s and is at 872 C when the clock runs out. A tighter valve does better. |
-| `tank-pump-open`: the same, valve wide open at once | loses at 18,260 s | the whole tank goes out through the crack |
+| **`tank-pump`**: a pump on the big tank, valve at 5% | **wins** | ~22 kg/s holds the pool at the crack's foot until the tank is empty at ~18,000 s; the top of the rack comes out at ~24,000 s and is at 830 C when the clock runs out. A tighter valve does better. |
+| `tank-pump-open`: the same, valve wide open at once | loses at 18,860 s | the whole tank goes out through the crack |
 | **`gravity-low`**: tank A through a valve at 5%, into the pool 5 m above its floor, opened at 3000 s | **wins** | 186 t runs in; the froth ends a hand's breadth below the top of the racks, still near 100 C |
-| `gravity-low-open`: the same, wide open at once | loses at 20,660 s | the tank goes out through the crack |
-| `gravity-rim`: tank A over the rim, held back to 11,000 s | loses at 20,480 s | only the top metre of the tank will run, about 40 t |
+| `gravity-low-open`: the same, wide open at once | loses at 21,280 s | the tank goes out through the crack |
+| `gravity-rim`: tank A over the rim, held back to 11,000 s | loses at 21,000 s | only the top metre of the tank will run, about 40 t |
 
 The arithmetic a player can do: 12 MW boils about 5 kg/s, which over the seven
 and a half hours after the aftershock is roughly 130 t. Two tanks hold 583 t.
@@ -138,6 +138,10 @@ All in `scripts/gen-spent-fuel-pool.ts` unless said otherwise.
 ---
 
 # History
+
+**2026-12-28: a cover and walls that take heat.** The top of the rack radiates
+into the space over it (see [pool-component.md](pool-component.md)). Every plan
+ends as before; the losing ones last about ten minutes longer.
 
 **2026-12-25: the rack in eight sections, 20 MW to 12 MW.** With one
 temperature for the whole rack, half-uncovered fuel stayed near 100 C until the

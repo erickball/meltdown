@@ -24,13 +24,17 @@
  * nothing, so the path closes as the water comes up.
  *
  * Left out: steam between the rods absorbing some of it (a few cm of steam at
- * 1 bar takes about a tenth), and what the ends of the bundle radiate to their
- * surroundings.
+ * 1 bar takes about a tenth). What the top of the bundle radiates to the walls
+ * and cover over it is in pool-enclosure.ts; its foot and its sides radiate
+ * nothing.
  */
 import type { SimulationState, ThermalConnection, ThermalNode } from '../types';
 import { SIGMA_SB } from '../graphite';
 import { SOLID_DENSITY, solidThermalConductivity } from '../solid-properties';
 import { nodeVoidProfile } from './phase-profile';
+
+/** As film boiling on rods takes it. */
+export const OXIDIZED_CLAD_EMISSIVITY = 0.8;
 
 /** Conductance of a `rodAxial` path, lower section to upper (W/K). */
 export function rodAxialConductance(

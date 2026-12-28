@@ -612,14 +612,17 @@ function liquidSection(part: Part3D, cyl: CylinderBuild | null): { n: number; at
 /** Take the lower and/or upper face off a box geometry (three's axes: the faces across y). */
 function dropEnds(g: THREE.BufferGeometry, lower: boolean, upper: boolean): void {
   if (!lower && !upper) return;
-  const idx = g.getIndex()!, nrm = g.getAttribute('normal');
-  const keep: number[] = [];
+  const nrm = g.getAttribute('normal');
+  keepFaces(g, i => !((lower && nrm.getY(i) < -0.5) || (upper && nrm.getY(i) > 0.5)));
+}
+
+/** Drop the triangles of a flat-faced geometry whose first vertex `keep` refuses. */
+function keepFaces(g: THREE.BufferGeometry, keep: (vertex: number) => boolean): void {
+  const idx = g.getIndex()!, kept: number[] = [];
   for (let i = 0; i < idx.count; i += 3) {
-    const ny = nrm.getY(idx.getX(i));
-    if ((lower && ny < -0.5) || (upper && ny > 0.5)) continue;
-    keep.push(idx.getX(i), idx.getX(i + 1), idx.getX(i + 2));
+    if (keep(idx.getX(i))) kept.push(idx.getX(i), idx.getX(i + 1), idx.getX(i + 2));
   }
-  g.setIndex(keep);
+  g.setIndex(kept);
 }
 
 function boxGeometry(p: BoxPart): THREE.BufferGeometry {
@@ -667,6 +670,11 @@ function boxGeometry(p: BoxPart): THREE.BufferGeometry {
       inside[i] = out < edge - w / 2 ? 1 : 0;
     }
     g.setAttribute(INSIDE_ATTR, new THREE.Float32BufferAttribute(inside, 1));
+    if (p.skin) keepFaces(g, i => inside[i] > 0.5);
+  } else if (p.skin) {
+    g = new THREE.BoxGeometry(sx, sz, sy);
+    const nrm = g.getAttribute('normal');
+    keepFaces(g, i => nrm.getY(i) < -0.5);
   } else {
     g = new THREE.BoxGeometry(sx, sz, sy);
     const { below = 0, above = 0 } = p.joint ?? {};
@@ -2373,13 +2381,14 @@ export class View3D {
       geometry.setAttribute(INSIDE_ATTR, new THREE.Float32BufferAttribute(new Float32Array(geometry.getAttribute('position').count), 1));
     }
     const finish = part.color ? look : bare;
+    const skin = part.shape === 'box' && !!part.skin;
     const mat = new THREE.MeshStandardMaterial({
       color: rest, roughness: finish.roughness, metalness: finish.metalness,
       // A thin cut shell is seen from inside through its wedge. A thick wall
       // or a slab is not - its section faces close the cut - and drawing its
       // backs would let them show as dashes along the seams between a
       // building's walls and slabs
-      side: open || translucent || (perFragmentCut && !cut!.faces.length) ? THREE.DoubleSide : THREE.FrontSide,
+      side: open || translucent || (perFragmentCut && !cut!.faces.length && !skin) ? THREE.DoubleSide : THREE.FrontSide,
       transparent: translucent, opacity, depthWrite: !translucent,
     });
     geometry.computeBoundingBox();
@@ -2415,7 +2424,7 @@ export class View3D {
       mesh.renderOrder = -1;
     } else if (part.shape === 'surface' && part.levelRange) installPool(mat, this.waterClock, pools.get(part.id)!);
     installSunShade(mat, this.sunShade, !shellCut || (part.shape === 'box' && part.basin) ? 'plain' : !part.building ? 'vessel' : part.solid ? 'plain' : 'wall');
-    mesh.castShadow = part.material !== 'water' && !translucent;
+    mesh.castShadow = part.material !== 'water' && !translucent && !skin;   // what it coats casts the shadow
     mesh.receiveShadow = true;
     if (part.building) castOutdoorsOnly(mesh, this.indoorSun.shadow.camera);
     mesh.userData.partId = part.id;
@@ -2492,7 +2501,7 @@ export class View3D {
         m.position.copy(toThree(part.base));
         rec.faces.push({ mesh: m, side });
       }
-    } else if (part.shape === 'box' && (part.wall !== undefined || part.solid) && !part.cutawayCentre) {
+    } else if (part.shape === 'box' && !part.skin && (part.wall !== undefined || part.solid) && !part.cutawayCentre) {
       // Walled box or slab: where each face of the wedge leaves the inner and outer
       // walls depends on its direction, so the section is redrawn as it turns
       const w = part.wall, hz = part.size.z / 2;

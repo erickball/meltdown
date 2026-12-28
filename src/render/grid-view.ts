@@ -1808,6 +1808,11 @@ export class GridView {
     // --- the empty basin: two inner walls and the floor --------------------
     fillPoly([rNW, rNE, fNE, fNW], '#3b4247');          // north wall, in shade
     fillPoly([rNE, rSE, fSE, fNE], '#4a5359');          // east wall, lit
+    if (!f.constructionMode && pool.wallFaceK !== undefined) {   // over the fuel, as hot as it is
+      const wF = r.rackTop / r.depth;
+      fillPoly([rNW, rNE, P(1, 0, wF), P(0, 0, wF)], hotColor('#3b4247', pool.wallFaceK));
+      fillPoly([rNE, rSE, P(1, 1, wF), P(1, 0, wF)], hotColor('#4a5359', pool.wallFaceK));
+    }
     fillPoly([fNW, fNE, fSE, fSW], '#2b3033');          // floor
     // Liner seams, so the empty basin does not read as a flat grey hole
     ctx.strokeStyle = 'rgba(0, 0, 0, 0.28)';
@@ -1930,6 +1935,26 @@ export class GridView {
       ctx.moveTo(t0.x, t0.y); ctx.lineTo(t1.x, t1.y); ctx.lineTo(t2.x, t2.y);
       ctx.stroke();
       ctx.restore();
+    }
+
+    // --- the cover -----------------------------------------------------------
+    // Sawn off along the far walls, so that the pool can still be looked into:
+    // the strip left on the north wall, its section and a rim of its underside
+    if ((pool.coverThickness ?? 0) > 0) {
+      const thick = Math.max(2, pool.coverThickness! / Math.max(r.depth, 1e-6) * Hz), v = 0.16;
+      const up = (p: Point): Point => ({ x: p.x, y: p.y - thick });
+      const a = P(0, 0, 1), b = P(1, 0, 1), c = P(1, v, 1), d = P(0, v, 1);
+      ctx.fillStyle = this.art.pattern(ctx, 'concrete', this.cam.ppm, origin);
+      poly([up(a), up(b), up(c), up(d)]);
+      ctx.fill();
+      fillPoly([up(a), up(b), up(c), up(d)], 'rgba(255, 255, 255, 0.12)');
+      fillPoly([up(d), up(c), c, d], 'rgba(150, 146, 138, 1)');
+      const glow = Math.max(3, thick * 0.4);
+      fillPoly([{ x: d.x, y: d.y - glow }, { x: c.x, y: c.y - glow }, c, d], hotColor('#6f6d67', !f.constructionMode ? pool.coverFaceK : undefined));
+      ctx.strokeStyle = 'rgba(40, 40, 40, 0.8)';
+      ctx.lineWidth = 1;
+      poly([up(a), up(b), up(c), c, d, up(d)]);
+      ctx.stroke();
     }
 
     // --- a metre scale up the near cut -------------------------------------

@@ -55,6 +55,7 @@ import { easeJogs } from './pipe-jogs';
 import * as equipment from './equipment';
 import { separatorBarrelPositions } from '../../separator-geometry';
 import { fuelRacks } from './fuel-racks';
+import { poolCoverId, poolWallId } from '../../simulation/rack-sections';
 import { stockKey, supplyYard } from './yard';
 import { buildingPlaques, controllerSigns } from './signs';
 import type {
@@ -235,7 +236,7 @@ function hxBundle(hx: HeatExchangerComponent, shellRadius: number, length: numbe
 }
 
 function box(id: string, componentId: string, material: Material3D, center: Vec3, size: Vec3,
-             o: { wall?: number; openBase?: boolean; color?: ColorSource3D; cutaway?: boolean; showsLevel?: boolean; solid?: boolean; basin?: boolean } = {}): BoxPart {
+             o: { wall?: number; openBase?: boolean; color?: ColorSource3D; cutaway?: boolean; showsLevel?: boolean; solid?: boolean; basin?: boolean; skin?: boolean } = {}): BoxPart {
   const p: BoxPart = { id, componentId, material, shape: 'box', center, size };
   if (o.wall !== undefined) p.wall = o.wall;
   if (o.color) p.color = o.color;
@@ -244,6 +245,7 @@ function box(id: string, componentId: string, material: Material3D, center: Vec3
   if (o.openBase) p.openBase = true;
   if (o.solid) p.solid = true;
   if (o.basin) p.basin = true;
+  if (o.skin) p.skin = true;
   return p;
 }
 
@@ -801,7 +803,7 @@ function addComponent(ctx: Ctx, c: PlantComponent): void {
     }
 
     case 'pool': {
-      // Open-topped concrete box sunk to its depth; the water standing in it
+      // Concrete box sunk to its depth, under a slab if it has a cover; the water standing in it
       // at its fill level; the racks on the floor where the model puts them
       const p = c as PoolComponent;
       const side = p.side || 12, D = p.depth || 12, t = p.wallThickness || 1.5;
@@ -809,6 +811,18 @@ function addComponent(ctx: Ctx, c: PlantComponent): void {
       add(ctx, box(`${id}:walls`, id, 'concrete', { x: cx, y: cy, z: z0 + D / 2 }, { x: side, y: side, z: D }, { wall: t, cutaway: true, basin: true }), true).under = under;
       const inner = side - 2 * t;
       const floor = z0 + t;
+      const z1 = z0 + D, over = floor + p.rackBottomElevation + p.rackHeight, cover = p.coverThickness ?? 0, clear = side - 2 * t;
+      if (z1 > over) {
+        // The face of the walls over the fuel, as hot as the fuel has made it
+        add(ctx, { ...box(`${id}:lining`, id, 'concrete', { x: cx, y: cy, z: (over + z1 - LINING_M) / 2 }, { x: clear - 0.002, y: clear - 0.002, z: z1 - over - LINING_M },
+          { wall: LINING_M, openBase: true, skin: true, cutaway: true, color: { kind: 'solidNode', nodeId: poolWallId(id) } }), under }, false);
+      }
+      if (cover > 0) {
+        add(ctx, box(`${id}:cover`, id, 'concrete', { x: cx, y: cy, z: z1 + cover / 2 }, { x: side, y: side, z: cover }, { cutaway: true, solid: true }), false).joint = { below: t };
+        ctx.parts.find(q => q.id === `${id}:walls`)!.joint = { above: t };
+        add(ctx, { ...box(`${id}:soffit`, id, 'concrete', { x: cx, y: cy, z: z1 - LINING_M / 2 }, { x: clear - 0.002, y: clear - 0.002, z: LINING_M },
+          { cutaway: true, solid: true, skin: true, color: { kind: 'solidNode', nodeId: poolCoverId(id) } }), under }, false);
+      }
       const zw = floor + (p.fillLevel ?? 0) * (D - t);
       // Laid at the design fill level; the live level moves it (levelRange)
       add(ctx, {
@@ -855,6 +869,9 @@ function pipeComponentPath(ctx: Ctx, pipe: PipeComponent): Vec3[] {
   const rel = slopeRoute(plan, startZ, pipe.endElevation ?? startZ);
   return rel.map(p => ({ x: p.x, y: p.y, z: p.z + groundAt(ctx, p) }));
 }
+
+/** The skin of a pool's concrete that is drawn at the temperature of its face (m). */
+const LINING_M = 0.03;
 
 /** A pool's own surface hides this much of what is under it; the depth of water does the rest (water.ts installImmersion). */
 const POOL_WATER_OPACITY = 0.2;

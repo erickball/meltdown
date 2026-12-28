@@ -386,9 +386,9 @@ export function componentBuildMassKg(component: PlantComponent): number {
       return 35 * Math.max(num(c.capacityKWh, 250), 1e-6);
 
     case 'pool': {
-      // Reinforced concrete: floor plus four walls, at 2400 kg/m3.
+      // Reinforced concrete: floor, four walls and any cover, at 2400 kg/m3.
       const side = num(c.side, 12), depth = num(c.depth, 12), t = num(c.wallThickness, 1.5);
-      return (side * side + 4 * side * depth) * t * 2400;
+      return ((side * side + 4 * side * depth) * t + side * side * num(c.coverThickness, 0)) * 2400;
     }
 
     case 'building': {
