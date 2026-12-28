@@ -1,4 +1,5 @@
 import type { ScenarioEvent } from './scenario-types';
+import type { FlowNodeRates } from './rk45-solver';
 import type { TerrainModel } from './terrain';
 import type { SurfaceWaterState } from './operators/surface-water';
 /**
@@ -413,8 +414,9 @@ export interface PhaseTraffic {
     gas: number;                    // mol/s, non-condensible
   }>;
   /** Steam made in the node's water by heat and flashing, kg/s; negative when
-   *  it condenses. Not what the heat of rods standing out of the water makes
-   *  (see dryRodHeat in rising-gas.ts): that never passes through the water. */
+   *  it condenses. Not what comes off its surface: made by the heat of
+   *  rods standing out of it (dryRodHeat in rising-gas.ts) or of a fire over
+   *  it, or drawn off by gas diluting the steam (phase-traffic.ts). */
   boiling: number;
 }
 
@@ -2046,9 +2048,7 @@ export const SANITY_PRESSURE_TOLERANCE = 0.2;
 export const SANITY_PRESSURE_SCALE_FLOOR = 2e5; // Pa
 
 /** A flow node's rates over the last accepted step. */
-export interface NodeRateRecord {
-  dMass: number;
-  dEnergy: number;
+export interface NodeRateRecord extends FlowNodeRates {
   /** The part of dEnergy that no flow carried: heat, work, reactions (W). */
   source?: number;
 }

@@ -49,6 +49,12 @@ export interface FlowNodeRates {
   dOtsgM1?: number;       // kg/s - OTSG subcooled-section mass rate (its partition state)
   dOtsgU1?: number;       // W    - and its energy rate: the slug carries its own
   dDepositedCsI?: number; // mol/s - CsI aerosol plating out onto this node's surfaces
+  /** What a reaction over a node's water does to the gas there: kg/s of steam it
+   *  makes (less what it uses up), and W of heat it leaves in the gas. Part of
+   *  dMass and dEnergy, not on top of them: they say how much of the node's
+   *  evaporation raises no bubbles (phase-traffic.ts). */
+  dGasSteam?: number;
+  dGasHeat?: number;
 }
 
 export interface FlowConnectionRates {
@@ -262,6 +268,12 @@ export function addRates(a: StateRates, b: StateRates): StateRates {
     if (aRates.dDepositedCsI !== undefined || bRates.dDepositedCsI !== undefined) {
       combined.dDepositedCsI = (aRates.dDepositedCsI ?? 0) + (bRates.dDepositedCsI ?? 0);
     }
+    if (aRates.dGasSteam !== undefined || bRates.dGasSteam !== undefined) {
+      combined.dGasSteam = (aRates.dGasSteam ?? 0) + (bRates.dGasSteam ?? 0);
+    }
+    if (aRates.dGasHeat !== undefined || bRates.dGasHeat !== undefined) {
+      combined.dGasHeat = (aRates.dGasHeat ?? 0) + (bRates.dGasHeat ?? 0);
+    }
     result.flowNodes.set(id, combined);
   }
 
@@ -407,6 +419,8 @@ export function accumulateRates(target: StateRates, source: StateRates, factor =
     if (r.dDepositedCsI !== undefined) {
       t.dDepositedCsI = (t.dDepositedCsI ?? 0) + r.dDepositedCsI * factor;
     }
+    if (r.dGasSteam !== undefined) t.dGasSteam = (t.dGasSteam ?? 0) + r.dGasSteam * factor;
+    if (r.dGasHeat !== undefined) t.dGasHeat = (t.dGasHeat ?? 0) + r.dGasHeat * factor;
     if (r.dNcg) {
       if (!t.dNcg) t.dNcg = emptyGasComposition();
       for (const species of ALL_GAS_SPECIES) {
@@ -510,6 +524,8 @@ export function scaleRates(rates: StateRates, factor: number): StateRates {
     if (r.dDepositedCsI !== undefined) {
       scaled.dDepositedCsI = r.dDepositedCsI * factor;
     }
+    if (r.dGasSteam !== undefined) scaled.dGasSteam = r.dGasSteam * factor;
+    if (r.dGasHeat !== undefined) scaled.dGasHeat = r.dGasHeat * factor;
     result.flowNodes.set(id, scaled);
   }
 
@@ -2933,8 +2949,8 @@ export class RK45Solver {
       for (const [id, r] of solution5Rates.flowNodes) {
         const adv = this.candidateAdvectionRates.get(id);
         merged.set(id, adv
-          ? { dMass: r.dMass + adv.dMass, dEnergy: r.dEnergy + adv.dEnergy }
-          : { dMass: r.dMass, dEnergy: r.dEnergy });
+          ? { ...r, dMass: r.dMass + adv.dMass, dEnergy: r.dEnergy + adv.dEnergy }
+          : r);
       }
       this.candidateFlowRates = merged;
     } else {
@@ -2948,7 +2964,7 @@ export class RK45Solver {
         if (B5[i] === 0) continue;
         source += B5[i] * ((k[i].flowNodes.get(id)?.dEnergy ?? 0) - (transports[i].flowNodes.get(id)?.dEnergy ?? 0));
       }
-      record.set(id, { dMass: r.dMass, dEnergy: r.dEnergy, source });
+      record.set(id, { ...r, source });
     }
     this.candidateFlowRates = record;
 

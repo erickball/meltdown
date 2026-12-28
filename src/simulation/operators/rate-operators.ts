@@ -4076,6 +4076,12 @@ export class CladdingOxidationRateOperator implements RateOperator {
       sensibleIn += molZrAir * speciesEnergy('O2', T_gas);
 
       coolantRates.dEnergy += sensibleOut - sensibleIn;
+      if (coolantNode.fluid.phase === 'two-phase') {
+        // The steam used up, and what the hot hydrogen gives the gas on cooling
+        coolantRates.dGasSteam = (coolantRates.dGasSteam ?? 0) - steamMassRate;
+        coolantRates.dGasHeat = (coolantRates.dGasHeat ?? 0) +
+          molH2O * (speciesEnergy('H2', T) - speciesEnergy('H2', T_gas));
+      }
       rates.flowNodes.set(ox.associatedCoolantNode, coolantRates);
 
       // The metal pays the difference out of the reaction heat, so the books
