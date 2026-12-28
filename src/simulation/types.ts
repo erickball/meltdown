@@ -2395,9 +2395,15 @@ export interface BurstState {
   neighbourFaces?: Array<{
     name: string;
     neighbourNodeId: string;
-    /** Pa - the differential this face gives way at, before the temperature
-     *  derating applied live (hotStrengthFactor). */
+    /** Pa - the net load this face gives way at, either way, before the
+     *  temperature derating applied live (hotStrengthFactor). Net of
+     *  `ownWeight`: the gas has to lift the slab before it can break it
+     *  upward, and has its help breaking it downward. */
     threshold: number;
+    /** Pa - the slab's weight per unit area, pressing it toward THIS room,
+     *  which is the one below. Hot steel weakens and weight does not, so it is
+     *  kept apart from the threshold rather than folded into it. */
+    ownWeight: number;
     /** m2 - the opening it leaves when it goes. */
     area: number;
     failed?: boolean;

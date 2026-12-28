@@ -35,6 +35,7 @@
  */
 
 import { MATERIALS, StructuralMaterial, resolveMaterial } from './materials';
+import { SOLID_DENSITY } from './solid-properties';
 
 export type DesignCode = 'section-iii' | 'section-viii';
 
@@ -300,6 +301,12 @@ export function buildingSpecOf(b: any): BuildingSpec {
     material: b.material, nqa1: b.nqa1, label: b.label ?? b.name ?? b.id,
     wallThickness: b.wallThickness, faceThickness: b.faceThickness,
   };
+}
+
+/** Density (kg/m3) of a building's walls and slabs: steel and concrete by
+ *  their shares of the cross-section. */
+export function buildingWallDensity(steelFraction: number): number {
+  return steelFraction * SOLID_DENSITY['carbon-steel'] + (1 - steelFraction) * SOLID_DENSITY['concrete'];
 }
 
 interface SteelBasis { S: number; ultimate: number; c: number; plate: boolean }
