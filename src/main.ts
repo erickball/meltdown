@@ -92,7 +92,7 @@ import { estimatePlantComponentCost, formatCost } from './construction/cost-esti
 import { JackManager } from './jack/jack-manager';
 import { executeJackTool, fileCarReport, carSavesToFile } from './jack/jack-tools-exec';
 import { refreshLivePlots, getOpenPlotInputs, restorePlots } from './jack/jack-history';
-import { hottest, rackSections } from './simulation/rack-sections';
+import { hottest, rackSections, sectionsLeft } from './simulation/rack-sections';
 import { closeAllPlots, getPlotDrawnWindow } from './jack/jack-plot';
 import type { Readouts3D } from './render/scene3d/readouts';
 import { saveHistoryRecord, loadHistoryRecord, deleteHistoryRecord } from './game/history-store';
@@ -6336,10 +6336,11 @@ function syncSimulationToVisuals(simState: SimulationState, plantState: PlantSta
     // so it has to reach the plant component the same way fuel temperature does
     if (component.type === 'pool') {
       const rack = rackSections(simState, component.id);
-      const pool = component as { rackTemperature?: number; rackSectionK?: number[] };
+      const pool = component as { rackTemperature?: number; rackSectionK?: number[]; rackSectionLeft?: number[] };
       if (rack) {
         pool.rackTemperature = hottest(rack.clad);
         pool.rackSectionK = rack.clad.map(c => c.temperature);
+        pool.rackSectionLeft = sectionsLeft(rack);
       }
     }
 

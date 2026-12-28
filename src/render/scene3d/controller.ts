@@ -24,6 +24,7 @@ import { breakMarks3D } from './break-marks';
 import { groundRunoff } from '../runoff';
 import { shaftSpeeds } from './shaft-speed';
 import { fires3D } from './fires';
+import { melts3D } from './melts';
 import { getCladdingOxidationPower } from '../../simulation/operators/rate-operators';
 import { gauges3D } from './gauges';
 import { controllerScreens } from './controller-display';
@@ -204,6 +205,7 @@ export class Scene3DController {
     view.setBreaks(breaks);
     view.setRunoff(groundRunoff(plant, sim));
     view.setFires(sim && this.places ? fires3D(plant, getCladdingOxidationPower(), this.places) : []);
+    view.setMelts(sim ? melts3D(plant, sim, this.model) : []);
     // Rotors turn and specks change while the simulation's clock does (a slow run may go several frames between steps)
     if (sim && sim.time !== this.lastSimTime) { this.lastSimTime = sim.time; this.clockMoved = t0; }
     view.animate(sim && t0 - this.clockMoved < CLOCK_STOPPED_MS ? shaftSpeeds(plant, sim) : null);

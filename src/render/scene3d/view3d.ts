@@ -120,6 +120,7 @@ import type { Gauge3D } from './gauges';
 import type { ScreenContent } from './controller-display';
 import type { BreakMark3D } from './break-marks';
 import type { Fire3D } from './fires';
+import { MeltFall, type Melt3D } from './melt';
 import { SunShade, castOutdoorsOnly, installSunShade, roomsOf } from './sunshade';
 import { MAX_SPECKS, SPECK_GLSL, SpeckUniforms, setSpecks, speckUniforms, writeMix } from './specks';
 import type {
@@ -1011,6 +1012,8 @@ interface PartRecord {
   cut?: CutRecord;
   specks?: SpeckUniforms;
   bundle?: BundleUniforms;
+  /** On stored fuel: the share of it that has melted away. */
+  gone?: { value: number };
   /** On a pool's water: what it tells the parts that stand in it. */
   wet?: Immersion;
   /** A rotor's speed as shown now (fraction of rated). */
@@ -1281,6 +1284,8 @@ interface FillUniforms {
   uFillU: { value: THREE.Vector3 }; uFillV: { value: THREE.Vector3 };
   /** pitch, radius, then per kind: rods (groupPitch or 0, bendFrom), coil (innerRadius, rise). */
   uFillP: { value: THREE.Vector4 };
+  /** Assemblies: the share of the rods that has melted away. */
+  uFillGone: { value: number };
 }
 
 function fillUniforms(part: { id: string; base: Vec3; axis: Vec3 }, fill: Fill3D): FillUniforms {
@@ -1303,6 +1308,7 @@ function fillUniforms(part: { id: string; base: Vec3; axis: Vec3 }, fill: Fill3D
   return {
     uFillO: { value: toThree(part.base) }, uFillA: { value: a }, uFillU: { value: u }, uFillV: { value: v },
     uFillP: { value: new THREE.Vector4(fill.pitch, fill.diameter / 2, p3, p4) },
+    uFillGone: { value: 0 },
   };
 }
 
@@ -1316,6 +1322,7 @@ function fillGlsl(fill: Fill3D): string {
   const head = `
 uniform vec3 uFillO; uniform vec3 uFillA; uniform vec3 uFillU; uniform vec3 uFillV;
 uniform vec4 uFillP;
+uniform float uFillGone;
 float gFillShade = 1.0;
 float gFillIn = 1.0;   // the share of what is seen here that is rod, not gap
 vec3 gFillTilt = vec3(0.0);
@@ -1375,6 +1382,13 @@ void fillSample(vec3 q) {
   // From a corner of this square's own bundle, so its rods sit whole within it
   float a = fillCell(dot(q, uFillU), g) + 0.5 * n * p, b = fillCell(dot(q, uFillV), g) + 0.5 * n * p;
   ${fade}
+  if (uFillGone > 0.0) {
+    // The rod seen is the one just inside the face. They go one by one, and unevenly along their length
+    vec3 in_ = q - 0.5 * p * gFillN;
+    vec2 rod = floor(vec2(dot(in_, uFillU), dot(in_, uFillV)) / p);
+    float own = fract(sin(dot(rod, vec2(12.9898, 78.233))) * 43758.5453);
+    if (own + 0.12 * sin(dot(q, uFillA) * 17.0 + own * 40.0) * min(1.0, 5.0 * uFillGone) < uFillGone) discard;
+  }
   fillRound(fillCell(a, p) * uFillU + fillCell(b, p) * uFillV, r, px, fade, 0.7);
 }
 `;
@@ -1497,6 +1511,7 @@ export class View3D {
   /** The breaks, by the node that burst. */
   private readonly breaks = new Map<string, BreakSpray>();
   private readonly fires = new Map<string, Flames>();
+  private readonly melts = new Map<string, MeltFall>();
   /** Water running over the ground, by the connection it comes out of. */
   private readonly streams = new Map<string, GroundStream>();
   private readonly waterClock: WaterClock = { uWaterTime: { value: 0 } };
@@ -1804,6 +1819,16 @@ export class View3D {
       let f = this.fires.get(k.id);
       if (!f) { this.fires.set(k.id, f = new Flames()); this.scene.add(f.group); }
       f.update(k, this.waterClock.uWaterTime.value);
+    }
+  }
+
+  /** Melted fuel falling into its pool (melt.ts), once a frame. */
+  setMelts(melts: Melt3D[]): void {
+    for (const [id, m] of this.melts) if (!melts.some(k => k.id === id)) { m.dispose(); this.melts.delete(id); }
+    for (const k of melts) {
+      let m = this.melts.get(k.id);
+      if (!m) { this.melts.set(k.id, m = new MeltFall()); this.scene.add(m.group); }
+      m.update(k, this.waterClock.uWaterTime.value);
     }
   }
 
@@ -2273,6 +2298,7 @@ export class View3D {
     this.controls.dispose();
     this.setBreaks([]);
     this.setFires([]);
+    this.setMelts([]);
     this.setRunoff([]);
     this.gauges.dispose();
     this.signs?.dispose();
@@ -2393,7 +2419,7 @@ export class View3D {
     mesh.receiveShadow = true;
     if (part.building) castOutdoorsOnly(mesh, this.indoorSun.shadow.camera);
     mesh.userData.partId = part.id;
-    const rec: PartRecord = { part, meshes: [mesh], materials: [mat], rest, translucent, level, cut, specks, bundle, wet: pools.get(part.id) };
+    const rec: PartRecord = { part, meshes: [mesh], materials: [mat], rest, translucent, level, cut, specks, bundle, wet: pools.get(part.id), gone: part.shape === 'solids' ? fill?.uniforms.uFillGone : undefined };
     if (level) {
       const sec = liquidSection(part, cylBuild);
       const around = part.levelAround;
@@ -2691,6 +2717,7 @@ export class View3D {
       }
       if (this.highlighted.has(id)) em.add(HIGHLIGHT_TINT);
       if (rec.specks) setSpecks(rec.specks, c?.mix);
+      if (rec.gone) rec.gone.value = 1 - (c?.left ?? 1);
       for (const m of rec.materials) {
         m.color.copy(col);
         m.emissive.copy(em);

@@ -76,11 +76,22 @@ const DROP_DRAG = 0.45;
  * rest goes to the bed on the floor. Steam explosions are not modelled.
  */
 export function fallingMeltHeat(melt: ThermalNode, node: FlowNode, depth: number): number {
+  return fallingMelt(melt, node, depth).heat;
+}
+
+/** How big the drops are (m) and how fast they fall through the water (m/s). */
+export function meltDrop(node: FlowNode): { diameter: number; speed: number } {
+  const g = 9.81, rhoW = saturatedLiquidDensity(node.fluid.temperature), lighter = CORIUM_DENSITY - rhoW;
+  const diameter = Math.sqrt(9 * DROP_DRAG * MELT_SURFACE_TENSION / (g * lighter));
+  return { diameter, speed: Math.sqrt(4 * g * lighter * diameter / (3 * DROP_DRAG * rhoW)) };
+}
+
+/** The same, and how hot the drops still are at that depth (K). */
+export function fallingMelt(melt: ThermalNode, node: FlowNode, depth: number): { heat: number; temperature: number } {
   const Tw = node.fluid.temperature;
-  if (!(depth > 0) || !(melt.temperature > Tw)) return 0;
-  const g = 9.81, rhoW = saturatedLiquidDensity(Tw), lighter = CORIUM_DENSITY - rhoW;
-  const d = Math.sqrt(9 * DROP_DRAG * MELT_SURFACE_TENSION / (g * lighter));
-  let left = depth / Math.sqrt(4 * g * lighter * d / (3 * DROP_DRAG * rhoW));
+  if (!(depth > 0) || !(melt.temperature > Tw)) return { heat: 0, temperature: melt.temperature };
+  const { diameter: d, speed } = meltDrop(node);
+  let left = depth / speed;
   // Cool it in small steps until it has reached the floor
   const drop = { ...melt }, start = solidHeatContent(melt);
   let held = start;
@@ -92,19 +103,28 @@ export function fallingMeltHeat(melt: ThermalNode, node: FlowNode, depth: number
     const next = solidHeatContent(drop);
     const time = (held - next) * CORIUM_DENSITY * d / (6 * flux);
     if (!(time > 0)) throw new Error(`[CoriumRelocation] melt from ${melt.id} takes ${time} s to cool to ${drop.temperature} K in water.`);
-    if (time >= left) return start - held + (held - next) * left / time;
+    if (time >= left) return { heat: start - held + (held - next) * left / time, temperature: drop.temperature + step * (1 - left / time) };
     left -= time;
     held = next;
   }
-  return start - held;
+  return { heat: start - held, temperature: drop.temperature };
+}
+
+/** Melt running off a node of fuel or cladding, kg/s. */
+export function candlingRate(source: ThermalNode): number {
+  const { ONSET, TAU, RESIDUAL } = CoriumRelocationRateOperator;
+  const melt = meltFraction(source);
+  if (melt <= ONSET) return 0;
+  const movable = source.mass - RESIDUAL * (source.initialMass ?? source.mass);
+  return movable > 0 ? movable * Math.pow(melt - ONSET, 2) / TAU : 0;
 }
 
 export class CoriumRelocationRateOperator implements RateOperator {
   name = 'CoriumRelocation';
 
-  private static readonly ONSET = 0.1;
-  private static readonly TAU = 600;        // s
-  private static readonly RESIDUAL = 0.01;  // fraction of as-built mass
+  static readonly ONSET = 0.1;
+  static readonly TAU = 600;        // s
+  static readonly RESIDUAL = 0.01;  // fraction of as-built mass
   /** Pour time constant once the head is open: a gravity drain of a molten
    *  pool through a growing hole - minutes, not the 10-minute candle. */
   private static readonly TAU_POUR = 120;   // s
@@ -124,15 +144,7 @@ export class CoriumRelocationRateOperator implements RateOperator {
         throw new Error(`[CoriumRelocation] ${source.id} relocates to '${source.relocatesTo}', ` +
           `which does not exist - factory wiring is broken`);
       }
-      const melt = meltFraction(source);
-      if (melt <= CoriumRelocationRateOperator.ONSET) continue;
-
-      const m0 = source.initialMass ?? source.mass;
-      const movable = source.mass - CoriumRelocationRateOperator.RESIDUAL * m0;
-      if (movable <= 0) continue;
-
-      const driver = Math.pow(melt - CoriumRelocationRateOperator.ONSET, 2);
-      const r = movable * driver / CoriumRelocationRateOperator.TAU;
+      const r = candlingRate(source);
       if (r <= 0) continue;
 
       const srcRates: ThermalNodeRates =

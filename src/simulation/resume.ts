@@ -401,7 +401,7 @@ export function writeSimulationStateToPlant(sim: SimulationState, plant: PlantSt
  */
 const VOLATILE_COMPONENT_KEYS = new Set([
   'simNodeId', 'simPumpId', 'simValveId',
-  'tubeSections', 'bundleFluids', 'opFlowFraction', 'rackSectionK',
+  'tubeSections', 'bundleFluids', 'opFlowFraction', 'rackSectionK', 'rackSectionLeft',
   'stock',
   // Build-queue bookkeeping (src/game/build-queue.ts). `buildProgress` moves
   // every frame and `pendingRemoval` is set on a part that is still running

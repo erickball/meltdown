@@ -17,7 +17,7 @@ import {
   PIPE_METRES_PER_STICK,
 } from '../game/stock';
 import { SimulationState } from '../simulation';
-import { renderComponent, getComponentVisualHeight, ConnectionScreenEndpoints, formatGaugeValue, renderFluidWithNcg, getPhaseLayers, poolRackColor, openingArrowEndpoints } from './components';
+import { renderComponent, getComponentVisualHeight, ConnectionScreenEndpoints, formatGaugeValue, renderFluidWithNcg, getPhaseLayers, assemblyWidth, poolRackColor, openingArrowEndpoints } from './components';
 import { connectionLabelLines, drawConnectionLabel } from './connection-label';
 import { poolReadout, poolStateLabel } from './pool-readout';
 import { buildGhost, drawBuildProgress } from '../game/build-queue';
@@ -1845,22 +1845,27 @@ export class GridView {
       return `rgb(${Math.max(0, Math.min(255, rC))}, ${Math.max(0, Math.min(255, gC))}, ` +
         `${Math.max(0, Math.min(255, bC))})`;
     };
+    const left = !f.constructionMode ? pool.rackSectionLeft : undefined;
     const drawRacks = (wLo: number, wHi: number) => {
       if (!(wHi > wLo) || pitch * Math.min(W, Dy) < 1.5) return;
       for (let j = 0; j < cells; j++) {            // north to south: painter order
         const v0 = inset + j * pitch + gap / 2, v1 = inset + (j + 1) * pitch - gap / 2;
         for (let i = cells - 1; i >= 0; i--) {     // east first: the lit face
           const u0 = inset + i * pitch + gap / 2, u1 = inset + (i + 1) * pitch - gap / 2;
-          let top = racks[0];
+          let top = racks[0], s = 0;
           racks.forEach((c, k) => {                // the sections, each at its own glow
             const lo = Math.max(wLo, wBot + (wTop - wBot) * k / racks.length);
             const hi = Math.min(wHi, wBot + (wTop - wBot) * (k + 1) / racks.length);
             if (!(hi > lo)) return;
-            fillPoly([P(u0, v1, hi), P(u1, v1, hi), P(u1, v1, lo), P(u0, v1, lo)], rackShade(0.85, c));
-            fillPoly([P(u1, v0, hi), P(u1, v1, hi), P(u1, v1, lo), P(u1, v0, lo)], rackShade(0.62, c));
+            // Melting, it gets thinner
+            s = left ? 0.5 * (1 - assemblyWidth(left[k] ?? 1, i + cells * j)) : 0;
+            const [ua, ub, va, vb] = [u0 + s * (u1 - u0), u1 - s * (u1 - u0), v0 + s * (v1 - v0), v1 - s * (v1 - v0)];
+            fillPoly([P(ua, vb, hi), P(ub, vb, hi), P(ub, vb, lo), P(ua, vb, lo)], rackShade(0.85, c));
+            fillPoly([P(ub, va, hi), P(ub, vb, hi), P(ub, vb, lo), P(ub, va, lo)], rackShade(0.62, c));
             top = c;
           });
-          fillPoly([P(u0, v0, wHi), P(u1, v0, wHi), P(u1, v1, wHi), P(u0, v1, wHi)], rackShade(1.15, top));
+          const du = s * (u1 - u0), dv = s * (v1 - v0);
+          fillPoly([P(u0 + du, v0 + dv, wHi), P(u1 - du, v0 + dv, wHi), P(u1 - du, v1 - dv, wHi), P(u0 + du, v1 - dv, wHi)], rackShade(1.15, top));
         }
       }
     };

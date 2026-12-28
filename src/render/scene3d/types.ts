@@ -371,6 +371,8 @@ export interface PartColor {
   b: number;
   /** Emissive strength 0..1 for glowing-hot parts; 0 when not incandescent. */
   glow: number;
+  /** Stored fuel: the share of its rods still standing (all of them when absent). */
+  left?: number;
   /**
    * Only on a part that `showsLevel`, holding liquid with a space above it:
    * the liquid fills `fraction` (0..1) of the part's height from its lowest

@@ -71,7 +71,7 @@ export const CONCRETE_ABLATION_T = 1500;        // K - decomposition/ablation fr
 
 /** Debris spreads until this deep over the full floor (mass-scaled area) */
 const SPREAD_DEPTH = 0.05;    // m
-const DEBRIS_DENSITY = 7000;  // kg/m3 - oxide melt with slag
+export const DEBRIS_DENSITY = 7000;  // kg/m3 - oxide melt with slag
 
 /** Mass-scaled contact footprint of a debris bed (see class header). */
 export function debrisContactArea(debris: { mass: number; surfaceArea: number }): number {
