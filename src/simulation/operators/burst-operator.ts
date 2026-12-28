@@ -596,10 +596,14 @@ export class BurstCheckOperator implements ConstraintOperator {
         if (face.failed) continue;
         const other = newState.flowNodes.get(face.neighbourNodeId);
         if (!other) continue;
-        const towardNeighbour = node.fluid.pressure > other.fluid.pressure;
-        const across = Math.abs(node.fluid.pressure - other.fluid.pressure);
+        // Positive pushes the slab up, toward the neighbour. Its own weight
+        // pushes it down, so the slab bends under the two together.
+        const differential = node.fluid.pressure - other.fluid.pressure;
+        const netLoad = differential - face.ownWeight;
+        const across = Math.abs(differential);
+        const towardNeighbour = netLoad > 0;
         const threshold = face.threshold * (burstState.hotStrengthFactor ?? 1);
-        if (across <= threshold) continue;
+        if (Math.abs(netLoad) <= threshold) continue;
 
         // A new list, not a mark on the old one: cloning a state copies the
         // burst state but shares this array, so writing into it would break
@@ -637,16 +641,19 @@ export class BurstCheckOperator implements ConstraintOperator {
         if (!newState.pendingEvents) newState.pendingEvents = [];
         newState.pendingEvents.push({
           type: 'component-burst',
-          message: `SLAB FAILURE: ${burstState.componentLabel} ${face.name} gave way at ` +
-            `${(across / 1e5).toFixed(2)} bar across it (threshold ` +
-            `${(threshold / 1e5).toFixed(2)} bar) and blew ` +
+          message: `SLAB FAILURE: ${burstState.componentLabel} ${face.name} gave way ` +
+            `${towardNeighbour ? 'upward' : 'downward'} at ${(across / 1e5).toFixed(2)} bar across it, ` +
+            `pushing ${differential > 0 ? 'up' : 'down'} (it weighs ` +
+            `${(face.ownWeight / 1e5).toFixed(2)} bar, and carries ` +
+            `${(threshold / 1e5).toFixed(2)} bar net) and blew ` +
             `${towardNeighbour ? `out into ${face.neighbourNodeId}` : `in on ${burstState.nodeId}`}, ` +
             `opening ${face.area.toFixed(0)} m2 ` +
             `between ${burstState.nodeId} and ${face.neighbourNodeId}. NOTE: the debris ` +
             `and the damage it does to anything below are NOT modelled`,
           data: {
             nodeId: burstState.nodeId, neighbourNodeId: face.neighbourNodeId,
-            face: face.name, differential: across, threshold, area: face.area, towardNeighbour,
+            face: face.name, differential: across, ownWeight: face.ownWeight, netLoad, threshold,
+            area: face.area, towardNeighbour,
           },
         });
         console.log(`[BurstCheck] SLAB FAILURE: ${burstState.nodeId} ${face.name} at ` +

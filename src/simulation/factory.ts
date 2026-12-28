@@ -50,7 +50,7 @@ import {
   defaultFuelGap, type FuelGap, type SolidMaterial,
   wallSegmentThicknesses,
 } from './solid-properties';
-import { designStress, designCodeFor, jointEfficiency, componentWall, hxShellWall, hxTubeWall, crossVesselInsulation, buildingWalls, buildingSpecOf, buildingBurstFace } from './wall-sizing';
+import { designStress, designCodeFor, jointEfficiency, componentWall, hxShellWall, hxTubeWall, crossVesselInsulation, buildingWalls, buildingSpecOf, buildingBurstFace, buildingWallDensity, floorSlabStrength } from './wall-sizing';
 import { NBG_18, A3_3, packedPebbleLoss } from './graphite';
 import { pebbleChutesOf } from '../pebble-chute';
 import { gammaShellShares, type GammaShell } from './gamma-deposition';
@@ -6355,7 +6355,7 @@ function createWallThermalNodes(plantState: PlantState, state: SimulationState):
       const steelFrac = comp.steelFraction;
       const steelRho = steelFrac * SOLID_DENSITY['carbon-steel'];
       const concreteRho = (1 - steelFrac) * SOLID_DENSITY['concrete'];
-      const rhoEff = steelRho + concreteRho;
+      const rhoEff = buildingWallDensity(steelFrac);
       cp = (steelRho * solidSpecificHeat('carbon-steel', startTemperature) +
         concreteRho * solidSpecificHeat('concrete', startTemperature)) / rhoEff;
       conductivity = 1 / (
@@ -7915,31 +7915,32 @@ function initializeBurstStates(
         burstFace = first.mode === "membrane" ? first.face : `${first.face} (${first.mode})`;
         // The slab above this room, judged on the DIFFERENCE across it rather
         // than against the outdoors, and declared only by the room below so a
-        // pair do not each fail half of it. Its threshold is the same panel
-        // calculation as any face, on the slab's own thickness over the
-        // building's plan - which is the span a floor slab actually has.
+        // pair do not each fail half of it. Its strength is a flat panel's, on
+        // the slab's own thickness over the building's plan - which is the span
+        // a floor slab actually has.
         if (burstRoom?.slabAbove && burstRoom.slabAbove.thickness > 0) {
           const plan = buildingSpecOf(component);
-          // The slab's thickness has to go through faceThickness.roof, not
-          // through walls.roof: a declared face thickness WINS over the
-          // fallback, so a building that names its roof would otherwise have
-          // every one of its slabs judged as that roof. (It did - all three
-          // Xe-100 slabs read 0.914 m, the cavity ceiling's figure.)
-          const slabOnly = buildingBurstFace(
-            {
-              ...plan,
-              height: burstRoom.height,
-              faceThickness: { ...plan.faceThickness, roof: burstRoom.slabAbove.thickness },
-              internalFaces: ['north', 'south', 'east', 'west'],
-            },
-            { ...walls, roof: burstRoom.slabAbove.thickness },
-            strengthFactor);
+          const slabOnly = floorSlabStrength(
+            { ...plan, height: burstRoom.height }, walls, burstRoom.slabAbove.thickness, strengthFactor);
           const above = buildingRoomsOf(component)
             .find(r => r.index === burstRoom.slabAbove!.neighbourIndex)!;
+          // The panel calculation above takes its load to be all gas pressure,
+          // so the slab's own weight is not in it yet. Only the slab: what
+          // stands on it, and water pooled on it, are not counted.
+          const ownWeight = buildingWallDensity(plan.steelFraction) * 9.81 * burstRoom.slabAbove.thickness;
+          if (ownWeight > slabOnly.pressure) {
+            console.warn(
+              `[Factory] ${simNodeId}: its ceiling slab CANNOT HOLD ITSELF UP and will fall as soon ` +
+              `as the simulation runs. ${burstRoom.slabAbove.thickness} m of it weighs ` +
+              `${(ownWeight / 1e5).toFixed(2)} bar and it carries ${(slabOnly.pressure / 1e5).toFixed(2)} ` +
+              `bar across this plan, which it spans wall to wall: no columns or beams are modelled. ` +
+              `Make it thicker, give it more steel, or make the building narrower.`);
+          }
           neighbourFaces = [{
             name: 'ceiling slab',
             neighbourNodeId: `${compId}${above.suffix}`,
             threshold: slabOnly.pressure,
+            ownWeight,
             area: (plan.shape === 'rectangle')
               ? (plan.width ?? 40) * (plan.length ?? 40)
               : Math.PI * ((plan.diameter ?? 40) / 2) ** 2,
@@ -7952,8 +7953,10 @@ function initializeBurstStates(
             `(${(burstPressure / 6894.76).toFixed(0)} psig)` +
             (neighbourFaces
               ? `; its ${burstFace === 'roof' ? '' : ''}ceiling slab goes at ` +
-                `${(neighbourFaces[0].threshold / 1e5).toFixed(2)} bar ACROSS it ` +
-                `(${(neighbourFaces[0].threshold / 6894.76).toFixed(0)} psi)`
+                `${((neighbourFaces[0].threshold + neighbourFaces[0].ownWeight) / 1e5).toFixed(2)} bar ` +
+                `ACROSS it from below, ` +
+                `${((neighbourFaces[0].threshold - neighbourFaces[0].ownWeight) / 1e5).toFixed(2)} bar from ` +
+                `above (its own weight is ${(neighbourFaces[0].ownWeight / 1e5).toFixed(2)} bar)`
               : ''));
         }
         // Which hot-strength curve this wall weakens along: reinforcing bar

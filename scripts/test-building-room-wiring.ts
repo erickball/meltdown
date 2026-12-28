@@ -13,6 +13,7 @@
 import { buildSimFromPlantJson } from './lib/sim-harness';
 import { buildingRatingForWall } from '../src/simulation/wall-sizing';
 import { BurstCheckOperator } from '../src/simulation/operators/burst-operator';
+import { serializeSimulationState, deserializeSimulationState } from '../src/simulation/serialization';
 
 let failures = 0;
 const check = (ok: boolean, what: string, detail = ''): void => {
@@ -215,7 +216,8 @@ console.log('\nA SHARED SLAB FAILS ON THE DIFFERENCE ACROSS IT');
   {
     const t = build(plant([20], [0.3])).state;
     const th = t.burstStates!.get('bui-1-r1')!.neighbourFaces![0].threshold;
-    t.flowNodes.get('bui-1-r1')!.fluid.pressure = 101325 + 1.5 * th;
+    t.flowNodes.get('bui-1-r1')!.fluid.pressure = 101325 + 1.5 * th +
+      t.burstStates!.get('bui-1-r1')!.neighbourFaces![0].ownWeight;
     const out = op.applyConstraints(t, 0.1);
     const face = out.burstStates!.get('bui-1-r1')!.neighbourFaces![0];
     check(face.failed === true, 'a differential past its threshold does fail it');
@@ -230,6 +232,114 @@ console.log('\nA SHARED SLAB FAILS ON THE DIFFERENCE ACROSS IT');
     check(!!ev && ev.message.includes('NOT modelled'),
       'including that the debris it drops is not modelled');
   }
+}
+
+console.log('\nTHE SLAB WEIGHS SOMETHING, AND WEIGHT ONLY PUSHES DOWN');
+{
+  const slabOf = (s: ReturnType<typeof build>['state']) =>
+    s.burstStates!.get('bui-1-r1')!.neighbourFaces![0];
+  const op = new BurstCheckOperator();
+  /** Whether the slab goes with `dp` (Pa) more below it than above, its
+   *  walls at `T` K, and what was said about it. */
+  const goes = (dp: number, T = 300) => {
+    const t = build(plant([20], [0.3])).state;
+    t.burstStates!.get('bui-1-r1')!.wallTemperature = T;
+    t.flowNodes.get('bui-1-r1')!.fluid.pressure = 3e5 + dp;
+    t.flowNodes.get('bui-1-r2')!.fluid.pressure = 3e5;
+    for (const [id, n] of t.thermalNodes) if (id.startsWith('bui-1')) n.temperature = T;
+    const out = op.applyConstraints(t, 1e-6);
+    return {
+      failed: slabOf(out).failed === true,
+      event: (out.pendingEvents ?? []).find(e => e.message.includes('SLAB FAILURE')),
+      derating: out.burstStates!.get('bui-1-r1')!.hotStrengthFactor!,
+    };
+  };
+  const slab = slabOf(build(plant([20], [0.3])).state);
+  // 5% steel at 7850, the rest concrete at 2300 kg/m3
+  check(near(slab.ownWeight, (0.05 * 7850 + 0.95 * 2300) * 9.81 * 0.3, 1),
+    'it weighs what 0.3 m of steel and concrete weighs', `${slab.ownWeight}`);
+
+  const k = goes(0).derating;
+  const up = k * slab.threshold + slab.ownWeight;
+  const down = k * slab.threshold - slab.ownWeight;
+  check(!goes(0).failed, 'with no pressure across it, it holds itself up');
+  check(!goes(0.99 * up).failed && goes(1.01 * up).failed,
+    'from below, the gas has to lift the slab before it can break it');
+  check(!goes(-0.99 * down).failed && goes(-1.01 * down).failed,
+    'from above, the weight helps, so it goes sooner');
+  check(goes(1.01 * up).event?.message.includes('gave way upward') === true &&
+    goes(-1.01 * down).event?.message.includes('gave way downward') === true,
+    'and the event says which way it went');
+
+  // Heat takes the steel's strength and none of the weight
+  const hot = goes(0, 1300);
+  check(hot.derating * slab.threshold < slab.ownWeight && hot.failed,
+    'a slab hot enough falls under its own weight', `derating ${hot.derating}`);
+  check(hot.event?.message.includes('gave way downward') === true, 'downward');
+
+  // Built too thin for its span: said at build, and it falls
+  {
+    const wide = plant([20], [0.15]);
+    const plan = { width: 40, length: 40 };
+    Object.assign(wide.components[0][1],
+      { ...plan, pressureRating: +buildingRatingForWall({ ...SPEC, ...plan }, WALL).toFixed(2) });
+    const warned: string[] = [];
+    const warn = console.warn;
+    console.warn = (...a: unknown[]) => { warned.push(a.join(' ')); };
+    let t;
+    try { t = build(wide).state; } finally { console.warn = warn; }
+    check(warned.some(w => w.includes('CANNOT HOLD ITSELF UP')),
+      'a slab too thin for its span is called out when the plant is built');
+    check(slabOf(op.applyConstraints(t, 0.1)).failed === true, 'and falls at once');
+  }
+
+  // A save from before slabs had weight
+  {
+    const saved = JSON.parse(JSON.stringify(serializeSimulationState(build(plant([20], [0.3])).state)));
+    for (const [, b] of saved.burstStates) for (const f of b.neighbourFaces ?? []) delete f.ownWeight;
+    const losses: string[] = [];
+    const back = deserializeSimulationState(saved, m => losses.push(m));
+    check(slabOf(back).ownWeight === 0 && losses.some(m => m.includes('weight of floor slabs')),
+      'an old save still opens, and says its slabs have no weight', losses.join(' | '));
+  }
+}
+
+console.log('\nA ROUND BUILDING HAS FLAT FLOORS, NOT DOMED ONES');
+{
+  const ROUND = { shape: 'cylinder' as const, diameter: 40, height: 40, steelFraction: 0.05,
+    steelForm: 'rebar' as const, nqa1: true, label: 'round' };
+  const round = (thickness: number) => {
+    const p = plant([20], [thickness]);
+    const b = p.components[0][1];
+    delete b.width; delete b.length;
+    Object.assign(b, { shape: 'cylinder', diameter: 40,
+      pressureRating: +buildingRatingForWall(ROUND, WALL).toFixed(2) });
+    const s = build(p).state;
+    return { s, slab: s.burstStates!.get('bui-1-r1')!.neighbourFaces![0],
+      strength: s.burstStates!.get('bui-1-r1')!.strengthFactor! };
+  };
+  // Bending, from the edge moment q R^2 / 8 of a disc built into its wall,
+  // against k S t^2 with half of the 5% steel each way at 620 MPa
+  const thin = round(0.3);
+  const k = 0.0125 * (1 - 0.0125);
+  const bending = 8 * k * 620e6 * thin.strength * 0.3 ** 2 / 20 ** 2;
+  check(near(thin.slab.threshold / bending, 1, 1e-6),
+    'a thin one gives way in bending, as a disc held at its edge',
+    `${thin.slab.threshold} vs ${bending}`);
+  // Shear, the whole load over the whole edge: q R / 2 against 0.17 sqrt(f'c) 0.9 t
+  const thick = round(1.5);
+  const shear = 2 * 0.17 * Math.sqrt(27.6) * 1e6 * 0.9 * 1.5 / 20;
+  check(near(thick.slab.threshold / shear, 1, 1e-6),
+    'a thick one shears off round its edge', `${thick.slab.threshold} vs ${shear}`);
+  check(near(thin.slab.area, Math.PI * 400, 1e-6), 'and it opens the whole round plan');
+
+  const { s } = thin;
+  s.flowNodes.get('bui-1-r2')!.fluid.pressure =
+    s.flowNodes.get('bui-1-r1')!.fluid.pressure + 1.01 * thin.slab.threshold;
+  const out = new BurstCheckOperator().applyConstraints(s, 1e-6);
+  check(out.burstStates!.get('bui-1-r1')!.neighbourFaces![0].failed === true &&
+    !out.burstStates!.get('bui-1-r2')!.isBurst,
+    'pressure above drops the floor while the walls hold');
 }
 
 console.log('\nROOMS ARE SEALED UNLESS SOMETHING CONNECTS THEM');
