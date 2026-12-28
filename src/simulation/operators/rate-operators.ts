@@ -3966,7 +3966,11 @@ export class CladdingOxidationRateOperator implements RateOperator {
           `stands in water. A clad node without one is a build error.`
         );
       }
-      const { liquidArea, vaporArea } = effectiveSurfaceAreas(conn, coolantNode);
+      // What has melted and run off took its surface and its metal with it
+      // (corium.ts); `oxidizedFraction` is of the metal still here.
+      const left = node.initialMass ? node.mass / node.initialMass : 1;
+      const wetted = effectiveSurfaceAreas(conn, coolantNode);
+      const liquidArea = wetted.liquidArea * left, vaporArea = wetted.vaporArea * left;
       const rodDiameter = conn.characteristicDiameter ?? coolantNode.hydraulicDiameter;
 
       // --- Oxide thickness already grown --------------------------------
@@ -4085,7 +4089,7 @@ export class CladdingOxidationRateOperator implements RateOperator {
 
       // --- Book it ---------------------------------------------------------
       const nodeRates = rates.thermalNodes.get(id) || { dTemperature: 0 };
-      nodeRates.dOxidizedFraction = dm_Zr_dt / ox.totalZrMass;
+      nodeRates.dOxidizedFraction = dm_Zr_dt / (ox.totalZrMass * left);
 
       const heat = molZrSteam * STEAM_REACTION_ENTHALPY + molZrAir * AIR_REACTION_ENTHALPY;
 

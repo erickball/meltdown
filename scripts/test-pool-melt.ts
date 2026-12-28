@@ -18,7 +18,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import { test, assert, report, buildSimFromPlantJson, run } from './lib/sim-harness';
 import { CoriumRelocationRateOperator, fallingMeltHeat, wireSavedRelocation } from '../src/simulation/operators/corium';
-import { meltFraction, nodeHeatCapacity, solidHeatContent } from '../src/simulation/operators/rate-operators';
+import { CladdingOxidationRateOperator, meltFraction, nodeHeatCapacity, solidHeatContent } from '../src/simulation/operators/rate-operators';
 import type { SimulationState, ThermalNode } from '../src/simulation/types';
 
 // Run from the repo root, as npm test does
@@ -118,6 +118,20 @@ test('Melt takes all its heat with it, and gives part of it to the water it fall
   const f = [0, 0.1, 1, 5].map(z => fallingMeltHeat(fuel, node, z));
   console.log(`      falling through 0.1, 1 and 5 m of water: ${f.slice(1).map(x => (x / 1e3).toFixed(0)).join(', ')} kJ/kg`);
   assert(f[0] === 0 && f[1] > 0 && f[2] > f[1] && f[3] > f[2] && f[3] < held, `heat given up on the way: ${f}`);
+});
+
+test('Cladding that has melted and run off does not go on burning where it was', () => {
+  // Burnt as if it were all still there, the last 1% of a section reached 6500 C once air came in
+  const state = drainedPool(2300).state, clad = rackSections(state, 'pool')!.clad[4];
+  const op = new CladdingOxidationRateOperator();
+  const burn = () => { const r = op.computeRates(state).thermalNodes.get(clad.id)!; return { heating: r.dTemperature, fraction: r.dOxidizedFraction! }; };
+  const whole = burn();
+  clad.mass = 0.02 * clad.initialMass!;
+  const scrap = burn();
+  console.log(`      heating ${whole.heating.toFixed(2)} K/s whole, ${scrap.heating.toFixed(2)} K/s with 2% left`);
+  assert(whole.heating > 0 && whole.fraction > 0, 'it should be burning');
+  assert(Math.abs(scrap.heating / whole.heating - 1) < 1e-9, 'a kilogram heats no faster for the rest having gone');
+  assert(Math.abs(scrap.fraction / whole.fraction - 1) < 1e-9, 'nor does it burn through faster');
 });
 
 report('Pool melt and relocation');
