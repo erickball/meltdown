@@ -167,7 +167,7 @@ gave; with nothing subcooled at the inlet the weights vanish together with
 (h_f - h_in), so it tends to h_f and the economizer degenerates to zero
 subcooling continuously.
 
-**KNOWN OPEN: the volume residual can fold.** The boundary move
+**CLOSED 2026-12-28 (end of §3c): the volume residual could fold.** The boundary move
 (`reconcileSlugMass`) is evaluated at the walk's TRIAL pressure, which closes
 a positive feedback loop inside the root find: a higher trial pressure leaves
 more of the tube subcooled, the bigger slug takes mass at the cold profile
@@ -522,21 +522,36 @@ finds occasional steps of up to ~0.9 bar (13 in 4,620 solves, against 108 in
 fold itself (next) is close by: 0.1-0.3 MJ below the operating state, 154 and
 167 bar pack the same inventory.
 
-**Still open.** The general fold (§3a): `reconcileSlug` is still
-evaluated at the walk's TRIAL pressure, and near-critical states can still
-present several roots. Its mechanism was pinned down on 2026-12-12 and it
-needs a superheat pin above saturation (du3 > 0; with du3 = 0 a scan of 128
-synthetic states found none): moving a kilogram of saturated liquid across
-the 1-2 boundary leaves the boiling section x-bar u_fg short or long against
-its fixed mean quality, and the closure settles that against STEAM at the
-pinned u3, whose volume per joule is about half again the tie line's. So the
-residual carries a term + rho_slug (du_f/dP) x-bar u_fg (kappa_3 - kappa_tie)
-that does not vanish at the reference, on both sides of it, and it beats
-compression whenever the economizer is long and shallowly subcooled next to
-a small boiling section (201 of 432 synthetic states with du3 = 200-600
-kJ/kg, e.g. 40 bar, 70% economizer at 50 kJ/kg mean subcooling). A real
-boundary move at fixed totals is steam-neutral; the fixed-mean boiling
-profile is what converts it. `subcooledSectionMean` survives only to seed the
+**The steam is held through a pressure move (2026-12-28; closes the general
+fold of §3a).** Mechanism, pinned down on 2026-12-12: moving a kilogram of
+saturated liquid across the 1-2 boundary leaves the boiling section x-bar
+u_fg short or long against its fixed mean quality, and the closure settled
+that against STEAM at the pinned u3, whose volume per joule is about half
+again the tie line's. A real boundary move at fixed totals is steam-neutral.
+
+So the split of the leftovers is now read at `PRef`, the pressure the ledger
+was last published at, and the steam mass is held while the trial pressure
+moves; the boiling section's mean quality is whatever its energy says, and on
+the tie line that fixes its volume whatever its profile. `steamExcess` records
+how far the steam then stands from a developed section's, and fades as
+
+    d(steamExcess)/dt = - steamExcess Q2 / (m2 h_fg)
+
+the time the section's water takes to boil through it (`steamExcessRate`). At
+zero excess the closure is the previous one exactly, so steady states do not
+move. The mixture's two ends bound the held mass: all liquid (steam condenses
+onto it until it is saturated) and all vapour (what more there is superheats).
+
+`scripts/probe-otsg-fold.ts`, 864 synthetic tubes, 40-180 bar: volume rising
+with pressure in 310 and several pressures in 216 before, none in either now,
+including the 820 whose mixture reaches one of its ends inside the scan.
+
+What this is not: the developed split itself still has the fold as a function
+of pressure, so at fixed contents a tube could drift from one of its pressures
+to the other over a boil-through time, where it used to jump. And the whole
+section recovers at one rate; a real tube would see the change travel up it.
+
+`subcooledSectionMean` survives only to seed the
 design point and to build test fixtures - no runtime path prices a section
 from a feed enthalpy any more.
 
