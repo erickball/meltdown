@@ -131,13 +131,16 @@ Measured 2026-12-28 on level 1 with nobody at it.
   melting (~2880 K) in about 150 s. The froth stays where the heat in the water
   holds it, and the pool reaches 1.04 bar. (Until 2026-12-28 the fire lifted the
   froth onto the hot sections, and part of the rack was quenched at 1.25 bar.)
-- **~15,340 s, a steam surge from the melt.** By then 5 t of molten fuel lies on
-  the floor under 0.9 m of water and gives it ~12 MW (~0.5 MW/m2). That steam
-  does come up through the water. The froth climbs onto hot sections, which
-  boil more, up to 1.8 bar; about 11 t of water goes and most of the rack
-  cools. The same with a 50 ms step cap. What sets it off is physical; how big
-  it gets depends on how fast a whole section (46 cm) can be wetted at once,
-  and is uncertain.
+- **~15,340 s, a steam surge, set off by the melt.** By then 5 t of molten fuel
+  lies on the floor under 0.9 m of water and gives it ~12 MW. That steam does
+  come up through the water and lifts the froth onto hot rods. From there the
+  heat stored in the RACK drives it: 500-650 MW for about 20 s, more than half
+  of it from the top section, which is near melting. Up to ~290 kg/s of steam
+  leaves, ~245 of it through the 1 m2 vent, which needs 1.8-1.9 bar behind it
+  to pass that much. About 11 t of water goes and most of the rack cools. The
+  peak is the same with a 50 ms step cap and with 24 rack sections instead of 8
+  (1.85 bar). What is uncertain is how much heat froth takes from rods too hot
+  to wet, and that the melting top section is still treated as standing rods.
 - **~17,000 s, the pool is dry** and the rack heats up again.
 
 What raises no bubbles, and is left out of `PhaseTraffic.boiling`:
