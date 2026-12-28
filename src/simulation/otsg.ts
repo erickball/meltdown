@@ -810,7 +810,10 @@ export interface OtsgEval {
    *  implicit function - residual derivatives at the solved pressure - so
    *  it costs residual evaluations, not root finds. Absent when a
    *  perturbation lands on a regime edge (no tangent there). */
-  tangent?: { dPdm: number; dPdU: number; dPdm1: number; dPdU1: number };
+  tangent?: { dPdm: number; dPdU: number; dPdm1: number; dPdU1: number; dPdExcess: number };
+  /** kg - steam standing beyond what a developed boiling section would have
+   *  handed on, at P (OtsgSlug.steamExcess). Zero in steady flow. */
+  steamExcess?: number;
 }
 
 const P_MIN = 700;      // Pa - just above the triple point
@@ -1015,6 +1018,48 @@ export interface OtsgSlug {
   /** Saturated-liquid energy (J/kg) the pair was last reconciled to;
    *  undefined = take it as it stands (first evaluation). */
   uFRef?: number;
+  /** kg - how much more steam stands above the boiling section than a fully
+   *  developed one would have handed on (see developedSteam), at PRef.
+   *  Moving the pressure moves the boundaries, not the steam, so this is what
+   *  a pressure change leaves behind; it fades as water boils its way through
+   *  the section (steamExcessRate). Undefined (with PRef) = a developed
+   *  section at whatever pressure is asked about. */
+  steamExcess?: number;
+  /** Pa - the pressure steamExcess was measured at. */
+  PRef?: number;
+}
+
+/**
+ * Steam mass (kg) of leftovers (mR, UR) whose boiling section is fully
+ * developed: quality linear in length from 0 to 1, which is what a steady flow
+ * under a wall builds, with everything above it at the wall's superheat du3.
+ * Every kilogram promoted from that profile's mean to pinned steam costs
+ * (u3 - u2Full). Zero or less: too little energy to dry out. The leftover mass
+ * or more: more than pinned steam can hold.
+ */
+function developedSteam(mR: number, UR: number, sat: SaturationProps, du3: number): number {
+  const u2Full = sat.u_f + boilingMeanQuality(sat.v_f, sat.v_g) * (sat.u_g - sat.u_f);
+  return (UR - mR * u2Full) / (sat.u_g + Math.max(0, du3) - u2Full);
+}
+
+/** A tube's steam excess (kg) restated at pressure P, with its superheat pin
+ *  held: what re-basing the ledger there would record. */
+export function steamExcessAt(P: number, massTotal: number, UTotal: number, slug: OtsgSlug, du3: number): number {
+  return otsgPartitionAtP(P, { massTotal, UTotal, slug, du3, vRatio1: 1, vSteam: (_u, sat) => sat.v_g }).steamExcess ?? 0;
+}
+
+/**
+ * How fast a boiling section forgets a displaced mix (kg/s, for
+ * OtsgSlug.steamExcess): over the time its water takes to boil through it,
+ * m2 h_fg / Q2. By then every kilogram has entered as saturated liquid under
+ * the present conditions and the developed profile is back. One rate for the
+ * whole section, where a real tube would see the change travel up it (Erick's
+ * choice, 2026-12-28). No boiling, no renewal.
+ */
+export function steamExcessRate(ev: OtsgEval, Q2: number): number {
+  const m2 = ev.sections[1].mass;
+  if (!(m2 > 0) || !(Q2 > 0) || !ev.steamExcess) return 0;
+  return -ev.steamExcess * Q2 / (m2 * (ev.sat.h_g - ev.sat.h_f));
 }
 
 /** Never more slug than the tube holds. Capping the mass rescales the energy
@@ -2232,6 +2277,8 @@ export interface OtsgAtP {
   /** True when v3 came from a superheatedV inversion, so a caller iterating
    *  nearby pressures can carry it as the next warm start. */
   v3Solved: boolean;
+  /** kg - steam beyond the developed section's, at this pressure (absent: none). */
+  steamExcess?: number;
 }
 
 export interface OtsgAtPArgs {
@@ -2266,8 +2313,9 @@ export interface OtsgAtPArgs {
  *  - m3 <= 0 (flooded): no dry steam. The boiling section's mean quality is
  *    the energy's to set; below zero quality the leftovers are simply liquid
  *    cooler than saturation, which subcooledLiquidV continues.
- *  - 0 < m3 < mR (dryout/superheat): the pin sets u3, the energy sets m3,
- *    the rest boils.
+ *  - 0 < m3 < mR (dryout/superheat): the pin sets u3, the energy and the
+ *    steam already standing there (OtsgSlug.steamExcess) set m3, the rest
+ *    boils.
  *  - m3 >= mR: the totals carry more energy than pinned steam can hold at
  *    this pressure, so u3 unpins upward and the leftovers are one
  *    superheated region.
@@ -2291,6 +2339,25 @@ export function otsgPartitionAtP(P: number, a: OtsgAtPArgs): OtsgAtP {
   // water standing in the tube and a feed-temperature move no longer
   // reprices it either.
   const raw = capSlug(slug.m1, slug.U1, massTotal);
+  // THE STEAM THAT STANDS THERE. Read at the pressure the pair was last made
+  // consistent with, and held while the trial pressure moves: raising the
+  // pressure turns some of the boiling section's water into economizer, and
+  // takes nothing from the steam and gives it nothing. What is left of the
+  // boiling section then has whatever mean quality its energy says.
+  //
+  // Splitting the leftovers by the DEVELOPED profile at every trial pressure
+  // instead - the rule here until 2026-12-28 - put the energy that quality
+  // could not hold into steam, whose volume per joule is half again the
+  // mixture's. Squeezing the tube then made it bigger over part of the range,
+  // and one inventory packed at two or three pressures 10-40 bar apart
+  // (scripts/probe-otsg-fold.ts).
+  let held: number | undefined;
+  if (slug.PRef !== undefined && slug.steamExcess !== undefined) {
+    const mR0 = massTotal - raw.m1;
+    // (A water-solid tube can stand above the dome; it holds no steam.)
+    const dev = developedSteam(mR0, UTotal - raw.U1, saturationAtP(Math.min(slug.PRef, domeTopP())), du3);
+    held = Math.max(0, Math.min(mR0, Math.max(0, Math.min(mR0, dev)) + slug.steamExcess));
+  }
   // How much liquid the leftovers can give the slug on a pressure rise,
   // judged with the slug at the energy it actually holds (no repricing to
   // undo, which is what let the root find talk itself up to 220 bar).
@@ -2306,7 +2373,9 @@ export function otsgPartitionAtP(P: number, a: OtsgAtPArgs): OtsgAtP {
     const mR0 = massTotal - raw.m1, UR0 = UTotal - raw.U1;
     uJoin = 0.5 * (uFRef + sat.u_f);
     if (mR0 > 0 && UR0 / mR0 < uJoin) uJoin = Math.max(0, UR0 / mR0);
-    joinCap = slugJoinCap(mR0, UR0, uJoin, sat.u_g);
+    // Liquid comes out of the boiling section, not out of the steam above it.
+    const steam = held ?? 0;
+    joinCap = slugJoinCap(mR0 - steam, UR0 - steam * (sat.u_g + du3), uJoin, sat.u_g);
   }
   let rec = reconcileSlug(raw.m1, raw.U1, uFRef ?? NaN, sat.u_f, massTotal, joinCap, uJoin);
   // A rise the leftovers' liquid could not pay for in full is paid for by
@@ -2320,7 +2389,10 @@ export function otsgPartitionAtP(P: number, a: OtsgAtPArgs): OtsgAtP {
     const uA = 2 * raw.U1 / raw.m1 - uFRef;
     if (uFRef - uA > 0) {
       uARise = uA;
+      const before = massTotal - rec.m1;
       rec = condenseOntoSlug(rec.m1, rec.U1, uA, sat.u_f, massTotal, UTotal);
+      // It takes the remainder as it stands, steam and mixture alike.
+      if (held !== undefined && before > 0) held *= (massTotal - rec.m1) / before;
     }
   }
   // THE ECONOMIZER THAT IS THE WHOLE TUBE. An economizer that has taken every
@@ -2360,7 +2432,6 @@ export function otsgPartitionAtP(P: number, a: OtsgAtPArgs): OtsgAtP {
   const UR = UTotal - U1;
   const vBarFull = boilingMeanVolume(sat.v_f, sat.v_g, 1);
   const x2BarFull = (vBarFull - sat.v_f) / (sat.v_g - sat.v_f);
-  const u2Full = sat.u_f + x2BarFull * (sat.u_g - sat.u_f);
   if (mR <= Math.max(1e-12, UR / U3_CEILING)) {
     // The leftovers cannot carry the leftover energy below the table
     // ceiling (a sliver holding everything, or nothing holding something)
@@ -2374,10 +2445,20 @@ export function otsgPartitionAtP(P: number, a: OtsgAtPArgs): OtsgAtP {
     return { sat, m1, u1, v1, uTop1, m2: 0, x2Bar: 0, v2: sat.v_f, m3: 0, u3: sat.u_g, v3: sat.v_g, Vsum: m1 * v1, regime: 'flooded', v3Solved: false };
   }
   const u3 = sat.u_g + du3;
-  // Superheat mass from the energy total: every kilogram promoted from
-  // the full boiling profile to pinned steam costs (u3 - u2Full).
-  const m3 = du3 > 1e-9 ? (UR - mR * u2Full) / (u3 - u2Full)
-    : (UR - mR * u2Full) / (sat.u_g - u2Full);   // dryout pin: vapor at u_g
+  // Superheat mass from the energy total (dryout pin, du3 = 0: vapor at u_g).
+  const m3Dev = developedSteam(mR, UR, sat, du3);
+  let m3 = m3Dev;
+  if (held !== undefined && m3Dev < mR) {
+    // The steam that stands there, as far as the mixture under it can exist.
+    // Below its liquid end the mixture would be subcooled water with steam
+    // standing on it: the steam condenses until it is saturated. Above its
+    // vapour end the mixture has boiled dry: what more there is superheats.
+    // Both are the energy balance with the mixture AT that end.
+    const allLiquidMix = (UR - mR * sat.u_f) / (u3 - sat.u_f);
+    const allVapourMix = UR > mR * sat.u_g ? (UR - mR * sat.u_g) / (u3 - sat.u_g) : 0;
+    m3 = Math.min(Math.max(held, allVapourMix), allLiquidMix);
+  }
+  const steamExcess = Math.max(0, m3) - Math.max(0, m3Dev);
   if (m3 <= 0) {
     // Flooded: the mean quality is the energy's to set, and below zero it
     // is simply liquid cooler than saturation - continuous at x2Bar = 0.
@@ -2386,7 +2467,7 @@ export function otsgPartitionAtP(P: number, a: OtsgAtPArgs): OtsgAtP {
     const v2 = x2Bar >= 0
       ? sat.v_f + x2Bar * (sat.v_g - sat.v_f)
       : subcooledLiquidV(uBar2, P);
-    return { sat, m1, u1, v1, uTop1, m2: mR, x2Bar, v2, m3: 0, u3: sat.u_g, v3: sat.v_g, Vsum: m1 * v1 + mR * v2, regime: 'flooded', v3Solved: false };
+    return { sat, m1, u1, v1, uTop1, m2: mR, x2Bar, v2, m3: 0, u3: sat.u_g, v3: sat.v_g, Vsum: m1 * v1 + mR * v2, regime: 'flooded', v3Solved: false, steamExcess };
   }
   if (m3 >= mR) {
     // More energy than wall-limited steam can hold: u3 unpins upward and
@@ -2410,9 +2491,13 @@ export function otsgPartitionAtP(P: number, a: OtsgAtPArgs): OtsgAtP {
   const solve3 = du3 > 1e-9;
   const v3 = !solve3 ? sat.v_g : a.vSteam ? a.vSteam(u3, sat) : superheatedV(u3, P, 1e-6, a.v3Hint, sat);
   const m2 = mR - m3;
+  // The mixture's mean quality is its energy's; on the tie line that is its
+  // volume too, whatever the profile. (A developed section's is x2BarFull.)
+  const x2Bar = steamExcess === 0 ? x2BarFull : ((UR - m3 * u3) / m2 - sat.u_f) / (sat.u_g - sat.u_f);
+  const v2 = steamExcess === 0 ? vBarFull : sat.v_f + x2Bar * (sat.v_g - sat.v_f);
   return {
-    sat, m1, u1, v1, uTop1, m2, x2Bar: x2BarFull, v2: vBarFull, m3, u3, v3,
-    Vsum: m1 * v1 + m2 * vBarFull + m3 * v3,
+    sat, m1, u1, v1, uTop1, m2, x2Bar, v2, m3, u3, v3, steamExcess,
+    Vsum: m1 * v1 + m2 * v2 + m3 * v3,
     regime: solve3 ? 'superheat' : 'dryout',
     v3Solved: solve3,
   };
@@ -2708,6 +2793,7 @@ export function evaluateOtsgPartition(
     r.m1 > 0 && !(r.m3 > 0) && (!(r.m2 > 0) || r.x2Bar <= 0);
   const closedForm = (
     P: number, massTotal: number, UTotal: number, m1L: number, U1L: number, du3: number, vRatio1: number,
+    excessL: number | undefined,
   ): OtsgAtP => {
     if (P > domeTopP()) {
       // ABOVE THE DOME there is no saturation to partition across, and a tube
@@ -2717,7 +2803,7 @@ export function evaluateOtsgPartition(
       // harder, and the dome's top bounds where a boiling boundary can sit,
       // not how hard liquid can be pressed. So the partition is the one the
       // dome's top has, with section 1 compressed on to P.
-      const top = closedForm(domeTopP(), massTotal, UTotal, m1L, U1L, du3, vRatio1);
+      const top = closedForm(domeTopP(), massTotal, UTotal, m1L, U1L, du3, vRatio1, excessL);
       if (!allLiquid(top)) {
         throw new Error(`[OTSG] no partition above the dome: at ${(domeTopP() / 1e5).toFixed(1)} bar ` +
           `the tube still holds vapour (${top.m2.toFixed(3)} kg at mean quality ` +
@@ -2730,7 +2816,7 @@ export function evaluateOtsgPartition(
     }
     const r = otsgPartitionAtP(P, {
       massTotal, UTotal,
-      slug: { m1: m1L, U1: U1L, uFRef: slug.uFRef },
+      slug: { m1: m1L, U1: U1L, uFRef: slug.uFRef, steamExcess: excessL, PRef: slug.PRef },
       du3, vRatio1,
       // The isobar reaches the hottest metal; steam the pin cannot hold can
       // be hotter than that, and is inverted on the surface itself (the two
@@ -2764,9 +2850,11 @@ export function evaluateOtsgPartition(
     // Metal colder than saturation leaves the section at saturated vapour.
     return TMean > r.sat.T ? isobarAt(iso, 'u', TMean) - r.sat.u_g : 0;
   };
-  const atPX = (P: number, massTotal: number, UTotal: number, m1L: number, U1L: number): AtP => {
+  const atPX = (
+    P: number, massTotal: number, UTotal: number, m1L: number, U1L: number, excessL = slug.steamExcess,
+  ): AtP => {
     let du3 = du3Carry, vRatio1 = vRatioCarry;
-    let r = closedForm(P, massTotal, UTotal, m1L, U1L, du3, vRatio1);
+    let r = closedForm(P, massTotal, UTotal, m1L, U1L, du3, vRatio1, excessL);
 
     // THE ECONOMIZER'S SHAPE, from a march over the metal it covers. The
     // march needs the section's length and the shape moves that length by a
@@ -2833,7 +2921,7 @@ export function evaluateOtsgPartition(
           if (!((next - a) * (b - next) > 0)) next = 0.5 * (a + b);
         }
         du3 = next;
-        r = closedForm(P, massTotal, UTotal, m1L, U1L, du3, vRatio1);
+        r = closedForm(P, massTotal, UTotal, m1L, U1L, du3, vRatio1, excessL);
       }
       du3Carry = du3;
     }
@@ -3030,6 +3118,7 @@ export function evaluateOtsgPartition(
   const ev = finish(P, fin.sat, fin.m1, fin.u1, fin.v1, fin.m2, fin.x2Bar, fin.v2,
     fin.m3, fin.u3, v3, fin.regime, fin.sat.u_g + fin.du3);
   if (fin.uTop1 < fin.sat.u_f) ev.uTop1 = fin.uTop1;
+  ev.steamExcess = fin.steamExcess ?? 0;
   if (tangentSpec) {
     // Implicit-function tangent of the volume closure R(P; m, U, m1) = 0:
     // dP/dx = -(dR/dx)/(dR/dP), every derivative one residual evaluation
@@ -3045,8 +3134,8 @@ export function evaluateOtsgPartition(
       const dm = Math.max(0.5, 2e-3 * massTotal);
       const dU = Math.max(1e5, 2e-3 * Math.abs(UTotal));
       const dP = 2e-3 * P;
-      const R = (Pq: number, mT: number, UT: number, m1L: number, U1L: number): number => {
-        const r = atPX(Pq, mT, UT, m1L, U1L).Vsum - V;
+      const R = (Pq: number, mT: number, UT: number, m1L: number, U1L: number, excess = slug.steamExcess): number => {
+        const r = atPX(Pq, mT, UT, m1L, U1L, excess).Vsum - V;
         if (!Number.isFinite(r) || Math.abs(r) > 1e3 * V) throw new Error('sentinel');
         return r;
       };
@@ -3062,8 +3151,12 @@ export function evaluateOtsgPartition(
       const dPdU = -((R(P, massTotal, UTotal + dU, m1L, U1L) - R0) / dU) / RP;
       const dPdm1 = -((R(P, massTotal, UTotal, m1L + dm, U1L) - R0) / dm) / RP;
       const dPdU1 = -((R(P, massTotal, UTotal, m1L, U1L + dU) - R0) / dU) / RP;
-      if ([dPdm, dPdU, dPdm1, dPdU1].every(Number.isFinite)) {
-        ev.tangent = { dPdm, dPdU, dPdm1, dPdU1 };
+      // (A pair with no steam on its books yet has nothing to perturb; the
+      // evaluation that publishes it writes one.)
+      const dPdExcess = slug.steamExcess === undefined ? 0
+        : -((R(P, massTotal, UTotal, m1L, U1L, slug.steamExcess + dm) - R0) / dm) / RP;
+      if ([dPdm, dPdU, dPdm1, dPdU1, dPdExcess].every(Number.isFinite)) {
+        ev.tangent = { dPdm, dPdU, dPdm1, dPdU1, dPdExcess };
       }
     } catch {
       // no tangent in this neighborhood

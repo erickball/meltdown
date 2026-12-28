@@ -1,4 +1,4 @@
-import { flushedState, outLines, turnover } from './operators/flushed-node';
+import { averageState, outLines, turnover } from './operators/flushed-node';
 import { fireDueScenarioEvents } from './scenario';
 import { applyStiffConvection, clearStiffConvection } from './operators/stiff-convection';
 /**
@@ -48,6 +48,7 @@ export interface FlowNodeRates {
   dNcg?: GasComposition;  // mol/s - rate of NCG moles change (optional, only if NCG present)
   dOtsgM1?: number;       // kg/s - OTSG subcooled-section mass rate (its partition state)
   dOtsgU1?: number;       // W    - and its energy rate: the slug carries its own
+  dOtsgSteam?: number;    // kg/s - OTSG steam beyond the developed boiling section's (OtsgSlug.steamExcess)
   dDepositedCsI?: number; // mol/s - CsI aerosol plating out onto this node's surfaces
   /** What a reaction over a node's water does to the gas there: kg/s of steam it
    *  makes (less what it uses up), and W of heat it leaves in the gas. Part of
@@ -262,6 +263,9 @@ export function addRates(a: StateRates, b: StateRates): StateRates {
     if (aRates.dOtsgU1 !== undefined || bRates.dOtsgU1 !== undefined) {
       combined.dOtsgU1 = (aRates.dOtsgU1 ?? 0) + (bRates.dOtsgU1 ?? 0);
     }
+    if (aRates.dOtsgSteam !== undefined || bRates.dOtsgSteam !== undefined) {
+      combined.dOtsgSteam = (aRates.dOtsgSteam ?? 0) + (bRates.dOtsgSteam ?? 0);
+    }
     if (aRates.dNcg || bRates.dNcg) {
       combined.dNcg = emptyGasComposition();
       for (const species of ALL_GAS_SPECIES) {
@@ -422,6 +426,7 @@ export function accumulateRates(target: StateRates, source: StateRates, factor =
     t.dEnergy += r.dEnergy * factor;
     if (r.dOtsgM1 !== undefined) t.dOtsgM1 = (t.dOtsgM1 ?? 0) + r.dOtsgM1 * factor;
     if (r.dOtsgU1 !== undefined) t.dOtsgU1 = (t.dOtsgU1 ?? 0) + r.dOtsgU1 * factor;
+    if (r.dOtsgSteam !== undefined) t.dOtsgSteam = (t.dOtsgSteam ?? 0) + r.dOtsgSteam * factor;
     if (r.dDepositedCsI !== undefined) {
       t.dDepositedCsI = (t.dDepositedCsI ?? 0) + r.dDepositedCsI * factor;
     }
@@ -522,6 +527,7 @@ export function scaleRates(rates: StateRates, factor: number): StateRates {
     // Scale NCG rates if present
     if (r.dOtsgM1 !== undefined) scaled.dOtsgM1 = r.dOtsgM1 * factor;
     if (r.dOtsgU1 !== undefined) scaled.dOtsgU1 = r.dOtsgU1 * factor;
+    if (r.dOtsgSteam !== undefined) scaled.dOtsgSteam = r.dOtsgSteam * factor;
     if (r.dNcg) {
       scaled.dNcg = emptyGasComposition();
       for (const species of ALL_GAS_SPECIES) {
@@ -656,6 +662,9 @@ export function applyRatesToState(state: SimulationState, rates: StateRates, dt:
       // floors absorb float residue (the rates are constructed to vanish as
       // the section empties); the ceiling is the physical statement that one
       // section cannot hold more water than the whole node does.
+      if (node.otsg && node.otsg.steamExcess !== undefined && nodeRates.dOtsgSteam !== undefined) {
+        node.otsg.steamExcess += nodeRates.dOtsgSteam * dt;
+      }
       if (node.otsg && nodeRates.dOtsgM1 !== undefined) {
         const m1Raw = node.otsg.m1 + nodeRates.dOtsgM1 * dt;
         const U1Raw = node.otsg.U1 + (nodeRates.dOtsgU1 ?? 0) * dt;
@@ -959,6 +968,11 @@ export function computeRatesNorm(rates: StateRates, state: SimulationState): num
       if (r.dOtsgM1 !== undefined && node.fluid.mass > 0) {
         const relM1Rate = r.dOtsgM1 / node.fluid.mass;
         sumSq += relM1Rate * relM1Rate;
+        count++;
+      }
+      if (r.dOtsgSteam !== undefined && node.fluid.mass > 0) {
+        const relSteamRate = r.dOtsgSteam / node.fluid.mass;
+        sumSq += relSteamRate * relSteamRate;
         count++;
       }
       // The slug's ENERGY is integrated state too, and it is measured
@@ -2145,12 +2159,12 @@ export class RK45Solver {
   }
   public lastClosureDetail?: { predicted: number; mismatch: number; response: number; c: number; mass: number };
 
-  // Nodes priced at their end-of-step state, summed over all attempts.
+  // Nodes priced at their average state, summed over all attempts.
   public flushedNodeSteps = 0;
 
   /**
    * Find the nodes this step's flow replaces more than once, stamp them with
-   * the state they end the step in, and re-book the first stage's transport at
+   * their average state over the step, and re-book the first stage's transport at
    * those prices (the later stages read the stamp). Only while the flows are
    * fixed for the step, i.e. with implicit momentum. See flushed-node.ts.
    */
@@ -2161,7 +2175,7 @@ export class RK45Solver {
     for (const [id, out] of outLines(state)) {
       const node = state.flowNodes.get(id);
       if (!node || node.isBoundary || node.otsg || !(turnover(node, out, dt) > 1)) continue;
-      node.outflowState = flushedState(node, dt, k0.flowNodes.get(id)!, out);
+      node.outflowState = averageState(node, dt, k0.flowNodes.get(id)!, out);
       stamped++;
     }
     if (stamped > 0) {

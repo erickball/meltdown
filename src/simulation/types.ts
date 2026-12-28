@@ -415,7 +415,7 @@ export interface PhaseTraffic {
   }>;
   /** Steam made in the node's water by heat and flashing, kg/s; negative when
    *  it condenses. Not what comes off its surface: made by the heat of
-   *  rods standing out of it (dryRodHeat in rising-gas.ts) or of a fire over
+   *  rods standing out of it (rodHeat in rising-gas.ts) or of a fire over
    *  it, or drawn off by gas diluting the steam (phase-traffic.ts). */
   boiling: number;
   /** The part of `boiling` made at a known height, between `lo` and `hi`
@@ -471,7 +471,7 @@ export interface FlowNode {
   // water and dry steam, 0 for one mixture throughout. A readout; the draws
   // and the views use the void profile itself (operators/phase-profile.ts).
   separation?: number;
-  // The node as it stands at the end of the step, for one the step's own flow
+  // The node as it is on average over the step, for one the step's own flow
   // replaces more than once: what leaves it is priced there
   // (operators/flushed-node.ts). Stamped on the integrator's working copy
   // after the first stage, never on an accepted state.
@@ -571,6 +571,11 @@ export interface FlowNode {
      *  on the way up - otsg.ts reconcileSlug); written back with the pair
      *  from exact partition solves only. Undefined until the first solve. */
     uFRef?: number;
+    /** kg, integrated - steam standing beyond what a developed boiling
+     *  section would have handed on, measured at PRef (Pa), the pressure the
+     *  partition was last published at. See OtsgSlug. */
+    steamExcess?: number;
+    PRef?: number;
     heatArea: number;        // m2 - this bundle's tube heat-transfer area
     shellNodeId: string;     // gas-side flow node
     /** Fraction of the shell stream this bundle sees (1 when it is the only
@@ -619,7 +624,7 @@ export interface FlowNode {
     partitionLin?: {
       m: number; U: number; m1: number; U1: number; uFRef?: number;
       P: number;
-      dPdm: number; dPdU: number; dPdm1: number; dPdU1: number;
+      dPdm: number; dPdU: number; dPdm1: number; dPdU1: number; dPdExcess: number;
       ev: unknown;
     };
     /** Derived cache: the full partition evaluation for exactly these
@@ -634,6 +639,7 @@ export interface FlowNode {
       forM1: number;
       forU1: number;
       forUFRef?: number;
+      forSteamExcess?: number;
       ev: unknown;
       /** false when the entry rode the partitionLin tangent: its sections
        *  are the anchor's, good for stage rates but not for invariants -

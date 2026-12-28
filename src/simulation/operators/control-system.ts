@@ -36,7 +36,7 @@
  */
 
 import { pumpDischargePaths } from './pump-curve';
-import { SimulationState, ControllerState, ControllerSignal, ControllerSensorKind, FlowNode } from '../types';
+import { SimulationState, ControllerState, ControllerSignal, ControllerSensorKind, FlowNode, PumpState } from '../types';
 import { ConstraintOperator } from '../rk45-solver';
 import type { PhaseLayers } from '../../types';
 import { cloneSimulationState } from '../solver';
@@ -1008,8 +1008,13 @@ export class ControlSystemOperator implements ConstraintOperator {
    * before anything flows. Followed downstream from the pump's discharge
    * through liquid-full nodes - which pass a pressure change straight on -
    * to the first node that can take the flow up without its pressure
-   * answering within a scan: one with a vapour space, or the suction of the
-   * next pump in the train. The lift along the way is static head too. At a
+   * answering within a scan: one with a vapour space. The lift along the way is
+   * static head too. A pump further along the train helps: a casing full of
+   * water only passes on what this pump makes, so its suction pressure is no
+   * load of its own, and its shutoff head comes off the total - which can leave
+   * less than nothing. (Taken as the load, a condensate pump's gain came out
+   * ten times too high and inverse to the flow of the moment, and the pump
+   * hunted on it as soon as it left full speed.) At a
    * branch the path is the line carrying the most flow. A path that comes
    * back to a node it has visited is a closed liquid loop, where the pump's
    * whole head is friction and there is no static head at all.
@@ -1020,10 +1025,10 @@ export class ControlSystemOperator implements ConstraintOperator {
     pumpNode: FlowNode,
     rho: number,
   ): number {
-    const pumpNodes = new Set<string>();
+    const pumpAt = new Map<string, PumpState>();
     for (const [, p] of state.components.pumps) {
       const c = state.flowConnections.find(x => x.id === p.connectedFlowPath);
-      if (c) pumpNodes.add(c.fromNodeId);
+      if (c) pumpAt.set(c.fromNodeId, p);
     }
     const visited = new Set<string>([pumpNode.id]);
     let lift = rho * 9.81 * (discharge.elevation || 0);
@@ -1033,7 +1038,7 @@ export class ControlSystemOperator implements ConstraintOperator {
       visited.add(nodeId);
       const node = state.flowNodes.get(nodeId);
       if (!node) throw new Error(`[ControlSystem] flow node '${nodeId}' not found downstream of pump node '${pumpNode.id}'`);
-      const takesUpFlow = node.fluid.phase !== 'liquid' || nodeGasVolume(node) > 0 || pumpNodes.has(nodeId);
+      const takesUpFlow = node.fluid.phase !== 'liquid' || nodeGasVolume(node) > 0;
       // Onward along the line carrying the most flow out of this node
       let next: { id: string; dz: number } | undefined;
       let most = 0;
@@ -1050,6 +1055,8 @@ export class ControlSystemOperator implements ConstraintOperator {
       // A liquid-full node with nothing leaving it is the end of the line:
       // its pressure is what the pump is holding.
       if (!next) return node.fluid.pressure - pumpNode.fluid.pressure + lift;
+      const helper = pumpAt.get(nodeId);
+      if (helper) lift -= nodeLiquidDensity(node) * 9.81 * helper.ratedHead * 1.25 * helper.effectiveSpeed ** 2;
       lift += rho * 9.81 * next.dz;
       nodeId = next.id;
     }

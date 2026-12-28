@@ -34,7 +34,7 @@ together by `createFlowNodeFromComponent` / the pool block in
   an unfed level 1 quenched its whole rack in 50 s at 3 bar.
 - **Heat the exposed rods give the steam raises no bubbles.** The pool is one
   temperature, so that heat boils water too, but off the surface. It is left out
-  of `PhaseTraffic.boiling` (`dryRodHeat`), which sets how far the froth swells
+  of `PhaseTraffic.boiling` (`rodHeat`), which sets how far the froth swells
   and how much steam comes up through the rack.
 - **The sections that are out of it are cooled by what comes up through them**
   (`operators/rising-gas.ts`, `ConvectionConnection.risingGas`). While water or
@@ -131,21 +131,33 @@ Measured 2026-12-28 on level 1 with nobody at it.
   melting (~2880 K) in about 150 s. The froth stays where the heat in the water
   holds it, and the pool reaches 1.04 bar. (Until 2026-12-28 the fire lifted the
   froth onto the hot sections, and part of the rack was quenched at 1.25 bar.)
-- **~15,340 s, a steam surge, set off by the melt.** By then 5 t of molten fuel
-  lies on the floor under 0.9 m of water and gives it ~12 MW. That steam does
-  come up through the water and lifts the froth onto hot rods. From there the
-  heat stored in the RACK drives it: 500-650 MW for about 20 s, more than half
-  of it from the top section, which is near melting. Up to ~290 kg/s of steam
-  leaves, ~245 of it through the 1 m2 vent, which needs 1.8-1.9 bar behind it
-  to pass that much. About 11 t of water goes and most of the rack cools. The
-  peak is the same with a 50 ms step cap and with 24 rack sections instead of 8
-  (1.85 bar). What is uncertain is how much heat froth takes from rods too hot
-  to wet, and that the melting top section is still treated as standing rods.
-- **~17,000 s, the pool is dry** and the rack heats up again.
+- **From ~15,000 s the top section melts** and falls through about a metre of
+  water; the next one down follows at ~17,000 s. The pool stays under 1.05 bar
+  and at most ~38 kg/s of steam leaves. The melt does make steam at the bottom,
+  but the froth that lifts thins on its way up the rack instead of quenching
+  all of it.
+- **~17,800 s, the pool is dry.**
+
+(Until later the same day there was a surge to 1.8 bar at ~15,340 s. It came
+from the froth model, below.)
+
+Steam lifts the water above the place where it is made, not the water under it.
+`PhaseTraffic.made` lists the steam made at known heights: by each rack section
+under water, and by melt and debris at the floor. Only the rest of `boiling` is
+spread evenly through the still water. The froth's void at a height comes from
+the steam passing it, and a section out of the water is cooled by the steam
+made below it. Before this, all steam was spread from the floor up: froth
+reaching a hot section made steam that lifted the whole column to the next one,
+and the rack quenched itself from stored heat.
+
+Melt carries all its heat when it leaves the rods, sensible and fusion. It
+falls as ~5 mm drops at ~1 m/s in film boiling, which gives the water about a
+quarter of the heat in the first metre. The rest goes to the debris bed, and
+from there to the water over it (`fallingMelt` in `corium.ts`, `mcci.ts`).
 
 What raises no bubbles, and is left out of `PhaseTraffic.boiling`:
 
-- heat from rods standing out of the water (`dryRodHeat`);
+- heat from rods standing out of the water (`rodHeat(...).dry`);
 - heat that reactions leave in the gas over the water, and the steam they make
   or use up (`dGasHeat`, `dGasSteam` in `FlowNodeRates`, set by the hydrogen,
   cladding, graphite and pool-fire operators);
