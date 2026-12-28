@@ -4,16 +4,17 @@
  * accepted step from the flows, the draws and the rates of that step.
  */
 import type { FlowNode, PhaseTraffic, SimulationState } from '../types';
+import type { FlowNodeRates } from '../rk45-solver';
 import { drawAtEnd, zoneWaterShare } from './connection-hydraulics';
 import { dryRodHeat } from './rising-gas';
 import { driftScales, driftSpeed, profileSeparation, nodeVoidProfile } from './phase-profile';
 import { nodeGasVolume } from '../mixture-properties';
-import { averageMolecularWeight, mixtureCv, totalMoles } from '../gas-properties';
+import { ALL_GAS_SPECIES, R_GAS, averageMolecularWeight, mixtureCv, totalMoles } from '../gas-properties';
 import {
-  saturatedLiquidDensity, saturatedVaporDensity, saturatedLiquidEnergy, saturatedVaporEnergy, latentHeat,
+  saturatedLiquidDensity, saturatedVaporDensity, saturatedLiquidEnergy, saturatedVaporEnergy, latentHeat, saturationPressure,
 } from '../water-properties';
 
-type NodeRates = Map<string, { dMass: number; dEnergy: number }>;
+type NodeRates = Map<string, FlowNodeRates>;
 type End = PhaseTraffic['ends'][number];
 
 /**
@@ -27,6 +28,11 @@ type End = PhaseTraffic['ends'][number];
  * with dm_f = dM - dm_g.
  */
 export function steamGrowth(node: FlowNode, dMass: number, dEnergy: number): number {
+  return saturatedChange(node, dMass, dEnergy).steam;
+}
+
+/** The same with how fast it warms, K/s. */
+function saturatedChange(node: FlowNode, dMass: number, dEnergy: number): { steam: number; warming: number } {
   const f = node.fluid, T = f.temperature, dT = 0.1;
   const vf = 1 / saturatedLiquidDensity(T), vg = 1 / saturatedVaporDensity(T);
   const uf = saturatedLiquidEnergy(T), ug = saturatedVaporEnergy(T);
@@ -38,7 +44,51 @@ export function steamGrowth(node: FlowNode, dMass: number, dEnergy: number): num
     + (f.ncg ? totalMoles(f.ncg) * mixtureCv(f.ncg, T) : 0);
   // (v_g - v_f) x + Cv t = -v_f dM;  (u_g - u_f) x + Cu t = dU - u_f dM
   const det = (vg - vf) * Cu - (ug - uf) * Cv;
-  return (-vf * dMass * Cu - (dEnergy - uf * dMass) * Cv) / det;
+  return {
+    steam: (-vf * dMass * Cu - (dEnergy - uf * dMass) * Cv) / det,
+    warming: ((vg - vf) * (dEnergy - uf * dMass) + (ug - uf) * vf * dMass) / det,
+  };
+}
+
+/**
+ * Heat the water loses from its surface to gas mixing into the steam over it,
+ * W.
+ *
+ * Bubbles have to push the whole pressure aside; vapour leaves the surface
+ * against its own share of it. So of p_steam = y P, only the change in P
+ * makes the water flash all through. When y falls, as when a fire's hydrogen
+ * comes up into the steam, the water cools to follow it by evaporating from
+ * the top:
+ *   dT = (y dP + P dy) / p_sat'
+ * and what the second part of that takes out of the water leaves without a
+ * bubble - as far as the water cools at all: with P rising meanwhile it gives
+ * up less, or warms. Water that warms takes the heat from what is heating it,
+ * which then has less to boil with, and nothing is left out.
+ */
+function dilutionHeat(node: FlowNode, r: FlowNodeRates, change: { steam: number; warming: number }): number {
+  const f = node.fluid, ncg = f.ncg;
+  const n = ncg ? totalMoles(ncg) : 0;
+  if (!(n > 0)) return 0;
+  const T = f.temperature, dT = 0.1;
+  const slope = saturationPressure(T) - saturationPressure(T - dT);
+  const pSteam = saturationPressure(T), vf = 1 / saturatedLiquidDensity(T);
+  const V = nodeGasVolume(node), pGas = n * R_GAS * T / V;
+  const water = f.mass * (1 - f.quality);
+  const dV = -vf * (r.dMass - change.steam) - water * (vf - 1 / saturatedLiquidDensity(T - dT)) / dT * change.warming;
+  let dn = 0;
+  if (r.dNcg) for (const s of ALL_GAS_SPECIES) dn += r.dNcg[s];
+  const dpSteam = slope / dT * change.warming;
+  const dpGas = pGas * (dn / n + change.warming / T - dV / V);
+  const y = pSteam / (pSteam + pGas);
+  const cooling = Math.min(-change.warming, -(dpSteam - y * (dpSteam + dpGas)) * dT / slope);
+  if (!(cooling > 0)) return 0;
+  return water * (saturatedLiquidEnergy(T) - saturatedLiquidEnergy(T - dT)) / dT * cooling;
+}
+
+/** Heat it takes to make a kilogram of steam that then has to make room for
+ *  itself (h_g - h_f, J/kg). */
+function evaporationHeat(T: number): number {
+  return latentHeat(T) + saturationPressure(T) * (1 / saturatedVaporDensity(T) - 1 / saturatedLiquidDensity(T));
 }
 
 /** The heights a line opens over inside a node: its declared opening, or its
@@ -133,11 +183,17 @@ export function updatePhaseTraffic(state: SimulationState, rates: NodeRates | un
     const n = now.get(id) ?? { ends: [], through: 0, steam: 0 };
     const r = rates?.get(id);
     // One temperature for the node means the heat its steam takes up over the
-    // water boils water too. That steam comes off the surface: it raises no
-    // bubbles below it, and is left out here.
-    const overWater = dryHeat.get(id);
-    const offSurface = overWater ? overWater / latentHeat(node.fluid.temperature) : 0;
-    const boiling = r ? steamGrowth(node, r.dMass, r.dEnergy) - n.steam - offSurface : 0;
+    // water boils water too: from rods standing out of it, from a fire. That
+    // steam comes off the surface: it raises no bubbles below it, and is left
+    // out here, with what reactions in the gas make or use up themselves.
+    const overWater = (dryHeat.get(id) ?? 0) + (r?.dGasHeat ?? 0);
+    let boiling = 0;
+    if (r) {
+      const change = saturatedChange(node, r.dMass, r.dEnergy);
+      const surface = overWater + dilutionHeat(node, r, change);
+      boiling = change.steam - n.steam - (r.dGasSteam ?? 0)
+        - (surface !== 0 ? surface / evaporationHeat(node.fluid.temperature) : 0);
+    }
     const old = node.phaseTraffic;
     let traffic: PhaseTraffic;
     if (!old) {

@@ -48,6 +48,12 @@ export interface FlowNodeRates {
   dOtsgM1?: number;       // kg/s - OTSG subcooled-section mass rate (its partition state)
   dOtsgU1?: number;       // W    - and its energy rate: the slug carries its own
   dDepositedCsI?: number; // mol/s - CsI aerosol plating out onto this node's surfaces
+  /** What a reaction over a node's water does to the gas there: kg/s of steam it
+   *  makes (less what it uses up), and W of heat it leaves in the gas. Part of
+   *  dMass and dEnergy, not on top of them: they say how much of the node's
+   *  evaporation raises no bubbles (phase-traffic.ts). */
+  dGasSteam?: number;
+  dGasHeat?: number;
 }
 
 export interface FlowConnectionRates {
@@ -256,6 +262,12 @@ export function addRates(a: StateRates, b: StateRates): StateRates {
     if (aRates.dDepositedCsI !== undefined || bRates.dDepositedCsI !== undefined) {
       combined.dDepositedCsI = (aRates.dDepositedCsI ?? 0) + (bRates.dDepositedCsI ?? 0);
     }
+    if (aRates.dGasSteam !== undefined || bRates.dGasSteam !== undefined) {
+      combined.dGasSteam = (aRates.dGasSteam ?? 0) + (bRates.dGasSteam ?? 0);
+    }
+    if (aRates.dGasHeat !== undefined || bRates.dGasHeat !== undefined) {
+      combined.dGasHeat = (aRates.dGasHeat ?? 0) + (bRates.dGasHeat ?? 0);
+    }
     result.flowNodes.set(id, combined);
   }
 
@@ -401,6 +413,8 @@ export function accumulateRates(target: StateRates, source: StateRates, factor =
     if (r.dDepositedCsI !== undefined) {
       t.dDepositedCsI = (t.dDepositedCsI ?? 0) + r.dDepositedCsI * factor;
     }
+    if (r.dGasSteam !== undefined) t.dGasSteam = (t.dGasSteam ?? 0) + r.dGasSteam * factor;
+    if (r.dGasHeat !== undefined) t.dGasHeat = (t.dGasHeat ?? 0) + r.dGasHeat * factor;
     if (r.dNcg) {
       if (!t.dNcg) t.dNcg = emptyGasComposition();
       for (const species of ALL_GAS_SPECIES) {
@@ -504,6 +518,8 @@ export function scaleRates(rates: StateRates, factor: number): StateRates {
     if (r.dDepositedCsI !== undefined) {
       scaled.dDepositedCsI = r.dDepositedCsI * factor;
     }
+    if (r.dGasSteam !== undefined) scaled.dGasSteam = r.dGasSteam * factor;
+    if (r.dGasHeat !== undefined) scaled.dGasHeat = r.dGasHeat * factor;
     result.flowNodes.set(id, scaled);
   }
 
@@ -1757,7 +1773,7 @@ export class RK45Solver {
   // and the most recent ACCEPTED step. The accepted rates feed the implicit
   // pressure solve's heat-source estimate: total dU/dt minus flow transport
   // is the wall-heat/work the closure cannot otherwise see.
-  private candidateFlowRates?: Map<string, { dMass: number; dEnergy: number }>;
+  private candidateFlowRates?: Map<string, FlowNodeRates>;
   // The implicit advection pass's per-node applied rates for the CURRENT
   // step attempt (see step()); merged into candidateFlowRates.
   private candidateAdvectionRates?: Map<string, { dMass: number; dEnergy: number }>;
@@ -1780,7 +1796,7 @@ export class RK45Solver {
   public explicitFallbackSteps = 0;
   private lastSwingRejectLog = 0;
 
-  private lastAcceptedFlowRates?: Map<string, { dMass: number; dEnergy: number }>;
+  private lastAcceptedFlowRates?: Map<string, FlowNodeRates>;
 
   // Flag to dynamically enable/disable pressure solver at runtime
   public pressureSolverEnabled: boolean = true;
@@ -2881,12 +2897,12 @@ export class RK45Solver {
     // applied OUTSIDE the rates must be folded back in here - otherwise q
     // double-subtracts it for every implicitly-advected node.
     if (this.candidateAdvectionRates) {
-      const merged = new Map<string, { dMass: number; dEnergy: number }>();
+      const merged = new Map<string, FlowNodeRates>();
       for (const [id, r] of solution5Rates.flowNodes) {
         const adv = this.candidateAdvectionRates.get(id);
         merged.set(id, adv
-          ? { dMass: r.dMass + adv.dMass, dEnergy: r.dEnergy + adv.dEnergy }
-          : { dMass: r.dMass, dEnergy: r.dEnergy });
+          ? { ...r, dMass: r.dMass + adv.dMass, dEnergy: r.dEnergy + adv.dEnergy }
+          : r);
       }
       this.candidateFlowRates = merged;
     } else {
