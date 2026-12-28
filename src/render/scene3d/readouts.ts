@@ -79,7 +79,7 @@ export class ReadoutPlaces {
     const own = new Map<string, Part3D[]>(), fuels = new Map<string, Part3D[]>();
     for (const p of model.parts) {
       // (a pool's racks glow with the fuel in them, but are not it)
-      if (p.color?.kind === 'fuel' && p.material === 'fuel') fuels.set(p.color.componentId, [...fuels.get(p.color.componentId) ?? [], p]);
+      if (p.color?.kind === 'fuel' && p.material === 'fuel' && p.componentId === p.color.componentId) fuels.set(p.color.componentId, [...fuels.get(p.color.componentId) ?? [], p]);
       if (p.shape === 'tube') {
         if (p.componentId && p.id === `${p.componentId}:run`) this.bores.set(p.componentId, p.radius);
         const m = p.color?.kind === 'connection' ? halfway(p.path) : null;

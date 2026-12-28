@@ -20,6 +20,7 @@
  */
 import type { BuildingComponent, Fluid, HeatExchangerComponent, PhaseLayers, PlantComponent, PlantState, PoolComponent, ReactorVesselComponent } from '../../types';
 import type { SimulationState, FlowConnection, FlowNode } from '../../simulation';
+import { drainedPipes } from './pebble-levels';
 import { getFluidColor, getFuelColor, getFuelSurfaceColor, getNcgVisualization, getTwoPhaseColors, rgbToString, COLORS, RGB } from '../colors';
 import { hotRunBody, incandescentIntensity, parseColor } from '../incandescence';
 import { poolRackColor, getLiquidFraction, calculateNcgFraction, STEAM_COLOR, STEAM_VISIBILITY_THRESHOLD } from '../components';
@@ -272,14 +273,24 @@ function toPartColor(css: string, glow: number): PartColor {
   return { r: c.r / 255, g: c.g / 255, b: c.b / 255, glow };
 }
 
+/** Fuel pebbles at a temperature, K, wherever they are. */
+export function pebbleColor(T: number): PartColor {
+  return toPartColor(getFuelSurfaceColor(T, 'pebbles'), incandescentIntensity(T));
+}
+
 export function partColors(model: Scene3DModel, plantState: PlantState, simState: SimulationState | null): Map<string, PartColor> {
   const out = new Map<string, PartColor>();
   if (simState) tracker.update(simState);
   const flows = simState ? flowById(simState) : null;
 
+  const drained = drainedPipes(model, plantState);
+
   for (const part of model.parts) {
-    const src = part.color;
+    let src = part.color;
     if (!src) continue;
+    // A defuel pipe is the colour of its pebbles while it is full of them, then of what takes their place
+    const gas = part.shape === 'tube' && src.kind === 'fuel' ? drained.get(part.componentId!) : undefined;
+    if (gas !== undefined) src = { kind: 'flowNode', nodeId: gas };
     const comp = part.componentId ? plantState.components.get(part.componentId) : undefined;
 
     if (src.kind === 'flowNode') {
@@ -402,7 +413,8 @@ export function partColors(model: Scene3DModel, plantState: PlantState, simState
     } else {
       // Drawn as rods or pebbles, the fuel shows its cladding or graphite, not a dark block
       const fill = part.shape === 'cylinder' ? part.fill : part.shape === 'solids' ? part.fill?.fill : undefined;
-      const css = fill ? getFuelSurfaceColor(T, fill.kind === 'pebbles' ? 'pebbles' : 'rods') : getFuelColor(T);
+      // (the only pipe coloured by fuel is a defuel chute, full of pebbles)
+      const css = fill || part.shape === 'tube' ? getFuelSurfaceColor(T, !fill || fill.kind === 'pebbles' ? 'pebbles' : 'rods') : getFuelColor(T);
       const color = toPartColor(css, incandescentIntensity(T));
       // What of it has melted away is not there to see
       const left = fuelComp?.type === 'pool' && src.at !== undefined ? (fuelComp as PoolComponent).rackSectionLeft : undefined;

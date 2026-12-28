@@ -1,7 +1,7 @@
-import { ViewState, Point, PlantState, PlantComponent, ControllerComponent, SwitchyardComponent, TurbineGeneratorComponent, Connection, Fluid, Port, PipeComponent, PoolComponent, waterBodyOf, paintDepthY } from '../types';
+import { ViewState, Point, PlantState, PlantComponent, ControllerComponent, SwitchyardComponent, TurbineGeneratorComponent, Connection, Fluid, Port, PipeComponent, CoreBarrelComponent, PoolComponent, waterBodyOf, paintDepthY } from '../types';
 import { SimulationState, getReactorPowerState, getTurbineCondenserState, pebbleSpillFlows, pebbleHeapStates } from '../simulation';
 import { ComponentSpriteCache, LayerCache, quantizedKey, keyAnimates } from './sprite-cache';
-import { renderComponent, getTimeSeed, formatCorePowerLabel, worldToScreen, renderFlowConnectionArrows, renderPressureGauge, renderThermometers, gaugeNodesByComponent, ConnectionScreenEndpoints, renderBurstOverlays, standInInfo, renderBuildingFloor, renderBuildingFrontEdge, projectCircleToEllipse, buildingExtent, buildingWallThicknessM, flowConnectionIdForPlantConnection, openingArrowEndpoints, getComponentVisualHeight, findPlantConnectionForFlowId } from './components';
+import { renderComponent, renderChutePebbles, getTimeSeed, formatCorePowerLabel, worldToScreen, renderFlowConnectionArrows, renderPressureGauge, renderThermometers, gaugeNodesByComponent, ConnectionScreenEndpoints, renderBurstOverlays, standInInfo, renderBuildingFloor, renderBuildingFrontEdge, projectCircleToEllipse, buildingExtent, buildingWallThicknessM, flowConnectionIdForPlantConnection, openingArrowEndpoints, getComponentVisualHeight, findPlantConnectionForFlowId } from './components';
 import { connectionLabelLines, drawConnectionLabel } from './connection-label';
 import {
   IsometricConfig,
@@ -11,11 +11,13 @@ import {
   getComponentElevation,
   renderDebugGrid,
 } from './isometric';
-import { getFluidColor, renderColorLegend } from './colors';
+import { getFluidColor, getFuelColor, renderColorLegend } from './colors';
 import { PipeContentsTracker, lineFluid } from './display-flow';
 import { getComponentSize, getDefaultComponentSize } from './component-size';
 import { GridView, PortHit, RunEnds } from './grid-view';
 import { exhaustNecks } from './scene3d/exhaust';
+import { chuteUnderBed, chuteVolume, coreOfChute, drawnWithCore } from '../pebble-chute';
+import { chutePipeFillAt, drawnPebbleDiameter, pebbleBedShape, type PebbleBedShape } from './pebble-bed-shape';
 import { valveSpool, withSpool } from './valve-spool';
 import { Solid, clearRun, holdersOf, meetsBody, sharedRoom } from './clear-run';
 import { clearPipeRun, equipmentSolids, nozzleDirection, sceneSignature, sharesWall } from './scene3d/scene-model';
@@ -1037,8 +1039,28 @@ export class PlantCanvas {
       floorOf,
       breakNodeId => anchorFor(breakNodeId),
       sourceAt,
+      bedMatrixNodeId => {
+        const core = this.plantState.components.get(bedMatrixNodeId.replace(/-clad$/, ''));
+        if (!core) throw new Error(`[pebble spill] no core for bed '${bedMatrixNodeId}'`);
+        return this.drawnPebbles(core).diameter;
+      },
     );
     drawPebbleSpill(ctx, spill, performance.now());
+  }
+
+  /** The shape a pebble core's bed is drawn with, and the diameter (m) its pebbles are, wherever they have got to. */
+  private drawnPebbles(comp: PlantComponent): { shape: PebbleBedShape; diameter: number } {
+    const core = comp as CoreBarrelComponent;
+    const under = chuteUnderBed(core, this.plantState.connections, this.plantState.components);
+    const bedBottom = (core.elevation ?? 0) + (core.coreBottomElevation ?? 0);
+    // (An older design has the core on the vessel itself, without a barrel)
+    const vessel = comp.type === 'reactorVessel' ? comp as import('../types').ReactorVesselComponent & { coreDiameter?: number; coreHeight?: number } : undefined;
+    const diameter = vessel ? vessel.coreDiameter ?? vessel.barrelDiameter - vessel.barrelThickness / 2 : core.innerDiameter;
+    const height = vessel?.coreHeight ?? core.activeFuelHeight ?? core.height;
+    const pebble = (core.pebbleDiameter ?? 60) / 1000;
+    const shape = pebbleBedShape(diameter / 2, height, pebble,
+      (under ? under.top : core.elevation ?? 0) - bedBottom, under?.pipe.diameter);
+    return { shape, diameter: drawnPebbleDiameter(shape, pebble, this.pxPerMeterAt(core)) };
   }
 
   /**
@@ -1548,6 +1570,12 @@ export class PlantCanvas {
     };
   }
 
+  /** Drawing is in CSS px, on a canvas with the screen's own pixels. */
+  private scaleToScreen(): void {
+    const dpr = window.devicePixelRatio || 1;
+    this.ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  }
+
   public resize(): void {
     const rect = this.canvas.getBoundingClientRect();
     const dpr = window.devicePixelRatio || 1;
@@ -1555,10 +1583,7 @@ export class PlantCanvas {
     this.canvas.width = rect.width * dpr;
     this.canvas.height = rect.height * dpr;
 
-    // Reset transform before scaling (setting canvas.width already resets it,
-    // but be explicit to avoid issues)
-    this.ctx.setTransform(1, 0, 0, 1, 0, 0);
-    this.ctx.scale(dpr, dpr);
+    this.scaleToScreen();
     this.grid.setViewportSize(rect.width, rect.height);
     this.scene3d.resize();
   }
@@ -2027,6 +2052,7 @@ export class PlantCanvas {
     if (this.frameAborted) {
       this.frameAborted = false;
       (this.ctx as CanvasRenderingContext2D & { reset?: () => void }).reset?.();
+      this.scaleToScreen();   // reset() takes the screen's scaling with it
     }
     this.frameAborted = true;
     try {
@@ -2917,6 +2943,8 @@ export class PlantCanvas {
       const barrelId = (component as import('../types').ReactorVesselComponent).coreBarrelId;
       const barrel = barrelId ? this.plantState.components.get(barrelId) : undefined;
       if (barrel) key += '|' + quantizedKey(barrel);
+      const chute = barrel && chuteUnderBed(barrel, this.plantState.connections, this.plantState.components);
+      if (chute) key += `|chute ${chute.top} ${chute.pipe.diameter} ${chute.pipe.length}`;
       for (const c of this.plantState.connections) {
         if (c.fromComponentId === component.id || c.toComponentId === component.id ||
             (barrelId && (c.fromComponentId === barrelId || c.toComponentId === barrelId))) {
@@ -3278,6 +3306,8 @@ export class PlantCanvas {
       const fromPort = fromComponent.ports.find(p => p.id === connection.fromPortId);
       const toPort = toComponent.ports.find(p => p.id === connection.toPortId);
       if (!fromPort || !toPort) continue;
+      // The inside part of a defuel chute is drawn with the core
+      if (drawnWithCore(connection, this.plantState.connections, this.plantState.components)) continue;
 
       const touchesSelection = this.selectedComponentId !== null &&
         (connection.fromComponentId === this.selectedComponentId ||
@@ -3319,6 +3349,15 @@ export class PlantCanvas {
         !!buildGhost(component), pipe.wallTemperature);
       let nearest = Infinity;
       for (let i = first; i < pieces.length; i++) nearest = Math.min(nearest, pieces[i].depth);
+      const core = coreOfChute(pipe, this.plantState.connections, this.plantState.components) as CoreBarrelComponent | undefined;
+      if (core) {
+        // The last of the bed to leave is what stands in the chute
+        const { shape, diameter } = this.drawnPebbles(core);
+        const fill = chutePipeFillAt(shape, core.bedFillFraction ?? 1, chuteVolume(pipe));
+        const lower = (pipe.endElevation ?? pipe.elevation ?? 0) < (pipe.elevation ?? 0) ? 'end' : 'start';
+        const color = getFuelColor(core.fuelTemperature ?? 600);
+        pieces.push({ depth: nearest, draw: (c) => renderChutePebbles(c, run, lower, fill, diameter / pipe.diameter, color) });
+      }
       pieces.push({
         depth: nearest,
         draw: (c) => {

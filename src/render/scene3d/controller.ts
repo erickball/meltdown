@@ -21,6 +21,8 @@ import { cellAt } from '../../simulation/terrain';
 import { buildScene3D, sceneSignature, connectionKey } from './scene-model';
 import { partColors } from './scene-colors';
 import { breakMarks3D } from './break-marks';
+import { pebbleSpill3D } from './pebble-marks';
+import { pebbleLevels } from './pebble-levels';
 import { groundRunoff } from '../runoff';
 import { shaftSpeeds } from './shaft-speed';
 import { fires3D } from './fires';
@@ -198,6 +200,7 @@ export class Scene3DController {
         : conn ? { connectionKey: connectionKey(conn) } : null);
       this.highlightKey = key;
     }
+    view.setShapes(pebbleLevels(this.model, plant));
     view.setJolt(jolt?.x ?? 0, jolt?.y ?? 0);
     view.setColors(partColors(this.model, plant, sim));
     const land = this.model.ground.drainage;
@@ -205,6 +208,7 @@ export class Scene3DController {
     if (standing) view.setPuddles(standing);
     const breaks = breakMarks3D(plant, sim, this.model, p => standing?.get(land!.basinOf[cellAt(land!.spec, p)]));
     view.setBreaks(breaks);
+    view.setPebbleSpill(pebbleSpill3D(sim, breaks));
     view.setRunoff(groundRunoff(plant, sim));
     view.setFires(sim && this.places ? fires3D(plant, getCladdingOxidationPower(), this.places) : []);
     view.setMelts(sim ? melts3D(plant, sim, this.model) : []);

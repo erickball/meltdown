@@ -17,6 +17,8 @@
  * Run: npx tsx scripts/test-scene3d.ts
  */
 import { breakMarks3D } from '../src/render/scene3d/break-marks';
+import { drainedPipes, pebbleLevels } from '../src/render/scene3d/pebble-levels';
+import { pebbleFlight, pebbleSpill3D } from '../src/render/scene3d/pebble-marks';
 import { applyScriptedBurst } from '../src/simulation/operators/burst-operator';
 import * as fs from 'fs';
 import * as path from 'path';
@@ -27,6 +29,7 @@ import { createSimulationFromPlant } from '../src/simulation';
 import { GridView } from '../src/render/grid-view';
 import { crossVesselJoint } from '../src/render/grid-geometry';
 import { ConstructionManager } from '../src/construction/construction-manager';
+import { drawnWithCore } from '../src/pebble-chute';
 import { emptyGasComposition } from '../src/simulation/gas-properties';
 import { cellAt, terrainHeightAt } from '../src/simulation/terrain';
 import { groundRunoff } from '../src/render/runoff';
@@ -130,9 +133,9 @@ function onSurface(parts: Part3D[], p: Vec3, delta: number): boolean {
   return anyIn && anyOut;
 }
 
-/** The parts a nozzle of this component may stand on: its own, less pads and surfaces. */
+/** The parts a nozzle of this component may stand on: its own, less pads and surfaces, and a pebble core's chute, which passes down through the opening in the barrel's bottom. */
 function standingParts(model: Scene3DModel, id: string): Part3D[] {
-  return model.parts.filter(p => p.componentId === id && !p.id.startsWith('pad:') && p.shape !== 'surface');
+  return model.parts.filter(p => p.componentId === id && !p.id.startsWith('pad:') && !/:(fuel-)?chute$/.test(p.id) && p.shape !== 'surface');
 }
 
 // ---------------------------------------------------------------------------
@@ -151,7 +154,7 @@ function sizeProblems(part: Part3D): string | null {
       const n = Math.hypot(part.axis.x, part.axis.y, part.axis.z);
       if (Math.abs(n - 1) > 1e-9) return `axis length ${n}`;
       if (!(part.radius > 0) || !(part.length > 0)) return `radius ${part.radius} length ${part.length}`;
-      if (part.radiusEnd !== undefined && !(part.radiusEnd > 0)) return `radiusEnd ${part.radiusEnd}`;
+      if (part.radiusEnd !== undefined && !(part.radiusEnd >= 0)) return `radiusEnd ${part.radiusEnd}`;
       if (part.wall !== undefined && !(part.wall > 0)) return `wall ${part.wall}`;
       return null;
     }
@@ -328,6 +331,7 @@ function checkPlant(name: string, rel: string, withSim: boolean, edit?: (plant: 
   const offSurface: string[] = [];
   for (const conn of routed) {
     // (nor is a way through the wall two buildings share a pipe)
+    if (drawnWithCore(conn, plant.connections, plant.components)) continue;
     if (ducted.has(conn) || sharesWall(plant.components.get(conn.fromComponentId)!, plant.components.get(conn.toComponentId)!)) continue;
     const key = connectionKey(conn);
     const tube = tubes.get(key);
@@ -784,6 +788,76 @@ for (const shape of ['cylinder', 'rectangle'] as const) {
   if (bed?.fill.kind === 'pebbles') {
     const packing = Math.PI / 6 * bed.fill.diameter ** 3 / bed.fill.pitch ** 3;
     check(`packed like a pebble bed (${(packing * 100).toFixed(0)}% solid)`, packing > 0.5 && packing < 0.7);
+  }
+  {
+    // Heap, straight part and hopper hold what the simulated cylinder does, end to end down to the vessel's floor
+    const cb = [...xe.components.values()].find(c => c.type === 'coreBarrel') as unknown as { id: string; innerDiameter: number; activeFuelHeight: number };
+    const bits = ['fuel-chute', 'fuel-hopper', 'fuel', 'fuel-heap'].map(n => xeModel.parts.find(p => p.id === `${cb.id}:${n}`));
+    const cyls = bits.flatMap(p => p?.shape === 'cylinder' ? [p] : []);
+    check('the bed has a chute, a hopper, a straight part and a heap', cyls.length === 4);
+    const vol = cyls.slice(1).reduce((v, p) => {
+      const a = p.radius, b = p.radiusEnd ?? p.radius;
+      return v + Math.PI * p.length * (a * a + a * b + b * b) / 3;
+    }, 0);
+    const want = Math.PI * (cb.innerDiameter / 2) ** 2 * cb.activeFuelHeight;
+    check(`the drawn bed holds the simulated volume (${vol.toFixed(2)} vs ${want.toFixed(2)} m3)`, Math.abs(vol / want - 1) < 1e-9);
+    check('its pieces meet', cyls.slice(1).every((p, i) => Math.abs(cyls[i].base.z + cyls[i].length - p.base.z) < 1e-9
+      && Math.abs((cyls[i].radiusEnd ?? cyls[i].radius) - p.radius) < 1e-9));
+    check('the heap comes to a point and the hopper narrows downward', cyls[3].radiusEnd === 0 && cyls[1].radius < cyls[1].radiusEnd!);
+  }
+  {
+    // Draining, the bed goes down as one body, holding what is left of it, and the pipe under it empties last
+    const core = [...xe.components.values()].find(c => c.type === 'coreBarrel') as unknown as { id: string; bedFillFraction?: number };
+    const levels = (fill: number) => { core.bedFillFraction = fill; return pebbleLevels(xeModel, xe); };
+    const volume = (m: ReturnType<typeof levels>) => [...m.values()].reduce((v, p) => {
+      const a = p.radius, b = p.radiusEnd ?? p.radius;
+      return v + Math.PI * p.length * (a * a + a * b + b * b) / 3;
+    }, 0);
+    const full = levels(1);
+    check('a full bed stands as it is built', full.size === 5 && [...full].every(([id, s]) => {
+      const p = xeModel.parts.find(q => q.id === id)!;
+      return p.shape === 'cylinder' && Math.abs(p.length - s.length) < 1e-9 && Math.abs(p.base.z - s.base.z) < 1e-9 && Math.abs(p.radius - s.radius) < 1e-9;
+    }));
+    // Mass and burn-off are integrated apart, so a full bed reads a rounding either side of 1
+    check('a rounding over or under full is drawn as full, and more pebbles stand higher', [1 + 4e-16, 1 - 4e-16].every(f =>
+      [...levels(f)].every(([id, s]) => Math.abs(s.length - full.get(id)!.length) < 1e-9 && Math.abs(s.base.z - full.get(id)!.base.z) < 1e-9))
+      && Math.abs(volume(levels(1.05)) / volume(full) - 1.05) < 0.005);
+    const wrong: string[] = [];
+    let top = Infinity;
+    for (let i = 99; i >= 0; i--) {
+      const m = levels(i / 100), share = volume(m) / volume(full);
+      const apex = Math.max(...[...m].filter(([, p]) => p.length > 0).map(([id, p]) => p.base.z + Math.max(0, p.length * (xeModel.parts.find(q => q.id === id) as CylinderPart).axis.z)));
+      const run = ['fuel-chute', 'fuel-hopper', 'fuel', 'fuel-heap'].map(n => m.get(`${core.id}:${n}`)!).filter(p => p.length > 0);
+      if (Math.abs(share - i / 100) > 0.005) wrong.push(`${i}%: holds ${(share * 100).toFixed(1)}%`);
+      if (i > 0 && !(apex < top)) wrong.push(`${i}%: surface did not go down`);
+      if (run.some((p, k) => k > 0 && (Math.abs(run[k - 1].base.z + run[k - 1].length - p.base.z) > 1e-9 || Math.abs(run[k - 1].radiusEnd! - p.radius) > 1e-9))) wrong.push(`${i}%: pieces apart`);
+      top = apex;
+    }
+    check('draining, it holds what is left and its surface goes down', wrong.length === 0, wrong.slice(0, 5).join('; '));
+    levels(0.5);
+    const half = drainedPipes(xeModel, xe).size;
+    levels(0.005);
+    check('the pipe under it is full until the core is empty', half === 0 && drainedPipes(xeModel, xe).get('pipe-chute-1') !== undefined);
+    core.bedFillFraction = undefined;
+  }
+  {
+    // The chute broken under the vessel: pebbles fall from the hole to the floor of the room it is in, onto a heap there
+    const sim = createSimulationFromPlant(xe);
+    const spill = () => pebbleSpill3D(sim, breakMarks3D(xe, sim, xeModel, () => undefined));
+    const none = spill();
+    check('no pebbles are loose before anything breaks', none.streams.length === 0 && none.heaps.length === 0);
+    const pipe = xe.components.get('pipe-chute-1') as unknown as { position: Vec3; diameter: number; elevation: number; endElevation: number };
+    applyScriptedBurst(sim, 'pipe-chute-1', { area: 0.0314, elevation: 0 });
+    for (const n of sim.thermalNodes.values()) if (n.pebbleBed) for (const h of n.pebbleBed.heaps) for (const s of h.shells) sim.thermalNodes.get(s.matrixNodeId)!.mass = 2000;
+    const { streams: [s], heaps } = spill(), h = heaps[0];
+    const room = breakMarks3D(xe, sim, xeModel, () => undefined)[0].room!;
+    check('they fall from the hole in the chute', !!s && Math.abs(Math.hypot(s.hole.x - pipe.position.x, s.hole.y - pipe.position.y) - pipe.diameter / 2) < 0.1
+      && s.hole.z > Math.min(pipe.elevation, pipe.endElevation) && s.hole.z < Math.max(pipe.elevation, pipe.endElevation), JSON.stringify(s));
+    check('to the floor of the room, in the time a fall takes', !!s && s.floor === room.bottom && s.hole.z - s.floor > 1
+      && Math.abs(pebbleFlight(s) - Math.sqrt(2 * (s.hole.z - s.floor - s.diameter / 2) / 9.81)) < 1e-9 && s.rate * pebbleFlight(s) > 1 && s.rate * pebbleFlight(s) < 2000,
+      s && `${(s.rate * pebbleFlight(s)).toFixed(0)} in the air`);
+    check('onto one heap, standing on that floor under the hole', heaps.length === 1 && h.base.z === room.bottom && h.height > 0.5
+      && Math.hypot(h.base.x - s.hole.x, h.base.y - s.hole.y) < 1e-6, JSON.stringify(h));
   }
   const coil = xeModel.parts.find(p => p.shape === 'cylinder' && p.fill?.kind === 'coil');
   check('Xe-100 steam generator has a helical coil', !!coil);

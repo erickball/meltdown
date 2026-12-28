@@ -177,11 +177,15 @@ export function liftRoute(
 /**
  * A pipe component's run: its plan route with the height carried linearly
  * along the plan length from its start elevation to its end elevation, so a
- * sloping line still reads as sloping.
+ * sloping line still reads as sloping. A plumb pipe has no plan length: it
+ * goes straight from the one height to the other.
  */
 export function slopeRoute(plan: Point[], startZ: number, endZ: number): Point3[] {
   let total = 0;
   for (let i = 1; i < plan.length; i++) total += Math.hypot(plan[i].x - plan[i - 1].x, plan[i].y - plan[i - 1].y);
+  if (!(total > EPS) && plan.length > 0) {
+    return simplify3([{ ...plan[0], z: startZ }, { ...plan[plan.length - 1], z: endZ }]);
+  }
   let s = 0;
   const out: Point3[] = [];
   for (let i = 0; i < plan.length; i++) {

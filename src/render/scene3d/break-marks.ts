@@ -24,6 +24,8 @@ export interface BreakMark3D {
   wet: number;
   /** Height of what the discharge comes down on. */
   land: number;
+  /** Height of the floor or ground there, under any water. */
+  floor: number;
   flow: number;
   speed: number;
   area: number;
@@ -169,10 +171,12 @@ export function breakMarks3D(plant: PlantState, sim: SimulationState | null, mod
     // It comes down on the ground, the water standing there, or the floor its component stands on
     const ground = plant.terrain ? terrainHeightAt(plant.terrain, below) : model.ground.flat?.z ?? body.bottom;
     const node = d.into === undefined ? undefined : sim!.flowNodes.get(d.into);
+    const floor = room ? room.bottom
+      : Math.max(ground, plant.components.get(bs.componentId)!.containedBy ? body.bottom : -Infinity);
     const land = Math.min(z(o.lo), room
       ? room.bottom + (node ? nodeLiquidLevelFraction(node) : 0) * (room.top - room.bottom)
-      : Math.max(ground, puddleAt(below) ?? -Infinity, plant.components.get(bs.componentId)!.containedBy ? body.bottom : -Infinity));
-    marks.push({ id: bs.nodeId, foot: { x, y, z: z(o.lo) }, out, top: z(o.hi), wet: z(o.wet), land,
+      : Math.max(floor, puddleAt(below) ?? -Infinity));
+    marks.push({ id: bs.nodeId, foot: { x, y, z: z(o.lo) }, out, top: z(o.hi), wet: z(o.wet), land, floor,
       flow: d.flow, speed: d.speed, area: d.area, liquid: d.liquid, seed: bs.breakSizeSeed, ...(room ? { room } : {}) });
   }
   return marks;

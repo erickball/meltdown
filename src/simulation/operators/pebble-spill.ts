@@ -10,6 +10,10 @@
  *     falls toward the hole;
  *   - a hole in an ENCLOSING vessel at or below the bottom of the bed: that
  *     severs the chute, and the bed drains through the vessel's opening.
+ * A core whose defuel chute is a pipe of its own (pebble-chute.ts) has it
+ * instead of the one supposed here: a hole anywhere in that pipe drains the
+ * bed, no faster than the pipe's bore passes pebbles, into the room the pipe
+ * stands in - and a hole in the vessel lets out gas only.
  * A break higher up an enclosing vessel lets gas out but no pebbles - the
  * barrel is still in the way. The pebbles land in whatever region the
  * break opens into (the break connection's target), on a heap of their own.
@@ -195,7 +199,7 @@ const BEVERLOO_K = 1.5;
 const G = 9.81;
 /** Angle of repose of a heap of graphite spheres (smooth spheres pile at
  *  ~22-25 degrees). Sets how tall and how wide a heap of a given mass is. */
-const REPOSE_ANGLE = 25 * Math.PI / 180;
+export const PEBBLE_REPOSE_ANGLE = 25 * Math.PI / 180;
 const SIGMA_SB = 5.670374419e-8;
 
 /**
@@ -218,10 +222,10 @@ export function heapGeometry(mass: number, bulkDensity: number): {
   volume: number; radius: number; height: number; area: number;
 } {
   const volume = mass / bulkDensity;
-  const tanA = Math.tan(REPOSE_ANGLE);
+  const tanA = Math.tan(PEBBLE_REPOSE_ANGLE);
   const radius = Math.cbrt(3 * volume / (Math.PI * tanA));
   const height = radius * tanA;
-  const area = Math.PI * radius * radius / Math.cos(REPOSE_ANGLE);
+  const area = Math.PI * radius * radius / Math.cos(PEBBLE_REPOSE_ANGLE);
   return { volume, radius, height, area };
 }
 
@@ -529,7 +533,13 @@ export function pebbleSpillFlows(state: SimulationState): PebbleSpillFlow[] {
       if (!(above > 0)) continue;
       const movable = pebbleMass * above / (bedTop - bed.bedBottomElevation);
 
-      const orifice = Math.sqrt(4 * conn.flowArea / Math.PI);
+      let orifice = Math.sqrt(4 * conn.flowArea / Math.PI);
+      if (bed.chuteNodeIds.includes(bs.nodeId)) {
+        const chute = state.flowNodes.get(bs.nodeId);
+        if (!chute) throw new Error(`[PebbleSpill] bed '${bedNode.id}': chute node '${bs.nodeId}' is missing`);
+        // A pipe torn open wider than its bore still feeds the hole through the bore
+        orifice = Math.min(orifice, chute.hydraulicDiameter);
+      }
       const W0 = beverlooMassFlow(bed.bulkDensity, orifice, bed.pebbleDiameter);
       if (!(W0 > 0)) continue;
       const flowingZone = bed.bulkDensity * orifice * orifice * orifice;

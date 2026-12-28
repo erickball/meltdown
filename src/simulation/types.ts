@@ -339,8 +339,12 @@ export interface ThermalNode {
     bedBottomElevation: number;     // m, absolute
     bedHeight: number;              // m, as built (the bed shortens as it drains)
     /** Flow nodes a break in which can let pebbles out: the bed's own
-     *  coolant node, then each enclosing vessel outward. */
+     *  coolant node, then its defuel chutes - or, with none, each
+     *  enclosing vessel outward. */
     boundaryNodeIds: string[];
+    /** Those of them that are defuel chutes (pebble-chute.ts): pebbles come
+     *  out of a hole in one no faster than its bore passes them. */
+    chuteNodeIds: string[];
     /** Where spilled pebbles pile up, one heap per region a break can open
      *  into (keyed by that region's flow node). Each heap is a cone divided
      *  into nested shells, innermost FIRST (see pebble-spill.ts). */

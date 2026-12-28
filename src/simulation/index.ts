@@ -85,6 +85,7 @@ export {
   pebbleSpillSummary,              // spilled fraction and heaps, for displays/reports
   pebbleSpillFlows,                // the discharges themselves, for drawing the stream
   pebbleHeapStates,                // each heap and its cone, for drawing it
+  PEBBLE_REPOSE_ANGLE,
 } from './operators/pebble-spill';
 export type { PebbleSpillFlow, PebbleHeapState } from './operators/pebble-spill';
 

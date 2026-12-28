@@ -30,7 +30,8 @@ import { applyScriptedBurst } from '../src/simulation/operators/burst-operator';
 import {
   beverlooMassFlow, heapGeometry, pebbleSpillFlows, pebbleHeapStates,
 } from '../src/simulation/operators/pebble-spill';
-import { fallingColumnSection } from '../src/render/pebble-spill-fx';
+import { fallingColumnSection, collectPebbleSpill } from '../src/render/pebble-spill-fx';
+import { drawnPebbleDiameter, pebbleBedShape } from '../src/render/pebble-bed-shape';
 import { relocatedFuelFraction } from '../src/simulation/operators/corium';
 import { pieceFraction } from '../src/simulation/operators/rate-operators';
 import { GraphiteOxidationRateOperator } from '../src/simulation/operators/graphite-oxidation';
@@ -186,6 +187,18 @@ console.log(`Pebble spill check on ${path.basename(PRESET)}`);
   check(atFloor.fill < 0.2,
     `and strings the pebbles out with gaps instead (${(atFloor.fill * 100).toFixed(0)}% packed)`);
 
+  // Spilled pebbles are drawn at the size they are in the core, stream and heap alike
+  const placed = collectPebbleSpill(
+    pebbleSpillFlows(sim.state), pebbleHeapStates(sim.state), () => 900,
+    () => ({ y: 500, x0: 0, x1: 1000, pxPerMeter: 20 }), () => ({ x: 500, y: 300, angle: 0 }), () => 500, () => 0.15);
+  check(placed.streams.length > 0 && placed.streams.every(s => s.drawnDiameter === 0.15)
+    && placed.heapMarks.length > 0 && placed.heapMarks.every(h => Math.abs(h.pebbleDiameterPx - 3) < 1e-12),
+    'the falling pebbles and the heap are drawn at the size the core\'s are');
+  const drawnBed = pebbleBedShape(1.2, 9, f.pebbleDiameter, -2);
+  check(drawnPebbleDiameter(drawnBed, f.pebbleDiameter, 1e4) >= f.pebbleDiameter
+    && Math.abs(drawnPebbleDiameter(drawnBed, f.pebbleDiameter, 10) - 0.5) < 1e-12,
+    'which is never under life size, nor too small to be seen');
+
   // The heap the view draws is the cone the heap's own cooling uses
   const heaps = pebbleHeapStates(sim.state);
   const landed = heaps.find(h => h.regionNodeId === f.regionNodeId)!;
@@ -202,6 +215,28 @@ console.log(`Pebble spill check on ${path.basename(PRESET)}`);
   const after = pebbleHeapStates(sim.state).find(h => h.regionNodeId === f.regionNodeId)!;
   check(after.fedByBreakNodeId === vessel,
     'and still knows it once the discharge has stopped (the pile does not jump)');
+}
+
+// --- 2b. Which hole is the way out ---------------------------------------------
+// A chute that is a pipe of its own is the only one: a hole in the vessel under
+// the bed lets out gas alone. A core without one still drains through its
+// vessel's bottom.
+{
+  const { sim, bed } = build();
+  const [chute] = bed.chuteNodeIds;
+  check(chute === 'pipe-chute-1' && bed.boundaryNodeIds.length === 2, `the Xe-100 drains through its chute ('${chute}')`);
+  const base = sim.state.flowNodes.get('rv-1')!.elevation;
+  applyScriptedBurst(sim.state, 'rv-1', { area: Math.PI * 0.1 * 0.1, elevation: 0 });
+  check(base < bed.bedBottomElevation && pebbleSpillFlows(sim.state).length === 0, 'a hole in its vessel under the bed spills no pebbles');
+  applyScriptedBurst(sim.state, chute, { fraction: 2, elevation: 0 });
+  const [f] = pebbleSpillFlows(sim.state);
+  const bore = sim.state.flowNodes.get(chute)!.hydraulicDiameter;
+  check(f.orificeDiameter === bore, `a chute cut clean through spills no faster than its ${bore.toFixed(2)} m bore passes`);
+  check(f.regionNodeId === 'bui-rx-r1', `into the room its lower end is in ('${f.regionNodeId}'), under the reactor's floor`);
+
+  const plain = buildSimFromFile(path.join(HERE, '..', 'src', 'presets', 'htgr.json'));
+  applyScriptedBurst(plain.state, 'rv-1', { area: Math.PI * 0.1 * 0.1, elevation: 0 });
+  check(pebbleSpillFlows(plain.state).length === 1, 'a core with no chute pipe drains through a hole in the bottom of its vessel');
 }
 
 // --- 3. Side hole in the barrel ----------------------------------------------
