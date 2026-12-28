@@ -78,8 +78,8 @@ anything at the shore is not. `QUAKE` is 20 x `LevelDef.simSpeed`; the wave and
 the warning are offsets from it.
 
 Left alone (`SFP_ONLY=1`): the water boils from about 3400 s, the froth drops
-below the top of the racks at 7540 s, the top of the cladding passes 900 C at
-13,840 s and the release limit goes at **14,880 s**, with about a metre of water
+below the top of the racks at 6600 s, the top of the cladding passes 900 C at
+13,700 s and the release limit goes at **14,800 s**, with about a metre of water
 still boiling in the bottom of the pool.
 
 ## The ways to win
@@ -91,11 +91,11 @@ listed.
 | plan | result | what happens |
 | --- | --- | --- |
 | **`sea`**: a pump standing in the sea, started after the wave | **wins** | ~120 kg/s for ever; the pool fills to 8.5 m and cools to 36 C. Built before the wave it is swept away. |
-| **`tank-pump`**: a pump on the big tank, valve at 5% | **wins** | ~22 kg/s holds the pool at the crack's foot until the tank is empty at ~18,000 s; the top of the rack comes out at ~24,000 s and is at 877 C when the clock runs out (776 C before the 2026-12-27 froth fix). A tighter valve does better. |
-| `tank-pump-open`: the same, valve wide open at once | loses at 18,300 s | the whole tank goes out through the crack |
+| **`tank-pump`**: a pump on the big tank, valve at 5% | **wins** | ~22 kg/s holds the pool at the crack's foot until the tank is empty at ~18,000 s; the top of the rack comes out at ~24,000 s and is at 899 C when the clock runs out. A tighter valve does better. |
+| `tank-pump-open`: the same, valve wide open at once | loses at 18,140 s | the whole tank goes out through the crack |
 | **`gravity-low`**: tank A through a valve at 5%, into the pool 5 m above its floor, opened at 3000 s | **wins** | 186 t runs in; the froth ends a hand's breadth below the top of the racks, still near 100 C |
-| `gravity-low-open`: the same, wide open at once | loses at 20,740 s | the tank goes out through the crack |
-| `gravity-rim`: tank A over the rim, held back to 11,000 s | loses at 19,800 s | only the top metre of the tank will run, about 36 t |
+| `gravity-low-open`: the same, wide open at once | loses at 20,460 s | the tank goes out through the crack |
+| `gravity-rim`: tank A over the rim, held back to 11,000 s | loses at 21,340 s | only the top metre of the tank will run, about 44 t |
 
 The arithmetic a player can do: 12 MW boils about 5 kg/s, which over the seven
 and a half hours after the aftershock is roughly 130 t. Two tanks hold 583 t.
