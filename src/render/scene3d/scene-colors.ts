@@ -26,6 +26,7 @@ import { poolRackColor, getLiquidFraction, calculateNcgFraction, STEAM_COLOR, ST
 import { nodePhaseLayers } from '../../simulation/operators/control-system';
 import { PipeContentsTracker, lineFluid } from '../display-flow';
 import { nodeGasVolume } from '../../simulation/mixture-properties';
+import { nodeAtNozzle } from '../../simulation/operators/nozzle-fluid';
 import { steamPartialPressurePa } from '../../simulation/resume';
 import { coreGrid, coreCells } from '../../simulation/core-grid';
 import { hottest, rackSections } from '../../simulation/rack-sections';
@@ -174,7 +175,11 @@ function fuelTemperature(c: PlantComponent | undefined, componentId: string, pla
 function foldedValveNode(simState: SimulationState, nodeId: string): FlowNode | undefined {
   const valve = simState.components.valves.get(nodeId)
     ?? simState.components.checkValves?.get(nodeId);
-  return valve?.bodyNodeId ? simState.flowNodes.get(valve.bodyNodeId) : undefined;
+  const host = valve?.bodyNodeId ? simState.flowNodes.get(valve.bodyNodeId) : undefined;
+  if (!host || !valve!.bodyAtNozzle) return host;
+  const line = simState.flowConnections.find(c => c.id === valve!.connectedFlowPath);
+  if (!line) throw new Error(`[scene3d] valve '${nodeId}' names line '${valve!.connectedFlowPath}', which does not exist`);
+  return nodeAtNozzle(host, line, nodeId);
 }
 
 /**

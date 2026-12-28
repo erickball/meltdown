@@ -120,4 +120,55 @@ test('What the sections give is what the pool gets', () => {
   assert(heat > 0 && heat < most, `${(heat / 1e6).toFixed(2)} MW into ${gas.flow.toFixed(2)} kg/s, at most ${(most / 1e6).toFixed(2)}`);
 });
 
+test('Heat given to steam over the water does not swell the froth', () => {
+  const sim = pool(1.2);
+  run(sim, 400, 0.5);
+  // The dry sections far hotter: more heat into the pool, none of it into the water
+  const r = rackSections(sim.state, 'pool')!;
+  for (let k = 5; k < RACK_SECTIONS; k++) r.clad[k].temperature = r.pellets[k].temperature = 1000;
+  run(sim, 40, 0.5);
+  const s = sim.state, cache = makeConvectionNodeProps(s);
+  const heat = s.convectionConnections.filter(c => c.risingGas).map(c => convectionPairHeat(s, c, cache));
+  const sum = (q: number[]): number => q.reduce((x, y) => x + y, 0);
+  const wet = sum(heat.slice(0, 3)), dry = sum(heat.slice(3)), made = s.flowNodes.get('pool')!.phaseTraffic!.boiling;
+  console.log(`      froth to ${froth(s).toFixed(2)} m, ${made.toFixed(2)} kg/s made in the water by ${(wet / 1e6).toFixed(1)} MW, with ${(dry / 1e6).toFixed(1)} MW going to the steam over it`);
+  assert(dry > 0.2 * wet, `only ${dry} W into the steam`);
+  assert(Math.abs(made * HFG / wet - 1) < 0.1, `${made.toFixed(2)} kg/s of bubbles, against ${(wet / HFG).toFixed(2)} from the heat put into the water`);
+});
+
+test('Froth reaching red-hot rods does not blow itself up the whole rack', () => {
+  const sim = pool(1.4);
+  run(sim, 100, 0.5);
+  const top = froth(sim.state), foot = (k: number): number => BOTTOM + HIGH * k / RACK_SECTIONS;
+  const r = rackSections(sim.state, 'pool')!;
+  let first = 0;
+  while (first < RACK_SECTIONS && foot(first) < top) first++;
+  // Everything over the section the froth ends in, and that one too, at 1200 K
+  for (let k = first - 1; k < RACK_SECTIONS; k++) r.clad[k].temperature = r.pellets[k].temperature = 1200;
+  let P = 0;
+  for (let t = 0; t < 60; t++) { run(sim, 1, 0.5); P = Math.max(P, sim.state.flowNodes.get('pool')!.fluid.pressure); }
+  console.log(`      froth at ${top.toFixed(2)} m under section ${first + 1}, peak ${(P / 1e5).toFixed(2)} bar, clad ${say(clad(sim.state))} C`);
+  assert(P < 1.3e5, `an open pool reached ${(P / 1e5).toFixed(2)} bar`);
+  // (water cannot touch rods over ~310 C, so above that they are not quenched)
+  for (let k = first; k < RACK_SECTIONS; k++) assert(clad(sim.state)[k] > 400, `section ${k + 1} was quenched to ${clad(sim.state)[k].toFixed(0)} C in a minute`);
+});
+
+test('Cladding burning over the water does not swell the froth', () => {
+  const sim = pool(1.2);
+  run(sim, 400, 0.5);
+  const before = froth(sim.state), T0 = sim.state.flowNodes.get('pool')!.fluid.temperature;
+  // The top section well alight, under the oxide it would have grown by then
+  const r = rackSections(sim.state, 'pool')!, top = r.clad[RACK_SECTIONS - 1];
+  top.oxidation!.oxidizedFraction = 0.1;
+  top.temperature = r.pellets[RACK_SECTIONS - 1].temperature = 1650;
+  run(sim, 60, 0.5);
+  const s = sim.state, n = s.flowNodes.get('pool')!, cache = makeConvectionNodeProps(s);
+  const wet = s.convectionConnections.filter(c => c.risingGas).slice(0, 3).reduce((q, c) => q + convectionPairHeat(s, c, cache), 0);
+  const made = n.phaseTraffic!.boiling, H2 = n.fluid.ncg!.H2;
+  console.log(`      ${H2.toFixed(0)} mol of hydrogen over it, water ${(T0 - n.fluid.temperature).toFixed(1)} K cooler, froth ${before.toFixed(2)} -> ${froth(s).toFixed(2)} m, ${made.toFixed(2)} kg/s made in the water by ${(wet / 1e6).toFixed(1)} MW`);
+  assert(H2 > 100, `only ${H2.toFixed(0)} mol of hydrogen, so nothing is burning`);
+  assert(T0 - n.fluid.temperature > 1, 'hydrogen in the steam should let the water evaporate cooler');
+  assert(Math.abs(made * HFG / wet - 1) < 0.15, `${made.toFixed(2)} kg/s of bubbles, against ${(wet / HFG).toFixed(2)} from the heat put into the water`);
+});
+
 report('rack sections');

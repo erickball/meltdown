@@ -171,7 +171,8 @@ export function coreBarrelPortNodeId(
  */
 export function coreCellThermalNodes(
   component: { id: string; label?: string; fluid?: { temperature?: number };
-               fuelTemperature?: number; fuelMeltingPoint?: number },
+               fuelTemperature?: number; fuelMeltingPoint?: number;
+               matrixStartTemperature?: number },
   grid: CoreGrid,
   geo: PebbleGeometry,
 ): ThermalNode[] {
@@ -200,7 +201,7 @@ export function coreCellThermalNodes(
     nodes.push({
       id: cell.matrixNodeId,
       label: `${label} Pebble Graphite${where}`,
-      temperature: component.fluid?.temperature ?? 700,
+      temperature: component.matrixStartTemperature ?? component.fluid?.temperature ?? 700,
       mass: geo.graphiteMass * f,
       // Graphite cp runs 710 J/kg-K cold to ~2020 at 2000 K, and this node
       // IS the passive heat sink, so it uses the temperature-dependent model;

@@ -29,6 +29,7 @@ import { describeControllerSignal, primaryControllerSignal } from './simulation/
 import type { ControllerSignal } from './simulation/types';
 import { hxBundleCount, hxTubeNodeIds } from './simulation/hx-bundles';
 import { valveBodyNodeId } from './simulation/collapse-valves';
+import { nodeAtNozzle } from './simulation/operators/nozzle-fluid';
 import { meltFraction, pieceFraction } from './simulation/operators/rate-operators';
 import { exposedParticleFraction } from './simulation/operators/graphite-oxidation';
 import { basematErodedDepth } from './simulation/operators/mcci';
@@ -1190,12 +1191,20 @@ export function updateComponentDetail(
   // it is sitting in is that neighbour's. Say whose, rather than showing the
   // panel with the fluid section silently missing.
   let bodyHostLabel: string | undefined;
+  let bodyAtNozzle = false;
   if (!flowNode) {
     const valve = simState.components.valves.get(componentId)
       ?? simState.components.checkValves?.get(componentId);
     if (valve?.bodyNodeId) {
       flowNode = simState.flowNodes.get(valveBodyNodeId(valve));
       bodyHostLabel = flowNode?.label || valve.bodyNodeId;
+      const line = valve.bodyAtNozzle
+        ? simState.flowConnections.find(c => c.id === valve.connectedFlowPath) : undefined;
+      if (flowNode && line) {
+        flowNode = nodeAtNozzle(flowNode, line, componentId);
+        bodyAtNozzle = true;
+        bodyHostLabel += ', at the nozzle';
+      }
     }
   }
 
@@ -1208,7 +1217,9 @@ export function updateComponentDetail(
   html += `<div class="detail-row"><span class="detail-label">Type:</span><span class="detail-value">${component.type}</span></div>`;
   if (bodyHostLabel) {
     html += `<div class="detail-row"><span class="detail-label" ` +
-      `title="A valve is a restriction, not a volume. This one sits in line, so its body holds no fluid of its own: the body's volume was added to the neighbour on the open side of its seat, and the conditions below are that neighbour's. Nothing is lost - the seat still carries the valve's resistance, and the body's wall still has its own burst pressure.">` +
+      `title="${bodyAtNozzle
+        ? `A valve is a restriction, not a volume. This one sits between a boiler tube and the outside, and neither can take on the body's small volume, so it is left out. The conditions below are those of the steam or water standing where the valve's line leaves the tube. The seat still carries the valve's resistance, and the body's wall still has its own temperature and burst pressure.`
+        : `A valve is a restriction, not a volume. This one sits in line, so its body holds no fluid of its own: the body's volume was added to the neighbour on the open side of its seat, and the conditions below are that neighbour's. Nothing is lost - the seat still carries the valve's resistance, and the body's wall still has its own burst pressure.`}">` +
       `Body fluid in:</span><span class="detail-value">${bodyHostLabel}</span></div>`;
   }
   // The equipment design this part was built to, when it came from one (a

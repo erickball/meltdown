@@ -19,11 +19,10 @@
  *
  * How much gas comes up depends on whether water closes the bottom.
  *
- *  - Water in the bundle: only the steam it makes. That is the steam the node
- *    is making (PhaseTraffic.boiling, which knows cold water from boiling),
- *    in the proportion the bundle's heat goes into the water: a lumped node
- *    also boils water with the heat of the dry part, and that steam did not
- *    come up through it.
+ *  - Water in the bundle: only the steam made in the water
+ *    (PhaseTraffic.boiling, which knows cold water from boiling). A lumped
+ *    node also boils water with the heat of the dry part, and that steam did
+ *    not come up through it: dryRodHeat is how much of the heat that is.
  *  - The water below the bundle: a draught. Gas from the room comes in under
  *    the lower edge, through the gap between it and the water, and is driven
  *    by the hot column being lighter than the gas outside:
@@ -38,7 +37,7 @@
  */
 import type { ConvectionConnection, FlowNode, SimulationState } from '../types';
 import {
-  type ConvectionNodeProps, effectiveSurfaceAreas, liquidWallHeatTransfer, naturalConvectionCoeff, vaporPropsFor,
+  type ConvectionNodeProps, effectiveSurfaceAreas, makeConvectionNodeProps, naturalConvectionCoeff, vaporPropsFor,
 } from './rate-operators';
 import { nodeVoidProfile } from './phase-profile';
 import { churchillFrictionFactor } from '../pipe-friction';
@@ -185,23 +184,7 @@ function solveColumn(state: SimulationState, id: string, cache?: ConvectionNodeP
     return { flow, up, steam: false, inlet };
   }
 
-  const boiling = node.phaseTraffic?.boiling ?? 0;
-  let wet = 0;
-  for (let i = 0; i < conns.length; i++) {
-    const c = conns[i], area = c.surfaceArea - dry[i];
-    if (!(area > 0)) continue;
-    // (a pair the solver integrates for the step exchanges the step's duty)
-    wet += c.implicitThisStep ? c.implicitDuty!
-      : liquidWallHeatTransfer(node, state, c, c.flowHydraulicDiameter!, c.characteristicDiameter!, cache).total
-        * area * (wall(c) - T0);
-  }
-  if (!(boiling > 0) || !(wet > 0)) {
-    march(0, true);
-    return { flow: 0, up: true, steam: true, inlet };
-  }
-  const flow = fallingRoot(
-    w => boiling * wet / (wet + Math.max(0, march(w, true).heat)) - w,
-    boiling, boiling, `steam through '${id}'`);
+  const flow = Math.max(0, node.phaseTraffic?.boiling ?? 0);
   march(flow, true);
   return { flow, up: true, steam: true, inlet };
 }
@@ -225,4 +208,20 @@ export function risingGasHeat(
   const gas = risingGasFor(state, conn, cache);
   if (!(area > 0) || !(gas.flow > 0)) return 0;
   return sectionHeat(conn, filmAt(node, wall, gas.steam, cache), gas.inlet.get(conn.id)!, gas.flow, area).heat;
+}
+
+/** Heat each node's gas is taking from the exposed part of the rod bundles
+ *  standing in it (W), by node id. */
+export function dryRodHeat(state: SimulationState): Map<string, number> {
+  const heat = new Map<string, number>();
+  const conns = state.convectionConnections.filter(c => c.risingGas);
+  if (conns.length === 0) return heat;
+  const cache = makeConvectionNodeProps(state);
+  for (const c of conns) {
+    const node = state.flowNodes.get(c.flowNodeId)!;
+    const wall = state.thermalNodes.get(c.thermalNodeId)!.temperature;
+    const dry = effectiveSurfaceAreas(c, node).vaporArea;
+    heat.set(node.id, (heat.get(node.id) ?? 0) + risingGasHeat(state, c, node, wall, dry, cache));
+  }
+  return heat;
 }

@@ -960,7 +960,9 @@ export class BurstCheckOperator implements ConstraintOperator {
     // Calculate break elevation along component height using the seed
     // Uses a different seed offset to get independent randomness from breakLocation
     const node = state.flowNodes.get(burstState.nodeId);
-    if (node && node.height !== undefined && node.height > 0) {
+    if (burstState.fixedBreakElevation !== undefined) {
+      burstState.breakElevation = burstState.fixedBreakElevation;
+    } else if (node && node.height !== undefined && node.height > 0) {
       const elevationFraction = seededRandom(burstState.breakSizeSeed + 67890);
       burstState.breakElevation = node.elevation + elevationFraction * node.height;
     } else if (node) {
