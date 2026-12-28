@@ -18,7 +18,7 @@
  * With no simulation (construction mode) the component's own display fluid
  * and temperatures are used, as the 2.5D view does then.
  */
-import type { BuildingComponent, Fluid, HeatExchangerComponent, PhaseLayers, PlantComponent, PlantState, ReactorVesselComponent } from '../../types';
+import type { BuildingComponent, Fluid, HeatExchangerComponent, PhaseLayers, PlantComponent, PlantState, PoolComponent, ReactorVesselComponent } from '../../types';
 import type { SimulationState, FlowConnection, FlowNode } from '../../simulation';
 import { getFluidColor, getFuelColor, getFuelSurfaceColor, getNcgVisualization, getTwoPhaseColors, rgbToString, COLORS, RGB } from '../colors';
 import { hotRunBody, incandescentIntensity, parseColor } from '../incandescence';
@@ -403,7 +403,11 @@ export function partColors(model: Scene3DModel, plantState: PlantState, simState
       // Drawn as rods or pebbles, the fuel shows its cladding or graphite, not a dark block
       const fill = part.shape === 'cylinder' ? part.fill : part.shape === 'solids' ? part.fill?.fill : undefined;
       const css = fill ? getFuelSurfaceColor(T, fill.kind === 'pebbles' ? 'pebbles' : 'rods') : getFuelColor(T);
-      out.set(part.id, toPartColor(css, incandescentIntensity(T)));
+      const color = toPartColor(css, incandescentIntensity(T));
+      // What of it has melted away is not there to see
+      const left = fuelComp?.type === 'pool' && src.at !== undefined ? (fuelComp as PoolComponent).rackSectionLeft : undefined;
+      if (left) color.left = left[Math.min(left.length - 1, Math.floor(src.at! * left.length))];
+      out.set(part.id, color);
     }
   }
   return out;

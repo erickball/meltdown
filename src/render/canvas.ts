@@ -23,6 +23,7 @@ import { PipeOrientation, oppositeOrientation, PlanRect, PortAnchor, componentFo
 import { Point3, RunVertex, PieceEnds, liftRoute, slopeRoute, ductContinuation, drawPipeRun, runPieces, splitAtDepths, screenMidpoint } from './pipe-run-3d';
 import { connectionDrawElevation, generatorSide } from '../types';
 import { drawFires, collectCladdingFires } from './fire-fx';
+import { drawPoolMelt, poolMelt } from './melt-fx';
 import { nodeSpace, projectedRoom, uprightRoom, pipeRoom, type NodeSpace, type ScreenRoom } from './spray-room';
 import { nodeLiquidLevelFraction } from '../simulation/operators/control-system';
 import { drawBreaks, collectBreaks, breakAnchorLookup, ScreenBox, ObliqueFrame, BreakAnchor, collectDischarges, drawDischarges } from './break-fx';
@@ -932,6 +933,35 @@ export class PlantCanvas {
       width: 0.8 * width * (1 - 2 * pool.wallThickness / pool.side), scale: b.scale,
     };
   }
+
+  /** Fuel that has melted, falling into its pool and lying on the floor (melt-fx.ts). It falls while the plant's clock runs. */
+  private renderMelt(
+    ctx: CanvasRenderingContext2D,
+    getScreenBounds: (comp: PlantComponent) => { topCenter: Point; scale: number; width?: number; height?: number } | null
+  ): void {
+    const sim = this.simState, now = performance.now();
+    if (!sim) return;
+    if (sim.time !== this.meltClock.simTime) { this.meltClock.simTime = sim.time; this.meltClock.moved = now; }
+    if (now - this.meltClock.moved < 500) this.meltClock.seconds += Math.min(0.1, (now - this.meltClock.frame) / 1000);
+    this.meltClock.frame = now;
+    for (const c of this.plantState.components.values()) {
+      if (c.type !== 'pool') continue;
+      const pool = c as PoolComponent, melt = poolMelt(pool, sim);
+      if (!melt) continue;
+      if (this.viewMode === 'grid') {
+        const P = this.grid.obliqueFrame(pool);
+        if (P) drawPoolMelt(ctx, melt, (a, z) => P(a, 0.92, z / pool.depth), this.meltClock.seconds);
+        continue;
+      }
+      const b = getScreenBounds(pool);
+      if (!b?.width || !b.height) continue;
+      // The drawing's floor lies a wall's thickness up (components.ts renderPool)
+      const { topCenter: top, width, height } = b, wall = pool.wallThickness, inside = width * (1 - 2 * wall / pool.side);
+      drawPoolMelt(ctx, { ...melt, surface: melt.surface * (1 - wall / pool.depth) },
+        (a, z) => ({ x: top.x + (a - 0.5) * inside, y: top.y + height * (1 - (wall + z) / pool.depth) }), this.meltClock.seconds);
+    }
+  }
+  private readonly meltClock = { simTime: NaN, moved: -Infinity, frame: 0, seconds: 0 };
 
   /** How hot stored fuel standing out of its water has got (fuel-temperature.ts). */
   private renderFuelPeaks(
@@ -2829,6 +2859,7 @@ export class PlantCanvas {
       // Cladding that is burning. The intensity is the chemical power the
       // oxidation operator released, so the flames rise as the reaction runs
       // away and die back as the metal or the oxygen is used up.
+      this.renderMelt(ctx, getScreenBounds);
       this.renderFires(ctx, getScreenBounds);
       this.renderFuelPeaks(ctx, getScreenBounds);
     }
@@ -4981,6 +5012,7 @@ export class PlantCanvas {
       // discharge running out across the ground (break-fx.ts).
       drawBreaks(ctx, breaks, performance.now());
       drawDischarges(ctx, this.currentDischarges(), performance.now());
+      this.renderMelt(ctx, getScreenBounds);
       this.renderFires(ctx, getScreenBounds);
       this.renderFuelPeaks(ctx, getScreenBounds);
       // The grid labels the runs it lays itself; a flow path with no run (a

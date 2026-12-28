@@ -15,7 +15,7 @@ import { RACK_SECTIONS } from '../../simulation/rack-sections';
 import type { Solid3D, SolidsPart, Vec3 } from './types';
 
 /** Share of the pool's inside width the racks cover (as the 2.5D and grid views draw them). */
-const RACKS_WIDE = 0.8;
+export const RACKS_WIDE = 0.8;
 /** Rod spacing over rod diameter: 12.6 mm for a 9.5 mm rod in a 17x17 assembly. */
 const ROD_PITCH = 1.326;
 /** Of a 17x17 assembly's 289 places 264 hold rods; the others are guide tubes. */
@@ -45,23 +45,26 @@ export function fuelRacks(p: PoolComponent, floor: Vec3, inner: number): SolidsP
   // The rods are cut where the simulation cuts them, so each length glows on its own
   const rods: Solid3D[][] = Array.from({ length: RACK_SECTIONS }, () => []);
   const cut = (i: number): number => i === 0 ? rodsFrom : i === RACK_SECTIONS ? rodsTo : z0 + i / RACK_SECTIONS * H;
-  const fittings: Solid3D[] = [], holes: Solid3D[] = [];
+  // ...and so is the steel round them, which is as hot as the rods beside it
+  const steel = (): Solid3D[][] => Array.from({ length: RACK_SECTIONS }, () => []);
+  const sectionAt = (z: number): number => Math.max(0, Math.min(RACK_SECTIONS - 1, Math.floor((z - z0) / H * RACK_SECTIONS)));
+  const fittings = steel(), holes: Solid3D[] = [];
   const rodsFrom = z0 + FOOT * H, rodsTo = z1 - HEAD * H;
   const rim = 0.09 * width;
   for (let k = 0; k < n; k++) {
     const x = x0 + (k % side + 0.5) * cell, y = y0 + (Math.floor(k / side) + 0.5) * cell;
     rods.forEach((part, i) => part.push(block(x, y, width, width, cut(i), cut(i + 1))));
-    fittings.push(block(x, y, 0.94 * width, 0.94 * width, z0, rodsFrom));
+    fittings[0].push(block(x, y, 0.94 * width, 0.94 * width, z0, rodsFrom));
     for (let s = 0; s < SPACERS; s++) {
       const z = rodsFrom + (s + 0.5) / SPACERS * (rodsTo - rodsFrom);
-      fittings.push(block(x, y, 1.05 * width, 1.05 * width, z - SPACER * H / 2, z + SPACER * H / 2));
+      fittings[sectionAt(z)].push(block(x, y, 1.05 * width, 1.05 * width, z - SPACER * H / 2, z + SPACER * H / 2));
     }
     // The top fitting: a plate with a square rim standing on it, which is what a crane takes hold of
-    const plate = rodsTo + 0.35 * HEAD * H;
-    fittings.push(block(x, y, width, width, rodsTo, plate));
+    const top = fittings[RACK_SECTIONS - 1], plate = rodsTo + 0.35 * HEAD * H;
+    top.push(block(x, y, width, width, rodsTo, plate));
     for (const s of [-1, 1]) {
-      fittings.push(block(x + s * (width - rim) / 2, y, rim, width, plate, z1));
-      fittings.push(block(x, y + s * (width - rim) / 2, width - 2 * rim, rim, plate, z1));
+      top.push(block(x + s * (width - rim) / 2, y, rim, width, plate, z1));
+      top.push(block(x, y + s * (width - rim) / 2, width - 2 * rim, rim, plate, z1));
     }
     // Flow holes in the plate
     for (const i of [-1, 1]) for (const j of [-1, 1]) {
@@ -70,31 +73,37 @@ export function fuelRacks(p: PoolComponent, floor: Vec3, inner: number): SolidsP
   }
 
   // The frame: a post at every cell corner, straps along every cell line at three heights
-  const rack: Solid3D[] = [], span = side * cell, gap = cell - width;
+  const rack = steel(), span = side * cell, gap = cell - width;
   const post = Math.min(0.04, 0.4 * gap), strap = 0.6 * post, high = 0.03 * H;
   for (let i = 0; i <= side; i++) {
     const at = i * cell;
-    for (let j = 0; j <= side; j++) rack.push(block(x0 + at, y0 + j * cell, post, post, floor.z, z1 - 0.02 * H));
+    for (let j = 0; j <= side; j++) {
+      rack.forEach((part, k) => part.push(block(x0 + at, y0 + j * cell, post, post,
+        k === 0 ? floor.z : z0 + k / RACK_SECTIONS * H, k === RACK_SECTIONS - 1 ? z1 - 0.02 * H : z0 + (k + 1) / RACK_SECTIONS * H)));
+    }
     for (const z of [z0, z0 + 0.48 * H, z1 - 0.055 * H]) {
-      rack.push(block(x0 + at, y0 + span / 2, strap, span, z, z + high));
+      const part = rack[sectionAt(z + high / 2)];
+      part.push(block(x0 + at, y0 + span / 2, strap, span, z, z + high));
       // (a hair lower one way than the other: faces in one plane flicker through each other)
-      rack.push(block(x0 + span / 2, y0 + at, span, strap, z - 0.004, z + high - 0.004));
+      part.push(block(x0 + span / 2, y0 + at, span, strap, z - 0.004, z + high - 0.004));
     }
   }
 
-  const live = { componentId: p.id, shape: 'solids' as const, color: { kind: 'fuel' as const, componentId: p.id } };
+  const live = (name: string, i: number) => ({
+    id: `${p.id}:${name}:${i + 1}`, componentId: p.id, shape: 'solids' as const,
+    color: { kind: 'fuel' as const, componentId: p.id, at: (i + 0.5) / RACK_SECTIONS },
+  });
   const fuel = rods.map((solids, i): SolidsPart => ({
-    ...live, id: `${p.id}:fuel:${i + 1}`, material: 'fuel', solids,
-    color: { kind: 'fuel', componentId: p.id, at: (i + 0.5) / RACK_SECTIONS },
+    ...live('fuel', i), material: 'fuel', solids,
     fill: {
       base: { x: x0, y: y0, z: z0 },
       fill: { kind: 'assemblies', pitch: width / across, diameter: width / across / ROD_PITCH, groupPitch: cell, across },
     },
   }));
   return [
-    { ...live, id: `${p.id}:racks`, material: 'steel', solids: rack },
+    ...rack.map((solids, i): SolidsPart => ({ ...live('racks', i), material: 'steel', solids })),
     ...fuel,
-    { ...live, id: `${p.id}:fittings`, material: 'steel', solids: fittings },
+    ...fittings.map((solids, i): SolidsPart => ({ ...live('fittings', i), material: 'steel', solids })),
     { id: `${p.id}:flowholes`, componentId: p.id, shape: 'solids', material: 'dark', solids: holes },
   ];
 }

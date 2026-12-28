@@ -283,6 +283,8 @@ export interface PoolComponent extends ComponentBase {
   rackTemperature?: number;
   /** Cladding temperature by section, bottom first (K). For drawing; set from the simulation. */
   rackSectionK?: number[];
+  /** Share of each section's fuel that has not melted and run off, bottom first. For drawing; set from the simulation. */
+  rackSectionLeft?: number[];
   /**
    * How long the stored fuel has been out of the reactor (days). Nothing in
    * the thermal model uses it - `fuelPower` is the heat, stated directly -

@@ -592,7 +592,7 @@ checkPlant('Spent-fuel pool level, piped (terrain, sunken pool, sea tank)', '../
     check('they stand within the racks\' own height, one length on top of the next',
       spans[0][0] >= low - 1e-9 && spans[spans.length - 1][1] <= high + 1e-9 && spans.every((b, i) => b[1] > b[0] && (i === 0 || Math.abs(b[0] - spans[i - 1][1]) < 1e-9)));
     check('the fuel is coloured from the racks\' temperature, each length from its own section',
-      lengths.every(p => colours.has(p.id)) && colours.has('pool:racks'));
+      lengths.every(p => colours.has(p.id)) && colours.has('pool:racks:1'));
   }
 
   // The yard shows what is left in it, and is drawn anew when that changes
