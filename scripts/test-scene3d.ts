@@ -1120,8 +1120,8 @@ for (const f of fs.readdirSync(path.join(HERE, '../src/presets')).filter(f => f.
     // The two buildings' thick walls overlap in plan, which had turned this one round
     if (sim.flowConnections.some(c => c.id === 'flow-bui-rx-bui-sg')) {
       const leak = places.flow('flow-bui-rx-bui-sg')!;
-      check(`${f}: the opening from the reactor building to the boiler's points at the boiler's, and says what it is`,
-        leak.dir.x > 0.99 && places.throughWall('flow-bui-rx-bui-sg') && !places.throughWall('flow-cv-1-hx-1'), JSON.stringify(leak));
+      check(`${f}: the opening from the reactor building to the boiler's points at the boiler's`,
+        leak.dir.x > 0.99, JSON.stringify(leak));
     }
     check(`${f}: the core's power has a place`, !!places.extents.get(sim.neutronics.coreId!), String(sim.neutronics.coreId));
     const gauges = gauges3D(plant, sim, places);

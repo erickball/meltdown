@@ -11,7 +11,7 @@ import type { Connection, PlantComponent, PlantState, Point, PoolComponent } fro
 import { radiantRingOf } from '../../types';
 import { getReactorPowerState, type SimulationState } from '../../simulation';
 import {
-  drawCorePowerLabel, drawFlowArrow, findPlantConnectionForFlowId,
+  drawCorePowerLabel, drawFlowArrow, findPlantConnectionForFlowId, standInFlowPath,
 } from '../components';
 import { getComponentSize } from '../component-size';
 import { portSide, sideVector } from '../grid-geometry';
@@ -39,6 +39,8 @@ const LABEL_PX = 12;
 /** A part smaller than this on the glass (px) goes without its name. */
 const LABEL_LEAST_PX = 10;
 
+/** Told where each flow arrow went (px) and which flow path it is for, as in the other views. */
+export type OnArrow = (conn: Connection, x: number, y: number, size: number) => void;
 /** A place on a flow path and the way (unit) it goes there. */
 export interface FlowMark { at: Vec3; dir: Vec3 }
 interface Extent { min: Vec3; max: Vec3 }
@@ -165,16 +167,6 @@ export class ReadoutPlaces {
     return m;
   }
 
-  /**
-   * Whether a flow goes through a hole in the wall between two buildings.
-   * Nothing is drawn there, and the arrow shows through whatever stands in
-   * front, so it has to say that it is not the flow in the nearest pipe.
-   */
-  throughWall(id: string): boolean {
-    const c = this.runs.has(id) ? undefined : findPlantConnectionForFlowId(id, this.plant);
-    return !!c && [c.fromComponentId, c.toComponentId].every(k => this.plant.components.get(k)?.type === 'building');
-  }
-
   /** A connection drawn with no pipe of its own: an opening, a joint, a vent, a turbine's exhaust. */
   private between(c: Connection): FlowMark | null {
     const from = this.plant.components.get(c.fromComponentId), to = this.plant.components.get(c.toComponentId);
@@ -217,10 +209,10 @@ export class ReadoutPlaces {
 }
 
 export function drawReadouts3D(ctx: CanvasRenderingContext2D, plant: PlantState, sim: SimulationState | null, places: ReadoutPlaces,
-                               breaks: BreakMark3D[], show: Readouts3D, project: Project): void {
+                               breaks: BreakMark3D[], show: Readouts3D, project: Project, onArrow?: OnArrow): void {
   if (show.labels) drawNames(ctx, plant, places, project);
   if (!sim) return;
-  if (show.flowArrows) drawArrows(ctx, sim, places, breaks, project);
+  if (show.flowArrows) drawArrows(ctx, plant, sim, places, breaks, project, onArrow);
   for (const c of plant.components.values()) {
     const peak = c.type === 'pool' ? exposedFuelPeak(poolReadout(c as PoolComponent, sim, true)) : null;
     const spot = peak && places.fuel(c.id, peak.at), p = spot && project(spot);
@@ -234,7 +226,7 @@ export function drawReadouts3D(ctx: CanvasRenderingContext2D, plant: PlantState,
   if (at) drawCorePowerLabel(ctx, rp.thermalPower, at.x, at.y, at.perMetre / NOMINAL_PX_PER_M);
 }
 
-function drawArrows(ctx: CanvasRenderingContext2D, sim: SimulationState, places: ReadoutPlaces, breaks: BreakMark3D[], project: Project): void {
+function drawArrows(ctx: CanvasRenderingContext2D, plant: PlantState, sim: SimulationState, places: ReadoutPlaces, breaks: BreakMark3D[], project: Project, onArrow?: OnArrow): void {
   for (const conn of sim.flowConnections) {
     if (Math.abs(conn.massFlowRate) < 1) continue;   // as the other views
     let m: FlowMark | null;
@@ -249,22 +241,10 @@ function drawArrows(ctx: CanvasRenderingContext2D, sim: SimulationState, places:
     const d: Point = { x: q.x - p.x, y: q.y - p.y };
     const scale = readoutScale(p.perMetre / NOMINAL_PX_PER_M);
     const arrow = drawFlowArrow(ctx, sim, conn, { x: p.x - d.x, y: p.y - d.y }, { x: p.x + d.x, y: p.y + d.y }, scale);
-    if (arrow && !conn.isBreakConnection && places.throughWall(conn.id)) drawArrowName(ctx, 'wall opening', arrow, scale);
+    if (!arrow || !onArrow) continue;
+    const drawnFor = conn.isBreakConnection || conn.openPort ? standInFlowPath(conn, sim, plant) : findPlantConnectionForFlowId(conn.id, plant);
+    if (drawnFor) onArrow(drawnFor, arrow.x, arrow.y, arrow.size);
   }
-}
-
-/** What a flow arrow is for, under it (and under the ring a fast flow has), in the lettering of its flow rate. */
-function drawArrowName(ctx: CanvasRenderingContext2D, text: string, arrow: { x: number; y: number; size: number }, scale: number): void {
-  const y = arrow.y + arrow.size * 1.15 + 4 + 11 * scale;
-  ctx.save();
-  ctx.font = `${10 * scale}px monospace`;
-  ctx.textAlign = 'center';
-  ctx.lineWidth = 2 * scale;
-  ctx.strokeStyle = '#fff';
-  ctx.fillStyle = '#000';
-  ctx.strokeText(text, arrow.x, y);
-  ctx.fillText(text, arrow.x, y);
-  ctx.restore();
 }
 
 /** Names, the largest things' first; one that would lie across another already there waits until the view is closer. */

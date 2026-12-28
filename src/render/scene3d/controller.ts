@@ -28,7 +28,7 @@ import { melts3D } from './melts';
 import { getCladdingOxidationPower } from '../../simulation/operators/rate-operators';
 import { gauges3D } from './gauges';
 import { controllerScreens } from './controller-display';
-import { ReadoutPlaces, drawReadouts3D, type Readouts3D } from './readouts';
+import { ReadoutPlaces, drawReadouts3D, type OnArrow, type Readouts3D } from './readouts';
 import type { Scene3DModel } from './types';
 
 /** A press that moves less than this (px) before release is a click, not an orbit/pan. */
@@ -68,6 +68,8 @@ export class Scene3DController {
   public onHover?: (planPos: Point | null) => void;
   /** Where the pointer has moved to since the last frame (client px), not yet looked up. */
   private hover: { x: number; y: number } | null = null;
+  /** Where a mouse rests over the view (px from its top-left corner); null when it is elsewhere or a button is down. */
+  public pointer: Point | null = null;
 
   /** `host` is the element the 2D canvas lives in; the 3D canvas goes in a layer under it. */
   constructor(host: HTMLElement) {
@@ -171,7 +173,7 @@ export class Scene3DController {
   /** Draw a frame; `glass` is the 2D canvas in front, for what is written over the picture; `jolt` is how far ground motion has moved the picture (px). */
   renderFrame(glass: CanvasRenderingContext2D, plant: PlantState, sim: SimulationState | null,
               selection: { componentId: string | null; connection: Connection | null },
-              jolt: { x: number; y: number } | null = null): void {
+              jolt: { x: number; y: number } | null = null, onArrow?: OnArrow): void {
     const view = this.view;
     if (!view) return;
     const t0 = performance.now();
@@ -215,7 +217,7 @@ export class Scene3DController {
     });
     view.setGauges(this.readouts.gauges && sim && this.places ? gauges3D(plant, sim, this.places) : []);
     view.render();
-    if (this.places) drawReadouts3D(glass, plant, sim, this.places, breaks, this.readouts, p => view.project(p));
+    if (this.places) drawReadouts3D(glass, plant, sim, this.places, breaks, this.readouts, p => view.project(p), onArrow);
     // Looked up once a frame, however many moves the mouse reports in between
     if (this.hover && this.container) {
       const r = this.container.getBoundingClientRect();
@@ -232,8 +234,12 @@ export class Scene3DController {
     });
     el.addEventListener('pointermove', (e) => {
       // Not while a button is down: that is turning or panning the camera
-      if (e.isPrimary && e.buttons === 0) this.hover = { x: e.clientX, y: e.clientY };
+      const resting = e.isPrimary && e.buttons === 0;
+      if (resting) this.hover = { x: e.clientX, y: e.clientY };
+      const r = el.getBoundingClientRect();
+      this.pointer = resting ? { x: e.clientX - r.left, y: e.clientY - r.top } : null;
     });
+    el.addEventListener('pointerleave', () => { this.pointer = null; });
     el.addEventListener('pointerup', (e) => {
       const p = this.press;
       this.press = null;

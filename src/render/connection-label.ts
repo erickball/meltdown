@@ -64,13 +64,14 @@ export function connectionLabelLines(
   return lines;
 }
 
-/** The label box, beside `anchor` with a leader back to it, kept on screen. */
+/** The label box, `gap` px beside `anchor` with a leader back to it, kept on screen. */
 export function drawConnectionLabel(
   ctx: CanvasRenderingContext2D,
   anchor: Point,
   lines: string[],
   width: number,
-  height: number
+  height: number,
+  gap: number = 14
 ): void {
   ctx.save();
   ctx.font = '12px sans-serif';
@@ -80,9 +81,9 @@ export function drawConnectionLabel(
   const lineH = 15;
   const w = Math.max(...lines.map(l => ctx.measureText(l).width)) + pad * 2;
   const h = lines.length * lineH + pad * 2 - 3;
-  let x = anchor.x + 14;
+  let x = anchor.x + gap;
   let y = anchor.y - h / 2;
-  if (x + w > width - 4) x = anchor.x - 14 - w;
+  if (x + w > width - 4) x = anchor.x - gap - w;
   y = Math.max(4, Math.min(height - h - 4, y));
   ctx.fillStyle = 'rgba(20, 24, 30, 0.9)';
   ctx.fillRect(x, y, w, h);

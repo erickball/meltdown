@@ -406,7 +406,7 @@ export class PlantCanvas {
       // join too, so a click right on a drawn line picks the line; the
       // component's body anywhere else still picks the component.
       if (!this.moveMode && !this.placementPreview) {
-        const arrowConn = this.arrowAt({ x, y }) ??
+        const arrowConn = this.arrowAt({ x, y })?.conn ??
           (this.viewMode === 'grid' ? null : this.perspectiveRunAt({ x, y }));
         if (arrowConn) {
           const again = arrowConn === this.selectedConnection;
@@ -2048,6 +2048,7 @@ export class PlantCanvas {
     const dtSeconds = this.lastFrameTime === null ? 0 : Math.min(0.1, (now - this.lastFrameTime) / 1000);
     this.lastFrameTime = now;
     this.updateEdgePan(dtSeconds);
+    this.flowArrowHits = [];   // the view being drawn fills it
 
     if (this.viewMode === '3d') {
       // The plant is drawn by the 3D view under this canvas; only the legend stays here
@@ -2055,7 +2056,9 @@ export class PlantCanvas {
       // Designing: the components' own display fluids, as the 2.5D view draws them then
       this.scene3d.renderFrame(ctx, this.plantState, this.constructionMode ? null : this.simState,
         { componentId: this.selectedComponentId, connection: this.selectedConnection },
-        this.shake.offset(rect.width, rect.height));
+        this.shake.offset(rect.width, rect.height),
+        (conn, x, y, size) => this.flowArrowHits.push({ conn, x, y, size }));
+      this.drawHoveredArrowLabel(ctx, this.scene3d.pointer, rect.width, rect.height);
       this.lastFrameMs = this.scene3d.lastFrameMs;
       renderColorLegend(ctx, rect.width, rect.height);
       this.frameAborted = false;
@@ -2064,6 +2067,7 @@ export class PlantCanvas {
 
     if (this.viewMode === 'grid') {
       this.renderGridFrame(ctx, rect.width, rect.height);
+      this.drawHoveredArrowLabel(ctx, this.restingPointer(), rect.width, rect.height);
       this.frameAborted = false;
       return;
     }
@@ -2821,7 +2825,6 @@ export class PlantCanvas {
       // elevation offsets) come from the projection
       const getPortScreenPos = (comp: PlantComponent, port: { position: Point }) => this.getPortScreenPosition(comp, port);
       const getConnScreenPos = (fromComp: PlantComponent, toComp: PlantComponent, conn: Connection) => this.getConnectionScreenEndpoints(fromComp, toComp, conn);
-      this.flowArrowHits = [];
       renderFlowConnectionArrows(ctx, this.simState, this.plantState, this.view, getPortScreenPos, getConnScreenPos,
         (conn, x, y, size) => this.flowArrowHits.push({ conn, x, y, size }), anchorFor);
     } else {
@@ -2876,6 +2879,7 @@ export class PlantCanvas {
 
     // Draw color legend at bottom of canvas
     renderColorLegend(ctx, rect.width, rect.height);
+    this.drawHoveredArrowLabel(ctx, this.restingPointer(), rect.width, rect.height);
 
     this.frameAborted = false;
   }
@@ -4701,7 +4705,7 @@ export class PlantCanvas {
       return hit.kind === 'connection' ? hit.connection : null;
     }
     const arrow = this.arrowAt(screenPos);
-    if (arrow) return arrow;
+    if (arrow) return arrow.conn;
     if (this.viewMode === 'grid') return this.grid.connectionAt(screenPos, this.plantState);
     return this.perspectiveRunAt(screenPos);
   }
@@ -4720,12 +4724,12 @@ export class PlantCanvas {
   }
 
   /** The flow arrow under a screen point, if any (nearest wins). */
-  private arrowAt(screenPos: Point): Connection | null {
-    let best: Connection | null = null;
+  private arrowAt(screenPos: Point): { conn: Connection; x: number; y: number; size: number } | null {
+    let best: { conn: Connection; x: number; y: number; size: number } | null = null;
     let bestD = Infinity;
     for (const a of this.flowArrowHits) {
       const d = Math.hypot(screenPos.x - a.x, screenPos.y - a.y);
-      if (d <= a.size + 4 && d < bestD) { bestD = d; best = a.conn; }
+      if (d <= a.size + 4 && d < bestD) { bestD = d; best = a; }
     }
     return best;
   }
@@ -4761,6 +4765,26 @@ export class PlantCanvas {
     const lines = connectionLabelLines(conn, this.plantState, this.simState,
       (c, from) => this.getConnectionFluid(c, from), this.buildMode);
     if (lines) drawConnectionLabel(ctx, anchor, lines, width, height);
+  }
+
+  /** Where the mouse rests over the 2D and 2.5D views: not off the canvas, nor in the middle of a drag. */
+  private restingPointer(): Point | null {
+    return this.mouseOverCanvas && !this.isDragging && !this.isMovingComponent ? this.lastMouseScreen : null;
+  }
+
+  /**
+   * What the flow arrow under the pointer is for, in any view: the label a
+   * selected flow path has. An arrow is drawn over everything, so the pipe
+   * it seems to lie on may not be the one it belongs to.
+   */
+  private drawHoveredArrowLabel(ctx: CanvasRenderingContext2D, pointer: Point | null, width: number, height: number): void {
+    const hit = pointer && this.arrowAt(pointer);
+    // Selected, it has its label already (the 3D view draws none)
+    if (!hit || (this.viewMode !== '3d' && hit.conn === this.selectedConnection)) return;
+    const lines = connectionLabelLines(hit.conn, this.plantState, this.simState,
+      (c, from) => this.getConnectionFluid(c, from), false);
+    // Clear of the ring a fast flow has round its arrow
+    if (lines) drawConnectionLabel(ctx, hit, lines, width, height, Math.max(14, hit.size * 1.15 + 10));
   }
 
   private selectConnection(conn: Connection | null, again: boolean = false): void {
@@ -4998,7 +5022,6 @@ export class PlantCanvas {
         this.grid.connectionScreenEndpoints(conn, this.plantState);
       const breaks = this.currentBreaks();
       const anchorFor = breakAnchorLookup(breaks);
-      this.flowArrowHits = [];
       renderFlowConnectionArrows(ctx, this.simState, this.plantState, this.view, getPortScreenPos, getConnScreenPos,
         (conn, x, y, size) => this.flowArrowHits.push({ conn, x, y, size }), anchorFor);
       this.drawSelectedArrowRing(ctx);
