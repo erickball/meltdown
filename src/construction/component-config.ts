@@ -1247,10 +1247,11 @@ export const componentDefinitions: Record<string, {
       { name: 'floors', type: 'text', label: 'Floor Elevations', default: '', editSample: '5, 9',
         help: 'Divides the building into stacked compartments, each its own volume at its own pressure, temperature and water level, with a concrete slab between. ' +
           'Give the elevation of the BOTTOM of each floor slab, as a list - "16.3, 31.7, 103.9" - in the same frame as the building\'s own elevation, which is what a general arrangement drawing labels. ' +
-          'Leave it blank for one open volume. Each slab is a pressure boundary in its own right: it carries the DIFFERENCE between the rooms either side, and the thinnest slab is often what fails first in a blowdown, before any wall does.' },
+          'Leave it blank for one open volume. Each slab is a pressure boundary in its own right: it carries the DIFFERENCE between the rooms either side plus its own weight, so it takes less pressure to break it downward than upward, and the thinnest slab is often what fails first in a blowdown, before any wall does.' },
       { name: 'floorThickness', type: 'text', label: 'Floor Slab Thickness', default: '',
         unit: 'm', dependsOn: { field: 'floors', notEmpty: true }, editSample: '0.4, 0.6',
-        help: 'Thickness of each floor slab, in the same order - or a single value for all of them. Thinner than the walls is normal and is exactly what makes a slab the weak point.',
+        help: 'Thickness of each floor slab, in the same order - or a single value for all of them. Thinner than the walls is normal and is exactly what makes a slab the weak point. ' +
+          'A slab spans the building wall to wall with no columns under it, so one too thin for its width falls under its own weight as soon as the simulation runs.',
       },
       // Always shown, unlike the thickness field above: with no floors it
       // reads "one open volume", which is worth saying out loud. (The

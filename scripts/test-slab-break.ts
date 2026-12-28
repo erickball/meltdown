@@ -63,6 +63,9 @@ const quietly = <T>(f: () => T): T => {
 
 const op = new BurstCheckOperator();
 const faceOf = (s: ReturnType<typeof rig>['state']) => s.burstStates!.get('bui-1-r1')!.neighbourFaces![0];
+/** The pressure difference (Pa) that breaks the slab `way` with `times` its strength: weight resists up and helps down. */
+const breaking = (s: ReturnType<typeof rig>['state'], way: 1 | -1, times: number) =>
+  times * faceOf(s).threshold + way * faceOf(s).ownWeight;
 
 for (const shape of ['rectangle', 'cylinder'] as const) {
   for (const way of [1, -1] as const) {
@@ -72,7 +75,7 @@ for (const shape of ['rectangle', 'cylinder'] as const) {
 
     const earlier = cloneSimulationState(state);   // what the rewind history holds
     const pushed = cloneSimulationState(state);
-    pushed.flowNodes.get(way > 0 ? 'bui-1-r1' : 'bui-1-r2')!.fluid.pressure += 1.5 * faceOf(state).threshold;
+    pushed.flowNodes.get(way > 0 ? 'bui-1-r1' : 'bui-1-r2')!.fluid.pressure += breaking(state, way, 1.5);
     const after = quietly(() => op.applyConstraints(pushed, 0.1));
     const f = faceOf(after).failure;
     check(faceOf(after).failed === true && f?.time === 12, 'it goes, and says when', JSON.stringify(faceOf(after)));
@@ -115,10 +118,23 @@ for (const shape of ['rectangle', 'cylinder'] as const) {
     check(faceOf(earlier).failed !== true && faceOf(pushed) !== faceOf(after), 'the failure did not reach back into the earlier state');
     check(brokenSlabs(building, earlier).length === 0 && brokenSlabKey(brokenSlabs(building, earlier)) !== brokenSlabKey([s]),
       'which draws the slab whole again');
-    earlier.flowNodes.get(way > 0 ? 'bui-1-r2' : 'bui-1-r1')!.fluid.pressure += 1.5 * faceOf(state).threshold;
+    earlier.flowNodes.get(way > 0 ? 'bui-1-r2' : 'bui-1-r1')!.fluid.pressure += breaking(state, way > 0 ? -1 : 1, 1.5);
     const again = quietly(() => op.applyConstraints(earlier, 0.1));
     check(faceOf(again).failure?.towardNeighbour === (way < 0), 'and it can fail again, the other way');
   }
+}
+
+console.log('\nTOO WEAK TO CARRY ITSELF');
+{
+  // Its own weight takes it down against the gas: the views must follow the
+  // way it went, not the side with the higher pressure
+  const { state, building } = rig('rectangle');
+  const face = faceOf(state);
+  face.threshold = 0.2 * face.ownWeight;
+  state.flowNodes.get('bui-1-r1')!.fluid.pressure += 0.5 * face.ownWeight;
+  const after = quietly(() => op.applyConstraints(state, 0.1));
+  check(faceOf(after).failure?.towardNeighbour === false && brokenSlabs(building, after)[0]?.way === -1,
+    'it falls, though the room below has the higher pressure');
 }
 
 console.log('\nTWO FLOORS AT ONCE');
@@ -149,7 +165,7 @@ for (const way of [1, -1] as const) {
   const sim = quietly(() => {
     const s = buildSimFromPlantJson(JSON.parse(JSON.stringify(plant('rectangle'))));
     const f = s.state.flowNodes.get(way > 0 ? 'bui-1-r1' : 'bui-1-r2')!.fluid;
-    const k = 1 + 1.3 * faceOf(s.state).threshold / f.pressure;
+    const k = 1 + breaking(s.state, way, 1.3) / f.pressure;
     for (const g of Object.keys(f.ncg!) as Array<keyof NonNullable<typeof f.ncg>>) f.ncg![g] = f.ncg![g]! * k;
     f.internalEnergy *= k;
     return s;
