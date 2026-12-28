@@ -93,4 +93,22 @@ test('a metal zone out of balance relaxes over a long step without reversing', (
   assertBetween(left, 0.99 * exact, 1.01 * exact, 'K the hot zone is still out by');
 });
 
+test('the pressure search starts from the boiler, not from the whole-tube average', () => {
+  // The fluid operator writes the uniform read (tens of bar low) into the node
+  // just before the partition is solved. Nothing about the tube has changed,
+  // so neither may the flows' subcooling reference nor the answer.
+  const state = structuredClone(plant.state) as SimulationState;
+  const node = state.flowNodes.get('hx-1-tube')!;
+  const fresh = () => { node.otsg!.partitionCache = undefined; node.otsg!.partitionLin = undefined; };
+  fresh();
+  node.otsg!.lastEval!.P = evaluateOtsgSections(state, 'hx-1-tube', node, { exact: true }).ev.P;
+  fresh();
+  const a = evaluateOtsgSections(state, 'hx-1-tube', node, { exact: true });
+  node.fluid.pressure = 75e5;
+  fresh();
+  const b = evaluateOtsgSections(state, 'hx-1-tube', node, { exact: true });
+  assert(b.ev.P === a.ev.P, `the answer moved from ${a.ev.P} to ${b.ev.P} Pa with the overwritten pressure`);
+  assert(b.flows.hFeed === a.flows.hFeed, 'the feed was classified against the overwritten pressure');
+});
+
 report('OTSG stiff step');
