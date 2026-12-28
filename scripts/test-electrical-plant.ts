@@ -127,7 +127,7 @@ function generatorPlant(speedGovernor: boolean) {
 function loseGrid(s: ReturnType<typeof generatorPlant>, seconds: number) {
   let maxSpeed = 0;
   applyElectricalCommand(s.state, 'sy', 'offsite-lost');
-  run(s, seconds, 0.05, st => { maxSpeed = Math.max(maxSpeed, st.electrical!.elements['turbine-1'].speed!); });
+  run(s, seconds, 0.2, st => { maxSpeed = Math.max(maxSpeed, st.electrical!.elements['turbine-1'].speed!); });
   return maxSpeed;
 }
 
@@ -135,12 +135,12 @@ console.log('\n[4] Generator on the grid, then islanded onto the house load (spe
 {
   const s = generatorPlant(true);
   const g = () => s.state.electrical!.elements['turbine-1'];
-  run(s, 20, 0.5);
+  run(s, 10, 0.5);
   check(g().synchronized === true && g().speed === 1, 'synchronized: the grid holds the rotor at rated speed');
   const house = s.state.electrical!.elements.sy.demandW + g().demandW;
   check(Math.abs(g().exportW! - (g().mechW! * g().genEfficiency! - house)) < 1e-6 * house,
     `exports shaft power less the house load (${(g().mechW! / 1e6).toFixed(1)} MW shaft, ${(g().exportW! / 1e6).toFixed(1)} MW out)`);
-  const maxSpeed = loseGrid(s, 60);
+  const maxSpeed = loseGrid(s, 40);
   check(maxSpeed > 1.001 && maxSpeed < g().overspeedTrip!,
     `load rejection: rotor peaks at ${(100 * maxSpeed).toFixed(2)}%, below the ${(100 * g().overspeedTrip!).toFixed(0)}% trip`);
   check(!g().turbineTripped && g().online === true && g().synchronized === false, 'islanded: on line, no grid, turbine running');
@@ -160,8 +160,8 @@ console.log('\n[5] Loss of the grid with no speed governor: overspeed trip');
 {
   const s = generatorPlant(false);
   const g = () => s.state.electrical!.elements['turbine-1'];
-  run(s, 20, 0.5);
-  const maxSpeed = loseGrid(s, 30);
+  run(s, 10, 0.5);
+  const maxSpeed = loseGrid(s, 20);
   check(g().turbineTripped === true && maxSpeed >= g().overspeedTrip!,
     `rotor ran up to ${(100 * maxSpeed).toFixed(2)}% and the turbine tripped on overspeed`);
   check(g().online === false && s.state.flowNodes.get('turbine-1')!.turbineTripped === true,

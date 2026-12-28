@@ -3110,6 +3110,7 @@ export class RK45Solver {
     // controller, and the "top error contributors" lines in the debug panel
     // were attributed to a controller that was not binding at all.
     let minDtCeiling = 'error-controller';
+    let flowSolveError: SolverMetrics['flowSolveError'];
     const MAX_REJECTS_AT_MIN_DT = 50;
     // PROGRESS GUARD (sibling of MAX_REJECTS_AT_MIN_DT, for accepted steps).
     //
@@ -3391,6 +3392,8 @@ export class RK45Solver {
           }
         }
 
+        flowSolveError = closureError > error
+          ? { nodeId: this.lastClosureNode, relative: this.lastClosureNodeRel } : undefined;
         currentState = constrainedState;
         currentState.time += stepDt;
         this.lastAcceptedFlowRates = this.candidateFlowRates;
@@ -3608,6 +3611,7 @@ export class RK45Solver {
       maxMassChange: 0,
       consecutiveSuccesses: stepsThisFrame - rejectsThisFrame,
       topErrorContributors,
+      flowSolveError,
       realTimeRatio: (requestedDt - remainingTime) / ((wallFrameTimeMs ?? frameTime) / 1000),
       isFallingBehind: remainingTime > requestedDt * 0.1,
       fallingBehindSince: 0,

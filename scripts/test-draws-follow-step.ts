@@ -2,13 +2,16 @@
  * What leaves a node during a step (src/simulation/operators/flushed-node.ts),
  * the heat the flow solve believes a node is given, what heat does to a full
  * pipe, the resistance a line is solved with, and the gain a feedwater loop is
- * scheduled on. Together these held the PWR and BWR to ~90 ms steps.
+ * scheduled on. Together these held the PWR and BWR to ~90 ms steps. And how a
+ * choked opening drains the small node behind it, which held the Xe-100 with its
+ * defuelling chute broken to ~40 ms.
  *
  *   npx tsx scripts/test-draws-follow-step.ts   (also part of `npm test`)
  */
 import { test, assert, report, buildSimFromFile } from './lib/sim-harness';
 import { averageState, outEnthalpy, withInventory, type OutLine } from '../src/simulation/operators/flushed-node';
 import type { PressureSolver } from '../src/simulation/operators/pressure-solver';
+import { emptyGasComposition, totalMass } from '../src/simulation/gas-properties';
 import type { FlowConnection, FlowNode } from '../src/simulation/types';
 
 const DUCT = 'pipe-turbine-1-condenser-1';
@@ -60,13 +63,30 @@ await test('what leaves over a step is what fine steps would let out', () => {
   }
 });
 
+await test('a trace of steam in a flushed gas decays toward what arrives, never past it', () => {
+  // The Xe-100's broken chute: 0.38 kg of helium, 0.5 g of steam, 13 kg/s through
+  const ncg = { ...emptyGasComposition(), He: 94 };
+  const m = 4.65e-4, chute = withInventory({ ...blank, volume: 0.577 } as FlowNode, m, 1.17e6, ncg);
+  const held = m + totalMass(ncg), out = [line(13.3)], steamOut = 13.3 * m / held;
+  // Dry helium arriving, as much of it as leaves
+  const dHe = 94 / totalMass(ncg) * steamOut;
+  for (const dt of [0.01, 0.06, 0.5]) {
+    const end = averageState(chute, dt, { dMass: -steamOut, dEnergy: 0, dNcg: { He: dHe } }, out);
+    const z = dt * 13.3 / held, exact = m * -Math.expm1(-z) / z;
+    assert(Math.abs(end.fluid.mass / exact - 1) < 0.01,
+      `dt ${dt}: ${end.fluid.mass} kg of steam on average, should be ${exact}`);
+    const total = end.fluid.mass + totalMass(end.fluid.ncg!);
+    assert(Math.abs(total / held - 1) < 1e-6, `dt ${dt}: ${total} kg in all, of ${held}`);
+  }
+});
+
 const water = (s: { flowNodes: Map<string, FlowNode> }): number => {
   let m = 0;
   for (const n of s.flowNodes.values()) if (!n.isBoundary) m += n.fluid.mass;
   return m;
 };
 
-await test('PWR: a separator is given no heat, long steps hold, and no water is lost', () => {
+await test('PWR: a separator is given no heat, long steps hold, no water is lost, and feedwater settles', () => {
   const sim = buildSimFromFile('src/presets/pwr.json', { minDt: 1e-6, maxDt: 0.5, relTol: 1e-3 });
   const m0 = water(sim.state);
   let stamped = 0;
@@ -81,10 +101,8 @@ await test('PWR: a separator is given no heat, long steps hold, and no water is 
   assert(Math.abs(source) < 2e5, `the separator reads ${(source / 1e6).toFixed(2)} MW of heat`);
   assert(solver.totalSteps < 150, `${solver.totalSteps} steps for 15 s`);
   assert(Math.abs(water(sim.state) - m0) < 1e-6 * m0, `water went from ${m0} to ${water(sim.state)} kg`);
-});
 
-await test('PWR: feedwater settles after a cold start instead of swinging', () => {
-  const sim = buildSimFromFile('src/presets/pwr.json', { minDt: 1e-6, maxDt: 0.5, relTol: 1e-3 });
+  // Run on: feedwater settles after the cold start instead of swinging
   const feed: number[] = [];
   while (sim.state.time < 90) {
     sim.state = sim.solver.advance(sim.state, 0.5).state;
@@ -124,6 +142,46 @@ await test('BWR: long steps give the flows and the pump pressure that short ones
   const solver = sim.solver as unknown as { pressureSolver: PressureSolver };
   const short = drainFlow(0.05), slow = drainFlow(0.4);
   assert(Math.abs(slow / short - 1) < 0.25, `drain ${short.toFixed(0)} kg/s over 50 ms, ${slow.toFixed(0)} over 400 ms`);
+});
+
+await test('Xe-100, chute broken: a small node behind a choked hole empties smoothly in long steps', () => {
+  const sim = buildSimFromFile('src/presets/xe100-chute.json', { minDt: 1e-6, maxDt: 0.5, relTol: 1e-3 });
+  const until = (t: number, each?: () => void): void => {
+    while (sim.state.time < t - 1e-9) {
+      sim.state = sim.solver.advance(sim.state, 0.5).state;
+      sim.state.pendingEvents = [];
+      each?.();
+    }
+  };
+  until(50);
+  const solver = sim.solver as unknown as {
+    totalSteps: number; rejectionStats: Map<string, number>; pressureSolver: { lastPredictedDP: Map<string, number> };
+    onSubstepComplete?: (s: typeof sim.state) => void;
+  };
+  const P = (id: string): number => sim.state.flowNodes.get(id)!.fluid.pressure;
+  const before = solver.totalSteps;
+  solver.rejectionStats.clear();
+  const chute = [P('pipe-chute-1')];
+  let last = sim.state, worst = 0;
+  solver.onSubstepComplete = s => {
+    chute.push(s.flowNodes.get('pipe-chute-1')!.fluid.pressure);
+    for (const id of ['rv-1', 'cb-1']) {
+      const was = last.flowNodes.get(id)!.fluid.pressure;
+      worst = Math.max(worst, Math.abs(s.flowNodes.get(id)!.fluid.pressure - was - solver.pressureSolver.lastPredictedDP.get(id)!) / was);
+    }
+    last = s;
+  };
+  until(60);
+  let turns = 0;
+  for (let i = 2; i < chute.length; i++) {
+    if ((chute[i] - chute[i - 1]) * (chute[i - 1] - chute[i - 2]) < 0) turns++;
+  }
+  const steps = solver.totalSteps - before;
+  console.log(`      ${steps} steps, ${turns} turns, vessel and core pressure predicted within ${worst.toExponential(1)}`);
+  assert(steps < 80, `${steps} steps for 10 s`);
+  assert(!solver.rejectionStats.has('stage-failure'), `${solver.rejectionStats.get('stage-failure')} steps could not be taken at all`);
+  assert(turns < 0.25 * steps, `the chute's pressure turned round ${turns} times in ${steps} steps`);
+  assert(worst < 2e-4, `the solve mispredicts the vessel or core by ${worst} of its pressure in a step`);
 });
 
 report('Draws that follow the step');

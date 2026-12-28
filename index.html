@@ -361,7 +361,7 @@
 
 request-end: nothing. The step was only cut short to finish at this screen update.
 
-error-controller: accuracy. Something is changing fast enough that a longer step would be too inaccurate, or the step has already reached the Max timestep setting. The debug panel lists the biggest error sources.
+error-controller: accuracy. Something is changing fast enough that a longer step would be too inaccurate, or the step has already reached the Max timestep setting. The debug panel lists the biggest error sources, or names the component whose pressure the flow solve predicted worst if that was the larger error.
 
 material-courant: fluid is passing through a small component so fast that a longer step would replace too much of what it holds in one go.
 

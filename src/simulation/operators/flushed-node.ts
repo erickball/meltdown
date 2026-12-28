@@ -74,15 +74,6 @@ export function withInventory(node: FlowNode, mass: number, energy: number, ncg:
 /** How a node's inventory is changing: kg/s of water, mol/s of each gas, W. */
 export interface NetRates { dMass: number; dEnergy: number; dNcg?: Partial<GasComposition> }
 
-/** Moles after `dt` at the given rates. */
-export function gasAfter(node: FlowNode, dNcg: Partial<GasComposition> | undefined, dt: number): GasComposition | undefined {
-  const ncg = node.fluid.ncg;
-  if (!ncg || !dNcg) return ncg;
-  const after = { ...ncg };
-  for (const s of ALL_GAS_SPECIES) after[s] += dt * (dNcg[s] ?? 0);
-  return after;
-}
-
 /** How far from its start to its end a node's average over a step lies, when the
  *  step replaces it z times. */
 export function averageShare(z: number): number {
@@ -106,22 +97,45 @@ export function averageState(node: FlowNode, dt: number, net: NetRates, out: Out
   // gaining is an imbalance not yet settled, and 5% more water in the same room
   // is 100 MPa. What it sends out depends on its energy per kilogram alone.
   const full = node.fluid.phase === 'liquid';
-  const mass = node.fluid.mass + (full ? 0 : span * net.dMass);
-  if (!(mass >= 0)) throw new Error(`[FlushedNode] ${node.id}: ${mass} kg of water left after ${span} s`);
-
-  let entering = net.dEnergy - (full ? net.dMass * outEnthalpy(node, out[0]) : 0), gasFlow = 0;
+  let entering = net.dEnergy - (full ? net.dMass * outEnthalpy(node, out[0]) : 0), waterFlow = 0, gasFlow = 0;
   for (const l of out) {
     entering += l.flow * outEnthalpy(node, l);
-    if (node.fluid.ncg) gasFlow += l.flow * drawGasMassFraction(node, drawAtEnd(node, l.conn, l.fromEnd, l.flow));
+    const gasShare = node.fluid.ncg ? drawGasMassFraction(node, drawAtEnd(node, l.conn, l.fromEnd, l.flow)) : 0;
+    gasFlow += l.flow * gasShare;
+    waterFlow += l.flow * (1 - gasShare);
   }
-  let ncg = node.fluid.ncg;
+
+  // The flows are fixed for the step, so the node's TOTAL mass runs straight.
+  // What they carry of water and of gas is not: each leaves in proportion to
+  // its share of that total, so it decays toward what is arriving. Half a gram
+  // of steam in a duct of helium replaced every 28 ms, run straight on for
+  // 60 ms, came out at -0.6 g. Water and gas have to follow the same law, or
+  // the two averages do not add up to the total.
+  const ncg = node.fluid.ncg, gas = ncg ? totalMass(ncg) : 0;
+  let gasGain = 0;
   if (ncg && net.dNcg) {
-    const held = totalMass(ncg), replaced = held > 0 ? span * gasFlow / held : 0;
-    ncg = gasAfter(node, net.dNcg, span / (1 + replaced));
+    const gains = { ...ncg };
+    for (const s of ALL_GAS_SPECIES) gains[s] = net.dNcg[s] ?? 0;
+    gasGain = totalMass(gains);
+  }
+  const held = inventory(node), total = full ? held : held + span * (net.dMass + gasGain);
+  if (!(total > 0)) throw new Error(`[FlushedNode] ${node.id}: ${total} kg left after ${span} s`);
+  // The average of `m`, changing at `rate` now, when the lines take it
+  // `replaced` times over
+  const average = (m: number, rate: number, replaced: number): number =>
+    (m * (1 + replaced) + span * rate) / (1 + replaced * held / total);
+  const water = node.fluid.mass;
+  const mass = full ? water : average(water, net.dMass, water > 0 ? span * waterFlow / water : 0);
+  if (!(mass >= 0)) throw new Error(`[FlushedNode] ${node.id}: ${mass} kg of water left after ${span} s`);
+  let gasAverage = ncg;
+  if (ncg && net.dNcg) {
+    const replaced = gas > 0 ? span * gasFlow / gas : 0;
+    gasAverage = { ...ncg };
+    for (const s of ALL_GAS_SPECIES) gasAverage[s] = average(ncg[s], net.dNcg[s] ?? 0, replaced);
   }
 
   const at = (energy: number): { state: FlowNode; short: number } => {
-    const state = withInventory(node, mass, energy, ncg);
+    const state = withInventory(node, mass, energy, gasAverage);
     let leaving = 0;
     for (const l of out) leaving += l.flow * outEnthalpy(state, l);
     return { state, short: energy - node.fluid.internalEnergy - span * (entering - leaving) };
