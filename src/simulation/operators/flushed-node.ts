@@ -3,19 +3,23 @@
  *
  * The pressure-flow solve fixes the flows for a whole step, but what those
  * flows carry goes on changing as the node they leave fills, empties or is
- * replaced. Two cases:
+ * replaced. What they carry over the step is what the node holds ON AVERAGE.
  *
- * - A node that keeps most of its contents drifts, nearly linearly. The solve
- *   prices its outlets at the state halfway through the step
- *   (pressure-solver.ts); the integrator's stages follow the drift itself.
+ * A mixed volume flushed z times over in a step goes from its start to its end
+ * exponentially, and its average lies a share
  *
- * - A node REPLACED more than once in a step (a steam exhaust line holds 40 ms
- *   of flow) is past following: it has forgotten where it started, and an
- *   explicit method blows up a little over three replacements per step. What
- *   it sends out for the whole step is what it holds at the END of it - the
- *   backward-Euler solution, stable at any step and exact in steady state. The
- *   stages book that same draw at both ends of the line, so nothing is lost:
- *   only the detail within the step is, inside that one node.
+ *   phi(z) = 1/(1 - exp(-z)) - 1/z
+ *
+ * of the way along: halfway where little of it is replaced, all the way where
+ * it has long forgotten the start (a steam exhaust line holds 40 ms of flow).
+ * Drawing at that state gives the exact end state for constant inflow, and is
+ * stable at any step.
+ *
+ * The solve prices every node's outlets there (pressure-solver.ts). The
+ * integrator's stages follow the change themselves, except in a node replaced
+ * more than once: an explicit method blows up a little over three replacements
+ * per step, so there they book the average too - the same draw at both ends of
+ * the line, so nothing is lost but the detail within the step.
  */
 import type { FlowConnection, FlowNode, SimulationState } from '../types';
 import { drawAtEnd, drawGasMassFraction, zoneDrawEnthalpy } from './connection-hydraulics';
@@ -79,46 +83,58 @@ export function gasAfter(node: FlowNode, dNcg: Partial<GasComposition> | undefin
   return after;
 }
 
-// The end state only sets the PRICE of what leaves; the books are kept by the
+/** How far from its start to its end a node's average over a step lies, when the
+ *  step replaces it z times. */
+export function averageShare(z: number): number {
+  // (The series, where the two terms cancel)
+  return z < 1e-2 ? 0.5 + z / 12 : 1 / -Math.expm1(-z) - 1 / z;
+}
+
+// The average state only sets the PRICE of what leaves; the books are kept by the
 // transport. A ten-thousandth of the node's energy is ~0.2 kJ/kg, and asking
 // for much less runs into the grain of the steam tables.
 const PRICE_TOLERANCE = 1e-4;
 
 /**
- * The state a flushed node ends the step in: U1 = U0 + dt (in - W h(U1)), and
- * the same for its gas. `net` are its rates with everything leaving at the
- * node's present state.
+ * A node's average state over a step of dt: U = U0 + phi dt (in - W h(U)), and
+ * the same for its water and gas. `net` are its rates with everything leaving
+ * at the node's present state.
  */
-export function flushedState(node: FlowNode, dt: number, net: NetRates, out: OutLine[]): FlowNode {
-  const mass = node.fluid.mass + dt * net.dMass;
-  if (!(mass >= 0)) throw new Error(`[FlushedNode] ${node.id}: ${mass} kg of water left after ${dt} s`);
+export function averageState(node: FlowNode, dt: number, net: NetRates, out: OutLine[]): FlowNode {
+  const z = turnover(node, out, dt), span = averageShare(z) * dt;
+  // A node full of liquid holds what it holds: any mass the solve still has it
+  // gaining is an imbalance not yet settled, and 5% more water in the same room
+  // is 100 MPa. What it sends out depends on its energy per kilogram alone.
+  const full = node.fluid.phase === 'liquid';
+  const mass = node.fluid.mass + (full ? 0 : span * net.dMass);
+  if (!(mass >= 0)) throw new Error(`[FlushedNode] ${node.id}: ${mass} kg of water left after ${span} s`);
 
-  let entering = net.dEnergy, gasFlow = 0;
+  let entering = net.dEnergy - (full ? net.dMass * outEnthalpy(node, out[0]) : 0), gasFlow = 0;
   for (const l of out) {
     entering += l.flow * outEnthalpy(node, l);
     if (node.fluid.ncg) gasFlow += l.flow * drawGasMassFraction(node, drawAtEnd(node, l.conn, l.fromEnd, l.flow));
   }
   let ncg = node.fluid.ncg;
   if (ncg && net.dNcg) {
-    const held = totalMass(ncg), replaced = held > 0 ? dt * gasFlow / held : 0;
-    ncg = gasAfter(node, net.dNcg, dt / (1 + replaced));
+    const held = totalMass(ncg), replaced = held > 0 ? span * gasFlow / held : 0;
+    ncg = gasAfter(node, net.dNcg, span / (1 + replaced));
   }
 
   const at = (energy: number): { state: FlowNode; short: number } => {
     const state = withInventory(node, mass, energy, ncg);
     let leaving = 0;
     for (const l of out) leaving += l.flow * outEnthalpy(state, l);
-    return { state, short: energy - node.fluid.internalEnergy - dt * (entering - leaving) };
+    return { state, short: energy - node.fluid.internalEnergy - span * (entering - leaving) };
   };
   // Secant, from the present energy per kilogram
-  let Ua = node.fluid.internalEnergy * (inventory(node) + dt * net.dMass) / inventory(node), a = at(Ua);
+  let Ua = node.fluid.internalEnergy * (inventory(node) + mass - node.fluid.mass) / inventory(node), a = at(Ua);
   if (Math.abs(a.short) <= PRICE_TOLERANCE * Math.abs(Ua)) return a.state;
-  let Ub = Ua - a.short / (1 + turnover(node, out, dt)), b = at(Ub);
+  let Ub = Ua - a.short / (1 + averageShare(z) * z), b = at(Ub);
   for (let i = 0; i < 30; i++) {
     if (Math.abs(b.short) <= PRICE_TOLERANCE * Math.abs(Ub)) return b.state;
     const Uc = Ub - b.short * (Ub - Ua) / (b.short - a.short);
     Ua = Ub; a = b; Ub = Uc; b = at(Ub);
   }
-  throw new Error(`[FlushedNode] ${node.id}: no end-of-step state found (replaced ${turnover(node, out, dt).toFixed(1)} times, ` +
+  throw new Error(`[FlushedNode] ${node.id}: no average state found (replaced ${z.toFixed(1)} times, ` +
     `${b.short} J short of ${Ub} J, ${mass} kg, ${node.fluid.phase})`);
 }

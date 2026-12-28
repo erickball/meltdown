@@ -1,12 +1,14 @@
 /**
  * What leaves a node during a step (src/simulation/operators/flushed-node.ts),
- * the heat the flow solve believes a node is given, and the gain a feedwater
- * loop is scheduled on. Together these held the PWR and BWR to ~90 ms steps.
+ * the heat the flow solve believes a node is given, what heat does to a full
+ * pipe, the resistance a line is solved with, and the gain a feedwater loop is
+ * scheduled on. Together these held the PWR and BWR to ~90 ms steps.
  *
  *   npx tsx scripts/test-draws-follow-step.ts   (also part of `npm test`)
  */
 import { test, assert, report, buildSimFromFile } from './lib/sim-harness';
-import { flushedState, outEnthalpy, withInventory, type OutLine } from '../src/simulation/operators/flushed-node';
+import { averageState, outEnthalpy, withInventory, type OutLine } from '../src/simulation/operators/flushed-node';
+import type { PressureSolver } from '../src/simulation/operators/pressure-solver';
 import type { FlowConnection, FlowNode } from '../src/simulation/types';
 
 const DUCT = 'pipe-turbine-1-condenser-1';
@@ -25,7 +27,7 @@ const line = (flow: number): OutLine => ({
 
 await test('a node in balance stays put however often it is replaced', () => {
   for (const dt of [0.05, 0.5, 5]) {
-    const end = flushedState(duct, dt, { dMass: 0, dEnergy: 0 }, [line(163)]);
+    const end = averageState(duct, dt, { dMass: 0, dEnergy: 0 }, [line(163)]);
     assert(Math.abs(end.fluid.internalEnergy / duct.fluid.internalEnergy - 1) < 1e-3,
       `dt ${dt}: energy moved to ${end.fluid.internalEnergy} from ${duct.fluid.internalEnergy} J`);
   }
@@ -36,11 +38,26 @@ await test('a flushed node takes on what is flowing in, without overshoot', () =
   let last = outEnthalpy(duct, out[0]);
   for (const dt of [0.05, 0.2, 1, 10]) {
     const net = { dMass: 0, dEnergy: 163 * 5e4 };
-    const h = outEnthalpy(flushedState(duct, dt, net, out), out[0]);
+    const h = outEnthalpy(averageState(duct, dt, net, out), out[0]);
     assert(h > last && h < hIn + 500, `dt ${dt}: sends out ${h} J/kg, before ${last}, entering ${hIn}`);
     last = h;
   }
   assert(hIn - last < 1500, `after 240 replacements it still sends out ${hIn - last} J/kg less than enters`);
+});
+
+await test('what leaves over a step is what fine steps would let out', () => {
+  const out = [line(163)], h0 = outEnthalpy(duct, out[0]);
+  for (const z of [0.3, 0.99, 1.01, 3]) {
+    const dt = z * 6.7 / 163, net = { dMass: 0, dEnergy: 163 * 5e4 };
+    const h = outEnthalpy(averageState(duct, dt, net, out), out[0]);
+    let node = duct, sum = 0;
+    for (let i = 0, n = 400; i < n; i++) {
+      const leaving = outEnthalpy(node, out[0]);
+      sum += leaving / n;
+      node = withInventory(node, 6.7, node.fluid.internalEnergy + dt / n * 163 * (h0 + 5e4 - leaving), undefined);
+    }
+    assert(Math.abs(h - sum) < 0.03 * (sum - h0) + 300, `replaced ${z} times: ${h - h0} J/kg more leaves, fine steps say ${sum - h0}`);
+  }
 });
 
 const water = (s: { flowNodes: Map<string, FlowNode> }): number => {
@@ -57,7 +74,7 @@ await test('PWR: a separator is given no heat, long steps hold, and no water is 
     sim.state = sim.solver.advance(sim.state, 0.5).state;
     for (const n of sim.state.flowNodes.values()) if (n.outflowState) stamped++;
   }
-  assert(stamped === 0, 'an accepted state still carries an end-of-step stamp');
+  assert(stamped === 0, 'an accepted state still carries an average-state stamp');
   const solver = sim.solver as unknown as { totalSteps: number; rejectedSteps: number; flushedNodeSteps: number };
   assert(solver.flushedNodeSteps > 0, `the exhaust line ${DUCT} was never replaced within a step`);
   const source = sim.solver.getFlowRatesContext()!.get('sep-1')!.source!;
@@ -72,10 +89,41 @@ await test('PWR: feedwater settles after a cold start instead of swinging', () =
   while (sim.state.time < 90) {
     sim.state = sim.solver.advance(sim.state, 0.5).state;
     sim.state.pendingEvents = [];
-    if (sim.state.time > 65) feed.push(sim.state.flowConnections.find(c => c.id === 'flow-val-fwcv-1-sg-1')!.massFlowRate);
+    if (sim.state.time > 45) feed.push(sim.state.flowConnections.find(c => c.id === 'flow-val-fwcv-1-sg-1')!.massFlowRate);
   }
   const lo = Math.min(...feed), hi = Math.max(...feed);
-  assert(lo > 60 && hi < 260, `feed swings between ${lo.toFixed(0)} and ${hi.toFixed(0)} kg/s from 65 to 90 s`);
+  assert(lo > 90 && hi < 180, `feed swings between ${lo.toFixed(0)} and ${hi.toFixed(0)} kg/s from 45 to 90 s`);
+});
+
+await test('BWR: long steps give the flows and the pump pressure that short ones do', () => {
+  const sim = buildSimFromFile('src/presets/bwr.json', { minDt: 1e-6, maxDt: 0.5, relTol: 1e-3 });
+  const run = (until: number, tick: number): void => {
+    while (sim.state.time < until - 1e-9) {
+      sim.state = sim.solver.advance(sim.state, tick).state;
+      sim.state.pendingEvents = [];
+    }
+  };
+  run(30, 0.5);
+  const start = structuredClone(sim.state), rates = sim.solver.getFlowRatesContext();
+  const suction = (): number => sim.state.flowNodes.get('cond-pump-1')!.fluid.pressure / 1e5;
+  run(35, 0.5);
+  const long = suction();
+  sim.state = structuredClone(start);
+  sim.solver.setFlowRatesContext(rates);
+  run(35, 0.05);
+  assert(Math.abs(long - suction()) < 0.1, `condensate pump at ${long.toFixed(2)} bar, ${suction().toFixed(2)} at 50 ms steps`);
+
+  // A separator starting a step 10 kPa under its vessel points its steam line
+  // backwards; the step has to bring it back without emptying it down the drain
+  const drainFlow = (dt: number): number => {
+    const s = structuredClone(start);
+    s.flowNodes.get('sep-1')!.fluid.pressure -= 1e4;
+    solver.pressureSolver.solve(s, dt, rates);
+    return s.flowConnections.find(c => c.id.endsWith('separator-drain'))!.massFlowRate;
+  };
+  const solver = sim.solver as unknown as { pressureSolver: PressureSolver };
+  const short = drainFlow(0.05), slow = drainFlow(0.4);
+  assert(Math.abs(slow / short - 1) < 0.25, `drain ${short.toFixed(0)} kg/s over 50 ms, ${slow.toFixed(0)} over 400 ms`);
 });
 
 report('Draws that follow the step');

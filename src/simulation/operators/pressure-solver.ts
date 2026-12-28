@@ -80,6 +80,7 @@ import {
   latentHeat,
   iceCv,
   liquidCv,
+  liquidThermalExpansivity,
   vaporCv,
 } from '../water-properties';
 import {
@@ -92,7 +93,7 @@ import {
   ALL_GAS_SPECIES,
   emptyGasComposition,
 } from '../gas-properties';
-import { flushedState, gasAfter, outEnthalpy, turnover, withInventory, type NetRates, type OutLine } from './flushed-node';
+import { averageState, outEnthalpy, type NetRates, type OutLine } from './flushed-node';
 import { nodeGasVolume } from '../mixture-properties';
 import {
   analyzeSpdPattern, factorizeSpdFromDense, solveSpdFactor,
@@ -235,6 +236,9 @@ const DONOR_REPICK_PASSES = 3;
 /** Newton passes over lines the solve turns round (repickResistance) and the
  *  rows of nodes that fill solid within the step (fillingRow). */
 const SETTLE_PASSES = 12;
+// Share of a node's contents a line's flow may be off by when its resistance is
+// taken as settled: a tenth of what the step is allowed (closureTol).
+const TANGENT_TOLERANCE = 1e-4;
 
 /** Status of the last pressure solve */
 export interface PressureSolverStatus {
@@ -307,6 +311,9 @@ function backwardEulerFlow(
  */
 export class PressureSolver {
   public config: PressureSolverConfig;
+
+  /** Network re-solves because a line's resistance was priced at the wrong flow. */
+  public tangentResolves = 0;
 
   private lastStatus: PressureSolverStatus = {
     ran: false,
@@ -1085,8 +1092,7 @@ export class PressureSolver {
       dPnf: number;    // driving pressure outside the resistance law (Pa)
       mPredicted: number; // mStar as first predicted, before any re-pricing (kg/s)
       forward: boolean;   // which way's resistance mStar and D are priced on
-      turned: boolean;    // re-priced this step because the solve turned it round
-      // Set when this line shares its pump with other discharge lines.
+        // Set when this line shares its pump with other discharge lines.
       header: PumpHeader | null;
       headCoupling: number; // kg/s lost here per kg/s the shared head answers with
     }
@@ -1480,7 +1486,7 @@ export class PressureSolver {
         conn, h, D, m0, mStar, hDonor, G0,
         donorIsFrom: h.upstreamNode === fromNode,
         iFrom, iTo, choke, capped: false, cappedFlow: 0, seated: false, gas,
-        pricedAt: conn.massFlowRate, dPnf: dP_nf, mPredicted: mStar, forward: b >= 0, turned: false, header, headCoupling: 0,
+        pricedAt: conn.massFlowRate, dPnf: dP_nf, mPredicted: mStar, forward: b >= 0, header, headCoupling: 0,
       };
       entries.push(entry);
       header?.lines.push(entry);
@@ -1860,53 +1866,71 @@ export class PressureSolver {
       return alone - e.headCoupling * headerResponse;
     };
 
-    // Resistance re-pick. mStar and D are the line's answer on the side of
-    // zero its START-of-step pressures point to, and that matters where the
-    // two ways differ: backflow through an impeller or a check disc meets
-    // thousands of times the forward resistance. Where the SOLVED flow comes
-    // out the other way, take the tangent again there (mStar is then its
-    // intercept at δP = 0). Without it a pump
-    // casing that starts a step a little above its suction line had that line
-    // priced as backflow, 60x too stiff to refill it: the solve pulled the
-    // casing to -2 bar to get its flow, it cavitated instead, and the next
-    // step refilled it - a period-2 flip of every running pump whose casing
-    // held a trace of gas (2026-12-24). True where any line was re-priced.
-    // A line that has turned once is re-priced each pass until its tangent
-    // agrees with its law. The tangent is taken at the solved FLOW, where the
-    // law is a quadratic and Newton converges from anywhere (the global
-    // gradient method of pipe-network solvers); taken at the solved pressure
-    // the law is a square root, on which Newton steps from x to -x for ever.
+    // Resistance re-pick. mStar and D are the tangent to the line's resistance
+    // law at the flow its START-of-step pressures would drive, and the law is a
+    // square: where the solve moves those pressures far enough, the tangent is
+    // taken at the wrong flow. A steam separator that starts a step 10 kPa under
+    // its vessel had its steam line priced as backflow and its drain near
+    // standstill; pulled back up, the two answered with 580 and 1930 kg/s where
+    // their law says 1000 and 1480, and the drain emptied the separator. It
+    // matters most where the two ways differ: backflow through an impeller or a
+    // check disc meets thousands of times the forward resistance, and a pump
+    // casing starting a step a little above its suction line had that line 60x
+    // too stiff to refill it - a period-2 flip of every running pump whose
+    // casing held a trace of gas (2026-12-24).
+    //
+    // So each line's tangent is taken again at its solved flow until the two
+    // agree. At the solved FLOW the law is a quadratic, on which Newton
+    // converges from anywhere (the global gradient method of pipe-network
+    // solvers); at the solved pressure it is a square root, on which Newton
+    // steps from x to -x for ever. They agree when what is left moves less than
+    // TANGENT_TOLERANCE of what the smaller of the two nodes holds - the
+    // measure the step itself is judged by (measureClosureError).
     // (Lines on a shared pump are priced together, in solveHeaders.)
+    const holds = (i: number): number => {
+      if (i < 0) return Infinity;
+      const f = nodeList[i].fluid;
+      return f.mass + (f.ncg ? ncgTotalMass(f.ncg) : 0);
+    };
     const repickResistance = (): boolean => {
-      let turned = false;
+      let moved = false;
       for (const e of entries) {
         if (e.capped || e.seated || e.header) continue;
-        if (e.h.frictionQuadReverse === e.h.frictionQuadForward + e.h.pumpQuad
-          && e.h.frictionLinReverse === e.h.frictionLinForward) continue;
         const w = flowOf(e);
         const forward = w === 0 ? e.forward : w > 0;
-        if (forward === e.forward && !e.turned) continue;
-        e.turned = true;
         // Pressure the line needs for this flow, against what it is given
         const quad = forward ? e.h.frictionQuadForward + e.h.pumpQuad : e.h.frictionQuadReverse;
         const lin = forward ? e.h.frictionLinForward : e.h.frictionLinReverse;
         const rise = (e.iFrom >= 0 ? dP[e.iFrom] : 0) - (e.iTo >= 0 ? dP[e.iTo] : 0);
         const short = e.dPnf + rise - (w - e.m0) / e.G0 - (lin + quad * Math.abs(w)) * w;
-        if (forward === e.forward && Math.abs(short) <= 1e-3 * e.h.upstreamNode.fluid.pressure) continue;
         const slope = 1 / e.G0 + lin + 2 * quad * Math.abs(w);
-        if (!(slope > 0) || !isFinite(short)) {
+        if (!isFinite(short) || !isFinite(slope)) {
           throw new Error(
             `[PressureSolver] Cannot re-price connection '${e.conn.id}' at ${w} kg/s: ` +
             `slope=${slope} Pa/(kg/s), shortfall=${short} Pa (G0=${e.G0}, lin=${lin}, quad=${quad})`);
         }
-        e.D = 1 / slope;
-        e.mStar = w + e.D * (short - rise);
+        if (slope > 0) {
+          if (Math.abs(short) / slope * dt <= TANGENT_TOLERANCE * Math.min(holds(e.iFrom), holds(e.iTo))) continue;
+          e.D = 1 / slope;
+          e.mStar = w + e.D * (short - rise);
+        } else {
+          // In the laminar-turbulent transition a line can meet LESS resistance
+          // the faster it flows, and at this flow it would not stay: take the
+          // tangent where this pressure would hold it.
+          const r = backwardEulerFlow(e.h, e.G0, e.m0 + e.G0 * (e.dPnf + rise), e.h.pumpQuad);
+          e.D = r.D;
+          e.mStar = r.mStar - r.D * rise;
+        }
         e.forward = forward;
-        turned = true;
+        moved = true;
       }
-      return turned;
+      if (moved) this.tangentResolves++;
+      return moved;
     };
-    for (let pass = 0; pass < SETTLE_PASSES && repickResistance(); pass++) dP = solveNetwork();
+    const settleResistance = (): void => {
+      for (let pass = 0; pass < SETTLE_PASSES && repickResistance(); pass++) dP = solveNetwork();
+    };
+    settleResistance();
 
     // Donor re-pick. The hydraulics name the upstream node from the
     // START-of-step flow sign, and every connection entered the solve with
@@ -2079,8 +2103,8 @@ export class PressureSolver {
     // 1350 kJ/kg within one step. Billed at the start-of-step mix throughout,
     // the solve was wrong by 2 MJ, 0.35 bar, on every step above ~90 ms. So
     // the flows just solved say where each node is going, its outlets are
-    // priced there (halfway for a node that drifts, at the end for one the
-    // step replaces - see flushed-node.ts) and the network is solved again.
+    // priced at its average state on the way (see flushed-node.ts) and the
+    // network is solved again.
     // Once is enough: re-pricing moves a node's own rates by a few percent.
     if (useEnergy && !corrector && this.config.drawsFollowStep !== false && !this.config.implicitAdvection) {
       if (anyChoked) dP = solveNetwork();
@@ -2113,11 +2137,7 @@ export class PressureSolver {
       const during = nodeList.map((node, i): FlowNode | null => {
         // (A once-through boiler's tube has sections, and outlets of its own)
         if (node.otsg || out[i].length === 0) return null;
-        if (turnover(node, out[i], dt) > 1) return flushedState(node, dt, net[i], out[i]);
-        // What leaves one phase changes only as fast as the node warms
-        if (node.fluid.phase !== 'two-phase') return null;
-        return withInventory(node, node.fluid.mass + 0.5 * dt * net[i].dMass,
-          node.fluid.internalEnergy + 0.5 * dt * net[i].dEnergy, gasAfter(node, net[i].dNcg, 0.5 * dt));
+        return averageState(node, dt, net[i], out[i]);
       });
       let repriced = false;
       for (const e of entries) {
@@ -2127,7 +2147,10 @@ export class PressureSolver {
         e.hDonor = outEnthalpy(donor, { conn: e.conn, fromEnd: flow > 0, flow: Math.abs(flow) });
         repriced = true;
       }
-      if (repriced) dP = solveNetwork();
+      if (repriced) {
+        dP = solveNetwork();
+        settleResistance();
+      }
     }
 
     // Secant compliance correction for saturation-dome-edge crossings.
@@ -2289,6 +2312,7 @@ export class PressureSolver {
         // inflow compresses at K_liq and outflow decompresses at K_liq (until
         // it reaches P_sat, which the step controller still resolves).
         stiffest(node.fluid.mass / (K_liq * dt), 'already-liquid');
+        if (useEnergy && branch === 'already-liquid' && cSecant! < 0.5 * c[i]) beta[i] = this.liquidEnergySlope(node, K_liq);
       } else if (dm > mEdge && !cushionPriced) {
         // Crossing into liquid this step: the true response is ~zero until
         // the edge, then liquid compression beyond it - the row's stiffness
@@ -2298,6 +2322,7 @@ export class PressureSolver {
           if (!corrector) this.lastSecantNodes.set(node.id, 'crossing-in');
           filling.set(i, { soft: c[i], moles: 0 });
           c[i] = cLiquid;
+          if (useEnergy) beta[i] = this.liquidEnergySlope(node, K_liq);
           room[i] = mEdge / dt;
           anyStiffened = true;
           continue;
@@ -2838,6 +2863,24 @@ export class PressureSolver {
   }
 
   /**
+   * dP/dU of a node full of liquid, Pa/J: heated, it expands against its own
+   * stiffness K. K is the one the node's row is written with, so that the mass
+   * the heat drives out, c·β·q, is the same however soft the dome-edge blend
+   * has that row.
+   *
+   * It is small beside the flows, but a full casing has no other give: a
+   * condensate pump warming by half a degree a second gains 4 bar a second, and
+   * with that left out it ended every step high by as much as the step was
+   * long - 0.33 bar at 10 ms steps, 1.2 bar at 500. (Left out until 2026-12-28
+   * because q then carried several MW that were not there, which through this
+   * slope became bars of jitter; q now comes from the heat sources themselves.)
+   */
+  private liquidEnergySlope(node: FlowNode, K: number): number {
+    const T = node.fluid.temperature;
+    return K * liquidThermalExpansivity(T) / (node.fluid.mass * liquidCv(T));
+  }
+
+  /**
    * Energy compliance β = ∂P/∂U at constant (m, V), in Pa per J.
    *
    * This is the pressure response to energy deposited WITHOUT mass change -
@@ -2861,7 +2904,7 @@ export class PressureSolver {
    *   stops at the triple point, so there is no exact tangent to take.
    * - Liquid: thermal expansion against the bulk stiffness,
    *   (∂P/∂T)_V = K·β_T and dT/dU = 1/(m·c_v). Negative below the ~4 °C
-   *   density maximum - physical, so no floor.
+   *   density maximum - physical, so no floor. See liquidEnergySlope.
    */
   private energyComplianceSlope(node: FlowNode): { beta: number; gasShare: number } {
     const T = node.fluid.temperature;
@@ -2886,15 +2929,16 @@ export class PressureSolver {
     }
 
     if (!(iceFrac > 0)) {
-      // Liquid or liquid + vapour. Pure liquid takes NO energy coupling
-      // (β = 0, see the note at the end of this function); the two-phase
-      // slope comes in linearly across the bulk modulus's dome-edge zone.
+      // Liquid or liquid + vapour. The liquid's slope gives
+      // way to the two-phase one linearly across the bulk modulus's dome-edge
+      // zone.
       const sd = distanceToSaturationLine(node.fluid.internalEnergy / m_w, V / m_w);
       const BLEND = 10; // mL/kg
       const bl = Math.min(1, Math.max(0, (BLEND - sd.distance) / (2 * BLEND)));
-      if (!(bl > 0)) return { beta: 0, gasShare: 0 };
+      const liquid = bl < 1 ? (1 - bl) * this.liquidEnergySlope(node, this.getEffectiveBulkModulus(node, m_w / V)) : 0;
+      if (!(bl > 0)) return { beta: liquid, gasShare: 0 };
       const tangent = this.twoPhaseTangent(node);
-      return { beta: bl * tangent.beta, gasShare: tangent.gasShare };
+      return { beta: bl * tangent.beta + liquid, gasShare: tangent.gasShare };
     }
 
     // ICE-BEARING NODE from here on.
@@ -2942,18 +2986,7 @@ export class PressureSolver {
     // any pocket it has squeezed open), not the node
     const b_twoPhase = (dPsat_dT + (nMoles * R_GAS) / (nMoles > 0 ? nodeGasVolume(node) : V)) / C_eff;
 
-    // Pure liquid takes NO energy coupling (β = 0). The physical tangent is
-    // the thermal-expansion response K·β_T/(m·c_v), but for liquid the
-    // WEIGHT correction it produces is negligible - β/a = β_T/c_v ~ 2e-7
-    // (kg/J), so φ deviates from 1 by ~0.1% at realistic enthalpy anomalies
-    // while the mass compliance carries the real stiffness - and the SOURCE
-    // term it would scale is destabilizing: β_liq is huge in Pa/J, so the
-    // one-step-stale q (pump work, warm-front transport residue) becomes
-    // bar-scale RHS jitter on small feedwater-train nodes. Measured on the
-    // BWR preset: +70% pressure-sanity rejections, 4.7x -> 2.8x realtime,
-    // for a term that buys liquid nodes nothing. Blend linearly from zero
-    // across the same dome-edge zone as the bulk modulus so a node entering
-    // the dome picks up the two-phase coupling continuously.
+    // Blended from zero across the same dome-edge zone as the bulk modulus.
     const u = node.fluid.internalEnergy / m_w;
     const v = V / m_w;
     const satDist = distanceToSaturationLine(u, v);

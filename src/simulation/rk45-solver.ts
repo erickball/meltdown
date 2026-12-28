@@ -1,4 +1,4 @@
-import { flushedState, outLines, turnover } from './operators/flushed-node';
+import { averageState, outLines, turnover } from './operators/flushed-node';
 import { fireDueScenarioEvents } from './scenario';
 import { applyStiffConvection, clearStiffConvection } from './operators/stiff-convection';
 /**
@@ -2137,12 +2137,12 @@ export class RK45Solver {
   }
   public lastClosureDetail?: { predicted: number; mismatch: number; response: number; c: number; mass: number };
 
-  // Nodes priced at their end-of-step state, summed over all attempts.
+  // Nodes priced at their average state, summed over all attempts.
   public flushedNodeSteps = 0;
 
   /**
    * Find the nodes this step's flow replaces more than once, stamp them with
-   * the state they end the step in, and re-book the first stage's transport at
+   * their average state over the step, and re-book the first stage's transport at
    * those prices (the later stages read the stamp). Only while the flows are
    * fixed for the step, i.e. with implicit momentum. See flushed-node.ts.
    */
@@ -2153,7 +2153,7 @@ export class RK45Solver {
     for (const [id, out] of outLines(state)) {
       const node = state.flowNodes.get(id);
       if (!node || node.isBoundary || node.otsg || !(turnover(node, out, dt) > 1)) continue;
-      node.outflowState = flushedState(node, dt, k0.flowNodes.get(id)!, out);
+      node.outflowState = averageState(node, dt, k0.flowNodes.get(id)!, out);
       stamped++;
     }
     if (stamped > 0) {

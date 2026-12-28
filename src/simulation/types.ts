@@ -466,7 +466,7 @@ export interface FlowNode {
   // water and dry steam, 0 for one mixture throughout. A readout; the draws
   // and the views use the void profile itself (operators/phase-profile.ts).
   separation?: number;
-  // The node as it stands at the end of the step, for one the step's own flow
+  // The node as it is on average over the step, for one the step's own flow
   // replaces more than once: what leaves it is priced there
   // (operators/flushed-node.ts). Stamped on the integrator's working copy
   // after the first stage, never on an accepted state.
