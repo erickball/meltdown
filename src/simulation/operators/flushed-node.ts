@@ -144,9 +144,18 @@ export function averageState(node: FlowNode, dt: number, net: NetRates, out: Out
   let Ua = node.fluid.internalEnergy * (inventory(node) + mass - node.fluid.mass) / inventory(node), a = at(Ua);
   if (Math.abs(a.short) <= PRICE_TOLERANCE * Math.abs(Ua)) return a.state;
   let Ub = Ua - a.short / (1 + averageShare(z) * z), b = at(Ub);
-  for (let i = 0; i < 30; i++) {
+  // (The energy short rises with the energy, but not evenly: what an opening
+  // draws turns sharply where the water uncovers it, and a secant drawn across
+  // the turn lands on the wrong side of it for ever. So once the answer lies
+  // between two energies it is kept there, by halving if the secant will not.)
+  let lo = -Infinity, hi = Infinity;
+  const bound = (U: number, short: number): void => { if (short < 0) lo = Math.max(lo, U); else hi = Math.min(hi, U); };
+  bound(Ua, a.short);
+  for (let i = 0; i < 60; i++) {
     if (Math.abs(b.short) <= PRICE_TOLERANCE * Math.abs(Ub)) return b.state;
-    const Uc = Ub - b.short * (Ub - Ua) / (b.short - a.short);
+    bound(Ub, b.short);
+    let Uc = Ub - b.short * (Ub - Ua) / (b.short - a.short);
+    if (hi - lo < Infinity && (!(Uc > lo && Uc < hi) || i % 3 === 2)) Uc = 0.5 * (lo + hi);
     Ua = Ub; a = b; Ub = Uc; b = at(Ub);
   }
   throw new Error(`[FlushedNode] ${node.id}: no average state found (replaced ${z.toFixed(1)} times, ` +

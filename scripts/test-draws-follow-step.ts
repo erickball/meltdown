@@ -205,4 +205,31 @@ await test('Xe-100, chute broken: a small node behind a choked hole empties smoo
   assert(choked === 0, `a line inside the shut-in turbine was called choked ${choked} times with next to no pressure across it`);
 });
 
+test('A tank whose top outlet uncovers during the step has an average state', () => {
+  // 43 kg of water at 75 C in a 90 L tank, emptying backwards through its inlet
+  // at 53 kg/s. The surface leaves that opening part way through the step, and
+  // within a few per cent of the tank's energy what goes out turns from water
+  // (300 kJ/kg) to steam (2600 kJ/kg).
+  const tank = {
+    id: 'tank', label: 'tank', volume: 0.0901209, height: 0.9971267, flowArea: 0.115076, hydraulicDiameter: 0.339229, elevation: 14.7,
+    fluid: {
+      mass: 42.5274915, internalEnergy: 13424723.644, temperature: 348.426631, pressure: 39063.296, phase: 'two-phase',
+      quality: 0.00026752173, gasVolume: 0.0464994592, iceFraction: 0,
+    },
+    phaseTraffic: {
+      ends: [
+        { id: 'inlet>', lo: 0.8013212, hi: 0.9971267, liquid: -9.36496, steam: -0.01276666, gas: 0 },
+        { id: 'drain<', lo: 0, hi: 0.065681, liquid: -2.175965, steam: -0.00002869, gas: 0 },
+      ],
+      boiling: 0.0156872, made: [],
+    },
+  } as unknown as FlowNode;
+  const out = [
+    { flow: 53.2563776, fromEnd: false, conn: { id: 'inlet', fromNodeId: 'x', toNodeId: 'tank', flowArea: 0.120448, hydraulicDiameter: 0.391611, fromElevation: 1.5, toElevation: 0.9971267 } },
+    { flow: 4.8939498, fromEnd: true, conn: { id: 'drain', fromNodeId: 'tank', toNodeId: 'x', flowArea: 0.0065722, hydraulicDiameter: 0.0914767, fromElevation: 0.0199425, toElevation: 0 } },
+  ] as unknown as OutLine[];
+  const end = averageState(tank, 0.13578537, { dMass: -58.121223, dEnergy: -18419522.6 }, out);
+  assert(end.fluid.mass > 0 && end.fluid.internalEnergy < tank.fluid.internalEnergy, 'it is emptying');
+});
+
 report('Draws that follow the step');
