@@ -480,6 +480,10 @@ export interface FlowNode {
   // (operators/flushed-node.ts). Stamped on the integrator's working copy
   // after the first stage, never on an accepted state.
   outflowState?: FlowNode;
+  /** Oxidants this step's reactions use up faster than it can follow, and how
+   *  fast each may change meanwhile (operators/starved-oxidant.ts). Set for a
+   *  step's stages only. */
+  starvedOxidant?: { steam?: StarvedOxidant; O2?: StarvedOxidant };
   // What has been crossing this node's boundary, phase by phase, which is
   // what its void profile is worked out from. Two-phase nodes only; absent
   // until the first step, when the phases stand still and apart.
@@ -2531,4 +2535,11 @@ export interface AtmosphereRelease {
   totalEnergy: number;               // J released
   steamMass: number;                 // kg of steam released
   liquidMass: number;                // kg of liquid released
+}
+
+export interface StarvedOxidant {
+  /** What the pool gains, mol/s, mean over the step. */
+  change: number;
+  /** Which cladding nodes use it, and what share of it each gets. */
+  users: Array<{ id: string; share: number }>;
 }

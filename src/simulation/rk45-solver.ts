@@ -1,6 +1,7 @@
 import { averageState, outLines, turnover } from './operators/flushed-node';
 import { fireDueScenarioEvents } from './scenario';
 import { applyStiffConvection, clearStiffConvection } from './operators/stiff-convection';
+import { clearStarvedOxidant, feedStarvedCladding, planStarvedOxidant } from './operators/starved-oxidant';
 /**
  * RK45 Solver with Embedded Error Estimation
  *
@@ -2245,6 +2246,8 @@ export class RK45Solver {
   // running total over all attempts (diagnostics).
   public lastStiffConvectionPairs = 0;
   public stiffConvectionPairSteps = 0;
+  // Oxidant pools used up within a step and followed exactly (starved-oxidant.ts)
+  public starvedOxidantSteps = 0;
   // Boiler tubes whose wall exchange was applied implicitly on the last
   // attempt, and the running total (diagnostics).
   public lastStiffOtsgTubes = 0;
@@ -2493,6 +2496,8 @@ export class RK45Solver {
         accumulateRates(totalRates, opRates);
         if (op.movesFluid) this.stageTransport = opRates;
       }
+      failingOp = 'starved oxidant';
+      feedStarvedCladding(constrainedState, totalRates);
     } catch (e) {
       const message = e instanceof Error ? e.message : String(e);
       // Throttled: a stage refusal is a normal part of finding the step size,
@@ -2846,6 +2851,7 @@ export class RK45Solver {
     // Every wall-fluid pair live for the first stage; the ones this step
     // cannot resolve are found from its rates (see stiff-convection.ts).
     clearStiffConvection(state);
+    clearStarvedOxidant(state);
     // Boiler tubes whose wall exchange relaxes faster than the step: stamped
     // now, their exact duties set from the first stage's rates below (see
     // stampStiffOtsgTubes).
@@ -2885,6 +2891,7 @@ export class RK45Solver {
     // gas and took the sublimation floor out with it.)
     try {
       if (this.lastStiffOtsgTubes > 0) completeStiffOtsgTubes(state, k0, dt);
+      this.starvedOxidantSteps += planStarvedOxidant(state, k0, dt);
       this.lastStiffConvectionPairs = applyStiffConvection(state, k0, dt, this.candidateAdvectionTendency);
     } catch (e) {
       const message = e instanceof Error ? e.message : String(e);
@@ -2990,6 +2997,7 @@ export class RK45Solver {
       node.otsg.partitionLin = undefined;
     }
     if (this.lastStiffConvectionPairs > 0) clearStiffConvection(newState);
+    clearStarvedOxidant(newState);
 
     // Nearly-implicit advection, part 2 of 2: apply the step's transport for
     // the stamped connection set against the solved (frozen) flows, using

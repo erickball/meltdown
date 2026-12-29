@@ -626,8 +626,13 @@ export function steamSpecificEnergy(node: FlowNode): number {
   // harmonic-oscillator model every other gas uses, anchored on the steam
   // tables' own saturated-vapour value at the triple point so it lands on
   // their scale rather than a parallel one.
-  return STEAM_TRIPLE_ENERGY +
-    (steamIdealEnergy(f.temperature) - steamIdealEnergy(T_TRIPLE_K)) / M_H2O;
+  return thinSteamEnergy(f.temperature);
+}
+
+/** Specific internal energy of steam too thin to have a pressure of its own,
+ *  J/kg at temperature T. */
+export function thinSteamEnergy(T: number): number {
+  return STEAM_TRIPLE_ENERGY + (steamIdealEnergy(T) - steamIdealEnergy(T_TRIPLE_K)) / M_H2O;
 }
 
 const T_TRIPLE_K = 273.16;

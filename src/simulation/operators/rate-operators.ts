@@ -3870,217 +3870,257 @@ export class CladdingOxidationRateOperator implements RateOperator {
 
   computeRates(state: SimulationState): StateRates {
     const rates = createZeroRates();
-
     for (const [id, node] of state.thermalNodes) {
-      if (!node.oxidation) continue;
-      const ox = node.oxidation;
-      if (ox.oxidizedFraction >= 1 || ox.totalZrMass <= 0) continue;
-
-      const T = node.temperature;
-      const coolantNode = state.flowNodes.get(ox.associatedCoolantNode);
-      if (!coolantNode) {
-        throw new Error(
-          `[CladdingOxidation] Node '${id}' names coolant node ` +
-          `'${ox.associatedCoolantNode}', which does not exist. Both the oxidant ` +
-          `supply and the hydrogen release depend on it; there is no default.`
-        );
-      }
-
-      // --- Where the surface is -----------------------------------------
-      // The convection connection carries the rod geometry and the same
-      // liquid-level split the heat transfer uses.
-      const conn = state.convectionConnections.find(c => c.thermalNodeId === id);
-      if (!conn) {
-        throw new Error(
-          `[CladdingOxidation] Cladding node '${id}' has no convection connection, ` +
-          `so there is no rod geometry and no liquid level to say which part of it ` +
-          `stands in water. A clad node without one is a build error.`
-        );
-      }
-      // What has melted and run off took its surface and its metal with it
-      // (corium.ts); `oxidizedFraction` is of the metal still here.
-      const left = node.initialMass ? node.mass / node.initialMass : 1;
-      const wetted = effectiveSurfaceAreas(conn, coolantNode);
-      const liquidArea = wetted.liquidArea * left, vaporArea = wetted.vaporArea * left;
-      const rodDiameter = conn.characteristicDiameter ?? coolantNode.hydraulicDiameter;
-
-      // --- Oxide thickness already grown --------------------------------
-      const X = Math.max(node.characteristicLength * ox.oxidizedFraction,
-        INITIAL_OXIDE_THICKNESS);
-      // Metal left to attack: the core shrinks as the oxide eats inward.
-      const remaining = Math.sqrt(Math.max(0, 1 - ox.oxidizedFraction));
-      if (remaining <= 0) continue;
-
-      /** Oxide-limited metal recession velocity (m/s) for a rate constant. */
-      const recession = (k: number) => (k * remaining) / (2 * X);
-
-      // --- The gas at the surface ---------------------------------------
-      const ncg = coolantNode.fluid.ncg ?? emptyGasComposition();
-      const T_gas = coolantNode.fluid.temperature;
-      const P = coolantNode.fluid.pressure;
-      const volume = coolantNode.volume;
-      const quality = coolantNode.fluid.quality ?? 0;
-      // `quality` is the non-liquid fraction (1 for vapour, 0 for liquid, x
-      // in between) and `iceFraction` is the solid riding with the gas below
-      // the triple point, so their difference is the vapour fraction in every
-      // phase - no branch, and sub-triple ice no longer counts as steam.
-      const steamVaporMass = coolantNode.fluid.mass *
-        (quality - (coolantNode.fluid.iceFraction ?? 0));
-      const steamMoles = Math.max(0, steamVaporMass / H2O_MOLAR_MASS);
-
-      // Bulk concentrations of the two oxidants IN THE GAS SPACE, straight
-      // from the inventory that is actually there. Taking them from the
-      // node's pressure instead would let a node that has boiled itself down
-      // to a few grams still supply steam at its last known pressure - the
-      // reaction would consume steam the node does not have. Reading the
-      // moles makes consumption first order in what is present, so depletion
-      // is a smooth exponential run-down and starvation needs no rule
-      // (the graphite oxidation operator does the same thing for the same
-      // reason).
-      // The gas space the mixture solve left (nodeGasVolume), the same room
-      // every partial pressure is priced over - not the volume minus the
-      // liquid's mass over a density fit
-      const gasVolume = coolantNode.fluid.phase === 'vapor'
-        ? volume
-        : Math.max(0, Math.min(volume, nodeGasVolume(coolantNode)));
-      const C_steam = gasVolume > 0 ? steamMoles / gasVolume : 0;
-      const C_O2 = gasVolume > 0 ? Math.max(0, ncg.O2 ?? 0) / gasVolume : 0;
-
-      // External mass transfer, the same Sherwood correlation the graphite
-      // operator uses: Sh = 2 + 0.6 Re^0.5 Sc^(1/3). The leading 2 is the
-      // stagnant limit, so oxidant still reaches a rod with every pump dead -
-      // which is the condition a drained pool runs in.
-      let totalMassFlow = 0;
-      for (const fc of state.flowConnections) {
-        if (fc.fromNodeId === coolantNode.id || fc.toNodeId === coolantNode.id) {
-          totalMassFlow += Math.abs(fc.massFlowRate);
-        }
-      }
-      const rho_g = nodeVaporDensity(coolantNode);
-      // Does this node HAVE a gas phase? A liquid-full node (quality 0) with no
-      // non-condensables - an ordinary subcooled PWR coolant node - has none,
-      // and there is then nothing for an oxidant to be transported through.
-      // Both bulk concentrations above are already zero in that case, so the
-      // dry-surface flux was always zero and the answer was never wrong; but
-      // the code went on to compute a Reynolds number for the gas anyway, and
-      // once the zero-mole fallback became loud that is what it was shouting
-      // about.
-      const nGasPhase = steamMoles + totalMoles(ncg);
-      // The whole vapour phase, not just the non-condensables. Steam is one of
-      // the two oxidants attacking this cladding and `steamMoles` above is
-      // where its concentration and its diffusivity both come from, so the
-      // viscosity that sets Re - and through Sh the mass-transfer coefficient
-      // that limits the steam reaction - has to be the viscosity of the same
-      // gas. Asking the NCG alone meant that an uncovered core boiled down to
-      // steam priced its Reynolds number off the non-condensables it no longer
-      // had.
-      const mu_g = nGasPhase > 0 ? nodeVaporViscosity(coolantNode, T_gas) : 0;
-      const passageArea = conn.flowPassageArea ?? coolantNode.flowArea;
-      const velocity = passageArea > 0 && rho_g > 0 ? totalMassFlow / (rho_g * passageArea) : 0;
-      const Re = mu_g > 0 && rodDiameter > 0 ? (rho_g * velocity * rodDiameter) / mu_g : 0;
-
-      const massTransferCoeff = (species: 'H2O' | 'O2'): number => {
-        // No gas phase, no gas-phase mass transfer. Exact, not a guard: the
-        // film this coefficient describes does not exist.
-        if (!(nGasPhase > 0)) return 0;
-        if (!(rodDiameter > 0) || !(T_gas > 0) || !(P > 0)) return 0;
-        const D = diffusivityInMixture(species, ncg, steamMoles, T_gas, P);
-        const Sc = mu_g > 0 && rho_g > 0 ? mu_g / (rho_g * D) : 1;
-        const Sh = 2 + 0.6 * Math.sqrt(Math.max(0, Re)) * Math.cbrt(Math.max(1e-6, Sc));
-        return (Sh * D) / rodDiameter;   // m/s
-      };
-
-      /** Series (harmonic) combination of a kinetic and a transport flux. */
-      const seriesFlux = (jKin: number, jTransport: number): number =>
-        jKin > 0 && jTransport > 0 ? 1 / (1 / jKin + 1 / jTransport) : 0;
-
-      // --- The two reactions ---------------------------------------------
-      // mol Zr/s consumed by each, kept separate because their heats differ
-      // by a factor of two.
-      const molPerArea = (v: number) => (ZR_DENSITY * v) / ZR_MOLAR_MASS; // mol Zr/(m2 s)
-
-      // Steam: on the wetted surface it is kinetics all the way (there is a
-      // whole pool of water against it); on the dry surface it competes for
-      // whatever steam shares the gas.
-      const vSteam = recession(steamParabolicConstant(T));
-      const jZrSteamKin = molPerArea(vSteam);
-      const molZrSteam =
-        jZrSteamKin * liquidArea +
-        seriesFlux(2 * jZrSteamKin, massTransferCoeff('H2O') * C_steam) / 2 * vaporArea;
-
-      // Air: only where the metal is actually in the gas.
-      const vAir = recession(airParabolicConstant(T));
-      const jZrAirKin = molPerArea(vAir);
-      const molZrAir = seriesFlux(jZrAirKin, massTransferCoeff('O2') * C_O2) * vaporArea;
-
-      const molZrTotal = molZrSteam + molZrAir;
-      if (!(molZrTotal > 0) || !Number.isFinite(molZrTotal)) continue;
-
-      const dm_Zr_dt = molZrTotal * ZR_MOLAR_MASS;   // kg/s
-
-      // --- Book it ---------------------------------------------------------
-      const nodeRates = rates.thermalNodes.get(id) || { dTemperature: 0 };
-      nodeRates.dOxidizedFraction = dm_Zr_dt / (ox.totalZrMass * left);
-
-      const heat = molZrSteam * STEAM_REACTION_ENTHALPY + molZrAir * AIR_REACTION_ENTHALPY;
-
-      const coolantRates = rates.flowNodes.get(ox.associatedCoolantNode)
-        || { dMass: 0, dEnergy: 0 };
-      if (!coolantRates.dNcg) coolantRates.dNcg = emptyGasComposition();
-
-      // The sensible streams the reaction drags across the metal/coolant
-      // boundary. Same accounting as graphite oxidation, and for the same
-      // reason: a flow node reads its temperature back as U/(n Cv), so moles
-      // created without energy arrive at absolute zero and cool the node that
-      // made them, while heat that should have left on the product gas stays
-      // on the cladding instead.
-      let sensibleIn = 0;   // W the consumed oxidant brings to the metal
-      let sensibleOut = 0;  // W the products carry away from it
-
-      // Steam side: 2 mol H2O in, 2 mol H2 out, per mol Zr. The water leaves
-      // the node's mass, so it has to carry its energy explicitly; the
-      // hydrogen joins the non-condensables, where the combustion operator
-      // can find it, and is born on the metal at the METAL's temperature.
-      const molH2O = 2 * molZrSteam;
-      coolantRates.dNcg.H2 += molH2O;
-      const steamMassRate = molH2O * H2O_MOLAR_MASS;
-      coolantRates.dMass -= steamMassRate;
-      if (steamMassRate > 0) {
-        sensibleIn += steamMassRate * steamSpecificEnergy(coolantNode);
-      }
-      sensibleOut += molH2O * speciesEnergy('H2', T);
-
-      // Air side: 1 mol O2 in per mol Zr, and nothing comes back out - the
-      // oxide is a solid. The node loses moles, its pressure falls, and it
-      // pulls more air in through whatever opening it has. That is the draft
-      // a fire feeds on, and it is not written anywhere; it is just Dalton.
-      // The oxygen ends up IN the oxide, so its energy goes to the metal
-      // rather than staying behind to warm the gas that lost it.
-      coolantRates.dNcg.O2 -= molZrAir;
-      sensibleIn += molZrAir * speciesEnergy('O2', T_gas);
-
-      coolantRates.dEnergy += sensibleOut - sensibleIn;
-      if (coolantNode.fluid.phase === 'two-phase') {
-        // The steam used up, and what the hot hydrogen gives the gas on cooling
-        coolantRates.dGasSteam = (coolantRates.dGasSteam ?? 0) - steamMassRate;
-        coolantRates.dGasHeat = (coolantRates.dGasHeat ?? 0) +
-          molH2O * (speciesEnergy('H2', T) - speciesEnergy('H2', T_gas));
-      }
-      rates.flowNodes.set(ox.associatedCoolantNode, coolantRates);
-
-      // The metal pays the difference out of the reaction heat, so the books
-      // close on the chemical release alone. Unlike graphite there is no
-      // third stream: the metal keeps its mass (the oxide forms in place and
-      // `oxidizedFraction` tracks it), so nothing leaves it carrying sensible
-      // energy that the integrator would otherwise discard.
-      const netHeat = heat + sensibleIn - sensibleOut;
-      nodeRates.dTemperature += netHeat / nodeHeatCapacity(node);
-      rates.thermalNodes.set(id, nodeRates);
-      lastOxidationPower.set(id, netHeat);
+      if (node.oxidation) lastOxidationPower.set(id, 0);
+      const r = claddingReaction(state, id);
+      if (!r) continue;
+      // An oxidant this step has too little of is shared out once the stage's
+      // supply is known (starved-oxidant.ts)
+      const plan = r.coolant.starvedOxidant;
+      bookCladdingReaction(rates, state, id, plan?.steam ? 0 : r.steam, plan?.O2 ? 0 : r.air);
     }
-
     return rates;
   }
+}
+
+export interface CladdingReaction {
+  coolant: FlowNode;
+  /** mol Zr/s going with steam and with oxygen. */
+  steam: number;
+  air: number;
+  /** What either would gain per mol of its oxidant where there is hardly any, 1/s. */
+  steamPerMol: number;
+  airPerMol: number;
+}
+
+/** How fast a cladding node reacts with what is around it; undefined for one
+ *  that cannot. */
+export function claddingReaction(state: SimulationState, id: string): CladdingReaction | undefined {
+  const node = state.thermalNodes.get(id)!;
+  const ox = node.oxidation;
+  if (!ox || ox.oxidizedFraction >= 1 || ox.totalZrMass <= 0) return undefined;
+
+  const T = node.temperature;
+  const coolantNode = state.flowNodes.get(ox.associatedCoolantNode);
+  if (!coolantNode) {
+    throw new Error(
+      `[CladdingOxidation] Node '${id}' names coolant node ` +
+      `'${ox.associatedCoolantNode}', which does not exist. Both the oxidant ` +
+      `supply and the hydrogen release depend on it; there is no default.`
+    );
+  }
+
+  // --- Where the surface is -----------------------------------------
+  // The convection connection carries the rod geometry and the same
+  // liquid-level split the heat transfer uses.
+  const conn = state.convectionConnections.find(c => c.thermalNodeId === id);
+  if (!conn) {
+    throw new Error(
+      `[CladdingOxidation] Cladding node '${id}' has no convection connection, ` +
+      `so there is no rod geometry and no liquid level to say which part of it ` +
+      `stands in water. A clad node without one is a build error.`
+    );
+  }
+  // What has melted and run off took its surface and its metal with it
+  // (corium.ts); `oxidizedFraction` is of the metal still here.
+  const left = node.initialMass ? node.mass / node.initialMass : 1;
+  const wetted = effectiveSurfaceAreas(conn, coolantNode);
+  const liquidArea = wetted.liquidArea * left, vaporArea = wetted.vaporArea * left;
+  const rodDiameter = conn.characteristicDiameter ?? coolantNode.hydraulicDiameter;
+
+  // --- Oxide thickness already grown --------------------------------
+  const X = Math.max(node.characteristicLength * ox.oxidizedFraction,
+    INITIAL_OXIDE_THICKNESS);
+  // Metal left to attack: the core shrinks as the oxide eats inward.
+  const remaining = Math.sqrt(Math.max(0, 1 - ox.oxidizedFraction));
+  if (remaining <= 0) return undefined;
+
+  /** Oxide-limited metal recession velocity (m/s) for a rate constant. */
+  const recession = (k: number) => (k * remaining) / (2 * X);
+
+  // --- The gas at the surface ---------------------------------------
+  const ncg = coolantNode.fluid.ncg ?? emptyGasComposition();
+  const T_gas = coolantNode.fluid.temperature;
+  const P = coolantNode.fluid.pressure;
+  const volume = coolantNode.volume;
+  const quality = coolantNode.fluid.quality ?? 0;
+  // `quality` is the non-liquid fraction (1 for vapour, 0 for liquid, x
+  // in between) and `iceFraction` is the solid riding with the gas below
+  // the triple point, so their difference is the vapour fraction in every
+  // phase - no branch, and sub-triple ice no longer counts as steam.
+  const steamVaporMass = coolantNode.fluid.mass *
+    (quality - (coolantNode.fluid.iceFraction ?? 0));
+  const steamMoles = Math.max(0, steamVaporMass / H2O_MOLAR_MASS);
+
+  // Bulk concentrations of the two oxidants IN THE GAS SPACE, straight
+  // from the inventory that is actually there. Taking them from the
+  // node's pressure instead would let a node that has boiled itself down
+  // to a few grams still supply steam at its last known pressure - the
+  // reaction would consume steam the node does not have. Reading the
+  // moles makes consumption first order in what is present, so depletion
+  // is a smooth exponential run-down and starvation needs no rule
+  // (the graphite oxidation operator does the same thing for the same
+  // reason).
+  // The gas space the mixture solve left (nodeGasVolume), the same room
+  // every partial pressure is priced over - not the volume minus the
+  // liquid's mass over a density fit
+  const gasVolume = coolantNode.fluid.phase === 'vapor'
+    ? volume
+    : Math.max(0, Math.min(volume, nodeGasVolume(coolantNode)));
+  const C_steam = gasVolume > 0 ? steamMoles / gasVolume : 0;
+  const C_O2 = gasVolume > 0 ? Math.max(0, ncg.O2 ?? 0) / gasVolume : 0;
+
+  // External mass transfer, the same Sherwood correlation the graphite
+  // operator uses: Sh = 2 + 0.6 Re^0.5 Sc^(1/3). The leading 2 is the
+  // stagnant limit, so oxidant still reaches a rod with every pump dead -
+  // which is the condition a drained pool runs in.
+  let totalMassFlow = 0;
+  for (const fc of state.flowConnections) {
+    if (fc.fromNodeId === coolantNode.id || fc.toNodeId === coolantNode.id) {
+      totalMassFlow += Math.abs(fc.massFlowRate);
+    }
+  }
+  const rho_g = nodeVaporDensity(coolantNode);
+  // Does this node HAVE a gas phase? A liquid-full node (quality 0) with no
+  // non-condensables - an ordinary subcooled PWR coolant node - has none,
+  // and there is then nothing for an oxidant to be transported through.
+  // Both bulk concentrations above are already zero in that case, so the
+  // dry-surface flux was always zero and the answer was never wrong; but
+  // the code went on to compute a Reynolds number for the gas anyway, and
+  // once the zero-mole fallback became loud that is what it was shouting
+  // about.
+  const nGasPhase = steamMoles + totalMoles(ncg);
+  // The whole vapour phase, not just the non-condensables. Steam is one of
+  // the two oxidants attacking this cladding and `steamMoles` above is
+  // where its concentration and its diffusivity both come from, so the
+  // viscosity that sets Re - and through Sh the mass-transfer coefficient
+  // that limits the steam reaction - has to be the viscosity of the same
+  // gas. Asking the NCG alone meant that an uncovered core boiled down to
+  // steam priced its Reynolds number off the non-condensables it no longer
+  // had.
+  const mu_g = nGasPhase > 0 ? nodeVaporViscosity(coolantNode, T_gas) : 0;
+  const passageArea = conn.flowPassageArea ?? coolantNode.flowArea;
+  const velocity = passageArea > 0 && rho_g > 0 ? totalMassFlow / (rho_g * passageArea) : 0;
+  const Re = mu_g > 0 && rodDiameter > 0 ? (rho_g * velocity * rodDiameter) / mu_g : 0;
+
+  const massTransferCoeff = (species: 'H2O' | 'O2'): number => {
+    // No gas phase, no gas-phase mass transfer. Exact, not a guard: the
+    // film this coefficient describes does not exist.
+    if (!(nGasPhase > 0)) return 0;
+    if (!(rodDiameter > 0) || !(T_gas > 0) || !(P > 0)) return 0;
+    const D = diffusivityInMixture(species, ncg, steamMoles, T_gas, P);
+    const Sc = mu_g > 0 && rho_g > 0 ? mu_g / (rho_g * D) : 1;
+    const Sh = 2 + 0.6 * Math.sqrt(Math.max(0, Re)) * Math.cbrt(Math.max(1e-6, Sc));
+    return (Sh * D) / rodDiameter;   // m/s
+  };
+
+  /** Series (harmonic) combination of a kinetic and a transport flux. */
+  const seriesFlux = (jKin: number, jTransport: number): number =>
+    jKin > 0 && jTransport > 0 ? 1 / (1 / jKin + 1 / jTransport) : 0;
+
+  // --- The two reactions ---------------------------------------------
+  // mol Zr/s consumed by each, kept separate because their heats differ
+  // by a factor of two.
+  const molPerArea = (v: number) => (ZR_DENSITY * v) / ZR_MOLAR_MASS; // mol Zr/(m2 s)
+
+  // Steam: on the wetted surface it is kinetics all the way (there is a
+  // whole pool of water against it); on the dry surface it competes for
+  // whatever steam shares the gas.
+  const vSteam = recession(steamParabolicConstant(T));
+  const jZrSteamKin = molPerArea(vSteam);
+  const molZrSteam =
+    jZrSteamKin * liquidArea +
+    seriesFlux(2 * jZrSteamKin, massTransferCoeff('H2O') * C_steam) / 2 * vaporArea;
+
+  // Air: only where the metal is actually in the gas.
+  const vAir = recession(airParabolicConstant(T));
+  const jZrAirKin = molPerArea(vAir);
+  const molZrAir = seriesFlux(jZrAirKin, massTransferCoeff('O2') * C_O2) * vaporArea;
+
+  if (!Number.isFinite(molZrSteam + molZrAir)) {
+    throw new Error(`[CladdingOxidation] '${id}' reacts at ${molZrSteam} + ${molZrAir} mol Zr/s ` +
+      `(T=${T} K, gas ${T_gas} K, ${P} Pa)`);
+  }
+  const reach = gasVolume > 0 ? vaporArea / gasVolume : 0;
+  return {
+    coolant: coolantNode, steam: molZrSteam, air: molZrAir,
+    steamPerMol: jZrSteamKin > 0 ? massTransferCoeff('H2O') * reach / 2 : 0,
+    airPerMol: jZrAirKin > 0 ? massTransferCoeff('O2') * reach : 0,
+  };
+}
+
+/** Put `molZrSteam` and `molZrAir` mol/s of cladding `id` reacting on the
+ *  books, the steam taken at `steamEnergy` J/kg. */
+export function bookCladdingReaction(
+  rates: StateRates, state: SimulationState, id: string, molZrSteam: number, molZrAir: number,
+  steamEnergy?: number,
+): void {
+  if (molZrSteam === 0 && molZrAir === 0) return;
+  const node = state.thermalNodes.get(id)!;
+  const ox = node.oxidation!;
+  const coolantNode = state.flowNodes.get(ox.associatedCoolantNode)!;
+  const T = node.temperature, T_gas = coolantNode.fluid.temperature;
+  const left = node.initialMass ? node.mass / node.initialMass : 1;
+  const dm_Zr_dt = (molZrSteam + molZrAir) * ZR_MOLAR_MASS;   // kg/s
+
+  const nodeRates = rates.thermalNodes.get(id) || { dTemperature: 0 };
+  nodeRates.dOxidizedFraction = (nodeRates.dOxidizedFraction ?? 0) + dm_Zr_dt / (ox.totalZrMass * left);
+
+  const heat = molZrSteam * STEAM_REACTION_ENTHALPY + molZrAir * AIR_REACTION_ENTHALPY;
+
+  const coolantRates = rates.flowNodes.get(ox.associatedCoolantNode)
+    || { dMass: 0, dEnergy: 0 };
+  if (!coolantRates.dNcg) coolantRates.dNcg = emptyGasComposition();
+
+  // The sensible streams the reaction drags across the metal/coolant
+  // boundary. Same accounting as graphite oxidation, and for the same
+  // reason: a flow node reads its temperature back as U/(n Cv), so moles
+  // created without energy arrive at absolute zero and cool the node that
+  // made them, while heat that should have left on the product gas stays
+  // on the cladding instead.
+  let sensibleIn = 0;   // W the consumed oxidant brings to the metal
+  let sensibleOut = 0;  // W the products carry away from it
+
+  // Steam side: 2 mol H2O in, 2 mol H2 out, per mol Zr. The water leaves
+  // the node's mass, so it has to carry its energy explicitly; the
+  // hydrogen joins the non-condensables, where the combustion operator
+  // can find it, and is born on the metal at the METAL's temperature.
+  const molH2O = 2 * molZrSteam;
+  coolantRates.dNcg.H2 += molH2O;
+  const steamMassRate = molH2O * H2O_MOLAR_MASS;
+  coolantRates.dMass -= steamMassRate;
+  if (steamMassRate !== 0) {
+    sensibleIn += steamMassRate * (steamEnergy ?? steamSpecificEnergy(coolantNode));
+  }
+  sensibleOut += molH2O * speciesEnergy('H2', T);
+
+  // Air side: 1 mol O2 in per mol Zr, and nothing comes back out - the
+  // oxide is a solid. The node loses moles, its pressure falls, and it
+  // pulls more air in through whatever opening it has. That is the draft
+  // a fire feeds on, and it is not written anywhere; it is just Dalton.
+  // The oxygen ends up IN the oxide, so its energy goes to the metal
+  // rather than staying behind to warm the gas that lost it.
+  coolantRates.dNcg.O2 -= molZrAir;
+  sensibleIn += molZrAir * speciesEnergy('O2', T_gas);
+
+  coolantRates.dEnergy += sensibleOut - sensibleIn;
+  if (coolantNode.fluid.phase === 'two-phase') {
+    // The steam used up, and what the hot hydrogen gives the gas on cooling
+    coolantRates.dGasSteam = (coolantRates.dGasSteam ?? 0) - steamMassRate;
+    coolantRates.dGasHeat = (coolantRates.dGasHeat ?? 0) +
+      molH2O * (speciesEnergy('H2', T) - speciesEnergy('H2', T_gas));
+  }
+  rates.flowNodes.set(ox.associatedCoolantNode, coolantRates);
+
+  // The metal pays the difference out of the reaction heat, so the books
+  // close on the chemical release alone. Unlike graphite there is no
+  // third stream: the metal keeps its mass (the oxide forms in place and
+  // `oxidizedFraction` tracks it), so nothing leaves it carrying sensible
+  // energy that the integrator would otherwise discard.
+  const netHeat = heat + sensibleIn - sensibleOut;
+  nodeRates.dTemperature += netHeat / nodeHeatCapacity(node);
+  rates.thermalNodes.set(id, nodeRates);
+  lastOxidationPower.set(id, (lastOxidationPower.get(id) ?? 0) + netHeat);
 }
 
 // ============================================================================
