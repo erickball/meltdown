@@ -12,6 +12,7 @@
 import { test, assert, assertBetween, report } from './lib/sim-harness';
 import type { FlowNode, PhaseTraffic } from '../src/simulation/types';
 import {
+  WAVES,
   driftScales, driftSpeed as speedAt, nodeVoidProfile, profileLayers, SmearedProfile, openingAboveLevel, type VoidProfile,
 } from '../src/simulation/operators/phase-profile';
 import { steamGrowth } from '../src/simulation/operators/phase-traffic';
@@ -145,15 +146,18 @@ test('The profile always holds the steam the node holds, and moves smoothly', ()
     for (const boil of [-5, 0, 40]) {
       const t = traffic(boil, ...ends);
       let last: number | undefined;
-      for (let i = 1; i < 1000; i++) {
-        const p = profile(i / 1000, t);
+      // Fine steps, to tell a jump from a slope: at each one the waves let the
+      // void change by no more than the filling is of the band they cover
+      const N = 10000, most = 1.05 * HEIGHT / N / (2 * WAVES);
+      for (let i = 1; i < N; i++) {
+        const p = profile(i / N, t);
         const held = p.I[p.I.length - 1];
-        assert(Math.abs(held - HEIGHT * (1 - i / 1000)) < 1e-6, `${held} m of steam in it at ${i / 1000} full`);
+        assert(Math.abs(held - HEIGHT * (1 - i / N)) < 1e-6, `${held} m of steam in it at ${i / N} full`);
         assert([...p.a0, ...p.a1].every(a => a >= -1e-12 && a <= 1 + 1e-12), 'voids between 0 and 1');
-        const s = reader.set(p, 0.1);
+        const s = reader.set(p, WAVES);
         assert(Math.abs(s.integral(HEIGHT) - held) < 1e-6, 'waves move water about, and make none');
         const drawn = s.at(6);
-        assert(last === undefined || Math.abs(drawn - last) < 0.08, `void at 6 m stepped ${last} -> ${drawn} at ${i / 1000} full, boiling ${boil}`);
+        assert(last === undefined || Math.abs(drawn - last) < most, `void at 6 m stepped ${last} -> ${drawn} at ${i / N} full, boiling ${boil}`);
         last = drawn;
         const y = profileLayers(p);
         const sum = y.liquid * y.liquidVoid + (y.froth - y.liquid) * y.frothVoid + (1 - y.froth) * y.spaceVoid;

@@ -353,6 +353,11 @@ export function levelOf(node: FlowNode, liquid: number): number {
   return z[z.length - 1];
 }
 
+/** How far waves and slosh move a surface to either side of its level, m. */
+export const WAVES = 0.1;
+
+const GAUSS_X = [-Math.sqrt(0.6), 0, Math.sqrt(0.6)], GAUSS_W = [5 / 9, 8 / 9, 5 / 9];
+
 /** The last profile worked out from each traffic record: every draw on a
  *  stage asks for the same one. */
 const cache = new WeakMap<PhaseTraffic, { V: number; T: number; m: number; p: VoidProfile }>();
@@ -490,6 +495,28 @@ function trafficProfile(node: FlowNode, traffic: PhaseTraffic, H: number, gas: n
     IL += held(h, aL[i], aL[i + 1], A[i], A[i + 1]);
     IV += held(h, aV[i], aV[i + 1], A[i], A[i + 1]);
   }
+  // How much more steam the piece from z[i] up to z[i] + x would hold as
+  // steam space than as froth
+  const more = (i: number, x: number): number => {
+    const h = z[i + 1] - z[i], d0 = aV[i] - aL[i];
+    return held(x, d0, d0 + (aV[i + 1] - aL[i + 1] - d0) * x / h, A[i], A[i] + (A[i + 1] - A[i]) * x / h);
+  };
+  /** Where the level stands when the froth under it has displaced `need` m3 of steam. */
+  const surfaceAt = (need: number): { i: number; x: number } => {
+    let i = 0;
+    for (; i < e - 1; i++) {
+      const d = more(i, z[i + 1] - z[i]);
+      if (d >= need) break;
+      need -= d;
+    }
+    let below_ = 0, above = z[i + 1] - z[i];
+    for (let j = 0; j < 60 && above - below_ > 1e-14 * H; j++) {
+      const m = 0.5 * (below_ + above);
+      if (more(i, m) < need) below_ = m; else above = m;
+    }
+    return { i, x: 0.5 * (below_ + above) };
+  };
+
   let level: number;
   let heights = z, lo: number[], hi: number[];
   if (gas <= IL) {
@@ -505,25 +532,8 @@ function trafficProfile(node: FlowNode, traffic: PhaseTraffic, H: number, gas: n
     const a = aV.map(v => 1 - (1 - v) * f);
     lo = a.slice(0, e); hi = a.slice(1);
   } else {
-    // How much more steam the piece from z[i] up to z[i] + x would hold as
-    // steam space than as froth
-    const more = (i: number, x: number): number => {
-      const h = z[i + 1] - z[i], d0 = aV[i] - aL[i];
-      return held(x, d0, d0 + (aV[i + 1] - aL[i + 1] - d0) * x / h, A[i], A[i] + (A[i + 1] - A[i]) * x / h);
-    };
-    let need = IV - gas, i = 0;
-    for (; i < e - 1; i++) {
-      const d = more(i, z[i + 1] - z[i]);
-      if (d >= need) break;
-      need -= d;
-    }
+    const { i, x } = surfaceAt(IV - gas);
     const h = z[i + 1] - z[i];
-    let below_ = 0, above = h;
-    for (let j = 0; j < 60 && above - below_ > 1e-14 * H; j++) {
-      const m = 0.5 * (below_ + above);
-      if (more(i, m) < need) below_ = m; else above = m;
-    }
-    const x = 0.5 * (below_ + above);
     level = z[i] + x;
     const at = (a: number[]): number => a[i] + (a[i + 1] - a[i]) * x / h;
     heights = [...z.slice(0, i + 1), level, ...z.slice(i + 1)];
@@ -537,12 +547,48 @@ function trafficProfile(node: FlowNode, traffic: PhaseTraffic, H: number, gas: n
   // much of the column is one churned mixture. Steam let in above the surface
   // does not come through it. (Slower steam still throws some spray, which
   // falls back; what little reaches a high outlet is left out.)
-  let i = 0;
-  while (i < e - 1 && level > z[i + 1]) i++;
-  const through = up[i] + (up[i + 1] - up[i]) * (level - z[i]) / (z[i + 1] - z[i]);
+  //
+  // Waves put the surface now a little higher, now a little lower, so the share
+  // is the mean over the places they take it: those reached by moving their own
+  // volume of water. Where the froth is nearly as thin as the spray over it that
+  // is a long way, and where the two are one mixture there is no surface, and
+  // the level goes from one end of it to the other for a hair of steam. Read at
+  // the level alone, the share jumped with it and so did every draw.
   const flood = 3.2 * s.k / 1.53 / Math.sqrt(s.rhoV);
-  const surface = areaAt(level);
-  const churned = through > surface * flood ? 1 - surface * flood / through : 0;
+  /** Share churned with the surface x up the piece from z[i]. */
+  const torn = (i: number, x: number): number => {
+    const f = x / (z[i + 1] - z[i]);
+    const through = up[i] + (up[i + 1] - up[i]) * f, limit = (A[i] + (A[i + 1] - A[i]) * f) * flood;
+    return through > limit ? 1 - limit / through : 0;
+  };
+  /** Its integral over the steam displaced by a surface rising that far. */
+  const tornOver = (i: number, x: number): number => {
+    const h = z[i + 1] - z[i];
+    let sum = 0;
+    for (let g = 0; g < 3; g++) {
+      const y = 0.5 * x * (1 + GAUSS_X[g]), f = y / h, d0 = aV[i] - aL[i];
+      sum += GAUSS_W[g] * torn(i, y) * (d0 + (aV[i + 1] - aL[i + 1] - d0) * f) * (A[i] + (A[i + 1] - A[i]) * f);
+    }
+    return 0.5 * x * sum;
+  };
+  let churned = 0;
+  if (up.some((w, i) => w > A[i] * flood)) {
+    const all = Math.max(0, IV - IL);
+    if (all > 0) {
+      const upTo = (q: number): number => {
+        const { i, x } = surfaceAt(q);
+        let sum = tornOver(i, x);
+        for (let j = 0; j < i; j++) sum += tornOver(j, z[j + 1] - z[j]);
+        return sum;
+      };
+      // (Folded back at the floor and the ceiling, as the waves are)
+      const q = Math.max(0, Math.min(all, IV - gas));
+      const reach = Math.min(all, WAVES * node.volume / H);
+      const top = q + reach <= all ? upTo(q + reach) : 2 * upTo(all) - upTo(2 * all - q - reach);
+      const bottom = q >= reach ? upTo(q - reach) : -upTo(reach - q);
+      churned = (top - bottom) / (2 * reach);
+    } else churned = torn(e - 1, z[e] - z[e - 1]);
+  }
   const blend = (v: number): number => v + churned * (bulk - v);
   const p = finishProfile(H, level, heights, lo.map(blend), hi.map(blend));
   let total = 0;

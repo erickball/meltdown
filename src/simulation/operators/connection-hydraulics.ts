@@ -59,7 +59,7 @@ import {
 } from '../water-properties';
 import { pumpDischargeFlow, pumpDrives, pumpHeadPressure, pumpHeadSlopeMagnitude } from './pump-curve';
 import { nodeGasVolume, twoPhaseLiquidDensity } from '../mixture-properties';
-import { columnGravity, levelOf, nodeVoidProfile, SmearedProfile } from './phase-profile';
+import { columnGravity, levelOf, nodeVoidProfile, SmearedProfile, WAVES } from './phase-profile';
 
 // ============================================================================
 // Liquid Level Calculation with Internal Obstructions
@@ -1002,7 +1002,7 @@ const drawProfile = new SmearedProfile();
 export function openingVoids(
   node: FlowNode, elevation: number | undefined, phaseTolerance: number | undefined, openingHeight: number,
 ): Array<{ f: number; gas: number }> {
-  const profile = drawProfile.set(nodeVoidProfile(node), phaseTolerance ?? 0.1);
+  const profile = drawProfile.set(nodeVoidProfile(node), phaseTolerance ?? WAVES);
   const H = node.height ?? Math.cbrt(node.volume);
   const elev = elevation === undefined ? H / 2 : Math.max(0, Math.min(H, elevation));
   const lo = Math.max(0, elev - openingHeight / 2), hi = Math.min(H, elev + openingHeight / 2);
@@ -1064,7 +1064,7 @@ function drawZonesAt(
   // meets it: waves and slosh blur the profile by ~10 cm, or by the
   // connection's own phaseTolerance. It is the same for every line on the
   // node, and it is what the views draw.
-  const profile = drawProfile.set(nodeVoidProfile(node), phaseTolerance ?? 0.1);
+  const profile = drawProfile.set(nodeVoidProfile(node), phaseTolerance ?? WAVES);
 
   // The opening's area, shared between water and gas as the profile has them
   // across it (at a point, if no opening is declared).
