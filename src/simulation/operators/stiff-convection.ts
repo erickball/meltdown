@@ -75,9 +75,10 @@
 import { SimulationState, ConvectionConnection, ThermalConnection, FlowNode } from '../types';
 import { solveMixtureState } from '../mixture-properties';
 import { ALL_GAS_SPECIES, GAS_PROPERTIES, totalMass as ncgTotalMass } from '../gas-properties';
-import type { StateRates } from '../rk45-solver';
+import { upperRates, type StateRates } from '../rk45-solver';
+import { addStuff, type Stuff } from '../two-region';
 import {
-  convectionPairHeat, makeConvectionNodeProps, getConvectionHeatRates,
+  convectionPairHeat, convectionPairParts, makeConvectionNodeProps, getConvectionHeatRates,
   recordConvectionHeatRate, fluidHeatCapacity, nodeHeatCapacity, conductionConductance,
 } from './rate-operators';
 
@@ -191,10 +192,13 @@ export function coupledMeanDuties(
 export function clearStiffConvection(state: SimulationState): void {
   for (const conn of state.convectionConnections) {
     conn.implicitThisStep = false;
-    conn.implicitDuty = undefined;
+    conn.implicitDuty = conn.implicitUpperDuty = undefined;
   }
   for (const conn of state.thermalConnections) conn.implicitDuty = undefined;
 }
+
+type Side = 'lower' | 'upper';
+interface Kind { wallId?: string; fluidId?: string; region?: Side }
 
 /** How a fluid node's temperature answers its inventory at fixed volume. */
 interface FluidResponse {
@@ -245,13 +249,15 @@ export function applyStiffConvection(
 
   // --- Which pairs are stiff at this step -------------------------------
   interface Stiff {
+    /** Which of a vessel's two regions the wall is against here. */
+    region?: Side;
     g: number; q0: number; from: number; to: number;
     pair: { wall: ConvectionConnection } | { solids: ThermalConnection };
   }
   const stiff: Stiff[] = [];
   const index = new Map<string, number>();
-  const kinds: Array<{ wallId?: string; fluidId?: string }> = [];
-  const nodeIndex = (key: string, kind: { wallId?: string; fluidId?: string }): number => {
+  const kinds: Array<Kind> = [];
+  const nodeIndex = (key: string, kind: Kind): number => {
     let i = index.get(key);
     if (i === undefined) { i = kinds.length; index.set(key, i); kinds.push(kind); }
     return i;
@@ -261,6 +267,28 @@ export function applyStiffConvection(
     const wall = state.thermalNodes.get(conn.thermalNodeId);
     if (!fluid || !wall || fluid.isBoundary) continue;
     const Cw = nodeHeatCapacity(wall);
+    if (fluid.layers?.both) {
+      // The same for each region with its part of the wall, and both taken out
+      // of the stages if either has to be
+      const T = wall.temperature, h = DIFF_STEP * T;
+      const partsAt = (Tw: number): { lower: number; upper: number } => {
+        wall.temperature = Tw;
+        try { return convectionPairParts(state, conn, cache); } finally { wall.temperature = T; }
+      };
+      const now = partsAt(T), up = partsAt(T + h), down = partsAt(T - h);
+      const sides = (['lower', 'upper'] as const).map(region => ({
+        region, g: (up[region] - down[region]) / (2 * h), q0: now[region], C: fluidHeatCapacity(fluid.layers!.both![region]),
+      }));
+      if (!sides.some(s => dt * s.g * (1 / Cw + 1 / s.C) > 1)) continue;
+      for (const { region, g, q0 } of sides) {
+        stiff.push({
+          pair: { wall: conn }, region, g, q0,
+          from: nodeIndex('w:' + conn.thermalNodeId, { wallId: conn.thermalNodeId }),
+          to: nodeIndex(`f:${conn.flowNodeId}#${region}`, { fluidId: conn.flowNodeId, region }),
+        });
+      }
+      continue;
+    }
     const Cf = fluidHeatCapacity(fluid);
     if (!(Cw > 0) || !(Cf > 0)) continue;
     // Tangent conductance: the live correlations, differenced in the wall
@@ -348,19 +376,21 @@ export function applyStiffConvection(
       capacity[i] = nodeHeatCapacity(wall);
       heating[i] = capacity[i] * (k0.thermalNodes.get(kind.wallId)?.dTemperature ?? 0);
     } else {
-      const id = kind.fluidId!;
-      const node = state.flowNodes.get(id)!;
+      const id = kind.fluidId!, { region } = kind;
+      const whole = state.flowNodes.get(id)!;
+      const node = region ? whole.layers!.both![region] : whole;
       const resp = fluidResponse(node, fluidHeatCapacity(node));
       capacity[i] = resp.capacity;
       let dEnergy = 0, dMass = 0, gasCooling = 0;
       for (const rates of [k0, advection]) {
         const r = rates?.flowNodes.get(id);
         if (!r) continue;
-        dEnergy += r.dEnergy;
-        dMass += r.dMass;
-        if (r.dNcg) {
-          for (const s of ALL_GAS_SPECIES) gasCooling += (r.dNcg[s] ?? 0) * GAS_PROPERTIES[s].cv;
-        }
+        // (What is not the upper region's is the lower's)
+        const own: Stuff = region === 'upper' ? { m: 0, U: 0 } : { m: r.dMass, U: r.dEnergy, gas: r.dNcg && { ...r.dNcg } };
+        if (region && r.dUpper) addStuff(own, r.dUpper, region === 'upper' ? 1 : -1);
+        dEnergy += own.U;
+        dMass += own.m;
+        if (own.gas) for (const s of ALL_GAS_SPECIES) gasCooling += (own.gas[s] ?? 0) * GAS_PROPERTIES[s].cv;
       }
       heating[i] = dEnergy + resp.perKgWater * dMass - node.fluid.temperature * gasCooling;
     }
@@ -407,7 +437,8 @@ export function applyStiffConvection(
         throw new Error(`[StiffConvection] pair '${conn.id}' got a non-finite duty ` +
           `(g=${e.g} W/K, q0=${e.q0} W, dt=${dt} s)`);
       }
-      conn.implicitDuty = duty;
+      // (A wall against two regions has an edge to each)
+      conn.implicitDuty = e.region ? (conn.implicitDuty ?? 0) + duty : duty;
       const change = duty - e.q0;
       if ('solids' in e.pair) {
         heatSolid(e.pair.solids.fromNodeId, -change);
@@ -415,11 +446,13 @@ export function applyStiffConvection(
         return;
       }
       e.pair.wall.implicitThisStep = true;
-      recordConvectionHeatRate(conn.id, duty);
+      if (e.region === 'upper') e.pair.wall.implicitUpperDuty = duty;
+      recordConvectionHeatRate(conn.id, conn.implicitDuty);
       heatSolid(e.pair.wall.thermalNodeId, -change);
       const fluidId = e.pair.wall.flowNodeId;
       const fr = k0.flowNodes.get(fluidId) ?? { dMass: 0, dEnergy: 0 };
       fr.dEnergy += change;
+      if (e.region === 'upper') upperRates(fr).U += change;
       k0.flowNodes.set(fluidId, fr);
     });
   }

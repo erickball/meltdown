@@ -1,7 +1,12 @@
 /** A lone vessel of two regions, stepped with the plant's Dormand-Prince pair. */
 import {
-  advance, covers, crossing, fold, phasesOf, settle, type Region, type Stuff, type Vessel,
+  advance, covers, crossing, fold, moles, phasesOf, settle, type Region, type Stuff, type Vessel,
 } from '../../src/simulation/two-region';
+import { createGasComposition } from '../../src/simulation/gas-properties';
+
+/** kg of water, J, mol of nitrogen: what the rig keeps books of. */
+interface Books { m: number; U: number; n: number }
+const stuff = (m: number, U: number, n: number): Stuff => ({ m, U, gas: n > 0 ? createGasComposition({ N2: n }) : undefined });
 
 export interface Ports {
   /** kg/s and J/kg pushed in at the floor or at the roof. */
@@ -26,12 +31,12 @@ export class Rig {
     readonly ports: (t: number, v: Vessel) => Ports, public tol = 1e-4) {
     this.v = settle(lower, upper, volume);
   }
-  net: Stuff = { m: 0, U: 0, n: 0 };
+  net: Books = { m: 0, U: 0, n: 0 };
 
   /** [lower m U n, upper m U n, net in m U n] per second. */
   rates(v: Vessel, t: number): number[] {
     const p = this.ports(t, v), y = new Array<number>(9).fill(0);
-    const add = (at: number, s: Stuff, x: number): void => { y[at] += s.m * x; y[at + 1] += s.U * x; y[at + 2] += s.n * x; };
+    const add = (at: number, s: Books, x: number): void => { y[at] += s.m * x; y[at + 1] += s.U * x; y[at + 2] += s.n * x; };
     // A region of nothing takes no inflow of its own kind to start it: what
     // comes in at the floor is the lower's, at the roof the upper's
     if (p.floorIn) { const s = { m: 1, U: p.floorIn.h, n: 0 }; add(0, s, p.floorIn.W); add(6, s, p.floorIn.W); }
@@ -40,24 +45,26 @@ export class Rig {
       const share = covers(near.V, this.area);
       for (const [r, at, x] of [[near, nearAt, share], [far, farAt, 1 - share]] as const) {
         if (!(r.V > 0) || !(x > 0)) continue;
-        const s = { m: r.m, U: r.U + v.P * r.V, n: r.n };
+        const s = { m: r.m, U: r.U + v.P * r.V, n: moles(r) };
         add(at, s, -Q * x / r.V); add(6, s, -Q * x / r.V);
       }
     };
     if (p.floorOut) draw(v.lower, 0, v.upper, 3, p.floorOut);
     if (p.roofOut) draw(v.upper, 3, v.lower, 0, p.roofOut);
-    const up = crossing(v, this.area, p.stirring ?? 0);
-    add(0, up, -1); add(3, up, 1);
+    for (const { up, s, perSecond } of crossing(v, this.area, p.stirring ?? 0)) {
+      const x = { m: s.m, U: s.U + v.P * s.V, n: moles(s) };
+      add(up ? 0 : 3, x, -perSecond); add(up ? 3 : 0, x, perSecond);
+    }
     return y;
   }
 
   get y(): number[] {
     const { lower: l, upper: u } = this.v;
-    return [l.m, l.U, l.n, u.m, u.U, u.n, this.net.m, this.net.U, this.net.n];
+    return [l.m, l.U, moles(l), u.m, u.U, moles(u), this.net.m, this.net.U, this.net.n];
   }
   private vessel(y: number[]): Vessel | undefined {
     if ([0, 2, 3, 5].some(i => !(y[i] >= 0))) return undefined;
-    try { return advance(this.v, { m: y[0], U: y[1], n: y[2] }, { m: y[3], U: y[4], n: y[5] }); } catch (e) { this.why = String(e).slice(0, 400); return undefined; }
+    try { return advance(this.v, stuff(y[0], y[1], y[2]), stuff(y[3], y[4], y[5])); } catch (e) { this.why = String(e).slice(0, 400); return undefined; }
   }
   /** Why the last trial step was refused, if it could not be worked out. */
   why = '';

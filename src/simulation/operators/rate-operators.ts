@@ -21,7 +21,10 @@ import {
   ConstraintOperator,
   StateRates,
   createZeroRates,
+  upperRates,
 } from '../rk45-solver';
+import { addStuff, type Stuff } from '../two-region';
+import { addLevelRates, arrivesAbove, solveLayers } from './vessel-layers';
 import { cloneSimulationState } from '../solver';
 import {
   computeReactivityComponents, getRelocatedFuelFraction, getSolidModeratorTemps, normalizedNeutronSource,
@@ -78,7 +81,7 @@ import {
   drawGasTemperature,
 } from './connection-hydraulics';
 import { exchangeLegs } from './exchange-flow';
-import { meanVoid, nodeVoidProfile } from './phase-profile';
+import { levelOf, meanVoid, nodeVoidProfile } from './phase-profile';
 import { risingGasFor, risingGasHeat, type RisingGas } from './rising-gas';
 import { nodeAtNozzle } from './nozzle-fluid';
 import { rodAxialConductance } from './rod-axial-heat';
@@ -608,6 +611,10 @@ export interface VaporFluidProps {
 export function makeConvectionNodeProps(state: SimulationState): ConvectionNodeProps {
   const cache: ConvectionNodeProps =
     { liquid: new Map(), vapor: new Map(), throughput: nodeThroughputTable(state), rising: new Map(), nozzle: new Map() };
+  for (const [id, node] of state.flowNodes) {
+    const both = node.layers?.both, through = cache.throughput.get(id);
+    if (both && through !== undefined) for (const r of [both.lower, both.upper]) cache.throughput.set(r.id, through);
+  }
   // Now, on the state as it stands: a caller may be about to nudge one wall
   // to see what its own heat does
   for (const conn of state.convectionConnections) {
@@ -800,8 +807,33 @@ export function vaporPropsFor(
 export function convectionPairHeat(
   state: SimulationState, conn: ConvectionConnection, cache: ConvectionNodeProps,
 ): number {
+  const parts = convectionPairParts(state, conn, cache);
+  return parts.lower + parts.upper;
+}
+
+/** The same in two parts for a vessel of two regions: what each takes from
+ *  the wall it touches. Anywhere else it is all in `lower`. */
+export function convectionPairParts(
+  state: SimulationState, conn: ConvectionConnection, cache: ConvectionNodeProps,
+): { lower: number; upper: number } {
+  const node = state.flowNodes.get(conn.flowNodeId);
+  const both = node?.layers?.both;
+  if (!both) {
+    const all = wholePairHeat(state, conn, cache);
+    return node?.layers && node.layers.at.upper.V > 0 ? { lower: 0, upper: all } : { lower: all, upper: 0 };
+  }
+  const split = effectiveSurfaceAreas(conn, node!), scale = massScale(state, conn.scaleWithMassOf);
+  // (Each region wets its share as an ordinary vessel of the same stuff would)
+  const part = (region: FlowNode, area: number): number =>
+    area > 0 ? wholePairHeat(state, { ...conn, surfaceArea: area * scale, tubeHeight: undefined, scaleWithMassOf: undefined }, cache, region) : 0;
+  return { lower: part(both.lower, split.liquidArea), upper: part(both.upper, split.vaporArea) };
+}
+
+function wholePairHeat(
+  state: SimulationState, conn: ConvectionConnection, cache: ConvectionNodeProps, region?: FlowNode,
+): number {
   const thermalNode = state.thermalNodes.get(conn.thermalNodeId);
-  const flowNode = cache.nozzle.get(conn.id) ?? state.flowNodes.get(conn.flowNodeId);
+  const flowNode = region ?? cache.nozzle.get(conn.id) ?? state.flowNodes.get(conn.flowNodeId);
   if (!thermalNode || !flowNode) {
     throw new Error(`[Convection] pair '${conn.id}' names a missing node ` +
       `('${conn.thermalNodeId}' / '${conn.flowNodeId}')`);
@@ -912,6 +944,7 @@ export function convectionFlowSlopes(
 
 export class ConvectionRateOperator implements RateOperator {
   name = 'Convection';
+  knowsRegions = true;
 
   computeRates(state: SimulationState): StateRates {
     const rates = createZeroRates();
@@ -925,16 +958,19 @@ export class ConvectionRateOperator implements RateOperator {
       // A pair the solver has stamped for this step (its relaxation is
       // faster than the step - see stiff-convection.ts) exchanges the step's
       // constant duty instead of the live correlation.
-      let Q: number;
+      let Q: number, upper: number;
       if (conn.implicitThisStep) {
         if (conn.implicitDuty === undefined) {
           throw new Error(`[Convection] pair '${conn.id}' is stamped implicit for this step ` +
             `but carries no duty - the stamp and the duty are set together`);
         }
         Q = conn.implicitDuty;
+        upper = conn.implicitUpperDuty ?? 0;
         lastConvectionHeatRates.set(conn.id, Q);
       } else {
-        Q = convectionPairHeat(state, conn, cache);
+        const parts = convectionPairParts(state, conn, cache);
+        Q = parts.lower + parts.upper;
+        upper = parts.upper;
         lastConvectionHeatRates.set(conn.id, Q);
       }
 
@@ -950,11 +986,10 @@ export class ConvectionRateOperator implements RateOperator {
         dTemperature: existingThermal.dTemperature + dT_solid,
       });
 
-      const existingFlow = rates.flowNodes.get(conn.flowNodeId) || { dMass: 0, dEnergy: 0 };
-      rates.flowNodes.set(conn.flowNodeId, {
-        dMass: existingFlow.dMass,
-        dEnergy: existingFlow.dEnergy + dU_fluid,
-      });
+      let flow = rates.flowNodes.get(conn.flowNodeId);
+      if (!flow) rates.flowNodes.set(conn.flowNodeId, flow = { dMass: 0, dEnergy: 0 });
+      flow.dEnergy += dU_fluid;
+      if (flowNode.layers) upperRates(flow).U += upper;
     }
 
     return rates;
@@ -2350,6 +2385,11 @@ function atmosphereReleaseRates(rates: StateRates): AtmosphereRelease {
   return rates.atmosphereRelease;
 }
 
+/** A draw on the whole of what is there. */
+const ALL_OF_IT: DrawComposition = {
+  phase: 'mixture', fLiquid: 0, fMixture: 1, fVapor: 0, wLiquid: 0, wMixture: 1, wVapor: 0, rho: NaN,
+};
+
 export class FlowRateOperator implements RateOperator {
   // Reusable scratch for drawAtEnd on the per-stage pricing loop -
   // consumed within each iteration, never retained (see the `out` param).
@@ -2359,6 +2399,7 @@ export class FlowRateOperator implements RateOperator {
   };
 
   name = 'FluidFlow';
+  knowsRegions = true;
   movesFluid = true;
 
   computeRates(state: SimulationState): StateRates {
@@ -2435,6 +2476,8 @@ export class FlowRateOperator implements RateOperator {
       }
     }
 
+    addLevelRates(state, rates);
+
     // Log debug snapshot for pump-5
     const debugNode = state.flowNodes.get(DEBUG_NODE_ID);
     const debugRates = rates.flowNodes.get(DEBUG_NODE_ID);
@@ -2477,6 +2520,19 @@ export class FlowRateOperator implements RateOperator {
     /** What the stream is made of, for an exchange leg (which is sized by it). */
     draw?: DrawComposition,
   ): { flowPhase: 'liquid' | 'vapor' | 'mixture'; energyFlow: number; h_up: number } {
+    const both = upstreamNode.layers?.both;
+    if (both) {
+      // A stream from each of two regions, as that region is
+      const comp = draw ?? drawAtEnd(upstreamNode, conn, fromEnd, absMassFlow, undefined, false);
+      let energyFlow = 0, h_up = 0;
+      for (const [region, share] of [[both.lower, comp.wLiquid], [both.upper, comp.wVapor]] as const) {
+        if (!(share > 0)) continue;
+        const part = this.transportDraw(
+          rates, state, region, upstreamId, downstreamId, conn, fromEnd, absMassFlow * share, ALL_OF_IT);
+        energyFlow += part.energyFlow; h_up += share * part.h_up;
+      }
+      return { flowPhase: comp.phase, energyFlow, h_up };
+    }
     if (!draw) upstreamNode = upstreamNode.outflowState ?? upstreamNode;
     const priced = this.priceDraw(upstreamNode, conn, fromEnd, absMassFlow, draw);
     const { flowPhase, waterShare, steamShare, waterEnthalpyFlux, h_up, gasMassInSpace, TGas } = priced;
@@ -2501,6 +2557,17 @@ export class FlowRateOperator implements RateOperator {
 
     downRates.dMass += waterFlow;
     downRates.dEnergy += energyFlow;
+
+    // Where there are two regions, the one it leaves and the one it comes into
+    const donor = state.flowNodes.get(upstreamId)!, receiver = state.flowNodes.get(downstreamId)!;
+    const fromUpper = !donor.layers ? 0 : donor.layers.both
+      ? upstreamNode === donor.layers.both.upper ? 1 : 0 : donor.layers.at.upper.V > 0 ? 1 : 0;
+    const intoUpper = receiver.layers ? arrivesAbove(receiver, conn, !fromEnd) : 0;
+    const bookUpper = (what: Stuff): void => {
+      if (fromUpper > 0) addStuff(upperRates(upRates), what, -fromUpper);
+      if (intoUpper > 0) addStuff(upperRates(downRates), what, intoUpper);
+    };
+    if (fromUpper > 0 || intoUpper > 0) bookUpper({ m: waterFlow, U: energyFlow });
 
     // NCG portion: the rest of the mixture flow, distributed across
     // species by their share of the gas mass, transported with ENTHALPY
@@ -2534,6 +2601,11 @@ export class FlowRateOperator implements RateOperator {
         + totalMolesTransferred * R_GAS * TGas;
       upRates.dEnergy -= gasEnergyFlow;
       downRates.dEnergy += gasEnergyFlow;
+      if (fromUpper > 0 || intoUpper > 0) {
+        const gas = emptyGasComposition();
+        for (const species of ALL_GAS_SPECIES) gas[species] = gasFlow * upNcg[species] / gasMassInSpace;
+        bookUpper({ m: 0, U: gasEnergyFlow, gas });
+      }
 
       // Gas crossing into a boundary node (atmosphere) leaves the modeled
       // system: accumulate it as the environmental release source term
@@ -3088,6 +3160,11 @@ export class FluidStateConstraintOperator implements ConstraintOperator {
       // T by ~110 K and P by ~10 bar. See mixture-properties.ts.
       const ncgMoles = flowNode.fluid.ncg ? totalMoles(flowNode.fluid.ncg) : 0;
 
+      if (flowNode.layers) {
+        solveLayers(flowNode);
+        continue;
+      }
+
       // No water AND no gas: nothing to evaluate (keep the last state; the
       // sanity check's total-inventory floor governs whether this node is
       // even allowed to get here)
@@ -3620,6 +3697,10 @@ export function effectiveSurfaceAreas(
   if (conn.tubeHeight === undefined || conn.tubeBottomElevation === undefined) {
     if (phase === 'liquid') return { liquidArea: conn.surfaceArea, vaporArea: 0 };
     if (phase === 'vapor') return { liquidArea: 0, vaporArea: conn.surfaceArea };
+    if (flowNode.layers?.both) {
+      const wet = flowNode.layers.both.lower.volume / flowNode.volume;
+      return { liquidArea: conn.surfaceArea * wet, vaporArea: conn.surfaceArea * (1 - wet) };
+    }
     // Two-phase without geometry: split by liquid volume fraction
     const quality = flowNode.fluid.quality ?? 0;
     const rho_f = Water.saturatedLiquidDensity(flowNode.fluid.temperature);
@@ -3636,6 +3717,12 @@ export function effectiveSurfaceAreas(
   if (phase === 'vapor') return { liquidArea: 0, vaporArea: conn.surfaceArea };
 
   const tubeBottom = conn.tubeBottomElevation;
+
+  const both = flowNode.layers?.both;
+  if (both) {
+    const wet = Math.max(0, Math.min(1, (levelOf(flowNode, both.lower.volume) - tubeBottom) / conn.tubeHeight));
+    return { liquidArea: conn.surfaceArea * wet, vaporArea: conn.surfaceArea * (1 - wet) };
+  }
 
   // Rods in sections stand in the FROTH: bubbles swell the water up over them.
   // At each height the water touches the share of the rods it fills of the

@@ -60,7 +60,7 @@ import {
 } from '../water-properties';
 import { pumpDischargeFlow, pumpDrives, pumpHeadPressure, pumpHeadSlopeMagnitude } from './pump-curve';
 import { nodeGasVolume, twoPhaseLiquidDensity } from '../mixture-properties';
-import { columnGravity, levelOf, nodeVoidProfile, SmearedProfile, WAVES } from './phase-profile';
+import { columnGravity, levelOf, nodeVoidProfile, sharpProfile, SmearedProfile, WAVES } from './phase-profile';
 
 // ============================================================================
 // Liquid Level Calculation with Internal Obstructions
@@ -243,7 +243,8 @@ export function pressureAtConnection(
     rho_liquid = nodeLiquidDensity(node);
     // The surface where the draw model puts it: the node's own vapour space
     // (nodeGasVolume), not the mass over a density fit (see drawCompositionAt)
-    liquidVolume = node.volume - Math.max(0, Math.min(node.volume, nodeGasVolume(node)));
+    liquidVolume = node.layers?.both ? node.layers.both.lower.volume
+      : node.volume - Math.max(0, Math.min(node.volume, nodeGasVolume(node)));
     liquidLevel = calculateLiquidLevelWithObstructions(node, liquidVolume);
   } else if (node.fluid.phase === 'liquid') {
     // Liquid-full: the surface is the top of the node
@@ -417,6 +418,7 @@ export function pumpHeadFactor(
 export function nodeLiquidDensity(node: FlowNode): number {
   const ev = node.otsg?.lastEval;
   if (ev) return otsgZoneDensity(node, ev.vLiquidOut, 'vLiquidOut');
+  if (node.layers?.both) return nodeBulkDensity(node.layers.both.lower);
   if (node.fluid.phase === 'liquid') {
     return node.fluid.mass / (node.volume - nodeGasVolume(node));
   }
@@ -468,6 +470,7 @@ export function nodeBulkDensity(node: FlowNode): number {
 export function nodeVaporDensity(node: FlowNode): number {
   const ev = node.otsg?.lastEval;
   const ncg = node.fluid.ncg;
+  if (node.layers?.both) return nodeBulkDensity(node.layers.both.upper);
   if (!ev && node.fluid.phase === 'vapor') return nodeBulkDensity(node);
   let rho = ev
     ? otsgZoneDensity(node, ev.vSteamOut, 'vSteamOut')
@@ -541,6 +544,16 @@ export function shellDrawTemperature(node: FlowNode, elevation: number | undefin
 }
 
 /**
+ * In a vessel of two regions (FlowNode.layers) a draw's liquid is what stands
+ * below the level and its vapour what stands above it, each as it is, with
+ * whatever bubbles or drops it holds: the region a zone stands for, as a node.
+ */
+function regionFor(node: FlowNode, zone: 'liquid' | 'vapor' | 'mixture'): FlowNode | undefined {
+  const both = node.layers?.both;
+  return both && zone !== 'mixture' ? zone === 'liquid' ? both.lower : both.upper : undefined;
+}
+
+/**
  * The WATER share of the mass one zone of `node` delivers. Liquid-zone flow
  * leaves the gas behind in the vapour space (share 1). A vapour draw from a
  * two-phase node carries the vapour space's steam and gas in proportion; a
@@ -549,6 +562,8 @@ export function shellDrawTemperature(node: FlowNode, elevation: number | undefin
  * water, with no special cases.
  */
 export function zoneWaterShare(node: FlowNode, zone: 'liquid' | 'vapor' | 'mixture'): number {
+  const region = regionFor(node, zone);
+  if (region) return zoneWaterShare(region, 'mixture');
   if (zone === 'liquid') return 1;
   const ncg = node.fluid.ncg;
   if (!ncg || !(totalMoles(ncg) > 0)) return 1;
@@ -612,6 +627,7 @@ export function nodeWaterSpecificEnergy(node: FlowNode): number {
  * which ran up to ~40% low at the temperatures they actually matter at.
  */
 export function steamSpecificEnergy(node: FlowNode): number {
+  if (node.layers?.both) return steamSpecificEnergy(node.layers.both.upper);
   const f = node.fluid;
   // Two-phase: the vapour over a pool is saturated, and u_g is exact.
   if (f.phase === 'two-phase') return saturatedVaporEnergy(f.temperature);
@@ -682,6 +698,8 @@ export function zoneWaterEnthalpy(
       `its draw composition - the tube's state varies along its length, so the price needs ` +
       `the opening it leaves by.`);
   }
+  const region = regionFor(node, zone);
+  if (region) return zoneWaterEnthalpy(region, 'mixture');
   const f = node.fluid;
   // Steam leaving a bundle's shell leaves at the gas profile's temperature
   // at its nozzle, with the gas it rides in (DrawComposition.dTGas).
@@ -716,6 +734,8 @@ export function zoneWaterEnthalpy(
 export function zoneSteamFraction(
   node: FlowNode, zone: 'liquid' | 'vapor' | 'mixture',
 ): number {
+  const region = regionFor(node, zone);
+  if (region) return zoneSteamFraction(region, 'mixture');
   if (zone === 'liquid') return 0;
   if (zone === 'vapor') return 1;
   const f = node.fluid;
@@ -741,6 +761,8 @@ export function drawGasTemperature(node: FlowNode, comp?: DrawComposition): numb
 export function zoneDrawEnthalpy(
   node: FlowNode, zone: 'liquid' | 'vapor' | 'mixture', comp?: DrawComposition,
 ): number {
+  const region = regionFor(node, zone);
+  if (region) return zoneDrawEnthalpy(region, 'mixture');
   const w = zoneWaterShare(node, zone);
   if (w >= 1) return zoneWaterEnthalpy(node, zone, comp);
   const ncg = node.fluid.ncg!;
@@ -752,7 +774,7 @@ export function zoneDrawEnthalpy(
 
 /** Mass fraction of a draw that is non-condensible gas (the rest is water). */
 export function drawGasMassFraction(node: FlowNode, comp: DrawComposition): number {
-  const water = comp.wLiquid
+  const water = comp.wLiquid * zoneWaterShare(node, 'liquid')
     + (comp.wMixture > 0 ? comp.wMixture * zoneWaterShare(node, 'mixture') : 0)
     + (comp.wVapor > 0 ? comp.wVapor * zoneWaterShare(node, 'vapor') : 0);
   return Math.max(0, 1 - water);
@@ -1070,7 +1092,10 @@ function drawZonesAt(
   // meets it: waves and slosh blur the profile by ~10 cm, or by the
   // connection's own phaseTolerance. It is the same for every line on the
   // node, and it is what the views draw.
-  const profile = drawProfile.set(nodeVoidProfile(node), phaseTolerance ?? WAVES);
+  // (Of two regions, how much of the draw is from above the level)
+  const both = node.layers?.both;
+  const profile = drawProfile.set(
+    both ? sharpProfile(nodeHeight, levelOf(node, both.lower.volume)) : nodeVoidProfile(node), phaseTolerance ?? WAVES);
 
   // The opening's area, shared between water and gas as the profile has them
   // across it (at a point, if no opening is declared).
@@ -1270,6 +1295,12 @@ function otsgProfileDraw(
 export function streamCriticalFlow(
   node: FlowNode, comp: Pick<DrawComposition, 'wLiquid' | 'wMixture' | 'wVapor' | 'rho' | 'hZone'>, P0: number,
 ): CriticalFlow {
+  if (node.layers?.both && comp.wMixture < 1) {
+    // (A draw on both goes on as one mixture, at the water's temperature)
+    const { lower, upper } = node.layers.both, all = { wLiquid: 0, wMixture: 1, wVapor: 0 };
+    if (comp.wVapor === 0) return streamCriticalFlow(lower, { ...all, rho: comp.rho }, P0);
+    if (comp.wLiquid === 0) return streamCriticalFlow(upper, { ...all, rho: comp.rho }, P0);
+  }
   const f = node.fluid, ncg = f.ncg;
   const tube = node.otsg?.lastEval;
   if (comp.hZone && tube && tube.P < P_CRITICAL) {

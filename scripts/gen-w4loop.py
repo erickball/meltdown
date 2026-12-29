@@ -129,7 +129,7 @@ for i in range(1, 5):
 add({"id": "pzr-1", "type": "tank", "label": "Pressurizer",
      "position": {"x": 53, "y": 68}, "rotation": 0, "elevation": 12,
      "width": 2.5, "height": 12, "wallThickness": 0.15, "fillLevel": 0.55, "pressureRating": 172,
-     "heaterCapacity": 1800000,
+     "heaterCapacity": 1800000, "twoRegions": True,
      "ports": [
          {"id": "pzr-1-bottom", "position": {"x": 0, "y": 6}, "direction": "both"},
          {"id": "pzr-1-spray", "position": {"x": 0, "y": -6}, "direction": "in"},

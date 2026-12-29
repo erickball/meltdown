@@ -372,6 +372,13 @@ export function nodeVoidProfile(node: FlowNode): VoidProfile {
     const a = gas / V;
     return finishProfile(1, 1, [0, 1], [a], [a]);
   }
+  const both = node.layers?.both;
+  if (both) {
+    // Each region is the same all through
+    const level = levelOf(node, both.lower.volume);
+    const [a, b] = [both.lower, both.upper].map(r => nodeGasVolume(r) / r.volume);
+    return level > 0 && level < H ? finishProfile(H, level, [0, level, H], [a, b], [a, b]) : sharpProfile(H, level);
+  }
   const traffic = node.phaseTraffic;
   const still = levelOf(node, V - gas);
   if (!traffic || !(gas > 0) || !(gas < V)) return sharpProfile(H, still);

@@ -1,5 +1,6 @@
 import type { ScenarioEvent } from './scenario-types';
 import type { FlowNodeRates } from './rk45-solver';
+import type { Stuff, Vessel } from './two-region';
 import type { TerrainModel } from './terrain';
 import type { SurfaceWaterState } from './operators/surface-water';
 /**
@@ -475,6 +476,9 @@ export interface FlowNode {
   // water and dry steam, 0 for one mixture throughout. A readout; the draws
   // and the views use the void profile itself (operators/phase-profile.ts).
   separation?: number;
+  /** Two regions, one over the other, each with a temperature of its own
+   *  (two-region.ts, operators/vessel-layers.ts). `fluid` keeps the totals. */
+  layers?: VesselLayers;
   // The node as it is on average over the step, for one the step's own flow
   // replaces more than once: what leaves it is priced there
   // (operators/flushed-node.ts). Stamped on the integrator's working copy
@@ -1016,6 +1020,8 @@ export interface ConvectionConnection {
    *  every step. */
   implicitThisStep?: boolean;
   implicitDuty?: number;
+  /** The part of that in the upper of two regions. */
+  implicitUpperDuty?: number;
   /** This wall touches the fluid node only where this flow connection leaves
    *  it (a valve body on a boiler tube's outlet), so it exchanges heat with
    *  the fluid standing there and not with the node's average. See
@@ -2141,6 +2147,19 @@ export const SANITY_PRESSURE_SCALE_FLOOR = 2e5; // Pa
 export interface NodeRateRecord extends FlowNodeRates {
   /** The part of dEnergy that no flow carried: heat, work, reactions (W). */
   source?: number;
+  /** The part of that in the upper of two regions (W). */
+  upperSource?: number;
+}
+
+/** The regions of a vessel built with `twoRegions`. */
+export interface VesselLayers {
+  /** What is above the level: integrated. What is below it is the rest of the
+   *  node, so whatever knows nothing of regions deals with the lower one. */
+  upper: Stuff;
+  /** Both of them as last solved. */
+  at: Vessel;
+  /** Each as a node of its own, while there are two. */
+  both?: { lower: FlowNode; upper: FlowNode };
 }
 
 /** Default configuration for pressure solver */

@@ -1,6 +1,6 @@
 /**
- * The two-region vessel on its own (src/simulation/two-region.ts, a prototype
- * the plant model does not use yet): squeezed by an insurge, emptied, filled
+ * The two-region vessel on its own (src/simulation/two-region.ts; for one in a
+ * plant see test-layered-vessel.ts): squeezed by an insurge, emptied, filled
  * solid and drained, and stirred from not at all to thoroughly.
  *
  * Usage: npx tsx scripts/test-two-region.ts
@@ -66,7 +66,7 @@ for (const stirring of [0, 0.1, 3]) {
 
 test('nitrogen over an accumulator expands as gas on its own does', () => {
   const N = createGasComposition({ N2: 1 }), n = 41e5 * 11 / (8.31446 * 306);
-  const r = new Rig(40, 7, { m: 29 * 994, U: 29 * 994 * 137e3, n: 0 }, { m: 0.3, U: 0.3 * 2.42e6 + n * mixtureEnergy(N, 306), n },
+  const r = new Rig(40, 7, { m: 29 * 994, U: 29 * 994 * 137e3 }, { m: 0.3, U: 0.3 * 2.42e6 + n * mixtureEnergy(N, 306), gas: createGasComposition({ N2: n }) },
     () => ({ floorOut: 0.3 }));
   const P0 = r.v.P, V0 = r.v.upper.V;
   r.run(60);

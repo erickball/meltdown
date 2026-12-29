@@ -1144,6 +1144,10 @@ export function cloneSimulationState(state: SimulationState): SimulationState {
     // (the exact bug graphiteOxidation hit; see the solver-clone comment on
     // thermal nodes).
     if (v.otsg) clone.otsg = { ...v.otsg, lastEval: v.otsg.lastEval ? { ...v.otsg.lastEval } : undefined };
+    if (v.layers) {
+      const { upper } = v.layers;
+      clone.layers = { ...v.layers, upper: { ...upper, gas: upper.gas && { ...upper.gas } } };
+    }
     flowNodes.set(k, clone);
   });
 

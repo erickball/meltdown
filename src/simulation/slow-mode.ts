@@ -319,6 +319,15 @@ function visitIntegratedState(state: SimulationState, visit: Visitor): void {
         visit(`${id}.${sp}`, K_MOL, g[sp] ?? 0, 0, Infinity, v => { g[sp] = v; }, id);
       }
     }
+    const up = node.layers?.upper;
+    if (up) {
+      visit(`${id}.upper.m`, K_PART_MASS, up.m, 0, Infinity, v => { up.m = v; }, id);
+      visit(`${id}.upper.U`, K_PART_ENERGY, up.U, -Infinity, Infinity, v => { up.U = v; }, id);
+      const g = up.gas;
+      if (g) for (const sp of ALL_GAS_SPECIES) {
+        visit(`${id}.upper.${sp}`, K_MOL, g[sp], 0, Infinity, v => { g[sp] = v; }, id);
+      }
+    }
     const o = node.otsg;
     if (o) {
       visit(`${id}.m1`, K_PART_MASS, o.m1, 0, Infinity, v => { o.m1 = v; }, id);

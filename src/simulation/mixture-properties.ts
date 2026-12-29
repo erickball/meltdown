@@ -401,11 +401,16 @@ export function solveMixtureState(
   if (f1 < 0) lo = Math.max(lo, u1); else hi = Math.min(hi, u1);
 
   // Bracketed secant. Tolerance is on the energy residual relative to the
-  // node's total energy scale, so it means the same thing at every size.
-  const tol = 1e-10 * Math.max(Math.abs(totalEnergy), 1) + 1e-6;
+  // energies it balances, so it means the same thing at every size - the
+  // last ug of a film as well as a full vessel - and still means something
+  // where the water's and the gas's cancel in the total.
+  const tol = (): number => {
+    const ofWater = waterMass * u1, ofGas = f1 + totalEnergy - ofWater;
+    return 1e-10 * Math.max(Math.abs(totalEnergy), Math.abs(ofWater), Math.abs(ofGas));
+  };
   let iterations = 2;
   const MAX_ITER = 40;
-  while (iterations < MAX_ITER && Math.abs(f1) > tol) {
+  while (iterations < MAX_ITER && Math.abs(f1) > tol()) {
     const denom = f1 - f0;
     let u2 = denom !== 0 ? u1 - f1 * (u1 - u0) / denom : 0.5 * (lo + hi);
     // Safeguard: a secant step that leaves the bracket (or stalls) bisects
@@ -430,7 +435,7 @@ export function solveMixtureState(
   // the temperature at the ceiling and quietly drop the excess - up to the
   // 1e-3 acceptance below, which is ~5 K of a 5000 K gas: a clamp. Say what
   // happened instead.
-  if (Math.abs(f1) > tol && f1 < 0 && hi === U_SPECIFIC_MAX) {
+  if (Math.abs(f1) > tol() && f1 < 0 && hi === U_SPECIFIC_MAX) {
     const gasT = temperatureFromEnergy(
       ncg!, totalEnergy - waterMass * u1, temperatureGuess);
     throw new Error(
@@ -442,7 +447,7 @@ export function solveMixtureState(
     );
   }
 
-  if (Math.abs(f1) > 1e-3 * Math.max(Math.abs(totalEnergy), 1)) {
+  if (Math.abs(f1) > 1e7 * tol()) {  // (1e-3 of them)
     throw new Error(
       `[Mixture] Energy split failed to converge after ${iterations} iterations: ` +
       `residual=${(f1 / 1e6).toFixed(6)} MJ of U_total=${(totalEnergy / 1e6).toFixed(6)} MJ. ` +

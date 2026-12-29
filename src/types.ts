@@ -249,6 +249,10 @@ export interface TankComponent extends ComponentBase {
    * physics changes.
    */
   waterBody?: string;
+  /** Water and steam each keep a temperature of their own, with the level
+   *  moving between them (simulation/two-region.ts), instead of the whole
+   *  tank being at one. */
+  twoRegions?: boolean;
 }
 
 /**

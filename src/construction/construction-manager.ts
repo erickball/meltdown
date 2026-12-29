@@ -462,6 +462,7 @@ export class ConstructionManager {
 
         this.plantState.components.set(id, tank);
         (tank as any).nqa1 = props.nqa1 ?? false;
+        if (props.twoRegions) tank.twoRegions = true;
         // Store initialNcg for factory to use when creating simulation state
         if (props.initialNcg) {
           (tank as any).initialNcg = props.initialNcg;
@@ -539,6 +540,7 @@ export class ConstructionManager {
 
         this.plantState.components.set(id, pressurizer);
         (pressurizer as any).nqa1 = props.nqa1 ?? true;
+        if (props.twoRegions ?? true) pressurizer.twoRegions = true;
         // Heater bank capacity in W (the simulation node reads heaterCapacity;
         // heaters start off until a controller or the operator drives them)
         (pressurizer as any).heaterCapacity = (props.heaterPower ?? 2) * 1e6;
@@ -4280,6 +4282,10 @@ export class ConstructionManager {
     // Pressurizer heaters: dialog edits MW, simulation reads heaterCapacity in W
     if (properties.heaterPower !== undefined) {
       component.heaterCapacity = properties.heaterPower * 1e6;
+    }
+    if (properties.twoRegions !== undefined) {
+      if (properties.twoRegions) component.twoRegions = true;
+      else delete component.twoRegions;
     }
     if (properties.sprayFlow !== undefined) {
       component.sprayFlow = properties.sprayFlow;

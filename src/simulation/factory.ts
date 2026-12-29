@@ -1,3 +1,4 @@
+import { startLayers } from './operators/vessel-layers';
 import { initScenarioState } from './scenario';
 import { buildElectricalState, solveElectrical } from './electrical';
 import { MOTOR_PUMP_EFFICIENCY } from './electrical-rules';
@@ -2517,6 +2518,14 @@ export function createSimulationFromPlant(plantStateIn: PlantState): SimulationS
   }
 
   // Timed accident sequence, if the preset ships one
+  // Vessels whose water and steam each have a temperature of their own
+  for (const component of plantState.components.values()) {
+    if (!(component as { twoRegions?: boolean }).twoRegions) continue;
+    const node = state.flowNodes.get(component.id);
+    if (component.type !== 'tank' || !node) throw new Error(`[Factory] '${component.id}': only a tank can have two regions`);
+    startLayers(node);
+  }
+
   state.scenario = initScenarioState(plantState.scenario);
 
   // Electrical network, when the plant uses it: solved once here so the very

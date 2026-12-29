@@ -94,6 +94,7 @@ import {
   ALL_GAS_SPECIES,
   emptyGasComposition,
 } from '../gas-properties';
+import { answerOf, arrivesAbove, levelLegs } from './vessel-layers';
 import { averageState, outEnthalpy, type NetRates, type OutLine } from './flushed-node';
 import { nodeGasVolume } from '../mixture-properties';
 import {
@@ -165,6 +166,7 @@ import { otsgDutyFlowSlopes } from './otsg-operator';
 import { convectionFlowSlopes, expandTurbines } from './rate-operators';
 import {
   computeConnectionHydraulics,
+  nodeBulkDensity,
   computeChokeLimit,
   ConnectionHydraulics,
   DrawComposition,
@@ -232,6 +234,23 @@ interface TwoPhaseTangent {
   gasShare: number;
   // Inputs the entry was computed for (the cache key)
   m: number; U: number; T: number; x: number; n: number; P: number; V: number;
+}
+
+/**
+ * The row of a vessel with two regions (operators/vessel-layers.ts), from the
+ * rows each would have if its room were fixed. They share one pressure and
+ * their rooms add up to the vessel, so what counts is how much room a stream
+ * takes, and each region's row is turned into that by V/m of what it holds:
+ * a kilogram drawn off the bottom makes the room of a kilogram of water, one
+ * off the top that of a kilogram of steam.
+ */
+interface LayeredRow {
+  /** Where the regions stand in the solver's lists. */
+  lower: number; upper: number;
+  /** Room per kg above the level over that below it, at one pressure. */
+  ratio: number;
+  /** What crosses the level, and heat over it, as kg/s into the lower. */
+  source: number;
 }
 
 /** Passes of the donor re-pick (see solveImplicit): each one re-solves the
@@ -532,19 +551,30 @@ export class PressureSolver {
     }
     const n = nodeList.length;
     if (n === 0) return;
+    // Behind the nodes, the regions of each vessel that has two: they get
+    // compliances and heat slopes like any node, and the vessel's own row is
+    // put together from theirs (LayeredRow)
+    const layered = new Map<number, LayeredRow>();
+    for (let i = 0; i < n; i++) {
+      const both = nodeList[i].layers?.both;
+      if (!both) continue;
+      layered.set(i, { lower: nodeList.push(both.lower) - 1, upper: nodeList.push(both.upper) - 1, ratio: 1, source: 0 });
+    }
+    const all = nodeList.length;
 
     // Node compliances c_i = rho*V/(K*dt): net inflow (kg/s) per Pa of pressure
     // rise over this timestep. Total mass includes NCG - for gas-filled nodes the
     // whole inventory responds to pressure, not just the steam fraction.
-    const c = new Float64Array(n);
+    const c = new Float64Array(all);
     // Gas-cushion response per node (see gasCushion): its dome-edge blend and
     // the pressure rise per mole of gas arriving, for the species weights
     // the implicit closure gives gas-carrying flows.
-    const cushionBlend = new Float64Array(n);
-    const cushionPerMole = new Float64Array(n);
-    const cushionBetaT = new Float64Array(n);
-    const cushionHBeta = new Float64Array(n);
-    for (let i = 0; i < n; i++) {
+    const cushionBlend = new Float64Array(all);
+    const cushionPerMole = new Float64Array(all);
+    const cushionBetaT = new Float64Array(all);
+    const cushionHBeta = new Float64Array(all);
+    for (let i = 0; i < all; i++) {
+      if (layered.has(i)) continue;
       const node = nodeList[i];
       const ncgMass = node.fluid.ncg ? ncgTotalMass(node.fluid.ncg) : 0;
       const totalMass = node.fluid.mass + ncgMass;
@@ -612,9 +642,13 @@ export class PressureSolver {
       }
     }
 
+    if (layered.size > 0 && !this.config.implicitMomentum) {
+      throw new Error('[PressureSolver] A vessel of two regions needs the implicit momentum solve');
+    }
+
     if (this.config.implicitMomentum) {
       this.solveImplicit(state, dt, index, nodeList, c, n, lastEnergyRates, corrector,
-        cushionBlend, cushionPerMole, cushionBetaT, cushionHBeta);
+        cushionBlend, cushionPerMole, cushionBetaT, cushionHBeta, layered);
       return;
     }
 
@@ -801,7 +835,7 @@ export class PressureSolver {
     state: SimulationState
   ): Map<string, { dMass: number; dEnergy: number; dNcg?: GasComposition }> {
     const eligibleNode = (node: FlowNode): boolean =>
-      !node.otsg && !node.shellGasProfile && node.fluid.phase !== 'two-phase';
+      !node.otsg && !node.layers && !node.shellGasProfile && node.fluid.phase !== 'two-phase';
     for (const conn of state.flowConnections) {
       const fromNode = state.flowNodes.get(conn.fromNodeId);
       const toNode = state.flowNodes.get(conn.toNodeId);
@@ -1073,7 +1107,8 @@ export class PressureSolver {
     cushionBlend: Float64Array,
     cushionPerMole: Float64Array,
     cushionBetaT: Float64Array,
-    cushionHBeta: Float64Array
+    cushionHBeta: Float64Array,
+    layered: Map<number, LayeredRow>,
   ): void {
     interface ImplicitEntry {
       conn: FlowConnection;
@@ -1220,18 +1255,20 @@ export class PressureSolver {
     // unchanged - zero steady-state bias for every node type by construction.
     const useEnergy = this.config.energyCompliance !== false;
     const arrivalInStep = useEnergy && this.config.implicitArrivalEnergy !== false;
-    const beta = new Float64Array(n);
-    const hNode = new Float64Array(n);
+    const all = nodeList.length;
+    const beta = new Float64Array(all);
+    const hNode = new Float64Array(all);
     // θ_i: share of an arrival's enthalpy excess billed in the step
-    const theta = new Float64Array(n);
+    const theta = new Float64Array(all);
     // What water can arrive at and be billed in the step: h_f to h_g of a
     // two-phase node, its own bulk enthalpy alone for any other.
-    const hSatLiquid = new Float64Array(n), hSatVapor = new Float64Array(n);
+    const hSatLiquid = new Float64Array(all), hSatVapor = new Float64Array(all);
     // A node of dry steam: the enthalpy of saturated steam at its own steam
     // pressure, NaN for any other
-    const hDryAbove = new Float64Array(n).fill(NaN);
+    const hDryAbove = new Float64Array(all).fill(NaN);
     if (useEnergy) {
-      for (let i = 0; i < n; i++) {
+      for (let i = 0; i < all; i++) {
+        if (layered.has(i)) continue;
         const node = nodeList[i];
         const slope = this.energyComplianceSlope(node);
         beta[i] = slope.beta;
@@ -1316,6 +1353,8 @@ export class PressureSolver {
     // live connections.
     const fixedFlows: Array<{
       flow: number; hDonor: number; donorIsFrom: boolean; iFrom: number; iTo: number; gas: FlowGas;
+      /** Of a leg of an exchange: its line and what it draws. */
+      line?: FlowConnection; draw?: DrawComposition;
       conn?: FlowConnection; donor?: FlowNode;
     }> = [];
     // Corrector mode: each participating connection's PREDICTOR flow, whose
@@ -1348,7 +1387,7 @@ export class PressureSolver {
           : NO_GAS;
         fixedFlows.push({
           flow: leg.fromIsDonor ? leg.massFlow : -leg.massFlow,
-          hDonor, donorIsFrom: leg.fromIsDonor, iFrom, iTo, gas, donor,
+          hDonor, donorIsFrom: leg.fromIsDonor, iFrom, iTo, gas, donor, line: c, draw: comp,
         });
       }
     }
@@ -1571,6 +1610,74 @@ export class PressureSolver {
       }
     };
 
+    const arrivalWeight = (i: number, g: FlowGas): number =>
+      i < 0 || !(g.y > 0) || !(cushionBlend[i] > 0) ? 1
+        : 1 + g.y * cushionBlend[i] * (
+          (g.molPerKg * (cushionPerMole[i] - cushionBetaT[i] * g.cv) + cushionHBeta[i]) * c[i] * dt - 1);
+    const donorWeight = (i: number, hDonor: number, g: FlowGas): number =>
+      i < 0 ? 1 : arrivalWeight(i, g) + (useEnergy ? (hDonor - hNode[i]) * beta[i] * c[i] * dt : 0);
+    const rowWeight = (i: number, hFlow: number, g: FlowGas, isDonor: boolean): number =>
+      i < 0 ? 1
+        : isDonor ? donorWeight(i, hFlow, g)
+        : arrivalWeight(i, g) + (useEnergy ? (hArrive(i, hFlow, g) - hNode[i]) * beta[i] * c[i] * dt : 0);
+
+    // Two regions under one pressure (LayeredRow)
+    const ownWeight = (i: number): number => {
+      const f = nodeList[i].fluid, kg = f.ncg ? ncgTotalMass(f.ncg) : 0;
+      return kg > 0 ? donorWeight(i, hNode[i], {
+        y: kg / (kg + f.mass), molPerKg: ncgTotalMoles(f.ncg!) / kg, cv: ncgMixtureCv(f.ncg!, f.temperature),
+      }) : 1;
+    };
+    interface Line {
+      hDonor: number; donorIsFrom: boolean; gas: FlowGas; flow?: number; pricedAt?: number;
+      conn?: FlowConnection; line?: FlowConnection; draw?: DrawComposition;
+    }
+    /** What a kilogram a second through one end of a line does to the row of
+     *  a vessel of two regions; `late` is the part of an arrival's heat
+     *  hArrive leaves to the next step. */
+    const layeredWeight = (i: number, f: Line, atFrom: boolean): { weight: number; late: number } => {
+      const { lower, upper, ratio } = layered.get(i)!, node = nodeList[i], conn = (f.conn ?? f.line)!;
+      if (atFrom === f.donorIsFrom) {
+        const { wVapor } = f.draw ?? drawAtEnd(node, conn, atFrom, Math.abs(f.pricedAt ?? f.flow!), undefined, false);
+        return { weight: (1 - wVapor) * ownWeight(lower) + wVapor * ratio * ownWeight(upper), late: 0 };
+      }
+      const above = arrivesAbove(node, conn, atFrom);
+      let weight = 0, late = 0;
+      for (const [j, share] of [[lower, 1 - above], [upper, above * ratio]]) {
+        if (!(share > 0)) continue;
+        weight += share * rowWeight(j, f.hDonor, f.gas, false);
+        if (useEnergy) late += share * (f.hDonor - hArrive(j, f.hDonor, f.gas)) * beta[j] * c[j] * dt;
+      }
+      return { weight, late };
+    };
+    for (const [i, row] of layered) {
+      const { lower, upper } = row, at = nodeList[i].layers!.at;
+      for (const [j, r] of [[lower, at.lower], [upper, at.upper]] as const) {
+        const answer = answerOf(r, at.P);
+        if (!answer) continue;
+        c[j] = (r.m + (r.gas ? ncgTotalMass(r.gas) : 0)) / (answer.K * dt);
+        if (useEnergy) beta[j] = answer.beta;
+      }
+      const roomPerKg = (j: number): number => 1 / (nodeBulkDensity(nodeList[j]) * ownWeight(j));
+      row.ratio = roomPerKg(upper) / roomPerKg(lower);
+      c[i] = c[lower] + row.ratio * c[upper];
+      // Heat goes to the water unless it is said to go elsewhere
+      beta[i] = beta[lower] * c[lower] / c[i];
+      hNode[i] = hSatLiquid[i] = hSatVapor[i] = hNode[lower];
+      if (!(c[i] > 0) || !(row.ratio > 0) || !isFinite(c[i] * row.ratio)) {
+        throw new Error(`[PressureSolver] '${nodeList[i].id}': its two regions answer mass with ${c[i]} kg/Pa (ratio ${row.ratio})`);
+      }
+      if (corrector) continue;
+      const { legs } = levelLegs(state, nodeList[i]);
+      for (const { up, s, perSecond } of legs) {
+        const gas = s.gas ? ncgTotalMass(s.gas) : 0, kg = s.m + gas, h = (s.U + at.P * s.V) / kg;
+        const g: FlowGas = gas > 0
+          ? { y: gas / kg, molPerKg: ncgTotalMoles(s.gas!) / gas, cv: ncgMixtureCv(s.gas!, nodeList[up ? lower : upper].fluid.temperature) } : NO_GAS;
+        const rise = row.ratio * donorWeight(upper, h, g) - donorWeight(lower, h, g);
+        row.source += (up ? 1 : -1) * kg * perSecond * rise;
+      }
+    }
+
     // Unmodeled energy source rate per node (W): wall heat, direct heating,
     // turbine work, plus whatever arriving fluid deposits beyond the
     // receiver's bulk enthalpy. Without it, a node in thermal steady state
@@ -1600,8 +1707,17 @@ export class PressureSolver {
       const moved = new Float64Array(n);
       const addTransport = (
         flow: number, hDonor: number, donorIsFrom: boolean, iFrom: number, iTo: number, gas: FlowGas,
-        [slopeFrom, slopeTo]: [number, number]
+        [slopeFrom, slopeTo]: [number, number], line: Line,
       ): void => {
+        // (A vessel of two regions: each region's own, see below)
+        for (const [i, atFrom, into, slope] of [[iFrom, true, -flow, -slopeFrom], [iTo, false, flow, slopeTo]] as const) {
+          const row = i >= 0 ? layered.get(i) : undefined;
+          if (!row) continue;
+          transport[i] += into * slope;
+          row.source += into * layeredWeight(i, line, atFrom).late;
+        }
+        if (layered.has(iFrom)) iFrom = -1;
+        if (layered.has(iTo)) iTo = -1;
         // Signed flow: positive = from->to. The donor side loses fluid at
         // the donor enthalpy; the receiving side gains at hArrive.
         if (iFrom >= 0) moved[iFrom] -= flow * hDonor;
@@ -1613,11 +1729,18 @@ export class PressureSolver {
           transport[iTo] += flow * ((donorIsFrom ? hArrive(iTo, hDonor, gas) : hDonor) + slopeTo);
         }
       };
-      for (const f of fixedFlows) addTransport(f.flow, f.hDonor, f.donorIsFrom, f.iFrom, f.iTo, f.gas, slopeOf(f.conn));
-      for (const e of entries) addTransport(e.m0, e.hDonor, e.donorIsFrom, e.iFrom, e.iTo, e.gas, slopeOf(e.conn));
+      for (const f of fixedFlows) addTransport(f.flow, f.hDonor, f.donorIsFrom, f.iFrom, f.iTo, f.gas, slopeOf(f.conn), f);
+      for (const e of entries) addTransport(e.m0, e.hDonor, e.donorIsFrom, e.iFrom, e.iTo, e.gas, slopeOf(e.conn), e);
       for (let i = 0; i < n; i++) {
         const last = lastEnergyRates.get(nodeList[i].id);
         if (last === undefined) continue;
+        const row = layered.get(i);
+        if (row) {
+          const above = last.upperSource ?? 0;
+          q[i] = (last.source ?? 0) - above - transport[i];
+          row.source += row.ratio * c[row.upper] * beta[row.upper] * above * dt;
+          continue;
+        }
         // (No `source`: a rate record from a save made before 2026-12-28)
         q[i] = (last.source !== undefined ? last.source + moved[i] : last.dEnergy) - transport[i];
       }
@@ -1653,24 +1776,14 @@ export class PressureSolver {
     // fixed U the gas adds R·T/room of partial pressure and takes Cv·T of
     // the node's energy into its own heat capacity (cooling the saturated
     // water, -β·Cv·T), and the h it brings raises the pressure by h·β.
-    const arrivalWeight = (i: number, g: FlowGas): number =>
-      i < 0 || !(g.y > 0) || !(cushionBlend[i] > 0) ? 1
-        : 1 + g.y * cushionBlend[i] * (
-          (g.molPerKg * (cushionPerMole[i] - cushionBetaT[i] * g.cv) + cushionHBeta[i]) * c[i] * dt - 1);
-    const donorWeight = (i: number, hDonor: number, g: FlowGas): number =>
-      i < 0 ? 1 : arrivalWeight(i, g) + (useEnergy ? (hDonor - hNode[i]) * beta[i] * c[i] * dt : 0);
-    const rowWeight = (i: number, hFlow: number, g: FlowGas, isDonor: boolean): number =>
-      i < 0 ? 1
-        : isDonor ? donorWeight(i, hFlow, g)
-        : arrivalWeight(i, g) + (useEnergy ? (hArrive(i, hFlow, g) - hNode[i]) * beta[i] * c[i] * dt : 0);
     const weightsOf = (f: {
       hDonor: number; donorIsFrom: boolean; iFrom: number; iTo: number; gas: FlowGas; conn?: FlowConnection;
-    }): [number, number] => {
+    } & Line): [number, number] => {
       const [slopeFrom, slopeTo] = slopeOf(f.conn);
       return [
-        rowWeight(f.iFrom, f.hDonor, f.gas, f.donorIsFrom)
+        (layered.has(f.iFrom) ? layeredWeight(f.iFrom, f, true).weight : rowWeight(f.iFrom, f.hDonor, f.gas, f.donorIsFrom))
           - (slopeFrom === 0 || f.iFrom < 0 ? 0 : slopeFrom * beta[f.iFrom] * c[f.iFrom] * dt),
-        rowWeight(f.iTo, f.hDonor, f.gas, !f.donorIsFrom)
+        (layered.has(f.iTo) ? layeredWeight(f.iTo, f, false).weight : rowWeight(f.iTo, f.hDonor, f.gas, !f.donorIsFrom))
           + (slopeTo === 0 || f.iTo < 0 ? 0 : slopeTo * beta[f.iTo] * c[f.iTo] * dt),
       ];
     };
@@ -1714,7 +1827,7 @@ export class PressureSolver {
       const b = new Float64Array(n);
       for (let i = 0; i < n; i++) {
         M[i * n + i] = c[i];
-        b[i] = -room[i];
+        b[i] = -room[i] + (layered.get(i)?.source ?? 0);
         if (useEnergy) b[i] += c[i] * beta[i] * q[i] * dt;
       }
       for (const f of fixedFlows) {
@@ -1745,7 +1858,7 @@ export class PressureSolver {
       // What a choked line puts in the RECEIVING row depends on the upstream
       // pressure alone, so there it has no share on the diagonal to cancel it
       // and eats into the row's margin, which starts as the compliance.
-      const rowMargin = Float64Array.from(c);
+      const rowMargin = c.slice(0, n);
       for (const e of entries) {
         const flowFixed = e.capped || e.seated;
         const flow = flowFixed ? e.cappedFlow : e.mStar;
@@ -2197,7 +2310,7 @@ export class PressureSolver {
     // network is solved again.
     // Once is enough: re-pricing moves a node's own rates by a few percent.
     if (useEnergy && !corrector && this.config.drawsFollowStep !== false && !this.config.implicitAdvection) {
-      const net: NetRates[] = nodeList.map((_, i) => ({ dMass: 0, dEnergy: q[i] }));
+      const net: NetRates[] = nodeList.map((_, i) => ({ dMass: 0, dEnergy: q[i] ?? 0 }));
       const out: OutLine[][] = nodeList.map(() => []);
       const book = (
         flow: number, f: { hDonor: number; donorIsFrom: boolean; iFrom: number; iTo: number; gas: FlowGas; conn?: FlowConnection },
@@ -2225,7 +2338,7 @@ export class PressureSolver {
       }
       const during = nodeList.map((node, i): FlowNode | null => {
         // (A once-through boiler's tube has sections, and outlets of its own)
-        if (node.otsg || out[i].length === 0) return null;
+        if (node.otsg || layered.has(i) || i >= n || out[i].length === 0) return null;
         return averageState(node, dt, net[i], out[i]);
       });
       let repriced = false;
@@ -2311,6 +2424,8 @@ export class PressureSolver {
     for (const e of entries) addNet(flowOf(e), e.iFrom, e.iTo);
     if (!corrector) this.lastSecantNodes.clear();
     for (let i = 0; i < n; i++) {
+      // (Two regions: each is priced as stiff as it is to begin with)
+      if (layered.has(i)) continue;
       const node = nodeList[i];
       // The gas CUSHION as this step will leave it. gasCushion prices the
       // pocket at its start-of-step size, and a pocket stiffens
@@ -2549,7 +2664,7 @@ export class PressureSolver {
         this.lastComplianceUsed.set(nodeList[i].id, c[i]);
       }
       this.lastClosure = lastMatrix
-        ? { ids: nodeList.map(nd => nd.id), c: Float64Array.from(c), M: lastMatrix, dP: Float64Array.from(dP) }
+        ? { ids: nodeList.slice(0, n).map(nd => nd.id), c: c.slice(0, n), M: lastMatrix, dP: Float64Array.from(dP) }
         : null;
     }
 

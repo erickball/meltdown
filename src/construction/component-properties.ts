@@ -280,6 +280,8 @@ export function readComponentOption(optionName: string, component: Record<string
       case 'radiantThickness': if (rs) return rs.thickness * 1000; break;
       case 'radiantBore': if (rs) return (rs.hydraulicDiameter ?? rs.diameter) * 1000; break;
     }
+    // Absent is off, whatever a new pressurizer starts with
+    if (optionName === 'twoRegions') return component.twoRegions ?? false;
     // Pressurizer heaters: stored as capacity in W (what the simulation uses)
     if (optionName === 'heaterPower' && component.heaterCapacity !== undefined) {
       return component.heaterCapacity / 1e6; // W to MW

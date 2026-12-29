@@ -182,6 +182,8 @@ export function updatePhaseTraffic(state: SimulationState, rates: NodeRates | un
     if (node.fluid.phase !== 'two-phase') { node.phaseTraffic = undefined; node.separation = undefined; continue; }
     // (A once-through boiler's tube has sections of its own)
     if (node.otsg) { node.phaseTraffic = undefined; continue; }
+    // (What crosses the level of two regions is part of their state)
+    if (node.layers) { node.phaseTraffic = undefined; node.separation = profileSeparation(nodeVoidProfile(node)); continue; }
     const n = now.get(id) ?? { ends: [], through: 0, steam: 0 };
     const r = rates?.get(id);
     // One temperature for the node means the heat its steam takes up over the

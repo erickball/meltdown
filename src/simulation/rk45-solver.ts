@@ -28,6 +28,8 @@ import { MODEL_MIN_TEMPERATURE, modelMinPressure, minimumSpecificEnergy, distanc
 import { nodeWaterSpecificEnergy } from './operators/connection-hydraulics';
 import { exchangeLegs } from './operators/exchange-flow';
 import { updatePhaseTraffic } from './operators/phase-traffic';
+import { addStuff, type Stuff } from './two-region';
+import { shareWithUpper } from './operators/vessel-layers';
 
 /**
  * Internal energy (J) of a node's non-condensible gas at the coldest
@@ -60,6 +62,14 @@ export interface FlowNodeRates {
   /** Heat the water takes from hot debris lying on the floor, W. Part of
    *  dEnergy: it says where that steam is made (phase-traffic.ts). */
   dFloorHeat?: number;
+  /** What of it goes to the upper of two regions (VesselLayers): part of
+   *  dMass, dEnergy and dNcg, not on top of them. */
+  dUpper?: Stuff;
+}
+
+/** What the rates say goes to the upper region, to add to. */
+export function upperRates(rates: FlowNodeRates): Stuff {
+  return rates.dUpper ??= { m: 0, U: 0 };
 }
 
 export interface FlowConnectionRates {
@@ -132,6 +142,10 @@ export interface RateOperator {
    * application instead of being integrated by RK45.
    */
   providesFlowMomentum?: boolean;
+
+  /** Marks an operator that says itself what goes to the upper of a vessel's
+   *  two regions; any other's is shared out by shareWithUpper. */
+  knowsRegions?: boolean;
 
   /** Marks the operator that carries fluid from node to node. The pressure
    *  solve prices that transport itself, and wants every other source of a
@@ -307,6 +321,7 @@ export function addRates(a: StateRates, b: StateRates): StateRates {
     if (aRates.dFloorHeat !== undefined || bRates.dFloorHeat !== undefined) {
       combined.dFloorHeat = (aRates.dFloorHeat ?? 0) + (bRates.dFloorHeat ?? 0);
     }
+    for (const r of [aRates.dUpper, bRates.dUpper]) if (r) addStuff(upperRates(combined), r, 1);
     result.flowNodes.set(id, combined);
   }
 
@@ -459,6 +474,7 @@ export function accumulateRates(target: StateRates, source: StateRates, factor =
     if (r.dGasSteam !== undefined) t.dGasSteam = (t.dGasSteam ?? 0) + r.dGasSteam * factor;
     if (r.dGasHeat !== undefined) t.dGasHeat = (t.dGasHeat ?? 0) + r.dGasHeat * factor;
     if (r.dFloorHeat !== undefined) t.dFloorHeat = (t.dFloorHeat ?? 0) + r.dFloorHeat * factor;
+    if (r.dUpper) addStuff(upperRates(t), r.dUpper, factor);
     if (r.dNcg) {
       if (!t.dNcg) t.dNcg = emptyGasComposition();
       for (const species of ALL_GAS_SPECIES) {
@@ -569,6 +585,7 @@ export function scaleRates(rates: StateRates, factor: number): StateRates {
     if (r.dGasSteam !== undefined) scaled.dGasSteam = r.dGasSteam * factor;
     if (r.dGasHeat !== undefined) scaled.dGasHeat = r.dGasHeat * factor;
     if (r.dFloorHeat !== undefined) scaled.dFloorHeat = r.dFloorHeat * factor;
+    if (r.dUpper) addStuff(upperRates(scaled), r.dUpper, factor);
     result.flowNodes.set(id, scaled);
   }
 
@@ -687,6 +704,10 @@ export function applyRatesToState(state: SimulationState, rates: StateRates, dt:
         node.fluid.mass = 0;
       }
       node.fluid.internalEnergy += nodeRates.dEnergy * dt;
+      if (nodeRates.dUpper) {
+        if (!node.layers) throw new Error(`[RK45] '${id}' has rates for an upper region and no regions`);
+        addStuff(node.layers.upper, nodeRates.dUpper, dt);
+      }
 
       // OTSG partition: the subcooled section's mass AND energy live inside
       // the node's ordinary conserved totals, so moving them can never
@@ -945,7 +966,7 @@ let lastStageRefusalLog = 0;
 // integration noise on any node this simulation models, while anything
 // beyond it in an ACCEPTED candidate is genuine overdraw (rejected loudly
 // in checkStateSanity).
-const WATER_MASS_ROUNDOFF = 1e-6; // kg
+export const WATER_MASS_ROUNDOFF = 1e-6; // kg
 
 /**
  * How much smaller the step gets when a rupture threshold crossing is on
@@ -992,6 +1013,17 @@ export function computeRatesNorm(rates: StateRates, state: SimulationState): num
         const relEnergyRate = r.dEnergy / Math.abs(node.fluid.internalEnergy);
         sumSq += relEnergyRate * relEnergyRate;
         count++;
+      }
+      // What stands over the level sets the pressure for its own share of the
+      // vessel, so an error in it is measured against itself, and counts for
+      // that share.
+      const over = node.layers?.at.upper;
+      if (r.dUpper && over && over.V > 0) {
+        const share = over.V / node.volume;
+        const holds = over.m + (over.gas ? ncgTotalMass(over.gas) : 0);
+        sumSq += (share * r.dUpper.m / holds) ** 2;
+        count++;
+        if (over.U !== 0) { sumSq += (share * r.dUpper.U / over.U) ** 2; count++; }
       }
       // OTSG partition: the economizer's mass is integrated state like any
       // other, and until it was in here the step size was chosen without ever
@@ -2229,7 +2261,7 @@ export class RK45Solver {
     let stamped = 0;
     for (const [id, out] of outLines(state)) {
       const node = state.flowNodes.get(id);
-      if (!node || node.isBoundary || node.otsg || !(turnover(node, out, dt) > 1)) continue;
+      if (!node || node.isBoundary || node.otsg || node.layers || !(turnover(node, out, dt) > 1)) continue;
       node.outflowState = averageState(node, dt, k0.flowNodes.get(id)!, out);
       stamped++;
     }
@@ -2488,6 +2520,7 @@ export class RK45Solver {
         const t0 = performance.now();
         const held = stepDt === undefined ? this.heldRates.get(op) : undefined;
         const opRates = held ?? op.computeRates(constrainedState);
+        if (!held && !op.knowsRegions) shareWithUpper(constrainedState, opRates);
         if (stepDt !== undefined && op.fastestRate !== undefined
           && stepDt * op.fastestRate < HOLD_MAX_CHANGE) {
           this.heldRates.set(op, opRates);
@@ -3042,12 +3075,13 @@ export class RK45Solver {
     // What no flow carried, apart: the same weighting over the stages
     const record = new Map<string, NodeRateRecord>();
     for (const [id, r] of this.candidateFlowRates) {
-      let source = 0;
+      let source = 0, upperSource = 0;
       for (let i = 0; i < 7; i++) {
         if (B5[i] === 0) continue;
         source += B5[i] * ((k[i].flowNodes.get(id)?.dEnergy ?? 0) - (transports[i].flowNodes.get(id)?.dEnergy ?? 0));
+        upperSource += B5[i] * ((k[i].flowNodes.get(id)?.dUpper?.U ?? 0) - (transports[i].flowNodes.get(id)?.dUpper?.U ?? 0));
       }
-      record.set(id, { ...r, source });
+      record.set(id, r.dUpper ? { ...r, source, upperSource } : { ...r, source });
     }
     this.candidateFlowRates = record;
 
