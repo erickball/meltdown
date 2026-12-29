@@ -2328,13 +2328,19 @@ export class PressureSolver {
           // nothing to do with its stiffness.
           const dP_eos = calculateState(mEnd, UEnd, node.volume).pressure
             - calculateState(node.fluid.mass, node.fluid.internalEnergy, node.volume).pressure;
-          // A compliance is a mass/pressure ratio: it exists only where the
-          // predicted pressure moves WITH the predicted mass. When the two
-          // disagree in sign the step's pressure motion is energy-driven and
-          // no diagonal entry can represent it (a negative c would also break
-          // the assembly) - leave that to the energy leg of the closure.
-          if (dmNet * dP_eos > 0) {
-            cSecant = dmNet / (dP_eos * dt);
+          // The row says δP = dm/(c·dt) + β·(energy beyond h per kg), so what
+          // c has to answer for is the part the energy leg does not. Charged
+          // with all of it, a separator taking in 2 kg while its steam mix
+          // warmed was priced ten times too stiff, on some steps and not on
+          // others, and its flows went up and down with it.
+          //
+          // A compliance is a mass/pressure ratio: it exists only where that
+          // part moves WITH the predicted mass. Where the two disagree in
+          // sign no diagonal entry can represent it (a negative c would also
+          // break the assembly).
+          const dP_mass = dP_eos - (useEnergy ? beta[i] * (dUdt[i] * dt - hNode[i] * dmNet) : 0);
+          if (dmNet * dP_mass > 0) {
+            cSecant = dmNet / (dP_mass * dt);
             branch = 'eos';
           }
         }
@@ -2363,9 +2369,6 @@ export class PressureSolver {
       const mEdge = node.volume / v_f - node.fluid.mass;
 
       const K_liq = numericalBulkModulus(node.fluid.temperature - 273.15, this.config.K_max);
-      const stiffest = (cand: number, label: string): void => {
-        if (cSecant === null || cand < cSecant) { cSecant = cand; branch = label; }
-      };
       if (mEdge <= 0) {
         // Already liquid: the true stiffness is the full liquid bulk modulus
         // (the dome-edge blend may have softened c_i by orders of magnitude).
@@ -2385,8 +2388,14 @@ export class PressureSolver {
         // stiffness is a property of the state, not of the flow direction:
         // inflow compresses at K_liq and outflow decompresses at K_liq (until
         // it reaches P_sat, which the step controller still resolves).
-        stiffest(node.fluid.mass / (K_liq * dt), 'already-liquid');
-        if (useEnergy && branch === 'already-liquid' && cSecant! < 0.5 * c[i]) beta[i] = this.liquidEnergySlope(node, K_liq);
+        //
+        // Its answers to mass and to heat go together, so the table secant
+        // above is not a candidate here: that is a stiffness for a row which
+        // keeps the soft heat slope. In a steam drum full of water it left
+        // 33 MJ unpriced, 0.9 bar, every other step.
+        cSecant = node.fluid.mass / (K_liq * dt);
+        branch = 'already-liquid';
+        if (useEnergy && cSecant < 0.5 * c[i]) beta[i] = this.liquidEnergySlope(node, K_liq);
       } else if (dm > mEdge && !cushionPriced) {
         // Crossing into liquid this step: the true response is ~zero until
         // the edge, then liquid compression beyond it - the row's stiffness
