@@ -125,6 +125,7 @@ const TESTS: TestDef[] = [
   { file: 'scripts/check-sparse-spd.ts', fast: true },
   { file: 'scripts/check-cladding-energy.ts', fast: true },
   { file: 'scripts/test-starved-oxidant.ts', fast: true },
+  { file: 'scripts/test-two-region.ts', fast: true },
   { file: 'scripts/check-core-barrel.ts', fast: true },
   { file: 'scripts/check-vessel-steel-mass.ts', fast: true },
   { file: 'scripts/check-radiant-overlap.ts', fast: true },
