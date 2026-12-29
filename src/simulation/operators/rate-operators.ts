@@ -65,7 +65,6 @@ import {
   findCheckValveForConnection,
   computeConnectionHydraulics,
   computeChokeLimit,
-  connectionRestriction,
   drawAtEnd,
   DrawComposition,
   nodeVaporDensity,
@@ -3500,54 +3499,18 @@ export class FlowMomentumRateOperator implements RateOperator {
       let dMassFlowRate = h.rho_flow * h.A * dv_dt;
 
       // === Choked flow limiting ===
-      // For compressible flow (vapor/mixture), limit flow to sonic velocity.
+      // No line passes more than its critical flow.
       let isChoked = false;
-      let machNumber = 0;
-
-      const choke = computeChokeLimit(
-        conn, h.upstreamNode, h.downstreamNode, h.flowPhase, h.rho_flow, h.throatArea);
-      if (choke) {
-        const m_dot_choked = choke.m_dot_choked;
-        const currentFlowSign = currentFlow >= 0 ? 1 : -1;
-
-        // Throat Mach as the fraction of critical flow - exactly 1 at the
-        // sonic limit (see the note in pressure-solver.ts)
-        machNumber = m_dot_choked > 0 ? Math.abs(currentFlow) / m_dot_choked : 0;
-
-        if (choke.chokedByRatio) {
-          // Limit current flow to choked value
-          const targetFlow = currentFlowSign * m_dot_choked;
-
-          if (Math.abs(currentFlow) >= m_dot_choked) {
-            // At or above choked - bring flow back to choked value
-            isChoked = true;
-            const tau = 0.05; // Fast response (50ms)
-            dMassFlowRate = (targetFlow - currentFlow) / tau;
-          } else if (dMassFlowRate * currentFlowSign > 0) {
-            // Accelerating toward choked - limit acceleration to not exceed choked
-            const dt_estimate = 0.01; // 10ms estimate
-            const futureFlow = currentFlow + dMassFlowRate * dt_estimate;
-            if (Math.abs(futureFlow) > m_dot_choked) {
-              // Would exceed choked - limit to reach choked exactly
-              isChoked = true;
-              dMassFlowRate = (targetFlow - currentFlow) / dt_estimate;
-            }
-          }
-        } else {
-          // Even if not choked by pressure ratio, don't let flow exceed sonic
-          if (Math.abs(currentFlow) > m_dot_choked * 0.95) {
-            // Approaching sonic - apply soft limiting
-            const targetFlow = currentFlowSign * m_dot_choked * 0.95;
-            const tau = 0.1;
-            const limitingRate = (targetFlow - currentFlow) / tau;
-
-            // Only apply if it would reduce magnitude of acceleration
-            if (dMassFlowRate * currentFlowSign > limitingRate * currentFlowSign) {
-              isChoked = true;
-              dMassFlowRate = limitingRate;
-            }
-          }
-        }
+      const { m_dot_choked } = computeChokeLimit(conn, h);
+      // Throat Mach as the fraction of critical flow - exactly 1 at the
+      // sonic limit (see the note in pressure-solver.ts)
+      const machNumber = m_dot_choked > 0 ? Math.abs(currentFlow) / m_dot_choked : 0;
+      const sign = currentFlow >= 0 ? 1 : -1;
+      const tau = Math.abs(currentFlow) >= m_dot_choked ? 0.05 : 0.01;
+      const mostRate = (sign * m_dot_choked - currentFlow) / tau;
+      if (dMassFlowRate * sign > mostRate * sign) {
+        isChoked = true;
+        dMassFlowRate = mostRate;
       }
 
       // Store choked flow status on connection for display
@@ -3627,43 +3590,11 @@ export class ChokedFlowDisplayOperator implements ConstraintOperator {
 
       // No verdict recorded (explicit momentum path - it runs on RK stage
       // clones that are discarded), so re-derive from the accepted state.
-      const currentFlow = conn.massFlowRate;
-      const upstreamNode = currentFlow >= 0 ? fromNode : toNode;
-      const downstreamNode = currentFlow >= 0 ? toNode : fromNode;
-
-      // Phase and density come from the SAME helpers the momentum operators
-      // use. This operator used to carry its own copies, which drifted: it
-      // could report a vapor line choked while the momentum equation was
-      // pushing liquid down it.
-      const comp = drawAtEnd(upstreamNode, conn, currentFlow >= 0, currentFlow);
-      const flowPhase = comp.phase;
-      if (flowPhase === 'liquid') {
-        conn.isChoked = false;
-        conn.machNumber = 0;
-        continue;
-      }
-      const rho_flow = comp.rho;
-
-      const { throatArea } = connectionRestriction(state, conn, toNode);
-      const choke = computeChokeLimit(
-        conn, upstreamNode, downstreamNode, flowPhase, rho_flow, throatArea);
-      if (!choke) {
-        conn.isChoked = false;
-        conn.machNumber = 0;
-        continue;
-      }
-
-      // Throat Mach as the fraction of critical flow (see pressure-solver.ts)
+      const choke = computeChokeLimit(conn, computeConnectionHydraulics(state, conn, fromNode, toNode));
       conn.machNumber = choke.m_dot_choked > 0
-        ? Math.abs(currentFlow) / choke.m_dot_choked
+        ? Math.abs(conn.massFlowRate) / choke.m_dot_choked
         : 0;
-
-      // Choked means the sonic mass-flux bound is what the flow is up against.
-      // A subcritical pressure ratio is necessary but NOT sufficient: judged on
-      // the ratio alone, every turbine inlet reads choked forever (its
-      // downstream node floats at condenser pressure) while passing Mach 0.05.
-      const bound = choke.chokedByRatio ? choke.m_dot_choked : 0.95 * choke.m_dot_choked;
-      conn.isChoked = Math.abs(currentFlow) >= bound;
+      conn.isChoked = conn.machNumber >= 1;
     }
 
     return state;

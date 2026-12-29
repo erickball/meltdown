@@ -253,8 +253,6 @@ and none of their scenario numbers moved enough to disturb an assertion.
   both), but for dense steam they do not: real 155 bar steam is ~100 kg/m3
   where the ideal-gas form says 54. Unifying them means changing the momentum
   and choking density everywhere, which is its own change.
-* Choking (`computeChokeLimit`) still compares the two nodes' BARE pressures,
-  not the pressures at the two ends of the connection.
 * Each column is priced with one density over its height rather than
   integrated against the barometric variation of that gas's own density. Over
   any plant height that is a part-per-thousand effect, and it is second-order

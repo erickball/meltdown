@@ -34,8 +34,7 @@ for (const id of conns) {
   const from = s.flowNodes.get(c.fromNodeId)!, to = s.flowNodes.get(c.toNodeId)!;
   const h = computeConnectionHydraulics(s, c, from, to);
   const r = connectionRestriction(s, c, to);
-  const up = c.massFlowRate >= 0 ? from : to, dn = c.massFlowRate >= 0 ? to : from;
-  const ch = computeChokeLimit(c, up, dn, h.flowPhase, h.rho_flow, r.throatArea);
+  const ch = computeChokeLimit(c, h);
   for (const [vid, v] of s.components.valves) {
     if (v.connectedFlowPath === id) out(`   valve ${vid}: position=${v.position.toFixed(3)}`);
   }
@@ -45,8 +44,5 @@ for (const id of conns) {
     ` dPdm=${h.resistanceSlope.toPrecision(4)} open=${r.openFraction.toFixed(3)} throat=${r.throatArea.toExponential(2)}`);
   out(`   phase=${h.flowPhase} rho=${h.rho_flow.toPrecision(4)} v=${h.v.toFixed(1)} m/s  dP_drive=${(h.dP_driving / 1e5).toFixed(2)} bar` +
     `  dP_fric=${(h.dP_friction / 1e5).toFixed(2)} bar  dP_grav=${(h.dP_gravity / 1e5).toFixed(3)} bar`);
-  if (ch) {
-    out(`   choke: c=${ch.soundSpeed.toFixed(0)} m/s  W*=${ch.m_dot_choked.toFixed(2)} kg/s  crit=${ch.critRatio.toFixed(3)} ratio=${ch.actualRatio.toFixed(3)}` +
-      `${ch.chokedByRatio ? ' CHOKED-by-ratio' : ''}`);
-  }
+  out(`   choke: W*=${ch.m_dot_choked.toFixed(2)} kg/s  crit=${ch.critRatio.toFixed(3)} ratio=${ch.actualRatio.toFixed(3)}`);
 }

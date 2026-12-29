@@ -1208,175 +1208,24 @@ export function mixtureGamma(comp: GasComposition, T: number): number {
   return (cv + R_GAS) / cv;
 }
 
-/**
- * Calculate sound speed in an NCG mixture (no steam).
- * c = sqrt(gamma * R * T / M)
- *
- * For ideal gas mixtures, sound speed depends on:
- * - gamma (Cp/Cv) of the mixture
- * - Temperature
- * - Average molecular weight of the mixture
- *
- * @param comp - Gas composition (moles)
- * @param T_K - Temperature in Kelvin
- * @returns Sound speed in m/s
- */
-export function ncgSoundSpeed(comp: GasComposition, T_K: number): number {
-  const total = totalMoles(comp);
-  // No gas, no sound. Answering 340 m/s (air at room temperature) here was a
-  // silent invitation to compute a choked discharge out of a node that has
-  // nothing in it. The one caller (sonicVelocity in connection-hydraulics)
-  // tests ncgMoles > 0 first, so this is unreachable from the simulation.
-  if (!(total > 0)) {
-    throw new Error(
-      `[GasProperties] ncgSoundSpeed: asked for the sound speed of ${total} mol of ` +
-      `gas at T=${T_K} K (composition ${compositionSummary(comp)}). An empty gas ` +
-      `has no sound speed - the caller must check for moles first.`);
-  }
-
-  const gamma = mixtureGamma(comp, T_K);
-  const M_avg = averageMolecularWeight(comp);  // kg/mol
-
-  // c = sqrt(gamma * R * T / M)
-  return Math.sqrt(gamma * R_GAS * T_K / M_avg);
+/** Cp/Cv of steam: ~1.33 at 100 C and below, ~1.13 near the critical point. */
+export function steamGamma(T_K: number): number {
+  return 1.33 - 0.20 * Math.min(1, Math.max(0, (T_K - 373) / (647 - 373)));
 }
 
-/**
- * Calculate sound speed in a steam + NCG mixture.
- *
- * For a mixture of steam and NCG, we treat them as an ideal gas mixture
- * and calculate the effective gamma and molecular weight.
- *
- * @param ncg - NCG composition (moles)
- * @param steamMoles - Moles of steam in the mixture
- * @param T_K - Temperature in Kelvin
- * @returns Sound speed in m/s
- */
-export function steamNcgSoundSpeed(ncg: GasComposition, steamMoles: number, T_K: number): number {
+/** Cp/Cv of a gas and the steam in it. */
+export function steamNcgGamma(ncg: GasComposition, steamMoles: number, T_K: number): number {
   const ncgMoles = totalMoles(ncg);
-  const totalMol = ncgMoles + steamMoles;
-
-  // Same as ncgSoundSpeed: an empty vapour space has no sound speed, and the
-  // 400 m/s "steam-like" answer this used to give was fiction. Unreachable
-  // from sonicVelocity, which requires ncgMoles > 0 before it calls here.
-  if (!(totalMol > 0)) {
+  if (!(ncgMoles + steamMoles > 0)) {
     throw new Error(
-      `[GasProperties] steamNcgSoundSpeed: asked for the sound speed of ` +
-      `${ncgMoles} mol of NCG plus ${steamMoles} mol of steam at T=${T_K} K ` +
-      `(NCG ${compositionSummary(ncg)}). An empty vapour space has no sound ` +
-      `speed - the caller must check for moles first.`);
+      `[GasProperties] steamNcgGamma: ${ncgMoles} mol of NCG plus ${steamMoles} mol of steam at T=${T_K} K ` +
+      `(NCG ${compositionSummary(ncg)}). An empty vapour space has no gamma.`);
   }
-
-  // Steam properties (approximate)
-  const M_steam = 0.018015;  // kg/mol
-  // Steam gamma varies with temperature, ~1.33 at low T, ~1.13 near critical
-  const T_ratio = Math.min(1, Math.max(0, (T_K - 373) / (647 - 373)));
-  const gamma_steam = 1.33 - 0.20 * T_ratio;
-  // Steam Cp ≈ 37 J/(mol·K) at low pressure
-  const cp_steam = 37;
-  const cv_steam = cp_steam / gamma_steam;
-
-  // Calculate mixture properties
-  const steamFrac = steamMoles / totalMol;
-  const ncgFrac = ncgMoles / totalMol;
-
-  // Mole-weighted average molecular weight and heat capacities.
-  //
-  // The no-NCG branch is NOT a fallback assumption: ncgFrac is exactly zero
-  // there, so whatever stands in gets multiplied by zero and the mixture
-  // reduces to pure steam. Zero is therefore the mathematically correct
-  // placeholder and is what is used. The previous 0.029 kg/mol / 29 / 21
-  // (air and nitrogen) were equally inert, but they read like assertions
-  // about a gas that is not present, which is worse than useless in a
-  // debugger: someone chasing a sound speed sees nitrogen in the arithmetic
-  // for a pure-steam node.
-  const M_ncg = ncgMoles > 0 ? averageMolecularWeight(ncg) : 0;
-  const M_mix = steamFrac * M_steam + ncgFrac * M_ncg;
-
+  const cp_steam = 37;                       // J/(mol-K)
+  const cv_steam = cp_steam / steamGamma(T_K);
   const cp_ncg = ncgMoles > 0 ? mixtureCp(ncg, T_K) : 0;
   const cv_ncg = ncgMoles > 0 ? mixtureCv(ncg, T_K) : 0;
-
-  const cp_mix = steamFrac * cp_steam + ncgFrac * cp_ncg;
-  const cv_mix = steamFrac * cv_steam + ncgFrac * cv_ncg;
-  const gamma_mix = cp_mix / cv_mix;
-
-  // c = sqrt(gamma * R * T / M)
-  return Math.sqrt(gamma_mix * R_GAS * T_K / M_mix);
-}
-
-/**
- * Isentropic critical (choked) mass flux, as a fraction of rho_0 * c_0.
- *
- * A sonic throat does NOT pass rho_0 * c_0. The gas accelerating to Mach 1 has
- * already expanded and cooled, so the throat carries
- *   rho_throat / rho_0 = (2/(gamma+1))^(1/(gamma-1))
- *   c_throat   / c_0   = sqrt(2/(gamma+1))
- * and therefore
- *   G_crit / (rho_0 * c_0) = (2/(gamma+1))^((gamma+1)/(2*(gamma-1))).
- *
- * That is 0.5625 for helium, 0.578 for diatomic gases, ~0.60 for steam - so
- * treating stagnation density times stagnation sound speed AS the sonic bound
- * overstates every choked discharge by ~1.7x. Equivalent form, handy when a
- * critical pressure ratio r is already in hand:
- *   G_crit / (rho_0 c_0) = r * sqrt((gamma+1)/2).
- */
-export function criticalFluxFactorForGamma(gamma: number): number {
-  return Math.pow(2 / (gamma + 1), (gamma + 1) / (2 * (gamma - 1)));
-}
-
-/** Critical mass flux factor for a pure NCG mixture. */
-export function ncgCriticalFluxFactor(comp: GasComposition, T_K: number): number {
-  // An empty node cannot choke. Assuming air's gamma = 1.4 here gave a
-  // perfectly plausible 0.578 for a gas that does not exist; the caller
-  // (criticalFluxFactor in connection-hydraulics) requires moles first, so
-  // this is a guard rail.
-  if (!(totalMoles(comp) > 0)) {
-    throw new Error(
-      `[GasProperties] ncgCriticalFluxFactor: ${totalMoles(comp)} mol at T=${T_K} K ` +
-      `(composition ${compositionSummary(comp)}). An empty gas has no choked ` +
-      `mass flux - the caller must check for moles first rather than be handed ` +
-      `air's gamma.`);
-  }
-  return criticalFluxFactorForGamma(mixtureGamma(comp, T_K));
-}
-
-/**
- * Critical mass flux factor for a steam + NCG mixture. Uses the same
- * mole-weighted mixture gamma as steamNcgSoundSpeed, so the flux factor and
- * the sound speed always describe the same gas.
- */
-export function steamNcgCriticalFluxFactor(
-  ncg: GasComposition, steamMoles: number, T_K: number
-): number {
-  const ncgMoles = totalMoles(ncg);
-  const totalMol = ncgMoles + steamMoles;
-  // As ncgCriticalFluxFactor: nothing to choke, and steam's gamma = 1.33 was
-  // an answer about a vapour space with no vapour in it.
-  if (!(totalMol > 0)) {
-    throw new Error(
-      `[GasProperties] steamNcgCriticalFluxFactor: ${ncgMoles} mol of NCG plus ` +
-      `${steamMoles} mol of steam at T=${T_K} K (NCG ${compositionSummary(ncg)}). ` +
-      `An empty vapour space has no choked mass flux - the caller must check ` +
-      `for moles first.`);
-  }
-
-  const T_ratio = Math.min(1, Math.max(0, (T_K - 373) / (647 - 373)));
-  const gamma_steam = 1.33 - 0.20 * T_ratio;
-  const cp_steam = 37;
-  const cv_steam = cp_steam / gamma_steam;
-
-  const steamFrac = steamMoles / totalMol;
-  const ncgFrac = ncgMoles / totalMol;
-  // Zero rather than nitrogen's 29/21 when there is no NCG, for the reason
-  // given in steamNcgSoundSpeed: ncgFrac is exactly zero on that branch, so
-  // the term vanishes either way and zero is the one that does not read as a
-  // claim about a gas that is not there.
-  const cp_ncg = ncgMoles > 0 ? mixtureCp(ncg, T_K) : 0;
-  const cv_ncg = ncgMoles > 0 ? mixtureCv(ncg, T_K) : 0;
-
-  const cp_mix = steamFrac * cp_steam + ncgFrac * cp_ncg;
-  const cv_mix = steamFrac * cv_steam + ncgFrac * cv_ncg;
-  return criticalFluxFactorForGamma(cp_mix / cv_mix);
+  return (steamMoles * cp_steam + ncgMoles * cp_ncg) / (steamMoles * cv_steam + ncgMoles * cv_ncg);
 }
 
 // ============================================================================

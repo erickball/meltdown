@@ -37,10 +37,9 @@ import { SimulationState, FlowNode, FlowConnection } from '../types';
 import {
   totalMoles,
   totalMass as ncgTotalMass,
-  ncgSoundSpeed,
-  steamNcgSoundSpeed,
-  ncgCriticalFluxFactor,
-  steamNcgCriticalFluxFactor,
+  mixtureCp,
+  steamGamma,
+  steamNcgGamma,
   mixtureEnergy,
   steamIdealEnergy,
   mixtureViscosity,
@@ -52,10 +51,12 @@ import {
   type FrictionPassage, type FrictionTangent,
 } from '../pipe-friction';
 import { waterViscosity } from '../steam-transport';
+import { criticalFlow, type CriticalFlow } from '../critical-flow';
+import { stateAtPh } from '../turbine-expansion';
+import { P_CRITICAL, tempOfSubcooledU } from '../otsg';
 import {
-  soundSpeed, criticalPressureRatio, WaterState,
   saturatedLiquidDensity, saturatedVaporDensity, saturationPressure,
-  saturatedLiquidEnergy, saturatedVaporEnergy, liquidViscosity,
+  saturatedLiquidEnergy, saturatedVaporEnergy, saturatedLiquidEnthalpy, liquidViscosity,
 } from '../water-properties';
 import { pumpDischargeFlow, pumpDrives, pumpHeadPressure, pumpHeadSlopeMagnitude } from './pump-curve';
 import { nodeGasVolume, twoPhaseLiquidDensity } from '../mixture-properties';
@@ -1256,139 +1257,45 @@ function otsgProfileDraw(
 }
 
 /**
- * Calculate sound speed for choked flow detection.
- * Accounts for NCG presence using mixture properties.
+ * The critical flux of the stream a line draws from `node`, starting from
+ * pressure P0 at the opening (critical-flow.ts). It is the stream that chokes,
+ * not the node: a hole under water passes water whatever steam stands over
+ * it, and at the head that water has over it, not at the surface pressure.
  */
-export function nodeSoundSpeed(node: FlowNode, flowPhase: 'liquid' | 'vapor' | 'mixture'): number {
-  // Liquid is essentially incompressible - very high sound speed
-  if (flowPhase === 'liquid') {
-    return 1500; // m/s - approximate for water
-  }
-
-  const fluid = node.fluid;
-  const T = fluid.temperature;
-  const P = fluid.pressure;
-  // The gas and the steam share the vapour space, not the node
-  const V = nodeGasVolume(node);
-
-  // Check if NCG is present
-  const ncg = fluid.ncg;
-  const ncgMoles = ncg ? totalMoles(ncg) : 0;
-
-  if (ncgMoles > 0 && V > 0) {
-    // NCG is present - calculate mixture sound speed
-    const P_ncg = ncgMoles * R_GAS * T / V;
-    const P_steam = Math.max(0, P - P_ncg);
-    const steamMoles = P_steam * V / (R_GAS * T);
-
-    if (steamMoles < ncgMoles * 0.02) {
-      // Negligible steam - use pure NCG sound speed
-      return ncgSoundSpeed(ncg!, T);
-    } else {
-      // Steam + NCG mixture
-      return steamNcgSoundSpeed(ncg!, steamMoles, T);
+export function streamCriticalFlow(
+  node: FlowNode, comp: Pick<DrawComposition, 'wLiquid' | 'wMixture' | 'wVapor' | 'rho' | 'hZone'>, P0: number,
+): CriticalFlow {
+  const f = node.fluid, ncg = f.ncg;
+  const tube = node.otsg?.lastEval;
+  if (comp.hZone && tube && tube.P < P_CRITICAL) {
+    // A boiler tube's state varies along it: the state at this opening
+    const h = comp.wLiquid * comp.hZone[0] + comp.wMixture * comp.hZone[1] + comp.wVapor * comp.hZone[2];
+    const only = { P0, P: tube.P, gas: 0, gasMolesPerKg: 0, gasCp: 0 };
+    if (h <= saturatedLiquidEnthalpy(tube.P)) {
+      const T = tempOfSubcooledU(h - tube.P / comp.rho);
+      return criticalFlow({ ...only, T, rho: comp.rho, water: 1, gamma: steamGamma(T) });
     }
+    const at = stateAtPh(tube.P, h);
+    return criticalFlow({
+      ...only, T: at.T, rho: 1 / at.v, water: at.phase === 'vapor' ? 0 : 1 - at.quality, gamma: steamGamma(at.T),
+    });
   }
-
-  // Pure steam - use water properties
-  const quality = fluid.phase === 'two-phase' ? (fluid.quality ?? 0.5) : (flowPhase === 'vapor' ? 1 : 0);
-  const rho = flowPhase === 'vapor'
-    ? nodeVaporDensity(node)
-    : flowPhase === 'mixture'
-      ? fluid.mass / V
-      : nodeLiquidDensity(node);
-
-  const waterState: WaterState = {
-    temperature: T,
-    pressure: P,
-    density: rho,
-    phase: flowPhase === 'mixture' ? 'two-phase' : flowPhase,
-    quality: quality,
-    iceFraction: fluid.iceFraction ?? 0,
-    specificEnergy: fluid.internalEnergy / fluid.mass,
-  };
-
-  return soundSpeed(waterState);
-}
-
-/**
- * Get critical pressure ratio for choked flow detection.
- * Returns the P_downstream/P_upstream ratio below which flow is choked.
- */
-export function nodeCriticalPressureRatio(node: FlowNode, flowPhase: 'liquid' | 'vapor' | 'mixture'): number {
-  if (flowPhase === 'liquid') {
-    return 0; // Liquid doesn't choke
+  let water = comp.wLiquid, gas = 0;
+  if (comp.wMixture > 0) {
+    const w = zoneWaterShare(node, 'mixture');
+    water += comp.wMixture * w * (1 - zoneSteamFraction(node, 'mixture'));
+    gas += comp.wMixture * (1 - w);
   }
-
-  const fluid = node.fluid;
-  const ncg = fluid.ncg;
-  const ncgMoles = ncg ? totalMoles(ncg) : 0;
-
-  // NCG mixtures use air-like critical ratio
-  if (ncgMoles > 0) {
-    return 0.53; // gamma ≈ 1.4 for air
-  }
-
-  // Pure steam - use water properties
-  const quality = fluid.phase === 'two-phase' ? (fluid.quality ?? 0.5) : (flowPhase === 'vapor' ? 1 : 0);
-  const rho = flowPhase === 'vapor'
-    ? nodeVaporDensity(node)
-    : fluid.mass / node.volume;
-
-  const waterState: WaterState = {
-    temperature: fluid.temperature,
-    pressure: fluid.pressure,
-    density: rho,
-    phase: flowPhase === 'mixture' ? 'two-phase' : flowPhase,
-    quality: quality,
-    iceFraction: fluid.iceFraction ?? 0,
-    specificEnergy: fluid.internalEnergy / fluid.mass,
-  };
-
-  return criticalPressureRatio(waterState);
-}
-
-/**
- * Isentropic critical mass flux at this node, as a fraction of rho times c
- * evaluated
- * at STAGNATION conditions - i.e. the correction that turns "upstream density
- * times upstream sound speed" into the flux a sonic throat actually passes
- * (~0.56-0.6). See criticalFluxFactorForGamma.
- */
-export function nodeCriticalFluxFactor(
-  node: FlowNode,
-  flowPhase: 'liquid' | 'vapor' | 'mixture'
-): number {
-  if (flowPhase === 'liquid') return 1; // never used - liquid does not choke
-
-  const fluid = node.fluid;
-  const ncg = fluid.ncg;
-  const ncgMoles = ncg ? totalMoles(ncg) : 0;
-
-  const gasVolume = nodeGasVolume(node);
-  if (ncgMoles > 0 && gasVolume > 0) {
-    const T = fluid.temperature;
-    const P_ncg = (ncgMoles * R_GAS * T) / gasVolume;
-    const P_steam = Math.max(0, fluid.pressure - P_ncg);
-    const steamMoles = (P_steam * gasVolume) / (R_GAS * T);
-    if (steamMoles < ncgMoles * 0.02) return ncgCriticalFluxFactor(ncg!, T);
-    return steamNcgCriticalFluxFactor(ncg!, steamMoles, T);
-  }
-
-  // Pure steam/water: same effective gamma correlation the critical pressure
-  // ratio uses, via the identity G_crit / (rho_0 c_0) = r * sqrt((g+1)/2).
-  // Exact on the single-phase vapor branch, where r comes from that very
-  // gamma. On the TWO-PHASE branch r is an empirical blend on quality rather
-  // than an ideal-gas result, so the identity is only nominal there and can
-  // read a couple percent above 1 for cold, low-quality mixtures - harmless,
-  // because that same branch holds r near 0.95 and choking essentially never
-  // engages. Genuine two-phase critical flow wants HEM/Moody, which this
-  // model does not have.
-  const r = nodeCriticalPressureRatio(node, flowPhase);
-  if (!(r > 0)) return 1;
-  const T_ratio = Math.min(1, Math.max(0, (fluid.temperature - 373) / (647 - 373)));
-  const gamma = 1.33 - 0.20 * T_ratio;
-  return r * Math.sqrt((gamma + 1) / 2);
+  if (comp.wVapor > 0) gas += comp.wVapor * (1 - zoneWaterShare(node, 'vapor'));
+  // Filled solid: what gas there is has no room of its own to expand from
+  if (f.phase === 'liquid') { water = 1; gas = 0; }
+  const T = f.temperature;
+  const gasMolesPerKg = gas > 0 ? totalMoles(ncg!) / ncgTotalMass(ncg!) : 0;
+  return criticalFlow({
+    P0, P: f.pressure, T, rho: comp.rho, water, gas, gasMolesPerKg,
+    gasCp: gas > 0 ? mixtureCp(ncg!, T) : 0,
+    gamma: gas > 0 ? steamNcgGamma(ncg!, Math.max(0, 1 - water - gas) / gas * ncgTotalMass(ncg!) / M_H2O, T) : steamGamma(T),
+  });
 }
 
 // ============================================================================
@@ -1604,63 +1511,49 @@ function turbineAdmission(machine: FlowNode | undefined): number | undefined {
 }
 
 export interface ChokeLimit {
-  soundSpeed: number;     // m/s at upstream conditions
-  m_dot_choked: number;   // kg/s sonic bound incl. discharge coefficient
-  critRatio: number;      // critical P_down/P_up ratio (0 = never chokes)
-  actualRatio: number;    // current P_down/P_up
-  chokedByRatio: boolean; // pressure ratio is below critical
+  /** The most the throat passes, kg/s, discharge coefficient included. */
+  m_dot_choked: number;
+  /** Pressure at the throat when it does, over the pressure upstream of it. */
+  critRatio: number;
+  /** Pressure at the far end of the line over the pressure upstream. */
+  actualRatio: number;
   /** d ln(m_dot_choked) / d ln(P_up): how the bound follows the upstream
    *  pressure as the node expands or is compressed. */
   pressureExponent: number;
 }
 
 /**
- * Compute the choking limit for a connection, or null when the flowing phase
- * is liquid (which does not choke).
+ * The most a line can pass, whatever draws on it: the critical flux of its
+ * stream (streamCriticalFlow) through its throat.
  *
- * `throatArea` is the restricted area from connectionRestriction, not the bare
- * bore - a throttled valve chokes at its own throat.
+ * It holds for water too, which chokes when it flashes, and it holds whatever
+ * the pressure beyond: above the critical pressure ratio the flow is less
+ * than this by itself.
+ *
+ * The throat is at the END of the line, where a pipe of one bore chokes, so
+ * the stream comes to it with the line's gravity and pump heads on top of what
+ * it left with. Water running down a pump's suction line gains pressure on the
+ * way; judged at the top, 1.6 m of fall short, a condensate pump's line choked
+ * with a tenth of a bar to spare.
+ *
+ * `h.throatArea` is the restricted area from connectionRestriction, not the
+ * bare bore - a throttled valve chokes at its own throat.
  */
-export function computeChokeLimit(
-  conn: FlowConnection,
-  upstreamNode: FlowNode,
-  downstreamNode: FlowNode,
-  flowPhase: 'liquid' | 'vapor' | 'mixture',
-  rho_flow: number,
-  throatArea: number
-): ChokeLimit | null {
-  if (flowPhase === 'liquid') return null;
-
-  const c = nodeSoundSpeed(upstreamNode, flowPhase);
-  // Critical mass flux at the THROAT, not at stagnation. The gas reaching
-  // Mach 1 has already expanded and cooled, so it carries only ~0.56-0.60 of
-  // rho_0*c_0; using rho_0*c_0 as the sonic bound overstates every choked
-  // discharge by ~1.7x (measured 1.52x on the analytic helium blowdown, where
-  // the exact factor is 0.5625). See scripts/test-blowdown.ts.
-  const fluxFactor = nodeCriticalFluxFactor(upstreamNode, flowPhase);
-  const m_dot_sonic = fluxFactor * rho_flow * throatArea * c;
-
-  // Geometric discharge coefficient (vena contracta), now genuinely just
-  // geometry: the compressibility that these numbers used to stand in for is
-  // carried by fluxFactor above.
+export function computeChokeLimit(conn: FlowConnection, h: ConnectionHydraulics): ChokeLimit {
+  const { upstreamNode: up, drawComp: comp } = h;
+  const forward = up.id === conn.fromNodeId;
+  const P0 = pressureAtEnd(up, conn, forward) + (forward ? h.dP_gravity + h.dP_pump : -h.dP_gravity);
+  const critical = streamCriticalFlow(up, comp, P0);
+  // Geometric discharge coefficient (vena contracta)
   const dischargeCoeff = conn.breakDischargeCoeff ?? (conn.isBreakConnection ? 0.62 : NOZZLE_DISCHARGE_COEFF);
-  const m_dot_choked = dischargeCoeff * m_dot_sonic;
-
-  const critRatio = nodeCriticalPressureRatio(upstreamNode, flowPhase);
-  const P_up = upstreamNode.fluid.pressure;
-  const P_down = downstreamNode.fluid.pressure;
-  const actualRatio = P_down / P_up;
-
   return {
-    soundSpeed: c,
-    m_dot_choked,
-    critRatio,
-    actualRatio,
-    chokedByRatio: critRatio > 0 && actualRatio < critRatio,
-    // The bound goes as rho*c. Along an isentrope dln(rho)/dlnP = P/(rho c^2),
-    // which is what a sound speed is, and c goes as sqrt(P/rho): together half
-    // of 1 + P/(rho c^2), or (g+1)/2g for an ideal gas (0.8 for helium).
-    pressureExponent: 0.5 * (1 + P_up / (rho_flow * c * c)),
+    m_dot_choked: dischargeCoeff * critical.G * h.throatArea,
+    critRatio: critical.P / P0,
+    actualRatio: pressureAtEnd(h.downstreamNode, conn, !forward) / P0,
+    // G = rho_t sqrt(2 (h0 - h_t)). Compress the node along its isentrope and
+    // the throat stays as it was, at the peak of G, while h0 rises by v dP.
+    // ((g+1)/2g for an ideal gas: 0.8 for helium.)
+    pressureExponent: up.fluid.pressure * critical.v0 / (2 * critical.drop),
   };
 }
 

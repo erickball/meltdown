@@ -2649,65 +2649,6 @@ export function soundSpeed(state: WaterState): number {
   return Math.sqrt(Math.max(c_m_sq, 400));  // Minimum 20 m/s to prevent numerical issues
 }
 
-/**
- * Calculate critical (sonic) mass flux for choked flow.
- *
- * For single-phase compressible flow through a restriction, the maximum
- * mass flux occurs when the flow becomes sonic (Ma = 1).
- *
- * G_crit = rho * c where c is sound speed
- *
- * For two-phase flow, this is a simplified model. More accurate models
- * like HEM (Homogeneous Equilibrium Model) or Moody's correlation exist
- * but require more complex calculations.
- *
- * @param state - Water state at the upstream (stagnation) conditions
- * @returns Critical mass flux in kg/(m²·s)
- */
-export function criticalMassFlux(state: WaterState): number {
-  const c = soundSpeed(state);
-  return state.density * c;
-}
-
-/**
- * Calculate the critical pressure ratio for choked flow.
- *
- * For ideal gas: P_crit / P_0 = (2/(gamma+1))^(gamma/(gamma-1))
- * For steam at ~1.3 gamma: this is approximately 0.545
- * For liquid: no critical ratio (incompressible)
- * For two-phase: pressure ratio can be much higher (0.6-0.9)
- *
- * @param state - Water state at upstream conditions
- * @returns Critical pressure ratio (P_downstream / P_upstream for choking)
- */
-export function criticalPressureRatio(state: WaterState): number {
-  if (state.phase === 'liquid') {
-    // Liquid is essentially incompressible - no choking
-    // Return 0 to indicate choking doesn't apply
-    return 0;
-  }
-
-  if (state.phase === 'vapor') {
-    // Steam: use ideal gas critical pressure ratio
-    const T_ratio = Math.min(1, (state.temperature - 373) / (647 - 373));
-    const gamma = 1.33 - 0.20 * T_ratio;
-
-    // P_crit / P_0 = (2/(gamma+1))^(gamma/(gamma-1))
-    const ratio = Math.pow(2 / (gamma + 1), gamma / (gamma - 1));
-    return ratio;  // ~0.54 for steam
-  }
-
-  // Two-phase: critical ratio is higher (harder to choke)
-  // Use empirical correlation based on quality
-  // At low quality (mostly liquid), ratio approaches 1 (no choking)
-  // At high quality (mostly vapor), ratio approaches gas value (~0.55)
-  const x = state.quality;
-  const vapor_ratio = 0.55;
-  const liquid_ratio = 0.95;  // Effectively no choking
-
-  return liquid_ratio + x * (vapor_ratio - liquid_ratio);
-}
-
 // ============================================================================
 // High-Temperature Vapor (Ideal Gas Approximation)
 // ============================================================================

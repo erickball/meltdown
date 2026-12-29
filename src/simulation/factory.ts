@@ -91,7 +91,7 @@ import { runsAgainstPump } from '../construction/connection-orientation';
 import { terrainHeightAt, buildTerrainModel } from './terrain';
 import type { TerrainSpec } from '../terrain-types';
 import { createSurfaceWaterState } from './operators/surface-water';
-import { nodeSoundSpeed, nodeCriticalFluxFactor, NOZZLE_DISCHARGE_COEFF, nodePortElevation } from './operators/connection-hydraulics';
+import { streamCriticalFlow, NOZZLE_DISCHARGE_COEFF, nodePortElevation } from './operators/connection-hydraulics';
 import { ROUGHNESS_DRAWN_TUBING, type FrictionPassage } from './pipe-friction';
 import { collapseInlineValves } from './collapse-valves';
 import { pumpDischargePaths } from './operators/pump-curve';
@@ -4773,9 +4773,9 @@ function fitTurbineStageNozzles(plantState: PlantState, state: SimulationState):
       const nextPort = k + 1 < stages.length ? stages[k + 1].id : 'outlet';
       // Choked area for the design through-flow at the stage's seeded state
       const rho = stageNode.fluid.mass / stageNode.volume;
-      const c = nodeSoundSpeed(stageNode, 'vapor');
-      const flux = nodeCriticalFluxFactor(stageNode, 'vapor');
-      const area = through / (NOZZLE_DISCHARGE_COEFF * flux * rho * c);
+      const { G } = streamCriticalFlow(
+        stageNode, { wLiquid: 0, wMixture: 0, wVapor: 1, rho }, stageNode.fluid.pressure);
+      const area = through / (NOZZLE_DISCHARGE_COEFF * G);
       if (!isFinite(area) || !(area > 0)) {
         throw new Error(`[Factory] Turbine '${id}': stage nozzle after '${stages[k].id}' sized to ${area} m2`);
       }

@@ -1086,11 +1086,12 @@ export class PressureSolver {
       donorIsFrom: boolean; // donor side of the connection (by current flow direction)
       iFrom: number;
       iTo: number;
-      choke: ChokeLimit | null;
+      choke: ChokeLimit;
       capped: boolean;
       cappedFlow: number;
       // Choked: the node it draws from (-1 for a boundary) and what the capped
       // flow gains per Pa of that node's pressure change over the step.
+      choked: boolean;
       capNode: number;
       capSlope: number;
       // Check valve seated this step: flow exactly zero, no conductance.
@@ -1490,13 +1491,12 @@ export class PressureSolver {
         );
       }
 
-      const choke = computeChokeLimit(
-        conn, h.upstreamNode, h.downstreamNode, h.flowPhase, h.rho_flow, h.throatArea);
+      const choke = computeChokeLimit(conn, h);
       const gas = flowGas(conn, h);
       const entry: ImplicitEntry = {
         conn, h, D, m0, mStar, hDonor, G0,
         donorIsFrom: h.upstreamNode === fromNode,
-        iFrom, iTo, choke, capped: false, cappedFlow: 0, capNode: -1, capSlope: 0, seated: false, gas,
+        iFrom, iTo, choke, capped: false, cappedFlow: 0, choked: false, capNode: -1, capSlope: 0, seated: false, gas,
         pricedAt: conn.massFlowRate, dPnf: dP_nf, mPredicted: mStar, forward: b >= 0, header, headCoupling: 0,
       };
       entries.push(entry);
@@ -1930,9 +1930,37 @@ export class PressureSolver {
       const f = nodeList[i].fluid;
       return f.mass + (f.ncg ? ncgTotalMass(f.ncg) : 0);
     };
+    // What a choked line passes with its donor's pressure where the solve has
+    // put it, squared: G is rho sqrt(2 (h0 - h)) at the throat, and h0 rises by
+    // v dP (computeChokeLimit). For water about to boil that is a square root
+    // starting from almost nothing, so a line choked at the start-of-step
+    // pressure can carry fifty times as much with 3 kPa more behind it.
+    const donorIndex = (e: ImplicitEntry): number => e.donorIsFrom ? e.iFrom : e.iTo;
+    const chokedSquare = (e: ImplicitEntry): number => {
+      const i = donorIndex(e), m = e.choke.m_dot_choked;
+      return m * m * (1 + (i < 0 ? 0 : 2 * e.choke.pressureExponent * dP[i] / nodeList[i].fluid.pressure));
+    };
+    /** Take that law's tangent at `w` kg/s: a quadratic in the flow, as below. */
+    const choke = (e: ImplicitEntry, w: number, sign: number): void => {
+      const m = e.choke.m_dot_choked;
+      e.capped = e.choked = true;
+      e.capNode = donorIndex(e);
+      e.cappedFlow = sign * 0.5 * (w + m * m / w);
+      e.capSlope = e.capNode < 0 ? 0
+        : sign * m * m * e.choke.pressureExponent / (w * nodeList[e.capNode].fluid.pressure);
+    };
     const repickResistance = (): boolean => {
       let moved = false;
       for (const e of entries) {
+        if (e.choked) {
+          const w = flowOf(e), sign = Math.sign(e.cappedFlow), size = Math.abs(w);
+          if (size === 0) throw new Error(`[PressureSolver] Choked line '${e.conn.id}' solved to no flow at all`);
+          const short = (chokedSquare(e) - w * sign * size) / (2 * size);
+          if (Math.abs(short) * dt <= TANGENT_TOLERANCE * Math.min(holds(e.iFrom), holds(e.iTo))) continue;
+          choke(e, size, sign);
+          moved = true;
+          continue;
+        }
         if (e.capped || e.seated || e.header) continue;
         const w = flowOf(e);
         const forward = w === 0 ? e.forward : w > 0;
@@ -2024,6 +2052,12 @@ export class PressureSolver {
             }
             : NO_GAS;
           e.hDonor = hDonor;
+          if (!sameWay) {
+            e.choke = computeChokeLimit(conn, {
+              ...e.h, upstreamNode: donor, downstreamNode: e.donorIsFrom ? e.h.upstreamNode : e.h.downstreamNode,
+              drawComp: comp,
+            });
+          }
           e.donorIsFrom = fromSide;
           flipped = true;
         }
@@ -2132,22 +2166,13 @@ export class PressureSolver {
       repickDonors();
     }
 
-    // Post-solve choked-flow capping. The sonic bound uses the same discharge
-    // coefficients and 0.95 near-sonic margin as the explicit operator.
+    // Post-solve choked-flow capping: no line passes more than its critical flow
     let anyChoked = false;
     for (const e of entries) {
-      if (!e.choke) continue;
-      const capMag = e.choke.chokedByRatio
-        ? e.choke.m_dot_choked
-        : 0.95 * e.choke.m_dot_choked;
-      const m1 = flowOf(e);
-      if (Math.abs(m1) > capMag) {
-        e.capped = true;
-        e.cappedFlow = (m1 >= 0 ? 1 : -1) * capMag;
-        e.capNode = e.donorIsFrom ? e.iFrom : e.iTo;
-        if (e.capNode >= 0) {
-          e.capSlope = e.cappedFlow * e.choke.pressureExponent / nodeList[e.capNode].fluid.pressure;
-        }
+      if (e.seated) continue;
+      const m1 = flowOf(e), square = chokedSquare(e);
+      if (m1 * m1 > square) {
+        choke(e, square > 0 ? Math.sqrt(square) : e.choke.m_dot_choked, m1 >= 0 ? 1 : -1);
         anyChoked = true;
       }
     }
@@ -2477,7 +2502,7 @@ export class PressureSolver {
       // sonic, because the gas at the throat has expanded: the correct
       // normalization is the critical flux itself, and ṁ/ṁ_choked is exactly
       // the throat Mach number at the sonic limit.
-      e.conn.machNumber = e.choke && e.choke.m_dot_choked > 0
+      e.conn.machNumber = e.choke.m_dot_choked > 0
         ? Math.abs(m1) / e.choke.m_dot_choked
         : 0;
       e.conn.debug = {
