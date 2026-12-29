@@ -1883,6 +1883,14 @@ export interface ValveState {
     controlMode: 'auto' | 'open' | 'closed';  // PORV manual override ('auto' for safeties)
   };
   reliefOpen?: boolean;             // latch state between pop and reseat pressures
+  /** Relief valves and blowout panels: the pressure (or difference) that works
+   *  them as of the last step, Pa, and how fast it is changing, Pa/s. */
+  sensed?: { value: number; rate: number };
+  /** The same valves: where the stroke is when the step being taken ends. Only
+   *  while that step is taken, when position is its average over the step. */
+  planned?: number;
+  /** The same valves: expected to lift, reseat or let go as this step ends. */
+  due?: boolean;
   /**
    * Blowout panel / rupture disc (valveType 'blowout'). A sacrificial plate
    * that lets go at a set DIFFERENTIAL across the two nodes its connection

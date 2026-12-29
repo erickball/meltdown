@@ -39,7 +39,7 @@
  */
 
 import { pumpDischargePaths } from './pump-curve';
-import { SimulationState, ControllerState, ControllerSignal, ControllerSensorKind, FlowNode, PumpState } from '../types';
+import { SimulationState, ControllerState, ControllerSignal, ControllerSensorKind, FlowNode, PumpState, ValveState } from '../types';
 import { ConstraintOperator } from '../rk45-solver';
 import type { PhaseLayers } from '../../types';
 import { cloneSimulationState } from '../solver';
@@ -61,6 +61,9 @@ import {
  * Per-controller override: `scanPeriod`.
  */
 const DEFAULT_SCAN_PERIOD = 0.5;
+
+/** Seconds a relief valve or blowout panel takes to open (or a relief to shut). */
+const FULL_STROKE_SECONDS = 0.3;
 
 
 /** Default closed-loop time constants per sensor kind (s), before the
@@ -136,6 +139,15 @@ export class ControlSystemOperator implements ConstraintOperator {
    * settled from the state the step ends in (applyConstraints).
    */
   beginStep(state: SimulationState, dt: number): void {
+    for (const [, valve] of state.components.valves) {
+      if (!valve.relief && !valve.blowout) continue;
+      valve.due = this.timeToTrip(state, valve) <= dt;
+      const from = valve.position;
+      valve.planned = this.popStroke(valve, dt);
+      // Partway along until it gets there, and there for the rest of the step
+      const moving = Math.min(1, Math.abs(valve.planned - from) * FULL_STROKE_SECONDS / dt);
+      valve.position = valve.planned + (from - valve.planned) * moving / 2;
+    }
     for (const [, ctl] of state.components.controllers ?? []) {
       if (this.cannotMove(state, ctl)) { ctl.planned = undefined; continue; }
       const from = this.actuatorPosition(state, ctl);
@@ -160,6 +172,17 @@ export class ControlSystemOperator implements ConstraintOperator {
    */
   stepError(to: SimulationState, dt: number): { id: string; relative: number } {
     const worst = { id: '', relative: 0 };
+    // A valve that pops on a pressure acts when the step ends, so what matters
+    // is how far from its mark that is: past it, or short if it was due.
+    for (const [id, valve] of to.components.valves) {
+      const trip = this.tripPoint(valve);
+      if (!trip || !valve.sensed) continue;
+      const past = (value: number): number => trip.rising ? value - trip.at : trip.at - value;
+      if (past(valve.sensed.value) >= 0) continue;   // it was past before the step began
+      const missed = past(this.sensedPressure(to, valve));
+      const relative = (valve.due ? Math.abs(missed) : missed) / trip.at;
+      if (relative > worst.relative) { worst.id = id; worst.relative = relative; }
+    }
     for (const [id, ctl] of to.components.controllers ?? []) {
       if (ctl.planned === undefined || this.cannotMove(to, ctl)) continue;
       const loop = { ...ctl, saturationWarned: true };   // a look ahead: the loop itself is not moved
@@ -169,6 +192,69 @@ export class ControlSystemOperator implements ConstraintOperator {
       if (relative > worst.relative) { worst.id = id; worst.relative = relative; }
     }
     return worst;
+  }
+
+  /** Seconds until the next relief valve lifts or reseats, or blowout panel
+   *  lets go, at the rate its pressure is going. */
+  nextEvent(state: SimulationState): { id: string; dt: number } {
+    const next = { id: '', dt: Infinity };
+    for (const [id, valve] of state.components.valves) {
+      const dt = this.timeToTrip(state, valve);
+      if (dt < next.dt) { next.id = id; next.dt = dt; }
+    }
+    return next;
+  }
+
+  private timeToTrip(state: SimulationState, valve: ValveState): number {
+    const trip = this.tripPoint(valve);
+    if (!trip || !valve.sensed || valve.sensed.rate === 0) return Infinity;
+    const dt = (trip.at - this.sensedPressure(state, valve)) / valve.sensed.rate;
+    return (valve.sensed.rate > 0) === trip.rising && dt > 0 ? dt : Infinity;
+  }
+
+  /** The pressure at which a relief valve or blowout panel next changes state
+   *  by itself, and whether it is reached from below. */
+  private tripPoint(valve: ValveState): { at: number; rising: boolean } | undefined {
+    if (valve.blowout) return valve.blowoutOpen ? undefined : { at: valve.blowout.differential, rising: true };
+    const relief = valve.relief;
+    if (!relief || valve.powered === false || relief.controlMode === 'open' || relief.controlMode === 'closed') return undefined;
+    return valve.reliefOpen ? { at: relief.setpoint * (1 - relief.blowdown), rising: false } : { at: relief.setpoint, rising: true };
+  }
+
+  /** The pressure a relief valve senses, or the difference across a panel. */
+  private sensedPressure(state: SimulationState, valve: ValveState): number {
+    const pressure = (nodeId: string): number => {
+      const node = state.flowNodes.get(nodeId);
+      if (!node) throw new Error(`[ControlSystem] '${valve.id}': cannot sense its pressure - node '${nodeId}' not found`);
+      return node.fluid.pressure;
+    };
+    if (valve.blowout) return Math.abs(pressure(valve.blowout.fromNodeId) - pressure(valve.blowout.toNodeId));
+    return pressure(valve.relief!.senseNodeId);
+  }
+
+  /** Where a relief valve or blowout panel gets to in dt from where it is. */
+  private popStroke(valve: ValveState, dt: number): number {
+    const most = dt / FULL_STROKE_SECONDS;
+    const target = (valve.blowout ? valve.blowoutOpen : valve.reliefOpen) ? 1 : 0;
+    return valve.position + Math.max(-most, Math.min(most, target - valve.position));
+  }
+
+  /** The end of a step: the valve is where the step took it, and sets off for
+   *  wherever it has just been sent in the next. */
+  private settleStroke(valve: ValveState, dt: number): void {
+    valve.position = valve.planned ?? this.popStroke(valve, dt);
+    valve.planned = undefined;
+    valve.due = undefined;
+  }
+
+  /** Take the reading a step ended on. The rate is averaged over the time the
+   *  valve strokes in: a step cut to a sliver says nothing about it. */
+  private readSensed(state: SimulationState, valve: ValveState, dt: number): number {
+    const value = this.sensedPressure(state, valve);
+    const last = valve.sensed ?? { value, rate: 0 };
+    const rate = last.rate + ((value - last.value) / dt - last.rate) * (1 - Math.exp(-dt / FULL_STROKE_SECONDS));
+    valve.sensed = { value, rate };
+    return value;
   }
 
   /** What the actuator out by one unit for dt does to what its loop controls,
@@ -305,21 +391,12 @@ export class ControlSystemOperator implements ConstraintOperator {
    * the difference only shows in the first fraction of a second.
    */
   private updateBlowoutPanels(state: SimulationState, dt: number): void {
-    const FULL_STROKE_SECONDS = 0.3;
     for (const [, valve] of state.components.valves) {
       const blowout = valve.blowout;
       if (!blowout) continue;
-      const from = state.flowNodes.get(blowout.fromNodeId);
-      const to = state.flowNodes.get(blowout.toNodeId);
-      if (!from || !to) {
-        throw new Error(
-          `[ControlSystem] Blowout panel '${valve.id}': cannot sense its ` +
-          `differential - node '${blowout.fromNodeId}' or '${blowout.toNodeId}' not found`
-        );
-      }
+      const dP = this.readSensed(state, valve, dt);
       if (!valve.blowoutOpen) {
-        const dP = Math.abs(from.fluid.pressure - to.fluid.pressure);
-        if (dP >= blowout.differential) {
+        if (dP >= blowout.differential || valve.due) {
           valve.blowoutOpen = true;
           if (!state.pendingEvents) state.pendingEvents = [];
           state.pendingEvents.push({
@@ -336,24 +413,15 @@ export class ControlSystemOperator implements ConstraintOperator {
           });
         }
       }
-      if (valve.blowoutOpen) {
-        const maxStep = dt / FULL_STROKE_SECONDS;
-        valve.position += Math.min(maxStep, 1 - valve.position);
-      }
+      this.settleStroke(valve, dt);
     }
   }
 
   private updateReliefValves(state: SimulationState, dt: number): void {
-    const FULL_STROKE_SECONDS = 0.3;
     for (const [, valve] of state.components.valves) {
       const relief = valve.relief;
       if (!relief) continue;
-      const senseNode = state.flowNodes.get(relief.senseNodeId);
-      if (!senseNode) {
-        throw new Error(
-          `[ControlSystem] Relief valve '${valve.id}': sense node '${relief.senseNodeId}' not found`
-        );
-      }
+      const P = this.readSensed(state, valve, dt);
 
       let demandOpen: boolean;
       // A PORV is held open by its solenoid: with no DC power it closes,
@@ -365,8 +433,11 @@ export class ControlSystemOperator implements ConstraintOperator {
         case 'open': demandOpen = true; break;
         case 'closed': demandOpen = false; break;
         default: {
-          const P = senseNode.fluid.pressure;
-          if (P >= relief.setpoint) demandOpen = true;
+          // One that was due acts now, a hair short of its mark or past it
+          // (stepError holds the step to how far). Waiting for the rest would
+          // take ever shorter steps towards it.
+          if (valve.due) demandOpen = !(valve.reliefOpen ?? false);
+          else if (P >= relief.setpoint) demandOpen = true;
           else if (P <= relief.setpoint * (1 - relief.blowdown)) demandOpen = false;
           else demandOpen = valve.reliefOpen ?? false; // between reseat and pop: hold latch
         }
@@ -376,9 +447,7 @@ export class ControlSystemOperator implements ConstraintOperator {
       }
       valve.reliefOpen = demandOpen;
 
-      const target = demandOpen ? 1 : 0;
-      const maxStep = dt / FULL_STROKE_SECONDS;
-      valve.position += Math.max(-maxStep, Math.min(maxStep, target - valve.position));
+      this.settleStroke(valve, dt);
     }
   }
 

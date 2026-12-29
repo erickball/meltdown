@@ -211,6 +211,13 @@ export interface ConstraintOperator {
   stepError?(to: SimulationState, dt: number): { id: string; relative: number };
 
   /**
+   * Seconds until this operator expects something to change state by itself (a
+   * relief valve lifting), and what. It acts when a step ends, so the step ends
+   * there. An estimate: stepError answers for what it misses.
+   */
+  nextEvent?(state: SimulationState): { id: string; dt: number };
+
+  /**
    * Apply algebraic constraints to the state (e.g., thermodynamic consistency).
    * Returns a new state with constraints satisfied.
    *
@@ -2184,6 +2191,16 @@ export class RK45Solver {
     return m.rms;
   }
 
+  /** The soonest nextEvent, no nearer than the shortest step there is. */
+  private nextEvent(state: SimulationState): { id: string; dt: number } {
+    let next = { id: '', dt: Infinity };
+    for (const op of this.constraintOperators) {
+      const e = op.nextEvent?.(state);
+      if (e && e.dt < next.dt) next = e;
+    }
+    return { id: next.id, dt: Math.max(next.dt, this.config.minDt) };
+  }
+
   /** The worst stepError of this attempt. */
   private actuatorError(to: SimulationState, dt: number): number {
     this.lastActuatorError = { id: '', relative: 0 };
@@ -3279,6 +3296,12 @@ export class RK45Solver {
           bindingCeiling = `dome-crossing:${crossingNode}`;
         }
       }
+      const event = this.nextEvent(currentState);
+      if (event.dt < stepDt) {
+        stepDt = event.dt;
+        crossingNode = event.id;
+        bindingCeiling = `event:${event.id}`;
+      }
       // THE STEP FLOOR IS A CONTRACT, AND A CEILING THAT BREAKS IT IS A BUG.
       //
       // Everything above this line is a ceiling computed from the state, and
@@ -3557,7 +3580,8 @@ export class RK45Solver {
         //    leaving currentDt at the error controller's value lets it adapt.
         const requestCutOnly = crossingNode === '';
         if (stepDt < preCrossingDt &&
-            (requestCutOnly || this.domeCrossingDt(currentState) >= preCrossingDt)) {
+            (requestCutOnly || (this.domeCrossingDt(currentState) >= preCrossingDt &&
+              this.nextEvent(currentState).dt >= preCrossingDt))) {
           this.currentDt = Math.max(this.currentDt, preCrossingDt);
         }
         // LAST word on the next step - after the step restoration above, which
