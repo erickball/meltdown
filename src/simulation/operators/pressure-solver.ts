@@ -94,7 +94,8 @@ import {
   ALL_GAS_SPECIES,
   emptyGasComposition,
 } from '../gas-properties';
-import { answerOf, arrivesAbove, levelLegs } from './vessel-layers';
+import { answerOf, arrivesAbove, levelLegs, raises } from './vessel-layers';
+import type { Leg, Region } from '../two-region';
 import { averageState, outEnthalpy, type NetRates, type OutLine } from './flushed-node';
 import { nodeGasVolume } from '../mixture-properties';
 import {
@@ -1669,12 +1670,11 @@ export class PressureSolver {
       }
       if (corrector) continue;
       const { legs } = levelLegs(state, nodeList[i]);
+      // (c dP is kg/s; what leaves a region is less than nothing coming in)
+      const does = (j: number, r: Region, s: Leg['s'], perSecond: number): number => c[j] * dt * raises(r, at.P, s, perSecond);
       for (const { up, s, perSecond } of legs) {
-        const gas = s.gas ? ncgTotalMass(s.gas) : 0, kg = s.m + gas, h = (s.U + at.P * s.V) / kg;
-        const g: FlowGas = gas > 0
-          ? { y: gas / kg, molPerKg: ncgTotalMoles(s.gas!) / gas, cv: ncgMixtureCv(s.gas!, nodeList[up ? lower : upper].fluid.temperature) } : NO_GAS;
-        const rise = row.ratio * donorWeight(upper, h, g) - donorWeight(lower, h, g);
-        row.source += (up ? 1 : -1) * kg * perSecond * rise;
+        const rise = up ? perSecond : -perSecond;
+        row.source += row.ratio * does(upper, at.upper, s, rise) + does(lower, at.lower, s, -rise);
       }
     }
 

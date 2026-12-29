@@ -126,15 +126,18 @@ test('a fire takes its gas from above the level and heats what is there; heaters
 
 test('a jet that does not reach the surface does not stir, and one that does stirs more the harder it is', () => {
   // The surge line: 0.25 m; water at 290 C into 340 C, 5 m deep
-  const g = 9.81, heavy = -g * 0.2;
-  assert(jetStirring(0.18, 0.25, 5, heavy) === 0, 'a cold insurge breaks the surface');
+  const rho = 740, stirs = (Q: number, lighter: number, side = false) => jetStirring(
+    { W: rho * Q, rho, d: 0.25, up: side ? 0 : 1, depth: 5 }, rho, () => lighter * Q);
+  assert(stirs(0.18, -0.2) === 0, 'a cold insurge breaks the surface');
   let last = 0;
   for (const Q of [0.5, 1, 2, 4]) {
-    const s = jetStirring(Q, 0.25, 5, heavy);
+    const s = stirs(Q, -0.2);
     assert(s > last, `${s} m3/s of steam carried under at ${Q} m3/s, ${last} at less`);
     last = s;
   }
-  assert(jetStirring(0.18, 0.25, 5, -heavy) > jetStirring(0.18, 0.25, 5, 1e-9), 'a warm jet stirs no more than one of the same water');
+  assert(stirs(0.18, 0.2) > stirs(0.18, 0), 'a warm jet stirs no more than one of the same water');
+  assert(stirs(0.18, -0.2, true) === 0 && stirs(0.18, 0, true) === 0, 'cold water from the side comes up');
+  assert(stirs(0.18, 0.2, true) > 0 && stirs(0.18, 0.2, true) < stirs(0.18, 0.2), 'warm water from the side does not come up, or as hard as if it pointed there');
 });
 
 report('Layered Vessel');

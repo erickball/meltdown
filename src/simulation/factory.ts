@@ -5451,6 +5451,8 @@ function createFlowConnectionFromPlantConnection(
     toPhaseTolerance: toSep?.tolerance ?? toPhaseTolerance,
     fromOpeningHeight: fromSep?.openingHeight ?? connection.fromOpeningHeight,
     toOpeningHeight: toSep?.openingHeight ?? connection.toOpeningHeight,
+    fromHoleDiameter: connection.fromHoleDiameter,
+    toHoleDiameter: connection.toHoleDiameter,
     // FORM-loss coefficient: user-specifiable per connection (loop hydraulics
     // are a real design lever - the default 5 costs a PWR primary loop ~30%
     // of its rated flow), default 5.

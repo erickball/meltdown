@@ -1368,6 +1368,10 @@ export interface Connection {
   // profile over the opening instead of just the bore. 0/unset = the bore.
   fromOpeningHeight?: number;   // m - opening height at from component
   toOpeningHeight?: number;     // m - opening height at to component
+  // The line ends in a sparger, its flow area made up of round holes this
+  // wide, pointing sideways. Unset = one open end.
+  fromHoleDiameter?: number;    // m - at from component
+  toHoleDiameter?: number;      // m - at to component
   // Flow parameters (optional, used when creating simulation)
   flowArea?: number;       // m² - cross-sectional area
   length?: number;         // m - connection length

@@ -2564,6 +2564,8 @@ function init() {
         plantConn.flowArea = result.flowArea;
         plantConn.fromOpeningHeight = result.fromOpeningHeight;
         plantConn.toOpeningHeight = result.toOpeningHeight;
+        plantConn.fromHoleDiameter = result.fromHoleDiameter;
+        plantConn.toHoleDiameter = result.toHoleDiameter;
         updateConstructionCostPanel();
 
         // Rebuild: bore and length set the flow area and the inertance, which

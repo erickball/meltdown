@@ -1112,6 +1112,12 @@ export interface FlowConnection {
   fromOpeningHeight?: number;       // m - opening height at fromNode
   toOpeningHeight?: number;         // m - opening height at toNode
 
+  // Holes of a sparger the line ends in, their area adding up to flowArea.
+  // Unset = one open end. Only how it stirs a vessel of two regions
+  // (operators/vessel-layers.ts) asks for it.
+  fromHoleDiameter?: number;        // m
+  toHoleDiameter?: number;          // m
+
   // FORM loss coefficient: ΔP = K * 0.5 * ρ * v², with v in this
   // connection's flowArea. This is the Reynolds-INDEPENDENT part of the
   // resistance and only that - entrances, exits, bends, the valve body, a

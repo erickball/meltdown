@@ -472,13 +472,15 @@ export function solveMixtureState(
   // has at v = V/m; the gas pocket compresses it further by V_gas, so the
   // gas adds K·V_gas/V_liquid0 on top - which is n R T / V_gas by the
   // quadratic (vapourSpace). Written that way so that the no-gas limit
-  // lands exactly on the tables, not one rounding off them.
+  // lands exactly on the tables, not one rounding off them. Where there is
+  // room beside the liquid the K form is the difference of two nearly equal
+  // volumes over the liquid's: for the first drops of a fog, all rounding
+  // (humid air at 1.1 bar came out at 0.05 and 1.27). n R T / V_gas is not.
   const liquidVolume0 = liquidVolumeAtSaturation(waterMass, ws.quality, ws.phase, T);
   const gasVolume = vapourSpace(liquidVolume0, volume, gasMoles, T);
   let gasPressure: number;
-  if (liquidVolume0 > 0) {
-    const free = Math.max(0, volume - liquidVolume0);
-    gasPressure = Water.bulkModulus(T - 273.15) * (gasVolume - free) / liquidVolume0;
+  if (volume <= liquidVolume0) {
+    gasPressure = Water.bulkModulus(T - 273.15) * gasVolume / liquidVolume0;
   } else {
     gasPressure = (gasMoles * R_GAS * T) / gasVolume;
   }

@@ -12,6 +12,8 @@
  * What crosses the level, each in proportion to what there is of it:
  *  - bubbles rising out and drops falling in, at their drift speed;
  *  - stirring: equal volumes of the two swapped at `stirring` m3/s.
+ * In a plant so do heat and vapour, through the surface itself
+ * (operators/water-surface.ts).
  * With no stirring the phases part; with stirring much faster than the drift
  * the regions become the same mixture, which is the single equilibrium node.
  */

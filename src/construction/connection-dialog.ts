@@ -16,6 +16,14 @@ const OPENING_HEIGHT_TIP =
   "the line's own bore. Near a water surface, a strong flow also pulls the " +
   "other phase in from beyond the opening.";
 
+// Shared tooltip for the sparger inputs (edit form, both ends)
+const HOLE_TIP =
+  "Set this if the line ends in a sparger: a pipe with many small round holes " +
+  "pointing sideways, together as large as the flow area. It matters where the " +
+  "line comes in under water in a tank with separate steam and water " +
+  "temperatures: small holes mix what comes in with more water on its way up, " +
+  "so steam condenses sooner. Empty or 0 is a plain open end.";
+
 // Shared tooltip for every "Absolute: x m" readout
 const ABSOLUTE_TIP =
   "Absolute elevations are measured from the map's datum (sea level on a map " +
@@ -58,6 +66,8 @@ export interface ConnectionEditResult {
   length: number;
   fromOpeningHeight?: number;  // m - offtake opening height; undefined = the line's bore
   toOpeningHeight?: number;    // m
+  fromHoleDiameter?: number;   // m - holes of a sparger at this end; undefined = one open end
+  toHoleDiameter?: number;     // m
 }
 
 export class ConnectionDialog {
@@ -712,6 +722,20 @@ export class ConnectionDialog {
     return componentHeight / 2 - port.position.y;
   }
 
+  private addHoleField(id: string, text: string, diameter: number | undefined): void {
+    const group = document.createElement('div');
+    group.className = 'form-group';
+    const label = document.createElement('label');
+    label.textContent = text;
+    label.setAttribute('for', id);
+    label.title = HOLE_TIP;
+    const input = document.createElement('input');
+    Object.assign(input, { type: 'number', id, min: '0', step: '1', placeholder: 'open end', title: HOLE_TIP,
+      value: diameter ? String(+(diameter * 1000).toPrecision(6)) : '' });
+    group.append(label, input);
+    this.bodyElement.appendChild(group);
+  }
+
   private handleConfirm() {
     const fromElevation = parseFloat((document.getElementById('from-elevation') as HTMLInputElement).value);
     const toElevation = parseFloat((document.getElementById('to-elevation') as HTMLInputElement).value);
@@ -728,6 +752,10 @@ export class ConnectionDialog {
         const v = el ? parseFloat(el.value) : NaN;
         return Number.isFinite(v) && v > 0 ? v : undefined;
       };
+      const holeMm = (id: string): number | undefined => {
+        const mm = parseOpening(id);
+        return mm === undefined ? undefined : mm / 1000;
+      };
       if (this.currentEditCallback) {
         this.currentEditCallback({
           fromElevation,
@@ -735,7 +763,9 @@ export class ConnectionDialog {
           flowArea,
           length,
           fromOpeningHeight: parseOpening('from-opening-height'),
-          toOpeningHeight: parseOpening('to-opening-height')
+          toOpeningHeight: parseOpening('to-opening-height'),
+          fromHoleDiameter: holeMm('from-hole-mm'),
+          toHoleDiameter: holeMm('to-hole-mm'),
         });
         this.currentEditCallback = null;
       }
@@ -943,6 +973,7 @@ export class ConnectionDialog {
     fromOpenInput.title = OPENING_HEIGHT_TIP;
     fromOpenGroup.appendChild(fromOpenInput);
     this.bodyElement.appendChild(fromOpenGroup);
+    this.addHoleField('from-hole-mm', 'From Sparger Holes (mm, 0 = open end)', connection.fromHoleDiameter);
 
     // To elevation field
     const toElevGroup = document.createElement('div');
@@ -994,6 +1025,7 @@ export class ConnectionDialog {
     toOpenInput.title = OPENING_HEIGHT_TIP;
     toOpenGroup.appendChild(toOpenInput);
     this.bodyElement.appendChild(toOpenGroup);
+    this.addHoleField('to-hole-mm', 'To Sparger Holes (mm, 0 = open end)', connection.toHoleDiameter);
 
     // Update absolute elevation displays when inputs change
     fromElevInput.addEventListener('input', () => {
