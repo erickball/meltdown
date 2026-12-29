@@ -2269,7 +2269,17 @@ export class PressureSolver {
     }
 
     let anyStiffened = false;
-    const filling = new Map<number, { soft: number; moles: number }>();
+    const filling = new Map<number, { soft: number; softBeta: number; moles: number }>();
+    // What the solved flows bring each node, kg/s. (Not c·dP: heat raises the
+    // pressure too, and a pump casing at saturation that a watt warms and the
+    // pump drains would read as filling up.)
+    const netInflow = new Float64Array(n);
+    const addNet = (flow: number, iFrom: number, iTo: number): void => {
+      if (iFrom >= 0) netInflow[iFrom] -= flow;
+      if (iTo >= 0) netInflow[iTo] += flow;
+    };
+    for (const f of fixedFlows) addNet(f.flow, f.iFrom, f.iTo);
+    for (const e of entries) addNet(flowOf(e), e.iFrom, e.iTo);
     if (!corrector) this.lastSecantNodes.clear();
     for (let i = 0; i < n; i++) {
       const node = nodeList[i];
@@ -2283,7 +2293,7 @@ export class PressureSolver {
         const row = this.fillingRow(node, ncgMoles, dmCushion);
         if (dmCushion / (row.rise * dt) < 0.5 * c[i]) {
           if (!corrector) this.lastSecantNodes.set(node.id, 'cushion');
-          filling.set(i, { soft: c[i], moles: ncgMoles });
+          filling.set(i, { soft: c[i], softBeta: beta[i], moles: ncgMoles });
           c[i] = 1 / (row.slope * dt);
           room[i] = (dmCushion - row.rise / row.slope) / dt;
           anyStiffened = true;
@@ -2338,7 +2348,7 @@ export class PressureSolver {
         continue;
       }
 
-      const dm = c[i] * dP[i] * dt; // predicted absorbed mass this step (kg)
+      const dm = netInflow[i] * dt; // predicted absorbed mass this step (kg)
       const u = nodeWaterSpecificEnergy(node);
       const v = node.volume / node.fluid.mass;
       const sat = distanceToSaturationLine(u, v);
@@ -2380,7 +2390,7 @@ export class PressureSolver {
         const cLiquid = node.fluid.mass / (K_liq * dt);
         if (cLiquid < 0.5 * c[i]) {
           if (!corrector) this.lastSecantNodes.set(node.id, 'crossing-in');
-          filling.set(i, { soft: c[i], moles: 0 });
+          filling.set(i, { soft: c[i], softBeta: beta[i], moles: 0 });
           c[i] = cLiquid;
           if (useEnergy) beta[i] = this.liquidEnergySlope(node, K_liq);
           room[i] = mEdge / dt;
@@ -2410,6 +2420,7 @@ export class PressureSolver {
         for (const [i, f] of filling) {
           if (!(dP[i] > 0)) {
             c[i] = f.soft;
+            beta[i] = f.softBeta;
             room[i] = 0;
             filling.delete(i);
             moved = true;
