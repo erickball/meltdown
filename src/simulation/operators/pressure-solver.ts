@@ -77,6 +77,7 @@ import {
   saturatedLiquidEnergy,
   saturatedVaporEnergy,
   saturationTemperature,
+  modelMinPressure,
   latentHeat,
   iceCv,
   liquidCv,
@@ -196,14 +197,17 @@ function drawnWaterEnthalpy(node: FlowNode, comp: DrawComposition): number | und
 }
 
 /** Specific enthalpy (J/kg) of saturated steam at the pressure of the steam in
- *  a node of dry steam; NaN above the critical pressure, where there is none. */
+ *  a node of dry steam; NaN above the critical pressure, where there is none.
+ *  Saturation at a trace of steam too thin even for ice at the water model's
+ *  lowest temperature is colder than the model goes: it is read there. */
 function drySteamLimit(node: FlowNode): number {
   const f = node.fluid;
   const pGas = f.ncg ? ncgTotalMoles(f.ncg) * R_GAS * f.temperature / node.volume : 0;
   const pSteam = f.pressure - pGas;
   if (!(pSteam > 0) || pSteam >= P_CRITICAL) return NaN;
-  const T = saturationTemperature(pSteam);
-  return saturatedVaporEnergy(T) + pSteam / saturatedVaporDensity(T);
+  const pFrost = Math.max(pSteam, modelMinPressure());
+  const T = saturationTemperature(pFrost);
+  return saturatedVaporEnergy(T) + pFrost / saturatedVaporDensity(T);
 }
 
 /** Lowest temperature of the liquid-vapour saturation table (the triple point). */

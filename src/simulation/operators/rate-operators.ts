@@ -37,6 +37,8 @@ import {
   emptyGasComposition,
   ALL_GAS_SPECIES,
   mixtureCv,
+  mixtureEnergy,
+  R_GAS,
   mixtureCp,
   mixtureThermalConductivity,
   mixtureViscosity,
@@ -2523,17 +2525,14 @@ export class FlowRateOperator implements RateOperator {
         totalMolesTransferred += molesTransferred;
       }
 
-      // Bill the gas at the node's temperature - the mixture solve's own,
-      // the one its energy n*Cv*T is booked at. Enthalpy (Cp), not internal
-      // energy: the gas carries its flow work with it. (This used to invert
-      // a linear caloric fit of the water for an "effective" temperature,
-      // which disagreed with the solved one and so billed the gas at an
-      // energy the node did not hold it at.) A bundle's shell holds the
-      // mean of its gas profile and hands each nozzle the profile's value
-      // there: TGas is the node's temperature for every other donor.
-      const Cp_ncg = mixtureCp(upNcg, TGas);
-
-      gasEnergyFlow = totalMolesTransferred * Cp_ncg * TGas;
+      // Bill the gas at the temperature its energy is booked at - the mixture
+      // solve's own, or a bundle shell's profile value at the nozzle (TGas) -
+      // and at the enthalpy it holds there: U(T) plus its flow work n*R*T, as
+      // the pressure solve prices it (zoneDrawEnthalpy). Not n*Cp*T: that is
+      // the same thing only where Cp is constant. Hydrogen's rises 10% by
+      // 1500 K, and a core of it lost 43 kW that nothing had put in.
+      gasEnergyFlow = (gasFlow / gasMassInSpace) * mixtureEnergy(upNcg, TGas)
+        + totalMolesTransferred * R_GAS * TGas;
       upRates.dEnergy -= gasEnergyFlow;
       downRates.dEnergy += gasEnergyFlow;
 
