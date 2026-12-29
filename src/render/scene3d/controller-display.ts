@@ -71,7 +71,7 @@ export function readSignal(sim: SimulationState, sig: ControllerSignal | number)
 /** The measurement and the setpoint now; whichever cannot be read is worked back from the loop's own last error. */
 export function loopReadings(sim: SimulationState, ctl: ControllerState): { measured: number | null; setpoint: number | null } {
   let measured = readSignal(sim, ctl.sensor), setpoint = readSignal(sim, ctl.setpoint);
-  if (ctl.lastScanTime !== undefined) {
+  if (ctl.signals !== undefined) {
     // error = setpoint - measured, the other way about on a reverse-acting loop
     const short = ctl.invert ? -ctl.lastError : ctl.lastError;
     if (measured === null && setpoint !== null) measured = setpoint - short;

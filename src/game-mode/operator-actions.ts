@@ -281,7 +281,7 @@ export class OperatorActionsPanel {
         const c = s.components.controllers?.get(id);
         if (!c) return;
         c.mode = c.mode === 'auto' ? 'manual' : 'auto';
-        c.manualOutput = c.mode === 'manual' ? c.lastOutput : undefined;
+        c.manualOutput = c.mode === 'manual' ? c.actual ?? c.lastOutput : undefined;
       });
       this.host.tunes.sfx('click');
       this.lastRenderKey = '';

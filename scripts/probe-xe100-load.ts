@@ -37,7 +37,7 @@ if (process.env.FROM) {
   for (const [id, c] of fresh) {
     const old = saved.get(id);
     if (!old) continue;
-    c.lastOutput = old.lastOutput; c.actual = old.actual; c.lastScanTime = old.lastScanTime;
+    c.lastOutput = old.lastOutput; c.actual = old.actual; c.signals = old.signals;
     c.mode = old.mode; c.manualOutput = old.manualOutput; c.lastError = old.lastError;
     if (JSON.stringify([c.sensor, c.setpoint, c.aggressiveness]) === JSON.stringify([old.sensor, old.setpoint, old.aggressiveness])) c.integral = old.integral;
   }

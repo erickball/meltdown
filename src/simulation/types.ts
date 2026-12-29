@@ -1352,6 +1352,7 @@ export interface NeutronicsState {
 
   // Control rod worth
   controlRodPosition: number;       // 0-1 (0 = fully inserted, 1 = fully withdrawn)
+  controlRodSpeed?: number;         // 1/s - how fast a rod controller is moving them through the step being taken
   controlRodWorth: number;          // Total reactivity worth when fully inserted
 
   // Built-in positive reactivity margin (enrichment excess) so criticality
@@ -1715,11 +1716,10 @@ export interface ControllerState {
    *  cascade, or a programmed setpoint. */
   setpoint: number | ControllerSignal;
 
-  /** Seconds between scans of this loop (default 0.5). A controller is a
-   *  sampled device, not a continuous one; see ControlSystemOperator. */
+  /** Seconds between scans of this loop (default 0.5). The loop is solved as a
+   *  continuous one with a lag of half this, the delay its scans put in it on
+   *  average; see ControlSystemOperator.lagged. */
   scanPeriod?: number;
-  /** Sim time of the last scan - internal to the operator. */
-  lastScanTime?: number;
 
   /** Optional feedforward measurement (three-element control): commanded
    *  flow starts from this measured flow, PI only trims the residual.
@@ -1759,22 +1759,26 @@ export interface ControllerState {
   lastOutput: number;
   lastError: number;
   /** Where the actuator actually IS, as opposed to what the loop last
-   *  commanded (lastOutput). The command changes at scans; the actuator
+   *  commanded (lastOutput). The command can jump; the actuator
    *  moves toward it at its rate limit on every accepted step, so nothing
    *  the plant sees ever jumps. Undefined until the first step (then the
    *  command). Not used by rod controllers. */
   actual?: number;
-  /** previous feedforward measurement (feedforward acts on its change) */
-  lastFeedforward?: number;
-  /** integral part of the command (output units); undefined until the first
-   *  automatic scan and while in manual */
+  /** integral part of the command (output units); undefined while in
+   *  manual, and until the loop first runs in automatic */
   integral?: number;
-  /** auxiliary memory (rod controller: previous reactor power for the
-   *  withdrawal-inhibit period estimate) */
-  lastAux?: number;
+  /** Each measurement the loop takes: as last read, and as it comes through the
+   *  loop's lag (ControlSystemOperator.lagged). */
+  signals?: Record<string, { measured: number; lagged: number }>;
+  /** Rod controllers: how fast the rods are asked to move, as a fraction of
+   *  their rate limit, withdrawal positive. */
+  rodDemand?: number;
+  /** Where the actuator is expected to be when the step being taken ends. Only
+   *  while that step is taken. */
+  planned?: number;
   /** most recent auto-derived gains, for display/debugging */
   lastAutoGains?: { kp: number; ki: number };
-  /** false = the cabinet has no power: it neither scans nor moves its
+  /** false = the cabinet has no power: the loop does not run, nor move its
    *  actuator, which stays where it was (fail as-is). Absent = powered. */
   powered?: boolean;
   /** How long (s) the loop has been pinned at an authority limit with the
@@ -1787,7 +1791,7 @@ export interface ControllerState {
   saturationStartError?: number;
   /** Set once a run of saturation has been reported, cleared when the loop
    *  comes off its limit, so a recurrence is reported again but a standing
-   *  condition is not reported every scan. */
+   *  condition is not reported every step. */
   saturationWarned?: boolean;
 }
 
@@ -2184,8 +2188,10 @@ export interface SolverMetrics {
   topErrorContributors: ErrorContributor[];
   // Set when the flow solve's own error, not the RK45 error above, was the
   // larger of the two on the last accepted step: the node it was worst at, and
-  // how much of that node's contents its flows were wrong by.
-  flowSolveError?: { nodeId: string; relative: number };
+  // how much of that node's contents its flows were wrong by. Or, where that was
+  // worse still, the controller whose actuator the step had furthest from where
+  // it went, and that as a share of what it controls (stepError).
+  flowSolveError?: { nodeId: string; relative: number; controller?: boolean };
 
   // Performance ratio
   realTimeRatio: number;            // sim_time / wall_time (< 1 means falling behind)

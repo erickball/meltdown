@@ -1561,20 +1561,15 @@ function init() {
   const maxTimestepValue = document.getElementById('max-timestep-value');
 
   if (maxTimestepSlider) {
-    maxTimestepSlider.addEventListener('input', () => {
+    // The right-hand end of the slider is no limit at all.
+    const applyMaxTimestep = () => {
       const ms = parseInt(maxTimestepSlider.value, 10);
-      if (maxTimestepValue) {
-        maxTimestepValue.textContent = ms.toString();
-      }
-      gameLoop.setMaxTimestep(ms / 1000); // Convert ms to seconds
-    });
-
-    // Initialize slider position and apply initial value
-    const initialMs = parseInt(maxTimestepSlider.value, 10);
-    if (maxTimestepValue) {
-      maxTimestepValue.textContent = initialMs.toString();
-    }
-    gameLoop.setMaxTimestep(initialMs / 1000);
+      const unlimited = ms >= parseInt(maxTimestepSlider.max, 10);
+      if (maxTimestepValue) maxTimestepValue.textContent = unlimited ? 'no limit' : `${ms}ms`;
+      gameLoop.setMaxTimestep(unlimited ? Infinity : ms / 1000);
+    };
+    maxTimestepSlider.addEventListener('input', applyMaxTimestep);
+    applyMaxTimestep();
   }
 
   // Pressure model dropdown removed: the old 'hybrid' bulk-modulus model is

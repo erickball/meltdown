@@ -69,7 +69,7 @@ export interface GameLoopConfig {
 
   // Performance
   targetFrameRate: number;
-  maxTimestep: number; // Maximum timestep in seconds
+  maxTimestep: number; // Longest step allowed (s), whatever its error; Infinity for no limit
 
   // Integration method
   integrationMethod: IntegrationMethod;
@@ -87,7 +87,7 @@ const DEFAULT_CONFIG: GameLoopConfig = {
   autoSlowdownThreshold: 0.5,
 
   targetFrameRate: 60,
-  maxTimestep: 0.5, // 500ms default as requested
+  maxTimestep: Infinity,
 
   integrationMethod: 'rk45', // Default to 'rk45' to test
 };
@@ -900,7 +900,7 @@ export class GameLoop {
 
   setMaxTimestep(maxDt: number): void {
     // Update config
-    this.config.maxTimestep = Math.max(0.001, Math.min(1.0, maxDt)); // Clamp between 1ms and 1s
+    this.config.maxTimestep = Math.max(0.001, maxDt); // at least 1ms
 
     // Update solver config dynamically
     if (this.rk45Solver) {

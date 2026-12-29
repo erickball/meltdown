@@ -2459,6 +2459,10 @@ export function createSimulationFromPlant(plantStateIn: PlantState): SimulationS
       manualOutput: pid.manualOutput,
       lastOutput: initialOutput,
       lastError: 0,
+      // Where the device is set to start is what the loop is taken to need of
+      // it. Worked back from the first error instead, it would come of a gain
+      // read off a plant with nothing flowing yet.
+      integral: pid.mode === 'manual' ? undefined : initialOutput,
     });
     console.log(`[Factory] PID controller '${id}': ${describeControllerSignal(pid.sensor)} -> ` +
       `${pid.actuator.kind}(${pid.actuator.targetId}), ` +

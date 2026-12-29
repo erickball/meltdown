@@ -1935,6 +1935,7 @@ export class NeutronicsRateOperator implements RateOperator, ConstraintOperator 
       return rates;
     }
 
+    if (n.controlRodSpeed) rates.neutronics.dControlRodPosition = n.controlRodSpeed;
     const rho = this.computeTotalReactivity(n, state);
     const beta = n.delayedNeutronFraction;
     const Lambda = n.promptNeutronLifetime;

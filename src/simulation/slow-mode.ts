@@ -43,7 +43,7 @@
  * What is NOT extrapolated: connection flows and pump speeds (fast states,
  * re-solved/relaxed within a step or two of the next window). Accepted-state
  * accumulators owned by post-accept operators (creep damage, controller
- * scans, actuator stroke, battery and diesel stores, relief-valve latches)
+ * loops, actuator stroke, battery and diesel stores, relief-valve latches)
  * are advanced by running those operators once with dt = J on the jumped
  * state - exactly what they would do for one long accepted step.
  *
