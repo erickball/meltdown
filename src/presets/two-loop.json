@@ -1760,7 +1760,8 @@
       "toComponentId": "pipe-cb-1-hx-1",
       "toPortId": "pipe-cb-1-hx-1-left",
       "fromElevation": 10,
-      "toElevation": 0.4
+      "toElevation": 0.4,
+      "resistanceCoeff": 2.5
     },
     {
       "fromComponentId": "pipe-cb-1-hx-1",
@@ -1768,7 +1769,8 @@
       "toComponentId": "hx-1",
       "toPortId": "hx-1-tube-1",
       "fromElevation": 0.4,
-      "toElevation": -0.954
+      "toElevation": -0.954,
+      "resistanceCoeff": 2.5
     },
     {
       "fromComponentId": "cb-1",
@@ -1776,7 +1778,8 @@
       "toComponentId": "pipe-cb-1-hx-2",
       "toPortId": "pipe-cb-1-hx-2-left",
       "fromElevation": 10,
-      "toElevation": 0.4
+      "toElevation": 0.4,
+      "resistanceCoeff": 2.5
     },
     {
       "fromComponentId": "pipe-cb-1-hx-2",
@@ -1784,7 +1787,8 @@
       "toComponentId": "hx-2",
       "toPortId": "hx-2-tube-1",
       "fromElevation": 0.4,
-      "toElevation": -0.954
+      "toElevation": -0.954,
+      "resistanceCoeff": 2.5
     },
     {
       "fromComponentId": "hx-1",
@@ -1792,7 +1796,8 @@
       "toComponentId": "pipe-hx-1-pump-1",
       "toPortId": "pipe-hx-1-pump-1-left",
       "fromElevation": -0.954,
-      "toElevation": 0.4
+      "toElevation": 0.4,
+      "resistanceCoeff": 2.5
     },
     {
       "fromComponentId": "pipe-hx-1-pump-1",
@@ -1800,7 +1805,8 @@
       "toComponentId": "pump-1",
       "toPortId": "pump-1-inlet",
       "fromElevation": 0.4,
-      "toElevation": 0
+      "toElevation": 0,
+      "resistanceCoeff": 2.5
     },
     {
       "fromComponentId": "hx-2",
@@ -1808,7 +1814,8 @@
       "toComponentId": "pipe-hx-2-pump-2",
       "toPortId": "pipe-hx-2-pump-2-left",
       "fromElevation": -0.954,
-      "toElevation": 0.4
+      "toElevation": 0.4,
+      "resistanceCoeff": 2.5
     },
     {
       "fromComponentId": "pipe-hx-2-pump-2",
@@ -1816,7 +1823,8 @@
       "toComponentId": "pump-2",
       "toPortId": "pump-2-inlet",
       "fromElevation": 0.4,
-      "toElevation": 0
+      "toElevation": 0,
+      "resistanceCoeff": 2.5
     },
     {
       "fromComponentId": "pump-1",
@@ -1824,7 +1832,8 @@
       "toComponentId": "pipe-pump-1-rv-1",
       "toPortId": "pipe-pump-1-rv-1-left",
       "fromElevation": 0,
-      "toElevation": 0.38
+      "toElevation": 0.38,
+      "resistanceCoeff": 2.5
     },
     {
       "fromComponentId": "pipe-pump-1-rv-1",
@@ -1832,7 +1841,8 @@
       "toComponentId": "rv-1",
       "toPortId": "rv-1-cold-leg-1",
       "fromElevation": 0.38,
-      "toElevation": 6
+      "toElevation": 6,
+      "resistanceCoeff": 2.5
     },
     {
       "fromComponentId": "pump-2",
@@ -1840,7 +1850,8 @@
       "toComponentId": "pipe-pump-2-rv-1",
       "toPortId": "pipe-pump-2-rv-1-left",
       "fromElevation": 0,
-      "toElevation": 0.38
+      "toElevation": 0.38,
+      "resistanceCoeff": 2.5
     },
     {
       "fromComponentId": "pipe-pump-2-rv-1",
@@ -1848,7 +1859,8 @@
       "toComponentId": "rv-1",
       "toPortId": "rv-1-cold-leg-2",
       "fromElevation": 0.38,
-      "toElevation": 6
+      "toElevation": 6,
+      "resistanceCoeff": 2.5
     },
     {
       "fromComponentId": "rv-1",
@@ -1897,7 +1909,8 @@
       "toComponentId": "pipe-condenser-1-cond-pump-1",
       "toPortId": "pipe-condenser-1-cond-pump-1-left",
       "fromElevation": 0.1,
-      "toElevation": 0.31
+      "toElevation": 0.31,
+      "resistanceCoeff": 2.5
     },
     {
       "fromComponentId": "pipe-condenser-1-cond-pump-1",
@@ -1905,7 +1918,8 @@
       "toComponentId": "cond-pump-1",
       "toPortId": "cond-pump-1-inlet",
       "fromElevation": 0.31,
-      "toElevation": 0
+      "toElevation": 0,
+      "resistanceCoeff": 2.5
     },
     {
       "fromComponentId": "cond-pump-1",

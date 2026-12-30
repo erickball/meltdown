@@ -993,7 +993,8 @@
       "toComponentId": "pipe-condenser-1-cond-pump-1",
       "toPortId": "pipe-condenser-1-cond-pump-1-left",
       "fromElevation": 0.1,
-      "toElevation": 0.28
+      "toElevation": 0.28,
+      "resistanceCoeff": 2.5
     },
     {
       "fromComponentId": "pipe-condenser-1-cond-pump-1",
@@ -1001,7 +1002,8 @@
       "toComponentId": "cond-pump-1",
       "toPortId": "cond-pump-1-inlet",
       "fromElevation": 0.28,
-      "toElevation": 0
+      "toElevation": 0,
+      "resistanceCoeff": 2.5
     },
     {
       "fromComponentId": "cond-pump-1",
