@@ -128,4 +128,24 @@ test('a wetter node with the same gas is priced too (the share is positive there
     `combined compliance should be finite and positive, got ${c}`);
 });
 
+test('a pocket thinner than one molecule has a slope, or answers with nothing', () => {
+  // Gas thins geometrically as it is carried from node to node. A blacked-out
+  // 4-loop PWR reached 1e-280 mol, where squaring its pressure underflowed to
+  // zero, the slope with it, and the run was stopped as diverged.
+  const { state } = stateAt(1e-3, V_NODE * 0.5);
+  const node = state.flowNodes.get('val-msiv-2')!;
+  const solver = new PressureSolver() as unknown as {
+    fillingRow(n: typeof node, moles: number, dm: number): { rise: number; slope: number };
+  };
+  const dm = 1e-5;
+  // While the pocket is far from full the response is linear in the gas
+  const unit = solver.fillingRow(node, 1e-12, dm);
+  for (const nGas of [1e-100, 1e-160, 1e-200, 1e-280]) {
+    const row = solver.fillingRow(node, nGas, dm);
+    const ratio = row.slope / nGas / (unit.slope / 1e-12);
+    assert(Math.abs(ratio - 1) < 1e-6, `n=${nGas}: slope is ${ratio} of what the gas gives`);
+  }
+  assert(solver.fillingRow(node, 1e-320, dm).rise < 1e-300, 'thinner still, it answers with nothing');
+});
+
 report('Gas cushion tangent');

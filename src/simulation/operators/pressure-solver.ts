@@ -2874,9 +2874,15 @@ export class PressureSolver {
     const rise = b >= 0
       ? (2 * P_gas * v_f * dm) / (b + disc)
       : (disc - b) / (2 * B);
+    // slope = v_f / (B + P_gas·V_gas/squeezed²), written without the square:
+    // gas thins geometrically as it is carried from node to node, and at
+    // 1e-280 mol the square underflows to zero and takes the slope with it.
+    // Thinner still, the rise itself underflows: a pocket that answers with
+    // exactly nothing, which the caller reads as no stiffer than the row it
+    // already has.
     const squeezed = P_gas + rise;
-    const slope = v_f / (B + (P_gas * V_gas) / (squeezed * squeezed));
-    if (!(rise > 0) || !isFinite(rise) || !(slope > 0) || !isFinite(slope)) {
+    const slope = (v_f * squeezed) / (B * squeezed + (P_gas / squeezed) * V_gas);
+    if (!(rise >= 0) || !isFinite(rise) || !(slope >= 0) || !isFinite(slope)) {
       throw new Error(
         `[PressureSolver] Invalid gas-cushion response for '${node.id}': rise=${rise} Pa, slope=${slope} Pa/kg for ` +
         `${dm} kg (V_gas=${V_gas} m³, V_liq=${V_liq} m³, P_gas=${P_gas} Pa, K=${K_liq} Pa)`
