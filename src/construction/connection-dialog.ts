@@ -1,6 +1,6 @@
 // Connection configuration dialog for creating connections between components
 
-import { PlantComponent, Port, Connection } from '../types';
+import { PlantComponent, PlantState, Port, Connection } from '../types';
 import type { TerrainSpec } from '../terrain-types';
 import { terrainHeightAt } from '../simulation/terrain';
 import { getComponentVisualHeight } from '../render/components';
@@ -33,20 +33,20 @@ const ABSOLUTE_TIP =
 
 // Pipe or direct connection: one rule, shared with the headless level checks
 import {
-  AUTO_PIPE_MIN_AREA, AUTO_PIPE_MIN_LENGTH, AUTO_PIPE_MAX_DIRECT_VOLUME, createsPipe,
+  AUTO_PIPE_NEIGHBOUR_SHARE, createsPipe, smallerNeighbourVolume,
 } from './pipe-rules';
 import {
   connectionLengthRefusal, minConnectionLength, unstatedConnectionLength, unstatedFlowArea, type ConnectionSpan,
 } from './connection-length';
-export { AUTO_PIPE_MIN_AREA, AUTO_PIPE_MIN_LENGTH, AUTO_PIPE_MAX_DIRECT_VOLUME };
 
-// Why the rule has a volume limit, for the dialog's tooltip
+// What the rule is for, for the dialog's tooltip
 const AUTO_PIPE_TIP =
-  "A direct connection carries flow but holds no water of its own: half of " +
-  "its volume is added to each pump or valve at its ends, at that " +
-  "component's height. That is fine for a short stub. A long or fat run " +
-  "holds water somewhere else - up a hill, across the yard - so it gets its " +
-  "own pipe, which keeps that water where it really is.";
+  "A direct connection carries flow but holds no fluid of its own. That is " +
+  "fine while the run is small next to what it joins; one that holds more " +
+  `than ${100 * AUTO_PIPE_NEIGHBOUR_SHARE}% of its smaller neighbour gets a pipe of its own. ` +
+  "Pumps and valves don't count as neighbours: half of a direct run is added " +
+  "to the pump it meets, and a valve is part of the line it stands in. If you " +
+  "want the time water takes to cross a direct run, place a pipe and connect to that.";
 
 export interface ConnectionConfig {
   fromComponent: PlantComponent;
@@ -108,16 +108,33 @@ export class ConnectionDialog {
    * referenced to the terrain's own datum (sea level on a map with a sea).
    * Without this the sea's nozzle read "+4 m" while standing on a -4 m shelf.
    */
-  private terrainProvider: (() => TerrainSpec | undefined) | null = null;
+  private get terrain(): TerrainSpec | undefined { return this.plantProvider().terrain; }
 
-  /** Where to read the plant's terrain from (undefined = flat ground at 0). */
-  setTerrainProvider(provider: () => TerrainSpec | undefined): void {
-    this.terrainProvider = provider;
+  private plantProvider: () => PlantState = () => { throw new Error('[ConnectionDialog] opened before it was given a plant'); };
+
+  /** Where to read the plant from: its ground, and the size of what a run joins. */
+  setPlantProvider(provider: () => PlantState): void {
+    this.plantProvider = provider;
+  }
+
+  private neighbourAt: { heights: string; volume: number } | null = null;
+
+  /** m3 - the smaller neighbour of the run in the form (see pipe-rules.ts). */
+  private neighbourVolume(fromElevation: number, toElevation: number): number {
+    // Only the heights can change it while the dialog is open (which floor of
+    // a building a line enters), and asking builds the component
+    const heights = `${fromElevation},${toElevation}`;
+    if (this.neighbourAt?.heights !== heights) {
+      this.neighbourAt = { heights, volume: smallerNeighbourVolume(this.plantProvider(),
+        { componentId: this.fromComponent!.id, portId: this.fromPort!.id, elevation: fromElevation },
+        { componentId: this.toComponent!.id, portId: this.toPort!.id, elevation: toElevation }) };
+    }
+    return this.neighbourAt.volume;
   }
 
   /** Height of the ground under a component (0 on a plant with no terrain). */
   private groundUnder(component: PlantComponent): number {
-    return terrainHeightAt(this.terrainProvider?.() ?? undefined, component.position);
+    return terrainHeightAt(this.terrain, component.position);
   }
 
   /**
@@ -228,6 +245,7 @@ export class ConnectionDialog {
     this.fromPort = fromPort;
     this.toPort = toPort;
     this.currentCallback = callback;
+    this.neighbourAt = null;
     this.suggestedLength = options?.suggestedLength ?? null;
 
     // Set title
@@ -629,10 +647,7 @@ export class ConnectionDialog {
     pipeNote.title = AUTO_PIPE_TIP;
     pipeNote.innerHTML = `
       <div style="font-size: 12px; color: #7af; margin-bottom: 5px;">Automatic Pipe Creation</div>
-      <div id="pipe-status" style="font-size: 11px; color: #99aacc;">
-        Pipes are automatically created for connections with flow area > ${AUTO_PIPE_MIN_AREA} m² and length > ${AUTO_PIPE_MIN_LENGTH} m,
-        or holding more than ${AUTO_PIPE_MAX_DIRECT_VOLUME} m³
-      </div>
+      <div id="pipe-status" style="font-size: 11px; color: #99aacc;"></div>
     `;
     this.bodyElement.appendChild(pipeNote);
 
@@ -642,25 +657,35 @@ export class ConnectionDialog {
     const updatePipeStatus = () => {
       const area = parseFloat(flowAreaInput.value);
       const length = parseFloat(lengthInput.value);
-      const willCreatePipe = createsPipe(area, length);
+      const neighbour = this.neighbourVolume(
+        parseFloat(fromElevInput.value) || 0, parseFloat(toElevInput.value) || 0);
+      const willCreatePipe = createsPipe(area, length, neighbour);
+      const held = area * length;
+      const litres = (m3: number) => m3 < 1 ? `${(m3 * 1000).toFixed(0)} L` : `${m3.toFixed(m3 < 100 ? 1 : 0)} m³`;
+      const share = 100 * held / neighbour;
+      const holds = !Number.isFinite(held) ? ''
+        : `It holds ${litres(held)}, ` + (Number.isFinite(neighbour)
+          ? `${share < 0.1 ? 'under 0.1' : share.toFixed(share < 10 ? 1 : 0)}% of its smaller neighbour (${litres(neighbour)}); ` +
+            `over ${100 * AUTO_PIPE_NEIGHBOUR_SHARE}% it gets a pipe.`
+          : 'with no tank or vessel at either end to compare it with.');
 
       if (willCreatePipe) {
         const diameter = Math.sqrt(area * 4 / Math.PI);
         const rating = ratingInput ? parseFloat(ratingInput.value) : NaN;
         const ratingNote = Number.isFinite(rating) ? `, rated ${rating} bar` : '';
-        pipeStatus.innerHTML = `✓ A pipe will be created (diameter: ${diameter.toFixed(3)} m${ratingNote})`;
+        pipeStatus.innerHTML = `✓ A pipe will be created (diameter: ${diameter.toFixed(3)} m${ratingNote}). ${holds}`;
         pipeStatus.style.color = '#4a4';
       } else {
-        const volume = area * length;
-        pipeStatus.innerHTML = Number.isFinite(volume)
-          ? `Direct connection (no pipe needed - holds ${(volume * 1000).toFixed(0)} L)`
-          : 'Direct connection (no pipe needed)';
+        pipeStatus.innerHTML = `Direct connection, no pipe. ${holds}`;
         pipeStatus.style.color = '#99aacc';
       }
     };
 
     flowAreaInput.addEventListener('input', updatePipeStatus);
     lengthInput.addEventListener('input', updatePipeStatus);
+    // (after updateLengthConstraints, which may have moved the length)
+    fromElevInput.addEventListener('input', updatePipeStatus);
+    toElevInput.addEventListener('input', updatePipeStatus);
 
     // Bidirectional diameter <-> flow area coupling (A = π d²/4)
     const syncDiameterFromArea = () => {
@@ -747,7 +772,7 @@ export class ConnectionDialog {
   private twoEnds(): Parameters<typeof connectionLengthRefusal>[0] {
     return {
       components: new Map([this.fromComponent!, this.toComponent!].map(c => [c.id, c])),
-      terrain: this.terrainProvider?.(),
+      terrain: this.terrain,
     };
   }
 
@@ -839,7 +864,7 @@ export class ConnectionDialog {
         toElevation,
         flowArea,
         length,
-        createPipe: createsPipe(flowArea, length),
+        createPipe: createsPipe(flowArea, length, this.neighbourVolume(fromElevation, toElevation)),
         pressureRating
       };
 

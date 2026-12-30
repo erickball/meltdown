@@ -5055,8 +5055,114 @@ function hxTubePortNodeId(component: PlantComponent, portId: string): string {
 }
 
 /**
- * Create a flow connection from a plant connection
+ * The flow node a line opens into where it meets `portId` of a component,
+ * `localElevation` above the component's base. Most components are one node
+ * under their own id; the rest say which of theirs by the port.
  */
+function portNodeId(
+  plantState: PlantState, componentId: string, portId: string, localElevation: number | undefined,
+): string {
+  const component = plantState.components.get(componentId);
+  switch (component?.type) {
+    // Tube ports of a multi-bundle exchanger carry a `-b{n}` suffix naming
+    // which bundle they open into.
+    case 'heatExchanger':
+      if (portId.includes('tube')) return hxTubePortNodeId(component, portId);
+      return portId.includes('shell') ? `${componentId}-shell` : componentId;
+
+    // A building divided by floors answers at the ROOM the line reaches, found
+    // from the connection's own elevation. An undivided building keeps its
+    // bare id.
+    case 'building':
+      return buildingRoomNodeIdAt(component, localElevation);
+
+    // Steam path vs pumped fluid. Construction names the ports
+    // `${id}-pump-suction` / `${id}-pump-discharge` (water) and
+    // `${id}-steam-inlet` / `${id}-steam-exhaust` (steam); match on the suffix
+    // so a component id containing 'pump' doesn't misroute steam.
+    case 'turbine-driven-pump':
+      return portId.endsWith('pump-suction') || portId.endsWith('pump-discharge')
+        ? `${componentId}-pump` : componentId;
+
+    // A nodalized core barrel: the `-top` port opens into its top level, every
+    // other port into the core node itself (which is the BOTTOM level - see
+    // coreBarrelPortNodeId on what that assumes about flow direction).
+    case 'coreBarrel':
+      return coreBarrelPortNodeId(component as any, portId, coreGrid(component as any));
+
+    case 'crossVessel':
+      return portId.includes('inner') ? `${componentId}-inner`
+        : portId.includes('annulus') ? `${componentId}-annulus` : componentId;
+
+    // Port ids come in two formats - presets use bare names ('inlet',
+    // 'extraction-1') while construction-built plants prefix the component id
+    // ('turbine-1-inlet') - and matching only the bare form is how every
+    // construction-built turbine's exhaust and extraction lines used to
+    // silently map to nonexistent flow nodes. The outlet opens into the
+    // machine's own (exhaust) node; each extraction port has its own flow node
+    // named `${componentId}-extraction-N`, and the INLET opens into the
+    // highest-pressure one of those - the first stage of the chain
+    // fitTurbineStageNozzles builds - or into the exhaust node of a machine
+    // with no extraction ports (see createTurbineExtractionNodes).
+    case 'turbine-generator': {
+      if (portId === 'outlet' || portId.endsWith('-outlet')) return componentId;
+      if (portId === 'inlet' || portId.endsWith('-inlet')) {
+        const first = turbineFirstStage(component);
+        return first ? `${componentId}-${first.id}` : componentId;
+      }
+      const extraction = portId.match(/extraction-\d+$/);
+      if (extraction) return `${componentId}-${extraction[0]}`;
+      throw new Error(
+        `[Factory] Turbine '${componentId}': cannot map port '${portId}' to a flow node. ` +
+        `Expected inlet, outlet, or extraction-N.`
+      );
+    }
+    default:
+      return componentId;
+  }
+}
+
+/**
+ * m3 - what the node behind a port holds, as the simulation would build it;
+ * Infinity for one that never changes (the outside air). For the rule that
+ * decides which runs need a pipe (construction/pipe-rules.ts), which has to
+ * compare a run with the node it will really meet.
+ *
+ * The component is built with what it stands in and what takes up room inside
+ * it (tankContents, a vessel's core), and no lines.
+ */
+export function portNodeVolume(
+  plantState: PlantState, componentId: string, portId: string, localElevation: number | undefined,
+): number {
+  const all = plantState.components;
+  const family = new Set<string>();
+  for (let id: string | undefined = componentId; id && all.has(id) && !family.has(id); id = all.get(id)!.containedBy) family.add(id);
+  for (let before = 0; before < family.size;) {
+    before = family.size;
+    for (const [id, c] of all) {
+      if (c.type !== 'coreBarrel' && c.type !== 'heatExchanger' && c.type !== 'separator') continue;
+      const holder = c.containedBy;
+      if (holder && family.has(holder) && all.get(holder)!.type !== 'building') family.add(id);
+    }
+  }
+  // A build draws the strength of its walls; this one must not shift the
+  // draws of the plant that is really built next
+  const random = simulationRandom;
+  simulationRandom = createSeededRandom(0);
+  try {
+    // Copies: a build stamps its node ids on the components, and one still
+    // waiting for its fitters has a size all the same
+    const components = new Map([...family].map(id =>
+      [id, { ...all.get(id)!, underConstruction: undefined } as unknown as PlantComponent]));
+    const part: PlantState = { ...plantState, components, connections: [] };
+    const nodeId = portNodeId(part, componentId, portId, localElevation);
+    const node = createSimulationFromPlant(part).flowNodes.get(nodeId);
+    if (!node) throw new Error(`[Factory] '${componentId}': port '${portId}' opens into '${nodeId}', which does not exist.`);
+    return node.isBoundary ? Infinity : node.volume;
+  } finally {
+    simulationRandom = random;
+  }
+}
 
 /**
  * Charge a connection for the tube-side friction of any heat exchanger it
@@ -5135,6 +5241,9 @@ function addHeatExchangerTubeFriction(
   }
 }
 
+/**
+ * Create a flow connection from a plant connection
+ */
 function createFlowConnectionFromPlantConnection(
   connection: Connection,
   plantState: PlantState,
@@ -5156,110 +5265,8 @@ function createFlowConnectionFromPlantConnection(
     return null;
   }
 
-  // Determine flow node IDs (heat exchangers have -tube/-shell suffixes)
-  let fromNodeId = connection.fromComponentId;
-  let toNodeId = connection.toComponentId;
-
-  // Handle heat exchanger port mappings. Tube ports of a multi-bundle
-  // exchanger carry a `-b{n}` suffix naming which bundle they open into.
-  if (fromComponent?.type === 'heatExchanger') {
-    if (connection.fromPortId.includes('tube')) {
-      fromNodeId = hxTubePortNodeId(fromComponent, connection.fromPortId);
-    } else if (connection.fromPortId.includes('shell')) {
-      fromNodeId = `${connection.fromComponentId}-shell`;
-    }
-  }
-  if (toComponent?.type === 'heatExchanger') {
-    if (connection.toPortId.includes('tube')) {
-      toNodeId = hxTubePortNodeId(toComponent, connection.toPortId);
-    } else if (connection.toPortId.includes('shell')) {
-      toNodeId = `${connection.toComponentId}-shell`;
-    }
-  }
-
-  // A building divided by floors answers at the ROOM the line reaches, found
-  // from the connection's own elevation. Same idea as the exchanger's port
-  // suffixes above: a component with several nodes needs the port to say
-  // which one. An undivided building keeps its bare id, so nothing moves.
-  if (fromComponent?.type === 'building') {
-    fromNodeId = buildingRoomNodeIdAt(fromComponent, connection.fromElevation);
-  }
-  if (toComponent?.type === 'building') {
-    toNodeId = buildingRoomNodeIdAt(toComponent, connection.toElevation);
-  }
-
-  // Handle turbine-driven pump port mappings (steam path vs pumped fluid).
-  // Construction names the ports `${id}-pump-suction` / `${id}-pump-discharge`
-  // (water) and `${id}-steam-inlet` / `${id}-steam-exhaust` (steam); match on
-  // the suffix so a component id containing 'pump' doesn't misroute steam.
-  const isTdPumpWaterPort = (portId: string) =>
-    portId.endsWith('pump-suction') || portId.endsWith('pump-discharge');
-  if (fromComponent?.type === 'turbine-driven-pump' && isTdPumpWaterPort(connection.fromPortId)) {
-    fromNodeId = `${connection.fromComponentId}-pump`;
-  }
-  if (toComponent?.type === 'turbine-driven-pump' && isTdPumpWaterPort(connection.toPortId)) {
-    toNodeId = `${connection.toComponentId}-pump`;
-  }
-
-  // A nodalized core barrel: the `-top` port opens into its top level, every
-  // other port into the core node itself (which is the BOTTOM level - see
-  // coreBarrelPortNodeId on what that assumes about flow direction).
-  if (fromComponent?.type === 'coreBarrel') {
-    fromNodeId = coreBarrelPortNodeId(
-      fromComponent as any, connection.fromPortId, coreGrid(fromComponent as any));
-  }
-  if (toComponent?.type === 'coreBarrel') {
-    toNodeId = coreBarrelPortNodeId(
-      toComponent as any, connection.toPortId, coreGrid(toComponent as any));
-  }
-
-  // Handle cross-vessel port mappings (inner vs annulus)
-  if (fromComponent?.type === 'crossVessel') {
-    if (connection.fromPortId.includes('inner')) {
-      fromNodeId = `${connection.fromComponentId}-inner`;
-    } else if (connection.fromPortId.includes('annulus')) {
-      fromNodeId = `${connection.fromComponentId}-annulus`;
-    }
-  }
-  if (toComponent?.type === 'crossVessel') {
-    if (connection.toPortId.includes('inner')) {
-      toNodeId = `${connection.toComponentId}-inner`;
-    } else if (connection.toPortId.includes('annulus')) {
-      toNodeId = `${connection.toComponentId}-annulus`;
-    }
-  }
-
-  // Handle turbine-generator port mappings. Port ids come in two formats -
-  // presets use bare names ('inlet', 'extraction-1') while construction-built
-  // plants prefix the component id ('turbine-1-inlet') - and matching only
-  // the bare form is how every construction-built turbine's exhaust and
-  // extraction lines used to silently map to nonexistent flow nodes. The
-  // outlet opens into the machine's own (exhaust) node; each extraction
-  // port has its own flow node named `${componentId}-extraction-N`, and the
-  // INLET opens into the highest-pressure one of those - the first stage of
-  // the chain fitTurbineStageNozzles builds - or into the exhaust node of a
-  // machine with no extraction ports (see createTurbineExtractionNodes).
-  const turbinePortNodeId = (componentId: string, portId: string): string | null => {
-    if (portId === 'outlet' || portId.endsWith('-outlet')) {
-      return null;  // main turbine node
-    }
-    if (portId === 'inlet' || portId.endsWith('-inlet')) {
-      const first = turbineFirstStage(plantState.components.get(componentId));
-      return first ? `${componentId}-${first.id}` : null;
-    }
-    const extraction = portId.match(/extraction-\d+$/);
-    if (extraction) return `${componentId}-${extraction[0]}`;
-    throw new Error(
-      `[Factory] Turbine '${componentId}': cannot map port '${portId}' to a flow node. ` +
-      `Expected inlet, outlet, or extraction-N.`
-    );
-  };
-  if (fromComponent?.type === 'turbine-generator') {
-    fromNodeId = turbinePortNodeId(connection.fromComponentId, connection.fromPortId) ?? fromNodeId;
-  }
-  if (toComponent?.type === 'turbine-generator') {
-    toNodeId = turbinePortNodeId(connection.toComponentId, connection.toPortId) ?? toNodeId;
-  }
+  const fromNodeId = portNodeId(plantState, connection.fromComponentId, connection.fromPortId, connection.fromElevation);
+  const toNodeId = portNodeId(plantState, connection.toComponentId, connection.toPortId, connection.toElevation);
 
   // Gravity along the connection runs between the two CONNECTION POINTS: each
   // component's base (the ground under it plus its own elevation) plus the

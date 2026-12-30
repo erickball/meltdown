@@ -3,31 +3,60 @@
 // dialog, and the headless level checks that build a level's answer the way a
 // player would - so the two cannot drift apart.
 //
-// A direct connection carries flow but holds no fluid of its own: the factory
-// lumps HALF of its A·L into each in-line endpoint (pump, valve) at that
-// endpoint's elevation (see the pipe-inventory lumping pass in
-// createSimulationFromPlant). That is right for a stub, and wrong for a run
-// whose fluid is somewhere else: 250 m of 12-inch discharge line climbing
-// 20 m to a pool lumped 8.8 m³ into the pump's 1.8 m³ casing, flat at the
-// pump's elevation, and a sea flooding that box slammed its suction column to
-// a stop on the last 15 L of air (24 bar, burst casing) - where real water
-// would have climbed the line and been slowed by gravity.
+// A direct connection carries flow but holds no fluid of its own. How much
+// that matters depends on what the run joins, so the run is measured against
+// the smaller of its two neighbours. Between two tanks, leaving out a run that
+// holds a tenth of the smaller one put its pressure no further from a line of
+// real pipes than leaving out one that holds a hundredth; from about a third
+// it shows (2026-12-30, four pairs of steam, water and gas).
+//
+// Pumps and valves are not neighbours in this sense. The factory adds half of
+// each run they touch to a pump's node, and folds a valve into the line it
+// stands in, so a run is judged by what is beyond a valve, and by its far end
+// where it meets a pump. Measured against the pump itself, every long
+// small-bore suction or discharge line would be a pipe. What a direct line to
+// a pump gives up is time: hot water comes through it in about half the time
+// it takes to cross the real one.
 
-/** A run at least this big AND this long is a pipe: 0.03 m² is a ~20 cm
- *  bore, so small instrument and drain lines stay direct, service lines don't. */
-export const AUTO_PIPE_MIN_AREA = 0.03;   // m²
-export const AUTO_PIPE_MIN_LENGTH = 1;    // m
+import type { PlantState } from '../types';
+import { portNodeVolume } from '../simulation/factory';
 
-/** ...and a run holding more than this is a pipe whatever its bore. The
- *  smallest pump node is 0.3 m³ (factory), so a direct run can lump at most
- *  a sixth of that into it: a 2-inch line stays direct up to ~50 m, a 6-inch
- *  one up to ~6 m. */
-export const AUTO_PIPE_MAX_DIRECT_VOLUME = 0.1;   // m³
+/** A run holding more than this share of its smaller neighbour is a pipe. */
+export const AUTO_PIPE_NEIGHBOUR_SHARE = 0.1;
 
-/** Does a run of this flow area (m²) and length (m) get its own pipe? */
-export function createsPipe(flowArea: number, length: number): boolean {
-  return (flowArea > AUTO_PIPE_MIN_AREA && length > AUTO_PIPE_MIN_LENGTH)
-    || flowArea * length > AUTO_PIPE_MAX_DIRECT_VOLUME;
+/** One end of a run: the port it meets, and how high above the component's base (m). */
+export interface RunEnd { componentId: string; portId: string; elevation?: number }
+
+/**
+ * m3 - what the smaller of a run's neighbours holds, looking through valves to
+ * what is already connected behind them. Infinity if it has none that count:
+ * pumps at both ends, or nothing behind the valve yet.
+ */
+export function smallerNeighbourVolume(plant: PlantState, from: RunEnd, to: RunEnd): number {
+  const seen = new Set<string>();
+  const beyond = (end: RunEnd): number => {
+    const type = plant.components.get(end.componentId)?.type;
+    if (type === undefined) return Infinity;   // the outside air
+    if (type === 'pump' || type === 'turbine-driven-pump') return Infinity;
+    if (type !== 'valve') return portNodeVolume(plant, end.componentId, end.portId, end.elevation);
+    if (seen.has(end.componentId)) return Infinity;
+    seen.add(end.componentId);
+    let least = Infinity;
+    for (const c of plant.connections) {
+      if (c.fromComponentId === end.componentId) {
+        least = Math.min(least, beyond({ componentId: c.toComponentId, portId: c.toPortId, elevation: c.toElevation }));
+      } else if (c.toComponentId === end.componentId) {
+        least = Math.min(least, beyond({ componentId: c.fromComponentId, portId: c.fromPortId, elevation: c.fromElevation }));
+      }
+    }
+    return least;
+  };
+  return Math.min(beyond(from), beyond(to));
+}
+
+/** Does a run of this flow area (m²) and length (m) get its own pipe, next to a neighbour of this size (m³)? */
+export function createsPipe(flowArea: number, length: number, neighbourVolume: number): boolean {
+  return flowArea * length > AUTO_PIPE_NEIGHBOUR_SHARE * neighbourVolume;
 }
 
 // A pipe is ONE well-mixed node, and that node sits at the middle of its run

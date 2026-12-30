@@ -1830,9 +1830,9 @@ function init() {
   // no idea a warehouse exists - it just shows a number when there is one.
   connectionDialog.setPipeStockProvider(() => pipeMetersRemaining(plantState));
   connectionDialog.setYardPipeSpecProvider(() => stockedPipeSpecId(plantState));
-  // Absolute elevations in the dialog are ground + elevation + port, so it
-  // needs the ground
-  connectionDialog.setTerrainProvider(() => plantState.terrain);
+  // Absolute elevations in the dialog are ground + elevation + port, and
+  // whether a run becomes a pipe depends on what it joins
+  connectionDialog.setPlantProvider(() => plantState);
   const constructionManager = new ConstructionManager(plantState);
 
   // Construction cost panel elements

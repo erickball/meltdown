@@ -56,7 +56,7 @@ import {
 import type { PlantState, PlantComponent, Connection } from '../src/types';
 import { LEVELS } from '../src/game-mode/levels';
 import { ConstructionManager } from '../src/construction/construction-manager';
-import { createsPipe } from '../src/construction/pipe-rules';
+import { createsPipe, smallerNeighbourVolume } from '../src/construction/pipe-rules';
 import { getStock } from '../src/game/stock';
 
 interface PlantJson {
@@ -378,9 +378,8 @@ function sfpLine(
 /**
  * Lay an answer's runs the way a player's connection dialog does: through
  * the ConstructionManager, as a real pipe or a direct connection by the same
- * rule the dialog applies (src/construction/pipe-rules.ts). A long run built
- * as a bare connection would lump its whole inventory into the pump at the
- * pump's elevation - a plant no player can build, with physics of its own.
+ * rule the dialog applies (src/construction/pipe-rules.ts), so what is
+ * checked is the plant a player's answer would really be.
  *
  * The level is loaded the way main.ts loads it (the manager clears the plant
  * it is handed, so the components go in afterwards, then normalizeLoadedPlant).
@@ -409,7 +408,10 @@ function sfpBuild(plant: PlantJsonRW, runs: SfpRun[]): {
   const lastHop: string[] = [];
   for (const r of runs) {
     const connectionsBefore = ps.connections.length;
-    const ok = createsPipe(r.flowArea, r.length)
+    const neighbour = smallerNeighbourVolume(ps,
+      { componentId: r.fromComponentId, portId: r.fromPortId, elevation: r.fromElevation },
+      { componentId: r.toComponentId, portId: r.toPortId, elevation: r.toElevation });
+    const ok = createsPipe(r.flowArea, r.length, neighbour)
       ? cm.createConnectionWithPipe(r.fromPortId, r.toPortId, r.flowArea, r.length, r.fromElevation, r.toElevation)
       : cm.createConnection(r.fromPortId, r.toPortId, r.fromElevation, r.toElevation, r.flowArea, r.length);
     if (!ok) {
