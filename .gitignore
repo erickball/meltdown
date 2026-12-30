@@ -62,3 +62,4 @@ scripts/*.npz
 # scratch folder holding proprietary extracts is one careless `git add` from
 # being published. Ignored so it cannot be staged by accident.
 tmp/
+src/simulation/meltdown and survival llm.code-workspace
