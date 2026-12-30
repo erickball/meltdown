@@ -5054,6 +5054,10 @@ function hxTubePortNodeId(component: PlantComponent, portId: string): string {
   return hxTubeNodeId(component.id, b);
 }
 
+/** Form loss (K) of a line that states none: a nozzle in, a nozzle out, and the
+ *  elbows and tees it does not list. See resistanceCoeff below. */
+export const DEFAULT_FORM_LOSS = 5;
+
 /**
  * The flow node a line opens into where it meets `portId` of a component,
  * `localElevation` above the component's base. Most components are one node
@@ -5426,7 +5430,7 @@ function createFlowConnectionFromPlantConnection(
 
   // The vanes and the pick-off ring are charged on the line into the
   // separator, on that line's own area
-  let resistanceCoeff = connection.resistanceCoeff ?? 5;
+  let resistanceCoeff = connection.resistanceCoeff ?? DEFAULT_FORM_LOSS;
   for (const e of [fromSep, toSep]) {
     if (e?.port === 'inlet') resistanceCoeff += e.s.lossCoefficient * (flowArea / separatorFlowArea(e.s)) ** 2;
   }

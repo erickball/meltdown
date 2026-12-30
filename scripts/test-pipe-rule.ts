@@ -1,14 +1,15 @@
 /**
  * Which runs are laid as a pipe (src/construction/pipe-rules.ts): those that
  * hold more than a tenth of the smaller thing they join, pumps and valves not
- * counting.
+ * counting. And that a run laid as pipes flows like the same run laid direct.
  *
  *   npx tsx scripts/test-pipe-rule.ts   (also part of `npm test`)
  */
 import * as fs from 'fs';
 import * as path from 'path';
 import { fileURLToPath } from 'url';
-import { test, assert, report } from './lib/sim-harness';
+import { test, assert, report, buildSim, run } from './lib/sim-harness';
+import { ConstructionManager } from '../src/construction/construction-manager';
 import { createSimulationFromPlant, setSimulationRandomSeed } from '../src/simulation';
 import { portNodeVolume } from '../src/simulation/factory';
 import { createsPipe, smallerNeighbourVolume, type RunEnd } from '../src/construction/pipe-rules';
@@ -82,6 +83,32 @@ test('the size is the one the simulation gives the node, for every port in the p
     assert(JSON.stringify([...plant.components]) === stamps, `${file}: asking changed the plant`);
   }
   assert(ports > 60, `only ${ports} ports compared`);
+});
+
+test('a run flows the same laid as one pipe, as a chain of them, or direct', () => {
+  const flow = (drop: number, asPipe: boolean): { q: number; pipes: number } => {
+    const plant = plantOf([]), manager = new ConstructionManager(plant);
+    const water = { ...FLUID, pressure: 3600, phase: 'two-phase', quality: 1e-5 };
+    const wide = (id: string, x: number, elevation: number) => make(id, 'tank', {
+      width: 30, height: 6, wallThickness: 0.02, fillLevel: 0.6, position: { x, y: 0 }, elevation, fluid: water, initialNcg: { N2: 1 },
+    });
+    for (const t of [wide('high', 0, drop), wide('low', 40, 0)]) plant.components.set(t.id, t);
+    const laid = asPipe ? manager.createConnectionWithPipe('high-out', 'low-in', 0.07, 60, 0.5, 0.5)
+      : manager.createConnection('high-out', 'low-in', 0.5, 0.5, 0.07, 60);
+    assert(laid, `not laid: ${manager.takeRefusal()}`);
+    const sim = buildSim([...plant.components], plant.connections);
+    run(sim, 60, 1);
+    return {
+      q: sim.state.flowConnections.find(c => c.toNodeId === 'low')!.massFlowRate,
+      pipes: [...plant.components.values()].filter(c => c.type === 'pipe').length,
+    };
+  };
+  for (const [drop, pipes] of [[2, 1], [14, 3]]) {
+    const direct = flow(drop, false), laid = flow(drop, true);
+    assert(laid.pipes === pipes, `${laid.pipes} pipes for a ${drop} m drop`);
+    assert(direct.q > 50 && Math.abs(laid.q / direct.q - 1) < 0.01,
+      `${drop} m drop: ${laid.q.toFixed(1)} kg/s through ${pipes} pipe(s), ${direct.q.toFixed(1)} direct`);
+  }
 });
 
 report('Pipe rule');

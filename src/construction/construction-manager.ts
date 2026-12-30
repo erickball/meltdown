@@ -45,7 +45,7 @@ import {
 } from '../render/grid-geometry';
 import { buildGhost } from '../game/build-queue';
 import { terrainHeightAt } from '../simulation/terrain';
-import { ambientAir } from '../simulation/factory';
+import { ambientAir, DEFAULT_FORM_LOSS } from '../simulation/factory';
 import { pipeSegmentCount } from './pipe-rules';
 import { connectionLengthRefusal } from './connection-length';
 import { sliceRoute } from '../render/grid-geometry';
@@ -2344,11 +2344,21 @@ export class ConstructionManager {
     // -> component. Elevations are relative to each component's bottom. None
     // carries a length of its own - the factory gives a stub half of each
     // pipe it joins - so none is charged: the run was charged above, once.
-    this.createConnection(fromPortId, `${segmentIds[0]}-left`, fromElevation, pipeRelElev);
+    //
+    // The fittings of the run are charged once too, half at each end: left
+    // unsaid, every joint would be a line with nozzles and elbows of its own,
+    // and a run of three pipes lost four times what the same line laid direct
+    // does. The joints inside a chain are plain pipe; their wall friction
+    // comes from the length.
+    const endLoss = DEFAULT_FORM_LOSS / 2;
+    const stub = (from: string, to: string, fromElev: number, toElev: number, loss: number) =>
+      this.createConnection(from, to, fromElev, toElev,
+        undefined, undefined, undefined, undefined, undefined, loss);
+    stub(fromPortId, `${segmentIds[0]}-left`, fromElevation, pipeRelElev, endLoss);
     for (let i = 0; i + 1 < segmentIds.length; i++) {
-      this.createConnection(`${segmentIds[i]}-right`, `${segmentIds[i + 1]}-left`, pipeRelElev, pipeRelElev);
+      stub(`${segmentIds[i]}-right`, `${segmentIds[i + 1]}-left`, pipeRelElev, pipeRelElev, 0);
     }
-    this.createConnection(`${segmentIds[segmentIds.length - 1]}-right`, toPortId, pipeRelElev, toElevation);
+    stub(`${segmentIds[segmentIds.length - 1]}-right`, toPortId, pipeRelElev, toElevation, endLoss);
 
     console.log(`[Construction] Created ${segments === 1 ? `pipe '${pipeId}'`
       : `${segments} pipes (${segmentIds.join(', ')}) climbing ${(zEnd - zStart).toFixed(1)} m`} ` +
@@ -2444,7 +2454,8 @@ export class ConstructionManager {
     length?: number,
     fromPhaseTolerance?: number,
     toPhaseTolerance?: number,
-    route?: Point[]   // plan polyline drawn in grid view (rendering only)
+    route?: Point[],   // plan polyline drawn in grid view (rendering only)
+    resistanceCoeff?: number   // form loss K; unset = DEFAULT_FORM_LOSS (factory)
   ): boolean {
     // Find components by searching for which component owns each port
     // This is more robust than parsing port IDs, which can have varying formats
@@ -2663,7 +2674,8 @@ export class ConstructionManager {
       toPhaseTolerance: toPhaseTolerance,
       flowArea: flowArea,
       length: effectiveLength,
-      ...(route && route.length >= 2 ? { route } : {})
+      ...(route && route.length >= 2 ? { route } : {}),
+      ...(resistanceCoeff !== undefined ? { resistanceCoeff } : {})
     };
 
     // A pump's suction line points INTO the pump and its discharge OUT of
