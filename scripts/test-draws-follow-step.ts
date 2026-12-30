@@ -9,7 +9,8 @@
  *
  *   npx tsx scripts/test-draws-follow-step.ts   (also part of `npm test`)
  */
-import { test, assert, report, buildSimFromFile } from './lib/sim-harness';
+import * as fs from 'fs';
+import { test, assert, report, buildSimFromFile, buildSimFromPlantJson } from './lib/sim-harness';
 import { averageState, outEnthalpy, withInventory, type OutLine } from '../src/simulation/operators/flushed-node';
 import type { PressureSolver } from '../src/simulation/operators/pressure-solver';
 import { emptyGasComposition, totalMass } from '../src/simulation/gas-properties';
@@ -88,7 +89,19 @@ const water = (s: { flowNodes: Map<string, FlowNode> }): number => {
 };
 
 await test('PWR: a separator is given no heat, long steps hold, no water is lost, and feedwater settles', () => {
-  const sim = buildSimFromFile('src/presets/pwr.json', { minDt: 1e-6, maxDt: 0.5, relTol: 1e-3 });
+  // With its turbine exhausting through a 2 m pipe, a few kg of steam replaced
+  // many times a second. The preset itself exhausts straight into the condenser.
+  const data = JSON.parse(fs.readFileSync('src/presets/pwr.json', 'utf-8'));
+  const wet = { temperature: 306, pressure: 5000, phase: 'two-phase', quality: 0.9, flowRate: 0 };
+  data.components.push([DUCT, { id: DUCT, type: 'pipe', label: 'Exhaust pipe', position: { x: 88.5, y: 75 }, rotation: 0,
+    diameter: 2, thickness: 0.035, length: 8.73, pressureRating: 60, elevation: 8, endPosition: { x: 88.5, y: 75 }, endElevation: 7,
+    ports: [{ id: `${DUCT}-left`, position: { x: 0, y: 0 }, direction: 'both' }, { id: `${DUCT}-right`, position: { x: 8.73, y: 0 }, direction: 'both' }],
+    fluid: wet }]);
+  const exhaust = data.connections.findIndex((c: { fromComponentId: string }) => c.fromComponentId === 'turbine-1');
+  data.connections.splice(exhaust, 1,
+    { fromComponentId: 'turbine-1', fromPortId: 'outlet', toComponentId: DUCT, toPortId: `${DUCT}-left`, fromElevation: 0, toElevation: 1 },
+    { fromComponentId: DUCT, fromPortId: `${DUCT}-right`, toComponentId: 'condenser-1', toPortId: 'condenser-1-inlet', fromElevation: 1, toElevation: 6 });
+  const sim = buildSimFromPlantJson(data, { minDt: 1e-6, maxDt: 0.5, relTol: 1e-3 });
   const m0 = water(sim.state);
   let stamped = 0;
   for (let i = 0; i < 30; i++) {

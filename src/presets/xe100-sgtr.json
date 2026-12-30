@@ -3539,8 +3539,9 @@
       "initialFlowRate": 56.099999999999994,
       "fromElevation": 0,
       "toElevation": 4,
-      "flowArea": 0.5,
-      "length": 6
+      "flowArea": 4,
+      "length": 6,
+      "resistanceCoeff": 1
     },
     {
       "fromComponentId": "pipe-ms-1",

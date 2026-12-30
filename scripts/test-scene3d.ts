@@ -1091,14 +1091,14 @@ for (const f of distinctPresets()) {
 
   const w4 = loadPlant('../src/presets/w4loop.json');
   const m = buildScene3D(w4), d = duct(m)!, b = boxOf(m);
-  check('the 4-loop turbine exhausts straight down, as the pipe the design has there', d?.axis.z === -1 && d.componentId === 'pipe-turbine-1-condenser-1');
+  check('the 4-loop turbine exhausts straight down', d?.axis.z === -1);
   const foot = ductCorners(d, d.sections[d.sections.length - 1]);
   check('...onto the top of its condenser, all of it', inFace(foot, b, ['x', 'y']) && foot.every(q => Math.abs(q.z - (b.center.z + b.size.z / 2)) < 1e-9));
   const deck = m.parts.find(p => p.id === 'turbine-1:deck');
   const hits = deck?.shape === 'solids' ? deck.solids.filter(s => s.kind === 'box' && (['x', 'y', 'z'] as const).every(k => Math.abs(s.center[k] - b.center[k]) < (s.size[k] + b.size[k]) / 2)).length : -1;
   check('...from a deck whose columns stand clear of the condenser', hits === 0, `${hits} pieces in it`);
   const grid = new GridView().planRuns(w4);
-  check('...and the grid view draws no run for it', !Array.from(grid.keys()).some(k => 'id' in k ? k.id === 'pipe-turbine-1-condenser-1' : [k.fromComponentId, k.toComponentId].includes('pipe-turbine-1-condenser-1')));
+  check('...and the grid view draws no run for it', !Array.from(grid.keys()).some(k => !('id' in k) && k.fromComponentId === 'turbine-1' && k.toComponentId === 'condenser-1'));
 
   // Every preset with a turbine stands it on a deck over its condenser, drains that to a pump in a pit, and houses its controllers
   for (const f of distinctPresets()) {

@@ -1694,9 +1694,10 @@ connect('val-tsv-1', 'val-tsv-1-out', 'turbine-1', 'inlet',
 // single biggest step-rejector in the 900 s tuning runs, 99% of rejections).
 // The turbine exhausts directly into the condenser, which is large and
 // partly flooded - exactly the neck-mounted arrangement of a real LP turbine
-// anyway.
+// anyway. The opening is sized for the steam, 0.05 m2 per kg/s at full load,
+// and K 1 is the exit velocity lost in the condenser.
 connect('turbine-1', 'outlet', 'condenser-1', 'condenser-1-inlet',
-  { initialFlowPhase: 'vapor', initialFlowRate: CONDENSATE_FLOW - EXTRACTION_FLOW_LP, fromElevation: 0, toElevation: 4, flowArea: 0.5, length: 6 });
+  { initialFlowPhase: 'vapor', initialFlowRate: CONDENSATE_FLOW - EXTRACTION_FLOW_LP, fromElevation: 0, toElevation: 4, flowArea: 4, length: 6, resistanceCoeff: 1 });
 
 // Turbine bypass off the main steam line, which both bundles relieve
 // through, discharging into the condenser (full design steam flow at the
