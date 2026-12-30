@@ -188,7 +188,7 @@
         "width": 4,
         "height": 13,
         "hxType": "helical",
-        "tubeCount": 2200,
+        "tubeCount": 3300,
         "pressureRating": 100,
         "tubePressureRating": 90,
         "shellPressureRating": 100,
@@ -239,7 +239,7 @@
           "temperature": 549,
           "pressure": 6000000,
           "phase": "two-phase",
-          "quality": 0.02,
+          "quality": 0.042,
           "flowRate": 0
         },
         "nqa1": true,
@@ -265,7 +265,7 @@
         "running": true,
         "speed": 1,
         "ratedFlow": 100,
-        "ratedHead": 2000,
+        "ratedHead": 2300,
         "orientation": "left-right",
         "ports": [
           {
@@ -326,10 +326,10 @@
         "stages": 1,
         "running": true,
         "power": 0,
-        "ratedPower": 330000000,
-        "ratedSteamFlow": 550,
+        "ratedPower": 80000000,
+        "ratedSteamFlow": 120,
         "efficiency": 0.85,
-        "governorValve": 1,
+        "governorValve": 0.7,
         "generatorEfficiency": 0.98,
         "ports": [
           {
@@ -431,8 +431,8 @@
         "elevation": -2,
         "diameter": 0.4,
         "running": true,
-        "speed": 0.65,
-        "ratedFlow": 550,
+        "speed": 1,
+        "ratedFlow": 150,
         "ratedHead": 100,
         "orientation": "left-right",
         "ports": [
@@ -478,8 +478,8 @@
         "elevation": 0,
         "diameter": 0.4,
         "running": true,
-        "speed": 0.55,
-        "ratedFlow": 550,
+        "speed": 0.85,
+        "ratedFlow": 150,
         "ratedHead": 650,
         "orientation": "left-right",
         "ports": [
@@ -763,6 +763,146 @@
         "endElevation": -2,
         "nqa1": true
       }
+    ],
+    [
+      "bui-ctl",
+      {
+        "id": "bui-ctl",
+        "type": "building",
+        "label": "Control Building",
+        "position": {
+          "x": 80,
+          "y": 60
+        },
+        "rotation": 0,
+        "elevation": 0,
+        "shape": "rectangle",
+        "width": 12.5,
+        "length": 9,
+        "height": 5,
+        "wallThickness": 0.6,
+        "steelFraction": 0.05,
+        "pressureRating": 2,
+        "fillLevel": 0,
+        "ports": [],
+        "fluid": {
+          "temperature": 293,
+          "pressure": 101325,
+          "phase": "vapor",
+          "quality": 1,
+          "flowRate": 0
+        },
+        "initialNcg": {
+          "N2": 0.78,
+          "O2": 0.21,
+          "Ar": 0.009
+        },
+        "nqa1": true
+      }
+    ],
+    [
+      "ctl-rods-1",
+      {
+        "id": "ctl-rods-1",
+        "type": "controller",
+        "controllerType": "pid",
+        "label": "Rod Control (Core Outlet T)",
+        "position": {
+          "x": 76.5,
+          "y": 62
+        },
+        "rotation": 0,
+        "elevation": 0,
+        "width": 2.5,
+        "height": 2.5,
+        "ports": [],
+        "pid": {
+          "sensor": {
+            "kind": "node-temperature",
+            "targetId": "cb-1"
+          },
+          "setpoint": 1013,
+          "actuator": {
+            "kind": "control-rods",
+            "targetId": "",
+            "min": 0,
+            "max": 1,
+            "rateLimit": 0.001
+          }
+        },
+        "containedBy": "bui-ctl"
+      }
+    ],
+    [
+      "ctl-sgp-1",
+      {
+        "id": "ctl-sgp-1",
+        "type": "controller",
+        "controllerType": "pid",
+        "label": "SG Pressure (Governor)",
+        "position": {
+          "x": 80,
+          "y": 62
+        },
+        "rotation": 0,
+        "elevation": 0,
+        "width": 2.5,
+        "height": 2.5,
+        "ports": [],
+        "pid": {
+          "sensor": {
+            "kind": "node-pressure",
+            "targetId": "hx-1-shell"
+          },
+          "setpoint": 6000000,
+          "invert": true,
+          "actuator": {
+            "kind": "governor-valve",
+            "targetId": "turbine-1",
+            "min": 0.02,
+            "max": 1,
+            "rateLimit": 0.05
+          }
+        },
+        "containedBy": "bui-ctl"
+      }
+    ],
+    [
+      "ctl-sgl-1",
+      {
+        "id": "ctl-sgl-1",
+        "type": "controller",
+        "controllerType": "pid",
+        "label": "SG Level (3-elem FW)",
+        "position": {
+          "x": 83.5,
+          "y": 62
+        },
+        "rotation": 0,
+        "elevation": 0,
+        "width": 2.5,
+        "height": 2.5,
+        "ports": [],
+        "pid": {
+          "sensor": {
+            "kind": "node-level",
+            "targetId": "hx-1-shell"
+          },
+          "setpoint": 5.5,
+          "feedforward": {
+            "kind": "connection-flow",
+            "targetId": "flow-hx-1-turbine-1"
+          },
+          "actuator": {
+            "kind": "pump-speed",
+            "targetId": "fw-pump-1",
+            "min": 0.05,
+            "max": 1,
+            "rateLimit": 0.05
+          }
+        },
+        "containedBy": "bui-ctl"
+      }
     ]
   ],
   "connections": [
@@ -848,7 +988,7 @@
       "toPortId": "condenser-1-inlet",
       "fromElevation": 0,
       "toElevation": 6,
-      "flowArea": 20,
+      "flowArea": 5,
       "length": 3,
       "resistanceCoeff": 1
     },
