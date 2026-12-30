@@ -47,6 +47,7 @@ import { buildGhost } from '../game/build-queue';
 import { terrainHeightAt } from '../simulation/terrain';
 import { ambientAir } from '../simulation/factory';
 import { pipeSegmentCount } from './pipe-rules';
+import { connectionLengthRefusal } from './connection-length';
 import { sliceRoute } from '../render/grid-geometry';
 import { saturationTemperature, saturationPressure } from '../simulation/water-properties';
 import {
@@ -265,15 +266,15 @@ export class ConstructionManager {
   private nextComponentId: number = 1;
   /**
    * Why the last build was refused, when it was the warehouse that refused
-   * it. The manager is headless, so it cannot raise the notification itself;
+   * it, or the length asked for could not span the two ends. The manager is headless, so it cannot raise the notification itself;
    * main.ts takes the message and shows it instead of a generic failure.
    */
-  private lastStockRefusal: string | null = null;
+  private lastRefusal: string | null = null;
 
-  /** The reason the last create* call returned null/false, if stock was it. */
-  takeStockRefusal(): string | null {
-    const reason = this.lastStockRefusal;
-    this.lastStockRefusal = null;
+  /** The reason the last create* call returned null/false, if it was refused by rule. */
+  takeRefusal(): string | null {
+    const reason = this.lastRefusal;
+    this.lastRefusal = null;
     return reason;
   }
 
@@ -301,11 +302,11 @@ export class ConstructionManager {
       storedType === 'pipe' ? (config.properties?.length as number | undefined) : undefined);
     const affordable = checkCharge(this.plantState, stockCharge);
     if (!affordable.ok) {
-      this.lastStockRefusal = affordable.reason;
+      this.lastRefusal = affordable.reason;
       console.warn(`[Construction] ${affordable.reason}`);
       return null;
     }
-    this.lastStockRefusal = null;
+    this.lastRefusal = null;
 
     const id = this.generateComponentId(config.type);
     const { x, y } = config.position;  // These are already world coordinates
@@ -2214,7 +2215,10 @@ export class ConstructionManager {
     // Calculate 3D distance for pipe length
     const dx = endX - startX;
     const dy = endY - startY;
-    const dz = endElevation - startElevation;
+    // Heights are above the ground under each end, and the ground may climb too
+    const zStart = terrainHeightAt(this.plantState.terrain, { x: startX, y: startY }) + startElevation;
+    const zEnd = terrainHeightAt(this.plantState.terrain, { x: endX, y: endY }) + endElevation;
+    const dz = zEnd - zStart;
     const actualDistance = Math.sqrt(dx * dx + dy * dy + dz * dz);
     const pipeLength = Math.max(length, actualDistance);
 
@@ -2250,11 +2254,11 @@ export class ConstructionManager {
     const pipeCharge = chargeForPipe(pipeLength);
     const pipeAffordable = checkCharge(this.plantState, pipeCharge);
     if (!pipeAffordable.ok) {
-      this.lastStockRefusal = pipeAffordable.reason;
+      this.lastRefusal = pipeAffordable.reason;
       console.warn(`[Construction] ${pipeAffordable.reason}`);
       return false;
     }
-    this.lastStockRefusal = null;
+    this.lastRefusal = null;
     spend(this.plantState, pipeCharge);
 
     // A run that climbs is laid as a CHAIN of pipes, each rising no more than
@@ -2266,8 +2270,6 @@ export class ConstructionManager {
     const terrain = this.plantState.terrain;
     const startPoint = { x: startX, y: startY };
     const endPoint = { x: endX, y: endY };
-    const zStart = terrainHeightAt(terrain, startPoint) + startElevation;
-    const zEnd = terrainHeightAt(terrain, endPoint) + endElevation;
     const segments = pipeSegmentCount(zEnd - zStart);
     // The plan route the chain is cut along: the one drawn, or the one the
     // grid view draws for a single pipe between these two ends
@@ -2610,17 +2612,28 @@ export class ConstructionManager {
       console.log(`[Construction] Cross-vessel annulus connection: forcing length to 0 (physically touching)`);
     }
 
+    // The length asked for, that is: a cross-vessel's was decided just above
+    const tooShort = effectiveLength !== length ? null : connectionLengthRefusal(this.plantState, {
+      fromComponentId: fromComponent.id, fromPortId, toComponentId: toComponent.id, toPortId,
+      fromElevation: calcFromElev, toElevation: calcToElev, flowArea, length: effectiveLength,
+    });
+    if (tooShort) {
+      this.lastRefusal = tooShort;
+      console.warn(`[Construction] ${fromPortId} -> ${toPortId}: ${tooShort}`);
+      return false;
+    }
+
     // The run costs its own length off the pipe racks. Charged here, at the
     // last point where the connection can still be refused without half of
     // it existing; refunded by deleteConnection/deleteComponent.
     const runCharge = chargeForPipe(effectiveLength ?? 0);
     const runAffordable = checkCharge(this.plantState, runCharge);
     if (!runAffordable.ok) {
-      this.lastStockRefusal = runAffordable.reason;
+      this.lastRefusal = runAffordable.reason;
       console.warn(`[Construction] ${runAffordable.reason}`);
       return false;
     }
-    this.lastStockRefusal = null;
+    this.lastRefusal = null;
     spend(this.plantState, runCharge);
 
     // Update port connections
@@ -3518,7 +3531,7 @@ export class ConstructionManager {
    *    auto-pipe) charged by the length the dialog confirms.
    *
    * Returns null when the run could not be built (an unaffordable charge is
-   * the usual reason; `takeStockRefusal` carries the message).
+   * the usual reason; `takeRefusal` carries the message).
    */
   layGroundPipe(properties: Record<string, any>, route: Point[]): { id: string; joined: number } | null {
     if (!route || route.length < 2) {
@@ -3573,11 +3586,12 @@ export class ConstructionManager {
     }
 
     for (const { end, join } of joins) {
-      // The two ends touch, so the joining connection has no length of its
-      // own - and therefore no cost. Its elevation on the pipe side is the
+      // The two ends touch, so the joining connection states no length of its
+      // own - and therefore costs nothing, and takes its run from the pipe
+      // (stated as 0, the solver read it as its 10 m default). Its elevation on the pipe side is the
       // pipe's centreline, as an auto-pipe's stub connections use.
       const ok = this.createConnection(
-        end.port.id, join.port.id, bore / 2, undefined, flowArea, 0);
+        end.port.id, join.port.id, bore / 2, undefined, flowArea);
       if (ok) joined++;
     }
     if (joined > 0) {
@@ -3843,7 +3857,7 @@ export class ConstructionManager {
       const pipe = this.plantState.components.get(pipeId) as PipeComponent;
       const pipePortId = survivingIsFrom ? `${pipeId}-left` : `${pipeId}-right`;
       if (this.createConnection(pipePortId, survivorPortId, pipe.diameter / 2,
-          survivorElevation, flowArea, 0)) {
+          survivorElevation, flowArea)) {
         kept++;
       } else {
         console.warn(`[Construction] Ground pipe '${pipeId}' could not be reattached to ` +

@@ -108,7 +108,7 @@ const edit = applyLivePlantEdit(loop.getState(), plant, () => {
     },
   });
   if (!newTankId) throw new Error('createComponent returned null');
-  if (!construction.createConnection(`${newTankId}-bottom`, 'bui-1-north', undefined, undefined, 0.002, 5)) {
+  if (!construction.createConnection(`${newTankId}-bottom`, 'bui-1-north', undefined, undefined, 0.002, 45)) {
     throw new Error('createConnection failed');
   }
 });

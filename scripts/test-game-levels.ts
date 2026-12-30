@@ -414,7 +414,7 @@ function sfpBuild(plant: PlantJsonRW, runs: SfpRun[]): {
       : cm.createConnection(r.fromPortId, r.toPortId, r.fromElevation, r.toElevation, r.flowArea, r.length);
     if (!ok) {
       throw new Error(`[sfp] the connection dialog could not lay ${r.fromComponentId} -> ${r.toComponentId}: ` +
-        `${cm.takeStockRefusal() ?? 'refused (see the log above)'}`);
+        `${cm.takeRefusal() ?? 'refused (see the log above)'}`);
     }
     // The hop into the run's far end: whichever of the connections this run
     // just laid lands on its target port (a sloped run is a chain of pipes,

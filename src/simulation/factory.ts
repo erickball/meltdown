@@ -71,6 +71,7 @@ import {
 import { tubeSinglePhaseFilm } from './operators/otsg-operator';
 import { waterThermalConductivity } from './steam-transport';
 import * as Water from './water-properties';
+import { unstatedConnectionLength } from '../construction/connection-length';
 import { separatorFlowArea, separatorOpening, separatorPortKind, separatorVolume } from '../separator-geometry';
 import { PlantState, PoolComponent, PlantComponent, Connection, AmbientSettings, ReactorVesselComponent, CoreBarrelComponent, RadiantSurface,
   PumpComponent, PipeComponent, ValveComponent, pumpMotorElevation, pumpVisualHeight, valveVisualHeight } from '../types';
@@ -5339,7 +5340,6 @@ function createFlowConnectionFromPlantConnection(
   // describes. burst-operator and the break renderer already derive it this
   // way; this makes the factory agree with them.
   let hydraulicDiameter = Math.sqrt(4 * flowArea / Math.PI);
-  let length = connection.length ?? 1;
 
   // A connection touching a PIPE component defaults to the pipe's own bore
   // and run: the stub connections the construction UI lays around an
@@ -5367,12 +5367,7 @@ function createFlowConnectionFromPlantConnection(
   // The two stubs around an auto-pipe then add up to the pipe's own run.
   // (Until 2026-09-12 each stub took the WHOLE pipe length, so every piped
   // run carried twice its inertia.)
-  if (connection.length === undefined) {
-    const halfRun = (c: PlantComponent | undefined): number =>
-      c?.type === 'pipe' ? (c as unknown as { length: number }).length / 2 : 0;
-    const borrowed = halfRun(fromComponent) + halfRun(toComponent);
-    if (borrowed > 0) length = borrowed;
-  }
+  const length = connection.length ?? unstatedConnectionLength(fromComponent, toComponent);
 
   // Connection point elevations, measured from each node's own reference -
   // the same points gravity was priced between above, so the head inside a

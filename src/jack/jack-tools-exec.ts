@@ -399,7 +399,8 @@ export function executeJackTool(
       );
       if (!ok) {
         return err(
-          `createConnection failed (${fromPick.port!.id} -> ${toPick.port!.id}) â€” see console`
+          `createConnection failed (${fromPick.port!.id} -> ${toPick.port!.id}): ` +
+          (host.constructionManager.takeRefusal() ?? 'see console')
         );
       }
       host.refreshCostPanel();

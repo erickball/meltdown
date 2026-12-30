@@ -35,6 +35,9 @@ const ABSOLUTE_TIP =
 import {
   AUTO_PIPE_MIN_AREA, AUTO_PIPE_MIN_LENGTH, AUTO_PIPE_MAX_DIRECT_VOLUME, createsPipe,
 } from './pipe-rules';
+import {
+  connectionLengthRefusal, minConnectionLength, unstatedConnectionLength, unstatedFlowArea, type ConnectionSpan,
+} from './connection-length';
 export { AUTO_PIPE_MIN_AREA, AUTO_PIPE_MIN_LENGTH, AUTO_PIPE_MAX_DIRECT_VOLUME };
 
 // Why the rule has a volume limit, for the dialog's tooltip
@@ -63,7 +66,7 @@ export interface ConnectionEditResult {
   fromElevation: number;
   toElevation: number;
   flowArea: number;
-  length: number;
+  length?: number;             // m - undefined = it states none still, and takes its run from the pipes it joins
   fromOpeningHeight?: number;  // m - offtake opening height; undefined = the line's bore
   toOpeningHeight?: number;    // m
   fromHoleDiameter?: number;   // m - holes of a sparger at this end; undefined = one open end
@@ -81,6 +84,8 @@ export class ConnectionDialog {
   private deleteButton: HTMLElement;
   private currentDeleteCallback: (() => void) | null = null;
   private currentCallback: ((config: ConnectionConfig | null) => void) | null = null;
+  /** The connection being edited, and what its length field said on opening. */
+  private editing: { connection: Connection; shownLength: string } | null = null;
   private currentEditCallback: ((result: ConnectionEditResult | null) => void) | null = null;
   private isEditMode: boolean = false;
   /** Length a pipe drawn on the grid measured, to seed the length field. */
@@ -304,8 +309,10 @@ export class ConnectionDialog {
 
     // For contained connections, min is 0.1m (wall opening), max is 1m
     // For regular connections, min is the actual 3D distance between ports
-    const minLength = isContainedConnection ? 0.1 : portDistance;
-    const maxLength = isContainedConnection ? 1.0 : 1000;
+    // (an opening whose two sides are at different heights is at least as long
+    // as the height between them - see connection-length.ts)
+    const minLength = isContainedConnection ? Math.max(0.1, Math.abs(dz)) : portDistance;
+    const maxLength = isContainedConnection ? Math.max(1.0, minLength) : 1000;
 
     // Component info section
     const infoSection = document.createElement('div');
@@ -318,7 +325,7 @@ export class ConnectionDialog {
       ? `<div style="margin-top: 8px; padding: 6px; background: #1a3a2a; border-radius: 4px; font-size: 11px; color: #6c8;">
            <strong>Internal Connection:</strong> ${isSiblingConnection
              ? 'Components share the same container (e.g., core/annulus regions).'
-             : 'Direct opening between component and container.'} Max 1m length.
+             : 'Direct opening between component and container.'} Max ${maxLength.toFixed(1)} m length.
          </div>`
       : `<div style="margin-top: 8px; font-size: 11px; color: #667788;">
            Port-to-port 3D distance: ${portDistance.toFixed(1)} m (elevation diff: ${elevDiff.toFixed(1)} m)
@@ -544,7 +551,7 @@ export class ConnectionDialog {
     lengthInput.id = 'length';
     // A pipe drawn along the grid arrives with its measured length; otherwise
     // start from a short run
-    lengthInput.value = String(isContainedConnection ? 0.5
+    lengthInput.value = String(isContainedConnection ? Math.max(0.5, minLength)
       : Math.max(minLength, this.suggestedLength ?? 2));
     lengthInput.min = String(minLength);
     lengthInput.max = String(maxLength);
@@ -736,11 +743,45 @@ export class ConnectionDialog {
     this.bodyElement.appendChild(group);
   }
 
+  /** The two components of the open dialog, as the plant the length rule reads. */
+  private twoEnds(): Parameters<typeof connectionLengthRefusal>[0] {
+    return {
+      components: new Map([this.fromComponent!, this.toComponent!].map(c => [c.id, c])),
+      terrain: this.terrainProvider?.(),
+    };
+  }
+
+  /** The connection the open dialog describes. */
+  private spanInForm(fromElevation: number, toElevation: number, flowArea: number, length: number): ConnectionSpan {
+    const ends = this.isEditMode ? this.editing!.connection : {
+      fromComponentId: this.fromComponent!.id, fromPortId: this.fromPort!.id,
+      toComponentId: this.toComponent!.id, toPortId: this.toPort!.id,
+    };
+    return { ...ends, fromElevation, toElevation, flowArea, length };
+  }
+
   private handleConfirm() {
     const fromElevation = parseFloat((document.getElementById('from-elevation') as HTMLInputElement).value);
     const toElevation = parseFloat((document.getElementById('to-elevation') as HTMLInputElement).value);
     const flowArea = parseFloat((document.getElementById('flow-area') as HTMLInputElement).value);
-    const length = parseFloat((document.getElementById('length') as HTMLInputElement).value);
+    const lengthInput = document.getElementById('length') as HTMLInputElement;
+    // A line that states no length keeps stating none unless one was typed
+    const lengthUntouched = this.isEditMode && this.editing!.connection.length === undefined
+      && lengthInput.value === this.editing!.shownLength;
+    const length = parseFloat(lengthInput.value);
+
+    // Too short to span its ends: say so here, with the dialog still open and
+    // everything typed into it still there
+    const refusal = lengthUntouched ? null
+      : connectionLengthRefusal(this.twoEnds(), this.spanInForm(fromElevation, toElevation, flowArea, length));
+    if (refusal) {
+      const help = document.getElementById('length-help')!;
+      help.textContent = refusal;
+      help.style.color = '#f86';
+      lengthInput.focus();
+      help.scrollIntoView({ block: 'nearest' });
+      return;
+    }
 
     this.dialog.style.display = 'none';
 
@@ -761,7 +802,7 @@ export class ConnectionDialog {
           fromElevation,
           toElevation,
           flowArea,
-          length,
+          length: lengthUntouched ? undefined : length,
           fromOpeningHeight: parseOpening('from-opening-height'),
           toOpeningHeight: parseOpening('to-opening-height'),
           fromHoleDiameter: holeMm('from-hole-mm'),
@@ -897,8 +938,9 @@ export class ConnectionDialog {
     // Current values
     const currentFromElev = connection.fromElevation ?? 0;
     const currentToElev = connection.toElevation ?? 0;
-    const currentFlowArea = connection.flowArea ?? 0.05;
-    const currentLength = connection.length ?? 2;
+    const currentFlowArea = connection.flowArea ?? unstatedFlowArea(fromComponent, toComponent);
+    const currentLength = connection.length ?? unstatedConnectionLength(fromComponent, toComponent);
+    this.editing = { connection, shownLength: String(currentLength) };
 
     // Component info section
     const infoSection = document.createElement('div');
@@ -1179,15 +1221,31 @@ export class ConnectionDialog {
     lengthInput.type = 'number';
     lengthInput.id = 'length';
     lengthInput.value = String(currentLength);
-    lengthInput.min = '0.1';
     lengthInput.max = '1000';
     lengthInput.step = '0.1';
     lengthGroup.appendChild(lengthInput);
 
     const lengthHelp = document.createElement('div');
     lengthHelp.className = 'help-text';
-    lengthHelp.textContent = 'Physical length of the connection';
+    lengthHelp.id = 'length-help';
+    lengthHelp.title = 'Gravity acts over the full height between the two ends, so a line shorter than that ' +
+      'would hold too little fluid for the push it gets, and its flow would swing far too fast.';
     lengthGroup.appendChild(lengthHelp);
     this.bodyElement.appendChild(lengthGroup);
+
+    const showMinimum = () => {
+      const min = Math.max(0.1, minConnectionLength(this.twoEnds(), this.spanInForm(
+        parseFloat(fromElevInput.value) || 0, parseFloat(toElevInput.value) || 0,
+        parseFloat(flowAreaInput.value) || 0, parseFloat(lengthInput.value) || 0)));
+      lengthInput.min = String(min);
+      lengthHelp.style.color = '';
+      lengthHelp.textContent = connection.length === undefined && lengthInput.value === this.editing!.shownLength
+        ? 'Taken from the pipes it joins'
+        : `Min: ${min.toFixed(1)} m (the height between its ends)`;
+    };
+    for (const input of [fromElevInput, toElevInput, flowAreaInput, diameterInput, lengthInput]) {
+      input.addEventListener('input', showMinimum);
+    }
+    showMinimum();
   }
 }

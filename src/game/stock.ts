@@ -2,6 +2,7 @@ import type {
   ComponentType, Connection, PlantComponent, PlantState, PlantStock, StockLine,
   WarehouseComponent,
 } from '../types';
+import { connectionLengthRefusal } from '../construction/connection-length';
 import { getPresetById, getPipeSpecById } from '../construction/component-presets';
 
 /**
@@ -450,13 +451,19 @@ export function refundDeletedComponent(
  * Both the edit dialog in main.ts and the headless test drive this, so the
  * "edit adjusts by the delta" rule exists exactly once.
  *
- * Refusal leaves the connection untouched.
+ * `ends` are the heights and bore the same edit is about to give it.
+ *
+ * Refusal, for want of pipe or because the line could not span its two ends,
+ * leaves the connection untouched.
  */
 export function applyConnectionLengthEdit(
   plant: PlantState,
   connection: Connection,
-  newLength: number
+  newLength: number,
+  ends: Partial<Pick<Connection, 'fromElevation' | 'toElevation' | 'flowArea'>> = {}
 ): StockResult {
+  const tooShort = connectionLengthRefusal(plant, { ...connection, ...ends, length: newLength });
+  if (tooShort) return { ok: false, reason: tooShort };
   const delta = newLength - (connection.length ?? 0);
   if (delta > 0) {
     const charge = chargeForPipe(delta);

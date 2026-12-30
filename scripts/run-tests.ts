@@ -150,6 +150,7 @@ const TESTS: TestDef[] = [
   { file: 'scripts/test-relief-timing.ts', fast: false },
   { file: 'scripts/test-flow-error-measure.ts', fast: true },
   { file: 'scripts/test-steam-into-full-pipe.ts', fast: true },
+  { file: 'scripts/test-connection-length.ts', fast: true },
 ];
 
 const args = process.argv.slice(2);

@@ -87,6 +87,7 @@ import { addWreck } from './render/debris-fx';
 import { GameModeManager } from './game-mode';
 import { ComponentDialog, ComponentConfig, componentDefinitions, auditComponentEditSync } from './construction/component-config';
 import { ConstructionManager } from './construction/construction-manager';
+import { shortConnections } from './construction/connection-length';
 import { ConnectionDialog, ConnectionConfig, ConnectionEditResult } from './construction/connection-dialog';
 import { estimatePlantComponentCost, formatCost } from './construction/cost-estimation';
 import { JackManager } from './jack/jack-manager';
@@ -2551,7 +2552,10 @@ function init() {
         // Lengthening a run costs the extra metres; shortening it hands them
         // back. Refused, the edit does not happen at all - so the connection
         // must be left exactly as it was, including the fields above.
-        const lengthEdit = applyConnectionLengthEdit(plantState, plantConn, result.length);
+        const lengthEdit = result.length === undefined ? { ok: true as const }
+          : applyConnectionLengthEdit(plantState, plantConn, result.length, {
+            fromElevation: result.fromElevation, toElevation: result.toElevation, flowArea: result.flowArea,
+          });
         if (!lengthEdit.ok) {
           abandonLiveEdit(liveSnap);
           showNotification(lengthEdit.reason, 'warning');
@@ -4471,6 +4475,7 @@ function init() {
         return;
       }
 
+      warnOfShortConnections();
       modeConstructionBtn?.classList.remove('active');
       modeSimulationBtn?.classList.add('active');
 
@@ -4751,7 +4756,7 @@ function init() {
     if (!result) {
       abandonLiveEdit(liveSnap);
       updateConstructionCostPanel();
-      const refused = constructionManager.takeStockRefusal();
+      const refused = constructionManager.takeRefusal();
       showNotification(refused ?? 'Could not lay that pipe', refused ? 'warning' : 'error');
       return;
     }
@@ -5578,7 +5583,7 @@ function init() {
                 showNotification(`Created ${config.name} (${config.type})${containerNote}`, 'info');
               } else {
                 console.error(`[Construction] Failed to create component`);
-                const refused = constructionManager.takeStockRefusal();
+                const refused = constructionManager.takeRefusal();
                 showNotification(refused ?? `Failed to create ${config.type}`,
                   refused ? 'warning' : 'error');
               }
@@ -5728,7 +5733,7 @@ function init() {
             showNotification(`Connected ${config.fromComponent.label} to ${config.toComponent.label}`, 'info');
           } else {
             abandonLiveEdit(liveSnap);
-            const refused = constructionManager.takeStockRefusal();
+            const refused = constructionManager.takeRefusal();
             showNotification(refused ?? 'Failed to create connection',
               refused ? 'warning' : 'error');
           }
@@ -5954,6 +5959,30 @@ function init() {
    * to put a saved run in its place.
    */
   let plantLoads = 0;
+  /** The connections the player has been told are too short. */
+  let shortLinesReported = '';
+
+  /**
+   * Say which connections are shorter than the height they span. A plant that
+   * was imported can hold some, and moving a component can make some. They are
+   * run as they are: changing them would change the plant without asking.
+   */
+  function warnOfShortConnections(): void {
+    const short = shortConnections(plantState);
+    const name = (id: string) => plantState.components.get(id)?.label || id;
+    const lines = short.map(s => `${name(s.connection.fromComponentId)} \u2192 ${name(s.connection.toComponentId)} ` +
+      `(${s.length.toFixed(1)} m long, spans ${s.rise.toFixed(1)} m)`);
+    const report = lines.join('; ');
+    if (report === shortLinesReported) return;
+    shortLinesReported = report;
+    if (lines.length === 0) return;
+    console.warn(`[Plant] Connections shorter than the height they span: ${report}`);
+    const more = lines.length > 3 ? `; and ${lines.length - 3} more (listed in the browser console)` : '';
+    showNotification(`${lines.length} connection${lines.length > 1 ? 's are' : ' is'} shorter than the height ` +
+      `between ${lines.length > 1 ? 'their' : 'its'} ends, so the flow will respond too fast: ` +
+      `${lines.slice(0, 3).join('; ')}${more}. Select a line and edit its length to fix it.`, 'warning', 15000);
+  }
+
   function startOnNewPlant(data: unknown, staySimulating = false): void {
     plantLoads++;
     gameLoop.pause();
@@ -5962,6 +5991,8 @@ function init() {
     selectedComponentId = null;
     plantCanvas.clearSelection();
     deserializePlantState(data);
+    shortLinesReported = '';
+    warnOfShortConnections();
     const empty = createEmptySimState();
     gameLoop.setSimulationState(empty);
     plantCanvas.setSimState(empty);

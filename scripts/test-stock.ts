@@ -137,7 +137,7 @@ const secondPump = cm.createComponent({
 check('the second pump is refused', secondPump === null);
 check('the refusal names the part',
   (() => {
-    const reason = cm.takeStockRefusal();
+    const reason = cm.takeRefusal();
     return !!reason && /no more pumps/i.test(reason);
   })());
 check('the refused placement changed nothing',
@@ -163,7 +163,7 @@ const made50 = cm.createConnection(portA2, portB2, undefined, undefined, 0.01, 5
 check('a 50 m run is refused', !made50);
 check('the refusal quotes the 10 m shortfall',
   (() => {
-    const reason = cm.takeStockRefusal();
+    const reason = cm.takeRefusal();
     return !!reason && /10 m short/i.test(reason) &&
       /50 m needed/.test(reason) && /40 m in stock/.test(reason);
   })());
@@ -362,7 +362,7 @@ console.log('\n--- A stock line that names an equipment design ---');
   check('a pump of a design the yard does not stock is refused', wrong === null);
   check('the refusal names the DESIGN, not just the type',
     (() => {
-      const reason = ycm.takeStockRefusal();
+      const reason = ycm.takeRefusal();
       return !!reason && /Reactor Coolant Pump/i.test(reason);
     })());
   check('nothing was spent on the refusal',

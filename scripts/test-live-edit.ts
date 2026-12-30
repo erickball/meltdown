@@ -213,7 +213,7 @@ const edit1 = applyLivePlantEdit(live, plant, () => {
     `${newTankId}-bottom`, anchorPortId,
     undefined, undefined,
     0.002,  // m^2 - a small drain line
-    5);     // m
+    45);    // m - the building's nozzle is 42.5 m up
   if (!ok) throw new Error('createConnection failed');
 });
 console.log(`[Notes] ${edit1.notes.join('; ')}`);
