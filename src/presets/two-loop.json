@@ -1999,7 +1999,7 @@
       "fromElevation": 0,
       "toElevation": 12,
       "flowArea": 0.05,
-      "length": 7
+      "length": 20
     },
     {
       "fromComponentId": "fw-pump-2",
@@ -2019,7 +2019,7 @@
       "fromElevation": 0,
       "toElevation": 12,
       "flowArea": 0.05,
-      "length": 7
+      "length": 20
     },
     {
       "fromComponentId": "pzr-1",
@@ -2029,7 +2029,7 @@
       "fromElevation": 9.8,
       "toElevation": 0,
       "flowArea": 0.018,
-      "length": 2,
+      "length": 4,
       "fromPhaseTolerance": 0
     },
     {
@@ -2040,7 +2040,7 @@
       "fromElevation": 0,
       "toElevation": 0.5,
       "flowArea": 0.018,
-      "length": 12
+      "length": 35.5
     },
     {
       "fromComponentId": "sg-1",
@@ -2063,7 +2063,7 @@
       "fromOpeningHeight": 2,
       "toElevation": 0,
       "flowArea": 2.36,
-      "length": 2,
+      "length": 2.5,
       "resistanceCoeff": 20,
       "initialFlowRate": 1000
     },
@@ -2075,7 +2075,7 @@
       "fromElevation": 3,
       "toElevation": 16.5,
       "flowArea": 1.65,
-      "length": 1,
+      "length": 1.6,
       "resistanceCoeff": 1.5,
       "initialFlowRate": 250
     },
@@ -2112,7 +2112,7 @@
       "fromOpeningHeight": 2,
       "toElevation": 0,
       "flowArea": 2.36,
-      "length": 2,
+      "length": 2.5,
       "resistanceCoeff": 20,
       "initialFlowRate": 1000
     },
@@ -2124,7 +2124,7 @@
       "fromElevation": 3,
       "toElevation": 16.5,
       "flowArea": 1.65,
-      "length": 1,
+      "length": 1.6,
       "resistanceCoeff": 1.5,
       "initialFlowRate": 250
     },

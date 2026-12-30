@@ -1170,7 +1170,7 @@
       "fromElevation": 0,
       "toElevation": 12,
       "flowArea": 0.05,
-      "length": 7
+      "length": 20
     },
     {
       "fromComponentId": "rv-1",
@@ -1213,7 +1213,7 @@
       "fromOpeningHeight": 2,
       "toElevation": 0,
       "flowArea": 2.36,
-      "length": 2,
+      "length": 2.5,
       "resistanceCoeff": 20,
       "initialFlowRate": 1000
     },
@@ -1225,7 +1225,7 @@
       "fromElevation": 3,
       "toElevation": 16.5,
       "flowArea": 1.65,
-      "length": 1,
+      "length": 1.6,
       "resistanceCoeff": 1.5,
       "initialFlowRate": 250
     },

@@ -5,6 +5,7 @@
  *
  *   npx tsx scripts/test-connection-length.ts   (also part of `npm test`)
  */
+import * as fs from 'fs';
 import { test, assert, report } from './lib/sim-harness';
 import { ConstructionManager } from '../src/construction/construction-manager';
 import { minConnectionLength, shortConnections } from '../src/construction/connection-length';
@@ -91,6 +92,18 @@ test('a loaded plant names its short lines, worst first', () => {
   ]);
   const found = shortConnections(plant).map(s => s.connection.toComponentId).join();
   assert(found === 'high,mid', `found ${found}`);
+});
+
+test('no preset has a line shorter than its rise', () => {
+  const dir = new URL('../src/presets/', import.meta.url);
+  const files = fs.readdirSync(dir).filter(f => f.endsWith('.json'));
+  assert(files.length >= 13, `only ${files.length} presets found`);
+  for (const file of files) {
+    const data = JSON.parse(fs.readFileSync(new URL(file, dir), 'utf-8'));
+    const short = shortConnections({ ...data, components: new Map(data.components) });
+    assert(short.length === 0, `${file}: ` + short.map(s =>
+      `${s.connection.fromComponentId} -> ${s.connection.toComponentId} is ${s.length} m for ${s.rise.toFixed(1)} m`).join('; '));
+  }
 });
 
 report('Connection length');

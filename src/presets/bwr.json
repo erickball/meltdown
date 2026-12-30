@@ -984,7 +984,7 @@
       "fromElevation": 6,
       "toElevation": 0,
       "flowArea": 1.9,
-      "length": 5,
+      "length": 5.4,
       "resistanceCoeff": 42,
       "initialFlowRate": 3800,
       "fromPhaseTolerance": 3
@@ -997,7 +997,7 @@
       "fromElevation": 1.8,
       "toElevation": 15,
       "flowArea": 1.3,
-      "length": 1,
+      "length": 1.9,
       "resistanceCoeff": 1.5,
       "initialFlowRate": 500
     },
