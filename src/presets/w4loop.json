@@ -1613,7 +1613,7 @@
           "y": 84
         },
         "rotation": 0,
-        "elevation": -2,
+        "elevation": -5,
         "diameter": 0.6,
         "running": true,
         "speed": 0.6,
@@ -4164,7 +4164,7 @@
         "rotation": 1.5707963267948966,
         "diameter": 0.618,
         "thickness": 0.01,
-        "length": 3.96,
+        "length": 6.58,
         "pressureRating": 40,
         "ports": [
           {
@@ -4178,7 +4178,7 @@
           {
             "id": "pipe-condenser-1-cond-pump-1-right",
             "position": {
-              "x": 3.96,
+              "x": 6.58,
               "y": 0
             },
             "direction": "both"
@@ -4196,7 +4196,7 @@
           "x": 118,
           "y": 83.46
         },
-        "endElevation": -2
+        "endElevation": -5
       }
     ]
   ],
@@ -4543,7 +4543,8 @@
       "toComponentId": "pipe-condenser-1-cond-pump-1",
       "toPortId": "pipe-condenser-1-cond-pump-1-left",
       "fromElevation": 0.1,
-      "toElevation": 0.31
+      "toElevation": 0.31,
+      "resistanceCoeff": 2.5
     },
     {
       "fromComponentId": "pipe-condenser-1-cond-pump-1",
@@ -4551,7 +4552,8 @@
       "toComponentId": "cond-pump-1",
       "toPortId": "cond-pump-1-inlet",
       "fromElevation": 0.31,
-      "toElevation": 0
+      "toElevation": 0,
+      "resistanceCoeff": 2.5
     },
     {
       "fromComponentId": "sg-1",
@@ -4592,7 +4594,7 @@
       "fromElevation": 0,
       "toElevation": 0,
       "flowArea": 0.1,
-      "length": 15
+      "length": 18
     },
     {
       "fromComponentId": "fw-pump-1",
@@ -4653,7 +4655,7 @@
       "fromElevation": 0,
       "toElevation": 0,
       "flowArea": 0.1,
-      "length": 15
+      "length": 18
     },
     {
       "fromComponentId": "fw-pump-2",
@@ -4714,7 +4716,7 @@
       "fromElevation": 0,
       "toElevation": 0,
       "flowArea": 0.1,
-      "length": 15
+      "length": 18
     },
     {
       "fromComponentId": "fw-pump-3",
@@ -4775,7 +4777,7 @@
       "fromElevation": 0,
       "toElevation": 0,
       "flowArea": 0.1,
-      "length": 15
+      "length": 18
     },
     {
       "fromComponentId": "fw-pump-4",
