@@ -377,9 +377,9 @@ That reading was wrong, and the ceiling was never built:
    (momentum has no rates in implicit mode, balanced throughput cancels).
    With `r = ΔP_realized − δP_predicted`, the flows that would actually
    have moved are the network's linear response `M·δq = c∘r` (one
-   elimination of the stored matrix), and the per-node inventory error
-   `c·(r − δq)·dt` relative to inventory has the form of the RK45 norm's
-   mass term, so it can join step control at relTol with no tolerance of
+   elimination of the stored matrix), and the mass and energy those flows
+   would have brought each node, relative to what it holds, have the form of
+   the RK45 norm's two flow-node terms, so it can join step control at relTol with no tolerance of
    its own. The raw `c·r` mismatch is not usable — it over-charges nodes
    whose pressure the mass compliance does not own (OTSG partitions,
    sliver valve nodes) at 100× relTol. Measured: catches the fixed-γ bug at

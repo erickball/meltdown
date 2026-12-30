@@ -57,7 +57,7 @@ sim.solver.onStepRejected = (from, cand, dt, reason) => {
   const d = sim.solver.lastClosureDetail;
   console.log(`REJECT t=${from.time.toFixed(3)} dt=${(dt * 1e3).toFixed(2)} ms: ${reason}`);
   if (d) console.log(`   detail predicted ${d.predicted.toExponential(3)} mismatch ${d.mismatch.toExponential(3)} ` +
-    `response ${d.response.toExponential(3)} c ${d.c.toExponential(3)} mass ${d.mass.toExponential(3)}`);
+    `response ${d.response.toExponential(3)} c ${d.c.toExponential(3)} mass ${d.mass.toExponential(3)} misplaced ${d.massError.toExponential(3)} kg ${d.energyError.toExponential(3)} J`);
   console.log(`   from: ${describe(from)}`);
   console.log(`   cand: ${describe(cand)}`);
 };

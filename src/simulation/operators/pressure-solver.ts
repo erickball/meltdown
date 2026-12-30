@@ -330,6 +330,15 @@ function backwardEulerFlow(
   return { mStar, D: G0 / disc, C };
 }
 
+/** The worst node of measureClosureError: pressures in Pa, then what its flows misplaced. */
+export interface ClosureErrorDetail {
+  predicted: number; mismatch: number; response: number;
+  c: number;           // compliance (kg/s per Pa, of the node's own fluid)
+  mass: number;        // kg it holds
+  massError: number;   // kg it should have gained and did not
+  energyError: number; // J likewise
+}
+
 /**
  * Semi-Implicit Pressure-Flow Solver
  */
@@ -377,8 +386,12 @@ export class PressureSolver {
   public donorRepickResolves = 0;
   // The most recent predictor solve's system, kept for measureClosureError:
   // node order, compliances c_i (kg/s per Pa), the assembled matrix M (a
-  // copy - the solve consumes its own), and the solved δP.
-  private lastClosure: { ids: string[]; c: Float64Array; M: Float64Array; dP: Float64Array } | null = null;
+  // copy - the solve consumes its own), the solved δP, and what every node
+  // would gain (kg/s, W) by the flows' answer to given pressure changes.
+  private lastClosure: {
+    ids: string[]; c: Float64Array; M: Float64Array; dP: Float64Array;
+    gains: (dp: Float64Array) => { mass: Float64Array; energy: Float64Array };
+  } | null = null;
 
   /**
    * Cached fill-reducing ordering and symbolic factorization for the pressure
@@ -462,11 +475,17 @@ export class PressureSolver {
    * feedwater tube behind a long thin pipe, an OTSG partition whose
    * pressure its own closure owns) - would have moved nothing. The flows
    * that WOULD have changed are the network's linear response, one solve
-   * of the same system: M·δq = c∘r, δṁ_j = D_j·(δq_from − δq_to). The
-   * resulting net inventory error per node is (B·δṁ)_i·dt = c_i·(r_i −
-   * δq_i)·dt, and relative to the node's inventory it has the form of the
-   * relative mass-rate term in the RK45 error norm. RMS over the solved
-   * nodes, like that norm; the worst node is reported for diagnostics.
+   * of the same system: M·δq = c∘r, δṁ_j = D_j·(δq_from − δq_to). What
+   * those flows would have brought each node, in kg against the mass it
+   * holds and in J against its energy, has the form of the two flow-node
+   * terms in the RK45 error norm; the larger is the node's error. RMS over
+   * the solved nodes, like that norm; the worst node is reported.
+   *
+   * (Not c_i·(r_i − δq_i)·dt. The rows weigh each flow by what its enthalpy
+   * does to the pressure, so that is in kilograms of the node's OWN fluid. A
+   * kilogram of steam reaching a cold hotwell counted as 19,000 of them, and
+   * cold water reaching a small steamy node as a fortieth of itself: a step
+   * that misplaced 7% of such a node's mass was rated 0.05%.)
    *
    * Cost: one dense elimination of the stored matrix per accepted attempt.
    */
@@ -476,14 +495,14 @@ export class PressureSolver {
     dt: number
   ): {
     rms: number; maxRel: number; maxNode: string;
-    detail?: { predicted: number; mismatch: number; response: number; c: number; mass: number };
+    detail?: ClosureErrorDetail;
   } | null {
     const lc = this.lastClosure;
     if (!lc) return null;
     const n = lc.ids.length;
     const r = new Float64Array(n);
     const rhs = new Float64Array(n);
-    const mass = new Float64Array(n);
+    const mass = new Float64Array(n), energy = new Float64Array(n);
     for (let i = 0; i < n; i++) {
       const from = fromState.flowNodes.get(lc.ids[i]);
       const to = toState.flowNodes.get(lc.ids[i]);
@@ -491,18 +510,22 @@ export class PressureSolver {
       r[i] = (to.fluid.pressure - from.fluid.pressure) - lc.dP[i];
       rhs[i] = lc.c[i] * r[i];
       mass[i] = from.fluid.mass + (from.fluid.ncg ? ncgTotalMass(from.fluid.ncg) : 0);
+      energy[i] = Math.abs(from.fluid.internalEnergy);
     }
     const dq = solveLinearSystem(lc.M.slice(), rhs, n);
+    const gains = lc.gains(dq);
     let sumSq = 0, count = 0, maxRel = 0, maxNode = '', maxI = -1;
     for (let i = 0; i < n; i++) {
       if (!(mass[i] > 0)) continue;
-      const rel = Math.abs(lc.c[i] * (r[i] - dq[i]) * dt) / mass[i];
+      const rel = dt * Math.max(Math.abs(gains.mass[i]) / mass[i],
+        energy[i] > 0 ? Math.abs(gains.energy[i]) / energy[i] : 0);
       sumSq += rel * rel;
       count++;
       if (rel > maxRel) { maxRel = rel; maxNode = lc.ids[i]; maxI = i; }
     }
     const detail = maxI >= 0
-      ? { predicted: lc.dP[maxI], mismatch: r[maxI], response: dq[maxI], c: lc.c[maxI], mass: mass[maxI] }
+      ? { predicted: lc.dP[maxI], mismatch: r[maxI], response: dq[maxI], c: lc.c[maxI], mass: mass[maxI],
+          massError: gains.mass[maxI] * dt, energyError: gains.energy[maxI] * dt }
       : undefined;
     return { rms: count > 0 ? Math.sqrt(sumSq / count) : 0, maxRel, maxNode, detail };
   }
@@ -2001,21 +2024,20 @@ export class PressureSolver {
     };
 
     let dP = solveNetwork();
-    const flowOf = (e: ImplicitEntry): number => {
-      if (e.capped || e.seated) {
-        return e.cappedFlow + (e.capSlope !== 0 ? e.capSlope * dP[e.capNode] : 0);
-      }
-      const pFrom = e.iFrom >= 0 ? dP[e.iFrom] : 0;
-      const pTo = e.iTo >= 0 ? dP[e.iTo] : 0;
-      const alone = e.mStar + e.D * (pFrom - pTo);
-      if (!e.header) return alone;
+    /** What a connection's flow answers to these pressure changes. */
+    const flowResponse = (e: ImplicitEntry, dp: Float64Array): number => {
+      if (e.capped || e.seated) return e.capSlope !== 0 ? e.capSlope * dp[e.capNode] : 0;
+      const across = (o: ImplicitEntry): number =>
+        o.D * ((o.iFrom >= 0 ? dp[o.iFrom] : 0) - (o.iTo >= 0 ? dp[o.iTo] : 0));
+      if (!e.header) return across(e);
       let headerResponse = 0;
       for (const o of e.header.lines) {
-        if (o.capped || o.seated) continue;
-        headerResponse += o.D * ((o.iFrom >= 0 ? dP[o.iFrom] : 0) - (o.iTo >= 0 ? dP[o.iTo] : 0));
+        if (!o.capped && !o.seated) headerResponse += across(o);
       }
-      return alone - e.headCoupling * headerResponse;
+      return across(e) - e.headCoupling * headerResponse;
     };
+    const flowOf = (e: ImplicitEntry): number =>
+      (e.capped || e.seated ? e.cappedFlow : e.mStar) + flowResponse(e, dP);
 
     // Resistance re-pick. mStar and D are the tangent to the line's resistance
     // law at the flow its START-of-step pressures would drive, and the law is a
@@ -2664,7 +2686,18 @@ export class PressureSolver {
         this.lastComplianceUsed.set(nodeList[i].id, c[i]);
       }
       this.lastClosure = lastMatrix
-        ? { ids: nodeList.slice(0, n).map(nd => nd.id), c: c.slice(0, n), M: lastMatrix, dP: Float64Array.from(dP) }
+        ? {
+          ids: nodeList.slice(0, n).map(nd => nd.id), c: c.slice(0, n), M: lastMatrix, dP: Float64Array.from(dP),
+          gains: dp => {
+            const mass = new Float64Array(n), energy = new Float64Array(n);
+            for (const e of entries) {
+              const flow = flowResponse(e, dp);
+              if (e.iFrom >= 0) { mass[e.iFrom] -= flow; energy[e.iFrom] -= flow * e.hDonor; }
+              if (e.iTo >= 0) { mass[e.iTo] += flow; energy[e.iTo] += flow * e.hDonor; }
+            }
+            return { mass, energy };
+          },
+        }
         : null;
     }
 

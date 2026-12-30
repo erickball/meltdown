@@ -21,7 +21,7 @@ import { clearStarvedOxidant, feedStarvedCladding, planStarvedOxidant } from './
 
 import { SimulationState, SolverMetrics, ErrorContributor, PressureSolverConfig, DEFAULT_PRESSURE_SOLVER_CONFIG, SANITY_PRESSURE_TOLERANCE, SANITY_PRESSURE_SCALE_FLOOR, AtmosphereRelease, NodeRateRecord } from './types';
 import { cloneSimulationState } from './solver';
-import { PressureSolver } from './operators/pressure-solver';
+import { PressureSolver, type ClosureErrorDetail } from './operators/pressure-solver';
 import { stampStiffOtsgTubes, completeStiffOtsgTubes } from './operators/otsg-operator';
 import { type GasComposition, ALL_GAS_SPECIES, emptyGasComposition, totalMass as ncgTotalMass, totalMoles as ncgTotalMoles, mixtureEnergy as ncgMixtureEnergy } from './gas-properties';
 import { MODEL_MIN_TEMPERATURE, modelMinPressure, minimumSpecificEnergy, distanceToSaturationLine } from './water-properties';
@@ -1680,8 +1680,8 @@ export interface RK45Config {
   //
   // The embedded RK45 estimate cannot see the once-per-step implicit
   // pressure-flow solve, so that solve carries its own local error estimate:
-  // the inventory each node's flows were wrong by, relative to the node's
-  // inventory, RMS over the network (closureErrorNorm). It is compared with
+  // the mass and energy each node's flows misplaced, relative to what the
+  // node holds, RMS over the network (closureErrorNorm). It is compared with
   // closureTol and takes part in step control exactly like the RK45 error.
   //
   // closureTol is the accuracy/speed setting of the flow solve, and the one
@@ -1781,6 +1781,9 @@ const DEFAULT_RK45_CONFIG: RK45Config = {
   // temperature tracks the reference for 20 s where the old stepping was
   // 30 K low within 5 s. 1e-3 is the default: qualitatively right
   // everywhere, and the setting is the user's to tighten (Solver panel).
+  // (Those runs counted the error in kilograms of each node's own fluid. In
+  // mass and energy, 2026-12-30, 24 random plants and 4 presets give the same
+  // accuracy for the same number of solves; 1e-3 is a little looser.)
   closureTol: 1e-3,
 
   safetyFactor: 0.9,
@@ -2193,15 +2196,15 @@ export class RK45Solver {
    * gas compliance) swung ±3 bar on 60 bar and passed the guard every
    * step, with nothing able to shrink dt out of it.
    *
-   * The measure (PressureSolver.measureClosureError): the inventory each
-   * node's flows were wrong by, from the network's own linear response to
+   * The measure (PressureSolver.measureClosureError): the mass and energy
+   * each node's flows misplaced, from the network's own linear response to
    * the pressure misprediction - the part of the error that would actually
    * have moved mass, not the raw c·ΔP mismatch (which over-charges soft
    * nodes whose pressure the mass compliance does not own: OTSG partitions,
    * sliver-inventory valve nodes - measured at 100x relTol on the Xe-100 at
    * steady state, dt driven to the floor, with that naive measure).
-   * Relative to node inventory it has the form of the relative mass-rate
-   * term in computeRatesNorm, so it joins the error controller at the same
+   * Relative to what the node holds it has the form of the relative mass and
+   * energy terms in computeRatesNorm, so it joins the error controller at the same
    * relTol with no tolerance of its own. A consistent closure leaves an
    * O(dt²) remainder (EOS curvature over the step) that shrinks with dt
    * like any local error, so dt adapts to it exactly as it does to the
@@ -2244,7 +2247,7 @@ export class RK45Solver {
     return this.lastActuatorError.relative;
   }
   public lastActuatorError = { id: '', relative: 0 };
-  public lastClosureDetail?: { predicted: number; mismatch: number; response: number; c: number; mass: number };
+  public lastClosureDetail?: ClosureErrorDetail;
 
   // Nodes priced at their average state, summed over all attempts.
   public flushedNodeSteps = 0;
