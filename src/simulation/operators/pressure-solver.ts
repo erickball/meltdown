@@ -1272,6 +1272,17 @@ export class PressureSolver {
     // rupture, with a third of the Xe-100 core's heat capacity in steam,
     // billing either alone made the steps no longer or shorter, and the wall
     // heat alone swung the loop by 25 kg/s every step.
+    //
+    // Nor, last, is it in the way of anything arriving in a node full of
+    // LIQUID. β there is thermal expansion against the bulk stiffness, a line
+    // that holds for as long as the node stays full, so the arrival is billed
+    // in full. Left to lag, steam entering a full pipe was billed as more of
+    // the pipe's own water: the pressure rose twice as far as the solve said,
+    // the flow was turned back, and the pipe rang between 5 and 34 bar at
+    // 50 ms steps where fine ones hold 22. As the node comes to the dome this
+    // gives way to the two-phase rule in the proportion β itself does
+    // (liquidShare): switched on the phase instead, a pipe sitting at the
+    // boiling line changed rule 21 times in its first 0.12 s.
     // With implicitArrivalEnergy off, θ = 0 everywhere.
     //
     // Either way q is computed against this SAME transport model, so the
@@ -1284,8 +1295,12 @@ export class PressureSolver {
     const hNode = new Float64Array(all);
     // θ_i: share of an arrival's enthalpy excess billed in the step
     const theta = new Float64Array(all);
+    // Share of the node's β that is a full liquid's, which bills arrivals in
+    // full
+    const asLiquid = new Float64Array(all);
     // What water can arrive at and be billed in the step: h_f to h_g of a
-    // two-phase node, its own bulk enthalpy alone for any other.
+    // two-phase node, its own bulk enthalpy alone for any other (asLiquid and
+    // hDryAbove are what lets those be billed for more).
     const hSatLiquid = new Float64Array(all), hSatVapor = new Float64Array(all);
     // A node of dry steam: the enthalpy of saturated steam at its own steam
     // pressure, NaN for any other
@@ -1297,6 +1312,7 @@ export class PressureSolver {
         const slope = this.energyComplianceSlope(node);
         beta[i] = slope.beta;
         if (arrivalInStep) theta[i] = slope.gasShare;
+        if (arrivalInStep && !node.otsg) asLiquid[i] = slope.liquidShare;
         hNode[i] = this.referenceEnthalpy(node);
         // (A once-through boiler's tube is not one saturated node: it has
         // sections, and a pressure response of its own)
@@ -1333,7 +1349,8 @@ export class PressureSolver {
         return hWater >= dry ? hDonor : hDonor + (1 - g.y) * (1 - theta[i]) * (dry - hWater);
       }
       const saturated = Math.max(hSatLiquid[i], Math.min(hSatVapor[i], hDonor));
-      const water = hNode[i] + (1 - g.y) * (saturated - hNode[i]);
+      const billed = saturated + asLiquid[i] * (hDonor - saturated);
+      const water = hNode[i] + (1 - g.y) * (billed - hNode[i]);
       return theta[i] * hDonor + (1 - theta[i]) * water;
     };
 
@@ -2147,7 +2164,8 @@ export class PressureSolver {
     // sits near zero the choice barely moves the solve and the iteration
     // settles; a flow still flipping after the last pass is near zero by
     // the same argument and stays as solved.
-    const repickDonors = (): void => {
+    // `turnedOnly` leaves alone the lines that kept their direction.
+    const repickDonors = (turnedOnly = false): void => {
       if (!useEnergy || this.config.donorRepick === false) return;
       for (let pass = 0; pass < DONOR_REPICK_PASSES; pass++) {
         let flipped = false;
@@ -2164,7 +2182,7 @@ export class PressureSolver {
           // rest and water at 10 kg/s. Priced at the start-of-step flow, a
           // line starting from rest was booked as 10 kg/s of gas.
           const sameWay = fromSide === e.donorIsFrom;
-          if (sameWay && (donor.fluid.phase === 'vapor' || conn.implicitAdvection
+          if (sameWay && (turnedOnly || donor.fluid.phase === 'vapor' || conn.implicitAdvection
             || Math.abs(Math.abs(w) - Math.abs(e.pricedAt)) <= 0.01 * Math.abs(w)
             || !(nodeGasVolume(donor) > 0))) continue;
           const comp = drawAtEnd(donor, conn, fromSide, w);
@@ -2612,6 +2630,12 @@ export class PressureSolver {
         if (!moved) break;
         dP = solveNetwork();
       }
+      // And a line that these solves turned round draws from its other end. The
+      // soft row of a full pipe can turn back the steam entering it, which has
+      // the line re-priced as draining the pipe's own water; the stiff row
+      // lets the steam in after all. Left there, 12 MW entering the pipe were
+      // missing on every step, and it sat at 35 bar instead of 22.
+      repickDonors(true);
     }
 
     // The solves since the seating pass can have turned a check valve's flow
@@ -3162,8 +3186,12 @@ export class PressureSolver {
    * - Liquid: thermal expansion against the bulk stiffness,
    *   (∂P/∂T)_V = K·β_T and dT/dU = 1/(m·c_v). Negative below the ~4 °C
    *   density maximum - physical, so no floor. See liquidEnergySlope.
+   *
+   * gasShare is the share of the heat capacity that is gas, liquidShare the
+   * share of β that is a full liquid's: both say how much of an arrival's
+   * enthalpy the pressure answers in proportion.
    */
-  private energyComplianceSlope(node: FlowNode): { beta: number; gasShare: number } {
+  private energyComplianceSlope(node: FlowNode): { beta: number; gasShare: number; liquidShare: number } {
     const T = node.fluid.temperature;
     const P = node.fluid.pressure;
     const V = node.volume;
@@ -3182,7 +3210,7 @@ export class PressureSolver {
     const iceFrac = node.fluid.iceFraction ?? 0;
     if (phase !== 'liquid' && phase !== 'two-phase' && !(iceFrac > 0)) {
       const C_th = m_w * vaporCv(T) + CvGas;
-      return { beta: P / (T * C_th), gasShare: CvGas / C_th };
+      return { beta: P / (T * C_th), gasShare: CvGas / C_th, liquidShare: 0 };
     }
 
     if (!(iceFrac > 0)) {
@@ -3193,9 +3221,9 @@ export class PressureSolver {
       const BLEND = 10; // mL/kg
       const bl = Math.min(1, Math.max(0, (BLEND - sd.distance) / (2 * BLEND)));
       const liquid = bl < 1 ? (1 - bl) * this.liquidEnergySlope(node, this.getEffectiveBulkModulus(node, m_w / V)) : 0;
-      if (!(bl > 0)) return { beta: liquid, gasShare: 0 };
+      if (!(bl > 0)) return { beta: liquid, gasShare: 0, liquidShare: 1 };
       const tangent = this.twoPhaseTangent(node);
-      return { beta: bl * tangent.beta + liquid, gasShare: tangent.gasShare };
+      return { beta: bl * tangent.beta + liquid, gasShare: tangent.gasShare, liquidShare: 1 - bl };
     }
 
     // ICE-BEARING NODE from here on.
@@ -3249,7 +3277,7 @@ export class PressureSolver {
     const satDist = distanceToSaturationLine(u, v);
     const BLEND_DISTANCE = 10; // mL/kg
     const blend = Math.min(1, Math.max(0, (BLEND_DISTANCE - satDist.distance) / (2 * BLEND_DISTANCE)));
-    return { beta: blend * b_twoPhase, gasShare: CvGas / C_eff };
+    return { beta: blend * b_twoPhase, gasShare: CvGas / C_eff, liquidShare: 0 };
   }
 
   /**

@@ -316,6 +316,11 @@ energy leg of RELAP's semi-implicit scheme (`energyCompliance`, default on,
    artificial implosion channel that measurably held water in a degrading
    core against the explicit-reference trajectory (cb-1 held 30+ kg where
    the reference dries to ~6 kg by t≈27 s in melt-test).
+   *Since narrowed:* gas, saturated water and steam into a two-phase node,
+   steam into dry steam, and (2026-12-30) anything into a node full of liquid
+   are billed at the donor's enthalpy. What still lags is an arrival that could
+   carry the node across the dome. The comment above `hArrive` in
+   `pressure-solver.ts` has the current rules and what each was for.
 
 3. **Measured heat-source term.** Everything the transport model cannot see
    (wall/fuel heat, work, arrival excess) enters the RHS as
