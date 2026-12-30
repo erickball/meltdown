@@ -28,7 +28,7 @@ import { addLevelRates, arrivesAbove, solveLayers } from './vessel-layers';
 import { cloneSimulationState } from '../solver';
 import {
   computeReactivityComponents, getRelocatedFuelFraction, getSolidModeratorTemps, normalizedNeutronSource,
-  DECAY_HEAT_GROUPS, DECAY_HEAT_TOTAL_FRACTION, massWeightedTemp, coreCoolantAggregate,
+  DECAY_HEAT_GROUPS, DECAY_HEAT_TOTAL_FRACTION, decayPoolHeat, decayPoolRates, massWeightedTemp, coreCoolantAggregate,
 } from './neutronics';
 import * as Water from '../water-properties';
 import { solveMixtureState, nodeGasVolume, type MixtureState } from '../mixture-properties';
@@ -1667,8 +1667,7 @@ export class HeatGenerationRateOperator implements RateOperator {
           if (n.gammaShare !== undefined && n.gammaShare > 0) gammaOut += n.gammaShare;
         }
         if (pools && pools.length > 0) {
-          let decayPower = 0;
-          for (const q of pools) decayPower += q;
+          const decayPower = decayPoolHeat(state.neutronics);
           deposit = (1 - DECAY_HEAT_TOTAL_FRACTION) * fission * powerShare +
             decayPower * inventoryShare;
 
@@ -1867,8 +1866,6 @@ export { DECAY_HEAT_GROUPS, DECAY_HEAT_TOTAL_FRACTION } from './neutronics';
  * How far below beta the reactivity must sit for the prompt jump
  * approximation: the prompt neutron population is then a stable fast mode
  * that tracks the precursors, and only the precursor equation is integrated.
- * (slow-mode.ts solves that same equation exactly over a jump, so it reads
- * this to know which regime the kinetics are in.)
  */
 export const PROMPT_JUMP_MARGIN = 0.001;
 
@@ -2089,9 +2086,7 @@ export class NeutronicsRateOperator implements RateOperator, ConstraintOperator 
           `[Neutronics] decayHeatPools has ${pools.length} groups, expected ${DECAY_HEAT_GROUPS.length}`
         );
       }
-      rates.neutronics.dDecayHeatPools = DECAY_HEAT_GROUPS.map(
-        (g, i) => g.lambda * (g.fraction * n.power - pools[i])
-      );
+      rates.neutronics.dDecayHeatPools = decayPoolRates(n);
     }
 
     return rates;

@@ -2703,7 +2703,7 @@ test('the economizer march is the analytic exponential approach', () => {
     // known temperature so the round trip is the thing being checked.
     const u0 = saturatedLiquidEnergy(460);
     const h = u0 + P * subcooledLiquidV(u0, P);
-    const trace = { s: [] as number[], T: [] as number[] };
+    const trace = { s: [] as number[], T: [] as number[], w: [] as number[] };
     marchLiquidStreams([TWall], [1], hA, [{ zone: 0, W, h }], TWall, TWall, P, trace);
     const TIn = tempOfSubcooledU(liquidEnergyOfH(h, P));
     assert(Math.abs(TIn - 460) < 1e-3,
@@ -2720,7 +2720,7 @@ test('the economizer march is the analytic exponential approach', () => {
 test('a stagnant economizer stands at its own metal', () => {
   // Nothing flowing: every cell is at its wall, whichever way the metal ramps.
   const zoneTemps = [400, 450, 500, 520];
-  const trace = { s: [] as number[], T: [] as number[] };
+  const trace = { s: [] as number[], T: [] as number[], w: [] as number[] };
   marchLiquidStreams(zoneTemps, economizerOverlaps(4, 1), 1e6, [], 600, 600, 165e5, trace);
   for (let i = 0; i < trace.s.length; i++) {
     // A station ON a zone boundary is the last point of the zone BELOW it
@@ -2801,11 +2801,11 @@ test('the fit survives a ledger colder than the feed, and a reversed stream', ()
     [{ zone: 0, W: -40, h: 0 }],                                    // feed line backwards
     [{ zone: 2, W: 20, h: saturatedLiquidEnergy(470) }],      // a nozzle part-way up
   ]) {
-    const trace = { s: [] as number[], T: [] as number[] };
+    const trace = { s: [] as number[], T: [] as number[], w: [] as number[] };
     marchLiquidStreams(zoneTemps, economizerOverlaps(n, 1), 4e6, nozzles, sat.T, sat.T, 165e5, trace);
     assert(trace.T.every(Number.isFinite), `the march produced a non-finite station: ${trace.T.join(', ')}`);
     for (const uTarget of [100e3, 500e3, 1200e3, sat.u_f - 1e3]) {
-      const fit = fitLiquidShape(trace.T, trace.s, uTarget, sat.u_f, 165e5);
+      const fit = fitLiquidShape(trace.T, trace.s, uTarget, sat.u_f, 165e5, undefined, trace.w);
       assert(fit.u.every(Number.isFinite) && fit.v.every(x => x > 0),
         `the fit produced an unusable profile at ${(uTarget / 1e3).toFixed(0)} kJ/kg`);
       assert(fit.vRatio >= 1 - 1e-9 && fit.vRatio < 1.3,
@@ -2817,13 +2817,13 @@ test('the fit survives a ledger colder than the feed, and a reversed stream', ()
   // A primary side COLDER than the feed cools the stream as it rises, so the
   // profile's coldest point is at the TOP, not the inlet. The fit must not
   // assume which end is which.
-  const cold = { s: [] as number[], T: [] as number[] };
+  const cold = { s: [] as number[], T: [] as number[], w: [] as number[] };
   marchLiquidStreams([420, 410, 400, 390, 380], economizerOverlaps(5, 1), 4e6,
     [{ zone: 0, W: 10, h: saturatedLiquidEnergy(470) }], sat.T, sat.T, 165e5, cold);
   assert(cold.T[cold.T.length - 1] < cold.T[0],
     `a stream crossing metal colder than itself should leave colder than it arrived ` +
     `(${cold.T[0].toFixed(0)} -> ${cold.T[cold.T.length - 1].toFixed(0)} K)`);
-  const fitCold = fitLiquidShape(cold.T, cold.s, 600e3, sat.u_f, 165e5);
+  const fitCold = fitLiquidShape(cold.T, cold.s, 600e3, sat.u_f, 165e5, undefined, cold.w);
   assert(fitCold.vRatio >= 1 - 1e-9 && Number.isFinite(fitCold.uCold),
     `the fit failed on a profile that falls along the tube`);
 });
@@ -2841,10 +2841,10 @@ test('the shape fades smoothly as the economizer stops flowing', () => {
   const zoneTemps = Array.from({ length: 40 }, (_, k) => 500 + 120 * k / 39);
   const h = saturatedLiquidEnergy(460);
   const ratioAt = (W: number) => {
-    const trace = { s: [] as number[], T: [] as number[] };
+    const trace = { s: [] as number[], T: [] as number[], w: [] as number[] };
     marchLiquidStreams(zoneTemps, economizerOverlaps(40, 1), 4000 * 5000,
       W > 0 ? [{ zone: 0, W, h }] : [], sat.T, sat.T, 165e5, trace);
-    return fitLiquidShape(trace.T, trace.s, 900e3, sat.u_f, 165e5).vRatio;
+    return fitLiquidShape(trace.T, trace.s, 900e3, sat.u_f, 165e5, undefined, trace.w).vRatio;
   };
   const Ws = [10, 3, 1, 0.3, 0.1, 0.03, 0.01, 1e-3, 1e-4, 0];
   let prev = ratioAt(Ws[0]), worst = 0;

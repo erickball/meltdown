@@ -79,10 +79,10 @@ for (const id of ids) {
   // row the economizer-profile work has to land, and the one the closure's own
   // section-1 volume is built from.
   const L1 = Vsub / V;
-  const trace = { s: [] as number[], T: [] as number[] };
+  const trace = { s: [] as number[], T: [] as number[], w: [] as number[] };
   marchLiquidStreams(Tw, economizerOverlaps(Tw.length, L1), pin.hA1Full,
     pin.liquidNozzles ?? [], sat.T, sat.T, P, trace);
-  const fit = fitLiquidShape(trace.T, trace.s, uBar, sat.u_f, P);
+  const fit = fitLiquidShape(trace.T, trace.s, uBar, sat.u_f, P, undefined, trace.w);
 
   const vTrue = Vsub / m;
   const rows: [string, number][] = [

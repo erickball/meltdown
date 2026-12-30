@@ -27,11 +27,11 @@ interface TestDef { file: string; fast: boolean }
 // `fast: false` marks the long ones (wall time running 4 at a time on 4 cores,
 // 2026-12-28): test-plant-scenarios 134 s, check-spill-to-fire 132 s,
 // test-rack-sections 40 s, test-otsg-flow-directions 37 s,
-// check-moisture-separator 30 s, test-loop-authority 27 s, test-slow-mode 26 s,
+// check-moisture-separator 30 s, test-loop-authority 27 s,
 // check-pebble-spill 25 s, check-triso-release 18 s, test-pump-placement 17 s,
 // test-draws-follow-step 14 s, test-continuous-loops 80 s, test-relief-timing 33 s.
 // Of the others only test-pump-line (19 s) takes over 10 s, and most take
-// about 1. When a change is in one of those areas, run the fast set plus that test by name (e.g. `--fast` then `slow-mode`).
+// about 1. When a change is in one of those areas, run the fast set plus that test by name (e.g. `--fast` then `relief-timing`).
 //
 // The tests are started in this order, long ones first, and the first two set
 // the wall time of a full run.
@@ -134,8 +134,8 @@ const TESTS: TestDef[] = [
   { file: 'scripts/check-pebble-packing.ts', fast: true },
   { file: 'scripts/check-exchange-flow.ts', fast: true },
   { file: 'scripts/check-dead-end-mixing.ts', fast: true },
+  { file: 'scripts/test-long-steps.ts', fast: true },
   { file: 'scripts/check-atmosphere-release.ts', fast: true },
-  { file: 'scripts/test-slow-mode.ts', fast: false },
   { file: 'scripts/test-otsg-flow-directions.ts', fast: false },
   { file: 'scripts/test-otsg-stiff-step.ts', fast: true },
   { file: 'scripts/test-otsg-held-steam.ts', fast: true },

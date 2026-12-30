@@ -1850,10 +1850,10 @@ export function createSimulationFromPlant(plantStateIn: PlantState): SimulationS
             // first evaluation's fit returns the same profile it was seeded
             // from, and the design point is an equilibrium of the integrated
             // pair AND its shape - not just of its mass.
-            const seedTrace = { s: [] as number[], T: [] as number[] };
+            const seedTrace = { s: [] as number[], T: [] as number[], w: [] as number[] };
             marchLiquidStreams(seedZoneTemps, economizerOverlaps(nZones, init.L1),
               h1.full * tubeArea, [{ zone: 0, W: w, h: hFeed }], sat.T, sat.T, P, seedTrace);
-            const seedProfile = liquidProfileAtShift(seedTrace.T, seedTrace.s, 0, sat.u_f, P);
+            const seedProfile = liquidProfileAtShift(seedTrace.T, seedTrace.s, 0, sat.u_f, P, seedTrace.w);
             const u1b = seedProfile.uBar;
             const v1 = seedProfile.vBar;
             const m1 = (init.L1 * V) / v1;

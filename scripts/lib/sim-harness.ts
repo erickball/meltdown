@@ -40,8 +40,7 @@ import {
   SteadyStateDetector,
 } from '../../src/simulation';
 import type { PlantState, PlantComponent, Connection } from '../../src/types';
-import type { SimulationState, SolverMetrics } from '../../src/simulation/types';
-import type { SlowModeJump } from '../../src/simulation/slow-mode';
+import type { SimulationState } from '../../src/simulation/types';
 import { ElectricalOperator } from '../../src/simulation/electrical';
 import { noteProgress } from './stall-watchdog';
 
@@ -142,20 +141,6 @@ export interface Sim {
   state: SimulationState;
   solver: RK45Solver;
 }
-
-/**
- * What both advance paths return: the plain solver's result, plus the jump
- * slow mode reports when it took one. A probe that runs either path writes
- * `slow ? slow.advance(...) : solver.advance(...)`, and the branch without a
- * `jump` property makes TypeScript synthesize `jump: {}` for the union, so
- * every field of the jump then reads as a non-existent property. Annotating
- * the ternary with this keeps it an optional SlowModeJump.
- */
-export type AdvanceResult = {
-  state: SimulationState;
-  metrics: SolverMetrics;
-  jump?: SlowModeJump;
-};
 
 export function buildSim(
   components: Array<[string, PlantComponent]>,

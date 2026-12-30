@@ -1,5 +1,5 @@
 /**
- * Recorded run: integrate a plant (plain or slow mode) and keep everything a
+ * Recorded run: integrate a plant and keep everything a
  * later question might need, so a run is asked about afterwards instead of
  * repeated with a different print statement.
  *
@@ -9,7 +9,6 @@
  *                           another probe wrote) instead of the preset's IC
  *     --for <s>             plant seconds to run from the starting time (default 600)
  *     --until <t>           ...or run to this absolute plant time
- *     --slow                slow mode (projective jumping); SLOW_CFG='{"relaxSeconds":60}' overrides its config
  *     --tick <s>            frame length passed to advance() (default 0.5); an
  *                           upper bound on a solver step. MAX_DT=<s> caps the
  *                           solver's step within the frame - vary both to tell
@@ -26,7 +25,7 @@
  *                 every valve position.
  *   events.log    time-stamped: simulation events (bursts, scrams, scenario
  *                 events), valve moves and relief lifts/reseats, node phase
- *                 changes, flow reversals, slow-mode jumps/holds, and every
+ *                 changes, flow reversals, and every
  *                 console warning/error the simulation printed. A message
  *                 repeating with only its numbers changed is logged 10 times,
  *                 then counted (the count is logged with each progress line).
@@ -41,17 +40,16 @@
  */
 import * as fs from 'fs';
 import * as path from 'path';
-import { buildSimFromFile, type AdvanceResult } from './lib/sim-harness';
+import { buildSimFromFile } from './lib/sim-harness';
 import { stateColumns, formatRow, type Col } from './lib/state-columns';
 import { serializeSimulationState, deserializeSimulationState } from '../src/simulation/serialization';
-import { SlowModeController } from '../src/simulation/slow-mode';
 import type { SimulationState } from '../src/simulation/types';
 
 // ---------------------------------------------------------------- arguments
 const argv = process.argv.slice(2);
 const [presetPath, outDir] = argv;
 if (!presetPath || !outDir || presetPath.startsWith('--')) {
-  console.error('usage: probe-record.ts <preset.json> <outDir> [--from snap] [--for s | --until t] [--slow] [--every s] [--snap-every s] [--snap-at t,..] [--progress s]');
+  console.error('usage: probe-record.ts <preset.json> <outDir> [--from snap] [--for s | --until t] [--every s] [--snap-every s] [--snap-at t,..] [--progress s]');
   process.exit(2);
 }
 const opt = (name: string): string | undefined => {
@@ -69,7 +67,6 @@ const every = num('--every', 10);
 const snapEvery = num('--snap-every', 1800);
 const progressEvery = num('--progress', 300);
 const snapAt = (opt('--snap-at') ?? '').split(',').filter(Boolean).map(Number).sort((a, b) => a - b);
-const slowMode = argv.includes('--slow');
 // The frame length handed to advance(), i.e. how long a "frame" is. The solver
 // subdivides within it, so this is an upper bound on a step as well as the
 // granularity of the frame-boundary mutations; the browser's is its render
@@ -84,7 +81,6 @@ if (from) sim.state = deserializeSimulationState(JSON.parse(fs.readFileSync(from
 const t0 = sim.state.time;
 const end = opt('--until') !== undefined ? num('--until', NaN) : t0 + num('--for', 600);
 if (!(end > t0)) throw new Error(`end time ${end} is not after the starting time ${t0}`);
-const slow = slowMode ? new SlowModeController(process.env.SLOW_CFG ? JSON.parse(process.env.SLOW_CFG) : {}) : null;
 
 fs.rmSync(outDir, { recursive: true, force: true });
 fs.mkdirSync(path.join(outDir, 'snaps'), { recursive: true });
@@ -183,11 +179,6 @@ function observe(s: SimulationState): void {
     if (s0 !== undefined && s0 !== sg) event('flow', `${c.id} reverses to ${q.toPrecision(3)} kg/s (peak so far ${peak.toPrecision(3)})`);
     watch.flowSign.set(c.id, sg);
   }
-  if (slow) {
-    const h = slow.getStatus().lastHold;
-    if (h && h !== watch.hold) event('slow hold', h);
-    watch.hold = h;
-  }
 }
 
 // ---------------------------------------------------------------- snapshots
@@ -201,10 +192,8 @@ function progress(s: SimulationState): void {
   let Tmax = -Infinity, TmaxId = '';
   for (const [id, t] of s.thermalNodes) if (t.temperature > Tmax) { Tmax = t.temperature; TmaxId = id; }
   const w = wall();
-  const st = slow?.getStatus();
   say(`t=${s.time.toFixed(0)} wall=${w.toFixed(0)}s x${((s.time - t0) / Math.max(w, 1e-3)).toFixed(1)} steps=${stepsTotal} ` +
-    `rej=${rejTotal} Tmax=${(Tmax - 273.15).toFixed(1)}C(${TmaxId}) decay=${((s.neutronics.decayHeatPools ?? []).reduce((a, b) => a + b, 0) / 1e6).toFixed(3)}MW` +
-    (st ? ` jumps=${st.jumps} skipped=${st.jumpedSeconds.toFixed(0)}s ceil=${st.maxJump.toFixed(0)}` : ''));
+    `rej=${rejTotal} Tmax=${(Tmax - 273.15).toFixed(1)}C(${TmaxId}) decay=${((s.neutronics.decayHeatPools ?? []).reduce((a, b) => a + b, 0) / 1e6).toFixed(3)}MW`);
   if (suppressed.size) {
     const parts = [...suppressed].map(([sig, n]) => `${n}x ${sig.slice(0, 120)}`);
     write(fdEvents, `${tStr(s.time)} repeats since last progress line: ${parts.join(' | ')}`);
@@ -213,7 +202,7 @@ function progress(s: SimulationState): void {
 }
 
 // ---------------------------------------------------------------- run
-say(`recording ${presetPath}${from ? ' from ' + from : ''} t=${t0.toFixed(1)} -> ${end.toFixed(1)}${slow ? ' (slow mode)' : ''}; ` +
+say(`recording ${presetPath}${from ? ' from ' + from : ''} t=${t0.toFixed(1)} -> ${end.toFixed(1)}; ` +
   `${cols.length} columns every ${every} s -> ${outDir}`);
 observe(sim.state);
 row(sim.state);
@@ -227,19 +216,13 @@ try {
     const target = Math.min(nextRow, end, snapIdx < snapAt.length ? snapAt[snapIdx] : Infinity);
     const tick = Math.min(frameTick, target - sim.state.time);
     prev = sim.state;
-    const r: AdvanceResult = slow ? slow.advance(sim.solver, sim.state, tick) : sim.solver.advance(sim.state, tick);
+    const r = sim.solver.advance(sim.state, tick);
     if (!(r.state.time > prev.time)) throw new Error(`no progress: advance(${tick}) from t=${prev.time} returned t=${r.state.time}`);
     sim.state = r.state;
     stepsTotal += r.metrics?.subcycleCount ?? 0;
     rejTotal += r.metrics?.retriesThisFrame ?? 0;
     lastDt = r.metrics?.actualDt ?? NaN;
     const s = sim.state;
-    if ('jump' in r && r.jump) {
-      event('slow jump', `+${r.jump.jump.toFixed(1)} s limited by ${r.jump.limitedBy}${r.jump.detail ? ' (' + r.jump.detail + ')' : ''}`, r.jump.time);
-      row(prev);
-      row(s, r.jump.jump);
-      nextRow = s.time + every;
-    }
     observe(s);
     if (s.time >= nextRow - 1e-6) { row(s); while (nextRow <= s.time + 1e-6) nextRow += every; }
     while (snapIdx < snapAt.length && s.time >= snapAt[snapIdx] - 1e-6) { snap(s, snapName(snapAt[snapIdx])); snapIdx++; }

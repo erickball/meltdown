@@ -1747,6 +1747,37 @@ export function connectionFormK(conn: FlowConnection): number {
 }
 
 /**
+ * WHAT STANDS IN EACH LINE, after an accepted step: the line's contents are
+ * swept out by what enters, V d(rho)/dt = (W/rho_in)(rho_in - rho), solved
+ * exactly over the step.
+ *
+ * The column's weight used to be that of whatever was upstream of the current
+ * flow, so a line between warm water and cold changed weight the instant its
+ * flow turned round. In a slow loop the two weights drive opposite ways: the
+ * flow was held at zero, crossing it every step by an amount proportional to
+ * the step. A blacked-out PWR's loop stood still at 0.25 s steps, ran at
+ * 9 kg/s at 5 s and 19 kg/s at 25 s, and its core went subcritical or critical
+ * accordingly. Once a flow has filled its line the weight is the upstream one,
+ * as it was.
+ */
+export function updateLineColumns(state: SimulationState, dt: number): void {
+  for (const conn of state.flowConnections) {
+    const W = conn.massFlowRate, forward = W >= 0;
+    const from = state.flowNodes.get(conn.fromNodeId), to = state.flowNodes.get(conn.toNodeId);
+    if (!from || !to || !conn.elevation) continue;
+    const inlet = drawAtEnd(forward ? from : to, conn, forward, W);
+    const far = drawAtEnd(forward ? to : from, conn, !forward, -W);
+    if (inlet.phase !== far.phase || inlet.phase === 'mixture') {
+      conn.columnDensity = undefined;
+      continue;
+    }
+    const swept = Math.abs(W) * dt / (inlet.rho * (conn.flowArea || 0.1) * connectionInertiaLength(conn));
+    const held = conn.columnDensity ?? inlet.rho;
+    conn.columnDensity = inlet.rho + (held - inlet.rho) * Math.exp(-swept);
+  }
+}
+
+/**
  * Evaluate the shared momentum-equation ingredients for a connection at its
  * current flow rate. Pure evaluation - never mutates state.
  */
@@ -1786,7 +1817,8 @@ export function computeConnectionHydraulics(
   // the fluid actually filling the pipe between the nodes.
   const g = 9.81;
   const dz = conn.elevation || 0; // positive = upward
-  let dP_gravity = -rho_flow * g * dz;
+  const column = conn.columnDensity;
+  let dP_gravity = -(column ?? rho_flow) * g * dz;
 
   // Pump head - need to determine correct density for pump suction
   let dP_pump = 0;
@@ -1873,8 +1905,12 @@ export function computeConnectionHydraulics(
   // the driving term is zero. Outside that band the flow is real and the
   // current pricing stands; the transition at either edge is continuous (the
   // driving term is zero at the edge either way).
+  //
+  // (Only between different phases. The same fluid warm at one end and cold at
+  // the other does not stand in layers with a weightless edge: see
+  // updateLineColumns for what fills that line.)
   let stagnant = false;
-  {
+  if (column === undefined) {
     const otherNode = currentFlow >= 0 ? toNode : fromNode;
     const otherDraw = drawAtEnd(otherNode, conn, currentFlow < 0, -currentFlow);
     const gravityOther = -otherDraw.rho * g * dz;

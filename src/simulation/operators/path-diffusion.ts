@@ -46,7 +46,7 @@
  * same pair takes by buoyant exchange, some four orders of magnitude faster.
  * Three reasons it is here regardless: a horizontal path between equal
  * densities has no exchange at all and this is the only thing that ever
- * equalises it; day-scale runs (slow-mode.ts) are long enough for it to
+ * equalises it; day-scale runs are long enough for it to
  * show; and being LINEAR it smooths the sqrt(drho) corner the exchange law
  * has at zero density difference, where the error controller would otherwise
  * have nothing but an infinite-slope term to step along.

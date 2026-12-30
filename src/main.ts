@@ -944,6 +944,16 @@ function init() {
     return Number.isInteger(speed) ? `${speed}` : speed < 1 ? `${speed}` : speed.toFixed(1);
   }
 
+  function withUnit(speed: number): string {
+    return speed === Infinity ? 'Max' : `${formatRequestedSpeed(speed)}x`;
+  }
+
+  /** The − button: half the speed, and off Max the fastest preset with a pace. */
+  function slowerSpeed(): number {
+    const speed = gameLoop.getSimSpeed();
+    return speed === Infinity ? 1000 : speed / 2;
+  }
+
   /**
    * A measured speed, which needs enough digits to be worth reading at any
    * scale: 0.43x and 0.010x are both meaningful, and both would round to
@@ -986,13 +996,12 @@ function init() {
    * Status-bar speed: what the simulation is ACHIEVING, averaged over a couple
    * of seconds of wall time by the game loop. The per-frame caller also holds
    * it to one update per SPEED_READOUT_INTERVAL_MS so the digits can be read;
-   * a rewind, a rebuild or a slow-mode toggle refreshes it at once. It turns
+   * a rewind or a rebuild refreshes it at once. It turns
    * red when the plant cannot keep up, and the tooltip says with what.
    */
   const SIM_SPEED_TITLE = document.getElementById('sim-speed')?.title ?? '';
   function updateAchievedSpeedDisplay(): void {
     lastSpeedReadoutMs = performance.now();
-    const slow = gameLoop.getSlowModeStatus();
 
     const el = document.getElementById('sim-speed');
     if (el) {
@@ -1003,25 +1012,13 @@ function init() {
       el.textContent = achieved === null ? 'Speed: -' : `Speed: ${formatAchievedSpeed(achieved)}x`;
       // 10% slack, the same the loop's own falling-behind test uses, so ordinary
       // frame jitter on a plant that IS keeping up does not flicker the readout.
-      const lagging = achieved !== null && achieved < commanded * 0.9;
-      el.style.color = lagging && !slow ? '#ff4444' : '#aaa';
-      el.title = `${SIM_SPEED_TITLE}\n\nTrying for ${formatRequestedSpeed(commanded)}x` +
+      // Flat out has no pace to fall behind.
+      const lagging = achieved !== null && commanded < Infinity && achieved < commanded * 0.9;
+      el.style.color = lagging ? '#ff4444' : '#aaa';
+      el.title = `${SIM_SPEED_TITLE}\n\nTrying for ${withUnit(commanded)}` +
         (commanded < target - 0.001
-          ? ` (auto-slowdown is holding it below the requested ${formatRequestedSpeed(target)}x).`
+          ? ` (auto-slowdown is holding it below the requested ${withUnit(target)}).`
           : '.');
-    }
-
-    // Slow mode: how much plant time the jumps have skipped, and in the tooltip
-    // why the last window did not jump (the drift was not smooth, an event...)
-    const skippedEl = document.getElementById('sim-skipped');
-    if (skippedEl) {
-      skippedEl.textContent = slow ? `Skipped: ${formatGaugeValue(slow.jumpedSeconds / 3600)} h` : '';
-      skippedEl.title = !slow ? ''
-        : slow.lastHold
-          ? `Slow mode is integrating normally: ${slow.lastHold}`
-          : slow.last
-            ? `Slow mode: last jump skipped ${slow.last.jump.toFixed(0)} s (limited by ${slow.last.limitedBy}); ${slow.jumps} jumps so far`
-            : 'Slow mode: measuring the plant drift';
     }
   }
 
@@ -1031,17 +1028,17 @@ function init() {
     const autoSlowed = speed < target - 0.001;
     if (speedDisplay) {
       // Recovery from auto-slow passes through fractional speeds (1.5x, ...)
-      const label = formatRequestedSpeed(speed);
-      speedDisplay.textContent = autoSlowed ? `${label}x*` : `${label}x`;
+      const label = withUnit(speed);
+      speedDisplay.textContent = autoSlowed ? `${label}*` : label;
       speedDisplay.title = autoSlowed
-        ? `Auto-slowdown active: running at ${label}x, returning to ${target}x once the transient settles`
+        ? `Auto-slowdown active: running at ${label}, returning to ${withUnit(target)} once the transient settles`
         : 'Simulation speed';
     }
     // Highlight the preset the user asked for (the target), not the
     // momentary auto-slowed speed
     speedPresets.forEach(btn => {
       const presetSpeed = parseFloat(btn.getAttribute('data-speed') || '1');
-      btn.classList.toggle('active', Math.abs(target - presetSpeed) < 0.001);
+      btn.classList.toggle('active', target === presetSpeed || Math.abs(target - presetSpeed) < 0.001);
     });
   }
 
@@ -1523,7 +1520,7 @@ function init() {
 
   if (speedDownBtn) {
     speedDownBtn.addEventListener('click', () => {
-      gameLoop.setSimSpeed(gameLoop.getSimSpeed() / 2);
+      gameLoop.setSimSpeed(slowerSpeed());
       updateSpeedDisplay();
     });
   }
@@ -1676,14 +1673,6 @@ function init() {
   }
 
   // Advanced solver settings: Deterministic mode enable/disable
-  // Slow mode is per session, deliberately not saved: coming back to a plant
-  // that silently skips time would be a surprise
-  const slowModeCheckbox = document.getElementById('slow-mode') as HTMLInputElement | null;
-  slowModeCheckbox?.addEventListener('change', () => {
-    gameLoop.setSlowMode(slowModeCheckbox.checked);
-    updateAchievedSpeedDisplay();
-  });
-
   const deterministicModeCheckbox = document.getElementById('deterministic-mode') as HTMLInputElement;
   if (deterministicModeCheckbox) {
     // Load saved setting, default to false for UI responsiveness
@@ -2126,7 +2115,7 @@ function init() {
         updateSpeedDisplay();
         break;
       case '-':
-        gameLoop.setSimSpeed(gameLoop.getSimSpeed() / 2);
+        gameLoop.setSimSpeed(slowerSpeed());
         updateSpeedDisplay();
         break;
       case 's':
