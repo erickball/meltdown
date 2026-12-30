@@ -76,12 +76,8 @@
             <button class="speed-preset" data-speed="1">1x</button>
             <button class="speed-preset" data-speed="10">10x</button>
             <button class="speed-preset" data-speed="100">100x</button>
-          </div>
-          <div style="margin-top: 4px;">
-            <label style="font-size: 11px;" title="For long, slow transients (decay-heat boil-off, a loss of forced cooling heating up over a day). The simulation runs normally for about a minute at a time, measures how every temperature, inventory and pressure is drifting, and when that drift is smooth enough to extrapolate it jumps the whole plant forward along it - tens of seconds to an hour at a time - then runs normally again to check the drift still holds. Jumps get longer while the plant stays quiet and shrink or stop as soon as something starts changing fast. Fast events (valve pops, ruptures, operator actions) are always run normally. The status bar shows how much time has been skipped.">
-              <input type="checkbox" id="slow-mode" />
-              Slow mode (fast-forward quiet stretches)
-            </label>
+            <button class="speed-preset" data-speed="1000">1000x</button>
+            <button class="speed-preset" data-speed="Infinity" title="As fast as this computer can. The status bar shows the speed it manages.">Max</button>
           </div>
           <!-- Reactor controls: shown only when the plant HAS a reactor (a
                vessel/barrel/fuel assembly or a turbine). updateReactorControlsVisibility()
@@ -355,7 +351,6 @@
         <span id="sim-steps" title="Solver steps taken to get to this time.">0 steps</span>
         <span id="wall-time" title="Wall-clock seconds this run has spent actually running. Paused time is not counted, and the clock restarts whenever the simulation is rebuilt - including on the way back from a construction visit, which keeps its simulated time but starts a fresh wall clock.">Wall: 0.0 s</span>
         <span id="sim-speed" title="Simulated seconds per real second, averaged over the last 2 seconds of wall time. Red when the simulation cannot keep up with the speed it is trying to reach.">Speed: -</span>
-        <span id="sim-skipped"></span>
         <span id="perf-dt" title="Simulated time covered by one solver step (the shortest one, when a screen update takes several), and in brackets the real time the computer took per step, on average over that update.">dt: 0.00 ms (took 0.00 ms)</span>
         <span id="perf-limit" title="What kept the solver from taking a longer step:
 

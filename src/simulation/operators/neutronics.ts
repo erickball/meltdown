@@ -80,6 +80,36 @@ export const DECAY_HEAT_GROUPS: ReadonlyArray<{ fraction: number; lambda: number
 ];
 
 /**
+ * DECAY POOLS OVER A STEP. The groups' time constants run from a second to
+ * months, and an explicit step longer than 3.3 of the shortest blows that
+ * group up however little it holds: the 1 s group kept every shut-down plant
+ * to 3.3 s steps for as long as it ran. Each group's equation is linear and
+ * its solution known,
+ *   Q(dt) = f P + (Q0 - f P) e^(-lambda dt),
+ * so while the solver has stamped the step on the state the pools move at the
+ * constant rate that ends there, and the fuel is heated by their mean over the
+ * step. The two are one solution: what the pools lose and what they are fed
+ * is what they give the fuel, whatever the step. P is each stage's own, so
+ * the step sees fission power at its average.
+ */
+export function decayPoolRates(n: NeutronicsState): number[] {
+  const step = n.decayHeatStep;
+  return DECAY_HEAT_GROUPS.map((g, i) => step
+    ? (g.fraction * n.power - step.from[i]) * -Math.expm1(-g.lambda * step.dt) / step.dt
+    : g.lambda * (g.fraction * n.power - n.decayHeatPools![i]));
+}
+
+/** The heat the pools give off (W): their mean over the step inside one. */
+export function decayPoolHeat(n: NeutronicsState): number {
+  const step = n.decayHeatStep;
+  if (!step) return (n.decayHeatPools ?? []).reduce((s, q) => s + q, 0);
+  return DECAY_HEAT_GROUPS.reduce((s, g, i) => {
+    const z = g.lambda * step.dt, fed = g.fraction * n.power;
+    return s + fed + (step.from[i] - fed) * -Math.expm1(-z) / z;
+  }, 0);
+}
+
+/**
  * Re-map decay-heat pools saved under a different group set onto the
  * current one. Each pool divided by its group fraction is the power
  * averaged over that group's time constant, so every current group takes

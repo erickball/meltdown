@@ -1530,6 +1530,24 @@ export function isobarTempAtH(iso: SteamIsobar, h: number): number {
 const TRACE_STEPS = 4;
 
 /**
+ * How much of a piece of tube the temperature LEAVING it stands for, the rest
+ * going to the one entering, for a stream that closes on a wall by `ntu` along
+ * the piece. T - T_wall falls as e^(-ntu x), whose mean over the piece is this
+ * weighting of its two ends exactly: a half for a stream that hardly changes,
+ * all of it for one that is at the wall's temperature almost at once.
+ *
+ * (Taking a half always let a trickle entering at saturation be counted as
+ * warm for an eighth of a zone. That share vanished whenever the section's top
+ * edge passed into another zone, so the economizer's volume stepped there by
+ * 2e-4, and a boundary standing on a zone edge had no length that agreed with
+ * its own profile.)
+ */
+function pieceWeight(ntu: number): number {
+  // (the closed form is a difference of two large numbers for a small ntu)
+  return ntu < 1e-3 ? 0.5 + ntu / 12 : 1 / -Math.expm1(-ntu) - 1 / ntu;
+}
+
+/**
  * A stream of W kg/s at temperature T crossing a piece of film (conductance
  * hA, W/K) on a wall at TWall: the temperature it leaves at. On a segment of
  * the isobar cp is constant and the approach is the exponential
@@ -1880,18 +1898,20 @@ export function marchLiquidStreams(
   /** Pa - the tube's pressure, which is what turns an arriving nozzle's
    *  ENTHALPY into the energy its temperature is read from (liquidEnergyOfH). */
   P: number,
-  trace?: { s: number[]; T: number[] },
+  /** `w`: the share of the section's length each station stands for, so that
+   *  sum(w T) is the profile's length-mean exactly (see pieceWeight). */
+  trace?: { s: number[]; T: number[]; w: number[] },
 ): { transit: number[] } {
   const n = zoneTemps.length;
   let kLo = -1, kHi = -1;
   for (let k = 0; k < n; k++) {
     if (overlap[k] > 0) { if (kLo < 0) kLo = k; kHi = k; }
   }
-  if (trace) { trace.s.length = 0; trace.T.length = 0; }
+  if (trace) { trace.s.length = 0; trace.T.length = 0; trace.w.length = 0; }
   if (kLo < 0) {
     // A section of no length: one point, at the boundary it is about to grow
     // from.
-    if (trace) { trace.s.push(0); trace.T.push(TAbove); }
+    if (trace) { trace.s.push(0); trace.T.push(TAbove); trace.w.push(1); }
     return { transit: new Array<number>(n).fill(0) };
   }
   const into = new Array<number>(n).fill(0);
@@ -1944,15 +1964,23 @@ export function marchLiquidStreams(
     const lowDown = march.W[kLo] > 0 && up[kLo] + up[kLo + 1] < 0;
     trace.s.push(0);
     trace.T.push(lowDown ? march.TOut[kLo] : march.W[kLo] > 0 ? march.TIn[kLo] : zoneTemps[kLo]);
+    trace.w.push(0);
     let behind = 0;
     for (let k = kLo; k <= kHi; k++) {
       const pts = sub![k];
       const down = march.W[k] > 0 && up[k] + up[k + 1] < 0;
+      // Where nothing flows the water stands at its zone's metal all along the
+      // piece, which is what an ever slower stream comes to.
+      const piece = overlap[k] / TRACE_STEPS / L;
+      const leaving = piece * (pts
+        ? pieceWeight(hAFull * overlap[k] / (march.W[k] * CP_TUBE_LIQUID) / TRACE_STEPS) : 1);
       for (let i = 1; i <= TRACE_STEPS; i++) {
         trace.s.push((behind + overlap[k] * i / TRACE_STEPS) / L);
         trace.T.push(!pts ? zoneTemps[k]
           : !down ? pts[i - 1]
           : i === TRACE_STEPS ? march.TIn[k] : pts[TRACE_STEPS - 1 - i]);
+        trace.w[trace.w.length - 1] += down ? leaving : piece - leaving;
+        trace.w.push(down ? piece - leaving : leaving);
       }
       behind += overlap[k];
     }
@@ -2075,12 +2103,15 @@ function profileWeights(s: readonly number[]): number[] {
  */
 export function liquidProfileAtShift(
   profileT: readonly number[], s: readonly number[], c: number, uF: number, P: number,
+  /** The stations' shares of the length, where the caller knows the curve
+   *  between them (marchLiquidStreams' trace); straight lines otherwise. */
+  w: readonly number[] = profileWeights(s),
 ): OtsgLiquidProfile {
   if (profileT.length === 0 || s.length !== profileT.length) {
     throw new Error(`[OTSG] the economizer's profile has ${profileT.length} temperatures at ` +
       `${s.length} stations - they have to describe the same curve.`);
   }
-  return profileAtShift(liquidProfileEnergies(profileT), profileWeights(s), s, c, uF, P);
+  return profileAtShift(liquidProfileEnergies(profileT), w, s, c, uF, P);
 }
 
 /** The shift applied to energies and weights already in hand - the form the
@@ -2117,13 +2148,14 @@ export function fitLiquidShape(
   /** J/kg - a shift to try first (a neighbouring fit's own `shift`). It
    *  decides how many iterations the solve takes, not what it finds. */
   shiftGuess?: number,
+  /** The stations' shares of the length (see liquidProfileAtShift). */
+  w: readonly number[] = profileWeights(s),
 ): OtsgLiquidProfile {
   if (profileT.length === 0 || s.length !== profileT.length) {
     throw new Error(`[OTSG] the economizer's profile has ${profileT.length} temperatures at ` +
       `${s.length} stations - they have to describe the same curve.`);
   }
   const uM = liquidProfileEnergies(profileT);
-  const w = profileWeights(s);
   const meanAt = (c: number): number => profileAtShift(uM, w, s, c, uF, P).uBar;
   let uMin = Infinity, uMax = -Infinity;
   for (const x of uM) { if (x < uMin) uMin = x; if (x > uMax) uMax = x; }
@@ -2863,7 +2895,7 @@ export function evaluateOtsgPartition(
     let liquidProfile: OtsgLiquidProfile | undefined;
     if (r.m1 > 0 && pin.liquidNozzles) {
       for (let i = 0; ; i++) {
-        const trace = { s: [] as number[], T: [] as number[] };
+        const trace = { s: [] as number[], T: [] as number[], w: [] as number[] };
         marchLiquidStreams(pin.zoneTemps, economizerOverlaps(nZonesPin, Math.min(1, (r.m1 * r.v1) / V)),
           pin.hA1Full, pin.liquidNozzles, r.sat.T, r.sat.T, P, trace);
         // Capped at the section's own hot end, which is saturation unless the
@@ -2872,7 +2904,7 @@ export function evaluateOtsgPartition(
         // hotter the harder the tube was squeezed - with the mean held, a wider
         // spread, and v being convex in u, MORE volume: +1e-3 m3/bar on a
         // flooded Xe-100 bundle whose liquid compresses at 0.6e-3.
-        liquidProfile = fitLiquidShape(trace.T, trace.s, r.u1, r.uTop1, P, shiftCarry);
+        liquidProfile = fitLiquidShape(trace.T, trace.s, r.u1, r.uTop1, P, shiftCarry, trace.w);
         shiftCarry = liquidProfile.shift;
         const off = liquidProfile.vRatio - vRatio1;
         if (Math.abs(off) < VRATIO_TOL) break;

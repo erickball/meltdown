@@ -75,6 +75,25 @@ test('a stiff step gives the steam the duty the rate operator does', () => {
   assertBetween(Q3 / live.Q3, 0.999, 1.001, 'superheat duty of the stiff step over the rate operator\'s');
 });
 
+test('a boiling section over metal colder than saturation is as stiff', () => {
+  // A blacked-out tube hovers about no boiling at all. Condensing by a hair, it
+  // used to be left to the explicit stages, which threw the metal thousands of
+  // kelvin a second and lost the step.
+  const s = structuredClone(plant.state) as SimulationState;
+  const id = 'hx-1-tube', node = s.flowNodes.get(id)!;
+  const { ev } = evaluateOtsgSections(s, id, node, { exact: true });
+  const [L1, L2] = ev.sections.map(x => x.lengthFrac), zones = node.otsg!.metalNodeIds;
+  zones.forEach((z, j) => {
+    if ((j + 1) / zones.length > L1 && j / zones.length < L1 + L2) s.thermalNodes.get(z)!.temperature = ev.sat.T - 0.3;
+  });
+  node.otsg!.partitionCache = undefined;
+  node.otsg!.partitionLin = undefined;
+  stampStiffOtsgTubes(s, 5);
+  const w = node.otsg!.wallImplicit;
+  assert(w?.arm === 'pinned' && w.q0 < 0, `not taken implicitly while condensing: ${w?.arm}, ${w?.q0} W`);
+  assert(w.k * 5 > 1, `k = ${w.k} /s is not stiff over the step`);
+});
+
 test('a metal zone out of balance relaxes over a long step without reversing', () => {
   // Two zones 5 K either side of the temperature at which they boil what they
   // are given: the total never changes, so each just decays, by e^-(g dt/C).

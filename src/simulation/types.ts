@@ -1092,6 +1092,9 @@ export interface FlowConnection {
   hydraulicDiameter: number;        // m
   length: number;                   // m - for pressure drop
   elevation: number;               // m - elevation change (+ = upward)
+  /** kg/m3 - what stands in the line, where both ends hold the same phase
+   *  (updateLineColumns). Unset: whatever is upstream. */
+  columnDensity?: number;
 
   // Connection point elevations (relative to node bottom)
   // If not specified, assumes mid-height of node
@@ -1401,6 +1404,9 @@ export interface NeutronicsState {
   // equals P_fission at equilibrium and ~5%/3%/1.5% of prior power at
   // 10 s / 100 s / 1000 s after shutdown (coarse ANS-5.1 fit).
   decayHeatPools?: number[];
+  /** Only inside a solver step: the pools it started from (W) and its length
+   *  (s). See DECAY POOLS OVER A STEP in operators/neutronics.ts. */
+  decayHeatStep?: { from: number[]; dt: number };
 
   // SCRAM state
   scrammed: boolean;

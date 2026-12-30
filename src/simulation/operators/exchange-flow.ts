@@ -705,7 +705,7 @@ export function pathExchange(state: SimulationState, conn: FlowConnection): Path
   // opens to the surrounding air is such a path (openLoosePortsToSurroundings),
   // and it made a dry pump's open nozzle pour 126 kg/s of water onto the
   // ground and suck air back in, priming a pump that must stay air-bound
-  // (test-pump-placement), and stopped slow mode settling at all.
+  // (test-pump-placement).
   //
   // The fix is to weight flooding by how DUCT-like the path is - its length
   // against its bore, which is what decides whether the rising gas has a run

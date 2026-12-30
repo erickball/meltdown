@@ -196,9 +196,6 @@ body {
 #sim-steps { width: 13ch; }
 #wall-time { width: 15ch; }
 #sim-speed { width: 13ch; }
-#sim-skipped { width: 18ch; }
-/* Only slow mode fills this; otherwise its room goes to the limit readout */
-#status-bar #sim-skipped:empty { display: none; }
 #perf-dt { width: 26ch; }
 /* Last, so it takes whatever width is left */
 #status-bar #perf-limit { flex: 1 1 0; min-width: 0; }

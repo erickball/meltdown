@@ -25,7 +25,7 @@ import { PressureSolver, type ClosureErrorDetail } from './operators/pressure-so
 import { stampStiffOtsgTubes, completeStiffOtsgTubes } from './operators/otsg-operator';
 import { type GasComposition, ALL_GAS_SPECIES, emptyGasComposition, totalMass as ncgTotalMass, totalMoles as ncgTotalMoles, mixtureEnergy as ncgMixtureEnergy } from './gas-properties';
 import { MODEL_MIN_TEMPERATURE, modelMinPressure, minimumSpecificEnergy, distanceToSaturationLine } from './water-properties';
-import { nodeWaterSpecificEnergy } from './operators/connection-hydraulics';
+import { nodeWaterSpecificEnergy, updateLineColumns } from './operators/connection-hydraulics';
 import { exchangeLegs } from './operators/exchange-flow';
 import { updatePhaseTraffic } from './operators/phase-traffic';
 import { addStuff, type Stuff } from './two-region';
@@ -2420,6 +2420,11 @@ export class RK45Solver {
     this.config.deterministicMode = enabled;
   }
 
+  /** The step the solver would try next (s). */
+  getCurrentDt(): number {
+    return this.currentDt;
+  }
+
   /**
    * Check if deterministic mode is enabled.
    */
@@ -2696,6 +2701,7 @@ export class RK45Solver {
     // The accepted step's own flows and rates set where the phases stand for
     // the next one. Runs on every path that accepts a step, replay included.
     updatePhaseTraffic(result, this.lastAcceptedFlowRates, dt);
+    updateLineColumns(result, dt);
     for (const op of this.constraintOperators) {
       if (!op.postAcceptOnly) continue;
       const t0 = performance.now();
@@ -2891,8 +2897,22 @@ export class RK45Solver {
     // Boiler tubes whose wall exchange relaxes faster than the step: stamped
     // now, their exact duties set from the first stage's rates below (see
     // stampStiffOtsgTubes).
-    this.lastStiffOtsgTubes = stampStiffOtsgTubes(state, dt);
+    // (Solving a tube's partition can fail, which rejects the step like every
+    // other solve in it.)
+    try {
+      this.lastStiffOtsgTubes = stampStiffOtsgTubes(state, dt);
+    } catch (e) {
+      const message = e instanceof Error ? e.message : String(e);
+      console.warn(`[RK45] Boiler tube partition failed, rejecting step: ${message}`);
+      lastStageFailureReason = `a boiler tube's partition failed: ${message}`;
+      return { newState: state, error: 1e10, k: [], errorRates: createZeroRates() };
+    }
     this.stiffOtsgTubeSteps += this.lastStiffOtsgTubes;
+
+    // Decay heat groups faster than the step: their exact solution over it
+    // (DECAY POOLS OVER A STEP, operators/neutronics.ts).
+    const pools = state.neutronics.decayHeatPools;
+    state.neutronics.decayHeatStep = pools && { from: pools, dt };
 
     // Compute the 7 stages of DOPRI5
     const k: StateRates[] = [];
@@ -3034,6 +3054,7 @@ export class RK45Solver {
     }
     if (this.lastStiffConvectionPairs > 0) clearStiffConvection(newState);
     clearStarvedOxidant(newState);
+    state.neutronics.decayHeatStep = newState.neutronics.decayHeatStep = undefined;
 
     // Nearly-implicit advection, part 2 of 2: apply the step's transport for
     // the stamped connection set against the solved (frozen) flows, using
@@ -3725,24 +3746,6 @@ export class RK45Solver {
     };
 
     return { state: currentState, metrics };
-  }
-
-  /**
-   * Slow mode (slow-mode.ts): re-derive a state whose integrated variables
-   * were just moved forward by a projective jump of `jump` seconds. Same
-   * path an accepted candidate takes - the pre-constraint sanity check, the
-   * full constraint chain (pressure, temperature, phase, OTSG partition) -
-   * then the post-accept operators with dt = jump, so their accumulators
-   * (creep damage, control loops, actuator stroke, electrical stores) see
-   * the jump as one long accepted step. Throws if the jumped state is not a
-   * state the model can evaluate; the caller treats that as a rejection.
-   */
-  reconcileJumpedState(state: SimulationState, jump: number): SimulationState {
-    const pre = checkPreConstraintSanity(state);
-    if (!pre.safe) throw new Error(`pre-constraint sanity failed: ${pre.reason}`);
-    let s = this.applyAllConstraints(state, this.currentDt, true);
-    s = this.applyPostAcceptConstraints(s, jump);
-    return s;
   }
 
   /**
