@@ -1724,7 +1724,7 @@
       "toComponentId": "hx-1",
       "toPortId": "hx-1-tube-bottom",
       "fromElevation": 0.45,
-      "toElevation": 0,
+      "toElevation": 0.1,
       "resistanceCoeff": 1,
       "initialFlowRate": 137.5,
       "initialFlowPhase": "vapor"
@@ -1734,7 +1734,7 @@
       "fromPortId": "hx-1-tube-top",
       "toComponentId": "pipe-cold",
       "toPortId": "pipe-cold-left",
-      "fromElevation": 15.5,
+      "fromElevation": 15.4,
       "toElevation": 0.45,
       "resistanceCoeff": 1,
       "initialFlowRate": 137.5,

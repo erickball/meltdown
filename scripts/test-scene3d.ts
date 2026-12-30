@@ -1100,17 +1100,20 @@ for (const f of distinctPresets()) {
   const grid = new GridView().planRuns(w4);
   check('...and the grid view draws no run for it', !Array.from(grid.keys()).some(k => !('id' in k) && k.fromComponentId === 'turbine-1' && k.toComponentId === 'condenser-1'));
 
-  // Every preset with a turbine stands it on a deck over its condenser, drains that to a pump in a pit, and houses its controllers
+  // Every preset with a steam turbine stands it on a deck over its condenser, drains that to a pump in a pit, and houses its controllers.
+  // (A gas turbine exhausts to a recuperator through a pipe: it has no condenser to stand over and no condensate.)
   for (const f of distinctPresets()) {
     const plant = loadPlant(`../src/presets/${f}`), all = [...plant.components.values()];
     if (!all.some(c => c.type === 'turbine-generator')) continue;
-    const s = buildScene3D(plant), n = duct(s), box = boxOf(s);
-    check(`${f}: the turbine exhausts down through its deck onto the condenser`, n?.axis.z === -1 && s.parts.some(p => p.id === 'turbine-1:deck')
-      && inFace(ductCorners(n, n.sections[n.sections.length - 1]), box, ['x', 'y']));
-    const pump = plant.components.get('cond-pump-1')!, pit = s.parts.find(p => p.id === 'pit:cond-pump-1');
-    const hole = s.ground.holes?.some(h => pump.position.x > h.x0 && pump.position.x < h.x1 && pump.position.y > h.y0 && pump.position.y < h.y1);
-    const slab = pit?.shape === 'solids' && pit.solids[0].kind === 'box' ? pit.solids[0].center.z + pit.solids[0].size.z / 2 : NaN;
-    check(`${f}: the condensate pump stands on the floor of an open pit`, !!hole && Math.abs(slab - pump.elevation!) < 1e-9, `floor ${slab}, pump ${pump.elevation}`);
+    if (all.some(c => c.type === 'turbine-generator' && (c as { turbineType?: string }).turbineType !== 'gas')) {
+      const s = buildScene3D(plant), n = duct(s), box = boxOf(s);
+      check(`${f}: the turbine exhausts down through its deck onto the condenser`, n?.axis.z === -1 && s.parts.some(p => p.id === 'turbine-1:deck')
+        && inFace(ductCorners(n, n.sections[n.sections.length - 1]), box, ['x', 'y']));
+      const pump = plant.components.get('cond-pump-1')!, pit = s.parts.find(p => p.id === 'pit:cond-pump-1');
+      const hole = s.ground.holes?.some(h => pump.position.x > h.x0 && pump.position.x < h.x1 && pump.position.y > h.y0 && pump.position.y < h.y1);
+      const slab = pit?.shape === 'solids' && pit.solids[0].kind === 'box' ? pit.solids[0].center.z + pit.solids[0].size.z / 2 : NaN;
+      check(`${f}: the condensate pump stands on the floor of an open pit`, !!hole && Math.abs(slab - pump.elevation!) < 1e-9, `floor ${slab}, pump ${pump.elevation}`);
+    }
     check(`${f}: controllers stand in the control building, clear of one another`, all.filter(c => c.type === 'controller').every((c, i, list) => {
       const b = plant.components.get(c.containedBy ?? '') as BuildingComponent | undefined;
       return b?.type === 'building' && Math.abs(c.position.x - b.position.x) < b.width! / 2 - 1.25 && Math.abs(c.position.y - b.position.y) < b.length! / 2 - 1.25

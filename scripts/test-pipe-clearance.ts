@@ -123,10 +123,14 @@ function hits(run: Run, plant: PlantState, solids: Map<string, Part3D[]>): strin
     const deep = (p: Vec3) => Math.max(...parts.map(q => depth(q, p)));
     if (own.has(id)) {
       // Its nozzle may be drawn on the component's centre plane, so the run may start inside: out once, and stay out
+      // Where two of its parts meet face to face (a shell and its end plenum) the depth is nought, yet the run is
+      // still inside: so it counts as in if it is in just before and just after
+      const d = rows.map(r => deep(r.mid));
+      const inside = (i: number) => d[i] > TOUCH || (d[i] > -1e-6 && d[i - 1] > TOUCH && d[i + 1] > TOUCH);
       let first = 0, last = rows.length - 1;
-      if (run.from.includes(id)) while (first <= last && deep(rows[first].mid) > TOUCH) first++;
-      if (run.to.includes(id)) while (last >= first && deep(rows[last].mid) > TOUCH) last--;
-      if (first > last || rows.slice(first, last + 1).some(r => deep(r.mid) > TOUCH)) out.push(id);
+      if (run.from.includes(id)) while (first <= last && inside(first)) first++;
+      if (run.to.includes(id)) while (last >= first && inside(last)) last--;
+      if (first > last || rows.some((_, i) => i >= first && i <= last && inside(i))) out.push(id);
       continue;
     }
     // A neighbour the nozzle itself is buried in is the design's doing, piece by piece
