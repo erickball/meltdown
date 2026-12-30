@@ -86,7 +86,7 @@ function applySBO(sim: Sim): void {
   spray.mode = 'manual';
   spray.manualOutput = 0;
   // Feedwater/hotwell controllers are moot (pumps tripped) but park them
-  for (const id of ['ctl-sgl-1', 'ctl-sgl-2', 'ctl-sgl-3', 'ctl-sgl-4', 'ctl-hwl-1']) {
+  for (const id of ['ctl-sgl-1', 'ctl-sgl-2', 'ctl-sgl-3', 'ctl-sgl-4', 'ctl-dalvl-1']) {
     const c = sim.state.components.controllers.get(id)!;
     c.mode = 'manual';
     c.manualOutput = 0.05;
@@ -146,10 +146,13 @@ if (enabled('steady')) {
 
     // All four SGs making steam, levels healthy
     for (let i = 1; i <= 4; i++) {
-      assert(flowRate(state, `hx-${i}`, 'turbine-1') > 50,
-        `SG ${i} should supply steam, got ${flowRate(state, `hx-${i}`, 'turbine-1').toFixed(1)} kg/s`);
+      assert(flowRate(state, `sg-${i}`, 'turbine-1') > 50,
+        `SG ${i} should supply steam, got ${flowRate(state, `sg-${i}`, 'turbine-1').toFixed(1)} kg/s`);
     }
-    for (const lvl of sgLevels(sim)) assertBetween(lvl, 6, 11, 'SG level near setpoint');
+    // (the vessel's level, which the feed controllers hold at 13 m)
+    for (let i = 1; i <= 4; i++) {
+      assertBetween(nodeLiquidLevel(state.flowNodes.get(`sg-${i}`)!), 12.5, 13.5, 'SG level near setpoint');
+    }
 
     // Relief valves all seated
     for (const [id, v] of state.components.valves) {
@@ -198,8 +201,8 @@ if (enabled('loca')) {
           `P_rcs=${(nodePressure(sim.state, 'rv-1') / 1e5).toFixed(1)}bar ` +
           `P_cont=${(nodePressure(sim.state, 'bui-1') / 1e5).toFixed(2)}bar ` +
           `acc1=${(nodeMass(sim.state, 'acc-1') / 1000).toFixed(1)}t ` +
-          `hpi=${flowRate(sim.state, 'hpi-pump-1', 'val-hpicv-1').toFixed(1)}kg/s ` +
-          `lpi=${flowRate(sim.state, 'lpi-pump-1', 'val-lpicv-1').toFixed(1)}kg/s ` +
+          `hpi=${flowRate(sim.state, 'val-hpicv-1', 'rv-1').toFixed(1)}kg/s ` +
+          `lpi=${flowRate(sim.state, 'val-lpicv-1', 'rv-1').toFixed(1)}kg/s ` +
           `clad=${cladTempC(sim).toFixed(0)}C`);
       }
     });
@@ -221,11 +224,11 @@ if (enabled('loca')) {
     // High-head injection delivering from the RWST throughout; low-head (RHR)
     // only once the RCS is below its shutoff head (~12 bar) - a real RHR pump
     // physically cannot inject before that.
-    assert(flowRate(state, 'hpi-pump-1', 'val-hpicv-1') > 10,
-      `HPI should be injecting, got ${flowRate(state, 'hpi-pump-1', 'val-hpicv-1').toFixed(0)} kg/s`);
+    assert(flowRate(state, 'val-hpicv-1', 'rv-1') > 10,
+      `HPI should be injecting, got ${flowRate(state, 'val-hpicv-1', 'rv-1').toFixed(0)} kg/s`);
     if (pEnd < 10e5) {
-      assert(flowRate(state, 'lpi-pump-1', 'val-lpicv-1') > 50,
-        `LPI should be injecting once RCS is depressurized, got ${flowRate(state, 'lpi-pump-1', 'val-lpicv-1').toFixed(0)} kg/s`);
+      assert(flowRate(state, 'val-lpicv-1', 'rv-1') > 50,
+        `LPI should be injecting once RCS is depressurized, got ${flowRate(state, 'val-lpicv-1', 'rv-1').toFixed(0)} kg/s`);
     }
 
     // Containment pressurized but held
