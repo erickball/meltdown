@@ -43,13 +43,13 @@
  */
 
 import { SimulationState, FlowNode } from './types';
-import { PlantState } from '../types';
+import { PlantState, HxSideState } from '../types';
 import { NcgPartialPressures } from './operators';
 import { pieceFraction } from './operators/rate-operators';
 import { R_GAS, GasComposition } from './gas-properties';
 import { nodeGasVolume } from './mixture-properties';
 import * as Water from './water-properties';
-import { hxBundleCount, hxTubeNodeId } from './hx-bundles';
+import { hxAxialSections, hxBundleCount, hxSectionId, hxTubeNodeId } from './hx-bundles';
 import { assignFlowConnectionIds } from './connection-ids';
 import { createSimulationFromPlant } from './factory';
 import { meanTemperature, rackSections } from './rack-sections';
@@ -339,6 +339,24 @@ export function writeSimulationStateToPlant(sim: SimulationState, plant: PlantSt
           const ncg = ncgToInitialBar(shell.fluid.ncg, shell.fluid.temperature, shell.volume);
           if (ncg) c.shellInitialNcg = ncg; else delete c.shellInitialNcg;
         }
+        // A sectioned exchanger: what each length holds, and for the fields
+        // above the first length's own state rather than a mix of two
+        const N = hxAxialSections(c);
+        delete c.axialState;
+        if (N > 1) {
+          const side = (base: string): HxSideState[] => Array.from({ length: N }, (_, k) => {
+            const n = sim.flowNodes.get(hxSectionId(base, k))!;
+            return {
+              temperature: n.fluid.temperature, pressure: steamPartialPressurePa(n),
+              phase: n.fluid.phase, quality: n.fluid.quality,
+              initialNcg: ncgToInitialBar(n.fluid.ncg, n.fluid.temperature, nodeGasVolume(n)) as HxSideState['initialNcg'],
+            };
+          });
+          c.axialState = {
+            tube: side(`${id}-tube`), shell: side(`${id}-shell`),
+            metal: Array.from({ length: N }, (_, k) => sim.thermalNodes.get(hxSectionId(`${id}-tubes`, k))!.temperature),
+          };
+        }
         break;
       }
 
@@ -354,6 +372,10 @@ export function writeSimulationStateToPlant(sim: SimulationState, plant: PlantSt
         c.inletFluid.pressure = steamPartialPressurePa(node);
         c.inletFluid.phase = node.fluid.phase;
         c.inletFluid.quality = node.fluid.quality;
+        if (c.turbineType === 'gas') {
+          const ncg = ncgToInitialBar(node.fluid.ncg, node.fluid.temperature, nodeGasVolume(node));
+          if (ncg) c.initialNcg = ncg; else delete c.initialNcg;
+        }
         if (node.governorValve !== undefined) c.governorValve = node.governorValve;
         break;
       }
@@ -375,6 +397,21 @@ export function writeSimulationStateToPlant(sim: SimulationState, plant: PlantSt
     // a coreBarrelId from here found nothing, because the barrel has none.
     const matrixNode = sim.thermalNodes.get(`${id}-clad`);
     if (matrixNode?.pebbleBed) {
+      // The graphite stands well above the gas it heats. Rebuilt at gas
+      // temperature it soaks up heat for minutes, the core runs cold and the
+      // power surges to make it up.
+      (c as { matrixStartTemperature?: number }).matrixStartTemperature = matrixNode.temperature;
+      // Likewise its reflector, which takes hours: both shells' mass means
+      const mean = (base: string): number | undefined => {
+        const parts = [...sim.thermalNodes.values()].filter(n =>
+          n.id === base || n.id.startsWith(`${base}-z`));
+        const mass = parts.reduce((m, n) => m + n.mass, 0);
+        return mass > 0 ? parts.reduce((m, n) => m + n.mass * n.temperature, 0) / mass : undefined;
+      };
+      const inner = mean(`${id}-reflector`), outer = mean(`${id}-reflector-outer`);
+      if (inner !== undefined && outer !== undefined) {
+        (c as { reflectorStartTemperature?: { inner: number; outer: number } }).reflectorStartTemperature = { inner, outer };
+      }
       (c as { bedFillFraction?: number }).bedFillFraction = pieceFraction(matrixNode);
     }
     // Spent-fuel racks carry their own metal temperature back, so a pool

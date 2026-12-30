@@ -41,6 +41,7 @@ import {
   ALL_GAS_SPECIES,
   mixtureCv,
   mixtureEnergy,
+  scaleComposition,
   R_GAS,
   mixtureCp,
   mixtureThermalConductivity,
@@ -1828,6 +1829,22 @@ export class HeatGenerationRateOperator implements RateOperator {
     // machine is not recovering work from it.
     for (const [, pump] of state.components.pumps) {
       if (!pump.running || !(pump.effectiveSpeed > 0)) continue;
+      if (pump.pumpType === 'compressor') {
+        // Its shaft power, shared between its discharge lines by their flow
+        const duty = compressorDuty(state, pump);
+        if (!duty) continue;
+        const lines = pumpDischargePaths(pump).map(p => state.flowConnections.find(c => c.id === p)!);
+        const out = lines.reduce((s, c) => s + Math.max(0, c.massFlowRate), 0);
+        lines.forEach((c, i) => {
+          const share = out > 0 ? Math.max(0, c.massFlowRate) / out : i === 0 ? 1 : 0;
+          const target = state.flowNodes.get(c.toNodeId);
+          if (!target || target.isBoundary || share === 0) return;
+          const existing = rates.flowNodes.get(c.toNodeId);
+          if (existing) existing.dEnergy += share * duty.shaftPower;
+          else rates.flowNodes.set(c.toNodeId, { dMass: 0, dEnergy: share * duty.shaftPower });
+        });
+        continue;
+      }
       for (const path of pumpDischargePaths(pump)) {
         const conn = state.flowConnections.find(c => c.id === path);
         if (!conn) continue;
@@ -2720,7 +2737,10 @@ export class FlowRateOperator implements RateOperator {
 // ============================================================================
 
 import { updateTurbineCondenserState } from './turbine-condenser';
-import { stateAtPh, expandStageAt } from '../turbine-expansion';
+import { compressorDuty, shaftCompressors } from './compressor';
+import {
+  turbineStream, gasEnthalpy, gasTemperatureAtEnthalpy, expandStreamAt, type TurbineStream,
+} from '../turbine-expansion';
 import { TURBINE_ISENTROPIC_EFFICIENCY, bladeSpeed } from '../turbine-efficiency';
 
 // Re-exported where it has always been imported from. It is no longer the
@@ -2753,8 +2773,52 @@ export function priceDrawAt(
   return { waterShare: p.waterShare, h: p.h_up };
 }
 
+/** Specific enthalpy (J/kg) of the WATER a forward flow through `conn` draws out of `donor`. */
 export function connectionDrawEnthalpy(donor: FlowNode, conn: FlowConnection): number {
   return drawPricer.priceDraw(donor, conn, true, Math.abs(conn.massFlowRate)).h_up;
+}
+
+/**
+ * What a forward flow through `conn` brings a turbine out of `donor`: the
+ * steam and the gas in each kilogram, by FlowRateOperator's own pricing.
+ */
+export function connectionDrawStream(donor: FlowNode, conn: FlowConnection): TurbineStream {
+  const f = donor.fluid, gasMass = f.ncg ? ncgTotalMass(f.ncg) : 0;
+  const perKg = (kgOfGas: number, T: number) => kgOfGas > 0 && gasMass > 0
+    ? { moles: scaleComposition(f.ncg!, kgOfGas / gasMass), T } : undefined;
+  if (conn.implicitAdvection) {
+    // The nearly-implicit pass (single-phase, non-OTSG donors only) moves the
+    // donor's bulk, (U + PV)/M of all it holds
+    const total = f.mass + gasMass;
+    const gas = perKg(gasMass / total, f.temperature);
+    const hGas = gas ? gasEnthalpy(gas.moles, gas.T) * total : 0;
+    return turbineStream(f.pressure, f.mass / total,
+      (f.internalEnergy + f.pressure * donor.volume - hGas) / f.mass, gas);
+  }
+  const p = drawPricer.priceDraw(donor, conn, true, Math.abs(conn.massFlowRate));
+  return turbineStream(f.pressure, p.waterShare, p.h_up, perKg(1 - p.waterShare, p.TGas));
+}
+
+/** Streams mixed at the highest of their pressures, by mass and enthalpy. */
+function mixStreams(parts: Array<{ flow: number; stream: TurbineStream }>): TurbineStream {
+  if (parts.length === 1) return parts[0].stream;
+  const total = parts.reduce((s, p) => s + p.flow, 0);
+  const P = Math.max(...parts.map(p => p.stream.P));
+  let water = 0, hWater = 0, hGas = 0, guess = 0;
+  const moles = emptyGasComposition();
+  let anyGas = false;
+  for (const { flow, stream } of parts) {
+    const x = flow / total;
+    water += x * stream.waterShare;
+    if (stream.steam) hWater += x * stream.waterShare * stream.steam.h;
+    if (!stream.gas) continue;
+    anyGas = true;
+    guess = Math.max(guess, stream.gas.T);
+    hGas += x * gasEnthalpy(stream.gas.moles, stream.gas.T);
+    for (const s of ALL_GAS_SPECIES) moles[s] += x * (stream.gas.moles[s] ?? 0);
+  }
+  return turbineStream(P, water, water > 0 ? hWater / water : 0,
+    anyGas ? { moles, T: gasTemperatureAtEnthalpy(moles, hGas, guess) } : undefined);
 }
 
 /** One steam turbine's expansion: its shaft power and what each stage node gives up for it. */
@@ -2818,8 +2882,7 @@ export function expandTurbines(state: SimulationState): TurbineExpansion[] {
     // 0.109 bar against a 165 bar boiler.
     let inletMassFlow = 0;
     const inletConns: FlowConnection[] = [];
-    let inletP = 0;
-    let inletEnthalpyNum = 0;
+    const inletStreams: Array<{ flow: number; stream: TurbineStream }> = [];
     let discharging = false;
 
     for (const conn of state.flowConnections) {
@@ -2835,13 +2898,7 @@ export function expandTurbines(state: SimulationState): TurbineExpansion[] {
           // superheat. The donor's BULK state is the wrong number - a
           // U-tube SG shell at x~0.02 priced its steam at ~h_f and the
           // turbine charged a third of its real work (2026-11-01).
-          // Connections the nearly-implicit pass transports (single-phase,
-          // non-OTSG donors only) move the donor's bulk (U + PV)/M.
-          const h = conn.implicitAdvection
-            ? (donor.fluid.internalEnergy + donor.fluid.pressure * donor.volume) / donor.fluid.mass
-            : connectionDrawEnthalpy(donor, conn);
-          inletEnthalpyNum += conn.massFlowRate * h;
-          inletP = Math.max(inletP, donor.fluid.pressure);
+          inletStreams.push({ flow: conn.massFlowRate, stream: connectionDrawStream(donor, conn) });
         }
       }
       // Flow out of the machine's exhaust to something outside it
@@ -2854,15 +2911,14 @@ export function expandTurbines(state: SimulationState): TurbineExpansion[] {
     // Skip if inlet is liquid
     if (turbineNode.fluid.phase === 'liquid') continue;
 
-    const P_in = inletP;
+    let inletState = mixStreams(inletStreams);
+    const P_in = inletState.P;
     // The last row works down to the pressure at its own exhaust. What the
     // steam loses from there to the condenser it loses to friction and exit
     // velocity in the opening or duct, past the blading.
     const P_out = turbineNode.fluid.pressure;
 
     if (P_in <= P_out) continue;
-
-    const h_in = inletEnthalpyNum / inletMassFlow;
 
     // The steam arriving at each chain node from the stage above it (the
     // header for the first): what that stage's blading worked on, and
@@ -2876,8 +2932,6 @@ export function expandTurbines(state: SimulationState): TurbineExpansion[] {
       }
       return flow;
     });
-
-    let inletState = stateAtPh(P_in, h_in);
 
     // A turbine is a fixed set of choked nozzles, and Stodola's cone law
     // says what they pass: proportional to inlet pressure, falling with the
@@ -2896,7 +2950,7 @@ export function expandTurbines(state: SimulationState): TurbineExpansion[] {
     if (turbineNode.ratedSteamFlow && turbineNode.ratedSteamFlow > 0 && offeredFlow > 0) {
       const Pdesign = turbineNode.designInletPressure || P_in;
       const swallow = turbineNode.ratedSteamFlow * (P_in / Pdesign) *
-        Math.sqrt(Water.saturationTemperature(Pdesign) / Math.max(1, inletState.T));
+        Math.sqrt(Water.saturationTemperature(Pdesign) / (inletState.gas?.T ?? inletState.steam!.T));
       swallowFrac = Math.min(1, swallow / offeredFlow);
     }
 
@@ -2948,7 +3002,7 @@ export function expandTurbines(state: SimulationState): TurbineExpansion[] {
           `diameter, or put its extraction pressure back inside its range.`
         );
       }
-      const result = expandStageAt(inletState, P_stage, {
+      const result = expandStreamAt(inletState, P_stage, {
         peak,
         bladeSpeed: bladeSpeed(node.bladeDiameter!, node.ratedRpm!, speed),
         optimumRatio: node.optimumBladeSpeedRatio!,
@@ -2998,6 +3052,7 @@ export class TurbineCondenserRateOperator implements RateOperator {
     }
 
     let totalTurbinePower = 0;
+    let shaftCompressorPower = 0;
     let totalCondenserHeat = 0;
 
     // Steam turbines: the staged expansion (expandTurbines). Each stage node
@@ -3008,6 +3063,10 @@ export class TurbineCondenserRateOperator implements RateOperator {
         if (nodeRates) nodeRates.dEnergy -= work;
       }
       totalTurbinePower += expansion.power;
+      // What its own compressors take never reaches the generator
+      for (const c of shaftCompressors(state, expansion.machineId)) {
+        shaftCompressorPower += compressorDuty(state, c)?.shaftPower ?? 0;
+      }
     }
 
     // Find condensers dynamically. A condenser is defined by carrying the
@@ -3064,7 +3123,7 @@ export class TurbineCondenserRateOperator implements RateOperator {
     }
 
     // Update shared state for display (accessed via getTurbineCondenserState)
-    updateTurbineCondenserState(totalTurbinePower, totalCondenserHeat);
+    updateTurbineCondenserState(totalTurbinePower - shaftCompressorPower, totalCondenserHeat);
 
     return rates;
   }
@@ -3345,8 +3404,15 @@ export class FlowDynamicsConstraintOperator implements ConstraintOperator {
     let a_pump = 0;      // Pa per (kg/s)²
     let dP_shutoff = 0;  // Pa
     let otherLines = 0;  // kg/s the pump sends down its other discharge lines
+    const h = computeConnectionHydraulics(state, conn, fromNode, toNode);
     for (const [, pump] of state.components.pumps) {
       if (pumpDrives(pump, conn.id) && pump.running && pump.effectiveSpeed > 0) {
+        if (pump.pumpType === 'compressor') {
+          dP_shutoff = h.pumpShutoff;
+          a_pump = h.pumpQuad;
+          otherLines = pumpDischargeFlow(pump, state.flowConnections) - conn.massFlowRate;
+          continue;
+        }
         const s = pump.effectiveSpeed;
         const gH = pump.ratedHead * rho_avg * 9.81;
         dP_shutoff = 1.25 * s * s * gH;
@@ -3383,7 +3449,6 @@ export class FlowDynamicsConstraintOperator implements ConstraintOperator {
     // linear as well as quadratic, so the root is the full quadratic one:
     //   Q = (-a_lin + sqrt(a_lin² + 4*(a_fric + a_pump)*dP)) / (2*(a_fric + a_pump))
     // which reduces to sqrt(dP/(a_fric + a_pump)) at a_lin = 0.
-    const h = computeConnectionHydraulics(state, conn, fromNode, toNode);
 
     const quadRoot = (dP: number, aQuad: number, aLin: number): number => {
       if (!(aQuad > 0)) return aLin > 0 ? dP / aLin : 0;
@@ -3419,6 +3484,10 @@ export class PumpSpeedRateOperator implements RateOperator {
 
     for (const [id, pump] of state.components.pumps) {
       let dEffectiveSpeed = 0;
+
+      // On a turbine's shaft: the electrical solve carries the rotor's speed
+      // over (electrical.ts); without it every machine turns at rated speed
+      if (pump.shaftTurbineId) continue;
 
       if (pump.steamDriven) {
         // Turbine-driven pump: speed follows the steam flow through the drive

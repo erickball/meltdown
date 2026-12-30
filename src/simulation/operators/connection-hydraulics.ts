@@ -33,7 +33,7 @@
  * pressure-solver.ts so both can import it without cycles.
  */
 
-import { SimulationState, FlowNode, FlowConnection } from '../types';
+import { SimulationState, FlowNode, FlowConnection, PumpState } from '../types';
 import {
   totalMoles,
   totalMass as ncgTotalMass,
@@ -58,6 +58,7 @@ import {
   saturatedLiquidDensity, saturatedVaporDensity, saturationPressure,
   saturatedLiquidEnergy, saturatedVaporEnergy, saturatedLiquidEnthalpy, liquidViscosity,
 } from '../water-properties';
+import { compressorHead } from './compressor';
 import { pumpDischargeFlow, pumpDrives, pumpHeadPressure, pumpHeadSlopeMagnitude } from './pump-curve';
 import { nodeGasVolume, twoPhaseLiquidDensity } from '../mixture-properties';
 import { columnGravity, levelOf, nodeVoidProfile, sharpProfile, SmearedProfile, WAVES } from './phase-profile';
@@ -344,7 +345,7 @@ export function pressureAtEnd(node: FlowNode, conn: FlowConnection, fromEnd: boo
  * instead of pushing vapor uphill with the full liquid head.
  */
 export function pumpHeadFactor(
-  pump: { npshRequired?: number; pumpType?: 'centrifugal' | 'positive' },
+  pump: { npshRequired?: number; pumpType?: PumpState['pumpType'] },
   suctionNode: FlowNode,
   pumpRho: number
 ): number {
@@ -1542,6 +1543,7 @@ export function governorPositionFor(
  */
 function turbineAdmission(machine: FlowNode | undefined): number | undefined {
   if (!machine) return undefined;
+  if (machine.bypassValveId) return undefined;   // unloaded by its bypass instead (electrical.ts)
   if (machine.turbineTripped) return 0;
   return machine.governorAdmission ?? machine.governorValve;
 }
@@ -1793,9 +1795,7 @@ export function computeConnectionHydraulics(
   let pumpShutoff = 0;
   let pumpQuad = 0;
   let pumpFlow = 0;
-  let runningPumpOnOutlet: {
-    running: boolean; effectiveSpeed: number; ratedHead: number; ratedFlow: number;
-  } | undefined;
+  let runningPumpOnOutlet: PumpState | undefined;
   for (const [, pump] of state.components.pumps) {
     if (pumpDrives(pump, conn.id) && pump.running && pump.effectiveSpeed > 0) {
       runningPumpOnOutlet = pump;
@@ -1833,6 +1833,14 @@ export function computeConnectionHydraulics(
       const turnover = Math.max(pump.effectiveSpeed * pump.ratedFlow, Math.abs(pumpFlow));
       const pumpDraw = drawAtEnd(pumpNode, conn, true, turnover);
       const pumpRho = pumpDraw.rho;
+
+      if (pump.pumpType === 'compressor') {
+        const head = compressorHead(pump, pumpNode, pumpRho, pumpFlow);
+        dP_pump = head.dP;
+        pumpShutoff = head.shutoff;
+        pumpQuad = head.quad;
+        continue;
+      }
 
       // Head from the pump curve: falls off with flow, zero at runout - and
       // the whole curve scales down with what the suction can supply
@@ -1943,7 +1951,12 @@ export function computeConnectionHydraulics(
   // Friction pressure drop (always opposes flow direction): the form loss's
   // exact quadratic plus the wall friction's exact Churchill value.
   const quadDenom = 2 * rho_flow * A * A;
-  const formQuad = K_form / quadDenom;
+  let formQuad = K_form / quadDenom;
+  // A gas turbine's blading: Stodola's law, solved for the pressure it drops
+  if (conn.coneConstant) {
+    const P1 = currentFlow >= 0 ? P_from : P_to;
+    formQuad += P1 / (conn.coneConstant ** 2 * rho_flow * (P_from + P_to));
+  }
   const dP_friction = -dirFactor * (
     formQuad * currentFlow * Math.abs(currentFlow) + Math.sign(currentFlow) * wallFriction.dP);
 
@@ -1952,7 +1965,9 @@ export function computeConnectionHydraulics(
   // curve. Both in Pa per (kg/s).
   let resistanceSlope = dirFactor * (
     2 * formQuad * Math.abs(currentFlow) + wallFriction.slope);
-  if (runningPumpOnOutlet) {
+  if (runningPumpOnOutlet?.pumpType === 'compressor') {
+    resistanceSlope += 2 * pumpQuad * Math.max(0, pumpFlow);
+  } else if (runningPumpOnOutlet) {
     resistanceSlope += pumpHeadSlopeMagnitude(runningPumpOnOutlet, pumpFlow, rho_flow);
   }
 

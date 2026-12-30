@@ -261,6 +261,28 @@ export function heatExchangerPorts(opts: {
   return ports;
 }
 
+/** Whether a dialog gas fill (partial pressures, bar) holds any gas. */
+function gasFilled(ncg: Record<string, number> | undefined): boolean {
+  return !!ncg && Object.values(ncg).some(bar => bar > 0);
+}
+
+/**
+ * Give one side of an exchanger its gas fill. A side that had no gas and now
+ * gets some becomes dry gas; one that already held gas keeps its state, so an
+ * edit that only repeats what the dialog showed changes nothing.
+ */
+function setHxGasFill(
+  hx: HeatExchangerComponent, side: 'initialNcg' | 'shellInitialNcg',
+  ncg: Record<string, number> | undefined, before?: Record<string, number>,
+): void {
+  if (!ncg) return;
+  (hx as any)[side] = ncg;
+  if (!gasFilled(ncg) || gasFilled(before)) return;
+  const dry: Fluid = { temperature: 500, pressure: MIN_STEAM_PRESSURE_PA, phase: 'vapor', quality: 1, flowRate: 0 };
+  if (side === 'initialNcg') { hx.primaryFluid = { ...dry }; (hx as any).tubeFluid = { ...dry }; }
+  else { hx.secondaryFluid = { ...dry }; (hx as any).shellFluid = { ...dry }; }
+}
+
 export class ConstructionManager {
   private plantState: PlantState;
   private nextComponentId: number = 1;
@@ -797,8 +819,9 @@ export class ConstructionManager {
         const pumpFluid: Fluid = {
           temperature: props.initialTemperature !== undefined ? props.initialTemperature + 273.15 : 323.15, // Default 50°C
           pressure: props.initialPressure !== undefined ? props.initialPressure * 1e5 : 1e6, // Default 10 bar
-          phase: 'liquid',
-          quality: 0,
+          // A compressor starts full of gas (initialNcg, or its upstream's)
+          phase: props.type === 'compressor' ? 'vapor' : 'liquid',
+          quality: props.type === 'compressor' ? 1 : 0,
           flowRate: 0
         };
 
@@ -831,7 +854,14 @@ export class ConstructionManager {
         (pump as any).orientation = orientation;
         (pump as any).matchUpstream = matchUpstream;
         // Dialog-visible ratings not otherwise used by the drawn shape
-        (pump as any).pumpType = props.type || 'centrifugal';
+        pump.pumpType = props.type || 'centrifugal';
+        if (pump.pumpType === 'compressor') {
+          if (props.shaftTurbineId) pump.shaftTurbineId = props.shaftTurbineId;
+          if (props.ratedInletDensity > 0) pump.ratedInletDensity = props.ratedInletDensity;
+          if (props.initialNcg) (pump as any).initialNcg = props.initialNcg;
+          // No metres of steam at room temperature to begin with: a dry casing
+          if (gasFilled(props.initialNcg)) pumpFluid.pressure = MIN_STEAM_PRESSURE_PA;
+        }
         (pump as any).efficiency = (props.efficiency ?? 85) / 100; // % to 0-1
         (pump as any).npshRequired = props.npshRequired ?? 5; // m
 
@@ -915,6 +945,9 @@ export class ConstructionManager {
         (hx as any).orientation = isVertical ? 'vertical' : 'horizontal';
 
         (hx as any).tubeOD = tubeOD_m;
+        if (props.axialSections > 1) hx.axialSections = Math.round(props.axialSections);
+        setHxGasFill(hx, 'initialNcg', props.initialNcg);
+        setHxGasFill(hx, 'shellInitialNcg', props.shellInitialNcg);
         // Refuse a bundle that cannot be built here, at placement, with the
         // same geometry the simulation will use
         if (!(hxShellSideVolume(hx, tubeID_m) > 0)) {
@@ -941,7 +974,9 @@ export class ConstructionManager {
         const eta_g = (props.generatorEfficiency || 98) / 100;
         const pressureRatio = P_in / P_out;
         const deltaH = 200000 * Math.log(pressureRatio);  // J/kg
-        const ratedSteamFlow = (ratedPowerMW * 1e6) / (eta_t * eta_g * deltaH);  // kg/s
+        const isGas = props.turbineType === 'gas';
+        const ratedSteamFlow = isGas ? props.ratedGasFlow
+          : (ratedPowerMW * 1e6) / (eta_t * eta_g * deltaH);  // kg/s
 
         const orientation = props.orientation || 'left-right';
 
@@ -1052,6 +1087,15 @@ export class ConstructionManager {
         // is the simulation-facing alias kept in sync by updateComponent
         (turbineGen as any).turbineEfficiency = eta_t;
 
+        if (isGas) {
+          turbineGen.turbineType = 'gas';
+          turbineGen.initialNcg = gasFilled(props.initialNcg) ? props.initialNcg : { He: P_out / 1e5 };
+          if (props.bypassValveId) turbineGen.bypassValveId = props.bypassValveId;
+          for (const f of [turbineGen.inletFluid, turbineGen.outletFluid]) {
+            Object.assign(f!, { temperature: 600, pressure: MIN_STEAM_PRESSURE_PA, phase: 'vapor', quality: 1 });
+          }
+        }
+
         this.plantState.components.set(id, turbineGen);
         this.syncTurbineExtractionPortObjects(turbineGen);
         (turbineGen as any).nqa1 = props.nqa1 ?? false;
@@ -1115,7 +1159,8 @@ export class ConstructionManager {
           length: exhaustPipeLength,
           pressureRating: turbinePressureRating,
           ports: exhaustPipePorts,
-          fluid: {
+          ...(isGas ? { initialNcg: { ...turbineGen.initialNcg } } : {}),
+          fluid: isGas ? { ...turbineGen.outletFluid! } : {
             temperature: T_sat_exhaust,  // Saturation temp at exhaust pressure
             pressure: P_out,             // Exhaust pressure (e.g., 0.05 bar = 5 kPa)
             phase: 'liquid',             // Start with liquid - will flash if needed during simulation
@@ -1309,7 +1354,13 @@ export class ConstructionManager {
           coolingCapacity: (props.coolingCapacity || 2000) * 1e6,  // MW to W
           tubeCount: 10000,  // Default tube count
           ports: condenserPorts,  // Condensers are bidirectional - steam in, condensate out determined by physics
-          fluid: {
+          ...(props.coolsGas ? {
+            coolsGas: true, gasOutletTemperature: (props.gasOutletTemperature ?? 30) + 273.15, fillLevel: 0,
+          } : {}),
+          fluid: props.coolsGas ? {
+            temperature: (props.gasOutletTemperature ?? 30) + 273.15,
+            pressure: MIN_STEAM_PRESSURE_PA, phase: 'vapor', quality: 1, flowRate: 0,
+          } : {
             temperature: props.coolingWaterTemp + 273.15 + 10,
             pressure: props.operatingPressure * 100000,
             phase: 'two-phase',
@@ -1320,13 +1371,14 @@ export class ConstructionManager {
 
         this.plantState.components.set(id, condenser);
         (condenser as any).nqa1 = props.nqa1 ?? false;
-        (condenser as any).includesPump = !!props.includesPump;
+        const withPump = !!props.includesPump && !props.coolsGas;   // no condensate to pump
+        (condenser as any).includesPump = withPump;
         if (props.initialNcg) {
           (condenser as any).initialNcg = props.initialNcg;
         }
 
         // If includesPump, also create a condensate pump
-        if (props.includesPump) {
+        if (withPump) {
           const pumpId = this.generateComponentId('pump');
           const pumpPorts: Port[] = [
             {
@@ -2930,6 +2982,8 @@ export class ConstructionManager {
       // factory subtracts the NCG spec from it); every other component's is
       // the steam partial with the gas on top.
       this.applyNcgDisplayFill(c.fluid, c.initialNcg, c.type === 'building');
+      if (c.type === 'heatExchanger') this.applyNcgDisplayFill(c.primaryFluid, c.initialNcg);
+      if (c.type === 'turbine-generator') this.applyNcgDisplayFill(c.inletFluid, c.initialNcg);
       this.applyNcgDisplayFill(c.annulusFluid, c.annulusInitialNcg);
       this.applyNcgDisplayFill(c.secondaryFluid, c.shellInitialNcg);
       this.applyNcgDisplayFill(c.shellFluid, c.shellInitialNcg);
@@ -4437,7 +4491,22 @@ export class ConstructionManager {
     }
     if (component.type === 'pump') {
       if (properties.type !== undefined) {
-        component.pumpType = properties.type; // centrifugal / positive displacement
+        // Water to gas or back: the casing starts full of what it now pumps
+        if ((properties.type === 'compressor') !== (component.pumpType === 'compressor')) {
+          component.fluid.phase = properties.type === 'compressor' ? 'vapor' : 'liquid';
+          component.fluid.quality = properties.type === 'compressor' ? 1 : 0;
+        }
+        component.pumpType = properties.type;
+      }
+      if (properties.shaftTurbineId !== undefined) {
+        if (properties.shaftTurbineId) component.shaftTurbineId = properties.shaftTurbineId;
+        else delete component.shaftTurbineId;
+      }
+      // A motor pump is on nobody's shaft (the field is hidden for one)
+      if (component.pumpType !== 'compressor') delete component.shaftTurbineId;
+      if (properties.ratedInletDensity !== undefined) {
+        if (properties.ratedInletDensity > 0) component.ratedInletDensity = properties.ratedInletDensity;
+        else delete component.ratedInletDensity;
       }
       if (properties.ratedRpm !== undefined) {
         // The motor's rating only; the running setpoint (`speed`) is the
@@ -4486,6 +4555,7 @@ export class ConstructionManager {
     if (properties.initialQuality !== undefined && component.fluid) {
       component.fluid.quality = properties.initialQuality; // Already 0-1
     }
+    const hxGasBefore = { initialNcg: component.initialNcg, shellInitialNcg: component.shellInitialNcg };
     // NCG (non-condensible gases) - store on component and populate fluid.ncg for rendering
     if (properties.initialNcg !== undefined) {
       component.initialNcg = properties.initialNcg;
@@ -4592,6 +4662,13 @@ export class ConstructionManager {
           delete component.tubeModel;
         }
       }
+      if (properties.axialSections !== undefined) {
+        if (properties.axialSections > 1) component.axialSections = Math.round(properties.axialSections);
+        else delete component.axialSections;
+      }
+      for (const side of ['initialNcg', 'shellInitialNcg'] as const) {
+        if (properties[side] !== undefined) setHxGasFill(component as HeatExchangerComponent, side, properties[side], hxGasBefore[side]);
+      }
       if (properties.plenumLength !== undefined) {
         // Cap plenum length to shell radius (semi-ellipsoid can't exceed the
         // diameter it matches)
@@ -4625,6 +4702,17 @@ export class ConstructionManager {
     if (properties.coolingCapacity !== undefined) {
       component.coolingCapacity = properties.coolingCapacity * 1e6; // MW to W
     }
+    if (properties.gasOutletTemperature !== undefined) {
+      component.gasOutletTemperature = properties.gasOutletTemperature + 273.15; // C to K
+    }
+    if (properties.coolsGas !== undefined && !!properties.coolsGas !== !!component.coolsGas) {
+      // Steam to gas or back: it starts over full of what it now cools
+      component.coolsGas = !!properties.coolsGas;
+      component.fluid = component.coolsGas
+        ? { temperature: component.gasOutletTemperature ?? 303.15, pressure: MIN_STEAM_PRESSURE_PA, phase: 'vapor', quality: 1, flowRate: 0 }
+        : { temperature: saturationTemperature(5000), pressure: 5000, phase: 'two-phase', quality: 0, flowRate: 0 };
+      if (component.coolsGas) component.fillLevel = 0; else delete component.fillLevel;
+    }
     if (properties.coolingWaterTemp !== undefined) {
       component.coolingWaterTemp = properties.coolingWaterTemp + 273.15; // C to K
     }
@@ -4644,8 +4732,38 @@ export class ConstructionManager {
     if (properties.ratedPower !== undefined) {
       component.ratedPower = properties.ratedPower * 1e6; // MW to W
     }
+    if (component.type === 'turbine-generator') {
+      if (properties.turbineType !== undefined && properties.turbineType !== (component.turbineType ?? 'steam')) {
+        component.turbineType = properties.turbineType;
+        // The casing starts over full of what the machine now works on
+        const gas = properties.turbineType === 'gas';
+        for (const f of [component.inletFluid, component.outletFluid]) {
+          if (!f) continue;
+          Object.assign(f, gas ? { temperature: 600, pressure: MIN_STEAM_PRESSURE_PA, phase: 'vapor', quality: 1 }
+            : { temperature: saturationTemperature(5000), pressure: 5000, phase: 'vapor', quality: 1 });
+        }
+        delete component.designConeConstant;
+        delete component.designStageDrops;
+      }
+      if (properties.ratedGasFlow !== undefined && component.turbineType === 'gas' &&
+          properties.ratedGasFlow !== component.ratedSteamFlow) {
+        component.ratedSteamFlow = properties.ratedGasFlow;
+        delete component.designConeConstant;   // frozen afresh at the next start
+      }
+      if (properties.bypassValveId !== undefined) {
+        if (properties.bypassValveId) component.bypassValveId = properties.bypassValveId;
+        else delete component.bypassValveId;
+      }
+    }
     if (properties.inletPressure !== undefined && component.inletFluid) {
-      component.inletFluid.pressure = properties.inletPressure * 1e5; // bar to Pa
+      if (component.turbineType === 'gas') {
+        // Its casing holds gas at exhaust pressure (inletFluid is the trace of
+        // vapour in it); the inlet pressure is only ever its design point
+        if (properties.inletPressure * 1e5 !== component.designInletPressure) delete component.designConeConstant;
+        component.designInletPressure = properties.inletPressure * 1e5;
+      } else {
+        component.inletFluid.pressure = properties.inletPressure * 1e5; // bar to Pa
+      }
     }
     // Design point for the turbine's swallowing capacity - sticky, separate
     // from the (live) inlet condition. 0 = clear it, so the factory freezes

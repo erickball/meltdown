@@ -45,9 +45,35 @@ export function hxTubeNodeIds(componentId: string, count: number): string[] {
   return Array.from({ length: count }, (_, b) => hxTubeNodeId(componentId, b));
 }
 
-/** True for any heat-exchanger tube-side flow node ID (`x-tube`, `x-tube-b3`). */
+/** True for any heat-exchanger tube-side flow node ID (`x-tube`, `x-tube-b3`, `x-tube-s2`). */
 export function isHxTubeNodeId(nodeId: string): boolean {
-  return /-tube(-b\d+)?$/.test(nodeId);
+  return /-tube(-[bs]\d+)?$/.test(nodeId);
+}
+
+/** True for any heat-exchanger shell-side flow node ID (`x-shell`, `x-shell-s2`). */
+export function isHxShellNodeId(nodeId: string): boolean {
+  return /-shell(-s\d+)?$/.test(nodeId);
+}
+
+/**
+ * How many lengths the exchanger is cut into along its axis (`axialSections`).
+ *
+ * One stirred volume a side cannot make a stream leave hotter than the other
+ * stream leaves: with equal flows that is half the possible heat, however
+ * large the exchanger. Cut into N, with the streams passing the lengths in
+ * opposite order, the most it can reach is N/(N+1). A recuperator needs that;
+ * a boiler, with one side at one temperature, does not.
+ *
+ * The first length keeps the plain names; later ones suffix `-s{n}`, counting
+ * from 2, away from the bottom (vertical) or the left end (horizontal).
+ */
+export function hxAxialSections(hx: { axialSections?: number } | undefined): number {
+  return Math.max(1, Math.round(hx?.axialSections ?? 1));
+}
+
+/** ID of length `k` (0-based) of a node named `base` (a tube, shell or metal node). */
+export function hxSectionId(base: string, k: number): string {
+  return k > 0 ? `${base}-s${k + 1}` : base;
 }
 
 /**

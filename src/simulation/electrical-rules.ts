@@ -94,13 +94,15 @@ export interface LoadSpec {
 /**
  * Whether a plant component needs electrical power, and what kind. Null for
  * anything that does not: tanks without heaters, pipes, check and spring
- * relief valves (self-actuated), turbine-driven pumps (steam is their power).
+ * relief valves (self-actuated), turbine-driven pumps (steam is their power),
+ * compressors on a turbine's shaft.
  *
  * The defaults read here are the factory's defaults for the same fields.
  */
 export function loadSpecFor(component: Record<string, any>): LoadSpec | null {
   switch (component.type) {
     case 'pump': {
+      if (component.shaftTurbineId) return null;   // a turbine turns it
       const w = pumpMotorRatedW(component.ratedFlow || 1000, component.ratedHead || 150);
       return { kind: 'pump', voltageClass: w >= MV_MOTOR_MIN_W ? 'mv' : 'lv', ratedW: w, what: 'pump motor' };
     }

@@ -23,9 +23,11 @@ import {
   DEFAULT_BURST_CONFIG,
 } from './types';
 import { createFluidState, NcgPartialPressures } from './operators';
-import { DECAY_HEAT_GROUPS, connectionDrawEnthalpy } from './operators/rate-operators';
+import { compressorHead } from './operators/compressor';
+import { DECAY_HEAT_GROUPS, connectionDrawStream } from './operators/rate-operators';
 import {
-  GAS_PROPERTIES, GasSpecies, emptyGasComposition, createGasComposition,
+  GAS_PROPERTIES, GasSpecies, emptyGasComposition, createGasComposition, scaleComposition,
+  totalMass as ncgTotalMass,
 } from './gas-properties';
 import { deriveNeutronics, deriveControlRodWorth, LatticeParams } from './lattice';
 import {
@@ -74,13 +76,13 @@ import * as Water from './water-properties';
 import { unstatedConnectionLength } from '../construction/connection-length';
 import { separatorFlowArea, separatorOpening, separatorPortKind, separatorVolume } from '../separator-geometry';
 import { PlantState, PoolComponent, PlantComponent, Connection, AmbientSettings, ReactorVesselComponent, CoreBarrelComponent, RadiantSurface,
-  PumpComponent, PipeComponent, ValveComponent, pumpMotorElevation, pumpVisualHeight, valveVisualHeight } from '../types';
+  PumpComponent, PipeComponent, HeatExchangerComponent, TurbineGeneratorComponent, ValveComponent, pumpMotorElevation, pumpVisualHeight, valveVisualHeight } from '../types';
 import { describeControllerSignal } from './operators/control-system';
 import { reactorVolumes, barrelHeightFromGaps } from '../reactor-geometry';
 import { hxIsVertical, hxBundleCount, hxTubeNodeId, hxTubeMetalId, hxBundleIndexFromPortId,
   hxTubeLength, hxTubeInnerDiameter, helicalTubeBank, tubeBankMinFlowArea,
   hxTubeVolumes, hxShellDiameter, hxBundleHeight, hxShellSideVolume, hxMigrateTubeCount,
-  tubeBankRowLossCoefficient } from './hx-bundles';
+  tubeBankRowLossCoefficient, hxAxialSections, hxSectionId, isHxShellNodeId } from './hx-bundles';
 import { assignFlowConnectionIds } from './connection-ids';
 import { STRENGTH_SCATTER_SIGMA_LN, fractionWeakerThan, tubeStrengthFactor } from './tube-strength';
 import {
@@ -88,7 +90,7 @@ import {
   DEFAULT_GRID_FREQUENCY_HZ, synchronousRpm, optimumBladeSpeedRatio, optimumBladeDiameter,
   defaultBladeRows, bladeSpeed, bladeSpeedFactor,
 } from './turbine-efficiency';
-import { stateAtPh, expandStage } from './turbine-expansion';
+import { expandStream, streamIsentropicDrop } from './turbine-expansion';
 import { runsAgainstPump } from '../construction/connection-orientation';
 import { terrainHeightAt, buildTerrainModel } from './terrain';
 import type { TerrainSpec } from '../terrain-types';
@@ -993,6 +995,7 @@ export function createSimulationFromPlant(plantStateIn: PlantState): SimulationS
     if (component.type === 'pump') {
       const pumpState = createPumpStateFromComponent(component);
       if (pumpState) {
+        rateCompressor(component as PumpComponent, pumpState, plantState, state);
         // Where the motor is, in the world: the ground, the pump's own
         // elevation above it, and the motor's height on the machine
         pumpState.motorElevation = absoluteBase(component) + pumpMotorElevation(component as PumpComponent);
@@ -1911,6 +1914,8 @@ export function createSimulationFromPlant(plantStateIn: PlantState): SimulationS
       }
     }
 
+    if (component.type === 'heatExchanger') splitExchangerSections(component, state);
+
     // Create thermal node, annulus flow node, and convection connections for cross-vessels
     // Like HX: inner pipe and annulus are separate flow nodes with thermal coupling
     if (component.type === 'crossVessel') {
@@ -2113,6 +2118,7 @@ export function createSimulationFromPlant(plantStateIn: PlantState): SimulationS
       }
       addHeatExchangerTubeFriction(flowConnection, connection, plantState);
       addHeatExchangerShellBundleLoss(flowConnection, connection, plantState);
+      addSectionedShellFriction(flowConnection, plantState, state);
       state.flowConnections.push(flowConnection);
 
       // Link pump to its OUTLET flow connection (where pump is the FROM component)
@@ -2198,9 +2204,13 @@ export function createSimulationFromPlant(plantStateIn: PlantState): SimulationS
 
   // Nozzle rows between a turbine's stages
   fitTurbineStageNozzles(plantState, state);
+  // The lengths of a sectioned heat exchanger, joined end to end
+  linkExchangerSections(plantState, state);
   // The design-point enthalpy drop of each of those stages, and the blade
   // geometry its efficiency curve is placed against
   stampTurbineStageDesign(plantState, state);
+  // A gas turbine's blading as the resistance that sets the loop's pressures
+  stampGasTurbineCones(plantState, state);
   // A pump or valve nozzle with no line on it faces what it stands in
   openLoosePortsToSurroundings(plantState, state);
   // Discharge non-return flaps
@@ -2374,7 +2384,9 @@ export function createSimulationFromPlant(plantStateIn: PlantState): SimulationS
             upstreamFluid.pressure,
             upstreamFluid.phase || 'liquid',
             upstreamFluid.quality || 0,
-            flowNode.volume
+            flowNode.volume,
+            // Dry gas upstream is what it carries, not its trace of vapour
+            upstreamFluid.phase === 'vapor' ? (upstreamComponent as any).initialNcg : undefined
           );
         }
       }
@@ -2408,6 +2420,10 @@ export function createSimulationFromPlant(plantStateIn: PlantState): SimulationS
       case 'pump-speed': {
         const p = state.components.pumps.get(pid.actuator.targetId);
         if (!p) throw new Error(`[Factory] PID controller '${id}': pump '${pid.actuator.targetId}' not found`);
+        if (p.shaftTurbineId) {
+          throw new Error(`[Factory] PID controller '${id}' sets the speed of '${p.id}', which has none of its own: ` +
+            `it is on the shaft of '${p.shaftTurbineId}'.`);
+        }
         initialOutput = p.speed;
         break;
       }
@@ -2979,8 +2995,13 @@ function createFlowNodeFromComponent(
       // inventory with the bare geometric volume - is a redesign of the
       // turbine's connection physics (discussed with Erick 2026-08-31;
       // option B, parked unless this approximation's artifacts matter).
+      //
+      // A gas turbine expands two- or threefold, not five-hundredfold: the
+      // log mean is within half again of the exhaust density, and its casing
+      // is taken as it is.
       const STEAM_PATH_INVENTORY_FACTOR = 30;
-      const volume = pathVolume * STEAM_PATH_INVENTORY_FACTOR;
+      const isGasTurbine = turbineGen.turbineType === 'gas';
+      const volume = pathVolume * (isGasTurbine ? 1 : STEAM_PATH_INVENTORY_FACTOR);
       const temp = turbineGen.inletFluid?.temperature || saturationTemperature(5.5e6);
       const pressure = turbineGen.inletFluid?.pressure || 5.5e6;
       // Governor valve position: 0 = closed, 1 = open
@@ -3009,7 +3030,8 @@ function createFlowNodeFromComponent(
       return {
         id: component.id,
         label: component.label || 'Turbine-Generator',
-        fluid: createFluidState(temp, pressure, tgPhase, tgQuality, volume),
+        fluid: createFluidState(temp, pressure, tgPhase, tgQuality, volume,
+          isGasTurbine ? turbineGen.initialNcg : undefined),
         volume,
         hydraulicDiameter: 0.5,
         flowArea: 0.2,
@@ -3022,7 +3044,9 @@ function createFlowNodeFromComponent(
         // is a fixed set of choked nozzles - handing it whatever flow a
         // connection transient offers turned momentary spikes into
         // multi-gigawatt power readings.
-        ratedSteamFlow: turbineGen.ratedSteamFlow,
+        // (A gas turbine's blading is in the momentum equation instead -
+        // stampGasTurbineCones - so it is never offered more than it takes.)
+        ratedSteamFlow: isGasTurbine ? undefined : turbineGen.ratedSteamFlow,
         designInletPressure: turbineGen.designInletPressure,
         // Design-point PEAK isentropic efficiency of the blading. The
         // dialog has edited `efficiency`/`turbineEfficiency` on the
@@ -3063,7 +3087,14 @@ function createFlowNodeFromComponent(
       const condenser = component as any;
       const volume = condenser.width * condenser.width * condenser.height || 50;
       const pressure = Math.max(condenser.fluid?.pressure ?? 5000, MIN_STEAM_PRESSURE_PA); // 0.05 bar = 5 kPa default
-      const temp = saturationTemperature(pressure);
+      // A gas cooler is built around the temperature it is to cool its gas to,
+      // as a condenser is around its saturation temperature. The gas in it is
+      // one stirred volume, so all of it meets the water at that temperature.
+      const cooler = condenser.coolsGas === true;
+      if (cooler && !(condenser.gasOutletTemperature > 0)) {
+        throw new Error(`[Factory] Gas cooler '${component.id}' does not say what temperature it cools its gas to.`);
+      }
+      const temp = cooler ? condenser.gasOutletTemperature : saturationTemperature(pressure);
 
       // Get cooling water properties from component
       const heatSinkTemp = condenser.coolingWaterTemp || 293; // K
@@ -3087,6 +3118,11 @@ function createFlowNodeFromComponent(
         // Avoid division by zero when dT1 ≈ dT2
         LMTD_design = dT1;
       } else if (dT1 <= 0 || dT2 <= 0) {
+        if (cooler) {
+          throw new Error(`[Factory] Gas cooler '${component.id}' cannot take ${(coolingCapacity / 1e6).toFixed(0)} MW out at ` +
+            `${(temp - 273.15).toFixed(0)} C with ${coolingWaterFlow} kg/s of water, which would leave at ` +
+            `${(T_cw_out - 273.15).toFixed(0)} C. More or colder water, or warmer gas.`);
+        }
         // Invalid design conditions - use simple approximation
         console.warn(`[Factory] Condenser ${component.id}: Invalid design temps, using fallback UA`);
         LMTD_design = Math.max(dT1, 1); // At least 1K difference
@@ -3123,7 +3159,10 @@ function createFlowNodeFromComponent(
       return {
         id: component.id,
         label: component.label || 'Condenser',
-        fluid: createFluidState(temp, pressure, 'two-phase', quality, volume, ncg),
+        fluid: cooler
+          ? createFluidState(condenser.fluid?.temperature ?? temp, pressure, condenser.fluid?.phase ?? 'vapor',
+            condenser.fluid?.quality ?? 1, volume, ncg)
+          : createFluidState(temp, pressure, 'two-phase', quality, volume, ncg),
         volume,
         hydraulicDiameter: 0.02,
         flowArea: 2,
@@ -3545,7 +3584,8 @@ function createPumpStateFromComponent(component: PlantComponent): PumpState | nu
     ratedHead: pump.ratedHead || 150,
     ratedFlow: pump.ratedFlow || 1000,
     // Shared with the motor sizing in electrical-rules.ts
-    efficiency: MOTOR_PUMP_EFFICIENCY,
+    // (a compressor's own: it is what the cycle's output turns on)
+    efficiency: pump.pumpType === 'compressor' ? pump.efficiency ?? MOTOR_PUMP_EFFICIENCY : MOTOR_PUMP_EFFICIENCY,
     motorElevation: 0,     // Set by the caller, which knows the ground
     connectedFlowPath: '', // Set later when connections are processed
     rampUpTime: 5.0,
@@ -3557,7 +3597,43 @@ function createPumpStateFromComponent(component: PlantComponent): PumpState | nu
     // branch of pumpHeadFactor and silently took its positive-displacement
     // default.
     pumpType: pump.pumpType || 'centrifugal',
+    ...(pump.pumpType === 'compressor' ? { ratedInletDensity: pump.ratedInletDensity } : {}),
+    ...(pump.shaftTurbineId ? { shaftTurbineId: pump.shaftTurbineId } : {}),
   };
+}
+
+/**
+ * What a compressor needs beyond a pump: the gas density its rated flow is
+ * a volume flow at (frozen on the component at the first build, like a
+ * turbine's design point), and the shaft it is on.
+ */
+function rateCompressor(
+  component: PumpComponent, pump: PumpState, plantState: PlantState, state: SimulationState,
+): void {
+  if (component.shaftTurbineId) {
+    if (component.pumpType !== 'compressor') {
+      throw new Error(`[Factory] '${component.id}' is on a turbine's shaft, but only a compressor can be.`);
+    }
+    if (plantState.components.get(component.shaftTurbineId)?.type !== 'turbine-generator') {
+      throw new Error(`[Factory] Compressor '${component.id}' is on the shaft of '${component.shaftTurbineId}', ` +
+        `which is not a turbine-generator in this plant.`);
+    }
+    // It turns with the shaft: there is no switch on it
+    pump.running = true;
+    pump.effectiveSpeed = plantState.electrical?.enabled
+      ? (plantState.components.get(component.shaftTurbineId) as TurbineGeneratorComponent).rotorSpeed ?? 1 : 1;
+  }
+  if (component.pumpType !== 'compressor') return;
+  const node = state.flowNodes.get(component.id)!;
+  if (node.fluid.phase !== 'vapor') {
+    throw new Error(`[Factory] Compressor '${component.id}' is built holding ${node.fluid.phase} water. ` +
+      `It squeezes a gas: fill it with one.`);
+  }
+  if (!(component.ratedInletDensity! > 0)) {
+    component.ratedInletDensity =
+      (node.fluid.mass + (node.fluid.ncg ? ncgTotalMass(node.fluid.ncg) : 0)) / node.volume;
+  }
+  pump.ratedInletDensity = component.ratedInletDensity;
 }
 
 /**
@@ -4989,7 +5065,8 @@ function stampTurbineStageDesign(plantState: PlantState, state: SimulationState)
     // (connectionDrawEnthalpy), so the design point and the live point can
     // never disagree about what the header delivers.
     const P_header = header.node.fluid.pressure;
-    const h_header = connectionDrawEnthalpy(header.node, header.conn);
+    const supply = connectionDrawStream(header.node, header.conn);
+    const h_header = supply.h;
     if (!(h_header > 0) || !(P_header > 0)) {
       throw new Error(
         `[Factory] Turbine '${id}': its steam supply '${header.node.id}' is seeded at ` +
@@ -5004,13 +5081,12 @@ function stampTurbineStageDesign(plantState: PlantState, state: SimulationState)
     // no design blade-speed ratio, and the expansion will say so if such a
     // stage ever turns out to be expanding for real.
     const drops: number[] = [];
-    let designState = stateAtPh(P_header, h_header);
+    let designState = supply;
     for (let k = 0; k < chain.length; k++) {
       const P = k === chain.length - 1 ? sink.node.fluid.pressure : (chain[k].extractionPressure ?? 0);
       if (!(P > 0) || P >= designState.P) { drops.push(0); continue; }
-      const r = expandStage(designState, P, peak);
-      drops.push(designState.h - r.hIdeal);
-      designState = r.outlet;
+      drops.push(streamIsentropicDrop(designState, P));
+      designState = expandStream(designState, P, peak).outlet;
     }
 
     turbine.designStageDrops = drops;
@@ -5037,6 +5113,185 @@ function stampTurbineStageDesign(plantState: PlantState, state: SimulationState)
 }
 
 /**
+ * Give each line into a gas turbine its share of the blading as a resistance.
+ *
+ * A turbine is a row of nozzles behind another, and Stodola's cone law is what
+ * such a row passes: mdot = C sqrt(P1 rho1 (1 - (P2/P1)^2)). C is geometry. It
+ * is what makes a closed cycle's pressure ratio an outcome: the compressor
+ * pushes, the turbine resists, and the loop settles where the two agree.
+ *
+ * C comes from the rated flow at the machine's design pressures, read off its
+ * neighbours as the stage drops are, and is frozen on the component with them.
+ * A machine fed by several lines splits it between them by their bore.
+ */
+function stampGasTurbineCones(plantState: PlantState, state: SimulationState): void {
+  for (const [id, component] of plantState.components) {
+    if (component.type !== 'turbine-generator' || component.turbineType !== 'gas') continue;
+    if (turbineStages(component).length > 0) {
+      throw new Error(`[Factory] Gas turbine '${id}' has extraction ports. Only a steam turbine can be bled.`);
+    }
+    const inlets = state.flowConnections.filter(c => c.toNodeId === id);
+    const outlets = state.flowConnections.filter(c => c.fromNodeId === id);
+    if (inlets.length === 0 || outlets.length === 0) continue;   // piped to nothing: it cannot run
+    if (!(component.designConeConstant! > 0)) {
+      if (!(component.ratedSteamFlow > 0)) {
+        throw new Error(`[Factory] Gas turbine '${id}' has no rated flow to size its blading for.`);
+      }
+      const from = inlets.map(c => state.flowNodes.get(c.fromNodeId)!)
+        .reduce((a, b) => b.fluid.pressure > a.fluid.pressure ? b : a);
+      const P2 = Math.min(...outlets.map(c => state.flowNodes.get(c.toNodeId)!.fluid.pressure));
+      const P1 = from.fluid.pressure;
+      const rho1 = (from.fluid.mass + (from.fluid.ncg ? ncgTotalMass(from.fluid.ncg) : 0)) / from.volume;
+      if (!(P1 > P2)) {
+        throw new Error(`[Factory] Gas turbine '${id}' is built with ${(P1 / 1e5).toFixed(1)} bar at its inlet and ` +
+          `${(P2 / 1e5).toFixed(1)} bar at its exhaust, and its blading is sized for what stands between them.`);
+      }
+      component.designConeConstant = component.ratedSteamFlow / Math.sqrt(P1 * rho1 * (1 - (P2 / P1) ** 2));
+    }
+    const area = inlets.reduce((s, c) => s + c.flowArea, 0);
+    for (const c of inlets) c.coneConstant = component.designConeConstant! * c.flowArea / area;
+    const node = state.flowNodes.get(id)!;
+    if (component.bypassValveId && plantState.electrical?.enabled) {
+      if (!state.components.valves.has(component.bypassValveId)) {
+        throw new Error(`[Factory] Gas turbine '${id}': its bypass valve '${component.bypassValveId}' is not a ` +
+          `valve in this plant that can be opened and shut.`);
+      }
+      node.bypassValveId = component.bypassValveId;
+    }
+  }
+}
+
+/** How far above the component's base a node of a sectioned exchanger starts. */
+function hxSectionBase(component: PlantComponent | undefined, node: FlowNode | undefined): number {
+  return component?.type === 'heatExchanger' && node && hxAxialSections(component) > 1
+    ? node.elevation - absoluteBase(component) : 0;
+}
+
+/**
+ * Cut a heat exchanger's tube, shell and metal nodes into `axialSections`
+ * equal lengths (see hxAxialSections). Called with the whole ones just built.
+ */
+function splitExchangerSections(component: HeatExchangerComponent, state: SimulationState): void {
+  const N = hxAxialSections(component);
+  if (N === 1) return;
+  const id = component.id;
+  if (component.hxType === 'utube' || hxBundleCount(component as any) > 1 || component.tubeModel === 'moving-boundary') {
+    throw new Error(`[Factory] Heat exchanger '${id}' is cut into ${N} lengths, which takes one lumped bundle of ` +
+      `straight or helical tubes: the two streams have to run past each other from end to end.`);
+  }
+  const vertical = hxIsVertical(component as any);
+  const start = component.axialState;
+  const seeded = start && start.metal.length === N ? start : undefined;
+  const cut = (base: string, side: 'tube' | 'shell') => {
+    const whole = state.flowNodes.get(base)!;
+    const V = whole.volume / N;
+    for (let k = 0; k < N; k++) {
+      const s = seeded?.[side][k];
+      const f = whole.fluid;
+      const part: FlowNode = {
+        ...whole, id: hxSectionId(base, k), label: `${whole.label} ${k + 1}/${N}`, volume: V,
+        fluid: s ? createFluidState(s.temperature, s.pressure, s.phase, s.quality, V, s.initialNcg)
+          : { ...f, mass: f.mass / N, internalEnergy: f.internalEnergy / N,
+            ...(f.ncg ? { ncg: scaleComposition(f.ncg, 1 / N) } : {}) },
+      };
+      if (vertical) {
+        part.height = whole.height! / N;
+        part.elevation = whole.elevation + k * part.height;
+      }
+      state.flowNodes.set(part.id, part);
+    }
+  };
+  cut(`${id}-tube`, 'tube');
+  cut(`${id}-shell`, 'shell');
+
+  const metal = state.thermalNodes.get(`${id}-tubes`)!;
+  // The metal there is, rather than a boiler's 50 t: how long a recuperator
+  // takes to warm is most of how long the plant takes to load
+  const od = (component as any).tubeOD || 0.022, bore = hxTubeBore(component, od);
+  const vol = hxTubeVolumes(component as any, bore);
+  const mass = (vol.displaced - vol.inside) * SOLID_DENSITY['stainless-steel'];
+  const links = state.convectionConnections.filter(c => c.thermalNodeId === metal.id);
+  state.convectionConnections = state.convectionConnections.filter(c => !links.includes(c));
+  for (let k = 0; k < N; k++) {
+    const T = seeded?.metal[k] ?? metal.temperature;
+    state.thermalNodes.set(hxSectionId(metal.id, k), {
+      ...metal, id: hxSectionId(metal.id, k), label: `${metal.label} ${k + 1}/${N}`,
+      temperature: T, mass: mass / N, surfaceArea: metal.surfaceArea / N,
+      ...solidNodeProperties('stainless-steel', T),
+    });
+    for (const c of links) {
+      const { tubeBottomElevation: _b, tubeHeight: _h, ...whole } = c;
+      state.convectionConnections.push({
+        ...whole, id: hxSectionId(c.id, k), surfaceArea: c.surfaceArea / N,
+        thermalNodeId: hxSectionId(metal.id, k), flowNodeId: hxSectionId(c.flowNodeId, k),
+      });
+    }
+  }
+}
+
+/** The shell side of a straight-tube exchanger as a friction passage: gas
+ *  running along the tubes. (A helical one is a bank in crossflow, charged
+ *  whole to its two ends by addHeatExchangerShellBundleLoss.) */
+function hxShellPassage(hx: PlantComponent, shell: FlowNode, weight: number): FrictionPassage[] {
+  return (hx as HeatExchangerComponent).hxType === 'helical' ? [] : [{
+    length: hxTubeLength(hx as any), hydraulicDiameter: shell.hydraulicDiameter,
+    flowArea: shell.flowArea, roughness: ROUGHNESS_DRAWN_TUBING, weight,
+  }];
+}
+
+/** Join the lengths of each sectioned exchanger, on both sides. */
+function linkExchangerSections(plantState: PlantState, state: SimulationState): void {
+  for (const [id, component] of plantState.components) {
+    const N = component.type === 'heatExchanger' ? hxAxialSections(component) : 1;
+    if (N === 1) continue;
+    const hx = component as any;
+    const od = hx.tubeOD || 0.022;
+    for (const base of [`${id}-tube`, `${id}-shell`]) {
+      const isTube = base.endsWith('-tube');
+      for (let k = 0; k + 1 < N; k++) {
+        const from = state.flowNodes.get(hxSectionId(base, k))!;
+        const L = hxTubeLength(hx) / N;
+        const passages: FrictionPassage[] = isTube
+          ? [{ length: hxTubeLength(hx), hydraulicDiameter: hxTubeInnerDiameter(od),
+            flowArea: hx.tubeCount * Math.PI * hxTubeInnerDiameter(od) ** 2 / 4,
+            roughness: ROUGHNESS_DRAWN_TUBING, weight: 1 / N }]
+          : hxShellPassage(component, from, 1 / N);
+        const line: FlowConnection = {
+          id: `flow-${from.id}-${hxSectionId(base, k + 1)}`,
+          fromNodeId: from.id, toNodeId: hxSectionId(base, k + 1),
+          flowArea: from.flowArea, hydraulicDiameter: Math.sqrt(4 * from.flowArea / Math.PI),
+          length: 0, inertiaLength: L, inertance: L / from.flowArea,
+          elevation: 0, fromElevation: hxIsVertical(hx) ? from.height : undefined, toElevation: hxIsVertical(hx) ? 0 : undefined,
+          resistanceCoeff: 0, frictionPassages: passages, massFlowRate: 0,
+        };
+        // Start it at the flow the lines on its ends start at
+        const at = (n: string, sign: number) => state.flowConnections.reduce((s, c) =>
+          s + (c.toNodeId === n ? sign : c.fromNodeId === n ? -sign : 0) * c.massFlowRate, 0);
+        line.massFlowRate = k === 0 ? at(from.id, 1)
+          : state.flowConnections.find(c => c.toNodeId === from.id && c.fromNodeId === hxSectionId(base, k - 1))!.massFlowRate;
+        state.flowConnections.push(line);
+      }
+    }
+  }
+}
+
+/**
+ * Which length of a sectioned exchanger a port opens into: the one at the end
+ * of the shell the port is drawn at. (`y` runs down the page, so the bottom
+ * of a vertical shell is the positive end.)
+ */
+function hxPortSection(component: PlantComponent, portId: string): number {
+  const N = hxAxialSections(component as any);
+  if (N === 1) return 0;
+  const port = component.ports?.find(p => p.id === portId || p.id.endsWith(portId));
+  const along = port && (hxIsVertical(component as any) ? -port.position.y : port.position.x);
+  if (!along) {
+    throw new Error(`[Factory] Heat exchanger '${component.id}': cannot tell which end port '${portId}' is at.`);
+  }
+  return along < 0 ? 0 : N - 1;
+}
+
+/**
  * Tube-side flow node a heat-exchanger tube port opens into. Multi-bundle
  * exchangers suffix their tube ports with `-b{n}`; an unsuffixed port is the
  * first bundle, which is also every single-bundle exchanger's only node.
@@ -5051,7 +5306,7 @@ function hxTubePortNodeId(component: PlantComponent, portId: string): string {
       `different bundle count - re-place the connection or restore the bundle count.`
     );
   }
-  return hxTubeNodeId(component.id, b);
+  return hxSectionId(hxTubeNodeId(component.id, b), hxPortSection(component, portId));
 }
 
 /** Form loss (K) of a line that states none: a nozzle in, a nozzle out, and the
@@ -5072,7 +5327,8 @@ function portNodeId(
     // which bundle they open into.
     case 'heatExchanger':
       if (portId.includes('tube')) return hxTubePortNodeId(component, portId);
-      return portId.includes('shell') ? `${componentId}-shell` : componentId;
+      return portId.includes('shell')
+        ? hxSectionId(`${componentId}-shell`, hxPortSection(component, portId)) : componentId;
 
     // A building divided by floors answers at the ROOM the line reaches, found
     // from the connection's own elevation. An undivided building keeps its
@@ -5240,8 +5496,22 @@ function addHeatExchangerTubeFriction(
       hydraulicDiameter: tubeID,
       flowArea: aTubes,
       roughness: ROUGHNESS_DRAWN_TUBING,
-      weight: 0.5,
+      // the lines between a sectioned exchanger's lengths carry the rest
+      weight: 0.5 / hxAxialSections(comp),
     });
+  }
+}
+
+/** A sectioned exchanger's shell drag, on the lines at its two ends (the rest
+ *  is on the lines between its lengths). */
+function addSectionedShellFriction(
+  flowConnection: FlowConnection, plantState: PlantState, state: SimulationState,
+): void {
+  for (const nodeId of [flowConnection.fromNodeId, flowConnection.toNodeId]) {
+    const hx = plantState.components.get(nodeId.replace(/-shell(-s\d+)?$/, ''));
+    if (!isHxShellNodeId(nodeId) || hx?.type !== 'heatExchanger' || hxAxialSections(hx) === 1) continue;
+    (flowConnection.frictionPassages ??= []).push(
+      ...hxShellPassage(hx, state.flowNodes.get(nodeId)!, 0.5 / hxAxialSections(hx)));
   }
 }
 
@@ -5310,8 +5580,13 @@ function createFlowConnectionFromPlantConnection(
       : undefined;
   const fromSep = separatorEnd(fromComponent, connection.fromPortId);
   const toSep = separatorEnd(toComponent, connection.toPortId);
-  const localFrom = fromSep?.elevation ?? localElevationOf(fromComponent, connection.fromElevation);
-  const localTo = toSep?.elevation ?? localElevationOf(toComponent, connection.toElevation);
+  // A length of a sectioned exchanger starts part-way up it
+  const inSection = (component: PlantComponent | undefined, nodeId: string, stated: number | undefined) =>
+    stated === undefined ? undefined : stated - hxSectionBase(component, state.flowNodes.get(nodeId));
+  const localFrom = fromSep?.elevation
+    ?? inSection(fromComponent, fromNodeId, localElevationOf(fromComponent, connection.fromElevation));
+  const localTo = toSep?.elevation
+    ?? inSection(toComponent, toNodeId, localElevationOf(toComponent, connection.toElevation));
   const pointOf = (
     component: PlantComponent | undefined,
     nodeId: string,
@@ -6122,24 +6397,32 @@ function createWallThermalNodes(plantState: PlantState, state: SimulationState):
         const { innerDiameter: dia, thickness: hxThick } = hxShellWall(comp);
         const len = Math.max(comp.width || 1, comp.height || 1);
         const hxArea = Math.PI * dia * len + 2 * Math.PI * (dia / 2) * (dia / 2);
+        // One shell round all the lengths of a sectioned exchanger: it settles
+        // among them, not at the end the first one happens to be
+        const lengths = hxAxialSections(component);
+        const shellStart = Array.from({ length: lengths }, (_, k) =>
+          state.flowNodes.get(hxSectionId(`${id}-shell`, k))!.fluid.temperature)
+          .reduce((a, b) => a + b, 0) / lengths;
         state.thermalNodes.set(`${id}-wall`, {
           id: `${id}-wall`,
           label: `${component.label || id} shell`,
-          temperature: shellFlow.fluid.temperature,
+          temperature: shellStart,
           mass: hxArea * hxThick * SOLID_DENSITY['carbon-steel'],
-          ...solidNodeProperties('carbon-steel', shellFlow.fluid.temperature),
+          ...solidNodeProperties('carbon-steel', shellStart),
           characteristicLength: hxThick,
           surfaceArea: hxArea,
           heatGeneration: 0,
           maxTemperature: 1700,
         });
-        state.convectionConnections.push({
-          id: `convection-${id}-wall`,
-          thermalNodeId: `${id}-wall`,
-          flowNodeId: `${id}-shell`,
-          surfaceArea: hxArea,
-          characteristicDiameter: dia,
-        });
+        for (let k = 0; k < lengths; k++) {
+          state.convectionConnections.push({
+            id: hxSectionId(`convection-${id}-wall`, k),
+            thermalNodeId: `${id}-wall`,
+            flowNodeId: hxSectionId(`${id}-shell`, k),
+            surfaceArea: hxArea / lengths,
+            characteristicDiameter: dia,
+          });
+        }
         // Ambient when nothing contains it - an outer face that exists only
         // sometimes leaves the shell adiabatic outside, which is metal with
         // nowhere to put its heat.
@@ -7627,7 +7910,11 @@ function componentRatingBar(
   // condenser pressure must not rebuild with a condenser-rated casing)
   let refPressure = comp.designInletPressure ?? comp.inletFluid?.pressure ?? node.fluid.pressure;
   if (component.type === 'pump' && comp.ratedHead) {
-    refPressure += 1000 * 9.81 * comp.ratedHead; // conservative liquid head
+    const machine = state.components.pumps.get(simNodeId);
+    refPressure += machine?.pumpType === 'compressor'
+      // the most it can make of the gas it holds, at rated speed
+      ? compressorHead({ ...machine, effectiveSpeed: 1 }, node, machine.ratedInletDensity!, 0).shutoff
+      : 1000 * 9.81 * comp.ratedHead; // conservative liquid head
   }
   // static components (valves etc.): must hold the neighbors' pressure too
   for (const conn of state.flowConnections) {
@@ -7807,6 +8094,23 @@ function initializeBurstStates(
           isTubeSide: true,
           shellNodeId,  // Tube bursts go to shell (gauge pressure comparison)
         });
+      }
+      // Every length of a sectioned exchanger is the same shell and the same
+      // tubes at its own pressure and temperature: each is watched, so what
+      // fails is the hot end if that is the weak one
+      for (let k = 1; k < hxAxialSections(hx); k++) {
+        for (const base of [shellNodeId, hxTubeNodeId(compId, 0)]) {
+          const first = state.burstStates.get(base);
+          const nodeId = hxSectionId(base, k), node = state.flowNodes.get(nodeId);
+          if (!first || !node) continue;
+          node.containerId = state.flowNodes.get(base)!.containerId;
+          state.burstStates.set(nodeId, {
+            ...first, nodeId, boundaryId: nodeId,
+            ...(first.isTubeSide ? {
+              shellNodeId: hxSectionId(shellNodeId, k), wallNodeId: hxSectionId(hxTubeMetalId(compId, 0), k),
+            } : {}),
+          });
+        }
       }
       continue;
     }

@@ -1006,6 +1006,52 @@ export function speciesEnergy(species: GasSpecies, T: number): number {
 }
 
 /**
+ * The temperature part of an ideal gas's molar entropy at constant pressure,
+ * integral of Cp dT/T, J/(mol·K): the same rigid-rotor + Einstein modes as
+ * speciesCv, so the two agree exactly. Only differences mean anything.
+ */
+function speciesEntropyOfT(species: GasSpecies, T: number): number {
+  const p = GAS_PROPERTIES[species];
+  let s = R_GAS * (2.5 + p.rotationalModes) * Math.log(T);
+  for (const theta of p.vibrationalTemperatures) {
+    const x = theta / T;
+    s += R_GAS * (x / Math.expm1(x) - Math.log(-Math.expm1(-x)));
+  }
+  return s;
+}
+
+/**
+ * Where a gas mixture's temperature ends up when its pressure is changed by
+ * `pressureRatio` (P2/P1) at constant entropy from T1. Exact for the caloric
+ * model above: T2 = T1 * ratio^(R/Cp) for a monatomic gas, and Cp's rise with
+ * temperature is followed for the rest.
+ */
+export function isentropicGasTemperature(comp: GasComposition, T1: number, pressureRatio: number): number {
+  const n = totalMoles(comp);
+  if (!(n > 0) || !(T1 > 0) || !(pressureRatio > 0)) {
+    throw new Error(`[GasProperties] isentropicGasTemperature: ${n} mol from ${T1} K through a pressure ratio of ${pressureRatio}`);
+  }
+  const s = (T: number): number => {
+    let sum = 0;
+    for (const species of ALL_GAS_SPECIES) {
+      const m = comp[species] ?? 0;
+      if (m > 0) sum += m * speciesEntropyOfT(species, T);
+    }
+    return sum / n;
+  };
+  const target = s(T1) + R_GAS * Math.log(pressureRatio);
+  // Newton in ln T, where the slope is Cp: constant for a monatomic gas
+  let lnT = Math.log(T1) + R_GAS * Math.log(pressureRatio) / mixtureCp(comp, T1);
+  for (let i = 0; i < 40; i++) {
+    const T = Math.exp(lnT);
+    const step = (s(T) - target) / mixtureCp(comp, T);
+    lnT -= step;
+    if (Math.abs(step) < 1e-12) return Math.exp(lnT);
+  }
+  throw new Error(`[GasProperties] isentropicGasTemperature did not converge from ${T1} K through a ratio of ${pressureRatio}`);
+}
+
+/**
  * Get the mixture Cp in J/(mol·K) at T, using mole-fraction weighting.
  */
 export function mixtureCp(comp: GasComposition, T: number): number {

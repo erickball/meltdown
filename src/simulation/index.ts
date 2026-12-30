@@ -138,6 +138,9 @@ export {
   hxTubeMetalId,
   hxTubeNodeIds,
   isHxTubeNodeId,
+  isHxShellNodeId,
+  hxAxialSections,
+  hxSectionId,
   hxBundleIndexFromPortId,
 } from './hx-bundles';
 

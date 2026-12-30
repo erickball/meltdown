@@ -65,6 +65,7 @@ import type {
 } from './types';
 import type { ConstraintOperator } from './rk45-solver';
 import { cloneSimulationState } from './solver';
+import { compressorDuty, shaftCompressors } from './operators/compressor';
 import { pumpDischargePaths, pumpHeadFraction } from './operators/pump-curve';
 import { expandTurbines } from './operators/rate-operators';
 import {
@@ -360,6 +361,7 @@ function loadDemandW(load: ElecLoad, state: SimulationState, conns: Map<string, 
     case 'pump': {
       const p = state.components.pumps.get(load.id)!;
       if (!p.running) return 0;
+      if (p.pumpType === 'compressor') return (compressorDuty(state, p)?.shaftPower ?? 0) / MOTOR_EFFICIENCY;
       const s = p.effectiveSpeed;
       let mdot = 0;
       for (const path of pumpDischargePaths(p)) mdot += conns.get(path)?.massFlowRate ?? 0;
@@ -403,7 +405,8 @@ function tripTurbine(state: SimulationState, g: ElecElement, reason: string): vo
   g.online = false;
   const node = state.flowNodes.get(g.id);
   if (node) node.turbineTripped = true;
-  pushEvent(state, 'electrical', `${g.label}: TURBINE TRIP (${reason}) - stop valves shut, generator breaker open`);
+  pushEvent(state, 'electrical', `${g.label}: TURBINE TRIP (${reason}) - ` +
+    `${node?.bypassValveId ? 'bypass valve open' : 'stop valves shut'}, generator breaker open`);
 }
 
 /** Is this generator tied to a live grid (online, and its switchyard has offsite power)? */
@@ -430,7 +433,10 @@ function advanceGenerators(state: SimulationState, dt: number): void {
     if (!node || !node.steamTurbine) {
       throw new Error(`[Electrical] Generator '${g.id}' has no steam turbine node in the simulation.`);
     }
-    const Pm = shaft.get(g.id) ?? 0;
+    // What reaches the generator: the turbine's power less its compressors'
+    const compressors = shaftCompressors(state, g.id);
+    const Pm = (shaft.get(g.id) ?? 0)
+      - compressors.reduce((sum, c) => sum + (compressorDuty(state, c)?.shaftPower ?? 0), 0);
     g.mechW = Pm;
     const tied = gridTied(E, g);
     g.synchronized = tied;
@@ -490,6 +496,14 @@ function advanceGenerators(state: SimulationState, dt: number): void {
 
     node.turbineTripped = !!g.turbineTripped;
     node.governorAdmission = g.speedGovernor ? g.govValve : undefined;
+    for (const c of compressors) c.effectiveSpeed = g.speed!;
+    if (node.bypassValveId) {
+      const bypass = state.components.valves.get(node.bypassValveId);
+      if (!bypass) throw new Error(`[Electrical] '${g.id}': its bypass valve '${node.bypassValveId}' is not in the simulation.`);
+      // It stands open by what the governor would have shut
+      bypass.position = 1 - (g.turbineTripped ? 0
+        : g.speedGovernor ? g.govValve! : valveTravel(node.governorValve ?? 1));
+    }
   }
 }
 

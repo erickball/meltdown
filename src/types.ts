@@ -384,6 +384,16 @@ export interface PipeComponent extends ComponentBase {
   pebbleChute?: boolean;
 }
 
+export interface HxSideState {
+  temperature: number;
+  /** Steam partial pressure, Pa, as Fluid.pressure is for a node with gas in it. */
+  pressure: number;
+  phase: 'liquid' | 'two-phase' | 'vapor';
+  quality: number;
+  initialNcg?: Record<string, number>;
+}
+export interface HxAxialState { tube: HxSideState[]; shell: HxSideState[]; metal: number[] }
+
 export interface PumpComponent extends ComponentBase {
   type: 'pump';
   diameter: number;
@@ -391,6 +401,14 @@ export interface PumpComponent extends ComponentBase {
   speed: number;        // 0-1 (fraction of rated) - the SETPOINT, not the motor's RPM
   ratedFlow: number;    // kg/s at full speed
   ratedHead: number;    // meters of head
+  /** 'compressor': a gas compressor, whose curve is in volume flow and whose
+   *  gas shrinks as it is squeezed (simulation/operators/compressor.ts). */
+  pumpType?: 'centrifugal' | 'positive' | 'compressor';
+  /** Compressor: inlet gas density at the rated point, kg/m3. Frozen from the
+   *  gas it is built holding when absent. */
+  ratedInletDensity?: number;
+  /** Compressor: the turbine-generator whose shaft turns it. Absent = a motor. */
+  shaftTurbineId?: string;
   /**
    * The motor's speed at 100%, RPM. Informational: `speed` is a fraction of
    * this. (Older plants stored the dialog's RPM as `speed = rpm / 3600`, so
@@ -670,6 +688,11 @@ export interface CoreBarrelComponent extends ComponentBase {
 
 export interface HeatExchangerComponent extends ComponentBase {
   type: 'heatExchanger';
+  /** Cut into this many lengths along the axis, for a counterflow gas
+   *  exchanger (see hxAxialSections). Straight tubes, one bundle, one phase. */
+  axialSections?: number;
+  /** What each length starts at, bottom or left first; resume writes it. */
+  axialState?: HxAxialState;
   width: number;
   height: number;
   hxType?: 'utube' | 'straight' | 'helical';  // Heat exchanger tube configuration
@@ -763,6 +786,25 @@ export const extractionSlotPortId = (slot: number): string => `extraction-${slot
 
 export interface TurbineGeneratorComponent extends ComponentBase {
   type: 'turbine-generator';
+  /**
+   * 'gas': built for a gas at pressure (a closed Brayton cycle). Its casing
+   * holds what its size says, and its whole blade path is a resistance
+   * following Stodola's cone law, sized to pass the rated flow at the design
+   * pressures - so the turbine is what sets the loop's pressure ratio.
+   * Absent or 'steam': see STEAM_PATH_INVENTORY_FACTOR in factory.ts.
+   */
+  turbineType?: 'steam' | 'gas';
+  /** Gas turbine: what the casing is built holding (partial pressures, bar). */
+  initialNcg?: Record<string, number>;
+  /** Gas turbine: the blading's cone constant (FlowConnection.coneConstant),
+   *  frozen at the first build like designStageDrops. */
+  designConeConstant?: number;
+  /**
+   * Gas turbine: a valve from the compressor's discharge back to low pressure.
+   * With it, a trip or a speed rise opens the bypass, which takes the pressure
+   * ratio away, and nothing has to shut in the hot gas. Electrical model only.
+   */
+  bypassValveId?: string;
   width: number;          // Length of turbine (inlet to exhaust) in meters
   height: number;         // Diameter at exhaust end in meters
   orientation: 'left-right' | 'right-left';  // Steam flow direction
@@ -879,6 +921,11 @@ export interface CondenserComponent extends ComponentBase {
   pressureRating?: number; // Design pressure in bar (condensers typically ~1.1 bar to withstand atmospheric)
   heatRejection: number;  // Current heat rejection in Watts
   coolingWaterTemp: number; // Cooling water inlet temp in K
+  /** Cools a gas that does not condense (a Brayton cycle's precooler) instead
+   *  of condensing steam. `gasOutletTemperature` (K) is what it is sized to
+   *  cool the gas to while taking out coolingCapacity. */
+  coolsGas?: boolean;
+  gasOutletTemperature?: number;
   coolingWaterFlow: number; // Cooling water mass flow rate in kg/s
   coolingCapacity: number;  // Design heat rejection capacity in W
   tubeCount: number;

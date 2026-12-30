@@ -520,6 +520,10 @@ export interface FlowNode {
   // Condenser".
   steamTurbine?: boolean;
 
+  /** The bypass valve that unloads this machine in place of its own governor
+   *  and stop valves (TurbineGeneratorComponent.bypassValveId). */
+  bypassValveId?: string;
+
   // Electric heater power currently deposited into this node's fluid (W).
   // Generic - any tank can have heaters (pressurizer heaters being the
   // canonical use). Set by a heater-power controller actuator (or the user);
@@ -1162,6 +1166,14 @@ export interface FlowConnection {
   // the lines either side of it (weight 0.5 each), and the tubes' velocity is
   // nothing like the connecting pipe's.
   frictionPassages?: FrictionPassage[];
+
+  /**
+   * This line ends in a gas turbine's blading, and this is what the blading
+   * lets through (kg/s per sqrt(Pa kg/m3)), by Stodola's cone law
+   *     mdot = C sqrt(P1 rho1 (1 - (P2/P1)^2))
+   * Set by the factory from the machine's rated flow (stampGasTurbineCones).
+   */
+  coneConstant?: number;
 
   // Check valve - allows flow only in forward direction (from -> to)
   hasCheckValve?: boolean;          // If true, prevents reverse flow
@@ -1855,7 +1867,14 @@ export interface PumpState {
   openOutlet?: boolean;
   /** Label of the container the open nozzles face; absent = the outside air. */
   openInto?: string;
-  pumpType: 'centrifugal' | 'positive';  // Type affects cavitation behavior
+  /** 'compressor' squeezes a gas (operators/compressor.ts); the other two
+   *  differ in how they take cavitation. */
+  pumpType: 'centrifugal' | 'positive' | 'compressor';
+  /** Compressor: gas density at its inlet at the rated point, kg/m3. */
+  ratedInletDensity?: number;
+  /** Compressor bolted to this turbine-generator's shaft: no motor of its
+   *  own, turns when and as fast as the shaft does. */
+  shaftTurbineId?: string;
   // Steam-turbine-driven pump (e.g. turbine-driven AFW): the pump has no
   // motor - its speed follows the steam flow through its drive turbine node.
   // Steam admission is throttled by the governorValve on that node, so the

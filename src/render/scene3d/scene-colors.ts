@@ -29,6 +29,7 @@ import { PipeContentsTracker, lineFluid } from '../display-flow';
 import { nodeGasVolume } from '../../simulation/mixture-properties';
 import { nodeAtNozzle } from '../../simulation/operators/nozzle-fluid';
 import { steamPartialPressurePa } from '../../simulation/resume';
+import { isHxShellNodeId } from '../../simulation/hx-bundles';
 import { coreGrid, coreCells } from '../../simulation/core-grid';
 import { hottest, rackSections } from '../../simulation/rack-sections';
 import { massWeightedTemp } from '../../simulation/operators/neutronics';
@@ -73,7 +74,7 @@ function nodeFluid(node: FlowNode): Fluid {
 function displayFluid(c: PlantComponent, nodeId: string): Fluid | undefined {
   const r = c as unknown as Record<string, Fluid | Fluid[] | undefined>;
   if (c.type === 'heatExchanger') {
-    if (nodeId.endsWith('-shell')) return r.secondaryFluid as Fluid | undefined;
+    if (isHxShellNodeId(nodeId)) return r.secondaryFluid as Fluid | undefined;
     const m = /-tube-b(\d+)$/.exec(nodeId);
     if (m) return (r.bundleFluids as Fluid[] | undefined)?.[Number(m[1]) - 1] ?? r.primaryFluid as Fluid | undefined;
     return r.primaryFluid as Fluid | undefined;

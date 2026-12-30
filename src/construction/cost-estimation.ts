@@ -384,7 +384,8 @@ export function estimatePipeCost(props: {
 export function estimatePumpCost(props: {
   ratedFlow: number;        // kg/s
   ratedHead: number;        // m
-  pumpType: 'centrifugal' | 'positive';
+  pumpType: 'centrifugal' | 'positive' | 'compressor';
+  onTurbineShaft?: boolean; // driven by a turbine: no motor to buy
   pressureRating?: number;  // bar - casing design pressure
   nqa1: boolean;
   material?: string;
@@ -411,7 +412,7 @@ export function estimatePumpCost(props: {
   const installationCost = equipmentCost * INSTALLATION_MULTIPLIERS.pump;
 
   // Motor cost (roughly 30% of pump cost for large pumps)
-  const motorCost = equipmentCost * 0.3;
+  const motorCost = props.onTurbineShaft ? 0 : equipmentCost * 0.3;
 
   const subtotal = equipmentCost + installationCost + motorCost;
   const nqa1Premium = props.nqa1 ? subtotal * (NQA1_MULTIPLIER - 1) : 0;
@@ -1203,6 +1204,7 @@ export function estimateComponentCost(
         ratedFlow: props.ratedFlow || 1000,
         ratedHead: props.ratedHead || 100,
         pumpType: props.type || 'centrifugal',
+        onTurbineShaft: props.type === 'compressor' && !!props.shaftTurbineId,
         pressureRating: props.pressureRating,
         nqa1,
         material: props.material,

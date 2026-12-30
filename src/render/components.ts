@@ -32,7 +32,7 @@ import {
   generatorSide,
   radiantRingOf,
 } from '../types';
-import { SimulationState, FlowNode, getTurbineCondenserState, getReactorPowerState, isHxTubeNodeId, hxBundleCount, assignFlowConnectionIds, ENVIRONMENT_NODE_ID } from '../simulation';
+import { SimulationState, FlowNode, getTurbineCondenserState, getReactorPowerState, isHxTubeNodeId, isHxShellNodeId, hxBundleCount, assignFlowConnectionIds, ENVIRONMENT_NODE_ID } from '../simulation';
 import { externalPressureForNode } from '../simulation/operators/burst-operator';
 import { PIPE_METRES_PER_STICK, formatMetres, stockedLines } from '../game/stock';
 import { reactorBarrelExtent } from '../reactor-geometry';
@@ -5057,7 +5057,7 @@ function getFlowConnectionPosition(
     }
     // For heat exchangers: node ID is "{componentId}-tube" (or "-tube-b2" for a
     // second bundle) or "{componentId}-shell"
-    if (nodeId.startsWith(compId + '-') && (isHxTubeNodeId(nodeId) || nodeId.endsWith('-shell'))) {
+    if (nodeId.startsWith(compId + '-') && (isHxTubeNodeId(nodeId) || isHxShellNodeId(nodeId))) {
       component = comp;
       break;
     }
@@ -5205,6 +5205,8 @@ export function renderFlowConnectionArrows(
   slabAnchorFor?: (flowId: string) => BreakAnchor | null
 ): void {
   for (const conn of simState.flowConnections) {
+    // Between two lengths of one sectioned exchanger: inside the shell, no pipe
+    if (conn.length === 0 && conn.inertiaLength! > 0) continue;
     const fromNode = simState.flowNodes.get(conn.fromNodeId);
     const toNode = simState.flowNodes.get(conn.toNodeId);
     if (!fromNode || !toNode) continue;
@@ -5619,7 +5621,7 @@ export function findComponentForFlowNode(nodeId: string, plantState: PlantState)
     // second bundle) or "{componentId}-shell"
     // For cross-vessels: "{componentId}-inner" (hot duct) or "{componentId}-annulus"
     if (nodeId.startsWith(compId + '-') &&
-        (isHxTubeNodeId(nodeId) || nodeId.endsWith('-shell') ||
+        (isHxTubeNodeId(nodeId) || isHxShellNodeId(nodeId) ||
          nodeId.endsWith('-inner') || nodeId.endsWith('-annulus'))) {
       return comp;
     }
@@ -6792,7 +6794,7 @@ export function renderBurstOverlays(
       // second bundle) or "{componentId}-shell"
       // For cross-vessels: "{componentId}-inner" or "{componentId}-annulus"
       if (nodeId.startsWith(compId + '-') &&
-          (isHxTubeNodeId(nodeId) || nodeId.endsWith('-shell') ||
+          (isHxTubeNodeId(nodeId) || isHxShellNodeId(nodeId) ||
            nodeId.endsWith('-inner') || nodeId.endsWith('-annulus'))) {
         component = comp;
         break;

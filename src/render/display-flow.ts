@@ -66,6 +66,9 @@ export class PipeContentsTracker {
 
     for (const conn of state.flowConnections) {
       const pipeVolume = conn.flowArea * conn.length;
+      // A cut inside one part (the lengths of a sectioned exchanger): it has
+      // inertia but no pipe, and nothing draws it
+      if (conn.length === 0 && conn.inertiaLength! > 0) continue;
       if (!(pipeVolume > 0)) {
         if (!this.degenerateWarned.has(conn.id)) {
           this.degenerateWarned.add(conn.id);
