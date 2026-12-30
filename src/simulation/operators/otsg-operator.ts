@@ -1666,7 +1666,7 @@ export function stampStiffOtsgTubes(state: SimulationState, dt: number): number 
  * The pinned arm's stamp for a tube as it stands, whatever the step: its
  * duties, how fast the boiling duty answers the tube's energy (k), and how the
  * zones share it. Null for a tube with no boiling section between an
- * economizer and pinned steam, or whose boiling runs backwards.
+ * economizer and pinned steam.
  */
 function pinnedWallStamp(state: SimulationState, id: string, node: FlowNode): StiffWallStamp | null {
   const cfg = node.otsg!;
@@ -1680,7 +1680,6 @@ function pinnedWallStamp(state: SimulationState, id: string, node: FlowNode): St
   // superheat on every step long enough to be stamped and got it back on every
   // step that was not - an Xe-100 at 565 C steam rang on that by 1-2 bar.
   const { d } = stiffWallDuties(state, id, node);
-  if (!(d.Q2 > 0)) return null;
   const u2 = s2.hBar - ev.P * s2.vBar;
   const u3 = s3.hBar - ev.P * s3.vBar;
   const closeSection = s2.mass * (u3 - u2);
@@ -1692,7 +1691,12 @@ function pinnedWallStamp(state: SimulationState, id: string, node: FlowNode): St
     fluid: { ...node.fluid, internalEnergy: node.fluid.internalEnergy + dU },
     otsg: { ...cfg, partitionCache: undefined, partitionLin: undefined },
   });
+  // Whichever way the heat goes: a section over metal a little colder than
+  // saturation condenses through the same film. Left to the stages, a
+  // blacked-out Xe-100 tube, which hovers about zero, lost every step over 3 s
+  // that began on the condensing side.
   const k = Math.max(d.Q2 / closeSection, -(moved.d.Q2 - d.Q2) / dU);
+  if (!(k > 0)) return null;
   // Each zone's boiling conductance, W/K: how its duty answers its own metal,
   // with the sections where they are
   const T = otsgMetalZones(state, node).map(z => z.temperature);
