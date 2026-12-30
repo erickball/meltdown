@@ -541,6 +541,22 @@ for (const preset of [
   expandTurbines(state);
 }
 
+// The last row expands to the pressure at its own exhaust: a machine backed up
+// behind a choked opening earns nothing for the vacuum on the far side of it.
+{
+  const { state } = buildSimFromFile('src/presets/pwr.json');
+  for (const c of state.flowConnections) if (c.toNodeId === 'turbine-1' || c.fromNodeId === 'turbine-1') c.massFlowRate = 340;
+  const powerAt = (exhaust: number, condenser: number) => {
+    state.flowNodes.get('turbine-1')!.fluid.pressure = exhaust;
+    state.flowNodes.get('condenser-1')!.fluid.pressure = condenser;
+    return expandTurbines(state)[0].power;
+  };
+  const open = powerAt(5e3, 5e3), choked = powerAt(1e5, 5e3);
+  console.log(`\n  exhaust at 0.05 bar ${(open / 1e6).toFixed(0)} MW, at 1 bar ${(choked / 1e6).toFixed(0)} MW, condenser at 0.05 bar in both`);
+  check(choked > 0 && choked < 0.75 * open, `back pressure at the exhaust must cost the machine work: ${choked} of ${open} W`);
+  check(powerAt(1e5, 9e4) === choked, 'the condenser pressure reaches the blading only through the exhaust');
+}
+
 if (failures > 0) {
   throw new Error(`[check-turbine-efficiency] ${failures} check(s) failed - see FAIL lines above`);
 }

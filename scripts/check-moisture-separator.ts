@@ -73,6 +73,8 @@ function buildRig(rig: Rig) {
   hp.label = 'HP Turbine';
   hp.ratedPower = 220e6;
   hp.designInletPressure = 60e5;
+  // A casing holds what its last row exhausts (inletFluid seeds it, whatever its name says)
+  hp.inletFluid = { temperature: 453, pressure: CROSSOVER_BAR * 1e5, phase: 'vapor', quality: 1, flowRate: 0 };
   hp.outletFluid = { temperature: 453, pressure: CROSSOVER_BAR * 1e5, phase: 'two-phase', quality: 0.88, flowRate: 0 };
 
   // --- The LP machine: a second turbine-generator on the crossover
@@ -82,7 +84,7 @@ function buildRig(rig: Rig) {
   lp.position = { x: 82, y: 85 };
   lp.ratedPower = 440e6;
   lp.designInletPressure = CROSSOVER_BAR * 1e5;
-  lp.inletFluid = { temperature: 453, pressure: CROSSOVER_BAR * 1e5, phase: 'vapor', quality: 1, flowRate: 0 };
+  lp.inletFluid = { temperature: 319, pressure: 10000, phase: 'vapor', quality: 1, flowRate: 0 };
   lp.outletFluid = { temperature: 306, pressure: 5000, phase: 'two-phase', quality: 0.9, flowRate: 0 };
   lp.ports = [
     { id: 'inlet', position: { x: -7.5, y: 0 }, direction: 'in' },
@@ -244,10 +246,9 @@ for (const rig of ['plain', 'separator', 'msr'] as Rig[]) {
   const inlet = lpInlet(state);
   if (!inlet) { console.log('  the LP machine is not being fed - nothing to compare'); failures++; continue; }
   const lpNode = state.flowNodes.get('turbine-2')!;
-  const exhaust = state.flowNodes.get('condenser-1')!;
   // The LP's own stage, re-expanded from what it is actually being fed, so
   // the efficiency and the mean wetness are the ones the plant is paying
-  const stage = expandStageAt(inlet.state, exhaust.fluid.pressure, {
+  const stage = expandStageAt(inlet.state, lpNode.fluid.pressure, {
     peak: lpNode.isentropicEfficiency ?? TURBINE_ISENTROPIC_EFFICIENCY,
     bladeSpeed: bladeSpeed(lpNode.bladeDiameter!, lpNode.ratedRpm!, 1),
     optimumRatio: lpNode.optimumBladeSpeedRatio!,

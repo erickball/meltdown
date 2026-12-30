@@ -2820,7 +2820,7 @@ export function expandTurbines(state: SimulationState): TurbineExpansion[] {
     const inletConns: FlowConnection[] = [];
     let inletP = 0;
     let inletEnthalpyNum = 0;
-    let outletNodeId: string | null = null;
+    let discharging = false;
 
     for (const conn of state.flowConnections) {
       // Flow into the machine's first node from outside it
@@ -2845,22 +2845,20 @@ export function expandTurbines(state: SimulationState): TurbineExpansion[] {
         }
       }
       // Flow out of the machine's exhaust to something outside it
-      if (conn.fromNodeId === turbineNodeId && conn.massFlowRate > 0) {
-        const sink = state.flowNodes.get(conn.toNodeId);
-        if (sink && !inMachine(conn.toNodeId)) outletNodeId = conn.toNodeId;
-      }
+      if (conn.fromNodeId === turbineNodeId && conn.massFlowRate > 0
+        && state.flowNodes.has(conn.toNodeId) && !inMachine(conn.toNodeId)) discharging = true;
     }
 
-    if (inletMassFlow < 1 || !outletNodeId) continue;
-
-    const outletNode = state.flowNodes.get(outletNodeId);
-    if (!outletNode) continue;
+    if (inletMassFlow < 1 || !discharging) continue;
 
     // Skip if inlet is liquid
     if (turbineNode.fluid.phase === 'liquid') continue;
 
     const P_in = inletP;
-    const P_out = outletNode.fluid.pressure;
+    // The last row works down to the pressure at its own exhaust. What the
+    // steam loses from there to the condenser it loses to friction and exit
+    // velocity in the opening or duct, past the blading.
+    const P_out = turbineNode.fluid.pressure;
 
     if (P_in <= P_out) continue;
 
@@ -2904,7 +2902,7 @@ export function expandTurbines(state: SimulationState): TurbineExpansion[] {
 
     // Staged expansion down the chain. A stage node expands to ITS OWN
     // pressure - the interstage pressure its downstream nozzle row sets,
-    // which follows the flow - and the exhaust node to the condenser's.
+    // which follows the flow - and the exhaust node to its own.
     // Each node is charged the work of the stage it terminates, on the
     // steam that arrived through it; the steam reaching the next node has
     // already had that work taken out, so the chain's books close stage by

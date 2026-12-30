@@ -755,9 +755,10 @@
             "direction": "out"
           }
         ],
+        "designInletPressure": 6000000,
         "inletFluid": {
-          "temperature": 549,
-          "pressure": 6000000,
+          "temperature": 319,
+          "pressure": 10000,
           "phase": "vapor",
           "quality": 1,
           "flowRate": 0
@@ -1191,8 +1192,9 @@
       "toPortId": "condenser-1-inlet",
       "fromElevation": 0,
       "toElevation": 5,
-      "flowArea": 0.4,
-      "length": 5
+      "flowArea": 20,
+      "length": 5,
+      "resistanceCoeff": 1
     },
     {
       "fromComponentId": "condenser-1",
