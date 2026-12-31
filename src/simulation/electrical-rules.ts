@@ -54,9 +54,8 @@ export function formatPower(watts: number): string {
 // ---------------------------------------------------------------------------
 
 /**
- * Hydraulic efficiency of a motor-driven pump. The factory builds every
- * PumpState with this, and the motor rating below is sized on it, so both
- * read it from here.
+ * Hydraulic efficiency of a motor-driven pump that does not state one. The
+ * factory's PumpState and the motor rating below both fall back to it.
  */
 export const MOTOR_PUMP_EFFICIENCY = 0.85;
 /** Induction motor efficiency at load (large motors run 0.93-0.97). */
@@ -79,8 +78,10 @@ export const ROD_DRIVE_W = 200e3;
 const G = 9.81;
 
 /** Nameplate electrical input of a pump's motor (W): rated hydraulic power through both efficiencies. */
-export function pumpMotorRatedW(ratedFlow: number, ratedHead: number): number {
-  return ratedFlow * G * ratedHead / (MOTOR_PUMP_EFFICIENCY * MOTOR_EFFICIENCY);
+export function pumpMotorRatedW(
+  ratedFlow: number, ratedHead: number, efficiency: number = MOTOR_PUMP_EFFICIENCY,
+): number {
+  return ratedFlow * G * ratedHead / (efficiency * MOTOR_EFFICIENCY);
 }
 
 export interface LoadSpec {
@@ -101,7 +102,7 @@ export interface LoadSpec {
 export function loadSpecFor(component: Record<string, any>): LoadSpec | null {
   switch (component.type) {
     case 'pump': {
-      const w = pumpMotorRatedW(component.ratedFlow || 1000, component.ratedHead || 150);
+      const w = pumpMotorRatedW(component.ratedFlow || 1000, component.ratedHead || 150, component.efficiency);
       return { kind: 'pump', voltageClass: w >= MV_MOTOR_MIN_W ? 'mv' : 'lv', ratedW: w, what: 'pump motor' };
     }
     case 'valve': {

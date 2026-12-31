@@ -47,9 +47,9 @@ import {
 import {
   PEBBLE_BED_VOID_FRACTION, heapShellCount, heapShellScale,
 } from './operators/pebble-spill';
-import { resolveMaterial, MATERIALS, type StructuralMaterial } from './materials';
+import { resolveMaterial, thermalMaterialOf, MATERIALS, type StructuralMaterial } from './materials';
 import {
-  solidSpecificHeat, solidThermalConductivity, solidNodeProperties, SOLID_DENSITY,
+  solidSpecificHeat, solidThermalConductivity, solidNodeProperties, SOLID_DENSITY, fuelMelting,
   defaultFuelGap, type FuelGap, type SolidMaterial,
   wallSegmentThicknesses,
 } from './solid-properties';
@@ -1278,25 +1278,33 @@ export function createSimulationFromPlant(plantStateIn: PlantState): SimulationS
             temperature: fuelNode?.temperature ?? 600,
             mass: 1, // seed mass; relocation grows it (zero mass breaks dT/dt)
             initialMass: 1,
-            ...solidNodeProperties('corium-oxide', fuelNode?.temperature ?? 600),
+            // A metal core's melt is metal: it runs, and freezes, 1400 K
+            // colder than the oxide
+            ...(coreFuelMaterial(component) === 'uranium-metal' ? {
+              ...solidNodeProperties('uranium-metal', fuelNode?.temperature ?? 600),
+              ...fuelMelting('uranium-metal'),
+            } : {
+              ...solidNodeProperties('corium-oxide', fuelNode?.temperature ?? 600),
+              meltingPoint: 2800,
+              latentHeatFusion: 270e3,
+            }),
             characteristicLength: 0.3,
             surfaceArea: poolArea,
             heatGeneration: 0,        // decay-heat share deposited by HeatGeneration
             maxTemperature: 3200,
-            meltingPoint: 2800,
-            latentHeatFusion: 270e3,
             // Unoxidized metal carried in with relocating clad (Zr) - the
             // MCCI oxidation feedstock once the melt goes ex-vessel
             metal: { zr: 0, fe: 0 },
           });
 
+          const headSteel = thermalMaterialOf((vesselComp as any).material);
           state.thermalNodes.set(`${vesselId}-lowerhead`, {
             id: `${vesselId}-lowerhead`,
             label: `${vesselComp.label || 'Vessel'} lower head`,
             temperature: vesselNode.fluid.temperature,
-            mass: headArea * headThickness * SOLID_DENSITY['carbon-steel'],
-            initialMass: headArea * headThickness * SOLID_DENSITY['carbon-steel'],
-            ...solidNodeProperties('carbon-steel', vesselNode.fluid.temperature),
+            mass: headArea * headThickness * SOLID_DENSITY[headSteel],
+            initialMass: headArea * headThickness * SOLID_DENSITY[headSteel],
+            ...solidNodeProperties(headSteel, vesselNode.fluid.temperature),
             characteristicLength: headThickness,
             surfaceArea: headArea,
             heatGeneration: 0,
@@ -1305,7 +1313,7 @@ export function createSimulationFromPlant(plantStateIn: PlantState): SimulationS
             // (apparent-heat-capacity plateau; molten steel candles into the
             // ex-vessel debris and the melted-away fraction is the breach
             // hole size - see CoriumRelocationRateOperator/BurstCheckOperator)
-            meltingPoint: 1700,       // K - carbon steel
+            meltingPoint: 1700,       // K - steels, carbon or stainless
             latentHeatFusion: 250e3,  // J/kg
           });
 
@@ -3264,7 +3272,14 @@ function createFlowNodeFromComponent(
 
       let fluid: FluidState;
 
-      const initQuality = barrel.fluid?.quality ?? 0;
+      let initQuality = barrel.fluid?.quality ?? 0;
+      const level = barrel.fillLevel;
+      if (barrel.fluid?.phase === 'two-phase' && !(initQuality > 0) && level !== undefined) {
+        // The design states how full the core region is, not a quality
+        const Tsat = Water.saturationTemperature(pressure);
+        const vapor = Water.saturatedVaporDensity(Tsat) * (1 - level);
+        initQuality = vapor / (vapor + Water.saturatedLiquidDensity(Tsat) * level);
+      }
       if (barrel.fluid?.phase === 'vapor') {
         // Gas-cooled core: steam at its (usually tiny) partial pressure plus
         // an NCG fill (initialNcg, partial pressures in bar)
@@ -3280,11 +3295,11 @@ function createFlowNodeFromComponent(
         const quality = initQuality;
         const temp = Water.saturationTemperature(pressure);
         console.log(`[Factory] CoreBarrel ${component.id}: creating TWO-PHASE state: P=${(pressure/1e5).toFixed(1)} bar, quality=${quality.toFixed(4)}`);
-        fluid = createFluidState(temp, pressure, 'two-phase', quality, coreVolume);
+        fluid = createFluidState(temp, pressure, 'two-phase', quality, coreVolume, (barrel as any).initialNcg);
       } else {
         const temp = barrel.fluid?.temperature || 580; // Slightly hotter than inlet
         console.log(`[Factory] CoreBarrel ${component.id}: creating LIQUID state at ${pressure/1e5} bar, ${temp}K`);
-        fluid = createFluidState(temp, pressure, 'liquid', 0, coreVolume);
+        fluid = createFluidState(temp, pressure, 'liquid', 0, coreVolume, (barrel as any).initialNcg);
       }
 
       return {
@@ -3557,8 +3572,8 @@ function createPumpStateFromComponent(component: PlantComponent): PumpState | nu
     effectiveSpeed: isRunning ? (pump.speed ?? 1.0) : 0,
     ratedHead: pump.ratedHead || 150,
     ratedFlow: pump.ratedFlow || 1000,
-    // Shared with the motor sizing in electrical-rules.ts
-    efficiency: MOTOR_PUMP_EFFICIENCY,
+    // Read the same way by the motor sizing in electrical-rules.ts
+    efficiency: pump.efficiency ?? MOTOR_PUMP_EFFICIENCY,
     motorElevation: 0,     // Set by the caller, which knows the ground
     connectedFlowPath: '', // Set later when connections are processed
     rampUpTime: 5.0,
@@ -3606,7 +3621,7 @@ function createValveStateFromComponent(component: PlantComponent): ValveState | 
  * benefit; this is the same choice expressed as the material whose cp(T) and
  * k(T) the thermal model needs.
  */
-export function coreFuelMaterial(component: PlantComponent): SolidMaterial {
+export function coreFuelMaterial(component: PlantComponent): 'uo2' | 'uranium-metal' {
   return (component as any).fuelMaterial === 'metal' ? 'uranium-metal' : 'uo2';
 }
 
@@ -3850,7 +3865,6 @@ function createThermalNodesFromCore(
   // are correlations now, evaluated at the fuel's own starting temperature and
   // re-evaluated every step from there (specificHeatModel on the node,
   // rodConduction on the fuel-clad connection).
-  const isMetal = vessel.fuelMaterial === 'metal';
   const fuelMaterial = coreFuelMaterial(component);
   const fuelDensity = SOLID_DENSITY[fuelMaterial];
   const fuelStartT = vessel.fuelTemperature || 900;
@@ -3868,9 +3882,8 @@ function createThermalNodesFromCore(
     characteristicLength: geo.pelletRadius,
     surfaceArea: geo.pelletArea,
     heatGeneration: 0, // Set by neutronics
-    maxTemperature: vessel.fuelMeltingPoint || (isMetal ? 1405 : 2800),
-    meltingPoint: vessel.fuelMeltingPoint || (isMetal ? 1405 : 2800),
-    latentHeatFusion: isMetal ? 38e3 : 274e3, // J/kg
+    maxTemperature: fuelMelting(fuelMaterial).meltingPoint,
+    ...fuelMelting(fuelMaterial),
   });
 
   // Cladding node (Zircaloy). Starts at the coolant temperature: the clad's
@@ -5390,6 +5403,7 @@ function createFlowConnectionFromPlantConnection(
     // A stated area keeps the bore that area implies, which is what it was
     // given above.
   }
+  const roughness: number | undefined = (connection as any).roughness ?? (pipeEnd as any)?.roughness;
   // A connection with no run of its own touching a pipe is a stub: it spans
   // from the middle of each pipe it joins (where that pipe's node sits - see
   // pipeMidRun) to the joint, so it takes HALF of each such pipe's length.
@@ -5490,11 +5504,10 @@ function createFlowConnectionFromPlantConnection(
     // and the geometric friction a plant pipe adds on top (f*L/D is ~0.06 for
     // a 2 m run of 0.7 m bore) is far too small to replace it.
     resistanceCoeff,
-    // Wall roughness, where the connection says. Unset leaves the default
-    // (commercial steel pipe) to connectionFrictionPassages.
-    ...((connection as any).roughness !== undefined
-      ? { roughness: (connection as any).roughness }
-      : {}),
+    // Wall roughness: the connection's own, or that of the pipe it takes its
+    // bore from. Unset leaves the default (commercial steel pipe) to
+    // connectionFrictionPassages.
+    ...(roughness !== undefined ? { roughness } : {}),
     // Vena-contracta discharge coefficient for choked flow. Only burst-created
     // break connections used to be able to set this, so an ordinary connection
     // could never be told it was a sharp orifice (0.61) or a smooth nozzle
@@ -6092,8 +6105,8 @@ function createWallThermalNodes(plantState: PlantState, state: SimulationState):
         id: `${id}-wall`,
         label: `${component.label || id} surface`,
         temperature: flow.fluid.temperature,
-        mass: area * surface.thickness * SOLID_DENSITY['carbon-steel'],
-        ...solidNodeProperties('carbon-steel', flow.fluid.temperature),
+        mass: area * surface.thickness * SOLID_DENSITY[thermalMaterialOf(comp.material)],
+        ...solidNodeProperties(thermalMaterialOf(comp.material), flow.fluid.temperature),
         characteristicLength: surface.thickness,
         surfaceArea: area,
         heatGeneration: 0,
@@ -6144,8 +6157,8 @@ function createWallThermalNodes(plantState: PlantState, state: SimulationState):
           id: `${id}-wall`,
           label: `${component.label || id} shell`,
           temperature: shellFlow.fluid.temperature,
-          mass: hxArea * hxThick * SOLID_DENSITY['carbon-steel'],
-          ...solidNodeProperties('carbon-steel', shellFlow.fluid.temperature),
+          mass: hxArea * hxThick * SOLID_DENSITY[thermalMaterialOf(comp.material)],
+          ...solidNodeProperties(thermalMaterialOf(comp.material), shellFlow.fluid.temperature),
           characteristicLength: hxThick,
           surfaceArea: hxArea,
           heatGeneration: 0,
@@ -6199,8 +6212,8 @@ function createWallThermalNodes(plantState: PlantState, state: SimulationState):
           id: `${id}-shell-wall`,
           label: `${component.label || id} outer shell`,
           temperature: annulusFlow.fluid.temperature,
-          mass: shellVolume * SOLID_DENSITY['carbon-steel'],
-          ...solidNodeProperties('carbon-steel', annulusFlow.fluid.temperature),
+          mass: shellVolume * SOLID_DENSITY[thermalMaterialOf(comp.material)],
+          ...solidNodeProperties(thermalMaterialOf(comp.material), annulusFlow.fluid.temperature),
           characteristicLength: shellThick,
           surfaceArea: shellArea,
           heatGeneration: 0,
@@ -6404,7 +6417,7 @@ function createWallThermalNodes(plantState: PlantState, state: SimulationState):
     // What the wall is made of, for the cp(T)/k(T) model the node declares.
     // A building is a composite and gets no single material (the mixing rule
     // below is the composite), so its node keeps plain scalars; everything
-    // else is carbon steel.
+    // else is the steel the user picked.
     let wallMaterial: SolidMaterial | undefined;
     if (isBuilding) {
       // Steel and concrete by their shares of the wall: heat capacity by
@@ -6428,8 +6441,8 @@ function createWallThermalNodes(plantState: PlantState, state: SimulationState):
         (1 - steelFrac) / solidThermalConductivity('concrete', startTemperature));
       mass = area * thickness * rhoEff;
     } else {
-      wallMaterial = 'carbon-steel';
-      mass = area * thickness * SOLID_DENSITY['carbon-steel'];
+      wallMaterial = thermalMaterialOf(comp.material);
+      mass = area * thickness * SOLID_DENSITY[wallMaterial];
       cp = solidSpecificHeat(wallMaterial, startTemperature);
       conductivity = solidThermalConductivity(wallMaterial, startTemperature);
       // A stated weight wins over the derived one. The drawn surface times
@@ -6862,13 +6875,18 @@ function createMcciNodes(plantState: PlantState, state: SimulationState): void {
       temperature: buildingNode.fluid.temperature,
       mass: 1, // seed mass; the pour grows it (zero mass breaks dT/dt)
       initialMass: 1,
-      ...solidNodeProperties('corium-oxide', buildingNode.fluid.temperature),
+      ...(coreComp && coreFuelMaterial(coreComp) === 'uranium-metal' ? {
+        ...solidNodeProperties('uranium-metal', buildingNode.fluid.temperature),
+        ...fuelMelting('uranium-metal'),
+      } : {
+        ...solidNodeProperties('corium-oxide', buildingNode.fluid.temperature),
+        meltingPoint: 2400,     // corium-concrete mixture solidus scale
+        latentHeatFusion: 300e3,
+      }),
       characteristicLength: 0.2,
       surfaceArea: footprint,   // full-spread footprint (mass-scaled in use)
       heatGeneration: 0,        // decay-heat share deposited by HeatGeneration
       maxTemperature: 3200,
-      meltingPoint: 2400,       // corium-concrete mixture solidus scale
-      latentHeatFusion: 300e3,
       metal: { zr: 0, fe: 0 },
       slagMass: 0,
     });

@@ -32,7 +32,7 @@ import type { SimulationState, ThermalNode } from './types';
 import {
   A3_3, PEBBLE_BED_VOID_FRACTION, fuelPebbleBedProperties,
 } from './graphite';
-import { solidNodeProperties } from './solid-properties';
+import { fuelMelting, solidNodeProperties } from './solid-properties';
 import { coreCells, levelMidFraction, ringMidRadiusFraction, type CoreGrid } from './core-grid';
 
 /** Void fraction of a randomly close-packed sphere bed. */
@@ -171,7 +171,7 @@ export function coreBarrelPortNodeId(
  */
 export function coreCellThermalNodes(
   component: { id: string; label?: string; fluid?: { temperature?: number };
-               fuelTemperature?: number; fuelMeltingPoint?: number;
+               fuelTemperature?: number;
                matrixStartTemperature?: number },
   grid: CoreGrid,
   geo: PebbleGeometry,
@@ -194,9 +194,8 @@ export function coreCellThermalNodes(
       characteristicLength: 0.00025, // TRISO kernel radius
       surfaceArea: geo.bedSurfaceArea * f,
       heatGeneration: 0, // set by neutronics, split by the grid's power shape
-      maxTemperature: component.fuelMeltingPoint || 2800,
-      meltingPoint: component.fuelMeltingPoint || 2800,
-      latentHeatFusion: 274e3, // UO2
+      maxTemperature: fuelMelting('uo2').meltingPoint,
+      ...fuelMelting('uo2'),
     });
     nodes.push({
       id: cell.matrixNodeId,

@@ -2974,7 +2974,6 @@ function init() {
         fuelRodCount: rv.fuelRodCount,
         actualFuelRodCount: rv.actualFuelRodCount,
         fuelTemperature: rv.fuelTemperature,
-        fuelMeltingPoint: rv.fuelMeltingPoint,
         controlRodCount: rv.controlRodCount,
         controlRodPosition: rv.controlRodPosition,
       };
@@ -3007,7 +3006,6 @@ function init() {
       delete rv.fuelRodCount;
       delete rv.actualFuelRodCount;
       delete rv.fuelTemperature;
-      delete rv.fuelMeltingPoint;
       delete rv.controlRodCount;
       delete rv.controlRodPosition;
 

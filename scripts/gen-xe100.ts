@@ -353,7 +353,7 @@ add('cb-1', {
   position: { x: RPV_X, y: 78 }, rotation: 0, elevation: RPV_LIFT + BARREL.bottom,
   innerDiameter: 2.4, thickness: 0.06, height: CORE_BARREL_HEIGHT, bottomGap: BARREL_GAP, topGap: BARREL_TOP_GAP,
   fuelRodCount: 8, fuelTemperature: START.kernels, matrixStartTemperature: START.pebbles,
-  reflectorStartTemperature: START.reflector, fuelMeltingPoint: 2800,
+  reflectorStartTemperature: START.reflector,
   activeFuelHeight: 8.9, coreBottomElevation: CORE_BOTTOM_IN_BARREL,
   controlRodCount: 6, controlRodPosition: 0.85,
   initializeCritical: true, excessReactivity: 0.025,
