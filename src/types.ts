@@ -970,9 +970,8 @@ export interface SwitchyardComponent extends ComponentBase {
   /**
    * The grid is there to draw from (electrical model only). Absent = true.
    * False is a loss of offsite power: the switchyard stops feeding the
-   * plant's transformers. The generator's output is exported, not used for
-   * house loads - a real unit trips its turbine on a load rejection rather
-   * than islanding onto its own auxiliaries.
+   * plant's transformers. Losing it while running trips the turbine, as on a
+   * real unit; a plant that starts without it starts on its own generator.
    */
   offsiteAvailable?: boolean;
 

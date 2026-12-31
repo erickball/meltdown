@@ -1,0 +1,63 @@
+# The full test suite, run on master AFTER a change lands (sessions run only
+# the fast set before landing - see GIT WORKFLOW in claude.md).
+#
+# One run at a time. While one is going GitHub keeps only the newest push
+# waiting, so any number of changes landing together cost two runs, not one each.
+#
+# scripts/ci-master.ts does the work: a pass moves the `last-green` tag, which
+# is what `npm run deploy` ships; a failure is traced to a commit, which the
+# session that wrote it then fixes. `unclaimed` opens an issue only if none does.
+name: Full suite
+
+on:
+  push:
+    branches: [master]
+  workflow_dispatch:
+
+permissions:
+  contents: write # move the tags, clear away claims
+  issues: write
+  statuses: write
+
+jobs:
+  suite:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    # On the job, not the workflow: `unclaimed` waits, and must not hold up the
+    # run that tests the fix.
+    concurrency:
+      group: full-suite
+      cancel-in-progress: false
+    outputs:
+      red: ${{ steps.suite.outputs.red }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0 # bisecting needs the history
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - id: suite
+        run: npx tsx scripts/ci-master.ts
+        env:
+          GH_TOKEN: ${{ github.token }}
+
+  unclaimed:
+    needs: suite
+    if: needs.suite.outputs.red == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: npx tsx scripts/ci-escalate.ts
+        env:
+          GH_TOKEN: ${{ github.token }}

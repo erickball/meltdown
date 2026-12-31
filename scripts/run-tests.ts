@@ -6,6 +6,8 @@
  *   npx tsx scripts/run-tests.ts --jobs 4   at most 4 at once (default: cores - 2, at most 12)
  *   npx tsx scripts/run-tests.ts flow pump  only tests whose file name contains one of these words
  *
+ *   npx tsx scripts/run-tests.ts --report f.json   also write what failed there (ci-master.ts)
+ *
  * Every run starts with tsc over src and over scripts (see typecheck below)
  * and runs no test if that fails. NO_TYPECHECK=1 skips it.
  *
@@ -15,11 +17,12 @@
  * non-zero if any test failed.
  *
  * FAST set (--fast): everything but the long tests listed at TESTS -
- * about a minute of wall time. Use it for minor changes; run the full set
- * before merging. Re-time when the list drifts: a full run prints every
+ * about a minute of wall time. It is what a change needs before landing; the
+ * full set runs on master afterwards (ci-master.ts). Re-time when the list drifts: a full run prints every
  * test's wall time.
  */
 import { spawn } from 'child_process';
+import { writeFileSync } from 'fs';
 import * as os from 'os';
 
 interface TestDef { file: string; fast: boolean }
@@ -171,9 +174,16 @@ const args = process.argv.slice(2);
 const fast = args.includes('--fast');
 const ji = args.indexOf('--jobs');
 const jobs = ji >= 0 ? parseInt(args[ji + 1], 10) : Math.max(1, Math.min(12, os.cpus().length - 2));
-const words = args.filter((a, i) => !a.startsWith('--') && !(ji >= 0 && i === ji + 1));
+const ri = args.indexOf('--report');
+const reportFile = ri >= 0 ? args[ri + 1] : undefined;
+const words = args.filter((a, i) => !a.startsWith('--') && !(ji >= 0 && i === ji + 1) && !(ri >= 0 && i === ri + 1));
 const selected = TESTS.filter(t => (!fast || t.fast) && (words.length === 0 || words.some(w => t.file.includes(w))));
 if (selected.length === 0) throw new Error(`no test matches ${words.join(' ')}`);
+
+/** What failed, for ci-master.ts: test files, or 'typecheck'. */
+function writeReport(failed: string[]): void {
+  if (reportFile) writeFileSync(reportFile, JSON.stringify({ failed }));
+}
 
 interface Result { file: string; ok: boolean; seconds: number; tail: string }
 
@@ -231,6 +241,7 @@ async function typecheck(): Promise<boolean> {
 async function main() {
   const wall0 = performance.now();
   if (!await typecheck()) {
+    writeReport(['typecheck']);
     console.log('\n\x1b[31mtypecheck FAILED\x1b[0m - no tests run');
     process.exit(1);
   }
@@ -243,6 +254,7 @@ async function main() {
   }));
   const failed = results.filter(r => !r.ok);
   for (const r of failed) console.log(`\n===== ${r.file} (last 60 lines) =====\n${r.tail}`);
+  writeReport(failed.map(f => f.file));
   const wall = (performance.now() - wall0) / 1000;
   console.log(`\n${failed.length === 0 ? '\x1b[32mall passed\x1b[0m' : `\x1b[31m${failed.length} FAILED\x1b[0m: ${failed.map(f => f.file).join(', ')}`}` +
     ` - ${wall.toFixed(0)} s wall`);
