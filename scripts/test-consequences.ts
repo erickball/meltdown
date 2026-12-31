@@ -11,7 +11,7 @@ import { DEFAULT_SITE, sectorShares, transport, type Site } from '../src/consequ
 import { puffsFrom, type Puff } from '../src/consequences/source-term';
 import { acuteColumn, column, COLUMNS, Field, finiteCloud, PATHWAYS, pathwayColumn, SHIELDING } from '../src/consequences/dose';
 import { riskFrom } from '../src/consequences/health';
-import { alarmTime, assess, assessLog, DEFAULT_RESPONSE, evenPopulation, PWR_CORE } from '../src/consequences/consequences';
+import { assess, fuelAlarmTime, assessLog, DEFAULT_RESPONSE, evenPopulation, PWR_CORE } from '../src/consequences/consequences';
 import doses from '../src/consequences/dose-data.json';
 import { NOBLE_MOL_PER_W, VOLATILE_MOL_PER_W, type ReleaseRecord } from '../src/simulation/release-log';
 
@@ -200,8 +200,22 @@ test('getting out before the plume helps, everyone is counted once, and no relea
   const c = late.total.cancerDeaths;
   assert(c.all >= c.aboveBackground && c.aboveBackground >= c.above50mSv && c.above50mSv > 0, 'the cutoffs only take away');
   assert(assess([], () => D, DEFAULT_SITE, people, DEFAULT_RESPONSE, 0).total.personSv === 0, 'nothing released');
-  assert(alarmTime(record(null, 2 * DAY)) === 2 * DAY, 'the alarm goes with the first gas out of the fuel');
   assert(assessLog(record(null), D, DEFAULT_SITE, people).total.personSv > 0, 'from a log');
+});
+
+test('the alarm takes real fuel damage or real dose, not the trace every core leaks', () => {
+  const people = evenPopulation(DEFAULT_SITE, 100), n = NOBLE_MOL_PER_W * 1e9;
+  // Half the gas in ten minutes: 0.25% of it is out three seconds in
+  near(fuelAlarmTime(record(null, 2 * DAY))!, 2 * DAY + 3, 'fuel damage');
+  const trace = record(null);
+  trace.history = [{ start: 0, end: 600, power: 1e9, noble: [n * 5e-5], volatile: [0] }];   // TRISO's defects, all of them
+  assert(fuelAlarmTime(trace) === null, 'as-made defects are no emergency');
+  assert(fuelAlarmTime(record(365 * DAY)) === null, 'nor is old fuel, by this rule');
+  const small = (bq: number) => [0, 1, 2].map(k => puff({ start: k * 600, end: k * 600 + 600, aerosol: only('I-131', bq) }));
+  assert(assess(small(1e9), () => D, DEFAULT_SITE, people, DEFAULT_RESPONSE, null).alarm === null, 'a whiff');
+  const big = assess(small(1e16), () => D, DEFAULT_SITE, people, DEFAULT_RESPONSE, null).alarm;
+  assert(big?.cause === 'dose' && big.time === 600, `dose at the boundary: ${JSON.stringify(big)}`);
+  assert(assess(small(1e16), () => D, DEFAULT_SITE, people, DEFAULT_RESPONSE, 60).alarm?.cause === 'fuel', 'whichever is first');
 });
 
 test('a core that idled before the log holds little iodine, unless told it ran', () => {

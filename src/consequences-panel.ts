@@ -2,7 +2,7 @@
  * The offsite doses window: weather and people in, doses and harm out, worked
  * from the run's release log as it stands when the button is pressed.
  */
-import { assessLog, alarmTime, DEFAULT_RESPONSE, evenPopulation, type Consequences, type Harm } from './consequences/consequences';
+import { assessLog, DEFAULT_RESPONSE, evenPopulation, type Consequences, type Harm } from './consequences/consequences';
 import { STABILITIES, type Stability, type Weather } from './consequences/atmosphere';
 import { DEFAULT_SITE } from './consequences/plume';
 import { ratedPower } from './consequences/source-term';
@@ -91,7 +91,7 @@ function count(n: number): string {
 
 function results(c: Consequences, log: ReleaseRecord, prior: number): string {
   if (c.rings.length === 0) return 'Nothing radioactive has left the plant since the log began.';
-  const alarm = alarmTime(log), rated = ratedPower(log);
+  const rated = ratedPower(log);
   const low = rated > 0 && prior < 0.5 * rated
     ? `<div style="color: #fb6; margin-bottom: 8px;">This core began the log with the decay heat of a month at ${Math.round(100 * prior / rated)}% power, so it holds little iodine and xenon. Choose "A month at full power" above for a plant that has been running.</div>` : '';
   const near = c.within(DEFAULT_RESPONSE.zone);
@@ -117,8 +117,12 @@ function results(c: Consequences, log: ReleaseRecord, prior: number): string {
       ${pick.map(r => { const x = c.rings[r]; return `<tr><td>${(x.radius / MILE).toFixed(1)} mi</td><td>${dose(x.peakEffective)}</td><td>${dose(x.peakThyroid)}</td><td>${dose(x.peakOutdoors)}</td></tr>`; }).join('')}
     </table>
     <div style="color: #99aacc; margin-top: 8px;">
-      First week only. ${alarm === null ? 'No fuel has failed since the log began, so the alarm is taken as its start.' : `Alarm at ${(alarm / 3600).toFixed(1)} h, when fuel first gave up gas.`}
-      Then 99.5% of people within 10 miles take shelter after 2.75 h, leave an hour later and crawl through ten hours of traffic; others are moved a day or more after the plume arrives if they would get over 10 mSv.
+      First week only. ${c.alarm === null
+        ? 'The alarm never sounds: too little has left the fuel, and too little dose has reached the site boundary. Nobody is told to leave.'
+        : `Alarm at ${(c.alarm.time / 3600).toFixed(1)} h, ${c.alarm.cause === 'fuel'
+          ? 'when 0.25% of the core\'s noble gas was out of the fuel' : 'when enough had been let out to give 10 mSv, or 50 mSv to the thyroid, half a mile away'}.
+      Then 99.5% of people within 10 miles take shelter after 2.75 h, leave an hour later and crawl through ten hours of traffic.`}
+      Others are moved a day or more after the plume arrives if they would get over 10 mSv.
       Counts noble gas, iodine and cesium only, so a badly damaged core would really do more harm than this.
     </div>`;
 }

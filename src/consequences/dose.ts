@@ -171,31 +171,38 @@ export class Field {
    * reaches the middle until its tail does.
    */
   addDose(into: Float64Array, ring: number, from: number, to: number, shield: Shielding): void {
-    for (const p of this.passages[ring]) {
-      if (!(to > p.at.arrive) || !(to > from)) continue;
-      const { arrive, depart } = p.at, length = depart - arrive;
-      const share = Math.max(0, Math.min(to, depart) - Math.max(from, arrive)) / length;
-      // What lies on the ground builds up steadily as the plume goes over...
-      const a = Math.min(Math.max(from - arrive, 0), length), b = Math.min(to - arrive, length);
-      const during = (b * b - a * a) / (2 * length);
-      const laid = this.groundRate(p);
-      // ...then decays, and settles in too firmly to be lifted
-      const t1 = Math.max(from - depart, 0), t2 = Math.max(to - depart, 0);
-      const early = this.after(p, t1), late = this.after(p, t2);
+    for (const p of this.passages[ring]) this.addPassage(into, p, ring, from, to, shield);
+  }
 
-      const perCloud = new Float64Array(COLUMNS), perMetre = new Float64Array(COLUMNS), perArea = new Float64Array(COLUMNS);
-      for (let k = 0; k < COLUMNS; k++) {
-        perCloud[k] = share * shield.cloud * p.cloudDose[k];
-        perMetre[k] = share * shield.inhaled * p.breathedDose[k];
-        perArea[k] = shield.ground * (during * laid[k] + late.ground[k] - early.ground[k])
-          + shield.inhaled * (late.resuspended[k] - early.resuspended[k]);
-      }
-      const width = this.width[ring], area = this.area[ring];
-      for (let d = 0, o = 0; d < this.directions; d++, o += COLUMNS) {
-        const c = p.cloud[d], s = p.shareOfPlume[d];
-        if (c === 0 && s === 0) continue;
-        for (let k = 0; k < COLUMNS; k++) into[o + k] += c * perCloud[k] + s * (perMetre[k] / width + perArea[k] / area);
-      }
+  /** The same from one plume alone, `puff` being its place in the list. */
+  addDoseOf(puff: number, into: Float64Array, ring: number, from: number, to: number, shield: Shielding): void {
+    this.addPassage(into, this.passages[ring][puff], ring, from, to, shield);
+  }
+
+  private addPassage(into: Float64Array, p: Passage, ring: number, from: number, to: number, shield: Shielding): void {
+    if (!(to > p.at.arrive) || !(to > from)) return;
+    const { arrive, depart } = p.at, length = depart - arrive;
+    const share = Math.max(0, Math.min(to, depart) - Math.max(from, arrive)) / length;
+    // What lies on the ground builds up steadily as the plume goes over...
+    const a = Math.min(Math.max(from - arrive, 0), length), b = Math.min(to - arrive, length);
+    const during = (b * b - a * a) / (2 * length);
+    const laid = this.groundRate(p);
+    // ...then decays, and settles in too firmly to be lifted
+    const t1 = Math.max(from - depart, 0), t2 = Math.max(to - depart, 0);
+    const early = this.after(p, t1), late = this.after(p, t2);
+
+    const perCloud = new Float64Array(COLUMNS), perMetre = new Float64Array(COLUMNS), perArea = new Float64Array(COLUMNS);
+    for (let k = 0; k < COLUMNS; k++) {
+      perCloud[k] = share * shield.cloud * p.cloudDose[k];
+      perMetre[k] = share * shield.inhaled * p.breathedDose[k];
+      perArea[k] = shield.ground * (during * laid[k] + late.ground[k] - early.ground[k])
+        + shield.inhaled * (late.resuspended[k] - early.resuspended[k]);
+    }
+    const width = this.width[ring], area = this.area[ring];
+    for (let d = 0, o = 0; d < this.directions; d++, o += COLUMNS) {
+      const c = p.cloud[d], s = p.shareOfPlume[d];
+      if (c === 0 && s === 0) continue;
+      for (let k = 0; k < COLUMNS; k++) into[o + k] += c * perCloud[k] + s * (perMetre[k] / width + perArea[k] / area);
     }
   }
 
