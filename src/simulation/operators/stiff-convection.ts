@@ -53,6 +53,15 @@
  *    q0 + g (mean x_wall - mean x_fluid). For one pair without drift this is
  *    the two-body relaxation dT C_eq (1 - e^{-dt/tau}) / dt.
  *
+ * A WALL PASSING SATURATION in water short of it is the one pair no tangent
+ * describes. Below saturation it has only its convection; a few kelvin above,
+ * boiling carries ten times that; a few more at high pressure and it is
+ * blanketed. A tangent taken short of the kink lets the fuel carry cladding
+ * straight across all of it in one step, and cores blanketed at half their
+ * critical heat flux. So where the step could carry such a wall past
+ * saturation, its temperature is integrated through the step on the live
+ * correlation (wallThroughBoiling), everything else held as above.
+ *
  * The fluid's temperature answers its energy, its water mass and its gas
  * through the state function itself: (dT/dU) and (dT/dm) at fixed volume are
  * differenced from the same mixture solve the fluid-state constraint uses,
@@ -74,12 +83,13 @@
 
 import { SimulationState, ConvectionConnection, ThermalConnection, FlowNode } from '../types';
 import { solveMixtureState } from '../mixture-properties';
+import { saturationTemperature } from '../water-properties';
 import { ALL_GAS_SPECIES, GAS_PROPERTIES, totalMass as ncgTotalMass } from '../gas-properties';
 import { upperRates, type StateRates } from '../rk45-solver';
 import { addStuff, type Stuff } from '../two-region';
 import {
   convectionPairHeat, convectionPairParts, makeConvectionNodeProps, getConvectionHeatRates,
-  recordConvectionHeatRate, fluidHeatCapacity, nodeHeatCapacity, conductionConductance,
+  recordConvectionHeatRate, fluidHeatCapacity, nodeHeatCapacity, conductionConductance, CRITICAL_PRESSURE,
 } from './rate-operators';
 
 /** Relative size of every differencing step here (wall temperature, fluid
@@ -188,6 +198,44 @@ export function coupledMeanDuties(
   return edges.map(e => e.q0 + e.g * (xMean[e.from] - xMean[e.to]));
 }
 
+/**
+ * The mean over `dt` of what a wall gives its fluid (W), its temperature
+ * integrated on the live duty `q(T)` against a constant `drive` (W) of
+ * everything else. Exponential Euler on the local slope - exact where q is
+ * linear, at any stiffness - with each step checked against its two halves,
+ * and none crossing more of the curve than its distance from saturation
+ * (`T_sat`) says is all alike: two halves that both land beyond the crisis
+ * agree with each other and are both wrong.
+ */
+export function wallThroughBoiling(
+  T0: number, C: number, drive: number, dt: number, T_sat: number, q: (T: number) => number,
+): number {
+  const TOL = 0.02;                        // K, on each sub-step
+  const reach = (T: number): number => T < T_sat ? T_sat - T + 0.2 : 0.2 + 0.1 * (T - T_sat);
+  const move = (T: number, qT: number, h: number): number => {
+    const d = DIFF_STEP * T, z = -h * (q(T + d) - qT) / (d * C);
+    const phi1 = Math.abs(z) < 1e-6 ? 1 + z / 2 : Math.expm1(Math.min(z, 50)) / z;
+    return T + h * (drive - qT) / C * phi1;
+  };
+  let t = 0, T = T0, h = dt / 8, qT = q(T0);
+  for (let i = 0; t < dt * (1 - 1e-12); i++) {
+    if (i > 5000) {
+      throw new Error(`[StiffConvection] a wall at ${T.toFixed(2)} K does not integrate through its boiling: ` +
+        `${t} of ${dt} s after ${i} steps (from ${T0} K, C=${C} J/K, driven by ${drive} W).`);
+    }
+    h = Math.min(h, dt - t);
+    const whole = move(T, qT, h), far = Math.abs(whole - T) / reach(T);
+    if (far > 1.001) { h /= far; continue; }
+    const mid = move(T, qT, h / 2), fine = move(mid, q(mid), h / 2);
+    const off = Math.abs(fine - whole);
+    if (off > TOL) { h *= Math.max(0.1, 0.9 * Math.sqrt(TOL / off)); continue; }
+    t += h; T = fine; qT = q(T);
+    h *= Math.min(4, 0.9 * Math.sqrt(TOL / Math.max(off, 1e-12)));
+  }
+  // What the wall did not keep of what drove it, the fluid has
+  return drive - C * (T - T0) / dt;
+}
+
 /** Unstamp every pair: the next rate evaluation sees the live correlations. */
 export function clearStiffConvection(state: SimulationState): void {
   for (const conn of state.convectionConnections) {
@@ -262,6 +310,15 @@ export function applyStiffConvection(
     if (i === undefined) { i = kinds.length; index.set(key, i); kinds.push(kind); }
     return i;
   };
+  /** Whether a wall is, or could be by the end of the step, past the
+   *  saturation of water short of it. Its slope short of saturation says
+   *  nothing about what it is about to meet, so it is taken whatever that is. */
+  const mayBoil = (water: FlowNode, conn: ConvectionConnection): boolean => {
+    const f = water.fluid, T = state.thermalNodes.get(conn.thermalNodeId)!.temperature;
+    if (f.phase !== 'liquid' || !(f.pressure < CRITICAL_PRESSURE)) return false;
+    const reach = T + dt * Math.max(0, k0.thermalNodes.get(conn.thermalNodeId)?.dTemperature ?? 0);
+    return reach > f.temperature && reach > saturationTemperature(f.pressure);
+  };
   for (const conn of conns) {
     const fluid = state.flowNodes.get(conn.flowNodeId);
     const wall = state.thermalNodes.get(conn.thermalNodeId);
@@ -279,7 +336,7 @@ export function applyStiffConvection(
       const sides = (['lower', 'upper'] as const).map(region => ({
         region, g: (up[region] - down[region]) / (2 * h), q0: now[region], C: fluidHeatCapacity(fluid.layers!.both![region]),
       }));
-      if (!sides.some(s => dt * s.g * (1 / Cw + 1 / s.C) > 1)) continue;
+      if (!sides.some(s => dt * s.g * (1 / Cw + 1 / s.C) > 1 || mayBoil(fluid.layers!.both![s.region], conn))) continue;
       for (const { region, g, q0 } of sides) {
         stiff.push({
           pair: { wall: conn }, region, g, q0,
@@ -321,7 +378,7 @@ export function applyStiffConvection(
       throw new Error(`[StiffConvection] pair '${conn.id}' has a non-finite conductance ` +
         `(q(${T + h} K)=${qUp} W, q(${T - h} K)=${qDown} W)`);
     }
-    if (!(dt * g * (1 / Cw + 1 / Cf) > 1)) continue;
+    if (!(dt * g * (1 / Cw + 1 / Cf) > 1) && !mayBoil(cache.nozzle.get(conn.id) ?? fluid, conn)) continue;
     const q0 = liveQ.get(conn.id);
     if (q0 === undefined) {
       throw new Error(`[StiffConvection] pair '${conn.id}' has no duty from the first stage - ` +
@@ -400,6 +457,27 @@ export function applyStiffConvection(
     }
   }
 
+  // --- Walls passing saturation in water short of it ---------------------
+  const boiled = new Map<Stiff, number>();
+  for (const e of stiff) {
+    if (!('wall' in e.pair)) continue;
+    const conn = e.pair.wall, whole = state.flowNodes.get(conn.flowNodeId)!;
+    const water = e.region ? whole.layers!.both![e.region] : cache.nozzle.get(conn.id) ?? whole;
+    if (!mayBoil(water, conn)) continue;
+    const wall = state.thermalNodes.get(conn.thermalNodeId)!, T0 = wall.temperature;
+    const q = (T: number): number => {
+      wall.temperature = T;
+      try {
+        return e.region ? convectionPairParts(state, conn, cache)[e.region] : convectionPairHeat(state, conn, cache);
+      } finally { wall.temperature = T0; }
+    };
+    const duty = wallThroughBoiling(T0, capacity[e.from], heating[e.from] + e.q0, dt,
+      saturationTemperature(water.fluid.pressure), q);
+    boiled.set(e, duty);
+    heating[e.from] -= duty - e.q0;
+    heating[e.to] += duty - e.q0;
+  }
+
   // --- Connected pieces, each solved on its own --------------------------
   const parent = kinds.map((_, i) => i);
   const find = (i: number): number => {
@@ -422,7 +500,10 @@ export function applyStiffConvection(
       if (j === undefined) { j = cap.length; local.set(i, j); cap.push(capacity[i]); heat.push(heating[i]); }
       return j;
     };
-    const localEdges = edges.map(e => ({ from: at(e.from), to: at(e.to), g: e.g, q0: e.q0 }));
+    // (A wall already integrated has its duty: it couples to nothing here.)
+    const localEdges = edges.map(e => boiled.has(e)
+      ? { from: at(e.from), to: at(e.to), g: 0, q0: boiled.get(e)! }
+      : { from: at(e.from), to: at(e.to), g: e.g, q0: e.q0 });
     const duties = coupledMeanDuties(cap, heat, localEdges, dt);
     // k0 holds each pair at q0; the step holds it at the duty
     const heatSolid = (id: string, change: number): void => {
