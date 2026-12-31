@@ -3421,9 +3421,10 @@ function init() {
       },
       {
         label: 'Station Blackout', data: sboPresetData,
-        tooltip: 'PWR at low power (50 MW) with every pump dead, the turbine tripped and no ' +
-          'automatic controls. Feedback shuts the reactor down and natural circulation ' +
-          'carries its small decay heat to the steam generator.',
+        tooltip: 'PWR that has just lost all its power: every pump dead, the turbine tripped, no ' +
+          'automatic controls, and the decay heat of a core that was running at 1000 MW. The ' +
+          'safety valves are all that work. The steam generator boils dry in about five hours ' +
+          'of plant time; after that the reactor coolant leaves through the pressurizer.',
       },
       {
         label: 'Meltdown Demo', data: meltdownDemoPresetData,
