@@ -3228,13 +3228,16 @@ function createFlowNodeFromComponent(
         const pg = corePebbleGeometry(component);
         const pebbleVolume = pg.pebbleCount * (Math.PI / 6) * Math.pow(pg.pebbleDiameter, 3);
 
-        // pebbleCount, pebbleDiameter, innerDiameter and activeFuelHeight are
+        const bedDiameter = coreCylinder(component).diameter;
+        const bedRadius = bedDiameter / 2;
+
+        // pebbleCount, pebbleDiameter, core diameter and activeFuelHeight are
         // four independent inputs, so they can disagree about how much bed
         // there is. Check them against each other rather than absorbing the
         // disagreement: the implied packing fraction cannot exceed the densest
         // possible sphere packing, pi/(3*sqrt(2)) = 0.7405 (FCC/HCP - random
         // close packing, which is what a poured bed gets, is only ~0.64).
-        const bedVolume = Math.PI * coreRadius * coreRadius * pg.activeHeight;
+        const bedVolume = Math.PI * bedRadius * bedRadius * pg.activeHeight;
         const packing = pebbleVolume / bedVolume;
         const maxPacking = Math.PI / (3 * Math.SQRT2);
         if (!(packing <= maxPacking)) {
@@ -3242,24 +3245,31 @@ function createFlowNodeFromComponent(
             `[Factory] Core '${component.id}': ${pg.pebbleCount} pebbles of ` +
             `${(pg.pebbleDiameter * 1000).toFixed(1)} mm occupy ${pebbleVolume.toFixed(2)} m3, ` +
             `which is ${(packing * 100).toFixed(1)}% of the ${bedVolume.toFixed(2)} m3 bed ` +
-            `(${barrel.innerDiameter} m across x ${pg.activeHeight.toFixed(3)} m high). ` +
+            `(${bedDiameter} m across x ${pg.activeHeight.toFixed(3)} m high). ` +
             `Spheres cannot pack denser than ${(maxPacking * 100).toFixed(1)}%, and a poured ` +
             `bed reaches about ${((1 - PEBBLE_BED_VOID_FRACTION) * 100).toFixed(0)}%. ` +
-            `Fix pebbleCount, pebbleDiameter, innerDiameter or activeFuelHeight - ` +
+            `Fix pebbleCount, pebbleDiameter, core diameter or activeFuelHeight - ` +
             `these four have to agree.`);
         }
 
-        coreVolume -= pebbleVolume;
+        // A bed narrower than the barrel has its side reflector standing
+        // inside the bore, where it displaces coolant too
+        const reflectorRadius = Math.min(coreRadius, bedRadius + ((barrel as any).reflectorThickness ?? 0));
+        const reflectorVolume = Math.PI *
+          Math.max(0, reflectorRadius * reflectorRadius - bedRadius * bedRadius) * pg.activeHeight;
+        const solidVolume = pebbleVolume + reflectorVolume;
+
+        coreVolume -= solidVolume;
         if (!(coreVolume > 0)) {
           throw new Error(
-            `[Factory] Core '${component.id}': ${pebbleVolume.toFixed(2)} m3 of pebbles leaves ` +
-            `${coreVolume.toFixed(2)} m3 for coolant in a ${(coreVolume + pebbleVolume).toFixed(2)} m3 ` +
+            `[Factory] Core '${component.id}': ${solidVolume.toFixed(2)} m3 of pebbles and reflector leaves ` +
+            `${coreVolume.toFixed(2)} m3 for coolant in a ${(coreVolume + solidVolume).toFixed(2)} m3 ` +
             `barrel region. The bed packs legally but does not fit the region holding it, so the ` +
             `bed is taller than the barrel (activeFuelHeight ${pg.activeHeight.toFixed(3)} m vs ` +
             `height ${barrel.height} m) or a stored volume contradicts innerDiameter.`);
         }
 
-        flowArea *= PEBBLE_BED_VOID_FRACTION;
+        flowArea = Math.PI * bedRadius * bedRadius * PEBBLE_BED_VOID_FRACTION;
         console.log(
           `[Factory] CoreBarrel ${component.id}: pebble bed packs ${(packing * 100).toFixed(1)}% ` +
           `(${pg.pebbleCount} x ${(pg.pebbleDiameter * 1000).toFixed(0)} mm in ${bedVolume.toFixed(2)} m3), ` +
@@ -3658,41 +3668,57 @@ export function coreFuelGap(component: PlantComponent): FuelGap {
   return gap;
 }
 
+/**
+ * The cylinder the fuel stands in (m). A design that states no coreDiameter
+ * has a core as wide as whatever holds it - in the presets a barrel's
+ * innerDiameter IS the active core. A core added from the construction dialog
+ * states its own, which may be narrower than the barrel or tank around it.
+ */
+export function coreCylinder(component: PlantComponent): { diameter: number; activeHeight: number } {
+  const c = component as any;
+  return {
+    diameter: c.coreDiameter ?? c.innerDiameter ?? c.width ?? 3.1,
+    // (coreHeight: where a core in a tank kept its height before it was also
+    // written to activeFuelHeight)
+    activeHeight: c.activeFuelHeight ?? c.coreHeight ?? c.height ?? 4,
+  };
+}
+
 export function coreRodGeometry(component: PlantComponent) {
   const vessel = component as any;
   const rodDiameter = vessel.rodDiameter ? vessel.rodDiameter / 1000 : 0.0095; // m
   const cladThickness = vessel.cladThickness ? vessel.cladThickness / 1000 : 0.0006; // m
   const rodCount = vessel.actualFuelRodCount ?? 38000;
-  const activeHeight = vessel.activeFuelHeight ?? vessel.height ?? 4; // m
+  const { diameter: coreDiameter, activeHeight } = coreCylinder(component);
   // Pellet radius: neglect the ~0.08 mm pellet-clad gap width
   const pelletRadius = Math.max(1e-4, rodDiameter / 2 - cladThickness);
   const rodOuterArea = Math.PI * rodDiameter * activeHeight * rodCount; // m²
   const pelletArea = 2 * Math.PI * pelletRadius * activeHeight * rodCount; // m²
 
-  // The coolant PASSAGE through the bundle, which is not the barrel bore.
-  // Rods occupy 36% of a PWR barrel's cross-section, so crediting them with
+  // The coolant PASSAGE through the bundle, which is not the open bore.
+  // Rods occupy 36% of a PWR core's cross-section, so crediting them with
   // none of it under-reads the coolant velocity by that much; and the channel
   // the coolant actually runs in has a hydraulic diameter of 4*A_free over
   // the wetted perimeter (~17 mm for these numbers), not the 9.5 mm rod
   // diameter that Dittus-Boelter was being handed.
   //
-  // Nothing new has to be declared for this: rod count, rod diameter and the
-  // barrel bore are all already on the component.
-  const barrelRadius = (vessel.innerDiameter ?? vessel.width ?? 3) / 2;
-  const barrelArea = Math.PI * barrelRadius * barrelRadius;
+  // Where the core is narrower than its barrel, the flow is taken to be
+  // baffled through the bundle, as a real core's former plates do.
+  const coreRadius = coreDiameter / 2;
+  const coreArea = Math.PI * coreRadius * coreRadius;
   const rodCrossSection = rodCount * Math.PI * rodDiameter * rodDiameter / 4;
-  if (rodCrossSection >= 0.9 * barrelArea) {
+  if (rodCrossSection >= 0.9 * coreArea) {
     throw new Error(
       `[Factory] Core '${component.id}': ${rodCount} rods of ${(rodDiameter * 1000).toFixed(1)} mm ` +
-      `block ${(100 * rodCrossSection / barrelArea).toFixed(0)}% of a ` +
-      `${(2 * barrelRadius).toFixed(2)} m barrel. There is no room for coolant - reduce the rod ` +
-      `count or diameter, or widen the barrel.`
+      `block ${(100 * rodCrossSection / coreArea).toFixed(0)}% of a ` +
+      `${coreDiameter.toFixed(2)} m core. There is no room for coolant - reduce the rod ` +
+      `count or diameter, or widen the core.`
     );
   }
-  const freeFlowArea = barrelArea - rodCrossSection;
-  // Rods plus the barrel wall. The wall is a rounding error against thousands
+  const freeFlowArea = coreArea - rodCrossSection;
+  // Rods plus the wall around them. The wall is a rounding error against thousands
   // of rods but costs nothing to include.
-  const wettedPerimeter = rodCount * Math.PI * rodDiameter + 2 * Math.PI * barrelRadius;
+  const wettedPerimeter = rodCount * Math.PI * rodDiameter + 2 * Math.PI * coreRadius;
   const flowHydraulicDiameter = (4 * freeFlowArea) / wettedPerimeter;
 
   return {
@@ -3755,7 +3781,7 @@ export function corePebbleGeometry(component: PlantComponent) {
   const pebbleDiameter = (vessel.pebbleDiameter ?? 60) / 1000; // m
   const pebbleCount = vessel.pebbleCount ?? 100000;
   const heavyMetalPerPebble = (vessel.heavyMetalPerPebble ?? 7) / 1000; // kg
-  const activeHeight = vessel.activeFuelHeight ?? vessel.height ?? 4; // m
+  const { activeHeight } = coreCylinder(component);
   const pebbleVolume = (Math.PI / 6) * Math.pow(pebbleDiameter, 3); // m³ each
   // UO2 mass = HM * (270/238), used for UCO too (~2% lighter); TRISO kernel compound density ~10500 kg/m³
   const fuelMassPerPebble = heavyMetalPerPebble * (270 / 238);
@@ -3787,8 +3813,7 @@ export function corePebbleGeometry(component: PlantComponent) {
 export function coreReflectorGeometry(component: PlantComponent) {
   const vessel = component as any;
   const thickness = vessel.reflectorThickness ?? 0;
-  const coreDiameter = vessel.innerDiameter ?? 3.1;
-  const activeHeight = vessel.activeFuelHeight ?? vessel.height ?? 4; // m
+  const { diameter: coreDiameter, activeHeight } = coreCylinder(component);
   const coreRadius = coreDiameter / 2;
   const outerRadius = coreRadius + thickness;
   const outerHeight = activeHeight + 2 * thickness;
@@ -3962,8 +3987,7 @@ function createNeutronicsFromCore(component: PlantComponent, state?: SimulationS
   if (vessel.enrichment !== undefined || vessel.fuelMaterial !== undefined || isPebbleBed) {
     const rodDiameterM = (vessel.rodDiameter ?? 9.5) / 1000;
     const rodCount = vessel.actualFuelRodCount ?? 38000;
-    const coreDiameter = vessel.innerDiameter ?? 3.1;
-    const activeHeight = vessel.activeFuelHeight ?? vessel.height ?? 3.66;
+    const { diameter: coreDiameter, activeHeight } = coreCylinder(component);
     // The lattice sees the coolant's WATER density (fluid.mass excludes
     // NCG): a helium coolant moderates/absorbs ~nothing, so a gas-filled
     // core carries only its trace-steam density here - which is the point.
@@ -6268,13 +6292,14 @@ function createWallThermalNodes(plantState: PlantState, state: SimulationState):
         // core and the vessel wall, it shields the vessel from the core's
         // radiation, and its creep life is read off this node.
         //
-        // `innerDiameter` is the active core. A graphite reflector sits
-        // between the core and the steel, so the shell wraps the reflector
-        // and is that much larger - and its inner face then touches graphite
+        // A graphite reflector sits between the core and the steel, so the
+        // shell wraps the reflector: it is as wide as the bore stated for it,
+        // or wider where the reflector does not fit inside that bore (the
+        // presets, whose innerDiameter is the active core). And its inner face then touches graphite
         // (wired by createReflectorThermalNodes), not coolant. An open
         // cylinder: no heads.
         const reflector = comp.reflectorThickness ?? 0;
-        faceDiameter = comp.innerDiameter + 2 * reflector;
+        faceDiameter = Math.max(comp.innerDiameter, coreCylinder(component).diameter + 2 * reflector);
         area = Math.PI * faceDiameter * comp.height;
         thickness = componentWall(component, 0)?.thickness ?? 0;
         innerFaceWetted = !(reflector > 0);

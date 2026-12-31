@@ -1451,7 +1451,7 @@ export function estimatePlantComponentCost(
         thermalPower: (component.thermalPower ?? 3000e6) / 1e6,
         fuelRodCount: String(component.actualFuelRodCount ?? 50000),
         height: component.activeFuelHeight ?? 3.66,
-        diameter: component.innerDiameter ?? 3.2,
+        diameter: component.coreDiameter ?? component.innerDiameter ?? 3.2,
         controlRodBanks: component.controlRodCount ?? 4,
         nqa1: component.nqa1 ?? true,
       });

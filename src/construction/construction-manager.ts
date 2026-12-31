@@ -46,6 +46,7 @@ import {
 import { buildGhost } from '../game/build-queue';
 import { terrainHeightAt } from '../simulation/terrain';
 import { ambientAir, DEFAULT_FORM_LOSS } from '../simulation/factory';
+import { ratedSteamFlowFor } from '../simulation/turbine-expansion';
 import { pipeSegmentCount } from './pipe-rules';
 import { connectionLengthRefusal } from './connection-length';
 import { sliceRoute } from '../render/grid-geometry';
@@ -940,9 +941,9 @@ export class ConstructionManager {
         const P_out = (props.exhaustPressure || 0.05) * 1e5;  // Pa
         const eta_t = (props.turbineEfficiency || 85) / 100;
         const eta_g = (props.generatorEfficiency || 98) / 100;
-        const pressureRatio = P_in / P_out;
-        const deltaH = 200000 * Math.log(pressureRatio);  // J/kg
-        const ratedSteamFlow = (ratedPowerMW * 1e6) / (eta_t * eta_g * deltaH);  // kg/s
+        const ratedSteamFlow = ratedSteamFlowFor(
+          (ratedPowerMW * 1e6) / eta_g, P_in, P_out, eta_t,
+          turbineExtractionSlots().map(slot => (props[extractionSlotField(slot)] ?? 0) * 1e5));  // kg/s
 
         const orientation = props.orientation || 'left-right';
 
@@ -1152,9 +1153,7 @@ export class ConstructionManager {
         const H = props.ratedHead || 500;
         const shaftPower = rho * g * Q * H / eta_p;
 
-        const pressureRatio = P_in / P_out;
-        const deltaH = 200000 * Math.log(pressureRatio);  // J/kg
-        const ratedSteamFlow = shaftPower / (eta_t * deltaH);  // kg/s
+        const ratedSteamFlow = ratedSteamFlowFor(shaftPower, P_in, P_out, eta_t);  // kg/s
 
         const orientation = props.orientation || 'left-right';
 
@@ -4107,6 +4106,17 @@ export class ConstructionManager {
       console.error(`[Construction] Cannot update: component ${componentId} not found`);
       return false;
     }
+    if (component.type === 'vessel' && component.coreDiameter !== undefined && properties.diameter !== undefined) {
+      // A core standing in a tank. The dialog's height and diameter are the
+      // core's, not the tank's, so this is the core being laid out again.
+      const relaid = this.addCoreToContainer(componentId, properties);
+      if (relaid.success) {
+        if (properties.name !== undefined) component.label = properties.name;
+        if (properties.nqa1 !== undefined) component.nqa1 = properties.nqa1;
+      }
+      return relaid.success;
+    }
+    const ratingBefore = turbineRatingInputs(component);
     const vesselBefore = component.type === 'reactorVessel'
       ? this.reactorConditions(component as ReactorVesselComponent) : undefined;
 
@@ -4981,6 +4991,16 @@ export class ConstructionManager {
 
     if (vesselBefore) this.updateCoreBarrel(component as ReactorVesselComponent, vesselBefore);
 
+    // A turbine edited to a new duty is rated for it. Only when the duty
+    // itself moved: a design may state its own rated flow, and renaming the
+    // machine must not replace it.
+    const rating = turbineRatingInputs(component);
+    const same = (a: number, b: number) => Math.abs(a - b) <= 1e-9 * Math.max(Math.abs(a), Math.abs(b));
+    if (rating && !(ratingBefore && rating.flat().length === ratingBefore.flat().length &&
+        rating.flat().every((v, i) => same(v as number, ratingBefore.flat()[i] as number)))) {
+      component.ratedSteamFlow = ratedSteamFlowFor(...rating);
+    }
+
     console.log(`[Construction] Updated component ${componentId}`);
     return true;
   }
@@ -5091,6 +5111,22 @@ export class ConstructionManager {
     const pitchArea = pitch_m * pitch_m;
     const actualFuelRodCount = isPebbleBed ? 0 : Math.floor(coreArea / pitchArea * 0.9);
 
+    // A core in a tank stands on its own bottom elevation; one that would
+    // stick out of the top is refused, like one that is too wide. (A reactor
+    // vessel's core is fitted to its barrel below.)
+    const activeFuelHeight = coreProperties.height || 3.66;
+    if (container.type !== 'reactorVessel') {
+      const bottom = coreProperties.coreBottomElevation ?? 0.5;
+      if (bottom + activeFuelHeight > container.height) {
+        const error = `A ${activeFuelHeight} m core standing ${bottom} m off the floor does not fit in ` +
+          `${container.label || containerId}, which is ${container.height} m tall`;
+        console.error(`[Construction] ${error}`);
+        return { success: false, error };
+      }
+      container.activeFuelHeight = activeFuelHeight;
+      container.coreBottomElevation = bottom;
+    }
+
     // Add fuel rod properties to the container
     // fuelRodCount is for VISUAL rendering (8-12 rods look good)
     // actualFuelRodCount is the real count for simulation
@@ -5135,6 +5171,10 @@ export class ConstructionManager {
       container.trisoDefectFraction = coreProperties.trisoDefectFraction ?? DEFAULT_TRISO_DEFECT_FRACTION;
       container.kernelMaterial = coreProperties.kernelMaterial ?? DEFAULT_TRISO_KERNEL;
       container.reflectorThickness = coreProperties.reflectorThickness ?? 0.8; // m
+    } else {
+      // (a pebble core edited into a rod one)
+      delete container.fuelForm;
+      delete container.reflectorThickness;
     }
 
     // If the container is a tank, convert it to a vessel type for proper rendering
@@ -5217,6 +5257,9 @@ export class ConstructionManager {
             (coreBarrel as any).trisoDefectFraction = container.trisoDefectFraction;
             (coreBarrel as any).kernelMaterial = container.kernelMaterial;
             (coreBarrel as any).reflectorThickness = container.reflectorThickness;
+          } else {
+            delete (coreBarrel as any).fuelForm;
+            delete (coreBarrel as any).reflectorThickness;
           }
           // Clear from vessel (they belong on core barrel now)
           delete (container as any).fuelRodCount;
@@ -5262,6 +5305,17 @@ export class ConstructionManager {
     console.log(`[Construction] Added core to ${containerId}: ${fuelDesc}`);
     return { success: true };
   }
+}
+
+/** What a turbine-generator's rated steam flow is worked out from: shaft power
+ *  (W), design inlet and exhaust pressure (Pa), efficiency, bleed pressures. */
+function turbineRatingInputs(component: Record<string, any>): Parameters<typeof ratedSteamFlowFor> | undefined {
+  if (component.type !== 'turbine-generator' || !(component.designInletPressure > 0)) return undefined;
+  return [
+    component.ratedPower / (component.generatorEfficiency ?? 0.98), component.designInletPressure,
+    component.outletFluid?.pressure ?? 5000, component.efficiency,
+    (component.extractionPorts ?? []).map((e: { pressure: number }) => e.pressure),
+  ];
 }
 
 /** The fields of a building that decide its footprint. */

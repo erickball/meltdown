@@ -13,6 +13,10 @@ import { loadSpecFor, pumpMotorRatedW } from '../src/simulation/electrical-rules
 import { connectionFrictionPassages } from '../src/simulation/operators/connection-hydraulics';
 import { ROUGHNESS_COMMERCIAL_STEEL } from '../src/simulation/pipe-friction';
 import { solidSpecificHeat, solidThermalConductivity } from '../src/simulation/solid-properties';
+import { readComponentOption } from '../src/construction/component-properties';
+import { isentropicEnthalpy, stateAtPh } from '../src/simulation/turbine-expansion';
+import { baumannFactor } from '../src/simulation/turbine-efficiency';
+import { saturatedVaporDensity, saturatedVaporEnergy, saturationTemperature } from '../src/simulation/water-properties';
 import type { PlantState } from '../src/types';
 
 function plant() {
@@ -116,6 +120,96 @@ test("a vessel edit reaches the core region, and only what was edited", () => {
   const nodes = p.build().flowNodes, vessel = nodes.get(rv)!, node = nodes.get(`${rv}-core`)!;
   assertBetween(node.fluid.pressure / vessel.fluid.pressure, 0.999, 1.001, 'core over vessel pressure');
   assertBetween(liquidShare(node, 739.7, 36.5), 0.595, 0.605, 'liquid share of the core region at 70 bar');
+});
+
+/** The core dialog's defaults with the fields given. */
+function coreFields(fields: Record<string, unknown> = {}): Record<string, unknown> {
+  const core: Record<string, unknown> = {};
+  for (const o of componentDefinitions['core'].options) if (o.type !== 'calculated') core[o.name] = o.default;
+  return { ...core, ...fields };
+}
+
+test('a core narrower than its barrel is simulated at its own diameter', () => {
+  const p = plant();
+  const rv = p.add('reactor-vessel');
+  const done = p.manager.addCoreToContainer(rv, coreFields({ diameter: 2.4 }));
+  assert(done.success, `core refused: ${done.error}`);
+  const barrel = p.part(p.part(rv).coreBarrelId);
+  const rods = barrel.actualFuelRodCount as number, rodArea = Math.PI * 0.0095 ** 2 / 4;
+  const state = p.build();
+  const passage = state.convectionConnections.find(c => c.thermalNodeId === `${barrel.id}-clad`)!.flowPassageArea!;
+  const free = Math.PI * 1.2 ** 2 - rods * rodArea;
+  assertBetween(passage, free * 0.9999, free * 1.0001, 'flow area among the rods (m2)');
+  const lattice = state.neutronics.latticeParams;
+  assert(lattice?.coreDiameter === 2.4, `the lattice has a ${lattice?.coreDiameter} m core`);
+});
+
+test('a core in a tank has the height entered, and editing it leaves the tank alone', () => {
+  const p = plant();
+  const tank = p.add('tank', { height: 12, diameter: 4, volume: Math.PI * 4 * 12 });
+  const put = p.manager.addCoreToContainer(tank, coreFields({ diameter: 3, height: 3.5, coreBottomElevation: 1, enrichmentPct: 4 }));
+  assert(put.success, `core refused: ${put.error}`);
+  const rods = () => p.build().convectionConnections.find(c => c.thermalNodeId === `${tank}-clad`)!;
+  assert(rods().tubeHeight === 3.5 && rods().tubeBottomElevation === 1, `rods ${rods().tubeHeight} m tall from ${rods().tubeBottomElevation} m`);
+
+  const c = p.part(tank), bore = c.innerDiameter, before = c.actualFuelRodCount;
+  assert(readComponentOption('height', c, 0) === 3.5 && readComponentOption('diameter', c, 0) === 3, 'the dialog must show the core');
+  assert(p.manager.updateComponent(tank, coreFields({ diameter: 2, height: 3, coreBottomElevation: 1 })), 'edit refused');
+  assert(c.innerDiameter === bore && c.height === 12, `the tank became ${c.innerDiameter} x ${c.height} m`);
+  assertBetween(c.actualFuelRodCount / before, 4 / 9 - 1e-3, 4 / 9 + 1e-3, 'rods after over before');
+  assert(rods().tubeHeight === 3, 'the shorter rods must be simulated');
+  assert(!p.manager.addCoreToContainer(tank, coreFields({ diameter: 3, height: 11.6 })).success, 'a core taller than the tank must be refused');
+});
+
+test('a pebble bed narrower than its barrel keeps its reflector around itself', () => {
+  const p = plant();
+  const rv = p.add('reactor-vessel', { innerDiameter: 6.5, barrelDiameter: 5, barrelThickness: 0.05, height: 14 });
+  const count = Math.round(0.6 * Math.PI * 1.5 ** 2 * 5 / (Math.PI / 6 * 0.06 ** 3));
+  const done = p.manager.addCoreToContainer(rv, coreFields({ fuelForm: 'pebbles', diameter: 3, height: 5, pebbleCount: count, reflectorThickness: 0.8 }));
+  assert(done.success, `core refused: ${done.error}`);
+  const barrel = p.part(p.part(rv).coreBarrelId);
+  const state = p.build(), node = state.flowNodes.get(barrel.id)!;
+  const solid = Math.PI * 5 * (0.6 * 1.5 ** 2 + 2.3 ** 2 - 1.5 ** 2);
+  assertBetween(node.volume, barrel.volume - solid - 0.01, barrel.volume - solid + 0.01, 'coolant in the barrel (m3)');
+  const wall = state.thermalNodes.get(`${barrel.id}-wall`)!;
+  const area = Math.PI * barrel.innerDiameter * barrel.height;
+  assertBetween(wall.surfaceArea, area * 0.99, area * 1.01, 'the barrel is the size entered (m2)');
+});
+
+test('a turbine makes its rated power on its rated steam', () => {
+  for (const [ratedPower, inlet, bleed] of [[1000, 60, 0], [300, 150, 10]]) {
+    const p = plant();
+    const fields = { ratedPower, inletPressure: inlet, exhaustPressure: 0.05, extraction1Pressure: bleed };
+    const id = p.add('turbine-generator', fields);
+    const t = p.part(id);
+    // Independently: down the casing in even steps, at the mean of the ends
+    let P = inlet * 1e5;
+    const T = saturationTemperature(P);
+    let steam = stateAtPh(P, saturatedVaporEnergy(T) + P / saturatedVaporDensity(T)), work = 0;
+    for (const end of [...(bleed ? [bleed * 1e5] : []), 5000]) {
+      const drop = steam.h - isentropicEnthalpy(P, steam.h, end);
+      const wet = (s: typeof steam) => s.phase === 'two-phase' ? 1 - s.quality : 0;
+      let out = steam;
+      for (let i = 0, eta = 0.85; i < 30; i++) {
+        out = stateAtPh(end, steam.h - eta * drop);
+        eta = 0.85 * baumannFactor((wet(steam) + wet(out)) / 2);
+      }
+      work += steam.h - out.h; steam = out; P = end;
+    }
+    const MW = t.ratedSteamFlow * work * 0.98 / 1e6;
+    assertBetween(MW, ratedPower * 0.995, ratedPower * 1.005, `electrical MW from ${t.ratedSteamFlow.toFixed(0)} kg/s`);
+  }
+});
+
+test("a turbine's rated flow follows an edit to its duty and nothing else", () => {
+  const p = plant();
+  const id = p.add('turbine-generator', { ratedPower: 500 }), t = p.part(id);
+  t.ratedSteamFlow = 777;   // a design that states its own
+  p.manager.updateComponent(id, { name: 'Renamed', ratedPower: 500, turbineEfficiency: 85, exhaustPressure: 0.05 });
+  assert(t.ratedSteamFlow === 777, `renaming it re-rated it to ${t.ratedSteamFlow}`);
+  p.manager.updateComponent(id, { ratedPower: 1000 });
+  const fresh = p.part(p.add('turbine-generator', { ratedPower: 1000 }, 60)).ratedSteamFlow;
+  assertBetween(t.ratedSteamFlow / fresh, 1 - 1e-9, 1 + 1e-9, 'edited over newly placed');
 });
 
 report('Design inputs');

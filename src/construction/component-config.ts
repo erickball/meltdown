@@ -6,6 +6,7 @@ import { estimateComponentCost, formatCost } from './cost-estimation';
 import { ALL_GAS_SPECIES, GAS_PROPERTIES, type GasSpecies } from '../simulation/gas-properties';
 import { deriveControlRodWorth, type LatticeParams } from '../simulation/lattice';
 import { corePebbleGeometry } from '../simulation/factory';
+import { ratedSteamFlowFor } from '../simulation/turbine-expansion';
 import {
   ComponentPreset,
   getPresetsForType,
@@ -840,8 +841,8 @@ export const componentDefinitions: Record<string, {
       })),
       // Calculated fields
       { name: 'ratedSteamFlow', type: 'calculated', label: 'Rated Steam Flow', default: 0, unit: 'kg/s',
+        help: 'What makes the rated power from dry saturated steam at the design inlet pressure, with nothing bled off for feedwater heating. Bleeds take power off the machine; superheated steam adds to it.',
         calculate: (p) => {
-          // P = m_dot * eta_turbine * eta_gen * delta_h
           // Sized at the DESIGN inlet pressure when one is set - inletPressure
           // holds the live/current condition after a simulation has run
           const P_in = ((p.designInletPressure > 0 ? p.designInletPressure : p.inletPressure) || 60) * 1e5;  // Pa
@@ -850,12 +851,9 @@ export const componentDefinitions: Record<string, {
           const eta_g = (p.generatorEfficiency || 98) / 100;
           const power = (p.ratedPower || 1000) * 1e6;  // W
 
-          // Approximate enthalpy drop: ~900 kJ/kg for typical 60 bar -> 0.05 bar
-          const pressureRatio = P_in / P_out;
-          const deltaH = 200000 * Math.log(pressureRatio);  // J/kg
-
-          const steamFlow = power / (eta_t * eta_g * deltaH);
-          return steamFlow.toFixed(0);
+          if (!(P_out < P_in)) return '-';
+          return ratedSteamFlowFor(power / eta_g, P_in, P_out, eta_t,
+            turbineExtractionSlots().map(slot => (p[extractionSlotField(slot)] || 0) * 1e5)).toFixed(0);
         }
       },
       { name: 'length', type: 'calculated', label: 'Turbine Length', default: 0, unit: 'm',
@@ -926,11 +924,8 @@ export const componentDefinitions: Record<string, {
           const P_in = (p.inletPressure || 60) * 1e5;
           const P_out = (p.exhaustPressure || 1) * 1e5;
           const eta_t = (p.turbineEfficiency || 70) / 100;
-          const pressureRatio = P_in / P_out;
-          const deltaH = 200000 * Math.log(pressureRatio);  // J/kg
-
-          const steamFlow = shaftPower / (eta_t * deltaH);
-          return steamFlow.toFixed(1);
+          if (!(P_out < P_in)) return '-';
+          return ratedSteamFlowFor(shaftPower, P_in, P_out, eta_t).toFixed(1);
         }
       },
       { name: 'length', type: 'calculated', label: 'Assembly Length', default: 0, unit: 'm',

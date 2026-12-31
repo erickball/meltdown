@@ -632,6 +632,8 @@ export interface CoreBarrelComponent extends ComponentBase {
   actualFuelRodCount?: number;  // Actual number of fuel rods for simulation
   fuelTemperature?: number;     // Current fuel temperature in Kelvin
   activeFuelHeight?: number;    // Height of active fuel region (m)
+  /** Diameter of the active core (m). Absent = as wide as innerDiameter. */
+  coreDiameter?: number;
   coreBottomElevation?: number; // Elevation of core bottom above barrel bottom (m)
   // Control rod properties
   controlRodCount?: number;     // Number of control rod banks to display
