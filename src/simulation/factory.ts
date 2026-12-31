@@ -1,5 +1,6 @@
 import { startLayers } from './operators/vessel-layers';
 import { initScenarioState } from './scenario';
+import { createReleaseLog, NOBLE_MOL_PER_W, VOLATILE_MOL_PER_W } from './release-log';
 import { buildElectricalState, solveElectrical } from './electrical';
 import { MOTOR_PUMP_EFFICIENCY } from './electrical-rules';
 import { buildingRooms, roomAt, type BuildingRoom } from './building-rooms';
@@ -1219,10 +1220,10 @@ export function createSimulationFromPlant(plantStateIn: PlantState): SimulationS
         if (!fpFuelNode) continue;
         const share = cell.volumeFraction;
         fpFuelNode.fissionProducts = {
-          nobleGas: 700e-9 * ratedPower * share,
-          volatile: 250e-9 * ratedPower * share,
-          initialNobleGas: 700e-9 * ratedPower * share,
-          initialVolatile: 250e-9 * ratedPower * share,
+          nobleGas: NOBLE_MOL_PER_W * ratedPower * share,
+          volatile: VOLATILE_MOL_PER_W * ratedPower * share,
+          initialNobleGas: NOBLE_MOL_PER_W * ratedPower * share,
+          initialVolatile: VOLATILE_MOL_PER_W * ratedPower * share,
           associatedCoolantNode: cell.gasNodeId,
           // Pebble fuel is TRISO: the inventory sits behind each particle's
           // SiC and only failed particles release (triso.ts).
@@ -1401,18 +1402,19 @@ export function createSimulationFromPlant(plantStateIn: PlantState): SimulationS
           pool.fuelPower ?? 0, (pool.fuelAgeDays ?? DEFAULT_FUEL_AGE_DAYS) * 86400);
         for (let k = 0; k < RACK_SECTIONS; k++) {
           state.thermalNodes.get(rackPelletsId(id, k))!.fissionProducts = {
-            nobleGas: 700e-9 * ratedPower * share,
-            volatile: 250e-9 * ratedPower * share,
-            initialNobleGas: 700e-9 * ratedPower * share,
-            initialVolatile: 250e-9 * ratedPower * share,
+            nobleGas: NOBLE_MOL_PER_W * ratedPower * share,
+            volatile: VOLATILE_MOL_PER_W * ratedPower * share,
+            initialNobleGas: NOBLE_MOL_PER_W * ratedPower * share,
+            initialVolatile: VOLATILE_MOL_PER_W * ratedPower * share,
             associatedCoolantNode: id,
+            coolingAge: (pool.fuelAgeDays ?? DEFAULT_FUEL_AGE_DAYS) * 86400,
           };
         }
         console.log(`[Factory] Pool ${id}: ${(pool.fuelPower! / 1e6).toFixed(1)} MW of decay heat at ` +
           `${((pool.fuelAgeDays ?? DEFAULT_FUEL_AGE_DAYS)).toFixed(0)} days out of the reactor is the ` +
           `tail of a ${(ratedPower / 1e9).toFixed(2)} GWt core - ` +
-          `${(700e-9 * ratedPower).toFixed(0)} mol of noble gas and ` +
-          `${(250e-9 * ratedPower).toFixed(0)} mol of CsI-class volatiles in the racks`);
+          `${(NOBLE_MOL_PER_W * ratedPower).toFixed(0)} mol of noble gas and ` +
+          `${(VOLATILE_MOL_PER_W * ratedPower).toFixed(0)} mol of CsI-class volatiles in the racks`);
       }
       // Melt and relocation. Racks hot enough to melt slump to the pool floor
       // - there is no vessel between them and the concrete - so the melt goes
@@ -2528,6 +2530,7 @@ export function createSimulationFromPlant(plantStateIn: PlantState): SimulationS
   }
 
   state.scenario = initScenarioState(plantState.scenario);
+  if (plantState.consequences?.enabled) state.releaseLog = createReleaseLog(state);
 
   // Electrical network, when the plant uses it: solved once here so the very
   // first step already knows which motors have power. A motor that has none

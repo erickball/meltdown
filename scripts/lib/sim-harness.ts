@@ -151,6 +151,7 @@ export function buildSimFromPlantJson(
     scenario?: unknown;
     terrain?: unknown;
     electrical?: unknown;
+    consequences?: unknown;
     ambient?: unknown;
   },
   solverConfig: ConstructorParameters<typeof RK45Solver>[0] = {}
@@ -161,6 +162,7 @@ export function buildSimFromPlantJson(
     scenario: data.scenario,
     terrain: data.terrain,
     electrical: data.electrical,
+    consequences: data.consequences,
     ambient: data.ambient,
   } as PlantState;
   setSimulationRandomSeed(0);

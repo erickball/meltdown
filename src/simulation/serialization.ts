@@ -55,6 +55,7 @@ export function serializeSimulationState(state: SimulationState): unknown {
       ? Array.from(s.liquidBasePressures.entries())
       : undefined,
     burstStates: s.burstStates ? Array.from(s.burstStates.entries()) : undefined,
+    releaseLog: s.releaseLog ? { ...s.releaseLog, open: Array.from(s.releaseLog.open.entries()) } : undefined,
     collapsedConnections: s.collapsedConnections
       ? Array.from(s.collapsedConnections.entries())
       : undefined,
@@ -193,6 +194,7 @@ export function deserializeSimulationState(
       : undefined,
     liquidBasePressures: d.liquidBasePressures ? new Map(d.liquidBasePressures) : undefined,
     burstStates: d.burstStates ? new Map(d.burstStates) : undefined,
+    releaseLog: d.releaseLog ? { ...d.releaseLog, open: new Map(d.releaseLog.open) } : undefined,
     collapsedConnections: d.collapsedConnections ? new Map(d.collapsedConnections) : undefined,
     pendingEvents: [],
     scenario: d.scenario ? { events: (d.scenario as any).events, fired: (d.scenario as any).fired } : undefined,
@@ -259,6 +261,7 @@ export function serializePlantDesign(plant: PlantState): Record<string, unknown>
     ...(plant.terrain ? { terrain: plant.terrain } : {}),
     ...(plant.electrical ? { electrical: plant.electrical } : {}),
     ...(plant.ambient ? { ambient: plant.ambient } : {}),
+    ...(plant.consequences ? { consequences: plant.consequences } : {}),
   }));
 }
 
@@ -281,6 +284,7 @@ export function deserializePlantDesign(input: Record<string, unknown>): PlantSta
   if (data.terrain) plant.terrain = data.terrain as PlantState['terrain'];
   if (data.electrical) plant.electrical = data.electrical as PlantState['electrical'];
   if (data.ambient) plant.ambient = data.ambient as PlantState['ambient'];
+  if (data.consequences) plant.consequences = data.consequences as PlantState['consequences'];
   return plant;
 }
 

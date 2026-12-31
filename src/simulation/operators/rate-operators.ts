@@ -8,6 +8,7 @@
  * Each operator returns StateRates describing dm/dt, dU/dt, dT/dt, etc.
  */
 
+import { bookRelease } from '../release-log';
 import { pumpDischargeFlow, pumpDischargePaths, pumpDrives } from './pump-curve';
 import {
   SimulationState, FlowNode, ConvectionConnection, FlowConnection, AtmosphereRelease,
@@ -2677,6 +2678,16 @@ export class FlowRateOperator implements RateOperator {
       rel.steamMass += steamFlow;
       rel.liquidMass += waterFlow - steamFlow;
       rel.totalEnergy += energyFlow + gasEnergyFlow;
+      if (state.releaseLog) {
+        // Steam and gas leave together, at the temperature of the space they left
+        const gasShare = gasFlow > 0 && gasMassInSpace > 0 && upNcg ? gasFlow / gasMassInSpace : 0;
+        const T = gasShare > 0 ? TGas : upstreamNode.fluid.temperature;
+        const moles = (gasShare > 0 ? gasShare * totalMoles(upNcg!) : 0) + steamFlow / M_H2O;
+        bookRelease(rates.releaseBooks ??= new Map(), conn.id, [
+          gasShare * (upNcg?.Xe ?? 0), gasShare * (upNcg?.CsI ?? 0),
+          gasShare > 0 ? gasFlow : 0, steamFlow, waterFlow - steamFlow, moles * T,
+        ]);
+      }
     }
     return { flowPhase, energyFlow, h_up };
   }

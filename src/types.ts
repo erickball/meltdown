@@ -1343,6 +1343,9 @@ export interface PlantState {
   terrain?: TerrainSpec;
   // Optional electrical power model. Off/absent = everything is powered.
   electrical?: ElectricalSettings;
+  // Optional offsite consequence model (src/consequences/). Off/absent = the
+  // run keeps no release log and the model is not there.
+  consequences?: { enabled: boolean };
   // Optional outside air. Absent = the default 20 C, 50% RH (see ambientAir).
   ambient?: AmbientSettings;
   simTime: number;

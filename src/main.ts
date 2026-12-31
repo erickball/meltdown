@@ -2352,6 +2352,17 @@ function init() {
     }
     if (selectedComponentId) updateComponentDetail(selectedComponentId, plantState, gameLoop.getState());
   });
+  // Whether this plant's runs keep a release log for the offsite model
+  document.getElementById('consequences-toggle')?.addEventListener('change', e => {
+    const on = (e.target as HTMLInputElement).checked;
+    liveEdit(on ? 'Turning on the offsite release log' : 'Turning off the offsite release log', () => {
+      if (on) plantState.consequences = { enabled: true };
+      else delete plantState.consequences;
+    });
+    syncConsequencesUI();
+  });
+  syncConsequencesUI();
+
   // The plant-level outside air (PlantState.ambient). Both fields blank means
   // the model's default air, and the plant stops carrying an `ambient` at all.
   const onAmbientChange = (): void => {
@@ -2818,6 +2829,8 @@ function init() {
     plantState.electrical = data.electrical ?? undefined;
     // And the outside air: a plant that says nothing gets the default
     plantState.ambient = data.ambient ?? undefined;
+    plantState.consequences = data.consequences ?? undefined;
+    syncConsequencesUI();
 
     // Migration: convert legacy reactor vessels (sibling architecture) to new architecture (parent-child)
     migrateReactorVessels(plantState);
@@ -2876,6 +2889,8 @@ function init() {
     plantState.terrain = design.terrain;
     plantState.electrical = design.electrical;
     plantState.ambient = design.ambient;
+    plantState.consequences = design.consequences;
+    syncConsequencesUI();
     migrateReactorVessels(plantState);
     migratePipeEndpoints(plantState);
     constructionManager.normalizeLoadedPlant();
@@ -4005,6 +4020,11 @@ function init() {
     const autowire = document.getElementById('electrical-autowire-btn');
     if (autowire) autowire.style.display = on ? '' : 'none';
     applyPaletteFilter();
+  }
+
+  function syncConsequencesUI(): void {
+    const toggle = document.getElementById('consequences-toggle') as HTMLInputElement | null;
+    if (toggle) toggle.checked = !!plantState.consequences?.enabled;
   }
 
   /** Show the plant's outside air (or the default) in the construction panel. */

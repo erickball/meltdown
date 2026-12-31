@@ -264,6 +264,7 @@ export interface ThermalNode {
     initialNobleGas?: number;       // mol at startup (for release-fraction display)
     initialVolatile?: number;       // mol at startup
     associatedCoolantNode: string;  // FlowNode ID receiving releases
+    coolingAge?: number;            // s out of the reactor at t = 0; unset = this plant's core
     // TRISO coated-particle fuel only (see triso.ts). Present = the
     // inventory sits behind SiC: only failed particles release.
     //   trisoDefectFraction  as-manufactured failed fraction (0-1)
@@ -1496,6 +1497,10 @@ export interface SimulationState {
   // Cumulative NCG moles vented through boundary nodes (atmosphere) - the
   // radiological source term is the Xe/CsI entries (integrated by RK45)
   environmentalRelease?: GasComposition;
+
+  /** The same release cut up by opening and time, for the offsite consequence
+   *  model. Only there when the plant asks for it (PlantState.consequences). */
+  releaseLog?: import('./release-log').ReleaseLog;
 
   // Pending events for GameLoop to emit (set by constraint operators like BurstCheckOperator)
   pendingEvents?: Array<{ type: string; message: string; data?: Record<string, unknown> }>;

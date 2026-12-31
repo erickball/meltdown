@@ -54,6 +54,7 @@ import { assignFlowConnectionIds } from './connection-ids';
 import { createSimulationFromPlant } from './factory';
 import { meanTemperature, rackSections } from './rack-sections';
 import { dropPoolCover } from './pool-structure';
+import { createReleaseLog } from './release-log';
 import { carryElectricalState, writeElectricalToPlant } from './electrical';
 
 // ============================================================================
@@ -735,6 +736,11 @@ export function transplantSimulationState(
   fresh.time = saved.time;
   if (saved.atmosphereRelease) fresh.atmosphereRelease = saved.atmosphereRelease;
   if (saved.environmentalRelease) fresh.environmentalRelease = saved.environmentalRelease;
+  // The log goes on if it was running and still is; turned on just now, it
+  // starts from here, with the core as it stands
+  if (fresh.releaseLog) {
+    fresh.releaseLog = saved.releaseLog ? saved.releaseLog : createReleaseLog(fresh, fresh.releaseLog.binLength);
+  }
   if (saved.surfaceWater && fresh.surfaceWater) fresh.surfaceWater = saved.surfaceWater;
   carryScenarioProgress(fresh, saved);
   if (saved.liquidBasePressures) {

@@ -199,6 +199,13 @@
           <button id="electrical-autowire-btn" class="mode-btn" style="display: none; margin-top: 4px; font-size: 11px;"
                   title="Connect every part that needs power and has no supply to the nearest supply of the right voltage (network pieces first, then loads). Parts with no compatible supply anywhere are left unwired - check their panels.">Auto-wire unpowered parts</button>
         </div>
+        <div id="consequences-controls" style="margin: 0 0 8px; font-size: 11px;">
+          <label style="display: flex; align-items: center; gap: 6px; cursor: pointer;"
+                 title="Keep a log of every release from THIS plant (saved with it): what left, when, from which opening, how high and how hot. The offsite consequence model works from it. It only watches, so the plant behaves exactly the same either way. Turned on part-way through a run, it starts from that moment.">
+            <input type="checkbox" id="consequences-toggle" style="cursor: pointer;" />
+            &#9762; Offsite release log
+          </label>
+        </div>
         <div id="ambient-controls" style="margin: 0 0 8px; font-size: 11px; display: flex; align-items: center; gap: 6px; flex-wrap: wrap;"
              title="The outside air around THIS plant (saved with it): the far side of every wall that is not inside a building, what vents and ruptures discharge into, and what a pump delivered dry is full of. Always 1 atm. Tanks and pipes are NOT filled at this temperature - set their own temperatures to match if they should start in equilibrium with the air.">
           <span>Outside air</span>

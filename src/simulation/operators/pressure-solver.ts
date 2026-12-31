@@ -57,6 +57,7 @@
  *   monotonically at the timestep scale instead of oscillating at the acoustic one.
  */
 
+import { bookRelease } from '../release-log';
 import { pumpDischargePaths } from './pump-curve';
 import {
   SimulationState,
@@ -93,6 +94,7 @@ import {
   R_GAS,
   GAS_PROPERTIES,
   ALL_GAS_SPECIES,
+  M_H2O_KG_PER_MOL,
   emptyGasComposition,
 } from '../gas-properties';
 import { answerOf, arrivesAbove, levelLegs, raises } from './vessel-layers';
@@ -998,7 +1000,7 @@ export class PressureSolver {
     for (let i = 0; i < n; i++) A[i * n + i] = M1[i];
     interface BoundaryIn { i: number; W: number; donor: FlowNode }
     const boundaryIn: BoundaryIn[] = [];
-    const boundaryOutRelease: Array<{ donorIdx: number; W: number }> = [];
+    const boundaryOutRelease: Array<{ donorIdx: number; W: number; path: string }> = [];
     for (const conn of eligible) {
       const W = conn.massFlowRate;
       const donorIsFrom = W >= 0;
@@ -1012,7 +1014,7 @@ export class PressureSolver {
       if (iDonor >= 0) {
         A[iDonor * n + iDonor] += absW * dt;           // donor loses at its own x'
         if (iRcvr >= 0) A[iRcvr * n + iDonor] -= absW * dt; // receiver gains at donor x'
-        else boundaryOutRelease.push({ donorIdx: iDonor, W: absW });
+        else boundaryOutRelease.push({ donorIdx: iDonor, W: absW, path: conn.id });
       } else if (iRcvr >= 0) {
         boundaryIn.push({ i: iRcvr, W: absW, donor: donorNode });
       }
@@ -1104,12 +1106,17 @@ export class PressureSolver {
     for (const out of boundaryOutRelease) {
       if (!state.environmentalRelease) state.environmentalRelease = emptyGasComposition();
       let gasShare = 0; // kg of gas per kg of the flow, summed over species
+      let gasMoles = 0, xe = 0, csi = 0; // mol out over the step, for the release log
       for (let s = 0; s < speciesList.length; s++) {
         const xs = solutions[s][out.donorIdx]; // concentration, kg species / kg total
         if (xs <= 0) continue;
         gasShare += xs;
         const mw = GAS_PROPERTIES[speciesList[s]].molecularWeight;
-        state.environmentalRelease[speciesList[s]] += (out.W * dt * xs) / mw;
+        const moles = (out.W * dt * xs) / mw;
+        state.environmentalRelease[speciesList[s]] += moles;
+        gasMoles += moles;
+        if (speciesList[s] === 'Xe') xe = moles;
+        if (speciesList[s] === 'CsI') csi = moles;
       }
 
       // ...and the water and enthalpy that went with it, same convention as
@@ -1131,6 +1138,12 @@ export class PressureSolver {
       state.atmosphereRelease.steamMass += steamOut;
       state.atmosphereRelease.liquidMass += waterOut - steamOut;
       state.atmosphereRelease.totalEnergy += totalOut * solutions[speciesList.length][out.donorIdx];
+      if (state.releaseLog) {
+        bookRelease(state.releaseLog.open, out.path, [
+          xe, csi, totalOut * gasShare, steamOut, waterOut - steamOut,
+          (gasMoles + steamOut / M_H2O_KG_PER_MOL) * nodes[out.donorIdx].fluid.temperature,
+        ]);
+      }
     }
 
     return advRates;

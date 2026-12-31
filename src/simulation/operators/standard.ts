@@ -23,6 +23,7 @@ import {
   HeatGenerationRateOperator, NeutronicsRateOperator, PumpSpeedRateOperator,
   TurbineCondenserRateOperator,
 } from './rate-operators';
+import { ReleaseLogOperator } from '../release-log';
 import { SurfaceWaterConstraintOperator, SurfaceWaterRateOperator } from './surface-water';
 
 export function addStandardOperators(solver: RK45Solver): void {
@@ -69,5 +70,6 @@ export function addStandardOperators(solver: RK45Solver): void {
   solver.addConstraintOperator(new ElectricalOperator());
   solver.addConstraintOperator(new ControlSystemOperator()); // Auto-tuned process controllers (finalOnly)
   solver.addConstraintOperator(new SurfaceWaterConstraintOperator());
+  solver.addConstraintOperator(new ReleaseLogOperator()); // what left, when and from where (only when asked for)
   solver.addConstraintOperator(new OtsgLedgerCheckOperator()); // OTSG economizer ledger vs the wall (finalOnly)
 }

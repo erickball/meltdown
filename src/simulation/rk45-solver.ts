@@ -29,6 +29,7 @@ import { nodeWaterSpecificEnergy, updateLineColumns } from './operators/connecti
 import { exchangeLegs } from './operators/exchange-flow';
 import { updatePhaseTraffic } from './operators/phase-traffic';
 import { addStuff, type Stuff } from './two-region';
+import { addReleaseBooks, type ReleaseBooks } from './release-log';
 import { shareWithUpper } from './operators/vessel-layers';
 
 /** An error a constraint finds in a step. `allowance` is how many times
@@ -122,6 +123,8 @@ export interface StateRates {
   // boundary nodes (accumulates into state.atmosphereRelease - the other
   // side of the mass/energy conservation book)
   atmosphereRelease?: AtmosphereRelease;
+  // The same per opening, 1/s of what release-log.ts books; only with the log on
+  releaseBooks?: ReleaseBooks;
   // m³/s of water arriving on (or soaking into) the ground, per terrain basin
   surfaceWater?: Map<number, number>;
 }
@@ -442,6 +445,12 @@ export function addRates(a: StateRates, b: StateRates): StateRates {
     };
   }
 
+  if (a.releaseBooks || b.releaseBooks) {
+    result.releaseBooks = new Map();
+    if (a.releaseBooks) addReleaseBooks(result.releaseBooks, a.releaseBooks);
+    if (b.releaseBooks) addReleaseBooks(result.releaseBooks, b.releaseBooks);
+  }
+
   return result;
 }
 
@@ -567,6 +576,11 @@ export function accumulateRates(target: StateRates, source: StateRates, factor =
     target.atmosphereRelease.steamMass += source.atmosphereRelease.steamMass * factor;
     target.atmosphereRelease.liquidMass += source.atmosphereRelease.liquidMass * factor;
   }
+
+  if (source.releaseBooks) {
+    if (!target.releaseBooks) target.releaseBooks = new Map();
+    addReleaseBooks(target.releaseBooks, source.releaseBooks, factor);
+  }
 }
 
 export function scaleRates(rates: StateRates, factor: number): StateRates {
@@ -680,6 +694,11 @@ export function scaleRates(rates: StateRates, factor: number): StateRates {
       steamMass: rates.atmosphereRelease.steamMass * factor,
       liquidMass: rates.atmosphereRelease.liquidMass * factor,
     };
+  }
+
+  if (rates.releaseBooks) {
+    result.releaseBooks = new Map();
+    addReleaseBooks(result.releaseBooks, rates.releaseBooks, factor);
   }
 
   return result;
@@ -903,6 +922,7 @@ export function applyRatesToState(state: SimulationState, rates: StateRates, dt:
     newState.atmosphereRelease.steamMass += rates.atmosphereRelease.steamMass * dt;
     newState.atmosphereRelease.liquidMass += rates.atmosphereRelease.liquidMass * dt;
   }
+  if (rates.releaseBooks && newState.releaseLog) addReleaseBooks(newState.releaseLog.open, rates.releaseBooks, dt);
 
   // Apply neutronics rates
   newState.neutronics.power += rates.neutronics.dPower * dt;

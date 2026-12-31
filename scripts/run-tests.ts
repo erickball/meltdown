@@ -163,6 +163,8 @@ const TESTS: TestDef[] = [
   { file: 'scripts/test-flow-slopes.ts', fast: true },
   { file: 'scripts/test-operator-books.ts', fast: true },
   { file: 'scripts/test-save-continues.ts', fast: true },
+  { file: 'scripts/test-release-log.ts', fast: true },
+  { file: 'scripts/test-consequences.ts', fast: true },
 ];
 
 const args = process.argv.slice(2);
