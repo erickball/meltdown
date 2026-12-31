@@ -308,6 +308,13 @@ export function readComponentOption(optionName: string, component: Record<string
     }
   }
 
+  if (component.type === 'vessel' && component.coreDiameter !== undefined) {
+    // A core standing in a tank: its dialog is about the core
+    if (optionName === 'diameter') return component.coreDiameter;
+    if (optionName === 'height') return component.activeFuelHeight ?? component.coreHeight ?? component.height;
+    if (optionName === 'enrichmentPct' && component.enrichment !== undefined) return component.enrichment * 100;
+  }
+
   if (component.type === 'valve') {
     // PORV initial state is a select (auto/open/closed) stored as controlMode,
     // NOT the numeric opening used by ordinary valves

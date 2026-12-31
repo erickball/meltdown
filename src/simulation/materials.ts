@@ -334,6 +334,16 @@ export const MATERIALS: Record<StructuralMaterial, MaterialCreepData> = {
 export const DEFAULT_MATERIAL: StructuralMaterial = 'low-alloy-steel';
 
 /**
+ * Whose heat capacity, conductivity and density a structural alloy has.
+ * Alloy 800H goes with the austenitic steels: both have a conductivity that
+ * rises with temperature and no magnetic transition, and they differ from
+ * each other by far less than either does from carbon steel.
+ */
+export function thermalMaterialOf(material: string | undefined): 'carbon-steel' | 'stainless-steel' {
+  return resolveMaterial(material) === 'low-alloy-steel' ? 'carbon-steel' : 'stainless-steel';
+}
+
+/**
  * Interpolate a (degrees C, factor) hot-strength table at wall temperature
  * `tempK`, returning the fraction of room-temperature ultimate strength the
  * wall still has.

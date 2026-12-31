@@ -46,6 +46,7 @@ import {
 import { buildGhost } from '../game/build-queue';
 import { terrainHeightAt } from '../simulation/terrain';
 import { ambientAir, DEFAULT_FORM_LOSS } from '../simulation/factory';
+import { ratedSteamFlowFor } from '../simulation/turbine-expansion';
 import { pipeSegmentCount } from './pipe-rules';
 import { connectionLengthRefusal } from './connection-length';
 import { sliceRoute } from '../render/grid-geometry';
@@ -77,6 +78,7 @@ import { DEFAULT_TRISO_DEFECT_FRACTION, DEFAULT_TRISO_KERNEL } from '../simulati
 import { designWallThickness, hxTubeWall, crossVesselWalls, crossVesselInsulation, buildingSpecOf, buildingRatingForWall } from '../simulation/wall-sizing';
 import { buildingRooms, parseElevationList, floorThicknessFor } from '../simulation/building-rooms';
 import { DEFAULT_MATERIAL } from '../simulation/materials';
+import { ROUGHNESS_COMMERCIAL_STEEL } from '../simulation/pipe-friction';
 import { reactorBarrelExtent, reactorVolumes, barrelHeightFromGaps } from '../reactor-geometry';
 
 /**
@@ -530,7 +532,7 @@ export class ConstructionManager {
           label: props.name || 'Pressurizer',
           position: { x: worldX, y: worldY },
           rotation: 0,
-          elevation: props.elevation || 5, // Pressurizers are typically elevated
+          elevation: props.elevation ?? 5, // Pressurizers are typically elevated
           width,
           height: props.height,
           fillLevel: props.initialLevel / 100,
@@ -652,7 +654,7 @@ export class ConstructionManager {
 
         this.plantState.components.set(id, pipe);
         (pipe as any).nqa1 = props.nqa1 ?? false;
-        (pipe as any).roughness = props.roughness ?? 0.0001; // m
+        (pipe as any).roughness = props.roughness ?? ROUGHNESS_COMMERCIAL_STEEL; // m
         if (props.pebbleChute === true) pipe.pebbleChute = true;
         if (props.initialNcg) {
           (pipe as any).initialNcg = props.initialNcg;
@@ -939,9 +941,9 @@ export class ConstructionManager {
         const P_out = (props.exhaustPressure || 0.05) * 1e5;  // Pa
         const eta_t = (props.turbineEfficiency || 85) / 100;
         const eta_g = (props.generatorEfficiency || 98) / 100;
-        const pressureRatio = P_in / P_out;
-        const deltaH = 200000 * Math.log(pressureRatio);  // J/kg
-        const ratedSteamFlow = (ratedPowerMW * 1e6) / (eta_t * eta_g * deltaH);  // kg/s
+        const ratedSteamFlow = ratedSteamFlowFor(
+          (ratedPowerMW * 1e6) / eta_g, P_in, P_out, eta_t,
+          turbineExtractionSlots().map(slot => (props[extractionSlotField(slot)] ?? 0) * 1e5));  // kg/s
 
         const orientation = props.orientation || 'left-right';
 
@@ -1010,7 +1012,7 @@ export class ConstructionManager {
           ratedSteamFlow,
           efficiency: eta_t,
           generatorEfficiency: eta_g,
-          governorValve: (props.governorValve || 100) / 100,  // Convert % to 0-1
+          governorValve: (props.governorValve ?? 100) / 100,  // Convert % to 0-1
           // The design point for the swallowing bound is stamped explicitly
           // at placement, from the dialog's inlet pressure. It used to be
           // frozen by the factory from inletFluid - but inletFluid is the
@@ -1151,9 +1153,7 @@ export class ConstructionManager {
         const H = props.ratedHead || 500;
         const shaftPower = rho * g * Q * H / eta_p;
 
-        const pressureRatio = P_in / P_out;
-        const deltaH = 200000 * Math.log(pressureRatio);  // J/kg
-        const ratedSteamFlow = shaftPower / (eta_t * deltaH);  // kg/s
+        const ratedSteamFlow = ratedSteamFlowFor(shaftPower, P_in, P_out, eta_t);  // kg/s
 
         const orientation = props.orientation || 'left-right';
 
@@ -1190,7 +1190,7 @@ export class ConstructionManager {
           // Turbine properties
           ratedSteamFlow,
           turbineEfficiency: eta_t,
-          governorValve: (props.governorValve || 100) / 100,
+          governorValve: (props.governorValve ?? 100) / 100,
           inletFluid: {
             temperature: 280 + 273.15,
             pressure: P_in,
@@ -1453,7 +1453,6 @@ export class ConstructionManager {
           fuelRodCount: visualFuelRodCount,  // Visual count for rendering
           actualFuelRodCount: actualFuelRodCount,  // Real count for simulation
           fuelTemperature: 600 + 273.15,  // Initial fuel temp
-          fuelMeltingPoint: 2800 + 273.15,
           controlRodCount: props.controlRodBanks || 4,  // Number of control rod banks
           // 0 = fully inserted, 1 = fully withdrawn - the same convention as
           // the simulation and renderer (this used to be stored inverted).
@@ -1606,7 +1605,8 @@ export class ConstructionManager {
           bottomGap: barrelBottomGap,
           topGap: barrelTopGap,
           ports: coreBarrelPorts,
-          fluid: { ...defaultFluid },
+          // Two-phase: filled to the level below at build, like the vessel
+          fluid: { ...defaultFluid, quality: isTwoPhase ? 0 : defaultQuality },
           containedBy: id // Core barrel is inside the vessel
         };
         (coreBarrel as any).volume = coreVolume;
@@ -3625,7 +3625,7 @@ export class ConstructionManager {
     const x = a as Record<string, any>, y = b as Record<string, any>;
     return a.diameter === b.diameter && a.thickness === b.thickness &&
       a.pressureRating === b.pressureRating && a.containedBy === b.containedBy &&
-      (x.roughness ?? 0.0001) === (y.roughness ?? 0.0001) && !!x.nqa1 === !!y.nqa1 &&
+      (x.roughness ?? ROUGHNESS_COMMERCIAL_STEEL) === (y.roughness ?? ROUGHNESS_COMMERCIAL_STEEL) && !!x.nqa1 === !!y.nqa1 &&
       (x.material ?? DEFAULT_MATERIAL) === (y.material ?? DEFAULT_MATERIAL);
   }
 
@@ -4106,6 +4106,19 @@ export class ConstructionManager {
       console.error(`[Construction] Cannot update: component ${componentId} not found`);
       return false;
     }
+    if (component.type === 'vessel' && component.coreDiameter !== undefined && properties.diameter !== undefined) {
+      // A core standing in a tank. The dialog's height and diameter are the
+      // core's, not the tank's, so this is the core being laid out again.
+      const relaid = this.addCoreToContainer(componentId, properties);
+      if (relaid.success) {
+        if (properties.name !== undefined) component.label = properties.name;
+        if (properties.nqa1 !== undefined) component.nqa1 = properties.nqa1;
+      }
+      return relaid.success;
+    }
+    const ratingBefore = turbineRatingInputs(component);
+    const vesselBefore = component.type === 'reactorVessel'
+      ? this.reactorConditions(component as ReactorVesselComponent) : undefined;
 
     // NQA-1 property (applies to all components). First, because it picks
     // the design code every wall below is re-sized by.
@@ -4535,15 +4548,9 @@ export class ConstructionManager {
     if (properties.initialLevel !== undefined) {
       component.fillLevel = properties.initialLevel / 100; // % to 0-1
 
-      // For reactor vessels, also update the core barrel
+      // (A reactor vessel's core barrel follows in updateCoreBarrel)
       if (component.type === 'reactorVessel') {
         const rv = component as ReactorVesselComponent;
-        if (rv.coreBarrelId) {
-          const coreBarrel = this.plantState.components.get(rv.coreBarrelId) as CoreBarrelComponent;
-          if (coreBarrel && coreBarrel.fluid) {
-            // Core barrel fill level is managed via fluid state, not fillLevel property
-          }
-        }
         // Legacy support for old save files
         if ((rv as any).insideBarrelId) {
           const insideBarrel = this.plantState.components.get((rv as any).insideBarrelId) as any;
@@ -4982,8 +4989,66 @@ export class ConstructionManager {
       delete component.outerWallThickness;
     }
 
+    if (vesselBefore) this.updateCoreBarrel(component as ReactorVesselComponent, vesselBefore);
+
+    // A turbine edited to a new duty is rated for it. Only when the duty
+    // itself moved: a design may state its own rated flow, and renaming the
+    // machine must not replace it.
+    const rating = turbineRatingInputs(component);
+    const same = (a: number, b: number) => Math.abs(a - b) <= 1e-9 * Math.max(Math.abs(a), Math.abs(b));
+    if (rating && !(ratingBefore && rating.flat().length === ratingBefore.flat().length &&
+        rating.flat().every((v, i) => same(v as number, ratingBefore.flat()[i] as number)))) {
+      component.ratedSteamFlow = ratedSteamFlowFor(...rating);
+    }
+
     console.log(`[Construction] Updated component ${componentId}`);
     return true;
+  }
+
+  /** What a reactor vessel's dialog sets that its core barrel shares. */
+  private reactorConditions(rv: ReactorVesselComponent) {
+    return {
+      barrelBottom: (rv.elevation ?? 0) + reactorBarrelExtent({ ...rv, wallThickness: 0 }).bottom,
+      pressure: rv.fluid?.pressure,
+      temperature: rv.fluid?.temperature,
+      level: rv.fillLevel,
+      ncg: JSON.stringify(rv.initialNcg ?? {}),
+    };
+  }
+
+  /**
+   * Carry a vessel edit to the core region inside it. Only what the edit
+   * CHANGED: the dialog submits every field, and a core may stand at its own
+   * temperature and quality (a boiling core, or a plant paused mid-run), which
+   * an edit to something else must not wipe. "Changed" is by more than the
+   * dialog's own rounding.
+   */
+  private updateCoreBarrel(rv: ReactorVesselComponent, before: ReturnType<ConstructionManager['reactorConditions']>): void {
+    const barrel = rv.coreBarrelId
+      ? this.plantState.components.get(rv.coreBarrelId) as CoreBarrelComponent | undefined : undefined;
+    if (!barrel) return;
+    const now = this.reactorConditions(rv);
+    const changed = (a: number | undefined, b: number | undefined, by: number): b is number =>
+      b !== undefined && (a === undefined || Math.abs(b - a) > by);
+
+    barrel.elevation = (barrel.elevation ?? 0) + now.barrelBottom - before.barrelBottom;
+    barrel.thickness = rv.barrelThickness;
+    barrel.bottomGap = rv.barrelBottomGap;
+    barrel.topGap = rv.barrelTopGap;
+    if (now.ncg !== before.ncg) barrel.initialNcg = rv.initialNcg;
+
+    const fluid = barrel.fluid;
+    if (!fluid) return;
+    if (changed(before.pressure, now.pressure, 1e-4 * (before.pressure ?? 0))) {
+      fluid.pressure = fluid.steamPressure = now.pressure;
+    }
+    if (changed(before.temperature, now.temperature, 0.06)) fluid.temperature = now.temperature;
+    if (changed(before.level, now.level, 1e-3)) {
+      barrel.fillLevel = now.level;
+      fluid.phase = now.level <= 0 ? 'vapor' : now.level >= 1 ? 'liquid' : 'two-phase';
+      // 0 on a two-phase core region: filled to its level at build
+      fluid.quality = now.level <= 0 ? 1 : 0;
+    }
   }
 
   /**
@@ -5046,13 +5111,28 @@ export class ConstructionManager {
     const pitchArea = pitch_m * pitch_m;
     const actualFuelRodCount = isPebbleBed ? 0 : Math.floor(coreArea / pitchArea * 0.9);
 
+    // A core in a tank stands on its own bottom elevation; one that would
+    // stick out of the top is refused, like one that is too wide. (A reactor
+    // vessel's core is fitted to its barrel below.)
+    const activeFuelHeight = coreProperties.height || 3.66;
+    if (container.type !== 'reactorVessel') {
+      const bottom = coreProperties.coreBottomElevation ?? 0.5;
+      if (bottom + activeFuelHeight > container.height) {
+        const error = `A ${activeFuelHeight} m core standing ${bottom} m off the floor does not fit in ` +
+          `${container.label || containerId}, which is ${container.height} m tall`;
+        console.error(`[Construction] ${error}`);
+        return { success: false, error };
+      }
+      container.activeFuelHeight = activeFuelHeight;
+      container.coreBottomElevation = bottom;
+    }
+
     // Add fuel rod properties to the container
     // fuelRodCount is for VISUAL rendering (8-12 rods look good)
     // actualFuelRodCount is the real count for simulation
     container.fuelRodCount = 8; // Visual count for rendering (like demo plant)
     container.actualFuelRodCount = actualFuelRodCount; // Real count for simulation
     container.fuelTemperature = 600 + 273.15; // Initial fuel temp in K
-    container.fuelMeltingPoint = 2800 + 273.15; // UO2 melting point in K
     container.controlRodCount = coreProperties.controlRodBanks || 4;
     // 0 = fully inserted, 1 = fully withdrawn - same convention as the
     // simulation and renderer (this used to be stored inverted). With
@@ -5091,6 +5171,10 @@ export class ConstructionManager {
       container.trisoDefectFraction = coreProperties.trisoDefectFraction ?? DEFAULT_TRISO_DEFECT_FRACTION;
       container.kernelMaterial = coreProperties.kernelMaterial ?? DEFAULT_TRISO_KERNEL;
       container.reflectorThickness = coreProperties.reflectorThickness ?? 0.8; // m
+    } else {
+      // (a pebble core edited into a rod one)
+      delete container.fuelForm;
+      delete container.reflectorThickness;
     }
 
     // If the container is a tank, convert it to a vessel type for proper rendering
@@ -5142,7 +5226,6 @@ export class ConstructionManager {
           coreBarrel.fuelRodCount = container.fuelRodCount;
           coreBarrel.actualFuelRodCount = actualFuelRodCount;
           coreBarrel.fuelTemperature = container.fuelTemperature;
-          coreBarrel.fuelMeltingPoint = container.fuelMeltingPoint;
           coreBarrel.controlRodCount = container.controlRodCount;
           coreBarrel.controlRodPosition = container.controlRodPosition;
           coreBarrel.activeFuelHeight = activeFuelHeight;
@@ -5174,12 +5257,14 @@ export class ConstructionManager {
             (coreBarrel as any).trisoDefectFraction = container.trisoDefectFraction;
             (coreBarrel as any).kernelMaterial = container.kernelMaterial;
             (coreBarrel as any).reflectorThickness = container.reflectorThickness;
+          } else {
+            delete (coreBarrel as any).fuelForm;
+            delete (coreBarrel as any).reflectorThickness;
           }
           // Clear from vessel (they belong on core barrel now)
           delete (container as any).fuelRodCount;
           delete (container as any).actualFuelRodCount;
           delete (container as any).fuelTemperature;
-          delete (container as any).fuelMeltingPoint;
           console.log(`[Construction] Transferred core properties to core barrel ${rv.coreBarrelId} (fuel: ${coreBottomElevation}m to ${coreBottomElevation + activeFuelHeight}m, ${coreBarrel.controlRodCount} control rod banks)`);
           delete (container as any).controlRodCount;
           delete (container as any).controlRodPosition;
@@ -5220,6 +5305,17 @@ export class ConstructionManager {
     console.log(`[Construction] Added core to ${containerId}: ${fuelDesc}`);
     return { success: true };
   }
+}
+
+/** What a turbine-generator's rated steam flow is worked out from: shaft power
+ *  (W), design inlet and exhaust pressure (Pa), efficiency, bleed pressures. */
+function turbineRatingInputs(component: Record<string, any>): Parameters<typeof ratedSteamFlowFor> | undefined {
+  if (component.type !== 'turbine-generator' || !(component.designInletPressure > 0)) return undefined;
+  return [
+    component.ratedPower / (component.generatorEfficiency ?? 0.98), component.designInletPressure,
+    component.outletFluid?.pressure ?? 5000, component.efficiency,
+    (component.extractionPorts ?? []).map((e: { pressure: number }) => e.pressure),
+  ];
 }
 
 /** The fields of a building that decide its footprint. */

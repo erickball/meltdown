@@ -46,6 +46,7 @@ import { pumpMotorElevation } from './types';
 import { nodeLiquidLevelFraction } from './simulation';
 import { poolCoverFallen } from './simulation/pool-structure';
 import { nodeGasVolume } from './simulation/mixture-properties';
+import { fuelMelting } from './simulation/solid-properties';
 import type { PlantStock, PoolComponent } from './types';
 import { electricalDetailHtml, powerSupplyRows, wireElectricalButtons } from './electrical-panel';
 import type { ElectricalCommand } from './simulation/electrical';
@@ -1552,7 +1553,7 @@ export function updateComponentDetail(
           // Live fuel temperature (simulation running)
           const fuelNode = simState?.thermalNodes?.get(`${coreBarrelId}-fuel`);
           if (fuelNode) {
-            const meltK = (barrel.fuelMeltingPoint as number) ?? fuelNode.maxTemperature;
+            const meltK = fuelNode.meltingPoint ?? fuelNode.maxTemperature;
             const tColor = fuelNode.temperature > meltK ? '#f55'
               : fuelNode.temperature > meltK - 500 ? '#fa4' : '#fc6';
             html += `<div class="detail-row"><span class="detail-label">Fuel Temp:</span><span class="detail-value" style="color: ${tColor};">${(fuelNode.temperature - 273.15).toFixed(0)} C</span></div>`;
@@ -2044,7 +2045,7 @@ export function updateComponentDetail(
   // ========== FUEL STATE (for reactor vessels) ==========
   const fuelTemp = component.fuelTemperature as number | undefined;
   if (fuelTemp !== undefined) {
-    const fuelMelt = (component.fuelMeltingPoint as number | undefined) ?? 2800;
+    const fuelMelt = fuelMelting(component.fuelMaterial === 'metal' ? 'uranium-metal' : 'uo2').meltingPoint;
     const fuelTempC = fuelTemp - 273;
     const fuelRatio = fuelTemp / fuelMelt;
     let fuelColor = '#7f7';  // green

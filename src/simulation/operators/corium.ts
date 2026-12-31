@@ -58,6 +58,7 @@ import { RateOperator, StateRates, createZeroRates, ThermalNodeRates } from '../
 import { boilingCurve, meltFraction, nodeHeatCapacity, solidHeatContent } from './rate-operators';
 import { saturatedLiquidDensity } from '../water-properties';
 import { nodeLiquidLevel } from './control-system';
+import { SOLID_DENSITY } from '../solid-properties';
 
 /** Surface tension of molten UO2-ZrO2 (N/m). */
 const MELT_SURFACE_TENSION = 0.5;
@@ -80,8 +81,8 @@ export function fallingMeltHeat(melt: ThermalNode, node: FlowNode, depth: number
 }
 
 /** How big the drops are (m) and how fast they fall through the water (m/s). */
-export function meltDrop(node: FlowNode): { diameter: number; speed: number } {
-  const g = 9.81, rhoW = saturatedLiquidDensity(node.fluid.temperature), lighter = CORIUM_DENSITY - rhoW;
+export function meltDrop(melt: ThermalNode, node: FlowNode): { diameter: number; speed: number } {
+  const g = 9.81, rhoW = saturatedLiquidDensity(node.fluid.temperature), lighter = meltDensity(melt) - rhoW;
   const diameter = Math.sqrt(9 * DROP_DRAG * MELT_SURFACE_TENSION / (g * lighter));
   return { diameter, speed: Math.sqrt(4 * g * lighter * diameter / (3 * DROP_DRAG * rhoW)) };
 }
@@ -90,7 +91,7 @@ export function meltDrop(node: FlowNode): { diameter: number; speed: number } {
 export function fallingMelt(melt: ThermalNode, node: FlowNode, depth: number): { heat: number; temperature: number } {
   const Tw = node.fluid.temperature;
   if (!(depth > 0) || !(melt.temperature > Tw)) return { heat: 0, temperature: melt.temperature };
-  const { diameter: d, speed } = meltDrop(node);
+  const { diameter: d, speed } = meltDrop(melt, node);
   let left = depth / speed;
   // Cool it in small steps until it has reached the floor
   const drop = { ...melt }, start = solidHeatContent(melt);
@@ -101,7 +102,7 @@ export function fallingMelt(melt: ThermalNode, node: FlowNode, depth: number): {
     const flux = h * (drop.temperature - Tw);
     drop.temperature -= step;
     const next = solidHeatContent(drop);
-    const time = (held - next) * CORIUM_DENSITY * d / (6 * flux);
+    const time = (held - next) * meltDensity(melt) * d / (6 * flux);
     if (!(time > 0)) throw new Error(`[CoriumRelocation] melt from ${melt.id} takes ${time} s to cool to ${drop.temperature} K in water.`);
     if (time >= left) return { heat: start - held + (held - next) * left / time, temperature: drop.temperature + step * (1 - left / time) };
     left -= time;
@@ -191,7 +192,7 @@ export class CoriumRelocationRateOperator implements RateOperator {
       // ----------------------------------------------------------------
       if (corium.mass > 1.5) {
         const poolArea = corium.surfaceArea; // full-head footprint (factory)
-        const depthIfSpread = corium.mass / (CORIUM_DENSITY * poolArea);
+        const depthIfSpread = corium.mass / (meltDensity(corium) * poolArea);
         const contact = poolArea * Math.min(1, depthIfSpread / SPREAD_DEPTH);
         if (contact > 0) {
           // Crust-limited pool -> lower head conduction (~1 MW/m2 at a
@@ -330,7 +331,10 @@ export function wireSavedRelocation(state: SimulationState): void {
   }
 }
 
-const CORIUM_DENSITY = 8000;  // kg/m3 - UO2/Zr melt
+/** Density of a melt (kg/m3): uranium metal's own, or the oxide mixture's. */
+function meltDensity(melt: ThermalNode): number {
+  return SOLID_DENSITY[melt.specificHeatModel === 'uranium-metal' ? 'uranium-metal' : 'corium-oxide'];
+}
 const SPREAD_DEPTH = 0.05;    // m - depth at which the pool wets the full head
 
 /**

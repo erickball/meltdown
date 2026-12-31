@@ -90,7 +90,7 @@ export function poolMelt(pool: PoolComponent, sim: SimulationState): PoolMelt | 
   }
   if (streams.length === 0 && !heap && sectionsLeft(rack).every(x => x > 0.999)) return null;
   // Through froth, which is part steam, they go down as much faster as it is deeper than its water
-  return { streams, surface, sink: still > 0 ? meltDrop(node).speed * surface / still : 1, heap };
+  return { streams, surface, sink: still > 0 ? meltDrop(rack.pellets[0], node).speed * surface / still : 1, heap };
 }
 
 /** The drops in the air and the water at a moment on the viewer's clock. */
