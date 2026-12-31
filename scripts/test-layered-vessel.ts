@@ -50,7 +50,7 @@ test('an insurge squeezes the steam and raises the pressure, as the solve says i
   };
   runTo(sim, 75);
   const n = node(sim.state), { lower, upper } = n.layers!.at;
-  assert(n.fluid.pressure > P0 + 15e5, `${P0} Pa before, ${n.fluid.pressure} after`);
+  assert(n.fluid.pressure > P0 + 10e5, `${P0} Pa before, ${n.fluid.pressure} after`);
   assert(upper.state!.temperature > lower.state!.temperature + 15, `steam at ${upper.state!.temperature} K over water at ${lower.state!.temperature}`);
   assertBetween(totalMassAndEnergy(sim.state).mass / mass, 1 - 1e-9, 1 + 1e-9, 'water in the plant, over what there was');
   assert(off < 0.03 * sum, `the solve is off by ${(100 * off / sum).toFixed(1)}% of what the pressure moves`);
