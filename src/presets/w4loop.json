@@ -164,7 +164,6 @@
         "fuelRodCount": 8,
         "actualFuelRodCount": 50952,
         "fuelTemperature": 570,
-        "fuelMeltingPoint": 2800,
         "activeFuelHeight": 3.66,
         "coreBottomElevation": 0.3,
         "controlRodCount": 4,

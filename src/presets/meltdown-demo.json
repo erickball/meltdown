@@ -122,7 +122,6 @@
         "actualFuelRodCount": 9000,
         "rodDiameter": 9.5,
         "fuelTemperature": 500,
-        "fuelMeltingPoint": 2800,
         "activeFuelHeight": 3.5,
         "coreBottomElevation": 0.3,
         "controlRodCount": 4,

@@ -125,7 +125,6 @@
     "topGap": 1,
     "fuelRodCount": 8,
     "fuelTemperature": 950,
-    "fuelMeltingPoint": 2800,
     "activeFuelHeight": 9,
     "coreBottomElevation": 0.3,
     "controlRodCount": 4,
