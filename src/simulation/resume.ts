@@ -45,7 +45,8 @@
 import { SimulationState, FlowNode } from './types';
 import { PlantState } from '../types';
 import { NcgPartialPressures } from './operators';
-import { pieceFraction } from './operators/rate-operators';
+import { coreBedFill } from './operators/pebble-spill';
+import { coreFuelState } from './core-grid';
 import { R_GAS, GasComposition } from './gas-properties';
 import { nodeGasVolume } from './mixture-properties';
 import * as Water from './water-properties';
@@ -366,17 +367,16 @@ export function writeSimulationStateToPlant(sim: SimulationState, plant: PlantSt
     // Core state shared by any fueled component: current fuel temperature
     // seeds the rebuilt thermal nodes, current rod position seeds the
     // criticality search
-    const fuelNode = sim.thermalNodes.get(`${id}-fuel`);
-    if (fuelNode) c.fuelTemperature = fuelNode.temperature;
+    // (a nodalized core is reseeded at its mean: the component has one number)
+    const fuel = coreFuelState(sim.thermalNodes, id);
+    if (fuel) c.fuelTemperature = fuel.mean;
     // A pebble bed that has partly drained out through a break comes back with
     // its surface fallen rather than full. This loop is already keyed on the
     // component that CARRIES the core nodes (the core barrel, same as the fuel
     // temperature above), so the fraction belongs on `c` itself - reaching for
     // a coreBarrelId from here found nothing, because the barrel has none.
-    const matrixNode = sim.thermalNodes.get(`${id}-clad`);
-    if (matrixNode?.pebbleBed) {
-      (c as { bedFillFraction?: number }).bedFillFraction = pieceFraction(matrixNode);
-    }
+    const fill = coreBedFill(sim, id);
+    if (fill !== undefined) (c as { bedFillFraction?: number }).bedFillFraction = fill;
     // Spent-fuel racks carry their own metal temperature back, so a pool
     // whose racks have heated up does not come back cold from a mode switch
     const rack = rackSections(sim, id);

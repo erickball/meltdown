@@ -327,14 +327,17 @@ export interface ThermalNode {
   };
 
   /**
-   * Pebble-bed matrix nodes only: what PebbleSpillRateOperator needs to let
+   * Pebble-bed matrix nodes only (the first cell's, in a nodalized core: one
+   * bed has one of these): what PebbleSpillRateOperator needs to let
    * pebbles drain out of the bed through a break at or below its bottom.
    * The physical picture is the defuel (discharge) chute: it runs from the
    * bottom of the bed through every boundary below it, so a break in any of
    * them low enough to sever it is an open orifice under the bed.
    */
   pebbleBed?: {
-    fuelNodeId: string;             // the bed's kernel node
+    coreId: string;                 // the component the bed belongs to
+    /** The bed's matrix and kernel nodes, one pair per cell. */
+    cells: Array<{ matrixNodeId: string; fuelNodeId: string }>;
     pebbleDiameter: number;         // m
     bulkDensity: number;            // kg/m³ of packed bed (pebbles + voids)
     bedBottomElevation: number;     // m, absolute
@@ -1245,7 +1248,7 @@ export interface NeutronicsState {
   // Link to the core this neutronics state belongs to
   // If null/undefined, neutronics is disabled (no core present)
   coreId: string | null;            // ID of the vessel/core component
-  fuelNodeId: string | null;        // ID of the thermal node for fuel
+  fuelNodeId: string | null;        // ID of the thermal node for fuel (a nodalized core's first cell; see fuelNodeIds)
   coolantNodeId: string | null;     // ID of the flow node for coolant
 
   // Reactor power
