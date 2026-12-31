@@ -189,8 +189,8 @@
         "bottomGap": 1.5,
         "topGap": 3.847177977764588,
         "fuelRodCount": 8,
-        "fuelTemperature": 1064,
-        "matrixStartTemperature": 1019,
+        "fuelTemperature": 1067,
+        "matrixStartTemperature": 1024,
         "reflectorStartTemperature": {
           "inner": 872,
           "outer": 578
@@ -439,9 +439,9 @@
         "elevation": 16,
         "diameter": 0.9,
         "running": true,
-        "speed": 0.88,
+        "speed": 0.93,
         "ratedFlow": 40,
-        "ratedHead": 2600,
+        "ratedHead": 3000,
         "orientation": "right-left",
         "dischargeCheck": true,
         "ports": [
@@ -491,9 +491,9 @@
         "elevation": 16,
         "diameter": 0.9,
         "running": true,
-        "speed": 0.88,
+        "speed": 0.93,
         "ratedFlow": 40,
-        "ratedHead": 2600,
+        "ratedHead": 3000,
         "orientation": "right-left",
         "dischargeCheck": true,
         "ports": [

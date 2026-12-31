@@ -265,7 +265,7 @@
         "running": true,
         "speed": 1,
         "ratedFlow": 100,
-        "ratedHead": 3900,
+        "ratedHead": 3600,
         "orientation": "left-right",
         "ports": [
           {

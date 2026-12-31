@@ -103,8 +103,8 @@ const START = {
   coreIn: 522,           // K
   coreOut: 994,         // K
   shellMean: 619,        // K - the shell-side helium, averaged up the bundles
-  pebbles: 1019,         // K
-  kernels: 1064,         // K
+  pebbles: 1024,         // K
+  kernels: 1067,         // K
   reflector: { inner: 872, outer: 578 },  // K
   economizer: 0.724,     // of the tube length, feed end
   superheater: 0.102,    // of the tube length, steam end
@@ -469,10 +469,10 @@ add('hx-1', {
 // Two helium circulators in parallel, mounted above the bundle INSIDE the SG
 // vessel: they draw from the vessel space under the dome and discharge into
 // the cross-vessel annulus. Each carries half the design flow at the same
-// 1.4 bar rise. Head is rho*g*H with the NCG density included, so a gas
+// 1.6 bar rise, most of it for the pebble bed (1.25 bar). Head is rho*g*H with the NCG density included, so a gas
 // circulator needs a very large "head" in metres to make a modest pressure
-// rise: helium at 60 bar / 533 K is only ~5.4 kg/m3, so 1.4 bar takes
-// ~2600 m. Each gets a discharge non-return
+// rise: helium at 60 bar / 533 K is only ~5.4 kg/m3, so 1.6 bar takes
+// ~3000 m. Each gets a discharge non-return
 // flap, as parallel machines must: without one a tripped circulator is an
 // open bypass through which its running twin short-circuits.
 // containedBy the tank: the casings are gauged against, and would burst into,
@@ -483,8 +483,8 @@ function circulator(id: string, label: string, x: number, orientation: string) {
   add(id, {
     type: 'pump', label,
     position: { x, y: 78 }, rotation: 0, elevation: CIRCULATOR_BASE,
-    diameter: 0.9, running: true, speed: 0.88,
-    ratedFlow: 40, ratedHead: 2600, orientation, dischargeCheck: true,
+    diameter: 0.9, running: true, speed: 0.93,
+    ratedFlow: 40, ratedHead: 3000, orientation, dischargeCheck: true,
     ports: orientation === 'right-left'
       ? ports([[`${id}-inlet`, 0.5, 0, 'in'], [`${id}-outlet`, -0.5, 0, 'out']])
       : ports([[`${id}-inlet`, -0.5, 0, 'in'], [`${id}-outlet`, 0.5, 0, 'out']]),

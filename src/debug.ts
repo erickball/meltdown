@@ -30,7 +30,9 @@ import type { ControllerSignal } from './simulation/types';
 import { hxBundleCount, hxTubeNodeIds } from './simulation/hx-bundles';
 import { valveBodyNodeId } from './simulation/collapse-valves';
 import { nodeAtNozzle } from './simulation/operators/nozzle-fluid';
-import { meltFraction, pieceFraction } from './simulation/operators/rate-operators';
+import { meltFraction } from './simulation/operators/rate-operators';
+import { coreBedFill } from './simulation/operators/pebble-spill';
+import { coreFuelState } from './simulation/core-grid';
 import { exposedParticleFraction } from './simulation/operators/graphite-oxidation';
 import { basematErodedDepth } from './simulation/operators/mcci';
 import { trisoFailedFraction } from './simulation/triso';
@@ -442,7 +444,7 @@ export function updateDebugPanel(
         // Pebble bed: pebbles that have drained out, and fuel particles whose
         // matrix cover has burned off where the oxidant got in
         if (node.pebbleBed) {
-          const spilled = 1 - pieceFraction(node);
+          const spilled = 1 - (coreBedFill(state, node.pebbleBed.coreId) ?? 1);
           if (spilled > 1e-4) {
             html += ` <span class="debug-danger" title="Share of the pebble bed that has drained out through a break at or below its bottom (a severed defuel chute) or through a hole in the core barrel's side. Spilled pebbles keep their decay heat and fission products and pile up in the room the break opens into.">spilled ${(spilled * 100).toFixed(1)}%</span>`;
           }
@@ -1551,7 +1553,8 @@ export function updateComponentDetail(
             html += `<div class="detail-row"><span class="detail-label">Rod Banks:</span><span class="detail-value">${barrel.controlRodCount}</span></div>`;
           }
           // Live fuel temperature (simulation running)
-          const fuelNode = simState?.thermalNodes?.get(`${coreBarrelId}-fuel`);
+          const fuelNode = simState?.thermalNodes && coreFuelState(simState.thermalNodes, coreBarrelId ?? '')
+            ?.nodes.reduce((a, b) => b.temperature > a.temperature ? b : a);
           if (fuelNode) {
             const meltK = fuelNode.meltingPoint ?? fuelNode.maxTemperature;
             const tColor = fuelNode.temperature > meltK ? '#f55'
