@@ -76,7 +76,7 @@ import { separatorFlowArea, separatorOpening, separatorPortKind, separatorVolume
 import { PlantState, PoolComponent, PlantComponent, Connection, AmbientSettings, ReactorVesselComponent, CoreBarrelComponent, RadiantSurface,
   PumpComponent, PipeComponent, ValveComponent, pumpMotorElevation, pumpVisualHeight, valveVisualHeight } from '../types';
 import { describeControllerSignal } from './operators/control-system';
-import { reactorVolumes, barrelHeightFromGaps } from '../reactor-geometry';
+import { reactorVolumes, barrelHeightFromGaps, coreCylinder, barrelBore } from '../reactor-geometry';
 import { hxIsVertical, hxBundleCount, hxTubeNodeId, hxTubeMetalId, hxBundleIndexFromPortId,
   hxTubeLength, hxTubeInnerDiameter, helicalTubeBank, tubeBankMinFlowArea,
   hxTubeVolumes, hxShellDiameter, hxBundleHeight, hxShellSideVolume, hxMigrateTubeCount,
@@ -1158,7 +1158,7 @@ export function createSimulationFromPlant(plantStateIn: PlantState): SimulationS
         // pebble bed already had its void fraction applied to the node's own
         // flow area, so it needs nothing here.
         ...(isPebbleBed ? {} : {
-          flowPassageArea: geo!.freeFlowArea,
+          flowPassageArea: geo!.passageArea,
           flowHydraulicDiameter: geo!.flowHydraulicDiameter,
         }),
         tubeBottomElevation: coreBottomElevation,
@@ -3668,22 +3668,6 @@ export function coreFuelGap(component: PlantComponent): FuelGap {
   return gap;
 }
 
-/**
- * The cylinder the fuel stands in (m). A design that states no coreDiameter
- * has a core as wide as whatever holds it - in the presets a barrel's
- * innerDiameter IS the active core. A core added from the construction dialog
- * states its own, which may be narrower than the barrel or tank around it.
- */
-export function coreCylinder(component: PlantComponent): { diameter: number; activeHeight: number } {
-  const c = component as any;
-  return {
-    diameter: c.coreDiameter ?? c.innerDiameter ?? c.width ?? 3.1,
-    // (coreHeight: where a core in a tank kept its height before it was also
-    // written to activeFuelHeight)
-    activeHeight: c.activeFuelHeight ?? c.coreHeight ?? c.height ?? 4,
-  };
-}
-
 export function coreRodGeometry(component: PlantComponent) {
   const vessel = component as any;
   const rodDiameter = vessel.rodDiameter ? vessel.rodDiameter / 1000 : 0.0095; // m
@@ -3702,8 +3686,9 @@ export function coreRodGeometry(component: PlantComponent) {
   // the wetted perimeter (~17 mm for these numbers), not the 9.5 mm rod
   // diameter that Dittus-Boelter was being handed.
   //
-  // Where the core is narrower than its barrel, the flow is taken to be
-  // baffled through the bundle, as a real core's former plates do.
+  // A core narrower than its barrel or tank is baffled unless it says
+  // otherwise: plates round it, as in a real PWR, close the gap and send all
+  // the flow through the bundle. (See passageArea below for one without.)
   const coreRadius = coreDiameter / 2;
   const coreArea = Math.PI * coreRadius * coreRadius;
   const rodCrossSection = rodCount * Math.PI * rodDiameter * rodDiameter / 4;
@@ -3721,7 +3706,21 @@ export function coreRodGeometry(component: PlantComponent) {
   const wettedPerimeter = rodCount * Math.PI * rodDiameter + 2 * Math.PI * coreRadius;
   const flowHydraulicDiameter = (4 * freeFlowArea) / wettedPerimeter;
 
+  // Without a baffle the node's flow divides between the bundle and the open
+  // gap round it. Both have the same pressure drop, f L/D + (entrance and
+  // exit) velocity heads each, so the gap's water goes faster. passageArea is
+  // the area that gives the bundle's own velocity from the whole flow. (No
+  // spacer grids are in this, so a real bundle would get rather less.)
+  let passageArea = freeFlowArea;
+  const bore = vessel.innerDiameter ?? vessel.width ?? coreDiameter;
+  if (vessel.coreBaffle === false && bore > coreDiameter) {
+    const gapArea = Math.PI * bore * bore / 4 - coreArea;
+    const heads = (D: number) => 0.02 * activeHeight / D + 1.5;
+    passageArea += gapArea * Math.sqrt(heads(flowHydraulicDiameter) / heads(4 * gapArea / (Math.PI * (bore + coreDiameter))));
+  }
+
   return {
+    passageArea,
     rodDiameter, cladThickness, rodCount, activeHeight, pelletRadius,
     rodOuterArea, pelletArea, freeFlowArea, flowHydraulicDiameter,
   };
@@ -6299,7 +6298,7 @@ function createWallThermalNodes(plantState: PlantState, state: SimulationState):
         // (wired by createReflectorThermalNodes), not coolant. An open
         // cylinder: no heads.
         const reflector = comp.reflectorThickness ?? 0;
-        faceDiameter = Math.max(comp.innerDiameter, coreCylinder(component).diameter + 2 * reflector);
+        faceDiameter = barrelBore(component);
         area = Math.PI * faceDiameter * comp.height;
         thickness = componentWall(component, 0)?.thickness ?? 0;
         innerFaceWetted = !(reflector > 0);

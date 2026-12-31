@@ -1,3 +1,4 @@
+import { coreCylinder } from '../reactor-geometry';
 import { ViewState, Point, PlantState, PlantComponent, ControllerComponent, SwitchyardComponent, TurbineGeneratorComponent, Connection, Fluid, Port, PipeComponent, CoreBarrelComponent, PoolComponent, waterBodyOf, paintDepthY } from '../types';
 import { SimulationState, getReactorPowerState, getTurbineCondenserState, pebbleSpillFlows, pebbleHeapStates } from '../simulation';
 import { ComponentSpriteCache, LayerCache, quantizedKey, keyAnimates } from './sprite-cache';
@@ -1056,7 +1057,7 @@ export class PlantCanvas {
     const bedBottom = (core.elevation ?? 0) + (core.coreBottomElevation ?? 0);
     // (An older design has the core on the vessel itself, without a barrel)
     const vessel = comp.type === 'reactorVessel' ? comp as import('../types').ReactorVesselComponent & { coreDiameter?: number; coreHeight?: number } : undefined;
-    const diameter = vessel ? vessel.coreDiameter ?? vessel.barrelDiameter - vessel.barrelThickness / 2 : core.innerDiameter;
+    const diameter = vessel ? vessel.coreDiameter ?? vessel.barrelDiameter - vessel.barrelThickness / 2 : coreCylinder(core).diameter;
     const height = vessel?.coreHeight ?? core.activeFuelHeight ?? core.height;
     const pebble = (core.pebbleDiameter ?? 60) / 1000;
     const shape = pebbleBedShape(diameter / 2, height, pebble,

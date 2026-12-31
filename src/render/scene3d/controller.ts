@@ -278,7 +278,9 @@ export class Scene3DController {
     const hit: Pick3D | null = view.pick(point);
     let out: Pick3DResult = { kind: 'none' };
     if (hit?.componentId) {
-      out = { kind: 'component', componentId: hit.componentId };
+      // The fuel in a barrel drawn with its vessel: the vessel is what is selected and edited
+      const c = this.plant?.components.get(hit.componentId) as { isHydraulicOnly?: boolean; containedBy?: string } | undefined;
+      out = { kind: 'component', componentId: c?.isHydraulicOnly && c.containedBy ? c.containedBy : hit.componentId };
     } else if (hit?.connectionKey) {
       const conn = this.plant?.connections.find(c => connectionKey(c) === hit.connectionKey);
       if (!conn) {

@@ -35,7 +35,7 @@ import {
 import { SimulationState, FlowNode, getTurbineCondenserState, getReactorPowerState, isHxTubeNodeId, hxBundleCount, assignFlowConnectionIds, ENVIRONMENT_NODE_ID } from '../simulation';
 import { externalPressureForNode } from '../simulation/operators/burst-operator';
 import { PIPE_METRES_PER_STICK, formatMetres, stockedLines } from '../game/stock';
-import { reactorBarrelExtent } from '../reactor-geometry';
+import { reactorBarrelExtent, coreCylinder } from '../reactor-geometry';
 import {
   getFluidColor,
   getTwoPhaseColors,
@@ -1622,10 +1622,14 @@ function renderVessel(ctx: CanvasRenderingContext2D, vessel: VesselComponent, vi
     const innerCylinderH = h - domeOffset - bottomOffset - vessel.wallThickness * view.zoom * 2;
     const innerTop = -h / 2 + domeOffset + vessel.wallThickness * view.zoom;
 
-    // Fuel rods are in the lower portion of the vessel (core region)
-    const coreHeight = innerCylinderH * 0.6; // Core is 60% of inner height
-    const coreTop = innerTop + innerCylinderH * 0.2; // Start 20% from top
-    const coreWidth = innerR * 1.6; // Core width is 80% of inner diameter
+    // Where the simulation has the fuel, for a core that states its size;
+    // else in the lower portion of the vessel, 60% of its inner height
+    const stated = (vessel as { coreDiameter?: number }).coreDiameter !== undefined ? coreCylinder(vessel) : undefined;
+    const coreHeight = stated ? stated.activeHeight * view.zoom : innerCylinderH * 0.6;
+    const coreTop = stated
+      ? h / 2 - ((vessel as { coreBottomElevation?: number }).coreBottomElevation ?? 0.5) * view.zoom - coreHeight
+      : innerTop + innerCylinderH * 0.2;
+    const coreWidth = stated ? stated.diameter * view.zoom : innerR * 1.6;
 
     const rodCount = vessel.fuelRodCount;
     const rodSpacing = coreWidth / (rodCount + 1);
@@ -1881,13 +1885,11 @@ function renderReactorVessel(ctx: CanvasRenderingContext2D, vessel: ReactorVesse
     const fuelTemp = coreBarrel?.fuelTemperature ?? (vessel as any).fuelTemperature ?? 600;
     const fuelColor = getFuelColor(fuelTemp);
 
-    // Core dimensions. The core barrel's innerDiameter is the ACTIVE CORE
-    // diameter, not the barrel bore: factory.ts corePebbleGeometry takes it as
-    // the bed radius, and coreReflectorGeometry grows the reflector outward
-    // from it. Sizing the fuel off barrelDiameter instead drew an Xe-100's
+    // Core dimensions: the active core the simulation has, not the barrel
+    // bore; coreReflectorGeometry grows the reflector outward from it. Sizing the fuel off barrelDiameter instead drew an Xe-100's
     // 2.4 m bed as a 4.3 m one, filling the barrel the reflector belongs in.
     // Legacy fallbacks keep the fuel inside the barrel as before.
-    const coreDiameterWorld = coreBarrel?.innerDiameter
+    const coreDiameterWorld = (coreBarrel && coreCylinder(coreBarrel).diameter)
       ?? (vessel as any).coreDiameter
       ?? (vessel.barrelDiameter - vessel.barrelThickness / 2);
     const coreRadiusPx = (coreDiameterWorld / 2) * view.zoom;

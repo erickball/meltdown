@@ -1475,6 +1475,7 @@ export class ConstructionManager {
         (core as any).cladThickness = props.cladThickness ?? 0.6;  // mm
         // Microns; 0 = closed, the end-of-life state accident analysis uses
         (core as any).pelletCladGap = props.pelletCladGap ?? 0;
+        (core as any).coreBaffle = props.coreBaffle !== false;
         (core as any).thermalPower = (props.thermalPower || 3000) * 1e6;  // Convert MW to W
         // Fuel design - drives lattice-derived reactivity coefficients
         (core as any).enrichment = (props.enrichmentPct ?? 5) / 100;
@@ -4854,6 +4855,9 @@ export class ConstructionManager {
     if (properties.cladThickness !== undefined) {
       component.cladThickness = properties.cladThickness; // mm
     }
+    if (properties.coreBaffle !== undefined) {
+      component.coreBaffle = properties.coreBaffle;
+    }
     if (properties.pelletCladGap !== undefined) {
       component.pelletCladGap = properties.pelletCladGap; // microns, 0 = closed
     }
@@ -5147,6 +5151,7 @@ export class ConstructionManager {
     container.rodPitch = rodPitch; // mm
     container.cladThickness = coreProperties.cladThickness ?? 0.6; // mm
     container.pelletCladGap = coreProperties.pelletCladGap ?? 0; // microns, 0 = closed
+    container.coreBaffle = coreProperties.coreBaffle !== false;
     container.thermalPower = (coreProperties.thermalPower || 3000) * 1e6; // W
     container.coreHeight = coreProperties.height; // Core height (may be less than container height)
     // Fuel design - drives lattice-derived reactivity coefficients
@@ -5237,6 +5242,7 @@ export class ConstructionManager {
           (coreBarrel as any).rodPitch = container.rodPitch;
           (coreBarrel as any).cladThickness = container.cladThickness;
           (coreBarrel as any).pelletCladGap = container.pelletCladGap;
+          coreBarrel.coreBaffle = container.coreBaffle;
           (coreBarrel as any).coreDiameter = container.coreDiameter;
           (coreBarrel as any).enrichment = container.enrichment;
           (coreBarrel as any).fuelMaterial = container.fuelMaterial;

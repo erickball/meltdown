@@ -25,6 +25,7 @@
  * its creep life. See the note on STEEL_PLATE_PRICE.
  */
 
+import { coreCylinder } from '../reactor-geometry';
 import { designWallThickness, crossVesselWalls, type WallForm, buildingWalls, buildingSpecOf, type BuildingSpec } from '../simulation/wall-sizing';
 import { MATERIALS, resolveMaterial } from '../simulation/materials';
 
@@ -1463,6 +1464,15 @@ export function estimatePlantComponentCost(
   const costProps: Record<string, any> = { ...component };
   if (costType === 'turbine-generator') {
     costProps.ratedPower = costProps.ratedPower / 1e6;
+  }
+  if (costType === 'core') {
+    // (a core standing in a tank, or on its own)
+    const core = coreCylinder(component);
+    Object.assign(costProps, {
+      thermalPower: (component.thermalPower ?? 3000e6) / 1e6,
+      fuelRodCount: String(component.actualFuelRodCount ?? 50000),
+      height: core.activeHeight, diameter: core.diameter,
+    });
   }
   if (costType === 'tank' || costType === 'pressurizer') {
     // Tanks store drawn geometry, not volume - derive the cylinder volume the

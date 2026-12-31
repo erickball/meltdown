@@ -2236,6 +2236,7 @@ function init() {
       rodPitch: barrel.rodPitch ?? 12.6,
       cladThickness: barrel.cladThickness ?? 0.6,
       pelletCladGap: barrel.pelletCladGap ?? 0,
+      coreBaffle: barrel.coreBaffle !== false,
       pebbleDiameter: barrel.pebbleDiameter ?? 60,
       pebbleCount: barrel.pebbleCount ?? 400000,
       heavyMetalPerPebble: barrel.heavyMetalPerPebble ?? 7,
