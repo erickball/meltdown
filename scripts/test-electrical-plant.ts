@@ -72,6 +72,8 @@ const speedAtLoss = pump().effectiveSpeed;
 run(sim, 10, 0.5);
 check(pump().powered === false, 'RCP lost power');
 check(pump().running === true, 'its START/STOP switch is untouched');
+const cooling = sim.state.components.pumps.get('condenser-1')!;
+check(cooling.powered === false && cooling.effectiveSpeed < 0.3, `condenser cooling water stopping too (${(100 * cooling.effectiveSpeed).toFixed(0)}% after 10 s)`);
 check(pump().effectiveSpeed < speedAtLoss - 0.2 && pump().effectiveSpeed > 0, `RCP coasting down (${(100 * pump().effectiveSpeed).toFixed(0)}% after 10 s)`);
 check(sim.state.neutronics.scrammed === true && /rod drives/.test(sim.state.neutronics.scramReason ?? ''),
   `reactor tripped: ${sim.state.neutronics.scramReason}`);

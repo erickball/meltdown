@@ -945,7 +945,7 @@ export class GameModeManager {
     let description = '';
     switch (kind) {
       case 'pump-trip': {
-        const running = [...state.components.pumps.values()].filter(p => p.running && p.effectiveSpeed > 0.05);
+        const running = [...state.components.pumps.values()].filter(p => p.running && p.effectiveSpeed > 0.05 && !p.closedLoop);
         if (running.length === 0) return false;
         const victim = running[Math.floor(Math.random() * running.length)];
         this.host.gameLoop.updateState(s => {

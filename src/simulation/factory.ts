@@ -1,7 +1,7 @@
 import { startLayers } from './operators/vessel-layers';
 import { initScenarioState } from './scenario';
 import { buildElectricalState, solveElectrical } from './electrical';
-import { MOTOR_PUMP_EFFICIENCY } from './electrical-rules';
+import { COOLING_WATER_HEAD, MOTOR_PUMP_EFFICIENCY } from './electrical-rules';
 import { buildingRooms, roomAt, type BuildingRoom } from './building-rooms';
 /**
  * Simulation State Factory
@@ -75,7 +75,8 @@ import { unstatedConnectionLength } from '../construction/connection-length';
 import { separatorFlowArea, separatorOpening, separatorPortKind, separatorVolume } from '../separator-geometry';
 import { PlantState, PoolComponent, PlantComponent, Connection, AmbientSettings, ReactorVesselComponent, CoreBarrelComponent, RadiantSurface,
   PumpComponent, PipeComponent, ValveComponent, pumpMotorElevation, pumpVisualHeight, valveVisualHeight,
-  DEFAULT_PUMP_RPM, TURBINE_DRIVEN_PUMP_RPM } from '../types';
+  COOLING_WATER_PUMP_RPM, DEFAULT_PUMP_MOTOR_ELEVATION, DEFAULT_PUMP_RPM, TURBINE_DRIVEN_PUMP_RPM,
+  type CondenserComponent } from '../types';
 import { describeControllerSignal } from './operators/control-system';
 import { reactorVolumes, barrelHeightFromGaps, coreCylinder, barrelBore } from '../reactor-geometry';
 import { hxIsVertical, hxBundleCount, hxTubeNodeId, hxTubeMetalId, hxBundleIndexFromPortId,
@@ -988,6 +989,20 @@ export function createSimulationFromPlant(plantStateIn: PlantState): SimulationS
           flowNodes.map(n => `${n.id} ${n.elevation.toFixed(2)}-` +
             `${(n.elevation + (n.height ?? 0)).toFixed(2)} m (${n.volume.toFixed(0)} m3)`).join(', '));
       }
+    }
+
+    if (component.type === 'condenser') {
+      const c = component as CondenserComponent;
+      const running = c.coolingWaterRunning ?? true, speed = c.coolingWaterSpeed ?? 1;
+      const rating = {
+        ratedHead: COOLING_WATER_HEAD, ratedFlow: state.flowNodes.get(id)!.coolingWaterFlow!, efficiency: MOTOR_PUMP_EFFICIENCY,
+      };
+      state.components.pumps.set(id, {
+        id, running, speed, effectiveSpeed: running ? speed : 0, ...rating,
+        connectedFlowPath: '', closedLoop: true, rampUpTime: 10, npshRequired: 0, pumpType: 'centrifugal',
+        inertiaTime: pumpInertiaTime(rating, COOLING_WATER_PUMP_RPM, 0),
+        motorElevation: absoluteBase(component) + DEFAULT_PUMP_MOTOR_ELEVATION,
+      });
     }
 
     // Create pump state if this is a pump
@@ -3181,6 +3196,7 @@ function createFlowNodeFromComponent(
         elevation,
         heatSinkTemp,
         coolingWaterFlow,
+        coolingWaterPumpId: component.id,
         condenserUA,
       };
     }

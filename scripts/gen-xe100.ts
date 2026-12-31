@@ -1866,7 +1866,7 @@ const stationBlackout = {
     'the reflector-to-cavity heat path alone.',
   events: [{
     time: SETTLE,
-    message: 'Station blackout - circulators, feed and condensate pumps tripped, turbine shut, rods dropped',
+    message: 'Station blackout - circulators, feed, condensate and cooling water pumps tripped, turbine shut, rods dropped',
     actions: [
       // Loss of ALL forced cooling, the design-basis event this plant is
       // built around - not just the helium circulators. A station blackout
@@ -1876,6 +1876,8 @@ const stationBlackout = {
       { kind: 'pump', id: 'fw-pump-1', running: false, speed: 0 },
       { kind: 'pump', id: 'fw-pump-2', running: false, speed: 0 },
       { kind: 'pump', id: 'cond-pump-1', running: false, speed: 0 },
+      // The condenser's cooling water pumps
+      { kind: 'pump', id: 'condenser-1', running: false, speed: 0 },
       // Speed controllers off with the machines they drive, or they wind up
       // commanding a dead machine and slam the speed back the moment anything
       // returns.

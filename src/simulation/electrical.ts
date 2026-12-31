@@ -65,7 +65,7 @@ import type {
 } from './types';
 import type { ConstraintOperator } from './rk45-solver';
 import { cloneSimulationState } from './solver';
-import { pumpDischargePaths, pumpHeadFraction } from './operators/pump-curve';
+import { pumpDischargeFlow, pumpDischargePaths, pumpHeadFraction } from './operators/pump-curve';
 import { expandTurbines } from './operators/rate-operators';
 import {
   loadSpecFor, voltageClassOf, formatVoltage, formatPower, VOLTAGE_CLASS_LABEL,
@@ -361,7 +361,7 @@ function loadDemandW(load: ElecLoad, state: SimulationState, conns: Map<string, 
       const p = state.components.pumps.get(load.id)!;
       if (!p.running) return 0;
       const s = p.effectiveSpeed;
-      let mdot = 0;
+      let mdot = p.closedLoop ? pumpDischargeFlow(p, []) : 0;
       for (const path of pumpDischargePaths(p)) mdot += conns.get(path)?.massFlowRate ?? 0;
       const head = p.ratedHead * pumpHeadFraction(p, mdot);
       if (p.pumpType === 'positive') {

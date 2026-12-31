@@ -463,7 +463,8 @@ export interface FlowNode {
 
   // Optional: Condenser properties (only for condenser nodes)
   heatSinkTemp?: number;            // K - cooling water inlet temperature
-  coolingWaterFlow?: number;        // kg/s - cooling water mass flow rate
+  coolingWaterFlow?: number;        // kg/s - cooling water mass flow rate, its pump at rated speed
+  coolingWaterPumpId?: string;      // the pump that moves it (PumpState.closedLoop)
   condenserUA?: number;             // W/K - overall heat transfer coefficient × area
 
   // (The node-level ice buffer that used to live here is gone. It was a
@@ -1841,6 +1842,12 @@ export interface PumpState {
    * pumpDischargeFlow). Absent when the pump has a single discharge line.
    */
   branchFlowPaths?: string[];
+  /**
+   * Set on a condenser's cooling water pump: it drives a loop of its own that is
+   * not part of the plant's flow network. There is nothing in that loop but
+   * friction, so its flow goes with its speed (pumpDischargeFlow).
+   */
+  closedLoop?: boolean;
   rampUpTime: number;               // seconds - time to reach full speed from stopped
   inertiaTime: number;              // seconds - rated torque would stop the rotor in this (pumpInertiaTime)
   npshRequired: number;             // m - NPSH required by pump (NPSHr)

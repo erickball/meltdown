@@ -8,6 +8,7 @@
  * Each operator returns StateRates describing dm/dt, dU/dt, dT/dt, etc.
  */
 
+import { condenserDuty } from './condenser';
 import { coastingRate, pumpDischargeFlow, pumpDischargePaths, pumpDriven, pumpDrives, pumpLaw } from './pump-curve';
 import {
   SimulationState, FlowNode, ConvectionConnection, FlowConnection, AtmosphereRelease,
@@ -558,7 +559,7 @@ const M_H2O = 0.018015;
  * This ran 2x fast everywhere, which inflated Re by 2 and h by ~1.7 on every
  * forced-convection surface in every plant.
  */
-function nodeThroughput(
+export function nodeThroughput(
   state: SimulationState, nodeId: string, table?: Map<string, number>,
 ): number {
   if (table) return table.get(nodeId) ?? 0;
@@ -3080,7 +3081,6 @@ export class TurbineCondenserRateOperator implements RateOperator {
   name = 'TurbineCondenser';
 
   private loggedOnce = false;
-  private c_p_water = 4186; // J/kg-K for cooling water
 
   computeRates(state: SimulationState): StateRates {
     const rates = createZeroRates();
@@ -3117,43 +3117,7 @@ export class TurbineCondenserRateOperator implements RateOperator {
     for (const [condenserNodeId, condenserNode] of state.flowNodes) {
       if (condenserNode.heatSinkTemp === undefined) continue;
 
-      // Steam temperature (saturation temp for condensing steam)
-      const T_steam = condenserNode.fluid.temperature;
-
-      const T_cw_in = condenserNode.heatSinkTemp;
-      const m_cw = condenserNode.coolingWaterFlow ?? 50000; // kg/s default
-      const UA = condenserNode.condenserUA ?? 100e6; // W/K default
-
-      // Calculate heat removal using LMTD method
-      // For a condenser: steam at T_steam, cooling water from T_cw_in to T_cw_out
-      // Q = UA × LMTD = m_cw × c_p × (T_cw_out - T_cw_in)
-
-      // Maximum possible heat removal (limited by cooling water heat capacity)
-      // If all steam energy went to cooling water: T_cw_out would approach T_steam
-      // But LMTD goes to zero as T_cw_out -> T_steam, so there's a balance point
-
-      // Iterative solution: find Q such that Q = UA × LMTD(Q)
-      // For efficiency, use a simplified approach:
-      // Assume T_cw_out based on current heat rate, then compute LMTD
-
-      // Start with a guess based on simple ΔT
-      const dT_simple = T_steam - T_cw_in;
-      if (dT_simple <= 0) {
-        // Steam is colder than cooling water - no heat removal
-        continue;
-      }
-
-      // Use effectiveness-NTU method for more accurate calculation
-      // NTU = UA / (m_cw × c_p)
-      // For condenser (C_min/C_max = 0): effectiveness ε = 1 - exp(-NTU)
-      // Q = ε × (m_cw × c_p) × (T_steam - T_cw_in)
-      const C_cw = m_cw * this.c_p_water; // W/K - cooling water heat capacity rate
-      const NTU = UA / C_cw;
-      const effectiveness = 1 - Math.exp(-NTU);
-
-      // Heat removal rate
-      const heatRate = effectiveness * C_cw * dT_simple;
-
+      const heatRate = condenserDuty(condenserNode, state);
       totalCondenserHeat += heatRate;
 
       const condRates = rates.flowNodes.get(condenserNodeId);
