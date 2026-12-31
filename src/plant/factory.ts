@@ -300,7 +300,6 @@ export function createDemoPlant() {
     simNodeId: 'core-coolant',
     fuelRodCount: 8,
     fuelTemperature: 900,
-    fuelMeltingPoint: 2800,
     controlRodCount: 3,
     controlRodPosition: 0.97,
   });

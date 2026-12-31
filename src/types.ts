@@ -444,7 +444,6 @@ export interface VesselComponent extends ComponentBase {
   fuelRodCount?: number;        // Number of fuel rods to display (visual, typically 8-12)
   actualFuelRodCount?: number;  // Actual number of fuel rods for simulation
   fuelTemperature?: number;     // Current fuel temperature in Kelvin
-  fuelMeltingPoint?: number;    // Fuel melting point in Kelvin (default 2800)
   // Control rod properties
   controlRodCount?: number;   // Number of control rod banks to display
   controlRodPosition?: number; // 0 = fully inserted, 1 = fully withdrawn
@@ -522,6 +521,7 @@ export interface ReactorVesselComponent extends ComponentBase {
   headThickness?: number;   // Closure plate thickness (m), for its conduction lag
   // Reference to contained core barrel component
   coreBarrelId?: string;    // ID of CoreBarrel component inside this vessel
+  initialNcg?: Record<string, number>; // Gas it is built with, partial pressures (bar)
   // Legacy fields for save file migration (will be removed after migration)
   insideBarrelId?: string;  // DEPRECATED - use coreBarrelId
   outsideBarrelId?: string; // DEPRECATED - vessel itself is the downcomer now
@@ -537,6 +537,10 @@ export interface CoreBarrelComponent extends ComponentBase {
   height: number;           // Barrel height (m)
   bottomGap: number;        // Gap from vessel bottom to barrel bottom (m)
   topGap: number;           // Gap from vessel top to barrel top (m)
+  /** 0-1, how full the core region is built when its fluid is two-phase and
+   *  states no quality. */
+  fillLevel?: number;
+  initialNcg?: Record<string, number>; // Gas it is built with, partial pressures (bar)
   // Fuel design (drives lattice-derived reactivity coefficients when set;
   // see simulation/lattice.ts). Default 5 w/o UO2.
   enrichment?: number;      // U-235 weight fraction (e.g. 0.05)
@@ -627,8 +631,9 @@ export interface CoreBarrelComponent extends ComponentBase {
   fuelRodCount?: number;        // Number of fuel rods to display (visual, typically 8-12)
   actualFuelRodCount?: number;  // Actual number of fuel rods for simulation
   fuelTemperature?: number;     // Current fuel temperature in Kelvin
-  fuelMeltingPoint?: number;    // Fuel melting point in Kelvin (default 2800)
   activeFuelHeight?: number;    // Height of active fuel region (m)
+  /** Diameter of the active core (m). Absent = as wide as innerDiameter. */
+  coreDiameter?: number;
   coreBottomElevation?: number; // Elevation of core bottom above barrel bottom (m)
   // Control rod properties
   controlRodCount?: number;     // Number of control rod banks to display

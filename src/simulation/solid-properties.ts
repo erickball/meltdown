@@ -92,6 +92,21 @@ export const SOLID_LABEL: Record<SolidMaterial, string> = {
   'corium-oxide': 'Corium (oxide melt)',
 };
 
+/**
+ * Where a fuel melts (K) and what that takes (J/kg). A property of the
+ * material, so nothing else states it: a core that stored its own used to be
+ * stamped with the oxide's whatever it was made of.
+ *
+ * UO2 by itself melts at 3120 K. 2800 K is where fuel rods come apart in this
+ * model - molten Zircaloy dissolves the oxide well below its own melting
+ * point - and it is what the relocated melt pool freezes at.
+ */
+export function fuelMelting(fuel: 'uo2' | 'uranium-metal'): { meltingPoint: number; latentHeatFusion: number } {
+  return fuel === 'uranium-metal'
+    ? { meltingPoint: 1405, latentHeatFusion: 38e3 }
+    : { meltingPoint: 2800, latentHeatFusion: 274e3 };
+}
+
 // ============================================================================
 // Specific heat
 // ============================================================================

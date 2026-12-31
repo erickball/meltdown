@@ -34,7 +34,7 @@
    "innerDiameter": 1.4, "thickness": 0.04, "height": 5.4,
    "bottomGap": 0.8, "topGap": 0.8,
    "fuelRodCount": 8, "actualFuelRodCount": 9000, "rodDiameter": 9.5,
-   "fuelTemperature": 500, "fuelMeltingPoint": 2800,
+   "fuelTemperature": 500,
    "activeFuelHeight": 3.5, "coreBottomElevation": 0.3,
    "controlRodCount": 4, "controlRodPosition": 0,
    "controlRodWorth": 0.12,

@@ -7,6 +7,7 @@ import { estimateComponentCost, formatCost } from './cost-estimation';
 import { ALL_GAS_SPECIES, GAS_PROPERTIES, type GasSpecies } from '../simulation/gas-properties';
 import { deriveControlRodWorth, type LatticeParams } from '../simulation/lattice';
 import { corePebbleGeometry } from '../simulation/factory';
+import { ratedSteamFlowFor } from '../simulation/turbine-expansion';
 import {
   ComponentPreset,
   getPresetsForType,
@@ -457,7 +458,7 @@ export const componentDefinitions: Record<string, {
       { name: 'endX', type: 'number', label: 'End X', default: 10, min: -200, max: 200, step: 0.5, unit: 'm', help: 'World X position of outlet end (a new pipe runs east from its start by its Length)' },
       { name: 'endY', type: 'number', label: 'End Y', default: 0, min: -200, max: 200, step: 0.5, unit: 'm', help: 'World Y position of outlet end (a new pipe runs east from its start by its Length)' },
       { name: 'endElevation', type: 'number', label: 'End Elevation', default: 0, min: -20, max: 100, step: 0.05, unit: 'm', help: 'Height of the outlet end\'s CENTRELINE above ground. A new pipe starts at half its diameter, resting on the ground, and follows the diameter until you type an elevation.' },
-      { name: 'roughness', type: 'number', label: 'Roughness', default: 0.0001, min: 0.00001, max: 0.01, step: 0.00001, unit: 'm' },
+      { name: 'roughness', type: 'number', label: 'Roughness', default: 0.000045, min: 0.000005, max: 0.01, step: 0.000005, unit: 'm', help: 'Height of the bumps on the inside of the pipe wall. New commercial steel is 0.000045 m (0.045 mm); old rusted or scaled pipe can be 1 mm or more. Rougher pipe takes more pressure to push the same flow through.' },
       { name: 'pebbleChute', type: 'checkbox', label: 'Defuel chute (full of pebbles)', default: false, help: 'The pipe stands full of fuel pebbles. Connect it straight to a pebble-bed core barrel and it becomes the way pebbles leave the core: if it breaks, the bed drains out through the hole into the room its lower end is in. A hole less than about 1.5 pebbles across jams. The pebbles also leave less room for gas and make it much harder for gas to flow through.' },
       { name: 'initialPhase', type: 'select', label: 'Initial Phase', default: 'liquid', options: [
         { value: 'liquid', label: 'Subcooled Liquid' },
@@ -625,7 +626,7 @@ export const componentDefinitions: Record<string, {
       { name: 'nqa1', type: 'checkbox', label: 'Use nuclear quality assurance standard', default: false, help: NQA1_HELP },
       MATERIAL_OPTION,
       { name: 'elevation', type: 'number', label: 'Elevation', default: 0, min: -20, max: 50, step: 0.5, unit: 'm', help: 'Height above ground level (negative for basement placement, e.g. condensate pumps)' },
-      { name: 'type', type: 'select', label: 'Pump Type', default: 'centrifugal', options: [
+      { name: 'type', type: 'select', label: 'Pump Type', default: 'centrifugal', help: 'Decides how much head the pump keeps when it cavitates or draws in vapour, and what it costs. Both types follow the same head curve: a positive displacement pump here does NOT yet hold a constant flow against any pressure, as a real one would.', options: [
         { value: 'centrifugal', label: 'Centrifugal' },
         { value: 'positive', label: 'Positive Displacement' }
       ]},
@@ -852,8 +853,8 @@ export const componentDefinitions: Record<string, {
       })),
       // Calculated fields
       { name: 'ratedSteamFlow', type: 'calculated', label: 'Rated Steam Flow', default: 0, unit: 'kg/s',
+        help: 'What makes the rated power from dry saturated steam at the design inlet pressure, with nothing bled off for feedwater heating. Bleeds take power off the machine; superheated steam adds to it.',
         calculate: (p) => {
-          // P = m_dot * eta_turbine * eta_gen * delta_h
           // Sized at the DESIGN inlet pressure when one is set - inletPressure
           // holds the live/current condition after a simulation has run
           const P_in = ((p.designInletPressure > 0 ? p.designInletPressure : p.inletPressure) || 60) * 1e5;  // Pa
@@ -862,12 +863,9 @@ export const componentDefinitions: Record<string, {
           const eta_g = (p.generatorEfficiency || 98) / 100;
           const power = (p.ratedPower || 1000) * 1e6;  // W
 
-          // Approximate enthalpy drop: ~900 kJ/kg for typical 60 bar -> 0.05 bar
-          const pressureRatio = P_in / P_out;
-          const deltaH = 200000 * Math.log(pressureRatio);  // J/kg
-
-          const steamFlow = power / (eta_t * eta_g * deltaH);
-          return steamFlow.toFixed(0);
+          if (!(P_out < P_in)) return '-';
+          return ratedSteamFlowFor(power / eta_g, P_in, P_out, eta_t,
+            turbineExtractionSlots().map(slot => (p[extractionSlotField(slot)] || 0) * 1e5)).toFixed(0);
         }
       },
       { name: 'length', type: 'calculated', label: 'Turbine Length', default: 0, unit: 'm',
@@ -938,11 +936,8 @@ export const componentDefinitions: Record<string, {
           const P_in = (p.inletPressure || 60) * 1e5;
           const P_out = (p.exhaustPressure || 1) * 1e5;
           const eta_t = (p.turbineEfficiency || 70) / 100;
-          const pressureRatio = P_in / P_out;
-          const deltaH = 200000 * Math.log(pressureRatio);  // J/kg
-
-          const steamFlow = shaftPower / (eta_t * deltaH);
-          return steamFlow.toFixed(1);
+          if (!(P_out < P_in)) return '-';
+          return ratedSteamFlowFor(shaftPower, P_in, P_out, eta_t).toFixed(1);
         }
       },
       { name: 'length', type: 'calculated', label: 'Assembly Length', default: 0, unit: 'm',

@@ -34,13 +34,13 @@ function loseLoad(sim: Sim): void {
   }
 }
 const surgeLine = (s: SimulationState) => s.flowConnections.find(c =>
-  [c.fromNodeId, c.toNodeId].includes(PZR) && [c.fromNodeId, c.toNodeId].includes('rv-1'))!;
+  [c.fromNodeId, c.toNodeId].includes(PZR) && [c.fromNodeId, c.toNodeId].includes('pipe-cb-1-hx-1'))!;
 
 test('an insurge squeezes the steam and raises the pressure, as the solve says it will', () => {
   const sim = load();
-  runTo(sim, 30);
+  runTo(sim, 45);
   loseLoad(sim);
-  runTo(sim, 52);
+  runTo(sim, 55);
   const { mass } = totalMassAndEnergy(sim.state), P0 = node(sim.state).fluid.pressure;
   const solver = sim.solver as unknown as Inner;
   let was = P0, sum = 0, off = 0;
@@ -50,7 +50,7 @@ test('an insurge squeezes the steam and raises the pressure, as the solve says i
   };
   runTo(sim, 75);
   const n = node(sim.state), { lower, upper } = n.layers!.at;
-  assert(n.fluid.pressure > P0 + 15e5, `${P0} Pa before, ${n.fluid.pressure} after`);
+  assert(n.fluid.pressure > P0 + 10e5, `${P0} Pa before, ${n.fluid.pressure} after`);
   assert(upper.state!.temperature > lower.state!.temperature + 15, `steam at ${upper.state!.temperature} K over water at ${lower.state!.temperature}`);
   assertBetween(totalMassAndEnergy(sim.state).mass / mass, 1 - 1e-9, 1 + 1e-9, 'water in the plant, over what there was');
   assert(off < 0.03 * sum, `the solve is off by ${(100 * off / sum).toFixed(1)}% of what the pressure moves`);

@@ -22,7 +22,7 @@
  */
 
 import {
-  tubeFlowBoilingFilm, tubeFilmCondensation, tubeBoilingSuperheatForFlux,
+  tubeFlowBoilingFilm, tubeFilmCondensation, tubeBoilingSuperheatForFlux, tubeSubcooledBoilingFilm,
   H_TUBE_BOILING, saturationAtP,
 } from '../src/simulation/otsg';
 import { tubeSinglePhaseFilm, NU_STILL_TUBE } from '../src/simulation/operators/otsg-operator';
@@ -190,6 +190,19 @@ for (const dT of [-1, -0.1, -0.01, -1e-4, 1e-4, 0.01, 0.1, 1]) {
   console.log(`    dT ${dT.toString().padStart(7)} K  flux ${(flux / 1e3).toFixed(4).padStart(10)} kW/m2`);
   check(Number.isFinite(flux), `the wet-wall flux must be finite at dT = ${dT}`);
 }
+// Subcooled boiling is Chen's own nucleate term with no net vapour: what the
+// boiling film adds at zero quality once the wall passes saturation.
+for (const [G, dT] of [[0, 3.7], [500, 3.7], [500, 15], [2000, 8]]) {
+  const added = tubeFlowBoilingFilm(165e5, 0, G, 0.016, dT) - tubeFlowBoilingFilm(165e5, 0, G, 0.016, 0);
+  const sub = tubeSubcooledBoilingFilm(165e5, G, 0.016, dT);
+  check(Math.abs(sub / added - 1) < 1e-9,
+    `subcooled boiling at G=${G}, dT=${dT} is ${sub.toFixed(0)}, Chen's nucleate term ${added.toFixed(0)} W/m2-K`);
+}
+check(tubeSubcooledBoilingFilm(165e5, 500, 0.016, 0) === 0 && tubeSubcooledBoilingFilm(165e5, 500, 0.016, -20) === 0,
+  'a wall at or below saturation boils nothing');
+check(tubeSubcooledBoilingFilm(165e5, 500, 0.016, 1e-3) * 1e-3 < 1,
+  'subcooled boiling comes in from nothing at saturation');
+
 const fluxJustBelow = (tubeFlowBoilingFilm(165e5, 0.5, 500, 0.016, -1e-6) +
   tubeFilmCondensation(165e5, -1e-6, 1)) * -1e-6;
 const fluxJustAbove = (tubeFlowBoilingFilm(165e5, 0.5, 500, 0.016, 1e-6)) * 1e-6;

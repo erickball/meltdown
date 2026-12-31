@@ -131,6 +131,7 @@ const TESTS: TestDef[] = [
   { file: 'scripts/test-layered-vessel.ts', fast: false },
   { file: 'scripts/test-suppression-pool.ts', fast: true },
   { file: 'scripts/check-core-barrel.ts', fast: true },
+  { file: 'scripts/test-design-inputs.ts', fast: true },
   { file: 'scripts/check-vessel-steel-mass.ts', fast: true },
   { file: 'scripts/check-radiant-overlap.ts', fast: true },
   { file: 'scripts/check-pebble-packing.ts', fast: true },
