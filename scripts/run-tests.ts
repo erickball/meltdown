@@ -46,6 +46,7 @@ const TESTS: TestDef[] = [
   { file: 'scripts/test-hx-geometry.ts', fast: true },
   { file: 'scripts/test-building-leakage.ts', fast: true },
   { file: 'scripts/test-building-exhaust.ts', fast: true },
+  { file: 'scripts/test-building-wind.ts', fast: true },
   { file: 'scripts/test-vessel-volume.ts', fast: true },
   { file: 'scripts/test-flow-physics.ts', fast: true },
   { file: 'scripts/test-blowdown.ts', fast: true },

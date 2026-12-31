@@ -13,7 +13,7 @@ let open: HTMLElement | null = null;
 
 interface Field { key: string; label: string; value: string; tip: string; min?: number; max?: number; options?: Array<[string, string]> }
 const FIELDS: Field[] = [
-  { key: 'wind', label: 'Wind (m/s)', value: '5', min: 0.5, max: 40, tip: 'Wind speed 10 m above the ground. A light wind carries the plume slowly and thins it less, so doses are higher.' },
+  { key: 'wind', label: 'Wind (m/s)', value: '5', min: 0.5, max: 40, tip: 'Wind speed 10 m above the ground. A light wind carries the plume slowly and thins it less, so doses are higher. Starts at the wind the plant itself stands in, if one is set.' },
   { key: 'toward', label: 'Blowing toward (deg)', value: '90', min: 0, max: 360, tip: 'The direction the plume goes, clockwise from north. Everyone is spread evenly round this made-up site, so it changes nothing yet.' },
   { key: 'stability', label: 'Air', value: 'D', tip: 'Pasquill stability class. Sunny, churning air (A) thins a plume quickly. A calm clear night (F) keeps it narrow and low: the worst case for people nearby.',
     options: STABILITIES.map((s, i) => [s, `${s} - ${['very unstable', 'unstable', 'slightly unstable', 'neutral', 'stable', 'very stable'][i]}`]) },
@@ -24,8 +24,9 @@ const FIELDS: Field[] = [
     options: [['decay', 'As its decay heat says'], ['full', 'A month at full power']] },
 ];
 
-/** `read` gives the log and the outside air in K as they are now. */
-export function showOffsiteDoses(read: () => { log: ReleaseRecord; airTemperature: number }): void {
+/** `read` gives the log and the outside air in K as they are now; `plantWind` is
+ *  the wind the plant stands in, m/s, if it has one. */
+export function showOffsiteDoses(read: () => { log: ReleaseRecord; airTemperature: number }, plantWind?: number): void {
   open?.remove();
   const root = open = document.createElement('div');
   root.className = 'component-dialog';
@@ -42,6 +43,7 @@ export function showOffsiteDoses(read: () => { log: ReleaseRecord; airTemperatur
     </div></div>`;
   document.body.appendChild(root);
   const close = () => { root.remove(); if (open === root) open = null; };
+  if (plantWind) root.querySelector<HTMLInputElement>('[data-key="wind"]')!.value = String(plantWind);
   root.querySelector('.dialog-close')!.addEventListener('click', close);
   // Typing here must not reach the plant's own keys
   root.addEventListener('keydown', e => { e.stopPropagation(); if (e.key === 'Escape') close(); });

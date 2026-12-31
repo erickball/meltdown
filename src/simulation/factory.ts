@@ -2530,7 +2530,8 @@ export function createSimulationFromPlant(plantStateIn: PlantState): SimulationS
   for (const [id, component] of plantState.components) {
     if (component.type !== 'building') continue;
     const rooms = buildingRoomsOf(component).map(r => state.flowNodes.get(`${id}${r.suffix}`)!);
-    openBuilding(component as Parameters<typeof openBuilding>[0], rooms, rooms[0].containerId ?? ENVIRONMENT_NODE_ID, state, drawStrengthFactor);
+    openBuilding(component as Parameters<typeof openBuilding>[0], rooms, rooms[0].containerId ?? ENVIRONMENT_NODE_ID, state, drawStrengthFactor,
+      plantState.ambient?.windSpeed);
   }
 
   // Every flow connection must reference nodes that exist. The solvers all

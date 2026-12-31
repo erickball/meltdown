@@ -19,9 +19,19 @@
  *
  * The opening is spread over the height of the room, so a hot room draws air
  * in low and lets it out high (operators/exchange-flow.ts), as a tall crack
- * would. Not in the model: aerosol caught in the cracks, which would hold back
- * some of the iodine and caesium; wind; anything below ground, which is taken
- * to be sealed by the soil; and the slabs between rooms.
+ * would.
+ *
+ * Wind presses on the side that faces it and sucks on the others, so it blows
+ * through: in at the front and out where it sucks hardest, the sides and roof
+ * (a box's back wall is in between, and can go either way). In a wind each
+ * room's opening is shared among those faces, each with its own pressure
+ * outside (FACES), and the flow solve does the rest.
+ *
+ * Not in the model: aerosol caught in the cracks, which would hold back some of
+ * the iodine and caesium; anything below ground, which is taken to be sealed by
+ * the soil; the slabs between rooms; and of the wind, which way it blows, gusts,
+ * shelter from what stands near, its suction over a stack, and its pressure on
+ * blowout panels and burst walls.
  */
 import type { FlowConnection, FlowNode, SimulationState, BurstState } from './types';
 import type { ConstraintOperator } from './rk45-solver';
@@ -82,8 +92,33 @@ export function sealsLost(damage: number): number {
   return damage > 0 ? 0.5 * erfc(-Math.log(damage) / (SEAL_SPREAD * Math.SQRT2)) : 0;
 }
 
+/**
+ * Wind pressure on a building's faces, over the wind's own at roof height, and
+ * the share of the wall each is. Round textbook averages, from memory and not
+ * checked against a table: a box square on to the wind, and a short cylinder
+ * (whose sides are sucked at hard, but only near the shoulder).
+ */
+interface Face { name: string; share: number; cp: number }
+export const FACES: Record<'rectangle' | 'cylinder', { walls: readonly Face[]; roof: number }> = {
+  rectangle: {
+    walls: [{ name: 'windward', share: 0.25, cp: 0.6 }, { name: 'side', share: 0.5, cp: -0.65 }, { name: 'lee', share: 0.25, cp: -0.3 }],
+    roof: -0.5,
+  },
+  cylinder: {
+    walls: [{ name: 'windward', share: 0.2, cp: 0.6 }, { name: 'side', share: 0.4, cp: -0.6 }, { name: 'lee', share: 0.4, cp: -0.5 }],
+    roof: -0.6,
+  },
+};
+/** The wind's stagnation pressure at `height` m, Pa, for its speed at 10 m: open
+ *  country and neutral air, as the plume model has it (consequences/atmosphere.ts). */
+export function windPressureAt(height: number, speed10: number): number {
+  return 0.5 * 1.2 * (speed10 * (Math.max(height, 10) / 10) ** 0.15) ** 2;
+}
+
 export interface LeakState {
   buildingId: string;
+  /** Which way the wall it is in faces the wind. Absent = all round. */
+  face?: string;
   envelope: number;      // m2 of outside wall and roof, above ground
   asBuilt: number;       // m2 per m2 of it
   sealDamage: number;    // life used up; 1 = half of them gone
@@ -143,32 +178,47 @@ function opening(id: string, node: FlowNode, outside: FlowNode, area: number, fr
   };
 }
 
-export const leakId = (nodeId: string): string => `leak-${nodeId}`;
+export const leakId = (nodeId: string, face?: string): string => `leak-${nodeId}${face ? `-${face}` : ''}`;
 export const ventId = (nodeId: string): string => `${nodeId}-vent`;
 
 /**
  * Opens a building's rooms to what is around it: each one's leaks, its blowout
  * panel if it has them, and its duct to the exhaust fan. `scatter` draws a
- * panel's or a filter's strength.
+ * panel's or a filter's strength; `windSpeed` is m/s at 10 m.
  */
 export function openBuilding(
   building: Shell & { id: string; label?: string; sealing?: string; ventArea?: number; ventPressure?: number; fanRunning?: boolean } & ExhaustSpec,
-  rooms: readonly FlowNode[], outsideId: string, state: SimulationState, scatter: () => number,
+  rooms: readonly FlowNode[], outsideId: string, state: SimulationState, scatter: () => number, windSpeed = 0,
 ): void {
+  if (!(windSpeed >= 0)) throw new Error(`[Leakage] a wind of ${windSpeed} m/s`);
   const outside = state.flowNodes.get(outsideId);
   if (!outside) throw new Error(`[Leakage] '${building.id}' stands in '${outsideId}', which has no fluid`);
   const { perimeter, roof } = shellAreas(building);
   const exposed = rooms.map((node, k) => {
     const top = node.elevation + node.height!;
     const bottom = Math.max(node.elevation, node.groundHeight ?? node.elevation);
-    return { node, top, bottom, envelope: perimeter * Math.max(0, top - bottom) + (k === rooms.length - 1 ? roof : 0) };
+    const wall = perimeter * Math.max(0, top - bottom), over = k === rooms.length - 1 ? roof : 0;
+    return { node, top, bottom, wall, over, envelope: wall + over };
   }).filter(r => r.top > r.bottom);          // the rest are cellars
   const whole = exposed.reduce((s, r) => s + r.envelope, 0);
-  exposed.forEach(({ node, top, bottom, envelope }) => {
-    const leak: LeakState = {
-      buildingId: building.id, envelope, asBuilt: SEALING[sealingOf(building)].opening, sealDamage: 0, worstLoad: 0,
-    };
-    state.flowConnections.push({ ...opening(leakId(node.id), node, outside, leakArea(leak).total, bottom, top), leak });
+  // Inside another building there is none
+  const wind = outside.isBoundary && windSpeed > 0
+    ? windPressureAt(Math.max(...exposed.map(r => r.top - (r.node.groundHeight ?? 0))), windSpeed) : 0;
+  const faces = FACES[building.shape === 'rectangle' ? 'rectangle' : 'cylinder'];
+  exposed.forEach(({ node, top, bottom, wall, over, envelope }) => {
+    const parts: Array<{ face?: string; area: number; cp: number }> = wind > 0
+      ? [...faces.walls.map(f => ({ face: f.name, area: wall * f.share, cp: f.cp })), ...(over > 0 ? [{ face: 'roof', area: over, cp: faces.roof }] : [])]
+      : [{ area: envelope, cp: 0 }];
+    for (const { face, area, cp } of parts) {
+      const leak: LeakState = {
+        buildingId: building.id, ...(face ? { face } : {}), envelope: area,
+        asBuilt: SEALING[sealingOf(building)].opening, sealDamage: 0, worstLoad: 0,
+      };
+      state.flowConnections.push({
+        ...opening(leakId(node.id, face), node, outside, leakArea(leak).total, bottom, top), leak,
+        ...(cp !== 0 ? { windPressure: cp * wind } : {}),
+      });
+    }
     exhaustRoom(building, node, state.flowNodes.get('atmosphere')!, envelope / whole, state, scatter);
 
     const area = building.ventArea ?? 0;

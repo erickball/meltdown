@@ -188,6 +188,18 @@ export function readReleaseLog(state: SimulationState): ReleaseRecord | undefine
   return { ...log, segments: [...log.segments, ...bin.segments], history: [...log.history, bin.history] };
 }
 
+/** The log with its bin written up early, for a plant about to be edited: an
+ *  opening that has let something go may not be there afterwards. */
+export function cutReleaseLog(state: SimulationState): ReleaseLog {
+  const log = state.releaseLog!;
+  if (!(state.time > log.binStart)) return log;
+  const bin = closeBin(state, log);
+  return {
+    ...log, segments: [...log.segments, ...bin.segments], history: [...log.history, bin.history],
+    binStart: state.time, fissionEnergy: 0, open: new Map(),
+  };
+}
+
 /** Cuts the log into bins. Only ever sees accepted steps. */
 export class ReleaseLogOperator implements ConstraintOperator {
   name = 'ReleaseLog';

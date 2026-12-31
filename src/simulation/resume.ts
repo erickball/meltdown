@@ -42,6 +42,7 @@
  *    component is edited (the audit skips them for that reason).
  */
 
+import { leakArea } from './building-leakage';
 import { fansOf } from './building-exhaust';
 import { SimulationState, FlowNode } from './types';
 import { PlantState } from '../types';
@@ -55,7 +56,7 @@ import { assignFlowConnectionIds } from './connection-ids';
 import { createSimulationFromPlant } from './factory';
 import { meanTemperature, rackSections } from './rack-sections';
 import { dropPoolCover } from './pool-structure';
-import { createReleaseLog } from './release-log';
+import { createReleaseLog, cutReleaseLog } from './release-log';
 import { carryElectricalState, writeElectricalToPlant } from './electrical';
 
 // ============================================================================
@@ -704,6 +705,16 @@ export function transplantSimulationState(
   const currentConnIds = assignFlowConnectionIds(plant.connections);
   const currentConnJson = new Map<string, string>();
   plant.connections.forEach((conn, i) => currentConnJson.set(currentConnIds[i], stableStringify(conn, true)));
+  // Hot seals and torn walls stay so until the building is edited. By room: the
+  // wind getting up or dropping shares its opening out differently, and all of
+  // them have been through the same.
+  for (const freshConn of fresh.flowConnections) {
+    if (!freshConn.leak || dirty.has(freshConn.leak.buildingId)) continue;
+    const was = saved.flowConnections.find(c => c.leak && c.fromNodeId === freshConn.fromNodeId)?.leak;
+    if (!was) continue;
+    freshConn.leak = { ...freshConn.leak, sealDamage: was.sealDamage, worstLoad: was.worstLoad };
+    freshConn.flowArea = leakArea(freshConn.leak).total;
+  }
   for (const freshConn of fresh.flowConnections) {
     const savedConn = savedConns.get(freshConn.id);
     if (!savedConn) continue;
@@ -714,11 +725,6 @@ export function transplantSimulationState(
     if (snapJson !== undefined && snapJson !== currentConnJson.get(freshConn.id)) continue; // edited
     freshConn.massFlowRate = savedConn.massFlowRate;
     freshConn.currentFlowPhase = savedConn.currentFlowPhase;
-    // Hot seals and torn walls stay so until the building is edited
-    if (freshConn.leak && savedConn.leak && !dirty.has(freshConn.leak.buildingId)) {
-      freshConn.leak = savedConn.leak;
-      freshConn.flowArea = savedConn.flowArea;
-    }
     if (freshConn.exhaust && savedConn.exhaust && !dirty.has(freshConn.exhaust.buildingId)) {
       freshConn.exhaust = savedConn.exhaust;         // burst filters stay burst
       freshConn.resistanceCoeff = savedConn.resistanceCoeff;
@@ -756,7 +762,7 @@ export function transplantSimulationState(
   // The log goes on if it was running and still is; turned on just now, it
   // starts from here, with the core as it stands
   if (fresh.releaseLog) {
-    fresh.releaseLog = saved.releaseLog ? saved.releaseLog : createReleaseLog(fresh, fresh.releaseLog.binLength);
+    fresh.releaseLog = saved.releaseLog ? cutReleaseLog(saved) : createReleaseLog(fresh, fresh.releaseLog.binLength);
   }
   if (saved.surfaceWater && fresh.surfaceWater) fresh.surfaceWater = saved.surfaceWater;
   carryScenarioProgress(fresh, saved);

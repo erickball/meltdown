@@ -3,6 +3,7 @@
  */
 
 import { leakArea } from './simulation/building-leakage';
+import { exchangeLegs } from './simulation/operators/exchange-flow';
 import { pressureAtConnection } from './simulation/operators/connection-hydraulics';
 import { drivesOf, fansOf, filterDrop } from './simulation/building-exhaust';
 import {
@@ -1158,6 +1159,23 @@ function designPressureNote(
     `${over ? ' - EXCEEDED' : ''}">/ ${designBar} bar(g) design</span>`;
 }
 
+/** What passes through a building's walls now, each way. */
+function leakSection(buildingId: string, state: SimulationState): string {
+  const leaks = state.flowConnections.filter(c => c.leak?.buildingId === buildingId);
+  if (leaks.length === 0) return '';
+  let into = 0, out = 0;
+  for (const c of leaks) { out += Math.max(0, c.massFlowRate); into += Math.max(0, -c.massFlowRate); }
+  for (const leg of exchangeLegs(state)) {
+    if (leg.conn.leak?.buildingId !== buildingId) continue;
+    if (leg.fromIsDonor) out += leg.massFlow; else into += leg.massFlow;
+  }
+  const row = (label: string, kgs: number, title: string) =>
+    `<div class="detail-row"><span class="detail-label" title="${title}">${label}:</span><span class="detail-value">${Number(kgs.toPrecision(2))} kg/s</span></div>`;
+  return '<div class="detail-section"><div class="detail-section-title">Leakage</div>' +
+    row('Out through walls', out, 'Leaving by the gaps in the walls and roof, unfiltered. Pressure inside, heat (out near the top) and wind (out on the sheltered sides) all drive it; an exhaust fan strong enough stops it.') +
+    row('In through walls', into, 'Outside air coming in by the same gaps.') + '</div>';
+}
+
 /** A building's exhaust fan: its button, what it draws, the vacuum, the filters. */
 function exhaustSection(buildingId: string, state: SimulationState): string {
   const fans = fansOf(state, buildingId);
@@ -1183,7 +1201,7 @@ function exhaustSection(buildingId: string, state: SimulationState): string {
     `<div class="detail-row"><button id="pump-toggle-btn" style="background: ${running ? '#744' : '#264'}; color: #fff; border: none; padding: 6px 14px; border-radius: 4px; cursor: pointer; font-size: 12px; font-weight: bold;" title="${running ? 'Stop the fan (it coasts down, and the vacuum goes)' : 'Start the fan'}">${running ? 'STOP' : 'START'}</button>` +
     `<span class="detail-value">${(effectiveSpeed * 100).toFixed(0)}% speed</span></div>` +
     row('Drawing', `${Number(flow.toPrecision(3))} m³/s`, 'Up the stack, as outside air. With the fan stopped, whatever pressure or heat in the building still pushes through.') +
-    row('Vacuum', `${least.toFixed(0)} Pa`, 'How far the building is below the air outside, at mid-height; the least of its rooms. While it is positive, leaks run inward. A hot building can still leak out near its roof.', least < 0) +
+    row('Vacuum', `${least.toFixed(0)} Pa`, 'How far the building is below the air outside, at mid-height; the least of its rooms. While it is positive, leaks run inward. A hot building can still leak out near its roof, and one in a wind on the sides away from it: see Leakage.', least < 0) +
     row('Filters', filters, 'They catch 99% of the aerosol (iodine, caesium) and none of the noble gas. They burst at about 14 kPa across them.', burst) +
     '</div>';
 }
@@ -1844,7 +1862,7 @@ export function updateComponentDetail(
     }
   }
 
-  if (component.type === 'building') html += exhaustSection(componentId, simState);
+  if (component.type === 'building') html += leakSection(componentId, simState) + exhaustSection(componentId, simState);
 
   // Electrical model: what this is fed from and whether it has power, or
   // (for the network's own pieces) its state and the operator's buttons
@@ -2181,11 +2199,11 @@ export function updateComponentDetail(
       const openingBadge = (conn: typeof simState.flowConnections[0]) => {
         const a = conn.leak && leakArea(conn.leak);
         const [name, why] = a
-          ? ['LEAKS', `All the gaps in this building's walls and roof together: ${mm2(a.asBuilt)} as built, ${mm2(a.seals)} from seals ruined by heat, ${mm2(a.tears)} torn open by pressure. Edit the building's sealing to change it.`]
+          ? ['LEAKS', `All the gaps in this building's ${conn.leak!.face ? 'walls or roof on that side of the wind' : 'walls and roof together'}: ${mm2(a.asBuilt)} as built, ${mm2(a.seals)} from seals ruined by heat, ${mm2(a.tears)} torn open by pressure. Edit the building's sealing to change it.`]
           : conn.exhaust
           ? ['EXHAUST FAN', 'The duct to the exhaust fan and up the stack. A damper stops anything coming back down it.']
           : ['BLOWOUT PANEL', 'Shut until the pressure across it reaches its setting, then open for good. Set on the building.'];
-        return `<span style="float: right; color: #fff; background: #567; font-size: 9px; font-weight: bold; padding: 1px 5px; border-radius: 2px;" title="${why}">${name}</span>`;
+        return `<span style="float: right; color: #fff; background: #567; font-size: 9px; font-weight: bold; padding: 1px 5px; border-radius: 2px;" title="${why}">${name}${conn.leak?.face ? ` (${conn.leak.face})` : ''}</span>`;
       };
 
       // A break is a flow path the simulation opened, not one the design

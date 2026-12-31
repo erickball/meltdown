@@ -2368,31 +2368,34 @@ function init() {
     const log = readReleaseLog(gameLoop.getState());
     if (!log) throw new Error('this run has no release log');
     return { log, airTemperature: plantState.ambient?.temperature ?? DEFAULT_AMBIENT_K };
-  }));
+  }, plantState.ambient?.windSpeed));
 
-  // The plant-level outside air (PlantState.ambient). Both fields blank means
+  // The plant-level outside air (PlantState.ambient). All its fields blank means
   // the model's default air, and the plant stops carrying an `ambient` at all.
   const onAmbientChange = (): void => {
     const tInput = document.getElementById('ambient-temperature-input') as HTMLInputElement | null;
     const rhInput = document.getElementById('ambient-humidity-input') as HTMLInputElement | null;
     const tText = tInput?.value.trim() ?? '';
     const rhText = rhInput?.value.trim() ?? '';
+    const windText = (document.getElementById('ambient-wind-input') as HTMLInputElement | null)?.value.trim() ?? '';
+    const windSpeed = windText === '' ? 0 : parseFloat(windText);
     const temperature = tText === '' ? DEFAULT_AMBIENT_K : parseFloat(tText) + 273.15;
     const relativeHumidity = rhText === '' ? DEFAULT_AMBIENT_RH : parseFloat(rhText) / 100;
     if (!(temperature > 0) || !Number.isFinite(temperature) ||
-        !(relativeHumidity >= 0 && relativeHumidity <= 1)) {
-      showNotification('Outside air: the temperature must be above absolute zero and the humidity between 0 and 100%.', 'warning', 6000);
+        !(relativeHumidity >= 0 && relativeHumidity <= 1) || !(windSpeed >= 0 && windSpeed <= 60)) {
+      showNotification('Outside air: the temperature must be above absolute zero, the humidity between 0 and 100% and the wind between 0 and 60 m/s.', 'warning', 6000);
       syncAmbientUI();
       return;
     }
-    liveEdit(`Setting the outside air to ${(temperature - 273.15).toFixed(1)} C, ${(relativeHumidity * 100).toFixed(0)}% RH`, () => {
-      if (tText === '' && rhText === '') delete plantState.ambient;
-      else plantState.ambient = { temperature, relativeHumidity };
+    liveEdit(`Setting the outside air to ${(temperature - 273.15).toFixed(1)} C, ${(relativeHumidity * 100).toFixed(0)}% RH, wind ${windSpeed} m/s`, () => {
+      if (tText === '' && rhText === '' && windSpeed === 0) delete plantState.ambient;
+      else plantState.ambient = { temperature, relativeHumidity, ...(windSpeed > 0 ? { windSpeed } : {}) };
     });
     syncAmbientUI();
   };
   document.getElementById('ambient-temperature-input')?.addEventListener('change', onAmbientChange);
   document.getElementById('ambient-humidity-input')?.addEventListener('change', onAmbientChange);
+  document.getElementById('ambient-wind-input')?.addEventListener('change', onAmbientChange);
   syncAmbientUI();
 
   // Scenario Details: the plant's name and description. The event rows wire
@@ -4043,6 +4046,8 @@ function init() {
     const rh = plantState.ambient?.relativeHumidity ?? DEFAULT_AMBIENT_RH;
     if (tInput) tInput.value = String(Math.round((t - 273.15) * 10) / 10);
     if (rhInput) rhInput.value = String(Math.round(rh * 100));
+    const windInput = document.getElementById('ambient-wind-input') as HTMLInputElement | null;
+    if (windInput) windInput.value = String(plantState.ambient?.windSpeed ?? 0);
   }
 
   // -------------------------------------------------------------------------

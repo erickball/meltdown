@@ -1190,6 +1190,8 @@ export interface FlowConnection {
   // connection to find it by.
   openPort?: { componentId: string; portId: string };
 
+  /** What the wind adds to the pressure outside this opening, Pa (building-leakage.ts). */
+  windPressure?: number;
   /** The leaks of a building's room (building-leakage.ts), which sets flowArea. */
   leak?: import('./building-leakage').LeakState;
   /** A building's blowout panel: the building. Its ValveState is `<node>-vent`. */
