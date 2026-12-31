@@ -88,8 +88,8 @@
  * - dNcg.H2 -= R, dNcg.O2 -= R/2: the removed moles' thermal energy stays
  *   in the node's internalEnergy (the NCG/water split re-attributes it).
  * - dMass += R * 0.018: product steam joins the water inventory.
- * - dEnergy += R * DELTA_U: the constant-volume reaction energy; heating the
- *   product steam from the reference state is paid out of this release.
+ * - dEnergy += R * DELTA_U: the reaction energy; what the product steam
+ *   holds is paid out of this release.
  *
  * CO COMBUSTION (MCCI generates CO): CO + 1/2 O2 -> CO2, 280 kJ/mol CO
  * (constant volume). CO rides the same rate machinery as H2 - one lambda,
@@ -389,12 +389,9 @@ export class HydrogenCombustionRateOperator implements RateOperator {
 
   /**
    * Chemical release per mol H2, H2 + 1/2 O2 -> H2O(g), DERIVED from
-   * formation enthalpies. Comes out near 276 kJ/mol rather than the 240 this
-   * carried before, because 240 was doing double duty: it was the reaction
-   * energy MINUS the energy needed to bring the product steam up from its
-   * reference state, which the operator did not book separately. Now that
-   * the product steam is created holding what the steam tables say, the
-   * constant is the pure chemistry.
+   * formation enthalpies, on the scale nodes store their energy on. Near 276
+   * kJ/mol: the 242 a table quotes, and 34 more that the new steam holds on
+   * the steam tables' scale over what the hydrogen and oxygen held on theirs.
    */
   private static readonly DELTA_U = reactionEnergyRelease(
     [gasParticipant('H2', 1), gasParticipant('O2', 0.5)],
@@ -570,33 +567,27 @@ export class HydrogenCombustionRateOperator implements RateOperator {
       const waterRate = rH2 * HydrogenCombustionRateOperator.H2O_MOLAR_MASS;
       nodeRates.dMass += waterRate;
 
-      // Everything here happens inside ONE node, so the only thing that has
-      // to be booked is the chemical release plus the difference between what
-      // the destroyed and created species hold. The moles removed leave their
-      // energy behind (the NCG/water split re-attributes it), so that energy
-      // has to come back out; the product steam joins the water inventory and
-      // must arrive holding what the steam tables say it holds at T, rather
-      // than being heated "out of the release" as a hard-coded DELTA_U used
-      // to arrange. Species energies come from the same caloric model the
-      // node reads its temperature back from, so the books close exactly.
-      const T = node.fluid.temperature;
-      const consumed =
-        rH2 * speciesEnergy('H2', T) +
-        rCO * speciesEnergy('CO', T) +
-        (rH2 + rCO) / 2 * speciesEnergy('O2', T);
-      const created =
-        rCO * speciesEnergy('CO2', T) +
-        waterRate * steamSpecificEnergy(node);
-
-      nodeRates.dEnergy +=
-        rH2 * HydrogenCombustionRateOperator.DELTA_U +
-        rCO * HydrogenCombustionRateOperator.DELTA_U_CO +
-        created - consumed;
+      // Everything here happens inside ONE node, so what it holds changes by
+      // the chemical release and nothing else: DELTA_U is on the scale nodes
+      // store their energy on (reactionEnergyRelease), the difference between
+      // what the species destroyed and created hold included. Adding that
+      // difference here as well made hydrogen burn 14% too hot.
+      const release = rH2 * HydrogenCombustionRateOperator.DELTA_U +
+        rCO * HydrogenCombustionRateOperator.DELTA_U_CO;
+      nodeRates.dEnergy += release;
       if (node.fluid.phase === 'two-phase') {
+        // What is left to warm the gas once the new steam and CO2 hold what
+        // they do at its temperature
+        const T = node.fluid.temperature;
+        const consumed =
+          rH2 * speciesEnergy('H2', T) +
+          rCO * speciesEnergy('CO', T) +
+          (rH2 + rCO) / 2 * speciesEnergy('O2', T);
+        const created =
+          rCO * speciesEnergy('CO2', T) +
+          waterRate * steamSpecificEnergy(node);
         nodeRates.dGasSteam = (nodeRates.dGasSteam ?? 0) + waterRate;
-        nodeRates.dGasHeat = (nodeRates.dGasHeat ?? 0) +
-          rH2 * HydrogenCombustionRateOperator.DELTA_U +
-          rCO * HydrogenCombustionRateOperator.DELTA_U_CO;
+        nodeRates.dGasHeat = (nodeRates.dGasHeat ?? 0) + release + consumed - created;
       }
       rates.flowNodes.set(id, nodeRates);
     }
