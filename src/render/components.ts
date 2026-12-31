@@ -777,7 +777,7 @@ export function renderComponent(
       renderPump(ctx, component, view);
       break;
     case 'vessel':
-      renderVessel(ctx, component, view, isSimulating);
+      renderVessel(ctx, component, view, isSimulating, plantState);
       break;
     case 'valve':
       renderValve(ctx, component, view, connections);
@@ -1529,7 +1529,7 @@ function renderPump(ctx: CanvasRenderingContext2D, pump: PumpComponent, view: Vi
   ctx.restore();  // Restore from horizontal mirror transform
 }
 
-function renderVessel(ctx: CanvasRenderingContext2D, vessel: VesselComponent, view: ViewState, isSimulating: boolean = false): void {
+function renderVessel(ctx: CanvasRenderingContext2D, vessel: VesselComponent, view: ViewState, isSimulating: boolean = false, plantState?: PlantState): void {
   const innerR = (vessel.innerDiameter / 2) * view.zoom;
 
   const wallThickness = drawnWallThickness(vessel, 0.2);
@@ -1611,8 +1611,17 @@ function renderVessel(ctx: CanvasRenderingContext2D, vessel: VesselComponent, vi
 
   ctx.restore();
 
-  // Fuel rods and control rods (if this is a reactor vessel with fuel)
-  if (vessel.fuelRodCount && vessel.fuelRodCount > 0) {
+  // A pebble core standing in the tank: the tank itself carries its design
+  const tankCore = vessel as unknown as CoreBarrelComponent;
+  if (tankCore.fuelForm === 'pebbles') {
+    const { diameter, activeHeight } = coreCylinder(vessel);
+    const aboveBase = tankCore.coreBottomElevation ?? 0.5;
+    renderCore(ctx, tankCore, vessel, view, getFuelColor(vessel.fuelTemperature ?? 600), {
+      diameter, height: activeHeight, top: h / 2 - (aboveBase + activeHeight) * view.zoom,
+      aboveBase, floor: wallThickness,
+    }, plantState);
+  } else if (vessel.fuelRodCount && vessel.fuelRodCount > 0) {
+    // Fuel rods and control rods (if this is a reactor vessel with fuel)
     const fuelTemp = vessel.fuelTemperature ?? 600; // Default to warm if not set
     const fuelColor = getFuelColor(fuelTemp);
 
@@ -1760,6 +1769,221 @@ export function drawCorePowerLabel(ctx: CanvasRenderingContext2D, thermalPowerW:
   ctx.restore();
 }
 
+/**
+ * A core at its real size: the reflector, the pebble bed or rod lattice, and
+ * the control rods. `core` is the component that has the core's design, which
+ * is a reactor's barrel or the tank the core stands in; `vessel` is what
+ * encloses it, and where an old design keeps the fuel's fields. `at` places
+ * the active core: `top` is its top edge (px, from the vessel's centre),
+ * `aboveBase` its bottom and `floor` the inside of the vessel's own bottom
+ * (m above the vessel's base).
+ */
+function renderCore(
+  ctx: CanvasRenderingContext2D, core: CoreBarrelComponent | undefined,
+  vessel: ReactorVesselComponent | VesselComponent, view: ViewState, fuelColor: string,
+  at: { diameter: number; height: number; top: number; aboveBase: number; floor: number }, plantState?: PlantState,
+): void {
+  const { diameter: coreDiameterWorld, height: coreHeightWorld, top: coreTop } = at;
+  const coreRadiusPx = (coreDiameterWorld / 2) * view.zoom;
+  const coreHeightPx = coreHeightWorld * view.zoom;
+  const fuelForm = core?.fuelForm ?? (vessel as any).fuelForm ?? 'rods';
+  let rodWidthPx = Math.max(4, coreRadiusPx * 0.05);
+
+  // Graphite reflector. coreReflectorGeometry grows the active core by
+  // reflectorThickness in every direction, so what it models is that grown
+  // cylinder with the core cut out of it - drawn here as the grown block,
+  // with the fuel painted over the middle of it below. It is hundreds of
+  // tonnes of graphite and the conduction path out to the vessel wall when
+  // forced cooling is gone, so a core that has one should show it.
+  const reflectorThicknessWorld = core?.reflectorThickness ?? 0;
+  const reflectorThicknessPx = reflectorThicknessWorld * view.zoom;
+  // A pebble bed's heap, hopper and chute, the chute running down to the
+  // pipe that carries it on, else to the inside of the vessel's bottom
+  // (pebble-bed-shape.ts)
+  const chute = core && plantState ? chuteUnderBed(core, plantState.connections, plantState.components) : undefined;
+  const pebbleDiameterWorld = (core?.pebbleDiameter ?? 60) / 1000;
+  const bed = fuelForm === 'pebbles'
+    ? pebbleBedShape(coreDiameterWorld / 2, coreHeightWorld, pebbleDiameterWorld,
+        (chute ? chute.top - (vessel.elevation ?? 0) : at.floor) - at.aboveBase,
+        chute?.pipe.diameter)
+    : undefined;
+  const bedBaseY = coreTop + coreHeightPx;
+  if (reflectorThicknessPx > 0) {
+    ctx.save();
+    if (bed) {
+      // The block is hollow where the pebbles are and in the gas space over
+      // the heap: what the barrel holds shows there, above a bed that has
+      // drained too
+      ctx.beginPath();
+      ctx.rect(-coreRadiusPx - reflectorThicknessPx, coreTop - reflectorThicknessPx,
+        (coreRadiusPx + reflectorThicknessPx) * 2, coreHeightPx + 2 * reflectorThicknessPx);
+      pebbleSpacePath(ctx, bed, bedBaseY, view.zoom,
+        Math.max(coreTop - reflectorThicknessPx, bedBaseY - (bed.apex + 2 * pebbleDiameterWorld) * view.zoom));
+      ctx.clip('evenodd');
+    }
+    ctx.fillStyle = COLORS.graphite;
+    ctx.fillRect(
+      -coreRadiusPx - reflectorThicknessPx,
+      coreTop - reflectorThicknessPx,
+      (coreRadiusPx + reflectorThicknessPx) * 2,
+      coreHeightPx + 2 * reflectorThicknessPx,
+    );
+    ctx.restore();
+  }
+
+  // Control rods go on top of the fuel, drawn by a closure only so the
+  // declaration can sit next to the reflector geometry it depends on.
+  const drawControlRods = () => {
+    // Control rod properties are on core barrel (new) or vessel (legacy)
+    const controlRodCount = core?.controlRodCount ?? (vessel as any).controlRodCount ?? 0;
+    if (controlRodCount <= 0) return;
+
+    const controlRodPosition = core?.controlRodPosition ?? (vessel as any).controlRodPosition ?? 0.5;
+    // 0 = fully inserted (rod inside core), 1 = fully withdrawn (rod above
+    // core). Control rod length is always the same as core height, and the
+    // top of the rod moves up as it is withdrawn.
+    const controlRodLength = coreHeightPx;
+    const rodTop = coreTop - coreHeightPx * controlRodPosition;
+
+    // Rod x-positions: pebble-bed rods sit on a ring of channels in the side
+    // reflector, so the front view projects each to x = r cos(theta), with
+    // theta spanning half a turn to cover every distinct projected position
+    // (a channel at +theta and its mirror land on the same x). Drawn at the
+    // real absorber diameter, the projection leaves the bed visible between
+    // the rods - the channels bunch up at the RIM, where they are allowed to
+    // overlap, and spread out across the middle. Rod-lattice banks instead
+    // spread evenly across the core width.
+    const crPositions: number[] = [];
+    if (fuelForm === 'pebbles') {
+      const ringRadiusWorld = core?.controlRodRingDiameter !== undefined
+        ? core.controlRodRingDiameter / 2
+        : coreDiameterWorld / 2 + reflectorThicknessWorld / 2;
+      const ringRadiusPx = ringRadiusWorld * view.zoom;
+      for (let i = 0; i < controlRodCount; i++) {
+        crPositions.push(ringRadiusPx * Math.cos((i + 0.5) * Math.PI / controlRodCount));
+      }
+    } else {
+      const controlRodSpacing = (coreRadiusPx * 2 * 0.8) / (controlRodCount + 1);
+      for (let i = 0; i < controlRodCount; i++) {
+        crPositions.push(-coreRadiusPx * 0.8 + controlRodSpacing * (i + 1));
+      }
+    }
+
+    // Width. A reflector ring has no neighbouring fuel to match, so it is
+    // drawn at the real absorber diameter and is allowed to overlap where
+    // the projection crowds the rim - that crowding is real. A lattice bank
+    // instead matches the lattice it sits in, which is itself inflated for
+    // visibility, or it would be a fraction of a pixel beside 4px fuel rods.
+    // 130 mm is HTGR-scale generic; set controlRodDiameter for a real core.
+    const controlRodWidth = fuelForm === 'pebbles'
+      ? ((core?.controlRodDiameter ?? 130) / 1000) * view.zoom
+      : rodWidthPx * 1.2;
+    // Cladding thickness as a fraction of the bar, never a fixed pixel, so
+    // it cannot swallow the gap between thin bars.
+    const claddingPx = controlRodWidth * 0.12;
+
+    for (const crX of crPositions) {
+      // Cladding is the rod's outer skin, so it goes INSIDE controlRodWidth
+      // and the absorber sits within it - drawing the skin outside instead
+      // made every rod 24% wider than the diameter asked for. Steel, not the
+      // old near-black #333: a withdrawn rod sits inside the top reflector,
+      // and a dark rim on dark graphite is invisible.
+      ctx.fillStyle = COLORS.steel;
+      ctx.fillRect(crX - controlRodWidth / 2, rodTop, controlRodWidth, controlRodLength);
+      ctx.fillStyle = '#111';
+      ctx.fillRect(
+        crX - controlRodWidth / 2 + claddingPx,
+        rodTop + claddingPx,
+        controlRodWidth - 2 * claddingPx,
+        controlRodLength - 2 * claddingPx,
+      );
+    }
+  };
+
+  if (bed) {
+    // Packed bed of graphite TRISO pebbles - no rod lattice to draw. A bed
+    // that has spilled is drawn with its surface fallen, so the core does
+    // not read as full while the model has it draining onto the floor.
+    // The chute's own pipe goes in first, its wall showing either side.
+    const chuteWallPx = Math.max(1, 0.1 * bed.chuteRadius * view.zoom);
+    const chuteR = bed.chuteRadius * view.zoom;
+    const chuteTopY = bedBaseY - bed.hopperBottom * view.zoom;
+    const chuteLengthPx = (bed.hopperBottom - bed.chuteBottom) * view.zoom;
+    ctx.fillStyle = COLORS.steelDark;
+    ctx.fillRect(-chuteR - chuteWallPx, chuteTopY, chuteWallPx, chuteLengthPx);
+    ctx.fillRect(chuteR, chuteTopY, chuteWallPx, chuteLengthPx);
+    renderPebbleBed(ctx, bed, bedBaseY, fuelColor, pebbleDiameterWorld,
+      view.zoom, core?.bedFillFraction ?? 1, chute ? chuteVolume(chute.pipe) : 0);
+  } else {
+    // Calculate grid dimensions based on rod pitch
+    const rodPitchMm = (core as any)?.rodPitch ?? (vessel as any).rodPitch ?? 12.6;
+    const rodPitchWorld = rodPitchMm / 1000; // Convert mm to m
+    const rodPitchPx = rodPitchWorld * view.zoom;
+
+    // Rod diameter (typically ~9.5mm for PWR fuel rods)
+    const rodDiameterMm = (core as any)?.rodDiameter ?? (vessel as any).rodDiameter ?? 9.5;
+    const rodDiameterWorld = rodDiameterMm / 1000;
+
+    // Calculate the ratio of rod diameter to pitch (typically ~0.75)
+    const rodToPitchRatio = rodDiameterWorld / rodPitchWorld;
+
+    // For visibility: rods need to be at least 4px wide with at least 2px gap between them
+    const minRodWidthPx = 4;
+    const minGapPx = 2;
+    const minPitchPx = minRodWidthPx + minGapPx;
+
+    // Calculate skip factor to ensure minimum pitch
+    let skipFactor = 1;
+    if (rodPitchPx < minPitchPx) {
+      skipFactor = Math.ceil(minPitchPx / rodPitchPx);
+    }
+
+    // Effective display pitch (in pixels)
+    const displayPitchPx = rodPitchPx * skipFactor;
+
+    // Rod width maintains the ratio to pitch, but ensure minimum gap
+    // Gap = pitch - rod width, so rod width = pitch * ratio
+    // But we also need gap >= minGapPx, so rod width <= pitch - minGapPx
+    const proportionalRodWidth = displayPitchPx * rodToPitchRatio;
+    const maxRodWidthForGap = displayPitchPx - minGapPx;
+    rodWidthPx = Math.min(proportionalRodWidth, maxRodWidthForGap);
+
+    // How many rods we'll actually display across the diameter
+    const displayPitchWorld = rodPitchWorld * skipFactor;
+    const displayRodsAcross = Math.floor(coreDiameterWorld / displayPitchWorld);
+
+    // Generate symmetrical rod positions within circular boundary
+    const rodPositions: number[] = [];
+    const halfGrid = displayRodsAcross / 2;
+
+    for (let col = 0; col < displayRodsAcross; col++) {
+      // X position in pixels (centered)
+      const xOffset = (col - halfGrid + 0.5) * displayPitchPx;
+
+      // Check if this position is within the circular core boundary
+      const xWorld = (col - halfGrid + 0.5) * displayPitchWorld;
+      const distFromCenter = Math.abs(xWorld);
+
+      if (distFromCenter < coreDiameterWorld / 2 - displayPitchWorld * 0.3) {
+        rodPositions.push(xOffset);
+      }
+    }
+
+    // Draw each fuel rod as a vertical bar
+    for (const rodX of rodPositions) {
+      // Fuel rod cladding
+      ctx.fillStyle = COLORS.steelDark;
+      ctx.fillRect(rodX - rodWidthPx / 2 - 1, coreTop, rodWidthPx + 2, coreHeightPx);
+
+      // Fuel pellet
+      ctx.fillStyle = fuelColor;
+      ctx.fillRect(rodX - rodWidthPx / 2, coreTop + 1, rodWidthPx, coreHeightPx - 2);
+    }
+  }
+
+  drawControlRods();
+}
+
 function renderReactorVessel(ctx: CanvasRenderingContext2D, vessel: ReactorVesselComponent, view: ViewState, connections?: Connection[], isSimulating: boolean = false, plantState?: PlantState): void {
   const innerR = (vessel.innerDiameter / 2) * view.zoom;
   const outerR = innerR + vessel.wallThickness * view.zoom;
@@ -1892,7 +2116,6 @@ function renderReactorVessel(ctx: CanvasRenderingContext2D, vessel: ReactorVesse
     const coreDiameterWorld = (coreBarrel && coreCylinder(coreBarrel).diameter)
       ?? (vessel as any).coreDiameter
       ?? (vessel.barrelDiameter - vessel.barrelThickness / 2);
-    const coreRadiusPx = (coreDiameterWorld / 2) * view.zoom;
 
     // Fuel geometry lives on the core barrel (new architecture); it is what
     // the simulation's fuel-coolant convection actually uses, so the drawn
@@ -1909,202 +2132,11 @@ function renderReactorVessel(ctx: CanvasRenderingContext2D, vessel: ReactorVesse
       ?? barrelHeightWorld * 0.1;
     const coreTop = barrelBottomY - coreBottomElevWorld * view.zoom - coreHeightPx;
 
-    const fuelForm = coreBarrel?.fuelForm ?? (vessel as any).fuelForm ?? 'rods';
-    let rodWidthPx = Math.max(4, coreRadiusPx * 0.05);
-
-    // Graphite reflector. coreReflectorGeometry grows the active core by
-    // reflectorThickness in every direction, so what it models is that grown
-    // cylinder with the core cut out of it - drawn here as the grown block,
-    // with the fuel painted over the middle of it below. It is hundreds of
-    // tonnes of graphite and the conduction path out to the vessel wall when
-    // forced cooling is gone, so a core that has one should show it.
-    const reflectorThicknessWorld = coreBarrel?.reflectorThickness ?? 0;
-    const reflectorThicknessPx = reflectorThicknessWorld * view.zoom;
-    // A pebble bed's heap, hopper and chute, the chute running down to the
-    // pipe that carries it on, else to the inside of the vessel's bottom
-    // (pebble-bed-shape.ts)
-    const chute = coreBarrel && plantState ? chuteUnderBed(coreBarrel, plantState.connections, plantState.components) : undefined;
-    const pebbleDiameterWorld = (coreBarrel?.pebbleDiameter ?? 60) / 1000;
-    const bed = fuelForm === 'pebbles'
-      ? pebbleBedShape(coreDiameterWorld / 2, coreHeightWorld, pebbleDiameterWorld,
-          (chute ? chute.top - (vessel.elevation ?? 0) : vessel.wallThickness) - barrelExtent.bottom - coreBottomElevWorld,
-          chute?.pipe.diameter)
-      : undefined;
-    const bedBaseY = coreTop + coreHeightPx;
-    if (reflectorThicknessPx > 0) {
-      ctx.save();
-      if (bed) {
-        // The block is hollow where the pebbles are and in the gas space over
-        // the heap: what the barrel holds shows there, above a bed that has
-        // drained too
-        ctx.beginPath();
-        ctx.rect(-coreRadiusPx - reflectorThicknessPx, coreTop - reflectorThicknessPx,
-          (coreRadiusPx + reflectorThicknessPx) * 2, coreHeightPx + 2 * reflectorThicknessPx);
-        pebbleSpacePath(ctx, bed, bedBaseY, view.zoom,
-          Math.max(coreTop - reflectorThicknessPx, bedBaseY - (bed.apex + 2 * pebbleDiameterWorld) * view.zoom));
-        ctx.clip('evenodd');
-      }
-      ctx.fillStyle = COLORS.graphite;
-      ctx.fillRect(
-        -coreRadiusPx - reflectorThicknessPx,
-        coreTop - reflectorThicknessPx,
-        (coreRadiusPx + reflectorThicknessPx) * 2,
-        coreHeightPx + 2 * reflectorThicknessPx,
-      );
-      ctx.restore();
-    }
-
-    // Control rods go on top of the fuel, drawn by a closure only so the
-    // declaration can sit next to the reflector geometry it depends on.
-    const drawControlRods = () => {
-      // Control rod properties are on core barrel (new) or vessel (legacy)
-      const controlRodCount = coreBarrel?.controlRodCount ?? (vessel as any).controlRodCount ?? 0;
-      if (controlRodCount <= 0) return;
-
-      const controlRodPosition = coreBarrel?.controlRodPosition ?? (vessel as any).controlRodPosition ?? 0.5;
-      // 0 = fully inserted (rod inside core), 1 = fully withdrawn (rod above
-      // core). Control rod length is always the same as core height, and the
-      // top of the rod moves up as it is withdrawn.
-      const controlRodLength = coreHeightPx;
-      const rodTop = coreTop - coreHeightPx * controlRodPosition;
-
-      // Rod x-positions: pebble-bed rods sit on a ring of channels in the side
-      // reflector, so the front view projects each to x = r cos(theta), with
-      // theta spanning half a turn to cover every distinct projected position
-      // (a channel at +theta and its mirror land on the same x). Drawn at the
-      // real absorber diameter, the projection leaves the bed visible between
-      // the rods - the channels bunch up at the RIM, where they are allowed to
-      // overlap, and spread out across the middle. Rod-lattice banks instead
-      // spread evenly across the core width.
-      const crPositions: number[] = [];
-      if (fuelForm === 'pebbles') {
-        const ringRadiusWorld = coreBarrel?.controlRodRingDiameter !== undefined
-          ? coreBarrel.controlRodRingDiameter / 2
-          : coreDiameterWorld / 2 + reflectorThicknessWorld / 2;
-        const ringRadiusPx = ringRadiusWorld * view.zoom;
-        for (let i = 0; i < controlRodCount; i++) {
-          crPositions.push(ringRadiusPx * Math.cos((i + 0.5) * Math.PI / controlRodCount));
-        }
-      } else {
-        const controlRodSpacing = (coreRadiusPx * 2 * 0.8) / (controlRodCount + 1);
-        for (let i = 0; i < controlRodCount; i++) {
-          crPositions.push(-coreRadiusPx * 0.8 + controlRodSpacing * (i + 1));
-        }
-      }
-
-      // Width. A reflector ring has no neighbouring fuel to match, so it is
-      // drawn at the real absorber diameter and is allowed to overlap where
-      // the projection crowds the rim - that crowding is real. A lattice bank
-      // instead matches the lattice it sits in, which is itself inflated for
-      // visibility, or it would be a fraction of a pixel beside 4px fuel rods.
-      // 130 mm is HTGR-scale generic; set controlRodDiameter for a real core.
-      const controlRodWidth = fuelForm === 'pebbles'
-        ? ((coreBarrel?.controlRodDiameter ?? 130) / 1000) * view.zoom
-        : rodWidthPx * 1.2;
-      // Cladding thickness as a fraction of the bar, never a fixed pixel, so
-      // it cannot swallow the gap between thin bars.
-      const claddingPx = controlRodWidth * 0.12;
-
-      for (const crX of crPositions) {
-        // Cladding is the rod's outer skin, so it goes INSIDE controlRodWidth
-        // and the absorber sits within it - drawing the skin outside instead
-        // made every rod 24% wider than the diameter asked for. Steel, not the
-        // old near-black #333: a withdrawn rod sits inside the top reflector,
-        // and a dark rim on dark graphite is invisible.
-        ctx.fillStyle = COLORS.steel;
-        ctx.fillRect(crX - controlRodWidth / 2, rodTop, controlRodWidth, controlRodLength);
-        ctx.fillStyle = '#111';
-        ctx.fillRect(
-          crX - controlRodWidth / 2 + claddingPx,
-          rodTop + claddingPx,
-          controlRodWidth - 2 * claddingPx,
-          controlRodLength - 2 * claddingPx,
-        );
-      }
-    };
-
-    if (bed) {
-      // Packed bed of graphite TRISO pebbles - no rod lattice to draw. A bed
-      // that has spilled is drawn with its surface fallen, so the core does
-      // not read as full while the model has it draining onto the floor.
-      // The chute's own pipe goes in first, its wall showing either side.
-      const chuteWallPx = Math.max(1, 0.1 * bed.chuteRadius * view.zoom);
-      const chuteR = bed.chuteRadius * view.zoom;
-      const chuteTopY = bedBaseY - bed.hopperBottom * view.zoom;
-      const chuteLengthPx = (bed.hopperBottom - bed.chuteBottom) * view.zoom;
-      ctx.fillStyle = COLORS.steelDark;
-      ctx.fillRect(-chuteR - chuteWallPx, chuteTopY, chuteWallPx, chuteLengthPx);
-      ctx.fillRect(chuteR, chuteTopY, chuteWallPx, chuteLengthPx);
-      renderPebbleBed(ctx, bed, bedBaseY, fuelColor, pebbleDiameterWorld,
-        view.zoom, coreBarrel?.bedFillFraction ?? 1, chute ? chuteVolume(chute.pipe) : 0);
-    } else {
-      // Calculate grid dimensions based on rod pitch
-      const rodPitchMm = (coreBarrel as any)?.rodPitch ?? (vessel as any).rodPitch ?? 12.6;
-      const rodPitchWorld = rodPitchMm / 1000; // Convert mm to m
-      const rodPitchPx = rodPitchWorld * view.zoom;
-
-      // Rod diameter (typically ~9.5mm for PWR fuel rods)
-      const rodDiameterMm = (coreBarrel as any)?.rodDiameter ?? (vessel as any).rodDiameter ?? 9.5;
-      const rodDiameterWorld = rodDiameterMm / 1000;
-
-      // Calculate the ratio of rod diameter to pitch (typically ~0.75)
-      const rodToPitchRatio = rodDiameterWorld / rodPitchWorld;
-
-      // For visibility: rods need to be at least 4px wide with at least 2px gap between them
-      const minRodWidthPx = 4;
-      const minGapPx = 2;
-      const minPitchPx = minRodWidthPx + minGapPx;
-
-      // Calculate skip factor to ensure minimum pitch
-      let skipFactor = 1;
-      if (rodPitchPx < minPitchPx) {
-        skipFactor = Math.ceil(minPitchPx / rodPitchPx);
-      }
-
-      // Effective display pitch (in pixels)
-      const displayPitchPx = rodPitchPx * skipFactor;
-
-      // Rod width maintains the ratio to pitch, but ensure minimum gap
-      // Gap = pitch - rod width, so rod width = pitch * ratio
-      // But we also need gap >= minGapPx, so rod width <= pitch - minGapPx
-      const proportionalRodWidth = displayPitchPx * rodToPitchRatio;
-      const maxRodWidthForGap = displayPitchPx - minGapPx;
-      rodWidthPx = Math.min(proportionalRodWidth, maxRodWidthForGap);
-
-      // How many rods we'll actually display across the diameter
-      const displayPitchWorld = rodPitchWorld * skipFactor;
-      const displayRodsAcross = Math.floor(coreDiameterWorld / displayPitchWorld);
-
-      // Generate symmetrical rod positions within circular boundary
-      const rodPositions: number[] = [];
-      const halfGrid = displayRodsAcross / 2;
-
-      for (let col = 0; col < displayRodsAcross; col++) {
-        // X position in pixels (centered)
-        const xOffset = (col - halfGrid + 0.5) * displayPitchPx;
-
-        // Check if this position is within the circular core boundary
-        const xWorld = (col - halfGrid + 0.5) * displayPitchWorld;
-        const distFromCenter = Math.abs(xWorld);
-
-        if (distFromCenter < coreDiameterWorld / 2 - displayPitchWorld * 0.3) {
-          rodPositions.push(xOffset);
-        }
-      }
-
-      // Draw each fuel rod as a vertical bar
-      for (const rodX of rodPositions) {
-        // Fuel rod cladding
-        ctx.fillStyle = COLORS.steelDark;
-        ctx.fillRect(rodX - rodWidthPx / 2 - 1, coreTop, rodWidthPx + 2, coreHeightPx);
-
-        // Fuel pellet
-        ctx.fillStyle = fuelColor;
-        ctx.fillRect(rodX - rodWidthPx / 2, coreTop + 1, rodWidthPx, coreHeightPx - 2);
-      }
-    }
-
-    drawControlRods();
+    renderCore(ctx, coreBarrel, vessel, view, fuelColor, {
+      diameter: coreDiameterWorld, height: coreHeightWorld, top: coreTop,
+      aboveBase: barrelExtent.bottom + coreBottomElevWorld,
+      floor: vessel.wallThickness,
+    }, plantState);
   }
 
   // Draw barrel top and bottom plates with holes for connections
