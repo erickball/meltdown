@@ -63,7 +63,7 @@ import {
   saturationAtP,
   marchLiquidStreams, economizerOverlaps, liquidProfileAtShift,
   boilingMeanVolume, boilingMeanQuality, superheatedStateAtPT,
-  tubeBoilingSuperheatForFlux,
+  tubeBoilingSuperheatForFlux, tubeSubcooledBoilingFilm,
   tempOfSubcooledU, liquidEnergyOfH,
   buildSteamIsobar, isobarAt, isobarTempAtH, isobarTempAtU,
   otsgZoneOverlaps, OTSG_METAL_ZONES,
@@ -1832,7 +1832,20 @@ export function createSimulationFromPlant(plantStateIn: PlantState): SimulationS
             // evaluation a section tens of kelvin off its own metal.
             tubeNode.otsg!.hLiquidFilm = h1.full;
             tubeNode.otsg!.hSteamFilm = h3.full;
-            const TWall1At = (s: number) => TLiquidAt(s) + dTFilm1;
+            // Where that puts the wall above saturation it boils too, and passes
+            // the same flux at a smaller difference (tubeSubcooledBoilingFilm).
+            const TWall1At = (s: number) => {
+              const TL = TLiquidAt(s), flux = Q1 / A1;
+              let lo = TL, hi = TL + dTFilm1;
+              if (hi <= sat.T) return hi;
+              for (let i = 0; i < 50; i++) {
+                const T = 0.5 * (lo + hi), dT = T - sat.T;
+                const q = h1.full * (T - TL) +
+                  tubeSubcooledBoilingFilm(P, w / ecoFlowArea, ecoBore, dT) * dT;
+                if (q < flux) lo = T; else hi = T;
+              }
+              return 0.5 * (lo + hi);
+            };
             // Each zone takes the section walls it lies under, by length.
             const seedOv = otsgZoneOverlaps([init.L1, L2, init.L3], nZones);
             const seedZoneTemps = metalIds.map((mid, k) => {

@@ -244,26 +244,62 @@ export function tubeFlowBoilingFilm(
   const hMacro = F * hL;
 
   // --- micro: Forster-Zuber, suppressed -----------------------------------
-  if (!(dTWall > 0)) return hMacro;
+  return hMacro + suppressedNucleateFilm(P, ReL * Math.pow(F, 1.25), dTWall);
+}
+
+/** Chen's micro term, S h_FZ (W/m2-K, referred to T_wall - T_sat), at the
+ *  two-phase Reynolds number that suppresses it. See tubeFlowBoilingFilm. */
+function suppressedNucleateFilm(P: number, Retp: number, dTWall: number): number {
+  if (!(dTWall > 0)) return 0;
+  const sat = saturationAtP(P);
+  const T = sat.T;
+  const rho_f = 1 / sat.v_f, rho_g = 1 / sat.v_g;
   const sigma = surfaceTension(T);
   const h_fg = sat.h_g - sat.h_f;
-  if (!(sigma > 0) || !(h_fg > 0)) {
-    // At the critical point the dome closes: sigma and h_fg both go to zero,
-    // there is no bubble to nucleate, and nucleate boiling genuinely does not
-    // exist. The macro term - which is just forced convection through one
-    // fluid there - is the whole answer.
-    return hMacro;
-  }
+  // At the critical point the dome closes: sigma and h_fg both go to zero,
+  // there is no bubble to nucleate, and nucleate boiling genuinely does not
+  // exist. Forced convection through one fluid is the whole answer there.
+  if (!(sigma > 0) || !(h_fg > 0)) return 0;
   const dPsat = saturationPressure(T + dTWall) - saturationPressure(T);
-  if (!(dPsat > 0)) return hMacro;
+  if (!(dPsat > 0)) return 0;
   const hFZ = 0.00122 *
-    (Math.pow(k_f, 0.79) * Math.pow(cp_f, 0.45) * Math.pow(rho_f, 0.49)) /
-    (Math.sqrt(sigma) * Math.pow(mu_f, 0.29) * Math.pow(h_fg, 0.24) *
+    (Math.pow(liquidThermalConductivity(T), 0.79) * Math.pow(liquidSpecificHeat(T), 0.45) * Math.pow(rho_f, 0.49)) /
+    (Math.sqrt(sigma) * Math.pow(liquidViscosity(T), 0.29) * Math.pow(h_fg, 0.24) *
      Math.pow(rho_g, 0.24)) *
     Math.pow(dTWall, 0.24) * Math.pow(dPsat, 0.75);
-  const Retp = ReL * Math.pow(F, 1.25);
-  const S = 1 / (1 + 2.53e-6 * Math.pow(Retp, 1.17));
-  return hMacro + S * hFZ;
+  return hFZ / (1 + 2.53e-6 * Math.pow(Retp, 1.17));
+}
+
+/**
+ * SUBCOOLED nucleate boiling on a tube wall hotter than saturation with water
+ * still below saturation in the middle of the tube (W/m2-K, referred to
+ * T_wall - T_sat).
+ *
+ * Chen's superposition carried into the subcooled region (Collier & Thome,
+ * 3rd ed., Ch. 5): with no net vapour F = 1, and each term keeps its own
+ * driving difference,
+ *
+ *     q'' = h_l (T_wall - T_liquid)  +  S h_FZ (T_wall - T_sat).
+ *
+ * The first term is the single-phase film the economizer already has; this is
+ * the second. The bubbles collapse in the subcooled core, so all of it is heat
+ * to the liquid. There is no onset criterion to choose: the flux goes as dT^2
+ * and so comes in from nothing at saturation, and at the boiling boundary it
+ * is the same nucleate term the boiling section carries.
+ *
+ * Without it nothing but the single-phase film held the metal under the hot
+ * end of an economizer, and it climbed to 50 K over saturation - until the
+ * boundary slid down onto it and the stored heat came out as a burst of steam
+ * that lifted the safety valves.
+ */
+export function tubeSubcooledBoilingFilm(
+  P: number,        // Pa
+  G: number,        // kg/m2-s through the bore (0 for a standing section)
+  bore: number,     // m
+  dTWall: number,   // K - T_wall - T_sat
+): number {
+  if (!(dTWall > 0)) return 0;
+  return suppressedNucleateFilm(P, Math.abs(G) * bore / liquidViscosity(saturationAtP(P).T), dTWall);
 }
 
 /**

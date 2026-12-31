@@ -64,7 +64,7 @@ import { solveMixtureState } from '../mixture-properties';
 // seeding and this operator's duties use the same numbers by construction.
 import {
   H_TUBE_LIQUID, H_TUBE_BOILING, H_TUBE_STEAM,
-  tubeFlowBoilingFilm, tubeFilmCondensation,
+  tubeFlowBoilingFilm, tubeFilmCondensation, tubeSubcooledBoilingFilm,
 } from '../otsg';
 import type { OtsgSlug } from '../otsg';
 import { tubeSideFilm, waterThermalConductivity } from '../steam-transport';
@@ -524,8 +524,12 @@ export const NU_STILL_TUBE = 3.66;
 
 /** A single-phase section's film: its conductance over the whole bundle's area
  *  and the still tube's share of it (W/K), and the coefficient itself
- *  (W/m2-K) where there was a fluid to evaluate one on. */
-export interface SinglePhaseFilm { full: number; still: number; film?: number }
+ *  (W/m2-K) where there was a fluid to evaluate one on. An economizer also
+ *  carries what its wall boils above saturation: `nucleate`, W/m2-K against
+ *  T_wall - T_sat (tubeSubcooledBoilingFilm). */
+export interface SinglePhaseFilm {
+  full: number; still: number; film?: number; nucleate?: (dTWall: number) => number;
+}
 
 /** Specific heat (J/kg-K) at temperature T on a steam isobar - the slope of
  *  the segment T sits in, the same chord the stream march spends its
@@ -669,7 +673,8 @@ export function otsgLiquidFilmConductance(
   const h = tubeSinglePhaseFilm(
     s1.T, rho, liquidSpecificHeat(s1.T), liquidThermalConductivity(s1.T), G, bore);
   if (!(h.full > 0)) return { full: 0, still: 0 };   // no fluid to have a film
-  return { full: h.full * cfg.heatArea, still: h.still * cfg.heatArea, film: h.full };
+  return { full: h.full * cfg.heatArea, still: h.still * cfg.heatArea, film: h.full,
+    nucleate: dTWall => tubeSubcooledBoilingFilm(ev.P, G, bore, dTWall) };
 }
 
 /**
@@ -1418,7 +1423,7 @@ export function otsgWaterSideDuties(
   /** W/K - the economizer's liquid-film conductance and its still share.
    *  Callers that hold the bundle's node pass otsgLiquidFilmConductance(node,
    *  ev, W); the default is the old flat constant exactly as hA3's is. */
-  hA1: { full: number; still: number } = { full: H_TUBE_LIQUID * heatArea, still: 0 },
+  hA1: SinglePhaseFilm = { full: H_TUBE_LIQUID * heatArea, still: 0 },
   /** W/m2-K as a function of the wall-to-saturation difference - the wet-wall
    *  film (otsgBoilingFilm). Boiling above saturation, two-phase convection
    *  plus condensation below, so it serves both sides of the crossing the way
@@ -1465,7 +1470,15 @@ export function otsgWaterSideDuties(
     const shift = hASum > 0 ? ev.sections[0].T - marchSum / hASum : 0;
     for (let k = 0; k < N; k++) {
       if (!(hA[k] > 0)) continue;
-      const q = transit[k] - hA1.still * ov[k][0] * shift;
+      // Metal above saturation boils the water against it as well. That heat
+      // answers to the metal and to T_sat, not to the stream, so a standing
+      // economizer gets it whole. (The march does not see it: the stream it
+      // warms is priced a little cold where the wall boils, which over-reads
+      // the convective part there - the small one.)
+      const dTSat = zoneTemps[k] - ev.sat.T;
+      const boiled = hA1.nucleate && dTSat > 0
+        ? hA1.nucleate(dTSat) * heatArea * ov[k][0] * dTSat : 0;
+      const q = transit[k] - hA1.still * ov[k][0] * shift + boiled;
       zoneQ[k] += q;
       Q1 += q;
     }
