@@ -1018,13 +1018,13 @@ export class ConvectionRateOperator implements RateOperator {
  * flux the same saturated-Thom nucleate term applies. Past the boiling
  * crisis the wall progressively vapor-blankets: we model transition
  * boiling as partial surface wetting - a wetted fraction f that falls
- * smoothly (logistic in log-superheat) from ~0.9 at the CHF superheat
- * (Thom inverted at the Zuber flux) to ~0.1 at the minimum-film-boiling
- * superheat (homogeneous nucleation limit, Lienhard). The dry fraction
+ * smoothly from 1 at the CHF superheat (Thom inverted at the Zuber flux) to
+ * 0 at the minimum-film-boiling superheat (homogeneous nucleation limit,
+ * Lienhard). The dry fraction
  * transfers by Bromley film boiling
  * plus radiation across the vapor film. The result is the classic
  * N-shaped q(dT) curve - nucleate rise, transition collapse, slow film-
- * boiling recovery - with no thresholds, no hysteresis, and every branch
+ * boiling recovery - with no steps, no hysteresis, and every branch
  * evaluated from the same saturated-property tables.
  */
 
@@ -1065,7 +1065,7 @@ export function liquidWallHeatTransfer(
     // actually carries a quiescent surface, so the forced part is left to
     // fade out with Re rather than being switched off at 2300.
     const h_forced = Re > 0
-      ? (0.023 * Math.pow(Re, 0.8) * Math.pow(Pr, 0.4) * k) / D
+      ? (conn.bundleFactor ?? 1) * (0.023 * Math.pow(Re, 0.8) * Math.pow(Pr, 0.4) * k) / D
       : 0;
 
     // Natural convection, replacing a flat 500 W/m²-K floor. Churchill-Chu on
@@ -1184,7 +1184,7 @@ export function vaporWallHeatTransfer(
   // describes, so the forced contribution simply fades out with Re instead
   // of being switched off at 2300.
   const h_forced = Re > 0
-    ? (0.023 * Math.pow(Re, 0.8) * Math.pow(Pr, 0.4) * k) / D
+    ? (conn?.bundleFactor ?? 1) * (0.023 * Math.pow(Re, 0.8) * Math.pow(Pr, 0.4) * k) / D
     : 0;
 
   // What the gas looks like right at the wall. On a condensing wall that
@@ -1520,22 +1520,24 @@ function subcooledChfFactor(T_sat: number, subcooling: number): number {
  * Hot-wall boiling curve for a wetted surface at saturation temperature
  * T_sat and pressure P facing a wall at T_wall (> T_sat), with characteristic
  * diameter D. Returns:
- *  - wettedFraction f: the surface fraction still in liquid contact, falling
- *    smoothly (logistic in log-superheat) from ~0.9 at the CHF superheat
- *    (Thom inverted at the Zuber flux) to ~0.1 at the minimum-film-boiling
- *    superheat (homogeneous nucleation limit, Lienhard's correlation).
- *    Transition boiling is physically patchy wetting, so
- *    blending by surface fraction is the mechanism, not just an
- *    interpolation trick. The caller scales its single-phase convective h by
- *    f, since dry patches see no liquid convection either.
- *  - h_phaseChange: f * (saturated-Thom nucleate h) + (1-f) * (Bromley film
- *    boiling + radiation).
- * Together these produce the classic N-shaped q(dT) curve: nucleate rise,
- * transition collapse, slow film-boiling recovery.
+ *  - wettedFraction f: the share of the surface still in liquid contact. All
+ *    of it up to the critical heat flux, none past the superheat liquid can
+ *    touch (minFilmBoilingSuperheat), falling smoothly between the two in
+ *    log-superheat. Transition boiling is patchy wetting, so blending by
+ *    surface fraction is the mechanism, not just an interpolation. The caller
+ *    scales its single-phase convective h by f, since dry patches see no
+ *    liquid convection either.
+ *  - h_phaseChange: f * nucleate + (1-f) * (Bromley film boiling + radiation).
  *
- * Near the critical point dT_MFB and dT_CHF both -> 0 and can cross; the
- * half-width floor (0.1 in ln-space) only sets how sharply the degenerate
- * curve rolls over, never the pre- or post-CHF values.
+ * The nucleate flux is Thom's, levelling off AT the critical flux, at the
+ * superheat where Thom reaches it: the curve's peak is the critical flux it was
+ * given. (It used to be qThom/(1 + qThom/qCHF), which is half the critical
+ * flux at that point, with a tenth of the wall already dry: every surface
+ * blanketed at 33-57% of Zuber's flux.)
+ *
+ * Near the critical point the two superheats both -> 0 and can cross; the
+ * least width of the transition (a factor of 2 in superheat) only sets how
+ * sharply the curve comes down there.
  *
  * Exported for direct testing of the curve shape.
  */
@@ -1548,24 +1550,17 @@ export function boilingCurve(
   const qCHF = zuberCriticalHeatFlux(T_sat) * subcooledChfFactor(T_sat, subcooling);
   if (!(dT > 0) || !(qCHF > 0)) return { wettedFraction: 1, h_phaseChange: 0 };
 
-  const qThom = Math.pow((dT * Math.exp(P / 8.7e6)) / 22.65, 2) * 1e6;
-  const qNb = qThom / (1 + qThom / qCHF);
-
-  // Superheat where nucleate boiling reaches the Zuber flux (Thom inverted
-  // at qCHF), and where the film first becomes stable (Berenson).
+  // Superheat where nucleate boiling reaches the critical flux (Thom inverted)
   const dT_CHF = 22.65 * Math.sqrt(qCHF / 1e6) * Math.exp(-P / 8.7e6);
-  const dT_MFB = minFilmBoilingSuperheat(T_sat);
+  // Thom is r^2 of the critical flux. The other term brings it in level at
+  // r = 1: 3% over Thom at a quarter of the critical flux, at most 12% over.
+  const r = dT / dT_CHF, r4 = r ** 4;
+  const qNb = qCHF * (r < 1 ? r * r * (1 + 0.5 * r4 * (1 - r4)) : 1);
 
-  const lnHi = Math.log(Math.max(dT_MFB, dT_CHF));
-  const lnLo = Math.log(dT_CHF);
-  const lnMid = 0.5 * (lnHi + lnLo);
-  // Half-width floor (ln-space): only active in the near-critical degenerate
-  // regime where dT_MFB collapses onto dT_CHF; it spreads the f rolloff over
-  // ~a factor of 2 in superheat so the curve stays integrator-friendly. It
-  // never changes the fully-wetted or fully-filmed levels.
-  const lnHalfWidth = Math.max(0.5 * (lnHi - lnLo), 0.35);
-  const z = ((Math.log(dT) - lnMid) / lnHalfWidth) * Math.log(9);
-  const f = 1 / (1 + Math.exp(z));
+  const width = Math.max(Math.log(minFilmBoilingSuperheat(T_sat) / dT_CHF), Math.LN2);
+  const s = Math.min(1, Math.max(0, Math.log(r) / width));
+  const f = 1 - s * s * (3 - 2 * s);
+  if (f === 1) return { wettedFraction: 1, h_phaseChange: qNb / dT };
 
   const h_film = filmBoilingCoeff(T_sat, T_wall, D);
   return { wettedFraction: f, h_phaseChange: f * (qNb / dT) + (1 - f) * h_film };

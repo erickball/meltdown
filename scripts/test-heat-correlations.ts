@@ -17,6 +17,7 @@ import { boilingCurve, filmBoilingCoeff, vaporWallHeatTransfer, zuberCriticalHea
 import { withInventory } from '../src/simulation/operators/flushed-node';
 import { emptyGasComposition } from '../src/simulation/gas-properties';
 import { saturatedVaporDensity, saturatedVaporEnergy, saturationTemperature } from '../src/simulation/water-properties';
+import { rodBundleFactor } from '../src/simulation/factory';
 import type { FlowNode } from '../src/simulation/types';
 
 const g = 9.81, SIGMA = 5.67e-8;
@@ -44,6 +45,20 @@ test('nucleate boiling: Thom', () => {
     const q = boilingCurve(T, bar * 1e5, T + dT, 0.01).h_phaseChange * dT / 1e6;
     assertBetween(q / 0.04, 0.95, 1.05, `at ${bar} bar, of Thom's 0.04 MW/m2`);
   }
+});
+
+test('the boiling curve peaks at the critical flux, 1 to 200 bar', () => {
+  for (const bar of [1, 10, 70, 120, 155, 200]) {
+    const T = saturationTemperature(bar * 1e5);
+    let peak = 0;
+    for (let dT = 0.02; dT < 60; dT += 0.02) peak = Math.max(peak, boilingCurve(T, bar * 1e5, T + dT, 0.01).h_phaseChange * dT);
+    assertBetween(peak / zuberCriticalHeatFlux(T), 0.99, 1.01, `at ${bar} bar, of Zuber's`);
+  }
+});
+
+test('rod bundles: Presser, on a PWR lattice', () => {
+  // P/D 1.33: 0.9217 + 0.1966 - 0.0112
+  assertBetween(rodBundleFactor(1.33), 1.105, 1.109, 'over a round tube');
 });
 
 test('film boiling: Bromley', () => {

@@ -1160,6 +1160,7 @@ export function createSimulationFromPlant(plantStateIn: PlantState): SimulationS
         ...(isPebbleBed ? {} : {
           flowPassageArea: geo!.passageArea,
           flowHydraulicDiameter: geo!.flowHydraulicDiameter,
+          bundleFactor: geo!.bundleFactor,
         }),
         tubeBottomElevation: coreBottomElevation,
         tubeHeight: activeH,
@@ -1509,6 +1510,7 @@ export function createSimulationFromPlant(plantStateIn: PlantState): SimulationS
           characteristicDiameter: geo.rodDiameter,
           flowPassageArea: geo.freeFlowArea,
           flowHydraulicDiameter: geo.flowHydraulicDiameter,
+          bundleFactor: geo.bundleFactor,
           tubeBottomElevation: geo.bottomElevation + geo.activeHeight * k * share,
           tubeHeight: geo.activeHeight * share,
           // Gas comes in under the rack all round
@@ -3668,6 +3670,19 @@ export function coreFuelGap(component: PlantComponent): FuelGap {
   return gap;
 }
 
+/**
+ * Turbulent heat transfer along a square lattice of rods, over a round tube's of
+ * the same hydraulic diameter (Presser 1967, as in Todreas & Kazimi):
+ *   0.9217 + 0.1478 P/D - 0.1130 exp(-7 (P/D - 1)),  1.05 <= P/D <= 1.9
+ * 1.11 for a PWR's lattice. Correlations for this scatter widely (Weisman's
+ * gives 1.4 there); this one covers the range a player can build. Rods further
+ * apart than it was fitted to are given its value at the end of that range.
+ */
+export function rodBundleFactor(pitchRatio: number): number {
+  const p = Math.min(pitchRatio, 1.9);
+  return 0.9217 + 0.1478 * p - 0.1130 * Math.exp(-7 * (p - 1));
+}
+
 export function coreRodGeometry(component: PlantComponent) {
   const vessel = component as any;
   const rodDiameter = vessel.rodDiameter ? vessel.rodDiameter / 1000 : 0.0095; // m
@@ -3723,6 +3738,7 @@ export function coreRodGeometry(component: PlantComponent) {
     passageArea,
     rodDiameter, cladThickness, rodCount, activeHeight, pelletRadius,
     rodOuterArea, pelletArea, freeFlowArea, flowHydraulicDiameter,
+    bundleFactor: rodBundleFactor(Math.sqrt(coreArea / rodCount) / rodDiameter),
   };
 }
 
@@ -3767,6 +3783,7 @@ export function poolRackGeometry(component: PlantComponent) {
   return {
     rodDiameter, cladThickness, rodCount, activeHeight, bottomElevation, pelletRadius,
     rodOuterArea, fuelMass, cladMass, rodCrossSection, freeFlowArea, flowHydraulicDiameter,
+    bundleFactor: rodBundleFactor(Math.sqrt(poolArea / rodCount) / rodDiameter),
   };
 }
 

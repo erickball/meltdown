@@ -3997,11 +3997,13 @@ test('a wall settles on its boiling curve in one long step, or is blanketed, by 
   const boiling = endsAt(0.6e6, 0.5);
   assert(boiling > 0 && boiling < 3, `0.6 MW/m2 should boil within 3 K of saturation, got ${boiling.toFixed(2)} K`);
   assertClose(q(T_sat + boiling) / 0.6e6, 1, 0.02, 'and settle where boiling carries the flux');
-  // Either side of the most this wall can shed (0.77), against small steps
-  for (const flux of [0.72e6, 0.85e6]) {
+  // Either side of the most this wall can shed, against small steps
+  let most = 0;
+  for (let over = 0.5; over < 6; over += 0.02) most = Math.max(most, q(T_sat + over));
+  for (const flux of [0.94 * most, 1.06 * most]) {
     let T = T_sat - 10;
     for (let i = 0; i < 20000; i++) T += 2.5e-5 * (flux - q(T)) / C;
-    assertClose(endsAt(flux, 0.5), T - T_sat, 0.5, `${flux / 1e6} MW/m2 must end where small steps do`);
+    assertClose(endsAt(flux, 0.5), T - T_sat, 0.5, `${(flux / 1e6).toFixed(2)} MW/m2 must end where small steps do`);
   }
   // Linear, it is the exact answer: mean of 1 - e^(-t/tau)
   const k = 5e4, dt = 0.1, x = k * dt / C;

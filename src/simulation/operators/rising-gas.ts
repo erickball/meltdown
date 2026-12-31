@@ -97,7 +97,7 @@ function sectionHeat(
   const { wall, k, mu } = film, D = conn.flowHydraulicDiameter!;
   const cp = film.cp(0.5 * (wall + inlet));
   const Re = flow * D / (conn.flowPassageArea! * mu);
-  const forced = 0.023 * Math.pow(Re, 0.8) * Math.pow(cp * mu / k, 0.4) * k / D;
+  const forced = (conn.bundleFactor ?? 1) * 0.023 * Math.pow(Re, 0.8) * Math.pow(cp * mu / k, 0.4) * k / D;
   const natural = naturalConvectionCoeff((wall - inlet) / wall, film.rho, mu, k, cp, D);
   const h = Math.cbrt(natural ** 3 + forced ** 3);
   const transfers = h * area / (flow * cp);
