@@ -12,7 +12,7 @@ import { driftScales, driftSpeed, profileSeparation, nodeVoidProfile } from './p
 import { nodeGasVolume } from '../mixture-properties';
 import { ALL_GAS_SPECIES, R_GAS, averageMolecularWeight, mixtureCv, totalMoles } from '../gas-properties';
 import {
-  saturatedLiquidDensity, saturatedVaporDensity, saturatedLiquidEnergy, saturatedVaporEnergy, latentHeat, saturationPressure,
+  saturatedLiquidDensity, saturatedVaporDensity, saturatedLiquidEnergy, saturatedVaporEnergy, heatOfVaporization, saturationPressure,
 } from '../water-properties';
 
 type NodeRates = Map<string, FlowNodeRates>;
@@ -84,12 +84,6 @@ function dilutionHeat(node: FlowNode, r: FlowNodeRates, change: { steam: number;
   const cooling = Math.min(-change.warming, -(dpSteam - y * (dpSteam + dpGas)) * dT / slope);
   if (!(cooling > 0)) return 0;
   return water * (saturatedLiquidEnergy(T) - saturatedLiquidEnergy(T - dT)) / dT * cooling;
-}
-
-/** Heat it takes to make a kilogram of steam that then has to make room for
- *  itself (h_g - h_f, J/kg). */
-function evaporationHeat(T: number): number {
-  return latentHeat(T) + saturationPressure(T) * (1 / saturatedVaporDensity(T) - 1 / saturatedLiquidDensity(T));
 }
 
 /** The heights a line opens over inside a node: its declared opening, or its
@@ -194,7 +188,7 @@ export function updatePhaseTraffic(state: SimulationState, rates: NodeRates | un
     const overWater = (rods.get(id)?.dry ?? 0) + (r?.dGasHeat ?? 0) + (above?.get(id) ?? 0);
     let boiling = 0;
     // Steam lifts the water above the place where it is made, not below it
-    const perKg = evaporationHeat(node.fluid.temperature);
+    const perKg = heatOfVaporization(node.fluid.temperature);
     let made: NonNullable<PhaseTraffic['made']> = [];
     if (r) {
       for (const w of rods.get(id)?.wet ?? []) made.push({ id: w.id, lo: w.lo, hi: w.hi, steam: w.heat / perKg });

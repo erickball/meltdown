@@ -72,13 +72,3 @@ export function pumpHeadFraction(massFlowRate: number, ratedFlow: number, effect
 export function pumpHeadPressure(pump: PumpLike, massFlowRate: number, rho: number): number {
   return pumpHeadFraction(massFlowRate, pump.ratedFlow, pump.effectiveSpeed) * pump.ratedHead * rho * g;
 }
-
-/**
- * Magnitude of the (negative) head-curve slope d(dP_pump)/d(mdot) in Pa/(kg/s).
- * Used as an implicit damping term by the pressure solver - the falling curve
- * resists flow perturbations just like friction does.
- */
-export function pumpHeadSlopeMagnitude(pump: PumpLike, massFlowRate: number, rho: number): number {
-  if (pump.ratedFlow <= 0 || massFlowRate <= 0) return 0;
-  return 0.5 * pump.ratedHead * rho * g * massFlowRate / (pump.ratedFlow * pump.ratedFlow);
-}

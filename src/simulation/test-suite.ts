@@ -9,7 +9,7 @@
 
 import { calculateState, distanceToSaturationLine, saturationPressure, saturationTemperature,
   saturatedLiquidDensity, saturatedVaporDensity, saturatedLiquidEnergy,
-  saturatedVaporEnergy, sublimationPressure, latentHeatSublimation, latentHeat,
+  saturatedVaporEnergy, sublimationPressure, latentHeatSublimation, latentInternalEnergy,
   MODEL_MIN_TEMPERATURE } from './water-properties.js';
 import { solveMixtureState, vapourSpace } from './mixture-properties.js';
 import { mixtureCv } from './gas-properties.js';
@@ -275,7 +275,7 @@ test('the sublimation curve and the ice line meet the saturation table at the tr
   // The accessors continue onto the sublimation line: condensed phase is ice.
   assertClose(saturatedLiquidDensity(250), 917, 1e-9, 'condensed-phase density at 250 K is ice');
   assert(saturatedLiquidEnergy(250) < -300e3, `ice at 250 K must sit below -300 kJ/kg, got ${saturatedLiquidEnergy(250)}`);
-  assert(latentHeat(250) > latentHeat(T_t + 0.01),
+  assert(latentInternalEnergy(250) > latentInternalEnergy(T_t + 0.01),
     'sublimation (u_g - u_ice) must exceed vaporisation just above the triple point');
   // P_sub is monotone and steep: 8%/K at the triple point.
   const slope = (sublimationPressure(T_t) - sublimationPressure(T_t - 1)) / sublimationPressure(T_t);

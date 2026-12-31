@@ -58,7 +58,7 @@ import {
   saturatedLiquidDensity, saturatedVaporDensity, saturationPressure,
   saturatedLiquidEnergy, saturatedVaporEnergy, saturatedLiquidEnthalpy, liquidViscosity,
 } from '../water-properties';
-import { pumpDischargeFlow, pumpDrives, pumpHeadPressure, pumpHeadSlopeMagnitude } from './pump-curve';
+import { pumpDischargeFlow, pumpDrives, pumpHeadPressure } from './pump-curve';
 import { nodeGasVolume, twoPhaseLiquidDensity } from '../mixture-properties';
 import { columnGravity, levelOf, nodeVoidProfile, sharpProfile, SmearedProfile, WAVES } from './phase-profile';
 
@@ -1374,8 +1374,9 @@ export interface ConnectionHydraulics {
   mu_flow: number;
   /** d(resisting pressure)/d(ṁ) ≥ 0: friction slope + falling pump-curve slope,
    *  in Pa per (kg/s). Used to linearize implicit/damped flow updates. EXACT
-   *  for the Reynolds-dependent law: it carries the df/dRe term, so the
-   *  implicit solvers are not working from a stale constant-f Jacobian. */
+   *  for the Reynolds-dependent law (it carries the df/dRe term) with the
+   *  drawn stream as it is; where a faster draw takes a different mix out of
+   *  the node, what that does to the friction is not in here. */
   resistanceSlope: number;
   /** The two-term friction tangent dP_friction = -(C_lin·ṁ + C_quad·ṁ|ṁ|),
    *  in Pa/(kg/s) and Pa/(kg/s)². C_quad carries the form loss
@@ -1984,12 +1985,12 @@ export function computeConnectionHydraulics(
     formQuad * currentFlow * Math.abs(currentFlow) + Math.sign(currentFlow) * wallFriction.dP);
 
   // Slope of resisting pressure w.r.t. mass flow: the EXACT slope of the law
-  // above (the wall term's slope carries df/dRe), plus the falling pump head
-  // curve. Both in Pa per (kg/s).
+  // above (the wall term's slope carries df/dRe), plus the pump's falling head
+  // curve, off the same coefficient as its head. Both in Pa per (kg/s).
   let resistanceSlope = dirFactor * (
     2 * formQuad * Math.abs(currentFlow) + wallFriction.slope);
   if (runningPumpOnOutlet) {
-    resistanceSlope += pumpHeadSlopeMagnitude(runningPumpOnOutlet, pumpFlow, rho_flow);
+    resistanceSlope += 2 * pumpQuad * Math.max(0, pumpFlow);
   }
 
   const checkValve = findCheckValveForConnection(state, conn.id);

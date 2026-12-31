@@ -1419,7 +1419,7 @@ export function condensationCoeff(
 
   const { yBulk, yInterface, dewPoint: T_dew } = iface;
 
-  const h_fg = Water.latentHeat(T_dew);
+  const h_fg = Water.heatOfVaporization(T_dew);
   const rho_f = Water.saturatedLiquidDensity(T_dew);
   const rho_g = Water.saturatedVaporDensity(T_dew);
   const mu_f = Water.liquidViscosity(T_dew);
@@ -1471,12 +1471,12 @@ export function condensationCoeff(
  * ~1.1 MW/m² at 1 bar, peaking ~3.9 MW/m² near 70 bar, falling toward zero
  * at the critical point - all from the same saturated-property tables.
  */
-function zuberCriticalHeatFlux(T: number): number {
+export function zuberCriticalHeatFlux(T: number): number {
   const Tr = Math.max(0, 1 - T / 647.096);
   const sigma = 0.2358 * Math.pow(Tr, 1.256) * (1 - 0.625 * Tr);
   const rho_f = Water.saturatedLiquidDensity(T);
   const rho_g = Water.saturatedVaporDensity(T);
-  const h_fg = Math.max(1e4, Water.latentHeat(T));
+  const h_fg = Math.max(1e4, Water.heatOfVaporization(T));
   const g = 9.81;
   return 0.131 * h_fg * Math.sqrt(rho_g) * Math.pow(sigma * g * Math.max(0, rho_f - rho_g), 0.25);
 }
@@ -1562,7 +1562,7 @@ function minFilmBoilingSuperheat(T_sat: number): number {
  * near atmospheric pressure - the collapsed post-CHF coefficient that lets
  * fuel run away thermally.
  */
-function filmBoilingCoeff(T_sat: number, T_wall: number, D: number): number {
+export function filmBoilingCoeff(T_sat: number, T_wall: number, D: number): number {
   const dT = T_wall - T_sat;
   const T_film = 0.5 * (T_wall + T_sat);
 
@@ -1573,7 +1573,7 @@ function filmBoilingCoeff(T_sat: number, T_wall: number, D: number): number {
 
   const rho_f = Water.saturatedLiquidDensity(T_sat);
   const rho_g = Water.saturatedVaporDensity(T_sat);
-  const h_fg = Math.max(1e4, Water.latentHeat(T_sat));
+  const h_fg = Math.max(1e4, Water.heatOfVaporization(T_sat));
   const dRho = Math.max(1e-6, rho_f - rho_g);
   const g = 9.81;
 

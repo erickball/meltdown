@@ -157,6 +157,12 @@ const TESTS: TestDef[] = [
   { file: 'scripts/test-htgr-preset.ts', fast: true },
   { file: 'scripts/test-w4loop-feed-train.ts', fast: false },
   { file: 'scripts/test-pipe-rule.ts', fast: true },
+  { file: 'scripts/test-standard-operators.ts', fast: true },
+  { file: 'scripts/test-water-iapws.ts', fast: true },
+  { file: 'scripts/test-heat-correlations.ts', fast: true },
+  { file: 'scripts/test-flow-slopes.ts', fast: true },
+  { file: 'scripts/test-operator-books.ts', fast: true },
+  { file: 'scripts/test-save-continues.ts', fast: true },
 ];
 
 const args = process.argv.slice(2);

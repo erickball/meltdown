@@ -3527,8 +3527,10 @@ export function saturatedVaporEnergy(T: number): number {
 }
 
 /**
- * Latent heat of the phase change at T, as an INTERNAL-energy difference
- * between the vapour and the condensed phase (J/kg).
+ * What the phase change at T adds to the INTERNAL energy, u_g less that of the
+ * condensed phase (J/kg). Making steam against the pressure takes P·Δv more:
+ * heatOfVaporization, which is the h_fg of every boiling and condensation
+ * correlation. (This one was called latentHeat, and was used as that.)
  *
  * Above the triple point that is u_g - u_f (vaporisation, ~2375 kJ/kg at 273 K
  * falling to zero at the critical point). Below it the condensed phase is ice
@@ -3536,7 +3538,7 @@ export function saturatedVaporEnergy(T: number): number {
  * the table clamp made a depositing wall pay only the heat of vaporisation and
  * left the heat of fusion (333 kJ/kg, 12% of the total) unaccounted for.
  */
-export function latentHeat(T: number): number {
+export function latentInternalEnergy(T: number): number {
   loadDataSync();
   if (T < T_TRIPLE) return vaporOverIceEnergyAtT(T) - iceEnergyAtT(T);
   return u_g_from_T(T) - u_f_from_T(T);
@@ -3558,8 +3560,10 @@ export function saturatedVaporEnthalpy(P: number): number {
   return u_g + P * v_g;
 }
 
-export function latentHeatEnthalpy(P: number): number {
-  return saturatedVaporEnthalpy(P) - saturatedLiquidEnthalpy(P);
+/** h_fg at T (J/kg): the heat that boils a kilogram, or that a kilogram
+ *  condensing gives up. Below the triple point, that of sublimation. */
+export function heatOfVaporization(T: number): number {
+  return latentInternalEnergy(T) + saturationPressure(T) * (1 / saturatedVaporDensity(T) - 1 / saturatedLiquidDensity(T));
 }
 
 // ============================================================================
@@ -3615,7 +3619,7 @@ export function effectiveSpecificHeat(state: WaterState): number {
   // subliming ice at nearly constant temperature, so it gets the same
   // latent-heat buffer, with latentHeat already on the sublimation line there.
   if (state.phase === 'vapor' && !(state.iceFraction > 0)) return vaporCv(state.temperature);
-  return latentHeat(state.temperature) / 10;
+  return latentInternalEnergy(state.temperature) / 10;
 }
 
 export function energyFromTemperature(T: number, phase: 'liquid' | 'two-phase' | 'vapor', quality = 0): number {

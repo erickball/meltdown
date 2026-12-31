@@ -11,6 +11,7 @@
  */
 
 import {
+  addStandardOperators,
   SimulationState,
   SolverMetrics,
   checkScramConditions,
@@ -18,41 +19,12 @@ import {
   resetScram,
   // RK45 solver and operators
   RK45Solver,
-  ConductionRateOperator,
-  ConvectionRateOperator,
-  CladdingOxidationRateOperator,
-  GraphiteOxidationRateOperator,
-  PathDiffusionRateOperator,
-  OtsgRateOperator,
-  OtsgLedgerCheckOperator,
-  OtsgPartitionConstraintOperator,
-  HydrogenCombustionRateOperator,
-  CoriumRelocationRateOperator,
-  McciRateOperator,
-  PebbleSpillRateOperator,
-  FuelPoolSpreadingRateOperator,
-  DiffusionFlameRateOperator,
-  FissionProductReleaseOperator,
-  HeatGenerationRateOperator,
-  NeutronicsRateOperator,
-  FlowRateOperator,
-  FlowMomentumRateOperator,
-  TurbineCondenserRateOperator,
-  FluidStateConstraintOperator,
-  FlowDynamicsConstraintOperator,
-  PumpSpeedRateOperator,
-  SurfaceWaterRateOperator,
-  SurfaceWaterConstraintOperator,
-  BurstCheckOperator,
-  ChokedFlowDisplayOperator,
-  ControlSystemOperator,
 } from '../simulation';
 import type { ScramSetpoints } from '../simulation/operators/neutronics';
 export type { ScramSetpoints } from '../simulation/operators/neutronics';
 import { StateHistory, StateSnapshot, HistoryEpoch, HistoryEvent, SnapshotKind } from './state-history';
 import { cloneSimulationState } from '../simulation/solver';
 import { wireSavedRelocation } from '../simulation/operators/corium';
-import { ElectricalOperator } from '../simulation/electrical';
 
 export type IntegrationMethod = 'euler' | 'rk45';
 
@@ -211,50 +183,7 @@ export class GameLoop {
         deterministicMode: false,
       });
 
-      // Add rate operators (compute derivatives)
-      this.rk45Solver.addRateOperator(new FlowMomentumRateOperator()); // Flow momentum (dṁ/dt)
-      this.rk45Solver.addRateOperator(new OtsgRateOperator()); // moving-boundary OTSG - MUST precede FlowRate (draw-enthalpy cache)
-      this.rk45Solver.addRateOperator(new FlowRateOperator());          // Mass/energy transport
-      this.rk45Solver.addRateOperator(new PathDiffusionRateOperator()); // molecular diffusion + conduction along a path, the floor under advection
-      // One object, registered in both lists: it supplies the precursor rate
-      // AND pins the prompt-jump power algebraically (see its applyConstraints),
-      // and both halves need the same reactivity model.
-      const neutronics = new NeutronicsRateOperator();
-      this.rk45Solver.addRateOperator(neutronics);
-      this.rk45Solver.addRateOperator(new HeatGenerationRateOperator());
-      this.rk45Solver.addRateOperator(new ConductionRateOperator());
-      this.rk45Solver.addRateOperator(new ConvectionRateOperator());
-      this.rk45Solver.addRateOperator(new CladdingOxidationRateOperator()); // Zr-steam oxidation + H2 generation
-      this.rk45Solver.addRateOperator(new GraphiteOxidationRateOperator()); // graphite air/steam attack -> CO, H2, heat
-      this.rk45Solver.addRateOperator(new HydrogenCombustionRateOperator()); // H2 deflagration when flammable + ignited
-      this.rk45Solver.addRateOperator(new CoriumRelocationRateOperator()); // molten fuel/clad slumps to the lower head
-      this.rk45Solver.addRateOperator(new McciRateOperator()); // ex-vessel corium attacks the concrete basemat
-      this.rk45Solver.addRateOperator(new PebbleSpillRateOperator()); // pebbles drain out of a broken bed onto a heap
-      this.rk45Solver.addRateOperator(new FuelPoolSpreadingRateOperator()); // spilled liquid fuel creeps over its floor
-      this.rk45Solver.addRateOperator(new DiffusionFlameRateOperator()); // a fuel pool burning as a diffusion flame
-      this.rk45Solver.addRateOperator(new FissionProductReleaseOperator()); // Overheated fuel releases Xe/CsI
-      this.rk45Solver.addRateOperator(new TurbineCondenserRateOperator());
-
-      // Add pump speed rate operator (integrates pump ramp-up/coast-down)
-      this.rk45Solver.addRateOperator(new PumpSpeedRateOperator());
-      this.rk45Solver.addRateOperator(new SurfaceWaterRateOperator());
-
-      // Add constraint operators (enforce thermodynamic consistency)
-      this.rk45Solver.addConstraintOperator(new FluidStateConstraintOperator());
-      this.rk45Solver.addConstraintOperator(new OtsgPartitionConstraintOperator()); // boiler tubes: partition-owned pressure overwrites the uniform read
-      // After FluidState/OtsgPartition: pinning N reads reactivity, which reads
-      // coolant temperature and density, which those two have just made
-      // consistent with the stage's (m, U, V).
-      this.rk45Solver.addConstraintOperator(neutronics);
-      this.rk45Solver.addConstraintOperator(new BurstCheckOperator()); // Check for component ruptures
-      this.rk45Solver.addConstraintOperator(new FlowDynamicsConstraintOperator()); // Only computes steady-state for display
-      this.rk45Solver.addConstraintOperator(new ChokedFlowDisplayOperator()); // Sets conn.isChoked for debug display
-      // Electrical network (postAccept): which loads have power. Ahead of the
-      // control system so a cabinet that just lost its supply does not scan.
-      this.rk45Solver.addConstraintOperator(new ElectricalOperator());
-      this.rk45Solver.addConstraintOperator(new ControlSystemOperator()); // Auto-tuned process controllers (finalOnly)
-      this.rk45Solver.addConstraintOperator(new SurfaceWaterConstraintOperator());
-      this.rk45Solver.addConstraintOperator(new OtsgLedgerCheckOperator()); // OTSG economizer ledger vs the wall (finalOnly)
+      addStandardOperators(this.rk45Solver);
 
       // Per accepted substep, log only the dt (three numbers) - full-state
       // snapshots are taken once per frame and on user inputs (see

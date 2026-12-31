@@ -78,7 +78,7 @@ import {
   saturatedVaporEnergy,
   saturationTemperature,
   modelMinPressure,
-  latentHeat,
+  latentInternalEnergy,
   iceCv,
   liquidCv,
   liquidSpecificHeat,
@@ -3432,7 +3432,7 @@ export class PressureSolver {
     // node cannot exist above it anyway - it is a whisker below the critical
     // point). There is no lower bound any more: the equilibrium line continues
     // onto the SUBLIMATION curve below the triple point, and every accessor
-    // used here (saturationPressure, saturatedLiquidDensity, latentHeat)
+    // used here (saturationPressure, saturatedLiquidDensity, latentInternalEnergy)
     // follows it. The old floor `Math.max(T, 273.16)` made a frost node's
     // compliance be evaluated at the triple point, which reports a pressure
     // slope 340x too small at 217 K and 611 Pa of phantom vapour pressure.
@@ -3460,7 +3460,7 @@ export class PressureSolver {
     const dmv_dT = (dPsat_dT * V_vap) / (R_WATER * T_s) - m_v / T_s;
     const C_eff =
       m_l * liquidCv(T_s) + m_v * vaporCv(T_s) + m_ice * iceCv(T_s)
-      + dmv_dT * latentHeat(T_s) + CvGas;
+      + dmv_dT * latentInternalEnergy(T_s) + CvGas;
     if (!(C_eff > 0)) {
       throw new Error(
         `[PressureSolver] Non-positive two-phase heat capacity for '${node.id}': ` +
