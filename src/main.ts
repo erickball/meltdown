@@ -3421,9 +3421,9 @@ function init() {
       },
       {
         label: 'Station Blackout', data: sboPresetData,
-        tooltip: 'Full-power PWR with every pump dead and no automatic controls. ' +
-          'Surprisingly stable at first: feedback throttles the reactor and natural ' +
-          'circulation carries decay heat to the steam generators - until inventories run out.',
+        tooltip: 'PWR at low power (50 MW) with every pump dead, the turbine tripped and no ' +
+          'automatic controls. Feedback shuts the reactor down and natural circulation ' +
+          'carries its small decay heat to the steam generator.',
       },
       {
         label: 'Meltdown Demo', data: meltdownDemoPresetData,
