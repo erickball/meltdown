@@ -72,7 +72,12 @@ export function withInventory(node: FlowNode, mass: number, energy: number, ncg:
 }
 
 /** How a node's inventory is changing: kg/s of water, mol/s of each gas, W. */
-export interface NetRates { dMass: number; dEnergy: number; dNcg?: Partial<GasComposition> }
+export interface NetRates {
+  dMass: number; dEnergy: number; dNcg?: Partial<GasComposition>;
+  /** What arrives may change too, as the node it leaves does: from `ramp` below
+   *  the dEnergy given to as much above it, W. */
+  ramp?: number;
+}
 
 /** How far from its start to its end a node's average over a step lies, when the
  *  step replaces it z times. */
@@ -81,9 +86,23 @@ export function averageShare(z: number): number {
   return z < 1e-2 ? 0.5 + z / 12 : 1 / -Math.expm1(-z) - 1 / z;
 }
 
+/** How far below its course a node lies on average over a step, in units of
+ *  ramp x dt, when what arrives ramps up from below its mean to above it. The
+ *  node dips and comes back; replaced not at all, its average is a sixth down.
+ *  From y' = (2t - 1) - z y, y(0) = 0 over a step of length 1. */
+export function rampShare(z: number): number {
+  // (The series, where the terms cancel)
+  if (z < 0.05) return 1 / 6 - z / 12 + z * z / 40;
+  const left = Math.exp(-z);
+  return ((1 + left) / z - 2 * (1 - left) / (z * z)) / z;
+}
+
 // The average state only sets the PRICE of what leaves; the books are kept by the
 // transport. A ten-thousandth of the node's energy is ~0.2 kJ/kg, and asking
-// for much less runs into the grain of the steam tables.
+// for much less runs into the grain of the steam tables. The answer is taken one
+// step beyond it (`closed`): a ten-thousandth of a steam separator is 100 kJ, and
+// left there, the same way every step, it put the separator's pressure out by
+// 1400 Pa and held the step to 0.17 s.
 const PRICE_TOLERANCE = 1e-4;
 
 /**
@@ -104,6 +123,10 @@ export function averageState(node: FlowNode, dt: number, net: NetRates, out: Out
     gasFlow += l.flow * gasShare;
     waterFlow += l.flow * (1 - gasShare);
   }
+
+  // (The energy short of `at` counts what leaves at the average, z phi of it, so
+  // the dip goes in as large as leaves the right one after that)
+  const dip = net.ramp ? net.ramp * dt * rampShare(z) * (1 + averageShare(z) * z) : 0;
 
   // The flows are fixed for the step, so the node's TOTAL mass runs straight.
   // What they carry of water and of gas is not: each leaves in proportion to
@@ -138,11 +161,12 @@ export function averageState(node: FlowNode, dt: number, net: NetRates, out: Out
     const state = withInventory(node, mass, energy, gasAverage);
     let leaving = 0;
     for (const l of out) leaving += l.flow * outEnthalpy(state, l);
-    return { state, short: energy - node.fluid.internalEnergy - span * (entering - leaving) };
+    return { state, short: energy - node.fluid.internalEnergy - span * (entering - leaving) + dip };
   };
   // Secant, from the present energy per kilogram
   let Ua = node.fluid.internalEnergy * (inventory(node) + mass - node.fluid.mass) / inventory(node), a = at(Ua);
-  if (Math.abs(a.short) <= PRICE_TOLERANCE * Math.abs(Ua)) return a.state;
+  const closed = (U: number, short: number): FlowNode => at(U - short / (1 + averageShare(z) * z)).state;
+  if (Math.abs(a.short) <= PRICE_TOLERANCE * Math.abs(Ua)) return closed(Ua, a.short);
   let Ub = Ua - a.short / (1 + averageShare(z) * z), b = at(Ub);
   // (The energy short rises with the energy, but not evenly: what an opening
   // draws turns sharply where the water uncovers it, and a secant drawn across
@@ -152,7 +176,7 @@ export function averageState(node: FlowNode, dt: number, net: NetRates, out: Out
   const bound = (U: number, short: number): void => { if (short < 0) lo = Math.max(lo, U); else hi = Math.min(hi, U); };
   bound(Ua, a.short);
   for (let i = 0; i < 60; i++) {
-    if (Math.abs(b.short) <= PRICE_TOLERANCE * Math.abs(Ub)) return b.state;
+    if (Math.abs(b.short) <= PRICE_TOLERANCE * Math.abs(Ub)) return closed(Ub, b.short);
     bound(Ub, b.short);
     let Uc = Ub - b.short * (Ub - Ua) / (b.short - a.short);
     if (hi - lo < Infinity && (!(Uc > lo && Uc < hi) || i % 3 === 2)) Uc = 0.5 * (lo + hi);

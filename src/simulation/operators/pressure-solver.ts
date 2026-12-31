@@ -96,7 +96,7 @@ import {
 } from '../gas-properties';
 import { answerOf, arrivesAbove, levelLegs, raises } from './vessel-layers';
 import type { Leg, Region } from '../two-region';
-import { averageState, outEnthalpy, type NetRates, type OutLine } from './flushed-node';
+import { averageState, outEnthalpy, turnover, type NetRates, type OutLine } from './flushed-node';
 import { nodeGasVolume } from '../mixture-properties';
 import {
   analyzeSpdPattern, factorizeSpdFromDense, solveSpdFactor,
@@ -263,6 +263,8 @@ const SETTLE_PASSES = 12;
 // Share of a node's contents a line's flow may be off by when its resistance is
 // taken as settled: a tenth of what the step is allowed (closureTol).
 const TANGENT_TOLERANCE = 1e-4;
+/** Outlets are re-priced until it moves less than this share of a node's energy in the step. */
+const PRICE_SETTLED = 1e-5;
 
 /** Status of the last pressure solve */
 export interface PressureSolverStatus {
@@ -461,6 +463,10 @@ export class PressureSolver {
     };
     return symbolic;
   }
+
+  /** Each node as the last solve has it on average over the step, which is
+   *  where it priced what leaves (flushed-node.ts). */
+  readonly averageStates = new Map<string, FlowNode>();
 
   /**
    * Closure-consistency error of the most recent predictor solve, measured
@@ -2101,12 +2107,36 @@ export class PressureSolver {
       e.capSlope = e.capNode < 0 ? 0
         : sign * m * m * e.choke.pressureExponent / (w * nodeList[e.capNode].fluid.pressure);
     };
+    // A line passes the smaller of what its resistance and what the speed of
+    // sound allow. Which one that is, is asked again on every pass: a cap put
+    // on by one solve and kept through the rest held four main steam lines at
+    // their sonic 454 kg/s when the pressures they ended up with drove 433,
+    // on every step above 0.26 s and on none below.
+    let capsOn = false;
     const repickResistance = (): boolean => {
       let moved = false;
       for (const e of entries) {
         if (e.choked) {
           const w = flowOf(e), sign = Math.sign(e.cappedFlow), size = Math.abs(w);
           if (size === 0) throw new Error(`[PressureSolver] Choked line '${e.conn.id}' solved to no flow at all`);
+          if (!e.header && w * sign > 0) {
+            const quad = w > 0 ? e.h.frictionQuadForward + e.h.pumpQuad : e.h.frictionQuadReverse;
+            const lin = w > 0 ? e.h.frictionLinForward : e.h.frictionLinReverse;
+            const rise = (e.iFrom >= 0 ? dP[e.iFrom] : 0) - (e.iTo >= 0 ? dP[e.iTo] : 0);
+            const short = e.dPnf + rise - (w - e.m0) / e.G0 - (lin + quad * size) * w;
+            const slope = 1 / e.G0 + lin + 2 * quad * size;
+            // (short of pressure for the flow it is given: its resistance is the limit)
+            if (slope > 0 && -sign * short / slope * dt > TANGENT_TOLERANCE * Math.min(holds(e.iFrom), holds(e.iTo))) {
+              e.capped = e.choked = false;
+              e.capNode = -1;
+              e.capSlope = 0;
+              e.D = 1 / slope;
+              e.mStar = w + e.D * (short - rise);
+              e.forward = w > 0;
+              moved = true;
+              continue;
+            }
+          }
           const short = (chokedSquare(e) - w * sign * size) / (2 * size);
           if (Math.abs(short) * dt <= TANGENT_TOLERANCE * Math.min(holds(e.iFrom), holds(e.iTo))) continue;
           choke(e, size, sign);
@@ -2115,6 +2145,14 @@ export class PressureSolver {
         }
         if (e.capped || e.seated || e.header) continue;
         const w = flowOf(e);
+        if (capsOn) {
+          const square = chokedSquare(e), over = Math.abs(w) - Math.sqrt(Math.max(0, square));
+          if (over * dt > TANGENT_TOLERANCE * Math.min(holds(e.iFrom), holds(e.iTo))) {
+            choke(e, square > 0 ? Math.sqrt(square) : e.choke.m_dot_choked, w > 0 ? 1 : -1);
+            moved = true;
+            continue;
+          }
+        }
         const forward = w === 0 ? e.forward : w > 0;
         // Pressure the line needs for this flow, against what it is given
         const quad = forward ? e.h.frictionQuadForward + e.h.pumpQuad : e.h.frictionQuadReverse;
@@ -2149,6 +2187,128 @@ export class PressureSolver {
       for (let pass = 0; pass < SETTLE_PASSES && repickResistance(); pass++) dP = solveNetwork();
     };
     settleResistance();
+
+    // Check-valve seating pass: an open check valve whose SOLVED end-of-step
+    // flow came out reversed seats - flow exactly zero, conductance dropped -
+    // and the network is re-solved once so its neighbours see the seated
+    // valve (the same one-outer-iteration treatment as choked flow below).
+    // This makes the disc position an outcome of the end-of-step balance
+    // (a valve that was seated last step enters the solve open, and is
+    // seated again here if its solved flow is still reversed - one re-solve
+    // per step while it holds). The old start-of-step test
+    // (driving pressure below cracking -> hold shut, decay the flow with
+    // τ=0.1 s) limit-cycled against stiff liquid nodes: the open step
+    // overfilled the node past the upstream pressure, the "closed" step
+    // still passed 56 kg/s while the node drained, the valve reopened
+    // against a 12 bar head, repeat - ±3-6 bar and ±15 kg/s every step on
+    // the Xe-100 feedwater train at every dt, predicted exactly by the
+    // solve and invisible to every error control. A seated valve does not
+    // reopen within the step; it reopens next step when the predictor's
+    // momentum says so.
+    let anySeated = false;
+    let anyCapped = false;
+    // `adverseOnly` leaves the valves with a forward head for later.
+    const seatCheckValves = (adverseOnly = false): boolean => {
+      let changed = false;
+      for (const e of entries) {
+        // (Capped at its sonic flow is no reason to stay open: with 151 bar
+        // behind it, a shut valve's backflow is sonic while it runs as if open,
+        // and an idle LPI pump was handed 1080 kg/s out of the reactor.)
+        if (!e.h.checkValve || e.seated || (e.capped && !e.choked)) continue;
+        const w = flowOf(e);
+        if (w < 0) {
+          // WHY THE SOLVED FLOW ALONE CANNOT DECIDE THE DISC. The driving
+          // pressure the disc actually responds to is dP_nf - the port
+          // pressures, gravity and the pump's shutoff head, less the spring
+          // preload the component already carries. When that is ADVERSE the
+          // predictor has already taken the reverse branch, and a reversed
+          // solved flow is the end-of-step balance agreeing: the valve seats
+          // and passes exactly zero.
+          //
+          // When it is FORWARD, a reversed solved flow is arithmetic, not
+          // physics. A short liquid line's conductance dwarfs its nodes'
+          // compliances (D/c = 146 on the Xe-100 feed train), so the solve has
+          // to null essentially all of a predictor that ran the full head
+          // across bare pipe, and the returned flow is mStar + D·δP - two
+          // numbers agreeing to a fraction of a percent. Any linearization
+          // error in δP flips its sign. Measured: a dead-headed feedwater
+          // heater at 271 bar against a 115 bar valve body (156 bar forward,
+          // cracking 0.1 bar) predicted mStar = +3945 kg/s and the solve
+          // returned -107 kg/s. Seating on that is self-confirming - zero flow
+          // preserves the head - so the valve stayed shut for 140 consecutive
+          // ticks while the trapped heater heated on to 289 bar, then
+          // equalized in ONE step: 253 kg/s and 317 bar in the valve body,
+          // which burst it.
+          //
+          // So a forward-headed disc stays OPEN, and the flow it carries is
+          // the one physical quantity the cancellation cannot corrupt: the
+          // flow that equalizes the two nodes over this step. Moving w·dt
+          // kilograms lowers the source by w/c_from Pa and raises the receiver
+          // by w/c_to, so equalization is at w = dP_nf/(1/c_from + 1/c_to) -
+          // the same limit the two-node solve tends to when D >> c, built from
+          // the compliances the solver already has. It is a bound, applied
+          // like the choked-flow cap above (fix the flow, re-solve
+          // once), and it only ever reduces a flow the solve already wanted:
+          // min(mStar, w_eq). A boundary node absorbs without limit, so its
+          // 1/c term is zero; with both ends boundaries there is nothing to
+          // equalize and the predictor stands.
+          const dPnf = e.h.dP_pressure + e.h.dP_gravity + e.h.pumpShutoff - e.h.crackingPressure;
+          const forward = dPnf > 0 && e.mPredicted > 0;
+          if (forward && adverseOnly) continue;
+          e.choked = false;
+          e.capNode = -1;
+          e.capSlope = 0;
+          if (forward) {
+            const invC = (e.iFrom >= 0 ? 1 / c[e.iFrom] : 0) + (e.iTo >= 0 ? 1 / c[e.iTo] : 0);
+            e.capped = true;
+            e.cappedFlow = invC > 0 ? Math.min(e.mPredicted, dPnf / invC) : e.mPredicted;
+            anyCapped = changed = true;
+          } else {
+            e.seated = true;
+            e.cappedFlow = 0;
+            anySeated = changed = true;
+          }
+        }
+      }
+      return changed;
+    };
+    // First the valves with the head against them, which are shut whatever the
+    // sonic lines do. (Left open until those were decided, an Xe-100's stopped
+    // feed pumps drained its feedwater heater to -168 bar, and the sonic flow
+    // from there on to the feed line came out at 254 kg/s for a head of 0.4 bar:
+    // 734 bar in the line, and a burst valve.)
+    if (seatCheckValves(true)) {
+      dP = solveNetwork();
+      settleResistance();
+    }
+
+    // Choked-flow capping: no line passes more than its critical flow.
+    //
+    // The caps go on BEFORE the check valves with a forward head are looked at.
+    // Until they are on,
+    // a sonic line runs as if it had no bound and draws its surroundings after
+    // it: the nozzles of a 4-loop PWR's turbine took 2330 kg/s instead of 1280
+    // out of its first stage, 5 bar with it, the bleed beside them solved to
+    // backflow, and its check valve's flow was fixed at 155 kg/s instead of
+    // 250, on every step above ~0.3 s. The donors would go wrong the same way:
+    // with a 0.2 m hole in the Xe-100's defuelling chute the line above the
+    // core reversed, was priced at the core's 1040 K and stayed so, 2.3 MW too
+    // much on every step. (The caps once had to wait for the valves, because a
+    // cap was for good and a valve seating afterwards leaves it stale; now
+    // repickResistance takes it off again.)
+    capsOn = true;
+    let anyChoked = false;
+    for (const e of entries) {
+      const m1 = flowOf(e), square = chokedSquare(e);
+      if (m1 * m1 > square) {
+        choke(e, square > 0 ? Math.sqrt(square) : e.choke.m_dot_choked, m1 >= 0 ? 1 : -1);
+        anyChoked = true;
+      }
+    }
+    if (anyChoked) {
+      dP = solveNetwork();
+      settleResistance();
+    }
 
     // Donor re-pick. The hydraulics name the upstream node from the
     // START-of-step flow sign, and every connection entered the solve with
@@ -2220,122 +2380,25 @@ export class PressureSolver {
       }
     };
     repickDonors();
+    settleResistance();
 
-    // Check-valve seating pass: an open check valve whose SOLVED end-of-step
-    // flow came out reversed seats - flow exactly zero, conductance dropped -
-    // and the network is re-solved once so its neighbours see the seated
-    // valve (the same one-outer-iteration treatment as choked flow below).
-    // This makes the disc position an outcome of the end-of-step balance
-    // (a valve that was seated last step enters the solve open, and is
-    // seated again here if its solved flow is still reversed - one re-solve
-    // per step while it holds). The old start-of-step test
-    // (driving pressure below cracking -> hold shut, decay the flow with
-    // τ=0.1 s) limit-cycled against stiff liquid nodes: the open step
-    // overfilled the node past the upstream pressure, the "closed" step
-    // still passed 56 kg/s while the node drained, the valve reopened
-    // against a 12 bar head, repeat - ±3-6 bar and ±15 kg/s every step on
-    // the Xe-100 feedwater train at every dt, predicted exactly by the
-    // solve and invisible to every error control. A seated valve does not
-    // reopen within the step; it reopens next step when the predictor's
-    // momentum says so.
-    let anySeated = false;
-    let anyCapped = false;
-    const seatCheckValves = (): boolean => {
-      let changed = false;
-      for (const e of entries) {
-        if (!e.h.checkValve || e.capped || e.seated) continue;
-        const w = flowOf(e);
-        if (w < 0) {
-          // WHY THE SOLVED FLOW ALONE CANNOT DECIDE THE DISC. The driving
-          // pressure the disc actually responds to is dP_nf - the port
-          // pressures, gravity and the pump's shutoff head, less the spring
-          // preload the component already carries. When that is ADVERSE the
-          // predictor has already taken the reverse branch, and a reversed
-          // solved flow is the end-of-step balance agreeing: the valve seats
-          // and passes exactly zero.
-          //
-          // When it is FORWARD, a reversed solved flow is arithmetic, not
-          // physics. A short liquid line's conductance dwarfs its nodes'
-          // compliances (D/c = 146 on the Xe-100 feed train), so the solve has
-          // to null essentially all of a predictor that ran the full head
-          // across bare pipe, and the returned flow is mStar + D·δP - two
-          // numbers agreeing to a fraction of a percent. Any linearization
-          // error in δP flips its sign. Measured: a dead-headed feedwater
-          // heater at 271 bar against a 115 bar valve body (156 bar forward,
-          // cracking 0.1 bar) predicted mStar = +3945 kg/s and the solve
-          // returned -107 kg/s. Seating on that is self-confirming - zero flow
-          // preserves the head - so the valve stayed shut for 140 consecutive
-          // ticks while the trapped heater heated on to 289 bar, then
-          // equalized in ONE step: 253 kg/s and 317 bar in the valve body,
-          // which burst it.
-          //
-          // So a forward-headed disc stays OPEN, and the flow it carries is
-          // the one physical quantity the cancellation cannot corrupt: the
-          // flow that equalizes the two nodes over this step. Moving w·dt
-          // kilograms lowers the source by w/c_from Pa and raises the receiver
-          // by w/c_to, so equalization is at w = dP_nf/(1/c_from + 1/c_to) -
-          // the same limit the two-node solve tends to when D >> c, built from
-          // the compliances the solver already has. It is a bound, applied
-          // exactly like the choked-flow cap above (fix the flow, re-solve
-          // once), and it only ever reduces a flow the solve already wanted:
-          // min(mStar, w_eq). A boundary node absorbs without limit, so its
-          // 1/c term is zero; with both ends boundaries there is nothing to
-          // equalize and the predictor stands.
-          const dPnf = e.h.dP_pressure + e.h.dP_gravity + e.h.pumpShutoff - e.h.crackingPressure;
-          if (dPnf > 0 && e.mPredicted > 0) {
-            const invC = (e.iFrom >= 0 ? 1 / c[e.iFrom] : 0) + (e.iTo >= 0 ? 1 / c[e.iTo] : 0);
-            e.capped = true;
-            e.cappedFlow = invC > 0 ? Math.min(e.mPredicted, dPnf / invC) : e.mPredicted;
-            anyCapped = changed = true;
-          } else {
-            e.seated = true;
-            e.cappedFlow = 0;
-            anySeated = changed = true;
-          }
-        }
-      }
-      return changed;
-    };
-    seatCheckValves();
+    const seatedLater = seatCheckValves();
 
-    // The seating pass runs BEFORE the choke caps, and the network is
-    // re-solved here once a valve seats: a cap decided against flows the
-    // seated valve no longer carries is stale. (In the other order the first
-    // solve ran the RCCS tank's 0.4 bar adverse head backwards through its
-    // vacuum breaker at 3.9 kg/s, the breaker body passed it on to the
-    // building past that line's sonic bound, the line was capped at 3.7 kg/s
-    // - and then the breaker seated, leaving the capped line draining a body
-    // that nothing fed: a -5.5 bar correction and a rejected step, every
-    // step above ~100 ms.)
+    // The network is re-solved here once a valve seats, with the caps looked at
+    // again: one decided against flows the seated valve no longer carries is
+    // stale. (The first solve ran the RCCS tank's 0.4 bar adverse head
+    // backwards through its vacuum breaker at 3.9 kg/s, the breaker body passed
+    // it on to the building past that line's sonic bound, the line was capped
+    // at 3.7 kg/s - and then the breaker seated, leaving the capped line
+    // draining a body that nothing fed: a -5.5 bar correction and a rejected
+    // step, every step above ~100 ms.)
     //
     // Nor do the resistances and donors of the solve before it hold: that one
     // ran every check valve open, and a hot deaerator blowing back into an
     // evacuated turbine raised its stages by thousands of Pa. Left at those
     // tangents, the re-solve still carried enough of it to cap the lines
     // between the stages as choked, with a few Pa across them.
-    if (anySeated || anyCapped) {
-      dP = solveNetwork();
-      settleResistance();
-      repickDonors();
-    }
-
-    // Post-solve choked-flow capping: no line passes more than its critical flow
-    let anyChoked = false;
-    for (const e of entries) {
-      if (e.seated) continue;
-      const m1 = flowOf(e), square = chokedSquare(e);
-      if (m1 * m1 > square) {
-        choke(e, square > 0 ? Math.sqrt(square) : e.choke.m_dot_choked, m1 >= 0 ? 1 : -1);
-        anyChoked = true;
-      }
-    }
-    // Until here a choked line ran as if it had no sonic bound, and drew its
-    // surroundings after it: with a 0.2 m hole in the Xe-100's defuelling
-    // chute the first solve reversed the line above the core, which was then
-    // priced at the core's 1040 K and stayed so once the cap had turned it
-    // back - 2.3 MW too much on every step. So the resistances and the donors
-    // are taken again at the flows there are with the caps on.
-    if (anyChoked) {
+    if (seatedLater) {
       dP = solveNetwork();
       settleResistance();
       repickDonors();
@@ -2348,10 +2411,15 @@ export class PressureSolver {
     // the flows just solved say where each node is going, its outlets are
     // priced at its average state on the way (see flushed-node.ts) and the
     // network is solved again.
-    // Once is enough: re-pricing moves a node's own rates by a few percent.
-    if (useEnergy && !corrector && this.config.drawsFollowStep !== false && !this.config.implicitAdvection) {
+    // Again until the prices hold: the first pass has a separator gaining 1 MJ
+    // in the step, and prices its outlets for it, where the solve that follows
+    // leaves it gaining 0.07.
+    // (A once-through boiler's tube has sections, and outlets of its own)
+    const followed = (i: number): boolean => i < n && !nodeList[i].otsg && !layered.has(i);
+    const followDraws = (): boolean => {
       const net: NetRates[] = nodeList.map((_, i) => ({ dMass: 0, dEnergy: q[i] ?? 0 }));
       const out: OutLine[][] = nodeList.map(() => []);
+      const arrivals: { from: number; to: number; more: number }[] = [];
       const book = (
         flow: number, f: { hDonor: number; donorIsFrom: boolean; iFrom: number; iTo: number; gas: FlowGas; conn?: FlowConnection },
         donor: FlowNode | undefined,
@@ -2374,25 +2442,45 @@ export class PressureSolver {
         const flow = flowOf(e), conn = e.conn;
         book(flow, e, state.flowNodes.get(e.donorIsFrom ? conn.fromNodeId : conn.toNodeId));
         const i = e.donorIsFrom ? e.iFrom : e.iTo;
-        if (i >= 0 && flow !== 0 && flow > 0 === e.donorIsFrom) out[i].push({ conn, fromEnd: flow > 0, flow: Math.abs(flow) });
+        if (i < 0 || flow === 0 || flow > 0 !== e.donorIsFrom) continue;
+        const line: OutLine = { conn, fromEnd: flow > 0, flow: Math.abs(flow) };
+        out[i].push(line);
+        // (averageState wants what leaves booked at the node's present state,
+        // and works out the rest; the last pass may have priced it otherwise)
+        if (!followed(i)) continue;
+        const present = outEnthalpy(nodeList[i], line), to = e.donorIsFrom ? e.iTo : e.iFrom;
+        net[i].dEnergy += line.flow * (e.hDonor - present);
+        if (to >= 0) arrivals.push({ from: i, to, more: line.flow * (hArrive(to, e.hDonor, e.gas) - hArrive(to, present, e.gas)) });
+      }
+      // Priced halfway, it arrives as much below that at the start of the step as
+      // above it at the end - unless the donor is flushed: the integrator has
+      // that one send the same all through (rk45-solver.ts, stampFlushedNodes)
+      for (const { from, to, more } of arrivals) {
+        if (!(turnover(nodeList[from], out[from], dt) > 1)) net[to].ramp = (net[to].ramp ?? 0) + more;
       }
       const during = nodeList.map((node, i): FlowNode | null => {
-        // (A once-through boiler's tube has sections, and outlets of its own)
-        if (node.otsg || layered.has(i) || i >= n || out[i].length === 0) return null;
-        return averageState(node, dt, net[i], out[i]);
+        if (!followed(i) || out[i].length === 0) return null;
+        const average = averageState(node, dt, net[i], out[i]);
+        this.averageStates.set(node.id, average);
+        return average;
       });
       let repriced = false;
       for (const e of entries) {
         const flow = flowOf(e), i = e.donorIsFrom ? e.iFrom : e.iTo;
         const donor = i >= 0 ? during[i] : null;
         if (!donor || flow === 0 || flow > 0 !== e.donorIsFrom) continue;
-        e.hDonor = outEnthalpy(donor, { conn: e.conn, fromEnd: flow > 0, flow: Math.abs(flow) });
-        repriced = true;
+        const h = outEnthalpy(donor, { conn: e.conn, fromEnd: flow > 0, flow: Math.abs(flow) });
+        if (Math.abs((h - e.hDonor) * flow) * dt > PRICE_SETTLED * Math.abs(donor.fluid.internalEnergy)) repriced = true;
+        e.hDonor = h;
       }
-      if (repriced) {
-        dP = solveNetwork();
-        settleResistance();
-      }
+      if (!repriced) return false;
+      dP = solveNetwork();
+      settleResistance();
+      return true;
+    };
+    if (!corrector) this.averageStates.clear();
+    if (useEnergy && !corrector && this.config.drawsFollowStep !== false && !this.config.implicitAdvection) {
+      for (let pass = 0; pass < SETTLE_PASSES && followDraws(); pass++);
     }
 
     // Secant compliance correction for saturation-dome-edge crossings.
@@ -2646,6 +2734,19 @@ export class PressureSolver {
     // on every step the valve stays shut. A valve seated here stays seated, so
     // this ends.
     while (seatCheckValves()) dP = solveNetwork();
+
+    // A sonic flow follows the pressure it comes from, along its tangent, and
+    // where the solve takes that node below nothing there is no such flow: the
+    // passes above then chase a root that does not exist and stop anywhere. The
+    // step was too long for the answer to mean anything, so it is refused.
+    for (const e of entries) {
+      if (!e.choked || e.header) continue;
+      const square = chokedSquare(e), flow = flowOf(e);
+      if (square <= 0 && Math.abs(flow) * dt > TANGENT_TOLERANCE * Math.min(holds(e.iFrom), holds(e.iTo))) {
+        throw new Error(`[PressureSolver] '${e.conn.id}' is given ${flow.toFixed(1)} kg/s as its sonic flow ` +
+          `over ${dt.toPrecision(3)} s, out of a node the same solve empties (square ${square.toExponential(2)} (kg/s)^2)`);
+      }
+    }
 
     // Apply end-of-step flows and refresh per-connection display state.
     for (const e of entries) {

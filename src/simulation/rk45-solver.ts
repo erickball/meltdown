@@ -1,4 +1,4 @@
-import { averageState, outLines, turnover } from './operators/flushed-node';
+import { averageState, outEnthalpy, outLines, turnover } from './operators/flushed-node';
 import { fireDueScenarioEvents } from './scenario';
 import { applyStiffConvection, clearStiffConvection } from './operators/stiff-convection';
 import { clearStarvedOxidant, feedStarvedCladding, planStarvedOxidant } from './operators/starved-oxidant';
@@ -19,7 +19,7 @@ import { clearStarvedOxidant, feedStarvedCladding, planStarvedOxidant } from './
  * - Solver combines rates using RK45 and adjusts timestep based on error
  */
 
-import { SimulationState, SolverMetrics, ErrorContributor, PressureSolverConfig, DEFAULT_PRESSURE_SOLVER_CONFIG, SANITY_PRESSURE_TOLERANCE, SANITY_PRESSURE_SCALE_FLOOR, AtmosphereRelease, NodeRateRecord } from './types';
+import { SimulationState, type FlowNode, SolverMetrics, ErrorContributor, PressureSolverConfig, DEFAULT_PRESSURE_SOLVER_CONFIG, SANITY_PRESSURE_TOLERANCE, SANITY_PRESSURE_SCALE_FLOOR, AtmosphereRelease, NodeRateRecord } from './types';
 import { cloneSimulationState } from './solver';
 import { PressureSolver, type ClosureErrorDetail } from './operators/pressure-solver';
 import { stampStiffOtsgTubes, completeStiffOtsgTubes } from './operators/otsg-operator';
@@ -2257,24 +2257,42 @@ export class RK45Solver {
    * their average state over the step, and re-book the first stage's transport at
    * those prices (the later stages read the stamp). Only while the flows are
    * fixed for the step, i.e. with implicit momentum. See flushed-node.ts.
+   *
+   * What reaches such a node changes during the step as well. The first stage
+   * has it at the start's price; the solve had the donor's average, and the
+   * node goes where that takes it.
    */
   private stampFlushedNodes(state: SimulationState, k0: StateRates, dt: number): number {
     const config = this.pressureSolver?.config;
     if (!config || !this.implicitMomentumActive() || config.drawsFollowStep === false || config.implicitAdvection) return 0;
-    let stamped = 0;
-    for (const [id, out] of outLines(state)) {
+    const averages = this.pressureSolver!.averageStates, outgoing = outLines(state);
+    const flushed: [FlowNode, FlowNode][] = [];
+    for (const [id, out] of outgoing) {
       const node = state.flowNodes.get(id);
       if (!node || node.isBoundary || node.otsg || node.layers || !(turnover(node, out, dt) > 1)) continue;
-      node.outflowState = averageState(node, dt, k0.flowNodes.get(id)!, out);
-      stamped++;
+      const rates = k0.flowNodes.get(id)!, net = { dMass: rates.dMass, dEnergy: rates.dEnergy, dNcg: rates.dNcg, ramp: 0 };
+      for (const [donorId, lines] of outgoing) {
+        const average = averages.get(donorId), donor = state.flowNodes.get(donorId)!;
+        if (!average) continue;
+        // (A donor flushed itself sends the same all through the step)
+        const steady = turnover(donor, lines, dt) > 1;
+        for (const l of lines) {
+          if ((l.fromEnd ? l.conn.toNodeId : l.conn.fromNodeId) !== id) continue;
+          const more = l.flow * (outEnthalpy(average, l) - outEnthalpy(donor, l));
+          net.dEnergy += more;
+          if (!steady) net.ramp += more;
+        }
+      }
+      flushed.push([node, averageState(node, dt, net, out)]);
     }
-    if (stamped > 0) {
+    for (const [node, average] of flushed) node.outflowState = average;
+    if (flushed.length > 0) {
       const live = this.stageTransport;
       this.stageTransport = this.rateOperators.find(op => op.movesFluid)!.computeRates(state);
       accumulateRates(k0, live, -1);
       accumulateRates(k0, this.stageTransport);
     }
-    return stamped;
+    return flushed.length;
   }
 
   // Stiff wall-fluid pairs exchanged implicitly on the last attempt, and the

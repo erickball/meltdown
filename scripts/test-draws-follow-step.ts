@@ -65,6 +65,25 @@ await test('what leaves over a step is what fine steps would let out', () => {
   }
 });
 
+await test('a node whose supply warms up during the step dips and comes back, and is priced for it', () => {
+  // As a separator under a boiler whose steam gets drier through the step: 10 kJ/kg
+  // below what leaves at first, as much above it at the end
+  const out = [line(163)], h0 = outEnthalpy(duct, out[0]), ramp = 163 * 1e4;
+  for (const z of [0.1, 0.85, 1.5, 3]) {
+    const dt = z * 6.7 / 163;
+    const h = outEnthalpy(averageState(duct, dt, { dMass: 0, dEnergy: 0, ramp }, out), out[0]);
+    let node = duct, sum = 0;
+    for (let i = 0, n = 400; i < n; i++) {
+      const leaving = outEnthalpy(node, out[0]);
+      sum += leaving / n;
+      node = withInventory(node, 6.7, node.fluid.internalEnergy
+        + dt / n * (163 * (h0 - leaving) + ramp * (2 * (i + 0.5) / n - 1)), undefined);
+    }
+    assert(sum < h0 - 50 && Math.abs(h - sum) < 0.1 * (h0 - sum) + 20,
+      `replaced ${z} times: ${(h - h0).toFixed(0)} J/kg leaves, fine steps say ${(sum - h0).toFixed(0)}`);
+  }
+});
+
 await test('a trace of steam in a flushed gas decays toward what arrives, never past it', () => {
   // The Xe-100's broken chute: 0.38 kg of helium, 0.5 g of steam, 13 kg/s through
   const ncg = { ...emptyGasComposition(), He: 94 };

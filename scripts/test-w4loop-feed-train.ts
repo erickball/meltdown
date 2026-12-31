@@ -33,6 +33,37 @@ await test('three heaters feed the 4-loop PWR at power, and stay full when the p
     assert(Math.abs(level(id) - want) < 0.6, `${id} level ${level(id).toFixed(2)} m, wanted ${want}`);
   }
 
+  // What the lines carry is a matter of the plant, not of the step. The solve
+  // used to decide which valves were shut before it knew which lines were
+  // sonic: above 0.3 s the turbine's nozzles pulled its first stage down, the
+  // HP bleed "reversed", and it flipped between 190 and 330 kg/s.
+  const valves = [...sim.state.components.checkValves!.values()].map(v => v.connectedFlowPath);
+  const at = (from: string, to: string, s: typeof sim.state) =>
+    s.flowConnections.find(c => c.fromNodeId === from && c.toNodeId === to)!.massFlowRate;
+  const start = structuredClone(sim.state), seen: { dt: number; bleed: number; inlet: number }[] = [];
+  // (The rods are stepping, and their controller may ask for less than a second)
+  const refused: string[] = [];
+  sim.solver.onStepRejected = (_from, _to, dt, reason) => { if (!/controller error/.test(reason)) refused.push(`${dt} s: ${reason}`); };
+  sim.solver.onSubstepComplete = (s, _wall, dt) => {
+    if (dt < 0.05) return;
+    seen.push({ dt, bleed: at('turbine-1-extraction-1', 'fwh-1-shell', s), inlet: at('sg-1', 'turbine-1-extraction-1', s) });
+    for (const c of s.flowConnections) {
+      if (valves.includes(c.id)) assert(c.massFlowRate >= 0, `${c.massFlowRate} kg/s back through ${c.id} at dt ${dt}`);
+    }
+  };
+  for (const dt of [0.1, 0.3, 0.5, 1]) {
+    let s = structuredClone(start);
+    for (let i = 0; i < 4; i++) s = sim.solver.advance(s, dt).state;
+  }
+  sim.solver.onSubstepComplete = sim.solver.onStepRejected = undefined;
+  for (const [what, tolerance] of [['bleed', 0.05], ['inlet', 0.01]] as const) {
+    const flows = seen.map(x => x[what]), low = Math.min(...flows), high = Math.max(...flows);
+    assert(high / low - 1 < tolerance, `${what} between ${low.toFixed(1)} and ${high.toFixed(1)} kg/s with the step`);
+  }
+  const longest = Math.max(...seen.map(x => x.dt));
+  assert(longest > 0.45, `the longest step was ${longest} s`);
+  assert(refused.length === 0, `steps refused at steady power: ${refused.join('; ')}`);
+
   const before = node('deaerator-1').fluid.mass;
   sim.state = triggerScram(sim.state, 'Loss of offsite power');
   for (const pump of sim.state.components.pumps.values()) pump.running = false;

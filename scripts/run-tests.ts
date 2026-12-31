@@ -54,6 +54,7 @@ const TESTS: TestDef[] = [
   { file: 'scripts/test-rack-sections.ts', fast: false },
   { file: 'scripts/test-condensing-line.ts', fast: true },
   { file: 'scripts/test-valve-fold.ts', fast: true },
+  { file: 'scripts/test-locked-feed-line.ts', fast: false },
   { file: 'scripts/test-valve-seat.ts', fast: true },
   { file: 'scripts/test-loop-authority.ts', fast: false },
   { file: 'scripts/test-replay-seek.ts', fast: true },
