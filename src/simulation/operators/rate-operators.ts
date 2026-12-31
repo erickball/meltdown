@@ -1130,6 +1130,25 @@ export function liquidWallHeatTransfer(
         h = wettedFraction * h + h_phaseChange;
         phaseChange = h_phaseChange;
       }
+    } else if (thermalNode && fluid.phase === 'liquid' && thermalNode.temperature > T
+        && fluid.pressure < CRITICAL_PRESSURE) {
+      // SUBCOOLED boiling: water short of saturation against a wall past it.
+      // The two mechanisms add, each on its own driving difference - the film
+      // on wall minus bulk, the boiling on wall minus saturation (Rohsenow's
+      // superposition) - so the boiling comes in from nothing as the wall
+      // passes saturation, and joins the saturated branch above as the bulk
+      // reaches it. Its bubbles collapse in the bulk: all of it heats the
+      // liquid. Without it cladding in a PWR's hot channel had only convection
+      // to hold it, and ran as far past saturation as that took.
+      const T_sat = Water.saturationTemperature(fluid.pressure);
+      const superheat = thermalNode.temperature - T_sat;
+      if (superheat > 0) {
+        const { wettedFraction, h_phaseChange } = boilingCurve(
+          T_sat, fluid.pressure, thermalNode.temperature, D_heater, Math.max(0, T_sat - T));
+        // (h is what the caller multiplies by wall minus bulk)
+        phaseChange = h_phaseChange * superheat / (thermalNode.temperature - T);
+        h = wettedFraction * h + phaseChange;
+      }
     }
 
     return { total: h, singlePhase, phaseChange, natural: h_natural, forced: h_forced, Re };
@@ -1464,6 +1483,9 @@ export function condensationCoeff(
   return 1 / (1 / h_diffusion + 1 / Math.max(h_film_ref, 1e-9));
 }
 
+/** Pa - water has no saturation temperature above this, and nothing boils. */
+export const CRITICAL_PRESSURE = 22.064e6;
+
 /**
  * Zuber pool-boiling critical heat flux (W/m²):
  *   q_CHF = 0.131 * h_fg * rho_g^0.5 * [sigma * g * (rho_f - rho_g)]^0.25
@@ -1480,6 +1502,18 @@ export function zuberCriticalHeatFlux(T: number): number {
   const h_fg = Math.max(1e4, Water.heatOfVaporization(T));
   const g = 9.81;
   return 0.131 * h_fg * Math.sqrt(rho_g) * Math.pow(sigma * g * Math.max(0, rho_f - rho_g), 0.25);
+}
+
+/**
+ * How much more flux it takes to blanket a wall when the water beyond it is
+ * `subcooling` K below saturation, since the bubbles have that water to collapse
+ * in (Ivey & Morris, AEEW-R-137, 1962):
+ *   q_sub / q_sat = 1 + 0.1 (rho_f/rho_g)^0.75 cp dT_sub / h_fg
+ */
+function subcooledChfFactor(T_sat: number, subcooling: number): number {
+  if (!(subcooling > 0)) return 1;
+  return 1 + 0.1 * Math.pow(Water.saturatedLiquidDensity(T_sat) / Water.saturatedVaporDensity(T_sat), 0.75)
+    * Water.liquidSpecificHeat(T_sat) * subcooling / Math.max(1e4, Water.heatOfVaporization(T_sat));
 }
 
 /**
@@ -1506,10 +1540,12 @@ export function zuberCriticalHeatFlux(T: number): number {
  * Exported for direct testing of the curve shape.
  */
 export function boilingCurve(
-  T_sat: number, P: number, T_wall: number, D: number
+  T_sat: number, P: number, T_wall: number, D: number,
+  /** K - how far the water beyond the wall's own layer is below saturation. */
+  subcooling = 0,
 ): { wettedFraction: number; h_phaseChange: number } {
   const dT = T_wall - T_sat;
-  const qCHF = zuberCriticalHeatFlux(T_sat);
+  const qCHF = zuberCriticalHeatFlux(T_sat) * subcooledChfFactor(T_sat, subcooling);
   if (!(dT > 0) || !(qCHF > 0)) return { wettedFraction: 1, h_phaseChange: 0 };
 
   const qThom = Math.pow((dT * Math.exp(P / 8.7e6)) / 22.65, 2) * 1e6;
