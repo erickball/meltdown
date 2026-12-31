@@ -1836,7 +1836,7 @@ export interface PumpState {
    */
   branchFlowPaths?: string[];
   rampUpTime: number;               // seconds - time to reach full speed from stopped
-  coastDownTime: number;            // seconds - time to coast to stop when tripped
+  inertiaTime: number;              // seconds - rated torque would stop the rotor in this (pumpInertiaTime)
   npshRequired: number;             // m - NPSH required by pump (NPSHr)
   /**
    * Absolute elevation of the motor, m (the pump's base plus

@@ -186,7 +186,7 @@ await test('Xe-100, chute broken: a small node behind a choked hole empties smoo
       each?.();
     }
   };
-  until(50);
+  until(65);   // the circulators, tripped at 40 s, have stopped and the core has settled to it
   const solver = sim.solver as unknown as {
     totalSteps: number; rejectionStats: Map<string, number>; pressureSolver: { lastPredictedDP: Map<string, number> };
     onSubstepComplete?: (s: typeof sim.state) => void;
@@ -204,7 +204,7 @@ await test('Xe-100, chute broken: a small node behind a choked hole empties smoo
     }
     last = s;
   };
-  until(60);
+  until(75);
   let turns = 0;
   for (let i = 2; i < chute.length; i++) {
     if ((chute[i] - chute[i - 1]) * (chute[i - 1] - chute[i - 2]) < 0) turns++;

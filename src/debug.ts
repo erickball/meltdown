@@ -24,7 +24,7 @@ import {
   R_GAS,
   mixtureEnergy,
 } from './simulation/gas-properties';
-import { pumpDischargeFlow, pumpDischargePaths, pumpDrives, pumpHeadPressure, pumpHeadFraction } from './simulation/operators/pump-curve';
+import { pumpDischargeFlow, pumpDischargePaths, pumpDrives, pumpHeadPressure, pumpHeadFraction, pumpShutoffFraction } from './simulation/operators/pump-curve';
 import { describeControllerSignal, primaryControllerSignal } from './simulation/operators/control-system';
 import type { ControllerSignal } from './simulation/types';
 import { hxBundleCount, hxTubeNodeIds } from './simulation/hx-bundles';
@@ -1362,7 +1362,7 @@ export function updateComponentDetail(
         // Electrical model: the motor's supply (or what it needs)
         html += powerSupplyRows(componentId, plantState, simState);
         html += `<div class="detail-row"><span class="detail-label" title="Actual speed, % of rated (ramps toward the setpoint)">Speed:</span><span class="detail-value">${(pumpState.effectiveSpeed * 100).toFixed(1)}%${Math.abs(pumpState.effectiveSpeed - pumpState.speed) > 0.005 && pumpState.running ? ` <span style="color: #888; font-size: 9px;">(setpoint ${(pumpState.speed * 100).toFixed(0)}%)</span>` : ''}</span></div>`;
-        html += `<div class="detail-row"><span class="detail-label" title="Shutoff head at this speed: 1.25 x rated head x speed squared">Shutoff head:</span><span class="detail-value">${(1.25 * pumpState.ratedHead * pumpState.effectiveSpeed * pumpState.effectiveSpeed).toFixed(1)} m</span></div>`;
+        html += `<div class="detail-row"><span class="detail-label" title="Head with the discharge shut, at this speed. Centrifugal: 1.25 x rated head x speed squared. Positive displacement: where its relief valve holds it">Shutoff head:</span><span class="detail-value">${(pumpShutoffFraction(pumpState) * pumpState.ratedHead).toFixed(1)} m</span></div>`;
         {
           const casing = simState.flowNodes.get(componentId);
           if (casing) {
@@ -1384,7 +1384,7 @@ export function updateComponentDetail(
             const upstreamNode = simState.flowNodes.get(upstreamId);
             const rho = upstreamNode ? upstreamNode.fluid.mass / upstreamNode.volume : 750;
             const dP_pump = pumpHeadPressure(pumpState, pumpDischargeFlow(pumpState, simState.flowConnections), rho);
-            html += `<div class="detail-row"><span class="detail-label">Pressure Rise:</span><span class="detail-value" style="color: #8af;" title="From pump curve at current flow: falls from 125% of rated head at shutoff to zero at ~224% of rated flow">${dP_pump >= 0 ? '+' : ''}${(dP_pump/1e5).toFixed(2)} bar</span> <span style="color: #888; font-size: 9px;">(ρ=${rho.toFixed(0)} kg/m³)</span></div>`;
+            html += `<div class="detail-row"><span class="detail-label">Pressure Rise:</span><span class="detail-value" style="color: #8af;" title="From the pump curve at the current flow and speed">${dP_pump >= 0 ? '+' : ''}${(dP_pump/1e5).toFixed(2)} bar</span> <span style="color: #888; font-size: 9px;">(ρ=${rho.toFixed(0)} kg/m³)</span></div>`;
           }
         }
 
@@ -1405,17 +1405,17 @@ export function updateComponentDetail(
               const s = pumpState.effectiveSpeed;
               const W = 200, H = 80, PAD = 6;
               const qMax = 2.4;
-              const hMax = 1.3;
+              const hMax = 1.4;
               const px = (q: number) => PAD + (q / qMax) * (W - 2 * PAD);
               const py = (h: number) => H - PAD - (h / hMax) * (H - 2 * PAD);
               const pts: string[] = [];
               for (let q = 0; q <= qMax + 1e-9; q += 0.08) {
-                const h = pumpHeadFraction(q * pumpState.ratedFlow, pumpState.ratedFlow, s);
+                const h = pumpHeadFraction(pumpState, q * pumpState.ratedFlow);
                 if (h < 0) break;
                 pts.push(`${px(q).toFixed(1)},${py(h).toFixed(1)}`);
               }
               const qNow = Math.abs(pumpFlow) / pumpState.ratedFlow;
-              const hNow = Math.max(0, pumpHeadFraction(Math.abs(pumpFlow), pumpState.ratedFlow, s));
+              const hNow = Math.max(0, pumpHeadFraction(pumpState, Math.abs(pumpFlow)));
               const qNorm = qNow / s; // 1 = rated point at this speed
               const hue = qNorm <= 1
                 ? 120 * Math.max(0, Math.min(1, qNorm))
@@ -2010,7 +2010,7 @@ export function updateComponentDetail(
         const rho = upstreamNode ? upstreamNode.fluid.mass / upstreamNode.volume : 750;
         const dP_pump = pumpHeadPressure(pump, pumpDischargeFlow(pump, simState.flowConnections), rho);
         const currentHead = dP_pump / (rho * 9.81);
-        html += `<div class="detail-row"><span class="detail-label">Current Head:</span><span class="detail-value" title="From pump curve at current flow: falls from 125% of rated head at shutoff to zero at ~224% of rated flow">${currentHead.toFixed(1)} m</span></div>`;
+        html += `<div class="detail-row"><span class="detail-label">Current Head:</span><span class="detail-value" title="From the pump curve at the current flow and speed">${currentHead.toFixed(1)} m</span></div>`;
         html += `<div class="detail-row"><span class="detail-label">Pressure Rise:</span><span class="detail-value" style="color: #8af;">${dP_pump >= 0 ? '+' : ''}${(dP_pump/1e5).toFixed(2)} bar</span> <span style="color: #888; font-size: 9px;">(ρ=${rho.toFixed(0)} kg/m³)</span></div>`;
       }
       html += '</div>';

@@ -74,7 +74,8 @@ import * as Water from './water-properties';
 import { unstatedConnectionLength } from '../construction/connection-length';
 import { separatorFlowArea, separatorOpening, separatorPortKind, separatorVolume } from '../separator-geometry';
 import { PlantState, PoolComponent, PlantComponent, Connection, AmbientSettings, ReactorVesselComponent, CoreBarrelComponent, RadiantSurface,
-  PumpComponent, PipeComponent, ValveComponent, pumpMotorElevation, pumpVisualHeight, valveVisualHeight } from '../types';
+  PumpComponent, PipeComponent, ValveComponent, pumpMotorElevation, pumpVisualHeight, valveVisualHeight,
+  DEFAULT_PUMP_RPM, TURBINE_DRIVEN_PUMP_RPM } from '../types';
 import { describeControllerSignal } from './operators/control-system';
 import { reactorVolumes, barrelHeightFromGaps, coreCylinder, barrelBore } from '../reactor-geometry';
 import { hxIsVertical, hxBundleCount, hxTubeNodeId, hxTubeMetalId, hxBundleIndexFromPortId,
@@ -96,7 +97,7 @@ import { createSurfaceWaterState } from './operators/surface-water';
 import { streamCriticalFlow, NOZZLE_DISCHARGE_COEFF, nodePortElevation } from './operators/connection-hydraulics';
 import { ROUGHNESS_DRAWN_TUBING, type FrictionPassage } from './pipe-friction';
 import { collapseInlineValves } from './collapse-valves';
-import { pumpDischargePaths } from './operators/pump-curve';
+import { pumpDischargePaths, pumpInertiaTime } from './operators/pump-curve';
 
 // Minimum steam pressure to keep water above freezing (at 1°C = 274.15 K)
 const MIN_STEAM_PRESSURE_PA = saturationPressure(274.15); // ~657 Pa
@@ -716,7 +717,7 @@ export function createDemoReactor(): SimulationState {
     efficiency: 0.85, // Typical large centrifugal pump efficiency
     connectedFlowPath: 'flow-coldleg-core',
     rampUpTime: 5.0, // seconds
-    coastDownTime: 30.0, // seconds - large pump has significant inertia
+    inertiaTime: 12.0, // seconds - a reactor coolant pump has a flywheel
   });
 
   // Main isolation valve (normally open)
@@ -742,7 +743,7 @@ export function createDemoReactor(): SimulationState {
     efficiency: 0.85, // Typical condensate pump efficiency
     connectedFlowPath: 'flow-condenser-feedwater',
     rampUpTime: 5.0, // seconds
-    coastDownTime: 15.0, // seconds
+    inertiaTime: 3.0, // seconds
   });
 
   // Check valve on condensate line - prevents backflow from feedwater to condenser
@@ -766,7 +767,7 @@ export function createDemoReactor(): SimulationState {
     efficiency: 0.85, // Typical feedwater pump efficiency
     connectedFlowPath: 'flow-feedwater-sg',
     rampUpTime: 5.0, // seconds
-    coastDownTime: 20.0, // seconds
+    inertiaTime: 3.0, // seconds
   });
 
   // Main steam isolation valve (MSIV on secondary side)
@@ -2085,17 +2086,21 @@ export function createSimulationFromPlant(plantStateIn: PlantState): SimulationS
           `cannot derive pump speed from steam flow`
         );
       }
+      const tdRating = {
+        ratedHead: tdPump.ratedHead || 500,
+        ratedFlow: tdPump.ratedPumpFlow || 100,
+        efficiency: tdPump.pumpEfficiency || 0.75,
+      };
       state.components.pumps.set(id, {
         id,
         running: tdPump.running ?? true,
         speed: 1.0,
         effectiveSpeed: 0,
-        ratedHead: tdPump.ratedHead || 500,
-        ratedFlow: tdPump.ratedPumpFlow || 100,
-        efficiency: tdPump.pumpEfficiency || 0.75,
+        ...tdRating,
         connectedFlowPath: '', // Set when connections are processed
         rampUpTime: 10.0,
-        coastDownTime: 10.0,
+        // Its turbine wheel counted as heavy as the motor it stands in for
+        inertiaTime: pumpInertiaTime(tdRating, TURBINE_DRIVEN_PUMP_RPM, 0),
         npshRequired: 4,
         motorElevation: absoluteBase(component) + pumpMotorElevation(tdPump),
         pumpType: 'centrifugal',
@@ -3578,6 +3583,12 @@ function pumpCasingHeight(pump: { diameter?: number; ports?: Array<{ position: {
 function createPumpStateFromComponent(component: PlantComponent): PumpState | null {
   const pump = component as any;
   const isRunning = pump.running ?? true;
+  const rating = {
+    ratedHead: pump.ratedHead || 150,
+    ratedFlow: pump.ratedFlow || 1000,
+    // Read the same way by the motor sizing in electrical-rules.ts
+    efficiency: pump.efficiency ?? MOTOR_PUMP_EFFICIENCY,
+  };
 
   return {
     id: component.id,
@@ -3594,14 +3605,11 @@ function createPumpStateFromComponent(component: PlantComponent): PumpState | nu
     // loop to its friction-limited equilibrium smoothly. Pumps toggled on
     // mid-simulation still ramp via PumpSpeedRateOperator.
     effectiveSpeed: isRunning ? (pump.speed ?? 1.0) : 0,
-    ratedHead: pump.ratedHead || 150,
-    ratedFlow: pump.ratedFlow || 1000,
-    // Read the same way by the motor sizing in electrical-rules.ts
-    efficiency: pump.efficiency ?? MOTOR_PUMP_EFFICIENCY,
+    ...rating,
     motorElevation: 0,     // Set by the caller, which knows the ground
     connectedFlowPath: '', // Set later when connections are processed
     rampUpTime: 5.0,
-    coastDownTime: 30.0,
+    inertiaTime: pumpInertiaTime(rating, pump.ratedRpm ?? DEFAULT_PUMP_RPM, pump.flywheelInertia ?? 0),
     npshRequired: pump.npshRequired || 5,  // Default 5m NPSHr
     // The dialog's "Pump Type" is stored as pumpType (component-properties.ts,
     // construction-manager.ts); `pump.type` is the component KIND, 'pump'.

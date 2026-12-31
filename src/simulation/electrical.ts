@@ -363,7 +363,12 @@ function loadDemandW(load: ElecLoad, state: SimulationState, conns: Map<string, 
       const s = p.effectiveSpeed;
       let mdot = 0;
       for (const path of pumpDischargePaths(p)) mdot += conns.get(path)?.massFlowRate ?? 0;
-      const head = p.ratedHead * pumpHeadFraction(mdot, p.ratedFlow, s);
+      const head = p.ratedHead * pumpHeadFraction(p, mdot);
+      if (p.pumpType === 'positive') {
+        // Every turn is made against the pressure across the pump, what its
+        // relief valve sends back included
+        return p.ratedFlow * G * p.ratedHead * s * (Math.abs(head) / p.ratedHead + 1 / p.efficiency - 1) / MOTOR_EFFICIENCY;
+      }
       const hydraulic = Math.abs(mdot * G * head);
       const losses = (1 / p.efficiency - 1) * p.ratedFlow * G * p.ratedHead * s * s * s;
       return (hydraulic + losses) / MOTOR_EFFICIENCY;

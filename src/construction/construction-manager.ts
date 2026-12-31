@@ -822,6 +822,7 @@ export class ConstructionManager {
           // is a separate, informational rating.
           speed: 1.0,
           ratedRpm: props.ratedRpm,
+          flywheelInertia: props.flywheelInertia ?? 0,
           ratedFlow: props.ratedFlow,
           ratedHead: props.ratedHead,
           pressureRating: props.pressureRating,
@@ -4462,6 +4463,9 @@ export class ConstructionManager {
         // The motor's rating only; the running setpoint (`speed`) is the
         // pump's own business and is not touched by an edit
         component.ratedRpm = properties.ratedRpm;
+      }
+      if (properties.flywheelInertia !== undefined) {
+        component.flywheelInertia = properties.flywheelInertia;
       }
       if (properties.efficiency !== undefined) {
         component.efficiency = properties.efficiency / 100; // % to 0-1
