@@ -1,29 +1,32 @@
 /**
  * The full suite on a commit that has landed on master, and what follows from it.
  *
- *   node scripts/ci-master.ts        run by .github/workflows/full-suite.yml
+ *   npx tsx scripts/ci-master.ts     run by .github/workflows/full-suite.yml
  *
  * Runs in a DISPOSABLE checkout: it checks out old commits, pushes a tag and
  * writes issues. It refuses to start outside GitHub Actions.
  *
  *  - Everything passes: the `last-green` tag moves to this commit, and the
- *    open "master is failing" issue, if there is one, is closed.
+ *    open "master is failing" issue and the sessions' claims are cleared away.
  *  - Something fails: it is run again by itself. If it passes then, no commit
  *    can be blamed and the test itself is the problem: it gets its own issue,
  *    and does not hold the tag back.
  *  - It fails again: `git bisect` between last-green and here, running only
- *    that test, finds the commit. One issue holds the current state of master;
- *    it is rewritten by each failing run rather than joined by another. The
- *    same text goes out as the message of the `last-red` tag, on the commit that
- *    failed, which is what a session waiting on its change reads (await-suite.ts).
+ *    that test, finds the commit. The report goes out as the message of the
+ *    `last-red` tag (lib/suite-state.ts), where the session that wrote the
+ *    commit finds it (await-suite.ts) and, if none does, ci-escalate.ts.
+ *
+ * GitHub emails about every failed run, so one that did its job ends well even
+ * when tests failed: the commit gets a red status instead. The run itself fails
+ * only if this script does.
  */
 import { execFileSync, spawnSync } from 'node:child_process';
-import { existsSync, readFileSync } from 'node:fs';
+import { appendFileSync, existsSync, readFileSync } from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import { GREEN, RED, git, includes, readRefs, readRed, redMessage, sessionOf, type Blamed } from './lib/suite-state';
 
 const TAG = 'last-green';
-const RED_TAG = 'last-red';
 const BROKEN_TITLE = 'Master is failing the full test suite';
 const TYPECHECK = 'typecheck';
 
@@ -35,18 +38,10 @@ const repo = process.env.GITHUB_REPOSITORY!;
 const owner = process.env.GITHUB_REPOSITORY_OWNER!;
 const runUrl = `${process.env.GITHUB_SERVER_URL}/${repo}/actions/runs/${process.env.GITHUB_RUN_ID}`;
 
-const git = (...a: string[]): string => execFileSync('git', a, { encoding: 'utf8' }).trim();
 const gh = (...a: string[]): string => execFileSync('gh', a, { encoding: 'utf8' }).trim();
 const succeeds = (cmd: string, a: string[]): boolean => spawnSync(cmd, a, { stdio: 'ignore' }).status === 0;
 /** A commit as an issue shows it. Subjects are code spans: an @ or # in one is not a mention. */
 const describe = (c: string): string => `${c} \`${git('log', '-1', '--format=%s', c).replace(/`/g, "'")}\``;
-/** The commit to blame, with the Claude session that wrote it if it says. */
-function blame(c: string): string {
-  const session = git('log', '-1', '--format=%(trailers:key=Claude-Session,valueonly)', c)
-    .split('\n').find(l => /^https:\/\/claude\.ai\/[\w/-]+$/.test(l));
-  return `broken by ${describe(c)}${session ? `, written in [this session](${session})` : ''}`;
-}
-
 const head = git('rev-parse', 'HEAD');
 
 // --- one test at one commit -------------------------------------------------
@@ -79,13 +74,19 @@ function runAt(commit: string, test: string): Outcome {
 
 // --- which commit broke it --------------------------------------------------
 
+type Finding = Pick<Blamed, 'finding' | 'commit' | 'session'>;
+function blame(commit: string): Finding {
+  const session = sessionOf(commit);
+  return { commit, session, finding: `broken by ${describe(commit)}${session ? `, written in [this session](${session})` : ''}` };
+}
+
 /** Commits already found to have broken something in this run. */
 const culprits: string[] = [];
 
-function whoBroke(test: string, green: string): string {
+function whoBroke(test: string, green: string): Finding {
   if (runAt(green, test) !== 'good') {
-    return `it also fails at ${TAG} (${describe(green)}), so no commit since broke it: ` +
-      'something outside the repository changed, or it passes only sometimes';
+    return { finding: `it also fails at ${TAG} (${describe(green)}), so no commit since broke it: ` +
+      'something outside the repository changed, or it passes only sometimes' };
   }
   // One commit usually breaks several tests, and asking about it takes two runs.
   for (const c of culprits) {
@@ -103,7 +104,7 @@ function whoBroke(test: string, green: string): string {
       const at = git('rev-parse', 'HEAD');
       const step = spawnSync('git', ['bisect', runAt(at, test)], { encoding: 'utf8' });
       out = step.stdout;
-      if (step.status !== 0) return `the bisect could not finish: \`${out.trim().split('\n').join(' ')}\``;
+      if (step.status !== 0) return { finding: `the bisect could not finish: \`${out.trim().split('\n').join(' ')}\`` };
     }
   } finally {
     git('bisect', 'reset', head);
@@ -143,10 +144,16 @@ for (const test of failed) {
     'It did not hold back `last-green`.');
 }
 
-git('fetch', '--quiet', '--force', 'origin', `+refs/tags/${TAG}*:refs/tags/${TAG}*`);
-const hasTag = succeeds('git', ['rev-parse', '--verify', `refs/tags/${TAG}^{commit}`]);
-const green = hasTag ? git('rev-parse', `refs/tags/${TAG}^{commit}`) : undefined;
-const greenIsBehind = green !== undefined && succeeds('git', ['merge-base', '--is-ancestor', green, head]);
+/** A mark on the commit itself. Unlike a failed run, GitHub does not email about one. */
+function setStatus(state: 'success' | 'failure', description: string): void {
+  gh('api', `repos/${repo}/statuses/${head}`, '-f', `state=${state}`, '-f', 'context=Full suite result',
+    '-f', `description=${description.slice(0, 140)}`, '-f', `target_url=${runUrl}`);
+}
+
+const refs = readRefs();
+const greenObject = refs.get(GREEN), redObject = refs.get(RED);
+const green = greenObject ? git('rev-parse', `${greenObject}^{commit}`) : undefined;
+const greenIsBehind = green !== undefined && includes(head, green);
 
 if (broken.length === 0) {
   if (green !== undefined && !greenIsBehind) {
@@ -156,20 +163,32 @@ if (broken.length === 0) {
   }
   git('push', '--quiet', '--force', 'origin', `${head}:refs/tags/${TAG}`);
   console.log(`\n${TAG} is now ${describe(head)}`);
+  setStatus('success', 'Everything passes');
+  // Whatever was being fixed is fixed.
+  for (const ref of refs.keys()) {
+    if (ref.startsWith('refs/heads/claims/')) git('push', '--quiet', 'origin', '--delete', ref);
+  }
   const n = openIssue(BROKEN_TITLE);
   if (n !== undefined) gh('issue', 'close', String(n), '--comment', `Passing again at ${describe(head)}. [The run](${runUrl})`);
   process.exit(0);
 }
 
 console.log(`\nFailing: ${broken.join(', ')}`);
-const lines = broken.map(test => `- \`${test}\`: ` + (!greenIsBehind
-  ? `there is no \`${TAG}\` behind this commit to compare with`
-  : whoBroke(test, green!)));
-const body = `At ${describe(head)}:\n\n${lines.join('\n')}\n\n` +
+// A failure keeps the clock it started with, or a master that is pushed to every
+// few minutes would never have failed for long.
+const before: Blamed[] = redObject ? readRed(redObject).blamed : [];
+const blamed: Blamed[] = broken.map(test => {
+  const found: Finding = greenIsBehind ? whoBroke(test, green!)
+    : { finding: `there is no \`${TAG}\` behind this commit to compare with` };
+  const known = before.find(b => b.test === test && b.commit !== undefined && b.commit === found.commit);
+  return { test, ...found, since: known?.since ?? Date.now() };
+});
+const body = `At ${describe(head)}:\n\n${blamed.map(b => `- \`${b.test}\`: ${b.finding}`).join('\n')}\n\n` +
   `[The run](${runUrl}) has the output. Deploys stay at \`${TAG}\`` +
-  `${green ? ` (${describe(green)})` : ''} until master passes again; this issue closes itself then.`;
+  `${green ? ` (${describe(green)})` : ''} until master passes again.`;
+console.log(`\n${body}`);
 git('-c', 'user.name=Full suite', '-c', 'user.email=actions@github.com',
-  'tag', '--force', '--annotate', '--cleanup=whitespace', '--message', body, RED_TAG, head);
-git('push', '--quiet', '--force', 'origin', `refs/tags/${RED_TAG}`);
-report(BROKEN_TITLE, body);
-process.exit(1);
+  'tag', '--force', '--annotate', '--cleanup=verbatim', '--message', redMessage(body, blamed), 'last-red', head);
+git('push', '--quiet', '--force', 'origin', RED);
+setStatus('failure', `Failing: ${broken.map(t => path.basename(t, '.ts')).join(', ')}`);
+appendFileSync(process.env.GITHUB_OUTPUT!, 'red=true\n');
