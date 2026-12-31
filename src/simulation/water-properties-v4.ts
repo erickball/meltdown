@@ -32,7 +32,6 @@ const RHO_CRIT = 322;       // kg/m³
 const T_TRIPLE = 273.16;    // K
 const P_TRIPLE = 611.657;   // Pa - IAPWS triple-point pressure
 const R_WATER = 461.5;      // J/kg-K
-const CV_LIQUID = 4186;     // J/kg-K
 
 // -- Sub-triple-point (ice) constants ----------------------------------------
 //
@@ -3567,8 +3566,11 @@ export function latentHeatEnthalpy(P: number): number {
 // Compatibility Functions
 // ============================================================================
 
-export function liquidCv(_T: number): number {
-  return CV_LIQUID;
+/** Heat capacity of liquid at constant volume (J/kg-K), as this model's liquid
+ *  has it: its temperature follows its energy along the saturation line. */
+export function liquidCv(T: number): number {
+  const lo = Math.min(Math.max(T, 273.16), 646), hi = lo + 0.5;
+  return (u_f_from_T(hi) - u_f_from_T(lo)) / (hi - lo);
 }
 
 export function vaporCv(T: number): number {

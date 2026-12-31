@@ -20,6 +20,7 @@ import {
   RateOperator,
   ConstraintOperator,
   REACTOR_POWER,
+  type StepError,
   StateRates,
   createZeroRates,
   upperRates,
@@ -1873,6 +1874,10 @@ export { DECAY_HEAT_GROUPS, DECAY_HEAT_TOTAL_FRACTION } from './neutronics';
  */
 export const PROMPT_JUMP_MARGIN = 0.001;
 
+/** How many times the flow solve's error tolerance (0.1% as it stands) the
+ *  power may be off by in a step for what that solve misplaced. */
+const POWER_ALLOWANCE = 3;
+
 export class NeutronicsRateOperator implements RateOperator, ConstraintOperator {
   name = 'Neutronics';
 
@@ -1954,10 +1959,13 @@ export class NeutronicsRateOperator implements RateOperator, ConstraintOperator 
    * worth 0.4% of its power. As in the error norm, relative to the power or 5%
    * of nominal, whichever is more.
    *
+   * It may be 0.3% where the flows' own error may be 0.1%. Held to 0.1% too, a
+   * PWR takes a fifth more steps.
+   *
    * Only where the prompt jump holds. Nearer prompt critical the power is
    * integrated, on steps the secant window bounds.
    */
-  stepError(to: SimulationState, _dt: number, misplaced?: ReadonlyMap<string, Misplaced>): { id: string; relative: number } {
+  stepError(to: SimulationState, _dt: number, misplaced?: ReadonlyMap<string, Misplaced>): StepError {
     const none = { id: '', relative: 0 };
     const n = to.neutronics;
     const ids = n.coolantNodeIds?.length ? n.coolantNodeIds : n.coolantNodeId ? [n.coolantNodeId] : [];
@@ -1988,7 +1996,7 @@ export class NeutronicsRateOperator implements RateOperator, ConstraintOperator 
     }
     const moved = (this.evaluateReactivity(n, { ...to, flowNodes }).total - rho) / part;
     const weight = n.power / Math.max(n.power, 0.05 * n.nominalPower);
-    return { id: REACTOR_POWER, relative: Math.abs(moved) / margin * weight };
+    return { id: REACTOR_POWER, relative: Math.abs(moved) / margin * weight, allowance: POWER_ALLOWANCE };
   }
 
   /**

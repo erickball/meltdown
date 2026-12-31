@@ -31,6 +31,10 @@ import { updatePhaseTraffic } from './operators/phase-traffic';
 import { addStuff, type Stuff } from './two-region';
 import { shareWithUpper } from './operators/vessel-layers';
 
+/** An error a constraint finds in a step. `allowance` is how many times
+ *  closureTol it may be (one if not given). */
+export interface StepError { id: string; relative: number; allowance?: number }
+
 /** What the kinetics' stepError answers under. */
 export const REACTOR_POWER = 'reactor power';
 
@@ -227,7 +231,7 @@ export interface ConstraintOperator {
    * step is held to as it is to the flow solve's own error. `misplaced` is that
    * error node by node, for an operator whose answer hangs on what a node holds.
    */
-  stepError?(to: SimulationState, dt: number, misplaced?: ReadonlyMap<string, Misplaced>): { id: string; relative: number };
+  stepError?(to: SimulationState, dt: number, misplaced?: ReadonlyMap<string, Misplaced>): StepError;
 
   /**
    * Seconds until this operator expects something to change state by itself (a
@@ -2245,14 +2249,17 @@ export class RK45Solver {
 
   /** The worst stepError of this attempt. Reads what closureErrorNorm found. */
   private actuatorError(to: SimulationState, dt: number): number {
-    this.lastActuatorError = { id: '', relative: 0 };
+    this.lastActuatorError = { id: '', relative: 0, share: 0, allowance: 1 };
     for (const op of this.constraintOperators) {
       const e = op.stepError?.(to, dt, this.lastMisplaced);
-      if (e && e.relative > this.lastActuatorError.relative) this.lastActuatorError = e;
+      if (!e) continue;
+      const allowance = e.allowance ?? 1, share = e.relative / allowance;
+      if (share > this.lastActuatorError.share) this.lastActuatorError = { id: e.id, relative: e.relative, share, allowance };
     }
-    return this.lastActuatorError.relative;
+    return this.lastActuatorError.share;
   }
-  public lastActuatorError = { id: '', relative: 0 };
+  /** `share` is the error over its allowance: what is held to closureTol. */
+  public lastActuatorError = { id: '', relative: 0, share: 0, allowance: 1 };
   public lastClosureDetail?: ClosureErrorDetail;
   private lastMisplaced?: ReadonlyMap<string, Misplaced>;
 
@@ -3544,7 +3551,7 @@ export class RK45Solver {
         }
 
         flowSolveError = closureError > error
-          ? (this.lastActuatorError.relative > this.lastClosureError
+          ? (this.lastActuatorError.share > this.lastClosureError
             ? { nodeId: this.lastActuatorError.id, relative: this.lastActuatorError.relative, of: this.lastActuatorError.id === REACTOR_POWER ? 'power' : 'controller' }
             : { nodeId: this.lastClosureNode, relative: this.lastClosureNodeRel }) : undefined;
         currentState = constrainedState;
@@ -3687,7 +3694,7 @@ export class RK45Solver {
         const closureBound = sanityScore <= 1 && isFinite(effectiveError) && closureError > error;
         this.onStepRejected?.(currentState, constrainedState, stepDt,
           sanityScore > 1 ? lastSanityFailureReason
-            : closureBound && this.lastActuatorError.relative > this.lastClosureError ? `${this.lastActuatorError.id}: ${this.lastActuatorError.id === REACTOR_POWER ? '' : 'controller '}error ${this.lastActuatorError.relative.toExponential(2)} vs tol ${this.config.closureTol.toExponential(1)}`
+            : closureBound && this.lastActuatorError.share > this.lastClosureError ? `${this.lastActuatorError.id}: ${this.lastActuatorError.id === REACTOR_POWER ? '' : 'controller '}error ${this.lastActuatorError.relative.toExponential(2)} vs tol ${(this.config.closureTol * this.lastActuatorError.allowance).toExponential(1)}`
             : closureBound ? `${this.lastClosureNode}: closure error ${this.lastClosureError.toExponential(2)} vs tol ${this.config.closureTol.toExponential(1)} (node rel ${this.lastClosureNodeRel.toExponential(2)})`
             : (isFinite(effectiveError) ? `rk45-error ${effectiveError.toExponential(2)}` : 'nan-error'));
 

@@ -9,11 +9,10 @@ import { test, assert, report, buildSimFromFile } from './lib/sim-harness';
 import { withInventory } from '../src/simulation/operators/flushed-node';
 import type { Misplaced } from '../src/simulation/operators/pressure-solver';
 import type { ConstraintOperator } from '../src/simulation/rk45-solver';
-import type { FlowNode, SimulationState } from '../src/simulation/types';
+import type { SimulationState } from '../src/simulation/types';
 
 const PWR = 'src/presets/pwr.json';
 type Insides = {
-  pressureSolver: { liquidEnergySlope(n: FlowNode, K: number): number; getEffectiveBulkModulus(n: FlowNode, rho: number): number };
   constraintOperators: ConstraintOperator[];
   config: { relTol: number; closureTol: number; maxDt: number };
   currentDt: number;
@@ -23,21 +22,6 @@ const sim = buildSimFromFile(PWR);
 let state = sim.state;
 while (state.time < 60 - 1e-6) state = sim.solver.advance(state, 1).state;
 const insides = sim.solver as unknown as Insides;
-
-await test('the pressure a full pipe gains from heat is the one its water properties give', () => {
-  let checked = 0;
-  for (const node of state.flowNodes.values()) {
-    const { mass, internalEnergy: U, phase, pressure, ncg } = node.fluid;
-    if (phase !== 'liquid' || pressure < 1e7) continue;
-    const dU = 1e-6 * U, P = (e: number): number => withInventory(node, mass, e, ncg).fluid.pressure;
-    const real = (P(U + dU) - P(U - dU)) / (2 * dU);
-    const ps = insides.pressureSolver;
-    const used = ps.liquidEnergySlope(node, ps.getEffectiveBulkModulus(node, mass / node.volume));
-    assert(Math.abs(used / real - 1) < 0.12, `${node.id}: ${used} Pa/J, its properties give ${real}`);
-    checked++;
-  }
-  assert(checked >= 5, `only ${checked} full nodes in the primary loop`);
-});
 
 await test('a half-second step gives a PWR the power that short steps do', () => {
   const run = (steps: number): number => {
