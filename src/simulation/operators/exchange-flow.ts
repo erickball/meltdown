@@ -137,9 +137,10 @@
 
 import { SimulationState, FlowConnection, FlowNode } from '../types';
 import {
-  DrawComposition, drawAtEnd, drawCompositionAt, connectionRestriction, throttledFormK, findCheckValveForConnection,
+  DrawComposition, drawAtEnd, drawCompositionAt, connectionRestriction, throttledFormK, findCheckValveForConnection, drawViscosity,
   nodeLiquidDensity, nodeVaporDensity, openingVoids,
 } from './connection-hydraulics';
+import { passageFriction, type FrictionPassage } from '../pipe-friction';
 import { surfaceTension } from '../water-properties';
 
 const G = 9.81;
@@ -470,6 +471,28 @@ const scratchNet: DrawComposition = {
 };
 
 /**
+ * How much slower a buoyancy head (Pa) drives fluid through a path with pebbles
+ * in it than through its form loss alone (Cd): the speed v at which
+ *   head = rho v²/(2 Cd²) + the bed's own loss at v,
+ * over the speed without the bed. Taken once, at the two ends' mean density and
+ * viscosity. The loss is convex and rising in v, so Newton's method comes down
+ * on it from the bed-free speed without overshooting.
+ */
+function bedShare(
+  bed: readonly FrictionPassage[], Cd: number, A: number, head: number, rho: number, mu: number,
+): number {
+  const free = Cd * Math.sqrt(2 * head / rho);
+  let v = free;
+  for (let i = 0; i < 50; i++) {
+    const { dP, slope } = passageFriction(bed, rho * A * v, rho, mu);
+    const step = (rho * v * v / (2 * Cd * Cd) + dP - head) / (rho * v / (Cd * Cd) + slope * rho * A);
+    v -= step;
+    if (Math.abs(step) < 1e-9 * v) return v / free;
+  }
+  throw new Error(`[ExchangeFlow] no speed found through a pebble bed: head ${head} Pa, rho ${rho}, mu ${mu}, Cd ${Cd}.`);
+}
+
+/**
  * The exchange along one path, or null when there is none (equal densities,
  * nothing on one end, a shut valve, a check valve, a net flow beyond what the path can carry
  * against a counter-current, or a gas-liquid interface its bore holds up).
@@ -525,7 +548,8 @@ export function pathExchange(state: SimulationState, conn: FlowConnection): Path
     // exchange off. Closing that loop needs a self-consistent solve for the
     // exchange velocity, which is a separate piece of work. Until then this
     // stays a FORM-loss K with its old default, and the path's wall friction
-    // is only felt by the net flow.
+    // is only felt by the net flow. A bed of pebbles in the path is the
+    // exception, and is priced below (bedShare): it is most of the resistance.
     const K_base = conn.resistanceCoeff || 10;
     const K_eff = throttledFormK(K_base, restriction);
     if (!(K_eff > 0)) {
@@ -646,6 +670,12 @@ export function pathExchange(state: SimulationState, conn: FlowConnection): Path
     const dP_buoyancy = dRho * G * H;
     if (!(dP_buoyancy > dP_capillary)) return null;
     headFactor = Math.sqrt(1 - dP_capillary / dP_buoyancy);
+  }
+
+  const bed = conn.frictionPassages?.filter(p => p.pebbleDiameter);
+  if (bed?.length) {
+    Cd *= bedShare(bed, Cd, A, dRho * G * H, (rhoFrom + rhoTo) / 2,
+      (drawViscosity(fromNode, compFrom) + drawViscosity(toNode, compTo)) / 2);
   }
 
   const kh = (2 / 3) * Cd * W * headFactor * Math.sqrt(2 * G * dRho / rhoH);

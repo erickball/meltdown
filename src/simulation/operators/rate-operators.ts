@@ -8,7 +8,7 @@
  * Each operator returns StateRates describing dm/dt, dU/dt, dT/dt, etc.
  */
 
-import { pumpDischargeFlow, pumpDischargePaths, pumpDrives } from './pump-curve';
+import { coastingRate, pumpDischargeFlow, pumpDischargePaths, pumpDriven, pumpDrives, pumpLaw } from './pump-curve';
 import {
   SimulationState, FlowNode, ConvectionConnection, FlowConnection, AtmosphereRelease,
   type SpecificHeatModel, type ThermalNode, type ThermalConnection,
@@ -65,6 +65,7 @@ import {
   graphiteSpecificHeat,
   graphiteThermalConductivity,
   bedEffectiveConductivity,
+  pebbleBedNusselt,
   SIGMA_SB,
   NBG_18,
   waterVaporParticipant,
@@ -1038,6 +1039,17 @@ export class ConvectionRateOperator implements RateOperator {
  * evaluated from the same saturated-property tables.
  */
 
+/** Forced convection to a surface (W/m²-K): Dittus-Boelter in a channel, or a pebble bed's own law. */
+function forcedConvection(
+  conn: ConvectionConnection | undefined, massFlow: number, Re: number, Pr: number, k: number, mu: number, D: number,
+): number {
+  if (conn?.pebbleBedArea) {
+    const d = conn.characteristicDiameter!;
+    return pebbleBedNusselt(massFlow * d / (conn.pebbleBedArea * mu), Pr) * k / d;
+  }
+  return Re > 0 ? (conn?.bundleFactor ?? 1) * (0.023 * Math.pow(Re, 0.8) * Math.pow(Pr, 0.4) * k) / D : 0;
+}
+
 /**
  * The liquid-side wall coefficient, broken into the mechanisms that make it
  * up (W/m²-K).
@@ -1074,9 +1086,7 @@ export function liquidWallHeatTransfer(
     // laminar branch is not it, but the natural-convection term below is what
     // actually carries a quiescent surface, so the forced part is left to
     // fade out with Re rather than being switched off at 2300.
-    const h_forced = Re > 0
-      ? (conn.bundleFactor ?? 1) * (0.023 * Math.pow(Re, 0.8) * Math.pow(Pr, 0.4) * k) / D
-      : 0;
+    const h_forced = forcedConvection(conn, totalMassFlow, Re, Pr, k, mu, D);
 
     // Natural convection, replacing a flat 500 W/m²-K floor. Churchill-Chu on
     // the liquid's own Rayleigh number - and beta here is a REAL property,
@@ -1193,9 +1203,7 @@ export function vaporWallHeatTransfer(
   // apply, and the churn that IS there is what the natural-convection term
   // describes, so the forced contribution simply fades out with Re instead
   // of being switched off at 2300.
-  const h_forced = Re > 0
-    ? (conn?.bundleFactor ?? 1) * (0.023 * Math.pow(Re, 0.8) * Math.pow(Pr, 0.4) * k) / D
-    : 0;
+  const h_forced = forcedConvection(conn, totalMassFlow, Re, Pr, k, mu, D);
 
   // What the gas looks like right at the wall. On a condensing wall that
   // is NOT just cooler gas - steam has been removed from it, so it is
@@ -1871,7 +1879,8 @@ export class HeatGenerationRateOperator implements RateOperator {
     // the work goes. Reverse flow through a running pump is not credited: the
     // machine is not recovering work from it.
     for (const [, pump] of state.components.pumps) {
-      if (!pump.running || !(pump.effectiveSpeed > 0)) continue;
+      // (Off its supply too: a coasting rotor gives the fluid its own energy.)
+      if (!(pump.effectiveSpeed > 0)) continue;
       for (const path of pumpDischargePaths(pump)) {
         const conn = state.flowConnections.find(c => c.id === path);
         if (!conn) continue;
@@ -3433,16 +3442,16 @@ export class FlowDynamicsConstraintOperator implements ConstraintOperator {
     // Pump curve terms: dP_pump(Q) = dP_shutoff - a_pump * Q², so the pump's
     // falling curve enters the steady-state balance alongside friction.
     let a_pump = 0;      // Pa per (kg/s)²
+    let l_pump = 0;      // Pa per (kg/s), a positive-displacement pump's
     let dP_shutoff = 0;  // Pa
     let otherLines = 0;  // kg/s the pump sends down its other discharge lines
     for (const [, pump] of state.components.pumps) {
-      if (pumpDrives(pump, conn.id) && pump.running && pump.effectiveSpeed > 0) {
-        const s = pump.effectiveSpeed;
-        const gH = pump.ratedHead * rho_avg * 9.81;
-        dP_shutoff = 1.25 * s * s * gH;
-        if (pump.ratedFlow > 0) {
-          a_pump = 0.25 * gH / (pump.ratedFlow * pump.ratedFlow);
-        }
+      if (pumpDrives(pump, conn.id)) {
+        const law = pumpLaw(pump, pump.branchFlowPaths
+          ? pumpDischargeFlow(pump, state.flowConnections) : conn.massFlowRate, rho_avg);
+        dP_shutoff = law.shutoff;
+        l_pump = law.lin;
+        a_pump = law.quad;
         if (pump.branchFlowPaths) {
           otherLines = pumpDischargeFlow(pump, state.flowConnections) - conn.massFlowRate;
         }
@@ -3464,7 +3473,7 @@ export class FlowDynamicsConstraintOperator implements ConstraintOperator {
     // Static driving pressure (pump contribution at zero flow)
     // With the pump's other lines held at their flow Qo the head falls as
     // a_pump*(Q + Qo)²: a constant, a linear and a quadratic part in Q.
-    const dP_static = dP_pressure + dP_gravity + dP_shutoff - a_pump * otherLines * otherLines;
+    const dP_static = dP_pressure + dP_gravity + dP_shutoff - (l_pump + a_pump * otherLines) * otherLines;
 
     // Steady-state momentum: dP_static - a_pump*Q² = a_lin*Q + a_fric*Q²,
     // the resistance law from the SHARED hydraulics rather than a third copy
@@ -3482,11 +3491,11 @@ export class FlowDynamicsConstraintOperator implements ConstraintOperator {
 
     if (dP_static >= 0) {
       return quadRoot(dP_static, h.frictionQuadForward + a_pump,
-        h.frictionLinForward + 2 * a_pump * otherLines);
+        h.frictionLinForward + l_pump + 2 * a_pump * otherLines);
     }
     // Reverse flow: pump curve doesn't assist (reverse sees shutoff head, already
     // counted in dP_static), only friction resists
-    return -quadRoot(-dP_static, h.frictionQuadReverse, h.frictionLinReverse);
+    return -quadRoot(-dP_static, h.frictionQuadReverse, h.frictionLinReverse + l_pump);
   }
 }
 
@@ -3498,8 +3507,9 @@ export class FlowDynamicsConstraintOperator implements ConstraintOperator {
  * Computes the rate of change of pump effectiveSpeed based on ramp-up/coast-down
  * dynamics. This integrates properly with the RK45 solver.
  *
- * When pump is running: dEffectiveSpeed/dt = targetSpeed / rampUpTime
- * When pump is stopped: dEffectiveSpeed/dt = -effectiveSpeed / coastDownTime
+ * Speeding up: dEffectiveSpeed/dt = targetSpeed / rampUpTime, the drive's ramp.
+ * Slowing down, to a lower setpoint or to rest: the drive lets go and the rotor
+ * coasts, at the rate its inertia and the fluid's torque give (coastingRate).
  */
 export class PumpSpeedRateOperator implements RateOperator {
   name = 'PumpSpeed';
@@ -3533,7 +3543,7 @@ export class PumpSpeedRateOperator implements RateOperator {
         if (pump.effectiveSpeed < targetSpeed) {
           dEffectiveSpeed = 1.0 / pump.rampUpTime;
         } else if (pump.effectiveSpeed > targetSpeed + 0.02) {
-          dEffectiveSpeed = -1.0 / pump.coastDownTime;
+          dEffectiveSpeed = coastingRate(pump, pumpDischargeFlow(pump, state.flowConnections));
         }
         if (dEffectiveSpeed !== 0) {
           rates.pumps.set(id, { dEffectiveSpeed });
@@ -3545,21 +3555,19 @@ export class PumpSpeedRateOperator implements RateOperator {
       // one, and stays down until the water is gone (surface-water.ts). A
       // motor whose bus is dead coasts the same way, and runs back up when
       // the power returns (electrical.ts; absent = powered).
-      if (pump.running && !pump.flooded && pump.powered !== false) {
+      const coasting = () => coastingRate(pump, pumpDischargeFlow(pump, state.flowConnections));
+      if (pumpDriven(pump)) {
         const targetSpeed = pump.speed;
         if (pump.effectiveSpeed < targetSpeed) {
           // Ramp up: constant rate to reach target in rampUpTime
           dEffectiveSpeed = targetSpeed / pump.rampUpTime;
         } else if (pump.effectiveSpeed > targetSpeed) {
           // Speed reduced: coast down to new target
-          dEffectiveSpeed = -1.0 / pump.coastDownTime;
+          dEffectiveSpeed = coasting();
         }
         // else: at target, no change needed
       } else {
-        // Pump stopped: coast down to zero
-        if (pump.effectiveSpeed > 0) {
-          dEffectiveSpeed = -1.0 / pump.coastDownTime;
-        }
+        dEffectiveSpeed = coasting();
       }
 
       if (dEffectiveSpeed !== 0) {

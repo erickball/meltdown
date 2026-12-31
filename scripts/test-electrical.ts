@@ -59,7 +59,7 @@ function simFor(plant: PlantState): SimulationState {
     components: {
       pumps: new Map([['P1', {
         id: 'P1', running: true, speed: 1, effectiveSpeed: 1, ratedHead: 80, ratedFlow: 1000,
-        efficiency: 0.85, connectedFlowPath: 'c-p1', rampUpTime: 5, coastDownTime: 30,
+        efficiency: 0.85, connectedFlowPath: 'c-p1', rampUpTime: 5, inertiaTime: 12,
         npshRequired: 5, motorElevation: 0, pumpType: 'centrifugal',
       }]]),
       valves: new Map([['V1', { id: 'V1', position: 1, failPosition: 0, connectedFlowPath: '' }]]),

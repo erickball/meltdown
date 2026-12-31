@@ -5,13 +5,15 @@
  *
  *   npx tsx scripts/test-design-inputs.ts
  */
-import { test, assert, assertBetween, report } from './lib/sim-harness';
+import { test, assert, assertBetween, report, buildSimFromFile, buildSimFromPlantJson, run } from './lib/sim-harness';
+import { pathExchange } from '../src/simulation';
 import { ConstructionManager } from '../src/construction/construction-manager';
 import { componentDefinitions } from '../src/construction/component-config';
 import { createSimulationFromPlant } from '../src/simulation';
 import { loadSpecFor, pumpMotorRatedW } from '../src/simulation/electrical-rules';
 import { connectionFrictionPassages } from '../src/simulation/operators/connection-hydraulics';
-import { ROUGHNESS_COMMERCIAL_STEEL } from '../src/simulation/pipe-friction';
+import { ROUGHNESS_COMMERCIAL_STEEL, passageFriction } from '../src/simulation/pipe-friction';
+import { pebbleBedNusselt } from '../src/simulation/graphite';
 import { solidSpecificHeat, solidThermalConductivity } from '../src/simulation/solid-properties';
 import { readComponentOption } from '../src/construction/component-properties';
 import { isentropicEnthalpy, stateAtPh } from '../src/simulation/turbine-expansion';
@@ -245,6 +247,127 @@ test('a core costs about the same in a tank as in a reactor vessel', () => {
   for (const id of [rv, tank]) assert(p.manager.addCoreToContainer(id, coreFields({ diameter: 2.4 })).success, 'core refused');
   const cost = (id: string) => estimatePlantComponentCost(p.part(id))!.total;
   assertBetween(cost(tank) / cost(p.part(rv).coreBarrelId), 0.99, 1.01, 'cost in the tank over cost in the vessel');
+});
+
+test("a condenser's tubes are sized at its design pressure, not at whatever it is running at", () => {
+  const p = plant();
+  const id = p.add('condenser');
+  const UA = () => p.build().flowNodes.get(id)!.condenserUA!;
+  const built = UA();
+  // Edited part-way through a run, with the shell off its design point
+  p.part(id).fluid.pressure = 10000;
+  assert(p.manager.updateComponent(id, { name: 'C', operatingPressure: readComponentOption('operatingPressure', p.part(id), 0) as number }), 'edit refused');
+  assert(UA() === built, `UA went from ${built} to ${UA()}`);
+  assert(p.part(id).fluid.pressure === 10000, 'renaming it must not reset the shell pressure');
+  // Asked for a higher shell pressure, it needs less surface and starts there
+  p.manager.updateComponent(id, { operatingPressure: 0.2 });
+  assert(UA() < 0.6 * built, `UA ${UA()} at 0.2 bar`);
+  assert(p.part(id).fluid.pressure === 20000, 'it must start at the pressure asked for');
+});
+
+test('a condensate pump can clear the steam its condenser makes', () => {
+  for (const MW of [150, 2000]) {
+    const p = plant();
+    p.add('condenser', { coolingCapacity: MW });
+    const pump = [...p.build().components.pumps.values()][0];
+    assertBetween(pump.ratedFlow * 2.42 / MW, 1, 1.2, `${MW} MW: pump flow over steam made`);
+    assert(pump.speed === 1, `set to ${pump.speed} of its rated speed`);
+  }
+});
+
+test('editing a steam-driven pump re-rates its turbine, renaming it does not', () => {
+  const p = plant();
+  const id = p.add('turbine-driven-pump'), at = p.part(id).ratedSteamFlow;
+  p.build();
+  p.part(id).inletFluid.pressure = 2e5;   // tripped
+  const shown = readComponentOption('inletPressure', p.part(id), 0) as number;
+  assert(shown === 60, `the dialog shows ${shown} bar`);
+  p.manager.updateComponent(id, { name: 'P', inletPressure: shown });
+  assert(p.part(id).ratedSteamFlow === at && p.part(id).inletFluid.pressure === 2e5, 'renaming changed it');
+  p.manager.updateComponent(id, { ratedHead: 1000 });
+  assertBetween(p.part(id).ratedSteamFlow / at, 1.999, 2.001, 'steam for twice the head');
+});
+
+test('a bigger turbine can open a bigger break', () => {
+  const area = (MW: number) => { const p = plant(); const id = p.add('turbine-generator', { ratedPower: MW }); return p.build().flowNodes.get(id)!.flowArea; };
+  assert(area(1000) > 2 * area(100), `${area(100)} and ${area(1000)} m2`);
+});
+
+test("a building's basemat is as thick as asked, and priced so", () => {
+  const cost = [2, 6].map(basematThickness => {
+    const p = plant();
+    const id = p.add('building', { basematThickness });
+    assert(p.part(id).basematThickness === basematThickness, 'not stored');
+    p.manager.updateComponent(id, { basematThickness: 5 });
+    assert(p.part(id).basematThickness === 5, 'edit ignored');
+    return estimatePlantComponentCost({ ...p.part(id), basematThickness })!.total;
+  });
+  assert(cost[1] > cost[0], 'a thicker one must cost more');
+});
+
+/** A core of the given fields in a tank of water, built. */
+function coreIn(core: Record<string, unknown>) {
+  const p = plant();
+  const id = p.add('tank', { height: 12, diameter: 4, volume: Math.PI * 4 * 12, initialLevel: 100 });
+  assert(p.manager.addCoreToContainer(id, coreFields({ diameter: 3, height: 4, ...core })).success, 'core refused');
+  return { id, p, state: p.build() };
+}
+
+test('a core asked to start shut down does', () => {
+  const { id, p, state } = coreIn({ startCritical: false, initialRodPosition: 0 });
+  const n = state.neutronics;
+  assert(n.reactivity < 0, `reactivity ${n.reactivity}`);
+  assertBetween(n.power, 1e-3, 1e4, 'W of fission, from its source');
+  assert(n.decayHeatPools!.every(q => q === 0), 'it has run at no power, so it has no decay heat');
+  assert(state.thermalNodes.get(`${id}-fuel`)!.temperature === p.part(id).fluid.temperature, 'its fuel stands at the water\'s temperature');
+  // and stays there
+  const sim = buildSimFromPlantJson({ components: [...p.state.components], connections: [] } as never);
+  const before = sim.state.neutronics.power;
+  run(sim, 5, 0.5);
+  assertBetween(sim.state.neutronics.power / before, 0.9, 1.1, 'power after 5 s over power at the start');
+  assert(coreIn({}).state.neutronics.power === coreIn({}).state.neutronics.nominalPower, 'one started critical is at full power');
+});
+
+test('fuel takes up room in the vessel that holds it', () => {
+  const { id, p, state } = coreIn({});
+  const rods = p.part(id).actualFuelRodCount * Math.PI * 0.00475 ** 2 * 4;
+  assertBetween((Math.PI * 4 * 12 - state.flowNodes.get(id)!.volume) / rods, 0.999, 1.001, 'water displaced over rods');
+  const bed = coreIn({ fuelForm: 'pebbles', pebbleDiameter: 60, pebbleCount: 100000, reflectorThickness: 0.5 });
+  const pebbles = 1e5 * Math.PI / 6 * 0.06 ** 3, reflector = Math.PI * (2 * 2 - 1.5 * 1.5) * 4;
+  assertBetween((Math.PI * 4 * 12 - bed.state.flowNodes.get(bed.id)!.volume) / (pebbles + reflector), 0.999, 1.001, 'over pebbles and reflector');
+});
+
+test('graphite makes for long-lived neutrons, and leaves little for the coolant to feed back', () => {
+  const water = coreIn({}).state.neutronics;
+  const pebbles = coreIn({ fuelForm: 'pebbles', pebbleDiameter: 60, pebbleCount: 100000, enrichmentPct: 8.5 }).state.neutronics;
+  assertBetween(water.promptNeutronLifetime, 1e-5, 4e-5, 's in water');
+  assertBetween(pebbles.promptNeutronLifetime, 1e-4, 2e-3, 's in graphite');
+  assert(Math.abs(pebbles.coolantTempCoeff) < Math.abs(water.coolantTempCoeff), 'the direct coolant term must follow the coolant\'s share');
+});
+
+test("a pebble bed resists and cools as the KTA rules' beds do", () => {
+  // Xe-100 at its design flow: 78.6 kg/s of helium at 750 K and 60 bar, 2.4 m across
+  const G = 78.6 / (Math.PI * 1.2 ** 2), mu = 3.8e-5, d = 0.06, rho = 3.85;
+  const bed = [{ length: 8.9, flowArea: Math.PI * 1.2 ** 2, hydraulicDiameter: d, pebbleDiameter: d }];
+  const dP = (w: number) => passageFriction(bed, w, rho, mu);
+  const e = 0.39, Re = G * d / mu, ReB = Re / (1 - e);
+  const psi = 320 / ReB + 6 / ReB ** 0.1;
+  assertBetween(dP(78.6).dP / (psi * (1 - e) / e ** 3 * 8.9 / d * G * G / (2 * rho)), 0.99, 1.01, 'pressure drop over KTA 3102.3');
+  const at = dP(78.6);
+  assertBetween((dP(79).dP - dP(78.2).dP) / 0.8 / at.slope, 0.999, 1.001, 'its slope');
+  assertBetween(dP(2e-4).dP / dP(1e-4).dP, 1.99, 2.01, 'creeping flow: twice the flow, twice the drop');
+  // 200 MW through the surface of 220,000 pebbles: a film of a few tens of kelvin
+  const film = 200e6 / (220000 * Math.PI * d * d) / (pebbleBedNusselt(Re, 0.66) * 0.3 / d);
+  assertBetween(film, 15, 40, 'K between pebble and helium at full power');
+});
+
+test('cold gas over a hot pebble bed cannot sink through it as through an open hole', () => {
+  const sim = buildSimFromFile('src/presets/xe100.json');
+  const line = sim.state.flowConnections.find(c => c.fromNodeId === 'rv-1' && c.toNodeId === 'cb-1')!;
+  line.massFlowRate = 0;
+  const flow = (c: typeof line) => pathExchange(sim.state, c)!.volumeFlow;
+  const packed = flow(line), open = flow({ ...line, frictionPassages: [] });
+  assertBetween(packed / open, 0.01, 0.3, `${packed} m3/s through the bed over ${open} without it`);
 });
 
 report('Design inputs');

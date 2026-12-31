@@ -392,12 +392,15 @@ export interface PumpComponent extends ComponentBase {
   ratedFlow: number;    // kg/s at full speed
   ratedHead: number;    // meters of head
   /**
-   * The motor's speed at 100%, RPM. Informational: `speed` is a fraction of
-   * this. (Older plants stored the dialog's RPM as `speed = rpm / 3600`, so
+   * The motor's speed at 100%, RPM: `speed` is a fraction of this. With the
+   * shaft power it sets how heavy the rotor is, and so how long the pump
+   * coasts (pumpInertiaTime). (Older plants stored the dialog's RPM as `speed = rpm / 3600`, so
    * an 1800 RPM pump ran at half speed and 31% of its head; the dialog now
    * keeps the two apart.)
    */
   ratedRpm?: number;
+  /** Inertia added to the shaft by a flywheel, kg·m² (absent = none). */
+  flywheelInertia?: number;
   /**
    * Height of the motor above the pump's base, m. The part of the machine
    * that drowns: standing water above it stops the pump, and a wave above it
@@ -867,6 +870,8 @@ export interface TurbineDrivenPumpComponent extends ComponentBase {
   running: boolean;
   // Turbine properties
   ratedSteamFlow: number; // Rated steam mass flow in kg/s
+  /** Steam pressure (Pa) the drive is rated at; inletFluid.pressure is live state once the plant has run. */
+  designInletPressure?: number;
   turbineEfficiency: number; // Isentropic efficiency (0-1)
   governorValve: number;  // Governor valve position (0-1)
   inletFluid?: Fluid;     // Steam inlet conditions
@@ -888,6 +893,10 @@ export interface CondenserComponent extends ComponentBase {
   coolingWaterTemp: number; // Cooling water inlet temp in K
   coolingWaterFlow: number; // Cooling water mass flow rate in kg/s
   coolingCapacity: number;  // Design heat rejection capacity in W
+  /** Shell pressure (Pa) at which it rejects coolingCapacity: what its tube
+   *  surface is sized for. Sticky like a turbine's designInletPressure, since
+   *  fluid.pressure is live state once the plant has run. */
+  operatingPressure?: number;
   tubeCount: number;
   fillLevel?: number;      // 0-1, fraction of shell volume filled with hotwell liquid (default 0.05)
 }
@@ -1191,6 +1200,11 @@ export function paintDepthY(component: { type: string; position: Point; waterBod
  * PumpComponent.motorElevation for what the number does.
  */
 export const DEFAULT_PUMP_MOTOR_ELEVATION = 0.5;
+
+/** Shaft speed of a pump whose rating does not state one, RPM. */
+export const DEFAULT_PUMP_RPM = 1800;
+/** Shaft speed of a steam-driven pump, RPM: typical of auxiliary feedwater turbines. */
+export const TURBINE_DRIVEN_PUMP_RPM = 4000;
 
 /** Height of a pump's motor above the pump's base, m. */
 export function pumpMotorElevation(pump: { motorElevation?: number }): number {
