@@ -25,6 +25,7 @@ export type { ScramSetpoints } from '../simulation/operators/neutronics';
 import { StateHistory, StateSnapshot, HistoryEpoch, HistoryEvent, SnapshotKind } from './state-history';
 import { cloneSimulationState } from '../simulation/solver';
 import { wireSavedRelocation } from '../simulation/operators/corium';
+import { peakFuelTemperature } from '../simulation/operators/neutronics';
 
 export type IntegrationMethod = 'euler' | 'rk45';
 
@@ -581,15 +582,13 @@ export class GameLoop {
   /**
    * Get the maximum fuel temperature for monitoring.
    *
-   * Resolves the neutronics-linked fuel node (factory cores are
-   * `${coreId}-fuel`); the literal 'fuel' id is the legacy hand-built demo
+   * Resolves the neutronics-linked fuel nodes (the hottest cell, in a
+   * nodalized core); the literal 'fuel' id is the legacy hand-built demo
    * name and matched NOTHING for factory plants, which silently disabled
    * the fuel-temperature half of auto-slowdown.
    */
   private getMaxFuelTemperature(): number {
-    const fuelId = this.state.neutronics.fuelNodeId ?? 'fuel';
-    const fuelNode = this.state.thermalNodes.get(fuelId);
-    return fuelNode?.temperature ?? 0;
+    return peakFuelTemperature(this.state) ?? this.state.thermalNodes.get('fuel')?.temperature ?? 0;
   }
 
   /**

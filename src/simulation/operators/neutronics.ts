@@ -505,17 +505,34 @@ export function coreCoolantAggregate(
   return { temperature, density: mass / volume };
 }
 
+/** The fuel nodes of the core: every cell's, or the one there is. */
+export function fuelNodeIdsOf(n: NeutronicsState): string[] {
+  return n.fuelNodeIds?.length ? n.fuelNodeIds : n.fuelNodeId ? [n.fuelNodeId] : [];
+}
+
+/** The hottest fuel in the core, K; undefined for a plant without one. */
+export function peakFuelTemperature(state: SimulationState): number | undefined {
+  let peak: number | undefined;
+  for (const id of fuelNodeIdsOf(state.neutronics)) {
+    const T = state.thermalNodes.get(id)?.temperature;
+    if (T !== undefined && !(peak !== undefined && peak >= T)) peak = T;
+  }
+  return peak;
+}
+
 /**
  * Fraction of fuel mass that has relocated (slumped) out of the lattice,
  * from the fuel thermal node's mass vs its initial mass.
  */
 export function getRelocatedFuelFraction(n: NeutronicsState, state: SimulationState): number {
-  if (!n.fuelNodeId) return 0;
-  const fuelNode = state.thermalNodes.get(n.fuelNodeId);
-  if (fuelNode?.initialMass && fuelNode.initialMass > 0) {
-    return Math.max(0, Math.min(1, 1 - fuelNode.mass / fuelNode.initialMass));
+  let mass = 0, built = 0;
+  for (const id of fuelNodeIdsOf(n)) {
+    const node = state.thermalNodes.get(id);
+    if (!(node?.initialMass && node.initialMass > 0)) continue;
+    mass += node.mass;
+    built += node.initialMass;
   }
-  return 0;
+  return built > 0 ? Math.max(0, Math.min(1, 1 - mass / built)) : 0;
 }
 
 // ============================================================================

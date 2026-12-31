@@ -220,6 +220,17 @@ export function meltOxideFrom(state: SimulationState, fuel: ThermalNode, melt: T
 }
 
 /**
+ * This fuel node's share (0-1) of what a melt or heap keeps a ledger of its
+ * own for: the part of its fuel that came from here. Over every node that
+ * feeds the heap the shares add up to 1, so a shared heap's inventory is
+ * counted, aged and released once however many cells filled it.
+ */
+export function meltShareFrom(state: SimulationState, fuel: ThermalNode, melt: ThermalNode): number {
+  const oxide = fuelOxideMass(melt);
+  return oxide > 0 ? meltOxideFrom(state, fuel, melt) / oxide : 0;
+}
+
+/**
  * mass/initialMass of a thermal node whose remaining amount sizes a heat
  * path (scaleWithMassOf on thermal and convection connections). 1 when no
  * node is named. A named node that is missing, or has no as-built mass to
@@ -1721,8 +1732,9 @@ export class HeatGenerationRateOperator implements RateOperator {
             // space it never reached.
             let heldFp = fp.nobleGas + fp.volatile;
             for (const loc of node.meltLocations ?? []) {
-              const ofp = state.thermalNodes.get(loc.nodeId)?.fissionProducts;
-              if (ofp) heldFp += ofp.nobleGas + ofp.volatile;
+              const melt = state.thermalNodes.get(loc.nodeId);
+              const there = (melt?.fissionProducts?.nobleGas ?? 0) + (melt?.fissionProducts?.volatile ?? 0);
+              if (there > 0) heldFp += there * meltShareFrom(state, node, melt!);
             }
             const releasedFrac = Math.max(0, 1 - heldFp / initialFp);
             const escapedPower =
@@ -4394,10 +4406,14 @@ export class FissionProductReleaseOperator implements RateOperator {
          * two cases come out exactly as they did before.
          */
         ledgerId: string;
+        /** The part of that ledger this fuel node answers for: all of it,
+         *  unless several cells of a core have spilled onto the same heap. */
+        ledgerShare: number;
       }> = [
         {
           T: node.temperature, oxide: node.mass, target: fp.associatedCoolantNode,
           damageNodeId: id, kernel: fp.trisoKernel, damage: fp.trisoDamage ?? 0, ledgerId: id,
+          ledgerShare: 1,
         },
       ];
       for (const loc of node.meltLocations ?? []) {
@@ -4415,6 +4431,7 @@ export class FissionProductReleaseOperator implements RateOperator {
             kernel: own?.trisoKernel ?? fp.trisoKernel,
             damage: own?.trisoDamage ?? fp.trisoDamage ?? 0,
             ledgerId: own ? loc.nodeId : id,
+            ledgerShare: own ? meltShareFrom(state, node, melt) : 1,
           });
         }
       }
@@ -4443,7 +4460,7 @@ export class FissionProductReleaseOperator implements RateOperator {
             );
           }
           g = {
-            noble: ofp.nobleGas, volatile: ofp.volatile,
+            noble: ofp.nobleGas * loc.ledgerShare, volatile: ofp.volatile * loc.ledgerShare,
             sealedNoble: 0, sealedVolatile: 0,
             availNoble: 0, availVolatile: 0, oxide: 0,
           };
@@ -4486,7 +4503,7 @@ export class FissionProductReleaseOperator implements RateOperator {
             );
           }
           const r = rates.thermalNodes.get(loc.damageNodeId) || { dTemperature: 0 };
-          r.dTrisoDamage = (r.dTrisoDamage ?? 0) + sicDamageRate(loc.T, loc.kernel);
+          r.dTrisoDamage = (r.dTrisoDamage ?? 0) + loc.ledgerShare * sicDamageRate(loc.T, loc.kernel);
           rates.thermalNodes.set(loc.damageNodeId, r);
         }
         // The sealed share is then per location too: what is still behind
