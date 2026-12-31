@@ -87,7 +87,7 @@ export function sideOfVector(dx: number, dy: number): Side {
 // Footprints
 // ---------------------------------------------------------------------------
 
-const CYLINDRICAL_UPRIGHT = new Set(['tank', 'vessel', 'reactorVessel', 'coreBarrel']);
+const CYLINDRICAL_UPRIGHT = new Set(['tank', 'vessel', 'reactorVessel', 'coreBarrel', 'iceCondenser']);
 const PLAN_NATIVE = new Set(['building', 'switchyard', 'warehouse']);
 const ONE_TILE = new Set(['pump', 'valve', 'controller', 'breaker']);
 
@@ -242,7 +242,7 @@ export function footprintForType(componentType: string): Footprint {
     'heat-exchanger': 'heatExchanger', 'check-valve': 'valve', 'relief-valve': 'valve',
     'porv': 'valve', 'scram-controller': 'controller', 'pid-controller': 'controller',
     'cross-vessel': 'crossVessel',
-    'pool': 'pool',
+    'pool': 'pool', 'ice-condenser': 'iceCondenser',
   };
   return footprintFromSize(storedType[componentType] ?? componentType, size);
 }

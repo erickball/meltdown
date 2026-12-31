@@ -54,6 +54,8 @@ import { buildingFloorUnder, foundationsFor, padMargin, PAD_THICKNESS_M } from '
 import { exhaustDucts, ExhaustDuct } from './exhaust';
 import { easeJogs } from './pipe-jogs';
 import * as equipment from './equipment';
+import { iceBasketPositions, iceCondenserSizes } from '../../ice-condenser-geometry';
+import { ICE_LEVELS } from '../../simulation/operators/ice-bed';
 import { separatorBarrelPositions } from '../../separator-geometry';
 import { fuelRacks } from './fuel-racks';
 import { poolCoverId, poolWallId } from '../../simulation/rack-sections';
@@ -671,6 +673,40 @@ function addComponent(ctx: Ctx, c: PlantComponent): void {
       }
       add(ctx, cyl(`${id}:shell`, id, 'steel', { x: cx, y: cy, z: z0 }, UP, H, size.width / 2,
         { color: flowNode(nodeId(c)), cutaway: true, showsLevel: true }), true);
+      return;
+    }
+
+    case 'iceCondenser': {
+      // The ring in bays, each hidden whole while the cutaway faces it: the
+      // plenum's floor and the frame under the baskets, and the baskets a
+      // level at a time (fewer and fatter than there are)
+      const { innerRadius, outerRadius } = iceCondenserSizes(c);
+      const BAYS = 24, span = c.arc * Math.PI / 180, plenum = c.height - c.bedHeight, tall = c.bedHeight / ICE_LEVELS;
+      const { at, diameter } = iceBasketPositions(c, 600);
+      const bays = Array.from({ length: BAYS }, (): Array<{ x: number; y: number }> => []);
+      for (const p of at) {
+        const round = Math.atan2(p.x, p.y);          // from north
+        bays[Math.min(BAYS - 1, Math.floor((round / span + 0.5) * BAYS))].push(p);
+      }
+      bays.forEach((baskets, b) => {
+        const cut = { cutaway: true as const, cutawayWhole: true as const, cutawayCentre: { x: cx, y: cy } };
+        const corner = (r: number, k: number, z: number): Vec3 => {
+          const th = ((b + k) / BAYS - 0.5) * span;
+          return { x: cx + r * Math.sin(th), y: cy + r * Math.cos(th), z: z0 + z };
+        };
+        const deck = (z: number, thick: number): Solid3D => {
+          const ring = (h: number): [Vec3, Vec3, Vec3, Vec3] => [corner(innerRadius, 1, h), corner(outerRadius, 1, h), corner(outerRadius, 0, h), corner(innerRadius, 0, h)];
+          return { kind: 'block', lower: ring(z), upper: ring(z + thick) };
+        };
+        add(ctx, { id: `${id}:bay${b}-frame`, componentId: id, material: 'steel', shape: 'solids', ...cut,
+          solids: [deck(0, 0.2), deck(plenum - 0.2, 0.2)] }, false);
+        if (!baskets.length) return;
+        for (let k = 0; k < ICE_LEVELS; k++) {
+          add(ctx, { id: `${id}:bay${b}-ice${k}`, componentId: id, material: 'steel', shape: 'solids', ...cut, color: { kind: 'ice', componentId: id, level: k },
+            solids: baskets.map((p): Solid3D => ({ kind: 'cylinder', base: { x: cx + p.x, y: cy + p.y, z: z0 + plenum + k * tall }, axis: UP, length: tall, radius: diameter / 2, sides: 8 })) }, false);
+        }
+      });
+      ctx.bodies.set(id, [cyl(`${id}:body`, id, 'steel', { x: cx, y: cy, z: z0 }, UP, H, innerRadius)]);
       return;
     }
 
@@ -1517,7 +1553,7 @@ function landPipe(ctx: Ctx, pipe: PipeComponent, at: Vec3, onto: PlantComponent)
 /** Detail that stands out from its component far enough for a pipe to run into it. */
 const OUTSTANDING = ['motor', 'generator', 'pedestals', 'piers', 'cooling'];
 /** Things that are ground, or that lines are meant to cross: a building is a floor and walls, not a solid. */
-const NOT_SOLID = new Set(['pipe', 'building', 'switchyard', 'pool', 'warehouse']);
+const NOT_SOLID = new Set(['pipe', 'building', 'switchyard', 'pool', 'warehouse', 'iceCondenser']);
 
 /**
  * The plant's equipment as solids for the run planner (clear-run.ts). A
@@ -1928,6 +1964,7 @@ export function partsBounds(parts: Part3D[]): { min: Vec3; max: Vec3 } {
 const GEOMETRY_FIELDS = [
   'type', 'elevation', 'rotation', 'width', 'height', 'depth', 'side', 'length', 'diameter', 'seatDiameter', 'thickness',
   'innerDiameter', 'outerDiameter', 'wallThickness', 'innerWallThickness', 'hasDome', 'hasBottom',
+  'bedWidth', 'arc', 'bedHeight', 'basketCount', 'basketDiameter',
   'barrelDiameter', 'barrelThickness', 'barrelBottomGap', 'barrelTopGap', 'coreBarrelId',
   'activeFuelHeight', 'coreBottomElevation', 'coreDiameter', 'reflectorThickness', 'fuelRodCount', 'hxType', 'bundleCount', 'plenumLength', 'shape',
   'orientation', 'generatorEnd', 'angle', 'endElevation', 'containedBy', 'waterBody', 'rackHeight', 'rackBottomElevation', 'assemblyCount', 'rodsPerAssembly',

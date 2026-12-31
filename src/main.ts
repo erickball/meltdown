@@ -20,9 +20,11 @@ import xe100SgtrPresetData from './presets/xe100-sgtr.json';
 import twoLoopPresetData from './presets/two-loop.json';
 import promptCritPresetData from './presets/prompt-crit.json';
 import w4loopPresetData from './presets/w4loop.json';
+import iceCondenserPresetData from './presets/ice-condenser.json';
 import sboPresetData from './presets/sbo.json';
 import meltdownDemoPresetData from './presets/meltdown-demo.json';
 import { PlantState, PlantComponent, ReactorVesselComponent, CoreBarrelComponent, CrossVesselComponent, ControllerComponent, PipeComponent, HeatExchangerComponent, Fluid, Port, Point, Connection, PlantStock, waterBodyOf, type BuildingComponent } from './types';
+import { iceBedReading } from './simulation/operators/ice-bed';
 import { buildingRooms } from './simulation/building-rooms';
 import { GameLoop, ScramSetpoints } from './game';
 import {
@@ -219,6 +221,7 @@ function getPidDynamicChoices(plantState: PlantState): Record<string, Array<{ id
       case 'condenser':
       case 'crossVessel':
       case 'separator':
+      case 'iceCondenser':
       case 'pool':
       case 'coreBarrel':
         flowNodes.push({ id, label });
@@ -3415,6 +3418,13 @@ function init() {
           'turbine-driven aux feedwater, N2 accumulators, and HPI/LPI from the RWST.',
       },
       {
+        label: '4-Loop PWR, Ice Condenser', data: iceCondenserPresetData,
+        tooltip: 'The 4-loop PWR in an ice-condenser containment, loosely Sequoyah: designed for only ' +
+          '12 psig, with 1,040 t of ice in baskets between the lower and upper compartments to condense ' +
+          'the steam of a break. Open the "Cold Leg Break (scenario)" valve and watch the doors, the ice and the ' +
+          'pressure. The air return fans and the containment spray start only when you start them.',
+      },
+      {
         label: 'Prompt Criticality', data: promptCritPresetData,
         tooltip: 'Reactivity accident demo: a reactor set up to go prompt-critical. ' +
           'Doppler feedback quenches the excursion, but not before the fuel takes a beating.',
@@ -6348,6 +6358,12 @@ function syncSimulationToVisuals(simState: SimulationState, plantState: PlantSta
         cv.annulusFluid.liquidLevelFraction = nodeLiquidLevelFraction(annulusNode);
         cv.annulusFluid.phaseLayers = nodePhaseLayers(annulusNode);
       }
+    }
+
+    // The ice left in an ice condenser's baskets, which are drawn as white as they are full
+    if (component.type === 'iceCondenser') {
+      const bed = iceBedReading(simState, component.id, new Map());
+      if (bed) component.ice = { left: bed.left };
     }
 
     // Spent-fuel racks: the drawings redden with the cladding temperature,

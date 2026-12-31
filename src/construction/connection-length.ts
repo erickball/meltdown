@@ -10,6 +10,7 @@
 
 import type { Connection, PlantComponent, PipeComponent, PlantState } from '../types';
 import { terrainHeightAt } from '../simulation/terrain';
+import { iceCondenserPortElevation, iceCondenserPortKind } from '../ice-condenser-geometry';
 import { separatorOpening, separatorPortKind } from '../separator-geometry';
 
 /** The parts of a connection the rule reads. */
@@ -44,6 +45,7 @@ function endHeights(
   if (component.type === 'separator') {
     elevation = separatorOpening(component, separatorPortKind(component.id, portId)).elevation;
   }
+  if (component.type === 'iceCondenser') elevation ??= iceCondenserPortElevation(component, iceCondenserPortKind(component.id, portId));
   if (elevation !== undefined) return [base + elevation, base + elevation];
   // Not said: anywhere on the component
   return [base, base + ((component as { height?: number }).height ?? 0)];

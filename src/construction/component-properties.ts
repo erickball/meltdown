@@ -12,7 +12,8 @@
 // updateComponent - nowhere else.
 
 import { hxIsVertical as hxIsVerticalGeometry } from '../simulation/hx-bundles';
-import type { StockLine } from '../types';
+import { saturationPressure } from '../simulation/water-properties';
+import type { IceCondenserComponent, StockLine } from '../types';
 import { turbineExtractionSlots, extractionSlotField, extractionSlotPortId } from '../types';
 
 /**
@@ -31,7 +32,8 @@ import { turbineExtractionSlots, extractionSlotField, extractionSlotPortId } fro
  * on the shell.
  */
 export function hasPinnedPortElevations(component: Record<string, any>): boolean {
-  return component.type === 'pump' || component.type === 'valve' || component.type === 'separator';
+  return component.type === 'pump' || component.type === 'valve' || component.type === 'separator'
+    || component.type === 'iceCondenser';
 }
 
 /**
@@ -118,6 +120,7 @@ export function mapComponentTypeToDefinition(type: string, component?: Record<st
     'warehouse': 'warehouse',
     'building': 'building',
     'pool': 'pool',
+    'iceCondenser': 'ice-condenser',
     'crossVessel': 'cross-vessel',
     'separator': 'separator'
   };
@@ -286,6 +289,10 @@ export function readComponentOption(optionName: string, component: Record<string
     if (optionName === 'heaterPower' && component.heaterCapacity !== undefined) {
       return component.heaterCapacity / 1e6; // W to MW
     }
+  }
+
+  if (component.type === 'iceCondenser' && (optionName === 'iceMass' || optionName === 'iceTemperature')) {
+    return iceCondenserProps(component as IceCondenserComponent)[optionName];
   }
 
   // The pressure a steam-driven pump is rated at, not the steam's now
@@ -478,4 +485,24 @@ export function readComponentOption(optionName: string, component: Record<string
   }
 
   return defaultValue;
+}
+
+/** What an ice condenser stores for what its dialog says (tonnes and Celsius there), with the cold air it starts in. */
+export function iceCondenserFields(p: Record<string, any>): Pick<IceCondenserComponent,
+  'outerDiameter' | 'bedWidth' | 'arc' | 'height' | 'bedHeight' | 'basketCount' | 'basketDiameter' | 'iceMass' |
+  'iceTemperature' | 'inletDoorPressure' | 'outletDoorPressure' | 'fluid' | 'initialNcg'> {
+  const T = p.iceTemperature + 273.15;
+  return {
+    outerDiameter: p.outerDiameter, bedWidth: p.bedWidth, arc: p.arc, height: p.height, bedHeight: p.bedHeight,
+    basketCount: Math.round(p.basketCount), basketDiameter: p.basketDiameter, iceMass: p.iceMass * 1000,
+    iceTemperature: T, inletDoorPressure: p.inletDoorPressure, outletDoorPressure: p.outletDoorPressure,
+    // Air a little drier than ice would leave it
+    fluid: { temperature: T, pressure: 0.8 * saturationPressure(T), phase: 'vapor', quality: 1, flowRate: 0 },
+    initialNcg: { N2: 0.78, O2: 0.21, Ar: 0.009 },
+  };
+}
+
+/** The other way: the dialog's figures for the ones whose units differ from what is stored. */
+export function iceCondenserProps(c: IceCondenserComponent): Record<string, any> {
+  return { ...c, iceMass: c.iceMass / 1000, iceTemperature: c.iceTemperature - 273.15 };
 }

@@ -104,6 +104,7 @@ export type ComponentType =
   | 'crossVessel'
   | 'separator'
   | 'pool'
+  | 'iceCondenser'
   | 'warehouse'
   // Electrical distribution (only built/used when PlantState.electrical is on)
   | 'bus'
@@ -1082,6 +1083,32 @@ export interface SeparatorComponent extends ComponentBase {
   initialNcg?: { [species: string]: number };
 }
 
+/**
+ * Baskets of ice in a ring round a containment, between the room the reactor
+ * is in and the one over it: see ice-condenser-geometry.ts. Steam from a break
+ * pushes in through the lower doors, is condensed on the ice, and what is left
+ * (air) goes out through the top.
+ */
+export interface IceCondenserComponent extends ComponentBase {
+  type: 'iceCondenser';
+  outerDiameter: number;      // m
+  bedWidth: number;           // m, radially
+  arc: number;                // degrees; the gap faces south
+  height: number;             // m, plenum floor to top of the baskets
+  bedHeight: number;          // m, of the baskets
+  basketCount: number;
+  basketDiameter: number;     // m
+  iceMass: number;            // kg as loaded
+  iceLeft?: number[];         // kg now at each level, the lowest first (absent: all of it)
+  iceTemperature: number;     // K, the bulk of the ice
+  inletDoorPressure: number;  // Pa across the lower doors that starts them open
+  outletDoorPressure: number; // Pa across the doors over the ice
+  fillLevel: number;          // 0-1, water standing in it
+  initialNcg?: { [species: string]: number };
+  /** Display only, from the simulation. */
+  ice?: { left: number[] };
+}
+
 // Cross-vessel pipe - a structural extension of a vessel that allows a hot pipe to pass through
 // The cross-vessel is a protrusion of the parent vessel's pressure boundary, containing an
 // internal hot leg pipe. The space between the inner pipe and outer wall is continuous with
@@ -1183,16 +1210,23 @@ export function radiantRingOf(component: { type: string; waterBody?: string; rad
 }
 
 /**
+ * How wide a ring a component is drawn as (m), if it stands round what is at
+ * its own position: a bank of standpipes, or an ice condenser's baskets.
+ */
+export function drawnRingDiameter(component: { type: string; waterBody?: string; radiantSurface?: RadiantSurface; outerDiameter?: number }): number | undefined {
+  return component.type === 'iceCondenser' ? component.outerDiameter : radiantRingOf(component)?.diameter;
+}
+
+/**
  * The plan depth (y) the painter's sort stands a component's drawing at.
  * Every drawing is a front view at its own position, except a standpipe
- * ring, which leaves out the tubes in front of the vessel it wraps: what is
+ * ring (or one of ice baskets), which leaves out the tubes in front of the vessel it wraps: what is
  * drawn is the back half of the ring, whose tubes stand on average 2R/pi
  * behind the centre. That is what puts the ring behind a vessel at the same
  * position instead of in front of it.
  */
-export function paintDepthY(component: { type: string; position: Point; waterBody?: string; radiantSurface?: RadiantSurface }): number {
-  const ring = radiantRingOf(component);
-  return component.position.y + (ring ? ring.diameter / Math.PI : 0);
+export function paintDepthY(component: { type: string; position: Point; waterBody?: string; radiantSurface?: RadiantSurface; outerDiameter?: number }): number {
+  return component.position.y + (drawnRingDiameter(component) ?? 0) / Math.PI;
 }
 
 /**
@@ -1350,6 +1384,7 @@ export type PlantComponent =
   | CrossVesselComponent
   | SeparatorComponent
   | PoolComponent
+  | IceCondenserComponent
   | WarehouseComponent
   | BusComponent
   | TransformerComponent

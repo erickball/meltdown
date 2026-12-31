@@ -17,6 +17,7 @@ import { boilingCurve, filmBoilingCoeff, vaporWallHeatTransfer, zuberCriticalHea
 import { withInventory } from '../src/simulation/operators/flushed-node';
 import { emptyGasComposition } from '../src/simulation/gas-properties';
 import { saturatedVaporDensity, saturatedVaporEnergy, saturationTemperature } from '../src/simulation/water-properties';
+import { churchillFrictionFactor, roughWallFactor } from '../src/simulation/pipe-friction';
 import { rodBundleFactor } from '../src/simulation/factory';
 import type { FlowNode } from '../src/simulation/types';
 
@@ -115,6 +116,27 @@ test('condensing steam out of air: Uchida', () => {
     const h = vaporWallHeatTransfer(node, sim.state, 0.3, T - 20).total;
     assertBetween(h / (379 * ratio ** 0.707), 0.6, 1.7, `${ratio} kg of steam per kg of air, of Uchida's`);
   }
+});
+
+// Dipprey and Sabersky's own fit for a fully rough wall, by another route:
+// St = (f/8) / (1 + sqrt(f/8) (5.19 Re_k^0.2 Pr^0.44 - 8.48))
+test('a rough wall: Norris, against Dipprey and Sabersky', () => {
+  const Pr = 0.7;
+  for (const [Re, rough] of [[3e4, 0.03], [6e4, 0.03], [1e5, 0.01]]) {
+    const root = Math.sqrt(churchillFrictionFactor(Re, rough) / 8);
+    const nusselt = Re * Pr * root ** 2 / (1 + root * (5.19 * (Re * root * rough) ** 0.2 * Pr ** 0.44 - 8.48));
+    assertBetween(roughWallFactor(Re, rough, Pr) * 0.023 * Re ** 0.8 * Pr ** 0.4 / nusselt, 0.8, 1.25, `at Re ${Re}, of theirs`);
+  }
+  assertBetween(roughWallFactor(500, 0.03, Pr), 1 - 1e-6, 1 + 1e-6, 'where the flow is laminar');
+});
+
+// Uchida's coefficient takes no account of how cold the wall is. Past the point
+// where it has nearly all the steam at its face, a colder one draws no more
+// but divides by more degrees.
+test('a wall far below the dew point does worse than Uchida, per degree', () => {
+  const T = 358.15, steam = 100 * saturatedVaporDensity(T), air = 2.2 * steam * 28.96 / 18.02;
+  const of = (wall: number): number => vaporWallHeatTransfer(space(T + 0.5, steam, air), sim.state, 0.31, wall).total;
+  assertBetween(of(273.16) / of(T - 20), 0.4, 0.7, 'at 0 C, of what it is 20 K below');
 });
 
 report('heat correlations');
