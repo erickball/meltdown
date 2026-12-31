@@ -231,6 +231,8 @@ export function writeSimulationStateToPlant(sim: SimulationState, plant: PlantSt
       case 'condenser': {
         if (!node) break;
         writeFluidIC(c, node);
+        const cooling = sim.components.pumps.get(id);
+        if (cooling) { c.coolingWaterRunning = cooling.running; c.coolingWaterSpeed = cooling.speed; }
         c.fillLevel = liquidVolumeFraction(node);
         const ncg = ncgToInitialBar(node.fluid.ncg, node.fluid.temperature, nodeGasVolume(node));
         if (ncg) c.initialNcg = ncg; else delete c.initialNcg;

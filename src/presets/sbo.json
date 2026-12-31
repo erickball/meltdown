@@ -546,6 +546,7 @@
         "fillLevel": 0.17,
         "coolingWaterTemp": 293,
         "coolingWaterFlow": 50000,
+        "coolingWaterRunning": false,
         "coolingCapacity": 680000000,
         "tubeCount": 20000,
         "ports": [

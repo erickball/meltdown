@@ -201,6 +201,9 @@ export function pumpInertiaTime(
 
 interface PumpLines {
   connectedFlowPath: string;
+  closedLoop?: boolean;
+  ratedFlow?: number;
+  effectiveSpeed?: number;
   branchFlowPaths?: string[];
 }
 
@@ -225,6 +228,7 @@ export function pumpDischargeFlow(
   pump: PumpLines,
   connections: ReadonlyArray<{ id: string; massFlowRate: number }>,
 ): number {
+  if (pump.closedLoop) return pump.ratedFlow! * pump.effectiveSpeed!;
   let total = 0;
   for (const id of pumpDischargePaths(pump)) {
     total += connections.find(c => c.id === id)?.massFlowRate ?? 0;

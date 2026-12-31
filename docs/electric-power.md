@@ -12,6 +12,7 @@ the right voltage class:
 | Load | Class | Without power |
 |---|---|---|
 | Pump motor (motor-driven pumps) | MV AC if the motor is ≥ 200 kW, else LV AC | coasts down (same path as a drowned motor); runs back up when power returns; START/STOP switch untouched |
+| Condenser cooling water pumps (sized by the cooling water flow at 10 m of head) | MV AC if ≥ 200 kW, else LV AC | coast down; with the flow gone the condenser takes no heat and its pressure climbs |
 | Motor-operated valve (gate/globe/ball/butterfly) | LV AC | stays where it is (fail as-is); controllers cannot stroke it |
 | PORV | DC | solenoid drops out: closes, cannot relieve |
 | PID controller cabinet | DC | stops scanning; its actuator holds |

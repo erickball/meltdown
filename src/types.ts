@@ -891,7 +891,9 @@ export interface CondenserComponent extends ComponentBase {
   pressureRating?: number; // Design pressure in bar (condensers typically ~1.1 bar to withstand atmospheric)
   heatRejection: number;  // Current heat rejection in Watts
   coolingWaterTemp: number; // Cooling water inlet temp in K
-  coolingWaterFlow: number; // Cooling water mass flow rate in kg/s
+  coolingWaterFlow: number; // Cooling water mass flow rate in kg/s, its pumps at rated speed
+  coolingWaterRunning?: boolean; // Cooling water pumps switched on (default true)
+  coolingWaterSpeed?: number;    // Their speed setpoint, fraction of rated (default 1)
   coolingCapacity: number;  // Design heat rejection capacity in W
   /** Shell pressure (Pa) at which it rejects coolingCapacity: what its tube
    *  surface is sized for. Sticky like a turbine's designInletPressure, since
@@ -1205,6 +1207,9 @@ export const DEFAULT_PUMP_MOTOR_ELEVATION = 0.5;
 export const DEFAULT_PUMP_RPM = 1800;
 /** Shaft speed of a steam-driven pump, RPM: typical of auxiliary feedwater turbines. */
 export const TURBINE_DRIVEN_PUMP_RPM = 4000;
+
+/** Shaft speed of a condenser's big low-head cooling water pumps, RPM. */
+export const COOLING_WATER_PUMP_RPM = 300;
 
 /** Height of a pump's motor above the pump's base, m. */
 export function pumpMotorElevation(pump: { motorElevation?: number }): number {

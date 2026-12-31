@@ -4112,7 +4112,7 @@
     "events": [
       {
         "time": 400,
-        "message": "Station blackout - circulators, feed and condensate pumps tripped, turbine shut, rods dropped",
+        "message": "Station blackout - circulators, feed, condensate and cooling water pumps tripped, turbine shut, rods dropped",
         "actions": [
           {
             "kind": "pump",
@@ -4141,6 +4141,12 @@
           {
             "kind": "pump",
             "id": "cond-pump-1",
+            "running": false,
+            "speed": 0
+          },
+          {
+            "kind": "pump",
+            "id": "condenser-1",
             "running": false,
             "speed": 0
           },

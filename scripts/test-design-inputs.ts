@@ -6,6 +6,9 @@
  *   npx tsx scripts/test-design-inputs.ts
  */
 import { test, assert, assertBetween, report, buildSimFromFile, buildSimFromPlantJson, run } from './lib/sim-harness';
+import { condenserDuty } from '../src/simulation/operators/condenser';
+import { applyScenarioAction } from '../src/simulation/scenario';
+import { emptyGasComposition } from '../src/simulation/gas-properties';
 import { pathExchange } from '../src/simulation';
 import { ConstructionManager } from '../src/construction/construction-manager';
 import { componentDefinitions } from '../src/construction/component-config';
@@ -269,7 +272,7 @@ test('a condensate pump can clear the steam its condenser makes', () => {
   for (const MW of [150, 2000]) {
     const p = plant();
     p.add('condenser', { coolingCapacity: MW });
-    const pump = [...p.build().components.pumps.values()][0];
+    const pump = [...p.build().components.pumps.values()].find(x => !x.closedLoop)!;
     assertBetween(pump.ratedFlow * 2.42 / MW, 1, 1.2, `${MW} MW: pump flow over steam made`);
     assert(pump.speed === 1, `set to ${pump.speed} of its rated speed`);
   }
@@ -368,6 +371,43 @@ test('cold gas over a hot pebble bed cannot sink through it as through an open h
   const flow = (c: typeof line) => pathExchange(sim.state, c)!.volumeFlow;
   const packed = flow(line), open = flow({ ...line, frictionPassages: [] });
   assertBetween(packed / open, 0.01, 0.3, `${packed} m3/s through the bed over ${open} without it`);
+});
+
+test('a condenser stops condensing when its cooling water pumps do, and comes back with them', () => {
+  const sim = buildSimFromFile('src/presets/pwr.json');
+  const shell = () => sim.state.flowNodes.get('condenser-1')!, duty = () => condenserDuty(shell(), sim.state);
+  run(sim, 5, 0.5);
+  const before = duty(), pressure = shell().fluid.pressure;
+  assert(before > 1e8, `${before} W at power`);
+  applyScenarioAction(sim.state, { kind: 'pump', id: 'condenser-1', running: false });
+  run(sim, 2, 0.5);
+  assertBetween(sim.state.components.pumps.get('condenser-1')!.effectiveSpeed, 0.2, 0.9, 'speed 2 s into the coastdown');
+  run(sim, 58, 0.5);
+  assert(shell().fluid.pressure > 3 * pressure, `${shell().fluid.pressure} Pa in the shell, from ${pressure}`);
+  sim.state.components.pumps.get('condenser-1')!.effectiveSpeed = 0;
+  assert(duty() === 0, 'no water, no duty');
+  applyScenarioAction(sim.state, { kind: 'pump', id: 'condenser-1', running: true, speed: 1 });
+  run(sim, 12, 0.5);
+  assert(duty() > before, 'hotter steam against the full flow again');
+});
+
+test('air in a condenser gets in the way of its steam, smoothly', () => {
+  const sim = buildSimFromFile('src/presets/pwr.json');
+  run(sim, 2, 0.5);   // steam flowing
+  const node = sim.state.flowNodes.get('condenser-1')!, clean = condenserDuty(node, sim.state);
+  const steam = node.fluid.mass * node.fluid.quality / 0.018015;
+  // The same steam at the same temperature, with gas making up this share of the moles
+  const share = (y: number, gas: 'N2' | 'H2') => condenserDuty({ ...node, fluid: { ...node.fluid,
+    ncg: { ...emptyGasComposition(), [gas]: steam * y / (1 - y) }, pressure: node.fluid.pressure / (1 - y) } }, sim.state) / clean;
+  assertBetween(share(1e-6, 'N2'), 0.9999, 1, 'a trace of air');
+  let last = 1;
+  for (const y of [0.01, 0.1, 0.3, 0.5, 0.8, 0.95]) {
+    const now = share(y, 'N2');
+    assert(now < last, `more air, less duty: ${now} at ${y}, ${last} before`);
+    assert(share(y, 'H2') > now, 'steam diffuses through hydrogen faster than through air');
+    last = now;
+  }
+  assert(last < 0.1, `${last} of its duty in 95% air`);
 });
 
 report('Design inputs');

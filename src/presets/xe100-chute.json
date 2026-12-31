@@ -4145,6 +4145,12 @@
             "speed": 0
           },
           {
+            "kind": "pump",
+            "id": "condenser-1",
+            "running": false,
+            "speed": 0
+          },
+          {
             "kind": "controller",
             "id": "ctl-circ-a",
             "mode": "manual",
