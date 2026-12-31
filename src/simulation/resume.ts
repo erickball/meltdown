@@ -681,6 +681,10 @@ export function transplantSimulationState(
     if (!savedValve || isDirtyOwner(valveId)) continue;
     freshValve.position = savedValve.position;
     if (savedValve.reliefOpen !== undefined) freshValve.reliefOpen = savedValve.reliefOpen;
+    if (savedValve.blowout) {
+      freshValve.blowout = savedValve.blowout;       // this panel's own strength
+      freshValve.blowoutOpen = savedValve.blowoutOpen;
+    }
     if (savedValve.liftCount !== undefined) freshValve.liftCount = savedValve.liftCount;
   }
   for (const ctlId of [...fresh.components.controllers.keys()]) {
@@ -701,11 +705,18 @@ export function transplantSimulationState(
   for (const freshConn of fresh.flowConnections) {
     const savedConn = savedConns.get(freshConn.id);
     if (!savedConn) continue;
-    if (!transplanted.has(freshConn.fromNodeId) || !transplanted.has(freshConn.toNodeId)) continue;
+    // The outside air is not transplanted, but it is still there
+    const resumed = (id: string) => transplanted.has(id) || fresh.flowNodes.get(id)?.isBoundary;
+    if (!resumed(freshConn.fromNodeId) || !resumed(freshConn.toNodeId)) continue;
     const snapJson = snap.connectionICs.get(freshConn.id);
     if (snapJson !== undefined && snapJson !== currentConnJson.get(freshConn.id)) continue; // edited
     freshConn.massFlowRate = savedConn.massFlowRate;
     freshConn.currentFlowPhase = savedConn.currentFlowPhase;
+    // Hot seals and torn walls stay so until the building is edited
+    if (freshConn.leak && savedConn.leak && !dirty.has(freshConn.leak.buildingId)) {
+      freshConn.leak = savedConn.leak;
+      freshConn.flowArea = savedConn.flowArea;
+    }
   }
 
   // --- Burst-created break connections and damage state ---

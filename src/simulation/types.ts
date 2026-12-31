@@ -1190,6 +1190,11 @@ export interface FlowConnection {
   // connection to find it by.
   openPort?: { componentId: string; portId: string };
 
+  /** The leaks of a building's room (building-leakage.ts), which sets flowArea. */
+  leak?: import('./building-leakage').LeakState;
+  /** A building's blowout panel: the building. Its ValveState is `<node>-vent`. */
+  ventOf?: string;
+
   // Current flow state (computed by solver)
   massFlowRate: number;             // kg/s (positive = from -> to)
   currentFlowPhase?: 'liquid' | 'vapor' | 'mixture';  // What phase is currently flowing

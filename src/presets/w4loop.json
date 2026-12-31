@@ -3141,6 +3141,7 @@
         "id": "bui-ctl",
         "type": "building",
         "label": "Control Building",
+        "sealing": "sealed",
         "position": {
           "x": 85.75,
           "y": 46

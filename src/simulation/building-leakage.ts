@@ -1,0 +1,218 @@
+/**
+ * How a building leaks, and the panel it can be given to vent through.
+ *
+ * Everything from a turbine hall to a lined containment is one model: an
+ * effective opening per square metre of outside wall and roof, six decades of
+ * it, passing whatever the pressure and the draft across it drive. Three parts
+ * add up:
+ *
+ *   as built   what the way it was sealed leaves (SEALING).
+ *   seals      the gaskets of hatches, airlocks and penetrations, which give
+ *              out when they have been hot for long enough. Life is Arrhenius
+ *              and used up as time over life, like a TRISO coating's; the
+ *              joints differ among themselves, so a share of them have gone.
+ *   tears      wall and liner opening up as the load nears what they hold.
+ *              They do not close again when it comes off.
+ *
+ * More pressure also just pushes more through the same opening, which is all
+ * there is to it up to about twice the design pressure.
+ *
+ * The opening is spread over the height of the room, so a hot room draws air
+ * in low and lets it out high (operators/exchange-flow.ts), as a tall crack
+ * would. Not in the model: aerosol caught in the cracks, which would hold back
+ * some of the iodine and caesium; wind; anything below ground, which is taken
+ * to be sealed by the soil; and the slabs between rooms.
+ */
+import type { FlowConnection, FlowNode, SimulationState, BurstState } from './types';
+import type { ConstraintOperator } from './rk45-solver';
+import { cloneSimulationState } from './solver';
+import { effectiveThreshold, externalPressureFor } from './operators/burst-operator';
+import { erfc } from './triso';
+
+export type Sealing = 'ordinary' | 'sealed' | 'confinement' | 'containment';
+
+/**
+ * Openings as sharp-edged holes, m2 per m2 of outside wall and roof.
+ *
+ * ordinary     13 m3/h per m2 at 75 Pa, the mean of 387 US commercial buildings.
+ * sealed       a tenth of that. A round number, for gasketed doors and caulked
+ *              joints; no source.
+ * confinement  a fan drawing its volume once a day holds it 62 Pa (0.25 inch of
+ *              water) under the outside: the usual secondary containment.
+ * containment  0.1% of its mass a day at its design pressure, for a large dry one.
+ *
+ * `cost` is $ per m2 of envelope, before the quality-assurance factor. The
+ * liner is priced as the fuel pool's is ($22/kg of 6 mm plate); the other two
+ * are guesses.
+ */
+export const SEALING: Record<Sealing, { label: string; opening: number; cost: number; liner: number }> = {
+  ordinary: { label: 'Ordinary', opening: 5e-4, cost: 0, liner: 0 },
+  sealed: { label: 'Sealed joints and doors', opening: 5e-5, cost: 100, liner: 0 },
+  confinement: { label: 'Confinement', opening: 1.5e-5, cost: 400, liner: 0 },
+  containment: { label: 'Containment (lined)', opening: 5e-10, cost: 400, liner: 0.006 * 7850 * 22 },
+};
+
+/** A building saved before there was a choice was airtight, and stays as near that as there is. */
+export function sealingOf(b: { sealing?: string; label?: string }): Sealing {
+  const s = b.sealing ?? 'containment';
+  if (!(s in SEALING)) throw new Error(`[Leakage] building '${b.label ?? '?'}': no such sealing as '${s}' (${Object.keys(SEALING).join(', ')})`);
+  return s as Sealing;
+}
+
+/** Seals gone altogether: some 40 m of hatch and airlock gasket half a
+ *  millimetre open, on a large containment's 7000 m2. An estimate. */
+const SEAL_OPENING = 3e-6;
+/** EPDM gaskets, warmed slowly in steam, began to leak at 615 K on average, all
+ *  of them within 12 K (Sandia tests). An hour there, and an activation energy
+ *  of 1.1 eV, assumed: it gives a year at 150 C, and longer than a plant's life
+ *  at 90 C. Silicone goes sooner. */
+const SEAL_HOT_K = 615, SEAL_HOT_LIFE_S = 3600, SEAL_Q_OVER_R = 12765, SEAL_SPREAD = 0.4;
+
+/** Sandia's 1:4 prestressed containment: 1.5% of its mass a day at 2.5 times
+ *  design pressure, nearly 1000% at 3.3, rupture at 3.6 (NUREG/CR-6810). As an
+ *  opening against the share of the bursting load, on that model's 545 m2. */
+const TEAR_OPENING = 1.5e-5, TEAR_EXPONENT = 22;
+
+/** Share of a seal's life used up per second at `T` kelvin. */
+export function sealDamageRate(T: number): number {
+  return Math.exp(SEAL_Q_OVER_R * (1 / SEAL_HOT_K - 1 / T)) / SEAL_HOT_LIFE_S;
+}
+export function sealsLost(damage: number): number {
+  return damage > 0 ? 0.5 * erfc(-Math.log(damage) / (SEAL_SPREAD * Math.SQRT2)) : 0;
+}
+
+export interface LeakState {
+  buildingId: string;
+  envelope: number;      // m2 of outside wall and roof, above ground
+  asBuilt: number;       // m2 per m2 of it
+  sealDamage: number;    // life used up; 1 = half of them gone
+  /** The most the wall has been loaded, over what it could then hold. */
+  worstLoad: number;
+}
+
+export function leakArea(l: LeakState): { asBuilt: number; seals: number; tears: number; total: number } {
+  const asBuilt = l.envelope * l.asBuilt;
+  const seals = l.envelope * SEAL_OPENING * sealsLost(l.sealDamage);
+  const tears = l.envelope * TEAR_OPENING * l.worstLoad ** TEAR_EXPONENT;
+  return { asBuilt, seals, tears, total: asBuilt + seals + tears };
+}
+
+/** Discharge of a sharp-edged hole, and the form loss that says the same. */
+const DISCHARGE = 0.62, FORM_LOSS = 1 / DISCHARGE ** 2;
+
+interface Shell { shape?: string; diameter?: number; width?: number; length?: number }
+/** Plan perimeter, and the area of the roof: a hemisphere on a cylinder (wall-sizing.ts). */
+export function shellAreas(b: Shell): { perimeter: number; roof: number } {
+  if (b.shape === 'rectangle') {
+    const w = b.width ?? 40, l = b.length ?? 40;
+    return { perimeter: 2 * (w + l), roof: w * l };
+  }
+  const d = b.diameter ?? 40;
+  return { perimeter: Math.PI * d, roof: Math.PI * d * d / 2 };
+}
+
+/** The two figures a building's tightness is quoted by, for the dialog. */
+export function leakFigures(b: Shell & { height: number; sealing?: string }, ratingBar: number):
+{ perDayAtRating: number; fanFlow: number } {
+  const { perimeter, roof } = shellAreas(b);
+  const plan = b.shape === 'rectangle' ? roof : roof / 2;
+  const area = (perimeter * b.height + roof) * SEALING[sealingOf(b)].opening;
+  const R = 287, T = 293, ambient = 101325, p = ambient + ratingBar * 1e5, g = 1.4;
+  const ratio = Math.max(ambient / p, (2 / (g + 1)) ** (g / (g - 1)));
+  const flux = p * Math.sqrt(2 * g / ((g - 1) * R * T) * (ratio ** (2 / g) - ratio ** ((g + 1) / g)));
+  return {
+    perDayAtRating: DISCHARGE * area * flux * 86400 / (plan * b.height * p / (R * T)),
+    fanFlow: DISCHARGE * area * Math.sqrt(2 * 62 / 1.2),
+  };
+}
+
+/** One opening to the outside from a room, over the part of its wall above ground. */
+function opening(id: string, node: FlowNode, outside: FlowNode, area: number, from: number, to: number): FlowConnection {
+  const middle = (from + to) / 2, height = to - from;
+  return {
+    id, fromNodeId: node.id, toNodeId: outside.id,
+    flowArea: area,
+    // The area is already what passes the flow, so friction has nothing to
+    // add: a wide, short passage
+    hydraulicDiameter: height, length: 0.1, elevation: 0,
+    fromElevation: middle - node.elevation, toElevation: middle - outside.elevation,
+    fromOpeningHeight: height, toOpeningHeight: height,
+    resistanceCoeff: FORM_LOSS, breakDischargeCoeff: DISCHARGE,
+    massFlowRate: 0,
+  };
+}
+
+export const leakId = (nodeId: string): string => `leak-${nodeId}`;
+export const ventId = (nodeId: string): string => `${nodeId}-vent`;
+
+/**
+ * Opens a building's rooms to what is around it: each one's leaks, and its
+ * blowout panel if it has them. `scatter` draws a panel's strength.
+ */
+export function openBuilding(
+  building: Shell & { id: string; label?: string; sealing?: string; ventArea?: number; ventPressure?: number },
+  rooms: readonly FlowNode[], outsideId: string, state: SimulationState, scatter: () => number,
+): void {
+  const outside = state.flowNodes.get(outsideId);
+  if (!outside) throw new Error(`[Leakage] '${building.id}' stands in '${outsideId}', which has no fluid`);
+  const { perimeter, roof } = shellAreas(building);
+  rooms.forEach((node, k) => {
+    const top = node.elevation + node.height!;
+    const bottom = Math.max(node.elevation, node.groundHeight ?? node.elevation);
+    if (!(top > bottom)) return;             // a cellar
+    const envelope = perimeter * (top - bottom) + (k === rooms.length - 1 ? roof : 0);
+    const leak: LeakState = {
+      buildingId: building.id, envelope, asBuilt: SEALING[sealingOf(building)].opening, sealDamage: 0, worstLoad: 0,
+    };
+    state.flowConnections.push({ ...opening(leakId(node.id), node, outside, leakArea(leak).total, bottom, top), leak });
+
+    const area = building.ventArea ?? 0;
+    if (!(area > 0)) return;
+    const rated = (building.ventPressure ?? 0) * 1e5;
+    if (!(rated > 0)) throw new Error(`[Leakage] '${building.id}' has blowout panels and no pressure for them to let go at`);
+    const id = ventId(node.id), side = Math.min(Math.sqrt(area), top - bottom), strength = scatter();
+    // High in the wall
+    state.flowConnections.push({
+      ...opening(`flow-${id}`, node, outside, area, top - side, top), ventOf: building.id,
+    });
+    state.components.valves.set(id, {
+      id, position: 0, failPosition: 0, connectedFlowPath: `flow-${id}`, blowoutOpen: false,
+      blowout: { differential: rated * strength, ratedDifferential: rated, scatter: strength, fromNodeId: node.id, toNodeId: outside.id },
+    });
+  });
+}
+
+/** The load on the wall over what it holds as hot as it is, pushed out or in. */
+function wallLoad(node: FlowNode, wall: BurstState, state: SimulationState): number {
+  const gauge = node.fluid.pressure - externalPressureFor(node, state, wall);
+  return Math.abs(gauge) / effectiveThreshold(wall, gauge < 0);
+}
+
+/**
+ * Ages the seals and opens the tears, on accepted steps. The seals are taken to
+ * be as hot as the gas inside: they sit in steel hatches and sleeves, which
+ * follow it in minutes, and not in the metre of concrete.
+ */
+export class BuildingLeakOperator implements ConstraintOperator {
+  name = 'BuildingLeak';
+  postAcceptOnly = true;
+
+  applyConstraints(state: SimulationState, dt?: number): SimulationState {
+    if (dt === undefined || !(dt > 0) || !state.flowConnections.some(c => c.leak)) return state;
+    const next = cloneSimulationState(state);
+    for (const conn of next.flowConnections) {
+      if (!conn.leak) continue;
+      const node = next.flowNodes.get(conn.fromNodeId)!;
+      const wall = next.burstStates?.get(node.id);
+      // Once it has burst, the break is how far it opened
+      const load = wall && !wall.isBurst ? wallLoad(node, wall, next) : 0;
+      conn.leak = {
+        ...conn.leak,
+        sealDamage: conn.leak.sealDamage + dt * sealDamageRate(node.fluid.temperature),
+        worstLoad: Math.max(conn.leak.worstLoad, load),
+      };
+      conn.flowArea = leakArea(conn.leak).total;
+    }
+    return next;
+  }
+}

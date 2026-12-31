@@ -579,7 +579,7 @@ export function collectDischarges(
   if (!simState) return [];
   const out: Discharge[] = [];
   for (const conn of simState.flowConnections) {
-    if (conn.isBreakConnection) continue;
+    if (conn.isBreakConnection || conn.leak || conn.ventOf) continue;
     const m = conn.massFlowRate;
     if (!(m > 0) && !(m < 0)) continue;
 

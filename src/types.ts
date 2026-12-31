@@ -1043,6 +1043,12 @@ export interface BuildingComponent extends ComponentBase {
   roomFluids?: Fluid[];
   // Pressure containment
   pressureRating: number;       // bar - design pressure (typically low, ~3-5 bar for containment)
+  /** How well it is sealed (building-leakage.ts). Absent = containment. */
+  sealing?: import('./simulation/building-leakage').Sealing;
+  /** Blowout panel to the outside in each room, m2, and the difference in
+   *  pressure that opens it for good, bar. Absent or 0 = none. */
+  ventArea?: number;
+  ventPressure?: number;
   // Initial conditions - defaults to air at atmospheric pressure
   fillLevel: number;            // 0-1 - fraction filled with liquid (default 0)
   // NCG initial conditions (partial pressures in bar)

@@ -2,6 +2,7 @@
  * Debug utilities for monitoring simulation state
  */
 
+import { leakArea } from './simulation/building-leakage';
 import {
   SimulationState,
   SolverMetrics,
@@ -2140,6 +2141,16 @@ export function updateComponentDetail(
       html += '<div class="detail-section">';
       html += '<div class="detail-section-title">Flow Connections</div>';
 
+      // A building's leaks and blowout panels come with the building
+      const mm2 = (a: number) => `${Number((a * 1e6).toPrecision(3)).toLocaleString()} mm²`;
+      const openingBadge = (conn: typeof simState.flowConnections[0]) => {
+        const a = conn.leak && leakArea(conn.leak);
+        const [name, why] = a
+          ? ['LEAKS', `All the gaps in this building's walls and roof together: ${mm2(a.asBuilt)} as built, ${mm2(a.seals)} from seals ruined by heat, ${mm2(a.tears)} torn open by pressure. Edit the building's sealing to change it.`]
+          : ['BLOWOUT PANEL', 'Shut until the pressure across it reaches its setting, then open for good. Set on the building.'];
+        return `<span style="float: right; color: #fff; background: #567; font-size: 9px; font-weight: bold; padding: 1px 5px; border-radius: 2px;" title="${why}">${name}</span>`;
+      };
+
       // A break is a flow path the simulation opened, not one the design
       // has, so it gets a marker instead of the Edit / Del buttons
       const breakBadge = `<span style="float: right; color: #fff; background: #a33; font-size: 9px; font-weight: bold; padding: 1px 5px; border-radius: 2px;" title="A break in this component's pressure boundary - a rupture, or a scripted tear - open to whatever surrounds it (the open air if nothing does). It belongs to the running simulation, not the design, so it cannot be edited or deleted here; the Scripted Break section below moves or enlarges it.">BREAK</span>`;
@@ -2181,10 +2192,10 @@ export function updateComponentDetail(
 
           html += `<div style="font-size: 10px; margin: 4px 0; padding: 3px; background: ${conn.isBreakConnection ? 'rgba(255,90,90,0.12)' : 'rgba(150,150,255,0.1)'}; border-radius: 3px;">`;
           html += `<span style="color: #888;">Internal:</span> <span style="color: #9af;">${fromName} ${arrowDir} ${toName}</span>`;
-          html += conn.isBreakConnection ? `${breakBadge}<br>` : connButtons(conn);
-          html += `<span style="color: #888; margin-left: 12px;">${Math.abs(actualFlow).toFixed(1)} kg/s ${flowPhase}`;
+          html += conn.isBreakConnection ? `${breakBadge}<br>` : conn.leak || conn.ventOf ? `${openingBadge(conn)}<br>` : connButtons(conn);
+          html += `<span style="color: #888; margin-left: 12px;">${conn.leak ? Number(Math.abs(actualFlow).toPrecision(2)) : Math.abs(actualFlow).toFixed(1)} kg/s ${flowPhase}`;
           if (elevStr) html += `<br><span style="color: #6a8;" title="rel: height above the bottom of this end's flow node. abs: height above the map datum (sea level on a map with terrain) - the same number the nozzle's tooltip gives.">${elevStr}</span>`;
-          html += `<br>Area: ${parseFloat(conn.flowArea.toFixed(4))} m²</span></div>`;
+          html += `<br>Area: ${conn.leak ? mm2(conn.flowArea) : `${parseFloat(conn.flowArea.toFixed(4))} m²`}</span></div>`;
         } else {
           const otherName = isFrom ? toName : fromName;
           const flowingOut = (isFrom && actualFlow >= 0) || (!isFrom && actualFlow < 0);
@@ -2201,10 +2212,10 @@ export function updateComponentDetail(
 
           html += `<div style="font-size: 10px; margin: 4px 0; padding: 3px; background: ${conn.isBreakConnection ? 'rgba(255,90,90,0.12)' : 'rgba(255,255,255,0.05)'}; border-radius: 3px;">`;
           html += `<span style="color: ${flowColor};">${arrowDir}</span> ${otherName}`;
-          html += conn.isBreakConnection ? `${breakBadge}<br>` : connButtons(conn);
-          html += `<span style="color: #888; margin-left: 12px;">${Math.abs(actualFlow).toFixed(1)} kg/s ${flowPhase}`;
+          html += conn.isBreakConnection ? `${breakBadge}<br>` : conn.leak || conn.ventOf ? `${openingBadge(conn)}<br>` : connButtons(conn);
+          html += `<span style="color: #888; margin-left: 12px;">${conn.leak ? Number(Math.abs(actualFlow).toPrecision(2)) : Math.abs(actualFlow).toFixed(1)} kg/s ${flowPhase}`;
           if (elevStr) html += `<br><span style="color: #6a8;" title="rel: height above the bottom of this end's flow node. abs: height above the map datum (sea level on a map with terrain) - the same number the nozzle's tooltip gives.">${elevStr}</span>`;
-          html += `<br>Area: ${parseFloat(conn.flowArea.toFixed(4))} m²</span></div>`;
+          html += `<br>Area: ${conn.leak ? mm2(conn.flowArea) : `${parseFloat(conn.flowArea.toFixed(4))} m²`}</span></div>`;
         }
       }
       html += '</div>';

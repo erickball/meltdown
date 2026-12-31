@@ -1,0 +1,152 @@
+/**
+ * Buildings leak (src/simulation/building-leakage.ts): how much for how they
+ * were sealed, how that grows with heat and load, and what a blowout panel does.
+ *
+ *   npx tsx scripts/test-building-leakage.ts
+ */
+import { test, assert, report, run } from './lib/sim-harness';
+import {
+  BuildingLeakOperator, leakArea, leakFigures, leakId, sealDamageRate, sealsLost, SEALING, shellAreas, ventId, type Sealing,
+} from '../src/simulation/building-leakage';
+import { estimateBuildingCost } from '../src/construction/cost-estimation';
+import { buildingRatingForWall, buildingSpecOf } from '../src/simulation/wall-sizing';
+import { serializeSimulationState, deserializeSimulationState } from '../src/simulation/serialization';
+import {
+  addStandardOperators, applyLivePlantEdit, createSimulationFromPlant, RK45Solver, setSimulationRandomSeed,
+} from '../src/simulation';
+import type { PlantComponent, PlantState } from '../src/types';
+
+const DAY = 86400;
+const shape = { shape: 'cylinder' as const, diameter: 36, height: 45, steelFraction: 0.05, steelForm: 'rebar' as const, nqa1: true };
+const wallThickness = 1.2;
+const rating = buildingRatingForWall(buildingSpecOf(shape), wallThickness);
+
+function hall(sealing: Sealing, bar: number, temperature = 300, extra: Record<string, unknown> = {}) {
+  const b = {
+    id: 'hall', type: 'building', label: 'Hall', position: { x: 0, y: 0 }, rotation: 0, elevation: 0,
+    ...shape, wallThickness, pressureRating: rating, fillLevel: 0, ports: [], sealing,
+    fluid: { temperature, pressure: bar * 1e5, phase: 'vapor', quality: 1, flowRate: 0 },
+    initialNcg: { N2: 0.78 * bar, O2: 0.21 * bar }, ...extra,
+  } as unknown as PlantComponent;
+  const plant = { components: new Map([['hall', b]]), connections: [] } as unknown as PlantState;
+  setSimulationRandomSeed(0);
+  const solver = new RK45Solver({});
+  addStandardOperators(solver);
+  return { state: createSimulationFromPlant(plant), solver, plant };
+}
+type Sim = ReturnType<typeof hall>;
+const inside = (s: Sim) => s.state.flowNodes.get('hall')!;
+const leak = (s: Sim) => s.state.flowConnections.find(c => c.id === leakId('hall'))!;
+const between = (x: number, lo: number, hi: number, what: string) => assert(x >= lo && x <= hi, `${what}: ${x}, not ${lo} to ${hi}`);
+
+test('a containment at its rating leaks about 0.1% a day, and runs as its dialog says', () => {
+  const said = 100 * leakFigures({ ...shape, sealing: 'containment' }, rating).perDayAtRating;
+  between(said, 0.05, 0.2, '%/day');
+  const s = hall('containment', 1.01325 + rating, 293);
+  run(s, 20, 0.5);
+  const gas = inside(s).fluid.ncg!;
+  const got = 100 * DAY * leak(s).massFlowRate / (inside(s).fluid.mass + gas.N2 * 0.028 + gas.O2 * 0.032);
+  between(got / said, 0.9, 1.1, `running, over the ${said} said`);
+});
+
+test('an ordinary building holds no pressure', () => {
+  const s = hall('ordinary', 1.05);
+  run(s, 60, 0.5);
+  between(inside(s).fluid.pressure, 1.0e5, 1.015e5, 'Pa');
+});
+
+test('a hot ordinary building breathes by draft; a containment hardly does', () => {
+  const xenonLeft = (sealing: Sealing) => {
+    const s = hall(sealing, 1.01325, 350);
+    inside(s).fluid.ncg = { ...inside(s).fluid.ncg!, Xe: 10 };
+    run(s, 120, 0.5);
+    return s.state.environmentalRelease!.Xe / 10;
+  };
+  const ordinary = xenonLeft('ordinary'), tight = xenonLeft('containment');
+  between(ordinary, 0.005, 0.5, 'share out of the ordinary one');
+  assert(tight < ordinary * 1e-3, `${tight} out of the containment`);
+});
+
+test('gaskets last through a design accident and not through 345 C', () => {
+  assert(sealsLost(DAY * sealDamageRate(423)) < 1e-6, 'gone after a day at 150 C');
+  between(sealsLost(3600 * sealDamageRate(615)), 0.49, 0.51, 'share gone after an hour at 615 K');
+  assert(sealsLost(3 * 3600 * sealDamageRate(627)) > 0.99, 'still there after hours above every test');
+  // The tests' spread: all between 603 and 627 K
+  between(sealsLost(3600 * sealDamageRate(603)), 0.05, 0.25, 'share gone at the coolest failure');
+});
+
+test('the wall tears as the 1:4 containment did', () => {
+  // That model: 1301 m3 inside 545 m2 of wall and dome, 0.39 MPa design, nitrogen
+  const perDay = (timesDesign: number) => {
+    const p = timesDesign * 0.39e6 + 101325, rt = 297 * 293;
+    const area = leakArea({ buildingId: '', envelope: 545, asBuilt: 0, sealDamage: 0, worstLoad: timesDesign / 3.6 }).total;
+    return 100 * DAY * 0.62 * 0.685 * area * p / Math.sqrt(rt) / (1301 * p / rt);
+  };
+  between(perDay(2.5), 0.75, 3, '%/day at 2.5 times design (1.5 measured)');
+  between(perDay(3.3), 700, 1400, '%/day at 3.3 times (nearly 1000 measured)');
+  assert(perDay(1) < 1e-6, `${perDay(1)}% a day from tears at design`);
+});
+
+test('running, tears and ruined seals stay after the load has gone', () => {
+  const s = hall('containment', 2);
+  const wall = s.state.burstStates!.get('hall')!, op = new BuildingLeakOperator();
+  const fluid = inside(s).fluid, was = leak(s).flowArea;
+  fluid.pressure = 101325 + 0.8 * wall.burstPressure;
+  fluid.temperature = 640;
+  const loaded = op.applyConstraints(s.state, 7200);
+  const c = loaded.flowConnections.find(x => x.leak)!, parts = leakArea(c.leak!);
+  assert(parts.tears > 10 * was && parts.seals > 10 * was, `tears ${parts.tears}, seals ${parts.seals}, built ${was}`);
+  assert(leak(s).flowArea === was && leak(s).leak!.sealDamage === 0, 'the state before it was changed too');
+  Object.assign(loaded.flowNodes.get('hall')!.fluid, { pressure: 101325, temperature: 300 });
+  const after = op.applyConstraints(loaded, 1).flowConnections.find(x => x.leak)!;
+  assert(after.flowArea >= c.flowArea, 'it closed up again');
+});
+
+test('damage survives an edit elsewhere, and saving', () => {
+  const s = hall('containment', 1.3, 300, { ventArea: 2, ventPressure: 0.1 });
+  run(s, 10, 0.5);
+  const l = leak(s);
+  l.leak = { ...l.leak!, sealDamage: 2 };
+  const back = deserializeSimulationState(JSON.parse(JSON.stringify(serializeSimulationState(s.state))));
+  assert(back.flowConnections.find(c => c.leak)!.leak!.sealDamage === 2, 'lost in saving');
+  const edited = applyLivePlantEdit(s.state, s.plant, () => {
+    s.plant.components.set('shed', { ...s.plant.components.get('hall')!, id: 'shed', position: { x: 90, y: 0 } });
+  });
+  const now = edited.state;
+  assert(now.flowConnections.find(c => c.id === leakId('hall'))!.leak!.sealDamage === 2, 'lost in the edit');
+  assert(now.components.valves.get(ventId('hall'))!.blowoutOpen === true, 'the panel mended itself');
+  assert(now.components.valves.get(ventId('shed'))!.blowoutOpen === false, 'the new one is open');
+});
+
+test('a blowout panel opens at its setting, empties the building and stays open', () => {
+  const vent = { ventArea: 2, ventPressure: 0.1 };
+  const shut = hall('containment', 1.05, 300, vent), blown = hall('containment', 1.3, 300, vent);
+  run(shut, 10, 0.5);
+  run(blown, 60, 0.5);
+  const v = (s: Sim) => s.state.components.valves.get(ventId('hall'))!;
+  assert(!v(shut).blowoutOpen && inside(shut).fluid.pressure > 1.049e5, 'opened below its setting');
+  assert(v(blown).blowoutOpen === true && v(blown).position === 1, 'did not open');
+  between(inside(blown).fluid.pressure, 1.0e5, 1.02e5, 'Pa');
+});
+
+test('a building with floors leaks from every room, a cellar from none', () => {
+  const s = hall('ordinary', 1.01325, 300, { elevation: -10, floors: [-1, 20], floorThickness: [0.5, 0.5] });
+  const rooms = s.state.flowConnections.filter(c => c.leak);
+  assert(rooms.map(c => c.fromNodeId).join() === 'hall-r2,hall-r3', rooms.map(c => c.fromNodeId).join());
+  const { perimeter, roof } = shellAreas(shape);
+  // 0 to 20 m and 20.5 to 35 m, and the dome
+  between(rooms.reduce((a, c) => a + c.leak!.envelope, 0) / (perimeter * 34.5 + roof), 0.999, 1.001, 'envelope');
+});
+
+test('tighter costs more', () => {
+  const costs = (Object.keys(SEALING) as Sealing[]).map(sealing =>
+    estimateBuildingCost({ spec: buildingSpecOf(shape), pressureRating: rating, nqa1: true, sealing, ventArea: 0 }).total);
+  assert(costs.every((c, i) => i === 0 || c > costs[i - 1]), costs.join());
+  console.log(`    $M: ${costs.map(c => (c / 1e6).toFixed(0)).join(', ')}`);
+  for (const sealing of Object.keys(SEALING)) {
+    const f = leakFigures({ ...shape, sealing }, rating);
+    console.log(`    ${sealing}: ${(100 * f.perDayAtRating).toPrecision(2)} %/day at ${rating.toFixed(1)} bar, fan ${f.fanFlow.toPrecision(2)} m3/s`);
+  }
+});
+
+report('building leakage');

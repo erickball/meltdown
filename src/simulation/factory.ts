@@ -54,6 +54,7 @@ import {
   defaultFuelGap, type FuelGap, type SolidMaterial,
   wallSegmentThicknesses,
 } from './solid-properties';
+import { openBuilding } from './building-leakage';
 import { designStress, designCodeFor, jointEfficiency, componentWall, hxShellWall, hxTubeWall, crossVesselInsulation, buildingWalls, buildingSpecOf, buildingBurstFace, buildingWallDensity, floorSlabStrength } from './wall-sizing';
 import { NBG_18, A3_3, packedPebbleLoss } from './graphite';
 import { pebbleChutesOf } from '../pebble-chute';
@@ -2501,6 +2502,14 @@ export function createSimulationFromPlant(plantStateIn: PlantState): SimulationS
     for (const k of valveFold.kept) {
       console.log(`[Factory]   kept ${k.valveId}: ${k.reason}`);
     }
+  }
+
+  // Buildings' leaks and blowout panels. After the fold, which is about valve
+  // bodies: a panel has none.
+  for (const [id, component] of plantState.components) {
+    if (component.type !== 'building') continue;
+    const rooms = buildingRoomsOf(component).map(r => state.flowNodes.get(`${id}${r.suffix}`)!);
+    openBuilding(component as Parameters<typeof openBuilding>[0], rooms, rooms[0].containerId ?? ENVIRONMENT_NODE_ID, state, drawStrengthFactor);
   }
 
   // Every flow connection must reference nodes that exist. The solvers all

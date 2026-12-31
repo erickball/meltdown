@@ -74,6 +74,7 @@ import { orientConnectionByPumpPorts } from './connection-orientation';
 import { hxIsVertical, hasPinnedPortElevations } from './component-properties';
 import { hxShellSideVolume } from '../simulation/hx-bundles';
 import { DEFAULT_TRISO_DEFECT_FRACTION, DEFAULT_TRISO_KERNEL } from '../simulation/triso';
+import { sealingOf } from '../simulation/building-leakage';
 import { designWallThickness, hxTubeWall, crossVesselWalls, crossVesselInsulation, buildingSpecOf, buildingRatingForWall } from '../simulation/wall-sizing';
 import { buildingRooms, parseElevationList, floorThicknessFor } from '../simulation/building-rooms';
 import { DEFAULT_MATERIAL } from '../simulation/materials';
@@ -1963,6 +1964,9 @@ export class ConstructionManager {
           steelFraction: props.steelFraction ?? 0.04,
           steelForm: (props.steelForm ?? 'rebar') as 'plate' | 'rebar',
           pressureRating: 0,
+          sealing: sealingOf(props),
+          ventArea: props.ventArea ?? 0,
+          ventPressure: props.ventPressure ?? 0.1,
           fillLevel: (props.initialLevel ?? 0) / 100,
           ports: buildingPorts,
           fluid: buildingFluid,
@@ -4266,6 +4270,9 @@ export class ConstructionManager {
       if (properties.width !== undefined) component.width = properties.width;
       if (properties.steelFraction !== undefined) component.steelFraction = properties.steelFraction;
       if (properties.steelForm !== undefined) component.steelForm = properties.steelForm;
+      if (properties.sealing !== undefined) component.sealing = sealingOf(properties);
+      if (properties.ventArea !== undefined) component.ventArea = properties.ventArea;
+      if (properties.ventPressure !== undefined) component.ventPressure = properties.ventPressure;
       // The rating follows the wall, not the other way round: the thickness
       // is what the dialog edits, so it is the stored authority and this
       // keeps pressureRating (which the factory sizes burst from) in step

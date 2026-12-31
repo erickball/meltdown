@@ -1,5 +1,6 @@
 // Component configuration definitions and dialog system
 
+import { SEALING, leakFigures } from '../simulation/building-leakage';
 import { hxTubeLength, hxTubeVolumes, hxShellSideVolume, type HxTubeGeometry } from '../simulation/hx-bundles';
 import { saturationTemperature, saturationPressure } from '../simulation/water-properties';
 import { estimateComponentCost, formatCost } from './cost-estimation';
@@ -183,6 +184,17 @@ function dialogBuildingFigure(p: Record<string, any>, pick: (w: ReturnType<typeo
   try {
     const spec = buildingSpecOf(p);
     return pick(buildingWalls(spec, buildingRatingForWall(spec, p.wallThickness ?? 1.0))).toFixed(digits);
+  } catch {
+    return 'too thick';
+  }
+}
+/** The same for its tightness. */
+function dialogLeakFigure(p: Record<string, any>, pick: (f: ReturnType<typeof leakFigures>) => number): string {
+  if (!(p.steelFraction > 0)) return 'no steel';
+  try {
+    const spec = buildingSpecOf(p);
+    const figures = leakFigures({ ...spec, sealing: p.sealing }, buildingRatingForWall(spec, p.wallThickness ?? 1.0));
+    return Number(pick(figures).toPrecision(2)).toString();
   } catch {
     return 'too thick';
   }
@@ -1245,6 +1257,20 @@ export const componentDefinitions: Record<string, {
         help: 'A cylinder is capped by a hemispherical dome (membrane, half the hoop load); a rectangle by a flat roof slab in bending.',
         calculate: (p) => dialogBuildingFigure(p, w => w.roof, 3)
       },
+      { name: 'sealing', type: 'select', label: 'Sealing', default: 'containment',
+        options: Object.entries(SEALING).map(([value, s]) => ({ value, label: s.label })),
+        help: 'How airtight it is. An ordinary building is full of gaps. A confinement leaks slowly enough for a fan to hold it below the outside pressure. Sealing it costs more the tighter it gets, by the square metre of wall and roof. ' +
+          'A containment is lined with steel plate and leaks about 0.1% of its contents a day at its design pressure - more as the pressure goes well past that and tears the liner, or once the hatch gaskets have been above about 340 °C for an hour (longer if cooler).' },
+      { name: 'leakRate', type: 'calculated', label: 'Leak Rate at Rated Pressure', default: 0, unit: '%/day',
+        help: 'Share of the air inside that would leak out in a day, new and cold, held at the pressure rating.',
+        calculate: (p) => dialogLeakFigure(p, f => 100 * f.perDayAtRating) },
+      { name: 'vacuumFan', type: 'calculated', label: 'Fan to Hold It Under Vacuum', default: 0, unit: 'm³/s',
+        help: 'What an exhaust fan would have to draw to keep the inside 62 Pa (a quarter inch of water) below the outside, so that leaks run inward. For information: there is no such fan to buy yet.',
+        calculate: (p) => dialogLeakFigure(p, f => f.fanFlow) },
+      { name: 'ventArea', type: 'number', label: 'Blowout Panel Area', default: 0, min: 0, max: 50, step: 0.5, unit: 'm²',
+        help: 'A panel to the outside, high in the wall, that pops open at the pressure below and stays open. It saves a building that could not hold a pipe break, and lets out whatever is inside. With floors, every room above ground gets one this size. 0 = none.' },
+      { name: 'ventPressure', type: 'number', label: 'Panel Opens At', default: 0.1, min: 0.005, max: 5, step: 0.01, unit: 'bar',
+        help: 'Difference in pressure across the panel, either way. Real ones scatter by some 7% about it. Set it well below the pressure rating: flat walls can shear through at less than that.' },
       // Compartments. Absolute elevations, because that is what a general
       // arrangement drawing labels and so what someone building to one has in
       // front of them - see building-rooms.ts.

@@ -28,6 +28,9 @@
         "steelFraction": 0.05,
         "steelForm": "rebar",
         "pressureRating": 4,
+        "sealing": "confinement",
+        "ventArea": 1,
+        "ventPressure": 0.1,
         "fillLevel": 0,
         "ports": [
           {
@@ -82,6 +85,9 @@
         "steelFraction": 0.05,
         "steelForm": "rebar",
         "pressureRating": 4,
+        "sealing": "confinement",
+        "ventArea": 1,
+        "ventPressure": 0.1,
         "fillLevel": 0,
         "ports": [
           {
@@ -2631,6 +2637,7 @@
         "id": "bui-ctl",
         "type": "building",
         "label": "Control Building",
+        "sealing": "sealed",
         "position": {
           "x": 80,
           "y": 57

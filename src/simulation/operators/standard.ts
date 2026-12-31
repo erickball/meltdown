@@ -3,6 +3,7 @@
  * The game and the tests both build their solver here, so what the tests show
  * is what the game does.
  */
+import { BuildingLeakOperator } from '../building-leakage';
 import type { RK45Solver } from '../rk45-solver';
 import { ElectricalOperator } from '../electrical';
 import { BurstCheckOperator } from './burst-operator';
@@ -63,6 +64,7 @@ export function addStandardOperators(solver: RK45Solver): void {
   // consistent with the stage's (m, U, V).
   solver.addConstraintOperator(neutronics);
   solver.addConstraintOperator(new BurstCheckOperator()); // Check for component ruptures
+  solver.addConstraintOperator(new BuildingLeakOperator()); // after BurstCheck: how hot the walls are
   solver.addConstraintOperator(new FlowDynamicsConstraintOperator()); // Only computes steady-state for display
   solver.addConstraintOperator(new ChokedFlowDisplayOperator()); // Sets conn.isChoked for debug display
   // Electrical network (postAccept): which loads have power. Ahead of the
