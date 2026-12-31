@@ -6,6 +6,8 @@
  *
  * All three took their latent heat without the work the new steam does making
  * room for itself. That put the boiling crisis 8% low at 1 bar and 12% at 70.
+ * Film boiling also took its steam's density at saturation instead of at the film's
+ * temperature, 11% high at 1 bar.
  *
  *   npx tsx scripts/test-heat-correlations.ts   (also part of `npm test`)
  */
@@ -19,7 +21,7 @@ import type { FlowNode } from '../src/simulation/types';
 
 const g = 9.81, SIGMA = 5.67e-8;
 interface Saturated { T: number; bar: number; rhoF: number; rhoG: number; hF: number; hG: number; sigma: number; muF: number; kF: number }
-interface Film { Tsat: number; bar: number; rho: number; mu: number; k: number; cp: number }
+interface Film { Tsat: number; bar: number; rho: number; mu: number; k: number; cp: number; rhoF: number; hfg: number }
 const ref = JSON.parse(fs.readFileSync('scripts/lib/water-reference.json', 'utf-8')) as { saturation: Saturated[]; film: Film[] };
 
 test('boiling crisis: Zuber, 1 to 200 bar', () => {
@@ -50,11 +52,10 @@ test('film boiling: Bromley', () => {
   const T = 373.15, wall = 528.15;
   assertBetween(filmBoilingCoeff(T, wall, 0.006) - radiation(T, wall), 220, 260, 'a 6 mm rod at 255 C (W/m2-K)');
   for (const f of ref.film) {
-    const s = ref.saturation.reduce((a, b) => Math.abs(b.bar - f.bar) < Math.abs(a.bar - f.bar) ? b : a);
-    const hot = f.Tsat + 300, hfg = s.hG - s.hF + 0.4 * f.cp * 300;
-    const h = 0.62 * (f.k ** 3 * f.rho * (s.rhoF - f.rho) * g * hfg / (f.mu * 0.01 * 300)) ** 0.25;
-    // (11% high at 1 bar: it takes the vapor's density at saturation, not at the film's temperature)
-    assertBetween((filmBoilingCoeff(f.Tsat, hot, 0.01) - radiation(f.Tsat, hot)) / h, 0.96, 1.12, `at ${f.bar} bar, of Bromley's`);
+    const hot = f.Tsat + 300, hfg = f.hfg + 0.4 * f.cp * 300;
+    const h = 0.62 * (f.k ** 3 * f.rho * (f.rhoF - f.rho) * g * hfg / (f.mu * 0.01 * 300)) ** 0.25;
+    // (The game takes what the film holds over saturation, not cp at its middle: 3% apart at 155 bar)
+    assertBetween((filmBoilingCoeff(f.Tsat, hot, 0.01) - radiation(f.Tsat, hot)) / h, 0.99, 1.04, `at ${f.bar} bar, of Bromley's`);
   }
 });
 

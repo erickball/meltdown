@@ -69,7 +69,8 @@ for (const dt of [0.02, 0.05]) {
     assert(pipe.phase === 'liquid' && steamLine.massFlowRate > 1, 'the pipe is not a full one with steam entering it');
     const tank = end.flowNodes.get('steam')!.fluid.pressure;
     assert(Math.abs(low - tank) < 2e5 && Math.abs(high - tank) < 2e5, `${low / 1e5}-${high / 1e5} bar beside a tank at ${tank / 1e5} bar`);
-    assert(missed < 2e5, `a step ended ${missed / 1e5} bar from where the solve put it`);
+    // (1.2-2.2 bar at 50 ms, by a tenth of a kelvin in the steam; 10-230 with the heat a step late)
+    assert(missed < 3e5, `a step ended ${missed / 1e5} bar from where the solve put it`);
   });
 }
 

@@ -2,9 +2,9 @@
  * What each operator takes from one place it puts in another: water, every gas's
  * atoms, and energy, one operator at a time. The plant's own ledger adds them all
  * up, so an error in one that is small beside a turbine's work does not show
- * there; and core melt, concrete attack and burning never start in a preset, so
+ * there; and core melt, concrete attack, burning and pool fires never start in a preset, so
  * they are built up here. (Burning hydrogen was found that way to give 14% more
- * heat than it holds.)
+ * heat than it holds, and a pool fire's smoke to arrive holding none.)
  *
  *   npx tsx scripts/test-operator-books.ts   (also part of `npm test`)
  */
@@ -12,11 +12,12 @@ import { test, assert, assertBetween, report, buildSimFromFile } from './lib/sim
 import { nodeHeatCapacity, solidHeatContent } from '../src/simulation/operators/rate-operators';
 import { HydrogenCombustionRateOperator } from '../src/simulation/operators/combustion';
 import { CoriumRelocationRateOperator } from '../src/simulation/operators/corium';
+import { DiffusionFlameRateOperator } from '../src/simulation/operators/diffusion-flame';
 import { McciRateOperator } from '../src/simulation/operators/mcci';
 import { withInventory } from '../src/simulation/operators/flushed-node';
-import { emptyGasComposition, mixtureEnergy, speciesEnergy, type GasComposition } from '../src/simulation/gas-properties';
+import { emptyGasComposition, GAS_PROPERTIES, mixtureEnergy, speciesEnergy, type GasComposition, type GasSpecies } from '../src/simulation/gas-properties';
 import { saturatedVaporEnergy } from '../src/simulation/water-properties';
-import type { SimulationState } from '../src/simulation/types';
+import type { SimulationState, ThermalNode } from '../src/simulation/types';
 import type { RateOperator, StateRates } from '../src/simulation/rk45-solver';
 
 const WATER = 0.018015; // kg/mol
@@ -119,6 +120,26 @@ test('burning keeps its atoms, and gives the heat of formation', () => {
   const holds = (gas: keyof GasComposition): number => n[gas] * speciesEnergy(gas, 298.15);
   const release = r.dEnergy - r.dMass * saturatedVaporEnergy(298.15) - holds('H2') - holds('CO') - holds('O2') - holds('CO2');
   assertBetween(release / (-n.H2 * 240.6e3 - n.CO * 281.7e3), 0.99, 1.01, 'heat released, of the heats of formation');
+});
+
+test('a pool fire gives what its fuel holds, and no more', () => {
+  const state = buildSimFromFile('scripts/melt-test.json').state, id = 'bui-1', node = state.flowNodes.get(id)!;
+  const n = 40 * node.volume, air: GasComposition = { ...emptyGasComposition(), N2: 0.79 * n, O2: 0.21 * n };
+  state.flowNodes.set(id, withInventory(node, 0, mixtureEnergy(air, 320), air));
+  const pool = { id: 'pool', label: 'pool', temperature: 560, mass: 400, specificHeat: 2000, thermalConductivity: 0.12, characteristicLength: 0.01,
+    surfaceArea: 4, heatGeneration: 0, maxTemperature: 2000, associatedVesselNode: id, fuelPool: { fuel: 'diesel', area: 4, floorArea: 100, floorRoughness: 1e-3 } };
+  state.thermalNodes.set('pool', pool as unknown as ThermalNode);
+  const op = new DiffusionFlameRateOperator(), r = op.computeRates(state), fire = op.diagnostics.get('pool')!, gas = r.flowNodes.get(id)!;
+  assert(fire.power > 1e6, 'it is not burning');
+  // Formation and stored energy together, J/s: what comes off the pool as vapour at 560 K goes
+  // to the gas and to everything the flame shines on
+  const hold = (what: GasSpecies, T: number): number => GAS_PROPERTIES[what].formationEnthalpy + speciesEnergy(what, T) - speciesEnergy(what, 298.15);
+  let out = gas.dEnergy + gas.dMass / WATER * -241830 - gas.dMass * saturatedVaporEnergy(298.15) + fire.feedbackPower;
+  for (const [k, x] of Object.entries(gas.dNcg!)) out += (x as number) * (hold(k as GasSpecies, 298.15) - speciesEnergy(k as GasSpecies, 298.15));
+  for (const [k, x] of r.thermalNodes) if (k !== 'pool') out += x.dTemperature * nodeHeatCapacity(state.thermalNodes.get(k)!);
+  const made = out - fire.vaporRate / GAS_PROPERTIES.FuelVapor.molecularWeight * hold('FuelVapor', 560);
+  // (Its fuel burns as CH2 and leaves products as C12H23, 1.5% apart)
+  assert(Math.abs(made) < 0.025 * fire.power, `${(made / 1e6).toPrecision(3)} MW made of a ${(fire.power / 1e6).toPrecision(3)} MW fire`);
 });
 
 report('operator books');

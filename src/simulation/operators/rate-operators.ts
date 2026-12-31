@@ -60,6 +60,7 @@ import {
 import { withInventory } from './flushed-node';
 import type { Misplaced } from './pressure-solver';
 import { waterViscosity, waterThermalConductivity } from '../steam-transport';
+import { steamFilm } from './steam-film';
 import {
   graphiteSpecificHeat,
   graphiteThermalConductivity,
@@ -1555,32 +1556,24 @@ function minFilmBoilingSuperheat(T_sat: number): number {
 /**
  * Film-boiling heat transfer coefficient (W/m²-K) for a dry (vapor-
  * blanketed) patch: Bromley's correlation for film boiling on a cylinder of
- * diameter D, with vapor conductivity/viscosity evaluated at the film
- * temperature (linear fits to steam data, 400-1100 K), latent heat augmented
- * for vapor superheating, plus Bromley's standard 0.75-weighted radiation
+ * diameter D, with the vapor's properties at the film's temperature and the
+ * water's pressure (steam-film.ts), latent heat augmented for vapor superheating, plus Bromley's standard 0.75-weighted radiation
  * term (emissivity 0.8, oxidized cladding/steel). ~150-300 W/m²-K for water
  * near atmospheric pressure - the collapsed post-CHF coefficient that lets
  * fuel run away thermally.
  */
 export function filmBoilingCoeff(T_sat: number, T_wall: number, D: number): number {
   const dT = T_wall - T_sat;
-  const T_film = 0.5 * (T_wall + T_sat);
-
-  // Superheated-steam transport properties at the film temperature
-  const k_g = Math.max(0.02, 1.06e-4 * T_film - 0.016);  // W/m-K
-  const mu_g = Math.max(1e-5, 3.7e-8 * T_film - 5e-7);   // Pa·s
-  const cp_g = 2100;                                      // J/kg-K
-
   const rho_f = Water.saturatedLiquidDensity(T_sat);
   const rho_g = Water.saturatedVaporDensity(T_sat);
-  const h_fg = Math.max(1e4, Water.heatOfVaporization(T_sat));
-  const dRho = Math.max(1e-6, rho_f - rho_g);
+  const film = steamFilm(T_sat, dT / 2);
   const g = 9.81;
 
-  // Bromley, with the effective latent heat h'_fg = h_fg (1 + 0.4 cp dT/h_fg)
-  const h_fg_eff = h_fg * (1 + (0.4 * cp_g * dT) / h_fg);
+  // Bromley, with the effective latent heat h'_fg = h_fg + 0.4 cp dT; the film
+  // is half of dT over saturation, so cp dT is twice what it holds over that
+  const h_fg_eff = Math.max(1e4, Water.heatOfVaporization(T_sat)) + 0.8 * film.rise;
   const h_conv = 0.62 * Math.pow(
-    (Math.pow(k_g, 3) * rho_g * dRho * g * h_fg_eff) / (mu_g * D * dT),
+    (film.carry * rho_g * Math.max(1e-6, rho_f - film.density * rho_g) * g * h_fg_eff) / (D * dT),
     0.25
   );
 

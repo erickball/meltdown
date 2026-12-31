@@ -10,7 +10,9 @@
  */
 import { SimulationState, ThermalNode } from '../src/simulation/types';
 import { DiffusionFlameRateOperator } from '../src/simulation/operators/diffusion-flame';
-import { emptyGasComposition, GAS_PROPERTIES } from '../src/simulation/gas-properties';
+import { emptyGasComposition, GAS_PROPERTIES, speciesEnergy, T_REF, type GasSpecies } from '../src/simulation/gas-properties';
+import { saturatedVaporEnergy } from '../src/simulation/water-properties';
+import type { FlowNodeRates } from '../src/simulation/rk45-solver';
 import { DIESEL, LUBE_OIL, heatOfCombustionPerFuelMass } from '../src/simulation/fuels';
 
 let failures = 0;
@@ -24,6 +26,16 @@ function check(what: string, got: number, lo: number, hi: number, unit = '') {
 }
 
 const R = 8.31446;
+
+/** Heat of burning the gas was given: its energy, less what the species it gained
+ *  hold at T_REF (and those it lost held), and what `vaporized` kg/s of diesel
+ *  came off the pool with over that. */
+function burningHeat(g: FlowNodeRates, vaporized: number): number {
+  let held = g.dMass * saturatedVaporEnergy(T_REF);
+  for (const [gas, n] of Object.entries(g.dNcg ?? {})) held += (n as number) * speciesEnergy(gas as GasSpecies, T_REF);
+  const warm = speciesEnergy('FuelVapor', DIESEL.gasificationTemperature) - speciesEnergy('FuelVapor', T_REF);
+  return g.dEnergy - held - vaporized / GAS_PROPERTIES.FuelVapor.molecularWeight * warm;
+}
 
 /**
  * One pool in one room. `o2Fraction` is by volume of the room's dry gas, so
@@ -204,7 +216,7 @@ console.log('\n--- Conservation ------------------------------------------------
   check('carbon balance out/in', carbonOut / carbonIn, 0.97, 1.03, 'x');
   // Energy: chemical release splits between the gas and the pool surface
   const released = d!.power;
-  const accounted = (g.dEnergy ?? 0) + d!.feedbackPower;
+  const accounted = burningHeat(g, d!.vaporRate) + d!.feedbackPower;
   check('energy release accounted for', accounted / released, 0.999, 1.001, 'x');
   // The surface gets a net heat sink (gasification costs more than feedback
   // returns) unless already at boiling - here it is at boiling, so the
@@ -248,9 +260,9 @@ console.log('\n--- Radiation lands on the compartment, not in the gas ----------
   // The gas must now get only the CONVECTIVE share, markedly less than before
   const g = rates.flowNodes.get('room')!;
   check('gas receives the non-radiative share only',
-    (g.dEnergy ?? 0) / d!.power, 0.65, 0.72, 'x');
+    burningHeat(g, d!.vaporRate) / d!.power, 0.65, 0.72, 'x');
   // Total books: surface feedback + structures + gas = chemical release
-  const total = d!.feedbackPower + wallPower + ceilPower + (g.dEnergy ?? 0);
+  const total = d!.feedbackPower + wallPower + ceilPower + burningHeat(g, d!.vaporRate);
   check('energy conserved across all three sinks', total / d!.power, 0.999, 1.001, 'x');
   // And the fire must be heating the structures appreciably - this is the
   // path by which a fire will eventually ignite things elsewhere
@@ -310,7 +322,7 @@ console.log('\n--- A surface at flame temperature takes nothing ----------------
     0.999, 1.001, 'x');
   // Books still close: it went to the gas
   const g = rates.flowNodes.get('room')!;
-  check('energy still conserved', ((g.dEnergy ?? 0) + d!.feedbackPower) / d!.power, 0.999, 1.001, 'x');
+  check('energy still conserved', (burningHeat(g, d!.vaporRate) + d!.feedbackPower) / d!.power, 0.999, 1.001, 'x');
 }
 
 console.log('\n--- PVC cannot pool, diesel in a vacuum cannot burn -------------');

@@ -9,7 +9,8 @@ heat capacity at constant volume (J/kg-K), stiffness rho*c^2 (Pa: what a full
 volume's pressure rises by per unit of its mass added at its own enthalpy), and
 dP/dU at constant volume, times volume (Grueneisen, -).
 Film: the steam against a wall 300 K over saturation, at the mean temperature:
-Tsat, bar, density, viscosity, conductivity, heat capacity at constant pressure.
+Tsat, bar, density, viscosity, conductivity, heat capacity at constant pressure;
+and the saturated water's density and heat of vaporization.
 Saturation: T, P, both densities and enthalpies, surface tension, and the
 liquid's viscosity and conductivity (by IAPWS's own formulas).
 """
@@ -33,9 +34,10 @@ def saturated(T):
 
 
 def film(bar):
-    Ts = IAPWS97(P=bar / 10, x=1).T
+    f, g = IAPWS97(P=bar / 10, x=0), IAPWS97(P=bar / 10, x=1)
+    Ts = g.T
     w = IAPWS97(T=Ts + 150, P=bar / 10)
-    return dict(Tsat=Ts, bar=bar, rho=w.rho, mu=w.mu, k=w.k, cp=w.cp * 1e3)
+    return dict(Tsat=Ts, bar=bar, rho=w.rho, mu=w.mu, k=w.k, cp=w.cp * 1e3, rhoF=f.rho, hfg=(g.h - f.h) * 1e3)
 
 
 water = [(T, b) for T in (290, 330, 373, 450, 500, 550, 573, 600) for b in (30, 70, 155, 250)
