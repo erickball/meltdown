@@ -10,7 +10,7 @@
  */
 import { decay, noActivity, type Activities } from './decay';
 import {
-  buoyancyFlux, liftsOff, meander, plumeRise, sigmas, verticalAtGround, wakeSigmas, washout, windAt,
+  buoyancyFlux, liftsOff, meander, plumeRise, sigmas, verticalAt, verticalAtGround, wakeSigmas, washout, windAt, FILLS_LAYER,
   type SigmaSet, type Weather,
 } from './atmosphere';
 import type { Puff } from './source-term';
@@ -45,6 +45,11 @@ export interface RingPassage {
   arrive: number;      // s, simulated time the front reaches the ring's middle
   depart: number;      // s, when the tail leaves it
   sigmaY: number;      // m
+  sigmaZ: number;      // m
+  /** As `air`, but at the height of the plume's own axis. */
+  axis: Activities;
+  /** The plume fills everything under the lid evenly. */
+  mixed: boolean;
   /** Time-integrated activity in the air at the ground, summed across the
    *  plume, Bq*s/m2: over a width it is a concentration times seconds. */
   air: Activities;
@@ -91,13 +96,19 @@ export function transport(puff: Puff, weather: Weather, site: Site): Plume {
     const leaving = upToMid * Math.exp(-integrate(loss, mid, to));
     const travel = mid / speed;
     const noble = decay(puff.noble, travel), aerosol = decay(puff.aerosol, travel);
-    const air = noActivity(), ground = noActivity();
+    const air = noActivity(), ground = noActivity(), axis = noActivity();
+    const size = sizeAt(mid);
+    const onAxis = verticalAt(height, height, size.z, weather.mixingHeight) / speed;
     const g = atGround(mid);
     for (let i = 0; i < air.length; i++) {
       air[i] = g * (noble[i] + upToMid * aerosol[i]);
+      axis[i] = onAxis * (noble[i] + upToMid * aerosol[i]);
       ground[i] = (left - leaving) * aerosol[i];
     }
-    rings.push({ arrive: puff.start + travel, depart: puff.end + travel, sigmaY: sizeAt(mid).y, air, ground });
+    rings.push({
+      arrive: puff.start + travel, depart: puff.end + travel, sigmaY: size.y, sigmaZ: size.z,
+      mixed: size.z > FILLS_LAYER * weather.mixingHeight, axis, air, ground,
+    });
     left = leaving;
     from = to;
   }

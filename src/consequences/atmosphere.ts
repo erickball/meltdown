@@ -88,18 +88,41 @@ export function buoyancyFlux(molK: number, mass: number, airTemperature: number)
   return G * (displaced - mass) / (Math.PI * airDensity);
 }
 
-/** dtheta/dz of stable air, K/m as EPA's ISC model takes it for E and F. */
-const THETA_GRADIENT: Partial<Record<Stability, number>> = { E: 0.02, F: 0.035 };
+/** How hard stable air pushes a plume back down, 1/s2, as MACCS fixes it. */
+const STABILITY_PARAMETER: Partial<Record<Stability, number>> = { E: 5.04e-4, F: 1.27e-3 };
 
-/** Final rise of a bent-over buoyant plume, m (Briggs 1975). */
+/**
+ * Final rise of a bent-over buoyant plume, m: MACCS's "improved" Briggs model
+ * (Theory Manual, SAND2021-11535, eqs 2-8 to 2-11). The wind is the average
+ * from the opening up to where the plume ends, so the two are found together.
+ *
+ * MACCS also stops a rise after an hour, which only matters in very light wind;
+ * here only the lid stops it.
+ */
 export function plumeRise(flux: number, height: number, w: Weather): number {
   if (!(flux > 0)) return 0;
-  const u = windAt(height, w);
-  const neutral = flux < 55 ? 21.425 * flux ** 0.75 / u : 38.71 * flux ** 0.6 / u;
-  const gradient = THETA_GRADIENT[w.stability];
-  if (gradient === undefined) return neutral;
-  const s = G * gradient / w.temperature;
-  return Math.min(neutral, 2.6 * (flux / (u * s)) ** (1 / 3));
+  const s = STABILITY_PARAMETER[w.stability];
+  const inWind = (u: number) => {
+    const levelsOffAt = flux < 55 ? 49 * flux ** 0.625 : 119 * flux ** 0.4;
+    return s !== undefined && levelsOffAt > 1.84 * u / Math.sqrt(s)
+      ? 2.4 * (flux / (u * s)) ** (1 / 3)
+      : flux < 55 ? 21.4 * flux ** 0.75 / u : 38.7 * flux ** 0.6 / u;
+  };
+  // More rise means more wind means less rise: one answer, found by halving
+  let low = 0, high = inWind(windAt(height, w));
+  for (let i = 0; i < 40; i++) {
+    const mid = (low + high) / 2;
+    if (inWind(meanWind(height, height + mid, w)) > mid) low = mid; else high = mid;
+  }
+  return (low + high) / 2;
+}
+
+/** Wind averaged between two heights. */
+function meanWind(from: number, to: number, w: Weather): number {
+  if (!(to > from)) return windAt(from, w);
+  let s = 0;
+  for (let i = 0; i < 16; i++) s += windAt(from + (to - from) * (i + 0.5) / 16, w) / 16;
+  return s;
 }
 
 /** A plume in a building's wake only breaks free if it is buoyant enough for
@@ -109,21 +132,27 @@ export function liftsOff(flux: number, buildingHeight: number, w: Weather): bool
   return flux > 0 && windAt(buildingHeight, w) < (9.09 * flux / buildingHeight) ** (1 / 3);
 }
 
-/** Share of an aerosol plume washed out per second in rain of `rain` mm/h. */
+/** Share of an aerosol plume washed out per second in rain of `rain` mm/h
+ *  (the SOARCA coefficients, NUREG/CR-7009 Table 4-12). */
 export function washout(rain: number): number {
   return rain > 0 ? 1.89e-5 * rain ** 0.664 : 0;
 }
 
+/** Past this many mixing depths a plume fills its layer evenly. */
+export const FILLS_LAYER = 1.5;
+
 /**
  * Vertical spread of the plume between the ground and the lid, both reflecting,
- * read at the ground: 1/m, integrating to 1 over the mixing layer.
+ * read `z` above the ground: 1/m, integrating to 1 over the mixing layer.
  */
-export function verticalAtGround(height: number, sigmaZ: number, lid: number): number {
+export function verticalAt(z: number, height: number, sigmaZ: number, lid: number): number {
   if (!(height <= lid)) throw new Error(`[Consequences] plume at ${height} m is above the ${lid} m lid`);
-  // Reflections die off as the plume fills the layer, where it is uniform
-  if (sigmaZ > 1.5 * lid) return 1 / lid;
+  if (sigmaZ > FILLS_LAYER * lid) return 1 / lid;
   let sum = 0;
   const reach = Math.ceil(4 * sigmaZ / lid) + 1;
-  for (let n = -reach; n <= reach; n++) sum += Math.exp(-0.5 * ((height + 2 * n * lid) / sigmaZ) ** 2);
-  return Math.sqrt(2 / Math.PI) / sigmaZ * sum;
+  for (let n = -reach; n <= reach; n++) {
+    sum += Math.exp(-0.5 * ((z - height - 2 * n * lid) / sigmaZ) ** 2) + Math.exp(-0.5 * ((z + height + 2 * n * lid) / sigmaZ) ** 2);
+  }
+  return sum / (Math.sqrt(2 * Math.PI) * sigmaZ);
 }
+export const verticalAtGround = (height: number, sigmaZ: number, lid: number): number => verticalAt(0, height, sigmaZ, lid);

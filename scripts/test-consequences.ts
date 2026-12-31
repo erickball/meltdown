@@ -9,6 +9,10 @@ import { decay, irradiate, meanWhileDecaying, noActivity, nuclideIndex, NUCLIDES
 import { buoyancyFlux, plumeRise, sigmas, STABILITIES, verticalAtGround, type Weather } from '../src/consequences/atmosphere';
 import { DEFAULT_SITE, sectorShares, transport, type Site } from '../src/consequences/plume';
 import { puffsFrom, type Puff } from '../src/consequences/source-term';
+import { acuteColumn, column, COLUMNS, Field, finiteCloud, PATHWAYS, pathwayColumn, SHIELDING } from '../src/consequences/dose';
+import { riskFrom } from '../src/consequences/health';
+import { alarmTime, assess, assessLog, DEFAULT_RESPONSE, evenPopulation, PWR_CORE } from '../src/consequences/consequences';
+import doses from '../src/consequences/dose-data.json';
 import { NOBLE_MOL_PER_W, VOLATILE_MOL_PER_W, type ReleaseRecord } from '../src/simulation/release-log';
 
 const at = nuclideIndex;
@@ -119,6 +123,90 @@ test('moles become the same share of the core in becquerels, less what has decay
   const [old] = puffsFrom(record(365 * DAY), table);
   assert(old.aerosol[at('I-131')] < 1e-12 * p.aerosol[at('I-131')], 'iodine in year-old fuel');
   near(old.aerosol[at('Cs-137')], 0.1 * 0.1 * 1e9 * 2 ** (-365 * DAY / NUCLIDES[at('Cs-137')].halfLife), 'Cs-137 in it', 1e-4);
+});
+
+/** Dose in ring `k`, straight downwind, outdoors, over [from, to]. */
+function downwind(p: Puff, w: Weather, site: Site, k: number, from: number, to: number): Float64Array {
+  const f = new Field([transport(p, w, site)], site);
+  const all = new Float64Array(f.directions * COLUMNS);
+  f.addDose(all, k, from, to, SHIELDING.outside);
+  const d = w.windToward / 360 * f.directions * COLUMNS;
+  return all.slice(d, d + COLUMNS);
+}
+const table = doses.dose as unknown as Record<string, { cloud: number[]; ground: number[]; inhaled: number[] }>;
+const K = 12;   // the ring from 8 to 10 miles
+
+test('breathing a passing plume gives chi/Q times breath times coefficient', () => {
+  const p = puff({ aerosol: only('Cs-137', 1e15) }), r = (point.rings[K - 1] + point.rings[K]) / 2, s = sigmas(r, 'D');
+  // Read off the day after, so all of it has gone by, and with nothing settling
+  const got = downwind(p, D, point, K, 0, DAY);
+  near(got[pathwayColumn('inhaled')], 1e15 / (Math.PI * s.y * s.z * 5) * 2.66e-4 * table['Cs-137'].inhaled[0], 'Sv', 0.02);
+  near(got[column('effective')], PATHWAYS.reduce((x, w) => x + got[pathwayColumn(w)], 0), 'pathways add up', 1e-9);
+});
+
+test('fallout shines as its own decay and barium-137m say', () => {
+  const site = { ...point, depositionVelocity: 0.003 };
+  const w = { ...D, stability: 'F' as const, windSpeed: 2 };
+  const t = transport(puff({ aerosol: only('Cs-137', 1e15) }), w, site), ring = t.rings[K];
+  const r = (site.rings[K - 1] + site.rings[K]) / 2, n = site.sectors * 3;
+  const perM2 = ring.ground[at('Cs-137')] * sectorShares(t, ring.sigmaY, r, n)[n / 4] / (Math.PI * (site.rings[K] ** 2 - site.rings[K - 1] ** 2) / n);
+  const got = downwind(puff({ aerosol: only('Cs-137', 1e15) }), w, site, K, ring.depart, ring.depart + 7 * DAY);
+  // Cesium barely decays in a week, and its barium keeps up with it
+  near(got[pathwayColumn('ground')], perM2 * 7 * DAY * (table['Cs-137'].ground[0] + 0.944 * table['Ba-137m'].ground[0]), 'Sv', 0.005);
+  // 1e-4 per m, thinning with a half-life of 182000 s
+  const k = Math.LN2 / 182000;
+  near(got[pathwayColumn('resuspended')], perM2 * 1e-4 * (1 - Math.exp(-k * 7 * DAY)) / k * 2.66e-4 * table['Cs-137'].inhaled[0], 'resuspended Sv', 0.01);
+});
+
+test('a stay cut into pieces gives the dose of the whole', () => {
+  const site = { ...DEFAULT_SITE }, p = puff({ end: 7200, noble: only('Kr-88', 1e17), aerosol: only('I-133', 1e16), height: 30 });
+  const whole = downwind(p, D, site, 3, 0, 3 * DAY);
+  const parts = [[0, 1000], [1000, 5000], [5000, 9000], [9000, DAY], [DAY, 3 * DAY]].map(([a, b]) => downwind(p, D, site, 3, a, b));
+  whole.forEach((x, k) => near(parts.reduce((s, d) => s + d[k], 0), x, `column ${k}`, k === pathwayColumn('resuspended') || k < 13 ? 1e-3 : 1e-9));
+});
+
+test('a plume overhead shines on people it has not touched down on; a huge one is an endless cloud', () => {
+  const w: Weather = { ...D, stability: 'F' };
+  const d = downwind(puff({ noble: only('Kr-88', 1e17), height: 100 }), w, point, 2, 0, DAY);
+  assert(d[pathwayColumn('cloud')] > 0 && d[pathwayColumn('inhaled')] < 1e-3 * d[pathwayColumn('cloud')], 'cloudshine from above');
+  near(finiteCloud(30, 0), 0.22, 'table entry'); near(finiteCloud(15, 0), 0.112, 'between two');
+  near(finiteCloud(200, 300), (0.511 + 0.15) / 2, 'across'); assert(finiteCloud(50, 250) === 0, 'far off');
+  assertBetween(finiteCloud(5000, 0), 0.95, 1, 'endless');
+});
+
+test('half die at the median lethal dose, none under the threshold', () => {
+  const dose = new Float64Array(COLUMNS);
+  dose[acuteColumn('marrow')] = 5.6;
+  near(riskFrom(dose).earlyDeath, 0.5, 'at the median');
+  dose[acuteColumn('marrow')] = 2.31;
+  assert(riskFrom(dose).earlyDeath === 0, 'below the threshold');
+});
+
+test('cancer: about 5% per Sv for a small dose all over, twice that for a large one', () => {
+  const small = new Float64Array(COLUMNS).fill(0.1, 0, 10), big = new Float64Array(COLUMNS).fill(1, 0, 10);
+  assertBetween(riskFrom(small).cancerDeath / 0.1, 0.05, 0.065, 'per Sv at 0.1 Sv');
+  assertBetween(riskFrom(big).cancerDeath, 0.10, 0.12, 'per Sv at 1 Sv');
+});
+
+test('getting out before the plume helps, everyone is counted once, and no release is no harm', () => {
+  const people = evenPopulation(DEFAULT_SITE, 100), all = people.flat().reduce((a, b) => a + b, 0);
+  // Thirty hours' warning is time enough for the slow part of the drive
+  const big = [puff({ start: 30 * HOUR, end: 32 * HOUR, height: 30, noble: only('Xe-133', 5e18), aerosol: only('I-131', 3e17) })];
+  const late = assess(big, () => D, DEFAULT_SITE, people, DEFAULT_RESPONSE, 30 * HOUR);
+  const early = assess(big, () => D, DEFAULT_SITE, people, DEFAULT_RESPONSE, 0);
+  near(late.total.population, all, 'people', 1e-9);
+  const zone = 10 * 1609.344;
+  assert(early.within(zone).personSv < 0.05 * late.within(zone).personSv, `${early.within(zone).personSv} against ${late.within(zone).personSv} person-Sv`);
+  const c = late.total.cancerDeaths;
+  assert(c.all >= c.aboveBackground && c.aboveBackground >= c.above50mSv && c.above50mSv > 0, 'the cutoffs only take away');
+  assert(assess([], () => D, DEFAULT_SITE, people, DEFAULT_RESPONSE, 0).total.personSv === 0, 'nothing released');
+  assert(alarmTime(record(null, 2 * DAY)) === 2 * DAY, 'the alarm goes with the first gas out of the fuel');
+  assert(assessLog(record(null), D, DEFAULT_SITE, people).total.personSv > 0, 'from a log');
+});
+
+test('the core inventory is that of a 3412 MWt plant', () => {
+  near(PWR_CORE['I-131'] * 3412e6, 3.21e18, 'I-131', 0.02);
+  near(PWR_CORE['Cs-137'] * 3412e6, 2.42e17, 'Cs-137', 0.02);
 });
 
 report('consequences');
