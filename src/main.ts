@@ -6369,6 +6369,11 @@ function syncSimulationToVisuals(simState: SimulationState, plantState: PlantSta
       if (fuelNode) {
         component.fuelTemperature = fuelNode.temperature;
       }
+      // (and how much of a pebble bed is still in it)
+      const matrixNode = simState.thermalNodes.get(`${component.id}-clad`);
+      if (matrixNode?.pebbleBed) {
+        (component as { bedFillFraction?: number }).bedFillFraction = pieceFraction(matrixNode);
+      }
     }
 
     // Handle reactor vessels specially - sync both core and downcomer regions
