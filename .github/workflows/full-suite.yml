@@ -1,0 +1,40 @@
+# The full test suite, run on master AFTER a change lands (sessions run only
+# the fast set before landing - see GIT WORKFLOW in claude.md).
+#
+# One run at a time. While one is going GitHub keeps only the newest push
+# waiting, so any number of changes landing together cost two runs, not one each.
+#
+# scripts/ci-master.ts does the work: a pass moves the `last-green` tag, which
+# is what `npm run deploy` ships; a failure is traced to a commit and reported
+# in an issue.
+name: Full suite
+
+on:
+  push:
+    branches: [master]
+  workflow_dispatch:
+
+concurrency:
+  group: full-suite
+  cancel-in-progress: false
+
+permissions:
+  contents: write # move the last-green tag
+  issues: write
+
+jobs:
+  suite:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0 # bisecting needs the history
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: node scripts/ci-master.ts
+        env:
+          GH_TOKEN: ${{ github.token }}
