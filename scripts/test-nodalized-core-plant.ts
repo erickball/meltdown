@@ -11,6 +11,7 @@ import { applyScriptedBurst } from '../src/simulation/operators/burst-operator';
 import { beverlooMassFlow, bedCells } from '../src/simulation/operators/pebble-spill';
 import { coreFuelState } from '../src/simulation/core-grid';
 import { HeatGenerationRateOperator, FissionProductReleaseOperator, nodeHeatCapacity } from '../src/simulation/operators/rate-operators';
+import { DECAY_HEAT_TOTAL_FRACTION } from '../src/simulation/operators/neutronics';
 import { sicDamageRate } from '../src/simulation/triso';
 import type { SimulationState } from '../src/simulation/types';
 
@@ -112,7 +113,7 @@ test('A nodalized bed spills as one bed, and its heap is counted once', () => {
   const gamma = [...s.thermalNodes.values()].reduce((a, n) => a + (n.gammaShare ?? 0), 0);
   const n = s.neutronics;
   const decay = n.decayHeatPools!.reduce((a, q) => a + q, 0);
-  assertBetween(toSolids / ((1 - gamma) * (n.power * 0.92 + decay)), 0.985, 1.015, 'fuel heat deposited over produced');
+  assertBetween(toSolids / ((1 - gamma) * (n.power * (1 - DECAY_HEAT_TOTAL_FRACTION) + decay)), 0.985, 1.015, 'fuel heat deposited over produced');
   // ...and each shell's particles age at one particle's rate, not fifteen's
   const fp = new FissionProductReleaseOperator().computeRates(s);
   const filled = heapFuel().filter(x => x.mass > 2);

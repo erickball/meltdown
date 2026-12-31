@@ -4323,11 +4323,11 @@ function createNeutronicsFromCore(component: PlantComponent, state?: SimulationS
     controlRodWorth,
     excessReactivity,
     // Decay heat starts at the steady-state value for the power the core is
-    // running at initially: ~8% of that power (the sum of the group
+    // running at initially: ~6.6% of that power (the sum of the group
     // fractions), split across the fission-product groups. `decayHeatPower` overrides the basis for "started low but
     // recently ran high." A core that starts shut down (power ~ 0) begins near
     // zero and the group model (dQ_g/dt = lambda_g*(f_g*P - Q_g)) ramps it up
-    // toward ~8% of power as the reactor comes up.
+    // toward ~6.6% of power as the reactor comes up.
     decayHeatPools: DECAY_HEAT_GROUPS.map(
       g => g.fraction * (vessel.decayHeatPower ?? power)
     ),

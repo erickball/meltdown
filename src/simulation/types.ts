@@ -1411,8 +1411,8 @@ export interface NeutronicsState {
   // power into the fuel alongside prompt fission heat:
   //   dQ_g/dt = lambda_g * (f_g * P_fission - Q_g)
   // Thermal power deposited = (1 - sum f_g) * P_fission + sum Q_g, which
-  // equals P_fission at equilibrium and ~5%/3%/1.5% of prior power at
-  // 10 s / 100 s / 1000 s after shutdown (coarse ANS-5.1 fit).
+  // equals P_fission at equilibrium and 4.6%/3.1%/1.9% of prior power at
+  // 10 s / 100 s / 1000 s after shutdown (ANS-5.1, see DECAY_HEAT_GROUPS).
   decayHeatPools?: number[];
   /** Only inside a solver step: the pools it started from (W) and its length
    *  (s). See DECAY POOLS OVER A STEP in operators/neutronics.ts. */
