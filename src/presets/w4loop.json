@@ -109,22 +109,6 @@
             "direction": "both"
           },
           {
-            "id": "rv-1-surge",
-            "position": {
-              "x": 2,
-              "y": -3
-            },
-            "direction": "both"
-          },
-          {
-            "id": "rv-1-spray-out",
-            "position": {
-              "x": 1.5,
-              "y": -4
-            },
-            "direction": "out"
-          },
-          {
             "id": "rv-1-break",
             "position": {
               "x": -1.5,
@@ -1273,7 +1257,7 @@
         },
         "rotation": 0,
         "elevation": 22,
-        "diameter": 0.08,
+        "diameter": 0.15,
         "opening": 0,
         "volume": 0.1,
         "pressureRating": 172,
@@ -5320,24 +5304,24 @@
       "resistanceCoeff": 1.5
     },
     {
-      "fromComponentId": "rv-1",
-      "fromPortId": "rv-1-surge",
+      "fromComponentId": "pipe-cb-1-hx-1",
+      "fromPortId": "pipe-cb-1-hx-1-left",
       "toComponentId": "pzr-1",
       "toPortId": "pzr-1-bottom",
-      "fromElevation": 9,
+      "fromElevation": 0.37,
       "toElevation": 0,
       "flowArea": 0.05,
-      "length": 5
+      "length": 12
     },
     {
-      "fromComponentId": "rv-1",
-      "fromPortId": "rv-1-spray-out",
+      "fromComponentId": "pipe-pump-1-rv-1",
+      "fromPortId": "pipe-pump-1-rv-1-right",
       "toComponentId": "val-spray-1",
       "toPortId": "val-spray-1-in",
-      "fromElevation": 11,
+      "fromElevation": 0.36,
       "toElevation": 0,
-      "flowArea": 0.001,
-      "length": 15
+      "flowArea": 0.0177,
+      "length": 24
     },
     {
       "fromComponentId": "val-spray-1",
@@ -5346,7 +5330,7 @@
       "toPortId": "pzr-1-spray",
       "fromElevation": 0,
       "toElevation": 11.5,
-      "flowArea": 0.001,
+      "flowArea": 0.0177,
       "length": 8
     },
     {

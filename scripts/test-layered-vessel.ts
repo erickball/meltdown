@@ -34,13 +34,13 @@ function loseLoad(sim: Sim): void {
   }
 }
 const surgeLine = (s: SimulationState) => s.flowConnections.find(c =>
-  [c.fromNodeId, c.toNodeId].includes(PZR) && [c.fromNodeId, c.toNodeId].includes('rv-1'))!;
+  [c.fromNodeId, c.toNodeId].includes(PZR) && [c.fromNodeId, c.toNodeId].includes('pipe-cb-1-hx-1'))!;
 
 test('an insurge squeezes the steam and raises the pressure, as the solve says it will', () => {
   const sim = load();
-  runTo(sim, 30);
+  runTo(sim, 45);
   loseLoad(sim);
-  runTo(sim, 52);
+  runTo(sim, 55);
   const { mass } = totalMassAndEnergy(sim.state), P0 = node(sim.state).fluid.pressure;
   const solver = sim.solver as unknown as Inner;
   let was = P0, sum = 0, off = 0;
