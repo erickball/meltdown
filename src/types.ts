@@ -634,6 +634,8 @@ export interface CoreBarrelComponent extends ComponentBase {
   activeFuelHeight?: number;    // Height of active fuel region (m)
   /** Diameter of the active core (m). Absent = as wide as innerDiameter. */
   coreDiameter?: number;
+  /** Whether plates close any gap between a rod core and its barrel or tank, so all the flow goes through the fuel. Absent = yes. */
+  coreBaffle?: boolean;
   coreBottomElevation?: number; // Elevation of core bottom above barrel bottom (m)
   // Control rod properties
   controlRodCount?: number;     // Number of control rod banks to display

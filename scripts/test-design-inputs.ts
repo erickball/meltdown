@@ -17,6 +17,8 @@ import { readComponentOption } from '../src/construction/component-properties';
 import { isentropicEnthalpy, stateAtPh } from '../src/simulation/turbine-expansion';
 import { baumannFactor } from '../src/simulation/turbine-efficiency';
 import { saturatedVaporDensity, saturatedVaporEnergy, saturationTemperature } from '../src/simulation/water-properties';
+import { buildScene3D } from '../src/render/scene3d/scene-model';
+import { estimatePlantComponentCost } from '../src/construction/cost-estimation';
 import type { PlantState } from '../src/types';
 
 function plant() {
@@ -210,6 +212,39 @@ test("a turbine's rated flow follows an edit to its duty and nothing else", () =
   p.manager.updateComponent(id, { ratedPower: 1000 });
   const fresh = p.part(p.add('turbine-generator', { ratedPower: 1000 }, 60)).ratedSteamFlow;
   assertBetween(t.ratedSteamFlow / fresh, 1 - 1e-9, 1 + 1e-9, 'edited over newly placed');
+});
+
+test('without a baffle, flow slips past a narrow core, and only past a narrow one', () => {
+  const passage = (diameter: number, coreBaffle?: boolean) => {
+    const p = plant(), rv = p.add('reactor-vessel');
+    const done = p.manager.addCoreToContainer(rv, coreFields({ diameter, ...(coreBaffle === undefined ? {} : { coreBaffle }) }));
+    assert(done.success, `core refused: ${done.error}`);
+    return p.build().convectionConnections.find(c => c.thermalNodeId.endsWith('-clad'))!.flowPassageArea!;
+  };
+  assert(passage(2.4) === passage(2.4, true), 'a baffle must be the default');
+  const open = passage(2.4, false), gap = Math.PI / 4 * (3.35 ** 2 - 2.4 ** 2);
+  // The gap's water goes faster than the bundle's, but not many times faster
+  assertBetween(open - passage(2.4), gap, 3 * gap, 'extra area the flow has (m2)');
+  assert(passage(3.35, false) === passage(3.35, true), 'a core that fills its barrel has no gap');
+});
+
+test('the 3D view draws the fuel where and as wide as it is simulated', () => {
+  const p = plant();
+  const rv = p.add('reactor-vessel'), tank = p.add('tank', { height: 12, diameter: 4, volume: Math.PI * 4 * 12 }, 20);
+  for (const id of [rv, tank]) assert(p.manager.addCoreToContainer(id, coreFields({ diameter: 2.4, height: 3 })).success, 'core refused');
+  const parts = buildScene3D(p.state).parts;
+  for (const id of [p.part(rv).coreBarrelId, tank]) {
+    const fuel = parts.find(q => q.id === `${id}:fuel`);
+    assert(fuel?.shape === 'cylinder' && fuel.radius === 1.2 && fuel.length === 3, `${id}: fuel drawn as ${JSON.stringify(fuel)}`);
+  }
+});
+
+test('a core costs about the same in a tank as in a reactor vessel', () => {
+  const p = plant();
+  const rv = p.add('reactor-vessel'), tank = p.add('tank', { nqa1: true, height: 12, diameter: 4, volume: Math.PI * 4 * 12 }, 20);
+  for (const id of [rv, tank]) assert(p.manager.addCoreToContainer(id, coreFields({ diameter: 2.4 })).success, 'core refused');
+  const cost = (id: string) => estimatePlantComponentCost(p.part(id))!.total;
+  assertBetween(cost(tank) / cost(p.part(rv).coreBarrelId), 0.99, 1.01, 'cost in the tank over cost in the vessel');
 });
 
 report('Design inputs');

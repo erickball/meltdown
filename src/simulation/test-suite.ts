@@ -88,7 +88,7 @@ import { saturatedLiquidEnergy, saturatedLiquidDensity } from './water-propertie
 import { tubeWaterState, classifyOtsgFlows, completeStiffOtsgTubes } from './operators/otsg-operator.js';
 import { createZeroRates } from './rk45-solver.js';
 import {
-  applyStiffConvection, clearStiffConvection, coupledMeanDuties, phi2, symmetricEigen,
+  applyStiffConvection, clearStiffConvection, coupledMeanDuties, phi2, symmetricEigen, wallThroughBoiling,
 } from './operators/stiff-convection.js';
 import {
   binaryDiffusivity,
@@ -3954,6 +3954,59 @@ test('a HOT wall in the same pool still boils', () => {
   // And the crisis is still in there: past CHF the coefficient collapses.
   assert(hot(200).phaseChange < hot(20).phaseChange,
     'the post-CHF collapse must survive');
+});
+
+test('a wall past saturation boils subcooled water too', () => {
+  const P = 155e5, T_sat = saturationTemperature(P);
+  const flux = (subcooling: number, superheat: number, phase: 'liquid' | 'two-phase' = 'liquid') => {
+    const { node, state, conn } = saturatedPool(P, T_sat - subcooling, T_sat + superheat);
+    node.fluid.phase = phase;
+    // (a liquid node is full of its liquid)
+    node.fluid.mass = saturatedLiquidDensity(T_sat - subcooling) * node.volume;
+    const h = liquidWallHeatTransfer(node, state, conn, 0.01);
+    return { ...h, q: h.total * (superheat + subcooling) };
+  };
+  // Nothing at or below saturation, and in from nothing above it
+  assertClose(flux(30, -1).phaseChange, 0, 1e-12, 'a wall short of saturation boils nothing');
+  assertClose(flux(30, 1e-3).q / flux(30, -1e-3).q, 1, 1e-3, 'no step as the wall passes saturation');
+  const hot = flux(30, 3);
+  assert(hot.phaseChange * 33 > 2e5, `3 K of superheat should boil hard at 155 bar, got ${(hot.phaseChange * 33).toExponential(2)} W/m2`);
+  // The bulk reaching saturation meets the saturated branch
+  assertClose(flux(1e-3, 3).q / flux(0, 3, 'two-phase').q, 1, 1e-2, 'no step as the bulk reaches saturation');
+  // Colder water is harder to blanket
+  assert(flux(60, 8).q > flux(5, 8).q, 'more subcooling must carry more heat at one wall temperature');
+});
+
+test('a wall settles on its boiling curve in one long step, or is blanketed, by its flux alone', () => {
+  // 1 m2 of cladding at 190 bar, water 50 K short of saturation: the window
+  // between boiling and film boiling is a few kelvin, and a tangent taken
+  // below saturation steps clean over it.
+  const P = 190e5, T_sat = saturationTemperature(P), C = 1300;
+  const { node, state, conn } = saturatedPool(P, T_sat - 50, T_sat);
+  node.fluid.phase = 'liquid';
+  node.fluid.mass = saturatedLiquidDensity(T_sat - 50) * node.volume;
+  const wall = state.thermalNodes.get('w')!;
+  const q = (T: number): number => {
+    wall.temperature = T;
+    return liquidWallHeatTransfer(node, state, conn, 0.01).total * (T - node.fluid.temperature);
+  };
+  const endsAt = (flux: number, dt: number): number => {
+    const T0 = T_sat - 10;
+    return T0 + (flux - wallThroughBoiling(T0, C, flux, dt, T_sat, q)) * dt / C - T_sat;
+  };
+  const boiling = endsAt(0.6e6, 0.5);
+  assert(boiling > 0 && boiling < 3, `0.6 MW/m2 should boil within 3 K of saturation, got ${boiling.toFixed(2)} K`);
+  assertClose(q(T_sat + boiling) / 0.6e6, 1, 0.02, 'and settle where boiling carries the flux');
+  // Either side of the most this wall can shed (0.77), against small steps
+  for (const flux of [0.72e6, 0.85e6]) {
+    let T = T_sat - 10;
+    for (let i = 0; i < 20000; i++) T += 2.5e-5 * (flux - q(T)) / C;
+    assertClose(endsAt(flux, 0.5), T - T_sat, 0.5, `${flux / 1e6} MW/m2 must end where small steps do`);
+  }
+  // Linear, it is the exact answer: mean of 1 - e^(-t/tau)
+  const k = 5e4, dt = 0.1, x = k * dt / C;
+  assertClose(wallThroughBoiling(600, C, 1e6, dt, T_sat, T => k * (T - 600)) / (1e6 * (1 - (1 - Math.exp(-x)) / x)), 1, 1e-3,
+    'a linear film integrates exactly');
 });
 
 test('a quiescent liquid surface gets a Rayleigh number, not a floor of 500', () => {
