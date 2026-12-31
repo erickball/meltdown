@@ -19,6 +19,7 @@ import {
 import {
   RateOperator,
   ConstraintOperator,
+  REACTOR_POWER,
   StateRates,
   createZeroRates,
   upperRates,
@@ -53,7 +54,10 @@ import {
   reactionEnergyRelease,
   type ReactionParticipant,
   steamInGasCpMolar,
+  scaleComposition,
 } from '../gas-properties';
+import { withInventory } from './flushed-node';
+import type { Misplaced } from './pressure-solver';
 import { waterViscosity, waterThermalConductivity } from '../steam-transport';
 import {
   graphiteSpecificHeat,
@@ -1918,11 +1922,9 @@ export class NeutronicsRateOperator implements RateOperator, ConstraintOperator 
    * N were at equilibrium while N was not yet there. Enforcing it here makes
    * the two agree and removes the stiff mode at the same time.
    *
-   * Error control still covers N: it is an exact function of C, rho and S, and
-   * C's rate is in the error norm relative to C itself (no floor), so an
-   * inaccurate N can only come from an inaccurate C, which the controller sees.
-   * That is the usual index-1 argument - unlike the power term in the norm,
-   * which is floored at 5% of nominal and so is blind at low power.
+   * Error control still covers N, which is an exact function of C, rho and S.
+   * C's rate is in the error norm relative to C itself (no floor); what rho is
+   * wrong by for the coolant the flow solve misplaced is stepError's to say.
    */
   applyConstraints(state: SimulationState, dt?: number): SimulationState {
     return this.applyConstraintsMutating(cloneSimulationState(state), dt);
@@ -1942,6 +1944,51 @@ export class NeutronicsRateOperator implements RateOperator, ConstraintOperator 
       normalizedNeutronSource(n)) * n.promptNeutronLifetime / margin;
     n.power = N_eq * n.nominalPower;
     return state;
+  }
+
+  /**
+   * How far off the power is for the coolant the flow solve put in the wrong
+   * place. That solve is first order in the step and its error is judged in
+   * kilograms and joules, over the whole network; but power follows the core's
+   * density at once, by 1/(beta - rho): 0.01% of the water in a PWR's core is
+   * worth 0.4% of its power. As in the error norm, relative to the power or 5%
+   * of nominal, whichever is more.
+   *
+   * Only where the prompt jump holds. Nearer prompt critical the power is
+   * integrated, on steps the secant window bounds.
+   */
+  stepError(to: SimulationState, _dt: number, misplaced?: ReadonlyMap<string, Misplaced>): { id: string; relative: number } {
+    const none = { id: '', relative: 0 };
+    const n = to.neutronics;
+    const ids = n.coolantNodeIds?.length ? n.coolantNodeIds : n.coolantNodeId ? [n.coolantNodeId] : [];
+    if (!n.coreId || !misplaced) return none;
+    const rho = this.evaluateReactivity(n, to).total;
+    const margin = n.delayedNeutronFraction - rho;
+    if (!(margin > PROMPT_JUMP_MARGIN)) return none;
+
+    // The slope of rho along the error, taken over a small part of it where it
+    // is large: a step that far out may have misplaced more than there was.
+    let worst = 0;
+    for (const id of ids) {
+      const err = misplaced.get(id), f = to.flowNodes.get(id)?.fluid;
+      if (!err || !f) continue;
+      const gas = f.ncg ? ncgTotalMass(f.ncg) : 0;
+      worst = Math.max(worst, (Math.abs(err.water) + Math.abs(err.gas)) / (f.mass + gas),
+        Math.abs(err.energy / f.internalEnergy));
+    }
+    if (worst === 0) return none;
+    const part = Math.min(1, 1e-4 / worst);
+    const flowNodes = new Map(to.flowNodes);
+    for (const id of ids) {
+      const err = misplaced.get(id), node = to.flowNodes.get(id);
+      if (!err || !node) continue;
+      const f = node.fluid, gas = f.ncg ? ncgTotalMass(f.ncg) : 0;
+      const ncg = f.ncg && gas > 0 ? scaleComposition(f.ncg, 1 + part * err.gas / gas) : f.ncg;
+      flowNodes.set(id, withInventory(node, f.mass + part * err.water, f.internalEnergy + part * err.energy, ncg));
+    }
+    const moved = (this.evaluateReactivity(n, { ...to, flowNodes }).total - rho) / part;
+    const weight = n.power / Math.max(n.power, 0.05 * n.nominalPower);
+    return { id: REACTOR_POWER, relative: Math.abs(moved) / margin * weight };
   }
 
   /**

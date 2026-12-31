@@ -81,6 +81,7 @@ import {
   latentHeat,
   iceCv,
   liquidCv,
+  liquidSpecificHeat,
   liquidThermalExpansivity,
   vaporCv,
 } from '../water-properties';
@@ -341,6 +342,10 @@ export interface ClosureErrorDetail {
   energyError: number; // J likewise
 }
 
+/** What a node's flows should have brought it over a step and did not: kg of
+ *  water, kg of gas, J. */
+export interface Misplaced { water: number; gas: number; energy: number }
+
 /**
  * Semi-Implicit Pressure-Flow Solver
  */
@@ -392,7 +397,7 @@ export class PressureSolver {
   // would gain (kg/s, W) by the flows' answer to given pressure changes.
   private lastClosure: {
     ids: string[]; c: Float64Array; M: Float64Array; dP: Float64Array;
-    gains: (dp: Float64Array) => { mass: Float64Array; energy: Float64Array };
+    gains: (dp: Float64Array) => { mass: Float64Array; water: Float64Array; energy: Float64Array };
   } | null = null;
 
   /**
@@ -502,6 +507,8 @@ export class PressureSolver {
   ): {
     rms: number; maxRel: number; maxNode: string;
     detail?: ClosureErrorDetail;
+    /** The same for every node, for whatever else reads what the nodes hold. */
+    misplaced: Map<string, Misplaced>;
   } | null {
     const lc = this.lastClosure;
     if (!lc) return null;
@@ -520,9 +527,13 @@ export class PressureSolver {
     }
     const dq = solveLinearSystem(lc.M.slice(), rhs, n);
     const gains = lc.gains(dq);
+    const misplaced = new Map<string, Misplaced>();
     let sumSq = 0, count = 0, maxRel = 0, maxNode = '', maxI = -1;
     for (let i = 0; i < n; i++) {
       if (!(mass[i] > 0)) continue;
+      misplaced.set(lc.ids[i], {
+        water: gains.water[i] * dt, gas: (gains.mass[i] - gains.water[i]) * dt, energy: gains.energy[i] * dt,
+      });
       const rel = dt * Math.max(Math.abs(gains.mass[i]) / mass[i],
         energy[i] > 0 ? Math.abs(gains.energy[i]) / energy[i] : 0);
       sumSq += rel * rel;
@@ -533,7 +544,7 @@ export class PressureSolver {
       ? { predicted: lc.dP[maxI], mismatch: r[maxI], response: dq[maxI], c: lc.c[maxI], mass: mass[maxI],
           massError: gains.mass[maxI] * dt, energyError: gains.energy[maxI] * dt }
       : undefined;
-    return { rms: count > 0 ? Math.sqrt(sumSq / count) : 0, maxRel, maxNode, detail };
+    return { rms: count > 0 ? Math.sqrt(sumSq / count) : 0, maxRel, maxNode, detail, misplaced };
   }
 
   /**
@@ -1744,6 +1755,8 @@ export class PressureSolver {
     // ~3 GW enthalpy flows priced a thousandth apart read as 3-5 MW of heat in
     // a steam separator that has none.
     const q = new Float64Array(n);
+    // What of q is the arrivals' own, that their rows leave to the next step
+    const billedLate = new Float64Array(n);
     // Corrector mode: no q term - the step's unmodeled heat is already
     // integrated into the probe state the solve linearizes around, and
     // pricing it again would double-count it (the same disease as pricing
@@ -1768,6 +1781,8 @@ export class PressureSolver {
         // the donor enthalpy; the receiving side gains at hArrive.
         if (iFrom >= 0) moved[iFrom] -= flow * hDonor;
         if (iTo >= 0) moved[iTo] += flow * hDonor;
+        const into = donorIsFrom ? iTo : iFrom;
+        if (into >= 0) billedLate[into] += (donorIsFrom ? flow : -flow) * (hDonor - hArrive(into, hDonor, gas));
         if (iFrom >= 0) {
           transport[iFrom] -= flow * ((donorIsFrom ? hDonor : hArrive(iFrom, hDonor, gas)) - slopeFrom);
         }
@@ -1779,7 +1794,10 @@ export class PressureSolver {
       for (const e of entries) addTransport(e.m0, e.hDonor, e.donorIsFrom, e.iFrom, e.iTo, e.gas, slopeOf(e.conn), e);
       for (let i = 0; i < n; i++) {
         const last = lastEnergyRates.get(nodeList[i].id);
-        if (last === undefined) continue;
+        if (last === undefined) {
+          billedLate[i] = 0;
+          continue;
+        }
         const row = layered.get(i);
         if (row) {
           const above = last.upperSource ?? 0;
@@ -1791,6 +1809,17 @@ export class PressureSolver {
         q[i] = (last.source !== undefined ? last.source + moved[i] : last.dEnergy) - transport[i];
       }
     }
+
+    // A row made a full liquid's after all bills what arrives in full, as its
+    // pressure answers it. What q held of it - the part that was to be billed a
+    // step late, at the flow of the step before - comes back out. (Left in, a
+    // full pipe within 1% of boiling had 4 MW of the steam entering it follow
+    // the last step's flow, and swung from step to step by several bar.)
+    const billAsLiquid = (i: number): void => {
+      asLiquid[i] = 1;
+      q[i] -= billedLate[i];
+      billedLate[i] = 0;
+    };
 
     // Assemble and solve (diag(c) + weighted Laplacian(D)) δP = net predicted
     // inflow. Capped connections contribute as fixed flows with zero
@@ -2663,7 +2692,10 @@ export class PressureSolver {
         // 33 MJ unpriced, 0.9 bar, every other step.
         cSecant = node.fluid.mass / (K_liq * dt);
         branch = 'already-liquid';
-        if (useEnergy && cSecant < 0.5 * c[i]) beta[i] = this.liquidEnergySlope(node, K_liq);
+        if (useEnergy && cSecant < 0.5 * c[i]) {
+          beta[i] = this.liquidEnergySlope(node, K_liq);
+          if (arrivalInStep && !node.otsg) billAsLiquid(i);
+        }
       } else if (dm > mEdge && !cushionPriced) {
         // Crossing into liquid this step: the true response is ~zero until
         // the edge, then liquid compression beyond it - the row's stiffness
@@ -2814,13 +2846,17 @@ export class PressureSolver {
         ? {
           ids: nodeList.slice(0, n).map(nd => nd.id), c: c.slice(0, n), M: lastMatrix, dP: Float64Array.from(dP),
           gains: dp => {
-            const mass = new Float64Array(n), energy = new Float64Array(n);
+            const mass = new Float64Array(n), water = new Float64Array(n), energy = new Float64Array(n);
             for (const e of entries) {
               const flow = flowResponse(e, dp);
-              if (e.iFrom >= 0) { mass[e.iFrom] -= flow; energy[e.iFrom] -= flow * e.hDonor; }
-              if (e.iTo >= 0) { mass[e.iTo] += flow; energy[e.iTo] += flow * e.hDonor; }
+              // (Water and gas in the shares the donor holds them)
+              const donor = state.flowNodes.get(e.donorIsFrom ? e.conn.fromNodeId : e.conn.toNodeId)!.fluid;
+              const held = donor.mass + (donor.ncg ? ncgTotalMass(donor.ncg) : 0);
+              const wet = held > 0 ? flow * donor.mass / held : 0;
+              if (e.iFrom >= 0) { mass[e.iFrom] -= flow; water[e.iFrom] -= wet; energy[e.iFrom] -= flow * e.hDonor; }
+              if (e.iTo >= 0) { mass[e.iTo] += flow; water[e.iTo] += wet; energy[e.iTo] += flow * e.hDonor; }
             }
-            return { mass, energy };
+            return { mass, water, energy };
           },
         }
         : null;
@@ -3256,6 +3292,19 @@ export class PressureSolver {
    * the heat drives out, c·β·q, is the same however soft the dome-edge blend
    * has that row.
    *
+   * For liquid it is read off the water properties, over the hundredth of a
+   * degree on the side where water contracts (cooler, or warmer below 4 °C), so
+   * that liquid stays liquid. A node with vapour in it that is priced as full
+   * (one that fills within the step) has no such slope to read, and gets the
+   * one its liquid will have on the saturation line. There P follows P_sat(T)
+   * while u and v follow u_f and v_f, and K = -v·(∂P/∂v)_u + P·v·(∂P/∂u)_v, so
+   *   (∂P/∂u)_v = (K·α + dP_sat/dT) / (c_sat + P·v·α),
+   * with α and c_sat along the line. The two meet there.
+   *
+   * (It was K·α/4186: a third too steep at 290 °C, so a PWR's loop was expected
+   * to rise tens of kPa further than it did each step it warmed, was drained to
+   * match, and ran up to half a percent off in power.)
+   *
    * It is small beside the flows, but a full casing has no other give: a
    * condensate pump warming by half a degree a second gains 4 bar a second, and
    * with that left out it ended every step high by as much as the step was
@@ -3264,8 +3313,18 @@ export class PressureSolver {
    * slope became bars of jitter; q now comes from the heat sources themselves.)
    */
   private liquidEnergySlope(node: FlowNode, K: number): number {
-    const T = node.fluid.temperature;
-    return K * liquidThermalExpansivity(T) / (node.fluid.mass * liquidCv(T));
+    const T = node.fluid.temperature, m = node.fluid.mass;
+    const K_liq = numericalBulkModulus(T - 273.15, this.config.K_max);
+    if (node.fluid.phase === 'liquid') {
+      const U = nodeWaterSpecificEnergy(node) * m, dU = Math.sign(liquidThermalExpansivity(T)) * m * 40;
+      const V = node.volume - (node.fluid.ncg ? nodeGasVolume(node) : 0);
+      const slope = (calculateState(m, U, V).pressure - calculateState(m, U - dU, V).pressure) / dU;
+      return slope * K / K_liq;
+    }
+    const T_s = Math.min(T, 646), v = 1 / saturatedLiquidDensity(T_s), alpha = liquidThermalExpansivity(T_s);
+    const slope = (K_liq * alpha + (saturationPressure(T_s + 0.5) - saturationPressure(T_s - 0.5)))
+      / (m * (liquidSpecificHeat(T_s) + saturationPressure(T_s) * v * alpha));
+    return slope * K / K_liq;
   }
 
   /**
@@ -3290,9 +3349,8 @@ export class PressureSolver {
    * - Ice + vapour (below the triple point): the same idea with an ideal-gas
    *   vapour space, dm_v = d(P_sat·V_vap/(R_w·T))/dT - the tables' dome
    *   stops at the triple point, so there is no exact tangent to take.
-   * - Liquid: thermal expansion against the bulk stiffness,
-   *   (∂P/∂T)_V = K·β_T and dT/dU = 1/(m·c_v). Negative below the ~4 °C
-   *   density maximum - physical, so no floor. See liquidEnergySlope.
+   * - Liquid: thermal expansion against the bulk stiffness. Negative
+   *   below the ~4 °C density maximum - physical, so no floor. See liquidEnergySlope.
    *
    * gasShare is the share of the heat capacity that is gas, liquidShare the
    * share of β that is a full liquid's: both say how much of an arrival's

@@ -2233,8 +2233,9 @@ export interface SolverMetrics {
   // larger of the two on the last accepted step: the node it was worst at, and
   // how much of that node's contents its flows were wrong by. Or, where that was
   // worse still, the controller whose actuator the step had furthest from where
-  // it went, and that as a share of what it controls (stepError).
-  flowSolveError?: { nodeId: string; relative: number; controller?: boolean };
+  // it went, and that as a share of what it controls; or the reactor's power, and how far
+  // off it was for the coolant those flows misplaced (stepError).
+  flowSolveError?: { nodeId: string; relative: number; of?: 'controller' | 'power' };
 
   // Performance ratio
   realTimeRatio: number;            // sim_time / wall_time (< 1 means falling behind)

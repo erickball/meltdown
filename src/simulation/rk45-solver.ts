@@ -21,7 +21,7 @@ import { clearStarvedOxidant, feedStarvedCladding, planStarvedOxidant } from './
 
 import { SimulationState, type FlowNode, SolverMetrics, ErrorContributor, PressureSolverConfig, DEFAULT_PRESSURE_SOLVER_CONFIG, SANITY_PRESSURE_TOLERANCE, SANITY_PRESSURE_SCALE_FLOOR, AtmosphereRelease, NodeRateRecord } from './types';
 import { cloneSimulationState } from './solver';
-import { PressureSolver, type ClosureErrorDetail } from './operators/pressure-solver';
+import { PressureSolver, type ClosureErrorDetail, type Misplaced } from './operators/pressure-solver';
 import { stampStiffOtsgTubes, completeStiffOtsgTubes } from './operators/otsg-operator';
 import { type GasComposition, ALL_GAS_SPECIES, emptyGasComposition, totalMass as ncgTotalMass, totalMoles as ncgTotalMoles, mixtureEnergy as ncgMixtureEnergy } from './gas-properties';
 import { MODEL_MIN_TEMPERATURE, modelMinPressure, minimumSpecificEnergy, distanceToSaturationLine } from './water-properties';
@@ -30,6 +30,9 @@ import { exchangeLegs } from './operators/exchange-flow';
 import { updatePhaseTraffic } from './operators/phase-traffic';
 import { addStuff, type Stuff } from './two-region';
 import { shareWithUpper } from './operators/vessel-layers';
+
+/** What the kinetics' stepError answers under. */
+export const REACTOR_POWER = 'reactor power';
 
 /**
  * Internal energy (J) of a node's non-condensible gas at the coldest
@@ -221,9 +224,10 @@ export interface ConstraintOperator {
   /**
    * What a step went wrong by for expecting, in beginStep, something other than
    * the state it led to calls for: a share of whatever that acts on, which the
-   * step is held to as it is to the flow solve's own error.
+   * step is held to as it is to the flow solve's own error. `misplaced` is that
+   * error node by node, for an operator whose answer hangs on what a node holds.
    */
-  stepError?(to: SimulationState, dt: number): { id: string; relative: number };
+  stepError?(to: SimulationState, dt: number, misplaced?: ReadonlyMap<string, Misplaced>): { id: string; relative: number };
 
   /**
    * Seconds until this operator expects something to change state by itself (a
@@ -2218,11 +2222,13 @@ export class RK45Solver {
       this.lastClosureError = 0;
       this.lastClosureNode = '';
       this.lastClosureNodeRel = 0;
+      this.lastMisplaced = undefined;
       return 0;
     }
     this.lastClosureNode = m.maxNode;
     this.lastClosureNodeRel = m.maxRel;
     this.lastClosureDetail = m.detail;
+    this.lastMisplaced = m.misplaced;
     this.lastClosureError = m.rms;
     return m.rms;
   }
@@ -2237,17 +2243,18 @@ export class RK45Solver {
     return { id: next.id, dt: Math.max(next.dt, this.config.minDt) };
   }
 
-  /** The worst stepError of this attempt. */
+  /** The worst stepError of this attempt. Reads what closureErrorNorm found. */
   private actuatorError(to: SimulationState, dt: number): number {
     this.lastActuatorError = { id: '', relative: 0 };
     for (const op of this.constraintOperators) {
-      const e = op.stepError?.(to, dt);
+      const e = op.stepError?.(to, dt, this.lastMisplaced);
       if (e && e.relative > this.lastActuatorError.relative) this.lastActuatorError = e;
     }
     return this.lastActuatorError.relative;
   }
   public lastActuatorError = { id: '', relative: 0 };
   public lastClosureDetail?: ClosureErrorDetail;
+  private lastMisplaced?: ReadonlyMap<string, Misplaced>;
 
   // Nodes priced at their average state, summed over all attempts.
   public flushedNodeSteps = 0;
@@ -3538,7 +3545,7 @@ export class RK45Solver {
 
         flowSolveError = closureError > error
           ? (this.lastActuatorError.relative > this.lastClosureError
-            ? { nodeId: this.lastActuatorError.id, relative: this.lastActuatorError.relative, controller: true }
+            ? { nodeId: this.lastActuatorError.id, relative: this.lastActuatorError.relative, of: this.lastActuatorError.id === REACTOR_POWER ? 'power' : 'controller' }
             : { nodeId: this.lastClosureNode, relative: this.lastClosureNodeRel }) : undefined;
         currentState = constrainedState;
         currentState.time += stepDt;
@@ -3680,7 +3687,7 @@ export class RK45Solver {
         const closureBound = sanityScore <= 1 && isFinite(effectiveError) && closureError > error;
         this.onStepRejected?.(currentState, constrainedState, stepDt,
           sanityScore > 1 ? lastSanityFailureReason
-            : closureBound && this.lastActuatorError.relative > this.lastClosureError ? `${this.lastActuatorError.id}: controller error ${this.lastActuatorError.relative.toExponential(2)} vs tol ${this.config.closureTol.toExponential(1)}`
+            : closureBound && this.lastActuatorError.relative > this.lastClosureError ? `${this.lastActuatorError.id}: ${this.lastActuatorError.id === REACTOR_POWER ? '' : 'controller '}error ${this.lastActuatorError.relative.toExponential(2)} vs tol ${this.config.closureTol.toExponential(1)}`
             : closureBound ? `${this.lastClosureNode}: closure error ${this.lastClosureError.toExponential(2)} vs tol ${this.config.closureTol.toExponential(1)} (node rel ${this.lastClosureNodeRel.toExponential(2)})`
             : (isFinite(effectiveError) ? `rk45-error ${effectiveError.toExponential(2)}` : 'nan-error'));
 
@@ -3860,14 +3867,13 @@ export class RK45Solver {
       console.warn(`[RK45 singleStep] Sanity check warning: score=${sanityScore.toFixed(2)}`);
     }
 
-    this.actuatorError(constrainedState, this.currentDt);
+    const closureNorm = Math.max(this.closureErrorNorm(state, constrainedState, this.currentDt),
+      this.actuatorError(constrainedState, this.currentDt));
     constrainedState.time += this.currentDt;
     this.lastAcceptedFlowRates = this.candidateFlowRates;
     // singleStep always accepts - run the irreversible-outcome operators too
     constrainedState = this.applyPostAcceptConstraints(constrainedState, this.currentDt);
 
-    const closureNorm = Math.max(this.closureErrorNorm(state, constrainedState, this.currentDt),
-      this.lastActuatorError.relative);
     const closureError = this.flowErrorInControl() ? closureNorm * (this.config.relTol / this.config.closureTol) : 0;
     const explicitError = Math.max(error, sanityScore * this.config.relTol);
     const effectiveError = Math.max(explicitError, closureError);
