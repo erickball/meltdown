@@ -98,9 +98,9 @@ export function iceResponse(ice: ThermalNode, conn: ConvectionConnection, Q: num
 export const meltwaterEnergy = (): number => saturatedLiquidEnergy(ICE_MELTING_POINT);
 
 /** How many levels a bed is divided into, one above the other. */
-export const ICE_LEVELS = 4;
-/** Velocity heads lost passing the frames that hold the baskets at one level. Not from a drawing. */
-export const ICE_LATTICE_LOSS = 0.5;
+export const ICE_LEVELS = 2;
+/** Velocity heads lost passing the frames that hold the baskets, from one level to the next. Not from a drawing. */
+export const ICE_LATTICE_LOSS = 1;
 /** m, of broken ice behind wire mesh, to both the drag and the heat it takes. A guess. */
 export const ICE_ROUGHNESS = 0.01;
 

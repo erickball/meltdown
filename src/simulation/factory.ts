@@ -6169,9 +6169,8 @@ function createReflectorThermalNodes(plantState: PlantState, state: SimulationSt
 
 /**
  * Cut the ice condenser's one node into levels, each with its own ice and the
- * open plenum in with the lowest, and join them up. Well mixed all the way up
- * instead, every basket would stand in what leaves at the top - nearly all air
- * - when those at the bottom stand in what comes in, nearly all steam.
+ * open plenum in with the lowest, and join them up: the bottom stands in what
+ * comes in and melts first, the top in what is left of it.
  */
 function divideIceBed(component: IceCondenserComponent, state: SimulationState): void {
   const { id } = component, sizes = iceCondenserSizes(component);

@@ -12,11 +12,10 @@ in `src/simulation/operators/ice-bed.ts`, preset
 
 ## What it is made of
 
-- **Four levels of gas** (`ICE_LEVELS`), flow nodes one above the other. The
-  lowest goes by the component's own id and has the plenum in it; the rest are
-  `<id>-z2` to `-z4`. One well-mixed bed would show all of its ice the gas that
-  is leaving, and condense far too little. The bed's space comes out of the
-  rooms of the building it stands in.
+- **Two levels of gas** (`ICE_LEVELS`), flow nodes one above the other. The
+  lower goes by the component's own id and has the plenum in it; the upper is
+  `<id>-z2`. Two is enough for the bottom to melt first (see below). The bed's
+  space comes out of the rooms of the building it stands in.
 - **Ice at each level**, a thermal node `<id>-ice-<k>` whose mass falls as it
   melts. The surface is loaded with the baskets' own and falls in proportion to
   the ice left at that level.
@@ -41,8 +40,13 @@ in steam between gas and wall. A wall at 40 °C already has most of that; ice
 gains little more steam but divides it by twice the degrees. Uchida's fit has
 no wall temperature in it.
 
-Tried with the bed's break, and not used: 8 levels condense 4% more than 4 and
-run three times slower. The coefficient matters more than the levels do.
+The number of levels hardly matters. In the preset's break, 1, 2, 3 and 4 levels
+come within 0.01 bar of each other at 74 s; 1, 2 and 4 do again at 134 s starting
+from 8% of the ice; and 8 were no better than 4 early on, at three times the run
+time. A bed that condenses too little fills with steam, which raises its
+coefficient until it keeps up. What levels do change is the gas leaving at the
+top (60 °C with 2, 51 °C with 4) and how finely the melting shows. Not tried: a
+slow boil-off, hydrogen passing through, or a level melted bare.
 
 The ice is rough (`ICE_ROUGHNESS`, a guess) to the drag and to forced
 convection alike (`roughWallFactor`). That tells at the bottom of the bed, where
@@ -55,7 +59,7 @@ the steam comes in fast; higher up natural convection does the work.
 - The space the ice leaves behind as it melts.
 - Channels melting through the bed: a level melts evenly all round.
 - Walls of its own. It has no burst state.
-- The velocity heads lost at each level (0.5) and the roughness of the bed
+- The velocity heads lost between levels (1) and the roughness of the bed
   (10 mm) are guesses, not from drawings.
 
 ## Where the preset's numbers come from
