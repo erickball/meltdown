@@ -13,7 +13,9 @@
  *    and does not hold the tag back.
  *  - It fails again: `git bisect` between last-green and here, running only
  *    that test, finds the commit. One issue holds the current state of master;
- *    it is rewritten by each failing run rather than joined by another.
+ *    it is rewritten by each failing run rather than joined by another. The
+ *    same text goes out as the message of the `last-red` tag, on the commit that
+ *    failed, which is what a session waiting on its change reads (await-suite.ts).
  */
 import { execFileSync, spawnSync } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
@@ -21,6 +23,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 
 const TAG = 'last-green';
+const RED_TAG = 'last-red';
 const BROKEN_TITLE = 'Master is failing the full test suite';
 const TYPECHECK = 'typecheck';
 
@@ -37,6 +40,12 @@ const gh = (...a: string[]): string => execFileSync('gh', a, { encoding: 'utf8' 
 const succeeds = (cmd: string, a: string[]): boolean => spawnSync(cmd, a, { stdio: 'ignore' }).status === 0;
 /** A commit as an issue shows it. Subjects are code spans: an @ or # in one is not a mention. */
 const describe = (c: string): string => `${c} \`${git('log', '-1', '--format=%s', c).replace(/`/g, "'")}\``;
+/** The commit to blame, with the Claude session that wrote it if it says. */
+function blame(c: string): string {
+  const session = git('log', '-1', '--format=%(trailers:key=Claude-Session,valueonly)', c)
+    .split('\n').find(l => /^https:\/\/claude\.ai\/[\w/-]+$/.test(l));
+  return `broken by ${describe(c)}${session ? `, written in [this session](${session})` : ''}`;
+}
 
 const head = git('rev-parse', 'HEAD');
 
@@ -80,7 +89,7 @@ function whoBroke(test: string, green: string): string {
   }
   // One commit usually breaks several tests, and asking about it takes two runs.
   for (const c of culprits) {
-    if (runAt(c, test) === 'bad' && runAt(`${c}^`, test) === 'good') return `broken by ${describe(c)}`;
+    if (runAt(c, test) === 'bad' && runAt(`${c}^`, test) === 'good') return blame(c);
   }
   git('checkout', '--quiet', '--force', '--detach', head);
   let out = git('bisect', 'start', head, green);
@@ -89,7 +98,7 @@ function whoBroke(test: string, green: string): string {
       const found = /^([0-9a-f]{40}) is the first bad commit/m.exec(out);
       if (found) {
         culprits.push(found[1]);
-        return `broken by ${describe(found[1])}`;
+        return blame(found[1]);
       }
       const at = git('rev-parse', 'HEAD');
       const step = spawnSync('git', ['bisect', runAt(at, test)], { encoding: 'utf8' });
@@ -156,7 +165,11 @@ console.log(`\nFailing: ${broken.join(', ')}`);
 const lines = broken.map(test => `- \`${test}\`: ` + (!greenIsBehind
   ? `there is no \`${TAG}\` behind this commit to compare with`
   : whoBroke(test, green!)));
-report(BROKEN_TITLE, `At ${describe(head)}:\n\n${lines.join('\n')}\n\n` +
+const body = `At ${describe(head)}:\n\n${lines.join('\n')}\n\n` +
   `[The run](${runUrl}) has the output. Deploys stay at \`${TAG}\`` +
-  `${green ? ` (${describe(green)})` : ''} until master passes again; this issue closes itself then.`);
+  `${green ? ` (${describe(green)})` : ''} until master passes again; this issue closes itself then.`;
+git('-c', 'user.name=Full suite', '-c', 'user.email=actions@github.com',
+  'tag', '--force', '--annotate', '--cleanup=whitespace', '--message', body, RED_TAG, head);
+git('push', '--quiet', '--force', 'origin', `refs/tags/${RED_TAG}`);
+report(BROKEN_TITLE, body);
 process.exit(1);
