@@ -4361,18 +4361,23 @@ function createHeatExchangerThermalNode(component: PlantComponent, b: number): T
   // a 500 MW torch that blew the feed train to 270 bar in half a second.
   const seedTubeT = hx.tubeFluid?.temperature || hx.primaryFluid?.temperature || 570;
   const seedShellT = hx.shellFluid?.temperature || hx.secondaryFluid?.temperature || seedTubeT;
+  const tubes = hxTubeVolumes(hx, hxTubeBore(hx, hx.tubeOD || 0.022));
+  // Tubing is austenitic (304/316/Inconel/800H) unless the exchanger declares
+  // a ferritic steel, as feedwater heaters do. An undeclared material stays
+  // austenitic here: that is what steam generator tubing is made of.
+  const tubeSolid: SolidMaterial = hx.material === 'low-alloy-steel' ? 'carbon-steel' : 'stainless-steel';
   return {
     id: hxTubeMetalId(component.id, b),
     label: nBundles > 1
       ? `${component.label || 'HX'} Bundle ${b + 1} Tubes`
       : `${component.label || 'HX'} Tubes`,
     temperature: 0.5 * (seedTubeT + seedShellT),
-    mass: 50000 / nBundles,
-    // Exchanger tubing is austenitic (304/316/Inconel), not carbon steel -
-    // which is why the k here was 20 while the vessel walls' was 40, and the
-    // two now come from the two different correlations instead of two
-    // different guesses.
-    ...solidNodeProperties('stainless-steel', 0.5 * (seedTubeT + seedShellT)),
+    // The metal between the tubes' OD and their bore, over the same length the
+    // tube volume, heat area and friction use. It was a fixed 50 t for every
+    // exchanger - about right for a PWR steam generator, nine times the
+    // tubing in a small feedwater heater.
+    mass: (tubes.displaced - tubes.inside) * SOLID_DENSITY[tubeSolid] / nBundles,
+    ...solidNodeProperties(tubeSolid, 0.5 * (seedTubeT + seedShellT)),
     characteristicLength: 0.001,
     surfaceArea: (hx.tubeCount || 1000) * 0.5 / nBundles,
     heatGeneration: 0,
