@@ -8,7 +8,7 @@
  */
 
 import { calculateState, distanceToSaturationLine, saturationPressure, saturationTemperature,
-  saturatedLiquidDensity, saturatedVaporDensity, saturatedLiquidEnergy,
+  liquidAt, saturatedLiquidDensity, saturatedVaporDensity, saturatedLiquidEnergy,
   saturatedVaporEnergy, sublimationPressure, latentHeatSublimation, latentInternalEnergy,
   MODEL_MIN_TEMPERATURE } from './water-properties.js';
 import { solveMixtureState, vapourSpace } from './mixture-properties.js';
@@ -66,7 +66,7 @@ import {
   otsgAxialProfile,
   otsgPartitionAtP,
   marchSteamOverMetal, marchSteamStreams, buildSteamIsobar, isobarAt, superheatOverlaps,
-  marchLiquidStreams, economizerOverlaps, fitLiquidShape, liquidProfileEnergies, liquidEnergyOfH,
+  marchLiquidStreams, economizerOverlaps, fitLiquidShape, liquidProfileAtShift, liquidProfileEnergies, liquidEnergyOfH,
   tempOfSubcooledU, CP_TUBE_LIQUID, saturatedLiquidVAtU,
   OtsgWallPin,
   otsgRates,
@@ -1984,11 +1984,13 @@ test('steam left with no liquid of its own condenses onto the economizer', () =>
 /** The flooding Xe-100 bundle, in round numbers (turbine shut, feed pump
  *  forced on, t = 242.6 s): 99.4% of the inventory is economizer, running from
  *  feed temperature up to saturation at 182 bar, with 24 kg of leftovers at a
- *  mean quality near one half above it. */
+ *  mean quality near one half above it. (30 kg of its feed is left out: the run
+ *  was made when hot water was half as stiff, and water as stiff as it is would
+ *  want 220 bar and more to fit all of it in.) */
 function floodedBundle(extraFeed = 0) {
   const uFeed = 308e3;
-  const massTotal = 3928.7 + extraFeed, UTotal = 3957.0e6 + extraFeed * uFeed;
-  const slug = { m1: 3904.4 + extraFeed, U1: 3907.2e6 + extraFeed * uFeed, uFRef: 1705.8e3 };
+  const massTotal = 3898.7 + extraFeed, UTotal = 3947.76e6 + extraFeed * uFeed;
+  const slug = { m1: 3874.4 + extraFeed, U1: 3897.96e6 + extraFeed * uFeed, uFRef: 1705.8e3 };
   const geom = { tubeVolume: 4.8854, tubeLength: 1, heatArea: 1474.6 };
   const n = 40;
   const pin: OtsgWallPin = {
@@ -2036,7 +2038,7 @@ test('a water-solid tube keeps its pressure through the dome top, and keeps answ
   // point where the tube's AVERAGE state turns liquid, ~190 kg in: there the
   // uniform read takes over, a known seam - see evaluateOtsgPartition.)
   let lastP = 0, PStart = 182e5, above = false;
-  for (const extra of [0, 2, 5, 10, 20, 40, 60, 100]) {
+  for (const extra of [0, 2, 5, 10, 20, 40, 60, 80, 100]) {
     const { massTotal, UTotal, slug, geom, pin, uFeed } = floodedBundle(extra);
     const ev = evaluateOtsgPartition(massTotal, UTotal, slug, geom, pin, PStart, { hFeed: uFeed });
     assert(ev.P > lastP, `${extra} kg of extra feed did not raise the pressure: ` +
@@ -2603,7 +2605,7 @@ test('the saturated-liquid line table is the curve it tabulates', () => {
     const TRef = bisectT(u);
     const vRef = 1 / saturatedLiquidDensity(TRef);
     const dv = Math.abs(saturatedLiquidVAtU(u) / vRef - 1);
-    const dT = Math.abs(tempOfSubcooledU(u) - TRef);
+    const dT = Math.abs(tempOfSubcooledU(u, saturationPressure(TRef)) - TRef);
     if (dv > worstV) { worstV = dv; worstAtV = T; }
     if (dT > worstT) { worstT = dT; worstAtT = T; }
   }
@@ -2614,14 +2616,11 @@ test('the saturated-liquid line table is the curve it tabulates', () => {
 });
 
 test('compressed liquid is the property surface\'s own, read cheaply', () => {
-  // subcooledLiquidV(u, P) squeezes the saturated-liquid row with the surface's
-  // OWN bulk modulus rather than a correlation beside it, so the test is
+  // subcooledLiquidV(u, P) squeezes the saturated-liquid row the way the
+  // surface does rather than by a correlation beside it, so the test is
   // whether it reproduces the surface: invert calculateState directly for the
   // v at (u, P) and compare, over every pressure from each row's saturation up
-  // to 220 bar. The quoted fidelity is what the closure's comments claim, and
-  // the near-critical figure is the one worth watching - K falls to 27 MPa by
-  // 360 C, so the exponential has the most work to do there.
-  const bands: Array<[number, number]> = [[20, 1e-4], [250, 1e-3], [300, 2e-3], [340, 4e-3], [361, 1e-2]];
+  // to 220 bar, and the temperature with it.
   for (const T of [20, 50, 100, 150, 200, 250, 280, 300, 320, 340, 350, 360]) {
     const TK = T + 273.15;
     const u = saturatedLiquidEnergy(TK);
@@ -2643,11 +2642,22 @@ test('compressed liquid is the property surface\'s own, read cheaply', () => {
       const e = Math.abs(subcooledLiquidV(u, P) / (0.5 * (lo + hi)) - 1);
       if (e > worst) { worst = e; atP = Pbar; }
     }
-    const tol = bands.find(([TT]) => T <= TT)![1];
-    assert(worst < tol, `at ${T} C the tabulated compressed liquid is ${(100 * worst).toFixed(4)}% off ` +
-      `the surface's own at ${atP} bar, past the ${(100 * tol).toFixed(2)}% this band allows`);
+    assert(worst < 1e-5, `at ${T} C the tabulated compressed liquid is ${(100 * worst).toFixed(4)}% off ` +
+      `the surface's own at ${atP} bar`);
+    const own = calculateState(1, u, subcooledLiquidV(u, 220e5)).temperature;
+    assert(Math.abs(tempOfSubcooledU(u, 220e5) - own) < 0.01,
+      `at ${T} C squeezed to 220 bar it reads ${tempOfSubcooledU(u, 220e5).toFixed(3)} K, the surface ${own.toFixed(3)} K`);
   }
-  // The direction and the magnitude, because an exponential of the wrong sign
+  // The profile reads its water off an isobar built for the purpose
+  for (const Pbar of [5, 60, 165, 215, 400]) {
+    for (let T = 280; T < 645; T += 3.7) {
+      const at = liquidAt(T, Pbar * 1e5), { u: [u], v: [v] } = liquidProfileAtShift([T], [0], 0, 1e9, Pbar * 1e5);
+      if (Pbar < 220 && T >= saturationTemperature(Pbar * 1e5)) break;
+      assert(Math.abs(u - at.specificEnergy) < 200, `${T} K at ${Pbar} bar: ${u} J/kg along the isobar, ${at.specificEnergy} on the surface`);
+      assert(Math.abs(v * at.density - 1) < 2e-4, `${T} K at ${Pbar} bar: ${v * at.density} of the surface's volume along the isobar`);
+    }
+  }
+  // The direction and the magnitude, because a squeeze of the wrong sign
   // would still be smooth: water at 200 C is ~1.3% denser at 165 bar than on
   // its own saturation line at 15.5 bar.
   const u200 = saturatedLiquidEnergy(473.15);
@@ -2673,7 +2683,7 @@ test('a nearly water-solid tube has a pressure, and it rises with the packing', 
   const vLiq = subcooledLiquidV(uFeed, 120e5);
   const mass = 0.97 * geom.tubeVolume / vLiq;
   const pin: OtsgWallPin = {
-    zoneTemps: [tempOfSubcooledU(uFeed) + 10], hA3Full: 1200 * geom.heatArea,
+    zoneTemps: [tempOfSubcooledU(uFeed, 120e5) + 10], hA3Full: 1200 * geom.heatArea,
     hA1Full: 4000 * geom.heatArea, WSteam: 0, liquidNozzles: [],
   };
   let lastP = 0;
@@ -2701,11 +2711,11 @@ test('the economizer march is the analytic exponential approach', () => {
     // The nozzle carries an ENTHALPY; the stream arrives at the temperature of
     // its energy, h - P v (liquidEnergyOfH). Build the enthalpy of water at a
     // known temperature so the round trip is the thing being checked.
-    const u0 = saturatedLiquidEnergy(460);
+    const u0 = liquidAt(460, P).specificEnergy;
     const h = u0 + P * subcooledLiquidV(u0, P);
     const trace = { s: [] as number[], T: [] as number[], w: [] as number[] };
     marchLiquidStreams([TWall], [1], hA, [{ zone: 0, W, h }], TWall, TWall, P, trace);
-    const TIn = tempOfSubcooledU(liquidEnergyOfH(h, P));
+    const TIn = tempOfSubcooledU(liquidEnergyOfH(h, P), P);
     assert(Math.abs(TIn - 460) < 1e-3,
       `h = u + Pv at 460 K did not come back as 460 K but as ${TIn.toFixed(4)} K`);
     const want = TWall - (TWall - TIn) * Math.exp(-hA / (W * CP_TUBE_LIQUID));
@@ -2737,7 +2747,7 @@ test('the shape fit recovers the ledger mean, and is monotone in its shift', () 
   // A cold-skewed profile, the shape a once-through bundle actually has.
   const T = Array.from({ length: 40 }, (_, k) => 480 + 140 * Math.pow(k / 39, 2.5));
   const s = Array.from({ length: 40 }, (_, k) => k / 39);
-  const uM = liquidProfileEnergies(T);
+  const uM = liquidProfileEnergies(T, 165e5);
   const uBarM = uM.reduce((a, b) => a + b, 0) / uM.length;
   // Monotone: the fitted profile's own mean rises with the target, and the
   // whole curve moves with it (the shift is the only degree of freedom).

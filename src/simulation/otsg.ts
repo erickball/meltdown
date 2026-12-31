@@ -49,6 +49,8 @@ import {
   saturatedLiquidEnergy,
   saturatedVaporEnergy,
   saturatedLiquidDensity,
+  liquidSqueeze,
+  liquidWarming,
   saturatedVaporDensity,
   estimateVaporV,
   liquidViscosity,
@@ -443,17 +445,10 @@ const SUB_T_LO = 274, SUB_T_HI = 647.09, SUB_SAMPLES = 4096;
 /** How close to the critical point the line has to stay invertible before the
  *  tabulation is a real problem rather than the data's own last half-kelvin. */
 const SUB_T_CEILING_MIN = 646;
-/** Compression used to read the isothermal bulk modulus off the property
- *  surface (fraction of v_f). Small enough that it is the surface's local
- *  stiffness, large enough to sit well clear of its interpolation noise. */
-const SUB_K_PROBE = 1e-3;
 interface SubLine {
   u: Float64Array; T: Float64Array; v: Float64Array;
   /** Pa - saturation pressure at each row, the pressure its v_f belongs to. */
   Psat: Float64Array;
-  /** Pa - isothermal bulk modulus -v (dP/dv)_T, read off the property surface
-   *  itself at each row (see subcooledLiquidV). */
-  K: Float64Array;
   n: number;
 }
 let subLine: SubLine | null = null;
@@ -491,34 +486,12 @@ function subcooledLine(): SubLine {
       `The saturation table's energy column has stopped rising with temperature far below the ` +
       `critical point - that is a property-data defect, not a near-critical corner.`);
   }
-  // THE STIFFNESS OF THE LIQUID, read off the property surface rather than
-  // correlated: compress each row's saturated liquid by SUB_K_PROBE at its own
-  // energy and ask the surface what pressure that is. K = dP/(dv/v) is then
-  // the surface's own isothermal bulk modulus, so the compressed-liquid volume
-  // below has ONE source and no constants of its own. (It agrees with the
-  // measured table in bulk-modulus.txt to 1 part in 1000 at every temperature
-  // from 50 to 360 C, which is how the surface came by it.)
-  const Psats: number[] = [], Ks: number[] = [];
-  for (let i = 0; i < Ts.length; i++) {
-    const Psat = saturationPressure(Ts[i]);
-    const P1 = calculateState(1, us[i], vs[i] * (1 - SUB_K_PROBE)).pressure;
-    const K = (P1 - Psat) / SUB_K_PROBE;
-    if (!(K > 0)) {
-      throw new Error(`[OTSG] the property surface's liquid is not stiff at ${Ts[i].toFixed(2)} K: ` +
-        `compressing saturated liquid (${(vs[i] * 1e6).toFixed(1)} mL/kg at ` +
-        `${(Psat / 1e5).toFixed(3)} bar) by ${(100 * SUB_K_PROBE).toFixed(1)}% reads ` +
-        `${(P1 / 1e5).toFixed(3)} bar, a bulk modulus of ${(K / 1e6).toFixed(1)} MPa. ` +
-        `Water cannot be squeezed into a lower pressure.`);
-    }
-    Psats.push(Psat); Ks.push(K);
-  }
   console.log(`[OTSG] saturated-liquid index built: ${Ts.length} points, ` +
-    `${SUB_T_LO} - ${top.toFixed(2)} K (u_f up to ${(us[us.length - 1] / 1e3).toFixed(1)} kJ/kg, ` +
-    `bulk modulus ${(Ks[0] / 1e6).toFixed(0)} down to ${(Ks[Ks.length - 1] / 1e6).toFixed(0)} MPa); ` +
+    `${SUB_T_LO} - ${top.toFixed(2)} K (u_f up to ${(us[us.length - 1] / 1e3).toFixed(1)} kJ/kg); ` +
     `above that the table's own energy column is not monotone and water is not subcooled`);
   return (subLine = {
     u: Float64Array.from(us), T: Float64Array.from(Ts), v: Float64Array.from(vs),
-    Psat: Float64Array.from(Psats), K: Float64Array.from(Ks),
+    Psat: Float64Array.from(Ts, saturationPressure),
     n: Ts.length - 1,
   });
 }
@@ -550,18 +523,8 @@ function subcooledIndex(tab: SubLine, u: number): number {
  * to 219. Incompressible liquid cannot say what the pressure of that tube is,
  * and with section 1's volume priced honestly it cannot even pack it.
  *
- * Integrating dv/v = -dP/K at constant K gives the exponential, which is
- * also why it is written that way rather than as the first-order (1 - x/K):
- * the two agree to the model's own accuracy where the correction is small, and
- * where K falls away near the dome top the exponential stays positive and
- * monotone instead of passing through zero.
- *
- * K is the property surface's OWN stiffness at each row (subcooledLine), so
- * this is the surface's compressed liquid read cheaply, not a correlation
- * beside it. Measured fidelity against inverting the surface directly, over
- * every pressure from saturation to 220 bar: exact to 4 decimal places below
- * 250 C, 0.09% at 300 C, 0.29% at 340 C, and 0.80% worst at 360 C - inside the
- * closure's own shape assumptions, and verified in test-suite.
+ * The squeeze is the property surface's own (liquidSqueeze), so this is the
+ * surface's compressed liquid read cheaply, not a correlation beside it.
  */
 export function subcooledLiquidV(u: number, P: number): number {
   const tab = subcooledLine();
@@ -569,12 +532,12 @@ export function subcooledLiquidV(u: number, P: number): number {
   const f = i.f;
   const v = tab.v[i.i] + (tab.v[i.i + 1] - tab.v[i.i]) * f;
   const Psat = tab.Psat[i.i] + (tab.Psat[i.i + 1] - tab.Psat[i.i]) * f;
-  const K = tab.K[i.i] + (tab.K[i.i + 1] - tab.K[i.i]) * f;
+  const T = tab.T[i.i] + (tab.T[i.i + 1] - tab.T[i.i]) * f;
   // Below its own saturation pressure this liquid is not liquid, and the
   // closure never asks (u is capped at u_f(P) wherever it does) - but the
   // expression runs continuously both ways, so interpolation noise of a few Pa
   // at the boundary costs nothing and needs no case of its own.
-  return v * Math.exp(-(P - Psat) / K);
+  return v / (1 + liquidSqueeze(T, P - Psat));
 }
 
 /** v_f on the saturated-liquid line at the temperature whose energy is u -
@@ -908,7 +871,7 @@ export function evaluateOtsg(
 
   // Representative wall-facing temperatures: subcooled at its mean
   // (inverted from u1Bar), two-phase at T_sat, superheated at its state.
-  const T1 = m1 > 0 ? tempOfSubcooledU(Math.min(u1Bar, sat.u_f)) : sat.T;
+  const T1 = m1 > 0 ? tempOfSubcooledU(Math.min(u1Bar, sat.u_f), P) : sat.T;
   const T3 = m3 > 0 ? calculateState(1, fin.u3, fin.v3).temperature : sat.T;
 
   const V1 = m1 * fin.v1, V2 = m2 * fin.v2, V3 = m3 * fin.v3;
@@ -1922,11 +1885,11 @@ export function marchLiquidStreams(
         `is not a nozzle on this tube.`);
     }
     into[z.zone] += z.W;
-    // Arriving water is placed on the real saturated-liquid line at its own
-    // energy, not on the march's constant cp and not at its enthalpy: the
+    // Arriving water is at the real temperature of its own
+    // energy and pressure, not on the march's constant cp and not at its enthalpy: the
     // temperature a stream ARRIVES at is a property, while the cp is only how
     // fast it closes on its wall.
-    if (z.W > 0) sources.push({ zone: z.zone, W: z.W, T: tempOfSubcooledU(liquidEnergyOfH(z.h, P)) });
+    if (z.W > 0) sources.push({ zone: z.zone, W: z.W, T: tempOfSubcooledU(liquidEnergyOfH(z.h, P), P) });
   }
   // Counted from the FEED end up, unlike the steam pass: the economizer's
   // lower boundary is the tube's own end.
@@ -1988,12 +1951,60 @@ export function marchLiquidStreams(
   return { transit: march.Q };
 }
 
-/** The economizer's temperature profile read as specific energies on the real
- *  saturated-liquid line, so the constant cp the march is walked with does not
- *  leak into the state it describes. */
-export function liquidProfileEnergies(T: readonly number[]): number[] {
-  const tab = subcooledLine();
-  return T.map(t => saturatedLiquidEnergy(Math.min(Math.max(t, tab.T[0]), tab.T[tab.n])));
+/** Water along one pressure, from the bottom of the saturated-liquid line to
+ *  saturation (or the line's top, above the dome): what subcooledLiquidV and
+ *  liquidAt say at LIQUID_ISOBAR_NODES + 1 places, and a cubic with a continuous
+ *  slope between them. A profile asks for a hundred stations several times over
+ *  at each pressure the closure tries. */
+interface LiquidIsobar { T: Float64Array; u: Float64Array; v: Float64Array; slopeV: Float64Array; slopeU: Float64Array }
+const LIQUID_ISOBAR_NODES = 48;
+
+function buildLiquidIsobar(P: number): LiquidIsobar {
+  const tab = subcooledLine(), n = LIQUID_ISOBAR_NODES;
+  const top = P < P_CRITICAL ? Math.min(saturationTemperature(P), tab.T[tab.n]) : tab.T[tab.n];
+  const T = new Float64Array(n + 1), u = new Float64Array(n + 1), v = new Float64Array(n + 1);
+  for (let i = 0; i <= n; i++) {
+    // Closer together toward the top, where water changes fastest
+    const x = 1 - i / n, Ts = top - (top - tab.T[0]) * x * x;
+    const y = Math.max(0, liquidSqueeze(Ts, P - saturationPressure(Ts)));
+    T[i] = Ts + liquidWarming(Ts, y);
+    u[i] = saturatedLiquidEnergy(Ts);
+    v[i] = 1 / (saturatedLiquidDensity(Ts) * (1 + y));
+  }
+  return { T, u, v, slopeV: nodeSlopes(u, v), slopeU: nodeSlopes(T, u) };
+}
+
+/** dy/dx at each node: of the parabola through it and its neighbours. */
+function nodeSlopes(x: Float64Array, y: Float64Array): Float64Array {
+  const n = x.length - 1, out = new Float64Array(n + 1);
+  for (let i = 0; i <= n; i++) {
+    const m = Math.min(n - 1, Math.max(1, i));
+    const a = (y[m] - y[m - 1]) / (x[m] - x[m - 1]), b = (y[m + 1] - y[m]) / (x[m + 1] - x[m]);
+    out[i] = a + (b - a) / (x[m + 1] - x[m - 1]) * (2 * x[i] - x[m - 1] - x[m]);
+  }
+  return out;
+}
+
+/** The cubic through the nodes, at `at`; its end value outside them. */
+function readNodes(x: Float64Array, y: Float64Array, slope: Float64Array, at: number): number {
+  let lo = 0, hi = x.length - 1;
+  if (at <= x[lo]) return y[lo];
+  if (at >= x[hi]) return y[hi];
+  while (hi - lo > 1) {
+    const mid = (lo + hi) >> 1;
+    if (x[mid] <= at) lo = mid; else hi = mid;
+  }
+  const h = x[hi] - x[lo], f = (at - x[lo]) / h, d = y[hi] - y[lo], a = slope[lo] * h, b = slope[hi] * h;
+  return y[lo] + f * (a + f * (3 * d - 2 * a - b + f * (a + b - 2 * d)));
+}
+
+/** The economizer's temperature profile read as the specific energies water has
+ *  at those temperatures and the tube's pressure, so the constant cp the march
+ *  is walked with does not leak into the state it describes. A station hotter
+ *  than saturation has the saturated liquid's at its temperature. */
+export function liquidProfileEnergies(T: readonly number[], P: number, isobar = buildLiquidIsobar(P)): number[] {
+  const tab = subcooledLine(), top = isobar.T[LIQUID_ISOBAR_NODES];
+  return T.map(t => t <= top ? readNodes(isobar.T, isobar.u, isobar.slopeU, t) : saturatedLiquidEnergy(Math.min(t, tab.T[tab.n])));
 }
 
 /** The economizer's profile along the tube, as the closure carries it. */
@@ -2111,14 +2122,15 @@ export function liquidProfileAtShift(
     throw new Error(`[OTSG] the economizer's profile has ${profileT.length} temperatures at ` +
       `${s.length} stations - they have to describe the same curve.`);
   }
-  return profileAtShift(liquidProfileEnergies(profileT), w, s, c, uF, P);
+  const isobar = buildLiquidIsobar(P);
+  return profileAtShift(liquidProfileEnergies(profileT, P, isobar), w, s, c, uF, isobar);
 }
 
 /** The shift applied to energies and weights already in hand - the form the
  *  fit's inner loop uses, so neither the temperature conversion nor the
  *  quadrature weights are rebuilt per iteration. */
 function profileAtShift(
-  uM: readonly number[], w: readonly number[], s: readonly number[], c: number, uF: number, P: number,
+  uM: readonly number[], w: readonly number[], s: readonly number[], c: number, uF: number, isobar: LiquidIsobar,
 ): OtsgLiquidProfile {
   const n = uM.length;
   const u = new Array<number>(n).fill(0);
@@ -2127,7 +2139,7 @@ function profileAtShift(
   let uCold = Infinity, uHot = -Infinity;
   for (let i = 0; i < n; i++) {
     const ui = Math.min(Math.max(uM[i] + c, 0), uF);
-    const vi = subcooledLiquidV(ui, P);
+    const vi = readNodes(isobar.u, isobar.v, isobar.slopeV, ui);
     u[i] = ui; v[i] = vi;
     const dm = w[i] / vi;
     mass += dm; energy += dm * ui; wSum += w[i];
@@ -2140,7 +2152,7 @@ function profileAtShift(
   // end held no more water per metre than its hot end.
   const vBar = wSum / mass;
   const uBar = energy / mass;
-  return { s: [...s], u, v, shift: c, uCold, uHot, uBar, vBar, vRatio: vBar / subcooledLiquidV(uBar, P) };
+  return { s: [...s], u, v, shift: c, uCold, uHot, uBar, vBar, vRatio: vBar / readNodes(isobar.u, isobar.v, isobar.slopeV, uBar) };
 }
 
 export function fitLiquidShape(
@@ -2155,8 +2167,8 @@ export function fitLiquidShape(
     throw new Error(`[OTSG] the economizer's profile has ${profileT.length} temperatures at ` +
       `${s.length} stations - they have to describe the same curve.`);
   }
-  const uM = liquidProfileEnergies(profileT);
-  const meanAt = (c: number): number => profileAtShift(uM, w, s, c, uF, P).uBar;
+  const isobar = buildLiquidIsobar(P), uM = liquidProfileEnergies(profileT, P, isobar);
+  const meanAt = (c: number): number => profileAtShift(uM, w, s, c, uF, isobar).uBar;
   let uMin = Infinity, uMax = -Infinity;
   for (const x of uM) { if (x < uMin) uMin = x; if (x > uMax) uMax = x; }
   // The whole profile is at or above saturation: the section has no subcooled
@@ -2202,7 +2214,7 @@ export function fitLiquidShape(
     // cannot stall.
     c = guessed ? shiftGuess! : 0.5 * (lo + hi);
     for (let i = 0; i < 40; i++) {
-      const fitted = profileAtShift(uM, w, s, c, uF, P);
+      const fitted = profileAtShift(uM, w, s, c, uF, isobar);
       const f = fitted.uBar - uTarget;
       if (f < 0) lo = c; else hi = c;
       // 1 J/kg: four decades inside the properties' own noise, and the fit's
@@ -2212,7 +2224,7 @@ export function fitLiquidShape(
       c = next > lo && next < hi ? next : 0.5 * (lo + hi);
     }
   }
-  return profileAtShift(uM, w, s, c, uF, P);
+  return profileAtShift(uM, w, s, c, uF, isobar);
 }
 
 /**
@@ -2621,8 +2633,8 @@ export function evaluateOtsgPartition(
     const h1Bar = u1 + P * v1;
     const h2Bar = (sat.u_f + x2Bar * (sat.u_g - sat.u_f)) + P * v2;
     const h3Bar = u3 + P * v3;
-    const T1 = m1 > 0 ? tempOfSubcooledU(Math.min(u1, sat.u_f)) : sat.T;
-    const T2 = m2 > 0 && x2Bar < 0 ? tempOfSubcooledU(Math.min(sat.u_f, sat.u_f + x2Bar * (sat.u_g - sat.u_f))) : sat.T;
+    const T1 = m1 > 0 ? tempOfSubcooledU(Math.min(u1, sat.u_f), P) : sat.T;
+    const T2 = m2 > 0 && x2Bar < 0 ? tempOfSubcooledU(Math.min(sat.u_f, sat.u_f + x2Bar * (sat.u_g - sat.u_f)), P) : sat.T;
     const T3 = m3 > 0 && (u3 > sat.u_g + 1e3 || P >= P_CRITICAL)
       ? probe(u3, v3, 'steam section').temperature
       : sat.T;
@@ -3278,16 +3290,16 @@ export function liquidEnergyOfH(h: number, P: number): number {
   return u;
 }
 
-/** Invert specific energy to temperature along the saturated-liquid line -
- *  the same table subcooledLiquidV reads, in its other column. Above the
- *  line's ceiling it returns the ceiling: the caller that cares that a state
- *  is not subcooled is subcooledLiquidV, which says so loudly. */
-export function tempOfSubcooledU(u: number): number {
+/** Temperature of subcooled liquid at (u, P): that of saturated liquid of its
+ *  energy, off the same table subcooledLiquidV reads, and what the pressure
+ *  adds. Above the line's ceiling it returns the ceiling: the caller that cares
+ *  that a state is not subcooled is subcooledLiquidV, which says so loudly. */
+export function tempOfSubcooledU(u: number, P: number): number {
   const tab = subcooledLine();
-  if (u <= tab.u[0]) return tab.T[0];
   if (u >= tab.u[tab.n]) return tab.T[tab.n];
-  const i = subcooledIndex(tab, u);
-  return tab.T[i] + (tab.T[i + 1] - tab.T[i]) * (u - tab.u[i]) / (tab.u[i + 1] - tab.u[i]);
+  const { i, f } = subcooledLineRow(tab, u);
+  const T = tab.T[i] + (tab.T[i + 1] - tab.T[i]) * f, Psat = tab.Psat[i] + (tab.Psat[i + 1] - tab.Psat[i]) * f;
+  return T + liquidWarming(T, liquidSqueeze(T, P - Psat));
 }
 
 // ---------------------------------------------------------------------------

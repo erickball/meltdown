@@ -169,7 +169,6 @@ export {
   setDebugNodeId,
   clearPressureHistory,
   bulkModulus,
-  numericalBulkModulus,
   type WaterPropsProfile,
 } from './water-properties';
 

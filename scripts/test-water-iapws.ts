@@ -4,14 +4,6 @@
  * steam and saturation, over the range plants run in. The reference is
  * lib/water-reference.json; build-water-reference.py makes it.
  *
- * Pressurized hot water is far off, and that is written down here rather than
- * hidden in a wide limit (SOFT below). The game's water has the temperature of
- * its energy alone, off the saturation line, and carries its pressure as a
- * stretch of the density at that temperature. Real water at 300 C and 155 bar
- * holds less energy than saturated water as hot, so it is a few degrees hotter
- * than the game makes it, and more than twice as stiff. A fix moves these
- * numbers: change them with it.
- *
  *   npx tsx scripts/test-water-iapws.ts   (also part of `npm test`)
  */
 import * as fs from 'fs';
@@ -72,40 +64,25 @@ test('steam, from a condenser to a superheater', () => {
   }
 });
 
-/** The game's water at the tables' pressure and temperature. */
-function water(r: Point): { rho: number; u: number } {
-  const u = Water.saturatedLiquidEnergy(r.T);
-  let lo = r.rho * 0.97, hi = r.rho * 1.05;
-  for (let i = 0; i < 50; i++) {
-    const mid = (lo + hi) / 2;
-    if (at(mid, u).pressure < r.bar * 1e5) lo = mid; else hi = mid;
-  }
-  return { rho: (lo + hi) / 2, u };
-}
-
-test('water at its temperature and pressure: density and energy', () => {
+test('water under pressure, as cold as a sea and as hot as a PWR', () => {
   for (const r of ref.water) {
-    const w = water(r), what = `water at ${r.T} K and ${r.bar} bar`;
-    within(`${what}: the density`, w.rho / r.rho, r.bar <= 155 ? 0.003 : 0.025);
-    const off = (w.u - r.u) / 1e3;
-    assert(off > -0.1 && off < (r.bar <= 155 ? 17 : 45), `${what} holds ${off.toFixed(1)} kJ/kg more than the tables'`);
-  }
-});
-
-/** Of the tables' value: [K, bar, stiffness, pressure per unit of heat, heat
- *  capacity at constant volume]. */
-const SOFT: Array<[number, number, number, number, number]> = [
-  [290, 70, 0.972, 0.993, 1.011], [373, 70, 0.873, 0.868, 1.122], [500, 70, 0.666, 0.671, 1.430], [550, 70, 0.585, 0.602, 1.631],
-  [290, 155, 0.947, 0.970, 1.018], [373, 155, 0.847, 0.837, 1.125], [500, 155, 0.621, 0.609, 1.432], [550, 155, 0.511, 0.498, 1.636],
-  [573, 155, 0.453, 0.445, 1.775], [600, 155, 0.384, 0.408, 2.026],
-];
-test('water under pressure is as much too soft as it was', () => {
-  for (const [T, bar, stiff, grun, cv] of SOFT) {
-    const r = ref.water.find(p => p.T === T && p.bar === bar)!, w = water(r), a = answers(w.rho, w.u, 'liquid');
-    for (const [what, is, was] of [['stiffness', a.stiff / r.stiff, stiff], ['pressure per unit of heat', a.grun / r.grun, grun],
-      ['heat capacity', a.cv / r.cv, cv]] as const) {
-      assert(Math.abs(is - was) < 0.02, `water at ${T} K and ${bar} bar: the ${what} is ${is.toFixed(3)} of the tables', and was ${was}`);
-    }
+    const what = `water at ${r.T} K and ${r.bar} bar`, s = at(r.rho, r.u), w = Water.liquidAt(r.T, r.bar * 1e5);
+    // The pressure rides on a small stretch of the density, so a saturated
+    // density a few thousandths of a per cent out is a bar or two
+    assert(Math.abs(s.pressure / 1e5 - r.bar) < 1, `${what} reads ${(s.pressure / 1e5).toFixed(2)} bar`);
+    assert(Math.abs(s.temperature - r.T) < 0.1, `${what} reads ${s.temperature.toFixed(2)} K`);
+    within(`${what}: the density`, w.density / r.rho, 0.0001);
+    assert(Math.abs(w.specificEnergy - r.u) < 300, `${what} holds ${((w.specificEnergy - r.u) / 1e3).toFixed(2)} kJ/kg more than the tables'`);
+    const back = at(w.density, w.specificEnergy);
+    within(`${what}: the pressure it was made at`, back.pressure / r.bar / 1e5, 1e-4);
+    assert(Math.abs(back.temperature - r.T) < 0.001, `${what} made at that temperature reads ${back.temperature.toFixed(4)} K`);
+    const a = answers(w.density, w.specificEnergy, 'liquid'), slopes = Water.liquidSlopes(w.specificEnergy, 1 / w.density);
+    within(`${what}: the stiffness`, a.stiff / r.stiff, 0.001);
+    within(`${what}: the pressure per unit of heat`, a.grun / r.grun, 0.04);
+    within(`${what}: the heat capacity`, a.cv / r.cv, 0.003);
+    within(`${what}: the stiffness the solver is told`, slopes.rhoC2 / r.stiff, 0.005);
+    within(`${what}: the pressure per unit of heat the solver is told`, slopes.dPdu / w.density / r.grun, 0.04);
+    within(`${what}: the heat capacity the solver is told`, slopes.cv / r.cv, 0.005);
   }
 });
 

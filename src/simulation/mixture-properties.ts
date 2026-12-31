@@ -100,16 +100,17 @@ export interface MixtureState {
 /**
  * The room the liquid leaves the gas, and what the gas's pressure does to it.
  *
- * `liquidVolume0` is the liquid at saturation density, m_liquid · v_f(T).
- * With no gas the vapour space is V − liquidVolume0 (zero, not negative, for
- * a compressed liquid). With n moles of gas at temperature T the gas presses
- * on the liquid at P_gas = n R T / V_gas and the liquid gives way by
- * liquidVolume0 · P_gas / K (K the liquid's bulk modulus), so
+ * `liquidVolume0` is the liquid at saturation density, m_liquid · v_f(Ts),
+ * and Ts the temperature of saturated liquid with its energy (a two-phase
+ * node's own temperature). With no gas the vapour space is V − liquidVolume0
+ * (zero, not negative, for a compressed liquid). With n moles of gas at
+ * temperature T the gas presses on the liquid at P_gas = n R T / V_gas, which
+ * squeezes it by y (its density over saturated, less one):
  *
- *     V_gas = (V − liquidVolume0) + liquidVolume0 · n R T / (K · V_gas)
+ *     V_gas = V − liquidVolume0 / (1 + y),   P_gas = the pressure water takes
+ *                                            to be squeezed by y (liquidOverpressure)
  *
- * whose positive root is returned. For a liquid-full node (V ≤ liquidVolume0)
- * the first term is zero or negative and the gas sits in a pocket it has
+ * For a liquid-full node (V ≤ liquidVolume0) the gas sits in a pocket it has
  * squeezed open: 316 mol of air in an 8 m³ water-full casing gets 0.05 m³
  * at 146 bar, which is what it takes - and why a casing vents its air up
  * the discharge long before that. A node with no liquid has the whole
@@ -117,19 +118,39 @@ export interface MixtureState {
  * branches give V − liquidVolume0 → 0 there).
  */
 export function vapourSpace(
-  liquidVolume0: number, volume: number, gasMoles: number, temperature: number
+  liquidVolume0: number, volume: number, gasMoles: number, temperature: number, Ts: number = temperature
 ): number {
   if (!(liquidVolume0 > 0)) return volume;
   const free = volume - liquidVolume0;
   if (!(gasMoles > 0)) return Math.max(0, free);
-  const K = Water.bulkModulus(temperature - 273.15);
-  const give = liquidVolume0 * gasMoles * R_GAS * temperature / K;
-  const disc = Math.sqrt(free * free + 4 * give);
-  // The positive root, in the form that does not cancel: a trace of gas in
-  // a compressed liquid has free < 0 and give ~ 1e-17, and (free + disc)
-  // is the difference of two nearly equal numbers - it came out as exactly
-  // zero, and everything priced over it was infinite.
-  return free >= 0 ? 0.5 * (free + disc) : 2 * give / (disc - free);
+  const nRT = gasMoles * R_GAS * temperature, K = Water.liquidOverpressureSlope(Ts, 0);
+  // Water of constant stiffness K makes it a quadratic, which starts the solve
+  const give = liquidVolume0 * nRT / K, disc = Math.sqrt(free * free + 4 * give);
+  // Two forms of the unknown, so that no step takes a small volume from the
+  // difference of two large ones: the squeeze where there is room beside the
+  // liquid, the pocket itself where there is none. P·V_gas rises with either.
+  if (free >= 0) {
+    let y = nRT / (0.5 * (free + disc)) / K;
+    for (let i = 0; i < 50; i++) {
+      const P = Water.liquidOverpressure(Ts, y), room = free + liquidVolume0 * y / (1 + y);
+      const step = (P * room - nRT)
+        / (Water.liquidOverpressureSlope(Ts, y) * room + P * liquidVolume0 / (1 + y) ** 2);
+      y -= step;
+      if (Math.abs(step) <= 1e-12 * y) return free + liquidVolume0 * y / (1 + y);
+    }
+  } else {
+    let pocket = 2 * give / (disc - free);
+    for (let i = 0; i < 50; i++) {
+      const y = (pocket - free) / (volume - pocket), P = Water.liquidOverpressure(Ts, y);
+      const step = (P * pocket - nRT)
+        / (P + pocket * Water.liquidOverpressureSlope(Ts, y) * liquidVolume0 / (volume - pocket) ** 2);
+      pocket -= step;
+      if (Math.abs(step) <= 1e-12 * pocket) return pocket;
+    }
+  }
+  throw new Error(
+    `[Mixture] no vapour space found for ${gasMoles} mol of gas at ${temperature} K beside ${liquidVolume0} m3 ` +
+    `of liquid (saturated at ${Ts} K) in ${volume} m3`);
 }
 
 /**
@@ -137,9 +158,9 @@ export function vapourSpace(
  * node's temperature, compressed by the gas sharing the vapour space.
  *
  * Saturated density is the liquid at P_sat(T). Under a gas blanket the
- * liquid sits at P_sat + P_gas, and vapourSpace() already shrinks it by
- * liquidVolume0 · P_gas / K to make room for the gas - so the liquid really
- * occupies V − V_gas, at ρ_f / (1 − P_gas/K). This is that same statement
+ * liquid sits at P_sat + P_gas, and vapourSpace() already squeezes it to make
+ * room for the gas - so the liquid really occupies V − V_gas, at ρ_f (1 + y).
+ * This is that same statement
  * read back as a density (the two agree to rounding: m_l / (V − V_gas)),
  * written in a form that stays finite when there is no liquid to divide by.
  * No gas gives ρ_f exactly.
@@ -157,13 +178,7 @@ export function twoPhaseLiquidDensity(node: FlowNode): number {
   const moles = f.ncg ? totalMoles(f.ncg) : 0;
   if (!(moles > 0)) return rho_f;
   const P_gas = moles * R_GAS * f.temperature / nodeGasVolume(node);
-  const squeeze = 1 - P_gas / Water.bulkModulus(f.temperature - 273.15);
-  if (!(squeeze > 0) || !Number.isFinite(squeeze)) {
-    throw new Error(
-      `[Mixture] ${node.id}: gas pressure ${P_gas} Pa over the liquid leaves it no volume ` +
-      `(1 - P_gas/K = ${squeeze}; ${moles} mol in ${nodeGasVolume(node)} m3 at ${f.temperature} K)`);
-  }
-  return rho_f / squeeze;
+  return rho_f * (1 + Water.liquidSqueeze(f.temperature, P_gas));
 }
 
 /** Liquid volume at saturation density for a water state (the aerosol
@@ -173,6 +188,11 @@ function liquidVolumeAtSaturation(waterMass: number, quality: number, phase: str
   const liquidMass = waterMass * (1 - Math.max(0, Math.min(1, quality)));
   if (!(liquidMass > 0)) return 0;
   return liquidMass / Water.saturatedLiquidDensity(temperature);
+}
+
+/** The Ts of vapourSpace: a full liquid's is in its energy, not its temperature. */
+function saturationTemperatureOf(phase: string, temperature: number, waterSpecificEnergy: number): number {
+  return phase === 'liquid' ? Water.liquidSaturationTemperature(waterSpecificEnergy) : temperature;
 }
 
 /**
@@ -190,9 +210,11 @@ export function nodeGasVolume(node: FlowNode): number {
   if (f.gasVolume !== undefined && Number.isFinite(f.gasVolume) && (f.gasVolume > 0 || !(moles > 0))) {
     return f.gasVolume;
   }
+  if (f.phase === 'liquid' && !(moles > 0)) return 0;
+  const waterEnergy = f.internalEnergy - (f.ncg ? mixtureEnergy(f.ncg, f.temperature) : 0);
+  const Ts = saturationTemperatureOf(f.phase, f.temperature, waterEnergy / f.mass);
   return vapourSpace(
-    liquidVolumeAtSaturation(f.mass, f.quality ?? 0, f.phase, f.temperature),
-    node.volume, moles, f.temperature);
+    liquidVolumeAtSaturation(f.mass, f.quality ?? 0, f.phase, Ts), node.volume, moles, f.temperature, Ts);
 }
 
 /**
@@ -221,7 +243,7 @@ export function solveMixtureState(
       pressure: ws.pressure,
       steamPressure: ws.pressure,
       gasPressure: 0,
-      gasVolume: vapourSpace(
+      gasVolume: ws.phase === 'liquid' ? 0 : vapourSpace(
         liquidVolumeAtSaturation(waterMass, ws.quality, ws.phase, ws.temperature), volume, 0, ws.temperature),
       phase: ws.phase,
       quality: ws.quality,
@@ -469,18 +491,22 @@ export function solveMixtureState(
   const gasEnergy = mixtureEnergy(ncg!, T);
   // The gas's pressure over the room the liquid leaves it. For a liquid-full
   // node the tables' ws.pressure already carries the compression the water
-  // has at v = V/m; the gas pocket compresses it further by V_gas, so the
-  // gas adds K·V_gas/V_liquid0 on top - which is n R T / V_gas by the
-  // quadratic (vapourSpace). Written that way so that the no-gas limit
+  // has at v = V/m; the gas pocket squeezes it further, so the gas adds what
+  // that further squeeze takes (n R T / V_gas is the whole of it from
+  // saturation: vapourSpace). Written as that difference, over the pocket's
+  // own volume, so that the no-gas limit
   // lands exactly on the tables, not one rounding off them. Where there is
-  // room beside the liquid the K form is the difference of two nearly equal
+  // room beside the liquid that form is the difference of two nearly equal
   // volumes over the liquid's: for the first drops of a fog, all rounding
   // (humid air at 1.1 bar came out at 0.05 and 1.27). n R T / V_gas is not.
-  const liquidVolume0 = liquidVolumeAtSaturation(waterMass, ws.quality, ws.phase, T);
-  const gasVolume = vapourSpace(liquidVolume0, volume, gasMoles, T);
+  const Ts = saturationTemperatureOf(ws.phase, T, ws.specificEnergy);
+  const liquidVolume0 = liquidVolumeAtSaturation(waterMass, ws.quality, ws.phase, Ts);
+  const gasVolume = vapourSpace(liquidVolume0, volume, gasMoles, T, Ts);
   let gasPressure: number;
   if (volume <= liquidVolume0) {
-    gasPressure = Water.bulkModulus(T - 273.15) * gasVolume / liquidVolume0;
+    const alone = liquidVolume0 / volume - 1;
+    const further = liquidVolume0 * gasVolume / (volume * (volume - gasVolume));
+    gasPressure = Water.liquidOverpressureRise(Ts, alone, further);
   } else {
     gasPressure = (gasMoles * R_GAS * T) / gasVolume;
   }

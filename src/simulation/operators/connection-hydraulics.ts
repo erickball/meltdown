@@ -1308,7 +1308,7 @@ export function streamCriticalFlow(
     const h = comp.wLiquid * comp.hZone[0] + comp.wMixture * comp.hZone[1] + comp.wVapor * comp.hZone[2];
     const only = { P0, P: tube.P, gas: 0, gasMolesPerKg: 0, gasCp: 0 };
     if (h <= saturatedLiquidEnthalpy(tube.P)) {
-      const T = tempOfSubcooledU(h - tube.P / comp.rho);
+      const T = tempOfSubcooledU(h - tube.P / comp.rho, tube.P);
       return criticalFlow({ ...only, T, rho: comp.rho, water: 1, gamma: steamGamma(T) });
     }
     const at = stateAtPh(tube.P, h);

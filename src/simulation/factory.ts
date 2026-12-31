@@ -63,7 +63,7 @@ import {
   saturationAtP,
   marchLiquidStreams, economizerOverlaps, liquidProfileAtShift,
   boilingMeanVolume, boilingMeanQuality, superheatedStateAtPT,
-  tubeBoilingSuperheatForFlux, subcooledLiquidV,
+  tubeBoilingSuperheatForFlux,
   tempOfSubcooledU, liquidEnergyOfH,
   buildSteamIsobar, isobarAt, isobarTempAtH, isobarTempAtU,
   otsgZoneOverlaps, OTSG_METAL_ZONES,
@@ -1677,7 +1677,7 @@ export function createSimulationFromPlant(plantStateIn: PlantState): SimulationS
           if (init) {
             const P = init.pressureBar * 1e5;
             const sat = saturationAtP(P);
-            const uFeed = Water.saturatedLiquidEnergy(init.TFeedK);
+            const uFeed = Water.liquidAt(init.TFeedK, P).specificEnergy;
             const vBarFull = boilingMeanVolume(sat.v_f, sat.v_g, 1);
             const x2Bar = boilingMeanQuality(sat.v_f, sat.v_g, 1);
             const u2Bar = sat.u_f + x2Bar * (sat.u_g - sat.u_f);
@@ -1725,7 +1725,7 @@ export function createSimulationFromPlant(plantStateIn: PlantState): SimulationS
             const TSteamAt = (s: number) => isobarTempAtH(isobar,
               sat.h_g + (hSteamOut - sat.h_g) * ramp(s, init.L1 + L2, init.L3));
             const TLiquidAt = (s: number) => tempOfSubcooledU(liquidEnergyOfH(
-              hFeed + (sat.h_f - hFeed) * ramp(s, 0, init.L1), P));
+              hFeed + (sat.h_f - hFeed) * ramp(s, 0, init.L1), P), P);
             // What the superheat section holds: the mass and energy of that
             // profile, added up along its length.
             const SH_SLICES = 32;
@@ -1821,7 +1821,7 @@ export function createSimulationFromPlant(plantStateIn: PlantState): SimulationS
               (ecoBore / tubeNode.hydraulicDiameter) ** 2;
             const T1Mean = TLiquidAt(0.5 * init.L1);
             const h1 = tubeSinglePhaseFilm(
-              T1Mean, 1 / subcooledLiquidV(Water.saturatedLiquidEnergy(T1Mean), P),
+              T1Mean, Water.liquidAt(T1Mean, P).density,
               Water.liquidSpecificHeat(T1Mean), Water.liquidThermalConductivity(T1Mean),
               w / ecoFlowArea, ecoBore);
             const dTFilm1 = Q1 / (h1.full * A1);
