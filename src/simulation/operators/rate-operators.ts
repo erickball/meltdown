@@ -1019,8 +1019,7 @@ export class ConvectionRateOperator implements RateOperator {
  * crisis the wall progressively vapor-blankets: we model transition
  * boiling as partial surface wetting - a wetted fraction f that falls
  * smoothly from 1 at the CHF superheat (Thom inverted at the Zuber flux) to
- * 0 at the minimum-film-boiling superheat (homogeneous nucleation limit,
- * Lienhard). The dry fraction
+ * 0 at the minimum-film-boiling superheat (Groeneveld & Stewart). The dry fraction
  * transfers by Bromley film boiling
  * plus radiation across the vapor film. The result is the classic
  * N-shaped q(dT) curve - nucleate rise, transition collapse, slow film-
@@ -1521,8 +1520,8 @@ function subcooledChfFactor(T_sat: number, subcooling: number): number {
  * T_sat and pressure P facing a wall at T_wall (> T_sat), with characteristic
  * diameter D. Returns:
  *  - wettedFraction f: the share of the surface still in liquid contact. All
- *    of it up to the critical heat flux, none past the superheat liquid can
- *    touch (minFilmBoilingSuperheat), falling smoothly between the two in
+ *    of it up to the critical heat flux, none past the superheat where
+ *    liquid last touches it (minFilmBoilingSuperheat), falling smoothly between the two in
  *    log-superheat. Transition boiling is patchy wetting, so blending by
  *    surface fraction is the mechanism, not just an interpolation. The caller
  *    scales its single-phase convective h by f, since dry patches see no
@@ -1557,7 +1556,7 @@ export function boilingCurve(
   const r = dT / dT_CHF, r4 = r ** 4;
   const qNb = qCHF * (r < 1 ? r * r * (1 + 0.5 * r4 * (1 - r4)) : 1);
 
-  const width = Math.max(Math.log(minFilmBoilingSuperheat(T_sat) / dT_CHF), Math.LN2);
+  const width = Math.max(Math.log(minFilmBoilingSuperheat(T_sat, P) / dT_CHF), Math.LN2);
   const s = Math.min(1, Math.max(0, Math.log(r) / width));
   const f = 1 - s * s * (3 - 2 * s);
   if (f === 1) return { wettedFraction: 1, h_phaseChange: qNb / dT };
@@ -1567,21 +1566,26 @@ export function boilingCurve(
 }
 
 /**
- * Minimum-film-boiling superheat (K) - the wall superheat above which a
- * stable vapor film cannot be rewetted, taken as the homogeneous-nucleation
- * (liquid superheat) limit via Lienhard's correlation:
- *   T_hn / T_c = 0.905 + 0.095 * (T_sat/T_c)^8
- * Liquid physically cannot contact a wall hotter than its superheat limit,
- * so this is the thermodynamic Leidenfrost point. Surface-condition
- * correlations (Berenson) extrapolate absurdly above a few bar; this form is
- * what severe-accident codes fall back on, is smooth in T_sat alone, and is
- * exactly T_c at the critical point. ~210 K superheat at 1 bar, ~45 K at
- * 70 bar, -> 0 at the critical point.
+ * Minimum-film-boiling superheat (K) - how far past saturation a wall is before
+ * no liquid touches it, and what it must cool below to be wetted again.
+ * Groeneveld & Stewart (1982), fitted to water rewetting hot tubes:
+ *   T_min = 284.7 C + 44.11 P - 3.72 P^2           (P in MPa, to 9)
+ * and above 9 MPa its superheat there, falling in proportion to what is left of
+ * the way to the critical pressure. ~190 K at 1 bar, ~140 at 60, ~39 at 155.
+ *
+ * This was the superheat limit of the liquid (Lienhard's homogeneous
+ * nucleation), which agrees at 1 bar but is a third of the data by 60: liquid
+ * touching a hotter wall chills the skin of it, and lasts. A boiler's tubes
+ * started hot stayed blanketed for good on that, at 0.03 MW/m2, where a film
+ * takes some 0.5 MW/m2 to keep up.
  */
-function minFilmBoilingSuperheat(T_sat: number): number {
-  const T_c = 647.096;
-  const T_hn = T_c * (0.905 + 0.095 * Math.pow(T_sat / T_c, 8));
-  return Math.max(0, T_hn - T_sat);
+function minFilmBoilingSuperheat(T_sat: number, P: number): number {
+  const TOP = 9;
+  const over = (MPa: number, sat: number): number => 273.15 + 284.7 + 44.11 * MPa - 3.72 * MPa * MPa - sat;
+  const MPa = P / 1e6;
+  if (MPa <= TOP) return over(MPa, T_sat);
+  const left = (CRITICAL_PRESSURE / 1e6 - MPa) / (CRITICAL_PRESSURE / 1e6 - TOP);
+  return Math.max(0, over(TOP, Water.saturationTemperature(TOP * 1e6)) * left);
 }
 
 /**

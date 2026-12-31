@@ -56,6 +56,16 @@ test('the boiling curve peaks at the critical flux, 1 to 200 bar', () => {
   }
 });
 
+test('rewetting: a wall is dry past Groeneveld and Stewart, and wets below', () => {
+  // T_min 289, 380 and (the way to the critical point) 383 C
+  for (const [bar, over] of [[1, 189], [90, 77], [155, 38.7]]) {
+    const T = saturationTemperature(bar * 1e5);
+    const wetted = (dT: number): number => boilingCurve(T, bar * 1e5, T + dT, 0.01).wettedFraction;
+    assertBetween(wetted(1.03 * over), 0, 0, `at ${bar} bar, just past it`);
+    assertBetween(wetted(0.7 * over), 0.02, 0.7, `at ${bar} bar, short of it`);
+  }
+});
+
 test('rod bundles: Presser, on a PWR lattice', () => {
   // P/D 1.33: 0.9217 + 0.1966 - 0.0112
   assertBetween(rodBundleFactor(1.33), 1.105, 1.109, 'over a round tube');
