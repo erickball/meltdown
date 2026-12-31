@@ -2531,7 +2531,7 @@ export function createSimulationFromPlant(plantStateIn: PlantState): SimulationS
     if (component.type !== 'building') continue;
     const rooms = buildingRoomsOf(component).map(r => state.flowNodes.get(`${id}${r.suffix}`)!);
     openBuilding(component as Parameters<typeof openBuilding>[0], rooms, rooms[0].containerId ?? ENVIRONMENT_NODE_ID, state, drawStrengthFactor,
-      plantState.ambient?.windSpeed);
+      plantState.ambient?.windSpeed ?? DEFAULT_WIND);
   }
 
   // Every flow connection must reference nodes that exist. The solvers all
@@ -7253,6 +7253,7 @@ function createPebbleSpillNodes(plantState: PlantState, state: SimulationState):
 /** Outside air when a plant states none (PlantState.ambient absent). */
 export const DEFAULT_AMBIENT_K = 293.15;      // 20 C
 export const DEFAULT_AMBIENT_RH = 0.5;
+export const DEFAULT_WIND = 5;                // m/s at 10 m
 
 export function ambientAir(
   ambient?: AmbientSettings,

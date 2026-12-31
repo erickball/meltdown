@@ -188,7 +188,7 @@ export const ventId = (nodeId: string): string => `${nodeId}-vent`;
  */
 export function openBuilding(
   building: Shell & { id: string; label?: string; sealing?: string; ventArea?: number; ventPressure?: number; fanRunning?: boolean } & ExhaustSpec,
-  rooms: readonly FlowNode[], outsideId: string, state: SimulationState, scatter: () => number, windSpeed = 0,
+  rooms: readonly FlowNode[], outsideId: string, state: SimulationState, scatter: () => number, windSpeed: number,
 ): void {
   if (!(windSpeed >= 0)) throw new Error(`[Leakage] a wind of ${windSpeed} m/s`);
   const outside = state.flowNodes.get(outsideId);

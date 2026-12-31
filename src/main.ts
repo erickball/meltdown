@@ -62,7 +62,7 @@ import {
 } from './simulation';
 import { DECAY_HEAT_GROUPS } from './simulation/operators/neutronics';
 import { DEFAULT_TRISO_DEFECT_FRACTION, DEFAULT_TRISO_KERNEL } from './simulation/triso';
-import { DEFAULT_AMBIENT_K, DEFAULT_AMBIENT_RH } from './simulation/factory';
+import { DEFAULT_AMBIENT_K, DEFAULT_AMBIENT_RH, DEFAULT_WIND } from './simulation/factory';
 import {
   getStock, componentsRemaining, pipeMetersRemaining, storedTypeForPaletteKey,
   formatMetres, applyConnectionLengthEdit,
@@ -2369,7 +2369,7 @@ function init() {
     const log = readReleaseLog(gameLoop.getState());
     if (!log) throw new Error('this run has no release log');
     return { log, airTemperature: plantState.ambient?.temperature ?? DEFAULT_AMBIENT_K };
-  }, plantState.ambient?.windSpeed));
+  }, plantState.ambient?.windSpeed ?? DEFAULT_WIND));
 
   // The plant-level outside air (PlantState.ambient). All its fields blank means
   // the model's default air, and the plant stops carrying an `ambient` at all.
@@ -2379,7 +2379,7 @@ function init() {
     const tText = tInput?.value.trim() ?? '';
     const rhText = rhInput?.value.trim() ?? '';
     const windText = (document.getElementById('ambient-wind-input') as HTMLInputElement | null)?.value.trim() ?? '';
-    const windSpeed = windText === '' ? 0 : parseFloat(windText);
+    const windSpeed = windText === '' ? DEFAULT_WIND : parseFloat(windText);
     const temperature = tText === '' ? DEFAULT_AMBIENT_K : parseFloat(tText) + 273.15;
     const relativeHumidity = rhText === '' ? DEFAULT_AMBIENT_RH : parseFloat(rhText) / 100;
     if (!(temperature > 0) || !Number.isFinite(temperature) ||
@@ -2389,8 +2389,8 @@ function init() {
       return;
     }
     liveEdit(`Setting the outside air to ${(temperature - 273.15).toFixed(1)} C, ${(relativeHumidity * 100).toFixed(0)}% RH, wind ${windSpeed} m/s`, () => {
-      if (tText === '' && rhText === '' && windSpeed === 0) delete plantState.ambient;
-      else plantState.ambient = { temperature, relativeHumidity, ...(windSpeed > 0 ? { windSpeed } : {}) };
+      if (tText === '' && rhText === '' && windText === '') delete plantState.ambient;
+      else plantState.ambient = { temperature, relativeHumidity, windSpeed };
     });
     syncAmbientUI();
   };
@@ -4048,7 +4048,7 @@ function init() {
     if (tInput) tInput.value = String(Math.round((t - 273.15) * 10) / 10);
     if (rhInput) rhInput.value = String(Math.round(rh * 100));
     const windInput = document.getElementById('ambient-wind-input') as HTMLInputElement | null;
-    if (windInput) windInput.value = String(plantState.ambient?.windSpeed ?? 0);
+    if (windInput) windInput.value = String(plantState.ambient?.windSpeed ?? DEFAULT_WIND);
   }
 
   // -------------------------------------------------------------------------

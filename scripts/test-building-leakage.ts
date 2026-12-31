@@ -28,7 +28,7 @@ function hall(sealing: Sealing, bar: number, temperature = 300, extra: Record<st
     fluid: { temperature, pressure: bar * 1e5, phase: 'vapor', quality: 1, flowRate: 0 },
     initialNcg: { N2: 0.78 * bar, O2: 0.21 * bar }, ...extra,
   } as unknown as PlantComponent;
-  const plant = { components: new Map([['hall', b]]), connections: [] } as unknown as PlantState;
+  const plant = { components: new Map([['hall', b]]), connections: [], ambient: { temperature: 293.15, windSpeed: 0 } } as unknown as PlantState;
   setSimulationRandomSeed(0);
   const solver = new RK45Solver({});
   addStandardOperators(solver);

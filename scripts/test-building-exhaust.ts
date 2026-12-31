@@ -28,7 +28,8 @@ function hall(extra: Record<string, unknown> = {}, bar = 1.01, sealing: Sealing 
     initialNcg: { N2: 0.78 * bar, O2: 0.21 * bar }, ...extra,
   } as unknown as PlantComponent;
   const plant = {
-    components: new Map([['hall', b]]), connections: [], consequences: { enabled: true }, ...plantExtra,
+    components: new Map([['hall', b]]), connections: [], consequences: { enabled: true },
+    ambient: { temperature: 293.15, windSpeed: 0 }, ...plantExtra,
   } as unknown as PlantState;
   setSimulationRandomSeed(0);
   const solver = new RK45Solver({});

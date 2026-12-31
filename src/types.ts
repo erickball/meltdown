@@ -1312,7 +1312,7 @@ export interface BatteryComponent extends ComponentBase {
 export interface AmbientSettings {
   temperature: number;          // K
   relativeHumidity?: number;    // 0..1, default 0.5
-  windSpeed?: number;           // m/s at 10 m, default calm: blows through buildings (building-leakage.ts)
+  windSpeed?: number;           // m/s at 10 m, default 5, 0 = calm: blows through buildings (building-leakage.ts)
 }
 
 export interface ElectricalSettings {

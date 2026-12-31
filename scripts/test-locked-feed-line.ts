@@ -15,7 +15,9 @@ import { test, assert, report, buildSimFromFile } from './lib/sim-harness';
 
 await test('an isolated feed line keeps its water and its pressure at any step', () => {
   const sim = buildSimFromFile('src/presets/xe100-chute.json');
-  while (sim.state.time < 43.5) sim.state = sim.solver.advance(sim.state, 1).state;
+  // Shut in, and refilled past 170 bar: which second that is depends on when the valves go
+  const shutIn = () => sim.state.time > 43.5 && sim.state.flowNodes.get('pipe-fw-1')!.fluid.pressure > 170e5;
+  while (!shutIn() && sim.state.time < 50) sim.state = sim.solver.advance(sim.state, 1).state;
   let steps = 0;
   // It took a particular state and step, so several of each
   for (let second = 0; second < 5; second++) {
