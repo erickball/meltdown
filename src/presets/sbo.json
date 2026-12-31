@@ -488,7 +488,7 @@
         "ratedPower": 330000000,
         "ratedSteamFlow": 550,
         "efficiency": 0.85,
-        "governorValve": 1,
+        "governorValve": 0,
         "generatorEfficiency": 0.98,
         "ports": [
           {
