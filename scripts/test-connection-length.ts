@@ -1,5 +1,5 @@
 /**
- * A connection cannot be shorter than the height between its ends
+ * A connection cannot be shorter than the straight line between its ends
  * (src/construction/connection-length.ts): not when it is laid, not when it is
  * edited, and one that arrives in a loaded plant is found.
  *
@@ -26,10 +26,10 @@ function plantOf(components: PlantComponent[], connections: Connection[] = [], t
 const join = (from: string, to: string, rest: Partial<Connection>): Connection =>
   ({ fromComponentId: from.split('-')[0], fromPortId: from, toComponentId: to.split('-')[0], toPortId: to, ...rest } as Connection);
 
-/** Two tanks 10 m apart in height, and the manager that builds between them. */
+/** Two tanks one above the other, 10 m apart, and the manager that builds between them. */
 function towers() {
   const plant = plantOf([]), manager = new ConstructionManager(plant);
-  for (const t of [tank('low', 0, 0), tank('high', 3, 10)]) plant.components.set(t.id, t);
+  for (const t of [tank('low', 0, 0), tank('high', 0, 10)]) plant.components.set(t.id, t);
   return { plant, manager };
 }
 
@@ -59,7 +59,8 @@ test('the ground under a component counts', () => {
   const plant = plantOf([], [], terrain), manager = new ConstructionManager(plant);
   for (const t of [tank('low', 0, 0), tank('high', 3, 0)]) plant.components.set(t.id, t);
   const line = join('low-a', 'high-a', { fromElevation: 0, toElevation: 0, length: 1 });
-  assert(Math.abs(minConnectionLength(plant, line) - 6) < 1e-9, `${minConnectionLength(plant, line)} m for a 6 m climb`);
+  // 6 m up and 1 m across, between the tanks' facing sides
+  assert(Math.abs(minConnectionLength(plant, line) - Math.hypot(6, 1)) < 1e-9, `${minConnectionLength(plant, line)} m for a 6 m climb`);
   assert(manager.createConnectionWithPipe('low-a', 'high-a', 0.05, 1, 0, 0), 'no pipe laid');
   const laid = [...plant.components.values()].reduce((sum, c) => sum + (c.type === 'pipe' ? c.length : 0), 0);
   assert(laid >= 6, `${laid} m of pipe laid up a 6 m climb`);
@@ -68,17 +69,17 @@ test('the ground under a component counts', () => {
 test('a line off a sloped pipe may leave it at any height along it, a stub hangs from its middle', () => {
   const riser = make('riser', 'pipe', 0, 0, { diameter: 0.2, length: 8, endPosition: { x: 0, y: 0 }, endElevation: 8 });
   const tap = join('riser-b', 'high-a', { toElevation: 0, flowArea: 0.001, length: 2.1 });
-  const plant = plantOf([riser, tank('high', 3, 10)], [tap]);
+  const plant = plantOf([riser, tank('high', 0, 10)], [tap]);
   assert(shortConnections(plant).length === 0, 'a 2.1 m tap from the top of the riser spans 2 m');
   // Without a length it is the upper half of the riser: 4 m, for the 4 m to
   // the top and 2 m more that nothing accounts for
   plant.connections = [{ ...tap, length: undefined }];
   const [stub] = shortConnections(plant);
-  assert(!!stub && stub.length === 4 && Math.abs(stub.rise - 6) < 1e-9, `found ${JSON.stringify(stub)}`);
+  assert(!!stub && stub.length === 4 && Math.abs(stub.span - 6) < 1e-9, `found ${JSON.stringify(stub)}`);
 });
 
 test('openings within a bore of each other are touching', () => {
-  const plant = plantOf([tank('low', 0, 0), tank('high', 3, 4)]);
+  const plant = plantOf([tank('low', 0, 0), tank('high', 0, 4)]);
   const area = Math.PI * 0.3 ** 2 / 4;
   assert(minConnectionLength(plant, join('low-a', 'high-a', { fromElevation: 3.8, toElevation: 0, flowArea: area })) === 0, '0.2 m on a 0.3 m bore');
   assert(minConnectionLength(plant, join('low-a', 'high-a', { fromElevation: 3.5, toElevation: 0, flowArea: area })) > 0.49, '0.5 m on a 0.3 m bore');
@@ -88,21 +89,82 @@ test('a loaded plant names its short lines, worst first', () => {
   const plant = plantOf([tank('low', 0, 0), tank('high', 3, 10), tank('mid', 6, 5)], [
     join('low-a', 'mid-a', { fromElevation: 0, toElevation: 0, flowArea: 0.001, length: 4 }),
     join('low-b', 'high-a', { fromElevation: 0, toElevation: 0, flowArea: 0.001, length: 2 }),
-    join('mid-b', 'high-b', { fromElevation: 0, toElevation: 0, flowArea: 0.001, length: 5 }),
+    join('mid-b', 'high-b', { fromElevation: 0, toElevation: 0, flowArea: 0.001, length: 5.1 }),
   ]);
   const found = shortConnections(plant).map(s => s.connection.toComponentId).join();
   assert(found === 'high,mid', `found ${found}`);
 });
 
-test('no preset has a line shorter than its rise', () => {
-  const dir = new URL('../src/presets/', import.meta.url);
-  const files = fs.readdirSync(dir).filter(f => f.endsWith('.json'));
-  assert(files.length >= 13, `only ${files.length} presets found`);
-  for (const file of files) {
-    const data = JSON.parse(fs.readFileSync(new URL(file, dir), 'utf-8'));
-    const short = shortConnections({ ...data, components: new Map(data.components) });
-    assert(short.length === 0, `${file}: ` + short.map(s =>
-      `${s.connection.fromComponentId} -> ${s.connection.toComponentId} is ${s.length} m for ${s.rise.toFixed(1)} m`).join('; '));
+test('distance across the plan counts, from the side of a vessel that faces the other end', () => {
+  // 2 m wide tanks, centres 3-4-5 times two apart: 8 m between their walls
+  const high = tank('high', 6, 3);
+  high.position.y = 8;
+  const plant = plantOf([]), manager = new ConstructionManager(plant);
+  for (const t of [tank('low', 0, 0), high]) plant.components.set(t.id, t);
+  const span = Math.hypot(8, 3);
+  const line = join('low-a', 'high-a', { fromElevation: 1, toElevation: 1, flowArea: 0.001 });
+  assert(Math.abs(minConnectionLength(plant, line) - span) < 1e-9, `${minConnectionLength(plant, line)} m, not ${span}`);
+  assert(!manager.createConnection('low-a', 'high-a', 1, 1, 0.001, 8), '8 m was let span 8.54 m');
+  assert(manager.createConnection('low-a', 'high-a', 1, 1, 0.001, 8.6), `8.6 m refused: ${manager.takeRefusal()}`);
+});
+
+test("a machine's nozzle is where it is drawn along the machine", () => {
+  const hx = make('hx', 'heatExchanger', 10, 0, { width: 8, height: 2 });
+  hx.ports[0].position.x = -4;
+  hx.ports[1].position.x = 4;
+  const plant = plantOf([tank('low', 0, 0), hx]);
+  const to = (port: string) => minConnectionLength(plant, join('low-a', port, { fromElevation: 1, toElevation: 1, flowArea: 0.001 }));
+  assert(Math.abs(to('hx-a') - 5) < 1e-9, `${to('hx-a')} m to the near end`);
+  assert(Math.abs(to('hx-b') - 13) < 1e-9, `${to('hx-b')} m to the far end`);
+});
+
+test('nothing separates a component from what it stands in', () => {
+  const hall = make('hall', 'building', 0, 0, { shape: 'rectangle', width: 40, length: 30, height: 20 });
+  const plant = plantOf([hall, tank('in', 15, 0), tank('out', 25, 0)]);
+  const to = (port: string) => minConnectionLength(plant, join('hall-a', port, { fromElevation: 1, toElevation: 1, flowArea: 0.001 }));
+  assert(to('in-a') === 0, `${to('in-a')} m from a tank to the room it is in`);
+  assert(Math.abs(to('out-a') - 4) < 1e-9, `${to('out-a')} m from the wall to a tank 4 m outside it`);
+});
+
+test('a tap on a pipe is measured from the nearest point along it', () => {
+  const header = make('header', 'pipe', 0, 0, { diameter: 0.2, length: 20, endPosition: { x: 20, y: 0 }, endElevation: 0 });
+  const off = tank('off', 10, 0);
+  off.position.y = 6;
+  const plant = plantOf([header, off]);
+  const min = minConnectionLength(plant, join('header-b', 'off-a', { toElevation: 0, flowArea: 0.001, length: 1 }));
+  assert(Math.abs(min - 5) < 1e-9, `${min} m from the middle of the header, 5 m away`);
+});
+
+test('a line the app lays as pipe is long enough, link by link', () => {
+  for (const [y, elevation] of [[0, 3], [12, 3], [12, 25], [30, 40]]) {
+    const high = tank('high', 15, elevation);
+    high.position.y = y;
+    const plant = plantOf([]), manager = new ConstructionManager(plant);
+    for (const t of [tank('low', 0, 0), high]) plant.components.set(t.id, t);
+    assert(manager.createConnectionWithPipe('low-a', 'high-a', 0.05, 1, 0, 0), 'no pipe laid');
+    const short = shortConnections(plant);
+    assert(short.length === 0, `${y} m off and ${elevation} m up: ` + short.map(s =>
+      `${s.connection.fromPortId} -> ${s.connection.toPortId} is ${s.length.toFixed(2)} m for ${s.span.toFixed(2)}`).join('; '));
+  }
+});
+
+test('no preset or level has a line shorter than its span', () => {
+  const plants = ['../src/presets/', '../src/game-mode/levels/'].flatMap(d => {
+    const dir = new URL(d, import.meta.url);
+    return fs.readdirSync(dir).filter(f => f.endsWith('.json')).map(f => new URL(f, dir));
+  });
+  assert(plants.length >= 16, `only ${plants.length} plants found`);
+  for (const file of plants) {
+    const data = JSON.parse(fs.readFileSync(file, 'utf-8'));
+    // Loaded as the app loads it, which turns the pumps to face their piping
+    const plant = plantOf([]), manager = new ConstructionManager(plant);
+    Object.assign(plant, { ...data, components: plant.components });
+    for (const [id, component] of data.components) plant.components.set(id, component);
+    const asSaved = shortConnections(plant);
+    manager.normalizeLoadedPlant();
+    const short = [...asSaved, ...shortConnections(plant)];
+    assert(short.length === 0, `${file.pathname.split('/').pop()}: ` + short.map(s =>
+      `${s.connection.fromComponentId} -> ${s.connection.toComponentId} is ${s.length} m for ${s.span.toFixed(1)} m`).join('; '));
   }
 });
 

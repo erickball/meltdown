@@ -71,7 +71,7 @@ import {
 import { tubeSinglePhaseFilm } from './operators/otsg-operator';
 import { waterThermalConductivity } from './steam-transport';
 import * as Water from './water-properties';
-import { unstatedConnectionLength } from '../construction/connection-length';
+import { unstatedConnectionLength } from '../construction/unstated-connection';
 import { separatorFlowArea, separatorOpening, separatorPortKind, separatorVolume } from '../separator-geometry';
 import { PlantState, PoolComponent, PlantComponent, Connection, AmbientSettings, ReactorVesselComponent, CoreBarrelComponent, RadiantSurface,
   PumpComponent, PipeComponent, ValveComponent, pumpMotorElevation, pumpVisualHeight, valveVisualHeight,

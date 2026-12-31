@@ -47,6 +47,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import { fileURLToPath } from 'url';
 import { heatExchangerPorts } from '../src/construction/construction-manager';
+import { shortConnections } from '../src/construction/connection-length';
 import { designWallThickness, crossVesselWalls, buildingWalls } from '../src/simulation/wall-sizing';
 import { reactorBarrelExtent } from '../src/reactor-geometry';
 import { valveVisualHeight } from '../src/types';
@@ -1845,6 +1846,25 @@ connect('bui-rx', 'bui-rx-vent-2', 'val-rccs-vb-1', 'val-rccs-vb-1-in',
   { fromElevation: RCCS_LIFT + 42, toElevation: 0, flowArea: 0.0177, length: 1, resistanceCoeff: 2 });
 connect('val-rccs-vb-1', 'val-rccs-vb-1-out', 'rccs-tank-1', 'rccs-tank-1-vb',
   { fromElevation: 0, toElevation: 16, flowArea: 0.0177, length: 1, resistanceCoeff: 2 });
+
+// ---------------------------------------------------------------------------
+// The lengths above are what each line would be with everything close by. One
+// that cannot reach across the layout as it stands is as long as it has to be,
+// and a line that states none (half of the pipe it joins) lengthens that pipe.
+// ---------------------------------------------------------------------------
+{
+  const plant = { components: new Map(components), connections } as unknown as Parameters<typeof shortConnections>[0];
+  const upTo = (m: number) => Math.ceil(m * 10 - 1e-6) / 10;
+  for (const { connection, span } of shortConnections(plant)) {
+    if (connection.length !== undefined) { connection.length = upTo(span); continue; }
+    const ends = [connection.fromComponentId, connection.toComponentId].map(id => plant.components.get(id));
+    const line = ends.find(c => c?.type === 'pipe');
+    if (line?.type !== 'pipe') throw new Error(`${connection.fromPortId} -> ${connection.toPortId} states no length and joins no pipe`);
+    line.length = upTo(2 * span);
+  }
+  const left = shortConnections(plant);
+  if (left.length > 0) throw new Error(`Still too short: ${left.map(s => s.connection.fromPortId).join(', ')}`);
+}
 
 // ---------------------------------------------------------------------------
 const out = { components, connections };

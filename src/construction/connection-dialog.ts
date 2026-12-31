@@ -36,8 +36,15 @@ import {
   AUTO_PIPE_NEIGHBOUR_SHARE, createsPipe, smallerNeighbourVolume,
 } from './pipe-rules';
 import {
-  connectionLengthRefusal, minConnectionLength, unstatedConnectionLength, unstatedFlowArea, type ConnectionSpan,
+  connectionLengthRefusal, minConnectionLength, type ConnectionSpan,
 } from './connection-length';
+import { unstatedConnectionLength, unstatedFlowArea } from './unstated-connection';
+
+const LENGTH_TIP =
+  "A line can wander, but it cannot be shorter than the straight line between " +
+  "its ends, across the ground and up. Its length sets its friction and how much " +
+  "fluid has to be got moving, so a line too short for its height would swing far " +
+  "too fast. A nozzle on an upright vessel counts from the side facing the other end.";
 
 // What the rule is for, for the dialog's tooltip
 const AUTO_PIPE_TIP =
@@ -283,11 +290,12 @@ export class ConnectionDialog {
     const fromElevation = this.getPortElevation(this.fromComponent!, this.fromPort!, fromHeight);
     const toElevation = this.getPortElevation(this.toComponent!, this.toPort!, toHeight);
 
-    // Calculate minimum length based on actual 3D port positions (including elevation)
+    // Plan positions of the ports. A port's y is its height on the drawing,
+    // not a place on the plan; the elevations below account for it
     const fromPortX = this.fromComponent!.position.x + this.fromPort!.position.x;
-    const fromPortY = this.fromComponent!.position.y + this.fromPort!.position.y;
+    const fromPortY = this.fromComponent!.position.y;
     const toPortX = this.toComponent!.position.x + this.toPort!.position.x;
-    const toPortY = this.toComponent!.position.y + this.toPort!.position.y;
+    const toPortY = this.toComponent!.position.y;
 
     // Get component base elevations (absolute: ground under it + its own
     // elevation above that ground)
@@ -326,10 +334,12 @@ export class ConnectionDialog {
     }
 
     // For contained connections, min is 0.1m (wall opening), max is 1m
-    // For regular connections, min is the actual 3D distance between ports
-    // (an opening whose two sides are at different heights is at least as long
-    // as the height between them - see connection-length.ts)
-    const minLength = isContainedConnection ? Math.max(0.1, Math.abs(dz)) : portDistance;
+    // Neither may be shorter than the distance between its ends, which is the
+    // construction manager's rule too (connection-length.ts)
+    const minimumFor = (fromRelElev: number, toRelElev: number, area: number): number => Math.max(0.1,
+      Math.ceil(100 * minConnectionLength(this.twoEnds(), this.spanInForm(fromRelElev, toRelElev, area, 0))) / 100);
+    // (no bore chosen yet; the form below asks again with the one it starts from)
+    const minLength = minimumFor(fromElevation, toElevation, 0);
     const maxLength = isContainedConnection ? Math.max(1.0, minLength) : 1000;
 
     // Component info section
@@ -346,7 +356,7 @@ export class ConnectionDialog {
              : 'Direct opening between component and container.'} Max ${maxLength.toFixed(1)} m length.
          </div>`
       : `<div style="margin-top: 8px; font-size: 11px; color: #667788;">
-           Port-to-port 3D distance: ${portDistance.toFixed(1)} m (elevation diff: ${elevDiff.toFixed(1)} m)
+           Shortest line between the two: ${minLength.toFixed(1)} m (elevation diff: ${elevDiff.toFixed(1)} m)
          </div>`;
 
     infoSection.innerHTML = `
@@ -366,14 +376,6 @@ export class ConnectionDialog {
       ${containedNote}
     `;
     this.bodyElement.appendChild(infoSection);
-
-    // Helper to calculate 3D distance based on current elevation values
-    const calculate3DDistance = (fromRelElev: number, toRelElev: number): number => {
-      const fromAbsElev = fromComponentElev + fromRelElev;
-      const toAbsElev = toComponentElev + toRelElev;
-      const dz = toAbsElev - fromAbsElev;
-      return Math.sqrt(dx * dx + dy * dy + dz * dz);
-    };
 
     // Create from-elevation field with absolute elevation display
     const roundElev = (v: number) => Math.round(v * 1000) / 1000;
@@ -581,7 +583,8 @@ export class ConnectionDialog {
     lengthHelp.id = 'length-help';
     lengthHelp.textContent = isContainedConnection
       ? 'Distance the fluid travels through the shared wall/opening between these two regions. Short (≤1 m) - it sets the flow inertia and friction of the internal port, not a length of external pipe.'
-      : `Min: ${minLength.toFixed(1)} m (3D port distance)`;
+      : `Min: ${minLength.toFixed(1)} m (the straight line between its ends)`;
+    lengthHelp.title = LENGTH_TIP;
     lengthGroup.appendChild(lengthHelp);
 
     // What the warehouse has left, when the plant has one. Nothing here
@@ -616,8 +619,7 @@ export class ConnectionDialog {
       toElevHelp.textContent = `Relative: 0 to ${toHeight.toFixed(1)} m | Absolute: ${toAbsElev.toFixed(1)} m`;
 
       if (!isContainedConnection) {
-        // Recalculate minimum length based on new 3D distance
-        const newMinLength = calculate3DDistance(fromRelElev, toRelElev);
+        const newMinLength = minimumFor(fromRelElev, toRelElev, parseFloat(flowAreaInput.value) || 0);
 
         // Check if current length was at the previous minimum (within tolerance)
         const currentLength = parseFloat(lengthInput.value) || 0;
@@ -625,7 +627,7 @@ export class ConnectionDialog {
 
         // Update minimum
         lengthInput.min = String(newMinLength);
-        lengthHelp.textContent = `Min: ${newMinLength.toFixed(1)} m (3D port distance)`;
+        lengthHelp.textContent = `Min: ${newMinLength.toFixed(1)} m (the straight line between its ends)`;
 
         // If length was at previous minimum, or is now below new minimum, update to new minimum
         if (wasAtMinimum || currentLength < newMinLength) {
@@ -640,6 +642,7 @@ export class ConnectionDialog {
     // Add event listeners for elevation changes
     fromElevInput.addEventListener('input', updateLengthConstraints);
     toElevInput.addEventListener('input', updateLengthConstraints);
+    flowAreaInput.addEventListener('input', updateLengthConstraints);
 
     // Add auto-pipe creation note
     const pipeNote = document.createElement('div');
@@ -1253,8 +1256,7 @@ export class ConnectionDialog {
     const lengthHelp = document.createElement('div');
     lengthHelp.className = 'help-text';
     lengthHelp.id = 'length-help';
-    lengthHelp.title = 'Gravity acts over the full height between the two ends, so a line shorter than that ' +
-      'would hold too little fluid for the push it gets, and its flow would swing far too fast.';
+    lengthHelp.title = LENGTH_TIP;
     lengthGroup.appendChild(lengthHelp);
     this.bodyElement.appendChild(lengthGroup);
 
@@ -1266,7 +1268,7 @@ export class ConnectionDialog {
       lengthHelp.style.color = '';
       lengthHelp.textContent = connection.length === undefined && lengthInput.value === this.editing!.shownLength
         ? 'Taken from the pipes it joins'
-        : `Min: ${min.toFixed(1)} m (the height between its ends)`;
+        : `Min: ${min.toFixed(1)} m (the straight line between its ends)`;
     };
     for (const input of [fromElevInput, toElevInput, flowAreaInput, diameterInput, lengthInput]) {
       input.addEventListener('input', showMinimum);

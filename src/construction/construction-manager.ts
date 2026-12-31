@@ -2226,10 +2226,23 @@ export class ConstructionManager {
     const zEnd = terrainHeightAt(this.plantState.terrain, { x: endX, y: endY }) + endElevation;
     const dz = zEnd - zStart;
     const actualDistance = Math.sqrt(dx * dx + dy * dy + dz * dz);
-    const pipeLength = Math.max(length, actualDistance);
 
     // Rotation is still needed for 2D mode fallback - calculate in ground plane
     const rotation = Math.atan2(dy, dx);
+
+    // The plan route a chain of pipes is cut along (below): the one drawn, or
+    // the one the grid view draws for a single pipe between these two ends
+    const startPoint = { x: startX, y: startY };
+    const endPoint = { x: endX, y: endY };
+    const segments = pipeSegmentCount(zEnd - zStart);
+    const drawn = route && route.length >= 2 ? route : undefined;
+    const planRoute = drawn ?? pipeRoute({
+      position: startPoint, endPosition: endPoint, length: actualDistance, rotation,
+    } as PipeComponent);
+    // Pipe laid round a corner is as long as the way round, or its links would
+    // not reach one another. (One pipe with no route of its own runs straight.)
+    const laidDistance = drawn || segments > 1 ? Math.hypot(routeLength(planRoute), dz) : actualDistance;
+    const pipeLength = Math.max(length, actualDistance, laidDistance);
 
     console.log(`[Pipe Positioning Debug]`);
     console.log(`  Start: (${startX.toFixed(2)}, ${startY.toFixed(2)}, elev=${startElevation.toFixed(2)})`);
@@ -2274,15 +2287,6 @@ export class ConstructionManager {
     // ground under each end plus the elevation above it - because a line from
     // a pump on the sea floor to a pool on its bench climbs the terrain too.
     const terrain = this.plantState.terrain;
-    const startPoint = { x: startX, y: startY };
-    const endPoint = { x: endX, y: endY };
-    const segments = pipeSegmentCount(zEnd - zStart);
-    // The plan route the chain is cut along: the one drawn, or the one the
-    // grid view draws for a single pipe between these two ends
-    const drawn = route && route.length >= 2 ? route : undefined;
-    const planRoute = drawn ?? pipeRoute({
-      position: startPoint, endPosition: endPoint, length: pipeLength, rotation,
-    } as PipeComponent);
     const segmentLength = pipeLength / segments;
 
     // A pipe between two components that share a container runs inside that
