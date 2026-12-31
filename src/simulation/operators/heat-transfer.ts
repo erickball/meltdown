@@ -58,27 +58,13 @@ export function createFluidState(
   ncgPartialPressures?: NcgPartialPressures
 ): FluidState {
   // Calculate density based on phase
-  let density: number;
+  let density: number, liquidEnergy = NaN;
 
   if (phase === 'liquid') {
-    // For compressed liquid, use steam table lookup to get the density that
-    // corresponds exactly to this (P, u) point. This ensures dP_feedback = 0
-    // at initialization, since the feedback model uses the same lookup.
-    const u_specific = Water.energyFromTemperature(temperature, 'liquid', 0);
-    const rho_table = Water.lookupCompressedLiquidDensity(pressure, u_specific);
-
-    if (rho_table !== null) {
-      // Use exact steam table density - this minimizes initial pressure feedback
-      density = rho_table;
-    } else {
-      // Fallback to bulk modulus approximation if outside table range
-      const rho_sat = Water.saturatedLiquidDensity(temperature);
-      const P_sat = Water.saturationPressure(temperature);
-      const T_C = temperature - 273.15;
-      const K_physical = Water.bulkModulus(T_C);
-      const dP = Math.max(0, pressure - P_sat);
-      density = rho_sat * (1 + dP / K_physical);
-    }
+    // The density and energy whose state is this temperature and pressure
+    const at = Water.liquidAt(temperature, pressure);
+    density = at.density;
+    liquidEnergy = at.specificEnergy;
   } else if (phase === 'vapor') {
     // For vapor, use ideal gas with given pressure
     // ρ = P / (R * T), with R = 461.5 J/kg-K for water vapor
@@ -171,7 +157,7 @@ export function createFluidState(
   }
 
   const mass = density * volume;
-  const specificEnergy = Water.energyFromTemperature(temperature, phase, quality);
+  const specificEnergy = phase === 'liquid' ? liquidEnergy : Water.energyFromTemperature(temperature, phase, quality);
   const internalEnergy = mass * specificEnergy;
 
   // Create base fluid state
@@ -190,15 +176,16 @@ export function createFluidState(
   // 0.79 bar of N2 over its water, and a liquid-full node with a gas partial
   // holds only the little the gas can squeeze room for (see vapourSpace).
   const liquidMass = phase === 'vapor' ? 0 : mass * (1 - Math.max(0, Math.min(1, phase === 'liquid' ? 0 : quality)));
-  const liquidVolume0 = liquidMass > 0 ? liquidMass / Water.saturatedLiquidDensity(temperature) : 0;
+  const Ts = phase === 'liquid' ? Water.liquidSaturationTemperature(specificEnergy) : temperature;
+  const liquidVolume0 = liquidMass > 0 ? liquidMass / Water.saturatedLiquidDensity(Ts) : 0;
   fluidState.gasVolume = vapourSpace(liquidVolume0, volume, 0, temperature);
 
   // Add NCG if specified
   if (ncgPartialPressures && Object.keys(ncgPartialPressures).length > 0) {
     // Convert partial pressures (bar) to moles using ideal gas law over the
     // vapour space: n = P V_gas / RT. The gas's own pressure opens a little
-    // more room by compressing the liquid (V_gas = free + V_liq0 P_gas / K,
-    // the same balance vapourSpace solves the other way round).
+    // more room by squeezing the liquid (the same balance vapourSpace solves
+    // the other way round).
     const ncg = emptyGasComposition();
     let hasNcg = false;
     let totalNcgPressure = 0; // Pa
@@ -208,7 +195,7 @@ export function createFluidState(
     }
     const free = Math.max(0, volume - liquidVolume0);
     const gasVolume = liquidVolume0 > 0
-      ? free + liquidVolume0 * totalNcgPressure / Water.bulkModulus(temperature - 273.15)
+      ? free + liquidVolume0 * (1 - 1 / (1 + Water.liquidSqueeze(Ts, totalNcgPressure)))
       : volume;
     totalNcgPressure = 0;
 

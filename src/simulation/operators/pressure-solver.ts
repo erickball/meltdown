@@ -69,7 +69,6 @@ import {
   NodeRateRecord,
 } from '../types';
 import {
-  numericalBulkModulus,
   saturationPressure,
   calculateState,
   distanceToSaturationLine,
@@ -82,6 +81,10 @@ import {
   latentInternalEnergy,
   iceCv,
   liquidCv,
+  liquidSaturationTemperature,
+  liquidSlopes,
+  liquidSqueeze,
+  softenedStiffness,
   liquidSpecificHeat,
   liquidThermalExpansivity,
   vaporCv,
@@ -2678,7 +2681,7 @@ export class PressureSolver {
       // (≤ 0 means it is already on the liquid side of the edge)
       const mEdge = node.volume / v_f - node.fluid.mass;
 
-      const K_liq = numericalBulkModulus(node.fluid.temperature - 273.15, this.config.K_max);
+      const K_liq = this.liquidRhoC2(node);
       if (mEdge <= 0) {
         // Already liquid: the true stiffness is the full liquid bulk modulus
         // (the dome-edge blend may have softened c_i by orders of magnitude).
@@ -2886,12 +2889,37 @@ export class PressureSolver {
   }
 
   /**
+   * rho c² of the water in a node, Pa: what a full volume's pressure rises by
+   * per unit of its mass added at its own enthalpy. Of saturated water in a
+   * node with vapour in it.
+   */
+  private liquidRhoC2(node: FlowNode): number {
+    const f = node.fluid;
+    const slopes = f.phase === 'liquid'
+      ? liquidSlopes(nodeWaterSpecificEnergy(node), (node.volume - (f.ncg ? nodeGasVolume(node) : 0)) / f.mass)
+      : liquidSlopes(saturatedLiquidEnergy(f.temperature), 1 / saturatedLiquidDensity(f.temperature));
+    return softenedStiffness(slopes.rhoC2, this.config.K_max);
+  }
+
+  /** How the node's water gives way to the gas pressing on it at P_gas: its
+   *  stiffness at its own energy, -v·dP/dv, Pa (see vapourSpace). */
+  private liquidGive(node: FlowNode, P_gas: number): number {
+    const f = node.fluid;
+    if (f.phase === 'liquid') {
+      return softenedStiffness(
+        liquidSlopes(nodeWaterSpecificEnergy(node), (node.volume - nodeGasVolume(node)) / f.mass).stiffness, this.config.K_max);
+    }
+    const v = 1 / (saturatedLiquidDensity(f.temperature) * (1 + liquidSqueeze(f.temperature, P_gas)));
+    return softenedStiffness(liquidSlopes(saturatedLiquidEnergy(f.temperature), v).stiffness, this.config.K_max);
+  }
+
+  /**
    * Get phase-appropriate effective bulk modulus for a node.
    *
    * The bulk modulus K = rho * (dP/drho) determines how pressure responds to
    * density changes.
    *
-   * For liquid: temperature-dependent bulk modulus from steam tables
+   * For liquid: rho c² at its own energy and density (liquidRhoC2)
    * For two-phase: the exact tangent of the saturated state, K = m·dP/dm for
    *   water arriving at the node's own enthalpy (see twoPhaseTangent)
    * For vapor: gamma*P (ideal gas; also correct for NCG-dominated nodes since
@@ -2944,7 +2972,7 @@ export class PressureSolver {
     // BLEND_DISTANCE = 10 mL/kg is ~1% of v_f. In quality terms it covers only
     // x < ~0.001 at typical pressures, so genuinely two-phase nodes (condensers,
     // pressurizers, boiling SG shells) are untouched.
-    const K_liquid = numericalBulkModulus(T_K - 273.15, this.config.K_max);
+    const K_liquid = this.liquidRhoC2(node);
     // A pipe full of water is as stiff as water however near boiling it is. The
     // blend below is for a node with vapour in it. (Softened by it, a BWR's
     // recirculation lines answered mass and heat with half the pressure.)
@@ -3026,7 +3054,7 @@ export class PressureSolver {
     const V_gas = nodeGasVolume(node);
     const V_liq = node.volume - V_gas;
     const P_gas = (moles * R_GAS * T) / V_gas;
-    const K_liq = numericalBulkModulus(T - 273.15, this.config.K_max);
+    const K_liq = this.liquidGive(node, P_gas);
     const v_f = 1 / saturatedLiquidDensity(Math.min(T, 646.5));
     const B = V_liq / K_liq;
     const b = V_gas - v_f * dm + B * P_gas;
@@ -3151,7 +3179,7 @@ export class PressureSolver {
     if (n > 0) {
       const V_gas = nodeGasVolume(node);
       const P_gas = (n * R_GAS * T) / V_gas;
-      const K_liq = numericalBulkModulus(T - 273.15, this.config.K_max);
+      const K_liq = this.liquidGive(node, P_gas);
       const room = V_gas + (P_gas * (V - V_gas)) / K_liq;
       const a_T = -m * (dv * v_f / v_fg + (1 - x) * dvf);
       gasPerK = (n * R_GAS - P_gas * a_T) / room;
@@ -3266,7 +3294,8 @@ export class PressureSolver {
       // what is left to say is how it answers gas.
       const T = node.fluid.temperature, n = node.fluid.ncg ? ncgTotalMoles(node.fluid.ncg) : 0;
       if (!(n > 0)) return null;
-      const room = V_gas + n * R_GAS * T / V_gas * (node.volume - V_gas) / numericalBulkModulus(T - 273.15, this.config.K_max);
+      const P_gas = n * R_GAS * T / V_gas;
+      const room = V_gas + P_gas * (node.volume - V_gas) / this.liquidGive(node, P_gas);
       const { beta } = this.energyComplianceSlope(node);
       return { blend: 1, perKgWater: 0, perMoleGas: R_GAS * T / room, betaT: beta * T, hBeta: beta * this.referenceEnthalpy(node) };
     }
@@ -3279,7 +3308,7 @@ export class PressureSolver {
     const n = node.fluid.ncg ? ncgTotalMoles(node.fluid.ncg) : 0;
     const P_gas = (n * R_GAS * T) / V_gas;
     const V_liq = node.volume - V_gas;
-    const K_liq = numericalBulkModulus(T - 273.15, this.config.K_max);
+    const K_liq = this.liquidGive(node, P_gas);
     const room = V_gas + (P_gas * V_liq) / K_liq;
     const tangent = this.twoPhaseTangent(node);
     const perKgWater = blend * tangent.cushionPerKg;
@@ -3346,7 +3375,7 @@ export class PressureSolver {
    */
   private liquidEnergySlope(node: FlowNode, K: number): number {
     const T = node.fluid.temperature, m = node.fluid.mass;
-    const K_liq = numericalBulkModulus(T - 273.15, this.config.K_max);
+    const K_liq = this.liquidRhoC2(node);
     if (node.fluid.phase === 'liquid') {
       const U = nodeWaterSpecificEnergy(node) * m, dU = Math.sign(liquidThermalExpansivity(T)) * m * 40;
       const V = node.volume - (node.fluid.ncg ? nodeGasVolume(node) : 0);
@@ -3421,14 +3450,17 @@ export class PressureSolver {
       // way to the two-phase one linearly across the bulk modulus's dome-edge
       // zone.
       if (phase === 'liquid') {   // see getEffectiveBulkModulus
-        const K = numericalBulkModulus(T - 273.15, this.config.K_max), full = this.liquidEnergySlope(node, K);
+        const K = this.liquidRhoC2(node), full = this.liquidEnergySlope(node, K);
         if (!(nMoles > 0)) return { beta: full, gasShare: 0, liquidShare: 1 };
         // The water, and the pocket, expand against what the two give together;
-        // the vapour pressure comes on top whatever they give.
-        const K_both = this.getEffectiveBulkModulus(node, m_w / V), V_gas = nodeGasVolume(node);
-        const C_w = m_w * liquidCv(T), C = C_w + CvGas, T_s = Math.min(T, 646);
-        const vapour = saturationPressure(T_s + 0.5) - saturationPressure(T_s - 0.5);
-        const beta = (full * C_w * K_both / K + vapour * (1 - K_both / K) + K_both * V_gas / ((V - V_gas) * T)) / C;
+        // the vapour pressure, which follows the saturated water of the same
+        // energy, comes on top whatever they give.
+        const V_gas = nodeGasVolume(node), V_l = V - V_gas, P_gas = nMoles * R_GAS * T / V_gas;
+        const u = nodeWaterSpecificEnergy(node), T_s = Math.min(liquidSaturationTemperature(u), 646);
+        const Ku = this.liquidGive(node, P_gas), together = 1 / (1 + Ku * V_gas / (V_l * P_gas));
+        const C_w = m_w * liquidSlopes(u, V / m_w).cv, C = C_w + CvGas;
+        const vapour = (saturationPressure(T_s + 0.5) - saturationPressure(T_s - 0.5)) / (m_w * liquidSpecificHeat(T_s));
+        const beta = (C_w * (full * together + vapour * (1 - together)) + Ku * together * V_gas / (V_l * T)) / C;
         return { beta, gasShare: CvGas / C, liquidShare: 1 };
       }
       const sd = distanceToSaturationLine(node.fluid.internalEnergy / m_w, V / m_w);

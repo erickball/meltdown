@@ -51,6 +51,7 @@ import {
   marchCells,
   marchSteamStreams,
   marchLiquidStreams,
+  liquidEnergyOfH,
   tempOfSubcooledU,
   otsgAxialProfile,
 } from '../otsg';
@@ -1443,7 +1444,7 @@ export function otsgWaterSideDuties(
   // duty and the shape describe one stream - plus what the still tube gives
   // the inventory the stream is not replacing, which is what carries a STANDING
   // economizer (see the header).
-  const TFeedIn = flows.WFeed > 0 ? tempOfLiquidH(flows.HFeed / flows.WFeed) : ev.sections[0].T;
+  const TFeedIn = flows.WFeed > 0 ? tempOfSubcooledU(liquidEnergyOfH(flows.HFeed / flows.WFeed, ev.P), ev.P) : ev.sections[0].T;
   let Q1 = 0;
   {
     const { transit } = marchLiquidStreams(zoneTemps, ov.map(o => o[0]),
@@ -2093,14 +2094,6 @@ export class OtsgRateOperator implements RateOperator {
 
     return rates;
   }
-}
-
-/** Liquid temperature from enthalpy. h ~ u for liquid at these pressures to
- *  within the Pv term (~20 kJ/kg at 165 bar, inside correlation noise), so
- *  this is the saturated-liquid-line inversion the closure's own profile
- *  reads - one table for both (tempOfSubcooledU). */
-function tempOfLiquidH(h: number): number {
-  return tempOfSubcooledU(h);
 }
 
 /**

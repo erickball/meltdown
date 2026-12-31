@@ -44,8 +44,8 @@ export function nozzleFluid(node: FlowNode, flow: FlowConnection, forward: boole
   const at = stateAtPh(tube.P, h);
   return {
     pressure: tube.P, phase: at.phase, quality: at.quality, v: at.v, u: at.u,
-    // stateAtPh reads subcooled water as saturated: its temperature is in its energy
-    temperature: at.phase === 'liquid' ? tempOfSubcooledU(at.u) : at.T,
+    // stateAtPh reads subcooled water as saturated: its temperature is in its energy and pressure
+    temperature: at.phase === 'liquid' ? tempOfSubcooledU(at.u, tube.P) : at.T,
   };
 }
 

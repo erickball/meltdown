@@ -19,7 +19,7 @@ import { test, assert, report, buildSimFromFile } from './lib/sim-harness';
 import { withInventory } from '../src/simulation/operators/flushed-node';
 import { emptyGasComposition, mixtureEnergy, scaleComposition, totalMass, type GasComposition } from '../src/simulation/gas-properties';
 import {
-  calculateState, liquidCv, numericalBulkModulus, saturatedLiquidDensity, saturatedLiquidEnergy, saturatedVaporDensity, saturatedVaporEnergy,
+  calculateState, liquidCv, bulkModulus, saturatedLiquidDensity, saturatedLiquidEnergy, saturatedVaporDensity, saturatedVaporEnergy,
 } from '../src/simulation/water-properties';
 import type { FlowNode, SimulationState } from '../src/simulation/types';
 
@@ -78,7 +78,7 @@ const helium = (n: number): GasComposition => ({ ...emptyGasComposition(), He: n
 test('water', () => {
   for (const T of [275, 285, 300, 330, 360, 400, 440, 480, 520, 560, 590, 610]) {
     for (const over of [3e4, 2e5, 2e6, 7e6]) {
-      const m = V * saturatedLiquidDensity(T) / (1 - over / numericalBulkModulus(T - 273.15));
+      const m = V * saturatedLiquidDensity(T) / (1 - over / bulkModulus(T - 273.15));
       check(`water at ${T} K, ${over / 1e5} bar above boiling`, holding(m, m * saturatedLiquidEnergy(T), T), 'liquid', 0.01, 0.06);
     }
   }
@@ -117,7 +117,7 @@ test('with gas in it', () => {
   for (const T of [300, 440, 566]) {
     for (const n of [1e-8, 1e-3, 1, 100]) {
       for (const over of [1e5, 5e5, 4e6]) {
-        const m = V * saturatedLiquidDensity(T) / (1 - over / numericalBulkModulus(T - 273.15));
+        const m = V * saturatedLiquidDensity(T) / (1 - over / bulkModulus(T - 273.15));
         check(`full at ${T} K, ${over / 1e5} bar above boiling, with ${n} mol of N2`,
           holding(m, m * saturatedLiquidEnergy(T) + mixtureEnergy(nitrogen(n), T), T, nitrogen(n)), 'liquid', 0.05, 0.05);
       }
