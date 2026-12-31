@@ -90,22 +90,6 @@
               "y": 2
             },
             "direction": "both"
-          },
-          {
-            "id": "rv-1-surge",
-            "position": {
-              "x": 2,
-              "y": -3
-            },
-            "direction": "both"
-          },
-          {
-            "id": "rv-1-spray-out",
-            "position": {
-              "x": 1.5,
-              "y": -4
-            },
-            "direction": "out"
           }
         ],
         "fluid": {
@@ -588,7 +572,7 @@
         "ratedPower": 330000000,
         "ratedSteamFlow": 550,
         "efficiency": 0.85,
-        "governorValve": 1,
+        "governorValve": 0.05,
         "generatorEfficiency": 0.98,
         "ports": [
           {
@@ -737,7 +721,7 @@
         "elevation": 0,
         "diameter": 0.4,
         "running": true,
-        "speed": 0.55,
+        "speed": 0.76,
         "ratedFlow": 550,
         "ratedHead": 650,
         "orientation": "left-right",
@@ -1368,14 +1352,14 @@
       "resistanceCoeff": 1.5
     },
     {
-      "fromComponentId": "rv-1",
-      "fromPortId": "rv-1-surge",
+      "fromComponentId": "pipe-cb-1-hx-1",
+      "fromPortId": "pipe-cb-1-hx-1-left",
       "toComponentId": "pzr-1",
       "toPortId": "pzr-1-bottom",
-      "fromElevation": 9,
+      "fromElevation": 0.4,
       "toElevation": 0,
       "flowArea": 0.05,
-      "length": 5
+      "length": 10
     },
     {
       "fromComponentId": "sg-1",
@@ -1447,14 +1431,14 @@
       "length": 20
     },
     {
-      "fromComponentId": "rv-1",
-      "fromPortId": "rv-1-spray-out",
+      "fromComponentId": "pipe-pump-1-rv-1",
+      "fromPortId": "pipe-pump-1-rv-1-right",
       "toComponentId": "val-spray-1",
       "toPortId": "val-spray-1-in",
-      "fromElevation": 11,
+      "fromElevation": 0.38,
       "toElevation": 0,
-      "flowArea": 0.001,
-      "length": 15
+      "flowArea": 0.005,
+      "length": 20
     },
     {
       "fromComponentId": "val-spray-1",
@@ -1463,7 +1447,7 @@
       "toPortId": "pzr-1-spray",
       "fromElevation": 0,
       "toElevation": 9.5,
-      "flowArea": 0.001,
+      "flowArea": 0.005,
       "length": 8
     },
     {
