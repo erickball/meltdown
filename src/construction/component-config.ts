@@ -27,6 +27,7 @@ import {
   designWallThickness, hxTubeWall, crossVesselWalls, type WallForm,
   maxDesignPressureBar, maxDesignPressureAnyMaterialBar,
   buildingWalls, buildingSpecOf, maxBuildingDesignPressureAnyBar, buildingRatingForWall,
+  DEFAULT_BASEMAT_THICKNESS,
 } from '../simulation/wall-sizing';
 import { MATERIALS, DEFAULT_MATERIAL, type StructuralMaterial } from '../simulation/materials';
 import { buildingRooms, parseElevationList, floorThicknessFor } from '../simulation/building-rooms';
@@ -741,10 +742,10 @@ export const componentDefinitions: Record<string, {
       { name: 'height', type: 'number', label: 'Height', default: 3, min: 1, max: 10, step: 0.5, unit: 'm' },
       { name: 'pressureRating', type: 'number', label: 'Pressure Rating', default: 1.1, min: 0.5, max: CONDENSER_RATING_MAX, step: 0.1, unit: 'bar', help: 'Design pressure (condensers operate under vacuum but must withstand external atmospheric pressure). The ceiling is where the shell formula stops applying (wall thicker than half the half-width).' },
       { name: 'coolingCapacity', type: 'number', label: 'Cooling Capacity', default: 2000, min: 100, max: 5000, step: 100, unit: 'MW' },
-      { name: 'operatingPressure', type: 'number', label: 'Operating Pressure', default: 0.05, min: 0.01, max: 1, step: 0.01, unit: 'bar' },
+      { name: 'operatingPressure', type: 'number', label: 'Operating Pressure', default: 0.05, min: 0.01, max: 1, step: 0.01, unit: 'bar', help: 'Shell pressure at which it rejects its full cooling capacity. This sizes the tube surface: a lower pressure means cooler steam, closer to the cooling water, so more surface for the same duty. It is also the pressure the condenser starts at.' },
       { name: 'coolingWaterTemp', type: 'number', label: 'Cooling Water Temp', default: 20, min: 5, max: 40, step: 5, unit: '°C' },
       { name: 'coolingWaterFlow', type: 'number', label: 'Cooling Water Flow', default: 50000, min: 1000, max: 100000, step: 1000, unit: 'kg/s' },
-      { name: 'includesPump', type: 'checkbox', label: 'Include Condensate Pump', default: true, help: 'Automatically includes a condensate pump (applies when the condenser is first placed; editing later does not add or remove the pump)' },
+      { name: 'includesPump', type: 'checkbox', label: 'Include Condensate Pump', default: true, help: 'Automatically includes a condensate pump sized for the steam the cooling capacity condenses, plus 10% (applies when the condenser is first placed; editing later does not add or remove the pump)' },
       { name: 'initialNcg', type: 'ncg', label: 'Non-Condensible Gases', default: {}, help: 'Air ingress or other NCGs in condenser (typically evacuated)' },
       // Calculated fields
       { name: 'width', type: 'calculated', label: 'Width', default: 0, unit: 'm',
@@ -1228,6 +1229,8 @@ export const componentDefinitions: Record<string, {
           }
         }
       },
+      { name: 'basematThickness', type: 'number', label: 'Basemat Thickness', default: DEFAULT_BASEMAT_THICKNESS, min: 0.3, max: 12, step: 0.1, unit: 'm',
+        help: 'Concrete slab under the building. Molten core that reaches the floor eats down through it, so this is how long it takes to melt through to the ground. Large reactor buildings have 2-4 m.' },
       { name: 'steelForm', type: 'select', label: 'Steel Form', default: 'rebar', options: [
         { value: 'rebar', label: 'Reinforcing bar (reinforced concrete)' },
         { value: 'plate', label: 'Welded plate (steel shell / composite)' },

@@ -867,6 +867,8 @@ export interface TurbineDrivenPumpComponent extends ComponentBase {
   running: boolean;
   // Turbine properties
   ratedSteamFlow: number; // Rated steam mass flow in kg/s
+  /** Steam pressure (Pa) the drive is rated at; inletFluid.pressure is live state once the plant has run. */
+  designInletPressure?: number;
   turbineEfficiency: number; // Isentropic efficiency (0-1)
   governorValve: number;  // Governor valve position (0-1)
   inletFluid?: Fluid;     // Steam inlet conditions
@@ -888,6 +890,10 @@ export interface CondenserComponent extends ComponentBase {
   coolingWaterTemp: number; // Cooling water inlet temp in K
   coolingWaterFlow: number; // Cooling water mass flow rate in kg/s
   coolingCapacity: number;  // Design heat rejection capacity in W
+  /** Shell pressure (Pa) at which it rejects coolingCapacity: what its tube
+   *  surface is sized for. Sticky like a turbine's designInletPressure, since
+   *  fluid.pressure is live state once the plant has run. */
+  operatingPressure?: number;
   tubeCount: number;
   fillLevel?: number;      // 0-1, fraction of shell volume filled with hotwell liquid (default 0.05)
 }

@@ -247,4 +247,60 @@ test('a core costs about the same in a tank as in a reactor vessel', () => {
   assertBetween(cost(tank) / cost(p.part(rv).coreBarrelId), 0.99, 1.01, 'cost in the tank over cost in the vessel');
 });
 
+test("a condenser's tubes are sized at its design pressure, not at whatever it is running at", () => {
+  const p = plant();
+  const id = p.add('condenser');
+  const UA = () => p.build().flowNodes.get(id)!.condenserUA!;
+  const built = UA();
+  // Edited part-way through a run, with the shell off its design point
+  p.part(id).fluid.pressure = 10000;
+  assert(p.manager.updateComponent(id, { name: 'C', operatingPressure: readComponentOption('operatingPressure', p.part(id), 0) as number }), 'edit refused');
+  assert(UA() === built, `UA went from ${built} to ${UA()}`);
+  assert(p.part(id).fluid.pressure === 10000, 'renaming it must not reset the shell pressure');
+  // Asked for a higher shell pressure, it needs less surface and starts there
+  p.manager.updateComponent(id, { operatingPressure: 0.2 });
+  assert(UA() < 0.6 * built, `UA ${UA()} at 0.2 bar`);
+  assert(p.part(id).fluid.pressure === 20000, 'it must start at the pressure asked for');
+});
+
+test('a condensate pump can clear the steam its condenser makes', () => {
+  for (const MW of [150, 2000]) {
+    const p = plant();
+    p.add('condenser', { coolingCapacity: MW });
+    const pump = [...p.build().components.pumps.values()][0];
+    assertBetween(pump.ratedFlow * 2.42 / MW, 1, 1.2, `${MW} MW: pump flow over steam made`);
+    assert(pump.speed === 1, `set to ${pump.speed} of its rated speed`);
+  }
+});
+
+test('editing a steam-driven pump re-rates its turbine, renaming it does not', () => {
+  const p = plant();
+  const id = p.add('turbine-driven-pump'), at = p.part(id).ratedSteamFlow;
+  p.build();
+  p.part(id).inletFluid.pressure = 2e5;   // tripped
+  const shown = readComponentOption('inletPressure', p.part(id), 0) as number;
+  assert(shown === 60, `the dialog shows ${shown} bar`);
+  p.manager.updateComponent(id, { name: 'P', inletPressure: shown });
+  assert(p.part(id).ratedSteamFlow === at && p.part(id).inletFluid.pressure === 2e5, 'renaming changed it');
+  p.manager.updateComponent(id, { ratedHead: 1000 });
+  assertBetween(p.part(id).ratedSteamFlow / at, 1.999, 2.001, 'steam for twice the head');
+});
+
+test('a bigger turbine can open a bigger break', () => {
+  const area = (MW: number) => { const p = plant(); const id = p.add('turbine-generator', { ratedPower: MW }); return p.build().flowNodes.get(id)!.flowArea; };
+  assert(area(1000) > 2 * area(100), `${area(100)} and ${area(1000)} m2`);
+});
+
+test("a building's basemat is as thick as asked, and priced so", () => {
+  const cost = [2, 6].map(basematThickness => {
+    const p = plant();
+    const id = p.add('building', { basematThickness });
+    assert(p.part(id).basematThickness === basematThickness, 'not stored');
+    p.manager.updateComponent(id, { basematThickness: 5 });
+    assert(p.part(id).basematThickness === 5, 'edit ignored');
+    return estimatePlantComponentCost({ ...p.part(id), basematThickness })!.total;
+  });
+  assert(cost[1] > cost[0], 'a thicker one must cost more');
+});
+
 report('Design inputs');

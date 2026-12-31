@@ -262,6 +262,9 @@ export interface BuildingFaceThicknesses {
   roof?: number;
 }
 
+/** Concrete under a building's footprint where the design does not say (m). */
+export const DEFAULT_BASEMAT_THICKNESS = 3;
+
 export interface BuildingSpec {
   shape?: string;            // 'cylinder' (default) | 'rectangle'
   diameter?: number;         // m, cylinder

@@ -53,7 +53,7 @@ import {
   defaultFuelGap, type FuelGap, type SolidMaterial,
   wallSegmentThicknesses,
 } from './solid-properties';
-import { designStress, designCodeFor, jointEfficiency, componentWall, hxShellWall, hxTubeWall, crossVesselInsulation, buildingWalls, buildingSpecOf, buildingBurstFace, buildingWallDensity, floorSlabStrength } from './wall-sizing';
+import { designStress, designCodeFor, jointEfficiency, componentWall, hxShellWall, hxTubeWall, crossVesselInsulation, buildingWalls, buildingSpecOf, buildingBurstFace, buildingWallDensity, floorSlabStrength, DEFAULT_BASEMAT_THICKNESS } from './wall-sizing';
 import { NBG_18, A3_3, packedPebbleLoss } from './graphite';
 import { pebbleChutesOf } from '../pebble-chute';
 import { gammaShellShares, type GammaShell } from './gamma-deposition';
@@ -2974,7 +2974,8 @@ function createFlowNodeFromComponent(
       const turbineGen = component as any;
       // Approximate the steam path as a cylinder (length = width, diameter =
       // height), scaled down for internal blading/casing.
-      const pathVolume = Math.max(2, Math.PI * Math.pow((turbineGen.height || 4) / 2, 2) * (turbineGen.width || 10) * 0.6);
+      const pathArea = Math.PI * Math.pow((turbineGen.height || 4) / 2, 2) * 0.6;
+      const pathVolume = Math.max(2, pathArea * (turbineGen.width || 10));
       // The node models the machine as ONE volume at its EXHAUST state (the
       // expansion operator advects header enthalpy in and takes all the stage
       // work back out, so that is where the (m, U, V) state lands). But a real
@@ -3034,8 +3035,10 @@ function createFlowNodeFromComponent(
         label: component.label || 'Turbine-Generator',
         fluid: createFluidState(temp, pressure, tgPhase, tgQuality, volume),
         volume,
-        hydraulicDiameter: 0.5,
-        flowArea: 0.2,
+        // The steam path's section at the exhaust, where this node's state
+        // is: what a burst casing can open to, whatever the machine's size
+        flowArea: pathArea,
+        hydraulicDiameter: Math.sqrt(4 * pathArea / Math.PI),
         height: 0,  // Turbines are well-mixed
         elevation,
         governorValve,
@@ -3062,6 +3065,9 @@ function createFlowNodeFromComponent(
       const volume = 2;
       const temp = tdPump.inletFluid?.temperature || saturationTemperature(5.5e6);
       const pressure = tdPump.inletFluid?.pressure || 5.5e6;
+      // Frozen at the first start, as a turbine-generator's is, so an edit
+      // rates the drive at its design steam and not at whatever is in it
+      if (!(tdPump.designInletPressure > 0)) tdPump.designInletPressure = pressure;
       // Same phase/quality honor as the turbine-generator: inletFluid is
       // live state after a mode-switch write-back (the drive's sizing lives
       // in ratedSteamFlow, not here)
@@ -3096,7 +3102,13 @@ function createFlowNodeFromComponent(
       // Calculate UA from design conditions using LMTD
       // At design: Q = UA × LMTD
       // Steam condenses at T_sat (design), cooling water rises from T_cw_in to T_cw_out
-      const T_sat_design = temp; // Use current saturation temp as design point
+      // The design pressure is the component's own, not the shell's pressure:
+      // that is live state on a rebuild, and rating the tubes from it changed
+      // the surface of a condenser edited while it was off its design point
+      // (a third of it, from 0.05 to 0.10 bar). A design that does not state
+      // one is frozen at what it first starts at, as a turbine's is.
+      if (!(condenser.operatingPressure > 0)) condenser.operatingPressure = pressure;
+      const T_sat_design = saturationTemperature(condenser.operatingPressure);
       const c_p_water = 4186; // J/kg-K for cooling water
       const T_cw_in = heatSinkTemp;
       const T_cw_out = T_cw_in + coolingCapacity / (coolingWaterFlow * c_p_water);
@@ -6938,7 +6950,7 @@ function createMcciNodes(plantState: PlantState, state: SimulationState): void {
     // eroded depth exceeds characteristicLength = the structural basemat
     // thickness).
     if (!state.thermalNodes.has(`${buildingId}-basemat`)) {
-      const basematThickness = (buildingComp as any).basematThickness ?? 3; // m
+      const basematThickness = (buildingComp as any).basematThickness ?? DEFAULT_BASEMAT_THICKNESS; // m
       state.thermalNodes.set(`${buildingId}-basemat`, {
         id: `${buildingId}-basemat`,
         label: `${buildingComp.label || 'Building'} basemat`,
@@ -6958,7 +6970,7 @@ function createMcciNodes(plantState: PlantState, state: SimulationState): void {
         { nodeId: `${coreId}-corium-ex`, releaseTo: buildingId }];
     }
     console.log(`[Factory] MCCI nodes: ${coreId}-corium-ex on ${buildingId} floor ` +
-      `(${footprint.toFixed(0)} m², basemat ${((buildingComp as any).basematThickness ?? 3)} m)`);
+      `(${footprint.toFixed(0)} m², basemat ${((buildingComp as any).basematThickness ?? DEFAULT_BASEMAT_THICKNESS)} m)`);
   }
 }
 
