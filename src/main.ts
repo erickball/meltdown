@@ -96,6 +96,8 @@ import { refreshLivePlots, getOpenPlotInputs, restorePlots } from './jack/jack-h
 import { hottest, poolCoverId, poolWallId, rackSections, sectionsLeft } from './simulation/rack-sections';
 import { closeAllPlots, getPlotDrawnWindow } from './jack/jack-plot';
 import type { Readouts3D } from './render/scene3d/readouts';
+import { showOffsiteDoses } from './consequences-panel';
+import { readReleaseLog } from './simulation/release-log';
 import { saveHistoryRecord, loadHistoryRecord, deleteHistoryRecord } from './game/history-store';
 
 // Throttle debug panel updates to reduce flickering
@@ -2362,6 +2364,11 @@ function init() {
     syncConsequencesUI();
   });
   syncConsequencesUI();
+  document.getElementById('offsite-doses-btn')?.addEventListener('click', () => showOffsiteDoses(() => {
+    const log = readReleaseLog(gameLoop.getState());
+    if (!log) throw new Error('this run has no release log');
+    return { log, airTemperature: plantState.ambient?.temperature ?? DEFAULT_AMBIENT_K };
+  }));
 
   // The plant-level outside air (PlantState.ambient). Both fields blank means
   // the model's default air, and the plant stops carrying an `ambient` at all.
@@ -4024,7 +4031,10 @@ function init() {
 
   function syncConsequencesUI(): void {
     const toggle = document.getElementById('consequences-toggle') as HTMLInputElement | null;
-    if (toggle) toggle.checked = !!plantState.consequences?.enabled;
+    const on = !!plantState.consequences?.enabled;
+    if (toggle) toggle.checked = on;
+    const doses = document.getElementById('offsite-doses-btn');
+    if (doses) doses.style.display = on ? '' : 'none';
   }
 
   /** Show the plant's outside air (or the default) in the construction panel. */

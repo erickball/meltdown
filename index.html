@@ -112,6 +112,8 @@
             </div>
           </div>
           </div>
+          <button id="offsite-doses-btn" class="sim-btn" style="display: none; margin-top: 8px;"
+                  title="What the releases so far would do to people around the plant: doses by distance, early deaths, cancers. Needs the offsite release log, which is on for this plant.">&#9762; Offsite doses...</button>
           <hr />
           <div class="slowdown-control"
                title="Automatically drops the simulation to 1x when reactor power or peak fuel temperature changes by more than this fraction in one second, so big events don't flash past. A notification explains each slowdown.">
@@ -201,7 +203,7 @@
         </div>
         <div id="consequences-controls" style="margin: 0 0 8px; font-size: 11px;">
           <label style="display: flex; align-items: center; gap: 6px; cursor: pointer;"
-                 title="Keep a log of every release from THIS plant (saved with it): what left, when, from which opening, how high and how hot. The offsite consequence model works from it. It only watches, so the plant behaves exactly the same either way. Turned on part-way through a run, it starts from that moment.">
+                 title="Keep a log of every release from THIS plant (saved with it): what left, when, from which opening, how high and how hot. The Offsite doses button in simulation mode works from it. It only watches, so the plant behaves exactly the same either way. Turned on part-way through a run, it starts from that moment.">
             <input type="checkbox" id="consequences-toggle" style="cursor: pointer;" />
             &#9762; Offsite release log
           </label>

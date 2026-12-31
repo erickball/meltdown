@@ -808,6 +808,23 @@ body {
   font-family: 'Consolas', monospace;
 }
 
+.offsite-table {
+  width: 100%;
+  border-collapse: collapse;
+}
+
+.offsite-table th,
+.offsite-table td {
+  padding: 3px 8px;
+  text-align: right;
+  border-bottom: 1px solid #334;
+}
+
+.offsite-table th:first-child,
+.offsite-table td:first-child {
+  text-align: left;
+}
+
 /* Component Configuration Dialog */
 .component-dialog {
   position: fixed;

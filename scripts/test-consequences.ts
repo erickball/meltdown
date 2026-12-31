@@ -204,6 +204,15 @@ test('getting out before the plume helps, everyone is counted once, and no relea
   assert(assessLog(record(null), D, DEFAULT_SITE, people).total.personSv > 0, 'from a log');
 });
 
+test('a core that idled before the log holds little iodine, unless told it ran', () => {
+  const idle: ReleaseRecord = { ...record(null), priorPower: 0.05e9 }, i = at('I-131');
+  // Iodine alone: tellurium-131m would go on making some
+  const alone = { 'I-131': 1 };
+  const ran = puffsFrom(record(null), alone)[0].aerosol[i];
+  near(puffsFrom(idle, alone)[0].aerosol[i] / ran, 0.05 + 0.95 * 2 ** (-30 * DAY / NUCLIDES[i].halfLife), 'after a month at 5%', 1e-6);
+  near(puffsFrom(idle, alone, 1e9)[0].aerosol[i], ran, 'taken as full power');
+});
+
 test('the core inventory is that of a 3412 MWt plant', () => {
   near(PWR_CORE['I-131'] * 3412e6, 3.21e18, 'I-131', 0.02);
   near(PWR_CORE['Cs-137'] * 3412e6, 2.42e17, 'Cs-137', 0.02);

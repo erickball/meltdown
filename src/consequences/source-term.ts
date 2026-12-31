@@ -24,8 +24,12 @@ export interface Puff {
   aerosol: Activities;
 }
 
-/** How long the core is taken to have run at the power the log found it at. */
+/** How long the core is taken to have run at the power it had before the log. */
 const PRIOR_RUN_S = 30 * 86400;
+
+/** Rated power of the cores the log follows, W, spent fuel left out. */
+export const ratedPower = (log: ReleaseRecord): number =>
+  log.sources.reduce((s, x) => s + (x.coolingAge === null ? x.initialNoble / NOBLE_MOL_PER_W : 0), 0);
 
 const GROUPS: Record<'noble' | 'aerosol', readonly NuclideGroup[]> = {
   noble: ['noble'],
@@ -45,12 +49,17 @@ export function coreActivities(perWatt: CoreInventory): Activities {
   return a;
 }
 
-export function puffsFrom(log: ReleaseRecord, perWatt: CoreInventory): Puff[] {
+/**
+ * `priorPower` (W) is what the core ran at in the month before the log: by
+ * default what its decay heat says. A plant that starts at 5% power has the
+ * decay heat, and so the iodine, of a month at 5%.
+ */
+export function puffsFrom(log: ReleaseRecord, perWatt: CoreInventory, priorPower = log.priorPower): Puff[] {
   const full = coreActivities(perWatt);
   const rated = log.sources.map(s => s.initialNoble / NOBLE_MOL_PER_W);
   // Per watt rated, what each source holds as time goes on
   const held = log.sources.map((s, k) => s.coolingAge === null
-    ? irradiate(full, full, log.priorPower / rated[k], PRIOR_RUN_S)
+    ? irradiate(full, full, priorPower / rated[k], PRIOR_RUN_S)
     : decay(full, s.coolingAge + log.startedAt));
 
   const puffs: Puff[] = [];

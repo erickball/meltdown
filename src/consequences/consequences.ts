@@ -91,6 +91,10 @@ function addHarm(into: Harm, h: Harm): void {
 /**
  * One run of the weather. `weatherAt` says what the air was doing when a puff
  * left: a constant for now, and what a Monte Carlo over weather would vary.
+ *
+ * The log's puffs last ten minutes, too short to meander, and in a steady wind
+ * they all go down one line. MACCS cuts a release into hours or so, whose
+ * meander would lower the dose on that line by up to 1.43.
  */
 export function assess(
   puffs: readonly Puff[], weatherAt: (time: number) => Weather, site: Site,
@@ -195,6 +199,7 @@ export function alarmTime(log: ReleaseRecord): number | null {
 
 export function assessLog(
   log: ReleaseRecord, weather: Weather, site: Site, people: Population, response = DEFAULT_RESPONSE,
+  priorPower = log.priorPower,
 ): Consequences {
-  return assess(puffsFrom(log, PWR_CORE), () => weather, site, people, response, alarmTime(log) ?? log.startedAt);
+  return assess(puffsFrom(log, PWR_CORE, priorPower), () => weather, site, people, response, alarmTime(log) ?? log.startedAt);
 }
