@@ -158,6 +158,14 @@ export interface ThermalNode {
   // transfer, and gas release targeting.
   associatedVesselNode?: string;
 
+  /**
+   * This node is ice in baskets, which melts at its face while its bulk is
+   * still cold (operators/ice-bed.ts): W/m2-K from the face to the bulk.
+   * Needs initialMass. Its meltingPoint stays unset: that one smears a lump's
+   * melting over its own temperature.
+   */
+  ice?: { faceConductance: number };
+
   // Relocation (fuel and clad nodes that can melt and slump): the melt node
   // this node candles into once it is partly molten
   // (CoriumRelocationRateOperator). A core in a vessel relocates into its
@@ -1036,6 +1044,8 @@ export interface ConvectionConnection {
    *  The layer is massless - it carries no heat of its own. */
   seriesResistance?: number;
   // Heat transfer coefficient computed dynamically based on flow
+  /** The wall is ice: what melts off it thickens the condensate film on it. */
+  meltingWall?: boolean;
 
   // Tube/rod geometry for liquid-level-dependent heat transfer
   // If specified, effective surface area scales with liquid level

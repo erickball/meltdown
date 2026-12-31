@@ -1302,6 +1302,51 @@ export const componentDefinitions: Record<string, {
     ]
   },
 
+  // Ice condenser: baskets of ice between two rooms of a containment
+  'ice-condenser': {
+    displayName: 'Ice Condenser',
+    options: [
+      { name: 'name', type: 'text', label: 'Name', default: 'Ice Condenser' },
+      { name: 'nqa1', type: 'checkbox', label: 'Use nuclear quality assurance standard', default: true, help: NQA1_HELP },
+      { name: 'elevation', type: 'number', label: 'Elevation (Plenum Floor)', default: 9.5, min: -50, max: 100, step: 0.5, unit: 'm',
+        help: 'Height of the floor under the lower doors above the local ground. Stand it in a building divided by a floor, reaching from the room the steam will be in up past the floor into the room above. Then lay three connections: lower room to the lower doors, top doors to the upper room, and drain to the lower room. Without them the ice is shut away from everything.' },
+      { name: 'outerDiameter', type: 'number', label: 'Ring Outer Diameter', default: 34.8, min: 4, max: 80, step: 0.1, unit: 'm',
+        help: 'The baskets stand in a ring against the inside of the containment wall, so this is a little less than the building is across.' },
+      { name: 'bedWidth', type: 'number', label: 'Ring Width', default: 3.5, min: 0.5, max: 15, step: 0.1, unit: 'm',
+        help: 'From the inner wall of the ring to the outer. The baskets have to fit in the ring with room for steam to pass between them.' },
+      { name: 'arc', type: 'number', label: 'Arc', default: 300, min: 10, max: 360, step: 5, unit: '°',
+        help: 'How much of the full circle the ring goes round. The gap is on the south side (the front, in the 2.5D view); a real one leaves it for the refueling canal.' },
+      { name: 'height', type: 'number', label: 'Height Overall', default: 17.6, min: 1, max: 60, step: 0.1, unit: 'm',
+        help: 'Plenum floor to the top of the baskets. The plenum is the open space under the baskets that the lower doors let into, and is what is left of this below them.' },
+      { name: 'bedHeight', type: 'number', label: 'Basket Height', default: 14.6, min: 0.5, max: 50, step: 0.1, unit: 'm',
+        help: 'How tall the columns of ice are. Must be less than the overall height.' },
+      { name: 'basketCount', type: 'number', label: 'Baskets', default: 1944, min: 1, max: 20000, step: 1,
+        help: 'The surface of the ice is what condenses steam: more and thinner baskets melt faster for the same weight of ice.' },
+      { name: 'basketDiameter', type: 'number', label: 'Basket Diameter', default: 0.305, min: 0.05, max: 2, step: 0.005, unit: 'm',
+        help: 'Across one wire-mesh basket.' },
+      { name: 'iceMass', type: 'number', label: 'Ice Load', default: 1040, min: 0.1, max: 50000, step: 10, unit: 't',
+        help: 'Ice packed into all the baskets together. Every tonne takes up 334 MJ as it melts, and the cold water from it a good deal more. The ice is flakes, so a basket holds about half what it would packed solid.' },
+      { name: 'iceTemperature', type: 'number', label: 'Ice Temperature', default: -8, min: -60, max: -0.5, step: 0.5, unit: '°C',
+        help: 'What the ice and the air round it start at. A real one is kept there by chillers, which are not modelled: with the doors shut it warms only as fast as the containment air leaking past them warms it.' },
+      { name: 'inletDoorPressure', type: 'number', label: 'Lower Doors Open At', default: 48, min: 0, max: 5000, step: 1, unit: 'Pa',
+        help: 'Pressure in the lower room over that in the ice bed that swings the lower doors open. 48 Pa is one pound per square foot. They only let gas in.' },
+      { name: 'outletDoorPressure', type: 'number', label: 'Top Doors Open At', default: 48, min: 0, max: 5000, step: 1, unit: 'Pa',
+        help: 'The same for the doors over the ice, which only let gas out into the upper room.' },
+      { name: '_packing', type: 'calculated', label: 'Ice Packed To', default: 0, unit: 'kg/m³',
+        help: 'Weight of ice over the volume of the baskets. Solid ice is 917, and more than that does not fit.',
+        calculate: (p) => {
+          const v = (p.basketCount || 0) * Math.PI / 4 * (p.basketDiameter || 0) ** 2 * (p.bedHeight || 0);
+          return v > 0 ? ((p.iceMass || 0) * 1000 / v).toFixed(0) : '--';
+        } },
+      { name: '_open', type: 'calculated', label: 'Open Area', default: 0, unit: 'm²',
+        help: 'What is left of the ring between the baskets for steam to go up. It has to be more than nothing.',
+        calculate: (p) => {
+          const R = (p.outerDiameter || 0) / 2, r = R - (p.bedWidth || 0);
+          return (Math.PI * (R * R - r * r) * (p.arc || 0) / 360 - (p.basketCount || 0) * Math.PI / 4 * (p.basketDiameter || 0) ** 2).toFixed(0);
+        } },
+    ]
+  },
+
   // Cross-vessel - structural extension for hot leg piping through cold annulus
   // Spent-fuel pool
   'pool': {

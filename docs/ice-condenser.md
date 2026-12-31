@@ -1,0 +1,58 @@
+# The ice condenser
+
+A ring of wire baskets full of ice between the lower and upper rooms of a
+containment. A break fills the lower room with steam, the steam pushes the
+lower doors open and condenses on the ice, and only air comes out on top. The
+building can then be small and weak (12 psig design), and the price is that it
+has little room for hydrogen to burn in.
+
+Component `iceCondenser`, geometry in `src/ice-condenser-geometry.ts`, physics
+in `src/simulation/operators/ice-bed.ts`, preset
+`src/presets/ice-condenser.json` written by `scripts/gen-ice-condenser.ts`.
+
+## What it is made of
+
+- **Four levels of gas** (`ICE_LEVELS`), flow nodes one above the other. The
+  lowest goes by the component's own id and has the plenum in it; the rest are
+  `<id>-z2` to `-z4`. One well-mixed bed would show all of its ice the gas that
+  is leaving, and condense far too little. The bed's space comes out of the
+  rooms of the building it stands in.
+- **Ice at each level**, a thermal node `<id>-ice-<k>` whose mass falls as it
+  melts. The surface is loaded with the baskets' own and falls in proportion to
+  the ice left at that level.
+- **A face between them.** Condensation on the gas side (the same film and
+  noncondensible-gas treatment as any other wall), conduction into the ice on
+  the other. The face is solved for each time. Below 0 °C all the heat warms
+  the ice; at 0 °C what conduction cannot carry in melts it. Meltwater joins
+  the condensate in the film, and leaves into the gas's node as water at 0 °C.
+- **Doors** are check valves on whatever is connected to the `inlet`, `outlet`
+  and `drain` ports, with the cracking pressures in the dialog.
+
+It works in any building divided by a floor. Deck leakage, return fans, spray
+and drains are ordinary connections and pumps.
+
+## What is left out
+
+- The chillers, and heat leaking in through the walls.
+- Doors part open, and gas going both ways through an open one.
+- The space the ice leaves behind as it melts.
+- Channels melting through the bed: a level melts evenly all round.
+- Walls of its own. It has no burst state.
+- The velocity heads lost at each level (0.5) and the roughness of the bed
+  (10 mm) are guesses, not from drawings.
+
+## Where the preset's numbers come from
+
+Seen in NRC documents (search extracts, not the documents themselves): 1,944
+baskets, 24 bays of lower doors, technical-specification minimum 2.08 million
+lb of ice, 12 psig design.
+
+Remembered, not checked: baskets 12 in by 48 ft, containment about 35 m across,
+compartment volumes, door areas, 1 lb/ft² to open the doors, two 40,000 cfm
+return fans, two 4,750 gpm spray trains (one pump here).
+
+Different on purpose: the shell is reinforced concrete, as at D.C. Cook, where
+Sequoyah's is steel. A building here is one material throughout, and a steel
+one would have a solid steel deck. The reactor, steam plant and controls are the
+4-loop preset's. Fans and spray wait for the operator; the real ones start by
+themselves.

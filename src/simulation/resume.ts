@@ -42,6 +42,7 @@
  *    component is edited (the audit skips them for that reason).
  */
 
+import { iceNodeId, ICE_LEVELS } from './operators/ice-bed';
 import { SimulationState, FlowNode } from './types';
 import { PlantState } from '../types';
 import { NcgPartialPressures } from './operators';
@@ -242,6 +243,19 @@ export function writeSimulationStateToPlant(sim: SimulationState, plant: PlantSt
         c.fillLevel = liquidVolumeFraction(node);
         const ncg = ncgToInitialBar(node.fluid.ncg, node.fluid.temperature, nodeGasVolume(node));
         if (ncg) c.initialNcg = ncg; else delete c.initialNcg;
+        break;
+      }
+
+      case 'iceCondenser': {
+        if (!node) break;
+        writeFluidIC(c, node);
+        c.fillLevel = liquidVolumeFraction(node);
+        const ncg = ncgToInitialBar(node.fluid.ncg, node.fluid.temperature, nodeGasVolume(node));
+        if (ncg) c.initialNcg = ncg; else delete c.initialNcg;
+        const ice = Array.from({ length: ICE_LEVELS }, (_, k) => sim.thermalNodes.get(iceNodeId(id, k))!);
+        c.iceLeft = ice.map(n => n.mass);
+        // (one temperature is written for all of it: that of the ice there is most of)
+        c.iceTemperature = ice.reduce((a, b) => b.mass > a.mass ? b : a).temperature;
         break;
       }
 

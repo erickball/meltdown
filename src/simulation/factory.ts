@@ -26,6 +26,7 @@ import { createFluidState, NcgPartialPressures } from './operators';
 import { DECAY_HEAT_GROUPS, connectionDrawEnthalpy } from './operators/rate-operators';
 import {
   GAS_PROPERTIES, GasSpecies, emptyGasComposition, createGasComposition,
+  scaleComposition,
 } from './gas-properties';
 import { deriveNeutronics, deriveControlRodWorth, LatticeParams } from './lattice';
 import {
@@ -72,8 +73,12 @@ import { tubeSinglePhaseFilm } from './operators/otsg-operator';
 import { waterThermalConductivity } from './steam-transport';
 import * as Water from './water-properties';
 import { unstatedConnectionLength } from '../construction/connection-length';
+import { iceCondenserPortKind, iceCondenserSizes } from '../ice-condenser-geometry';
+import {
+  iceConvectionId, iceFaceConductance, iceLevelNodeId, iceNodeId, ICE_LATTICE_LOSS, ICE_LEVELS, ICE_MELTING_POINT, ICE_SPECIFIC_HEAT,
+} from './operators/ice-bed';
 import { separatorFlowArea, separatorOpening, separatorPortKind, separatorVolume } from '../separator-geometry';
-import { PlantState, PoolComponent, PlantComponent, Connection, AmbientSettings, ReactorVesselComponent, CoreBarrelComponent, RadiantSurface,
+import { PlantState, IceCondenserComponent, PoolComponent, PlantComponent, Connection, AmbientSettings, ReactorVesselComponent, CoreBarrelComponent, RadiantSurface,
   PumpComponent, PipeComponent, ValveComponent, pumpMotorElevation, pumpVisualHeight, valveVisualHeight } from '../types';
 import { describeControllerSignal } from './operators/control-system';
 import { reactorVolumes, barrelHeightFromGaps, coreCylinder, barrelBore } from '../reactor-geometry';
@@ -967,7 +972,7 @@ export function createSimulationFromPlant(plantStateIn: PlantState): SimulationS
       ? plantState.components.get(component.coreBarrelId) as CoreBarrelComponent | undefined
       : undefined;
     const flowNodes = rooms
-      .map(room => createFlowNodeFromComponent(component, room, barrel, tankContents(component, plantState)))
+      .map(room => createFlowNodeFromComponent(component, room, barrel, tankContents(component, plantState, room)))
       .filter((n): n is FlowNode => n !== null);
     for (const flowNode of flowNodes) {
       flowNode.position = { x: component.position.x, y: component.position.y };
@@ -1339,6 +1344,8 @@ export function createSimulationFromPlant(plantStateIn: PlantState): SimulationS
         }
       }
     }
+
+    if (component.type === 'iceCondenser') divideIceBed(component, state);
 
     // ------------------------------------------------------------------
     // Spent-fuel racks: the same rod bundle a core is made of, standing in
@@ -2155,7 +2162,7 @@ export function createSimulationFromPlant(plantStateIn: PlantState): SimulationS
       if (runsAgainstPump(connection, plantState.components)) {
         throw new Error(
           `[Factory] Connection ${connection.fromComponentId}:${connection.fromPortId} -> ` +
-          `${connection.toComponentId}:${connection.toPortId} runs against its pump: a pump's inlet ` +
+          `${connection.toComponentId}:${connection.toPortId} runs against its pump or ice condenser: an inlet ` +
           `port must be the to-side and its outlet port the from-side. Load the plant through the ` +
           `app (or apply orientConnectionByPumpPorts) so it is oriented by its ports.`
         );
@@ -2185,6 +2192,19 @@ export function createSimulationFromPlant(plantStateIn: PlantState): SimulationS
           if (!pumpState.connectedFlowPath) pumpState.connectedFlowPath = flowConnection.id;
           else (pumpState.branchFlowPaths ??= []).push(flowConnection.id);
         }
+      }
+
+      // An ice condenser's doors, and the flaps on its drains: each a check
+      // valve on its line, the lower doors letting in and the rest out
+      for (const [end, portId] of [[fromComponent, connection.fromPortId], [toComponent, connection.toPortId]] as const) {
+        if (end?.type !== 'iceCondenser') continue;
+        const port = iceCondenserPortKind(end.id, portId);
+        const doors = `${flowConnection.id}-${port}-doors`;
+        state.components.checkValves.set(doors, {
+          id: doors,
+          connectedFlowPath: flowConnection.id,
+          crackingPressure: port === 'inlet' ? end.inletDoorPressure : port === 'outlet' ? end.outletDoorPressure : 0,
+        });
       }
 
       // Link valve to its flow connection
@@ -2664,9 +2684,23 @@ function containerNodeIdFor(
 /**
  * What stands inside a tank and takes up room there: heat exchangers and
  * separator banks, with heights above the tank's floor. A tank that states
- * its own volume has already said what room there is.
+ * its own volume has already said what room there is. And the ice condenser
+ * standing in a building (or in one `room` of it).
  */
-function tankContents(tank: PlantComponent, plantState: PlantState): NonNullable<FlowNode['internalObstructions']> {
+function tankContents(tank: PlantComponent, plantState: PlantState, room?: BuildingRoom): NonNullable<FlowNode['internalObstructions']> {
+  if (tank.type === 'building') {
+    // Only an ice condenser is taken out of a building: it is a space of its
+    // own, a fifth of the containment it stands in
+    const [floor, height] = room ? [room.bottom, room.height] : [absoluteBase(tank), tank.height];
+    const out: NonNullable<FlowNode['internalObstructions']> = [];
+    for (const c of plantState.components.values()) {
+      if (c.type !== 'iceCondenser' || c.containedBy !== tank.id) continue;
+      const base = absoluteBase(c) - floor;
+      const bottom = Math.max(0, base), top = Math.min(height, base + c.height);
+      if (top > bottom) out.push({ bottomElevation: bottom, topElevation: top, crossSectionalArea: iceCondenserSizes(c).planArea });
+    }
+    return out;
+  }
   if (tank.type !== 'tank' || (tank as { volume?: number }).volume !== undefined) return [];
   const out: NonNullable<FlowNode['internalObstructions']> = [];
   for (const c of plantState.components.values()) {
@@ -3396,6 +3430,10 @@ function createFlowNodeFromComponent(
         footprintArea = width * length;
         hydraulicDiameter = Math.sqrt(width * length);  // Equivalent diameter
       }
+      volume -= contents.reduce((v, o) => v + o.crossSectionalArea * (o.topElevation - o.bottomElevation), 0);
+      if (!(volume > 0)) {
+        throw new Error(`[Factory] '${component.id}': the ice condenser in it takes up more room than it has.`);
+      }
 
       // Default to atmospheric pressure (1.01325 bar) and room temperature
       const fillLevel = building.fillLevel !== undefined ? building.fillLevel : 0;
@@ -3458,6 +3496,7 @@ function createFlowNodeFromComponent(
         flowArea: footprintArea,
         height: roomHeight,
         elevation: roomBase,
+        ...(contents.length > 0 ? { internalObstructions: contents } : {}),
       };
     }
 
@@ -3514,6 +3553,32 @@ function createFlowNodeFromComponent(
         hydraulicDiameter: Math.min(side, depth),
         flowArea: side * side,
         height: depth,
+        elevation,
+      };
+    }
+
+    case 'iceCondenser': {
+      const sizes = iceCondenserSizes(component), volume = sizes.freeVolume;
+      const { fluid: ic, fillLevel } = component;
+      if (!ic) throw new Error(`[Factory] Ice condenser '${component.id}' does not say what the gas in it is.`);
+      // (fluid.pressure is the steam's, the gas on top of it, as in a pool.
+      // Not held up to MIN_STEAM_PRESSURE_PA: over ice there is less than that.)
+      let fluid: FluidState;
+      if (fillLevel <= 1e-6) {
+        fluid = createFluidState(ic.temperature, ic.pressure, 'vapor', 1, volume, component.initialNcg);
+      } else {
+        const T = Water.saturationTemperature(ic.pressure);
+        const liquid = Water.saturatedLiquidDensity(T) * fillLevel, vapor = Water.saturatedVaporDensity(T) * (1 - fillLevel);
+        fluid = createFluidState(T, ic.pressure, 'two-phase', vapor / (liquid + vapor), volume, component.initialNcg);
+      }
+      return {
+        id: component.id,
+        label: component.label || 'Ice Condenser',
+        fluid,
+        volume,
+        hydraulicDiameter: sizes.hydraulicDiameter,
+        flowArea: sizes.freeFlowArea,
+        height: component.height,
         elevation,
       };
     }
@@ -5165,6 +5230,9 @@ function portNodeId(
     case 'coreBarrel':
       return coreBarrelPortNodeId(component as any, portId, coreGrid(component as any));
 
+    case 'iceCondenser':
+      return iceLevelNodeId(componentId, iceCondenserPortKind(componentId, portId) === 'outlet' ? ICE_LEVELS - 1 : 0);
+
     case 'crossVessel':
       return portId.includes('inner') ? `${componentId}-inner`
         : portId.includes('annulus') ? `${componentId}-annulus` : componentId;
@@ -5215,9 +5283,9 @@ export function portNodeVolume(
   for (let before = 0; before < family.size;) {
     before = family.size;
     for (const [id, c] of all) {
-      if (c.type !== 'coreBarrel' && c.type !== 'heatExchanger' && c.type !== 'separator') continue;
+      if (c.type !== 'coreBarrel' && c.type !== 'heatExchanger' && c.type !== 'separator' && c.type !== 'iceCondenser') continue;
       const holder = c.containedBy;
-      if (holder && family.has(holder) && all.get(holder)!.type !== 'building') family.add(id);
+      if (holder && family.has(holder) && (all.get(holder)!.type === 'building') === (c.type === 'iceCondenser')) family.add(id);
     }
   }
   // A build draws the strength of its walls; this one must not shift the
@@ -5371,7 +5439,15 @@ function createFlowConnectionFromPlantConnection(
   const localElevationOf = (
     component: PlantComponent | undefined,
     stated: number | undefined,
-  ): number | undefined => (component?.type === 'pipe' ? 0 : stated);
+    nodeId: string,
+  ): number | undefined => {
+    if (component?.type === 'pipe') return 0;
+    // A room of a building, or a level of an ice bed, starts partway up the
+    // component the height was given over
+    const node = state.flowNodes.get(nodeId);
+    if (stated === undefined || !node || (component?.type !== 'building' && component?.type !== 'iceCondenser')) return stated;
+    return stated - (node.elevation - absoluteBase(component));
+  };
   // A separator's ports open onto parts of its cross-section (the film on the
   // wall, the steam core), not onto heights the connection could state
   const separatorEnd = (component: PlantComponent | undefined, portId: string) =>
@@ -5381,8 +5457,8 @@ function createFlowConnectionFromPlantConnection(
       : undefined;
   const fromSep = separatorEnd(fromComponent, connection.fromPortId);
   const toSep = separatorEnd(toComponent, connection.toPortId);
-  const localFrom = fromSep?.elevation ?? localElevationOf(fromComponent, connection.fromElevation);
-  const localTo = toSep?.elevation ?? localElevationOf(toComponent, connection.toElevation);
+  const localFrom = fromSep?.elevation ?? localElevationOf(fromComponent, connection.fromElevation, fromNodeId);
+  const localTo = toSep?.elevation ?? localElevationOf(toComponent, connection.toElevation, toNodeId);
   const pointOf = (
     component: PlantComponent | undefined,
     nodeId: string,
@@ -5405,6 +5481,10 @@ function createFlowConnectionFromPlantConnection(
   };
   const fromPointOrEnv = pointOf(fromComponent, fromNodeId, localFrom);
   const toPointOrEnv = pointOf(toComponent, toNodeId, localTo);
+  // An ice bed's drains are many, and open flush in its floor: what stands an
+  // inch deep over them runs in, however wide they are together
+  const drainMouth = (component: PlantComponent | undefined, portId: string): number | undefined =>
+    component?.type === 'iceCondenser' && iceCondenserPortKind(component.id, portId) === 'drain' ? 0.02 : undefined;
   const fromPoint = fromPointOrEnv ?? toPointOrEnv!;
   const toPoint = toPointOrEnv ?? fromPointOrEnv!;
   const elevationChange = toPoint - fromPoint;
@@ -5527,8 +5607,8 @@ function createFlowConnectionFromPlantConnection(
     toElevation: connToElevation,
     fromPhaseTolerance: fromSep?.tolerance ?? fromPhaseTolerance,
     toPhaseTolerance: toSep?.tolerance ?? toPhaseTolerance,
-    fromOpeningHeight: fromSep?.openingHeight ?? connection.fromOpeningHeight,
-    toOpeningHeight: toSep?.openingHeight ?? connection.toOpeningHeight,
+    fromOpeningHeight: fromSep?.openingHeight ?? connection.fromOpeningHeight ?? drainMouth(fromComponent, connection.fromPortId),
+    toOpeningHeight: toSep?.openingHeight ?? connection.toOpeningHeight ?? drainMouth(toComponent, connection.toPortId),
     fromHoleDiameter: connection.fromHoleDiameter,
     toHoleDiameter: connection.toHoleDiameter,
     // FORM-loss coefficient: user-specifiable per connection (loop hydraulics
@@ -6084,6 +6164,87 @@ function createReflectorThermalNodes(plantState: PlantState, state: SimulationSt
       `${NBG_18.name} graphite, ${refGeo.thickness.toFixed(2)} m thick, ` +
       `radiating ${exchangeArea.toFixed(1)} m2 (effective) to ${wallId}`
     );
+  }
+}
+
+/**
+ * Cut the ice condenser's one node into levels, each with its own ice and the
+ * open plenum in with the lowest, and join them up. Well mixed all the way up
+ * instead, every basket would stand in what leaves at the top - nearly all air
+ * - when those at the bottom stand in what comes in, nearly all steam.
+ */
+function divideIceBed(component: IceCondenserComponent, state: SimulationState): void {
+  const { id } = component, sizes = iceCondenserSizes(component);
+  const T = component.iceTemperature;
+  if (!(T > 0 && T < ICE_MELTING_POINT)) throw new Error(`[Factory] '${id}': ice at ${T} K is not ice.`);
+  const left = component.iceLeft ?? Array.from({ length: ICE_LEVELS }, () => component.iceMass / ICE_LEVELS);
+  if (left.length !== ICE_LEVELS) throw new Error(`[Factory] '${id}': says how much ice is left at ${left.length} levels of ${ICE_LEVELS}.`);
+  const whole = state.flowNodes.get(id)!, rise = component.bedHeight / ICE_LEVELS;
+  for (let k = 0; k < ICE_LEVELS; k++) {
+    const plenum = k === 0 ? sizes.plenumHeight : 0, height = plenum + rise;
+    const volume = sizes.planArea * height - sizes.iceCrossSection * rise, share = volume / whole.volume;
+    const { fluid } = whole;
+    const nodeId = iceLevelNodeId(id, k);
+    state.flowNodes.set(nodeId, {
+      ...whole,
+      id: nodeId,
+      label: `${component.label || 'Ice Condenser'} (level ${k + 1} of ${ICE_LEVELS})`,
+      volume, height,
+      elevation: whole.elevation + (k === 0 ? 0 : sizes.plenumHeight + k * rise),
+      fluid: {
+        ...fluid,
+        mass: fluid.mass * share,
+        internalEnergy: fluid.internalEnergy * share,
+        ...(fluid.ncg ? { ncg: scaleComposition(fluid.ncg, share) } : {}),
+        ...(fluid.gasVolume !== undefined ? { gasVolume: fluid.gasVolume * share } : {}),
+      },
+      internalObstructions: [{ bottomElevation: plenum, topElevation: height, crossSectionalArea: sizes.iceCrossSection }],
+    });
+    state.thermalNodes.set(iceNodeId(id, k), {
+      id: iceNodeId(id, k),
+      label: `${component.label || 'Ice Condenser'} Ice (level ${k + 1} of ${ICE_LEVELS})`,
+      temperature: T,
+      mass: left[k],
+      initialMass: component.iceMass / ICE_LEVELS,
+      specificHeat: ICE_SPECIFIC_HEAT,
+      thermalConductivity: 2.2,
+      characteristicLength: component.basketDiameter,
+      surfaceArea: sizes.basketArea / ICE_LEVELS,
+      heatGeneration: 0,
+      maxTemperature: ICE_MELTING_POINT,
+      ice: { faceConductance: iceFaceConductance(component.basketDiameter, sizes.packing) },
+    });
+    state.convectionConnections.push({
+      id: iceConvectionId(id, k),
+      thermalNodeId: iceNodeId(id, k),
+      flowNodeId: nodeId,
+      surfaceArea: sizes.basketArea / ICE_LEVELS,
+      scaleWithMassOf: iceNodeId(id, k),
+      meltingWall: true,
+      tubeBottomElevation: plenum,
+      tubeHeight: rise,
+      characteristicDiameter: component.basketDiameter,
+      flowPassageArea: sizes.freeFlowArea,
+      flowHydraulicDiameter: sizes.hydraulicDiameter,
+    });
+    if (k === 0) continue;
+    // Water that lands on a level's floor runs on down through here against
+    // the steam coming up (operators/exchange-flow.ts)
+    const below = state.flowNodes.get(iceLevelNodeId(id, k - 1))!;
+    state.flowConnections.push({
+      id: `flow-${below.id}-${nodeId}`,
+      fromNodeId: below.id,
+      toNodeId: nodeId,
+      flowArea: sizes.freeFlowArea,
+      hydraulicDiameter: sizes.hydraulicDiameter,
+      length: rise,
+      elevation: 0,
+      fromElevation: below.height,
+      toElevation: 0,
+      resistanceCoeff: ICE_LATTICE_LOSS,
+      roughness: 0.01,                      // m, of broken ice behind wire mesh
+      massFlowRate: 0,
+    } as FlowConnection);
   }
 }
 
@@ -7754,6 +7915,10 @@ function initializeBurstStates(
   state.environmentalRelease = emptyGasComposition();
 
   for (const [compId, component] of plantState.components) {
+    // An ice bed has no wall of its own to break: it is a space between the
+    // containment shell and the crane wall, open to both rooms through doors
+    // that cannot hold more than a few millibar
+    if (component.type === 'iceCondenser') continue;
     const pressureRating = componentRatingBar(compId, component, state, true);
     if (pressureRating === undefined) continue;
 

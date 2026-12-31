@@ -335,6 +335,11 @@ const builtinPresets: ComponentPreset[] = [
 
   // ------------------------------------------------------------- spent fuel pools
   {
+    id: 'ice-pwr', type: 'ice-condenser', name: 'Four-Loop PWR Ice Condenser',
+    description: '1,040 t of ice in 1,944 baskets, 300 degrees round a 35 m containment.',
+    properties: { elevation: 9.5, outerDiameter: 34.8, bedWidth: 3.5, arc: 300, height: 17.6, bedHeight: 14.6, basketCount: 1944, basketDiameter: 0.305, iceMass: 1040, iceTemperature: -8, inletDoorPressure: 48, outletDoorPressure: 48 },
+  },
+  {
     id: 'pool-pwr', type: 'pool', name: 'PWR Spent Fuel Pool',
     description: 'Full-core-offload pool: 800 assemblies under ~7 m of water, 5 MW of decay heat. Days of margin while it is full, hours once it is not.',
     properties: {

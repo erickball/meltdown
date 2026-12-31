@@ -1,4 +1,6 @@
 import { drawBubbles } from './bubbles';
+import { iceBasketPositions, iceLeftFractions } from '../ice-condenser-geometry';
+import { iceLevelOwner } from '../simulation/operators/ice-bed';
 import { separatorBarrelPositions } from '../separator-geometry';
 import {
   PlantComponent,
@@ -31,6 +33,8 @@ import {
   valveVisualHeight,
   generatorSide,
   radiantRingOf,
+  drawnRingDiameter,
+  IceCondenserComponent,
 } from '../types';
 import { SimulationState, FlowNode, getTurbineCondenserState, getReactorPowerState, isHxTubeNodeId, hxBundleCount, assignFlowConnectionIds, ENVIRONMENT_NODE_ID } from '../simulation';
 import { externalPressureForNode } from '../simulation/operators/burst-operator';
@@ -38,6 +42,7 @@ import { PIPE_METRES_PER_STICK, formatMetres, stockedLines } from '../game/stock
 import { reactorBarrelExtent, coreCylinder } from '../reactor-geometry';
 import {
   getFluidColor,
+  iceBasketColor,
   getTwoPhaseColors,
   getFuelColor,
   rgbToString,
@@ -806,6 +811,9 @@ export function renderComponent(
     case 'building':
       renderBuilding(ctx, component as BuildingComponent, view, isSimulating, worldToScreenFn, isSelected, broken);
       break;
+    case 'iceCondenser':
+      renderIceCondenser(ctx, component, view, isSimulating);
+      break;
     case 'separator':
       renderSeparator(ctx, component, view, isSimulating);
       break;
@@ -1032,6 +1040,38 @@ function renderStandpipeRing(
     ctx.lineWidth = 1;
     ctx.strokeRect(-R - tubeW / 2, y, 2 * R + tubeW, headerH);
   }
+}
+
+/**
+ * An ice condenser, front view: the back half of its ring of baskets (the
+ * front would hide what it stands round), as white as the ice left in them,
+ * over the plenum the steam comes in by. Fewer and fatter than there are.
+ */
+function renderIceCondenser(ctx: CanvasRenderingContext2D, c: IceCondenserComponent, view: ViewState, isSimulating: boolean): void {
+  const zoom = view.zoom, R = c.outerDiameter / 2 * zoom, h = c.height * zoom, bed = c.bedHeight * zoom;
+  if (c.fluid) {
+    renderFluidWithNcg(ctx, c.fluid, -R, -h / 2, 2 * R, h, getPhaseLayers(c, c.fluid, isSimulating));
+  } else {
+    ctx.fillStyle = '#111';
+    ctx.fillRect(-R, -h / 2, 2 * R, h);
+  }
+  const { at, diameter } = iceBasketPositions(c, 240);
+  const w = Math.max(1, diameter * zoom), left = iceLeftFractions(c), tall = bed / left.length;
+  for (const p of at.filter(q => q.y > 0).sort((a, b) => b.y - a.y)) {
+    left.forEach((f, k) => {
+      const x = p.x * zoom - w / 2, y = -h / 2 + bed - (k + 1) * tall;
+      ctx.fillStyle = rgbToString(iceBasketColor(f));
+      ctx.fillRect(x, y, w, tall);
+      ctx.strokeStyle = 'rgba(40, 55, 70, 0.55)';
+      ctx.lineWidth = Math.max(0.5, 0.04 * zoom);
+      ctx.strokeRect(x, y, w, tall);
+    });
+  }
+  // The floor of the plenum, and the frame the baskets stand on
+  ctx.fillStyle = COLORS.steel;
+  const beam = Math.max(2, 0.25 * zoom);
+  ctx.fillRect(-R, h / 2 - beam, 2 * R, beam);
+  ctx.fillRect(-R, -h / 2 + bed, 2 * R, beam);
 }
 
 /**
@@ -4922,6 +4962,11 @@ export function getComponentBounds(component: PlantComponent, view: ViewState): 
       const whH = getComponentVisualHeight(component) * view.zoom;
       return { x: -whW / 2, y: -whH / 2, width: whW, height: whH };
     }
+    case 'iceCondenser':
+      return {
+        x: -component.outerDiameter * view.zoom / 2 - 5, y: -component.height * view.zoom / 2 - 5,
+        width: component.outerDiameter * view.zoom + 10, height: component.height * view.zoom + 10,
+      };
     case 'separator':
       return {
         x: -component.width * view.zoom / 2 - 5, y: -component.height * view.zoom / 2 - 5,
@@ -5290,6 +5335,8 @@ export function renderFlowConnectionArrows(
       standIn = standInFlowPath(conn, simState, plantState);
     } else if (conn.id && conn.id.startsWith('flow-')) {
       const pc = findPlantConnectionForFlowId(conn.id, plantState);
+      // From one level of an ice bed to the next: inside the one drawing
+      if (!pc && iceLevelOwner(conn.fromNodeId) === iceLevelOwner(conn.toNodeId)) continue;
       if (pc) {
           const fromComponent = plantState.components.get(pc.fromComponentId);
           const toComponent = plantState.components.get(pc.toComponentId);
@@ -5829,11 +5876,11 @@ export function renderPressureGauge(
         }
       }
 
-      // A ring of panels round another component (radiantRingOf) is drawn
+      // A ring of panels round another component (drawnRingDiameter) is drawn
       // where that component stands, so its gauge comes off the ring's side,
       // clear of it by its own radius, rather than its centre, where it
       // would sit on (and behind) the other one's
-      if (radiantRingOf(component as never) && screenBounds.width !== undefined) {
+      if (drawnRingDiameter(component as never) !== undefined && screenBounds.width !== undefined) {
         gaugeX = screenBounds.topCenter.x - screenBounds.width / 2 - 20 * gaugeScale;
       }
 
@@ -6073,7 +6120,7 @@ export function renderThermometers(
     }
 
     // Beside the gauge on a ring's side (see renderPressureGauge)
-    if (radiantRingOf(component as never) && screenBounds.width !== undefined) {
+    if (drawnRingDiameter(component as never) !== undefined && screenBounds.width !== undefined) {
       anchorX = screenBounds.topCenter.x - screenBounds.width / 2 - gaugeRadius;
     }
 

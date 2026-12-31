@@ -86,6 +86,7 @@ import {
   steamSpecificEnergy,
   drawGasTemperature,
 } from './connection-hydraulics';
+import { iceConductance, iceResponse, meltwaterEnergy, solveIceFace, ICE_HEAT_OF_FUSION, type IceFace } from './ice-bed';
 import { exchangeLegs } from './exchange-flow';
 import { levelOf, meanVoid, nodeVoidProfile } from './phase-profile';
 import { risingGasFor, risingGasHeat, type RisingGas } from './rising-gas';
@@ -835,12 +836,28 @@ export function convectionPairParts(
   return { lower: part(both.lower, split.liquidArea), upper: part(both.upper, split.vaporArea) };
 }
 
+/** Where the face of the ice in an ice pair is, and the heat it gives the gas there. */
+export function icePairFace(state: SimulationState, conn: ConvectionConnection, cache: ConvectionNodeProps): IceFace {
+  const ice = state.thermalNodes.get(conn.thermalNodeId)!, gas = state.flowNodes.get(conn.flowNodeId)!;
+  return solveIceFace(ice.temperature, gas.fluid.temperature, iceConductance(ice, conn),
+    T => pairHeatWithFaceAt(state, conn, cache, T));
+}
+
 function wholePairHeat(
   state: SimulationState, conn: ConvectionConnection, cache: ConvectionNodeProps, region?: FlowNode,
 ): number {
+  const node = state.thermalNodes.get(conn.thermalNodeId);
+  return node?.ice && !region ? icePairFace(state, conn, cache).heatToGas
+    : pairHeatWithFaceAt(state, conn, cache, node?.temperature, region);
+}
+
+/** The pair's heat (W, into the fluid) with the solid's face at `T_face`: its node's own temperature for all but ice. */
+export function pairHeatWithFaceAt(
+  state: SimulationState, conn: ConvectionConnection, cache: ConvectionNodeProps, T_face: number | undefined, region?: FlowNode,
+): number {
   const thermalNode = state.thermalNodes.get(conn.thermalNodeId);
   const flowNode = region ?? cache.nozzle.get(conn.id) ?? state.flowNodes.get(conn.flowNodeId);
-  if (!thermalNode || !flowNode) {
+  if (!thermalNode || !flowNode || T_face === undefined) {
     throw new Error(`[Convection] pair '${conn.id}' names a missing node ` +
       `('${conn.thermalNodeId}' / '${conn.flowNodeId}')`);
   }
@@ -851,7 +868,7 @@ function wholePairHeat(
   const liquidArea = split.liquidArea * areaScale;
   const vaporArea = split.vaporArea * areaScale;
 
-  const dT = thermalNode.temperature - flowNode.fluid.temperature;
+  const dT = T_face - flowNode.fluid.temperature;
   // Two lengths, because the correlations want different ones. D_heater
   // is the rod or tube the heat comes off, which is what film boiling
   // blankets; D_flow is the passage the coolant runs in, which is what
@@ -873,16 +890,16 @@ function wholePairHeat(
     // The gas passing over the exposed part is what comes up between the
     // rods. A wall below the dew point condenses the room's steam besides.
     const condensing = vaporArea > 0 && dT < 0
-      ? vaporWallHeatTransfer(flowNode, state, D_flow, thermalNode.temperature, conn, cache).condensation : 0;
+      ? vaporWallHeatTransfer(flowNode, state, D_flow, T_face, conn, cache).condensation : 0;
     return h_liquid * liquidArea * dT + condensing * vaporArea * dT
-      + risingGasHeat(state, conn, flowNode, thermalNode.temperature, vaporArea, cache);
+      + risingGasHeat(state, conn, flowNode, T_face, vaporArea, cache);
   }
   const h_vapor = vaporArea > 0
-    ? vaporWallHeatTransfer(flowNode, state, D_flow, thermalNode.temperature, conn, cache).total
+    ? vaporWallHeatTransfer(flowNode, state, D_flow, T_face, conn, cache).total
     : 0;
   // (over a rack; it does not go by way of the film)
   const radiated = conn.enclosure
-    ? enclosureHeat(state, conn.enclosure, thermalNode.temperature, flowNode.fluid.temperature) : 0;
+    ? enclosureHeat(state, conn.enclosure, T_face, flowNode.fluid.temperature) : 0;
   // A layer between film and metal (insulation) adds in series per unit
   // area: U = 1/(1/h + R).
   const R = conn.seriesResistance ?? 0;
@@ -948,6 +965,23 @@ export function convectionFlowSlopes(
   }
 }
 
+/**
+ * Book `Q` (W) going into ice: what it warms, what it melts, and the water
+ * that comes off into the gas space (the gas has given up Q elsewhere).
+ * `sign` -1 takes the same booking out again.
+ */
+export function addIceHeat(rates: StateRates, ice: ThermalNode, conn: ConvectionConnection, Q: number, sign = 1): void {
+  const { melt, dTemperature } = iceResponse(ice, conn, Q);
+  let solid = rates.thermalNodes.get(ice.id);
+  if (!solid) rates.thermalNodes.set(ice.id, solid = { dTemperature: 0 });
+  solid.dTemperature += sign * dTemperature;
+  solid.dMass = (solid.dMass ?? 0) - sign * melt;
+  let flow = rates.flowNodes.get(conn.flowNodeId);
+  if (!flow) rates.flowNodes.set(conn.flowNodeId, flow = { dMass: 0, dEnergy: 0 });
+  flow.dMass += sign * melt;
+  flow.dEnergy += sign * melt * meltwaterEnergy();
+}
+
 export class ConvectionRateOperator implements RateOperator {
   name = 'Convection';
   knowsRegions = true;
@@ -980,17 +1014,18 @@ export class ConvectionRateOperator implements RateOperator {
         lastConvectionHeatRates.set(conn.id, Q);
       }
 
-      // Solid temperature rate (effective capacity includes latent heat)
-      const dT_solid = -Q / nodeHeatCapacity(thermalNode);
+      if (thermalNode.ice) {
+        addIceHeat(rates, thermalNode, conn, -Q);
+      } else {
+        // Solid temperature rate (effective capacity includes latent heat)
+        const existing = rates.thermalNodes.get(conn.thermalNodeId) || { dTemperature: 0 };
+        rates.thermalNodes.set(conn.thermalNodeId, {
+          dTemperature: existing.dTemperature - Q / nodeHeatCapacity(thermalNode),
+        });
+      }
 
       // Fluid energy rate (positive Q means heat INTO fluid)
       const dU_fluid = Q;
-
-      // Accumulate rates
-      const existingThermal = rates.thermalNodes.get(conn.thermalNodeId) || { dTemperature: 0 };
-      rates.thermalNodes.set(conn.thermalNodeId, {
-        dTemperature: existingThermal.dTemperature + dT_solid,
-      });
 
       let flow = rates.flowNodes.get(conn.flowNodeId);
       if (!flow) rates.flowNodes.set(conn.flowNodeId, flow = { dMass: 0, dEnergy: 0 });
@@ -1205,7 +1240,7 @@ export function vaporWallHeatTransfer(
   // --- Latent heat: condensation on a wall below the local dew point ----
   const h_cond = condensationCoeff(
     flowNode, T, T_wall, nSteam, nNcg, h_sensible, Pr, D,
-    { rho: rho_g, mu, k }, iface);
+    { rho: rho_g, mu, k }, iface, conn?.meltingWall ? ICE_HEAT_OF_FUSION : undefined);
 
   // The sensible and latent paths act on the same surface at once, so they
   // add. Both are referred to the SAME (T_bulk - T_wall) the caller
@@ -1428,6 +1463,9 @@ export function condensationCoeff(
   // side needed. Shared rather than recomputed so the two cannot disagree
   // about whether this wall is condensing.
   iface: WallAdjacentGas,
+  // J/kg to melt the wall itself, if it is ice: the water it adds runs down in
+  // the same film.
+  wallFusionHeat?: number,
 ): number {
   const dT = T_bulk - T_wall;
   if (!(dT > 0) || !(nSteam > 0) || !(L > 0)) return 0;
@@ -1448,9 +1486,12 @@ export function condensationCoeff(
   // to wall, which is not the bulk-to-wall difference the caller works in -
   // a superheated bulk sits above its own dew point. Refer it to the
   // caller's difference so the two resistances can be added.
+  // What the film carries for each kilogram in it: on ice every joule brings
+  // down its condensate and its meltwater, seven of one to one of the other.
+  const perKgOfFilm = wallFusionHeat === undefined ? h_fg : 1 / (1 / h_fg + 1 / wallFusionHeat);
   const dTfilm = Math.max(T_dew - T_wall, 1e-6);
   const h_film = 0.943 * Math.pow(
-    (rho_f * Math.max(rho_f - rho_g, 1) * 9.81 * h_fg * k_f * k_f * k_f) /
+    (rho_f * Math.max(rho_f - rho_g, 1) * 9.81 * perKgOfFilm * k_f * k_f * k_f) /
     (mu_f * L * dTfilm), 0.25);
   const h_film_ref = h_film * (dTfilm / dT);
 

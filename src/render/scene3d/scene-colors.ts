@@ -18,10 +18,11 @@
  * With no simulation (construction mode) the component's own display fluid
  * and temperatures are used, as the 2.5D view does then.
  */
-import type { BuildingComponent, Fluid, HeatExchangerComponent, PhaseLayers, PlantComponent, PlantState, PoolComponent, ReactorVesselComponent } from '../../types';
+import type { BuildingComponent, Fluid, HeatExchangerComponent, IceCondenserComponent, PhaseLayers, PlantComponent, PlantState, PoolComponent, ReactorVesselComponent } from '../../types';
 import type { SimulationState, FlowConnection, FlowNode } from '../../simulation';
 import { drainedPipes } from './pebble-levels';
-import { getFluidColor, getFuelColor, getFuelSurfaceColor, getNcgVisualization, getTwoPhaseColors, rgbToString, COLORS, RGB } from '../colors';
+import { iceLeftFractions } from '../../ice-condenser-geometry';
+import { getFluidColor, iceBasketColor, getFuelColor, getFuelSurfaceColor, getNcgVisualization, getTwoPhaseColors, rgbToString, COLORS, RGB } from '../colors';
 import { hotColor, hotRunBody, incandescentIntensity, parseColor } from '../incandescence';
 import { poolRackColor, getLiquidFraction, calculateNcgFraction, STEAM_COLOR, STEAM_VISIBILITY_THRESHOLD } from '../components';
 import { nodePhaseLayers } from '../../simulation/operators/control-system';
@@ -411,6 +412,12 @@ export function partColors(model: Scene3DModel, plantState: PlantState, simState
       const color = toPartColor(getFluidColor(fluid), 0);
       addMix(color, fluidMixture(fluid, false));
       out.set(part.id, color);
+      continue;
+    }
+
+    if (src.kind === 'ice') {
+      const left = iceLeftFractions(plantState.components.get(src.componentId) as IceCondenserComponent);
+      out.set(part.id, toPartColor(rgbToString(iceBasketColor(left[left.length === 1 ? 0 : src.level])), 0));
       continue;
     }
 

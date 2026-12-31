@@ -68,8 +68,10 @@ import {
   ALL_GAS_SPECIES,
   GasSpecies
 } from '../simulation/gas-properties';
-import { PidControllerConfig, SeparatorComponent } from '../types';
+import { IceCondenserComponent, PidControllerConfig, SeparatorComponent } from '../types';
 import { separatorBankWidth, separatorPorts } from '../separator-geometry';
+import { iceCondenserPorts, iceCondenserSizes } from '../ice-condenser-geometry';
+import { iceCondenserFields, iceCondenserProps } from './component-properties';
 import { hxBundleSuffix, hxBundleCount } from '../simulation/hx-bundles';
 import { orientConnectionByPumpPorts } from './connection-orientation';
 import { hxIsVertical, hasPinnedPortElevations } from './component-properties';
@@ -470,6 +472,24 @@ export class ConstructionManager {
         if (props.initialNcg) {
           (tank as any).initialNcg = props.initialNcg;
         }
+        break;
+      }
+
+      case 'ice-condenser': {
+        const bed: IceCondenserComponent = {
+          id, type: 'iceCondenser',
+          label: props.name || 'Ice Condenser',
+          position: { x: worldX, y: worldY },
+          rotation: 0,
+          elevation: props.elevation ?? 0,
+          ...iceCondenserFields(props),
+          fillLevel: 0,
+          ports: [],
+        };
+        iceCondenserSizes(bed);                 // throws, saying what does not fit
+        bed.ports = iceCondenserPorts(bed);
+        this.plantState.components.set(id, bed);
+        (bed as any).nqa1 = props.nqa1 ?? true;
         break;
       }
 
@@ -3251,6 +3271,7 @@ export class ConstructionManager {
     // become 'poo', which is not a name anyone wants on their plant.
     // 'war' for a warehouse reads as something else entirely.
     const prefix = type === 'pool' ? 'pool'
+      : type === 'ice-condenser' ? 'ice'
       : type === 'warehouse' ? 'wh'
       : type.substring(0, 3);
     const nextId = this.getNextIdNumber();
@@ -4176,6 +4197,16 @@ export class ConstructionManager {
       // 0 in the dialog is a valve as wide as its pipe, stored as no seat at all
       if (properties.seatDiameter > 0) component.seatDiameter = properties.seatDiameter;
       else delete component.seatDiameter;
+    }
+    if (component.type === 'iceCondenser') {
+      const now = component as unknown as IceCondenserComponent;
+      const next = { ...now, ...iceCondenserFields({ ...iceCondenserProps(now), ...properties }) };
+      iceCondenserSizes(next);
+      const loaded = next.iceMass !== now.iceMass || next.iceTemperature !== now.iceTemperature;
+      Object.assign(component, loaded ? next : { ...next, fluid: now.fluid, initialNcg: now.initialNcg });
+      if (loaded) delete component.iceLeft;      // a new load is a full one
+      for (const p of iceCondenserPorts(next)) component.ports.find((o: Port) => o.id === p.id).position = p.position;
+      this.refreshPinnedConnectionElevations(component as PlantComponent);
     }
     if (component.type === 'separator') {
       for (const key of ['barrelDiameter', 'vaneAngle', 'lossCoefficient', 'skimmerFraction']) {
