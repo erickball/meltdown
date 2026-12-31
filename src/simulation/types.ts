@@ -1068,6 +1068,9 @@ export interface ConvectionConnection {
   /** What flow ALONG a rod bundle carries over a round tube of the same
    *  hydraulic diameter: multiplies Dittus-Boelter (rodBundleFactor). */
   bundleFactor?: number;
+  /** The surface is a poured bed of pebbles this wide (m², empty), and carries
+   *  heat as one (KTA 3102.2, forcedConvection). */
+  pebbleBedArea?: number;
 
   /** One section of a rod bundle cut up by height. Its part out of the water
    *  is cooled by the gas coming up through the sections below it, not by the

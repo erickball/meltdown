@@ -65,6 +65,7 @@ import {
   graphiteSpecificHeat,
   graphiteThermalConductivity,
   bedEffectiveConductivity,
+  pebbleBedNusselt,
   SIGMA_SB,
   NBG_18,
   waterVaporParticipant,
@@ -1027,6 +1028,17 @@ export class ConvectionRateOperator implements RateOperator {
  * evaluated from the same saturated-property tables.
  */
 
+/** Forced convection to a surface (W/m²-K): Dittus-Boelter in a channel, or a pebble bed's own law. */
+function forcedConvection(
+  conn: ConvectionConnection | undefined, massFlow: number, Re: number, Pr: number, k: number, mu: number, D: number,
+): number {
+  if (conn?.pebbleBedArea) {
+    const d = conn.characteristicDiameter!;
+    return pebbleBedNusselt(massFlow * d / (conn.pebbleBedArea * mu), Pr) * k / d;
+  }
+  return Re > 0 ? (conn?.bundleFactor ?? 1) * (0.023 * Math.pow(Re, 0.8) * Math.pow(Pr, 0.4) * k) / D : 0;
+}
+
 /**
  * The liquid-side wall coefficient, broken into the mechanisms that make it
  * up (W/m²-K).
@@ -1063,9 +1075,7 @@ export function liquidWallHeatTransfer(
     // laminar branch is not it, but the natural-convection term below is what
     // actually carries a quiescent surface, so the forced part is left to
     // fade out with Re rather than being switched off at 2300.
-    const h_forced = Re > 0
-      ? (conn.bundleFactor ?? 1) * (0.023 * Math.pow(Re, 0.8) * Math.pow(Pr, 0.4) * k) / D
-      : 0;
+    const h_forced = forcedConvection(conn, totalMassFlow, Re, Pr, k, mu, D);
 
     // Natural convection, replacing a flat 500 W/m²-K floor. Churchill-Chu on
     // the liquid's own Rayleigh number - and beta here is a REAL property,
@@ -1182,9 +1192,7 @@ export function vaporWallHeatTransfer(
   // apply, and the churn that IS there is what the natural-convection term
   // describes, so the forced contribution simply fades out with Re instead
   // of being switched off at 2300.
-  const h_forced = Re > 0
-    ? (conn?.bundleFactor ?? 1) * (0.023 * Math.pow(Re, 0.8) * Math.pow(Pr, 0.4) * k) / D
-    : 0;
+  const h_forced = forcedConvection(conn, totalMassFlow, Re, Pr, k, mu, D);
 
   // What the gas looks like right at the wall. On a condensing wall that
   // is NOT just cooler gas - steam has been removed from it, so it is

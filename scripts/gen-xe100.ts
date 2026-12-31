@@ -103,8 +103,8 @@ const START = {
   coreIn: 522,           // K
   coreOut: 994,         // K
   shellMean: 619,        // K - the shell-side helium, averaged up the bundles
-  pebbles: 1095,         // K
-  kernels: 1114,         // K
+  pebbles: 1019,         // K
+  kernels: 1064,         // K
   reflector: { inner: 872, outer: 578 },  // K
   economizer: 0.724,     // of the tube length, feed end
   superheater: 0.102,    // of the tube length, steam end
@@ -483,7 +483,7 @@ function circulator(id: string, label: string, x: number, orientation: string) {
   add(id, {
     type: 'pump', label,
     position: { x, y: 78 }, rotation: 0, elevation: CIRCULATOR_BASE,
-    diameter: 0.9, running: true, speed: 0.93,
+    diameter: 0.9, running: true, speed: 0.88,
     ratedFlow: 40, ratedHead: 2600, orientation, dischargeCheck: true,
     ports: orientation === 'right-left'
       ? ports([[`${id}-inlet`, 0.5, 0, 'in'], [`${id}-outlet`, -0.5, 0, 'out']])
@@ -1565,13 +1565,11 @@ controller('ctl-makeup-1', 'Hotwell Makeup', 2, 3, {
 // draw arrives as a step. 78.6 kg/s of helium carries 200 MWt across the
 // 490 K core rise; 77 kg/s of water is the design steam/feed flow.
 const HE_FLOW_INIT = THERMAL_POWER / (5195 * (T_CORE_OUT - T_CORE_IN));
-// Top plenum -> core top, then down through the bed. The pebble bed IS the
-// loop's dominant flow resistance (Ergun ~0.5-1 bar through 8.9 m of 60 mm
-// spheres at design flow); K = 550 on the 1.76 m2 void free-area reproduces
-// it, and it rides on this connection.
+// Top plenum -> core top, then down through the bed. The pebbles, the loop's
+// dominant flow resistance, are added by the factory from the core's own design.
 connect('rv-1', 'rv-1-core-in', 'cb-1', 'cb-1-top',
   { initialFlowRate: HE_FLOW_INIT, fromElevation: BARREL.top + BARREL_TOP_GAP / 2, toElevation: CORE_BARREL_HEIGHT,
-    flowArea: 1.76, length: 8.9, resistanceCoeff: 550 });
+    flowArea: 1.76, length: 8.9, resistanceCoeff: 1.5 });
 // Core bottom -> hot gas duct inner pipe, at the duct centerline
 connect('cb-1', 'cb-1-bottom', 'cv-1', 'cv-1-inner-in',
   { initialFlowRate: HE_FLOW_INIT, fromElevation: 0, toElevation: DUCT_OD / 2, flowArea: 0.78, length: 3, resistanceCoeff: 1.5 });

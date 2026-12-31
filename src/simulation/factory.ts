@@ -30,7 +30,7 @@ import {
 import { deriveNeutronics, deriveControlRodWorth, LatticeParams } from './lattice';
 import {
   computeReactivityComponents, U238_SF_YIELD, IRRADIATED_FUEL_SOURCE_PER_KG_HM,
-  DEFAULT_STARTUP_SOURCE_RATE, massWeightedTemp, coreCoolantAggregate,
+  DEFAULT_STARTUP_SOURCE_RATE, normalizedNeutronSource, massWeightedTemp, coreCoolantAggregate,
 } from './operators/neutronics';
 import { CONCRETE_DENSITY } from './operators/mcci';
 import { RACK_SECTIONS, rackCladId, rackPelletsId } from './rack-sections';
@@ -40,7 +40,7 @@ import {
   coreGrid, coreCells, ringMidRadiusFraction, type CoreGrid,
 } from './core-grid';
 import { segmentReflector } from './core-reflector';
-import {
+import { pebbleBedPassage,
   coreCellThermalNodes, wireCoreCellHeatPaths, splitCoreGasNodes,
   coreBarrelPortNodeId,
 } from './core-cells';
@@ -166,7 +166,7 @@ function createDefaultNeutronics(): NeutronicsState {
     nominalPower: 0, // No nominal power without a core
 
     reactivity: 0,
-    promptNeutronLifetime: 1e-4, // 100 microseconds
+    promptNeutronLifetime: 2e-5, // a light-water core's
     delayedNeutronFraction: 0.0065, // β for U-235
 
     precursorConcentration: 0,
@@ -2129,6 +2129,7 @@ export function createSimulationFromPlant(plantStateIn: PlantState): SimulationS
   // of one exchanger - cannot end up sharing one id and aliasing every lookup
   // that resolves a connection by id (pumps, valves, controllers).
   const connectionIds = assignFlowConnectionIds(plantState.connections);
+  const coreBeds = singleNodeBeds(plantState);
   let connectionIndex = -1;
   for (const connection of plantState.connections) {
     connectionIndex++;
@@ -2139,6 +2140,8 @@ export function createSimulationFromPlant(plantStateIn: PlantState): SimulationS
           `the same components - naming this one '${connectionIds[connectionIndex]}'`);
         flowConnection.id = connectionIds[connectionIndex];
       }
+      const bed = coreBeds.get(connection);
+      if (bed) (flowConnection.frictionPassages ??= []).push(...bed);
       addHeatExchangerTubeFriction(flowConnection, connection, plantState);
       addHeatExchangerShellBundleLoss(flowConnection, connection, plantState);
       state.flowConnections.push(flowConnection);
@@ -2925,7 +2928,8 @@ function createFlowNodeFromComponent(
     case 'vessel': {
       const vessel = component as any;
       const radius = vessel.innerDiameter / 2;
-      const volume = Math.PI * radius * radius * vessel.height;
+      const inside = Math.PI * radius * radius * vessel.height;
+      const volume = vessel.fuelRodCount > 0 ? coolantRoom(component, inside, radius) : inside;
       const temp = vessel.fluid?.temperature || 580; // Higher default for reactor vessel
       const pressure = Math.max(vessel.fluid?.pressure ?? 15e6, MIN_STEAM_PRESSURE_PA); // 150 bar typical PWR
 
@@ -3243,54 +3247,16 @@ function createFlowNodeFromComponent(
       // A pebble bed displaces most of the barrel: coolant only fills the
       // packing voids, and the open flow area shrinks to match.
       let flowArea = Math.PI * coreRadius * coreRadius;
+      if ((barrel as any).fuelRodCount > 0) coreVolume = coolantRoom(component, coreVolume, coreRadius);
       if ((barrel as any).fuelForm === 'pebbles') {
         const pg = corePebbleGeometry(component);
         const pebbleVolume = pg.pebbleCount * (Math.PI / 6) * Math.pow(pg.pebbleDiameter, 3);
 
-        const bedDiameter = coreCylinder(component).diameter;
-        const bedRadius = bedDiameter / 2;
-
-        // pebbleCount, pebbleDiameter, core diameter and activeFuelHeight are
-        // four independent inputs, so they can disagree about how much bed
-        // there is. Check them against each other rather than absorbing the
-        // disagreement: the implied packing fraction cannot exceed the densest
-        // possible sphere packing, pi/(3*sqrt(2)) = 0.7405 (FCC/HCP - random
-        // close packing, which is what a poured bed gets, is only ~0.64).
+        const bedRadius = coreCylinder(component).diameter / 2;
         const bedVolume = Math.PI * bedRadius * bedRadius * pg.activeHeight;
-        const packing = pebbleVolume / bedVolume;
-        const maxPacking = Math.PI / (3 * Math.SQRT2);
-        if (!(packing <= maxPacking)) {
-          throw new Error(
-            `[Factory] Core '${component.id}': ${pg.pebbleCount} pebbles of ` +
-            `${(pg.pebbleDiameter * 1000).toFixed(1)} mm occupy ${pebbleVolume.toFixed(2)} m3, ` +
-            `which is ${(packing * 100).toFixed(1)}% of the ${bedVolume.toFixed(2)} m3 bed ` +
-            `(${bedDiameter} m across x ${pg.activeHeight.toFixed(3)} m high). ` +
-            `Spheres cannot pack denser than ${(maxPacking * 100).toFixed(1)}%, and a poured ` +
-            `bed reaches about ${((1 - PEBBLE_BED_VOID_FRACTION) * 100).toFixed(0)}%. ` +
-            `Fix pebbleCount, pebbleDiameter, core diameter or activeFuelHeight - ` +
-            `these four have to agree.`);
-        }
-
-        // A bed narrower than the barrel has its side reflector standing
-        // inside the bore, where it displaces coolant too
-        const reflectorRadius = Math.min(coreRadius, bedRadius + ((barrel as any).reflectorThickness ?? 0));
-        const reflectorVolume = Math.PI *
-          Math.max(0, reflectorRadius * reflectorRadius - bedRadius * bedRadius) * pg.activeHeight;
-        const solidVolume = pebbleVolume + reflectorVolume;
-
-        coreVolume -= solidVolume;
-        if (!(coreVolume > 0)) {
-          throw new Error(
-            `[Factory] Core '${component.id}': ${solidVolume.toFixed(2)} m3 of pebbles and reflector leaves ` +
-            `${coreVolume.toFixed(2)} m3 for coolant in a ${(coreVolume + solidVolume).toFixed(2)} m3 ` +
-            `barrel region. The bed packs legally but does not fit the region holding it, so the ` +
-            `bed is taller than the barrel (activeFuelHeight ${pg.activeHeight.toFixed(3)} m vs ` +
-            `height ${barrel.height} m) or a stored volume contradicts innerDiameter.`);
-        }
-
         flowArea = Math.PI * bedRadius * bedRadius * PEBBLE_BED_VOID_FRACTION;
         console.log(
-          `[Factory] CoreBarrel ${component.id}: pebble bed packs ${(packing * 100).toFixed(1)}% ` +
+          `[Factory] CoreBarrel ${component.id}: pebble bed packs ${(pebbleVolume / bedVolume * 100).toFixed(1)}% ` +
           `(${pg.pebbleCount} x ${(pg.pebbleDiameter * 1000).toFixed(0)} mm in ${bedVolume.toFixed(2)} m3), ` +
           `against the ${((1 - PEBBLE_BED_VOID_FRACTION) * 100).toFixed(0)}% the flow area and bed ` +
           `conduction assume; ${coreVolume.toFixed(2)} m3 left for coolant`);
@@ -3703,6 +3669,60 @@ export function rodBundleFactor(pitchRatio: number): number {
   return 0.9217 + 0.1478 * p - 0.1130 * Math.exp(-7 * (p - 1));
 }
 
+/**
+ * What a core leaves for the coolant of a region of `volume` m³ and `boreRadius`
+ * m: the volume less its rods, or less its pebbles and the side reflector that
+ * stands inside the bore round a bed narrower than it.
+ */
+function coolantRoom(component: PlantComponent, volume: number, boreRadius: number): number {
+  const c = component as any;
+  let solid: number;
+  let what: string;
+  if (c.fuelForm === 'pebbles') {
+    const { pebbleCount, pebbleDiameter, activeHeight } = corePebbleGeometry(component);
+    const bed = coreCylinder(component).diameter / 2;
+    const pebbleVolume = pebbleCount * (Math.PI / 6) * pebbleDiameter ** 3;
+
+    // pebbleCount, pebbleDiameter, core diameter and activeFuelHeight are
+    // four independent inputs, so they can disagree about how much bed
+    // there is. Check them against each other rather than absorbing the
+    // disagreement: the implied packing fraction cannot exceed the densest
+    // possible sphere packing, pi/(3*sqrt(2)) = 0.7405 (FCC/HCP - random
+    // close packing, which is what a poured bed gets, is only ~0.64).
+    const bedVolume = Math.PI * bed * bed * activeHeight;
+    const packing = pebbleVolume / bedVolume;
+    const maxPacking = Math.PI / (3 * Math.SQRT2);
+    if (!(packing <= maxPacking)) {
+      throw new Error(
+        `[Factory] Core '${component.id}': ${pebbleCount} pebbles of ` +
+        `${(pebbleDiameter * 1000).toFixed(1)} mm occupy ${pebbleVolume.toFixed(2)} m3, ` +
+        `which is ${(packing * 100).toFixed(1)}% of the ${bedVolume.toFixed(2)} m3 bed ` +
+        `(${2 * bed} m across x ${activeHeight.toFixed(3)} m high). ` +
+        `Spheres cannot pack denser than ${(maxPacking * 100).toFixed(1)}%, and a poured ` +
+        `bed reaches about ${((1 - PEBBLE_BED_VOID_FRACTION) * 100).toFixed(0)}%. ` +
+        `Fix pebbleCount, pebbleDiameter, core diameter or activeFuelHeight - ` +
+        `these four have to agree.`);
+    }
+
+    const reflector = Math.max(bed, Math.min(boreRadius, bed + (c.reflectorThickness ?? 0)));
+    solid = pebbleVolume +
+      Math.PI * (reflector * reflector - bed * bed) * activeHeight;
+    what = 'pebbles and reflector';
+  } else {
+    const { rodCrossSection, activeHeight } = coreRodGeometry(component);
+    solid = rodCrossSection * activeHeight;
+    what = 'fuel rods';
+  }
+  if (!(solid < volume)) {
+    throw new Error(
+      `[Factory] Core '${component.id}': ${solid.toFixed(2)} m3 of ${what} leaves no room for coolant in ` +
+      `the ${volume.toFixed(2)} m3 holding it. The core is taller than that region ` +
+      `(${coreCylinder(component).activeHeight.toFixed(3)} m against ${c.height} m), or a stored volume ` +
+      `contradicts its diameter.`);
+  }
+  return volume - solid;
+}
+
 export function coreRodGeometry(component: PlantComponent) {
   const vessel = component as any;
   const rodDiameter = vessel.rodDiameter ? vessel.rodDiameter / 1000 : 0.0095; // m
@@ -3757,7 +3777,7 @@ export function coreRodGeometry(component: PlantComponent) {
   return {
     passageArea,
     rodDiameter, cladThickness, rodCount, activeHeight, pelletRadius,
-    rodOuterArea, pelletArea, freeFlowArea, flowHydraulicDiameter,
+    rodOuterArea, pelletArea, rodCrossSection, freeFlowArea, flowHydraulicDiameter,
     bundleFactor: rodBundleFactor(Math.sqrt(coreArea / rodCount) / rodDiameter),
   };
 }
@@ -3817,7 +3837,7 @@ export function corePebbleGeometry(component: PlantComponent) {
   const pebbleDiameter = (vessel.pebbleDiameter ?? 60) / 1000; // m
   const pebbleCount = vessel.pebbleCount ?? 100000;
   const heavyMetalPerPebble = (vessel.heavyMetalPerPebble ?? 7) / 1000; // kg
-  const { activeHeight } = coreCylinder(component);
+  const { diameter, activeHeight } = coreCylinder(component);
   const pebbleVolume = (Math.PI / 6) * Math.pow(pebbleDiameter, 3); // m³ each
   // UO2 mass = HM * (270/238), used for UCO too (~2% lighter); TRISO kernel compound density ~10500 kg/m³
   const fuelMassPerPebble = heavyMetalPerPebble * (270 / 238);
@@ -3826,7 +3846,7 @@ export function corePebbleGeometry(component: PlantComponent) {
     Math.max(0, pebbleVolume - kernelVolumePerPebble) * 1750; // kg (matrix graphite)
   const bedSurfaceArea = pebbleCount * Math.PI * pebbleDiameter * pebbleDiameter; // m²
   return {
-    pebbleDiameter, pebbleCount, activeHeight,
+    pebbleDiameter, pebbleCount, activeHeight, coreRadius: diameter / 2,
     fuelMass: pebbleCount * fuelMassPerPebble,
     fuelVolume: pebbleCount * kernelVolumePerPebble,
     graphiteMass: pebbleCount * graphiteMassPerPebble,
@@ -3917,7 +3937,7 @@ function createThermalNodesFromCore(
     // One kernel node and one matrix node per cell of the grid, which for a
     // 1 x 1 core is the `-fuel` / `-clad` pair it always had (core-cells.ts).
     return coreCellThermalNodes(
-      component as any, grid, corePebbleGeometry(component) as any);
+      (startsShutDown(vessel) ? { ...component, fuelTemperature: vessel.fluid?.temperature ?? 700 } : component) as any, grid, corePebbleGeometry(component) as any);
   }
 
   const geo = coreRodGeometry(component);
@@ -3928,7 +3948,7 @@ function createThermalNodesFromCore(
   // rodConduction on the fuel-clad connection).
   const fuelMaterial = coreFuelMaterial(component);
   const fuelDensity = SOLID_DENSITY[fuelMaterial];
-  const fuelStartT = vessel.fuelTemperature || 900;
+  const fuelStartT = startsShutDown(vessel) ? vessel.fluid?.temperature ?? 620 : vessel.fuelTemperature || 900;
 
   const fuelMass =
     Math.PI * geo.pelletRadius * geo.pelletRadius * geo.activeHeight * geo.rodCount * fuelDensity;
@@ -3976,6 +3996,16 @@ function createThermalNodesFromCore(
 // inserted rods leave this much subcriticality at the initial conditions
 // (~1000 pcm, a typical tech-spec minimum).
 const DEFAULT_SHUTDOWN_MARGIN = 0.01;
+
+/**
+ * Whether a core is built shut down: the player set the rods instead of asking
+ * for the critical position. Nothing has been running, so its fuel stands at the
+ * coolant's temperature, it has no decay heat, and its power is what its neutron
+ * source makes.
+ */
+export function startsShutDown(core: { startCritical?: boolean; initializeCritical?: boolean }): boolean {
+  return core.startCritical === false && !core.initializeCritical;
+}
 
 /**
  * Create neutronics state from a core component.
@@ -4177,7 +4207,8 @@ function createNeutronicsFromCore(component: PlantComponent, state?: SimulationS
     );
   }
 
-  const promptNeutronLifetime = 1e-4;
+  // Presets without a fuel design get a light-water core's
+  const promptNeutronLifetime = vessel.promptNeutronLifetime ?? derivedCoeffs?.promptNeutronLifetime ?? 2e-5;
   const delayedNeutronFraction = 0.0065;
   const precursorDecayConstant = 0.08;
   // Precursor equilibrium for the initial power: dC/dt = 0 => C = beta*N/(lambda*Lambda)
@@ -4330,6 +4361,27 @@ function createNeutronicsFromCore(component: PlantComponent, state?: SimulationS
   // function the rate operator uses, so the debug display shows real values
   // at t=0 and critical initialization starts at exactly rho = 0.
   const init = computeReactivityComponents(neutronics, initInputs);
+
+  // Shut down, the fission rate is the source multiplied: N = S Λ / -rho, with
+  // the precursors in balance with it. With the rods set where the core is NOT
+  // subcritical there is no such balance; it starts from the one it had before
+  // they were pulled there (or, if even all of them would not hold it, from the
+  // source alone) and runs away from it.
+  if (startsShutDown(vessel)) {
+    neutronics.power = 0;
+    neutronics.decayHeatPools = DECAY_HEAT_GROUPS.map(g => g.fraction * (vessel.decayHeatPower ?? 0));
+    const rodsIn = init.total - controlRodWorth * rodPosition;
+    const rho = init.total < 0 ? init.total : rodsIn < 0 ? rodsIn : -1;
+    const N = normalizedNeutronSource(neutronics) * promptNeutronLifetime / -rho;
+    neutronics.power = N * nominalPower;
+    neutronics.precursorConcentration = delayedNeutronFraction * N / (precursorDecayConstant * promptNeutronLifetime);
+    console.log(
+      `[Factory] Core '${component.id}': starts shut down, rods ${(100 * rodPosition).toFixed(0)}% withdrawn, ` +
+      `reactivity ${(init.total * 1e5).toFixed(0)} pcm, ${neutronics.power.toPrecision(3)} W of fission`);
+    if (!(init.total < 0)) {
+      console.warn(`[Factory] Core '${component.id}': NOT subcritical at that rod position - its power will rise from the start`);
+    }
+  }
   neutronics.reactivity = init.total;
   neutronics.reactivityBreakdown = init.breakdown;
 
@@ -5339,6 +5391,45 @@ function addHeatExchangerTubeFriction(
 /**
  * Create a flow connection from a plant connection
  */
+/**
+ * The pebble bed of every core that is a single node, as the resistance it is to
+ * the lines that run through it. (A core of several levels has its bed between
+ * them: core-cells.ts.)
+ *
+ * All the flow crosses the bed once, between the lines at its foot and those at
+ * its head, so the bed goes on the lines at one end: the end with fewer, which is
+ * nearly always one line. Several share the bed by their areas, as they share the
+ * flow. A defuelling chute is a dead end and takes no part. A core with lines at
+ * one end only has no flow through its bed.
+ */
+function singleNodeBeds(plantState: PlantState): Map<Connection, FrictionPassage[]> {
+  const beds = new Map<Connection, FrictionPassage[]>();
+  for (const [id, core] of plantState.components) {
+    const c = core as any;
+    if (c.fuelForm !== 'pebbles' || !(c.fuelRodCount > 0) || !coreGrid(c).single) continue;
+    const geo = corePebbleGeometry(core);
+    const middle = (c.coreBottomElevation ?? 0.5) + geo.activeHeight / 2;
+    const foot: Connection[] = [], head: Connection[] = [];
+    for (const line of plantState.connections) {
+      const from = line.fromComponentId === id;
+      if (!from && line.toComponentId !== id) continue;
+      const other = plantState.components.get(from ? line.toComponentId : line.fromComponentId) as any;
+      if (other?.pebbleChute) continue;
+      const portId = from ? line.fromPortId : line.toPortId;
+      const y = c.ports?.find((p: { id: string }) => p.id === portId)?.position.y ?? 0;
+      const at = (from ? line.fromElevation : line.toElevation) ?? c.height / 2 - y;
+      (at < middle ? foot : head).push(line);
+    }
+    if (!foot.length || !head.length) continue;
+    const lines = head.length <= foot.length ? head : foot;
+    const total = lines.reduce((sum, l) => sum + (l.flowArea ?? 1), 0);
+    for (const l of lines) {
+      beds.set(l, [...(beds.get(l) ?? []), pebbleBedPassage(geo, geo.activeHeight, (l.flowArea ?? 1) / total)]);
+    }
+  }
+  return beds;
+}
+
 function createFlowConnectionFromPlantConnection(
   connection: Connection,
   plantState: PlantState,

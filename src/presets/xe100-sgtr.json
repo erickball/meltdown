@@ -189,8 +189,8 @@
         "bottomGap": 1.5,
         "topGap": 3.847177977764588,
         "fuelRodCount": 8,
-        "fuelTemperature": 1114,
-        "matrixStartTemperature": 1095,
+        "fuelTemperature": 1064,
+        "matrixStartTemperature": 1019,
         "reflectorStartTemperature": {
           "inner": 872,
           "outer": 578
@@ -439,7 +439,7 @@
         "elevation": 16,
         "diameter": 0.9,
         "running": true,
-        "speed": 0.93,
+        "speed": 0.88,
         "ratedFlow": 40,
         "ratedHead": 2600,
         "orientation": "right-left",
@@ -491,7 +491,7 @@
         "elevation": 16,
         "diameter": 0.9,
         "running": true,
-        "speed": 0.93,
+        "speed": 0.88,
         "ratedFlow": 40,
         "ratedHead": 2600,
         "orientation": "right-left",
@@ -3330,7 +3330,7 @@
       "toElevation": 11,
       "flowArea": 1.76,
       "length": 8.9,
-      "resistanceCoeff": 550
+      "resistanceCoeff": 1.5
     },
     {
       "fromComponentId": "cb-1",

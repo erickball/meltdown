@@ -1021,7 +1021,7 @@ export const componentDefinitions: Record<string, {
           'curium in irradiated fuel), which is thousands of times weaker - a cold, fresh core would take far longer to bring up, which is ' +
           'exactly why real plants install one.' },
       { name: 'startCritical', type: 'checkbox', label: 'Start at critical rod position', default: true,
-        help: 'Place the control rods where total reactivity is exactly zero at the initial plant conditions, so the reactor starts steady instead of ramping. Uncheck to set the position yourself (e.g. to start shut down).' },
+        help: 'Place the control rods where total reactivity is exactly zero at the initial plant conditions, so the reactor starts steady instead of ramping. Uncheck to set the position yourself. The core then starts shut down: fuel as cool as the coolant, no decay heat, and only the few watts its neutron source keeps up. Set the rods where it is not subcritical and its power runs away from there.' },
       { name: 'initialRodPosition', type: 'number', label: 'Initial Rod Position', default: 50, min: 0, max: 100, step: 5, unit: '%',
         dependsOn: { field: 'startCritical', value: false },
         help: '0% = fully inserted, 100% = fully withdrawn' },

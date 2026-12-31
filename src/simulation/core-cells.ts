@@ -32,6 +32,7 @@ import type { SimulationState, ThermalNode } from './types';
 import {
   A3_3, PEBBLE_BED_VOID_FRACTION, fuelPebbleBedProperties,
 } from './graphite';
+import type { FrictionPassage } from './pipe-friction';
 import { fuelMelting, solidNodeProperties } from './solid-properties';
 import { coreCells, levelMidFraction, ringMidRadiusFraction, type CoreGrid } from './core-grid';
 
@@ -50,6 +51,14 @@ export interface PebbleGeometry {
   coreRadius: number;
 }
 
+/** A length of the bed, as the resistance it is to a line that runs through it. */
+export function pebbleBedPassage(geo: PebbleGeometry, length: number, share = 1): FrictionPassage {
+  return {
+    length, flowArea: Math.PI * geo.coreRadius ** 2 * share,
+    hydraulicDiameter: geo.pebbleDiameter, pebbleDiameter: geo.pebbleDiameter,
+  };
+}
+
 /**
  * Split the core's single gas node into one per axial level, in place.
  *
@@ -58,25 +67,8 @@ export interface PebbleGeometry {
  * volume - so a nodalized core starts at exactly the state its single-node
  * form did, and a 1 x 1 grid is left untouched.
  *
- * SIMPLIFICATION, stated because it is a choice and not a derivation: the
- * connections between levels carry no FORM loss. The bed's resistance is
- * declared on the line feeding the core (the Ergun drop through the whole
- * bed), so the TOTAL is right and only its distribution along the bed is
- * not. That costs nothing here - helium density varies ~1% across the bed -
- * but it would matter to anything reading the pressure profile inside the
- * core, and a bed that needed it would declare its resistance per level.
- *
- * That intent used only to be half true: resistanceCoeff 0 fell through the
- * hydraulics' `conn.resistanceCoeff || 10` default, so each level-to-level
- * link was quietly charged K = 10 - about 70 for a five-level bed, against
- * the 550 the Ergun line carries. The default is gone (connectionFormK), so
- * the 0 now means what it says. What these links DO carry is the wall
- * friction their geometry implies, derived live (pipe-friction.ts) over the
- * level's height at the bed's hydraulic diameter - which is the pebble
- * diameter declared below, so it is a crude Blake-Kozeny-shaped drop rather
- * than a smooth-pipe one, and it comes to K ~ 0.3 per level at the design
- * point. It double-counts that much against the Ergun line, which is well
- * inside the error of lumping the bed on one connection in the first place.
+ * The bed's pressure drop is on the connections between the levels, shared
+ * equally, the half levels at either end included.
  */
 export function splitCoreGasNodes(
   component: { id: string; label?: string },
@@ -134,7 +126,8 @@ export function splitCoreGasNodes(
       hydraulicDiameter: geo.pebbleDiameter,
       length: dz,
       elevation: dz,
-      resistanceCoeff: 0,   // see the note above
+      resistanceCoeff: 0,
+      frictionPassages: [pebbleBedPassage(geo, geo.activeHeight / (grid.nLevels - 1))],
       massFlowRate: 0,
       velocity: 0,
     } as any);
@@ -238,8 +231,9 @@ export function wireCoreCellHeatPaths(
   const id = component.id;
   // Average-to-surface conduction inside a heat-generating sphere is
   // r/(5k); the kernels are dispersed through that sphere, so this is the
-  // kernel-to-matrix path and it is why pebbles run nearly isothermal.
-  const hKernelToSurface = (5 * 25) / (geo.pebbleDiameter / 2);
+  // kernel-to-matrix path. k is the matrix graphite's at the pebble's own
+  // temperature: at 1200 K it conducts 2.5 times worse than cold.
+  const perConductivity = 5 / (geo.pebbleDiameter / 2);
 
   for (const cell of coreCells(grid)) {
     const f = cell.volumeFraction;
@@ -252,8 +246,7 @@ export function wireCoreCellHeatPaths(
       flowNodeId: cell.gasNodeId,
       surfaceArea: geo.bedSurfaceArea * f,
       characteristicDiameter: geo.pebbleDiameter,
-      // The bed's void fraction is already in its flow node's area, so no
-      // separate flow passage is declared here.
+      pebbleBedArea: Math.PI * geo.coreRadius ** 2,
       tubeBottomElevation: coreBottomElevation + zLo * geo.activeHeight,
       tubeHeight: (zHi - zLo) * geo.activeHeight,
     });
@@ -262,7 +255,8 @@ export function wireCoreCellHeatPaths(
       id: `conduction-${id}-fuel-clad${cell.suffix}`,
       fromNodeId: cell.fuelNodeId,
       toNodeId: cell.matrixNodeId,
-      conductance: hKernelToSurface * geo.bedSurfaceArea * f, // W/K
+      conductance: 0,
+      graphiteConduction: { shapeFactor: perConductivity * geo.bedSurfaceArea * f, k300: A3_3.k300 },
     });
 
     const matrix = state.thermalNodes.get(cell.matrixNodeId);
