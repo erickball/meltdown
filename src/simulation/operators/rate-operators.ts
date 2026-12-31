@@ -8,6 +8,7 @@
  * Each operator returns StateRates describing dm/dt, dU/dt, dT/dt, etc.
  */
 
+import { filterShare } from '../building-exhaust';
 import { bookRelease } from '../release-log';
 import { pumpDischargeFlow, pumpDischargePaths, pumpDrives } from './pump-curve';
 import {
@@ -2617,6 +2618,7 @@ export class FlowRateOperator implements RateOperator {
     // species by their share of the gas mass, transported with ENTHALPY
     // (Cp - internal energy plus flow work, like the water above).
     const gasFlow = absMassFlow - waterFlow;
+    const filtered = filterShare(conn);
     let gasEnergyFlow = 0;
     if (gasFlow > 0 && gasMassInSpace > 0 && upNcg) {
       if (!upRates.dNcg) {
@@ -2631,7 +2633,10 @@ export class FlowRateOperator implements RateOperator {
       for (const species of ALL_GAS_SPECIES) {
         const molesTransferred = (gasFlow * upNcg[species]) / gasMassInSpace;
         upRates.dNcg[species] -= molesTransferred;
-        downRates.dNcg[species] += molesTransferred;
+        // Filters stand in the room it leaves, and hold what they catch there
+        const caught = species === 'CsI' ? molesTransferred * filtered : 0;
+        if (caught > 0) upRates.dDepositedCsI = (upRates.dDepositedCsI ?? 0) + caught;
+        downRates.dNcg[species] += molesTransferred - caught;
         totalMolesTransferred += molesTransferred;
       }
 
@@ -2660,7 +2665,7 @@ export class FlowRateOperator implements RateOperator {
         }
         for (const species of ALL_GAS_SPECIES) {
           rates.environmentalRelease[species] +=
-            (gasFlow * (upNcg[species] ?? 0)) / gasMassInSpace;
+            (gasFlow * (upNcg[species] ?? 0)) / gasMassInSpace * (species === 'CsI' ? 1 - filtered : 1);
         }
       }
     }
@@ -2684,7 +2689,7 @@ export class FlowRateOperator implements RateOperator {
         const T = gasShare > 0 ? TGas : upstreamNode.fluid.temperature;
         const moles = (gasShare > 0 ? gasShare * totalMoles(upNcg!) : 0) + steamFlow / M_H2O;
         bookRelease(rates.releaseBooks ??= new Map(), conn.id, [
-          gasShare * (upNcg?.Xe ?? 0), gasShare * (upNcg?.CsI ?? 0),
+          gasShare * (upNcg?.Xe ?? 0), gasShare * (upNcg?.CsI ?? 0) * (1 - filtered),
           gasShare > 0 ? gasFlow : 0, steamFlow, waterFlow - steamFlow, moles * T,
         ]);
       }

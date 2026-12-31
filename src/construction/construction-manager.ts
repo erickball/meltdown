@@ -76,6 +76,7 @@ import { hxIsVertical, hasPinnedPortElevations } from './component-properties';
 import { hxShellSideVolume } from '../simulation/hx-bundles';
 import { DEFAULT_TRISO_DEFECT_FRACTION, DEFAULT_TRISO_KERNEL } from '../simulation/triso';
 import { sealingOf } from '../simulation/building-leakage';
+import { DEFAULT_STACK_HEIGHT } from '../simulation/building-exhaust';
 import { designWallThickness, hxTubeWall, crossVesselWalls, crossVesselInsulation, buildingSpecOf, buildingRatingForWall } from '../simulation/wall-sizing';
 import { buildingRooms, parseElevationList, floorThicknessFor } from '../simulation/building-rooms';
 import { DEFAULT_MATERIAL } from '../simulation/materials';
@@ -1967,6 +1968,9 @@ export class ConstructionManager {
           sealing: sealingOf(props),
           ventArea: props.ventArea ?? 0,
           ventPressure: props.ventPressure ?? 0.1,
+          fanFlow: props.fanFlow ?? 0,
+          fanFiltered: props.fanFiltered ?? true,
+          stackHeight: props.stackHeight ?? DEFAULT_STACK_HEIGHT,
           fillLevel: (props.initialLevel ?? 0) / 100,
           ports: buildingPorts,
           fluid: buildingFluid,
@@ -4286,6 +4290,9 @@ export class ConstructionManager {
       if (properties.sealing !== undefined) component.sealing = sealingOf(properties);
       if (properties.ventArea !== undefined) component.ventArea = properties.ventArea;
       if (properties.ventPressure !== undefined) component.ventPressure = properties.ventPressure;
+      if (properties.fanFlow !== undefined) component.fanFlow = properties.fanFlow;
+      if (properties.fanFiltered !== undefined) component.fanFiltered = properties.fanFiltered;
+      if (properties.stackHeight !== undefined) component.stackHeight = properties.stackHeight;
       // The rating follows the wall, not the other way round: the thickness
       // is what the dialog edits, so it is the stored authority and this
       // keeps pressureRating (which the factory sizes burst from) in step

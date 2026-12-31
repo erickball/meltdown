@@ -151,11 +151,12 @@ function loadHtml(l: ElecLoad): string {
   let html = '';
   if (l.ratedW > 0 || l.demandW > 0) {
     html += row('Drawing', `${formatPower(l.demandW)}${l.ratedW > 0 ? ` (rated ${formatPower(l.ratedW)})` : ''}`,
-      l.kind === 'pump' ? 'Motor input: hydraulic power on the pump curve plus losses, scaled by speed cubed. A running pump against a closed discharge still draws its losses.' : '');
+      l.kind === 'pump' || l.kind === 'fan' ? 'Motor input: hydraulic power on the pump curve plus losses, scaled by speed cubed. A running pump against a closed discharge still draws its losses.' : '');
   }
   if (!l.powered) {
     const effect: Record<ElecLoad['kind'], string> = {
       pump: 'The pump coasts down; it restarts by itself when the power returns.',
+      fan: 'The exhaust fan coasts down and the vacuum goes; it restarts by itself when the power returns.',
       mov: 'The valve stays where it is: nothing can stroke it.',
       porv: 'The PORV\'s solenoid has dropped out: it is shut and cannot relieve.',
       controller: 'The cabinet does not scan; its actuator stays where it was.',

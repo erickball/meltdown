@@ -229,7 +229,7 @@ export function drawReadouts3D(ctx: CanvasRenderingContext2D, plant: PlantState,
 
 function drawArrows(ctx: CanvasRenderingContext2D, plant: PlantState, sim: SimulationState, places: ReadoutPlaces, breaks: BreakMark3D[], slabs: readonly PlacedSlab[], project: Project, onArrow?: OnArrow): void {
   for (const conn of sim.flowConnections) {
-    if (conn.leak || conn.ventOf || Math.abs(conn.massFlowRate) < 1) continue;   // as the other views
+    if (conn.leak || conn.ventOf || conn.exhaust || Math.abs(conn.massFlowRate) < 1) continue;   // as the other views
     let m: FlowMark | null;
     if (isSlabFlow(conn, sim)) {
       // Straight up through the middle of the hole, not at any crack in the room's walls

@@ -1,4 +1,5 @@
 import { pumpDischargeFlow } from './simulation/operators/pump-curve';
+import { drivesOf } from './simulation/building-exhaust';
 import { deserializePlantDesign } from './simulation/serialization';
 import type { HistoryEpoch } from './game/state-history';
 import { buildTimeline, formatBandTime, eventIcon } from './game/history-timeline';
@@ -2299,25 +2300,24 @@ function init() {
   // in the sandbox it lands at once, as an input the history records.
   setPumpControlCallback((componentId: string, order: { running?: boolean; speed?: number }) => {
     if (gameMode?.orderPump(componentId, order)) return;
-    const pump = gameLoop.getState()?.components.pumps.get(componentId);
-    if (!pump) {
+    if (drivesOf(gameLoop.getState(), componentId).length === 0) {
       showNotification(`${componentId} has no pump in the running simulation`, 'warning');
       return;
     }
     gameLoop.updateState(state => {
-      const p = state.components.pumps.get(componentId);
-      if (!p) return state;
-      if (order.speed !== undefined) {
-        p.speed = order.speed;
-        if (order.speed > 0 && order.running === undefined) p.running = true;
-      }
-      if (order.running !== undefined) {
-        p.running = order.running;
-        if (order.running && p.speed <= 0) p.speed = 1.0;
+      for (const p of drivesOf(state, componentId)) {
+        if (order.speed !== undefined) {
+          p.speed = order.speed;
+          if (order.speed > 0 && order.running === undefined) p.running = true;
+        }
+        if (order.running !== undefined) {
+          p.running = order.running;
+          if (order.running && p.speed <= 0) p.speed = 1.0;
+        }
       }
       return state;
     });
-    const p = gameLoop.getState().components.pumps.get(componentId)!;
+    const [p] = drivesOf(gameLoop.getState(), componentId);
     showNotification(`${componentId}: ${p.running ? `running, setpoint ${(p.speed * 100).toFixed(0)}%` : 'stopped'}`, 'info', 3000);
     updateComponentDetail(componentId, plantState, gameLoop.getState());
   });

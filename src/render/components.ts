@@ -5205,7 +5205,7 @@ export function renderFlowConnectionArrows(
   slabAnchorFor?: (flowId: string) => BreakAnchor | null
 ): void {
   for (const conn of simState.flowConnections) {
-    if (conn.leak || conn.ventOf) continue;   // all over the building: no one place for an arrow
+    if (conn.leak || conn.ventOf || conn.exhaust) continue;   // all over the building: no one place for an arrow
     const fromNode = simState.flowNodes.get(conn.fromNodeId);
     const toNode = simState.flowNodes.get(conn.toNodeId);
     if (!fromNode || !toNode) continue;

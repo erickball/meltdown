@@ -1194,6 +1194,8 @@ export interface FlowConnection {
   leak?: import('./building-leakage').LeakState;
   /** A building's blowout panel: the building. Its ValveState is `<node>-vent`. */
   ventOf?: string;
+  /** The duct from a building's room up its exhaust stack (building-exhaust.ts). */
+  exhaust?: import('./building-exhaust').ExhaustDuct;
 
   // Current flow state (computed by solver)
   massFlowRate: number;             // kg/s (positive = from -> to)
@@ -1631,7 +1633,7 @@ export interface ElecElement {
   fault?: string;
 }
 
-export type ElecLoadKind = 'pump' | 'mov' | 'porv' | 'controller' | 'rps' | 'heater' | 'rod-drive';
+export type ElecLoadKind = 'pump' | 'fan' | 'mov' | 'porv' | 'controller' | 'rps' | 'heater' | 'rod-drive';
 
 /** Something that needs power to work. Keyed by its plant component id. */
 export interface ElecLoad {
@@ -1871,6 +1873,8 @@ export interface PumpState {
   openOutlet?: boolean;
   /** Label of the container the open nozzles face; absent = the outside air. */
   openInto?: string;
+  /** A building's exhaust fan on one of its rooms: the building (building-exhaust.ts). */
+  fanOf?: string;
   pumpType: 'centrifugal' | 'positive';  // Type affects cavitation behavior
   // Steam-turbine-driven pump (e.g. turbine-driven AFW): the pump has no
   // motor - its speed follows the steam flow through its drive turbine node.

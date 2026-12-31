@@ -1054,6 +1054,12 @@ export interface BuildingComponent extends ComponentBase {
    *  pressure that opens it for good, bar. Absent or 0 = none. */
   ventArea?: number;
   ventPressure?: number;
+  /** Exhaust fan, m3/s (absent or 0 = none), through filters unless false, to
+   *  a stack this high above the ground, m (building-exhaust.ts). */
+  fanFlow?: number;
+  fanFiltered?: boolean;
+  stackHeight?: number;
+  fanRunning?: boolean;         // when the run begins; absent = running
   // Initial conditions - defaults to air at atmospheric pressure
   fillLevel: number;            // 0-1 - fraction filled with liquid (default 0)
   // NCG initial conditions (partial pressures in bar)

@@ -144,6 +144,7 @@ export function createReleaseLog(state: SimulationState, binLength = DEFAULT_REL
 export function releaseHeight(state: SimulationState, conn: FlowConnection): number {
   const from = state.flowNodes.get(conn.fromNodeId), to = state.flowNodes.get(conn.toNodeId);
   if (!from || !to) throw new Error(`[ReleaseLog] '${conn.id}' has an end that is not there`);
+  if (conn.exhaust) return conn.exhaust.stackHeight;
   const fromInside = !from.isBoundary;
   const node = fromInside ? from : to;
   const local = fromInside ? conn.fromElevation : conn.toElevation;

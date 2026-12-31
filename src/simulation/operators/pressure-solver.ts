@@ -885,7 +885,8 @@ export class PressureSolver {
     for (const conn of state.flowConnections) {
       const fromNode = state.flowNodes.get(conn.fromNodeId);
       const toNode = state.flowNodes.get(conn.toNodeId);
-      conn.implicitAdvection = !!fromNode && !!toNode &&
+      // (Filters keep part of what goes through them, which this solve has no term for)
+      conn.implicitAdvection = !!fromNode && !!toNode && !conn.exhaust?.filter &&
         (fromNode.isBoundary || eligibleNode(fromNode)) &&
         (toNode.isBoundary || eligibleNode(toNode)) &&
         !(fromNode.isBoundary && toNode.isBoundary);

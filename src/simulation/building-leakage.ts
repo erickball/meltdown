@@ -28,6 +28,7 @@ import type { ConstraintOperator } from './rk45-solver';
 import { cloneSimulationState } from './solver';
 import { effectiveThreshold, externalPressureFor } from './operators/burst-operator';
 import { erfc } from './triso';
+import { exhaustRoom, type ExhaustSpec } from './building-exhaust';
 
 export type Sealing = 'ordinary' | 'sealed' | 'confinement' | 'containment';
 
@@ -146,25 +147,29 @@ export const leakId = (nodeId: string): string => `leak-${nodeId}`;
 export const ventId = (nodeId: string): string => `${nodeId}-vent`;
 
 /**
- * Opens a building's rooms to what is around it: each one's leaks, and its
- * blowout panel if it has them. `scatter` draws a panel's strength.
+ * Opens a building's rooms to what is around it: each one's leaks, its blowout
+ * panel if it has them, and its duct to the exhaust fan. `scatter` draws a
+ * panel's or a filter's strength.
  */
 export function openBuilding(
-  building: Shell & { id: string; label?: string; sealing?: string; ventArea?: number; ventPressure?: number },
+  building: Shell & { id: string; label?: string; sealing?: string; ventArea?: number; ventPressure?: number; fanRunning?: boolean } & ExhaustSpec,
   rooms: readonly FlowNode[], outsideId: string, state: SimulationState, scatter: () => number,
 ): void {
   const outside = state.flowNodes.get(outsideId);
   if (!outside) throw new Error(`[Leakage] '${building.id}' stands in '${outsideId}', which has no fluid`);
   const { perimeter, roof } = shellAreas(building);
-  rooms.forEach((node, k) => {
+  const exposed = rooms.map((node, k) => {
     const top = node.elevation + node.height!;
     const bottom = Math.max(node.elevation, node.groundHeight ?? node.elevation);
-    if (!(top > bottom)) return;             // a cellar
-    const envelope = perimeter * (top - bottom) + (k === rooms.length - 1 ? roof : 0);
+    return { node, top, bottom, envelope: perimeter * Math.max(0, top - bottom) + (k === rooms.length - 1 ? roof : 0) };
+  }).filter(r => r.top > r.bottom);          // the rest are cellars
+  const whole = exposed.reduce((s, r) => s + r.envelope, 0);
+  exposed.forEach(({ node, top, bottom, envelope }) => {
     const leak: LeakState = {
       buildingId: building.id, envelope, asBuilt: SEALING[sealingOf(building)].opening, sealDamage: 0, worstLoad: 0,
     };
     state.flowConnections.push({ ...opening(leakId(node.id), node, outside, leakArea(leak).total, bottom, top), leak });
+    exhaustRoom(building, node, state.flowNodes.get('atmosphere')!, envelope / whole, state, scatter);
 
     const area = building.ventArea ?? 0;
     if (!(area > 0)) return;

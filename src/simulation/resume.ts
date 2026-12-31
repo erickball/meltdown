@@ -42,6 +42,7 @@
  *    component is edited (the audit skips them for that reason).
  */
 
+import { fansOf } from './building-exhaust';
 import { SimulationState, FlowNode } from './types';
 import { PlantState } from '../types';
 import { NcgPartialPressures } from './operators';
@@ -258,6 +259,7 @@ export function writeSimulationStateToPlant(sim: SimulationState, plant: PlantSt
         let ncgTotalPa = 0;
         if (ncg) for (const bar of Object.values(ncg)) ncgTotalPa += (bar as number) * 1e5;
         c.fluid.pressure = steamPartialPressurePa(node) + ncgTotalPa;
+        if (c.fanFlow > 0) c.fanRunning = fansOf(sim, id).some(p => p.running);
         break;
       }
 
@@ -716,6 +718,10 @@ export function transplantSimulationState(
     if (freshConn.leak && savedConn.leak && !dirty.has(freshConn.leak.buildingId)) {
       freshConn.leak = savedConn.leak;
       freshConn.flowArea = savedConn.flowArea;
+    }
+    if (freshConn.exhaust && savedConn.exhaust && !dirty.has(freshConn.exhaust.buildingId)) {
+      freshConn.exhaust = savedConn.exhaust;         // burst filters stay burst
+      freshConn.resistanceCoeff = savedConn.resistanceCoeff;
     }
   }
 
