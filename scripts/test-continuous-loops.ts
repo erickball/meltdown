@@ -29,7 +29,7 @@ function compare(preset: string, from: number, span: number, upset?: (s: Simulat
   const fine = run(0.04), free = run(longest);
   const worst = (of: (s: SimulationState) => number): number =>
     Math.max(...free.at.map((s, i) => Math.abs(of(s) / of(fine.at[i]) - 1)));
-  return { steps: free.steps, worst };
+  return { steps: free.steps, worst, seen: [...fine.at, ...free.at] };
 }
 
 await test('BWR startup: power is what short steps give', () => {
@@ -57,13 +57,21 @@ await test('BWR on its rods: the demand is solved with the power it causes, so t
 });
 
 await test('Xe-100, governor shut: the bypass catches the header the same in long steps', () => {
-  const { steps, worst } = compare('xe100', 6, 8, s => {
+  // Shut as far as the bypass can catch by itself. Further (5%) and the tube
+  // reaches the safety valves' 185 bar inside the run: they lift and reseat, and
+  // then even 10 and 40 ms steps differ by more than the limit below.
+  const { steps, worst, seen } = compare('xe100', 6, 8, s => {
     const governor = [...s.components.controllers.values()].find(c => c.actuator.kind === 'governor-valve')!;
     governor.mode = 'manual';
-    governor.manualOutput = 0.05;
+    governor.manualOutput = 0.1;
   });
   const header = worst(s => s.flowNodes.get('pipe-ms-1')!.fluid.pressure);
   console.log(`      ${steps} steps for 8 s, header pressure within ${(100 * header).toFixed(3)}%`);
+  const relief = Math.max(...seen.flatMap(s => s.flowConnections
+    .filter(c => c.id.includes('mssv')).map(c => Math.abs(c.massFlowRate))));
+  assert(relief < 0.1, `a safety valve is passing ${relief.toFixed(1)} kg/s: the bypass has not caught the header`);
+  const bypass = Math.max(...seen.map(s => s.components.valves.get('val-msv-1')!.position));
+  assert(bypass > 0.2, `the bypass only opened to ${(100 * bypass).toFixed(0)}%`);
   assert(header < 3e-3, `header pressure is ${(100 * header).toFixed(2)}% off what short steps give`);
 });
 
