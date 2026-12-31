@@ -27,6 +27,7 @@ import {
   designWallThickness, hxTubeWall, crossVesselWalls, type WallForm,
   maxDesignPressureBar, maxDesignPressureAnyMaterialBar,
   buildingWalls, buildingSpecOf, maxBuildingDesignPressureAnyBar, buildingRatingForWall,
+  DEFAULT_BASEMAT_THICKNESS,
 } from '../simulation/wall-sizing';
 import { MATERIALS, DEFAULT_MATERIAL, type StructuralMaterial } from '../simulation/materials';
 import { buildingRooms, parseElevationList, floorThicknessFor } from '../simulation/building-rooms';
@@ -614,7 +615,7 @@ export const componentDefinitions: Record<string, {
       { name: 'nqa1', type: 'checkbox', label: 'Use nuclear quality assurance standard', default: false, help: NQA1_HELP },
       MATERIAL_OPTION,
       { name: 'elevation', type: 'number', label: 'Elevation', default: 0, min: -20, max: 50, step: 0.5, unit: 'm', help: 'Height above ground level (negative for basement placement, e.g. condensate pumps)' },
-      { name: 'type', type: 'select', label: 'Pump Type', default: 'centrifugal', help: 'Decides how much head the pump keeps when it cavitates or draws in vapour, and what it costs. Both types follow the same head curve: a positive displacement pump here does NOT yet hold a constant flow against any pressure, as a real one would.', options: [
+      { name: 'type', type: 'select', label: 'Pump Type', default: 'centrifugal', help: 'Decides the pump curve, how much head the pump keeps when it cavitates or draws in vapour, and what it costs. A centrifugal pump loses head as its flow rises. A positive displacement pump moves nearly the same flow against any pressure, set by its speed; a built-in relief valve opens at 1.25 times the rated head so a shut line does not burst.', options: [
         { value: 'centrifugal', label: 'Centrifugal' },
         { value: 'positive', label: 'Positive Displacement' }
       ]},
@@ -625,7 +626,8 @@ export const componentDefinitions: Record<string, {
       { name: 'ratedFlow', type: 'number', label: 'Rated Flow', default: 1000, min: 10, max: 10000, step: 10, unit: 'kg/s' },
       { name: 'ratedHead', type: 'number', label: 'Rated Head', default: 100, min: 10, max: 2000, step: 10, unit: 'm', help: 'Charging/HPSI service needs ~1300-1600 m to overcome full primary pressure' },
       { name: 'pressureRating', type: 'number', label: 'Casing Pressure Rating', default: 150, min: 1, max: BODY_RATING_MAX, step: 5, unit: 'bar', codeLimit: codeRatingLimit('seamless', 'inner'), help: 'Casing design pressure - rate for suction pressure plus shutoff head. Burst point and cost follow the rating.' + CODE_LIMIT_HELP },
-      { name: 'ratedRpm', type: 'number', label: 'Rated Speed', default: 1800, min: 900, max: 3600, step: 100, unit: 'RPM', help: "Motor speed at 100%. Informational: the rated flow and head above are what the pump does at 100% speed. The running speed is set from the pump's panel once it is built." },
+      { name: 'ratedRpm', type: 'number', label: 'Rated Speed', default: 1800, min: 900, max: 3600, step: 100, unit: 'RPM', help: "Motor speed at 100%. A slower motor of the same power has a heavier rotor and coasts longer when it trips. The rated flow and head above are what the pump does at 100% speed. The running speed is set from the pump's panel once it is built." },
+      { name: 'flywheelInertia', type: 'number', label: 'Flywheel Inertia', default: 0, min: 0, max: 10000, step: 100, unit: 'kg·m²', help: "A flywheel on the motor shaft keeps the pump turning after a trip. The pump and motor have an inertia of their own, worked out from their power and speed; this is added to it. A PWR reactor coolant pump carries about 2500 kg·m², which stretches the time to half speed from about 3 s to about 12 s." },
       { name: 'efficiency', type: 'number', label: 'Efficiency', default: 85, min: 50, max: 95, step: 5, unit: '%' },
       { name: 'npshRequired', type: 'number', label: 'NPSH Required', default: 5, min: 1, max: 30, step: 0.5, unit: 'm', help: "Net positive suction head the impeller needs: (suction pressure - vapour pressure) as metres of liquid. Below it the pump cavitates and loses head. A pump lifting from below has only the atmosphere's ~10 m to spend, less the lift and the friction, so a high-NPSHr pump must stand near or below its source." },
       { name: 'motorElevation', type: 'number', label: 'Motor Height', default: 0.5, min: 0, max: 30, step: 0.5, unit: 'm', help: "Height of the motor above the pump's base - the part that drowns. Standing water above it stops the pump; a wave above it carries the pump away. A horizontal pump keeps its motor at shaft height (~0.5 m). A vertical wet-pit intake pump stands its motor on a column several metres above the bowl, so the bowl can sit under water while the motor stays dry." },
@@ -633,7 +635,7 @@ export const componentDefinitions: Record<string, {
         { value: 'primed', label: 'Primed (full of liquid)' },
         { value: 'dry', label: 'Dry (air - fills only from a flooded suction)' }
       ]},
-      { name: 'dischargeCheck', type: 'checkbox', label: 'Discharge check valve', default: false, help: "A non-return flap on the discharge nozzle, as vertical wet-pit pumps and most service pumps carry. Without one a stopped pump is an open pipe: a line from a tank standing above the pump siphons back through it." },
+      { name: 'dischargeCheck', type: 'checkbox', label: 'Discharge check valve', default: false, help: "A non-return flap on the discharge nozzle, as vertical wet-pit pumps and most service pumps carry. Without one a stopped pump is an open pipe: a line from a tank standing above the pump siphons back through it. A running pump is driven backwards too, if the pressure on its discharge beats its head: give any pump feeding a boiler or a reactor one, or a check valve in its line." },
       { name: 'initialState', type: 'select', label: 'Initial State', default: 'on', help: "Whether the pump runs when the plant starts. A pump with a line missing on either side never starts by itself - its open nozzle simply faces the air - and can be started from its panel once built.", options: [
         { value: 'on', label: 'Running' },
         { value: 'off', label: 'Stopped' }
@@ -741,10 +743,10 @@ export const componentDefinitions: Record<string, {
       { name: 'height', type: 'number', label: 'Height', default: 3, min: 1, max: 10, step: 0.5, unit: 'm' },
       { name: 'pressureRating', type: 'number', label: 'Pressure Rating', default: 1.1, min: 0.5, max: CONDENSER_RATING_MAX, step: 0.1, unit: 'bar', help: 'Design pressure (condensers operate under vacuum but must withstand external atmospheric pressure). The ceiling is where the shell formula stops applying (wall thicker than half the half-width).' },
       { name: 'coolingCapacity', type: 'number', label: 'Cooling Capacity', default: 2000, min: 100, max: 5000, step: 100, unit: 'MW' },
-      { name: 'operatingPressure', type: 'number', label: 'Operating Pressure', default: 0.05, min: 0.01, max: 1, step: 0.01, unit: 'bar' },
+      { name: 'operatingPressure', type: 'number', label: 'Operating Pressure', default: 0.05, min: 0.01, max: 1, step: 0.01, unit: 'bar', help: 'Shell pressure at which it rejects its full cooling capacity. This sizes the tube surface: a lower pressure means cooler steam, closer to the cooling water, so more surface for the same duty. It is also the pressure the condenser starts at.' },
       { name: 'coolingWaterTemp', type: 'number', label: 'Cooling Water Temp', default: 20, min: 5, max: 40, step: 5, unit: '°C' },
       { name: 'coolingWaterFlow', type: 'number', label: 'Cooling Water Flow', default: 50000, min: 1000, max: 100000, step: 1000, unit: 'kg/s' },
-      { name: 'includesPump', type: 'checkbox', label: 'Include Condensate Pump', default: true, help: 'Automatically includes a condensate pump (applies when the condenser is first placed; editing later does not add or remove the pump)' },
+      { name: 'includesPump', type: 'checkbox', label: 'Include Condensate Pump', default: true, help: 'Automatically includes a condensate pump sized for the steam the cooling capacity condenses, plus 10% (applies when the condenser is first placed; editing later does not add or remove the pump)' },
       { name: 'initialNcg', type: 'ncg', label: 'Non-Condensible Gases', default: {}, help: 'Air ingress or other NCGs in condenser (typically evacuated)' },
       // Calculated fields
       { name: 'width', type: 'calculated', label: 'Width', default: 0, unit: 'm',
@@ -812,10 +814,10 @@ export const componentDefinitions: Record<string, {
         help: 'What a transformer or bus fed straight from the generator (a unit auxiliary transformer) must be built for. Large units generate at 18-25 kV. The switchyard steps it up to transmission voltage itself.' },
       { name: 'inertiaH', type: 'number', label: 'Rotor Inertia Constant H', default: 4, min: 0.5, max: 15, step: 0.5, unit: 's',
         electricalOnly: true,
-        help: 'Kinetic energy of the turbine-generator shaft at rated speed, in seconds of rated output. Large steam sets are 3-5 s. On a loss of the grid at full power the rotor gains about 1/(2H) of rated speed per second until something takes the steam away.' },
+        help: 'Kinetic energy of the turbine-generator shaft at rated speed, in seconds of rated output. Large steam sets are 3-5 s. With the load gone at full power the rotor gains about 1/(2H) of rated speed per second until something takes the steam away.' },
       { name: 'speedGovernor', type: 'checkbox', label: 'Speed governor', default: true,
         electricalOnly: true,
-        help: 'Closes the control valves as speed rises above rated (droop), then resets to hold an island at rated speed. Without one, a loss of the grid at power runs the rotor straight up to the overspeed trip.' },
+        help: 'Closes the control valves as speed rises above rated (droop), then resets to hold an island (the plant on its own generator, no grid) at rated speed. Without one, opening the generator breaker at power runs the rotor straight up to the overspeed trip. Losing the grid trips the turbine either way.' },
       { name: 'speedDroop', type: 'number', label: 'Governor Droop', default: 5, min: 1, max: 12, step: 0.5, unit: '%',
         electricalOnly: true, dependsOn: { field: 'speedGovernor', value: true },
         help: 'Speed rise that closes the control valves completely: at 5%, 105% speed means fully shut. Smaller is stiffer.' },
@@ -1019,7 +1021,7 @@ export const componentDefinitions: Record<string, {
           'curium in irradiated fuel), which is thousands of times weaker - a cold, fresh core would take far longer to bring up, which is ' +
           'exactly why real plants install one.' },
       { name: 'startCritical', type: 'checkbox', label: 'Start at critical rod position', default: true,
-        help: 'Place the control rods where total reactivity is exactly zero at the initial plant conditions, so the reactor starts steady instead of ramping. Uncheck to set the position yourself (e.g. to start shut down).' },
+        help: 'Place the control rods where total reactivity is exactly zero at the initial plant conditions, so the reactor starts steady instead of ramping. Uncheck to set the position yourself. The core then starts shut down: fuel as cool as the coolant, no decay heat, and only the few watts its neutron source keeps up. Set the rods where it is not subcritical and its power runs away from there.' },
       { name: 'initialRodPosition', type: 'number', label: 'Initial Rod Position', default: 50, min: 0, max: 100, step: 5, unit: '%',
         dependsOn: { field: 'startCritical', value: false },
         help: '0% = fully inserted, 100% = fully withdrawn' },
@@ -1228,6 +1230,8 @@ export const componentDefinitions: Record<string, {
           }
         }
       },
+      { name: 'basematThickness', type: 'number', label: 'Basemat Thickness', default: DEFAULT_BASEMAT_THICKNESS, min: 0.3, max: 12, step: 0.1, unit: 'm',
+        help: 'Concrete slab under the building. Molten core that reaches the floor eats down through it, so this is how long it takes to melt through to the ground. Large reactor buildings have 2-4 m.' },
       { name: 'steelForm', type: 'select', label: 'Steel Form', default: 'rebar', options: [
         { value: 'rebar', label: 'Reinforcing bar (reinforced concrete)' },
         { value: 'plate', label: 'Welded plate (steel shell / composite)' },

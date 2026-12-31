@@ -25,7 +25,7 @@ const insides = sim.solver as unknown as Insides;
 
 /** Over how many starts, because one is luck: a single half second comes out
  *  anything from 0 to 0.16% off. */
-const STARTS = [20, 30, 40, 50, 60];
+const STARTS = [20, 24, 28, 32, 36, 40, 44, 48, 52, 56, 60];
 await test('a half-second step gives a PWR the power that short steps do', () => {
   const run = (steps: number): number => {
     const s = buildSimFromFile(PWR), inner = s.solver as unknown as Insides;

@@ -84,7 +84,8 @@ import { applyElectricalCommand, solveElectrical, CommandResult } from './simula
 import type { ElecStatus } from './render/electrical-components';
 import { waveCasualties, WaveCasualty } from './simulation/wave-casualties';
 import { nodeGasVolume } from './simulation/mixture-properties';
-import { pieceFraction } from './simulation/operators/rate-operators';
+import { coreBedFill } from './simulation/operators/pebble-spill';
+import { coreFuelState } from './simulation/core-grid';
 import { addWreck } from './render/debris-fx';
 import { GameModeManager } from './game-mode';
 import { ComponentDialog, ComponentConfig, componentDefinitions, auditComponentEditSync } from './construction/component-config';
@@ -3430,9 +3431,10 @@ function init() {
       },
       {
         label: 'Station Blackout', data: sboPresetData,
-        tooltip: 'Full-power PWR with every pump dead and no automatic controls. ' +
-          'Surprisingly stable at first: feedback throttles the reactor and natural ' +
-          'circulation carries decay heat to the steam generators - until inventories run out.',
+        tooltip: 'PWR that has just lost all its power: every pump dead, the turbine tripped, no ' +
+          'automatic controls, and the decay heat of a core that was running at 1000 MW. The ' +
+          'safety valves are all that work. The steam generator boils dry in about four hours ' +
+          'of plant time; after that the reactor coolant leaves through the pressurizer.',
       },
       {
         label: 'Meltdown Demo', data: meltdownDemoPresetData,
@@ -6380,16 +6382,11 @@ function syncSimulationToVisuals(simState: SimulationState, plantState: PlantSta
 
     // For vessels with fuel, sync fuel temperature
     if (component.type === 'vessel' && component.fuelRodCount) {
-      const fuelNodeId = `${component.id}-fuel`;
-      const fuelNode = simState.thermalNodes.get(fuelNodeId);
-      if (fuelNode) {
-        component.fuelTemperature = fuelNode.temperature;
-      }
+      const fuel = coreFuelState(simState.thermalNodes, component.id);
+      if (fuel) component.fuelTemperature = fuel.mean;
       // (and how much of a pebble bed is still in it)
-      const matrixNode = simState.thermalNodes.get(`${component.id}-clad`);
-      if (matrixNode?.pebbleBed) {
-        (component as { bedFillFraction?: number }).bedFillFraction = pieceFraction(matrixNode);
-      }
+      const fill = coreBedFill(simState, component.id);
+      if (fill !== undefined) (component as { bedFillFraction?: number }).bedFillFraction = fill;
     }
 
     // Handle reactor vessels specially - sync both core and downcomer regions
@@ -6424,15 +6421,11 @@ function syncSimulationToVisuals(simState: SimulationState, plantState: PlantSta
         // draining bed never showed its surface fall. Tried the vessel's own
         // id first so builds that do put the core there are unaffected.
         const coreBarrel = plantState.components.get(rv.coreBarrelId) as CoreBarrelComponent | undefined;
-        const corePrefix = simState.thermalNodes.has(`${component.id}-fuel`)
-          ? component.id
-          : rv.coreBarrelId;
-        const fuelNode = simState.thermalNodes.get(`${corePrefix}-fuel`);
-        if (fuelNode && coreBarrel) coreBarrel.fuelTemperature = fuelNode.temperature;
-        const matrixNode = simState.thermalNodes.get(`${corePrefix}-clad`);
-        if (matrixNode?.pebbleBed && coreBarrel) {
-          coreBarrel.bedFillFraction = pieceFraction(matrixNode);
-        }
+        const own = coreFuelState(simState.thermalNodes, component.id);
+        const fuel = own ?? coreFuelState(simState.thermalNodes, rv.coreBarrelId);
+        if (fuel && coreBarrel) coreBarrel.fuelTemperature = fuel.mean;
+        const fill = coreBedFill(simState, own ? component.id : rv.coreBarrelId);
+        if (fill !== undefined && coreBarrel) coreBarrel.bedFillFraction = fill;
         continue;
       }
 
@@ -6481,11 +6474,8 @@ function syncSimulationToVisuals(simState: SimulationState, plantState: PlantSta
         }
       }
       // Sync fuel temperature if present
-      const fuelNodeId = `${component.id}-fuel`;
-      const fuelNode = simState.thermalNodes.get(fuelNodeId);
-      if (fuelNode) {
-        (component as any).fuelTemperature = fuelNode.temperature;
-      }
+      const fuel = coreFuelState(simState.thermalNodes, component.id);
+      if (fuel) (component as any).fuelTemperature = fuel.mean;
       continue;
     }
 

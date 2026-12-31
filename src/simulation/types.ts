@@ -335,14 +335,17 @@ export interface ThermalNode {
   };
 
   /**
-   * Pebble-bed matrix nodes only: what PebbleSpillRateOperator needs to let
+   * Pebble-bed matrix nodes only (the first cell's, in a nodalized core: one
+   * bed has one of these): what PebbleSpillRateOperator needs to let
    * pebbles drain out of the bed through a break at or below its bottom.
    * The physical picture is the defuel (discharge) chute: it runs from the
    * bottom of the bed through every boundary below it, so a break in any of
    * them low enough to sever it is an open orifice under the bed.
    */
   pebbleBed?: {
-    fuelNodeId: string;             // the bed's kernel node
+    coreId: string;                 // the component the bed belongs to
+    /** The bed's matrix and kernel nodes, one pair per cell. */
+    cells: Array<{ matrixNodeId: string; fuelNodeId: string }>;
     pebbleDiameter: number;         // m
     bulkDensity: number;            // kg/m³ of packed bed (pebbles + voids)
     bedBottomElevation: number;     // m, absolute
@@ -468,7 +471,8 @@ export interface FlowNode {
 
   // Optional: Condenser properties (only for condenser nodes)
   heatSinkTemp?: number;            // K - cooling water inlet temperature
-  coolingWaterFlow?: number;        // kg/s - cooling water mass flow rate
+  coolingWaterFlow?: number;        // kg/s - cooling water mass flow rate, its pump at rated speed
+  coolingWaterPumpId?: string;      // the pump that moves it (PumpState.closedLoop)
   condenserUA?: number;             // W/K - overall heat transfer coefficient × area
 
   // (The node-level ice buffer that used to live here is gone. It was a
@@ -1081,6 +1085,9 @@ export interface ConvectionConnection {
   /** m - how rough this surface is to what flows along it. Absent = smooth. Give
    *  it the figure the flow's own friction uses (roughWallFactor). */
   roughness?: number;
+  /** The surface is a poured bed of pebbles this wide (m², empty), and carries
+   *  heat as one (KTA 3102.2, forcedConvection). */
+  pebbleBedArea?: number;
 
   /** One section of a rod bundle cut up by height. Its part out of the water
    *  is cooled by the gas coming up through the sections below it, not by the
@@ -1258,7 +1265,7 @@ export interface NeutronicsState {
   // Link to the core this neutronics state belongs to
   // If null/undefined, neutronics is disabled (no core present)
   coreId: string | null;            // ID of the vessel/core component
-  fuelNodeId: string | null;        // ID of the thermal node for fuel
+  fuelNodeId: string | null;        // ID of the thermal node for fuel (a nodalized core's first cell; see fuelNodeIds)
   coolantNodeId: string | null;     // ID of the flow node for coolant
 
   // Reactor power
@@ -1848,8 +1855,14 @@ export interface PumpState {
    * pumpDischargeFlow). Absent when the pump has a single discharge line.
    */
   branchFlowPaths?: string[];
+  /**
+   * Set on a condenser's cooling water pump: it drives a loop of its own that is
+   * not part of the plant's flow network. There is nothing in that loop but
+   * friction, so its flow goes with its speed (pumpDischargeFlow).
+   */
+  closedLoop?: boolean;
   rampUpTime: number;               // seconds - time to reach full speed from stopped
-  coastDownTime: number;            // seconds - time to coast to stop when tripped
+  inertiaTime: number;              // seconds - rated torque would stop the rotor in this (pumpInertiaTime)
   npshRequired: number;             // m - NPSH required by pump (NPSHr)
   /**
    * Absolute elevation of the motor, m (the pump's base plus

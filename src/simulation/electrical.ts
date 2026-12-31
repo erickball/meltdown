@@ -44,8 +44,10 @@
  * - Tied to a live grid it is synchronized: the grid holds its rotor at
  *   rated speed, it exports what the turbine makes less the house load, and
  *   the house load is the grid's to carry.
- * - Without the grid (the switchyard's offsite supply lost, or no grid at
- *   all) the rotor's speed is the swing equation in energy form:
+ * - Losing the grid trips the turbine. The operator can reset it and close the
+ *   generator onto the plant's own buses, and a plant built with no grid runs
+ *   that way from the start: an island.
+ * - On an island, or off line, the rotor's speed is the swing equation in energy form:
  *   d/dt (H P_rated w^2) = P_shaft - P_electric/eta_gen - windage. P_shaft is
  *   the turbine's own staged expansion (expandTurbines), so a full-power
  *   load rejection spins the rotor up at about 1/(2H) per second.
@@ -54,8 +56,8 @@
  *   lag: at 5% droop a 1% overspeed takes 20% of valve travel off at once.
  *   The reset integrates the speed error so an island settles back at rated
  *   speed; tied to the grid it walks back to zero at a loading rate.
- * - Protection: overspeed (110% by default) trips the turbine - stop valves
- *   shut, generator breaker open - and underfrequency (95%) opens the
+ * - Protection: loss of the grid and overspeed (110% by default) trip the
+ *   turbine - stop valves shut, generator breaker open - and underfrequency (95%) opens the
  *   generator breaker. A tripped turbine coasts down on its windage.
  */
 
@@ -65,7 +67,7 @@ import type {
 } from './types';
 import type { ConstraintOperator } from './rk45-solver';
 import { cloneSimulationState } from './solver';
-import { pumpDischargePaths, pumpHeadFraction } from './operators/pump-curve';
+import { pumpDischargeFlow, pumpDischargePaths, pumpHeadFraction } from './operators/pump-curve';
 import { expandTurbines } from './operators/rate-operators';
 import {
   loadSpecFor, voltageClassOf, formatVoltage, formatPower, VOLTAGE_CLASS_LABEL,
@@ -361,9 +363,14 @@ function loadDemandW(load: ElecLoad, state: SimulationState, conns: Map<string, 
       const p = state.components.pumps.get(load.id)!;
       if (!p.running) return 0;
       const s = p.effectiveSpeed;
-      let mdot = 0;
+      let mdot = p.closedLoop ? pumpDischargeFlow(p, []) : 0;
       for (const path of pumpDischargePaths(p)) mdot += conns.get(path)?.massFlowRate ?? 0;
-      const head = p.ratedHead * pumpHeadFraction(mdot, p.ratedFlow, s);
+      const head = p.ratedHead * pumpHeadFraction(p, mdot);
+      if (p.pumpType === 'positive') {
+        // Every turn is made against the pressure across the pump, what its
+        // relief valve sends back included
+        return p.ratedFlow * G * p.ratedHead * s * (Math.abs(head) / p.ratedHead + 1 / p.efficiency - 1) / MOTOR_EFFICIENCY;
+      }
       const hydraulic = Math.abs(mdot * G * head);
       const losses = (1 / p.efficiency - 1) * p.ratedFlow * G * p.ratedHead * s * s * s;
       return (hydraulic + losses) / MOTOR_EFFICIENCY;
@@ -413,6 +420,21 @@ function gridTied(E: ElectricalState, g: ElecElement): boolean {
     const o = E.elements[x];
     return o.kind === 'offsite' && o.feeds.includes(g.id) && !!o.available && !o.tripped;
   });
+}
+
+/**
+ * A generator that was exporting to the grid and has lost it trips its turbine.
+ * Judged before the network is solved, so that the house loads never see the
+ * machine carry them.
+ */
+function tripOnLossOfGrid(state: SimulationState): void {
+  const E = state.electrical!;
+  for (const g of Object.values(E.elements)) {
+    if (g.kind === 'generator' && g.online && g.synchronized && !gridTied(E, g)) {
+      g.synchronized = false;
+      tripTurbine(state, g, 'loss of the grid');
+    }
+  }
 }
 
 /**
@@ -504,6 +526,8 @@ export function solveElectrical(state: SimulationState, dt: number): void {
   const els = E.elements;
   const weight: Record<string, number> = {};
   const liveFeeds: Record<string, string[]> = {};
+
+  tripOnLossOfGrid(state);
 
   // ---- 1. What is energized, and what each element could deliver ----------
   for (const id of E.order) {
@@ -876,6 +900,8 @@ export function carryElectricalState(
     f.fuelJ = s.fuelJ;
     f.energyJ = s.energyJ;
     f.online = s.online;
+    // An edit can take the grid away as well as an outage can
+    f.synchronized = s.synchronized;
     f.turbineTripped = s.turbineTripped;
     f.speed = s.speed;
     f.govReset = s.govReset;

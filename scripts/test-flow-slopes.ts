@@ -55,7 +55,7 @@ for (const { name, state } of plants) {
       near(`${c.id}: the friction off its two terms`, -(lin * w + quad * w * Math.abs(w)) / h.dP_friction, 1e-6);
       near(`${c.id}: the slope off its two terms`, (lin + 2 * quad * Math.abs(w)) / -slope(c, () => hydraulics(c).dP_friction * hydraulics(c).rho_flow / h.rho_flow), 0.01);
       if (h.pumpQuad > 0 && forward && [...state.components.pumps.values()].some(p => p.connectedFlowPath === c.id && !p.branchFlowPaths?.length)) {
-        near(`${c.id}: the pump's head off its two terms`, (h.pumpShutoff - h.pumpQuad * w * w) / h.dP_pump, 1e-9);
+        near(`${c.id}: the pump's head off its terms`, (h.pumpShutoff - h.pumpLin * w - h.pumpQuad * w * w) / h.dP_pump, 1e-9);
         pumped++;
       }
     }

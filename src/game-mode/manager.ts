@@ -10,6 +10,7 @@
 
 import { PlantState } from '../types';
 import { SimulationState, getTurbineCondenserState, nodeLiquidLevel } from '../simulation';
+import { peakFuelTemperature } from '../simulation/operators/neutronics';
 import { GameLoop, GameEvent } from '../game';
 import {
   LevelDef, GamePhase, GoalProgress, CareerSave, GameEventKind, FiredEvent, DialogueLine, HazardDef,
@@ -715,9 +716,7 @@ export class GameModeManager {
 
       // Track run peaks for the post-mortem diagnostics summary
       this.runPeakMWe = Math.max(this.runPeakMWe, electricWatts / 1e6);
-      const fuelId = state.neutronics.fuelNodeId;
-      const fuelNode = fuelId ? state.thermalNodes.get(fuelId) : undefined;
-      if (fuelNode) this.runPeakFuelTemp = Math.max(this.runPeakFuelTemp, fuelNode.temperature);
+      this.runPeakFuelTemp = Math.max(this.runPeakFuelTemp, peakFuelTemperature(state) ?? 0);
     }
 
     // throttle HUD DOM updates
@@ -946,7 +945,7 @@ export class GameModeManager {
     let description = '';
     switch (kind) {
       case 'pump-trip': {
-        const running = [...state.components.pumps.values()].filter(p => p.running && p.effectiveSpeed > 0.05);
+        const running = [...state.components.pumps.values()].filter(p => p.running && p.effectiveSpeed > 0.05 && !p.closedLoop);
         if (running.length === 0) return false;
         const victim = running[Math.floor(Math.random() * running.length)];
         this.host.gameLoop.updateState(s => {

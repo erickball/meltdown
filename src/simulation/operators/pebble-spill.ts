@@ -471,6 +471,41 @@ export function heapDarcyVelocity(
   return (-b + Math.sqrt(b * b + 4 * a * head)) / (2 * a);
 }
 
+type PebbleBed = NonNullable<ThermalNode['pebbleBed']>;
+
+/** The bed's cells as nodes: a kernel node and a matrix node each. */
+export function bedCells(
+  state: SimulationState, bed: PebbleBed,
+): Array<{ matrix: ThermalNode; fuel: ThermalNode }> {
+  return bed.cells.map(c => {
+    const matrix = state.thermalNodes.get(c.matrixNodeId);
+    const fuel = state.thermalNodes.get(c.fuelNodeId);
+    if (!matrix || !fuel || !(matrix.initialMass && matrix.initialMass > 0)) {
+      throw new Error(`[PebbleSpill] bed of '${bed.coreId}': cell nodes '${c.matrixNodeId}'/` +
+        `'${c.fuelNodeId}' are missing or have no as-built mass - factory wiring is broken`);
+    }
+    return { matrix, fuel };
+  });
+}
+
+/** Share of the bed's as-built pebbles still in it (see pieceFraction). */
+export function bedPieceFraction(state: SimulationState, bed: PebbleBed): number {
+  let here = 0, full = 0;
+  for (const { matrix } of bedCells(state, bed)) {
+    here += matrix.initialMass! * pieceFraction(matrix);
+    full += matrix.initialMass!;
+  }
+  return here / full;
+}
+
+/** As bedPieceFraction, for the bed of core `coreId`; undefined without one. */
+export function coreBedFill(state: SimulationState, coreId: string): number | undefined {
+  for (const [, n] of state.thermalNodes) {
+    if (n.pebbleBed?.coreId === coreId) return bedPieceFraction(state, n.pebbleBed);
+  }
+  return undefined;
+}
+
 /**
  * One bed draining through one break: where the pebbles leave, where they land
  * and how fast. This is the only place the discharge is worked out, so the
@@ -479,10 +514,12 @@ export function heapDarcyVelocity(
  * the rate.
  */
 export interface PebbleSpillFlow {
-  /** The draining bed's matrix (graphite) node. */
+  /** The matrix node carrying the draining bed's description (pebbleBed). */
   bedMatrixNodeId: string;
-  /** The draining bed's kernel node. */
-  bedFuelNodeId: string;
+  /** The core component the bed belongs to. */
+  coreId: string;
+  /** Mean temperature of the pebbles leaving, K. */
+  temperature: number;
   /** Flow node whose burst opened the hole the pebbles leave through. */
   breakNodeId: string;
   /** Region the pebbles fall into - the break connection's target. */
@@ -509,14 +546,12 @@ export function pebbleSpillFlows(state: SimulationState): PebbleSpillFlow[] {
   for (const [, bedNode] of state.thermalNodes) {
     const bed = bedNode.pebbleBed;
     if (!bed) continue;
-    const fuel = state.thermalNodes.get(bed.fuelNodeId);
-    if (!fuel || !(bedNode.initialMass && bedNode.initialMass > 0)) {
-      throw new Error(`[PebbleSpill] bed '${bedNode.id}': kernel node '${bed.fuelNodeId}' ` +
-        `missing or no as-built mass - factory wiring is broken`);
-    }
-    const pebbleMass = bedNode.mass + fuel.mass;
+    const cells = bedCells(state, bed);
+    const pebbleMass = cells.reduce((s, c) => s + c.matrix.mass + c.fuel.mass, 0);
     if (!(pebbleMass > 0)) continue;
-    const bedTop = bed.bedBottomElevation + bed.bedHeight * pieceFraction(bedNode);
+    const bedTop = bed.bedBottomElevation + bed.bedHeight * bedPieceFraction(state, bed);
+    const temperature = cells.reduce(
+      (s, c) => s + (c.matrix.mass + c.fuel.mass) * c.matrix.temperature, 0) / pebbleMass;
 
     for (const bs of state.burstStates?.values() ?? []) {
       if (!bs.isBurst) continue;
@@ -546,7 +581,8 @@ export function pebbleSpillFlows(state: SimulationState): PebbleSpillFlow[] {
 
       flows.push({
         bedMatrixNodeId: bedNode.id,
-        bedFuelNodeId: fuel.id,
+        coreId: bed.coreId,
+        temperature,
         breakNodeId: bs.nodeId,
         regionNodeId: conn.toNodeId,
         massFlow: W0 * movable / (movable + flowingZone),
@@ -985,10 +1021,7 @@ export class PebbleSpillRateOperator implements RateOperator {
     // ------------------------------------------------------------------
     for (const flow of pebbleSpillFlows(state)) {
       const bedNode = state.thermalNodes.get(flow.bedMatrixNodeId)!;
-      const fuel = state.thermalNodes.get(flow.bedFuelNodeId)!;
       const bed = bedNode.pebbleBed!;
-      const pebbleMass = bedNode.mass + fuel.mass;
-      const W = flow.massFlow;
 
       const heap = bed.heaps.find(h => h.regionNodeId === flow.regionNodeId);
       if (!heap) {
@@ -997,77 +1030,90 @@ export class PebbleSpillRateOperator implements RateOperator {
           `the factory builds one for each region outside the bed's boundaries ` +
           `(${bed.heaps.map(h => h.regionNodeId).join(', ')})`);
       }
-      const wMatrix = W * bedNode.mass / pebbleMass;
-      const wFuel = W - wMatrix;
-      addT(bedNode.id, r => { r.dMass = (r.dMass ?? 0) - wMatrix; });
-      addT(fuel.id, r => { r.dMass = (r.dMass ?? 0) - wFuel; });
+      // Every cell of the bed loses the same share of its pebbles, so the
+      // discharge is the bed's own average mixture and the bed's shape - which
+      // cell is where - survives the drain. Draining the bottom cells first
+      // would need the pebbles above to move down through the cells, carrying
+      // their heat, burn-off and inventory; the average is what a single-node
+      // bed always discharged, and this is that model resolved by cell.
+      const cells = bedCells(state, bed);
+      const pebbleMass = cells.reduce((s, c) => s + c.matrix.mass + c.fuel.mass, 0);
+      for (const { matrix, fuel } of cells) {
+        const cellMass = matrix.mass + fuel.mass;
+        if (!(cellMass > 0)) continue;
+        const W = flow.massFlow * cellMass / pebbleMass;
+        const wMatrix = W * matrix.mass / cellMass;
+        const wFuel = W - wMatrix;
+        addT(matrix.id, r => { r.dMass = (r.dMass ?? 0) - wMatrix; });
+        addT(fuel.id, r => { r.dMass = (r.dMass ?? 0) - wFuel; });
 
-      // Arrivals are shared out over the shells by volume, which keeps the
-      // cone self-similar as it grows (see THE HEAP'S SHELLS).
-      const n = heap.shells.length;
-      for (let i = 0; i < n; i++) {
-        const heapMatrix = state.thermalNodes.get(heap.shells[i].matrixNodeId);
-        const heapFuel = state.thermalNodes.get(heap.shells[i].fuelNodeId);
-        if (!heapMatrix || !heapFuel) {
-          throw new Error(`[PebbleSpill] shell ${i} nodes for heap in ` +
-            `'${heap.regionNodeId}' are missing`);
-        }
-        const share = Math.pow(heapShellScale(i, n), 3) -
-          (i === 0 ? 0 : Math.pow(heapShellScale(i - 1, n), 3));
-        const wM = wMatrix * share;
-        const wF = wFuel * share;
-
-        // Arriving pebbles mix their heat into the shell (graphite cp at the
-        // mean of the two temperatures - it varies ~3x over the range)
-        const cpMatrix = graphiteSpecificHeat(
-          0.5 * (bedNode.temperature + heapMatrix.temperature));
-        addT(heapMatrix.id, r => {
-          r.dMass = (r.dMass ?? 0) + wM;
-          r.dTemperature += wM * cpMatrix * (bedNode.temperature - heapMatrix.temperature) /
-            nodeHeatCapacity(heapMatrix);
-          // Burn-off is per pebble: arrivals carry the bed's. Mixed by
-          // pebble COUNT - a burned pebble is lighter, not fewer.
-          const bBed = bedNode.graphiteOxidation?.burnoff ?? 0;
-          const bHeap = heapMatrix.graphiteOxidation?.burnoff ?? 0;
-          r.dGraphiteBurnoff = (r.dGraphiteBurnoff ?? 0) +
-            wM * (1 - bHeap) / (heapMatrix.mass * (1 - bBed)) * (bBed - bHeap);
-        });
-        addT(heapFuel.id, r => {
-          r.dMass = (r.dMass ?? 0) + wF;
-          r.dTemperature += wF * fuel.specificHeat * (fuel.temperature - heapFuel.temperature) /
-            nodeHeatCapacity(heapFuel);
-          // TRISO particles arrive carrying the life they have already spent
-          // in the core. Mixed by kernel MASS - damage is per particle, so a
-          // shell's damage is the mass-mean of what is in it - exactly as the
-          // matrix mixes arriving burn-off above. Without this, every pebble
-          // that lands would have its clock reset to zero.
-          const dCore = fuel.fissionProducts?.trisoDamage;
-          const dHeap = heapFuel.fissionProducts?.trisoDamage;
-          if (dCore !== undefined && dHeap !== undefined && heapFuel.mass > 0) {
-            r.dTrisoDamage = (r.dTrisoDamage ?? 0) +
-              wF * (dCore - dHeap) / heapFuel.mass;
+        // Arrivals are shared out over the shells by volume, which keeps the
+        // cone self-similar as it grows (see THE HEAP'S SHELLS).
+        const n = heap.shells.length;
+        for (let i = 0; i < n; i++) {
+          const heapMatrix = state.thermalNodes.get(heap.shells[i].matrixNodeId);
+          const heapFuel = state.thermalNodes.get(heap.shells[i].fuelNodeId);
+          if (!heapMatrix || !heapFuel) {
+            throw new Error(`[PebbleSpill] shell ${i} nodes for heap in ` +
+              `'${heap.regionNodeId}' are missing`);
           }
-        });
-        // The fission products GO WITH THE KERNELS. Damage above is intensive
-        // and mixes; inventory is extensive and advects, so what leaves the
-        // core arrives in the shell. Without this the shell would release from
-        // a pool still booked on the core, which is how failing the particles
-        // in a hot heap used to free inventory that the cold core could then
-        // release at its own temperature.
-        const fpCore = fuel.fissionProducts;
-        const fpHeap = heapFuel.fissionProducts;
-        if (fpCore && fpHeap && fuel.mass > 0) {
-          const leaving = wF / fuel.mass;   // 1/s, the kernel fraction departing
-          const dN = leaving * fpCore.nobleGas;
-          const dV = leaving * fpCore.volatile;
-          addT(fuel.id, r => {
-            r.dFpNobleGas = (r.dFpNobleGas ?? 0) - dN;
-            r.dFpVolatile = (r.dFpVolatile ?? 0) - dV;
+          const share = Math.pow(heapShellScale(i, n), 3) -
+            (i === 0 ? 0 : Math.pow(heapShellScale(i - 1, n), 3));
+          const wM = wMatrix * share;
+          const wF = wFuel * share;
+
+          // Arriving pebbles mix their heat into the shell (graphite cp at the
+          // mean of the two temperatures - it varies ~3x over the range)
+          const cpMatrix = graphiteSpecificHeat(
+            0.5 * (matrix.temperature + heapMatrix.temperature));
+          addT(heapMatrix.id, r => {
+            r.dMass = (r.dMass ?? 0) + wM;
+            r.dTemperature += wM * cpMatrix * (matrix.temperature - heapMatrix.temperature) /
+              nodeHeatCapacity(heapMatrix);
+            // Burn-off is per pebble: arrivals carry the bed's. Mixed by
+            // pebble COUNT - a burned pebble is lighter, not fewer.
+            const bBed = matrix.graphiteOxidation?.burnoff ?? 0;
+            const bHeap = heapMatrix.graphiteOxidation?.burnoff ?? 0;
+            r.dGraphiteBurnoff = (r.dGraphiteBurnoff ?? 0) +
+              wM * (1 - bHeap) / (heapMatrix.mass * (1 - bBed)) * (bBed - bHeap);
           });
           addT(heapFuel.id, r => {
-            r.dFpNobleGas = (r.dFpNobleGas ?? 0) + dN;
-            r.dFpVolatile = (r.dFpVolatile ?? 0) + dV;
+            r.dMass = (r.dMass ?? 0) + wF;
+            r.dTemperature += wF * fuel.specificHeat * (fuel.temperature - heapFuel.temperature) /
+              nodeHeatCapacity(heapFuel);
+            // TRISO particles arrive carrying the life they have already spent
+            // in the core. Mixed by kernel MASS - damage is per particle, so a
+            // shell's damage is the mass-mean of what is in it - exactly as the
+            // matrix mixes arriving burn-off above. Without this, every pebble
+            // that lands would have its clock reset to zero.
+            const dCore = fuel.fissionProducts?.trisoDamage;
+            const dHeap = heapFuel.fissionProducts?.trisoDamage;
+            if (dCore !== undefined && dHeap !== undefined && heapFuel.mass > 0) {
+              r.dTrisoDamage = (r.dTrisoDamage ?? 0) +
+                wF * (dCore - dHeap) / heapFuel.mass;
+            }
           });
+          // The fission products GO WITH THE KERNELS. Damage above is intensive
+          // and mixes; inventory is extensive and advects, so what leaves the
+          // core arrives in the shell. Without this the shell would release from
+          // a pool still booked on the core, which is how failing the particles
+          // in a hot heap used to free inventory that the cold core could then
+          // release at its own temperature.
+          const fpCore = fuel.fissionProducts;
+          const fpHeap = heapFuel.fissionProducts;
+          if (fpCore && fpHeap && fuel.mass > 0) {
+            const leaving = wF / fuel.mass;   // 1/s, the kernel fraction departing
+            const dN = leaving * fpCore.nobleGas;
+            const dV = leaving * fpCore.volatile;
+            addT(fuel.id, r => {
+              r.dFpNobleGas = (r.dFpNobleGas ?? 0) - dN;
+              r.dFpVolatile = (r.dFpVolatile ?? 0) - dV;
+            });
+            addT(heapFuel.id, r => {
+              r.dFpNobleGas = (r.dFpNobleGas ?? 0) + dN;
+              r.dFpVolatile = (r.dFpVolatile ?? 0) + dV;
+            });
+          }
         }
       }
     }
@@ -1258,7 +1304,7 @@ export function pebbleSpillSummary(state: SimulationState, bedMatrixId: string):
   const bed = bedNode?.pebbleBed;
   if (!bedNode || !bed || !bedNode.initialMass) return { spilledFraction: 0, heaps: [] };
   return {
-    spilledFraction: 1 - pieceFraction(bedNode),
+    spilledFraction: 1 - bedPieceFraction(state, bed),
     heaps: bed.heaps.map(h => {
       const shells = h.shells.map(s => ({
         m: state.thermalNodes.get(s.matrixNodeId)!,
@@ -1293,6 +1339,8 @@ export interface PebbleHeapState {
   matrixNodeId: string;
   /** The bed these pebbles came out of - where the pile is, for drawing. */
   sourceMatrixNodeId: string;
+  /** The core component that bed belongs to. */
+  coreId: string;
   /** kg, matrix + kernels, over every shell. */
   mass: number;
   /** Mass-weighted mean over the shells. */
@@ -1363,6 +1411,7 @@ export function pebbleHeapStates(state: SimulationState): PebbleHeapState[] {
         regionNodeId: heap.regionNodeId,
         matrixNodeId: outermost.matrixNodeId,
         sourceMatrixNodeId: bedNode.id,
+        coreId: source.coreId,
         mass,
         temperature: cap > 0 ? heat / cap : surfaceNode.temperature,
         surfaceTemperature: surfaceNode.temperature,

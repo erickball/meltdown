@@ -46,6 +46,8 @@
  * levels `cb-1` (the bottom level) plus `cb-1-z{level}`.
  */
 
+import type { ThermalNode } from './types';
+
 /** One cell of the grid. */
 export interface CoreCell {
   /** 0-based, from the bottom of the active bed. */
@@ -247,4 +249,49 @@ export function ringMidRadiusFraction(grid: CoreGrid, ring: number): number {
 /** Mid-height of a level as a fraction of the active height. */
 export function levelMidFraction(grid: CoreGrid, level: number): number {
   return 0.5 * (grid.levelBounds[level] + grid.levelBounds[level + 1]);
+}
+
+/** What a core's fuel nodes say as a whole, whether it has one or many. */
+export interface CoreFuelState {
+  nodes: ThermalNode[];
+  /** Mass-weighted mean temperature, K. */
+  mean: number;
+  /** Hottest node's temperature, K. */
+  peak: number;
+  /** Mass still in the core over the mass it was built with. */
+  remaining: number;
+}
+
+/**
+ * A core's fuel (or matrix/cladding) nodes in a built state: the bare
+ * `-fuel` / `-clad` node of a single-cell core, or one per cell. Read off the
+ * state rather than the component, so displays and saves need no grid.
+ */
+export function coreSolidNodes(
+  thermalNodes: Map<string, ThermalNode>, coreId: string, kind: 'fuel' | 'clad',
+): ThermalNode[] {
+  const stem = `${coreId}-${kind}`;
+  const single = thermalNodes.get(stem);
+  if (single) return [single];
+  const out: ThermalNode[] = [];
+  for (const [id, node] of thermalNodes) {
+    if (id.startsWith(stem) && /^-z\d+r\d+$/.test(id.slice(stem.length))) out.push(node);
+  }
+  return out;
+}
+
+/** The fuel of core `coreId`, or undefined if the state holds none. */
+export function coreFuelState(
+  thermalNodes: Map<string, ThermalNode>, coreId: string,
+): CoreFuelState | undefined {
+  const nodes = coreSolidNodes(thermalNodes, coreId, 'fuel');
+  if (nodes.length === 0) return undefined;
+  let m = 0, mT = 0, built = 0, peak = -Infinity;
+  for (const n of nodes) {
+    m += n.mass;
+    mT += n.mass * n.temperature;
+    built += n.initialMass ?? n.mass;
+    peak = Math.max(peak, n.temperature);
+  }
+  return { nodes, mean: m > 0 ? mT / m : peak, peak, remaining: built > 0 ? m / built : 1 };
 }

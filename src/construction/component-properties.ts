@@ -295,6 +295,17 @@ export function readComponentOption(optionName: string, component: Record<string
     return iceCondenserProps(component as IceCondenserComponent)[optionName];
   }
 
+  // The pressure a steam-driven pump is rated at, not the steam's now
+  if (component.type === 'turbine-driven-pump' && optionName === 'inletPressure' && component.designInletPressure > 0) {
+    return component.designInletPressure / 1e5; // Pa to bar
+  }
+
+  // A design that states no operating pressure has its shell's until it runs
+  if (component.type === 'condenser' && optionName === 'operatingPressure' && component.operatingPressure === undefined
+      && component.fluid?.pressure > 0) {
+    return component.fluid.pressure / 1e5; // Pa to bar
+  }
+
   if (component.type === 'condenser' && optionName === 'volume') {
     return condenserVolume(component);
   }

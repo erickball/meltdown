@@ -4,15 +4,18 @@
   they changed since the last functions deploy.
 
 .DESCRIPTION
-  Always works in the MAIN checkout (not the worktree it is run from), which
-  must be on master with no modified tracked files. Untracked files are fine -
-  the build only bundles what the code imports, and every import on master is
-  tracked.
+  Ships the commit the `last-green` tag marks: the newest one on master that
+  passed the full test suite (.github\workflows\full-suite.yml moves the tag).
+  Changes land on master before the full suite has run on them, so the tip of
+  master may be broken; -Tip ships it anyway.
+
+  Builds in a worktree of its own (.claude\worktrees\deploy), reset to that
+  commit every time, so it does not matter what the main checkout is doing and
+  nothing uncommitted can ship. The worktree is kept for the next deploy.
 
   Steps, stopping at the first failure:
-  1. Fetch origin and fast-forward local master to origin/master. Refuses if
-     local master has commits origin does not: the deployed site should be
-     exactly what is on origin.
+  1. Fetch origin and pick the commit. Refuses if the live site is not behind
+     it, which would take back something already deployed.
   2. Decide whether functions need deploying: yes if anything under
      functions\ differs from the commit the `deployed-functions` tag marks
      (or there is no tag yet). Tags live on origin, so any machine agrees.
@@ -24,6 +27,9 @@
   6. Hosting, with the commit in the release message.
   Each successful deploy moves its `deployed-hosting` / `deployed-functions`
   tag to the commit and pushes the tag.
+
+.PARAMETER Tip
+  Deploy the tip of origin/master, whether or not the full suite has passed it.
 
 .PARAMETER Functions
   Deploy functions even if functions\ looks unchanged.
@@ -38,16 +44,18 @@
   Run npm test before building.
 
 .PARAMETER DryRun
-  Report what would be deployed; change nothing (no fast-forward, build, deploy
-  or tag).
+  Report what would be deployed; change nothing (no worktree, build, deploy or
+  tag).
 
 .EXAMPLE
   npm run deploy
   npm run deploy -- -DryRun
+  npm run deploy -- -Tip
   npm run deploy -- -Functions -Test
   powershell -File scripts\deploy.ps1 -SkipFunctions
 #>
 param(
+  [switch]$Tip,
   [switch]$Functions,
   [switch]$SkipFunctions,
   [switch]$SkipHosting,
@@ -82,35 +90,32 @@ $repo = $repo -replace '/', '\'
 Check "locating the repository"
 Write-Host "Main checkout: $repo"
 
-# --- 1. master, clean, in step with origin --------------------------------
-Step "Checking the main checkout"
-$branch = (git -C $repo symbolic-ref --short HEAD 2>$null)
-if ("$branch".Trim() -ne 'master') { Fail "the main checkout is on '$branch', not master" }
-
-$modified = @(git -C $repo status --porcelain --untracked-files=no)
-if ($modified.Count -gt 0) {
-  Write-Host ($modified -join "`n")
-  Fail "the main checkout has modified tracked files (above); the build would ship them and stamp the commit '-dirty'"
-}
-
-git -C $repo fetch --quiet origin master "+refs/tags/deployed-*:refs/tags/deployed-*"
+# --- 1. which commit ------------------------------------------------------
+Step "Choosing the commit"
+git -C $repo fetch --quiet origin master "+refs/tags/deployed-*:refs/tags/deployed-*" "+refs/tags/last-green*:refs/tags/last-green*"
 Check "git fetch"
-$counts = (git -C $repo rev-list --left-right --count master...origin/master).Trim() -split '\s+'
-Check "comparing master with origin/master"
-$ahead = [int]$counts[0]; $behind = [int]$counts[1]
-if ($ahead -gt 0) {
-  Fail "local master has $ahead commit(s) not on origin/master - push them first, so the deployed site is what origin has"
-}
-if ($behind -gt 0) {
-  if ($DryRun) {
-    Write-Host "master is $behind commit(s) behind origin/master (would fast-forward)"
+$tipSha = (git -C $repo rev-parse origin/master).Trim()
+Check "finding origin/master"
+if ($Tip) {
+  $sha = $tipSha
+  Write-Host "The tip of master (-Tip), tested or not"
+} else {
+  $sha = "$(git -C $repo rev-parse -q --verify 'refs/tags/last-green^{commit}' 2>$null)".Trim()
+  if (-not $sha) { Fail "there is no last-green tag on origin: the full suite has not passed on master yet (GitHub, Actions, Full suite). -Tip deploys the tip anyway" }
+  git -C $repo merge-base --is-ancestor $sha origin/master
+  if ($LASTEXITCODE -ne 0) { Fail "last-green ($($sha.Substring(0, 12))) is not on origin/master" }
+  $waiting = [int](git -C $repo rev-list --count "$sha..origin/master").Trim()
+  if ($waiting -gt 0) {
+    Write-Host "last-green is $waiting commit(s) behind master; those are still being tested, or failed (GitHub, Actions, Full suite)" -ForegroundColor Yellow
   } else {
-    Write-Host "Fast-forwarding master by $behind commit(s)"
-    git -C $repo merge --ff-only --quiet origin/master
-    Check "fast-forwarding master"
+    Write-Host "last-green is the tip of master"
   }
 }
-$sha = (git -C $repo rev-parse origin/master).Trim()
+$live = "$(git -C $repo rev-parse -q --verify 'refs/tags/deployed-hosting^{commit}' 2>$null)".Trim()
+if ($live -and -not $SkipHosting) {
+  git -C $repo merge-base --is-ancestor $live $sha
+  if ($LASTEXITCODE -ne 0) { Fail "the live site ($($live.Substring(0, 12))) has commits that $($sha.Substring(0, 12)) does not, so this would take them back. Wait for the full suite to pass, or use -Tip" }
+}
 $short = $sha.Substring(0, 12)
 $subject = (git -C $repo log -1 --format=%s $sha).Trim()
 Write-Host "Deploying $short  $subject"
@@ -168,9 +173,38 @@ function Repair-Dependencies([string]$dir, [string[]]$tools, [string]$label) {
   if ($still.Count -gt 0) { Fail "npm ci finished but $label node_modules still lacks $($still -join ', ')" }
 }
 
-Push-Location $repo
+# The worktree outlives a deploy, so its packages can be older than its lock file.
+function Update-Dependencies([string]$dir, [string[]]$tools, [string]$label) {
+  $hash = (git hash-object (Join-Path $dir 'package-lock.json')).Trim()
+  Check "reading the $label lock file"
+  $stamp = Join-Path $dir 'node_modules\.installed-lock'
+  if (-not (Test-Path $stamp) -or "$(Get-Content $stamp)".Trim() -ne $hash) {
+    Step "Installing $label packages"
+    npm --prefix $dir ci
+    Check "npm ci for $label"
+    Set-Content -Path $stamp -Value $hash
+  }
+  Repair-Dependencies $dir $tools $label
+}
+
+# Reset in place, never removed: see dev-preview.ts, which keeps one the same way.
+$tree = Join-Path $repo '.claude\worktrees\deploy'
+Step "Checking out $short in $tree"
+if (-not (Test-Path (Join-Path $tree '.git'))) {
+  git -C $repo worktree prune
+  git -C $repo worktree add --quiet --detach $tree $sha
+  Check "creating the deploy worktree"
+}
+git -C $tree reset --quiet --hard
+Check "resetting the deploy worktree"
+git -C $tree clean -fdq
+Check "cleaning the deploy worktree"
+git -C $tree checkout --quiet --detach $sha
+Check "checking out $short"
+
+Push-Location $tree
 try {
-  Repair-Dependencies $repo @('tsc', 'vite', 'tsx') 'the main checkout'
+  Update-Dependencies $tree @('tsc', 'vite', 'tsx') 'site'
 
   # --- 3. tests -------------------------------------------------------------
   if ($Test) {
@@ -183,13 +217,13 @@ try {
   Step "npm run build"
   npm run build
   Check "npm run build"
-  if (-not (Test-Path (Join-Path $repo 'dist\meltdown.html'))) {
+  if (-not (Test-Path (Join-Path $tree 'dist\meltdown.html'))) {
     Fail "the build finished but dist\meltdown.html is missing"
   }
 
   # --- 5. functions ---------------------------------------------------------
   if ($deployFunctions) {
-    Repair-Dependencies (Join-Path $repo 'functions') @('tsc') 'functions\'
+    Update-Dependencies (Join-Path $tree 'functions') @('tsc') 'functions'
     Step "Deploying functions"
     $env:FUNCTIONS_DISCOVERY_TIMEOUT = '60'
     npx firebase-tools deploy --only functions
