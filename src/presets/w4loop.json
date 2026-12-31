@@ -1195,7 +1195,7 @@
         "width": 2.5,
         "height": 12,
         "wallThickness": 0.15,
-        "fillLevel": 0.55,
+        "fillLevel": 0.3,
         "twoRegions": true,
         "pressureRating": 172,
         "heaterCapacity": 1800000,
