@@ -3423,7 +3423,7 @@ function init() {
         label: 'Station Blackout', data: sboPresetData,
         tooltip: 'PWR that has just lost all its power: every pump dead, the turbine tripped, no ' +
           'automatic controls, and the decay heat of a core that was running at 1000 MW. The ' +
-          'safety valves are all that work. The steam generator boils dry in about five hours ' +
+          'safety valves are all that work. The steam generator boils dry in about four hours ' +
           'of plant time; after that the reactor coolant leaves through the pressurizer.',
       },
       {
