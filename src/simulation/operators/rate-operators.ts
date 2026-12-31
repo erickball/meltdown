@@ -8,6 +8,7 @@
  * Each operator returns StateRates describing dm/dt, dU/dt, dT/dt, etc.
  */
 
+import { roughWallFactor } from '../pipe-friction';
 import { pumpDischargeFlow, pumpDischargePaths, pumpDrives } from './pump-curve';
 import {
   SimulationState, FlowNode, ConvectionConnection, FlowConnection, AtmosphereRelease,
@@ -1099,7 +1100,7 @@ export function liquidWallHeatTransfer(
     // actually carries a quiescent surface, so the forced part is left to
     // fade out with Re rather than being switched off at 2300.
     const h_forced = Re > 0
-      ? (conn.bundleFactor ?? 1) * (0.023 * Math.pow(Re, 0.8) * Math.pow(Pr, 0.4) * k) / D
+      ? (conn.bundleFactor ?? 1) * roughness(Re, D, Pr, conn) * (0.023 * Math.pow(Re, 0.8) * Math.pow(Pr, 0.4) * k) / D
       : 0;
 
     // Natural convection, replacing a flat 500 W/m²-K floor. Churchill-Chu on
@@ -1188,6 +1189,10 @@ export function liquidWallHeatTransfer(
     return { total: h, singlePhase, phaseChange, natural: h_natural, forced: h_forced, Re };
 }
 
+/** What a surface's roughness multiplies its forced convection by. */
+const roughness = (Re: number, D: number, Pr: number, conn?: ConvectionConnection): number =>
+  conn?.roughness ? roughWallFactor(Re, conn.roughness / D, Pr) : 1;
+
 /**
  * The vapor-side wall coefficient, broken into the mechanisms that make it
  * up (W/m²-K, all referred to |T_bulk - T_wall|).
@@ -1218,7 +1223,7 @@ export function vaporWallHeatTransfer(
   // describes, so the forced contribution simply fades out with Re instead
   // of being switched off at 2300.
   const h_forced = Re > 0
-    ? (conn?.bundleFactor ?? 1) * (0.023 * Math.pow(Re, 0.8) * Math.pow(Pr, 0.4) * k) / D
+    ? (conn?.bundleFactor ?? 1) * roughness(Re, D, Pr, conn) * (0.023 * Math.pow(Re, 0.8) * Math.pow(Pr, 0.4) * k) / D
     : 0;
 
   // What the gas looks like right at the wall. On a condensing wall that

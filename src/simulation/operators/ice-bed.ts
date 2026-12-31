@@ -101,6 +101,8 @@ export const meltwaterEnergy = (): number => saturatedLiquidEnergy(ICE_MELTING_P
 export const ICE_LEVELS = 4;
 /** Velocity heads lost passing the frames that hold the baskets at one level. Not from a drawing. */
 export const ICE_LATTICE_LOSS = 0.5;
+/** m, of broken ice behind wire mesh, to both the drag and the heat it takes. A guess. */
+export const ICE_ROUGHNESS = 0.01;
 
 /** The gas at a level: the lowest, which has the plenum and the lower doors, goes by the component's own id. */
 export const iceLevelNodeId = (componentId: string, level: number): string => level === 0 ? componentId : `${componentId}-z${level + 1}`;

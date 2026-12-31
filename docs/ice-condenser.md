@@ -31,6 +31,23 @@ in `src/simulation/operators/ice-bed.ts`, preset
 It works in any building divided by a floor. Deck leakage, return fans, spray
 and drains are ordinary connections and pumps.
 
+## How well it condenses
+
+The coefficient is well under Uchida's for the same steam and air, mostly
+because the wall is at 0 °C. At 85 °C and 1.8 bar in still gas the model gives
+90% of Uchida's with the wall 10 K below the gas, and 50% with it at 0 °C.
+Steam gets to the wall by diffusing through air, and the pull is the difference
+in steam between gas and wall. A wall at 40 °C already has most of that; ice
+gains little more steam but divides it by twice the degrees. Uchida's fit has
+no wall temperature in it.
+
+Tried with the bed's break, and not used: 8 levels condense 4% more than 4 and
+run three times slower. The coefficient matters more than the levels do.
+
+The ice is rough (`ICE_ROUGHNESS`, a guess) to the drag and to forced
+convection alike (`roughWallFactor`). That tells at the bottom of the bed, where
+the steam comes in fast; higher up natural convection does the work.
+
 ## What is left out
 
 - The chillers, and heat leaking in through the walls.

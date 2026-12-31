@@ -75,7 +75,7 @@ import * as Water from './water-properties';
 import { unstatedConnectionLength } from '../construction/connection-length';
 import { iceCondenserPortKind, iceCondenserSizes } from '../ice-condenser-geometry';
 import {
-  iceConvectionId, iceFaceConductance, iceLevelNodeId, iceNodeId, ICE_LATTICE_LOSS, ICE_LEVELS, ICE_MELTING_POINT, ICE_SPECIFIC_HEAT,
+  iceConvectionId, iceFaceConductance, iceLevelNodeId, iceNodeId, ICE_LATTICE_LOSS, ICE_LEVELS, ICE_MELTING_POINT, ICE_ROUGHNESS, ICE_SPECIFIC_HEAT,
 } from './operators/ice-bed';
 import { separatorFlowArea, separatorOpening, separatorPortKind, separatorVolume } from '../separator-geometry';
 import { PlantState, IceCondenserComponent, PoolComponent, PlantComponent, Connection, AmbientSettings, ReactorVesselComponent, CoreBarrelComponent, RadiantSurface,
@@ -6221,6 +6221,7 @@ function divideIceBed(component: IceCondenserComponent, state: SimulationState):
       surfaceArea: sizes.basketArea / ICE_LEVELS,
       scaleWithMassOf: iceNodeId(id, k),
       meltingWall: true,
+      roughness: ICE_ROUGHNESS,
       tubeBottomElevation: plenum,
       tubeHeight: rise,
       characteristicDiameter: component.basketDiameter,
@@ -6242,7 +6243,7 @@ function divideIceBed(component: IceCondenserComponent, state: SimulationState):
       fromElevation: below.height,
       toElevation: 0,
       resistanceCoeff: ICE_LATTICE_LOSS,
-      roughness: 0.01,                      // m, of broken ice behind wire mesh
+      roughness: ICE_ROUGHNESS,
       massFlowRate: 0,
     } as FlowConnection);
   }
