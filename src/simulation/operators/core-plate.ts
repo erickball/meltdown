@@ -30,7 +30,7 @@ import { bedRadiativeConductivity, PEBBLE_BED_VOID_FRACTION } from '../graphite'
 import { SOLID_DENSITY, solidNodeProperties, solidThermalConductivity } from '../solid-properties';
 import { decayPoolHeat } from './neutronics';
 import { creepLife } from './lower-head';
-import { coreShape, RUBBLE_DIAMETER } from './rod-collapse';
+import { coreShape, rodCells, RUBBLE_DIAMETER } from './rod-collapse';
 import { vaporPropsFor } from './rate-operators';
 
 const STEEL = 'stainless-304';
@@ -38,7 +38,7 @@ const STEEL = 'stainless-304';
 const LOAD_SHARE = 1 / 9;
 const HOLES = 0.5;
 /** How long what stood on a plate takes to go down (s). A choice. */
-const FALL_TIME = 60;
+export const FALL_TIME = 60;
 const RUBBLE_EMISSIVITY = 0.8, WATER_CONDUCTIVITY = 0.6;
 
 /** W/m-K through a bed of fuel rubble with `kGas` between the pieces. */
@@ -80,31 +80,42 @@ export function plateThickness(mass: number, diameter: number): number {
   return R * Math.sqrt(3 * 3.3 / 8 * pressure / (HOLES * LOAD_SHARE * MATERIALS[STEEL].ultimateMPa * 1e6));
 }
 
+/** All a core's fuel and cladding. */
+function coreSolids(state: SimulationState, coreId: string): ThermalNode[] {
+  return rodCells(state, coreId).flatMap(fuel => [fuel, state.thermalNodes.get(fuel.rodBundle!.cladNodeId)!]);
+}
+const massOf = (nodes: ThermalNode[]): number => nodes.reduce((s, n) => s + n.mass, 0);
+/** The cells that stand right on the plate, one for each ring. */
+const onPlate = (state: SimulationState, coreId: string): ThermalNode[] => rodCells(state, coreId).filter(n => !n.rodBundle!.cell?.below);
+const contactId = (fuel: ThermalNode): string => `conduction-${fuel.rodBundle!.coreId}-rubble-plate${fuel.rodBundle!.cell?.suffix ?? ''}`;
+
 /** Put one under a core. `vesselId` is what its debris falls into. */
-export function addCorePlate(state: SimulationState, fuel: ThermalNode, clad: ThermalNode, vesselId: string, label: string): void {
+export function addCorePlate(state: SimulationState, coreId: string, vesselId: string, label: string): void {
+  const cells = onPlate(state, coreId), fuel = cells[0], load = massOf(coreSolids(state, coreId));
+  const coreArea = cells.reduce((s, n) => s + n.rodBundle!.coreArea, 0);
   const b = fuel.rodBundle!, node = state.flowNodes.get(b.flowNodeId)!, vessel = state.flowNodes.get(vesselId)!;
   const head = state.thermalNodes.get(`${vesselId}-lowerhead`);
   if (!head) throw new Error(`[CorePlate] '${vesselId}' has no lower head for core '${b.coreId}' to fall into.`);
-  const diameter = Math.sqrt(4 * b.coreArea / Math.PI), thickness = plateThickness(fuel.mass + clad.mass, diameter);
-  const id = `${b.coreId}-plate`, T = node.fluid.temperature, mass = b.coreArea * thickness * (1 - HOLES) * SOLID_DENSITY['stainless-steel'];
+  const diameter = Math.sqrt(4 * coreArea / Math.PI), thickness = plateThickness(load, diameter);
+  const id = `${b.coreId}-plate`, T = node.fluid.temperature, mass = coreArea * thickness * (1 - HOLES) * SOLID_DENSITY['stainless-steel'];
   state.thermalNodes.set(id, {
     id, label: `${label} support plate`, temperature: T, mass, initialMass: mass,
     ...solidNodeProperties('stainless-steel', T),
-    characteristicLength: thickness, surfaceArea: 2 * b.coreArea, heatGeneration: 0,
+    characteristicLength: thickness, surfaceArea: 2 * coreArea, heatGeneration: 0,
     maxTemperature: 1273, meltingPoint: 1700, latentHeatFusion: 250e3,
     relocatesTo: fuel.relocatesTo,
-    corePlate: { fuelNodeId: fuel.id, load: fuel.mass + clad.mass, creep: 0, failed: false },
+    corePlate: { fuelNodeId: fuel.id, load, creep: 0, failed: false },
   });
   const foot = Math.max(0, b.bottom - thickness), gap = node.elevation + foot - vessel.elevation;
   state.convectionConnections.push({
-    id: `convection-${id}`, thermalNodeId: id, flowNodeId: vesselId, surfaceArea: 2 * b.coreArea, obstacle: true,
+    id: `convection-${id}`, thermalNodeId: id, flowNodeId: vesselId, surfaceArea: 2 * coreArea, obstacle: true,
     characteristicDiameter: diameter, tubeBottomElevation: Math.max(0, gap), tubeHeight: b.bottom - foot,
   });
-  state.thermalConnections.push({ id: `conduction-${b.coreId}-rubble-plate`, fromNodeId: clad.id, toNodeId: id, conductance: 0 });
+  for (const c of cells) state.thermalConnections.push({ id: contactId(c), fromNodeId: c.rodBundle!.cladNodeId, toNodeId: id, conductance: 0 });
   if (gap > 0) {
     state.thermalConnections.push({
       id: `radiation-${id}-lowerhead`, fromNodeId: id, toNodeId: head.id, conductance: 0,
-      radiationCoeff: b.coreArea / (2 / RUBBLE_EMISSIVITY - 1),
+      radiationCoeff: coreArea / (2 / RUBBLE_EMISSIVITY - 1),
       throughGas: { flowNodeId: vesselId, bottom: 0, height: gap }, scaleWithMassOf: id,
     });
   }
@@ -124,30 +135,33 @@ export class CorePlateOperator implements ConstraintOperator {
     for (const plate of state.thermalNodes.values()) {
       const p = plate.corePlate;
       if (!p) continue;
-      const fuel = state.thermalNodes.get(p.fuelNodeId)!, b = fuel.rodBundle!, clad = state.thermalNodes.get(b.cladNodeId)!;
-      const contact = state.thermalConnections.find(c => c.id === `conduction-${b.coreId}-rubble-plate`);
-      if (!contact) throw new Error(`[CorePlate] '${plate.id}' has no way to touch what lies on it.`);
-      if (p.failed) { contact.conductance = 0; continue; }
-
-      const shape = coreShape(state, fuel)!, node = state.flowNodes.get(b.flowNodeId)!;
-      if (shape.rubbleHeight > 0) {
+      const b = state.thermalNodes.get(p.fuelNodeId)!.rodBundle!;
+      for (const fuel of onPlate(state, b.coreId)) {
+        const b = fuel.rodBundle!, clad = state.thermalNodes.get(b.cladNodeId)!;
+        const contact = state.thermalConnections.find(c => c.id === contactId(fuel));
+        if (!contact) throw new Error(`[CorePlate] '${plate.id}' has no way to touch what lies on it.`);
+        if (p.failed) { contact.conductance = 0; continue; }
+        const shape = coreShape(state, fuel)!, node = state.flowNodes.get(b.flowNodeId)!;
+        if (!(shape.rubbleHeight > 0)) continue;
         const kGas = node.fluid.phase === 'liquid' ? WATER_CONDUCTIVITY : vaporPropsFor(node).k;
         // (kg of fuel in a m3 of what the rods are made of)
-        const power = rubblePower(state, b.coreId, (fuel.initialMass ?? fuel.mass) / (b.fuelVolume + b.cladVolume));
+        const power = rubblePower(state, b.coreId, (b.cell?.fuelBuilt ?? fuel.initialMass ?? fuel.mass) / (b.fuelVolume + b.cladVolume));
         contact.conductance = bedToSteel(clad.temperature, plate.temperature, kGas, power, shape.rubbleHeight)
           * b.coreArea * (1 - shape.standing);
       }
+      if (p.failed) continue;
 
-      const share = LOAD_SHARE * (fuel.mass + clad.mass) / p.load * plate.initialMass! / plate.mass;
+      const solids = coreSolids(state, b.coreId), fuels = rodCells(state, b.coreId);
+      const share = LOAD_SHARE * massOf(solids) / p.load * plate.initialMass! / plate.mass;
       const creep = p.creep + dt / creepLife(share, plate.temperature);
       const failed = creep >= 1 || hotStrengthFactor(STEEL, plate.temperature) <= share;
       plate.corePlate = { ...p, creep, failed };
       if (!failed) continue;
-      for (const n of [fuel, clad, plate]) n.unsupported = true;
+      for (const n of [...solids, plate]) n.unsupported = true;
       (state.pendingEvents ??= []).push({
         type: 'component-burst',
         message: `CORE PLATE FAILURE: the steel under the core gave way at ${(plate.temperature - 273.15).toFixed(0)} C. ` +
-          `${((fuel.mass + clad.mass) / 1000).toFixed(0)} t of fuel and cladding at ${(fuel.temperature - 273.15).toFixed(0)} C is falling into the lower head.`,
+          `${(massOf(solids) / 1000).toFixed(0)} t of fuel and cladding at ${(fuels.reduce((s, n) => s + n.mass * n.temperature, 0) / massOf(fuels) - 273.15).toFixed(0)} C is falling into the lower head.`,
         data: { nodeId: b.flowNodeId, componentId: b.coreId },
       });
       console.log(`[CorePlate] ${plate.label} gave way at t=${state.time.toFixed(1)}s, ${plate.temperature.toFixed(0)} K`);

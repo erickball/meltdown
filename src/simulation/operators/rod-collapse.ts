@@ -11,8 +11,8 @@
  *    oxide, or run out of it, as it does at 2400 K (corium.ts).
  *  - Losing their cladding. Pellets with nothing round them do not stay stacked.
  *
- * One node stands for the whole core, whose rods are not all equally hot, so
- * they do not go at once: the part down is a log-normal in the life used up,
+ * One node stands for many rods, the whole core's or those of a ring of it, which
+ * are not all equally hot, so they do not go at once: the part down is a log-normal in the life used up,
  * half of it at one life. The spread is a choice: 1 in the logarithm is what
  * some 40 to 60 K between rods does to their lives around 2550 K.
  *
@@ -31,6 +31,14 @@
  * water also finds its way in from the sides and below (NUREG/CR-7008, 3.1.1.2
  * and 3.1.1.7), so what it holds back here is on the high side.
  *
+ * IN A CORE OF SEVERAL CELLS (core-rods.ts) each ages at its own temperature.
+ * Where a rod is down, all of it above comes down too. Rubble lies at the foot of
+ * its own cell, and as long as there is room in the one below under columns that
+ * are down there, it goes on down into that (settle). With it goes its part of
+ * everything counted by what was built there: fission products, power, metal.
+ * Rings of one level share its coolant, and so the flow through its rubble. The
+ * limit on what a boiling bed gives off is the whole column's.
+ *
  * Cladding that swells and bursts first is in rod-burst.ts, and the plate the
  * core stands on in core-plate.ts.
  *
@@ -43,10 +51,11 @@ import type { FlowConnection, FlowNode, SimulationState, ThermalNode } from '../
 import { divideFlow, type FrictionPassage } from '../pipe-friction';
 import { PEBBLE_BED_VOID_FRACTION } from '../graphite';
 import { thermalFailureFraction } from '../triso';
-import { saturatedLiquidDensity, saturatedLiquidEnthalpy, saturatedVaporDensity, saturatedVaporEnthalpy, saturationTemperature } from '../water-properties';
+import { heatOfVaporization, saturatedLiquidDensity, saturatedVaporDensity, saturationTemperature } from '../water-properties';
 import { BALLOON_LOSS, burstRods } from './rod-burst';
 import { SHELL_BREAKS } from './corium';
-import { CRITICAL_PRESSURE, nodeThroughput } from './rate-operators';
+import { CRITICAL_PRESSURE, nodeThroughput, solidHeatContent } from './rate-operators';
+import { FALL_TIME } from './core-plate';
 import { drawViscosity, nodeLiquidDensity, nodeVaporDensity, type DrawComposition } from './connection-hydraulics';
 
 /** [K, s] */
@@ -88,7 +97,7 @@ function metalHeld(clad: ThermalNode): number {
 export function dryoutFlux(pressure: number, diameter = RUBBLE_DIAMETER): number {
   const T = saturationTemperature(pressure), e = PEBBLE_BED_VOID_FRACTION;
   const v = saturatedVaporDensity(T), l = saturatedLiquidDensity(T);
-  return (saturatedVaporEnthalpy(T) - saturatedLiquidEnthalpy(T))
+  return heatOfVaporization(T)
     * Math.sqrt(v * (l - v) * 9.81 * diameter * e ** 3 / (1.75 * (1 - e))) / (1 + (v / l) ** 0.25) ** 2;
 }
 
@@ -107,8 +116,14 @@ export function coreShape(state: SimulationState, fuel: ThermalNode): CoreShape 
   const clad = state.thermalNodes.get(b.cladNodeId);
   if (!clad) throw new Error(`[RodCollapse] '${fuel.id}' has its cladding in '${b.cladNodeId}', which does not exist.`);
   const fuelLeft = fuel.mass / (fuel.initialMass ?? fuel.mass), cladLeft = clad.mass / (clad.initialMass ?? clad.mass);
-  const standing = (1 - thermalFailureFraction(b.damage)) * Math.min(fuelLeft, cladLeft);
-  const volume = b.fuelVolume * (fuelLeft - standing) + b.cladVolume * (cladLeft - standing);
+  let standing = (1 - thermalFailureFraction(b.damage)) * Math.min(fuelLeft, cladLeft);
+  let volume: number;
+  if (b.cell) {
+    // What is down does not get up again, and nothing stands on what is down
+    standing = Math.min(standing, b.cell.standing);
+    if (b.cell.below) standing = Math.min(standing, coreShape(state, state.thermalNodes.get(b.cell.below)!)!.standing);
+    volume = b.fuelVolume * (fuel.mass / b.cell.fuelBuilt - standing) + b.cladVolume * (clad.mass / b.cell.cladBuilt - standing);
+  } else volume = b.fuelVolume * (fuelLeft - standing) + b.cladVolume * (cladLeft - standing);
   const area = b.coreArea * (1 - standing);
   return {
     standing,
@@ -117,12 +132,43 @@ export function coreShape(state: SimulationState, fuel: ThermalNode): CoreShape 
   };
 }
 
+/** The fuel nodes of a core of rods, each ring from the bottom up; the one there is, for most. */
+export function rodCells(state: SimulationState, coreId: string): ThermalNode[] {
+  return [...state.thermalNodes.values()].filter(n => n.rodBundle?.coreId === coreId);
+}
+
+/** ...in columns, one for each ring. */
+function rodColumns(cells: ThermalNode[]): ThermalNode[][] {
+  const over = new Map(cells.map(n => [n.rodBundle!.cell?.below, n]));
+  return cells.filter(n => !n.rodBundle!.cell?.below).map(foot => {
+    const column = [foot];
+    for (let n = over.get(foot.id); n; n = over.get(n.id)) column.push(n);
+    return column;
+  });
+}
+
+/** What the coolant of one level meets: the bundles of all its rings together. */
+function together(state: SimulationState, cells: ThermalNode[]): { b: Bundle; shape: CoreShape } {
+  if (cells.length === 1) return { b: cells[0].rodBundle!, shape: coreShape(state, cells[0])! };
+  const sum = (f: (b: Bundle, shape: CoreShape) => number): number =>
+    cells.reduce((s, n) => s + f(n.rodBundle!, coreShape(state, n)!), 0);
+  const coreArea = sum(b => b.coreArea), standing = sum((b, s) => b.coreArea * s.standing) / coreArea;
+  const heaped = sum((b, s) => s.rubbleHeight * b.coreArea * (1 - s.standing));
+  return {
+    b: { ...cells[0].rodBundle!, coreArea, freeArea: sum(b => b.freeArea), bypassArea: sum(b => b.bypassArea),
+      ballooned: sum(b => b.coreArea * b.ballooned) / coreArea },
+    shape: { standing, rubbleHeight: standing < 1 ? heaped / (coreArea * (1 - standing)) : 0, rubbleSurface: sum((_, s) => s.rubbleSurface) },
+  };
+}
+
+type Bundle = NonNullable<ThermalNode['rodBundle']>;
+
 const collapsing = (shape: CoreShape): boolean => shape.standing < 1 - 1e-6;
 /** Columns with less than one layer of pieces at their foot are open: what stood there has gone down with the plate. */
 const empty = (shape: CoreShape): boolean => shape.rubbleHeight < RUBBLE_DIAMETER;
 
 /** A passage among a core's rods, as it is once only part of them stand. */
-function passageNow(p: FrictionPassage, b: NonNullable<ThermalNode['rodBundle']>, shape: CoreShape): FrictionPassage {
+function passageNow(p: FrictionPassage, b: Bundle, shape: CoreShape): FrictionPassage {
   const { share, length } = p.rods!;
   const swollen = b.ballooned > 0 ? { formLoss: BALLOON_LOSS * b.ballooned * length / b.height } : {};
   if (!collapsing(shape)) return { ...p, ...swollen };
@@ -144,29 +190,110 @@ export class RodCollapseOperator implements ConstraintOperator {
   postAcceptOnly = true;
 
   applyConstraints(state: SimulationState, dt = 0): SimulationState {
+    const cores = new Map<string, ThermalNode[]>();
     for (const fuel of state.thermalNodes.values()) {
       if (!fuel.rodBundle) continue;
       const shell = state.thermalNodes.get(fuel.rodBundle.cladNodeId);
       if (!shell) throw new Error(`[RodCollapse] '${fuel.id}' has its cladding in '${fuel.rodBundle.cladNodeId}', which does not exist.`);
       const aged = metalHeld(shell) < METAL_HOLDS ? dt / rodLife(shell.temperature) : 0;
       fuel.rodBundle = { ...fuel.rodBundle, damage: fuel.rodBundle.damage + aged };
-      const shape = coreShape(state, fuel)!, b = fuel.rodBundle, node = state.flowNodes.get(b.flowNodeId);
-      if (!node) throw new Error(`[RodCollapse] core '${b.coreId}' has no flow node.`);
-      burstRods(b, shell, node, 1 - shape.standing, dt);
-      if (collapsing(shape) || b.ballooned > 1e-6) reshape(state, fuel.rodBundle, shape);
+      const cells = cores.get(fuel.rodBundle.coreId);
+      if (cells) cells.push(fuel); else cores.set(fuel.rodBundle.coreId, [fuel]);
+    }
+    for (const cells of cores.values()) {
+      const columns = rodColumns(cells);
+      for (const column of columns) {
+        if (column.length > 1) {
+          for (const fuel of column) fuel.rodBundle!.cell = { ...fuel.rodBundle!.cell!, standing: coreShape(state, fuel)!.standing };
+          for (let a = 1; a < column.length; a++) settle(state, column[a - 1], column[a], dt);
+        }
+        burstRods(column.map(fuel => {
+          const b = fuel.rodBundle!, node = state.flowNodes.get(b.flowNodeId);
+          if (!node) throw new Error(`[RodCollapse] core '${b.coreId}' has no flow node '${b.flowNodeId}'.`);
+          return { b, clad: state.thermalNodes.get(b.cladNodeId)!, node, down: 1 - coreShape(state, fuel)!.standing };
+        }), dt);
+      }
+      const levels = new Map<string, ThermalNode[]>();
+      for (const fuel of cells) levels.set(fuel.rodBundle!.flowNodeId, [...(levels.get(fuel.rodBundle!.flowNodeId) ?? []), fuel]);
+      for (const level of levels.values()) {
+        const { b, shape } = together(state, level);
+        if (collapsing(shape) || b.ballooned > 1e-6) reshape(state, level, b, shape, columns);
+      }
     }
     return state;
   }
 }
 
-/** Put the core's flow paths and heated surfaces in step with its shape. */
-function reshape(state: SimulationState, b: NonNullable<ThermalNode['rodBundle']>, shape: CoreShape): void {
-  const node = state.flowNodes.get(b.flowNodeId);
-  const rods = state.convectionConnections.find(c => c.id === `convection-${b.coreId}`);
-  if (!node || !rods) throw new Error(`[RodCollapse] core '${b.coreId}' has no ${node ? 'heated surface' : 'flow node'}.`);
+/** The part of a melting cell that stays, as stubs: the same as candling leaves. */
+const LEFT_BEHIND = 0.01;
 
-  const now = (p: FrictionPassage): FrictionPassage => p.rods?.core === b.coreId ? passageNow(p, b, shape) : p;
-  const amongThem = (c: FlowConnection): boolean => !!c.frictionPassages?.some(p => p.rods?.core === b.coreId);
+/** Rubble in `upper` going down into the room there is in `lower`, where the rods of both are down. */
+function settle(state: SimulationState, lower: ThermalNode, upper: ThermalNode, dt: number): void {
+  const bl = lower.rodBundle!, bu = upper.rodBundle!, below = coreShape(state, lower)!, above = coreShape(state, upper)!;
+  const down = 1 - below.standing;
+  if (!(down > 1e-6) || !(above.rubbleHeight > 0)) return;
+  const solid = 1 - PEBBLE_BED_VOID_FRACTION;
+  const room = solid * bl.coreArea * down * (bl.height - below.rubbleHeight);
+  const loose = solid * bu.coreArea * down * above.rubbleHeight;   // (over those columns)
+  const volume = Math.min(room, loose) * (1 - Math.exp(-dt / FALL_TIME));
+  if (!(volume > 0)) return;
+  const cladL = state.thermalNodes.get(bl.cladNodeId)!, cladU = state.thermalNodes.get(bu.cladNodeId)!;
+  // Pellets and cladding in the proportion they lie there
+  const pellets = bu.fuelVolume * (upper.mass / bu.cell!.fuelBuilt - above.standing), shells = bu.cladVolume * (cladU.mass / bu.cell!.cladBuilt - above.standing);
+  const part = volume / (pellets + shells);
+  const give = (from: ThermalNode, to: ThermalNode, kg: number, built: [number, number]): number => {
+    const dm = Math.min(kg, from.mass - LEFT_BEHIND * built[0]);
+    if (!(dm > 0)) return 0;
+    const share = dm / from.mass, asBuilt = share * (from.initialMass ?? from.mass);
+    const heat = solidHeatContent(from), T = mixed(to, to.mass * solidHeatContent(to) + dm * heat, to.mass + dm, from.temperature);
+    from.builtMass = built[0]; to.builtMass = built[1];
+    from.initialMass = (from.initialMass ?? from.mass) - asBuilt; to.initialMass = (to.initialMass ?? to.mass) + asBuilt;
+    from.mass -= dm; to.mass += dm;
+    to.temperature = T;
+    return share;
+  };
+  const fuelShare = give(upper, lower, part * pellets * bu.cell!.fuelBuilt / bu.fuelVolume, [bu.cell!.fuelBuilt, bl.cell!.fuelBuilt]);
+  const cladShare = give(cladU, cladL, part * shells * bu.cell!.cladBuilt / bu.cladVolume, [bu.cell!.cladBuilt, bl.cell!.cladBuilt]);
+  if (fuelShare > 0) {
+    if (upper.fissionProducts && lower.fissionProducts) {
+      const u = { ...upper.fissionProducts }, l = { ...lower.fissionProducts };
+      for (const k of ['nobleGas', 'volatile', 'initialNobleGas', 'initialVolatile'] as const) {
+        const n = (u[k] ?? 0) * fuelShare;
+        u[k] = (u[k] ?? 0) - n; l[k] = (l[k] ?? 0) + n;
+      }
+      upper.fissionProducts = u; lower.fissionProducts = l;
+    }
+    const shares = state.neutronics.cellShares, u = shares?.[upper.id], l = shares?.[lower.id];
+    if (u && l) {
+      state.neutronics.cellShares = { ...shares,
+        [upper.id]: { power: u.power * (1 - fuelShare), inventory: u.inventory * (1 - fuelShare) },
+        [lower.id]: { power: l.power + u.power * fuelShare, inventory: l.inventory + u.inventory * fuelShare } };
+    }
+  }
+  if (cladShare > 0 && cladU.oxidation && cladL.oxidation) {
+    const u = cladU.oxidation, l = cladL.oxidation, zr = u.totalZrMass * cladShare;
+    cladU.oxidation = { ...u, totalZrMass: u.totalZrMass - zr };
+    cladL.oxidation = { ...l, totalZrMass: l.totalZrMass + zr,
+      oxidizedFraction: (l.oxidizedFraction * l.totalZrMass + u.oxidizedFraction * zr) / (l.totalZrMass + zr) };
+  }
+}
+
+/** The temperature at which `kg` of what `node` is made of hold `heat` J; it lies between the node's own and `other`. */
+function mixed(node: ThermalNode, heat: number, kg: number, other: number): number {
+  let lo = Math.min(node.temperature, other), hi = Math.max(node.temperature, other);
+  for (let i = 0; i < 50 && hi - lo > 1e-9; i++) {
+    const T = (lo + hi) / 2;
+    if (kg * solidHeatContent({ ...node, temperature: T }) < heat) lo = T; else hi = T;
+  }
+  return (lo + hi) / 2;
+}
+
+/** Put one level's flow paths and heated surfaces in step with its shape: `b` and `shape` are all its rings together. */
+function reshape(state: SimulationState, level: ThermalNode[], b: Bundle, shape: CoreShape, columns: ThermalNode[][]): void {
+  const node = state.flowNodes.get(b.flowNodeId)!;
+  const ours = (p: FrictionPassage): boolean => p.rods?.core === b.coreId && (!b.cell || p.rods.level === b.flowNodeId);
+  const now = (p: FrictionPassage): FrictionPassage => ours(p) ? passageNow(p, b, shape) : p;
+  const amongThem = (c: FlowConnection): boolean => !!c.frictionPassages?.some(ours);
   for (const c of state.flowConnections) if (amongThem(c)) c.frictionPassages = c.frictionPassages!.map(now);
   if (node.fuelPassage) node.fuelPassage = { ...node.fuelPassage, passage: now(node.fuelPassage.passage) };
 
@@ -176,13 +303,27 @@ function reshape(state: SimulationState, b: NonNullable<ThermalNode['rodBundle']
   const through = passageNow({ length: b.height, flowArea: 1, hydraulicDiameter: b.hydraulicDiameter,
     rods: { core: b.coreId, share: 1, length: b.height }, roughness: b.roughness }, b, shape);
   const inRubble = through.beside ? rubbleShare(through, node, nodeThroughput(state, node.id)) : empty(shape) ? 0 : 1;
+  for (const fuel of level) {
+    const column = columns.find(c => c.includes(fuel))!;
+    const heap = coreShape(state, fuel)!.rubbleSurface, all = column.reduce((s, n) => s + coreShape(state, n)!.rubbleSurface, 0);
+    heatedSurfaces(state, fuel, node, inRubble, through.flowArea, b.coreArea * (1 - shape.standing), empty(shape), all > 0 ? heap / all : 0);
+  }
+}
+
+/** One cell's rods still up, and its rubble. `heaped` is the area of all the rubble in the level, and `ofColumn` this cell's part of what lies in its ring. */
+function heatedSurfaces(
+  state: SimulationState, fuel: ThermalNode, node: FlowNode, inRubble: number, openArea: number, heaped: number, bare: boolean, ofColumn: number,
+): void {
+  const b = fuel.rodBundle!, shape = coreShape(state, fuel)!;
+  const rods = state.convectionConnections.find(c => c.id === `convection-${b.coreId}${b.cell?.suffix ?? ''}`);
+  if (!rods) throw new Error(`[RodCollapse] '${fuel.id}' has no heated surface.`);
   rods.builtArea ??= rods.surfaceArea;
   rods.surfaceArea = rods.builtArea * shape.standing;
-  if (inRubble < 1) rods.flowPassageArea = through.flowArea / (1 - inRubble);
+  if (inRubble < 1) rods.flowPassageArea = openArea / (1 - inRubble);
 
   const id = `${rods.id}-rubble`;
   let bed = state.convectionConnections.find(c => c.id === id);
-  if (empty(shape)) {
+  if (bare || empty(shape)) {
     if (bed) bed.surfaceArea = 0;
     return;
   }
@@ -191,10 +332,10 @@ function reshape(state: SimulationState, b: NonNullable<ThermalNode['rodBundle']
     state.convectionConnections.push(bed);
   }
   bed.surfaceArea = shape.rubbleSurface;
-  bed.pebbleBedArea = b.coreArea * (1 - shape.standing) / inRubble;
+  bed.pebbleBedArea = heaped / inRubble;
   requireWater(node, 'a bed of rubble');
   const P = node.fluid.pressure;
-  bed.boilingLimit = P < CRITICAL_PRESSURE ? dryoutFlux(P) * b.coreArea * (1 - shape.standing) : undefined;
+  bed.boilingLimit = P < CRITICAL_PRESSURE ? dryoutFlux(P) * b.coreArea * (1 - shape.standing) * ofColumn : undefined;
   bed.tubeBottomElevation = b.bottom;
   bed.tubeHeight = shape.rubbleHeight;
 }

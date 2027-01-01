@@ -370,9 +370,11 @@ something usable and its own tests.
 lead-bismuth) and their heat transfer (`plain-convection.ts`), tested in pumped
 loops under argon (`scripts/test-plain-liquid.ts`). Lead, lead-bismuth and nitrate
 match `lbh15` and CoolProp; FLiBe's heat capacity, viscosity, vapour pressure and
-stiffness are still from memory. No plant can be built with them yet. Still to do:
-steam as a gas species, the factory and dialogs, the stop on leaks, nitrate
-breaking down above 600 C.
+stiffness are still from memory. The factory builds tanks, pipes, pumps, valves
+and lumped exchangers holding them (`fluid.coolant`), refuses anything else, and the
+run stops when two liquids meet. Still to do: the coolant picker and colours in the
+builder, and nitrate breaking down above 600 C. Steam as a gas species can wait for
+phase 4, as until then any opening between a salt circuit and air stops the run.
 
 **Left from phase 0**, when a plant can first be given another liquid: the
 factory, the construction side and the drawing still look up water. Steam made by

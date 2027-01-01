@@ -506,21 +506,23 @@ export function massWeightedTemp(
  * total volume, and the mass-weighted mean temperature. The density is what
  * the steam-ingress worth is a function of, and reading it off one level
  * would be wrong by the ~2x density ratio between core inlet and outlet.
+ * `shares` weighs the nodes by something other than their own volume.
  */
 export function coreCoolantAggregate(
-  ids: string[], state: SimulationState,
+  ids: string[], state: SimulationState, shares?: number[],
 ): { temperature: number; density: number } {
   let mass = 0, volume = 0, mT = 0;
-  for (const nodeId of ids) {
+  for (const [i, nodeId] of ids.entries()) {
     const node = state.flowNodes.get(nodeId);
     if (!node) {
       throw new Error(
         `[Neutronics] coolantNodeIds names '${nodeId}', which is not a flow node.`);
     }
     requireWater(node, 'the reactivity of a core');
-    mass += node.fluid.mass;
-    volume += node.volume;
-    mT += node.fluid.mass * node.fluid.temperature;
+    const part = shares ? shares[i] / node.volume : 1;
+    mass += node.fluid.mass * part;
+    volume += node.volume * part;
+    mT += node.fluid.mass * part * node.fluid.temperature;
   }
   if (!(volume > 0)) {
     throw new Error(

@@ -7,14 +7,15 @@
 import { buildSimFromFile, test, assert, assertBetween, report } from './lib/sim-harness';
 import { CorePlateOperator, bedToSteel, plateThickness, rubbleConductivity } from '../src/simulation/operators/core-plate';
 import { burstTemperature } from '../src/simulation/operators/rod-burst';
-import { RodCollapseOperator, dryoutFlux } from '../src/simulation/operators/rod-collapse';
+import { RUBBLE_DIAMETER, RodCollapseOperator, dryoutFlux } from '../src/simulation/operators/rod-collapse';
 import { CoriumRelocationRateOperator } from '../src/simulation/operators/corium';
 import { createFluidState } from '../src/simulation/operators/heat-transfer';
 import {
   FissionProductReleaseOperator, convectionPairHeat, makeConvectionNodeProps, nodeHeatCapacity, solidHeatContent,
 } from '../src/simulation/operators/rate-operators';
+import { PEBBLE_BED_VOID_FRACTION } from '../src/simulation/graphite';
 import { passageFriction } from '../src/simulation/pipe-friction';
-import { saturationTemperature } from '../src/simulation/water-properties';
+import { saturatedLiquidDensity, saturatedVaporDensity, saturationTemperature } from '../src/simulation/water-properties';
 import type { SimulationState } from '../src/simulation/types';
 
 const near = (a: number, b: number, what: string): void => assertBetween(a / b, 1 - 1e-9, 1 + 1e-9, what);
@@ -127,6 +128,10 @@ test('a boiling bed takes what Lipinski lets in', () => {
   // 10 mm at 1 bar: 2 to 3 MW/m2; more at pressure
   assertBetween(dryoutFlux(1e5), 1.5e6, 3.5e6, 'W/m2');
   assert(dryoutFlux(7e6) > 2 * dryoutFlux(1e5), 'pressure is no help');
+  // The heat of boiling in it at 70 bar is the steam tables' 1505 kJ/kg: the flux over the mass of steam let out
+  const T = saturationTemperature(7e6), v = saturatedVaporDensity(T), l = saturatedLiquidDensity(T), e = PEBBLE_BED_VOID_FRACTION;
+  const steam = Math.sqrt(v * (l - v) * 9.81 * RUBBLE_DIAMETER * e ** 3 / (1.75 * (1 - e))) / (1 + (v / l) ** 0.25) ** 2;
+  assertBetween(dryoutFlux(7e6) / steam, 1.49e6, 1.52e6, 'J/kg to boil at 70 bar');
   const s = core(2500, 4, true);
   new RodCollapseOperator().applyConstraints(s, 1e6);
   const bed = s.convectionConnections.find(c => c.id === 'convection-cb-1-rubble')!, cache = makeConvectionNodeProps(s);
