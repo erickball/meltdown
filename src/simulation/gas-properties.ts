@@ -13,14 +13,23 @@
  * - CO₂ (carbon dioxide) - advanced reactor coolant, from MCCI
  * - Xe (xenon) - fission product gas
  * - Ar (argon) - inert cover gas
- * - CsI (cesium iodide) - volatile fission-product AEROSOL. Not a real gas:
- *   it rides the gas flow like one (which is how aerosols move), its moles
- *   are tiny so its pressure contribution is negligible, and reusing the NCG
- *   machinery gives radionuclide transport through breaks, valves, and
- *   containment for free. Settling and agglomeration: aerosol.ts.
- * - AeroN - HOW MANY PARTICLES that CsI aerosol is divided into, in mol of
+ * - I, Cs, Te, BaSr, Ru, Ce, La, Ag - the FISSION PRODUCT CLASSES, each a
+ *   group of elements that behave alike in an accident, as NUREG-1465 and
+ *   MELCOR group them (noble gases are Xe above; the eighth 1465 group,
+ *   lanthanides, is La here, and silver is added for control rods and TRISO).
+ *   None is a real gas: they ride the gas flow the way an aerosol does,
+ *   their moles are tiny so their pressure contribution is negligible, and
+ *   reusing the NCG machinery gives radionuclide transport through breaks,
+ *   valves, fans and containment for free. Settling and agglomeration:
+ *   aerosol.ts. Each class carries the mass of the ELEMENTS in it, not of
+ *   the compound they travel as, which is what the dose model wants and is
+ *   how MELCOR counts them: caesium really travels as CsOH or CsI, so the
+ *   17 g/mol of hydroxide riding with each mole of Cs is not in these books.
+ *   They are skipped by the transport mixing rules below (they are not
+ *   gases, and a trace of them must not price a node's conduction).
+ * - AeroN - HOW MANY PARTICLES that aerosol is divided into, in mol of
  *   particles (1 mol = Avogadro's number of them). Even less of a gas than
- *   CsI, and here for the same reason: a particle count has to travel with
+ *   the classes, and here for the same reason: a particle count has to travel with
  *   the mass it counts, through every break, valve, filter and fan in the
  *   plant, or the size the pair implies is nonsense the first time gas
  *   moves. Every transport path the gas composition has is a path the count
@@ -42,13 +51,16 @@ import { waterViscosity } from './steam-transport';
  * Gas species identifiers.
  * Each species has distinct thermodynamic properties.
  */
-export type GasSpecies = 'N2' | 'O2' | 'H2' | 'He' | 'CO' | 'CO2' | 'Xe' | 'Ar' | 'CsI'
+export type GasSpecies = 'N2' | 'O2' | 'H2' | 'He' | 'CO' | 'CO2' | 'Xe' | 'Ar'
+  | 'I' | 'Cs' | 'Te' | 'BaSr' | 'Ru' | 'Ce' | 'La' | 'Ag'
   | 'AeroN' | 'FuelVapor' | 'HCl';
 
 /**
  * All supported gas species in order.
  */
-export const ALL_GAS_SPECIES: readonly GasSpecies[] = ['N2', 'O2', 'H2', 'He', 'CO', 'CO2', 'Xe', 'Ar', 'CsI', 'AeroN', 'FuelVapor', 'HCl'] as const;
+export const ALL_GAS_SPECIES: readonly GasSpecies[] = ['N2', 'O2', 'H2', 'He', 'CO', 'CO2', 'Xe', 'Ar',
+  'I', 'Cs', 'Te', 'BaSr', 'Ru', 'Ce', 'La', 'Ag',
+  'AeroN', 'FuelVapor', 'HCl'] as const;
 
 /**
  * Gas composition - moles of each species present.
@@ -63,14 +75,27 @@ export interface GasComposition {
   CO2: number;  // mol - carbon dioxide
   Xe: number;   // mol - xenon
   Ar: number;   // mol - argon
-  CsI: number;  // mol - cesium iodide aerosol (radioactive fission product)
   /**
-   * mol of PARTICLES the CsI above is divided into (1 mol = 6.022e23 of
+   * THE FISSION PRODUCT CLASSES, mol of the elements in each (see the module
+   * header): halogens, alkali metals, tellurium group, barium and strontium,
+   * noble metals, cerium group, lanthanides, silver.
+   */
+  I: number;
+  Cs: number;
+  Te: number;
+  BaSr: number;
+  Ru: number;
+  Ce: number;
+  La: number;
+  Ag: number;
+  /**
+   * mol of PARTICLES the classes above are divided into (1 mol = 6.022e23 of
    * them), from which aerosol.ts reads the size of the cloud.
    *
    * It is a count, not a substance, so the "mass" the gas machinery gives it
    * (its molecular weight below) is a billionth of the aerosol it counts and
-   * its partial pressure is a billionth of CsI's already negligible one -
+   * its partial pressure is a billionth of the cloud's already negligible
+   * one -
    * both far under the rounding of anything that reads them. What it buys is
    * that the count cannot come apart from the mass: they leave through the
    * same break, ride the same fan, and are caught by the same filter,
@@ -107,13 +132,68 @@ export interface GasComposition {
 }
 
 /**
- * The two entries that are one cloud of aerosol rather than a gas: its mass
- * and the count of particles that mass is divided into. They are caught by a
- * filter together, let through together, and must never be separated - a mass
- * without its count has no size (aerosol.ts).
+ * The fission product classes: every entry that is aerosol (or the vapour of
+ * one) rather than a gas, noble gases excepted. One cloud, shared between
+ * them - they agglomerate into the same particles, so they share one size.
  */
-export const AEROSOL_SPECIES: readonly GasSpecies[] = ['CsI', 'AeroN'] as const;
-export const isAerosolSpecies = (s: GasSpecies): boolean => s === 'CsI' || s === 'AeroN';
+export const FP_CLASSES: readonly GasSpecies[] = ['I', 'Cs', 'Te', 'BaSr', 'Ru', 'Ce', 'La', 'Ag'] as const;
+
+/**
+ * The classes plus the count of particles the whole cloud is divided into.
+ * They are caught by a filter together, let through together, and the count
+ * must never be separated from the mass - a mass without its count has no
+ * size (aerosol.ts).
+ */
+export const AEROSOL_SPECIES: readonly GasSpecies[] = [...FP_CLASSES, 'AeroN'] as const;
+const AEROSOL_SET = new Set<GasSpecies>(AEROSOL_SPECIES);
+export const isAerosolSpecies = (s: GasSpecies): boolean => AEROSOL_SET.has(s);
+export const isFissionProductClass = (s: GasSpecies): boolean => s !== 'AeroN' && AEROSOL_SET.has(s);
+
+/**
+ * mol of actual GAS in a composition: everything but the fission product
+ * classes and the particle count, which ride in here but are aerosol.
+ *
+ * This is the count to weight a vapour space's transport properties by, and
+ * to ask "is there gas here?" with. totalMoles() includes the aerosol,
+ * because for PRESSURE it is carried as though it were gas (a negligible
+ * partial pressure, but a consistent one); for conduction, viscosity and
+ * diffusion it is not gas at all, and a space holding nothing but aerosol is
+ * a space with no gas in it - weighting anything by its 1e-46 mol of caesium
+ * hands a whole film's conduction to a made-up number.
+ */
+export function gasMoles(comp: GasComposition | undefined): number {
+  if (!comp) return 0;
+  let n = 0;
+  for (const s of ALL_GAS_SPECIES) if (!AEROSOL_SET.has(s)) n += comp[s] ?? 0;
+  return n;
+}
+
+/**
+ * kg of actual GAS in a composition: everything but the aerosol, as
+ * gasMoles() above. This is the mass a flow's gas share is measured against:
+ * aerosol RIDES the gas, it is not part of it, and counting it as gas mass
+ * sets off a feedback - a kilogram of aerosol in a water-solid node reads as
+ * a kilogram of gas, so the node's draws are read as gas-rich, so more
+ * aerosol is carried in, so it reads as more gas still. A prompt-criticality
+ * preset reached 2e11 mol of caesium iodide in a pipe that way.
+ */
+export function gasMass(comp: GasComposition | undefined): number {
+  if (!comp) return 0;
+  let mass = 0;
+  for (const s of ALL_GAS_SPECIES) {
+    if (AEROSOL_SET.has(s)) continue;
+    mass += (comp[s] ?? 0) * GAS_PROPERTIES[s].molecularWeight;
+  }
+  return mass;
+}
+
+/** mol of fission products in a composition: the classes summed, count excluded. */
+export function fpClassMoles(comp: Partial<Record<GasSpecies, number>> | undefined): number {
+  if (!comp) return 0;
+  let n = 0;
+  for (const c of FP_CLASSES) n += comp[c] ?? 0;
+  return n;
+}
 
 /**
  * Create an empty gas composition (all zeros).
@@ -128,7 +208,14 @@ export function emptyGasComposition(): GasComposition {
     CO2: 0,
     Xe: 0,
     Ar: 0,
-    CsI: 0,
+    I: 0,
+    Cs: 0,
+    Te: 0,
+    BaSr: 0,
+    Ru: 0,
+    Ce: 0,
+    La: 0,
+    Ag: 0,
     AeroN: 0,
     FuelVapor: 0,
     HCl: 0
@@ -144,7 +231,8 @@ export function createGasComposition(partial: Partial<GasComposition>): GasCompo
 
 /**
  * Clone a gas composition. Spread over an empty composition so states saved
- * before a species existed (e.g. CsI) come back with explicit zeros.
+ * before a species existed (e.g. a fission product class) come back with
+ * explicit zeros.
  */
 export function cloneGasComposition(comp: GasComposition): GasComposition {
   return { ...emptyGasComposition(), ...comp };
@@ -306,35 +394,125 @@ export const GAS_PROPERTIES: Record<GasSpecies, GasPropertyData> = {
     name: 'Argon',
     formula: 'Ar'
   },
-  CsI: {
-    molecularWeight: 0.2598,    // kg/mol
+  /**
+   * THE FISSION PRODUCT CLASSES. Modelled as depositing aerosol, not as
+   * reacting gases: none takes part in a reaction or carries a thermally
+   * significant amount of energy, so all are left monatomic with no heat of
+   * formation rather than given the real spectra of CsI, CsOH or Te2. If a
+   * class ever becomes thermally or chemically interesting - iodine
+   * chemistry will want exactly that - this is where it stops being true.
+   * The molar mass is the representative element's, so a mole of the Cs
+   * class is a mole of caesium atoms however they are bound.
+   */
+  I: {
+    molecularWeight: 0.12690,   // kg/mol - the class's representative element
     cp: 20.79,                  // J/(mol·K) - treated as monatomic (thermal role negligible)
     cv: 12.47,                  // J/(mol·K)
     gamma: 1.67,
-    // Modelled as a depositing aerosol, not a reacting gas: it never takes
-    // part in a reaction and never carries a thermally significant amount of
-    // energy, so it is left monatomic rather than given CsI's real 119 cm-1
-    // stretch. If CsI ever becomes thermally interesting, this is wrong.
     rotationalModes: 0,
     vibrationalTemperatures: [],
     formationEnthalpy: 0,
-    color: '#ff30c0',           // hot magenta - radioactive aerosol, meant to alarm
-    name: 'Cesium Iodide (fission products)',
-    formula: 'CsI'
+    color: '#ff30c0',
+    name: 'Iodine (halogens: I, Br)',
+    formula: 'I'
+  },
+  Cs: {
+    molecularWeight: 0.13291,   // kg/mol - the class's representative element
+    cp: 20.79,                  // J/(mol·K) - treated as monatomic (thermal role negligible)
+    cv: 12.47,                  // J/(mol·K)
+    gamma: 1.67,
+    rotationalModes: 0,
+    vibrationalTemperatures: [],
+    formationEnthalpy: 0,
+    color: '#ff70d0',
+    name: 'Cesium (alkali metals: Cs, Rb)',
+    formula: 'Cs'
+  },
+  Te: {
+    molecularWeight: 0.12760,   // kg/mol - the class's representative element
+    cp: 20.79,                  // J/(mol·K) - treated as monatomic (thermal role negligible)
+    cv: 12.47,                  // J/(mol·K)
+    gamma: 1.67,
+    rotationalModes: 0,
+    vibrationalTemperatures: [],
+    formationEnthalpy: 0,
+    color: '#d060b0',
+    name: 'Tellurium group (Te, Sb, Se)',
+    formula: 'Te'
+  },
+  BaSr: {
+    molecularWeight: 0.13733,   // kg/mol - the class's representative element
+    cp: 20.79,                  // J/(mol·K) - treated as monatomic (thermal role negligible)
+    cv: 12.47,                  // J/(mol·K)
+    gamma: 1.67,
+    rotationalModes: 0,
+    vibrationalTemperatures: [],
+    formationEnthalpy: 0,
+    color: '#c080d0',
+    name: 'Barium and strontium',
+    formula: 'Ba'
+  },
+  Ru: {
+    molecularWeight: 0.10107,   // kg/mol - the class's representative element
+    cp: 20.79,                  // J/(mol·K) - treated as monatomic (thermal role negligible)
+    cv: 12.47,                  // J/(mol·K)
+    gamma: 1.67,
+    rotationalModes: 0,
+    vibrationalTemperatures: [],
+    formationEnthalpy: 0,
+    color: '#a0a0b0',
+    name: 'Noble metals (Ru, Rh, Pd, Mo, Tc)',
+    formula: 'Ru'
+  },
+  Ce: {
+    molecularWeight: 0.14012,   // kg/mol - the class's representative element
+    cp: 20.79,                  // J/(mol·K) - treated as monatomic (thermal role negligible)
+    cv: 12.47,                  // J/(mol·K)
+    gamma: 1.67,
+    rotationalModes: 0,
+    vibrationalTemperatures: [],
+    formationEnthalpy: 0,
+    color: '#b0d070',
+    name: 'Cerium group (Ce, Np, Pu)',
+    formula: 'Ce'
+  },
+  La: {
+    molecularWeight: 0.13891,   // kg/mol - the class's representative element
+    cp: 20.79,                  // J/(mol·K) - treated as monatomic (thermal role negligible)
+    cv: 12.47,                  // J/(mol·K)
+    gamma: 1.67,
+    rotationalModes: 0,
+    vibrationalTemperatures: [],
+    formationEnthalpy: 0,
+    color: '#70c0a0',
+    name: 'Lanthanides (La, Y, Zr, Nd, Eu)',
+    formula: 'La'
+  },
+  Ag: {
+    molecularWeight: 0.10787,   // kg/mol - the class's representative element
+    cp: 20.79,                  // J/(mol·K) - treated as monatomic (thermal role negligible)
+    cv: 12.47,                  // J/(mol·K)
+    gamma: 1.67,
+    rotationalModes: 0,
+    vibrationalTemperatures: [],
+    formationEnthalpy: 0,
+    color: '#d8d8e0',
+    name: 'Silver (control rods, TRISO)',
+    formula: 'Ag'
   },
   AeroN: {
     // A mole of PARTICLES, not of molecules (GasComposition.AeroN). Given
-    // CsI's molar mass so that every ratio the mixing rules take of it stays
-    // in a normal range; the mass that puts in a node is ~1e-9 of the
-    // aerosol's own, which is ~1e-9 of the node's.
+    // caesium iodide's molar mass so that every ratio taken of it stays in a
+    // normal range; the mass that puts in a node is ~1e-9 of the aerosol's
+    // own, which is ~1e-9 of the node's.
     molecularWeight: 0.2598,    // kg/mol - see above: bookkeeping, not physics
-    cp: 20.79,                  // J/(mol·K) - as CsI: no thermal role at all
+    cp: 20.79,                  // J/(mol·K) - as the classes: no thermal role
     cv: 12.47,
     gamma: 1.67,
     rotationalModes: 0,
     vibrationalTemperatures: [],
     formationEnthalpy: 0,
-    color: '#ff30c0',           // as CsI: it is the same cloud
+    color: '#ff30c0',           // as iodine: it is the same cloud
     name: 'Aerosol particle count',
     formula: 'N'
   },
@@ -400,8 +578,17 @@ const GAS_TRANSPORT: Record<GasSpecies, { k300: number; mu300: number }> = {
   CO2: { k300: 0.0166, mu300: 1.49e-5 },
   Xe:  { k300: 0.0057, mu300: 2.30e-5 },
   Ar:  { k300: 0.0177, mu300: 2.26e-5 },
-  CsI: { k300: 0.005,  mu300: 2.30e-5 }, // aerosol - never thermally significant
-  AeroN: { k300: 0.005, mu300: 2.30e-5 }, // a count, not a gas: as CsI
+  // The classes and the count are skipped by the mixing rules below (they
+  // are not gases), so these entries exist only to keep the table total.
+  I: { k300: 0.005, mu300: 2.30e-5 },
+  Cs: { k300: 0.005, mu300: 2.30e-5 },
+  Te: { k300: 0.005, mu300: 2.30e-5 },
+  BaSr: { k300: 0.005, mu300: 2.30e-5 },
+  Ru: { k300: 0.005, mu300: 2.30e-5 },
+  Ce: { k300: 0.005, mu300: 2.30e-5 },
+  La: { k300: 0.005, mu300: 2.30e-5 },
+  Ag: { k300: 0.005, mu300: 2.30e-5 },
+  AeroN: { k300: 0.005, mu300: 2.30e-5 },
   FuelVapor: { k300: 0.015, mu300: 0.75e-5 }, // ~propane/butane vapour
   HCl: { k300: 0.0133, mu300: 1.46e-5 },
 };
@@ -496,7 +683,23 @@ const nPresent = new Int32Array(ALL_GAS_SPECIES.length);     // index into ALL_G
 const xPresent = new Float64Array(ALL_GAS_SPECIES.length);   // mole fraction
 let countPresent = 0;
 
-/** Fill the scratch buffers; returns false for a composition with no moles. */
+/**
+ * Fill the scratch buffers; returns false for a composition with no moles.
+ *
+ * THE FISSION PRODUCT CLASSES ARE IN HERE, weighted by mole fraction like
+ * everything else, on placeholder transport entries (GAS_TRANSPORT) - and
+ * that is deliberate, after trying the other way. They are not gases and a
+ * made-up k300 for them has no business in a mixing rule, so they were first
+ * passed over here; but a composition whose only entries are aerosol then has
+ * no gas properties to give, and the liquid-full nodes that reach this with
+ * 1e-46 mol of caesium and no steam jumped from the aerosol's accidental
+ * 0.005 W/m-K to dry air's 0.026 - five times the film conduction on a node
+ * that is already marginal, and two layered-vessel tests diverged on it. The
+ * real answer for a node with no gas is steam at saturation (k ~ 0.05, more
+ * still), so the fragility is in what those nodes do with a film property at
+ * all, not in this table. Whenever there IS gas, a class's mole fraction is
+ * ~1e-9 of it and it cannot move the result either way.
+ */
 function gatherPresent(comp: GasComposition): boolean {
   let total = 0;
   countPresent = 0;
@@ -747,12 +950,13 @@ export const FULLER_DIFFUSION_VOLUMES: Record<DiffusingSpecies, number> = {
   N2:  18.5,
   CO2: 26.9,
   Xe:  32.7,
-  // Fuller tabulates iodine (29.8) but not caesium. This is an estimate
-  // from the alkali's size and is the one entry here that is not a
-  // published value. CsI is modelled as a depositing aerosol, not a
-  // diffusing reactant, so nothing currently depends on it - if something
-  // ever does, replace this with a measured value first.
-  CsI: 70,
+  // Fuller tabulates iodine (29.8) but none of the metals. 70 is an estimate
+  // from an alkali halide's size and is the one set of entries here that is
+  // not published: the classes are modelled as depositing aerosol, not as
+  // diffusing reactants, so nothing currently depends on it - if something
+  // ever does (a class that really is a vapour), replace this with a
+  // measured value for that class first.
+  I: 70, Cs: 70, Te: 70, BaSr: 70, Ru: 70, Ce: 70, La: 70, Ag: 70,
   // The particle count diffuses with the mass it counts, so it is given the
   // same volume: anything else would change the cloud's size by diffusing
   // along a path, which is not a thing diffusion does.

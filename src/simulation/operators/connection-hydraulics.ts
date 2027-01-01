@@ -40,6 +40,8 @@ import {
   totalMass as ncgTotalMass,
   mixtureCp,
   mixtureEnergy,
+  gasMass as ncgGasMass,
+  gasMoles,
   mixtureViscosity,
   R_GAS,
 } from '../gas-properties';
@@ -574,8 +576,11 @@ export function zoneWaterShare(node: FlowNode, zone: 'liquid' | 'vapor' | 'mixtu
   if (region) return zoneWaterShare(region, 'mixture');
   if (zone === 'liquid') return 1;
   const ncg = node.fluid.ncg;
-  if (!ncg || !(totalMoles(ncg) > 0)) return 1;
-  const gasMass = ncgTotalMass(ncg);
+  // GAS mass, not the composition's total: the fission product aerosol rides
+  // in the same composition but is not gas, and what this function answers is
+  // how much of a draw is water rather than gas (gas-properties.ts, gasMass).
+  if (!(gasMoles(ncg) > 0)) return 1;
+  const gasMass = ncgGasMass(ncg);
   const steamMass = zone === 'vapor' && node.fluid.phase === 'two-phase'
     ? node.fluid.mass * (node.fluid.quality ?? 0)
     : node.fluid.mass;
@@ -1658,7 +1663,7 @@ export function drawViscosity(node: FlowNode, draw: DrawComposition): number {
   const coolant = coolantOf(node);
   const T = node.fluid.temperature;
   const ncg = node.fluid.ncg;
-  const muGas = ncg && totalMoles(ncg) > 0 ? mixtureViscosity(ncg, T) : 0;
+  const muGas = gasMoles(ncg) > 0 ? mixtureViscosity(ncg!, T) : 0;
 
   const muLiquid = coolant.liquidViscosity(T);
   const rhoVapor = nodeVaporDensity(node);

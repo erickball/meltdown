@@ -9,7 +9,8 @@ import { DESIGN_VACUUM, exhaustDesign, fansOf, vacuumHeld } from '../src/simulat
 import { estimateComponentCost } from '../src/construction/cost-estimation';
 import { buildingRatingForWall, buildingSpecOf } from '../src/simulation/wall-sizing';
 import { loadSpecFor } from '../src/simulation/electrical-rules';
-import { AEROSOL_MOL_PER_MOL_CSI } from '../src/simulation/aerosol';
+import { AEROSOL_MOL_PER_KG } from '../src/simulation/aerosol';
+import { GAS_PROPERTIES } from '../src/simulation/gas-properties';
 import { readReleaseLog } from '../src/simulation/release-log';
 import { serializeSimulationState, deserializeSimulationState } from '../src/simulation/serialization';
 import {
@@ -62,20 +63,20 @@ test('a fan of the size the dialog asks for holds the design vacuum, and a bigge
 test('it takes the release: noble gas up the stack, aerosol into the filters, nothing by the walls', () => {
   const s = hall({ fanFlow: 2 * needs });
   run(s, 600, 1);
-  room(s).fluid.ncg = { ...room(s).fluid.ncg!, Xe: 10, CsI: 10, AeroN: 10 * AEROSOL_MOL_PER_MOL_CSI };
+  room(s).fluid.ncg = { ...room(s).fluid.ncg!, Xe: 10, Cs: 10, AeroN: 10 * GAS_PROPERTIES.Cs.molecularWeight * AEROSOL_MOL_PER_KG };
   s.state.environmentalRelease = undefined;
   run(s, 1800, 1);
   const out = s.state.environmentalRelease!, held = room(s);
   const drawn = out.Xe / 10;
   between(drawn, 0.02, 0.2, 'xenon drawn out');
   // Some of the aerosol settled first, so a little less than 1% of the xenon's share
-  between(out.CsI / 10 / drawn, 0.008, 0.0101, 'caesium iodide let by, over xenon');
-  between((held.fluid.ncg!.CsI + held.depositedCsI! + out.CsI) / 10, 0.9999, 1.0001, 'caesium iodide accounted for');
+  between(out.Cs / 10 / drawn, 0.008, 0.0101, 'caesium let by, over xenon');
+  between((held.fluid.ncg!.Cs + held.deposited!.Cs + out.Cs) / 10, 0.9999, 1.0001, 'caesium accounted for');
   const log = readReleaseLog(s.state)!.segments.filter(x => x.xe > 0);
   const stack = log.filter(x => x.path === 'flow-hall-fan').reduce((a, x) => a + x.xe, 0);
   between(stack / out.Xe, 0.999, 1.001, 'xenon by the stack');
   assert(log.every(x => x.path !== 'flow-hall-fan' || x.height === 60), 'not let go at the top of the stack');
-  between(log.reduce((a, x) => a + x.csi, 0) / out.CsI, 0.999, 1.001, 'logged');
+  between(log.reduce((a, x) => a + x.aerosol, 0) / out.Cs, 0.999, 1.001, 'logged');
 });
 
 test('without power the vacuum goes', () => {

@@ -19,6 +19,7 @@ import {
 } from '../src/simulation';
 import type { PlantState, PlantComponent, Connection } from '../src/types';
 import type { SimulationState } from '../src/simulation/types';
+import { fpClassMoles } from '../src/simulation/gas-properties';
 import { computeConnectionHydraulics } from '../src/simulation/operators/connection-hydraulics';
 
 // Parse command line args
@@ -200,8 +201,8 @@ function logSimState(state: SimulationState): void {
   }
   if (state.environmentalRelease) {
     const rel = state.environmentalRelease;
-    if ((rel.Xe ?? 0) > 0.001 || (rel.CsI ?? 0) > 0.001) {
-      console.log(`RADIOLOGICAL RELEASE to environment: Xe=${(rel.Xe ?? 0).toFixed(2)}mol CsI=${(rel.CsI ?? 0).toFixed(3)}mol`);
+    if ((rel.Xe ?? 0) > 0.001 || fpClassMoles(rel) > 0.001) {
+      console.log(`RADIOLOGICAL RELEASE to environment: Xe=${(rel.Xe ?? 0).toFixed(2)}mol aerosol=${fpClassMoles(rel).toFixed(3)}mol`);
     }
   }
   for (const [nodeId, node] of state.flowNodes) {
