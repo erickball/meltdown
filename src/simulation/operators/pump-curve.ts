@@ -38,8 +38,8 @@
  * PD_RELIEF_ACCUMULATION above that. The flow is a volume, so with gas in the
  * casing the same turn carries less mass.
  */
+import { type Coolant } from '../coolant';
 
-import { saturatedLiquidDensity } from '../water-properties';
 
 const g = 9.81; // m/s²
 
@@ -54,9 +54,6 @@ const REVERSE_LOSS = 1.0;
 
 /** Bearing and seal friction, share of rated torque. It is what finally stops a rotor. */
 const DRY_FRICTION = 0.01;
-
-/** Critical temperature of water, K: above it there is no liquid to rate a pump on. */
-const T_CRITICAL = 647.096;
 
 interface PumpLike {
   ratedHead: number;      // m
@@ -77,8 +74,8 @@ export interface PumpLaw {
 }
 
 /** Liquid density a positive-displacement pump's rated flow and head refer to. */
-export function pumpRatingDensity(temperature: number, rho: number): number {
-  return temperature < T_CRITICAL ? Math.max(rho, saturatedLiquidDensity(temperature)) : rho;
+export function pumpRatingDensity(coolant: Coolant, temperature: number, rho: number): number {
+  return temperature < coolant.criticalTemperature ? Math.max(rho, coolant.saturatedLiquidDensity(temperature)) : rho;
 }
 
 /**

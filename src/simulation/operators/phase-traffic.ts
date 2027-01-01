@@ -3,6 +3,7 @@
  * input to the void profile (phase-profile.ts). Brought up to date once per
  * accepted step from the flows, the draws and the rates of that step.
  */
+import { coolantOf } from '../coolant';
 import type { FlowConnection, FlowNode, PhaseTraffic, SimulationState } from '../types';
 import type { FlowNodeRates } from '../rk45-solver';
 import { drawAtEnd, openingVoids, zoneWaterShare } from './connection-hydraulics';
@@ -11,9 +12,6 @@ import { heatFromAbove, makeConvectionNodeProps } from './rate-operators';
 import { driftScales, driftSpeed, profileSeparation, nodeVoidProfile } from './phase-profile';
 import { nodeGasVolume } from '../mixture-properties';
 import { ALL_GAS_SPECIES, R_GAS, averageMolecularWeight, mixtureCv, totalMoles } from '../gas-properties';
-import {
-  saturatedLiquidDensity, saturatedVaporDensity, saturatedLiquidEnergy, saturatedVaporEnergy, heatOfVaporization, saturationPressure,
-} from '../water-properties';
 
 type NodeRates = Map<string, FlowNodeRates>;
 type End = PhaseTraffic['ends'][number];
@@ -34,14 +32,15 @@ export function steamGrowth(node: FlowNode, dMass: number, dEnergy: number): num
 
 /** The same with how fast it warms, K/s. */
 function saturatedChange(node: FlowNode, dMass: number, dEnergy: number): { steam: number; warming: number } {
+  const coolant = coolantOf(node);
   const f = node.fluid, T = f.temperature, dT = 0.1;
-  const vf = 1 / saturatedLiquidDensity(T), vg = 1 / saturatedVaporDensity(T);
-  const uf = saturatedLiquidEnergy(T), ug = saturatedVaporEnergy(T);
+  const vf = 1 / coolant.saturatedLiquidDensity(T), vg = 1 / coolant.saturatedVaporDensity(T);
+  const uf = coolant.saturatedLiquidEnergy(T), ug = coolant.saturatedVaporEnergy(T);
   // Downwards, so the critical point is never stepped over
   const slope = (now: number, before: number): number => (now - before) / dT;
   const mg = f.mass * f.quality, mf = f.mass - mg;
-  const Cv = mf * slope(vf, 1 / saturatedLiquidDensity(T - dT)) + mg * slope(vg, 1 / saturatedVaporDensity(T - dT));
-  const Cu = mf * slope(uf, saturatedLiquidEnergy(T - dT)) + mg * slope(ug, saturatedVaporEnergy(T - dT))
+  const Cv = mf * slope(vf, 1 / coolant.saturatedLiquidDensity(T - dT)) + mg * slope(vg, 1 / coolant.saturatedVaporDensity(T - dT));
+  const Cu = mf * slope(uf, coolant.saturatedLiquidEnergy(T - dT)) + mg * slope(ug, coolant.saturatedVaporEnergy(T - dT))
     + (f.ncg ? totalMoles(f.ncg) * mixtureCv(f.ncg, T) : 0);
   // (v_g - v_f) x + Cv t = -v_f dM;  (u_g - u_f) x + Cu t = dU - u_f dM
   const det = (vg - vf) * Cu - (ug - uf) * Cv;
@@ -67,15 +66,16 @@ function saturatedChange(node: FlowNode, dMass: number, dEnergy: number): { stea
  * which then has less to boil with, and nothing is left out.
  */
 function dilutionHeat(node: FlowNode, r: FlowNodeRates, change: { steam: number; warming: number }): number {
+  const coolant = coolantOf(node);
   const f = node.fluid, ncg = f.ncg;
   const n = ncg ? totalMoles(ncg) : 0;
   if (!(n > 0)) return 0;
   const T = f.temperature, dT = 0.1;
-  const slope = saturationPressure(T) - saturationPressure(T - dT);
-  const pSteam = saturationPressure(T), vf = 1 / saturatedLiquidDensity(T);
+  const slope = coolant.saturationPressure(T) - coolant.saturationPressure(T - dT);
+  const pSteam = coolant.saturationPressure(T), vf = 1 / coolant.saturatedLiquidDensity(T);
   const V = nodeGasVolume(node), pGas = n * R_GAS * T / V;
   const water = f.mass * (1 - f.quality);
-  const dV = -vf * (r.dMass - change.steam) - water * (vf - 1 / saturatedLiquidDensity(T - dT)) / dT * change.warming;
+  const dV = -vf * (r.dMass - change.steam) - water * (vf - 1 / coolant.saturatedLiquidDensity(T - dT)) / dT * change.warming;
   let dn = 0;
   if (r.dNcg) for (const s of ALL_GAS_SPECIES) dn += r.dNcg[s];
   const dpSteam = slope / dT * change.warming;
@@ -83,7 +83,7 @@ function dilutionHeat(node: FlowNode, r: FlowNodeRates, change: { steam: number;
   const y = pSteam / (pSteam + pGas);
   const cooling = Math.min(-change.warming, -(dpSteam - y * (dpSteam + dpGas)) * dT / slope);
   if (!(cooling > 0)) return 0;
-  return water * (saturatedLiquidEnergy(T) - saturatedLiquidEnergy(T - dT)) / dT * cooling;
+  return water * (coolant.saturatedLiquidEnergy(T) - coolant.saturatedLiquidEnergy(T - dT)) / dT * cooling;
 }
 
 /** The heights a line opens over inside a node: its declared opening, or its
@@ -215,7 +215,7 @@ export function updatePhaseTraffic(state: SimulationState, rates: NodeRates | un
     const overWater = (rods.get(id)?.dry ?? 0) + (r?.dGasHeat ?? 0) + (above?.get(id) ?? 0);
     let boiling = 0;
     // Steam lifts the water above the place where it is made, not below it
-    const perKg = heatOfVaporization(node.fluid.temperature);
+    const perKg = coolantOf(node).heatOfVaporization(node.fluid.temperature);
     let made: NonNullable<PhaseTraffic['made']> = [];
     if (r) {
       for (const w of rods.get(id)?.wet ?? []) made.push({ id: w.id, lo: w.lo, hi: w.hi, steam: w.heat / perKg });

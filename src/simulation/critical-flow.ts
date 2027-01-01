@@ -25,12 +25,12 @@
  * saturated. A break has that and also a pipe behind it; HEM is the usual
  * choice for those longer than about 0.1 m.
  */
-import {
-  saturatedLiquidDensity, saturatedLiquidEnergy, saturatedVaporDensity, saturatedVaporEnergy, saturationPressure,
-} from './water-properties';
+import type { Coolant } from './coolant';
 import { R_GAS } from './gas-properties';
 
 export interface Stream {
+  /** The liquid, and what flashes from it. */
+  coolant: Coolant;
   /** Pressure it starts from, at rest at the opening, Pa. */
   P0: number;
   /** Pressure its vapour space stands at (steam plus gas), Pa: P0 less the
@@ -59,28 +59,27 @@ export interface CriticalFlow {
   v0: number;
 }
 
-const M_WATER = 0.018015;
-const T_LOW = 150, T_HIGH = 646.75, STEP = 0.25, T_TRIPLE = 273.16;
-const N = Math.round((T_HIGH - T_LOW) / STEP) + 1;
-
-interface Line { lnP: Float64Array; vf: Float64Array; vg: Float64Array; uf: Float64Array; hg: Float64Array; sf: Float64Array; sg: Float64Array }
-let line: Line | null = null;
+interface Line { coolant: Coolant; low: number; step: number; lnP: Float64Array; vf: Float64Array; vg: Float64Array; uf: Float64Array; hg: Float64Array; sf: Float64Array; sg: Float64Array }
+const lines = new Map<Coolant, Line>();
 
 /** The saturation line with its entropies, which the steam tables do not carry:
  *  ds = (du + p dv)/T along the water, and h_fg/T across. Below the triple
  *  point the condensed phase is ice, and the interval holding that point
  *  carries the heat of fusion. */
-function saturationLine(): Line {
-  if (line) return line;
+function saturationLine(coolant: Coolant): Line {
+  const have = lines.get(coolant);
+  if (have) return have;
+  const { from: T_LOW, to: T_HIGH, step: STEP } = coolant.flashing, T_TRIPLE = coolant.triplePoint;
+  const N = Math.round((T_HIGH - T_LOW) / STEP) + 1;
   const make = (): Float64Array => new Float64Array(N);
-  const l: Line = { lnP: make(), vf: make(), vg: make(), uf: make(), hg: make(), sf: make(), sg: make() };
+  const l: Line = { coolant, low: T_LOW, step: STEP, lnP: make(), vf: make(), vg: make(), uf: make(), hg: make(), sf: make(), sg: make() };
   for (let i = 0; i < N; i++) {
-    const T = T_LOW + i * STEP, P = saturationPressure(T);
+    const T = T_LOW + i * STEP, P = coolant.saturationPressure(T);
     l.lnP[i] = Math.log(P);
-    l.vf[i] = 1 / saturatedLiquidDensity(T);
-    l.vg[i] = 1 / saturatedVaporDensity(T);
-    l.uf[i] = saturatedLiquidEnergy(T);
-    l.hg[i] = saturatedVaporEnergy(T) + P * l.vg[i];
+    l.vf[i] = 1 / coolant.saturatedLiquidDensity(T);
+    l.vg[i] = 1 / coolant.saturatedVaporDensity(T);
+    l.uf[i] = coolant.saturatedLiquidEnergy(T);
+    l.hg[i] = coolant.saturatedVaporEnergy(T) + P * l.vg[i];
     const before = i - 1;
     // (Measured from the coldest ice; only differences are used)
     l.sf[i] = i === 0 ? 0 : l.sf[before] + (l.uf[i] - l.uf[before] +
@@ -88,18 +87,19 @@ function saturationLine(): Line {
       (T - STEP < T_TRIPLE && T > T_TRIPLE ? T_TRIPLE : T - STEP / 2);
     l.sg[i] = l.sf[i] + (l.hg[i] - l.uf[i] - P * l.vf[i]) / T;
   }
-  return line = l;
+  lines.set(coolant, l);
+  return l;
 }
 
 const read = (a: Float64Array, q: number): number => {
-  const i = Math.min(N - 2, Math.max(0, Math.floor(q)));
+  const i = Math.min(a.length - 2, Math.max(0, Math.floor(q)));
   return a[i] + (a[i + 1] - a[i]) * (q - i);
 };
-const place = (T: number): number => (T - T_LOW) / STEP;
+const place = (l: Line, T: number): number => (T - l.low) / l.step;
 
 /** Where on the line the pressure is exp(lnP). */
 function placeOfPressure(l: Line, lnP: number): number {
-  let lo = 0, hi = N - 1;
+  let lo = 0, hi = l.lnP.length - 1;
   if (lnP <= l.lnP[0]) return 0;
   if (lnP >= l.lnP[hi]) return hi;
   while (hi - lo > 1) { const m = (lo + hi) >> 1; if (l.lnP[m] <= lnP) lo = m; else hi = m; }
@@ -114,11 +114,11 @@ const GOLDEN = (Math.sqrt(5) - 1) / 2;
  * rest `head` Pa higher, or by giving up `given` J/kg.
  */
 function equilibriumPeak(
-  T0: number, steam: number, gas: number, gasMolesPerKg: number, gasCp: number, head: number, given: number,
+  coolant: Coolant, T0: number, steam: number, gas: number, gasMolesPerKg: number, gasCp: number, head: number, given: number,
 ): CriticalFlow {
-  const l = saturationLine();
+  const l = saturationLine(coolant), T_LOW = l.low, STEP = l.step;
   const water = 1 - gas, n = gas * gasMolesPerKg;
-  const q0 = place(T0), Ps0 = Math.exp(read(l.lnP, q0));
+  const q0 = place(l, T0), Ps0 = Math.exp(read(l.lnP, q0));
   const vapour0 = steam * read(l.vg, q0);
   const Pgas0 = n > 0 ? n * R_GAS * T0 / vapour0 : 0;
   const P0 = Ps0 + Pgas0, v0 = (water - steam) * read(l.vf, q0) + vapour0;
@@ -135,7 +135,7 @@ function equilibriumPeak(
       // gas has, the colder the mixture, the less steam and the less entropy.
       // Sought on the gas's share itself, from the least it can have (all the
       // water steam) to everything, so that a trace of gas is no harder.
-      let steamy = Math.log(P * n / (n + water / M_WATER)), gassy = Math.log(P);
+      let steamy = Math.log(P * n / (n + water / coolant.molarMass)), gassy = Math.log(P);
       x = water;
       const over = (lnPgas: number): number => {
         const Pgas = Math.exp(lnPgas);
@@ -188,11 +188,11 @@ function equilibriumPeak(
 
 /** The critical flux of a stream, and the pressure at its throat. */
 export function criticalFlow(s: Stream): CriticalFlow {
-  const steam = Math.max(0, 1 - s.water - s.gas);
+  const steam = Math.max(0, 1 - s.water - s.gas), { coolant } = s, { from: T_LOW, to: T_HIGH } = coolant.flashing;
   if (s.water > 0 && s.T < T_HIGH) {
     const T = Math.max(T_LOW, s.T);
-    const boils = s.water < 1 ? s.P : saturationPressure(T);
-    return equilibriumPeak(T, steam, s.gas, s.gasMolesPerKg, s.gasCp, Math.max(0, s.P0 - boils), 0);
+    const boils = s.water < 1 ? s.P : coolant.saturationPressure(T);
+    return equilibriumPeak(coolant, T, steam, s.gas, s.gasMolesPerKg, s.gasCp, Math.max(0, s.P0 - boils), 0);
   }
   // Dry, or too near the critical point for steam and water to differ
   const { gamma } = s, k = gamma / (gamma - 1), Pv = s.P0 / s.rho;
@@ -201,14 +201,14 @@ export function criticalFlow(s: Stream): CriticalFlow {
     G: Math.sqrt(gamma * s.P0 * s.rho) * Math.pow(Tt, (gamma + 1) / (2 * (gamma - 1))),
     P: s.P0 * Math.pow(Tt, k), drop: k * Pv * (1 - Tt), v0: 1 / s.rho,
   };
-  const steamMoles = steam / M_WATER;
+  const steamMoles = steam / coolant.molarMass;
   const share = steamMoles > 0 ? steamMoles / (steamMoles + s.gas * s.gasMolesPerKg) : 0;
   /** How far past condensing the steam is with the temperature down to r of T. */
-  const past = (r: number): number => share * s.P0 * Math.pow(r, k) - saturationPressure(r * s.T);
+  const past = (r: number): number => share * s.P0 * Math.pow(r, k) - coolant.saturationPressure(r * s.T);
   if (!(share > 0) || !(Tt * s.T > T_LOW) || !(s.T < T_HIGH) || !(past(Tt) > 0)) return ideal;
   let lo = Tt, hi = 1;
   if (past(1) < 0) {
     for (let i = 0; i < 40; i++) { const m = 0.5 * (lo + hi); if (past(m) > 0) lo = m; else hi = m; }
   }
-  return { ...equilibriumPeak(hi * s.T, steam, s.gas, s.gasMolesPerKg, s.gasCp, 0, k * Pv * (1 - hi)), v0: 1 / s.rho };
+  return { ...equilibriumPeak(coolant, hi * s.T, steam, s.gas, s.gasMolesPerKg, s.gasCp, 0, k * Pv * (1 - hi)), v0: 1 / s.rho };
 }

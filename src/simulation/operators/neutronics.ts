@@ -23,6 +23,7 @@
  * since neutronics can be much faster than thermal-hydraulics.
  */
 
+import { requireWater } from '../coolant';
 import { SimulationState, NeutronicsState } from '../types';
 import { PhysicsOperator, cloneSimulationState } from '../solver';
 import { latticeKeff } from '../lattice';
@@ -517,6 +518,7 @@ export function coreCoolantAggregate(
       throw new Error(
         `[Neutronics] coolantNodeIds names '${nodeId}', which is not a flow node.`);
     }
+    requireWater(node, 'the reactivity of a core');
     const part = shares ? shares[i] / node.volume : 1;
     mass += node.fluid.mass * part;
     volume += node.volume * part;
@@ -803,6 +805,7 @@ export class NeutronicsOperator implements PhysicsOperator {
     if (n.coolantNodeId) {
       const coolantNode = state.flowNodes.get(n.coolantNodeId);
       if (coolantNode) {
+        requireWater(coolantNode, 'the reactivity of a core');
         return coolantNode.fluid.mass / coolantNode.volume;
       }
     }

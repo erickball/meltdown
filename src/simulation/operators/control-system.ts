@@ -43,7 +43,7 @@ import { SimulationState, ControllerState, ControllerSignal, ControllerSensorKin
 import { ConstraintOperator } from '../rk45-solver';
 import type { PhaseLayers } from '../../types';
 import { cloneSimulationState } from '../solver';
-import { saturationPressure } from '../water-properties';
+import { coolantOf } from '../coolant';
 import { nodeGasVolume } from '../mixture-properties';
 import { nodeVoidProfile, profileLayers } from './phase-profile';
 import { evaluateOtsgSections, otsgMetalZones } from './otsg-operator';
@@ -945,7 +945,7 @@ export class ControlSystemOperator implements ConstraintOperator {
           // c_eff ~ 6 kJ/kg-K (saturated-liquid c_p scale); factor-of-2 error
           // in c_eff only shifts lambda, which the SIMC margins absorb.
           const T = node.fluid.temperature;
-          const dPsat_dT = (saturationPressure(T + 0.5) - saturationPressure(T - 0.5));
+          const dPsat_dT = (coolantOf(node).saturationPressure(T + 0.5) - coolantOf(node).saturationPressure(T - 0.5));
           const cEff = 6000;
           return Math.max(1e-12, dPsat_dT) / (node.fluid.mass * cEff);
         }
@@ -1194,7 +1194,11 @@ export class ControlSystemOperator implements ConstraintOperator {
       visited.add(nodeId);
       const node = state.flowNodes.get(nodeId);
       if (!node) throw new Error(`[ControlSystem] flow node '${nodeId}' not found downstream of pump node '${pumpNode.id}'`);
-      const takesUpFlow = node.fluid.phase !== 'liquid' || nodeGasVolume(node) > 0;
+      // (Gas in a full node has only the room it squeezes the water aside for,
+      // and gives about as little as the water does. Counted as a vapour space,
+      // 1e-20 mol of hydrogen in a feed pump put a condensate pump's gain out
+      // by five.)
+      const takesUpFlow = node.fluid.phase !== 'liquid';
       // Onward along the line carrying the most flow out of this node
       let next: { id: string; dz: number } | undefined;
       let most = 0;

@@ -101,6 +101,7 @@
  *   velocities rather than a round 0.3).
  */
 
+import { requireWater } from '../coolant';
 import type { ConvectionConnection, FlowNode, SimulationState } from '../types';
 import { RateOperator, StateRates, createZeroRates } from '../rk45-solver';
 import {
@@ -584,6 +585,7 @@ export class HydrogenCombustionRateOperator implements RateOperator {
         rCO *= scale;
       }
       if (rH2 <= 0 && rCO <= 0) continue;
+      if (rH2 > 0) requireWater(gasOf(node), 'the steam a hydrogen flame makes');
 
       const nodeRates = rates.flowNodes.get(id) || { dMass: 0, dEnergy: 0 };
       if (!nodeRates.dNcg) nodeRates.dNcg = emptyGasComposition();

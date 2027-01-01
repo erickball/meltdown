@@ -23,6 +23,7 @@
  * integrator (the same boundary as stiff-convection.ts), and for steam only
  * where the node has no water left to boil: a pool renews its steam.
  */
+import { coolantOf } from '../coolant';
 import type { SimulationState, FlowNode, StarvedOxidant } from '../types';
 import type { StateRates } from '../rk45-solver';
 import { thinSteamEnergy } from './connection-hydraulics';
@@ -119,7 +120,7 @@ export function planStarvedOxidant(state: SimulationState, k0: StateRates, dt: n
   let planned = 0;
   for (const [node, reactions] of around) {
     for (const oxidant of ['steam', 'O2'] as const) {
-      if (oxidant === 'steam' && node.fluid.phase !== 'vapor') continue;
+      if (oxidant === 'steam' && (node.fluid.phase !== 'vapor' || !coolantOf(node).oxidises)) continue;
       const held = oxidant === 'steam' ? node.fluid.mass / H2O_KG_PER_MOL : node.fluid.ncg?.O2 ?? 0;
       const all = reactions.map(r => r[oxidant]);
       // Most pools, and every cold one: not even a trace would go that fast

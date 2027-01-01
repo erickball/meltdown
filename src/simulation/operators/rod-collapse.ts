@@ -45,6 +45,7 @@
  * LEFT OUT: rods shattering when water comes back; melt freezing lower down and
  * plugging the channels; and spent-fuel racks, whose rods stand until they melt.
  */
+import { requireWater } from '../coolant';
 import type { ConstraintOperator } from '../rk45-solver';
 import type { FlowConnection, FlowNode, SimulationState, ThermalNode } from '../types';
 import { divideFlow, type FrictionPassage } from '../pipe-friction';
@@ -332,6 +333,7 @@ function heatedSurfaces(
   }
   bed.surfaceArea = shape.rubbleSurface;
   bed.pebbleBedArea = heaped / inRubble;
+  requireWater(node, 'a bed of rubble');
   const P = node.fluid.pressure;
   bed.boilingLimit = P < CRITICAL_PRESSURE ? dryoutFlux(P) * b.coreArea * (1 - shape.standing) * ofColumn : undefined;
   bed.tubeBottomElevation = b.bottom;

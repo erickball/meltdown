@@ -35,6 +35,7 @@
  * an emptying subcooled section never steps its own rate.
  */
 
+import { requireWater, WATER } from '../coolant';
 import { SimulationState, FlowNode, FlowConnection, ThermalNode } from '../types';
 import { RateOperator, ConstraintOperator, StateRates, createZeroRates } from '../rk45-solver';
 import {
@@ -109,9 +110,10 @@ export function tubeWaterState(node: FlowNode): { pressure: number; energy: numb
   // exists and
   // the closure rightly refuses. That is what a feedwater heater's surge
   // first surfaced.
+  requireWater(node, 'a boiler tube');
   const mix = solveMixtureState(
     node.fluid.mass, node.fluid.internalEnergy, node.volume,
-    node.fluid.ncg, node.fluid.temperature);
+    node.fluid.ncg, node.fluid.temperature, WATER);
   return { pressure: mix.steamPressure, energy: mix.waterEnergy, gasPressure: mix.gasPressure };
 }
 

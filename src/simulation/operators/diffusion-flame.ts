@@ -118,6 +118,7 @@
  *   convection paths; the fire's radiation is one-way.
  */
 
+import { requireWater } from '../coolant';
 import { SimulationState, ThermalNode } from '../types';
 import { RateOperator, StateRates, createZeroRates } from '../rk45-solver';
 import {
@@ -323,6 +324,7 @@ export class DiffusionFlameRateOperator implements RateOperator {
       }
       const ncg = gas.fluid.ncg;
       if (!ncg) continue;   // no gas at all: nothing to burn in
+      requireWater(gas, 'the steam a fuel fire makes');
 
       const T_s = node.temperature;
       const T_gas = gas.fluid.temperature;

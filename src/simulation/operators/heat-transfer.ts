@@ -6,9 +6,8 @@
  * rate-operators.ts replaced them; only the state builder remains.
  */
 
+import { coolantById, type CoolantId, WATER } from '../coolant';
 import { FluidState } from '../types';
-import * as Water from '../water-properties';
-import { superheatedFromTP } from '../water-inverse';
 import { vapourSpace } from '../mixture-properties';
 import { type GasSpecies, emptyGasComposition, R_GAS, ALL_GAS_SPECIES, mixtureEnergy } from '../gas-properties';
 
@@ -55,24 +54,26 @@ export function createFluidState(
   phase: 'liquid' | 'two-phase' | 'vapor',
   quality: number,
   volume: number,
-  ncgPartialPressures?: NcgPartialPressures
+  ncgPartialPressures?: NcgPartialPressures,
+  coolantId?: CoolantId
 ): FluidState {
+  const coolant = coolantById(coolantId);
   // Calculate density based on phase
   let density: number, liquidEnergy = NaN;
 
   if (phase === 'liquid') {
     // The density and energy whose state is this temperature and pressure
-    const at = Water.liquidAt(temperature, pressure);
+    const at = coolant.liquidAt(temperature, pressure);
     density = at.density;
     liquidEnergy = at.specificEnergy;
   } else if (phase === 'vapor') {
     // For vapor, use ideal gas with given pressure
     // ρ = P / (R * T), with R = 461.5 J/kg-K for water vapor
-    const R_WATER = 461.5;
-    density = pressure / (R_WATER * temperature);
+    const R_VAPOR = coolant === WATER ? 461.5 : R_GAS / coolant.molarMass;
+    density = pressure / (R_VAPOR * temperature);
 
     // Check if this is superheated steam (P < P_sat at this T)
-    const P_sat = Water.saturationPressure(temperature);
+    const P_sat = coolant.saturationPressure(temperature);
     if (pressure < P_sat * 0.99) {
       // Superheated steam. Invert the steam tables for the (u, v) that
       // actually reads back as this (T, P) - see water-inverse.ts.
@@ -87,15 +88,18 @@ export function createFluidState(
       // worse at high pressure, where steam is least ideal, which is exactly
       // where a once-through SG or a main steam line lives.
       let specificEnergy: number;
-      const inverted = superheatedFromTP(temperature, pressure);
+      const inverted = coolant.superheatedFromTP(temperature, pressure);
       if (inverted) {
         density = 1 / inverted.specificVolume;
         specificEnergy = inverted.specificEnergy;
       } else {
         // Fall back to the closed form, but SAY SO - a silent fallback here
         // reintroduces the initialization step it exists to avoid.
-        const T_sat = Water.saturationTemperature(pressure);
-        const u_sat_g = Water.saturatedVaporEnergy(T_sat);
+        if (coolant !== WATER) {
+          throw new Error(`[createFluidState] no ${coolant.name} vapour at ${temperature} K and ${pressure} Pa`);
+        }
+        const T_sat = coolant.saturationTemperature(pressure);
+        const u_sat_g = coolant.saturatedVaporEnergy(T_sat);
         specificEnergy = u_sat_g + 1500 * (temperature - T_sat);
         console.warn(
           `[createFluidState] Could not invert the steam tables for superheated vapour at ` +
@@ -116,6 +120,7 @@ export function createFluidState(
         phase,
         quality,
       };
+      if (coolantId !== undefined) fluidState.coolant = coolantId;
 
       // Add NCG if specified (a gas-only node: the gas has the whole volume)
       fluidState.gasVolume = volume;
@@ -151,13 +156,13 @@ export function createFluidState(
     }
   } else {
     // Two-phase mixture - pressure is locked to saturation
-    const rho_f = Water.saturatedLiquidDensity(temperature);
-    const rho_g = Water.saturatedVaporDensity(temperature);
+    const rho_f = coolant.saturatedLiquidDensity(temperature);
+    const rho_g = coolant.saturatedVaporDensity(temperature);
     density = 1 / (quality / rho_g + (1 - quality) / rho_f);
   }
 
   const mass = density * volume;
-  const specificEnergy = phase === 'liquid' ? liquidEnergy : Water.energyFromTemperature(temperature, phase, quality);
+  const specificEnergy = phase === 'liquid' ? liquidEnergy : coolant.energyFromTemperature(temperature, phase, quality);
   const internalEnergy = mass * specificEnergy;
 
   // Create base fluid state
@@ -169,6 +174,7 @@ export function createFluidState(
     phase,
     quality,
   };
+  if (coolantId !== undefined) fluidState.coolant = coolantId;
 
   // The room the gas has: what the liquid leaves it. A declared partial
   // pressure means that pressure IN THAT ROOM, so the moles follow from the
@@ -176,9 +182,9 @@ export function createFluidState(
   // 0.79 bar of N2 over its water, and a liquid-full node with a gas partial
   // holds only the little the gas can squeeze room for (see vapourSpace).
   const liquidMass = phase === 'vapor' ? 0 : mass * (1 - Math.max(0, Math.min(1, phase === 'liquid' ? 0 : quality)));
-  const Ts = phase === 'liquid' ? Water.liquidSaturationTemperature(specificEnergy) : temperature;
-  const liquidVolume0 = liquidMass > 0 ? liquidMass / Water.saturatedLiquidDensity(Ts) : 0;
-  fluidState.gasVolume = vapourSpace(liquidVolume0, volume, 0, temperature);
+  const Ts = phase === 'liquid' ? coolant.liquidSaturationTemperature(specificEnergy) : temperature;
+  const liquidVolume0 = liquidMass > 0 ? liquidMass / coolant.saturatedLiquidDensity(Ts) : 0;
+  fluidState.gasVolume = vapourSpace(liquidVolume0, volume, 0, temperature, coolant);
 
   // Add NCG if specified
   if (ncgPartialPressures && Object.keys(ncgPartialPressures).length > 0) {
@@ -195,7 +201,7 @@ export function createFluidState(
     }
     const free = Math.max(0, volume - liquidVolume0);
     const gasVolume = liquidVolume0 > 0
-      ? free + liquidVolume0 * (1 - 1 / (1 + Water.liquidSqueeze(Ts, totalNcgPressure)))
+      ? free + liquidVolume0 * (1 - 1 / (1 + coolant.liquidSqueeze(Ts, totalNcgPressure)))
       : volume;
     totalNcgPressure = 0;
 

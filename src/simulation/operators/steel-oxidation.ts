@@ -59,6 +59,7 @@
  * Nor does rust flake off, or foam. Oxide stays where it grew and its oxygen
  * is not added to the node's mass, as for cladding.
  */
+import { coolantOf } from '../coolant';
 import type { ConvectionConnection, FlowNode, SimulationState, ThermalNode } from '../types';
 import { createZeroRates, type RateOperator, type StateRates } from '../rk45-solver';
 import {
@@ -130,11 +131,12 @@ const INITIAL_FILM = 1e-6;
  * it is taken not to react, m/s. That is carbon steel below ~680 K and
  * stainless below ~1000 K, where it makes less than 0.05 W/m2.
  *
- * Not to save time (every wall of a large plant costs a few percent) but
- * because it is not harmless: 1e-20 mol of hydrogen made in a pump full of cold
- * water changes what the pressure solve does with that pump, which has one way
- * of going about it with no gas and another with any. And the constants are
- * measured above 970 K and 1270 K; in the cold, iron grows another oxide.
+ * The constants are measured above 970 K and 1270 K, and in the cold iron
+ * grows another oxide, so what is left out is not known to be there. And it
+ * costs time: with none left out every preset gives the power it gives with
+ * this, but there is hydrogen in every node, each has steam and gas to solve
+ * for where it had water, and the presets run 10-60% slower. The fastest wall
+ * of one running normally is a pressurizer's valve at 618 K, a 25th of this.
  */
 const NEGLIGIBLE = 1e-6 / 86400;
 
@@ -219,7 +221,7 @@ export function steelReactions(state: SimulationState): SteelFace[] {
     // mol/m2-s of oxygen atoms the metal could take (the last of it going as
     // the last of a rod does)
     const take = oxygen * Math.sqrt(metalLeft) / (2 * w);
-    const fromSteam = take * kSteam, fromO2 = take * kO2 / 2; // mol of each
+    const fromSteam = coolantOf(coolant).oxidises ? take * kSteam : 0, fromO2 = take * kO2 / 2; // mol of each
 
     const left = node.initialMass ? node.mass / node.initialMass : 1;
     const areas = effectiveSurfaceAreas(conn, coolant);
@@ -236,8 +238,8 @@ export function steelReactions(state: SimulationState): SteelFace[] {
       const passage = conn.flowPassageArea ?? coolant.flowArea;
       const hSteam = wallTransport(gas, 'H2O', T, size, passage), hO2 = wallTransport(gas, 'O2', T, size, passage);
       const jO2 = seriesFlux(fromO2, hO2 * gas.C_O2);
-      // (never less than nothing: no steel here takes O2 faster than steam)
-      const leftForSteam = fromSteam - 2 * Math.min(fromO2, hO2 * gas.C_O2);
+      // (no steel here takes O2 faster than steam; but there may be no steam)
+      const leftForSteam = Math.max(0, fromSteam - 2 * Math.min(fromO2, hO2 * gas.C_O2));
       reaction.O2.rate = dry * jO2;
       reaction.steam.most = dry * leftForSteam;
       reaction.steam.rate += dry * seriesFlux(leftForSteam, hSteam * gas.C_steam);

@@ -9,6 +9,7 @@
  *
  * Run: npx tsx scripts/test-phase-settling.ts
  */
+import { WATER } from '../src/simulation/coolant';
 import { test, assert, assertBetween, report } from './lib/sim-harness';
 import type { FlowNode, PhaseTraffic } from '../src/simulation/types';
 import {
@@ -183,7 +184,7 @@ test('The steam made by heat and flashing is what the steam tables say', () => {
     const ncg = { ...emptyGasComposition(), ...gas };
     const U = (f.mass - mg) * saturatedLiquidEnergy(T) + mg * saturatedVaporEnergy(T);
     const state = (dM: number, dU: number) => {
-      const s = solveMixtureState(f.mass + dM, U + mixtureEnergy(ncg, T) + dU, VOLUME, ncg, T);
+      const s = solveMixtureState(f.mass + dM, U + mixtureEnergy(ncg, T) + dU, VOLUME, ncg, T, WATER);
       return (f.mass + dM) * s.quality;
     };
     for (const [dM, dU] of [[0, 1e8], [-100, -100 * saturatedLiquidEnergy(T)], [50, 50 * 4e5]]) {

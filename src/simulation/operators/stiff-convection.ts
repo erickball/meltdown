@@ -87,15 +87,15 @@
  * near 170 ms by it.
  */
 
+import { coolantOf } from '../coolant';
 import { SimulationState, ConvectionConnection, ThermalConnection, FlowNode, BoilingDuty, NodeRateRecord } from '../types';
 import { solveMixtureState } from '../mixture-properties';
-import { saturationTemperature } from '../water-properties';
 import { ALL_GAS_SPECIES, GAS_PROPERTIES, totalMass as ncgTotalMass } from '../gas-properties';
 import { upperRates, type StateRates } from '../rk45-solver';
 import { addStuff, type Stuff } from '../two-region';
 import {
   addIceHeat, convectionPairHeat, convectionPairParts, icePairFace, pairHeatWithFaceAt, makeConvectionNodeProps, getConvectionHeatRates,
-  recordConvectionHeatRate, fluidHeatCapacity, nodeHeatCapacity, conductionConductance, CRITICAL_PRESSURE,
+  recordConvectionHeatRate, fluidHeatCapacity, nodeHeatCapacity, conductionConductance,
 } from './rate-operators';
 import { bedGasCoupling, bedGasOf, type BedGas } from './bed-gas';
 import { ICE_MELTING_POINT } from './ice-bed';
@@ -251,9 +251,9 @@ export function wallThroughBoiling(
  */
 function mayBoil(water: FlowNode, T: number, warming: number, dt: number): boolean {
   const f = water.fluid;
-  if (f.phase !== 'liquid' || !(f.pressure < CRITICAL_PRESSURE)) return false;
+  if (f.phase !== 'liquid' || !(f.pressure < coolantOf(water).criticalPressure)) return false;
   const reach = T + dt * Math.max(0, warming);
-  return reach > f.temperature && reach > saturationTemperature(f.pressure);
+  return reach > f.temperature && reach > coolantOf(water).saturationTemperature(f.pressure);
 }
 
 /** wallThroughBoiling for one pair, on its live correlation. */
@@ -262,7 +262,7 @@ function boilingDuty(
   heat: () => number,
 ): number {
   const wall = state.thermalNodes.get(conn.thermalNodeId)!, T0 = wall.temperature;
-  return wallThroughBoiling(T0, nodeHeatCapacity(wall), drive, dt, saturationTemperature(water.fluid.pressure), T => {
+  return wallThroughBoiling(T0, nodeHeatCapacity(wall), drive, dt, coolantOf(water).saturationTemperature(water.fluid.pressure), T => {
     wall.temperature = T;
     try { return heat(); } finally { wall.temperature = T0; }
   });
@@ -326,7 +326,7 @@ interface FluidResponse {
 function fluidResponse(node: FlowNode, capacityEstimate: number): FluidResponse {
   const f = node.fluid;
   const solveT = (mass: number, energy: number): number =>
-    solveMixtureState(mass, energy, node.volume, f.ncg, f.temperature).temperature;
+    solveMixtureState(mass, energy, node.volume, f.ncg, f.temperature, coolantOf(node)).temperature;
   const dU = capacityEstimate * DIFF_STEP * f.temperature;
   const dm = DIFF_STEP * (f.mass + (f.ncg ? ncgTotalMass(f.ncg) : 0));
   let T0: number, TU: number, Tm: number;

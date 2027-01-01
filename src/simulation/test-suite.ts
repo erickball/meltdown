@@ -12,6 +12,7 @@ import { calculateState, distanceToSaturationLine, saturationPressure, saturatio
   saturatedVaporEnergy, sublimationPressure, latentHeatSublimation, latentInternalEnergy,
   MODEL_MIN_TEMPERATURE } from './water-properties.js';
 import { solveMixtureState, vapourSpace } from './mixture-properties.js';
+import { WATER } from './coolant.js';
 import { mixtureCv } from './gas-properties.js';
 import { deriveNeutronics, deriveControlRodWorth, latticeKeff, LatticeParams } from './lattice.js';
 import {
@@ -355,7 +356,7 @@ test('trace moisture in helium blown down from 900 K / 70 bar to 2 bar is frost 
   // species table), so the only thing being tested is whether it finds the
   // state back.
   const U = mWater * uWater + nHe * mixtureCv({ He: nHe } as any) * T;
-  const r = solveMixtureState(mWater, U, V, { He: nHe } as any, 300);
+  const r = solveMixtureState(mWater, U, V, { He: nHe } as any, 300, WATER);
   assertClose(r.temperature, T, 0.01, 'blown-down helium temperature');
   assertClose(r.steamPressure / sublimationPressure(r.temperature), 1, 1e-4,
     'steam partial pressure is the sublimation pressure at the solved T');
@@ -2990,7 +2991,7 @@ test('gas in the tubes: the sections run on the water, not the mixture', () => {
   // The gas shares the vapour space with the steam, not the whole tube
   const liquidVolume0 = mass * (1 - pure.quality) / saturatedLiquidDensity(pure.temperature);
   const gasPressure = (4000 * 8.31446 * pure.temperature) /
-    vapourSpace(liquidVolume0, geom.tubeVolume, 4000, pure.temperature);
+    vapourSpace(liquidVolume0, geom.tubeVolume, 4000, pure.temperature, WATER);
   const node = {
     id: 'tube', volume: geom.tubeVolume,
     fluid: {

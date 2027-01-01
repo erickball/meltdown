@@ -32,10 +32,10 @@
  * it once per accepted step, following the flows over the time the phases
  * take to cross the node.
  */
+import { coolantOf } from '../coolant';
 import type { FlowNode, PhaseTraffic } from '../types';
-import { surfaceTension, saturatedLiquidDensity, saturatedVaporDensity } from '../water-properties';
 import { nodeGasVolume } from '../mixture-properties';
-import { totalMass as ncgTotalMass, totalMoles, M_H2O_KG_PER_MOL } from '../gas-properties';
+import { totalMass as ncgTotalMass, totalMoles } from '../gas-properties';
 
 const g = 9.81;
 
@@ -93,17 +93,18 @@ export interface DriftScales {
  * and density difference both vanish at the critical point, and u with them.
  */
 export function driftScales(node: FlowNode): DriftScales {
+  const coolant = coolantOf(node);
   const T = node.fluid.temperature;
-  const rhoL = saturatedLiquidDensity(T);
+  const rhoL = coolant.saturatedLiquidDensity(T);
   const gasVolume = nodeGasVolume(node);
-  const rhoV = saturatedVaporDensity(T)
+  const rhoV = coolant.saturatedVaporDensity(T)
     + (node.fluid.ncg && gasVolume > 0 ? ncgTotalMass(node.fluid.ncg) / gasVolume : 0);
   const drho = rhoL - rhoV;
   if (!(drho > 0)) return { rhoL, rhoV, k: 0 };
   // (see swirlAcceleration for the second term)
   const pull = Math.pow(g, 0.25) + (node.swirl
     ? 4 * node.height! / node.swirl.diameter * Math.pow(swirlAcceleration(node), 0.25) : 0);
-  return { rhoL, rhoV, k: 1.53 * Math.pow(surfaceTension(T) * drho, 0.25) * pull };
+  return { rhoL, rhoV, k: 1.53 * Math.pow(coolant.surfaceTension(T) * drho, 0.25) * pull };
 }
 
 /** Drift speed through a mixture of the given void. */
@@ -434,6 +435,7 @@ export function steamRising(traffic: PhaseTraffic, still: number, at: number[], 
 }
 
 function trafficProfile(node: FlowNode, traffic: PhaseTraffic, H: number, gas: number, still: number): VoidProfile {
+  const coolant = coolantOf(node);
   const plan = planAreas(node);
   const s = driftScales(node);
   const bulk = gas / node.volume;
@@ -442,7 +444,7 @@ function trafficProfile(node: FlowNode, traffic: PhaseTraffic, H: number, gas: n
 
   // Moles per m3 of the vapour space: what a mole of steam or gas arriving takes up
   const ncg = node.fluid.ncg;
-  const molar = saturatedVaporDensity(node.fluid.temperature) / M_H2O_KG_PER_MOL + (ncg ? totalMoles(ncg) / gas : 0);
+  const molar = coolant.saturatedVaporDensity(node.fluid.temperature) / coolant.molarMass + (ncg ? totalMoles(ncg) / gas : 0);
   // Water arriving cold, or the pressure rising, condenses steam: first what
   // is arriving, before it gets anywhere.
   let steamIn = 0;
@@ -452,7 +454,7 @@ function trafficProfile(node: FlowNode, traffic: PhaseTraffic, H: number, gas: n
   const spans: Array<{ lo: number; hi: number; liquid: number; vapour: number }> = [];
   for (const e of traffic.ends) {
     const steam = e.steam > 0 ? e.steam * kept : e.steam;
-    spans.push({ lo: e.lo, hi: e.hi, liquid: e.liquid / s.rhoL, vapour: (steam / M_H2O_KG_PER_MOL + e.gas) / molar });
+    spans.push({ lo: e.lo, hi: e.hi, liquid: e.liquid / s.rhoL, vapour: (steam / coolant.molarMass + e.gas) / molar });
   }
   const marks = [0, H];
   for (const e of spans) marks.push(e.lo, e.hi);
@@ -462,7 +464,7 @@ function trafficProfile(node: FlowNode, traffic: PhaseTraffic, H: number, gas: n
     for (const f of [0.02, 0.08, 0.2, 0.4, 0.7, 1]) marks.push(f * still);
   } else if (traffic.boiling > 0) {
     // Heat and flashing make steam all through the water
-    spans.push({ lo: 0, hi: still, liquid: 0, vapour: traffic.boiling / M_H2O_KG_PER_MOL / molar });
+    spans.push({ lo: 0, hi: still, liquid: 0, vapour: traffic.boiling / coolant.molarMass / molar });
     for (const f of [0.02, 0.08, 0.2, 0.4, 0.7, 1]) marks.push(f * still);
   }
   // A step in the plan area is a very short slope, so the profile sees both sides
@@ -489,7 +491,7 @@ function trafficProfile(node: FlowNode, traffic: PhaseTraffic, H: number, gas: n
     if (located.length > 0) {
       // (What condensed the steam arriving has been taken off that already)
       const used = traffic.boiling < 0 ? steamIn * (1 - kept) : 0;
-      steamRising(traffic, still, z, used).forEach((w, i) => { inV[i] += w / M_H2O_KG_PER_MOL / molar; });
+      steamRising(traffic, still, z, used).forEach((w, i) => { inV[i] += w / coolant.molarMass / molar; });
     }
     return { inL, inV, outL, outV };
   };

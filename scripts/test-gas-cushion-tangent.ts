@@ -21,6 +21,7 @@
  *   npx tsx scripts/test-gas-cushion-tangent.ts   (also part of `npm test`)
  */
 
+import { WATER } from '../src/simulation/coolant';
 import { test, assert, report, buildSim } from './lib/sim-harness';
 import { PressureSolver } from '../src/simulation/operators/pressure-solver';
 import { solveMixtureState } from '../src/simulation/mixture-properties';
@@ -67,7 +68,7 @@ function stateAt(nGas: number, V_liq: number): { state: SimulationState; m: numb
   const U_water = m * (u_f + x * (u_g - u_f));
 
   const ncg: GasComposition = { N2: nGas } as unknown as GasComposition;
-  const mix = solveMixtureState(m, U_water, V_NODE, nGas > 0 ? ncg : undefined, T_FAIL);
+  const mix = solveMixtureState(m, U_water, V_NODE, nGas > 0 ? ncg : undefined, T_FAIL, WATER);
 
   const f = node.fluid;
   f.mass = m;
@@ -135,17 +136,21 @@ test('a pocket thinner than one molecule has a slope, or answers with nothing', 
   const { state } = stateAt(1e-3, V_NODE * 0.5);
   const node = state.flowNodes.get('val-msiv-2')!;
   const solver = new PressureSolver() as unknown as {
-    fillingRow(n: typeof node, moles: number, dm: number): { rise: number; slope: number };
+    fillingCurve(n: typeof node, heated: boolean): { at(dm: number): { rise: number; slope: number } };
   };
   const dm = 1e-5;
+  const row = (moles: number): { rise: number; slope: number } => {
+    const ncg = { N2: moles } as unknown as GasComposition;
+    return solver.fillingCurve({ ...node, fluid: { ...node.fluid, ncg } }, true).at(dm);
+  };
   // While the pocket is far from full the response is linear in the gas
-  const unit = solver.fillingRow(node, 1e-12, dm);
+  const unit = row(1e-12);
   for (const nGas of [1e-100, 1e-160, 1e-200, 1e-280]) {
-    const row = solver.fillingRow(node, nGas, dm);
-    const ratio = row.slope / nGas / (unit.slope / 1e-12);
+    const { slope } = row(nGas);
+    const ratio = slope / nGas / (unit.slope / 1e-12);
     assert(Math.abs(ratio - 1) < 1e-6, `n=${nGas}: slope is ${ratio} of what the gas gives`);
   }
-  assert(solver.fillingRow(node, 1e-320, dm).rise < 1e-300, 'thinner still, it answers with nothing');
+  assert(row(1e-320).rise < 1e-300, 'thinner still, it answers with nothing');
 });
 
 report('Gas cushion tangent');
