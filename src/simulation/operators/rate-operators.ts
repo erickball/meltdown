@@ -65,6 +65,7 @@ import {
   graphiteSpecificHeat,
   graphiteThermalConductivity,
   bedEffectiveConductivity,
+  pebbleMatrixConductivity,
   SIGMA_SB,
   NBG_18,
   waterVaporParticipant,
@@ -89,6 +90,7 @@ import {
 import { exchangeLegs } from './exchange-flow';
 import { levelOf, meanVoid, nodeVoidProfile } from './phase-profile';
 import { risingGasFor, risingGasHeat, type RisingGas } from './rising-gas';
+import { bedGases, bedGasHeat, bedGasOf, type BedGas } from './bed-gas';
 import { nodeAtNozzle } from './nozzle-fluid';
 import { rodAxialConductance } from './rod-axial-heat';
 import { enclosureConductance, enclosureHeat } from './pool-enclosure';
@@ -354,9 +356,7 @@ export function conductionConductance(
     // solid conductivities - the bed physically spans between them.
     const T_bed = 0.5 * (node1.temperature + node2.temperature);
     const kGas = mixtureThermalConductivity(gasNode.fluid.ncg, T_bed);
-    const kSolid = graphiteThermalConductivity(T_bed, {
-      ...NBG_18, k300: bed.solidK300,
-    });
+    const kSolid = pebbleMatrixConductivity(T_bed);
     const kEff = bedEffectiveConductivity(
       kGas, kSolid, bed.voidFraction, T_bed,
       bed.particleDiameter, bed.emissivity,
@@ -612,6 +612,9 @@ export interface ConvectionNodeProps {
   throughput: Map<string, number>;
   /** Gas going up through each rod bundle cut into sections (rising-gas.ts). */
   rising: Map<string, RisingGas>;
+  /** The surfaces of each pebble bed whose gas is one node, by that node
+   *  (bed-gas.ts). */
+  beds: Map<string, BedGas>;
   /** For each wall that touches its node at one nozzle (nozzleFlowId), by the
    *  pair's id: the node as that wall finds it. */
   nozzle: Map<string, FlowNode>;
@@ -627,7 +630,7 @@ export interface VaporFluidProps {
 
 export function makeConvectionNodeProps(state: SimulationState): ConvectionNodeProps {
   const cache: ConvectionNodeProps =
-    { liquid: new Map(), vapor: new Map(), throughput: nodeThroughputTable(state), rising: new Map(), nozzle: new Map() };
+    { liquid: new Map(), vapor: new Map(), throughput: nodeThroughputTable(state), rising: new Map(), beds: bedGases(state), nozzle: new Map() };
   for (const [id, node] of state.flowNodes) {
     const both = node.layers?.both, through = cache.throughput.get(id);
     if (both && through !== undefined) for (const r of [both.lower, both.upper]) cache.throughput.set(r.id, through);
@@ -888,6 +891,8 @@ function wholePairHeat(
     return h_liquid * liquidArea * dT + condensing * vaporArea * dT
       + risingGasHeat(state, conn, flowNode, thermalNode.temperature, vaporArea, cache);
   }
+  const bed = region ? undefined : bedGasOf(conn, cache);
+  if (bed) return h_liquid * liquidArea * dT + bedGasHeat(state, bed, conn, cache);
   const h_vapor = vaporArea > 0
     ? vaporWallHeatTransfer(flowNode, state, D_flow, thermalNode.temperature, conn, cache).total
     : 0;

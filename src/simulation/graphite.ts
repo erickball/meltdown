@@ -89,11 +89,8 @@ export const A3_3: GraphiteGrade = {
   density: 1750,
   porosity: 0.22,
   emissivity: 0.85,
-  // In-core matrix graphite runs at high fast fluence, where lattice damage
-  // scatters phonons and collapses conductivity to a fraction of virgin.
-  // The saturated irradiated value is what the pebble actually has in
-  // service, so quote that directly rather than a virgin value we would
-  // then have to de-rate.
+  // Irradiated, at room temperature. Not for graphiteThermalConductivity, whose
+  // fall with temperature is virgin graphite's: see pebbleMatrixConductivity.
   k300: 25,
   betArea: 0.224,             // IG-110 stand-in
   oxidationEa: 222.07e3,      // IG-110 stand-in
@@ -192,28 +189,63 @@ export function graphiteThermalConductivity(T: number, grade: GraphiteGrade): nu
 }
 
 /**
+ * Conductivity of the fuel-pebble matrix in service (K, W/m-K), read off
+ * Figure G-6 ("Core") of the NRC's pebble-bed air ingress study, ADAMS
+ * ML040650090 Appendix G: a German and American data fit for a fast fluence
+ * of 1.5e21 n/cm2 taken at 923 K. The step near 1250 K is the damage starting
+ * to anneal out.
+ *
+ * It is nearly flat. In virgin graphite phonons scatter off each other, more
+ * the hotter it is (graphiteThermalConductivity); here they scatter off the
+ * lattice damage, which does not care how hot it is. Giving irradiated matrix
+ * the virgin fall from a low k300 took it to 8 W/m-K at 1600 K, a quarter of
+ * what it is.
+ */
+const IRRADIATED_MATRIX_CONDUCTIVITY: ReadonlyArray<readonly [number, number]> = [
+  [300, 22.5], [400, 23.9], [500, 24.8], [600, 25.3], [700, 27.6], [800, 28.0], [900, 28.2],
+  [1000, 27.8], [1200, 27.4], [1300, 30.6], [1500, 31.0], [1800, 31.5], [2200, 31.9],
+];
+
+/** Conductivity of irradiated A3-3 pebble matrix (W/m-K). Flat beyond the
+ *  ends of the data. */
+export function pebbleMatrixConductivity(T: number): number {
+  if (!Number.isFinite(T)) throw new Error(`[Graphite] pebble matrix conductivity asked for at ${T} K`);
+  const t = IRRADIATED_MATRIX_CONDUCTIVITY;
+  if (T <= t[0][0]) return t[0][1];
+  for (let i = 1; i < t.length; i++) {
+    const [T1, k1] = t[i];
+    if (T <= T1) { const [T0, k0] = t[i - 1]; return k0 + (k1 - k0) * (T - T0) / (T1 - T0); }
+  }
+  return t[t.length - 1][1];
+}
+
+/** Zehner-Schlunder's sphere deformation parameter. */
+const deformation = (voidFrac: number): number => 1.25 * Math.pow((1 - voidFrac) / voidFrac, 10 / 9);
+
+/**
  * Radiative contribution to the effective conductivity of a packed bed
- * (W/m-K). Photons crossing the voids between particles carry heat as if
- * the bed had an extra conductivity
+ * (W/m-K): Zehner & Schlunder's cell as modified by Breitbach & Barthels,
+ * equations 3-5 of ADAMS ML040650090 Appendix G, where the whole model is
+ * checked against the SANA heated-bed experiments.
  *
- *     k_rad = 4 sigma T^3 d_p e/(2-e)
- *
- * which is the standard Damkohler form: one particle diameter of mean free
- * path per radiative exchange, with the gray-body factor for exchange
- * between two surfaces of emissivity e.
- *
- * The T^3 is the important part. It is why a pebble bed can shed decay heat
- * passively: the radial conductivity roughly triples between operating
- * temperature and accident temperature, exactly when it is needed. Nothing
- * about that behaviour is switched on - it is the same expression at 400 K
- * and 1600 K.
+ * Photons crossing the voids carry heat as if the bed had a conductivity of
+ * about 4 sigma T^3 d. Most of the way, though, is through pebbles, and what
+ * a pebble receives on one side it has to conduct to the other before it can
+ * radiate it on: that is the 1/Lambda term, Lambda = k_solid / (4 sigma T^3 d).
+ * Cold, the pebbles are no obstacle and the bed follows T^3. Hot, they are,
+ * and it climbs much more slowly. Leaving that out (the plain Damkohler
+ * form) made a bed at 1800 K conduct twice as well as the graphite in it.
  */
 export function bedRadiativeConductivity(
   T: number,
   particleDiameter: number,
   emissivity: number,
+  kSolid: number,
+  voidFrac: number,
 ): number {
-  return 4 * SIGMA_SB * T * T * T * particleDiameter * (emissivity / (2 - emissivity));
+  const kr = 4 * SIGMA_SB * T * T * T * particleDiameter;
+  const B = deformation(voidFrac), root = Math.sqrt(1 - voidFrac), gray = 2 / emissivity - 1;
+  return kr * ((1 - root) * voidFrac + root / gray * (B + 1) / B / (1 + kr / (gray * kSolid)));
 }
 
 /**
@@ -239,7 +271,7 @@ export function bedStagnantConductivity(
   kSolid: number,
   voidFrac: number,
 ): number {
-  const B = 1.25 * Math.pow((1 - voidFrac) / voidFrac, 10 / 9);
+  const B = deformation(voidFrac);
   const kappa = kSolid / kGas;
 
   // The Zehner-Schlunder unit cell is derived for a conducting solid in a
@@ -292,20 +324,17 @@ export const PEBBLE_BED_VOID_FRACTION = 0.39;
  * same matrix grade, same emissivity, same correlation.
  *
  * Pebbles are A3-3 fine-grain matrix graphite, NOT the NBG-18 the reflector
- * blocks are made of - a factor of five in k300, and the reason the pebbles
- * burn before the reflector does.
+ * blocks are made of: it conducts worse, and burns first.
  */
 export function fuelPebbleBedProperties(particleDiameter: number): {
   voidFraction: number;
   particleDiameter: number;
   emissivity: number;
-  solidK300: number;
 } {
   return {
     voidFraction: PEBBLE_BED_VOID_FRACTION,
     particleDiameter,
     emissivity: A3_3.emissivity,
-    solidK300: A3_3.k300,
   };
 }
 
@@ -314,17 +343,16 @@ export function fuelPebbleBedProperties(particleDiameter: number): {
  * temperature T with `ncg` in its voids. The single entry point for both the
  * core and a spilled heap.
  *
- * Radiation across the voids goes as T^3 and overtakes the stagnant path at
- * about 500 K - by 1200 K it is 96% of the total and the bed conducts better
- * than many metals. That is not a separate model that switches on; the two
- * terms are always summed.
+ * Radiation across the voids overtakes the stagnant path at about 700 K, and
+ * by 1200 K is four fifths of the total. That is not a separate model that
+ * switches on; the two terms are always summed.
  */
 export function fuelPebbleBedConductivity(
   kGas: number, T: number, particleDiameter: number,
 ): number {
   const p = fuelPebbleBedProperties(particleDiameter);
   return bedEffectiveConductivity(
-    kGas, graphiteThermalConductivity(T, { ...A3_3, k300: p.solidK300 }),
+    kGas, pebbleMatrixConductivity(T),
     p.voidFraction, T, p.particleDiameter, p.emissivity);
 }
 
@@ -338,7 +366,7 @@ export function bedEffectiveConductivity(
 ): number {
   return (
     bedStagnantConductivity(kGas, kSolid, voidFrac) +
-    bedRadiativeConductivity(T, particleDiameter, emissivity)
+    bedRadiativeConductivity(T, particleDiameter, emissivity, kSolid, voidFrac)
   );
 }
 

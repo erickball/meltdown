@@ -192,8 +192,8 @@
         "fuelTemperature": 1114,
         "matrixStartTemperature": 1095,
         "reflectorStartTemperature": {
-          "inner": 872,
-          "outer": 578
+          "inner": 841,
+          "outer": 579
         },
         "activeFuelHeight": 8.9,
         "coreBottomElevation": 0.4,

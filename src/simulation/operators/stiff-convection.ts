@@ -71,6 +71,12 @@
  *
  * The wall gives up exactly what the fluid receives.
  *
+ * A PEBBLE BED'S GAS. What one surface gives the gas between the pebbles
+ * depends on the others round it (bed-gas.ts), so those are taken together,
+ * all or none: each has its edge to the gas node, with the slope of its heat
+ * in the gas's temperature, and one to each of the others, with minus the
+ * slope in that one's. Such an edge can be negative. The whole is not.
+ *
  * SOLIDS. Two solids joined by a conduction path (ThermalConnection) are the
  * same relaxation and take part on the same terms: same criterion, same
  * coupled solve, in one piece with any stiff walls they touch. The fuel
@@ -91,6 +97,7 @@ import {
   convectionPairHeat, convectionPairParts, makeConvectionNodeProps, getConvectionHeatRates,
   recordConvectionHeatRate, fluidHeatCapacity, nodeHeatCapacity, conductionConductance, CRITICAL_PRESSURE,
 } from './rate-operators';
+import { bedGasCoupling, bedGasOf, type BedGas } from './bed-gas';
 
 /** Relative size of every differencing step here (wall temperature, fluid
  *  energy, fluid mass). A numerical-differentiation step, not a physical
@@ -300,7 +307,8 @@ export function applyStiffConvection(
     /** Which of a vessel's two regions the wall is against here. */
     region?: Side;
     g: number; q0: number; from: number; to: number;
-    pair: { wall: ConvectionConnection } | { solids: ThermalConnection };
+    pair: { wall: ConvectionConnection } | { solids: ThermalConnection }
+      | { surfaces: [ConvectionConnection, ConvectionConnection] };
   }
   const stiff: Stiff[] = [];
   const index = new Map<string, number>();
@@ -319,6 +327,7 @@ export function applyStiffConvection(
     const reach = T + dt * Math.max(0, k0.thermalNodes.get(conn.thermalNodeId)?.dTemperature ?? 0);
     return reach > f.temperature && reach > saturationTemperature(f.pressure);
   };
+  const beds = new Map<BedGas, { walls: Stiff[]; any: boolean }>();
   for (const conn of conns) {
     const fluid = state.flowNodes.get(conn.flowNodeId);
     const wall = state.thermalNodes.get(conn.thermalNodeId);
@@ -373,22 +382,49 @@ export function applyStiffConvection(
     } finally {
       wall.temperature = T;
     }
-    const g = (qUp - qDown) / (2 * h);
+    let g = (qUp - qDown) / (2 * h);
+    const bed = bedGasOf(conn, cache);
+    if (bed) {
+      const i = bed.surfaces.findIndex(s => s.id === conn.id);
+      bedGasCoupling(state, bed, cache)[i].forEach((k, j) => { if (j !== i) g += k; });
+    }
     if (!Number.isFinite(g)) {
       throw new Error(`[StiffConvection] pair '${conn.id}' has a non-finite conductance ` +
         `(q(${T + h} K)=${qUp} W, q(${T - h} K)=${qDown} W)`);
     }
-    if (!(dt * g * (1 / Cw + 1 / Cf) > 1) && !mayBoil(cache.nozzle.get(conn.id) ?? fluid, conn)) continue;
+    const fast = dt * g * (1 / Cw + 1 / Cf) > 1 || mayBoil(cache.nozzle.get(conn.id) ?? fluid, conn);
+    if (!fast && !bed) continue;
     const q0 = liveQ.get(conn.id);
     if (q0 === undefined) {
       throw new Error(`[StiffConvection] pair '${conn.id}' has no duty from the first stage - ` +
         `the convection operator must have evaluated this state`);
+    }
+    if (bed) {
+      let held = beds.get(bed);
+      if (!held) beds.set(bed, held = { walls: [], any: false });
+      held.walls.push({ pair: { wall: conn }, g, q0, from: -1, to: -1 });
+      held.any ||= fast;
+      continue;
     }
     stiff.push({
       pair: { wall: conn }, g, q0,
       from: nodeIndex('w:' + conn.thermalNodeId, { wallId: conn.thermalNodeId }),
       to: nodeIndex('f:' + conn.flowNodeId, { fluidId: conn.flowNodeId }),
     });
+  }
+  for (const [bed, { walls, any }] of beds) {
+    if (!any) continue;
+    const wallIndex = (s: ConvectionConnection): number => nodeIndex('w:' + s.thermalNodeId, { wallId: s.thermalNodeId });
+    for (const e of walls) {
+      const { wall } = e.pair as { wall: ConvectionConnection };
+      e.from = wallIndex(wall);
+      e.to = nodeIndex('f:' + wall.flowNodeId, { fluidId: wall.flowNodeId });
+      stiff.push(e);
+    }
+    const coupling = bedGasCoupling(state, bed, cache);
+    bed.surfaces.forEach((a, i) => bed.surfaces.forEach((b, j) => {
+      if (j > i && coupling[i][j] !== 0) stiff.push({ pair: { surfaces: [a, b] }, g: -coupling[i][j], q0: 0, from: wallIndex(a), to: wallIndex(b) });
+    }));
   }
   for (const conn of state.thermalConnections) {
     const a = state.thermalNodes.get(conn.fromNodeId);
@@ -513,13 +549,24 @@ export function applyStiffConvection(
     };
     edges.forEach((e, j) => {
       const duty = duties[j];
-      const conn = 'wall' in e.pair ? e.pair.wall : e.pair.solids;
+      const conn = 'wall' in e.pair ? e.pair.wall : 'solids' in e.pair ? e.pair.solids : e.pair.surfaces[0];
       if (!Number.isFinite(duty)) {
         throw new Error(`[StiffConvection] pair '${conn.id}' got a non-finite duty ` +
           `(g=${e.g} W/K, q0=${e.q0} W, dt=${dt} s)`);
       }
-      // (A wall against two regions has an edge to each)
-      conn.implicitDuty = e.region ? (conn.implicitDuty ?? 0) + duty : duty;
+      if ('surfaces' in e.pair) {
+        // One surface more to the gas, the other as much less
+        e.pair.surfaces.forEach((s, side) => {
+          const more = side === 0 ? duty : -duty;
+          s.implicitDuty = (s.implicitDuty ?? 0) + more;
+          recordConvectionHeatRate(s.id, s.implicitDuty);
+          heatSolid(s.thermalNodeId, -more);
+        });
+        return;
+      }
+      // (A wall against two regions has an edge to each, and one in a pebble
+      // bed to the other surfaces round it)
+      conn.implicitDuty = (conn.implicitDuty ?? 0) + duty;
       const change = duty - e.q0;
       if ('solids' in e.pair) {
         heatSolid(e.pair.solids.fromNodeId, -change);

@@ -5898,7 +5898,6 @@ function createReflectorThermalNodes(plantState: PlantState, state: SimulationSt
           voidFraction: PEBBLE_BED_VOID_FRACTION, // random close packing of spheres
           particleDiameter: pebbleGeo.pebbleDiameter,
           emissivity: A3_3.emissivity,
-          solidK300: A3_3.k300,
           shapeFactor: bedShapeFactor,
           seriesShapeFactor:
             (2 * Math.PI * seg.sideHeight) /

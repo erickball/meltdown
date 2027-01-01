@@ -33,6 +33,7 @@ import {
   bedStagnantConductivity,
   bedRadiativeConductivity,
   bedEffectiveConductivity,
+  pebbleMatrixConductivity,
   intrinsicOxidationRateConstant,
   internalSurfacePerVolume,
   characteristicPoreRadius,
@@ -96,6 +97,7 @@ import {
   knudsenDiffusivity,
   effectivePoreDiffusivity,
   createGasComposition,
+  mixtureThermalConductivity,
   mixtureCv,
 } from './gas-properties.js';
 import type { NeutronicsState, FlowNode, SimulationState, ControllerState } from './types.js';
@@ -908,6 +910,17 @@ test('bed radiation takes over as it heats: k_eff strengthens with T^3', () => {
     `pebble bed at 1200 K should be ~10-20 W/m-K, got ${hot.toFixed(2)}`);
 });
 
+test('bed conductivity follows the NRC curve checked against SANA', () => {
+  // "New Effective Conductivity" of Figure G-4, ADAMS ML040650090 App. G:
+  // 60 mm pebbles, 0.39 void, emissivity 0.8, helium, irradiated matrix. It
+  // has a pebble-contact term besides, a few percent, that this has not.
+  for (const [T, published] of [[800, 8.3], [1000, 12.3], [1200, 17], [1400, 23.3], [1600, 28.7], [2000, 39.6]]) {
+    const kHe = mixtureThermalConductivity(createGasComposition({ He: 1 }), T);
+    const k = bedEffectiveConductivity(kHe, pebbleMatrixConductivity(T), 0.39, T, 0.06, 0.8);
+    assert(Math.abs(k / published - 1) < 0.1, `at ${T} K: ${k.toFixed(1)} W/m-K, published ${published}`);
+  }
+});
+
 test('Zehner-Schlunder refuses a bed whose gas out-conducts its particles', () => {
   // The closed form goes singular then negative below kappa = B. Silently
   // returning a negative conductivity would drive heat the wrong way, so it
@@ -925,7 +938,7 @@ test('Zehner-Schlunder refuses a bed whose gas out-conducts its particles', () =
 test('bed with no gas still conducts by radiation alone', () => {
   // Depressurisation must degrade the bed continuously onto the radiative
   // limit, not step or divide by zero.
-  const kRad = bedRadiativeConductivity(1200, 0.06, 0.85);
+  const kRad = bedRadiativeConductivity(1200, 0.06, 0.85, 40, 0.39);
   const kThin = bedEffectiveConductivity(1e-4, 40, 0.39, 1200, 0.06, 0.85);
   assert(kRad > 5, `radiative conductivity at 1200 K should be ~10 W/m-K, got ${kRad.toFixed(2)}`);
   assert(Number.isFinite(kThin) && kThin > kRad * 0.95,

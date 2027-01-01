@@ -844,8 +844,6 @@ export interface ThermalConnection {
     particleDiameter: number;
     /** Particle surface emissivity (-) */
     emissivity: number;
-    /** Particle material conductivity at 300 K (W/m-K) */
-    solidK300: number;
     /**
      * Shape factor (m) converting effective conductivity to conductance:
      * conductance = k_eff * shapeFactor. For the average-to-surface path

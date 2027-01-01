@@ -105,7 +105,7 @@ const START = {
   shellMean: 619,        // K - the shell-side helium, averaged up the bundles
   pebbles: 1095,         // K
   kernels: 1114,         // K
-  reflector: { inner: 872, outer: 578 },  // K
+  reflector: { inner: 841, outer: 579 },  // K
   economizer: 0.724,     // of the tube length, feed end
   superheater: 0.102,    // of the tube length, steam end
   // The boiler is filled as if each section were heated evenly along its
