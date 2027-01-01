@@ -38,7 +38,7 @@ import {
 } from './neutronics';
 import * as Water from '../water-properties';
 import { forcedNusselt } from '../plain-convection';
-import { coolantOf, requireSameCoolant, requireWater } from '../coolant';
+import { coolantOf, liquidVolumeFraction, requireSameCoolant, requireWater } from '../coolant';
 import { solveMixtureState, nodeGasVolume, type MixtureState } from '../mixture-properties';
 import { simulationConfig } from '../types';
 import { GAP_TIME } from './rod-burst';
@@ -80,8 +80,10 @@ import {
   graphiteSpecificHeat,
   reflectorConductivity,
   bedEffectiveConductivity,
+  bedStagnantConductivity,
   pebbleMatrixConductivity,
   pebbleBedNusselt,
+  wetBedNusselt,
   SIGMA_SB,
   waterVaporParticipant,
 } from '../graphite';
@@ -360,7 +362,10 @@ export function conductionConductance(
     // bare `!ncg` let a bed whose gas had been pumped out past this guard
     // and on to a fictitious air conductivity - the exact case the message
     // below says is undefined.
-    if (!gasNode.fluid.ncg || !(totalMoles(gasNode.fluid.ncg) > 0)) {
+    // (A salt or metal is the exception: as much of the bed as stands in it
+    // conducts through it instead)
+    const wet = gasNode.fluid.coolant ? liquidVolumeFraction(gasNode) : 0;
+    if (wet < 1 && (!gasNode.fluid.ncg || !(totalMoles(gasNode.fluid.ncg) > 0))) {
       throw new Error(
         `[Conduction] Packed-bed connection '${conn.id}': flow node ` +
         `'${bed.gasNodeId}' carries no non-condensable gas inventory ` +
@@ -373,12 +378,16 @@ export function conductionConductance(
     // Mean of the two node temperatures drives the bed's radiative and
     // solid conductivities - the bed physically spans between them.
     const T_bed = 0.5 * (node1.temperature + node2.temperature);
-    const kGas = mixtureThermalConductivity(gasNode.fluid.ncg, T_bed);
     const kSolid = pebbleMatrixConductivity(T_bed);
-    const kEff = bedEffectiveConductivity(
-      kGas, kSolid, bed.voidFraction, T_bed,
+    const dry = wet < 1 ? bedEffectiveConductivity(
+      mixtureThermalConductivity(gasNode.fluid.ncg!, T_bed), kSolid, bed.voidFraction, T_bed,
       bed.particleDiameter, bed.emissivity,
-    );
+    ) : 0;
+    // (No radiation through the liquid: molten fluorides let some through, but
+    // not across the centimetre between pebbles at these temperatures' colours)
+    const kEff = wet > 0
+      ? wet * bedStagnantConductivity(coolantOf(gasNode).liquidThermalConductivity(T_bed), kSolid, bed.voidFraction) + (1 - wet) * dry
+      : dry;
     // Bed resistance in series with the receiving structure's own
     // conduction path, if one was supplied.
     const seriesR = bed.seriesShapeFactor
@@ -1196,7 +1205,9 @@ export function liquidWallHeatTransfer(
     // laminar branch is not it, but the natural-convection term below is what
     // actually carries a quiescent surface, so the forced part is left to
     // fade out with Re rather than being switched off at 2300.
-    const h_forced = coolant.boilingCurve || conn.pebbleBedArea
+    const h_forced = conn.pebbleBedArea && !coolant.boilingCurve
+      ? wetBedNusselt(totalMassFlow * conn.characteristicDiameter! / (conn.pebbleBedArea * mu), Pr) * k / conn.characteristicDiameter!
+      : coolant.boilingCurve
       ? forcedConvection(conn, totalMassFlow, Re, Pr, k, mu, D)
       : (conn.bundleFactor ?? 1) * k / D * forcedNusselt(Re, Pr,
         mu / coolant.liquidViscosity(Math.max(coolant.freezes, state.thermalNodes.get(conn.thermalNodeId)?.temperature ?? T)),

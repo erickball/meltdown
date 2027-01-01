@@ -3394,8 +3394,11 @@ function createFlowNodeFromComponent(
 
       let fluid: FluidState;
       const pressure = Math.max(rv.fluid?.pressure ?? 155e5, MIN_STEAM_PRESSURE_PA); // Default PWR pressure
+      const plain = plainStart(component.id, rv.fluid, fillLevel, downcomerVolume, ncg);
 
-      if (fillLevel >= 0.999) {
+      if (plain) {
+        fluid = plain;
+      } else if (fillLevel >= 0.999) {
         const temp = rv.fluid?.temperature || 565; // ~292°C
         console.log(`[Factory] ReactorVessel ${component.id} (downcomer): creating LIQUID state at ${pressure/1e5} bar, ${temp}K`);
         fluid = createFluidState(temp, pressure, 'liquid', 0, downcomerVolume, ncg);
@@ -3462,13 +3465,19 @@ function createFlowNodeFromComponent(
 
       let initQuality = barrel.fluid?.quality ?? 0;
       const level = barrel.fillLevel;
+      // (Its level from the design, or after a run what its quality leaves)
+      const plain = plainStart(component.id, barrel.fluid,
+        (barrel.fluid?.phase === 'two-phase' && !(initQuality > 0) ? level : undefined) ?? plainLevel(barrel.fluid),
+        coreVolume, (barrel as any).initialNcg);
       if (barrel.fluid?.phase === 'two-phase' && !(initQuality > 0) && level !== undefined) {
         // The design states how full the core region is, not a quality
         const Tsat = Water.saturationTemperature(pressure);
         const vapor = Water.saturatedVaporDensity(Tsat) * (1 - level);
         initQuality = vapor / (vapor + Water.saturatedLiquidDensity(Tsat) * level);
       }
-      if (barrel.fluid?.phase === 'vapor') {
+      if (plain) {
+        fluid = plain;
+      } else if (barrel.fluid?.phase === 'vapor') {
         // Gas-cooled core: steam at its (usually tiny) partial pressure plus
         // an NCG fill (initialNcg, partial pressures in bar)
         const temp = barrel.fluid?.temperature || 700;

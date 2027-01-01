@@ -45,6 +45,7 @@ import {
 } from '../render/grid-geometry';
 import { buildGhost } from '../game/build-queue';
 import { terrainHeightAt } from '../simulation/terrain';
+import { coolantById } from '../simulation/coolant';
 import { cannotHold, fillWith, liquidsClash, portCoolant, portFluid, refillCircuit, startingConditions } from '../simulation/plant-coolants';
 import { ambientAir, DEFAULT_FORM_LOSS } from '../simulation/factory';
 import { ratedSteamFlowFor } from '../simulation/turbine-expansion';
@@ -5311,6 +5312,14 @@ export class ConstructionManager {
     }
 
     const isPebbleBed = coreProperties.fuelForm === 'pebbles';
+    const liquid = portCoolant(container as PlantComponent, '');
+    if (liquid && !isPebbleBed) {
+      const error = `${container.label || containerId} holds ${coolantById(liquid).name}, and only a core of pebbles is modelled in that so far`;
+      return { success: false, error };
+    }
+    if (liquid && liquid !== 'flibe') {
+      return { success: false, error: `${container.label || containerId} holds ${coolantById(liquid).name}; among pebbles it has to be FLiBe` };
+    }
     const rodPitch = coreProperties.rodPitch || 12.6; // mm
     const pitch_m = rodPitch / 1000;
     const coreArea = Math.PI * Math.pow(coreDiameter / 2, 2);

@@ -450,6 +450,7 @@ export const componentDefinitions: Record<string, {
     options: [
       { name: 'name', type: 'text', label: 'Name', default: 'Reactor Vessel' },
       { name: 'nqa1', type: 'checkbox', label: 'Use nuclear quality assurance standard', default: true, help: NQA1_HELP },
+      COOLANT_OPTION,
       MATERIAL_OPTION,
       { name: 'elevation', type: 'number', label: 'Elevation (Bottom)', default: 0, min: -10, max: 50, step: 0.5, unit: 'm' },
       { name: 'innerDiameter', type: 'number', label: 'Vessel Inner Diameter', default: 4.4, min: 2, max: 8, step: 0.1, unit: 'm' },

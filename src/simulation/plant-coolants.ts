@@ -3,11 +3,11 @@
  * a heat exchanger one on each side), and the rule that a circuit has one.
  * The factory refuses a plant that breaks it; the builder asks first.
  */
-import type { Connection, Fluid, PlantComponent, PlantState } from '../types';
+import type { Connection, Fluid, PlantComponent, PlantState, ReactorVesselComponent } from '../types';
 import { coolantById, WATER } from './coolant';
 
 /** What can be filled with something other than water. */
-const PLAIN_COOLANT_TYPES = ['tank', 'pipe', 'pump', 'valve', 'heatExchanger'];
+const PLAIN_COOLANT_TYPES = ['tank', 'pipe', 'pump', 'valve', 'heatExchanger', 'reactorVessel', 'coreBarrel'];
 
 export type HxSide = 'tube' | 'shell';
 
@@ -35,6 +35,14 @@ export function cannotHold(c: PlantComponent, coolant: string, plant: PlantState
     return `${who}: a once-through boiler has water inside its tubes and gas outside`;
   }
   if (c.type === 'tank' && c.twoRegions) return `${who} with separate steam and water temperatures: that is a model of water`;
+  const core = (c.type === 'reactorVessel' ? plant.components.get((c as ReactorVesselComponent).coreBarrelId!) : c) as
+    { fuelRodCount?: number; fuelForm?: string } | undefined;
+  if ((c.type === 'reactorVessel' || c.type === 'coreBarrel') && (core?.fuelRodCount ?? 0) > 0) {
+    if (core!.fuelForm !== 'pebbles') return `${who}: only a core of pebbles is modelled in a liquid other than water so far`;
+    // (Nitrate burns hot graphite; what metal does between pebbles is not modelled)
+    if (coolant !== 'flibe') return `${who}: among pebbles it has to be FLiBe`;
+  }
+  if (c.type === 'coreBarrel') return null;   // (it stands in its vessel, which is joined to it)
   const around = c.containedBy ? plant.components.get(c.containedBy) : undefined;
   if (around && around.type !== 'building' && c.type !== 'pipe') {
     return `${who} inside '${around.id}': only a building can have it standing in it`;

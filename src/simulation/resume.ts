@@ -42,7 +42,7 @@
  *    component is edited (the audit skips them for that reason).
  */
 
-import { coolantOf, WATER } from './coolant';
+import { coolantOf, WATER, liquidVolumeFraction } from './coolant';
 import { adoptUndividedWalls } from './wall-sections';
 import { leakArea } from './building-leakage';
 import { fansOf } from './building-exhaust';
@@ -66,19 +66,6 @@ import { carryElectricalState, writeElectricalToPlant } from './electrical';
 // ============================================================================
 // Small helpers
 // ============================================================================
-
-/** Liquid volume fraction of a node (what fillLevel means). */
-function liquidVolumeFraction(node: FlowNode): number {
-  const coolant = coolantOf(node);
-  const f = node.fluid;
-  if (f.phase === 'liquid') return 1;
-  if (f.phase === 'vapor') return 0;
-  const rho_f = coolant.saturatedLiquidDensity(f.temperature);
-  const liquidVolume = (f.mass * (1 - f.quality)) / rho_f;
-  // fillLevel is defined on [0,1]; table roundoff can put the ratio a hair
-  // outside, which is not a physical statement worth preserving
-  return Math.min(1, Math.max(0, liquidVolume / node.volume));
-}
 
 /** Vapor-space volume of a node (for live NCG partial pressure). */
 /**
