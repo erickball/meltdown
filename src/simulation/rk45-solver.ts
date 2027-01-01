@@ -1,8 +1,8 @@
 import { pumpDriven } from './operators/pump-curve';
-import { averageState, outEnthalpy, outLines, turnover } from './operators/flushed-node';
+import { addGasFlow, averageState, flushes, outEnthalpy, outGasShare, outLines } from './operators/flushed-node';
 import { fireDueScenarioEvents } from './scenario';
 import { applyStiffConvection, clearStiffConvection } from './operators/stiff-convection';
-import { clearStarvedOxidant, feedStarvedCladding, planStarvedOxidant } from './operators/starved-oxidant';
+import { clearStarvedOxidant, feedStarvedMetal, planStarvedOxidant } from './operators/starved-oxidant';
 /**
  * RK45 Solver with Embedded Error Estimation
  *
@@ -88,6 +88,7 @@ export interface ThermalNodeRates {
   dTemperature: number;  // K/s - rate of temperature change (for solids)
   dMass?: number;        // kg/s - mass relocation between solid nodes (corium)
   dOxidizedFraction?: number;  // 1/s - rate of cladding oxidation (for cladding nodes only)
+  dSteelOxidized?: Record<string, number>; // kg/s - steel turning to oxide, per face (steel-oxidation.ts)
   dGraphiteBurnoff?: number;   // 1/s - rate of graphite consumption by oxidation
   dFpNobleGas?: number;   // mol/s - fission-product noble gas leaving the fuel (negative)
   dFpVolatile?: number;   // mol/s - volatile fission products leaving the fuel (negative)
@@ -290,6 +291,12 @@ function addLayerRates(a: number[] | undefined, b: number[] | undefined, f: numb
   return out;
 }
 
+/** Add f*b to `into`, face by face. */
+function addFaceRates(into: Record<string, number>, b: Record<string, number> | undefined, f: number): Record<string, number> {
+  for (const face in b) into[face] = (into[face] ?? 0) + b[face] * f;
+  return into;
+}
+
 export function addRates(a: StateRates, b: StateRates): StateRates {
   const result = createZeroRates();
 
@@ -358,6 +365,9 @@ export function addRates(a: StateRates, b: StateRates): StateRates {
     // Combine oxidation rates if either has them
     if (aRates.dOxidizedFraction !== undefined || bRates.dOxidizedFraction !== undefined) {
       combined.dOxidizedFraction = (aRates.dOxidizedFraction ?? 0) + (bRates.dOxidizedFraction ?? 0);
+    }
+    if (aRates.dSteelOxidized || bRates.dSteelOxidized) {
+      combined.dSteelOxidized = addFaceRates({ ...aRates.dSteelOxidized }, bRates.dSteelOxidized, 1);
     }
     if (aRates.dGraphiteBurnoff !== undefined || bRates.dGraphiteBurnoff !== undefined) {
       combined.dGraphiteBurnoff = (aRates.dGraphiteBurnoff ?? 0) + (bRates.dGraphiteBurnoff ?? 0);
@@ -509,6 +519,7 @@ export function accumulateRates(target: StateRates, source: StateRates, factor =
     if (r.dOxidizedFraction !== undefined) {
       t.dOxidizedFraction = (t.dOxidizedFraction ?? 0) + r.dOxidizedFraction * factor;
     }
+    if (r.dSteelOxidized) t.dSteelOxidized = addFaceRates(t.dSteelOxidized ?? {}, r.dSteelOxidized, factor);
     if (r.dGraphiteBurnoff !== undefined) {
       t.dGraphiteBurnoff = (t.dGraphiteBurnoff ?? 0) + r.dGraphiteBurnoff * factor;
     }
@@ -615,6 +626,7 @@ export function scaleRates(rates: StateRates, factor: number): StateRates {
     if (r.dOxidizedFraction !== undefined) {
       scaled.dOxidizedFraction = r.dOxidizedFraction * factor;
     }
+    if (r.dSteelOxidized) scaled.dSteelOxidized = addFaceRates({}, r.dSteelOxidized, factor);
     if (r.dGraphiteBurnoff !== undefined) {
       scaled.dGraphiteBurnoff = r.dGraphiteBurnoff * factor;
     }
@@ -809,6 +821,9 @@ export function applyRatesToState(state: SimulationState, rates: StateRates, dt:
         node.oxidation.oxidizedFraction += nodeRates.dOxidizedFraction * dt;
         // Clamp to [0, 1]
         node.oxidation.oxidizedFraction = Math.max(0, Math.min(1, node.oxidation.oxidizedFraction));
+      }
+      if (nodeRates.dSteelOxidized) {
+        node.steelOxidized = addFaceRates({ ...node.steelOxidized }, nodeRates.dSteelOxidized, dt);
       }
       // Graphite burn-off. The rate is proportional to the remaining
       // internal surface, which goes to zero as burnoff -> 1, so 1 is an
@@ -2287,18 +2302,22 @@ export class RK45Solver {
     const flushed: [FlowNode, FlowNode][] = [];
     for (const [id, out] of outgoing) {
       const node = state.flowNodes.get(id);
-      if (!node || node.isBoundary || node.otsg || node.layers || !(turnover(node, out, dt) > 1)) continue;
-      const rates = k0.flowNodes.get(id)!, net = { dMass: rates.dMass, dEnergy: rates.dEnergy, dNcg: rates.dNcg, ramp: 0 };
+      if (!node || node.isBoundary || node.otsg || node.layers || !(flushes(node, out, dt, averages.get(id)) > 1)) continue;
+      const rates = k0.flowNodes.get(id)!, net = { dMass: rates.dMass, dEnergy: rates.dEnergy, dNcg: { ...rates.dNcg }, ramp: 0 };
       for (const [donorId, lines] of outgoing) {
         const average = averages.get(donorId), donor = state.flowNodes.get(donorId)!;
         if (!average) continue;
         // (A donor flushed itself sends the same all through the step)
-        const steady = turnover(donor, lines, dt) > 1;
+        const steady = flushes(donor, lines, dt, average) > 1;
         for (const l of lines) {
           if ((l.fromEnd ? l.conn.toNodeId : l.conn.fromNodeId) !== id) continue;
           const more = l.flow * (outEnthalpy(average, l) - outEnthalpy(donor, l));
           net.dEnergy += more;
           if (!steady) net.ramp += more;
+          const gas = outGasShare(donor, l), gasThen = outGasShare(average, l);
+          net.dMass += l.flow * (gas - gasThen);
+          addGasFlow(net.dNcg, average.fluid.ncg, l.flow * gasThen);
+          addGasFlow(net.dNcg, donor.fluid.ncg, -l.flow * gas);
         }
       }
       flushed.push([node, averageState(node, dt, net, out)]);
@@ -2574,7 +2593,7 @@ export class RK45Solver {
         if (op.movesFluid) this.stageTransport = opRates;
       }
       failingOp = 'starved oxidant';
-      feedStarvedCladding(constrainedState, totalRates);
+      feedStarvedMetal(constrainedState, totalRates);
     } catch (e) {
       const message = e instanceof Error ? e.message : String(e);
       // Throttled: a stage refusal is a normal part of finding the step size,

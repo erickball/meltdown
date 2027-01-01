@@ -189,8 +189,8 @@ export interface ThermalNode {
   //   metal:    unoxidized metal (kg) carried in with the melt - Zr from
   //             unreacted cladding, Fe from melted vessel steel. MCCI gas
   //             (H2O/CO2 from concrete) oxidizes it to H2/CO.
-  //   slagMass: decomposed-concrete oxides (kg) stirred into the melt by
-  //             MCCI. Carries no fission products or decay heat.
+  //   slagMass: oxides (kg) that were never fuel: decomposed concrete
+  //             stirred in by MCCI, and rust on steel that melted. Carries no fission products or decay heat.
   // Fuel-oxide content is DERIVED: mass - metal - slag (never integrated
   // separately, so the breakdown cannot drift from the total).
   metal?: { zr: number; fe: number };
@@ -296,6 +296,11 @@ export interface ThermalNode {
     totalZrMass: number;            // kg - total Zr mass available for oxidation
     associatedCoolantNode: string;  // FlowNode ID where H₂ is released
   };
+
+  /** Steel nodes: kg of the as-built metal turned to oxide through each face,
+   *  by the id of the convection connection that face has
+   *  (operators/steel-oxidation.ts). Absent until the first step. */
+  steelOxidized?: Record<string, number>;
 
   /**
    * Graphite oxidation state (graphite nodes: pebble matrix, reflector).
@@ -2548,9 +2553,14 @@ export interface BurstState {
     failure?: { time: number; towardNeighbour: boolean; differential: number };
   }>;
   isCreepRupture?: boolean;          // True if the failure was creep-driven
+  /** This boundary is a vessel's lower head (operators/lower-head.ts). Its
+   *  hole is what the melt has made of it; no pressure check applies, that is
+   *  the vessel wall's own business. `tubeCount`, `tubesFailed` and
+   *  `tubeStrengthOffset` count its penetrations. */
+  isLowerHead?: boolean;
+  /** Outside diameter of one of those (m). */
+  penetrationDiameter?: number;
   // True once the vessel lower head has melted through (corium attack).
-  // The break then sits at the vessel bottom and its size follows the
-  // melted-away head fraction rather than overpressure alone.
   isMeltThrough?: boolean;
   // Buildings only: the MCCI ablation front has eaten through the basemat
   // (fired once, from BurstCheckOperator). No gas break is opened - the
@@ -2608,6 +2618,7 @@ export interface AtmosphereRelease {
 export interface StarvedOxidant {
   /** What the pool gains, mol/s, mean over the step. */
   change: number;
-  /** Which cladding nodes use it, and what share of it each gets. */
-  users: Array<{ id: string; share: number }>;
+  /** What uses it, and what share of it each gets: a cladding node, or a
+   *  steel node's face (`face`, its convection connection). */
+  users: Array<{ id: string; share: number; face?: string }>;
 }

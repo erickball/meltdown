@@ -76,6 +76,7 @@ function melting(): SimulationState {
   fuel.mass -= 12000;
   clad.mass -= 2000;
   head.temperature = 1690;
+  head.mass *= 0.97;   // (gone through the hole it leaves)
   Object.assign(debris, { temperature: 2400, mass: 8000, metal: { zr: 700, fe: 900 }, slagMass: 500 });
   return state;
 }
