@@ -372,7 +372,10 @@ const THIRD_BODY_EFFICIENCY: Record<string, number> = {
   Ar: 0.5,
   He: 0.5,
   Xe: 0.5,
-  CsI: 1.0,   // aerosol trace; efficiency immaterial at its concentrations
+  // The fission product classes are an aerosol trace: their efficiency is
+  // immaterial at the concentrations they reach, and 1.0 is the default
+  // anything unlisted would get anyway.
+  I: 1.0, Cs: 1.0, Te: 1.0, BaSr: 1.0, Ru: 1.0, Ce: 1.0, La: 1.0, Ag: 1.0,
 };
 
 /** Where a node's gas is: above the level of one whose water has a temperature of its own. */

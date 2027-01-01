@@ -46,6 +46,7 @@ const TESTS: TestDef[] = [
   { file: 'scripts/test-plant-scenarios.ts', fast: false },
   { file: 'scripts/check-spill-to-fire.ts', fast: false },
   { file: 'src/simulation/test-suite.ts', fast: true },
+  { file: 'scripts/check-lattice-cell.ts', fast: true },
   { file: 'scripts/test-hx-geometry.ts', fast: true },
   { file: 'scripts/test-building-leakage.ts', fast: true },
   { file: 'scripts/test-building-exhaust.ts', fast: true },

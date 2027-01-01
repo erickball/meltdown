@@ -5,7 +5,7 @@
  * 1. The apparent-heat-capacity latent plateau absorbs ~m*L crossing the
  *    melting range while temperature stalls.
  * 2. meltFraction ramps 0 -> 1 across the melting point.
- * 3. Arrhenius fission-product release: hot fuel releases Xe/CsI to the
+ * 3. Arrhenius fission-product release: hot fuel releases Xe and aerosol to the
  *    coolant with inventory conservation; cold fuel releases ~nothing.
  *
  * Run: npx tsx scripts/test-fuel-melt.ts
@@ -109,8 +109,8 @@ function makeReleaseState(T_fuel: number): SimulationState {
     `dNG=${fuelRates.dFpNobleGas}`);
   check('release conserves moles (fuel loss = coolant gain)',
     Math.abs((fuelRates.dFpNobleGas ?? 0) + (coolRates.dNcg?.Xe ?? 0)) < 1e-12 &&
-    Math.abs((fuelRates.dFpVolatile ?? 0) + (coolRates.dNcg?.CsI ?? 0)) < 1e-12,
-    `Xe ${coolRates.dNcg?.Xe} vs ${fuelRates.dFpNobleGas}; CsI ${coolRates.dNcg?.CsI} vs ${fuelRates.dFpVolatile}`);
+    Math.abs((fuelRates.dFpVolatile ?? 0) + (coolRates.dNcg?.Cs ?? 0)) < 1e-12,
+    `Xe ${coolRates.dNcg?.Xe} vs ${fuelRates.dFpNobleGas}; Cs ${coolRates.dNcg?.Cs} vs ${fuelRates.dFpVolatile}`);
   check('volatiles release slower than noble gases',
     Math.abs(fuelRates.dFpVolatile ?? 0) / 250 < Math.abs(fuelRates.dFpNobleGas ?? 0) / 700,
     `fractional rates vol=${(fuelRates.dFpVolatile ?? 0) / 250} ng=${(fuelRates.dFpNobleGas ?? 0) / 700}`);

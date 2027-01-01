@@ -61,6 +61,7 @@
  *   generator breaker. A tripped turbine coasts down on its windage.
  */
 
+import { traceDemand } from './trace-heating';
 import type { PlantState, PlantComponent } from '../types';
 import type {
   PumpState,
@@ -376,18 +377,32 @@ function motorDemandW(p: PumpState, conns: Map<string, FlowConnection>): number 
   return (hydraulic + losses) / MOTOR_EFFICIENCY;
 }
 
+/** W that trace heating round a part asks for. */
+function traceOn(state: SimulationState, id: string): number {
+  const node = state.flowNodes.get(id);
+  return node ? traceDemand(node) : 0;
+}
+
+/** Trace heating round a pump or valve lives on the motor's supply. */
+function powerTrace(state: SimulationState, load: ElecLoad): void {
+  const node = state.flowNodes.get(load.id);
+  if (node?.traceHeating) node.heaterPowered = load.powered;
+}
+
 /** Electrical input a powered load draws right now (W). */
 function loadDemandW(load: ElecLoad, state: SimulationState, conns: Map<string, FlowConnection>): number {
   switch (load.kind) {
     case 'pump': {
+      // (a pump's trace heating is fed with its motor)
       const p = state.components.pumps.get(load.id)!;
-      if (p.pumpType !== 'compressor') return motorDemandW(p, conns);
-      return p.running ? (compressorDuty(state, p)?.shaftPower ?? 0) / MOTOR_EFFICIENCY : 0;
+      const motor = p.pumpType !== 'compressor' ? motorDemandW(p, conns)
+        : p.running ? (compressorDuty(state, p)?.shaftPower ?? 0) / MOTOR_EFFICIENCY : 0;
+      return motor + traceOn(state, load.id);
     }
     case 'fan':
       return fansOf(state, load.id).reduce((w, p) => w + motorDemandW(p, conns), 0);
     case 'heater':
-      return state.flowNodes.get(load.id)?.heaterPower ?? 0;
+      return (state.flowNodes.get(load.id)?.heaterPower ?? 0) + traceOn(state, load.id);
     case 'controller':
     case 'rps':
       return CONTROL_CABINET_W;
@@ -397,7 +412,8 @@ function loadDemandW(load: ElecLoad, state: SimulationState, conns: Map<string, 
     case 'porv':
       // A valve operator draws only while it strokes, for seconds at a time;
       // it needs a live bus to move but adds nothing to the steady load.
-      return 0;
+      // (Trace heating round it does)
+      return traceOn(state, load.id);
   }
 }
 
@@ -734,6 +750,7 @@ export function solveElectrical(state: SimulationState, dt: number): void {
         const p = state.components.pumps.get(load.id);
         if (!p) throw new Error(`[Electrical] Pump load '${load.id}' has no pump in the simulation.`);
         p.powered = load.powered;
+        powerTrace(state, load);
         break;
       }
       case 'fan':
@@ -744,6 +761,7 @@ export function solveElectrical(state: SimulationState, dt: number): void {
         const v = state.components.valves.get(load.id);
         if (!v) throw new Error(`[Electrical] Valve load '${load.id}' has no valve in the simulation.`);
         v.powered = load.powered;
+        powerTrace(state, load);
         break;
       }
       case 'controller': {

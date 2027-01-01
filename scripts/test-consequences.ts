@@ -110,7 +110,7 @@ function record(source: number | null, start = 0): ReleaseRecord {
     sources: [{ coolingAge: source, initialNoble: n, initialVolatile: v }],
     history: [{ start: 0, end: start, power: 0, noble: [0], volatile: [0] },
       { start, end: start + 600, power: 0, noble: [n / 2], volatile: [v / 10] }].filter(b => b.end > b.start),
-    segments: [{ path: 'x', start, end: start + 600, xe: n / 2, csi: v / 10, gasMass: 1, steamMass: 0, liquidMass: 0, molK: 1e4, height: 10 }],
+    segments: [{ path: 'x', start, end: start + 600, xe: n / 2, aerosol: v / 10, gasMass: 1, steamMass: 0, liquidMass: 0, molK: 1e4, height: 10 }],
   };
 }
 

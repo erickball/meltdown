@@ -2,7 +2,8 @@
  * HOW BIG THE AEROSOL IS.
  *
  * The plant carries its fission-product aerosol as TWO moments per vapour
- * space: how much of it there is (GasComposition.CsI, mol, which is mass) and
+ * space: how much of it there is (the mass of the fission product classes,
+ * GasComposition.I, Cs, Te, ..., which share one cloud) and
  * how many particles that mass is divided into (GasComposition.AeroN, mol of
  * PARTICLES - see gas-properties.ts for why a particle count rides in the gas
  * composition). Everything below follows from the ratio of the two: a dense
@@ -25,12 +26,21 @@
  * tail is also what carries most of the settling (below), so it is doing real
  * work, not decoration.
  *
- * WHAT A PARTICLE IS MADE OF. One density, CsI's 4510 kg/m3, for everything
- * airborne. Real aerosol is mixed oxide and hydroxide with a lower density
- * (~2000-3000) and, in steam, is hygroscopic and grows; both are left for the
- * fission-product class split to bring in.
+ * ONE CLOUD, ALL THE CLASSES. The classes share a single size distribution
+ * and a single particle count: particles of different classes collide and
+ * stick to each other as readily as to their own, so after any time at all in
+ * the same space they are the same particles, each carrying every class in
+ * proportion. What that costs is that settling then removes every class in
+ * the same proportion - two releases into one space at different times, or a
+ * class released coarse and another fine, are averaged together at once, and
+ * a sectional code (MELCOR's RN1) keeps them apart by tracking classes per
+ * size bin instead.
+ *
+ * WHAT A PARTICLE IS MADE OF. One density, CsI's 4510 kg/m3, for every class.
+ * Real aerosol is mixed oxide and hydroxide with a lower density (~2000-3000)
+ * and, in steam, is hygroscopic and grows; both are still to come.
  */
-import { R_GAS, type GasComposition } from './gas-properties';
+import { FP_CLASSES, GAS_PROPERTIES, R_GAS, type GasComposition } from './gas-properties';
 
 /** kg/m3 - CsI, which is what the aerosol is taken to be made of. */
 export const AEROSOL_DENSITY = 4510;
@@ -42,8 +52,21 @@ const LN2_SIGMA = Math.log(AEROSOL_SIGMA_G) ** 2;
 /** Particles per mol of them, i.e. Avogadro. */
 export const PARTICLES_PER_MOL = 6.02214076e23;
 
-/** kg/mol - CsI, the molar mass the airborne mass is counted in. */
+/** kg/mol - caesium iodide, the molar mass the particle count is priced in. */
 export const M_CSI = 0.25981;
+
+/** Molar masses of the classes, in the order FP_CLASSES lists them. */
+const CLASS_MASSES: readonly number[] = FP_CLASSES.map(c => GAS_PROPERTIES[c].molecularWeight);
+
+/**
+ * kg of airborne fission products in a space: the classes, summed. This is
+ * the mass moment - what the count below is a count of.
+ */
+export function aerosolMass(ncg: GasComposition): number {
+  let m = 0;
+  for (let i = 0; i < FP_CLASSES.length; i++) m += (ncg[FP_CLASSES[i]] ?? 0) * CLASS_MASSES[i];
+  return m;
+}
 
 /**
  * m - count median diameter the aerosol is BORN at, where fuel lets it go.
@@ -63,9 +86,9 @@ export function particleMass(dg: number): number {
   return AEROSOL_DENSITY * (Math.PI / 6) * dg ** 3 * Math.exp(4.5 * LN2_SIGMA);
 }
 
-/** mol of particles per mol of CsI, as the fuel lets it go. */
-export const AEROSOL_MOL_PER_MOL_CSI =
-  M_CSI / particleMass(AEROSOL_SOURCE_DIAMETER) / PARTICLES_PER_MOL;
+/** mol of particles per KG of aerosol, as the fuel lets it go. */
+export const AEROSOL_MOL_PER_KG =
+  1 / particleMass(AEROSOL_SOURCE_DIAMETER) / PARTICLES_PER_MOL;
 
 /**
  * Give aerosol with no whole particle counted beside it the count it would have if it had
@@ -76,7 +99,8 @@ export const AEROSOL_MOL_PER_MOL_CSI =
  * fuel letting go of it, gas carrying it - books the count with the mass.
  */
 export function seedAerosolCount(ncg: GasComposition): void {
-  if (ncg.CsI > 0 && !hasParticles(ncg)) ncg.AeroN = ncg.CsI * AEROSOL_MOL_PER_MOL_CSI;
+  const m = aerosolMass(ncg);
+  if (m > 0 && !hasParticles(ncg)) ncg.AeroN = m * AEROSOL_MOL_PER_KG;
 }
 
 /**

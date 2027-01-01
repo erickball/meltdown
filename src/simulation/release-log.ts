@@ -22,7 +22,7 @@ import { cloneSimulationState } from './solver';
 import { DECAY_HEAT_GROUPS } from './operators/neutronics';
 
 /** What is booked per opening, in the order the amounts are kept in. */
-export const RELEASE_BOOKS = ['xe', 'csi', 'gasMass', 'steamMass', 'liquidMass', 'molK'] as const;
+export const RELEASE_BOOKS = ['xe', 'aerosol', 'gasMass', 'steamMass', 'liquidMass', 'molK'] as const;
 export type ReleaseBook = typeof RELEASE_BOOKS[number];
 /** Amounts per opening (connection id): mol, mol, kg, kg, kg, mol*K. */
 export type ReleaseBooks = Map<string, number[]>;
@@ -30,7 +30,7 @@ export type ReleaseBooks = Map<string, number[]>;
 export const DEFAULT_RELEASE_BIN_S = 600;
 
 /** What an equilibrium core holds per watt it is rated at, mol/W: noble gas,
- *  and volatile aerosol of the CsI class. */
+ *  and fission-product aerosol, the classes summed (gas-properties.ts). */
 export const NOBLE_MOL_PER_W = 700e-9;
 export const VOLATILE_MOL_PER_W = 250e-9;
 
@@ -40,7 +40,7 @@ export interface ReleaseSegment {
   start: number;       // s, simulated time
   end: number;
   xe: number;          // mol of fission-product noble gas
-  csi: number;         // mol of volatile fission-product aerosol
+  aerosol: number;     // mol of fission-product aerosol, every class summed
   gasMass: number;     // kg of everything non-condensable, the two above included
   steamMass: number;   // kg
   liquidMass: number;  // kg - runs onto the ground; carries no aerosol in this model
@@ -160,7 +160,7 @@ function closeBin(state: SimulationState, log: ReleaseLog): { segments: ReleaseS
     const conn = state.flowConnections.find(c => c.id === path);
     if (!conn) throw new Error(`[ReleaseLog] '${path}' released something and is no longer in the plant`);
     segments.push({
-      path, start, end, xe: a[0], csi: a[1], gasMass: a[2], steamMass: a[3], liquidMass: a[4], molK: a[5],
+      path, start, end, xe: a[0], aerosol: a[1], gasMass: a[2], steamMass: a[3], liquidMass: a[4], molK: a[5],
       height: releaseHeight(state, conn),
     });
   }

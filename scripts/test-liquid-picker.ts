@@ -29,7 +29,7 @@ function builder() {
 
 /** A part-full tank and a pump round it, through the tubes of an exchanger. */
 function saltLoop(coolant: string) {
-  const b = builder(), C = COOLANTS[coolant], T = Math.round(C.triplePoint - 273.15 + 150);
+  const b = builder(), C = COOLANTS[coolant], T = Math.round(C.freezes - 273.15 + 150);
   const tank = b.put('tank', 0, { coolant, initialTemperature: T, initialPressure: 3, volume: 20, diameter: 2.52, pressureRating: 60 });
   const pump = b.put('pump', 12, { coolant, ratedFlow: 0.05 * C.densest, ratedHead: 15 });
   const hx = b.put('heat-exchanger', 24, { tubeCoolant: coolant, tubeCount: 400 });

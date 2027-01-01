@@ -13,7 +13,7 @@
  * the fan stopped, a building under pressure still vents through the filters.
  *
  * The filters take aerosol, and let the noble gas by. What they take is counted
- * with what has settled in the room (FlowNode.depositedCsI), where they stand,
+ * with what has settled in the room (FlowNode.deposited), where they stand,
  * and its heat with it. Not in the model: charcoal, for which there is no
  * gaseous iodine here to catch; filters clogging, or weakened by heat or damp;
  * and what is on them coming off when they burst.

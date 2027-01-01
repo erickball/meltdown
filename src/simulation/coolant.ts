@@ -35,8 +35,12 @@ export interface Coolant {
   /** K and Pa. There is no surface, and nothing boils, above them. */
   criticalTemperature: number;
   criticalPressure: number;
-  /** K, the ends of the liquid's saturation line. */
+  /** K, the cold end of the liquid's saturation line. */
   triplePoint: number;
+  /** K, where it starts to set as it cools, and the share of it that has at T.
+   *  (Water's ice is not this: it comes of the steam tables' own state.) */
+  freezes: number;
+  solidFraction(T: number): number;
   /** K, the hottest the saturation line is smooth enough to take a slope at,
    *  and the hottest either side of such a difference may be. */
   slopeCentreTop: number;
@@ -97,6 +101,9 @@ export interface Coolant {
   /** Of the solid. */
   solidCv(T: number): number;
   liquidSpecificHeat(T: number): number;
+  /** The same with what it takes to melt it, where it is setting: what a
+   *  kilogram needs for a degree. */
+  liquidHeatPerDegree(T: number): number;
   effectiveSpecificHeat(state: Water.WaterState): number;
 
   // --- Transport, liquid ----------------------------------------------------
@@ -132,6 +139,8 @@ export const WATER: Coolant = {
   criticalTemperature: 647.096,
   criticalPressure: 22.064e6,
   triplePoint: TRIPLE,
+  freezes: TRIPLE,
+  solidFraction: () => 0,
   slopeCentreTop: 646,
   slopeTop: 646.5,
   flashing: { from: 150, to: 646.75, step: 0.25 },
@@ -170,6 +179,7 @@ export const WATER: Coolant = {
   vaporCv: Water.vaporCv,
   solidCv: Water.iceCv,
   liquidSpecificHeat: Water.liquidSpecificHeat,
+  liquidHeatPerDegree: Water.liquidSpecificHeat,
   effectiveSpecificHeat: Water.effectiveSpecificHeat,
 
   surfaceTension: Water.surfaceTension,

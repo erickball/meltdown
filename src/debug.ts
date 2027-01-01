@@ -2,8 +2,9 @@
  * Debug utilities for monitoring simulation state
  */
 
+import { traceDemand } from './simulation/trace-heating';
 import { leakArea } from './simulation/building-leakage';
-import { countMedianDiameter, M_CSI, PARTICLES_PER_MOL } from './simulation/aerosol';
+import { aerosolMass, countMedianDiameter, PARTICLES_PER_MOL } from './simulation/aerosol';
 import { exchangeLegs } from './simulation/operators/exchange-flow';
 import { pressureAtConnection } from './simulation/operators/connection-hydraulics';
 import { drivesOf, fansOf, filterDrop } from './simulation/building-exhaust';
@@ -26,6 +27,8 @@ import {
   GasComposition,
   totalMoles,
   ALL_GAS_SPECIES,
+  FP_CLASSES,
+  fpClassMoles,
   GAS_PROPERTIES,
   R_GAS,
   mixtureEnergy,
@@ -549,18 +552,21 @@ export function updateDebugPanel(
       if (iceFrac > 0) {
         html += ` <span class="debug-warning" title="Mass fraction of this node's water that is solid ice">ice=${(iceFrac * 100).toFixed(1)}%</span>`;
       }
-      const airborneCsI = node.fluid.ncg?.CsI ?? 0;
-      if (airborneCsI > 1e-9) {
+      const airborne = node.fluid.ncg ? aerosolMass(node.fluid.ncg) : 0;
+      if (airborne > 1e-9) {
         const particles = (node.fluid.ncg?.AeroN ?? 0) * PARTICLES_PER_MOL;
-        const dg = particles > 0 ? countMedianDiameter(airborneCsI * M_CSI, particles) : 0;
+        const dg = particles > 0 ? countMedianDiameter(airborne, particles) : 0;
         const tip = `Fission-product aerosol airborne in this space, and the count median diameter of ` +
           `its particles (the spread around it is taken to be log-normal, sigma 2). A cloud coarsens ` +
           `as its particles collide and stick, and the coarser it is the faster it rains out: tenths ` +
           `of a micron hangs for hours, a few microns for minutes.`;
-        html += ` <span class="debug-warning" title="${tip}">aerosol ${airborneCsI.toExponential(2)}mol @ ${(dg * 1e6).toFixed(2)}&micro;m</span>`;
+        html += ` <span class="debug-warning" title="${tip}">aerosol ${(airborne * 1e3).toExponential(2)}g @ ${(dg * 1e6).toFixed(2)}&micro;m</span>`;
       }
-      if ((node.depositedCsI ?? 0) > 1e-6) {
-        html += ` <span class="debug-warning" title="CsI aerosol plated out onto this component's surfaces, or caught in a building's exhaust filters">CsI dep ${node.depositedCsI!.toFixed(3)}mol</span>`;
+      const depositedHere = node.deposited ? aerosolMass(node.deposited) : 0;
+      if (depositedHere > 1e-6) {
+        const classes = FP_CLASSES.filter(c => (node.deposited![c] ?? 0) > 0)
+          .map(c => `${c} ${node.deposited![c].toExponential(2)} mol`).join(', ');
+        html += ` <span class="debug-warning" title="Fission-product aerosol plated out onto this component's surfaces, or caught in a building's exhaust filters: ${classes}">dep ${(depositedHere * 1e3).toExponential(2)}g</span>`;
       }
       const burst = state.burstStates?.get(id);
       if (burst && !burst.isBurst && (burst.creepDamage ?? 0) > 0.01) {
@@ -575,7 +581,9 @@ export function updateDebugPanel(
       if (liquid !== WATER) {
         html += `<span style="font-size: 9px; color: #888; margin-left: 10px;">${liquid.name}, ρ=${formatDensity(massKg / node.volume)}, ` +
           `level ${(100 * nodeLiquidLevelFraction(node)).toFixed(1)}%, ` +
-          `${(node.fluid.temperature - liquid.triplePoint).toFixed(0)} K above freezing` +
+          (liquid.solidFraction(node.fluid.temperature) > 0 ? `<span class="debug-warning">${(100 * liquid.solidFraction(node.fluid.temperature)).toFixed(0)}% frozen</span>`
+            : `${(node.fluid.temperature - liquid.freezes).toFixed(0)} K above freezing`) +
+          (node.traceHeating ? `, trace heating ${node.heaterPowered === false ? 'without power' : `${(traceDemand(node) / 1e3).toFixed(1)} of ${(node.traceHeating / 1e3).toFixed(0)} kW`}` : '') +
           `${ncgMoles > 0 ? `, cover gas ${ncgMoles.toFixed(0)} mol` : ''}</span><br>`;
         continue;
       }
@@ -1054,7 +1062,7 @@ export function updateCoreDamageIndicator(state: SimulationState): void {
   const fpReleasedFrac = fpInitialNoble > 0 ? 1 - fpNobleInFuel / fpInitialNoble : 0;
 
   const envXe = state.environmentalRelease?.Xe ?? 0;
-  const envCsI = state.environmentalRelease?.CsI ?? 0;
+  const envCsI = fpClassMoles(state.environmentalRelease);
   const envXeFrac = fpInitialNoble > 0 ? envXe / fpInitialNoble : 0;
   const envCsIFrac = fpInitialVolatile > 0 ? envCsI / fpInitialVolatile : 0;
 
