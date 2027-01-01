@@ -102,7 +102,7 @@ import {
 import { answerOf, arrivesAbove, levelLegs, raises } from './vessel-layers';
 import type { Leg, Region } from '../two-region';
 import { addGasFlow, averageState, flushes, outEnthalpy, outGasShare, type NetRates, type OutLine } from './flushed-node';
-import { nodeGasVolume, solveMixtureState, vapourSpace } from '../mixture-properties';
+import { nodeGasVolume, gasPressureBesideLiquid, solveMixtureState, vapourSpace } from '../mixture-properties';
 import {
   analyzeSpdPattern, factorizeSpdFromDense, solveSpdFactor,
   factorizeLuInto, solveLuFactor, createLuWorkspace,
@@ -261,8 +261,9 @@ interface LayeredRow {
 
 /** What PressureSolver.fillingCurve says of a node that water fills up. */
 interface FillingCurve {
-  /** The rise (Pa) for `dm` kg taken in, and its slope there (Pa/kg). */
-  at(dm: number): { rise: number; slope: number };
+  /** The rise (Pa) for `dm` kg of water and `dn` mol of gas taken in, and its
+   *  slopes there (Pa/kg, Pa/mol). */
+  at(dm: number, dn?: number): { rise: number; slope: number; perMole: number };
   /** That slope to begin with, and once it is solid with liquid. */
   start: number; full: number;
   /** The mass whose room a joule takes by swelling the water, kg/J. */
@@ -2582,9 +2583,9 @@ export class PressureSolver {
     // exactly as the advection operator does.)
     const hB = useEnergy ? hNode : Float64Array.from(nodeList, (node, i) => layered.has(i) ? 0 : this.referenceEnthalpy(node));
     /** What the flows as solved bring each node: kg/s in all, kg/s of that gas,
-     *  and the heat beyond hB a kilogram, W. */
-    const netGains = (): { mass: Float64Array; gas: Float64Array; heat: Float64Array } => {
-      const mass = new Float64Array(n), gas = new Float64Array(n), heat = Float64Array.from(q);
+     *  mol/s of it, and the heat beyond hB a kilogram, W. */
+    const netGains = (): { mass: Float64Array; gas: Float64Array; moles: Float64Array; heat: Float64Array } => {
+      const mass = new Float64Array(n), gas = new Float64Array(n), moles = new Float64Array(n), heat = Float64Array.from(q);
       const arriving = (i: number, hDon: number, g: FlowGas): number => useEnergy ? hArrive(i, hDon, g) : hB[i];
       const add = (
         flow: number, { hDonor, donorIsFrom, iFrom, iTo, gas: g, conn }: {
@@ -2595,17 +2596,19 @@ export class PressureSolver {
         if (iFrom >= 0) {
           mass[iFrom] -= flow;
           gas[iFrom] -= flow * g.y;
+          moles[iFrom] -= flow * g.y * g.molPerKg;
           heat[iFrom] -= flow * ((donorIsFrom ? hDonor : arriving(iFrom, hDonor, g)) - hB[iFrom] - slopeFrom);
         }
         if (iTo >= 0) {
           mass[iTo] += flow;
           gas[iTo] += flow * g.y;
+          moles[iTo] += flow * g.y * g.molPerKg;
           heat[iTo] += flow * ((donorIsFrom ? arriving(iTo, hDonor, g) : hDonor) - hB[iTo] + slopeTo);
         }
       };
       for (const f of fixedFlows) add(f.flow, f);
       for (const e of entries) add(flowOf(e), e);
-      return { mass, gas, heat };
+      return { mass, gas, moles, heat };
     };
     /** The part of that which a node's compliance prices, kg/s: the rest is gas
      *  that has a weight of its own (arrivalWeight). */
@@ -2624,9 +2627,13 @@ export class PressureSolver {
     // Both answers are convex in what the node takes in, so taking the tangent
     // again at the flows it gave (Newton) settles in a pass or two. What is
     // within FILLING_SETTLED of the node's pressure is left.
+    //
+    // Gas arriving takes its room the same way, so it is in the same curve.
+    // That one bends the other way: a first bubble in a full node has to push
+    // the water aside, and the more there is the more readily it gives.
     const soft = { c: c.slice(0, n), beta: beta.slice(0, n) };
     const curves = new Map<number, FillingCurve>();
-    const filling = new Set<number>();
+    const filling = new Set<number>(), priced = new Set<number>();
     if (!corrector) this.lastSecantNodes.clear();
     const priceFilling = (): boolean => {
       let moved = false;
@@ -2635,40 +2642,41 @@ export class PressureSolver {
         const node = nodeList[i], phase = node.fluid.phase;
         // (Two regions: each is priced as stiff as it is to begin with)
         if (layered.has(i) || (phase !== 'liquid' && phase !== 'two-phase')) continue;
-        // (Full, with nothing in it to squeeze: its curve is the line it has)
-        if (phase === 'liquid' && !(nodeGasVolume(node) > 0)) continue;
         const dm = pricedMass(i, gains) * dt, heat = useEnergy ? gains.heat[i] * dt : 0;
-        if (!(dm > 0) && !(heat > 0) && !filling.has(i)) continue;
+        // (the part of it that is priced as gas: see arrivalWeight)
+        const dn = gains.moles[i] * dt, blend = cushionBlend[i];
+        if (!priced.has(i)) {
+          if (!(dm > 0) && !(heat > 0) && !(dn > 0)) continue;
+          // (Full, with nothing in it to squeeze: its curve is the line it has)
+          if (phase === 'liquid' && !(dn > 0) && !(nodeGasVolume(node) > 0)) continue;
+        }
         let curve = curves.get(i);
         if (!curve) curves.set(i, curve = this.fillingCurve(node, useEnergy, soft.beta[i]));
         // Heat swells the water, which fills the space as more of it does
-        const taken = dm + curve.swelling * heat;
-        const softRise = taken / (soft.c[i] * dt), softBeta = soft.beta[i];
-        const at = taken > 0 ? curve.at(taken) : { rise: 0, slope: 0 };
-        // The soft row's answer to heat gives way to a full liquid's as the
-        // space does
-        const left = (curve.full - at.slope) / (curve.full - curve.start);
-        const share = curve.full > curve.start ? left : 1;
-        const extra = at.rise + share * curve.steamBeta * heat - dm / (soft.c[i] * dt) - softBeta * heat;
+        const taken = dm + curve.swelling * heat, water = Math.max(0, taken);
+        const softSlope = 1 / (soft.c[i] * dt), softRise = dm * softSlope + soft.beta[i] * heat;
+        const bare = curve.at(water), at = dn > 0 ? curve.at(water, dn) : bare;
+        // The steam's answer to heat gives way to a full liquid's as the space
+        // does
+        const share = curve.full > curve.start ? (curve.full - bare.slope) / (curve.full - curve.start) : 1;
+        const rise = bare.rise + share * curve.steamBeta * heat;
         const settled = FILLING_SETTLED * node.fluid.pressure;
-        if (taken > 0 && at.rise > softRise && (extra > settled || filling.has(i))) {
-          const rowBeta = at.slope * curve.swelling + share * curve.steamBeta;
-          const now = at.rise + share * curve.steamBeta * heat;
-          const said = filling.has(i) ? (dm - room[i] * dt) / (c[i] * dt) + beta[i] * heat : -Infinity;
-          if (Math.abs(now - said) <= settled) continue;
-          filling.add(i);
-          c[i] = 1 / (at.slope * dt);
-          if (useEnergy) beta[i] = rowBeta;
-          room[i] = (taken - at.rise / at.slope) / dt;
-          if (!corrector) this.lastSecantNodes.set(node.id, 'filling');
-          moved = true;
-        } else if (filling.delete(i)) {
-          c[i] = soft.c[i];
-          beta[i] = softBeta;
-          room[i] = 0;
-          this.lastSecantNodes.delete(node.id);
-          moved = true;
+        const fills = taken > 0 && bare.rise > taken * softSlope && (filling.has(i) || rise - softRise > settled);
+
+        const now = (fills ? rise : softRise) + blend * (dn > 0 ? at.rise - bare.rise : at.perMole * dn);
+        const said = (dm - room[i] * dt) / (c[i] * dt) + beta[i] * heat + blend * cushionPerMole[i] * dn;
+        if (fills === filling.has(i) && Math.abs(now - said) <= settled) continue;
+        const slope = fills ? at.slope : softSlope;
+        c[i] = 1 / (slope * dt);
+        if (useEnergy) beta[i] = fills ? at.slope * curve.swelling + share * curve.steamBeta : soft.beta[i];
+        cushionPerMole[i] = at.perMole;
+        room[i] = (dm - (now - beta[i] * heat - blend * at.perMole * dn) / slope) / dt;
+        priced.add(i);
+        if (fills) filling.add(i); else filling.delete(i);
+        if (!corrector) {
+          if (fills) this.lastSecantNodes.set(node.id, 'filling'); else this.lastSecantNodes.delete(node.id);
         }
+        moved = true;
       }
       return moved;
     };
@@ -3022,29 +3030,31 @@ export class PressureSolver {
     const v_f = distanceToSaturationLine(u, node.volume / f.mass).v_f_closest * 1e-6; // m³/kg
     const V_0 = vapourSpace(f.mass * v_f, node.volume, moles, T, liquidSaturationTemperature(u));
     const V_liq = node.volume - V_0, v = V_liq / f.mass;
-    const nRT = moles * R_GAS * T, P_0 = nRT > 0 ? nRT / V_0 : 0;
+    const nRT = moles * R_GAS * T, P_0 = nRT > 0 ? nRT / V_0 : gasPressureBesideLiquid(node);
     const K = this.liquidRhoC2(node), B = V_liq / K;
     const full = v / B;
-    const at = (dm: number): { rise: number; slope: number } => {
-      const b = V_0 - v * dm + B * P_0;
-      const disc = Math.sqrt(b * b + 4 * B * P_0 * v * dm);
+    const at = (dm: number, dn = 0): { rise: number; slope: number; perMole: number } => {
+      const b = V_0 - v * dm + B * P_0, more = P_0 * v * dm + dn * R_GAS * T;
+      const disc = Math.sqrt(b * b + 4 * B * more);
       // Two forms of the same root, each free of cancellation on its side
       const rise = b > 0
-        ? (2 * P_0 * v * dm) / (b + disc)
+        ? (2 * more) / (b + disc)
         : (disc - b) / (2 * B);
-      // slope = v / (B + P_0·V_0/squeezed²), written without the square:
+      // slope = v / (B + nRT/squeezed²), written without the square:
       // gas thins geometrically as it is carried from node to node, and at
       // 1e-280 mol the square underflows to zero and takes the slope with it.
       // (Nothing to squeeze, and not full yet: no slope)
       const squeezed = P_0 + rise;
-      const slope = squeezed > 0 ? (v * squeezed) / (B * squeezed + (P_0 / squeezed) * V_0) : V_0 > 0 ? 0 : full;
+      const give = squeezed > 0 ? B * squeezed + (P_0 / squeezed) * V_0 + (dn * R_GAS * T) / squeezed : V_0;
+      const slope = squeezed > 0 ? (v * squeezed) / give : V_0 > 0 ? 0 : full;
+      const perMole = (R_GAS * T) / give;
       if (!(rise >= 0) || !isFinite(rise) || !(slope >= 0) || !isFinite(slope)) {
         throw new Error(
           `[PressureSolver] Invalid response of '${node.id}' to filling: rise=${rise} Pa, slope=${slope} Pa/kg for ` +
-          `${dm} kg (${moles} mol of gas in ${V_0} m³ at ${P_0} Pa, ${V_liq} m³ of liquid, K=${K} Pa)`
+          `${dm} kg and ${dn} mol (${moles} mol of gas in ${V_0} m³ at ${P_0} Pa, ${V_liq} m³ of liquid, K=${K} Pa)`
         );
       }
-      return { rise, slope };
+      return { rise, slope, perMole };
     };
     const start = at(0).slope;
     if (!heated) return { at, start, full, swelling: 0, steamBeta: 0 };
@@ -3265,17 +3275,17 @@ export class PressureSolver {
     const phase = node.fluid.phase;
     if (phase !== 'liquid' && phase !== 'two-phase') return null;
     const V_gas = nodeGasVolume(node);
-    if (!(V_gas > 0)) return null;
     if (phase === 'liquid') {
       // The pocket's give is in the bulk modulus (getEffectiveBulkModulus);
-      // what is left to say is how it answers gas.
-      const T = node.fluid.temperature, n = node.fluid.ncg ? ncgTotalMoles(node.fluid.ncg) : 0;
-      if (!(n > 0)) return null;
-      const P_gas = n * R_GAS * T / V_gas;
+      // what is left to say is how it answers gas. With none in it yet it
+      // answers the first as it does the next (taken for water until there was
+      // some, 1e-20 mol halved the flow into a pump from a pipe with gas in it).
+      const T = node.fluid.temperature, P_gas = gasPressureBesideLiquid(node);
       const room = V_gas + P_gas * (node.volume - V_gas) / this.liquidGive(node, P_gas);
       const { beta } = this.energyComplianceSlope(node);
       return { blend: 1, perKgWater: 0, perMoleGas: R_GAS * T / room, betaT: beta * T, hBeta: beta * this.referenceEnthalpy(node) };
     }
+    if (!(V_gas > 0)) return null;
     const m_w = node.fluid.mass;
     const satDist = distanceToSaturationLine(node.fluid.internalEnergy / m_w, node.volume / m_w);
     const BLEND_DISTANCE = 10; // mL/kg - the bulk modulus's dome-edge zone
