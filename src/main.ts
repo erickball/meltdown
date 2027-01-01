@@ -6310,7 +6310,8 @@ function syncSimulationToVisuals(simState: SimulationState, plantState: PlantSta
       for (let b = 0; b < nb; b++) {
         const lumped = simState.thermalNodes.get(hxTubeMetalId(component.id, b));
         if (lumped) hottest = Math.max(hottest, lumped.temperature);
-        for (const z of simState.flowNodes.get(hxTubeNodeId(component.id, b))?.otsg?.metalNodeIds ?? []) {
+        const tubeId = hxTubeNodeId(component.id, b);
+        for (const z of simState.flowNodes.get(tubeId)?.otsg?.metalNodeIds ?? simState.burstStates?.get(tubeId)?.wallNodeIds ?? []) {
           const zn = simState.thermalNodes.get(z);
           if (zn) hottest = Math.max(hottest, zn.temperature);
         }

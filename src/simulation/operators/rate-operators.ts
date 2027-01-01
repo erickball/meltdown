@@ -100,6 +100,7 @@ import { exchangeLegs } from './exchange-flow';
 import { levelOf, meanVoid, nodeVoidProfile } from './phase-profile';
 import { risingGasFor, risingGasHeat, type RisingGas } from './rising-gas';
 import { bedGases, bedGasHeat, bedGasOf, type BedGas } from './bed-gas';
+import { type ExchangerAnswer, type ExchangerPairs, sectionHeat } from './sectioned-exchanger';
 import { nodeAtNozzle } from './nozzle-fluid';
 import { rodAxialConductance } from './rod-axial-heat';
 import { enclosureConductance, enclosureHeat } from './pool-enclosure';
@@ -622,6 +623,8 @@ export interface ConvectionNodeProps {
   /** For each wall that touches its node at one nozzle (nozzleFlowId), by the
    *  pair's id: the node as that wall finds it. */
   nozzle: Map<string, FlowNode>;
+  /** Sectioned exchangers, by tube node, as they are asked for (sectioned-exchanger.ts). */
+  exchangers?: Map<string, { pairs: ExchangerPairs; last?: { walls: number[]; answer: ExchangerAnswer } }>;
 }
 
 interface LiquidFluidProps {
@@ -843,6 +846,7 @@ export function convectionPairHeat(
 export function convectionPairParts(
   state: SimulationState, conn: ConvectionConnection, cache: ConvectionNodeProps,
 ): { lower: number; upper: number } {
+  if (conn.section) return { lower: sectionHeat(state, conn, cache), upper: 0 };
   const node = state.flowNodes.get(conn.flowNodeId);
   const both = node?.layers?.both;
   if (!both) {
@@ -974,7 +978,7 @@ export function convectionFlowSlopes(
 ): void {
   const cache = makeConvectionNodeProps(state);
   const table = cache.throughput;
-  const moved: ConvectionNodeProps = { ...cache, throughput: new Map(table) };
+  const moved: ConvectionNodeProps = { ...cache, throughput: new Map(table), exchangers: undefined };
   const dG = new Map<string, number>();
   for (const [id, G] of table) {
     const d = 1e-3 * (1 + G);

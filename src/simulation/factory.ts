@@ -1,3 +1,4 @@
+import { EXCHANGER_ZONES } from './operators/sectioned-exchanger';
 import { startLayers } from './operators/vessel-layers';
 import { coolantById, WATER } from './coolant';
 import { checkCoolants } from './plant-coolants';
@@ -92,7 +93,7 @@ import { PlantState, IceCondenserComponent, PoolComponent, PlantComponent, Conne
   type CondenserComponent } from '../types';
 import { describeControllerSignal } from './operators/control-system';
 import { reactorVolumes, barrelHeightFromGaps, coreCylinder, barrelBore } from '../reactor-geometry';
-import { hxIsVertical, hxBundleCount, hxTubeNodeId, hxTubeMetalId, hxBundleIndexFromPortId,
+import { hxIsVertical, hxBundleCount, hxTubeNodeId, hxTubeMetalId, hxTubeZoneId, hxBundleIndexFromPortId,
   hxTubeLength, hxTubeInnerDiameter, helicalTubeBank, tubeBankMinFlowArea,
   hxTubeVolumes, hxShellDiameter, hxBundleHeight, hxShellSideVolume, hxMigrateTubeCount,
   tubeBankRowLossCoefficient } from './hx-bundles';
@@ -1985,6 +1986,8 @@ export function createSimulationFromPlant(plantStateIn: PlantState): SimulationS
           console.log(`[Factory] ${tubeNodeId}: moving-boundary OTSG tube side ` +
             `(${tubeArea.toFixed(0)} m2, ${tubeNode.fluid.mass.toFixed(0)} kg initial inventory` +
             `${nBundles > 1 ? `, ${(100 / nBundles).toFixed(0)}% of the shell flow` : ''})`);
+        } else if (hxComp.tubeModel === 'sectioned') {
+          addSectionedBundle(component, b, state);
         } else {
 
         state.convectionConnections.push({
@@ -2318,6 +2321,8 @@ export function createSimulationFromPlant(plantStateIn: PlantState): SimulationS
       }
     }
   }
+
+  placeLinesOnBundles(plantState, state, connectionIds);
 
   for (const [id, component] of plantState.components) {
     if (component.type === 'pipe') state.flowNodes.get(id)!.fittings = pipeFittings(id, plantState, state);
@@ -4745,6 +4750,90 @@ function createHeatExchangerThermalNode(component: PlantComponent, b: number): T
     heatGeneration: 0,
     maxTemperature: 900,
   };
+}
+
+/**
+ * Bundle `b` of a sectioned exchanger (operators/sectioned-exchanger.ts): its
+ * metal in equal zones along the tubes, from the bottom (or left) end, or the
+ * first port of a U-tube, each with a pair to the tube fluid and one to the
+ * shell's.
+ */
+function addSectionedBundle(component: PlantComponent, b: number, state: SimulationState): void {
+  const hx = component as any, N = EXCHANGER_ZONES, nBundles = hxBundleCount(hx);
+  const tubeNodeId = hxTubeNodeId(component.id, b), metalId = hxTubeMetalId(component.id, b), shellNodeId = `${component.id}-shell`;
+  const tube = state.flowNodes.get(tubeNodeId), metal = state.thermalNodes.get(metalId);
+  if (!tube || !metal) throw new Error(`[Factory] ${component.id}: bundle ${b + 1} has no tube or metal to put in sections`);
+  const uTube = hx.hxType === 'utube';
+  tube.sections = { shellNodeId, shellShare: 1 / nBundles, uTube };
+  state.thermalNodes.delete(metalId);
+  const tubeOD = hx.tubeOD || 0.022, bore = hxTubeInnerDiameter(tubeOD);
+  const length = Math.PI * hxTubeLength(hx) * (hx.tubeCount || 1000) / nBundles / N;
+  const standing = (hx.height || 5) - 0.6, upright = hxIsVertical(hx);
+  for (let k = 0; k < N; k++) {
+    const thermalNodeId = hxTubeZoneId(component.id, b, k);
+    state.thermalNodes.set(thermalNodeId, {
+      ...metal, id: thermalNodeId, label: `${metal.label}, section ${k + 1} of ${N}`,
+      mass: metal.mass / N, surfaceArea: metal.surfaceArea / N,
+    });
+    state.convectionConnections.push({
+      id: `convection-${tubeNodeId}-z${k + 1}`, thermalNodeId, flowNodeId: tubeNodeId,
+      surfaceArea: length * bore, characteristicDiameter: tubeOD, section: { tubeNodeId, side: 'tube', zone: k },
+    });
+    // How high up the shell this stretch of tube is, for a shell part full
+    const rows = uTube ? N / 2 : N, row = uTube ? Math.min(k, N - 1 - k) : k;
+    state.convectionConnections.push({
+      id: `convection-${metalId}-z${k + 1}-shell`, thermalNodeId, flowNodeId: shellNodeId, obstacle: true,
+      surfaceArea: length * tubeOD, characteristicDiameter: tubeOD, section: { tubeNodeId, side: 'shell', zone: k },
+      tubeBottomElevation: 0.3 + (upright ? standing * row / rows : 0),
+      tubeHeight: upright ? standing / rows : standing,
+    });
+  }
+}
+
+/**
+ * Where each line meets a sectioned exchanger's bundle, which says which way
+ * each stream runs along it. Straight and helical tubes: their ports are its
+ * two ends. A U-tube's are the two ends of the way round, both at the shell's
+ * bottom (or left). The bundle fills the shell between its outermost nozzles,
+ * by their heights in an upright one, or as drawn.
+ */
+function placeLinesOnBundles(plantState: PlantState, state: SimulationState, connectionIds: string[]): void {
+  interface Nozzle { port: string; drawn: number; height: number; put: (x: number) => void }
+  const shells = new Map<string, Nozzle[]>();
+  const flows = new Map(state.flowConnections.map(c => [c.id, c]));
+  plantState.connections.forEach((line, i) => {
+    const flow = flows.get(connectionIds[i]);
+    if (!flow) return;
+    for (const isTo of [false, true]) {
+      const hx = plantState.components.get(isTo ? line.toComponentId : line.fromComponentId) as any;
+      if (hx?.type !== 'heatExchanger' || hx.tubeModel !== 'sectioned') continue;
+      const portId = isTo ? line.toPortId : line.fromPortId, upright = hxIsVertical(hx);
+      const port = hx.ports?.find((p: { id: string }) => p.id === portId);
+      if (!port) throw new Error(`[Factory] Heat exchanger '${hx.id}' has no port '${portId}', so which end of its tubes that is cannot be told.`);
+      const drawn = upright ? -port.position.y : port.position.x;
+      const put = (x: number): void => { if (isTo) flow.toBundlePosition = x; else flow.fromBundlePosition = x; };
+      if (portId.includes('-tube')) {
+        put(hx.hxType === 'utube' ? (/-tube-2(-b\d+)?$/.test(portId) ? 1 : 0) : drawn > 0 ? 1 : 0);
+        continue;
+      }
+      const list = shells.get(hx.id) ?? [];
+      list.push({ port: portId, drawn, height: upright ? (isTo ? flow.toElevation : flow.fromElevation) ?? NaN : NaN, put });
+      shells.set(hx.id, list);
+    }
+  });
+  for (const [id, nozzles] of shells) {
+    const by = (at: (n: Nozzle) => number): boolean => {
+      const lo = Math.min(...nozzles.map(at)), hi = Math.max(...nozzles.map(at));
+      if (!(hi > lo)) return false;
+      for (const n of nozzles) n.put((at(n) - lo) / (hi - lo));
+      return true;
+    };
+    if (by(n => n.height) || by(n => n.drawn)) continue;
+    // One nozzle, or several lines on one: nothing runs along the tubes
+    if (new Set(nozzles.map(n => n.port)).size === 1) { for (const n of nozzles) n.put(0.5); continue; }
+    throw new Error(`[Factory] Heat exchanger '${id}' is in sections, and its shell's nozzles are all at the same place ` +
+      `along the tubes, so which way the shell's stream runs cannot be told. Put them at different heights.`);
+  }
 }
 
 /**
@@ -8660,6 +8749,7 @@ function initializeBurstStates(
         // governs creep rupture.
         const metalId = hxTubeMetalId(compId, b);
         const zoneIds = state.flowNodes.get(tubeNodeId)?.otsg?.metalNodeIds;
+        const sectioned = state.flowNodes.get(tubeNodeId)?.sections !== undefined;
         const wallNodeId = state.thermalNodes.has(metalId) ? metalId
           : zoneIds && zoneIds.length > 0 ? zoneIds[zoneIds.length - 1]
           : undefined;
@@ -8676,6 +8766,7 @@ function initializeBurstStates(
           strengthFactor: tubeStrength,
           material,
           wallNodeId,
+          ...(sectioned ? { wallNodeIds: Array.from({ length: EXCHANGER_ZONES }, (_, k) => hxTubeZoneId(compId, b, k)) } : {}),
           isBurst: false,
           currentBreakFraction: 0,
           breakSizeSeed: simulationRandom() * 10000,

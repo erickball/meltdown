@@ -734,12 +734,20 @@ export const componentDefinitions: Record<string, {
       ]},
       { name: 'tubeModel', type: 'select', label: 'Tube-Side Model', default: 'lumped', options: [
         { value: 'lumped', label: 'Lumped (single node)' },
+        { value: 'sectioned', label: 'In sections (counterflow)' },
         { value: 'moving-boundary', label: 'Once-through boiler (moving boundary)' },
-      ], help: 'Once-through boiler splits the tube side into subcooled / boiling / ' +
+      ], help: 'Lumped gives each side one temperature, so the cold stream can never leave ' +
+        'hotter than the hot stream leaves. In sections, both streams change temperature along ' +
+        'the tubes, and it can: for gas, water, salt or metal on either side. Which way each ' +
+        'stream runs is set by the pipes: bring them in at opposite ends for counterflow, or at ' +
+        'the same end for parallel flow. Straight and helical tubes can be full counterflow; a ' +
+        'U-tube passes the shell twice and can only be partly so. Where a side boils or ' +
+        'condenses it is at one temperature, as in Lumped. ' +
+        'Once-through boiler splits the tube side into subcooled / boiling / ' +
         'superheated sections whose boundaries move with the phase boundaries, so one ' +
         'component can turn feedwater into superheated steam against a counterflow hot ' +
         'stream. Use for OTSGs (helical HTGR steam generators); leave Lumped for ' +
-        'condensers, feedwater heaters, and flooded U-tube SGs. The tubes are drawn in ' +
+        'flooded U-tube SGs. The tubes are drawn in ' +
         'those three bands, in flow order from the feed end: blue subcooled water, ' +
         'speckled liquid/steam where it is boiling, then white superheated steam. ' +
         'A band you cannot see has no length - a flooded boiler is all speckle.' },
