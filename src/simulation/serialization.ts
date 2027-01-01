@@ -17,7 +17,7 @@
 
 import { hxMigrateTubeCount } from './hx-bundles';
 import { seedAerosolCount } from './aerosol';
-import { cloneGasComposition, type GasComposition } from './gas-properties';
+import { ALL_GAS_SPECIES, cloneGasComposition, type GasComposition } from './gas-properties';
 import { migrateBuildingWall } from './wall-sizing';
 import { SimulationState } from './types';
 import type { PlantState, PlantComponent } from '../types';
@@ -309,7 +309,8 @@ export function serializePlantDesign(plant: PlantState): Record<string, unknown>
  */
 export function completeGases(component: PlantComponent): void {
   for (const fluid of Object.values(component) as Array<{ ncg?: GasComposition } | null | undefined>) {
-    if (fluid && typeof fluid === 'object' && fluid.ncg) fluid.ncg = cloneGasComposition(fluid.ncg);
+    if (!fluid || typeof fluid !== 'object' || !fluid.ncg) continue;
+    for (const gas of ALL_GAS_SPECIES) fluid.ncg[gas] ??= 0;
   }
 }
 
