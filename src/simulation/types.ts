@@ -95,6 +95,10 @@ export interface ThermalNode {
   // (fuel/clad -> corium). Lets neutronics and displays reason about the
   // relocated fraction without new integrated state.
   initialMass?: number;             // kg
+  /** As-built mass of what was built HERE, where rubble has since come down from
+   *  the cell above or gone to the one below and taken its part of initialMass
+   *  along (operators/rod-collapse.ts). */
+  builtMass?: number;
   specificHeat: number;             // J/kg-K (used when specificHeatModel is absent)
   /**
    * Named temperature-dependent specific-heat model. When set, it replaces
@@ -303,6 +307,10 @@ export interface ThermalNode {
    *  (operators/rod-collapse.ts). Areas m2, lengths m, volumes m3. */
   rodBundle?: {
     coreId: string; cladNodeId: string; flowNodeId: string;
+    /** In a core of several cells (core-rods.ts): the end of this one's ids, the
+     *  fuel node of the cell under it, and how much of it still stands. The rest
+     *  is undefined for a core in one piece. */
+    cell?: { suffix: string; below?: string; standing: number; fuelBuilt: number; cladBuilt: number };
     bottom: number; height: number;
     coreArea: number;
     /** Between the rods, and round the outside of a core with no baffle. */
@@ -1001,6 +1009,8 @@ export interface ThermalConnection {
     material: SolidMaterial;
     /** Middle of one section to the middle of the next (m) */
     length: number;
+    /** How long the lower section is and the upper, where they are not both that (m) */
+    sections?: [number, number];
     channel?: {
       /** Cross-section of the passages between the rods (m2) */
       area: number;
@@ -1012,6 +1022,9 @@ export interface ThermalConnection {
        *  middle of the lower section is (m): water shuts the passages. */
       flowNodeId: string;
       bottom: number;
+      /** Where the upper section stands in a node of its own: that, and how high
+       *  its foot is in it. */
+      upper?: { flowNodeId: string; bottom: number };
     };
   };
 
@@ -1451,6 +1464,9 @@ export interface NeutronicsState {
    *  function of (a single level would be off by the ~2x density ratio
    *  between the core inlet and outlet). */
   coolantNodeIds?: string[];
+  /** How much of the fuel stands in each of those, where they also hold what is
+   *  below or over the core (rods: in a PWR twice as much water as the core). */
+  coolantShares?: number[];
   /** Thermal node whose temperature drives moderatorTempCoeff. */
   moderatorNodeId?: string;
   /** Thermal nodes whose MASS-WEIGHTED mean drives reflectorTempCoeff (a
@@ -2283,7 +2299,13 @@ export interface NodeRateRecord extends FlowNodeRates {
   source?: number;
   /** The part of that in the upper of two regions (W). */
   upperSource?: number;
+  /** Of `source`, what each wall past the saturation of this water gave it, and
+   *  what the rest of the plant was giving that wall (W), by connection. */
+  boiling?: Record<string, BoilingDuty>;
 }
+
+/** What a wall gave water short of saturation over a step, and was given. */
+export interface BoilingDuty { duty: number; drive: number }
 
 /** The regions of a vessel built with `twoRegions`. */
 export interface VesselLayers {

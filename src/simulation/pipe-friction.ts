@@ -132,7 +132,7 @@ export interface FrictionPassage {
   amongRods?: true;
   /** ...and as built: the core, this passage's share of its flow, and its length
    *  (operators/rod-collapse.ts reshapes it as the rods come down). */
-  rods?: { core: string; share: number; length: number };
+  rods?: { core: string; share: number; length: number; level?: string };
   /** Velocity heads lost besides, at this passage's own speed. */
   formLoss?: number;
   /** Another way from the same place to the same place: the flow divides so that
