@@ -8,7 +8,9 @@ import { saturationTemperature, saturationPressure } from '../simulation/water-p
 import { coolantById, COOLANTS, WATER } from '../simulation/coolant';
 import { startingConditions } from '../simulation/plant-coolants';
 import { estimateComponentCost, formatCost } from './cost-estimation';
-import { ALL_GAS_SPECIES, GAS_PROPERTIES, type GasSpecies } from '../simulation/gas-properties';
+import {
+  ALL_GAS_SPECIES, GAS_PROPERTIES, isAerosolSpecies, type GasSpecies,
+} from '../simulation/gas-properties';
 import { deriveControlRodWorth, type LatticeParams } from '../simulation/lattice';
 import { corePebbleGeometry } from '../simulation/factory';
 import { ratedSteamFlowFor } from '../simulation/turbine-expansion';
@@ -264,20 +266,13 @@ export interface ComponentConfig {
  * NCG (Non-Condensible Gas) initial condition.
  * Stored as partial pressures in bar for user-friendly input.
  */
-export interface NcgInitialCondition {
-  N2?: number;   // bar partial pressure
-  O2?: number;
-  H2?: number;
-  He?: number;
-  CO?: number;
-  CO2?: number;
-  Xe?: number;
-  Ar?: number;
-  CsI?: number;  // fission-product aerosol - transport product, not a fill gas
-  AeroN?: number;  // its particle count - transport product, not a fill gas
-  FuelVapor?: number;  // fire product, not a fill gas
-  HCl?: number;        // fire product, not a fill gas
-}
+/**
+ * Partial pressure in bar of any species the plant knows, though only the
+ * real gases are offered in the dialog: the fission product classes and
+ * their particle count are transport products, and FuelVapor and HCl are
+ * fire products (the picker below passes over both sets).
+ */
+export type NcgInitialCondition = Partial<Record<GasSpecies, number>>;
 
 /** Display names for gas species */
 const GAS_DISPLAY_NAMES: Record<GasSpecies, string> = {
@@ -289,7 +284,14 @@ const GAS_DISPLAY_NAMES: Record<GasSpecies, string> = {
   CO2: 'Carbon Dioxide (CO₂)',
   Xe: 'Xenon (Xe)',
   Ar: 'Argon (Ar)',
-  CsI: 'Cesium Iodide (CsI, fission products)',
+  I: 'Iodine and halogens (fission products)',
+  Cs: 'Cesium and alkali metals (fission products)',
+  Te: 'Tellurium group (fission products)',
+  BaSr: 'Barium and strontium (fission products)',
+  Ru: 'Noble metals, Ru group (fission products)',
+  Ce: 'Cerium group (fission products)',
+  La: 'Lanthanides (fission products)',
+  Ag: 'Silver (control rods, TRISO)',
   AeroN: 'Aerosol particles (count)',
   FuelVapor: 'Fuel vapour (CH₂)',
   HCl: 'Hydrogen chloride (HCl)',
@@ -3105,8 +3107,9 @@ export class ComponentDialog {
     const gasInputs: Map<GasSpecies, HTMLInputElement> = new Map();
 
     for (const species of ALL_GAS_SPECIES) {
-      // CsI and its particle count are transport products, not fill gases
-      if (species === 'CsI' || species === 'AeroN') continue;
+      // The fission product classes and their count are transport products,
+      // not fill gases
+      if (isAerosolSpecies(species)) continue;
       const row = document.createElement('div');
       row.style.cssText = 'display: flex; align-items: center; margin-bottom: 6px;';
 

@@ -43,14 +43,21 @@ import { solveMixtureState, nodeGasVolume, type MixtureState } from '../mixture-
 import { simulationConfig } from '../types';
 import { GAP_TIME } from './rod-burst';
 import { sicDamageRate, trisoFailedFraction, type TrisoKernel } from '../triso';
-import { AEROSOL_MOL_PER_MOL_CSI } from '../aerosol';
 import { traceDemand } from '../trace-heating';
+import { AEROSOL_MOL_PER_KG } from '../aerosol';
+/** kg/mol of the two classes the lumped volatile pool comes out as. */
+const M_CS = GAS_PROPERTIES.Cs.molecularWeight, M_I = GAS_PROPERTIES.I.molecularWeight;
 import {
   totalMoles,
   totalMass as ncgTotalMass,
   emptyGasComposition,
   ALL_GAS_SPECIES,
+  fpClassMoles,
+  gasMass as ncgGasMass,
+  gasMoles,
+  GAS_PROPERTIES,
   isAerosolSpecies,
+  isFissionProductClass,
   mixtureCv,
   mixtureEnergy,
   R_GAS,
@@ -743,6 +750,16 @@ export function vaporPropsFor(
   if (hit) return hit;
   const T = flowNode.fluid.temperature;
   const ncg = flowNode.fluid.ncg;
+  // TOTAL moles, aerosol included, where the three places that weight gas
+  // against steam or water use gasMoles() instead. The difference here is not
+  // a weight but a BRANCH: with no steam, a composition with any moles at all
+  // takes the dry-gas path below. Counting only gas moves that branch point
+  // to the last gas molecule out of a drying node, and the layered vessel
+  // diverges on it ('drained through the bottom until it is dry' piles water
+  // into cb-1) - the node is marginal on film conduction and the step change
+  // in properties is what tips it. A space holding nothing but 1e-46 mol of
+  // caesium is priced as that aerosol either way, which is a fiction; it is
+  // a fiction multiplied by a vapour-exposed area of nearly zero.
   const nNcg = ncg ? totalMoles(ncg) : 0;
   // Steam sharing the vapor space (all water for a vapor node, the vapor
   // fraction for a two-phase node)
@@ -768,16 +785,32 @@ export function vaporPropsFor(
   // belong to how much steam is actually there. A node with grams of humidity
   // in helium therefore prices its steam as near-ideal, which it is.
   //
-  // A LIQUID-FULL node has no resolvable vapour space (gasVolume 0) and so no
-  // partial density to divide out, but the surface split can still hand this
-  // function a vapour-exposed area - so that case needs an answer, and the
-  // physical one is saturation: a node with no room for vapour is on the dome,
-  // and the densest vapour that can exist at its temperature is the saturated
-  // one. (This is the same state nodeVaporDensity falls to for the same
-  // reason.) Not a fallback constant - a state, read from the tables.
+  // A NODE THAT HOLDS LIQUID HAS ITS VAPOUR ON THE DOME: saturated, at the
+  // node's own temperature. Only a single-phase VAPOUR node can be superheated
+  // and only there does its own steam over its own vapour volume give the
+  // density; for a two-phase node the two agree to thirteen digits anyway (the
+  // mixture solve puts the vapour on the dome), and for a liquid one there is
+  // no steam inventory to divide - `steamVaporMass` is then the node's WHOLE
+  // water mass, which is not steam at all.
+  //
+  // Dividing that by whatever pocket is left is how cb-1 of the
+  // prompt-criticality preset priced 44 TONNES of water as 1e12 kg/m3 of steam
+  // in 4e-8 m3 of vapour space, and at that density the IAPWS viscosity
+  // correlation underflows to ZERO. A zero viscosity is an infinite settling
+  // velocity (rho d^2 g / 18 mu), so the aerosol operator asked the solver for
+  // 4e11 mol/s out of a node holding 1e-8 mol, and the run threw [RK45] error
+  // 1e10 at t=0 (the first thing to ask this function for a viscosity rather
+  // than a film coefficient was the aerosol; the number was always wrong).
+  //
+  // A LIQUID-FULL node has no resolvable vapour space (gasVolume 0) either,
+  // and the surface split can still hand this function a vapour-exposed area -
+  // so that case needs an answer, and saturation is the same physical one.
+  // (It is the state nodeVaporDensity falls to, for the same reason.) Not a
+  // fallback constant - a state, read from the tables. Above the critical
+  // temperature the tables pin it at the critical density, 297 kg/m3.
   const steamProps = () => {
     const Vgas = nodeGasVolume(flowNode);
-    const rhoSteam = Vgas > 0 && steamVaporMass > 0
+    const rhoSteam = flowNode.fluid.phase === 'vapor' && Vgas > 0 && steamVaporMass > 0
       ? steamVaporMass / Vgas
       : coolant.saturatedVaporDensity(T);
     if (!(rhoSteam > 0)) {
@@ -1855,13 +1888,14 @@ export class HeatGenerationRateOperator implements RateOperator {
               let totalEscapedMoles = 0;
               const nodeMoles: Array<[string, number]> = [];
               for (const [fnId, fn] of state.flowNodes) {
-                const moles = (fn.fluid.ncg?.Xe ?? 0) + (fn.fluid.ncg?.CsI ?? 0) + (fn.depositedCsI ?? 0);
+                const moles = (fn.fluid.ncg?.Xe ?? 0) + fpClassMoles(fn.fluid.ncg) +
+                  fpClassMoles(fn.deposited);
                 if (moles > 0 && !fn.isBoundary) nodeMoles.push([fnId, moles]);
                 if (moles > 0) totalEscapedMoles += moles;
               }
               // Environment share simply leaves the plant energy balance
               totalEscapedMoles += (state.environmentalRelease?.Xe ?? 0) +
-                (state.environmentalRelease?.CsI ?? 0);
+                fpClassMoles(state.environmentalRelease);
 
               if (totalEscapedMoles > 0) {
                 deposit -= escapedPower;
@@ -2798,7 +2832,9 @@ export class FlowRateOperator implements RateOperator {
         // Mass and particle count are caught in the same proportion - one
         // cloud - but only the mass is what the room then holds.
         const caught = isAerosolSpecies(species) ? molesTransferred * filtered : 0;
-        if (caught > 0 && species === 'CsI') upRates.dDepositedCsI = (upRates.dDepositedCsI ?? 0) + caught;
+        if (caught > 0 && isFissionProductClass(species)) {
+          (upRates.dDeposited ??= emptyGasComposition())[species] += caught;
+        }
         downRates.dNcg[species] += molesTransferred - caught;
         totalMolesTransferred += molesTransferred;
       }
@@ -2852,7 +2888,7 @@ export class FlowRateOperator implements RateOperator {
         const T = gasShare > 0 ? TGas : upstreamNode.fluid.temperature;
         const moles = (gasShare > 0 ? gasShare * totalMoles(upNcg!) : 0) + steamFlow / coolantOf(upstreamNode).molarMass;
         bookRelease(rates.releaseBooks ??= new Map(), conn.id, [
-          gasShare * (upNcg?.Xe ?? 0), gasShare * (upNcg?.CsI ?? 0) * (1 - filtered),
+          gasShare * (upNcg?.Xe ?? 0), gasShare * fpClassMoles(upNcg) * (1 - filtered),
           gasShare > 0 ? gasFlow : 0, steamFlow, waterFlow - steamFlow, moles * T,
         ]);
       }
@@ -2898,8 +2934,11 @@ export class FlowRateOperator implements RateOperator {
     const upNcg = upstreamNode.fluid.ncg;
     let gasMassInSpace = 0;
     let shareOf = (_zone: 'liquid' | 'vapor' | 'mixture'): number => 1;
-    if (upNcg && totalMoles(upNcg) > 0 && (comp.wVapor > 0 || comp.wMixture > 0)) {
-      gasMassInSpace = ncgTotalMass(upNcg);
+    if (gasMoles(upNcg) > 0 && (comp.wVapor > 0 || comp.wMixture > 0)) {
+      // GAS mass: the aerosol in the same composition is carried BY this gas
+      // (in proportion to it, below), not part of it. See gas-properties.ts,
+      // gasMass, for what counting it as gas sets off.
+      gasMassInSpace = ncgGasMass(upNcg);
       // Steam sharing the flowing space with the gas (zoneWaterShare - the
       // pressure solver weights the same split, so the two agree on how
       // much gas a line carries).
@@ -4463,11 +4502,11 @@ export function bookCladdingReaction(
  * Constants are fit so release is negligible below ~1300 K, ~1%/20 min at
  * 1600 K (failed cladding, hot fuel), and minutes-scale at fuel melting -
  * so the release curve tracks damage severity with no discrete "clad
- * failure" or "melt" events. Volatiles (CsI) come out ~3x slower than noble
+ * failure" or "melt" events. Volatiles come out ~3x slower than noble
  * gases at the same temperature.
  *
  * Released moles enter the associated coolant node's NCG as Xe (noble
- * gases) and CsI (volatile aerosol) and from there ride the ordinary NCG
+ * gases) and the caesium and iodine classes and from there ride the ordinary NCG
  * transport - out breaks, through valves, into containment, to the
  * environment (tracked in state.environmentalRelease when they cross a
  * boundary node). The aerosol is booked with the count of particles it
@@ -4693,8 +4732,15 @@ export class FissionProductReleaseOperator implements RateOperator {
         const targetRates = rates.flowNodes.get(loc.target) || { dMass: 0, dEnergy: 0 };
         if (!targetRates.dNcg) targetRates.dNcg = emptyGasComposition();
         targetRates.dNcg.Xe += -dNoble;
-        targetRates.dNcg.CsI += -dVolatile;
-        targetRates.dNcg.AeroN += -dVolatile * AEROSOL_MOL_PER_MOL_CSI;
+        // The volatile inventory is still one lumped pool in the fuel; it
+        // comes out as the caesium iodide it was calibrated as, a mole of
+        // each element per mole of the pool, which is the same mass as
+        // before the classes existed. Per-class inventories and per-class
+        // release rates are the next step - until then Te, BaSr, Ru, Ce, La
+        // and Ag are released by nothing.
+        targetRates.dNcg.Cs += -dVolatile;
+        targetRates.dNcg.I += -dVolatile;
+        targetRates.dNcg.AeroN += -dVolatile * (M_CS + M_I) * AEROSOL_MOL_PER_KG;
         const Cv_Xe = 12.47; // J/mol-K, monatomic
         targetRates.dEnergy += (-dNoble - dVolatile) * Cv_Xe * targetNode.fluid.temperature;
         rates.flowNodes.set(loc.target, targetRates);

@@ -1142,6 +1142,11 @@ export function cloneSimulationState(state: SimulationState): SimulationState {
       clonedFluid.ncg = { ...v.fluid.ncg };
     }
     const clone = { ...v, fluid: clonedFluid };
+    // Plated-out aerosol is INTEGRATED nested state, class by class: share
+    // one object between the six RK stages and every stage's deposit lands
+    // in the same book, so the plate-out advances six times per step (the
+    // same bug the OTSG partition and graphiteOxidation hit below).
+    if (v.deposited) clone.deposited = { ...v.deposited };
     // OTSG partition is INTEGRATED nested state - it must deep-clone or all
     // six RK stages share one object and the partition advances 6x per step
     // (the exact bug graphiteOxidation hit; see the solver-clone comment on

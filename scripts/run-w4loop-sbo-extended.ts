@@ -18,6 +18,7 @@ import {
   triggerScram, checkScramConditions, nodeLiquidLevel, meltFraction,
 } from '../src/simulation';
 import type { ScramSetpoints } from '../src/simulation/operators/neutronics';
+import { fpClassMoles } from '../src/simulation/gas-properties';
 import * as path from 'path';
 import { fileURLToPath } from 'url';
 
@@ -112,8 +113,8 @@ function snapshot(label = ''): void {
     `oxid=${fmt(oxid * 100, 1)}% melt=${fmt(melt * 100, 1)}% ` +
     `valves[porv=${porv.reliefOpen ? 'O' : '-'} srv=${srv.reliefOpen ? 'O' : '-'} mssv=${mssv.reliefOpen ? 'O' : '-'}] ` +
     `cont[P=${fmt(bui.fluid.pressure / 1e5, 2)}bar] prt[P=${fmt(prt.fluid.pressure / 1e5, 2)}bar m=${fmt(prt.fluid.mass / 1000, 0)}t] ` +
-    (rel && ((rel.Xe ?? 0) > 0.01 || (rel.CsI ?? 0) > 0.001)
-      ? `RELEASE[Xe=${fmt(rel.Xe ?? 0, 1)}mol CsI=${fmt(rel.CsI ?? 0, 2)}mol] ` : '') +
+    (rel && ((rel.Xe ?? 0) > 0.01 || fpClassMoles(rel) > 0.001)
+      ? `RELEASE[Xe=${fmt(rel.Xe ?? 0, 1)}mol aerosol=${fmt(fpClassMoles(rel), 2)}mol] ` : '') +
     `porvCycles=${porvCycles}`
   );
 }

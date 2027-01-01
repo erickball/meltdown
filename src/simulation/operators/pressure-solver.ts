@@ -79,6 +79,7 @@ import {
   GAS_PROPERTIES,
   ALL_GAS_SPECIES,
   emptyGasComposition,
+  isFissionProductClass,
   scaleComposition,
 } from '../gas-properties';
 import { answerOf, arrivesAbove, levelLegs, raises } from './vessel-layers';
@@ -1107,7 +1108,7 @@ export class PressureSolver {
     for (const out of boundaryOutRelease) {
       if (!state.environmentalRelease) state.environmentalRelease = emptyGasComposition();
       let gasShare = 0; // kg of gas per kg of the flow, summed over species
-      let gasMoles = 0, xe = 0, csi = 0; // mol out over the step, for the release log
+      let gasMoles = 0, xe = 0, fp = 0; // mol out over the step, for the release log
       for (let s = 0; s < speciesList.length; s++) {
         const xs = solutions[s][out.donorIdx]; // concentration, kg species / kg total
         if (xs <= 0) continue;
@@ -1117,7 +1118,7 @@ export class PressureSolver {
         state.environmentalRelease[speciesList[s]] += moles;
         gasMoles += moles;
         if (speciesList[s] === 'Xe') xe = moles;
-        if (speciesList[s] === 'CsI') csi = moles;
+        if (isFissionProductClass(speciesList[s])) fp += moles;
       }
 
       // ...and the water and enthalpy that went with it, same convention as
@@ -1141,7 +1142,7 @@ export class PressureSolver {
       state.atmosphereRelease.totalEnergy += totalOut * solutions[speciesList.length][out.donorIdx];
       if (state.releaseLog) {
         bookRelease(state.releaseLog.open, out.path, [
-          xe, csi, totalOut * gasShare, steamOut, waterOut - steamOut,
+          xe, fp, totalOut * gasShare, steamOut, waterOut - steamOut,
           (gasMoles + steamOut / coolantOf(nodes[out.donorIdx]).molarMass) * nodes[out.donorIdx].fluid.temperature,
         ]);
       }

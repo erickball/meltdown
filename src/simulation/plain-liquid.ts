@@ -20,7 +20,7 @@
  */
 import type { Coolant } from './coolant';
 import {
-  mixtureCp, mixtureViscosity, totalMass, totalMoles, R_GAS, type GasComposition,
+  gasMoles, mixtureCp, mixtureViscosity, totalMass, totalMoles, R_GAS, type GasComposition,
 } from './gas-properties';
 import type { WaterState } from './water-properties';
 
@@ -222,11 +222,11 @@ export function plainLiquid(d: PlainLiquid): Coolant {
     vaporConductivity, vaporViscosity, vaporCpMolar: () => 2.5 * R_GAS, vaporCp: () => cpg, vaporGamma: () => 5 / 3,
     thinVaporEnergy: T => ug(T0) + cvg * (T - T0),
     mixedGamma: (ncg: GasComposition, n, T) => {
-      const g = totalMoles(ncg), c = (g * mixtureCp(ncg, T) + n * 2.5 * R_GAS) / (g + n);
+      const g = gasMoles(ncg), c = (g * mixtureCp(ncg, T) + n * 2.5 * R_GAS) / (g + n);
       return c / (c - R_GAS);
     },
     mixedViscosity: (ncg, n, _rho, T) => {
-      const g = ncg ? totalMoles(ncg) : 0;
+      const g = gasMoles(ncg);
       return g > 0 ? (g * mixtureViscosity(ncg!, T) + n * vaporViscosity(T)) / (g + n) : vaporViscosity(T);
     },
     diffusivity: (ncg, _n, T, p) => {
