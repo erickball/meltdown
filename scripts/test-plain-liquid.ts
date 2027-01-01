@@ -5,10 +5,10 @@
  *
  *   npx tsx scripts/test-plain-liquid.ts
  */
-import { assert, assertBetween, buildSim, report, run, test, totalMassAndEnergy } from './lib/sim-harness';
+import { assert, assertBetween, buildSim, flowRate, report, run, test, totalMassAndEnergy, type Sim } from './lib/sim-harness';
 import { FLIBE, LEAD, LEAD_BISMUTH, NITRATE } from '../src/simulation/plain-liquid';
 import { forcedNusselt } from '../src/simulation/plain-convection';
-import { createFluidState } from '../src/simulation/operators/heat-transfer';
+import type { Coolant } from '../src/simulation/coolant';
 import type { Connection, PlantComponent } from '../src/types';
 
 const ALL = [NITRATE, FLIBE, LEAD, LEAD_BISMUTH];
@@ -34,6 +34,32 @@ test('heat to metals and salts by their own laws', () => {
     last = Nu;
   }
 });
+
+const line = (id: string, x: number, length: number, coolant: string | undefined, T: number): [string, PlantComponent] => [id, {
+  id, type: 'pipe', label: id, position: { x, y: 0 }, rotation: 0, elevation: 0, diameter: 0.3, thickness: 0.01, length, pressureRating: 200,
+  fluid: { temperature: T, pressure: 3e5, phase: 'liquid', quality: 0, flowRate: 0, coolant },
+  ports: [{ id: `${id}-left`, position: { x: 0, y: 0 }, direction: 'both' }, { id: `${id}-right`, position: { x: length, y: 0 }, direction: 'both' }],
+} as unknown as PlantComponent];
+
+/** A tank 60% full under 3 bar of argon, and a pump taking its liquid round:
+ *  through the exchanger, if `more` holds one. */
+function loop(c: Coolant, T: number, more: [string, PlantComponent][] = [], joins: [string, string][] = []): Sim {
+  const fluid = { temperature: T, pressure: 3e5, phase: 'liquid', quality: 0, flowRate: 0, coolant: c.id };
+  const join = ([a, b]: [string, string]): Connection => ({
+    fromComponentId: a.split('-')[0], fromPortId: a, toComponentId: b.split('-')[0], toPortId: b, flowArea: 0.05, length: 1, fromElevation: 0.3, toElevation: 0.1,
+  } as unknown as Connection);
+  const back: [string, string][] = more[0]?.[0] === 'hx' ? [['p2-right', 'hx-tube-1'], ['hx-tube-2', 'tank-a']] : [['p2-right', 'tank-a']];
+  return buildSim([
+    ['tank', { id: 'tank', type: 'tank', label: 'tank', position: { x: 0, y: 0 }, rotation: 0, elevation: 0, width: 2, height: 4, wallThickness: 0.05,
+      pressureRating: 200, fillLevel: 0.6, fluid,
+      ports: [{ id: 'tank-a', position: { x: -1, y: 1.5 }, direction: 'both' }, { id: 'tank-b', position: { x: 1, y: 1.5 }, direction: 'both' }] } as unknown as PlantComponent],
+    line('p1', 3, 4, c.id, T), line('p2', 12, 6, c.id, T),
+    ['pump', { id: 'pump', type: 'pump', label: 'pump', position: { x: 9, y: 0 }, rotation: 0, elevation: 0, diameter: 0.3, running: true, speed: 1,
+      ratedFlow: 0.05 * c.densest, ratedHead: 10, pumpType: 'centrifugal', orientation: 'left-right', fluid,
+      ports: [{ id: 'pump-inlet', position: { x: -0.3, y: 0 }, direction: 'in' }, { id: 'pump-outlet', position: { x: 0.3, y: 0 }, direction: 'out' }] } as unknown as PlantComponent],
+    ...more,
+  ], [...[['tank-b', 'p1-left'], ['p1-right', 'pump-inlet'], ['pump-outlet', 'p2-left']] as [string, string][], ...back, ...joins].map(join));
+}
 
 for (const c of ALL) {
   const span = [1.01, 1.2, 1.5].map(r => c.triplePoint * r);
@@ -67,43 +93,60 @@ for (const c of ALL) {
     assert(/Freezing .* is not modelled/.test(said), said || 'went on');
   });
   test(`${c.name}: a pumped loop under argon`, () => {
-    const T = c.triplePoint + 120, P = 3e5;
-    const fluid = { temperature: 400, pressure: P, phase: 'liquid', quality: 0, flowRate: 0 };
-    const line = (id: string, x: number, length: number): [string, PlantComponent] => [id, {
-      id, type: 'pipe', label: id, position: { x, y: 0 }, rotation: 0, elevation: 0, diameter: 0.3, thickness: 0.01, length, pressureRating: 200,
-      fluid, ports: [{ id: `${id}-left`, position: { x: 0, y: 0 }, direction: 'both' }, { id: `${id}-right`, position: { x: length, y: 0 }, direction: 'both' }],
-    } as unknown as PlantComponent];
-    const join = (a: string, ap: string, b: string, bp: string): Connection => ({
-      fromComponentId: a, fromPortId: `${a}-${ap}`, toComponentId: b, toPortId: `${b}-${bp}`, flowArea: 0.05, length: 1, fromElevation: 0.3, toElevation: 0.1,
-    } as unknown as Connection);
-    const sim = buildSim([
-      ['tank', { id: 'tank', type: 'tank', label: 'tank', position: { x: 0, y: 0 }, rotation: 0, elevation: 0, width: 2, height: 4, wallThickness: 0.05,
-        pressureRating: 200, fillLevel: 0.6, initialNcg: { Ar: 3 }, fluid: { ...fluid, phase: 'two-phase', quality: 0.01 },
-        ports: [{ id: 'tank-a', position: { x: -1, y: 1.5 }, direction: 'both' }, { id: 'tank-b', position: { x: 1, y: 1.5 }, direction: 'both' }] } as unknown as PlantComponent],
-      line('p1', 3, 4), line('p2', 12, 6),
-      ['pump', { id: 'pump', type: 'pump', label: 'pump', position: { x: 9, y: 0 }, rotation: 0, elevation: 0, diameter: 0.3, running: true, speed: 1,
-        ratedFlow: 0.05 * c.densest, ratedHead: 10, pumpType: 'centrifugal', orientation: 'left-right', fluid,
-        ports: [{ id: 'pump-inlet', position: { x: -0.3, y: 0 }, direction: 'in' }, { id: 'pump-outlet', position: { x: 0.3, y: 0 }, direction: 'out' }] } as unknown as PlantComponent],
-    ], [join('tank', 'b', 'p1', 'left'), join('p1', 'right', 'pump', 'inlet'), join('pump', 'outlet', 'p2', 'left'), join('p2', 'right', 'tank', 'a')]);
-    // (A plant cannot be given another liquid yet: change the one it was built with)
-    for (const n of sim.state.flowNodes.values()) {
-      if (n.isBoundary) continue;
-      const full = n.id !== 'tank', liquid = createFluidState(T, P, 'liquid', 0, n.volume, undefined, c.id);
-      n.fluid = full ? liquid : { ...createFluidState(T, c.saturationPressure(T), 'two-phase',
-        0.4 * c.saturatedVaporDensity(T) / (0.6 * c.saturatedLiquidDensity(T)), n.volume, { Ar: P / 1e5 }, c.id) };
-    }
-    for (const t of sim.state.thermalNodes.values()) t.temperature = T;
+    const sim = loop(c, c.triplePoint + 120);
     const tank = sim.state.flowNodes.get('tank')!;
-    assertBetween(tank.fluid.mass / tank.volume / c.saturatedLiquidDensity(T), 0.55, 0.65, 'tank filling');
+    assertBetween(tank.fluid.mass / tank.volume / c.saturatedLiquidDensity(tank.fluid.temperature), 0.55, 0.65, 'tank filling');
+    near(tank.fluid.pressure, 3e5, 1e-3, 'argon over it');
     const before = totalMassAndEnergy(sim.state);
     run(sim, 60, 0.5);
-    const after = totalMassAndEnergy(sim.state), flow = Math.abs(sim.state.flowConnections.find(f => f.toNodeId === 'pump' || f.fromNodeId === 'pump')!.massFlowRate);
-    assertBetween(flow / (0.05 * c.densest), 0.5, 3, 'share of the pump\'s rated flow');
+    const after = totalMassAndEnergy(sim.state);
+    assertBetween(flowRate(sim.state, 'p1', 'pump') / (0.05 * c.densest), 0.5, 3, 'share of the pump\'s rated flow');
     assert(Math.abs(after.mass / before.mass - 1) < 1e-9, `mass off by ${(after.mass / before.mass - 1).toExponential(1)}`);
     const m = sim.solver.getMetrics();
     assert(m.totalSteps < 400, `${m.totalSteps} steps, ${m.rejectedSteps} rejected`);
     for (const n of sim.state.flowNodes.values()) if (!n.isBoundary) assert(n.fluid.coolant === c.id, `${n.id} holds ${n.fluid.coolant}`);
   });
 }
+
+const stops = (f: () => void, about: RegExp): void => {
+  let said = '';
+  try { f(); } catch (e) { said = (e as Error).message; }
+  assert(about.test(said), said ? `said "${said}"` : 'went on');
+};
+
+test('hot nitrate boils water through the tubes of an exchanger', () => {
+  const T = 800, sim = loop(NITRATE, T, [['hx', {
+    id: 'hx', type: 'heatExchanger', label: 'hx', position: { x: 20, y: 0 }, rotation: 0, elevation: 0, width: 1.5, height: 6, hxType: 'straight',
+    tubeCount: 300, tubeOD: 0.025, tubePressureRating: 100, shellPressureRating: 100, orientation: 'vertical',
+    primaryFluid: { temperature: T, pressure: 3e5, phase: 'liquid', flowRate: 0, coolant: 'nitrate' },
+    secondaryFluid: { temperature: 523, pressure: 4e6, phase: 'two-phase', quality: 0.01, flowRate: 0 },
+    ports: [{ id: 'hx-tube-1', position: { x: 0, y: 3 }, direction: 'both' }, { id: 'hx-tube-2', position: { x: 0, y: -3 }, direction: 'both' }],
+  } as unknown as PlantComponent]]);
+  const salt = sim.state.flowNodes.get('hx-tube')!, water = sim.state.flowNodes.get('hx-shell')!;
+  const held = (): [number, number] => [['tank', 'p1', 'p2', 'pump', 'hx-tube'].reduce((a, id) => a + sim.state.flowNodes.get(id)!.fluid.internalEnergy, 0),
+    sim.state.flowNodes.get('hx-shell')!.fluid.internalEnergy];
+  assert(salt.fluid.coolant === 'nitrate' && water.fluid.coolant === undefined, `tubes hold ${salt.fluid.coolant}, shell ${water.fluid.coolant}`);
+  const P = water.fluid.pressure; run(sim, 5, 0.25);
+  const a = held(); run(sim, 20, 0.25); const b = held();
+  const gave = (a[0] - b[0]) / 20, took = (b[1] - a[1]) / 20;
+  assert(took > 1e6, `${(took / 1e6).toFixed(2)} MW into the water`);
+  // (the rest is the metal, still cooling, and the room)
+  near(took, gave, 0.15, 'heat into the water against heat out of the salt');
+  assert(sim.state.flowNodes.get('hx-shell')!.fluid.pressure > P * 1.05, 'the boiler stayed at its pressure');
+});
+
+test('a salt line opening into the air stops the run, and says why', () => {
+  const sim = loop(NITRATE, 600);
+  const leak = { ...sim.state.flowConnections.find(f => f.fromNodeId === 'pump')!, id: 'leak', toNodeId: 'atmosphere' };
+  sim.state.flowConnections.push(leak);
+  stops(() => run(sim, 1, 0.1), /^\[Coolant\] Flow through 'leak' brings together .*nitrate salt/);
+});
+
+test('plants that cannot be are refused, with the reason', () => {
+  stops(() => loop(NITRATE, 400), /nitrate salt freezes at 238/);
+  const joined = (more: [string, PlantComponent][], join: [string, string][]): void => { loop(NITRATE, 600, more, join); };
+  stops(() => joined([line('w', 20, 4, undefined, 400)], [['tank-a', 'w-left']]), /A circuit has one liquid/);
+  stops(() => joined([['v', { id: 'v', type: 'condenser', label: 'v', position: { x: 30, y: 0 }, fluid: { coolant: 'lead' } } as unknown as PlantComponent]], []), /condenser is only modelled with water/);
+});
 
 report('plain liquid');

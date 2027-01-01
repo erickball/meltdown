@@ -128,7 +128,7 @@ test('water by another name does the same to the last bit, and keeps its name', 
 test('two liquids do not meet', () => {
   const s = loop();
   rename(s.state, id => id !== 'sink');
-  stops(() => run(s, 5, 0.05), /holds water/, 'twin into water');
+  stops(() => run(s, 5, 0.05), /brings together .*twin/, 'twin into water');
 });
 
 test('a core, a turbine and a boiler tube take nothing but water', () => {
@@ -139,7 +139,7 @@ test('a core, a turbine and a boiler tube take nothing but water', () => {
     stops(() => run(s, 0.5, 0.05), about, file);
   };
   plant('pwr.json', () => true, /reactivity of a core is a model of water/);
-  plant('pwr.json', n => n.steamTurbine, /steam turbine is a model of water|holds (water|twin)/);
+  plant('pwr.json', n => n.steamTurbine, /steam turbine is a model of water|brings together/);
   plant('xe100.json', n => n.otsg, /boiler tube is a model of water/);
 });
 
