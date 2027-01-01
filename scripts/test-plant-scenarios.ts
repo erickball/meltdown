@@ -313,6 +313,12 @@ test('Hydrogen deflagration: hot flammable mixture burns, spikes pressure, conse
   // surfaces, the running-pump placeholder); this test is about what a real
   // deflagration DOES once started, so run it over the threshold.
   const sim = buildSim(h2VesselPlant(0.14, 1.0, 1020, 0), []);
+  // The books below are the flame's: a wall this hot takes a third of the oxygen
+  // to rust in, so this one has no metal left to.
+  for (const wall of sim.state.thermalNodes.values()) {
+    const face = sim.state.convectionConnections.find(c => c.thermalNodeId === wall.id)!;
+    wall.steelOxidized = { [face.id]: wall.mass };
+  }
   const node0 = sim.state.flowNodes.get('ves')!;
   const h2_0 = node0.fluid.ncg!.H2;
   const o2_0 = node0.fluid.ncg!.O2;
