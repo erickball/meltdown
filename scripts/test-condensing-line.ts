@@ -27,7 +27,7 @@ function rig() {
   const ncg = (T: number) => ({ N2: 0.79 * (AIR - saturationPressure(T)) / 1e5, O2: 0.21 * (AIR - saturationPressure(T)) / 1e5 });
   return buildSim([
     node('room', {
-      type: 'building', elevation: 0, shape: 'cylinder', height: 20, diameter: 30, wallThickness: 0.5,
+      type: 'building', elevation: 0, shape: 'cylinder', height: 20, diameter: 30,
       steelFraction: 0.05, pressureRating: 4, fillLevel: 0, initialNcg: { N2: 0.79, O2: 0.21 },
       fluid: { temperature: COLD, pressure: AIR, phase: 'vapor', quality: 1, flowRate: 0 },
       ports: [{ id: 'room-p', position: { x: 0, y: 0 }, direction: 'both' }],

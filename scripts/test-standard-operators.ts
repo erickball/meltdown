@@ -21,6 +21,8 @@ const OWN_LIST: Record<string, string> = {
   'scripts/mcci-test.ts': 'a melt on a frozen flow field, run by hand',
   'scripts/check-dead-end-mixing.ts': 'one more, on top of the standard ones',
   'scripts/check-step-livelock.ts': 'one more, on top of the standard ones',
+  'scripts/containment-failure-bench.ts': 'a gas source and a recorder, on top of the standard ones',
+  'scripts/test-building-leakage.ts': 'a gas source, on top of the standard ones',
 };
 
 function files(dir: string): string[] {

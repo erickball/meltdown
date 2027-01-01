@@ -1310,7 +1310,7 @@ add('bui-ctl', {
   type: 'building', label: 'Control Building', sealing: 'sealed',
   position: { x: CTL_BLDG.x, y: CTL_BLDG.y }, rotation: 0, elevation: 0,
   shape: 'rectangle', width: CTL_BLDG.width, length: CTL_BLDG.length, height: CTL_BLDG.height,
-  wallThickness: 0.6, steelFraction: 0.05, pressureRating: 2,
+  wallThickness: 0.6, steelFraction: 0.04022, steelForm: 'rebar', pressureRating: 2,
   fillLevel: 0, ports: [],
   fluid: { temperature: 293, pressure: 101325, phase: 'vapor', quality: 1, flowRate: 0 },
   initialNcg: AIR,

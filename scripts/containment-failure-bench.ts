@@ -3,7 +3,7 @@
  * rate, and nothing else. No reactor, so what stops the pressure rising is the
  * leak, the burst or the wall taking heat, and the table says which.
  *
- *   npx tsx scripts/containment-failure-bench.ts [ramp|draw|burn|nofloor|steam|vessel|data ...]
+ *   npx tsx scripts/containment-failure-bench.ts [ramp|draw|burn|steam|data ...]
  *
  *   ramp    nitrogen at a steady rate that would reach the burst pressure of a
  *           leaktight building in 20 s to 30 days; concrete and steel
@@ -11,34 +11,29 @@
  *           the burst's own size draw
  *   burn    heat put in over 5 s at 3 bar gauge, as by a hydrogen burn, for
  *           peaks of 0.9 to 1.5 times the burst pressure
- *   nofloor what-if: a burst that starts from no hole instead of 1% of the floor area
  *   steam   decay-heat boiling, with the walls condensing it
- *   vessel  what-if: the steel building given the running tear that steel
- *           vessels have. Sets the wall's size on the state; no model is changed
- *   data    the leak curve against Sandia's 1:4 containment, both ways of
- *           reading it: as multiples of design, and as shares of the burst load
+ *   data    the leak curve against Sandia's models, and what rests on its guesses
  *
- * All of it takes two and a half minutes one after another; the parts can run side by side.
+ * All of it takes a few minutes one after another; the parts can run side by side.
  * "air out" is over the whole run (twice the ramp, or until the building is down).
  * "needed" is the opening that would just hold the pressure level at burst,
  * against the source: a hole much above it was not sized by stopping the rise.
  */
 import { addStandardOperators, createSimulationFromPlant, RK45Solver, setSimulationRandomSeed } from '../src/simulation';
 import { createZeroRates, type ConstraintOperator, type FlowNodeRates, type RateOperator, type StateRates } from '../src/simulation/rk45-solver';
-import { leakArea, leakId } from '../src/simulation/building-leakage';
+import { leakArea, leakId, tearOpening, wallStretch } from '../src/simulation/building-leakage';
 import { getConvectionHeatRates } from '../src/simulation/operators/rate-operators';
 import { breakConnectionId } from '../src/simulation/operators/burst-operator';
-import { buildingSpecOf, buildingWalls } from '../src/simulation/wall-sizing';
+import { REBAR_YIELD_SHARE } from '../src/simulation/wall-sizing';
 import { emptyGasComposition } from '../src/simulation/gas-properties';
 import type { PlantComponent, PlantState } from '../src/types';
 import type { SimulationState } from '../src/simulation/types';
 
 const R = 8.314, ATM = 101325, HOUR = 3600, DAY = 86400, CD = 0.62;
 const SIGMA_LN = 0.07;          // the wall's strength scatter (tube-strength.ts)
-/** src/presets/pwr.json's bui-1, and a free-standing steel shell of the same size and rating.
- *  That file says 1.2 m of wall, but it predates the sizing rule, so the simulator uses what 4 bar sizes: 0.87 m. */
+/** src/presets/pwr.json's bui-1, and a free-standing steel shell of the same size and rating. */
 const BUILDINGS = {
-  concrete: { shape: 'cylinder', diameter: 36, height: 45, steelFraction: 0.05, steelForm: 'rebar', nqa1: true },
+  concrete: { shape: 'cylinder', diameter: 36, height: 45, steelFraction: 0.03623, steelForm: 'rebar', nqa1: true },
   steel: { shape: 'cylinder', diameter: 36, height: 45, steelFraction: 1, steelForm: 'plate', nqa1: true },
 } as const;
 type Kind = keyof typeof BUILDINGS;
@@ -81,7 +76,7 @@ class Recorder implements ConstraintOperator {
   }
 }
 
-interface Setup { kind: Kind; z?: number; gauge0?: number; seed?: number; vesselTear?: boolean; noFloor?: boolean; tick?: number; source: (pBurst: number, V: number) => Source }
+interface Setup { kind: Kind; z?: number; gauge0?: number; seed?: number; tick?: number; source: (pBurst: number, V: number) => Source }
 function build(o: Setup) {
   const b = BUILDINGS[o.kind], bar = 1.01325 + (o.gauge0 ?? 0) / 1e5;
   const component = {
@@ -102,15 +97,12 @@ function build(o: Setup) {
   const factor = Math.exp(SIGMA_LN * (o.z ?? 0)) / wall.strengthFactor;
   wall.burstPressure *= factor;
   wall.strengthFactor *= factor;
-  const spec = buildingSpecOf(component as never), thickness = buildingWalls(spec, 4).wall;
-  if (o.vesselTear) Object.assign(wall, { wallThickness: thickness, wallInnerDiameter: b.diameter, wallLength: b.height, wallIsVertical: true });
-  if (o.noFloor) state.burstConfig = { ...state.burstConfig!, minBreakFraction: 0 };
   const recorder = new Recorder(), source = o.source(wall.burstPressure, V);
   const solver = new RK45Solver({});
   addStandardOperators(solver);
   solver.addRateOperator(new SourceOperator(source));
   solver.addConstraintOperator(recorder);
-  return { state, solver, recorder, wall, V, source, thickness, xenon: state.flowNodes.get('hall')!.fluid.ncg!.Xe };
+  return { state, solver, recorder, wall, V, source, xenon: state.flowNodes.get('hall')!.fluid.ncg!.Xe };
 }
 
 /** Mass flow per m2 of sharp-edged hole from air or nitrogen at `p` absolute, choked. */
@@ -169,7 +161,7 @@ const burnTo = (reach: number) => ({
 
 const MODES: Record<string, () => void> = {
   ramp() {
-    const times: Array<[string, number]> = [['20 s', 20], ['1 min', 60], ['5 min', 300], ['20 min', 1200], ['40 min', 2400], ['50 min', 3000], ['1 h', HOUR], ['6 h', 6 * HOUR], ['1 d', DAY], ['3 d', 3 * DAY], ['30 d', 30 * DAY]];
+    const times: Array<[string, number]> = [['20 s', 20], ['1 min', 60], ['5 min', 300], ['15 min', 900], ['20 min', 1200], ['30 min', 1800], ['1 h', HOUR], ['6 h', 6 * HOUR], ['1 d', DAY], ['3 d', 3 * DAY], ['30 d', 30 * DAY]];
     for (const kind of ['concrete', 'steel'] as const) {
       console.log(`RAMP, ${kind}: nitrogen at the rate that would reach the burst pressure in this time. Median strength.`);
       table(HEAD, times.map(([name, t]) => { const r = go({ kind, source: ramp(t) }, 2 * t); return row(name, r, r.source.molPerS); }));
@@ -178,10 +170,10 @@ const MODES: Record<string, () => void> = {
   draw() {
     const rows: string[][] = [];
     for (const kind of ['concrete', 'steel'] as const) for (const [z, name] of [[-1.645, '5%'], [0, '50%'], [1.645, '95%']] as const) for (const seed of [1, 2, 3]) {
-      const r = go({ kind, z, seed, source: ramp(1200) }, 2400);
+      const r = go({ kind, z, seed, source: ramp(600) }, 1200);
       rows.push(row(`${kind} ${name} seed ${seed}`, r, r.source.molPerS));
     }
-    console.log('DRAW: twenty minutes to burst, wall strength at three points of its spread, three seeds for the size of the hole');
+    console.log('DRAW: ten minutes to burst, wall strength at three points of its spread, three seeds for the size of the hole');
     table(HEAD, rows);
   },
   burn() {
@@ -192,16 +184,6 @@ const MODES: Record<string, () => void> = {
     console.log('BURN: 5 s of heat from 3 bar gauge, to this many times the burst pressure if nothing opened. Steps of 0.02 s at most.');
     table(HEAD, rows);
   },
-  nofloor() {
-    const rows: string[][] = [];
-    for (const [name, t] of [['20 s', 20], ['1 min', 60], ['5 min', 300], ['20 min', 1200], ['50 min', 3000]] as const) {
-      const r = go({ kind: 'concrete', noFloor: true, source: ramp(t) }, 2 * t);
-      rows.push(row(`ramp ${name}`, r, r.source.molPerS));
-    }
-    for (const reach of [1.02, 1.1, 1.3, 1.5]) rows.push(row(`burn ${reach} x`, go({ kind: 'concrete', noFloor: true, ...burnTo(reach), tick: 0.02 }, 600)));
-    console.log('NO FLOOR (what-if): the concrete building with minBreakFraction 0, so a burst starts at nothing and grows as the pressure goes on past it');
-    table(HEAD, rows);
-  },
   steam() {
     const rows = [10, 20, 40, 80].map(MW => {
       const r = go({ kind: 'concrete', source: () => ({ steamKgPerS: MW * 1e6 / 2.6e6, until: Infinity }) }, 5 * DAY);
@@ -210,27 +192,31 @@ const MODES: Record<string, () => void> = {
     console.log('STEAM: decay-heat boiling into the concrete building. Leak against source at the peak, and heat going into the walls.');
     table([...HEAD, 'peak at', 'leak kg/s', 'source kg/s', 'gas', 'to walls MW'], rows);
   },
-  vessel() {
-    const rows = ([['20 s', 20], ['5 min', 300], ['20 min', 1200], ['6 h', 6 * HOUR]] as const).map(([name, t]) => {
-      const r = go({ kind: 'steel', vesselTear: true, source: ramp(t) }, 2 * t);
-      return [...row(name, r, r.source.molPerS), r.thickness.toFixed(4), n(r.wall.burstPressure && (r.solver, r.pts.length), 4)];
-    });
-    console.log('VESSEL (what-if): the steel building torn as a steel vessel is');
-    table([...HEAD, 'wall m', 'steps'], rows);
-  },
   data() {
-    // Sandia 1:4 prestressed (NUREG/CR-6810): 545 m2 of envelope, 1301 m3, nitrogen near 293 K, design 0.39 MPa, ruptured at 3.6x
-    const perDay = (gauge: number, share: number, envelope: number, V: number) => {
-      const a = leakArea({ buildingId: '', envelope, asBuilt: 0, sealDamage: 0, worstLoad: share }).total, p = gauge + ATM;
-      return 100 * DAY * chokedFlux(p, 293, 0.028) * a / (p * V * 0.028 / (R * 293));
+    // % of the gas lost a day, and the opening, from a model this size at this share of its burst load
+    const model = (gauge: number, share: number, envelope: number, V: number): string[] => {
+      const a = envelope * tearOpening(share), p = gauge + ATM;
+      return [(100 * wallStretch(share)).toFixed(2), n(a * 1e4), n(100 * DAY * chokedFlux(p, 293, 0.028) * a / (p * V * 0.028 / (R * 293)))];
     };
+    // 1:6: 6.7 m across, 8 m of wall and a dome (from memory). Where it would have burst is not known: this is what the curve takes it for
+    const at = 1 - (1 - REBAR_YIELD_SHARE) * (1 - (0.0175 - 0.002) / wallStretch(1)) ** 2;
+    console.log('DATA: tears, against what was measured. The 1:6 point is what the curve is fitted to; the 1:4 model was prestressed, and is not.');
+    table(['model', 'x design', 'share of burst', 'stretch %', 'cm2', '%/day', 'measured %/day'], [
+      ['1:6 reinforced', '3.15', at.toFixed(3), ...model(1.0e6, at, 237, 358), '5000'],
+      ['1:4 prestressed', '2.5', (2.5 / 3.6).toFixed(3), ...model(0.98e6, 2.5 / 3.6, 545, 1301), '1.5'],
+      ['1:4 prestressed', '3.3', (3.3 / 3.6).toFixed(3), ...model(1.29e6, 3.3 / 3.6, 545, 1301), 'about 1000'],
+    ]);
     const hall = build({ kind: 'concrete', source: () => ({ until: 0 }) });
     const envelope = hall.state.flowConnections.find(c => c.id === leakId('hall'))!.leak!.envelope, bursts = hall.wall.burstPressure;
-    console.log(`DATA: leak from tears, % of the gas a day. This building: ${envelope.toFixed(0)} m2, ${hall.V.toFixed(0)} m3, bursts at ${(bursts / 4e5).toFixed(2)}x`);
-    table(['share of burst', '1:4 at x design', 'its %/day', 'ours at x rating', 'its %/day', 'cm2', 'cm2 per m2 wall'], [0.5, 0.6, 2.5 / 3.6, 0.8, 0.85, 3.3 / 3.6, 0.95, 1].map(s => {
-      const a = leakArea({ buildingId: '', envelope, asBuilt: 0, sealDamage: 0, worstLoad: s }).total * 1e4;
-      return [s.toFixed(3), (s * 3.6).toFixed(2), n(perDay(s * 3.6 * 0.39e6, s, 545, 1301)), (s * bursts / 4e5).toFixed(2), n(perDay(s * bursts, s, envelope, hall.V)), n(a), n(a / envelope)];
-    }));
+    console.log(`This building, ${envelope.toFixed(0)} m2 and ${hall.V.toFixed(0)} m3. NUREG-1150 calls 93 cm2 a leak and over 930 cm2 a rupture.`);
+    table(['share of burst', 'x rating', 'stretch %', 'cm2', '%/day'], [0.6, 0.7, 0.75, 0.8, 0.85, 0.9, 0.95, 0.99, 1].map(q =>
+      [q.toFixed(2), (q * bursts / 4e5).toFixed(2), ...model(q * bursts, q, envelope, hall.V)]));
+    console.log('What rests on the two guesses: the opening of a wall about to part, and the quickest ramp that it holds.');
+    const fitted = 15e-4 / 237, stretched = 0.0155;
+    table(['tears go as', 'bars part at', 'cm2', 'holds a ramp of'], [1, 2, 3].flatMap(power => [0.02, 0.04, 0.09].map(part => {
+      const a = envelope * fitted * ((part - 0.002) / stretched) ** power, p = bursts + ATM;
+      return [`stretch^${power}`, `${100 * part}%`, n(a * 1e4), span(bursts * hall.V * 0.028 / (R * 293) / (a * chokedFlux(p, 293, 0.028)))];
+    })));
   },
 };
 const asked = process.argv.slice(2);

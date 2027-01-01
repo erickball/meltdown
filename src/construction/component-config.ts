@@ -1256,7 +1256,8 @@ export const componentDefinitions: Record<string, {
       ], help: 'How the steel in the wall is built. Concrete carries no tension, so the steel takes all of the pressure load either way. ' +
         'Rebar (Grade 60) runs in one direction per bar, so it is split between hoop and vertical; it is designed to ASME III Division 2 (0.9 yield under 1.5x the design pressure) and is cheap per tonne. ' +
         'Plate carries both directions at once and is sized like a pressure-vessel shell by the material and the nuclear-QA box; it costs what vessel plate costs. ' +
-        'Plate at a steel fraction of 1 is a free-standing steel containment.' },
+        'Plate at a steel fraction of 1 is a free-standing steel containment. ' +
+        'Overpressured slowly, a concrete building tears its liner and leaks first, which can hold the pressure. A round steel one stays tight and then splits from top to bottom.' },
       { ...MATERIAL_OPTION, dependsOn: { field: 'steelForm', value: 'plate' } },
       { name: 'steelFraction', type: 'number', label: 'Steel Fraction', default: 0.04, min: 0, max: 1, step: 0.005,
         help: 'Share of the wall cross-section that is steel; the rest is concrete. Less steel means a thicker wall for the same pressure (the steel area needed is fixed by the pressure; the concrete just surrounds it). ' +
@@ -1268,7 +1269,7 @@ export const componentDefinitions: Record<string, {
       { name: 'sealing', type: 'select', label: 'Sealing', default: 'containment',
         options: Object.entries(SEALING).map(([value, s]) => ({ value, label: s.label })),
         help: 'How airtight it is. An ordinary building is full of gaps. A confinement leaks slowly enough for a fan to hold it below the outside pressure. Sealing it costs more the tighter it gets, by the square metre of wall and roof. ' +
-          'A containment is lined with steel plate and leaks about 0.1% of its contents a day at its design pressure - more as the pressure goes well past that and tears the liner, or once the hatch gaskets have been above about 340 °C for an hour (longer if cooler).' },
+          'A containment is lined with steel plate and leaks about 0.1% of its contents a day at its design pressure - more once the pressure stretches the wall for good and tears the liner (from about 1.7 times the design pressure), or once the hatch gaskets have been above about 340 °C for an hour (longer if cooler).' },
       { name: 'leakRate', type: 'calculated', label: 'Leak Rate at Rated Pressure', default: 0, unit: '%/day',
         help: 'Share of the air inside that would leak out in a day, new and cold, held at the pressure rating.',
         calculate: (p) => dialogLeakFigure(p, f => 100 * f.perDayAtRating) },

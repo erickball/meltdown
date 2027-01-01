@@ -6877,13 +6877,10 @@ function createWallThermalNodes(plantState: PlantState, state: SimulationState):
         // other - and silently preferring either would be wrong: a plant
         // whose concrete is not the concrete it says it has heats, draws and
         // bursts differently. 1% covers the rating's stored rounding.
-        // Only for a building that declares a steelForm. That is the same
-        // signal buildingSpecOf uses to spot a pre-model save, and those
-        // carry a wallThickness from the old sizing (1.2 m against a 4 bar
-        // rating that now sizes 0.97 m) which this model deliberately
-        // supersedes - guarding them would reject every legacy plant.
+        // (Saves from before the steel form had walls that did not agree;
+        // migrateBuildingWall settles those as they are loaded.)
         thickness = buildingWalls(buildingSpecOf(comp), comp.pressureRating ?? 0).wall;
-        if (comp.steelForm !== undefined && comp.wallThickness > 0 &&
+        if (comp.wallThickness > 0 &&
             Math.abs(thickness - comp.wallThickness) > 0.01 * comp.wallThickness) {
           throw new Error(
             `[Factory] Building '${id}': its stored ${comp.wallThickness.toFixed(3)} m wall and its ` +
@@ -8710,6 +8707,7 @@ function initializeBurstStates(
         : ratedWallBurst;
       let wallIsRebar = false;
       let burstFace: string | undefined;
+      let tornShell: Pick<BurstState, 'wallThickness' | 'wallInnerDiameter' | 'wallLength' | 'wallIsVertical'> = {};
       let neighbourFaces: BurstState['neighbourFaces'];
       if (component.type === 'building') {
         // Its steel at ultimate, in the form it is built in (rebar or plate),
@@ -8794,6 +8792,15 @@ function initializeBurstStates(
         // Which hot-strength curve this wall weakens along: reinforcing bar
         // has its own, and no MATERIALS entry to carry it
         wallIsRebar = (spec.steelForm ?? 'rebar') === 'rebar';
+        // A round steel shell is a thin vessel, and once split it tears like
+        // one. Concrete's bars, and a flat panel, do not run a crack that way,
+        // nor does this know a tear in the dome.
+        if (!wallIsRebar && burstFace === 'shell') {
+          tornShell = {
+            wallThickness: spec.steelFraction * walls.wall, wallInnerDiameter: spec.diameter ?? 40,
+            wallLength: spec.height, wallIsVertical: true,
+          };
+        }
       }
       if (component.type === 'pool' && ((component as PoolComponent).coverThickness ?? 0) > 0) {
         const pool = component as PoolComponent;
@@ -8867,7 +8874,7 @@ function initializeBurstStates(
           wallLength: wall.length,
           wallIsVertical: component.type === 'tank' || component.type === 'separator' || component.type === 'vessel' ||
             component.type === 'reactorVessel' || component.type === 'coreBarrel',
-        } : {}),
+        } : tornShell),
       };
 
       // For pipes, breakLocation will be set on burst
