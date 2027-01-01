@@ -35,6 +35,7 @@ export interface PlainLiquid {
   sound: [number, number];
   /** Pa: [0]·exp(-[1]/T). */
   vapour: [number, number];
+  breaksDown?: Coolant['breaksDown'];
   conductivity(T: number): number;
   viscosity(T: number): number;
   surfaceTension(T: number): number;
@@ -128,6 +129,7 @@ export function plainLiquid(d: PlainLiquid): Coolant {
     slopeCentreTop: top - 1, slopeTop: top - 0.5,
     flashing: { from: T0, to: top - 0.5, step: (top - 0.5 - T0) / Math.round((top - 0.5 - T0) / 2) },
     densest: rhof(T0), coldest: T0, oxidises: false, boilingCurve: false,
+    ...(d.breaksDown ? { breaksDown: d.breaksDown } : {}),
 
     calculateState,
     modelMinSpecificEnergy: () => 0,
@@ -196,6 +198,7 @@ export const NITRATE = plainLiquid({
   cp: [1443 - 0.172 * 273.15, 0.172, 0, 0],
   sound: [2400, 1],
   vapour: [1e10, 25000],
+  breaksDown: { above: 873.15, how: 'it breaks down into nitrite and oxides, giving off oxygen and nitrogen oxides, and attacks steel much faster' },
   conductivity: T => 0.443 + 1.9e-4 * (T - 273.15),
   viscosity: T => nitrateViscosity(Math.min(T, 873.15) - 273.15),
   surfaceTension: T => 0.1329 - 6.25e-5 * (T - 273.15),

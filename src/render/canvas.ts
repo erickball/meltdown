@@ -2090,7 +2090,7 @@ export class PlantCanvas {
         (conn, x, y, size) => this.flowArrowHits.push({ conn, x, y, size }));
       this.drawHoveredArrowLabel(ctx, this.scene3d.pointer, rect.width, rect.height);
       this.lastFrameMs = this.scene3d.lastFrameMs;
-      renderColorLegend(ctx, rect.width, rect.height);
+      renderColorLegend(ctx, rect.width, rect.height, this.plantState);
       this.frameAborted = false;
       return;
     }
@@ -2909,7 +2909,7 @@ export class PlantCanvas {
     if (shake) ctx.restore();
 
     // Draw color legend at bottom of canvas
-    renderColorLegend(ctx, rect.width, rect.height);
+    renderColorLegend(ctx, rect.width, rect.height, this.plantState);
     this.drawHoveredArrowLabel(ctx, this.restingPointer(), rect.width, rect.height);
 
     this.frameAborted = false;
@@ -5102,7 +5102,7 @@ export class PlantCanvas {
 
     if (shake) ctx.restore();
 
-    renderColorLegend(ctx, width, height);
+    renderColorLegend(ctx, width, height, this.plantState);
   }
 }
 

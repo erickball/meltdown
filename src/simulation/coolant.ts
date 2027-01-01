@@ -50,6 +50,10 @@ export interface Coolant {
   coldest: number;
 
   // --- What it does ---------------------------------------------------------
+  /** K, past which it slowly breaks down, and what that does. Warned of, not
+   *  modelled. Absent, it does not. */
+  breaksDown?: { above: number; how: string };
+
   /** Its vapour rusts hot steel and zirconium and gasifies graphite. */
   oxidises: boolean;
   /** The boiling curve (boilingCurve in rate-operators.ts) holds for it. */

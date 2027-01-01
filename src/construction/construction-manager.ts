@@ -45,6 +45,7 @@ import {
 } from '../render/grid-geometry';
 import { buildGhost } from '../game/build-queue';
 import { terrainHeightAt } from '../simulation/terrain';
+import { cannotHold, fillWith, liquidsClash, portCoolant, portFluid, refillCircuit, startingConditions } from '../simulation/plant-coolants';
 import { ambientAir, DEFAULT_FORM_LOSS } from '../simulation/factory';
 import { ratedSteamFlowFor } from '../simulation/turbine-expansion';
 import { pipeSegmentCount } from './pipe-rules';
@@ -351,6 +352,8 @@ export class ConstructionManager {
       flowRate: 0
     };
 
+    if (props.coolant) fillWith(defaultFluid, props.coolant);
+
     // Process NCG if specified - convert partial pressures to moles
     // NCG moles are stored on the fluid, but we need the actual component volume
     // to correctly recover partial pressure later: P = nRT/V
@@ -472,7 +475,7 @@ export class ConstructionManager {
 
         this.plantState.components.set(id, tank);
         (tank as any).nqa1 = props.nqa1 ?? false;
-        if (props.twoRegions) tank.twoRegions = true;
+        if (props.twoRegions && !tank.fluid?.coolant) tank.twoRegions = true;
         // Store initialNcg for factory to use when creating simulation state
         if (props.initialNcg) {
           (tank as any).initialNcg = props.initialNcg;
@@ -608,6 +611,7 @@ export class ConstructionManager {
           quality: pipeQuality,
           flowRate: 0
         };
+        if (props.coolant) fillWith(pipeFluid, props.coolant);
 
         // Calculate endpoint position based on length and elevation change
         // Pipe starts at position (worldX, worldY)
@@ -715,6 +719,8 @@ export class ConstructionManager {
           quality: 0,
           flowRate: 0
         };
+
+        if (props.coolant) fillWith(valveFluid, props.coolant);
 
         // Regular valves (gate, globe, ball, butterfly) are bidirectional
         const valve: ValveComponent = {
@@ -846,6 +852,8 @@ export class ConstructionManager {
           flowRate: 0
         };
 
+        if (props.coolant) fillWith(pumpFluid, props.coolant);
+
         const pump: PumpComponent = {
           id,
           type: 'pump',
@@ -951,6 +959,16 @@ export class ConstructionManager {
           pressureRating: shellPressureRating,
           plenumLength: plenumLen
         };
+
+        for (const [pick, fluid] of [[props.tubeCoolant, hx.primaryFluid!], [props.shellCoolant, hx.secondaryFluid!]] as const) {
+          if (!pick || pick === 'water') continue;
+          const no = cannotHold(hx, pick, this.plantState);
+          if (no) {
+            this.lastRefusal = no;
+            return null;
+          }
+          Object.assign(fluid, { phase: 'liquid', quality: 0, ...startingConditions(pick), coolant: pick });
+        }
 
         // Store pressure ratings for wall thickness calculations
         (hx as any).tubePressureRating = tubePressureRating;
@@ -2241,6 +2259,8 @@ export class ConstructionManager {
       return false;
     }
 
+    if (this.refuseUnlike(fromComponent, fromPortId, toComponent, toPortId)) return false;
+
     // Turn pump endpoints toward the new partner BEFORE the pipe is laid
     // out, so the pipe attaches to the final port positions. The dialog's
     // pump-side elevation was computed from the old geometry, so recompute
@@ -2503,6 +2523,32 @@ export class ConstructionManager {
     return (component.pressureRating as number) ?? 0;
   }
 
+  /** Two liquids are not piped together. */
+  private refuseUnlike(from: PlantComponent, fromPortId: string, to: PlantComponent, toPortId: string): boolean {
+    const no = liquidsClash(from, fromPortId, to, toPortId);
+    if (no) this.lastRefusal = no;
+    return no !== null;
+  }
+
+  /** Whether the conditions in a part holding salt or metal are still only
+   *  stand-ins: an exchanger's dialog has none to give, and a pump or valve may
+   *  be told to match what is upstream. */
+  private awaitsConditions(c: PlantComponent, portId: string): boolean {
+    if (portCoolant(c, portId) === undefined || !(c.type === 'heatExchanger' || (c as any).matchUpstream)) return false;
+    const side = (port: string): boolean => c.type === 'heatExchanger' && port.includes('tube');
+    return !this.plantState.connections.some(conn =>
+      (conn.fromComponentId === c.id && side(conn.fromPortId) === side(portId)) ||
+      (conn.toComponentId === c.id && side(conn.toPortId) === side(portId)));
+  }
+
+  /** ...which it takes from the first thing piped to it. */
+  private takeConditions(c: PlantComponent, portId: string, other: PlantComponent, otherPortId: string): void {
+    const mine = portFluid(c, portId), theirs = portFluid(other, otherPortId);
+    if (!this.awaitsConditions(c, portId) || !mine || !theirs) return;
+    mine.temperature = theirs.temperature;
+    mine.pressure = theirs.pressure;
+  }
+
   createConnection(
     fromPortId: string,
     toPortId: string,
@@ -2545,6 +2591,9 @@ export class ConstructionManager {
       console.error(`[Construction] Cannot create connection: port not found`);
       return false;
     }
+    if (this.refuseUnlike(fromComponent, fromPortId, toComponent, toPortId)) return false;
+    this.takeConditions(fromComponent, fromPortId, toComponent, toPortId);
+    this.takeConditions(toComponent, toPortId, fromComponent, fromPortId);
 
     // Calculate relative elevations if not provided
     // Relative elevation = height above component bottom
@@ -3353,6 +3402,21 @@ export class ConstructionManager {
     const fromFluid = this.getFluidAtElevation(fromComponent, fromElevation, fromPort);
     const toFluid = this.getFluidAtElevation(toComponent, toElevation, toPort);
 
+    // Salt or metal at both ends (two liquids were refused): a run is full
+    // unless both of its ends are in the gas over it
+    const plain = fromPort && toPort && portCoolant(fromComponent, fromPort.id);
+    if (plain) {
+      const a = fromFluid ?? portFluid(fromComponent, fromPort.id)!, b = toFluid ?? portFluid(toComponent, toPort.id)!;
+      const gas = a.phase === 'vapor' && b.phase === 'vapor';
+      const waits = [this.awaitsConditions(fromComponent, fromPort.id), this.awaitsConditions(toComponent, toPort.id)];
+      const share = waits[0] === waits[1] ? 0.5 : waits[0] ? 0 : 1;     // of the first
+      const mix = (x: number, y: number): number => share * x + (1 - share) * y;
+      return {
+        coolant: plain, temperature: mix(a.temperature, b.temperature), pressure: mix(a.pressure, b.pressure),
+        phase: gas ? 'vapor' : 'liquid', quality: gas ? 1 : 0, flowRate: 0,
+      };
+    }
+
     // If only one side has valid fluid, use that side entirely
     if (!fromFluid && !toFluid) {
       console.warn(`[Pipe Fluid] FALLBACK: neither ${fromComponent.id} nor ${toComponent.id} has a valid fluid state; auto-pipe defaults to 300K liquid at 1 atm`);
@@ -3488,6 +3552,11 @@ export class ConstructionManager {
     if (fluid.phase !== 'two-phase') {
       console.log(`[getFluidAtElevation] ${component.id}: not two-phase, returning as-is: ${fluid.phase}`);
       return fluid;
+    }
+
+    if (fluid.coolant) {
+      const gas = elevation > liquidLevelHeight;
+      return { ...fluid, phase: gas ? 'vapor' : 'liquid', quality: gas ? 1 : 0, flowRate: 0 };
     }
 
     // For two-phase: determine if we're in vapor or liquid space based on elevation
@@ -3648,7 +3717,7 @@ export class ConstructionManager {
       pipe.fluid = dryAir.fluid;
       pipe.initialNcg = dryAir.initialNcg;
       console.log(`[Construction] Ground pipe '${id}' is laid to a dry pump: it starts dry (ambient air)`);
-    } else if (neighbour?.fluid) {
+    } else if (neighbour?.fluid && liquidsClash(pipe, '', neighbour, '') === null) {
       pipe.fluid = { ...neighbour.fluid, flowRate: 0 };
       const ncg = (neighbour as Record<string, any>).initialNcg;
       if (ncg) (pipe as Record<string, any>).initialNcg = { ...ncg };
@@ -4160,6 +4229,25 @@ export class ConstructionManager {
     });
   }
 
+  /** The liquid picked in a dialog, applied to the circuit. Returns why not. */
+  private refill(component: PlantComponent, properties: Record<string, any>): string | null {
+    const picks: ['coolant' | 'tubeCoolant' | 'shellCoolant', 'tube' | 'shell' | undefined][] =
+      component.type === 'heatExchanger' ? [['tubeCoolant', 'tube'], ['shellCoolant', 'shell']] : [['coolant', undefined]];
+    for (const [field, side] of picks) {
+      const wanted = properties[field];
+      if (wanted === undefined || wanted === (portCoolant(component, side ?? '') ?? 'water')) continue;
+      // What is typed beside it is what the circuit is filled at
+      const fluid = portFluid(component, side ?? '');
+      if (fluid && !side && !properties.matchUpstream) {
+        if (properties.initialTemperature !== undefined) fluid.temperature = properties.initialTemperature + 273.15;
+        if (properties.initialPressure !== undefined) fluid.pressure = properties.initialPressure * 1e5;
+      }
+      const no = refillCircuit(this.plantState, component, side, wanted);
+      if (no) return no;
+    }
+    return null;
+  }
+
   updateComponent(componentId: string, properties: Record<string, any>): boolean {
     const component = this.plantState.components.get(componentId) as Record<string, any>;
     if (!component) {
@@ -4175,6 +4263,14 @@ export class ConstructionManager {
         if (properties.nqa1 !== undefined) component.nqa1 = properties.nqa1;
       }
       return relaid.success;
+    }
+    // The liquid, first: changing it restarts the whole circuit at conditions
+    // it exists in, and the temperature and pressure below are then set on top
+    if (component.type === 'tank' && (properties.coolant ?? 'water') !== 'water') delete component.twoRegions;
+    const refilled = this.refill(component as PlantComponent, properties);
+    if (refilled) {
+      this.lastRefusal = refilled;
+      return false;
     }
     const ratingBefore = turbineRatingInputs(component);
     const vesselBefore = component.type === 'reactorVessel'
@@ -4405,7 +4501,7 @@ export class ConstructionManager {
       component.heaterCapacity = properties.heaterPower * 1e6;
     }
     if (properties.twoRegions !== undefined) {
-      if (properties.twoRegions) component.twoRegions = true;
+      if (properties.twoRegions && !component.fluid?.coolant) component.twoRegions = true;
       else delete component.twoRegions;
     }
     if (properties.sprayFlow !== undefined) {
