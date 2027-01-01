@@ -32,7 +32,7 @@ import { separatorBankWidth } from '../separator-geometry';
 import {
   designWallThickness, hxTubeWall, crossVesselWalls, type WallForm,
   maxDesignPressureBar, maxDesignPressureAnyMaterialBar,
-  buildingWalls, buildingSpecOf, maxBuildingDesignPressureAnyBar, buildingRatingForWall,
+  buildingWalls, buildingSpecOf, maxBuildingDesignPressureAnyBar, buildingRatingForWall, roundBuildingCollapse,
   DEFAULT_BASEMAT_THICKNESS,
 } from '../simulation/wall-sizing';
 import { MATERIALS, DEFAULT_MATERIAL, type StructuralMaterial } from '../simulation/materials';
@@ -204,6 +204,19 @@ function dialogBuildingFigure(p: Record<string, any>, pick: (w: ReturnType<typeo
     return 'too thick';
   }
 }
+/** What it takes pushed in, and which part of it goes. */
+function dialogCollapseFigure(p: Record<string, any>): string {
+  const spec = buildingSpecOf(p);
+  if (spec.shape === 'rectangle') return 'not worked out for flat walls';
+  if (!(p.steelFraction > 0)) return 'no steel';
+  try {
+    const c = roundBuildingCollapse(spec, buildingWalls(spec, buildingRatingForWall(spec, p.wallThickness ?? 1.0)));
+    const bar = Math.min(c.elastic, c.yield) / 1e5;
+    return bar > 1 ? 'any' : `${bar.toPrecision(2)} (the ${c.first} goes)`;
+  } catch {
+    return 'too thick';
+  }
+}
 /** The same for its tightness. */
 function dialogLeakFigure(p: Record<string, any>, pick: (f: ReturnType<typeof leakFigures>) => number): string {
   if (!(p.steelFraction > 0)) return 'no steel';
@@ -251,6 +264,7 @@ export interface NcgInitialCondition {
   Xe?: number;
   Ar?: number;
   CsI?: number;  // fission-product aerosol - transport product, not a fill gas
+  AeroN?: number;  // its particle count - transport product, not a fill gas
   FuelVapor?: number;  // fire product, not a fill gas
   HCl?: number;        // fire product, not a fill gas
 }
@@ -266,6 +280,7 @@ const GAS_DISPLAY_NAMES: Record<GasSpecies, string> = {
   Xe: 'Xenon (Xe)',
   Ar: 'Argon (Ar)',
   CsI: 'Cesium Iodide (CsI, fission products)',
+  AeroN: 'Aerosol particles (count)',
   FuelVapor: 'Fuel vapour (CH₂)',
   HCl: 'Hydrogen chloride (HCl)',
 };
@@ -1276,8 +1291,13 @@ export const componentDefinitions: Record<string, {
         'Rebar (Grade 60) runs in one direction per bar, so it is split between hoop and vertical; it is designed to ASME III Division 2 (0.9 yield under 1.5x the design pressure) and is cheap per tonne. ' +
         'Plate carries both directions at once and is sized like a pressure-vessel shell by the material and the nuclear-QA box; it costs what vessel plate costs. ' +
         'Plate at a steel fraction of 1 is a free-standing steel containment. ' +
-        'Overpressured slowly, a concrete building tears its liner and leaks first, which can hold the pressure. A round steel one stays tight and then splits from top to bottom.' },
+        'Overpressured slowly, a concrete building tears its liner and leaks first, which can hold the pressure. A round steel one stays tight and then splits from top to bottom, and being thin it also caves in under a small vacuum, as when hot steam in it condenses.' },
       { ...MATERIAL_OPTION, dependsOn: { field: 'steelForm', value: 'plate' } },
+      { name: 'ringSpacing', type: 'number', label: 'Stiffening Ring Spacing', default: 6, min: 0, max: 20, step: 0.5, unit: 'm', dependsOn: { field: 'steelForm', value: 'plate' },
+        help: 'Rings welded round the outside of a round steel shell keep it from buckling when the pressure inside falls below that outside. Closer together, the wall takes more, until the dome goes first. They add steel to pay for and nothing to the pressure rating. 0 = none; a flat-walled building has none, nor does a wall thick enough to take a full vacuum without.' },
+      { name: 'collapse', type: 'calculated', label: 'Vacuum It Takes', default: 0, unit: 'bar',
+        help: 'How far the pressure inside can fall below that outside before the wall or the dome caves in. No vacuum is deeper than 1 bar.',
+        calculate: dialogCollapseFigure },
       { name: 'steelFraction', type: 'number', label: 'Steel Fraction', default: 0.04, min: 0, max: 1, step: 0.005,
         help: 'Share of the wall cross-section that is steel; the rest is concrete. Less steel means a thicker wall for the same pressure (the steel area needed is fixed by the pressure; the concrete just surrounds it). ' +
           'Heavily reinforced concrete containments run a few percent; 1 is solid steel.' },
@@ -3053,8 +3073,8 @@ export class ComponentDialog {
     const gasInputs: Map<GasSpecies, HTMLInputElement> = new Map();
 
     for (const species of ALL_GAS_SPECIES) {
-      // CsI is a fission-product transport species, not a fill gas
-      if (species === 'CsI') continue;
+      // CsI and its particle count are transport products, not fill gases
+      if (species === 'CsI' || species === 'AeroN') continue;
       const row = document.createElement('div');
       row.style.cssText = 'display: flex; align-items: center; margin-bottom: 6px;';
 

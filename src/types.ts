@@ -1041,6 +1041,7 @@ export interface BuildingComponent extends ComponentBase {
   wallThickness: number;        // meters - side wall thickness, as sized from the rating (wall-sizing.ts buildingWalls)
   steelFraction: number;        // 0-1 - share of the wall cross-section that is steel (rest is concrete, which carries no tension)
   steelForm?: 'plate' | 'rebar'; // how the steel is built in; absent = rebar (pre-model saves)
+  ringSpacing?: number;         // meters - between stiffening rings on a round plate shell; absent or 0 = none
   /**
    * Absolute elevations (m) of the floors dividing this building into rooms,
    * bottom to top, in the same frame as the building's own `elevation`.

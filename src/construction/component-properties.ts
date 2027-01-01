@@ -195,6 +195,9 @@ export function readComponentOption(optionName: string, component: Record<string
     return list && list.length ? list.join(', ') : '';
   }
 
+  // A steel shell saved before there were rings has none
+  if (component.type === 'building' && optionName === 'ringSpacing') return component.ringSpacing ?? 0;
+
   // Warehouse stock lives in a nested block; the dialog edits the same shape
   // the model stores, so the read is the stored value straight back.
   if (component.type === 'warehouse') {

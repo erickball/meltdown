@@ -298,6 +298,14 @@ test('a bigger turbine can open a bigger break', () => {
 });
 
 test("a building's basemat is as thick as asked, and priced so", () => {
+  // (nor did anything once know of rings on a steel shell)
+  const ringed = [0, 3].map(ringSpacing => {
+    const p = plant(), id = p.add('building', { steelForm: 'plate', steelFraction: 1, wallThickness: 0.04, ringSpacing: 5 });
+    p.manager.updateComponent(id, { ringSpacing });
+    assert(p.part(id).ringSpacing === ringSpacing, 'ring spacing edit ignored');
+    return estimatePlantComponentCost(p.part(id))!.total;
+  });
+  assert(ringed[1] > ringed[0], `rings cost nothing: ${ringed}`);
   const cost = [2, 6].map(basematThickness => {
     const p = plant();
     const id = p.add('building', { basematThickness });
