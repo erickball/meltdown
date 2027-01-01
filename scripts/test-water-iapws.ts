@@ -64,6 +64,27 @@ test('steam, from a condenser to a superheater', () => {
   }
 });
 
+test('steam boiled dry warms as it is heated, at every density', () => {
+  // Across the saturated-vapour line at a fixed volume. The grid once began 20
+  // kJ/kg above the line, and the steam just past it read 0.6 K colder than the
+  // mixture just short of it.
+  for (let v = 0.006; v < 200; v *= 1.01) {
+    let wet = 1.5e6, dry = 2.75e6;
+    while (dry - wet > 1e-3) {
+      const u = (wet + dry) / 2;
+      if (Water.calculateState(1, u, v).phase === 'two-phase') wet = u; else dry = u;
+    }
+    const T = (u: number) => Water.calculateState(1, u, v).temperature;
+    // The dome joins the table's rows by chords and the grid by planes, which
+    // part by up to 0.008 K between rows
+    const step = T(dry) - T(wet);
+    assert(Math.abs(step) < 0.01, `at ${v.toPrecision(4)} m3/kg the temperature steps ${step.toFixed(4)} K where the last water goes`);
+    for (let u = wet - 5e3; u < wet + 40e3; u += 1e3) {
+      assert(T(u + 1e3) > T(u), `at ${v.toPrecision(4)} m3/kg and ${(u / 1e3).toFixed(1)} kJ/kg, 1 kJ/kg more takes ${T(u).toFixed(4)} K to ${T(u + 1e3).toFixed(4)}`);
+    }
+  }
+});
+
 test('water under pressure, as cold as a sea and as hot as a PWR', () => {
   for (const r of ref.water) {
     const what = `water at ${r.T} K and ${r.bar} bar`, s = at(r.rho, r.u), w = Water.liquidAt(r.T, r.bar * 1e5);

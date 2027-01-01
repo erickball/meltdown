@@ -72,7 +72,7 @@ import {
 import { tubeSinglePhaseFilm } from './operators/otsg-operator';
 import { waterThermalConductivity } from './steam-transport';
 import * as Water from './water-properties';
-import { unstatedConnectionLength } from '../construction/connection-length';
+import { unstatedConnectionLength } from '../construction/unstated-connection';
 import { iceCondenserPortKind, iceCondenserSizes } from '../ice-condenser-geometry';
 import {
   iceConvectionId, iceFaceConductance, iceLevelNodeId, iceNodeId, ICE_LATTICE_LOSS, ICE_LEVELS, ICE_MELTING_POINT, ICE_ROUGHNESS, ICE_SPECIFIC_HEAT,

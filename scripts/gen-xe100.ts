@@ -47,6 +47,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import { fileURLToPath } from 'url';
 import { heatExchangerPorts } from '../src/construction/construction-manager';
+import { lengthenLines } from './lib/lengthen-lines';
 import { designWallThickness, crossVesselWalls, buildingWalls } from '../src/simulation/wall-sizing';
 import { reactorBarrelExtent } from '../src/reactor-geometry';
 import { valveVisualHeight } from '../src/types';
@@ -1845,6 +1846,13 @@ connect('bui-rx', 'bui-rx-vent-2', 'val-rccs-vb-1', 'val-rccs-vb-1-in',
   { fromElevation: RCCS_LIFT + 42, toElevation: 0, flowArea: 0.0177, length: 1, resistanceCoeff: 2 });
 connect('val-rccs-vb-1', 'val-rccs-vb-1-out', 'rccs-tank-1', 'rccs-tank-1-vb',
   { fromElevation: 0, toElevation: 16, flowArea: 0.0177, length: 1, resistanceCoeff: 2 });
+
+// ---------------------------------------------------------------------------
+// The lengths above are what each line would be with everything close by. One
+// that cannot reach across the layout as it stands is as long as it has to be,
+// and a line that states none (half of the pipe it joins) lengthens that pipe.
+// ---------------------------------------------------------------------------
+lengthenLines(components as unknown as Parameters<typeof lengthenLines>[0], connections as unknown as Parameters<typeof lengthenLines>[1]);
 
 // ---------------------------------------------------------------------------
 const out = { components, connections };

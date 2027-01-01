@@ -792,7 +792,7 @@
       "fromElevation": 0.1,
       "toElevation": 0.28,
       "flowArea": 0.25,
-      "length": 1.5
+      "length": 2.7
     },
     {
       "fromComponentId": "pipe-condenser-1-cond-pump-1",
@@ -812,7 +812,7 @@
       "fromElevation": 0,
       "toElevation": 0,
       "flowArea": 0.05,
-      "length": 3
+      "length": 13
     },
     {
       "fromComponentId": "fw-pump-1",
@@ -822,7 +822,7 @@
       "fromElevation": 0,
       "toElevation": 0,
       "flowArea": 0.05,
-      "length": 3
+      "length": 12.4
     },
     {
       "fromComponentId": "val-fwcv-1",
@@ -832,7 +832,7 @@
       "fromElevation": 0,
       "toElevation": 6,
       "flowArea": 0.05,
-      "length": 7
+      "length": 18.7
     },
     {
       "fromComponentId": "hx-1",
