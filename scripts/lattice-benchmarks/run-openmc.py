@@ -97,7 +97,7 @@ def grains_in(cell_spec, mats, host, radius):
     centres = openmc.model.pack_spheres(radius=outer, region=-openmc.Sphere(r=radius),
                                         num_spheres=g['count'], seed=1)
     trisos = [openmc.model.TRISO(outer, particle, c) for c in centres]
-    n = max(4, round(2 * radius / (4.5 * outer)))
+    n = max(3, round(2 * radius / (9 * outer)))
     w = 2 * radius / n * 1.0001
     return openmc.model.create_triso_lattice(trisos, (-n * w / 2,) * 3, (w,) * 3, (n,) * 3, host)
 

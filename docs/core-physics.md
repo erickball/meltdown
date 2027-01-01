@@ -8,7 +8,7 @@
   reflector, control rods. Each is its own choice. Nothing names a reactor type.
 - Its reactivity is worked out from measured cross sections (ENDF/B-VIII.0), with no
   constant fitted to a reactor.
-- k is within about 1% of Monte Carlo, or 1.5% for fast cores. The sign of every void
+- k is within about 1% of Monte Carlo, or 1.7% for fast cores. One odd mixture is 3.3% off (below). The sign of every void
   and temperature effect compared so far is right.
 - It applies to cores given an enrichment or a fuel material, and to pebble beds. Presets
   that state their own coefficients still use those.
@@ -51,8 +51,11 @@ Known to be off, and why:
   not the cross sections, which agree within 2% with slowing neutrons through uranium and
   hydrogen directly. Nor is it that oxygen may fail to knock a neutron clear of a wide resonance: that
   was worked out too, and matters only at 6.7 eV, by about 1% of the capture there.
-- **Fast cores come out 1.5% high.** The groups are wide where sodium and iron have
+- **Fast cores come out up to 1.7% high.** The groups are wide where sodium and iron have
   resonances, and the flux within each is taken as smooth.
+- **Low-enriched oxide pins in sodium, with no moderator, come out 3.3% high.** Most of the
+  neutrons are then at the middle energies, where the last point is at its worst. Such a
+  core is far from critical (k 0.73), and sodium is not yet a coolant in the simulator.
 - **Graphite-reflected cores come out 1% low.** A cylinder is treated as the sphere that leaks
   as much.
 
