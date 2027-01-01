@@ -54,7 +54,7 @@ the steam comes in fast; higher up natural convection does the work.
 
 ## Hydrogen
 
-The preset's containment, bed and fans alone, fed 20 kg/s of steam from the
+`scripts/probe-ice-hydrogen.ts`: the preset's containment, bed and fans alone, fed 20 kg/s of steam from the
 start and 500 kg of hydrogen between 5 and 25 minutes, all into the lower room.
 Design pressure is 1.84 bar absolute, and this building bursts at 3.2.
 
