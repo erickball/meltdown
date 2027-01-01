@@ -43,11 +43,13 @@ import { solveMixtureState, nodeGasVolume, type MixtureState } from '../mixture-
 import { simulationConfig } from '../types';
 import { GAP_TIME } from './rod-burst';
 import { sicDamageRate, trisoFailedFraction, type TrisoKernel } from '../triso';
+import { AEROSOL_MOL_PER_MOL_CSI } from '../aerosol';
 import {
   totalMoles,
   totalMass as ncgTotalMass,
   emptyGasComposition,
   ALL_GAS_SPECIES,
+  isAerosolSpecies,
   mixtureCv,
   mixtureEnergy,
   R_GAS,
@@ -2787,9 +2789,11 @@ export class FlowRateOperator implements RateOperator {
       for (const species of ALL_GAS_SPECIES) {
         const molesTransferred = (gasFlow * upNcg[species]) / gasMassInSpace;
         upRates.dNcg[species] -= molesTransferred;
-        // Filters stand in the room it leaves, and hold what they catch there
-        const caught = species === 'CsI' ? molesTransferred * filtered : 0;
-        if (caught > 0) upRates.dDepositedCsI = (upRates.dDepositedCsI ?? 0) + caught;
+        // Filters stand in the room it leaves, and hold what they catch there.
+        // Mass and particle count are caught in the same proportion - one
+        // cloud - but only the mass is what the room then holds.
+        const caught = isAerosolSpecies(species) ? molesTransferred * filtered : 0;
+        if (caught > 0 && species === 'CsI') upRates.dDepositedCsI = (upRates.dDepositedCsI ?? 0) + caught;
         downRates.dNcg[species] += molesTransferred - caught;
         totalMolesTransferred += molesTransferred;
       }
@@ -2819,7 +2823,7 @@ export class FlowRateOperator implements RateOperator {
         }
         for (const species of ALL_GAS_SPECIES) {
           rates.environmentalRelease[species] +=
-            (gasFlow * (upNcg[species] ?? 0)) / gasMassInSpace * (species === 'CsI' ? 1 - filtered : 1);
+            (gasFlow * (upNcg[species] ?? 0)) / gasMassInSpace * (isAerosolSpecies(species) ? 1 - filtered : 1);
         }
       }
     }
@@ -4461,7 +4465,9 @@ export function bookCladdingReaction(
  * gases) and CsI (volatile aerosol) and from there ride the ordinary NCG
  * transport - out breaks, through valves, into containment, to the
  * environment (tracked in state.environmentalRelease when they cross a
- * boundary node).
+ * boundary node). The aerosol is booked with the count of particles it
+ * arrives as (AeroN, at the source size in aerosol.ts); what it does once it
+ * is airborne - settle, clump - is AerosolRateOperator's.
  *
  * TRISO fuel (fissionProducts.trisoDefectFraction set) adds a barrier in
  * front of this: only failed or as-manufactured-defective particles expose
@@ -4476,33 +4482,8 @@ export class FissionProductReleaseOperator implements RateOperator {
   private static readonly K0_NOBLE = 100;    // 1/s
   private static readonly K0_VOLATILE = 33;  // 1/s
 
-  // Aerosol settling velocity for agglomerated CsI (Stokes law):
-  // v = rho_p d² g / (18 mu) with rho_p = 4510 kg/m³ (CsI), d ~ 3 µm
-  // (aged/agglomerated aerosol), mu ~ 2e-5 Pa·s -> ~1 mm/s. In a
-  // containment-sized volume (V/A ~ 10 m) that is a removal half-life of
-  // a couple of hours, consistent with MELCOR-scale behavior.
-  private static readonly CSI_SETTLING_VELOCITY = 1.1e-3; // m/s
-
   computeRates(state: SimulationState): StateRates {
     const rates = createZeroRates();
-
-    // CsI aerosol deposition: first-order plate-out in every node carrying
-    // airborne CsI. lambda = v_settle * A_floor / V (the fraction of the
-    // volume swept clean per second); A_floor = V/height.
-    for (const [id, node] of state.flowNodes) {
-      const airborne = node.fluid.ncg?.CsI ?? 0;
-      if (airborne <= 0) continue;
-      if (node.isBoundary) continue; // atmosphere is tracked via environmentalRelease
-      const height = node.height && node.height > 0 ? node.height : Math.cbrt(node.volume);
-      const lambda = FissionProductReleaseOperator.CSI_SETTLING_VELOCITY / height; // 1/s
-      const depositionRate = airborne * lambda; // mol/s
-
-      const nodeRates = rates.flowNodes.get(id) || { dMass: 0, dEnergy: 0 };
-      if (!nodeRates.dNcg) nodeRates.dNcg = emptyGasComposition();
-      nodeRates.dNcg.CsI -= depositionRate;
-      nodeRates.dDepositedCsI = (nodeRates.dDepositedCsI ?? 0) + depositionRate;
-      rates.flowNodes.set(id, nodeRates);
-    }
 
     // Nodes that are somebody else's release location (a heap shell, an
     // ex-vessel debris bed) are not fuel nodes in their own right: they are
@@ -4708,6 +4689,7 @@ export class FissionProductReleaseOperator implements RateOperator {
         if (!targetRates.dNcg) targetRates.dNcg = emptyGasComposition();
         targetRates.dNcg.Xe += -dNoble;
         targetRates.dNcg.CsI += -dVolatile;
+        targetRates.dNcg.AeroN += -dVolatile * AEROSOL_MOL_PER_MOL_CSI;
         const Cv_Xe = 12.47; // J/mol-K, monatomic
         targetRates.dEnergy += (-dNoble - dVolatile) * Cv_Xe * targetNode.fluid.temperature;
         rates.flowNodes.set(loc.target, targetRates);

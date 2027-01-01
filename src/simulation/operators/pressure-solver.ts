@@ -69,7 +69,7 @@ import {
   NodeRateRecord,
 } from '../types';
 import { softenedStiffness } from '../water-properties';
-import { coolantOf, requireSameCoolant, requireWater } from '../coolant';
+import { COOLANTS, coolantOf, requireSameCoolant, requireWater } from '../coolant';
 import {
   type GasComposition,
   totalMass as ncgTotalMass,
@@ -2560,9 +2560,11 @@ export class PressureSolver {
     // exactly as the advection operator does.)
     const hB = useEnergy ? hNode : Float64Array.from(nodeList, (node, i) => layered.has(i) ? 0 : this.referenceEnthalpy(node));
     /** What the flows as solved bring each node: kg/s in all, kg/s of that gas,
-     *  mol/s of it, and the heat beyond hB a kilogram, W. */
-    const netGains = (): { mass: Float64Array; gas: Float64Array; moles: Float64Array; heat: Float64Array } => {
+     *  mol/s of it, the heat beyond hB a kilogram, W, and the heat that gas
+     *  takes to be as warm as the node, W per K of the node's temperature. */
+    const netGains = (): { mass: Float64Array; gas: Float64Array; moles: Float64Array; heat: Float64Array; gasCv: Float64Array } => {
       const mass = new Float64Array(n), gas = new Float64Array(n), moles = new Float64Array(n), heat = Float64Array.from(q);
+      const gasCv = new Float64Array(n);
       const arriving = (i: number, hDon: number, g: FlowGas): number => useEnergy ? hArrive(i, hDon, g) : hB[i];
       const add = (
         flow: number, { hDonor, donorIsFrom, iFrom, iTo, gas: g, conn }: {
@@ -2574,18 +2576,20 @@ export class PressureSolver {
           mass[iFrom] -= flow;
           gas[iFrom] -= flow * g.y;
           moles[iFrom] -= flow * g.y * g.molPerKg;
+          gasCv[iFrom] -= flow * g.y * g.molPerKg * g.cv;
           heat[iFrom] -= flow * ((donorIsFrom ? hDonor : arriving(iFrom, hDonor, g)) - hB[iFrom] - slopeFrom);
         }
         if (iTo >= 0) {
           mass[iTo] += flow;
           gas[iTo] += flow * g.y;
           moles[iTo] += flow * g.y * g.molPerKg;
+          gasCv[iTo] += flow * g.y * g.molPerKg * g.cv;
           heat[iTo] += flow * ((donorIsFrom ? arriving(iTo, hDonor, g) : hDonor) - hB[iTo] + slopeTo);
         }
       };
       for (const f of fixedFlows) add(f.flow, f);
       for (const e of entries) add(flowOf(e), e);
-      return { mass, gas, moles, heat };
+      return { mass, gas, moles, heat, gasCv };
     };
     /** The part of that which a node's compliance prices, kg/s: the rest is gas
      *  that has a weight of its own (arrivalWeight). */
@@ -2665,7 +2669,16 @@ export class PressureSolver {
         const node = nodeList[i], f = node.fluid;
         // (A full node's row is the slope of the same water properties)
         if (layered.has(i) || filling.has(i) || f.phase === 'liquid') continue;
-        const dm = pricedMass(i, gains) * dt, heat = gains.heat[i] * dt;
+        // (Gas that is priced by itself brings nothing to the water here but
+        // what it has beyond its own warmth, as arrivalWeight has it. Its hB a
+        // kilogram is in gains.heat with a minus: left there, 0.02 g of nitrogen
+        // out of a line with 1e-10 kg of salt dew in it was -3e10 J)
+        const dm = pricedMass(i, gains) * dt;
+        // For water it is still left there: a puddle's hB is some MJ/kg, so it
+        // is small, but two presets do not run quite the same without it.
+        const ofGas = coolantOf(node) === COOLANTS.water ? 0
+          : cushionBlend[i] * (hB[i] * gains.gas[i] - f.temperature * gains.gasCv[i]);
+        const heat = (gains.heat[i] + ofGas) * dt;
         // What the compliance prices is water arriving in a node with water in
         // it, and more of the same mixture in one that is all gas and steam
         const gasMass = f.ncg ? ncgTotalMass(f.ncg) : 0;

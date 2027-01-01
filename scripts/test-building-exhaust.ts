@@ -9,6 +9,7 @@ import { DESIGN_VACUUM, exhaustDesign, fansOf, vacuumHeld } from '../src/simulat
 import { estimateComponentCost } from '../src/construction/cost-estimation';
 import { buildingRatingForWall, buildingSpecOf } from '../src/simulation/wall-sizing';
 import { loadSpecFor } from '../src/simulation/electrical-rules';
+import { AEROSOL_MOL_PER_MOL_CSI } from '../src/simulation/aerosol';
 import { readReleaseLog } from '../src/simulation/release-log';
 import { serializeSimulationState, deserializeSimulationState } from '../src/simulation/serialization';
 import {
@@ -61,7 +62,7 @@ test('a fan of the size the dialog asks for holds the design vacuum, and a bigge
 test('it takes the release: noble gas up the stack, aerosol into the filters, nothing by the walls', () => {
   const s = hall({ fanFlow: 2 * needs });
   run(s, 600, 1);
-  room(s).fluid.ncg = { ...room(s).fluid.ncg!, Xe: 10, CsI: 10 };
+  room(s).fluid.ncg = { ...room(s).fluid.ncg!, Xe: 10, CsI: 10, AeroN: 10 * AEROSOL_MOL_PER_MOL_CSI };
   s.state.environmentalRelease = undefined;
   run(s, 1800, 1);
   const out = s.state.environmentalRelease!, held = room(s);

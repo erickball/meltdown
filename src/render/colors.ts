@@ -264,7 +264,7 @@ const PLAIN_LIQUID_COLORS: Record<string, [RGB, RGB]> = {
 
 /** The colours of a salt or metal and of the gas over it, and the share of the
  *  space that gas fills. Null for water. */
-function plainColors(fluid: Fluid): { liquid: RGB; vapor: RGB; quality: number } | null {
+function plainColors(fluid: Omit<Fluid, 'flowRate'>): { liquid: RGB; vapor: RGB; quality: number } | null {
   if (!fluid.coolant || fluid.coolant === 'water') return null;
   const c = coolantById(fluid.coolant), ramp = PLAIN_LIQUID_COLORS[c.id];
   if (!ramp) throw new Error(`[Colors] no colour for ${c.name}`);
@@ -279,7 +279,7 @@ function plainColors(fluid: Fluid): { liquid: RGB; vapor: RGB; quality: number }
 }
 
 /** The colour of a salt or metal alone, for a speckle of it; null for water. */
-export function plainLiquidColor(fluid: Fluid): RGB | null {
+export function plainLiquidColor(fluid: Omit<Fluid, 'flowRate'>): RGB | null {
   return plainColors(fluid)?.liquid ?? null;
 }
 
