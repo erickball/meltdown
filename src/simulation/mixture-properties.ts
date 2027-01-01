@@ -220,6 +220,19 @@ export function nodeGasVolume(node: FlowNode): number {
 }
 
 /**
+ * The pressure of the gas beside a node's liquid, Pa: n R T over the room it
+ * has. In a node full of water with none, what a first bubble would be at -
+ * what the water is squeezed by - which is where the other ends as n goes to 0.
+ */
+export function gasPressureBesideLiquid(node: FlowNode): number {
+  const f = node.fluid, moles = f.ncg ? totalMoles(f.ncg) : 0;
+  if (moles > 0) return moles * R_GAS * f.temperature / nodeGasVolume(node);
+  if (f.phase !== 'liquid') return 0;
+  const coolant = coolantOf(node), Ts = saturationTemperatureOf(coolant, f.phase, f.temperature, f.internalEnergy / f.mass);
+  return coolant.liquidOverpressure(Ts, liquidVolumeAtSaturation(coolant, f.mass, 0, f.phase, Ts) / node.volume - 1);
+}
+
+/**
  * Equilibrium (T, P, phase) for `waterMass` kg of water and `ncg` moles of
  * non-condensible gas sharing `volume` m³ with total internal energy
  * `totalEnergy` J.

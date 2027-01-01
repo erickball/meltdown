@@ -1,7 +1,8 @@
 # Plan: sodium, NaK, lead and molten salt as coolants
 
-*Drafted 2027-01-01 against master at `da485a2`. Status: **PLAN ONLY**, nothing
-is built. Decisions waiting for Erick are at the end.*
+*Drafted 2027-01-01 against master at `da485a2`. Status: **phase 0 is
+built** (`src/simulation/coolant.ts`, `scripts/test-coolant.ts`); water is still
+the only liquid. The rest is a plan. Decisions are at the end.*
 
 ## The short version
 
@@ -355,7 +356,7 @@ something usable and its own tests.
 
 | # | Phase | What it leaves | Size | Main risk |
 |---|---|---|---|---|
-| 0 | **Groundwork.** Coolant on the node; water behind the interface; guards and limits taken from the fluid; water-only parts refuse others | Nothing visible. Every preset bit-identical | ~1500, in 40+ files | Conflicts with other branches; lost speed |
+| 0 | **Groundwork (done 2027-01-01).** Coolant on the node; water behind the interface; guards and limits taken from the fluid; water-only parts refuse others | Nothing visible. Every preset bit-identical | ~1500, in 40+ files | Conflicts with other branches; lost speed |
 | 1 | **Loops without a reactor.** Nitrate, and lead's and FLiBe's tables for tests; new heat transfer; coolant picker; the stop on leaks | A helium reactor with molten-salt storage | ~2000 | Silent water assumptions missed. Run every rig with every fluid, above and below 647 K |
 | 2 | **Freezing and trace heating** | Loops that freeze in a blackout | ~800 | Flow shutting off smoothly as it freezes |
 | 3 | **FLiBe and pebbles.** Coolant terms in the lattice; salt pebble bed; floating pebbles | A salt-cooled pebble reactor with a nitrate loop | ~1200 | Calibrating reactivity on thin data |
@@ -365,8 +366,11 @@ something usable and its own tests.
 | 7 | **Sodium chemistry.** Water reaction, pool fire, spray fire | Steam generator leaks and sodium fires | ~1500 | Fast heat release in small gas spaces |
 | 8 | *Fuel salt (separate decision)* | | large | |
 
-Phase 0 touches the same files as `claude/nifty-ptolemy-jlh91d`, which differs
-from its branch point in about 200 files. **Do phase 0 after that lands.**
+**Left for phase 1**, when a plant can first be given another liquid: the
+factory, the construction side and the drawing still look up water. Steam made by
+chemistry (burning hydrogen, recombiners, fuel fires, melt on concrete) is booked
+as the room's water, so a room of anything else stops; it needs steam as a gas
+species.
 
 ### Why this order
 
@@ -404,8 +408,7 @@ should stop loudly at fuel melting until `corium.ts` allows for it).
 
 ## Decisions for Erick
 
-1. **Order:** nitrate, FLiBe, lead, sodium? Or straight for sodium, dropping the
-   FLiBe reactor?
+1. **Order:** settled: nitrate, FLiBe, lead, sodium.
 2. **Leaks before phase 4:** is stopping the run with a clear message acceptable?
    The alternative is to build leaks first, which delays any reactor.
 3. **Freezing:** approve the two simplifications (solid at the liquid's density;
@@ -414,7 +417,9 @@ should stop loudly at fuel melting until `corium.ts` allows for it).
    thermal cores, or typed in per design? Recommended: worked out, checked against
    EBR-II. Typed in is much less work, but a home-made fast core would mean little.
 5. **Fuel salt:** agreed that it is out until phases 0 to 4 are done?
-6. **Timing:** hold phase 0 until the consequences branch has landed?
+
+Until told otherwise, work goes ahead on 2, 4 and 5 as recommended. 3 has to be
+answered before phase 2.
 
 Also useful: allow `www.osti.gov`, `www.oecd-nea.org` and `inis.iaea.org` in the
 cloud environment's network settings, so that coefficients come from the sources.
