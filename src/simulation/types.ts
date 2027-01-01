@@ -166,6 +166,11 @@ export interface ThermalNode {
    */
   ice?: { faceConductance: number };
 
+  /** This node is the catalyst of hydrogen recombiners worth this many large
+   *  ones: what burns on it heats it, and it draws the room's gas up past
+   *  itself (operators/recombiner.ts). */
+  recombiner?: { capacity: number };
+
   // Relocation (fuel and clad nodes that can melt and slump): the melt node
   // this node candles into once it is partly molten
   // (CoriumRelocationRateOperator). A core in a vessel relocates into its
@@ -184,8 +189,8 @@ export interface ThermalNode {
   //   metal:    unoxidized metal (kg) carried in with the melt - Zr from
   //             unreacted cladding, Fe from melted vessel steel. MCCI gas
   //             (H2O/CO2 from concrete) oxidizes it to H2/CO.
-  //   slagMass: decomposed-concrete oxides (kg) stirred into the melt by
-  //             MCCI. Carries no fission products or decay heat.
+  //   slagMass: oxides (kg) that were never fuel: decomposed concrete
+  //             stirred in by MCCI, and rust on steel that melted. Carries no fission products or decay heat.
   // Fuel-oxide content is DERIVED: mass - metal - slag (never integrated
   // separately, so the breakdown cannot drift from the total).
   metal?: { zr: number; fe: number };
@@ -292,6 +297,11 @@ export interface ThermalNode {
     totalZrMass: number;            // kg - total Zr mass available for oxidation
     associatedCoolantNode: string;  // FlowNode ID where H₂ is released
   };
+
+  /** Steel nodes: kg of the as-built metal turned to oxide through each face,
+   *  by the id of the convection connection that face has
+   *  (operators/steel-oxidation.ts). Absent until the first step. */
+  steelOxidized?: Record<string, number>;
 
   /**
    * Graphite oxidation state (graphite nodes: pebble matrix, reflector).
@@ -854,8 +864,6 @@ export interface ThermalConnection {
     particleDiameter: number;
     /** Particle surface emissivity (-) */
     emissivity: number;
-    /** Particle material conductivity at 300 K (W/m-K) */
-    solidK300: number;
     /**
      * Shape factor (m) converting effective conductivity to conductance:
      * conductance = k_eff * shapeFactor. For the average-to-surface path
@@ -872,8 +880,6 @@ export interface ThermalConnection {
      * pebble-bed reflector path, not a rounding error.
      */
     seriesShapeFactor?: number;
-    /** 300 K conductivity of that series path (W/m-K) */
-    seriesK300?: number;
   };
 
   /**
@@ -955,10 +961,10 @@ export interface ThermalConnection {
   enclosure?: PoolEnclosure;
 
   graphiteConduction?: {
+    /** Through pebble matrix, where it is not reflector graphite. */
+    matrix?: boolean;
     /** Shape factor (m): conductance = k(T) * shapeFactor */
     shapeFactor: number;
-    /** 300 K conductivity of the graphite grade (W/m-K) */
-    k300: number;
     /**
      * Fixed conductance in series (W/K) - the receiving metal's own
      * half-thickness. Omitted means none.
@@ -1116,8 +1122,8 @@ export interface FlowConnection {
   hydraulicDiameter: number;        // m
   length: number;                   // m - for pressure drop
   elevation: number;               // m - elevation change (+ = upward)
-  /** kg/m3 - what stands in the line, where both ends hold the same phase
-   *  (updateLineColumns). Unset: whatever is upstream. */
+  /** kg/m3 - what stands in the line (updateLineColumns). Unset, before the
+   *  first step: whatever is upstream. */
   columnDensity?: number;
 
   // Connection point elevations (relative to node bottom)
@@ -2557,9 +2563,14 @@ export interface BurstState {
     failure?: { time: number; towardNeighbour: boolean; differential: number };
   }>;
   isCreepRupture?: boolean;          // True if the failure was creep-driven
+  /** This boundary is a vessel's lower head (operators/lower-head.ts). Its
+   *  hole is what the melt has made of it; no pressure check applies, that is
+   *  the vessel wall's own business. `tubeCount`, `tubesFailed` and
+   *  `tubeStrengthOffset` count its penetrations. */
+  isLowerHead?: boolean;
+  /** Outside diameter of one of those (m). */
+  penetrationDiameter?: number;
   // True once the vessel lower head has melted through (corium attack).
-  // The break then sits at the vessel bottom and its size follows the
-  // melted-away head fraction rather than overpressure alone.
   isMeltThrough?: boolean;
   // Buildings only: the MCCI ablation front has eaten through the basemat
   // (fired once, from BurstCheckOperator). No gas break is opened - the
@@ -2617,6 +2628,7 @@ export interface AtmosphereRelease {
 export interface StarvedOxidant {
   /** What the pool gains, mol/s, mean over the step. */
   change: number;
-  /** Which cladding nodes use it, and what share of it each gets. */
-  users: Array<{ id: string; share: number }>;
+  /** What uses it, and what share of it each gets: a cladding node, or a
+   *  steel node's face (`face`, its convection connection). */
+  users: Array<{ id: string; share: number; face?: string }>;
 }

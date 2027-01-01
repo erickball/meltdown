@@ -9,6 +9,8 @@ import { ALL_GAS_SPECIES, GAS_PROPERTIES, type GasSpecies } from '../simulation/
 import { deriveControlRodWorth, type LatticeParams } from '../simulation/lattice';
 import { corePebbleGeometry } from '../simulation/factory';
 import { ratedSteamFlowFor } from '../simulation/turbine-expansion';
+import { ratedRemoval } from '../simulation/operators/recombiner';
+import { RECOMBINER_SIZES, type RecombinerSize } from '../recombiner-geometry';
 import {
   ComponentPreset,
   getPresetsForType,
@@ -420,6 +422,8 @@ export const componentDefinitions: Record<string, {
       { name: 'barrelThickness', type: 'number', label: 'Barrel Wall Thickness', default: 0.05, min: 0.002, max: 0.3, step: 0.01, unit: 'm', help: 'Typical ~0.05 m. Thin barrels are allowed; they just carry less thermal mass and less strength.' },
       { name: 'barrelBottomGap', type: 'number', label: 'Barrel Bottom Gap', default: 1.0, min: 0, max: 3, step: 0.1, unit: 'm', help: 'Distance from lower head to barrel bottom' },
       { name: 'barrelTopGap', type: 'number', label: 'Barrel Top Gap', default: 0, min: 0, max: 8, step: 0.1, unit: 'm', help: 'Distance from upper head to barrel top. Integral (SMR-style) vessels use a tall gap as an internal steam space.' },
+      { name: 'bottomPenetrations', type: 'number', label: 'Bottom Penetrations', default: 0, min: 0, max: 300, step: 1, unit: '', help: 'Tubes through the lower head (instruments, rod drives, drains). Molten core lying on their welds can push one out long before the head itself melts, soonest at high pressure; water over the welds protects them. A BWR has well over 100, a Westinghouse PWR 36 to 58, an AP1000 none. No effect with a pebble-bed core, which does not melt.' },
+      { name: 'bottomPenetrationDiameter', type: 'number', label: 'Penetration Diameter', default: 38, min: 10, max: 300, step: 1, unit: 'mm', help: 'Outside diameter, and the size of the hole one leaves. Melt flowing through widens it, or freezes and plugs it if it is narrow. About 38 mm for PWR instruments, 150 mm for BWR rod drives.' },
       { name: 'initialLevel', type: 'number', label: 'Initial Water Level', default: 100, min: 0, max: 100, step: 5, unit: '%', help: 'For 0-100%, fluid is two-phase at saturation' },
       { name: 'initialPressure', type: 'number', label: 'Steam Pressure', default: 155, min: 0.01, max: 221, step: 5, unit: 'bar', help: 'Steam partial pressure (NCG adds to total). For two-phase, determines saturation temperature.' },
       { name: 'initialTemperature', type: 'number', label: 'Initial Temperature', default: 290, min: 20, max: 374, step: 5, unit: '°C', help: 'For two-phase, calculated from saturation pressure' },
@@ -1344,6 +1348,29 @@ export const componentDefinitions: Record<string, {
   },
 
   // Ice condenser: baskets of ice between two rooms of a containment
+  'recombiner': {
+    displayName: 'Hydrogen Recombiner',
+    options: [
+      { name: 'name', type: 'text', label: 'Name', default: 'Recombiner' },
+      { name: 'nqa1', type: 'checkbox', label: 'Use nuclear quality assurance standard', default: true, help: 'Checked: bought and tested as safety-related equipment, which triples the price. It makes no difference to how they work.' },
+      { name: 'elevation', type: 'number', label: 'Elevation (Bottom)', default: 2, min: -50, max: 100, step: 0.5, unit: 'm',
+        help: 'Height of the foot of the boxes above the local ground. In a building divided by floors this decides which room they clear. Under water the catalyst does nothing.' },
+      { name: 'size', type: 'select', label: 'Size', default: 'large',
+        options: (Object.keys(RECOMBINER_SIZES) as RecombinerSize[]).map(value => ({ value, label: `${RECOMBINER_SIZES[value].label} (${RECOMBINER_SIZES[value].width} m wide)` })),
+        help: 'One design at three widths: a medium one removes 45% of what a large one does, and a small one 22%.' },
+      { name: 'units', type: 'number', label: 'Units', default: 1, min: 1, max: 100, step: 1, editSample: 12,
+        help: 'How many stand here together. A large containment has a few dozen, spread through its rooms.' },
+      ...[4, 8].map((percent): ComponentOption => ({
+        name: `_removes${percent}`, type: 'calculated', label: `Removes at ${percent}% Hydrogen`, default: 0, unit: 'kg/h',
+        help: `What all of the units together take out once warm, in gas at 1.5 bar and 60 °C that is ${percent}% hydrogen by volume and has oxygen to spare. They are slower in thinner gas or at lower pressure, and a cold catalyst takes some minutes to warm up. Each kilogram of hydrogen uses 8 kg of oxygen and gives off about 120 MJ.`
+          + (percent === 8 ? ' In gas this rich the catalyst can get hot enough to light the room.' : ''),
+        calculate: (p) => {
+          const size = RECOMBINER_SIZES[p.size as RecombinerSize];
+          return size && p.units > 0 ? ratedRemoval(size.capacity * Math.round(p.units), percent / 100).toFixed(1) : '--';
+        },
+      })),
+    ]
+  },
   'ice-condenser': {
     displayName: 'Ice Condenser',
     options: [

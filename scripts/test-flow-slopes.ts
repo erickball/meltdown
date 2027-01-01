@@ -113,9 +113,11 @@ test('the pressure of a boiler tube', () => {
   const base = solve(), t = base.ev.tangent, m = from.flowNodes.get(id)!.fluid.mass, h = base.flows.hFeed;
   assert(t, 'the running tube has no tangent');
   const dm = 1e-3 * m, dU = 1e-3 * from.flowNodes.get(id)!.fluid.internalEnergy;
-  // The steam section is a hundredth of the tube, so dm is a tenth of it: enough
-  // to cross a kink on the way down. From half that to a hundredth the slope holds.
-  const dSteam = 0.5 * dm;
+  // The steam section is a hundredth of the tube, so dm is a tenth of it, and
+  // there is a kink on the way down that moves with the state: a fifth to a half
+  // of dm away in those the Xe-100 has settled to. From a tenth of dm to a
+  // two-hundredth the slope holds.
+  const dSteam = 0.1 * dm;
   const by = (...x: number[]): number => solve(...x).ev.P - solve(...x.map(v => -v)).ev.P;
   for (const [what, is, was] of [
     ['feed', t.dPdm, by(dm, dm * h, dm, dm * h) / dm], ['heat', t.dPdU, by(0, dU) / dU], ['water moved to the slug', t.dPdm1, by(0, 0, dm) / dm],

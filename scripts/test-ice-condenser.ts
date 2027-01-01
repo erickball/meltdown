@@ -5,12 +5,13 @@
  *
  * Usage: npx tsx scripts/test-ice-condenser.ts
  */
-import { test, assert, assertBetween, report, buildSim, run, nodePressure, assertStateSane, totalMassAndEnergy, type Sim } from './lib/sim-harness';
+import { test, assert, assertBetween, report, buildSim, run, nodePressure, assertStateSane, totalMassAndEnergy, buildSimFromFile, type Sim } from './lib/sim-harness';
 import {
   solveIceFace, iceResponse, iceFaceConductance, iceNodeId, iceLevelNodeId, meltwaterEnergy, ICE_LEVELS,
   ICE_MELTING_POINT, ICE_HEAT_OF_FUSION, ICE_SPECIFIC_HEAT,
 } from '../src/simulation/operators/ice-bed';
 import { iceCondenserPorts, iceCondenserSizes, iceBasketPositions } from '../src/ice-condenser-geometry';
+import { fileURLToPath } from 'url';
 import type { ConvectionConnection, SimulationState, ThermalNode } from '../src/simulation/types';
 import type { Connection, IceCondenserComponent, PlantComponent } from '../src/types';
 
@@ -161,6 +162,32 @@ test('the last of the ice melts away without going past nothing', () => {
   assertStateSane(sim.state);
   const left = iceMass(sim.state);
   assertBetween(left, 0, 200, 'kg left of 600');
+});
+
+test('the return fans open their own dampers, and blow', () => {
+  const sim = buildSimFromFile(fileURLToPath(new URL('../src/presets/ice-condenser.json', import.meta.url)));
+  for (const id of ['fan-1', 'fan-2']) Object.assign(sim.state.components.pumps.get(id)!, { running: true, effectiveSpeed: 1 });
+  run(sim, 12, 0.5);
+  for (const id of ['fan-1', 'fan-2']) {
+    const out = sim.state.flowConnections.find(c => c.fromNodeId === id)!.massFlowRate;
+    assertBetween(out, 15, 45, `kg/s from ${id}, rated 22`);
+  }
+});
+
+test('spray through the running fans: the puddle in their casings is swept out as it comes, at any step', () => {
+  // 30 kg/s of air takes ~0.3 kg of spray off a casing's floor in 20 ms. Steps
+  // of 50 ms had that at -0.8 kg on the way, settled the casing at a depth and a
+  // flow that were no balance, and could be no longer.
+  const sim = buildSimFromFile(fileURLToPath(new URL('../src/presets/ice-condenser.json', import.meta.url)), { maxDt: 0.5, relTol: 1e-3 });
+  for (const id of ['fan-1', 'fan-2', 'cs-pump-1']) Object.assign(sim.state.components.pumps.get(id)!, { running: true, effectiveSpeed: 1 });
+  run(sim, 8, 0.5);
+  const solver = sim.solver as unknown as { totalSteps: number };
+  const before = solver.totalSteps, from = sim.state.time;
+  run(sim, 6, 0.5);
+  const mean = (sim.state.time - from) / (solver.totalSteps - before);
+  const water = sim.state.flowNodes.get('fan-1')!.fluid.mass;
+  assertBetween(water, 0.4, 1, 'kg of water and steam in the casing');
+  assert(mean > 0.12, `steps of ${(1e3 * mean).toFixed(0)} ms on average`);
 });
 
 report('Ice condenser');

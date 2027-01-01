@@ -102,7 +102,7 @@ import {
 } from '../gas-properties';
 import { answerOf, arrivesAbove, levelLegs, raises } from './vessel-layers';
 import type { Leg, Region } from '../two-region';
-import { averageState, outEnthalpy, turnover, type NetRates, type OutLine } from './flushed-node';
+import { addGasFlow, averageState, flushes, outEnthalpy, outGasShare, type NetRates, type OutLine } from './flushed-node';
 import { nodeGasVolume, solveMixtureState } from '../mixture-properties';
 import {
   analyzeSpdPattern, factorizeSpdFromDense, solveSpdFactor,
@@ -1227,15 +1227,15 @@ export class PressureSolver {
     // moles per kg of that gas.
     const NO_GAS: FlowGas = { y: 0, molPerKg: 0, cv: 0 };
     const flowGas = (conn: FlowConnection, h: ConnectionHydraulics): FlowGas => {
-      const up = h.upstreamNode;
+      return gasDrawn(h.upstreamNode, h.drawComp, conn.implicitAdvection);
+    };
+    const gasDrawn = (up: FlowNode, comp: DrawComposition, whole = false): FlowGas => {
       const ncg = up.fluid.ncg;
       const gasMass = ncg ? ncgTotalMass(ncg) : 0;
       if (!(gasMass > 0)) return NO_GAS;
-      const y = conn.implicitAdvection
-        ? gasMass / (gasMass + up.fluid.mass)
-        : drawGasMassFraction(up, h.drawComp);
+      const y = whole ? gasMass / (gasMass + up.fluid.mass) : drawGasMassFraction(up, comp);
       return { y, molPerKg: ncgTotalMoles(ncg!) / gasMass, cv: ncgMixtureCv(ncg!, up.fluid.temperature),
-        hWater: drawnWaterEnthalpy(up, h.drawComp) };
+        hWater: drawnWaterEnthalpy(up, comp) };
     };
 
     // Energy-coupled compliance: beta_i = dP/dU at constant (m, V) and the
@@ -1374,13 +1374,20 @@ export class PressureSolver {
 
     // Enthalpy an arrival at node i is billed at in the step: the donor's for
     // the gas share theta of the node; for the rest, as much of the donor's as
-    // water and steam at saturation can bring (a stream that is mostly gas has
-    // an enthalpy that says nothing about its water, so by the water's share).
+    // water and steam at saturation can bring. Gas brought into a mixture of
+    // water and steam is billed at its own: what it warms or cools boils or
+    // condenses a little of the water. (Billed at the node's, which for a puddle
+    // in 24 m3 of air is 5 MJ/kg of water, a change of 1 kg/s in the air through
+    // a fan casing put its pressure out by kPa.)
     const hArrive = (i: number, hDonor: number, g: FlowGas): number => {
       const dry = hDryAbove[i];
       if (dry === dry) {
         const hWater = g.hWater ?? hDonor;
         return hWater >= dry ? hDonor : hDonor + (1 - g.y) * (1 - theta[i]) * (dry - hWater);
+      }
+      if (g.y > 0 && hSatVapor[i] > hSatLiquid[i]) {
+        const hWater = g.hWater ?? hDonor, saturated = Math.max(hSatLiquid[i], Math.min(hSatVapor[i], hWater));
+        return hDonor + (1 - g.y) * (1 - theta[i]) * (1 - asLiquid[i]) * (saturated - hWater);
       }
       const saturated = Math.max(hSatLiquid[i], Math.min(hSatVapor[i], hDonor));
       const billed = saturated + asLiquid[i] * (hDonor - saturated);
@@ -2480,8 +2487,7 @@ export class PressureSolver {
           net[i].dEnergy += into * h;
           const ncg = donor?.fluid.ncg;
           if (!(f.gas.y > 0) || !ncg) continue;
-          const perKg = into * f.gas.y / ncgTotalMass(ncg), rates = net[i].dNcg ??= {};
-          for (const s of ALL_GAS_SPECIES) rates[s] = (rates[s] ?? 0) + perKg * ncg[s];
+          addGasFlow(net[i].dNcg ??= {}, ncg, into * f.gas.y);
         }
       };
       for (const f of fixedFlows) book(f.flow, f, f.donor);
@@ -2497,13 +2503,16 @@ export class PressureSolver {
         if (!followed(i)) continue;
         const present = outEnthalpy(nodeList[i], line), to = e.donorIsFrom ? e.iTo : e.iFrom;
         net[i].dEnergy += line.flow * (e.hDonor - present);
+        const more = line.flow * (e.gas.y - outGasShare(nodeList[i], line));
+        net[i].dMass -= more;
+        addGasFlow(net[i].dNcg ??= {}, nodeList[i].fluid.ncg, more);
         if (to >= 0) arrivals.push({ from: i, to, more: line.flow * (hArrive(to, e.hDonor, e.gas) - hArrive(to, present, e.gas)) });
       }
       // Priced halfway, it arrives as much below that at the start of the step as
       // above it at the end - unless the donor is flushed: the integrator has
       // that one send the same all through (rk45-solver.ts, stampFlushedNodes)
       for (const { from, to, more } of arrivals) {
-        if (!(turnover(nodeList[from], out[from], dt) > 1)) net[to].ramp = (net[to].ramp ?? 0) + more;
+        if (!(flushes(nodeList[from], out[from], dt, this.averageStates.get(nodeList[from].id)) > 1)) net[to].ramp = (net[to].ramp ?? 0) + more;
       }
       const during = nodeList.map((node, i): FlowNode | null => {
         if (!followed(i) || out[i].length === 0) return null;
@@ -2516,9 +2525,16 @@ export class PressureSolver {
         const flow = flowOf(e), i = e.donorIsFrom ? e.iFrom : e.iTo;
         const donor = i >= 0 ? during[i] : null;
         if (!donor || flow === 0 || flow > 0 !== e.donorIsFrom) continue;
-        const h = outEnthalpy(donor, { conn: e.conn, fromEnd: flow > 0, flow: Math.abs(flow) });
+        const line = { conn: e.conn, fromEnd: flow > 0, flow: Math.abs(flow) };
+        const h = outEnthalpy(donor, line);
         if (Math.abs((h - e.hDonor) * flow) * dt > PRICE_SETTLED * Math.abs(donor.fluid.internalEnergy)) repriced = true;
         e.hDonor = h;
+        // (How much of it is gas, too: a puddle swept off a casing's floor is
+        // gone long before the step is)
+        if (!(e.gas.y > 0) && !donor.fluid.ncg) continue;
+        const gas = gasDrawn(donor, drawAtEnd(donor, e.conn, flow > 0, flow));
+        if (Math.abs((gas.y - e.gas.y) * flow) * dt > PRICE_SETTLED * holds(i)) repriced = true;
+        e.gas = gas;
       }
       if (!repriced) return false;
       dP = solveNetwork();

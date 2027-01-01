@@ -10,8 +10,8 @@
  * temperature for three days, and that of steam 15% too shallow at 70 bar for
  * longer, with every plant test passing.
  *
- * (Wet steam is taken from 300 K up. Below that the saturation table is straight
- * lines between points 9 K apart, whose slope jumps by a tenth at each.)
+ * (The saturation table is straight lines between its rows, so the slope of a wet
+ * mixture steps at each: by 2% where it is coldest, 0.3 K from row to row.)
  *
  *   npx tsx scripts/test-pressure-slopes.ts   (also part of `npm test`)
  */
@@ -90,6 +90,13 @@ test('water and steam', () => {
       const m = V / ((1 - x) / saturatedLiquidDensity(T) + x / saturatedVaporDensity(T));
       check(`${100 * x}% steam at ${T} K`, holding(m, m * ((1 - x) * saturatedLiquidEnergy(T) + x * saturatedVaporEnergy(T)), T), 'two-phase', 0.03, 0.03);
     }
+  }
+});
+
+test('a cold mixture, wherever it falls between the rows of the table', () => {
+  for (let T = 276; T < 340; T += 0.37) {
+    const x = 0.5, m = V / ((1 - x) / saturatedLiquidDensity(T) + x / saturatedVaporDensity(T));
+    check(`half steam at ${T.toFixed(2)} K`, holding(m, m * ((1 - x) * saturatedLiquidEnergy(T) + x * saturatedVaporEnergy(T)), T), 'two-phase', 0.03, 0.03);
   }
 });
 

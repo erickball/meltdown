@@ -1,5 +1,6 @@
 import { drawBubbles } from './bubbles';
 import { iceBasketPositions, iceLeftFractions } from '../ice-condenser-geometry';
+import { CATALYST_BOTTOM, CATALYST_HEIGHT, recombinerBank } from '../recombiner-geometry';
 import { iceLevelOwner } from '../simulation/operators/ice-bed';
 import { separatorBarrelPositions } from '../separator-geometry';
 import {
@@ -34,7 +35,7 @@ import {
   generatorSide,
   radiantRingOf,
   drawnRingDiameter,
-  IceCondenserComponent,
+  IceCondenserComponent, RecombinerComponent,
 } from '../types';
 import { SimulationState, FlowNode, getTurbineCondenserState, getReactorPowerState, isHxTubeNodeId, hxBundleCount, assignFlowConnectionIds, ENVIRONMENT_NODE_ID } from '../simulation';
 import { externalPressureForNode } from '../simulation/operators/burst-operator';
@@ -811,6 +812,9 @@ export function renderComponent(
     case 'building':
       renderBuilding(ctx, component as BuildingComponent, view, isSimulating, worldToScreenFn, isSelected, broken);
       break;
+    case 'recombiner':
+      renderRecombiner(ctx, component, view);
+      break;
     case 'iceCondenser':
       renderIceCondenser(ctx, component, view, isSimulating);
       break;
@@ -1047,6 +1051,36 @@ function renderStandpipeRing(
  * front would hide what it stands round), as white as the ice left in them,
  * over the plenum the steam comes in by. Fewer and fatter than there are.
  */
+/** A bank of recombiners from the front: each a box with its catalyst plates showing at the foot and a grille for the hot gas at the top. */
+function renderRecombiner(ctx: CanvasRenderingContext2D, c: RecombinerComponent, view: ViewState): void {
+  const zoom = view.zoom, h = c.height * zoom, bank = recombinerBank(c), w = bank.unitWidth * zoom;
+  const T = c.recombining?.catalyst;
+  const foot = h / 2 - CATALYST_BOTTOM * zoom, plates = CATALYST_HEIGHT * zoom;
+  const line = Math.max(0.5, 0.02 * zoom);
+  for (const { x } of bank.at.slice(0, bank.columns)) {
+    const left = x * zoom - w / 2;
+    // The opening the plates stand in, and the box over it on its two side walls
+    ctx.fillStyle = '#15181b';
+    ctx.fillRect(left, foot - plates, w, h / 2 - foot + plates);
+    ctx.fillStyle = COLORS.steelHighlight;
+    ctx.fillRect(left, -h / 2, w, h - (h / 2 - foot) - plates);
+    ctx.fillRect(left, foot - plates, 2 * line, h / 2 - foot + plates);
+    ctx.fillRect(left + w - 2 * line, foot - plates, 2 * line, h / 2 - foot + plates);
+
+    const n = Math.max(3, Math.round(bank.unitWidth / 0.06)), pitch = (w - 4 * line) / n;
+    const endHalo = beginHeatHalo(ctx, T);
+    ctx.fillStyle = hotColor('#8c8478', T);
+    for (let i = 0; i < n; i++) ctx.fillRect(left + 2 * line + (i + 0.25) * pitch, foot - plates, pitch / 2, plates);
+    endHalo();
+
+    ctx.fillStyle = '#22272c';
+    for (let k = 0; k < 4; k++) ctx.fillRect(left + 0.1 * w, -h / 2 + (0.07 + 0.045 * k) * h, 0.8 * w, 0.022 * h);
+    ctx.strokeStyle = COLORS.steelDark;
+    ctx.lineWidth = line;
+    ctx.strokeRect(left, -h / 2, w, h);
+  }
+}
+
 function renderIceCondenser(ctx: CanvasRenderingContext2D, c: IceCondenserComponent, view: ViewState, isSimulating: boolean): void {
   const zoom = view.zoom, R = c.outerDiameter / 2 * zoom, h = c.height * zoom, bed = c.bedHeight * zoom;
   if (c.fluid) {
@@ -4967,6 +5001,7 @@ export function getComponentBounds(component: PlantComponent, view: ViewState): 
         x: -component.outerDiameter * view.zoom / 2 - 5, y: -component.height * view.zoom / 2 - 5,
         width: component.outerDiameter * view.zoom + 10, height: component.height * view.zoom + 10,
       };
+    case 'recombiner':
     case 'separator':
       return {
         x: -component.width * view.zoom / 2 - 5, y: -component.height * view.zoom / 2 - 5,
@@ -6858,7 +6893,8 @@ export function renderBurstOverlays(
     return;
   }
 
-  for (const [nodeId, burstState] of simState.burstStates) {
+  for (const burstState of simState.burstStates.values()) {
+    const nodeId = burstState.nodeId;
     // Only render for burst components
     if (!burstState.isBurst) continue;
 

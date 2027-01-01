@@ -1119,6 +1119,7 @@ export function cloneSimulationState(state: SimulationState): SimulationState {
     // only a sixth of the carbon reached the gas.
     const clone = { ...v };
     if (v.oxidation) clone.oxidation = { ...v.oxidation };
+    if (v.steelOxidized) clone.steelOxidized = { ...v.steelOxidized };
     if (v.fissionProducts) clone.fissionProducts = { ...v.fissionProducts };
     if (v.metal) clone.metal = { ...v.metal };
     if (v.fuelPool) clone.fuelPool = { ...v.fuelPool };

@@ -45,6 +45,7 @@
 import { leakArea } from './building-leakage';
 import { fansOf } from './building-exhaust';
 import { iceNodeId, ICE_LEVELS } from './operators/ice-bed';
+import { catalystNodeId } from './operators/recombiner';
 import { SimulationState, FlowNode } from './types';
 import { PlantState } from '../types';
 import { NcgPartialPressures } from './operators';
@@ -262,6 +263,12 @@ export function writeSimulationStateToPlant(sim: SimulationState, plant: PlantSt
         c.iceLeft = ice.map(n => n.mass);
         // (one temperature is written for all of it: that of the ice there is most of)
         c.iceTemperature = ice.reduce((a, b) => b.mass > a.mass ? b : a).temperature;
+        break;
+      }
+
+      case 'recombiner': {
+        const catalyst = sim.thermalNodes.get(catalystNodeId(id));
+        if (catalyst) c.catalystTemperature = catalyst.temperature;
         break;
       }
 

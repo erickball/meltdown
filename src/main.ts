@@ -26,6 +26,7 @@ import sboPresetData from './presets/sbo.json';
 import meltdownDemoPresetData from './presets/meltdown-demo.json';
 import { PlantState, PlantComponent, ReactorVesselComponent, CoreBarrelComponent, CrossVesselComponent, ControllerComponent, PipeComponent, HeatExchangerComponent, Fluid, Port, Point, Connection, PlantStock, waterBodyOf, type BuildingComponent } from './types';
 import { iceBedReading } from './simulation/operators/ice-bed';
+import { recombinerReading } from './simulation/operators/recombiner';
 import { buildingRooms } from './simulation/building-rooms';
 import { GameLoop, ScramSetpoints } from './game';
 import {
@@ -5998,7 +5999,7 @@ function init() {
   let shortLinesReported = '';
 
   /**
-   * Say which connections are shorter than the height they span. A plant that
+   * Say which connections are shorter than the distance they span. A plant that
    * was imported can hold some, and moving a component can make some. They are
    * run as they are: changing them would change the plant without asking.
    */
@@ -6006,14 +6007,14 @@ function init() {
     const short = shortConnections(plantState);
     const name = (id: string) => plantState.components.get(id)?.label || id;
     const lines = short.map(s => `${name(s.connection.fromComponentId)} \u2192 ${name(s.connection.toComponentId)} ` +
-      `(${s.length.toFixed(1)} m long, spans ${s.rise.toFixed(1)} m)`);
+      `(${s.length.toFixed(1)} m long, spans ${s.span.toFixed(1)} m)`);
     const report = lines.join('; ');
     if (report === shortLinesReported) return;
     shortLinesReported = report;
     if (lines.length === 0) return;
-    console.warn(`[Plant] Connections shorter than the height they span: ${report}`);
+    console.warn(`[Plant] Connections shorter than the distance they span: ${report}`);
     const more = lines.length > 3 ? `; and ${lines.length - 3} more (listed in the browser console)` : '';
-    showNotification(`${lines.length} connection${lines.length > 1 ? 's are' : ' is'} shorter than the height ` +
+    showNotification(`${lines.length} connection${lines.length > 1 ? 's are' : ' is'} shorter than the distance ` +
       `between ${lines.length > 1 ? 'their' : 'its'} ends, so the flow will respond too fast: ` +
       `${lines.slice(0, 3).join('; ')}${more}. Select a line and edit its length to fix it.`, 'warning', 15000);
   }
@@ -6399,6 +6400,13 @@ function syncSimulationToVisuals(simState: SimulationState, plantState: PlantSta
     if (component.type === 'iceCondenser') {
       const bed = iceBedReading(simState, component.id, new Map());
       if (bed) component.ice = { left: bed.left };
+    }
+
+    // Recombiner plates are drawn glowing as hot as they are
+    if (component.type === 'recombiner') {
+      const par = recombinerReading(simState, component.id);
+      if (par) component.recombining = { catalyst: par.catalyst };
+      else delete component.recombining;
     }
 
     // Spent-fuel racks: the drawings redden with the cladding temperature,

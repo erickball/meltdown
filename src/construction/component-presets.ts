@@ -115,17 +115,17 @@ const builtinPresets: ComponentPreset[] = [
   {
     id: 'rv-4loop', type: 'reactor-vessel', name: '4-Loop PWR Vessel',
     description: 'Large PWR vessel (~1100 MWe class): fits a ~3.4 m core with downcomer annulus, rated for full primary pressure.',
-    properties: { nqa1: true, innerDiameter: 4.4, height: 13, pressureRating: 175, barrelDiameter: 3.7, barrelThickness: 0.06, barrelBottomGap: 1.5, initialLevel: 100, initialPressure: 155, initialTemperature: 290 },
+    properties: { nqa1: true, innerDiameter: 4.4, height: 13, pressureRating: 175, barrelDiameter: 3.7, barrelThickness: 0.06, barrelBottomGap: 1.5, initialLevel: 100, initialPressure: 155, initialTemperature: 290, bottomPenetrations: 58, bottomPenetrationDiameter: 38 },
   },
   {
     id: 'rv-2loop', type: 'reactor-vessel', name: '2-Loop PWR Vessel',
     description: 'Mid-size PWR vessel (~600 MWe class) for a ~2.5 m core.',
-    properties: { nqa1: true, innerDiameter: 3.4, height: 11, pressureRating: 175, barrelDiameter: 2.8, barrelThickness: 0.05, barrelBottomGap: 1.2, initialLevel: 100, initialPressure: 155, initialTemperature: 290 },
+    properties: { nqa1: true, innerDiameter: 3.4, height: 11, pressureRating: 175, barrelDiameter: 2.8, barrelThickness: 0.05, barrelBottomGap: 1.2, initialLevel: 100, initialPressure: 155, initialTemperature: 290, bottomPenetrations: 36, bottomPenetrationDiameter: 38 },
   },
   {
     id: 'rv-bwr', type: 'reactor-vessel', name: 'BWR Vessel',
     description: 'Tall boiling-water vessel with a steam space: run two-phase at ~72 bar with the water level above the core. Pair with a BWR core (many rod banks).',
-    properties: { nqa1: true, innerDiameter: 6.2, height: 20, pressureRating: 88, barrelDiameter: 4.8, barrelThickness: 0.05, barrelBottomGap: 2, barrelTopGap: 3, initialLevel: 65, initialPressure: 72, initialTemperature: 288 },
+    properties: { nqa1: true, innerDiameter: 6.2, height: 20, pressureRating: 88, barrelDiameter: 4.8, barrelThickness: 0.05, barrelBottomGap: 2, barrelTopGap: 3, initialLevel: 65, initialPressure: 72, initialTemperature: 288, bottomPenetrations: 185, bottomPenetrationDiameter: 150 },
   },
   {
     id: 'rv-smr', type: 'reactor-vessel', name: 'Small Modular Vessel',

@@ -13,8 +13,9 @@
  * shows bare metal.
  */
 import type {
-  ValveComponent, TurbineDrivenPumpComponent, SwitchyardComponent, PlantComponent,
+  ValveComponent, TurbineDrivenPumpComponent, SwitchyardComponent, PlantComponent, RecombinerComponent,
 } from '../../types';
+import { CATALYST_BOTTOM, CATALYST_HEIGHT, RECOMBINER_DEPTH, recombinerBank } from '../../recombiner-geometry';
 import type { ColorSource3D, CylinderPart, Material3D, Part3D, Solid3D, Vec3 } from './types';
 
 export interface Piece { part: Part3D; body: boolean }
@@ -438,6 +439,33 @@ function transformer(o: Vec3, w: number, depth: number, h: number, body: Solid3D
   // Control box on the end
   body.push(b(0.88 * w, 0.97 * w, 0.38 * depth, 0.62 * depth, 0.16 * h, 0.44 * h));
   dark.push(b(0.97 * w, 0.975 * w, 0.42 * depth, 0.58 * depth, 0.32 * h, 0.4 * h));
+}
+
+/**
+ * A bank of recombiners about `o`, the middle of its foot: each a box open at
+ * the bottom, with the catalyst's plates on edge in a slot across it, and a
+ * grille on the front where the hot gas comes out, on legs from the floor.
+ */
+export function recombiners(c: RecombinerComponent, o: Vec3, floor: number, plates: ColorSource3D): Piece[] {
+  const k = new Kit(c.id), bank = recombinerBank(c), w = bank.unitWidth, d = RECOMBINER_DEPTH, h = c.height;
+  const wall = 0.01, top = CATALYST_BOTTOM + CATALYST_HEIGHT, n = Math.max(3, Math.round(w / 0.06));
+  const box: Solid3D[] = [], catalyst: Solid3D[] = [], dark: Solid3D[] = [], legs: Solid3D[] = [];
+  for (const at of bank.at) {
+    const b = boxed({ x: o.x + at.x - w / 2, y: o.y + at.y - d / 2, z: o.z });
+    box.push(b(0, wall, 0, d, 0, h), b(w - wall, w, 0, d, 0, h),
+      b(wall, w - wall, 0, wall, top, h), b(wall, w - wall, d - wall, d, top, h), b(wall, w - wall, wall, d - wall, h - wall, h));
+    if (o.z > floor) for (const x of [0, w - 0.04]) for (const y of [0, d - 0.04]) legs.push(b(x, x + 0.04, y, y + 0.04, floor - o.z, 0));
+    for (let i = 0; i < n; i++) {
+      const x = wall + (i + 0.5) / n * (w - 2 * wall);
+      catalyst.push(b(x - 0.005, x + 0.005, 0.02, d - 0.02, CATALYST_BOTTOM, top));
+    }
+    for (let j = 0; j < 4; j++) dark.push(b(0.1 * w, 0.9 * w, -0.005, 0, h * (0.91 - 0.045 * j), h * (0.932 - 0.045 * j)));
+  }
+  k.solids('housings', 'steel', box);
+  k.solids('catalyst', 'steel', catalyst, plates);
+  k.solids('grilles', 'dark', dark);
+  if (legs.length) k.solids('legs', 'structure', legs);
+  return k.pieces;
 }
 
 /**

@@ -190,8 +190,8 @@ check('the refusal quotes the shortfall',
 check('the refused edit left the run at 90 m', near(run.length ?? 0, 90));
 check('and left 10 m in stock', near(pipeMetersRemaining(plant)!, 10));
 
-const shorten = applyConnectionLengthEdit(plant, run, 25);
-check('shortening 90 -> 25 m refunds', shorten.ok && near(pipeMetersRemaining(plant)!, 75),
+const shorten = applyConnectionLengthEdit(plant, run, 45);
+check('shortening 90 -> 45 m refunds', shorten.ok && near(pipeMetersRemaining(plant)!, 55),
   String(pipeMetersRemaining(plant)));
 applyConnectionLengthEdit(plant, run, 60);
 check('back at 60 m leaves 40 m', near(pipeMetersRemaining(plant)!, 40));

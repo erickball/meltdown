@@ -108,6 +108,7 @@ const TESTS: TestDef[] = [
   { file: 'scripts/test-pool-melt.ts', fast: true },
   { file: 'scripts/test-pool-enclosure.ts', fast: true },
   { file: 'scripts/test-melt-fx.ts', fast: true },
+  { file: 'scripts/test-lower-head.ts', fast: true },
   { file: 'scripts/check-triso-release.ts', fast: false },
   { file: 'scripts/check-triso-locations.ts', fast: true },
   { file: 'scripts/check-pebble-spill.ts', fast: false },
@@ -132,6 +133,7 @@ const TESTS: TestDef[] = [
   { file: 'scripts/check-sparse-spd.ts', fast: true },
   { file: 'scripts/check-cladding-energy.ts', fast: true },
   { file: 'scripts/test-starved-oxidant.ts', fast: true },
+  { file: 'scripts/test-steel-oxidation.ts', fast: true },
   { file: 'scripts/test-two-region.ts', fast: true },
   { file: 'scripts/test-layered-vessel.ts', fast: false },
   { file: 'scripts/test-suppression-pool.ts', fast: true },
@@ -151,6 +153,7 @@ const TESTS: TestDef[] = [
   { file: 'scripts/test-core-grid.ts', fast: true },
   { file: 'scripts/test-core-reflector.ts', fast: true },
   { file: 'scripts/test-nodalized-core-plant.ts', fast: true },
+  { file: 'scripts/test-bed-gas.ts', fast: true },
   { file: 'scripts/check-pipe-friction.ts', fast: true },
   { file: 'scripts/test-draws-follow-step.ts', fast: false },
   { file: 'scripts/test-power-step-error.ts', fast: false },
@@ -174,6 +177,7 @@ const TESTS: TestDef[] = [
   { file: 'scripts/test-release-log.ts', fast: true },
   { file: 'scripts/test-consequences.ts', fast: true },
   { file: 'scripts/test-ice-condenser.ts', fast: false },
+  { file: 'scripts/test-recombiner.ts', fast: true },
 ];
 
 const args = process.argv.slice(2);

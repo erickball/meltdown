@@ -70,9 +70,10 @@ import {
   ALL_GAS_SPECIES,
   GasSpecies
 } from '../simulation/gas-properties';
-import { IceCondenserComponent, PidControllerConfig, SeparatorComponent } from '../types';
+import { IceCondenserComponent, RecombinerComponent, PidControllerConfig, SeparatorComponent } from '../types';
 import { separatorBankWidth, separatorPorts } from '../separator-geometry';
 import { iceCondenserPorts, iceCondenserSizes } from '../ice-condenser-geometry';
+import { recombinerBank, RECOMBINER_HEIGHT } from '../recombiner-geometry';
 import { iceCondenserFields, iceCondenserProps } from './component-properties';
 import { hxBundleSuffix, hxBundleCount } from '../simulation/hx-bundles';
 import { orientConnectionByPumpPorts } from './connection-orientation';
@@ -476,6 +477,23 @@ export class ConstructionManager {
         if (props.initialNcg) {
           (tank as any).initialNcg = props.initialNcg;
         }
+        break;
+      }
+
+      case 'recombiner': {
+        const par: RecombinerComponent = {
+          id, type: 'recombiner',
+          label: props.name || 'Recombiner',
+          position: { x: worldX, y: worldY },
+          rotation: 0,
+          elevation: props.elevation ?? 2,
+          size: props.size ?? 'large', units: Math.round(props.units ?? 1),
+          width: 0, height: RECOMBINER_HEIGHT,
+          ports: [],
+        };
+        par.width = recombinerBank(par).width;  // (throws, saying what is wrong with them)
+        this.plantState.components.set(id, par);
+        (par as any).nqa1 = props.nqa1 ?? true;
         break;
       }
 
@@ -1604,6 +1622,8 @@ export class ConstructionManager {
 
         this.plantState.components.set(id, reactorVessel);
         (reactorVessel as any).nqa1 = props.nqa1 ?? true;
+        if (props.bottomPenetrations !== undefined) reactorVessel.bottomPenetrations = Math.round(props.bottomPenetrations);
+        if (props.bottomPenetrationDiameter !== undefined) reactorVessel.bottomPenetrationDiameter = props.bottomPenetrationDiameter / 1000; // mm to m
         if (props.initialNcg) {
           (reactorVessel as any).initialNcg = props.initialNcg;
         }
@@ -2254,10 +2274,23 @@ export class ConstructionManager {
     const zEnd = terrainHeightAt(this.plantState.terrain, { x: endX, y: endY }) + endElevation;
     const dz = zEnd - zStart;
     const actualDistance = Math.sqrt(dx * dx + dy * dy + dz * dz);
-    const pipeLength = Math.max(length, actualDistance);
 
     // Rotation is still needed for 2D mode fallback - calculate in ground plane
     const rotation = Math.atan2(dy, dx);
+
+    // The plan route a chain of pipes is cut along (below): the one drawn, or
+    // the one the grid view draws for a single pipe between these two ends
+    const startPoint = { x: startX, y: startY };
+    const endPoint = { x: endX, y: endY };
+    const segments = pipeSegmentCount(zEnd - zStart);
+    const drawn = route && route.length >= 2 ? route : undefined;
+    const planRoute = drawn ?? pipeRoute({
+      position: startPoint, endPosition: endPoint, length: actualDistance, rotation,
+    } as PipeComponent);
+    // Pipe laid round a corner is as long as the way round, or its links would
+    // not reach one another. (One pipe with no route of its own runs straight.)
+    const laidDistance = drawn || segments > 1 ? Math.hypot(routeLength(planRoute), dz) : actualDistance;
+    const pipeLength = Math.max(length, actualDistance, laidDistance);
 
     console.log(`[Pipe Positioning Debug]`);
     console.log(`  Start: (${startX.toFixed(2)}, ${startY.toFixed(2)}, elev=${startElevation.toFixed(2)})`);
@@ -2302,15 +2335,6 @@ export class ConstructionManager {
     // ground under each end plus the elevation above it - because a line from
     // a pump on the sea floor to a pool on its bench climbs the terrain too.
     const terrain = this.plantState.terrain;
-    const startPoint = { x: startX, y: startY };
-    const endPoint = { x: endX, y: endY };
-    const segments = pipeSegmentCount(zEnd - zStart);
-    // The plan route the chain is cut along: the one drawn, or the one the
-    // grid view draws for a single pipe between these two ends
-    const drawn = route && route.length >= 2 ? route : undefined;
-    const planRoute = drawn ?? pipeRoute({
-      position: startPoint, endPosition: endPoint, length: pipeLength, rotation,
-    } as PipeComponent);
     const segmentLength = pipeLength / segments;
 
     // A pipe between two components that share a container runs inside that
@@ -3285,6 +3309,7 @@ export class ConstructionManager {
     // 'war' for a warehouse reads as something else entirely.
     const prefix = type === 'pool' ? 'pool'
       : type === 'ice-condenser' ? 'ice'
+      : type === 'recombiner' ? 'par'
       : type === 'warehouse' ? 'wh'
       : type.substring(0, 3);
     const nextId = this.getNextIdNumber();
@@ -4211,6 +4236,11 @@ export class ConstructionManager {
       if (properties.seatDiameter > 0) component.seatDiameter = properties.seatDiameter;
       else delete component.seatDiameter;
     }
+    if (component.type === 'recombiner') {
+      const next = { size: properties.size ?? component.size, units: Math.round(properties.units ?? component.units) };
+      component.width = recombinerBank(next).width;
+      Object.assign(component, next);
+    }
     if (component.type === 'iceCondenser') {
       const now = component as unknown as IceCondenserComponent;
       const next = { ...now, ...iceCondenserFields({ ...iceCondenserProps(now), ...properties }) };
@@ -4963,6 +4993,12 @@ export class ConstructionManager {
       }
       if (properties.barrelTopGap !== undefined) {
         component.barrelTopGap = properties.barrelTopGap;
+      }
+      if (properties.bottomPenetrations !== undefined) {
+        component.bottomPenetrations = Math.round(properties.bottomPenetrations);
+      }
+      if (properties.bottomPenetrationDiameter !== undefined) {
+        component.bottomPenetrationDiameter = properties.bottomPenetrationDiameter / 1000; // mm to m
       }
       if (properties.pressureRating !== undefined) {
         component.pressureRating = properties.pressureRating;

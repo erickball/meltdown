@@ -348,9 +348,9 @@ let satV_g: Float64Array = new Float64Array(0);    // m³/kg
 // Direct-address index over T for findTempBracket. Bucket b covers
 // [T0 + b/scale, T0 + (b+1)/scale) and holds the largest table index whose T
 // is at or below that bucket's start, so a query jumps straight there and
-// walks forward to its bracket. The table's coarsest spacing is 2.29 K
-// against a 0.18 K bucket, so the walk is at most ONE step (mean 0.13)
-// where the binary search over 277 points took 9 probes.
+// walks forward to its bracket. Nearly all of the table's
+// rows are further apart than a 0.18 K bucket, so the walk is a step or so
+// where a binary search over its 970 rows takes 10 probes.
 //
 // The walk is only correct because the bucket start is never PAST the true
 // bracket (T[start] <= bucket start <= T_K) and the table is strictly
@@ -1175,7 +1175,8 @@ function findTwoPhaseState(u: number, v: number): {
   // volume-based quality x_v must each be within EPS_REL of the mean
   // quality, AND the spread of P_sat must be within EPS_REL of the mean
   // pressure. Whichever output is the fussy one at this state governs, and
-  // the residual sawtooth is bounded at EPS_REL relative rather than 13%.
+  // the root is known to EPS_REL relative rather than 13%. (A straight line
+  // across the last bracket then takes out the steps that would be left.)
   // EPS_REL is a RESOLUTION constant - it never reaches the answer, it only
   // says how finely the root is resolved.
   //
@@ -1266,6 +1267,14 @@ function findTwoPhaseState(u: number, v: number): {
       `A bisection cannot do this - the saturation table ` +
       `columns are probably not monotone over this range.`
     );
+  }
+
+  // The bracket is now so narrow that the residual is a straight line across it:
+  // take the root of that line. (Left at the nearer end, the answer moved in steps
+  // of the bracket's width as the state moved smoothly.)
+  if (diff_lo.diff * diff_hi.diff < 0) {
+    const T = T_lo - diff_lo.diff * (T_hi - T_lo) / (diff_hi.diff - diff_lo.diff);
+    best = { T, d: calcQualityDiff(T) };
   }
 
   // Report the best-converged iterate. T, P and quality all come from the
@@ -2340,11 +2349,11 @@ function interpolateFromGrid(
  * This is consistent with findSaturationAtV - both use the same raw data.
  *
  * KNOWN DEFECT, near the critical point (found 2026-09-01, not fixed).
- * The binary search below assumes u_f rises with index. It does, for 274 of
- * the table's 276 intervals - and then TURNS OVER at the last two rows:
+ * The binary search below assumes u_f rises with index. It does, for all but
+ * one of the table's 969 intervals - and then TURNS OVER at the last two rows:
  *
- *   index 274: T = 646.637 K, u_f = 1950.998 kJ/kg
- *   index 275: T = 646.817 K, u_f = 1949.730 kJ/kg   <-- falls by 1.27
+ *   index 967: T = 646.637 K, u_f = 1950.998 kJ/kg
+ *   index 968: T = 646.817 K, u_f = 1949.730 kJ/kg   <-- falls by 1.27
  *
  * That is real physics, not corrupt data: within ~0.5 K of the critical
  * point (647.096 K) the saturated-liquid branch turns back as u_f and u_g

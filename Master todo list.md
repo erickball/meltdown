@@ -241,4 +241,5 @@ X Change water temp display so dark blue is sat - 50 C
 X Add check valves
 X Add better secondary side modeling (turbine, condenser)
 X Flow connections should have a specified elevation and check if it's above or below the liquid level in a tank, and transfer saturated liquid/saturated steam/mixture as appropriate.
-
+-In-core steel (grids, control rod cladding, core plate) does not oxidize because it has no thermal nodes. Hot steel does now (src/simulation/operators/steel-oxidation.ts): any node whose specificHeatModel is a steel and that has a convection connection joins in by itself, and one with relocatesTo takes its iron and rust into the melt. So this needs only the nodes, with rod-core nodalization. Also left out there: hydrogen holding the iron-steam reaction back (near 1300 K it stops at roughly equal steam and hydrogen), so steel in a gas that is mostly hydrogen rusts too much.
+-A trace of gas changes how a pump full of cold water behaves: in bwr.json, putting 1e-20 mol of H2 in fw-pump-1 after 1 s takes its pressure at 10 s from 0.05 bar to 6.3 bar (master at 7c1b93e). Something in the pressure solve or the step choice asks whether there is ANY gas; it is not domeCrossingDt's test alone. Cladding makes such traces at power, so a run can switch over by itself.
