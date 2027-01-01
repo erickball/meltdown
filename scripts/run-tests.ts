@@ -105,6 +105,7 @@ const TESTS: TestDef[] = [
   { file: 'scripts/test-pool-melt.ts', fast: true },
   { file: 'scripts/test-pool-enclosure.ts', fast: true },
   { file: 'scripts/test-melt-fx.ts', fast: true },
+  { file: 'scripts/test-lower-head.ts', fast: true },
   { file: 'scripts/check-triso-release.ts', fast: false },
   { file: 'scripts/check-triso-locations.ts', fast: true },
   { file: 'scripts/check-pebble-spill.ts', fast: false },

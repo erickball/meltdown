@@ -507,6 +507,11 @@ export interface ReactorVesselComponent extends ComponentBase {
   barrelThickness: number;  // Core barrel wall thickness (m)
   barrelBottomGap: number;  // Gap from lower head to barrel bottom (m)
   barrelTopGap: number;     // Gap from upper head to barrel top (m)
+  // Tubes through the lower head (instruments, rod drives, drains): how many,
+  // and their outside diameter (m). None, or not stated: the head has to melt
+  // before anything gets out. See simulation/operators/lower-head.ts.
+  bottomPenetrations?: number;
+  bottomPenetrationDiameter?: number;
   // Stated steel weights, when the vessel's design documents give them.
   //
   // A wall thermal node's heat capacity is otherwise its drawn surface times
