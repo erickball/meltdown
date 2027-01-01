@@ -3,13 +3,14 @@
  *
  * The pressure solve had one rule for a node with no gas and another for a node
  * with any, and 1e-20 mol of hydrogen was enough to change a pump's flows by
- * tens of kg/s, its own or those of the gas in the pipe before it. Gas goes to none without a jump: in the answer of one solve, in
- * how long a step the node allows, and in a run.
+ * tens of kg/s. Gas goes to none without a jump: in the answer of one solve, in
+ * how long a step the node allows, in how a controller tunes itself, and in a
+ * run.
  *
  * Usage: npx tsx scripts/test-trace-gas.ts
  */
 
-import { buildSim, test, report, assert, assertBetween, type Sim } from './lib/sim-harness';
+import { buildSim, buildSimFromFile, test, report, assert, assertBetween, type Sim } from './lib/sim-harness';
 import { cloneSimulationState } from '../src/simulation/solver';
 import { withInventory } from '../src/simulation/operators/flushed-node';
 import { emptyGasComposition, mixtureEnergy } from '../src/simulation/gas-properties';
@@ -103,11 +104,12 @@ for (const [what, short, step] of [
 
 test('a pump filling up is allowed the same step with a trace of gas as with none', () => {
   const allowed = (moles: number): number => {
-    const { state, solver } = loop(); // (a solver remembers its last step's length)
-    return solver.advance(gassed(state, moles, 1e-5), 1).metrics.totalSteps;
+    const state = gassed(sim.state, moles, 1e-3);
+    for (const c of state.flowConnections) c.massFlowRate = c.toNodeId === 'suction' || c.toNodeId === 'pump' ? 145 : 95;
+    return (sim.solver as unknown as { domeCrossingDt(s: SimulationState): number }).domeCrossingDt(state);
   };
   const none = allowed(0);
-  for (const moles of [1e-20, 1e-10]) assertBetween(allowed(moles) / none, 0.9, 1.1, `steps with ${moles} mol over ${none} with none`);
+  for (const moles of [1e-20, 1e-10, 1e-2]) assert(allowed(moles) === none, `${allowed(moles)} s with ${moles} mol, ${none} s with none`);
 });
 
 test('a run with a trace of gas in the pump is the run with none', () => {
@@ -124,6 +126,19 @@ test('a run with a trace of gas in the pump is the run with none', () => {
   const none = run(0);
   assertBetween(apart(run(1e-20), none), 0, 0.05, '1e-20 mol (kg/s, bar)');
   assertBetween(apart(run(1e-10), none), 0, 0.05, '1e-10 mol (kg/s, bar)');
+});
+
+// (Its condensate pump works against what lies beyond the feed pump's casing, and
+// gas in that made it count as the steam space the water was going to: a fifth
+// of the gain.)
+test('a BWR hotwell controller tunes itself the same with a trace of gas in the feed pump', () => {
+  const plant = buildSimFromFile('src/presets/bwr.json');
+  while (plant.state.time < 3) plant.state = plant.solver.advance(plant.state, 0.05).state;
+  const gain = (moles: number): number => {
+    const after = plant.solver.advance(gassed(plant.state, moles, undefined, 'fw-pump-1'), 0.05).state;
+    return after.components.controllers!.get('ctl-hwl-1')!.lastAutoGains!.kp;
+  };
+  assertBetween(gain(1e-20) / gain(0), 0.999, 1.001, 'gain over the gain with none');
 });
 
 // (Priced with a steam that answers heat by a fall in pressure, it went up and

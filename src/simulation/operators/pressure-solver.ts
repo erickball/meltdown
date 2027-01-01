@@ -2551,32 +2551,18 @@ export class PressureSolver {
       for (let pass = 0; pass < SETTLE_PASSES && followDraws(); pass++);
     }
 
-    // Secant compliance correction for saturation-dome-edge crossings.
+    // WHERE THE SLOPE CHANGES WITHIN THE STEP.
     //
-    // The compliance c_i is linearized at the start-of-step state, with the
-    // bulk modulus blended across the dome edge to stay continuous. For a
-    // node that the predicted inflow carries ONTO or ACROSS the liquid
-    // boundary within this step (a hotwell pump body full of saturated
-    // condensate is the canonical case), that linearization understates the
-    // true stiffness by orders of magnitude: the solve then permits residual
-    // inflow that the real EOS answers with a bar-scale pressure spike, which
-    // the step controller must reject. Replace c_i with the secant compliance
-    // of the true EOS response over this step - the absorbed mass divided by
-    // the pressure rise the liquid branch actually produces - and re-solve.
-    // This is one Newton-style iteration on the genuine nonlinearity; no
-    // tuning constants beyond the physics already in the tables.
-    //
-    // EOS-SECANT CANDIDATE (config.eosSecantCompliance, experimental): the
-    // bulk-modulus form below reads the dome edge from v_f at the node's
-    // CURRENT u, so it only describes nodes that already sit on or just
-    // inside the liquid line - a vapour or gas node that this step floods
-    // solid keeps its soft γ·P pricing and overfills exactly as the
-    // hypothesis says. Rather than add a second edge formula for that
-    // direction, ask the tables at the end state the solve itself predicts
-    // (mass and donor-cell energy transport of the SOLVED flows, plus the
-    // measured source), and keep whichever candidate is stiffest. Same
-    // one-re-solve shape, same "materially stiffer" test, no phase test and
-    // no constants - the EOS and the step are the only inputs.
+    // The compliance c_i is the slope at the start of the step. A node that the
+    // solved inflow carries onto or across the liquid line (a hotwell pump's
+    // body full of saturated condensate) answers orders of magnitude harder
+    // than that before the step is over, and the solve would let in what the
+    // water then answers with a pressure spike. So each node is asked what it
+    // does with what the flows just solved bring it, and the network is solved
+    // again with that: first the nodes that fill, along the curve they fill by
+    // (priceFilling), then the rest, by the secant of the tables between here
+    // and the end of the step where that is materially stiffer
+    // (config.eosSecantCompliance).
     //
     // (The energy transport needs bulk enthalpies whether or not the
     // energy-coupled closure is on: it bills arrivals at the receiver's h,

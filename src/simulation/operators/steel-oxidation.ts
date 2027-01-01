@@ -130,11 +130,12 @@ const INITIAL_FILM = 1e-6;
  * it is taken not to react, m/s. That is carbon steel below ~680 K and
  * stainless below ~1000 K, where it makes less than 0.05 W/m2.
  *
- * Not to save time (every wall of a large plant costs a few percent) but
- * because it is not harmless: 1e-20 mol of hydrogen made in a pump full of cold
- * water changes what the pressure solve does with that pump, which has one way
- * of going about it with no gas and another with any. And the constants are
- * measured above 970 K and 1270 K; in the cold, iron grows another oxide.
+ * The constants are measured above 970 K and 1270 K, and in the cold iron
+ * grows another oxide, so what is left out is not known to be there. And it
+ * costs time: with none left out every preset gives the power it gives with
+ * this, but there is hydrogen in every node, each has steam and gas to solve
+ * for where it had water, and the presets run 10-60% slower. The fastest wall
+ * of one running normally is a pressurizer's valve at 618 K, a 25th of this.
  */
 const NEGLIGIBLE = 1e-6 / 86400;
 

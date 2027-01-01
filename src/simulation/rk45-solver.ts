@@ -1964,27 +1964,28 @@ export class RK45Solver {
    * stays as the backstop for fast transients that outrun it.
    */
   /**
-   * Largest dt that does not carry a node ACROSS the saturated-liquid line.
+   * Largest dt that does not carry a DRAINING node across the saturated-liquid
+   * line.
    *
    * WHY. A node's pressure response to mass has a KNEE there, and it is not a
    * gentle one: the bulk modulus is ~100 Pa for low-quality two-phase and
    * ~2.2 GPa for compressed liquid, six to eight orders of magnitude apart.
    * The pressure solve is linear in each step, so it prices the node with ONE
-   * slope - the one at the step's start. A node that begins just inside the
-   * dome and is filling gets priced soft, the solve admits the slug of mass
-   * that would have equilibrated a soft node, and the tables then report the
-   * pressure that slug actually produces. On the Xe-100 feedwater isolation
-   * valve that is 841-1151 bar out of a 0.3% mass error, enough to rupture a
-   * valve whose wall bursts at 696 bar and manufacture a LOCA the plant never
-   * had. See docs/otsg-dryout-tangent-failure.md 10.3.
+   * slope - the one at the step's start. See
+   * docs/otsg-dryout-tangent-failure.md 10.3.
+   *
+   * A node that FILLS is not stopped at the line, with gas in it or without:
+   * the solve prices the whole way from vapour space to solid liquid
+   * (PressureSolver.fillingCurve). Stopping there does harm. A pump casing
+   * passing 150 kg/s with a thimble of air in it sits a gram short of full, its
+   * inflow falling as the pocket stiffens; each cut took it part of the way at
+   * the rate it started with, and the steps shrank towards nothing.
    *
    * WHY NOT SMOOTH IT. getEffectiveBulkModulus blends across the line over
    * 10 mL/kg for exactly this reason, and widening that blend is the wrong
    * answer: the knee is real physics, and smearing it to keep a linearisation
    * alive makes every node near the line answer mass with a stiffness that is
-   * neither phase's. Iterating the linearisation instead (a Picard sweep, or
-   * the EOS secant's one Newton step) converges slowly or oscillates, because
-   * the secant it builds depends on the dm it is trying to predict.
+   * neither phase's.
    *
    * WHAT THIS DOES INSTEAD. The knee's location is a property of the node's
    * CURRENT state alone, not of the solve: the line is at v = v_f(u), so the
@@ -2021,14 +2022,7 @@ export class RK45Solver {
       // Same floor as materialCourantDt: a dying sliver must not drag the
       // whole plant's dt down through this ceiling.
       if (!(f.mass >= 0.1)) continue;
-      // A node that is filling is not stopped at the line, whether it has gas
-      // in it or not: the pressure solve prices the step along the curve from
-      // vapour space to solid liquid (PressureSolver.fillingCurve). Stopping at
-      // the line does harm there. A pump casing passing 150 kg/s with a thimble
-      // of air in it sits a gram short of full, its inflow falling as the
-      // pocket stiffens; each cut took it part of the way at the rate it
-      // started with, and the steps shrank towards nothing.
-      if (rate > 0) continue;
+      if (rate > 0) continue;   // (filling: see above)
       const V = node.volume;
       const u0 = nodeWaterSpecificEnergy(node);
       const m0 = f.mass;
