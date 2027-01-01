@@ -1454,7 +1454,7 @@
         "rotation": -0.3217505543966428,
         "diameter": 0.798,
         "thickness": 0.042,
-        "length": 15.93,
+        "length": 17.5,
         "pressureRating": 172,
         "ports": [
           {
@@ -1468,7 +1468,7 @@
           {
             "id": "pipe-cb-1-hx-1-right",
             "position": {
-              "x": 15.93,
+              "x": 17.5,
               "y": 0
             },
             "direction": "both"
@@ -1504,7 +1504,7 @@
         "rotation": -2.356194490192345,
         "diameter": 0.798,
         "thickness": 0.042,
-        "length": 12.32,
+        "length": 13,
         "pressureRating": 172,
         "ports": [
           {
@@ -1518,7 +1518,7 @@
           {
             "id": "pipe-cb-1-hx-2-right",
             "position": {
-              "x": 12.32,
+              "x": 13,
               "y": 0
             },
             "direction": "both"
@@ -1554,7 +1554,7 @@
         "rotation": 2.1815222911841055,
         "diameter": 0.798,
         "thickness": 0.042,
-        "length": 9.63,
+        "length": 11.5,
         "pressureRating": 172,
         "ports": [
           {
@@ -1568,7 +1568,7 @@
           {
             "id": "pipe-hx-1-pump-1-right",
             "position": {
-              "x": 9.63,
+              "x": 11.5,
               "y": 0
             },
             "direction": "both"
@@ -1604,7 +1604,7 @@
         "rotation": 1.2722973952087173,
         "diameter": 0.798,
         "thickness": 0.042,
-        "length": 11.02,
+        "length": 11.8,
         "pressureRating": 172,
         "ports": [
           {
@@ -1618,7 +1618,7 @@
           {
             "id": "pipe-hx-2-pump-2-right",
             "position": {
-              "x": 11.02,
+              "x": 11.8,
               "y": 0
             },
             "direction": "both"
@@ -1654,7 +1654,7 @@
         "rotation": -2.582993338246232,
         "diameter": 0.757,
         "thickness": 0.04,
-        "length": 8.89,
+        "length": 10.2,
         "pressureRating": 172,
         "ports": [
           {
@@ -1668,7 +1668,7 @@
           {
             "id": "pipe-pump-1-rv-1-right",
             "position": {
-              "x": 8.89,
+              "x": 10.2,
               "y": 0
             },
             "direction": "both"
@@ -1754,7 +1754,7 @@
         "rotation": 1.5707963267948966,
         "diameter": 0.618,
         "thickness": 0.01,
-        "length": 4.88,
+        "length": 6.8,
         "pressureRating": 25,
         "ports": [
           {
@@ -1768,7 +1768,7 @@
           {
             "id": "pipe-condenser-1-cond-pump-1-right",
             "position": {
-              "x": 4.88,
+              "x": 6.8,
               "y": 0
             },
             "direction": "both"
@@ -1972,7 +1972,7 @@
       "fromElevation": 19.9,
       "toElevation": 0,
       "flowArea": 0.1,
-      "length": 30
+      "length": 43
     },
     {
       "fromComponentId": "turbine-1",
@@ -1982,7 +1982,7 @@
       "fromElevation": 0,
       "toElevation": 6,
       "flowArea": 20,
-      "length": 3,
+      "length": 7.3,
       "resistanceCoeff": 1
     },
     {
@@ -2011,7 +2011,7 @@
       "fromElevation": 0,
       "toElevation": 0,
       "flowArea": 0.08,
-      "length": 3
+      "length": 9.6
     },
     {
       "fromComponentId": "cond-pump-1",
@@ -2021,7 +2021,7 @@
       "fromElevation": 0,
       "toElevation": 0,
       "flowArea": 0.08,
-      "length": 3
+      "length": 11.1
     },
     {
       "fromComponentId": "fw-pump-1",
@@ -2031,7 +2031,7 @@
       "fromElevation": 0,
       "toElevation": 0,
       "flowArea": 0.05,
-      "length": 3
+      "length": 8.4
     },
     {
       "fromComponentId": "val-fwcv-1",
@@ -2041,7 +2041,7 @@
       "fromElevation": 0,
       "toElevation": 12,
       "flowArea": 0.05,
-      "length": 20
+      "length": 22.1
     },
     {
       "fromComponentId": "fw-pump-2",
@@ -2051,7 +2051,7 @@
       "fromElevation": 0,
       "toElevation": 0,
       "flowArea": 0.05,
-      "length": 3
+      "length": 8.4
     },
     {
       "fromComponentId": "val-fwcv-2",
@@ -2061,7 +2061,7 @@
       "fromElevation": 0,
       "toElevation": 12,
       "flowArea": 0.05,
-      "length": 20
+      "length": 42.3
     },
     {
       "fromComponentId": "pipe-pump-1-rv-1",

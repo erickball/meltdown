@@ -869,7 +869,7 @@
         "endElevation": 8.3,
         "diameter": 0.35,
         "thickness": 0.03,
-        "length": 11.31,
+        "length": 15.5,
         "ports": [
           {
             "id": "pipe-ms-1-left",
@@ -3425,7 +3425,7 @@
       "fromElevation": 0,
       "toElevation": 0.9,
       "flowArea": 0.5,
-      "length": 2,
+      "length": 2.6,
       "resistanceCoeff": 1
     },
     {
@@ -3448,7 +3448,7 @@
       "fromElevation": 15.5,
       "toElevation": 15.5,
       "flowArea": 0.05,
-      "length": 1.5,
+      "length": 2.7,
       "resistanceCoeff": 5
     },
     {
@@ -3461,7 +3461,7 @@
       "fromElevation": 14.8,
       "toElevation": 0,
       "flowArea": 0.03,
-      "length": 4,
+      "length": 5.5,
       "resistanceCoeff": 1,
       "fromPhaseTolerance": 0
     },
@@ -3475,7 +3475,7 @@
       "fromElevation": 0,
       "toElevation": 0,
       "flowArea": 0.03,
-      "length": 3,
+      "length": 5.5,
       "resistanceCoeff": 1
     },
     {
@@ -3488,7 +3488,7 @@
       "fromElevation": 14.8,
       "toElevation": 0,
       "flowArea": 0.03,
-      "length": 4,
+      "length": 6.9,
       "resistanceCoeff": 1,
       "fromPhaseTolerance": 0
     },
@@ -3572,7 +3572,7 @@
       "fromElevation": 14.8,
       "toElevation": 0,
       "flowArea": 0.005,
-      "length": 4,
+      "length": 6.6,
       "resistanceCoeff": 1,
       "fromPhaseTolerance": 0
     },
@@ -3595,7 +3595,7 @@
       "fromElevation": 14.8,
       "toElevation": 0,
       "flowArea": 0.005,
-      "length": 4,
+      "length": 10.6,
       "resistanceCoeff": 1,
       "fromPhaseTolerance": 0
     },
@@ -3647,7 +3647,7 @@
       "toElevation": 6.5,
       "toOpeningHeight": 0.16,
       "flowArea": 0.02,
-      "length": 12,
+      "length": 14,
       "resistanceCoeff": 1
     },
     {
@@ -3660,7 +3660,7 @@
       "fromElevation": 0,
       "toElevation": 0,
       "flowArea": 0.07,
-      "length": 10,
+      "length": 10.9,
       "resistanceCoeff": 2
     },
     {
@@ -3687,7 +3687,7 @@
       "fromElevation": 0,
       "toElevation": 0,
       "flowArea": 0.28,
-      "length": 10,
+      "length": 11.4,
       "resistanceCoeff": 1
     },
     {
@@ -3714,7 +3714,7 @@
       "fromElevation": 0.1,
       "toElevation": 0,
       "flowArea": 0.2,
-      "length": 4
+      "length": 6.5
     },
     {
       "fromComponentId": "cond-pump-1",
@@ -3726,7 +3726,7 @@
       "fromElevation": 0,
       "toElevation": 0,
       "flowArea": 0.05,
-      "length": 2
+      "length": 5.5
     },
     {
       "fromComponentId": "val-cpcv-1",
@@ -3738,7 +3738,7 @@
       "fromElevation": 0,
       "toElevation": -0.4769696007084727,
       "flowArea": 0.05,
-      "length": 6
+      "length": 11.3
     },
     {
       "fromComponentId": "fwh-lp-1",
@@ -3750,7 +3750,7 @@
       "fromElevation": -0.4769696007084727,
       "toElevation": 0,
       "flowArea": 0.05,
-      "length": 7
+      "length": 9.7
     },
     {
       "fromComponentId": "val-dalcv-1",
@@ -3784,7 +3784,7 @@
       "fromElevation": 0,
       "toElevation": 2,
       "flowArea": 0.0078,
-      "length": 30,
+      "length": 38,
       "resistanceCoeff": 2
     },
     {
@@ -3820,7 +3820,7 @@
       "fromElevation": 0,
       "toElevation": 0,
       "flowArea": 0.025,
-      "length": 3
+      "length": 3.1
     },
     {
       "fromComponentId": "val-fpcv-1",
@@ -3832,7 +3832,7 @@
       "fromElevation": 0,
       "toElevation": -0.4769696007084727,
       "flowArea": 0.025,
-      "length": 5
+      "length": 5.7
     },
     {
       "fromComponentId": "deaerator-1",
@@ -3857,7 +3857,7 @@
       "fromElevation": 0,
       "toElevation": 0,
       "flowArea": 0.025,
-      "length": 3
+      "length": 3.1
     },
     {
       "fromComponentId": "val-fpcv-2",
@@ -3869,7 +3869,7 @@
       "fromElevation": 0,
       "toElevation": -0.4769696007084727,
       "flowArea": 0.025,
-      "length": 5
+      "length": 6.2
     },
     {
       "fromComponentId": "fwh-1",
@@ -3881,7 +3881,7 @@
       "fromElevation": -0.4769696007084727,
       "toElevation": 0,
       "flowArea": 0.05,
-      "length": 4,
+      "length": 7.2,
       "resistanceCoeff": 2
     },
     {
@@ -3907,7 +3907,7 @@
       "fromElevation": 0,
       "toElevation": 0,
       "flowArea": 0.03,
-      "length": 4,
+      "length": 4.6,
       "resistanceCoeff": 1
     },
     {
@@ -3920,7 +3920,7 @@
       "fromElevation": 0,
       "toElevation": -0.7999999999999998,
       "flowArea": 0.015,
-      "length": 6,
+      "length": 6.7,
       "resistanceCoeff": 600
     },
     {
@@ -3933,7 +3933,7 @@
       "fromElevation": 0,
       "toElevation": 0,
       "flowArea": 0.03,
-      "length": 4,
+      "length": 4.5,
       "resistanceCoeff": 1
     },
     {
@@ -3946,7 +3946,7 @@
       "fromElevation": 0,
       "toElevation": -0.7999999999999998,
       "flowArea": 0.015,
-      "length": 6,
+      "length": 8.1,
       "resistanceCoeff": 600
     },
     {
@@ -3998,7 +3998,7 @@
       "fromElevation": 0.1,
       "toElevation": 2,
       "flowArea": 0.0078,
-      "length": 18,
+      "length": 20.1,
       "resistanceCoeff": 2
     },
     {
