@@ -17,7 +17,8 @@
         "height": 45,
         "diameter": 36,
         "wallThickness": 1.2,
-        "steelFraction": 0.05,
+        "steelFraction": 0.03623,
+        "steelForm": "rebar",
         "pressureRating": 4,
         "fillLevel": 0,
         "ports": [
@@ -131,6 +132,8 @@
       {
         "id": "pump-1",
         "type": "pump",
+        "ratedRpm": 1200,
+        "flywheelInertia": 2500,
         "label": "Reactor Coolant Pump",
         "position": {
           "x": 48,
@@ -790,7 +793,7 @@
       "fromElevation": 0.1,
       "toElevation": 0.28,
       "flowArea": 0.25,
-      "length": 1.5
+      "length": 2.7
     },
     {
       "fromComponentId": "pipe-condenser-1-cond-pump-1",
@@ -810,7 +813,7 @@
       "fromElevation": 0,
       "toElevation": 0,
       "flowArea": 0.05,
-      "length": 3
+      "length": 13
     },
     {
       "fromComponentId": "fw-pump-1",
@@ -820,7 +823,7 @@
       "fromElevation": 0,
       "toElevation": 0,
       "flowArea": 0.05,
-      "length": 3
+      "length": 12.4
     },
     {
       "fromComponentId": "val-fwcv-1",
@@ -830,7 +833,7 @@
       "fromElevation": 0,
       "toElevation": 6,
       "flowArea": 0.05,
-      "length": 7
+      "length": 18.7
     },
     {
       "fromComponentId": "hx-1",

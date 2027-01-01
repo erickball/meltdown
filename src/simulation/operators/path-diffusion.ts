@@ -46,7 +46,7 @@
  * same pair takes by buoyant exchange, some four orders of magnitude faster.
  * Three reasons it is here regardless: a horizontal path between equal
  * densities has no exchange at all and this is the only thing that ever
- * equalises it; day-scale runs (slow-mode.ts) are long enough for it to
+ * equalises it; day-scale runs are long enough for it to
  * show; and being LINEAR it smooths the sqrt(drho) corner the exchange law
  * has at zero density difference, where the error controller would otherwise
  * have nothing but an infinite-slope term to step along.
@@ -74,6 +74,7 @@
  * bound, not a hidden one.
  */
 
+import { coolantOf } from '../coolant';
 import { SimulationState, FlowNode } from '../types';
 import { RateOperator, StateRates, createZeroRates, FlowNodeRates } from '../rk45-solver';
 import {
@@ -81,18 +82,14 @@ import {
   diffusivityInMixture, mixtureThermalConductivity, totalMoles,
 } from '../gas-properties';
 import { nodeGasVolume } from '../mixture-properties';
-import { liquidThermalConductivity } from '../water-properties';
-import { waterThermalConductivity } from '../steam-transport';
 import { connectionRestriction, findCheckValveForConnection } from './connection-hydraulics';
-
-const WATER_MOLAR_MASS = 0.018015; // kg/mol
 
 /** Moles of steam in a node's vapour space (the ice in a frost node is not vapour). */
 function steamMoles(node: FlowNode): number {
   const f = node.fluid;
   const vapourFraction = (f.quality ?? 0) - (f.iceFraction ?? 0);
   if (!(vapourFraction > 0) || !(f.mass > 0)) return 0;
-  return (f.mass * vapourFraction) / WATER_MOLAR_MASS;
+  return (f.mass * vapourFraction) / coolantOf(node).molarMass;
 }
 
 /**
@@ -101,6 +98,7 @@ function steamMoles(node: FlowNode): number {
  * parallel is what a bore filled with both does.
  */
 function nodeFluidConductivity(node: FlowNode): number {
+  const coolant = coolantOf(node);
   const f = node.fluid;
   const T = f.temperature;
   if (!(T > 0) || !(node.volume > 0)) return 0;
@@ -121,30 +119,30 @@ function nodeFluidConductivity(node: FlowNode): number {
       let kGas = 0;
       if (nNcg > 0) kGas += nNcg * mixtureThermalConductivity(f.ncg!, T);
       if (nSteam > 0) {
-        const rhoVapour = (nSteam * WATER_MOLAR_MASS) / V_gas;
-        if (rhoVapour > 0) kGas += nSteam * waterThermalConductivity(T, rhoVapour);
+        const rhoVapour = (nSteam * coolant.molarMass) / V_gas;
+        if (rhoVapour > 0) kGas += nSteam * coolant.vaporConductivity(T, rhoVapour);
       }
       k += gasShare * (kGas / nTotal);
     }
   }
 
   if (liquidShare > 0) {
-    k += liquidShare * liquidThermalConductivity(T);
+    k += liquidShare * coolant.liquidThermalConductivity(T);
   }
 
   return k;
 }
 
 /**
- * The least heat capacity (J/K) a node's contents could have: its water as
- * ideal steam (Cv = 3R), its gas monatomic (Cv = 3R/2). For fastestRate, which
+ * The least heat capacity (J/K) a node's contents could have: its liquid
+ * as thin vapour (Cv = 3R for steam, less for a metal's), its gas monatomic (Cv = 3R/2). For fastestRate, which
  * wants a bound; an infinite boundary holds infinitely much.
  */
 function leastHeatCapacity(node: FlowNode): number {
   if (node.isBoundary) return Infinity;
   const R = 8.314;
   const f = node.fluid;
-  return 3 * R * f.mass / WATER_MOLAR_MASS + (f.ncg ? 1.5 * R * totalMoles(f.ncg) : 0);
+  return 3 * R * f.mass / coolantOf(node).molarMass + (f.ncg ? 1.5 * R * totalMoles(f.ncg) : 0);
 }
 
 export class PathDiffusionRateOperator implements RateOperator {

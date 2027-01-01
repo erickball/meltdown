@@ -32,10 +32,10 @@
  * it once per accepted step, following the flows over the time the phases
  * take to cross the node.
  */
+import { coolantOf } from '../coolant';
 import type { FlowNode, PhaseTraffic } from '../types';
-import { surfaceTension, saturatedLiquidDensity, saturatedVaporDensity } from '../water-properties';
 import { nodeGasVolume } from '../mixture-properties';
-import { totalMass as ncgTotalMass, totalMoles, M_H2O_KG_PER_MOL } from '../gas-properties';
+import { totalMass as ncgTotalMass, totalMoles } from '../gas-properties';
 
 const g = 9.81;
 
@@ -93,17 +93,18 @@ export interface DriftScales {
  * and density difference both vanish at the critical point, and u with them.
  */
 export function driftScales(node: FlowNode): DriftScales {
+  const coolant = coolantOf(node);
   const T = node.fluid.temperature;
-  const rhoL = saturatedLiquidDensity(T);
+  const rhoL = coolant.saturatedLiquidDensity(T);
   const gasVolume = nodeGasVolume(node);
-  const rhoV = saturatedVaporDensity(T)
+  const rhoV = coolant.saturatedVaporDensity(T)
     + (node.fluid.ncg && gasVolume > 0 ? ncgTotalMass(node.fluid.ncg) / gasVolume : 0);
   const drho = rhoL - rhoV;
   if (!(drho > 0)) return { rhoL, rhoV, k: 0 };
   // (see swirlAcceleration for the second term)
   const pull = Math.pow(g, 0.25) + (node.swirl
     ? 4 * node.height! / node.swirl.diameter * Math.pow(swirlAcceleration(node), 0.25) : 0);
-  return { rhoL, rhoV, k: 1.53 * Math.pow(surfaceTension(T) * drho, 0.25) * pull };
+  return { rhoL, rhoV, k: 1.53 * Math.pow(coolant.surfaceTension(T) * drho, 0.25) * pull };
 }
 
 /** Drift speed through a mixture of the given void. */
@@ -242,15 +243,30 @@ export class SmearedProfile {
    * difference of two integrals; and over a piece so short that the difference
    * has lost more digits (~1e-13 m) than the void changes by across it, the
    * void in the middle is the mean. (The bounds take off its last rounding.)
+   * Without waves the profile has steps, and there is no such length: a film of
+   * water 0.1 um deep on a fan casing's floor was all of what its duct drew or
+   * none of it. There the pieces are added up instead.
    */
   mean(zA: number, zB: number): number {
     const lo = Math.min(zA, zB), hi = Math.max(zA, zB);
     if (hi <= this.b1) return 0;
     if (lo >= this.b2) return 1;
     const a = Math.max(lo, this.b1), b = Math.min(hi, this.b2), d = b - a;
-    const inner = d > 1e-7 * this.p.height
+    const inner = this.t === 0 && d > 0 ? this.stepped(a, b) / d : d > 1e-7 * this.p.height
       ? Math.max(0, Math.min(1, (this.integral(b) - this.integral(a)) / d)) : this.at(0.5 * (a + b));
     return hi > lo ? (inner * d + (hi - b)) / (hi - lo) : inner;
+  }
+
+  /** Integral of the profile as it stands, a piece at a time. */
+  private stepped(a: number, b: number): number {
+    const p = this.p;
+    let sum = 0;
+    for (let i = 0; i < p.z0.length; i++) {
+      const lo = Math.max(a, p.z0[i]), hi = Math.min(b, p.z1[i]);
+      if (!(hi > lo)) continue;
+      sum += (hi - lo) * (p.a0[i] + (p.a1[i] - p.a0[i]) * (0.5 * (lo + hi) - p.z0[i]) / (p.z1[i] - p.z0[i]));
+    }
+    return sum;
   }
 
   /** The two-phase level, and how far the waves reach to either side of it. */
@@ -419,6 +435,7 @@ export function steamRising(traffic: PhaseTraffic, still: number, at: number[], 
 }
 
 function trafficProfile(node: FlowNode, traffic: PhaseTraffic, H: number, gas: number, still: number): VoidProfile {
+  const coolant = coolantOf(node);
   const plan = planAreas(node);
   const s = driftScales(node);
   const bulk = gas / node.volume;
@@ -427,7 +444,7 @@ function trafficProfile(node: FlowNode, traffic: PhaseTraffic, H: number, gas: n
 
   // Moles per m3 of the vapour space: what a mole of steam or gas arriving takes up
   const ncg = node.fluid.ncg;
-  const molar = saturatedVaporDensity(node.fluid.temperature) / M_H2O_KG_PER_MOL + (ncg ? totalMoles(ncg) / gas : 0);
+  const molar = coolant.saturatedVaporDensity(node.fluid.temperature) / coolant.molarMass + (ncg ? totalMoles(ncg) / gas : 0);
   // Water arriving cold, or the pressure rising, condenses steam: first what
   // is arriving, before it gets anywhere.
   let steamIn = 0;
@@ -437,7 +454,7 @@ function trafficProfile(node: FlowNode, traffic: PhaseTraffic, H: number, gas: n
   const spans: Array<{ lo: number; hi: number; liquid: number; vapour: number }> = [];
   for (const e of traffic.ends) {
     const steam = e.steam > 0 ? e.steam * kept : e.steam;
-    spans.push({ lo: e.lo, hi: e.hi, liquid: e.liquid / s.rhoL, vapour: (steam / M_H2O_KG_PER_MOL + e.gas) / molar });
+    spans.push({ lo: e.lo, hi: e.hi, liquid: e.liquid / s.rhoL, vapour: (steam / coolant.molarMass + e.gas) / molar });
   }
   const marks = [0, H];
   for (const e of spans) marks.push(e.lo, e.hi);
@@ -447,7 +464,7 @@ function trafficProfile(node: FlowNode, traffic: PhaseTraffic, H: number, gas: n
     for (const f of [0.02, 0.08, 0.2, 0.4, 0.7, 1]) marks.push(f * still);
   } else if (traffic.boiling > 0) {
     // Heat and flashing make steam all through the water
-    spans.push({ lo: 0, hi: still, liquid: 0, vapour: traffic.boiling / M_H2O_KG_PER_MOL / molar });
+    spans.push({ lo: 0, hi: still, liquid: 0, vapour: traffic.boiling / coolant.molarMass / molar });
     for (const f of [0.02, 0.08, 0.2, 0.4, 0.7, 1]) marks.push(f * still);
   }
   // A step in the plan area is a very short slope, so the profile sees both sides
@@ -460,22 +477,52 @@ function trafficProfile(node: FlowNode, traffic: PhaseTraffic, H: number, gas: n
     return i < plan.area.length - 1 && over > 0
       ? plan.area[i] + (plan.area[i + 1] - plan.area[i]) * over / (2 * edge) : plan.area[i];
   };
-  const z = marks.sort((a, b) => a - b).filter((v, i) => i === 0 || v > marks[i - 1]);
-  const n = z.length;
-
-  const inL = new Array<number>(n).fill(0), inV = inL.slice(), outL = inL.slice(), outV = inL.slice();
-  for (const e of spans) {
-    for (let i = 0; i < n; i++) {
-      const f = below(z[i], e.lo, e.hi);
-      if (e.liquid > 0) inL[i] += f * e.liquid; else outL[i] -= f * e.liquid;
-      if (e.vapour > 0) inV[i] += f * e.vapour; else outV[i] -= f * e.vapour;
+  let z = marks.sort((a, b) => a - b).filter((v, i) => i === 0 || v > marks[i - 1]);
+  /** What has entered below, and left below, each height: water and steam, m3/s. */
+  const flowsAt = (z: number[]): { inL: number[]; inV: number[]; outL: number[]; outV: number[] } => {
+    const inL = new Array<number>(z.length).fill(0), inV = inL.slice(), outL = inL.slice(), outV = inL.slice();
+    for (const e of spans) {
+      for (let i = 0; i < z.length; i++) {
+        const f = below(z[i], e.lo, e.hi);
+        if (e.liquid > 0) inL[i] += f * e.liquid; else outL[i] -= f * e.liquid;
+        if (e.vapour > 0) inV[i] += f * e.vapour; else outV[i] -= f * e.vapour;
+      }
+    }
+    if (located.length > 0) {
+      // (What condensed the steam arriving has been taken off that already)
+      const used = traffic.boiling < 0 ? steamIn * (1 - kept) : 0;
+      steamRising(traffic, still, z, used).forEach((w, i) => { inV[i] += w / coolant.molarMass / molar; });
+    }
+    return { inL, inV, outL, outV };
+  };
+  let flows = flowsAt(z);
+  // Where a stream gets fast enough to carry the other phase with it is where
+  // the water it cannot lift parts from what it can (`dispersed`), so that
+  // height is one of these. Across an opening a hand high the steam goes from
+  // none to all it is; with the nearest height wherever the others put it, a
+  // core level took all the water entering it up or left it on the floor for a
+  // hair of steam.
+  const turns: number[] = [];
+  const last = z.length - 1;
+  for (let i = 0; i < last; i++) {
+    const a = areaAt(z[i]), b = areaAt(z[i + 1]), { inL, inV, outL, outV } = flows;
+    for (const [q0, q1, rho] of [
+      [outL[i] - inL[i], outL[i + 1] - inL[i + 1], s.rhoL],
+      [(outV[last] - outV[i]) - (inV[last] - inV[i]), (outV[last] - outV[i + 1]) - (inV[last] - inV[i + 1]), s.rhoV],
+    ]) {
+      const over0 = q0 - a * s.k / Math.sqrt(rho), over1 = q1 - b * s.k / Math.sqrt(rho);
+      if (over0 * over1 >= 0) continue;
+      // (On the slow side of it)
+      const f = over0 / (over0 - over1) + (over0 < 0 ? -1e-9 : 1e-9);
+      const at = z[i] + f * (z[i + 1] - z[i]);
+      if (at > z[i] && at < z[i + 1]) turns.push(at);
     }
   }
-  if (located.length > 0) {
-    // (What condensed the steam arriving has been taken off that already)
-    const used = traffic.boiling < 0 ? steamIn * (1 - kept) : 0;
-    steamRising(traffic, still, z, used).forEach((w, i) => { inV[i] += w / M_H2O_KG_PER_MOL / molar; });
+  if (turns.length > 0) {
+    z = [...z, ...turns].sort((a, b) => a - b).filter((v, i, all) => i === 0 || v > all[i - 1]);
+    flows = flowsAt(z);
   }
+  const { inL, inV, outL, outV } = flows, n = z.length;
   const e = n - 1;
   const A = z.map(areaAt);
   /** Volume of steam over a piece `h` high, the void and the area both straight along it. */

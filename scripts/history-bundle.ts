@@ -263,8 +263,7 @@ switch (command) {
     for (const snap of streamSnapshots(bundlePath, env.snapshotsAt)) {
       if (snap.simTime < tFrom || snap.simTime > tTo) continue;
       const r = restoreBundleSnapshot(snap);
-      // 'jump' in a headless run marks a slow-mode projection; here it marks
-      // a state recorded at a plant rebuild, the other kind of discontinuity.
+      // 'jump' marks a state recorded at a plant rebuild.
       const jump = r.kind === 'rebuild' ? 1 : 0;
       fs.writeSync(fdSeries, [tStr(r.simTime), jump.toFixed(3), ...formatRow(cols, r.state)].join(',') + '\n');
       if (withSnaps) {

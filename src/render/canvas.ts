@@ -1,3 +1,4 @@
+import { coreCylinder } from '../reactor-geometry';
 import { ViewState, Point, PlantState, PlantComponent, ControllerComponent, SwitchyardComponent, TurbineGeneratorComponent, Connection, Fluid, Port, PipeComponent, CoreBarrelComponent, PoolComponent, waterBodyOf, paintDepthY } from '../types';
 import { SimulationState, getReactorPowerState, getTurbineCondenserState, pebbleSpillFlows, pebbleHeapStates } from '../simulation';
 import { ComponentSpriteCache, LayerCache, quantizedKey, keyAnimates } from './sprite-cache';
@@ -1027,8 +1028,10 @@ export class PlantCanvas {
 
     // The pile ends up under whatever it fell out of. The core's thermal
     // nodes are named off their component, so the bed's matrix node names it.
+    const coreOf = (bedMatrixNodeId: string) =>
+      this.simState?.thermalNodes.get(bedMatrixNodeId)?.pebbleBed?.coreId ?? '';
     const sourceAt = (sourceMatrixNodeId: string): number | null => {
-      const comp = this.plantState.components.get(sourceMatrixNodeId.replace(/-clad$/, ''));
+      const comp = this.plantState.components.get(coreOf(sourceMatrixNodeId));
       if (!comp) return null;
       const b = this.getComponentScreenBounds(comp);
       return b ? b.topCenter.x : null;
@@ -1036,12 +1039,12 @@ export class PlantCanvas {
 
     const spill = collectPebbleSpill(
       flows, heaps,
-      bedMatrixNodeId => this.simState?.thermalNodes.get(bedMatrixNodeId)?.temperature,
+      bedMatrixNodeId => flows.find(f => f.bedMatrixNodeId === bedMatrixNodeId)?.temperature,
       floorOf,
       breakNodeId => anchorFor(breakNodeId),
       sourceAt,
       bedMatrixNodeId => {
-        const core = this.plantState.components.get(bedMatrixNodeId.replace(/-clad$/, ''));
+        const core = this.plantState.components.get(coreOf(bedMatrixNodeId));
         if (!core) throw new Error(`[pebble spill] no core for bed '${bedMatrixNodeId}'`);
         return this.drawnPebbles(core).diameter;
       },
@@ -1056,7 +1059,7 @@ export class PlantCanvas {
     const bedBottom = (core.elevation ?? 0) + (core.coreBottomElevation ?? 0);
     // (An older design has the core on the vessel itself, without a barrel)
     const vessel = comp.type === 'reactorVessel' ? comp as import('../types').ReactorVesselComponent & { coreDiameter?: number; coreHeight?: number } : undefined;
-    const diameter = vessel ? vessel.coreDiameter ?? vessel.barrelDiameter - vessel.barrelThickness / 2 : core.innerDiameter;
+    const diameter = vessel ? vessel.coreDiameter ?? vessel.barrelDiameter - vessel.barrelThickness / 2 : coreCylinder(core).diameter;
     const height = vessel?.coreHeight ?? core.activeFuelHeight ?? core.height;
     const pebble = (core.pebbleDiameter ?? 60) / 1000;
     const shape = pebbleBedShape(diameter / 2, height, pebble,
@@ -2087,7 +2090,7 @@ export class PlantCanvas {
         (conn, x, y, size) => this.flowArrowHits.push({ conn, x, y, size }));
       this.drawHoveredArrowLabel(ctx, this.scene3d.pointer, rect.width, rect.height);
       this.lastFrameMs = this.scene3d.lastFrameMs;
-      renderColorLegend(ctx, rect.width, rect.height);
+      renderColorLegend(ctx, rect.width, rect.height, this.plantState);
       this.frameAborted = false;
       return;
     }
@@ -2906,7 +2909,7 @@ export class PlantCanvas {
     if (shake) ctx.restore();
 
     // Draw color legend at bottom of canvas
-    renderColorLegend(ctx, rect.width, rect.height);
+    renderColorLegend(ctx, rect.width, rect.height, this.plantState);
     this.drawHoveredArrowLabel(ctx, this.restingPointer(), rect.width, rect.height);
 
     this.frameAborted = false;
@@ -2933,7 +2936,7 @@ export class PlantCanvas {
     switch (component.type) {
       case 'tank': case 'pump': case 'vessel': case 'valve': case 'heatExchanger':
       case 'turbine-generator': case 'turbine-driven-pump': case 'condenser':
-      case 'reactorVessel': case 'controller': case 'separator':
+      case 'reactorVessel': case 'controller': case 'separator': case 'iceCondenser':
         break;
       default:
         return null;
@@ -5099,7 +5102,7 @@ export class PlantCanvas {
 
     if (shake) ctx.restore();
 
-    renderColorLegend(ctx, width, height);
+    renderColorLegend(ctx, width, height, this.plantState);
   }
 }
 

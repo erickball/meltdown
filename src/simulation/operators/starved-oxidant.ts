@@ -1,5 +1,5 @@
 /**
- * Steam or oxygen that hot cladding uses up faster than the step can follow.
+ * Steam or oxygen that hot metal (cladding, steel) uses up faster than the step can follow.
  *
  * Above ~1200 K the metal takes every oxidant molecule that reaches it. What
  * is left standing in a dried-out core lasts ~10 ms, and is what trickles in
@@ -23,10 +23,12 @@
  * integrator (the same boundary as stiff-convection.ts), and for steam only
  * where the node has no water left to boil: a pool renews its steam.
  */
+import { coolantOf } from '../coolant';
 import type { SimulationState, FlowNode, StarvedOxidant } from '../types';
 import type { StateRates } from '../rk45-solver';
 import { thinSteamEnergy } from './connection-hydraulics';
-import { bookCladdingReaction, claddingReaction, type CladdingReaction } from './rate-operators';
+import { bookCladdingReaction, claddingReaction, type MetalReaction, type OxidantUse } from './rate-operators';
+import { bookSteelReaction, steelReactions } from './steel-oxidation';
 
 const H2O_KG_PER_MOL = 0.018015;
 
@@ -43,14 +45,50 @@ function shareOut(rates: StateRates, state: SimulationState, node: FlowNode, oxi
   // What burns has just come in and mixed. The pool's own energy per kg will
   // not do for it: of a pool of 1e-20 kg that is the rounding of the gas's.
   const energy = thinSteamEnergy(node.fluid.temperature);
-  for (const { id, share } of pool.users) {
-    if (oxidant === 'steam') bookCladdingReaction(rates, state, id, used * share / 2, 0, energy);
-    else bookCladdingReaction(rates, state, id, 0, used * share);
+  for (const user of pool.users) book(rates, state, user, oxidant, used * user.share, energy);
+}
+
+/** Put one user's `moles` mol/s of the oxidant on its books. */
+function book(
+  rates: StateRates, state: SimulationState, user: { id: string; face?: string }, oxidant: 'steam' | 'O2',
+  moles: number, energy?: number,
+): void {
+  const steam = oxidant === 'steam' ? moles : 0, O2 = oxidant === 'O2' ? moles : 0;
+  if (user.face === undefined) bookCladdingReaction(rates, state, user.id, steam, O2, energy);
+  else bookSteelReaction(rates, state, state.convectionConnections.find(c => c.id === user.face)!, steam, O2, energy);
+}
+
+/** mol/s a surface uses with `n` mol in the node. */
+function useAt(use: OxidantUse, n: number): number {
+  return use.most > 0 && use.perMol > 0 ? n / (1 / use.perMol + n / use.most) : 0;
+}
+
+/**
+ * How much the pool comes to hold in `dt`, mol, with `supply` mol/s coming in:
+ * n = held + dt (supply - what n is used at). This is what tells hot metal from
+ * cold. Either would take all of a trace, but cold steel lets what comes in
+ * build up, and a pool that builds up is not a starved one.
+ */
+function comesToHold(uses: OxidantUse[], held: number, supply: number, dt: number): number {
+  let n = 0;
+  // Newton from below on a function that only flattens: it cannot overshoot
+  for (let i = 0; i < 50; i++) {
+    let over = n - held - dt * supply, slope = 1;
+    for (const u of uses) {
+      const use = useAt(u, n);
+      if (!(u.most > 0 && u.perMol > 0)) continue;
+      over += dt * use;
+      slope += dt * (n > 0 ? (use / n) ** 2 / u.perMol : u.perMol);
+    }
+    const step = -over / slope;
+    n += step;
+    if (!(step > 1e-6 * n)) break;
   }
+  return n;
 }
 
 /** Book the starved pools' reactions, once everything else in `rates` is in. */
-export function feedStarvedCladding(state: SimulationState, rates: StateRates): void {
+export function feedStarvedMetal(state: SimulationState, rates: StateRates): void {
   for (const node of state.flowNodes.values()) {
     const plan = node.starvedOxidant;
     if (plan?.steam) shareOut(rates, state, node, 'steam', plan.steam);
@@ -68,39 +106,45 @@ export function clearStarvedOxidant(state: SimulationState): void {
  * the same plan. Returns how many.
  */
 export function planStarvedOxidant(state: SimulationState, k0: StateRates, dt: number): number {
-  const around = new Map<FlowNode, Array<CladdingReaction & { id: string }>>();
+  const around = new Map<FlowNode, Array<MetalReaction & { id: string; face?: string }>>();
+  const add = (r: MetalReaction, id: string, face?: string): void => {
+    if (r.coolant.isBoundary) return;
+    const list = around.get(r.coolant);
+    if (list) list.push({ ...r, id, face }); else around.set(r.coolant, [{ ...r, id, face }]);
+  };
   for (const id of state.thermalNodes.keys()) {
     const r = claddingReaction(state, id);
-    if (!r || r.coolant.isBoundary) continue;
-    const list = around.get(r.coolant);
-    if (list) list.push({ ...r, id }); else around.set(r.coolant, [{ ...r, id }]);
+    if (r) add(r, id);
   }
+  for (const { conn, reaction } of steelReactions(state)) add(reaction, conn.thermalNodeId, conn.id);
   let planned = 0;
   for (const [node, reactions] of around) {
     for (const oxidant of ['steam', 'O2'] as const) {
-      if (oxidant === 'steam' && node.fluid.phase !== 'vapor') continue;
-      const perZr = oxidant === 'steam' ? 2 : 1;
+      if (oxidant === 'steam' && (node.fluid.phase !== 'vapor' || !coolantOf(node).oxidises)) continue;
       const held = oxidant === 'steam' ? node.fluid.mass / H2O_KG_PER_MOL : node.fluid.ncg?.O2 ?? 0;
+      const all = reactions.map(r => r[oxidant]);
+      // Most pools, and every cold one: not even a trace would go that fast
+      let trace = 0, now = 0;
+      for (const u of all) { if (u.most > 0) trace += u.perMol; now += u.rate; }
+      if (!(trace * dt > 1)) continue;
+      const F = gain(k0, node.id, oxidant);
+      const supply = F + now;
       // Each reaction in proportion to what is there: exactly so where there
-      // is little, and where there is enough to be held up by the oxide too
-      // slow to matter here
-      const uses = reactions.map(r => {
-        const now = oxidant === 'steam' ? r.steam : r.air;
-        return perZr * (held > 0 ? now / held : oxidant === 'steam' ? r.steamPerMol : r.airPerMol);
-      });
+      // is little, and as it is at the fullest the pool gets where the oxide
+      // has begun to hold it up
+      const n = Math.max(held, comesToHold(all, held, supply, dt));
+      if (!(n > 0)) continue;
+      const uses = all.map(u => useAt(u, n) / n);
       const reacting = uses.reduce((a, b) => a + b, 0);
       if (!(reacting * dt > 1)) continue;
-      const F = gain(k0, node.id, oxidant);
-      const supply = F + reacting * Math.max(0, held);
       const K = reacting + (supply < 0 && held > 0 ? -supply / held : 0);
       const pool: StarvedOxidant = {
         change: -F * Math.expm1(-K * dt) / (K * dt),
-        users: reactions.map((r, i) => ({ id: r.id, share: uses[i] / reacting })),
+        users: reactions.map((r, i) => ({ id: r.id, face: r.face, share: uses[i] / reacting })).filter(u => u.share > 0),
       };
       (node.starvedOxidant ??= {})[oxidant] = pool;
       for (const r of reactions) {
-        if (oxidant === 'steam') bookCladdingReaction(k0, state, r.id, -r.steam, 0);
-        else bookCladdingReaction(k0, state, r.id, 0, -r.air);
+        book(k0, state, r, oxidant, -r[oxidant].rate);
       }
       shareOut(k0, state, node, oxidant, pool);
       planned++;

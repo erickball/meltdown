@@ -1,7 +1,11 @@
+import { EXCHANGER_ZONES } from './operators/sectioned-exchanger';
 import { startLayers } from './operators/vessel-layers';
+import { coolantById, WATER } from './coolant';
+import { checkCoolants } from './plant-coolants';
 import { initScenarioState } from './scenario';
+import { createReleaseLog, NOBLE_MOL_PER_W, VOLATILE_MOL_PER_W } from './release-log';
 import { buildElectricalState, solveElectrical } from './electrical';
-import { MOTOR_PUMP_EFFICIENCY } from './electrical-rules';
+import { COOLING_WATER_HEAD, MOTOR_PUMP_EFFICIENCY } from './electrical-rules';
 import { buildingRooms, roomAt, type BuildingRoom } from './building-rooms';
 /**
  * Simulation State Factory
@@ -13,6 +17,7 @@ import { buildingRooms, roomAt, type BuildingRoom } from './building-rooms';
 import {
   SimulationState,
   ThermalNode,
+  WallSectionState,
   FlowNode,
   FlowConnection,
   FluidState,
@@ -26,37 +31,39 @@ import { createFluidState, NcgPartialPressures } from './operators';
 import { compressorHead } from './operators/compressor';
 import { DECAY_HEAT_GROUPS, connectionDrawStream } from './operators/rate-operators';
 import {
-  GAS_PROPERTIES, GasSpecies, emptyGasComposition, createGasComposition, scaleComposition,
-  totalMass as ncgTotalMass,
+  GAS_PROPERTIES, GasSpecies, emptyGasComposition, createGasComposition,
+  scaleComposition, totalMass as ncgTotalMass,
 } from './gas-properties';
 import { deriveNeutronics, deriveControlRodWorth, LatticeParams } from './lattice';
 import {
   computeReactivityComponents, U238_SF_YIELD, IRRADIATED_FUEL_SOURCE_PER_KG_HM,
-  DEFAULT_STARTUP_SOURCE_RATE, massWeightedTemp, coreCoolantAggregate,
+  DEFAULT_STARTUP_SOURCE_RATE, normalizedNeutronSource, massWeightedTemp, coreCoolantAggregate,
 } from './operators/neutronics';
 import { CONCRETE_DENSITY } from './operators/mcci';
 import { RACK_SECTIONS, rackCladId, rackPelletsId } from './rack-sections';
 import { addPoolStructure, poolCoverFace } from './pool-structure';
 import { OXIDIZED_CLAD_EMISSIVITY } from './operators/rod-axial-heat';
 import {
-  coreGrid, coreCells, ringMidRadiusFraction, type CoreGrid,
+  coreGrid, coreCells, coreFuelState, coreSolidNodes, ringMidRadiusFraction, type CoreGrid,
 } from './core-grid';
 import { segmentReflector } from './core-reflector';
-import {
+import { pebbleBedPassage, rodBundlePassage, pebbleLevelPath,
   coreCellThermalNodes, wireCoreCellHeatPaths, splitCoreGasNodes,
-  coreBarrelPortNodeId,
+  coreBarrelPortNodeId, coreLevelBase, coreLevelCuts, coreStartProfile, type CoreStartProfile,
 } from './core-cells';
 import {
   PEBBLE_BED_VOID_FRACTION, heapShellCount, heapShellScale,
 } from './operators/pebble-spill';
-import { resolveMaterial, MATERIALS, type StructuralMaterial } from './materials';
+import { resolveMaterial, thermalMaterialOf, MATERIALS, type StructuralMaterial } from './materials';
 import {
-  solidSpecificHeat, solidThermalConductivity, solidNodeProperties, SOLID_DENSITY,
+  solidSpecificHeat, solidThermalConductivity, solidNodeProperties, SOLID_DENSITY, fuelMelting,
   defaultFuelGap, type FuelGap, type SolidMaterial,
   wallSegmentThicknesses,
 } from './solid-properties';
-import { designStress, designCodeFor, jointEfficiency, componentWall, hxShellWall, hxTubeWall, crossVesselInsulation, buildingWalls, buildingSpecOf, buildingBurstFace, buildingWallDensity, floorSlabStrength } from './wall-sizing';
-import { NBG_18, A3_3, packedPebbleLoss } from './graphite';
+import { openBuilding } from './building-leakage';
+import { designStress, designCodeFor, jointEfficiency, componentWall, hxShellWall, hxTubeWall, crossVesselInsulation, buildingWalls, buildingSpecOf, roundBuildingCollapse, shellBucklingPressure, buildingBurstFace, buildingWallDensity, floorSlabStrength, DEFAULT_BASEMAT_THICKNESS } from './wall-sizing';
+import { lowerHeadBoundary, lowerHeadBoundaryId, DEFAULT_PENETRATION_DIAMETER, PENETRATION_MATERIAL, WELD_DEPTH } from './operators/lower-head';
+import { NBG_18, A3_3, packedPebbleLoss, reflectorConductivity } from './graphite';
 import { pebbleChutesOf } from '../pebble-chute';
 import { gammaShellShares, type GammaShell } from './gamma-deposition';
 import { DEFAULT_TRISO_DEFECT_FRACTION, DEFAULT_TRISO_KERNEL } from './triso';
@@ -65,7 +72,7 @@ import {
   saturationAtP,
   marchLiquidStreams, economizerOverlaps, liquidProfileAtShift,
   boilingMeanVolume, boilingMeanQuality, superheatedStateAtPT,
-  tubeBoilingSuperheatForFlux, subcooledLiquidV,
+  tubeBoilingSuperheatForFlux, tubeSubcooledBoilingFilm,
   tempOfSubcooledU, liquidEnergyOfH,
   buildSteamIsobar, isobarAt, isobarTempAtH, isobarTempAtU,
   otsgZoneOverlaps, OTSG_METAL_ZONES,
@@ -73,16 +80,24 @@ import {
 import { tubeSinglePhaseFilm } from './operators/otsg-operator';
 import { waterThermalConductivity } from './steam-transport';
 import * as Water from './water-properties';
-import { unstatedConnectionLength } from '../construction/connection-length';
+import { unstatedConnectionLength } from '../construction/unstated-connection';
+import { recombinerCapacity, CATALYST_BOTTOM, CATALYST_HEIGHT } from '../recombiner-geometry';
+import { catalystConvectionId, catalystNodeId, CATALYST_AREA, CATALYST_MASS } from './operators/recombiner';
+import { iceCondenserPortKind, iceCondenserSizes } from '../ice-condenser-geometry';
+import {
+  iceConvectionId, iceFaceConductance, iceLevelNodeId, iceNodeId, ICE_LATTICE_LOSS, ICE_LEVELS, ICE_MELTING_POINT, ICE_ROUGHNESS, ICE_SPECIFIC_HEAT,
+} from './operators/ice-bed';
 import { separatorFlowArea, separatorOpening, separatorPortKind, separatorVolume } from '../separator-geometry';
-import { PlantState, PoolComponent, PlantComponent, Connection, AmbientSettings, ReactorVesselComponent, CoreBarrelComponent, RadiantSurface,
-  PumpComponent, PipeComponent, HeatExchangerComponent, TurbineGeneratorComponent, ValveComponent, pumpMotorElevation, pumpVisualHeight, valveVisualHeight } from '../types';
+import { PlantState, IceCondenserComponent, PoolComponent, PlantComponent, Connection, AmbientSettings, ReactorVesselComponent, CoreBarrelComponent, RadiantSurface,
+  PumpComponent, PipeComponent, HeatExchangerComponent, TurbineGeneratorComponent, ValveComponent, pumpMotorElevation, pumpVisualHeight, valveVisualHeight,
+  COOLING_WATER_PUMP_RPM, DEFAULT_PUMP_MOTOR_ELEVATION, DEFAULT_PUMP_RPM, TURBINE_DRIVEN_PUMP_RPM,
+  type CondenserComponent } from '../types';
 import { describeControllerSignal } from './operators/control-system';
-import { reactorVolumes, barrelHeightFromGaps } from '../reactor-geometry';
-import { hxIsVertical, hxBundleCount, hxTubeNodeId, hxTubeMetalId, hxBundleIndexFromPortId,
+import { reactorVolumes, barrelHeightFromGaps, coreCylinder, barrelBore } from '../reactor-geometry';
+import { hxIsVertical, hxBundleCount, hxTubeNodeId, hxTubeMetalId, hxTubeZoneId, hxBundleIndexFromPortId,
   hxTubeLength, hxTubeInnerDiameter, helicalTubeBank, tubeBankMinFlowArea,
   hxTubeVolumes, hxShellDiameter, hxBundleHeight, hxShellSideVolume, hxMigrateTubeCount,
-  tubeBankRowLossCoefficient, hxAxialSections, hxSectionId, isHxShellNodeId } from './hx-bundles';
+  tubeBankRowLossCoefficient } from './hx-bundles';
 import { assignFlowConnectionIds } from './connection-ids';
 import { STRENGTH_SCATTER_SIGMA_LN, fractionWeakerThan, tubeStrengthFactor } from './tube-strength';
 import {
@@ -95,10 +110,14 @@ import { runsAgainstPump } from '../construction/connection-orientation';
 import { terrainHeightAt, buildTerrainModel } from './terrain';
 import type { TerrainSpec } from '../terrain-types';
 import { createSurfaceWaterState } from './operators/surface-water';
-import { streamCriticalFlow, NOZZLE_DISCHARGE_COEFF, nodePortElevation } from './operators/connection-hydraulics';
+import { streamCriticalFlow, NOZZLE_DISCHARGE_COEFF, nodePortElevation, nodeBulkDensity, drawAtEnd } from './operators/connection-hydraulics';
+import { addCorePlate } from './operators/core-plate';
+import { PIN_PRESSURE_SHARE } from './operators/rod-burst';
 import { ROUGHNESS_DRAWN_TUBING, type FrictionPassage } from './pipe-friction';
+import { rodCellFoot, rodLevelFluid, rodLevelPath, wireRodCells, bundleRadialPath } from './core-rods';
 import { collapseInlineValves } from './collapse-valves';
-import { pumpDischargePaths } from './operators/pump-curve';
+import { bundleRadiatingArea, divideWall, wallCuts } from './wall-sections';
+import { pumpDischargePaths, pumpInertiaTime } from './operators/pump-curve';
 
 // Minimum steam pressure to keep water above freezing (at 1°C = 274.15 K)
 const MIN_STEAM_PRESSURE_PA = saturationPressure(274.15); // ~657 Pa
@@ -167,7 +186,7 @@ function createDefaultNeutronics(): NeutronicsState {
     nominalPower: 0, // No nominal power without a core
 
     reactivity: 0,
-    promptNeutronLifetime: 1e-4, // 100 microseconds
+    promptNeutronLifetime: 2e-5, // a light-water core's
     delayedNeutronFraction: 0.0065, // β for U-235
 
     precursorConcentration: 0,
@@ -718,7 +737,7 @@ export function createDemoReactor(): SimulationState {
     efficiency: 0.85, // Typical large centrifugal pump efficiency
     connectedFlowPath: 'flow-coldleg-core',
     rampUpTime: 5.0, // seconds
-    coastDownTime: 30.0, // seconds - large pump has significant inertia
+    inertiaTime: 12.0, // seconds - a reactor coolant pump has a flywheel
   });
 
   // Main isolation valve (normally open)
@@ -744,7 +763,7 @@ export function createDemoReactor(): SimulationState {
     efficiency: 0.85, // Typical condensate pump efficiency
     connectedFlowPath: 'flow-condenser-feedwater',
     rampUpTime: 5.0, // seconds
-    coastDownTime: 15.0, // seconds
+    inertiaTime: 3.0, // seconds
   });
 
   // Check valve on condensate line - prevents backflow from feedwater to condenser
@@ -768,7 +787,7 @@ export function createDemoReactor(): SimulationState {
     efficiency: 0.85, // Typical feedwater pump efficiency
     connectedFlowPath: 'flow-feedwater-sg',
     rampUpTime: 5.0, // seconds
-    coastDownTime: 20.0, // seconds
+    inertiaTime: 3.0, // seconds
   });
 
   // Main steam isolation valve (MSIV on secondary side)
@@ -816,6 +835,9 @@ export function createDemoReactor(): SimulationState {
  * local ground". Set for the duration of createSimulationFromPlant.
  */
 let buildTerrain: TerrainSpec | undefined;
+/** How tall a mouth is that lies flat in a floor: its lip (m). */
+const FLUSH_MOUTH = 0.02;
+
 /** The plant being built's outside air (PlantState.ambient), for ambientAir. */
 let buildAmbient: AmbientSettings | undefined;
 
@@ -955,6 +977,8 @@ export function createSimulationFromPlant(plantStateIn: PlantState): SimulationS
     state.surfaceWater = createSurfaceWaterState(state.terrain);
   }
 
+  checkCoolants(plantState);
+
   // Track which components have been processed
   const processedComponents = new Set<string>();
 
@@ -969,7 +993,7 @@ export function createSimulationFromPlant(plantStateIn: PlantState): SimulationS
       ? plantState.components.get(component.coreBarrelId) as CoreBarrelComponent | undefined
       : undefined;
     const flowNodes = rooms
-      .map(room => createFlowNodeFromComponent(component, room, barrel, tankContents(component, plantState)))
+      .map(room => createFlowNodeFromComponent(component, room, barrel, tankContents(component, plantState, room)))
       .filter((n): n is FlowNode => n !== null);
     for (const flowNode of flowNodes) {
       flowNode.position = { x: component.position.x, y: component.position.y };
@@ -989,6 +1013,20 @@ export function createSimulationFromPlant(plantStateIn: PlantState): SimulationS
           flowNodes.map(n => `${n.id} ${n.elevation.toFixed(2)}-` +
             `${(n.elevation + (n.height ?? 0)).toFixed(2)} m (${n.volume.toFixed(0)} m3)`).join(', '));
       }
+    }
+
+    if (component.type === 'condenser') {
+      const c = component as CondenserComponent;
+      const running = c.coolingWaterRunning ?? true, speed = c.coolingWaterSpeed ?? 1;
+      const rating = {
+        ratedHead: COOLING_WATER_HEAD, ratedFlow: state.flowNodes.get(id)!.coolingWaterFlow!, efficiency: MOTOR_PUMP_EFFICIENCY,
+      };
+      state.components.pumps.set(id, {
+        id, running, speed, effectiveSpeed: running ? speed : 0, ...rating,
+        connectedFlowPath: '', closedLoop: true, rampUpTime: 10, npshRequired: 0, pumpType: 'centrifugal',
+        inertiaTime: pumpInertiaTime(rating, COOLING_WATER_PUMP_RPM, 0),
+        motorElevation: absoluteBase(component) + DEFAULT_PUMP_MOTOR_ELEVATION,
+      });
     }
 
     // Create pump state if this is a pump
@@ -1097,16 +1135,28 @@ export function createSimulationFromPlant(plantStateIn: PlantState): SimulationS
       // levels are split off first, so every later reference - thermal
       // wiring, neutronics, the reflector - sees the nodes it will use.
       const grid = coreGrid(component as any);
+      const start = nodalizedCoreStart(component, grid, plantState);
       if ((component as any).fuelForm === 'pebbles') {
+        const whole = state.flowNodes.get(id);
         splitCoreGasNodes(component as any, grid,
-          corePebbleGeometry(component) as any, state);
+          pebbleLevelPath(corePebbleGeometry(component), grid), state,
+          (component as any).coreBottomElevation ?? 0.5,
+          start && whole ? (level, volume) => createFluidState(start.gas[level],
+            Math.max((component as any).fluid.pressure, MIN_STEAM_PRESSURE_PA), 'vapor', 1, volume,
+            (component as any).initialNcg) : undefined);
       } else if (!grid.single) {
-        throw new Error(
-          `[Factory] Core '${id}' declares a ${grid.nLevels} x ${grid.nRings} grid, but ` +
-          `nodalization is implemented for pebble beds only - a rod core's cells would ` +
-          `need their own fuel geometry per cell.`);
+        const whole = state.flowNodes.get(id);
+        if (!isCoreBarrel || !whole) {
+          throw new Error(
+            `[Factory] Core '${id}' declares a ${grid.nLevels} x ${grid.nRings} grid, but only a core in a core ` +
+            `barrel can be divided: the lines into a ${component.type} do not know its levels.`);
+        }
+        splitCoreGasNodes(component as any, grid, rodLevelPath(id, coreRodGeometry(component), grid), state,
+          (component as any).coreBottomElevation ?? 0.5,
+          rodLevelFluid(whole, grid, a => start?.gas[a] ?? whole.fluid.temperature,
+            !startsShutDown(component as any) && coreFlowsUp(component, grid, plantState)));
       }
-      const thermalNodes = createThermalNodesFromCore(component, grid);
+      const thermalNodes = createThermalNodesFromCore(component, grid, start);
       for (const node of thermalNodes) {
         state.thermalNodes.set(node.id, node);
       }
@@ -1148,24 +1198,26 @@ export function createSimulationFromPlant(plantStateIn: PlantState): SimulationS
       // 1 x 1 grid is the same single convection connection, fuel-to-matrix
       // conduction and oxidation record it always had.
       if (isPebbleBed) {
-        wireCoreCellHeatPaths(component as any, grid, pebbleGeo as any, state,
+        wireCoreCellHeatPaths(component as any, grid, pebbleGeo!, state,
           coreBottomElevation);
-      } else {
+      } else for (const cell of coreCells(grid)) {
+      const f = cell.volumeFraction, cellCoolant = grid.single ? coolantFlowNodeId : cell.gasNodeId;
+      const cellHeight = activeH * (grid.levelBounds[cell.level + 1] - grid.levelBounds[cell.level]);
+      const ringShare = grid.single ? 1 : f * activeH / cellHeight, foot = rodCellFoot(state, grid, cell, geo!, coreBottomElevation);
       state.convectionConnections.push({
-        id: `convection-${id}`,
-        thermalNodeId: `${id}-clad`,
-        flowNodeId: coolantFlowNodeId,
-        surfaceArea,
+        id: `convection-${id}${cell.suffix}`,
+        thermalNodeId: cell.matrixNodeId,
+        flowNodeId: cellCoolant,
+        obstacle: true,
+        surfaceArea: surfaceArea * f,
         characteristicDiameter: surfaceD,
-        // The passage washing the rods, distinct from the rods themselves. A
-        // pebble bed already had its void fraction applied to the node's own
-        // flow area, so it needs nothing here.
-        ...(isPebbleBed ? {} : {
-          flowPassageArea: geo!.freeFlowArea,
-          flowHydraulicDiameter: geo!.flowHydraulicDiameter,
-        }),
-        tubeBottomElevation: coreBottomElevation,
-        tubeHeight: activeH,
+        // The passage washing the rods, distinct from the rods themselves: all
+        // of the level's, since its rings share its flow.
+        flowPassageArea: geo!.passageArea,
+        flowHydraulicDiameter: geo!.flowHydraulicDiameter,
+        bundleFactor: geo!.bundleFactor,
+        tubeBottomElevation: foot,
+        tubeHeight: cellHeight,
       });
 
         // Fuel-to-clad conductance: the series resistance of the pellet
@@ -1181,14 +1233,14 @@ export function createSimulationFromPlant(plantStateIn: PlantState): SimulationS
         // rodConduction block, which adds to it. The build-time scalar it
         // replaces is gone rather than kept as a parallel path.
         state.thermalConnections.push({
-          id: `conduction-${id}-fuel-clad`,
-          fromNodeId: `${id}-fuel`,
-          toNodeId: `${id}-clad`,
+          id: `conduction-${id}-fuel-clad${cell.suffix}`,
+          fromNodeId: cell.fuelNodeId,
+          toNodeId: cell.matrixNodeId,
           conductance: 0,
           rodConduction: {
             pelletRadius: geo!.pelletRadius,
             cladThickness: geo!.cladThickness,
-            rodOuterArea: geo!.rodOuterArea,
+            rodOuterArea: geo!.rodOuterArea * f,
             fuelMaterial: coreFuelMaterial(component),
             cladMaterial: 'zircaloy',
             gap: coreFuelGap(component),
@@ -1198,21 +1250,40 @@ export function createSimulationFromPlant(plantStateIn: PlantState): SimulationS
         // High-temperature Zr-steam oxidation tracking on the clad
         // (Baker-Just kinetics in CladdingOxidationRateOperator; H2
         // released to coolant).
-        const cladNode = state.thermalNodes.get(`${id}-clad`);
+        const cladNode = state.thermalNodes.get(cell.matrixNodeId);
         if (cladNode) {
           cladNode.oxidation = {
             oxidizedFraction: 0,
             totalZrMass: cladNode.mass,
-            associatedCoolantNode: coolantFlowNodeId,
+            associatedCoolantNode: cellCoolant,
+          };
+          const fuelNode = state.thermalNodes.get(cell.fuelNodeId)!, pellets = Math.PI * geo!.pelletRadius ** 2 * geo!.rodCount * activeH;
+          fuelNode.rodBundle = {
+            coreId: id, cladNodeId: cladNode.id, flowNodeId: cellCoolant,
+            ...(grid.single ? {} : {
+              cell: {
+                suffix: cell.suffix, standing: 1, fuelBuilt: fuelNode.mass, cladBuilt: cladNode.mass,
+                ...(cell.level > 0 ? { below: grid.cells[cell.level - 1][cell.ring].fuelNodeId } : {}),
+              },
+            }),
+            bottom: foot, height: cellHeight,
+            coreArea: geo!.coreArea * ringShare, freeArea: geo!.freeFlowArea * ringShare,
+            bypassArea: (geo!.passageArea - geo!.freeFlowArea) * ringShare,
+            hydraulicDiameter: geo!.flowHydraulicDiameter, roughness: ROUGHNESS_DRAWN_TUBING,
+            fuelVolume: pellets * f, cladVolume: (geo!.rodCrossSection * activeH - pellets) * f, damage: 0,
+            rodDiameter: geo!.rodDiameter, cladThickness: geo!.cladThickness, burst: 0, ballooned: 0, gapOwed: 0,
+            pinPressure: PIN_PRESSURE_SHARE * ratedPressure(component, plantState),
           };
         }
       }
 
+      if (!isPebbleBed && !grid.single) wireRodCells(id, grid, geo!, coreFuelMaterial(component), state, coreBottomElevation);
+
       // Fission-product inventory for release modeling (equilibrium core:
       // ~700 mol noble gas, ~250 mol volatile CsI-class per GWt). Released
       // by FissionProductReleaseOperator when the fuel overheats.
-      // Each cell carries its own share, by VOLUME rather than by power:
-      // MEDUL fuelling puts all six passes at every location, so the
+      // Each cell carries its own share (inventoryFraction). For pebbles that is
+      // by VOLUME rather than by power: MEDUL fuelling puts all six passes at every location, so the
       // inventory per unit volume is nearly uniform even where the power
       // density is not. Per-cell inventory is the point of the grid - release
       // goes as exp(-Q/RT) and it is the hot cells that let go.
@@ -1220,12 +1291,12 @@ export function createSimulationFromPlant(plantStateIn: PlantState): SimulationS
       for (const cell of coreCells(grid)) {
         const fpFuelNode = state.thermalNodes.get(cell.fuelNodeId);
         if (!fpFuelNode) continue;
-        const share = cell.volumeFraction;
+        const share = cell.inventoryFraction;
         fpFuelNode.fissionProducts = {
-          nobleGas: 700e-9 * ratedPower * share,
-          volatile: 250e-9 * ratedPower * share,
-          initialNobleGas: 700e-9 * ratedPower * share,
-          initialVolatile: 250e-9 * ratedPower * share,
+          nobleGas: NOBLE_MOL_PER_W * ratedPower * share,
+          volatile: VOLATILE_MOL_PER_W * ratedPower * share,
+          initialNobleGas: NOBLE_MOL_PER_W * ratedPower * share,
+          initialVolatile: VOLATILE_MOL_PER_W * ratedPower * share,
           associatedCoolantNode: cell.gasNodeId,
           // Pebble fuel is TRISO: the inventory sits behind each particle's
           // SiC and only failed particles release (triso.ts).
@@ -1255,18 +1326,20 @@ export function createSimulationFromPlant(plantStateIn: PlantState): SimulationS
           console.warn(`[Factory] Core ${id}: no containing vessel - corium relocation disabled ` +
             `(a bare core barrel has no lower head to slump into)`);
         } else {
-          const fuelNode = state.thermalNodes.get(`${id}-fuel`);
-          const cladNode = state.thermalNodes.get(`${id}-clad`);
-          if (fuelNode) {
-            fuelNode.initialMass = fuelNode.mass;
-            fuelNode.relocatesTo = `${id}-corium`;
-            // In-vessel melt outgasses into the core coolant, as the fuel
-            // does (no releaseTo); createMcciNodes adds the debris bed
-            fuelNode.meltLocations = [{ nodeId: `${id}-corium` }];
-          }
-          if (cladNode) {
-            cladNode.initialMass = cladNode.mass;
-            cladNode.relocatesTo = `${id}-corium`;
+          const fuelNode = state.thermalNodes.get(grid.cells[0][0].fuelNodeId);
+          for (const cell of coreCells(grid)) {
+            const fuel = state.thermalNodes.get(cell.fuelNodeId), clad = state.thermalNodes.get(cell.matrixNodeId);
+            if (fuel) {
+              fuel.initialMass = fuel.mass;
+              fuel.relocatesTo = `${id}-corium`;
+              // In-vessel melt outgasses into the core coolant, as the fuel
+              // does (no releaseTo); createMcciNodes adds the debris bed
+              fuel.meltLocations = [{ nodeId: `${id}-corium` }];
+            }
+            if (clad) {
+              clad.initialMass = clad.mass;
+              clad.relocatesTo = `${id}-corium`;
+            }
           }
 
           const headRadius = ((vesselComp as any).innerDiameter ?? 4) / 2;
@@ -1281,25 +1354,33 @@ export function createSimulationFromPlant(plantStateIn: PlantState): SimulationS
             temperature: fuelNode?.temperature ?? 600,
             mass: 1, // seed mass; relocation grows it (zero mass breaks dT/dt)
             initialMass: 1,
-            ...solidNodeProperties('corium-oxide', fuelNode?.temperature ?? 600),
+            // A metal core's melt is metal: it runs, and freezes, 1400 K
+            // colder than the oxide
+            ...(coreFuelMaterial(component) === 'uranium-metal' ? {
+              ...solidNodeProperties('uranium-metal', fuelNode?.temperature ?? 600),
+              ...fuelMelting('uranium-metal'),
+            } : {
+              ...solidNodeProperties('corium-oxide', fuelNode?.temperature ?? 600),
+              meltingPoint: 2800,
+              latentHeatFusion: 270e3,
+            }),
             characteristicLength: 0.3,
             surfaceArea: poolArea,
             heatGeneration: 0,        // decay-heat share deposited by HeatGeneration
             maxTemperature: 3200,
-            meltingPoint: 2800,
-            latentHeatFusion: 270e3,
             // Unoxidized metal carried in with relocating clad (Zr) - the
             // MCCI oxidation feedstock once the melt goes ex-vessel
             metal: { zr: 0, fe: 0 },
           });
 
+          const headSteel = thermalMaterialOf((vesselComp as any).material);
           state.thermalNodes.set(`${vesselId}-lowerhead`, {
             id: `${vesselId}-lowerhead`,
             label: `${vesselComp.label || 'Vessel'} lower head`,
             temperature: vesselNode.fluid.temperature,
-            mass: headArea * headThickness * SOLID_DENSITY['carbon-steel'],
-            initialMass: headArea * headThickness * SOLID_DENSITY['carbon-steel'],
-            ...solidNodeProperties('carbon-steel', vesselNode.fluid.temperature),
+            mass: headArea * headThickness * SOLID_DENSITY[headSteel],
+            initialMass: headArea * headThickness * SOLID_DENSITY[headSteel],
+            ...solidNodeProperties(headSteel, vesselNode.fluid.temperature),
             characteristicLength: headThickness,
             surfaceArea: headArea,
             heatGeneration: 0,
@@ -1308,9 +1389,12 @@ export function createSimulationFromPlant(plantStateIn: PlantState): SimulationS
             // (apparent-heat-capacity plateau; molten steel candles into the
             // ex-vessel debris and the melted-away fraction is the breach
             // hole size - see CoriumRelocationRateOperator/BurstCheckOperator)
-            meltingPoint: 1700,       // K - carbon steel
+            meltingPoint: 1700,       // K - steels, carbon or stainless
             latentHeatFusion: 250e3,  // J/kg
           });
+
+          addPenetrations(vesselComp, vesselNode, state);
+          if (fuelNode?.rodBundle) addCorePlate(state, id, vesselId!, component.label || 'Core');
 
           // Corium heat transfer (pool -> lower head, pool -> water quench)
           // lives in CoriumRelocationRateOperator with MASS-SCALED contact
@@ -1333,6 +1417,8 @@ export function createSimulationFromPlant(plantStateIn: PlantState): SimulationS
         }
       }
     }
+
+    if (component.type === 'iceCondenser') divideIceBed(component, state);
 
     // ------------------------------------------------------------------
     // Spent-fuel racks: the same rod bundle a core is made of, standing in
@@ -1404,18 +1490,19 @@ export function createSimulationFromPlant(plantStateIn: PlantState): SimulationS
           pool.fuelPower ?? 0, (pool.fuelAgeDays ?? DEFAULT_FUEL_AGE_DAYS) * 86400);
         for (let k = 0; k < RACK_SECTIONS; k++) {
           state.thermalNodes.get(rackPelletsId(id, k))!.fissionProducts = {
-            nobleGas: 700e-9 * ratedPower * share,
-            volatile: 250e-9 * ratedPower * share,
-            initialNobleGas: 700e-9 * ratedPower * share,
-            initialVolatile: 250e-9 * ratedPower * share,
+            nobleGas: NOBLE_MOL_PER_W * ratedPower * share,
+            volatile: VOLATILE_MOL_PER_W * ratedPower * share,
+            initialNobleGas: NOBLE_MOL_PER_W * ratedPower * share,
+            initialVolatile: VOLATILE_MOL_PER_W * ratedPower * share,
             associatedCoolantNode: id,
+            coolingAge: (pool.fuelAgeDays ?? DEFAULT_FUEL_AGE_DAYS) * 86400,
           };
         }
         console.log(`[Factory] Pool ${id}: ${(pool.fuelPower! / 1e6).toFixed(1)} MW of decay heat at ` +
           `${((pool.fuelAgeDays ?? DEFAULT_FUEL_AGE_DAYS)).toFixed(0)} days out of the reactor is the ` +
           `tail of a ${(ratedPower / 1e9).toFixed(2)} GWt core - ` +
-          `${(700e-9 * ratedPower).toFixed(0)} mol of noble gas and ` +
-          `${(250e-9 * ratedPower).toFixed(0)} mol of CsI-class volatiles in the racks`);
+          `${(NOBLE_MOL_PER_W * ratedPower).toFixed(0)} mol of noble gas and ` +
+          `${(VOLATILE_MOL_PER_W * ratedPower).toFixed(0)} mol of CsI-class volatiles in the racks`);
       }
       // Melt and relocation. Racks hot enough to melt slump to the pool floor
       // - there is no vessel between them and the concrete - so the melt goes
@@ -1500,10 +1587,12 @@ export function createSimulationFromPlant(plantStateIn: PlantState): SimulationS
           id: `convection-${id}-racks-${k + 1}`,
           thermalNodeId: rackCladId(id, k),
           flowNodeId: id,
+          obstacle: true,
           surfaceArea: geo.rodOuterArea * share,
           characteristicDiameter: geo.rodDiameter,
           flowPassageArea: geo.freeFlowArea,
           flowHydraulicDiameter: geo.flowHydraulicDiameter,
+          bundleFactor: geo.bundleFactor,
           tubeBottomElevation: geo.bottomElevation + geo.activeHeight * k * share,
           tubeHeight: geo.activeHeight * share,
           // Gas comes in under the rack all round
@@ -1680,7 +1769,7 @@ export function createSimulationFromPlant(plantStateIn: PlantState): SimulationS
           if (init) {
             const P = init.pressureBar * 1e5;
             const sat = saturationAtP(P);
-            const uFeed = Water.saturatedLiquidEnergy(init.TFeedK);
+            const uFeed = Water.liquidAt(init.TFeedK, P).specificEnergy;
             const vBarFull = boilingMeanVolume(sat.v_f, sat.v_g, 1);
             const x2Bar = boilingMeanQuality(sat.v_f, sat.v_g, 1);
             const u2Bar = sat.u_f + x2Bar * (sat.u_g - sat.u_f);
@@ -1728,7 +1817,7 @@ export function createSimulationFromPlant(plantStateIn: PlantState): SimulationS
             const TSteamAt = (s: number) => isobarTempAtH(isobar,
               sat.h_g + (hSteamOut - sat.h_g) * ramp(s, init.L1 + L2, init.L3));
             const TLiquidAt = (s: number) => tempOfSubcooledU(liquidEnergyOfH(
-              hFeed + (sat.h_f - hFeed) * ramp(s, 0, init.L1), P));
+              hFeed + (sat.h_f - hFeed) * ramp(s, 0, init.L1), P), P);
             // What the superheat section holds: the mass and energy of that
             // profile, added up along its length.
             const SH_SLICES = 32;
@@ -1824,7 +1913,7 @@ export function createSimulationFromPlant(plantStateIn: PlantState): SimulationS
               (ecoBore / tubeNode.hydraulicDiameter) ** 2;
             const T1Mean = TLiquidAt(0.5 * init.L1);
             const h1 = tubeSinglePhaseFilm(
-              T1Mean, 1 / subcooledLiquidV(Water.saturatedLiquidEnergy(T1Mean), P),
+              T1Mean, Water.liquidAt(T1Mean, P).density,
               Water.liquidSpecificHeat(T1Mean), Water.liquidThermalConductivity(T1Mean),
               w / ecoFlowArea, ecoBore);
             const dTFilm1 = Q1 / (h1.full * A1);
@@ -1835,7 +1924,20 @@ export function createSimulationFromPlant(plantStateIn: PlantState): SimulationS
             // evaluation a section tens of kelvin off its own metal.
             tubeNode.otsg!.hLiquidFilm = h1.full;
             tubeNode.otsg!.hSteamFilm = h3.full;
-            const TWall1At = (s: number) => TLiquidAt(s) + dTFilm1;
+            // Where that puts the wall above saturation it boils too, and passes
+            // the same flux at a smaller difference (tubeSubcooledBoilingFilm).
+            const TWall1At = (s: number) => {
+              const TL = TLiquidAt(s), flux = Q1 / A1;
+              let lo = TL, hi = TL + dTFilm1;
+              if (hi <= sat.T) return hi;
+              for (let i = 0; i < 50; i++) {
+                const T = 0.5 * (lo + hi), dT = T - sat.T;
+                const q = h1.full * (T - TL) +
+                  tubeSubcooledBoilingFilm(P, w / ecoFlowArea, ecoBore, dT) * dT;
+                if (q < flux) lo = T; else hi = T;
+              }
+              return 0.5 * (lo + hi);
+            };
             // Each zone takes the section walls it lies under, by length.
             const seedOv = otsgZoneOverlaps([init.L1, L2, init.L3], nZones);
             const seedZoneTemps = metalIds.map((mid, k) => {
@@ -1853,10 +1955,10 @@ export function createSimulationFromPlant(plantStateIn: PlantState): SimulationS
             // first evaluation's fit returns the same profile it was seeded
             // from, and the design point is an equilibrium of the integrated
             // pair AND its shape - not just of its mass.
-            const seedTrace = { s: [] as number[], T: [] as number[] };
+            const seedTrace = { s: [] as number[], T: [] as number[], w: [] as number[] };
             marchLiquidStreams(seedZoneTemps, economizerOverlaps(nZones, init.L1),
               h1.full * tubeArea, [{ zone: 0, W: w, h: hFeed }], sat.T, sat.T, P, seedTrace);
-            const seedProfile = liquidProfileAtShift(seedTrace.T, seedTrace.s, 0, sat.u_f, P);
+            const seedProfile = liquidProfileAtShift(seedTrace.T, seedTrace.s, 0, sat.u_f, P, seedTrace.w);
             const u1b = seedProfile.uBar;
             const v1 = seedProfile.vBar;
             const m1 = (init.L1 * V) / v1;
@@ -1886,6 +1988,8 @@ export function createSimulationFromPlant(plantStateIn: PlantState): SimulationS
           console.log(`[Factory] ${tubeNodeId}: moving-boundary OTSG tube side ` +
             `(${tubeArea.toFixed(0)} m2, ${tubeNode.fluid.mass.toFixed(0)} kg initial inventory` +
             `${nBundles > 1 ? `, ${(100 / nBundles).toFixed(0)}% of the shell flow` : ''})`);
+        } else if (hxComp.tubeModel === 'sectioned') {
+          addSectionedBundle(component, b, state);
         } else {
 
         state.convectionConnections.push({
@@ -1905,6 +2009,7 @@ export function createSimulationFromPlant(plantStateIn: PlantState): SimulationS
           id: `convection-${metalId}-shell`,
           thermalNodeId: metalId,
           flowNodeId: `${id}-shell`,
+          obstacle: true,
           surfaceArea: tubeArea,
           characteristicDiameter: tubeOD,
           tubeBottomElevation: 0.3, // m - tubes start slightly above shell bottom
@@ -1913,8 +2018,6 @@ export function createSimulationFromPlant(plantStateIn: PlantState): SimulationS
         }
       }
     }
-
-    if (component.type === 'heatExchanger') splitExchangerSections(component, state);
 
     // Create thermal node, annulus flow node, and convection connections for cross-vessels
     // Like HX: inner pipe and annulus are separate flow nodes with thermal coupling
@@ -2067,17 +2170,21 @@ export function createSimulationFromPlant(plantStateIn: PlantState): SimulationS
           `cannot derive pump speed from steam flow`
         );
       }
+      const tdRating = {
+        ratedHead: tdPump.ratedHead || 500,
+        ratedFlow: tdPump.ratedPumpFlow || 100,
+        efficiency: tdPump.pumpEfficiency || 0.75,
+      };
       state.components.pumps.set(id, {
         id,
         running: tdPump.running ?? true,
         speed: 1.0,
         effectiveSpeed: 0,
-        ratedHead: tdPump.ratedHead || 500,
-        ratedFlow: tdPump.ratedPumpFlow || 100,
-        efficiency: tdPump.pumpEfficiency || 0.75,
+        ...tdRating,
         connectedFlowPath: '', // Set when connections are processed
         rampUpTime: 10.0,
-        coastDownTime: 10.0,
+        // Its turbine wheel counted as heavy as the motor it stands in for
+        inertiaTime: pumpInertiaTime(tdRating, TURBINE_DRIVEN_PUMP_RPM, 0),
         npshRequired: 4,
         motorElevation: absoluteBase(component) + pumpMotorElevation(tdPump),
         pumpType: 'centrifugal',
@@ -2106,6 +2213,7 @@ export function createSimulationFromPlant(plantStateIn: PlantState): SimulationS
   // of one exchanger - cannot end up sharing one id and aliasing every lookup
   // that resolves a connection by id (pumps, valves, controllers).
   const connectionIds = assignFlowConnectionIds(plantState.connections);
+  const coreBeds = singleNodeFuel(plantState, state);
   let connectionIndex = -1;
   for (const connection of plantState.connections) {
     connectionIndex++;
@@ -2116,6 +2224,8 @@ export function createSimulationFromPlant(plantStateIn: PlantState): SimulationS
           `the same components - naming this one '${connectionIds[connectionIndex]}'`);
         flowConnection.id = connectionIds[connectionIndex];
       }
+      const bed = coreBeds.get(connection);
+      if (bed) (flowConnection.frictionPassages ??= []).push(...bed);
       addHeatExchangerTubeFriction(flowConnection, connection, plantState);
       addHeatExchangerShellBundleLoss(flowConnection, connection, plantState);
       addSectionedShellFriction(flowConnection, plantState, state);
@@ -2138,7 +2248,7 @@ export function createSimulationFromPlant(plantStateIn: PlantState): SimulationS
       if (runsAgainstPump(connection, plantState.components)) {
         throw new Error(
           `[Factory] Connection ${connection.fromComponentId}:${connection.fromPortId} -> ` +
-          `${connection.toComponentId}:${connection.toPortId} runs against its pump: a pump's inlet ` +
+          `${connection.toComponentId}:${connection.toPortId} runs against its pump or ice condenser: an inlet ` +
           `port must be the to-side and its outlet port the from-side. Load the plant through the ` +
           `app (or apply orientConnectionByPumpPorts) so it is oriented by its ports.`
         );
@@ -2168,6 +2278,19 @@ export function createSimulationFromPlant(plantStateIn: PlantState): SimulationS
           if (!pumpState.connectedFlowPath) pumpState.connectedFlowPath = flowConnection.id;
           else (pumpState.branchFlowPaths ??= []).push(flowConnection.id);
         }
+      }
+
+      // An ice condenser's doors, and the flaps on its drains: each a check
+      // valve on its line, the lower doors letting in and the rest out
+      for (const [end, portId] of [[fromComponent, connection.fromPortId], [toComponent, connection.toPortId]] as const) {
+        if (end?.type !== 'iceCondenser') continue;
+        const port = iceCondenserPortKind(end.id, portId);
+        const doors = `${flowConnection.id}-${port}-doors`;
+        state.components.checkValves.set(doors, {
+          id: doors,
+          connectedFlowPath: flowConnection.id,
+          crackingPressure: port === 'inlet' ? end.inletDoorPressure : port === 'outlet' ? end.outletDoorPressure : 0,
+        });
       }
 
       // Link valve to its flow connection
@@ -2202,10 +2325,14 @@ export function createSimulationFromPlant(plantStateIn: PlantState): SimulationS
     }
   }
 
+  placeLinesOnBundles(plantState, state, connectionIds);
+
+  for (const [id, component] of plantState.components) {
+    if (component.type === 'pipe') state.flowNodes.get(id)!.fittings = pipeFittings(id, plantState, state);
+  }
+
   // Nozzle rows between a turbine's stages
   fitTurbineStageNozzles(plantState, state);
-  // The lengths of a sectioned heat exchanger, joined end to end
-  linkExchangerSections(plantState, state);
   // The design-point enthalpy drop of each of those stages, and the blade
   // geometry its efficiency curve is placed against
   stampTurbineStageDesign(plantState, state);
@@ -2236,11 +2363,17 @@ export function createSimulationFromPlant(plantStateIn: PlantState): SimulationS
   // Declared radiant surfaces (cavity cooling panels and the like). Same
   // reason for the ordering: both walls have to exist before they can see
   // each other.
-  createRadiantSurfaceConnections(plantState, state);
+  const facing = createRadiantSurfaceConnections(plantState, state);
+
+  // The steel round a core of rods, in sections. After everything that touches it.
+  const coreWalls = divideCoreWalls(plantState, state, facing);
 
   // The concrete round the space over a pool's racks (needs the pool's own node
   // and those of the building it may stand in)
   createPoolStructures(plantState, state);
+
+  // Recombiners: catalyst in the gas of whatever room each stands in
+  createRecombiners(plantState, state);
 
   // MCCI pass: ex-vessel debris bed + basemat for cores whose vessel stands
   // inside a building. Runs after ALL flow nodes exist (the containment may
@@ -2379,7 +2512,7 @@ export function createSimulationFromPlant(plantStateIn: PlantState): SimulationS
             `(${(upstreamFluid.pressure / 1e5).toFixed(1)} bar, ${(upstreamFluid.temperature - 273.15).toFixed(0)}°C)`);
 
           // Recreate the fluid state with upstream conditions
-          flowNode.fluid = createFluidState(
+          flowNode.fluid = plainStart(id, upstreamFluid, upstreamFluid.phase === 'vapor' ? 0 : 1, flowNode.volume, undefined) ?? createFluidState(
             upstreamFluid.temperature,
             upstreamFluid.pressure,
             upstreamFluid.phase || 'liquid',
@@ -2492,6 +2625,10 @@ export function createSimulationFromPlant(plantStateIn: PlantState): SimulationS
 
   // Initialize burst states for pressurized components
   initializeBurstStates(plantState, state);
+  for (const [id, sections] of coreWalls) {
+    const wall = state.burstStates?.get(id);
+    if (wall) wall.wallSections = sections;
+  }
 
   // Fold in-line valve bodies into the neighbour on the open side of their
   // seat (collapse-valves.ts). Last, because it rewrites the flow graph and
@@ -2515,6 +2652,15 @@ export function createSimulationFromPlant(plantStateIn: PlantState): SimulationS
     for (const k of valveFold.kept) {
       console.log(`[Factory]   kept ${k.valveId}: ${k.reason}`);
     }
+  }
+
+  // Buildings' leaks and blowout panels. After the fold, which is about valve
+  // bodies: a panel has none.
+  for (const [id, component] of plantState.components) {
+    if (component.type !== 'building') continue;
+    const rooms = buildingRoomsOf(component).map(r => state.flowNodes.get(`${id}${r.suffix}`)!);
+    openBuilding(component as Parameters<typeof openBuilding>[0], rooms, rooms[0].containerId ?? ENVIRONMENT_NODE_ID, state, drawStrengthFactor,
+      plantState.ambient?.windSpeed ?? DEFAULT_WIND);
   }
 
   // Every flow connection must reference nodes that exist. The solvers all
@@ -2544,6 +2690,7 @@ export function createSimulationFromPlant(plantStateIn: PlantState): SimulationS
   }
 
   state.scenario = initScenarioState(plantState.scenario);
+  if (plantState.consequences?.enabled) state.releaseLog = createReleaseLog(state);
 
   // Electrical network, when the plant uses it: solved once here so the very
   // first step already knows which motors have power. A motor that has none
@@ -2657,9 +2804,23 @@ function containerNodeIdFor(
 /**
  * What stands inside a tank and takes up room there: heat exchangers and
  * separator banks, with heights above the tank's floor. A tank that states
- * its own volume has already said what room there is.
+ * its own volume has already said what room there is. And the ice condenser
+ * standing in a building (or in one `room` of it).
  */
-function tankContents(tank: PlantComponent, plantState: PlantState): NonNullable<FlowNode['internalObstructions']> {
+function tankContents(tank: PlantComponent, plantState: PlantState, room?: BuildingRoom): NonNullable<FlowNode['internalObstructions']> {
+  if (tank.type === 'building') {
+    // Only an ice condenser is taken out of a building: it is a space of its
+    // own, a fifth of the containment it stands in
+    const [floor, height] = room ? [room.bottom, room.height] : [absoluteBase(tank), tank.height];
+    const out: NonNullable<FlowNode['internalObstructions']> = [];
+    for (const c of plantState.components.values()) {
+      if (c.type !== 'iceCondenser' || c.containedBy !== tank.id) continue;
+      const base = absoluteBase(c) - floor;
+      const bottom = Math.max(0, base), top = Math.min(height, base + c.height);
+      if (top > bottom) out.push({ bottomElevation: bottom, topElevation: top, crossSectionalArea: iceCondenserSizes(c).planArea });
+    }
+    return out;
+  }
   if (tank.type !== 'tank' || (tank as { volume?: number }).volume !== undefined) return [];
   const out: NonNullable<FlowNode['internalObstructions']> = [];
   for (const c of plantState.components.values()) {
@@ -2679,6 +2840,45 @@ function tankContents(tank: PlantComponent, plantState: PlantState): NonNullable
     if (top > bottom) out.push({ bottomElevation: bottom, topElevation: top, crossSectionalArea: area });
   }
   return out;
+}
+
+/**
+ * The start of anything filled with a liquid other than water.
+ *
+ * It is far from boiling, so its pressure says nothing of its temperature, and
+ * what stands over it is gas at the pressure given: argon, or the gas given
+ * (whose partial pressures then say only what it is a mixture of).
+ * `level` is the share of the volume the liquid fills.
+ */
+function plainStart(
+  id: string, fluid: { coolant?: string; temperature?: number; pressure?: number } | undefined, level: number, volume: number,
+  gas: NcgPartialPressures | undefined,
+): FluidState | undefined {
+  if (!fluid?.coolant || coolantById(fluid.coolant) === WATER) return undefined;
+  const coolant = coolantById(fluid.coolant), T = fluid.temperature ?? coolant.triplePoint + 100, P = fluid.pressure ?? 1.5e5;
+  if (!(T > coolant.triplePoint)) {
+    throw new Error(`[Factory] '${id}' starts at ${(T - 273.15).toFixed(0)} °C, and ${coolant.name} freezes at ` +
+      `${(coolant.triplePoint - 273.15).toFixed(0)} °C`);
+  }
+  if (level >= 0.999) return createFluidState(T, P, 'liquid', 0, volume, undefined, coolant.id);
+  const given = Object.entries(gas ?? {}).filter(([, bar]) => bar! > 0) as [GasSpecies, number][];
+  const total = given.reduce((a, [, bar]) => a + bar, 0);
+  const over: NcgPartialPressures = total > 0
+    ? Object.fromEntries(given.map(([species, bar]) => [species, bar / total * P / 1e5])) : { Ar: P / 1e5 };
+  const vapour = coolant.saturatedVaporDensity(T);
+  if (level <= 0.001) return createFluidState(T, 0.5 * coolant.saturationPressure(T), 'vapor', 1, volume, over, coolant.id);
+  const held = coolant.saturatedLiquidDensity(T) * level, thin = vapour * (1 - level);
+  return createFluidState(T, coolant.saturationPressure(T), 'two-phase', thin / (held + thin), volume, over, coolant.id);
+}
+
+/** The share of a pipe, pump, valve or exchanger side that such a liquid fills:
+ *  all or none by its phase, or what its quality leaves (a void drawn in the
+ *  top of a tall one, written out from a run). */
+function plainLevel(fluid: { coolant?: string; phase?: string; temperature?: number; quality?: number } | undefined): number {
+  if (!fluid?.coolant || fluid.phase !== 'two-phase') return fluid?.phase === 'vapor' ? 0 : 1;
+  const c = coolantById(fluid.coolant), T = fluid.temperature ?? c.triplePoint + 100, x = fluid.quality ?? 0;
+  const gas = x / c.saturatedVaporDensity(T), liquid = (1 - x) / c.saturatedLiquidDensity(T);
+  return liquid / (gas + liquid);
 }
 
 function createFlowNodeFromComponent(
@@ -2713,7 +2913,10 @@ function createFlowNodeFromComponent(
 
       let fluid: FluidState;
 
-      if (fillLevel >= 0.999) {
+      const plain = plainStart(component.id, tank.fluid, fillLevel, volume, ncg);
+      if (plain) {
+        fluid = plain;
+      } else if (fillLevel >= 0.999) {
         // Fully liquid - use specified pressure and temperature
         // Use ?? to allow 0 pressure (clamped to minimum), || would treat 0 as falsy
         const pressure = Math.max(tank.fluid?.pressure ?? 1e6, MIN_STEAM_PRESSURE_PA);
@@ -2798,10 +3001,12 @@ function createFlowNodeFromComponent(
       return {
         id: component.id,
         label: component.label || 'Pipe',
-        fluid: createFluidState(temp, pressure, phase, quality, volume, ncg),
+        fluid: plainStart(component.id, pipe.fluid, plainLevel(pipe.fluid), volume, ncg)
+          ?? createFluidState(temp, pressure, phase, quality, volume, ncg),
         volume,
         hydraulicDiameter: pipe.diameter,
         flowArea: Math.PI * radius * radius,
+        passageLength: pipe.length,
         height: 0,  // Pipes are well-mixed, height doesn't affect separation
         elevation: pipeMidRun(pipe),
       };
@@ -2868,7 +3073,7 @@ function createFlowNodeFromComponent(
       return {
         id: component.id,
         label: component.label || 'Pump',
-        fluid: createFluidState(
+        fluid: plainStart(component.id, pump.fluid, pumpPhase === 'vapor' ? 0 : plainLevel(pump.fluid), volume, dry ? undefined : initialNcg) ?? createFluidState(
           temp, pressure, pumpPhase, pumpPhase === 'vapor' ? 1 : 0, volume, initialNcg
         ),
         volume,
@@ -2899,7 +3104,7 @@ function createFlowNodeFromComponent(
       return {
         id: component.id,
         label: component.label || 'Valve',
-        fluid: createFluidState(
+        fluid: plainStart(component.id, valve.fluid, plainLevel(valve.fluid), volume, valve.initialNcg) ?? createFluidState(
           temp, pressure, valvePhase, valvePhase === 'vapor' ? 1 : 0, volume, valve.initialNcg
         ),
         volume,
@@ -2913,7 +3118,8 @@ function createFlowNodeFromComponent(
     case 'vessel': {
       const vessel = component as any;
       const radius = vessel.innerDiameter / 2;
-      const volume = Math.PI * radius * radius * vessel.height;
+      const inside = Math.PI * radius * radius * vessel.height;
+      const volume = vessel.fuelRodCount > 0 ? coolantRoom(component, inside, radius) : inside;
       const temp = vessel.fluid?.temperature || 580; // Higher default for reactor vessel
       const pressure = Math.max(vessel.fluid?.pressure ?? 15e6, MIN_STEAM_PRESSURE_PA); // 150 bar typical PWR
 
@@ -2967,7 +3173,8 @@ function createFlowNodeFromComponent(
       const turbineGen = component as any;
       // Approximate the steam path as a cylinder (length = width, diameter =
       // height), scaled down for internal blading/casing.
-      const pathVolume = Math.max(2, Math.PI * Math.pow((turbineGen.height || 4) / 2, 2) * (turbineGen.width || 10) * 0.6);
+      const pathArea = Math.PI * Math.pow((turbineGen.height || 4) / 2, 2) * 0.6;
+      const pathVolume = Math.max(2, pathArea * (turbineGen.width || 10));
       // The node models the machine as ONE volume at its EXHAUST state (the
       // expansion operator advects header enthalpy in and takes all the stage
       // work back out, so that is where the (m, U, V) state lands). But a real
@@ -3033,8 +3240,10 @@ function createFlowNodeFromComponent(
         fluid: createFluidState(temp, pressure, tgPhase, tgQuality, volume,
           isGasTurbine ? turbineGen.initialNcg : undefined),
         volume,
-        hydraulicDiameter: 0.5,
-        flowArea: 0.2,
+        // The steam path's section at the exhaust, where this node's state
+        // is: what a burst casing can open to, whatever the machine's size
+        flowArea: pathArea,
+        hydraulicDiameter: Math.sqrt(4 * pathArea / Math.PI),
         height: 0,  // Turbines are well-mixed
         elevation,
         governorValve,
@@ -3063,6 +3272,9 @@ function createFlowNodeFromComponent(
       const volume = 2;
       const temp = tdPump.inletFluid?.temperature || saturationTemperature(5.5e6);
       const pressure = tdPump.inletFluid?.pressure || 5.5e6;
+      // Frozen at the first start, as a turbine-generator's is, so an edit
+      // rates the drive at its design steam and not at whatever is in it
+      if (!(tdPump.designInletPressure > 0)) tdPump.designInletPressure = pressure;
       // Same phase/quality honor as the turbine-generator: inletFluid is
       // live state after a mode-switch write-back (the drive's sizing lives
       // in ratedSteamFlow, not here)
@@ -3104,7 +3316,13 @@ function createFlowNodeFromComponent(
       // Calculate UA from design conditions using LMTD
       // At design: Q = UA × LMTD
       // Steam condenses at T_sat (design), cooling water rises from T_cw_in to T_cw_out
-      const T_sat_design = temp; // Use current saturation temp as design point
+      // The design pressure is the component's own, not the shell's pressure:
+      // that is live state on a rebuild, and rating the tubes from it changed
+      // the surface of a condenser edited while it was off its design point
+      // (a third of it, from 0.05 to 0.10 bar). A design that does not state
+      // one is frozen at what it first starts at, as a turbine's is.
+      if (!cooler && !(condenser.operatingPressure > 0)) condenser.operatingPressure = pressure;
+      const T_sat_design = cooler ? temp : saturationTemperature(condenser.operatingPressure);
       const c_p_water = 4186; // J/kg-K for cooling water
       const T_cw_in = heatSinkTemp;
       const T_cw_out = T_cw_in + coolingCapacity / (coolingWaterFlow * c_p_water);
@@ -3170,7 +3388,9 @@ function createFlowNodeFromComponent(
         elevation,
         heatSinkTemp,
         coolingWaterFlow,
+        coolingWaterPumpId: component.id,
         condenserUA,
+        ...(cooler ? { coolsGas: true } : {}),
       };
     }
 
@@ -3242,44 +3462,16 @@ function createFlowNodeFromComponent(
       // A pebble bed displaces most of the barrel: coolant only fills the
       // packing voids, and the open flow area shrinks to match.
       let flowArea = Math.PI * coreRadius * coreRadius;
+      if ((barrel as any).fuelRodCount > 0) coreVolume = coolantRoom(component, coreVolume, coreRadius);
       if ((barrel as any).fuelForm === 'pebbles') {
         const pg = corePebbleGeometry(component);
         const pebbleVolume = pg.pebbleCount * (Math.PI / 6) * Math.pow(pg.pebbleDiameter, 3);
 
-        // pebbleCount, pebbleDiameter, innerDiameter and activeFuelHeight are
-        // four independent inputs, so they can disagree about how much bed
-        // there is. Check them against each other rather than absorbing the
-        // disagreement: the implied packing fraction cannot exceed the densest
-        // possible sphere packing, pi/(3*sqrt(2)) = 0.7405 (FCC/HCP - random
-        // close packing, which is what a poured bed gets, is only ~0.64).
-        const bedVolume = Math.PI * coreRadius * coreRadius * pg.activeHeight;
-        const packing = pebbleVolume / bedVolume;
-        const maxPacking = Math.PI / (3 * Math.SQRT2);
-        if (!(packing <= maxPacking)) {
-          throw new Error(
-            `[Factory] Core '${component.id}': ${pg.pebbleCount} pebbles of ` +
-            `${(pg.pebbleDiameter * 1000).toFixed(1)} mm occupy ${pebbleVolume.toFixed(2)} m3, ` +
-            `which is ${(packing * 100).toFixed(1)}% of the ${bedVolume.toFixed(2)} m3 bed ` +
-            `(${barrel.innerDiameter} m across x ${pg.activeHeight.toFixed(3)} m high). ` +
-            `Spheres cannot pack denser than ${(maxPacking * 100).toFixed(1)}%, and a poured ` +
-            `bed reaches about ${((1 - PEBBLE_BED_VOID_FRACTION) * 100).toFixed(0)}%. ` +
-            `Fix pebbleCount, pebbleDiameter, innerDiameter or activeFuelHeight - ` +
-            `these four have to agree.`);
-        }
-
-        coreVolume -= pebbleVolume;
-        if (!(coreVolume > 0)) {
-          throw new Error(
-            `[Factory] Core '${component.id}': ${pebbleVolume.toFixed(2)} m3 of pebbles leaves ` +
-            `${coreVolume.toFixed(2)} m3 for coolant in a ${(coreVolume + pebbleVolume).toFixed(2)} m3 ` +
-            `barrel region. The bed packs legally but does not fit the region holding it, so the ` +
-            `bed is taller than the barrel (activeFuelHeight ${pg.activeHeight.toFixed(3)} m vs ` +
-            `height ${barrel.height} m) or a stored volume contradicts innerDiameter.`);
-        }
-
-        flowArea *= PEBBLE_BED_VOID_FRACTION;
+        const bedRadius = coreCylinder(component).diameter / 2;
+        const bedVolume = Math.PI * bedRadius * bedRadius * pg.activeHeight;
+        flowArea = Math.PI * bedRadius * bedRadius * PEBBLE_BED_VOID_FRACTION;
         console.log(
-          `[Factory] CoreBarrel ${component.id}: pebble bed packs ${(packing * 100).toFixed(1)}% ` +
+          `[Factory] CoreBarrel ${component.id}: pebble bed packs ${(pebbleVolume / bedVolume * 100).toFixed(1)}% ` +
           `(${pg.pebbleCount} x ${(pg.pebbleDiameter * 1000).toFixed(0)} mm in ${bedVolume.toFixed(2)} m3), ` +
           `against the ${((1 - PEBBLE_BED_VOID_FRACTION) * 100).toFixed(0)}% the flow area and bed ` +
           `conduction assume; ${coreVolume.toFixed(2)} m3 left for coolant`);
@@ -3290,7 +3482,14 @@ function createFlowNodeFromComponent(
 
       let fluid: FluidState;
 
-      const initQuality = barrel.fluid?.quality ?? 0;
+      let initQuality = barrel.fluid?.quality ?? 0;
+      const level = barrel.fillLevel;
+      if (barrel.fluid?.phase === 'two-phase' && !(initQuality > 0) && level !== undefined) {
+        // The design states how full the core region is, not a quality
+        const Tsat = Water.saturationTemperature(pressure);
+        const vapor = Water.saturatedVaporDensity(Tsat) * (1 - level);
+        initQuality = vapor / (vapor + Water.saturatedLiquidDensity(Tsat) * level);
+      }
       if (barrel.fluid?.phase === 'vapor') {
         // Gas-cooled core: steam at its (usually tiny) partial pressure plus
         // an NCG fill (initialNcg, partial pressures in bar)
@@ -3306,11 +3505,11 @@ function createFlowNodeFromComponent(
         const quality = initQuality;
         const temp = Water.saturationTemperature(pressure);
         console.log(`[Factory] CoreBarrel ${component.id}: creating TWO-PHASE state: P=${(pressure/1e5).toFixed(1)} bar, quality=${quality.toFixed(4)}`);
-        fluid = createFluidState(temp, pressure, 'two-phase', quality, coreVolume);
+        fluid = createFluidState(temp, pressure, 'two-phase', quality, coreVolume, (barrel as any).initialNcg);
       } else {
         const temp = barrel.fluid?.temperature || 580; // Slightly hotter than inlet
         console.log(`[Factory] CoreBarrel ${component.id}: creating LIQUID state at ${pressure/1e5} bar, ${temp}K`);
-        fluid = createFluidState(temp, pressure, 'liquid', 0, coreVolume);
+        fluid = createFluidState(temp, pressure, 'liquid', 0, coreVolume, (barrel as any).initialNcg);
       }
 
       return {
@@ -3359,6 +3558,7 @@ function createFlowNodeFromComponent(
         label: `${component.label || 'Cross-Vessel'} Inner`,
         fluid,
         volume: innerVolume,
+        passageLength: innerVolume / (Math.PI * innerRadius * innerRadius),
         hydraulicDiameter: 2 * innerRadius,
         flowArea: Math.PI * innerRadius * innerRadius,
         height: 0,  // Horizontal, well-mixed
@@ -3394,6 +3594,10 @@ function createFlowNodeFromComponent(
         volume = width * length * roomHeight;
         footprintArea = width * length;
         hydraulicDiameter = Math.sqrt(width * length);  // Equivalent diameter
+      }
+      volume -= contents.reduce((v, o) => v + o.crossSectionalArea * (o.topElevation - o.bottomElevation), 0);
+      if (!(volume > 0)) {
+        throw new Error(`[Factory] '${component.id}': the ice condenser in it takes up more room than it has.`);
       }
 
       // Default to atmospheric pressure (1.01325 bar) and room temperature
@@ -3457,6 +3661,7 @@ function createFlowNodeFromComponent(
         flowArea: footprintArea,
         height: roomHeight,
         elevation: roomBase,
+        ...(contents.length > 0 ? { internalObstructions: contents } : {}),
       };
     }
 
@@ -3517,8 +3722,35 @@ function createFlowNodeFromComponent(
       };
     }
 
+    case 'iceCondenser': {
+      const sizes = iceCondenserSizes(component), volume = sizes.freeVolume;
+      const { fluid: ic, fillLevel } = component;
+      if (!ic) throw new Error(`[Factory] Ice condenser '${component.id}' does not say what the gas in it is.`);
+      // (fluid.pressure is the steam's, the gas on top of it, as in a pool.
+      // Not held up to MIN_STEAM_PRESSURE_PA: over ice there is less than that.)
+      let fluid: FluidState;
+      if (fillLevel <= 1e-6) {
+        fluid = createFluidState(ic.temperature, ic.pressure, 'vapor', 1, volume, component.initialNcg);
+      } else {
+        const T = Water.saturationTemperature(ic.pressure);
+        const liquid = Water.saturatedLiquidDensity(T) * fillLevel, vapor = Water.saturatedVaporDensity(T) * (1 - fillLevel);
+        fluid = createFluidState(T, ic.pressure, 'two-phase', vapor / (liquid + vapor), volume, component.initialNcg);
+      }
+      return {
+        id: component.id,
+        label: component.label || 'Ice Condenser',
+        fluid,
+        volume,
+        hydraulicDiameter: sizes.hydraulicDiameter,
+        flowArea: sizes.freeFlowArea,
+        height: component.height,
+        elevation,
+      };
+    }
+
     // Non-hydraulic by design: the supply yard holds parts, not fluid, and
     // the electrical network is wiring (see simulation/electrical.ts)
+    case 'recombiner':   // (catalyst in its room's gas: createRecombiners)
     case 'warehouse':
     case 'bus':
     case 'transformer':
@@ -3565,6 +3797,12 @@ function pumpCasingHeight(pump: { diameter?: number; ports?: Array<{ position: {
 function createPumpStateFromComponent(component: PlantComponent): PumpState | null {
   const pump = component as any;
   const isRunning = pump.running ?? true;
+  const rating = {
+    ratedHead: pump.ratedHead || 150,
+    ratedFlow: pump.ratedFlow || 1000,
+    // Read the same way by the motor sizing in electrical-rules.ts
+    efficiency: pump.efficiency ?? MOTOR_PUMP_EFFICIENCY,
+  };
 
   return {
     id: component.id,
@@ -3581,15 +3819,11 @@ function createPumpStateFromComponent(component: PlantComponent): PumpState | nu
     // loop to its friction-limited equilibrium smoothly. Pumps toggled on
     // mid-simulation still ramp via PumpSpeedRateOperator.
     effectiveSpeed: isRunning ? (pump.speed ?? 1.0) : 0,
-    ratedHead: pump.ratedHead || 150,
-    ratedFlow: pump.ratedFlow || 1000,
-    // Shared with the motor sizing in electrical-rules.ts
-    // (a compressor's own: it is what the cycle's output turns on)
-    efficiency: pump.pumpType === 'compressor' ? pump.efficiency ?? MOTOR_PUMP_EFFICIENCY : MOTOR_PUMP_EFFICIENCY,
+    ...rating,
     motorElevation: 0,     // Set by the caller, which knows the ground
     connectedFlowPath: '', // Set later when connections are processed
     rampUpTime: 5.0,
-    coastDownTime: 30.0,
+    inertiaTime: pumpInertiaTime(rating, pump.ratedRpm ?? DEFAULT_PUMP_RPM, pump.flywheelInertia ?? 0),
     npshRequired: pump.npshRequired || 5,  // Default 5m NPSHr
     // The dialog's "Pump Type" is stored as pumpType (component-properties.ts,
     // construction-manager.ts); `pump.type` is the component KIND, 'pump'.
@@ -3669,7 +3903,7 @@ function createValveStateFromComponent(component: PlantComponent): ValveState | 
  * benefit; this is the same choice expressed as the material whose cp(T) and
  * k(T) the thermal model needs.
  */
-export function coreFuelMaterial(component: PlantComponent): SolidMaterial {
+export function coreFuelMaterial(component: PlantComponent): 'uo2' | 'uranium-metal' {
   return (component as any).fuelMaterial === 'metal' ? 'uranium-metal' : 'uo2';
 }
 
@@ -3706,46 +3940,129 @@ export function coreFuelGap(component: PlantComponent): FuelGap {
   return gap;
 }
 
+/**
+ * Turbulent heat transfer along a square lattice of rods, over a round tube's of
+ * the same hydraulic diameter (Presser 1967, as in Todreas & Kazimi):
+ *   0.9217 + 0.1478 P/D - 0.1130 exp(-7 (P/D - 1)),  1.05 <= P/D <= 1.9
+ * 1.11 for a PWR's lattice. Correlations for this scatter widely (Weisman's
+ * gives 1.4 there); this one covers the range a player can build. Rods further
+ * apart than it was fitted to are given its value at the end of that range.
+ */
+export function rodBundleFactor(pitchRatio: number): number {
+  const p = Math.min(pitchRatio, 1.9);
+  return 0.9217 + 0.1478 * p - 0.1130 * Math.exp(-7 * (p - 1));
+}
+
+/**
+ * What a core leaves for the coolant of a region of `volume` m³ and `boreRadius`
+ * m: the volume less its rods, or less its pebbles and the side reflector that
+ * stands inside the bore round a bed narrower than it.
+ */
+function coolantRoom(component: PlantComponent, volume: number, boreRadius: number): number {
+  const c = component as any;
+  let solid: number;
+  let what: string;
+  if (c.fuelForm === 'pebbles') {
+    const { pebbleCount, pebbleDiameter, activeHeight } = corePebbleGeometry(component);
+    const bed = coreCylinder(component).diameter / 2;
+    const pebbleVolume = pebbleCount * (Math.PI / 6) * pebbleDiameter ** 3;
+
+    // pebbleCount, pebbleDiameter, core diameter and activeFuelHeight are
+    // four independent inputs, so they can disagree about how much bed
+    // there is. Check them against each other rather than absorbing the
+    // disagreement: the implied packing fraction cannot exceed the densest
+    // possible sphere packing, pi/(3*sqrt(2)) = 0.7405 (FCC/HCP - random
+    // close packing, which is what a poured bed gets, is only ~0.64).
+    const bedVolume = Math.PI * bed * bed * activeHeight;
+    const packing = pebbleVolume / bedVolume;
+    const maxPacking = Math.PI / (3 * Math.SQRT2);
+    if (!(packing <= maxPacking)) {
+      throw new Error(
+        `[Factory] Core '${component.id}': ${pebbleCount} pebbles of ` +
+        `${(pebbleDiameter * 1000).toFixed(1)} mm occupy ${pebbleVolume.toFixed(2)} m3, ` +
+        `which is ${(packing * 100).toFixed(1)}% of the ${bedVolume.toFixed(2)} m3 bed ` +
+        `(${2 * bed} m across x ${activeHeight.toFixed(3)} m high). ` +
+        `Spheres cannot pack denser than ${(maxPacking * 100).toFixed(1)}%, and a poured ` +
+        `bed reaches about ${((1 - PEBBLE_BED_VOID_FRACTION) * 100).toFixed(0)}%. ` +
+        `Fix pebbleCount, pebbleDiameter, core diameter or activeFuelHeight - ` +
+        `these four have to agree.`);
+    }
+
+    const reflector = Math.max(bed, Math.min(boreRadius, bed + (c.reflectorThickness ?? 0)));
+    solid = pebbleVolume +
+      Math.PI * (reflector * reflector - bed * bed) * activeHeight;
+    what = 'pebbles and reflector';
+  } else {
+    const { rodCrossSection, activeHeight } = coreRodGeometry(component);
+    solid = rodCrossSection * activeHeight;
+    what = 'fuel rods';
+  }
+  if (!(solid < volume)) {
+    throw new Error(
+      `[Factory] Core '${component.id}': ${solid.toFixed(2)} m3 of ${what} leaves no room for coolant in ` +
+      `the ${volume.toFixed(2)} m3 holding it. The core is taller than that region ` +
+      `(${coreCylinder(component).activeHeight.toFixed(3)} m against ${c.height} m), or a stored volume ` +
+      `contradicts its diameter.`);
+  }
+  return volume - solid;
+}
+
 export function coreRodGeometry(component: PlantComponent) {
   const vessel = component as any;
   const rodDiameter = vessel.rodDiameter ? vessel.rodDiameter / 1000 : 0.0095; // m
   const cladThickness = vessel.cladThickness ? vessel.cladThickness / 1000 : 0.0006; // m
   const rodCount = vessel.actualFuelRodCount ?? 38000;
-  const activeHeight = vessel.activeFuelHeight ?? vessel.height ?? 4; // m
+  const { diameter: coreDiameter, activeHeight } = coreCylinder(component);
   // Pellet radius: neglect the ~0.08 mm pellet-clad gap width
   const pelletRadius = Math.max(1e-4, rodDiameter / 2 - cladThickness);
   const rodOuterArea = Math.PI * rodDiameter * activeHeight * rodCount; // m²
   const pelletArea = 2 * Math.PI * pelletRadius * activeHeight * rodCount; // m²
 
-  // The coolant PASSAGE through the bundle, which is not the barrel bore.
-  // Rods occupy 36% of a PWR barrel's cross-section, so crediting them with
+  // The coolant PASSAGE through the bundle, which is not the open bore.
+  // Rods occupy 36% of a PWR core's cross-section, so crediting them with
   // none of it under-reads the coolant velocity by that much; and the channel
   // the coolant actually runs in has a hydraulic diameter of 4*A_free over
   // the wetted perimeter (~17 mm for these numbers), not the 9.5 mm rod
   // diameter that Dittus-Boelter was being handed.
   //
-  // Nothing new has to be declared for this: rod count, rod diameter and the
-  // barrel bore are all already on the component.
-  const barrelRadius = (vessel.innerDiameter ?? vessel.width ?? 3) / 2;
-  const barrelArea = Math.PI * barrelRadius * barrelRadius;
+  // A core narrower than its barrel or tank is baffled unless it says
+  // otherwise: plates round it, as in a real PWR, close the gap and send all
+  // the flow through the bundle. (See passageArea below for one without.)
+  const coreRadius = coreDiameter / 2;
+  const coreArea = Math.PI * coreRadius * coreRadius;
   const rodCrossSection = rodCount * Math.PI * rodDiameter * rodDiameter / 4;
-  if (rodCrossSection >= 0.9 * barrelArea) {
+  if (rodCrossSection >= 0.9 * coreArea) {
     throw new Error(
       `[Factory] Core '${component.id}': ${rodCount} rods of ${(rodDiameter * 1000).toFixed(1)} mm ` +
-      `block ${(100 * rodCrossSection / barrelArea).toFixed(0)}% of a ` +
-      `${(2 * barrelRadius).toFixed(2)} m barrel. There is no room for coolant - reduce the rod ` +
-      `count or diameter, or widen the barrel.`
+      `block ${(100 * rodCrossSection / coreArea).toFixed(0)}% of a ` +
+      `${coreDiameter.toFixed(2)} m core. There is no room for coolant - reduce the rod ` +
+      `count or diameter, or widen the core.`
     );
   }
-  const freeFlowArea = barrelArea - rodCrossSection;
-  // Rods plus the barrel wall. The wall is a rounding error against thousands
+  const freeFlowArea = coreArea - rodCrossSection;
+  // Rods plus the wall around them. The wall is a rounding error against thousands
   // of rods but costs nothing to include.
-  const wettedPerimeter = rodCount * Math.PI * rodDiameter + 2 * Math.PI * barrelRadius;
+  const wettedPerimeter = rodCount * Math.PI * rodDiameter + 2 * Math.PI * coreRadius;
   const flowHydraulicDiameter = (4 * freeFlowArea) / wettedPerimeter;
 
+  // Without a baffle the node's flow divides between the bundle and the open
+  // gap round it. Both have the same pressure drop, f L/D + (entrance and
+  // exit) velocity heads each, so the gap's water goes faster. passageArea is
+  // the area that gives the bundle's own velocity from the whole flow. (No
+  // spacer grids are in this, so a real bundle would get rather less.)
+  let passageArea = freeFlowArea;
+  const bore = vessel.innerDiameter ?? vessel.width ?? coreDiameter;
+  if (vessel.coreBaffle === false && bore > coreDiameter) {
+    const gapArea = Math.PI * bore * bore / 4 - coreArea;
+    const heads = (D: number) => 0.02 * activeHeight / D + 1.5;
+    passageArea += gapArea * Math.sqrt(heads(flowHydraulicDiameter) / heads(4 * gapArea / (Math.PI * (bore + coreDiameter))));
+  }
+
   return {
+    passageArea,
     rodDiameter, cladThickness, rodCount, activeHeight, pelletRadius,
-    rodOuterArea, pelletArea, freeFlowArea, flowHydraulicDiameter,
+    rodOuterArea, pelletArea, rodCrossSection, freeFlowArea, flowHydraulicDiameter, coreArea,
+    bundleFactor: rodBundleFactor(Math.sqrt(coreArea / rodCount) / rodDiameter),
   };
 }
 
@@ -3790,6 +4107,7 @@ export function poolRackGeometry(component: PlantComponent) {
   return {
     rodDiameter, cladThickness, rodCount, activeHeight, bottomElevation, pelletRadius,
     rodOuterArea, fuelMass, cladMass, rodCrossSection, freeFlowArea, flowHydraulicDiameter,
+    bundleFactor: rodBundleFactor(Math.sqrt(poolArea / rodCount) / rodDiameter),
   };
 }
 
@@ -3803,7 +4121,7 @@ export function corePebbleGeometry(component: PlantComponent) {
   const pebbleDiameter = (vessel.pebbleDiameter ?? 60) / 1000; // m
   const pebbleCount = vessel.pebbleCount ?? 100000;
   const heavyMetalPerPebble = (vessel.heavyMetalPerPebble ?? 7) / 1000; // kg
-  const activeHeight = vessel.activeFuelHeight ?? vessel.height ?? 4; // m
+  const { diameter, activeHeight } = coreCylinder(component);
   const pebbleVolume = (Math.PI / 6) * Math.pow(pebbleDiameter, 3); // m³ each
   // UO2 mass = HM * (270/238), used for UCO too (~2% lighter); TRISO kernel compound density ~10500 kg/m³
   const fuelMassPerPebble = heavyMetalPerPebble * (270 / 238);
@@ -3813,6 +4131,7 @@ export function corePebbleGeometry(component: PlantComponent) {
   const bedSurfaceArea = pebbleCount * Math.PI * pebbleDiameter * pebbleDiameter; // m²
   return {
     pebbleDiameter, pebbleCount, activeHeight,
+    coreRadius: diameter / 2,
     fuelMass: pebbleCount * fuelMassPerPebble,
     fuelVolume: pebbleCount * kernelVolumePerPebble,
     graphiteMass: pebbleCount * graphiteMassPerPebble,
@@ -3835,8 +4154,7 @@ export function corePebbleGeometry(component: PlantComponent) {
 export function coreReflectorGeometry(component: PlantComponent) {
   const vessel = component as any;
   const thickness = vessel.reflectorThickness ?? 0;
-  const coreDiameter = vessel.innerDiameter ?? 3.1;
-  const activeHeight = vessel.activeFuelHeight ?? vessel.height ?? 4; // m
+  const { diameter: coreDiameter, activeHeight } = coreCylinder(component);
   const coreRadius = coreDiameter / 2;
   const outerRadius = coreRadius + thickness;
   const outerHeight = activeHeight + 2 * thickness;
@@ -3895,7 +4213,7 @@ export function coreReflectorGeometry(component: PlantComponent) {
  * consumers (convection wiring, display) work unchanged.
  */
 function createThermalNodesFromCore(
-  component: PlantComponent, grid: CoreGrid,
+  component: PlantComponent, grid: CoreGrid, start: CoreStartProfile | undefined,
 ): ThermalNode[] {
   const vessel = component as any;
   const nodes: ThermalNode[] = [];
@@ -3904,7 +4222,8 @@ function createThermalNodesFromCore(
     // One kernel node and one matrix node per cell of the grid, which for a
     // 1 x 1 core is the `-fuel` / `-clad` pair it always had (core-cells.ts).
     return coreCellThermalNodes(
-      component as any, grid, corePebbleGeometry(component) as any);
+      (startsShutDown(vessel) ? { ...component, fuelTemperature: vessel.fluid?.temperature ?? 700 } : component) as any,
+      grid, corePebbleGeometry(component), start);
   }
 
   const geo = coreRodGeometry(component);
@@ -3913,27 +4232,31 @@ function createThermalNodesFromCore(
   // are correlations now, evaluated at the fuel's own starting temperature and
   // re-evaluated every step from there (specificHeatModel on the node,
   // rodConduction on the fuel-clad connection).
-  const isMetal = vessel.fuelMaterial === 'metal';
   const fuelMaterial = coreFuelMaterial(component);
   const fuelDensity = SOLID_DENSITY[fuelMaterial];
-  const fuelStartT = vessel.fuelTemperature || 900;
+  const fuelStartT = startsShutDown(vessel) ? vessel.fluid?.temperature ?? 620 : vessel.fuelTemperature || 900;
 
   const fuelMass =
     Math.PI * geo.pelletRadius * geo.pelletRadius * geo.activeHeight * geo.rodCount * fuelDensity;
 
+  for (const cell of coreCells(grid)) {
+  const f = cell.volumeFraction, where = grid.single ? '' : ` (level ${cell.level + 1}, ring ${cell.ring + 1})`;
+  const wholeT = vessel.fluid?.temperature ?? 620, cladStartT = start?.gas[cell.level] ?? wholeT;
+  // (a cell stands over its coolant in proportion to its power)
+  const fuelT = grid.single ? fuelStartT : cladStartT + (fuelStartT - wholeT) * cell.powerFraction / f;
+
   // Fuel node. Metal uranium melts at 1405 K - one of its real drawbacks.
   nodes.push({
-    id: `${component.id}-fuel`,
-    label: `${component.label || 'Core'} Fuel`,
-    temperature: fuelStartT,
-    mass: fuelMass,
-    ...solidNodeProperties(fuelMaterial, fuelStartT),
+    id: cell.fuelNodeId,
+    label: `${component.label || 'Core'} Fuel${where}`,
+    temperature: fuelT,
+    mass: fuelMass * f,
+    ...solidNodeProperties(fuelMaterial, fuelT),
     characteristicLength: geo.pelletRadius,
-    surfaceArea: geo.pelletArea,
+    surfaceArea: geo.pelletArea * f,
     heatGeneration: 0, // Set by neutronics
-    maxTemperature: vessel.fuelMeltingPoint || (isMetal ? 1405 : 2800),
-    meltingPoint: vessel.fuelMeltingPoint || (isMetal ? 1405 : 2800),
-    latentHeatFusion: isMetal ? 38e3 : 274e3, // J/kg
+    maxTemperature: fuelMelting(fuelMaterial).meltingPoint,
+    ...fuelMelting(fuelMaterial),
   });
 
   // Cladding node (Zircaloy). Starts at the coolant temperature: the clad's
@@ -3942,20 +4265,20 @@ function createThermalNodesFromCore(
   const cladMass =
     Math.PI * geo.cladThickness * (geo.rodDiameter - geo.cladThickness) *
     geo.activeHeight * geo.rodCount * SOLID_DENSITY['zircaloy'];
-  const cladStartT = vessel.fluid?.temperature ?? 620;
   nodes.push({
-    id: `${component.id}-clad`,
-    label: `${component.label || 'Core'} Cladding`,
+    id: cell.matrixNodeId,
+    label: `${component.label || 'Core'} Cladding${where}`,
     temperature: cladStartT,
-    mass: cladMass,
+    mass: cladMass * f,
     ...solidNodeProperties('zircaloy', cladStartT),
     characteristicLength: geo.cladThickness,
-    surfaceArea: geo.rodOuterArea,
+    surfaceArea: geo.rodOuterArea * f,
     heatGeneration: 0,
     maxTemperature: 1500,
     meltingPoint: 2100,       // Zircaloy
     latentHeatFusion: 225e3,  // J/kg
   });
+  }
 
   return nodes;
 }
@@ -3965,6 +4288,23 @@ function createThermalNodesFromCore(
 // inserted rods leave this much subcriticality at the initial conditions
 // (~1000 pcm, a typical tech-spec minimum).
 const DEFAULT_SHUTDOWN_MARGIN = 0.01;
+
+/**
+ * Whether a core is built shut down: the player set the rods instead of asking
+ * for the critical position. Nothing has been running, so its fuel stands at the
+ * coolant's temperature, it has no decay heat, and its power is what its neutron
+ * source makes.
+ */
+export function startsShutDown(core: { startCritical?: boolean; initializeCritical?: boolean }): boolean {
+  return core.startCritical === false && !core.initializeCritical;
+}
+
+/** How much of its fuel stands in each level of a core of rods; undefined for a core in one piece, or of pebbles. */
+function coolantSharesOf(component: PlantComponent): number[] | undefined {
+  const grid = coreGrid(component as any);
+  return grid.single || (component as any).fuelForm === 'pebbles' ? undefined
+    : grid.cells.map(row => row.reduce((s, c) => s + c.volumeFraction, 0));
+}
 
 /**
  * Create neutronics state from a core component.
@@ -3991,7 +4331,15 @@ function createNeutronicsFromCore(component: PlantComponent, state?: SimulationS
 
   // Actual initial conditions (for critical initialization)
   const coolantNode = state?.flowNodes.get(component.id);
-  const fuelNode = state?.thermalNodes.get(`${component.id}-fuel`);
+  // The coolant feedback reads: over every level of a nodalized core
+  const coreCoolant = coolantNode && state
+    ? coreCoolantAggregate(coreGrid(component as any).gasNodeIds, state, coolantSharesOf(component)) : undefined;
+  // (over every cell, in a nodalized core: mean temperature, total mass)
+  const fuelState = state && coreFuelState(state.thermalNodes, component.id);
+  const fuelNode = fuelState && {
+    temperature: fuelState.mean,
+    mass: fuelState.nodes.reduce((s, n) => s + n.mass, 0),
+  };
 
   // ---- Lattice-derived reactivity physics --------------------------------
   // When the core specifies its fuel design (enrichment / material), the
@@ -4012,14 +4360,11 @@ function createNeutronicsFromCore(component: PlantComponent, state?: SimulationS
   if (vessel.enrichment !== undefined || vessel.fuelMaterial !== undefined || isPebbleBed) {
     const rodDiameterM = (vessel.rodDiameter ?? 9.5) / 1000;
     const rodCount = vessel.actualFuelRodCount ?? 38000;
-    const coreDiameter = vessel.innerDiameter ?? 3.1;
-    const activeHeight = vessel.activeFuelHeight ?? vessel.height ?? 3.66;
+    const { diameter: coreDiameter, activeHeight } = coreCylinder(component);
     // The lattice sees the coolant's WATER density (fluid.mass excludes
     // NCG): a helium coolant moderates/absorbs ~nothing, so a gas-filled
     // core carries only its trace-steam density here - which is the point.
-    const refModeratorDensity = coolantNode
-      ? coolantNode.fluid.mass / coolantNode.volume
-      : 700;
+    const refModeratorDensity = coreCoolant?.density ?? 700;
     // Pebble-bed overrides: TRISO kernels are the fuel volume (dispersed -
     // kernel-scale Doppler self-shielding), the pebble matrix is a solid
     // graphite moderator, and the reflector buys back leakage.
@@ -4116,13 +4461,13 @@ function createNeutronicsFromCore(component: PlantComponent, state?: SimulationS
   if (latticeParams) {
     refFuelTemp = latticeParams.refFuelTemp;
     refCoolantDensity = latticeParams.refModeratorDensity;
-    refCoolantTemp = coolantNode?.fluid.temperature ?? refCoolantTemp;
+    refCoolantTemp = coreCoolant?.temperature ?? refCoolantTemp;
   }
   let rodPosition = vessel.controlRodPosition ?? 0.8;
   let power = nominalPower;
 
   if (vessel.initializeCritical) {
-    if (!coolantNode || !fuelNode) {
+    if (!coreCoolant || !fuelNode) {
       throw new Error(
         `[Factory] Core '${component.id}' has initializeCritical but its coolant/fuel nodes ` +
         `were not created first - cannot anchor feedback references`
@@ -4133,12 +4478,8 @@ function createNeutronicsFromCore(component: PlantComponent, state?: SimulationS
     // On a nodalized core these must be the SAME aggregate the feedback
     // reads every step (total water over total volume), or the density term
     // starts non-zero and the preset is not critical where it claims to be.
-    const coolantAtBuild = state
-      ? coreCoolantAggregate(coreGrid(component as any).gasNodeIds, state)
-      : { temperature: coolantNode.fluid.temperature,
-          density: coolantNode.fluid.mass / coolantNode.volume };
-    refCoolantTemp = coolantAtBuild.temperature;
-    refCoolantDensity = coolantAtBuild.density;
+    refCoolantTemp = coreCoolant.temperature;
+    refCoolantDensity = coreCoolant.density;
     // Critical position: rho = excess - worth*(1 - pos) = 0
     rodPosition = 1 - excessReactivity / controlRodWorth;
     if (rodPosition < 0.05 || rodPosition > 0.95) {
@@ -4167,7 +4508,8 @@ function createNeutronicsFromCore(component: PlantComponent, state?: SimulationS
     );
   }
 
-  const promptNeutronLifetime = 1e-4;
+  // Presets without a fuel design get a light-water core's
+  const promptNeutronLifetime = vessel.promptNeutronLifetime ?? derivedCoeffs?.promptNeutronLifetime ?? 2e-5;
   const delayedNeutronFraction = 0.0065;
   const precursorDecayConstant = 0.08;
   // Precursor equilibrium for the initial power: dC/dt = 0 => C = beta*N/(lambda*Lambda)
@@ -4201,30 +4543,29 @@ function createNeutronicsFromCore(component: PlantComponent, state?: SimulationS
   const coolantTempCoeff = vessel.coolantTempCoeff ?? derivedCoeffs?.coolantTempCoeff ?? -1e-5;
   const coolantDensityCoeff = vessel.coolantDensityCoeff ?? derivedCoeffs?.coolantDensityCoeff ?? 0.001;
   const initFuelTemp = fuelNode?.temperature ?? refFuelTemp;
-  const initCoolantTemp = coolantNode?.fluid.temperature ?? refCoolantTemp;
-  const initCoolantDensity = coolantNode && state
-    ? coreCoolantAggregate(coreGrid(component as any).gasNodeIds, state).density
-    : refCoolantDensity;
+  // (the aggregate the feedback reads every step, as for the references above)
+  const initCoolantTemp = coreCoolant?.temperature ?? refCoolantTemp;
+  const initCoolantDensity = coreCoolant?.density ?? refCoolantDensity;
 
   // A nodalized core (core-grid.ts) feeds reactivity the mass-weighted mean
-  // over its cells and distributes power across them. `fuelNodeId` and
-  // `coolantNodeId` keep naming the single-node form so that every display,
-  // controller and scenario that reads them still resolves; the lists below
-  // are what the feedback actually integrates.
+  // over its cells and distributes power across them, from the lists below.
+  // `fuelNodeId` and `coolantNodeId` name its first cell and bottom level.
   const grid = coreGrid(component as any);
   const cellLists = grid.single ? {} : {
     fuelNodeIds: coreCells(grid).map(c => c.fuelNodeId),
-    moderatorNodeIds: coreCells(grid).map(c => c.matrixNodeId),
+    // (round rods the moderator is the coolant)
+    ...(isPebbleBed ? { moderatorNodeIds: coreCells(grid).map(c => c.matrixNodeId) } : {}),
     coolantNodeIds: [...grid.gasNodeIds],
+    ...(isPebbleBed ? {} : { coolantShares: coolantSharesOf(component) }),
     cellShares: Object.fromEntries(coreCells(grid).map(c => [
-      c.fuelNodeId, { power: c.powerFraction, inventory: c.volumeFraction },
+      c.fuelNodeId, { power: c.powerFraction, inventory: c.inventoryFraction },
     ])),
   };
 
   const neutronics: NeutronicsState = {
     // Link to this specific core
     coreId: component.id,
-    fuelNodeId: `${component.id}-fuel`,
+    fuelNodeId: grid.cells[0][0].fuelNodeId,
     coolantNodeId: component.id, // The vessel's flow node
     ...cellLists,
 
@@ -4259,11 +4600,11 @@ function createNeutronicsFromCore(component: PlantComponent, state?: SimulationS
     controlRodWorth,
     excessReactivity,
     // Decay heat starts at the steady-state value for the power the core is
-    // running at initially: ~8% of that power (the sum of the group
+    // running at initially: ~6.6% of that power (the sum of the group
     // fractions), split across the fission-product groups. `decayHeatPower` overrides the basis for "started low but
     // recently ran high." A core that starts shut down (power ~ 0) begins near
     // zero and the group model (dQ_g/dt = lambda_g*(f_g*P - Q_g)) ramps it up
-    // toward ~8% of power as the reactor comes up.
+    // toward ~6.6% of power as the reactor comes up.
     decayHeatPools: DECAY_HEAT_GROUPS.map(
       g => g.fraction * (vessel.decayHeatPower ?? power)
     ),
@@ -4320,6 +4661,27 @@ function createNeutronicsFromCore(component: PlantComponent, state?: SimulationS
   // function the rate operator uses, so the debug display shows real values
   // at t=0 and critical initialization starts at exactly rho = 0.
   const init = computeReactivityComponents(neutronics, initInputs);
+
+  // Shut down, the fission rate is the source multiplied: N = S Λ / -rho, with
+  // the precursors in balance with it. With the rods set where the core is NOT
+  // subcritical there is no such balance; it starts from the one it had before
+  // they were pulled there (or, if even all of them would not hold it, from the
+  // source alone) and runs away from it.
+  if (startsShutDown(vessel)) {
+    neutronics.power = 0;
+    neutronics.decayHeatPools = DECAY_HEAT_GROUPS.map(g => g.fraction * (vessel.decayHeatPower ?? 0));
+    const rodsIn = init.total - controlRodWorth * rodPosition;
+    const rho = init.total < 0 ? init.total : rodsIn < 0 ? rodsIn : -1;
+    const N = normalizedNeutronSource(neutronics) * promptNeutronLifetime / -rho;
+    neutronics.power = N * nominalPower;
+    neutronics.precursorConcentration = delayedNeutronFraction * N / (precursorDecayConstant * promptNeutronLifetime);
+    console.log(
+      `[Factory] Core '${component.id}': starts shut down, rods ${(100 * rodPosition).toFixed(0)}% withdrawn, ` +
+      `reactivity ${(init.total * 1e5).toFixed(0)} pcm, ${neutronics.power.toPrecision(3)} W of fission`);
+    if (!(init.total < 0)) {
+      console.warn(`[Factory] Core '${component.id}': NOT subcritical at that rod position - its power will rise from the start`);
+    }
+  }
   neutronics.reactivity = init.total;
   neutronics.reactivityBreakdown = init.breakdown;
 
@@ -4437,23 +4799,113 @@ function createHeatExchangerThermalNode(component: PlantComponent, b: number): T
   // a 500 MW torch that blew the feed train to 270 bar in half a second.
   const seedTubeT = hx.tubeFluid?.temperature || hx.primaryFluid?.temperature || 570;
   const seedShellT = hx.shellFluid?.temperature || hx.secondaryFluid?.temperature || seedTubeT;
+  const tubes = hxTubeVolumes(hx, hxTubeBore(hx, hx.tubeOD || 0.022));
+  // Tubing is austenitic (304/316/Inconel/800H) unless the exchanger declares
+  // a ferritic steel, as feedwater heaters do. An undeclared material stays
+  // austenitic here: that is what steam generator tubing is made of.
+  const tubeSolid: SolidMaterial = hx.material === 'low-alloy-steel' ? 'carbon-steel' : 'stainless-steel';
   return {
     id: hxTubeMetalId(component.id, b),
     label: nBundles > 1
       ? `${component.label || 'HX'} Bundle ${b + 1} Tubes`
       : `${component.label || 'HX'} Tubes`,
     temperature: 0.5 * (seedTubeT + seedShellT),
-    mass: 50000 / nBundles,
-    // Exchanger tubing is austenitic (304/316/Inconel), not carbon steel -
-    // which is why the k here was 20 while the vessel walls' was 40, and the
-    // two now come from the two different correlations instead of two
-    // different guesses.
-    ...solidNodeProperties('stainless-steel', 0.5 * (seedTubeT + seedShellT)),
+    // The metal between the tubes' OD and their bore, over the same length the
+    // tube volume, heat area and friction use. It was a fixed 50 t for every
+    // exchanger - about right for a PWR steam generator, nine times the
+    // tubing in a small feedwater heater.
+    mass: (tubes.displaced - tubes.inside) * SOLID_DENSITY[tubeSolid] / nBundles,
+    ...solidNodeProperties(tubeSolid, 0.5 * (seedTubeT + seedShellT)),
     characteristicLength: 0.001,
     surfaceArea: (hx.tubeCount || 1000) * 0.5 / nBundles,
     heatGeneration: 0,
     maxTemperature: 900,
   };
+}
+
+/**
+ * Bundle `b` of a sectioned exchanger (operators/sectioned-exchanger.ts): its
+ * metal in equal zones along the tubes, from the bottom (or left) end, or the
+ * first port of a U-tube, each with a pair to the tube fluid and one to the
+ * shell's.
+ */
+function addSectionedBundle(component: PlantComponent, b: number, state: SimulationState): void {
+  const hx = component as any, N = EXCHANGER_ZONES, nBundles = hxBundleCount(hx);
+  const tubeNodeId = hxTubeNodeId(component.id, b), metalId = hxTubeMetalId(component.id, b), shellNodeId = `${component.id}-shell`;
+  const tube = state.flowNodes.get(tubeNodeId), metal = state.thermalNodes.get(metalId);
+  if (!tube || !metal) throw new Error(`[Factory] ${component.id}: bundle ${b + 1} has no tube or metal to put in sections`);
+  const uTube = hx.hxType === 'utube';
+  tube.sections = { shellNodeId, shellShare: 1 / nBundles, uTube };
+  state.thermalNodes.delete(metalId);
+  const tubeOD = hx.tubeOD || 0.022, bore = hxTubeInnerDiameter(tubeOD);
+  const length = Math.PI * hxTubeLength(hx) * (hx.tubeCount || 1000) / nBundles / N;
+  const standing = (hx.height || 5) - 0.6, upright = hxIsVertical(hx);
+  for (let k = 0; k < N; k++) {
+    const thermalNodeId = hxTubeZoneId(component.id, b, k);
+    const start = (component as HeatExchangerComponent).tubeZoneTemperatures?.[b]?.[k] ?? metal.temperature;
+    state.thermalNodes.set(thermalNodeId, {
+      ...metal, id: thermalNodeId, label: `${metal.label}, section ${k + 1} of ${N}`, temperature: start,
+      mass: metal.mass / N, surfaceArea: metal.surfaceArea / N,
+    });
+    state.convectionConnections.push({
+      id: `convection-${tubeNodeId}-z${k + 1}`, thermalNodeId, flowNodeId: tubeNodeId,
+      surfaceArea: length * bore, characteristicDiameter: tubeOD, section: { tubeNodeId, side: 'tube', zone: k },
+    });
+    // How high up the shell this stretch of tube is, for a shell part full
+    const rows = uTube ? N / 2 : N, row = uTube ? Math.min(k, N - 1 - k) : k;
+    state.convectionConnections.push({
+      id: `convection-${metalId}-z${k + 1}-shell`, thermalNodeId, flowNodeId: shellNodeId, obstacle: true,
+      surfaceArea: length * tubeOD, characteristicDiameter: tubeOD, section: { tubeNodeId, side: 'shell', zone: k },
+      tubeBottomElevation: 0.3 + (upright ? standing * row / rows : 0),
+      tubeHeight: upright ? standing / rows : standing,
+    });
+  }
+}
+
+/**
+ * Where each line meets a sectioned exchanger's bundle, which says which way
+ * each stream runs along it. Straight and helical tubes: their ports are its
+ * two ends. A U-tube's are the two ends of the way round, both at the shell's
+ * bottom (or left). The bundle fills the shell between its outermost nozzles,
+ * by their heights in an upright one, or as drawn.
+ */
+function placeLinesOnBundles(plantState: PlantState, state: SimulationState, connectionIds: string[]): void {
+  interface Nozzle { port: string; drawn: number; height: number; put: (x: number) => void }
+  const shells = new Map<string, Nozzle[]>();
+  const flows = new Map(state.flowConnections.map(c => [c.id, c]));
+  plantState.connections.forEach((line, i) => {
+    const flow = flows.get(connectionIds[i]);
+    if (!flow) return;
+    for (const isTo of [false, true]) {
+      const hx = plantState.components.get(isTo ? line.toComponentId : line.fromComponentId) as any;
+      if (hx?.type !== 'heatExchanger' || hx.tubeModel !== 'sectioned') continue;
+      const portId = isTo ? line.toPortId : line.fromPortId, upright = hxIsVertical(hx);
+      const port = hx.ports?.find((p: { id: string }) => p.id === portId);
+      if (!port) throw new Error(`[Factory] Heat exchanger '${hx.id}' has no port '${portId}', so which end of its tubes that is cannot be told.`);
+      const drawn = upright ? -port.position.y : port.position.x;
+      const put = (x: number): void => { if (isTo) flow.toBundlePosition = x; else flow.fromBundlePosition = x; };
+      if (portId.includes('-tube')) {
+        put(hx.hxType === 'utube' ? (/-tube-2(-b\d+)?$/.test(portId) ? 1 : 0) : drawn > 0 ? 1 : 0);
+        continue;
+      }
+      const list = shells.get(hx.id) ?? [];
+      list.push({ port: portId, drawn, height: upright ? (isTo ? flow.toElevation : flow.fromElevation) ?? NaN : NaN, put });
+      shells.set(hx.id, list);
+    }
+  });
+  for (const [id, nozzles] of shells) {
+    const by = (at: (n: Nozzle) => number): boolean => {
+      const lo = Math.min(...nozzles.map(at)), hi = Math.max(...nozzles.map(at));
+      if (!(hi > lo)) return false;
+      for (const n of nozzles) n.put((at(n) - lo) / (hi - lo));
+      return true;
+    };
+    if (by(n => n.height) || by(n => n.drawn)) continue;
+    // One nozzle, or several lines on one: nothing runs along the tubes
+    if (new Set(nozzles.map(n => n.port)).size === 1) { for (const n of nozzles) n.put(0.5); continue; }
+    throw new Error(`[Factory] Heat exchanger '${id}' is in sections, and its shell's nozzles are all at the same place ` +
+      `along the tubes, so which way the shell's stream runs cannot be told. Put them at different heights.`);
+  }
 }
 
 /**
@@ -4494,7 +4946,7 @@ function createHeatExchangerTubeNode(component: PlantComponent, b: number): Flow
     label: nBundles > 1
       ? `${component.label || 'HX'} Tube Bundle ${b + 1}`
       : `${component.label || 'HX'} Tube`,
-    fluid: createFluidState(
+    fluid: plainStart(component.id, hx.tubeFluid ?? hx.primaryFluid, plainLevel(hx.tubeFluid ?? hx.primaryFluid), tubeVolume, hx.initialNcg) ?? createFluidState(
       tubeTemp, tubePressure, tubePhase, tubeQuality, tubeVolume, hx.initialNcg
     ),
     volume: tubeVolume,
@@ -4504,6 +4956,7 @@ function createHeatExchangerTubeNode(component: PlantComponent, b: number): Flow
     // behave identically. Bore is OD minus two wall thicknesses; the wall
     // comes from the tube-side rating the same way the burst model sizes it.
     hydraulicDiameter: hxTubeBore(hx, tubeOD),
+    passageLength: hxTubeLength(hx),
     flowArea: (hx.tubeCount / nBundles) * Math.PI * Math.pow(hxTubeBore(hx, tubeOD) / 2, 2),
     height: hx.height,
     elevation,
@@ -4577,7 +5030,8 @@ function createHeatExchangerShellNode(component: PlantComponent): FlowNode {
   return {
     id: `${component.id}-shell`,
     label: `${component.label || 'HX'} Shell`,
-    fluid: createFluidState(shellTemp, shellPressure, phase, quality, shellVolume, shellNcg),
+    fluid: plainStart(component.id, hx.shellFluid ?? hx.secondaryFluid, plainLevel(hx.shellFluid ?? hx.secondaryFluid), shellVolume, shellNcg)
+      ?? createFluidState(shellTemp, shellPressure, phase, quality, shellVolume, shellNcg),
     volume: shellVolume,
     hydraulicDiameter: shellHydraulicDiameter,
     flowArea: shellFlowArea,
@@ -4734,6 +5188,7 @@ function createCrossVesselAnnulusNode(component: PlantComponent): FlowNode {
     volume: annulusVolume,
     hydraulicDiameter,
     flowArea,
+    passageLength: cv.length,
     height: 0,  // Horizontal, well-mixed
     elevation,
   };
@@ -5161,136 +5616,6 @@ function stampGasTurbineCones(plantState: PlantState, state: SimulationState): v
   }
 }
 
-/** How far above the component's base a node of a sectioned exchanger starts. */
-function hxSectionBase(component: PlantComponent | undefined, node: FlowNode | undefined): number {
-  return component?.type === 'heatExchanger' && node && hxAxialSections(component) > 1
-    ? node.elevation - absoluteBase(component) : 0;
-}
-
-/**
- * Cut a heat exchanger's tube, shell and metal nodes into `axialSections`
- * equal lengths (see hxAxialSections). Called with the whole ones just built.
- */
-function splitExchangerSections(component: HeatExchangerComponent, state: SimulationState): void {
-  const N = hxAxialSections(component);
-  if (N === 1) return;
-  const id = component.id;
-  if (component.hxType === 'utube' || hxBundleCount(component as any) > 1 || component.tubeModel === 'moving-boundary') {
-    throw new Error(`[Factory] Heat exchanger '${id}' is cut into ${N} lengths, which takes one lumped bundle of ` +
-      `straight or helical tubes: the two streams have to run past each other from end to end.`);
-  }
-  const vertical = hxIsVertical(component as any);
-  const start = component.axialState;
-  const seeded = start && start.metal.length === N ? start : undefined;
-  const cut = (base: string, side: 'tube' | 'shell') => {
-    const whole = state.flowNodes.get(base)!;
-    const V = whole.volume / N;
-    for (let k = 0; k < N; k++) {
-      const s = seeded?.[side][k];
-      const f = whole.fluid;
-      const part: FlowNode = {
-        ...whole, id: hxSectionId(base, k), label: `${whole.label} ${k + 1}/${N}`, volume: V,
-        fluid: s ? createFluidState(s.temperature, s.pressure, s.phase, s.quality, V, s.initialNcg)
-          : { ...f, mass: f.mass / N, internalEnergy: f.internalEnergy / N,
-            ...(f.ncg ? { ncg: scaleComposition(f.ncg, 1 / N) } : {}) },
-      };
-      if (vertical) {
-        part.height = whole.height! / N;
-        part.elevation = whole.elevation + k * part.height;
-      }
-      state.flowNodes.set(part.id, part);
-    }
-  };
-  cut(`${id}-tube`, 'tube');
-  cut(`${id}-shell`, 'shell');
-
-  const metal = state.thermalNodes.get(`${id}-tubes`)!;
-  // The metal there is, rather than a boiler's 50 t: how long a recuperator
-  // takes to warm is most of how long the plant takes to load
-  const od = (component as any).tubeOD || 0.022, bore = hxTubeBore(component, od);
-  const vol = hxTubeVolumes(component as any, bore);
-  const mass = (vol.displaced - vol.inside) * SOLID_DENSITY['stainless-steel'];
-  const links = state.convectionConnections.filter(c => c.thermalNodeId === metal.id);
-  state.convectionConnections = state.convectionConnections.filter(c => !links.includes(c));
-  for (let k = 0; k < N; k++) {
-    const T = seeded?.metal[k] ?? metal.temperature;
-    state.thermalNodes.set(hxSectionId(metal.id, k), {
-      ...metal, id: hxSectionId(metal.id, k), label: `${metal.label} ${k + 1}/${N}`,
-      temperature: T, mass: mass / N, surfaceArea: metal.surfaceArea / N,
-      ...solidNodeProperties('stainless-steel', T),
-    });
-    for (const c of links) {
-      const { tubeBottomElevation: _b, tubeHeight: _h, ...whole } = c;
-      state.convectionConnections.push({
-        ...whole, id: hxSectionId(c.id, k), surfaceArea: c.surfaceArea / N,
-        thermalNodeId: hxSectionId(metal.id, k), flowNodeId: hxSectionId(c.flowNodeId, k),
-      });
-    }
-  }
-}
-
-/** The shell side of a straight-tube exchanger as a friction passage: gas
- *  running along the tubes. (A helical one is a bank in crossflow, charged
- *  whole to its two ends by addHeatExchangerShellBundleLoss.) */
-function hxShellPassage(hx: PlantComponent, shell: FlowNode, weight: number): FrictionPassage[] {
-  return (hx as HeatExchangerComponent).hxType === 'helical' ? [] : [{
-    length: hxTubeLength(hx as any), hydraulicDiameter: shell.hydraulicDiameter,
-    flowArea: shell.flowArea, roughness: ROUGHNESS_DRAWN_TUBING, weight,
-  }];
-}
-
-/** Join the lengths of each sectioned exchanger, on both sides. */
-function linkExchangerSections(plantState: PlantState, state: SimulationState): void {
-  for (const [id, component] of plantState.components) {
-    const N = component.type === 'heatExchanger' ? hxAxialSections(component) : 1;
-    if (N === 1) continue;
-    const hx = component as any;
-    const od = hx.tubeOD || 0.022;
-    for (const base of [`${id}-tube`, `${id}-shell`]) {
-      const isTube = base.endsWith('-tube');
-      for (let k = 0; k + 1 < N; k++) {
-        const from = state.flowNodes.get(hxSectionId(base, k))!;
-        const L = hxTubeLength(hx) / N;
-        const passages: FrictionPassage[] = isTube
-          ? [{ length: hxTubeLength(hx), hydraulicDiameter: hxTubeInnerDiameter(od),
-            flowArea: hx.tubeCount * Math.PI * hxTubeInnerDiameter(od) ** 2 / 4,
-            roughness: ROUGHNESS_DRAWN_TUBING, weight: 1 / N }]
-          : hxShellPassage(component, from, 1 / N);
-        const line: FlowConnection = {
-          id: `flow-${from.id}-${hxSectionId(base, k + 1)}`,
-          fromNodeId: from.id, toNodeId: hxSectionId(base, k + 1),
-          flowArea: from.flowArea, hydraulicDiameter: Math.sqrt(4 * from.flowArea / Math.PI),
-          length: 0, inertiaLength: L, inertance: L / from.flowArea,
-          elevation: 0, fromElevation: hxIsVertical(hx) ? from.height : undefined, toElevation: hxIsVertical(hx) ? 0 : undefined,
-          resistanceCoeff: 0, frictionPassages: passages, massFlowRate: 0,
-        };
-        // Start it at the flow the lines on its ends start at
-        const at = (n: string, sign: number) => state.flowConnections.reduce((s, c) =>
-          s + (c.toNodeId === n ? sign : c.fromNodeId === n ? -sign : 0) * c.massFlowRate, 0);
-        line.massFlowRate = k === 0 ? at(from.id, 1)
-          : state.flowConnections.find(c => c.toNodeId === from.id && c.fromNodeId === hxSectionId(base, k - 1))!.massFlowRate;
-        state.flowConnections.push(line);
-      }
-    }
-  }
-}
-
-/**
- * Which length of a sectioned exchanger a port opens into: the one at the end
- * of the shell the port is drawn at. (`y` runs down the page, so the bottom
- * of a vertical shell is the positive end.)
- */
-function hxPortSection(component: PlantComponent, portId: string): number {
-  const N = hxAxialSections(component as any);
-  if (N === 1) return 0;
-  const port = component.ports?.find(p => p.id === portId || p.id.endsWith(portId));
-  const along = port && (hxIsVertical(component as any) ? -port.position.y : port.position.x);
-  if (!along) {
-    throw new Error(`[Factory] Heat exchanger '${component.id}': cannot tell which end port '${portId}' is at.`);
-  }
-  return along < 0 ? 0 : N - 1;
-}
-
 /**
  * Tube-side flow node a heat-exchanger tube port opens into. Multi-bundle
  * exchangers suffix their tube ports with `-b{n}`; an unsuffixed port is the
@@ -5306,7 +5631,7 @@ function hxTubePortNodeId(component: PlantComponent, portId: string): string {
       `different bundle count - re-place the connection or restore the bundle count.`
     );
   }
-  return hxSectionId(hxTubeNodeId(component.id, b), hxPortSection(component, portId));
+  return hxTubeNodeId(component.id, b);
 }
 
 /** Form loss (K) of a line that states none: a nozzle in, a nozzle out, and the
@@ -5318,6 +5643,54 @@ export const DEFAULT_FORM_LOSS = 5;
  * `localElevation` above the component's base. Most components are one node
  * under their own id; the rest say which of theirs by the port.
  */
+/** Level boundaries of a core's gas, m above its floor (one level: its ends). */
+function coreCuts(component: PlantComponent): number[] {
+  const c = component as { id: string; height?: number; coreBottomElevation?: number };
+  const grid = coreGrid(component as any);
+  const height = c.height ?? 0;
+  return grid.single ? [0, height]
+    : coreLevelCuts(c.id, grid, height, c.coreBottomElevation ?? 0.5, coreCylinder(component).activeHeight);
+}
+
+/**
+ * The temperatures a nodalized gas-cooled core starts at, from the plant's own
+ * drawing: the lines into the core say where the gas enters and how warm, the
+ * core's stated temperature is what it leaves at, and the lines out say where.
+ * Undefined (the core starts at one temperature) for a single node, a core that
+ * boils (or a bed of pebbles with liquid in it), one that starts shut down (no power to warm the gas), and one
+ * with no through-flow between two levels.
+ */
+function nodalizedCoreStart(
+  component: PlantComponent, grid: CoreGrid, plantState: PlantState,
+): CoreStartProfile | undefined {
+  const outlet = component.fluid?.temperature;
+  const phase = component.fluid?.phase;
+  const warmed = phase === 'vapor' || (phase === 'liquid' && (component as any).fuelForm !== 'pebbles');
+  if (grid.single || !warmed || outlet === undefined || startsShutDown(component as any)) return undefined;
+  const level = (portId: string, z: number | undefined) =>
+    grid.gasNodeIds.indexOf(coreBarrelPortNodeId(component, portId, grid, coreCuts(component), z));
+  let from: { level: number; T: number } | undefined;
+  for (const c of plantState.connections) {
+    if (c.toComponentId !== component.id) continue;
+    const T = plantState.components.get(c.fromComponentId)?.fluid?.temperature;
+    if (T !== undefined) from ??= { level: level(c.toPortId, c.toElevation), T };
+  }
+  const to = plantState.connections.find(c => c.fromComponentId === component.id);
+  if (!from || !to) return undefined;
+  const toLevel = level(to.fromPortId, to.fromElevation);
+  if (toLevel === from.level) return undefined;
+  return coreStartProfile(grid, from.T, outlet, from.level, toLevel);
+}
+
+/** Whether the lines into a core open below those out of it. */
+function coreFlowsUp(component: PlantComponent, grid: CoreGrid, plantState: PlantState): boolean {
+  const level = (portId: string, z: number | undefined) =>
+    grid.gasNodeIds.indexOf(coreBarrelPortNodeId(component, portId, grid, coreCuts(component), z));
+  const into = plantState.connections.find(c => c.toComponentId === component.id);
+  const out = plantState.connections.find(c => c.fromComponentId === component.id);
+  return !!into && !!out && level(into.toPortId, into.toElevation) < level(out.fromPortId, out.fromElevation);
+}
+
 function portNodeId(
   plantState: PlantState, componentId: string, portId: string, localElevation: number | undefined,
 ): string {
@@ -5327,8 +5700,7 @@ function portNodeId(
     // which bundle they open into.
     case 'heatExchanger':
       if (portId.includes('tube')) return hxTubePortNodeId(component, portId);
-      return portId.includes('shell')
-        ? hxSectionId(`${componentId}-shell`, hxPortSection(component, portId)) : componentId;
+      return portId.includes('shell') ? `${componentId}-shell` : componentId;
 
     // A building divided by floors answers at the ROOM the line reaches, found
     // from the connection's own elevation. An undivided building keeps its
@@ -5344,11 +5716,15 @@ function portNodeId(
       return portId.endsWith('pump-suction') || portId.endsWith('pump-discharge')
         ? `${componentId}-pump` : componentId;
 
-    // A nodalized core barrel: the `-top` port opens into its top level, every
-    // other port into the core node itself (which is the BOTTOM level - see
-    // coreBarrelPortNodeId on what that assumes about flow direction).
+    // A nodalized core barrel: a port opens into the level at its height (the
+    // bottom one is the core node itself - see coreBarrelPortNodeId on what
+    // that assumes about flow direction).
     case 'coreBarrel':
-      return coreBarrelPortNodeId(component as any, portId, coreGrid(component as any));
+      return coreBarrelPortNodeId(component, portId, coreGrid(component as any),
+        coreCuts(component), localElevation);
+
+    case 'iceCondenser':
+      return iceLevelNodeId(componentId, iceCondenserPortKind(componentId, portId) === 'outlet' ? ICE_LEVELS - 1 : 0);
 
     case 'crossVessel':
       return portId.includes('inner') ? `${componentId}-inner`
@@ -5400,9 +5776,9 @@ export function portNodeVolume(
   for (let before = 0; before < family.size;) {
     before = family.size;
     for (const [id, c] of all) {
-      if (c.type !== 'coreBarrel' && c.type !== 'heatExchanger' && c.type !== 'separator') continue;
+      if (c.type !== 'coreBarrel' && c.type !== 'heatExchanger' && c.type !== 'separator' && c.type !== 'iceCondenser') continue;
       const holder = c.containedBy;
-      if (holder && family.has(holder) && all.get(holder)!.type !== 'building') family.add(id);
+      if (holder && family.has(holder) && (all.get(holder)!.type === 'building') === (c.type === 'iceCondenser')) family.add(id);
     }
   }
   // A build draws the strength of its walls; this one must not shift the
@@ -5496,28 +5872,117 @@ function addHeatExchangerTubeFriction(
       hydraulicDiameter: tubeID,
       flowArea: aTubes,
       roughness: ROUGHNESS_DRAWN_TUBING,
-      // the lines between a sectioned exchanger's lengths carry the rest
-      weight: 0.5 / hxAxialSections(comp),
+      weight: 0.5,
     });
   }
 }
 
-/** A sectioned exchanger's shell drag, on the lines at its two ends (the rest
- *  is on the lines between its lengths). */
+/**
+ * The drag of a sectioned exchanger's shell, half on each of the lines at its
+ * ends. Its stream runs along the tubes, so what it rubs on is their outsides.
+ * (A helical bank is crossed row by row: addHeatExchangerShellBundleLoss.)
+ */
 function addSectionedShellFriction(
   flowConnection: FlowConnection, plantState: PlantState, state: SimulationState,
 ): void {
   for (const nodeId of [flowConnection.fromNodeId, flowConnection.toNodeId]) {
-    const hx = plantState.components.get(nodeId.replace(/-shell(-s\d+)?$/, ''));
-    if (!isHxShellNodeId(nodeId) || hx?.type !== 'heatExchanger' || hxAxialSections(hx) === 1) continue;
-    (flowConnection.frictionPassages ??= []).push(
-      ...hxShellPassage(hx, state.flowNodes.get(nodeId)!, 0.5 / hxAxialSections(hx)));
+    if (!nodeId.endsWith('-shell')) continue;
+    const hx = plantState.components.get(nodeId.slice(0, -'-shell'.length)) as HeatExchangerComponent | undefined;
+    if (hx?.type !== 'heatExchanger' || hx.tubeModel !== 'sectioned' || hx.hxType === 'helical') continue;
+    const shell = state.flowNodes.get(nodeId)!;
+    (flowConnection.frictionPassages ??= []).push({
+      // A U-tube goes up the shell and back down; the shell's stream goes up it once
+      length: hxTubeLength(hx as any) / (hx.hxType === 'utube' ? 2 : 1),
+      hydraulicDiameter: shell.hydraulicDiameter, flowArea: shell.flowArea,
+      roughness: ROUGHNESS_DRAWN_TUBING, weight: 0.5,
+    });
   }
 }
 
 /**
  * Create a flow connection from a plant connection
  */
+/**
+ * The fuel of every core that is a single node, a pebble bed or a bundle of
+ * rods, as the resistance it is to the lines that run through it. (A core of
+ * several levels has its fuel between them: core-cells.ts. Of rods only the
+ * first half of the bottom level is left for the lines at its foot, and the last
+ * half of the top one for those at its head.)
+ *
+ * All the flow crosses the fuel once, between the lines at its foot and those at
+ * its head, so half of it goes on each side. Each half is then priced at its own
+ * end's fluid, cold going in and hot coming out, which for a core heated evenly
+ * comes to the whole at its own mean. Several lines at one end share its half
+ * by their areas, as they share the flow. A defuelling chute is a dead end and
+ * takes no part. A core with lines at one end only has no flow through its fuel. A
+ * hole that opens in the barrel later takes its share from the node (fuelToHole).
+ */
+function singleNodeFuel(plantState: PlantState, state: SimulationState): Map<Connection, FrictionPassage[]> {
+  const beds = new Map<Connection, FrictionPassage[]>();
+  for (const [id, core] of plantState.components) {
+    const c = core as any;
+    const grid = coreGrid(c);
+    if (!(c.fuelRodCount > 0) || core.type === 'pool' || (c.fuelForm === 'pebbles' && !grid.single)) continue;
+    const pebbles = c.fuelForm === 'pebbles' ? corePebbleGeometry(core) : undefined, rods = pebbles ? undefined : coreRodGeometry(core);
+    const geo = (pebbles ?? rods)!;
+    const fuel = (length: number, share?: number, level?: string): FrictionPassage =>
+      pebbles ? pebbleBedPassage(pebbles, length, share) : rodBundlePassage(id, rods!, length, share, level);
+    const middle = (c.coreBottomElevation ?? 0.5) + geo.activeHeight / 2;
+    const foot: Connection[] = [], head: Connection[] = [];
+    for (const line of plantState.connections) {
+      const from = line.fromComponentId === id;
+      if (!from && line.toComponentId !== id) continue;
+      const other = plantState.components.get(from ? line.toComponentId : line.fromComponentId) as any;
+      if (other?.pebbleChute) continue;
+      const portId = from ? line.fromPortId : line.toPortId;
+      const y = c.ports?.find((p: { id: string }) => p.id === portId)?.position.y ?? 0;
+      const at = (from ? line.fromElevation : line.toElevation) ?? c.height / 2 - y;
+      (at < middle ? foot : head).push(line);
+    }
+    if (!foot.length || !head.length) continue;
+    const heightOf = (a: number): number => geo.activeHeight * (grid.levelBounds[a + 1] - grid.levelBounds[a]);
+    const named = (a: number): string | undefined => grid.single ? undefined : grid.gasNodeIds[a];
+    for (const [a, levelId] of grid.gasNodeIds.entries()) {
+      const node = state.flowNodes.get(levelId);
+      if (!node) throw new Error(`[Factory] Core '${id}' has no flow node '${levelId}' for its fuel to stand in.`);
+      const bottom = (c.coreBottomElevation ?? 0.5) + grid.levelBounds[a] * geo.activeHeight - (a === 0 ? 0 : coreLevelBase(state, id, levelId));
+      node.fuelPassage = { bottom, top: bottom + heightOf(a), passage: fuel(heightOf(a), 1, named(a)) };
+    }
+    for (const [lines, end] of [[foot, 0], [head, grid.nLevels - 1]] as const) {
+      const total = lines.reduce((sum, l) => sum + (l.flowArea ?? 1), 0);
+      for (const l of lines) {
+        beds.set(l, [...(beds.get(l) ?? []), fuel(heightOf(end) / 2, (l.flowArea ?? 1) / total, named(end))]);
+      }
+    }
+  }
+  return beds;
+}
+
+/**
+ * Velocity heads lost in the fittings of pipe `id`, for the stirring they give
+ * (flame-acceleration.ts): one end's and then the other's. Lines sharing an end
+ * count by their bores, so a small tap hardly tells. It is the fittings alone: what
+ * the line is charged for a separator or a bed of pebbles is not in the pipe's bore.
+ */
+function pipeFittings(id: string, plantState: PlantState, state: SimulationState): number {
+  const ends = new Map<string, { area: number; loss: number }>();
+  const ids = assignFlowConnectionIds(plantState.connections);
+  plantState.connections.forEach((c, i) => {
+    const line = state.flowConnections.find(f => f.id === ids[i]);
+    if (!line) return;
+    // The fittings between two pipes are half in each
+    const between = [c.fromComponentId, c.toComponentId].every(x => plantState.components.get(x)?.type === 'pipe');
+    for (const port of [c.fromComponentId === id && c.fromPortId, c.toComponentId === id && c.toPortId]) {
+      if (port === false) continue;
+      const end = ends.get(port) ?? { area: 0, loss: 0 };
+      ends.set(port, end);
+      end.area += line.flowArea;
+      end.loss += line.flowArea * (c.resistanceCoeff ?? DEFAULT_FORM_LOSS) * (between ? 0.5 : 1);
+    }
+  });
+  return [...ends.values()].reduce((k, e) => k + e.loss / e.area, 0);
+}
+
 function createFlowConnectionFromPlantConnection(
   connection: Connection,
   plantState: PlantState,
@@ -5570,7 +6035,15 @@ function createFlowConnectionFromPlantConnection(
   const localElevationOf = (
     component: PlantComponent | undefined,
     stated: number | undefined,
-  ): number | undefined => (component?.type === 'pipe' ? 0 : stated);
+    nodeId: string,
+  ): number | undefined => {
+    if (component?.type === 'pipe') return 0;
+    // A room of a building, or a level of an ice bed, starts partway up the
+    // component the height was given over
+    const node = state.flowNodes.get(nodeId);
+    if (stated === undefined || !node || (component?.type !== 'building' && component?.type !== 'iceCondenser')) return stated;
+    return stated - (node.elevation - absoluteBase(component));
+  };
   // A separator's ports open onto parts of its cross-section (the film on the
   // wall, the steam core), not onto heights the connection could state
   const separatorEnd = (component: PlantComponent | undefined, portId: string) =>
@@ -5580,13 +6053,15 @@ function createFlowConnectionFromPlantConnection(
       : undefined;
   const fromSep = separatorEnd(fromComponent, connection.fromPortId);
   const toSep = separatorEnd(toComponent, connection.toPortId);
-  // A length of a sectioned exchanger starts part-way up it
-  const inSection = (component: PlantComponent | undefined, nodeId: string, stated: number | undefined) =>
-    stated === undefined ? undefined : stated - hxSectionBase(component, state.flowNodes.get(nodeId));
-  const localFrom = fromSep?.elevation
-    ?? inSection(fromComponent, fromNodeId, localElevationOf(fromComponent, connection.fromElevation));
-  const localTo = toSep?.elevation
-    ?? inSection(toComponent, toNodeId, localElevationOf(toComponent, connection.toElevation));
+  // A nodalized core's port heights are stated from the barrel's floor; the
+  // level the port opens into counts from its own
+  const inLevel = (component: PlantComponent | undefined, nodeId: string, local: number | undefined) =>
+    component?.type === 'coreBarrel' && nodeId !== component.id && local !== undefined
+      ? local - coreLevelBase(state, component.id, nodeId) : local;
+  const localFrom = fromSep?.elevation ??
+    inLevel(fromComponent, fromNodeId, localElevationOf(fromComponent, connection.fromElevation, fromNodeId));
+  const localTo = toSep?.elevation ??
+    inLevel(toComponent, toNodeId, localElevationOf(toComponent, connection.toElevation, toNodeId));
   const pointOf = (
     component: PlantComponent | undefined,
     nodeId: string,
@@ -5609,6 +6084,18 @@ function createFlowConnectionFromPlantConnection(
   };
   const fromPointOrEnv = pointOf(fromComponent, fromNodeId, localFrom);
   const toPointOrEnv = pointOf(toComponent, toNodeId, localTo);
+  // A core barrel stands open at the bottom, a flat mouth hung over the vessel's
+  // floor. Left to its bore it was taken for a hole three metres tall in the
+  // vessel's side, or a drain in its floor, and either way drew up into the core
+  // whatever puddle lay half a metre below it.
+  const underBarrel = ([[fromComponent, toComponent, localFrom], [toComponent, fromComponent, localTo]] as const)
+    .some(([barrel, vessel, at]) => barrel?.type === 'coreBarrel' && vessel !== undefined
+      && barrel.containedBy === vessel.id && at !== undefined && at <= 0);
+  const flatMouth = underBarrel ? FLUSH_MOUTH : undefined;
+  // An ice bed's drains are many, and open flush in its floor: what stands an
+  // inch deep over them runs in, however wide they are together
+  const drainMouth = (component: PlantComponent | undefined, portId: string): number | undefined =>
+    component?.type === 'iceCondenser' && iceCondenserPortKind(component.id, portId) === 'drain' ? FLUSH_MOUTH : undefined;
   const fromPoint = fromPointOrEnv ?? toPointOrEnv!;
   const toPoint = toPointOrEnv ?? fromPointOrEnv!;
   const elevationChange = toPoint - fromPoint;
@@ -5647,6 +6134,7 @@ function createFlowConnectionFromPlantConnection(
     // A stated area keeps the bore that area implies, which is what it was
     // given above.
   }
+  const roughness: number | undefined = (connection as any).roughness ?? (pipeEnd as any)?.roughness;
   // A connection with no run of its own touching a pipe is a stub: it spans
   // from the middle of each pipe it joins (where that pipe's node sits - see
   // pipeMidRun) to the joint, so it takes HALF of each such pipe's length.
@@ -5730,8 +6218,8 @@ function createFlowConnectionFromPlantConnection(
     toElevation: connToElevation,
     fromPhaseTolerance: fromSep?.tolerance ?? fromPhaseTolerance,
     toPhaseTolerance: toSep?.tolerance ?? toPhaseTolerance,
-    fromOpeningHeight: fromSep?.openingHeight ?? connection.fromOpeningHeight,
-    toOpeningHeight: toSep?.openingHeight ?? connection.toOpeningHeight,
+    fromOpeningHeight: fromSep?.openingHeight ?? connection.fromOpeningHeight ?? flatMouth ?? drainMouth(fromComponent, connection.fromPortId),
+    toOpeningHeight: toSep?.openingHeight ?? connection.toOpeningHeight ?? flatMouth ?? drainMouth(toComponent, connection.toPortId),
     fromHoleDiameter: connection.fromHoleDiameter,
     toHoleDiameter: connection.toHoleDiameter,
     // FORM-loss coefficient: user-specifiable per connection (loop hydraulics
@@ -5747,11 +6235,10 @@ function createFlowConnectionFromPlantConnection(
     // and the geometric friction a plant pipe adds on top (f*L/D is ~0.06 for
     // a 2 m run of 0.7 m bore) is far too small to replace it.
     resistanceCoeff,
-    // Wall roughness, where the connection says. Unset leaves the default
-    // (commercial steel pipe) to connectionFrictionPassages.
-    ...((connection as any).roughness !== undefined
-      ? { roughness: (connection as any).roughness }
-      : {}),
+    // Wall roughness: the connection's own, or that of the pipe it takes its
+    // bore from. Unset leaves the default (commercial steel pipe) to
+    // connectionFrictionPassages.
+    ...(roughness !== undefined ? { roughness } : {}),
     // Vena-contracta discharge coefficient for choked flow. Only burst-created
     // break connections used to be able to set this, so an ordinary connection
     // could never be told it was a sharp orifice (0.61) or a smooth nozzle
@@ -5927,9 +6414,20 @@ function createReflectorThermalNodes(plantState: PlantState, state: SimulationSt
         `coolant-based derivation stand.`);
     }
     const outerStart = explicitStart?.outer ?? startNode.fluid.temperature;
-    const innerStart = explicitStart?.inner ?? (coolantNode
-      ? 0.5 * (coolantNode.fluid.temperature + outerStart)
-      : outerStart);
+    // Level by level where the core is: a stated temperature is the one beside
+    // a core at its outlet temperature, so a cooler level's graphite sits
+    // proportionally nearer the inlet's.
+    const profile = nodalizedCoreStart(component, grid, plantState);
+    const besideLevel = (stated: number, level: number): number => !profile || profile.outlet === profile.inlet
+      ? stated
+      : profile.inlet + (stated - profile.inlet) * (profile.gas[level] - profile.inlet) / (profile.outlet - profile.inlet);
+    const outerStartAt = (level: number): number =>
+      explicitStart ? besideLevel(explicitStart.outer, level) : outerStart;
+    const innerStartAt = (level: number): number => {
+      if (explicitStart) return besideLevel(explicitStart.inner, level);
+      const gas = profile?.gas[level] ?? coolantNode?.fluid.temperature;
+      return gas === undefined ? outerStart : 0.5 * (gas + outerStart);
+    };
     const shell = (
       shellId: string, label: string, temperature: number, mass: number,
       faceArea: number, gasNodeId: string | undefined,
@@ -5943,7 +6441,7 @@ function createReflectorThermalNodes(plantState: PlantState, state: SimulationSt
       // constant is only a fallback for consumers that ignore the model.
       specificHeat: 1700,
       specificHeatModel: 'graphite',
-      thermalConductivity: NBG_18.k300,
+      thermalConductivity: reflectorConductivity(temperature),
       conductivityModel: 'graphite',
       characteristicLength: refGeo.thickness / 2,
       surfaceArea: faceArea,
@@ -5975,10 +6473,10 @@ function createReflectorThermalNodes(plantState: PlantState, state: SimulationSt
       const where = grid.nLevels === 1 ? '' : ` (level ${seg.level + 1})`;
       const levelGasId = grid.gasNodeIds[seg.level];
       state.thermalNodes.set(seg.innerId, shell(
-        seg.innerId, `${coreLabel} Reflector (inner)${where}`, innerStart,
+        seg.innerId, `${coreLabel} Reflector (inner)${where}`, innerStartAt(seg.level),
         seg.innerMass, seg.innerArea, levelGasId));
       state.thermalNodes.set(seg.outerId, shell(
-        seg.outerId, `${coreLabel} Reflector (outer)${where}`, outerStart,
+        seg.outerId, `${coreLabel} Reflector (outer)${where}`, outerStartAt(seg.level),
         seg.outerMass, seg.outerArea, outerNode ? outerId : undefined));
 
       // Between the shells: graphite from one volume-mean radius to the
@@ -5991,7 +6489,6 @@ function createReflectorThermalNodes(plantState: PlantState, state: SimulationSt
         conductance: 0, // the graphite path below is the whole of it
         graphiteConduction: {
           shapeFactor: seg.shellShapeFactor,
-          k300: NBG_18.k300,
         },
       });
 
@@ -6002,7 +6499,8 @@ function createReflectorThermalNodes(plantState: PlantState, state: SimulationSt
         flowNodeId: levelGasId,
         surfaceArea: seg.innerArea,
         characteristicDiameter: 2 * refGeo.coreRadius,
-        tubeBottomElevation: coreBottomElevation + seg.bottomOffset,
+        tubeBottomElevation: coreBottomElevation + seg.bottomOffset -
+          coreLevelBase(state, grid.gasNodeIds[0], levelGasId),
         tubeHeight: seg.sideHeight,
       });
 
@@ -6040,12 +6538,10 @@ function createReflectorThermalNodes(plantState: PlantState, state: SimulationSt
           voidFraction: PEBBLE_BED_VOID_FRACTION, // random close packing of spheres
           particleDiameter: pebbleGeo.pebbleDiameter,
           emissivity: A3_3.emissivity,
-          solidK300: A3_3.k300,
           shapeFactor: bedShapeFactor,
           seriesShapeFactor:
             (2 * Math.PI * seg.sideHeight) /
             Math.log(refGeo.innerMidRadius / refGeo.coreRadius),
-          seriesK300: NBG_18.k300,
         },
       });
     }
@@ -6064,7 +6560,7 @@ function createReflectorThermalNodes(plantState: PlantState, state: SimulationSt
           fromNodeId: fromId,
           toNodeId: toId,
           conductance: 0, // the graphite path below is the whole of it
-          graphiteConduction: { shapeFactor, k300: NBG_18.k300 },
+          graphiteConduction: { shapeFactor },
         });
       }
     }
@@ -6094,6 +6590,7 @@ function createReflectorThermalNodes(plantState: PlantState, state: SimulationSt
         id: `convection-${seg.innerId}-outer`,
         thermalNodeId: seg.outerId,
         flowNodeId: outerId,
+        obstacle: true,
         surfaceArea: seg.outerArea,
         characteristicDiameter: 2 * refGeo.outerRadius,
       });
@@ -6227,7 +6724,6 @@ function createReflectorThermalNodes(plantState: PlantState, state: SimulationSt
           graphiteConduction: {
             shapeFactor: (2 * Math.PI * barrelHeight * fLat) /
               Math.log(refGeo.outerRadius / refGeo.outerMidRadius),
-            k300: NBG_18.k300,
             // The barrel's own inner half-thickness, live in its temperature:
             // this steel runs from startup cold to several hundred degrees in
             // a loss of forced cooling, and its k falls by nearly half across
@@ -6291,6 +6787,124 @@ function createReflectorThermalNodes(plantState: PlantState, state: SimulationSt
   }
 }
 
+/**
+ * Cut the ice condenser's one node into levels, each with its own ice and the
+ * open plenum in with the lowest, and join them up: the bottom stands in what
+ * comes in and melts first, the top in what is left of it.
+ */
+function divideIceBed(component: IceCondenserComponent, state: SimulationState): void {
+  const { id } = component, sizes = iceCondenserSizes(component);
+  const T = component.iceTemperature;
+  if (!(T > 0 && T < ICE_MELTING_POINT)) throw new Error(`[Factory] '${id}': ice at ${T} K is not ice.`);
+  const left = component.iceLeft ?? Array.from({ length: ICE_LEVELS }, () => component.iceMass / ICE_LEVELS);
+  if (left.length !== ICE_LEVELS) throw new Error(`[Factory] '${id}': says how much ice is left at ${left.length} levels of ${ICE_LEVELS}.`);
+  const whole = state.flowNodes.get(id)!, rise = component.bedHeight / ICE_LEVELS;
+  for (let k = 0; k < ICE_LEVELS; k++) {
+    const plenum = k === 0 ? sizes.plenumHeight : 0, height = plenum + rise;
+    const volume = sizes.planArea * height - sizes.iceCrossSection * rise, share = volume / whole.volume;
+    const { fluid } = whole;
+    const nodeId = iceLevelNodeId(id, k);
+    state.flowNodes.set(nodeId, {
+      ...whole,
+      id: nodeId,
+      label: `${component.label || 'Ice Condenser'} (level ${k + 1} of ${ICE_LEVELS})`,
+      volume, height,
+      elevation: whole.elevation + (k === 0 ? 0 : sizes.plenumHeight + k * rise),
+      fluid: {
+        ...fluid,
+        mass: fluid.mass * share,
+        internalEnergy: fluid.internalEnergy * share,
+        ...(fluid.ncg ? { ncg: scaleComposition(fluid.ncg, share) } : {}),
+        ...(fluid.gasVolume !== undefined ? { gasVolume: fluid.gasVolume * share } : {}),
+      },
+      internalObstructions: [{ bottomElevation: plenum, topElevation: height, crossSectionalArea: sizes.iceCrossSection }],
+    });
+    state.thermalNodes.set(iceNodeId(id, k), {
+      id: iceNodeId(id, k),
+      label: `${component.label || 'Ice Condenser'} Ice (level ${k + 1} of ${ICE_LEVELS})`,
+      temperature: T,
+      mass: left[k],
+      initialMass: component.iceMass / ICE_LEVELS,
+      specificHeat: ICE_SPECIFIC_HEAT,
+      thermalConductivity: 2.2,
+      characteristicLength: component.basketDiameter,
+      surfaceArea: sizes.basketArea / ICE_LEVELS,
+      heatGeneration: 0,
+      maxTemperature: ICE_MELTING_POINT,
+      ice: { faceConductance: iceFaceConductance(component.basketDiameter, sizes.packing), film: 0, below: k > 0 ? iceNodeId(id, k - 1) : undefined },
+    });
+    state.convectionConnections.push({
+      id: iceConvectionId(id, k),
+      thermalNodeId: iceNodeId(id, k),
+      flowNodeId: nodeId,
+      obstacle: true,
+      surfaceArea: sizes.basketArea / ICE_LEVELS,
+      scaleWithMassOf: iceNodeId(id, k),
+      meltingWall: true,
+      roughness: ICE_ROUGHNESS,
+      tubeBottomElevation: plenum,
+      tubeHeight: rise,
+      characteristicDiameter: component.basketDiameter,
+      flowPassageArea: sizes.freeFlowArea,
+      flowHydraulicDiameter: sizes.hydraulicDiameter,
+    });
+    if (k === 0) continue;
+    // Water that lands on a level's floor runs on down through here against
+    // the steam coming up (operators/exchange-flow.ts)
+    const below = state.flowNodes.get(iceLevelNodeId(id, k - 1))!;
+    state.flowConnections.push({
+      id: `flow-${below.id}-${nodeId}`,
+      fromNodeId: below.id,
+      toNodeId: nodeId,
+      flowArea: sizes.freeFlowArea,
+      hydraulicDiameter: sizes.hydraulicDiameter,
+      length: rise,
+      elevation: 0,
+      fromElevation: below.height,
+      toElevation: 0,
+      resistanceCoeff: ICE_LATTICE_LOSS,
+      roughness: ICE_ROUGHNESS,
+      massFlowRate: 0,
+    } as FlowConnection);
+  }
+}
+
+/** One outdoors has no gas of its own to work on, and gets nothing. */
+function createRecombiners(plantState: PlantState, state: SimulationState): void {
+  for (const component of plantState.components.values()) {
+    if (component.type !== 'recombiner') continue;
+    const { id } = component, capacity = recombinerCapacity(component);
+    const holder = component.containedBy ? plantState.components.get(component.containedBy) : undefined;
+    const room = holder ? state.flowNodes.get(containerNodeIdFor(component, holder, state)) : undefined;
+    if (!room) {
+      console.warn(`[Factory] Recombiner '${component.label || id}' is not inside anything that holds gas: it does nothing.`);
+      continue;
+    }
+    const temperature = component.catalystTemperature ?? room.fluid.temperature;
+    state.thermalNodes.set(catalystNodeId(id), {
+      id: catalystNodeId(id),
+      label: `${component.label || 'Recombiner'} Catalyst`,
+      temperature,
+      mass: CATALYST_MASS * capacity,
+      ...solidNodeProperties('stainless-steel', temperature),
+      characteristicLength: 0.0015,
+      surfaceArea: CATALYST_AREA * capacity,
+      heatGeneration: 0,
+      maxTemperature: 1700,   // K - the steel under it melts
+      recombiner: { capacity },
+    });
+    state.convectionConnections.push({
+      id: catalystConvectionId(id),
+      thermalNodeId: catalystNodeId(id),
+      flowNodeId: room.id,
+      surfaceArea: CATALYST_AREA * capacity,
+      characteristicDiameter: CATALYST_HEIGHT,
+      tubeBottomElevation: absoluteBase(component) + CATALYST_BOTTOM - room.elevation,
+      tubeHeight: CATALYST_HEIGHT,
+    });
+  }
+}
+
 function createPoolStructures(plantState: PlantState, state: SimulationState): void {
   for (const [id, component] of plantState.components) {
     if (component.type !== 'pool' || !state.flowNodes.has(id)) continue;
@@ -6309,6 +6923,21 @@ function createPoolStructures(plantState: PlantState, state: SimulationState): v
       outsideNodeId: room && state.flowNodes.has(room) ? room : ENVIRONMENT_NODE_ID,
     });
   }
+}
+
+/**
+ * Where a component's outside stands in the room around it, so that water on
+ * the room's floor wets it up to its level (effectiveSurfaceAreas). Without
+ * it the water wets the share of the outside that it fills of the ROOM, which
+ * for a puddle in a containment is nothing. `bottom` is absolute; the area is
+ * taken as spread evenly over `height`.
+ */
+function standingIn(
+  state: SimulationState, roomId: string, bottom: number, height: number,
+): { tubeBottomElevation?: number; tubeHeight?: number } {
+  const room = state.flowNodes.get(roomId);
+  if (!room || room.isBoundary || !(height > 0)) return {};
+  return { tubeBottomElevation: bottom - room.elevation, tubeHeight: height };
 }
 
 function createWallThermalNodes(plantState: PlantState, state: SimulationState): void {
@@ -6349,8 +6978,8 @@ function createWallThermalNodes(plantState: PlantState, state: SimulationState):
         id: `${id}-wall`,
         label: `${component.label || id} surface`,
         temperature: flow.fluid.temperature,
-        mass: area * surface.thickness * SOLID_DENSITY['carbon-steel'],
-        ...solidNodeProperties('carbon-steel', flow.fluid.temperature),
+        mass: area * surface.thickness * SOLID_DENSITY[thermalMaterialOf(comp.material)],
+        ...solidNodeProperties(thermalMaterialOf(comp.material), flow.fluid.temperature),
         characteristicLength: surface.thickness,
         surfaceArea: area,
         heatGeneration: 0,
@@ -6375,8 +7004,10 @@ function createWallThermalNodes(plantState: PlantState, state: SimulationState):
           id: `convection-${id}-wall-outer`,
           thermalNodeId: `${id}-wall`,
           flowNodeId: cavityId,
+          obstacle: true,
           surfaceArea: area,
           characteristicDiameter: surface.diameter,
+          ...standingIn(state, cavityId, absoluteBase(component), surface.height),
         });
       }
       created++;
@@ -6397,32 +7028,24 @@ function createWallThermalNodes(plantState: PlantState, state: SimulationState):
         const { innerDiameter: dia, thickness: hxThick } = hxShellWall(comp);
         const len = Math.max(comp.width || 1, comp.height || 1);
         const hxArea = Math.PI * dia * len + 2 * Math.PI * (dia / 2) * (dia / 2);
-        // One shell round all the lengths of a sectioned exchanger: it settles
-        // among them, not at the end the first one happens to be
-        const lengths = hxAxialSections(component);
-        const shellStart = Array.from({ length: lengths }, (_, k) =>
-          state.flowNodes.get(hxSectionId(`${id}-shell`, k))!.fluid.temperature)
-          .reduce((a, b) => a + b, 0) / lengths;
         state.thermalNodes.set(`${id}-wall`, {
           id: `${id}-wall`,
           label: `${component.label || id} shell`,
-          temperature: shellStart,
-          mass: hxArea * hxThick * SOLID_DENSITY['carbon-steel'],
-          ...solidNodeProperties('carbon-steel', shellStart),
+          temperature: shellFlow.fluid.temperature,
+          mass: hxArea * hxThick * SOLID_DENSITY[thermalMaterialOf(comp.material)],
+          ...solidNodeProperties(thermalMaterialOf(comp.material), shellFlow.fluid.temperature),
           characteristicLength: hxThick,
           surfaceArea: hxArea,
           heatGeneration: 0,
           maxTemperature: 1700,
         });
-        for (let k = 0; k < lengths; k++) {
-          state.convectionConnections.push({
-            id: hxSectionId(`convection-${id}-wall`, k),
-            thermalNodeId: `${id}-wall`,
-            flowNodeId: hxSectionId(`${id}-shell`, k),
-            surfaceArea: hxArea / lengths,
-            characteristicDiameter: dia,
-          });
-        }
+        state.convectionConnections.push({
+          id: `convection-${id}-wall`,
+          thermalNodeId: `${id}-wall`,
+          flowNodeId: `${id}-shell`,
+          surfaceArea: hxArea,
+          characteristicDiameter: dia,
+        });
         // Ambient when nothing contains it - an outer face that exists only
         // sometimes leaves the shell adiabatic outside, which is metal with
         // nowhere to put its heat.
@@ -6432,8 +7055,10 @@ function createWallThermalNodes(plantState: PlantState, state: SimulationState):
           thermalNodeId: `${id}-wall`,
           flowNodeId: hxContainer && state.flowNodes.has(hxContainer)
             ? hxContainer : 'atmosphere',
+          obstacle: true,
           surfaceArea: hxArea,
           characteristicDiameter: dia,
+          ...(hxContainer ? standingIn(state, hxContainer, absoluteBase(component), comp.height || 1) : {}),
         });
         created++;
       }
@@ -6464,8 +7089,8 @@ function createWallThermalNodes(plantState: PlantState, state: SimulationState):
           id: `${id}-shell-wall`,
           label: `${component.label || id} outer shell`,
           temperature: annulusFlow.fluid.temperature,
-          mass: shellVolume * SOLID_DENSITY['carbon-steel'],
-          ...solidNodeProperties('carbon-steel', annulusFlow.fluid.temperature),
+          mass: shellVolume * SOLID_DENSITY[thermalMaterialOf(comp.material)],
+          ...solidNodeProperties(thermalMaterialOf(comp.material), annulusFlow.fluid.temperature),
           characteristicLength: shellThick,
           surfaceArea: shellArea,
           heatGeneration: 0,
@@ -6486,8 +7111,10 @@ function createWallThermalNodes(plantState: PlantState, state: SimulationState):
           thermalNodeId: `${id}-shell-wall`,
           flowNodeId: cvContainer && state.flowNodes.has(cvContainer)
             ? cvContainer : 'atmosphere',
+          obstacle: true,
           surfaceArea: shellArea,
           characteristicDiameter: outerD,
+          ...(cvContainer ? standingIn(state, cvContainer, absoluteBase(component), outerD) : {}),
         });
         created++;
       }
@@ -6513,6 +7140,8 @@ function createWallThermalNodes(plantState: PlantState, state: SimulationState):
     let startTemperature = flowNode.fluid.temperature;
     let innerFaceWetted = true;
     let faceDiameter: number = comp.innerDiameter ?? comp.width ?? comp.diameter ?? 1;
+    // The foot of its outside, and how far up that goes
+    let outsideBottom = absoluteBase(component), outsideHeight: number = comp.height ?? 0;
     switch (component.type) {
       case 'coreBarrel': {
         // The steel shell around the core. Under EVERY policy, like a
@@ -6520,13 +7149,14 @@ function createWallThermalNodes(plantState: PlantState, state: SimulationState):
         // core and the vessel wall, it shields the vessel from the core's
         // radiation, and its creep life is read off this node.
         //
-        // `innerDiameter` is the active core. A graphite reflector sits
-        // between the core and the steel, so the shell wraps the reflector
-        // and is that much larger - and its inner face then touches graphite
+        // A graphite reflector sits between the core and the steel, so the
+        // shell wraps the reflector: it is as wide as the bore stated for it,
+        // or wider where the reflector does not fit inside that bore (the
+        // presets, whose innerDiameter is the active core). And its inner face then touches graphite
         // (wired by createReflectorThermalNodes), not coolant. An open
         // cylinder: no heads.
         const reflector = comp.reflectorThickness ?? 0;
-        faceDiameter = comp.innerDiameter + 2 * reflector;
+        faceDiameter = barrelBore(component);
         area = Math.PI * faceDiameter * comp.height;
         thickness = componentWall(component, 0)?.thickness ?? 0;
         innerFaceWetted = !(reflector > 0);
@@ -6551,7 +7181,10 @@ function createWallThermalNodes(plantState: PlantState, state: SimulationState):
         // shell here rather than being counted in both.
         const r = comp.innerDiameter / 2;
         area = Math.PI * comp.innerDiameter * comp.height;
-        if (!(comp.headSteelMass > 0)) area += 2 * Math.PI * r * r;
+        if (!(comp.headSteelMass > 0)) {
+          area += 2 * Math.PI * r * r;
+          outsideHeight += r;   // (a hemisphere has as much area per metre as the shell)
+        }
         thickness = wallOf(id, component)?.thickness ?? 0;
         break;
       }
@@ -6576,13 +7209,10 @@ function createWallThermalNodes(plantState: PlantState, state: SimulationState):
         // other - and silently preferring either would be wrong: a plant
         // whose concrete is not the concrete it says it has heats, draws and
         // bursts differently. 1% covers the rating's stored rounding.
-        // Only for a building that declares a steelForm. That is the same
-        // signal buildingSpecOf uses to spot a pre-model save, and those
-        // carry a wallThickness from the old sizing (1.2 m against a 4 bar
-        // rating that now sizes 0.97 m) which this model deliberately
-        // supersedes - guarding them would reject every legacy plant.
+        // (Saves from before the steel form had walls that did not agree;
+        // migrateBuildingWall settles those as they are loaded.)
         thickness = buildingWalls(buildingSpecOf(comp), comp.pressureRating ?? 0).wall;
-        if (comp.steelForm !== undefined && comp.wallThickness > 0 &&
+        if (comp.wallThickness > 0 &&
             Math.abs(thickness - comp.wallThickness) > 0.01 * comp.wallThickness) {
           throw new Error(
             `[Factory] Building '${id}': its stored ${comp.wallThickness.toFixed(3)} m wall and its ` +
@@ -6605,6 +7235,10 @@ function createWallThermalNodes(plantState: PlantState, state: SimulationState):
         thickness = wallOf(id, component)?.thickness ?? 0;
         if (policy === 'thick' && thickness <= thickMin) continue;
         area = Math.PI * comp.diameter * comp.length;
+        // (its elevation is that of its lowest point at each end)
+        const rise = 2 * (pipeMidRun(comp) - outsideBottom);
+        outsideBottom += Math.min(0, rise);
+        outsideHeight = Math.abs(rise) + comp.diameter;
         break;
       }
       case 'separator': {
@@ -6646,6 +7280,7 @@ function createWallThermalNodes(plantState: PlantState, state: SimulationState):
         area = bodyD > 0
           ? 2.5 * Math.PI * bodyD * bodyD
           : Math.PI * wall.innerDiameter * (2 * wall.innerDiameter);
+        outsideHeight = bodyD > 0 ? bodyD : wall.innerDiameter;
         thickness = wall.thickness;
         break;
       }
@@ -6669,7 +7304,7 @@ function createWallThermalNodes(plantState: PlantState, state: SimulationState):
     // What the wall is made of, for the cp(T)/k(T) model the node declares.
     // A building is a composite and gets no single material (the mixing rule
     // below is the composite), so its node keeps plain scalars; everything
-    // else is carbon steel.
+    // else is the steel the user picked.
     let wallMaterial: SolidMaterial | undefined;
     if (isBuilding) {
       // Steel and concrete by their shares of the wall: heat capacity by
@@ -6693,8 +7328,8 @@ function createWallThermalNodes(plantState: PlantState, state: SimulationState):
         (1 - steelFrac) / solidThermalConductivity('concrete', startTemperature));
       mass = area * thickness * rhoEff;
     } else {
-      wallMaterial = 'carbon-steel';
-      mass = area * thickness * SOLID_DENSITY['carbon-steel'];
+      wallMaterial = thermalMaterialOf(comp.material);
+      mass = area * thickness * SOLID_DENSITY[wallMaterial];
       cp = solidSpecificHeat(wallMaterial, startTemperature);
       conductivity = solidThermalConductivity(wallMaterial, startTemperature);
       // A stated weight wins over the derived one. The drawn surface times
@@ -6883,8 +7518,12 @@ function createWallThermalNodes(plantState: PlantState, state: SimulationState):
       id: `convection-${unit.wallId}-outer`,
       thermalNodeId: segmentIds[segmentIds.length - 1],
       flowNodeId: outerFluid,
+      // (the far side of a slab is the next room's floor)
+      obstacle: unit.outerFlowNodeId === undefined,
       surfaceArea: unit.area,
       characteristicDiameter: faceDiameter,
+      // (a slab is a floor, not something standing on one)
+      ...(isBuilding ? {} : standingIn(state, outerFluid, outsideBottom, outsideHeight)),
     });
     created++;
     }
@@ -6935,10 +7574,30 @@ function createWallThermalNodes(plantState: PlantState, state: SimulationState):
         id: `convection-${id}-head-outer`,
         thermalNodeId: `${id}-head`,
         flowNodeId: containerFluid,
+        obstacle: true,
         surfaceArea: headArea,
         characteristicDiameter: comp.innerDiameter,
+        ...standingIn(state, containerFluid, outsideBottom + comp.height, r),
       });
       created++;
+    }
+
+    // The outside of a lower head that has its own node: the lowest steel
+    // there is, and the first that water on the floor reaches
+    const lowerHead = component.type === 'reactorVessel'
+      ? state.thermalNodes.get(`${id}-lowerhead`) : undefined;
+    if (lowerHead) {
+      state.convectionConnections.push({
+        id: `convection-${id}-lowerhead-outer`,
+        thermalNodeId: lowerHead.id,
+        flowNodeId: containerFluid,
+        surfaceArea: lowerHead.surfaceArea,
+        characteristicDiameter: comp.innerDiameter,
+        ...standingIn(state, containerFluid, outsideBottom, comp.innerDiameter / 2),
+        // One node through the steel: the outer half of it is in the way
+        seriesResistance: lowerHead.characteristicLength / (2 * lowerHead.thermalConductivity),
+        scaleWithMassOf: lowerHead.id,
+      });
     }
   }
   if (created > 0) {
@@ -6956,7 +7615,9 @@ function createWallThermalNodes(plantState: PlantState, state: SimulationState):
  *
  * Runs after createWallThermalNodes so both walls exist.
  */
-function createRadiantSurfaceConnections(plantState: PlantState, state: SimulationState): void {
+function createRadiantSurfaceConnections(plantState: PlantState, state: SimulationState): Map<string, [number, number]> {
+  /** From where to where (absolute, m) each of them faces the other component. */
+  const spans = new Map<string, [number, number]>();
   for (const [id, component] of plantState.components) {
     const surface: RadiantSurface | undefined = (component as any).radiantSurface;
     if (!surface) continue;
@@ -7074,6 +7735,10 @@ function createRadiantSurfaceConnections(plantState: PlantState, state: Simulati
 
     const exchangeArea = concentricGrayBodyArea(
       innerRadius, outerRadius, exchangeHeight, innerEmissivity, outerEmissivity);
+    const foot = absoluteBase(facingComp) - (facing?.[0] ?? 0);
+    spans.set(`radiation-${surface.facesComponentId}-${id}`, own && facing
+      ? [foot + Math.max(own[0], facing[0]), foot + Math.min(own[1], facing[1])]
+      : [absoluteBase(facingComp), absoluteBase(facingComp) + (facingComp.height ?? surface.height)]);
 
     state.thermalConnections.push({
       id: `radiation-${surface.facesComponentId}-${id}`,
@@ -7089,6 +7754,132 @@ function createRadiantSurfaceConnections(plantState: PlantState, state: Simulati
       `(${(2 * facingRadius!).toFixed(2)} m dia), ${exchangeArea.toFixed(1)} m2 effective`
     );
   }
+  return spans;
+}
+
+/** Oxidized steel, as the reflector's walls are taken. */
+const BARE_STEEL_EMISSIVITY = 0.8;
+
+/**
+ * For each core of rods: what the rods radiate to the steel round them and that
+ * to the vessel, and the steel in sections (wall-sections.ts). Returns the
+ * sections of each wall, for the burst model.
+ */
+function divideCoreWalls(
+  plantState: PlantState, state: SimulationState, spans: Map<string, [number, number]>,
+): Map<string, WallSectionState[]> {
+  const divided = new Map<string, WallSectionState[]>();
+  for (const [id, core] of plantState.components) {
+    const c = core as any;
+    if (!(c.fuelRodCount > 0) || c.fuelForm === 'pebbles' || (core.type !== 'coreBarrel' && core.type !== 'reactorVessel')) continue;
+    const own = state.thermalNodes.get(`${id}-wall`), node = state.flowNodes.get(id);
+    if (!own || !node) continue;   // (wall nodes switched off)
+    const geo = coreRodGeometry(core), floor = absoluteBase(core), bottom = c.coreBottomElevation ?? 0.5;
+    const beside: [number, number] = [floor + bottom, floor + bottom + geo.activeHeight];
+    const bore = core.type === 'coreBarrel' ? barrelBore(core) : c.innerDiameter;
+    const width = coreCylinder(core).diameter;
+    const grid = coreGrid(c), pitch = width * Math.sqrt(Math.PI / 4 / geo.rodCount);
+    for (const [a, row] of grid.cells.entries()) {
+      const outer = row[grid.nRings - 1], rods = `radiation-${id}-clad-wall${grid.single ? '' : `-z${a + 1}`}`;
+      const from = beside[0] + grid.levelBounds[a] * geo.activeHeight, height = geo.activeHeight * (grid.levelBounds[a + 1] - grid.levelBounds[a]);
+      const surface = concentricGrayBodyArea(width / 2, bore / 2, height, OXIDIZED_CLAD_EMISSIVITY, BARE_STEEL_EMISSIVITY);
+      const levelNode = state.flowNodes.get(outer.gasNodeId)!;
+      state.thermalConnections.push({
+        id: rods, fromNodeId: outer.matrixNodeId, toNodeId: own.id, conductance: 0,
+        // (with several rings, only the rest of the way from the middle of the outermost)
+        radiationCoeff: grid.nRings === 1 ? bundleRadiatingArea(height, pitch, OXIDIZED_CLAD_EMISSIVITY, surface)
+          : 1 / (1 / surface - Math.log(ringMidRadiusFraction(grid, grid.nRings - 1)) / (height * bundleRadialPath(pitch))),
+        throughGas: { flowNodeId: levelNode.id, bottom: from - levelNode.elevation, height },
+        scaleWithMassOf: outer.matrixNodeId,
+      });
+      spans.set(rods, [from, from + height]);
+    }
+    const levels = grid.single ? [] : grid.gasNodeIds.map(l => state.flowNodes.get(l)!);
+
+    const walls = [core];
+    const vessel = core.type === 'coreBarrel' && core.containedBy ? plantState.components.get(core.containedBy) : undefined;
+    if (vessel?.type === 'reactorVessel' && state.thermalNodes.has(`${vessel.id}-wall`) && !divided.has(vessel.id)) {
+      const gap = `radiation-${own.id}-${vessel.id}-wall`, v = vessel as any;
+      const outside = state.flowNodes.get(vessel.id)!;
+      state.thermalConnections.push({
+        id: gap, fromNodeId: own.id, toNodeId: `${vessel.id}-wall`, conductance: 0,
+        radiationCoeff: concentricGrayBodyArea(
+          bore / 2 + own.characteristicLength, v.innerDiameter / 2, c.height, BARE_STEEL_EMISSIVITY, BARE_STEEL_EMISSIVITY),
+        throughGas: { flowNodeId: vessel.id, bottom: floor - outside.elevation, height: c.height },
+      });
+      spans.set(gap, [floor, floor + c.height]);
+      walls.push(vessel);
+    }
+    for (const wall of walls) {
+      const w = wall as any, foot = absoluteBase(wall);
+      const cap = wall.type === 'reactorVessel' && !(w.headSteelMass > 0) ? Math.PI * w.innerDiameter ** 2 / 2 : 0;
+      const sections: WallSectionState[] = divideWall(
+        state, `${wall.id}-wall`, foot, wallCuts(w.height, beside[0] - foot, beside[1] - foot), cap, spans, levels);
+      if (wall.type === 'reactorVessel' && state.thermalNodes.has(`${wall.id}-lowerhead`)) sections[0].alsoNodeId = `${wall.id}-lowerhead`;
+      divided.set(wall.id, sections);
+      console.log(`[Factory] ${wall.id}-wall: ${sections.length} sections one above the other, cut at ` +
+        `${sections.slice(1).map(s => s.bottom.toFixed(2)).join(', ')} m`);
+    }
+  }
+  return divided;
+}
+
+/**
+ * The tubes through a vessel's lower head: one thermal node for the welds that
+ * hold them, all at one temperature (operators/lower-head.ts). It stands for
+ * the steel round each tube on the head's inside face, two tube diameters
+ * across and as deep as the weld; the head behind is thick beside that, so
+ * heat spreads into it as from a disc on a half-space, 2 k D.
+ */
+/** Pa: what the vessel round a core is rated for; a core that stands in none goes by its coolant. */
+function ratedPressure(core: PlantComponent, plantState: PlantState): number {
+  const vessel = (core.containedBy ? plantState.components.get(core.containedBy) : core) as any;
+  return vessel?.pressureRating > 0 ? vessel.pressureRating * 1e5 : (core as any).fluid?.pressure ?? 101325;
+}
+
+function addPenetrations(vessel: PlantComponent, vesselNode: FlowNode, state: SimulationState): void {
+  const count = (vessel as ReactorVesselComponent).bottomPenetrations ?? 0;
+  if (count === 0) return;
+  const d = (vessel as ReactorVesselComponent).bottomPenetrationDiameter ?? DEFAULT_PENETRATION_DIAMETER;
+  const head = state.thermalNodes.get(`${vessel.id}-lowerhead`)!;
+  if (!(Number.isInteger(count) && count > 0 && d > 0)) {
+    throw new Error(`[Factory] ${vessel.label || vessel.id}: ${count} bottom penetrations of ${d} m is not something that can be built.`);
+  }
+  const disc = 2 * d, area = count * Math.PI / 4 * disc ** 2;
+  if (area > head.surfaceArea) {
+    throw new Error(`[Factory] ${vessel.label || vessel.id}: ${count} penetrations of ${(d * 1000).toFixed(0)} mm do not fit in its ` +
+      `lower head. With a weld round each they need ${area.toFixed(1)} m2 and it has ${head.surfaceArea.toFixed(1)}.`);
+  }
+  const id = `${vessel.id}-penetrations`, steel = thermalMaterialOf(PENETRATION_MATERIAL);
+  state.thermalNodes.set(id, {
+    id,
+    label: `${vessel.label || 'Vessel'} bottom penetration welds`,
+    temperature: vesselNode.fluid.temperature,
+    mass: area * WELD_DEPTH * d * SOLID_DENSITY[steel],
+    ...solidNodeProperties(steel, vesselNode.fluid.temperature),
+    characteristicLength: WELD_DEPTH * d,
+    surfaceArea: area,
+    heatGeneration: 0,
+    maxTemperature: 1273,
+    meltingPoint: 1700,
+    latentHeatFusion: 250e3,
+  });
+  state.convectionConnections.push({
+    id: `convection-${id}`,
+    thermalNodeId: id,
+    flowNodeId: vesselNode.id,
+    surfaceArea: area,
+    characteristicDiameter: disc,
+    tubeBottomElevation: 0,
+    tubeHeight: disc,
+  });
+  state.thermalConnections.push({
+    id: `conduction-${id}`,
+    fromNodeId: id,
+    toNodeId: head.id,
+    // (at the temperatures where it matters)
+    conductance: count * 2 * solidThermalConductivity(thermalMaterialOf((vessel as ReactorVesselComponent).material), 1000) * disc,
+  });
 }
 
 /**
@@ -7127,13 +7918,18 @@ function createMcciNodes(plantState: PlantState, state: SimulationState): void {
       temperature: buildingNode.fluid.temperature,
       mass: 1, // seed mass; the pour grows it (zero mass breaks dT/dt)
       initialMass: 1,
-      ...solidNodeProperties('corium-oxide', buildingNode.fluid.temperature),
+      ...(coreComp && coreFuelMaterial(coreComp) === 'uranium-metal' ? {
+        ...solidNodeProperties('uranium-metal', buildingNode.fluid.temperature),
+        ...fuelMelting('uranium-metal'),
+      } : {
+        ...solidNodeProperties('corium-oxide', buildingNode.fluid.temperature),
+        meltingPoint: 2400,     // corium-concrete mixture solidus scale
+        latentHeatFusion: 300e3,
+      }),
       characteristicLength: 0.2,
       surfaceArea: footprint,   // full-spread footprint (mass-scaled in use)
       heatGeneration: 0,        // decay-heat share deposited by HeatGeneration
       maxTemperature: 3200,
-      meltingPoint: 2400,       // corium-concrete mixture solidus scale
-      latentHeatFusion: 300e3,
       metal: { zr: 0, fe: 0 },
       slagMass: 0,
     });
@@ -7144,7 +7940,7 @@ function createMcciNodes(plantState: PlantState, state: SimulationState): void {
     // eroded depth exceeds characteristicLength = the structural basemat
     // thickness).
     if (!state.thermalNodes.has(`${buildingId}-basemat`)) {
-      const basematThickness = (buildingComp as any).basematThickness ?? 3; // m
+      const basematThickness = (buildingComp as any).basematThickness ?? DEFAULT_BASEMAT_THICKNESS; // m
       state.thermalNodes.set(`${buildingId}-basemat`, {
         id: `${buildingId}-basemat`,
         label: `${buildingComp.label || 'Building'} basemat`,
@@ -7158,13 +7954,12 @@ function createMcciNodes(plantState: PlantState, state: SimulationState): void {
         maxTemperature: 1500,
       });
     }
-    const fuel = state.thermalNodes.get(`${coreId}-fuel`);
-    if (fuel) {
+    for (const fuel of coreSolidNodes(state.thermalNodes, coreId, 'fuel')) {
       fuel.meltLocations = [...(fuel.meltLocations ?? []),
         { nodeId: `${coreId}-corium-ex`, releaseTo: buildingId }];
     }
     console.log(`[Factory] MCCI nodes: ${coreId}-corium-ex on ${buildingId} floor ` +
-      `(${footprint.toFixed(0)} m², basemat ${((buildingComp as any).basematThickness ?? 3)} m)`);
+      `(${footprint.toFixed(0)} m², basemat ${((buildingComp as any).basematThickness ?? DEFAULT_BASEMAT_THICKNESS)} m)`);
   }
 }
 
@@ -7190,12 +7985,25 @@ function createPebbleSpillNodes(plantState: PlantState, state: SimulationState):
   for (const [id, component] of plantState.components) {
     const coreComp = component as any;
     if (coreComp.fuelForm !== 'pebbles' || !(coreComp.fuelRodCount > 0)) continue;
-    const matrix = state.thermalNodes.get(`${id}-clad`);
-    const fuel = state.thermalNodes.get(`${id}-fuel`);
-    if (!matrix || !fuel || !matrix.graphiteOxidation) {
-      throw new Error(`[Factory] Pebble core ${id}: matrix/kernel nodes missing - ` +
-        `the spill pass runs after the core is built`);
-    }
+    const grid = coreGrid(coreComp);
+    const bedCellNodes = coreCells(grid).map(cell => {
+      const matrix = state.thermalNodes.get(cell.matrixNodeId);
+      const fuel = state.thermalNodes.get(cell.fuelNodeId);
+      const kernelConn = state.thermalConnections.find(
+        c => c.fromNodeId === cell.fuelNodeId && c.toNodeId === cell.matrixNodeId);
+      if (!matrix || !fuel || !matrix.graphiteOxidation || !kernelConn) {
+        throw new Error(`[Factory] Pebble core ${id}: matrix/kernel nodes of cell ` +
+          `'${cell.matrixNodeId}' missing or unconnected - the spill pass runs after the core is built`);
+      }
+      return { cell, matrix, fuel, oxidation: matrix.graphiteOxidation, kernelConn };
+    });
+    // The bed as a whole: what a heap holding all of it would have. Every cell
+    // is the same pebbles, so their intensive properties are any cell's.
+    const sum = (f: (c: typeof bedCellNodes[number]) => number) => bedCellNodes.reduce((s, c) => s + f(c), 0);
+    const { matrix, fuel } = bedCellNodes[0];
+    const matrixMass = sum(c => c.matrix.mass), fuelMass = sum(c => c.fuel.mass);
+    const bedSurface = sum(c => c.matrix.surfaceArea);
+    const kernelConductance = sum(c => c.kernelConn.conductance);
     const coolantNodeId = component.type === 'reactorVessel'
       ? (coreComp.insideBarrelId || id)
       : id;
@@ -7206,9 +8014,11 @@ function createPebbleSpillNodes(plantState: PlantState, state: SimulationState):
     const pebbleGeo = corePebbleGeometry(component);
 
     // The bed's heat paths and its burning follow the pebbles still in it
-    matrix.initialMass = matrix.mass;
-    fuel.initialMass = fuel.mass;
-    matrix.graphiteOxidation.fullMass = matrix.mass;
+    for (const c of bedCellNodes) {
+      c.matrix.initialMass = c.matrix.mass;
+      c.fuel.initialMass = c.fuel.mass;
+      c.oxidation.fullMass = c.matrix.mass;
+    }
 
     // Where in the bed the burning is: axial burn-off layers, and the
     // carbon share of the fuel-free shell every pebble's fuel sits behind.
@@ -7222,27 +8032,31 @@ function createPebbleSpillNodes(plantState: PlantState, state: SimulationState):
     }
     const pebbleVolumeEach = (Math.PI / 6) * Math.pow(pebbleGeo.pebbleDiameter, 3);
     const bulkDensity = (1 - PEBBLE_BED_VOID_FRACTION) *
-      (matrix.mass + fuel.mass) / (pebbleGeo.pebbleCount * pebbleVolumeEach);
+      (matrixMass + fuelMass) / (pebbleGeo.pebbleCount * pebbleVolumeEach);
     const bedBottomElevation = coolantNode.elevation + (coreComp.coreBottomElevation ?? 0.5);
-    matrix.graphiteOxidation.layers = {
-      burnoff: new Array(10).fill(0),
-      shellFraction: 1 - Math.pow((r - SHELL) / r, 3),
-      bedHeight: pebbleGeo.activeHeight,
-      bedBottomElevation,
-      bedArea: (matrix.mass + fuel.mass) / bulkDensity / pebbleGeo.activeHeight,
-      pebbleDiameter: pebbleGeo.pebbleDiameter,
-    };
+    // Ten layers over the bed, shared out among its levels. The gas a level's
+    // cells breathe crosses the whole bed, whichever ring they are in.
+    for (const c of bedCellNodes) {
+      const zLo = grid.levelBounds[c.cell.level];
+      const levelShare = grid.levelBounds[c.cell.level + 1] - zLo;
+      c.oxidation.layers = {
+        burnoff: new Array(Math.ceil(10 * levelShare)).fill(0),
+        shellFraction: 1 - Math.pow((r - SHELL) / r, 3),
+        bedHeight: pebbleGeo.activeHeight * levelShare,
+        bedBottomElevation: bedBottomElevation + zLo * pebbleGeo.activeHeight,
+        bedArea: (matrixMass + fuelMass) / bulkDensity / pebbleGeo.activeHeight,
+        pebbleDiameter: pebbleGeo.pebbleDiameter,
+      };
+    }
+    // Every heat path out of a cell shrinks with the pebbles left in it, the
+    // ones between cells included: a bed that has run out conducts nothing.
+    const matrixIds = new Set(bedCellNodes.map(c => c.matrix.id));
     for (const conn of state.thermalConnections) {
-      if (conn.id === `conduction-${id}-fuel-clad` || conn.id === `conduction-${id}-bed-reflector`) {
-        conn.scaleWithMassOf = matrix.id;
-      }
+      if (matrixIds.has(conn.fromNodeId)) conn.scaleWithMassOf = conn.fromNodeId;
+      else if (matrixIds.has(conn.toNodeId)) conn.scaleWithMassOf = conn.toNodeId;
     }
     for (const conn of state.convectionConnections) {
-      if (conn.thermalNodeId === matrix.id) conn.scaleWithMassOf = matrix.id;
-    }
-    const kernelConn = state.thermalConnections.find(c => c.id === `conduction-${id}-fuel-clad`);
-    if (!kernelConn) {
-      throw new Error(`[Factory] Pebble core ${id}: no kernel-to-matrix conduction to copy onto its heaps`);
+      if (matrixIds.has(conn.thermalNodeId)) conn.scaleWithMassOf = conn.thermalNodeId;
     }
 
     // Boundaries a pebble can leave through, innermost first, and the
@@ -7321,17 +8135,18 @@ function createPebbleSpillNodes(plantState: PlantState, state: SimulationState):
           mass: SEED,
           // Reference for this shell's mass-scaled paths: a heap holding the
           // whole bed gives each shell its share of the bed's conductance
-          initialMass: matrix.mass * share,
+          initialMass: matrixMass * share,
           specificHeat: matrix.specificHeat,
           specificHeatModel: 'graphite',
           thermalConductivity: matrix.thermalConductivity,
           conductivityModel: matrix.conductivityModel,
           characteristicLength: matrix.characteristicLength,
-          surfaceArea: matrix.surfaceArea * share,
+          surfaceArea: bedSurface * share,
           heatGeneration: 0,
           maxTemperature: matrix.maxTemperature,
           graphiteOxidation: {
-            ...matrix.graphiteOxidation,
+            ...bedCellNodes[0].oxidation,
+            initialCarbonMass: sum(c => c.oxidation.initialCarbonMass) * share,
             burnoff: 0,
             // A heap is not a bed with an inlet at one end: the oxidant
             // arrives over its whole surface and is consumed within a
@@ -7340,13 +8155,13 @@ function createPebbleSpillNodes(plantState: PlantState, state: SimulationState):
             // does not apply.
             layers: undefined,
             associatedGasNode: regionId,
-            fullMass: matrix.mass * share,
+            fullMass: matrixMass * share,
             // This stays the GEOMETRIC pebble area of the shell. How much of
             // it the oxidant can actually reach is a property of the pile,
             // and the oxidation operator gets it from
             // heapOxidantReachFraction rather than from a number baked in
             // here.
-            externalArea: (matrix.graphiteOxidation?.externalArea ?? 0) * share,
+            externalArea: sum(c => c.oxidation.externalArea) * share,
           },
           pebbleHeap: {
             regionNodeId: regionId,
@@ -7364,7 +8179,7 @@ function createPebbleSpillNodes(plantState: PlantState, state: SimulationState):
           // `share` here: dividing it across the shells made each node N times
           // lighter than the lumped heap, and a 1 kg node taking 8 kg/s drags
           // the whole plant's timestep down.
-          mass: SEED * fuel.mass / matrix.mass,
+          mass: SEED * fuelMass / matrixMass,
           // Spilled kernels are the same UO2 as the ones still in the core, so
           // they inherit its property models along with its scalars rather
           // than silently reverting to a frozen cp and k.
@@ -7373,7 +8188,7 @@ function createPebbleSpillNodes(plantState: PlantState, state: SimulationState):
           thermalConductivity: fuel.thermalConductivity,
           conductivityModel: fuel.conductivityModel,
           characteristicLength: fuel.characteristicLength,
-          surfaceArea: fuel.surfaceArea * share,
+          surfaceArea: sum(c => c.fuel.surfaceArea) * share,
           heatGeneration: 0, // decay-heat share deposited by HeatGeneration
           maxTemperature: fuel.maxTemperature,
           meltingPoint: fuel.meltingPoint,
@@ -7401,21 +8216,24 @@ function createPebbleSpillNodes(plantState: PlantState, state: SimulationState):
           id: `conduction-${heapId}-kernels`,
           fromNodeId: heapFuelId,
           toNodeId: heapId,
-          conductance: kernelConn.conductance * share,
+          conductance: kernelConductance * share,
           scaleWithMassOf: heapId,
         });
         // Spilled kernels keep their decay heat and outgas into the room they
         // landed in. Every shell is a release location, so a shell that runs
         // hot releases from its own pebbles.
-        fuel.meltLocations = [...(fuel.meltLocations ?? []),
-          { nodeId: heapFuelId, releaseTo: regionId }];
+        for (const c of bedCellNodes) {
+          c.fuel.meltLocations = [...(c.fuel.meltLocations ?? []),
+            { nodeId: heapFuelId, releaseTo: regionId }];
+        }
         shells.push({ matrixNodeId: heapId, fuelNodeId: heapFuelId });
       }
       heaps.push({ regionNodeId: regionId, shells });
     }
 
     matrix.pebbleBed = {
-      fuelNodeId: fuel.id,
+      coreId: id,
+      cells: bedCellNodes.map(c => ({ matrixNodeId: c.matrix.id, fuelNodeId: c.fuel.id })),
       pebbleDiameter: pebbleGeo.pebbleDiameter,
       bulkDensity,
       bedBottomElevation,
@@ -7463,6 +8281,7 @@ function createPebbleSpillNodes(plantState: PlantState, state: SimulationState):
 /** Outside air when a plant states none (PlantState.ambient absent). */
 export const DEFAULT_AMBIENT_K = 293.15;      // 20 C
 export const DEFAULT_AMBIENT_RH = 0.5;
+export const DEFAULT_WIND = 5;                // m/s at 10 m
 
 export function ambientAir(
   ambient?: AmbientSettings,
@@ -7709,19 +8528,34 @@ function openLooseValvePorts(id: string, valve: ValveComponent, plantState: Plan
  * flow path, so the solver treats it exactly as one: forward flow above a
  * light cracking pressure, nothing backward. A stopped pump is then not a
  * siphon from whatever stands above it.
+ *
+ * The flap suits the machine: half a metre of water, or PUMP_FLAP_SHARE of the
+ * pump's rated pressure rise where that is less. A fan's is then a backdraft
+ * damper, where half a metre of water was more than it could ever open.
  */
+const PUMP_FLAP_PRESSURE = 5e3;   // Pa
+const PUMP_FLAP_SHARE = 0.03;     // an engineering guess: ~1 lb/ft2 on a containment fan
+
 function fitPumpDischargeChecks(plantState: PlantState, state: SimulationState): void {
   for (const [id, component] of plantState.components) {
     if (component.type !== 'pump' || !(component as PumpComponent).dischargeCheck) continue;
     const pumpState = state.components.pumps.get(id);
     if (!pumpState?.connectedFlowPath) continue;
     if (!state.components.checkValves) state.components.checkValves = new Map();
+    // What it is there to move: what it holds, or what stands at its suction
+    // if that is heavier (a dry water pump is built full of air)
+    let duty = nodeBulkDensity(state.flowNodes.get(id)!);
+    for (const conn of state.flowConnections) {
+      const source = conn.toNodeId === id ? state.flowNodes.get(conn.fromNodeId) : undefined;
+      if (source) duty = Math.max(duty, drawAtEnd(source, conn, true, pumpState.ratedFlow).rho);
+    }
+    const crackingPressure = Math.min(PUMP_FLAP_PRESSURE, PUMP_FLAP_SHARE * duty * 9.81 * pumpState.ratedHead);
     for (const [i, path] of pumpDischargePaths(pumpState).entries()) {
       const cvId = i === 0 ? `${id}-discharge-check` : `${id}-discharge-check-${i + 1}`;
       state.components.checkValves.set(cvId, {
         id: cvId,
         connectedFlowPath: path,
-        crackingPressure: 5e3,   // Pa - a light flap, half a metre of water
+        crackingPressure,
       });
     }
   }
@@ -7796,16 +8630,7 @@ function wallCollapseBranches(
   const E = m.elasticModulus;
   const nu = m.poissonRatio;
 
-  const tOverD = thickness / diameter;
-  const pLong = (2 * E * Math.pow(tOverD, 3)) / (1 - nu * nu);
-  let pElastic = pLong;
-  if (length !== undefined && length > 0) {
-    const shortDenom = length / diameter - 0.45 * Math.sqrt(tOverD);
-    const pShort = shortDenom > 0
-      ? 2.42 * E * Math.pow(tOverD, 2.5) / (Math.pow(1 - nu * nu, 0.75) * shortDenom)
-      : Infinity;
-    pElastic = Math.max(pLong, pShort);
-  }
+  const pElastic = shellBucklingPressure(E, nu, diameter, thickness, length);
   const pYield = 2 * thickness * m.yieldMPa * 1e6 / (diameter + 2 * thickness);
   return { elastic: pElastic * strengthFactor, yield: pYield * strengthFactor };
 }
@@ -7964,6 +8789,10 @@ function initializeBurstStates(
   state.environmentalRelease = emptyGasComposition();
 
   for (const [compId, component] of plantState.components) {
+    // An ice bed has no wall of its own to break: it is a space between the
+    // containment shell and the crane wall, open to both rooms through doors
+    // that cannot hold more than a few millibar
+    if (component.type === 'iceCondenser') continue;
     const pressureRating = componentRatingBar(compId, component, state, true);
     if (pressureRating === undefined) continue;
 
@@ -8067,6 +8896,7 @@ function initializeBurstStates(
         // governs creep rupture.
         const metalId = hxTubeMetalId(compId, b);
         const zoneIds = state.flowNodes.get(tubeNodeId)?.otsg?.metalNodeIds;
+        const sectioned = state.flowNodes.get(tubeNodeId)?.sections !== undefined;
         const wallNodeId = state.thermalNodes.has(metalId) ? metalId
           : zoneIds && zoneIds.length > 0 ? zoneIds[zoneIds.length - 1]
           : undefined;
@@ -8083,6 +8913,7 @@ function initializeBurstStates(
           strengthFactor: tubeStrength,
           material,
           wallNodeId,
+          ...(sectioned ? { wallNodeIds: Array.from({ length: EXCHANGER_ZONES }, (_, k) => hxTubeZoneId(compId, b, k)) } : {}),
           isBurst: false,
           currentBreakFraction: 0,
           breakSizeSeed: simulationRandom() * 10000,
@@ -8094,23 +8925,6 @@ function initializeBurstStates(
           isTubeSide: true,
           shellNodeId,  // Tube bursts go to shell (gauge pressure comparison)
         });
-      }
-      // Every length of a sectioned exchanger is the same shell and the same
-      // tubes at its own pressure and temperature: each is watched, so what
-      // fails is the hot end if that is the weak one
-      for (let k = 1; k < hxAxialSections(hx); k++) {
-        for (const base of [shellNodeId, hxTubeNodeId(compId, 0)]) {
-          const first = state.burstStates.get(base);
-          const nodeId = hxSectionId(base, k), node = state.flowNodes.get(nodeId);
-          if (!first || !node) continue;
-          node.containerId = state.flowNodes.get(base)!.containerId;
-          state.burstStates.set(nodeId, {
-            ...first, nodeId, boundaryId: nodeId,
-            ...(first.isTubeSide ? {
-              shellNodeId: hxSectionId(shellNodeId, k), wallNodeId: hxSectionId(hxTubeMetalId(compId, 0), k),
-            } : {}),
-          });
-        }
       }
       continue;
     }
@@ -8229,6 +9043,8 @@ function initializeBurstStates(
         : ratedWallBurst;
       let wallIsRebar = false;
       let burstFace: string | undefined;
+      let roundWall: { elastic: number; yield: number } | undefined;
+      let tornShell: Pick<BurstState, 'wallThickness' | 'wallInnerDiameter' | 'wallLength' | 'wallIsVertical'> = {};
       let neighbourFaces: BurstState['neighbourFaces'];
       if (component.type === 'building') {
         // Its steel at ultimate, in the form it is built in (rebar or plate),
@@ -8313,6 +9129,20 @@ function initializeBurstStates(
         // Which hot-strength curve this wall weakens along: reinforcing bar
         // has its own, and no MATERIALS entry to carry it
         wallIsRebar = (spec.steelForm ?? 'rebar') === 'rebar';
+        // Pushed in, a round wall or its dome buckles or is crushed
+        if (spec.shape !== 'rectangle') {
+          const pushed = roundBuildingCollapse(spec, walls);
+          roundWall = { elastic: pushed.elastic * strengthFactor, yield: pushed.yield * strengthFactor };
+        }
+        // A round steel shell is a thin vessel, and once split it tears like
+        // one. Concrete's bars, and a flat panel, do not run a crack that way,
+        // nor does this know a tear in the dome.
+        if (!wallIsRebar && burstFace === 'shell') {
+          tornShell = {
+            wallThickness: spec.steelFraction * walls.wall, wallInnerDiameter: spec.diameter ?? 40,
+            wallLength: spec.height, wallIsVertical: true,
+          };
+        }
       }
       if (component.type === 'pool' && ((component as PoolComponent).coverThickness ?? 0) > 0) {
         const pool = component as PoolComponent;
@@ -8342,6 +9172,12 @@ function initializeBurstStates(
       if (wall) {
         collapse = collapseFields(
           wall.innerDiameter, wall.thickness, strengthFactor, material, wall.length);
+      } else if (roundWall) {
+        collapse = {
+          collapsePressure: Math.min(roundWall.elastic, roundWall.yield),
+          collapseElasticPressure: roundWall.elastic,
+          collapseYieldPressure: roundWall.yield,
+        };
       } else {
         const guess = burstPressure * 0.5;
         collapse = {
@@ -8386,7 +9222,7 @@ function initializeBurstStates(
           wallLength: wall.length,
           wallIsVertical: component.type === 'tank' || component.type === 'separator' || component.type === 'vessel' ||
             component.type === 'reactorVessel' || component.type === 'coreBarrel',
-        } : {}),
+        } : tornShell),
       };
 
       // For pipes, breakLocation will be set on burst
@@ -8409,6 +9245,20 @@ function initializeBurstStates(
       }
     }
     }
+  }
+
+  // Lower heads that melt can lie in
+  for (const id of state.thermalNodes.keys()) {
+    if (!id.endsWith('-lowerhead')) continue;
+    const vesselId = id.slice(0, -'-lowerhead'.length), wall = state.burstStates.get(vesselId);
+    const vessel = plantState.components.get(vesselId) as ReactorVesselComponent;
+    if (!wall) {
+      // (no pressure rating: nothing about it can fail)
+      if (vessel.bottomPenetrations) throw new Error(`[Factory] ${vesselId} has bottom penetrations and no pressure rating to hold them to.`);
+      continue;
+    }
+    state.burstStates.set(lowerHeadBoundaryId(vesselId), lowerHeadBoundary(
+      wall, vessel.bottomPenetrations ?? 0, vessel.bottomPenetrationDiameter ?? DEFAULT_PENETRATION_DIAMETER));
   }
 
   console.log(`[Factory] Initialized ${state.burstStates.size} burst states`);

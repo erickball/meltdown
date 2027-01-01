@@ -46,6 +46,9 @@
  * levels `cb-1` (the bottom level) plus `cb-1-z{level}`.
  */
 
+import type { ThermalNode } from './types';
+import { coreCylinder } from '../reactor-geometry';
+
 /** One cell of the grid. */
 export interface CoreCell {
   /** 0-based, from the bottom of the active bed. */
@@ -56,6 +59,10 @@ export interface CoreCell {
   volumeFraction: number;
   /** Fraction of total core power generated in this cell. */
   powerFraction: number;
+  /** Fraction of the core's fission products, and of their decay heat, in it.
+   *  Pebbles pass through the whole bed several times, so theirs goes by volume;
+   *  rods stay where they are, and have burnt up where the power is. */
+  inventoryFraction: number;
   /** Thermal node holding this cell's fuel (TRISO kernels). */
   fuelNodeId: string;
   /** Thermal node holding this cell's graphite (pebble matrix). */
@@ -109,6 +116,21 @@ export function defaultLevelBounds(n: number): number[] {
   return bounds;
 }
 
+/** How far water or steel round a core of rods throws its neutrons back, as
+ *  extra core length at each end (m; from memory, 7 to 10 cm for water). */
+const WATER_REFLECTOR_SAVINGS = 0.08;
+
+/**
+ * Power by level of a core that is the same lattice all the way up: the cosine
+ * that solves the diffusion equation for it, zero a little beyond each end. For
+ * a 3.7 m core the middle makes 1.5 times the average.
+ */
+export function cosineLevelPower(levelBounds: number[], activeHeight: number): number[] {
+  const at = (b: number): number => Math.sin(Math.PI * (b - 0.5) * activeHeight / (activeHeight + 2 * WATER_REFLECTOR_SAVINGS));
+  const whole = at(1) - at(0);
+  return levelBounds.slice(1).map((b, i) => (at(b) - at(levelBounds[i])) / whole);
+}
+
 /** Equal-volume ring boundaries as fractions of the core radius. */
 export function equalVolumeRingBounds(n: number): number[] {
   const out: number[] = [];
@@ -121,7 +143,8 @@ export function equalVolumeRingBounds(n: number): number[] {
  *
  * `axialNodes` / `radialRings` default to 1, which reproduces the legacy
  * single-node core exactly. `axialBounds` overrides the default grading;
- * `powerShape` overrides the default of power following volume.
+ * `powerShape` overrides the default, which is power following volume for
+ * pebbles and, for rods, a cosine up the core and level across it.
  */
 export function coreGrid(component: {
   id: string;
@@ -130,6 +153,8 @@ export function coreGrid(component: {
   axialBounds?: number[];
   radialBounds?: number[];
   powerShape?: number[][];
+  fuelForm?: string;
+  fuelRodCount?: number;
 }): CoreGrid {
   const id = component.id;
   const nLevels = component.axialNodes ?? 1;
@@ -142,8 +167,11 @@ export function coreGrid(component: {
   }
   const single = nLevels === 1 && nRings === 1;
 
+  // (the grading toward the top is a pebble bed's)
+  const rods = (component.fuelRodCount ?? 0) > 0 && component.fuelForm !== 'pebbles';
   const levelBounds = component.axialBounds
     ? [0, ...component.axialBounds, 1]
+    : rods ? Array.from({ length: nLevels + 1 }, (_, i) => i / nLevels)
     : defaultLevelBounds(nLevels);
   const ringBounds = component.radialBounds
     ? [0, ...component.radialBounds, 1]
@@ -183,6 +211,8 @@ export function coreGrid(component: {
     }
   }
 
+  const levelPower = rods && !single ? cosineLevelPower(levelBounds, coreCylinder(component).activeHeight) : levelVol;
+
   const gasNodeIds = Array.from({ length: nLevels },
     (_, a) => (a === 0 ? id : `${id}-z${a + 1}`));
 
@@ -192,12 +222,14 @@ export function coreGrid(component: {
     for (let r = 0; r < nRings; r++) {
       const volumeFraction = levelVol[a] * ringVol[r];
       const suffix = single ? '' : `-z${a + 1}r${r + 1}`;
+      const powerFraction = power ? power[a][r] : levelPower[a] * ringVol[r];
       row.push({
         suffix,
         level: a,
         ring: r,
         volumeFraction,
-        powerFraction: power ? power[a][r] : volumeFraction,
+        powerFraction,
+        inventoryFraction: rods ? powerFraction : volumeFraction,
         fuelNodeId: single ? `${id}-fuel` : `${id}-fuel${suffix}`,
         matrixNodeId: single ? `${id}-clad` : `${id}-clad${suffix}`,
         gasNodeId: gasNodeIds[a],
@@ -247,4 +279,49 @@ export function ringMidRadiusFraction(grid: CoreGrid, ring: number): number {
 /** Mid-height of a level as a fraction of the active height. */
 export function levelMidFraction(grid: CoreGrid, level: number): number {
   return 0.5 * (grid.levelBounds[level] + grid.levelBounds[level + 1]);
+}
+
+/** What a core's fuel nodes say as a whole, whether it has one or many. */
+export interface CoreFuelState {
+  nodes: ThermalNode[];
+  /** Mass-weighted mean temperature, K. */
+  mean: number;
+  /** Hottest node's temperature, K. */
+  peak: number;
+  /** Mass still in the core over the mass it was built with. */
+  remaining: number;
+}
+
+/**
+ * A core's fuel (or matrix/cladding) nodes in a built state: the bare
+ * `-fuel` / `-clad` node of a single-cell core, or one per cell. Read off the
+ * state rather than the component, so displays and saves need no grid.
+ */
+export function coreSolidNodes(
+  thermalNodes: Map<string, ThermalNode>, coreId: string, kind: 'fuel' | 'clad',
+): ThermalNode[] {
+  const stem = `${coreId}-${kind}`;
+  const single = thermalNodes.get(stem);
+  if (single) return [single];
+  const out: ThermalNode[] = [];
+  for (const [id, node] of thermalNodes) {
+    if (id.startsWith(stem) && /^-z\d+r\d+$/.test(id.slice(stem.length))) out.push(node);
+  }
+  return out;
+}
+
+/** The fuel of core `coreId`, or undefined if the state holds none. */
+export function coreFuelState(
+  thermalNodes: Map<string, ThermalNode>, coreId: string,
+): CoreFuelState | undefined {
+  const nodes = coreSolidNodes(thermalNodes, coreId, 'fuel');
+  if (nodes.length === 0) return undefined;
+  let m = 0, mT = 0, built = 0, peak = -Infinity;
+  for (const n of nodes) {
+    m += n.mass;
+    mT += n.mass * n.temperature;
+    built += n.initialMass ?? n.mass;
+    peak = Math.max(peak, n.temperature);
+  }
+  return { nodes, mean: m > 0 ? mT / m : peak, peak, remaining: built > 0 ? m / built : 1 };
 }

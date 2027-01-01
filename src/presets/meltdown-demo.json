@@ -16,7 +16,8 @@
         "height": 20,
         "diameter": 16,
         "wallThickness": 0.5,
-        "steelFraction": 0.05,
+        "steelForm": "rebar",
+        "steelFraction": 0.002899,
         "pressureRating": 0.3,
         "fillLevel": 0,
         "ports": [
@@ -64,6 +65,8 @@
         "barrelThickness": 0.04,
         "barrelBottomGap": 0.8,
         "barrelTopGap": 0.8,
+        "bottomPenetrations": 20,
+        "bottomPenetrationDiameter": 0.038,
         "coreBarrelId": "cb-1",
         "ports": [
           {
@@ -122,7 +125,6 @@
         "actualFuelRodCount": 9000,
         "rodDiameter": 9.5,
         "fuelTemperature": 500,
-        "fuelMeltingPoint": 2800,
         "activeFuelHeight": 3.5,
         "coreBottomElevation": 0.3,
         "controlRodCount": 4,

@@ -16,7 +16,8 @@
         "height": 45,
         "diameter": 38,
         "wallThickness": 1,
-        "steelFraction": 0.3,
+        "steelForm": "rebar",
+        "steelFraction": 0.05163,
         "pressureRating": 4.5,
         "fillLevel": 0,
         "ports": [
@@ -73,6 +74,8 @@
         "barrelThickness": 0.06,
         "barrelBottomGap": 1.5,
         "barrelTopGap": 8,
+        "bottomPenetrations": 137,
+        "bottomPenetrationDiameter": 0.15,
         "coreBarrelId": "cb-1",
         "ports": [
           {
@@ -147,7 +150,6 @@
         "fuelRodCount": 8,
         "actualFuelRodCount": 47000,
         "fuelTemperature": 560,
-        "fuelMeltingPoint": 2800,
         "activeFuelHeight": 3.7,
         "coreBottomElevation": 0.3,
         "controlRodCount": 4,
@@ -545,6 +547,7 @@
         "id": "bui-ctl",
         "type": "building",
         "label": "Control Building",
+        "sealing": "sealed",
         "position": {
           "x": 80,
           "y": 60
@@ -556,7 +559,8 @@
         "length": 9,
         "height": 5,
         "wallThickness": 0.6,
-        "steelFraction": 0.05,
+        "steelForm": "rebar",
+        "steelFraction": 0.0351,
         "pressureRating": 2,
         "fillLevel": 0,
         "ports": [],
@@ -753,7 +757,7 @@
         "rotation": 0.9272952180016119,
         "diameter": 0.757,
         "thickness": 0.028,
-        "length": 6.86,
+        "length": 7.5,
         "pressureRating": 120,
         "ports": [
           {
@@ -767,7 +771,7 @@
           {
             "id": "pipe-rv-1-recirc-pump-1-right",
             "position": {
-              "x": 6.86,
+              "x": 7.5,
               "y": 0
             },
             "direction": "both"
@@ -803,7 +807,7 @@
         "rotation": -2.2142974355881813,
         "diameter": 0.798,
         "thickness": 0.029,
-        "length": 6.95,
+        "length": 8.4,
         "pressureRating": 120,
         "ports": [
           {
@@ -817,7 +821,7 @@
           {
             "id": "pipe-recirc-pump-1-cb-1-right",
             "position": {
-              "x": 6.95,
+              "x": 8.4,
               "y": 0
             },
             "direction": "both"
@@ -853,7 +857,7 @@
         "rotation": 1.5707963267948966,
         "diameter": 0.564,
         "thickness": 0.01,
-        "length": 5.76,
+        "length": 6.8,
         "pressureRating": 25,
         "ports": [
           {
@@ -867,7 +871,7 @@
           {
             "id": "pipe-condenser-1-cond-pump-1-right",
             "position": {
-              "x": 5.76,
+              "x": 6.8,
               "y": 0
             },
             "direction": "both"
@@ -972,7 +976,7 @@
       "fromElevation": 18,
       "toElevation": 0,
       "flowArea": 0.045,
-      "length": 25,
+      "length": 35.2,
       "initialFlowRate": 380,
       "fromPhaseTolerance": 0.5
     },
@@ -984,7 +988,7 @@
       "fromElevation": 0,
       "toElevation": 6,
       "flowArea": 20,
-      "length": 3,
+      "length": 7.3,
       "resistanceCoeff": 1
     },
     {
@@ -1013,7 +1017,7 @@
       "fromElevation": 0,
       "toElevation": 0,
       "flowArea": 0.05,
-      "length": 3
+      "length": 9.6
     },
     {
       "fromComponentId": "fw-pump-1",
@@ -1023,7 +1027,7 @@
       "fromElevation": 0,
       "toElevation": 0,
       "flowArea": 0.05,
-      "length": 3
+      "length": 8.4
     },
     {
       "fromComponentId": "val-fwcv-1",
@@ -1033,7 +1037,7 @@
       "fromElevation": 0,
       "toElevation": 12,
       "flowArea": 0.05,
-      "length": 12
+      "length": 32.3
     }
   ]
 }

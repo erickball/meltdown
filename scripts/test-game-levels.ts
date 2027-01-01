@@ -31,26 +31,10 @@ import { waveCasualties } from '../src/simulation/wave-casualties';
 import { getCladdingOxidationPower } from '../src/simulation/operators/rate-operators';
 import { nodeVoidProfile } from '../src/simulation/operators/phase-profile';
 import {
+  addStandardOperators,
   createSimulationFromPlant,
   setSimulationRandomSeed,
   RK45Solver,
-  ConductionRateOperator,
-  ConvectionRateOperator,
-  CladdingOxidationRateOperator,
-  FissionProductReleaseOperator,
-  HeatGenerationRateOperator,
-  NeutronicsRateOperator,
-  FlowRateOperator,
-  PathDiffusionRateOperator,
-  FlowMomentumRateOperator,
-  TurbineCondenserRateOperator,
-  FluidStateConstraintOperator,
-  FlowDynamicsConstraintOperator,
-  PumpSpeedRateOperator,
-  SurfaceWaterRateOperator,
-  SurfaceWaterConstraintOperator,
-  BurstCheckOperator,
-  ControlSystemOperator,
   getTurbineCondenserState,
 } from '../src/simulation';
 import type { PlantState, PlantComponent, Connection } from '../src/types';
@@ -91,26 +75,7 @@ function mergePlants(...parts: PlantJson[]): PlantState {
 
 function makeSolver(): RK45Solver {
   const solver = new RK45Solver({});
-  solver.addRateOperator(new FlowRateOperator());
-  solver.addRateOperator(new PathDiffusionRateOperator());
-  solver.addRateOperator(new FlowMomentumRateOperator());
-  solver.addRateOperator(new ConductionRateOperator());
-  solver.addRateOperator(new ConvectionRateOperator());
-  solver.addRateOperator(new CladdingOxidationRateOperator());
-  solver.addRateOperator(new FissionProductReleaseOperator());
-  solver.addRateOperator(new HeatGenerationRateOperator());
-  // Both halves of the kinetics DAE - see NeutronicsRateOperator.applyConstraints
-  const neutronics = new NeutronicsRateOperator();
-  solver.addRateOperator(neutronics);
-  solver.addRateOperator(new TurbineCondenserRateOperator());
-  solver.addRateOperator(new PumpSpeedRateOperator());
-  solver.addRateOperator(new SurfaceWaterRateOperator());
-  solver.addConstraintOperator(new FlowDynamicsConstraintOperator());
-  solver.addConstraintOperator(new FluidStateConstraintOperator());
-  solver.addConstraintOperator(neutronics);
-  solver.addConstraintOperator(new BurstCheckOperator());
-  solver.addConstraintOperator(new ControlSystemOperator());
-  solver.addConstraintOperator(new SurfaceWaterConstraintOperator());
+  addStandardOperators(solver);
   return solver;
 }
 

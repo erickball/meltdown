@@ -33,33 +33,28 @@
  * pressure-solver.ts so both can import it without cycles.
  */
 
+import { coolantOf, requireWater, WATER } from '../coolant';
 import { SimulationState, FlowNode, FlowConnection, PumpState } from '../types';
 import {
   totalMoles,
   totalMass as ncgTotalMass,
   mixtureCp,
-  steamGamma,
-  steamNcgGamma,
   mixtureEnergy,
-  steamIdealEnergy,
   mixtureViscosity,
   R_GAS,
-  steamInGasCp,
 } from '../gas-properties';
 import {
   passageFriction, ROUGHNESS_COMMERCIAL_STEEL,
   type FrictionPassage, type FrictionTangent,
 } from '../pipe-friction';
-import { waterViscosity } from '../steam-transport';
 import { criticalFlow, type CriticalFlow } from '../critical-flow';
 import { stateAtPh } from '../turbine-expansion';
 import { P_CRITICAL, tempOfSubcooledU } from '../otsg';
 import {
-  saturatedLiquidDensity, saturatedVaporDensity, saturationPressure,
-  saturatedLiquidEnergy, saturatedVaporEnergy, saturatedLiquidEnthalpy, liquidViscosity,
+  saturatedLiquidEnthalpy,
 } from '../water-properties';
 import { compressorHead } from './compressor';
-import { pumpDischargeFlow, pumpDrives, pumpHeadPressure, pumpHeadSlopeMagnitude } from './pump-curve';
+import { pumpDischargeFlow, pumpDrives, pumpLaw, pumpRatingDensity } from './pump-curve';
 import { nodeGasVolume, twoPhaseLiquidDensity } from '../mixture-properties';
 import { columnGravity, levelOf, nodeVoidProfile, sharpProfile, SmearedProfile, WAVES } from './phase-profile';
 
@@ -297,12 +292,13 @@ export function pressureAtConnection(
 export function pressureAtEnd(node: FlowNode, conn: FlowConnection, fromEnd: boolean): number {
   const stated = fromEnd ? conn.fromElevation : conn.toElevation;
   const opening = fromEnd ? conn.fromOpeningHeight : conn.toOpeningHeight;
-  if (opening !== undefined && opening > 0) return pressureAtConnection(node, stated, opening);
+  const wind = node.isBoundary ? conn.windPressure ?? 0 : 0;
+  if (opening !== undefined && opening > 0) return pressureAtConnection(node, stated, opening) + wind;
   const elev = nodePortElevation(node, stated);
   const h = node.height ?? Math.cbrt(node.volume);
   const half = node.isBoundary ? conn.hydraulicDiameter / 2
     : Math.max(0, Math.min(conn.hydraulicDiameter / 2, elev, h - elev));
-  return pressureAtConnection(node, stated, 2 * half);
+  return pressureAtConnection(node, stated, 2 * half) + wind;
 }
 
 /**
@@ -349,6 +345,7 @@ export function pumpHeadFactor(
   suctionNode: FlowNode,
   pumpRho: number
 ): number {
+  const coolant = coolantOf(suctionNode);
   const g = 9.81;
   const pumpType = pump.pumpType ?? 'centrifugal';
   // Head kept at incipient cavitation (NPSH_a = 0, saturated liquid)
@@ -364,7 +361,7 @@ export function pumpHeadFactor(
   // its top is not cavitating, and its impeller, drawing from the bottom,
   // sees subcooled liquid. What the two-phase branch below adds is the
   // loss to VOID displacing the liquid the impeller works on.
-  const npshAvailable = (suctionNode.fluid.pressure - saturationPressure(suctionNode.fluid.temperature)) / (pumpRho * g);
+  const npshAvailable = (suctionNode.fluid.pressure - coolant.saturationPressure(suctionNode.fluid.temperature)) / (pumpRho * g);
   const npshRequired = pump.npshRequired ?? 5;
   const liquidFactor = npshAvailable >= npshRequired
     ? 1.0
@@ -469,13 +466,14 @@ export function nodeBulkDensity(node: FlowNode): number {
  * weights, so the vapour draw's density and enthalpy describe one fluid.
  */
 export function nodeVaporDensity(node: FlowNode): number {
+  const coolant = coolantOf(node);
   const ev = node.otsg?.lastEval;
   const ncg = node.fluid.ncg;
   if (node.layers?.both) return nodeBulkDensity(node.layers.both.upper);
   if (!ev && node.fluid.phase === 'vapor') return nodeBulkDensity(node);
   let rho = ev
     ? otsgZoneDensity(node, ev.vSteamOut, 'vSteamOut')
-    : saturatedVaporDensity(node.fluid.temperature);
+    : coolant.saturatedVaporDensity(node.fluid.temperature);
   if (ncg && totalMoles(ncg) > 0) {
     const gasVolume = nodeGasVolume(node);
     if (gasVolume > 0) rho += ncgTotalMass(ncg) / gasVolume;
@@ -523,6 +521,10 @@ export interface DrawComposition {
    * Unset for every other donor.
    */
   dTGas?: number;
+  /** K - the same for everything in the draw, liquid too: the donor is a side
+   *  of a sectioned exchanger, and this its stream at the nozzle
+   *  (FlowNode.streamProfile). */
+  dTStream?: number;
 }
 
 /**
@@ -542,6 +544,12 @@ export function shellDrawTemperature(node: FlowNode, elevation: number | undefin
   const e = elevation ?? (node.height ?? Math.cbrt(node.volume)) / 2;
   const k = Math.min(n - 1, Math.max(0, Math.floor((e - prof.lo) / (prof.hi - prof.lo) * n)));
   return prof.TDraw[k];
+}
+
+/** The temperature a stream is at where a line meets its bundle, in a sectioned exchanger. */
+export function streamTemperatureAt(node: FlowNode, position: number | undefined): number {
+  const T = node.streamProfile!, x = (position ?? 0.5) * (T.length - 1), i = Math.min(T.length - 2, Math.floor(x));
+  return T[i] + (x - i) * (T[i + 1] - T[i]);
 }
 
 /**
@@ -628,10 +636,11 @@ export function nodeWaterSpecificEnergy(node: FlowNode): number {
  * which ran up to ~40% low at the temperatures they actually matter at.
  */
 export function steamSpecificEnergy(node: FlowNode): number {
+  const coolant = coolantOf(node);
   if (node.layers?.both) return steamSpecificEnergy(node.layers.both.upper);
   const f = node.fluid;
   // Two-phase: the vapour over a pool is saturated, and u_g is exact.
-  if (f.phase === 'two-phase') return saturatedVaporEnergy(f.temperature);
+  if (f.phase === 'two-phase') return coolant.saturatedVaporEnergy(f.temperature);
   // Any water at all: it IS the vapour, so the node's own split is its u, and
   // using the node's own number is what makes the exchange leave the rest of
   // the node where it was.
@@ -643,20 +652,14 @@ export function steamSpecificEnergy(node: FlowNode): number {
   // harmonic-oscillator model every other gas uses, anchored on the steam
   // tables' own saturated-vapour value at the triple point so it lands on
   // their scale rather than a parallel one.
-  return thinSteamEnergy(f.temperature);
+  return coolant.thinVaporEnergy(f.temperature);
 }
 
 /** Specific internal energy of steam too thin to have a pressure of its own,
  *  J/kg at temperature T. */
 export function thinSteamEnergy(T: number): number {
-  return STEAM_TRIPLE_ENERGY + (steamIdealEnergy(T) - steamIdealEnergy(T_TRIPLE_K)) / M_H2O;
+  return WATER.thinVaporEnergy(T);
 }
-
-const T_TRIPLE_K = 273.16;
-const M_H2O = 0.018015;
-/** The steam tables' own u_g at the triple point, J/kg - the anchor that puts
- *  ideal-gas steam on the same scale as everything else water-side. */
-const STEAM_TRIPLE_ENERGY = saturatedVaporEnergy(T_TRIPLE_K);
 
 /**
  * Specific enthalpy (J/kg of WATER) of the water one zone of `node` delivers.
@@ -690,6 +693,7 @@ const STEAM_TRIPLE_ENERGY = saturatedVaporEnergy(T_TRIPLE_K);
 export function zoneWaterEnthalpy(
   node: FlowNode, zone: 'liquid' | 'vapor' | 'mixture', comp?: DrawComposition,
 ): number {
+  const coolant = coolantOf(node);
   // A draw that carries its own prices (a boiler tube's, read off the
   // partition's axial profile at the opening) is priced at them: the state
   // at the nozzle, not a section-wide figure.
@@ -710,8 +714,8 @@ export function zoneWaterEnthalpy(
   // temperature is in hand here, which is what makes the flat 37 J/mol-K this
   // used to carry replaceable at all (see steamInGasCp).
   const offset = comp?.dTGas !== undefined && zone !== 'liquid'
-    ? steamInGasCp(f.temperature + 0.5 * comp.dTGas) * comp.dTGas
-    : 0;
+    ? coolant.vaporCp(f.temperature + 0.5 * comp.dTGas) * comp.dTGas
+    : comp?.dTStream ? streamOffset(node, zone, comp.dTStream) : 0;
   if (f.phase !== 'two-phase' || zone === 'mixture') {
     // No water: nothing to price (the caller's water share is zero too)
     if (!(f.mass > 0)) return 0;
@@ -719,9 +723,16 @@ export function zoneWaterEnthalpy(
   }
   const T = f.temperature;
   if (zone === 'liquid') {
-    return saturatedLiquidEnergy(T) + f.pressure / saturatedLiquidDensity(T);
+    return coolant.saturatedLiquidEnergy(T) + f.pressure / coolant.saturatedLiquidDensity(T) + offset;
   }
-  return saturatedVaporEnergy(T) + saturationPressure(T) / saturatedVaporDensity(T) + offset;
+  return coolant.saturatedVaporEnergy(T) + coolant.saturationPressure(T) / coolant.saturatedVaporDensity(T) + offset;
+}
+
+/** J/kg the water of a draw holds for being `dT` off its node's temperature, on
+ *  the heat capacity half way: the exact difference to second order. */
+function streamOffset(node: FlowNode, zone: 'liquid' | 'vapor' | 'mixture', dT: number): number {
+  const coolant = coolantOf(node), T = node.fluid.temperature + 0.5 * dT, x = zoneSteamFraction(node, zone);
+  return dT * ((x < 1 ? (1 - x) * coolant.liquidSpecificHeat(T) : 0) + (x > 0 ? x * coolant.vaporCp(T) : 0));
 }
 
 /**
@@ -751,7 +762,7 @@ export function zoneSteamFraction(
  * the same (zoneDrawEnthalpy).
  */
 export function drawGasTemperature(node: FlowNode, comp?: DrawComposition): number {
-  return node.fluid.temperature + (comp?.dTGas ?? 0);
+  return node.fluid.temperature + (comp?.dTGas ?? comp?.dTStream ?? 0);
 }
 
 /**
@@ -814,11 +825,15 @@ export function drawAtEnd(
   node: FlowNode, conn: FlowConnection, fromEnd: boolean, massFlowRate: number,
   out?: DrawComposition, needRho: boolean = true,
 ): DrawComposition {
-  return fromEnd
+  const comp = fromEnd
     ? drawCompositionAt(node, conn.fromElevation, massFlowRate, conn.fromPhaseTolerance,
       conn.fromOpeningHeight, out, needRho, conn.flowArea, conn.hydraulicDiameter)
     : drawCompositionAt(node, conn.toElevation, massFlowRate, conn.toPhaseTolerance,
       conn.toOpeningHeight, out, needRho, conn.flowArea, conn.hydraulicDiameter);
+  if (node.streamProfile) {
+    comp.dTStream = streamTemperatureAt(node, fromEnd ? conn.fromBundlePosition : conn.toBundlePosition) - node.fluid.temperature;
+  }
+  return comp;
 }
 
 // ============================================================================
@@ -1145,6 +1160,7 @@ function fillComp(
   out.rho = rho;
   out.hZone = undefined;
   out.dTGas = undefined;
+  out.dTStream = undefined;
   return out;
 }
 
@@ -1296,6 +1312,7 @@ function otsgProfileDraw(
 export function streamCriticalFlow(
   node: FlowNode, comp: Pick<DrawComposition, 'wLiquid' | 'wMixture' | 'wVapor' | 'rho' | 'hZone'>, P0: number,
 ): CriticalFlow {
+  const coolant = coolantOf(node);
   if (node.layers?.both && comp.wMixture < 1) {
     // (A draw on both goes on as one mixture, at the water's temperature)
     const { lower, upper } = node.layers.both, all = { wLiquid: 0, wMixture: 1, wVapor: 0 };
@@ -1307,14 +1324,15 @@ export function streamCriticalFlow(
   if (comp.hZone && tube && tube.P < P_CRITICAL) {
     // A boiler tube's state varies along it: the state at this opening
     const h = comp.wLiquid * comp.hZone[0] + comp.wMixture * comp.hZone[1] + comp.wVapor * comp.hZone[2];
-    const only = { P0, P: tube.P, gas: 0, gasMolesPerKg: 0, gasCp: 0 };
+    requireWater(node, 'a boiler tube');
+    const only = { coolant, P0, P: tube.P, gas: 0, gasMolesPerKg: 0, gasCp: 0 };
     if (h <= saturatedLiquidEnthalpy(tube.P)) {
-      const T = tempOfSubcooledU(h - tube.P / comp.rho);
-      return criticalFlow({ ...only, T, rho: comp.rho, water: 1, gamma: steamGamma(T) });
+      const T = tempOfSubcooledU(h - tube.P / comp.rho, tube.P);
+      return criticalFlow({ ...only, T, rho: comp.rho, water: 1, gamma: coolant.vaporGamma(T) });
     }
     const at = stateAtPh(tube.P, h);
     return criticalFlow({
-      ...only, T: at.T, rho: 1 / at.v, water: at.phase === 'vapor' ? 0 : 1 - at.quality, gamma: steamGamma(at.T),
+      ...only, T: at.T, rho: 1 / at.v, water: at.phase === 'vapor' ? 0 : 1 - at.quality, gamma: coolant.vaporGamma(at.T),
     });
   }
   let water = comp.wLiquid, gas = 0;
@@ -1329,9 +1347,9 @@ export function streamCriticalFlow(
   const T = f.temperature;
   const gasMolesPerKg = gas > 0 ? totalMoles(ncg!) / ncgTotalMass(ncg!) : 0;
   return criticalFlow({
-    P0, P: f.pressure, T, rho: comp.rho, water, gas, gasMolesPerKg,
+    coolant, P0, P: f.pressure, T, rho: comp.rho, water, gas, gasMolesPerKg,
     gasCp: gas > 0 ? mixtureCp(ncg!, T) : 0,
-    gamma: gas > 0 ? steamNcgGamma(ncg!, Math.max(0, 1 - water - gas) / gas * ncgTotalMass(ncg!) / M_H2O, T) : steamGamma(T),
+    gamma: gas > 0 ? coolant.mixedGamma(ncg!, Math.max(0, 1 - water - gas) / gas * ncgTotalMass(ncg!) / coolant.molarMass, T) : coolant.vaporGamma(T),
   });
 }
 
@@ -1375,8 +1393,9 @@ export interface ConnectionHydraulics {
   mu_flow: number;
   /** d(resisting pressure)/d(ṁ) ≥ 0: friction slope + falling pump-curve slope,
    *  in Pa per (kg/s). Used to linearize implicit/damped flow updates. EXACT
-   *  for the Reynolds-dependent law: it carries the df/dRe term, so the
-   *  implicit solvers are not working from a stale constant-f Jacobian. */
+   *  for the Reynolds-dependent law (it carries the df/dRe term) with the
+   *  drawn stream as it is; where a faster draw takes a different mix out of
+   *  the node, what that does to the friction is not in here. */
   resistanceSlope: number;
   /** The two-term friction tangent dP_friction = -(C_lin·ṁ + C_quad·ṁ|ṁ|),
    *  in Pa/(kg/s) and Pa/(kg/s)². C_quad carries the form loss
@@ -1387,18 +1406,20 @@ export interface ConnectionHydraulics {
    *  transition region.
    *
    *  Resolved for BOTH candidate flow directions so a fully implicit momentum
-   *  step can pick the branch of the end-of-step flow sign (the reverse-block
-   *  resistance of running pumps is direction-structural, not a function of
+   *  step can pick the branch of the end-of-step flow sign (what a
+   *  pump costs reverse flow is direction-structural, not a function of
    *  the current flow sign). */
   frictionQuadForward: number;
   frictionQuadReverse: number;
   frictionLinForward: number;
   frictionLinReverse: number;
-  /** Pump-curve decomposition dP_pump(Q) = pumpShutoff − pumpQuad·max(0,Q)²
-   *  for a running pump driving this connection (both 0 when none). Q is the
+  /** Pump-curve decomposition
+   *  dP_pump(Q) = pumpShutoff − pumpLin·Q − pumpQuad·max(0,Q)²
+   *  for the pump driving this connection (all 0 when none). Q is the
    *  flow through the impeller: this line's own ṁ when the pump has one
    *  discharge line, the sum over them when it has several. */
   pumpShutoff: number;       // Pa at current speed
+  pumpLin: number;           // Pa/(kg/s); a positive-displacement pump's slip
   pumpQuad: number;          // Pa/(kg/s)²
   valveClosed: boolean;      // in-line valve at <1% open
   governorClosed: boolean;   // turbine governor valve at <1% open
@@ -1636,13 +1657,14 @@ export function computeChokeLimit(conn: FlowConnection, h: ConnectionHydraulics)
  * story - and that is the regime the correlations above are most solid in.
  */
 export function drawViscosity(node: FlowNode, draw: DrawComposition): number {
+  const coolant = coolantOf(node);
   const T = node.fluid.temperature;
   const ncg = node.fluid.ncg;
   const muGas = ncg && totalMoles(ncg) > 0 ? mixtureViscosity(ncg, T) : 0;
 
-  const muLiquid = liquidViscosity(T);
+  const muLiquid = coolant.liquidViscosity(T);
   const rhoVapor = nodeVaporDensity(node);
-  const muVapor = rhoVapor > 0 ? waterViscosity(T, rhoVapor) : muLiquid;
+  const muVapor = rhoVapor > 0 ? coolant.vaporViscosity(T, rhoVapor) : muLiquid;
   // McAdams on the node's own quality; x = 0 or 1 recovers the pure phases.
   const x = Math.min(1, Math.max(0, node.fluid.quality ?? 0));
   const muMixture = 1 / (x / muVapor + (1 - x) / muLiquid);
@@ -1748,6 +1770,53 @@ export function connectionFormK(conn: FlowConnection): number {
   return K;
 }
 
+/** Whether a line between these two can hold water under gas: not where both ends are the same one phase. */
+function canStratify(a: DrawComposition, b: DrawComposition): boolean {
+  return a.phase !== b.phase || a.phase === 'mixture';
+}
+
+/**
+ * WHAT STANDS IN EACH LINE, after an accepted step: the line's contents are
+ * swept out by what enters, V d(rho)/dt = (W/rho_in)(rho_in - rho), solved
+ * exactly over the step.
+ *
+ * The column's weight used to be that of whatever was upstream of the current
+ * flow, so a line between warm water and cold changed weight the instant its
+ * flow turned round. In a slow loop the two weights drive opposite ways: the
+ * flow was held at zero, crossing it every step by an amount proportional to
+ * the step. A blacked-out PWR's loop stood still at 0.25 s steps, ran at
+ * 9 kg/s at 5 s and 19 kg/s at 25 s, and its core went subcritical or critical
+ * accordingly. Once a flow has filled its line the weight is the upstream one,
+ * as it was.
+ *
+ * It holds for mixtures and for different phases at the two ends as well. What
+ * a nozzle draws follows its flow (pullThroughVoid): one at the floor of a duct
+ * with a puddle in it draws air while the air moves and nothing but water when
+ * it stops. Weighed as that, a fan's 8 m of air became 8 m of water (84 kPa)
+ * for a step each time the flow died, and was kicked open again.
+ *
+ * Where the interface hangs in the line, what stands there is what balances it.
+ */
+export function updateLineColumns(state: SimulationState, dt: number): void {
+  for (const conn of state.flowConnections) {
+    const W = conn.massFlowRate, forward = W >= 0;
+    const from = state.flowNodes.get(conn.fromNodeId), to = state.flowNodes.get(conn.toNodeId);
+    if (!from || !to || !conn.elevation) continue;
+    const inlet = drawAtEnd(forward ? from : to, conn, forward, W);
+    const far = drawAtEnd(forward ? to : from, conn, !forward, -W);
+    if (canStratify(inlet, far)) {
+      const h = computeConnectionHydraulics(state, conn, from, to);
+      if (h.stagnant) {
+        conn.columnDensity = -h.dP_gravity / (9.81 * conn.elevation);
+        continue;
+      }
+    }
+    const swept = Math.abs(W) * dt / (inlet.rho * (conn.flowArea || 0.1) * connectionInertiaLength(conn));
+    const held = conn.columnDensity ?? inlet.rho;
+    conn.columnDensity = inlet.rho + (held - inlet.rho) * Math.exp(-swept);
+  }
+}
+
 /**
  * Evaluate the shared momentum-equation ingredients for a connection at its
  * current flow rate. Pure evaluation - never mutates state.
@@ -1788,17 +1857,18 @@ export function computeConnectionHydraulics(
   // the fluid actually filling the pipe between the nodes.
   const g = 9.81;
   const dz = conn.elevation || 0; // positive = upward
-  let dP_gravity = -rho_flow * g * dz;
+  const column = conn.columnDensity;
+  let dP_gravity = -(column ?? rho_flow) * g * dz;
 
   // Pump head - need to determine correct density for pump suction
   let dP_pump = 0;
   let pumpShutoff = 0;
+  let pumpLin = 0;
   let pumpQuad = 0;
+  let pumpReverseQuad = 0;
   let pumpFlow = 0;
-  let runningPumpOnOutlet: PumpState | undefined;
   for (const [, pump] of state.components.pumps) {
-    if (pumpDrives(pump, conn.id) && pump.running && pump.effectiveSpeed > 0) {
-      runningPumpOnOutlet = pump;
+    if (pumpDrives(pump, conn.id)) {
       // The curve is read at the flow through the impeller, which is what
       // leaves by ALL of its discharge lines together.
       pumpFlow = pump.branchFlowPaths
@@ -1839,6 +1909,7 @@ export function computeConnectionHydraulics(
         dP_pump = head.dP;
         pumpShutoff = head.shutoff;
         pumpQuad = head.quad;
+        pumpReverseQuad = head.reverseQuad;
         continue;
       }
 
@@ -1846,23 +1917,24 @@ export function computeConnectionHydraulics(
       // the whole curve scales down with what the suction can supply
       // (cavitation, vapor in the pump: see pumpHeadFactor)
       const headFactor = pumpHeadFactor(pump, pumpNode, pumpRho);
-      dP_pump = pumpHeadPressure(pump, pumpFlow, pumpRho) * headFactor;
+      const rhoLiquid = pumpRatingDensity(coolantOf(pumpNode), pumpNode.fluid.temperature, pumpRho);
 
-      // Decomposition for implicit momentum: the affinity-law curve is
-      // dP(ṁ) = 1.25·s²·ρgH − 0.25·ρgH/Q_r²·max(0,ṁ)², i.e. a constant
-      // shutoff term plus a quadratic that composes with pipe friction.
-      const gH = pump.ratedHead * pumpRho * 9.81 * headFactor;
-      const s = pump.effectiveSpeed;
-      pumpShutoff = 1.25 * s * s * gH;
-      if (pump.ratedFlow > 0) {
-        pumpQuad = 0.25 * gH / (pump.ratedFlow * pump.ratedFlow);
-      }
+      // Decomposition for implicit momentum: a constant shutoff term, a linear
+      // one and a quadratic that composes with pipe friction (pump-curve.ts).
+      // What a pump costs reverse flow is a loss, and is booked with the
+      // line's friction below.
+      const law = pumpLaw(pump, pumpFlow, pumpRho, rhoLiquid, headFactor);
+      pumpShutoff = law.shutoff;
+      pumpLin = law.lin;
+      pumpQuad = law.quad;
+      pumpReverseQuad = law.reverseQuad;
+      dP_pump = pumpShutoff - pumpLin * pumpFlow - pumpQuad * Math.max(0, pumpFlow) ** 2;
     }
   }
 
   // === The hanging interface ===
   //
-  // The line's contents are priced from whichever end is upstream of the
+  // Here the line's contents are priced from whichever end is upstream of the
   // CURRENT flow, which is undefined at zero flow when the two ends hold
   // different phases with a large gravity head between them: a line rising
   // from a liquid node to a gas node above it. Priced as the liquid (forward)
@@ -1878,16 +1950,19 @@ export function computeConnectionHydraulics(
   // the pressure difference lies BETWEEN the two pure-phase heads - neither
   // phase is driven in its own direction - and then the line's gravity head
   // IS the pressure difference (that is what a hanging interface means), so
-  // the driving term is zero. Outside that band the flow is real and the
-  // current pricing stands; the transition at either edge is continuous (the
-  // driving term is zero at the edge either way).
+  // the driving term is zero. Outside that band the flow is real and the line
+  // weighs what it holds (updateLineColumns); the transition at either edge is
+  // continuous, since a line that leaves the band holds what balanced it.
+  //
+  // (Only between different phases. The same fluid warm at one end and cold at
+  // the other does not stand in layers with a weightless edge: see
+  // updateLineColumns for what fills that line.)
   let stagnant = false;
-  {
-    const otherNode = currentFlow >= 0 ? toNode : fromNode;
-    const otherDraw = drawAtEnd(otherNode, conn, currentFlow < 0, -currentFlow);
+  const otherDraw = dz !== 0 ? drawAtEnd(downstreamNode, conn, currentFlow < 0, -currentFlow) : undefined;
+  if (otherDraw && canStratify(drawComp, otherDraw)) {
     const gravityOther = -otherDraw.rho * g * dz;
     // Driving terms with each end's own fluid in the line
-    const drivingHere = dP_pressure + dP_gravity + dP_pump;
+    const drivingHere = dP_pressure - rho_flow * g * dz + dP_pump;
     const drivingOther = dP_pressure + gravityOther + dP_pump;
     // Forward-pricing says "not forward" and reverse-pricing says "not
     // reverse" (or the mirror image when the flow is currently reverse)
@@ -1906,18 +1981,6 @@ export function computeConnectionHydraulics(
   const restriction = connectionRestriction(state, conn, toNode);
   const { valveClosed, governorClosed, throatArea } = restriction;
 
-  // Check if there's a running pump on this connection (outlet or inlet side)
-  let pumpOnOutlet: { running: boolean; effectiveSpeed: number } | undefined;
-  let pumpOnInlet: { running: boolean; effectiveSpeed: number } | undefined;
-  for (const [pumpId, pump] of state.components.pumps) {
-    if (pumpDrives(pump, conn.id)) {
-      pumpOnOutlet = pump;
-    }
-    if (conn.toNodeId === pumpId) {
-      pumpOnInlet = pump;
-    }
-  }
-
   // Form losses: Reynolds-independent K the component declares. Throttling
   // increases them, as K/frac² or by the valve's own seat (see connectionRestriction - the same fraction
   // defines the throat area). Wall friction below is deliberately NOT scaled:
@@ -1932,22 +1995,6 @@ export function computeConnectionHydraulics(
   const wallFriction = passageFriction(
     connectionFrictionPassages(conn), currentFlow, rho_flow, mu_flow);
 
-  // Running pumps have very high resistance to reverse flow through the pump -
-  // the impeller physically blocks backflow. This term is structural per
-  // direction (it applies to any reverse flow), so track it separately from
-  // the direction-independent resistance.
-  //
-  // It is a MULTIPLIER on whatever resistance the line already has rather
-  // than the old `10000 * K_base`. That expression vanished on a connection
-  // declaring no form loss, which was harmless only as long as the missing-K
-  // default silently supplied one; now that a bare pipe run really can have
-  // K_form = 0, a block proportional to it would be no block at all.
-  const PUMP_REVERSE_BLOCK = 10000;
-  let reverseFactor = 1;
-  if (pumpOnOutlet && pumpOnOutlet.running) reverseFactor += PUMP_REVERSE_BLOCK;
-  if (pumpOnInlet && pumpOnInlet.running) reverseFactor += PUMP_REVERSE_BLOCK;
-  const dirFactor = currentFlow < 0 ? reverseFactor : 1;
-
   // Friction pressure drop (always opposes flow direction): the form loss's
   // exact quadratic plus the wall friction's exact Churchill value.
   const quadDenom = 2 * rho_flow * A * A;
@@ -1957,27 +2004,23 @@ export function computeConnectionHydraulics(
     const P1 = currentFlow >= 0 ? P_from : P_to;
     formQuad += P1 / (conn.coneConstant ** 2 * rho_flow * (P_from + P_to));
   }
-  const dP_friction = -dirFactor * (
-    formQuad * currentFlow * Math.abs(currentFlow) + Math.sign(currentFlow) * wallFriction.dP);
+  const reversePump = currentFlow < 0 ? pumpReverseQuad : 0;
+  const dP_friction = -(
+    (formQuad + reversePump) * currentFlow * Math.abs(currentFlow) + Math.sign(currentFlow) * wallFriction.dP);
 
   // Slope of resisting pressure w.r.t. mass flow: the EXACT slope of the law
-  // above (the wall term's slope carries df/dRe), plus the falling pump head
-  // curve. Both in Pa per (kg/s).
-  let resistanceSlope = dirFactor * (
-    2 * formQuad * Math.abs(currentFlow) + wallFriction.slope);
-  if (runningPumpOnOutlet?.pumpType === 'compressor') {
-    resistanceSlope += 2 * pumpQuad * Math.max(0, pumpFlow);
-  } else if (runningPumpOnOutlet) {
-    resistanceSlope += pumpHeadSlopeMagnitude(runningPumpOnOutlet, pumpFlow, rho_flow);
-  }
+  // above (the wall term's slope carries df/dRe), plus the pump's falling head
+  // curve, off the same coefficient as its head. Both in Pa per (kg/s).
+  const resistanceSlope = 2 * (formQuad + reversePump) * Math.abs(currentFlow) + wallFriction.slope
+    + pumpLin + 2 * pumpQuad * Math.max(0, pumpFlow);
 
   const checkValve = findCheckValveForConnection(state, conn.id);
 
   // The two-term tangent per candidate direction.
   const frictionQuadForward = formQuad + wallFriction.cQuad;
-  const frictionQuadReverse = reverseFactor * frictionQuadForward;
+  const frictionQuadReverse = frictionQuadForward + pumpReverseQuad;
   const frictionLinForward = wallFriction.cLin;
-  const frictionLinReverse = reverseFactor * frictionLinForward;
+  const frictionLinReverse = frictionLinForward;
 
   return {
     A, throatArea, L, flowPhase, drawComp, rho_flow, v,
@@ -1985,7 +2028,7 @@ export function computeConnectionHydraulics(
     K_form, wallFriction, mu_flow, resistanceSlope,
     frictionQuadForward, frictionQuadReverse,
     frictionLinForward, frictionLinReverse,
-    pumpShutoff, pumpQuad,
+    pumpShutoff, pumpLin, pumpQuad,
     valveClosed, governorClosed,
     stagnant,
     checkValve,

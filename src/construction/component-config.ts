@@ -1,11 +1,18 @@
 // Component configuration definitions and dialog system
 
+import { SEALING, leakFigures } from '../simulation/building-leakage';
+import { DEFAULT_STACK_HEIGHT, vacuumHeld } from '../simulation/building-exhaust';
 import { hxTubeLength, hxTubeVolumes, hxShellSideVolume, type HxTubeGeometry } from '../simulation/hx-bundles';
 import { saturationTemperature, saturationPressure } from '../simulation/water-properties';
+import { coolantById, COOLANTS, WATER } from '../simulation/coolant';
+import { startingConditions } from '../simulation/plant-coolants';
 import { estimateComponentCost, formatCost } from './cost-estimation';
 import { ALL_GAS_SPECIES, GAS_PROPERTIES, type GasSpecies } from '../simulation/gas-properties';
 import { deriveControlRodWorth, type LatticeParams } from '../simulation/lattice';
 import { corePebbleGeometry } from '../simulation/factory';
+import { ratedSteamFlowFor } from '../simulation/turbine-expansion';
+import { ratedRemoval } from '../simulation/operators/recombiner';
+import { RECOMBINER_SIZES, type RecombinerSize } from '../recombiner-geometry';
 import {
   ComponentPreset,
   getPresetsForType,
@@ -25,7 +32,8 @@ import { separatorBankWidth } from '../separator-geometry';
 import {
   designWallThickness, hxTubeWall, crossVesselWalls, type WallForm,
   maxDesignPressureBar, maxDesignPressureAnyMaterialBar,
-  buildingWalls, buildingSpecOf, maxBuildingDesignPressureAnyBar, buildingRatingForWall,
+  buildingWalls, buildingSpecOf, maxBuildingDesignPressureAnyBar, buildingRatingForWall, roundBuildingCollapse,
+  DEFAULT_BASEMAT_THICKNESS,
 } from '../simulation/wall-sizing';
 import { MATERIALS, DEFAULT_MATERIAL, type StructuralMaterial } from '../simulation/materials';
 import { buildingRooms, parseElevationList, floorThicknessFor } from '../simulation/building-rooms';
@@ -138,6 +146,15 @@ const MATERIAL_OPTION: ComponentOption = {
   help: MATERIAL_HELP,
 };
 
+/** The liquid picker. One part of a circuit changes all of it. */
+const COOLANT_OPTION: ComponentOption = {
+  name: 'coolant', type: 'select', label: 'Liquid', default: WATER.id,
+  options: Object.values(COOLANTS).map(c => ({ value: c.id, label: c.name[0].toUpperCase() + c.name.slice(1) })),
+  help: 'What this is filled with. A circuit has one liquid, so changing it here changes everything already piped to this. ' +
+    'Two liquids pass heat to each other only through the tubes of a heat exchanger. Salts and metals do not boil here, and ' +
+    'must be kept hot enough not to freeze. The space above them is filled with argon unless another gas is given.',
+};
+
 /** A dialog's computed wall, in mm, from the shared sizing (wall-sizing.ts). */
 function dialogWallMm(
   ratingBar: number, innerDiameter: number, form: WallForm, nqa1: boolean | undefined,
@@ -187,6 +204,30 @@ function dialogBuildingFigure(p: Record<string, any>, pick: (w: ReturnType<typeo
     return 'too thick';
   }
 }
+/** What it takes pushed in, and which part of it goes. */
+function dialogCollapseFigure(p: Record<string, any>): string {
+  const spec = buildingSpecOf(p);
+  if (spec.shape === 'rectangle') return 'not worked out for flat walls';
+  if (!(p.steelFraction > 0)) return 'no steel';
+  try {
+    const c = roundBuildingCollapse(spec, buildingWalls(spec, buildingRatingForWall(spec, p.wallThickness ?? 1.0)));
+    const bar = Math.min(c.elastic, c.yield) / 1e5;
+    return bar > 1 ? 'any' : `${bar.toPrecision(2)} (the ${c.first} goes)`;
+  } catch {
+    return 'too thick';
+  }
+}
+/** The same for its tightness. */
+function dialogLeakFigure(p: Record<string, any>, pick: (f: ReturnType<typeof leakFigures>) => number): string {
+  if (!(p.steelFraction > 0)) return 'no steel';
+  try {
+    const spec = buildingSpecOf(p);
+    const figures = leakFigures({ ...spec, sealing: p.sealing }, buildingRatingForWall(spec, p.wallThickness ?? 1.0));
+    return Number(pick(figures).toPrecision(2)).toString();
+  } catch {
+    return 'too thick';
+  }
+}
 // The condenser's own shell formula (wallThickness below): S = 137 MPa, E = 0.85
 const CONDENSER_S_E = 137e6 * 0.85;
 const CONDENSER_RATING_MAX = Math.floor(CONDENSER_S_E / 2.6 / 1e5);
@@ -223,6 +264,7 @@ export interface NcgInitialCondition {
   Xe?: number;
   Ar?: number;
   CsI?: number;  // fission-product aerosol - transport product, not a fill gas
+  AeroN?: number;  // its particle count - transport product, not a fill gas
   FuelVapor?: number;  // fire product, not a fill gas
   HCl?: number;        // fire product, not a fill gas
 }
@@ -238,6 +280,7 @@ const GAS_DISPLAY_NAMES: Record<GasSpecies, string> = {
   Xe: 'Xenon (Xe)',
   Ar: 'Argon (Ar)',
   CsI: 'Cesium Iodide (CsI, fission products)',
+  AeroN: 'Aerosol particles (count)',
   FuelVapor: 'Fuel vapour (CH₂)',
   HCl: 'Hydrogen chloride (HCl)',
 };
@@ -265,7 +308,7 @@ export interface ComponentOption {
   /** Show this option only when another field has a given value, or - for a
    *  list typed as text, where every value is as good as another - only when
    *  that field has been filled in at all. */
-  dependsOn?: { field: string; value?: any | any[]; notEmpty?: boolean };
+  dependsOn?: { field: string; value?: any | any[]; notEmpty?: boolean; positive?: boolean };
   // For selects populated at dialog-open time from the current plant
   // (key into the dynamicChoices map passed via setDynamicChoices)
   dynamicOptions?: string;
@@ -290,9 +333,10 @@ export interface ComponentOption {
  * input.
  */
 export function dependsOnSatisfied(
-  dep: { value?: any | any[]; notEmpty?: boolean },
+  dep: { value?: any | any[]; notEmpty?: boolean; positive?: boolean },
   currentValue: any
 ): boolean {
+  if (dep.positive) return Number(currentValue) > 0;
   if (dep.notEmpty) return String(currentValue ?? '').trim() !== '';
   return Array.isArray(dep.value)
     ? dep.value.some(v => String(v) === String(currentValue))
@@ -309,18 +353,19 @@ export const componentDefinitions: Record<string, {
     options: [
       { name: 'name', type: 'text', label: 'Name', default: 'Tank' },
       { name: 'nqa1', type: 'checkbox', label: 'Use nuclear quality assurance standard', default: false, help: NQA1_HELP },
+      COOLANT_OPTION,
       MATERIAL_OPTION,
       { name: 'elevation', type: 'number', label: 'Elevation (Bottom)', default: 0, min: -50, max: 100, step: 0.5, unit: 'm', help: 'Height of tank bottom above ground level' },
       { name: 'volume', type: 'number', label: 'Volume', default: 10, min: 0.1, max: 5000, step: 0.1, unit: 'm³', help: 'Coupled to diameter: editing either one recalculates the other from the height' },
       { name: 'diameter', type: 'number', label: 'Diameter', default: 1.78, min: 0.05, max: 60, step: 0.05, unit: 'm', help: 'Inner diameter of the cylindrical tank. Coupled to volume: editing either one recalculates the other from the height.' },
       { name: 'height', type: 'number', label: 'Height', default: 4, min: 0.5, max: 50, step: 0.5, unit: 'm',
         help: 'Changing height keeps the volume and recalculates the diameter. Height is also what lets a tank SEPARATE: a two-phase tank with vertical extent stratifies, and every nozzle is priced by the zone it sits in, so a nozzle near the top draws steam while one near the bottom draws water. That is all a MOISTURE SEPARATOR is - put a tall tank in a turbine crossover, take the dry steam off the top into the next machine and drain the water out of the bottom, and the wetness penalty on the low-pressure end goes away. Add a heat exchanger with live steam on its tubes after it and you have built a moisture separator reheater; no special component is needed for either.' },
-      { name: 'pressureRating', type: 'number', label: 'Pressure Rating', default: 200, min: 0.1, max: SHELL_RATING_MAX, step: 10, unit: 'bar', codeLimit: codeRatingLimit('welded', 'inner'), help: 'Must be at least enough to hold the hydrostatic head of water.' + CODE_LIMIT_HELP },
-      { name: 'initialLevel', type: 'number', label: 'Initial Water Level', default: 50, min: 0, max: 100, step: 5, unit: '%', help: 'For 0-100%, fluid is two-phase at saturation' },
+      { name: 'pressureRating', type: 'number', label: 'Pressure Rating', default: 200, min: 0.1, max: SHELL_RATING_MAX, step: 10, unit: 'bar', codeLimit: codeRatingLimit('welded', 'inner'), help: 'Must be at least enough to hold the hydrostatic head of the liquid.' + CODE_LIMIT_HELP },
+      { name: 'initialLevel', type: 'number', label: 'Initial Liquid Level', default: 50, min: 0, max: 100, step: 5, unit: '%', help: 'For 0-100%, fluid is two-phase at saturation' },
       { name: 'initialPressure', type: 'number', label: 'Steam Pressure', default: 150, min: 0.01, max: 221, step: 1, unit: 'bar', help: 'Steam partial pressure (NCG adds to total). For two-phase, determines saturation temperature.' },
       { name: 'initialTemperature', type: 'number', label: 'Initial Temperature', default: 300, min: 20, max: 374, step: 5, unit: '°C', help: 'For two-phase, calculated from saturation pressure' },
       { name: 'initialNcg', type: 'ncg', label: 'Non-Condensible Gases', default: {}, help: 'Add gases like N₂, O₂, H₂, He to the vapor space' },
-      { name: 'twoRegions', type: 'checkbox', label: 'Separate Steam And Water Temperatures', default: false,
+      { name: 'twoRegions', type: 'checkbox', label: 'Separate Steam And Water Temperatures', default: false, dependsOn: { field: 'coolant', value: WATER.id },
         help: 'Water and steam each keep a temperature of their own, and the level between them moves. Off, the whole vessel is at one temperature. On, cold water coming in at the bottom squeezes the steam and raises the pressure instead of cooling it, and hot gas over cold water stays hot. They mix through rising bubbles, falling drops, sprays from above, and a line in the bottom strong enough to break the surface. Heat passing straight through the surface is not included.' },
       { name: 'waterBody', type: 'text', label: 'Draw As Water Body', default: '',
         help: 'ID of a terrain water body (the sea or lake on this site) that this tank IS. Leave blank for an ordinary tank. Set, and no vessel is drawn at all: the blue water the map already paints for that body becomes the component picture, only its nozzle is shown - at the water edge, where a pipe can be dragged to it - and selecting it lights up the whole body. Nothing about the physics changes: it is still one tank node with a finite inventory, so a sea can be pumped dry.' },
@@ -344,9 +389,8 @@ export const componentDefinitions: Record<string, {
       // Calculated fields
       { name: 'minPressureRating', type: 'calculated', label: 'Min Pressure (Hydrostatic)', default: 0, unit: 'bar',
         calculate: (p) => {
-          // Hydrostatic pressure: P = ρgh, where ρ = 1000 kg/m³, g = 9.81 m/s²
           const h = p.height || 4;
-          const hydrostaticPa = 1000 * 9.81 * h; // Pa
+          const hydrostaticPa = coolantById(p.coolant).densest * 9.81 * h; // Pa
           return (hydrostaticPa / 1e5).toFixed(2); // Convert to bar
         }
       },
@@ -404,6 +448,8 @@ export const componentDefinitions: Record<string, {
       { name: 'barrelThickness', type: 'number', label: 'Barrel Wall Thickness', default: 0.05, min: 0.002, max: 0.3, step: 0.01, unit: 'm', help: 'Typical ~0.05 m. Thin barrels are allowed; they just carry less thermal mass and less strength.' },
       { name: 'barrelBottomGap', type: 'number', label: 'Barrel Bottom Gap', default: 1.0, min: 0, max: 3, step: 0.1, unit: 'm', help: 'Distance from lower head to barrel bottom' },
       { name: 'barrelTopGap', type: 'number', label: 'Barrel Top Gap', default: 0, min: 0, max: 8, step: 0.1, unit: 'm', help: 'Distance from upper head to barrel top. Integral (SMR-style) vessels use a tall gap as an internal steam space.' },
+      { name: 'bottomPenetrations', type: 'number', label: 'Bottom Penetrations', default: 0, min: 0, max: 300, step: 1, unit: '', help: 'Tubes through the lower head (instruments, rod drives, drains). Molten core lying on their welds can push one out long before the head itself melts, soonest at high pressure; water over the welds protects them. A BWR has well over 100, a Westinghouse PWR 36 to 58, an AP1000 none. No effect with a pebble-bed core, which does not melt.' },
+      { name: 'bottomPenetrationDiameter', type: 'number', label: 'Penetration Diameter', default: 38, min: 10, max: 300, step: 1, unit: 'mm', help: 'Outside diameter, and the size of the hole one leaves. Melt flowing through widens it, or freezes and plugs it if it is narrow. About 38 mm for PWR instruments, 150 mm for BWR rod drives.' },
       { name: 'initialLevel', type: 'number', label: 'Initial Water Level', default: 100, min: 0, max: 100, step: 5, unit: '%', help: 'For 0-100%, fluid is two-phase at saturation' },
       { name: 'initialPressure', type: 'number', label: 'Steam Pressure', default: 155, min: 0.01, max: 221, step: 5, unit: 'bar', help: 'Steam partial pressure (NCG adds to total). For two-phase, determines saturation temperature.' },
       { name: 'initialTemperature', type: 'number', label: 'Initial Temperature', default: 290, min: 20, max: 374, step: 5, unit: '°C', help: 'For two-phase, calculated from saturation pressure' },
@@ -431,6 +477,7 @@ export const componentDefinitions: Record<string, {
     options: [
       { name: 'name', type: 'text', label: 'Name', default: 'Pipe' },
       { name: 'nqa1', type: 'checkbox', label: 'Use nuclear quality assurance standard', default: false, help: NQA1_HELP },
+      COOLANT_OPTION,
       MATERIAL_OPTION,
       // syncExempt: the model recomputes length from the endpoint positions,
       // so a typed length is only a request, not the stored value
@@ -445,7 +492,7 @@ export const componentDefinitions: Record<string, {
       { name: 'endX', type: 'number', label: 'End X', default: 10, min: -200, max: 200, step: 0.5, unit: 'm', help: 'World X position of outlet end (a new pipe runs east from its start by its Length)' },
       { name: 'endY', type: 'number', label: 'End Y', default: 0, min: -200, max: 200, step: 0.5, unit: 'm', help: 'World Y position of outlet end (a new pipe runs east from its start by its Length)' },
       { name: 'endElevation', type: 'number', label: 'End Elevation', default: 0, min: -20, max: 100, step: 0.05, unit: 'm', help: 'Height of the outlet end\'s CENTRELINE above ground. A new pipe starts at half its diameter, resting on the ground, and follows the diameter until you type an elevation.' },
-      { name: 'roughness', type: 'number', label: 'Roughness', default: 0.0001, min: 0.00001, max: 0.01, step: 0.00001, unit: 'm' },
+      { name: 'roughness', type: 'number', label: 'Roughness', default: 0.000045, min: 0.000005, max: 0.01, step: 0.000005, unit: 'm', help: 'Height of the bumps on the inside of the pipe wall. New commercial steel is 0.000045 m (0.045 mm); old rusted or scaled pipe can be 1 mm or more. Rougher pipe takes more pressure to push the same flow through.' },
       { name: 'pebbleChute', type: 'checkbox', label: 'Defuel chute (full of pebbles)', default: false, help: 'The pipe stands full of fuel pebbles. Connect it straight to a pebble-bed core barrel and it becomes the way pebbles leave the core: if it breaks, the bed drains out through the hole into the room its lower end is in. A hole less than about 1.5 pebbles across jams. The pebbles also leave less room for gas and make it much harder for gas to flow through.' },
       { name: 'initialPhase', type: 'select', label: 'Initial Phase', default: 'liquid', options: [
         { value: 'liquid', label: 'Subcooled Liquid' },
@@ -477,6 +524,7 @@ export const componentDefinitions: Record<string, {
     options: [
       { name: 'name', type: 'text', label: 'Name', default: 'Valve' },
       { name: 'nqa1', type: 'checkbox', label: 'Use nuclear quality assurance standard', default: false, help: NQA1_HELP },
+      COOLANT_OPTION,
       MATERIAL_OPTION,
       { name: 'type', type: 'select', label: 'Valve Type', default: 'gate', options: [
         { value: 'gate', label: 'Gate Valve' },
@@ -517,6 +565,7 @@ export const componentDefinitions: Record<string, {
     options: [
       { name: 'name', type: 'text', label: 'Name', default: 'Check Valve' },
       { name: 'nqa1', type: 'checkbox', label: 'Use nuclear quality assurance standard', default: false, help: NQA1_HELP },
+      COOLANT_OPTION,
       MATERIAL_OPTION,
       { name: 'type', type: 'select', label: 'Check Valve Type', default: 'swing', options: [
         { value: 'swing', label: 'Swing Check' },
@@ -550,6 +599,7 @@ export const componentDefinitions: Record<string, {
     options: [
       { name: 'name', type: 'text', label: 'Name', default: 'Relief Valve' },
       { name: 'nqa1', type: 'checkbox', label: 'Use nuclear quality assurance standard', default: true, help: NQA1_HELP },
+      COOLANT_OPTION,
       MATERIAL_OPTION,
       { name: 'diameter', type: 'number', label: 'Diameter', default: 0.15, min: 0.025, max: 0.5, step: 0.025, unit: 'm' },
       { name: 'pressureRating', type: 'number', label: 'Pressure Rating', default: 200, min: 1, max: BODY_RATING_MAX, step: 5, unit: 'bar', codeLimit: codeRatingLimit('seamless', 'inner'), help: 'Body design pressure - should comfortably exceed the set pressure. Burst point and cost follow the rating.' + CODE_LIMIT_HELP },
@@ -580,6 +630,7 @@ export const componentDefinitions: Record<string, {
     options: [
       { name: 'name', type: 'text', label: 'Name', default: 'PORV' },
       { name: 'nqa1', type: 'checkbox', label: 'Use nuclear quality assurance standard', default: true, help: NQA1_HELP },
+      COOLANT_OPTION,
       MATERIAL_OPTION,
       { name: 'diameter', type: 'number', label: 'Diameter', default: 0.1, min: 0.025, max: 0.3, step: 0.025, unit: 'm' },
       { name: 'pressureRating', type: 'number', label: 'Pressure Rating', default: 200, min: 1, max: BODY_RATING_MAX, step: 5, unit: 'bar', codeLimit: codeRatingLimit('seamless', 'inner'), help: 'Body design pressure - should comfortably exceed the auto-open pressure. Burst point and cost follow the rating.' + CODE_LIMIT_HELP },
@@ -611,13 +662,14 @@ export const componentDefinitions: Record<string, {
     options: [
       { name: 'name', type: 'text', label: 'Name', default: 'Pump' },
       { name: 'nqa1', type: 'checkbox', label: 'Use nuclear quality assurance standard', default: false, help: NQA1_HELP },
+      COOLANT_OPTION,
       MATERIAL_OPTION,
       { name: 'elevation', type: 'number', label: 'Elevation', default: 0, min: -20, max: 50, step: 0.5, unit: 'm', help: 'Height above ground level (negative for basement placement, e.g. condensate pumps)' },
-      { name: 'type', type: 'select', label: 'Pump Type', default: 'centrifugal', options: [
+      { name: 'type', type: 'select', label: 'Pump Type', default: 'centrifugal', help: 'Decides the pump curve, how much head the pump keeps when it cavitates or draws in vapour, and what it costs. A centrifugal pump loses head as its flow rises. A positive displacement pump moves nearly the same flow against any pressure, set by its speed; a built-in relief valve opens at 1.25 times the rated head so a shut line does not burst. A compressor squeezes a gas: its pressure rise follows from the head by isentropic compression, its curve is in volume flow, and all of its shaft power ends up heating the gas. Surge is not modelled.', options: [
         { value: 'centrifugal', label: 'Centrifugal' },
         { value: 'positive', label: 'Positive Displacement' },
         { value: 'compressor', label: 'Gas Compressor' }
-      ], help: 'A compressor squeezes a gas: its pressure rise follows from the head by isentropic compression, its curve is in volume flow, and all of its shaft power ends up heating the gas. Surge is not modelled.' },
+      ] },
       { name: 'shaftTurbineId', type: 'select', label: 'On the Shaft of', default: '', dynamicOptions: 'turbines',
         dependsOn: { field: 'type', value: 'compressor' },
         help: 'The turbine-generator this compressor is bolted to. It turns at that shaft\'s speed and takes its power off the turbine before the generator gets any. Leave unselected to drive it with a motor of its own.' },
@@ -631,7 +683,8 @@ export const componentDefinitions: Record<string, {
       { name: 'ratedInletDensity', type: 'number', label: 'Rated Suction Density', default: 0, min: 0, max: 500, step: 0.1, unit: 'kg/m³',
         dependsOn: { field: 'type', value: 'compressor' },
         help: 'Density of the gas at which the rated flow holds. The machine moves a volume, so thinner gas means less mass flow. 0 = take it from what the casing holds when the simulation first starts.' },
-      { name: 'ratedRpm', type: 'number', label: 'Rated Speed', default: 1800, min: 900, max: 3600, step: 100, unit: 'RPM', help: "Motor speed at 100%. Informational: the rated flow and head above are what the pump does at 100% speed. The running speed is set from the pump's panel once it is built." },
+      { name: 'ratedRpm', type: 'number', label: 'Rated Speed', default: 1800, min: 900, max: 3600, step: 100, unit: 'RPM', help: "Motor speed at 100%. A slower motor of the same power has a heavier rotor and coasts longer when it trips. The rated flow and head above are what the pump does at 100% speed. The running speed is set from the pump's panel once it is built." },
+      { name: 'flywheelInertia', type: 'number', label: 'Flywheel Inertia', default: 0, min: 0, max: 10000, step: 100, unit: 'kg·m²', help: "A flywheel on the motor shaft keeps the pump turning after a trip. The pump and motor have an inertia of their own, worked out from their power and speed; this is added to it. A PWR reactor coolant pump carries about 2500 kg·m², which stretches the time to half speed from about 3 s to about 12 s." },
       { name: 'efficiency', type: 'number', label: 'Efficiency', default: 85, min: 50, max: 95, step: 5, unit: '%' },
       { name: 'npshRequired', type: 'number', label: 'NPSH Required', default: 5, min: 1, max: 30, step: 0.5, unit: 'm', help: "Net positive suction head the impeller needs: (suction pressure - vapour pressure) as metres of liquid. Below it the pump cavitates and loses head. A pump lifting from below has only the atmosphere's ~10 m to spend, less the lift and the friction, so a high-NPSHr pump must stand near or below its source." },
       { name: 'motorElevation', type: 'number', label: 'Motor Height', default: 0.5, min: 0, max: 30, step: 0.5, unit: 'm', help: "Height of the motor above the pump's base - the part that drowns. Standing water above it stops the pump; a wave above it carries the pump away. A horizontal pump keeps its motor at shaft height (~0.5 m). A vertical wet-pit intake pump stands its motor on a column several metres above the bowl, so the bowl can sit under water while the motor stays dry." },
@@ -640,7 +693,7 @@ export const componentDefinitions: Record<string, {
         { value: 'dry', label: 'Dry (air - fills only from a flooded suction)' }
       ]},
       { name: 'initialNcg', type: 'ncg', label: 'Gas Fill', default: {}, dependsOn: { field: 'type', value: 'compressor' }, help: 'What the compressor casing holds at the start, as partial pressures. Not needed when matching an upstream part that is full of gas.' },
-      { name: 'dischargeCheck', type: 'checkbox', label: 'Discharge check valve', default: false, help: "A non-return flap on the discharge nozzle, as vertical wet-pit pumps and most service pumps carry. Without one a stopped pump is an open pipe: a line from a tank standing above the pump siphons back through it." },
+      { name: 'dischargeCheck', type: 'checkbox', label: 'Discharge check valve', default: false, help: "A non-return flap on the discharge nozzle, as vertical wet-pit pumps and most service pumps carry. Without one a stopped pump is an open pipe: a line from a tank standing above the pump siphons back through it. A running pump is driven backwards too, if the pressure on its discharge beats its head: give any pump feeding a boiler or a reactor one, or a check valve in its line." },
       { name: 'initialState', type: 'select', label: 'Initial State', default: 'on', help: "Whether the pump runs when the plant starts. A pump with a line missing on either side never starts by itself - its open nozzle simply faces the air - and can be started from its panel once built.", options: [
         { value: 'on', label: 'Running' },
         { value: 'off', label: 'Stopped' }
@@ -679,6 +732,8 @@ export const componentDefinitions: Record<string, {
     options: [
       { name: 'name', type: 'text', label: 'Name', default: 'Heat Exchanger' },
       { name: 'nqa1', type: 'checkbox', label: 'Use nuclear quality assurance standard', default: true, help: NQA1_HELP },
+      { ...COOLANT_OPTION, name: 'tubeCoolant', label: 'Liquid In The Tubes' },
+      { ...COOLANT_OPTION, name: 'shellCoolant', label: 'Liquid In The Shell' },
       MATERIAL_OPTION,
       { name: 'hxType', type: 'select', label: 'Type', default: 'utube', options: [
         { value: 'utube', label: 'U-Tube' },
@@ -687,18 +742,23 @@ export const componentDefinitions: Record<string, {
       ]},
       { name: 'tubeModel', type: 'select', label: 'Tube-Side Model', default: 'lumped', options: [
         { value: 'lumped', label: 'Lumped (single node)' },
+        { value: 'sectioned', label: 'In sections (counterflow)' },
         { value: 'moving-boundary', label: 'Once-through boiler (moving boundary)' },
-      ], help: 'Once-through boiler splits the tube side into subcooled / boiling / ' +
+      ], help: 'Lumped gives each side one temperature, so the cold stream can never leave ' +
+        'hotter than the hot stream leaves. In sections, both streams change temperature along ' +
+        'the tubes, and it can: for gas, water, salt or metal on either side. Which way each ' +
+        'stream runs is set by the pipes: bring them in at opposite ends for counterflow, or at ' +
+        'the same end for parallel flow. Straight and helical tubes can be full counterflow; a ' +
+        'U-tube passes the shell twice and can only be partly so. Where a side boils or ' +
+        'condenses it is at one temperature, as in Lumped. ' +
+        'Once-through boiler splits the tube side into subcooled / boiling / ' +
         'superheated sections whose boundaries move with the phase boundaries, so one ' +
         'component can turn feedwater into superheated steam against a counterflow hot ' +
         'stream. Use for OTSGs (helical HTGR steam generators); leave Lumped for ' +
-        'condensers, feedwater heaters, and flooded U-tube SGs. The tubes are drawn in ' +
+        'flooded U-tube SGs. The tubes are drawn in ' +
         'those three bands, in flow order from the feed end: blue subcooled water, ' +
         'speckled liquid/steam where it is boiling, then white superheated steam. ' +
         'A band you cannot see has no length - a flooded boiler is all speckle.' },
-      { name: 'axialSections', type: 'number', label: 'Lengths Along the Tubes', default: 1, min: 1, max: 24, step: 1,
-        dependsOn: { field: 'hxType', value: ['straight', 'helical'] },
-        help: 'Cuts both sides and the tube metal into this many lengths in series, so the two streams can pass each other in temperature. A recuperator needs it: with 1, the hot stream cannot leave colder than the cold stream leaves, and at best half of the heat is recovered; with N lengths the limit is N/(N+1). About 10 suits a 90-95% recuperator. More lengths run slower. Needs one tube bundle and the lumped tube model.' },
       { name: 'bundleCount', type: 'number', label: 'Tube Bundles', default: 1, min: 1, max: 8, step: 1,
         help: 'Independent tube bundles sharing one shell. Each bundle gets its own pair of ' +
           'tube-side connection points (top and bottom for straight/helical, both on the ' +
@@ -755,10 +815,10 @@ export const componentDefinitions: Record<string, {
       { name: 'coolingCapacity', type: 'number', label: 'Cooling Capacity', default: 2000, min: 1, max: 5000, step: 1, unit: 'MW' },
       { name: 'coolsGas', type: 'checkbox', label: 'Cools a gas (nothing condenses)', default: false, help: 'For the precooler of a gas turbine cycle. The tube surface is then sized to bring gas down to the outlet temperature below while rejecting the cooling capacity, instead of from condensing steam at the operating pressure. Fill it with the gas under Non-Condensible Gases.' },
       { name: 'gasOutletTemperature', type: 'number', label: 'Gas Outlet Temperature', default: 30, min: 0, max: 200, step: 1, unit: '°C', dependsOn: { field: 'coolsGas', value: true }, help: 'Design temperature of the gas leaving. It has to be above the temperature the cooling water leaves at, which is the inlet temperature plus capacity / (flow x 4.18 kJ/kg-K).' },
-      { name: 'operatingPressure', type: 'number', label: 'Operating Pressure', default: 0.05, min: 0.01, max: 1, step: 0.01, unit: 'bar', dependsOn: { field: 'coolsGas', value: false } },
+      { name: 'operatingPressure', type: 'number', label: 'Operating Pressure', default: 0.05, min: 0.01, max: 1, step: 0.01, unit: 'bar', dependsOn: { field: 'coolsGas', value: false }, help: 'Shell pressure at which it rejects its full cooling capacity. This sizes the tube surface: a lower pressure means cooler steam, closer to the cooling water, so more surface for the same duty. It is also the pressure the condenser starts at.' },
       { name: 'coolingWaterTemp', type: 'number', label: 'Cooling Water Temp', default: 20, min: 5, max: 40, step: 5, unit: '°C' },
       { name: 'coolingWaterFlow', type: 'number', label: 'Cooling Water Flow', default: 50000, min: 100, max: 100000, step: 1000, unit: 'kg/s' },
-      { name: 'includesPump', type: 'checkbox', label: 'Include Condensate Pump', default: true, dependsOn: { field: 'coolsGas', value: false }, help: 'Automatically includes a condensate pump (applies when the condenser is first placed; editing later does not add or remove the pump)' },
+      { name: 'includesPump', type: 'checkbox', label: 'Include Condensate Pump', default: true, dependsOn: { field: 'coolsGas', value: false }, help: 'Automatically includes a condensate pump sized for the steam the cooling capacity condenses, plus 10% (applies when the condenser is first placed; editing later does not add or remove the pump)' },
       { name: 'initialNcg', type: 'ncg', label: 'Non-Condensible Gases', default: {}, help: 'Air ingress or other NCGs in condenser (typically evacuated)' },
       // Calculated fields
       { name: 'width', type: 'calculated', label: 'Width', default: 0, unit: 'm',
@@ -833,10 +893,10 @@ export const componentDefinitions: Record<string, {
         help: 'What a transformer or bus fed straight from the generator (a unit auxiliary transformer) must be built for. Large units generate at 18-25 kV. The switchyard steps it up to transmission voltage itself.' },
       { name: 'inertiaH', type: 'number', label: 'Rotor Inertia Constant H', default: 4, min: 0.5, max: 15, step: 0.5, unit: 's',
         electricalOnly: true,
-        help: 'Kinetic energy of the turbine-generator shaft at rated speed, in seconds of rated output. Large steam sets are 3-5 s. On a loss of the grid at full power the rotor gains about 1/(2H) of rated speed per second until something takes the steam away.' },
+        help: 'Kinetic energy of the turbine-generator shaft at rated speed, in seconds of rated output. Large steam sets are 3-5 s. With the load gone at full power the rotor gains about 1/(2H) of rated speed per second until something takes the steam away.' },
       { name: 'speedGovernor', type: 'checkbox', label: 'Speed governor', default: true,
         electricalOnly: true,
-        help: 'Closes the control valves as speed rises above rated (droop), then resets to hold an island at rated speed. Without one, a loss of the grid at power runs the rotor straight up to the overspeed trip.' },
+        help: 'Closes the control valves as speed rises above rated (droop), then resets to hold an island (the plant on its own generator, no grid) at rated speed. Without one, opening the generator breaker at power runs the rotor straight up to the overspeed trip. Losing the grid trips the turbine either way.' },
       { name: 'speedDroop', type: 'number', label: 'Governor Droop', default: 5, min: 1, max: 12, step: 0.5, unit: '%',
         electricalOnly: true, dependsOn: { field: 'speedGovernor', value: true },
         help: 'Speed rise that closes the control valves completely: at 5%, 105% speed means fully shut. Smaller is stiffer.' },
@@ -863,8 +923,8 @@ export const componentDefinitions: Record<string, {
       // Calculated fields
       { name: 'ratedSteamFlow', type: 'calculated', label: 'Rated Steam Flow', default: 0, unit: 'kg/s',
         dependsOn: { field: 'turbineType', value: 'steam' },
+        help: 'What makes the rated power from dry saturated steam at the design inlet pressure, with nothing bled off for feedwater heating. Bleeds take power off the machine; superheated steam adds to it.',
         calculate: (p) => {
-          // P = m_dot * eta_turbine * eta_gen * delta_h
           // Sized at the DESIGN inlet pressure when one is set - inletPressure
           // holds the live/current condition after a simulation has run
           const P_in = ((p.designInletPressure > 0 ? p.designInletPressure : p.inletPressure) || 60) * 1e5;  // Pa
@@ -873,12 +933,9 @@ export const componentDefinitions: Record<string, {
           const eta_g = (p.generatorEfficiency || 98) / 100;
           const power = (p.ratedPower || 1000) * 1e6;  // W
 
-          // Approximate enthalpy drop: ~900 kJ/kg for typical 60 bar -> 0.05 bar
-          const pressureRatio = P_in / P_out;
-          const deltaH = 200000 * Math.log(pressureRatio);  // J/kg
-
-          const steamFlow = power / (eta_t * eta_g * deltaH);
-          return steamFlow.toFixed(0);
+          if (!(P_out < P_in)) return '-';
+          return ratedSteamFlowFor(power / eta_g, P_in, P_out, eta_t,
+            turbineExtractionSlots().map(slot => (p[extractionSlotField(slot)] || 0) * 1e5)).toFixed(0);
         }
       },
       { name: 'length', type: 'calculated', label: 'Turbine Length', default: 0, unit: 'm',
@@ -949,11 +1006,8 @@ export const componentDefinitions: Record<string, {
           const P_in = (p.inletPressure || 60) * 1e5;
           const P_out = (p.exhaustPressure || 1) * 1e5;
           const eta_t = (p.turbineEfficiency || 70) / 100;
-          const pressureRatio = P_in / P_out;
-          const deltaH = 200000 * Math.log(pressureRatio);  // J/kg
-
-          const steamFlow = shaftPower / (eta_t * deltaH);
-          return steamFlow.toFixed(1);
+          if (!(P_out < P_in)) return '-';
+          return ratedSteamFlowFor(shaftPower, P_in, P_out, eta_t).toFixed(1);
         }
       },
       { name: 'length', type: 'calculated', label: 'Assembly Length', default: 0, unit: 'm',
@@ -990,6 +1044,9 @@ export const componentDefinitions: Record<string, {
         { value: 'rods', label: 'Fuel rods (clad pins)' },
         { value: 'pebbles', label: 'TRISO pebbles (graphite bed)' },
       ], help: 'Rods: water-moderated lattice of clad fuel pins. Pebbles: packed bed of graphite spheres with dispersed TRISO kernels - solid-moderated, meant for gas coolant (fill the vessel with helium and 0% water level).' },
+      { name: 'coreBaffle', type: 'checkbox', label: 'Core baffle', default: true,
+        dependsOn: { field: 'fuelForm', value: 'rods' },
+        help: 'Plates around the core that close any gap between it and its barrel or tank, so all the flow goes through the fuel. Without them some of the flow slips past in the gap and the fuel is cooled less well. Makes no difference when the core fills the space.' },
       { name: 'rodDiameter', type: 'number', label: 'Fuel Rod Diameter', default: 9.5, min: 5, max: 15, step: 0.5, unit: 'mm',
         dependsOn: { field: 'fuelForm', value: 'rods' } },
       { name: 'rodPitch', type: 'number', label: 'Rod Pitch', default: 12.6, min: 8, max: 20, step: 0.5, unit: 'mm', help: 'Center-to-center spacing between rods',
@@ -1044,7 +1101,7 @@ export const componentDefinitions: Record<string, {
           'curium in irradiated fuel), which is thousands of times weaker - a cold, fresh core would take far longer to bring up, which is ' +
           'exactly why real plants install one.' },
       { name: 'startCritical', type: 'checkbox', label: 'Start at critical rod position', default: true,
-        help: 'Place the control rods where total reactivity is exactly zero at the initial plant conditions, so the reactor starts steady instead of ramping. Uncheck to set the position yourself (e.g. to start shut down).' },
+        help: 'Place the control rods where total reactivity is exactly zero at the initial plant conditions, so the reactor starts steady instead of ramping. Uncheck to set the position yourself. The core then starts shut down: fuel as cool as the coolant, no decay heat, and only the few watts its neutron source keeps up. Set the rods where it is not subcritical and its power runs away from there.' },
       { name: 'initialRodPosition', type: 'number', label: 'Initial Rod Position', default: 50, min: 0, max: 100, step: 5, unit: '%',
         dependsOn: { field: 'startCritical', value: false },
         help: '0% = fully inserted, 100% = fully withdrawn' },
@@ -1253,14 +1310,22 @@ export const componentDefinitions: Record<string, {
           }
         }
       },
+      { name: 'basematThickness', type: 'number', label: 'Basemat Thickness', default: DEFAULT_BASEMAT_THICKNESS, min: 0.3, max: 12, step: 0.1, unit: 'm',
+        help: 'Concrete slab under the building. Molten core that reaches the floor eats down through it, so this is how long it takes to melt through to the ground. Large reactor buildings have 2-4 m.' },
       { name: 'steelForm', type: 'select', label: 'Steel Form', default: 'rebar', options: [
         { value: 'rebar', label: 'Reinforcing bar (reinforced concrete)' },
         { value: 'plate', label: 'Welded plate (steel shell / composite)' },
       ], help: 'How the steel in the wall is built. Concrete carries no tension, so the steel takes all of the pressure load either way. ' +
         'Rebar (Grade 60) runs in one direction per bar, so it is split between hoop and vertical; it is designed to ASME III Division 2 (0.9 yield under 1.5x the design pressure) and is cheap per tonne. ' +
         'Plate carries both directions at once and is sized like a pressure-vessel shell by the material and the nuclear-QA box; it costs what vessel plate costs. ' +
-        'Plate at a steel fraction of 1 is a free-standing steel containment.' },
+        'Plate at a steel fraction of 1 is a free-standing steel containment. ' +
+        'Overpressured slowly, a concrete building tears its liner and leaks first, which can hold the pressure. A round steel one stays tight and then splits from top to bottom, and being thin it also caves in under a small vacuum, as when hot steam in it condenses.' },
       { ...MATERIAL_OPTION, dependsOn: { field: 'steelForm', value: 'plate' } },
+      { name: 'ringSpacing', type: 'number', label: 'Stiffening Ring Spacing', default: 6, min: 0, max: 20, step: 0.5, unit: 'm', dependsOn: { field: 'steelForm', value: 'plate' },
+        help: 'Rings welded round the outside of a round steel shell keep it from buckling when the pressure inside falls below that outside. Closer together, the wall takes more, until the dome goes first. They add steel to pay for and nothing to the pressure rating. 0 = none; a flat-walled building has none, nor does a wall thick enough to take a full vacuum without.' },
+      { name: 'collapse', type: 'calculated', label: 'Vacuum It Takes', default: 0, unit: 'bar',
+        help: 'How far the pressure inside can fall below that outside before the wall or the dome caves in. No vacuum is deeper than 1 bar.',
+        calculate: dialogCollapseFigure },
       { name: 'steelFraction', type: 'number', label: 'Steel Fraction', default: 0.04, min: 0, max: 1, step: 0.005,
         help: 'Share of the wall cross-section that is steel; the rest is concrete. Less steel means a thicker wall for the same pressure (the steel area needed is fixed by the pressure; the concrete just surrounds it). ' +
           'Heavily reinforced concrete containments run a few percent; 1 is solid steel.' },
@@ -1268,6 +1333,29 @@ export const componentDefinitions: Record<string, {
         help: 'A cylinder is capped by a hemispherical dome (membrane, half the hoop load); a rectangle by a flat roof slab in bending.',
         calculate: (p) => dialogBuildingFigure(p, w => w.roof, 3)
       },
+      { name: 'sealing', type: 'select', label: 'Sealing', default: 'containment',
+        options: Object.entries(SEALING).map(([value, s]) => ({ value, label: s.label })),
+        help: 'How airtight it is. An ordinary building is full of gaps. A confinement leaks slowly enough for a fan to hold it below the outside pressure. Sealing it costs more the tighter it gets, by the square metre of wall and roof. ' +
+          'A containment is lined with steel plate and leaks about 0.1% of its contents a day at its design pressure - more once the pressure stretches the wall for good and tears the liner (from about 1.7 times the design pressure), or once the hatch gaskets have been above about 340 °C for an hour (longer if cooler).' },
+      { name: 'leakRate', type: 'calculated', label: 'Leak Rate at Rated Pressure', default: 0, unit: '%/day',
+        help: 'Share of the air inside that would leak out in a day, new and cold, held at the pressure rating.',
+        calculate: (p) => dialogLeakFigure(p, f => 100 * f.perDayAtRating) },
+      { name: 'fanFlow', type: 'number', label: 'Exhaust Fan', default: 0, min: 0, max: 200, step: 0.1, unit: 'm³/s',
+        help: 'Draws air out of every room above ground and blows it up a stack. Drawing more than leaks in, it holds the building below the outside pressure, so leaks run inward. It needs power: lose that and the vacuum goes. 0 = none.' },
+      { name: 'vacuumFan', type: 'calculated', label: 'Fan It Would Take', default: 0, unit: 'm³/s',
+        help: 'What a fan has to draw to keep the inside 62 Pa (a quarter inch of water) below the outside: what is asked of a secondary containment.',
+        calculate: (p) => dialogLeakFigure(p, f => f.fanFlow) },
+      { name: 'vacuumHeld', type: 'calculated', label: 'Vacuum It Holds', default: 0, unit: 'Pa', dependsOn: { field: 'fanFlow', positive: true },
+        help: 'Where the fan above settles, with the building new and as warm inside as out. Heat inside works against it near the roof, about 0.4 Pa per metre of height for each 10 °C.',
+        calculate: (p) => dialogLeakFigure(p, f => vacuumHeld(p, f.fanFlow)) },
+      { name: 'fanFiltered', type: 'checkbox', label: 'Filter The Exhaust', default: true, dependsOn: { field: 'fanFlow', positive: true },
+        help: 'HEPA filters: 99% of the aerosol (iodine, caesium) stays in them, and none of the noble gas. They burst at about 14 kPa across them, some three times the flow they are meant for, so a big blowdown can take them out.' },
+      { name: 'stackHeight', type: 'number', label: 'Stack Height', default: DEFAULT_STACK_HEIGHT, min: 5, max: 200, step: 5, unit: 'm', dependsOn: { field: 'fanFlow', positive: true },
+        help: 'Above the ground. What leaves high up is thinned out before it comes down.' },
+      { name: 'ventArea', type: 'number', label: 'Blowout Panel Area', default: 0, min: 0, max: 50, step: 0.5, unit: 'm²',
+        help: 'A panel to the outside, high in the wall, that pops open at the pressure below and stays open. It saves a building that could not hold a pipe break, and lets out whatever is inside. With floors, every room above ground gets one this size. 0 = none.' },
+      { name: 'ventPressure', type: 'number', label: 'Panel Opens At', default: 0.1, min: 0.005, max: 5, step: 0.01, unit: 'bar',
+        help: 'Difference in pressure across the panel, either way. Real ones scatter by some 7% about it. Set it well below the pressure rating: flat walls can shear through at less than that.' },
       // Compartments. Absolute elevations, because that is what a general
       // arrangement drawing labels and so what someone building to one has in
       // front of them - see building-rooms.ts.
@@ -1324,6 +1412,74 @@ export const componentDefinitions: Record<string, {
           }
         }
       }
+    ]
+  },
+
+  // Ice condenser: baskets of ice between two rooms of a containment
+  'recombiner': {
+    displayName: 'Hydrogen Recombiner',
+    options: [
+      { name: 'name', type: 'text', label: 'Name', default: 'Recombiner' },
+      { name: 'nqa1', type: 'checkbox', label: 'Use nuclear quality assurance standard', default: true, help: 'Checked: bought and tested as safety-related equipment, which triples the price. It makes no difference to how they work.' },
+      { name: 'elevation', type: 'number', label: 'Elevation (Bottom)', default: 2, min: -50, max: 100, step: 0.5, unit: 'm',
+        help: 'Height of the foot of the boxes above the local ground. In a building divided by floors this decides which room they clear. Under water the catalyst does nothing.' },
+      { name: 'size', type: 'select', label: 'Size', default: 'large',
+        options: (Object.keys(RECOMBINER_SIZES) as RecombinerSize[]).map(value => ({ value, label: `${RECOMBINER_SIZES[value].label} (${RECOMBINER_SIZES[value].width} m wide)` })),
+        help: 'One design at three widths: a medium one removes 45% of what a large one does, and a small one 22%.' },
+      { name: 'units', type: 'number', label: 'Units', default: 1, min: 1, max: 100, step: 1, editSample: 12,
+        help: 'How many stand here together. A large containment has a few dozen, spread through its rooms.' },
+      ...[4, 8].map((percent): ComponentOption => ({
+        name: `_removes${percent}`, type: 'calculated', label: `Removes at ${percent}% Hydrogen`, default: 0, unit: 'kg/h',
+        help: `What all of the units together take out once warm, in gas at 1.5 bar and 60 °C that is ${percent}% hydrogen by volume and has oxygen to spare. They are slower in thinner gas or at lower pressure, and a cold catalyst takes some minutes to warm up. Each kilogram of hydrogen uses 8 kg of oxygen and gives off about 120 MJ.`
+          + (percent === 8 ? ' In gas this rich the catalyst can get hot enough to light the room.' : ''),
+        calculate: (p) => {
+          const size = RECOMBINER_SIZES[p.size as RecombinerSize];
+          return size && p.units > 0 ? ratedRemoval(size.capacity * Math.round(p.units), percent / 100).toFixed(1) : '--';
+        },
+      })),
+    ]
+  },
+  'ice-condenser': {
+    displayName: 'Ice Condenser',
+    options: [
+      { name: 'name', type: 'text', label: 'Name', default: 'Ice Condenser' },
+      { name: 'nqa1', type: 'checkbox', label: 'Use nuclear quality assurance standard', default: true, help: NQA1_HELP },
+      { name: 'elevation', type: 'number', label: 'Elevation (Plenum Floor)', default: 9.5, min: -50, max: 100, step: 0.5, unit: 'm',
+        help: 'Height of the floor under the lower doors above the local ground. Stand it in a building divided by a floor, reaching from the room the steam will be in up past the floor into the room above. Then lay three connections: lower room to the lower doors, top doors to the upper room, and drain to the lower room. Without them the ice is shut away from everything.' },
+      { name: 'outerDiameter', type: 'number', label: 'Ring Outer Diameter', default: 34.8, min: 4, max: 80, step: 0.1, unit: 'm',
+        help: 'The baskets stand in a ring against the inside of the containment wall, so this is a little less than the building is across.' },
+      { name: 'bedWidth', type: 'number', label: 'Ring Width', default: 3.5, min: 0.5, max: 15, step: 0.1, unit: 'm',
+        help: 'From the inner wall of the ring to the outer. The baskets have to fit in the ring with room for steam to pass between them.' },
+      { name: 'arc', type: 'number', label: 'Arc', default: 300, min: 10, max: 360, step: 5, unit: '°',
+        help: 'How much of the full circle the ring goes round. The gap is on the south side (the front, in the 2.5D view); a real one leaves it for the refueling canal.' },
+      { name: 'height', type: 'number', label: 'Height Overall', default: 17.6, min: 1, max: 60, step: 0.1, unit: 'm',
+        help: 'Plenum floor to the top of the baskets. The plenum is the open space under the baskets that the lower doors let into, and is what is left of this below them.' },
+      { name: 'bedHeight', type: 'number', label: 'Basket Height', default: 14.6, min: 0.5, max: 50, step: 0.1, unit: 'm',
+        help: 'How tall the columns of ice are. Must be less than the overall height.' },
+      { name: 'basketCount', type: 'number', label: 'Baskets', default: 1944, min: 1, max: 20000, step: 1,
+        help: 'The surface of the ice is what condenses steam: more and thinner baskets melt faster for the same weight of ice.' },
+      { name: 'basketDiameter', type: 'number', label: 'Basket Diameter', default: 0.305, min: 0.05, max: 2, step: 0.005, unit: 'm',
+        help: 'Across one wire-mesh basket.' },
+      { name: 'iceMass', type: 'number', label: 'Ice Load', default: 1040, min: 0.1, max: 50000, step: 10, unit: 't',
+        help: 'Ice packed into all the baskets together. Every tonne takes up 334 MJ as it melts, and the cold water from it a good deal more. The ice is flakes, so a basket holds about half what it would packed solid.' },
+      { name: 'iceTemperature', type: 'number', label: 'Ice Temperature', default: -8, min: -60, max: -0.5, step: 0.5, unit: '°C',
+        help: 'What the ice and the air round it start at. A real one is kept there by chillers, which are not modelled: with the doors shut it warms only as fast as the containment air leaking past them warms it.' },
+      { name: 'inletDoorPressure', type: 'number', label: 'Lower Doors Open At', default: 48, min: 0, max: 5000, step: 1, unit: 'Pa',
+        help: 'Pressure in the lower room over that in the ice bed that swings the lower doors open. 48 Pa is one pound per square foot. They only let gas in.' },
+      { name: 'outletDoorPressure', type: 'number', label: 'Top Doors Open At', default: 48, min: 0, max: 5000, step: 1, unit: 'Pa',
+        help: 'The same for the doors over the ice, which only let gas out into the upper room.' },
+      { name: '_packing', type: 'calculated', label: 'Ice Packed To', default: 0, unit: 'kg/m³',
+        help: 'Weight of ice over the volume of the baskets. Solid ice is 917, and more than that does not fit.',
+        calculate: (p) => {
+          const v = (p.basketCount || 0) * Math.PI / 4 * (p.basketDiameter || 0) ** 2 * (p.bedHeight || 0);
+          return v > 0 ? ((p.iceMass || 0) * 1000 / v).toFixed(0) : '--';
+        } },
+      { name: '_open', type: 'calculated', label: 'Open Area', default: 0, unit: 'm²',
+        help: 'What is left of the ring between the baskets for steam to go up. It has to be more than nothing.',
+        calculate: (p) => {
+          const R = (p.outerDiameter || 0) / 2, r = R - (p.bedWidth || 0);
+          return (Math.PI * (R * R - r * r) * (p.arc || 0) / 360 - (p.basketCount || 0) * Math.PI / 4 * (p.basketDiameter || 0) ** 2).toFixed(0);
+        } },
     ]
   },
 
@@ -1601,6 +1757,8 @@ componentDefinitions['battery'] = {
 const POWERED_DEFINITIONS: Record<string, [string, string]> = {
   'pump': ['Motor Power Supply',
     'The bus or breaker the motor is fed from. Motors of 200 kW and up need medium-voltage AC (1-35 kV, e.g. 4160 V); smaller ones low-voltage AC (e.g. 480 V). With no live supply the pump coasts down, and it runs back up when the power returns.'],
+  'building': ['Exhaust Fan Supply',
+    'Low-voltage AC (e.g. 480 V) for the exhaust fan. With no live supply it coasts down and the building loses its vacuum. (Only a building with a fan needs one.)'],
   'valve': ['Motor Operator Supply',
     'Low-voltage AC (e.g. 480 V). Without power the valve stays where it is (fail as-is): neither a controller nor the operator can stroke it.'],
   'porv': ['Solenoid Supply',
@@ -2589,7 +2747,10 @@ export class ComponentDialog {
     const qualityFormGroup = qualityInput?.closest('.form-group') as HTMLElement;
 
     // Helper to check if component is two-phase
+    const coolantSelect = document.getElementById('option-coolant') as HTMLSelectElement | null;
     const isTwoPhase = (): boolean => {
+      // Nothing but water is near enough to boiling for its pressure to say how hot it is
+      if (coolantSelect && coolantSelect.value !== WATER.id) return false;
       // If there's a phase selector, use it
       if (phaseSelect) {
         return phaseSelect.value === 'two-phase';
@@ -2628,8 +2789,24 @@ export class ComponentDialog {
     };
 
     // Helper to update form field visibility and state
+    const pressureLabel = pressureInput.closest('.form-group')?.querySelector('label');
+    const pressureLabelForWater = pressureLabel?.textContent ?? '';
     const updateFormState = () => {
       const twoPhase = isTwoPhase();
+      const liquid = coolantById(coolantSelect?.value);
+      if (pressureLabel) pressureLabel.textContent = liquid === WATER ? pressureLabelForWater : 'Pressure, Cover Gas Included (bar)';
+      // What the help under these says of saturation is about water
+      for (const input of [pressureInput, temperatureInput, levelInput, document.getElementById('option-initialNcg')]) {
+        const help = input?.closest('.form-group')?.querySelector('.help-text') as HTMLElement | null | undefined;
+        if (!help) continue;
+        help.dataset.forWater ??= help.textContent ?? '';
+        help.textContent = liquid === WATER ? help.dataset.forWater
+          : input?.id === 'option-initialNcg' ? 'The cover gas: these set its mix, and the pressure above how much there is. None given, it is argon.'
+          : input !== temperatureInput ? ''
+            : `Freezes at ${(liquid.triplePoint - 273.15).toFixed(0)} °C` +
+              (liquid.breaksDown ? `, breaks down above about ${(liquid.breaksDown.above - 273.15).toFixed(0)} °C` : '');
+      }
+      if (liquid !== WATER) temperatureInput.max = (liquid.criticalTemperature - 273.15).toFixed(0);
 
       if (tempFormGroup) {
         if (twoPhase) {
@@ -2672,6 +2849,13 @@ export class ComponentDialog {
     if (phaseSelect) {
       phaseSelect.addEventListener('change', updateFormState);
     }
+    // Another liquid: what was typed for the last one means nothing to it
+    coolantSelect?.addEventListener('change', () => {
+      const start = startingConditions(coolantSelect.value);
+      temperatureInput.value = (start.temperature - 273.15).toFixed(0);
+      pressureInput.value = (start.pressure / 1e5).toFixed(0);
+      updateFormState();
+    });
     if (levelInput) {
       levelInput.addEventListener('input', updateFormState);
     }
@@ -2917,8 +3101,8 @@ export class ComponentDialog {
     const gasInputs: Map<GasSpecies, HTMLInputElement> = new Map();
 
     for (const species of ALL_GAS_SPECIES) {
-      // CsI is a fission-product transport species, not a fill gas
-      if (species === 'CsI') continue;
+      // CsI and its particle count are transport products, not fill gases
+      if (species === 'CsI' || species === 'AeroN') continue;
       const row = document.createElement('div');
       row.style.cssText = 'display: flex; align-items: center; margin-bottom: 6px;';
 
@@ -3254,10 +3438,10 @@ export class ComponentDialog {
     if (this.currentType === 'tank' || this.currentType === 'pressurizer') {
       const height = properties.height;
       if (height !== undefined && pressureRating !== undefined) {
-        // Hydrostatic pressure: P = ρgh, where ρ = 1000 kg/m³, g = 9.81 m/s²
-        const hydrostaticBar = (1000 * 9.81 * height) / 1e5;
+        const liquid = coolantById(properties.coolant);
+        const hydrostaticBar = (liquid.densest * 9.81 * height) / 1e5;
         if (pressureRating < hydrostaticBar) {
-          return `Pressure rating (${pressureRating} bar) must be at least ${hydrostaticBar.toFixed(2)} bar to contain a ${height}m water column`;
+          return `Pressure rating (${pressureRating} bar) must be at least ${hydrostaticBar.toFixed(2)} bar to contain a ${height}m ${liquid.name} column`;
         }
       }
     }
@@ -3275,8 +3459,8 @@ export class ComponentDialog {
     const quality = properties.initialQuality;
     const pressure = properties.initialPressure; // bar
 
-    // Only check two-phase conditions
-    if (phase !== 'two-phase' || quality === undefined || pressure === undefined) {
+    // Only check two-phase conditions, which are water's
+    if (coolantById(properties.coolant) !== WATER || phase !== 'two-phase' || quality === undefined || pressure === undefined) {
       return null;
     }
 
@@ -3354,6 +3538,16 @@ export class ComponentDialog {
             `material and design code (up to ${Math.floor(limit)}; past that the wall would be ` +
             `thicker than half its radius and needs a thick-wall design this model does not do)`;
         }
+      }
+
+      const liquid = coolantById(properties.coolant);
+      if (option.name === 'initialTemperature' && liquid !== WATER) {
+        const [low, high] = [liquid.triplePoint - 273.15, liquid.criticalTemperature - 273.15];
+        const used = document.getElementById('option-matchUpstream') as HTMLInputElement | null;
+        if (!used?.checked && !(value > low && value < high)) {
+          return `${label}: ${liquid.name} freezes at ${low.toFixed(0)} °C and is modelled up to ${high.toFixed(0)} °C, so ${value} will not do`;
+        }
+        continue;
       }
 
       const untouched = input.dataset.initialValue !== undefined &&

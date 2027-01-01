@@ -88,7 +88,8 @@ lines are there.
 A non-return flap on the discharge nozzle, as vertical wet-pit pumps and
 most service pumps carry: a `CheckValveState` keyed to the pump's discharge
 flow path, so the solver treats it exactly as a check-valve component
-(cracking pressure 5 kPa). Without one a stopped pump is an open pipe: a
+(cracking pressure 5 kPa, or 3% of the pump's rated pressure rise where that
+is less, so that a fan can open its own). Without one a stopped pump is an open pipe: a
 12" line from a pool ten metres above a pump drains ~440 kg/s back through
 it into the sea, which is also what one of Jack's bug reports was. It also
 stops a pool's air seeping down a discharge line into a casing below.
@@ -110,7 +111,9 @@ fluids; when the pressure difference lies between the two pure-phase heads
 (neither phase driven in its own direction) the line is `stagnant`: its
 gravity head is set to the pressure difference, which is what a hanging
 interface means, so the driving term is zero and the flow decays. Outside
-that band the current pricing stands; both edges are continuous.
+that band the line weighs what it holds (`columnDensity`, swept out by what
+enters); a line leaving the band holds what balanced it, so both edges are
+continuous.
 
 ## The wave takes what it closes over
 

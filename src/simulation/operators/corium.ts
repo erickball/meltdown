@@ -32,16 +32,13 @@
  *   in the reactivity sum (recriticality of a reflooded debris bed is real
  *   physics but out of scope; flagged in the code there).
  *
- * EX-VESSEL RELOCATION (vessel breach): the lower head has real melting
- * data; when the pool's attack melts it (meltFraction > onset), two more
- * candling flows open with the same law:
- *   - molten head steel drains into `${coreId}-corium-ex` (the ex-vessel
- *     debris bed on the containment floor), carrying its mass as
- *     unoxidized Fe (MCCI oxidation feedstock);
- *   - the pool itself pours through the growing hole (TAU_POUR ~ minutes -
- *     a gravity drain, much faster than in-core candling).
- * The melted-away head fraction doubles as the breach hole size for the
- * vessel's fluid break (BurstCheckOperator reads it). Concrete attack by
+ * EX-VESSEL RELOCATION (vessel breach): the pool can leave through a hole in
+ * the lower head, into `${coreId}-corium-ex`, the debris bed on the floor below.
+ * The hole starts where a penetration's weld fails, or where the head itself
+ * melts (meltFraction > onset: its molten steel then drains out by the candling
+ * law). lower-head.ts has the hole and the pour; the steel it melts on its way
+ * comes along, its rust as slag and the rest as unoxidized Fe (MCCI oxidation
+ * feedstock). Concrete attack by
  * the ex-vessel debris lives in McciRateOperator.
  *
  * METAL BOOKKEEPING: relocating clad carries its unoxidized Zr fraction
@@ -49,15 +46,24 @@
  * in proportion to the mass leaving. Fuel-oxide content stays derived
  * (mass - metal - slag), so composition can't drift from the total.
  *
- * NOT modeled (tracked on the todo list): flow-channel blockage, molten
+ * Rods that come down as rubble are in rod-collapse.ts.
+ *
+ * NOT modeled (tracked on the todo list): melt freezing in the channels, molten
  * pool natural-convection focusing.
  */
 
+import { requireWater } from '../coolant';
 import type { FlowNode, SimulationState, ThermalNode } from '../types';
 import { RateOperator, StateRates, createZeroRates, ThermalNodeRates } from '../rk45-solver';
 import { boilingCurve, meltFraction, nodeHeatCapacity, solidHeatContent } from './rate-operators';
+import { bedToSteel, fallRate, rubblePower } from './core-plate';
+import { RUBBLE_DIAMETER } from './rod-collapse';
+import { PEBBLE_BED_VOID_FRACTION } from '../graphite';
+import { bowlDepth, meltDensity, meltPour, poolContactFraction, lowerHeadBoundary, lowerHeadBoundaryId } from './lower-head';
 import { saturatedLiquidDensity } from '../water-properties';
 import { nodeLiquidLevel } from './control-system';
+import { coreFuelState } from '../core-grid';
+import { steelOf, steelOxidizedFraction } from './steel-oxidation';
 
 /** Surface tension of molten UO2-ZrO2 (N/m). */
 const MELT_SURFACE_TENSION = 0.5;
@@ -80,17 +86,18 @@ export function fallingMeltHeat(melt: ThermalNode, node: FlowNode, depth: number
 }
 
 /** How big the drops are (m) and how fast they fall through the water (m/s). */
-export function meltDrop(node: FlowNode): { diameter: number; speed: number } {
-  const g = 9.81, rhoW = saturatedLiquidDensity(node.fluid.temperature), lighter = CORIUM_DENSITY - rhoW;
+export function meltDrop(melt: ThermalNode, node: FlowNode): { diameter: number; speed: number } {
+  const g = 9.81, rhoW = saturatedLiquidDensity(node.fluid.temperature), lighter = meltDensity(melt) - rhoW;
   const diameter = Math.sqrt(9 * DROP_DRAG * MELT_SURFACE_TENSION / (g * lighter));
   return { diameter, speed: Math.sqrt(4 * g * lighter * diameter / (3 * DROP_DRAG * rhoW)) };
 }
 
-/** The same, and how hot the drops still are at that depth (K). */
-export function fallingMelt(melt: ThermalNode, node: FlowNode, depth: number): { heat: number; temperature: number } {
+/** The same, and how hot the drops still are at that depth (K). Solid pieces are as big as they are (`piece`, m). */
+export function fallingMelt(melt: ThermalNode, node: FlowNode, depth: number, piece?: number): { heat: number; temperature: number } {
   const Tw = node.fluid.temperature;
   if (!(depth > 0) || !(melt.temperature > Tw)) return { heat: 0, temperature: melt.temperature };
-  const { diameter: d, speed } = meltDrop(node);
+  requireWater(node, 'melt falling through liquid');
+  const drops = meltDrop(melt, node), d = piece ?? drops.diameter, speed = drops.speed * Math.sqrt(d / drops.diameter);
   let left = depth / speed;
   // Cool it in small steps until it has reached the floor
   const drop = { ...melt }, start = solidHeatContent(melt);
@@ -101,7 +108,7 @@ export function fallingMelt(melt: ThermalNode, node: FlowNode, depth: number): {
     const flux = h * (drop.temperature - Tw);
     drop.temperature -= step;
     const next = solidHeatContent(drop);
-    const time = (held - next) * CORIUM_DENSITY * d / (6 * flux);
+    const time = (held - next) * meltDensity(melt) * d / (6 * flux);
     if (!(time > 0)) throw new Error(`[CoriumRelocation] melt from ${melt.id} takes ${time} s to cool to ${drop.temperature} K in water.`);
     if (time >= left) return { heat: start - held + (held - next) * left / time, temperature: drop.temperature + step * (1 - left / time) };
     left -= time;
@@ -110,14 +117,48 @@ export function fallingMelt(melt: ThermalNode, node: FlowNode, depth: number): {
   return { heat: start - held, temperature: drop.temperature };
 }
 
+/** Where molten zirconium breaks out of the oxide on it (K; MELCOR's default). */
+export const SHELL_BREAKS = 2400;
+/** An oxide shell thinner than this holds nothing (m; MELCOR's default, from memory). */
+const SHELL_MIN = 1e-5;
+/** Where the oxide itself melts, in touch with the fuel: as the corium does (K). */
+const SHELL_MELTS = 2800;
+
+/**
+ * How much of a node is loose melt. Cladding's metal melts at 2100 K, but stays
+ * inside the oxide on it until that breaks; and what is oxide already does not
+ * melt until far hotter.
+ */
+function looseMelt(source: ThermalNode): number {
+  const ox = source.oxidation?.oxidizedFraction;
+  if (ox === undefined) return meltFraction(source);
+  const metalRuns = ox * source.characteristicLength > SHELL_MIN ? SHELL_BREAKS : source.meltingPoint;
+  return (1 - ox) * meltFraction({ ...source, meltingPoint: metalRuns }) + ox * meltFraction({ ...source, meltingPoint: SHELL_MELTS });
+}
+
 /** Melt running off a node of fuel or cladding, kg/s. */
 export function candlingRate(source: ThermalNode): number {
   const { ONSET, TAU, RESIDUAL } = CoriumRelocationRateOperator;
-  const melt = meltFraction(source);
+  const melt = looseMelt(source);
   if (melt <= ONSET) return 0;
   const movable = source.mass - RESIDUAL * (source.initialMass ?? source.mass);
   return movable > 0 ? movable * Math.pow(melt - ONSET, 2) / TAU : 0;
 }
+
+/**
+ * W/m2-K from debris in the bowl to the steel under it. Melt stirs itself, and a
+ * crust is all that holds its heat back: about 1 MW/m2 at 2000 K of difference.
+ * A heap that is solid touches it less well (100 W/m2-K, NUREG/CR-7008 A-2) and
+ * is chilled along it (bedToSteel).
+ */
+function poolToSteel(state: SimulationState, coreId: string, pool: ThermalNode, steel: ThermalNode): number {
+  const CRUST = 500, TOUCHING = 100, solid = 1 - meltFraction(pool), R = Math.sqrt(pool.surfaceArea / Math.PI);
+  const deep = bowlDepth(pool.mass / meltDensity(pool) / (1 - PEBBLE_BED_VOID_FRACTION), R);
+  const through = bedToSteel(pool.temperature, steel.temperature, HEAP_GAS, rubblePower(state, coreId, meltDensity(pool)), deep);
+  return 1 / (1 / (CRUST * (1 - solid) + TOUCHING * solid) + solid / through);
+}
+/** Hot steam (W/m-K). */
+const HEAP_GAS = 0.15;
 
 export class CoriumRelocationRateOperator implements RateOperator {
   name = 'CoriumRelocation';
@@ -125,9 +166,6 @@ export class CoriumRelocationRateOperator implements RateOperator {
   static readonly ONSET = 0.1;
   static readonly TAU = 600;        // s
   static readonly RESIDUAL = 0.01;  // fraction of as-built mass
-  /** Pour time constant once the head is open: a gravity drain of a molten
-   *  pool through a growing hole - minutes, not the 10-minute candle. */
-  private static readonly TAU_POUR = 120;   // s
 
   computeRates(state: SimulationState): StateRates {
     const rates = createZeroRates();
@@ -136,7 +174,7 @@ export class CoriumRelocationRateOperator implements RateOperator {
     // (relocatesTo) loses mass to it once it is partly molten. A core's fuel
     // and clad go to its in-vessel `-corium` pool; spent-fuel racks go
     // straight to the debris bed on the pool floor.
-    const arrivals = new Map<string, { total: number; zr: number; mixing: number }>();
+    const arrivals = new Map<string, { total: number; zr: number; fe: number; slag: number; mixing: number }>();
     for (const [, source] of state.thermalNodes) {
       if (!source.relocatesTo) continue;
       const target = state.thermalNodes.get(source.relocatesTo);
@@ -144,7 +182,8 @@ export class CoriumRelocationRateOperator implements RateOperator {
         throw new Error(`[CoriumRelocation] ${source.id} relocates to '${source.relocatesTo}', ` +
           `which does not exist - factory wiring is broken`);
       }
-      const r = candlingRate(source);
+      const falling = fallRate(source, CoriumRelocationRateOperator.RESIDUAL);
+      const r = falling + (source.corePlate ? 0 : candlingRate(source));
       if (r <= 0) continue;
 
       const srcRates: ThermalNodeRates =
@@ -153,15 +192,21 @@ export class CoriumRelocationRateOperator implements RateOperator {
       rates.thermalNodes.set(source.id, srcRates);
 
       let arrival = arrivals.get(target.id);
-      if (!arrival) { arrival = { total: 0, zr: 0, mixing: 0 }; arrivals.set(target.id, arrival); }
+      if (!arrival) { arrival = { total: 0, zr: 0, fe: 0, slag: 0, mixing: 0 }; arrivals.set(target.id, arrival); }
       arrival.total += r;
       // Relocating clad carries its unoxidized Zr along (the oxidized
       // fraction is ZrO2 - already spent as an MCCI reductant)
       if (source.oxidation) {
         arrival.zr += r * Math.max(0, 1 - source.oxidation.oxidizedFraction);
+      } else if (steelOf(source)) {
+        const rust = steelOxidizedFraction(source);
+        arrival.fe += r * (1 - rust);
+        arrival.slag += r * rust;
       }
       const pool = target.associatedVesselNode ? state.flowNodes.get(target.associatedVesselNode) : undefined;
-      const lost = pool && pool.fluid.phase !== 'vapor' ? fallingMeltHeat(source, pool, nodeLiquidLevel(pool)) : 0;
+      const depth = pool && pool.fluid.phase !== 'vapor' ? nodeLiquidLevel(pool) : 0;
+      const lost = depth > 0 ? ((r - falling) * fallingMelt(source, pool!, depth).heat
+        + falling * fallingMelt(source, pool!, depth, falling > 0 ? RUBBLE_DIAMETER : undefined).heat) / r : 0;
       if (lost > 0) {
         const wet = rates.flowNodes.get(pool!.id) || { dMass: 0, dEnergy: 0 };
         wet.dEnergy += r * lost;
@@ -175,6 +220,8 @@ export class CoriumRelocationRateOperator implements RateOperator {
         rates.thermalNodes.get(targetId) || { dTemperature: 0 };
       tRates.dMass = (tRates.dMass ?? 0) + arrival.total;
       if (arrival.zr > 0) tRates.dMetalZr = (tRates.dMetalZr ?? 0) + arrival.zr;
+      if (arrival.fe > 0) tRates.dMetalFe = (tRates.dMetalFe ?? 0) + arrival.fe;
+      if (arrival.slag > 0) tRates.dSlag = (tRates.dSlag ?? 0) + arrival.slag;
       tRates.dTemperature += arrival.mixing / nodeHeatCapacity(target);
       rates.thermalNodes.set(targetId, tRates);
     }
@@ -191,21 +238,31 @@ export class CoriumRelocationRateOperator implements RateOperator {
       // ----------------------------------------------------------------
       if (corium.mass > 1.5) {
         const poolArea = corium.surfaceArea; // full-head footprint (factory)
-        const depthIfSpread = corium.mass / (CORIUM_DENSITY * poolArea);
-        const contact = poolArea * Math.min(1, depthIfSpread / SPREAD_DEPTH);
+        const contact = poolArea * poolContactFraction(corium);
         if (contact > 0) {
           // Crust-limited pool -> lower head conduction (~1 MW/m2 at a
           // 2000 K pool-to-wall difference, in-vessel-retention scale)
           const vesselId = corium.associatedVesselNode;
           const head = vesselId ? state.thermalNodes.get(`${vesselId}-lowerhead`) : undefined;
           if (head) {
-            const Q = 500 * contact * (corium.temperature - head.temperature);
+            const Q = poolToSteel(state, coreId, corium, head) * contact * (corium.temperature - head.temperature);
             const corRates = rates.thermalNodes.get(coriumId) || { dTemperature: 0 };
             corRates.dTemperature -= Q / nodeHeatCapacity(corium);
             rates.thermalNodes.set(coriumId, corRates);
             const headRates = rates.thermalNodes.get(head.id) || { dTemperature: 0 };
             headRates.dTemperature += Q / nodeHeatCapacity(head);
             rates.thermalNodes.set(head.id, headRates);
+          }
+
+          // The same crust on the penetrations' welds, which stand on the
+          // head's inside face and pass the heat on to it only slowly
+          const welds = vesselId ? state.thermalNodes.get(`${vesselId}-penetrations`) : undefined;
+          if (welds) {
+            const Q = poolToSteel(state, coreId, corium, welds) * welds.surfaceArea * poolContactFraction(corium) * (corium.temperature - welds.temperature);
+            rates.thermalNodes.get(coriumId)!.dTemperature -= Q / nodeHeatCapacity(corium);
+            const weldRates = rates.thermalNodes.get(welds.id) || { dTemperature: 0 };
+            weldRates.dTemperature += Q / nodeHeatCapacity(welds);
+            rates.thermalNodes.set(welds.id, weldRates);
           }
 
           // Quench to the vessel water while any covers the pool. h is
@@ -231,70 +288,57 @@ export class CoriumRelocationRateOperator implements RateOperator {
       }
 
       // ----------------------------------------------------------------
-      // Vessel breach: the pool's attack melts the lower head. Molten
-      // head steel candles out with the melt (as unoxidized Fe) and the
-      // pool pours through the growing hole into the ex-vessel debris
-      // bed - the same smooth candling law, with a fast pour time
-      // constant. The melted-away head fraction is also the vessel's
-      // fluid breach size (BurstCheckOperator reads it).
+      // Vessel breach: molten head steel drains out, and the pool pours
+      // through the hole (lower-head.ts), melting more of the head off it.
       // ----------------------------------------------------------------
       const debris = state.thermalNodes.get(`${coreId}-corium-ex`);
-      const headNode = corium.associatedVesselNode
-        ? state.thermalNodes.get(`${corium.associatedVesselNode}-lowerhead`)
-        : undefined;
-      if (debris && headNode) {
-        const headMelt = meltFraction(headNode);
-        if (headMelt > CoriumRelocationRateOperator.ONSET) {
-          const driver = Math.pow(headMelt - CoriumRelocationRateOperator.ONSET, 2);
-          let poured = 0;      // kg/s arriving at the debris bed
-          let zrFlow = 0, feFlow = 0, slagFlow = 0;
-          let mixPower = 0;    // W of sensible heat relative to debris T
+      const vesselId = corium.associatedVesselNode;
+      const headNode = vesselId ? state.thermalNodes.get(`${vesselId}-lowerhead`) : undefined;
+      if (!debris || !headNode) continue;
+      const { ONSET, TAU, RESIDUAL } = CoriumRelocationRateOperator;
+      const ratesOf = (id: string): ThermalNodeRates => {
+        let r = rates.thermalNodes.get(id);
+        if (!r) { r = { dTemperature: 0 }; rates.thermalNodes.set(id, r); }
+        return r;
+      };
+      const headRates = ratesOf(headNode.id), poolRates = ratesOf(coriumId), debRates = ratesOf(debris.id);
 
-          // Molten head steel drains out with the melt
-          const headM0 = headNode.initialMass ?? headNode.mass;
-          const movableSteel = headNode.mass - CoriumRelocationRateOperator.RESIDUAL * headM0;
-          if (movableSteel > 0) {
-            const rSteel = movableSteel * driver / CoriumRelocationRateOperator.TAU;
-            const headRates = rates.thermalNodes.get(headNode.id) || { dTemperature: 0 };
-            headRates.dMass = (headRates.dMass ?? 0) - rSteel;
-            rates.thermalNodes.set(headNode.id, headRates);
-            poured += rSteel;
-            feFlow += rSteel;
-            mixPower += rSteel * (solidHeatContent(headNode) - solidHeatContent(debris));
-          }
-
-          // The pool pours through the hole (gravity drain, down to the
-          // seed mass - a fully drained node breaks dT/dt)
-          const movablePool = corium.mass - (corium.initialMass ?? 1);
-          if (movablePool > 0) {
-            const rPour = movablePool * driver / CoriumRelocationRateOperator.TAU_POUR;
-            const zrOut = rPour * (corium.metal?.zr ?? 0) / corium.mass;
-            const feOut = rPour * (corium.metal?.fe ?? 0) / corium.mass;
-            const slagOut = rPour * (corium.slagMass ?? 0) / corium.mass;
-            const corRates = rates.thermalNodes.get(coriumId) || { dTemperature: 0 };
-            corRates.dMass = (corRates.dMass ?? 0) - rPour;
-            if (zrOut > 0) corRates.dMetalZr = (corRates.dMetalZr ?? 0) - zrOut;
-            if (feOut > 0) corRates.dMetalFe = (corRates.dMetalFe ?? 0) - feOut;
-            if (slagOut > 0) corRates.dSlag = (corRates.dSlag ?? 0) - slagOut;
-            rates.thermalNodes.set(coriumId, corRates);
-            poured += rPour;
-            zrFlow += zrOut;
-            feFlow += feOut;
-            slagFlow += slagOut;
-            mixPower += rPour * (solidHeatContent(corium) - solidHeatContent(debris));
-          }
-
-          if (poured > 0) {
-            const debRates = rates.thermalNodes.get(debris.id) || { dTemperature: 0 };
-            debRates.dMass = (debRates.dMass ?? 0) + poured;
-            if (zrFlow > 0) debRates.dMetalZr = (debRates.dMetalZr ?? 0) + zrFlow;
-            if (feFlow > 0) debRates.dMetalFe = (debRates.dMetalFe ?? 0) + feFlow;
-            if (slagFlow > 0) debRates.dSlag = (debRates.dSlag ?? 0) + slagFlow;
-            debRates.dTemperature += mixPower / nodeHeatCapacity(debris);
-            rates.thermalNodes.set(debris.id, debRates);
-          }
-        }
+      const melted = meltFraction(headNode);
+      let steel = 0;
+      if (melted > ONSET) {
+        const movable = headNode.mass - RESIDUAL * (headNode.initialMass ?? headNode.mass);
+        if (movable > 0) steel += movable * (melted - ONSET) ** 2 / TAU;
       }
+      const pour = meltPour(state, vesselId!), out = pour?.rate ?? 0;
+      let heat = 0;   // W the debris gains over what it holds already
+      if (pour) {
+        steel += pour.ablated;
+        headRates.dTemperature += pour.headHeat / nodeHeatCapacity(headNode);
+        heat -= pour.headHeat;
+        // What is metal and what is slag go in proportion
+        const zr = out * (corium.metal?.zr ?? 0) / corium.mass;
+        const fe = out * (corium.metal?.fe ?? 0) / corium.mass;
+        const slag = out * (corium.slagMass ?? 0) / corium.mass;
+        poolRates.dMass = (poolRates.dMass ?? 0) - out;
+        poolRates.dMetalZr = (poolRates.dMetalZr ?? 0) - zr;
+        poolRates.dMetalFe = (poolRates.dMetalFe ?? 0) - fe;
+        poolRates.dSlag = (poolRates.dSlag ?? 0) - slag;
+        debRates.dMetalZr = (debRates.dMetalZr ?? 0) + zr;
+        debRates.dMetalFe = (debRates.dMetalFe ?? 0) + fe;
+        debRates.dSlag = (debRates.dSlag ?? 0) + slag;
+        heat += out * (solidHeatContent(corium) - solidHeatContent(debris));
+      }
+      if (steel > 0) {
+        // It leaves the head with what the head holds; what melted it came out
+        // of the melt, and both are in the debris together
+        headRates.dMass = (headRates.dMass ?? 0) - steel;
+        const rust = steel * steelOxidizedFraction(headNode);
+        debRates.dSlag = (debRates.dSlag ?? 0) + rust;
+        debRates.dMetalFe = (debRates.dMetalFe ?? 0) + steel - rust;
+        heat += steel * (solidHeatContent(headNode) - solidHeatContent(debris));
+      }
+      debRates.dMass = (debRates.dMass ?? 0) + out + steel;
+      debRates.dTemperature += heat / nodeHeatCapacity(debris);
     }
 
     return rates;
@@ -309,7 +353,24 @@ export class CoriumRelocationRateOperator implements RateOperator {
  * racks cannot relocate until the plant is rebuilt, and that is said out loud.
  */
 export function wireSavedRelocation(state: SimulationState): void {
+  // Before the lower head was a boundary of its own, its hole was the vessel
+  // wall's. One that had already opened stays as it was.
+  for (const [id] of state.thermalNodes) {
+    if (!id.endsWith('-lowerhead') || !state.burstStates) continue;
+    const vesselId = id.slice(0, -'-lowerhead'.length), wall = state.burstStates.get(vesselId);
+    if (wall && !wall.isMeltThrough && !state.burstStates.has(lowerHeadBoundaryId(vesselId))) {
+      state.burstStates.set(lowerHeadBoundaryId(vesselId), lowerHeadBoundary(wall, 0, 0));
+    }
+  }
   for (const [id, node] of state.thermalNodes) {
+    // A pebble bed saved before a bed could have several cells names its one
+    // kernel node directly
+    const bed = node.pebbleBed as (typeof node.pebbleBed & { fuelNodeId?: string }) | undefined;
+    if (bed && !bed.cells) {
+      bed.cells = [{ matrixNodeId: id, fuelNodeId: bed.fuelNodeId! }];
+      bed.coreId = id.slice(0, -'-clad'.length);
+      delete bed.fuelNodeId;
+    }
     if (id.endsWith('-fuel') && !node.relocatesTo) {
       const coreId = id.slice(0, -'-fuel'.length);
       const corium = state.thermalNodes.get(`${coreId}-corium`);
@@ -330,15 +391,11 @@ export function wireSavedRelocation(state: SimulationState): void {
   }
 }
 
-const CORIUM_DENSITY = 8000;  // kg/m3 - UO2/Zr melt
-const SPREAD_DEPTH = 0.05;    // m - depth at which the pool wets the full head
-
 /**
  * Relocated-fuel fraction for a core (0 = intact, 1 = everything movable
  * has left). Used by neutronics (shutdown reactivity) and displays.
  */
 export function relocatedFuelFraction(state: SimulationState, coreId: string): number {
-  const fuel = state.thermalNodes.get(`${coreId}-fuel`);
-  if (!fuel || !fuel.initialMass || fuel.initialMass <= 0) return 0;
-  return Math.max(0, Math.min(1, 1 - fuel.mass / fuel.initialMass));
+  const fuel = coreFuelState(state.thermalNodes, coreId);
+  return fuel ? Math.max(0, Math.min(1, 1 - fuel.remaining)) : 0;
 }

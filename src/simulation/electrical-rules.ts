@@ -8,6 +8,7 @@
  * See simulation/electrical.ts for the network solve itself.
  */
 
+import { exhaustDesign } from './building-exhaust';
 import type { ElecLoadKind, VoltageClass } from './types';
 
 // ---------------------------------------------------------------------------
@@ -54,9 +55,8 @@ export function formatPower(watts: number): string {
 // ---------------------------------------------------------------------------
 
 /**
- * Hydraulic efficiency of a motor-driven pump. The factory builds every
- * PumpState with this, and the motor rating below is sized on it, so both
- * read it from here.
+ * Hydraulic efficiency of a motor-driven pump that does not state one. The
+ * factory's PumpState and the motor rating below both fall back to it.
  */
 export const MOTOR_PUMP_EFFICIENCY = 0.85;
 /** Induction motor efficiency at load (large motors run 0.93-0.97). */
@@ -76,11 +76,19 @@ export const CONTROL_CABINET_W = 1e3;
  */
 export const ROD_DRIVE_W = 200e3;
 
+/**
+ * m - head of a condenser's cooling water pumps: friction through the intake,
+ * the tubes and back. (The outfall is a siphon, so they lift nothing.)
+ */
+export const COOLING_WATER_HEAD = 10;
+
 const G = 9.81;
 
 /** Nameplate electrical input of a pump's motor (W): rated hydraulic power through both efficiencies. */
-export function pumpMotorRatedW(ratedFlow: number, ratedHead: number): number {
-  return ratedFlow * G * ratedHead / (MOTOR_PUMP_EFFICIENCY * MOTOR_EFFICIENCY);
+export function pumpMotorRatedW(
+  ratedFlow: number, ratedHead: number, efficiency: number = MOTOR_PUMP_EFFICIENCY,
+): number {
+  return ratedFlow * G * ratedHead / (efficiency * MOTOR_EFFICIENCY);
 }
 
 export interface LoadSpec {
@@ -103,8 +111,18 @@ export function loadSpecFor(component: Record<string, any>): LoadSpec | null {
   switch (component.type) {
     case 'pump': {
       if (component.shaftTurbineId) return null;   // a turbine turns it
-      const w = pumpMotorRatedW(component.ratedFlow || 1000, component.ratedHead || 150);
+      const w = pumpMotorRatedW(component.ratedFlow || 1000, component.ratedHead || 150, component.efficiency);
       return { kind: 'pump', voltageClass: w >= MV_MOTOR_MIN_W ? 'mv' : 'lv', ratedW: w, what: 'pump motor' };
+    }
+    case 'building': {
+      const fan = exhaustDesign(component);
+      if (!fan) return null;
+      const w = pumpMotorRatedW(fan.massFlow, fan.head, fan.efficiency);
+      return { kind: 'fan', voltageClass: w >= MV_MOTOR_MIN_W ? 'mv' : 'lv', ratedW: w, what: 'exhaust fan motor' };
+    }
+    case 'condenser': {
+      const w = pumpMotorRatedW(component.coolingWaterFlow || 50000, COOLING_WATER_HEAD);
+      return { kind: 'pump', voltageClass: w >= MV_MOTOR_MIN_W ? 'mv' : 'lv', ratedW: w, what: 'cooling water pumps' };
     }
     case 'valve': {
       const vt = component.valveType;

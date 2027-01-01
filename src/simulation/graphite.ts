@@ -41,12 +41,6 @@ export interface GraphiteGrade {
   /** Total hemispherical emissivity (-) */
   emissivity: number;
   /**
-   * Unirradiated thermal conductivity at 300 K (W/m-K). Falls with
-   * temperature as Umklapp phonon scattering takes over - see
-   * graphiteThermalConductivity.
-   */
-  k300: number;
-  /**
    * BET specific surface area (m2/g). This is the INTERNAL area where
    * oxidation actually happens - four orders of magnitude more than the
    * geometric surface, which is why graphite oxidises throughout its volume
@@ -89,12 +83,6 @@ export const A3_3: GraphiteGrade = {
   density: 1750,
   porosity: 0.22,
   emissivity: 0.85,
-  // In-core matrix graphite runs at high fast fluence, where lattice damage
-  // scatters phonons and collapses conductivity to a fraction of virgin.
-  // The saturated irradiated value is what the pebble actually has in
-  // service, so quote that directly rather than a virgin value we would
-  // then have to de-rate.
-  k300: 25,
   betArea: 0.224,             // IG-110 stand-in
   oxidationEa: 222.07e3,      // IG-110 stand-in
   oxidationAPublished: 5.41e14,
@@ -109,14 +97,6 @@ export const NBG_18: GraphiteGrade = {
   // Manufacturer/measured pore volume is 17-18% (Lee et al., Table 2).
   porosity: 0.175,
   emissivity: 0.85,
-  // Virgin medium-grain nuclear graphite. The reflector sees far lower fast
-  // fluence than the fuel, so it keeps most of its conductivity; this is
-  // NOT de-rated for irradiation, which would need a dose model we do not
-  // have. Conservative in the wrong direction for late-life reflectors, but
-  // the reflector's own conduction is not the limiting resistance in the
-  // passive heat path (the bed and the gas gap are), so the error barely
-  // moves the answer.
-  k300: 130,
   // Measured: BET 0.1 m2/g - less than half IG-110's 0.224, which is
   // exactly why the medium-grain grade resists oxidation better.
   betArea: 0.1,
@@ -179,41 +159,78 @@ export function graphiteSensibleEnergy(T: number): number {
 
 
 /**
- * Thermal conductivity of graphite (W/m-K) at temperature T.
+ * Conductivity of reactor graphite in service (K, W/m-K), read off Figure G-6
+ * of the NRC's pebble-bed air ingress study, ADAMS ML040650090 Appendix G: a
+ * fit to German and American data by fast fluence and the temperature it was
+ * taken at. Fuel at 1.5e21 n/cm2 and 923 K; the side reflector at 4.6e20 n/cm2,
+ * ten years' worth averaged over its thickness, and 823 K. The step near
+ * 1250 K is the damage starting to anneal out.
  *
- * Above the Debye peak (~100 K, far below anything we simulate) phonon
- * conduction is Umklapp-limited and falls off as a power of temperature.
- * The exponent is fitted to the two standard anchors for medium-grain
- * nuclear graphite - ~130 W/m-K at 300 K falling to ~50 W/m-K at 1273 K -
- * which gives n = ln(130/50)/ln(1273/300) = 0.66.
+ * Both are nearly flat. In virgin graphite phonons scatter off each other,
+ * more the hotter it is, and a reflector grade goes from 130 W/m-K cold to 50
+ * at 1273 K. Here they scatter off the lattice damage, which does not care how
+ * hot it is.
+ *
+ * One curve for the whole reflector is the study's choice. Most of the damage
+ * is in the first few tens of centimetres, so the real thing is worse than
+ * this at the bed and better behind; and a new reactor's is better throughout.
  */
-export function graphiteThermalConductivity(T: number, grade: GraphiteGrade): number {
-  return grade.k300 * Math.pow(300 / T, 0.66);
+const IN_SERVICE_CONDUCTIVITY = {
+  matrix: [
+    [300, 22.5], [400, 23.9], [500, 24.8], [600, 25.3], [700, 27.6], [800, 28.0], [900, 28.2],
+    [1000, 27.8], [1200, 27.4], [1300, 30.6], [1500, 31.0], [1800, 31.5], [2200, 31.9],
+  ],
+  reflector: [
+    [300, 36.5], [400, 37.5], [500, 37.8], [600, 38.1], [700, 40.0], [800, 39.5], [900, 39.0],
+    [1000, 37.7], [1200, 35.5], [1300, 37.0], [1500, 36.5], [1800, 35.6], [2200, 33.8],
+  ],
+} as const;
+
+/** Flat beyond the ends of the data. */
+function inServiceConductivity(what: keyof typeof IN_SERVICE_CONDUCTIVITY, T: number): number {
+  if (!Number.isFinite(T)) throw new Error(`[Graphite] ${what} conductivity asked for at ${T} K`);
+  const t = IN_SERVICE_CONDUCTIVITY[what];
+  if (T <= t[0][0]) return t[0][1];
+  for (let i = 1; i < t.length; i++) {
+    const [T1, k1] = t[i];
+    if (T <= T1) { const [T0, k0] = t[i - 1]; return k0 + (k1 - k0) * (T - T0) / (T1 - T0); }
+  }
+  return t[t.length - 1][1];
 }
+
+/** Conductivity of irradiated A3-3 pebble matrix (W/m-K). */
+export const pebbleMatrixConductivity = (T: number): number => inServiceConductivity('matrix', T);
+
+/** Conductivity of irradiated reflector graphite (W/m-K). */
+export const reflectorConductivity = (T: number): number => inServiceConductivity('reflector', T);
+
+/** Zehner-Schlunder's sphere deformation parameter. */
+const deformation = (voidFrac: number): number => 1.25 * Math.pow((1 - voidFrac) / voidFrac, 10 / 9);
 
 /**
  * Radiative contribution to the effective conductivity of a packed bed
- * (W/m-K). Photons crossing the voids between particles carry heat as if
- * the bed had an extra conductivity
+ * (W/m-K): Zehner & Schlunder's cell as modified by Breitbach & Barthels,
+ * equations 3-5 of ADAMS ML040650090 Appendix G, where the whole model is
+ * checked against the SANA heated-bed experiments.
  *
- *     k_rad = 4 sigma T^3 d_p e/(2-e)
- *
- * which is the standard Damkohler form: one particle diameter of mean free
- * path per radiative exchange, with the gray-body factor for exchange
- * between two surfaces of emissivity e.
- *
- * The T^3 is the important part. It is why a pebble bed can shed decay heat
- * passively: the radial conductivity roughly triples between operating
- * temperature and accident temperature, exactly when it is needed. Nothing
- * about that behaviour is switched on - it is the same expression at 400 K
- * and 1600 K.
+ * Photons crossing the voids carry heat as if the bed had a conductivity of
+ * about 4 sigma T^3 d. Most of the way, though, is through pebbles, and what
+ * a pebble receives on one side it has to conduct to the other before it can
+ * radiate it on: that is the 1/Lambda term, Lambda = k_solid / (4 sigma T^3 d).
+ * Cold, the pebbles are no obstacle and the bed follows T^3. Hot, they are,
+ * and it climbs much more slowly. Leaving that out (the plain Damkohler
+ * form) made a bed at 1800 K conduct twice as well as the graphite in it.
  */
 export function bedRadiativeConductivity(
   T: number,
   particleDiameter: number,
   emissivity: number,
+  kSolid: number,
+  voidFrac: number,
 ): number {
-  return 4 * SIGMA_SB * T * T * T * particleDiameter * (emissivity / (2 - emissivity));
+  const kr = 4 * SIGMA_SB * T * T * T * particleDiameter;
+  const B = deformation(voidFrac), root = Math.sqrt(1 - voidFrac), gray = 2 / emissivity - 1;
+  return kr * ((1 - root) * voidFrac + root / gray * (B + 1) / B / (1 + kr / (gray * kSolid)));
 }
 
 /**
@@ -239,7 +256,7 @@ export function bedStagnantConductivity(
   kSolid: number,
   voidFrac: number,
 ): number {
-  const B = 1.25 * Math.pow((1 - voidFrac) / voidFrac, 10 / 9);
+  const B = deformation(voidFrac);
   const kappa = kSolid / kGas;
 
   // The Zehner-Schlunder unit cell is derived for a conducting solid in a
@@ -292,20 +309,17 @@ export const PEBBLE_BED_VOID_FRACTION = 0.39;
  * same matrix grade, same emissivity, same correlation.
  *
  * Pebbles are A3-3 fine-grain matrix graphite, NOT the NBG-18 the reflector
- * blocks are made of - a factor of five in k300, and the reason the pebbles
- * burn before the reflector does.
+ * blocks are made of: it conducts worse, and burns first.
  */
 export function fuelPebbleBedProperties(particleDiameter: number): {
   voidFraction: number;
   particleDiameter: number;
   emissivity: number;
-  solidK300: number;
 } {
   return {
     voidFraction: PEBBLE_BED_VOID_FRACTION,
     particleDiameter,
     emissivity: A3_3.emissivity,
-    solidK300: A3_3.k300,
   };
 }
 
@@ -314,17 +328,16 @@ export function fuelPebbleBedProperties(particleDiameter: number): {
  * temperature T with `ncg` in its voids. The single entry point for both the
  * core and a spilled heap.
  *
- * Radiation across the voids goes as T^3 and overtakes the stagnant path at
- * about 500 K - by 1200 K it is 96% of the total and the bed conducts better
- * than many metals. That is not a separate model that switches on; the two
- * terms are always summed.
+ * Radiation across the voids overtakes the stagnant path at about 700 K, and
+ * by 1200 K is four fifths of the total. That is not a separate model that
+ * switches on; the two terms are always summed.
  */
 export function fuelPebbleBedConductivity(
   kGas: number, T: number, particleDiameter: number,
 ): number {
   const p = fuelPebbleBedProperties(particleDiameter);
   return bedEffectiveConductivity(
-    kGas, graphiteThermalConductivity(T, { ...A3_3, k300: p.solidK300 }),
+    kGas, pebbleMatrixConductivity(T),
     p.voidFraction, T, p.particleDiameter, p.emissivity);
 }
 
@@ -338,7 +351,7 @@ export function bedEffectiveConductivity(
 ): number {
   return (
     bedStagnantConductivity(kGas, kSolid, voidFrac) +
-    bedRadiativeConductivity(T, particleDiameter, emissivity)
+    bedRadiativeConductivity(T, particleDiameter, emissivity, kSolid, voidFrac)
   );
 }
 
@@ -720,6 +733,18 @@ function anchorEffectiveness(
   const D_eff = Math.pow(grade.porosity, 1.5) * D_pore;
 
   return thieleEffectiveness(L_c * Math.sqrt(k_v / D_eff));
+}
+
+/**
+ * Nusselt number of forced flow through a poured pebble bed, on the pebble's
+ * diameter, with Re = G d/mu on the bed's cross-section empty (KTA 3102.2, Re
+ * from 100 to 1e5):
+ *   Nu = 1.27 Pr^0.33/e^1.18 Re^0.36 + 0.033 Pr^0.5/e^1.07 Re^0.86
+ */
+export function pebbleBedNusselt(Re: number, Pr: number): number {
+  const e = PEBBLE_BED_VOID_FRACTION;
+  return 1.27 * Math.pow(Pr, 0.33) / Math.pow(e, 1.18) * Math.pow(Re, 0.36) +
+    0.033 * Math.sqrt(Pr) / Math.pow(e, 1.07) * Math.pow(Re, 0.86);
 }
 
 /**

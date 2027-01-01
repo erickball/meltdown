@@ -42,6 +42,7 @@ import { openingAboveLevel } from '../simulation/operators/phase-profile';
 import { breakConnectionId } from '../simulation/operators/burst-operator';
 import { terrainHeightAt } from '../simulation/terrain';
 import { getComponentVisualHeight } from './components';
+import { plainLiquidColor, rgbToString, type RGB } from './colors';
 import type { ScreenRoom } from './spray-room';
 
 /** A component's drawn rectangle on screen. */
@@ -404,6 +405,8 @@ export function drawCrack(ctx: CanvasRenderingContext2D, a: BreakAnchor, seed: n
   ctx.restore();
 }
 
+const WATER_DROPS: RGB = { r: 120, g: 175, b: 220 };
+
 /** Mass flow one drawn drop stands for, kg/s. */
 const KG_PER_S_PER_DROP = 2;
 /**
@@ -437,7 +440,8 @@ export function drawSpray(
   liquid: boolean,
   seed: number,
   timeMs: number,
-  room?: ScreenRoom
+  room?: ScreenRoom,
+  liquidColor: RGB = WATER_DROPS
 ): void {
   const q = Math.abs(flow);
   if (!(q > 0)) return;
@@ -479,7 +483,7 @@ export function drawSpray(
     const py = Math.min(along + fall, Math.max(along, floor));
     const alpha = (1 - age) * (liquid ? 0.55 : 0.35);
     ctx.fillStyle = liquid
-      ? `rgba(120, 175, 220, ${alpha.toFixed(3)})`
+      ? rgbToString(liquidColor, +alpha.toFixed(3))
       : `rgba(225, 225, 230, ${alpha.toFixed(3)})`;
     ctx.beginPath();
     ctx.arc(px, py, r, 0, Math.PI * 2);
@@ -530,6 +534,8 @@ export interface Discharge {
   seed: number;
   /** The space it comes out into; absent in the open. */
   room?: ScreenRoom;
+  /** What colour it is, where it is not water. */
+  color?: RGB;
 }
 
 /** How the calling view places things: a nozzle, a component's middle, its metres-to-pixels. */
@@ -579,7 +585,7 @@ export function collectDischarges(
   if (!simState) return [];
   const out: Discharge[] = [];
   for (const conn of simState.flowConnections) {
-    if (conn.isBreakConnection) continue;
+    if (conn.isBreakConnection || conn.leak || conn.ventOf || conn.exhaust) continue;
     const m = conn.massFlowRate;
     if (!(m > 0) && !(m < 0)) continue;
 
@@ -640,6 +646,7 @@ export function collectDischarges(
       speed: up.rho > 0 && conn.flowArea > 0 ? q / (up.rho * conn.flowArea) : 0,
       seed: hashString(conn.id),
       room: view.roomFor?.(downNode.id, downEnd?.component ?? null, at.component, p) ?? undefined,
+      color: plainLiquidColor(upNode.fluid) ?? undefined,
     });
   }
   return out;
@@ -647,7 +654,7 @@ export function collectDischarges(
 
 /** Draw every discharge's spray (see collectDischarges). */
 export function drawDischarges(ctx: CanvasRenderingContext2D, discharges: Discharge[], timeMs: number): void {
-  for (const d of discharges) drawSpray(ctx, d.origin, d.flow, d.speed, true, d.seed, timeMs, d.room);
+  for (const d of discharges) drawSpray(ctx, d.origin, d.flow, d.speed, true, d.seed, timeMs, d.room, d.color);
 }
 
 /** Look a resolved break up by the node that burst. */

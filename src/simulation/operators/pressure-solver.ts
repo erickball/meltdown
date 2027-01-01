@@ -57,6 +57,7 @@
  *   monotonically at the timestep scale instead of oscillating at the acoustic one.
  */
 
+import { bookRelease } from '../release-log';
 import { pumpDischargePaths } from './pump-curve';
 import {
   SimulationState,
@@ -67,23 +68,8 @@ import {
   SANITY_PRESSURE_SCALE_FLOOR,
   NodeRateRecord,
 } from '../types';
-import {
-  numericalBulkModulus,
-  saturationPressure,
-  calculateState,
-  distanceToSaturationLine,
-  saturatedLiquidDensity,
-  saturatedVaporDensity,
-  saturatedLiquidEnergy,
-  saturatedVaporEnergy,
-  saturationTemperature,
-  modelMinPressure,
-  latentHeat,
-  iceCv,
-  liquidCv,
-  liquidThermalExpansivity,
-  vaporCv,
-} from '../water-properties';
+import { softenedStiffness } from '../water-properties';
+import { COOLANTS, coolantOf, requireSameCoolant, requireWater } from '../coolant';
 import {
   type GasComposition,
   totalMass as ncgTotalMass,
@@ -93,11 +79,12 @@ import {
   GAS_PROPERTIES,
   ALL_GAS_SPECIES,
   emptyGasComposition,
+  scaleComposition,
 } from '../gas-properties';
 import { answerOf, arrivesAbove, levelLegs, raises } from './vessel-layers';
 import type { Leg, Region } from '../two-region';
-import { averageState, outEnthalpy, type NetRates, type OutLine } from './flushed-node';
-import { nodeGasVolume } from '../mixture-properties';
+import { addGasFlow, averageState, flushes, outEnthalpy, outGasShare, type NetRates, type OutLine } from './flushed-node';
+import { nodeGasVolume, gasPressureBesideLiquid, solveMixtureState, vapourSpace } from '../mixture-properties';
 import {
   analyzeSpdPattern, factorizeSpdFromDense, solveSpdFactor,
   factorizeLuInto, solveLuFactor, createLuWorkspace,
@@ -204,19 +191,15 @@ function drawnWaterEnthalpy(node: FlowNode, comp: DrawComposition): number | und
  *  Saturation at a trace of steam too thin even for ice at the water model's
  *  lowest temperature is colder than the model goes: it is read there. */
 function drySteamLimit(node: FlowNode): number {
+  const coolant = coolantOf(node);
   const f = node.fluid;
   const pGas = f.ncg ? ncgTotalMoles(f.ncg) * R_GAS * f.temperature / node.volume : 0;
   const pSteam = f.pressure - pGas;
-  if (!(pSteam > 0) || pSteam >= P_CRITICAL) return NaN;
-  const pFrost = Math.max(pSteam, modelMinPressure());
-  const T = saturationTemperature(pFrost);
-  return saturatedVaporEnergy(T) + pFrost / saturatedVaporDensity(T);
+  if (!(pSteam > 0) || pSteam >= coolant.criticalPressure) return NaN;
+  const pFrost = Math.max(pSteam, coolant.modelMinPressure());
+  const T = coolant.saturationTemperature(pFrost);
+  return coolant.saturatedVaporEnergy(T) + pFrost / coolant.saturatedVaporDensity(T);
 }
-
-/** Lowest temperature of the liquid-vapour saturation table (the triple point). */
-const T_TRIPLE = 273.16;
-/** Critical pressure of water (Pa): above it there is no saturated steam. */
-const P_CRITICAL = 22.064e6;
 
 /**
  * Tangent pressure response of a saturated (liquid + vapour, with or without
@@ -254,15 +237,36 @@ interface LayeredRow {
   source: number;
 }
 
+/** What PressureSolver.fillingCurve says of a node that water fills up. */
+interface FillingCurve {
+  /** The rise (Pa) for `dm` kg of water and `dn` mol of gas taken in, and its
+   *  slopes there (Pa/kg, Pa/mol). */
+  at(dm: number, dn?: number): { rise: number; slope: number; perMole: number };
+  /** That slope to begin with, and once it is solid with liquid. */
+  start: number; full: number;
+  /** The mass whose room a joule takes by swelling the water, kg/J. */
+  swelling: number;
+  /** What a joule raises the pressure by besides, Pa/J: the steam's own answer. */
+  steamBeta: number;
+}
+
 /** Passes of the donor re-pick (see solveImplicit): each one re-solves the
  *  network after re-pricing connections whose solved flow reversed. */
 const DONOR_REPICK_PASSES = 3;
+/** How much more flow a draw is priced at a second time, as a share of it, to see
+ *  how it changes with the flow (ImplicitEntry.steeper). */
+const DRAW_SLOPE_STEP = 0.01;
 /** Newton passes over lines the solve turns round (repickResistance) and the
- *  rows of nodes that fill solid within the step (fillingRow). */
+ *  rows of nodes that fill solid within the step (fillingCurve). */
 const SETTLE_PASSES = 12;
+/** The row of a node that fills is settled when it is within this share of the
+ *  node's pressure of what the node answers. */
+const FILLING_SETTLED = 1e-3;
 // Share of a node's contents a line's flow may be off by when its resistance is
 // taken as settled: a tenth of what the step is allowed (closureTol).
 const TANGENT_TOLERANCE = 1e-4;
+/** Outlets are re-priced until it moves less than this share of a node's energy in the step. */
+const PRICE_SETTLED = 1e-5;
 
 /** Status of the last pressure solve */
 export interface PressureSolverStatus {
@@ -293,12 +297,12 @@ interface ConnEntry {
  * see the predictor in the implicit solve for the derivation.
  */
 function backwardEulerFlow(
-  h: ConnectionHydraulics, G0: number, b: number, pumpQuad: number,
+  h: ConnectionHydraulics, G0: number, b: number, pumpQuad: number, pumpLin: number,
 ): { mStar: number; D: number; C: number } {
   const C = b >= 0
     ? h.frictionQuadForward + pumpQuad
     : h.frictionQuadReverse;
-  const CLin = b >= 0 ? h.frictionLinForward : h.frictionLinReverse;
+  const CLin = (b >= 0 ? h.frictionLinForward : h.frictionLinReverse) + pumpLin;
   const gC = G0 * C;
   const a = 1 + G0 * CLin;
   const disc = Math.sqrt(a * a + 4 * gC * Math.abs(b));
@@ -338,6 +342,10 @@ export interface ClosureErrorDetail {
   massError: number;   // kg it should have gained and did not
   energyError: number; // J likewise
 }
+
+/** What a node's flows should have brought it over a step and did not: kg of
+ *  water, kg of gas, J. */
+export interface Misplaced { water: number; gas: number; energy: number }
 
 /**
  * Semi-Implicit Pressure-Flow Solver
@@ -385,12 +393,12 @@ export class PressureSolver {
   /** Network re-solves caused by re-picking the donor of reversed flows. */
   public donorRepickResolves = 0;
   // The most recent predictor solve's system, kept for measureClosureError:
-  // node order, compliances c_i (kg/s per Pa), the assembled matrix M (a
+  // node order, compliances c_i (kg/s per Pa), heat slopes β_i (Pa/J), the assembled matrix M (a
   // copy - the solve consumes its own), the solved δP, and what every node
   // would gain (kg/s, W) by the flows' answer to given pressure changes.
   private lastClosure: {
-    ids: string[]; c: Float64Array; M: Float64Array; dP: Float64Array;
-    gains: (dp: Float64Array) => { mass: Float64Array; energy: Float64Array };
+    ids: string[]; c: Float64Array; beta: Float64Array; M: Float64Array; dP: Float64Array;
+    gains: (dp: Float64Array) => { mass: Float64Array; water: Float64Array; energy: Float64Array };
   } | null = null;
 
   /**
@@ -462,6 +470,10 @@ export class PressureSolver {
     return symbolic;
   }
 
+  /** Each node as the last solve has it on average over the step, which is
+   *  where it priced what leaves (flushed-node.ts). */
+  readonly averageStates = new Map<string, FlowNode>();
+
   /**
    * Closure-consistency error of the most recent predictor solve, measured
    * against the realized end-of-step pressures: the inventory this step's
@@ -496,6 +508,8 @@ export class PressureSolver {
   ): {
     rms: number; maxRel: number; maxNode: string;
     detail?: ClosureErrorDetail;
+    /** The same for every node, for whatever else reads what the nodes hold. */
+    misplaced: Map<string, Misplaced>;
   } | null {
     const lc = this.lastClosure;
     if (!lc) return null;
@@ -514,9 +528,13 @@ export class PressureSolver {
     }
     const dq = solveLinearSystem(lc.M.slice(), rhs, n);
     const gains = lc.gains(dq);
+    const misplaced = new Map<string, Misplaced>();
     let sumSq = 0, count = 0, maxRel = 0, maxNode = '', maxI = -1;
     for (let i = 0; i < n; i++) {
       if (!(mass[i] > 0)) continue;
+      misplaced.set(lc.ids[i], {
+        water: gains.water[i] * dt, gas: (gains.mass[i] - gains.water[i]) * dt, energy: gains.energy[i] * dt,
+      });
       const rel = dt * Math.max(Math.abs(gains.mass[i]) / mass[i],
         energy[i] > 0 ? Math.abs(gains.energy[i]) / energy[i] : 0);
       sumSq += rel * rel;
@@ -527,7 +545,7 @@ export class PressureSolver {
       ? { predicted: lc.dP[maxI], mismatch: r[maxI], response: dq[maxI], c: lc.c[maxI], mass: mass[maxI],
           massError: gains.mass[maxI] * dt, energyError: gains.energy[maxI] * dt }
       : undefined;
-    return { rms: count > 0 ? Math.sqrt(sumSq / count) : 0, maxRel, maxNode, detail };
+    return { rms: count > 0 ? Math.sqrt(sumSq / count) : 0, maxRel, maxNode, detail, misplaced };
   }
 
   /**
@@ -859,11 +877,12 @@ export class PressureSolver {
     state: SimulationState
   ): Map<string, { dMass: number; dEnergy: number; dNcg?: GasComposition }> {
     const eligibleNode = (node: FlowNode): boolean =>
-      !node.otsg && !node.layers && !node.shellGasProfile && node.fluid.phase !== 'two-phase';
+      !node.otsg && !node.layers && !node.shellGasProfile && !node.streamProfile && node.fluid.phase !== 'two-phase';
     for (const conn of state.flowConnections) {
       const fromNode = state.flowNodes.get(conn.fromNodeId);
       const toNode = state.flowNodes.get(conn.toNodeId);
-      conn.implicitAdvection = !!fromNode && !!toNode &&
+      // (Filters keep part of what goes through them, which this solve has no term for)
+      conn.implicitAdvection = !!fromNode && !!toNode && !conn.exhaust?.filter &&
         (fromNode.isBoundary || eligibleNode(fromNode)) &&
         (toNode.isBoundary || eligibleNode(toNode)) &&
         !(fromNode.isBoundary && toNode.isBoundary);
@@ -908,6 +927,7 @@ export class PressureSolver {
       const gas = donor.fluid.ncg;
       const M = donor.fluid.mass + (gas ? ncgTotalMass(gas) : 0);
       if (!(M > 0)) continue; // an empty donor transports nothing at first order
+      if (donor.fluid.mass > 0 && absW > 0) requireSameCoolant(donor, rcvr, `Flow through '${conn.id}'`);
       const hB = (donor.fluid.internalEnergy + donor.fluid.pressure * donor.volume) / M;
       const wWater = absW * donor.fluid.mass / M;
       const gasPerTotal = absW / M; // mol/s transported per mol held, scaled below by moles
@@ -981,7 +1001,7 @@ export class PressureSolver {
     for (let i = 0; i < n; i++) A[i * n + i] = M1[i];
     interface BoundaryIn { i: number; W: number; donor: FlowNode }
     const boundaryIn: BoundaryIn[] = [];
-    const boundaryOutRelease: Array<{ donorIdx: number; W: number }> = [];
+    const boundaryOutRelease: Array<{ donorIdx: number; W: number; path: string }> = [];
     for (const conn of eligible) {
       const W = conn.massFlowRate;
       const donorIsFrom = W >= 0;
@@ -995,7 +1015,7 @@ export class PressureSolver {
       if (iDonor >= 0) {
         A[iDonor * n + iDonor] += absW * dt;           // donor loses at its own x'
         if (iRcvr >= 0) A[iRcvr * n + iDonor] -= absW * dt; // receiver gains at donor x'
-        else boundaryOutRelease.push({ donorIdx: iDonor, W: absW });
+        else boundaryOutRelease.push({ donorIdx: iDonor, W: absW, path: conn.id });
       } else if (iRcvr >= 0) {
         boundaryIn.push({ i: iRcvr, W: absW, donor: donorNode });
       }
@@ -1087,12 +1107,17 @@ export class PressureSolver {
     for (const out of boundaryOutRelease) {
       if (!state.environmentalRelease) state.environmentalRelease = emptyGasComposition();
       let gasShare = 0; // kg of gas per kg of the flow, summed over species
+      let gasMoles = 0, xe = 0, csi = 0; // mol out over the step, for the release log
       for (let s = 0; s < speciesList.length; s++) {
         const xs = solutions[s][out.donorIdx]; // concentration, kg species / kg total
         if (xs <= 0) continue;
         gasShare += xs;
         const mw = GAS_PROPERTIES[speciesList[s]].molecularWeight;
-        state.environmentalRelease[speciesList[s]] += (out.W * dt * xs) / mw;
+        const moles = (out.W * dt * xs) / mw;
+        state.environmentalRelease[speciesList[s]] += moles;
+        gasMoles += moles;
+        if (speciesList[s] === 'Xe') xe = moles;
+        if (speciesList[s] === 'CsI') csi = moles;
       }
 
       // ...and the water and enthalpy that went with it, same convention as
@@ -1114,6 +1139,12 @@ export class PressureSolver {
       state.atmosphereRelease.steamMass += steamOut;
       state.atmosphereRelease.liquidMass += waterOut - steamOut;
       state.atmosphereRelease.totalEnergy += totalOut * solutions[speciesList.length][out.donorIdx];
+      if (state.releaseLog) {
+        bookRelease(state.releaseLog.open, out.path, [
+          xe, csi, totalOut * gasShare, steamOut, waterOut - steamOut,
+          (gasMoles + steamOut / coolantOf(nodes[out.donorIdx]).molarMass) * nodes[out.donorIdx].fluid.temperature,
+        ]);
+      }
     }
 
     return advRates;
@@ -1160,6 +1191,8 @@ export class PressureSolver {
       seated: boolean;
       gas: FlowGas;    // what share of the flow is gas (species weights)
       pricedAt: number; // flow the draw (hDonor, gas) was priced at (kg/s)
+      // The same draw at a little more flow, where it can change with the flow.
+      steeper?: { at: number; more: number; hDonor: number; gas: FlowGas };
       dPnf: number;    // driving pressure outside the resistance law (Pa)
       mPredicted: number; // mStar as first predicted, before any re-pricing (kg/s)
       forward: boolean;   // which way's resistance mStar and D are priced on
@@ -1193,15 +1226,15 @@ export class PressureSolver {
     // moles per kg of that gas.
     const NO_GAS: FlowGas = { y: 0, molPerKg: 0, cv: 0 };
     const flowGas = (conn: FlowConnection, h: ConnectionHydraulics): FlowGas => {
-      const up = h.upstreamNode;
+      return gasDrawn(h.upstreamNode, h.drawComp, conn.implicitAdvection);
+    };
+    const gasDrawn = (up: FlowNode, comp: DrawComposition, whole = false): FlowGas => {
       const ncg = up.fluid.ncg;
       const gasMass = ncg ? ncgTotalMass(ncg) : 0;
       if (!(gasMass > 0)) return NO_GAS;
-      const y = conn.implicitAdvection
-        ? gasMass / (gasMass + up.fluid.mass)
-        : drawGasMassFraction(up, h.drawComp);
+      const y = whole ? gasMass / (gasMass + up.fluid.mass) : drawGasMassFraction(up, comp);
       return { y, molPerKg: ncgTotalMoles(ncg!) / gasMass, cv: ncgMixtureCv(ncg!, up.fluid.temperature),
-        hWater: drawnWaterEnthalpy(up, h.drawComp) };
+        hWater: drawnWaterEnthalpy(up, comp) };
     };
 
     // Energy-coupled compliance: beta_i = dP/dU at constant (m, V) and the
@@ -1317,9 +1350,9 @@ export class PressureSolver {
         // (A once-through boiler's tube is not one saturated node: it has
         // sections, and a pressure response of its own)
         if (arrivalInStep && beta[i] > 0 && node.fluid.phase === 'two-phase' && !node.otsg) {
-          const T = node.fluid.temperature, Psat = saturationPressure(T);
-          hSatLiquid[i] = saturatedLiquidEnergy(T) + Psat / saturatedLiquidDensity(T);
-          hSatVapor[i] = saturatedVaporEnergy(T) + Psat / saturatedVaporDensity(T);
+          const coolant = coolantOf(node), T = node.fluid.temperature, Psat = coolant.saturationPressure(T);
+          hSatLiquid[i] = coolant.saturatedLiquidEnergy(T) + Psat / coolant.saturatedLiquidDensity(T);
+          hSatVapor[i] = coolant.saturatedVaporEnergy(T) + Psat / coolant.saturatedVaporDensity(T);
         } else {
           hSatLiquid[i] = hSatVapor[i] = hNode[i];
         }
@@ -1340,13 +1373,20 @@ export class PressureSolver {
 
     // Enthalpy an arrival at node i is billed at in the step: the donor's for
     // the gas share theta of the node; for the rest, as much of the donor's as
-    // water and steam at saturation can bring (a stream that is mostly gas has
-    // an enthalpy that says nothing about its water, so by the water's share).
+    // water and steam at saturation can bring. Gas brought into a mixture of
+    // water and steam is billed at its own: what it warms or cools boils or
+    // condenses a little of the water. (Billed at the node's, which for a puddle
+    // in 24 m3 of air is 5 MJ/kg of water, a change of 1 kg/s in the air through
+    // a fan casing put its pressure out by kPa.)
     const hArrive = (i: number, hDonor: number, g: FlowGas): number => {
       const dry = hDryAbove[i];
       if (dry === dry) {
         const hWater = g.hWater ?? hDonor;
         return hWater >= dry ? hDonor : hDonor + (1 - g.y) * (1 - theta[i]) * (dry - hWater);
+      }
+      if (g.y > 0 && hSatVapor[i] > hSatLiquid[i]) {
+        const hWater = g.hWater ?? hDonor, saturated = Math.max(hSatLiquid[i], Math.min(hSatVapor[i], hWater));
+        return hDonor + (1 - g.y) * (1 - theta[i]) * (1 - asLiquid[i]) * (saturated - hWater);
       }
       const saturated = Math.max(hSatLiquid[i], Math.min(hSatVapor[i], hDonor));
       const billed = saturated + asLiquid[i] * (hDonor - saturated);
@@ -1435,7 +1475,7 @@ export class PressureSolver {
 
     const headers: PumpHeader[] = [];
     for (const [, pump] of state.components.pumps) {
-      if (!pump.branchFlowPaths?.length || !pump.running || !(pump.effectiveSpeed > 0)) continue;
+      if (!pump.branchFlowPaths?.length) continue;
       headers.push({ paths: pumpDischargePaths(pump), lines: [], idleFlow: 0 });
     }
 
@@ -1526,7 +1566,7 @@ export class PressureSolver {
       // ΔP_nf collects the driving terms that are not part of the resistance
       // law (node pressures, gravity, pump shutoff head); the coefficients are
       // branch-dependent: forward flow sees pipe friction + pump-curve
-      // quadratic, reverse flow sees pipe friction scaled by the reverse-block
+      // quadratic, reverse flow sees pipe friction plus the reverse-flow
       // resistance of running pumps.
       // A check valve's cracking pressure is the spring preload the forward
       // flow must overcome: an offset against the driving pressure, like a
@@ -1550,7 +1590,7 @@ export class PressureSolver {
       const header = headers.find(p => p.paths.includes(conn.id)) ?? null;
       // A line on a shared pump gets its predictor from solveHeaders, which
       // needs all of them; what is computed here is its flow at shutoff head.
-      const { mStar, D, C } = backwardEulerFlow(h, G0, b, header ? 0 : h.pumpQuad);
+      const { mStar, D, C } = backwardEulerFlow(h, G0, b, header ? 0 : h.pumpQuad, header ? 0 : h.pumpLin);
       if (!isFinite(D) || D < 0 || !isFinite(mStar)) {
         throw new Error(
           `[PressureSolver] Invalid implicit momentum for connection '${conn.id}': ` +
@@ -1615,24 +1655,25 @@ export class PressureSolver {
           let sum = fixed;
           let slope = 0;
           for (const e of free) {
-            const k = e.h.pumpQuad;
-            const r = backwardEulerFlow(e.h, e.G0, e.m0 + e.G0 * (e.dPnf - k * q * q), 0);
+            const k = e.h.pumpQuad, l = e.h.pumpLin;
+            const r = backwardEulerFlow(e.h, e.G0, e.m0 + e.G0 * (e.dPnf - l * Q - k * q * q), 0, 0);
             e.mStar = r.mStar;
             e.D = r.D;
             sum += r.mStar;
-            slope += r.D * 2 * k * q;
+            slope += r.D * (l + 2 * k * q);
           }
           return { sum, slope };
         };
         let Q = delivered(0).sum;
-        if (Q > 0) {
-          let lo = 0;
-          let hi = Q;
+        if (Q !== 0) {
+          let lo = Math.min(0, Q);
+          let hi = Math.max(0, Q);
           for (let iter = 0; ; iter++) {
             const { sum, slope } = delivered(Q);
             const excess = sum - Q;
             if (excess > 0) lo = Q; else hi = Q;
-            if (Math.abs(excess) <= 1e-12 * hi || hi - lo <= 1e-12 * hi) break;
+            const small = 1e-12 * Math.max(hi, -lo);
+            if (Math.abs(excess) <= small || hi - lo <= small) break;
             if (iter > 200) {
               throw new Error(
                 `[PressureSolver] No common flow found for the discharge lines ` +
@@ -1644,9 +1685,9 @@ export class PressureSolver {
         }
         const q = Math.max(0, Q);
         let damping = 1;
-        for (const e of free) damping += e.D * 2 * e.h.pumpQuad * q;
+        for (const e of free) damping += e.D * (e.h.pumpLin + 2 * e.h.pumpQuad * q);
         for (const e of p.lines) {
-          e.headCoupling = e.capped || e.seated ? 0 : e.D * 2 * e.h.pumpQuad * q / damping;
+          e.headCoupling = e.capped || e.seated ? 0 : e.D * (e.h.pumpLin + 2 * e.h.pumpQuad * q) / damping;
         }
       }
     };
@@ -1827,6 +1868,30 @@ export class PressureSolver {
           + (slopeTo === 0 || f.iTo < 0 ? 0 : slopeTo * beta[f.iTo] * c[f.iTo] * dt),
       ];
     };
+    // WHAT A NOZZLE DRAWS CHANGES WITH ITS FLOW, and the rows have to know how
+    // fast. Water pulled harder from a half-drained pump casing brings more gas
+    // with it: 1.9% at 80 kg/s and 4.4% at 112, so the next kilogram a second is
+    // a tenth gas. With the weights w held at the last flow solved for, each
+    // solve answered the one before by more than it was wrong, and the flow went
+    // -77, -69, -84 kg/s from pass to pass and was left wherever they stopped.
+    // So a row takes the tangent of w(m) m at the flow W it was priced at,
+    //     w m  ->  (w + W w') m - W^2 w'
+    // which is the same once the two flows agree.
+    interface RowTangent { perFlow: [number, number]; less: [number, number] }
+    const tangentOf = (e: ImplicitEntry): RowTangent => {
+      const w = weightsOf(e);
+      if (!e.steeper || ((e.capped || e.seated) && e.capSlope === 0)) return { perFlow: w, less: [0, 0] };
+      const { at, more, hDonor, gas } = e.steeper;
+      const then = weightsOf({ ...e, hDonor, gas, pricedAt: at + more });
+      const k0 = at * (then[0] - w[0]) / more, k1 = at * (then[1] - w[1]) / more;
+      return { perFlow: [w[0] + k0, w[1] + k1], less: [at * k0, at * k1] };
+    };
+    /** Price a line's draw at the flow `w` the solve gave it, and at a little more. */
+    const priceDraw = (e: ImplicitEntry, donor: FlowNode, w: number, price: (flow: number) => { hDonor: number; gas: FlowGas }): void => {
+      Object.assign(e, price(w));
+      e.steeper = donor.fluid.phase === 'two-phase' && !e.conn.implicitAdvection && w !== 0
+        ? { at: w, more: DRAW_SLOPE_STEP * w, ...price(w * (1 + DRAW_SLOPE_STEP)) } : undefined;
+    };
     // Off-diagonal pattern for the sparse factorization, over EVERY entry
     // rather than only the ones currently carrying a flow response. A capped
     // or seated connection contributes no conductance this pass, and the
@@ -1856,7 +1921,7 @@ export class PressureSolver {
     }
 
     // Mass a node takes in before its pressure answers, kg/s: the part of its
-    // vapour space this step fills up (see fillingRow). Zero for every node
+    // vapour space this step fills up (see fillingCurve). Zero for every node
     // that does not fill solid within the step.
     const room = new Float64Array(n);
 
@@ -1902,9 +1967,9 @@ export class PressureSolver {
       for (const e of entries) {
         const flowFixed = e.capped || e.seated;
         const flow = flowFixed ? e.cappedFlow : e.mStar;
-        const [wFrom, wTo] = weightsOf(e);
-        if (e.iFrom >= 0) b[e.iFrom] -= wFrom * flow;
-        if (e.iTo >= 0) b[e.iTo] += wTo * flow;
+        const { perFlow: [wFrom, wTo], less } = tangentOf(e);
+        if (e.iFrom >= 0) b[e.iFrom] -= wFrom * flow - less[0];
+        if (e.iTo >= 0) b[e.iTo] += wTo * flow - less[1];
         if (e.capSlope !== 0) {
           const j = e.capNode;
           if (e.iFrom >= 0) {
@@ -1942,10 +2007,10 @@ export class PressureSolver {
         let casingAnswer = 0;
         for (const e of free) {
           sumD += e.D;
-          casingAnswer += weightsOf(e)[0] * e.headCoupling;
+          casingAnswer += tangentOf(e).perFlow[0] * e.headCoupling;
         }
         for (const e of free) {
-          const [wFrom, wTo] = weightsOf(e);
+          const [wFrom, wTo] = tangentOf(e).perFlow;
           const margin = Math.min(
             e.iFrom >= 0 ? wFrom - casingAnswer : Infinity,
             e.iTo >= 0 ? wTo * (1 - e.headCoupling * sumD / e.D) : Infinity);
@@ -2101,12 +2166,36 @@ export class PressureSolver {
       e.capSlope = e.capNode < 0 ? 0
         : sign * m * m * e.choke.pressureExponent / (w * nodeList[e.capNode].fluid.pressure);
     };
+    // A line passes the smaller of what its resistance and what the speed of
+    // sound allow. Which one that is, is asked again on every pass: a cap put
+    // on by one solve and kept through the rest held four main steam lines at
+    // their sonic 454 kg/s when the pressures they ended up with drove 433,
+    // on every step above 0.26 s and on none below.
+    let capsOn = false;
     const repickResistance = (): boolean => {
       let moved = false;
       for (const e of entries) {
         if (e.choked) {
           const w = flowOf(e), sign = Math.sign(e.cappedFlow), size = Math.abs(w);
           if (size === 0) throw new Error(`[PressureSolver] Choked line '${e.conn.id}' solved to no flow at all`);
+          if (!e.header && w * sign > 0) {
+            const quad = w > 0 ? e.h.frictionQuadForward + e.h.pumpQuad : e.h.frictionQuadReverse;
+            const lin = (w > 0 ? e.h.frictionLinForward : e.h.frictionLinReverse) + e.h.pumpLin;
+            const rise = (e.iFrom >= 0 ? dP[e.iFrom] : 0) - (e.iTo >= 0 ? dP[e.iTo] : 0);
+            const short = e.dPnf + rise - (w - e.m0) / e.G0 - (lin + quad * size) * w;
+            const slope = 1 / e.G0 + lin + 2 * quad * size;
+            // (short of pressure for the flow it is given: its resistance is the limit)
+            if (slope > 0 && -sign * short / slope * dt > TANGENT_TOLERANCE * Math.min(holds(e.iFrom), holds(e.iTo))) {
+              e.capped = e.choked = false;
+              e.capNode = -1;
+              e.capSlope = 0;
+              e.D = 1 / slope;
+              e.mStar = w + e.D * (short - rise);
+              e.forward = w > 0;
+              moved = true;
+              continue;
+            }
+          }
           const short = (chokedSquare(e) - w * sign * size) / (2 * size);
           if (Math.abs(short) * dt <= TANGENT_TOLERANCE * Math.min(holds(e.iFrom), holds(e.iTo))) continue;
           choke(e, size, sign);
@@ -2115,10 +2204,18 @@ export class PressureSolver {
         }
         if (e.capped || e.seated || e.header) continue;
         const w = flowOf(e);
+        if (capsOn) {
+          const square = chokedSquare(e), over = Math.abs(w) - Math.sqrt(Math.max(0, square));
+          if (over * dt > TANGENT_TOLERANCE * Math.min(holds(e.iFrom), holds(e.iTo))) {
+            choke(e, square > 0 ? Math.sqrt(square) : e.choke.m_dot_choked, w > 0 ? 1 : -1);
+            moved = true;
+            continue;
+          }
+        }
         const forward = w === 0 ? e.forward : w > 0;
         // Pressure the line needs for this flow, against what it is given
         const quad = forward ? e.h.frictionQuadForward + e.h.pumpQuad : e.h.frictionQuadReverse;
-        const lin = forward ? e.h.frictionLinForward : e.h.frictionLinReverse;
+        const lin = (forward ? e.h.frictionLinForward : e.h.frictionLinReverse) + e.h.pumpLin;
         const rise = (e.iFrom >= 0 ? dP[e.iFrom] : 0) - (e.iTo >= 0 ? dP[e.iTo] : 0);
         const short = e.dPnf + rise - (w - e.m0) / e.G0 - (lin + quad * Math.abs(w)) * w;
         const slope = 1 / e.G0 + lin + 2 * quad * Math.abs(w);
@@ -2135,7 +2232,7 @@ export class PressureSolver {
           // In the laminar-turbulent transition a line can meet LESS resistance
           // the faster it flows, and at this flow it would not stay: take the
           // tangent where this pressure would hold it.
-          const r = backwardEulerFlow(e.h, e.G0, e.m0 + e.G0 * (e.dPnf + rise), e.h.pumpQuad);
+          const r = backwardEulerFlow(e.h, e.G0, e.m0 + e.G0 * (e.dPnf + rise), e.h.pumpQuad, e.h.pumpLin);
           e.D = r.D;
           e.mStar = r.mStar - r.D * rise;
         }
@@ -2149,6 +2246,128 @@ export class PressureSolver {
       for (let pass = 0; pass < SETTLE_PASSES && repickResistance(); pass++) dP = solveNetwork();
     };
     settleResistance();
+
+    // Check-valve seating pass: an open check valve whose SOLVED end-of-step
+    // flow came out reversed seats - flow exactly zero, conductance dropped -
+    // and the network is re-solved once so its neighbours see the seated
+    // valve (the same one-outer-iteration treatment as choked flow below).
+    // This makes the disc position an outcome of the end-of-step balance
+    // (a valve that was seated last step enters the solve open, and is
+    // seated again here if its solved flow is still reversed - one re-solve
+    // per step while it holds). The old start-of-step test
+    // (driving pressure below cracking -> hold shut, decay the flow with
+    // τ=0.1 s) limit-cycled against stiff liquid nodes: the open step
+    // overfilled the node past the upstream pressure, the "closed" step
+    // still passed 56 kg/s while the node drained, the valve reopened
+    // against a 12 bar head, repeat - ±3-6 bar and ±15 kg/s every step on
+    // the Xe-100 feedwater train at every dt, predicted exactly by the
+    // solve and invisible to every error control. A seated valve does not
+    // reopen within the step; it reopens next step when the predictor's
+    // momentum says so.
+    let anySeated = false;
+    let anyCapped = false;
+    // `adverseOnly` leaves the valves with a forward head for later.
+    const seatCheckValves = (adverseOnly = false): boolean => {
+      let changed = false;
+      for (const e of entries) {
+        // (Capped at its sonic flow is no reason to stay open: with 151 bar
+        // behind it, a shut valve's backflow is sonic while it runs as if open,
+        // and an idle LPI pump was handed 1080 kg/s out of the reactor.)
+        if (!e.h.checkValve || e.seated || (e.capped && !e.choked)) continue;
+        const w = flowOf(e);
+        if (w < 0) {
+          // WHY THE SOLVED FLOW ALONE CANNOT DECIDE THE DISC. The driving
+          // pressure the disc actually responds to is dP_nf - the port
+          // pressures, gravity and the pump's shutoff head, less the spring
+          // preload the component already carries. When that is ADVERSE the
+          // predictor has already taken the reverse branch, and a reversed
+          // solved flow is the end-of-step balance agreeing: the valve seats
+          // and passes exactly zero.
+          //
+          // When it is FORWARD, a reversed solved flow is arithmetic, not
+          // physics. A short liquid line's conductance dwarfs its nodes'
+          // compliances (D/c = 146 on the Xe-100 feed train), so the solve has
+          // to null essentially all of a predictor that ran the full head
+          // across bare pipe, and the returned flow is mStar + D·δP - two
+          // numbers agreeing to a fraction of a percent. Any linearization
+          // error in δP flips its sign. Measured: a dead-headed feedwater
+          // heater at 271 bar against a 115 bar valve body (156 bar forward,
+          // cracking 0.1 bar) predicted mStar = +3945 kg/s and the solve
+          // returned -107 kg/s. Seating on that is self-confirming - zero flow
+          // preserves the head - so the valve stayed shut for 140 consecutive
+          // ticks while the trapped heater heated on to 289 bar, then
+          // equalized in ONE step: 253 kg/s and 317 bar in the valve body,
+          // which burst it.
+          //
+          // So a forward-headed disc stays OPEN, and the flow it carries is
+          // the one physical quantity the cancellation cannot corrupt: the
+          // flow that equalizes the two nodes over this step. Moving w·dt
+          // kilograms lowers the source by w/c_from Pa and raises the receiver
+          // by w/c_to, so equalization is at w = dP_nf/(1/c_from + 1/c_to) -
+          // the same limit the two-node solve tends to when D >> c, built from
+          // the compliances the solver already has. It is a bound, applied
+          // like the choked-flow cap above (fix the flow, re-solve
+          // once), and it only ever reduces a flow the solve already wanted:
+          // min(mStar, w_eq). A boundary node absorbs without limit, so its
+          // 1/c term is zero; with both ends boundaries there is nothing to
+          // equalize and the predictor stands.
+          const dPnf = e.h.dP_pressure + e.h.dP_gravity + e.h.pumpShutoff - e.h.crackingPressure;
+          const forward = dPnf > 0 && e.mPredicted > 0;
+          if (forward && adverseOnly) continue;
+          e.choked = false;
+          e.capNode = -1;
+          e.capSlope = 0;
+          if (forward) {
+            const invC = (e.iFrom >= 0 ? 1 / c[e.iFrom] : 0) + (e.iTo >= 0 ? 1 / c[e.iTo] : 0);
+            e.capped = true;
+            e.cappedFlow = invC > 0 ? Math.min(e.mPredicted, dPnf / invC) : e.mPredicted;
+            anyCapped = changed = true;
+          } else {
+            e.seated = true;
+            e.cappedFlow = 0;
+            anySeated = changed = true;
+          }
+        }
+      }
+      return changed;
+    };
+    // First the valves with the head against them, which are shut whatever the
+    // sonic lines do. (Left open until those were decided, an Xe-100's stopped
+    // feed pumps drained its feedwater heater to -168 bar, and the sonic flow
+    // from there on to the feed line came out at 254 kg/s for a head of 0.4 bar:
+    // 734 bar in the line, and a burst valve.)
+    if (seatCheckValves(true)) {
+      dP = solveNetwork();
+      settleResistance();
+    }
+
+    // Choked-flow capping: no line passes more than its critical flow.
+    //
+    // The caps go on BEFORE the check valves with a forward head are looked at.
+    // Until they are on,
+    // a sonic line runs as if it had no bound and draws its surroundings after
+    // it: the nozzles of a 4-loop PWR's turbine took 2330 kg/s instead of 1280
+    // out of its first stage, 5 bar with it, the bleed beside them solved to
+    // backflow, and its check valve's flow was fixed at 155 kg/s instead of
+    // 250, on every step above ~0.3 s. The donors would go wrong the same way:
+    // with a 0.2 m hole in the Xe-100's defuelling chute the line above the
+    // core reversed, was priced at the core's 1040 K and stayed so, 2.3 MW too
+    // much on every step. (The caps once had to wait for the valves, because a
+    // cap was for good and a valve seating afterwards leaves it stale; now
+    // repickResistance takes it off again.)
+    capsOn = true;
+    let anyChoked = false;
+    for (const e of entries) {
+      const m1 = flowOf(e), square = chokedSquare(e);
+      if (m1 * m1 > square) {
+        choke(e, square > 0 ? Math.sqrt(square) : e.choke.m_dot_choked, m1 >= 0 ? 1 : -1);
+        anyChoked = true;
+      }
+    }
+    if (anyChoked) {
+      dP = solveNetwork();
+      settleResistance();
+    }
 
     // Donor re-pick. The hydraulics name the upstream node from the
     // START-of-step flow sign, and every connection entered the solve with
@@ -2186,25 +2405,17 @@ export class PressureSolver {
             || Math.abs(Math.abs(w) - Math.abs(e.pricedAt)) <= 0.01 * Math.abs(w)
             || !(nodeGasVolume(donor) > 0))) continue;
           const comp = drawAtEnd(donor, conn, fromSide, w);
-          const hDonor = this.blendedDonorEnthalpy(donor, comp);
-          if (!isFinite(hDonor)) {
+          priceDraw(e, donor, w, flow => {
+            const drawn = flow === w ? comp : drawAtEnd(donor, conn, fromSide, flow);
+            return { hDonor: this.blendedDonorEnthalpy(donor, drawn), gas: gasDrawn(donor, drawn, conn.implicitAdvection) };
+          });
+          if (!isFinite(e.hDonor)) {
             throw new Error(
               `[PressureSolver] Non-finite donor enthalpy re-picking connection '${conn.id}': ` +
               `donor='${donor.id}', m=${donor.fluid.mass} kg, P=${donor.fluid.pressure} Pa`
             );
           }
           e.pricedAt = w;
-          const ncg = donor.fluid.ncg;
-          const gasMass = ncg ? ncgTotalMass(ncg) : 0;
-          e.gas = gasMass > 0
-            ? {
-              y: conn.implicitAdvection ? gasMass / (gasMass + donor.fluid.mass) : drawGasMassFraction(donor, comp),
-              molPerKg: ncgTotalMoles(ncg!) / gasMass,
-              cv: ncgMixtureCv(ncg!, donor.fluid.temperature),
-              hWater: drawnWaterEnthalpy(donor, comp),
-            }
-            : NO_GAS;
-          e.hDonor = hDonor;
           if (!sameWay) {
             e.choke = computeChokeLimit(conn, {
               ...e.h, upstreamNode: donor, downstreamNode: e.donorIsFrom ? e.h.upstreamNode : e.h.downstreamNode,
@@ -2220,122 +2431,25 @@ export class PressureSolver {
       }
     };
     repickDonors();
+    settleResistance();
 
-    // Check-valve seating pass: an open check valve whose SOLVED end-of-step
-    // flow came out reversed seats - flow exactly zero, conductance dropped -
-    // and the network is re-solved once so its neighbours see the seated
-    // valve (the same one-outer-iteration treatment as choked flow below).
-    // This makes the disc position an outcome of the end-of-step balance
-    // (a valve that was seated last step enters the solve open, and is
-    // seated again here if its solved flow is still reversed - one re-solve
-    // per step while it holds). The old start-of-step test
-    // (driving pressure below cracking -> hold shut, decay the flow with
-    // τ=0.1 s) limit-cycled against stiff liquid nodes: the open step
-    // overfilled the node past the upstream pressure, the "closed" step
-    // still passed 56 kg/s while the node drained, the valve reopened
-    // against a 12 bar head, repeat - ±3-6 bar and ±15 kg/s every step on
-    // the Xe-100 feedwater train at every dt, predicted exactly by the
-    // solve and invisible to every error control. A seated valve does not
-    // reopen within the step; it reopens next step when the predictor's
-    // momentum says so.
-    let anySeated = false;
-    let anyCapped = false;
-    const seatCheckValves = (): boolean => {
-      let changed = false;
-      for (const e of entries) {
-        if (!e.h.checkValve || e.capped || e.seated) continue;
-        const w = flowOf(e);
-        if (w < 0) {
-          // WHY THE SOLVED FLOW ALONE CANNOT DECIDE THE DISC. The driving
-          // pressure the disc actually responds to is dP_nf - the port
-          // pressures, gravity and the pump's shutoff head, less the spring
-          // preload the component already carries. When that is ADVERSE the
-          // predictor has already taken the reverse branch, and a reversed
-          // solved flow is the end-of-step balance agreeing: the valve seats
-          // and passes exactly zero.
-          //
-          // When it is FORWARD, a reversed solved flow is arithmetic, not
-          // physics. A short liquid line's conductance dwarfs its nodes'
-          // compliances (D/c = 146 on the Xe-100 feed train), so the solve has
-          // to null essentially all of a predictor that ran the full head
-          // across bare pipe, and the returned flow is mStar + D·δP - two
-          // numbers agreeing to a fraction of a percent. Any linearization
-          // error in δP flips its sign. Measured: a dead-headed feedwater
-          // heater at 271 bar against a 115 bar valve body (156 bar forward,
-          // cracking 0.1 bar) predicted mStar = +3945 kg/s and the solve
-          // returned -107 kg/s. Seating on that is self-confirming - zero flow
-          // preserves the head - so the valve stayed shut for 140 consecutive
-          // ticks while the trapped heater heated on to 289 bar, then
-          // equalized in ONE step: 253 kg/s and 317 bar in the valve body,
-          // which burst it.
-          //
-          // So a forward-headed disc stays OPEN, and the flow it carries is
-          // the one physical quantity the cancellation cannot corrupt: the
-          // flow that equalizes the two nodes over this step. Moving w·dt
-          // kilograms lowers the source by w/c_from Pa and raises the receiver
-          // by w/c_to, so equalization is at w = dP_nf/(1/c_from + 1/c_to) -
-          // the same limit the two-node solve tends to when D >> c, built from
-          // the compliances the solver already has. It is a bound, applied
-          // exactly like the choked-flow cap above (fix the flow, re-solve
-          // once), and it only ever reduces a flow the solve already wanted:
-          // min(mStar, w_eq). A boundary node absorbs without limit, so its
-          // 1/c term is zero; with both ends boundaries there is nothing to
-          // equalize and the predictor stands.
-          const dPnf = e.h.dP_pressure + e.h.dP_gravity + e.h.pumpShutoff - e.h.crackingPressure;
-          if (dPnf > 0 && e.mPredicted > 0) {
-            const invC = (e.iFrom >= 0 ? 1 / c[e.iFrom] : 0) + (e.iTo >= 0 ? 1 / c[e.iTo] : 0);
-            e.capped = true;
-            e.cappedFlow = invC > 0 ? Math.min(e.mPredicted, dPnf / invC) : e.mPredicted;
-            anyCapped = changed = true;
-          } else {
-            e.seated = true;
-            e.cappedFlow = 0;
-            anySeated = changed = true;
-          }
-        }
-      }
-      return changed;
-    };
-    seatCheckValves();
+    const seatedLater = seatCheckValves();
 
-    // The seating pass runs BEFORE the choke caps, and the network is
-    // re-solved here once a valve seats: a cap decided against flows the
-    // seated valve no longer carries is stale. (In the other order the first
-    // solve ran the RCCS tank's 0.4 bar adverse head backwards through its
-    // vacuum breaker at 3.9 kg/s, the breaker body passed it on to the
-    // building past that line's sonic bound, the line was capped at 3.7 kg/s
-    // - and then the breaker seated, leaving the capped line draining a body
-    // that nothing fed: a -5.5 bar correction and a rejected step, every
-    // step above ~100 ms.)
+    // The network is re-solved here once a valve seats, with the caps looked at
+    // again: one decided against flows the seated valve no longer carries is
+    // stale. (The first solve ran the RCCS tank's 0.4 bar adverse head
+    // backwards through its vacuum breaker at 3.9 kg/s, the breaker body passed
+    // it on to the building past that line's sonic bound, the line was capped
+    // at 3.7 kg/s - and then the breaker seated, leaving the capped line
+    // draining a body that nothing fed: a -5.5 bar correction and a rejected
+    // step, every step above ~100 ms.)
     //
     // Nor do the resistances and donors of the solve before it hold: that one
     // ran every check valve open, and a hot deaerator blowing back into an
     // evacuated turbine raised its stages by thousands of Pa. Left at those
     // tangents, the re-solve still carried enough of it to cap the lines
     // between the stages as choked, with a few Pa across them.
-    if (anySeated || anyCapped) {
-      dP = solveNetwork();
-      settleResistance();
-      repickDonors();
-    }
-
-    // Post-solve choked-flow capping: no line passes more than its critical flow
-    let anyChoked = false;
-    for (const e of entries) {
-      if (e.seated) continue;
-      const m1 = flowOf(e), square = chokedSquare(e);
-      if (m1 * m1 > square) {
-        choke(e, square > 0 ? Math.sqrt(square) : e.choke.m_dot_choked, m1 >= 0 ? 1 : -1);
-        anyChoked = true;
-      }
-    }
-    // Until here a choked line ran as if it had no sonic bound, and drew its
-    // surroundings after it: with a 0.2 m hole in the Xe-100's defuelling
-    // chute the first solve reversed the line above the core, which was then
-    // priced at the core's 1040 K and stayed so once the cap had turned it
-    // back - 2.3 MW too much on every step. So the resistances and the donors
-    // are taken again at the flows there are with the caps on.
-    if (anyChoked) {
+    if (seatedLater) {
       dP = solveNetwork();
       settleResistance();
       repickDonors();
@@ -2348,10 +2462,15 @@ export class PressureSolver {
     // the flows just solved say where each node is going, its outlets are
     // priced at its average state on the way (see flushed-node.ts) and the
     // network is solved again.
-    // Once is enough: re-pricing moves a node's own rates by a few percent.
-    if (useEnergy && !corrector && this.config.drawsFollowStep !== false && !this.config.implicitAdvection) {
+    // Again until the prices hold: the first pass has a separator gaining 1 MJ
+    // in the step, and prices its outlets for it, where the solve that follows
+    // leaves it gaining 0.07.
+    // (A once-through boiler's tube has sections, and outlets of its own)
+    const followed = (i: number): boolean => i < n && !nodeList[i].otsg && !layered.has(i);
+    const followDraws = (): boolean => {
       const net: NetRates[] = nodeList.map((_, i) => ({ dMass: 0, dEnergy: q[i] ?? 0 }));
       const out: OutLine[][] = nodeList.map(() => []);
+      const arrivals: { from: number; to: number; more: number }[] = [];
       const book = (
         flow: number, f: { hDonor: number; donorIsFrom: boolean; iFrom: number; iTo: number; gas: FlowGas; conn?: FlowConnection },
         donor: FlowNode | undefined,
@@ -2365,8 +2484,7 @@ export class PressureSolver {
           net[i].dEnergy += into * h;
           const ncg = donor?.fluid.ncg;
           if (!(f.gas.y > 0) || !ncg) continue;
-          const perKg = into * f.gas.y / ncgTotalMass(ncg), rates = net[i].dNcg ??= {};
-          for (const s of ALL_GAS_SPECIES) rates[s] = (rates[s] ?? 0) + perKg * ncg[s];
+          addGasFlow(net[i].dNcg ??= {}, ncg, into * f.gas.y);
         }
       };
       for (const f of fixedFlows) book(f.flow, f, f.donor);
@@ -2374,262 +2492,244 @@ export class PressureSolver {
         const flow = flowOf(e), conn = e.conn;
         book(flow, e, state.flowNodes.get(e.donorIsFrom ? conn.fromNodeId : conn.toNodeId));
         const i = e.donorIsFrom ? e.iFrom : e.iTo;
-        if (i >= 0 && flow !== 0 && flow > 0 === e.donorIsFrom) out[i].push({ conn, fromEnd: flow > 0, flow: Math.abs(flow) });
+        if (i < 0 || flow === 0 || flow > 0 !== e.donorIsFrom) continue;
+        const line: OutLine = { conn, fromEnd: flow > 0, flow: Math.abs(flow) };
+        out[i].push(line);
+        // (averageState wants what leaves booked at the node's present state,
+        // and works out the rest; the last pass may have priced it otherwise)
+        if (!followed(i)) continue;
+        const present = outEnthalpy(nodeList[i], line), to = e.donorIsFrom ? e.iTo : e.iFrom;
+        net[i].dEnergy += line.flow * (e.hDonor - present);
+        const more = line.flow * (e.gas.y - outGasShare(nodeList[i], line));
+        net[i].dMass -= more;
+        addGasFlow(net[i].dNcg ??= {}, nodeList[i].fluid.ncg, more);
+        if (to >= 0) arrivals.push({ from: i, to, more: line.flow * (hArrive(to, e.hDonor, e.gas) - hArrive(to, present, e.gas)) });
+      }
+      // Priced halfway, it arrives as much below that at the start of the step as
+      // above it at the end - unless the donor is flushed: the integrator has
+      // that one send the same all through (rk45-solver.ts, stampFlushedNodes)
+      for (const { from, to, more } of arrivals) {
+        if (!(flushes(nodeList[from], out[from], dt, this.averageStates.get(nodeList[from].id)) > 1)) net[to].ramp = (net[to].ramp ?? 0) + more;
       }
       const during = nodeList.map((node, i): FlowNode | null => {
-        // (A once-through boiler's tube has sections, and outlets of its own)
-        if (node.otsg || layered.has(i) || i >= n || out[i].length === 0) return null;
-        return averageState(node, dt, net[i], out[i]);
+        if (!followed(i) || out[i].length === 0) return null;
+        const average = averageState(node, dt, net[i], out[i]);
+        this.averageStates.set(node.id, average);
+        return average;
       });
       let repriced = false;
       for (const e of entries) {
         const flow = flowOf(e), i = e.donorIsFrom ? e.iFrom : e.iTo;
         const donor = i >= 0 ? during[i] : null;
         if (!donor || flow === 0 || flow > 0 !== e.donorIsFrom) continue;
-        e.hDonor = outEnthalpy(donor, { conn: e.conn, fromEnd: flow > 0, flow: Math.abs(flow) });
-        repriced = true;
+        const { hDonor, gas } = e;
+        // (How much of it is gas, too: a puddle swept off a casing's floor is
+        // gone long before the step is)
+        priceDraw(e, donor, flow, w => ({
+          hDonor: outEnthalpy(donor, { conn: e.conn, fromEnd: w > 0, flow: Math.abs(w) }),
+          gas: gasDrawn(donor, drawAtEnd(donor, e.conn, w > 0, w)),
+        }));
+        if (Math.abs((e.hDonor - hDonor) * flow) * dt > PRICE_SETTLED * Math.abs(donor.fluid.internalEnergy)) repriced = true;
+        if (Math.abs((e.gas.y - gas.y) * flow) * dt > PRICE_SETTLED * holds(i)) repriced = true;
       }
-      if (repriced) {
-        dP = solveNetwork();
-        settleResistance();
-      }
+      if (!repriced) return false;
+      dP = solveNetwork();
+      settleResistance();
+      return true;
+    };
+    if (!corrector) this.averageStates.clear();
+    if (useEnergy && !corrector && this.config.drawsFollowStep !== false && !this.config.implicitAdvection) {
+      for (let pass = 0; pass < SETTLE_PASSES && followDraws(); pass++);
     }
 
-    // Secant compliance correction for saturation-dome-edge crossings.
+    // WHERE THE SLOPE CHANGES WITHIN THE STEP.
     //
-    // The compliance c_i is linearized at the start-of-step state, with the
-    // bulk modulus blended across the dome edge to stay continuous. For a
-    // node that the predicted inflow carries ONTO or ACROSS the liquid
-    // boundary within this step (a hotwell pump body full of saturated
-    // condensate is the canonical case), that linearization understates the
-    // true stiffness by orders of magnitude: the solve then permits residual
-    // inflow that the real EOS answers with a bar-scale pressure spike, which
-    // the step controller must reject. Replace c_i with the secant compliance
-    // of the true EOS response over this step - the absorbed mass divided by
-    // the pressure rise the liquid branch actually produces - and re-solve.
-    // This is one Newton-style iteration on the genuine nonlinearity; no
-    // tuning constants beyond the physics already in the tables.
+    // The compliance c_i is the slope at the start of the step. A node that the
+    // solved inflow carries onto or across the liquid line (a hotwell pump's
+    // body full of saturated condensate) answers orders of magnitude harder
+    // than that before the step is over, and the solve would let in what the
+    // water then answers with a pressure spike. So each node is asked what it
+    // does with what the flows just solved bring it, and the network is solved
+    // again with that: first the nodes that fill, along the curve they fill by
+    // (priceFilling), then the rest, by the secant of the tables between here
+    // and the end of the step where that is materially stiffer
+    // (config.eosSecantCompliance).
     //
-    // EOS-SECANT CANDIDATE (config.eosSecantCompliance, experimental): the
-    // bulk-modulus form below reads the dome edge from v_f at the node's
-    // CURRENT u, so it only describes nodes that already sit on or just
-    // inside the liquid line - a vapour or gas node that this step floods
-    // solid keeps its soft γ·P pricing and overfills exactly as the
-    // hypothesis says. Rather than add a second edge formula for that
-    // direction, ask the tables at the end state the solve itself predicts
-    // (mass and donor-cell energy transport of the SOLVED flows, plus the
-    // measured source), and keep whichever candidate is stiffest. Same
-    // one-re-solve shape, same "materially stiffer" test, no phase test and
-    // no constants - the EOS and the step are the only inputs.
-    let dMdt: Float64Array | null = null;
-    let dUdt: Float64Array | null = null;
-    if (this.config.eosSecantCompliance) {
-      dMdt = new Float64Array(n);
-      dUdt = new Float64Array(n);
-      // The energy transport needs bulk enthalpies whether or not the
-      // energy-coupled closure is on (it bills arrivals at the receiver's h,
-      // exactly as the advection operator does).
-      const hB = useEnergy ? hNode : new Float64Array(n);
-      if (!useEnergy) for (let i = 0; i < n; i++) hB[i] = this.referenceEnthalpy(nodeList[i]);
-      const arriving = (i: number, hDon: number, gas: FlowGas): number => useEnergy ? hArrive(i, hDon, gas) : hB[i];
+    // (The energy transport needs bulk enthalpies whether or not the
+    // energy-coupled closure is on: it bills arrivals at the receiver's h,
+    // exactly as the advection operator does.)
+    const hB = useEnergy ? hNode : Float64Array.from(nodeList, (node, i) => layered.has(i) ? 0 : this.referenceEnthalpy(node));
+    /** What the flows as solved bring each node: kg/s in all, kg/s of that gas,
+     *  mol/s of it, the heat beyond hB a kilogram, W, and the heat that gas
+     *  takes to be as warm as the node, W per K of the node's temperature. */
+    const netGains = (): { mass: Float64Array; gas: Float64Array; moles: Float64Array; heat: Float64Array; gasCv: Float64Array } => {
+      const mass = new Float64Array(n), gas = new Float64Array(n), moles = new Float64Array(n), heat = Float64Array.from(q);
+      const gasCv = new Float64Array(n);
+      const arriving = (i: number, hDon: number, g: FlowGas): number => useEnergy ? hArrive(i, hDon, g) : hB[i];
       const add = (
-        flow: number, hDon: number, donorIsFrom: boolean, iFrom: number, iTo: number, gas: FlowGas,
-        [slopeFrom, slopeTo]: [number, number]
+        flow: number, { hDonor, donorIsFrom, iFrom, iTo, gas: g, conn }: {
+          hDonor: number; donorIsFrom: boolean; iFrom: number; iTo: number; gas: FlowGas; conn?: FlowConnection;
+        },
       ): void => {
+        const [slopeFrom, slopeTo] = slopeOf(conn);
         if (iFrom >= 0) {
-          dMdt![iFrom] -= flow;
-          dUdt![iFrom] -= flow * ((donorIsFrom ? hDon : arriving(iFrom, hDon, gas)) - slopeFrom);
+          mass[iFrom] -= flow;
+          gas[iFrom] -= flow * g.y;
+          moles[iFrom] -= flow * g.y * g.molPerKg;
+          gasCv[iFrom] -= flow * g.y * g.molPerKg * g.cv;
+          heat[iFrom] -= flow * ((donorIsFrom ? hDonor : arriving(iFrom, hDonor, g)) - hB[iFrom] - slopeFrom);
         }
         if (iTo >= 0) {
-          dMdt![iTo] += flow;
-          dUdt![iTo] += flow * ((donorIsFrom ? arriving(iTo, hDon, gas) : hDon) + slopeTo);
+          mass[iTo] += flow;
+          gas[iTo] += flow * g.y;
+          moles[iTo] += flow * g.y * g.molPerKg;
+          gasCv[iTo] += flow * g.y * g.molPerKg * g.cv;
+          heat[iTo] += flow * ((donorIsFrom ? arriving(iTo, hDonor, g) : hDonor) - hB[iTo] + slopeTo);
         }
       };
-      for (const f of fixedFlows) add(f.flow, f.hDonor, f.donorIsFrom, f.iFrom, f.iTo, f.gas, slopeOf(f.conn));
-      for (const e of entries) add(flowOf(e), e.hDonor, e.donorIsFrom, e.iFrom, e.iTo, e.gas, slopeOf(e.conn));
-      for (let i = 0; i < n; i++) dUdt[i] += q[i];
-    }
-
-    let anyStiffened = false;
-    const filling = new Map<number, { soft: number; softBeta: number; moles: number }>();
-    // What the solved flows bring each node, kg/s. (Not c·dP: heat raises the
-    // pressure too, and a pump casing at saturation that a watt warms and the
-    // pump drains would read as filling up.)
-    const netInflow = new Float64Array(n);
-    const addNet = (flow: number, iFrom: number, iTo: number): void => {
-      if (iFrom >= 0) netInflow[iFrom] -= flow;
-      if (iTo >= 0) netInflow[iTo] += flow;
+      for (const f of fixedFlows) add(f.flow, f);
+      for (const e of entries) add(flowOf(e), e);
+      return { mass, gas, moles, heat, gasCv };
     };
-    for (const f of fixedFlows) addNet(f.flow, f.iFrom, f.iTo);
-    for (const e of entries) addNet(flowOf(e), e.iFrom, e.iTo);
+    /** The part of that which a node's compliance prices, kg/s: the rest is gas
+     *  that has a weight of its own (arrivalWeight). */
+    const pricedMass = (i: number, g: { mass: Float64Array; gas: Float64Array }): number => g.mass[i] - cushionBlend[i] * g.gas[i];
+
+    // NODES THAT FILL. One with water and a vapour space in it answers more
+    // water with the steam's pressure until the space is gone, and then as hard
+    // as water; gas in the space rounds that corner off. fillingCurve has the
+    // whole of it, for any amount of gas and for none, and a node's row is the
+    // tangent to the stiffer of that and of the row it starts with.
+    //
+    // (It was two rules, one for a space with gas in it and one for a space
+    // without, and they did not agree: with 1e-20 mol of hydrogen in it a pump
+    // casing a gram short of full passed tens of kg/s otherwise than with none.)
+    //
+    // Both answers are convex in what the node takes in, so taking the tangent
+    // again at the flows it gave (Newton) settles in a pass or two. What is
+    // within FILLING_SETTLED of the node's pressure is left.
+    //
+    // Gas arriving takes its room the same way, so it is in the same curve.
+    // That one bends the other way: a first bubble in a full node has to push
+    // the water aside, and the more there is the more readily it gives.
+    const soft = { c: c.slice(0, n), beta: beta.slice(0, n) };
+    const curves = new Map<number, FillingCurve>();
+    const filling = new Set<number>(), priced = new Set<number>();
     if (!corrector) this.lastSecantNodes.clear();
-    for (let i = 0; i < n; i++) {
-      // (Two regions: each is priced as stiff as it is to begin with)
-      if (layered.has(i)) continue;
-      const node = nodeList[i];
-      // The gas CUSHION as this step will leave it. gasCushion prices the
-      // pocket at its start-of-step size, and a pocket stiffens
-      // hyperbolically as it shrinks (see fillingRow).
-      const ncgMoles = node.fluid.ncg ? ncgTotalMoles(node.fluid.ncg) : 0;
-      const dmCushion = c[i] * dP[i] * dt;
-      let cushionPriced = false;
-      if (ncgMoles > 0 && cushionBlend[i] > 0 && dmCushion > 0) {
-        const row = this.fillingRow(node, ncgMoles, dmCushion);
-        if (dmCushion / (row.rise * dt) < 0.5 * c[i]) {
-          if (!corrector) this.lastSecantNodes.set(node.id, 'cushion');
-          filling.set(i, { soft: c[i], softBeta: beta[i], moles: ncgMoles });
-          c[i] = 1 / (row.slope * dt);
-          room[i] = (dmCushion - row.rise / row.slope) / dt;
-          anyStiffened = true;
-          cushionPriced = true;
+    const priceFilling = (): boolean => {
+      let moved = false;
+      const gains = netGains();
+      for (let i = 0; i < n; i++) {
+        const node = nodeList[i], phase = node.fluid.phase;
+        // (Two regions: each is priced as stiff as it is to begin with)
+        if (layered.has(i) || (phase !== 'liquid' && phase !== 'two-phase')) continue;
+        const dm = pricedMass(i, gains) * dt, heat = useEnergy ? gains.heat[i] * dt : 0;
+        // (the part of it that is priced as gas: see arrivalWeight)
+        const dn = gains.moles[i] * dt, blend = cushionBlend[i];
+        if (!priced.has(i)) {
+          if (!(dm > 0) && !(heat > 0) && !(dn > 0)) continue;
+          // (Full, with nothing in it to squeeze: its curve is the line it has)
+          if (phase === 'liquid' && !(dn > 0) && !(nodeGasVolume(node) > 0)) continue;
         }
-      }
+        let curve = curves.get(i);
+        if (!curve) curves.set(i, curve = this.fillingCurve(node, useEnergy, soft.beta[i]));
+        // Heat swells the water, which fills the space as more of it does
+        const taken = dm + curve.swelling * heat, water = Math.max(0, taken);
+        const softSlope = 1 / (soft.c[i] * dt), softRise = dm * softSlope + soft.beta[i] * heat;
+        const bare = curve.at(water), at = dn > 0 ? curve.at(water, dn) : bare;
+        // The steam's answer to heat gives way to a full liquid's as the space
+        // does
+        const share = curve.full > curve.start ? (curve.full - bare.slope) / (curve.full - curve.start) : 1;
+        const rise = bare.rise + share * curve.steamBeta * heat;
+        const settled = FILLING_SETTLED * node.fluid.pressure;
+        const fills = taken > 0 && bare.rise > taken * softSlope && (filling.has(i) || rise - softRise > settled);
 
-      // NCG provides a real gas cushion (priced above) - the pure-liquid
-      // branch below never applies, and a mixture node's pressure is not
-      // calculateState's to give.
-      const ncgMass = node.fluid.ncg ? ncgTotalMass(node.fluid.ncg) : 0;
-      if (ncgMass > 1e-6 * node.fluid.mass) continue;
-
-      let cSecant: number | null = null;
-      let branch = '';
-
-      if (dMdt && dUdt) {
-        const dmNet = dMdt[i] * dt;
-        const mEnd = node.fluid.mass + dmNet;
-        const UEnd = node.fluid.internalEnergy + dUdt[i] * dt;
-        if (mEnd > 0 && isFinite(UEnd)) {
-          // Both ends of the secant come from the SAME function. Taking the
-          // start pressure from node.fluid instead would fold in whatever
-          // offset another model holds against the uniform read - a
-          // moving-boundary boiler tube publishes its partition's pressure,
-          // 18-55 bar off its own mush read - and a compliance built on that
-          // offset pins the node's mass balance for a reason that has
-          // nothing to do with its stiffness.
-          const dP_eos = calculateState(mEnd, UEnd, node.volume).pressure
-            - calculateState(node.fluid.mass, node.fluid.internalEnergy, node.volume).pressure;
-          // The row says δP = dm/(c·dt) + β·(energy beyond h per kg), so what
-          // c has to answer for is the part the energy leg does not. Charged
-          // with all of it, a separator taking in 2 kg while its steam mix
-          // warmed was priced ten times too stiff, on some steps and not on
-          // others, and its flows went up and down with it.
-          //
-          // A compliance is a mass/pressure ratio: it exists only where that
-          // part moves WITH the predicted mass. Where the two disagree in
-          // sign no diagonal entry can represent it (a negative c would also
-          // break the assembly).
-          const dP_mass = dP_eos - (useEnergy ? beta[i] * (dUdt[i] * dt - hNode[i] * dmNet) : 0);
-          if (dmNet * dP_mass > 0) {
-            cSecant = dmNet / (dP_mass * dt);
-            branch = 'eos';
-          }
+        const now = (fills ? rise : softRise) + blend * (dn > 0 ? at.rise - bare.rise : at.perMole * dn);
+        const said = (dm - room[i] * dt) / (c[i] * dt) + beta[i] * heat + blend * cushionPerMole[i] * dn;
+        if (fills === filling.has(i) && Math.abs(now - said) <= settled) continue;
+        const slope = fills ? at.slope : softSlope;
+        c[i] = 1 / (slope * dt);
+        if (useEnergy) beta[i] = fills ? at.slope * curve.swelling + share * curve.steamBeta : soft.beta[i];
+        cushionPerMole[i] = at.perMole;
+        room[i] = (dm - (now - beta[i] * heat - blend * at.perMole * dn) / slope) / dt;
+        priced.add(i);
+        if (fills) filling.add(i); else filling.delete(i);
+        if (!corrector) {
+          if (fills) this.lastSecantNodes.set(node.id, 'filling'); else this.lastSecantNodes.delete(node.id);
         }
+        moved = true;
       }
+      return moved;
+    };
+    let anyStiffened = priceFilling();
 
-      // Bulk-modulus form: only liquid and two-phase nodes have a liquid
-      // branch to be stiff against (same regime split as
-      // getEffectiveBulkModulus).
-      if (node.fluid.phase !== 'liquid' && node.fluid.phase !== 'two-phase') {
-        if (cSecant !== null && cSecant < 0.5 * c[i]) {
-          if (!corrector) this.lastSecantNodes.set(node.id, branch);
-          c[i] = cSecant;
-          anyStiffened = true;
-        }
-        continue;
-      }
-
-      const dm = netInflow[i] * dt; // predicted absorbed mass this step (kg)
-      const u = nodeWaterSpecificEnergy(node);
-      const v = node.volume / node.fluid.mass;
-      const sat = distanceToSaturationLine(u, v);
-      const v_f = sat.v_f_closest * 1e-6; // m³/kg
-      if (!(v_f > 0)) continue;
-      // Mass the node can still absorb before it is liquid-full at v_f
-      // (≤ 0 means it is already on the liquid side of the edge)
-      const mEdge = node.volume / v_f - node.fluid.mass;
-
-      const K_liq = numericalBulkModulus(node.fluid.temperature - 273.15, this.config.K_max);
-      if (mEdge <= 0) {
-        // Already liquid: the true stiffness is the full liquid bulk modulus
-        // (the dome-edge blend may have softened c_i by orders of magnitude).
+    if (this.config.eosSecantCompliance) {
+      const gains = netGains();
+      for (let i = 0; i < n; i++) {
+        const node = nodeList[i], f = node.fluid;
+        // (A full node's row is the slope of the same water properties)
+        if (layered.has(i) || filling.has(i) || f.phase === 'liquid') continue;
+        // (Gas that is priced by itself brings nothing to the water here but
+        // what it has beyond its own warmth, as arrivalWeight has it. Its hB a
+        // kilogram is in gains.heat with a minus: left there, 0.02 g of nitrogen
+        // out of a line with 1e-10 kg of salt dew in it was -3e10 J)
+        const dm = pricedMass(i, gains) * dt;
+        // For water it is still left there: a puddle's hB is some MJ/kg, so it
+        // is small, but two presets do not run quite the same without it.
+        const ofGas = coolantOf(node) === COOLANTS.water ? 0
+          : cushionBlend[i] * (hB[i] * gains.gas[i] - f.temperature * gains.gasCv[i]);
+        const heat = (gains.heat[i] + ofGas) * dt;
+        // What the compliance prices is water arriving in a node with water in
+        // it, and more of the same mixture in one that is all gas and steam
+        const gasMass = f.ncg ? ncgTotalMass(f.ncg) : 0;
+        const more = f.phase === 'vapor' ? dm / (f.mass + gasMass) : 0;
+        const mEnd = f.phase === 'vapor' ? f.mass * (1 + more) : f.mass + dm;
+        const UEnd = f.internalEnergy + hB[i] * dm + heat;
+        if (!(mEnd > 0 || (gasMass > 0 && more > -1)) || !isFinite(UEnd)) continue;
+        // Both ends of the secant come from the SAME function. Taking the
+        // start pressure from node.fluid instead would fold in whatever
+        // offset another model holds against the uniform read - a
+        // moving-boundary boiler tube publishes its partition's pressure,
+        // 18-55 bar off its own mush read - and a compliance built on that
+        // offset pins the node's mass balance for a reason that has
+        // nothing to do with its stiffness.
+        const pressure = (mass: number, U: number, ncg: GasComposition | undefined): number =>
+          solveMixtureState(mass, U, node.volume, ncg, f.temperature, coolantOf(node)).pressure;
+        const dP_eos = pressure(mEnd, UEnd, f.ncg && more !== 0 ? scaleComposition(f.ncg, 1 + more) : f.ncg)
+          - pressure(f.mass, f.internalEnergy, f.ncg);
+        // The row says δP = dm/(c·dt) + β·(energy beyond h per kg), so what
+        // c has to answer for is the part the energy leg does not. Charged
+        // with all of it, a separator taking in 2 kg while its steam mix
+        // warmed was priced ten times too stiff, on some steps and not on
+        // others, and its flows went up and down with it.
         //
-        // This applies whichever way the predicted net flow points. It used
-        // to be gated on predicted net INFLOW, and that gate was load-bearing
-        // in the wrong direction: a liquid node sitting just inside the blend
-        // zone (a condensate pump body at 40 kPa, 0.02 mL/kg on the liquid
-        // side of v_f, with 80 kg/s passing through) is priced 500x too soft,
-        // and the energy-coupled closure on that soft row can predict net
-        // OUTFLOW while the momentum rows deliver net inflow. The gate then
-        // skipped the correction on exactly the steps that needed it, the
-        // solve admitted ~0.3 kg the liquid could not hold, and the EOS
-        // answered with a +150-260 kPa spike the step controller had to
-        // reject - 97% of all rejections on the Xe-100 preset, every one of
-        // them starting from a node with mEdge < 0. On the liquid side the
-        // stiffness is a property of the state, not of the flow direction:
-        // inflow compresses at K_liq and outflow decompresses at K_liq (until
-        // it reaches P_sat, which the step controller still resolves).
-        //
-        // Its answers to mass and to heat go together, so the table secant
-        // above is not a candidate here: that is a stiffness for a row which
-        // keeps the soft heat slope. In a steam drum full of water it left
-        // 33 MJ unpriced, 0.9 bar, every other step.
-        cSecant = node.fluid.mass / (K_liq * dt);
-        branch = 'already-liquid';
-        if (useEnergy && cSecant < 0.5 * c[i]) beta[i] = this.liquidEnergySlope(node, K_liq);
-      } else if (dm > mEdge && !cushionPriced) {
-        // Crossing into liquid this step: the true response is ~zero until
-        // the edge, then liquid compression beyond it - the row's stiffness
-        // is the liquid's, and the room up to the edge is free
-        const cLiquid = node.fluid.mass / (K_liq * dt);
-        if (cLiquid < 0.5 * c[i]) {
-          if (!corrector) this.lastSecantNodes.set(node.id, 'crossing-in');
-          filling.set(i, { soft: c[i], softBeta: beta[i], moles: 0 });
-          c[i] = cLiquid;
-          if (useEnergy) beta[i] = this.liquidEnergySlope(node, K_liq);
-          room[i] = mEdge / dt;
+        // A compliance is a mass/pressure ratio: it exists only where that
+        // part moves WITH the predicted mass. Where the two disagree in
+        // sign no diagonal entry can represent it (a negative c would also
+        // break the assembly).
+        const dP_mass = dP_eos - (useEnergy ? beta[i] * heat : 0);
+        if (!(dm * dP_mass > 0)) continue;
+        const cSecant = dm / (dP_mass * dt);
+        // Only intervene when the true response is materially stiffer than the
+        // linearization (avoid churn from tiny corrections)
+        if (cSecant < 0.5 * c[i]) {
+          if (!corrector) this.lastSecantNodes.set(node.id, 'eos');
+          room[i] *= cSecant / c[i];   // (what it says of gas is a pressure)
+          c[i] = soft.c[i] = cSecant;
           anyStiffened = true;
-          continue;
         }
-      }
-      // Only intervene when the true response is materially stiffer than the
-      // linearization (avoid churn from tiny corrections)
-      if (cSecant !== null && cSecant < 0.5 * c[i]) {
-        if (!corrector) this.lastSecantNodes.set(node.id, branch);
-        c[i] = cSecant;
-        anyStiffened = true;
       }
     }
 
     if (anyChoked || anyStiffened) {
       dP = solveNetwork();
       if (anyStiffened && !corrector) this.secantResolveSteps++;
-      // The rows of the nodes that fill are tangents to a bent response, taken
-      // at the inflow the soft row predicted. Take them again at the inflow
-      // they gave (Newton; the response is convex, so it settles in a pass or
-      // two). A node that turns out not to fill goes back to its soft row.
-      // The stiffer rows can turn a line round as well.
-      for (let pass = 0; pass < SETTLE_PASSES; pass++) {
-        let moved = repickResistance();
-        for (const [i, f] of filling) {
-          if (!(dP[i] > 0)) {
-            c[i] = f.soft;
-            beta[i] = f.softBeta;
-            room[i] = 0;
-            filling.delete(i);
-            moved = true;
-          } else if (f.moles > 0) {
-            const node = nodeList[i];
-            const dm = (c[i] * dP[i] + room[i]) * dt;
-            const row = this.fillingRow(node, f.moles, dm);
-            if (Math.abs(row.rise - dP[i]) <= 1e-3 * node.fluid.pressure) continue;
-            c[i] = 1 / (row.slope * dt);
-            room[i] = (dm - row.rise / row.slope) / dt;
-            moved = true;
-          }
-        }
-        if (!moved) break;
-        dP = solveNetwork();
-      }
+      // The rows of the nodes that fill are tangents taken at the inflow the soft
+      // row predicted: take them again at the inflow they gave. The stiffer rows
+      // can turn a line round as well, but the lines wait until the rows hold:
+      // taken again together, a pump casing filling behind a sonic line went
+      // from full to drained and back for as long as it was let.
+      for (let pass = 0; pass < SETTLE_PASSES && (priceFilling() || repickResistance()); pass++) dP = solveNetwork();
       // And a line that these solves turned round draws from its other end. The
       // soft row of a full pipe can turn back the steam entering it, which has
       // the line re-priced as draining the pipe's own water; the stiff row
@@ -2646,6 +2746,19 @@ export class PressureSolver {
     // on every step the valve stays shut. A valve seated here stays seated, so
     // this ends.
     while (seatCheckValves()) dP = solveNetwork();
+
+    // A sonic flow follows the pressure it comes from, along its tangent, and
+    // where the solve takes that node below nothing there is no such flow: the
+    // passes above then chase a root that does not exist and stop anywhere. The
+    // step was too long for the answer to mean anything, so it is refused.
+    for (const e of entries) {
+      if (!e.choked || e.header) continue;
+      const square = chokedSquare(e), flow = flowOf(e);
+      if (square <= 0 && Math.abs(flow) * dt > TANGENT_TOLERANCE * Math.min(holds(e.iFrom), holds(e.iTo))) {
+        throw new Error(`[PressureSolver] '${e.conn.id}' is given ${flow.toFixed(1)} kg/s as its sonic flow ` +
+          `over ${dt.toPrecision(3)} s, out of a node the same solve empties (square ${square.toExponential(2)} (kg/s)^2)`);
+      }
+    }
 
     // Apply end-of-step flows and refresh per-connection display state.
     for (const e of entries) {
@@ -2711,15 +2824,19 @@ export class PressureSolver {
       }
       this.lastClosure = lastMatrix
         ? {
-          ids: nodeList.slice(0, n).map(nd => nd.id), c: c.slice(0, n), M: lastMatrix, dP: Float64Array.from(dP),
+          ids: nodeList.slice(0, n).map(nd => nd.id), c: c.slice(0, n), beta: beta.slice(0, n), M: lastMatrix, dP: Float64Array.from(dP),
           gains: dp => {
-            const mass = new Float64Array(n), energy = new Float64Array(n);
+            const mass = new Float64Array(n), water = new Float64Array(n), energy = new Float64Array(n);
             for (const e of entries) {
               const flow = flowResponse(e, dp);
-              if (e.iFrom >= 0) { mass[e.iFrom] -= flow; energy[e.iFrom] -= flow * e.hDonor; }
-              if (e.iTo >= 0) { mass[e.iTo] += flow; energy[e.iTo] += flow * e.hDonor; }
+              // (Water and gas in the shares the donor holds them)
+              const donor = state.flowNodes.get(e.donorIsFrom ? e.conn.fromNodeId : e.conn.toNodeId)!.fluid;
+              const held = donor.mass + (donor.ncg ? ncgTotalMass(donor.ncg) : 0);
+              const wet = held > 0 ? flow * donor.mass / held : 0;
+              if (e.iFrom >= 0) { mass[e.iFrom] -= flow; water[e.iFrom] -= wet; energy[e.iFrom] -= flow * e.hDonor; }
+              if (e.iTo >= 0) { mass[e.iTo] += flow; water[e.iTo] += wet; energy[e.iTo] += flow * e.hDonor; }
             }
-            return { mass, energy };
+            return { mass, water, energy };
           },
         }
         : null;
@@ -2736,12 +2853,39 @@ export class PressureSolver {
   }
 
   /**
+   * rho c² of the water in a node, Pa: what a full volume's pressure rises by
+   * per unit of its mass added at its own enthalpy. Of saturated water in a
+   * node with vapour in it.
+   */
+  private liquidRhoC2(node: FlowNode): number {
+    const coolant = coolantOf(node);
+    const f = node.fluid;
+    const slopes = f.phase === 'liquid'
+      ? coolant.liquidSlopes(nodeWaterSpecificEnergy(node), (node.volume - (f.ncg ? nodeGasVolume(node) : 0)) / f.mass)
+      : coolant.liquidSlopes(coolant.saturatedLiquidEnergy(f.temperature), 1 / coolant.saturatedLiquidDensity(f.temperature));
+    return softenedStiffness(slopes.rhoC2, this.config.K_max);
+  }
+
+  /** How the node's water gives way to the gas pressing on it at P_gas: its
+   *  stiffness at its own energy, -v·dP/dv, Pa (see vapourSpace). */
+  private liquidGive(node: FlowNode, P_gas: number): number {
+    const coolant = coolantOf(node);
+    const f = node.fluid;
+    if (f.phase === 'liquid') {
+      return softenedStiffness(
+        coolant.liquidSlopes(nodeWaterSpecificEnergy(node), (node.volume - nodeGasVolume(node)) / f.mass).stiffness, this.config.K_max);
+    }
+    const v = 1 / (coolant.saturatedLiquidDensity(f.temperature) * (1 + coolant.liquidSqueeze(f.temperature, P_gas)));
+    return softenedStiffness(coolant.liquidSlopes(coolant.saturatedLiquidEnergy(f.temperature), v).stiffness, this.config.K_max);
+  }
+
+  /**
    * Get phase-appropriate effective bulk modulus for a node.
    *
    * The bulk modulus K = rho * (dP/drho) determines how pressure responds to
    * density changes.
    *
-   * For liquid: temperature-dependent bulk modulus from steam tables
+   * For liquid: rho c² at its own energy and density (liquidRhoC2)
    * For two-phase: the exact tangent of the saturated state, K = m·dP/dm for
    *   water arriving at the node's own enthalpy (see twoPhaseTangent)
    * For vapor: gamma*P (ideal gas; also correct for NCG-dominated nodes since
@@ -2750,6 +2894,7 @@ export class PressureSolver {
    * Transitions near the saturation dome blend smoothly to avoid discontinuities.
    */
   private getEffectiveBulkModulus(node: FlowNode, _rho: number): number {
+    const coolant = coolantOf(node);
     const phase = node.fluid.phase;
     const T_K = node.fluid.temperature;
     const P = node.fluid.pressure;
@@ -2771,7 +2916,7 @@ export class PressureSolver {
       const m_w = node.fluid.mass;
       const ncg = node.fluid.ncg;
       const nMoles = ncg ? ncgTotalMoles(ncg) : 0;
-      const C_th = m_w * vaporCv(T_K) + (nMoles > 0 ? nMoles * ncgMixtureCv(ncg!, T_K) : 0);
+      const C_th = m_w * coolant.vaporCv(T_K) + (nMoles > 0 ? nMoles * ncgMixtureCv(ncg!, T_K) : 0);
       if (!(C_th > 0) || !(T_K > 0)) {
         throw new Error(
           `[PressureSolver] Cannot form a gas bulk modulus for '${node.id}': ` +
@@ -2794,7 +2939,18 @@ export class PressureSolver {
     // BLEND_DISTANCE = 10 mL/kg is ~1% of v_f. In quality terms it covers only
     // x < ~0.001 at typical pressures, so genuinely two-phase nodes (condensers,
     // pressurizers, boiling SG shells) are untouched.
-    const K_liquid = numericalBulkModulus(T_K - 273.15, this.config.K_max);
+    const K_liquid = this.liquidRhoC2(node);
+    // A pipe full of water is as stiff as water however near boiling it is. The
+    // blend below is for a node with vapour in it. (Softened by it, a BWR's
+    // recirculation lines answered mass and heat with half the pressure.)
+    // Gas in it sits in a pocket it squeezes open against the water, and the two
+    // give way one behind the other.
+    if (phase === 'liquid') {
+      const n = node.fluid.ncg ? ncgTotalMoles(node.fluid.ncg) : 0, V_gas = n > 0 ? nodeGasVolume(node) : 0;
+      if (!(V_gas > 0)) return K_liquid;
+      const P_gas = n * R_GAS * T_K / V_gas;
+      return K_liquid / (1 + K_liquid * V_gas / ((node.volume - V_gas) * P_gas));
+    }
 
     // The WATER's (u, v): a pressurizer under nitrogen or a pool under an air
     // blanket carries the gas's n·Cv·T in its internalEnergy, and the dome
@@ -2802,9 +2958,9 @@ export class PressureSolver {
     const u = nodeWaterSpecificEnergy(node);
     const v = node.volume / node.fluid.mass;
     // distance > 0: liquid side (v < v_f); distance < 0: inside the dome
-    const satDist = distanceToSaturationLine(u, v);
+    const satDist = coolant.distanceToSaturationLine(u, v);
 
-    const BLEND_DISTANCE = 10; // mL/kg
+    const BLEND_DISTANCE = 1e4 / coolant.densest; // mL/kg, a hundredth of the liquid
     // blend = 0 -> pure liquid K, blend = 1 -> pure two-phase K
     const blend = Math.min(1, Math.max(0, (BLEND_DISTANCE - satDist.distance) / (2 * BLEND_DISTANCE)));
     if (blend <= 0) return K_liquid;
@@ -2839,50 +2995,70 @@ export class PressureSolver {
   }
 
   /**
-   * How the pressure of a node answers `dm` kg of water that fills up its
-   * vapour space within the step, with `moles` of gas sharing that space: the
-   * rise (Pa) and its slope (Pa/kg) there.
+   * How the pressure of a node answers water that fills up its vapour space
+   * within the step, whatever gas shares that space and if none does.
    *
-   * Water takes up its own volume v_f; the pocket and the liquid share what is
-   * left, at the step's temperature:
-   *   n·R·T/(P_gas + x) = V_gas - v_f·dm + V_liq·x/K
+   * Filled, the steam in it has condensed: there is water at the node's own
+   * energy, which would take up m·v_f, and the n moles of gas have what is left,
+   * V_0 (vapourSpace), at P_0 = n·R·T/V_0. dm more takes up its own volume v;
+   * the pocket and the water share what is left of that:
+   *   n·R·T/(P_0 + x) = V_0 - v·dm + V_liq·x/K
    * a quadratic in the rise x. Its slope is the pocket's stiffness for small
-   * dm and the liquid's own once the pocket is gone, and in the no-gas limit
-   * it is a corner: nothing until the room is full, then liquid compression.
+   * dm and the liquid's own once the pocket is gone. With no gas in it the same
+   * quadratic is a corner: nothing until the room V_0/v is full, then
+   * liquid compression.
    *
    * THE ROW IS A TANGENT, NOT A CHORD (2026-12-24). c = dm/rise, a chord from
-   * the origin, was used here and for the no-gas corner alike. It has the
-   * right pressure at the dm it was drawn for, but that dm came from the soft
-   * row, and the re-solve lands far short of it - where the chord says the
-   * node is as hard as liquid from the first gram. A pump casing holding
-   * half a litre of vapour, 1.5 bar behind it, was let 0.04 kg a step
-   * whatever the step's length: seconds to swallow half a kilogram, its pump
-   * starved in the meantime, then a surge, over and over. The tangent keeps
-   * the room as a mass the node takes for nothing: c·δP = inflow - room.
+   * the origin, was used here once. It has the right pressure at the dm it was
+   * drawn for, but that dm came from the soft row, and the re-solve lands far
+   * short of it - where the chord says the node is as hard as liquid from the
+   * first gram. A pump casing holding half a litre of vapour, 1.5 bar behind
+   * it, was let 0.04 kg a step whatever the step's length: seconds to swallow
+   * half a kilogram, its pump starved in the meantime, then a surge, over and
+   * over. The tangent keeps the room as a mass the node takes for nothing:
+   * c·δP = inflow - room.
    */
-  private fillingRow(node: FlowNode, moles: number, dm: number): { rise: number; slope: number } {
-    const T = node.fluid.temperature;
-    const V_gas = nodeGasVolume(node);
-    const V_liq = node.volume - V_gas;
-    const P_gas = (moles * R_GAS * T) / V_gas;
-    const K_liq = numericalBulkModulus(T - 273.15, this.config.K_max);
-    const v_f = 1 / saturatedLiquidDensity(Math.min(T, 646.5));
-    const B = V_liq / K_liq;
-    const b = V_gas - v_f * dm + B * P_gas;
-    const disc = Math.sqrt(b * b + 4 * B * P_gas * v_f * dm);
-    // Two forms of the same root, each free of cancellation on its side
-    const rise = b >= 0
-      ? (2 * P_gas * v_f * dm) / (b + disc)
-      : (disc - b) / (2 * B);
-    const squeezed = P_gas + rise;
-    const slope = v_f / (B + (P_gas * V_gas) / (squeezed * squeezed));
-    if (!(rise > 0) || !isFinite(rise) || !(slope > 0) || !isFinite(slope)) {
-      throw new Error(
-        `[PressureSolver] Invalid gas-cushion response for '${node.id}': rise=${rise} Pa, slope=${slope} Pa/kg for ` +
-        `${dm} kg (V_gas=${V_gas} m³, V_liq=${V_liq} m³, P_gas=${P_gas} Pa, K=${K_liq} Pa)`
-      );
-    }
-    return { rise, slope };
+  private fillingCurve(node: FlowNode, heated: boolean, softBeta = 0): FillingCurve {
+    const coolant = coolantOf(node), f = node.fluid, T = f.temperature, moles = f.ncg ? ncgTotalMoles(f.ncg) : 0;
+    const u = nodeWaterSpecificEnergy(node);
+    const v_f = coolant.distanceToSaturationLine(u, node.volume / f.mass).v_f_closest * 1e-6; // m³/kg
+    const V_0 = vapourSpace(f.mass * v_f, node.volume, moles, T, coolant, coolant.liquidSaturationTemperature(u));
+    const V_liq = node.volume - V_0, v = V_liq / f.mass;
+    const nRT = moles * R_GAS * T, P_0 = nRT > 0 ? nRT / V_0 : gasPressureBesideLiquid(node);
+    const K = this.liquidRhoC2(node), B = V_liq / K;
+    const full = v / B;
+    const at = (dm: number, dn = 0): { rise: number; slope: number; perMole: number } => {
+      const b = V_0 - v * dm + B * P_0, more = P_0 * v * dm + dn * R_GAS * T;
+      const disc = Math.sqrt(b * b + 4 * B * more);
+      // Two forms of the same root, each free of cancellation on its side
+      const rise = b > 0
+        ? (2 * more) / (b + disc)
+        : (disc - b) / (2 * B);
+      // slope = v / (B + nRT/squeezed²), written without the square:
+      // gas thins geometrically as it is carried from node to node, and at
+      // 1e-280 mol the square underflows to zero and takes the slope with it.
+      // (Nothing to squeeze, and not full yet: no slope)
+      const squeezed = P_0 + rise;
+      const give = squeezed > 0 ? B * squeezed + (P_0 / squeezed) * V_0 + (dn * R_GAS * T) / squeezed : V_0;
+      const slope = squeezed > 0 ? (v * squeezed) / give : V_0 > 0 ? 0 : full;
+      const perMole = (R_GAS * T) / give;
+      if (!(rise >= 0) || !isFinite(rise) || !(slope >= 0) || !isFinite(slope)) {
+        throw new Error(
+          `[PressureSolver] Invalid response of '${node.id}' to filling: rise=${rise} Pa, slope=${slope} Pa/kg for ` +
+          `${dm} kg and ${dn} mol (${moles} mol of gas in ${V_0} m³ at ${P_0} Pa, ${V_liq} m³ of liquid, K=${K} Pa)`
+        );
+      }
+      return { rise, slope, perMole };
+    };
+    const start = at(0).slope;
+    if (!heated) return { at, start, full, swelling: 0, steamBeta: 0 };
+    const swelling = this.liquidEnergySlope(node, K) / full;
+    // Two-phase, the whole answer to heat is the unblended tangent's. The soft
+    // row's is blended with a liquid's at the saturation line, and what the gas
+    // adds taken from that left the steam answering heat with a pressure DROP:
+    // a pump with 0.1 mol in it rang by a quarter of a bar every step.
+    const whole = f.phase === 'two-phase' ? this.twoPhaseTangent(node).beta : softBeta;
+    return { at, start, full, swelling, steamBeta: whole - start * swelling };
   }
 
   private tangentCache = new WeakMap<FlowNode, TwoPhaseTangent>();
@@ -2940,6 +3116,7 @@ export class PressureSolver {
    * ~0.3% wherever the difference stencil stays inside the dome.
    */
   private twoPhaseTangent(node: FlowNode): TwoPhaseTangent {
+    const coolant = coolantOf(node);
     const f = node.fluid;
     const m = f.mass;
     const T = f.temperature;
@@ -2953,20 +3130,20 @@ export class PressureSolver {
     }
     const V = node.volume;
 
-    const T_s = Math.min(T, 646.5);
-    let T_hi = Math.min(T_s + 0.5, 646.5);
+    const T_s = Math.min(T, coolant.slopeTop);
+    let T_hi = Math.min(T_s + 0.5, coolant.slopeTop);
     let T_lo = T_hi - 1;
-    if (T_lo < T_TRIPLE) { T_lo = T_TRIPLE; T_hi = T_TRIPLE + 1; }
+    if (T_lo < coolant.triplePoint) { T_lo = coolant.triplePoint; T_hi = coolant.triplePoint + 1; }
     const span = T_hi - T_lo;
-    const dPsat = (saturationPressure(T_hi) - saturationPressure(T_lo)) / span;
-    const vf_hi = 1 / saturatedLiquidDensity(T_hi), vf_lo = 1 / saturatedLiquidDensity(T_lo);
-    const vg_hi = 1 / saturatedVaporDensity(T_hi), vg_lo = 1 / saturatedVaporDensity(T_lo);
-    const uf_hi = saturatedLiquidEnergy(T_hi), uf_lo = saturatedLiquidEnergy(T_lo);
-    const ug_hi = saturatedVaporEnergy(T_hi), ug_lo = saturatedVaporEnergy(T_lo);
+    const dPsat = (coolant.saturationPressure(T_hi) - coolant.saturationPressure(T_lo)) / span;
+    const vf_hi = 1 / coolant.saturatedLiquidDensity(T_hi), vf_lo = 1 / coolant.saturatedLiquidDensity(T_lo);
+    const vg_hi = 1 / coolant.saturatedVaporDensity(T_hi), vg_lo = 1 / coolant.saturatedVaporDensity(T_lo);
+    const uf_hi = coolant.saturatedLiquidEnergy(T_hi), uf_lo = coolant.saturatedLiquidEnergy(T_lo);
+    const ug_hi = coolant.saturatedVaporEnergy(T_hi), ug_lo = coolant.saturatedVaporEnergy(T_lo);
     const dvf = (vf_hi - vf_lo) / span, dvg = (vg_hi - vg_lo) / span;
     const duf = (uf_hi - uf_lo) / span, dug = (ug_hi - ug_lo) / span;
-    const v_f = 1 / saturatedLiquidDensity(T_s), v_g = 1 / saturatedVaporDensity(T_s);
-    const u_f = saturatedLiquidEnergy(T_s), u_g = saturatedVaporEnergy(T_s);
+    const v_f = 1 / coolant.saturatedLiquidDensity(T_s), v_g = 1 / coolant.saturatedVaporDensity(T_s);
+    const u_f = coolant.saturatedLiquidEnergy(T_s), u_g = coolant.saturatedVaporEnergy(T_s);
     const v_fg = v_g - v_f, u_fg = u_g - u_f;
 
     const dv = dvf + x * (dvg - dvf);
@@ -2984,7 +3161,7 @@ export class PressureSolver {
     if (n > 0) {
       const V_gas = nodeGasVolume(node);
       const P_gas = (n * R_GAS * T) / V_gas;
-      const K_liq = numericalBulkModulus(T - 273.15, this.config.K_max);
+      const K_liq = this.liquidGive(node, P_gas);
       const room = V_gas + (P_gas * (V - V_gas)) / K_liq;
       const a_T = -m * (dv * v_f / v_fg + (1 - x) * dvf);
       gasPerK = (n * R_GAS - P_gas * a_T) / room;
@@ -3082,8 +3259,7 @@ export class PressureSolver {
    * betaT and hBeta carry the two temperature terms a mole of gas brings
    * (it takes Cv·T into its own heat capacity, and arrives with the bulk
    * enthalpy) for the species weight in solveImplicit. Everything fades
-   * across the same dome-edge zone as the bulk modulus, so a node flooding
-   * solid hands over to the liquid stiffness continuously.
+   * across the same dome-edge zone as the bulk modulus while there is vapour.
    *
    * Null for a vapour node (γ·P is already the mixture's own response) and
    * for a node with no vapour space.
@@ -3091,20 +3267,30 @@ export class PressureSolver {
   private gasCushion(node: FlowNode): {
     blend: number; perKgWater: number; perMoleGas: number; betaT: number; hBeta: number;
   } | null {
-    const phase = node.fluid.phase;
+    const coolant = coolantOf(node), phase = node.fluid.phase;
     if (phase !== 'liquid' && phase !== 'two-phase') return null;
     const V_gas = nodeGasVolume(node);
+    if (phase === 'liquid') {
+      // The pocket's give is in the bulk modulus (getEffectiveBulkModulus);
+      // what is left to say is how it answers gas. With none in it yet it
+      // answers the first as it does the next (taken for water until there was
+      // some, 1e-20 mol halved the flow into a pump from a pipe with gas in it).
+      const T = node.fluid.temperature, P_gas = gasPressureBesideLiquid(node);
+      const room = V_gas + P_gas * (node.volume - V_gas) / this.liquidGive(node, P_gas);
+      const { beta } = this.energyComplianceSlope(node);
+      return { blend: 1, perKgWater: 0, perMoleGas: R_GAS * T / room, betaT: beta * T, hBeta: beta * this.referenceEnthalpy(node) };
+    }
     if (!(V_gas > 0)) return null;
     const m_w = node.fluid.mass;
-    const satDist = distanceToSaturationLine(node.fluid.internalEnergy / m_w, node.volume / m_w);
-    const BLEND_DISTANCE = 10; // mL/kg - the bulk modulus's dome-edge zone
+    const satDist = coolant.distanceToSaturationLine(node.fluid.internalEnergy / m_w, node.volume / m_w);
+    const BLEND_DISTANCE = 1e4 / coolant.densest; // mL/kg - the bulk modulus's dome-edge zone, a hundredth of the liquid
     const blend = Math.min(1, Math.max(0, (BLEND_DISTANCE - satDist.distance) / (2 * BLEND_DISTANCE)));
     if (!(blend > 0)) return null;
     const T = node.fluid.temperature;
     const n = node.fluid.ncg ? ncgTotalMoles(node.fluid.ncg) : 0;
     const P_gas = (n * R_GAS * T) / V_gas;
     const V_liq = node.volume - V_gas;
-    const K_liq = numericalBulkModulus(T - 273.15, this.config.K_max);
+    const K_liq = this.liquidGive(node, P_gas);
     const room = V_gas + (P_gas * V_liq) / K_liq;
     const tangent = this.twoPhaseTangent(node);
     const perKgWater = blend * tangent.cushionPerKg;
@@ -3149,6 +3335,19 @@ export class PressureSolver {
    * the heat drives out, c·β·q, is the same however soft the dome-edge blend
    * has that row.
    *
+   * For liquid it is read off the water properties, over the hundredth of a
+   * degree on the side where water expands (warmer, or cooler below 4 °C), so
+   * that a full pipe stays full. A node with vapour in it that is priced as full
+   * (one that fills within the step) has no such slope to read, and gets the
+   * one its liquid will have on the saturation line. There P follows P_sat(T)
+   * while u and v follow u_f and v_f, and K = -v·(∂P/∂v)_u + P·v·(∂P/∂u)_v, so
+   *   (∂P/∂u)_v = (K·α + dP_sat/dT) / (c_sat + P·v·α),
+   * with α and c_sat along the line. The two meet there.
+   *
+   * (It was K·α/4186: a third too steep at 290 °C, so a PWR's loop was expected
+   * to rise tens of kPa further than it did each step it warmed, was drained to
+   * match, and ran up to half a percent off in power.)
+   *
    * It is small beside the flows, but a full casing has no other give: a
    * condensate pump warming by half a degree a second gains 4 bar a second, and
    * with that left out it ended every step high by as much as the step was
@@ -3157,8 +3356,19 @@ export class PressureSolver {
    * slope became bars of jitter; q now comes from the heat sources themselves.)
    */
   private liquidEnergySlope(node: FlowNode, K: number): number {
-    const T = node.fluid.temperature;
-    return K * liquidThermalExpansivity(T) / (node.fluid.mass * liquidCv(T));
+    const coolant = coolantOf(node);
+    const T = node.fluid.temperature, m = node.fluid.mass;
+    const K_liq = this.liquidRhoC2(node);
+    if (node.fluid.phase === 'liquid') {
+      const U = nodeWaterSpecificEnergy(node) * m, dU = Math.sign(coolant.liquidThermalExpansivity(T)) * m * 40;
+      const V = node.volume - (node.fluid.ncg ? nodeGasVolume(node) : 0);
+      const slope = (coolant.calculateState(m, U + dU, V).pressure - coolant.calculateState(m, U, V).pressure) / dU;
+      return slope * K / K_liq;
+    }
+    const T_s = Math.min(T, coolant.slopeCentreTop), v = 1 / coolant.saturatedLiquidDensity(T_s), alpha = coolant.liquidThermalExpansivity(T_s);
+    const slope = (K_liq * alpha + (coolant.saturationPressure(T_s + 0.5) - coolant.saturationPressure(T_s - 0.5)))
+      / (m * (coolant.liquidSpecificHeat(T_s) + coolant.saturationPressure(T_s) * v * alpha));
+    return slope * K / K_liq;
   }
 
   /**
@@ -3169,9 +3379,9 @@ export class PressureSolver {
    * enthalpy anomaly. Same regime structure (and dome-edge blending) as
    * getEffectiveBulkModulus:
    *
-   * - Vapor / gas space: ideal gas at constant volume, P = (m·R_s + n·R)·T/V
-   *   and U = C_th·T + const, so β = P/(T·C_th) with C_th the total
-   *   constant-volume heat capacity (steam + NCG). Tiny inventory → tiny
+   * - Vapor / gas space: about P/(T·C_th), with C_th the total
+   *   constant-volume heat capacity (steam + NCG), which is what it is for an
+   *   ideal gas; read off the properties, since steam at pressure is not one. Tiny inventory → tiny
    *   C_th → large β: exactly the near-empty nodes whose P rides on T.
    * - Two-phase: the exact tangent of the saturated state (twoPhaseTangent):
    *   P = P_sat(T) + P_gas, and dT/dU is set by the two-phase constant-volume
@@ -3183,17 +3393,16 @@ export class PressureSolver {
    * - Ice + vapour (below the triple point): the same idea with an ideal-gas
    *   vapour space, dm_v = d(P_sat·V_vap/(R_w·T))/dT - the tables' dome
    *   stops at the triple point, so there is no exact tangent to take.
-   * - Liquid: thermal expansion against the bulk stiffness,
-   *   (∂P/∂T)_V = K·β_T and dT/dU = 1/(m·c_v). Negative below the ~4 °C
-   *   density maximum - physical, so no floor. See liquidEnergySlope.
+   * - Liquid: thermal expansion against the bulk stiffness. Negative
+   *   below the ~4 °C density maximum - physical, so no floor. See liquidEnergySlope.
    *
    * gasShare is the share of the heat capacity that is gas, liquidShare the
    * share of β that is a full liquid's: both say how much of an arrival's
    * enthalpy the pressure answers in proportion.
    */
   private energyComplianceSlope(node: FlowNode): { beta: number; gasShare: number; liquidShare: number } {
+    const coolant = coolantOf(node);
     const T = node.fluid.temperature;
-    const P = node.fluid.pressure;
     const V = node.volume;
     const m_w = node.fluid.mass;
     const ncg = node.fluid.ncg;
@@ -3209,16 +3418,37 @@ export class PressureSolver {
     // one saturated formula below cover both.
     const iceFrac = node.fluid.iceFraction ?? 0;
     if (phase !== 'liquid' && phase !== 'two-phase' && !(iceFrac > 0)) {
-      const C_th = m_w * vaporCv(T) + CvGas;
-      return { beta: P / (T * C_th), gasShare: CvGas / C_th, liquidShare: 0 };
+      // The steam's part off the water properties: at 70 bar it takes 2.6
+      // kJ/kg-K to warm, not the 1.5 of thin steam, and its pressure rises
+      // more than in proportion to T.
+      const more = 0.1 * (m_w * coolant.vaporCv(T) + CvGas);   // J, about 0.1 K
+      const warmer = solveMixtureState(m_w, node.fluid.internalEnergy + more, V, ncg, T, coolant);
+      const cooler = solveMixtureState(m_w, node.fluid.internalEnergy, V, ncg, T, coolant);
+      const C_th = more / (warmer.temperature - cooler.temperature);
+      // (The share of a gas with a trace of steam in it can round past one)
+      return { beta: (warmer.pressure - cooler.pressure) / more, gasShare: Math.min(1, CvGas / C_th), liquidShare: 0 };
     }
 
     if (!(iceFrac > 0)) {
       // Liquid or liquid + vapour. The liquid's slope gives
       // way to the two-phase one linearly across the bulk modulus's dome-edge
       // zone.
-      const sd = distanceToSaturationLine(node.fluid.internalEnergy / m_w, V / m_w);
-      const BLEND = 10; // mL/kg
+      if (phase === 'liquid') {   // see getEffectiveBulkModulus
+        const K = this.liquidRhoC2(node), full = this.liquidEnergySlope(node, K);
+        if (!(nMoles > 0)) return { beta: full, gasShare: 0, liquidShare: 1 };
+        // The water, and the pocket, expand against what the two give together;
+        // the vapour pressure, which follows the saturated water of the same
+        // energy, comes on top whatever they give.
+        const V_gas = nodeGasVolume(node), V_l = V - V_gas, P_gas = nMoles * R_GAS * T / V_gas;
+        const u = nodeWaterSpecificEnergy(node), T_s = Math.min(coolant.liquidSaturationTemperature(u), coolant.slopeCentreTop);
+        const Ku = this.liquidGive(node, P_gas), together = 1 / (1 + Ku * V_gas / (V_l * P_gas));
+        const C_w = m_w * coolant.liquidSlopes(u, V / m_w).cv, C = C_w + CvGas;
+        const vapour = (coolant.saturationPressure(T_s + 0.5) - coolant.saturationPressure(T_s - 0.5)) / (m_w * coolant.liquidSpecificHeat(T_s));
+        const beta = (C_w * (full * together + vapour * (1 - together)) + Ku * together * V_gas / (V_l * T)) / C;
+        return { beta, gasShare: CvGas / C, liquidShare: 1 };
+      }
+      const sd = coolant.distanceToSaturationLine(node.fluid.internalEnergy / m_w, V / m_w);
+      const BLEND = 1e4 / coolant.densest; // mL/kg, a hundredth of the liquid
       const bl = Math.min(1, Math.max(0, (BLEND - sd.distance) / (2 * BLEND)));
       const liquid = bl < 1 ? (1 - bl) * this.liquidEnergySlope(node, this.getEffectiveBulkModulus(node, m_w / V)) : 0;
       if (!(bl > 0)) return { beta: liquid, gasShare: 0, liquidShare: 1 };
@@ -3231,17 +3461,17 @@ export class PressureSolver {
     // node cannot exist above it anyway - it is a whisker below the critical
     // point). There is no lower bound any more: the equilibrium line continues
     // onto the SUBLIMATION curve below the triple point, and every accessor
-    // used here (saturationPressure, saturatedLiquidDensity, latentHeat)
+    // used here (saturationPressure, saturatedLiquidDensity, latentInternalEnergy)
     // follows it. The old floor `Math.max(T, 273.16)` made a frost node's
     // compliance be evaluated at the triple point, which reports a pressure
     // slope 340x too small at 217 K and 611 Pa of phantom vapour pressure.
-    const T_s = Math.min(T, 646.5);
-    const T_hi = Math.min(T_s + 0.5, 646.5);
+    const T_s = Math.min(T, coolant.slopeTop);
+    const T_hi = Math.min(T_s + 0.5, coolant.slopeTop);
     const T_lo = T_hi - 1;
 
     // Condensed + vapour branch (liquid-vapour above the triple point,
     // ice-vapour below it; on the triple line itself, both at once).
-    const dPsat_dT = (saturationPressure(T_hi) - saturationPressure(T_lo)) / (T_hi - T_lo);
+    const dPsat_dT = (coolant.saturationPressure(T_hi) - coolant.saturationPressure(T_lo)) / (T_hi - T_lo);
     // quality is the NON-liquid fraction, so the vapour is what is left after
     // the ice comes out of it. Above the triple point iceFrac is 0 and this is
     // the old expression exactly.
@@ -3249,17 +3479,18 @@ export class PressureSolver {
     const m_v = m_w * Math.max(0, x - iceFrac);
     const m_ice = m_w * iceFrac;
     const m_l = m_w - m_v - m_ice;
+    requireWater(node, 'frost in a gas space');
     const R_WATER = 461.5; // J/(kg·K)
     // Volume the vapour actually has: whatever the condensed phases - liquid
     // at rho_f, ice at rho_ice - are not occupying. saturatedLiquidDensity
     // returns the ICE density below the triple point, which is why the two
     // terms can share one accessor.
-    const rho_condensed = saturatedLiquidDensity(T_s);
+    const rho_condensed = coolant.saturatedLiquidDensity(T_s);
     const V_vap = Math.max(0, V - (m_l + m_ice) / rho_condensed);
     const dmv_dT = (dPsat_dT * V_vap) / (R_WATER * T_s) - m_v / T_s;
     const C_eff =
-      m_l * liquidCv(T_s) + m_v * vaporCv(T_s) + m_ice * iceCv(T_s)
-      + dmv_dT * latentHeat(T_s) + CvGas;
+      m_l * coolant.liquidCv(T_s) + m_v * coolant.vaporCv(T_s) + m_ice * coolant.solidCv(T_s)
+      + dmv_dT * coolant.latentInternalEnergy(T_s) + CvGas;
     if (!(C_eff > 0)) {
       throw new Error(
         `[PressureSolver] Non-positive two-phase heat capacity for '${node.id}': ` +
@@ -3274,8 +3505,8 @@ export class PressureSolver {
     // Blended from zero across the same dome-edge zone as the bulk modulus.
     const u = node.fluid.internalEnergy / m_w;
     const v = V / m_w;
-    const satDist = distanceToSaturationLine(u, v);
-    const BLEND_DISTANCE = 10; // mL/kg
+    const satDist = coolant.distanceToSaturationLine(u, v);
+    const BLEND_DISTANCE = 1e4 / coolant.densest; // mL/kg, a hundredth of the liquid
     const blend = Math.min(1, Math.max(0, (BLEND_DISTANCE - satDist.distance) / (2 * BLEND_DISTANCE)));
     return { beta: blend * b_twoPhase, gasShare: CvGas / C_eff, liquidShare: 0 };
   }

@@ -118,6 +118,7 @@
  *   convection paths; the fire's radiation is one-way.
  */
 
+import { requireWater } from '../coolant';
 import { SimulationState, ThermalNode } from '../types';
 import { RateOperator, StateRates, createZeroRates } from '../rk45-solver';
 import {
@@ -127,8 +128,10 @@ import {
 } from '../fuels';
 import type { CondensedFuel } from '../fuels';
 import {
-  emptyGasComposition, totalMoles, GAS_PROPERTIES, diffusivityInMixture,
+  emptyGasComposition, totalMoles, GAS_PROPERTIES, T_REF, diffusivityInMixture, speciesEnergy,
 } from '../gas-properties';
+import { saturatedVaporEnergy } from '../water-properties';
+import { steamSpecificEnergy } from './connection-hydraulics';
 import { nodeGasVolume } from '../mixture-properties';
 import { nodeHeatCapacity } from './rate-operators';
 
@@ -321,6 +324,7 @@ export class DiffusionFlameRateOperator implements RateOperator {
       }
       const ncg = gas.fluid.ncg;
       if (!ncg) continue;   // no gas at all: nothing to burn in
+      requireWater(gas, 'the steam a fuel fire makes');
 
       const T_s = node.temperature;
       const T_gas = gas.fluid.temperature;
@@ -588,10 +592,26 @@ export class DiffusionFlameRateOperator implements RateOperator {
       }
 
       const toGas = Math.max(0, power - radiatedTotal) + unaccounted;
-      gRates.dEnergy += toGas;
+      // `power` is the heat of burning vapour at T_REF, so besides that share
+      // of it the gas gets what its new species hold there, on the scales it
+      // stores them on, less what the oxygen held; and what the vapour, burnt
+      // or not, brought from the pool over T_REF. (They used to arrive holding
+      // nothing, and cooled the gas they joined.) The pool pays, in L_g, to
+      // make its vapour at the gasification temperature.
+      const steam = condensedBurnt * prod.H2O * 0.018015;
+      const oxygen = mBurn * o2PerFuel / 0.032, surplus = mSurplus / M_FUEL_VAPOR;
+      const T_vapor = Math.max(T_s, fuel.gasificationTemperature);
+      const brought = mFlammable / M_FUEL_VAPOR * (speciesEnergy('FuelVapor', T_vapor) - speciesEnergy('FuelVapor', T_REF))
+        + mVapor * hcl * (speciesEnergy('HCl', T_vapor) - speciesEnergy('HCl', T_REF));
+      const newSpecies = (T: number, steamEnergy: number): number => steam * steamEnergy
+        + condensedBurnt * prod.CO2 * speciesEnergy('CO2', T) - oxygen * speciesEnergy('O2', T)
+        + surplus * speciesEnergy('FuelVapor', T) + mVapor * hcl * speciesEnergy('HCl', T);
+      const energy = toGas + brought + newSpecies(T_REF, saturatedVaporEnergy(T_REF));
+      gRates.dEnergy += energy;
       if (gas.fluid.phase === 'two-phase') {
-        gRates.dGasSteam = (gRates.dGasSteam ?? 0) + condensedBurnt * prod.H2O * 0.018015;
-        gRates.dGasHeat = (gRates.dGasHeat ?? 0) + toGas;
+        gRates.dGasSteam = (gRates.dGasSteam ?? 0) + steam;
+        // What is left to warm the gas once they are as warm as it
+        gRates.dGasHeat = (gRates.dGasHeat ?? 0) + energy - newSpecies(T_gas, steamSpecificEnergy(gas));
       }
       rates.flowNodes.set(gasId!, gRates);
 

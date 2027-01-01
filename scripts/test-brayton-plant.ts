@@ -43,12 +43,14 @@ run(sim, 40, 0.5);
   const etaC = CP * T(s, 'comp-1') * (Math.pow(PRc, 0.4) - 1) * m / duty.shaftPower;
   check(etaT > 0.86 && etaT < 0.92, `turbine works at ${(100 * etaT).toFixed(0)}% of isentropic over ${PRt.toFixed(2)}:1`);
   check(etaC > 0.84 && etaC < 0.92, `compressor at ${(100 * etaC).toFixed(0)}% over ${PRc.toFixed(2)}:1`);
-  // Twelve lengths can recover up to 12/13 of the heat; one could do half
+  // Counterflow with equal heat capacity rates recovers NTU/(1 + NTU) of the heat; one stirred volume a side could
+  // do half at best, and lets neither stream leave past the other
   const hot = T(s, 'pipe-exh'), cold = T(s, 'pipe-hp');
-  const eff = (T(s, 'hx-1-tube-s12') - cold) / (hot - cold);
-  check(eff > 0.8 && eff < 12 / 13, `recuperator recovers ${(100 * eff).toFixed(0)}% of what it could`);
-  const tubes = Array.from({ length: 12 }, (_, k) => T(s, `hx-1-tube${k ? `-s${k + 1}` : ''}`));
-  check(tubes.every((t, k) => k === 0 || t > tubes[k - 1]), 'and gets steadily hotter from the cold end to the hot one');
+  const tube = s.flowNodes.get('hx-1-tube')!.streamProfile!, shell = s.flowNodes.get('hx-1-shell')!.streamProfile!;
+  const last = tube.length - 1, eff = (tube[last] - cold) / (hot - cold);
+  check(eff > 0.8 && eff < 0.97, `recuperator recovers ${(100 * eff).toFixed(0)}% of what it could`);
+  check(tube[last] > shell[0] + 100, `the cold gas leaves ${(tube[last] - shell[0]).toFixed(0)} K hotter than the hot gas does`);
+  check(tube.every((t, k) => k === 0 || t > tube[k - 1]), 'and gets steadily hotter from the cold end to the hot one');
   check(!s.neutronics.scrammed, 'reactor not tripped');
   assertStateSane(s);
 }
@@ -67,28 +69,39 @@ console.log('\n[2] Saved and loaded');
   check(worstT < 1 && worstP < 0.01, `every part comes back as it was (worst ${worstT.toFixed(2)} K, ${(100 * worstP).toFixed(2)}% pressure)`);
 }
 
-console.log('\n[3] The grid is lost at full power');
-const loseGrid = (data: any, seconds: number) => {
+/** The plant after `command` is given to `element` at full power. */
+const upset = (data: any, element: string, command: 'offsite-lost' | 'open', seconds: number) => {
   const s = buildSimFromPlantJson(data);
   run(s, 2, 0.5);
-  applyElectricalCommand(s.state, 'sy-1', 'offsite-lost');
+  applyElectricalCommand(s.state, element, command);
   let top = 0, bypass = 0;
   run(s, seconds, 0.1, st => { top = Math.max(top, speed(st)); bypass = Math.max(bypass, st.components.valves.get('val-bypass-1')!.position); });
   return { s, top, bypass };
 };
+console.log('\n[3] The grid is lost at full power');
 {
-  const { s, top, bypass } = loseGrid(load(), 20);
-  check(top > 1.01 && top < 1.10 && bypass > 0.3, `the bypass catches the shaft at ${(100 * top).toFixed(1)}%`);
+  const { s, top, bypass } = upset(load(), 'sy-1', 'offsite-lost', 20);
+  check(s.state.electrical!.elements['gt-1'].turbineTripped === true && bypass === 1, 'the turbine trips, which opens its bypass');
+  check(top > 1.01 && top < 1.10 && speed(s.state) < 0.95, `the bypass catches the shaft at ${(100 * top).toFixed(1)}% and it coasts down`);
+  check(s.state.components.pumps.get('comp-1')!.effectiveSpeed === speed(s.state), 'the compressor coasts down with it');
+  check(s.state.neutronics.scrammed, `reactor tripped: ${s.state.neutronics.scramReason}`);
+  assertStateSane(s.state);
+}
+console.log('\n[4] The generator breaker opens, with the grid still there');
+{
+  const { s, top, bypass } = upset(load(), 'gt-1', 'open', 30);
+  check(top > 1.01 && top < 1.10 && bypass > 0.3, `the governor catches the shaft on its bypass at ${(100 * top).toFixed(1)}%`);
   check(!s.state.electrical!.elements['gt-1'].turbineTripped && Math.abs(speed(s.state) - 1) < 0.03,
-    `and it carries the house load at ${(100 * speed(s.state)).toFixed(1)}%`);
+    `and holds it, off line, at ${(100 * speed(s.state)).toFixed(1)}%`);
+  check(!s.state.neutronics.scrammed, 'reactor not tripped');
   assertStateSane(s.state);
 }
 {
   const data = load();
   data.components.find(([id]: [string]) => id === 'gt-1')[1].speedGovernor = false;
-  const { s, top } = loseGrid(data, 20);
+  const { s, top } = upset(data, 'gt-1', 'open', 20);
   check(s.state.electrical!.elements['gt-1'].turbineTripped === true && top > 1.10, `with no governor it overspeeds to ${(100 * top).toFixed(1)}% and trips`);
-  check(speed(s.state) < 0.95 && s.state.components.pumps.get('comp-1')!.effectiveSpeed === speed(s.state), 'the compressor coasts down with it');
+  check(speed(s.state) < 0.95, 'then coasts down');
   assertStateSane(s.state);
 }
 

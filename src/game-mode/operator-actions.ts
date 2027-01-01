@@ -9,6 +9,7 @@
  * progress bar, as demanded by tradition.
  */
 
+import { drivesOf } from '../simulation/building-exhaust';
 import { SimulationState } from '../simulation';
 import { ChipTunes } from './music';
 
@@ -79,15 +80,15 @@ export class OperatorActionsPanel {
       ? `${order.running ? 'start' : 'stop'} ${componentId}`
       : `set ${componentId} speed to ${((order.speed ?? 0) * 100).toFixed(0)}%`;
     this.queueField(componentId, what, (s) => {
-      const p = s.components.pumps.get(componentId);
-      if (!p) return;
-      if (order.speed !== undefined) {
-        p.speed = order.speed;
-        if (order.speed > 0 && order.running === undefined) p.running = true;
-      }
-      if (order.running !== undefined) {
-        p.running = order.running;
-        if (order.running && p.speed <= 0) p.speed = 1.0;
+      for (const p of drivesOf(s, componentId)) {
+        if (order.speed !== undefined) {
+          p.speed = order.speed;
+          if (order.speed > 0 && order.running === undefined) p.running = true;
+        }
+        if (order.running !== undefined) {
+          p.running = order.running;
+          if (order.running && p.speed <= 0) p.speed = 1.0;
+        }
       }
     });
     this.lastRenderKey = '';

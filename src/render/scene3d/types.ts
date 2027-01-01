@@ -34,6 +34,7 @@ export type Material3D =
   | 'porcelain'   // high-voltage insulators
   | 'dark'        // glass, rubber, openings: windows, battery cells, a radiator's core
   | 'fuel'        // core / fuel region
+  | 'graphite'    // a core's reflector
   | 'water';      // an open water surface (pool, terrain water body)
 
 /**
@@ -52,6 +53,8 @@ export type ColorSource3D =
   | { kind: 'connection'; connectionId: string }  // coloured as the fluid flowing in that flow connection
   /** Coloured by fuel temperature; `at` is how far up the fuel (0-1), where it is not all at one */
   | { kind: 'fuel'; componentId: string; at?: number }
+  /** Baskets of an ice condenser at this level (0 the lowest), by how much ice is left in them */
+  | { kind: 'ice'; componentId: string; level: number }
   /** Its own material, glowing at the temperature of that thermal node */
   | { kind: 'solidNode'; nodeId: string };
 
@@ -163,6 +166,12 @@ export interface CylinderPart extends PartBase {
   capEnd?: 'flat' | 'dome' | 'open';
   /** Wall thickness for an open-ended shell (so it reads as a wall, not a sheet). Ignored for closed cylinders. */
   wall?: number;
+  /**
+   * Instead of `wall`, on a cylinder with both ends 'open': the hollow in it,
+   * as radii at heights along the axis from the base end up, straight between
+   * them. It is solid above and below the heights given.
+   */
+  bore?: Array<{ h: number; r: number }>;
   /**
    * On a closed upright cylinder with a flat base that is cut away: its
    * floor is seen this far above `base` (m). A tank at grade is set into its

@@ -12,7 +12,7 @@
  */
 import type { PlantState, PlantComponent, BuildingComponent, Point } from '../types';
 import { buildingRooms, type BuildingRoom } from '../simulation/building-rooms';
-import { isHxShellNodeId, isHxTubeNodeId } from '../simulation';
+import { isHxTubeNodeId } from '../simulation';
 
 /** The component a node is the inside of, and which of its rooms where it is a building. Null: no component's (the open air). */
 export interface NodeSpace {
@@ -30,7 +30,7 @@ export function nodeSpace(plant: PlantState, nodeId: string): NodeSpace | null {
       });
       const room = rooms.find(r => (r.suffix ? `${id}${r.suffix}` : own) === nodeId);
       if (room) return { component: c, room };
-    } else if (own === nodeId || (c.type === 'heatExchanger' && ((nodeId.startsWith(`${id}-shell`) && isHxShellNodeId(nodeId)) || (nodeId.startsWith(`${id}-tube`) && isHxTubeNodeId(nodeId))))
+    } else if (own === nodeId || (c.type === 'heatExchanger' && (nodeId === `${id}-shell` || (nodeId.startsWith(`${id}-tube`) && isHxTubeNodeId(nodeId))))
       || (c.type === 'crossVessel' && (nodeId === `${id}-annulus` || nodeId === `${id}-inner`))) {
       return { component: c };
     }

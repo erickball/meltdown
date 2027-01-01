@@ -92,6 +92,21 @@ export const SOLID_LABEL: Record<SolidMaterial, string> = {
   'corium-oxide': 'Corium (oxide melt)',
 };
 
+/**
+ * Where a fuel melts (K) and what that takes (J/kg). A property of the
+ * material, so nothing else states it: a core that stored its own used to be
+ * stamped with the oxide's whatever it was made of.
+ *
+ * UO2 by itself melts at 3120 K. 2800 K is where fuel rods come apart in this
+ * model - molten Zircaloy dissolves the oxide well below its own melting
+ * point - and it is what the relocated melt pool freezes at.
+ */
+export function fuelMelting(fuel: 'uo2' | 'uranium-metal'): { meltingPoint: number; latentHeatFusion: number } {
+  return fuel === 'uranium-metal'
+    ? { meltingPoint: 1405, latentHeatFusion: 38e3 }
+    : { meltingPoint: 2800, latentHeatFusion: 274e3 };
+}
+
 // ============================================================================
 // Specific heat
 // ============================================================================
@@ -341,10 +356,12 @@ function concreteThermalConductivity(T: number): number {
  * composition far more than with temperature.
  *
  * What is used here:
- *  - cp = 485 J/kg-K, constant. This is Fink's (2000) recommended value for
+ *  - cp = 485 J/kg-K once molten. This is Fink's (2000) recommended value for
  *    LIQUID UO2, which is the dominant constituent by mass of an in-vessel
- *    melt, and liquid UO2's cp genuinely is flat with temperature. The 400 and
- *    500 that were hard-coded in three places bracket it.
+ *    melt, and liquid UO2's cp genuinely is flat with temperature. Solid, it is
+ *    what it came from, 85% UO2 and 15% cladding (an LWR core's shares): most
+ *    of a core that falls does so in solid pieces, and at 485 all the way from
+ *    cold they came out 600 K cooler for having landed.
  *  - k = 3 W/m-K, constant. A typical ceramic-melt scale. NO SOURCE IS CLAIMED
  *    FOR THIS NUMBER. It barely matters: a corium pool's heat transfer in this
  *    model goes through mass-scaled contact conductances and a convective
@@ -352,7 +369,15 @@ function concreteThermalConductivity(T: number): number {
  *    on the limiting path. If corium conduction ever becomes load-bearing, this
  *    is the first thing to replace.
  */
-const CORIUM_CP = 485;
+const MOLTEN_CORIUM_CP = 485;
+const CLADDING_SHARE = 0.15;
+/** Melts about here (K), over some 100 K. */
+const CORIUM_MELTS = 2800;
+function coriumSpecificHeat(T: number): number {
+  const molten = 1 / (1 + Math.exp(-(T - CORIUM_MELTS) / 30));
+  const solid = (1 - CLADDING_SHARE) * uo2SpecificHeat(T) + CLADDING_SHARE * interpolateSolidTable(ZIRCALOY_CP, T);
+  return molten * MOLTEN_CORIUM_CP + (1 - molten) * solid;
+}
 const CORIUM_K = 3;
 
 // ============================================================================
@@ -388,7 +413,7 @@ export function solidSpecificHeat(material: SolidMaterial, T: number): number {
     case 'carbon-steel': return carbonSteelSpecificHeat(T);
     case 'stainless-steel': return stainlessSpecificHeat(T);
     case 'concrete': return concreteSpecificHeat(T);
-    case 'corium-oxide': return CORIUM_CP;
+    case 'corium-oxide': return coriumSpecificHeat(T);
   }
   // Unreachable for a SolidMaterial, but a saved state or a hand-edited preset
   // can carry a name this build has never heard of. Heat capacity decides how

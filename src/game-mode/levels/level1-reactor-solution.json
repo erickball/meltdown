@@ -77,7 +77,6 @@
         "fuelRodCount": 8,
         "actualFuelRodCount": 40071,
         "fuelTemperature": 873.15,
-        "fuelMeltingPoint": 3073.15,
         "controlRodCount": 4,
         "controlRodPosition": 0.7,
         "startCritical": true,

@@ -8,41 +8,14 @@
 
 import * as fs from 'fs';
 import {
+  addStandardOperators,
   createSimulationFromPlant,
   setSimulationRandomSeed,
   RK45Solver,
-  ConductionRateOperator,
-  ConvectionRateOperator,
-  CladdingOxidationRateOperator,
-  GraphiteOxidationRateOperator,
-  OtsgRateOperator,
-  OtsgLedgerCheckOperator,
-  OtsgPartitionConstraintOperator,
-  HydrogenCombustionRateOperator,
-  CoriumRelocationRateOperator,
-  McciRateOperator,
-  PebbleSpillRateOperator,
-  FissionProductReleaseOperator,
-  HeatGenerationRateOperator,
-  NeutronicsRateOperator,
-  FlowRateOperator,
-  PathDiffusionRateOperator,
-  FlowMomentumRateOperator,
-  TurbineCondenserRateOperator,
-  FluidStateConstraintOperator,
-  FlowDynamicsConstraintOperator,
-  ChokedFlowDisplayOperator,
-  PumpSpeedRateOperator,
-  SurfaceWaterRateOperator,
-  SurfaceWaterConstraintOperator,
-  BurstCheckOperator,
-  ControlSystemOperator,
   SteadyStateDetector,
 } from '../../src/simulation';
 import type { PlantState, PlantComponent, Connection } from '../../src/types';
-import type { SimulationState, SolverMetrics } from '../../src/simulation/types';
-import type { SlowModeJump } from '../../src/simulation/slow-mode';
-import { ElectricalOperator } from '../../src/simulation/electrical';
+import type { SimulationState } from '../../src/simulation/types';
 import { noteProgress } from './stall-watchdog';
 
 // ============================================================================
@@ -143,20 +116,6 @@ export interface Sim {
   solver: RK45Solver;
 }
 
-/**
- * What both advance paths return: the plain solver's result, plus the jump
- * slow mode reports when it took one. A probe that runs either path writes
- * `slow ? slow.advance(...) : solver.advance(...)`, and the branch without a
- * `jump` property makes TypeScript synthesize `jump: {}` for the union, so
- * every field of the jump then reads as a non-existent property. Annotating
- * the ternary with this keeps it an optional SlowModeJump.
- */
-export type AdvanceResult = {
-  state: SimulationState;
-  metrics: SolverMetrics;
-  jump?: SlowModeJump;
-};
-
 export function buildSim(
   components: Array<[string, PlantComponent]>,
   connections: Connection[],
@@ -192,6 +151,7 @@ export function buildSimFromPlantJson(
     scenario?: unknown;
     terrain?: unknown;
     electrical?: unknown;
+    consequences?: unknown;
     ambient?: unknown;
   },
   solverConfig: ConstructorParameters<typeof RK45Solver>[0] = {}
@@ -202,6 +162,7 @@ export function buildSimFromPlantJson(
     scenario: data.scenario,
     terrain: data.terrain,
     electrical: data.electrical,
+    consequences: data.consequences,
     ambient: data.ambient,
   } as PlantState;
   setSimulationRandomSeed(0);
@@ -360,43 +321,7 @@ function makeSolver(configIn: ConstructorParameters<typeof RK45Solver>[0]): RK45
   if (process.env.THROUGHPUT_GUARD !== undefined) config = { ...config, throughputGuard: process.env.THROUGHPUT_GUARD === '1' };
   if (process.env.NETMASS_GUARD !== undefined) config = { ...config, netMassGuard: process.env.NETMASS_GUARD === '1' };
   const solver = new RK45Solver(config);
-  // OTSG must run FIRST: it writes each moving-boundary node's sectioned
-  // evaluation cache (draw enthalpies), which FlowRateOperator consults in
-  // the SAME stage. RK45 stages evaluate on fresh clones of the accepted
-  // state, so a cache written by a later operator is never seen by an
-  // earlier one - registered after FlowRate, the steam draw would never
-  // carry superheat at all.
-  solver.addRateOperator(new OtsgRateOperator());
-  solver.addRateOperator(new FlowRateOperator());
-  solver.addRateOperator(new PathDiffusionRateOperator());
-  solver.addRateOperator(new FlowMomentumRateOperator());
-  solver.addRateOperator(new ConductionRateOperator());
-  solver.addRateOperator(new ConvectionRateOperator());
-  solver.addRateOperator(new CladdingOxidationRateOperator());
-  solver.addRateOperator(new GraphiteOxidationRateOperator());
-  solver.addRateOperator(new HydrogenCombustionRateOperator());
-  solver.addRateOperator(new CoriumRelocationRateOperator());
-  solver.addRateOperator(new McciRateOperator());
-  solver.addRateOperator(new PebbleSpillRateOperator());
-  solver.addRateOperator(new FissionProductReleaseOperator());
-  solver.addRateOperator(new HeatGenerationRateOperator());
-  // Both halves of the kinetics DAE - see NeutronicsRateOperator.applyConstraints
-  const neutronics = new NeutronicsRateOperator();
-  solver.addRateOperator(neutronics);
-  solver.addRateOperator(new TurbineCondenserRateOperator());
-  solver.addRateOperator(new PumpSpeedRateOperator());
-  solver.addRateOperator(new SurfaceWaterRateOperator());
-  solver.addConstraintOperator(new FlowDynamicsConstraintOperator());
-  solver.addConstraintOperator(new FluidStateConstraintOperator());
-  solver.addConstraintOperator(new OtsgPartitionConstraintOperator());
-  solver.addConstraintOperator(neutronics);
-  solver.addConstraintOperator(new BurstCheckOperator());
-  solver.addConstraintOperator(new ChokedFlowDisplayOperator());
-  // Sampled process controllers act last, on the accepted state (finalOnly)
-  solver.addConstraintOperator(new ElectricalOperator());
-  solver.addConstraintOperator(new ControlSystemOperator());
-  solver.addConstraintOperator(new SurfaceWaterConstraintOperator());
-  solver.addConstraintOperator(new OtsgLedgerCheckOperator());
+  addStandardOperators(solver);
   return solver;
 }
 

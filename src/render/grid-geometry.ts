@@ -24,6 +24,7 @@
  *    kept as drawn. Where several runs share a cell they are laid side by
  *    side for drawing (laneOffsetRoutes) - the stored geometry is unchanged.
  */
+import { RECOMBINER_DEPTH, recombinerBank } from '../recombiner-geometry';
 import { Point, PlantComponent, Port, Connection, PlantState, PipeComponent, waterBodyOf, connectionDrawElevation, generatorSide } from '../types';
 import { getComponentSize, getDefaultComponentSize } from './component-size';
 
@@ -87,7 +88,7 @@ export function sideOfVector(dx: number, dy: number): Side {
 // Footprints
 // ---------------------------------------------------------------------------
 
-const CYLINDRICAL_UPRIGHT = new Set(['tank', 'vessel', 'reactorVessel', 'coreBarrel']);
+const CYLINDRICAL_UPRIGHT = new Set(['tank', 'vessel', 'reactorVessel', 'coreBarrel', 'iceCondenser']);
 const PLAN_NATIVE = new Set(['building', 'switchyard', 'warehouse']);
 const ONE_TILE = new Set(['pump', 'valve', 'controller', 'breaker']);
 
@@ -110,6 +111,7 @@ export function footprintFromSize(type: string, size: { width: number; height: n
     const w = tiles(size.width);
     return { w, d: w };
   }
+  if (type === 'recombiner') return { w: tiles(size.width), d: tiles(RECOMBINER_DEPTH) };
   if (type === 'heatExchanger' && size.height > size.width) {
     // Vertical shell: a cylinder standing on end
     const w = tiles(size.width);
@@ -119,6 +121,10 @@ export function footprintFromSize(type: string, size: { width: number; height: n
 }
 
 export function componentFootprint(component: PlantComponent): Footprint {
+  if (component.type === 'recombiner') {
+    const bank = recombinerBank(component);
+    return { w: tiles(bank.width), d: tiles(bank.depth) };
+  }
   return footprintFromSize(component.type, getComponentSize(component));
 }
 
@@ -242,7 +248,7 @@ export function footprintForType(componentType: string): Footprint {
     'heat-exchanger': 'heatExchanger', 'check-valve': 'valve', 'relief-valve': 'valve',
     'porv': 'valve', 'scram-controller': 'controller', 'pid-controller': 'controller',
     'cross-vessel': 'crossVessel',
-    'pool': 'pool',
+    'pool': 'pool', 'ice-condenser': 'iceCondenser',
   };
   return footprintFromSize(storedType[componentType] ?? componentType, size);
 }

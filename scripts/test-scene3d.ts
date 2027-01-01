@@ -133,9 +133,9 @@ function onSurface(parts: Part3D[], p: Vec3, delta: number): boolean {
   return anyIn && anyOut;
 }
 
-/** The parts a nozzle of this component may stand on: its own, less pads and surfaces, and a pebble core's chute, which passes down through the opening in the barrel's bottom. */
+/** The parts a nozzle of this component may stand on: its own, less pads and surfaces, and a pebble core's chute and reflector, which pass down through the opening in the barrel's bottom (the hot gas leaves through the graphite). */
 function standingParts(model: Scene3DModel, id: string): Part3D[] {
-  return model.parts.filter(p => p.componentId === id && !p.id.startsWith('pad:') && !/:(fuel-)?chute$/.test(p.id) && p.shape !== 'surface');
+  return model.parts.filter(p => p.componentId === id && !p.id.startsWith('pad:') && !/:((fuel-)?chute|reflector)$/.test(p.id) && p.shape !== 'surface');
 }
 
 // ---------------------------------------------------------------------------
@@ -388,7 +388,7 @@ function checkPlant(name: string, rel: string, withSim: boolean, edit?: (plant: 
     return own.length > 0 && !own.some(p => p.cutaway);
   });
   check(`every component something stands inside is cut away (${containers.size})`, closedContainers.length === 0, closedContainers.join(', '));
-  const CUT_TYPES = new Set(['building', 'vessel', 'reactorVessel', 'tank', 'heatExchanger', 'condenser', 'coreBarrel', 'separator', 'crossVessel', 'turbine-generator', 'warehouse', 'pool']);
+  const CUT_TYPES = new Set(['building', 'vessel', 'reactorVessel', 'tank', 'heatExchanger', 'condenser', 'coreBarrel', 'separator', 'iceCondenser', 'crossVessel', 'turbine-generator', 'warehouse', 'pool']);
   const wrongCut = model.parts.filter(p => p.cutaway && p.componentId && !CUT_TYPES.has(plant.components.get(p.componentId)!.type))
     .map(p => `${p.id} (${plant.components.get(p.componentId!)!.type})`);
   check('only shells are cut (no pipe, pump, valve or electrical part)', wrongCut.length === 0, wrongCut.slice(0, 5).join(', '));
@@ -671,6 +671,7 @@ for (const shape of ['cylinder', 'rectangle'] as const) {
     const plant = loadPlant('../src/presets/pwr.json');
     const b = plant.components.get('bui-1') as BuildingComponent;
     Object.assign(b, { shape, elevation, floors, floorThickness }, shape === 'rectangle' ? { width: 36, length: 30 } : {});
+    b.wallThickness = buildingWallThicknessM(b); // (a flat wall needs more for the same rating)
     return { plant, b };
   };
   const { plant, b } = make(0, [10, 30], [1, 2]);
@@ -812,6 +813,19 @@ for (const shape of ['cylinder', 'rectangle'] as const) {
     check('its pieces meet', cyls.slice(1).every((p, i) => Math.abs(cyls[i].base.z + cyls[i].length - p.base.z) < 1e-9
       && Math.abs((cyls[i].radiusEnd ?? cyls[i].radius) - p.radius) < 1e-9));
     check('the heap comes to a point and the hopper narrows downward', cyls[3].radiusEnd === 0 && cyls[1].radius < cyls[1].radiusEnd!);
+  }
+  {
+    // The graphite round the bed: the simulated block, hollow for the bed as drawn
+    const cb = [...xe.components.values()].find(c => c.type === 'coreBarrel') as unknown as { id: string; innerDiameter: number; activeFuelHeight: number; reflectorThickness: number };
+    const part = (n: string) => xeModel.parts.find(p => p.id === `${cb.id}:${n}`) as Extract<Part3D, { shape: 'cylinder' }>;
+    const block = part('reflector'), steel = part('barrel'), side = part('fuel');
+    check('Xe-100 has a graphite reflector, cut open', block?.material === 'graphite' && !!block.cutaway);
+    check('it is the simulated thickness every way', Math.abs(block.radius - cb.innerDiameter / 2 - cb.reflectorThickness) < 1e-9
+      && Math.abs(block.length - cb.activeFuelHeight - 2 * cb.reflectorThickness) < 1e-9);
+    check('the barrel goes round it', Math.abs(steel.radius - steel.wall! - block.radius) < 1e-9);
+    const roof = block.base.z + block.bore![block.bore!.length - 1].h, heap = part('fuel-heap');
+    check('the bed stands in its hollow, with the heap under the roof', block.bore!.some(q => Math.abs(block.base.z + q.h - side.base.z) < 1e-9 && q.r === side.radius)
+      && roof > heap.base.z + heap.length && roof < block.base.z + block.length);
   }
   {
     // Draining, the bed goes down as one body, holding what is left of it, and the pipe under it empties last

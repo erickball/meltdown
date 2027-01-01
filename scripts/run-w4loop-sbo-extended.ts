@@ -65,7 +65,7 @@ function applySBO(): void {
   heat.mode = 'manual'; heat.manualOutput = 0;
   const spray = sim.state.components.controllers.get('ctl-pzrs-1')!;
   spray.mode = 'manual'; spray.manualOutput = 0;
-  for (const id of ['ctl-sgl-1', 'ctl-sgl-2', 'ctl-sgl-3', 'ctl-sgl-4', 'ctl-hwl-1']) {
+  for (const id of ['ctl-sgl-1', 'ctl-sgl-2', 'ctl-sgl-3', 'ctl-sgl-4', 'ctl-dalvl-1']) {
     const c = sim.state.components.controllers.get(id)!;
     c.mode = 'manual'; c.manualOutput = 0.05;
   }
@@ -93,8 +93,8 @@ function snapshot(label = ''): void {
   const srv = s.components.valves.get('val-srv-1')!;
   const mssv = s.components.valves.get('val-mssv-1')!;
   const afw = s.components.pumps.get('afw-td-1')!;
-  const natCirc = s.flowConnections.find(c => c.id === 'flow-pump-1-rv-1')!.massFlowRate;
-  const afwFlow = s.flowConnections.find(c => c.id === 'flow-afw-td-1-val-afwcv-1')!.massFlowRate;
+  const natCirc = s.flowConnections.find(c => c.id === 'flow-pipe-pump-1-rv-1-rv-1')!.massFlowRate;
+  const afwFlow = s.flowConnections.find(c => c.id === 'flow-val-afwcv-1-sg-1')!.massFlowRate;
   const sgLvls = [1, 2, 3, 4].map(i => nodeLiquidLevel(s.flowNodes.get(`hx-${i}-shell`)!));
   const oxid = clad.oxidation?.oxidizedFraction ?? 0;
   const melt = meltFraction(fuel);

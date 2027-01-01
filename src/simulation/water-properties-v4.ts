@@ -7,8 +7,8 @@
  * triangulating steam table data. The key improvements:
  *
  * 1. True (u,v) grid: Points are placed at specific (u,v) coordinates, not mapped from (T,P)
- * 2. Saturation anchoring: For compressed liquid near saturation, interpolation is
- *    anchored to the saturation line for stability
+ * 2. Saturation anchoring: compressed liquid is described by how far it is
+ *    squeezed past saturated liquid of the same energy (liquid-table.ts)
  * 3. Polynomial saturation fits: Fast evaluation of saturation properties from IAPWS
  * 4. No triangulation: Uses direct interpolation from nearby grid points
  *
@@ -22,6 +22,8 @@
  *    cools its trace moisture to ~217 K, which is frost, not liquid.)
  */
 
+import { LIQUID_ROWS, LIQUID_T_HIGH, LIQUID_T_LOW } from './liquid-table';
+
 // ============================================================================
 // Constants
 // ============================================================================
@@ -32,7 +34,6 @@ const RHO_CRIT = 322;       // kg/m³
 const T_TRIPLE = 273.16;    // K
 const P_TRIPLE = 611.657;   // Pa - IAPWS triple-point pressure
 const R_WATER = 461.5;      // J/kg-K
-const CV_LIQUID = 4186;     // J/kg-K
 
 // -- Sub-triple-point (ice) constants ----------------------------------------
 //
@@ -347,9 +348,9 @@ let satV_g: Float64Array = new Float64Array(0);    // m³/kg
 // Direct-address index over T for findTempBracket. Bucket b covers
 // [T0 + b/scale, T0 + (b+1)/scale) and holds the largest table index whose T
 // is at or below that bucket's start, so a query jumps straight there and
-// walks forward to its bracket. The table's coarsest spacing is 2.29 K
-// against a 0.18 K bucket, so the walk is at most ONE step (mean 0.13)
-// where the binary search over 277 points took 9 probes.
+// walks forward to its bracket. Nearly all of the table's
+// rows are further apart than a 0.18 K bucket, so the walk is a step or so
+// where a binary search over its 970 rows takes 10 probes.
 //
 // The walk is only correct because the bucket start is never PAST the true
 // bracket (T[start] <= bucket start <= T_K) and the table is strictly
@@ -1174,7 +1175,8 @@ function findTwoPhaseState(u: number, v: number): {
   // volume-based quality x_v must each be within EPS_REL of the mean
   // quality, AND the spread of P_sat must be within EPS_REL of the mean
   // pressure. Whichever output is the fussy one at this state governs, and
-  // the residual sawtooth is bounded at EPS_REL relative rather than 13%.
+  // the root is known to EPS_REL relative rather than 13%. (A straight line
+  // across the last bracket then takes out the steps that would be left.)
   // EPS_REL is a RESOLUTION constant - it never reaches the answer, it only
   // says how finely the root is resolved.
   //
@@ -1265,6 +1267,14 @@ function findTwoPhaseState(u: number, v: number): {
       `A bisection cannot do this - the saturation table ` +
       `columns are probably not monotone over this range.`
     );
+  }
+
+  // The bracket is now so narrow that the residual is a straight line across it:
+  // take the root of that line. (Left at the nearer end, the answer moved in steps
+  // of the bracket's width as the state moved smoothly.)
+  if (diff_lo.diff * diff_hi.diff < 0) {
+    const T = T_lo - diff_lo.diff * (T_hi - T_lo) / (diff_hi.diff - diff_lo.diff);
+    best = { T, d: calcQualityDiff(T) };
   }
 
   // Report the best-converged iterate. T, P and quality all come from the
@@ -2339,11 +2349,11 @@ function interpolateFromGrid(
  * This is consistent with findSaturationAtV - both use the same raw data.
  *
  * KNOWN DEFECT, near the critical point (found 2026-09-01, not fixed).
- * The binary search below assumes u_f rises with index. It does, for 274 of
- * the table's 276 intervals - and then TURNS OVER at the last two rows:
+ * The binary search below assumes u_f rises with index. It does, for all but
+ * one of the table's 969 intervals - and then TURNS OVER at the last two rows:
  *
- *   index 274: T = 646.637 K, u_f = 1950.998 kJ/kg
- *   index 275: T = 646.817 K, u_f = 1949.730 kJ/kg   <-- falls by 1.27
+ *   index 967: T = 646.637 K, u_f = 1950.998 kJ/kg
+ *   index 968: T = 646.817 K, u_f = 1949.730 kJ/kg   <-- falls by 1.27
  *
  * That is real physics, not corrupt data: within ~0.5 K of the critical
  * point (647.096 K) the saturated-liquid branch turns back as u_f and u_g
@@ -2407,10 +2417,9 @@ function findSaturationAtU(u: number): {
 }
 
 /**
- * Saturation-anchored interpolation for compressed liquid.
- *
- * Uses direct interpolation on raw saturation data (consistent with phase detection).
- * For compressed liquid, T ≈ T_sat(u) and P = P_sat + K * compression.
+ * Compressed liquid from its energy and volume: saturated liquid of the same
+ * energy, squeezed (see liquid-table.ts). Both the pressure and the temperature
+ * rise with the squeeze. Null where no saturated liquid has that energy.
  */
 function interpolateLiquidWithSaturationAnchor(
   u: number,
@@ -2420,7 +2429,6 @@ function interpolateLiquidWithSaturationAnchor(
     throw new Error('[WaterProps v4] Saturation dome not loaded in interpolateLiquidWithSaturationAnchor');
   }
 
-  // Find saturation properties at this u by interpolating on raw data
   const satProps = findSaturationAtU(u);
 
   if (!satProps) {
@@ -2441,120 +2449,150 @@ function interpolateLiquidWithSaturationAnchor(
     throw new Error(`[WaterProps v4] Liquid state has v=${(v*1e6).toFixed(6)} mL/kg > v_f=${(v_f*1e6).toFixed(6)} mL/kg at T=${T_sat.toFixed(3)} K, u=${(u/1e3).toFixed(6)} kJ/kg - should be two-phase, not liquid`);
   }
 
-  // We're compressed. Use bulk modulus to estimate pressure.
-  // For compressed liquid, temperature is nearly independent of pressure
-  // (liquid is nearly incompressible), so T ≈ T_sat(u).
-  //
-  // Pressure increases with compression: P = P_sat + K * |dv/v|
-  // where K is the bulk modulus, which varies with temperature.
-
-  const T_C = T_sat - 273.15;
-  const K = bulkModulus(T_C);  // Pa
-
-  // Compression ratio (positive for compressed liquid)
-  const compressionRatio = Math.abs(dv) / v_f;
-
-  // Pressure from compression
-  const P = P_sat + K * compressionRatio;
-
-  // Temperature: liquid u(T) is nearly independent of P
-  const T = T_sat;
-
-  return { T, P };
+  const squeeze = -dv / v;
+  return { T: T_sat + liquidWarming(T_sat, squeeze), P: P_sat + liquidOverpressure(T_sat, squeeze) };
 }
 
-/**
- * Bulk modulus data for saturated liquid water.
- * Source: IAPWS-IF97 at saturation pressure.
- * Format: [temperature °C, bulk modulus MPa]
- */
-const BULK_MODULUS_DATA: [number, number][] = [
-  [0.01, 1964.64],
-  [10, 2091.18],
-  [20, 2178.65],
-  [30, 2233.14],
-  [40, 2259.89],
-  [50, 2263.47],
-  [60, 2246.69],
-  [70, 2213.37],
-  [80, 2166.38],
-  [90, 2107.93],
-  [100, 2039.98],
-  [110, 1964.25],
-  [120, 1882.18],
-  [130, 1795.33],
-  [140, 1705.03],
-  [150, 1611.86],
-  [160, 1516.76],
-  [170, 1420.66],
-  [180, 1323.98],
-  [190, 1227.75],
-  [200, 1132.25],
-  [210, 1037.99],
-  [220, 945.18],
-  [230, 855.43],
-  [240, 767.46],
-  [250, 682.59],
-  [260, 600.96],
-  [270, 523.01],
-  [280, 448.63],
-  [290, 378.50],
-  [300, 312.70],
-  [310, 251.51],
-  [320, 195.35],
-  [330, 144.51],
-  [340, 99.21],
-  [350, 59.56],
-  [360, 26.68],
-];
+// ============================================================================
+// Compressed liquid
+//
+// Named by the saturated liquid of the same energy, at temperature Ts, and the
+// squeeze y = (density / saturated density) - 1. liquid-table.ts holds the fits.
+// (Until 2026-12-31 the temperature was Ts whatever the pressure, and the
+// stiffness the one at constant temperature: at 300 C and 155 bar water came
+// out 3 K cold and less than half as stiff as it is.)
+// ============================================================================
 
-/**
- * Temperature-dependent bulk modulus for liquid water.
- * Uses linear interpolation on tabulated IAPWS-IF97 data.
- */
-export function bulkModulus(T_C: number): number {
-  const data = BULK_MODULUS_DATA;
-
-  // Clamp to data range
-  if (T_C <= data[0][0]) {
-    return data[0][1] * 1e6; // Convert MPa to Pa
-  }
-  if (T_C >= data[data.length - 1][0]) {
-    return data[data.length - 1][1] * 1e6;
-  }
-
-  // Binary search for bracket
-  let lo = 0, hi = data.length - 1;
-  while (hi - lo > 1) {
-    const mid = (lo + hi) >> 1;
-    if (data[mid][0] <= T_C) {
-      lo = mid;
-    } else {
-      hi = mid;
+/** The fits between one row and the next, as cubics in the fraction of the way
+ *  (4 coefficients for each of the 5), with a continuous slope through the rows. */
+const LIQUID_CUBICS = (() => {
+  const last = LIQUID_ROWS.length - 1, out = new Float64Array(20 * last);
+  for (let i = 0, n = 0; i < last; i++) {
+    for (let k = 0; k < 5; k++) {
+      const [a, b, c, d] = [Math.max(0, i - 1), i, i + 1, Math.min(last, i + 2)].map(row => LIQUID_ROWS[row][k]);
+      const slopeB = (c - a) * (i > 0 ? 0.5 : 1), slopeC = (d - b) * (i + 2 <= last ? 0.5 : 1);
+      for (const x of [b, slopeB, 3 * (c - b) - 2 * slopeB - slopeC, 2 * (b - c) + slopeB + slopeC]) out[n++] = x;
     }
   }
+  return out;
+})();
+const LIQUID_PER_K = (LIQUID_ROWS.length - 1) / (LIQUID_T_HIGH - LIQUID_T_LOW);
+const liquidRow = new Float64Array(5);
+let liquidRowAt = NaN;
 
-  // Linear interpolation
-  const [T1, K1] = data[lo];
-  const [T2, K2] = data[hi];
-  const t = (T_C - T1) / (T2 - T1);
-  const K_MPa = K1 + t * (K2 - K1);
+/** K1, K2, K3 (MPa), t1, t2 (K) at Ts. One shared array: read it before asking again. */
+function liquidFit(Ts: number): Float64Array {
+  if (Ts === liquidRowAt) return liquidRow;
+  const x = Math.min(LIQUID_ROWS.length - 1, Math.max(0, (Ts - LIQUID_T_LOW) * LIQUID_PER_K));
+  if (!(x >= 0)) throw new Error(`[WaterProps v4] no compressed liquid at a saturation temperature of ${Ts} K`);
+  const i = Math.min(LIQUID_ROWS.length - 2, Math.floor(x)), f = x - i;
+  for (let k = 0, n = 20 * i; k < 5; k++, n += 4) {
+    liquidRow[k] = LIQUID_CUBICS[n] + f * (LIQUID_CUBICS[n + 1] + f * (LIQUID_CUBICS[n + 2] + f * LIQUID_CUBICS[n + 3]));
+  }
+  liquidRowAt = Ts;
+  return liquidRow;
+}
 
-  return K_MPa * 1e6; // Convert MPa to Pa
+/** P - Psat of liquid squeezed by y, Pa. Below saturation (a trial state just
+ *  over the line) it goes on straight. */
+export function liquidOverpressure(Ts: number, y: number): number {
+  const c = liquidFit(Ts);
+  return 1e6 * y * (y > 0 ? c[0] + y * (c[1] + y * c[2]) : c[0]);
+}
+
+/** What squeezing it from y to y + more adds to that, Pa, for `more` however small. */
+export function liquidOverpressureRise(Ts: number, y: number, more: number): number {
+  const c = liquidFit(Ts), z = y + more;
+  return 1e6 * more * (c[0] + c[1] * (y + z) + c[2] * (y * y + y * z + z * z));
+}
+
+/** dP/dy at constant energy, Pa. */
+export function liquidOverpressureSlope(Ts: number, y: number): number {
+  const c = liquidFit(Ts);
+  return 1e6 * (y > 0 ? c[0] + y * (2 * c[1] + 3 * y * c[2]) : c[0]);
+}
+
+/** T - Ts of liquid squeezed by y, K. */
+export function liquidWarming(Ts: number, y: number): number {
+  const c = liquidFit(Ts);
+  return y * (y > 0 ? c[3] + y * c[4] : c[3]);
+}
+
+/** The squeeze that puts liquid `over` Pa above its saturation pressure. */
+export function liquidSqueeze(Ts: number, over: number): number {
+  const c = liquidFit(Ts), k1 = c[0], k2 = c[1], k3 = c[2], p = 1e-6 * over;
+  if (!(p > 0)) return p / k1;
+  // The pressure curves up with y, so from anywhere above it Newton comes down
+  // on the root and cannot miss it. Each step squares the error, so the one
+  // after a small one has nothing left to do.
+  let y = p / k1;
+  for (let i = 0; i < 50; i++) {
+    const step = (y * (k1 + y * (k2 + y * k3)) - p) / (k1 + y * (2 * k2 + 3 * y * k3));
+    y -= step;
+    if (Math.abs(step) <= 1e-7 * y) return y;
+  }
+  throw new Error(`[WaterProps v4] no squeeze found for ${over} Pa over saturation at ${Ts} K`);
+}
+
+/** Temperature of saturated liquid with energy u, K: the Ts of compressed liquid. */
+export function liquidSaturationTemperature(u: number): number {
+  loadDataSync();
+  return T_from_u_f(u);
+}
+
+/** Liquid at a temperature and pressure: energy (J/kg) and density (kg/m3).
+ *  At or below the saturation pressure it is saturated liquid. */
+export function liquidAt(T: number, P: number): { specificEnergy: number; density: number } {
+  loadDataSync();
+  // Its Ts is T less the warming the squeeze gives. That hardly depends on Ts,
+  // so each pass of the secant gains several figures.
+  let last = NaN, missed = NaN, Ts = T, y = 0;
+  for (let i = 0; ; i++) {
+    y = Math.max(0, liquidSqueeze(Ts, P - P_sat_from_T(Ts)));
+    const miss = Ts + liquidWarming(Ts, y) - T;
+    if (Math.abs(miss) < 1e-7) break;
+    if (i > 50) throw new Error(`[WaterProps v4] no liquid found at ${T} K and ${P} Pa`);
+    const next = i === 0 ? Ts - miss : Ts - miss * (Ts - last) / (miss - missed);
+    last = Ts; missed = miss; Ts = next;
+  }
+  return { specificEnergy: u_f_from_T(Ts), density: (1 + y) / v_f_from_T(Ts) };
+}
+
+/** The slopes of compressed liquid at (u, v): stiffness -v dP/dv at constant
+ *  energy (Pa), rho c^2 (Pa: the same for water arriving with its own
+ *  enthalpy), dP/du at constant volume (kg/m3), and heat capacity at constant
+ *  volume (J/kg-K). Past the critical energy, where there is no saturated
+ *  liquid to start from, they are those of the end of the line. */
+export function liquidSlopes(u: number, v: number): { stiffness: number; rhoC2: number; dPdu: number; cv: number } {
+  loadDataSync();
+  const Ts = T_from_u_f(u), y = Math.max(0, v_f_from_T(Ts) / v - 1);
+  const stiffness = (1 + y) * liquidOverpressureSlope(Ts, y);
+  // Along constant volume, over half a kelvin of Ts
+  const lo = Math.max(T_TRIPLE, Math.min(Ts, LIQUID_T_HIGH) - 0.25), hi = lo + 0.5;
+  const vHere = v_f_from_T(0.5 * (lo + hi)) / (1 + y);
+  const yLo = v_f_from_T(lo) / vHere - 1, yHi = v_f_from_T(hi) / vHere - 1;
+  const du = u_f_from_T(hi) - u_f_from_T(lo);
+  // (y dips below zero to one side of a saturated state: carry on along the
+  // curve itself there, not the straight line trial states get)
+  const curve = (T: number, x: number) => { const c = liquidFit(T); return [1e6 * x * (c[0] + x * (c[1] + x * c[2])), x * (c[3] + x * c[4])]; };
+  const [pLo, tLo] = curve(lo, yLo), [pHi, tHi] = curve(hi, yHi);
+  const dPdu = (P_sat_from_T(hi) - P_sat_from_T(lo) + pHi - pLo) / du;
+  const P = P_sat_from_T(Ts) + liquidOverpressure(Ts, y);
+  return { stiffness, rhoC2: stiffness + P * v * dPdu, dPdu, cv: du / (hi - lo + tHi - tLo) };
+}
+
+/** Stiffness of saturated liquid at constant energy, -v dP/dv, Pa. */
+export function bulkModulus(T_C: number): number {
+  return 1e6 * liquidFit(T_C + 273.15)[0];
 }
 
 /**
- * Get bulk modulus with optional numerical softening.
- * The numerical limit prevents extreme stiffness at low temperatures
- * which can cause instability in the pressure-flow solver.
+ * A liquid stiffness under an optional limit, for the pressure-flow solver
+ * alone (PressureSolverConfig.K_max; off by default).
  *
- * @param T_celsius - Temperature in degrees Celsius
- * @param K_max - Maximum allowed bulk modulus in Pa (undefined = no limit)
- * @returns Bulk modulus in Pa
+ * @param K_max - Maximum allowed stiffness in Pa (undefined = no limit)
  */
-export function numericalBulkModulus(T_celsius: number, K_max?: number): number {
-  const K_physical = bulkModulus(T_celsius);
-
+export function softenedStiffness(K_physical: number, K_max?: number): number {
   if (K_max === undefined || K_physical <= K_max) {
     return K_physical;
   }
@@ -2582,13 +2620,8 @@ export function numericalBulkModulus(T_celsius: number, K_max?: number): number 
  * @returns Sound speed in m/s
  */
 export function soundSpeed(state: WaterState): number {
-  const T_C = state.temperature - 273.15;
-
   if (state.phase === 'liquid') {
-    // Liquid: c = sqrt(K / rho)
-    const K = bulkModulus(T_C);  // Pa
-    const rho = state.density;   // kg/m³
-    return Math.sqrt(K / rho);   // m/s, typically 1400-1500 m/s for water
+    return Math.sqrt(liquidSlopes(state.specificEnergy, 1 / state.density).rhoC2 / state.density);  // m/s, 1400-1500 for cold water
   }
 
   if (state.phase === 'vapor') {
@@ -2630,8 +2663,7 @@ export function soundSpeed(state: WaterState): number {
   const alpha = x * v_g / (x * v_g + (1 - x) * v_f);
 
   // Sound speeds of each phase
-  const K_liquid = bulkModulus(T_sat - 273.15);
-  const c_f = Math.sqrt(K_liquid / rho_f);
+  const c_f = Math.sqrt(liquidSlopes(saturatedLiquidEnergy(T_sat), v_f).rhoC2 / rho_f);
 
   const T_ratio = Math.min(1, (T_sat - 373) / (647 - 373));
   const gamma = 1.33 - 0.20 * T_ratio;
@@ -3528,8 +3560,10 @@ export function saturatedVaporEnergy(T: number): number {
 }
 
 /**
- * Latent heat of the phase change at T, as an INTERNAL-energy difference
- * between the vapour and the condensed phase (J/kg).
+ * What the phase change at T adds to the INTERNAL energy, u_g less that of the
+ * condensed phase (J/kg). Making steam against the pressure takes P·Δv more:
+ * heatOfVaporization, which is the h_fg of every boiling and condensation
+ * correlation. (This one was called latentHeat, and was used as that.)
  *
  * Above the triple point that is u_g - u_f (vaporisation, ~2375 kJ/kg at 273 K
  * falling to zero at the critical point). Below it the condensed phase is ice
@@ -3537,7 +3571,7 @@ export function saturatedVaporEnergy(T: number): number {
  * the table clamp made a depositing wall pay only the heat of vaporisation and
  * left the heat of fusion (333 kJ/kg, 12% of the total) unaccounted for.
  */
-export function latentHeat(T: number): number {
+export function latentInternalEnergy(T: number): number {
   loadDataSync();
   if (T < T_TRIPLE) return vaporOverIceEnergyAtT(T) - iceEnergyAtT(T);
   return u_g_from_T(T) - u_f_from_T(T);
@@ -3559,16 +3593,19 @@ export function saturatedVaporEnthalpy(P: number): number {
   return u_g + P * v_g;
 }
 
-export function latentHeatEnthalpy(P: number): number {
-  return saturatedVaporEnthalpy(P) - saturatedLiquidEnthalpy(P);
+/** h_fg at T (J/kg): the heat that boils a kilogram, or that a kilogram
+ *  condensing gives up. Below the triple point, that of sublimation. */
+export function heatOfVaporization(T: number): number {
+  return latentInternalEnergy(T) + saturationPressure(T) * (1 / saturatedVaporDensity(T) - 1 / saturatedLiquidDensity(T));
 }
 
 // ============================================================================
 // Compatibility Functions
 // ============================================================================
 
-export function liquidCv(_T: number): number {
-  return CV_LIQUID;
+/** Heat capacity of saturated liquid at constant volume (J/kg-K). */
+export function liquidCv(T: number): number {
+  return liquidSlopes(saturatedLiquidEnergy(T), 1 / saturatedLiquidDensity(T)).cv;
 }
 
 export function vaporCv(T: number): number {
@@ -3613,7 +3650,7 @@ export function effectiveSpecificHeat(state: WaterState): number {
   // subliming ice at nearly constant temperature, so it gets the same
   // latent-heat buffer, with latentHeat already on the sublimation line there.
   if (state.phase === 'vapor' && !(state.iceFraction > 0)) return vaporCv(state.temperature);
-  return latentHeat(state.temperature) / 10;
+  return latentInternalEnergy(state.temperature) / 10;
 }
 
 export function energyFromTemperature(T: number, phase: 'liquid' | 'two-phase' | 'vapor', quality = 0): number {
@@ -3701,35 +3738,14 @@ export function enableCalculationDebug(_enabled: boolean): void {}
 export function getCalculationDebugLog(): any[] { return []; }
 
 /**
- * Lookup compressed liquid density from (P, u).
- * Uses saturation curve + bulk modulus compression.
+ * Compressed liquid density from (P, u); saturated liquid at or below the
+ * saturation pressure. Null where no saturated liquid has that energy.
  */
 export function lookupCompressedLiquidDensity(P: number, u: number): number | null {
   loadDataSync();
-
-  // Estimate temperature from energy
-  const T = T_from_u_f(u);
-  if (!isFinite(T) || T < T_TRIPLE || T > T_CRIT) {
-    return null;
-  }
-
-  // Get saturation density at this temperature
-  const v_f = v_f_from_T(T);
-  const P_sat = P_sat_from_T(T);
-
-  if (P <= P_sat) {
-    // At or below saturation - return saturation liquid density
-    return 1 / v_f;
-  }
-
-  // Compressed liquid: use bulk modulus
-  const T_C = T - 273.15;
-  const K = bulkModulus(T_C);
-  const dP = P - P_sat;
-  const compressionRatio = dP / K;
-  const v = v_f * (1 - compressionRatio);
-
-  return 1 / v;
+  const Ts = T_from_u_f(u);
+  if (!isFinite(Ts) || Ts < T_TRIPLE || Ts > T_CRIT) return null;
+  return (1 + Math.max(0, liquidSqueeze(Ts, P - P_sat_from_T(Ts)))) / v_f_from_T(Ts);
 }
 
 /**

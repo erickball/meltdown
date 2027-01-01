@@ -196,9 +196,6 @@ body {
 #sim-steps { width: 13ch; }
 #wall-time { width: 15ch; }
 #sim-speed { width: 13ch; }
-#sim-skipped { width: 18ch; }
-/* Only slow mode fills this; otherwise its room goes to the limit readout */
-#status-bar #sim-skipped:empty { display: none; }
 #perf-dt { width: 26ch; }
 /* Last, so it takes whatever width is left */
 #status-bar #perf-limit { flex: 1 1 0; min-width: 0; }
@@ -811,6 +808,23 @@ body {
   font-family: 'Consolas', monospace;
 }
 
+.offsite-table {
+  width: 100%;
+  border-collapse: collapse;
+}
+
+.offsite-table th,
+.offsite-table td {
+  padding: 3px 8px;
+  text-align: right;
+  border-bottom: 1px solid #334;
+}
+
+.offsite-table th:first-child,
+.offsite-table td:first-child {
+  text-align: left;
+}
+
 /* Component Configuration Dialog */
 .component-dialog {
   position: fixed;
@@ -1144,4 +1158,25 @@ body {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+/* A detonation (main.ts, flashScreen): over the plant, under the messages */
+.detonation-flash {
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  z-index: 1900;
+  background: radial-gradient(circle, #fffbe8 0%, #ffe3a0 45%, #ff9a3c 100%);
+  animation: detonation-flash 0.9s ease-out forwards;
+}
+
+@keyframes detonation-flash {
+  0% { opacity: 0; }
+  6% { opacity: 0.85; }
+  100% { opacity: 0; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .detonation-flash { animation: detonation-flash-soft 1.5s ease-in-out forwards; }
+  @keyframes detonation-flash-soft { 0%, 100% { opacity: 0; } 40% { opacity: 0.25; } }
 }

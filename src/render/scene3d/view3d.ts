@@ -109,6 +109,7 @@ import { ductGeometry, installPathShader, tubeGeometry } from './pipework';
 import { installConcrete } from './concrete';
 import { installSand } from './sand';
 import { BED_ATTR, FOAM_VOID, Immersion, WaterClock, immersion, installImmersion, installPool, installPuddle, installSea } from './water';
+import { COLORS } from '../colors';
 import { installSheeting } from './sheeting';
 import { BreakSpray } from './spray';
 import { PebbleSpillView } from './pebble-spill';
@@ -161,6 +162,7 @@ const MATERIAL_LOOKS: Record<Material3D, MaterialLook> = {
   porcelain: { color: '#8c5b45', roughness: 0.25, metalness: 0 },
   dark: { color: '#20262b', roughness: 0.3, metalness: 0.1 },
   fuel: { color: '#c47a3a', roughness: 0.6, metalness: 0.1 },
+  graphite: { color: COLORS.graphite, roughness: 0.75, metalness: 0.05 },
   water: { color: '#265e96', roughness: 0.15, metalness: 0 },
 };
 
@@ -415,7 +417,12 @@ function cylinderGeometry(p: CylinderPart, segments = CYL_SEGMENTS): CylinderBui
   const capBase = p.capBase ?? 'flat';
   const capEnd = p.capEnd ?? 'flat';
   const open = capBase === 'open' || capEnd === 'open';
-  const hollow = open && p.wall !== undefined && p.wall > 0;
+  const bore = p.bore;
+  if (bore && (capBase !== 'open' || capEnd !== 'open' || p.wall !== undefined || bore.length < 2 || !(bore[0].h >= 0) || !(bore[bore.length - 1].h <= L)
+      || bore.some((q, k) => !(q.r > 0) || !(q.r < Math.min(R0, R1)) || (k > 0 && q.h < bore[k - 1].h)))) {
+    throw new Error(`View3D: cylinder ${p.id} has a bad bore ${JSON.stringify(bore)} (radius ${R0}, ${R1}, length ${L}; both ends must be open)`);
+  }
+  const hollow = !!bore || (open && p.wall !== undefined && p.wall > 0);
 
   // Outer surface, walked base -> end (normals outward)
   const strips: ProfilePoint[][] = [];
@@ -428,7 +435,17 @@ function cylinderGeometry(p: CylinderPart, segments = CYL_SEGMENTS): CylinderBui
   const innerFrom = strips.length;
   const rims = new Set<number>();
 
-  if (hollow) {
+  if (bore) {
+    // As below: across the top, down the hollow, across the bottom. An end
+    // the hollow does not reach is a whole disc.
+    const first = bore[0], last = bore[bore.length - 1];
+    const across = (...q: [number, number, number, number]) => { rims.add(strips.length); strips.push(line(...q, false)); };
+    across(R1, L, last.h < L ? 0 : last.r, L);
+    if (last.h < L) strips.push(line(0, last.h, last.r, last.h, false));
+    for (let k = bore.length - 1; k > 0; k--) strips.push(line(bore[k].r, bore[k].h, bore[k - 1].r, bore[k - 1].h, false));
+    if (first.h > 0) strips.push(line(first.r, first.h, 0, first.h, false));
+    across(first.h > 0 ? 0 : first.r, 0, R0, 0);
+  } else if (hollow) {
     const w = p.wall!;
     const r0 = R0 - w, r1 = R1 - w;
     if (!(r0 > 0) || !(r1 > 0)) {

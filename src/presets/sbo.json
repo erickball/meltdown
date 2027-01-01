@@ -16,7 +16,8 @@
         "height": 45,
         "diameter": 36,
         "wallThickness": 1.2,
-        "steelFraction": 0.05,
+        "steelForm": "rebar",
+        "steelFraction": 0.03623,
         "pressureRating": 4,
         "fillLevel": 0,
         "ports": [
@@ -73,6 +74,8 @@
         "barrelThickness": 0.05,
         "barrelBottomGap": 1,
         "barrelTopGap": 1,
+        "bottomPenetrations": 50,
+        "bottomPenetrationDiameter": 0.038,
         "coreBarrelId": "cb-1",
         "ports": [
           {
@@ -90,22 +93,6 @@
               "y": 2
             },
             "direction": "both"
-          },
-          {
-            "id": "rv-1-surge",
-            "position": {
-              "x": 2,
-              "y": -3
-            },
-            "direction": "both"
-          },
-          {
-            "id": "rv-1-spray-out",
-            "position": {
-              "x": 1.5,
-              "y": -4
-            },
-            "direction": "out"
           }
         ],
         "fluid": {
@@ -139,7 +126,6 @@
         "fuelRodCount": 8,
         "actualFuelRodCount": 38000,
         "fuelTemperature": 570,
-        "fuelMeltingPoint": 2800,
         "activeFuelHeight": 3.66,
         "coreBottomElevation": 0.3,
         "controlRodCount": 4,
@@ -175,7 +161,8 @@
           "flowRate": 0
         },
         "nqa1": true,
-        "containedBy": "rv-1"
+        "containedBy": "rv-1",
+        "decayHeatPower": 1000000000
       }
     ],
     [
@@ -189,7 +176,7 @@
           "y": 75
         },
         "rotation": 0,
-        "elevation": 1,
+        "elevation": 9,
         "width": 4.56,
         "height": 20,
         "fillLevel": 0.273,
@@ -258,7 +245,7 @@
           "y": 75
         },
         "rotation": 0,
-        "elevation": 1,
+        "elevation": 9,
         "width": 4,
         "height": 13,
         "hxType": "utube",
@@ -331,7 +318,7 @@
           "y": 75
         },
         "rotation": 0,
-        "elevation": 14,
+        "elevation": 22,
         "units": 3,
         "barrelDiameter": 1,
         "height": 3,
@@ -383,6 +370,8 @@
       {
         "id": "pump-1",
         "type": "pump",
+        "ratedRpm": 1200,
+        "flywheelInertia": 2500,
         "label": "Reactor Coolant Pump",
         "position": {
           "x": 48,
@@ -469,6 +458,14 @@
               "y": -5
             },
             "direction": "in"
+          },
+          {
+            "id": "pzr-1-relief",
+            "position": {
+              "x": 0.8,
+              "y": -5
+            },
+            "direction": "out"
           }
         ],
         "fluid": {
@@ -480,6 +477,185 @@
         },
         "nqa1": true,
         "containedBy": "bui-1"
+      }
+    ],
+    [
+      "val-psv-1",
+      {
+        "id": "val-psv-1",
+        "type": "valve",
+        "label": "Pzr Safety Valve",
+        "valveType": "relief",
+        "position": {
+          "x": 47,
+          "y": 67
+        },
+        "rotation": 0,
+        "elevation": 24,
+        "diameter": 0.15,
+        "opening": 0,
+        "volume": 0.15,
+        "pressureRating": 190,
+        "setpoint": 17100000,
+        "blowdown": 0.06,
+        "ports": [
+          {
+            "id": "val-psv-1-in",
+            "position": {
+              "x": -0.1,
+              "y": 0
+            },
+            "direction": "in"
+          },
+          {
+            "id": "val-psv-1-out",
+            "position": {
+              "x": 0.1,
+              "y": 0
+            },
+            "direction": "out"
+          }
+        ],
+        "fluid": {
+          "temperature": 618,
+          "pressure": 15500000,
+          "phase": "vapor",
+          "quality": 1,
+          "flowRate": 0
+        },
+        "nqa1": true,
+        "containedBy": "bui-1"
+      }
+    ],
+    [
+      "prt-1",
+      {
+        "id": "prt-1",
+        "type": "tank",
+        "label": "Pressurizer Relief Tank",
+        "position": {
+          "x": 50,
+          "y": 65
+        },
+        "rotation": 0,
+        "elevation": 0,
+        "width": 3.6,
+        "height": 5,
+        "fillLevel": 0.75,
+        "pressureRating": 7,
+        "ports": [
+          {
+            "id": "prt-1-in",
+            "position": {
+              "x": 0,
+              "y": -2.5
+            },
+            "direction": "both"
+          }
+        ],
+        "fluid": {
+          "temperature": 320,
+          "pressure": 10500,
+          "phase": "two-phase",
+          "quality": 0.001,
+          "flowRate": 0
+        },
+        "nqa1": true,
+        "containedBy": "bui-1"
+      }
+    ],
+    [
+      "val-mssv-1",
+      {
+        "id": "val-mssv-1",
+        "type": "valve",
+        "label": "SG Safety Valve A",
+        "valveType": "relief",
+        "position": {
+          "x": 73,
+          "y": 64
+        },
+        "rotation": 0,
+        "elevation": 15,
+        "diameter": 0.15,
+        "opening": 0,
+        "volume": 0.2,
+        "pressureRating": 100,
+        "setpoint": 7200000,
+        "blowdown": 0.05,
+        "ports": [
+          {
+            "id": "val-mssv-1-in",
+            "position": {
+              "x": -0.1,
+              "y": 0
+            },
+            "direction": "in"
+          },
+          {
+            "id": "val-mssv-1-out",
+            "position": {
+              "x": 0.1,
+              "y": 0
+            },
+            "direction": "out"
+          }
+        ],
+        "fluid": {
+          "temperature": 549,
+          "pressure": 6000000,
+          "phase": "vapor",
+          "quality": 1,
+          "flowRate": 0
+        },
+        "nqa1": true
+      }
+    ],
+    [
+      "val-mssv-2",
+      {
+        "id": "val-mssv-2",
+        "type": "valve",
+        "label": "SG Safety Valve B",
+        "valveType": "relief",
+        "position": {
+          "x": 77,
+          "y": 64
+        },
+        "rotation": 0,
+        "elevation": 15,
+        "diameter": 0.15,
+        "opening": 0,
+        "volume": 0.2,
+        "pressureRating": 100,
+        "setpoint": 7400000,
+        "blowdown": 0.05,
+        "ports": [
+          {
+            "id": "val-mssv-2-in",
+            "position": {
+              "x": -0.1,
+              "y": 0
+            },
+            "direction": "in"
+          },
+          {
+            "id": "val-mssv-2-out",
+            "position": {
+              "x": 0.1,
+              "y": 0
+            },
+            "direction": "out"
+          }
+        ],
+        "fluid": {
+          "temperature": 549,
+          "pressure": 6000000,
+          "phase": "vapor",
+          "quality": 1,
+          "flowRate": 0
+        },
+        "nqa1": true
       }
     ],
     [
@@ -503,7 +679,7 @@
         "ratedPower": 330000000,
         "ratedSteamFlow": 550,
         "efficiency": 0.85,
-        "governorValve": 1,
+        "governorValve": 0,
         "generatorEfficiency": 0.98,
         "ports": [
           {
@@ -561,6 +737,7 @@
         "fillLevel": 0.17,
         "coolingWaterTemp": 293,
         "coolingWaterFlow": 50000,
+        "coolingWaterRunning": false,
         "coolingCapacity": 680000000,
         "tubeCount": 20000,
         "ports": [
@@ -788,7 +965,7 @@
         "rotation": -0.3217505543966428,
         "diameter": 0.798,
         "thickness": 0.042,
-        "length": 15.93,
+        "length": 14.2,
         "pressureRating": 172,
         "ports": [
           {
@@ -802,7 +979,7 @@
           {
             "id": "pipe-cb-1-hx-1-right",
             "position": {
-              "x": 15.93,
+              "x": 14.2,
               "y": 0
             },
             "direction": "both"
@@ -820,7 +997,7 @@
           "x": 53.1,
           "y": 75.63
         },
-        "endElevation": 0.05,
+        "endElevation": 8.05,
         "containedBy": "bui-1",
         "nqa1": true
       }
@@ -838,7 +1015,7 @@
         "rotation": 2.1815222911841055,
         "diameter": 0.798,
         "thickness": 0.042,
-        "length": 9.63,
+        "length": 14.2,
         "pressureRating": 172,
         "ports": [
           {
@@ -852,7 +1029,7 @@
           {
             "id": "pipe-hx-1-pump-1-right",
             "position": {
-              "x": 9.63,
+              "x": 14.2,
               "y": 0
             },
             "direction": "both"
@@ -865,7 +1042,7 @@
           "quality": 0,
           "flowRate": 0
         },
-        "elevation": 0.05,
+        "elevation": 8.05,
         "endPosition": {
           "x": 48.36,
           "y": 84.48
@@ -888,7 +1065,7 @@
         "rotation": -2.582993338246232,
         "diameter": 0.757,
         "thickness": 0.04,
-        "length": 8.89,
+        "length": 10.2,
         "pressureRating": 172,
         "ports": [
           {
@@ -902,7 +1079,7 @@
           {
             "id": "pipe-pump-1-rv-1-right",
             "position": {
-              "x": 8.89,
+              "x": 10.2,
               "y": 0
             },
             "direction": "both"
@@ -938,7 +1115,7 @@
         "rotation": 1.5707963267948966,
         "diameter": 0.564,
         "thickness": 0.01,
-        "length": 5.76,
+        "length": 6.8,
         "pressureRating": 6,
         "ports": [
           {
@@ -952,7 +1129,7 @@
           {
             "id": "pipe-condenser-1-cond-pump-1-right",
             "position": {
-              "x": 5.76,
+              "x": 6.8,
               "y": 0
             },
             "direction": "both"
@@ -1042,14 +1219,14 @@
       "resistanceCoeff": 1.5
     },
     {
-      "fromComponentId": "rv-1",
-      "fromPortId": "rv-1-surge",
+      "fromComponentId": "pipe-cb-1-hx-1",
+      "fromPortId": "pipe-cb-1-hx-1-left",
       "toComponentId": "pzr-1",
       "toPortId": "pzr-1-bottom",
-      "fromElevation": 9,
+      "fromElevation": 0.4,
       "toElevation": 0,
       "flowArea": 0.05,
-      "length": 5
+      "length": 10
     },
     {
       "fromComponentId": "sg-1",
@@ -1059,7 +1236,7 @@
       "fromElevation": 19.9,
       "toElevation": 0,
       "flowArea": 0.1,
-      "length": 30
+      "length": 35
     },
     {
       "fromComponentId": "turbine-1",
@@ -1069,7 +1246,7 @@
       "fromElevation": 0,
       "toElevation": 6,
       "flowArea": 20,
-      "length": 3,
+      "length": 7.3,
       "resistanceCoeff": 1
     },
     {
@@ -1098,7 +1275,7 @@
       "fromElevation": 0,
       "toElevation": 0,
       "flowArea": 0.05,
-      "length": 3
+      "length": 9.6
     },
     {
       "fromComponentId": "fw-pump-1",
@@ -1108,7 +1285,7 @@
       "fromElevation": 0,
       "toElevation": 0,
       "flowArea": 0.05,
-      "length": 3
+      "length": 8.4
     },
     {
       "fromComponentId": "val-fwcv-1",
@@ -1118,17 +1295,17 @@
       "fromElevation": 0,
       "toElevation": 12,
       "flowArea": 0.05,
-      "length": 20
+      "length": 29
     },
     {
-      "fromComponentId": "rv-1",
-      "fromPortId": "rv-1-spray-out",
+      "fromComponentId": "pipe-pump-1-rv-1",
+      "fromPortId": "pipe-pump-1-rv-1-right",
       "toComponentId": "val-spray-1",
       "toPortId": "val-spray-1-in",
-      "fromElevation": 11,
+      "fromElevation": 0.38,
       "toElevation": 0,
-      "flowArea": 0.001,
-      "length": 15
+      "flowArea": 0.005,
+      "length": 20
     },
     {
       "fromComponentId": "val-spray-1",
@@ -1137,7 +1314,7 @@
       "toPortId": "pzr-1-spray",
       "fromElevation": 0,
       "toElevation": 9.5,
-      "flowArea": 0.001,
+      "flowArea": 0.005,
       "length": 8
     },
     {
@@ -1188,6 +1365,67 @@
       "length": 2,
       "resistanceCoeff": 3,
       "initialFlowRate": 750
+    },
+    {
+      "fromComponentId": "pzr-1",
+      "fromPortId": "pzr-1-relief",
+      "toComponentId": "val-psv-1",
+      "toPortId": "val-psv-1-in",
+      "fromElevation": 9.8,
+      "toElevation": 0,
+      "flowArea": 0.018,
+      "length": 4,
+      "fromPhaseTolerance": 0
+    },
+    {
+      "fromComponentId": "val-psv-1",
+      "fromPortId": "val-psv-1-out",
+      "toComponentId": "prt-1",
+      "toPortId": "prt-1-in",
+      "fromElevation": 0,
+      "toElevation": 0.5,
+      "flowArea": 0.018,
+      "length": 35.5
+    },
+    {
+      "fromComponentId": "sg-1",
+      "fromPortId": "sg-1-steam",
+      "toComponentId": "val-mssv-1",
+      "toPortId": "val-mssv-1-in",
+      "fromElevation": 19.9,
+      "toElevation": 0,
+      "flowArea": 0.018,
+      "length": 25
+    },
+    {
+      "fromComponentId": "val-mssv-1",
+      "fromPortId": "val-mssv-1-out",
+      "toComponentId": "atmosphere",
+      "toPortId": "environment",
+      "fromElevation": 0,
+      "toElevation": 20,
+      "flowArea": 0.018,
+      "length": 8
+    },
+    {
+      "fromComponentId": "sg-1",
+      "fromPortId": "sg-1-steam",
+      "toComponentId": "val-mssv-2",
+      "toPortId": "val-mssv-2-in",
+      "fromElevation": 19.9,
+      "toElevation": 0,
+      "flowArea": 0.018,
+      "length": 28
+    },
+    {
+      "fromComponentId": "val-mssv-2",
+      "fromPortId": "val-mssv-2-out",
+      "toComponentId": "atmosphere",
+      "toPortId": "environment",
+      "fromElevation": 0,
+      "toElevation": 20,
+      "flowArea": 0.018,
+      "length": 8
     }
   ]
 }

@@ -17,7 +17,15 @@
  *   it rides the gas flow like one (which is how aerosols move), its moles
  *   are tiny so its pressure contribution is negligible, and reusing the NCG
  *   machinery gives radionuclide transport through breaks, valves, and
- *   containment for free. Deposition/plate-out is not modeled.
+ *   containment for free. Settling and agglomeration: aerosol.ts.
+ * - AeroN - HOW MANY PARTICLES that CsI aerosol is divided into, in mol of
+ *   particles (1 mol = Avogadro's number of them). Even less of a gas than
+ *   CsI, and here for the same reason: a particle count has to travel with
+ *   the mass it counts, through every break, valve, filter and fan in the
+ *   plant, or the size the pair implies is nonsense the first time gas
+ *   moves. Every transport path the gas composition has is a path the count
+ *   needs, and there is exactly one of those. See aerosol.ts for what the
+ *   ratio of the two means.
  */
 
 // ============================================================================
@@ -35,12 +43,12 @@ import { waterViscosity } from './steam-transport';
  * Each species has distinct thermodynamic properties.
  */
 export type GasSpecies = 'N2' | 'O2' | 'H2' | 'He' | 'CO' | 'CO2' | 'Xe' | 'Ar' | 'CsI'
-  | 'FuelVapor' | 'HCl';
+  | 'AeroN' | 'FuelVapor' | 'HCl';
 
 /**
  * All supported gas species in order.
  */
-export const ALL_GAS_SPECIES: readonly GasSpecies[] = ['N2', 'O2', 'H2', 'He', 'CO', 'CO2', 'Xe', 'Ar', 'CsI', 'FuelVapor', 'HCl'] as const;
+export const ALL_GAS_SPECIES: readonly GasSpecies[] = ['N2', 'O2', 'H2', 'He', 'CO', 'CO2', 'Xe', 'Ar', 'CsI', 'AeroN', 'FuelVapor', 'HCl'] as const;
 
 /**
  * Gas composition - moles of each species present.
@@ -56,6 +64,19 @@ export interface GasComposition {
   Xe: number;   // mol - xenon
   Ar: number;   // mol - argon
   CsI: number;  // mol - cesium iodide aerosol (radioactive fission product)
+  /**
+   * mol of PARTICLES the CsI above is divided into (1 mol = 6.022e23 of
+   * them), from which aerosol.ts reads the size of the cloud.
+   *
+   * It is a count, not a substance, so the "mass" the gas machinery gives it
+   * (its molecular weight below) is a billionth of the aerosol it counts and
+   * its partial pressure is a billionth of CsI's already negligible one -
+   * both far under the rounding of anything that reads them. What it buys is
+   * that the count cannot come apart from the mass: they leave through the
+   * same break, ride the same fan, and are caught by the same filter,
+   * because they are the same kind of thing to every transport path here.
+   */
+  AeroN: number;
   /**
    * mol - LUMPED hydrocarbon fuel vapour, surrogate CH2.
    *
@@ -86,6 +107,15 @@ export interface GasComposition {
 }
 
 /**
+ * The two entries that are one cloud of aerosol rather than a gas: its mass
+ * and the count of particles that mass is divided into. They are caught by a
+ * filter together, let through together, and must never be separated - a mass
+ * without its count has no size (aerosol.ts).
+ */
+export const AEROSOL_SPECIES: readonly GasSpecies[] = ['CsI', 'AeroN'] as const;
+export const isAerosolSpecies = (s: GasSpecies): boolean => s === 'CsI' || s === 'AeroN';
+
+/**
  * Create an empty gas composition (all zeros).
  */
 export function emptyGasComposition(): GasComposition {
@@ -99,6 +129,7 @@ export function emptyGasComposition(): GasComposition {
     Xe: 0,
     Ar: 0,
     CsI: 0,
+    AeroN: 0,
     FuelVapor: 0,
     HCl: 0
   };
@@ -291,6 +322,22 @@ export const GAS_PROPERTIES: Record<GasSpecies, GasPropertyData> = {
     name: 'Cesium Iodide (fission products)',
     formula: 'CsI'
   },
+  AeroN: {
+    // A mole of PARTICLES, not of molecules (GasComposition.AeroN). Given
+    // CsI's molar mass so that every ratio the mixing rules take of it stays
+    // in a normal range; the mass that puts in a node is ~1e-9 of the
+    // aerosol's own, which is ~1e-9 of the node's.
+    molecularWeight: 0.2598,    // kg/mol - see above: bookkeeping, not physics
+    cp: 20.79,                  // J/(mol·K) - as CsI: no thermal role at all
+    cv: 12.47,
+    gamma: 1.67,
+    rotationalModes: 0,
+    vibrationalTemperatures: [],
+    formationEnthalpy: 0,
+    color: '#ff30c0',           // as CsI: it is the same cloud
+    name: 'Aerosol particle count',
+    formula: 'N'
+  },
   /**
    * Lumped hydrocarbon fuel vapour, surrogate CH2 (see GasComposition).
    *
@@ -354,6 +401,7 @@ const GAS_TRANSPORT: Record<GasSpecies, { k300: number; mu300: number }> = {
   Xe:  { k300: 0.0057, mu300: 2.30e-5 },
   Ar:  { k300: 0.0177, mu300: 2.26e-5 },
   CsI: { k300: 0.005,  mu300: 2.30e-5 }, // aerosol - never thermally significant
+  AeroN: { k300: 0.005, mu300: 2.30e-5 }, // a count, not a gas: as CsI
   FuelVapor: { k300: 0.015, mu300: 0.75e-5 }, // ~propane/butane vapour
   HCl: { k300: 0.0133, mu300: 1.46e-5 },
 };
@@ -425,8 +473,8 @@ function wilkePhi(mu_i: number, M_i: number, mu_j: number, M_j: number): number 
  * phi_ij for every ordered pair of species in the table, precomputed once.
  *
  * phi depends only on the 300 K viscosities and the molecular weights, both
- * constants, so the whole 9x9 matrix is fixed at module load: 81 entries, two
- * pows and a sqrt each, paid once instead of per call. This is what keeps the
+ * constants, so the whole matrix is fixed at module load: one entry per
+ * ordered pair, two pows and a sqrt each, paid once instead of per call. This is what keeps the
  * O(n^2) mixing rule affordable in the rate solver - the inner loop that
  * remains is a multiply-add per pair with no transcendentals in it.
  *
@@ -444,8 +492,8 @@ const TRANSPORT_PHI: readonly number[][] = ALL_GAS_SPECIES.map(si =>
  * anything that could call back in, and allocating four arrays per evaluation
  * cost more than the mixing arithmetic does.
  */
-const nPresent = new Int32Array(9);     // index into ALL_GAS_SPECIES
-const xPresent = new Float64Array(9);   // mole fraction
+const nPresent = new Int32Array(ALL_GAS_SPECIES.length);     // index into ALL_GAS_SPECIES
+const xPresent = new Float64Array(ALL_GAS_SPECIES.length);   // mole fraction
 let countPresent = 0;
 
 /** Fill the scratch buffers; returns false for a composition with no moles. */
@@ -705,6 +753,10 @@ export const FULLER_DIFFUSION_VOLUMES: Record<DiffusingSpecies, number> = {
   // diffusing reactant, so nothing currently depends on it - if something
   // ever does, replace this with a measured value first.
   CsI: 70,
+  // The particle count diffuses with the mass it counts, so it is given the
+  // same volume: anything else would change the cloud's size by diffusing
+  // along a path, which is not a thing diffusion does.
+  AeroN: 70,
 };
 
 /** Molecular weight (kg/mol) of any diffusing species, steam included. */

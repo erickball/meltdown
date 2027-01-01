@@ -38,12 +38,12 @@
  *   a controller silently doing nothing is the worst failure mode.
  */
 
-import { pumpDischargePaths } from './pump-curve';
+import { PD_SLIP, pumpDischargePaths, pumpShutoffFraction } from './pump-curve';
 import { SimulationState, ControllerState, ControllerSignal, ControllerSensorKind, FlowNode, PumpState, ValveState } from '../types';
 import { ConstraintOperator } from '../rk45-solver';
 import type { PhaseLayers } from '../../types';
 import { cloneSimulationState } from '../solver';
-import { saturationPressure } from '../water-properties';
+import { coolantOf } from '../coolant';
 import { nodeGasVolume } from '../mixture-properties';
 import { nodeVoidProfile, profileLayers } from './phase-profile';
 import { evaluateOtsgSections, otsgMetalZones } from './otsg-operator';
@@ -945,7 +945,7 @@ export class ControlSystemOperator implements ConstraintOperator {
           // c_eff ~ 6 kJ/kg-K (saturated-liquid c_p scale); factor-of-2 error
           // in c_eff only shifts lambda, which the SIMC margins absorb.
           const T = node.fluid.temperature;
-          const dPsat_dT = (saturationPressure(T + 0.5) - saturationPressure(T - 0.5));
+          const dPsat_dT = (coolantOf(node).saturationPressure(T + 0.5) - coolantOf(node).saturationPressure(T - 0.5));
           const cEff = 6000;
           return Math.max(1e-12, dPsat_dT) / (node.fluid.mass * cEff);
         }
@@ -1086,6 +1086,8 @@ export class ControlSystemOperator implements ConstraintOperator {
       case 'pump-speed': {
         const pump = state.components.pumps.get(targetId);
         if (!pump) throw new Error(`[ControlSystem] '${ctl.id}': pump '${targetId}' not found`);
+        // Flow follows speed whatever the pressure
+        if (pump.pumpType === 'positive') return (1 + PD_SLIP) * pump.ratedFlow;
         const paths = pumpDischargePaths(pump);
         const live = Math.abs(paths.reduce(
           (sum, path) => sum + this.readConnectionFlow(state, path, ctl.id), 0));
@@ -1127,7 +1129,12 @@ export class ControlSystemOperator implements ConstraintOperator {
         const rho = pumpNode.fluid.phase === 'liquid'
           ? nodeLiquidDensity(pumpNode) : pumpNode.fluid.mass / pumpNode.volume;
         const h0 = this.pumpStaticHead(state, conn, pumpNode, rho) / (rho * 9.81 * pump.ratedHead);
-        const frictionless = 5 * s * pump.ratedFlow * pump.ratedFlow / flow;
+        // (That is without limit as the pump's own flow goes to nothing, as
+        // behind a check valve that has just shut: a loop with no gain left to
+        // move on, and steps of a millisecond to follow it. The flow a
+        // three-element loop is to match is not the pump's, and limiting the
+        // gain there has a PWR's feed overshoot as it starts)
+        const frictionless = 5 * s * pump.ratedFlow * pump.ratedFlow / (steady ? flow : Math.max(flow, floor));
         const margin = s * s - h0 / 1.25;
         const gain = margin > 0 ? Math.min(frictionless, flow * s / margin) : frictionless;
         return Math.max(floor, gain);
@@ -1192,7 +1199,11 @@ export class ControlSystemOperator implements ConstraintOperator {
       visited.add(nodeId);
       const node = state.flowNodes.get(nodeId);
       if (!node) throw new Error(`[ControlSystem] flow node '${nodeId}' not found downstream of pump node '${pumpNode.id}'`);
-      const takesUpFlow = node.fluid.phase !== 'liquid' || nodeGasVolume(node) > 0;
+      // (Gas in a full node has only the room it squeezes the water aside for,
+      // and gives about as little as the water does. Counted as a vapour space,
+      // 1e-20 mol of hydrogen in a feed pump put a condensate pump's gain out
+      // by five.)
+      const takesUpFlow = node.fluid.phase !== 'liquid';
       // Onward along the line carrying the most flow out of this node
       let next: { id: string; dz: number } | undefined;
       let most = 0;
@@ -1210,7 +1221,7 @@ export class ControlSystemOperator implements ConstraintOperator {
       // its pressure is what the pump is holding.
       if (!next) return node.fluid.pressure - pumpNode.fluid.pressure + lift;
       const helper = pumpAt.get(nodeId);
-      if (helper) lift -= nodeLiquidDensity(node) * 9.81 * helper.ratedHead * 1.25 * helper.effectiveSpeed ** 2;
+      if (helper) lift -= nodeLiquidDensity(node) * 9.81 * helper.ratedHead * pumpShutoffFraction(helper);
       lift += rho * 9.81 * next.dz;
       nodeId = next.id;
     }

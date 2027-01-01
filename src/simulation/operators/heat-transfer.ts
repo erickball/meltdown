@@ -6,9 +6,9 @@
  * rate-operators.ts replaced them; only the state builder remains.
  */
 
+import { coolantById, type CoolantId, WATER } from '../coolant';
+import { seedAerosolCount } from '../aerosol';
 import { FluidState } from '../types';
-import * as Water from '../water-properties';
-import { superheatedFromTP } from '../water-inverse';
 import { vapourSpace } from '../mixture-properties';
 import { type GasSpecies, emptyGasComposition, R_GAS, ALL_GAS_SPECIES, mixtureEnergy } from '../gas-properties';
 
@@ -26,6 +26,7 @@ export interface NcgPartialPressures {
   Xe?: number;
   Ar?: number;
   CsI?: number;  // fission-product aerosol (never a sensible initial fill)
+  AeroN?: number;  // its particle count (never a sensible initial fill)
   FuelVapor?: number;  // fire product (never a sensible initial fill)
   HCl?: number;        // fire product (never a sensible initial fill)
 }
@@ -55,38 +56,26 @@ export function createFluidState(
   phase: 'liquid' | 'two-phase' | 'vapor',
   quality: number,
   volume: number,
-  ncgPartialPressures?: NcgPartialPressures
+  ncgPartialPressures?: NcgPartialPressures,
+  coolantId?: CoolantId
 ): FluidState {
+  const coolant = coolantById(coolantId);
   // Calculate density based on phase
-  let density: number;
+  let density: number, liquidEnergy = NaN;
 
   if (phase === 'liquid') {
-    // For compressed liquid, use steam table lookup to get the density that
-    // corresponds exactly to this (P, u) point. This ensures dP_feedback = 0
-    // at initialization, since the feedback model uses the same lookup.
-    const u_specific = Water.energyFromTemperature(temperature, 'liquid', 0);
-    const rho_table = Water.lookupCompressedLiquidDensity(pressure, u_specific);
-
-    if (rho_table !== null) {
-      // Use exact steam table density - this minimizes initial pressure feedback
-      density = rho_table;
-    } else {
-      // Fallback to bulk modulus approximation if outside table range
-      const rho_sat = Water.saturatedLiquidDensity(temperature);
-      const P_sat = Water.saturationPressure(temperature);
-      const T_C = temperature - 273.15;
-      const K_physical = Water.bulkModulus(T_C);
-      const dP = Math.max(0, pressure - P_sat);
-      density = rho_sat * (1 + dP / K_physical);
-    }
+    // The density and energy whose state is this temperature and pressure
+    const at = coolant.liquidAt(temperature, pressure);
+    density = at.density;
+    liquidEnergy = at.specificEnergy;
   } else if (phase === 'vapor') {
     // For vapor, use ideal gas with given pressure
     // ρ = P / (R * T), with R = 461.5 J/kg-K for water vapor
-    const R_WATER = 461.5;
-    density = pressure / (R_WATER * temperature);
+    const R_VAPOR = coolant === WATER ? 461.5 : R_GAS / coolant.molarMass;
+    density = pressure / (R_VAPOR * temperature);
 
     // Check if this is superheated steam (P < P_sat at this T)
-    const P_sat = Water.saturationPressure(temperature);
+    const P_sat = coolant.saturationPressure(temperature);
     if (pressure < P_sat * 0.99) {
       // Superheated steam. Invert the steam tables for the (u, v) that
       // actually reads back as this (T, P) - see water-inverse.ts.
@@ -101,15 +90,18 @@ export function createFluidState(
       // worse at high pressure, where steam is least ideal, which is exactly
       // where a once-through SG or a main steam line lives.
       let specificEnergy: number;
-      const inverted = superheatedFromTP(temperature, pressure);
+      const inverted = coolant.superheatedFromTP(temperature, pressure);
       if (inverted) {
         density = 1 / inverted.specificVolume;
         specificEnergy = inverted.specificEnergy;
       } else {
         // Fall back to the closed form, but SAY SO - a silent fallback here
         // reintroduces the initialization step it exists to avoid.
-        const T_sat = Water.saturationTemperature(pressure);
-        const u_sat_g = Water.saturatedVaporEnergy(T_sat);
+        if (coolant !== WATER) {
+          throw new Error(`[createFluidState] no ${coolant.name} vapour at ${temperature} K and ${pressure} Pa`);
+        }
+        const T_sat = coolant.saturationTemperature(pressure);
+        const u_sat_g = coolant.saturatedVaporEnergy(T_sat);
         specificEnergy = u_sat_g + 1500 * (temperature - T_sat);
         console.warn(
           `[createFluidState] Could not invert the steam tables for superheated vapour at ` +
@@ -130,6 +122,7 @@ export function createFluidState(
         phase,
         quality,
       };
+      if (coolantId !== undefined) fluidState.coolant = coolantId;
 
       // Add NCG if specified (a gas-only node: the gas has the whole volume)
       fluidState.gasVolume = volume;
@@ -151,6 +144,7 @@ export function createFluidState(
         }
 
         if (hasNcg) {
+          seedAerosolCount(ncg); // aerosol somebody put there by hand has no size of its own
           fluidState.ncg = ncg;
           // Add NCG partial pressure to total pressure (Dalton's law)
           fluidState.pressure += totalNcgPressure;
@@ -165,13 +159,13 @@ export function createFluidState(
     }
   } else {
     // Two-phase mixture - pressure is locked to saturation
-    const rho_f = Water.saturatedLiquidDensity(temperature);
-    const rho_g = Water.saturatedVaporDensity(temperature);
+    const rho_f = coolant.saturatedLiquidDensity(temperature);
+    const rho_g = coolant.saturatedVaporDensity(temperature);
     density = 1 / (quality / rho_g + (1 - quality) / rho_f);
   }
 
   const mass = density * volume;
-  const specificEnergy = Water.energyFromTemperature(temperature, phase, quality);
+  const specificEnergy = phase === 'liquid' ? liquidEnergy : coolant.energyFromTemperature(temperature, phase, quality);
   const internalEnergy = mass * specificEnergy;
 
   // Create base fluid state
@@ -183,6 +177,7 @@ export function createFluidState(
     phase,
     quality,
   };
+  if (coolantId !== undefined) fluidState.coolant = coolantId;
 
   // The room the gas has: what the liquid leaves it. A declared partial
   // pressure means that pressure IN THAT ROOM, so the moles follow from the
@@ -190,15 +185,16 @@ export function createFluidState(
   // 0.79 bar of N2 over its water, and a liquid-full node with a gas partial
   // holds only the little the gas can squeeze room for (see vapourSpace).
   const liquidMass = phase === 'vapor' ? 0 : mass * (1 - Math.max(0, Math.min(1, phase === 'liquid' ? 0 : quality)));
-  const liquidVolume0 = liquidMass > 0 ? liquidMass / Water.saturatedLiquidDensity(temperature) : 0;
-  fluidState.gasVolume = vapourSpace(liquidVolume0, volume, 0, temperature);
+  const Ts = phase === 'liquid' ? coolant.liquidSaturationTemperature(specificEnergy) : temperature;
+  const liquidVolume0 = liquidMass > 0 ? liquidMass / coolant.saturatedLiquidDensity(Ts) : 0;
+  fluidState.gasVolume = vapourSpace(liquidVolume0, volume, 0, temperature, coolant);
 
   // Add NCG if specified
   if (ncgPartialPressures && Object.keys(ncgPartialPressures).length > 0) {
     // Convert partial pressures (bar) to moles using ideal gas law over the
     // vapour space: n = P V_gas / RT. The gas's own pressure opens a little
-    // more room by compressing the liquid (V_gas = free + V_liq0 P_gas / K,
-    // the same balance vapourSpace solves the other way round).
+    // more room by squeezing the liquid (the same balance vapourSpace solves
+    // the other way round).
     const ncg = emptyGasComposition();
     let hasNcg = false;
     let totalNcgPressure = 0; // Pa
@@ -208,7 +204,7 @@ export function createFluidState(
     }
     const free = Math.max(0, volume - liquidVolume0);
     const gasVolume = liquidVolume0 > 0
-      ? free + liquidVolume0 * totalNcgPressure / Water.bulkModulus(temperature - 273.15)
+      ? free + liquidVolume0 * (1 - 1 / (1 + coolant.liquidSqueeze(Ts, totalNcgPressure)))
       : volume;
     totalNcgPressure = 0;
 
@@ -224,6 +220,7 @@ export function createFluidState(
     }
 
     if (hasNcg) {
+      seedAerosolCount(ncg); // aerosol somebody put there by hand has no size of its own
       fluidState.ncg = ncg;
       fluidState.gasVolume = gasVolume;
       // Add NCG partial pressure to total pressure (Dalton's law)

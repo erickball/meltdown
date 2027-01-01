@@ -11,6 +11,7 @@
  */
 
 import {
+  addStandardOperators,
   SimulationState,
   SolverMetrics,
   checkScramConditions,
@@ -18,49 +19,19 @@ import {
   resetScram,
   // RK45 solver and operators
   RK45Solver,
-  ConductionRateOperator,
-  ConvectionRateOperator,
-  CladdingOxidationRateOperator,
-  GraphiteOxidationRateOperator,
-  PathDiffusionRateOperator,
-  OtsgRateOperator,
-  OtsgLedgerCheckOperator,
-  OtsgPartitionConstraintOperator,
-  HydrogenCombustionRateOperator,
-  CoriumRelocationRateOperator,
-  McciRateOperator,
-  PebbleSpillRateOperator,
-  FuelPoolSpreadingRateOperator,
-  DiffusionFlameRateOperator,
-  FissionProductReleaseOperator,
-  HeatGenerationRateOperator,
-  NeutronicsRateOperator,
-  FlowRateOperator,
-  FlowMomentumRateOperator,
-  TurbineCondenserRateOperator,
-  FluidStateConstraintOperator,
-  FlowDynamicsConstraintOperator,
-  PumpSpeedRateOperator,
-  SurfaceWaterRateOperator,
-  SurfaceWaterConstraintOperator,
-  BurstCheckOperator,
-  ChokedFlowDisplayOperator,
-  ControlSystemOperator,
 } from '../simulation';
 import type { ScramSetpoints } from '../simulation/operators/neutronics';
 export type { ScramSetpoints } from '../simulation/operators/neutronics';
 import { StateHistory, StateSnapshot, HistoryEpoch, HistoryEvent, SnapshotKind } from './state-history';
 import { cloneSimulationState } from '../simulation/solver';
 import { wireSavedRelocation } from '../simulation/operators/corium';
-import { ElectricalOperator } from '../simulation/electrical';
-import { SlowModeController, type SlowModeStatus } from '../simulation/slow-mode';
+import { peakFuelTemperature } from '../simulation/operators/neutronics';
 
 export type IntegrationMethod = 'euler' | 'rk45';
 
 export interface GameLoopConfig {
   // Simulation speed (1.0 = real time)
   initialSimSpeed: number;
-  maxSimSpeed: number;
   minSimSpeed: number;
 
   // Auto-slowdown during transients
@@ -77,7 +48,6 @@ export interface GameLoopConfig {
 
 const DEFAULT_CONFIG: GameLoopConfig = {
   initialSimSpeed: 1.0,
-  maxSimSpeed: 100.0,
   minSimSpeed: 0.01,  // Allow 100x slower than real time
 
   autoSlowdownEnabled: true,
@@ -102,6 +72,7 @@ export type GameEventType =
   | 'auto-slowdown'
   | 'simulation-error'
   | 'component-burst'
+  | 'detonation'
   // A rupture threshold was crossed on an accepted step but did not survive a
   // refined one, so nothing ruptured. Kept in the history because it is
   // evidence of a pressure excursion the snapshots are unlikely to have caught.
@@ -109,6 +80,7 @@ export type GameEventType =
   | 'scenario'
   | 'shake'
   | 'washed-away'
+  | 'liquid-limit'          // a liquid is hotter than it lasts
   | 'electrical';
 
 export interface GameEvent {
@@ -121,8 +93,8 @@ export interface GameEvent {
 /** Event types the rewind history keeps as timeline markers. The rest
  *  (speed warnings, auto-slowdown, transient alarms) are notifications. */
 export const HISTORY_EVENT_TYPES: ReadonlySet<GameEventType> = new Set<GameEventType>([
-  'scram', 'scram-reset', 'component-burst', 'burst-candidate-cleared', 'scenario', 'shake',
-  'simulation-error', 'washed-away', 'electrical',
+  'scram', 'scram-reset', 'component-burst', 'detonation', 'burst-candidate-cleared', 'scenario', 'shake',
+  'simulation-error', 'washed-away', 'electrical', 'liquid-limit',
 ]);
 
 export class GameLoop {
@@ -173,10 +145,6 @@ export class GameLoop {
   // Last solver metrics (stored for getSolverMetrics)
   private lastMetrics: SolverMetrics | null = null;
 
-  // Slow mode (projective jumping for day-scale transients, see
-  // simulation/slow-mode.ts). Null = off.
-  private slowMode: SlowModeController | null = null;
-
   // Callbacks
   public onStateUpdate?: (state: SimulationState, metrics: SolverMetrics) => void;
 
@@ -218,50 +186,7 @@ export class GameLoop {
         deterministicMode: false,
       });
 
-      // Add rate operators (compute derivatives)
-      this.rk45Solver.addRateOperator(new FlowMomentumRateOperator()); // Flow momentum (dṁ/dt)
-      this.rk45Solver.addRateOperator(new OtsgRateOperator()); // moving-boundary OTSG - MUST precede FlowRate (draw-enthalpy cache)
-      this.rk45Solver.addRateOperator(new FlowRateOperator());          // Mass/energy transport
-      this.rk45Solver.addRateOperator(new PathDiffusionRateOperator()); // molecular diffusion + conduction along a path, the floor under advection
-      // One object, registered in both lists: it supplies the precursor rate
-      // AND pins the prompt-jump power algebraically (see its applyConstraints),
-      // and both halves need the same reactivity model.
-      const neutronics = new NeutronicsRateOperator();
-      this.rk45Solver.addRateOperator(neutronics);
-      this.rk45Solver.addRateOperator(new HeatGenerationRateOperator());
-      this.rk45Solver.addRateOperator(new ConductionRateOperator());
-      this.rk45Solver.addRateOperator(new ConvectionRateOperator());
-      this.rk45Solver.addRateOperator(new CladdingOxidationRateOperator()); // Zr-steam oxidation + H2 generation
-      this.rk45Solver.addRateOperator(new GraphiteOxidationRateOperator()); // graphite air/steam attack -> CO, H2, heat
-      this.rk45Solver.addRateOperator(new HydrogenCombustionRateOperator()); // H2 deflagration when flammable + ignited
-      this.rk45Solver.addRateOperator(new CoriumRelocationRateOperator()); // molten fuel/clad slumps to the lower head
-      this.rk45Solver.addRateOperator(new McciRateOperator()); // ex-vessel corium attacks the concrete basemat
-      this.rk45Solver.addRateOperator(new PebbleSpillRateOperator()); // pebbles drain out of a broken bed onto a heap
-      this.rk45Solver.addRateOperator(new FuelPoolSpreadingRateOperator()); // spilled liquid fuel creeps over its floor
-      this.rk45Solver.addRateOperator(new DiffusionFlameRateOperator()); // a fuel pool burning as a diffusion flame
-      this.rk45Solver.addRateOperator(new FissionProductReleaseOperator()); // Overheated fuel releases Xe/CsI
-      this.rk45Solver.addRateOperator(new TurbineCondenserRateOperator());
-
-      // Add pump speed rate operator (integrates pump ramp-up/coast-down)
-      this.rk45Solver.addRateOperator(new PumpSpeedRateOperator());
-      this.rk45Solver.addRateOperator(new SurfaceWaterRateOperator());
-
-      // Add constraint operators (enforce thermodynamic consistency)
-      this.rk45Solver.addConstraintOperator(new FluidStateConstraintOperator());
-      this.rk45Solver.addConstraintOperator(new OtsgPartitionConstraintOperator()); // boiler tubes: partition-owned pressure overwrites the uniform read
-      // After FluidState/OtsgPartition: pinning N reads reactivity, which reads
-      // coolant temperature and density, which those two have just made
-      // consistent with the stage's (m, U, V).
-      this.rk45Solver.addConstraintOperator(neutronics);
-      this.rk45Solver.addConstraintOperator(new BurstCheckOperator()); // Check for component ruptures
-      this.rk45Solver.addConstraintOperator(new FlowDynamicsConstraintOperator()); // Only computes steady-state for display
-      this.rk45Solver.addConstraintOperator(new ChokedFlowDisplayOperator()); // Sets conn.isChoked for debug display
-      // Electrical network (postAccept): which loads have power. Ahead of the
-      // control system so a cabinet that just lost its supply does not scan.
-      this.rk45Solver.addConstraintOperator(new ElectricalOperator());
-      this.rk45Solver.addConstraintOperator(new ControlSystemOperator()); // Auto-tuned process controllers (finalOnly)
-      this.rk45Solver.addConstraintOperator(new SurfaceWaterConstraintOperator());
-      this.rk45Solver.addConstraintOperator(new OtsgLedgerCheckOperator()); // OTSG economizer ledger vs the wall (finalOnly)
+      addStandardOperators(this.rk45Solver);
 
       // Per accepted substep, log only the dt (three numbers) - full-state
       // snapshots are taken once per frame and on user inputs (see
@@ -281,7 +206,6 @@ export class GameLoop {
    * Reset simulation to a new state
    */
   resetState(newState: SimulationState, design: unknown = null): void {
-    this.slowMode?.reset();
     this.state = newState;
     this.previousPower = newState.neutronics?.power ?? 0;
     this.previousMaxTemp = this.getMaxFuelTemperature();
@@ -380,7 +304,11 @@ export class GameLoop {
         ? this.rk45Solver.getMaxWallTimeMs() / 1000
         : 1 / this.config.targetFrameRate;
       const servedDt = deterministic ? Math.min(frameDt, frameBudget) : frameDt;
-      const simDt = servedDt * this.simSpeed;
+      // Flat out there is no pace to keep: interactively, a day a frame, which
+      // the time budget cuts short; deterministically, one solver step.
+      const wanted = this.simSpeed < Infinity ? servedDt * this.simSpeed
+        : deterministic ? this.rk45Solver!.getCurrentDt() : 86400;
+      const simDt = Math.min(wanted, this.untilScenarioEvent());
 
       // Count the REAL interval, not the capped one: this is wall time the
       // user sat through, and dividing simulated time by it is what makes the
@@ -392,13 +320,8 @@ export class GameLoop {
         if (!this.rk45Solver) {
           throw new Error('[GameLoop] No solver configured');
         }
-        const result = this.slowMode
-          ? this.slowMode.advance(this.rk45Solver, this.state, simDt, frameDt * 1000)
-          : this.rk45Solver.advance(this.state, simDt, frameDt * 1000);
+        const result = this.rk45Solver.advance(this.state, simDt, frameDt * 1000);
         this.state = result.state;
-        // A jump moves the state without solver steps the dt log could
-        // replay: snapshot it like an input, so seeks land on it exactly
-        if ('jump' in result && result.jump) this.recordInputSnapshot();
         this.recordSpeedSample();
 
         // Time the cap threw away is time we fell behind, and the solver cannot
@@ -413,6 +336,7 @@ export class GameLoop {
         if (droppedDt > servedDt * 0.1) {
           result.metrics.isFallingBehind = true;
         }
+        if (this.simSpeed === Infinity) result.metrics.isFallingBehind = false;
 
         this.lastMetrics = result.metrics;
         // Note: State history recording happens via onSubstepComplete callback
@@ -640,7 +564,11 @@ export class GameLoop {
         }
       } else if (this.simSpeed < this.targetSimSpeed && maxChangeFraction < this.config.autoSlowdownThreshold * 0.3) {
         // Things have calmed down - speed back up more aggressively
-        this.simSpeed = Math.min(this.simSpeed * 1.5, this.targetSimSpeed);
+        // (Past what the computer manages, more makes no difference)
+        const achieved = this.getAchievedSpeed();
+        this.simSpeed = achieved !== null && this.simSpeed > 2 * achieved
+          ? this.targetSimSpeed
+          : Math.min(this.simSpeed * 1.5, this.targetSimSpeed);
       }
 
       // Reset accumulators for next window
@@ -656,15 +584,13 @@ export class GameLoop {
   /**
    * Get the maximum fuel temperature for monitoring.
    *
-   * Resolves the neutronics-linked fuel node (factory cores are
-   * `${coreId}-fuel`); the literal 'fuel' id is the legacy hand-built demo
+   * Resolves the neutronics-linked fuel nodes (the hottest cell, in a
+   * nodalized core); the literal 'fuel' id is the legacy hand-built demo
    * name and matched NOTHING for factory plants, which silently disabled
    * the fuel-temperature half of auto-slowdown.
    */
   private getMaxFuelTemperature(): number {
-    const fuelId = this.state.neutronics.fuelNodeId ?? 'fuel';
-    const fuelNode = this.state.thermalNodes.get(fuelId);
-    return fuelNode?.temperature ?? 0;
+    return peakFuelTemperature(this.state) ?? this.state.thermalNodes.get('fuel')?.temperature ?? 0;
   }
 
   /**
@@ -724,7 +650,6 @@ export class GameLoop {
    * Used when switching from construction mode with a new plant configuration
    */
   setSimulationState(newState: SimulationState, design: unknown = null): void {
-    this.slowMode?.reset();
     wireSavedRelocation(newState);
     this.state = newState;
     // Reset tracking variables
@@ -767,7 +692,6 @@ export class GameLoop {
    * timeline there, like any other input.
    */
   rebuildSimulationState(newState: SimulationState, design: unknown, label: string): void {
-    this.slowMode?.reset();
     if (Math.abs(newState.time - this.state.time) > 1e-6) {
       throw new Error(
         `[GameLoop] rebuildSimulationState: the rebuilt state is at t=${newState.time} but the ` +
@@ -844,6 +768,16 @@ export class GameLoop {
   }
 
   /**
+   * Seconds to the scenario's next event, and a hair past it: the solver fires
+   * what is due when it is called, so a request must not run beyond one.
+   */
+  private untilScenarioEvent(): number {
+    const sc = this.state.scenario;
+    const next = sc?.events[sc.fired];
+    return next ? Math.max(0, next.time - this.state.time) + 1e-6 : Infinity;
+  }
+
+  /**
    * Simulated seconds per wall second, averaged over the last
    * ACHIEVED_SPEED_WINDOW of running wall time. Null until two samples exist
    * (nothing has run yet) - callers should show the requested speed instead
@@ -874,28 +808,11 @@ export class GameLoop {
   }
 
   /**
-   * Set simulation speed
+   * Set simulation speed. Infinity runs as fast as the computer can.
    */
   setSimSpeed(speed: number): void {
-    this.simSpeed = Math.max(
-      this.config.minSimSpeed,
-      Math.min(this.config.maxSimSpeed, speed)
-    );
+    this.simSpeed = Math.max(this.config.minSimSpeed, speed);
     this.targetSimSpeed = this.simSpeed;
-  }
-
-  /**
-   * Slow mode on/off. While on, the loop integrates normally in short
-   * windows and jumps the plant forward along its measured drift whenever
-   * the drift is smooth enough to extrapolate (see simulation/slow-mode.ts).
-   */
-  setSlowMode(enabled: boolean): void {
-    if (enabled && !this.slowMode) this.slowMode = new SlowModeController();
-    if (!enabled) this.slowMode = null;
-  }
-
-  getSlowModeStatus(): SlowModeStatus | null {
-    return this.slowMode?.getStatus() ?? null;
   }
 
   setMaxTimestep(maxDt: number): void {
@@ -1252,8 +1169,6 @@ export class GameLoop {
    * outside the solver must leave a snapshot behind it.
    */
   updateState(updater: (state: SimulationState) => SimulationState): void {
-    // An input mid-window would read as drift
-    this.slowMode?.reset();
     this.state = updater(this.state);
     this.recordInputSnapshot();
   }
@@ -1293,7 +1208,6 @@ export class GameLoop {
    * and reset the adaptive timestep to a safe value.
    */
   private adoptSnapshot(snapshot: StateSnapshot): void {
-    this.slowMode?.reset();
     this.state = cloneSimulationState(snapshot.state);
     if (this.rk45Solver) {
       this.rk45Solver.setFlowRatesContext(snapshot.flowRates);

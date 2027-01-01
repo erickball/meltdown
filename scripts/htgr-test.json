@@ -16,7 +16,8 @@
     "height": 45,
     "diameter": 36,
     "wallThickness": 1.2,
-    "steelFraction": 0.05,
+    "steelForm": "rebar",
+    "steelFraction": 0.03623,
     "pressureRating": 4,
     "fillLevel": 0,
     "ports": [
@@ -125,7 +126,6 @@
     "topGap": 1,
     "fuelRodCount": 8,
     "fuelTemperature": 950,
-    "fuelMeltingPoint": 2800,
     "activeFuelHeight": 9,
     "coreBottomElevation": 0.3,
     "controlRodCount": 4,

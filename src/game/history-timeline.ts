@@ -199,6 +199,7 @@ export function formatBandTime(seconds: number, span: number): string {
 export function eventIcon(type: string): string {
   switch (type) {
     case 'component-burst': return '💥';
+    case 'detonation': return '💣';
     case 'scram': return '🛑';
     case 'scram-reset': return '🟢';
     case 'scenario': return '📜';

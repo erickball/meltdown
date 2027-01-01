@@ -86,3 +86,35 @@ export function reactorVolumes(
 export function barrelHeightFromGaps(v: Omit<BarrelGeometrySource, 'wallThickness'>): number {
   return reactorBarrelExtent({ ...v, wallThickness: 0 }).height;
 }
+
+interface CoreSource {
+  coreDiameter?: number; activeFuelHeight?: number; coreHeight?: number; reflectorThickness?: number;
+  innerDiameter?: number; width?: number; height?: number;
+}
+
+/**
+ * The cylinder the fuel stands in (m). A design that states no coreDiameter
+ * has a core as wide as whatever holds it - in the presets a barrel's
+ * innerDiameter IS the active core. A core added from the construction dialog
+ * states its own, which may be narrower than the barrel or tank around it.
+ */
+export function coreCylinder(component: object): { diameter: number; activeHeight: number } {
+  const c = component as CoreSource;
+  return {
+    diameter: c.coreDiameter ?? c.innerDiameter ?? c.width ?? 3.1,
+    // (coreHeight: where a core in a tank kept its height before it was also
+    // written to activeFuelHeight)
+    activeHeight: c.activeFuelHeight ?? c.coreHeight ?? c.height ?? 4,
+  };
+}
+
+/**
+ * Bore of the steel barrel round a core (m). The barrel stands outside any
+ * graphite reflector: it has the bore stated for it, or a wider one where the
+ * reflector does not fit inside that (the presets, whose innerDiameter is the
+ * active core).
+ */
+export function barrelBore(barrel: object): number {
+  const c = barrel as CoreSource;
+  return Math.max(c.innerDiameter ?? 0, coreCylinder(barrel).diameter + 2 * (c.reflectorThickness ?? 0));
+}

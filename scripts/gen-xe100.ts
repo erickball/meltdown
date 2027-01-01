@@ -47,6 +47,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import { fileURLToPath } from 'url';
 import { heatExchangerPorts } from '../src/construction/construction-manager';
+import { lengthenLines } from './lib/lengthen-lines';
 import { designWallThickness, crossVesselWalls, buildingWalls } from '../src/simulation/wall-sizing';
 import { reactorBarrelExtent } from '../src/reactor-geometry';
 import { valveVisualHeight } from '../src/types';
@@ -103,9 +104,9 @@ const START = {
   coreIn: 522,           // K
   coreOut: 994,         // K
   shellMean: 619,        // K - the shell-side helium, averaged up the bundles
-  pebbles: 1095,         // K
-  kernels: 1114,         // K
-  reflector: { inner: 872, outer: 578 },  // K
+  pebbles: 1019,         // K
+  kernels: 1036,         // K
+  reflector: { inner: 896, outer: 573 },  // K
   economizer: 0.724,     // of the tube length, feed end
   superheater: 0.102,    // of the tube length, steam end
   // The boiler is filled as if each section were heated evenly along its
@@ -306,6 +307,10 @@ function building(id: string, label: string, b: { x: number; y: number; width: n
     // checked against each other instead of being taken on trust.
     wallThickness, steelFraction, steelForm: 'rebar',
     pressureRating: P_BUILDING_BAR,
+    // A vented confinement, not a containment: the fuel is what holds the
+    // fission products, and the building lets a helium blowdown out rather
+    // than hold it. The panels' size and setting are placeholders.
+    sealing: 'confinement', ventArea: 1, ventPressure: 0.1,
     fillLevel: 0,
     ports: ports(portList),
     fluid: { temperature: 300, pressure: 101325, phase: 'vapor', quality: 1, flowRate: 0 },
@@ -353,7 +358,7 @@ add('cb-1', {
   position: { x: RPV_X, y: 78 }, rotation: 0, elevation: RPV_LIFT + BARREL.bottom,
   innerDiameter: 2.4, thickness: 0.06, height: CORE_BARREL_HEIGHT, bottomGap: BARREL_GAP, topGap: BARREL_TOP_GAP,
   fuelRodCount: 8, fuelTemperature: START.kernels, matrixStartTemperature: START.pebbles,
-  reflectorStartTemperature: START.reflector, fuelMeltingPoint: 2800,
+  reflectorStartTemperature: START.reflector,
   activeFuelHeight: 8.9, coreBottomElevation: CORE_BOTTOM_IN_BARREL,
   controlRodCount: 6, controlRodPosition: 0.85,
   initializeCritical: true, excessReactivity: 0.025,
@@ -469,10 +474,10 @@ add('hx-1', {
 // Two helium circulators in parallel, mounted above the bundle INSIDE the SG
 // vessel: they draw from the vessel space under the dome and discharge into
 // the cross-vessel annulus. Each carries half the design flow at the same
-// 1.4 bar rise. Head is rho*g*H with the NCG density included, so a gas
+// 1.6 bar rise, most of it for the pebble bed (1.25 bar). Head is rho*g*H with the NCG density included, so a gas
 // circulator needs a very large "head" in metres to make a modest pressure
-// rise: helium at 60 bar / 533 K is only ~5.4 kg/m3, so 1.4 bar takes
-// ~2600 m. Each gets a discharge non-return
+// rise: helium at 60 bar / 533 K is only ~5.4 kg/m3, so 1.6 bar takes
+// ~3000 m. Each gets a discharge non-return
 // flap, as parallel machines must: without one a tripped circulator is an
 // open bypass through which its running twin short-circuits.
 // containedBy the tank: the casings are gauged against, and would burst into,
@@ -484,7 +489,7 @@ function circulator(id: string, label: string, x: number, orientation: string) {
     type: 'pump', label,
     position: { x, y: 78 }, rotation: 0, elevation: CIRCULATOR_BASE,
     diameter: 0.9, running: true, speed: 0.93,
-    ratedFlow: 40, ratedHead: 2600, orientation, dischargeCheck: true,
+    ratedFlow: 40, ratedHead: 3000, orientation, dischargeCheck: true,
     ports: orientation === 'right-left'
       ? ports([[`${id}-inlet`, 0.5, 0, 'in'], [`${id}-outlet`, -0.5, 0, 'out']])
       : ports([[`${id}-inlet`, -0.5, 0, 'in'], [`${id}-outlet`, 0.5, 0, 'out']]),
@@ -1302,10 +1307,10 @@ for (const [id, label, x, y, opening, temperature, pressure] of [
 // The panels stand in the control building, three rows of four.
 const CTL_BLDG = { x: 80, y: 57, width: 16, length: 12, height: 5 };
 add('bui-ctl', {
-  type: 'building', label: 'Control Building',
+  type: 'building', label: 'Control Building', sealing: 'sealed',
   position: { x: CTL_BLDG.x, y: CTL_BLDG.y }, rotation: 0, elevation: 0,
   shape: 'rectangle', width: CTL_BLDG.width, length: CTL_BLDG.length, height: CTL_BLDG.height,
-  wallThickness: 0.6, steelFraction: 0.05, pressureRating: 2,
+  wallThickness: 0.6, steelFraction: 0.04022, steelForm: 'rebar', pressureRating: 2,
   fillLevel: 0, ports: [],
   fluid: { temperature: 293, pressure: 101325, phase: 'vapor', quality: 1, flowRate: 0 },
   initialNcg: AIR,
@@ -1565,13 +1570,11 @@ controller('ctl-makeup-1', 'Hotwell Makeup', 2, 3, {
 // draw arrives as a step. 78.6 kg/s of helium carries 200 MWt across the
 // 490 K core rise; 77 kg/s of water is the design steam/feed flow.
 const HE_FLOW_INIT = THERMAL_POWER / (5195 * (T_CORE_OUT - T_CORE_IN));
-// Top plenum -> core top, then down through the bed. The pebble bed IS the
-// loop's dominant flow resistance (Ergun ~0.5-1 bar through 8.9 m of 60 mm
-// spheres at design flow); K = 550 on the 1.76 m2 void free-area reproduces
-// it, and it rides on this connection.
+// Top plenum -> core top, then down through the bed. The pebbles, the loop's
+// dominant flow resistance, are added by the factory from the core's own design.
 connect('rv-1', 'rv-1-core-in', 'cb-1', 'cb-1-top',
   { initialFlowRate: HE_FLOW_INIT, fromElevation: BARREL.top + BARREL_TOP_GAP / 2, toElevation: CORE_BARREL_HEIGHT,
-    flowArea: 1.76, length: 8.9, resistanceCoeff: 550 });
+    flowArea: 1.76, length: 8.9, resistanceCoeff: 1.5 });
 // Core bottom -> hot gas duct inner pipe, at the duct centerline
 connect('cb-1', 'cb-1-bottom', 'cv-1', 'cv-1-inner-in',
   { initialFlowRate: HE_FLOW_INIT, fromElevation: 0, toElevation: DUCT_OD / 2, flowArea: 0.78, length: 3, resistanceCoeff: 1.5 });
@@ -1849,6 +1852,13 @@ connect('val-rccs-vb-1', 'val-rccs-vb-1-out', 'rccs-tank-1', 'rccs-tank-1-vb',
   { fromElevation: 0, toElevation: 16, flowArea: 0.0177, length: 1, resistanceCoeff: 2 });
 
 // ---------------------------------------------------------------------------
+// The lengths above are what each line would be with everything close by. One
+// that cannot reach across the layout as it stands is as long as it has to be,
+// and a line that states none (half of the pipe it joins) lengthens that pipe.
+// ---------------------------------------------------------------------------
+lengthenLines(components as unknown as Parameters<typeof lengthenLines>[0], connections as unknown as Parameters<typeof lengthenLines>[1]);
+
+// ---------------------------------------------------------------------------
 const out = { components, connections };
 const target = path.join(OUT_DIR, 'xe100.json');
 fs.writeFileSync(target, JSON.stringify(out, null, 2) + '\n');
@@ -1868,7 +1878,7 @@ const stationBlackout = {
     'the reflector-to-cavity heat path alone.',
   events: [{
     time: SETTLE,
-    message: 'Station blackout - circulators, feed and condensate pumps tripped, turbine shut, rods dropped',
+    message: 'Station blackout - circulators, feed, condensate and cooling water pumps tripped, turbine shut, rods dropped',
     actions: [
       // Loss of ALL forced cooling, the design-basis event this plant is
       // built around - not just the helium circulators. A station blackout
@@ -1878,6 +1888,8 @@ const stationBlackout = {
       { kind: 'pump', id: 'fw-pump-1', running: false, speed: 0 },
       { kind: 'pump', id: 'fw-pump-2', running: false, speed: 0 },
       { kind: 'pump', id: 'cond-pump-1', running: false, speed: 0 },
+      // The condenser's cooling water pumps
+      { kind: 'pump', id: 'condenser-1', running: false, speed: 0 },
       // Speed controllers off with the machines they drive, or they wind up
       // commanding a dead machine and slam the speed back the moment anything
       // returns.

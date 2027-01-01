@@ -1,7 +1,8 @@
-import { averageState, outLines, turnover } from './operators/flushed-node';
+import { pumpDriven } from './operators/pump-curve';
+import { addGasFlow, averageState, flushes, outEnthalpy, outGasShare, outLines } from './operators/flushed-node';
 import { fireDueScenarioEvents } from './scenario';
-import { applyStiffConvection, clearStiffConvection } from './operators/stiff-convection';
-import { clearStarvedOxidant, feedStarvedCladding, planStarvedOxidant } from './operators/starved-oxidant';
+import { applyStiffConvection, clearStiffConvection, withBoilingNow } from './operators/stiff-convection';
+import { clearStarvedOxidant, feedStarvedMetal, planStarvedOxidant } from './operators/starved-oxidant';
 /**
  * RK45 Solver with Embedded Error Estimation
  *
@@ -19,26 +20,34 @@ import { clearStarvedOxidant, feedStarvedCladding, planStarvedOxidant } from './
  * - Solver combines rates using RK45 and adjusts timestep based on error
  */
 
-import { SimulationState, SolverMetrics, ErrorContributor, PressureSolverConfig, DEFAULT_PRESSURE_SOLVER_CONFIG, SANITY_PRESSURE_TOLERANCE, SANITY_PRESSURE_SCALE_FLOOR, AtmosphereRelease, NodeRateRecord } from './types';
+import { SimulationState, type FlowNode, SolverMetrics, ErrorContributor, PressureSolverConfig, DEFAULT_PRESSURE_SOLVER_CONFIG, SANITY_PRESSURE_TOLERANCE, SANITY_PRESSURE_SCALE_FLOOR, AtmosphereRelease, NodeRateRecord, BoilingDuty } from './types';
 import { cloneSimulationState } from './solver';
-import { PressureSolver, type ClosureErrorDetail } from './operators/pressure-solver';
+import { PressureSolver, type ClosureErrorDetail, type Misplaced } from './operators/pressure-solver';
 import { stampStiffOtsgTubes, completeStiffOtsgTubes } from './operators/otsg-operator';
 import { type GasComposition, ALL_GAS_SPECIES, emptyGasComposition, totalMass as ncgTotalMass, totalMoles as ncgTotalMoles, mixtureEnergy as ncgMixtureEnergy } from './gas-properties';
-import { MODEL_MIN_TEMPERATURE, modelMinPressure, minimumSpecificEnergy, distanceToSaturationLine } from './water-properties';
-import { nodeWaterSpecificEnergy } from './operators/connection-hydraulics';
+import { coolantOf, LiquidsMeet, type Coolant } from './coolant';
+import { nodeWaterSpecificEnergy, updateLineColumns } from './operators/connection-hydraulics';
 import { exchangeLegs } from './operators/exchange-flow';
 import { updatePhaseTraffic } from './operators/phase-traffic';
 import { addStuff, type Stuff } from './two-region';
+import { addReleaseBooks, type ReleaseBooks } from './release-log';
 import { shareWithUpper } from './operators/vessel-layers';
+
+/** An error a constraint finds in a step. `allowance` is how many times
+ *  closureTol it may be (one if not given). */
+export interface StepError { id: string; relative: number; allowance?: number }
+
+/** What the kinetics' stepError answers under. */
+export const REACTOR_POWER = 'reactor power';
 
 /**
  * Internal energy (J) of a node's non-condensible gas at the coldest
- * temperature the model admits: the gas's share of the node's energy floor.
+ * temperature the liquid's model admits: the gas's share of the node's energy floor.
  */
-function gasEnergyFloor(ncg: GasComposition | undefined): number {
+function gasEnergyFloor(ncg: GasComposition | undefined, coolant: Coolant): number {
   if (!ncg) return 0;
   const n = ncgTotalMoles(ncg);
-  return n > 0 ? ncgMixtureEnergy(ncg, MODEL_MIN_TEMPERATURE) : 0;
+  return n > 0 ? ncgMixtureEnergy(ncg, coolant.coldest) : 0;
 }
 
 // ============================================================================
@@ -79,7 +88,9 @@ export interface FlowConnectionRates {
 export interface ThermalNodeRates {
   dTemperature: number;  // K/s - rate of temperature change (for solids)
   dMass?: number;        // kg/s - mass relocation between solid nodes (corium)
+  dIceFilm?: number;     // kg/s - meltwater on an ice bed's baskets (ice-bed.ts)
   dOxidizedFraction?: number;  // 1/s - rate of cladding oxidation (for cladding nodes only)
+  dSteelOxidized?: Record<string, number>; // kg/s - steel turning to oxide, per face (steel-oxidation.ts)
   dGraphiteBurnoff?: number;   // 1/s - rate of graphite consumption by oxidation
   dFpNobleGas?: number;   // mol/s - fission-product noble gas leaving the fuel (negative)
   dFpVolatile?: number;   // mol/s - volatile fission products leaving the fuel (negative)
@@ -115,6 +126,8 @@ export interface StateRates {
   // boundary nodes (accumulates into state.atmosphereRelease - the other
   // side of the mass/energy conservation book)
   atmosphereRelease?: AtmosphereRelease;
+  // The same per opening, 1/s of what release-log.ts books; only with the log on
+  releaseBooks?: ReleaseBooks;
   // m³/s of water arriving on (or soaking into) the ground, per terrain basin
   surfaceWater?: Map<number, number>;
 }
@@ -221,9 +234,10 @@ export interface ConstraintOperator {
   /**
    * What a step went wrong by for expecting, in beginStep, something other than
    * the state it led to calls for: a share of whatever that acts on, which the
-   * step is held to as it is to the flow solve's own error.
+   * step is held to as it is to the flow solve's own error. `misplaced` is that
+   * error node by node, for an operator whose answer hangs on what a node holds.
    */
-  stepError?(to: SimulationState, dt: number): { id: string; relative: number };
+  stepError?(to: SimulationState, dt: number, misplaced?: ReadonlyMap<string, Misplaced>): StepError;
 
   /**
    * Seconds until this operator expects something to change state by itself (a
@@ -279,6 +293,12 @@ function addLayerRates(a: number[] | undefined, b: number[] | undefined, f: numb
   const out = new Array<number>(n);
   for (let i = 0; i < n; i++) out[i] = (a?.[i] ?? 0) + (b?.[i] ?? 0) * f;
   return out;
+}
+
+/** Add f*b to `into`, face by face. */
+function addFaceRates(into: Record<string, number>, b: Record<string, number> | undefined, f: number): Record<string, number> {
+  for (const face in b) into[face] = (into[face] ?? 0) + b[face] * f;
+  return into;
 }
 
 export function addRates(a: StateRates, b: StateRates): StateRates {
@@ -346,9 +366,15 @@ export function addRates(a: StateRates, b: StateRates): StateRates {
     if (aRates.dMass !== undefined || bRates.dMass !== undefined) {
       combined.dMass = (aRates.dMass ?? 0) + (bRates.dMass ?? 0);
     }
+    if (aRates.dIceFilm !== undefined || bRates.dIceFilm !== undefined) {
+      combined.dIceFilm = (aRates.dIceFilm ?? 0) + (bRates.dIceFilm ?? 0);
+    }
     // Combine oxidation rates if either has them
     if (aRates.dOxidizedFraction !== undefined || bRates.dOxidizedFraction !== undefined) {
       combined.dOxidizedFraction = (aRates.dOxidizedFraction ?? 0) + (bRates.dOxidizedFraction ?? 0);
+    }
+    if (aRates.dSteelOxidized || bRates.dSteelOxidized) {
+      combined.dSteelOxidized = addFaceRates({ ...aRates.dSteelOxidized }, bRates.dSteelOxidized, 1);
     }
     if (aRates.dGraphiteBurnoff !== undefined || bRates.dGraphiteBurnoff !== undefined) {
       combined.dGraphiteBurnoff = (aRates.dGraphiteBurnoff ?? 0) + (bRates.dGraphiteBurnoff ?? 0);
@@ -434,6 +460,12 @@ export function addRates(a: StateRates, b: StateRates): StateRates {
     };
   }
 
+  if (a.releaseBooks || b.releaseBooks) {
+    result.releaseBooks = new Map();
+    if (a.releaseBooks) addReleaseBooks(result.releaseBooks, a.releaseBooks);
+    if (b.releaseBooks) addReleaseBooks(result.releaseBooks, b.releaseBooks);
+  }
+
   return result;
 }
 
@@ -497,9 +529,11 @@ export function accumulateRates(target: StateRates, source: StateRates, factor =
     }
     t.dTemperature += r.dTemperature * factor;
     if (r.dMass !== undefined) t.dMass = (t.dMass ?? 0) + r.dMass * factor;
+    if (r.dIceFilm !== undefined) t.dIceFilm = (t.dIceFilm ?? 0) + r.dIceFilm * factor;
     if (r.dOxidizedFraction !== undefined) {
       t.dOxidizedFraction = (t.dOxidizedFraction ?? 0) + r.dOxidizedFraction * factor;
     }
+    if (r.dSteelOxidized) t.dSteelOxidized = addFaceRates(t.dSteelOxidized ?? {}, r.dSteelOxidized, factor);
     if (r.dGraphiteBurnoff !== undefined) {
       t.dGraphiteBurnoff = (t.dGraphiteBurnoff ?? 0) + r.dGraphiteBurnoff * factor;
     }
@@ -559,6 +593,11 @@ export function accumulateRates(target: StateRates, source: StateRates, factor =
     target.atmosphereRelease.steamMass += source.atmosphereRelease.steamMass * factor;
     target.atmosphereRelease.liquidMass += source.atmosphereRelease.liquidMass * factor;
   }
+
+  if (source.releaseBooks) {
+    if (!target.releaseBooks) target.releaseBooks = new Map();
+    addReleaseBooks(target.releaseBooks, source.releaseBooks, factor);
+  }
 }
 
 export function scaleRates(rates: StateRates, factor: number): StateRates {
@@ -602,10 +641,12 @@ export function scaleRates(rates: StateRates, factor: number): StateRates {
     if (r.dMass !== undefined) {
       scaled.dMass = r.dMass * factor;
     }
+    if (r.dIceFilm !== undefined) scaled.dIceFilm = r.dIceFilm * factor;
     // Scale oxidation rate if present
     if (r.dOxidizedFraction !== undefined) {
       scaled.dOxidizedFraction = r.dOxidizedFraction * factor;
     }
+    if (r.dSteelOxidized) scaled.dSteelOxidized = addFaceRates({}, r.dSteelOxidized, factor);
     if (r.dGraphiteBurnoff !== undefined) {
       scaled.dGraphiteBurnoff = r.dGraphiteBurnoff * factor;
     }
@@ -672,6 +713,11 @@ export function scaleRates(rates: StateRates, factor: number): StateRates {
       steamMass: rates.atmosphereRelease.steamMass * factor,
       liquidMass: rates.atmosphereRelease.liquidMass * factor,
     };
+  }
+
+  if (rates.releaseBooks) {
+    result.releaseBooks = new Map();
+    addReleaseBooks(result.releaseBooks, rates.releaseBooks, factor);
   }
 
   return result;
@@ -796,10 +842,14 @@ export function applyRatesToState(state: SimulationState, rates: StateRates, dt:
         node.mass += nodeRates.dMass * dt;
       }
       // Apply oxidation rate if present
+      if (nodeRates.dIceFilm !== undefined) node.ice!.film += nodeRates.dIceFilm * dt;
       if (nodeRates.dOxidizedFraction !== undefined && node.oxidation) {
         node.oxidation.oxidizedFraction += nodeRates.dOxidizedFraction * dt;
         // Clamp to [0, 1]
         node.oxidation.oxidizedFraction = Math.max(0, Math.min(1, node.oxidation.oxidizedFraction));
+      }
+      if (nodeRates.dSteelOxidized) {
+        node.steelOxidized = addFaceRates({ ...node.steelOxidized }, nodeRates.dSteelOxidized, dt);
       }
       // Graphite burn-off. The rate is proportional to the remaining
       // internal surface, which goes to zero as burnoff -> 1, so 1 is an
@@ -895,6 +945,7 @@ export function applyRatesToState(state: SimulationState, rates: StateRates, dt:
     newState.atmosphereRelease.steamMass += rates.atmosphereRelease.steamMass * dt;
     newState.atmosphereRelease.liquidMass += rates.atmosphereRelease.liquidMass * dt;
   }
+  if (rates.releaseBooks && newState.releaseLog) addReleaseBooks(newState.releaseLog.open, rates.releaseBooks, dt);
 
   // Apply neutronics rates
   newState.neutronics.power += rates.neutronics.dPower * dt;
@@ -912,9 +963,12 @@ export function applyRatesToState(state: SimulationState, rates: StateRates, dt:
   for (const [id, pumpRates] of rates.pumps) {
     const pump = newState.components.pumps.get(id);
     if (pump) {
-      pump.effectiveSpeed += pumpRates.dEffectiveSpeed * dt;
-      // Clamp to [0, targetSpeed] to prevent overshoot
-      pump.effectiveSpeed = Math.max(0, Math.min(pump.speed, pump.effectiveSpeed));
+      // A drive stops at its setpoint, from whichever side it comes; a rotor
+      // off its drive stops only at rest.
+      const from = pump.effectiveSpeed;
+      let to = from + pumpRates.dEffectiveSpeed * dt;
+      if (pumpDriven(pump)) to = from <= pump.speed ? Math.min(pump.speed, to) : Math.max(pump.speed, to);
+      pump.effectiveSpeed = Math.max(0, to);
     }
   }
 
@@ -1134,10 +1188,10 @@ export function computeErrorContributors(rates: StateRates, state: SimulationSta
         // This isn't an RK45 error term, but it's a critical warning
         // Water density should never exceed ~1100 kg/m³ (high pressure compressed liquid)
         const density = node.fluid.mass / node.volume;
-        if (density > 950) {
-          // Calculate how far above normal we are (950 kg/m³ is already compressed)
-          // At 1100 it's dangerous, at 1500 we'll crash
-          const dangerFactor = (density - 950) / (1500 - 950);
+        const densest = coolantOf(node).densest;
+        if (density > 0.95 * densest) {
+          // How far from there (for water, 950 kg/m³) to where the run stops (1500)
+          const dangerFactor = (density - 0.95 * densest) / (0.55 * densest);
           if (dangerFactor > 0.1) {
             contributions.push({
               nodeId: id,
@@ -1315,21 +1369,21 @@ export function checkPreConstraintSanity(state: SimulationState): { safe: boolea
     //
     // internalEnergy is the node TOTAL - water plus the non-condensible gas's
     // n·Cv·T - so the floor it is held against is the total at that same
-    // coldest state: the water's floor plus the gas at MODEL_MIN_TEMPERATURE.
+    // coldest state: the water's floor plus the gas at the coldest the model goes.
     // (Dividing the total by the water mass and comparing with the water's
     // floor alone let the gas's energy hide a water deficit. Subtracting
     // n·Cv·T is not available here: the node's temperature has not been
     // re-solved for this energy yet.)
     if (node.fluid.mass > 0) {
-      const u_floor = minimumSpecificEnergy(node.volume / node.fluid.mass);
-      const gasFloor = gasEnergyFloor(node.fluid.ncg);
+      const coolant = coolantOf(node), u_floor = coolant.minimumSpecificEnergy(node.volume / node.fluid.mass);
+      const gasFloor = gasEnergyFloor(node.fluid.ncg, coolant);
       const U_floor = node.fluid.mass * u_floor + gasFloor;
       if (node.fluid.internalEnergy < U_floor) {
         return { safe: false, reason: `${id}: internal energy ` +
           `${(node.fluid.internalEnergy / 1e3).toFixed(1)} kJ is below the model floor ` +
-          `${(U_floor / 1e3).toFixed(1)} kJ (${node.fluid.mass.toExponential(3)} kg water at ` +
+          `${(U_floor / 1e3).toFixed(1)} kJ (${node.fluid.mass.toExponential(3)} kg of ${coolant.name} at ` +
           `${(u_floor / 1e3).toFixed(1)} kJ/kg, v=${(node.volume / node.fluid.mass).toExponential(3)} m³/kg` +
-          (gasFloor > 0 ? `, plus ${(gasFloor / 1e3).toFixed(1)} kJ of gas at ${MODEL_MIN_TEMPERATURE} K` : '') + `)` };
+          (gasFloor > 0 ? `, plus ${(gasFloor / 1e3).toFixed(1)} kJ of gas at ${coolant.coldest} K` : '') + `)` };
       }
     } else if (node.fluid.internalEnergy < 0) {
       return { safe: false, reason: `${id}: Negative internal energy with no water mass` };
@@ -1350,9 +1404,9 @@ export function checkPreConstraintSanity(state: SimulationState): { safe: boolea
 
     // Check specific volume isn't impossibly low (indicates mass accumulation bug)
     // Water at room temp: ~1000 mL/kg, compressed liquid minimum ~900 mL/kg
-    // Anything below 800 mL/kg is physically impossible
+    // A quarter denser than a liquid ever is (800 mL/kg of water) is physically impossible
     // Skip this check for vapor-dominated nodes with NCG (gas density is much lower than liquid)
-    if (v_mLkg < 800 && node.fluid.phase !== 'vapor') {
+    if (v_mLkg < 1e6 / (1.25 * coolantOf(node).densest) && node.fluid.phase !== 'vapor') {
       const density = totalMass / node.volume;
       return { safe: false, reason: `${id}: Specific volume too low (${v_mLkg.toFixed(1)} mL/kg, ρ=${density.toFixed(0)} kg/m³) - mass accumulation` };
     }
@@ -1426,7 +1480,7 @@ export function checkStateSanity(
     // loop can be far below even that. With the old value every step that
     // took a node's water below the triple point was rejected, which is
     // exactly the "pinned at 273.16 K" symptom.
-    if (!isFinite(newNode.fluid.pressure) || newNode.fluid.pressure < modelMinPressure()) {
+    if (!isFinite(newNode.fluid.pressure) || newNode.fluid.pressure < coolantOf(newNode).modelMinPressure()) {
       console.warn(`[RK45 Sanity] ${id}: Invalid pressure ${newNode.fluid.pressure}`);
       return 1000; // Definitely reject
     }
@@ -1505,9 +1559,9 @@ export function checkStateSanity(
 
     // Check for physically impossible density (mass accumulation bug)
     // Water density is ~1000 kg/m³, max ~1100 at high pressure
-    // Anything above 1200 kg/m³ indicates runaway mass accumulation
-    const density = newNode.fluid.mass / newNode.volume;
-    if (density > 1200) {
+    // A fifth over a liquid's densest indicates runaway mass accumulation
+    const density = newNode.fluid.mass / newNode.volume, coolant = coolantOf(newNode);
+    if (density > 1.2 * coolant.densest) {
       console.warn(`[RK45 Sanity] ${id}: Density ${density.toFixed(0)} kg/m³ exceeds physical limit`);
       return 1000; // Definitely reject
     }
@@ -1549,9 +1603,9 @@ export function checkStateSanity(
     // For v > v_f, estimate quality x = (v - v_f) / (v_g - v_f), then u_min = x * u_g_triple
     const v_specific = newNode.volume / newNode.fluid.mass; // m³/kg
 
-    // Only check for vapor-like densities (v > 0.01 m³/kg = 10 L/kg)
+    // Only check for vapor-like densities (ten times the liquid's volume: for water v > 0.01 m³/kg = 10 L/kg)
     // Liquid water has v ≈ 0.001 m³/kg, so anything > 0.01 should have significant vapor energy
-    if (v_specific > 0.01) {
+    if (v_specific > 10 / coolant.densest) {
       // The floor is the water model's own: the ice-vapour tie line at
       // MODEL_MIN_TEMPERATURE. It used to be built by hand from the triple
       // point (u_min = x*u_g_triple, with a 10% margin), which put the floor
@@ -1564,8 +1618,8 @@ export function checkStateSanity(
       // Held against the node's TOTAL energy, so the gas's share of the floor
       // (n·Cv·T at that same temperature) goes on the other side - see
       // checkPreConstraintSanity.
-      const u_min = minimumSpecificEnergy(v_specific);
-      const gasFloor = gasEnergyFloor(newNode.fluid.ncg);
+      const u_min = coolant.minimumSpecificEnergy(v_specific);
+      const gasFloor = gasEnergyFloor(newNode.fluid.ncg, coolant);
       const U_floor = newNode.fluid.mass * u_min + gasFloor;
       if (newNode.fluid.internalEnergy < U_floor) {
         const scale = Math.max(1e3, Math.abs(u_min));
@@ -1584,11 +1638,11 @@ export function checkStateSanity(
     // states (steam in contact with molten fuel can approach fuel temperature,
     // ~3400K) - it exists to catch NaN/divergence, not physical extremes.
     if (!isFinite(newNode.fluid.temperature) ||
-        newNode.fluid.temperature < MODEL_MIN_TEMPERATURE ||
+        newNode.fluid.temperature < coolant.coldest ||
         newNode.fluid.temperature > 5000) {
       console.warn(`[RK45 Sanity] ${id}: Invalid temperature ${newNode.fluid.temperature}`);
       lastSanityFailureReason = `${id}: temperature ${newNode.fluid.temperature} K is outside ` +
-        `the model's ${MODEL_MIN_TEMPERATURE}-5000 K range`;
+        `the model's ${coolant.coldest}-5000 K range`;
       return 1000;
     }
   }
@@ -1930,27 +1984,28 @@ export class RK45Solver {
    * stays as the backstop for fast transients that outrun it.
    */
   /**
-   * Largest dt that does not carry a node ACROSS the saturated-liquid line.
+   * Largest dt that does not carry a DRAINING node across the saturated-liquid
+   * line.
    *
    * WHY. A node's pressure response to mass has a KNEE there, and it is not a
    * gentle one: the bulk modulus is ~100 Pa for low-quality two-phase and
    * ~2.2 GPa for compressed liquid, six to eight orders of magnitude apart.
    * The pressure solve is linear in each step, so it prices the node with ONE
-   * slope - the one at the step's start. A node that begins just inside the
-   * dome and is filling gets priced soft, the solve admits the slug of mass
-   * that would have equilibrated a soft node, and the tables then report the
-   * pressure that slug actually produces. On the Xe-100 feedwater isolation
-   * valve that is 841-1151 bar out of a 0.3% mass error, enough to rupture a
-   * valve whose wall bursts at 696 bar and manufacture a LOCA the plant never
-   * had. See docs/otsg-dryout-tangent-failure.md 10.3.
+   * slope - the one at the step's start. See
+   * docs/otsg-dryout-tangent-failure.md 10.3.
+   *
+   * A node that FILLS is not stopped at the line, with gas in it or without:
+   * the solve prices the whole way from vapour space to solid liquid
+   * (PressureSolver.fillingCurve). Stopping there does harm. A pump casing
+   * passing 150 kg/s with a thimble of air in it sits a gram short of full, its
+   * inflow falling as the pocket stiffens; each cut took it part of the way at
+   * the rate it started with, and the steps shrank towards nothing.
    *
    * WHY NOT SMOOTH IT. getEffectiveBulkModulus blends across the line over
    * 10 mL/kg for exactly this reason, and widening that blend is the wrong
    * answer: the knee is real physics, and smearing it to keep a linearisation
    * alive makes every node near the line answer mass with a stiffness that is
-   * neither phase's. Iterating the linearisation instead (a Picard sweep, or
-   * the EOS secant's one Newton step) converges slowly or oscillates, because
-   * the secant it builds depends on the dm it is trying to predict.
+   * neither phase's.
    *
    * WHAT THIS DOES INSTEAD. The knee's location is a property of the node's
    * CURRENT state alone, not of the solve: the line is at v = v_f(u), so the
@@ -1987,14 +2042,7 @@ export class RK45Solver {
       // Same floor as materialCourantDt: a dying sliver must not drag the
       // whole plant's dt down through this ceiling.
       if (!(f.mass >= 0.1)) continue;
-      // With gas in the space being filled there is no knee: the pocket
-      // stiffens along a curve all the way to solid liquid, and the pressure
-      // solve prices the step along that curve (PressureSolver.fillingRow).
-      // Stopping at the line does harm there. A pump casing passing 150 kg/s
-      // with a thimble of air in it sits a gram short of full, its inflow
-      // falling as the pocket stiffens; each cut took it part of the way at
-      // the rate it started with, and the steps shrank towards nothing.
-      if (rate > 0 && f.ncg && ncgTotalMoles(f.ncg) > 0) continue;
+      if (rate > 0) continue;   // (filling: see above)
       const V = node.volume;
       const u0 = nodeWaterSpecificEnergy(node);
       const m0 = f.mass;
@@ -2014,7 +2062,7 @@ export class RK45Solver {
       const dEnergy = this.lastAcceptedFlowRates?.get(id)?.dEnergy;
       const v0 = V / m0;
       const crossingTime = (uAt: number): number | undefined => {
-        const satDist = distanceToSaturationLine(uAt, v0);
+        const satDist = coolantOf(node).distanceToSaturationLine(uAt, v0);
         // distance (mL/kg) is v_f - v: positive on the liquid side of the
         // line, negative inside the dome.
         const dv = satDist.distance * 1e-6;
@@ -2065,8 +2113,8 @@ export class RK45Solver {
         const mAt = m0 + rate * t1;
         if (mAt > 0) {
           const uAt = (u0 * m0 + dEnergy * t1) / mAt;
-          const gap0 = distanceToSaturationLine(u0, v0).distance;
-          const gap1 = distanceToSaturationLine(uAt, V / mAt).distance;
+          const gap0 = coolantOf(node).distanceToSaturationLine(u0, v0).distance;
+          const gap1 = coolantOf(node).distanceToSaturationLine(uAt, V / mAt).distance;
           const closed = 1 - gap1 / gap0; // fraction of the gap gone by t1
           if (!(closed > 0)) continue;
           tCross = t1 / closed;
@@ -2218,11 +2266,13 @@ export class RK45Solver {
       this.lastClosureError = 0;
       this.lastClosureNode = '';
       this.lastClosureNodeRel = 0;
+      this.lastMisplaced = undefined;
       return 0;
     }
     this.lastClosureNode = m.maxNode;
     this.lastClosureNodeRel = m.maxRel;
     this.lastClosureDetail = m.detail;
+    this.lastMisplaced = m.misplaced;
     this.lastClosureError = m.rms;
     return m.rms;
   }
@@ -2237,17 +2287,21 @@ export class RK45Solver {
     return { id: next.id, dt: Math.max(next.dt, this.config.minDt) };
   }
 
-  /** The worst stepError of this attempt. */
+  /** The worst stepError of this attempt. Reads what closureErrorNorm found. */
   private actuatorError(to: SimulationState, dt: number): number {
-    this.lastActuatorError = { id: '', relative: 0 };
+    this.lastActuatorError = { id: '', relative: 0, share: 0, allowance: 1 };
     for (const op of this.constraintOperators) {
-      const e = op.stepError?.(to, dt);
-      if (e && e.relative > this.lastActuatorError.relative) this.lastActuatorError = e;
+      const e = op.stepError?.(to, dt, this.lastMisplaced);
+      if (!e) continue;
+      const allowance = e.allowance ?? 1, share = e.relative / allowance;
+      if (share > this.lastActuatorError.share) this.lastActuatorError = { id: e.id, relative: e.relative, share, allowance };
     }
-    return this.lastActuatorError.relative;
+    return this.lastActuatorError.share;
   }
-  public lastActuatorError = { id: '', relative: 0 };
+  /** `share` is the error over its allowance: what is held to closureTol. */
+  public lastActuatorError = { id: '', relative: 0, share: 0, allowance: 1 };
   public lastClosureDetail?: ClosureErrorDetail;
+  private lastMisplaced?: ReadonlyMap<string, Misplaced>;
 
   // Nodes priced at their average state, summed over all attempts.
   public flushedNodeSteps = 0;
@@ -2257,24 +2311,46 @@ export class RK45Solver {
    * their average state over the step, and re-book the first stage's transport at
    * those prices (the later stages read the stamp). Only while the flows are
    * fixed for the step, i.e. with implicit momentum. See flushed-node.ts.
+   *
+   * What reaches such a node changes during the step as well. The first stage
+   * has it at the start's price; the solve had the donor's average, and the
+   * node goes where that takes it.
    */
   private stampFlushedNodes(state: SimulationState, k0: StateRates, dt: number): number {
     const config = this.pressureSolver?.config;
     if (!config || !this.implicitMomentumActive() || config.drawsFollowStep === false || config.implicitAdvection) return 0;
-    let stamped = 0;
-    for (const [id, out] of outLines(state)) {
+    const averages = this.pressureSolver!.averageStates, outgoing = outLines(state);
+    const flushed: [FlowNode, FlowNode][] = [];
+    for (const [id, out] of outgoing) {
       const node = state.flowNodes.get(id);
-      if (!node || node.isBoundary || node.otsg || node.layers || !(turnover(node, out, dt) > 1)) continue;
-      node.outflowState = averageState(node, dt, k0.flowNodes.get(id)!, out);
-      stamped++;
+      if (!node || node.isBoundary || node.otsg || node.layers || !(flushes(node, out, dt, averages.get(id)) > 1)) continue;
+      const rates = k0.flowNodes.get(id)!, net = { dMass: rates.dMass, dEnergy: rates.dEnergy, dNcg: { ...rates.dNcg }, ramp: 0 };
+      for (const [donorId, lines] of outgoing) {
+        const average = averages.get(donorId), donor = state.flowNodes.get(donorId)!;
+        if (!average) continue;
+        // (A donor flushed itself sends the same all through the step)
+        const steady = flushes(donor, lines, dt, average) > 1;
+        for (const l of lines) {
+          if ((l.fromEnd ? l.conn.toNodeId : l.conn.fromNodeId) !== id) continue;
+          const more = l.flow * (outEnthalpy(average, l) - outEnthalpy(donor, l));
+          net.dEnergy += more;
+          if (!steady) net.ramp += more;
+          const gas = outGasShare(donor, l), gasThen = outGasShare(average, l);
+          net.dMass += l.flow * (gas - gasThen);
+          addGasFlow(net.dNcg, average.fluid.ncg, l.flow * gasThen);
+          addGasFlow(net.dNcg, donor.fluid.ncg, -l.flow * gas);
+        }
+      }
+      flushed.push([node, averageState(node, dt, net, out)]);
     }
-    if (stamped > 0) {
+    for (const [node, average] of flushed) node.outflowState = average;
+    if (flushed.length > 0) {
       const live = this.stageTransport;
       this.stageTransport = this.rateOperators.find(op => op.movesFluid)!.computeRates(state);
       accumulateRates(k0, live, -1);
       accumulateRates(k0, this.stageTransport);
     }
-    return stamped;
+    return flushed.length;
   }
 
   // Stiff wall-fluid pairs exchanged implicitly on the last attempt, and the
@@ -2420,6 +2496,11 @@ export class RK45Solver {
     this.config.deterministicMode = enabled;
   }
 
+  /** The step the solver would try next (s). */
+  getCurrentDt(): number {
+    return this.currentDt;
+  }
+
   /**
    * Check if deterministic mode is enabled.
    */
@@ -2484,6 +2565,7 @@ export class RK45Solver {
           constrainedState = op.applyConstraints(constrainedState);
         }
       } catch (e) {
+        if (e instanceof LiquidsMeet) throw e;
         const message = e instanceof Error ? e.message : String(e);
         console.warn(`[RK45 computeRates] Constraint operator threw, rejecting stage: ${message}`);
         lastStageFailureReason = `a constraint operator threw on a stage: ${message}`;
@@ -2533,8 +2615,9 @@ export class RK45Solver {
         if (op.movesFluid) this.stageTransport = opRates;
       }
       failingOp = 'starved oxidant';
-      feedStarvedCladding(constrainedState, totalRates);
+      feedStarvedMetal(constrainedState, totalRates);
     } catch (e) {
+      if (e instanceof LiquidsMeet) throw e;
       const message = e instanceof Error ? e.message : String(e);
       // Throttled: a stage refusal is a normal part of finding the step size,
       // and a plant that hits one usually hits it on every retry until dt is
@@ -2696,6 +2779,7 @@ export class RK45Solver {
     // The accepted step's own flows and rates set where the phases stand for
     // the next one. Runs on every path that accepts a step, replay included.
     updatePhaseTraffic(result, this.lastAcceptedFlowRates, dt);
+    updateLineColumns(result, dt);
     for (const op of this.constraintOperators) {
       if (!op.postAcceptOnly) continue;
       const t0 = performance.now();
@@ -2821,7 +2905,7 @@ export class RK45Solver {
         this.candidateStartFlows = w0;
       }
       try {
-        this.pressureSolver.solve(solvedState, dt, this.lastAcceptedFlowRates);
+        this.pressureSolver.solve(solvedState, dt, withBoilingNow(solvedState, dt, this.lastAcceptedFlowRates));
         // Nearly-implicit advection, part 1 of 2: stamp the partition from
         // the step-start state so the stages' explicit advection operator,
         // the throughput guard, and the Courant ceiling all read one
@@ -2876,6 +2960,7 @@ export class RK45Solver {
           }
         }
       } catch (e) {
+        if (e instanceof LiquidsMeet) throw e;
         const message = e instanceof Error ? e.message : String(e);
         console.warn(`[RK45] Implicit momentum solve failed, rejecting step: ${message}`);
         lastStageFailureReason = `the implicit momentum solve failed: ${message}`;
@@ -2891,8 +2976,23 @@ export class RK45Solver {
     // Boiler tubes whose wall exchange relaxes faster than the step: stamped
     // now, their exact duties set from the first stage's rates below (see
     // stampStiffOtsgTubes).
-    this.lastStiffOtsgTubes = stampStiffOtsgTubes(state, dt);
+    // (Solving a tube's partition can fail, which rejects the step like every
+    // other solve in it.)
+    try {
+      this.lastStiffOtsgTubes = stampStiffOtsgTubes(state, dt);
+    } catch (e) {
+      if (e instanceof LiquidsMeet) throw e;
+      const message = e instanceof Error ? e.message : String(e);
+      console.warn(`[RK45] Boiler tube partition failed, rejecting step: ${message}`);
+      lastStageFailureReason = `a boiler tube's partition failed: ${message}`;
+      return { newState: state, error: 1e10, k: [], errorRates: createZeroRates() };
+    }
     this.stiffOtsgTubeSteps += this.lastStiffOtsgTubes;
+
+    // Decay heat groups faster than the step: their exact solution over it
+    // (DECAY POOLS OVER A STEP, operators/neutronics.ts).
+    const pools = state.neutronics.decayHeatPools;
+    state.neutronics.decayHeatStep = pools && { from: pools, dt };
 
     // Compute the 7 stages of DOPRI5
     const k: StateRates[] = [];
@@ -2912,6 +3012,7 @@ export class RK45Solver {
     try {
       this.flushedNodeSteps += this.stampFlushedNodes(state, k0, dt);
     } catch (e) {
+      if (e instanceof LiquidsMeet) throw e;
       const message = e instanceof Error ? e.message : String(e);
       console.warn(`[RK45] Flushed-node end state failed, rejecting step: ${message}`);
       lastStageFailureReason = `the end state of a flushed node failed: ${message}`;
@@ -2925,11 +3026,13 @@ export class RK45Solver {
     // than ending the run. (A pump casing filling at 20 kg/s from the tank
     // above it, 8 g of water in it at the first instant, projected to a 150 K
     // gas and took the sublimation floor out with it.)
+    const boiling = new Map<string, BoilingDuty>();
     try {
       if (this.lastStiffOtsgTubes > 0) completeStiffOtsgTubes(state, k0, dt);
       this.starvedOxidantSteps += planStarvedOxidant(state, k0, dt);
-      this.lastStiffConvectionPairs = applyStiffConvection(state, k0, dt, this.candidateAdvectionTendency);
+      this.lastStiffConvectionPairs = applyStiffConvection(state, k0, dt, this.candidateAdvectionTendency, boiling);
     } catch (e) {
+      if (e instanceof LiquidsMeet) throw e;
       const message = e instanceof Error ? e.message : String(e);
       console.warn(`[RK45] Stiff wall-exchange projection threw, rejecting step: ${message}`);
       lastStageFailureReason = `the stiff wall-exchange projection threw: ${message}`;
@@ -2985,6 +3088,7 @@ export class RK45Solver {
       try {
         constrainedStage = this.applyAllConstraints(stageState, dt);
       } catch (e) {
+        if (e instanceof LiquidsMeet) throw e;
         const message = e instanceof Error ? e.message : String(e);
         console.warn(`[RK45] Constraint operator threw on intermediate stage, rejecting: ${message}`);
         lastStageFailureReason = `a constraint operator threw on an intermediate stage: ${message}`;
@@ -3034,6 +3138,7 @@ export class RK45Solver {
     }
     if (this.lastStiffConvectionPairs > 0) clearStiffConvection(newState);
     clearStarvedOxidant(newState);
+    state.neutronics.decayHeatStep = newState.neutronics.decayHeatStep = undefined;
 
     // Nearly-implicit advection, part 2 of 2: apply the step's transport for
     // the stamped connection set against the solved (frozen) flows, using
@@ -3049,6 +3154,7 @@ export class RK45Solver {
         this.candidateAdvectionRates =
           this.pressureSolver.applyImplicitAdvection(newState, dt);
       } catch (e) {
+        if (e instanceof LiquidsMeet) throw e;
         const message = e instanceof Error ? e.message : String(e);
         console.warn(`[RK45] Implicit advection failed, rejecting step: ${message}`);
         lastStageFailureReason = `implicit advection failed: ${message}`;
@@ -3085,6 +3191,10 @@ export class RK45Solver {
         upperSource += B5[i] * ((k[i].flowNodes.get(id)?.dUpper?.U ?? 0) - (transports[i].flowNodes.get(id)?.dUpper?.U ?? 0));
       }
       record.set(id, r.dUpper ? { ...r, source, upperSource } : { ...r, source });
+    }
+    for (const conn of boiling.size > 0 ? state.convectionConnections : []) {
+      const gave = boiling.get(conn.id), into = record.get(conn.flowNodeId);
+      if (gave && into) (into.boiling ??= {})[conn.id] = gave;
     }
     this.candidateFlowRates = record;
 
@@ -3423,6 +3533,7 @@ export class RK45Solver {
       try {
         constrainedState = this.applyAllConstraints(newState, stepDt, true);
       } catch (e) {
+        if (e instanceof LiquidsMeet) throw e;
         const message = e instanceof Error ? e.message : String(e);
         console.warn(`[RK45] Constraint operator threw on accepted step, rejecting: ${message}`);
         rejectsThisFrame++;
@@ -3498,8 +3609,8 @@ export class RK45Solver {
         }
 
         flowSolveError = closureError > error
-          ? (this.lastActuatorError.relative > this.lastClosureError
-            ? { nodeId: this.lastActuatorError.id, relative: this.lastActuatorError.relative, controller: true }
+          ? (this.lastActuatorError.share > this.lastClosureError
+            ? { nodeId: this.lastActuatorError.id, relative: this.lastActuatorError.relative, of: this.lastActuatorError.id === REACTOR_POWER ? 'power' : 'controller' }
             : { nodeId: this.lastClosureNode, relative: this.lastClosureNodeRel }) : undefined;
         currentState = constrainedState;
         currentState.time += stepDt;
@@ -3641,7 +3752,7 @@ export class RK45Solver {
         const closureBound = sanityScore <= 1 && isFinite(effectiveError) && closureError > error;
         this.onStepRejected?.(currentState, constrainedState, stepDt,
           sanityScore > 1 ? lastSanityFailureReason
-            : closureBound && this.lastActuatorError.relative > this.lastClosureError ? `${this.lastActuatorError.id}: controller error ${this.lastActuatorError.relative.toExponential(2)} vs tol ${this.config.closureTol.toExponential(1)}`
+            : closureBound && this.lastActuatorError.share > this.lastClosureError ? `${this.lastActuatorError.id}: ${this.lastActuatorError.id === REACTOR_POWER ? '' : 'controller '}error ${this.lastActuatorError.relative.toExponential(2)} vs tol ${(this.config.closureTol * this.lastActuatorError.allowance).toExponential(1)}`
             : closureBound ? `${this.lastClosureNode}: closure error ${this.lastClosureError.toExponential(2)} vs tol ${this.config.closureTol.toExponential(1)} (node rel ${this.lastClosureNodeRel.toExponential(2)})`
             : (isFinite(effectiveError) ? `rk45-error ${effectiveError.toExponential(2)}` : 'nan-error'));
 
@@ -3728,24 +3839,6 @@ export class RK45Solver {
   }
 
   /**
-   * Slow mode (slow-mode.ts): re-derive a state whose integrated variables
-   * were just moved forward by a projective jump of `jump` seconds. Same
-   * path an accepted candidate takes - the pre-constraint sanity check, the
-   * full constraint chain (pressure, temperature, phase, OTSG partition) -
-   * then the post-accept operators with dt = jump, so their accumulators
-   * (creep damage, control loops, actuator stroke, electrical stores) see
-   * the jump as one long accepted step. Throws if the jumped state is not a
-   * state the model can evaluate; the caller treats that as a rejection.
-   */
-  reconcileJumpedState(state: SimulationState, jump: number): SimulationState {
-    const pre = checkPreConstraintSanity(state);
-    if (!pre.safe) throw new Error(`pre-constraint sanity failed: ${pre.reason}`);
-    let s = this.applyAllConstraints(state, this.currentDt, true);
-    s = this.applyPostAcceptConstraints(s, jump);
-    return s;
-  }
-
-  /**
    * Take exactly one integration step (for debugging)
    */
   singleStep(state: SimulationState): {
@@ -3797,6 +3890,7 @@ export class RK45Solver {
     try {
       constrainedState = this.applyAllConstraints(newState, this.currentDt, true);
     } catch (e) {
+      if (e instanceof LiquidsMeet) throw e;
       const message = e instanceof Error ? e.message : String(e);
       console.warn(`[RK45 singleStep] Constraint operator threw, rejecting: ${message}`);
       this.rejectedSteps++;
@@ -3839,14 +3933,13 @@ export class RK45Solver {
       console.warn(`[RK45 singleStep] Sanity check warning: score=${sanityScore.toFixed(2)}`);
     }
 
-    this.actuatorError(constrainedState, this.currentDt);
+    const closureNorm = Math.max(this.closureErrorNorm(state, constrainedState, this.currentDt),
+      this.actuatorError(constrainedState, this.currentDt));
     constrainedState.time += this.currentDt;
     this.lastAcceptedFlowRates = this.candidateFlowRates;
     // singleStep always accepts - run the irreversible-outcome operators too
     constrainedState = this.applyPostAcceptConstraints(constrainedState, this.currentDt);
 
-    const closureNorm = Math.max(this.closureErrorNorm(state, constrainedState, this.currentDt),
-      this.lastActuatorError.relative);
     const closureError = this.flowErrorInControl() ? closureNorm * (this.config.relTol / this.config.closureTol) : 0;
     const explicitError = Math.max(error, sanityScore * this.config.relTol);
     const effectiveError = Math.max(explicitError, closureError);

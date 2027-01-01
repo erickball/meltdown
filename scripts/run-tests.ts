@@ -6,6 +6,8 @@
  *   npx tsx scripts/run-tests.ts --jobs 4   at most 4 at once (default: cores - 2, at most 12)
  *   npx tsx scripts/run-tests.ts flow pump  only tests whose file name contains one of these words
  *
+ *   npx tsx scripts/run-tests.ts --report f.json   also write what failed there (ci-master.ts)
+ *
  * Every run starts with tsc over src and over scripts (see typecheck below)
  * and runs no test if that fails. NO_TYPECHECK=1 skips it.
  *
@@ -15,11 +17,12 @@
  * non-zero if any test failed.
  *
  * FAST set (--fast): everything but the long tests listed at TESTS -
- * about a minute of wall time. Use it for minor changes; run the full set
- * before merging. Re-time when the list drifts: a full run prints every
+ * about a minute of wall time. It is what a change needs before landing; the
+ * full set runs on master afterwards (ci-master.ts). Re-time when the list drifts: a full run prints every
  * test's wall time.
  */
 import { spawn } from 'child_process';
+import { writeFileSync } from 'fs';
 import * as os from 'os';
 
 interface TestDef { file: string; fast: boolean }
@@ -27,11 +30,11 @@ interface TestDef { file: string; fast: boolean }
 // `fast: false` marks the long ones (wall time running 4 at a time on 4 cores,
 // 2026-12-28): test-plant-scenarios 134 s, check-spill-to-fire 132 s,
 // test-rack-sections 40 s, test-otsg-flow-directions 37 s,
-// check-moisture-separator 30 s, test-loop-authority 27 s, test-slow-mode 26 s,
+// check-moisture-separator 30 s, test-loop-authority 27 s,
 // check-pebble-spill 25 s, check-triso-release 18 s, test-pump-placement 17 s,
 // test-draws-follow-step 14 s, test-continuous-loops 80 s, test-relief-timing 33 s.
 // Of the others only test-pump-line (19 s) takes over 10 s, and most take
-// about 1. When a change is in one of those areas, run the fast set plus that test by name (e.g. `--fast` then `slow-mode`).
+// about 1. When a change is in one of those areas, run the fast set plus that test by name (e.g. `--fast` then `relief-timing`).
 //
 // The tests are started in this order, long ones first, and the first two set
 // the wall time of a full run.
@@ -44,16 +47,25 @@ const TESTS: TestDef[] = [
   { file: 'scripts/check-spill-to-fire.ts', fast: false },
   { file: 'src/simulation/test-suite.ts', fast: true },
   { file: 'scripts/test-hx-geometry.ts', fast: true },
+  { file: 'scripts/test-building-leakage.ts', fast: true },
+  { file: 'scripts/test-building-exhaust.ts', fast: true },
+  { file: 'scripts/test-building-wind.ts', fast: true },
   { file: 'scripts/test-vessel-volume.ts', fast: true },
   { file: 'scripts/test-flow-physics.ts', fast: true },
   { file: 'scripts/test-blowdown.ts', fast: true },
   { file: 'scripts/test-critical-flow.ts', fast: true },
+  { file: 'scripts/test-coolant.ts', fast: true },
+  { file: 'scripts/test-plain-liquid.ts', fast: true },
+  { file: 'scripts/test-sectioned-exchanger.ts', fast: false },
+  { file: 'scripts/test-liquid-picker.ts', fast: true },
   { file: 'scripts/test-phase-settling.ts', fast: true },
   { file: 'scripts/test-separator.ts', fast: true },
   { file: 'scripts/test-gas-cushion-tangent.ts', fast: true },
+  { file: 'scripts/test-trace-gas.ts', fast: true },
   { file: 'scripts/test-rack-sections.ts', fast: false },
   { file: 'scripts/test-condensing-line.ts', fast: true },
   { file: 'scripts/test-valve-fold.ts', fast: true },
+  { file: 'scripts/test-locked-feed-line.ts', fast: false },
   { file: 'scripts/test-valve-seat.ts', fast: true },
   { file: 'scripts/test-loop-authority.ts', fast: false },
   { file: 'scripts/test-replay-seek.ts', fast: true },
@@ -103,6 +115,7 @@ const TESTS: TestDef[] = [
   { file: 'scripts/test-pool-melt.ts', fast: true },
   { file: 'scripts/test-pool-enclosure.ts', fast: true },
   { file: 'scripts/test-melt-fx.ts', fast: true },
+  { file: 'scripts/test-lower-head.ts', fast: true },
   { file: 'scripts/check-triso-release.ts', fast: false },
   { file: 'scripts/check-triso-locations.ts', fast: true },
   { file: 'scripts/check-pebble-spill.ts', fast: false },
@@ -127,25 +140,38 @@ const TESTS: TestDef[] = [
   { file: 'scripts/check-sparse-spd.ts', fast: true },
   { file: 'scripts/check-cladding-energy.ts', fast: true },
   { file: 'scripts/test-starved-oxidant.ts', fast: true },
+  { file: 'scripts/test-steel-oxidation.ts', fast: true },
   { file: 'scripts/test-two-region.ts', fast: true },
   { file: 'scripts/test-layered-vessel.ts', fast: false },
   { file: 'scripts/test-suppression-pool.ts', fast: true },
   { file: 'scripts/check-core-barrel.ts', fast: true },
+  { file: 'scripts/test-design-inputs.ts', fast: true },
   { file: 'scripts/check-vessel-steel-mass.ts', fast: true },
   { file: 'scripts/check-radiant-overlap.ts', fast: true },
   { file: 'scripts/check-pebble-packing.ts', fast: true },
   { file: 'scripts/check-exchange-flow.ts', fast: true },
+  { file: 'scripts/test-floor-water.ts', fast: true },
+  { file: 'scripts/test-wall-sections.ts', fast: true },
+  { file: 'scripts/test-rod-collapse.ts', fast: true },
+  { file: 'scripts/test-aerosol.ts', fast: true },
+  { file: 'scripts/test-core-plate.ts', fast: true },
   { file: 'scripts/check-dead-end-mixing.ts', fast: true },
+  { file: 'scripts/test-long-steps.ts', fast: true },
   { file: 'scripts/check-atmosphere-release.ts', fast: true },
-  { file: 'scripts/test-slow-mode.ts', fast: false },
   { file: 'scripts/test-otsg-flow-directions.ts', fast: false },
   { file: 'scripts/test-otsg-stiff-step.ts', fast: true },
   { file: 'scripts/test-otsg-held-steam.ts', fast: true },
   { file: 'scripts/test-steam-transport.ts', fast: true },
   { file: 'scripts/test-core-grid.ts', fast: true },
   { file: 'scripts/test-core-reflector.ts', fast: true },
+  { file: 'scripts/test-nodalized-core-plant.ts', fast: true },
+  // What a divided rod core shares with one in a single piece, and how it comes down
+  { file: 'scripts/test-nodalized-rod-core.ts', fast: false },
+  { file: 'scripts/test-bed-gas.ts', fast: true },
   { file: 'scripts/check-pipe-friction.ts', fast: true },
   { file: 'scripts/test-draws-follow-step.ts', fast: false },
+  { file: 'scripts/test-power-step-error.ts', fast: false },
+  { file: 'scripts/test-pressure-slopes.ts', fast: true },
   { file: 'scripts/test-hot-gas-and-traces.ts', fast: true },
   { file: 'scripts/test-casing-drains.ts', fast: false },
   { file: 'scripts/test-continuous-loops.ts', fast: false },
@@ -153,17 +179,38 @@ const TESTS: TestDef[] = [
   { file: 'scripts/test-flow-error-measure.ts', fast: true },
   { file: 'scripts/test-steam-into-full-pipe.ts', fast: true },
   { file: 'scripts/test-connection-length.ts', fast: true },
+  { file: 'scripts/test-landed-branches.ts', fast: true },
   { file: 'scripts/test-htgr-preset.ts', fast: true },
+  { file: 'scripts/test-htgr-salt-preset.ts', fast: false },
+  { file: 'scripts/test-w4loop-feed-train.ts', fast: false },
   { file: 'scripts/test-pipe-rule.ts', fast: true },
+  { file: 'scripts/test-standard-operators.ts', fast: true },
+  { file: 'scripts/test-water-iapws.ts', fast: true },
+  { file: 'scripts/test-heat-correlations.ts', fast: true },
+  { file: 'scripts/test-flow-slopes.ts', fast: true },
+  { file: 'scripts/test-operator-books.ts', fast: true },
+  { file: 'scripts/test-save-continues.ts', fast: true },
+  { file: 'scripts/test-release-log.ts', fast: true },
+  { file: 'scripts/test-consequences.ts', fast: true },
+  { file: 'scripts/test-ice-condenser.ts', fast: false },
+  { file: 'scripts/check-flame-acceleration.ts', fast: true },
+  { file: 'scripts/test-recombiner.ts', fast: true },
 ];
 
 const args = process.argv.slice(2);
 const fast = args.includes('--fast');
 const ji = args.indexOf('--jobs');
 const jobs = ji >= 0 ? parseInt(args[ji + 1], 10) : Math.max(1, Math.min(12, os.cpus().length - 2));
-const words = args.filter((a, i) => !a.startsWith('--') && !(ji >= 0 && i === ji + 1));
+const ri = args.indexOf('--report');
+const reportFile = ri >= 0 ? args[ri + 1] : undefined;
+const words = args.filter((a, i) => !a.startsWith('--') && !(ji >= 0 && i === ji + 1) && !(ri >= 0 && i === ri + 1));
 const selected = TESTS.filter(t => (!fast || t.fast) && (words.length === 0 || words.some(w => t.file.includes(w))));
 if (selected.length === 0) throw new Error(`no test matches ${words.join(' ')}`);
+
+/** What failed, for ci-master.ts: test files, or 'typecheck'. */
+function writeReport(failed: string[]): void {
+  if (reportFile) writeFileSync(reportFile, JSON.stringify({ failed }));
+}
 
 interface Result { file: string; ok: boolean; seconds: number; tail: string }
 
@@ -221,6 +268,7 @@ async function typecheck(): Promise<boolean> {
 async function main() {
   const wall0 = performance.now();
   if (!await typecheck()) {
+    writeReport(['typecheck']);
     console.log('\n\x1b[31mtypecheck FAILED\x1b[0m - no tests run');
     process.exit(1);
   }
@@ -233,6 +281,7 @@ async function main() {
   }));
   const failed = results.filter(r => !r.ok);
   for (const r of failed) console.log(`\n===== ${r.file} (last 60 lines) =====\n${r.tail}`);
+  writeReport(failed.map(f => f.file));
   const wall = (performance.now() - wall0) / 1000;
   console.log(`\n${failed.length === 0 ? '\x1b[32mall passed\x1b[0m' : `\x1b[31m${failed.length} FAILED\x1b[0m: ${failed.map(f => f.file).join(', ')}`}` +
     ` - ${wall.toFixed(0)} s wall`);

@@ -17,7 +17,8 @@
         "height": 45,
         "diameter": 40,
         "wallThickness": 1.2,
-        "steelFraction": 0.05,
+        "steelForm": "rebar",
+        "steelFraction": 0.04026,
         "pressureRating": 4,
         "fillLevel": 0,
         "ports": [
@@ -140,7 +141,6 @@
         "fuelRodCount": 8,
         "actualFuelRodCount": 38000,
         "fuelTemperature": 565,
-        "fuelMeltingPoint": 2800,
         "activeFuelHeight": 3.66,
         "coreBottomElevation": 0.3,
         "controlRodCount": 4,
@@ -874,6 +874,7 @@
       {
         "id": "fw-pump-1",
         "type": "pump",
+        "dischargeCheck": true,
         "label": "Feedwater Pump",
         "position": {
           "x": 78,

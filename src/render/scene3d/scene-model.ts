@@ -36,10 +36,10 @@ import type { BrokenSlab } from '../slab-break';
 import {
   hxBundleCount, hxTubeNodeId, helicalTubeBank, hxTubeLengthFactor, COIL_R_IN, COIL_R_OUT,
 } from '../../simulation/hx-bundles';
-import { reactorBarrelExtent } from '../../reactor-geometry';
+import { reactorBarrelExtent, coreCylinder, barrelBore } from '../../reactor-geometry';
 import { getComponentElevation } from '../isometric';
 import {
-  getComponentVisualHeight, flowConnectionIdForPlantConnection, buildingExtent, buildingWallThicknessM,
+  getComponentVisualHeight, flowConnectionIdForPlantConnection, buildingExtent, buildingWallThicknessM, buildingRingsOf,
 } from '../components';
 import { getComponentSize } from '../component-size';
 import { GridView, RunEnds } from '../grid-view';
@@ -54,10 +54,13 @@ import { buildingFloorUnder, foundationsFor, padMargin, PAD_THICKNESS_M } from '
 import { exhaustDucts, ExhaustDuct } from './exhaust';
 import { easeJogs } from './pipe-jogs';
 import * as equipment from './equipment';
+import { catalystNodeId } from '../../simulation/operators/recombiner';
+import { iceBasketPositions, iceCondenserSizes } from '../../ice-condenser-geometry';
+import { ICE_LEVELS } from '../../simulation/operators/ice-bed';
 import { separatorBarrelPositions } from '../../separator-geometry';
 import { fuelRacks } from './fuel-racks';
 import { poolCoverId, poolWallId } from '../../simulation/rack-sections';
-import { bedPieces, pebbleBedShape, type BedPiece } from '../pebble-bed-shape';
+import { bedPieces, bedRadiusAt, pebbleBedShape, type BedPiece, type PebbleBedShape } from '../pebble-bed-shape';
 import { chuteUnderBed, chuteVolume, coreOfChute, drawnWithCore } from '../../pebble-chute';
 import { stockKey, supplyYard } from './yard';
 import { buildingPlaques, controllerSigns } from './signs';
@@ -211,7 +214,7 @@ function coreFill(cb: CoreBarrelComponent, radius: number, height: number): Fill
  * bottom of the cylinder the simulation has.
  */
 function addPebbleBed(ctx: Ctx, cb: CoreBarrelComponent, height: number, bottom: Vec3, barrelZ: number): void {
-  const id = cb.id, R = cb.innerDiameter / 2;
+  const id = cb.id, R = coreCylinder(cb).diameter / 2;
   const fill = coreFill(cb, R, height);
   if (fill.kind !== 'pebbles') throw new Error(`[scene3d] ${id}: a pebble bed filled with ${fill.kind}`);
   let vessel: ReactorVesselComponent | undefined;
@@ -221,6 +224,7 @@ function addPebbleBed(ctx: Ctx, cb: CoreBarrelComponent, height: number, bottom:
   const chute = chuteUnderBed(cb, ctx.plant.connections, ctx.plant.components);
   const floorZ = chute ? groundAt(ctx, chute.pipe.position) + chute.top : vessel ? baseZ(ctx, vessel) + vessel.wallThickness : barrelZ;
   const s = pebbleBedShape(R, height, fill.diameter, floorZ - bottom.z, chute?.pipe.diameter);
+  addReflector(ctx, cb, height, bottom, s, fill.diameter);
   ctx.beds.push({ coreId: id, shape: s, bottom, below: chute ? chuteVolume(chute.pipe) : 0 });
   const piece = (name: string, { from, to, radiusFrom: r0, radiusTo: r1 }: BedPiece) => {
     if (!(to > from)) return;
@@ -237,8 +241,51 @@ function addPebbleBed(ctx: Ctx, cb: CoreBarrelComponent, height: number, bottom:
   if (s.hopperBottom > s.chuteBottom) {
     const wall = 0.1 * s.chuteRadius;
     add(ctx, cyl(`${id}:chute`, id, 'steel', { ...bottom, z: bottom.z + s.chuteBottom }, UP,
-      s.hopperBottom - s.chuteBottom, s.chuteRadius + 1.5 * wall, { capBase: 'open', capEnd: 'open', wall, cutaway: true }), false);
+      s.hopperBottom - s.chuteBottom, chuteOuterRadius(s), { capBase: 'open', capEnd: 'open', wall, cutaway: true }), false);
   }
+}
+
+/** Outside radius of the pipe a pebble bed's chute is drawn as. */
+const chuteOuterRadius = (s: PebbleBedShape): number => 1.15 * s.chuteRadius;
+
+/**
+ * The graphite round a core: the core's cylinder grown by the reflector's
+ * thickness every way, as the simulation has it, hollow where the fuel is.
+ * Round a pebble bed the hollow is the bed's own shape - chute, hopper and
+ * side - and the gas space over its heap, as the 2.5D view has it.
+ */
+function addReflector(ctx: Ctx, core: CoreBarrelComponent, height: number, bottom: Vec3, bed?: PebbleBedShape, pebble = 0): void {
+  const t = core.reflectorThickness ?? 0;
+  if (!(t > 0)) return;
+  const R = coreCylinder(core).diameter / 2, length = height + 2 * t;
+  // Heights from the block's own base, `t` under the core
+  let bore = [{ h: t, r: R }, { h: t + height, r: R }];
+  if (bed) {
+    const at = (z: number) => Math.max(0, Math.min(length, z + t));
+    const roof = at(bed.apex + 2 * pebble);
+    bore = [
+      ...(bed.hopperBottom > -t ? [{ h: 0, r: Math.min(R, chuteOuterRadius(bed)) }, { h: at(bed.hopperBottom), r: Math.min(R, chuteOuterRadius(bed)) }] : []),
+      { h: at(bed.hopperBottom), r: bedRadiusAt(bed, Math.max(-t, bed.hopperBottom)) },
+      { h: at(bed.hopperTop), r: R }, { h: roof, r: R },
+    ];
+  }
+  const block = cyl(`${core.id}:reflector`, core.id, 'graphite', { ...bottom, z: bottom.z - t }, UP, length, R + t,
+    { capBase: 'open', capEnd: 'open', cutaway: true });
+  block.bore = bore;
+  add(ctx, block, false);
+}
+
+/** The fuel a component holds, standing on the bottom of the barrel or tank at `floor`. */
+function addCore(ctx: Ctx, core: CoreBarrelComponent, floor: Vec3): void {
+  if (core.fuelForm !== 'pebbles' && !core.fuelRodCount && !core.actualFuelRodCount) return;
+  if (core.activeFuelHeight === undefined) return;
+  const { diameter, activeHeight } = coreCylinder(core);
+  const bottom = { ...floor, z: floor.z + (core.coreBottomElevation ?? 0) };
+  if (core.fuelForm === 'pebbles') return addPebbleBed(ctx, core, activeHeight, bottom, floor.z);
+  addReflector(ctx, core, activeHeight, bottom);
+  add(ctx, cyl(`${core.id}:fuel`, core.id, 'fuel', bottom, UP, activeHeight, diameter / 2, {
+    color: { kind: 'fuel', componentId: core.id }, fill: coreFill(core, diameter / 2, activeHeight),
+  }), false);
 }
 
 /**
@@ -327,6 +374,16 @@ function baseZ(ctx: Ctx, c: PlantComponent): number {
   return c.type === 'switchyard' || c.type === 'warehouse' ? G : G + getComponentElevation(c);
 }
 
+/** The height of the floor a component stands over: that of its room in a building, or the ground. */
+function floorUnder(ctx: Ctx, c: PlantComponent): number {
+  const G = groundAt(ctx, c.position), b = c.containedBy ? ctx.plant.components.get(c.containedBy) : undefined;
+  if (b?.type !== 'building') return G;
+  const base = groundAt(ctx, b.position), z = baseZ(ctx, c);
+  const bottoms = buildingRooms({ elevation: buildingExtent(b).floor, height: b.height, floors: b.floors, floorThickness: b.floorThickness, label: b.label || b.id })
+    .map(room => base + room.bottom).filter(bottom => bottom <= z + 1e-9);
+  return bottoms.length ? Math.max(...bottoms) : G;
+}
+
 /**
  * A building: its rooms and the concrete between and round them, from the
  * same division the simulation makes (buildingRooms).
@@ -385,6 +442,12 @@ function addBuilding(ctx: Ctx, b: BuildingComponent, G: number, broken: readonly
     }
   }
   slab('roof', roof, t, true, { below: t });
+  const rings = buildingRingsOf(b);
+  for (let i = 1; i <= (rings?.count ?? 0); i++) {
+    const { bay, depth, thickness } = rings!;
+    add(ctx, cyl(`${id}:ring${i}`, id, 'steel', { x, y, z: G + floor + i * bay - thickness / 2 }, UP, thickness, plan.w / 2 + depth,
+      { wall: depth, cutaway: true, capBase: 'open', capEnd: 'open' }), false).building = true;
+  }
   // Whole under the walls: where they are cut away its top is in plain sight
   if (floor > 0) slab('base', 0, floor, false);
   else if (floor < 0) slab('base', floor - t, t, false);
@@ -630,6 +693,40 @@ function addComponent(ctx: Ctx, c: PlantComponent): void {
       return;
     }
 
+    case 'iceCondenser': {
+      // The ring in bays, each hidden whole while the cutaway faces it: the
+      // plenum's floor and the frame under the baskets, and the baskets a
+      // level at a time (fewer and fatter than there are)
+      const { innerRadius, outerRadius } = iceCondenserSizes(c);
+      const BAYS = 24, span = c.arc * Math.PI / 180, plenum = c.height - c.bedHeight, tall = c.bedHeight / ICE_LEVELS;
+      const { at, diameter } = iceBasketPositions(c, 600);
+      const bays = Array.from({ length: BAYS }, (): Array<{ x: number; y: number }> => []);
+      for (const p of at) {
+        const round = Math.atan2(p.x, p.y);          // from north
+        bays[Math.min(BAYS - 1, Math.floor((round / span + 0.5) * BAYS))].push(p);
+      }
+      bays.forEach((baskets, b) => {
+        const cut = { cutaway: true as const, cutawayWhole: true as const, cutawayCentre: { x: cx, y: cy } };
+        const corner = (r: number, k: number, z: number): Vec3 => {
+          const th = ((b + k) / BAYS - 0.5) * span;
+          return { x: cx + r * Math.sin(th), y: cy + r * Math.cos(th), z: z0 + z };
+        };
+        const deck = (z: number, thick: number): Solid3D => {
+          const ring = (h: number): [Vec3, Vec3, Vec3, Vec3] => [corner(innerRadius, 1, h), corner(outerRadius, 1, h), corner(outerRadius, 0, h), corner(innerRadius, 0, h)];
+          return { kind: 'block', lower: ring(z), upper: ring(z + thick) };
+        };
+        add(ctx, { id: `${id}:bay${b}-frame`, componentId: id, material: 'steel', shape: 'solids', ...cut,
+          solids: [deck(0, 0.2), deck(plenum - 0.2, 0.2)] }, false);
+        if (!baskets.length) return;
+        for (let k = 0; k < ICE_LEVELS; k++) {
+          add(ctx, { id: `${id}:bay${b}-ice${k}`, componentId: id, material: 'steel', shape: 'solids', ...cut, color: { kind: 'ice', componentId: id, level: k },
+            solids: baskets.map((p): Solid3D => ({ kind: 'cylinder', base: { x: cx + p.x, y: cy + p.y, z: z0 + plenum + k * tall }, axis: UP, length: tall, radius: diameter / 2, sides: 8 })) }, false);
+        }
+      });
+      ctx.bodies.set(id, [cyl(`${id}:body`, id, 'steel', { x: cx, y: cy, z: z0 }, UP, H, innerRadius)]);
+      return;
+    }
+
     case 'separator': {
       // The barrels, standing in their bank. Each is whole but for a window
       // on its own axis halfway up, where the vanes that set the flow
@@ -665,6 +762,7 @@ function addComponent(ctx: Ctx, c: PlantComponent): void {
         capBase: d.bottom ? 'dome' : 'flat', capEnd: d.top ? 'dome' : 'flat',
         color: flowNode(nodeId(c)), cutaway: true, showsLevel: true,
       }), true);
+      addCore(ctx, c as unknown as CoreBarrelComponent, { x: cx, y: cy, z: z0 });
       return;
     }
 
@@ -683,28 +781,21 @@ function addComponent(ctx: Ctx, c: PlantComponent): void {
         // vessel's own fields describe (reactor-geometry.ts)
         const ext = reactorBarrelExtent(rv);
         add(ctx, cyl(`${id}:barrel`, id, 'steel', { x: cx, y: cy, z: z0 + ext.bottom }, UP, ext.height,
-          rv.barrelDiameter / 2 + rv.barrelThickness,
+          Math.max(rv.barrelDiameter, barrel ? barrelBore(barrel) : 0) / 2 + rv.barrelThickness,
           { capBase: 'open', capEnd: 'open', wall: rv.barrelThickness, cutaway: true,
             ...(barrel ? { color: flowNode(nodeId(barrel)), showsLevel: true } : {}) }), false);
+        if (barrel) addCore(ctx, barrel as CoreBarrelComponent, { x: cx, y: cy, z: z0 + ext.bottom });
       }
       return;
     }
 
     case 'coreBarrel': {
       const cb = c as CoreBarrelComponent;
-      const Ro = cb.innerDiameter / 2 + cb.thickness;
+      const Ro = barrelBore(cb) / 2 + cb.thickness;
       add(ctx, cyl(`${id}:barrel`, id, 'steel', { x: cx, y: cy, z: z0 }, UP, H, Ro, {
         capBase: 'open', capEnd: 'open', wall: cb.thickness, color: flowNode(nodeId(c)), cutaway: true, showsLevel: true,
       }), false);
-      if (cb.activeFuelHeight !== undefined && cb.fuelForm === 'pebbles') {
-        addPebbleBed(ctx, cb, cb.activeFuelHeight, { x: cx, y: cy, z: z0 + (cb.coreBottomElevation ?? 0) }, z0);
-      } else if (cb.activeFuelHeight !== undefined) {
-        add(ctx, cyl(`${id}:fuel`, id, 'fuel', { x: cx, y: cy, z: z0 + (cb.coreBottomElevation ?? 0) }, UP,
-          cb.activeFuelHeight, cb.innerDiameter / 2, {
-            color: { kind: 'fuel', componentId: id },
-            fill: coreFill(cb, cb.innerDiameter / 2, cb.activeFuelHeight),
-          }), false);
-      }
+      addCore(ctx, cb, { x: cx, y: cy, z: z0 });
       ctx.bodies.set(id, [cyl(`${id}:body`, id, 'steel', { x: cx, y: cy, z: z0 }, UP, H, Ro)]);
       return;
     }
@@ -855,6 +946,10 @@ function addComponent(ctx: Ctx, c: PlantComponent): void {
       return;
     }
 
+    case 'recombiner':
+      addPieces(ctx, equipment.recombiners(c, { x: cx, y: cy, z: z0 }, floorUnder(ctx, c), { kind: 'solidNode', nodeId: catalystNodeId(id) }));
+      return;
+
     case 'switchyard': {
       // Plan-native: width x depth on the ground
       const w = size.width, d = size.height;
@@ -939,7 +1034,7 @@ function addComponent(ctx: Ctx, c: PlantComponent): void {
       } as TubePart, true);
       if (core?.activeFuelHeight !== undefined) {
         // The pebbles standing in it, seen where the pipe is cut open
-        const fill = coreFill(core, core.innerDiameter / 2, core.activeFuelHeight);
+        const fill = coreFill(core, coreCylinder(core).diameter / 2, core.activeFuelHeight);
         const upward = path[path.length - 1].z > path[0].z;
         const legs: PebbleBed3D['pipes'][number]['legs'] = [];
         for (let i = 1; i < path.length; i++) {
@@ -1479,7 +1574,7 @@ function landPipe(ctx: Ctx, pipe: PipeComponent, at: Vec3, onto: PlantComponent)
 /** Detail that stands out from its component far enough for a pipe to run into it. */
 const OUTSTANDING = ['motor', 'generator', 'pedestals', 'piers', 'cooling'];
 /** Things that are ground, or that lines are meant to cross: a building is a floor and walls, not a solid. */
-const NOT_SOLID = new Set(['pipe', 'building', 'switchyard', 'pool', 'warehouse']);
+const NOT_SOLID = new Set(['pipe', 'building', 'switchyard', 'pool', 'warehouse', 'iceCondenser']);
 
 /**
  * The plant's equipment as solids for the run planner (clear-run.ts). A
@@ -1890,14 +1985,15 @@ export function partsBounds(parts: Part3D[]): { min: Vec3; max: Vec3 } {
 const GEOMETRY_FIELDS = [
   'type', 'elevation', 'rotation', 'width', 'height', 'depth', 'side', 'length', 'diameter', 'seatDiameter', 'thickness',
   'innerDiameter', 'outerDiameter', 'wallThickness', 'innerWallThickness', 'hasDome', 'hasBottom',
+  'bedWidth', 'arc', 'bedHeight', 'basketCount', 'basketDiameter',
   'barrelDiameter', 'barrelThickness', 'barrelBottomGap', 'barrelTopGap', 'coreBarrelId',
-  'activeFuelHeight', 'coreBottomElevation', 'hxType', 'bundleCount', 'plenumLength', 'shape',
+  'activeFuelHeight', 'coreBottomElevation', 'coreDiameter', 'reflectorThickness', 'fuelRodCount', 'hxType', 'bundleCount', 'plenumLength', 'shape',
   'orientation', 'generatorEnd', 'angle', 'endElevation', 'containedBy', 'waterBody', 'rackHeight', 'rackBottomElevation', 'assemblyCount', 'rodsPerAssembly',
   'fillLevel', 'valveType', 'offsiteLines', 'volume', 'isHydraulicOnly', 'simNodeId', 'targetComponentId',
   'pebbleChute', 'fuelForm', 'actualFuelRodCount', 'rodDiameter', 'pebbleCount', 'pebbleDiameter',
   'tubeCount', 'tubeOD', 'tubeLengthFactor',
   // A building's rooms, and what sizes its wall (buildingWallThicknessM)
-  'floors', 'floorThickness', 'pressureRating', 'steelFraction', 'steelForm', 'material', 'nqa1',
+  'floors', 'floorThickness', 'pressureRating', 'steelFraction', 'steelForm', 'ringSpacing', 'material', 'nqa1',
   // Written on a building's plaques and a controller's nameplate
   'label',
 ] as const;

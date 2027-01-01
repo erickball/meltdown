@@ -37,7 +37,7 @@ import { nodeGasVolume } from '../mixture-properties';
 import { steamNcgGamma, emptyGasComposition } from '../gas-properties';
 import type { FlowConnection, FlowNode, PumpState, SimulationState } from '../types';
 import { drawAtEnd } from './connection-hydraulics';
-import { pumpDischargeFlow, pumpDischargePaths } from './pump-curve';
+import { coastingRate, pumpDischargeFlow, pumpDischargePaths, REVERSE_LOSS } from './pump-curve';
 
 const G = 9.81;
 const M_WATER = 0.018015;
@@ -48,6 +48,8 @@ export interface CompressorHead {
   /** The rise as shutoff - quad * mdot^2, tangent to the true one at this flow. */
   shutoff: number;
   quad: number;
+  /** What it costs gas blown back through it, Pa per (kg/s)^2, as for a pump. */
+  reverseQuad: number;
   /** Work on each kilogram at constant entropy, J/kg (negative past runout). */
   work: number;
   /** Inlet volume flow over rated, at the present speed: 1 is the design point. */
@@ -86,6 +88,8 @@ export function compressorHead(
   const quad = slope * perX;
   return {
     dP, quad, shutoff: dP + quad * x, work,
+    // (perX is a quarter of the rated head over the rated flow squared)
+    reverseQuad: REVERSE_LOSS * 4 * rho1 * perX,
     flowCoefficient: s > 0 ? Math.max(0, massFlow) * rated! / (rho1 * pump.ratedFlow * s) : 0,
   };
 }
@@ -114,6 +118,16 @@ export function compressorDuty(state: SimulationState, pump: PumpState): Compres
     ...head, massFlow, discharge,
     shaftPower: Math.max(0, massFlow) * Math.max(0, head.work) + losses,
   };
+}
+
+/** coastingRate (1/s) for a compressor or a pump: the gas in a compressor sets
+ *  its torque by how dense it is and how much VOLUME goes through. */
+export function rotorCoastingRate(state: SimulationState, pump: PumpState): number {
+  const flow = pumpDischargeFlow(pump, state.flowConnections);
+  if (pump.pumpType !== 'compressor') return coastingRate(pump, flow);
+  const duty = pump.effectiveSpeed > 0 ? compressorDuty(state, pump) : undefined;
+  const ratedPower = pump.ratedFlow * G * pump.ratedHead / pump.efficiency;
+  return coastingRate(pump, flow, duty ? duty.shaftPower / (ratedPower * pump.effectiveSpeed) : 0);
 }
 
 /** Compressors bolted to this turbine's shaft. */

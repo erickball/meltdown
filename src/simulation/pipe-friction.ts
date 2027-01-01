@@ -61,6 +61,8 @@
  * ROUGHNESS is the one genuinely new piece of data; see the constants below.
  */
 
+import { PEBBLE_BED_VOID_FRACTION } from './graphite';
+
 /**
  * Absolute wall roughness of commercial steel pipe (m).
  *
@@ -121,6 +123,21 @@ export interface FrictionPassage {
    *  bundle sitting between an inlet and an outlet connection gives each of
    *  them 0.5, so the pair carries it exactly once. Defaults to 1. */
   weight?: number;
+  /** Packed with pebbles of this diameter (m). The passage then resists as the
+   *  bed does (KTA 3102.3, see pebbleBedLoss), on `flowArea` empty; its
+   *  hydraulic diameter and roughness are not used. */
+  pebbleDiameter?: number;
+  /** Runs between the fuel rods of a core: what trades places through it
+   *  (exchange-flow.ts) has to get past them too. */
+  amongRods?: true;
+  /** ...and as built: the core, this passage's share of its flow, and its length
+   *  (operators/rod-collapse.ts reshapes it as the rods come down). */
+  rods?: { core: string; share: number; length: number; level?: string };
+  /** Velocity heads lost besides, at this passage's own speed. */
+  formLoss?: number;
+  /** Another way from the same place to the same place: the flow divides so that
+   *  both lose the same pressure. */
+  beside?: FrictionPassage;
 }
 
 /**
@@ -300,6 +317,62 @@ export function churchillFrictionFactor(Re: number, relRough: number): number {
 }
 
 /**
+ * How much more heat a rough wall takes from a flow along it than a smooth one:
+ * Norris (1970), Nu/Nu_smooth = (f/f_smooth)^(0.68 Pr^0.215). Less than the
+ * friction goes up by, since heat has to cross the still gas between the
+ * bumps and drag does not. 1 where the flow is laminar and the bumps are buried.
+ * Fitted for up to four times the smooth friction; beyond that real walls gain
+ * little more, and this says too much.
+ */
+export function roughWallFactor(Re: number, relRough: number, Pr: number): number {
+  const smooth = churchillFrictionTimesRe(Re, 0).fRe;
+  return Math.pow(churchillFrictionTimesRe(Re, relRough).fRe / smooth, 0.68 * Math.pow(Pr, 0.215));
+}
+
+/**
+ * Pressure loss through a poured bed of pebbles, KTA 3102.3 (Re/(1-e) from 1 to
+ * 1e5):
+ *   dP/L = psi (1-e)/e³ G²/(2 rho d),  psi = 320/Re' + 6/Re'^0.1,  Re' = G d/((1-e) mu)
+ * with G the mass flux the bed's cross-section would have empty. Written like the
+ * pipe's friction times Re, so that it stays finite at rest: dP = coefficient * G
+ * * L/(2 rho). `logSlope` is d ln(coefficient)/d ln G, 0 at rest and 0.9 in fast
+ * flow.
+ */
+export function pebbleBedLoss(
+  massFlux: number, mu: number, pebbleDiameter: number,
+): { coefficient: number; logSlope: number } {
+  const e = PEBBLE_BED_VOID_FRACTION, d = pebbleDiameter;
+  const fast = 6 * Math.pow(massFlux * d / ((1 - e) * mu), 0.9);
+  return {
+    coefficient: (320 + fast) * (1 - e) ** 2 * mu / (e ** 3 * d * d),
+    logSlope: 0.9 * fast / (320 + fast),
+  };
+}
+
+/**
+ * How a flow divides between a passage and the one beside it: the part of it
+ * that goes `beside`, the pressure both lose (Pa), and how that changes with
+ * the whole flow (Pa per kg/s).
+ */
+export function divideFlow(both: FrictionPassage, mdot: number, rho: number, mu: number): { beside: number; dP: number; slope: number } {
+  const one = [{ ...both, beside: undefined, weight: 1 }], other = [both.beside!], m = Math.abs(mdot);
+  const parallel = (a: number, b: number): number => a * b / (a + b);
+  // Laminar, it divides as the two resistances
+  const a0 = passageFriction(one, 0, rho, mu).slope, b0 = passageFriction(other, 0, rho, mu).slope;
+  if (m === 0) return { beside: a0 / (a0 + b0), dP: 0, slope: parallel(a0, b0) };
+  let lo = 0, hi = 1, x = a0 / (a0 + b0);
+  for (let i = 0; i < 100; i++) {
+    const a = passageFriction(one, (1 - x) * m, rho, mu), b = passageFriction(other, x * m, rho, mu);
+    const off = b.dP - a.dP;
+    if (Math.abs(off) <= 1e-10 * (a.dP + b.dP) || hi - lo < 1e-15) return { beside: x, dP: (a.dP + b.dP) / 2, slope: parallel(a.slope, b.slope) };
+    if (off > 0) hi = x; else lo = x;
+    const next = x - off / (m * (a.slope + b.slope));
+    x = next > lo && next < hi ? next : (lo + hi) / 2;
+  }
+  throw new Error(`[pipe-friction] found no way to divide ${m} kg/s between two passages.`);
+}
+
+/**
  * The friction of a set of passages at one mass flow, as a FrictionTangent.
  *
  * `rho` is the density the momentum equation is using for this flow (the
@@ -341,12 +414,27 @@ export function passageFriction(
     const D = p.hydraulicDiameter;
     const A = p.flowArea;
     const w = p.weight ?? 1;
+    if (p.beside) {
+      const { dP, slope } = divideFlow(p, m, rho, mu);
+      const term = w * (m > 0 ? dP / m : slope);
+      lin += term;
+      dlin += (m > 0 ? slope * m / dP - 2 : -1) * term;
+      continue;
+    }
     if (!(L > 0) || !(D > 0) || !(A > 0) || !(w > 0)) {
       throw new Error(
         `[pipe-friction] a friction passage has no usable geometry: ` +
         `length=${L} m, hydraulicDiameter=${D} m, flowArea=${A} m2, weight=${w}. ` +
         `Wall friction is derived from geometry, so a passage without it cannot ` +
         `be charged for - give it a length, a bore and an area, or do not declare it.`);
+    }
+    if (p.formLoss) lin += w * p.formLoss * m / (2 * rho * A * A);   // (constant coefficient: nothing in dlin)
+    if (p.pebbleDiameter) {
+      const { coefficient, logSlope } = pebbleBedLoss(m / A, mu, p.pebbleDiameter);
+      const term = w * coefficient * L / (2 * rho * A);
+      lin += term;
+      dlin += (logSlope - 1) * term;
+      continue;
     }
     const Re = m * D / (A * mu);
     const { fRe, logSlope } = churchillFrictionTimesRe(Re, (p.roughness ?? ROUGHNESS_COMMERCIAL_STEEL) / D);

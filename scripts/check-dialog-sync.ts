@@ -19,9 +19,9 @@ import { PlantState, turbineExtractionSlots, extractionSlotField } from '../src/
 // updateComponent) covers. Cores, controllers and switchyards go through
 // their own paths or need plant context, so they are not built here.
 const TYPES = [
-  'tank', 'pressurizer', 'separator', 'pipe', 'valve', 'check-valve', 'relief-valve',
+  'tank', 'reactor-vessel', 'pressurizer', 'separator', 'pipe', 'valve', 'check-valve', 'relief-valve',
   'porv', 'pump', 'heat-exchanger', 'condenser', 'turbine-generator',
-  'turbine-driven-pump', 'pool', 'building',
+  'turbine-driven-pump', 'pool', 'building', 'recombiner',
   'bus', 'transformer', 'breaker', 'diesel-generator', 'battery',
   // Last: once a warehouse stands, every later part has to come out of it
   'warehouse',
@@ -112,7 +112,6 @@ function perturbedProps(defKey: string): Record<string, any> {
   // Bundle count is rounded to an integer by the write path
   if (props.bundleCount !== undefined) props.bundleCount = 2;
   // ...and so are the lengths an exchanger is cut into and a stage's blade rows
-  if (props.axialSections !== undefined) props.axialSections = 4;
   if (props.bladeRows !== undefined) props.bladeRows = 5;
   // A gas turbine's inlet pressure IS its design point; the separate field is
   // the steam machine's and hidden for it

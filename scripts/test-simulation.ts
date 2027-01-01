@@ -11,31 +11,11 @@ import * as fs from 'fs';
 
 // Import simulation modules - use same pattern as game loop
 import {
+  addStandardOperators,
   createSimulationFromPlant,
   setSimulationRandomSeed,
   RK45Solver,
-  ConductionRateOperator,
-  ConvectionRateOperator,
-  CladdingOxidationRateOperator,
-  HydrogenCombustionRateOperator,
-  CoriumRelocationRateOperator,
-  McciRateOperator,
-  PebbleSpillRateOperator,
-  FissionProductReleaseOperator,
   meltFraction,
-  HeatGenerationRateOperator,
-  NeutronicsRateOperator,
-  FlowRateOperator,
-  PathDiffusionRateOperator,
-  FlowMomentumRateOperator,
-  TurbineCondenserRateOperator,
-  FluidStateConstraintOperator,
-  FlowDynamicsConstraintOperator,
-  PumpSpeedRateOperator,
-  SurfaceWaterRateOperator,
-  SurfaceWaterConstraintOperator,
-  BurstCheckOperator,
-  ControlSystemOperator,
 } from '../src/simulation';
 import type { PlantState, PlantComponent, Connection } from '../src/types';
 import type { SimulationState } from '../src/simulation/types';
@@ -118,33 +98,7 @@ if (maxDt) console.log(`[test-simulation] RK45 maxDt overridden to ${maxDt}s`);
 if (implicitEnv !== undefined) console.log(`[test-simulation] implicit momentum forced ${implicitEnv === '1' ? 'ON' : 'OFF'}`);
 if (energyEnv !== undefined) console.log(`[test-simulation] energy-coupled compliance forced ${energyEnv === '1' ? 'ON' : 'OFF'}`);
 
-// Add rate operators (order matters!)
-solver.addRateOperator(new FlowRateOperator());
-solver.addRateOperator(new PathDiffusionRateOperator());
-solver.addRateOperator(new FlowMomentumRateOperator());
-solver.addRateOperator(new ConductionRateOperator());
-solver.addRateOperator(new ConvectionRateOperator());
-solver.addRateOperator(new CladdingOxidationRateOperator());
-solver.addRateOperator(new HydrogenCombustionRateOperator());
-solver.addRateOperator(new CoriumRelocationRateOperator());
-solver.addRateOperator(new McciRateOperator());
-solver.addRateOperator(new PebbleSpillRateOperator());
-solver.addRateOperator(new FissionProductReleaseOperator());
-solver.addRateOperator(new HeatGenerationRateOperator());
-// Both halves of the kinetics DAE - see NeutronicsRateOperator.applyConstraints
-const neutronics = new NeutronicsRateOperator();
-solver.addRateOperator(neutronics);
-solver.addRateOperator(new TurbineCondenserRateOperator());
-solver.addRateOperator(new PumpSpeedRateOperator());
-solver.addRateOperator(new SurfaceWaterRateOperator());
-
-// Add constraint operators
-solver.addConstraintOperator(new FlowDynamicsConstraintOperator());
-solver.addConstraintOperator(new FluidStateConstraintOperator());
-solver.addConstraintOperator(neutronics);
-solver.addConstraintOperator(new BurstCheckOperator());
-solver.addConstraintOperator(new ControlSystemOperator());
-solver.addConstraintOperator(new SurfaceWaterConstraintOperator());
+addStandardOperators(solver);
 
 // Log initial state
 console.log('\n=== Initial State ===');

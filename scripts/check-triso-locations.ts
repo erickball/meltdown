@@ -59,7 +59,7 @@ if (!bedNode?.pebbleBed) {
   throw new Error('[check-triso-locations] no enclosed pebble core in the preset');
 }
 const bed = bedNode.pebbleBed;
-const coreFuel = st.thermalNodes.get(bed.fuelNodeId)!;
+const coreFuel = st.thermalNodes.get(bed.cells[0].fuelNodeId)!;
 check(coreFuel.fissionProducts?.trisoDefectFraction !== undefined,
   'the core is TRISO fuel, so the sealed-inventory path is live');
 

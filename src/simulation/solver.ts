@@ -9,6 +9,7 @@
  * warns if we can't keep up with real time.
  */
 
+import { cloneReleaseLog } from './release-log';
 import { cloneSurfaceWaterState } from './operators/surface-water';
 import { SimulationState, SolverMetrics, ElectricalState, ElecElement, ElecLoad } from './types';
 
@@ -1118,8 +1119,10 @@ export function cloneSimulationState(state: SimulationState): SimulationState {
     // only a sixth of the carbon reached the gas.
     const clone = { ...v };
     if (v.oxidation) clone.oxidation = { ...v.oxidation };
+    if (v.steelOxidized) clone.steelOxidized = { ...v.steelOxidized };
     if (v.fissionProducts) clone.fissionProducts = { ...v.fissionProducts };
     if (v.metal) clone.metal = { ...v.metal };
+    if (v.ice) clone.ice = { ...v.ice };
     if (v.fuelPool) clone.fuelPool = { ...v.fuelPool };
     if (v.combustible) clone.combustible = { ...v.combustible };
     if (v.graphiteOxidation) {
@@ -1238,6 +1241,7 @@ export function cloneSimulationState(state: SimulationState): SimulationState {
     burstConfig: state.burstConfig ? { ...state.burstConfig } : undefined,
     atmosphereRelease: state.atmosphereRelease ? { ...state.atmosphereRelease } : undefined,
     environmentalRelease: state.environmentalRelease ? { ...state.environmentalRelease } : undefined,
+    releaseLog: state.releaseLog ? cloneReleaseLog(state.releaseLog) : undefined,
     // Terrain is derived once and never mutated: shared. The water on it is state.
     terrain: state.terrain,
     surfaceWater: state.surfaceWater ? cloneSurfaceWaterState(state.surfaceWater) : undefined,

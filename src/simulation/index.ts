@@ -94,6 +94,7 @@ export { PressureSolver } from './operators/pressure-solver';
 export type { PressureSolverStatus } from './operators/pressure-solver';
 
 // Auto-tuned process controllers (see docs/controllers-steady-state-plan.md)
+export { addStandardOperators } from './operators/standard';
 export { ControlSystemOperator, nodeLiquidLevel, nodeLiquidLevelFraction, nodePhaseLayers } from './operators/control-system';
 export { ENVIRONMENT_NODE_ID } from './factory';
 
@@ -138,9 +139,6 @@ export {
   hxTubeMetalId,
   hxTubeNodeIds,
   isHxTubeNodeId,
-  isHxShellNodeId,
-  hxAxialSections,
-  hxSectionId,
   hxBundleIndexFromPortId,
 } from './hx-bundles';
 
@@ -171,7 +169,6 @@ export {
   setDebugNodeId,
   clearPressureHistory,
   bulkModulus,
-  numericalBulkModulus,
   type WaterPropsProfile,
 } from './water-properties';
 

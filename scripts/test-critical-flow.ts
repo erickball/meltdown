@@ -9,6 +9,7 @@
  *
  * Usage: npx tsx scripts/test-critical-flow.ts
  */
+import { WATER } from '../src/simulation/coolant';
 import { buildSim, run, test, assert, assertBetween, report } from './lib/sim-harness';
 import { criticalFlow, type Stream } from '../src/simulation/critical-flow';
 import { stateAtPh } from '../src/simulation/turbine-expansion';
@@ -21,7 +22,7 @@ import type { Connection, PlantComponent } from '../src/types';
 const wet = (P: number, x: number, P0 = P): Stream => {
   const T = saturationTemperature(P);
   return {
-    P0, P, T, rho: 1 / ((1 - x) / saturatedLiquidDensity(T) + x / saturatedVaporDensity(T)),
+    coolant: WATER, P0, P, T, rho: 1 / ((1 - x) / saturatedLiquidDensity(T) + x / saturatedVaporDensity(T)),
     water: 1 - x, gas: 0, gasMolesPerKg: 0, gasCp: 0, gamma: 1.2,
   };
 };
@@ -59,7 +60,7 @@ test('Dry saturated steam follows Napier', () => {
 
 test('Helium has its closed form, and cold water Bernoulli down to where it boils', () => {
   const g = 5 / 3, P0 = 6e6, T = 620, rho = P0 * 0.0040026 / (8.31446 * T);
-  const he = criticalFlow({ P0, P: P0, T, rho, water: 0, gas: 1, gasMolesPerKg: 1 / 0.0040026, gasCp: 20.786, gamma: g });
+  const he = criticalFlow({ coolant: WATER, P0, P: P0, T, rho, water: 0, gas: 1, gasMolesPerKg: 1 / 0.0040026, gasCp: 20.786, gamma: g });
   assertBetween(he.G / (0.5625 * rho * Math.sqrt(g * P0 / rho)), 0.9999, 1.0001, 'helium flux');
   const T20 = 293.15, d = saturatedLiquidDensity(T20);
   const cold: Stream = { ...wet(1e5, 0), P0: 1e6, P: 1e6, T: T20, rho: d, water: 1 };
@@ -94,7 +95,7 @@ test('No jump anywhere from water to wet to dry steam, or as gas mixes in', () =
   for (let i = 0; i <= 400; i++) {
     const Ps = saturationPressure(T) * i / 400, Pa = 3e5 - Ps;
     const a = Pa / (8.31446 * T) * 0.02896, s = Ps / (8.31446 * T) * 0.018015;
-    const G = flux({ P0: 3e5, P: 3e5, T, rho: a + s, water: 0, gas: a / (a + s), gasMolesPerKg: 1 / 0.02896, gasCp: 29.2, gamma });
+    const G = flux({ coolant: WATER, P0: 3e5, P: 3e5, T, rho: a + s, water: 0, gas: a / (a + s), gasMolesPerKg: 1 / 0.02896, gasCp: 29.2, gamma });
     if (i > 0) assert(Math.abs(G / last - 1) < 0.01, `humid air: ${last.toFixed(1)} then ${G.toFixed(1)} at ${i / 4}% humidity`);
     last = G;
   }

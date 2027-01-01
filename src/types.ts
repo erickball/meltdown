@@ -14,6 +14,7 @@ export interface Point {
 
 // Import GasComposition type for NCG support
 import type { GasComposition } from './simulation/gas-properties';
+import type { RecombinerSize } from './recombiner-geometry';
 
 /** Water up to `liquid`, froth on to `froth`, the steam space above, as
  *  fractions of the height; and the share of each that is steam and gas
@@ -24,6 +25,8 @@ export interface PhaseLayers {
 }
 
 export interface Fluid {
+  /** The liquid (simulation/coolant.ts); absent, water. */
+  coolant?: string;
   temperature: number;  // Kelvin
   pressure: number;     // Pascals
   phase: 'liquid' | 'vapor' | 'two-phase';
@@ -104,6 +107,8 @@ export type ComponentType =
   | 'crossVessel'
   | 'separator'
   | 'pool'
+  | 'iceCondenser'
+  | 'recombiner'
   | 'warehouse'
   // Electrical distribution (only built/used when PlantState.electrical is on)
   | 'bus'
@@ -384,16 +389,6 @@ export interface PipeComponent extends ComponentBase {
   pebbleChute?: boolean;
 }
 
-export interface HxSideState {
-  temperature: number;
-  /** Steam partial pressure, Pa, as Fluid.pressure is for a node with gas in it. */
-  pressure: number;
-  phase: 'liquid' | 'two-phase' | 'vapor';
-  quality: number;
-  initialNcg?: Record<string, number>;
-}
-export interface HxAxialState { tube: HxSideState[]; shell: HxSideState[]; metal: number[] }
-
 export interface PumpComponent extends ComponentBase {
   type: 'pump';
   diameter: number;
@@ -410,12 +405,15 @@ export interface PumpComponent extends ComponentBase {
   /** Compressor: the turbine-generator whose shaft turns it. Absent = a motor. */
   shaftTurbineId?: string;
   /**
-   * The motor's speed at 100%, RPM. Informational: `speed` is a fraction of
-   * this. (Older plants stored the dialog's RPM as `speed = rpm / 3600`, so
+   * The motor's speed at 100%, RPM: `speed` is a fraction of this. With the
+   * shaft power it sets how heavy the rotor is, and so how long the pump
+   * coasts (pumpInertiaTime). (Older plants stored the dialog's RPM as `speed = rpm / 3600`, so
    * an 1800 RPM pump ran at half speed and 31% of its head; the dialog now
    * keeps the two apart.)
    */
   ratedRpm?: number;
+  /** Inertia added to the shaft by a flywheel, kg·m² (absent = none). */
+  flywheelInertia?: number;
   /**
    * Height of the motor above the pump's base, m. The part of the machine
    * that drowns: standing water above it stops the pump, and a wave above it
@@ -462,7 +460,6 @@ export interface VesselComponent extends ComponentBase {
   fuelRodCount?: number;        // Number of fuel rods to display (visual, typically 8-12)
   actualFuelRodCount?: number;  // Actual number of fuel rods for simulation
   fuelTemperature?: number;     // Current fuel temperature in Kelvin
-  fuelMeltingPoint?: number;    // Fuel melting point in Kelvin (default 2800)
   // Control rod properties
   controlRodCount?: number;   // Number of control rod banks to display
   controlRodPosition?: number; // 0 = fully inserted, 1 = fully withdrawn
@@ -522,6 +519,11 @@ export interface ReactorVesselComponent extends ComponentBase {
   barrelThickness: number;  // Core barrel wall thickness (m)
   barrelBottomGap: number;  // Gap from lower head to barrel bottom (m)
   barrelTopGap: number;     // Gap from upper head to barrel top (m)
+  // Tubes through the lower head (instruments, rod drives, drains): how many,
+  // and their outside diameter (m). None, or not stated: the head has to melt
+  // before anything gets out. See simulation/operators/lower-head.ts.
+  bottomPenetrations?: number;
+  bottomPenetrationDiameter?: number;
   // Stated steel weights, when the vessel's design documents give them.
   //
   // A wall thermal node's heat capacity is otherwise its drawn surface times
@@ -540,6 +542,7 @@ export interface ReactorVesselComponent extends ComponentBase {
   headThickness?: number;   // Closure plate thickness (m), for its conduction lag
   // Reference to contained core barrel component
   coreBarrelId?: string;    // ID of CoreBarrel component inside this vessel
+  initialNcg?: Record<string, number>; // Gas it is built with, partial pressures (bar)
   // Legacy fields for save file migration (will be removed after migration)
   insideBarrelId?: string;  // DEPRECATED - use coreBarrelId
   outsideBarrelId?: string; // DEPRECATED - vessel itself is the downcomer now
@@ -555,6 +558,10 @@ export interface CoreBarrelComponent extends ComponentBase {
   height: number;           // Barrel height (m)
   bottomGap: number;        // Gap from vessel bottom to barrel bottom (m)
   topGap: number;           // Gap from vessel top to barrel top (m)
+  /** 0-1, how full the core region is built when its fluid is two-phase and
+   *  states no quality. */
+  fillLevel?: number;
+  initialNcg?: Record<string, number>; // Gas it is built with, partial pressures (bar)
   // Fuel design (drives lattice-derived reactivity coefficients when set;
   // see simulation/lattice.ts). Default 5 w/o UO2.
   enrichment?: number;      // U-235 weight fraction (e.g. 0.05)
@@ -645,8 +652,11 @@ export interface CoreBarrelComponent extends ComponentBase {
   fuelRodCount?: number;        // Number of fuel rods to display (visual, typically 8-12)
   actualFuelRodCount?: number;  // Actual number of fuel rods for simulation
   fuelTemperature?: number;     // Current fuel temperature in Kelvin
-  fuelMeltingPoint?: number;    // Fuel melting point in Kelvin (default 2800)
   activeFuelHeight?: number;    // Height of active fuel region (m)
+  /** Diameter of the active core (m). Absent = as wide as innerDiameter. */
+  coreDiameter?: number;
+  /** Whether plates close any gap between a rod core and its barrel or tank, so all the flow goes through the fuel. Absent = yes. */
+  coreBaffle?: boolean;
   coreBottomElevation?: number; // Elevation of core bottom above barrel bottom (m)
   // Control rod properties
   controlRodCount?: number;     // Number of control rod banks to display
@@ -688,15 +698,14 @@ export interface CoreBarrelComponent extends ComponentBase {
 
 export interface HeatExchangerComponent extends ComponentBase {
   type: 'heatExchanger';
-  /** Cut into this many lengths along the axis, for a counterflow gas
-   *  exchanger (see hxAxialSections). Straight tubes, one bundle, one phase. */
-  axialSections?: number;
-  /** What each length starts at, bottom or left first; resume writes it. */
-  axialState?: HxAxialState;
   width: number;
   height: number;
   hxType?: 'utube' | 'straight' | 'helical';  // Heat exchanger tube configuration
-  tubeModel?: 'lumped' | 'moving-boundary';   // Tube-side model (see docs/otsg-moving-boundary-design.md)
+  /** 'sectioned': both streams change temperature along the tubes (docs/sectioned-heat-exchanger.md);
+   *  'moving-boundary': once-through boiler (docs/otsg-moving-boundary-design.md) */
+  tubeModel?: 'lumped' | 'sectioned' | 'moving-boundary';
+  /** 'sectioned': what each zone of each bundle's metal starts at, K. Resume writes it. */
+  tubeZoneTemperatures?: number[][];
   /** Number of independent tube bundles sharing this shell (default 1). Each
    *  bundle is its own flow path with its own pair of ports, its own tube
    *  metal, and - for moving-boundary tubes - its own moving partition; they
@@ -902,6 +911,8 @@ export interface TurbineDrivenPumpComponent extends ComponentBase {
   running: boolean;
   // Turbine properties
   ratedSteamFlow: number; // Rated steam mass flow in kg/s
+  /** Steam pressure (Pa) the drive is rated at; inletFluid.pressure is live state once the plant has run. */
+  designInletPressure?: number;
   turbineEfficiency: number; // Isentropic efficiency (0-1)
   governorValve: number;  // Governor valve position (0-1)
   inletFluid?: Fluid;     // Steam inlet conditions
@@ -926,8 +937,14 @@ export interface CondenserComponent extends ComponentBase {
    *  cool the gas to while taking out coolingCapacity. */
   coolsGas?: boolean;
   gasOutletTemperature?: number;
-  coolingWaterFlow: number; // Cooling water mass flow rate in kg/s
+  coolingWaterFlow: number; // Cooling water mass flow rate in kg/s, its pumps at rated speed
+  coolingWaterRunning?: boolean; // Cooling water pumps switched on (default true)
+  coolingWaterSpeed?: number;    // Their speed setpoint, fraction of rated (default 1)
   coolingCapacity: number;  // Design heat rejection capacity in W
+  /** Shell pressure (Pa) at which it rejects coolingCapacity: what its tube
+   *  surface is sized for. Sticky like a turbine's designInletPressure, since
+   *  fluid.pressure is live state once the plant has run. */
+  operatingPressure?: number;
   tubeCount: number;
   fillLevel?: number;      // 0-1, fraction of shell volume filled with hotwell liquid (default 0.05)
 }
@@ -999,9 +1016,8 @@ export interface SwitchyardComponent extends ComponentBase {
   /**
    * The grid is there to draw from (electrical model only). Absent = true.
    * False is a loss of offsite power: the switchyard stops feeding the
-   * plant's transformers. The generator's output is exported, not used for
-   * house loads - a real unit trips its turbine on a load rejection rather
-   * than islanding onto its own auxiliaries.
+   * plant's transformers. Losing it while running trips the turbine, as on a
+   * real unit; a plant that starts without it starts on its own generator.
    */
   offsiteAvailable?: boolean;
 
@@ -1061,6 +1077,7 @@ export interface BuildingComponent extends ComponentBase {
   wallThickness: number;        // meters - side wall thickness, as sized from the rating (wall-sizing.ts buildingWalls)
   steelFraction: number;        // 0-1 - share of the wall cross-section that is steel (rest is concrete, which carries no tension)
   steelForm?: 'plate' | 'rebar'; // how the steel is built in; absent = rebar (pre-model saves)
+  ringSpacing?: number;         // meters - between stiffening rings on a round plate shell; absent or 0 = none
   /**
    * Absolute elevations (m) of the floors dividing this building into rooms,
    * bottom to top, in the same frame as the building's own `elevation`.
@@ -1090,6 +1107,18 @@ export interface BuildingComponent extends ComponentBase {
   roomFluids?: Fluid[];
   // Pressure containment
   pressureRating: number;       // bar - design pressure (typically low, ~3-5 bar for containment)
+  /** How well it is sealed (building-leakage.ts). Absent = containment. */
+  sealing?: import('./simulation/building-leakage').Sealing;
+  /** Blowout panel to the outside in each room, m2, and the difference in
+   *  pressure that opens it for good, bar. Absent or 0 = none. */
+  ventArea?: number;
+  ventPressure?: number;
+  /** Exhaust fan, m3/s (absent or 0 = none), through filters unless false, to
+   *  a stack this high above the ground, m (building-exhaust.ts). */
+  fanFlow?: number;
+  fanFiltered?: boolean;
+  stackHeight?: number;
+  fanRunning?: boolean;         // when the run begins; absent = running
   // Initial conditions - defaults to air at atmospheric pressure
   fillLevel: number;            // 0-1 - fraction filled with liquid (default 0)
   // NCG initial conditions (partial pressures in bar)
@@ -1110,6 +1139,47 @@ export interface SeparatorComponent extends ComponentBase {
   fillLevel: number;          // 0-1
   pressureRating: number;     // bar, across a barrel's wall
   initialNcg?: { [species: string]: number };
+}
+
+/**
+ * Baskets of ice in a ring round a containment, between the room the reactor
+ * is in and the one over it: see ice-condenser-geometry.ts. Steam from a break
+ * pushes in through the lower doors, is condensed on the ice, and what is left
+ * (air) goes out through the top.
+ */
+export interface IceCondenserComponent extends ComponentBase {
+  type: 'iceCondenser';
+  outerDiameter: number;      // m
+  bedWidth: number;           // m, radially
+  arc: number;                // degrees; the gap faces south
+  height: number;             // m, plenum floor to top of the baskets
+  bedHeight: number;          // m, of the baskets
+  basketCount: number;
+  basketDiameter: number;     // m
+  iceMass: number;            // kg as loaded
+  iceLeft?: number[];         // kg now at each level, the lowest first (absent: all of it)
+  iceTemperature: number;     // K, the bulk of the ice
+  inletDoorPressure: number;  // Pa across the lower doors that starts them open
+  outletDoorPressure: number; // Pa across the doors over the ice
+  fillLevel: number;          // 0-1, water standing in it
+  initialNcg?: { [species: string]: number };
+  /** Display only, from the simulation. */
+  ice?: { left: number[] };
+}
+
+/**
+ * Passive autocatalytic recombiners standing together in one room: see
+ * recombiner-geometry.ts and simulation/operators/recombiner.ts.
+ */
+export interface RecombinerComponent extends ComponentBase {
+  type: 'recombiner';
+  size: RecombinerSize;
+  units: number;
+  width: number;              // m, the bank as drawn (recombinerBank)
+  height: number;             // m, of a unit
+  catalystTemperature?: number;  // K, to start at (absent: the room's)
+  /** Display only, from the simulation. */
+  recombining?: { catalyst: number };
 }
 
 // Cross-vessel pipe - a structural extension of a vessel that allows a hot pipe to pass through
@@ -1213,16 +1283,23 @@ export function radiantRingOf(component: { type: string; waterBody?: string; rad
 }
 
 /**
+ * How wide a ring a component is drawn as (m), if it stands round what is at
+ * its own position: a bank of standpipes, or an ice condenser's baskets.
+ */
+export function drawnRingDiameter(component: { type: string; waterBody?: string; radiantSurface?: RadiantSurface; outerDiameter?: number }): number | undefined {
+  return component.type === 'iceCondenser' ? component.outerDiameter : radiantRingOf(component)?.diameter;
+}
+
+/**
  * The plan depth (y) the painter's sort stands a component's drawing at.
  * Every drawing is a front view at its own position, except a standpipe
- * ring, which leaves out the tubes in front of the vessel it wraps: what is
+ * ring (or one of ice baskets), which leaves out the tubes in front of the vessel it wraps: what is
  * drawn is the back half of the ring, whose tubes stand on average 2R/pi
  * behind the centre. That is what puts the ring behind a vessel at the same
  * position instead of in front of it.
  */
-export function paintDepthY(component: { type: string; position: Point; waterBody?: string; radiantSurface?: RadiantSurface }): number {
-  const ring = radiantRingOf(component);
-  return component.position.y + (ring ? ring.diameter / Math.PI : 0);
+export function paintDepthY(component: { type: string; position: Point; waterBody?: string; radiantSurface?: RadiantSurface; outerDiameter?: number }): number {
+  return component.position.y + (drawnRingDiameter(component) ?? 0) / Math.PI;
 }
 
 /**
@@ -1231,6 +1308,14 @@ export function paintDepthY(component: { type: string; position: Point; waterBod
  * PumpComponent.motorElevation for what the number does.
  */
 export const DEFAULT_PUMP_MOTOR_ELEVATION = 0.5;
+
+/** Shaft speed of a pump whose rating does not state one, RPM. */
+export const DEFAULT_PUMP_RPM = 1800;
+/** Shaft speed of a steam-driven pump, RPM: typical of auxiliary feedwater turbines. */
+export const TURBINE_DRIVEN_PUMP_RPM = 4000;
+
+/** Shaft speed of a condenser's big low-head cooling water pumps, RPM. */
+export const COOLING_WATER_PUMP_RPM = 300;
 
 /** Height of a pump's motor above the pump's base, m. */
 export function pumpMotorElevation(pump: { motorElevation?: number }): number {
@@ -1340,6 +1425,7 @@ export interface BatteryComponent extends ComponentBase {
 export interface AmbientSettings {
   temperature: number;          // K
   relativeHumidity?: number;    // 0..1, default 0.5
+  windSpeed?: number;           // m/s at 10 m, default 5, 0 = calm: blows through buildings (building-leakage.ts)
 }
 
 export interface ElectricalSettings {
@@ -1372,6 +1458,8 @@ export type PlantComponent =
   | CrossVesselComponent
   | SeparatorComponent
   | PoolComponent
+  | IceCondenserComponent
+  | RecombinerComponent
   | WarehouseComponent
   | BusComponent
   | TransformerComponent
@@ -1390,6 +1478,9 @@ export interface PlantState {
   terrain?: TerrainSpec;
   // Optional electrical power model. Off/absent = everything is powered.
   electrical?: ElectricalSettings;
+  // Optional offsite consequence model (src/consequences/). Off/absent = the
+  // run keeps no release log and the model is not there.
+  consequences?: { enabled: boolean };
   // Optional outside air. Absent = the default 20 C, 50% RH (see ambientAir).
   ambient?: AmbientSettings;
   simTime: number;

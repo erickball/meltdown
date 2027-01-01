@@ -18,10 +18,11 @@
  * With no simulation (construction mode) the component's own display fluid
  * and temperatures are used, as the 2.5D view does then.
  */
-import type { BuildingComponent, Fluid, HeatExchangerComponent, PhaseLayers, PlantComponent, PlantState, PoolComponent, ReactorVesselComponent } from '../../types';
+import type { BuildingComponent, Fluid, HeatExchangerComponent, IceCondenserComponent, PhaseLayers, PlantComponent, PlantState, PoolComponent, ReactorVesselComponent } from '../../types';
 import type { SimulationState, FlowConnection, FlowNode } from '../../simulation';
 import { drainedPipes } from './pebble-levels';
-import { getFluidColor, getFuelColor, getFuelSurfaceColor, getNcgVisualization, getTwoPhaseColors, rgbToString, COLORS, RGB } from '../colors';
+import { iceLeftFractions } from '../../ice-condenser-geometry';
+import { getFluidColor, iceBasketColor, getFuelColor, getFuelSurfaceColor, getNcgVisualization, getTwoPhaseColors, rgbToString, COLORS, RGB } from '../colors';
 import { hotColor, hotRunBody, incandescentIntensity, parseColor } from '../incandescence';
 import { poolRackColor, getLiquidFraction, calculateNcgFraction, STEAM_COLOR, STEAM_VISIBILITY_THRESHOLD } from '../components';
 import { nodePhaseLayers } from '../../simulation/operators/control-system';
@@ -29,7 +30,6 @@ import { PipeContentsTracker, lineFluid } from '../display-flow';
 import { nodeGasVolume } from '../../simulation/mixture-properties';
 import { nodeAtNozzle } from '../../simulation/operators/nozzle-fluid';
 import { steamPartialPressurePa } from '../../simulation/resume';
-import { isHxShellNodeId } from '../../simulation/hx-bundles';
 import { coreGrid, coreCells } from '../../simulation/core-grid';
 import { hottest, rackSections } from '../../simulation/rack-sections';
 import { massWeightedTemp } from '../../simulation/operators/neutronics';
@@ -74,7 +74,7 @@ function nodeFluid(node: FlowNode): Fluid {
 function displayFluid(c: PlantComponent, nodeId: string): Fluid | undefined {
   const r = c as unknown as Record<string, Fluid | Fluid[] | undefined>;
   if (c.type === 'heatExchanger') {
-    if (isHxShellNodeId(nodeId)) return r.secondaryFluid as Fluid | undefined;
+    if (nodeId.endsWith('-shell')) return r.secondaryFluid as Fluid | undefined;
     const m = /-tube-b(\d+)$/.exec(nodeId);
     if (m) return (r.bundleFluids as Fluid[] | undefined)?.[Number(m[1]) - 1] ?? r.primaryFluid as Fluid | undefined;
     return r.primaryFluid as Fluid | undefined;
@@ -270,7 +270,7 @@ function addMix(color: PartColor, mix: ReturnType<typeof fluidMixture>, tint: (c
 }
 
 /** Concrete that a part shows the temperature of, when it is cold. */
-const BARE_CONCRETE = '#8f8d86';
+const BARE_CONCRETE = '#8f8d86', BARE_STEEL = '#8c8478';
 
 function toPartColor(css: string, glow: number): PartColor {
   const c = parseColor(css);
@@ -415,9 +415,15 @@ export function partColors(model: Scene3DModel, plantState: PlantState, simState
       continue;
     }
 
+    if (src.kind === 'ice') {
+      const left = iceLeftFractions(plantState.components.get(src.componentId) as IceCondenserComponent);
+      out.set(part.id, toPartColor(rgbToString(iceBasketColor(left[left.length === 1 ? 0 : src.level])), 0));
+      continue;
+    }
+
     if (src.kind === 'solidNode') {
       const K = simState?.thermalNodes.get(src.nodeId)?.temperature;
-      const c = hotColor(BARE_CONCRETE, K);
+      const c = hotColor(part.material === 'concrete' ? BARE_CONCRETE : BARE_STEEL, K);
       out.set(part.id, toPartColor(c, K === undefined ? 0 : incandescentIntensity(K)));
       continue;
     }

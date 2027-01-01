@@ -72,7 +72,7 @@ add({"id": "rv-1", "type": "reactorVessel", "label": "RPV",
 add({"id": "cb-1", "type": "coreBarrel", "label": "Core",
      "position": {"x": 48, "y": 80}, "rotation": 0, "elevation": 1,
      "innerDiameter": 3.7, "thickness": 0.06, "height": 10, "bottomGap": 1, "topGap": 1,
-     "fuelRodCount": 8, "actualFuelRodCount": 50952, "fuelTemperature": 570, "fuelMeltingPoint": 2800,
+     "fuelRodCount": 8, "actualFuelRodCount": 50952, "fuelTemperature": 570,
      "activeFuelHeight": 3.66, "coreBottomElevation": 0.3,
      "controlRodCount": 4, "controlRodPosition": 0.85,
      "initializeCritical": True, "excessReactivity": 0.032, "controlRodWorth": 0.09,
@@ -112,7 +112,7 @@ for i in range(1, 5):
 
     add({"id": f"pump-{i}", "type": "pump", "label": f"RCP {'ABCD'[i-1]}",
          "position": {"x": px, "y": py}, "rotation": 0, "elevation": 0,
-         "diameter": 0.8, "running": True, "speed": 1.0, "ratedFlow": 4700, "ratedHead": 90,
+         "diameter": 0.8, "running": True, "speed": 1.0, "ratedFlow": 4700, "ratedHead": 90, "ratedRpm": 1200, "flywheelInertia": 2500,
          "pressureRating": 172, "orientation": "left-right",
          "ports": [
              {"id": f"pump-{i}-inlet", "position": {"x": -0.5, "y": 0}, "direction": "in"},

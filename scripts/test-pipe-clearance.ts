@@ -209,8 +209,14 @@ async function main(): Promise<void> {
       if (got) { flat.push({ name: c.id, path: got.path, radius: got.bore / 2, from: joined(c.id), to: joined(c.id), self: c.id }); tubes++; }
     }
     judge('2.5D', flat);
-    check('...and it draws every pipe the 3D view does', tubes === lines.filter(t => !t.connectionKey).length && flat.length - tubes >= 0.8 * lines.filter(t => t.connectionKey).length,
-      `${tubes} pipes and ${flat.length - tubes} lines, 3D ${lines.length}`);
+    // (a pipe laid up to the body it joins is met there: 2.5D has no line to draw)
+    const drawn = new Set(flat.map(r => r.name));
+    const isPipe = (id: string) => plant.components.get(id)?.type === 'pipe';
+    const wanted = lines.filter(t => t.connectionKey && !drawn.has(t.connectionKey)
+      && isPipe(byKey.get(t.connectionKey)!.fromComponentId) === isPipe(byKey.get(t.connectionKey)!.toComponentId)).length;
+    const lineCount = lines.filter(t => t.connectionKey).length;
+    check('...and it draws every pipe the 3D view does', tubes === lines.length - lineCount && wanted <= 0.2 * lineCount,
+      `${tubes} pipes of ${lines.length - lineCount}, and ${wanted} of ${lineCount} lines missing`);
   }
 
   if (process.argv.length === 2) {

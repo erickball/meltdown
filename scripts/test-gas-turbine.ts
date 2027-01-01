@@ -1,4 +1,4 @@
-// The gas turbine, the compressor and the sectioned exchanger, each against
+// The gas turbine and the compressor, each against
 // the textbook figure it has to reproduce.
 //
 // Run: npx tsx scripts/test-gas-turbine.ts

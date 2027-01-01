@@ -17,6 +17,7 @@
  * With no stirring the phases part; with stirring much faster than the drift
  * the regions become the same mixture, which is the single equilibrium node.
  */
+import { WATER } from './coolant';
 import type { FlowNode } from './types';
 import { solveMixtureState, type MixtureState } from './mixture-properties';
 import { ALL_GAS_SPECIES, emptyGasComposition, mixtureEnergy, totalMoles, type GasComposition } from './gas-properties';
@@ -40,7 +41,7 @@ export function addStuff(to: Stuff, what: Stuff, factor: number): void {
 }
 
 export function regionState(s: Stuff, V: number, Tguess: number): MixtureState {
-  return solveMixtureState(s.m, s.U, V, s.gas, Tguess);
+  return solveMixtureState(s.m, s.U, V, s.gas, Tguess, WATER);
 }
 
 /** Where the level stands: the split of `volume` that gives both regions one
@@ -94,8 +95,14 @@ export function settle(lower: Stuff, upper: Stuff, volume: number, guess?: Vesse
     if (i % 3 === 2) { flo = split(lo); fhi = split(hi); }
   }
   split(x);
-  // (At a seam between them the steps are up to 1e-5)
-  if (!best || !(Math.abs(f) < 2e-5)) {
+  // The tables meet at the edges of the dome only to within their own error, so
+  // the pressure of a region standing on one steps there. The saturated-steam
+  // line, where a cooling steam space spends its life, steps by 3e-4 on the
+  // median and 8e-3 at worst (measured 0.02-215 bar). When the two pressures
+  // cross within such a step, no room makes them equal: the level is where they
+  // cross, found to the last digit.
+  const crossed = hi - lo <= 4e-15 * Math.max(1, Math.abs(lo));
+  if (!best || !(Math.abs(f) < (crossed ? 1e-2 : 2e-5))) {
     throw new Error(`[TwoRegion] no level: pressures still e^${f} apart, ${JSON.stringify({ lower, upper, volume })}`);
   }
   // The softer region's, as the stiffer one's is all rounding

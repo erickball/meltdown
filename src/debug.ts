@@ -2,6 +2,12 @@
  * Debug utilities for monitoring simulation state
  */
 
+import { leakArea } from './simulation/building-leakage';
+import { countMedianDiameter, M_CSI, PARTICLES_PER_MOL } from './simulation/aerosol';
+import { exchangeLegs } from './simulation/operators/exchange-flow';
+import { pressureAtConnection } from './simulation/operators/connection-hydraulics';
+import { drivesOf, fansOf, filterDrop } from './simulation/building-exhaust';
+import { steelOxidizedFraction } from './simulation/operators/steel-oxidation';
 import {
   SimulationState,
   SolverMetrics,
@@ -24,32 +30,38 @@ import {
   R_GAS,
   mixtureEnergy,
 } from './simulation/gas-properties';
-import { pumpDischargeFlow, pumpDischargePaths, pumpDrives, pumpHeadPressure, pumpHeadFraction } from './simulation/operators/pump-curve';
-import { hxIsVertical } from './construction/component-properties';
+import { pumpDischargeFlow, pumpDischargePaths, pumpDrives, pumpHeadPressure, pumpHeadFraction, pumpShutoffFraction } from './simulation/operators/pump-curve';
 import { compressorDuty } from './simulation/operators/compressor';
-import { hxAxialSections, hxSectionId } from './simulation/hx-bundles';
 import { describeControllerSignal, primaryControllerSignal } from './simulation/operators/control-system';
 import type { ControllerSignal } from './simulation/types';
 import { hxBundleCount, hxTubeNodeIds } from './simulation/hx-bundles';
 import { valveBodyNodeId } from './simulation/collapse-valves';
 import { nodeAtNozzle } from './simulation/operators/nozzle-fluid';
-import { meltFraction, pieceFraction } from './simulation/operators/rate-operators';
+import { meltFraction } from './simulation/operators/rate-operators';
+import { coreBedFill } from './simulation/operators/pebble-spill';
+import { coreFuelState } from './simulation/core-grid';
 import { exposedParticleFraction } from './simulation/operators/graphite-oxidation';
 import { basematErodedDepth } from './simulation/operators/mcci';
+import { coreShape } from './simulation/operators/rod-collapse';
 import { trisoFailedFraction } from './simulation/triso';
 import type { FlowNode } from './simulation/types';
+import { coolantOf, WATER } from './simulation/coolant';
 import { pressureAtEnd } from './simulation/operators/connection-hydraulics';
 import { terrainHeightAt } from './simulation/terrain';
 import {
   formatMetres, stockedLines, stockLineDisplayName, pipeSpecDisplayName,
 } from './game/stock';
+import { iceBedReading, iceLevelNodeId } from './simulation/operators/ice-bed';
+import { recombinerReading } from './simulation/operators/recombiner';
+import { RECOMBINER_SIZES } from './recombiner-geometry';
 import { poolReadout, poolStateLabel } from './render/pool-readout';
 import { designPressureAbsBar } from './render/components';
 import { pumpMotorElevation } from './types';
 import { nodeLiquidLevelFraction } from './simulation';
 import { poolCoverFallen } from './simulation/pool-structure';
 import { nodeGasVolume } from './simulation/mixture-properties';
-import type { PlantStock, PoolComponent } from './types';
+import { fuelMelting } from './simulation/solid-properties';
+import type { PlantStock, PoolComponent, RecombinerComponent } from './types';
 import { electricalDetailHtml, powerSupplyRows, wireElectricalButtons } from './electrical-panel';
 import type { ElectricalCommand } from './simulation/electrical';
 
@@ -209,15 +221,18 @@ export function updateDebugPanel(
     // The controller weighs two estimates. When the flow solve's is the larger,
     // the RK45 contributors are not what set the step either.
     if (metrics.dtLimitedBy === 'error-controller' && metrics.flowSolveError) {
-      const { nodeId, relative, controller } = metrics.flowSolveError;
-      const tip = controller
+      const { nodeId, relative, of } = metrics.flowSolveError;
+      const tip = of === 'power'
+        ? 'The flow solve predicts how much coolant the core will hold when the step ends, and power follows the coolant ' +
+          'at once. The core ended up holding something else, which put the power off by this much.'
+        : of === 'controller'
         ? 'The step has to assume where each controller will move its valve, pump, heater or rods before it knows what the ' +
           'plant will do. This one ended up furthest from that, by this share of what it controls.'
         : 'The flow solve predicts how each pressure will change over the step. This component ended the step ' +
         'furthest from its prediction, so the flows in and out of it were off by this share of what it holds.';
       errorContributorsHtml = `<br><span class="debug-label" style="font-size: 10px;">Error sources:</span><br>` +
         `<span title="${tip}" style="color: #aaa; font-size: 10px; margin-left: 12px;">• ${nodeId} ` +
-        `<span style="color: #7af;">${controller ? 'controller' : 'flow solve'}</span>: off by ${(relative * 100).toPrecision(2)}% of ${controller ? 'what it controls' : 'its contents'}</span>` +
+        `<span style="color: #7af;">${of === 'controller' ? 'controller' : 'flow solve'}</span>: off by ${(relative * 100).toPrecision(2)}%${of === 'power' ? '' : of === 'controller' ? ' of what it controls' : ' of its contents'}</span>` +
         `<br>${emptyLine}<br>${emptyLine}`;
     } else if (metrics.dtLimitedBy === 'error-controller' && metrics.topErrorContributors && metrics.topErrorContributors.length > 0) {
       const typeLabels: Record<string, string> = {
@@ -389,12 +404,12 @@ export function updateDebugPanel(
       // zones - one line per bundle with the whole profile, not one per zone.
       const otsgZoneIds = new Set<string>();
       for (const [tubeId, tube] of state.flowNodes) {
-        const zoneIds = tube.otsg?.metalNodeIds;
+        const zoneIds = tube.otsg?.metalNodeIds ?? (tube.sections && state.burstStates?.get(tubeId)?.wallNodeIds);
         if (!zoneIds) continue;
         const temps = zoneIds.map(z => state.thermalNodes.get(z)?.temperature ?? NaN);
         zoneIds.forEach(z => otsgZoneIds.add(z));
         html += `<span class="debug-label">${tubeId} metal:</span> ` +
-          `<span class="debug-value" title="Tube-metal temperature along the bundle, feed end to steam end, in ${zoneIds.length} fixed zones. The water's economizer, boiling and superheat sections slide over these zones as their boundaries move.">` +
+          `<span class="debug-value" title="${tube.sections ? `Tube-metal temperature along the tubes, from the bottom or left end (or port 1 of a U-tube), in ${zoneIds.length} sections.` : `Tube-metal temperature along the bundle, feed end to steam end, in ${zoneIds.length} fixed zones. The water's economizer, boiling and superheat sections slide over these zones as their boundaries move.`}">` +
           `${temps.map(T => (T - 273).toFixed(0)).join(' ')} C</span><br>`;
       }
       for (const [id, node] of state.thermalNodes) {
@@ -411,6 +426,22 @@ export function updateDebugPanel(
         // Cladding oxidation progress
         if (node.oxidation && node.oxidation.oxidizedFraction > 0.001) {
           html += ` <span class="debug-warning" title="Fraction of Zr cladding oxidized (Zr + 2H₂O → ZrO₂ + 2H₂)">ox ${(node.oxidation.oxidizedFraction * 100).toFixed(0)}%</span>`;
+        }
+        // Steel rusted in steam or air
+        const rust = steelOxidizedFraction(node);
+        if (rust > 0.001) {
+          html += ` <span class="debug-warning" title="Fraction of this steel oxidized by steam (Fe + H₂O → FeO + H₂) and air">ox ${(rust * 100).toFixed(1)}%</span>`;
+        }
+        const b = node.rodBundle;
+        if (b && b.burst > 0.001) {
+          html += ` <span class="debug-danger" title="How many of the fuel rods' claddings have burst under the gas inside them and let it out. Those that swelled first stand in the way of the flow.">rods burst ${(b.burst * 100).toFixed(0)}%</span>`;
+        }
+        if (node.corePlate && (node.corePlate.creep > 0.01 || node.corePlate.failed)) {
+          html += ` <span class="debug-danger" title="The steel under the core creeps when it is hot. At 100% it lets go, and the core falls into the lower head.">${node.corePlate.failed ? 'GAVE WAY' : `creep ${(node.corePlate.creep * 100).toFixed(0)}%`}</span>`;
+        }
+        const shape = coreShape(state, node);
+        if (shape && shape.standing < 0.999) {
+          html += ` <span class="debug-danger" title="How many of the core's fuel rods still stand. The rest are a bed of rubble ${shape.rubbleHeight.toFixed(1)} m deep, which lets far less steam or water through. Oxidized rods come down after about an hour at 2230 °C, or 5 minutes at 2330 °C.">rods standing ${(shape.standing * 100).toFixed(0)}%</span>`;
         }
         // Fission products released from this fuel node
         const fp = node.fissionProducts;
@@ -435,13 +466,13 @@ export function updateDebugPanel(
             html += ` <span style="color: #888;" title="Unoxidized metal (Zr/Fe) in the melt - the MCCI reductant that turns concrete steam/CO₂ into H₂/CO">metal ${(metalMass / 1000).toFixed(1)} t</span>`;
           }
           if ((node.slagMass ?? 0) > 1) {
-            html += ` <span style="color: #888;" title="Decomposed-concrete slag stirred into the melt by MCCI (dilutes the decay heat)">slag ${((node.slagMass ?? 0) / 1000).toFixed(1)} t</span>`;
+            html += ` <span style="color: #888;" title="Decomposed concrete stirred into the melt by MCCI, and rust off the steel in it (dilutes the decay heat)">slag ${((node.slagMass ?? 0) / 1000).toFixed(1)} t</span>`;
           }
         }
         // Pebble bed: pebbles that have drained out, and fuel particles whose
         // matrix cover has burned off where the oxidant got in
         if (node.pebbleBed) {
-          const spilled = 1 - pieceFraction(node);
+          const spilled = 1 - (coreBedFill(state, node.pebbleBed.coreId) ?? 1);
           if (spilled > 1e-4) {
             html += ` <span class="debug-danger" title="Share of the pebble bed that has drained out through a break at or below its bottom (a severed defuel chute) or through a hole in the core barrel's side. Spilled pebbles keep their decay heat and fission products and pile up in the room the break opens into.">spilled ${(spilled * 100).toFixed(1)}%</span>`;
           }
@@ -518,8 +549,18 @@ export function updateDebugPanel(
       if (iceFrac > 0) {
         html += ` <span class="debug-warning" title="Mass fraction of this node's water that is solid ice">ice=${(iceFrac * 100).toFixed(1)}%</span>`;
       }
+      const airborneCsI = node.fluid.ncg?.CsI ?? 0;
+      if (airborneCsI > 1e-9) {
+        const particles = (node.fluid.ncg?.AeroN ?? 0) * PARTICLES_PER_MOL;
+        const dg = particles > 0 ? countMedianDiameter(airborneCsI * M_CSI, particles) : 0;
+        const tip = `Fission-product aerosol airborne in this space, and the count median diameter of ` +
+          `its particles (the spread around it is taken to be log-normal, sigma 2). A cloud coarsens ` +
+          `as its particles collide and stick, and the coarser it is the faster it rains out: tenths ` +
+          `of a micron hangs for hours, a few microns for minutes.`;
+        html += ` <span class="debug-warning" title="${tip}">aerosol ${airborneCsI.toExponential(2)}mol @ ${(dg * 1e6).toFixed(2)}&micro;m</span>`;
+      }
       if ((node.depositedCsI ?? 0) > 1e-6) {
-        html += ` <span class="debug-warning" title="CsI aerosol plated out onto this component's surfaces">CsI dep ${node.depositedCsI!.toFixed(3)}mol</span>`;
+        html += ` <span class="debug-warning" title="CsI aerosol plated out onto this component's surfaces, or caught in a building's exhaust filters">CsI dep ${node.depositedCsI!.toFixed(3)}mol</span>`;
       }
       const burst = state.burstStates?.get(id);
       if (burst && !burst.isBurst && (burst.creepDamage ?? 0) > 0.01) {
@@ -527,6 +568,17 @@ export function updateDebugPanel(
         html += ` <span class="${dmgClass}" title="Cumulative creep damage: the hot pressurized wall fails when this reaches 100%">creep ${(burst.creepDamage! * 100).toFixed(0)}%</span>`;
       }
       html += '<br>';
+
+      // Anything but water: the water figures below mean nothing to it. What
+      // matters is how far it is from freezing.
+      const liquid = coolantOf(node);
+      if (liquid !== WATER) {
+        html += `<span style="font-size: 9px; color: #888; margin-left: 10px;">${liquid.name}, ρ=${formatDensity(massKg / node.volume)}, ` +
+          `level ${(100 * nodeLiquidLevelFraction(node)).toFixed(1)}%, ` +
+          `${(node.fluid.temperature - liquid.triplePoint).toFixed(0)} K above freezing` +
+          `${ncgMoles > 0 ? `, cover gas ${ncgMoles.toFixed(0)} mol` : ''}</span><br>`;
+        continue;
+      }
 
       // === LINE 2: Density (total), specific internal energy (steam), water state ===
       const rho = massKg / node.volume; // Total density (includes NCG mass, which is small)
@@ -757,13 +809,16 @@ export function updateDebugPanel(
     // Show total mass for conservation check (exclude boundary nodes like atmosphere)
     // Break down by substance: water/steam vs NCG species
     let totalWaterMass = 0;
+    const otherLiquids: Record<string, number> = {}; // kg by name
     let totalEnergy = 0;
     const ncgTotals: Record<string, number> = {}; // moles by species
 
     for (const [, node] of state.flowNodes) {
       // Skip boundary nodes (atmosphere, etc.) - they have effectively infinite mass/energy
       if (node.isBoundary) continue;
-      totalWaterMass += node.fluid.mass;
+      const held = coolantOf(node);
+      if (held === WATER) totalWaterMass += node.fluid.mass;
+      else otherLiquids[held.name] = (otherLiquids[held.name] ?? 0) + node.fluid.mass;
       totalEnergy += node.fluid.internalEnergy;
 
       // Sum up NCG by species
@@ -795,6 +850,10 @@ export function updateDebugPanel(
       html += ` <span style="color: #f88;" title="${tip}">(+${(releasedWater / 1000).toFixed(2)}t released)</span>`;
     }
     html += `<br>`;
+
+    for (const [name, kg] of Object.entries(otherLiquids)) {
+      html += `<span class="debug-label">${name}:</span> <span class="debug-value">${(kg / 1000).toFixed(2)} tons</span><br>`;
+    }
 
     // NCG breakdown
     const ncgSpeciesList = Object.entries(ncgTotals).filter(([, moles]) => moles > 0.1);
@@ -1154,6 +1213,53 @@ function designPressureNote(
     `${over ? ' - EXCEEDED' : ''}">/ ${designBar} bar(g) design</span>`;
 }
 
+/** What passes through a building's walls now, each way. */
+function leakSection(buildingId: string, state: SimulationState): string {
+  const leaks = state.flowConnections.filter(c => c.leak?.buildingId === buildingId);
+  if (leaks.length === 0) return '';
+  let into = 0, out = 0;
+  for (const c of leaks) { out += Math.max(0, c.massFlowRate); into += Math.max(0, -c.massFlowRate); }
+  for (const leg of exchangeLegs(state)) {
+    if (leg.conn.leak?.buildingId !== buildingId) continue;
+    if (leg.fromIsDonor) out += leg.massFlow; else into += leg.massFlow;
+  }
+  const row = (label: string, kgs: number, title: string) =>
+    `<div class="detail-row"><span class="detail-label" title="${title}">${label}:</span><span class="detail-value">${Number(kgs.toPrecision(2))} kg/s</span></div>`;
+  return '<div class="detail-section"><div class="detail-section-title">Leakage</div>' +
+    row('Out through walls', out, 'Leaving by the gaps in the walls and roof, unfiltered. Pressure inside, heat (out near the top) and wind (out on the sheltered sides) all drive it; an exhaust fan strong enough stops it.') +
+    row('In through walls', into, 'Outside air coming in by the same gaps.') + '</div>';
+}
+
+/** A building's exhaust fan: its button, what it draws, the vacuum, the filters. */
+function exhaustSection(buildingId: string, state: SimulationState): string {
+  const fans = fansOf(state, buildingId);
+  if (fans.length === 0) return '';
+  const row = (label: string, value: string, title: string, bad = false) =>
+    `<div class="detail-row"><span class="detail-label" title="${title}">${label}:</span><span class="detail-value"${bad ? ' style="color: #f55;"' : ''}>${value}</span></div>`;
+  const outside = state.flowNodes.get('atmosphere')!;
+  let flow = 0, least = Infinity, drop = 0, filters = 'none', burst = false;
+  for (const fan of fans) {
+    const duct = state.flowConnections.find(c => c.id === fan.connectedFlowPath)!;
+    const room = state.flowNodes.get(duct.fromNodeId)!;
+    flow += duct.massFlowRate / 1.2;
+    const z = room.elevation + room.height! / 2;
+    least = Math.min(least, pressureAtConnection(outside, z - outside.elevation) - pressureAtConnection(room, room.height! / 2));
+    if (duct.exhaust!.filter) {
+      burst ||= duct.exhaust!.filter.burst;
+      drop = Math.max(drop, filterDrop(state, duct));
+      filters = burst ? 'BURST' : `${(drop / 1e3).toFixed(2)} kPa across`;
+    }
+  }
+  const { running, effectiveSpeed } = fans[0];
+  return '<div class="detail-section"><div class="detail-section-title">Exhaust Fan</div>' +
+    `<div class="detail-row"><button id="pump-toggle-btn" style="background: ${running ? '#744' : '#264'}; color: #fff; border: none; padding: 6px 14px; border-radius: 4px; cursor: pointer; font-size: 12px; font-weight: bold;" title="${running ? 'Stop the fan (it coasts down, and the vacuum goes)' : 'Start the fan'}">${running ? 'STOP' : 'START'}</button>` +
+    `<span class="detail-value">${(effectiveSpeed * 100).toFixed(0)}% speed</span></div>` +
+    row('Drawing', `${Number(flow.toPrecision(3))} m³/s`, 'Up the stack, as outside air. With the fan stopped, whatever pressure or heat in the building still pushes through.') +
+    row('Vacuum', `${least.toFixed(0)} Pa`, 'How far the building is below the air outside, at mid-height; the least of its rooms. While it is positive, leaks run inward. A hot building can still leak out near its roof, and one in a wind on the sides away from it: see Leakage.', least < 0) +
+    row('Filters', filters, 'They catch 99% of the aerosol (iodine, caesium) and none of the noble gas. They burst at about 14 kPa across them.', burst) +
+    '</div>';
+}
+
 export function updateComponentDetail(
   componentId: string | null,
   plantState: { components: Map<string, unknown>; connections: Connection[]; terrain?: Parameters<typeof terrainHeightAt>[0] },
@@ -1311,22 +1417,6 @@ export function updateComponentDetail(
     case 'heatExchanger': {
       html += `<div class="detail-row"><span class="detail-label">Size:</span><span class="detail-value">${(component.width as number)?.toFixed(1)} x ${(component.height as number)?.toFixed(1)} m</span></div>`;
       html += `<div class="detail-row"><span class="detail-label">Tubes:</span><span class="detail-value">${component.tubeCount as number}</span></div>`;
-      {
-        const nLengths = hxAxialSections(component);
-        if (nLengths > 1) {
-          const T = (base: string, k: number) =>
-            ((simState.flowNodes.get(hxSectionId(`${componentId}-${base}`, k - 1))?.fluid.temperature ?? NaN) - 273.15).toFixed(0);
-          const vertical = hxIsVertical(component);
-          html += '<div class="detail-section"><div class="detail-section-title" title="Mean temperature of each length of the exchanger, both sides, in C.">Along the tubes (C)</div>';
-          html += '<div class="detail-row"><span class="detail-label">Length</span><span class="detail-value">tube / shell</span></div>';
-          for (let i = 0; i < nLengths; i++) {
-            const k = vertical ? nLengths - i : i + 1;   // top first, or left first
-            const end = i === 0 ? (vertical ? ' (top)' : ' (left)') : i === nLengths - 1 ? (vertical ? ' (bottom)' : ' (right)') : '';
-            html += `<div class="detail-row"><span class="detail-label">${k}${end}</span><span class="detail-value">${T('tube', k)} / ${T('shell', k)}</span></div>`;
-          }
-          html += '</div>';
-        }
-      }
       break;
     }
     case 'pump': {
@@ -1380,7 +1470,7 @@ export function updateComponentDetail(
         // Electrical model: the motor's supply (or what it needs)
         html += powerSupplyRows(componentId, plantState, simState);
         html += `<div class="detail-row"><span class="detail-label" title="Actual speed, % of rated (ramps toward the setpoint)">Speed:</span><span class="detail-value">${(pumpState.effectiveSpeed * 100).toFixed(1)}%${Math.abs(pumpState.effectiveSpeed - pumpState.speed) > 0.005 && pumpState.running ? ` <span style="color: #888; font-size: 9px;">(setpoint ${(pumpState.speed * 100).toFixed(0)}%)</span>` : ''}</span></div>`;
-        html += `<div class="detail-row"><span class="detail-label" title="Shutoff head at this speed: 1.25 x rated head x speed squared">Shutoff head:</span><span class="detail-value">${(1.25 * pumpState.ratedHead * pumpState.effectiveSpeed * pumpState.effectiveSpeed).toFixed(1)} m</span></div>`;
+        html += `<div class="detail-row"><span class="detail-label" title="Head with the discharge shut, at this speed. Centrifugal: 1.25 x rated head x speed squared. Positive displacement: where its relief valve holds it">Shutoff head:</span><span class="detail-value">${(pumpShutoffFraction(pumpState) * pumpState.ratedHead).toFixed(1)} m</span></div>`;
         {
           const casing = simState.flowNodes.get(componentId);
           if (casing) {
@@ -1410,7 +1500,7 @@ export function updateComponentDetail(
             const upstreamNode = simState.flowNodes.get(upstreamId);
             const rho = upstreamNode ? upstreamNode.fluid.mass / upstreamNode.volume : 750;
             const dP_pump = pumpHeadPressure(pumpState, pumpDischargeFlow(pumpState, simState.flowConnections), rho);
-            html += `<div class="detail-row"><span class="detail-label">Pressure Rise:</span><span class="detail-value" style="color: #8af;" title="From pump curve at current flow: falls from 125% of rated head at shutoff to zero at ~224% of rated flow">${dP_pump >= 0 ? '+' : ''}${(dP_pump/1e5).toFixed(2)} bar</span> <span style="color: #888; font-size: 9px;">(ρ=${rho.toFixed(0)} kg/m³)</span></div>`;
+            html += `<div class="detail-row"><span class="detail-label">Pressure Rise:</span><span class="detail-value" style="color: #8af;" title="From the pump curve at the current flow and speed">${dP_pump >= 0 ? '+' : ''}${(dP_pump/1e5).toFixed(2)} bar</span> <span style="color: #888; font-size: 9px;">(ρ=${rho.toFixed(0)} kg/m³)</span></div>`;
           }
         }
 
@@ -1431,18 +1521,18 @@ export function updateComponentDetail(
               const s = pumpState.effectiveSpeed;
               const W = 200, H = 80, PAD = 6;
               const qMax = 2.4;
-              const hMax = 1.3;
+              const hMax = 1.4;
               const px = (q: number) => PAD + (q / qMax) * (W - 2 * PAD);
               const py = (h: number) => H - PAD - (h / hMax) * (H - 2 * PAD);
               const pts: string[] = [];
               for (let q = 0; q <= qMax + 1e-9; q += 0.08) {
-                const h = pumpHeadFraction(q * pumpState.ratedFlow, pumpState.ratedFlow, s);
+                const h = pumpHeadFraction(pumpState, q * pumpState.ratedFlow);
                 if (h < 0) break;
                 pts.push(`${px(q).toFixed(1)},${py(h).toFixed(1)}`);
               }
               // A compressor's curve is in volume flow, not mass flow
               const qNow = duty ? duty.flowCoefficient * s : Math.abs(pumpFlow) / pumpState.ratedFlow;
-              const hNow = Math.max(0, pumpHeadFraction(qNow * pumpState.ratedFlow, pumpState.ratedFlow, s));
+              const hNow = Math.max(0, pumpHeadFraction(pumpState, qNow * pumpState.ratedFlow));
               const qNorm = qNow / s; // 1 = rated point at this speed
               const hue = qNorm <= 1
                 ? 120 * Math.max(0, Math.min(1, qNorm))
@@ -1544,6 +1634,9 @@ export function updateComponentDetail(
       html += `<div class="detail-row"><span class="detail-label">Barrel Inner Dia:</span><span class="detail-value">${barrelInnerDiam?.toFixed(2)} m</span></div>`;
       html += `<div class="detail-row"><span class="detail-label">Barrel Thickness:</span><span class="detail-value">${(barrelThickness * 1000)?.toFixed(0)} mm</span></div>`;
       html += `<div class="detail-row"><span class="detail-label">Barrel Gaps:</span><span class="detail-value">top: ${barrelTopGap?.toFixed(2)}m, btm: ${barrelBottomGap?.toFixed(2)}m</span></div>`;
+      const tubes = component.bottomPenetrations as number | undefined;
+      html += `<div class="detail-row"><span class="detail-label" title="Tubes through the lower head. Molten core lying on their welds can push one out long before the head itself melts.">Bottom Penetrations:</span>` +
+        `<span class="detail-value">${tubes ? `${tubes} of ${(((component.bottomPenetrationDiameter as number | undefined) ?? 0.038) * 1000).toFixed(0)} mm` : 'none'}</span></div>`;
       html += `<div class="detail-row"><span class="detail-label">Core Volume:</span><span class="detail-value">${coreVolume.toFixed(2)} m³</span></div>`;
       html += `<div class="detail-row"><span class="detail-label">Downcomer Volume:</span><span class="detail-value">${downcomerVolume.toFixed(2)} m³</span></div>`;
       html += `<div class="detail-row"><span class="detail-label">Total Volume:</span><span class="detail-value">${totalVolume.toFixed(2)} m³</span></div>`;
@@ -1578,9 +1671,10 @@ export function updateComponentDetail(
             html += `<div class="detail-row"><span class="detail-label">Rod Banks:</span><span class="detail-value">${barrel.controlRodCount}</span></div>`;
           }
           // Live fuel temperature (simulation running)
-          const fuelNode = simState?.thermalNodes?.get(`${coreBarrelId}-fuel`);
+          const fuelNode = simState?.thermalNodes && coreFuelState(simState.thermalNodes, coreBarrelId ?? '')
+            ?.nodes.reduce((a, b) => b.temperature > a.temperature ? b : a);
           if (fuelNode) {
-            const meltK = (barrel.fuelMeltingPoint as number) ?? fuelNode.maxTemperature;
+            const meltK = fuelNode.meltingPoint ?? fuelNode.maxTemperature;
             const tColor = fuelNode.temperature > meltK ? '#f55'
               : fuelNode.temperature > meltK - 500 ? '#fa4' : '#fc6';
             html += `<div class="detail-row"><span class="detail-label">Fuel Temp:</span><span class="detail-value" style="color: ${tColor};">${(fuelNode.temperature - 273.15).toFixed(0)} C</span></div>`;
@@ -1675,6 +1769,49 @@ export function updateComponentDetail(
       html += `<div class="detail-row"><span class="detail-label">Low Power:</span><span class="detail-value">${setpoints?.lowPower ?? 12}%</span></div>`;
       html += `<div class="detail-row"><span class="detail-label">High Fuel Temp:</span><span class="detail-value">${Math.round((setpoints?.highFuelTemp ?? 0.95) * 100)}%</span></div>`;
       html += `<div class="detail-row"><span class="detail-label">Low Coolant Flow:</span><span class="detail-value">${setpoints?.lowCoolantFlow ?? 10} kg/s</span></div>`;
+      html += '</div>';
+      break;
+    }
+    case 'recombiner': {
+      const row = (label: string, title: string, value: string): string => `<div class="detail-row"><span class="detail-label" title="${title}">${label}:</span>` +
+        `<span class="detail-value">${value}</span></div>`;
+      const c = component as unknown as RecombinerComponent, r = recombinerReading(simState, c.id);
+      html += '<div class="detail-section">';
+      html += '<div class="detail-section-title">Recombiners</div>';
+      html += row('Units', 'How many stand here, and of what size.', `${c.units} ${RECOMBINER_SIZES[c.size].label.toLowerCase()}`);
+      if (!r) {
+        html += row('Room', 'They clear the gas of the building or vessel they stand in.', 'none: they are outdoors and do nothing') + '</div>';
+        break;
+      }
+      const C = (K: number): string => `${(K - 273.15).toFixed(0)} °C`, perHour = (mol: number, M: number): string => (mol * M * 3600).toFixed(2);
+      html += row('Hydrogen removed', 'By all of them together. Every kilogram takes 8 kg of oxygen with it and comes back as 9 kg of steam.', `${perHour(r.h2, GAS_PROPERTIES.H2.molecularWeight)} kg/h`);
+      if (r.co > 0) html += row('CO removed', 'Carbon monoxide burnt to carbon dioxide on the same catalyst. It burns only once hydrogen has warmed the plates.', `${perHour(r.co, GAS_PROPERTIES.CO.molecularWeight)} kg/h`);
+      html += row('Catalyst at', 'Temperature of the plates. Cold ones take some minutes to warm up. Past roughly 850 K (580 °C) they can light a room with enough hydrogen in it.', C(r.catalyst));
+      html += row('Draught', 'Gas drawn up through them by the heat of the plates.', `${r.flow.toFixed(2)} m³/s`);
+      html += row('Heat to room', 'What the burning gives off goes into the gas of the room.', `${(r.toGas / 1000).toFixed(1)} kW`);
+      html += row('Room', 'The gas they draw on, and how hot it is.', `${r.roomId}, ${C(r.room)}`);
+      html += '</div>';
+      break;
+    }
+    case 'iceCondenser': {
+      const bed = iceBedReading(simState, component.id as string, getConvectionHeatRates());
+      if (!bed) break;
+      const row = (label: string, title: string, value: string): string => `<div class="detail-row"><span class="detail-label" title="${title}">${label}:</span>` +
+        `<span class="detail-value">${value}</span></div>`;
+      const left = bed.left.reduce((a, m) => a + m, 0), C = (K: number): string => (K - 273.15).toFixed(1);
+      html += '<div class="detail-section">';
+      html += '<div class="detail-section-title">Ice</div>';
+      html += row('Ice left', 'All of the baskets together, and the share of what was loaded.', `${(left / 1000).toFixed(1)} t (${(100 * left / (bed.loaded * bed.left.length)).toFixed(1)}%)`);
+      html += row('Melting', 'How fast ice is turning to water, which runs down to the plenum floor and out through the drains.', `${bed.melting.toFixed(1)} kg/s`);
+      html += row('Heat taken', 'Heat the ice is taking out of the steam and air going past it, by melting and by warming up.', `${(bed.heat / 1e6).toFixed(2)} MW`);
+      html += row('Ice at', 'Coldest and warmest of the ice below its surface. It melts at 0 °C.', `${C(bed.coldest)} to ${C(bed.warmest)} °C`);
+      html += '</div><div class="detail-section">';
+      html += '<div class="detail-section-title">By Level, Top First</div>';
+      for (let k = bed.left.length - 1; k >= 0; k--) {
+        const gas = simState.flowNodes.get(iceLevelNodeId(component.id as string, k))!.fluid.temperature;
+        html += row(`Level ${k + 1}`, 'Ice left at this height, and the gas among the baskets there. Steam comes in at the bottom, so the bottom melts first.',
+          `${(100 * bed.left[k] / bed.loaded).toFixed(1)}%, gas ${C(gas)} °C`);
+      }
       html += '</div>';
       break;
     }
@@ -1837,6 +1974,8 @@ export function updateComponentDetail(
       break;
     }
   }
+
+  if (component.type === 'building') html += leakSection(componentId, simState) + exhaustSection(componentId, simState);
 
   // Electrical model: what this is fed from and whether it has power, or
   // (for the network's own pieces) its state and the operator's buttons
@@ -2037,7 +2176,7 @@ export function updateComponentDetail(
         const rho = upstreamNode ? upstreamNode.fluid.mass / upstreamNode.volume : 750;
         const dP_pump = pumpHeadPressure(pump, pumpDischargeFlow(pump, simState.flowConnections), rho);
         const currentHead = dP_pump / (rho * 9.81);
-        html += `<div class="detail-row"><span class="detail-label">Current Head:</span><span class="detail-value" title="From pump curve at current flow: falls from 125% of rated head at shutoff to zero at ~224% of rated flow">${currentHead.toFixed(1)} m</span></div>`;
+        html += `<div class="detail-row"><span class="detail-label">Current Head:</span><span class="detail-value" title="From the pump curve at the current flow and speed">${currentHead.toFixed(1)} m</span></div>`;
         html += `<div class="detail-row"><span class="detail-label">Pressure Rise:</span><span class="detail-value" style="color: #8af;">${dP_pump >= 0 ? '+' : ''}${(dP_pump/1e5).toFixed(2)} bar</span> <span style="color: #888; font-size: 9px;">(ρ=${rho.toFixed(0)} kg/m³)</span></div>`;
       }
       html += '</div>';
@@ -2072,7 +2211,7 @@ export function updateComponentDetail(
   // ========== FUEL STATE (for reactor vessels) ==========
   const fuelTemp = component.fuelTemperature as number | undefined;
   if (fuelTemp !== undefined) {
-    const fuelMelt = (component.fuelMeltingPoint as number | undefined) ?? 2800;
+    const fuelMelt = fuelMelting(component.fuelMaterial === 'metal' ? 'uranium-metal' : 'uo2').meltingPoint;
     const fuelTempC = fuelTemp - 273;
     const fuelRatio = fuelTemp / fuelMelt;
     let fuelColor = '#7f7';  // green
@@ -2168,6 +2307,18 @@ export function updateComponentDetail(
       html += '<div class="detail-section">';
       html += '<div class="detail-section-title">Flow Connections</div>';
 
+      // A building's leaks and blowout panels come with the building
+      const mm2 = (a: number) => `${Number((a * 1e6).toPrecision(3)).toLocaleString()} mm²`;
+      const openingBadge = (conn: typeof simState.flowConnections[0]) => {
+        const a = conn.leak && leakArea(conn.leak);
+        const [name, why] = a
+          ? ['LEAKS', `All the gaps in this building's ${conn.leak!.face ? 'walls or roof on that side of the wind' : 'walls and roof together'}: ${mm2(a.asBuilt)} as built, ${mm2(a.seals)} from seals ruined by heat, ${mm2(a.tears)} torn open by pressure. Edit the building's sealing to change it.`]
+          : conn.exhaust
+          ? ['EXHAUST FAN', 'The duct to the exhaust fan and up the stack. A damper stops anything coming back down it.']
+          : ['BLOWOUT PANEL', 'Shut until the pressure across it reaches its setting, then open for good. Set on the building.'];
+        return `<span style="float: right; color: #fff; background: #567; font-size: 9px; font-weight: bold; padding: 1px 5px; border-radius: 2px;" title="${why}">${name}${conn.leak?.face ? ` (${conn.leak.face})` : ''}</span>`;
+      };
+
       // A break is a flow path the simulation opened, not one the design
       // has, so it gets a marker instead of the Edit / Del buttons
       const breakBadge = `<span style="float: right; color: #fff; background: #a33; font-size: 9px; font-weight: bold; padding: 1px 5px; border-radius: 2px;" title="A break in this component's pressure boundary - a rupture, or a scripted tear - open to whatever surrounds it (the open air if nothing does). It belongs to the running simulation, not the design, so it cannot be edited or deleted here; the Scripted Break section below moves or enlarges it.">BREAK</span>`;
@@ -2209,10 +2360,10 @@ export function updateComponentDetail(
 
           html += `<div style="font-size: 10px; margin: 4px 0; padding: 3px; background: ${conn.isBreakConnection ? 'rgba(255,90,90,0.12)' : 'rgba(150,150,255,0.1)'}; border-radius: 3px;">`;
           html += `<span style="color: #888;">Internal:</span> <span style="color: #9af;">${fromName} ${arrowDir} ${toName}</span>`;
-          html += conn.isBreakConnection ? `${breakBadge}<br>` : connButtons(conn);
-          html += `<span style="color: #888; margin-left: 12px;">${Math.abs(actualFlow).toFixed(1)} kg/s ${flowPhase}`;
+          html += conn.isBreakConnection ? `${breakBadge}<br>` : conn.leak || conn.ventOf || conn.exhaust ? `${openingBadge(conn)}<br>` : connButtons(conn);
+          html += `<span style="color: #888; margin-left: 12px;">${conn.leak ? Number(Math.abs(actualFlow).toPrecision(2)) : Math.abs(actualFlow).toFixed(1)} kg/s ${flowPhase}`;
           if (elevStr) html += `<br><span style="color: #6a8;" title="rel: height above the bottom of this end's flow node. abs: height above the map datum (sea level on a map with terrain) - the same number the nozzle's tooltip gives.">${elevStr}</span>`;
-          html += `<br>Area: ${parseFloat(conn.flowArea.toFixed(4))} m²</span></div>`;
+          html += `<br>Area: ${conn.leak ? mm2(conn.flowArea) : `${parseFloat(conn.flowArea.toFixed(4))} m²`}</span></div>`;
         } else {
           const otherName = isFrom ? toName : fromName;
           const flowingOut = (isFrom && actualFlow >= 0) || (!isFrom && actualFlow < 0);
@@ -2229,10 +2380,10 @@ export function updateComponentDetail(
 
           html += `<div style="font-size: 10px; margin: 4px 0; padding: 3px; background: ${conn.isBreakConnection ? 'rgba(255,90,90,0.12)' : 'rgba(255,255,255,0.05)'}; border-radius: 3px;">`;
           html += `<span style="color: ${flowColor};">${arrowDir}</span> ${otherName}`;
-          html += conn.isBreakConnection ? `${breakBadge}<br>` : connButtons(conn);
-          html += `<span style="color: #888; margin-left: 12px;">${Math.abs(actualFlow).toFixed(1)} kg/s ${flowPhase}`;
+          html += conn.isBreakConnection ? `${breakBadge}<br>` : conn.leak || conn.ventOf || conn.exhaust ? `${openingBadge(conn)}<br>` : connButtons(conn);
+          html += `<span style="color: #888; margin-left: 12px;">${conn.leak ? Number(Math.abs(actualFlow).toPrecision(2)) : Math.abs(actualFlow).toFixed(1)} kg/s ${flowPhase}`;
           if (elevStr) html += `<br><span style="color: #6a8;" title="rel: height above the bottom of this end's flow node. abs: height above the map datum (sea level on a map with terrain) - the same number the nozzle's tooltip gives.">${elevStr}</span>`;
-          html += `<br>Area: ${parseFloat(conn.flowArea.toFixed(4))} m²</span></div>`;
+          html += `<br>Area: ${conn.leak ? mm2(conn.flowArea) : `${parseFloat(conn.flowArea.toFixed(4))} m²`}</span></div>`;
         }
       }
       html += '</div>';
@@ -2418,7 +2569,7 @@ export function updateComponentDetail(
 
   // ========== NO SIMULATION LINKAGE ==========
   if (!simNodeId && !simPumpId && !simValveId && heatConnections.length === 0 &&
-      !simState.electrical?.elements[componentId]) {
+      !simState.electrical?.elements[componentId] && !recombinerReading(simState, componentId)) {
     html += '<div class="detail-section">';
     html += '<div style="font-size: 10px; color: #888; font-style: italic;">No simulation linkage</div>';
     html += '</div>';
@@ -2464,7 +2615,7 @@ export function updateComponentDetail(
   const pumpSpeedReadout = document.getElementById('pump-speed-readout');
   if (pumpToggle) {
     pumpToggle.addEventListener('click', () => {
-      const pump = simState.components.pumps.get(componentId);
+      const [pump] = drivesOf(simState, componentId);
       pumpControlCallback?.(componentId, { running: !(pump?.running ?? false) });
     });
   }
@@ -2570,7 +2721,7 @@ function breakBoundaries(componentId: string, simState: SimulationState) {
     elevation?: number; openingHeight?: number;
   }> = [];
   for (const bs of simState.burstStates?.values() ?? []) {
-    if (bs.componentId !== componentId) continue;
+    if (bs.componentId !== componentId || bs.isLowerHead) continue;
     if (!simState.flowNodes.has(bs.nodeId)) continue;
     out.push({
       nodeId: bs.nodeId, label: bs.componentLabel, isBurst: bs.isBurst,

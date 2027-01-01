@@ -472,3 +472,37 @@ function expandParts(
   }
   return { work, outlet: { P: P2, waterShare: s.waterShare, steam, gas, h: s.h - work } };
 }
+
+/**
+ * Steam flow (kg/s) that makes `shaftPower` (W) from steam arriving dry and
+ * saturated at the design inlet pressure and leaving at the exhaust pressure:
+ * the machine run through the same expansion the plant uses, with every stage
+ * at its optimum blade speed and nothing bled off. Bleeding steam to feedwater
+ * heaters takes power off it, and superheated steam adds to it.
+ *
+ * Saturated is what the flow means elsewhere too: the swallowing limit scales
+ * it from saturation temperature at the design pressure.
+ *
+ * `bleedPressures` are where the casing is divided into stages; any outside
+ * the machine's range (0 = none) divide nothing.
+ */
+export function ratedSteamFlowFor(
+  shaftPower: number, inletPressure: number, exhaustPressure: number, peakEfficiency: number,
+  bleedPressures: number[] = [],
+): number {
+  if (!(shaftPower > 0) || !(exhaustPressure > 0) || !(inletPressure > exhaustPressure)) {
+    throw new Error(`[Turbine] cannot rate ${(shaftPower / 1e6).toFixed(1)} MW from ` +
+      `${(inletPressure / 1e5).toFixed(2)} bar to ${(exhaustPressure / 1e5).toFixed(3)} bar: ` +
+      `the power must be positive and the exhaust below the inlet.`);
+  }
+  let steam = stateAtPh(inletPressure, dome(inletPressure).h_g);
+  let work = 0;
+  const ends = bleedPressures.filter(P => P > exhaustPressure && P < inletPressure).sort((a, b) => b - a);
+  for (const P2 of [...ends, exhaustPressure]) {
+    const spouting = Math.sqrt(2 * (steam.h - isentropicEnthalpyCached(steam.P, steam.h, P2)));
+    const stage = expandStageAt(steam, P2, { peak: peakEfficiency, bladeSpeed: 0.5 * spouting, optimumRatio: 0.5 });
+    work += stage.work;
+    steam = stage.outlet;
+  }
+  return shaftPower / work;
+}

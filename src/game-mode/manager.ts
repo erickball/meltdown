@@ -10,6 +10,7 @@
 
 import { PlantState } from '../types';
 import { SimulationState, getTurbineCondenserState, nodeLiquidLevel } from '../simulation';
+import { peakFuelTemperature } from '../simulation/operators/neutronics';
 import { GameLoop, GameEvent } from '../game';
 import {
   LevelDef, GamePhase, GoalProgress, CareerSave, GameEventKind, FiredEvent, DialogueLine, HazardDef,
@@ -668,6 +669,10 @@ export class GameModeManager {
       this.hud.ticker(event.message, true);
       this.hud.addEvent(event.message, simTime, true);
       this.tunes.sfx('alarm');
+    } else if (event.type === 'detonation') {
+      this.hud.ticker(event.message, true);
+      this.hud.addEvent(event.message, simTime, true);
+      this.tunes.sfx('alarm');
     } else if (event.type === 'washed-away') {
       // The wave took something the player built
       this.hud.ticker(event.message, true);
@@ -715,9 +720,7 @@ export class GameModeManager {
 
       // Track run peaks for the post-mortem diagnostics summary
       this.runPeakMWe = Math.max(this.runPeakMWe, electricWatts / 1e6);
-      const fuelId = state.neutronics.fuelNodeId;
-      const fuelNode = fuelId ? state.thermalNodes.get(fuelId) : undefined;
-      if (fuelNode) this.runPeakFuelTemp = Math.max(this.runPeakFuelTemp, fuelNode.temperature);
+      this.runPeakFuelTemp = Math.max(this.runPeakFuelTemp, peakFuelTemperature(state) ?? 0);
     }
 
     // throttle HUD DOM updates
@@ -946,7 +949,7 @@ export class GameModeManager {
     let description = '';
     switch (kind) {
       case 'pump-trip': {
-        const running = [...state.components.pumps.values()].filter(p => p.running && p.effectiveSpeed > 0.05);
+        const running = [...state.components.pumps.values()].filter(p => p.running && p.effectiveSpeed > 0.05 && !p.closedLoop);
         if (running.length === 0) return false;
         const victim = running[Math.floor(Math.random() * running.length)];
         this.host.gameLoop.updateState(s => {
@@ -983,7 +986,7 @@ export class GameModeManager {
       }
       case 'small-loca': {
         const candidates = [...(state.burstStates ?? new Map()).values()].filter(b => {
-          if (b.isBurst || b.isTubeSide) return false;
+          if (b.isBurst || b.isTubeSide || b.isLowerHead) return false;
           const node = state.flowNodes.get(b.nodeId);
           return !!node && node.fluid.pressure > 15e5 && !node.isBoundary;
         });

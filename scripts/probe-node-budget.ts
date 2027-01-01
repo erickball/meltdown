@@ -4,7 +4,6 @@
  * valves on those connections, sampled at a fixed interval to CSV. Written to
  * find what drives a slow inventory oscillation (xe100-dlofc bui-1).
  *
- * SLOW=1 runs under slow mode; each jump is printed and marked in the CSV.
  *
  * Usage: npx tsx scripts/probe-node-budget.ts <preset.json> <seconds> <nodeId> <csvOut>
  *          [snapIn] [every=1] [extraNodeIds,comma,separated]
@@ -12,7 +11,6 @@
 import * as fs from 'fs';
 import { buildSimFromFile } from './lib/sim-harness';
 import { deserializeSimulationState } from '../src/simulation/serialization';
-import { SlowModeController } from '../src/simulation/slow-mode';
 
 const [presetPath, secArg, nodeId, csvOut, snapIn, everyArg, extraArg] = process.argv.slice(2);
 const sim = buildSimFromFile(presetPath);
@@ -22,9 +20,7 @@ const extras = (extraArg ?? '').split(',').filter(Boolean);
 const end = sim.state.time + parseFloat(secArg);
 
 const conns = [...sim.state.flowConnections].filter(c => c.fromNodeId === nodeId || c.toNodeId === nodeId);
-const slow = process.env.SLOW === '1' ? new SlowModeController({}) : null;
-let jumped = '';
-const header = ['t', 'jump', 'm', 'u_kJkg', 'P_bar', 'T_C', 'ncg_kg'];
+const header = ['t', 'm', 'u_kJkg', 'P_bar', 'T_C', 'ncg_kg'];
 for (const c of conns) header.push(`W_in:${c.fromNodeId === nodeId ? c.toNodeId : c.fromNodeId}`);
 for (const x of extras) header.push(`${x}.m`, `${x}.P_bar`, `${x}.T_C`, `${x}.ncg_mol`);
 const traceConn = process.env.TRACE_CONN;
@@ -36,7 +32,7 @@ function sample() {
   const s = sim.state;
   const n = s.flowNodes.get(nodeId)!;
   const ncg = n.fluid.ncg ? Object.values(n.fluid.ncg).reduce((a: number, b: any) => a + (typeof b === 'number' ? b : 0), 0) : 0;
-  const r: (string | number)[] = [s.time.toFixed(2), jumped, n.fluid.mass.toFixed(3),
+  const r: (string | number)[] = [s.time.toFixed(2), n.fluid.mass.toFixed(3),
     (n.fluid.internalEnergy / n.fluid.mass / 1e3).toFixed(2), (n.fluid.pressure / 1e5).toFixed(5),
     (n.fluid.temperature - 273.15).toFixed(3), ncg.toFixed(3)];
   for (const c of s.flowConnections) {
@@ -55,7 +51,6 @@ function sample() {
   }
   for (const v of s.components.valves.values()) if (v.relief) r.push(v.position.toFixed(4), String(v.liftCount ?? 0));
   rows.push(r.join(','));
-  jumped = '';
 }
 
 sample();
@@ -63,14 +58,8 @@ let next = sim.state.time + every;
 const wall0 = performance.now();
 while (sim.state.time < end) {
   const tick = Math.min(every, end - sim.state.time);
-  const res = slow ? slow.advance(sim.solver, sim.state, tick) : sim.solver.advance(sim.state, tick);
+  const res = sim.solver.advance(sim.state, tick);
   sim.state = res.state;
-  if (slow && 'jump' in res && (res as any).jump) {
-    const j = (res as any).jump;
-    jumped = j.jump.toFixed(1);
-    console.log(`jump t=${j.time.toFixed(1)} +${j.jump.toFixed(1)}s limited by ${j.limitedBy} ${j.detail ?? ''}`);
-    next = sim.state.time;
-  }
   sim.state.pendingEvents = [];
   if (sim.state.time >= next - 1e-9) { sample(); next += every; }
 }

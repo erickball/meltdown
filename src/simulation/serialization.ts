@@ -16,11 +16,15 @@
  */
 
 import { hxMigrateTubeCount } from './hx-bundles';
+import { seedAerosolCount } from './aerosol';
+import { ALL_GAS_SPECIES, cloneGasComposition, type GasComposition } from './gas-properties';
+import { migrateBuildingWall } from './wall-sizing';
 import { SimulationState } from './types';
 import type { PlantState, PlantComponent } from '../types';
 import { cloneSimulationState } from './solver';
 import {
-  DECAY_HEAT_GROUPS, LEGACY_DECAY_HEAT_GROUPS_V1, migrateDecayHeatPools,
+  DECAY_HEAT_GROUPS, LEGACY_DECAY_HEAT_GROUPS_V1, LEGACY_DECAY_HEAT_GROUPS_V2,
+  migrateDecayHeatPools,
 } from './operators/neutronics';
 import { DEFAULT_TRISO_KERNEL } from './triso';
 import { buildTerrainModel, type TerrainModel } from './terrain';
@@ -55,6 +59,7 @@ export function serializeSimulationState(state: SimulationState): unknown {
       ? Array.from(s.liquidBasePressures.entries())
       : undefined,
     burstStates: s.burstStates ? Array.from(s.burstStates.entries()) : undefined,
+    releaseLog: s.releaseLog ? { ...s.releaseLog, open: Array.from(s.releaseLog.open.entries()) } : undefined,
     collapsedConnections: s.collapsedConnections
       ? Array.from(s.collapsedConnections.entries())
       : undefined,
@@ -121,6 +126,21 @@ export function restoreDerivedState(
   for (const e of Object.values(state.electrical?.elements ?? {})) {
     if (e.kind === 'bus') e.ratingW = Infinity;
   }
+  // A gas composition saved before a species existed has no entry for it, and
+  // `undefined` in arithmetic is NaN, not zero: the first thing that scales
+  // that node's gas poisons it (vessel-layers caught it as "gas AeroN NaN").
+  // Every composition in the state therefore comes back through
+  // cloneGasComposition, which spells out the species the save is missing.
+  for (const node of state.flowNodes.values()) {
+    if (node.fluid.ncg) node.fluid.ncg = cloneGasComposition(node.fluid.ncg);
+    for (const region of [node.layers?.upper, node.layers?.at.lower, node.layers?.at.upper]) {
+      if (region?.gas) region.gas = cloneGasComposition(region.gas);
+    }
+    for (const half of [node.layers?.both?.lower, node.layers?.both?.upper]) {
+      if (half?.fluid.ncg) half.fluid.ncg = cloneGasComposition(half.fluid.ncg);
+    }
+  }
+  if (state.environmentalRelease) state.environmentalRelease = cloneGasComposition(state.environmentalRelease);
 }
 
 /**
@@ -193,6 +213,7 @@ export function deserializeSimulationState(
       : undefined,
     liquidBasePressures: d.liquidBasePressures ? new Map(d.liquidBasePressures) : undefined,
     burstStates: d.burstStates ? new Map(d.burstStates) : undefined,
+    releaseLog: d.releaseLog ? { ...d.releaseLog, open: new Map(d.releaseLog.open) } : undefined,
     collapsedConnections: d.collapsedConnections ? new Map(d.collapsedConnections) : undefined,
     pendingEvents: [],
     scenario: d.scenario ? { events: (d.scenario as any).events, fired: (d.scenario as any).fired } : undefined,
@@ -209,21 +230,38 @@ export function deserializeSimulationState(
       `This save (t=${state.time.toFixed(0)} s) is from a build that did not count the weight of floor slabs. ` +
       'Until the plant is rebuilt, its slabs fail as if they weighed nothing: too easily upward, not easily enough downward.');
   }
+  // Saves from before the aerosol had a size carry its mass and no count of
+  // particles (gas-properties.ts, AeroN). Reading it as freshly released
+  // aerosol is the one assumption available: at the source size the cloud is
+  // as fine, and as slow to settle, as this model ever makes it, so what was
+  // in the air stays in the air a while longer than it should.
+  const sizeless = Array.from(state.flowNodes.values())
+    .filter(n => (n.fluid.ncg?.CsI ?? 0) > 0 && !((n.fluid.ncg?.AeroN ?? 0) > 0));
+  if (sizeless.length > 0) {
+    for (const n of sizeless) seedAerosolCount(n.fluid.ncg!);
+    onLoss(
+      `This save (t=${state.time.toFixed(0)} s) is from a build that did not track how big its ` +
+      `aerosol particles are. The aerosol airborne in ${sizeless.length} space(s) is taken to be ` +
+      `as fine as freshly released aerosol, so it settles out more slowly than it would have.`);
+  }
+
   if (d.surfaceWater) {
     state.surfaceWater = restoreSurfaceWater(d.surfaceWater, state.terrain, state.time, onLoss);
   }
 
   // Decay-heat groups grew from 4 to 8 (long-lived groups for day-scale
-  // accidents). A save from the 4-group build is migrated explicitly -
-  // the pools' meaning is known, see migrateDecayHeatPools - and anything
-  // else is left for the neutronics operator to reject loudly.
+  // accidents) to 10 (ANS-5.1). A save from an older build is known by its
+  // number of pools and migrated explicitly - the pools' meaning is known, see
+  // migrateDecayHeatPools - and anything else is left for the neutronics
+  // operator to reject loudly.
   const pools = state.neutronics?.decayHeatPools;
-  if (pools && pools.length === LEGACY_DECAY_HEAT_GROUPS_V1.length &&
-      pools.length !== DECAY_HEAT_GROUPS.length) {
-    state.neutronics.decayHeatPools = migrateDecayHeatPools(pools, LEGACY_DECAY_HEAT_GROUPS_V1);
+  const savedGroups = [LEGACY_DECAY_HEAT_GROUPS_V1, LEGACY_DECAY_HEAT_GROUPS_V2]
+    .find(set => set.length === pools?.length);
+  if (pools && savedGroups) {
+    state.neutronics.decayHeatPools = migrateDecayHeatPools(pools, savedGroups);
     console.warn(
       `[Serialization] Migrated ${pools.length} decay-heat pools to the ${DECAY_HEAT_GROUPS.length}-group ` +
-      `set (long-lived groups seeded from the slowest saved power average).`);
+      `set (each from the saved power average nearest its time constant).`);
   }
 
   const unlabelled = labelTrisoKernels(state);
@@ -259,10 +297,23 @@ export function serializePlantDesign(plant: PlantState): Record<string, unknown>
     ...(plant.terrain ? { terrain: plant.terrain } : {}),
     ...(plant.electrical ? { electrical: plant.electrical } : {}),
     ...(plant.ambient ? { ambient: plant.ambient } : {}),
+    ...(plant.consequences ? { consequences: plant.consequences } : {}),
   }));
 }
 
 /** Inverse of serializePlantDesign (a fresh PlantState; nothing shared). */
+/**
+ * Put in the gases a saved design does not name. Its fluids list every gas
+ * there was when it was saved, and one added since reads as undefined: the
+ * colour of a tank with it is NaN, which stopped the 3D view altogether.
+ */
+export function completeGases(component: PlantComponent): void {
+  for (const fluid of Object.values(component) as Array<{ ncg?: GasComposition } | null | undefined>) {
+    if (!fluid || typeof fluid !== 'object' || !fluid.ncg) continue;
+    for (const gas of ALL_GAS_SPECIES) fluid.ncg[gas] ??= 0;
+  }
+}
+
 export function deserializePlantDesign(input: Record<string, unknown>): PlantState {
   if (!Array.isArray(input.components)) {
     throw new Error('[serialization] Plant design has no components array');
@@ -275,12 +326,15 @@ export function deserializePlantDesign(input: Record<string, unknown>): PlantSta
     connections: Array.isArray(data.connections) ? data.connections : [],
   } as unknown as PlantState;
   for (const component of plant.components.values()) {
+    completeGases(component);
     if (component.type === 'heatExchanger') hxMigrateTubeCount(component as any);
+    if (component.type === 'building') migrateBuildingWall(component);
   }
   if (data.scenario) plant.scenario = data.scenario as PlantState['scenario'];
   if (data.terrain) plant.terrain = data.terrain as PlantState['terrain'];
   if (data.electrical) plant.electrical = data.electrical as PlantState['electrical'];
   if (data.ambient) plant.ambient = data.ambient as PlantState['ambient'];
+  if (data.consequences) plant.consequences = data.consequences as PlantState['consequences'];
   return plant;
 }
 

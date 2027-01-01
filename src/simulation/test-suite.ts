@@ -8,15 +8,16 @@
  */
 
 import { calculateState, distanceToSaturationLine, saturationPressure, saturationTemperature,
-  saturatedLiquidDensity, saturatedVaporDensity, saturatedLiquidEnergy,
-  saturatedVaporEnergy, sublimationPressure, latentHeatSublimation, latentHeat,
+  liquidAt, saturatedLiquidDensity, saturatedVaporDensity, saturatedLiquidEnergy,
+  saturatedVaporEnergy, sublimationPressure, latentHeatSublimation, latentInternalEnergy,
   MODEL_MIN_TEMPERATURE } from './water-properties.js';
 import { solveMixtureState, vapourSpace } from './mixture-properties.js';
+import { WATER } from './coolant.js';
 import { mixtureCv } from './gas-properties.js';
 import { deriveNeutronics, deriveControlRodWorth, latticeKeff, LatticeParams } from './lattice.js';
 import {
   computeReactivityComponents, neutronSourceRate, normalizedNeutronSource,
-  FISSION_ENERGY, DECAY_HEAT_GROUPS, LEGACY_DECAY_HEAT_GROUPS_V1, migrateDecayHeatPools,
+  FISSION_ENERGY, DECAY_HEAT_GROUPS, LEGACY_DECAY_HEAT_GROUPS_V1, LEGACY_DECAY_HEAT_GROUPS_V2, migrateDecayHeatPools,
 } from './operators/neutronics.js';
 import {
   NeutronicsRateOperator, FissionProductReleaseOperator, ConductionRateOperator,
@@ -33,6 +34,7 @@ import {
   bedStagnantConductivity,
   bedRadiativeConductivity,
   bedEffectiveConductivity,
+  pebbleMatrixConductivity,
   intrinsicOxidationRateConstant,
   internalSurfacePerVolume,
   characteristicPoreRadius,
@@ -66,7 +68,7 @@ import {
   otsgAxialProfile,
   otsgPartitionAtP,
   marchSteamOverMetal, marchSteamStreams, buildSteamIsobar, isobarAt, superheatOverlaps,
-  marchLiquidStreams, economizerOverlaps, fitLiquidShape, liquidProfileEnergies, liquidEnergyOfH,
+  marchLiquidStreams, economizerOverlaps, fitLiquidShape, liquidProfileAtShift, liquidProfileEnergies, liquidEnergyOfH,
   tempOfSubcooledU, CP_TUBE_LIQUID, saturatedLiquidVAtU,
   OtsgWallPin,
   otsgRates,
@@ -88,7 +90,7 @@ import { saturatedLiquidEnergy, saturatedLiquidDensity } from './water-propertie
 import { tubeWaterState, classifyOtsgFlows, completeStiffOtsgTubes } from './operators/otsg-operator.js';
 import { createZeroRates } from './rk45-solver.js';
 import {
-  applyStiffConvection, clearStiffConvection, coupledMeanDuties, phi2, symmetricEigen,
+  applyStiffConvection, clearStiffConvection, coupledMeanDuties, phi2, symmetricEigen, wallThroughBoiling,
 } from './operators/stiff-convection.js';
 import {
   binaryDiffusivity,
@@ -96,6 +98,7 @@ import {
   knudsenDiffusivity,
   effectivePoreDiffusivity,
   createGasComposition,
+  mixtureThermalConductivity,
   mixtureCv,
 } from './gas-properties.js';
 import type { NeutronicsState, FlowNode, SimulationState, ControllerState } from './types.js';
@@ -275,7 +278,7 @@ test('the sublimation curve and the ice line meet the saturation table at the tr
   // The accessors continue onto the sublimation line: condensed phase is ice.
   assertClose(saturatedLiquidDensity(250), 917, 1e-9, 'condensed-phase density at 250 K is ice');
   assert(saturatedLiquidEnergy(250) < -300e3, `ice at 250 K must sit below -300 kJ/kg, got ${saturatedLiquidEnergy(250)}`);
-  assert(latentHeat(250) > latentHeat(T_t + 0.01),
+  assert(latentInternalEnergy(250) > latentInternalEnergy(T_t + 0.01),
     'sublimation (u_g - u_ice) must exceed vaporisation just above the triple point');
   // P_sub is monotone and steep: 8%/K at the triple point.
   const slope = (sublimationPressure(T_t) - sublimationPressure(T_t - 1)) / sublimationPressure(T_t);
@@ -353,7 +356,7 @@ test('trace moisture in helium blown down from 900 K / 70 bar to 2 bar is frost 
   // species table), so the only thing being tested is whether it finds the
   // state back.
   const U = mWater * uWater + nHe * mixtureCv({ He: nHe } as any) * T;
-  const r = solveMixtureState(mWater, U, V, { He: nHe } as any, 300);
+  const r = solveMixtureState(mWater, U, V, { He: nHe } as any, 300, WATER);
   assertClose(r.temperature, T, 0.01, 'blown-down helium temperature');
   assertClose(r.steamPressure / sublimationPressure(r.temperature), 1, 1e-4,
     'steam partial pressure is the sublimation pressure at the solved T');
@@ -908,6 +911,17 @@ test('bed radiation takes over as it heats: k_eff strengthens with T^3', () => {
     `pebble bed at 1200 K should be ~10-20 W/m-K, got ${hot.toFixed(2)}`);
 });
 
+test('bed conductivity follows the NRC curve checked against SANA', () => {
+  // "New Effective Conductivity" of Figure G-4, ADAMS ML040650090 App. G:
+  // 60 mm pebbles, 0.39 void, emissivity 0.8, helium, irradiated matrix. It
+  // has a pebble-contact term besides, a few percent, that this has not.
+  for (const [T, published] of [[800, 8.3], [1000, 12.3], [1200, 17], [1400, 23.3], [1600, 28.7], [2000, 39.6]]) {
+    const kHe = mixtureThermalConductivity(createGasComposition({ He: 1 }), T);
+    const k = bedEffectiveConductivity(kHe, pebbleMatrixConductivity(T), 0.39, T, 0.06, 0.8);
+    assert(Math.abs(k / published - 1) < 0.1, `at ${T} K: ${k.toFixed(1)} W/m-K, published ${published}`);
+  }
+});
+
 test('Zehner-Schlunder refuses a bed whose gas out-conducts its particles', () => {
   // The closed form goes singular then negative below kappa = B. Silently
   // returning a negative conductivity would drive heat the wrong way, so it
@@ -925,7 +939,7 @@ test('Zehner-Schlunder refuses a bed whose gas out-conducts its particles', () =
 test('bed with no gas still conducts by radiation alone', () => {
   // Depressurisation must degrade the bed continuously onto the radiative
   // limit, not step or divide by zero.
-  const kRad = bedRadiativeConductivity(1200, 0.06, 0.85);
+  const kRad = bedRadiativeConductivity(1200, 0.06, 0.85, 40, 0.39);
   const kThin = bedEffectiveConductivity(1e-4, 40, 0.39, 1200, 0.06, 0.85);
   assert(kRad > 5, `radiative conductivity at 1200 K should be ~10 W/m-K, got ${kRad.toFixed(2)}`);
   assert(Number.isFinite(kThin) && kThin > kRad * 0.95,
@@ -1172,19 +1186,19 @@ test('graphiteOxidation survives a state clone (conservation regression)', () =>
 // ============================================================================
 category('Decay heat');
 
-test('decay heat follows Way-Wigner from seconds to weeks', () => {
+test('decay heat follows ANS-5.1 from seconds to months', () => {
   // After long operation each pool sits at fraction * P; after shutdown it
-  // decays as exp(-lambda t). The day-scale tail is what an HTGR conduction
-  // cooldown or an LWR boil-off runs on - the old 4-group set had lost
-  // 99.9% of it by one day.
-  const T_op = 2 * 365.25 * 86400;
-  const wayWigner = (t: number) => 0.0622 * (Math.pow(t, -0.2) - Math.pow(t + T_op, -0.2));
-  const groups = (t: number) => DECAY_HEAT_GROUPS.reduce((s, g) => s + g.fraction * Math.exp(-g.lambda * t), 0);
-  for (const t of [1, 10, 100, 1000, 3600, 36000, 86400, 259200, 604800, 2592000]) {
-    const ratio = groups(t) / wayWigner(t);
-    assert(Math.abs(ratio - 1) < 0.05,
-      `decay power at t=${t} s: groups ${(100 * groups(t)).toFixed(3)}% vs ` +
-      `Way-Wigner ${(100 * wayWigner(t)).toFixed(3)}%`);
+  // decays as exp(-lambda t). The standard's nominal values for the core mix
+  // in DECAY_HEAT_GROUPS, fission products plus U-239 and Np-239, % of power
+  // after two years: summed from the 23 terms per nuclide, not from the groups.
+  const standard: [number, number][] = [
+    [1, 5.925], [10, 4.610], [100, 3.105], [1000, 1.924], [3600, 1.295], [14400, 0.851],
+    [36000, 0.664], [86400, 0.514], [604800, 0.255], [2592000, 0.131], [1e7, 0.060],
+  ];
+  const groups = (t: number) => 100 * DECAY_HEAT_GROUPS.reduce((s, g) => s + g.fraction * Math.exp(-g.lambda * t), 0);
+  for (const [t, percent] of standard) {
+    assert(Math.abs(groups(t) / percent - 1) < 0.025,
+      `decay power at t=${t} s: groups ${groups(t).toFixed(3)}% vs ANS-5.1 ${percent}%`);
   }
 });
 
@@ -1196,10 +1210,13 @@ test('legacy 4-group decay pools migrate by matching time constants', () => {
   const pools = migrateDecayHeatPools(saved, LEGACY_DECAY_HEAT_GROUPS_V1);
   assert(pools.length === DECAY_HEAT_GROUPS.length, 'one pool per current group');
   const avg = (i: number) => pools[i] / DECAY_HEAT_GROUPS[i].fraction / P;
-  assertClose(avg(1), 0.1, 1e-12, 'tau 10 s group keeps the 10 s average');
-  assertClose(avg(2), 0.4, 1e-12, 'tau 100 s group keeps the 100 s average');
-  assertClose(avg(4), 1.0, 1e-12, 'tau 2.8 h group keeps the 2.8 h average');
-  assertClose(avg(7), 1.0, 1e-12, 'longer groups inherit the slowest saved average');
+  assertClose(avg(1), 0.1, 1e-12, 'tau 7 s group keeps the 10 s average');
+  assertClose(avg(2), 0.4, 1e-12, 'tau 46 s group keeps the 100 s average');
+  assertClose(avg(5), 1.0, 1e-12, 'tau 4 h group keeps the 2.8 h average');
+  assertClose(avg(9), 1.0, 1e-12, 'longer groups inherit the slowest saved average');
+  // A core at full power is at full power whichever set it was saved with
+  const full = migrateDecayHeatPools(LEGACY_DECAY_HEAT_GROUPS_V2.map(g => g.fraction * P), LEGACY_DECAY_HEAT_GROUPS_V2);
+  full.forEach((q, i) => assertClose(q, DECAY_HEAT_GROUPS[i].fraction * P, 1e-6, `8-group save, pool ${i}`));
   let threw = false;
   try { migrateDecayHeatPools([1, 2, 3], LEGACY_DECAY_HEAT_GROUPS_V1); } catch { threw = true; }
   assert(threw, 'a pool count that matches no known group set must be rejected loudly');
@@ -1984,11 +2001,13 @@ test('steam left with no liquid of its own condenses onto the economizer', () =>
 /** The flooding Xe-100 bundle, in round numbers (turbine shut, feed pump
  *  forced on, t = 242.6 s): 99.4% of the inventory is economizer, running from
  *  feed temperature up to saturation at 182 bar, with 24 kg of leftovers at a
- *  mean quality near one half above it. */
+ *  mean quality near one half above it. (30 kg of its feed is left out: the run
+ *  was made when hot water was half as stiff, and water as stiff as it is would
+ *  want 220 bar and more to fit all of it in.) */
 function floodedBundle(extraFeed = 0) {
   const uFeed = 308e3;
-  const massTotal = 3928.7 + extraFeed, UTotal = 3957.0e6 + extraFeed * uFeed;
-  const slug = { m1: 3904.4 + extraFeed, U1: 3907.2e6 + extraFeed * uFeed, uFRef: 1705.8e3 };
+  const massTotal = 3898.7 + extraFeed, UTotal = 3947.76e6 + extraFeed * uFeed;
+  const slug = { m1: 3874.4 + extraFeed, U1: 3897.96e6 + extraFeed * uFeed, uFRef: 1705.8e3 };
   const geom = { tubeVolume: 4.8854, tubeLength: 1, heatArea: 1474.6 };
   const n = 40;
   const pin: OtsgWallPin = {
@@ -2036,7 +2055,7 @@ test('a water-solid tube keeps its pressure through the dome top, and keeps answ
   // point where the tube's AVERAGE state turns liquid, ~190 kg in: there the
   // uniform read takes over, a known seam - see evaluateOtsgPartition.)
   let lastP = 0, PStart = 182e5, above = false;
-  for (const extra of [0, 2, 5, 10, 20, 40, 60, 100]) {
+  for (const extra of [0, 2, 5, 10, 20, 40, 60, 80, 100]) {
     const { massTotal, UTotal, slug, geom, pin, uFeed } = floodedBundle(extra);
     const ev = evaluateOtsgPartition(massTotal, UTotal, slug, geom, pin, PStart, { hFeed: uFeed });
     assert(ev.P > lastP, `${extra} kg of extra feed did not raise the pressure: ` +
@@ -2603,7 +2622,7 @@ test('the saturated-liquid line table is the curve it tabulates', () => {
     const TRef = bisectT(u);
     const vRef = 1 / saturatedLiquidDensity(TRef);
     const dv = Math.abs(saturatedLiquidVAtU(u) / vRef - 1);
-    const dT = Math.abs(tempOfSubcooledU(u) - TRef);
+    const dT = Math.abs(tempOfSubcooledU(u, saturationPressure(TRef)) - TRef);
     if (dv > worstV) { worstV = dv; worstAtV = T; }
     if (dT > worstT) { worstT = dT; worstAtT = T; }
   }
@@ -2614,14 +2633,11 @@ test('the saturated-liquid line table is the curve it tabulates', () => {
 });
 
 test('compressed liquid is the property surface\'s own, read cheaply', () => {
-  // subcooledLiquidV(u, P) squeezes the saturated-liquid row with the surface's
-  // OWN bulk modulus rather than a correlation beside it, so the test is
+  // subcooledLiquidV(u, P) squeezes the saturated-liquid row the way the
+  // surface does rather than by a correlation beside it, so the test is
   // whether it reproduces the surface: invert calculateState directly for the
   // v at (u, P) and compare, over every pressure from each row's saturation up
-  // to 220 bar. The quoted fidelity is what the closure's comments claim, and
-  // the near-critical figure is the one worth watching - K falls to 27 MPa by
-  // 360 C, so the exponential has the most work to do there.
-  const bands: Array<[number, number]> = [[20, 1e-4], [250, 1e-3], [300, 2e-3], [340, 4e-3], [361, 1e-2]];
+  // to 220 bar, and the temperature with it.
   for (const T of [20, 50, 100, 150, 200, 250, 280, 300, 320, 340, 350, 360]) {
     const TK = T + 273.15;
     const u = saturatedLiquidEnergy(TK);
@@ -2643,11 +2659,22 @@ test('compressed liquid is the property surface\'s own, read cheaply', () => {
       const e = Math.abs(subcooledLiquidV(u, P) / (0.5 * (lo + hi)) - 1);
       if (e > worst) { worst = e; atP = Pbar; }
     }
-    const tol = bands.find(([TT]) => T <= TT)![1];
-    assert(worst < tol, `at ${T} C the tabulated compressed liquid is ${(100 * worst).toFixed(4)}% off ` +
-      `the surface's own at ${atP} bar, past the ${(100 * tol).toFixed(2)}% this band allows`);
+    assert(worst < 1e-5, `at ${T} C the tabulated compressed liquid is ${(100 * worst).toFixed(4)}% off ` +
+      `the surface's own at ${atP} bar`);
+    const own = calculateState(1, u, subcooledLiquidV(u, 220e5)).temperature;
+    assert(Math.abs(tempOfSubcooledU(u, 220e5) - own) < 0.01,
+      `at ${T} C squeezed to 220 bar it reads ${tempOfSubcooledU(u, 220e5).toFixed(3)} K, the surface ${own.toFixed(3)} K`);
   }
-  // The direction and the magnitude, because an exponential of the wrong sign
+  // The profile reads its water off an isobar built for the purpose
+  for (const Pbar of [5, 60, 165, 215, 400]) {
+    for (let T = 280; T < 645; T += 3.7) {
+      const at = liquidAt(T, Pbar * 1e5), { u: [u], v: [v] } = liquidProfileAtShift([T], [0], 0, 1e9, Pbar * 1e5);
+      if (Pbar < 220 && T >= saturationTemperature(Pbar * 1e5)) break;
+      assert(Math.abs(u - at.specificEnergy) < 200, `${T} K at ${Pbar} bar: ${u} J/kg along the isobar, ${at.specificEnergy} on the surface`);
+      assert(Math.abs(v * at.density - 1) < 2e-4, `${T} K at ${Pbar} bar: ${v * at.density} of the surface's volume along the isobar`);
+    }
+  }
+  // The direction and the magnitude, because a squeeze of the wrong sign
   // would still be smooth: water at 200 C is ~1.3% denser at 165 bar than on
   // its own saturation line at 15.5 bar.
   const u200 = saturatedLiquidEnergy(473.15);
@@ -2673,7 +2700,7 @@ test('a nearly water-solid tube has a pressure, and it rises with the packing', 
   const vLiq = subcooledLiquidV(uFeed, 120e5);
   const mass = 0.97 * geom.tubeVolume / vLiq;
   const pin: OtsgWallPin = {
-    zoneTemps: [tempOfSubcooledU(uFeed) + 10], hA3Full: 1200 * geom.heatArea,
+    zoneTemps: [tempOfSubcooledU(uFeed, 120e5) + 10], hA3Full: 1200 * geom.heatArea,
     hA1Full: 4000 * geom.heatArea, WSteam: 0, liquidNozzles: [],
   };
   let lastP = 0;
@@ -2701,11 +2728,11 @@ test('the economizer march is the analytic exponential approach', () => {
     // The nozzle carries an ENTHALPY; the stream arrives at the temperature of
     // its energy, h - P v (liquidEnergyOfH). Build the enthalpy of water at a
     // known temperature so the round trip is the thing being checked.
-    const u0 = saturatedLiquidEnergy(460);
+    const u0 = liquidAt(460, P).specificEnergy;
     const h = u0 + P * subcooledLiquidV(u0, P);
-    const trace = { s: [] as number[], T: [] as number[] };
+    const trace = { s: [] as number[], T: [] as number[], w: [] as number[] };
     marchLiquidStreams([TWall], [1], hA, [{ zone: 0, W, h }], TWall, TWall, P, trace);
-    const TIn = tempOfSubcooledU(liquidEnergyOfH(h, P));
+    const TIn = tempOfSubcooledU(liquidEnergyOfH(h, P), P);
     assert(Math.abs(TIn - 460) < 1e-3,
       `h = u + Pv at 460 K did not come back as 460 K but as ${TIn.toFixed(4)} K`);
     const want = TWall - (TWall - TIn) * Math.exp(-hA / (W * CP_TUBE_LIQUID));
@@ -2720,7 +2747,7 @@ test('the economizer march is the analytic exponential approach', () => {
 test('a stagnant economizer stands at its own metal', () => {
   // Nothing flowing: every cell is at its wall, whichever way the metal ramps.
   const zoneTemps = [400, 450, 500, 520];
-  const trace = { s: [] as number[], T: [] as number[] };
+  const trace = { s: [] as number[], T: [] as number[], w: [] as number[] };
   marchLiquidStreams(zoneTemps, economizerOverlaps(4, 1), 1e6, [], 600, 600, 165e5, trace);
   for (let i = 0; i < trace.s.length; i++) {
     // A station ON a zone boundary is the last point of the zone BELOW it
@@ -2737,7 +2764,7 @@ test('the shape fit recovers the ledger mean, and is monotone in its shift', () 
   // A cold-skewed profile, the shape a once-through bundle actually has.
   const T = Array.from({ length: 40 }, (_, k) => 480 + 140 * Math.pow(k / 39, 2.5));
   const s = Array.from({ length: 40 }, (_, k) => k / 39);
-  const uM = liquidProfileEnergies(T);
+  const uM = liquidProfileEnergies(T, 165e5);
   const uBarM = uM.reduce((a, b) => a + b, 0) / uM.length;
   // Monotone: the fitted profile's own mean rises with the target, and the
   // whole curve moves with it (the shift is the only degree of freedom).
@@ -2801,11 +2828,11 @@ test('the fit survives a ledger colder than the feed, and a reversed stream', ()
     [{ zone: 0, W: -40, h: 0 }],                                    // feed line backwards
     [{ zone: 2, W: 20, h: saturatedLiquidEnergy(470) }],      // a nozzle part-way up
   ]) {
-    const trace = { s: [] as number[], T: [] as number[] };
+    const trace = { s: [] as number[], T: [] as number[], w: [] as number[] };
     marchLiquidStreams(zoneTemps, economizerOverlaps(n, 1), 4e6, nozzles, sat.T, sat.T, 165e5, trace);
     assert(trace.T.every(Number.isFinite), `the march produced a non-finite station: ${trace.T.join(', ')}`);
     for (const uTarget of [100e3, 500e3, 1200e3, sat.u_f - 1e3]) {
-      const fit = fitLiquidShape(trace.T, trace.s, uTarget, sat.u_f, 165e5);
+      const fit = fitLiquidShape(trace.T, trace.s, uTarget, sat.u_f, 165e5, undefined, trace.w);
       assert(fit.u.every(Number.isFinite) && fit.v.every(x => x > 0),
         `the fit produced an unusable profile at ${(uTarget / 1e3).toFixed(0)} kJ/kg`);
       assert(fit.vRatio >= 1 - 1e-9 && fit.vRatio < 1.3,
@@ -2817,13 +2844,13 @@ test('the fit survives a ledger colder than the feed, and a reversed stream', ()
   // A primary side COLDER than the feed cools the stream as it rises, so the
   // profile's coldest point is at the TOP, not the inlet. The fit must not
   // assume which end is which.
-  const cold = { s: [] as number[], T: [] as number[] };
+  const cold = { s: [] as number[], T: [] as number[], w: [] as number[] };
   marchLiquidStreams([420, 410, 400, 390, 380], economizerOverlaps(5, 1), 4e6,
     [{ zone: 0, W: 10, h: saturatedLiquidEnergy(470) }], sat.T, sat.T, 165e5, cold);
   assert(cold.T[cold.T.length - 1] < cold.T[0],
     `a stream crossing metal colder than itself should leave colder than it arrived ` +
     `(${cold.T[0].toFixed(0)} -> ${cold.T[cold.T.length - 1].toFixed(0)} K)`);
-  const fitCold = fitLiquidShape(cold.T, cold.s, 600e3, sat.u_f, 165e5);
+  const fitCold = fitLiquidShape(cold.T, cold.s, 600e3, sat.u_f, 165e5, undefined, cold.w);
   assert(fitCold.vRatio >= 1 - 1e-9 && Number.isFinite(fitCold.uCold),
     `the fit failed on a profile that falls along the tube`);
 });
@@ -2841,10 +2868,10 @@ test('the shape fades smoothly as the economizer stops flowing', () => {
   const zoneTemps = Array.from({ length: 40 }, (_, k) => 500 + 120 * k / 39);
   const h = saturatedLiquidEnergy(460);
   const ratioAt = (W: number) => {
-    const trace = { s: [] as number[], T: [] as number[] };
+    const trace = { s: [] as number[], T: [] as number[], w: [] as number[] };
     marchLiquidStreams(zoneTemps, economizerOverlaps(40, 1), 4000 * 5000,
       W > 0 ? [{ zone: 0, W, h }] : [], sat.T, sat.T, 165e5, trace);
-    return fitLiquidShape(trace.T, trace.s, 900e3, sat.u_f, 165e5).vRatio;
+    return fitLiquidShape(trace.T, trace.s, 900e3, sat.u_f, 165e5, undefined, trace.w).vRatio;
   };
   const Ws = [10, 3, 1, 0.3, 0.1, 0.03, 0.01, 1e-3, 1e-4, 0];
   let prev = ratioAt(Ws[0]), worst = 0;
@@ -2964,7 +2991,7 @@ test('gas in the tubes: the sections run on the water, not the mixture', () => {
   // The gas shares the vapour space with the steam, not the whole tube
   const liquidVolume0 = mass * (1 - pure.quality) / saturatedLiquidDensity(pure.temperature);
   const gasPressure = (4000 * 8.31446 * pure.temperature) /
-    vapourSpace(liquidVolume0, geom.tubeVolume, 4000, pure.temperature);
+    vapourSpace(liquidVolume0, geom.tubeVolume, 4000, pure.temperature, WATER);
   const node = {
     id: 'tube', volume: geom.tubeVolume,
     fluid: {
@@ -3944,6 +3971,61 @@ test('a HOT wall in the same pool still boils', () => {
   // And the crisis is still in there: past CHF the coefficient collapses.
   assert(hot(200).phaseChange < hot(20).phaseChange,
     'the post-CHF collapse must survive');
+});
+
+test('a wall past saturation boils subcooled water too', () => {
+  const P = 155e5, T_sat = saturationTemperature(P);
+  const flux = (subcooling: number, superheat: number, phase: 'liquid' | 'two-phase' = 'liquid') => {
+    const { node, state, conn } = saturatedPool(P, T_sat - subcooling, T_sat + superheat);
+    node.fluid.phase = phase;
+    // (a liquid node is full of its liquid)
+    node.fluid.mass = saturatedLiquidDensity(T_sat - subcooling) * node.volume;
+    const h = liquidWallHeatTransfer(node, state, conn, 0.01);
+    return { ...h, q: h.total * (superheat + subcooling) };
+  };
+  // Nothing at or below saturation, and in from nothing above it
+  assertClose(flux(30, -1).phaseChange, 0, 1e-12, 'a wall short of saturation boils nothing');
+  assertClose(flux(30, 1e-3).q / flux(30, -1e-3).q, 1, 1e-3, 'no step as the wall passes saturation');
+  const hot = flux(30, 3);
+  assert(hot.phaseChange * 33 > 2e5, `3 K of superheat should boil hard at 155 bar, got ${(hot.phaseChange * 33).toExponential(2)} W/m2`);
+  // The bulk reaching saturation meets the saturated branch
+  assertClose(flux(1e-3, 3).q / flux(0, 3, 'two-phase').q, 1, 1e-2, 'no step as the bulk reaches saturation');
+  // Colder water is harder to blanket
+  assert(flux(60, 8).q > flux(5, 8).q, 'more subcooling must carry more heat at one wall temperature');
+});
+
+test('a wall settles on its boiling curve in one long step, or is blanketed, by its flux alone', () => {
+  // 1 m2 of cladding at 190 bar, water 50 K short of saturation: the window
+  // between boiling and film boiling is a few kelvin, and a tangent taken
+  // below saturation steps clean over it.
+  const P = 190e5, T_sat = saturationTemperature(P), C = 1300;
+  const { node, state, conn } = saturatedPool(P, T_sat - 50, T_sat);
+  node.fluid.phase = 'liquid';
+  node.fluid.mass = saturatedLiquidDensity(T_sat - 50) * node.volume;
+  const wall = state.thermalNodes.get('w')!;
+  const q = (T: number): number => {
+    wall.temperature = T;
+    return liquidWallHeatTransfer(node, state, conn, 0.01).total * (T - node.fluid.temperature);
+  };
+  const endsAt = (flux: number, dt: number): number => {
+    const T0 = T_sat - 10;
+    return T0 + (flux - wallThroughBoiling(T0, C, flux, dt, T_sat, q)) * dt / C - T_sat;
+  };
+  const boiling = endsAt(0.6e6, 0.5);
+  assert(boiling > 0 && boiling < 3, `0.6 MW/m2 should boil within 3 K of saturation, got ${boiling.toFixed(2)} K`);
+  assertClose(q(T_sat + boiling) / 0.6e6, 1, 0.02, 'and settle where boiling carries the flux');
+  // Either side of the most this wall can shed, against small steps
+  let most = 0;
+  for (let over = 0.5; over < 6; over += 0.02) most = Math.max(most, q(T_sat + over));
+  for (const flux of [0.94 * most, 1.06 * most]) {
+    let T = T_sat - 10;
+    for (let i = 0; i < 20000; i++) T += 2.5e-5 * (flux - q(T)) / C;
+    assertClose(endsAt(flux, 0.5), T - T_sat, 0.5, `${(flux / 1e6).toFixed(2)} MW/m2 must end where small steps do`);
+  }
+  // Linear, it is the exact answer: mean of 1 - e^(-t/tau)
+  const k = 5e4, dt = 0.1, x = k * dt / C;
+  assertClose(wallThroughBoiling(600, C, 1e6, dt, T_sat, T => k * (T - 600)) / (1e6 * (1 - (1 - Math.exp(-x)) / x)), 1, 1e-3,
+    'a linear film integrates exactly');
 });
 
 test('a quiescent liquid surface gets a Rayleigh number, not a floor of 500', () => {

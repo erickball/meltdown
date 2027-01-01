@@ -8,7 +8,7 @@
  * No three.js here: the camera comes in as `project`.
  */
 import type { Connection, PlantComponent, PlantState, Point, PoolComponent } from '../../types';
-import { radiantRingOf } from '../../types';
+import { drawnRingDiameter, radiantRingOf } from '../../types';
 import { getReactorPowerState, type SimulationState } from '../../simulation';
 import {
   drawCorePowerLabel, drawFlowArrow, findPlantConnectionForFlowId, standInFlowPath,
@@ -129,7 +129,7 @@ export class ReadoutPlaces {
     const tall = e.max.z - e.min.z;
     const condenser = c.type === 'condenser' ? id : c.type === 'pipe' ? this.condenserUnder(id) : null, below = condenser && this.extents.get(condenser);
     if (condenser && below) return { foot: { x: mid(below).x, y: below.min.y - BESIDE, z: below.min.z }, tall, on: condenser, lift: EYE_LEVEL };
-    if (radiantRingOf(c as never)) return { foot: { ...t, x: e.min.x }, tall, on: id };
+    if (drawnRingDiameter(c as never) !== undefined) return { foot: { ...t, x: e.min.x }, tall, on: id };
     const vessel = this.vesselRound(id, t), over = vessel && this.top(vessel);
     return vessel && over ? { foot: over, tall, on: vessel } : { foot: t, tall, on: id };
   }
@@ -229,7 +229,7 @@ export function drawReadouts3D(ctx: CanvasRenderingContext2D, plant: PlantState,
 
 function drawArrows(ctx: CanvasRenderingContext2D, plant: PlantState, sim: SimulationState, places: ReadoutPlaces, breaks: BreakMark3D[], slabs: readonly PlacedSlab[], project: Project, onArrow?: OnArrow): void {
   for (const conn of sim.flowConnections) {
-    if (Math.abs(conn.massFlowRate) < 1) continue;   // as the other views
+    if (conn.leak || conn.ventOf || conn.exhaust || Math.abs(conn.massFlowRate) < 1) continue;   // as the other views
     let m: FlowMark | null;
     if (isSlabFlow(conn, sim)) {
       // Straight up through the middle of the hole, not at any crack in the room's walls

@@ -1,5 +1,6 @@
 import { pumpDischargeFlow } from './simulation/operators/pump-curve';
-import { deserializePlantDesign } from './simulation/serialization';
+import { drivesOf } from './simulation/building-exhaust';
+import { completeGases, deserializePlantDesign } from './simulation/serialization';
 import type { HistoryEpoch } from './game/state-history';
 import { buildTimeline, formatBandTime, eventIcon } from './game/history-timeline';
 import { writeHistoryBundle, estimateBundleBytes, type BundleOptions } from './game/history-bundle';
@@ -13,6 +14,7 @@ import pwrPresetData from './presets/pwr.json';
 import bwrPresetData from './presets/bwr.json';
 import htgrPresetData from './presets/htgr.json';
 import htgrBraytonPresetData from './presets/htgr-brayton.json';
+import htgrSaltPresetData from './presets/htgr-salt.json';
 import xe100PresetData from './presets/xe100.json';
 import xe100SboPresetData from './presets/xe100-sbo.json';
 import xe100DlofcPresetData from './presets/xe100-dlofc.json';
@@ -21,9 +23,12 @@ import xe100SgtrPresetData from './presets/xe100-sgtr.json';
 import twoLoopPresetData from './presets/two-loop.json';
 import promptCritPresetData from './presets/prompt-crit.json';
 import w4loopPresetData from './presets/w4loop.json';
+import iceCondenserPresetData from './presets/ice-condenser.json';
 import sboPresetData from './presets/sbo.json';
 import meltdownDemoPresetData from './presets/meltdown-demo.json';
 import { PlantState, PlantComponent, ReactorVesselComponent, CoreBarrelComponent, CrossVesselComponent, ControllerComponent, PipeComponent, HeatExchangerComponent, Fluid, Port, Point, Connection, PlantStock, waterBodyOf, type BuildingComponent } from './types';
+import { iceBedReading } from './simulation/operators/ice-bed';
+import { recombinerReading } from './simulation/operators/recombiner';
 import { buildingRooms } from './simulation/building-rooms';
 import { GameLoop, ScramSetpoints } from './game';
 import {
@@ -44,8 +49,6 @@ import {
   getTurbineCondenserState,
   hxBundleCount,
   hxTubeNodeIds,
-  hxAxialSections,
-  hxSectionId,
   hxTubeNodeId,
   hxTubeMetalId,
   assignFlowConnectionIds,
@@ -64,7 +67,7 @@ import {
 } from './simulation';
 import { DECAY_HEAT_GROUPS } from './simulation/operators/neutronics';
 import { DEFAULT_TRISO_DEFECT_FRACTION, DEFAULT_TRISO_KERNEL } from './simulation/triso';
-import { DEFAULT_AMBIENT_K, DEFAULT_AMBIENT_RH } from './simulation/factory';
+import { DEFAULT_AMBIENT_K, DEFAULT_AMBIENT_RH, DEFAULT_WIND } from './simulation/factory';
 import {
   getStock, componentsRemaining, pipeMetersRemaining, storedTypeForPaletteKey,
   formatMetres, applyConnectionLengthEdit,
@@ -85,7 +88,8 @@ import { applyElectricalCommand, solveElectrical, CommandResult } from './simula
 import type { ElecStatus } from './render/electrical-components';
 import { waveCasualties, WaveCasualty } from './simulation/wave-casualties';
 import { nodeGasVolume } from './simulation/mixture-properties';
-import { pieceFraction } from './simulation/operators/rate-operators';
+import { coreBedFill } from './simulation/operators/pebble-spill';
+import { coreFuelState } from './simulation/core-grid';
 import { addWreck } from './render/debris-fx';
 import { GameModeManager } from './game-mode';
 import { ComponentDialog, ComponentConfig, componentDefinitions, auditComponentEditSync } from './construction/component-config';
@@ -99,6 +103,8 @@ import { refreshLivePlots, getOpenPlotInputs, restorePlots } from './jack/jack-h
 import { hottest, poolCoverId, poolWallId, rackSections, sectionsLeft } from './simulation/rack-sections';
 import { closeAllPlots, getPlotDrawnWindow } from './jack/jack-plot';
 import type { Readouts3D } from './render/scene3d/readouts';
+import { showOffsiteDoses } from './consequences-panel';
+import { readReleaseLog } from './simulation/release-log';
 import { saveHistoryRecord, loadHistoryRecord, deleteHistoryRecord } from './game/history-store';
 
 // Throttle debug panel updates to reduce flickering
@@ -228,6 +234,7 @@ function getPidDynamicChoices(plantState: PlantState): Record<string, Array<{ id
       case 'condenser':
       case 'crossVessel':
       case 'separator':
+      case 'iceCondenser':
       case 'pool':
       case 'coreBarrel':
         flowNodes.push({ id, label });
@@ -244,10 +251,6 @@ function getPidDynamicChoices(plantState: PlantState): Record<string, Array<{ id
           });
         });
         flowNodes.push({ id: `${id}-shell`, label: `${label} (shell/secondary)` });
-        for (let k = 2; k <= hxAxialSections(comp); k++) {
-          flowNodes.push({ id: hxSectionId(`${id}-tube`, k - 1), label: `${label} (tube, length ${k})` });
-          flowNodes.push({ id: hxSectionId(`${id}-shell`, k - 1), label: `${label} (shell, length ${k})` });
-        }
         break;
       }
       case 'valve':
@@ -538,6 +541,10 @@ function init() {
     } else if (event.type === 'component-burst') {
       // LOCA - component rupture event: hold the banner 30 s unless dismissed
       showNotification(event.message, 'error', 30000);
+    } else if (event.type === 'detonation') {
+      showNotification(event.message, 'error', 30000);
+      plantCanvas.startShake(1.2, 16);
+      flashScreen();
     } else if (event.type === 'scenario') {
       // A preset's scripted accident sequence just acted on the plant
       showNotification('Scenario: ' + event.message, 'warning', 15000);
@@ -546,6 +553,8 @@ function init() {
       // take the half-edited field away. This is the only passive refresh;
       // every edit resyncs itself.
       if (!scenarioPanelHasFocus()) syncScenarioUI();
+    } else if (event.type === 'liquid-limit') {
+      showNotification(event.message, 'warning', 15000);
     } else if (event.type === 'washed-away') {
       showNotification(event.message, 'error', 15000);
     } else if (event.type === 'shake') {
@@ -959,6 +968,16 @@ function init() {
     return Number.isInteger(speed) ? `${speed}` : speed < 1 ? `${speed}` : speed.toFixed(1);
   }
 
+  function withUnit(speed: number): string {
+    return speed === Infinity ? 'Max' : `${formatRequestedSpeed(speed)}x`;
+  }
+
+  /** The − button: half the speed, and off Max the fastest preset with a pace. */
+  function slowerSpeed(): number {
+    const speed = gameLoop.getSimSpeed();
+    return speed === Infinity ? 1000 : speed / 2;
+  }
+
   /**
    * A measured speed, which needs enough digits to be worth reading at any
    * scale: 0.43x and 0.010x are both meaningful, and both would round to
@@ -1001,13 +1020,12 @@ function init() {
    * Status-bar speed: what the simulation is ACHIEVING, averaged over a couple
    * of seconds of wall time by the game loop. The per-frame caller also holds
    * it to one update per SPEED_READOUT_INTERVAL_MS so the digits can be read;
-   * a rewind, a rebuild or a slow-mode toggle refreshes it at once. It turns
+   * a rewind or a rebuild refreshes it at once. It turns
    * red when the plant cannot keep up, and the tooltip says with what.
    */
   const SIM_SPEED_TITLE = document.getElementById('sim-speed')?.title ?? '';
   function updateAchievedSpeedDisplay(): void {
     lastSpeedReadoutMs = performance.now();
-    const slow = gameLoop.getSlowModeStatus();
 
     const el = document.getElementById('sim-speed');
     if (el) {
@@ -1018,25 +1036,13 @@ function init() {
       el.textContent = achieved === null ? 'Speed: -' : `Speed: ${formatAchievedSpeed(achieved)}x`;
       // 10% slack, the same the loop's own falling-behind test uses, so ordinary
       // frame jitter on a plant that IS keeping up does not flicker the readout.
-      const lagging = achieved !== null && achieved < commanded * 0.9;
-      el.style.color = lagging && !slow ? '#ff4444' : '#aaa';
-      el.title = `${SIM_SPEED_TITLE}\n\nTrying for ${formatRequestedSpeed(commanded)}x` +
+      // Flat out has no pace to fall behind.
+      const lagging = achieved !== null && commanded < Infinity && achieved < commanded * 0.9;
+      el.style.color = lagging ? '#ff4444' : '#aaa';
+      el.title = `${SIM_SPEED_TITLE}\n\nTrying for ${withUnit(commanded)}` +
         (commanded < target - 0.001
-          ? ` (auto-slowdown is holding it below the requested ${formatRequestedSpeed(target)}x).`
+          ? ` (auto-slowdown is holding it below the requested ${withUnit(target)}).`
           : '.');
-    }
-
-    // Slow mode: how much plant time the jumps have skipped, and in the tooltip
-    // why the last window did not jump (the drift was not smooth, an event...)
-    const skippedEl = document.getElementById('sim-skipped');
-    if (skippedEl) {
-      skippedEl.textContent = slow ? `Skipped: ${formatGaugeValue(slow.jumpedSeconds / 3600)} h` : '';
-      skippedEl.title = !slow ? ''
-        : slow.lastHold
-          ? `Slow mode is integrating normally: ${slow.lastHold}`
-          : slow.last
-            ? `Slow mode: last jump skipped ${slow.last.jump.toFixed(0)} s (limited by ${slow.last.limitedBy}); ${slow.jumps} jumps so far`
-            : 'Slow mode: measuring the plant drift';
     }
   }
 
@@ -1046,17 +1052,17 @@ function init() {
     const autoSlowed = speed < target - 0.001;
     if (speedDisplay) {
       // Recovery from auto-slow passes through fractional speeds (1.5x, ...)
-      const label = formatRequestedSpeed(speed);
-      speedDisplay.textContent = autoSlowed ? `${label}x*` : `${label}x`;
+      const label = withUnit(speed);
+      speedDisplay.textContent = autoSlowed ? `${label}*` : label;
       speedDisplay.title = autoSlowed
-        ? `Auto-slowdown active: running at ${label}x, returning to ${target}x once the transient settles`
+        ? `Auto-slowdown active: running at ${label}, returning to ${withUnit(target)} once the transient settles`
         : 'Simulation speed';
     }
     // Highlight the preset the user asked for (the target), not the
     // momentary auto-slowed speed
     speedPresets.forEach(btn => {
       const presetSpeed = parseFloat(btn.getAttribute('data-speed') || '1');
-      btn.classList.toggle('active', Math.abs(target - presetSpeed) < 0.001);
+      btn.classList.toggle('active', target === presetSpeed || Math.abs(target - presetSpeed) < 0.001);
     });
   }
 
@@ -1538,7 +1544,7 @@ function init() {
 
   if (speedDownBtn) {
     speedDownBtn.addEventListener('click', () => {
-      gameLoop.setSimSpeed(gameLoop.getSimSpeed() / 2);
+      gameLoop.setSimSpeed(slowerSpeed());
       updateSpeedDisplay();
     });
   }
@@ -1691,14 +1697,6 @@ function init() {
   }
 
   // Advanced solver settings: Deterministic mode enable/disable
-  // Slow mode is per session, deliberately not saved: coming back to a plant
-  // that silently skips time would be a surprise
-  const slowModeCheckbox = document.getElementById('slow-mode') as HTMLInputElement | null;
-  slowModeCheckbox?.addEventListener('change', () => {
-    gameLoop.setSlowMode(slowModeCheckbox.checked);
-    updateAchievedSpeedDisplay();
-  });
-
   const deterministicModeCheckbox = document.getElementById('deterministic-mode') as HTMLInputElement;
   if (deterministicModeCheckbox) {
     // Load saved setting, default to false for UI responsiveness
@@ -2141,7 +2139,7 @@ function init() {
         updateSpeedDisplay();
         break;
       case '-':
-        gameLoop.setSimSpeed(gameLoop.getSimSpeed() / 2);
+        gameLoop.setSimSpeed(slowerSpeed());
         updateSpeedDisplay();
         break;
       case 's':
@@ -2201,6 +2199,12 @@ function init() {
     componentDialog.showEdit(component as Record<string, any>, (properties) => {
       if (properties) {
         constructionManager.updateComponent(componentId, properties);
+        const refused = constructionManager.takeRefusal();
+        if (refused) {
+          abandonLiveEdit(liveSnap);
+          showNotification(refused, 'warning');
+          return;
+        }
 
         // Round-trip audit: re-read every dialog field from the updated model
         // and fail LOUDLY if anything the user submitted didn't stick. Every
@@ -2263,6 +2267,7 @@ function init() {
       rodPitch: barrel.rodPitch ?? 12.6,
       cladThickness: barrel.cladThickness ?? 0.6,
       pelletCladGap: barrel.pelletCladGap ?? 0,
+      coreBaffle: barrel.coreBaffle !== false,
       pebbleDiameter: barrel.pebbleDiameter ?? 60,
       pebbleCount: barrel.pebbleCount ?? 400000,
       heavyMetalPerPebble: barrel.heavyMetalPerPebble ?? 7,
@@ -2324,25 +2329,24 @@ function init() {
   // in the sandbox it lands at once, as an input the history records.
   setPumpControlCallback((componentId: string, order: { running?: boolean; speed?: number }) => {
     if (gameMode?.orderPump(componentId, order)) return;
-    const pump = gameLoop.getState()?.components.pumps.get(componentId);
-    if (!pump) {
+    if (drivesOf(gameLoop.getState(), componentId).length === 0) {
       showNotification(`${componentId} has no pump in the running simulation`, 'warning');
       return;
     }
     gameLoop.updateState(state => {
-      const p = state.components.pumps.get(componentId);
-      if (!p) return state;
-      if (order.speed !== undefined) {
-        p.speed = order.speed;
-        if (order.speed > 0 && order.running === undefined) p.running = true;
-      }
-      if (order.running !== undefined) {
-        p.running = order.running;
-        if (order.running && p.speed <= 0) p.speed = 1.0;
+      for (const p of drivesOf(state, componentId)) {
+        if (order.speed !== undefined) {
+          p.speed = order.speed;
+          if (order.speed > 0 && order.running === undefined) p.running = true;
+        }
+        if (order.running !== undefined) {
+          p.running = order.running;
+          if (order.running && p.speed <= 0) p.speed = 1.0;
+        }
       }
       return state;
     });
-    const p = gameLoop.getState().components.pumps.get(componentId)!;
+    const [p] = drivesOf(gameLoop.getState(), componentId);
     showNotification(`${componentId}: ${p.running ? `running, setpoint ${(p.speed * 100).toFixed(0)}%` : 'stopped'}`, 'info', 3000);
     updateComponentDetail(componentId, plantState, gameLoop.getState());
   });
@@ -2379,29 +2383,48 @@ function init() {
     }
     if (selectedComponentId) updateComponentDetail(selectedComponentId, plantState, gameLoop.getState());
   });
-  // The plant-level outside air (PlantState.ambient). Both fields blank means
+  // Whether this plant's runs keep a release log for the offsite model
+  document.getElementById('consequences-toggle')?.addEventListener('change', e => {
+    const on = (e.target as HTMLInputElement).checked;
+    liveEdit(on ? 'Turning on the offsite release log' : 'Turning off the offsite release log', () => {
+      if (on) plantState.consequences = { enabled: true };
+      else delete plantState.consequences;
+    });
+    syncConsequencesUI();
+  });
+  syncConsequencesUI();
+  document.getElementById('offsite-doses-btn')?.addEventListener('click', () => showOffsiteDoses(() => {
+    const log = readReleaseLog(gameLoop.getState());
+    if (!log) throw new Error('this run has no release log');
+    return { log, airTemperature: plantState.ambient?.temperature ?? DEFAULT_AMBIENT_K };
+  }, plantState.ambient?.windSpeed ?? DEFAULT_WIND));
+
+  // The plant-level outside air (PlantState.ambient). All its fields blank means
   // the model's default air, and the plant stops carrying an `ambient` at all.
   const onAmbientChange = (): void => {
     const tInput = document.getElementById('ambient-temperature-input') as HTMLInputElement | null;
     const rhInput = document.getElementById('ambient-humidity-input') as HTMLInputElement | null;
     const tText = tInput?.value.trim() ?? '';
     const rhText = rhInput?.value.trim() ?? '';
+    const windText = (document.getElementById('ambient-wind-input') as HTMLInputElement | null)?.value.trim() ?? '';
+    const windSpeed = windText === '' ? DEFAULT_WIND : parseFloat(windText);
     const temperature = tText === '' ? DEFAULT_AMBIENT_K : parseFloat(tText) + 273.15;
     const relativeHumidity = rhText === '' ? DEFAULT_AMBIENT_RH : parseFloat(rhText) / 100;
     if (!(temperature > 0) || !Number.isFinite(temperature) ||
-        !(relativeHumidity >= 0 && relativeHumidity <= 1)) {
-      showNotification('Outside air: the temperature must be above absolute zero and the humidity between 0 and 100%.', 'warning', 6000);
+        !(relativeHumidity >= 0 && relativeHumidity <= 1) || !(windSpeed >= 0 && windSpeed <= 60)) {
+      showNotification('Outside air: the temperature must be above absolute zero, the humidity between 0 and 100% and the wind between 0 and 60 m/s.', 'warning', 6000);
       syncAmbientUI();
       return;
     }
-    liveEdit(`Setting the outside air to ${(temperature - 273.15).toFixed(1)} C, ${(relativeHumidity * 100).toFixed(0)}% RH`, () => {
-      if (tText === '' && rhText === '') delete plantState.ambient;
-      else plantState.ambient = { temperature, relativeHumidity };
+    liveEdit(`Setting the outside air to ${(temperature - 273.15).toFixed(1)} C, ${(relativeHumidity * 100).toFixed(0)}% RH, wind ${windSpeed} m/s`, () => {
+      if (tText === '' && rhText === '' && windText === '') delete plantState.ambient;
+      else plantState.ambient = { temperature, relativeHumidity, windSpeed };
     });
     syncAmbientUI();
   };
   document.getElementById('ambient-temperature-input')?.addEventListener('change', onAmbientChange);
   document.getElementById('ambient-humidity-input')?.addEventListener('change', onAmbientChange);
+  document.getElementById('ambient-wind-input')?.addEventListener('change', onAmbientChange);
   syncAmbientUI();
 
   // Scenario Details: the plant's name and description. The event rows wire
@@ -2828,6 +2851,7 @@ function init() {
 
     if (data.components) {
       for (const [id, component] of data.components) {
+        completeGases(component);
         plantState.components.set(id, component);
       }
     }
@@ -2845,6 +2869,8 @@ function init() {
     plantState.electrical = data.electrical ?? undefined;
     // And the outside air: a plant that says nothing gets the default
     plantState.ambient = data.ambient ?? undefined;
+    plantState.consequences = data.consequences ?? undefined;
+    syncConsequencesUI();
 
     // Migration: convert legacy reactor vessels (sibling architecture) to new architecture (parent-child)
     migrateReactorVessels(plantState);
@@ -2903,6 +2929,8 @@ function init() {
     plantState.terrain = design.terrain;
     plantState.electrical = design.electrical;
     plantState.ambient = design.ambient;
+    plantState.consequences = design.consequences;
+    syncConsequencesUI();
     migrateReactorVessels(plantState);
     migratePipeEndpoints(plantState);
     constructionManager.normalizeLoadedPlant();
@@ -3001,7 +3029,6 @@ function init() {
         fuelRodCount: rv.fuelRodCount,
         actualFuelRodCount: rv.actualFuelRodCount,
         fuelTemperature: rv.fuelTemperature,
-        fuelMeltingPoint: rv.fuelMeltingPoint,
         controlRodCount: rv.controlRodCount,
         controlRodPosition: rv.controlRodPosition,
       };
@@ -3034,7 +3061,6 @@ function init() {
       delete rv.fuelRodCount;
       delete rv.actualFuelRodCount;
       delete rv.fuelTemperature;
-      delete rv.fuelMeltingPoint;
       delete rv.controlRodCount;
       delete rv.controlRodPosition;
 
@@ -3388,8 +3414,15 @@ function init() {
           'drives the turbine directly. The exhaust gives its heat back to the cold helium in a ' +
           'recuperator, a precooler rejects the rest, and a compressor on the turbine shaft ' +
           'closes the loop. About 100 MW reaches the generator; the compressor takes more than ' +
-          'that before it. The electrical model is on: open the switchyard and drop the grid ' +
-          'to watch the bypass valve catch the shaft.',
+          'that before it. The electrical model is on: lose the grid at the switchyard and the turbine ' +
+          'trips through its bypass valve; open the generator breaker and the governor holds the shaft on it.',
+      },
+      {
+        label: 'HTGR with Salt Storage', data: htgrSaltPresetData,
+        tooltip: 'The pebble bed again, but its helium heats nitrate salt instead of boiling water. ' +
+          'Cold salt at 295 C is pumped through four exchangers in series to a hot tank at 550 C, and ' +
+          'a second pump takes it from there to the steam generator. The turbine runs off the tank and ' +
+          'not the reactor: scram, and it makes full power for about another 35 minutes.',
       },
       {
         label: 'Xe-100', data: xe100PresetData,
@@ -3451,15 +3484,23 @@ function init() {
           'turbine-driven aux feedwater, N2 accumulators, and HPI/LPI from the RWST.',
       },
       {
+        label: '4-Loop PWR, Ice Condenser', data: iceCondenserPresetData,
+        tooltip: 'The 4-loop PWR in an ice-condenser containment, loosely Sequoyah: designed for only ' +
+          '12 psig, with 1,040 t of ice in baskets between the lower and upper compartments to condense ' +
+          'the steam of a break. Open the "Cold Leg Break (scenario)" valve and watch the doors, the ice and the ' +
+          'pressure. The air return fans and the containment spray start only when you start them.',
+      },
+      {
         label: 'Prompt Criticality', data: promptCritPresetData,
         tooltip: 'Reactivity accident demo: a reactor set up to go prompt-critical. ' +
           'Doppler feedback quenches the excursion, but not before the fuel takes a beating.',
       },
       {
         label: 'Station Blackout', data: sboPresetData,
-        tooltip: 'Full-power PWR with every pump dead and no automatic controls. ' +
-          'Surprisingly stable at first: feedback throttles the reactor and natural ' +
-          'circulation carries decay heat to the steam generators - until inventories run out.',
+        tooltip: 'PWR that has just lost all its power: every pump dead, the turbine tripped, no ' +
+          'automatic controls, and the decay heat of a core that was running at 1000 MW. The ' +
+          'safety valves are all that work. The steam generator boils dry in about three hours ' +
+          'of plant time; after that the reactor coolant leaves through the pressurizer.',
       },
       {
         label: 'Meltdown Demo', data: meltdownDemoPresetData,
@@ -4043,6 +4084,14 @@ function init() {
     applyPaletteFilter();
   }
 
+  function syncConsequencesUI(): void {
+    const toggle = document.getElementById('consequences-toggle') as HTMLInputElement | null;
+    const on = !!plantState.consequences?.enabled;
+    if (toggle) toggle.checked = on;
+    const doses = document.getElementById('offsite-doses-btn');
+    if (doses) doses.style.display = on ? '' : 'none';
+  }
+
   /** Show the plant's outside air (or the default) in the construction panel. */
   function syncAmbientUI(): void {
     const tInput = document.getElementById('ambient-temperature-input') as HTMLInputElement | null;
@@ -4051,6 +4100,8 @@ function init() {
     const rh = plantState.ambient?.relativeHumidity ?? DEFAULT_AMBIENT_RH;
     if (tInput) tInput.value = String(Math.round((t - 273.15) * 10) / 10);
     if (rhInput) rhInput.value = String(Math.round(rh * 100));
+    const windInput = document.getElementById('ambient-wind-input') as HTMLInputElement | null;
+    if (windInput) windInput.value = String(plantState.ambient?.windSpeed ?? DEFAULT_WIND);
   }
 
   // -------------------------------------------------------------------------
@@ -5989,7 +6040,7 @@ function init() {
   let shortLinesReported = '';
 
   /**
-   * Say which connections are shorter than the height they span. A plant that
+   * Say which connections are shorter than the distance they span. A plant that
    * was imported can hold some, and moving a component can make some. They are
    * run as they are: changing them would change the plant without asking.
    */
@@ -5997,14 +6048,14 @@ function init() {
     const short = shortConnections(plantState);
     const name = (id: string) => plantState.components.get(id)?.label || id;
     const lines = short.map(s => `${name(s.connection.fromComponentId)} \u2192 ${name(s.connection.toComponentId)} ` +
-      `(${s.length.toFixed(1)} m long, spans ${s.rise.toFixed(1)} m)`);
+      `(${s.length.toFixed(1)} m long, spans ${s.span.toFixed(1)} m)`);
     const report = lines.join('; ');
     if (report === shortLinesReported) return;
     shortLinesReported = report;
     if (lines.length === 0) return;
-    console.warn(`[Plant] Connections shorter than the height they span: ${report}`);
+    console.warn(`[Plant] Connections shorter than the distance they span: ${report}`);
     const more = lines.length > 3 ? `; and ${lines.length - 3} more (listed in the browser console)` : '';
-    showNotification(`${lines.length} connection${lines.length > 1 ? 's are' : ' is'} shorter than the height ` +
+    showNotification(`${lines.length} connection${lines.length > 1 ? 's are' : ' is'} shorter than the distance ` +
       `between ${lines.length > 1 ? 'their' : 'its'} ends, so the flow will respond too fast: ` +
       `${lines.slice(0, 3).join('; ')}${more}. Select a line and edit its length to fix it.`, 'warning', 15000);
   }
@@ -6279,11 +6330,8 @@ function syncSimulationToVisuals(simState: SimulationState, plantState: PlantSta
       for (let b = 0; b < nb; b++) {
         const lumped = simState.thermalNodes.get(hxTubeMetalId(component.id, b));
         if (lumped) hottest = Math.max(hottest, lumped.temperature);
-        for (let k = 2; k <= hxAxialSections(component); k++) {
-          const section = simState.thermalNodes.get(hxSectionId(hxTubeMetalId(component.id, b), k - 1));
-          if (section) hottest = Math.max(hottest, section.temperature);
-        }
-        for (const z of simState.flowNodes.get(hxTubeNodeId(component.id, b))?.otsg?.metalNodeIds ?? []) {
+        const tubeId = hxTubeNodeId(component.id, b);
+        for (const z of simState.flowNodes.get(tubeId)?.otsg?.metalNodeIds ?? simState.burstStates?.get(tubeId)?.wallNodeIds ?? []) {
           const zn = simState.thermalNodes.get(z);
           if (zn) hottest = Math.max(hottest, zn.temperature);
         }
@@ -6390,6 +6438,19 @@ function syncSimulationToVisuals(simState: SimulationState, plantState: PlantSta
       }
     }
 
+    // The ice left in an ice condenser's baskets, which are drawn as white as they are full
+    if (component.type === 'iceCondenser') {
+      const bed = iceBedReading(simState, component.id, new Map());
+      if (bed) component.ice = { left: bed.left };
+    }
+
+    // Recombiner plates are drawn glowing as hot as they are
+    if (component.type === 'recombiner') {
+      const par = recombinerReading(simState, component.id);
+      if (par) component.recombining = { catalyst: par.catalyst };
+      else delete component.recombining;
+    }
+
     // Spent-fuel racks: the drawings redden with the cladding temperature,
     // so it has to reach the plant component the same way fuel temperature does
     if (component.type === 'pool') {
@@ -6406,11 +6467,11 @@ function syncSimulationToVisuals(simState: SimulationState, plantState: PlantSta
 
     // For vessels with fuel, sync fuel temperature
     if (component.type === 'vessel' && component.fuelRodCount) {
-      const fuelNodeId = `${component.id}-fuel`;
-      const fuelNode = simState.thermalNodes.get(fuelNodeId);
-      if (fuelNode) {
-        component.fuelTemperature = fuelNode.temperature;
-      }
+      const fuel = coreFuelState(simState.thermalNodes, component.id);
+      if (fuel) component.fuelTemperature = fuel.mean;
+      // (and how much of a pebble bed is still in it)
+      const fill = coreBedFill(simState, component.id);
+      if (fill !== undefined) (component as { bedFillFraction?: number }).bedFillFraction = fill;
     }
 
     // Handle reactor vessels specially - sync both core and downcomer regions
@@ -6445,15 +6506,11 @@ function syncSimulationToVisuals(simState: SimulationState, plantState: PlantSta
         // draining bed never showed its surface fall. Tried the vessel's own
         // id first so builds that do put the core there are unaffected.
         const coreBarrel = plantState.components.get(rv.coreBarrelId) as CoreBarrelComponent | undefined;
-        const corePrefix = simState.thermalNodes.has(`${component.id}-fuel`)
-          ? component.id
-          : rv.coreBarrelId;
-        const fuelNode = simState.thermalNodes.get(`${corePrefix}-fuel`);
-        if (fuelNode && coreBarrel) coreBarrel.fuelTemperature = fuelNode.temperature;
-        const matrixNode = simState.thermalNodes.get(`${corePrefix}-clad`);
-        if (matrixNode?.pebbleBed && coreBarrel) {
-          coreBarrel.bedFillFraction = pieceFraction(matrixNode);
-        }
+        const own = coreFuelState(simState.thermalNodes, component.id);
+        const fuel = own ?? coreFuelState(simState.thermalNodes, rv.coreBarrelId);
+        if (fuel && coreBarrel) coreBarrel.fuelTemperature = fuel.mean;
+        const fill = coreBedFill(simState, own ? component.id : rv.coreBarrelId);
+        if (fill !== undefined && coreBarrel) coreBarrel.bedFillFraction = fill;
         continue;
       }
 
@@ -6502,11 +6559,8 @@ function syncSimulationToVisuals(simState: SimulationState, plantState: PlantSta
         }
       }
       // Sync fuel temperature if present
-      const fuelNodeId = `${component.id}-fuel`;
-      const fuelNode = simState.thermalNodes.get(fuelNodeId);
-      if (fuelNode) {
-        (component as any).fuelTemperature = fuelNode.temperature;
-      }
+      const fuel = coreFuelState(simState.thermalNodes, component.id);
+      if (fuel) (component as any).fuelTemperature = fuel.mean;
       continue;
     }
 
@@ -6741,6 +6795,18 @@ function syncSimulationToVisuals(simState: SimulationState, plantState: PlantSta
       // Power would come from TurbineCondenserOperator - TODO: sync this
     }
   }
+}
+
+/**
+ * The light of a detonation over the view: one flash that fades, and none on top
+ * of another, so that several rooms going off together do not flicker.
+ */
+function flashScreen(): void {
+  if (document.querySelector('.detonation-flash')) return;
+  const flash = document.createElement('div');
+  flash.className = 'detonation-flash';
+  flash.addEventListener('animationend', () => flash.remove());
+  document.body.appendChild(flash);
 }
 
 function showNotification(message: string, type: 'info' | 'warning' | 'error' = 'info', durationMs?: number): void {

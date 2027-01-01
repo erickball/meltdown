@@ -35,6 +35,7 @@
  * an emptying subcooled section never steps its own rate.
  */
 
+import { requireWater, WATER } from '../coolant';
 import { SimulationState, FlowNode, FlowConnection, ThermalNode } from '../types';
 import { RateOperator, ConstraintOperator, StateRates, createZeroRates } from '../rk45-solver';
 import {
@@ -51,6 +52,7 @@ import {
   marchCells,
   marchSteamStreams,
   marchLiquidStreams,
+  liquidEnergyOfH,
   tempOfSubcooledU,
   otsgAxialProfile,
 } from '../otsg';
@@ -63,7 +65,7 @@ import { solveMixtureState } from '../mixture-properties';
 // seeding and this operator's duties use the same numbers by construction.
 import {
   H_TUBE_LIQUID, H_TUBE_BOILING, H_TUBE_STEAM,
-  tubeFlowBoilingFilm, tubeFilmCondensation,
+  tubeFlowBoilingFilm, tubeFilmCondensation, tubeSubcooledBoilingFilm,
 } from '../otsg';
 import type { OtsgSlug } from '../otsg';
 import { tubeSideFilm, waterThermalConductivity } from '../steam-transport';
@@ -108,9 +110,10 @@ export function tubeWaterState(node: FlowNode): { pressure: number; energy: numb
   // exists and
   // the closure rightly refuses. That is what a feedwater heater's surge
   // first surfaced.
+  requireWater(node, 'a boiler tube');
   const mix = solveMixtureState(
     node.fluid.mass, node.fluid.internalEnergy, node.volume,
-    node.fluid.ncg, node.fluid.temperature);
+    node.fluid.ncg, node.fluid.temperature, WATER);
   return { pressure: mix.steamPressure, energy: mix.waterEnergy, gasPressure: mix.gasPressure };
 }
 
@@ -523,8 +526,12 @@ export const NU_STILL_TUBE = 3.66;
 
 /** A single-phase section's film: its conductance over the whole bundle's area
  *  and the still tube's share of it (W/K), and the coefficient itself
- *  (W/m2-K) where there was a fluid to evaluate one on. */
-export interface SinglePhaseFilm { full: number; still: number; film?: number }
+ *  (W/m2-K) where there was a fluid to evaluate one on. An economizer also
+ *  carries what its wall boils above saturation: `nucleate`, W/m2-K against
+ *  T_wall - T_sat (tubeSubcooledBoilingFilm). */
+export interface SinglePhaseFilm {
+  full: number; still: number; film?: number; nucleate?: (dTWall: number) => number;
+}
 
 /** Specific heat (J/kg-K) at temperature T on a steam isobar - the slope of
  *  the segment T sits in, the same chord the stream march spends its
@@ -668,7 +675,8 @@ export function otsgLiquidFilmConductance(
   const h = tubeSinglePhaseFilm(
     s1.T, rho, liquidSpecificHeat(s1.T), liquidThermalConductivity(s1.T), G, bore);
   if (!(h.full > 0)) return { full: 0, still: 0 };   // no fluid to have a film
-  return { full: h.full * cfg.heatArea, still: h.still * cfg.heatArea, film: h.full };
+  return { full: h.full * cfg.heatArea, still: h.still * cfg.heatArea, film: h.full,
+    nucleate: dTWall => tubeSubcooledBoilingFilm(ev.P, G, bore, dTWall) };
 }
 
 /**
@@ -1200,7 +1208,7 @@ function otsgShellThroughput(shell: FlowNode, state: SimulationState): number {
  *  and the axial profile a nozzle part-way up reads. */
 /** The tube's integrated partition state, as the closure takes it. */
 function otsgLedger(cfg: NonNullable<FlowNode['otsg']>): OtsgSlug {
-  return { m1: cfg.m1, U1: cfg.U1, uFRef: cfg.uFRef, steamExcess: cfg.steamExcess, PRef: cfg.PRef };
+  return { m1: cfg.m1, U1: cfg.U1, uFRef: cfg.uFRef, steamExcess: cfg.steamExcess, PRef: cfg.PRef, dry: cfg.dry };
 }
 
 function publishedEval(ev: OtsgEval, dPdm: number): NonNullable<NonNullable<FlowNode['otsg']>['lastEval']> {
@@ -1417,7 +1425,7 @@ export function otsgWaterSideDuties(
   /** W/K - the economizer's liquid-film conductance and its still share.
    *  Callers that hold the bundle's node pass otsgLiquidFilmConductance(node,
    *  ev, W); the default is the old flat constant exactly as hA3's is. */
-  hA1: { full: number; still: number } = { full: H_TUBE_LIQUID * heatArea, still: 0 },
+  hA1: SinglePhaseFilm = { full: H_TUBE_LIQUID * heatArea, still: 0 },
   /** W/m2-K as a function of the wall-to-saturation difference - the wet-wall
    *  film (otsgBoilingFilm). Boiling above saturation, two-phase convection
    *  plus condensation below, so it serves both sides of the crossing the way
@@ -1443,7 +1451,7 @@ export function otsgWaterSideDuties(
   // duty and the shape describe one stream - plus what the still tube gives
   // the inventory the stream is not replacing, which is what carries a STANDING
   // economizer (see the header).
-  const TFeedIn = flows.WFeed > 0 ? tempOfLiquidH(flows.HFeed / flows.WFeed) : ev.sections[0].T;
+  const TFeedIn = flows.WFeed > 0 ? tempOfSubcooledU(liquidEnergyOfH(flows.HFeed / flows.WFeed, ev.P), ev.P) : ev.sections[0].T;
   let Q1 = 0;
   {
     const { transit } = marchLiquidStreams(zoneTemps, ov.map(o => o[0]),
@@ -1464,7 +1472,15 @@ export function otsgWaterSideDuties(
     const shift = hASum > 0 ? ev.sections[0].T - marchSum / hASum : 0;
     for (let k = 0; k < N; k++) {
       if (!(hA[k] > 0)) continue;
-      const q = transit[k] - hA1.still * ov[k][0] * shift;
+      // Metal above saturation boils the water against it as well. That heat
+      // answers to the metal and to T_sat, not to the stream, so a standing
+      // economizer gets it whole. (The march does not see it: the stream it
+      // warms is priced a little cold where the wall boils, which over-reads
+      // the convective part there - the small one.)
+      const dTSat = zoneTemps[k] - ev.sat.T;
+      const boiled = hA1.nucleate && dTSat > 0
+        ? hA1.nucleate(dTSat) * heatArea * ov[k][0] * dTSat : 0;
+      const q = transit[k] - hA1.still * ov[k][0] * shift + boiled;
       zoneQ[k] += q;
       Q1 += q;
     }
@@ -1666,7 +1682,7 @@ export function stampStiffOtsgTubes(state: SimulationState, dt: number): number 
  * The pinned arm's stamp for a tube as it stands, whatever the step: its
  * duties, how fast the boiling duty answers the tube's energy (k), and how the
  * zones share it. Null for a tube with no boiling section between an
- * economizer and pinned steam, or whose boiling runs backwards.
+ * economizer and pinned steam.
  */
 function pinnedWallStamp(state: SimulationState, id: string, node: FlowNode): StiffWallStamp | null {
   const cfg = node.otsg!;
@@ -1680,7 +1696,6 @@ function pinnedWallStamp(state: SimulationState, id: string, node: FlowNode): St
   // superheat on every step long enough to be stamped and got it back on every
   // step that was not - an Xe-100 at 565 C steam rang on that by 1-2 bar.
   const { d } = stiffWallDuties(state, id, node);
-  if (!(d.Q2 > 0)) return null;
   const u2 = s2.hBar - ev.P * s2.vBar;
   const u3 = s3.hBar - ev.P * s3.vBar;
   const closeSection = s2.mass * (u3 - u2);
@@ -1692,7 +1707,12 @@ function pinnedWallStamp(state: SimulationState, id: string, node: FlowNode): St
     fluid: { ...node.fluid, internalEnergy: node.fluid.internalEnergy + dU },
     otsg: { ...cfg, partitionCache: undefined, partitionLin: undefined },
   });
+  // Whichever way the heat goes: a section over metal a little colder than
+  // saturation condenses through the same film. Left to the stages, a
+  // blacked-out Xe-100 tube, which hovers about zero, lost every step over 3 s
+  // that began on the condensing side.
   const k = Math.max(d.Q2 / closeSection, -(moved.d.Q2 - d.Q2) / dU);
+  if (!(k > 0)) return null;
   // Each zone's boiling conductance, W/K: how its duty answers its own metal,
   // with the sections where they are
   const T = otsgMetalZones(state, node).map(z => z.temperature);
@@ -2091,14 +2111,6 @@ export class OtsgRateOperator implements RateOperator {
   }
 }
 
-/** Liquid temperature from enthalpy. h ~ u for liquid at these pressures to
- *  within the Pv term (~20 kJ/kg at 165 bar, inside correlation noise), so
- *  this is the saturated-liquid-line inversion the closure's own profile
- *  reads - one table for both (tempOfSubcooledU). */
-function tempOfLiquidH(h: number): number {
-  return tempOfSubcooledU(h);
-}
-
 /**
  * Publish the partition's own pressure (and mean temperature and vapor
  * fraction) as the tube node's fluid state.
@@ -2151,6 +2163,7 @@ export class OtsgPartitionConstraintOperator implements ConstraintOperator {
         node.otsg.uFRef = uRef;
         node.otsg.steamExcess = ev.steamExcess ?? 0;
         node.otsg.PRef = ev.P;
+        node.otsg.dry = m1New === 0 && ev.sections[1].mass === 0;
         // Replace, never mutate: the cache and tangent objects are shared by
         // every clone of this state (otsg is spread-copied). The tangent
         // anchor is left alone - its band test reconciles both sides to the

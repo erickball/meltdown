@@ -36,6 +36,9 @@ export interface FluidState {
   mass: number;           // kg - total fluid mass in this node
   internalEnergy: number; // J - total internal energy in this node
 
+  /** Which liquid it is, with its vapour (coolant.ts). Absent: water. */
+  coolant?: string;
+
   // DERIVED QUANTITIES (computed from mass, energy, and volume)
   temperature: number;    // K
   pressure: number;       // Pa - total pressure (steam + NCG partial pressures)
@@ -92,6 +95,10 @@ export interface ThermalNode {
   // (fuel/clad -> corium). Lets neutronics and displays reason about the
   // relocated fraction without new integrated state.
   initialMass?: number;             // kg
+  /** As-built mass of what was built HERE, where rubble has since come down from
+   *  the cell above or gone to the one below and taken its part of initialMass
+   *  along (operators/rod-collapse.ts). */
+  builtMass?: number;
   specificHeat: number;             // J/kg-K (used when specificHeatModel is absent)
   /**
    * Named temperature-dependent specific-heat model. When set, it replaces
@@ -158,6 +165,25 @@ export interface ThermalNode {
   // transfer, and gas release targeting.
   associatedVesselNode?: string;
 
+  /**
+   * This node is ice in baskets, which melts at its face while its bulk is
+   * still cold (operators/ice-bed.ts): W/m2-K from the face to the bulk.
+   * Needs initialMass. Its meltingPoint stays unset: that one smears a lump's
+   * melting over its own temperature.
+   */
+  ice?: {
+    faceConductance: number;
+    /** kg of meltwater on its baskets, on its way down. */
+    film: number;
+    /** The ice it runs down onto; off the lowest it falls to the floor. */
+    below?: string;
+  };
+
+  /** This node is the catalyst of hydrogen recombiners worth this many large
+   *  ones: what burns on it heats it, and it draws the room's gas up past
+   *  itself (operators/recombiner.ts). */
+  recombiner?: { capacity: number };
+
   // Relocation (fuel and clad nodes that can melt and slump): the melt node
   // this node candles into once it is partly molten
   // (CoriumRelocationRateOperator). A core in a vessel relocates into its
@@ -176,8 +202,8 @@ export interface ThermalNode {
   //   metal:    unoxidized metal (kg) carried in with the melt - Zr from
   //             unreacted cladding, Fe from melted vessel steel. MCCI gas
   //             (H2O/CO2 from concrete) oxidizes it to H2/CO.
-  //   slagMass: decomposed-concrete oxides (kg) stirred into the melt by
-  //             MCCI. Carries no fission products or decay heat.
+  //   slagMass: oxides (kg) that were never fuel: decomposed concrete
+  //             stirred in by MCCI, and rust on steel that melted. Carries no fission products or decay heat.
   // Fuel-oxide content is DERIVED: mass - metal - slag (never integrated
   // separately, so the breakdown cannot drift from the total).
   metal?: { zr: number; fe: number };
@@ -264,6 +290,7 @@ export interface ThermalNode {
     initialNobleGas?: number;       // mol at startup (for release-fraction display)
     initialVolatile?: number;       // mol at startup
     associatedCoolantNode: string;  // FlowNode ID receiving releases
+    coolingAge?: number;            // s out of the reactor at t = 0; unset = this plant's core
     // TRISO coated-particle fuel only (see triso.ts). Present = the
     // inventory sits behind SiC: only failed particles release.
     //   trisoDefectFraction  as-manufactured failed fraction (0-1)
@@ -275,6 +302,35 @@ export interface ThermalNode {
     trisoDamage?: number;
   };
 
+  /** The fuel of a core of rods: the bundle as built, and how much of the time
+   *  its rods can stand at temperature is used up, 1 being when half are down
+   *  (operators/rod-collapse.ts). Areas m2, lengths m, volumes m3. */
+  rodBundle?: {
+    coreId: string; cladNodeId: string; flowNodeId: string;
+    /** In a core of several cells (core-rods.ts): the end of this one's ids, the
+     *  fuel node of the cell under it, and how much of it still stands. The rest
+     *  is undefined for a core in one piece. */
+    cell?: { suffix: string; below?: string; standing: number; fuelBuilt: number; cladBuilt: number };
+    bottom: number; height: number;
+    coreArea: number;
+    /** Between the rods, and round the outside of a core with no baffle. */
+    freeArea: number; bypassArea: number;
+    hydraulicDiameter: number; roughness: number;
+    fuelVolume: number; cladVolume: number;
+    damage: number;
+    /** What the cladding has to hold in (operators/rod-burst.ts): the gas in the
+     *  rods at 620 K (Pa), the part of them burst, the part that swelled first,
+     *  and how much of the core's gas and volatiles burst rods have yet to let out. */
+    rodDiameter: number; cladThickness: number;
+    pinPressure: number; burst: number; ballooned: number; gapOwed: number;
+  };
+
+  /** The plate a core of rods stands on (operators/core-plate.ts): `load` is the
+   *  kg it was built to carry, `creep` how much of its life is used up. */
+  corePlate?: { fuelNodeId: string; load: number; creep: number; failed: boolean };
+  /** What held this up has gone, and it is falling into what it relocatesTo. */
+  unsupported?: true;
+
   // Cladding oxidation state (only for cladding nodes)
   // Zr + 2H₂O → ZrO₂ + 2H₂ (exothermic: 586 kJ/mol Zr)
   // Tracks oxidation progress and H₂ generation
@@ -283,6 +339,11 @@ export interface ThermalNode {
     totalZrMass: number;            // kg - total Zr mass available for oxidation
     associatedCoolantNode: string;  // FlowNode ID where H₂ is released
   };
+
+  /** Steel nodes: kg of the as-built metal turned to oxide through each face,
+   *  by the id of the convection connection that face has
+   *  (operators/steel-oxidation.ts). Absent until the first step. */
+  steelOxidized?: Record<string, number>;
 
   /**
    * Graphite oxidation state (graphite nodes: pebble matrix, reflector).
@@ -327,14 +388,17 @@ export interface ThermalNode {
   };
 
   /**
-   * Pebble-bed matrix nodes only: what PebbleSpillRateOperator needs to let
+   * Pebble-bed matrix nodes only (the first cell's, in a nodalized core: one
+   * bed has one of these): what PebbleSpillRateOperator needs to let
    * pebbles drain out of the bed through a break at or below its bottom.
    * The physical picture is the defuel (discharge) chute: it runs from the
    * bottom of the bed through every boundary below it, so a break in any of
    * them low enough to sever it is an open orifice under the bed.
    */
   pebbleBed?: {
-    fuelNodeId: string;             // the bed's kernel node
+    coreId: string;                 // the component the bed belongs to
+    /** The bed's matrix and kernel nodes, one pair per cell. */
+    cells: Array<{ matrixNodeId: string; fuelNodeId: string }>;
     pebbleDiameter: number;         // m
     bulkDensity: number;            // kg/m³ of packed bed (pebbles + voids)
     bedBottomElevation: number;     // m, absolute
@@ -431,7 +495,13 @@ export interface PhaseTraffic {
 }
 
 export interface FlowNode {
+  /** It has been said that the liquid here is too hot to last (liquid-limits.ts). */
+  saidBreaksDown?: boolean;
   id: string;
+  /** The fuel a core of one node holds, from `bottom` to `top` metres above
+   *  its floor, as the resistance the whole of it is to the whole flow. A hole
+   *  in the barrel takes its part from here (core-cells.ts fuelToHole). */
+  fuelPassage?: { bottom: number; top: number; passage: FrictionPassage };
   label: string;
 
   // Fluid state
@@ -442,6 +512,10 @@ export interface FlowNode {
   hydraulicDiameter: number;        // m - for heat transfer correlations
   flowArea: number;                 // m² - cross-sectional flow area
   height?: number;                  // m - vertical height (for phase separation)
+  /** The flame its gas would have, or had when it caught fire, if that would detonate; and whether it has been said (detonation.ts). */
+  detonation?: { speed: number; hydrogen: number; said: boolean };
+  passageLength?: number;           // m - from end to end, for a pipe or a bundle of tubes. Absent for a room or a vessel
+  fittings?: number;                // velocity heads lost in a pipe's bends, tees and ends (pipeFittings in factory.ts)
 
   // Elevation for natural circulation: the node's base, absolute (the
   // ground under the component plus the component's own elevation)
@@ -460,7 +534,10 @@ export interface FlowNode {
 
   // Optional: Condenser properties (only for condenser nodes)
   heatSinkTemp?: number;            // K - cooling water inlet temperature
-  coolingWaterFlow?: number;        // kg/s - cooling water mass flow rate
+  coolingWaterFlow?: number;        // kg/s - cooling water mass flow rate, its pump at rated speed
+  coolingWaterPumpId?: string;
+  /** Cools a gas: condenserUA is from the gas to the water, its own film included. */
+  coolsGas?: boolean;      // the pump that moves it (PumpState.closedLoop)
   condenserUA?: number;             // W/K - overall heat transfer coefficient × area
 
   // (The node-level ice buffer that used to live here is gone. It was a
@@ -591,6 +668,8 @@ export interface FlowNode {
      *  section would have handed on, measured at PRef (Pa), the pressure the
      *  partition was last published at. See OtsgSlug. */
     steamExcess?: number;
+    /** No water in the tube when the ledger was written (OtsgSlug.dry) */
+    dry?: boolean;
     PRef?: number;
     heatArea: number;        // m2 - this bundle's tube heat-transfer area
     shellNodeId: string;     // gas-side flow node
@@ -715,6 +794,21 @@ export interface FlowNode {
    */
   shellGasProfile?: { lo: number; hi: number; TDraw: number[] };
 
+  /** Tube side of a sectioned exchanger (operators/sectioned-exchanger.ts). Its
+   *  metal is the nodes of its convection pairs' zones. */
+  sections?: {
+    shellNodeId: string;
+    /** The part of the shell's stream this bundle takes: 1 / bundles. */
+    shellShare: number;
+    /** The tubes turn back: each stretch of shell fluid meets two zones. */
+    uTube: boolean;
+  };
+  /** K, either side of a sectioned exchanger: its stream at even steps along
+   *  the bundle from end 0. The node is at the mean of it, and a line draws
+   *  what stands at its own place (FlowConnection.fromBundlePosition).
+   *  Replaced, never mutated (state clones share it). */
+  streamProfile?: number[];
+
   /**
    * Heat-exchanger shell nodes only: how the shell-side fluid meets the tubes,
    * which is what its film coefficient is made of (shellFilmCoefficient).
@@ -801,6 +895,18 @@ export interface FlowNode {
 // Connections between nodes
 // ============================================================================
 
+export interface WallSectionState {
+  nodeId: string;
+  alsoNodeId?: string;
+  bottom: number;
+  top: number;
+  temperature?: number;             // K
+  strength?: number;                // share of its cold strength
+  creepDamage?: number;
+  flapAngle?: number;               // rad
+  flapRate?: number;                // rad/s
+}
+
 export interface ThermalConnection {
   id: string;
   fromNodeId: string;               // Thermal node ID
@@ -828,6 +934,10 @@ export interface ThermalConnection {
    * can shed decay heat with every pump dead.
    */
   radiationCoeff?: number;
+  /** That radiation crosses a space in this flow node, from `bottom` (m above the
+   *  node's) up over `height`. Water is opaque to it: the part of the space that
+   *  is under water carries none. */
+  throughGas?: { flowNodeId: string; bottom: number; height: number };
 
   /**
    * Conduction through a packed bed of spheres, whose effective
@@ -845,8 +955,6 @@ export interface ThermalConnection {
     particleDiameter: number;
     /** Particle surface emissivity (-) */
     emissivity: number;
-    /** Particle material conductivity at 300 K (W/m-K) */
-    solidK300: number;
     /**
      * Shape factor (m) converting effective conductivity to conductance:
      * conductance = k_eff * shapeFactor. For the average-to-surface path
@@ -863,8 +971,6 @@ export interface ThermalConnection {
      * pebble-bed reflector path, not a rounding error.
      */
     seriesShapeFactor?: number;
-    /** 300 K conductivity of that series path (W/m-K) */
-    seriesK300?: number;
   };
 
   /**
@@ -924,6 +1030,8 @@ export interface ThermalConnection {
     material: SolidMaterial;
     /** Middle of one section to the middle of the next (m) */
     length: number;
+    /** How long the lower section is and the upper, where they are not both that (m) */
+    sections?: [number, number];
     channel?: {
       /** Cross-section of the passages between the rods (m2) */
       area: number;
@@ -935,6 +1043,9 @@ export interface ThermalConnection {
        *  middle of the lower section is (m): water shuts the passages. */
       flowNodeId: string;
       bottom: number;
+      /** Where the upper section stands in a node of its own: that, and how high
+       *  its foot is in it. */
+      upper?: { flowNodeId: string; bottom: number };
     };
   };
 
@@ -946,10 +1057,10 @@ export interface ThermalConnection {
   enclosure?: PoolEnclosure;
 
   graphiteConduction?: {
+    /** Through pebble matrix, where it is not reflector graphite. */
+    matrix?: boolean;
     /** Shape factor (m): conductance = k(T) * shapeFactor */
     shapeFactor: number;
-    /** 300 K conductivity of the graphite grade (W/m-K) */
-    k300: number;
     /**
      * Fixed conductance in series (W/K) - the receiving metal's own
      * half-thickness. Omitted means none.
@@ -1031,6 +1142,9 @@ export interface ConvectionConnection {
    *  the fluid standing there and not with the node's average. See
    *  operators/nozzle-fluid.ts. */
   nozzleFlowId?: string;
+  /** One zone of a sectioned exchanger's tubes, and the side of them this is:
+   *  its heat is the exchanger's to say (operators/sectioned-exchanger.ts). */
+  section?: { tubeNodeId: string; side: 'tube' | 'shell'; zone: number };
 
   // Heat transfer parameters
   surfaceArea: number;              // m² - total wetted surface area (when fully submerged)
@@ -1040,6 +1154,8 @@ export interface ConvectionConnection {
    *  The layer is massless - it carries no heat of its own. */
   seriesResistance?: number;
   // Heat transfer coefficient computed dynamically based on flow
+  /** The wall is ice: what melts off it thickens the condensate film on it. */
+  meltingWall?: boolean;
 
   // Tube/rod geometry for liquid-level-dependent heat transfer
   // If specified, effective surface area scales with liquid level
@@ -1069,6 +1185,24 @@ export interface ConvectionConnection {
   // connection that does not care is unaffected.
   flowPassageArea?: number;
   flowHydraulicDiameter?: number;
+  /** W - the most this surface can boil off: the steam coming out of a bed of
+   *  rubble keeps more water from getting in (operators/rod-collapse.ts). */
+  boilingLimit?: number;
+  /** m2 - surfaceArea before any of the rods came down (operators/rod-collapse.ts). */
+  builtArea?: number;
+  /** What flow ALONG a rod bundle carries over a round tube of the same
+   *  hydraulic diameter: multiplies Dittus-Boelter (rodBundleFactor). */
+  bundleFactor?: number;
+  /** m - how rough this surface is to what flows along it. Absent = smooth. Give
+   *  it the figure the flow's own friction uses (roughWallFactor). */
+  roughness?: number;
+  /** The solid stands in the fluid, which goes round it, rather than walling it
+   *  in or lining it: a vessel in a room, a rod. A flame is stirred and folded
+   *  by these (operators/flame-acceleration.ts). */
+  obstacle?: boolean;
+  /** The surface is a poured bed of pebbles this wide (m², empty), and carries
+   *  heat as one (KTA 3102.2, forcedConvection). */
+  pebbleBedArea?: number;
 
   /** One section of a rod bundle cut up by height. Its part out of the water
    *  is cooled by the gas coming up through the sections below it, not by the
@@ -1096,11 +1230,19 @@ export interface FlowConnection {
   hydraulicDiameter: number;        // m
   length: number;                   // m - for pressure drop
   elevation: number;               // m - elevation change (+ = upward)
+  /** kg/m3 - what stands in the line (updateLineColumns). Unset, before the
+   *  first step: whatever is upstream. */
+  columnDensity?: number;
 
   // Connection point elevations (relative to node bottom)
   // If not specified, assumes mid-height of node
   fromElevation?: number;           // m - height of connection at from node
   toElevation?: number;             // m - height of connection at to node
+
+  /** Where this meets a sectioned exchanger's bundle, 0 to 1 along the stream's
+   *  way through it (operators/sectioned-exchanger.ts). Unset elsewhere. */
+  fromBundlePosition?: number;
+  toBundlePosition?: number;
 
   // Interface smear for two-phase nodes (meters): waves and slosh blur the
   // phase boundaries by this much either way (default 0.1). 0 = a still, sharp
@@ -1198,6 +1340,15 @@ export interface FlowConnection {
   // connection to find it by.
   openPort?: { componentId: string; portId: string };
 
+  /** What the wind adds to the pressure outside this opening, Pa (building-leakage.ts). */
+  windPressure?: number;
+  /** The leaks of a building's room (building-leakage.ts), which sets flowArea. */
+  leak?: import('./building-leakage').LeakState;
+  /** A building's blowout panel: the building. Its ValveState is `<node>-vent`. */
+  ventOf?: string;
+  /** The duct from a building's room up its exhaust stack (building-exhaust.ts). */
+  exhaust?: import('./building-exhaust').ExhaustDuct;
+
   // Current flow state (computed by solver)
   massFlowRate: number;             // kg/s (positive = from -> to)
   currentFlowPhase?: 'liquid' | 'vapor' | 'mixture';  // What phase is currently flowing
@@ -1251,7 +1402,7 @@ export interface NeutronicsState {
   // Link to the core this neutronics state belongs to
   // If null/undefined, neutronics is disabled (no core present)
   coreId: string | null;            // ID of the vessel/core component
-  fuelNodeId: string | null;        // ID of the thermal node for fuel
+  fuelNodeId: string | null;        // ID of the thermal node for fuel (a nodalized core's first cell; see fuelNodeIds)
   coolantNodeId: string | null;     // ID of the flow node for coolant
 
   // Reactor power
@@ -1350,6 +1501,9 @@ export interface NeutronicsState {
    *  function of (a single level would be off by the ~2x density ratio
    *  between the core inlet and outlet). */
   coolantNodeIds?: string[];
+  /** How much of the fuel stands in each of those, where they also hold what is
+   *  below or over the core (rods: in a PWR twice as much water as the core). */
+  coolantShares?: number[];
   /** Thermal node whose temperature drives moderatorTempCoeff. */
   moderatorNodeId?: string;
   /** Thermal nodes whose MASS-WEIGHTED mean drives reflectorTempCoeff (a
@@ -1410,9 +1564,12 @@ export interface NeutronicsState {
   // power into the fuel alongside prompt fission heat:
   //   dQ_g/dt = lambda_g * (f_g * P_fission - Q_g)
   // Thermal power deposited = (1 - sum f_g) * P_fission + sum Q_g, which
-  // equals P_fission at equilibrium and ~5%/3%/1.5% of prior power at
-  // 10 s / 100 s / 1000 s after shutdown (coarse ANS-5.1 fit).
+  // equals P_fission at equilibrium and 4.6%/3.1%/1.9% of prior power at
+  // 10 s / 100 s / 1000 s after shutdown (ANS-5.1, see DECAY_HEAT_GROUPS).
   decayHeatPools?: number[];
+  /** Only inside a solver step: the pools it started from (W) and its length
+   *  (s). See DECAY POOLS OVER A STEP in operators/neutronics.ts. */
+  decayHeatStep?: { from: number[]; dt: number };
 
   // SCRAM state
   scrammed: boolean;
@@ -1502,6 +1659,10 @@ export interface SimulationState {
   // Cumulative NCG moles vented through boundary nodes (atmosphere) - the
   // radiological source term is the Xe/CsI entries (integrated by RK45)
   environmentalRelease?: GasComposition;
+
+  /** The same release cut up by opening and time, for the offsite consequence
+   *  model. Only there when the plant asks for it (PlantState.consequences). */
+  releaseLog?: import('./release-log').ReleaseLog;
 
   // Pending events for GameLoop to emit (set by constraint operators like BurstCheckOperator)
   pendingEvents?: Array<{ type: string; message: string; data?: Record<string, unknown> }>;
@@ -1627,7 +1788,7 @@ export interface ElecElement {
   fault?: string;
 }
 
-export type ElecLoadKind = 'pump' | 'mov' | 'porv' | 'controller' | 'rps' | 'heater' | 'rod-drive';
+export type ElecLoadKind = 'pump' | 'fan' | 'mov' | 'porv' | 'controller' | 'rps' | 'heater' | 'rod-drive';
 
 /** Something that needs power to work. Keyed by its plant component id. */
 export interface ElecLoad {
@@ -1838,8 +1999,14 @@ export interface PumpState {
    * pumpDischargeFlow). Absent when the pump has a single discharge line.
    */
   branchFlowPaths?: string[];
+  /**
+   * Set on a condenser's cooling water pump: it drives a loop of its own that is
+   * not part of the plant's flow network. There is nothing in that loop but
+   * friction, so its flow goes with its speed (pumpDischargeFlow).
+   */
+  closedLoop?: boolean;
   rampUpTime: number;               // seconds - time to reach full speed from stopped
-  coastDownTime: number;            // seconds - time to coast to stop when tripped
+  inertiaTime: number;              // seconds - rated torque would stop the rotor in this (pumpInertiaTime)
   npshRequired: number;             // m - NPSH required by pump (NPSHr)
   /**
    * Absolute elevation of the motor, m (the pump's base plus
@@ -1867,6 +2034,8 @@ export interface PumpState {
   openOutlet?: boolean;
   /** Label of the container the open nozzles face; absent = the outside air. */
   openInto?: string;
+  /** A building's exhaust fan on one of its rooms: the building (building-exhaust.ts). */
+  fanOf?: string;
   /** 'compressor' squeezes a gas (operators/compressor.ts); the other two
    *  differ in how they take cavitation. */
   pumpType: 'centrifugal' | 'positive' | 'compressor';
@@ -2174,7 +2343,13 @@ export interface NodeRateRecord extends FlowNodeRates {
   source?: number;
   /** The part of that in the upper of two regions (W). */
   upperSource?: number;
+  /** Of `source`, what each wall past the saturation of this water gave it, and
+   *  what the rest of the plant was giving that wall (W), by connection. */
+  boiling?: Record<string, BoilingDuty>;
 }
+
+/** What a wall gave water short of saturation over a step, and was given. */
+export interface BoilingDuty { duty: number; drive: number }
 
 /** The regions of a vessel built with `twoRegions`. */
 export interface VesselLayers {
@@ -2246,8 +2421,9 @@ export interface SolverMetrics {
   // larger of the two on the last accepted step: the node it was worst at, and
   // how much of that node's contents its flows were wrong by. Or, where that was
   // worse still, the controller whose actuator the step had furthest from where
-  // it went, and that as a share of what it controls (stepError).
-  flowSolveError?: { nodeId: string; relative: number; controller?: boolean };
+  // it went, and that as a share of what it controls; or the reactor's power, and how far
+  // off it was for the coolant those flows misplaced (stepError).
+  flowSolveError?: { nodeId: string; relative: number; of?: 'controller' | 'power' };
 
   // Performance ratio
   realTimeRatio: number;            // sim_time / wall_time (< 1 means falling behind)
@@ -2384,6 +2560,18 @@ export interface BurstState {
   // different temperatures - a coaxial duct's 750 C inner liner and its
   // annulus-cooled outer shell cannot share `${componentId}-wall`.
   wallNodeId?: string;
+  /** The same where that metal is in zones: the hottest of them drives it. */
+  wallNodeIds?: string[];
+
+  /** An upright wall in sections (wall-sections.ts), bottom first, each with its
+   *  own temperature, strength, creep and, once torn, flap. Heights are m above
+   *  the node's floor. `alsoNodeId` is the vessel's lower head, which goes with
+   *  the lowest. Replaced, never written into: cloned states share the array. */
+  wallSections?: WallSectionState[];
+  /** Which of them let go. */
+  failedSection?: number;
+  /** burstPressure as built, where a creep rupture has overwritten it (Pa). */
+  coldBurstPressure?: number;
 
   // Structural material of the pressure boundary. Sets the Larson-Miller
   // creep constants (see materials.ts): the same duct at 750 C lasts minutes
@@ -2524,9 +2712,14 @@ export interface BurstState {
     failure?: { time: number; towardNeighbour: boolean; differential: number };
   }>;
   isCreepRupture?: boolean;          // True if the failure was creep-driven
+  /** This boundary is a vessel's lower head (operators/lower-head.ts). Its
+   *  hole is what the melt has made of it; no pressure check applies, that is
+   *  the vessel wall's own business. `tubeCount`, `tubesFailed` and
+   *  `tubeStrengthOffset` count its penetrations. */
+  isLowerHead?: boolean;
+  /** Outside diameter of one of those (m). */
+  penetrationDiameter?: number;
   // True once the vessel lower head has melted through (corium attack).
-  // The break then sits at the vessel bottom and its size follows the
-  // melted-away head fraction rather than overpressure alone.
   isMeltThrough?: boolean;
   // Buildings only: the MCCI ablation front has eaten through the basemat
   // (fired once, from BurstCheckOperator). No gas break is opened - the
@@ -2584,6 +2777,7 @@ export interface AtmosphereRelease {
 export interface StarvedOxidant {
   /** What the pool gains, mol/s, mean over the step. */
   change: number;
-  /** Which cladding nodes use it, and what share of it each gets. */
-  users: Array<{ id: string; share: number }>;
+  /** What uses it, and what share of it each gets: a cladding node, or a
+   *  steel node's face (`face`, its convection connection). */
+  users: Array<{ id: string; share: number; face?: string }>;
 }

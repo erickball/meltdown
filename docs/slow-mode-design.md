@@ -1,5 +1,12 @@
 # Slow mode: day-scale severe-accident simulation
 
+RETIRED 2026-12-30: slow mode is removed; this is kept for the reasoning. It
+made long runs slower. It could only measure a drift by running 60 s at short
+steps, and on a blacked-out PWR it skipped a fifth of the time while the plain
+solver, left alone, took steps as long as the plant allowed and ran several
+times faster. What had held those steps to 3.3 s was one decay-heat group with a
+1 s time constant (DECAY POOLS OVER A STEP, operators/neutronics.ts).
+
 STATUS: design for discussion (2026-07-08). Nothing implemented except the
 relief-valve lift counter (`ValveState.liftCount`), which the averaged model
 below requires and real cycling already increments.

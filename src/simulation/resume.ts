@@ -42,18 +42,26 @@
  *    component is edited (the audit skips them for that reason).
  */
 
-import { SimulationState, FlowNode } from './types';
-import { PlantState, HxSideState } from '../types';
+import { coolantOf, WATER } from './coolant';
+import { adoptUndividedWalls } from './wall-sections';
+import { leakArea } from './building-leakage';
+import { fansOf } from './building-exhaust';
+import { iceNodeId, ICE_LEVELS } from './operators/ice-bed';
+import { catalystNodeId } from './operators/recombiner';
+import { SimulationState, FlowNode, ThermalNode } from './types';
+import { PlantState } from '../types';
 import { NcgPartialPressures } from './operators';
-import { pieceFraction } from './operators/rate-operators';
+import { coreBedFill } from './operators/pebble-spill';
+import { coreFuelState, coreSolidNodes } from './core-grid';
 import { R_GAS, GasComposition } from './gas-properties';
 import { nodeGasVolume } from './mixture-properties';
-import * as Water from './water-properties';
-import { hxAxialSections, hxBundleCount, hxSectionId, hxTubeNodeId } from './hx-bundles';
+import { hxBundleCount, hxTubeNodeId, hxTubeZoneId } from './hx-bundles';
+import { EXCHANGER_ZONES } from './operators/sectioned-exchanger';
 import { assignFlowConnectionIds } from './connection-ids';
 import { createSimulationFromPlant } from './factory';
 import { meanTemperature, rackSections } from './rack-sections';
 import { dropPoolCover } from './pool-structure';
+import { createReleaseLog, cutReleaseLog } from './release-log';
 import { carryElectricalState, writeElectricalToPlant } from './electrical';
 
 // ============================================================================
@@ -62,10 +70,11 @@ import { carryElectricalState, writeElectricalToPlant } from './electrical';
 
 /** Liquid volume fraction of a node (what fillLevel means). */
 function liquidVolumeFraction(node: FlowNode): number {
+  const coolant = coolantOf(node);
   const f = node.fluid;
   if (f.phase === 'liquid') return 1;
   if (f.phase === 'vapor') return 0;
-  const rho_f = Water.saturatedLiquidDensity(f.temperature);
+  const rho_f = coolant.saturatedLiquidDensity(f.temperature);
   const liquidVolume = (f.mass * (1 - f.quality)) / rho_f;
   // fillLevel is defined on [0,1]; table roundoff can put the ratio a hair
   // outside, which is not a physical statement worth preserving
@@ -132,11 +141,17 @@ function ncgToInitialBar(
   return any ? (out as NcgPartialPressures) : undefined;
 }
 
+/** The pressure the factory fills this node from: over water, the steam's share
+ *  of it; over anything else, all of it (plainStart). */
+function writtenPressure(node: FlowNode): number {
+  return coolantOf(node) === WATER ? steamPartialPressurePa(node) : node.fluid.pressure;
+}
+
 /** Write the common fluid IC fields (steam-partial-pressure convention). */
 function writeFluidIC(c: Record<string, any>, node: FlowNode): void {
   if (!c.fluid) c.fluid = { temperature: 300, pressure: 1e5, phase: 'liquid', flowRate: 0 };
   c.fluid.temperature = node.fluid.temperature;
-  c.fluid.pressure = steamPartialPressurePa(node);
+  c.fluid.pressure = writtenPressure(node);
   c.fluid.phase = node.fluid.phase;
   c.fluid.quality = node.fluid.quality;
   // Display-only fields the canvas reads (kept consistent with the old
@@ -149,7 +164,7 @@ function writeFluidIC(c: Record<string, any>, node: FlowNode): void {
   // per-frame sync leaves there. Say so, or the renderer subtracts the NCG a
   // second time and asks the steam tables for a negative pressure (see
   // Fluid.steamPressure).
-  c.fluid.steamPressure = c.fluid.pressure;
+  c.fluid.steamPressure = steamPartialPressurePa(node);
 }
 
 // ============================================================================
@@ -230,6 +245,8 @@ export function writeSimulationStateToPlant(sim: SimulationState, plant: PlantSt
       case 'condenser': {
         if (!node) break;
         writeFluidIC(c, node);
+        const cooling = sim.components.pumps.get(id);
+        if (cooling) { c.coolingWaterRunning = cooling.running; c.coolingWaterSpeed = cooling.speed; }
         c.fillLevel = liquidVolumeFraction(node);
         const ncg = ncgToInitialBar(node.fluid.ncg, node.fluid.temperature, nodeGasVolume(node));
         if (ncg) c.initialNcg = ncg; else delete c.initialNcg;
@@ -245,6 +262,25 @@ export function writeSimulationStateToPlant(sim: SimulationState, plant: PlantSt
         break;
       }
 
+      case 'iceCondenser': {
+        if (!node) break;
+        writeFluidIC(c, node);
+        c.fillLevel = liquidVolumeFraction(node);
+        const ncg = ncgToInitialBar(node.fluid.ncg, node.fluid.temperature, nodeGasVolume(node));
+        if (ncg) c.initialNcg = ncg; else delete c.initialNcg;
+        const ice = Array.from({ length: ICE_LEVELS }, (_, k) => sim.thermalNodes.get(iceNodeId(id, k))!);
+        c.iceLeft = ice.map(n => n.mass);
+        // (one temperature is written for all of it: that of the ice there is most of)
+        c.iceTemperature = ice.reduce((a, b) => b.mass > a.mass ? b : a).temperature;
+        break;
+      }
+
+      case 'recombiner': {
+        const catalyst = sim.thermalNodes.get(catalystNodeId(id));
+        if (catalyst) c.catalystTemperature = catalyst.temperature;
+        break;
+      }
+
       case 'building': {
         if (!node) break;
         writeFluidIC(c, node);
@@ -257,6 +293,7 @@ export function writeSimulationStateToPlant(sim: SimulationState, plant: PlantSt
         let ncgTotalPa = 0;
         if (ncg) for (const bar of Object.values(ncg)) ncgTotalPa += (bar as number) * 1e5;
         c.fluid.pressure = steamPartialPressurePa(node) + ncgTotalPa;
+        if (c.fanFlow > 0) c.fanRunning = fansOf(sim, id).some(p => p.running);
         break;
       }
 
@@ -312,7 +349,8 @@ export function writeSimulationStateToPlant(sim: SimulationState, plant: PlantSt
             : allVapor ? 'vapor' : 'liquid';
           const tubeFluid = {
             temperature: T,
-            pressure: steamPartialPressurePa(firstNode),
+            ...(firstNode.fluid.coolant ? { coolant: firstNode.fluid.coolant } : {}),
+            pressure: writtenPressure(firstNode),
             phase,
             quality: mX / mSum,
             flowRate: 0,
@@ -329,7 +367,8 @@ export function writeSimulationStateToPlant(sim: SimulationState, plant: PlantSt
         if (shell) {
           const shellFluid = {
             temperature: shell.fluid.temperature,
-            pressure: steamPartialPressurePa(shell),
+            ...(shell.fluid.coolant ? { coolant: shell.fluid.coolant } : {}),
+            pressure: writtenPressure(shell),
             phase: shell.fluid.phase,
             quality: shell.fluid.quality,
             flowRate: 0,
@@ -339,24 +378,12 @@ export function writeSimulationStateToPlant(sim: SimulationState, plant: PlantSt
           const ncg = ncgToInitialBar(shell.fluid.ncg, shell.fluid.temperature, shell.volume);
           if (ncg) c.shellInitialNcg = ncg; else delete c.shellInitialNcg;
         }
-        // A sectioned exchanger: what each length holds, and for the fields
-        // above the first length's own state rather than a mix of two
-        const N = hxAxialSections(c);
-        delete c.axialState;
-        if (N > 1) {
-          const side = (base: string): HxSideState[] => Array.from({ length: N }, (_, k) => {
-            const n = sim.flowNodes.get(hxSectionId(base, k))!;
-            return {
-              temperature: n.fluid.temperature, pressure: steamPartialPressurePa(n),
-              phase: n.fluid.phase, quality: n.fluid.quality,
-              initialNcg: ncgToInitialBar(n.fluid.ncg, n.fluid.temperature, nodeGasVolume(n)) as HxSideState['initialNcg'],
-            };
-          });
-          c.axialState = {
-            tube: side(`${id}-tube`), shell: side(`${id}-shell`),
-            metal: Array.from({ length: N }, (_, k) => sim.thermalNodes.get(hxSectionId(`${id}-tubes`, k))!.temperature),
-          };
-        }
+        // Its metal's run of temperature from end to end. Without it all of it
+        // starts at one, and both streams are off until it has sorted itself out.
+        if (c.tubeModel === 'sectioned') {
+          c.tubeZoneTemperatures = Array.from({ length: nBundles }, (_, b) =>
+            Array.from({ length: EXCHANGER_ZONES }, (_, k) => sim.thermalNodes.get(hxTubeZoneId(id, b, k))!.temperature));
+        } else delete c.tubeZoneTemperatures;
         break;
       }
 
@@ -388,31 +415,33 @@ export function writeSimulationStateToPlant(sim: SimulationState, plant: PlantSt
     // Core state shared by any fueled component: current fuel temperature
     // seeds the rebuilt thermal nodes, current rod position seeds the
     // criticality search
-    const fuelNode = sim.thermalNodes.get(`${id}-fuel`);
-    if (fuelNode) c.fuelTemperature = fuelNode.temperature;
+    // (a nodalized core is reseeded at its mean: the component has one number)
+    const fuel = coreFuelState(sim.thermalNodes, id);
+    if (fuel) c.fuelTemperature = fuel.mean;
     // A pebble bed that has partly drained out through a break comes back with
     // its surface fallen rather than full. This loop is already keyed on the
     // component that CARRIES the core nodes (the core barrel, same as the fuel
     // temperature above), so the fraction belongs on `c` itself - reaching for
     // a coreBarrelId from here found nothing, because the barrel has none.
-    const matrixNode = sim.thermalNodes.get(`${id}-clad`);
-    if (matrixNode?.pebbleBed) {
-      // The graphite stands well above the gas it heats. Rebuilt at gas
-      // temperature it soaks up heat for minutes, the core runs cold and the
-      // power surges to make it up.
-      (c as { matrixStartTemperature?: number }).matrixStartTemperature = matrixNode.temperature;
-      // Likewise its reflector, which takes hours: both shells' mass means
-      const mean = (base: string): number | undefined => {
-        const parts = [...sim.thermalNodes.values()].filter(n =>
-          n.id === base || n.id.startsWith(`${base}-z`));
+    const fill = coreBedFill(sim, id);
+    if (fill !== undefined) {
+      (c as { bedFillFraction?: number }).bedFillFraction = fill;
+      const mean = (parts: ThermalNode[]): number | undefined => {
         const mass = parts.reduce((m, n) => m + n.mass, 0);
         return mass > 0 ? parts.reduce((m, n) => m + n.mass * n.temperature, 0) / mass : undefined;
       };
-      const inner = mean(`${id}-reflector`), outer = mean(`${id}-reflector-outer`);
+      // The graphite stands well above the gas it heats. Rebuilt at gas
+      // temperature it soaks up heat for minutes, the core runs cold and the
+      // power surges to make it up.
+      const matrix = mean(coreSolidNodes(sim.thermalNodes, id, 'clad'));
+      if (matrix !== undefined) (c as { matrixStartTemperature?: number }).matrixStartTemperature = matrix;
+      // Likewise its reflector, which takes hours: both shells' mass means
+      const shell = (base: string) => mean([...sim.thermalNodes.values()].filter(n =>
+        n.id === base || n.id.startsWith(`${base}-z`)));
+      const inner = shell(`${id}-reflector`), outer = shell(`${id}-reflector-outer`);
       if (inner !== undefined && outer !== undefined) {
         (c as { reflectorStartTemperature?: { inner: number; outer: number } }).reflectorStartTemperature = { inner, outer };
       }
-      (c as { bedFillFraction?: number }).bedFillFraction = pieceFraction(matrixNode);
     }
     // Spent-fuel racks carry their own metal temperature back, so a pool
     // whose racks have heated up does not come back cold from a mode switch
@@ -680,6 +709,7 @@ export function transplantSimulationState(
   }
 
   // --- Thermal nodes (fuel, walls, corium, ...) ---
+  adoptUndividedWalls(fresh, saved);
   for (const [thermalId, freshThermal] of fresh.thermalNodes) {
     const savedThermal = saved.thermalNodes.get(thermalId);
     if (!savedThermal) continue;
@@ -691,6 +721,8 @@ export function transplantSimulationState(
       console.warn(`[Resume] Thermal node '${thermalId}' rebuilt differently despite no edit - re-initializing.`);
       continue;
     }
+    // (a save from before rods could collapse, or burst)
+    if (freshThermal.rodBundle) savedThermal.rodBundle = { ...freshThermal.rodBundle, ...savedThermal.rodBundle };
     fresh.thermalNodes.set(thermalId, savedThermal);
   }
 
@@ -717,6 +749,10 @@ export function transplantSimulationState(
     if (!savedValve || isDirtyOwner(valveId)) continue;
     freshValve.position = savedValve.position;
     if (savedValve.reliefOpen !== undefined) freshValve.reliefOpen = savedValve.reliefOpen;
+    if (savedValve.blowout) {
+      freshValve.blowout = savedValve.blowout;       // this panel's own strength
+      freshValve.blowoutOpen = savedValve.blowoutOpen;
+    }
     if (savedValve.liftCount !== undefined) freshValve.liftCount = savedValve.liftCount;
   }
   for (const ctlId of [...fresh.components.controllers.keys()]) {
@@ -734,14 +770,30 @@ export function transplantSimulationState(
   const currentConnIds = assignFlowConnectionIds(plant.connections);
   const currentConnJson = new Map<string, string>();
   plant.connections.forEach((conn, i) => currentConnJson.set(currentConnIds[i], stableStringify(conn, true)));
+  // Hot seals and torn walls stay so until the building is edited. By room: the
+  // wind getting up or dropping shares its opening out differently, and all of
+  // them have been through the same.
+  for (const freshConn of fresh.flowConnections) {
+    if (!freshConn.leak || dirty.has(freshConn.leak.buildingId)) continue;
+    const was = saved.flowConnections.find(c => c.leak && c.fromNodeId === freshConn.fromNodeId)?.leak;
+    if (!was) continue;
+    freshConn.leak = { ...freshConn.leak, sealDamage: was.sealDamage, worstLoad: was.worstLoad };
+    freshConn.flowArea = leakArea(freshConn.leak).total;
+  }
   for (const freshConn of fresh.flowConnections) {
     const savedConn = savedConns.get(freshConn.id);
     if (!savedConn) continue;
-    if (!transplanted.has(freshConn.fromNodeId) || !transplanted.has(freshConn.toNodeId)) continue;
+    // The outside air is not transplanted, but it is still there
+    const resumed = (id: string) => transplanted.has(id) || fresh.flowNodes.get(id)?.isBoundary;
+    if (!resumed(freshConn.fromNodeId) || !resumed(freshConn.toNodeId)) continue;
     const snapJson = snap.connectionICs.get(freshConn.id);
     if (snapJson !== undefined && snapJson !== currentConnJson.get(freshConn.id)) continue; // edited
     freshConn.massFlowRate = savedConn.massFlowRate;
     freshConn.currentFlowPhase = savedConn.currentFlowPhase;
+    if (freshConn.exhaust && savedConn.exhaust && !dirty.has(freshConn.exhaust.buildingId)) {
+      freshConn.exhaust = savedConn.exhaust;         // burst filters stay burst
+      freshConn.resistanceCoeff = savedConn.resistanceCoeff;
+    }
   }
 
   // --- Burst-created break connections and damage state ---
@@ -772,6 +824,11 @@ export function transplantSimulationState(
   fresh.time = saved.time;
   if (saved.atmosphereRelease) fresh.atmosphereRelease = saved.atmosphereRelease;
   if (saved.environmentalRelease) fresh.environmentalRelease = saved.environmentalRelease;
+  // The log goes on if it was running and still is; turned on just now, it
+  // starts from here, with the core as it stands
+  if (fresh.releaseLog) {
+    fresh.releaseLog = saved.releaseLog ? cutReleaseLog(saved) : createReleaseLog(fresh, fresh.releaseLog.binLength);
+  }
   if (saved.surfaceWater && fresh.surfaceWater) fresh.surfaceWater = saved.surfaceWater;
   carryScenarioProgress(fresh, saved);
   if (saved.liquidBasePressures) {

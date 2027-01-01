@@ -4,7 +4,8 @@
    "id": "bui-1", "type": "building", "label": "Containment",
    "position": {"x": 50, "y": 80}, "rotation": 0, "elevation": 0,
    "shape": "cylinder", "height": 20, "diameter": 16,
-   "wallThickness": 0.5, "steelFraction": 0.05,
+   "wallThickness": 0.5, "steelForm": "rebar",
+   "steelFraction": 0.002899,
    "pressureRating": 0.3, "fillLevel": 0,
    "ports": [
     {"id": "bui-1-north", "position": {"x": 0, "y": -8}, "direction": "both"}
@@ -34,7 +35,7 @@
    "innerDiameter": 1.4, "thickness": 0.04, "height": 5.4,
    "bottomGap": 0.8, "topGap": 0.8,
    "fuelRodCount": 8, "actualFuelRodCount": 9000, "rodDiameter": 9.5,
-   "fuelTemperature": 500, "fuelMeltingPoint": 2800,
+   "fuelTemperature": 500,
    "activeFuelHeight": 3.5, "coreBottomElevation": 0.3,
    "controlRodCount": 4, "controlRodPosition": 0,
    "controlRodWorth": 0.12,
