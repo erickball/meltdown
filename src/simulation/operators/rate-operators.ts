@@ -1165,7 +1165,7 @@ export function liquidWallHeatTransfer(
     const h_forced = coolant.boilingCurve || conn.pebbleBedArea
       ? forcedConvection(conn, totalMassFlow, Re, Pr, k, mu, D)
       : (conn.bundleFactor ?? 1) * k / D * forcedNusselt(Re, Pr,
-        mu / coolant.liquidViscosity(Math.max(coolant.triplePoint, state.thermalNodes.get(conn.thermalNodeId)?.temperature ?? T)),
+        mu / coolant.liquidViscosity(Math.max(coolant.freezes, state.thermalNodes.get(conn.thermalNodeId)?.temperature ?? T)),
         conn.roughness ? roughWallFactor(Re, conn.roughness / D, Pr) : 1);
 
     // Natural convection, replacing a flat 500 W/m²-K floor. Churchill-Chu on

@@ -8,8 +8,14 @@
  * the slope of ln P over 1/T. There is next to none of it, and it is here so
  * that a part-full tank is the same kind of node whatever it holds.
  *
- * Boiling these is not modelled, nor is freezing them: below its freezing
- * point there is no state, and the run stops. Ranges and sources are in
+ * Freezing happens over a range of temperature, in which the liquid's heat
+ * capacity holds the heat of fusion as well, so how much of it is solid follows
+ * from its temperature and there is no other phase to keep. The solid has the
+ * liquid's density, carried on down, and is a liquid too stiff to move: its
+ * viscosity climbs nine decades as it sets. One node has one temperature, so a
+ * pipe sets all through at once and not from its wall inwards.
+ *
+ * Boiling these is not modelled. Ranges and sources are in
  * docs/liquid-metal-and-salt-coolants.md.
  */
 import type { Coolant } from './coolant';
@@ -23,8 +29,11 @@ export interface PlainLiquid {
   name: string;
   /** kg/mol, of its vapour. */
   molarMass: number;
-  /** K. */
+  /** K, where the first of it sets as it cools. */
   freezes: number;
+  /** K below that where the last of it has set (the pure ones have no such
+   *  range, and are given a narrow one); J/kg to melt it; J/kg-K once solid. */
+  solid: { range: number; fusion: number; cp: number };
   /** K, the top of the fits; the dome is carried on to here and no further. */
   top: number;
   /** kg/m3: [0] - [1]·T. */
@@ -44,6 +53,11 @@ export interface PlainLiquid {
 /** A liquid's vapour, where nothing better is known: a monatomic gas of hard
  *  spheres this wide (m). It is a trace wherever it is used. */
 const VAPOUR_DIAMETER = 4.5e-10;
+/** K, the coldest any of them goes, long since solid. */
+const COLDEST = 200;
+/** ln of how much stiffer the solid is than the liquid: a metre a day down a
+ *  pipe that ran at metres a second. */
+const SET = 20.7;
 const BOLTZMANN = 1.380649e-23, AVOGADRO = 6.02214076e23;
 
 export function plainLiquid(d: PlainLiquid): Coolant {
@@ -51,9 +65,22 @@ export function plainLiquid(d: PlainLiquid): Coolant {
   const [c0, c1, c2, c3] = d.cp;
   const cp = (T: number): number => c0 + c1 * T + c2 * T * T + c3 / (T * T);
   const H = (T: number): number => c0 * T + c1 * T * T / 2 + c2 * T ** 3 / 3 - c3 / T;
-  const H0 = H(T0);
-  /** Energy from nought at the freezing point, J/kg. */
-  const uf = (T: number): number => H(T) - H0;
+  const H0 = H(T0), { range, fusion, cp: cs } = d.solid, T1 = T0 - range, lean = (cp(T0) - cs) / range;
+  /** The share of it that is solid. */
+  const solid = (T: number): number => {
+    const z = Math.min(1, Math.max(0, (T - T1) / range));
+    return 1 - z * z * (3 - 2 * z);
+  };
+  /** Heat capacity without the heat of fusion, and with it. */
+  const warms = (T: number): number => T >= T0 ? cp(T) : T <= T1 ? cs : cs + lean * (T - T1);
+  const takes = (T: number): number => {
+    const z = (T - T1) / range;
+    return warms(T) + (z > 0 && z < 1 ? fusion * 6 * z * (1 - z) / range : 0);
+  };
+  const uT1 = -0.5 * (cp(T0) + cs) * range - fusion;
+  /** Energy from nought where it starts to freeze, J/kg. */
+  const uf = (T: number): number => T >= T0 ? H(T) - H0 : T <= T1 ? uT1 + cs * (T - T1)
+    : uT1 + cs * (T - T1) + 0.5 * lean * (T - T1) ** 2 + fusion * (1 - solid(T));
   const rhof = (T: number): number => d.density[0] - d.density[1] * T;
   const expands = (T: number): number => d.density[1] / rhof(T);
   const P = (T: number): number => A * Math.exp(-B / T);
@@ -66,16 +93,30 @@ export function plainLiquid(d: PlainLiquid): Coolant {
 
   /** Temperature of saturated liquid holding u. */
   const Tof = (u: number): number => {
+    if (u <= uT1) return T1 + (u - uT1) / cs;
+    if (u < 0) {
+      let lo = T1, hi = T0, T = T0 + range * u / -uT1;
+      for (let i = 0; i < 60; i++) {
+        const off = uf(T) - u;
+        if (off > 0) hi = T; else lo = T;
+        let next = T - off / takes(T);
+        if (!(next > lo && next < hi)) next = 0.5 * (lo + hi);
+        const moved = Math.abs(next - T);
+        T = next;
+        if (moved < 1e-13 * T) break;
+      }
+      return T;
+    }
     let T = T0 + u / cp(T0);
     for (let i = 0; i < 30; i++) {
-      const step = (uf(T) - u) / cp(T);
-      T -= step;
+      const step = (uf(T) - u) / cp(Math.max(T0, T));
+      T = Math.max(T0, T - step);
       if (Math.abs(step) < 1e-12 * T) break;
     }
     return T;
   };
   /** K of warming per unit of squeeze with no heat let out. */
-  const warming = (T: number): number => expands(T) * K(T) * T / (rhof(T) * cp(T));
+  const warming = (T: number): number => expands(T) * K(T) * T / (rhof(T) * takes(T));
   const made = (T: number, p: number, v: number, phase: WaterState['phase'], quality: number, u: number): WaterState =>
     ({ temperature: T, pressure: p, density: 1 / v, phase, quality, iceFraction: 0, specificEnergy: u });
 
@@ -84,9 +125,8 @@ export function plainLiquid(d: PlainLiquid): Coolant {
     if (!(mass > 0) || !(volume > 0) || !isFinite(u)) {
       throw new Error(`[${d.name}] no state for ${mass} kg, ${internalEnergy} J in ${volume} m³`);
     }
-    if (u < -1e-6 * cp(T0)) {
-      throw new Error(`[${d.name}] colder than its freezing point, ${(T0 - 273.15).toFixed(0)} °C, by ${(-u / cp(T0)).toFixed(2)} K. ` +
-        `Freezing ${d.name} is not modelled.`);
+    if (u < uf(COLDEST) - 1e-6 * cs) {
+      throw new Error(`[${d.name}] colder than its properties go, ${(COLDEST - 273.15).toFixed(0)} °C (${u} J/kg)`);
     }
     const Ts = u < uf(top) ? Tof(u) : top, vf = 1 / rhof(Ts);
     if (Ts < top && vf >= v) {
@@ -97,20 +137,20 @@ export function plainLiquid(d: PlainLiquid): Coolant {
       throw new Error(`[${d.name}] hotter than its properties are known to, ${top} K (${u} J/kg at ${v} m³/kg)`);
     }
     // Where it would be dry: saturated vapour of this volume
-    let lo = T0, hi = top;
+    let lo = COLDEST, hi = top;
     for (let i = 0; i < 60; i++) { const T = 0.5 * (lo + hi); if (rhog(T) * v < 1) lo = T; else hi = T; }
     const dry = hi;
-    if (u >= ug(dry) || rhog(T0) * v >= 1) {
+    if (u >= ug(dry) || rhog(COLDEST) * v >= 1) {
       const T = Math.max(1, dry + (u - ug(dry)) / cvg);
       return made(T, Rv * T / v, v, 'vapor', 1, u);
     }
     const wet = (T: number): number => (v - 1 / rhof(T)) / (1 / rhog(T) - 1 / rhof(T));
-    lo = T0; hi = dry;
+    lo = COLDEST; hi = dry;
     let T = Math.min(hi, Math.max(lo, Ts));
     for (let i = 0; i < 100; i++) {
       const x = wet(T), off = uf(T) + x * ufg(T) - u;
       if (off > 0) hi = T; else lo = T;
-      let next = T - off / (cp(T) + x * ufg(T) * (B / (T * T)) - x * Rv);
+      let next = T - off / (takes(T) + x * ufg(T) * (B / (T * T)) - x * Rv);
       if (!(next > lo && next < hi)) next = 0.5 * (lo + hi);
       const moved = Math.abs(next - T);
       T = next;
@@ -125,16 +165,16 @@ export function plainLiquid(d: PlainLiquid): Coolant {
 
   return {
     id: d.id, name: d.name, molarMass: M,
-    criticalTemperature: top, criticalPressure: P(top), triplePoint: T0,
+    criticalTemperature: top, criticalPressure: P(top), triplePoint: COLDEST, freezes: T0, solidFraction: solid,
     slopeCentreTop: top - 1, slopeTop: top - 0.5,
     flashing: { from: T0, to: top - 0.5, step: (top - 0.5 - T0) / Math.round((top - 0.5 - T0) / 2) },
-    densest: rhof(T0), coldest: T0, oxidises: false, boilingCurve: false,
+    densest: rhof(T0), coldest: COLDEST, oxidises: false, boilingCurve: false,
     ...(d.breaksDown ? { breaksDown: d.breaksDown } : {}),
 
     calculateState,
-    modelMinSpecificEnergy: () => 0,
+    modelMinSpecificEnergy: () => uf(COLDEST),
     modelMinPressure: () => 0,
-    minimumSpecificEnergy: () => 0,
+    minimumSpecificEnergy: () => uf(COLDEST),
     distanceToSaturationLine: (u, v) => {
       const Ts = Tof(u), vf = 1e6 / rhof(Ts);
       return { distance: vf - v * 1e6, v_mLkg: v * 1e6, u_kJkg: u / 1000, P_sat_closest: P(Ts), v_f_closest: vf };
@@ -146,7 +186,7 @@ export function plainLiquid(d: PlainLiquid): Coolant {
     },
     superheatedFromTP: (T, p) => {
       if (!(p < P(T))) return null;
-      const Ts = Math.max(T0, Tsat(p));
+      const Ts = Math.max(COLDEST, Tsat(p));
       return { temperature: T, pressure: p, specificVolume: Rv * T / p, specificEnergy: ug(Ts) + cvg * (T - Ts) };
     },
     energyFromTemperature: (T, phase, x = 0) => phase === 'liquid' ? uf(T) : phase === 'vapor' ? ug(T) : uf(T) + x * ufg(T),
@@ -163,13 +203,21 @@ export function plainLiquid(d: PlainLiquid): Coolant {
     liquidSlopes: (u, v) => {
       const Ts = Tof(u), y = Math.max(0, 1 / rhof(Ts) / v - 1), k = K(Ts), stiffness = (1 + y) * k;
       const dK = (K(Ts + 0.5) - K(Ts - 0.5));
-      const dPdu = (P(Ts) * B / Ts ** 2 + k * expands(Ts) * (1 + y) + dK * y) / cp(Ts);
-      return { stiffness, rhoC2: stiffness + (P(Ts) + k * y) * v * dPdu, dPdu, cv: cp(Ts) / (1 + warming(Ts) * expands(Ts) * (1 + y)) };
+      const dPdu = (P(Ts) * B / Ts ** 2 + k * expands(Ts) * (1 + y) + dK * y) / takes(Ts);
+      return { stiffness, rhoC2: stiffness + (P(Ts) + k * y) * v * dPdu, dPdu, cv: takes(Ts) / (1 + warming(Ts) * expands(Ts) * (1 + y)) };
     },
     bulkModulus: T_C => K(T_C + 273.15),
 
-    liquidCv: cp, vaporCv: () => cvg, solidCv: () => cp(T0), liquidSpecificHeat: cp, effectiveSpecificHeat: s => s.phase === 'vapor' ? cvg : cp(s.temperature),
-    surfaceTension: d.surfaceTension, liquidViscosity: d.viscosity, liquidThermalConductivity: d.conductivity, liquidThermalExpansivity: expands,
+    liquidCv: takes, vaporCv: () => cvg, solidCv: () => cs, liquidSpecificHeat: warms, liquidHeatPerDegree: takes,
+    effectiveSpecificHeat: s => s.phase === 'vapor' ? cvg : takes(s.temperature),
+    surfaceTension: T => d.surfaceTension(Math.max(T0, T)), liquidThermalConductivity: T => d.conductivity(Math.max(T0, T)),
+    liquidViscosity: T => {
+      // Einstein's 2.5 per share of solid at first; then the grains meet, and
+      // from about half of it solid it has locked
+      const s = solid(T), z = Math.min(1, Math.max(0, (s - 0.3) / 0.4));
+      return d.viscosity(Math.max(T0, T)) * (s > 0 ? Math.exp(2.5 * s + (SET - 2.5) * z * z * (3 - 2 * z)) : 1);
+    },
+    liquidThermalExpansivity: expands,
 
     vaporConductivity, vaporViscosity, vaporCpMolar: () => 2.5 * R_GAS, vaporCp: () => cpg, vaporGamma: () => 5 / 3,
     thinVaporEnergy: T => ug(T0) + cvg * (T - T0),
@@ -190,10 +238,11 @@ export function plainLiquid(d: PlainLiquid): Coolant {
 }
 
 /** Solar salt, 60/40 by weight sodium and potassium nitrate: Zavoico,
- *  SAND2001-2100. Its vapour pressure is a stand-in, next to nothing: it breaks
+ *  SAND2001-2100, freezing included (238 to 221 °C). Its vapour pressure is a stand-in, next to nothing: it breaks
  *  down (from about 600 °C) long before it would boil. */
 export const NITRATE = plainLiquid({
   id: 'nitrate', name: 'nitrate salt', molarMass: 0.0916, freezes: 511.15, top: 1100,
+  solid: { range: 17, fusion: 1.61e5, cp: 1500 },
   density: [2090 + 0.636 * 273.15, 0.636],
   cp: [1443 - 0.172 * 273.15, 0.172, 0, 0],
   sound: [2400, 1],
@@ -207,9 +256,11 @@ function nitrateViscosity(t: number): number {
   return (22.714 - 0.120 * t + 2.281e-4 * t * t - 1.474e-7 * t ** 3) * 1e-3;
 }
 
-/** Lead and lead-bismuth eutectic: OECD/NEA handbook, 2015. */
+/** Lead and lead-bismuth eutectic: OECD/NEA handbook, 2015. (Heat capacity of
+ *  the solids from memory, within some 5%.) */
 export const LEAD = plainLiquid({
   id: 'lead', name: 'lead', molarMass: 0.2072, freezes: 600.6, top: 2500,
+  solid: { range: 2, fusion: 2.307e4, cp: 140 },
   density: [11441, 1.2795],
   cp: [176.2, -4.923e-2, 1.544e-5, -1.524e6],
   sound: [1953, 0.246],
@@ -220,6 +271,7 @@ export const LEAD = plainLiquid({
 });
 export const LEAD_BISMUTH = plainLiquid({
   id: 'lead-bismuth', name: 'lead-bismuth', molarMass: 0.2082, freezes: 398, top: 2500,
+  solid: { range: 2, fusion: 3.86e4, cp: 138 },
   density: [11065, 1.293],
   cp: [164.8, -3.94e-2, 1.25e-5, -4.56e5],
   sound: [1855, 0.212],
@@ -230,11 +282,12 @@ export const LEAD_BISMUTH = plainLiquid({
 });
 
 /** Lithium fluoride and beryllium fluoride, 2:1. Density and conductivity as
- *  Romatoski and Hu recommend (2017); heat capacity, viscosity and vapour are
+ *  Romatoski and Hu recommend (2017); heat capacity, viscosity, freezing and vapour are
  *  from memory of the same literature, and its stiffness is a guess at the
  *  speed of sound: 2 to 20% at best. */
 export const FLIBE = plainLiquid({
   id: 'flibe', name: 'FLiBe', molarMass: 0.033, freezes: 732, top: 2000,
+  solid: { range: 4, fusion: 4.47e5, cp: 1650 },
   density: [2413, 0.488],
   cp: [2386, 0, 0, 0],
   sound: [3400, 0],

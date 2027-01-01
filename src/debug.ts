@@ -574,7 +574,7 @@ export function updateDebugPanel(
       if (liquid !== WATER) {
         html += `<span style="font-size: 9px; color: #888; margin-left: 10px;">${liquid.name}, ρ=${formatDensity(massKg / node.volume)}, ` +
           `level ${(100 * nodeLiquidLevelFraction(node)).toFixed(1)}%, ` +
-          `${(node.fluid.temperature - liquid.triplePoint).toFixed(0)} K above freezing` +
+          `${(node.fluid.temperature - liquid.freezes).toFixed(0)} K above freezing` +
           `${ncgMoles > 0 ? `, cover gas ${ncgMoles.toFixed(0)} mol` : ''}</span><br>`;
         continue;
       }

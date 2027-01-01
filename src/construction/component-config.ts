@@ -2783,7 +2783,7 @@ export class ComponentDialog {
         help.textContent = liquid === WATER ? help.dataset.forWater
           : input?.id === 'option-initialNcg' ? 'The cover gas: these set its mix, and the pressure above how much there is. None given, it is argon.'
           : input !== temperatureInput ? ''
-            : `Freezes at ${(liquid.triplePoint - 273.15).toFixed(0)} °C` +
+            : `Freezes at ${(liquid.freezes - 273.15).toFixed(0)} °C` +
               (liquid.breaksDown ? `, breaks down above about ${(liquid.breaksDown.above - 273.15).toFixed(0)} °C` : '');
       }
       if (liquid !== WATER) temperatureInput.max = (liquid.criticalTemperature - 273.15).toFixed(0);
@@ -3522,7 +3522,7 @@ export class ComponentDialog {
 
       const liquid = coolantById(properties.coolant);
       if (option.name === 'initialTemperature' && liquid !== WATER) {
-        const [low, high] = [liquid.triplePoint - 273.15, liquid.criticalTemperature - 273.15];
+        const [low, high] = [liquid.freezes - 273.15, liquid.criticalTemperature - 273.15];
         const used = document.getElementById('option-matchUpstream') as HTMLInputElement | null;
         if (!used?.checked && !(value > low && value < high)) {
           return `${label}: ${liquid.name} freezes at ${low.toFixed(0)} °C and is modelled up to ${high.toFixed(0)} °C, so ${value} will not do`;

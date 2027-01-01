@@ -2844,10 +2844,12 @@ function plainStart(
   gas: NcgPartialPressures | undefined,
 ): FluidState | undefined {
   if (!fluid?.coolant || coolantById(fluid.coolant) === WATER) return undefined;
-  const coolant = coolantById(fluid.coolant), T = fluid.temperature ?? coolant.triplePoint + 100, P = fluid.pressure ?? 1.5e5;
-  if (!(T > coolant.triplePoint)) {
-    throw new Error(`[Factory] '${id}' starts at ${(T - 273.15).toFixed(0)} °C, and ${coolant.name} freezes at ` +
-      `${(coolant.triplePoint - 273.15).toFixed(0)} °C`);
+  const coolant = coolantById(fluid.coolant), T = fluid.temperature ?? coolant.freezes + 100, P = fluid.pressure ?? 1.5e5;
+  // (Set solid is allowed: a run written out with part of it frozen, or a
+  // plant that starts by melting its salt)
+  if (!(T > coolant.coldest)) {
+    throw new Error(`[Factory] '${id}' starts at ${(T - 273.15).toFixed(0)} °C, and ${coolant.name} is modelled down to ` +
+      `${(coolant.coldest - 273.15).toFixed(0)} °C`);
   }
   if (level >= 0.999) return createFluidState(T, P, 'liquid', 0, volume, undefined, coolant.id);
   const given = Object.entries(gas ?? {}).filter(([, bar]) => bar! > 0) as [GasSpecies, number][];
@@ -2865,7 +2867,7 @@ function plainStart(
  *  top of a tall one, written out from a run). */
 function plainLevel(fluid: { coolant?: string; phase?: string; temperature?: number; quality?: number } | undefined): number {
   if (!fluid?.coolant || fluid.phase !== 'two-phase') return fluid?.phase === 'vapor' ? 0 : 1;
-  const c = coolantById(fluid.coolant), T = fluid.temperature ?? c.triplePoint + 100, x = fluid.quality ?? 0;
+  const c = coolantById(fluid.coolant), T = fluid.temperature ?? c.freezes + 100, x = fluid.quality ?? 0;
   const gas = x / c.saturatedVaporDensity(T), liquid = (1 - x) / c.saturatedLiquidDensity(T);
   return liquid / (gas + liquid);
 }

@@ -89,13 +89,13 @@ function circuit(plant: PlantState, start: PlantComponent, side: HxSide | undefi
 export function startingConditions(coolant: string): { temperature: number; pressure: number } {
   const c = coolantById(coolant);
   return c === WATER ? { temperature: 300, pressure: 1e6 }
-    : { temperature: 273.15 + Math.round((c.triplePoint - 273.15 + 100) / 10) * 10, pressure: 3e5 };
+    : { temperature: 273.15 + Math.round((c.freezes - 273.15 + 100) / 10) * 10, pressure: 3e5 };
 }
 
 /** Whether the model has this liquid at this temperature, K. */
 export function liquidAtTemperature(coolant: string, T: number): boolean {
   const c = coolantById(coolant);
-  return T > c.triplePoint && T < c.criticalTemperature;
+  return T > c.freezes && T < c.criticalTemperature;
 }
 
 /** Name the liquid in one fluid, leaving it somewhere that liquid exists. */

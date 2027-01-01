@@ -8,6 +8,7 @@
 import { assert, assertBetween, buildSim, flowRate, report, run, test, totalMassAndEnergy, type Sim } from './lib/sim-harness';
 import { FLIBE, LEAD, LEAD_BISMUTH, NITRATE } from '../src/simulation/plain-liquid';
 import { forcedNusselt } from '../src/simulation/plain-convection';
+import { criticalFlow } from '../src/simulation/critical-flow';
 import type { Coolant } from '../src/simulation/coolant';
 import type { Connection, PlantComponent } from '../src/types';
 
@@ -62,7 +63,7 @@ function loop(c: Coolant, T: number, more: [string, PlantComponent][] = [], join
 }
 
 for (const c of ALL) {
-  const span = [1.01, 1.2, 1.5].map(r => c.triplePoint * r);
+  const span = [0.8, 1.01, 1.2, 1.5].map(r => c.freezes * r);
   test(`${c.name}: pressure, volume, temperature and energy are one surface`, () => {
     for (const T of span) {
       const u = c.saturatedLiquidEnergy(T), v = 1 / c.saturatedLiquidDensity(T);
@@ -87,13 +88,26 @@ for (const c of ALL) {
       assert(Math.abs(wet.temperature / T - 1) < 1e-7, `half boiled ${wet.temperature} for ${T}`); near(wet.quality, 0.5, 1e-5, 'half boiled');
     }
   });
-  test(`${c.name}: a colder one than its freezing point stops`, () => {
-    let said = '';
-    try { c.calculateState(1, -5000, 1e-3); } catch (e) { said = (e as Error).message; }
-    assert(/Freezing .* is not modelled/.test(said), said || 'went on');
+  test(`${c.name}: freezes through one surface, and gives up its heat of fusion doing it`, () => {
+    const T0 = c.freezes, v = 1.3 / c.saturatedLiquidDensity(T0);
+    let last = c.calculateState(1, c.saturatedLiquidEnergy(T0 + 20), v), mu = 0;
+    for (let u = last.specificEnergy; u > c.saturatedLiquidEnergy(T0 - 60); u -= 200) {
+      const s = c.calculateState(1, u, v), stiff = c.liquidViscosity(s.temperature);
+      assert(s.temperature < last.temperature + 1e-9 && last.temperature - s.temperature < 2, `${last.temperature} to ${s.temperature} K in 200 J/kg`);
+      near(c.saturatedLiquidEnergy(s.temperature) + s.quality * c.latentInternalEnergy(s.temperature), u, 1e-6, 'energy of T(u)');
+      const h = 1e-4, slope = (c.saturatedLiquidEnergy(s.temperature + h) - c.saturatedLiquidEnergy(s.temperature - h)) / (2 * h);
+      near(c.liquidHeatPerDegree(s.temperature), slope, 1e-3, 'heat per degree');
+      assert(stiff >= mu, 'ran easier as it set'); mu = stiff; last = s;
+    }
+    assert(c.solidFraction(T0) === 0 && c.solidFraction(last.temperature) === 1, 'not all set');
+    assert(c.liquidViscosity(last.temperature) > 1e8 * c.liquidViscosity(T0), 'the solid runs');
+    // Squeezed while it sets, as in a full pipe
+    const T = 0.5 * (T0 + T0 - 2), at = c.liquidAt(T, 2e7), V = 1 / at.density, s = c.liquidSlopes(at.specificEnergy, V);
+    const P = (du: number): number => c.calculateState(1, at.specificEnergy + du, V).pressure;
+    near(s.dPdu, (P(20) - P(-20)) / 40, 5e-2, 'dP/du while setting');
   });
   test(`${c.name}: a pumped loop under argon`, () => {
-    const sim = loop(c, c.triplePoint + 120);
+    const sim = loop(c, c.freezes + 120);
     const tank = sim.state.flowNodes.get('tank')!;
     assertBetween(tank.fluid.mass / tank.volume / c.saturatedLiquidDensity(tank.fluid.temperature), 0.55, 0.65, 'tank filling');
     near(tank.fluid.pressure, 3e5, 1e-3, 'argon over it');
@@ -107,6 +121,14 @@ for (const c of ALL) {
     for (const n of sim.state.flowNodes.values()) if (!n.isBoundary) assert(n.fluid.coolant === c.id, `${n.id} holds ${n.fluid.coolant}`);
   });
 }
+
+test('near freezing nothing in a full pipe chokes it', () => {
+  for (const c of ALL) for (let T = c.freezes; T < c.freezes + 60; T += 0.37) {
+    const rho = c.saturatedLiquidDensity(T);
+    near(criticalFlow({ coolant: c, T, P: 3e5, P0: 3e5, rho, water: 1, gas: 0, gasMolesPerKg: 0, gasCp: 0, gamma: 5 / 3 }).G,
+      Math.sqrt(2 * 3e5 * rho), 1e-6, `${c.name} at ${T.toFixed(1)} K`);
+  }
+});
 
 const stops = (f: () => void, about: RegExp): void => {
   let said = '';
@@ -143,7 +165,7 @@ test('a salt line opening into the air stops the run, and says why', () => {
 });
 
 test('plants that cannot be are refused, with the reason', () => {
-  stops(() => loop(NITRATE, 400), /nitrate salt freezes at 238/);
+  stops(() => loop(NITRATE, 150), /nitrate salt .*-73/);
   const joined = (more: [string, PlantComponent][], join: [string, string][]): void => { loop(NITRATE, 600, more, join); };
   stops(() => joined([line('w', 20, 4, undefined, 400)], [['tank-a', 'w-left']]), /A circuit has one liquid/);
   stops(() => joined([['v', { id: 'v', type: 'condenser', label: 'v', position: { x: 30, y: 0 }, fluid: { coolant: 'lead' } } as unknown as PlantComponent]], []), /condenser is only modelled with water/);

@@ -731,7 +731,7 @@ export function zoneWaterEnthalpy(
  *  the heat capacity half way: the exact difference to second order. */
 function streamOffset(node: FlowNode, zone: 'liquid' | 'vapor' | 'mixture', dT: number): number {
   const coolant = coolantOf(node), T = node.fluid.temperature + 0.5 * dT, x = zoneSteamFraction(node, zone);
-  return dT * ((x < 1 ? (1 - x) * coolant.liquidSpecificHeat(T) : 0) + (x > 0 ? x * coolant.vaporCp(T) : 0));
+  return dT * ((x < 1 ? (1 - x) * coolant.liquidHeatPerDegree(T) : 0) + (x > 0 ? x * coolant.vaporCp(T) : 0));
 }
 
 /**
@@ -1980,7 +1980,12 @@ export function computeConnectionHydraulics(
   // Wall friction over every wetted passage, at the Reynolds number the
   // current flow implies (pipe-friction.ts). This is the piece that used to
   // be a constant folded into K.
-  const mu_flow = drawViscosity(upstreamNode, drawComp);
+  let mu_flow = drawViscosity(upstreamNode, drawComp);
+  // Hot liquid does not run into a pipe of solid: one end set is enough. (Gas
+  // over the solid at that end leaves a way in, as its draw says)
+  if (coolantOf(downstreamNode).solidFraction(downstreamNode.fluid.temperature) > 0) {
+    mu_flow = Math.max(mu_flow, drawViscosity(downstreamNode, drawAtEnd(downstreamNode, conn, currentFlow < 0, 0)));
+  }
   const wallFriction = passageFriction(
     connectionFrictionPassages(conn), currentFlow, rho_flow, mu_flow);
 
