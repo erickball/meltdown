@@ -458,6 +458,7 @@ export interface FlowNode {
   hydraulicDiameter: number;        // m - for heat transfer correlations
   flowArea: number;                 // m² - cross-sectional flow area
   height?: number;                  // m - vertical height (for phase separation)
+  passageLength?: number;           // m - from end to end, for a pipe or a bundle of tubes. Absent for a room or a vessel
 
   // Elevation for natural circulation: the node's base, absolute (the
   // ground under the component plus the component's own elevation)

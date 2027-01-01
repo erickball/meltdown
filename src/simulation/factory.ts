@@ -2880,6 +2880,7 @@ function createFlowNodeFromComponent(
         volume,
         hydraulicDiameter: pipe.diameter,
         flowArea: Math.PI * radius * radius,
+        passageLength: pipe.length,
         height: 0,  // Pipes are well-mixed, height doesn't affect separation
         elevation: pipeMidRun(pipe),
       };
@@ -3407,6 +3408,7 @@ function createFlowNodeFromComponent(
         label: `${component.label || 'Cross-Vessel'} Inner`,
         fluid,
         volume: innerVolume,
+        passageLength: innerVolume / (Math.PI * innerRadius * innerRadius),
         hydraulicDiameter: 2 * innerRadius,
         flowArea: Math.PI * innerRadius * innerRadius,
         height: 0,  // Horizontal, well-mixed
@@ -4668,6 +4670,7 @@ function createHeatExchangerTubeNode(component: PlantComponent, b: number): Flow
     // behave identically. Bore is OD minus two wall thicknesses; the wall
     // comes from the tube-side rating the same way the burst model sizes it.
     hydraulicDiameter: hxTubeBore(hx, tubeOD),
+    passageLength: hxTubeLength(hx),
     flowArea: (hx.tubeCount / nBundles) * Math.PI * Math.pow(hxTubeBore(hx, tubeOD) / 2, 2),
     height: hx.height,
     elevation,
@@ -4898,6 +4901,7 @@ function createCrossVesselAnnulusNode(component: PlantComponent): FlowNode {
     volume: annulusVolume,
     hydraulicDiameter,
     flowArea,
+    passageLength: cv.length,
     height: 0,  // Horizontal, well-mixed
     elevation,
   };

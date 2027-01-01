@@ -51,8 +51,8 @@
  *   the bulk temperature, and once the BULK crosses its own threshold the bulk
  *   term takes over. Ignition still EMERGES as thermal runaway rather than
  *   being a coded event - it just now runs away off a real threshold.
- * - lambda_mix = S / V^(1/3): once burning, the rate is limited by the flame
- *   crossing the node, not by kinetics. S is the flame's speed over the ground
+ * - lambda_mix = S / L: once burning, the rate is limited by the flame
+ *   crossing the node (L, a pipe's length or a room's width), not by kinetics. S is the flame's speed over the ground
  *   (flame-acceleration.ts): the mixture's own laminar burning velocity
  *   (laminarBurningVelocity below, 0.1 m/s at the lean limit to 3.05 at its
  *   rich-of-stoichiometric peak, less with steam or CO2), times its expansion,
@@ -112,7 +112,7 @@ import {
 import { waterVaporParticipant } from '../graphite';
 import { steamSpecificEnergy } from './connection-hydraulics';
 import { nodeGasVolume } from '../mixture-properties';
-import { nodeFlameSpeed } from './flame-acceleration';
+import { nodeFlameRate } from './flame-acceleration';
 
 /** Smooth logistic gate: ~0 below (x0 - few*width), ~1 above (x0 + few*width) */
 function gateAbove(x: number, x0: number, width: number): number {
@@ -540,7 +540,7 @@ export class HydrogenCombustionRateOperator implements RateOperator {
       ncg, steamMoles, node.fluid.temperature,
       HydrogenCombustionRateOperator.DELTA_U,
       HydrogenCombustionRateOperator.DELTA_U_CO);
-    const lambdaMix = nodeFlameSpeed(state, node, touching, steamMoles, laminar) / Math.cbrt(node.volume);
+    const lambdaMix = nodeFlameRate(state, node, touching, steamMoles, laminar);
     return Math.min(lambdaKin, lambdaMix * g);
   }
 

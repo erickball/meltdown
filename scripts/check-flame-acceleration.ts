@@ -78,10 +78,12 @@ test('an ice bed is the most cluttered room of its building, until it has melted
   ice.mass = was;
 });
 
-test('rich gas shut in and lit burns what it has and no more', () => {
+for (const [what, shape] of Object.entries({
+  'a tank': { type: 'tank', width: 4, height: 5.2, wallThickness: 0.08, fillLevel: 0 },
+  'a pipe': { type: 'pipe', diameter: 0.5, length: 30, thickness: 0.05 },
+})) test(`rich gas shut in ${what} and lit burns what it has and no more`, () => {
   const sim = buildSim([['ves', {
-    id: 'ves', type: 'tank', label: 'Vessel', position: { x: 0, y: 0 }, rotation: 0, elevation: 0,
-    width: 4, height: 5.2, wallThickness: 0.08, fillLevel: 0, pressureRating: 60, ports: [],
+    id: 'ves', label: 'Vessel', position: { x: 0, y: 0 }, rotation: 0, elevation: 0, pressureRating: 60, ports: [], ...shape,
     fluid: { temperature: 400, pressure: 5000, phase: 'vapor', quality: 1, flowRate: 0 },
     initialNcg: { N2: 0.9, O2: 0.24, H2: 0.45 },
   }]] as never, []);
@@ -106,6 +108,25 @@ test('rich gas shut in and lit burns what it has and no more', () => {
   assertBetween((after.water - before.water) / (burnt * 0.018), 0.999, 1.001, 'steam made, of what the hydrogen makes');
   assertBetween((after.energy - before.energy + walls() - w0) / (burnt * DU_H2), 0.98, 1.02, 'heat found, of what the hydrogen gives');
   assertBetween(peak / p0, 4, 8, 'pressure rise (8 is the most there is, NUREG/CR-5275)');
+});
+
+test('a flame in a pipe has the pipe to run up in', () => {
+  const pipe = (length: number): FlameSpace => {
+    const { state } = buildSim([['p', {
+      id: 'p', type: 'pipe', label: 'Pipe', position: { x: 0, y: 0 }, rotation: 0, elevation: 0, diameter: 0.5, length,
+      thickness: 0.02, pressureRating: 60, ports: [], fluid: { temperature: 300, pressure: 3000, phase: 'vapor', quality: 1, flowRate: 0 },
+      initialNcg: { N2: 0.55, O2: 0.15, H2: 0.3 },
+    }]] as never, []);
+    return spaceOf(state, 'p');
+  };
+  const short = pipe(3), long = pipe(30);
+  assertBetween(long.path, 30 - 1e-9, 30 + 1e-9, 'm to go');
+  assertBetween(long.areaPerVolume, 7.5, 8.5, 'm2/m3 of wall (4/D)');
+  for (const h2 of [0.12, 0.2, 0.3]) {
+    console.log(`    ${100 * h2}% H2: ${speed(h2, short).toFixed(0)} m/s in 3 m, ${speed(h2, long).toFixed(0)} in 30`);
+    assert(speed(h2, long) > speed(h2, short), 'the longer pipe is no faster');
+    assert(long.path / speed(h2, long) > 3 * short.path / speed(h2, short), 'ten times the pipe burns as soon');
+  }
 });
 
 test('gas that is not alight does not hold the plant back', () => {

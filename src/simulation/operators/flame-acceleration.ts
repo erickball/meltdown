@@ -46,6 +46,9 @@
  * and l as the eddy size in a room as in a duct. LEFT OUT: detonation and shocks;
  * flames going out in narrow gaps or when stirred too hard; gas let out sideways,
  * which slows a flame a great deal; buoyancy, which carries the weakest ones.
+ * And in a long smooth pipe the flow is taken as settled after ten diameters or so,
+ * where a real flame goes on gaining speed for many more. Bends, valves and
+ * orifices in a pipe are not in its way either.
  */
 
 import type { FlowNode, SimulationState, ConvectionConnection } from '../types';
@@ -83,7 +86,8 @@ export interface FlameSpace {
 /**
  * The space a node gives a flame. Surfaces are those the simulation exchanges heat
  * with: what stands in the gas (`obstacle`) gets in its way, the rest it runs along.
- * A node with none has its flow passage's own walls.
+ * A node with none has its flow passage's own walls. The flame goes the length of a
+ * pipe or a tube, and across anything else, taken as a cube.
  */
 export function flameSpace(state: SimulationState, node: FlowNode, touching: readonly ConvectionConnection[]): FlameSpace {
   let area = 0, drag = 0;
@@ -96,7 +100,7 @@ export function flameSpace(state: SimulationState, node: FlowNode, touching: rea
     area = 4 * node.volume / node.hydraulicDiameter;
     drag = area * WALL_FRICTION;
   }
-  return { areaPerVolume: area / node.volume, drag: drag / node.volume, path: Math.cbrt(node.volume) };
+  return { areaPerVolume: area / node.volume, drag: drag / node.volume, path: node.passageLength ?? Math.cbrt(node.volume) };
 }
 
 export interface FlameMixture {
@@ -152,11 +156,12 @@ export function flameSpeed(
   return 1 / (1 / (expansion * S * folding) + 1 / burntSoundSpeed);
 }
 
-/** m/s across a node, from its gas and what stands in it. */
-export function nodeFlameSpeed(
+/** 1/s: how often a flame could cross a node, from its gas and what stands in it. */
+export function nodeFlameRate(
   state: SimulationState, node: FlowNode, touching: readonly ConvectionConnection[], steamMoles: number, laminar: number,
 ): number {
   if (!(laminar > 0)) return 0;
   const mixture = flameMixture(node.fluid.ncg!, steamMoles, node.fluid.temperature, nodeGasVolume(node));
-  return flameSpeed(laminar, mixture, flameSpace(state, node, touching));
+  const space = flameSpace(state, node, touching);
+  return flameSpeed(laminar, mixture, space) / space.path;
 }
