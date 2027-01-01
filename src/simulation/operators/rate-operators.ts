@@ -52,6 +52,8 @@ import {
   emptyGasComposition,
   ALL_GAS_SPECIES,
   fpClassMoles,
+  gasMass as ncgGasMass,
+  gasMoles,
   GAS_PROPERTIES,
   isAerosolSpecies,
   isFissionProductClass,
@@ -779,16 +781,32 @@ export function vaporPropsFor(
   // belong to how much steam is actually there. A node with grams of humidity
   // in helium therefore prices its steam as near-ideal, which it is.
   //
-  // A LIQUID-FULL node has no resolvable vapour space (gasVolume 0) and so no
-  // partial density to divide out, but the surface split can still hand this
-  // function a vapour-exposed area - so that case needs an answer, and the
-  // physical one is saturation: a node with no room for vapour is on the dome,
-  // and the densest vapour that can exist at its temperature is the saturated
-  // one. (This is the same state nodeVaporDensity falls to for the same
-  // reason.) Not a fallback constant - a state, read from the tables.
+  // A NODE THAT HOLDS LIQUID HAS ITS VAPOUR ON THE DOME: saturated, at the
+  // node's own temperature. Only a single-phase VAPOUR node can be superheated
+  // and only there does its own steam over its own vapour volume give the
+  // density; for a two-phase node the two agree to thirteen digits anyway (the
+  // mixture solve puts the vapour on the dome), and for a liquid one there is
+  // no steam inventory to divide - `steamVaporMass` is then the node's WHOLE
+  // water mass, which is not steam at all.
+  //
+  // Dividing that by whatever pocket is left is how cb-1 of the
+  // prompt-criticality preset priced 44 TONNES of water as 1e12 kg/m3 of steam
+  // in 4e-8 m3 of vapour space, and at that density the IAPWS viscosity
+  // correlation underflows to ZERO. A zero viscosity is an infinite settling
+  // velocity (rho d^2 g / 18 mu), so the aerosol operator asked the solver for
+  // 4e11 mol/s out of a node holding 1e-8 mol, and the run threw [RK45] error
+  // 1e10 at t=0 (the first thing to ask this function for a viscosity rather
+  // than a film coefficient was the aerosol; the number was always wrong).
+  //
+  // A LIQUID-FULL node has no resolvable vapour space (gasVolume 0) either,
+  // and the surface split can still hand this function a vapour-exposed area -
+  // so that case needs an answer, and saturation is the same physical one.
+  // (It is the state nodeVaporDensity falls to, for the same reason.) Not a
+  // fallback constant - a state, read from the tables. Above the critical
+  // temperature the tables pin it at the critical density, 297 kg/m3.
   const steamProps = () => {
     const Vgas = nodeGasVolume(flowNode);
-    const rhoSteam = Vgas > 0 && steamVaporMass > 0
+    const rhoSteam = flowNode.fluid.phase === 'vapor' && Vgas > 0 && steamVaporMass > 0
       ? steamVaporMass / Vgas
       : coolant.saturatedVaporDensity(T);
     if (!(rhoSteam > 0)) {
@@ -2911,8 +2929,11 @@ export class FlowRateOperator implements RateOperator {
     const upNcg = upstreamNode.fluid.ncg;
     let gasMassInSpace = 0;
     let shareOf = (_zone: 'liquid' | 'vapor' | 'mixture'): number => 1;
-    if (upNcg && totalMoles(upNcg) > 0 && (comp.wVapor > 0 || comp.wMixture > 0)) {
-      gasMassInSpace = ncgTotalMass(upNcg);
+    if (gasMoles(upNcg) > 0 && (comp.wVapor > 0 || comp.wMixture > 0)) {
+      // GAS mass: the aerosol in the same composition is carried BY this gas
+      // (in proportion to it, below), not part of it. See gas-properties.ts,
+      // gasMass, for what counting it as gas sets off.
+      gasMassInSpace = ncgGasMass(upNcg);
       // Steam sharing the flowing space with the gas (zoneWaterShare - the
       // pressure solver weights the same split, so the two agree on how
       // much gas a line carries).

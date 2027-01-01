@@ -168,6 +168,25 @@ export function gasMoles(comp: GasComposition | undefined): number {
   return n;
 }
 
+/**
+ * kg of actual GAS in a composition: everything but the aerosol, as
+ * gasMoles() above. This is the mass a flow's gas share is measured against:
+ * aerosol RIDES the gas, it is not part of it, and counting it as gas mass
+ * sets off a feedback - a kilogram of aerosol in a water-solid node reads as
+ * a kilogram of gas, so the node's draws are read as gas-rich, so more
+ * aerosol is carried in, so it reads as more gas still. A prompt-criticality
+ * preset reached 2e11 mol of caesium iodide in a pipe that way.
+ */
+export function gasMass(comp: GasComposition | undefined): number {
+  if (!comp) return 0;
+  let mass = 0;
+  for (const s of ALL_GAS_SPECIES) {
+    if (AEROSOL_SET.has(s)) continue;
+    mass += (comp[s] ?? 0) * GAS_PROPERTIES[s].molecularWeight;
+  }
+  return mass;
+}
+
 /** mol of fission products in a composition: the classes summed, count excluded. */
 export function fpClassMoles(comp: Partial<Record<GasSpecies, number>> | undefined): number {
   if (!comp) return 0;
