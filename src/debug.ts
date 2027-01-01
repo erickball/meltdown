@@ -1520,6 +1520,9 @@ export function updateComponentDetail(
       html += `<div class="detail-row"><span class="detail-label">Barrel Inner Dia:</span><span class="detail-value">${barrelInnerDiam?.toFixed(2)} m</span></div>`;
       html += `<div class="detail-row"><span class="detail-label">Barrel Thickness:</span><span class="detail-value">${(barrelThickness * 1000)?.toFixed(0)} mm</span></div>`;
       html += `<div class="detail-row"><span class="detail-label">Barrel Gaps:</span><span class="detail-value">top: ${barrelTopGap?.toFixed(2)}m, btm: ${barrelBottomGap?.toFixed(2)}m</span></div>`;
+      const tubes = component.bottomPenetrations as number | undefined;
+      html += `<div class="detail-row"><span class="detail-label" title="Tubes through the lower head. Molten core lying on their welds can push one out long before the head itself melts.">Bottom Penetrations:</span>` +
+        `<span class="detail-value">${tubes ? `${tubes} of ${(((component.bottomPenetrationDiameter as number | undefined) ?? 0.038) * 1000).toFixed(0)} mm` : 'none'}</span></div>`;
       html += `<div class="detail-row"><span class="detail-label">Core Volume:</span><span class="detail-value">${coreVolume.toFixed(2)} m³</span></div>`;
       html += `<div class="detail-row"><span class="detail-label">Downcomer Volume:</span><span class="detail-value">${downcomerVolume.toFixed(2)} m³</span></div>`;
       html += `<div class="detail-row"><span class="detail-label">Total Volume:</span><span class="detail-value">${totalVolume.toFixed(2)} m³</span></div>`;
