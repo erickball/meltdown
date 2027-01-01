@@ -25,7 +25,7 @@ import { cloneSimulationState } from './solver';
 import { PressureSolver, type ClosureErrorDetail, type Misplaced } from './operators/pressure-solver';
 import { stampStiffOtsgTubes, completeStiffOtsgTubes } from './operators/otsg-operator';
 import { type GasComposition, ALL_GAS_SPECIES, emptyGasComposition, totalMass as ncgTotalMass, totalMoles as ncgTotalMoles, mixtureEnergy as ncgMixtureEnergy } from './gas-properties';
-import { coolantOf, type Coolant } from './coolant';
+import { coolantOf, LiquidsMeet, type Coolant } from './coolant';
 import { nodeWaterSpecificEnergy, updateLineColumns } from './operators/connection-hydraulics';
 import { exchangeLegs } from './operators/exchange-flow';
 import { updatePhaseTraffic } from './operators/phase-traffic';
@@ -2565,6 +2565,7 @@ export class RK45Solver {
           constrainedState = op.applyConstraints(constrainedState);
         }
       } catch (e) {
+        if (e instanceof LiquidsMeet) throw e;
         const message = e instanceof Error ? e.message : String(e);
         console.warn(`[RK45 computeRates] Constraint operator threw, rejecting stage: ${message}`);
         lastStageFailureReason = `a constraint operator threw on a stage: ${message}`;
@@ -2616,6 +2617,7 @@ export class RK45Solver {
       failingOp = 'starved oxidant';
       feedStarvedMetal(constrainedState, totalRates);
     } catch (e) {
+      if (e instanceof LiquidsMeet) throw e;
       const message = e instanceof Error ? e.message : String(e);
       // Throttled: a stage refusal is a normal part of finding the step size,
       // and a plant that hits one usually hits it on every retry until dt is
@@ -2958,6 +2960,7 @@ export class RK45Solver {
           }
         }
       } catch (e) {
+        if (e instanceof LiquidsMeet) throw e;
         const message = e instanceof Error ? e.message : String(e);
         console.warn(`[RK45] Implicit momentum solve failed, rejecting step: ${message}`);
         lastStageFailureReason = `the implicit momentum solve failed: ${message}`;
@@ -2978,6 +2981,7 @@ export class RK45Solver {
     try {
       this.lastStiffOtsgTubes = stampStiffOtsgTubes(state, dt);
     } catch (e) {
+      if (e instanceof LiquidsMeet) throw e;
       const message = e instanceof Error ? e.message : String(e);
       console.warn(`[RK45] Boiler tube partition failed, rejecting step: ${message}`);
       lastStageFailureReason = `a boiler tube's partition failed: ${message}`;
@@ -3008,6 +3012,7 @@ export class RK45Solver {
     try {
       this.flushedNodeSteps += this.stampFlushedNodes(state, k0, dt);
     } catch (e) {
+      if (e instanceof LiquidsMeet) throw e;
       const message = e instanceof Error ? e.message : String(e);
       console.warn(`[RK45] Flushed-node end state failed, rejecting step: ${message}`);
       lastStageFailureReason = `the end state of a flushed node failed: ${message}`;
@@ -3027,6 +3032,7 @@ export class RK45Solver {
       this.starvedOxidantSteps += planStarvedOxidant(state, k0, dt);
       this.lastStiffConvectionPairs = applyStiffConvection(state, k0, dt, this.candidateAdvectionTendency, boiling);
     } catch (e) {
+      if (e instanceof LiquidsMeet) throw e;
       const message = e instanceof Error ? e.message : String(e);
       console.warn(`[RK45] Stiff wall-exchange projection threw, rejecting step: ${message}`);
       lastStageFailureReason = `the stiff wall-exchange projection threw: ${message}`;
@@ -3082,6 +3088,7 @@ export class RK45Solver {
       try {
         constrainedStage = this.applyAllConstraints(stageState, dt);
       } catch (e) {
+        if (e instanceof LiquidsMeet) throw e;
         const message = e instanceof Error ? e.message : String(e);
         console.warn(`[RK45] Constraint operator threw on intermediate stage, rejecting: ${message}`);
         lastStageFailureReason = `a constraint operator threw on an intermediate stage: ${message}`;
@@ -3147,6 +3154,7 @@ export class RK45Solver {
         this.candidateAdvectionRates =
           this.pressureSolver.applyImplicitAdvection(newState, dt);
       } catch (e) {
+        if (e instanceof LiquidsMeet) throw e;
         const message = e instanceof Error ? e.message : String(e);
         console.warn(`[RK45] Implicit advection failed, rejecting step: ${message}`);
         lastStageFailureReason = `implicit advection failed: ${message}`;
@@ -3525,6 +3533,7 @@ export class RK45Solver {
       try {
         constrainedState = this.applyAllConstraints(newState, stepDt, true);
       } catch (e) {
+        if (e instanceof LiquidsMeet) throw e;
         const message = e instanceof Error ? e.message : String(e);
         console.warn(`[RK45] Constraint operator threw on accepted step, rejecting: ${message}`);
         rejectsThisFrame++;
@@ -3881,6 +3890,7 @@ export class RK45Solver {
     try {
       constrainedState = this.applyAllConstraints(newState, this.currentDt, true);
     } catch (e) {
+      if (e instanceof LiquidsMeet) throw e;
       const message = e instanceof Error ? e.message : String(e);
       console.warn(`[RK45 singleStep] Constraint operator threw, rejecting: ${message}`);
       this.rejectedSteps++;

@@ -1,4 +1,5 @@
 import { startLayers } from './operators/vessel-layers';
+import { coolantById, WATER } from './coolant';
 import { initScenarioState } from './scenario';
 import { createReleaseLog, NOBLE_MOL_PER_W, VOLATILE_MOL_PER_W } from './release-log';
 import { buildElectricalState, solveElectrical } from './electrical';
@@ -972,6 +973,8 @@ export function createSimulationFromPlant(plantStateIn: PlantState): SimulationS
     state.terrain = buildTerrainModel(plantState.terrain);
     state.surfaceWater = createSurfaceWaterState(state.terrain);
   }
+
+  checkCoolants(plantState);
 
   // Track which components have been processed
   const processedComponents = new Set<string>();
@@ -2498,7 +2501,7 @@ export function createSimulationFromPlant(plantStateIn: PlantState): SimulationS
             `(${(upstreamFluid.pressure / 1e5).toFixed(1)} bar, ${(upstreamFluid.temperature - 273.15).toFixed(0)}°C)`);
 
           // Recreate the fluid state with upstream conditions
-          flowNode.fluid = createFluidState(
+          flowNode.fluid = plainStart(id, upstreamFluid, upstreamFluid.phase === 'vapor' ? 0 : 1, flowNode.volume, undefined) ?? createFluidState(
             upstreamFluid.temperature,
             upstreamFluid.pressure,
             upstreamFluid.phase || 'liquid',
@@ -2822,6 +2825,72 @@ function tankContents(tank: PlantComponent, plantState: PlantState, room?: Build
   return out;
 }
 
+/** What can be filled with something other than water, and with which fluid
+ *  each of its openings deals. */
+const PLAIN_COOLANT_TYPES = ['tank', 'pipe', 'pump', 'valve', 'heatExchanger'];
+
+/** The liquid behind a component's port: `fluid.coolant`, or for an exchanger
+ *  that of the side the port is on. */
+function portCoolant(component: PlantComponent, portId: string): string | undefined {
+  const hx = component as any;
+  const fluid = component.type !== 'heatExchanger' ? component.fluid
+    : portId.includes('tube') ? hx.tubeFluid ?? hx.primaryFluid : hx.shellFluid ?? hx.secondaryFluid;
+  return coolantById(fluid?.coolant) === WATER ? undefined : fluid.coolant;
+}
+
+/** One liquid to a circuit, and only in what has been made ready for it. */
+function checkCoolants(plantState: PlantState): void {
+  for (const [id, c] of plantState.components) {
+    const hx = c as any, liquids = c.type === 'heatExchanger' ? [portCoolant(c, 'tube'), portCoolant(c, 'shell')] : [portCoolant(c, '')];
+    const other = liquids.find(l => l !== undefined);
+    if (other === undefined) continue;
+    const name = coolantById(other).name;
+    if (!PLAIN_COOLANT_TYPES.includes(c.type)) {
+      throw new Error(`[Factory] '${id}' (${c.label || c.type}) cannot hold ${name}: a ${c.type} is only modelled with water or gas`);
+    }
+    if (c.type === 'heatExchanger' && hx.tubeModel === 'moving-boundary') {
+      throw new Error(`[Factory] '${id}' (${c.label || c.type}) cannot hold ${name}: a once-through boiler has water inside its tubes and gas outside`);
+    }
+    if (c.containedBy && c.type !== 'pipe' && !['building', undefined].includes(plantState.components.get(c.containedBy)?.type)) {
+      throw new Error(`[Factory] '${id}' holds ${name} inside '${c.containedBy}': only a building can have it standing in it`);
+    }
+  }
+  for (const conn of plantState.connections) {
+    const from = plantState.components.get(conn.fromComponentId), to = plantState.components.get(conn.toComponentId);
+    if (!from || !to) continue;
+    const a = portCoolant(from, conn.fromPortId), b = portCoolant(to, conn.toPortId);
+    if (a !== b) {
+      throw new Error(`[Factory] '${conn.fromComponentId}' holds ${coolantById(a).name} and '${conn.toComponentId}', joined to it, ` +
+        `${coolantById(b).name}. A circuit has one liquid; two meet only through the tubes of a heat exchanger.`);
+    }
+  }
+}
+
+/**
+ * The start of anything filled with a liquid other than water.
+ *
+ * It is far from boiling, so its pressure says nothing of its temperature, and
+ * what stands over it is gas: the gas given, or argon at the pressure given.
+ * `level` is the share of the volume the liquid fills.
+ */
+function plainStart(
+  id: string, fluid: { coolant?: string; temperature?: number; pressure?: number } | undefined, level: number, volume: number,
+  gas: NcgPartialPressures | undefined,
+): FluidState | undefined {
+  if (!fluid?.coolant || coolantById(fluid.coolant) === WATER) return undefined;
+  const coolant = coolantById(fluid.coolant), T = fluid.temperature ?? coolant.triplePoint + 100, P = fluid.pressure ?? 1.5e5;
+  if (!(T > coolant.triplePoint)) {
+    throw new Error(`[Factory] '${id}' starts at ${(T - 273.15).toFixed(0)} °C, and ${coolant.name} freezes at ` +
+      `${(coolant.triplePoint - 273.15).toFixed(0)} °C`);
+  }
+  if (level >= 0.999) return createFluidState(T, P, 'liquid', 0, volume, undefined, coolant.id);
+  const over = gas && Object.values(gas).some(p => p > 0) ? gas : { Ar: P / 1e5 } as NcgPartialPressures;
+  const vapour = coolant.saturatedVaporDensity(T);
+  if (level <= 0.001) return createFluidState(T, 0.5 * coolant.saturationPressure(T), 'vapor', 1, volume, over, coolant.id);
+  const held = coolant.saturatedLiquidDensity(T) * level, thin = vapour * (1 - level);
+  return createFluidState(T, coolant.saturationPressure(T), 'two-phase', thin / (held + thin), volume, over, coolant.id);
+}
+
 function createFlowNodeFromComponent(
   component: PlantComponent,
   room?: BuildingRoom,
@@ -2854,7 +2923,10 @@ function createFlowNodeFromComponent(
 
       let fluid: FluidState;
 
-      if (fillLevel >= 0.999) {
+      const plain = plainStart(component.id, tank.fluid, fillLevel, volume, ncg);
+      if (plain) {
+        fluid = plain;
+      } else if (fillLevel >= 0.999) {
         // Fully liquid - use specified pressure and temperature
         // Use ?? to allow 0 pressure (clamped to minimum), || would treat 0 as falsy
         const pressure = Math.max(tank.fluid?.pressure ?? 1e6, MIN_STEAM_PRESSURE_PA);
@@ -2939,7 +3011,8 @@ function createFlowNodeFromComponent(
       return {
         id: component.id,
         label: component.label || 'Pipe',
-        fluid: createFluidState(temp, pressure, phase, quality, volume, ncg),
+        fluid: plainStart(component.id, pipe.fluid, phase === 'vapor' ? 0 : 1, volume, ncg)
+          ?? createFluidState(temp, pressure, phase, quality, volume, ncg),
         volume,
         hydraulicDiameter: pipe.diameter,
         flowArea: Math.PI * radius * radius,
@@ -3010,7 +3083,7 @@ function createFlowNodeFromComponent(
       return {
         id: component.id,
         label: component.label || 'Pump',
-        fluid: createFluidState(
+        fluid: plainStart(component.id, pump.fluid, pumpPhase === 'vapor' ? 0 : 1, volume, dry ? undefined : initialNcg) ?? createFluidState(
           temp, pressure, pumpPhase, pumpPhase === 'vapor' ? 1 : 0, volume, initialNcg
         ),
         volume,
@@ -3041,7 +3114,7 @@ function createFlowNodeFromComponent(
       return {
         id: component.id,
         label: component.label || 'Valve',
-        fluid: createFluidState(
+        fluid: plainStart(component.id, valve.fluid, valvePhase === 'vapor' ? 0 : 1, volume, valve.initialNcg) ?? createFluidState(
           temp, pressure, valvePhase, valvePhase === 'vapor' ? 1 : 0, volume, valve.initialNcg
         ),
         volume,
@@ -4738,7 +4811,7 @@ function createHeatExchangerTubeNode(component: PlantComponent, b: number): Flow
     label: nBundles > 1
       ? `${component.label || 'HX'} Tube Bundle ${b + 1}`
       : `${component.label || 'HX'} Tube`,
-    fluid: createFluidState(
+    fluid: plainStart(component.id, hx.tubeFluid ?? hx.primaryFluid, tubePhase === 'vapor' ? 0 : 1, tubeVolume, hx.initialNcg) ?? createFluidState(
       tubeTemp, tubePressure, tubePhase, tubeQuality, tubeVolume, hx.initialNcg
     ),
     volume: tubeVolume,
@@ -4822,7 +4895,8 @@ function createHeatExchangerShellNode(component: PlantComponent): FlowNode {
   return {
     id: `${component.id}-shell`,
     label: `${component.label || 'HX'} Shell`,
-    fluid: createFluidState(shellTemp, shellPressure, phase, quality, shellVolume, shellNcg),
+    fluid: plainStart(component.id, hx.shellFluid ?? hx.secondaryFluid, phase === 'vapor' ? 0 : 1, shellVolume, shellNcg)
+      ?? createFluidState(shellTemp, shellPressure, phase, quality, shellVolume, shellNcg),
     volume: shellVolume,
     hydraulicDiameter: shellHydraulicDiameter,
     flowArea: shellFlowArea,

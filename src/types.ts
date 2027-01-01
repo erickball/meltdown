@@ -25,6 +25,8 @@ export interface PhaseLayers {
 }
 
 export interface Fluid {
+  /** The liquid (simulation/coolant.ts); absent, water. */
+  coolant?: string;
   temperature: number;  // Kelvin
   pressure: number;     // Pascals
   phase: 'liquid' | 'vapor' | 'two-phase';
