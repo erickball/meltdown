@@ -154,6 +154,7 @@ import { otsgDutyFlowSlopes } from './otsg-operator';
 import { convectionFlowSlopes, expandTurbines } from './rate-operators';
 import {
   computeConnectionHydraulics,
+  lineValves,
   nodeBulkDensity,
   computeChokeLimit,
   ConnectionHydraulics,
@@ -3603,8 +3604,7 @@ export class PressureSolver {
     dt: number
   ): number {
     // Closed valve: no flow response
-    const valve = this.findValveOnConnection(state, conn.id);
-    if (valve && valve.position < 0.01) return 0;
+    if (lineValves(state, conn.id).opening < 0.01) return 0;
 
     // Check valve currently holding (no forward flow): treat as closed.
     // FlowDynamicsConstraintOperator zeroes reverse flow through check valves,
@@ -3652,21 +3652,6 @@ export class PressureSolver {
     const damping = 1 + G0 * resistanceSlope;
 
     return G0 / damping;
-  }
-
-  /**
-   * Find a valve connected to the given flow path.
-   */
-  private findValveOnConnection(
-    state: SimulationState,
-    connId: string
-  ): { position: number } | undefined {
-    for (const [, valve] of state.components.valves) {
-      if (valve.connectedFlowPath === connId) {
-        return valve;
-      }
-    }
-    return undefined;
   }
 
 }

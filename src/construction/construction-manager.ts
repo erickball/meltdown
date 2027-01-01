@@ -785,6 +785,7 @@ export class ConstructionManager {
           setpoint: (props.setpoint || 170) * 1e5,  // bar to Pa
           blowdown: (props.blowdown || 5) / 100,    // % to fraction
           capacity: props.capacity || 100,          // kg/s
+          ...(props.sticksOpen ? { sticksOpen: true } : {}),
           ports: directionalPorts,
           fluid: defaultFluid
         };
@@ -809,6 +810,7 @@ export class ConstructionManager {
           setpoint: (props.setpoint || 165) * 1e5,  // bar to Pa
           blowdown: (props.blowdown || 3) / 100,    // % to fraction
           capacity: props.capacity || 50,           // kg/s
+          ...(props.sticksOpen ? { sticksOpen: true } : {}),
           controlMode: props.initialPosition || 'auto',  // 'auto', 'open', 'closed'
           hasBlockValve: props.hasBlockValve !== false,
           ports: directionalPorts,
@@ -4594,6 +4596,9 @@ export class ConstructionManager {
     }
     if (properties.hasBlockValve !== undefined && component.type === 'valve') {
       component.hasBlockValve = properties.hasBlockValve;
+    }
+    if (properties.sticksOpen !== undefined && component.type === 'valve') {
+      component.sticksOpen = properties.sticksOpen;
     }
 
     // Relief valve / PORV specific

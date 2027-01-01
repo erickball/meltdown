@@ -21,6 +21,9 @@ import {
   createSimulationFromPlant, setSimulationRandomSeed, RK45Solver,
   writeSimulationStateToPlant, captureResumeSnapshot, transplantSimulationState,
 } from '../src/simulation';
+import { emptyGasComposition, mixtureEnergy } from '../src/simulation/gas-properties';
+import { solveMixtureState } from '../src/simulation/mixture-properties';
+import { WATER } from '../src/simulation/coolant';
 import type { SimulationState, FlowNode } from '../src/simulation/types';
 import type { PlantState, PlantComponent, Connection } from '../src/types';
 
@@ -240,6 +243,23 @@ if (turbineId) {
     `mass ${rebuiltTurb.fluid.mass.toFixed(1)} vs live ${liveTurb.fluid.mass.toFixed(1)} kg (${(dMass * 100).toFixed(1)}%)`);
 } else {
   console.log('\n(no turbine-generator in this plant - design-point scenario skipped)');
+}
+
+// 4. A trace of gas in a node full of water sits in a pocket at the water's own
+// pressure. Written as that pressure it reads back as a pocket that size of it.
+console.log('\n--- Gas in a node full of water: the same moles come back ---');
+for (const moles of [1e-3, 1, 100]) {
+  const [id, node] = [...live.flowNodes].find(([k, n]) => n.fluid.phase === 'liquid' && n.volume > 0.5 && plant.components.get(k)?.type !== 'pump')!;
+  const gas = { ...emptyGasComposition(), H2: moles }, f = node.fluid;
+  const energy = f.internalEnergy - (f.ncg ? mixtureEnergy(f.ncg, f.temperature) : 0) + mixtureEnergy(gas, f.temperature);
+  const s = solveMixtureState(f.mass, energy, node.volume, gas, f.temperature, WATER);
+  const full: FlowNode = { ...node, fluid: { ...f, ncg: gas, internalEnergy: energy, temperature: s.temperature, pressure: s.pressure, gasVolume: s.gasVolume, phase: s.phase, quality: s.quality } };
+  const copy = structuredClone(plant);
+  writeSimulationStateToPlant({ ...live, flowNodes: new Map([...live.flowNodes, [id, full]]) }, copy);
+  setSimulationRandomSeed(0);
+  const back = createSimulationFromPlant(copy).flowNodes.get(id)!.fluid;
+  check(`${moles} mol of H2 in '${id}' (${s.phase})`, Math.abs((back.ncg?.H2 ?? 0) / moles - 1) < 0.02, `came back as ${back.ncg?.H2} mol`);
+  check('  at the same pressure', Math.abs(back.pressure / s.pressure - 1) < 0.01, `${back.pressure} Pa for ${s.pressure}`);
 }
 
 console.log(failures === 0

@@ -53,8 +53,8 @@ import { PlantState } from '../types';
 import { NcgPartialPressures } from './operators';
 import { coreBedFill } from './operators/pebble-spill';
 import { coreFuelState } from './core-grid';
-import { R_GAS, GasComposition } from './gas-properties';
-import { nodeGasVolume } from './mixture-properties';
+import { R_GAS, GasComposition, mixtureEnergy, totalMoles } from './gas-properties';
+import { nodeGasVolume, vapourSpace } from './mixture-properties';
 import { hxBundleCount, hxTubeNodeId } from './hx-bundles';
 import { assignFlowConnectionIds } from './connection-ids';
 import { createSimulationFromPlant } from './factory';
@@ -94,14 +94,14 @@ function liquidVolumeFraction(node: FlowNode): number {
  * half full of air; the fallback below is the canary for any such
  * disagreement coming back.)
  */
-export function steamPartialPressurePa(node: FlowNode): number {
+export function steamPartialPressurePa(node: FlowNode, room: number = nodeGasVolume(node)): number {
   const f = node.fluid;
   if (!f.ncg) return f.pressure;
   if (!(node.volume > 0)) return f.pressure;
   // The gas's pressure over its own room (the vapour space), not the node
   let P_ncg = 0;
   for (const moles of Object.values(f.ncg)) {
-    if (moles && moles > 0) P_ncg += (moles * R_GAS * f.temperature) / nodeGasVolume(node);
+    if (moles && moles > 0) P_ncg += (moles * R_GAS * f.temperature) / room;
   }
   const P_steam = f.pressure - P_ncg;
   if (!(P_steam > 0)) {
@@ -113,6 +113,28 @@ export function steamPartialPressurePa(node: FlowNode): number {
     return f.pressure;
   }
   return P_steam;
+}
+
+/**
+ * The room createFluidState will give this much gas in this node, which is
+ * what its moles have to be priced over to be read back as they were.
+ *
+ * In a node full of water that is not the room it has now. Its pocket is at
+ * the pressure of the water round it, however small it is, and a pressure is
+ * all the initial condition says: 0.2 mmol of hydrogen in a core at 150 bar,
+ * written as "45 bar of H2", came back as the pocket 45 bar squeezes open by
+ * itself, 800 mol. So it is written at the pressure at which a pocket it
+ * opens by itself holds it, and the rest of the node's pressure as the water's.
+ */
+function writtenGasVolume(node: FlowNode): number {
+  const f = node.fluid, moles = f.ncg ? totalMoles(f.ncg) : 0;
+  if (f.phase !== 'liquid' || !(moles > 0)) return nodeGasVolume(node);
+  const coolant = coolantOf(node);
+  const specificEnergy = (f.internalEnergy - mixtureEnergy(f.ncg!, f.temperature)) / f.mass;
+  const Ts = coolant.liquidSaturationTemperature(specificEnergy);
+  const liquid = f.mass / coolant.saturatedLiquidDensity(Ts);
+  const free = Math.max(0, node.volume - liquid);
+  return vapourSpace(liquid, free + liquid, moles, f.temperature, coolant, Ts);
 }
 
 /**
@@ -143,7 +165,7 @@ function ncgToInitialBar(
 /** The pressure the factory fills this node from: over water, the steam's share
  *  of it; over anything else, all of it (plainStart). */
 function writtenPressure(node: FlowNode): number {
-  return coolantOf(node) === WATER ? steamPartialPressurePa(node) : node.fluid.pressure;
+  return coolantOf(node) === WATER ? steamPartialPressurePa(node, writtenGasVolume(node)) : node.fluid.pressure;
 }
 
 /** Write the common fluid IC fields (steam-partial-pressure convention). */
@@ -183,7 +205,7 @@ export function writeSimulationStateToPlant(sim: SimulationState, plant: PlantSt
         if (!node) break;
         writeFluidIC(c, node);
         c.fillLevel = liquidVolumeFraction(node);
-        const ncg = ncgToInitialBar(node.fluid.ncg, node.fluid.temperature, nodeGasVolume(node));
+        const ncg = ncgToInitialBar(node.fluid.ncg, node.fluid.temperature, writtenGasVolume(node));
         if (ncg) c.initialNcg = ncg; else delete c.initialNcg;
         if (node.heaterPower !== undefined) c.initialHeaterPower = node.heaterPower;
         break;
@@ -193,7 +215,7 @@ export function writeSimulationStateToPlant(sim: SimulationState, plant: PlantSt
       case 'coreBarrel': {
         if (!node) break;
         writeFluidIC(c, node);
-        const ncg = ncgToInitialBar(node.fluid.ncg, node.fluid.temperature, nodeGasVolume(node));
+        const ncg = ncgToInitialBar(node.fluid.ncg, node.fluid.temperature, writtenGasVolume(node));
         if (ncg) c.initialNcg = ncg; else delete c.initialNcg;
         break;
       }
@@ -201,7 +223,7 @@ export function writeSimulationStateToPlant(sim: SimulationState, plant: PlantSt
       case 'pump': {
         if (!node) break;
         writeFluidIC(c, node);
-        const ncg = ncgToInitialBar(node.fluid.ncg, node.fluid.temperature, nodeGasVolume(node));
+        const ncg = ncgToInitialBar(node.fluid.ncg, node.fluid.temperature, writtenGasVolume(node));
         if (ncg) c.initialNcg = ncg; else delete c.initialNcg;
         // A pump delivered dry that has since filled from its suction is
         // primed now, and re-initializes as such if something else about it
@@ -218,7 +240,7 @@ export function writeSimulationStateToPlant(sim: SimulationState, plant: PlantSt
       case 'valve': {
         if (!node) break;
         writeFluidIC(c, node);
-        const ncg = ncgToInitialBar(node.fluid.ncg, node.fluid.temperature, nodeGasVolume(node));
+        const ncg = ncgToInitialBar(node.fluid.ncg, node.fluid.temperature, writtenGasVolume(node));
         if (ncg) c.initialNcg = ncg; else delete c.initialNcg;
         const valveState = sim.components.valves.get(id);
         if (valveState) c.opening = valveState.position;
@@ -236,7 +258,7 @@ export function writeSimulationStateToPlant(sim: SimulationState, plant: PlantSt
         if (!node) break; // legacy sibling-architecture vessels have no own node
         writeFluidIC(c, node);
         c.fillLevel = liquidVolumeFraction(node);
-        const ncg = ncgToInitialBar(node.fluid.ncg, node.fluid.temperature, nodeGasVolume(node));
+        const ncg = ncgToInitialBar(node.fluid.ncg, node.fluid.temperature, writtenGasVolume(node));
         if (ncg) c.initialNcg = ncg; else delete c.initialNcg;
         break;
       }
@@ -247,7 +269,7 @@ export function writeSimulationStateToPlant(sim: SimulationState, plant: PlantSt
         const cooling = sim.components.pumps.get(id);
         if (cooling) { c.coolingWaterRunning = cooling.running; c.coolingWaterSpeed = cooling.speed; }
         c.fillLevel = liquidVolumeFraction(node);
-        const ncg = ncgToInitialBar(node.fluid.ncg, node.fluid.temperature, nodeGasVolume(node));
+        const ncg = ncgToInitialBar(node.fluid.ncg, node.fluid.temperature, writtenGasVolume(node));
         if (ncg) c.initialNcg = ncg; else delete c.initialNcg;
         break;
       }
@@ -256,7 +278,7 @@ export function writeSimulationStateToPlant(sim: SimulationState, plant: PlantSt
         if (!node) break;
         writeFluidIC(c, node);
         c.fillLevel = liquidVolumeFraction(node);
-        const ncg = ncgToInitialBar(node.fluid.ncg, node.fluid.temperature, nodeGasVolume(node));
+        const ncg = ncgToInitialBar(node.fluid.ncg, node.fluid.temperature, writtenGasVolume(node));
         if (ncg) c.initialNcg = ncg; else delete c.initialNcg;
         break;
       }
@@ -265,7 +287,7 @@ export function writeSimulationStateToPlant(sim: SimulationState, plant: PlantSt
         if (!node) break;
         writeFluidIC(c, node);
         c.fillLevel = liquidVolumeFraction(node);
-        const ncg = ncgToInitialBar(node.fluid.ncg, node.fluid.temperature, nodeGasVolume(node));
+        const ncg = ncgToInitialBar(node.fluid.ncg, node.fluid.temperature, writtenGasVolume(node));
         if (ncg) c.initialNcg = ncg; else delete c.initialNcg;
         const ice = Array.from({ length: ICE_LEVELS }, (_, k) => sim.thermalNodes.get(iceNodeId(id, k))!);
         c.iceLeft = ice.map(n => n.mass);
@@ -284,14 +306,14 @@ export function writeSimulationStateToPlant(sim: SimulationState, plant: PlantSt
         if (!node) break;
         writeFluidIC(c, node);
         c.fillLevel = liquidVolumeFraction(node);
-        const ncg = ncgToInitialBar(node.fluid.ncg, node.fluid.temperature, nodeGasVolume(node));
+        const ncg = ncgToInitialBar(node.fluid.ncg, node.fluid.temperature, writtenGasVolume(node));
         if (ncg) c.initialNcg = ncg; else delete c.initialNcg;
         // Buildings alone store TOTAL pressure; the factory subtracts the
         // NCG spec (bar over total volume) to recover the steam pressure,
         // so the total written here must use the same convention
         let ncgTotalPa = 0;
         if (ncg) for (const bar of Object.values(ncg)) ncgTotalPa += (bar as number) * 1e5;
-        c.fluid.pressure = steamPartialPressurePa(node) + ncgTotalPa;
+        c.fluid.pressure = writtenPressure(node) + ncgTotalPa;
         if (c.fanFlow > 0) c.fanRunning = fansOf(sim, id).some(p => p.running);
         break;
       }
@@ -300,17 +322,17 @@ export function writeSimulationStateToPlant(sim: SimulationState, plant: PlantSt
         const inner = sim.flowNodes.get(`${id}-inner`);
         if (inner) {
           writeFluidIC(c, inner);
-          const ncg = ncgToInitialBar(inner.fluid.ncg, inner.fluid.temperature, nodeGasVolume(inner));
+          const ncg = ncgToInitialBar(inner.fluid.ncg, inner.fluid.temperature, writtenGasVolume(inner));
           if (ncg) c.initialNcg = ncg; else delete c.initialNcg;
         }
         const annulus = sim.flowNodes.get(`${id}-annulus`);
         if (annulus) {
           if (!c.annulusFluid) c.annulusFluid = { temperature: 565, pressure: 155e5, phase: 'liquid', flowRate: 0 };
           c.annulusFluid.temperature = annulus.fluid.temperature;
-          c.annulusFluid.pressure = steamPartialPressurePa(annulus);
+          c.annulusFluid.pressure = writtenPressure(annulus);
           c.annulusFluid.phase = annulus.fluid.phase;
           c.annulusFluid.quality = annulus.fluid.quality;
-          const ncgA = ncgToInitialBar(annulus.fluid.ncg, annulus.fluid.temperature, nodeGasVolume(annulus));
+          const ncgA = ncgToInitialBar(annulus.fluid.ncg, annulus.fluid.temperature, writtenGasVolume(annulus));
           if (ncgA) c.annulusInitialNcg = ncgA; else delete c.annulusInitialNcg;
         }
         break;
@@ -331,7 +353,7 @@ export function writeSimulationStateToPlant(sim: SimulationState, plant: PlantSt
           if (!firstNode) firstNode = tubeNode;
           const f = tubeNode.fluid;
           mSum += f.mass; mT += f.mass * f.temperature; mX += f.mass * f.quality;
-          vSum += tubeNode.volume;
+          vSum += writtenGasVolume(tubeNode);
           if (f.phase === 'two-phase') anyTwoPhase = true;
           if (f.phase !== 'vapor') allVapor = false;
           if (f.phase !== 'liquid') allLiquid = false;
@@ -374,7 +396,7 @@ export function writeSimulationStateToPlant(sim: SimulationState, plant: PlantSt
           };
           c.shellFluid = shellFluid;
           if (c.secondaryFluid) Object.assign(c.secondaryFluid, shellFluid);
-          const ncg = ncgToInitialBar(shell.fluid.ncg, shell.fluid.temperature, shell.volume);
+          const ncg = ncgToInitialBar(shell.fluid.ncg, shell.fluid.temperature, writtenGasVolume(shell));
           if (ncg) c.shellInitialNcg = ncg; else delete c.shellInitialNcg;
         }
         break;

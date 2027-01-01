@@ -477,6 +477,10 @@ export interface ValveComponent extends ComponentBase {
   setpoint?: number;          // Pa - pressure at which valve opens
   blowdown?: number;          // fraction - pressure drop before reseating (e.g., 0.05 = 5%)
   capacity?: number;          // kg/s - maximum flow at rated pressure
+  /** A faulty relief valve or PORV: the first time it lifts it jams open, and
+   *  neither falling pressure nor its own switch shuts it. Only a valve in
+   *  line with it stops the flow. */
+  sticksOpen?: boolean;
   // PORV-specific properties
   controlMode?: 'auto' | 'open' | 'closed';  // Manual override mode
   hasBlockValve?: boolean;    // Has upstream isolation valve

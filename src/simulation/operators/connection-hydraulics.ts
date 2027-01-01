@@ -1417,6 +1417,27 @@ export interface ConnectionRestriction {
 }
 
 /**
+ * The valves on a line, as one. There can be several: in-line valves in series
+ * (a block valve and the relief valve behind it) fold onto the same connection
+ * (collapse-valves.ts). Their losses add, and a valve's loss goes as 1/opening²,
+ * so the line is as open as sqrt(1 / (1 + sum(1/opening² - 1))): what the one
+ * valve is when there is one, and shut when any of them is.
+ */
+export function lineValves(state: SimulationState, connId: string): { opening: number; seatArea?: number } {
+  let loss = 1;
+  let seatArea: number | undefined;
+  let only: number | undefined, count = 0;
+  for (const [, valve] of state.components.valves) {
+    if (valve.connectedFlowPath !== connId) continue;
+    count++;
+    only = valve.position;
+    loss += 1 / (valve.position * valve.position) - 1;   // infinite when shut
+    if (valve.seatArea !== undefined) seatArea = Math.min(seatArea ?? Infinity, valve.seatArea);
+  }
+  return { opening: count === 0 ? 1 : count === 1 ? only! : 1 / Math.sqrt(loss), seatArea };
+}
+
+/**
  * Resolve how far a connection is throttled, and the throat area that follows.
  *
  * The throat area is NOT a second model bolted onto the friction one - it is
@@ -1442,14 +1463,7 @@ export function connectionRestriction(
   conn: FlowConnection,
   toNode: FlowNode
 ): ConnectionRestriction {
-  let valveOpenFraction = 1.0;
-  let seatArea: number | undefined;
-  for (const [, valve] of state.components.valves) {
-    if (valve.connectedFlowPath === conn.id) {
-      valveOpenFraction = valve.position;
-      seatArea = valve.seatArea;
-    }
-  }
+  const { opening: valveOpenFraction, seatArea } = lineValves(state, conn.id);
 
   const governorValve = governorPositionFor(state, conn, toNode);
   const governorPosition = governorValve !== undefined && governorValve < 1.0

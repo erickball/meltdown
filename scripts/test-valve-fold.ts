@@ -20,6 +20,7 @@
 import { test, assert, report, buildSimFromFile } from './lib/sim-harness';
 import { collapseInlineValves, valveBodyNodeId } from '../src/simulation/collapse-valves';
 import { connectionDrawEnthalpy, getConvectionHeatRates } from '../src/simulation/operators/rate-operators';
+import { lineValves } from '../src/simulation/operators/connection-hydraulics';
 import type { SimulationState, FlowNode, FlowConnection } from '../src/simulation/types';
 
 function node(id: string, volume: number, extra: Partial<FlowNode> = {}): FlowNode {
@@ -209,6 +210,33 @@ test('two valves in series: every folded run still resolves to a live connection
     const to = state.collapsedConnections?.get(id);
     assert(to === 'c-dn', `${id} should resolve to c-dn, got '${to}'`);
   }
+});
+
+/** up -> v -> w -> down, folded onto c-dn, the valves that far open. */
+function series(v: number, w: number, more: object = {}): SimulationState {
+  const state = rig('c-dn');
+  Object.assign(state.components.valves.get('v')!, { connectedFlowPath: 'c-mid', position: v });
+  state.components.valves.set('w', { id: 'w', position: w, connectedFlowPath: 'c-dn', ...more } as never);
+  state.flowNodes.set('w', node('w', 0.15));
+  state.flowConnections = [conn('c-up', 'up', 'v'), conn('c-mid', 'v', 'w'), conn('c-dn', 'w', 'down')];
+  collapseInlineValves(state);
+  return state;
+}
+
+test('two valves in series: either one shuts the line, and their losses add', () => {
+  const opening = (v: number, w: number): number => lineValves(series(v, w), 'c-dn').opening;
+  assert(opening(0, 1) === 0 && opening(1, 0) === 0, 'either one shut should shut the line');
+  assert(opening(1, 1) === 1, 'both wide open should leave it open');
+  assert(Math.abs(opening(0.3, 1) - 0.3) < 1e-12 && Math.abs(opening(1, 0.3) - 0.3) < 1e-12, 'one throttled is that one alone');
+  // Half open is four velocity heads: 1 / sqrt(4 + 4 - 1)
+  assert(Math.abs(opening(0.5, 0.5) - 1 / Math.sqrt(7)) < 1e-12, `two half open: ${opening(0.5, 0.5)}`);
+});
+
+test('a relief valve behind a folded block valve still feels the vessel', () => {
+  const state = series(1, 0, { relief: { senseNodeId: 'v', setpoint: 1e6, blowdown: 0.05 } });
+  const sensed = state.components.valves.get('w')!.relief!.senseNodeId;
+  assert(state.flowNodes.has(sensed), `it senses '${sensed}', which is gone`);
+  assert(sensed === 'up', `it should sense 'up', got '${sensed}'`);
 });
 
 report('In-line valve folding');

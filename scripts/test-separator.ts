@@ -148,6 +148,24 @@ test('A tank\'s water stands higher round what is inside it', () => {
   between(planAreas(n).area[0], full - inside - 1e-9, full - inside + 1e-9, 'area beside');
 });
 
+test('One thing standing on another in a tank: a rounding error between them is not a gap', () => {
+  const n = barrelNode({ ...BARREL, barrelDiameter: 4, height: 20 }, T72, 0.3, 0);
+  delete n.swirl;
+  const full = Math.PI * 4, lower = 9, upper = 4, joint = 3.5 + 12.9 - 3.5;   // 12.899999999999999
+  if (joint === 12.9) throw new Error('these heights were to differ by a rounding error');
+  n.volume = full * 20 - lower * 12.9 - upper * 5;
+  n.internalObstructions = [
+    { bottomElevation: 0, topElevation: 12.9, crossSectionalArea: lower }, { bottomElevation: joint, topElevation: 17.9, crossSectionalArea: upper }];
+  if (planAreas(n).area.length !== 3) throw new Error(`${planAreas(n).area.length} pieces for three areas`);
+  // A mist all the way up, which has no level to take up an error in the volume
+  const rl = saturatedLiquidDensity(T72), rv = saturatedVaporDensity(T72), water = 1e-4 * n.volume;
+  n.fluid.mass = water * rl + (n.volume - water) * rv;
+  n.fluid.quality = (n.volume - water) * rv / n.fluid.mass;
+  n.phaseTraffic = { boiling: 0, ends: [
+    { id: 'in', lo: 0.1, hi: 0.3, liquid: 20, steam: 100, gas: 0 }, { id: 'out', lo: 19.8, hi: 20, liquid: -20, steam: -100, gas: 0 }] };
+  between(nodeVoidProfile(n).level, 0, 0.01, 'level');   // checks its own volume
+});
+
 test('The BWR preset\'s bank is built as designed', () => {
   const { state } = buildSimFromFile('src/presets/bwr.json');
   const n = state.flowNodes.get('sep-1')!;

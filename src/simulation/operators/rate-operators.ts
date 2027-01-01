@@ -79,6 +79,7 @@ import {
   calculateLiquidLevelWithObstructions,
   findCheckValveForConnection,
   computeConnectionHydraulics,
+  lineValves,
   computeChokeLimit,
   drawAtEnd,
   DrawComposition,
@@ -3538,12 +3539,7 @@ export class FlowDynamicsConstraintOperator implements ConstraintOperator {
     }
 
     // Valve position
-    let valveOpenFraction = 1.0;
-    for (const [, valve] of state.components.valves) {
-      if (valve.connectedFlowPath === conn.id) {
-        valveOpenFraction = valve.position;
-      }
-    }
+    const valveOpenFraction = lineValves(state, conn.id).opening;
 
     if (valveOpenFraction < 0.01) {
       return 0; // Valve closed

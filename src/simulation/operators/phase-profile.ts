@@ -125,7 +125,10 @@ export function planAreas(node: FlowNode): { z: number[]; area: number[] } {
   for (const o of inside) taken += o.crossSectionalArea * (Math.min(H, o.topElevation) - Math.max(0, o.bottomElevation));
   const full = (node.volume + taken) / H;
   const z = [0, H, ...inside.flatMap(o => [o.bottomElevation, o.topElevation])]
-    .filter(v => v >= 0 && v <= H).sort((a, b) => a - b).filter((v, i, all) => i === 0 || v > all[i - 1]);
+    .filter(v => v >= 0 && v <= H).sort((a, b) => a - b)
+    // (One thing standing on another: 15.9 and 15.899999999999999 are one height)
+    .filter((v, i, all) => i === 0 || v > all[i - 1] + 1e-9 * H);
+  z[z.length - 1] = H;
   const area = z.slice(1).map((top, i) => {
     const mid = (top + z[i]) / 2;
     let a = full;

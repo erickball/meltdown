@@ -66,6 +66,7 @@ const TESTS: TestDef[] = [
   { file: 'scripts/test-valve-fold.ts', fast: true },
   { file: 'scripts/test-locked-feed-line.ts', fast: false },
   { file: 'scripts/test-valve-seat.ts', fast: true },
+  { file: 'scripts/test-stuck-relief.ts', fast: true },
   { file: 'scripts/test-loop-authority.ts', fast: false },
   { file: 'scripts/test-replay-seek.ts', fast: true },
   { file: 'scripts/test-history-epochs.ts', fast: true },

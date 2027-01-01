@@ -217,7 +217,7 @@ export class ControlSystemOperator implements ConstraintOperator {
   private tripPoint(valve: ValveState): { at: number; rising: boolean } | undefined {
     if (valve.blowout) return valve.blowoutOpen ? undefined : { at: valve.blowout.differential, rising: true };
     const relief = valve.relief;
-    if (!relief || valve.powered === false || relief.controlMode === 'open' || relief.controlMode === 'closed') return undefined;
+    if (!relief || (relief.sticksOpen && valve.reliefOpen) || valve.powered === false || relief.controlMode === 'open' || relief.controlMode === 'closed') return undefined;
     return valve.reliefOpen ? { at: relief.setpoint * (1 - relief.blowdown), rising: false } : { at: relief.setpoint, rising: true };
   }
 
@@ -424,10 +424,13 @@ export class ControlSystemOperator implements ConstraintOperator {
       const P = this.readSensed(state, valve, dt);
 
       let demandOpen: boolean;
+      if (relief.sticksOpen && valve.reliefOpen) {
+        demandOpen = true;   // jammed: neither pressure, switch nor lost power shuts it
+      }
       // A PORV is held open by its solenoid: with no DC power it closes,
       // whatever the pressure or the operator's switch says. (Spring safety
       // valves are not loads and never carry the flag.)
-      if (valve.powered === false) {
+      else if (valve.powered === false) {
         demandOpen = false;
       } else switch (relief.controlMode) {
         case 'open': demandOpen = true; break;

@@ -590,6 +590,7 @@ export const componentDefinitions: Record<string, {
       { name: 'pressureRating', type: 'number', label: 'Pressure Rating', default: 200, min: 1, max: BODY_RATING_MAX, step: 5, unit: 'bar', codeLimit: codeRatingLimit('seamless', 'inner'), help: 'Body design pressure - should comfortably exceed the set pressure. Burst point and cost follow the rating.' + CODE_LIMIT_HELP },
       { name: 'setpoint', type: 'number', label: 'Set Pressure', default: 170, min: 1, max: BODY_RATING_MAX, step: 1, unit: 'bar', help: 'Pressure at which valve opens' },
       { name: 'blowdown', type: 'number', label: 'Blowdown', default: 5, min: 1, max: 20, step: 1, unit: '%', help: 'Pressure drop before reseating (% of setpoint)' },
+      { name: 'sticksOpen', type: 'checkbox', label: 'Sticks Open', default: false, help: 'A fault: the first time this valve lifts it jams open, and neither falling pressure nor its own switch shuts it. Only closing another valve in line with it stops the flow.' },
       // Capacity calculated using critical (choked) flow for steam
       // For critical flow: m_dot = Cd * A * P * sqrt(k * M / (R * T)) * (2/(k+1))^((k+1)/(2*(k-1)))
       // Simplified: m_dot ≈ Cd * A * P * 0.67 / sqrt(T) for steam (k≈1.3)
@@ -627,6 +628,7 @@ export const componentDefinitions: Record<string, {
         { value: 'closed', label: 'Forced Closed' }
       ]},
       { name: 'hasBlockValve', type: 'checkbox', label: 'Has Block Valve', default: true, help: 'Upstream isolation valve for maintenance' },
+      { name: 'sticksOpen', type: 'checkbox', label: 'Sticks Open', default: false, help: 'A fault: the first time this valve lifts it jams open, and neither falling pressure nor its own switch shuts it. Only closing another valve in line with it stops the flow.' },
       // Capacity calculated using critical (choked) flow for steam
       { name: 'capacity', type: 'calculated', label: 'Relieving Capacity', default: 0, unit: 'kg/s',
         calculate: (p) => {

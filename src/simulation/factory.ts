@@ -1069,6 +1069,7 @@ export function createSimulationFromPlant(plantStateIn: PlantState): SimulationS
             blowdown: valve.blowdown ?? 0.05,
             senseNodeId: '', // Resolved after connections are processed
             controlMode: valve.valveType === 'porv' ? (valve.controlMode ?? 'auto') : 'auto',
+            ...(valve.sticksOpen ? { sticksOpen: true } : {}),
           };
           valveState.reliefOpen = (valveState.position ?? 0) > 0.01;
           state.components.valves.set(valveState.id, valveState);

@@ -300,6 +300,14 @@ function repointNode(state: SimulationState, valveId: string, hostId: string): v
   const burst = state.burstStates?.get(valveId);
   if (burst) burst.nodeId = hostId;
 
+  // So does a relief valve or a panel beyond it: a PORV behind its open block
+  // valve feels what the block valve's body is part of.
+  for (const valve of state.components.valves.values()) {
+    if (valve.relief?.senseNodeId === valveId) valve.relief.senseNodeId = hostId;
+    if (valve.blowout?.fromNodeId === valveId) valve.blowout.fromNodeId = hostId;
+    if (valve.blowout?.toNodeId === valveId) valve.blowout.toNodeId = hostId;
+  }
+
   // Controllers that measured the body measure the host. Only the kinds whose
   // targetId IS a flow node - the rest name a connection, a component or
   // nothing, and must not be touched.

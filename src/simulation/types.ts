@@ -2041,6 +2041,7 @@ export interface ValveState {
     blowdown: number;               // fraction - reseat at setpoint*(1-blowdown)
     senseNodeId: string;            // flow node whose pressure actuates the valve
     controlMode: 'auto' | 'open' | 'closed';  // PORV manual override ('auto' for safeties)
+    sticksOpen?: boolean;           // jams open the first time it lifts (ValveComponent.sticksOpen)
   };
   reliefOpen?: boolean;             // latch state between pop and reseat pressures
   /** Relief valves and blowout panels: the pressure (or difference) that works
