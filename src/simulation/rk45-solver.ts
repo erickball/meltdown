@@ -61,7 +61,7 @@ export interface FlowNodeRates {
   dOtsgM1?: number;       // kg/s - OTSG subcooled-section mass rate (its partition state)
   dOtsgU1?: number;       // W    - and its energy rate: the slug carries its own
   dOtsgSteam?: number;    // kg/s - OTSG steam beyond the developed boiling section's (OtsgSlug.steamExcess)
-  dDepositedCsI?: number; // mol/s - CsI aerosol plating out onto this node's surfaces
+  dDeposited?: GasComposition; // mol/s per class - aerosol plating out onto this node's surfaces
   /** What a reaction over a node's water does to the gas there: kg/s of steam it
    *  makes (less what it uses up), and W of heat it leaves in the gas. Part of
    *  dMass and dEnergy, not on top of them: they say how much of the node's
@@ -329,8 +329,12 @@ export function addRates(a: StateRates, b: StateRates): StateRates {
         combined.dNcg[species] = (aRates.dNcg?.[species] ?? 0) + (bRates.dNcg?.[species] ?? 0);
       }
     }
-    if (aRates.dDepositedCsI !== undefined || bRates.dDepositedCsI !== undefined) {
-      combined.dDepositedCsI = (aRates.dDepositedCsI ?? 0) + (bRates.dDepositedCsI ?? 0);
+    if (aRates.dDeposited || bRates.dDeposited) {
+      combined.dDeposited = emptyGasComposition();
+      for (const species of ALL_GAS_SPECIES) {
+        combined.dDeposited[species] =
+          (aRates.dDeposited?.[species] ?? 0) + (bRates.dDeposited?.[species] ?? 0);
+      }
     }
     if (aRates.dGasSteam !== undefined || bRates.dGasSteam !== undefined) {
       combined.dGasSteam = (aRates.dGasSteam ?? 0) + (bRates.dGasSteam ?? 0);
@@ -500,8 +504,9 @@ export function accumulateRates(target: StateRates, source: StateRates, factor =
     if (r.dOtsgM1 !== undefined) t.dOtsgM1 = (t.dOtsgM1 ?? 0) + r.dOtsgM1 * factor;
     if (r.dOtsgU1 !== undefined) t.dOtsgU1 = (t.dOtsgU1 ?? 0) + r.dOtsgU1 * factor;
     if (r.dOtsgSteam !== undefined) t.dOtsgSteam = (t.dOtsgSteam ?? 0) + r.dOtsgSteam * factor;
-    if (r.dDepositedCsI !== undefined) {
-      t.dDepositedCsI = (t.dDepositedCsI ?? 0) + r.dDepositedCsI * factor;
+    if (r.dDeposited) {
+      if (!t.dDeposited) t.dDeposited = emptyGasComposition();
+      for (const species of ALL_GAS_SPECIES) t.dDeposited[species] += r.dDeposited[species] * factor;
     }
     if (r.dGasSteam !== undefined) t.dGasSteam = (t.dGasSteam ?? 0) + r.dGasSteam * factor;
     if (r.dGasHeat !== undefined) t.dGasHeat = (t.dGasHeat ?? 0) + r.dGasHeat * factor;
@@ -618,8 +623,9 @@ export function scaleRates(rates: StateRates, factor: number): StateRates {
         scaled.dNcg[species] = r.dNcg[species] * factor;
       }
     }
-    if (r.dDepositedCsI !== undefined) {
-      scaled.dDepositedCsI = r.dDepositedCsI * factor;
+    if (r.dDeposited) {
+      scaled.dDeposited = emptyGasComposition();
+      for (const species of ALL_GAS_SPECIES) scaled.dDeposited[species] = r.dDeposited[species] * factor;
     }
     if (r.dGasSteam !== undefined) scaled.dGasSteam = r.dGasSteam * factor;
     if (r.dGasHeat !== undefined) scaled.dGasHeat = r.dGasHeat * factor;
@@ -816,9 +822,13 @@ export function applyRatesToState(state: SimulationState, rates: StateRates, dt:
         }
       }
 
-      // Accumulate plated-out CsI (its removal from the gas is in dNcg)
-      if (nodeRates.dDepositedCsI !== undefined) {
-        node.depositedCsI = Math.max(0, (node.depositedCsI ?? 0) + nodeRates.dDepositedCsI * dt);
+      // Accumulate plated-out aerosol (its removal from the gas is in dNcg)
+      if (nodeRates.dDeposited) {
+        if (!node.deposited) node.deposited = emptyGasComposition();
+        for (const species of ALL_GAS_SPECIES) {
+          const d = nodeRates.dDeposited[species];
+          if (d !== 0) node.deposited[species] = Math.max(0, node.deposited[species] + d * dt);
+        }
       }
     }
   }

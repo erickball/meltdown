@@ -40,6 +40,7 @@ import {
   totalMass as ncgTotalMass,
   mixtureCp,
   mixtureEnergy,
+  gasMoles,
   mixtureViscosity,
   R_GAS,
 } from '../gas-properties';
@@ -1636,7 +1637,7 @@ export function drawViscosity(node: FlowNode, draw: DrawComposition): number {
   const coolant = coolantOf(node);
   const T = node.fluid.temperature;
   const ncg = node.fluid.ncg;
-  const muGas = ncg && totalMoles(ncg) > 0 ? mixtureViscosity(ncg, T) : 0;
+  const muGas = gasMoles(ncg) > 0 ? mixtureViscosity(ncg!, T) : 0;
 
   const muLiquid = coolant.liquidViscosity(T);
   const rhoVapor = nodeVaporDensity(node);

@@ -16,20 +16,13 @@ import { type GasSpecies, emptyGasComposition, R_GAS, ALL_GAS_SPECIES, mixtureEn
  * NCG initial condition as partial pressures in bar.
  * Used for specifying initial gas content in components.
  */
-export interface NcgPartialPressures {
-  N2?: number;   // bar
-  O2?: number;
-  H2?: number;
-  He?: number;
-  CO?: number;
-  CO2?: number;
-  Xe?: number;
-  Ar?: number;
-  CsI?: number;  // fission-product aerosol (never a sensible initial fill)
-  AeroN?: number;  // its particle count (never a sensible initial fill)
-  FuelVapor?: number;  // fire product (never a sensible initial fill)
-  HCl?: number;        // fire product (never a sensible initial fill)
-}
+/**
+ * Partial pressure in bar of any species the plant knows. The fission
+ * product classes, their particle count, and the fire products (FuelVapor,
+ * HCl) are never a sensible initial fill, but nothing stops a plant file
+ * from naming one, and a state rebuilt from a save may carry it.
+ */
+export type NcgPartialPressures = Partial<Record<GasSpecies, number>>;
 
 // ============================================================================
 // Utility function to initialize fluid state from T, P, phase

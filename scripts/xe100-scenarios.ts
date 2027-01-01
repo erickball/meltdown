@@ -31,6 +31,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import { fileURLToPath } from 'url';
 import { buildSimFromFile } from './lib/sim-harness';
+import { fpClassMoles } from '../src/simulation/gas-properties';
 import { getGraphiteOxidationDiagnostics } from '../src/simulation/operators/graphite-oxidation';
 import { trisoFailedFraction } from '../src/simulation/triso';
 import { exposedParticleFraction } from '../src/simulation/operators/graphite-oxidation';
@@ -165,7 +166,7 @@ if (fp?.trisoDefectFraction !== undefined) {
   console.log(`  Released from fuel: noble ${(1 - fp.nobleGas / fp.initialNobleGas!).toExponential(2)}, ` +
     `volatile ${(1 - fp.volatile / fp.initialVolatile!).toExponential(2)}; ` +
     `to environment: Xe ${(st().environmentalRelease?.Xe ?? 0).toExponential(2)} mol, ` +
-    `CsI ${(st().environmentalRelease?.CsI ?? 0).toExponential(2)} mol`);
+    `aerosol ${fpClassMoles(st().environmentalRelease).toExponential(2)} mol`);
 }
 const gox = st().thermalNodes.get('cb-1-clad')?.graphiteOxidation;
 if (gox) {

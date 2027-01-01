@@ -2,10 +2,14 @@
  * From moles to becquerels: the plant's release log plus what a core holds gives
  * the activity in each puff at the time it left.
  *
- * WHAT THE PLANT CAN TELL APART. It follows two things out of the fuel: noble
- * gas, and one volatile aerosol it calls CsI. So iodine and cesium (and
- * rubidium) leave in the same proportion, and nothing else leaves at all: no
- * tellurium, ruthenium, strontium or silver, and no organic or elemental iodine.
+ * WHAT THE PLANT CAN TELL APART. The gas composition now carries a fission
+ * product class per NUREG-1465 group, but the fuel still lets go of only two
+ * pools - noble gas, and a lumped volatile that comes out as caesium and
+ * iodine - so the activity here is still split between the noble and the
+ * iodine+caesium nuclide groups in fixed proportion, and tellurium,
+ * ruthenium, strontium and silver arrive as nothing. Per-class release is
+ * the next step; per-class ACTIVITY (a nuclide mix for each class) is what
+ * this file will read once that lands.
  */
 import { NOBLE_MOL_PER_W, type ReleaseRecord } from '../simulation/release-log';
 import { decay, irradiate, noActivity, nuclideIndex, NUCLIDES, type Activities, type NuclideGroup } from './decay';
@@ -93,7 +97,7 @@ export function puffsFrom(log: ReleaseRecord, perWatt: CoreInventory, priorPower
         start: seg.start, end: seg.end, height: seg.height,
         molK: seg.molK / seconds, mass: (seg.gasMass + seg.steamMass) / seconds,
         noble: share(seg.xe, bin.noble, k => log.sources[k].initialNoble, GROUPS.noble),
-        aerosol: share(seg.csi, bin.volatile, k => log.sources[k].initialVolatile, GROUPS.aerosol),
+        aerosol: share(seg.aerosol, bin.volatile, k => log.sources[k].initialVolatile, GROUPS.aerosol),
       });
     }
     held.forEach((a, k) => { held[k] = on(a, k, bin.end - bin.start); });

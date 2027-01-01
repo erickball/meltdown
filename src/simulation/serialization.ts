@@ -16,8 +16,8 @@
  */
 
 import { hxMigrateTubeCount } from './hx-bundles';
-import { seedAerosolCount } from './aerosol';
-import { cloneGasComposition } from './gas-properties';
+import { aerosolMass, hasParticles, seedAerosolCount } from './aerosol';
+import { cloneGasComposition, emptyGasComposition, type GasComposition } from './gas-properties';
 import { migrateBuildingWall } from './wall-sizing';
 import { SimulationState } from './types';
 import type { PlantState, PlantComponent } from '../types';
@@ -132,15 +132,47 @@ export function restoreDerivedState(
   // Every composition in the state therefore comes back through
   // cloneGasComposition, which spells out the species the save is missing.
   for (const node of state.flowNodes.values()) {
-    if (node.fluid.ncg) node.fluid.ncg = cloneGasComposition(node.fluid.ncg);
+    if (node.fluid.ncg) node.fluid.ncg = splitLegacyCsI(cloneGasComposition(node.fluid.ncg));
     for (const region of [node.layers?.upper, node.layers?.at.lower, node.layers?.at.upper]) {
-      if (region?.gas) region.gas = cloneGasComposition(region.gas);
+      if (region?.gas) region.gas = splitLegacyCsI(cloneGasComposition(region.gas));
     }
     for (const half of [node.layers?.both?.lower, node.layers?.both?.upper]) {
-      if (half?.fluid.ncg) half.fluid.ncg = cloneGasComposition(half.fluid.ncg);
+      if (half?.fluid.ncg) half.fluid.ncg = splitLegacyCsI(cloneGasComposition(half.fluid.ncg));
     }
+    // Plate-out was one number, of the same lumped species (FlowNode.deposited)
+    const legacyDeposited = (node as unknown as Record<string, number>).depositedCsI;
+    if (legacyDeposited !== undefined) {
+      delete (node as unknown as Record<string, unknown>).depositedCsI;
+      if (legacyDeposited > 0) {
+        node.deposited = node.deposited ?? emptyGasComposition();
+        node.deposited.Cs += legacyDeposited;
+        node.deposited.I += legacyDeposited;
+      }
+    }
+    if (node.deposited) node.deposited = splitLegacyCsI(cloneGasComposition(node.deposited));
   }
-  if (state.environmentalRelease) state.environmentalRelease = cloneGasComposition(state.environmentalRelease);
+  if (state.environmentalRelease) {
+    state.environmentalRelease = splitLegacyCsI(cloneGasComposition(state.environmentalRelease));
+  }
+}
+
+/**
+ * Saves from before the fission products were split into classes carry one
+ * lumped species, CsI, for every volatile the fuel had let go. A mole of it
+ * was a mole of caesium iodide, so it comes back as a mole of the caesium
+ * class and a mole of the iodine class - the same mass, in the two classes
+ * the lump was named after. What it cannot recover is what the other classes
+ * (Te, Ba/Sr, the noble metals) would have held: nothing released them then,
+ * so they are empty, and a reloaded accident under-reports them exactly as
+ * the run that saved it did.
+ */
+function splitLegacyCsI(comp: GasComposition): GasComposition {
+  const loose = comp as unknown as Record<string, number | undefined>;
+  const csi = loose.CsI;
+  if (csi === undefined) return comp;
+  delete loose.CsI;
+  if (csi > 0) { comp.Cs += csi; comp.I += csi; }
+  return comp;
 }
 
 /**
@@ -236,7 +268,7 @@ export function deserializeSimulationState(
   // as fine, and as slow to settle, as this model ever makes it, so what was
   // in the air stays in the air a while longer than it should.
   const sizeless = Array.from(state.flowNodes.values())
-    .filter(n => (n.fluid.ncg?.CsI ?? 0) > 0 && !((n.fluid.ncg?.AeroN ?? 0) > 0));
+    .filter(n => n.fluid.ncg && aerosolMass(n.fluid.ncg) > 0 && !hasParticles(n.fluid.ncg));
   if (sizeless.length > 0) {
     for (const n of sizeless) seedAerosolCount(n.fluid.ncg!);
     onLoss(

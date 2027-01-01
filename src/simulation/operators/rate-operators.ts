@@ -43,13 +43,18 @@ import { solveMixtureState, nodeGasVolume, type MixtureState } from '../mixture-
 import { simulationConfig } from '../types';
 import { GAP_TIME } from './rod-burst';
 import { sicDamageRate, trisoFailedFraction, type TrisoKernel } from '../triso';
-import { AEROSOL_MOL_PER_MOL_CSI } from '../aerosol';
+import { AEROSOL_MOL_PER_KG } from '../aerosol';
+/** kg/mol of the two classes the lumped volatile pool comes out as. */
+const M_CS = GAS_PROPERTIES.Cs.molecularWeight, M_I = GAS_PROPERTIES.I.molecularWeight;
 import {
   totalMoles,
   totalMass as ncgTotalMass,
   emptyGasComposition,
   ALL_GAS_SPECIES,
+  fpClassMoles,
+  GAS_PROPERTIES,
   isAerosolSpecies,
+  isFissionProductClass,
   mixtureCv,
   mixtureEnergy,
   R_GAS,
@@ -739,6 +744,16 @@ export function vaporPropsFor(
   if (hit) return hit;
   const T = flowNode.fluid.temperature;
   const ncg = flowNode.fluid.ncg;
+  // TOTAL moles, aerosol included, where the three places that weight gas
+  // against steam or water use gasMoles() instead. The difference here is not
+  // a weight but a BRANCH: with no steam, a composition with any moles at all
+  // takes the dry-gas path below. Counting only gas moves that branch point
+  // to the last gas molecule out of a drying node, and the layered vessel
+  // diverges on it ('drained through the bottom until it is dry' piles water
+  // into cb-1) - the node is marginal on film conduction and the step change
+  // in properties is what tips it. A space holding nothing but 1e-46 mol of
+  // caesium is priced as that aerosol either way, which is a fiction; it is
+  // a fiction multiplied by a vapour-exposed area of nearly zero.
   const nNcg = ncg ? totalMoles(ncg) : 0;
   // Steam sharing the vapor space (all water for a vapor node, the vapor
   // fraction for a two-phase node)
@@ -1850,13 +1865,14 @@ export class HeatGenerationRateOperator implements RateOperator {
               let totalEscapedMoles = 0;
               const nodeMoles: Array<[string, number]> = [];
               for (const [fnId, fn] of state.flowNodes) {
-                const moles = (fn.fluid.ncg?.Xe ?? 0) + (fn.fluid.ncg?.CsI ?? 0) + (fn.depositedCsI ?? 0);
+                const moles = (fn.fluid.ncg?.Xe ?? 0) + fpClassMoles(fn.fluid.ncg) +
+                  fpClassMoles(fn.deposited);
                 if (moles > 0 && !fn.isBoundary) nodeMoles.push([fnId, moles]);
                 if (moles > 0) totalEscapedMoles += moles;
               }
               // Environment share simply leaves the plant energy balance
               totalEscapedMoles += (state.environmentalRelease?.Xe ?? 0) +
-                (state.environmentalRelease?.CsI ?? 0);
+                fpClassMoles(state.environmentalRelease);
 
               if (totalEscapedMoles > 0) {
                 deposit -= escapedPower;
@@ -2793,7 +2809,9 @@ export class FlowRateOperator implements RateOperator {
         // Mass and particle count are caught in the same proportion - one
         // cloud - but only the mass is what the room then holds.
         const caught = isAerosolSpecies(species) ? molesTransferred * filtered : 0;
-        if (caught > 0 && species === 'CsI') upRates.dDepositedCsI = (upRates.dDepositedCsI ?? 0) + caught;
+        if (caught > 0 && isFissionProductClass(species)) {
+          (upRates.dDeposited ??= emptyGasComposition())[species] += caught;
+        }
         downRates.dNcg[species] += molesTransferred - caught;
         totalMolesTransferred += molesTransferred;
       }
@@ -2847,7 +2865,7 @@ export class FlowRateOperator implements RateOperator {
         const T = gasShare > 0 ? TGas : upstreamNode.fluid.temperature;
         const moles = (gasShare > 0 ? gasShare * totalMoles(upNcg!) : 0) + steamFlow / coolantOf(upstreamNode).molarMass;
         bookRelease(rates.releaseBooks ??= new Map(), conn.id, [
-          gasShare * (upNcg?.Xe ?? 0), gasShare * (upNcg?.CsI ?? 0) * (1 - filtered),
+          gasShare * (upNcg?.Xe ?? 0), gasShare * fpClassMoles(upNcg) * (1 - filtered),
           gasShare > 0 ? gasFlow : 0, steamFlow, waterFlow - steamFlow, moles * T,
         ]);
       }
@@ -4458,11 +4476,11 @@ export function bookCladdingReaction(
  * Constants are fit so release is negligible below ~1300 K, ~1%/20 min at
  * 1600 K (failed cladding, hot fuel), and minutes-scale at fuel melting -
  * so the release curve tracks damage severity with no discrete "clad
- * failure" or "melt" events. Volatiles (CsI) come out ~3x slower than noble
+ * failure" or "melt" events. Volatiles come out ~3x slower than noble
  * gases at the same temperature.
  *
  * Released moles enter the associated coolant node's NCG as Xe (noble
- * gases) and CsI (volatile aerosol) and from there ride the ordinary NCG
+ * gases) and the caesium and iodine classes and from there ride the ordinary NCG
  * transport - out breaks, through valves, into containment, to the
  * environment (tracked in state.environmentalRelease when they cross a
  * boundary node). The aerosol is booked with the count of particles it
@@ -4688,8 +4706,15 @@ export class FissionProductReleaseOperator implements RateOperator {
         const targetRates = rates.flowNodes.get(loc.target) || { dMass: 0, dEnergy: 0 };
         if (!targetRates.dNcg) targetRates.dNcg = emptyGasComposition();
         targetRates.dNcg.Xe += -dNoble;
-        targetRates.dNcg.CsI += -dVolatile;
-        targetRates.dNcg.AeroN += -dVolatile * AEROSOL_MOL_PER_MOL_CSI;
+        // The volatile inventory is still one lumped pool in the fuel; it
+        // comes out as the caesium iodide it was calibrated as, a mole of
+        // each element per mole of the pool, which is the same mass as
+        // before the classes existed. Per-class inventories and per-class
+        // release rates are the next step - until then Te, BaSr, Ru, Ce, La
+        // and Ag are released by nothing.
+        targetRates.dNcg.Cs += -dVolatile;
+        targetRates.dNcg.I += -dVolatile;
+        targetRates.dNcg.AeroN += -dVolatile * (M_CS + M_I) * AEROSOL_MOL_PER_KG;
         const Cv_Xe = 12.47; // J/mol-K, monatomic
         targetRates.dEnergy += (-dNoble - dVolatile) * Cv_Xe * targetNode.fluid.temperature;
         rates.flowNodes.set(loc.target, targetRates);
