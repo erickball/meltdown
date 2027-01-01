@@ -270,7 +270,7 @@ function addMix(color: PartColor, mix: ReturnType<typeof fluidMixture>, tint: (c
 }
 
 /** Concrete that a part shows the temperature of, when it is cold. */
-const BARE_CONCRETE = '#8f8d86';
+const BARE_CONCRETE = '#8f8d86', BARE_STEEL = '#8c8478';
 
 function toPartColor(css: string, glow: number): PartColor {
   const c = parseColor(css);
@@ -423,7 +423,7 @@ export function partColors(model: Scene3DModel, plantState: PlantState, simState
 
     if (src.kind === 'solidNode') {
       const K = simState?.thermalNodes.get(src.nodeId)?.temperature;
-      const c = hotColor(BARE_CONCRETE, K);
+      const c = hotColor(part.material === 'concrete' ? BARE_CONCRETE : BARE_STEEL, K);
       out.set(part.id, toPartColor(c, K === undefined ? 0 : incandescentIntensity(K)));
       continue;
     }

@@ -24,6 +24,7 @@
  *    kept as drawn. Where several runs share a cell they are laid side by
  *    side for drawing (laneOffsetRoutes) - the stored geometry is unchanged.
  */
+import { RECOMBINER_DEPTH, recombinerBank } from '../recombiner-geometry';
 import { Point, PlantComponent, Port, Connection, PlantState, PipeComponent, waterBodyOf, connectionDrawElevation, generatorSide } from '../types';
 import { getComponentSize, getDefaultComponentSize } from './component-size';
 
@@ -110,6 +111,7 @@ export function footprintFromSize(type: string, size: { width: number; height: n
     const w = tiles(size.width);
     return { w, d: w };
   }
+  if (type === 'recombiner') return { w: tiles(size.width), d: tiles(RECOMBINER_DEPTH) };
   if (type === 'heatExchanger' && size.height > size.width) {
     // Vertical shell: a cylinder standing on end
     const w = tiles(size.width);
@@ -119,6 +121,10 @@ export function footprintFromSize(type: string, size: { width: number; height: n
 }
 
 export function componentFootprint(component: PlantComponent): Footprint {
+  if (component.type === 'recombiner') {
+    const bank = recombinerBank(component);
+    return { w: tiles(bank.width), d: tiles(bank.depth) };
+  }
   return footprintFromSize(component.type, getComponentSize(component));
 }
 

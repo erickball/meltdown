@@ -411,7 +411,7 @@ export function readComponentOption(optionName: string, component: Record<string
       return value * 100;  // 0-1 to %
     }
     // Convert m to mm for tube OD (stored in meters)
-    if (optionName === 'tubeOD') {
+    if (optionName === 'tubeOD' || optionName === 'bottomPenetrationDiameter') {
       return value * 1000;  // m to mm
     }
     return value;

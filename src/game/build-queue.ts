@@ -45,7 +45,8 @@
  * and there is nothing to be late for.
  */
 
-import { PlantComponent, PipeComponent, Connection } from '../types';
+import { PlantComponent, PipeComponent, RecombinerComponent, Connection } from '../types';
+import { recombinerCapacity } from '../recombiner-geometry';
 import { pipeSteelMassPerMetre, vesselSteelMass } from '../construction/cost-estimation';
 
 /** Mass per metre of the anchoring line: 12" service water at 16 bar. */
@@ -384,6 +385,10 @@ export function componentBuildMassKg(component: PlantComponent): number {
     case 'battery':
       // Lead-acid cells with their racks: ~35 kg per kWh.
       return 35 * Math.max(num(c.capacityKWh, 250), 1e-6);
+
+    case 'recombiner':
+      // About 130 kg for a large one: most of it the box, which every size has
+      return 50 * num(c.units, 1) + 80 * recombinerCapacity(c as unknown as RecombinerComponent);
 
     case 'iceCondenser':
       // The ice, and about a third as much again in baskets, frames and insulated walls

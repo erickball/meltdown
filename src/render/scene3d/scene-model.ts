@@ -54,6 +54,7 @@ import { buildingFloorUnder, foundationsFor, padMargin, PAD_THICKNESS_M } from '
 import { exhaustDucts, ExhaustDuct } from './exhaust';
 import { easeJogs } from './pipe-jogs';
 import * as equipment from './equipment';
+import { catalystNodeId } from '../../simulation/operators/recombiner';
 import { iceBasketPositions, iceCondenserSizes } from '../../ice-condenser-geometry';
 import { ICE_LEVELS } from '../../simulation/operators/ice-bed';
 import { separatorBarrelPositions } from '../../separator-geometry';
@@ -371,6 +372,16 @@ function domedLength(c: PlantComponent, H: number, R: number, top: boolean, bott
 function baseZ(ctx: Ctx, c: PlantComponent): number {
   const G = groundAt(ctx, c.position);
   return c.type === 'switchyard' || c.type === 'warehouse' ? G : G + getComponentElevation(c);
+}
+
+/** The height of the floor a component stands over: that of its room in a building, or the ground. */
+function floorUnder(ctx: Ctx, c: PlantComponent): number {
+  const G = groundAt(ctx, c.position), b = c.containedBy ? ctx.plant.components.get(c.containedBy) : undefined;
+  if (b?.type !== 'building') return G;
+  const base = groundAt(ctx, b.position), z = baseZ(ctx, c);
+  const bottoms = buildingRooms({ elevation: buildingExtent(b).floor, height: b.height, floors: b.floors, floorThickness: b.floorThickness, label: b.label || b.id })
+    .map(room => base + room.bottom).filter(bottom => bottom <= z + 1e-9);
+  return bottoms.length ? Math.max(...bottoms) : G;
 }
 
 /**
@@ -928,6 +939,10 @@ function addComponent(ctx: Ctx, c: PlantComponent): void {
       addPieces(ctx, equipment.electrical(c, { x: cx - w / 2, y: cy - depth / 2, z: z0 }, w, depth, h));
       return;
     }
+
+    case 'recombiner':
+      addPieces(ctx, equipment.recombiners(c, { x: cx, y: cy, z: z0 }, floorUnder(ctx, c), { kind: 'solidNode', nodeId: catalystNodeId(id) }));
+      return;
 
     case 'switchyard': {
       // Plan-native: width x depth on the ground

@@ -63,7 +63,7 @@ import { SimulationState, ConvectionConnection, FlowNode } from '../types';
 import { RateOperator, StateRates, createZeroRates } from '../rk45-solver';
 import {
   emptyGasComposition, totalMoles, mixtureCp, steamInGasCpMolar, diffusivityInMixture, speciesEnergy,
-  gasParticipant, reactionEnergyRelease, R_GAS, M_H2O_KG_PER_MOL,
+  gasParticipant, reactionEnergyRelease, GAS_PROPERTIES, R_GAS, M_H2O_KG_PER_MOL,
 } from '../gas-properties';
 import { waterVaporParticipant } from '../graphite';
 import { nodeGasVolume } from '../mixture-properties';
@@ -157,6 +157,12 @@ export interface RecombinerReading {
   /** K, and the room's */
   catalyst: number; room: number;
   roomId: string;
+}
+
+/** kg/h of hydrogen that `capacity` large units take out once warm, of gas at 1.5 bar and 60 C with a mole fraction `h2` of it and oxygen to spare. */
+export function ratedRemoval(capacity: number, h2: number): number {
+  const density = h2 * 1.5e5 / (R_GAS * 333.15) * GAS_PROPERTIES.H2.molecularWeight;
+  return 3600 * capacity * PAR_EFFICIENCY * density * PAR_FLOW * h2 ** PAR_EXPONENT;
 }
 
 /** What a recombiner is doing; null where the simulation has none (one standing outdoors). */

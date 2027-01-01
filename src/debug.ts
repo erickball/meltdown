@@ -2,6 +2,7 @@
  * Debug utilities for monitoring simulation state
  */
 
+import { steelOxidizedFraction } from './simulation/operators/steel-oxidation';
 import {
   SimulationState,
   SolverMetrics,
@@ -43,6 +44,8 @@ import {
   formatMetres, stockedLines, stockLineDisplayName, pipeSpecDisplayName,
 } from './game/stock';
 import { iceBedReading, iceLevelNodeId } from './simulation/operators/ice-bed';
+import { recombinerReading } from './simulation/operators/recombiner';
+import { RECOMBINER_SIZES } from './recombiner-geometry';
 import { poolReadout, poolStateLabel } from './render/pool-readout';
 import { designPressureAbsBar } from './render/components';
 import { pumpMotorElevation } from './types';
@@ -50,7 +53,7 @@ import { nodeLiquidLevelFraction } from './simulation';
 import { poolCoverFallen } from './simulation/pool-structure';
 import { nodeGasVolume } from './simulation/mixture-properties';
 import { fuelMelting } from './simulation/solid-properties';
-import type { PlantStock, PoolComponent } from './types';
+import type { PlantStock, PoolComponent, RecombinerComponent } from './types';
 import { electricalDetailHtml, powerSupplyRows, wireElectricalButtons } from './electrical-panel';
 import type { ElectricalCommand } from './simulation/electrical';
 
@@ -416,6 +419,11 @@ export function updateDebugPanel(
         if (node.oxidation && node.oxidation.oxidizedFraction > 0.001) {
           html += ` <span class="debug-warning" title="Fraction of Zr cladding oxidized (Zr + 2H₂O → ZrO₂ + 2H₂)">ox ${(node.oxidation.oxidizedFraction * 100).toFixed(0)}%</span>`;
         }
+        // Steel rusted in steam or air
+        const rust = steelOxidizedFraction(node);
+        if (rust > 0.001) {
+          html += ` <span class="debug-warning" title="Fraction of this steel oxidized by steam (Fe + H₂O → FeO + H₂) and air">ox ${(rust * 100).toFixed(1)}%</span>`;
+        }
         // Fission products released from this fuel node
         const fp = node.fissionProducts;
         if (fp?.initialNobleGas && fp.initialNobleGas > 0) {
@@ -439,7 +447,7 @@ export function updateDebugPanel(
             html += ` <span style="color: #888;" title="Unoxidized metal (Zr/Fe) in the melt - the MCCI reductant that turns concrete steam/CO₂ into H₂/CO">metal ${(metalMass / 1000).toFixed(1)} t</span>`;
           }
           if ((node.slagMass ?? 0) > 1) {
-            html += ` <span style="color: #888;" title="Decomposed-concrete slag stirred into the melt by MCCI (dilutes the decay heat)">slag ${((node.slagMass ?? 0) / 1000).toFixed(1)} t</span>`;
+            html += ` <span style="color: #888;" title="Decomposed concrete stirred into the melt by MCCI, and rust off the steel in it (dilutes the decay heat)">slag ${((node.slagMass ?? 0) / 1000).toFixed(1)} t</span>`;
           }
         }
         // Pebble bed: pebbles that have drained out, and fuel particles whose
@@ -1520,6 +1528,9 @@ export function updateComponentDetail(
       html += `<div class="detail-row"><span class="detail-label">Barrel Inner Dia:</span><span class="detail-value">${barrelInnerDiam?.toFixed(2)} m</span></div>`;
       html += `<div class="detail-row"><span class="detail-label">Barrel Thickness:</span><span class="detail-value">${(barrelThickness * 1000)?.toFixed(0)} mm</span></div>`;
       html += `<div class="detail-row"><span class="detail-label">Barrel Gaps:</span><span class="detail-value">top: ${barrelTopGap?.toFixed(2)}m, btm: ${barrelBottomGap?.toFixed(2)}m</span></div>`;
+      const tubes = component.bottomPenetrations as number | undefined;
+      html += `<div class="detail-row"><span class="detail-label" title="Tubes through the lower head. Molten core lying on their welds can push one out long before the head itself melts.">Bottom Penetrations:</span>` +
+        `<span class="detail-value">${tubes ? `${tubes} of ${(((component.bottomPenetrationDiameter as number | undefined) ?? 0.038) * 1000).toFixed(0)} mm` : 'none'}</span></div>`;
       html += `<div class="detail-row"><span class="detail-label">Core Volume:</span><span class="detail-value">${coreVolume.toFixed(2)} m³</span></div>`;
       html += `<div class="detail-row"><span class="detail-label">Downcomer Volume:</span><span class="detail-value">${downcomerVolume.toFixed(2)} m³</span></div>`;
       html += `<div class="detail-row"><span class="detail-label">Total Volume:</span><span class="detail-value">${totalVolume.toFixed(2)} m³</span></div>`;
@@ -1652,6 +1663,27 @@ export function updateComponentDetail(
       html += `<div class="detail-row"><span class="detail-label">Low Power:</span><span class="detail-value">${setpoints?.lowPower ?? 12}%</span></div>`;
       html += `<div class="detail-row"><span class="detail-label">High Fuel Temp:</span><span class="detail-value">${Math.round((setpoints?.highFuelTemp ?? 0.95) * 100)}%</span></div>`;
       html += `<div class="detail-row"><span class="detail-label">Low Coolant Flow:</span><span class="detail-value">${setpoints?.lowCoolantFlow ?? 10} kg/s</span></div>`;
+      html += '</div>';
+      break;
+    }
+    case 'recombiner': {
+      const row = (label: string, title: string, value: string): string => `<div class="detail-row"><span class="detail-label" title="${title}">${label}:</span>` +
+        `<span class="detail-value">${value}</span></div>`;
+      const c = component as unknown as RecombinerComponent, r = recombinerReading(simState, c.id);
+      html += '<div class="detail-section">';
+      html += '<div class="detail-section-title">Recombiners</div>';
+      html += row('Units', 'How many stand here, and of what size.', `${c.units} ${RECOMBINER_SIZES[c.size].label.toLowerCase()}`);
+      if (!r) {
+        html += row('Room', 'They clear the gas of the building or vessel they stand in.', 'none: they are outdoors and do nothing') + '</div>';
+        break;
+      }
+      const C = (K: number): string => `${(K - 273.15).toFixed(0)} °C`, perHour = (mol: number, M: number): string => (mol * M * 3600).toFixed(2);
+      html += row('Hydrogen removed', 'By all of them together. Every kilogram takes 8 kg of oxygen with it and comes back as 9 kg of steam.', `${perHour(r.h2, GAS_PROPERTIES.H2.molecularWeight)} kg/h`);
+      if (r.co > 0) html += row('CO removed', 'Carbon monoxide burnt to carbon dioxide on the same catalyst. It burns only once hydrogen has warmed the plates.', `${perHour(r.co, GAS_PROPERTIES.CO.molecularWeight)} kg/h`);
+      html += row('Catalyst at', 'Temperature of the plates. Cold ones take some minutes to warm up. Past roughly 850 K (580 °C) they can light a room with enough hydrogen in it.', C(r.catalyst));
+      html += row('Draught', 'Gas drawn up through them by the heat of the plates.', `${r.flow.toFixed(2)} m³/s`);
+      html += row('Heat to room', 'What the burning gives off goes into the gas of the room.', `${(r.toGas / 1000).toFixed(1)} kW`);
+      html += row('Room', 'The gas they draw on, and how hot it is.', `${r.roomId}, ${C(r.room)}`);
       html += '</div>';
       break;
     }
@@ -2417,7 +2449,7 @@ export function updateComponentDetail(
 
   // ========== NO SIMULATION LINKAGE ==========
   if (!simNodeId && !simPumpId && !simValveId && heatConnections.length === 0 &&
-      !simState.electrical?.elements[componentId]) {
+      !simState.electrical?.elements[componentId] && !recombinerReading(simState, componentId)) {
     html += '<div class="detail-section">';
     html += '<div style="font-size: 10px; color: #888; font-style: italic;">No simulation linkage</div>';
     html += '</div>';
