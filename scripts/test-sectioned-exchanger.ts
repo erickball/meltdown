@@ -236,6 +236,19 @@ test('a boiling side, and a condensing one, is at its saturation temperature all
   }
 });
 
+test('metal too hot to be wetted does not upset the slopes', () => {
+  // Past the peak of the boiling curve, where more superheat gives less heat
+  const { state } = rig({ tube: HELIUM, shell: COLD }), shell = nodeOf(state, 'hx-shell');
+  shell.fluid = { ...shell.fluid, temperature: 546, pressure: saturationPressure(546), phase: 'two-phase', quality: 0.01, mass: shell.volume * 450 };
+  const pairs = exchangerPairs(state).get('hx-tube')!;
+  pairs.shell.forEach((c, k) => { state.thermalNodes.get(c.thermalNodeId)!.temperature = 560 + 20 * k; });
+  hold(state, -100, 200);
+  const a = solveExchanger(state, 'hx-tube', pairs, makeConvectionNodeProps(state), true).shell;
+  assert(a.byWall.some((row, k) => row[k] < 0), 'some of the metal is past the peak');
+  const most = 20 * Math.max(...a.films);
+  for (const v of [...a.byWall.flat(), ...a.byNode, ...a.outByWall, a.outByNode]) assert(Math.abs(v) < most, `a slope of ${v.toExponential(1)} W/K`);
+});
+
 test('the slopes the solver is given are the duties\' own', () => {
   for (const [shell, type, tol] of [[GAS, 'straight', 0.05], [GAS, 'utube', 0.05], [SALT, 'straight', 0.16], [SALT, 'utube', 0.16]] as const) {
     const { state } = rig({ tube: HELIUM, shell, type }), pairs = exchangerPairs(state).get('hx-tube')!;

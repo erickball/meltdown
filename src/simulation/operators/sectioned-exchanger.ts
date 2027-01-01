@@ -266,8 +266,12 @@ function solveSide(
   // The same march on differences, each film at its slope: linear, so one row
   // over the walls for the stream, and one for the mean.
   const g = walls.map((Tw, k) => tangent(t => filmHeat(k, local[k], t), Tw));
+  // Past the peak of its boiling curve a wall gives less as it gets hotter, but
+  // the stream still goes toward it, as its film says: by the slope, it would
+  // run away from it, as e^(+NTU).
+  const toward = g.map((v, k) => v > 0 ? v : films[k]);
   const gLumped = ramp < 1 ? walls.map((Tw, k) => tangent(t => lumped(k, t), Tw)) : first;
-  const sumG = g.reduce((s, v) => s + v, 0);
+  const sumG = toward.reduce((s, v) => s + v, 0);
   let row = new Float64Array(N);
   const mean = new Float64Array(N);
   const transit: Float64Array[] = new Array(N);
@@ -275,7 +279,7 @@ function solveSide(
   for (const c of order) {
     const wall = new Float64Array(N), rise = new Float64Array(N);
     let gc = 0;
-    for (const k of cells[c]) gc += g[k];
+    for (const k of cells[c]) gc += toward[k];
     if (gc !== 0) for (const k of cells[c]) {
       const [a, b, s] = slope(k), part = g[k] / gc;
       wall[k] += part;
@@ -290,15 +294,15 @@ function solveSide(
     }
     for (const k of cells[c]) {
       const t = transit[k] = new Float64Array(N);
-      for (let j = 0; j < N; j++) t[j] = g[k] * ((j === k ? 1 : 0) - cell[j]);
+      for (let j = 0; j < N; j++) t[j] = (j === k ? g[k] : 0) - toward[k] * cell[j];
     }
     NTU += C > 0 ? gc / C : Infinity;
     row = out;
   }
   const left = Math.exp(-NTU);
   answer.byWall = walls.map((_, k) => Array.from({ length: N }, (_, j) =>
-    ramp * (transit[k][j] + g[k] * mean[j]) + (j === k && ramp < 1 ? (1 - ramp) * gLumped[k] : 0)));
-  answer.byNode = walls.map((_, k) => -ramp * g[k] - (ramp < 1 ? (1 - ramp) * gLumped[k] : 0));
+    ramp * (transit[k][j] + toward[k] * mean[j]) + (j === k && ramp < 1 ? (1 - ramp) * gLumped[k] : 0)));
+  answer.byNode = walls.map((_, k) => -ramp * toward[k] - (ramp < 1 ? (1 - ramp) * gLumped[k] : 0));
   for (let j = 0; j < N; j++) answer.outByWall[j] = C * ramp * (row[j] - left * mean[j]);
   answer.outByNode = C * (1 - ramp + ramp * left);
   return answer;
