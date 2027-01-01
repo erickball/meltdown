@@ -55,7 +55,7 @@
 import type { FlowNode, SimulationState, ThermalNode } from '../types';
 import { RateOperator, StateRates, createZeroRates, ThermalNodeRates } from '../rk45-solver';
 import { boilingCurve, meltFraction, nodeHeatCapacity, solidHeatContent } from './rate-operators';
-import { fallRate, rubbleConductivity } from './core-plate';
+import { bedToSteel, fallRate, rubblePower } from './core-plate';
 import { RUBBLE_DIAMETER } from './rod-collapse';
 import { PEBBLE_BED_VOID_FRACTION } from '../graphite';
 import { bowlDepth, meltDensity, meltPour, poolContactFraction, lowerHeadBoundary, lowerHeadBoundaryId } from './lower-head';
@@ -147,13 +147,13 @@ export function candlingRate(source: ThermalNode): number {
  * W/m2-K from debris in the bowl to the steel under it. Melt stirs itself, and a
  * crust is all that holds its heat back: about 1 MW/m2 at 2000 K of difference.
  * A heap that is solid touches it less well (100 W/m2-K, NUREG/CR-7008 A-2) and
- * has to conduct its heat out from its middle first.
+ * is chilled along it (bedToSteel).
  */
-function poolToSteel(pool: ThermalNode, steel: ThermalNode): number {
+function poolToSteel(state: SimulationState, coreId: string, pool: ThermalNode, steel: ThermalNode): number {
   const CRUST = 500, TOUCHING = 100, solid = 1 - meltFraction(pool), R = Math.sqrt(pool.surfaceArea / Math.PI);
   const deep = bowlDepth(pool.mass / meltDensity(pool) / (1 - PEBBLE_BED_VOID_FRACTION), R);
-  const k = rubbleConductivity((pool.temperature + steel.temperature) / 2, HEAP_GAS);
-  return 1 / (1 / (CRUST * (1 - solid) + TOUCHING * solid) + solid * deep / (3 * k));
+  const through = bedToSteel(pool.temperature, steel.temperature, HEAP_GAS, rubblePower(state, coreId, meltDensity(pool)), deep);
+  return 1 / (1 / (CRUST * (1 - solid) + TOUCHING * solid) + solid / through);
 }
 /** Hot steam (W/m-K). */
 const HEAP_GAS = 0.15;
@@ -243,7 +243,7 @@ export class CoriumRelocationRateOperator implements RateOperator {
           const vesselId = corium.associatedVesselNode;
           const head = vesselId ? state.thermalNodes.get(`${vesselId}-lowerhead`) : undefined;
           if (head) {
-            const Q = poolToSteel(corium, head) * contact * (corium.temperature - head.temperature);
+            const Q = poolToSteel(state, coreId, corium, head) * contact * (corium.temperature - head.temperature);
             const corRates = rates.thermalNodes.get(coriumId) || { dTemperature: 0 };
             corRates.dTemperature -= Q / nodeHeatCapacity(corium);
             rates.thermalNodes.set(coriumId, corRates);
@@ -256,7 +256,7 @@ export class CoriumRelocationRateOperator implements RateOperator {
           // head's inside face and pass the heat on to it only slowly
           const welds = vesselId ? state.thermalNodes.get(`${vesselId}-penetrations`) : undefined;
           if (welds) {
-            const Q = poolToSteel(corium, welds) * welds.surfaceArea * poolContactFraction(corium) * (corium.temperature - welds.temperature);
+            const Q = poolToSteel(state, coreId, corium, welds) * welds.surfaceArea * poolContactFraction(corium) * (corium.temperature - welds.temperature);
             rates.thermalNodes.get(coriumId)!.dTemperature -= Q / nodeHeatCapacity(corium);
             const weldRates = rates.thermalNodes.get(welds.id) || { dTemperature: 0 };
             weldRates.dTemperature += Q / nodeHeatCapacity(welds);

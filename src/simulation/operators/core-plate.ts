@@ -11,7 +11,7 @@
  * apart, going one after the other, each at its hot yield stress: NUREG/CR-7008,
  * 3.1.2.4.)
  *
- * It is heated by rubble lying on it (conduction in from the middle of the bed),
+ * It is heated by rubble lying on it (through a chilled layer at its foot),
  * and cooled by the water or steam below it, which is what comes up through it,
  * and by radiating down to the lower head where no water is in the way. It goes
  * when its hot strength is down to the load, or creep has used up its life under
@@ -28,6 +28,7 @@ import type { SimulationState, ThermalNode } from '../types';
 import { MATERIALS, hotStrengthFactor } from '../materials';
 import { bedRadiativeConductivity, PEBBLE_BED_VOID_FRACTION } from '../graphite';
 import { SOLID_DENSITY, solidNodeProperties, solidThermalConductivity } from '../solid-properties';
+import { decayPoolHeat } from './neutronics';
 import { creepLife } from './lower-head';
 import { coreShape, RUBBLE_DIAMETER } from './rod-collapse';
 import { vaporPropsFor } from './rate-operators';
@@ -44,6 +45,33 @@ const RUBBLE_EMISSIVITY = 0.8, WATER_CONDUCTIVITY = 0.6;
 export function rubbleConductivity(T: number, kGas: number): number {
   const kSolid = solidThermalConductivity('uo2', T), e = PEBBLE_BED_VOID_FRACTION;
   return kGas ** e * kSolid ** (1 - e) + bedRadiativeConductivity(T, RUBBLE_DIAMETER, RUBBLE_EMISSIVITY, kSolid, e);
+}
+
+/**
+ * W/m2-K from a bed of rubble at `T` (its average) to steel under it at `steelT`.
+ * A bed that makes its own heat, `power` W/m3, and sheds it mostly elsewhere, is
+ * only chilled in a layer along the steel: with no flux at the top of the layer
+ * that is sqrt(2 k dT / power) deep and passes sqrt(2 k power dT). One thinner
+ * than that loses all it makes that way, and is a third of its depth over k.
+ */
+export function bedToSteel(T: number, steelT: number, kGas: number, power: number, depth: number): number {
+  // (radiation between the pieces makes it conduct far better where it is hot)
+  const k = (rubbleConductivity(T, kGas) + 4 * rubbleConductivity((T + steelT) / 2, kGas) + rubbleConductivity(steelT, kGas)) / 6;
+  const dT = T - steelT;
+  return Math.max(3 * k / depth, dT > 0 ? Math.sqrt(2 * k * power / dT) : 0);
+}
+
+/**
+ * W/m3 that a bed of this core's fuel makes, packed as rubble is, `density` kg/m3
+ * of it solid: its decay heat, evenly over all the fuel it was built with.
+ */
+export function rubblePower(state: SimulationState, coreId: string, density: number): number {
+  if (state.neutronics.coreId !== coreId) return 0;
+  let fuel = 0;
+  for (const n of state.thermalNodes.values()) {
+    if (n.meltLocations && !n.oxidation && n.relocatesTo === `${coreId}-corium`) fuel += n.initialMass ?? n.mass;
+  }
+  return fuel > 0 ? decayPoolHeat(state.neutronics) / fuel * density * (1 - PEBBLE_BED_VOID_FRACTION) : 0;
 }
 
 /** m: how thick a plate this wide has to be to carry `mass` kg. */
@@ -102,11 +130,12 @@ export class CorePlateOperator implements ConstraintOperator {
       if (p.failed) { contact.conductance = 0; continue; }
 
       const shape = coreShape(state, fuel)!, node = state.flowNodes.get(b.flowNodeId)!;
-      // A bed that makes its heat evenly and loses it at its foot is q L2/3k hotter on average than there
-      if (shape.standing < 1 - 1e-6) {
+      if (shape.rubbleHeight > 0) {
         const kGas = node.fluid.phase === 'liquid' ? WATER_CONDUCTIVITY : vaporPropsFor(node).k;
-        contact.conductance = 3 * rubbleConductivity((clad.temperature + plate.temperature) / 2, kGas)
-          * b.coreArea * (1 - shape.standing) / shape.rubbleHeight;
+        // (kg of fuel in a m3 of what the rods are made of)
+        const power = rubblePower(state, b.coreId, (fuel.initialMass ?? fuel.mass) / (b.fuelVolume + b.cladVolume));
+        contact.conductance = bedToSteel(clad.temperature, plate.temperature, kGas, power, shape.rubbleHeight)
+          * b.coreArea * (1 - shape.standing);
       }
 
       const share = LOAD_SHARE * (fuel.mass + clad.mass) / p.load * plate.initialMass! / plate.mass;

@@ -5,7 +5,7 @@
  *   npx tsx scripts/test-core-plate.ts
  */
 import { buildSimFromFile, test, assert, assertBetween, report } from './lib/sim-harness';
-import { CorePlateOperator, plateThickness, rubbleConductivity } from '../src/simulation/operators/core-plate';
+import { CorePlateOperator, bedToSteel, plateThickness, rubbleConductivity } from '../src/simulation/operators/core-plate';
 import { burstTemperature } from '../src/simulation/operators/rod-burst';
 import { RodCollapseOperator, dryoutFlux } from '../src/simulation/operators/rod-collapse';
 import { CoriumRelocationRateOperator } from '../src/simulation/operators/corium';
@@ -17,6 +17,7 @@ import { passageFriction } from '../src/simulation/pipe-friction';
 import { saturationTemperature } from '../src/simulation/water-properties';
 import type { SimulationState } from '../src/simulation/types';
 
+const near = (a: number, b: number, what: string): void => assertBetween(a / b, 1 - 1e-9, 1 + 1e-9, what);
 const solid = (s: SimulationState, id: string) => s.thermalNodes.get(id)!;
 /** The PWR with its fuel at `T` K in steam (or, with `water`, under boiling water) at `bar`. */
 function core(T: number, bar: number, water = false): SimulationState {
@@ -82,7 +83,10 @@ test('rubble on the plate heats it, the more the hotter', () => {
   new RodCollapseOperator().applyConstraints(s, 1e6);
   new CorePlateOperator().applyConstraints(s, 0);
   const G = s.thermalConnections.find(c => c.id === 'conduction-cb-1-rubble-plate')!.conductance;
-  assertBetween(G / 7.55, 2, 30, 'W/m2-K');
+  assertBetween(G / 7.55, 2, 60, 'W/m2-K');
+  // 0.3 MW/m3 in 5 W/m-K, 1800 K over the steel, is chilled 0.25 m deep and passes some 70 kW/m2
+  assertBetween(1800 * bedToSteel(2500, 700, 0.2, 3e5, 2), 4e4, 1e5, 'W/m2');
+  near(bedToSteel(2500, 700, 0.2, 3e5, 0.1) * 0.1, bedToSteel(2500, 700, 0.2, 0, 2) * 2, 'a thin bed is all layer');
   assert(rubbleConductivity(2500, 0.2) > 2 * rubbleConductivity(1000, 0.2), 'no radiation between the pieces');
 });
 
