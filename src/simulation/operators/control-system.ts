@@ -1129,7 +1129,10 @@ export class ControlSystemOperator implements ConstraintOperator {
         const rho = pumpNode.fluid.phase === 'liquid'
           ? nodeLiquidDensity(pumpNode) : pumpNode.fluid.mass / pumpNode.volume;
         const h0 = this.pumpStaticHead(state, conn, pumpNode, rho) / (rho * 9.81 * pump.ratedHead);
-        const frictionless = 5 * s * pump.ratedFlow * pump.ratedFlow / flow;
+        // (That is without limit as the flow goes to nothing, as behind a
+        // check valve that has just shut: a loop with no gain left to move on,
+        // and steps of a millisecond to follow it)
+        const frictionless = 5 * s * pump.ratedFlow * pump.ratedFlow / Math.max(flow, floor);
         const margin = s * s - h0 / 1.25;
         const gain = margin > 0 ? Math.min(frictionless, flow * s / margin) : frictionless;
         return Math.max(floor, gain);
