@@ -42,6 +42,7 @@
  *    component is edited (the audit skips them for that reason).
  */
 
+import { adoptUndividedWalls } from './wall-sections';
 import { leakArea } from './building-leakage';
 import { fansOf } from './building-exhaust';
 import { iceNodeId, ICE_LEVELS } from './operators/ice-bed';
@@ -670,6 +671,7 @@ export function transplantSimulationState(
   }
 
   // --- Thermal nodes (fuel, walls, corium, ...) ---
+  adoptUndividedWalls(fresh, saved);
   for (const [thermalId, freshThermal] of fresh.thermalNodes) {
     const savedThermal = saved.thermalNodes.get(thermalId);
     if (!savedThermal) continue;

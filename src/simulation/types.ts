@@ -836,6 +836,18 @@ export interface FlowNode {
 // Connections between nodes
 // ============================================================================
 
+export interface WallSectionState {
+  nodeId: string;
+  alsoNodeId?: string;
+  bottom: number;
+  top: number;
+  temperature?: number;             // K
+  strength?: number;                // share of its cold strength
+  creepDamage?: number;
+  flapAngle?: number;               // rad
+  flapRate?: number;                // rad/s
+}
+
 export interface ThermalConnection {
   id: string;
   fromNodeId: string;               // Thermal node ID
@@ -863,6 +875,10 @@ export interface ThermalConnection {
    * can shed decay heat with every pump dead.
    */
   radiationCoeff?: number;
+  /** That radiation crosses a space in this flow node, from `bottom` (m above the
+   *  node's) up over `height`. Water is opaque to it: the part of the space that
+   *  is under water carries none. */
+  throughGas?: { flowNodeId: string; bottom: number; height: number };
 
   /**
    * Conduction through a packed bed of spheres, whose effective
@@ -2443,6 +2459,16 @@ export interface BurstState {
   // different temperatures - a coaxial duct's 750 C inner liner and its
   // annulus-cooled outer shell cannot share `${componentId}-wall`.
   wallNodeId?: string;
+
+  /** An upright wall in sections (wall-sections.ts), bottom first, each with its
+   *  own temperature, strength, creep and, once torn, flap. Heights are m above
+   *  the node's floor. `alsoNodeId` is the vessel's lower head, which goes with
+   *  the lowest. Replaced, never written into: cloned states share the array. */
+  wallSections?: WallSectionState[];
+  /** Which of them let go. */
+  failedSection?: number;
+  /** burstPressure as built, where a creep rupture has overwritten it (Pa). */
+  coldBurstPressure?: number;
 
   // Structural material of the pressure boundary. Sets the Larson-Miller
   // creep constants (see materials.ts): the same duct at 750 C lasts minutes

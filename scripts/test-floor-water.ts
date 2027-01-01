@@ -80,7 +80,7 @@ test('water on the containment floor wets the vessel up to its level', () => {
   const { state } = plant(0, 0, 0.5), room = state.flowNodes.get('bui-1')!;
   const wet = (id: string) => effectiveSurfaceAreas(state.convectionConnections.find(c => c.id === id)!, room).liquidArea;
   // 4 m across: pi D per metre, on the shell and on the round head alike
-  assertBetween(wet('convection-rv-1-wall-outer'), 6.1, 6.5, 'shell, m2');
+  assertBetween(['-s1', '-s2', ''].reduce((sum, s) => sum + wet('convection-rv-1-wall-outer' + s), 0), 6.1, 6.5, 'shell, m2');
   assertBetween(wet('convection-rv-1-lowerhead-outer'), 6.1, 6.5, 'lower head, m2');
 });
 

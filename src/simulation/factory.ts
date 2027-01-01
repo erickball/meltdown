@@ -14,6 +14,7 @@ import { buildingRooms, roomAt, type BuildingRoom } from './building-rooms';
 import {
   SimulationState,
   ThermalNode,
+  WallSectionState,
   FlowNode,
   FlowConnection,
   FluidState,
@@ -108,6 +109,7 @@ import { createSurfaceWaterState } from './operators/surface-water';
 import { streamCriticalFlow, NOZZLE_DISCHARGE_COEFF, nodePortElevation, nodeBulkDensity, drawAtEnd } from './operators/connection-hydraulics';
 import { ROUGHNESS_DRAWN_TUBING, type FrictionPassage } from './pipe-friction';
 import { collapseInlineValves } from './collapse-valves';
+import { bundleRadiatingArea, divideWall, wallCuts } from './wall-sections';
 import { pumpDischargePaths, pumpInertiaTime } from './operators/pump-curve';
 
 // Minimum steam pressure to keep water above freezing (at 1°C = 274.15 K)
@@ -2316,7 +2318,10 @@ export function createSimulationFromPlant(plantStateIn: PlantState): SimulationS
   // Declared radiant surfaces (cavity cooling panels and the like). Same
   // reason for the ordering: both walls have to exist before they can see
   // each other.
-  createRadiantSurfaceConnections(plantState, state);
+  const facing = createRadiantSurfaceConnections(plantState, state);
+
+  // The steel round a core of rods, in sections. After everything that touches it.
+  const coreWalls = divideCoreWalls(plantState, state, facing);
 
   // The concrete round the space over a pool's racks (needs the pool's own node
   // and those of the building it may stand in)
@@ -2569,6 +2574,10 @@ export function createSimulationFromPlant(plantStateIn: PlantState): SimulationS
 
   // Initialize burst states for pressurized components
   initializeBurstStates(plantState, state);
+  for (const [id, sections] of coreWalls) {
+    const wall = state.burstStates?.get(id);
+    if (wall) wall.wallSections = sections;
+  }
 
   // Fold in-line valve bodies into the neighbour on the open side of their
   // seat (collapse-valves.ts). Last, because it rewrites the flow graph and
@@ -7264,7 +7273,9 @@ function createWallThermalNodes(plantState: PlantState, state: SimulationState):
  *
  * Runs after createWallThermalNodes so both walls exist.
  */
-function createRadiantSurfaceConnections(plantState: PlantState, state: SimulationState): void {
+function createRadiantSurfaceConnections(plantState: PlantState, state: SimulationState): Map<string, [number, number]> {
+  /** From where to where (absolute, m) each of them faces the other component. */
+  const spans = new Map<string, [number, number]>();
   for (const [id, component] of plantState.components) {
     const surface: RadiantSurface | undefined = (component as any).radiantSurface;
     if (!surface) continue;
@@ -7382,6 +7393,10 @@ function createRadiantSurfaceConnections(plantState: PlantState, state: Simulati
 
     const exchangeArea = concentricGrayBodyArea(
       innerRadius, outerRadius, exchangeHeight, innerEmissivity, outerEmissivity);
+    const foot = absoluteBase(facingComp) - (facing?.[0] ?? 0);
+    spans.set(`radiation-${surface.facesComponentId}-${id}`, own && facing
+      ? [foot + Math.max(own[0], facing[0]), foot + Math.min(own[1], facing[1])]
+      : [absoluteBase(facingComp), absoluteBase(facingComp) + (facingComp.height ?? surface.height)]);
 
     state.thermalConnections.push({
       id: `radiation-${surface.facesComponentId}-${id}`,
@@ -7397,6 +7412,66 @@ function createRadiantSurfaceConnections(plantState: PlantState, state: Simulati
       `(${(2 * facingRadius!).toFixed(2)} m dia), ${exchangeArea.toFixed(1)} m2 effective`
     );
   }
+  return spans;
+}
+
+/** Oxidized steel, as the reflector's walls are taken. */
+const BARE_STEEL_EMISSIVITY = 0.8;
+
+/**
+ * For each core of rods: what the rods radiate to the steel round them and that
+ * to the vessel, and the steel in sections (wall-sections.ts). Returns the
+ * sections of each wall, for the burst model.
+ */
+function divideCoreWalls(
+  plantState: PlantState, state: SimulationState, spans: Map<string, [number, number]>,
+): Map<string, WallSectionState[]> {
+  const divided = new Map<string, WallSectionState[]>();
+  for (const [id, core] of plantState.components) {
+    const c = core as any;
+    if (!(c.fuelRodCount > 0) || c.fuelForm === 'pebbles' || (core.type !== 'coreBarrel' && core.type !== 'reactorVessel')) continue;
+    const own = state.thermalNodes.get(`${id}-wall`), node = state.flowNodes.get(id);
+    if (!own || !node) continue;   // (wall nodes switched off)
+    const geo = coreRodGeometry(core), floor = absoluteBase(core), bottom = c.coreBottomElevation ?? 0.5;
+    const beside: [number, number] = [floor + bottom, floor + bottom + geo.activeHeight];
+    const bore = core.type === 'coreBarrel' ? barrelBore(core) : c.innerDiameter;
+    const width = coreCylinder(core).diameter;
+    const rods = `radiation-${id}-clad-wall`;
+    state.thermalConnections.push({
+      id: rods, fromNodeId: `${id}-clad`, toNodeId: own.id, conductance: 0,
+      radiationCoeff: bundleRadiatingArea(geo.activeHeight, width * Math.sqrt(Math.PI / 4 / geo.rodCount), OXIDIZED_CLAD_EMISSIVITY,
+        concentricGrayBodyArea(width / 2, bore / 2, geo.activeHeight, OXIDIZED_CLAD_EMISSIVITY, BARE_STEEL_EMISSIVITY)),
+      throughGas: { flowNodeId: id, bottom: beside[0] - node.elevation, height: geo.activeHeight },
+      scaleWithMassOf: `${id}-clad`,
+    });
+    spans.set(rods, beside);
+
+    const walls = [core];
+    const vessel = core.type === 'coreBarrel' && core.containedBy ? plantState.components.get(core.containedBy) : undefined;
+    if (vessel?.type === 'reactorVessel' && state.thermalNodes.has(`${vessel.id}-wall`) && !divided.has(vessel.id)) {
+      const gap = `radiation-${own.id}-${vessel.id}-wall`, v = vessel as any;
+      const outside = state.flowNodes.get(vessel.id)!;
+      state.thermalConnections.push({
+        id: gap, fromNodeId: own.id, toNodeId: `${vessel.id}-wall`, conductance: 0,
+        radiationCoeff: concentricGrayBodyArea(
+          bore / 2 + own.characteristicLength, v.innerDiameter / 2, c.height, BARE_STEEL_EMISSIVITY, BARE_STEEL_EMISSIVITY),
+        throughGas: { flowNodeId: vessel.id, bottom: floor - outside.elevation, height: c.height },
+      });
+      spans.set(gap, [floor, floor + c.height]);
+      walls.push(vessel);
+    }
+    for (const wall of walls) {
+      const w = wall as any, foot = absoluteBase(wall);
+      const cap = wall.type === 'reactorVessel' && !(w.headSteelMass > 0) ? Math.PI * w.innerDiameter ** 2 / 2 : 0;
+      const sections: WallSectionState[] = divideWall(
+        state, `${wall.id}-wall`, foot, wallCuts(w.height, beside[0] - foot, beside[1] - foot), cap, spans);
+      if (wall.type === 'reactorVessel' && state.thermalNodes.has(`${wall.id}-lowerhead`)) sections[0].alsoNodeId = `${wall.id}-lowerhead`;
+      divided.set(wall.id, sections);
+      console.log(`[Factory] ${wall.id}-wall: ${sections.length} sections one above the other, cut at ` +
+        `${sections.slice(1).map(s => s.bottom.toFixed(2)).join(', ')} m`);
+    }
+  }
+  return divided;
 }
 
 /**

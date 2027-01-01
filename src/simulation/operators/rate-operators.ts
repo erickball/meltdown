@@ -423,7 +423,14 @@ export function conductionConductance(
     // so the (T1-T2) factor divides out exactly - no division by dT, and
     // no singularity when the two nodes are at the same temperature.
     const T1 = node1.temperature, T2 = node2.temperature;
-    conductance += SIGMA_SB * conn.radiationCoeff *
+    let dry = 1;
+    if (conn.throughGas) {
+      const { flowNodeId, bottom, height } = conn.throughGas, gas = state.flowNodes.get(flowNodeId);
+      if (!gas) throw new Error(`[Conduction] '${conn.id}' radiates through '${flowNodeId}', which does not exist.`);
+      dry = effectiveSurfaceAreas({ id: conn.id, thermalNodeId: '', flowNodeId, surfaceArea: 1,
+        tubeBottomElevation: bottom, tubeHeight: height }, gas).vaporArea;
+    }
+    conductance += SIGMA_SB * conn.radiationCoeff * dry *
       (T1 + T2) * (T1 * T1 + T2 * T2);
   }
 

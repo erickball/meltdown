@@ -244,12 +244,15 @@ interface TornWall {
  * creep rupture, whose failure pressure is by definition the load it had
  * crept down to - the strength it has lost to creep.
  */
-function tornWall(burstState: BurstState): TornWall {
+function tornWall(burstState: BurstState, section?: number): TornWall {
   const t = burstState.wallThickness!;
   const D = burstState.wallInnerDiameter!;
   const m = MATERIALS[burstState.material ?? DEFAULT_MATERIAL];
   // A creep rupture's failure pressure was measured on the hot wall already
-  const failurePressure = burstState.isCreepRupture
+  const sections = burstState.wallSections;
+  const failurePressure = sections && section !== undefined && !(burstState.isCreepRupture && section === burstState.failedSection)
+    ? (burstState.coldBurstPressure ?? burstState.burstPressure) * (sections[section].strength ?? 1)
+    : burstState.isCreepRupture
     ? burstState.burstPressure
     : effectiveThreshold(burstState, false);
   const flowPressure = failurePressure * (m.yieldMPa + m.ultimateMPa) / (2 * m.ultimateMPa);
@@ -262,9 +265,10 @@ function tornWall(burstState: BurstState): TornWall {
   };
 }
 
-/** The gauge pressure (Pa) above which a tear of this half-length runs. */
-export function tearRunningPressure(burstState: BurstState, halfLength: number): number {
-  const w = tornWall(burstState);
+/** The gauge pressure (Pa) above which a tear of this half-length runs, its tip
+ *  in this section of the wall if it has any. */
+export function tearRunningPressure(burstState: BurstState, halfLength: number, section?: number): number {
+  const w = tornWall(burstState, section);
   const m = MATERIALS[burstState.material ?? DEFAULT_MATERIAL];
   const a = Math.min(halfLength, RUNNING_CRACK_LENGTH * w.bendingLength);
   const x = (a / w.bendingLength) ** 2;
@@ -277,13 +281,13 @@ export function tearRunningPressure(burstState: BurstState, halfLength: number):
 
 /** How fast each end of the tear is running (m/s); 0 below P_run. */
 export function tearSpeed(
-  burstState: BurstState, halfLength: number, gaugePressure: number
+  burstState: BurstState, halfLength: number, gaugePressure: number, section?: number
 ): number {
-  const w = tornWall(burstState);
+  const w = tornWall(burstState, section);
   // Steel with no strength left (1200 C) does not tear, it flows. The formula
   // tends to zero there too, but as 0 * infinity.
   if (!(w.flowStress > 0)) return 0;
-  const running = tearRunningPressure(burstState, halfLength);
+  const running = tearRunningPressure(burstState, halfLength, section);
   if (!(gaugePressure > running)) return 0;
   const tMm = w.t * 1000;
   const charpy = MATERIALS[burstState.material ?? DEFAULT_MATERIAL].charpyJ;
@@ -302,7 +306,7 @@ export function tearSpeed(
 function openTear(
   burstState: BurstState, node: FlowNode, gaugePressure: number, dt: number
 ): number {
-  const { t, bendingLength, flowStress } = tornWall(burstState);
+  const { t, bendingLength } = tornWall(burstState);
   const wallLength = burstState.wallLength!;
 
   // The failure starts as a crack through the wall about as long as the wall
@@ -317,66 +321,93 @@ function openTear(
     burstState.tearEnd = Math.min(wallLength, origin + t);
   }
 
-  let theta = burstState.flapAngle ?? 0;
-  let rate = burstState.flapRate ?? 0;
-  const before = burstState.tearEnd - burstState.tearStart;
-  const speed = tearSpeed(burstState, before / 2, gaugePressure);
-  if (dt > 0 && speed > 0) {
+  const from = burstState.tearStart, to = burstState.tearEnd;
+  // How fast each tip runs, in the steel it is in
+  const tipSpeeds = (): [number, number] => {
+    const half = (burstState.tearEnd! - burstState.tearStart!) / 2;
+    return [
+      burstState.tearStart! > 0 ? tearSpeed(burstState, half, gaugePressure, sectionAt(burstState, node, burstState.tearStart!, false)) : 0,
+      burstState.tearEnd! < wallLength ? tearSpeed(burstState, half, gaugePressure, sectionAt(burstState, node, burstState.tearEnd!, true)) : 0,
+    ];
+  };
+  if (dt > 0) {
     // Each tip runs until it meets the end of the wall
-    burstState.tearStart = Math.max(0, burstState.tearStart - speed * dt);
-    burstState.tearEnd = Math.min(wallLength, burstState.tearEnd + speed * dt);
-    // The wall just freed has not moved yet. One angle stands for the whole
-    // tear, so it is the length-weighted mean, and the new wall takes its
-    // share of the momentum the flap already had.
-    const share = before / (burstState.tearEnd - burstState.tearStart);
-    theta *= share;
-    rate *= share;
+    const [down, up] = tipSpeeds();
+    burstState.tearStart = Math.max(0, from - down * dt);
+    burstState.tearEnd = Math.min(wallLength, to + up * dt);
   }
-  const tearLength = burstState.tearEnd - burstState.tearStart;
 
   // A flap cannot reach further than half way round the bore. That only binds
   // on a wall thicker than its own bore, where there is no shell to speak of.
   const l = Math.min(bendingLength, Math.PI * burstState.wallInnerDiameter! / 2);
   const mDrive = Math.max(0, gaugePressure) * l * l / 2;
-  const mPlastic = flowStress * t * t / 4;
   const inertia = STEEL_DENSITY * t * l * l * l / 3;
-  const accel = (mDrive - mPlastic) / inertia;
-  if (dt > 0) {
-    // A plastic hinge dissipates: it can slow the flap but not reverse it.
-    rate = Math.max(0, rate + accel * dt);
-    theta += rate * dt;
-    // At pi the flap lies folded back flat against the outside of its own
-    // wall, and the wall stops it. Without the stop it kept turning (13 rad
-    // on a relief tank) and accelerating for as long as the node held
-    // pressure, and the step it asked for below shrank with it - a LOCA sat
-    // at tens of microseconds resolving a hole that had finished opening.
-    // The hinge is plastic, so there is no rebound: it stays where it lands.
-    if (theta >= Math.PI) {
-      theta = Math.PI;
-      rate = 0;
+  // A wall in sections has a flap in each, hinged on steel as strong as that
+  // section is: hot steel folds back while the cold over it stays a slit. (They
+  // do not pull on each other.)
+  let hint = Infinity, area = 0;
+  const swing = (i: number | undefined, bottom: number, top: number, angle: number, speed: number): [number, number] => {
+    const torn = (a: number, b: number): number => Math.max(0, Math.min(b, top) - Math.max(a, bottom));
+    const length = torn(burstState.tearStart!, burstState.tearEnd!);
+    if (!(length > 0)) return [0, 0];
+    // The wall just freed has not moved yet. One angle stands for the whole
+    // flap, so it is the length-weighted mean, and the new wall takes its
+    // share of the momentum the flap already had.
+    const share = torn(from, to) / length;
+    let theta = angle * share, rate = speed * share;
+    const accel = (mDrive - tornWall(burstState, i).flowStress * t * t / 4) / inertia;
+    if (dt > 0) {
+      // A plastic hinge dissipates: it can slow the flap but not reverse it.
+      rate = Math.max(0, rate + accel * dt);
+      theta += rate * dt;
+      // At pi the flap lies folded back flat against the outside of its own
+      // wall, and the wall stops it. Without the stop it kept turning (13 rad
+      // on a relief tank) and accelerating for as long as the node held
+      // pressure, and the step it asked for below shrank with it - a LOCA sat
+      // at tens of microseconds resolving a hole that had finished opening.
+      // The hinge is plastic, so there is no rebound: it stays where it lands.
+      if (theta >= Math.PI) {
+        theta = Math.PI;
+        rate = 0;
+      }
     }
-  }
-  burstState.flapAngle = theta;
-  burstState.flapRate = rate;
 
-  // Ask for a step that resolves whichever is moving. For the flap that is
-  // the rate over the target rotation, or before it has started, the time to
-  // reach that rotation from rest. Neither asks for anything once it has
-  // stopped: arrested, folded right back, or at both ends of the wall.
-  let hint = Infinity;
-  if (theta < Math.PI) {
-    if (rate > 0) hint = FLAP_STEP_RADIANS / rate;
-    else if (accel > 0) hint = Math.sqrt(2 * FLAP_STEP_RADIANS / accel);
+    // Ask for a step that resolves whichever is moving. For the flap that is
+    // the rate over the target rotation, or before it has started, the time to
+    // reach that rotation from rest. Neither asks for anything once it has
+    // stopped: arrested, folded right back, or at both ends of the wall.
+    if (theta < Math.PI) {
+      if (rate > 0) hint = Math.min(hint, FLAP_STEP_RADIANS / rate);
+      else if (accel > 0) hint = Math.min(hint, Math.sqrt(2 * FLAP_STEP_RADIANS / accel));
+    }
+    // The gap the flap's tip has swept away from where it started: the chord,
+    // so it stays geometric all the way round to a fully folded-back flap.
+    area += length * 2 * l * Math.sin(theta / 2);
+    return [theta, rate];
+  };
+  if (burstState.wallSections) {
+    const perMetre = wallLength / node.height!;
+    burstState.wallSections = burstState.wallSections.map((s, i) => {
+      const [flapAngle, flapRate] = swing(i, s.bottom * perMetre, s.top * perMetre, s.flapAngle ?? 0, s.flapRate ?? 0);
+      return { ...s, flapAngle, flapRate };
+    });
+    burstState.flapAngle = Math.max(...burstState.wallSections.map(s => s.flapAngle!)); // (the widest, for readouts)
+  } else {
+    [burstState.flapAngle, burstState.flapRate] = swing(undefined, 0, wallLength, burstState.flapAngle ?? 0, burstState.flapRate ?? 0);
   }
-  if (tearLength < wallLength) {
-    const next = tearSpeed(burstState, tearLength / 2, gaugePressure);
-    if (next > 0) hint = Math.min(hint, TEAR_STEP_FRACTION * bendingLength / next);
-  }
+  const next = Math.max(...tipSpeeds());
+  if (next > 0) hint = Math.min(hint, TEAR_STEP_FRACTION * bendingLength / next);
   burstState.flapStepHint = Number.isFinite(hint) ? hint : undefined;
+  return area;
+}
 
-  // The gap the flap's tip has swept away from where it started: the chord,
-  // so it stays geometric all the way round to a fully folded-back flap.
-  return tearLength * 2 * l * Math.sin(theta / 2);
+/** The section a tear's tip is running into, `along` m up a wall that has any. */
+function sectionAt(burstState: BurstState, node: FlowNode, along: number, upward: boolean): number | undefined {
+  const sections = burstState.wallSections;
+  if (!sections) return undefined;
+  const z = along * node.height! / burstState.wallLength!;
+  const i = sections.findIndex(s => upward ? z < s.top : z <= s.top);
+  return i < 0 ? sections.length - 1 : i;
 }
 
 // ============================================================================
@@ -517,6 +548,7 @@ export class BurstCheckOperator implements ConstraintOperator {
         continue;
       }
 
+      const wasBurst = burstState.isBurst;
       // Calculate gauge pressure relative to container (can be positive or negative)
       const gaugePressure = this.getGaugePressure(node, burstState, newState);
 
@@ -530,6 +562,9 @@ export class BurstCheckOperator implements ConstraintOperator {
       burstState.hotStrengthFactor = burstState.wallIsRebar
         ? rebarHotStrengthFactor(wallT)
         : hotStrengthFactor(burstState.material ?? DEFAULT_MATERIAL, wallT);
+      // (wallT is the hottest section's, so those thresholds are the weakest's)
+      if (burstState.wallSections) burstState.wallSections = burstState.wallSections.map(s =>
+        ({ ...s, strength: hotStrengthFactor(burstState.material ?? DEFAULT_MATERIAL, s.temperature ?? wallT) }));
       // Collapse gets its own derating, because its two branches follow the
       // modulus and the yield curves rather than the ultimate one. Written
       // here next to hotStrengthFactor so both are on the same wall
@@ -575,15 +610,25 @@ export class BurstCheckOperator implements ConstraintOperator {
           // stress ratio is against the COLD burst pressure on purpose - see
           // effectiveThreshold() on why derating it would double-count
           // temperature.
-          const tRupture = creepRuptureTime(
-            gaugePressure / burstState.burstPressure, wallT, burstState.material);
-          if (isFinite(tRupture) && tRupture > 0) {
-            burstState.creepDamage = (burstState.creepDamage ?? 0) + dt / tRupture;
-            if (burstState.creepDamage >= 1) {
+          const sections = burstState.wallSections;
+          const used = (T: number): number => {
+            const life = creepRuptureTime(gaugePressure / burstState.burstPressure, T, burstState.material);
+            return isFinite(life) && life > 0 ? dt / life : 0;
+          };
+          const step = sections ? 0 : used(wallT);
+          if (sections) {
+            burstState.wallSections = sections.map(s => ({ ...s, creepDamage: (s.creepDamage ?? 0) + used(s.temperature ?? wallT) }));
+            burstState.creepDamage = Math.max(...burstState.wallSections.map(s => s.creepDamage!));
+          }
+          if (sections || step > 0) {
+            if (!sections) burstState.creepDamage = (burstState.creepDamage ?? 0) + step;
+            if (burstState.creepDamage! >= 1) {
               // The creeping wall has weakened to the current load: rupture
               // now, with the failure threshold at today's pressure so the
               // break starts small and can grow if pressure rises.
               burstState.isCreepRupture = true;
+              burstState.coldBurstPressure = burstState.burstPressure;
+              burstState.failedSection = burstState.wallSections?.findIndex(s => s.creepDamage === burstState.creepDamage);
               burstState.burstPressure = gaugePressure;
               this.initiateBurst(burstState, gaugePressure, newState, config, false);
             }
@@ -705,8 +750,10 @@ export class BurstCheckOperator implements ConstraintOperator {
         }
       }
 
-      // Update break size for existing failures (can grow with increasing pressure differential)
-      if (burstState.isBurst) {
+      // Update break size for existing failures (can grow with increasing pressure differential).
+      // Not one that has only just begun: this step was not made short enough to
+      // follow a tear, which would run its length in it, cold steel and all.
+      if (wasBurst) {
         // Use absolute gauge pressure for break growth
         const effectivePressure = burstState.isCollapse ? -gaugePressure : gaugePressure;
         updateBreakSize(burstState, effectivePressure, newState, config, dt);
@@ -733,6 +780,16 @@ export class BurstCheckOperator implements ConstraintOperator {
     state: SimulationState,
     dt: number
   ): number {
+    if (burstState.wallSections) {
+      const T = (id: string): number => {
+        const metal = state.thermalNodes.get(id);
+        if (!metal) throw new Error(`[BurstCheck] ${burstState.componentLabel}: its wall section '${id}' does not exist.`);
+        return metal.temperature;
+      };
+      burstState.wallSections = burstState.wallSections.map(s =>
+        ({ ...s, temperature: Math.max(T(s.nodeId), s.alsoNodeId ? T(s.alsoNodeId) : 0) }));
+      return burstState.wallTemperature = Math.max(...burstState.wallSections.map(s => s.temperature!));
+    }
     // Explicit metal node for this boundary (a component with more than one
     // pressure boundary names its own, e.g. a coaxial duct's inner liner and
     // outer shell, which run hundreds of K apart)
@@ -963,6 +1020,16 @@ export class BurstCheckOperator implements ConstraintOperator {
     const node = state.flowNodes.get(burstState.nodeId);
     if (burstState.fixedBreakElevation !== undefined) {
       burstState.breakElevation = burstState.fixedBreakElevation;
+    } else if (node && burstState.wallSections) {
+      // In the section that gave way: the hottest, unless creep has said which
+      const sections = burstState.wallSections;
+      const i = burstState.failedSection ??= sections.findIndex(s => s.temperature === burstState.wallTemperature);
+      if (i < 0) throw new Error(`[BurstCheck] ${burstState.componentLabel} failed in none of its wall's sections.`);
+      const { bottom, top } = sections[i];
+      // A buckled section folds in over its height; a tear starts somewhere on it
+      const along = isCollapse ? 0.5 : seededRandom(burstState.breakSizeSeed + 67890);
+      burstState.breakElevation = node.elevation + bottom + along * (top - bottom);
+      if (isCollapse) burstState.breakOpeningHeight = top - bottom;
     } else if (node && node.height !== undefined && node.height > 0) {
       const elevationFraction = seededRandom(burstState.breakSizeSeed + 67890);
       burstState.breakElevation = node.elevation + elevationFraction * node.height;
@@ -1379,9 +1446,22 @@ function placeTearOpening(burstState: BurstState, state: SimulationState): void 
   if (!burstState.wallIsVertical || !node?.height ||
       burstState.tearStart === undefined || burstState.tearEnd === undefined) return;
   const perMetre = node.height / burstState.wallLength!;
-  const height = (burstState.tearEnd - burstState.tearStart) * perMetre;
-  if (height <= (burstState.breakOpeningHeight ?? 0)) return;
-  const centre = (burstState.tearStart + burstState.tearEnd) / 2 * perMetre;
+  let height = (burstState.tearEnd - burstState.tearStart) * perMetre;
+  let centre = (burstState.tearStart + burstState.tearEnd) / 2 * perMetre;
+  const sections = burstState.wallSections;
+  if (sections && !burstState.isScripted) {
+    // The slot that has the same area and the same middle, as wide as the torn
+    // wall gapes at its widest
+    const strips = sections.map(s => {
+      const lo = Math.max(s.bottom, burstState.tearStart! * perMetre), hi = Math.min(s.top, burstState.tearEnd! * perMetre);
+      return { length: Math.max(0, hi - lo), middle: (lo + hi) / 2, gape: Math.sin((s.flapAngle ?? 0) / 2) };
+    });
+    const widest = Math.max(...strips.map(s => s.gape));
+    if (widest > 0) {
+      height = strips.reduce((sum, s) => sum + s.length * s.gape, 0) / widest;
+      centre = strips.reduce((sum, s) => sum + s.length * s.gape * s.middle, 0) / (widest * height);
+    }
+  } else if (height <= (burstState.breakOpeningHeight ?? 0)) return;
   burstState.breakOpeningHeight = height;
   burstState.breakElevation = node.elevation + centre;
   const conn = state.flowConnections.find(c => c.id === breakConnectionId(burstState));
