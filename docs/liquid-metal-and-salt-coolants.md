@@ -219,15 +219,20 @@ roughly the temperature of ordinary feedwater, and FLiBe in a tube with 285 C
 boiling water outside would freeze. That is one reason an FHR wants a nitrate
 loop between its salt and its steam.
 
-- **State.** Freezing is a plateau in (u, v) like boiling, so solid fraction
-  comes out of the state solve, as `iceFraction` does for water.
+- **State (built).** The heat of fusion is spread over a few kelvin below the
+  freezing point, as extra heat capacity, so the solid fraction follows from the
+  temperature and nothing else in the solver had to learn of a new phase. Nitrate
+  takes 17 K, as solar salt really does; the others 2 to 4 K.
 - **Two simplifications, approved** (decision 3): the solid has the
   liquid's density, and flow resistance rises smoothly as solid builds up. Lead
   really shrinks by some 3-4%*. A one-temperature node cannot grow a crust on a
   cold wall, so it will plug later and more evenly than a real pipe.
-- **Trace heating.** Tanks already have heaters (`heaterPower`, wired into the
-  electrical model). Pipes, valves and pumps need the same field and a dialog
-  entry. Losing power then starts a slow freeze, which is good gameplay.
+  The resistance is the solid's viscosity, so it acts through the ordinary wall
+  friction; a line is blocked at about half solid.
+- **Trace heating (built,** `trace-heating.ts`**).** Tanks, pipes, pumps and valves can
+  have heating wires of a given power. A thermostat holds the liquid up to 30 K
+  above freezing. They are a load on the bus, and heat nothing when it is dead.
+  Exchangers and boilers have none yet.
 
 ## Heat transfer
 
@@ -358,7 +363,7 @@ something usable and its own tests.
 |---|---|---|---|---|
 | 0 | **Groundwork (done 2027-01-01).** Coolant on the node; water behind the interface; guards and limits taken from the fluid; water-only parts refuse others | Nothing visible. Every preset bit-identical | ~1500, in 40+ files | Conflicts with other branches; lost speed |
 | 1 | **Loops without a reactor.** Nitrate, and lead's and FLiBe's tables for tests; new heat transfer; coolant picker; the stop on leaks | A helium reactor with molten-salt storage | ~2000 | Silent water assumptions missed. Run every rig with every fluid, above and below 647 K |
-| 2 | **Freezing and trace heating** | Loops that freeze in a blackout | ~800 | Flow shutting off smoothly as it freezes |
+| 2 | **Freezing and trace heating (built, not landed)** | Loops that freeze in a blackout | ~800 | Flow shutting off smoothly as it freezes |
 | 3 | **FLiBe and pebbles.** Coolant terms in the lattice; salt pebble bed; floating pebbles | A salt-cooled pebble reactor with a nitrate loop | ~1200 | Calibrating reactivity on thin data |
 | 4 | **Leaks that do not burn.** Spill beds; water flashing into hot salt or lead | Tube breaks and pipe breaks run on | ~1500 | Steam crossing between the two gas bookkeepings |
 | 5 | **Lead and fast neutronics.** The fast model with expansion; liquid on the once-through shell | A lead-cooled fast reactor | ~2500 | A believable fast k from geometry; the once-through shell |
@@ -384,6 +389,18 @@ for phase 4, as until then any opening between a salt circuit and air stops the 
 The pressure solve left the gas's share out of the energy it tries a wet node at
 (`eosSecantCompliance`). That is corrected for these liquids only: with water it is a
 small error, but correcting it there changes `prompt-crit` and `meltdown-demo` slightly.
+
+**Phase 2 so far:** everything above, a message when something starts to freeze, is
+blocked or has melted again, and the solid share in the debug panel. An idle test
+loop of nitrate cools by about 10 C an hour (metal walls in still air, no lagging) and
+its thinner pipe begins to freeze within hours. A lead loop frozen solid stops, and
+runs again at its old flow when melted. Frozen liquid is not drawn differently yet,
+`htgr-salt.json` has no trace heating, and the heats of fusion of FLiBe and the
+metals, and their solid heat capacities, are from memory.
+
+On the way: at the tiny vapour pressure of a salt near freezing, rounding in
+`critical-flow.ts` choked full pipes at random, so loops within some 30 K of
+freezing surged. Liquid that cannot flash no longer goes through that calculation.
 
 **Left from phase 0**, when a plant can first be given another liquid: the
 factory, the construction side and the drawing still look up water. Steam made by

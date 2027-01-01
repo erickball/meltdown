@@ -1,6 +1,6 @@
 /**
- * Trace heating: wires round a tank, pipe or pump that holds something which
- * freezes, with a thermostat of their own. They hold the liquid a little above
+ * Trace heating: wires round a tank, pipe, pump or valve that holds something
+ * which freezes, with a thermostat of their own. They hold the liquid a little above
  * freezing, as far as their power goes, and do nothing while it is hotter.
  */
 import { coolantById, WATER } from './coolant';

@@ -224,7 +224,7 @@ export interface ComponentBase {
    * is drawn from it. See simulation/electrical.ts.
    */
   powerSupplyId?: string;
-  /** kW - trace heating round a tank, pipe or pump holding a salt or metal
+  /** kW - trace heating round a tank, pipe, pump or valve holding a salt or metal
    *  (simulation/trace-heating.ts). */
   traceHeating?: number;
   // Simulation linkage

@@ -3113,6 +3113,7 @@ function createFlowNodeFromComponent(
         flowArea: Math.PI * Math.pow((valve.diameter || 0.2) / 2, 2),
         height: 0,  // Valves are well-mixed
         elevation,
+        ...traced(component),
       };
     }
 

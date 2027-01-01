@@ -111,7 +111,7 @@ export function loadSpecFor(component: Record<string, any>): LoadSpec | null {
   switch (component.type) {
     case 'pump': {
       const w = pumpMotorRatedW(component.ratedFlow || 1000, component.ratedHead || 150, component.efficiency);
-      return { kind: 'pump', voltageClass: w >= MV_MOTOR_MIN_W ? 'mv' : 'lv', ratedW: w, what: 'pump motor' };
+      return { kind: 'pump', voltageClass: w >= MV_MOTOR_MIN_W ? 'mv' : 'lv', ratedW: w + traceRating(component), what: 'pump motor' };
     }
     case 'building': {
       const fan = exhaustDesign(component);
@@ -126,8 +126,11 @@ export function loadSpecFor(component: Record<string, any>): LoadSpec | null {
     case 'valve': {
       const vt = component.valveType;
       if (vt === 'porv') return { kind: 'porv', voltageClass: 'dc', ratedW: 0, what: 'PORV solenoid' };
-      if (vt === 'check' || vt === 'relief') return null;
-      return { kind: 'mov', voltageClass: 'lv', ratedW: 0, what: 'valve motor operator' };
+      const heat = traceRating(component);
+      if (vt === 'check' || vt === 'relief') {
+        return heat > 0 ? { kind: 'heater', voltageClass: 'lv', ratedW: heat, what: 'trace heating' } : null;
+      }
+      return { kind: 'mov', voltageClass: 'lv', ratedW: heat, what: 'valve motor operator' };
     }
     case 'controller':
       return component.controllerType === 'pid'

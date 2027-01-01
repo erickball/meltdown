@@ -382,6 +382,12 @@ function traceOn(state: SimulationState, id: string): number {
   return node ? traceDemand(node) : 0;
 }
 
+/** Trace heating round a pump or valve lives on the motor's supply. */
+function powerTrace(state: SimulationState, load: ElecLoad): void {
+  const node = state.flowNodes.get(load.id);
+  if (node?.traceHeating) node.heaterPowered = load.powered;
+}
+
 /** Electrical input a powered load draws right now (W). */
 function loadDemandW(load: ElecLoad, state: SimulationState, conns: Map<string, FlowConnection>): number {
   switch (load.kind) {
@@ -401,7 +407,8 @@ function loadDemandW(load: ElecLoad, state: SimulationState, conns: Map<string, 
     case 'porv':
       // A valve operator draws only while it strokes, for seconds at a time;
       // it needs a live bus to move but adds nothing to the steady load.
-      return 0;
+      // (Trace heating round it does)
+      return traceOn(state, load.id);
   }
 }
 
@@ -726,8 +733,7 @@ export function solveElectrical(state: SimulationState, dt: number): void {
         const p = state.components.pumps.get(load.id);
         if (!p) throw new Error(`[Electrical] Pump load '${load.id}' has no pump in the simulation.`);
         p.powered = load.powered;
-        const casing = state.flowNodes.get(load.id);
-        if (casing?.traceHeating) casing.heaterPowered = load.powered;
+        powerTrace(state, load);
         break;
       }
       case 'fan':
@@ -738,6 +744,7 @@ export function solveElectrical(state: SimulationState, dt: number): void {
         const v = state.components.valves.get(load.id);
         if (!v) throw new Error(`[Electrical] Valve load '${load.id}' has no valve in the simulation.`);
         v.powered = load.powered;
+        powerTrace(state, load);
         break;
       }
       case 'controller': {
