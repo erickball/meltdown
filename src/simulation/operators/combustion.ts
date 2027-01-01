@@ -485,10 +485,11 @@ export class HydrogenCombustionRateOperator implements RateOperator {
         if (n && n > 0) cThirdBody += (n * THIRD_BODY_EFFICIENCY[species]) / volumeCm3;
       }
 
-      /** Radical-pool growth rate (1/s) at temperature T. Negative means the
-       *  chain dies out: no ignition, on any timescale. */
-      const growthRate = (T: number): number =>
-        (2 * kBranch(T) - kTerminate(T) * cThirdBody) * cO2;
+      /** Radical-pool growth rate (1/s) at temperature T, in gas `thin` times
+       *  as dense as the node's. Negative means the chain dies out: no
+       *  ignition, on any timescale. */
+      const growthRate = (T: number, thin = 1): number =>
+        (2 * kBranch(T) - kTerminate(T) * cThirdBody * thin) * cO2 * thin;
 
       // Bulk gas. Below the crossover this is exactly zero - the honest
       // statement that a sub-second-limit mixture does not ignite. (The slow
@@ -511,9 +512,12 @@ export class HydrogenCombustionRateOperator implements RateOperator {
       }
       if (hotSurfaceT > node.fluid.temperature) {
         // The kernel of gas against the hot surface sits at the surface
-        // temperature and can be over the threshold while the bulk is not.
+        // temperature and can be over the threshold while the bulk is not. It
+        // is at the node's pressure, so it is thinner than the bulk by the ratio
+        // of the temperatures. (At the bulk's density a wall had to be at 947 K
+        // to light 300 K air, not the 855 K this is calibrated to.)
         lambdaKin += HydrogenCombustionRateOperator.PILOT_COUPLING *
-          Math.max(0, growthRate(hotSurfaceT)) /
+          Math.max(0, growthRate(hotSurfaceT, node.fluid.temperature / hotSurfaceT)) /
           HydrogenCombustionRateOperator.LN_AMPLIFICATION;
       }
 

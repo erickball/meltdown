@@ -74,6 +74,8 @@ import { tubeSinglePhaseFilm } from './operators/otsg-operator';
 import { waterThermalConductivity } from './steam-transport';
 import * as Water from './water-properties';
 import { unstatedConnectionLength } from '../construction/unstated-connection';
+import { recombinerCapacity, CATALYST_BOTTOM, CATALYST_HEIGHT } from '../recombiner-geometry';
+import { catalystConvectionId, catalystNodeId, CATALYST_AREA, CATALYST_MASS } from './operators/recombiner';
 import { iceCondenserPortKind, iceCondenserSizes } from '../ice-condenser-geometry';
 import {
   iceConvectionId, iceFaceConductance, iceLevelNodeId, iceNodeId, ICE_LATTICE_LOSS, ICE_LEVELS, ICE_MELTING_POINT, ICE_ROUGHNESS, ICE_SPECIFIC_HEAT,
@@ -2307,6 +2309,9 @@ export function createSimulationFromPlant(plantStateIn: PlantState): SimulationS
   // and those of the building it may stand in)
   createPoolStructures(plantState, state);
 
+  // Recombiners: catalyst in the gas of whatever room each stands in
+  createRecombiners(plantState, state);
+
   // MCCI pass: ex-vessel debris bed + basemat for cores whose vessel stands
   // inside a building. Runs after ALL flow nodes exist (the containment may
   // appear later than the vessel in the component list).
@@ -3593,6 +3598,7 @@ function createFlowNodeFromComponent(
 
     // Non-hydraulic by design: the supply yard holds parts, not fluid, and
     // the electrical network is wiring (see simulation/electrical.ts)
+    case 'recombiner':   // (catalyst in its room's gas: createRecombiners)
     case 'warehouse':
     case 'bus':
     case 'transformer':
@@ -6437,6 +6443,42 @@ function divideIceBed(component: IceCondenserComponent, state: SimulationState):
       roughness: ICE_ROUGHNESS,
       massFlowRate: 0,
     } as FlowConnection);
+  }
+}
+
+/** One outdoors has no gas of its own to work on, and gets nothing. */
+function createRecombiners(plantState: PlantState, state: SimulationState): void {
+  for (const component of plantState.components.values()) {
+    if (component.type !== 'recombiner') continue;
+    const { id } = component, capacity = recombinerCapacity(component);
+    const holder = component.containedBy ? plantState.components.get(component.containedBy) : undefined;
+    const room = holder ? state.flowNodes.get(containerNodeIdFor(component, holder, state)) : undefined;
+    if (!room) {
+      console.warn(`[Factory] Recombiner '${component.label || id}' is not inside anything that holds gas: it does nothing.`);
+      continue;
+    }
+    const temperature = component.catalystTemperature ?? room.fluid.temperature;
+    state.thermalNodes.set(catalystNodeId(id), {
+      id: catalystNodeId(id),
+      label: `${component.label || 'Recombiner'} Catalyst`,
+      temperature,
+      mass: CATALYST_MASS * capacity,
+      ...solidNodeProperties('stainless-steel', temperature),
+      characteristicLength: 0.0015,
+      surfaceArea: CATALYST_AREA * capacity,
+      heatGeneration: 0,
+      maxTemperature: 1700,   // K - the steel under it melts
+      recombiner: { capacity },
+    });
+    state.convectionConnections.push({
+      id: catalystConvectionId(id),
+      thermalNodeId: catalystNodeId(id),
+      flowNodeId: room.id,
+      surfaceArea: CATALYST_AREA * capacity,
+      characteristicDiameter: CATALYST_HEIGHT,
+      tubeBottomElevation: absoluteBase(component) + CATALYST_BOTTOM - room.elevation,
+      tubeHeight: CATALYST_HEIGHT,
+    });
   }
 }
 
