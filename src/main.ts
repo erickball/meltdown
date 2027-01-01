@@ -1,6 +1,6 @@
 import { pumpDischargeFlow } from './simulation/operators/pump-curve';
 import { drivesOf } from './simulation/building-exhaust';
-import { deserializePlantDesign } from './simulation/serialization';
+import { completeGases, deserializePlantDesign } from './simulation/serialization';
 import type { HistoryEpoch } from './game/state-history';
 import { buildTimeline, formatBandTime, eventIcon } from './game/history-timeline';
 import { writeHistoryBundle, estimateBundleBytes, type BundleOptions } from './game/history-bundle';
@@ -2841,6 +2841,7 @@ function init() {
 
     if (data.components) {
       for (const [id, component] of data.components) {
+        completeGases(component);
         plantState.components.set(id, component);
       }
     }
