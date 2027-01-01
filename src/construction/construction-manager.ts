@@ -937,7 +937,7 @@ export class ConstructionManager {
           hxType: hxType,
           // Moving-boundary once-through boiler model (opt-in; see
           // docs/otsg-moving-boundary-design.md)
-          ...(props.tubeModel === 'moving-boundary' ? { tubeModel: 'moving-boundary' as const } : {}),
+          ...(props.tubeModel === 'moving-boundary' || props.tubeModel === 'sectioned' ? { tubeModel: props.tubeModel } : {}),
           ...(bundleCount > 1 ? { bundleCount } : {}),
           primaryFluid: {
             ...defaultFluid,
@@ -4776,8 +4776,8 @@ export class ConstructionManager {
         component.hxType = properties.hxType;
       }
       if (properties.tubeModel !== undefined) {
-        if (properties.tubeModel === 'moving-boundary') {
-          component.tubeModel = 'moving-boundary';
+        if (properties.tubeModel === 'moving-boundary' || properties.tubeModel === 'sectioned') {
+          component.tubeModel = properties.tubeModel;
         } else {
           delete component.tubeModel;
         }

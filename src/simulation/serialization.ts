@@ -17,7 +17,9 @@
 
 import { hxMigrateTubeCount } from './hx-bundles';
 import { aerosolMass, hasParticles, seedAerosolCount } from './aerosol';
-import { cloneGasComposition, emptyGasComposition, type GasComposition } from './gas-properties';
+import {
+  ALL_GAS_SPECIES, cloneGasComposition, emptyGasComposition, type GasComposition,
+} from './gas-properties';
 import { migrateBuildingWall } from './wall-sizing';
 import { SimulationState } from './types';
 import type { PlantState, PlantComponent } from '../types';
@@ -334,6 +336,18 @@ export function serializePlantDesign(plant: PlantState): Record<string, unknown>
 }
 
 /** Inverse of serializePlantDesign (a fresh PlantState; nothing shared). */
+/**
+ * Put in the gases a saved design does not name. Its fluids list every gas
+ * there was when it was saved, and one added since reads as undefined: the
+ * colour of a tank with it is NaN, which stopped the 3D view altogether.
+ */
+export function completeGases(component: PlantComponent): void {
+  for (const fluid of Object.values(component) as Array<{ ncg?: GasComposition } | null | undefined>) {
+    if (!fluid || typeof fluid !== 'object' || !fluid.ncg) continue;
+    for (const gas of ALL_GAS_SPECIES) fluid.ncg[gas] ??= 0;
+  }
+}
+
 export function deserializePlantDesign(input: Record<string, unknown>): PlantState {
   if (!Array.isArray(input.components)) {
     throw new Error('[serialization] Plant design has no components array');
@@ -346,6 +360,7 @@ export function deserializePlantDesign(input: Record<string, unknown>): PlantSta
     connections: Array.isArray(data.connections) ? data.connections : [],
   } as unknown as PlantState;
   for (const component of plant.components.values()) {
+    completeGases(component);
     if (component.type === 'heatExchanger') hxMigrateTubeCount(component as any);
     if (component.type === 'building') migrateBuildingWall(component);
   }

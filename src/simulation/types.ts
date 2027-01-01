@@ -791,6 +791,21 @@ export interface FlowNode {
    */
   shellGasProfile?: { lo: number; hi: number; TDraw: number[] };
 
+  /** Tube side of a sectioned exchanger (operators/sectioned-exchanger.ts). Its
+   *  metal is the nodes of its convection pairs' zones. */
+  sections?: {
+    shellNodeId: string;
+    /** The part of the shell's stream this bundle takes: 1 / bundles. */
+    shellShare: number;
+    /** The tubes turn back: each stretch of shell fluid meets two zones. */
+    uTube: boolean;
+  };
+  /** K, either side of a sectioned exchanger: its stream at even steps along
+   *  the bundle from end 0. The node is at the mean of it, and a line draws
+   *  what stands at its own place (FlowConnection.fromBundlePosition).
+   *  Replaced, never mutated (state clones share it). */
+  streamProfile?: number[];
+
   /**
    * Heat-exchanger shell nodes only: how the shell-side fluid meets the tubes,
    * which is what its film coefficient is made of (shellFilmCoefficient).
@@ -1124,6 +1139,9 @@ export interface ConvectionConnection {
    *  the fluid standing there and not with the node's average. See
    *  operators/nozzle-fluid.ts. */
   nozzleFlowId?: string;
+  /** One zone of a sectioned exchanger's tubes, and the side of them this is:
+   *  its heat is the exchanger's to say (operators/sectioned-exchanger.ts). */
+  section?: { tubeNodeId: string; side: 'tube' | 'shell'; zone: number };
 
   // Heat transfer parameters
   surfaceArea: number;              // m² - total wetted surface area (when fully submerged)
@@ -1217,6 +1235,11 @@ export interface FlowConnection {
   // If not specified, assumes mid-height of node
   fromElevation?: number;           // m - height of connection at from node
   toElevation?: number;             // m - height of connection at to node
+
+  /** Where this meets a sectioned exchanger's bundle, 0 to 1 along the stream's
+   *  way through it (operators/sectioned-exchanger.ts). Unset elsewhere. */
+  fromBundlePosition?: number;
+  toBundlePosition?: number;
 
   // Interface smear for two-phase nodes (meters): waves and slosh blur the
   // phase boundaries by this much either way (default 0.1). 0 = a still, sharp
@@ -2519,6 +2542,8 @@ export interface BurstState {
   // different temperatures - a coaxial duct's 750 C inner liner and its
   // annulus-cooled outer shell cannot share `${componentId}-wall`.
   wallNodeId?: string;
+  /** The same where that metal is in zones: the hottest of them drives it. */
+  wallNodeIds?: string[];
 
   /** An upright wall in sections (wall-sections.ts), bottom first, each with its
    *  own temperature, strength, creep and, once torn, flap. Heights are m above

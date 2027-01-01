@@ -36,17 +36,13 @@ import {
 } from '../src/jack/jack-car-bundle';
 import { writeLocalCar } from './car-local';
 import { replayBundle, stableState, firstDifference } from './lib/car-replay';
-import type { PlantState, PlantComponent } from '../src/types';
 
 // ============================================================================
 // Reference run
 // ============================================================================
 
 const data = JSON.parse(fs.readFileSync('scripts/tankburst.json', 'utf-8'));
-const plant: PlantState = {
-  components: new Map<string, PlantComponent>(data.components),
-  connections: data.connections ?? [],
-} as PlantState;
+const plant = deserializePlantDesign(data);   // (as the app has it: an old file, with what has been added since)
 setSimulationRandomSeed(0);
 const initial = createSimulationFromPlant(plant);
 const loop = new GameLoop(initial, { autoSlowdownEnabled: false });

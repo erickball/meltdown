@@ -693,7 +693,9 @@ export interface HeatExchangerComponent extends ComponentBase {
   width: number;
   height: number;
   hxType?: 'utube' | 'straight' | 'helical';  // Heat exchanger tube configuration
-  tubeModel?: 'lumped' | 'moving-boundary';   // Tube-side model (see docs/otsg-moving-boundary-design.md)
+  /** 'sectioned': both streams change temperature along the tubes (docs/sectioned-heat-exchanger.md);
+   *  'moving-boundary': once-through boiler (docs/otsg-moving-boundary-design.md) */
+  tubeModel?: 'lumped' | 'sectioned' | 'moving-boundary';
   /** Number of independent tube bundles sharing this shell (default 1). Each
    *  bundle is its own flow path with its own pair of ports, its own tube
    *  metal, and - for moving-boundary tubes - its own moving partition; they

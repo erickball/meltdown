@@ -374,9 +374,16 @@ stiffness are still from memory. The factory builds tanks, pipes, pumps, valves
 and lumped exchangers holding them (`fluid.coolant`), refuses anything else, and the
 run stops when two liquids meet. The builder has a liquid picker that
 changes a whole circuit, will not join unlike ones, and draws each in its own colour;
-nitrate past 600 C is warned of. Still to do: an example plant (the gas-cooled one with
-a nitrate loop and hot and cold tanks). Steam as a gas species can wait for
-phase 4, as until then any opening between a salt circuit and air stops the run.
+nitrate past 600 C is warned of. The example plant is `htgr-salt.json`: helium heats
+nitrate from 298 to 550 C in four exchangers in series (each is lumped, so one alone
+could not get the salt hotter than the helium leaves; one in sections can:
+`docs/sectioned-heat-exchanger.md`), 238 MWt makes 57 MWe, and after a
+trip the hot tank runs the turbine for about 35 minutes. Steam as a gas species can wait
+for phase 4, as until then any opening between a salt circuit and air stops the run.
+
+The pressure solve left the gas's share out of the energy it tries a wet node at
+(`eosSecantCompliance`). That is corrected for these liquids only: with water it is a
+small error, but correcting it there changes `prompt-crit` and `meltdown-demo` slightly.
 
 **Left from phase 0**, when a plant can first be given another liquid: the
 factory, the construction side and the drawing still look up water. Steam made by

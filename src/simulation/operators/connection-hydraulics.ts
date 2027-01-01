@@ -522,6 +522,10 @@ export interface DrawComposition {
    * Unset for every other donor.
    */
   dTGas?: number;
+  /** K - the same for everything in the draw, liquid too: the donor is a side
+   *  of a sectioned exchanger, and this its stream at the nozzle
+   *  (FlowNode.streamProfile). */
+  dTStream?: number;
 }
 
 /**
@@ -541,6 +545,12 @@ export function shellDrawTemperature(node: FlowNode, elevation: number | undefin
   const e = elevation ?? (node.height ?? Math.cbrt(node.volume)) / 2;
   const k = Math.min(n - 1, Math.max(0, Math.floor((e - prof.lo) / (prof.hi - prof.lo) * n)));
   return prof.TDraw[k];
+}
+
+/** The temperature a stream is at where a line meets its bundle, in a sectioned exchanger. */
+export function streamTemperatureAt(node: FlowNode, position: number | undefined): number {
+  const T = node.streamProfile!, x = (position ?? 0.5) * (T.length - 1), i = Math.min(T.length - 2, Math.floor(x));
+  return T[i] + (x - i) * (T[i + 1] - T[i]);
 }
 
 /**
@@ -709,7 +719,7 @@ export function zoneWaterEnthalpy(
   // used to carry replaceable at all (see steamInGasCp).
   const offset = comp?.dTGas !== undefined && zone !== 'liquid'
     ? coolant.vaporCp(f.temperature + 0.5 * comp.dTGas) * comp.dTGas
-    : 0;
+    : comp?.dTStream ? streamOffset(node, zone, comp.dTStream) : 0;
   if (f.phase !== 'two-phase' || zone === 'mixture') {
     // No water: nothing to price (the caller's water share is zero too)
     if (!(f.mass > 0)) return 0;
@@ -717,9 +727,16 @@ export function zoneWaterEnthalpy(
   }
   const T = f.temperature;
   if (zone === 'liquid') {
-    return coolant.saturatedLiquidEnergy(T) + f.pressure / coolant.saturatedLiquidDensity(T);
+    return coolant.saturatedLiquidEnergy(T) + f.pressure / coolant.saturatedLiquidDensity(T) + offset;
   }
   return coolant.saturatedVaporEnergy(T) + coolant.saturationPressure(T) / coolant.saturatedVaporDensity(T) + offset;
+}
+
+/** J/kg the water of a draw holds for being `dT` off its node's temperature, on
+ *  the heat capacity half way: the exact difference to second order. */
+function streamOffset(node: FlowNode, zone: 'liquid' | 'vapor' | 'mixture', dT: number): number {
+  const coolant = coolantOf(node), T = node.fluid.temperature + 0.5 * dT, x = zoneSteamFraction(node, zone);
+  return dT * ((x < 1 ? (1 - x) * coolant.liquidSpecificHeat(T) : 0) + (x > 0 ? x * coolant.vaporCp(T) : 0));
 }
 
 /**
@@ -749,7 +766,7 @@ export function zoneSteamFraction(
  * the same (zoneDrawEnthalpy).
  */
 export function drawGasTemperature(node: FlowNode, comp?: DrawComposition): number {
-  return node.fluid.temperature + (comp?.dTGas ?? 0);
+  return node.fluid.temperature + (comp?.dTGas ?? comp?.dTStream ?? 0);
 }
 
 /**
@@ -812,11 +829,15 @@ export function drawAtEnd(
   node: FlowNode, conn: FlowConnection, fromEnd: boolean, massFlowRate: number,
   out?: DrawComposition, needRho: boolean = true,
 ): DrawComposition {
-  return fromEnd
+  const comp = fromEnd
     ? drawCompositionAt(node, conn.fromElevation, massFlowRate, conn.fromPhaseTolerance,
       conn.fromOpeningHeight, out, needRho, conn.flowArea, conn.hydraulicDiameter)
     : drawCompositionAt(node, conn.toElevation, massFlowRate, conn.toPhaseTolerance,
       conn.toOpeningHeight, out, needRho, conn.flowArea, conn.hydraulicDiameter);
+  if (node.streamProfile) {
+    comp.dTStream = streamTemperatureAt(node, fromEnd ? conn.fromBundlePosition : conn.toBundlePosition) - node.fluid.temperature;
+  }
+  return comp;
 }
 
 // ============================================================================
@@ -1143,6 +1164,7 @@ function fillComp(
   out.rho = rho;
   out.hZone = undefined;
   out.dTGas = undefined;
+  out.dTStream = undefined;
   return out;
 }
 
