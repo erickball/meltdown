@@ -38,34 +38,16 @@
           }
         ],
         "fluid": {
-          "temperature": 355.467540718948,
-          "pressure": 122925.70006472385,
+          "temperature": 293,
+          "pressure": 101325,
           "phase": "vapor",
           "quality": 1,
-          "flowRate": 0,
-          "ncg": {
-            "N2": 2607203.600708438,
-            "O2": 701935.1648972249,
-            "H2": 1.4816468632387296,
-            "He": 0,
-            "CO": 4.466117111817734e-24,
-            "CO2": 4.903420869936948e-20,
-            "Xe": 0,
-            "Ar": 30083.1184697253,
-            "CsI": 0,
-            "AeroN": 0,
-            "FuelVapor": 0,
-            "HCl": 0
-          },
-          "volume": 81430.08158104743,
-          "gasVolume": 81430.08158104743,
-          "steamPressure": 1727.9385485796229
+          "flowRate": 0
         },
         "initialNcg": {
-          "N2": 0.9462896177187833,
-          "O2": 0.25476873331775013,
-          "H2": 5.377666107194073e-7,
-          "Ar": 0.010918726358298209
+          "N2": 0.78,
+          "O2": 0.21,
+          "Ar": 0.009
         },
         "nqa1": true,
         "simNodeId": "bui-1"
@@ -124,9 +106,9 @@
             "He": 61993.55194911971,
             "CO": 8.745732609169423,
             "CO2": 0,
-            "Xe": 5.459167006812499e-8,
+            "Xe": 5.459167006812499e-08,
             "Ar": 0,
-            "CsI": 5.659044067193364e-9,
+            "CsI": 5.659044067193364e-09,
             "AeroN": 1.5187114965237592e-17,
             "FuelVapor": 0,
             "HCl": 0
@@ -207,9 +189,9 @@
             "He": 23269.996074471142,
             "CO": 3.2856994120890457,
             "CO2": 0,
-            "Xe": 2.0537277765134552e-8,
+            "Xe": 2.0537277765134552e-08,
             "Ar": 0,
-            "CsI": 2.1296063555643664e-9,
+            "CsI": 2.1296063555643664e-09,
             "AeroN": 5.714809591117702e-18,
             "FuelVapor": 0,
             "HCl": 0
@@ -377,7 +359,7 @@
             "He": 6373.604637477899,
             "CO": 0.8995254936405767,
             "CO2": 0,
-            "Xe": 5.6184524876256805e-9,
+            "Xe": 5.6184524876256805e-09,
             "Ar": 0,
             "CsI": 5.824699533779251e-10,
             "AeroN": 1.5632034552471128e-18,
@@ -576,9 +558,9 @@
             "He": 85150.17720051878,
             "CO": 12.017891051626204,
             "CO2": 0,
-            "Xe": 7.506776566508076e-8,
+            "Xe": 7.506776566508076e-08,
             "Ar": 0,
-            "CsI": 7.782746163675215e-9,
+            "CsI": 7.782746163675215e-09,
             "AeroN": 2.0886103606258072e-17,
             "FuelVapor": 0,
             "HCl": 0
@@ -706,7 +688,7 @@
             "He": 6657.817281489147,
             "CO": 0.9400893844475012,
             "CO2": 0,
-            "Xe": 5.8761505177267915e-9,
+            "Xe": 5.8761505177267915e-09,
             "Ar": 0,
             "CsI": 6.09326921933948e-10,
             "AeroN": 1.6351340970617852e-18,
@@ -782,7 +764,7 @@
             "He": 8789.542542167595,
             "CO": 1.2409817798055194,
             "CO2": 0,
-            "Xe": 7.75587045771669e-9,
+            "Xe": 7.75587045771669e-09,
             "Ar": 0,
             "CsI": 8.042170104675144e-10,
             "AeroN": 2.158141479940107e-18,
@@ -858,7 +840,7 @@
             "He": 10268.665691105829,
             "CO": 1.4496563505561966,
             "CO2": 0,
-            "Xe": 9.058500915429862e-9,
+            "Xe": 9.058500915429862e-09,
             "Ar": 0,
             "CsI": 9.392582411736176e-10,
             "AeroN": 2.5205308987766416e-18,
@@ -933,7 +915,7 @@
             "He": 4688.7684896311675,
             "CO": 0.661751285783085,
             "CO2": 0,
-            "Xe": 4.133422012810367e-9,
+            "Xe": 4.133422012810367e-09,
             "Ar": 0,
             "CsI": 4.285282403685287e-10,
             "AeroN": 1.1500357311118322e-18,
@@ -1008,9 +990,9 @@
             "He": 13830.341206180776,
             "CO": 1.9518361858991118,
             "CO2": 0,
-            "Xe": 1.2190435129797636e-8,
+            "Xe": 1.2190435129797636e-08,
             "Ar": 0,
-            "CsI": 1.2637494531826177e-9,
+            "CsI": 1.2637494531826177e-09,
             "AeroN": 3.391660464806638e-18,
             "FuelVapor": 0,
             "HCl": 0
@@ -1083,9 +1065,9 @@
             "He": 23405.11871718086,
             "CO": 3.302489756841245,
             "CO2": 0,
-            "Xe": 2.062031243397429e-8,
+            "Xe": 2.062031243397429e-08,
             "Ar": 0,
-            "CsI": 2.137568840059487e-9,
+            "CsI": 2.137568840059487e-09,
             "AeroN": 5.7367528994963165e-18,
             "FuelVapor": 0,
             "HCl": 0
@@ -1367,7 +1349,8 @@
       "toElevation": 0.5,
       "resistanceCoeff": 1,
       "initialFlowRate": 137.5,
-      "initialFlowPhase": "vapor"
+      "initialFlowPhase": "vapor",
+      "length": 6.1
     },
     {
       "fromComponentId": "pipe-hot",
@@ -1378,7 +1361,8 @@
       "toElevation": 0,
       "resistanceCoeff": 1,
       "initialFlowRate": 137.5,
-      "initialFlowPhase": "vapor"
+      "initialFlowPhase": "vapor",
+      "length": 6.0
     },
     {
       "fromComponentId": "gt-1",
@@ -1389,7 +1373,8 @@
       "toElevation": 0.75,
       "resistanceCoeff": 1,
       "initialFlowRate": 137.5,
-      "initialFlowPhase": "vapor"
+      "initialFlowPhase": "vapor",
+      "length": 7.5
     },
     {
       "fromComponentId": "pipe-exh",
@@ -1400,7 +1385,8 @@
       "toElevation": 14.2,
       "resistanceCoeff": 1,
       "initialFlowRate": 137.5,
-      "initialFlowPhase": "vapor"
+      "initialFlowPhase": "vapor",
+      "length": 8.1
     },
     {
       "fromComponentId": "hx-1",
@@ -1411,7 +1397,8 @@
       "toElevation": 0.6,
       "resistanceCoeff": 1,
       "initialFlowRate": 137.5,
-      "initialFlowPhase": "vapor"
+      "initialFlowPhase": "vapor",
+      "length": 7.3
     },
     {
       "fromComponentId": "pipe-lp",
@@ -1422,7 +1409,8 @@
       "toElevation": 4.5,
       "resistanceCoeff": 1,
       "initialFlowRate": 137.5,
-      "initialFlowPhase": "vapor"
+      "initialFlowPhase": "vapor",
+      "length": 11.5
     },
     {
       "fromComponentId": "cooler-1",
@@ -1433,7 +1421,8 @@
       "toElevation": 0.55,
       "resistanceCoeff": 1,
       "initialFlowRate": 137.5,
-      "initialFlowPhase": "vapor"
+      "initialFlowPhase": "vapor",
+      "length": 2.8
     },
     {
       "fromComponentId": "pipe-suct",
@@ -1444,7 +1433,8 @@
       "toElevation": 0,
       "resistanceCoeff": 1,
       "initialFlowRate": 137.5,
-      "initialFlowPhase": "vapor"
+      "initialFlowPhase": "vapor",
+      "length": 3.4
     },
     {
       "fromComponentId": "comp-1",
@@ -1455,7 +1445,8 @@
       "toElevation": 0.45,
       "resistanceCoeff": 1,
       "initialFlowRate": 137.5,
-      "initialFlowPhase": "vapor"
+      "initialFlowPhase": "vapor",
+      "length": 5.4
     },
     {
       "fromComponentId": "pipe-hp",
@@ -1466,7 +1457,8 @@
       "toElevation": 0.1,
       "resistanceCoeff": 1,
       "initialFlowRate": 137.5,
-      "initialFlowPhase": "vapor"
+      "initialFlowPhase": "vapor",
+      "length": 5.3
     },
     {
       "fromComponentId": "hx-1",
@@ -1488,7 +1480,8 @@
       "toElevation": 6,
       "resistanceCoeff": 1,
       "initialFlowRate": 137.5,
-      "initialFlowPhase": "vapor"
+      "initialFlowPhase": "vapor",
+      "length": 17.2
     },
     {
       "fromComponentId": "pipe-hp",
