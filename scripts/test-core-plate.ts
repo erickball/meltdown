@@ -66,6 +66,11 @@ test('then the core falls, and nothing is lost on the way', () => {
     for (const x of r.flowNodes.values()) energy += x.dEnergy;
     assertBetween(r.thermalNodes.get('cb-1-corium')!.dMass!, 1000, 2500, 'kg/s');
     assert(Math.abs(mass) < 1e-6 && Math.abs(energy) < 1e-6 * moved, `${mass} kg/s and ${energy} W of ${moved} made`);
+    // Dry, the pieces land as hot as they were
+    if (!water) {
+      const landed = { ...solid(s, 'cb-1-corium'), temperature: 2300 };
+      assertBetween(solidHeatContent(landed) / solidHeatContent(solid(s, 'cb-1-fuel')), 0.93, 1.07, "J/kg, of the fuel's at 2300 K");
+    }
     const steam = r.flowNodes.get('rv-1')?.dEnergy ?? 0;
     assert(water ? steam > 1e8 : steam === 0, `the water got ${steam} W`);
   }
