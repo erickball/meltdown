@@ -22,6 +22,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 
 import { buildSimFromPlantJson, run, flowRate } from './lib/sim-harness';
+import { fpClassMoles } from '../src/simulation/gas-properties';
 import {
   getPresetById, getPipeSpecById, pipeSpecFlowArea,
 } from '../src/construction/component-presets';
@@ -584,7 +585,7 @@ async function runSpentFuelPoolChecks(): Promise<boolean> {
       if (sfpCladC(sim.state) > 900 && ignitedAt < 0) ignitedAt = sim.state.time;
       peakOx = Math.max(peakOx, rackOxidationPower(clad(), getCladdingOxidationPower()));
       const rel = sim.state.environmentalRelease as Record<string, number> | undefined;
-      const severity = 60 * (rel?.CsI ?? 0) + 0.02 * (rel?.Xe ?? 0);
+      const severity = 60 * fpClassMoles(rel) + 0.02 * (rel?.Xe ?? 0);
       if (severity >= SFP_MAX_RELEASE) lostAt = sim.state.time;
     }
     const rel = sim.state.environmentalRelease as Record<string, number> | undefined;
@@ -593,7 +594,7 @@ async function runSpentFuelPoolChecks(): Promise<boolean> {
       `clad past 900 C t=${ignitedAt.toFixed(0)} s (peak oxidation ${(peakOx / 1e6).toFixed(1)} MW), ` +
       `release limit t=${lostAt.toFixed(0)} s; clad ${sfpCladC(sim.state).toFixed(0)} C, ` +
       `${(rackOxidized(clad()) * 100).toFixed(2)}% of the cladding gone, ` +
-      `${(rel?.CsI ?? 0).toExponential(2)} mol CsI out`);
+      `${fpClassMoles(rel).toExponential(2)} mol aerosol out`);
     if (firstUncovered < 0) fail('an unfed pool must uncover its racks inside the level');
     if (ignitedAt < 0) fail('uncovered racks must heat past 900 C inside the level');
     if (!(peakOx > 1e6)) fail(`cladding oxidation must become a real heat source, peaked at ${(peakOx / 1e6).toFixed(2)} MW`);
@@ -706,7 +707,7 @@ async function runSpentFuelPoolChecks(): Promise<boolean> {
       const basin = sim.state.terrain!.basinOf[cellAt(sim.state.terrain!.spec, sim.state.flowNodes.get('pool')!.position!)];
       maxPuddle = Math.max(maxPuddle, sim.state.surfaceWater!.volumes.get(basin) ?? 0);
       const rel = sim.state.environmentalRelease as Record<string, number> | undefined;
-      if (60 * (rel?.CsI ?? 0) + 0.02 * (rel?.Xe ?? 0) >= SFP_MAX_RELEASE) lostAt = sim.state.time;
+      if (60 * fpClassMoles(rel) + 0.02 * (rel?.Xe ?? 0) >= SFP_MAX_RELEASE) lostAt = sim.state.time;
       if (process.env.SFP_VERBOSE && sim.state.time - lastLog >= 1000) {
         lastLog = sim.state.time;
         console.log(`      ${plan.name} t=${sim.state.time.toFixed(0)}s  pool ${lvl.toFixed(2)} m (froth ${sfpFroth(sim.state).toFixed(2)}), clad ${sfpCladC(sim.state).toFixed(0)} C, ` +

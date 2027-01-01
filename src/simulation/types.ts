@@ -283,7 +283,8 @@ export interface ThermalNode {
 
   // Fission-product inventory for release modeling (fuel nodes only).
   // Moles remaining IN the fuel; released via Arrhenius rates into the
-  // coolant NCG as Xe (noble gases) and CsI (volatile aerosol).
+  // coolant NCG as Xe (noble gases) and the caesium and iodine classes
+  // (the lumped volatile; gas-properties.ts has the rest of the classes).
   fissionProducts?: {
     nobleGas: number;               // mol remaining
     volatile: number;               // mol remaining
@@ -576,10 +577,12 @@ export interface FlowNode {
     speed: number;
   };
 
-  // CsI aerosol plated out onto this node's surfaces (mol). Deposited
+  // Fission-product aerosol plated out onto this node's surfaces, mol of
+  // each class (the gas entries of the composition stay zero). Deposited
   // activity stays put - it no longer rides gas transport toward the
-  // environment. See FissionProductReleaseOperator for the settling model.
-  depositedCsI?: number;
+  // environment, and nothing puts it back up yet. See operators/aerosol.ts
+  // for what settles it, and gas-properties.ts for the classes.
+  deposited?: GasComposition;
 
   // Governor valve for turbines (0-1)
   // 0 = fully closed, 1 = fully open

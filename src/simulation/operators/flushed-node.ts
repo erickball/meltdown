@@ -30,7 +30,7 @@ import { coolantOf } from '../coolant';
 import type { FlowConnection, FlowNode, SimulationState } from '../types';
 import { drawAtEnd, drawGasMassFraction, zoneDrawEnthalpy } from './connection-hydraulics';
 import { solveMixtureState } from '../mixture-properties';
-import { ALL_GAS_SPECIES, totalMass, type GasComposition } from '../gas-properties';
+import { ALL_GAS_SPECIES, gasMass, totalMass, type GasComposition } from '../gas-properties';
 
 /** A line taking fluid out of a node. */
 export interface OutLine { conn: FlowConnection; fromEnd: boolean; flow: number }
@@ -120,10 +120,23 @@ export interface NetRates {
   ramp?: number;
 }
 
-/** Add `flow` kg/s of the gas `from` to those rates. */
+/**
+ * Add `flow` kg/s of the gas `from` to those rates.
+ *
+ * Per kg of GAS, not per kg of the composition: the fission product aerosol
+ * rides in the same object and is not gas, and the flow handed in was sized
+ * as gas (drawGasMassFraction, which asks zoneWaterShare, which counts gas
+ * only). Dividing kilograms of gas by a total that the aerosol dominates
+ * would deliver a ton of aerosol for a gram of gas - and a space whose only
+ * "gas" is a trace of aerosol would turn the whole flow into aerosol, which
+ * is how a prompt-criticality preset reached 2e11 mol of caesium iodide in a
+ * pipe. With no gas at all there is nothing for the aerosol to ride on.
+ */
 export function addGasFlow(rates: Partial<GasComposition>, from: GasComposition | undefined, flow: number): void {
   if (flow === 0 || !from) return;
-  const perKg = flow / totalMass(from);
+  const gas = gasMass(from);
+  if (!(gas > 0)) return;
+  const perKg = flow / gas;
   for (const s of ALL_GAS_SPECIES) rates[s] = (rates[s] ?? 0) + perKg * from[s];
 }
 

@@ -79,7 +79,7 @@ import { SimulationState, FlowNode } from '../types';
 import { RateOperator, StateRates, createZeroRates, FlowNodeRates } from '../rk45-solver';
 import {
   ALL_GAS_SPECIES, GAS_PROPERTIES, GasComposition, emptyGasComposition,
-  diffusivityInMixture, mixtureThermalConductivity, totalMoles,
+  diffusivityInMixture, gasMoles, mixtureThermalConductivity, totalMoles,
 } from '../gas-properties';
 import { nodeGasVolume } from '../mixture-properties';
 import { connectionRestriction, findCheckValveForConnection } from './connection-hydraulics';
@@ -112,7 +112,7 @@ function nodeFluidConductivity(node: FlowNode): number {
   if (gasShare > 0 && V_gas > 0) {
     // The vapour space is NCG plus steam; conduct with their mole-weighted
     // blend, which is what mixtureThermalConductivity does within the NCG.
-    const nNcg = f.ncg ? totalMoles(f.ncg) : 0;
+    const nNcg = gasMoles(f.ncg); // gas only: aerosol is not a gas to conduct through
     const nSteam = steamMoles(node);
     const nTotal = nNcg + nSteam;
     if (nTotal > 0) {
