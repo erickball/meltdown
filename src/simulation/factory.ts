@@ -2273,6 +2273,10 @@ export function createSimulationFromPlant(plantStateIn: PlantState): SimulationS
     }
   }
 
+  for (const [id, component] of plantState.components) {
+    if (component.type === 'pipe') state.flowNodes.get(id)!.fittings = pipeFittings(id, plantState, state);
+  }
+
   // Nozzle rows between a turbine's stages
   fitTurbineStageNozzles(plantState, state);
   // The design-point enthalpy drop of each of those stages, and the blade
@@ -5572,6 +5576,31 @@ function singleNodeBeds(plantState: PlantState): Map<Connection, FrictionPassage
     }
   }
   return beds;
+}
+
+/**
+ * Velocity heads lost in the fittings of pipe `id`, for the stirring they give
+ * (flame-acceleration.ts): one end's and then the other's. Lines sharing an end
+ * count by their bores, so a small tap hardly tells. It is the fittings alone: what
+ * the line is charged for a separator or a bed of pebbles is not in the pipe's bore.
+ */
+function pipeFittings(id: string, plantState: PlantState, state: SimulationState): number {
+  const ends = new Map<string, { area: number; loss: number }>();
+  const ids = assignFlowConnectionIds(plantState.connections);
+  plantState.connections.forEach((c, i) => {
+    const line = state.flowConnections.find(f => f.id === ids[i]);
+    if (!line) return;
+    // The fittings between two pipes are half in each
+    const between = [c.fromComponentId, c.toComponentId].every(x => plantState.components.get(x)?.type === 'pipe');
+    for (const port of [c.fromComponentId === id && c.fromPortId, c.toComponentId === id && c.toPortId]) {
+      if (port === false) continue;
+      const end = ends.get(port) ?? { area: 0, loss: 0 };
+      ends.set(port, end);
+      end.area += line.flowArea;
+      end.loss += line.flowArea * (c.resistanceCoeff ?? DEFAULT_FORM_LOSS) * (between ? 0.5 : 1);
+    }
+  });
+  return [...ends.values()].reduce((k, e) => k + e.loss / e.area, 0);
 }
 
 function createFlowConnectionFromPlantConnection(

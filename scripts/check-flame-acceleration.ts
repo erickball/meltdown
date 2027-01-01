@@ -5,7 +5,7 @@
  *   npx tsx scripts/check-flame-acceleration.ts
  */
 import { test, assert, assertBetween, report, buildSim, buildSimFromFile, run } from './lib/sim-harness';
-import { flameMixture, flameSpace, flameSpeed, type FlameSpace } from '../src/simulation/operators/flame-acceleration';
+import { CLOSED_ROOM_FLOW, flameMixture, flameSpace, flameSpeed, type FlameSpace } from '../src/simulation/operators/flame-acceleration';
 import { HydrogenCombustionRateOperator, laminarBurningVelocity } from '../src/simulation/operators/combustion';
 import { createGasComposition, gasParticipant, reactionEnergyRelease } from '../src/simulation/gas-properties';
 import { waterVaporParticipant } from '../src/simulation/graphite';
@@ -16,15 +16,15 @@ const DU_H2 = reactionEnergyRelease([gasParticipant('H2', 1), gasParticipant('O2
 const DU_CO = reactionEnergyRelease([gasParticipant('CO', 1), gasParticipant('O2', 0.5)], [gasParticipant('CO2', 1)]);
 
 /** m/s through hydrogen in air at 298 K and 1 atm, `steam` of it steam. */
-function speed(h2: number, space: FlameSpace, gasFlow?: number, steam = 0): number {
+function speed(h2: number, space: FlameSpace, steam = 0): number {
   const air = 1 - h2 - steam, g = createGasComposition({ H2: h2, O2: 0.21 * air, N2: 0.79 * air });
-  return flameSpeed(laminarBurningVelocity(g, steam, 298, DU_H2, DU_CO), flameMixture(g, steam, 298, 8.314 * 298 / 101325), space, gasFlow);
+  return flameSpeed(laminarBurningVelocity(g, steam, 298, DU_H2, DU_CO), flameMixture(g, steam, 298, 8.314 * 298 / 101325), space);
 }
 
 // 30.5 m long, 1.83 by 2.44 m. The baffles shut a third of it; their spacing is not
 // in the report's text and is taken as the channel's height, each losing 1.3 heads.
 const around = 2 * (1.83 + 2.44) / (1.83 * 2.44);
-const BARE: FlameSpace = { areaPerVolume: around, drag: 0.005 * around, path: 30.5 };
+const BARE: FlameSpace = { areaPerVolume: around, drag: 0.005 * around, path: 30.5, gasFlow: 1 };
 const BAFFLES: FlameSpace = { ...BARE, drag: BARE.drag + 1.3 / 2.44 };
 
 test('burnt hydrogen takes the room and carries sound as it does', () => {
@@ -45,20 +45,21 @@ test('flames go as they did in the FLAME channel (NUREG/CR-5275, Table 6.1, clos
     ['baffles F-22', BAFFLES, 0.15, 700, 0.7, 1.4],
   ];
   for (const [what, space, h2, measured, lo, hi] of seen) {
-    const S = speed(h2, space, 1);
+    const S = speed(h2, space);
     console.log(`    ${what}: ${(100 * h2).toFixed(1)}% H2, ${S.toFixed(0)} m/s against ${measured}`);
     assertBetween(S / measured, lo, hi, `${what}, of the speed measured`);
   }
 });
 
 test('more hydrogen and more in the way make it faster, steam slower, and nothing passes the sound in the burnt gas', () => {
-  for (const space of [BARE, BAFFLES]) {
+  for (const channel of [BARE, BAFFLES]) {
+    const space = { ...channel, gasFlow: CLOSED_ROOM_FLOW };
     let last = 0;
     for (let h2 = 0.04; h2 < 0.3; h2 += 0.01) { const S = speed(h2, space); assert(S > last, `${S} m/s at ${h2}`); last = S; }
-    assert(speed(0.2, space, undefined, 0.3) < 0.5 * speed(0.2, space), 'steam does not slow it');
+    assert(speed(0.2, space, 0.3) < 0.5 * speed(0.2, space), 'steam does not slow it');
   }
   for (const h2 of [0.06, 0.12, 0.3]) assert(speed(h2, BAFFLES) > speed(h2, BARE), 'obstacles do not speed it up');
-  assert(speed(0.3, { areaPerVolume: 20, drag: 50, path: 100 }, 1) < 1100, 'faster than the burnt gas can leave');
+  assert(speed(0.3, { areaPerVolume: 20, drag: 50, path: 100, gasFlow: 1 }) < 1100, 'faster than the burnt gas can leave');
 });
 
 const ICE = buildSimFromFile('src/presets/ice-condenser.json').state;
@@ -126,6 +127,34 @@ test('a flame in a pipe has the pipe to run up in', () => {
     console.log(`    ${100 * h2}% H2: ${speed(h2, short).toFixed(0)} m/s in 3 m, ${speed(h2, long).toFixed(0)} in 30`);
     assert(speed(h2, long) > speed(h2, short), 'the longer pipe is no faster');
     assert(long.path / speed(h2, long) > 3 * short.path / speed(h2, short), 'ten times the pipe burns as soon');
+  }
+});
+
+test('the fittings of a pipe stir its flame, and a small tap hardly does', () => {
+  const at = (id: string, more: object): [string, object] => [id, {
+    id, label: id, position: { x: 0, y: 0 }, rotation: 0, elevation: 0, pressureRating: 60, ports: [],
+    fluid: { temperature: 300, pressure: 3000, phase: 'vapor', quality: 1, flowRate: 0 }, initialNcg: { N2: 0.8, O2: 0.2 }, ...more,
+  }];
+  const tank = { type: 'tank', width: 2, height: 3, wallThickness: 0.05, fillLevel: 0 };
+  const build = (K: number | undefined, tap: boolean) => {
+    const line = (from: string, fp: string, to: string, tp: string, more: object) =>
+      ({ fromComponentId: from, fromPortId: fp, toComponentId: to, toPortId: tp, fromElevation: 0, toElevation: 0, ...more });
+    const { state } = buildSim([
+      at('a', tank), at('b', tank), at('p', { type: 'pipe', diameter: 0.5, length: 10, thickness: 0.02 }),
+    ] as never, [
+      line('a', 'a-1', 'p', 'p-left', { resistanceCoeff: K }), line('p', 'p-right', 'b', 'b-1', { resistanceCoeff: K }),
+      ...(tap ? [line('p', 'p-right', 'b', 'b-2', { resistanceCoeff: 100, flowArea: 1e-4 })] : []),
+    ] as never);
+    return { fittings: state.flowNodes.get('p')!.fittings!, space: spaceOf(state, 'p') };
+  };
+  const plain = build(0, false), bent = build(4, false), tapped = build(4, true), unstated = build(undefined, false);
+  assertBetween(bent.fittings, 7.999, 8.001, 'heads, 4 at each end');
+  assertBetween(tapped.fittings, 8, 8.1, 'heads with a small tap as well');
+  assertBetween(unstated.fittings, 9.999, 10.001, 'heads where nothing is said (5 a line)');
+  assertBetween(bent.space.drag - plain.space.drag, 0.799, 0.801, 'heads a metre from 8 in 10 m');
+  for (const h2 of [0.08, 0.12, 0.2, 0.3]) {
+    console.log(`    ${100 * h2}% H2: ${[plain, build(1, false), bent].map(x => speed(h2, x.space).toFixed(0)).join(', ')} m/s with 0, 2, 8 heads in 10 m`);
+    assert(speed(h2, bent.space) > speed(h2, plain.space), 'bends do not speed it up');
   }
 });
 

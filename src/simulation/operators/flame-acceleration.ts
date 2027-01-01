@@ -42,13 +42,16 @@
  * scripts/check-flame-acceleration.ts holds it to that. Nothing was fitted to it,
  * but how far apart the baffles stood is a guess.
  *
+ * IN A PIPE, or a tube, the flame runs to an open end. Its bends and tees are in the way
+ * by what they cost the flow (FlowNode.fittings, heads), spread along its length.
+ *
  * GUESSES: the factor CLOSED_ROOM_FLOW, the one drag coefficient, c doing both jobs,
  * and l as the eddy size in a room as in a duct. LEFT OUT: detonation and shocks;
  * flames going out in narrow gaps or when stirred too hard; gas let out sideways,
  * which slows a flame a great deal; buoyancy, which carries the weakest ones.
  * And in a long smooth pipe the flow is taken as settled after ten diameters or so,
- * where a real flame goes on gaining speed for many more. Bends, valves and
- * orifices in a pipe are not in its way either.
+ * where a real flame goes on gaining speed for many more. A pipe that is shut at its
+ * end is taken as open too, and a valve stirs only the gas in its own body.
  */
 
 import type { FlowNode, SimulationState, ConvectionConnection } from '../types';
@@ -71,7 +74,7 @@ const WALL_FRICTION = 0.005;
  *  coefficient of 1 on its width, which is 1/pi of its surface. */
 const OBSTACLE_FRICTION = 1 / Math.PI;
 /** How fast the gas ahead goes in a closed room, over (sigma - 1) S: all of that at the
- *  start and none at the far wall, where it has nowhere to go. A flame running to an open end has 1. */
+ *  start and none at the far wall, where it has nowhere to go. */
 export const CLOSED_ROOM_FLOW = 0.5;
 
 export interface FlameSpace {
@@ -81,6 +84,8 @@ export interface FlameSpace {
   drag: number;
   /** m the flame has to go. */
   path: number;
+  /** How fast the gas ahead goes, over (sigma - 1) S: 1 running to an open end, CLOSED_ROOM_FLOW shut in. */
+  gasFlow: number;
 }
 
 /**
@@ -100,7 +105,11 @@ export function flameSpace(state: SimulationState, node: FlowNode, touching: rea
     area = 4 * node.volume / node.hydraulicDiameter;
     drag = area * WALL_FRICTION;
   }
-  return { areaPerVolume: area / node.volume, drag: drag / node.volume, path: node.passageLength ?? Math.cbrt(node.volume) };
+  const areaPerVolume = area / node.volume, length = node.passageLength;
+  if (length === undefined) {
+    return { areaPerVolume, drag: drag / node.volume, path: Math.cbrt(node.volume), gasFlow: CLOSED_ROOM_FLOW };
+  }
+  return { areaPerVolume, drag: drag / node.volume + (node.fittings ?? 0) / length, path: length, gasFlow: 1 };
 }
 
 export interface FlameMixture {
@@ -128,14 +137,12 @@ export function flameMixture(ncg: GasComposition, steamMoles: number, T: number,
 }
 
 /** Speed of the flame over the ground, m/s, in gas of laminar burning velocity `laminar`. */
-export function flameSpeed(
-  laminar: number, mixture: FlameMixture, space: FlameSpace, gasFlow: number = CLOSED_ROOM_FLOW,
-): number {
+export function flameSpeed(laminar: number, mixture: FlameMixture, space: FlameSpace): number {
   if (!(laminar > 0)) return 0;
   const { expansion, burntSoundSpeed, viscosity } = mixture;
   const eddy = 0.07 * 4 / space.areaPerVolume;
   const settled = Math.cbrt(space.drag * eddy / 0.604);
-  const unevenness = gasFlow * settled * Math.sqrt(-Math.expm1(-space.path * space.drag / (3 * settled ** 2)));
+  const unevenness = space.gasFlow * settled * Math.sqrt(-Math.expm1(-space.path * space.drag / (3 * settled ** 2)));
   // (Heat of combustion over cp is thousands of degrees a mole: short of 13,000 K gas expands on burning)
   if (!(expansion > 1)) throw new Error(`[Flame] burning shrinks the gas: ${JSON.stringify(mixture)}`);
   const r = unevenness * (expansion - 1);
