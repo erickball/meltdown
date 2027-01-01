@@ -428,9 +428,6 @@ export interface PumpComponent extends ComponentBase {
    * pump). Modelled as a check valve on the discharge line.
    */
   dischargeCheck?: boolean;
-  /** Pa - what it takes to open that flap. Absent = 5000, half a metre of water,
-   *  which a fan cannot make: give a fan's damper a few tens. */
-  dischargeCheckPressure?: number;
   // Which side the discharge nozzle faces. Suction is always below and the
   // motor always on top - the pump is never laid on its side. (Legacy saves
   // may carry 'bottom-top'/'top-bottom'; normalizeLoadedPlant folds those

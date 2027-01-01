@@ -107,7 +107,7 @@ for (const [k, x] of [[1, -5], [2, 5]] as const) {
   const id = `fan-${k}`;
   // 40,000 cfm of air against a few inches of water
   machine(id, `Air Return Fan ${'AB'[k - 1]}`, CX + x, CY - 2, DECK + DECK_THICKNESS + 0.5, {
-    diameter: 1.5, ratedFlow: 22, ratedHead: 150, dischargeCheckPressure: 50, pressureRating: 5, initialFill: 'dry', containedBy: 'bui-1',
+    diameter: 1.5, ratedFlow: 22, ratedHead: 150, pressureRating: 5, initialFill: 'dry', containedBy: 'bui-1',
     fluid: { temperature: 293, pressure: 2000, phase: 'vapor', quality: 1, flowRate: 0 }, initialNcg: AIR,
   });
   line('bui-1', 'fan-in', 26, id, 'inlet', 0, 1.8, 14);

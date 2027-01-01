@@ -636,7 +636,6 @@ export const componentDefinitions: Record<string, {
         { value: 'dry', label: 'Dry (air - fills only from a flooded suction)' }
       ]},
       { name: 'dischargeCheck', type: 'checkbox', label: 'Discharge check valve', default: false, help: "A non-return flap on the discharge nozzle, as vertical wet-pit pumps and most service pumps carry. Without one a stopped pump is an open pipe: a line from a tank standing above the pump siphons back through it. A running pump is driven backwards too, if the pressure on its discharge beats its head: give any pump feeding a boiler or a reactor one, or a check valve in its line." },
-      { name: 'dischargeCheckPressure', type: 'number', label: 'Check valve opens at', default: 5000, min: 0, max: 100000, step: 50, unit: 'Pa', dependsOn: { field: 'dischargeCheck', value: true }, help: "The push it takes to open the discharge check valve. 5000 Pa is half a metre of water, a light flap for a water pump. A fan makes only a few hundred to a few thousand Pa: give its damper about 50, or it will never open and the fan will move nothing." },
       { name: 'initialState', type: 'select', label: 'Initial State', default: 'on', help: "Whether the pump runs when the plant starts. A pump with a line missing on either side never starts by itself - its open nozzle simply faces the air - and can be started from its panel once built.", options: [
         { value: 'on', label: 'Running' },
         { value: 'off', label: 'Stopped' }
