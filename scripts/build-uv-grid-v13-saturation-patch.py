@@ -26,7 +26,8 @@ they reproduce to 0.02 K / 0.02%.
 
 Usage: python scripts/build-uv-grid-v13-saturation-patch.py   (needs iapws, scipy)
 Writes public/uv_grid_data_v13_filtered.json and the scripts/ copy in place
-(git holds the old). A second run finds the line already there and refuses.
+(git holds the old). Run it again whenever the saturation table gains rows: it
+adds the ones the grid has not got, and refuses if there are none.
 """
 
 import json
@@ -95,8 +96,9 @@ def main():
     line = [r for r in dome if r['v_g'] >= V_VAPOR_MIN]
     line.append(max((r for r in dome if r['v_g'] < V_VAPOR_MIN), key=lambda r: r['v_g']))
     line.sort(key=lambda r: r['v_g'])
-    if any((r['u_g'], r['v_g']) in held for r in line):
-        raise SystemExit('REFUSING: the saturated-vapour line is already in the grid')
+    line = [r for r in line if (r['u_g'], r['v_g']) not in held]
+    if not line:
+        raise SystemExit('REFUSING: the whole saturated-vapour line is already in the grid')
 
     added, checked, worst_T, worst_P = [], set(), 0.0, 0.0
     for r in line:
@@ -126,8 +128,10 @@ def main():
 
     data['points'] = points + added
     data['n_points'] = len(data['points'])
-    data['description'] += (' + saturation patch (the saturated-vapour line, from the runtime\'s own '
+    note = (' + saturation patch (the saturated-vapour line, from the runtime\'s own '
                             'saturation table, and hot-edge points over it; same IAPWS-IF97 source, self-checked)')
+    if note not in data['description']:
+        data['description'] += note
     text = json.dumps(data, indent=2)
     # LF on every platform (.gitattributes), and both copies the runtime loads:
     # public/ in the browser, scripts/ in Node.
