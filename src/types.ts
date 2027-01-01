@@ -104,6 +104,7 @@ export type ComponentType =
   | 'crossVessel'
   | 'separator'
   | 'pool'
+  | 'iceCondenser'
   | 'warehouse'
   // Electrical distribution (only built/used when PlantState.electrical is on)
   | 'bus'
@@ -392,12 +393,15 @@ export interface PumpComponent extends ComponentBase {
   ratedFlow: number;    // kg/s at full speed
   ratedHead: number;    // meters of head
   /**
-   * The motor's speed at 100%, RPM. Informational: `speed` is a fraction of
-   * this. (Older plants stored the dialog's RPM as `speed = rpm / 3600`, so
+   * The motor's speed at 100%, RPM: `speed` is a fraction of this. With the
+   * shaft power it sets how heavy the rotor is, and so how long the pump
+   * coasts (pumpInertiaTime). (Older plants stored the dialog's RPM as `speed = rpm / 3600`, so
    * an 1800 RPM pump ran at half speed and 31% of its head; the dialog now
    * keeps the two apart.)
    */
   ratedRpm?: number;
+  /** Inertia added to the shaft by a flywheel, kg·m² (absent = none). */
+  flywheelInertia?: number;
   /**
    * Height of the motor above the pump's base, m. The part of the machine
    * that drowns: standing water above it stops the pump, and a wave above it
@@ -867,6 +871,8 @@ export interface TurbineDrivenPumpComponent extends ComponentBase {
   running: boolean;
   // Turbine properties
   ratedSteamFlow: number; // Rated steam mass flow in kg/s
+  /** Steam pressure (Pa) the drive is rated at; inletFluid.pressure is live state once the plant has run. */
+  designInletPressure?: number;
   turbineEfficiency: number; // Isentropic efficiency (0-1)
   governorValve: number;  // Governor valve position (0-1)
   inletFluid?: Fluid;     // Steam inlet conditions
@@ -886,8 +892,14 @@ export interface CondenserComponent extends ComponentBase {
   pressureRating?: number; // Design pressure in bar (condensers typically ~1.1 bar to withstand atmospheric)
   heatRejection: number;  // Current heat rejection in Watts
   coolingWaterTemp: number; // Cooling water inlet temp in K
-  coolingWaterFlow: number; // Cooling water mass flow rate in kg/s
+  coolingWaterFlow: number; // Cooling water mass flow rate in kg/s, its pumps at rated speed
+  coolingWaterRunning?: boolean; // Cooling water pumps switched on (default true)
+  coolingWaterSpeed?: number;    // Their speed setpoint, fraction of rated (default 1)
   coolingCapacity: number;  // Design heat rejection capacity in W
+  /** Shell pressure (Pa) at which it rejects coolingCapacity: what its tube
+   *  surface is sized for. Sticky like a turbine's designInletPressure, since
+   *  fluid.pressure is live state once the plant has run. */
+  operatingPressure?: number;
   tubeCount: number;
   fillLevel?: number;      // 0-1, fraction of shell volume filled with hotwell liquid (default 0.05)
 }
@@ -959,9 +971,8 @@ export interface SwitchyardComponent extends ComponentBase {
   /**
    * The grid is there to draw from (electrical model only). Absent = true.
    * False is a loss of offsite power: the switchyard stops feeding the
-   * plant's transformers. The generator's output is exported, not used for
-   * house loads - a real unit trips its turbine on a load rejection rather
-   * than islanding onto its own auxiliaries.
+   * plant's transformers. Losing it while running trips the turbine, as on a
+   * real unit; a plant that starts without it starts on its own generator.
    */
   offsiteAvailable?: boolean;
 
@@ -1072,6 +1083,32 @@ export interface SeparatorComponent extends ComponentBase {
   initialNcg?: { [species: string]: number };
 }
 
+/**
+ * Baskets of ice in a ring round a containment, between the room the reactor
+ * is in and the one over it: see ice-condenser-geometry.ts. Steam from a break
+ * pushes in through the lower doors, is condensed on the ice, and what is left
+ * (air) goes out through the top.
+ */
+export interface IceCondenserComponent extends ComponentBase {
+  type: 'iceCondenser';
+  outerDiameter: number;      // m
+  bedWidth: number;           // m, radially
+  arc: number;                // degrees; the gap faces south
+  height: number;             // m, plenum floor to top of the baskets
+  bedHeight: number;          // m, of the baskets
+  basketCount: number;
+  basketDiameter: number;     // m
+  iceMass: number;            // kg as loaded
+  iceLeft?: number[];         // kg now at each level, the lowest first (absent: all of it)
+  iceTemperature: number;     // K, the bulk of the ice
+  inletDoorPressure: number;  // Pa across the lower doors that starts them open
+  outletDoorPressure: number; // Pa across the doors over the ice
+  fillLevel: number;          // 0-1, water standing in it
+  initialNcg?: { [species: string]: number };
+  /** Display only, from the simulation. */
+  ice?: { left: number[] };
+}
+
 // Cross-vessel pipe - a structural extension of a vessel that allows a hot pipe to pass through
 // The cross-vessel is a protrusion of the parent vessel's pressure boundary, containing an
 // internal hot leg pipe. The space between the inner pipe and outer wall is continuous with
@@ -1173,16 +1210,23 @@ export function radiantRingOf(component: { type: string; waterBody?: string; rad
 }
 
 /**
+ * How wide a ring a component is drawn as (m), if it stands round what is at
+ * its own position: a bank of standpipes, or an ice condenser's baskets.
+ */
+export function drawnRingDiameter(component: { type: string; waterBody?: string; radiantSurface?: RadiantSurface; outerDiameter?: number }): number | undefined {
+  return component.type === 'iceCondenser' ? component.outerDiameter : radiantRingOf(component)?.diameter;
+}
+
+/**
  * The plan depth (y) the painter's sort stands a component's drawing at.
  * Every drawing is a front view at its own position, except a standpipe
- * ring, which leaves out the tubes in front of the vessel it wraps: what is
+ * ring (or one of ice baskets), which leaves out the tubes in front of the vessel it wraps: what is
  * drawn is the back half of the ring, whose tubes stand on average 2R/pi
  * behind the centre. That is what puts the ring behind a vessel at the same
  * position instead of in front of it.
  */
-export function paintDepthY(component: { type: string; position: Point; waterBody?: string; radiantSurface?: RadiantSurface }): number {
-  const ring = radiantRingOf(component);
-  return component.position.y + (ring ? ring.diameter / Math.PI : 0);
+export function paintDepthY(component: { type: string; position: Point; waterBody?: string; radiantSurface?: RadiantSurface; outerDiameter?: number }): number {
+  return component.position.y + (drawnRingDiameter(component) ?? 0) / Math.PI;
 }
 
 /**
@@ -1191,6 +1235,14 @@ export function paintDepthY(component: { type: string; position: Point; waterBod
  * PumpComponent.motorElevation for what the number does.
  */
 export const DEFAULT_PUMP_MOTOR_ELEVATION = 0.5;
+
+/** Shaft speed of a pump whose rating does not state one, RPM. */
+export const DEFAULT_PUMP_RPM = 1800;
+/** Shaft speed of a steam-driven pump, RPM: typical of auxiliary feedwater turbines. */
+export const TURBINE_DRIVEN_PUMP_RPM = 4000;
+
+/** Shaft speed of a condenser's big low-head cooling water pumps, RPM. */
+export const COOLING_WATER_PUMP_RPM = 300;
 
 /** Height of a pump's motor above the pump's base, m. */
 export function pumpMotorElevation(pump: { motorElevation?: number }): number {
@@ -1332,6 +1384,7 @@ export type PlantComponent =
   | CrossVesselComponent
   | SeparatorComponent
   | PoolComponent
+  | IceCondenserComponent
   | WarehouseComponent
   | BusComponent
   | TransformerComponent

@@ -16,7 +16,7 @@ import { mixtureCv } from './gas-properties.js';
 import { deriveNeutronics, deriveControlRodWorth, latticeKeff, LatticeParams } from './lattice.js';
 import {
   computeReactivityComponents, neutronSourceRate, normalizedNeutronSource,
-  FISSION_ENERGY, DECAY_HEAT_GROUPS, LEGACY_DECAY_HEAT_GROUPS_V1, migrateDecayHeatPools,
+  FISSION_ENERGY, DECAY_HEAT_GROUPS, LEGACY_DECAY_HEAT_GROUPS_V1, LEGACY_DECAY_HEAT_GROUPS_V2, migrateDecayHeatPools,
 } from './operators/neutronics.js';
 import {
   NeutronicsRateOperator, FissionProductReleaseOperator, ConductionRateOperator,
@@ -1185,19 +1185,19 @@ test('graphiteOxidation survives a state clone (conservation regression)', () =>
 // ============================================================================
 category('Decay heat');
 
-test('decay heat follows Way-Wigner from seconds to weeks', () => {
+test('decay heat follows ANS-5.1 from seconds to months', () => {
   // After long operation each pool sits at fraction * P; after shutdown it
-  // decays as exp(-lambda t). The day-scale tail is what an HTGR conduction
-  // cooldown or an LWR boil-off runs on - the old 4-group set had lost
-  // 99.9% of it by one day.
-  const T_op = 2 * 365.25 * 86400;
-  const wayWigner = (t: number) => 0.0622 * (Math.pow(t, -0.2) - Math.pow(t + T_op, -0.2));
-  const groups = (t: number) => DECAY_HEAT_GROUPS.reduce((s, g) => s + g.fraction * Math.exp(-g.lambda * t), 0);
-  for (const t of [1, 10, 100, 1000, 3600, 36000, 86400, 259200, 604800, 2592000]) {
-    const ratio = groups(t) / wayWigner(t);
-    assert(Math.abs(ratio - 1) < 0.05,
-      `decay power at t=${t} s: groups ${(100 * groups(t)).toFixed(3)}% vs ` +
-      `Way-Wigner ${(100 * wayWigner(t)).toFixed(3)}%`);
+  // decays as exp(-lambda t). The standard's nominal values for the core mix
+  // in DECAY_HEAT_GROUPS, fission products plus U-239 and Np-239, % of power
+  // after two years: summed from the 23 terms per nuclide, not from the groups.
+  const standard: [number, number][] = [
+    [1, 5.925], [10, 4.610], [100, 3.105], [1000, 1.924], [3600, 1.295], [14400, 0.851],
+    [36000, 0.664], [86400, 0.514], [604800, 0.255], [2592000, 0.131], [1e7, 0.060],
+  ];
+  const groups = (t: number) => 100 * DECAY_HEAT_GROUPS.reduce((s, g) => s + g.fraction * Math.exp(-g.lambda * t), 0);
+  for (const [t, percent] of standard) {
+    assert(Math.abs(groups(t) / percent - 1) < 0.025,
+      `decay power at t=${t} s: groups ${groups(t).toFixed(3)}% vs ANS-5.1 ${percent}%`);
   }
 });
 
@@ -1209,10 +1209,13 @@ test('legacy 4-group decay pools migrate by matching time constants', () => {
   const pools = migrateDecayHeatPools(saved, LEGACY_DECAY_HEAT_GROUPS_V1);
   assert(pools.length === DECAY_HEAT_GROUPS.length, 'one pool per current group');
   const avg = (i: number) => pools[i] / DECAY_HEAT_GROUPS[i].fraction / P;
-  assertClose(avg(1), 0.1, 1e-12, 'tau 10 s group keeps the 10 s average');
-  assertClose(avg(2), 0.4, 1e-12, 'tau 100 s group keeps the 100 s average');
-  assertClose(avg(4), 1.0, 1e-12, 'tau 2.8 h group keeps the 2.8 h average');
-  assertClose(avg(7), 1.0, 1e-12, 'longer groups inherit the slowest saved average');
+  assertClose(avg(1), 0.1, 1e-12, 'tau 7 s group keeps the 10 s average');
+  assertClose(avg(2), 0.4, 1e-12, 'tau 46 s group keeps the 100 s average');
+  assertClose(avg(5), 1.0, 1e-12, 'tau 4 h group keeps the 2.8 h average');
+  assertClose(avg(9), 1.0, 1e-12, 'longer groups inherit the slowest saved average');
+  // A core at full power is at full power whichever set it was saved with
+  const full = migrateDecayHeatPools(LEGACY_DECAY_HEAT_GROUPS_V2.map(g => g.fraction * P), LEGACY_DECAY_HEAT_GROUPS_V2);
+  full.forEach((q, i) => assertClose(q, DECAY_HEAT_GROUPS[i].fraction * P, 1e-6, `8-group save, pool ${i}`));
   let threw = false;
   try { migrateDecayHeatPools([1, 2, 3], LEGACY_DECAY_HEAT_GROUPS_V1); } catch { threw = true; }
   assert(threw, 'a pool count that matches no known group set must be rejected loudly');

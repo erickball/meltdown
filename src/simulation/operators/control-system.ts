@@ -38,7 +38,7 @@
  *   a controller silently doing nothing is the worst failure mode.
  */
 
-import { pumpDischargePaths } from './pump-curve';
+import { PD_SLIP, pumpDischargePaths, pumpShutoffFraction } from './pump-curve';
 import { SimulationState, ControllerState, ControllerSignal, ControllerSensorKind, FlowNode, PumpState, ValveState } from '../types';
 import { ConstraintOperator } from '../rk45-solver';
 import type { PhaseLayers } from '../../types';
@@ -1086,6 +1086,8 @@ export class ControlSystemOperator implements ConstraintOperator {
       case 'pump-speed': {
         const pump = state.components.pumps.get(targetId);
         if (!pump) throw new Error(`[ControlSystem] '${ctl.id}': pump '${targetId}' not found`);
+        // Flow follows speed whatever the pressure
+        if (pump.pumpType === 'positive') return (1 + PD_SLIP) * pump.ratedFlow;
         const paths = pumpDischargePaths(pump);
         const live = Math.abs(paths.reduce(
           (sum, path) => sum + this.readConnectionFlow(state, path, ctl.id), 0));
@@ -1210,7 +1212,7 @@ export class ControlSystemOperator implements ConstraintOperator {
       // its pressure is what the pump is holding.
       if (!next) return node.fluid.pressure - pumpNode.fluid.pressure + lift;
       const helper = pumpAt.get(nodeId);
-      if (helper) lift -= nodeLiquidDensity(node) * 9.81 * helper.ratedHead * 1.25 * helper.effectiveSpeed ** 2;
+      if (helper) lift -= nodeLiquidDensity(node) * 9.81 * helper.ratedHead * pumpShutoffFraction(helper);
       lift += rho * 9.81 * next.dz;
       nodeId = next.id;
     }

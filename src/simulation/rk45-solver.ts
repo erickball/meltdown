@@ -1,3 +1,4 @@
+import { pumpDriven } from './operators/pump-curve';
 import { averageState, outEnthalpy, outLines, turnover } from './operators/flushed-node';
 import { fireDueScenarioEvents } from './scenario';
 import { applyStiffConvection, clearStiffConvection } from './operators/stiff-convection';
@@ -920,9 +921,12 @@ export function applyRatesToState(state: SimulationState, rates: StateRates, dt:
   for (const [id, pumpRates] of rates.pumps) {
     const pump = newState.components.pumps.get(id);
     if (pump) {
-      pump.effectiveSpeed += pumpRates.dEffectiveSpeed * dt;
-      // Clamp to [0, targetSpeed] to prevent overshoot
-      pump.effectiveSpeed = Math.max(0, Math.min(pump.speed, pump.effectiveSpeed));
+      // A drive stops at its setpoint, from whichever side it comes; a rotor
+      // off its drive stops only at rest.
+      const from = pump.effectiveSpeed;
+      let to = from + pumpRates.dEffectiveSpeed * dt;
+      if (pumpDriven(pump)) to = from <= pump.speed ? Math.min(pump.speed, to) : Math.max(pump.speed, to);
+      pump.effectiveSpeed = Math.max(0, to);
     }
   }
 

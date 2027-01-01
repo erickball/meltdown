@@ -853,3 +853,10 @@ export function renderColorLegend(
     x += colorWidth + 4 + labelWidth + itemSpacing;
   }
 }
+
+/** Baskets with this much of their ice (0-1) left in them: frosted white, down to bare wire. */
+export function iceBasketColor(left: number): RGB {
+  const ice = { r: 214, g: 234, b: 245 }, wire = { r: 78, g: 84, b: 92 };
+  const mix = (k: 'r' | 'g' | 'b'): number => Math.round(wire[k] + (ice[k] - wire[k]) * left);
+  return { r: mix('r'), g: mix('g'), b: mix('b') };
+}

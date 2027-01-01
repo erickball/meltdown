@@ -393,6 +393,8 @@
       {
         "id": "pump-1",
         "type": "pump",
+        "ratedRpm": 1200,
+        "flywheelInertia": 2500,
         "label": "RCP A",
         "position": {
           "x": 58,
@@ -641,6 +643,8 @@
       {
         "id": "pump-2",
         "type": "pump",
+        "ratedRpm": 1200,
+        "flywheelInertia": 2500,
         "label": "RCP B",
         "position": {
           "x": 38,
@@ -889,6 +893,8 @@
       {
         "id": "pump-3",
         "type": "pump",
+        "ratedRpm": 1200,
+        "flywheelInertia": 2500,
         "label": "RCP C",
         "position": {
           "x": 58,
@@ -1137,6 +1143,8 @@
       {
         "id": "pump-4",
         "type": "pump",
+        "ratedRpm": 1200,
+        "flywheelInertia": 2500,
         "label": "RCP D",
         "position": {
           "x": 38,

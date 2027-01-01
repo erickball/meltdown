@@ -11,6 +11,7 @@ import { applyScriptedBurst } from '../src/simulation/operators/burst-operator';
 import { beverlooMassFlow, bedCells } from '../src/simulation/operators/pebble-spill';
 import { coreFuelState } from '../src/simulation/core-grid';
 import { HeatGenerationRateOperator, FissionProductReleaseOperator, nodeHeatCapacity } from '../src/simulation/operators/rate-operators';
+import { DECAY_HEAT_TOTAL_FRACTION } from '../src/simulation/operators/neutronics';
 import { sicDamageRate } from '../src/simulation/triso';
 import type { SimulationState } from '../src/simulation/types';
 
@@ -62,6 +63,22 @@ test('A core that flows upward gets its inlet at the bottom and its outlet at th
   for (let i = 1; i < T.length; i++) assert(T[i] > T[i - 1], `helium warms on its way up (${T.map(x => x.toFixed(0))})`);
 });
 
+test('A core divided into levels has the one-node bed\'s pressure drop, and no hot end when shut down', () => {
+  const drop = (sim: Sim, top: string) => {
+    advance(sim, 10);
+    const line = sim.state.flowConnections.find(c => c.fromNodeId === 'rv-1' && c.toNodeId.startsWith('cb-1'))!;
+    // From the vessel to the duct at the core's foot, less the vessel's own column
+    const at = (id: string) => sim.state.flowNodes.get(id)!.fluid.pressure;
+    assert(line.toNodeId === top, `the helium enters ${line.toNodeId}`);
+    return (at('rv-1') - at('cv-1-inner')) / line.massFlowRate ** 2;
+  };
+  assertBetween(drop(build('xe100', GRID), 'cb-1-z5') / drop(build('xe100', {}), 'cb-1'), 0.8, 1.2, 'drop over the one-node drop');
+
+  const { state } = build('xe100', { ...GRID, initializeCritical: false, startCritical: false, initialRodPosition: 0 });
+  const T = [...gasK(state), ...coreFuelState(state.thermalNodes, 'cb-1')!.nodes.map(n => n.temperature)];
+  assert(Math.max(...T) - Math.min(...T) < 1, `one temperature throughout (${T.map(x => x.toFixed(0))})`);
+});
+
 test('A nodalized bed spills as one bed, and its heap is counted once', () => {
   const sim = build('xe100', GRID);
   for (const node of sim.state.thermalNodes.values()) delete node.graphiteOxidation; // burning is a real sink
@@ -96,7 +113,7 @@ test('A nodalized bed spills as one bed, and its heap is counted once', () => {
   const gamma = [...s.thermalNodes.values()].reduce((a, n) => a + (n.gammaShare ?? 0), 0);
   const n = s.neutronics;
   const decay = n.decayHeatPools!.reduce((a, q) => a + q, 0);
-  assertBetween(toSolids / ((1 - gamma) * (n.power * 0.92 + decay)), 0.985, 1.015, 'fuel heat deposited over produced');
+  assertBetween(toSolids / ((1 - gamma) * (n.power * (1 - DECAY_HEAT_TOTAL_FRACTION) + decay)), 0.985, 1.015, 'fuel heat deposited over produced');
   // ...and each shell's particles age at one particle's rate, not fifteen's
   const fp = new FissionProductReleaseOperator().computeRates(s);
   const filled = heapFuel().filter(x => x.mass > 2);

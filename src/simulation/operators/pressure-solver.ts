@@ -299,12 +299,12 @@ interface ConnEntry {
  * see the predictor in the implicit solve for the derivation.
  */
 function backwardEulerFlow(
-  h: ConnectionHydraulics, G0: number, b: number, pumpQuad: number,
+  h: ConnectionHydraulics, G0: number, b: number, pumpQuad: number, pumpLin: number,
 ): { mStar: number; D: number; C: number } {
   const C = b >= 0
     ? h.frictionQuadForward + pumpQuad
     : h.frictionQuadReverse;
-  const CLin = b >= 0 ? h.frictionLinForward : h.frictionLinReverse;
+  const CLin = (b >= 0 ? h.frictionLinForward : h.frictionLinReverse) + pumpLin;
   const gC = G0 * C;
   const a = 1 + G0 * CLin;
   const disc = Math.sqrt(a * a + 4 * gC * Math.abs(b));
@@ -1455,7 +1455,7 @@ export class PressureSolver {
 
     const headers: PumpHeader[] = [];
     for (const [, pump] of state.components.pumps) {
-      if (!pump.branchFlowPaths?.length || !pump.running || !(pump.effectiveSpeed > 0)) continue;
+      if (!pump.branchFlowPaths?.length) continue;
       headers.push({ paths: pumpDischargePaths(pump), lines: [], idleFlow: 0 });
     }
 
@@ -1546,7 +1546,7 @@ export class PressureSolver {
       // ΔP_nf collects the driving terms that are not part of the resistance
       // law (node pressures, gravity, pump shutoff head); the coefficients are
       // branch-dependent: forward flow sees pipe friction + pump-curve
-      // quadratic, reverse flow sees pipe friction scaled by the reverse-block
+      // quadratic, reverse flow sees pipe friction plus the reverse-flow
       // resistance of running pumps.
       // A check valve's cracking pressure is the spring preload the forward
       // flow must overcome: an offset against the driving pressure, like a
@@ -1570,7 +1570,7 @@ export class PressureSolver {
       const header = headers.find(p => p.paths.includes(conn.id)) ?? null;
       // A line on a shared pump gets its predictor from solveHeaders, which
       // needs all of them; what is computed here is its flow at shutoff head.
-      const { mStar, D, C } = backwardEulerFlow(h, G0, b, header ? 0 : h.pumpQuad);
+      const { mStar, D, C } = backwardEulerFlow(h, G0, b, header ? 0 : h.pumpQuad, header ? 0 : h.pumpLin);
       if (!isFinite(D) || D < 0 || !isFinite(mStar)) {
         throw new Error(
           `[PressureSolver] Invalid implicit momentum for connection '${conn.id}': ` +
@@ -1635,24 +1635,25 @@ export class PressureSolver {
           let sum = fixed;
           let slope = 0;
           for (const e of free) {
-            const k = e.h.pumpQuad;
-            const r = backwardEulerFlow(e.h, e.G0, e.m0 + e.G0 * (e.dPnf - k * q * q), 0);
+            const k = e.h.pumpQuad, l = e.h.pumpLin;
+            const r = backwardEulerFlow(e.h, e.G0, e.m0 + e.G0 * (e.dPnf - l * Q - k * q * q), 0, 0);
             e.mStar = r.mStar;
             e.D = r.D;
             sum += r.mStar;
-            slope += r.D * 2 * k * q;
+            slope += r.D * (l + 2 * k * q);
           }
           return { sum, slope };
         };
         let Q = delivered(0).sum;
-        if (Q > 0) {
-          let lo = 0;
-          let hi = Q;
+        if (Q !== 0) {
+          let lo = Math.min(0, Q);
+          let hi = Math.max(0, Q);
           for (let iter = 0; ; iter++) {
             const { sum, slope } = delivered(Q);
             const excess = sum - Q;
             if (excess > 0) lo = Q; else hi = Q;
-            if (Math.abs(excess) <= 1e-12 * hi || hi - lo <= 1e-12 * hi) break;
+            const small = 1e-12 * Math.max(hi, -lo);
+            if (Math.abs(excess) <= small || hi - lo <= small) break;
             if (iter > 200) {
               throw new Error(
                 `[PressureSolver] No common flow found for the discharge lines ` +
@@ -1664,9 +1665,9 @@ export class PressureSolver {
         }
         const q = Math.max(0, Q);
         let damping = 1;
-        for (const e of free) damping += e.D * 2 * e.h.pumpQuad * q;
+        for (const e of free) damping += e.D * (e.h.pumpLin + 2 * e.h.pumpQuad * q);
         for (const e of p.lines) {
-          e.headCoupling = e.capped || e.seated ? 0 : e.D * 2 * e.h.pumpQuad * q / damping;
+          e.headCoupling = e.capped || e.seated ? 0 : e.D * (e.h.pumpLin + 2 * e.h.pumpQuad * q) / damping;
         }
       }
     };
@@ -2153,7 +2154,7 @@ export class PressureSolver {
           if (size === 0) throw new Error(`[PressureSolver] Choked line '${e.conn.id}' solved to no flow at all`);
           if (!e.header && w * sign > 0) {
             const quad = w > 0 ? e.h.frictionQuadForward + e.h.pumpQuad : e.h.frictionQuadReverse;
-            const lin = w > 0 ? e.h.frictionLinForward : e.h.frictionLinReverse;
+            const lin = (w > 0 ? e.h.frictionLinForward : e.h.frictionLinReverse) + e.h.pumpLin;
             const rise = (e.iFrom >= 0 ? dP[e.iFrom] : 0) - (e.iTo >= 0 ? dP[e.iTo] : 0);
             const short = e.dPnf + rise - (w - e.m0) / e.G0 - (lin + quad * size) * w;
             const slope = 1 / e.G0 + lin + 2 * quad * size;
@@ -2188,7 +2189,7 @@ export class PressureSolver {
         const forward = w === 0 ? e.forward : w > 0;
         // Pressure the line needs for this flow, against what it is given
         const quad = forward ? e.h.frictionQuadForward + e.h.pumpQuad : e.h.frictionQuadReverse;
-        const lin = forward ? e.h.frictionLinForward : e.h.frictionLinReverse;
+        const lin = (forward ? e.h.frictionLinForward : e.h.frictionLinReverse) + e.h.pumpLin;
         const rise = (e.iFrom >= 0 ? dP[e.iFrom] : 0) - (e.iTo >= 0 ? dP[e.iTo] : 0);
         const short = e.dPnf + rise - (w - e.m0) / e.G0 - (lin + quad * Math.abs(w)) * w;
         const slope = 1 / e.G0 + lin + 2 * quad * Math.abs(w);
@@ -2205,7 +2206,7 @@ export class PressureSolver {
           // In the laminar-turbulent transition a line can meet LESS resistance
           // the faster it flows, and at this flow it would not stay: take the
           // tangent where this pressure would hold it.
-          const r = backwardEulerFlow(e.h, e.G0, e.m0 + e.G0 * (e.dPnf + rise), e.h.pumpQuad);
+          const r = backwardEulerFlow(e.h, e.G0, e.m0 + e.G0 * (e.dPnf + rise), e.h.pumpQuad, e.h.pumpLin);
           e.D = r.D;
           e.mStar = r.mStar - r.D * rise;
         }

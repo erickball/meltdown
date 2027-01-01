@@ -189,11 +189,11 @@
         "bottomGap": 1.5,
         "topGap": 3.847177977764588,
         "fuelRodCount": 8,
-        "fuelTemperature": 1114,
-        "matrixStartTemperature": 1095,
+        "fuelTemperature": 1036,
+        "matrixStartTemperature": 1019,
         "reflectorStartTemperature": {
-          "inner": 900,
-          "outer": 572
+          "inner": 896,
+          "outer": 573
         },
         "activeFuelHeight": 8.9,
         "coreBottomElevation": 0.4,
@@ -441,7 +441,7 @@
         "running": true,
         "speed": 0.93,
         "ratedFlow": 40,
-        "ratedHead": 2600,
+        "ratedHead": 3000,
         "orientation": "right-left",
         "dischargeCheck": true,
         "ports": [
@@ -493,7 +493,7 @@
         "running": true,
         "speed": 0.93,
         "ratedFlow": 40,
-        "ratedHead": 2600,
+        "ratedHead": 3000,
         "orientation": "right-left",
         "dischargeCheck": true,
         "ports": [
@@ -3330,7 +3330,7 @@
       "toElevation": 11,
       "flowArea": 1.76,
       "length": 8.9,
-      "resistanceCoeff": 550
+      "resistanceCoeff": 1.5
     },
     {
       "fromComponentId": "cb-1",
@@ -4112,7 +4112,7 @@
     "events": [
       {
         "time": 400,
-        "message": "Station blackout - circulators, feed and condensate pumps tripped, turbine shut, rods dropped",
+        "message": "Station blackout - circulators, feed, condensate and cooling water pumps tripped, turbine shut, rods dropped",
         "actions": [
           {
             "kind": "pump",
@@ -4141,6 +4141,12 @@
           {
             "kind": "pump",
             "id": "cond-pump-1",
+            "running": false,
+            "speed": 0
+          },
+          {
+            "kind": "pump",
+            "id": "condenser-1",
             "running": false,
             "speed": 0
           },

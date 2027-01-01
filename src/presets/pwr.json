@@ -366,6 +366,8 @@
       {
         "id": "pump-1",
         "type": "pump",
+        "ratedRpm": 1200,
+        "flywheelInertia": 2500,
         "label": "Reactor Coolant Pump",
         "position": {
           "x": 48,

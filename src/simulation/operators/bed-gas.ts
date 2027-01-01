@@ -112,7 +112,9 @@ function solve(state: SimulationState, bed: BedGas, cache: ConvectionNodeProps):
     });
     const share = dry.map(i => areas[i] / total);
     const m = dry.map((_, a) => dry.map((_, b) => a === b ? film[a] + share[a] * flow * cp : 0));
-    const dispersion = flow * bed.voidFraction / node.flowArea * cp * bed.diameter / LATERAL_PECLET;
+    // On the bed's whole section, as if there were no pebbles in it
+    const section = bed.surfaces.find(s => s.pebbleBedArea)?.pebbleBedArea ?? node.flowArea / bed.voidFraction;
+    const dispersion = flow / section * cp * bed.diameter / LATERAL_PECLET;
     for (const link of bed.links) {
       const a = dry.indexOf(link.i), b = dry.indexOf(link.j);
       if (a < 0 || b < 0) continue;

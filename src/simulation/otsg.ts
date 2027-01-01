@@ -1752,11 +1752,11 @@ export function marchSteamStreams(
     if (overlap[k] > 0) { if (kLo < 0) kLo = k; kHi = k; }
   }
   if (trace) { trace.s.length = 0; trace.T.length = 0; }
-  if (kLo < 0) {
-    // A section of no length: inlet and outlet are the same point.
-    if (trace) { trace.s.push(0); trace.T.push(sat.T); }
-    return { TOut: sat.T, TMean: sat.T, transit: new Array<number>(n).fill(0) };
-  }
+  // A section of no length is a point at the tube's steam end, and reads what a
+  // vanishing one there reads: the stream arriving, untouched, or the metal
+  // where nothing flows.
+  const empty = kLo < 0;
+  if (empty) kLo = kHi = n - 1;
   // Edge flows counted from the steam end down, and the vapour each inflow
   // brings.
   const into = new Array<number>(n).fill(0);
@@ -1814,11 +1814,24 @@ export function marchSteamStreams(
     h => isobarTempAtH(iso, h),
     k => surface[k]);
 
-  let L = 0, wallSum = 0, taken = 0;
+  if (empty) {
+    const T = march.TIn[kHi];
+    if (trace) { trace.s.push(0); trace.T.push(T); }
+    return { TOut: T, TMean: T, transit: march.Q };
+  }
+
+  // The length-mean: each piece's wall less the film drop that carries its
+  // heat. On a piece that hardly changes the stream that heat is the difference
+  // of two equal enthalpies, and dividing it by a vanishing conductance leaves
+  // only their rounding, so there the mean is read off the piece's own ends.
+  const cpDome = (iso.h[1] - iso.h[0]) / (iso.T[1] - iso.T[0]);
+  let L = 0, sum = 0;
   for (let k = kLo; k <= kHi; k++) {
     L += overlap[k];
-    wallSum += overlap[k] * surface[k];
-    taken += march.Q[k];
+    const ntu = hAFull * overlap[k] / (march.W[k] * cpDome);   // infinite where nothing flows
+    sum += ntu < 1e-6
+      ? overlap[k] * 0.5 * (march.TIn[k] + march.TOut[k])
+      : overlap[k] * surface[k] - march.Q[k] / hAFull;
   }
   // Which way the stream runs through a cell decides which of its edges its
   // inlet state sits at. A cell fed from both ends reads upward.
@@ -1843,7 +1856,7 @@ export function marchSteamStreams(
   }
   const topDown = march.W[kHi] > 0 && up[kHi] + up[kHi + 1] < 0;
   const TOut = topDown ? march.TIn[kHi] : march.TOut[kHi];
-  const TMean = hAFull > 0 ? wallSum / L - taken / (hAFull * L) : sat.T;
+  const TMean = hAFull > 0 ? sum / L : sat.T;
   return { TOut, TMean, transit: march.Q };
 }
 
@@ -2920,10 +2933,13 @@ export function evaluateOtsgPartition(
   // covers at this length: the wall's mean less the film drop that carries
   // the superheat duty (marchSteamOverMetal) - on the same isobar, with the
   // same draw, as the outlet and the wall duty. Its energy is read off that
-  // isobar too.
+  // isobar too. A section of no length answers with the limit of a short one
+  // (marchSteamStreams), so y runs unbroken through the point where the steam
+  // is gone. Answering "none" there instead put a step in y, and where the
+  // step straddled y = x - steam standing still, or coming in at the top -
+  // there was no superheat to find.
   const superheatFromMetal = (P: number, r: OtsgAtP): number => {
     const L3 = Math.min(1, (r.m3 * r.v3) / V);
-    if (!(L3 > 0)) return 0;
     const iso = isobarFor(P, r.sat);
     const { TMean } = marchSteamStreams(iso, r.sat, pin.zoneTemps,
       superheatOverlaps(nZonesPin, L3), pin.hA3Full, pinSteamNozzles(pin));
@@ -2973,8 +2989,11 @@ export function evaluateOtsgPartition(
     // never negative and never above what the hottest metal gives, so the
     // crossing has a side to look on wherever the search starts.
     // (A sentinel partition - leftovers that cannot hold their energy at this
-    // pressure - has no section to ask about.)
-    if (r.m3 > 0 && r.Vsum < 1e6) {
+    // pressure - has no section to ask about. Nor has a tube too cold to dry
+    // out, which holds no steam at any superheat. But one whose steam is all
+    // owed back - none at this superheat, a negative excess - would hold some
+    // at a smaller one, so the metal still decides.)
+    if ((r.m3 > 0 || (r.steamExcess ?? 0) < 0) && r.Vsum < 1e6) {
       let a = NaN, ga = NaN, b = NaN, gb = NaN, side = 0;
       for (let i = 0; ; i++) {
         const y = superheatFromMetal(P, r);
@@ -3185,18 +3204,13 @@ export function evaluateOtsgPartition(
   }
   const { P, fin } = solved;
   liquidProfile = fin.liquidProfile;
-  // Volume is the HARD constraint: the linear branches close it exactly by
-  // construction, and the vapor branch closes it here - superheatedV's loose
-  // tolerance (1e-4 in ln v, a speed choice) otherwise leaves its slack in
-  // the section volumes, where the fits-the-tube invariant lives. Moving the
-  // slack onto v3 puts it in pressure-consistency noise instead, where the
-  // root-finder already owns it.
-  let v3 = fin.v3;
-  if (fin.m3 > 1e-12) {
-    v3 = (V - fin.m1 * fin.v1 - fin.m2 * fin.v2) / fin.m3;
-  }
-  const ev = finish(P, fin.sat, fin.m1, fin.u1, fin.v1, fin.m2, fin.x2Bar, fin.v2,
-    fin.m3, fin.u3, v3, fin.regime, fin.sat.u_g + fin.du3);
+  // Volume is the HARD constraint, and the pressure solve leaves up to 1e-5 of
+  // it unclosed. Every section takes its share, in proportion. (The steam used
+  // to take it all, which on the last milligrams of a superheat section was
+  // many times the steam's own volume, of either sign.)
+  const fit = V / (fin.m1 * fin.v1 + fin.m2 * fin.v2 + fin.m3 * fin.v3);
+  const ev = finish(P, fin.sat, fin.m1, fin.u1, fin.v1 * fit, fin.m2, fin.x2Bar, fin.v2 * fit,
+    fin.m3, fin.u3, fin.v3 * fit, fin.regime, fin.sat.u_g + fin.du3);
   if (fin.uTop1 < fin.sat.u_f) ev.uTop1 = fin.uTop1;
   ev.steamExcess = fin.steamExcess ?? 0;
   if (tangentSpec) {
