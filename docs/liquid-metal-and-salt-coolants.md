@@ -1,0 +1,455 @@
+# Plan: sodium, NaK, lead and molten salt as coolants
+
+*Drafted 2027-01-01 against master at `da485a2`. Status: **PLAN ONLY**, nothing
+is built. Decisions waiting for Erick are at the end.*
+
+## The short version
+
+- **Give each node one liquid.** A circuit is all sodium, or all FLiBe, or all
+  water. Circuits meet only through heat exchanger walls. Gas species stay
+  shared, as now.
+- **The solver is not the obstacle.** With the water module swapped for a
+  generic liquid, sodium, lead and FLiBe loops with a gas space ran at the same
+  0.5 s steps as water (see "The experiment"). Getting there meant removing
+  three density guards and about nine 647 K limits, and some runs still failed
+  on water boiling formulas.
+- **The obstacle is water assumed in places no interface reaches**, and the
+  worst of it is silent. The reactivity model treats any coolant as water scaled
+  by density, so it gives a FLiBe pebble bed a k of 0.39 without complaint.
+- **Sodium should not come first.** It needs every hard piece at once: fast
+  neutronics, boiling, fire and the water reaction. Recommended order: **nitrate
+  salt, FLiBe, lead (with lead-bismuth), then sodium and NaK.** Each adds one
+  hard thing to what the last one proved.
+- **Dissolved-fuel salt is out of scope** until all of that works.
+
+## What the code assumes today
+
+Counts are from `da485a2`, without `test-suite.ts` unless stated.
+
+| What | Count |
+|---|---|
+| Files under `src` naming the water module or its types | 47 |
+| Files importing water, mixture or liquid-table functions | 42 |
+| Calls to those functions | 390, to 41 different functions |
+| Files with water's molar mass in them | 18 |
+| Files comparing `phase` | 48 (203 comparisons; most are right for any liquid) |
+| `createFluidState` calls in `factory.ts` | about 45 |
+
+Most calls: `pressure-solver.ts` 78, `factory.ts` 40, `rate-operators.ts` 38,
+`otsg.ts` 37, then `construction-manager.ts` and `phase-traffic.ts` 18 each and
+`connection-hydraulics.ts` 17. The most used functions are `nodeGasVolume` (63)
+and the saturation line: `saturatedLiquidDensity` 47, `saturationPressure` 43,
+`saturatedVaporDensity` 38.
+
+Those calls are the easy part: they take a temperature, and need a fluid as
+well. What follows would survive an interface and be wrong.
+
+| Where | What it does to another coolant | Loud? |
+|---|---|---|
+| `lattice.ts` | moderation and absorption are `density / 750` of water's | **silent** |
+| `pressure-solver.ts` | clamps T to 646-646.5 K in about seven places, then takes slopes there | **silent** |
+| `steel-oxidation.ts`, `rate-operators.ts` (cladding), `graphite-oxidation.ts` | vapour or liquid in the node is taken to be steam, which rusts metal and makes hydrogen | **silent** |
+| `rate-operators.ts` boiling | Zuber uses water's surface tension, zero above 647 K, so nothing hotter boils; Thom and Groeneveld-Stewart are fits to water | **silent** |
+| `rate-operators.ts` forced convection | Dittus-Boelter for every liquid | **silent** |
+| `vaporPropsFor`, `steam-film.ts`, `phase-profile.ts`, `water-surface.ts`, `path-diffusion.ts` | the vapour is steam: molar mass, conductivity, viscosity | **silent** |
+| `critical-flow.ts` | its saturation line ends at 646.75 K | **silent** |
+| `rk45-solver.ts` (800 mL/kg and 1200 kg/m3), `rate-operators.ts` (1500 kg/m3) | three guards reject anything much denser than water | loud |
+| `otsg-operator.ts` | the once-through generator's shell takes gas or steam only, and throws on liquid | loud |
+| `mcci.ts`, `ice-bed.ts`, `condenser.ts`, `turbine-expansion.ts`, `surface-water.ts` | really about water, and should stay so | needs a refusal |
+
+`otsg.ts` is large but not a problem. Its tube side really is water, and can go
+on calling the water tables directly.
+
+## The experiment
+
+Throwaway, not landed. In a scratch copy, `water-properties-v4.ts` was replaced
+by about 70 lines describing one generic liquid: linear density, constant heat
+capacity and stiffness, an exponential vapour pressure. The rig was two full
+10 m3 tanks (one heated, one cooled), a 20 m3 tank 60% full under 1.5 bar of
+argon, and a pump. The pump was tripped part-way, leaving natural circulation.
+
+| Liquid | Start | Mean step, pumped | Mean step, natural circulation | Temperature rise, run / Q/(m cp) |
+|---|---|---|---|---|
+| Water (real tables) | 420 K | 0.50 s | 0.50 s | 10.8 / 10.7 K |
+| Sodium | 700 K | 0.50 s | failed at 647 K | 40.6 / 40.4 K |
+| Sodium | 900 K | 0.50 s | 0.50 s | 21.1 / 21.1 K |
+| Lead | 700 K | 0.50 s | failed at 647 K | 34.4 / 34.6 K |
+| Lead | 900 K | 0.50 s | 0.50 s | 17.2 / 17.4 K |
+| FLiBe | 870 K | 0.50 s | 0.48 s, 6 retries | 11.8 / 11.7 K |
+
+0.5 s was the cap, so these are floors; they leave out the first 50 s, which took a
+few more steps. What it showed:
+
+- **Stiffness is not a step-size problem.** The pressure-flow solve is implicit,
+  and lead (33 GPa against water's 2) did not shorten the step.
+- **Near-zero vapour pressure is not a problem either.** A part-full lead node is
+  "two-phase" with a quality near 1e-13, and the state solve and level handle it.
+  The rule that phase comes only from (u, v) against the dome can stay as it is.
+- **Lead and FLiBe do not run at all until the three density guards go.** Sodium
+  is lighter than water and passes them, and so would have hidden them.
+- **The failures at 647 K** came as the cold tank cooled through water's critical
+  temperature. Convection went to NaN where the boiling curve switches on. Part
+  of that is the stand-in lacking the grid `steam-film.ts` reads, so the crash
+  itself is not a finding. The switch is: hotter than 647 K, nothing boils.
+- **Hydrogen appeared in the sodium and the lead**, made by the steel oxidation
+  model, with a few parts in 1e5 of the coolant used up.
+
+The reactivity model was then asked about coolants as it stands:
+
+| Lattice | k | Density coefficient, pcm per kg/m3 |
+|---|---|---|
+| FHR-like pebble bed, FLiBe at 1980 kg/m3 | **0.39** | **-99** |
+| The same bed, gas at 5 kg/m3 | 1.14 | |
+| Small metal-fuelled fast core, sodium at 850 | 1.29, as if sodium moderated | +34 |
+| The same core, lead at 10,500 | 0.72 | -8 |
+| The same core, voided | 0.00 | |
+
+The last row matters most. A fast reactor is a core that is critical with no
+moderator, and this model says none can be.
+
+**Not tested:** a real plant, freezing, boiling sodium, a burst, a circuit with
+no gas space, or browser speed (the stand-in is cheaper than the water tables).
+
+## Architecture
+
+**One liquid per node, and so per circuit.** `FluidState` gains an optional
+`coolant`; absent means water, so old saves and presets need no change.
+`fluid.mass` keeps its meaning: kg of this node's own liquid and its vapour.
+
+| Option | Verdict |
+|---|---|
+| One liquid for the whole plant | Too little: no water steam cycle on a sodium reactor. It is what MELCOR had as of NRC's 2020 plan: "either sodium or water and the user cannot have multiple working fluids both in the same problem" [1] |
+| **One per circuit** | **Recommended.** CONTAIN-LMR did this: two condensable fluids, "as long as they reside in control volumes not connected by flow paths" [1] |
+| Several liquids in one node | No. Two domes sharing a volume, layering and mixture properties, in every operator and Jacobian, for cases better handled as reactions at a boundary |
+
+The builder sets the coolant on a circuit, not a component: change one and its
+connected neighbours follow, up to the heat exchanger walls. Joining unlike
+liquids is refused when drawn, with the reason.
+
+**Gas is the one thing that crosses.** Opening an argon cover gas to a room full
+of humid air needs water vapour inside a sodium node. Steam there becomes an
+ordinary gas species, `H2O`, and turns back into steam on entering a water node.
+Above 647 K that is exact, since it cannot condense. Below, it is right only
+while its pressure is under saturation, and past that the model should throw.
+That limit bites cold lead-bismuth and room-temperature NaK.
+
+### The smallest interface
+
+About 25 functions do for everything outside the water-only files:
+
+- **State:** from (mass, energy, volume) to temperature, pressure, phase and
+  quality; its range; liquid at a given T and P.
+- **Saturation line:** pressure and temperature both ways; density and energy of
+  liquid and vapour; latent heat; heat capacities.
+- **Compressed liquid:** overpressure, its slope, squeeze, warming, and the
+  slopes the pressure solve uses (`liquidSlopes`).
+- **Transport:** viscosity, conductivity, expansivity, surface tension, for the
+  liquid and its vapour.
+- **Constants:** molar mass, freezing point and heat of fusion, critical point,
+  density limits for the guards.
+- **What it reacts with:** whether its vapour oxidises steel, Zircaloy or
+  graphite. Only water's does.
+
+Correlations are chosen by the coolant's Prandtl number and geometry, not its
+name. The new liquids need no (u, v) grid: closed forms give a consistent dome.
+
+### Keeping water plants unchanged
+
+- Water keeps `water-properties-v4.ts` untouched, behind the interface.
+- The groundwork must be **bit-identical**. `scripts/fingerprint-presets.ts`
+  hashes every node and flow of every preset; before and after must match.
+- Speed is measured too. The saturation calls are in the hottest loops, and a
+  lookup per call could cost several percent. Fetch the fluid once per node.
+
+## The fluids
+
+Properties near 500 C unless stated. Sources follow the table.
+
+| | Freezes | Boils (1 atm) | Density kg/m3 | cp J/kg-K | k W/m-K | Pr | Boiling model? |
+|---|---|---|---|---|---|---|---|
+| Sodium | 98 C | 883 C | 823 (550 C) | 1257 | 62 | 0.005 | **Yes** |
+| NaK-78 | -13 C | 785 C | 866 (21 C) | to source | to source | low | Yes, with sodium's |
+| Lead | 327 C | 1748 C | 10,450 | 145 | 17.7 | 0.015 | No |
+| Lead-bismuth | 125 C | 1654 C | 10,065 | 141 | 14.4 | 0.013 | No |
+| FLiBe | 459 C | 1430 C | 1960 (650 C) | ~2390* | 1.1 | ~16* | Not at first |
+| Solar salt (60/40 Na/K nitrate) | ~220-240 C* | decomposes ~600 C | 1836 (400 C) | 1512 | 0.52 | 5 | No: decomposition |
+| KCl-MgCl2 | ~426 C* | ~1400 C* | to source | to source | to source | high | No |
+
+*\* From memory; check before use.*
+
+| Fluid | Source to use | Checked here |
+|---|---|---|
+| Sodium | Fink and Leibowitz, ANL/RE-95/2 [2]: saturation to the critical point, with uncertainties | the report exists; numbers above are CoolProp's `LiqNa` |
+| NaK | Foust, *Sodium-NaK Engineering Handbook* (1972) | melting, boiling and density from search results only |
+| Lead, LBE | OECD/NEA handbook, 2015 [3] | **yes**, through the `lbh15` Python package [4], which implements it |
+| FLiBe | Romatoski and Hu, 2017 [5]; INL/EXT-10-18297 [6] | density 2413 - 0.488 T and k 1.1 +/-10% from search results. They put the uncertainty of recommended values at 2 to 20% |
+| Solar salt | Zavoico, SAND2001-2100 [7] | CoolProp's `NaK`, which is this *nitrate*, not the metal. Easy to get wrong |
+| Chlorides | INL/EXT-10-18297 [6] | no |
+
+**The source PDFs could not be opened from the cloud session.** Its network
+policy blocks OSTI, OECD-NEA, INIS, MIT and IAEA. Python packages are reachable.
+`lbh15` is LGPL: use it to check our coefficients, don't copy it in.
+
+FLiBe's stiffness is the weakest number. Reviews describe fluoride salts as
+carrying sound near 4000 m/s, which is about 32 GPa.
+
+What matters for each:
+
+- **Sodium.** Boiling and voiding in accidents, since voids can add reactivity.
+  Superb conduction, large temperature rises, fire, and hydrogen with water.
+- **NaK.** Liquid at room temperature, so no trace heating. Best as a decay-heat
+  loop beside a sodium or salt plant rather than a main coolant. It burns more
+  readily than sodium. Cheap to add once sodium exists.
+- **Lead.** Inert to water and air, and boils far past steel's limits. Heavy
+  enough that **steel and fuel float**, which reverses `corium.ts`. Pumps are
+  limited to a few m/s by erosion. Freezing at 327 C is the daily worry.
+- **Lead-bismuth.** Comes almost free with lead. Much easier to keep liquid, but
+  makes polonium-210, which belongs to the consequences model.
+- **FLiBe.** The obvious partner for pebble fuel. Large heat capacity, viscous,
+  low flow. Pebbles float in it, so the bed packs upwards. Makes tritium.
+- **Nitrate.** Storage and intermediate loops; no neutronics at all. Above about
+  600 C it breaks down and gives off gas, which should be said loudly.
+- **Chloride.** Leave out. It earns its place mainly with fast fuel salt.
+
+### Freezing and trace heating
+
+Needed for everything but NaK, and sooner than it looks. Nitrate freezes at
+roughly the temperature of ordinary feedwater, and FLiBe in a tube with 285 C
+boiling water outside would freeze. That is one reason an FHR wants a nitrate
+loop between its salt and its steam.
+
+- **State.** Freezing is a plateau in (u, v) like boiling, so solid fraction
+  comes out of the state solve, as `iceFraction` does for water.
+- **Two simplifications, which need approval** (decision 3): the solid has the
+  liquid's density, and flow resistance rises smoothly as solid builds up. Lead
+  really shrinks by some 3-4%*. A one-temperature node cannot grow a crust on a
+  cold wall, so it will plug later and more evenly than a real pipe.
+- **Trace heating.** Tanks already have heaters (`heaterPower`, wired into the
+  electrical model). Pipes, valves and pumps need the same field and a dialog
+  entry. Losing power then starts a slow freeze, which is good gameplay.
+
+## Heat transfer
+
+| | Now | Needed |
+|---|---|---|
+| Tubes, liquid metal | Dittus-Boelter | Seban-Shimazaki, Nu = 5 + 0.025 Pe^0.8 (wall at one temperature); Lyon has 7 for uniform flux |
+| Rod bundles, liquid metal | the same with a bundle factor | Mikityuk 2009: Nu = 0.047 (1 - exp(-3.8 (P/D - 1))) (Pe^0.77 + 250), for P/D 1.1-1.95 and Pe 30-5000. Read in a secondary source only |
+| Tubes, salt | Dittus-Boelter | Gnielinski with a laminar limit and a wall-viscosity correction. Salt is often laminar or transitional |
+| Pebble bed, salt | KTA 3102.2, a gas correlation | Wakao is the FHR codes' usual choice, though published for Pr 0.7-1. One pore-scale study has KTA at about twice Wakao |
+| Natural convection | Churchill-Chu | Keep: its Prandtl term already covers both ends |
+| Boiling sodium | water fits | Later: pool boiling and a critical flux on sodium's own properties |
+
+Dittus-Boelter on sodium is wrong in both directions. At Re 50,000 it gives
+Nu 16 against Lyon's 9. At Re 5,000 it gives 2.5 against 7.3, when the real value
+levels off and carries decay heat in natural circulation.
+
+One exchanger is missing. A lumped heat exchanger can have liquid on both sides,
+as the PWR's does. The **once-through generator cannot**: its shell is a gas
+model and throws on liquid. Until that is extended, salt and metal plants use
+lumped tubes inside a boiling shell. Lead and sodium plants want the
+once-through type for superheat.
+
+## When different fluids meet
+
+Yes, a first version can keep them strictly apart. But the sandbox *will* burst
+a pipe, and a wrong answer is worse than none.
+
+**Until the leaks phase lands:** when a wall fails between two liquids, or a
+salt or metal pipe opens into a room, the break is recorded as now, then the run
+**stops with a message**: what failed, when, and that what follows is not
+modelled. No leak rate is invented and no break is suppressed.
+
+| Meeting | What replaces the stop |
+|---|---|
+| Any coolant into a building | Liquid leaves the flow network and becomes a **spill bed** on the floor, a thermal node with mass, temperature and a freezing plateau, as core debris already is. It heats the room, and boils water standing there |
+| Water into salt or lead (tube break) | Critical flow sets the leak, since the water side is at far higher pressure. It flashes to the `H2O` gas species at the coolant's expense and pressurises the cover gas. Relief valves and rupture discs matter |
+| Lead or salt into water | The falling-melt model in `corium.ts` covers quenching. Steam explosions stay out, as they are for corium |
+| Water into sodium | The same leak, plus reaction: Na + H2O gives NaOH + 1/2 H2, about 184 kJ per mol of sodium with steam*. Limited by the leak, not kinetics. Hydrogen goes to the cover gas, and the combustion model takes it if it meets air |
+| Sodium into air: pool | `fuel-pool.ts` and `diffusion-flame.ts` are the pattern. Oxide smoke becomes an aerosol species, as `CsI` is |
+| Sodium into air: spray | Drops burning as they fall. MELCOR's comes from NACOM and its pool fire from SOFIRE II, both by way of CONTAIN-LMR, tested against ABCOVE AB1 and AB5 |
+| Sodium on concrete | Leave out. Assume a steel liner, and say so if one is absent or melts |
+
+## Neutronics
+
+**Salt-cooled pebbles: a modest change.** Each coolant needs its own slowing
+power, absorption and migration per unit mass in place of `density / 750`.
+Graphite already has exactly these. Water's stay as they are. The target is a
+Hermes-like bed that is critical, with a density coefficient of plausible size
+and sign. Lithium-6 left in the salt sets that sign, so it should be an input.
+
+**Fast spectrum: a second model**, not a patch to the first. The four-factor
+formula has no meaning without thermal fission, the fast part is a fixed
+k of 0.25, enrichment is capped at 30%, and there is no plutonium. Needed:
+
+- k from fuel volume fraction, fissile content, size and reflector.
+- **Doppler:** weaker in metal fuel than oxide, and varying as about 1/T.
+- **Coolant density, in two parts:** losing sodium from the middle hardens the
+  spectrum and adds reactivity; from the edges, it lets neutrons out. The core
+  grid can weight them by position. One whole-core coefficient would miss why
+  voiding is dangerous.
+- **Expansion:** fuel lengthening with its own temperature, the core spreading
+  with its support plate (inlet) and load pads (outlet), and the rod drives
+  lengthening into the core. These shut EBR-II down in 1986, and are new.
+- **A smaller delayed fraction** (about 0.0035 for plutonium*) and a generation
+  time near 1e-7 s*. The prompt-jump treatment already removes that stiffness
+  below prompt critical. Above it, the existing branch needs testing.
+
+**Dissolved-fuel salt: out of scope at first.** Precursors and decay heat would
+be carried with the liquid to every pipe and pump. So would the fission products.
+The delayed fraction depends on flow, heat is made outside the core, xenon leaves
+to the cover gas, and draining the salt *is* the shutdown. Today one precursor
+number and a set of decay pools belong to the core alone. That is a project of
+its own, and easier once salt loops and freezing exist.
+
+## Components
+
+| Piece | State |
+|---|---|
+| Cover gas over a liquid | **Exists.** Argon and helium are species, and the experiment used it |
+| Low-pressure vessel | **Exists**, as a low rating on `reactorVessel`. Its "boiler" defaults need review |
+| Pool-type vessel, with pumps and exchangers inside | **Partly.** Nesting exists (`containedBy`), and the PWR preset has an exchanger in a tank. An exchanger inside a `reactorVessel` is untested. Hot and cold pools need a `twoRegions` variant or two nodes |
+| Guard vessel | **Partly**, as a nested vessel |
+| Intermediate loop | **Exists**, as another circuit |
+| Once-through generator with liquid on the shell | **New** |
+| Electromagnetic pump | **New and small:** a pump with no rotor, so no coast-down. That is the safety question with them |
+| Passive cooling of the vessel by air | **Mostly exists:** natural draft (`gas-columns-and-draft.md`), wall radiation, and the Xe-100's water-cooled panels |
+| Decay-heat loop to an air cooler | **Existing parts**, and the natural use of NaK |
+| Trace heating on pipes; drain tank with freeze plug | **New, small;** the plug follows from freezing |
+| Expansion room in every circuit | **New check** |
+
+The last one matters. A circuit with no gas space gains about 4 MPa per kelvin
+in lead, 1.4 in sodium and perhaps 8 in FLiBe, if nothing gives. The builder
+should warn about any sealed liquid circuit without one.
+
+## Fission products held in the coolant (interface only)
+
+The consequences model on `claude/nifty-ptolemy-jlh91d` reads a release log
+(`release-log.ts`) of Xe, CsI, gas, steam and liquid leaving each opening. Its
+`liquidMass` is described there as carrying no aerosol. These coolants break
+that: sodium and salt hold on to much of the cesium and iodine, and a spill takes
+them with it. So the plant side should supply, per node, moles dissolved in the
+liquid by class, a fraction released to the gas that depends on temperature, and
+one more book per opening for activity leaving *in liquid*. Retention data belong
+to that model. Tritium, polonium-210 and sodium-24 would be new nuclides for it.
+
+## Solver risk and speed
+
+- **Step size:** low risk on the evidence above. Implicit flow already removes
+  the sound waves.
+- **Low pressure:** the real risk. Guards that reject large *relative* pressure
+  changes act on nodes near 1 bar, and the top of a tall lead column can sit near
+  vacuum. Lead gives 1 bar per metre, so levels and elevations matter ten times
+  more than in water.
+- **A sealed full circuit** is stiff and physical. Expect ugly failures, and
+  catch it in the builder.
+- **Large heat transfer coefficients** make walls and liquid relax quickly.
+  `stiff-convection.ts` exists for that, but hasn't been tried with metals.
+- **Boiling sodium** is the hard case: vapour thousands of times lighter than the
+  liquid at 1 bar, slugs expelled in tenths of a second, and reactivity following.
+  Expect slow running there.
+
+## Phases
+
+Sizes are rough guesses at changed lines, tests included. Each phase ends with
+something usable and its own tests.
+
+| # | Phase | What it leaves | Size | Main risk |
+|---|---|---|---|---|
+| 0 | **Groundwork.** Coolant on the node; water behind the interface; guards and limits taken from the fluid; water-only parts refuse others | Nothing visible. Every preset bit-identical | ~1500, in 40+ files | Conflicts with other branches; lost speed |
+| 1 | **Loops without a reactor.** Nitrate, and lead's and FLiBe's tables for tests; new heat transfer; coolant picker; the stop on leaks | A helium reactor with molten-salt storage | ~2000 | Silent water assumptions missed. Run every rig with every fluid, above and below 647 K |
+| 2 | **Freezing and trace heating** | Loops that freeze in a blackout | ~800 | Flow shutting off smoothly as it freezes |
+| 3 | **FLiBe and pebbles.** Coolant terms in the lattice; salt pebble bed; floating pebbles | A salt-cooled pebble reactor with a nitrate loop | ~1200 | Calibrating reactivity on thin data |
+| 4 | **Leaks that do not burn.** Spill beds; water flashing into hot salt or lead | Tube breaks and pipe breaks run on | ~1500 | Steam crossing between the two gas bookkeepings |
+| 5 | **Lead and fast neutronics.** The fast model with expansion; liquid on the once-through shell | A lead-cooled fast reactor | ~2500 | A believable fast k from geometry; the once-through shell |
+| 6 | **Sodium and NaK.** Pool vessel, EM pumps, boiling, void by position | An EBR-II-like plant and its 1986 tests | ~2500 | Boiling and reactivity together |
+| 7 | **Sodium chemistry.** Water reaction, pool fire, spray fire | Steam generator leaks and sodium fires | ~1500 | Fast heat release in small gas spaces |
+| 8 | *Fuel salt (separate decision)* | | large | |
+
+Phase 0 touches the same files as `claude/nifty-ptolemy-jlh91d`, which differs
+from its branch point in about 200 files. **Do phase 0 after that lands.**
+
+### Why this order
+
+Sodium first gives the most interesting reactor, and the experiment says its
+loops would run. But nothing worth showing would appear until fast neutronics
+worked, and its signature accidents need three more models after that. Nitrate
+needs no neutronics at all, and FLiBe reuses the pebble, TRISO and graphite work
+already here. Lead brings in the fast spectrum with no fire, boiling or
+water reaction to confuse a wrong answer. Sodium then adds only what is special
+to it.
+
+The case against: if sodium is the only coolant you care about, phases 0, 1, 2,
+5, 6 and 7 get there, and phase 3 can be dropped. Sodium still works better
+after lead.
+
+### Example reactors
+
+| Phase | Preset | Rough numbers |
+|---|---|---|
+| 1 | `htgr.json` with a nitrate loop and hot and cold tanks | tanks at ~290 and ~560 C*; generator runs on after a trip |
+| 3 | Hermes-like test reactor | 35 MWt, 4 cm pebbles, FLiBe 550 to 650 C [8]; ~150 kg/s. The real one makes no electricity; ours could through nitrate |
+| 5 | ALFRED-like lead reactor | 300 MWt, 400 to 480 C*; ~26 t/s |
+| 6 | EBR-II-like pool | 62.5 MWt, 371 to 473 C*; ~480 kg/s. Loss of flow, and loss of heat sink, both from full power without a scram |
+| 6 | NaK decay-heat loop on the above | starts cold with no trace heating |
+
+EBR-II is the best test of the whole effort: a real plant shut itself down on
+expansion alone, and ours should do so for the same reason.
+
+## Leave out
+
+Several liquids in one node; fuel salt; chloride salt; sodium on concrete; steam
+explosions; corrosion, erosion and oxygen control in lead; sodium purity and cold
+traps; radiation through salt; fuel rods melting into lead or sodium (phase 6
+should stop loudly at fuel melting until `corium.ts` allows for it).
+
+## Decisions for Erick
+
+1. **Order:** nitrate, FLiBe, lead, sodium? Or straight for sodium, dropping the
+   FLiBe reactor?
+2. **Leaks before phase 4:** is stopping the run with a clear message acceptable?
+   The alternative is to build leaks first, which delays any reactor.
+3. **Freezing:** approve the two simplifications (solid at the liquid's density;
+   resistance rising with solid fraction)? `claude.md` asks for this first.
+4. **Fast reactivity:** worked out from the geometry the user builds, as for
+   thermal cores, or typed in per design? Recommended: worked out, checked against
+   EBR-II. Typed in is much less work, but a home-made fast core would mean little.
+5. **Fuel salt:** agreed that it is out until phases 0 to 4 are done?
+6. **Timing:** hold phase 0 until the consequences branch has landed?
+
+Also useful: allow `www.osti.gov`, `www.oecd-nea.org` and `inis.iaea.org` in the
+cloud environment's network settings, so that coefficients come from the sources.
+
+## Verified, and not
+
+**Verified here:** all counts; the experiment and lattice tables; the lead and
+lead-bismuth numbers (computed with `lbh15`); the sodium and nitrate numbers
+(CoolProp); the MELCOR quotations (read in the NRC document).
+
+**From search results, source not opened:** FLiBe density, conductivity and sound
+speed; NaK; sodium's and FLiBe's melting and boiling points; the heat transfer
+correlations; the origin of MELCOR's sodium fire models; Hermes; EBR-II's tests.
+
+**From memory:** everything starred. Also Doppler varying as 1/T, the description
+of void and expansion feedback, and the remarks on polonium, tritium and erosion.
+
+**Unsure:** whether MELCOR has lifted its one-fluid limit since 2020; the phase
+sizes; whether a convincing fast k can come from geometry alone; how the pressure
+guards behave in a full-size low-pressure plant.
+
+## Sources
+
+1. NRC, *Non-LWR Vision and Strategy, Volume 3*, Rev. 1, 31 January 2020,
+   Appendix B: <https://www.nrc.gov/docs/ML2003/ML20030A178.pdf>
+2. Fink and Leibowitz, *Thermodynamic and Transport Properties of Sodium Liquid
+   and Vapor*, ANL/RE-95/2, 1995: <https://www.osti.gov/biblio/94649>
+3. OECD/NEA, *Handbook on Lead-bismuth Eutectic Alloy and Lead Properties*, 2015:
+   <https://www.oecd-nea.org/science/pubs/2015/7268-lead-bismuth-2015.pdf>
+4. `lbh15` 2.1.0, newcleo: <https://pypi.org/project/lbh15/>
+5. Romatoski and Hu, *Fluoride salt coolant properties for nuclear reactor
+   applications: A review*, 2017: <https://www.osti.gov/biblio/1703563>
+6. Sohal et al., *Engineering Database of Liquid Salt Thermophysical and
+   Thermochemical Properties*, INL/EXT-10-18297: <https://www.osti.gov/biblio/980801>
+7. Zavoico, *Solar Power Tower Design Basis Document*, SAND2001-2100:
+   <https://digital.library.unt.edu/ark:/67531/metadc723553/>
+8. NRC, *Hermes construction permit safety evaluation*:
+   <https://www.nrc.gov/docs/ML2310/ML23108A119.pdf>
