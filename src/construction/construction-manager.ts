@@ -56,7 +56,9 @@ import {
   saturatedLiquidDensity,
   saturatedVaporDensity,
   saturatedLiquidEnergy,
-  saturatedVaporEnergy
+  saturatedVaporEnergy,
+  saturatedLiquidEnthalpy,
+  saturatedVaporEnthalpy
 } from '../simulation/water-properties-v4';
 
 // Minimum steam pressure to ensure water stays liquid (not ice)
@@ -68,8 +70,10 @@ import {
   ALL_GAS_SPECIES,
   GasSpecies
 } from '../simulation/gas-properties';
-import { PidControllerConfig, SeparatorComponent } from '../types';
+import { IceCondenserComponent, PidControllerConfig, SeparatorComponent } from '../types';
 import { separatorBankWidth, separatorPorts } from '../separator-geometry';
+import { iceCondenserPorts, iceCondenserSizes } from '../ice-condenser-geometry';
+import { iceCondenserFields, iceCondenserProps } from './component-properties';
 import { hxBundleSuffix, hxBundleCount } from '../simulation/hx-bundles';
 import { orientConnectionByPumpPorts } from './connection-orientation';
 import { hxIsVertical, hasPinnedPortElevations } from './component-properties';
@@ -77,7 +81,7 @@ import { hxShellSideVolume } from '../simulation/hx-bundles';
 import { DEFAULT_TRISO_DEFECT_FRACTION, DEFAULT_TRISO_KERNEL } from '../simulation/triso';
 import { sealingOf } from '../simulation/building-leakage';
 import { DEFAULT_STACK_HEIGHT } from '../simulation/building-exhaust';
-import { designWallThickness, hxTubeWall, crossVesselWalls, crossVesselInsulation, buildingSpecOf, buildingRatingForWall } from '../simulation/wall-sizing';
+import { designWallThickness, hxTubeWall, crossVesselWalls, crossVesselInsulation, buildingSpecOf, buildingRatingForWall, DEFAULT_BASEMAT_THICKNESS } from '../simulation/wall-sizing';
 import { buildingRooms, parseElevationList, floorThicknessFor } from '../simulation/building-rooms';
 import { DEFAULT_MATERIAL } from '../simulation/materials';
 import { ROUGHNESS_COMMERCIAL_STEEL } from '../simulation/pipe-friction';
@@ -475,6 +479,24 @@ export class ConstructionManager {
         break;
       }
 
+      case 'ice-condenser': {
+        const bed: IceCondenserComponent = {
+          id, type: 'iceCondenser',
+          label: props.name || 'Ice Condenser',
+          position: { x: worldX, y: worldY },
+          rotation: 0,
+          elevation: props.elevation ?? 0,
+          ...iceCondenserFields(props),
+          fillLevel: 0,
+          ports: [],
+        };
+        iceCondenserSizes(bed);                 // throws, saying what does not fit
+        bed.ports = iceCondenserPorts(bed);
+        this.plantState.components.set(id, bed);
+        (bed as any).nqa1 = props.nqa1 ?? true;
+        break;
+      }
+
       case 'separator': {
         const units = Math.round(props.units);
         const width = separatorBankWidth(units, props.barrelDiameter);
@@ -822,6 +844,7 @@ export class ConstructionManager {
           // is a separate, informational rating.
           speed: 1.0,
           ratedRpm: props.ratedRpm,
+          flywheelInertia: props.flywheelInertia ?? 0,
           ratedFlow: props.ratedFlow,
           ratedHead: props.ratedHead,
           pressureRating: props.pressureRating,
@@ -1191,6 +1214,7 @@ export class ConstructionManager {
           pressureRating: props.pressureRating,
           // Turbine properties
           ratedSteamFlow,
+          designInletPressure: P_in,
           turbineEfficiency: eta_t,
           governorValve: (props.governorValve ?? 100) / 100,
           inletFluid: {
@@ -1309,6 +1333,7 @@ export class ConstructionManager {
           coolingWaterTemp: props.coolingWaterTemp + 273.15,
           coolingWaterFlow: props.coolingWaterFlow || 50000,  // kg/s
           coolingCapacity: (props.coolingCapacity || 2000) * 1e6,  // MW to W
+          operatingPressure: props.operatingPressure * 1e5,  // bar to Pa
           tubeCount: 10000,  // Default tube count
           ports: condenserPorts,  // Condensers are bidirectional - steam in, condensate out determined by physics
           fluid: {
@@ -1330,29 +1355,28 @@ export class ConstructionManager {
         // If includesPump, also create a condensate pump
         if (props.includesPump) {
           const pumpId = this.generateComponentId('pump');
+          // It has to lift out what the condenser makes: the steam its duty
+          // condenses at the operating pressure, with the usual tenth over
+          const shellPressure = props.operatingPressure * 1e5;
+          const ratedFlow = Math.ceil(1.1 * (props.coolingCapacity || 2000) * 1e6 /
+            (saturatedVaporEnthalpy(shellPressure) - saturatedLiquidEnthalpy(shellPressure)));
+          const pumpDiameter = pumpBoreForFlow(ratedFlow);
+          const at = this.pumpPortPositions(pumpDiameter, 'left-right');
           const pumpPorts: Port[] = [
-            {
-              id: `${pumpId}-inlet`,
-              position: { x: -0.5, y: 0 },
-              direction: 'in'
-            },
-            {
-              id: `${pumpId}-outlet`,
-              position: { x: 0.5, y: 0 },
-              direction: 'out'
-            }
+            { id: `${pumpId}-inlet`, position: at.inlet, direction: 'in' },
+            { id: `${pumpId}-outlet`, position: at.outlet, direction: 'out' }
           ];
           const condensatePump: PumpComponent = {
             id: pumpId,
             type: 'pump',
             label: 'Condensate Pump',
-            position: { x: worldX + condenserWidth / 2 + 0.5, y: worldY + condenserHeight / 2 + 0.5 },
+            position: { x: worldX + condenserWidth / 2 + 0.5 + pumpDiameter, y: worldY + condenserHeight / 2 + 0.5 },
             rotation: 0,
             elevation: props.elevation ?? 0,  // Same elevation as condenser
-            diameter: 0.2,
+            diameter: pumpDiameter,
             running: true,
-            speed: 0.5,
-            ratedFlow: 100,
+            speed: 1.0,
+            ratedFlow,
             ratedHead: 200,
             // Condensate service: near-vacuum suction + 200 m shutoff head, ~25 bar class
             pressureRating: 25,
@@ -1972,6 +1996,7 @@ export class ConstructionManager {
           fanFlow: props.fanFlow ?? 0,
           fanFiltered: props.fanFiltered ?? true,
           stackHeight: props.stackHeight ?? DEFAULT_STACK_HEIGHT,
+          basematThickness: props.basematThickness ?? DEFAULT_BASEMAT_THICKNESS,
           fillLevel: (props.initialLevel ?? 0) / 100,
           ports: buildingPorts,
           fluid: buildingFluid,
@@ -3259,6 +3284,7 @@ export class ConstructionManager {
     // become 'poo', which is not a name anyone wants on their plant.
     // 'war' for a warehouse reads as something else entirely.
     const prefix = type === 'pool' ? 'pool'
+      : type === 'ice-condenser' ? 'ice'
       : type === 'warehouse' ? 'wh'
       : type.substring(0, 3);
     const nextId = this.getNextIdNumber();
@@ -4185,6 +4211,16 @@ export class ConstructionManager {
       if (properties.seatDiameter > 0) component.seatDiameter = properties.seatDiameter;
       else delete component.seatDiameter;
     }
+    if (component.type === 'iceCondenser') {
+      const now = component as unknown as IceCondenserComponent;
+      const next = { ...now, ...iceCondenserFields({ ...iceCondenserProps(now), ...properties }) };
+      iceCondenserSizes(next);
+      const loaded = next.iceMass !== now.iceMass || next.iceTemperature !== now.iceTemperature;
+      Object.assign(component, loaded ? next : { ...next, fluid: now.fluid, initialNcg: now.initialNcg });
+      if (loaded) delete component.iceLeft;      // a new load is a full one
+      for (const p of iceCondenserPorts(next)) component.ports.find((o: Port) => o.id === p.id).position = p.position;
+      this.refreshPinnedConnectionElevations(component as PlantComponent);
+    }
     if (component.type === 'separator') {
       for (const key of ['barrelDiameter', 'vaneAngle', 'lossCoefficient', 'skimmerFraction']) {
         if (properties[key] !== undefined) component[key] = properties[key];
@@ -4298,6 +4334,7 @@ export class ConstructionManager {
       // is what the dialog edits, so it is the stored authority and this
       // keeps pressureRating (which the factory sizes burst from) in step
       if (properties.wallThickness !== undefined) component.wallThickness = properties.wallThickness;
+      if (properties.basematThickness !== undefined) component.basematThickness = properties.basematThickness;
       component.pressureRating =
         buildingRatingForWall(buildingSpecOf(component), component.wallThickness);
       // Compartments. Blanking the list is a real edit - it merges the rooms
@@ -4471,6 +4508,9 @@ export class ConstructionManager {
         // The motor's rating only; the running setpoint (`speed`) is the
         // pump's own business and is not touched by an edit
         component.ratedRpm = properties.ratedRpm;
+      }
+      if (properties.flywheelInertia !== undefined) {
+        component.flywheelInertia = properties.flywheelInertia;
       }
       if (properties.efficiency !== undefined) {
         component.efficiency = properties.efficiency / 100; // % to 0-1
@@ -4654,7 +4694,12 @@ export class ConstructionManager {
       component.coolingWaterFlow = properties.coolingWaterFlow;
     }
     if (properties.operatingPressure !== undefined) {
-      component.operatingPressure = properties.operatingPressure * 1e5; // bar to Pa
+      const pressure = properties.operatingPressure * 1e5; // bar to Pa
+      // Moved to a new operating point, it starts there; edited for anything
+      // else, it keeps the pressure it is at
+      const before = component.operatingPressure ?? component.fluid?.pressure;
+      if (component.fluid && !(Math.abs(pressure - before) <= 1e-6 * pressure)) component.fluid.pressure = pressure;
+      component.operatingPressure = pressure;
     }
     // Record-keeping only: the condensate pump is created (or not) when the
     // condenser is first placed; toggling later does not add/remove it
@@ -4667,7 +4712,12 @@ export class ConstructionManager {
       component.ratedPower = properties.ratedPower * 1e6; // MW to W
     }
     if (properties.inletPressure !== undefined && component.inletFluid) {
-      component.inletFluid.pressure = properties.inletPressure * 1e5; // bar to Pa
+      const pressure = properties.inletPressure * 1e5; // bar to Pa
+      // A steam-driven pump's dialog shows the pressure it is rated at; one
+      // left as it was is no reason to put the live steam back to it
+      const before = component.type === 'turbine-driven-pump' ? component.designInletPressure : undefined;
+      if (!(Math.abs(pressure - before) <= 1e-6 * pressure)) component.inletFluid.pressure = pressure;
+      if (component.type === 'turbine-driven-pump') component.designInletPressure = pressure;
     }
     // Design point for the turbine's swallowing capacity - sticky, separate
     // from the (live) inlet condition. 0 = clear it, so the factory freezes
@@ -5327,9 +5377,19 @@ export class ConstructionManager {
   }
 }
 
-/** What a turbine-generator's rated steam flow is worked out from: shaft power
+/** What a steam turbine's rated steam flow is worked out from: shaft power
  *  (W), design inlet and exhaust pressure (Pa), efficiency, bleed pressures. */
 function turbineRatingInputs(component: Record<string, any>): Parameters<typeof ratedSteamFlowFor> | undefined {
+  if (component.type === 'turbine-driven-pump') {
+    const inletPressure = component.designInletPressure ?? component.inletFluid?.pressure;
+    if (!(inletPressure > 0)) return undefined;
+    // What the pump end takes from the shaft at its rated point (Q in m3/s of
+    // water is ratedPumpFlow / 1000, so the density cancels)
+    return [
+      component.ratedPumpFlow * 9.81 * component.ratedHead / component.pumpEfficiency,
+      inletPressure, component.outletFluid?.pressure ?? 1e5, component.turbineEfficiency,
+    ];
+  }
   if (component.type !== 'turbine-generator' || !(component.designInletPressure > 0)) return undefined;
   return [
     component.ratedPower / (component.generatorEfficiency ?? 0.98), component.designInletPressure,

@@ -57,6 +57,7 @@ export function washAwayElevation(plant: PlantState, component: PlantComponent):
   if (waterBodyOf(component as { type: string; waterBody?: string })) return null;
   switch (component.type) {
     case 'pool':
+    case 'iceCondenser':
     case 'warehouse':
     case 'building':
     case 'switchyard':

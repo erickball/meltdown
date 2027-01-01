@@ -103,6 +103,8 @@ export interface DerivedNeutronics {
   fuelTempCoeff: number;
   /** d(rho)/d(rho_moderator) (per kg/m³), evaluated at reference */
   coolantDensityCoeff: number;
+  /** neutron generation time Λ (s) */
+  promptNeutronLifetime: number;
   /** small direct spectral term, d(rho)/dT_coolant at constant density (1/K) */
   coolantTempCoeff: number;
   /** moderator-to-fuel volume ratio (diagnostic; ~1.5-2.5 typical PWR) */
@@ -271,6 +273,34 @@ export function deriveControlRodWorth(params: LatticeParams, banks: number): num
 }
 
 /**
+ * Mean time from one fission's neutrons to the next's (s): the time they take to
+ * slow down, plus the time they then drift about before something absorbs them.
+ *
+ * Every absorber here takes slow neutrons in proportion to 1/speed, so the second
+ * is 1/(v0 Σa0) at any temperature, with v0 = 2200 m/s and Σa0 all the absorption
+ * there - the fuel's, over the whole core volume, divided by its share of it. A
+ * core is run at k = 1 by absorbing its excess, which shortens it by k.
+ *
+ * About 2e-5 s for a PWR, a few 1e-4 s for a pebble bed: thin fuel in much
+ * graphite.
+ */
+function generationTime(params: LatticeParams, waterEquivalent: number, k: number): number {
+  const V_core = Math.PI * Math.pow(params.coreDiameter / 2, 2) * params.activeHeight;
+  const V_fuel = params.fuelVolume ??
+    (params.rodCount * Math.PI * Math.pow(params.rodDiameter / 2, 2) * params.activeHeight);
+  const V_solid = params.solidModeratorVolume ?? 0;
+  const uranium = params.fuelMaterial === 'metal' ? 4.8e28 : 2.3e28;                     // atoms/m³
+  const e = params.enrichment;
+  const fuel = uranium * (e * SIGMA_A5 + (1 - e) * SIGMA_A8) * 1e-28 * V_fuel / V_core;  // 1/m
+  const water = Math.max(0, V_core - V_fuel - V_solid) * params.refModeratorDensity / RHO_WATER_REF;
+  const others = MOD_ABSORPTION_COEFF * (water + V_solid * GRAPHITE_ABS_REL) / V_fuel;   // over the fuel's
+  const drifting = 1 / (2200 * fuel * (1 + others) * k);
+  // 5.6 µs in cold water (Lamarsh); waterEquivalent is relative to 750 kg/m³
+  const slowing = 7.5e-6 / waterEquivalent;
+  return drifting + slowing;
+}
+
+/**
  * Derive point-kinetics feedback coefficients by numerical differentiation
  * of k_eff at the reference operating point.
  */
@@ -294,13 +324,16 @@ export function deriveNeutronics(params: LatticeParams): DerivedNeutronics {
   const coolantDensityCoeff = (rhoOf(kRplus) - rhoOf(kRminus)) / (2 * dRho);
 
   // Direct spectral coolant-temperature term (constant density): small and
-  // negative - thermal spectrum hardening loses a little eta*f. Represented
-  // as a fixed -1 pcm/K; the dominant moderator feedback is the density term.
-  const coolantTempCoeff = -1e-5;
-
+  // negative - thermal spectrum hardening loses a little eta*f. -1 pcm/K where
+  // the coolant does all the moderating, in proportion where a solid does most
+  // of it; the dominant moderator feedback is the density term.
   const V_fuel = params.fuelVolume ??
     (params.rodCount * Math.PI * Math.pow(params.rodDiameter / 2, 2) * params.activeHeight);
   const V_core = Math.PI * Math.pow(params.coreDiameter / 2, 2) * params.activeHeight;
+  const V_solid = params.solidModeratorVolume ?? 0;
+  const water = (V_core - V_fuel - V_solid) * rho0 / RHO_WATER_REF;
+  const graphite = V_solid * GRAPHITE_SDP_REL;
+  const coolantTempCoeff = water + graphite > 0 ? -1e-5 * water / (water + graphite) : 0;
 
   return {
     kEffRef: k0,
@@ -308,6 +341,7 @@ export function deriveNeutronics(params: LatticeParams): DerivedNeutronics {
     fuelTempCoeff,
     coolantDensityCoeff,
     coolantTempCoeff,
+    promptNeutronLifetime: generationTime(params, (water + graphite) / V_core, k0),
     moderationRatio: (V_core - V_fuel) / V_fuel,
     overModerated: coolantDensityCoeff < 0,
   };

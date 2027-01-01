@@ -873,6 +873,7 @@
       {
         "id": "fw-pump-1",
         "type": "pump",
+        "dischargeCheck": true,
         "label": "Feedwater Pump",
         "position": {
           "x": 78,

@@ -723,6 +723,18 @@ function anchorEffectiveness(
 }
 
 /**
+ * Nusselt number of forced flow through a poured pebble bed, on the pebble's
+ * diameter, with Re = G d/mu on the bed's cross-section empty (KTA 3102.2, Re
+ * from 100 to 1e5):
+ *   Nu = 1.27 Pr^0.33/e^1.18 Re^0.36 + 0.033 Pr^0.5/e^1.07 Re^0.86
+ */
+export function pebbleBedNusselt(Re: number, Pr: number): number {
+  const e = PEBBLE_BED_VOID_FRACTION;
+  return 1.27 * Math.pow(Pr, 0.33) / Math.pow(e, 1.18) * Math.pow(Re, 0.36) +
+    0.033 * Math.sqrt(Pr) / Math.pow(e, 1.07) * Math.pow(Re, 0.86);
+}
+
+/**
  * Form-loss coefficient of a length of pipe packed with pebbles, on the
  * velocity it would have empty: the KTA 3102.3 pebble-bed correlation,
  * dp = psi (1-e)/e^3 (L/d) rho V^2/2 with psi = 320/Re' + 6/Re'^0.1. psi is

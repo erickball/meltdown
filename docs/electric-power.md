@@ -12,6 +12,7 @@ the right voltage class:
 | Load | Class | Without power |
 |---|---|---|
 | Pump motor (motor-driven pumps) | MV AC if the motor is ≥ 200 kW, else LV AC | coasts down (same path as a drowned motor); runs back up when power returns; START/STOP switch untouched |
+| Condenser cooling water pumps (sized by the cooling water flow at 10 m of head) | MV AC if ≥ 200 kW, else LV AC | coast down; with the flow gone the condenser takes no heat and its pressure climbs |
 | Motor-operated valve (gate/globe/ball/butterfly) | LV AC | stays where it is (fail as-is); controllers cannot stroke it |
 | PORV | DC | solenoid drops out: closes, cannot relieve |
 | PID controller cabinet | DC | stops scanning; its actuator holds |
@@ -79,7 +80,8 @@ a generator bus or breaker.
   the envelope of the synchronizing swing). The grid carries the
   switchyard's house load; the generator exports shaft power × η_gen less
   the house load. That export is what "MW to grid" shows.
-- **Islanded** (breaker closed, no grid): the switchyard is fed by its
+- **Islanded** (breaker closed, no grid - a plant built without one, or a
+  tripped turbine reset and closed onto the plant's own buses): the switchyard is fed by its
   generator, and the rotor follows the swing equation in energy form,
   d/dt(H·P_rated·ω²) = P_shaft − P_elec/η_gen − 0.5 %·P_rated·ω³. P_shaft
   is the turbine's own staged expansion (`expandTurbines`, shared with the
@@ -93,16 +95,16 @@ a generator bus or breaker.
   zero at 10 %/min (the loading rate). The hydraulics read one admission
   (`governorPositionFor`): 0 when tripped, else `governorAdmission` (the
   stroked valves) when there is a speed governor, else the governor valve.
-- **Protection**: overspeed (`overspeedTrip`, 110 %) trips the turbine - stop
+- **Protection**: losing the grid while tied to it, and overspeed
+  (`overspeedTrip`, 110 %), trip the turbine - stop
   valves shut (the machine admits nothing), generator breaker open, rotor
   coasts on windage. Underfrequency (95 %) opens the generator breaker.
   Closing the breaker onto a live grid needs speed within 1 % (synch check);
   onto dead plant buses it closes at any speed.
 
-So a loss of offsite power at power either islands onto the house load
-(governor fast enough, turbine inventory small enough) or overspeeds and
-trips, whereupon the house loads go dead and the diesels start - which is
-the plant's own emergent answer, not a scripted one.
+So a loss of offsite power at power trips the turbine, the house loads go
+dead with it and the diesels start. A reactor whose rod drives are among
+those loads trips too.
 
 ## Simplifications (deliberate)
 

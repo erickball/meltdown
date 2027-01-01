@@ -20,7 +20,8 @@ import { SimulationState } from './types';
 import type { PlantState, PlantComponent } from '../types';
 import { cloneSimulationState } from './solver';
 import {
-  DECAY_HEAT_GROUPS, LEGACY_DECAY_HEAT_GROUPS_V1, migrateDecayHeatPools,
+  DECAY_HEAT_GROUPS, LEGACY_DECAY_HEAT_GROUPS_V1, LEGACY_DECAY_HEAT_GROUPS_V2,
+  migrateDecayHeatPools,
 } from './operators/neutronics';
 import { DEFAULT_TRISO_KERNEL } from './triso';
 import { buildTerrainModel, type TerrainModel } from './terrain';
@@ -216,16 +217,18 @@ export function deserializeSimulationState(
   }
 
   // Decay-heat groups grew from 4 to 8 (long-lived groups for day-scale
-  // accidents). A save from the 4-group build is migrated explicitly -
-  // the pools' meaning is known, see migrateDecayHeatPools - and anything
-  // else is left for the neutronics operator to reject loudly.
+  // accidents) to 10 (ANS-5.1). A save from an older build is known by its
+  // number of pools and migrated explicitly - the pools' meaning is known, see
+  // migrateDecayHeatPools - and anything else is left for the neutronics
+  // operator to reject loudly.
   const pools = state.neutronics?.decayHeatPools;
-  if (pools && pools.length === LEGACY_DECAY_HEAT_GROUPS_V1.length &&
-      pools.length !== DECAY_HEAT_GROUPS.length) {
-    state.neutronics.decayHeatPools = migrateDecayHeatPools(pools, LEGACY_DECAY_HEAT_GROUPS_V1);
+  const savedGroups = [LEGACY_DECAY_HEAT_GROUPS_V1, LEGACY_DECAY_HEAT_GROUPS_V2]
+    .find(set => set.length === pools?.length);
+  if (pools && savedGroups) {
+    state.neutronics.decayHeatPools = migrateDecayHeatPools(pools, savedGroups);
     console.warn(
       `[Serialization] Migrated ${pools.length} decay-heat pools to the ${DECAY_HEAT_GROUPS.length}-group ` +
-      `set (long-lived groups seeded from the slowest saved power average).`);
+      `set (each from the saved power average nearest its time constant).`);
   }
 
   const unlabelled = labelTrisoKernels(state);

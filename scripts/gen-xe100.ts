@@ -103,8 +103,8 @@ const START = {
   coreIn: 522,           // K
   coreOut: 994,         // K
   shellMean: 619,        // K - the shell-side helium, averaged up the bundles
-  pebbles: 1095,         // K
-  kernels: 1114,         // K
+  pebbles: 1024,         // K
+  kernels: 1067,         // K
   reflector: { inner: 872, outer: 578 },  // K
   economizer: 0.724,     // of the tube length, feed end
   superheater: 0.102,    // of the tube length, steam end
@@ -473,10 +473,10 @@ add('hx-1', {
 // Two helium circulators in parallel, mounted above the bundle INSIDE the SG
 // vessel: they draw from the vessel space under the dome and discharge into
 // the cross-vessel annulus. Each carries half the design flow at the same
-// 1.4 bar rise. Head is rho*g*H with the NCG density included, so a gas
+// 1.6 bar rise, most of it for the pebble bed (1.25 bar). Head is rho*g*H with the NCG density included, so a gas
 // circulator needs a very large "head" in metres to make a modest pressure
-// rise: helium at 60 bar / 533 K is only ~5.4 kg/m3, so 1.4 bar takes
-// ~2600 m. Each gets a discharge non-return
+// rise: helium at 60 bar / 533 K is only ~5.4 kg/m3, so 1.6 bar takes
+// ~3000 m. Each gets a discharge non-return
 // flap, as parallel machines must: without one a tripped circulator is an
 // open bypass through which its running twin short-circuits.
 // containedBy the tank: the casings are gauged against, and would burst into,
@@ -488,7 +488,7 @@ function circulator(id: string, label: string, x: number, orientation: string) {
     type: 'pump', label,
     position: { x, y: 78 }, rotation: 0, elevation: CIRCULATOR_BASE,
     diameter: 0.9, running: true, speed: 0.93,
-    ratedFlow: 40, ratedHead: 2600, orientation, dischargeCheck: true,
+    ratedFlow: 40, ratedHead: 3000, orientation, dischargeCheck: true,
     ports: orientation === 'right-left'
       ? ports([[`${id}-inlet`, 0.5, 0, 'in'], [`${id}-outlet`, -0.5, 0, 'out']])
       : ports([[`${id}-inlet`, -0.5, 0, 'in'], [`${id}-outlet`, 0.5, 0, 'out']]),
@@ -1569,13 +1569,11 @@ controller('ctl-makeup-1', 'Hotwell Makeup', 2, 3, {
 // draw arrives as a step. 78.6 kg/s of helium carries 200 MWt across the
 // 490 K core rise; 77 kg/s of water is the design steam/feed flow.
 const HE_FLOW_INIT = THERMAL_POWER / (5195 * (T_CORE_OUT - T_CORE_IN));
-// Top plenum -> core top, then down through the bed. The pebble bed IS the
-// loop's dominant flow resistance (Ergun ~0.5-1 bar through 8.9 m of 60 mm
-// spheres at design flow); K = 550 on the 1.76 m2 void free-area reproduces
-// it, and it rides on this connection.
+// Top plenum -> core top, then down through the bed. The pebbles, the loop's
+// dominant flow resistance, are added by the factory from the core's own design.
 connect('rv-1', 'rv-1-core-in', 'cb-1', 'cb-1-top',
   { initialFlowRate: HE_FLOW_INIT, fromElevation: BARREL.top + BARREL_TOP_GAP / 2, toElevation: CORE_BARREL_HEIGHT,
-    flowArea: 1.76, length: 8.9, resistanceCoeff: 550 });
+    flowArea: 1.76, length: 8.9, resistanceCoeff: 1.5 });
 // Core bottom -> hot gas duct inner pipe, at the duct centerline
 connect('cb-1', 'cb-1-bottom', 'cv-1', 'cv-1-inner-in',
   { initialFlowRate: HE_FLOW_INIT, fromElevation: 0, toElevation: DUCT_OD / 2, flowArea: 0.78, length: 3, resistanceCoeff: 1.5 });
@@ -1872,7 +1870,7 @@ const stationBlackout = {
     'the reflector-to-cavity heat path alone.',
   events: [{
     time: SETTLE,
-    message: 'Station blackout - circulators, feed and condensate pumps tripped, turbine shut, rods dropped',
+    message: 'Station blackout - circulators, feed, condensate and cooling water pumps tripped, turbine shut, rods dropped',
     actions: [
       // Loss of ALL forced cooling, the design-basis event this plant is
       // built around - not just the helium circulators. A station blackout
@@ -1882,6 +1880,8 @@ const stationBlackout = {
       { kind: 'pump', id: 'fw-pump-1', running: false, speed: 0 },
       { kind: 'pump', id: 'fw-pump-2', running: false, speed: 0 },
       { kind: 'pump', id: 'cond-pump-1', running: false, speed: 0 },
+      // The condenser's cooling water pumps
+      { kind: 'pump', id: 'condenser-1', running: false, speed: 0 },
       // Speed controllers off with the machines they drive, or they wind up
       // commanding a dead machine and slam the speed back the moment anything
       // returns.

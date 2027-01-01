@@ -76,6 +76,12 @@ export const CONTROL_CABINET_W = 1e3;
  */
 export const ROD_DRIVE_W = 200e3;
 
+/**
+ * m - head of a condenser's cooling water pumps: friction through the intake,
+ * the tubes and back. (The outfall is a siphon, so they lift nothing.)
+ */
+export const COOLING_WATER_HEAD = 10;
+
 const G = 9.81;
 
 /** Nameplate electrical input of a pump's motor (W): rated hydraulic power through both efficiencies. */
@@ -111,6 +117,10 @@ export function loadSpecFor(component: Record<string, any>): LoadSpec | null {
       if (!fan) return null;
       const w = pumpMotorRatedW(fan.massFlow, fan.head, fan.efficiency);
       return { kind: 'fan', voltageClass: w >= MV_MOTOR_MIN_W ? 'mv' : 'lv', ratedW: w, what: 'exhaust fan motor' };
+    }
+    case 'condenser': {
+      const w = pumpMotorRatedW(component.coolingWaterFlow || 50000, COOLING_WATER_HEAD);
+      return { kind: 'pump', voltageClass: w >= MV_MOTOR_MIN_W ? 'mv' : 'lv', ratedW: w, what: 'cooling water pumps' };
     }
     case 'valve': {
       const vt = component.valveType;

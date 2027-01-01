@@ -53,6 +53,8 @@ export type ColorSource3D =
   | { kind: 'connection'; connectionId: string }  // coloured as the fluid flowing in that flow connection
   /** Coloured by fuel temperature; `at` is how far up the fuel (0-1), where it is not all at one */
   | { kind: 'fuel'; componentId: string; at?: number }
+  /** Baskets of an ice condenser at this level (0 the lowest), by how much ice is left in them */
+  | { kind: 'ice'; componentId: string; level: number }
   /** Its own material, glowing at the temperature of that thermal node */
   | { kind: 'solidNode'; nodeId: string };
 

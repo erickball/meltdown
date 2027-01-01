@@ -68,15 +68,13 @@ export function pebbleSpill3D(sim: SimulationState | null, breaks: readonly Brea
   for (const f of pebbleSpillFlows(sim)) {
     const mark = at.get(f.breakNodeId);
     if (!mark || !(f.massFlow > 0)) continue;
-    const bed = sim.thermalNodes.get(f.bedMatrixNodeId);
-    if (!bed) throw new Error(`[pebble spill] bed '${f.bedMatrixNodeId}' is missing`);
     const width = f.orificeDiameter;
     streams.push({
       id: f.breakNodeId, hole: { x: mark.foot.x, y: mark.foot.y, z: (mark.foot.z + mark.top) / 2 }, width,
       out: mark.out, floor: mark.floor,
       speed: f.massFlow / (f.bulkDensity * Math.PI * width * width / 4),
       rate: f.massFlow / pebbleMass(f.bulkDensity, f.pebbleDiameter),
-      diameter: f.pebbleDiameter, color: pebbleColor(bed.temperature), seed: mark.seed,
+      diameter: f.pebbleDiameter, color: pebbleColor(f.temperature), seed: mark.seed,
     });
   }
   for (const h of pebbleHeapStates(sim)) {

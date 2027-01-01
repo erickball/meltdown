@@ -11,7 +11,7 @@
  * class for projection, hit testing, and the frame's ground/plant layers,
  * then draws the shared overlays (gauges, flow arrows, ...) on top.
  */
-import { Point, PlantState, PlantComponent, Connection, Fluid, Port, PipeComponent, BuildingComponent, ViewState, ControllerComponent, SwitchyardComponent, PoolComponent, WarehouseComponent, PlantStock, waterBodyOf, radiantRingOf, paintDepthY } from '../types';
+import { Point, PlantState, PlantComponent, Connection, Fluid, Port, PipeComponent, BuildingComponent, ViewState, ControllerComponent, SwitchyardComponent, PoolComponent, WarehouseComponent, PlantStock, waterBodyOf, drawnRingDiameter, paintDepthY } from '../types';
 import {
   stockedLines, stockLineDisplayName, typeDisplayName, pipeSpecDisplayName,
   PIPE_METRES_PER_STICK,
@@ -825,7 +825,9 @@ export class GridView {
     // A sprite standing on the plan sits on its pad regardless of elevation
     // (the elevation is labelled instead): a raised duct floating above the
     // pipes that meet it reads as detached, not as high
-    const south = this.worldToScreen({ x: component.position.x, y: rect.y0 });
+    // What is drawn of a ring is its back half, so that is where it stands
+    const ring = drawnRingDiameter(component as never) !== undefined;
+    const south = this.worldToScreen({ x: component.position.x, y: ring ? paintDepthY(component as never) : rect.y0 });
     return {
       fp, rect, zoom, frame: null,
       centerX: south.x,
@@ -1033,7 +1035,7 @@ export class GridView {
       if (c.type === 'pipe') return Math.min(...pipeRoute(c as PipeComponent).map(p => p.y));
       // A standpipe ring draws only its back half, so it stands behind the
       // vessel it wraps, not level with it (paintDepthY)
-      if (radiantRingOf(c as never)) return paintDepthY(c as never);
+      if (drawnRingDiameter(c as never) !== undefined) return paintDepthY(c as never);
       const y0 = footprintRect(c.position, componentFootprint(c)).y0;
       // A turbine standing over its condenser is painted after it
       const under = necks.turbines.get(c.id);

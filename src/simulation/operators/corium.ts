@@ -59,6 +59,7 @@ import { boilingCurve, meltFraction, nodeHeatCapacity, solidHeatContent } from '
 import { saturatedLiquidDensity } from '../water-properties';
 import { nodeLiquidLevel } from './control-system';
 import { SOLID_DENSITY } from '../solid-properties';
+import { coreFuelState } from '../core-grid';
 
 /** Surface tension of molten UO2-ZrO2 (N/m). */
 const MELT_SURFACE_TENSION = 0.5;
@@ -311,6 +312,14 @@ export class CoriumRelocationRateOperator implements RateOperator {
  */
 export function wireSavedRelocation(state: SimulationState): void {
   for (const [id, node] of state.thermalNodes) {
+    // A pebble bed saved before a bed could have several cells names its one
+    // kernel node directly
+    const bed = node.pebbleBed as (typeof node.pebbleBed & { fuelNodeId?: string }) | undefined;
+    if (bed && !bed.cells) {
+      bed.cells = [{ matrixNodeId: id, fuelNodeId: bed.fuelNodeId! }];
+      bed.coreId = id.slice(0, -'-clad'.length);
+      delete bed.fuelNodeId;
+    }
     if (id.endsWith('-fuel') && !node.relocatesTo) {
       const coreId = id.slice(0, -'-fuel'.length);
       const corium = state.thermalNodes.get(`${coreId}-corium`);
@@ -342,7 +351,6 @@ const SPREAD_DEPTH = 0.05;    // m - depth at which the pool wets the full head
  * has left). Used by neutronics (shutdown reactivity) and displays.
  */
 export function relocatedFuelFraction(state: SimulationState, coreId: string): number {
-  const fuel = state.thermalNodes.get(`${coreId}-fuel`);
-  if (!fuel || !fuel.initialMass || fuel.initialMass <= 0) return 0;
-  return Math.max(0, Math.min(1, 1 - fuel.mass / fuel.initialMass));
+  const fuel = coreFuelState(state.thermalNodes, coreId);
+  return fuel ? Math.max(0, Math.min(1, 1 - fuel.remaining)) : 0;
 }

@@ -385,6 +385,10 @@ export function componentBuildMassKg(component: PlantComponent): number {
       // Lead-acid cells with their racks: ~35 kg per kWh.
       return 35 * Math.max(num(c.capacityKWh, 250), 1e-6);
 
+    case 'iceCondenser':
+      // The ice, and about a third as much again in baskets, frames and insulated walls
+      return 1.3 * num(c.iceMass, 1e6);
+
     case 'pool': {
       // Reinforced concrete: floor, four walls and any cover, at 2400 kg/m3.
       const side = num(c.side, 12), depth = num(c.depth, 12), t = num(c.wallThickness, 1.5);

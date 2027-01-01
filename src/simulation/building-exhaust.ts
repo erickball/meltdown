@@ -125,7 +125,7 @@ export function exhaustRoom(
   state.components.pumps.set(id, {
     id, fanOf: building.id, running, speed: 1, effectiveSpeed: running ? 1 : 0,
     ratedHead: d.total / (AIR * 9.81), ratedFlow: design.massFlow * share, efficiency: FAN_EFFICIENCY,
-    connectedFlowPath: path, rampUpTime: 5, coastDownTime: 30, npshRequired: 0,
+    connectedFlowPath: path, rampUpTime: 5, inertiaTime: 10, npshRequired: 0,
     motorElevation: node.elevation + node.height!, pumpType: 'centrifugal',
   });
 }

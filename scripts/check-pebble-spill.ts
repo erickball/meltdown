@@ -73,7 +73,7 @@ function build(opts: { oxidation?: boolean } = {}) {
   if (!entry) throw new Error(`${PRESET} has no pebble bed`);
   const bedId = entry[0];
   const bed = entry[1].pebbleBed!;
-  const coreId = bedId.slice(0, -'-clad'.length);
+  const coreId = bed.coreId;
   return { sim, bedId, bed, coreId };
 }
 
@@ -82,7 +82,7 @@ function inventory(sim: Sim, bedId: string) {
   const bedNode = sim.state.thermalNodes.get(bedId)!;
   const bed = bedNode.pebbleBed!;
   let matrix = bedNode.mass;
-  let kernels = sim.state.thermalNodes.get(bed.fuelNodeId)!.mass;
+  let kernels = sim.state.thermalNodes.get(bed.cells[0].fuelNodeId)!.mass;
   for (const h of bed.heaps) {
     for (const s of h.shells) matrix += sim.state.thermalNodes.get(s.matrixNodeId)!.mass;
     for (const s of h.shells) kernels += sim.state.thermalNodes.get(s.fuelNodeId)!.mass;
@@ -97,10 +97,10 @@ console.log(`Pebble spill check on ${path.basename(PRESET)}`);
   const { sim, bed } = build();
   const vessel = bed.boundaryNodeIds[1];
   // Kernel mass: the matrix also loses carbon to any oxidant in the gas
-  const m0 = sim.state.thermalNodes.get(bed.fuelNodeId)!.mass;
+  const m0 = sim.state.thermalNodes.get(bed.cells[0].fuelNodeId)!.mass;
   applyScriptedBurst(sim.state, vessel, { area: Math.PI * 0.03 * 0.03, elevation: 0 });
   advance(sim, 1);
-  const m1 = sim.state.thermalNodes.get(bed.fuelNodeId)!.mass;
+  const m1 = sim.state.thermalNodes.get(bed.cells[0].fuelNodeId)!.mass;
   check(m1 === m0, `60 mm break under the bed: kernel mass ${m0.toFixed(3)} -> ${m1.toFixed(3)} kg (jammed)`);
 }
 
@@ -109,7 +109,7 @@ console.log(`Pebble spill check on ${path.basename(PRESET)}`);
   const { sim, bedId, bed, coreId } = build({ oxidation: false });
   const vessel = bed.boundaryNodeIds[1];
   const inv0 = inventory(sim, bedId);
-  const m0 = sim.state.thermalNodes.get(bedId)!.mass + sim.state.thermalNodes.get(bed.fuelNodeId)!.mass;
+  const m0 = sim.state.thermalNodes.get(bedId)!.mass + sim.state.thermalNodes.get(bed.cells[0].fuelNodeId)!.mass;
   const area = Math.PI * 0.1 * 0.1;
   applyScriptedBurst(sim.state, vessel, { area, elevation: 0 });
   const target = sim.state.flowConnections.find(c => c.id === `break-${vessel}`)!.toNodeId;
@@ -119,10 +119,10 @@ console.log(`Pebble spill check on ${path.basename(PRESET)}`);
     shellsOf(regionId).reduce(
       (a, s) => a + sim.state.thermalNodes.get(s[pick])!.mass, 0);
   const heapKernelSeed = shellSum(target, 'fuelNodeId');
-  const kernels0 = sim.state.thermalNodes.get(bed.fuelNodeId)!.mass;
+  const kernels0 = sim.state.thermalNodes.get(bed.cells[0].fuelNodeId)!.mass;
   const secs = 6;
   advance(sim, secs);
-  const m1 = sim.state.thermalNodes.get(bedId)!.mass + sim.state.thermalNodes.get(bed.fuelNodeId)!.mass;
+  const m1 = sim.state.thermalNodes.get(bedId)!.mass + sim.state.thermalNodes.get(bed.cells[0].fuelNodeId)!.mass;
   const W = (m0 - m1) / secs;
   const W0 = beverlooMassFlow(bed.bulkDensity, 0.2, bed.pebbleDiameter);
   console.log(`  chute severed (0.2 m): ${W.toFixed(2)} kg/s out of the bed, Beverloo ${W0.toFixed(2)} kg/s`);
@@ -130,7 +130,7 @@ console.log(`Pebble spill check on ${path.basename(PRESET)}`);
   const heap = bed.heaps.find(h => h.regionNodeId === target)!;
   // Kernels over the heap's shells: nothing burns (oxidation is stripped above)
   const heapKernels = shellSum(target, 'fuelNodeId') - heapKernelSeed;
-  const bedKernelsLost = kernels0 - sim.state.thermalNodes.get(bed.fuelNodeId)!.mass;
+  const bedKernelsLost = kernels0 - sim.state.thermalNodes.get(bed.cells[0].fuelNodeId)!.mass;
   check(Math.abs(heapKernels - bedKernelsLost) < 1e-9 * kernels0,
     `pebbles land on the heap in '${target}' (${heapKernels.toFixed(3)} kg of kernels)`);
   const inv1 = inventory(sim, bedId);

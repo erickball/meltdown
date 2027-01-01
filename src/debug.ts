@@ -28,13 +28,15 @@ import {
   R_GAS,
   mixtureEnergy,
 } from './simulation/gas-properties';
-import { pumpDischargeFlow, pumpDischargePaths, pumpDrives, pumpHeadPressure, pumpHeadFraction } from './simulation/operators/pump-curve';
+import { pumpDischargeFlow, pumpDischargePaths, pumpDrives, pumpHeadPressure, pumpHeadFraction, pumpShutoffFraction } from './simulation/operators/pump-curve';
 import { describeControllerSignal, primaryControllerSignal } from './simulation/operators/control-system';
 import type { ControllerSignal } from './simulation/types';
 import { hxBundleCount, hxTubeNodeIds } from './simulation/hx-bundles';
 import { valveBodyNodeId } from './simulation/collapse-valves';
 import { nodeAtNozzle } from './simulation/operators/nozzle-fluid';
-import { meltFraction, pieceFraction } from './simulation/operators/rate-operators';
+import { meltFraction } from './simulation/operators/rate-operators';
+import { coreBedFill } from './simulation/operators/pebble-spill';
+import { coreFuelState } from './simulation/core-grid';
 import { exposedParticleFraction } from './simulation/operators/graphite-oxidation';
 import { basematErodedDepth } from './simulation/operators/mcci';
 import { trisoFailedFraction } from './simulation/triso';
@@ -44,6 +46,7 @@ import { terrainHeightAt } from './simulation/terrain';
 import {
   formatMetres, stockedLines, stockLineDisplayName, pipeSpecDisplayName,
 } from './game/stock';
+import { iceBedReading, iceLevelNodeId } from './simulation/operators/ice-bed';
 import { poolReadout, poolStateLabel } from './render/pool-readout';
 import { designPressureAbsBar } from './render/components';
 import { pumpMotorElevation } from './types';
@@ -446,7 +449,7 @@ export function updateDebugPanel(
         // Pebble bed: pebbles that have drained out, and fuel particles whose
         // matrix cover has burned off where the oxidant got in
         if (node.pebbleBed) {
-          const spilled = 1 - pieceFraction(node);
+          const spilled = 1 - (coreBedFill(state, node.pebbleBed.coreId) ?? 1);
           if (spilled > 1e-4) {
             html += ` <span class="debug-danger" title="Share of the pebble bed that has drained out through a break at or below its bottom (a severed defuel chute) or through a hole in the core barrel's side. Spilled pebbles keep their decay heat and fission products and pile up in the room the break opens into.">spilled ${(spilled * 100).toFixed(1)}%</span>`;
           }
@@ -1413,7 +1416,7 @@ export function updateComponentDetail(
         // Electrical model: the motor's supply (or what it needs)
         html += powerSupplyRows(componentId, plantState, simState);
         html += `<div class="detail-row"><span class="detail-label" title="Actual speed, % of rated (ramps toward the setpoint)">Speed:</span><span class="detail-value">${(pumpState.effectiveSpeed * 100).toFixed(1)}%${Math.abs(pumpState.effectiveSpeed - pumpState.speed) > 0.005 && pumpState.running ? ` <span style="color: #888; font-size: 9px;">(setpoint ${(pumpState.speed * 100).toFixed(0)}%)</span>` : ''}</span></div>`;
-        html += `<div class="detail-row"><span class="detail-label" title="Shutoff head at this speed: 1.25 x rated head x speed squared">Shutoff head:</span><span class="detail-value">${(1.25 * pumpState.ratedHead * pumpState.effectiveSpeed * pumpState.effectiveSpeed).toFixed(1)} m</span></div>`;
+        html += `<div class="detail-row"><span class="detail-label" title="Head with the discharge shut, at this speed. Centrifugal: 1.25 x rated head x speed squared. Positive displacement: where its relief valve holds it">Shutoff head:</span><span class="detail-value">${(pumpShutoffFraction(pumpState) * pumpState.ratedHead).toFixed(1)} m</span></div>`;
         {
           const casing = simState.flowNodes.get(componentId);
           if (casing) {
@@ -1435,7 +1438,7 @@ export function updateComponentDetail(
             const upstreamNode = simState.flowNodes.get(upstreamId);
             const rho = upstreamNode ? upstreamNode.fluid.mass / upstreamNode.volume : 750;
             const dP_pump = pumpHeadPressure(pumpState, pumpDischargeFlow(pumpState, simState.flowConnections), rho);
-            html += `<div class="detail-row"><span class="detail-label">Pressure Rise:</span><span class="detail-value" style="color: #8af;" title="From pump curve at current flow: falls from 125% of rated head at shutoff to zero at ~224% of rated flow">${dP_pump >= 0 ? '+' : ''}${(dP_pump/1e5).toFixed(2)} bar</span> <span style="color: #888; font-size: 9px;">(ρ=${rho.toFixed(0)} kg/m³)</span></div>`;
+            html += `<div class="detail-row"><span class="detail-label">Pressure Rise:</span><span class="detail-value" style="color: #8af;" title="From the pump curve at the current flow and speed">${dP_pump >= 0 ? '+' : ''}${(dP_pump/1e5).toFixed(2)} bar</span> <span style="color: #888; font-size: 9px;">(ρ=${rho.toFixed(0)} kg/m³)</span></div>`;
           }
         }
 
@@ -1456,17 +1459,17 @@ export function updateComponentDetail(
               const s = pumpState.effectiveSpeed;
               const W = 200, H = 80, PAD = 6;
               const qMax = 2.4;
-              const hMax = 1.3;
+              const hMax = 1.4;
               const px = (q: number) => PAD + (q / qMax) * (W - 2 * PAD);
               const py = (h: number) => H - PAD - (h / hMax) * (H - 2 * PAD);
               const pts: string[] = [];
               for (let q = 0; q <= qMax + 1e-9; q += 0.08) {
-                const h = pumpHeadFraction(q * pumpState.ratedFlow, pumpState.ratedFlow, s);
+                const h = pumpHeadFraction(pumpState, q * pumpState.ratedFlow);
                 if (h < 0) break;
                 pts.push(`${px(q).toFixed(1)},${py(h).toFixed(1)}`);
               }
               const qNow = Math.abs(pumpFlow) / pumpState.ratedFlow;
-              const hNow = Math.max(0, pumpHeadFraction(Math.abs(pumpFlow), pumpState.ratedFlow, s));
+              const hNow = Math.max(0, pumpHeadFraction(pumpState, Math.abs(pumpFlow)));
               const qNorm = qNow / s; // 1 = rated point at this speed
               const hue = qNorm <= 1
                 ? 120 * Math.max(0, Math.min(1, qNorm))
@@ -1602,7 +1605,8 @@ export function updateComponentDetail(
             html += `<div class="detail-row"><span class="detail-label">Rod Banks:</span><span class="detail-value">${barrel.controlRodCount}</span></div>`;
           }
           // Live fuel temperature (simulation running)
-          const fuelNode = simState?.thermalNodes?.get(`${coreBarrelId}-fuel`);
+          const fuelNode = simState?.thermalNodes && coreFuelState(simState.thermalNodes, coreBarrelId ?? '')
+            ?.nodes.reduce((a, b) => b.temperature > a.temperature ? b : a);
           if (fuelNode) {
             const meltK = fuelNode.meltingPoint ?? fuelNode.maxTemperature;
             const tColor = fuelNode.temperature > meltK ? '#f55'
@@ -1699,6 +1703,28 @@ export function updateComponentDetail(
       html += `<div class="detail-row"><span class="detail-label">Low Power:</span><span class="detail-value">${setpoints?.lowPower ?? 12}%</span></div>`;
       html += `<div class="detail-row"><span class="detail-label">High Fuel Temp:</span><span class="detail-value">${Math.round((setpoints?.highFuelTemp ?? 0.95) * 100)}%</span></div>`;
       html += `<div class="detail-row"><span class="detail-label">Low Coolant Flow:</span><span class="detail-value">${setpoints?.lowCoolantFlow ?? 10} kg/s</span></div>`;
+      html += '</div>';
+      break;
+    }
+    case 'iceCondenser': {
+      const bed = iceBedReading(simState, component.id as string, getConvectionHeatRates());
+      if (!bed) break;
+      const row = (label: string, title: string, value: string): string => `<div class="detail-row"><span class="detail-label" title="${title}">${label}:</span>` +
+        `<span class="detail-value">${value}</span></div>`;
+      const left = bed.left.reduce((a, m) => a + m, 0), C = (K: number): string => (K - 273.15).toFixed(1);
+      html += '<div class="detail-section">';
+      html += '<div class="detail-section-title">Ice</div>';
+      html += row('Ice left', 'All of the baskets together, and the share of what was loaded.', `${(left / 1000).toFixed(1)} t (${(100 * left / (bed.loaded * bed.left.length)).toFixed(1)}%)`);
+      html += row('Melting', 'How fast ice is turning to water, which runs down to the plenum floor and out through the drains.', `${bed.melting.toFixed(1)} kg/s`);
+      html += row('Heat taken', 'Heat the ice is taking out of the steam and air going past it, by melting and by warming up.', `${(bed.heat / 1e6).toFixed(2)} MW`);
+      html += row('Ice at', 'Coldest and warmest of the ice below its surface. It melts at 0 °C.', `${C(bed.coldest)} to ${C(bed.warmest)} °C`);
+      html += '</div><div class="detail-section">';
+      html += '<div class="detail-section-title">By Level, Top First</div>';
+      for (let k = bed.left.length - 1; k >= 0; k--) {
+        const gas = simState.flowNodes.get(iceLevelNodeId(component.id as string, k))!.fluid.temperature;
+        html += row(`Level ${k + 1}`, 'Ice left at this height, and the gas among the baskets there. Steam comes in at the bottom, so the bottom melts first.',
+          `${(100 * bed.left[k] / bed.loaded).toFixed(1)}%, gas ${C(gas)} °C`);
+      }
       html += '</div>';
       break;
     }
@@ -2063,7 +2089,7 @@ export function updateComponentDetail(
         const rho = upstreamNode ? upstreamNode.fluid.mass / upstreamNode.volume : 750;
         const dP_pump = pumpHeadPressure(pump, pumpDischargeFlow(pump, simState.flowConnections), rho);
         const currentHead = dP_pump / (rho * 9.81);
-        html += `<div class="detail-row"><span class="detail-label">Current Head:</span><span class="detail-value" title="From pump curve at current flow: falls from 125% of rated head at shutoff to zero at ~224% of rated flow">${currentHead.toFixed(1)} m</span></div>`;
+        html += `<div class="detail-row"><span class="detail-label">Current Head:</span><span class="detail-value" title="From the pump curve at the current flow and speed">${currentHead.toFixed(1)} m</span></div>`;
         html += `<div class="detail-row"><span class="detail-label">Pressure Rise:</span><span class="detail-value" style="color: #8af;">${dP_pump >= 0 ? '+' : ''}${(dP_pump/1e5).toFixed(2)} bar</span> <span style="color: #888; font-size: 9px;">(ρ=${rho.toFixed(0)} kg/m³)</span></div>`;
       }
       html += '</div>';

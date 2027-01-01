@@ -58,7 +58,7 @@ import {
   saturatedLiquidDensity, saturatedVaporDensity, saturationPressure,
   saturatedLiquidEnergy, saturatedVaporEnergy, saturatedLiquidEnthalpy, liquidViscosity,
 } from '../water-properties';
-import { pumpDischargeFlow, pumpDrives, pumpHeadPressure } from './pump-curve';
+import { pumpDischargeFlow, pumpDrives, pumpLaw, pumpRatingDensity } from './pump-curve';
 import { nodeGasVolume, twoPhaseLiquidDensity } from '../mixture-properties';
 import { columnGravity, levelOf, nodeVoidProfile, sharpProfile, SmearedProfile, WAVES } from './phase-profile';
 
@@ -1388,18 +1388,20 @@ export interface ConnectionHydraulics {
    *  transition region.
    *
    *  Resolved for BOTH candidate flow directions so a fully implicit momentum
-   *  step can pick the branch of the end-of-step flow sign (the reverse-block
-   *  resistance of running pumps is direction-structural, not a function of
+   *  step can pick the branch of the end-of-step flow sign (what a
+   *  pump costs reverse flow is direction-structural, not a function of
    *  the current flow sign). */
   frictionQuadForward: number;
   frictionQuadReverse: number;
   frictionLinForward: number;
   frictionLinReverse: number;
-  /** Pump-curve decomposition dP_pump(Q) = pumpShutoff − pumpQuad·max(0,Q)²
-   *  for a running pump driving this connection (both 0 when none). Q is the
+  /** Pump-curve decomposition
+   *  dP_pump(Q) = pumpShutoff − pumpLin·Q − pumpQuad·max(0,Q)²
+   *  for the pump driving this connection (all 0 when none). Q is the
    *  flow through the impeller: this line's own ṁ when the pump has one
    *  discharge line, the sum over them when it has several. */
   pumpShutoff: number;       // Pa at current speed
+  pumpLin: number;           // Pa/(kg/s); a positive-displacement pump's slip
   pumpQuad: number;          // Pa/(kg/s)²
   valveClosed: boolean;      // in-line valve at <1% open
   governorClosed: boolean;   // turbine governor valve at <1% open
@@ -1825,14 +1827,12 @@ export function computeConnectionHydraulics(
   // Pump head - need to determine correct density for pump suction
   let dP_pump = 0;
   let pumpShutoff = 0;
+  let pumpLin = 0;
   let pumpQuad = 0;
+  let pumpReverseQuad = 0;
   let pumpFlow = 0;
-  let runningPumpOnOutlet: {
-    running: boolean; effectiveSpeed: number; ratedHead: number; ratedFlow: number;
-  } | undefined;
   for (const [, pump] of state.components.pumps) {
-    if (pumpDrives(pump, conn.id) && pump.running && pump.effectiveSpeed > 0) {
-      runningPumpOnOutlet = pump;
+    if (pumpDrives(pump, conn.id)) {
       // The curve is read at the flow through the impeller, which is what
       // leaves by ALL of its discharge lines together.
       pumpFlow = pump.branchFlowPaths
@@ -1872,17 +1872,18 @@ export function computeConnectionHydraulics(
       // the whole curve scales down with what the suction can supply
       // (cavitation, vapor in the pump: see pumpHeadFactor)
       const headFactor = pumpHeadFactor(pump, pumpNode, pumpRho);
-      dP_pump = pumpHeadPressure(pump, pumpFlow, pumpRho) * headFactor;
+      const rhoLiquid = pumpRatingDensity(pumpNode.fluid.temperature, pumpRho);
 
-      // Decomposition for implicit momentum: the affinity-law curve is
-      // dP(ṁ) = 1.25·s²·ρgH − 0.25·ρgH/Q_r²·max(0,ṁ)², i.e. a constant
-      // shutoff term plus a quadratic that composes with pipe friction.
-      const gH = pump.ratedHead * pumpRho * 9.81 * headFactor;
-      const s = pump.effectiveSpeed;
-      pumpShutoff = 1.25 * s * s * gH;
-      if (pump.ratedFlow > 0) {
-        pumpQuad = 0.25 * gH / (pump.ratedFlow * pump.ratedFlow);
-      }
+      // Decomposition for implicit momentum: a constant shutoff term, a linear
+      // one and a quadratic that composes with pipe friction (pump-curve.ts).
+      // What a pump costs reverse flow is a loss, and is booked with the
+      // line's friction below.
+      const law = pumpLaw(pump, pumpFlow, pumpRho, rhoLiquid, headFactor);
+      pumpShutoff = law.shutoff;
+      pumpLin = law.lin;
+      pumpQuad = law.quad;
+      pumpReverseQuad = law.reverseQuad;
+      dP_pump = pumpShutoff - pumpLin * pumpFlow - pumpQuad * Math.max(0, pumpFlow) ** 2;
     }
   }
 
@@ -1936,18 +1937,6 @@ export function computeConnectionHydraulics(
   const restriction = connectionRestriction(state, conn, toNode);
   const { valveClosed, governorClosed, throatArea } = restriction;
 
-  // Check if there's a running pump on this connection (outlet or inlet side)
-  let pumpOnOutlet: { running: boolean; effectiveSpeed: number } | undefined;
-  let pumpOnInlet: { running: boolean; effectiveSpeed: number } | undefined;
-  for (const [pumpId, pump] of state.components.pumps) {
-    if (pumpDrives(pump, conn.id)) {
-      pumpOnOutlet = pump;
-    }
-    if (conn.toNodeId === pumpId) {
-      pumpOnInlet = pump;
-    }
-  }
-
   // Form losses: Reynolds-independent K the component declares. Throttling
   // increases them, as K/frac² or by the valve's own seat (see connectionRestriction - the same fraction
   // defines the throat area). Wall friction below is deliberately NOT scaled:
@@ -1962,45 +1951,27 @@ export function computeConnectionHydraulics(
   const wallFriction = passageFriction(
     connectionFrictionPassages(conn), currentFlow, rho_flow, mu_flow);
 
-  // Running pumps have very high resistance to reverse flow through the pump -
-  // the impeller physically blocks backflow. This term is structural per
-  // direction (it applies to any reverse flow), so track it separately from
-  // the direction-independent resistance.
-  //
-  // It is a MULTIPLIER on whatever resistance the line already has rather
-  // than the old `10000 * K_base`. That expression vanished on a connection
-  // declaring no form loss, which was harmless only as long as the missing-K
-  // default silently supplied one; now that a bare pipe run really can have
-  // K_form = 0, a block proportional to it would be no block at all.
-  const PUMP_REVERSE_BLOCK = 10000;
-  let reverseFactor = 1;
-  if (pumpOnOutlet && pumpOnOutlet.running) reverseFactor += PUMP_REVERSE_BLOCK;
-  if (pumpOnInlet && pumpOnInlet.running) reverseFactor += PUMP_REVERSE_BLOCK;
-  const dirFactor = currentFlow < 0 ? reverseFactor : 1;
-
   // Friction pressure drop (always opposes flow direction): the form loss's
   // exact quadratic plus the wall friction's exact Churchill value.
   const quadDenom = 2 * rho_flow * A * A;
   const formQuad = K_form / quadDenom;
-  const dP_friction = -dirFactor * (
-    formQuad * currentFlow * Math.abs(currentFlow) + Math.sign(currentFlow) * wallFriction.dP);
+  const reversePump = currentFlow < 0 ? pumpReverseQuad : 0;
+  const dP_friction = -(
+    (formQuad + reversePump) * currentFlow * Math.abs(currentFlow) + Math.sign(currentFlow) * wallFriction.dP);
 
   // Slope of resisting pressure w.r.t. mass flow: the EXACT slope of the law
   // above (the wall term's slope carries df/dRe), plus the pump's falling head
   // curve, off the same coefficient as its head. Both in Pa per (kg/s).
-  let resistanceSlope = dirFactor * (
-    2 * formQuad * Math.abs(currentFlow) + wallFriction.slope);
-  if (runningPumpOnOutlet) {
-    resistanceSlope += 2 * pumpQuad * Math.max(0, pumpFlow);
-  }
+  const resistanceSlope = 2 * (formQuad + reversePump) * Math.abs(currentFlow) + wallFriction.slope
+    + pumpLin + 2 * pumpQuad * Math.max(0, pumpFlow);
 
   const checkValve = findCheckValveForConnection(state, conn.id);
 
   // The two-term tangent per candidate direction.
   const frictionQuadForward = formQuad + wallFriction.cQuad;
-  const frictionQuadReverse = reverseFactor * frictionQuadForward;
+  const frictionQuadReverse = frictionQuadForward + pumpReverseQuad;
   const frictionLinForward = wallFriction.cLin;
-  const frictionLinReverse = reverseFactor * frictionLinForward;
+  const frictionLinReverse = frictionLinForward;
 
   return {
     A, throatArea, L, flowPhase, drawComp, rho_flow, v,
@@ -2008,7 +1979,7 @@ export function computeConnectionHydraulics(
     K_form, wallFriction, mu_flow, resistanceSlope,
     frictionQuadForward, frictionQuadReverse,
     frictionLinForward, frictionLinReverse,
-    pumpShutoff, pumpQuad,
+    pumpShutoff, pumpLin, pumpQuad,
     valveClosed, governorClosed,
     stagnant,
     checkValve,

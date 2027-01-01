@@ -575,6 +575,8 @@
       {
         "id": "pump-1",
         "type": "pump",
+        "ratedRpm": 1200,
+        "flywheelInertia": 2500,
         "label": "RCP A",
         "position": {
           "x": 48,
@@ -623,6 +625,8 @@
       {
         "id": "pump-2",
         "type": "pump",
+        "ratedRpm": 1200,
+        "flywheelInertia": 2500,
         "label": "RCP B",
         "position": {
           "x": 37,

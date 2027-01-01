@@ -1028,8 +1028,10 @@ export class PlantCanvas {
 
     // The pile ends up under whatever it fell out of. The core's thermal
     // nodes are named off their component, so the bed's matrix node names it.
+    const coreOf = (bedMatrixNodeId: string) =>
+      this.simState?.thermalNodes.get(bedMatrixNodeId)?.pebbleBed?.coreId ?? '';
     const sourceAt = (sourceMatrixNodeId: string): number | null => {
-      const comp = this.plantState.components.get(sourceMatrixNodeId.replace(/-clad$/, ''));
+      const comp = this.plantState.components.get(coreOf(sourceMatrixNodeId));
       if (!comp) return null;
       const b = this.getComponentScreenBounds(comp);
       return b ? b.topCenter.x : null;
@@ -1037,12 +1039,12 @@ export class PlantCanvas {
 
     const spill = collectPebbleSpill(
       flows, heaps,
-      bedMatrixNodeId => this.simState?.thermalNodes.get(bedMatrixNodeId)?.temperature,
+      bedMatrixNodeId => flows.find(f => f.bedMatrixNodeId === bedMatrixNodeId)?.temperature,
       floorOf,
       breakNodeId => anchorFor(breakNodeId),
       sourceAt,
       bedMatrixNodeId => {
-        const core = this.plantState.components.get(bedMatrixNodeId.replace(/-clad$/, ''));
+        const core = this.plantState.components.get(coreOf(bedMatrixNodeId));
         if (!core) throw new Error(`[pebble spill] no core for bed '${bedMatrixNodeId}'`);
         return this.drawnPebbles(core).diameter;
       },
@@ -2934,7 +2936,7 @@ export class PlantCanvas {
     switch (component.type) {
       case 'tank': case 'pump': case 'vessel': case 'valve': case 'heatExchanger':
       case 'turbine-generator': case 'turbine-driven-pump': case 'condenser':
-      case 'reactorVessel': case 'controller': case 'separator':
+      case 'reactorVessel': case 'controller': case 'separator': case 'iceCondenser':
         break;
       default:
         return null;

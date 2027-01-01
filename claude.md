@@ -4,28 +4,33 @@ In windows file paths, always use backslashes. Using forward slashes will cause 
 ## PROJECT GUIDELINES
 This project is intended as a sandbox environment with game-like aspects, to allow users to experiment with a wide variety of reactor designs. We don't need perfect accuracy, but I want all the qualitative behavior to be physically plausible, so a knowledgeable engineer looking at the simulation would not be able to tell anything is off unless they check the numbers. That also means it needs to be robust to weird configurations and poorly set up initial conditions by having a fully internally consistent physics model. It is best to avoid special cases, hard-coded values, thresholds, hysteresis, clamping, and other simplifications that may cause unstable simulation behavior. If normal methods fail (especially related to calculating water properties) any fallback assumptions must come with a very noticeable error message. Don't clamp anything. If simplifications or heuristics are needed, please discuss with me before adding them. The components should be generic building blocks as much as possible. This sandbox can simulate PWRs, BWRs, advanced reactors, or new and weird ideas for reactor designs. All the physics needs to be robust to all configurations the user might throw at us. To get there, we should follow the "anti-robustness principle" - fail loudly so we can find the source of the problem. Do not add band-aids.
 Whenever there's something potentially confusing in an interface, add a tooltip to explain.
-**The full `npm test` is for physics and solver changes only, ONCE per change,
-at the end.** Several sessions work here at once, and when each of them runs the
-full suite the CPU locks up for everyone. Work outward from the cheapest check
-that could fail:
+**As a rule, do not run the full `npm test` before landing. GitHub runs it on master
+afterwards** (`.github/workflows/full-suite.yml`). Several sessions work here at
+once: when each had to pass the full suite on the newest master, whichever
+finished first sent all the others back to the start. Work outward from the
+cheapest check that could fail:
 
 - `npx tsx scripts/run-tests.ts <word>` - only the tests whose file name
   contains that word, usually seconds. **This is the default while a change is
   in progress.** A rendering change runs the rendering tests, and nothing else
   can tell you anything new yet.
 - `npm run test:fast` - about a minute on an idle machine. Once, when you believe
-  the change is done, before saying so. **For anything that is not physics or
-  the solver, this is the last check before landing.** Where no test beyond the
-  matching ones could be affected (a view, a dialog, a tooltip, a dev script),
-  `npm run typecheck` and the matching tests are enough on their own.
-- `npm test` - about 3 minutes on an idle machine, in parallel. Once, before
-  landing on master, and only if the change can alter what the simulation
-  computes: the physics, water and gas properties, the operators, the solver,
-  how a plant is turned into a simulation, or the controllers. That is most of
-  `src/simulation/`, wherever the code happens to live.
+  the change is done, before saying so. **This is the last check before
+  landing.** Where no test beyond the matching ones could be affected (a view, a
+  dialog, a tooltip, a dev script), `npm run typecheck` and the matching tests
+  are enough on their own.
+- **A change to what the simulation computes also gets the long tests in its
+  area**, by name: the physics, water and gas properties, the operators, the
+  solver, how a plant is turned into a simulation, or the controllers. The fast
+  set leaves out the tests marked `fast: false` in `scripts/run-tests.ts`; pick
+  the ones that run through what you changed (`run-tests.ts otsg loops` for a
+  boiler tube change). Once, at the end.
+- `npm test` - everything, about 3 minutes on an idle machine. Only when a
+  change is so broad that no choice of long tests covers it (the solver's step
+  control, the water properties), and then once, not again after a merge.
 
 Decide which applies from what the change can affect, not from its size: a
-one-line edit to a correlation gets the full suite, a large rendering rework
+one-line edit to a correlation gets its long tests, a large rendering rework
 does not. Changing something many tests run THROUGH (`run-tests.ts`,
 `scripts/lib/*`, a harness) gets `test:fast` plus the tests that import it: grep
 for the filename to find them.
@@ -54,8 +59,13 @@ Style note: please avoid starting a response by telling me I'm right, unless I s
 Multiple Claude sessions often run in this repo at the same time, sharing this working tree. Manage all branching, merging, and pushing yourself, without being asked:
 - For any task that edits code, do NOT edit the shared tree directly. Create a git worktree with a fresh feature branch (EnterWorktree) and work there. This is what keeps parallel sessions from trampling each other.
 - Stage files explicitly by name. Never use `git add -A` or `git add .` (another session's stray files may be present).
-- When the work is complete and the checks it needs have passed (PROJECT GUIDELINES: the full `npm test` only for physics or the solver): merge the latest master into your branch, then merge the branch into master and push to origin.
-  - **What to re-run after each merge, and nothing more.** A merge that says `Already up to date`, or that fast-forwards, has produced a tree that was already tested - run nothing. A merge that brings real changes in gets `npm run test:fast`; it only needs the full suite if your own change is to physics or the solver AND the merge had conflicts to resolve in that code, or brought in other physics or solver changes. The goal is that master (the source of the deployed version) always accumulates every finished feature/fix from every session. Do not leave finished work stranded on a feature branch or unpushed.
+- When the work is complete and the checks it needs have passed (PROJECT GUIDELINES): merge the latest master into your branch, then merge the branch into master and push to origin. If the push is refused because master moved, merge again and push again.
+  - **What to re-run after each merge, and nothing more.** A merge that says `Already up to date`, or that fast-forwards, has produced a tree that was already tested - run nothing. A merge that brings real changes in gets `npm run test:fast`, plus your long tests again only if there were conflicts to resolve in the code they cover. The goal is that master always accumulates every finished feature/fix from every session. Do not leave finished work stranded on a feature branch or unpushed.
+  - **Give merge commits your session link too**, the same `Claude-Session:` line your other commits end with: `git merge -m "Merge master" -m "Claude-Session: <link>" origin/master`. Two changes that each pass can break together, and then the merge is what gets blamed.
+  - **After landing, wait for the full suite in the background, not in the foreground.** From the main checkout, once your worktree is cleaned up, start `npx tsx scripts/await-suite.ts <the commit you pushed> --session <your session link>` as a background task with a 2-hour timeout, then finish your turn and report the work as landed. It wakes you when a run that includes your commit has finished. If it says YOURS, fix the failure and land the fix as usual. Anything else: there is nothing to do and nothing to tell the user.
+  - **How a failure finds its owner.** GitHub runs the full suite on master, one run at a time, covering everything that landed since the last. A pass moves the `last-green` tag, which is what `npm run deploy` ships (`-- -Tip` ships the tip of master regardless). A failure is bisected to a commit and written into the `last-red` tag. The script above, in the session that wrote that commit, claims it by pushing a branch `claims/<commit>`, so one session fixes it. Every session has Erick's permission to push `claims/` branches, through that script only; GitHub deletes them when master passes. If nobody claims a failure in 10 minutes, or a claimed one still fails after 2 hours, GitHub opens the issue "Master is failing the full test suite", which emails him.
+  - **Handed a failure you did not write** (that issue, or a merge you made without a link)? Claim it before starting: `npx tsx scripts/await-suite.ts --claim <blamed commit> --session <your session link>`. If it says TAKEN, tell the user who has it instead of fixing it twice.
+  - **So master can be broken for a while by someone else's change.** If a test fails that your change cannot explain, see whether master is known to fail it (`git fetch origin tag last-red --force`, then `git tag -n99 last-red`; it is out of date if `last-green` is newer), or run the test at `last-green`, before looking for the cause in your own work. If it is someone else's, leave it, and base new work on `last-green` until master passes. A test that failed and then passed on the same commit gets an issue of its own, "Unreliable test: ...".
 - **A change Erick would judge by LOOKING at it waits for him to look.** Anything whose result is visual - rendering, the 2.5D/3D/grid views, UI, dialogs, tooltips, layout - is not finished when its tests pass, because tests have repeatedly passed on a thing that was invisible, the wrong colour, or missing entirely on screen. So for visual work: finish it, test it, screenshot it yourself, then run `npm run preview -- <your-branch>` and tell him it is waiting at http://localhost:3010/, NAMING the branch so he can restart it himself (`npm run preview -- --list` shows every branch with a worktree, which is every session in flight). Land it only once he says so. Physics, solver, tooling and anything with no visual result still lands autonomously, as below.
   - `scripts/dev-preview.ts` serves `master` with your branch merged in, so he sees the work as it will be once landed. A preset edit made only to get a screenshot must never be committed.
   - It must be run from the main checkout, so `ExitWorktree` first - the same isolation rule as below. It is a snapshot: after a fix, run it again.

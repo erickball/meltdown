@@ -21,9 +21,11 @@ import xe100SgtrPresetData from './presets/xe100-sgtr.json';
 import twoLoopPresetData from './presets/two-loop.json';
 import promptCritPresetData from './presets/prompt-crit.json';
 import w4loopPresetData from './presets/w4loop.json';
+import iceCondenserPresetData from './presets/ice-condenser.json';
 import sboPresetData from './presets/sbo.json';
 import meltdownDemoPresetData from './presets/meltdown-demo.json';
 import { PlantState, PlantComponent, ReactorVesselComponent, CoreBarrelComponent, CrossVesselComponent, ControllerComponent, PipeComponent, HeatExchangerComponent, Fluid, Port, Point, Connection, PlantStock, waterBodyOf, type BuildingComponent } from './types';
+import { iceBedReading } from './simulation/operators/ice-bed';
 import { buildingRooms } from './simulation/building-rooms';
 import { GameLoop, ScramSetpoints } from './game';
 import {
@@ -83,7 +85,8 @@ import { applyElectricalCommand, solveElectrical, CommandResult } from './simula
 import type { ElecStatus } from './render/electrical-components';
 import { waveCasualties, WaveCasualty } from './simulation/wave-casualties';
 import { nodeGasVolume } from './simulation/mixture-properties';
-import { pieceFraction } from './simulation/operators/rate-operators';
+import { coreBedFill } from './simulation/operators/pebble-spill';
+import { coreFuelState } from './simulation/core-grid';
 import { addWreck } from './render/debris-fx';
 import { GameModeManager } from './game-mode';
 import { ComponentDialog, ComponentConfig, componentDefinitions, auditComponentEditSync } from './construction/component-config';
@@ -221,6 +224,7 @@ function getPidDynamicChoices(plantState: PlantState): Record<string, Array<{ id
       case 'condenser':
       case 'crossVessel':
       case 'separator':
+      case 'iceCondenser':
       case 'pool':
       case 'coreBarrel':
         flowNodes.push({ id, label });
@@ -3439,15 +3443,23 @@ function init() {
           'turbine-driven aux feedwater, N2 accumulators, and HPI/LPI from the RWST.',
       },
       {
+        label: '4-Loop PWR, Ice Condenser', data: iceCondenserPresetData,
+        tooltip: 'The 4-loop PWR in an ice-condenser containment, loosely Sequoyah: designed for only ' +
+          '12 psig, with 1,040 t of ice in baskets between the lower and upper compartments to condense ' +
+          'the steam of a break. Open the "Cold Leg Break (scenario)" valve and watch the doors, the ice and the ' +
+          'pressure. The air return fans and the containment spray start only when you start them.',
+      },
+      {
         label: 'Prompt Criticality', data: promptCritPresetData,
         tooltip: 'Reactivity accident demo: a reactor set up to go prompt-critical. ' +
           'Doppler feedback quenches the excursion, but not before the fuel takes a beating.',
       },
       {
         label: 'Station Blackout', data: sboPresetData,
-        tooltip: 'Full-power PWR with every pump dead and no automatic controls. ' +
-          'Surprisingly stable at first: feedback throttles the reactor and natural ' +
-          'circulation carries decay heat to the steam generators - until inventories run out.',
+        tooltip: 'PWR that has just lost all its power: every pump dead, the turbine tripped, no ' +
+          'automatic controls, and the decay heat of a core that was running at 1000 MW. The ' +
+          'safety valves are all that work. The steam generator boils dry in about three hours ' +
+          'of plant time; after that the reactor coolant leaves through the pressurizer.',
       },
       {
         label: 'Meltdown Demo', data: meltdownDemoPresetData,
@@ -6383,6 +6395,12 @@ function syncSimulationToVisuals(simState: SimulationState, plantState: PlantSta
       }
     }
 
+    // The ice left in an ice condenser's baskets, which are drawn as white as they are full
+    if (component.type === 'iceCondenser') {
+      const bed = iceBedReading(simState, component.id, new Map());
+      if (bed) component.ice = { left: bed.left };
+    }
+
     // Spent-fuel racks: the drawings redden with the cladding temperature,
     // so it has to reach the plant component the same way fuel temperature does
     if (component.type === 'pool') {
@@ -6399,11 +6417,11 @@ function syncSimulationToVisuals(simState: SimulationState, plantState: PlantSta
 
     // For vessels with fuel, sync fuel temperature
     if (component.type === 'vessel' && component.fuelRodCount) {
-      const fuelNodeId = `${component.id}-fuel`;
-      const fuelNode = simState.thermalNodes.get(fuelNodeId);
-      if (fuelNode) {
-        component.fuelTemperature = fuelNode.temperature;
-      }
+      const fuel = coreFuelState(simState.thermalNodes, component.id);
+      if (fuel) component.fuelTemperature = fuel.mean;
+      // (and how much of a pebble bed is still in it)
+      const fill = coreBedFill(simState, component.id);
+      if (fill !== undefined) (component as { bedFillFraction?: number }).bedFillFraction = fill;
     }
 
     // Handle reactor vessels specially - sync both core and downcomer regions
@@ -6438,15 +6456,11 @@ function syncSimulationToVisuals(simState: SimulationState, plantState: PlantSta
         // draining bed never showed its surface fall. Tried the vessel's own
         // id first so builds that do put the core there are unaffected.
         const coreBarrel = plantState.components.get(rv.coreBarrelId) as CoreBarrelComponent | undefined;
-        const corePrefix = simState.thermalNodes.has(`${component.id}-fuel`)
-          ? component.id
-          : rv.coreBarrelId;
-        const fuelNode = simState.thermalNodes.get(`${corePrefix}-fuel`);
-        if (fuelNode && coreBarrel) coreBarrel.fuelTemperature = fuelNode.temperature;
-        const matrixNode = simState.thermalNodes.get(`${corePrefix}-clad`);
-        if (matrixNode?.pebbleBed && coreBarrel) {
-          coreBarrel.bedFillFraction = pieceFraction(matrixNode);
-        }
+        const own = coreFuelState(simState.thermalNodes, component.id);
+        const fuel = own ?? coreFuelState(simState.thermalNodes, rv.coreBarrelId);
+        if (fuel && coreBarrel) coreBarrel.fuelTemperature = fuel.mean;
+        const fill = coreBedFill(simState, own ? component.id : rv.coreBarrelId);
+        if (fill !== undefined && coreBarrel) coreBarrel.bedFillFraction = fill;
         continue;
       }
 
@@ -6495,11 +6509,8 @@ function syncSimulationToVisuals(simState: SimulationState, plantState: PlantSta
         }
       }
       // Sync fuel temperature if present
-      const fuelNodeId = `${component.id}-fuel`;
-      const fuelNode = simState.thermalNodes.get(fuelNodeId);
-      if (fuelNode) {
-        (component as any).fuelTemperature = fuelNode.temperature;
-      }
+      const fuel = coreFuelState(simState.thermalNodes, component.id);
+      if (fuel) (component as any).fuelTemperature = fuel.mean;
       continue;
     }
 

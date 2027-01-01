@@ -17,6 +17,8 @@ import { boilingCurve, filmBoilingCoeff, vaporWallHeatTransfer, zuberCriticalHea
 import { withInventory } from '../src/simulation/operators/flushed-node';
 import { emptyGasComposition } from '../src/simulation/gas-properties';
 import { saturatedVaporDensity, saturatedVaporEnergy, saturationTemperature } from '../src/simulation/water-properties';
+import { churchillFrictionFactor, roughWallFactor } from '../src/simulation/pipe-friction';
+import { rodBundleFactor } from '../src/simulation/factory';
 import type { FlowNode } from '../src/simulation/types';
 
 const g = 9.81, SIGMA = 5.67e-8;
@@ -44,6 +46,30 @@ test('nucleate boiling: Thom', () => {
     const q = boilingCurve(T, bar * 1e5, T + dT, 0.01).h_phaseChange * dT / 1e6;
     assertBetween(q / 0.04, 0.95, 1.05, `at ${bar} bar, of Thom's 0.04 MW/m2`);
   }
+});
+
+test('the boiling curve peaks at the critical flux, 1 to 200 bar', () => {
+  for (const bar of [1, 10, 70, 120, 155, 200]) {
+    const T = saturationTemperature(bar * 1e5);
+    let peak = 0;
+    for (let dT = 0.02; dT < 60; dT += 0.02) peak = Math.max(peak, boilingCurve(T, bar * 1e5, T + dT, 0.01).h_phaseChange * dT);
+    assertBetween(peak / zuberCriticalHeatFlux(T), 0.99, 1.01, `at ${bar} bar, of Zuber's`);
+  }
+});
+
+test('rewetting: a wall is dry past Groeneveld and Stewart, and wets below', () => {
+  // T_min 289, 380 and (the way to the critical point) 383 C
+  for (const [bar, over] of [[1, 189], [90, 77], [155, 38.7]]) {
+    const T = saturationTemperature(bar * 1e5);
+    const wetted = (dT: number): number => boilingCurve(T, bar * 1e5, T + dT, 0.01).wettedFraction;
+    assertBetween(wetted(1.03 * over), 0, 0, `at ${bar} bar, just past it`);
+    assertBetween(wetted(0.7 * over), 0.02, 0.7, `at ${bar} bar, short of it`);
+  }
+});
+
+test('rod bundles: Presser, on a PWR lattice', () => {
+  // P/D 1.33: 0.9217 + 0.1966 - 0.0112
+  assertBetween(rodBundleFactor(1.33), 1.105, 1.109, 'over a round tube');
 });
 
 test('film boiling: Bromley', () => {
@@ -90,6 +116,27 @@ test('condensing steam out of air: Uchida', () => {
     const h = vaporWallHeatTransfer(node, sim.state, 0.3, T - 20).total;
     assertBetween(h / (379 * ratio ** 0.707), 0.6, 1.7, `${ratio} kg of steam per kg of air, of Uchida's`);
   }
+});
+
+// Dipprey and Sabersky's own fit for a fully rough wall, by another route:
+// St = (f/8) / (1 + sqrt(f/8) (5.19 Re_k^0.2 Pr^0.44 - 8.48))
+test('a rough wall: Norris, against Dipprey and Sabersky', () => {
+  const Pr = 0.7;
+  for (const [Re, rough] of [[3e4, 0.03], [6e4, 0.03], [1e5, 0.01]]) {
+    const root = Math.sqrt(churchillFrictionFactor(Re, rough) / 8);
+    const nusselt = Re * Pr * root ** 2 / (1 + root * (5.19 * (Re * root * rough) ** 0.2 * Pr ** 0.44 - 8.48));
+    assertBetween(roughWallFactor(Re, rough, Pr) * 0.023 * Re ** 0.8 * Pr ** 0.4 / nusselt, 0.8, 1.25, `at Re ${Re}, of theirs`);
+  }
+  assertBetween(roughWallFactor(500, 0.03, Pr), 1 - 1e-6, 1 + 1e-6, 'where the flow is laminar');
+});
+
+// Uchida's coefficient takes no account of how cold the wall is. Past the point
+// where it has nearly all the steam at its face, a colder one draws no more
+// but divides by more degrees.
+test('a wall far below the dew point does worse than Uchida, per degree', () => {
+  const T = 358.15, steam = 100 * saturatedVaporDensity(T), air = 2.2 * steam * 28.96 / 18.02;
+  const of = (wall: number): number => vaporWallHeatTransfer(space(T + 0.5, steam, air), sim.state, 0.31, wall).total;
+  assertBetween(of(273.16) / of(T - 20), 0.4, 0.7, 'at 0 C, of what it is 20 K below');
 });
 
 report('heat correlations');

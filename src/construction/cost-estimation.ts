@@ -29,7 +29,7 @@ import { SEALING, sealingOf, type Sealing } from '../simulation/building-leakage
 import { exhaustDesign } from '../simulation/building-exhaust';
 import { parseElevationList } from '../simulation/building-rooms';
 import { coreCylinder } from '../reactor-geometry';
-import { designWallThickness, crossVesselWalls, type WallForm, buildingWalls, buildingSpecOf, type BuildingSpec } from '../simulation/wall-sizing';
+import { designWallThickness, crossVesselWalls, type WallForm, buildingWalls, buildingSpecOf, type BuildingSpec, DEFAULT_BASEMAT_THICKNESS } from '../simulation/wall-sizing';
 import { MATERIALS, resolveMaterial } from '../simulation/materials';
 
 /** Price of a pressure boundary's alloy relative to the steel grade an
@@ -1032,7 +1032,7 @@ export function estimateSwitchyardCost(props: {
  *             NQA-1 factor below).
  * - Concrete in the walls and dome/roof: formwork, placement and curing,
  *   ~$1,000/m3 installed (reinforcement priced separately above).
- * - Basemat: 3 m of concrete under the footprint. It is not sized by the
+ * - Basemat: concrete under the footprint, as thick as the design says. It is not sized by the
  *   rating here (it is set by the building's weight and seismic loads).
  * - Penetrations (equipment hatch, airlocks, piping): scale with the
  *   square root of the free volume.
@@ -1045,7 +1045,6 @@ const REBAR_PRICE = 1.0;          // $/kg, Grade 60 bar delivered
 const REBAR_PLACING = 1.5;        // $/kg to cut, bend, place and splice
 const CONCRETE_WALL_COST = 1000;  // $/m3, walls and dome, installed, rebar excluded
 const CONCRETE_BASEMAT_COST = 750;  // $/m3
-const BASEMAT_THICKNESS = 3;      // m
 const BLOWOUT_PANEL_COST = 5000;  // $/m2 of framed panel, installed - a guess
 // Exhaust, all guesses: $25/cfm of fan and ductwork, $75/cfm of filter housings
 const EXHAUST_FAN_COST = 53_000, EXHAUST_FILTER_COST = 159_000;  // $ per m3/s
@@ -1058,6 +1057,7 @@ const roomCount = (floors: number[] | string | undefined): number =>
 export function estimateBuildingCost(props: {
   spec: BuildingSpec;
   pressureRating: number;   // bar
+  basematThickness?: number; // m
   nqa1: boolean;
   sealing: Sealing;
   ventArea: number;         // m2, all rooms' blowout panels
@@ -1083,7 +1083,7 @@ export function estimateBuildingCost(props: {
   const footprint = spec.shape === 'rectangle'
     ? (spec.width ?? 40) * (spec.length ?? 40)
     : Math.PI * ((spec.diameter ?? 40) / 2) ** 2;
-  const basematCost = footprint * BASEMAT_THICKNESS * CONCRETE_BASEMAT_COST;
+  const basematCost = footprint * (props.basematThickness ?? DEFAULT_BASEMAT_THICKNESS) * CONCRETE_BASEMAT_COST;
   const volume = footprint * spec.height;
   const penetrationCost = 5_000_000 * Math.sqrt(volume / 10000);
 
@@ -1337,6 +1337,7 @@ export function estimateComponentCost(
       return estimateBuildingCost({
         spec: buildingSpecOf({ ...props, height: props.height || 25 }),
         pressureRating: props.pressureRating ?? 4,
+        basematThickness: props.basematThickness,
         nqa1,
         sealing: sealingOf(props),
         ventArea: (props.ventArea ?? 0) * roomCount(props.floors),
@@ -1353,6 +1354,26 @@ export function estimateComponentCost(
         assemblyCount: props.assemblyCount || 800,
         nqa1,
       });
+
+    case 'ice-condenser': {
+      // Baskets of steel mesh with their frames, insulated walls and doors round
+      // them, and the ice made and packed on site. Rough: nobody has priced a
+      // new one since the 1970s.
+      const baskets = props.basketCount * Math.PI * props.basketDiameter * props.bedHeight;
+      const steelMass = 3 * baskets * 0.0015 * STEEL_DENSITY;
+      const walls = Math.PI * (2 * props.outerDiameter - 2 * props.bedWidth) * props.arc / 360 * props.height;
+      const steel = steelMass * STEEL_PLATE_PRICE, panels = walls * 1500, ice = props.iceMass * 1000 * 0.5;
+      const materialCost = steel + panels + ice;
+      const fabricationCost = steel * FABRICATION_MULTIPLIERS.simpleTank;
+      const installationCost = (materialCost + fabricationCost) * INSTALLATION_MULTIPLIERS.simpleTank;
+      const subtotal = materialCost + fabricationCost + installationCost;
+      const nqa1Premium = nqa1 ? subtotal * (NQA1_MULTIPLIER - 1) : 0;
+      return {
+        materialCost, fabricationCost, installationCost, subtotal, nqa1Premium,
+        total: subtotal + nqa1Premium,
+        breakdown: { 'Baskets and frames': steel, 'Insulated walls and doors': panels, 'Ice': ice },
+      };
+    }
 
     case 'separator': {
       // Barrels, vanes and rings, all shop work: twice the bare tubes' steel
@@ -1598,6 +1619,7 @@ export function mapComponentTypeToDefinition(type: string, component?: Record<st
     'turbine-driven-pump': 'turbine-driven-pump',
     'fuelAssembly': 'core',
     'pool': 'pool',
+    'iceCondenser': 'ice-condenser',
     'coreBarrel': 'core', // Core barrel is part of reactor vessel cost
     'controller': 'scram-controller',
   };

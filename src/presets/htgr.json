@@ -124,7 +124,8 @@
         "bottomGap": 1,
         "topGap": 1,
         "fuelRodCount": 8,
-        "fuelTemperature": 950,
+        "fuelTemperature": 1040,
+        "matrixStartTemperature": 998,
         "activeFuelHeight": 9,
         "coreBottomElevation": 0.3,
         "controlRodCount": 4,
@@ -264,7 +265,7 @@
         "running": true,
         "speed": 1,
         "ratedFlow": 100,
-        "ratedHead": 2300,
+        "ratedHead": 3600,
         "orientation": "left-right",
         "ports": [
           {

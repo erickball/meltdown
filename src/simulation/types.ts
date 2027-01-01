@@ -158,6 +158,14 @@ export interface ThermalNode {
   // transfer, and gas release targeting.
   associatedVesselNode?: string;
 
+  /**
+   * This node is ice in baskets, which melts at its face while its bulk is
+   * still cold (operators/ice-bed.ts): W/m2-K from the face to the bulk.
+   * Needs initialMass. Its meltingPoint stays unset: that one smears a lump's
+   * melting over its own temperature.
+   */
+  ice?: { faceConductance: number };
+
   // Relocation (fuel and clad nodes that can melt and slump): the melt node
   // this node candles into once it is partly molten
   // (CoriumRelocationRateOperator). A core in a vessel relocates into its
@@ -328,14 +336,17 @@ export interface ThermalNode {
   };
 
   /**
-   * Pebble-bed matrix nodes only: what PebbleSpillRateOperator needs to let
+   * Pebble-bed matrix nodes only (the first cell's, in a nodalized core: one
+   * bed has one of these): what PebbleSpillRateOperator needs to let
    * pebbles drain out of the bed through a break at or below its bottom.
    * The physical picture is the defuel (discharge) chute: it runs from the
    * bottom of the bed through every boundary below it, so a break in any of
    * them low enough to sever it is an open orifice under the bed.
    */
   pebbleBed?: {
-    fuelNodeId: string;             // the bed's kernel node
+    coreId: string;                 // the component the bed belongs to
+    /** The bed's matrix and kernel nodes, one pair per cell. */
+    cells: Array<{ matrixNodeId: string; fuelNodeId: string }>;
     pebbleDiameter: number;         // m
     bulkDensity: number;            // kg/m³ of packed bed (pebbles + voids)
     bedBottomElevation: number;     // m, absolute
@@ -461,7 +472,8 @@ export interface FlowNode {
 
   // Optional: Condenser properties (only for condenser nodes)
   heatSinkTemp?: number;            // K - cooling water inlet temperature
-  coolingWaterFlow?: number;        // kg/s - cooling water mass flow rate
+  coolingWaterFlow?: number;        // kg/s - cooling water mass flow rate, its pump at rated speed
+  coolingWaterPumpId?: string;      // the pump that moves it (PumpState.closedLoop)
   condenserUA?: number;             // W/K - overall heat transfer coefficient × area
 
   // (The node-level ice buffer that used to live here is gone. It was a
@@ -1037,6 +1049,8 @@ export interface ConvectionConnection {
    *  The layer is massless - it carries no heat of its own. */
   seriesResistance?: number;
   // Heat transfer coefficient computed dynamically based on flow
+  /** The wall is ice: what melts off it thickens the condensate film on it. */
+  meltingWall?: boolean;
 
   // Tube/rod geometry for liquid-level-dependent heat transfer
   // If specified, effective surface area scales with liquid level
@@ -1066,6 +1080,15 @@ export interface ConvectionConnection {
   // connection that does not care is unaffected.
   flowPassageArea?: number;
   flowHydraulicDiameter?: number;
+  /** What flow ALONG a rod bundle carries over a round tube of the same
+   *  hydraulic diameter: multiplies Dittus-Boelter (rodBundleFactor). */
+  bundleFactor?: number;
+  /** m - how rough this surface is to what flows along it. Absent = smooth. Give
+   *  it the figure the flow's own friction uses (roughWallFactor). */
+  roughness?: number;
+  /** The surface is a poured bed of pebbles this wide (m², empty), and carries
+   *  heat as one (KTA 3102.2, forcedConvection). */
+  pebbleBedArea?: number;
 
   /** One section of a rod bundle cut up by height. Its part out of the water
    *  is cooled by the gas coming up through the sections below it, not by the
@@ -1252,7 +1275,7 @@ export interface NeutronicsState {
   // Link to the core this neutronics state belongs to
   // If null/undefined, neutronics is disabled (no core present)
   coreId: string | null;            // ID of the vessel/core component
-  fuelNodeId: string | null;        // ID of the thermal node for fuel
+  fuelNodeId: string | null;        // ID of the thermal node for fuel (a nodalized core's first cell; see fuelNodeIds)
   coolantNodeId: string | null;     // ID of the flow node for coolant
 
   // Reactor power
@@ -1411,8 +1434,8 @@ export interface NeutronicsState {
   // power into the fuel alongside prompt fission heat:
   //   dQ_g/dt = lambda_g * (f_g * P_fission - Q_g)
   // Thermal power deposited = (1 - sum f_g) * P_fission + sum Q_g, which
-  // equals P_fission at equilibrium and ~5%/3%/1.5% of prior power at
-  // 10 s / 100 s / 1000 s after shutdown (coarse ANS-5.1 fit).
+  // equals P_fission at equilibrium and 4.6%/3.1%/1.9% of prior power at
+  // 10 s / 100 s / 1000 s after shutdown (ANS-5.1, see DECAY_HEAT_GROUPS).
   decayHeatPools?: number[];
   /** Only inside a solver step: the pools it started from (W) and its length
    *  (s). See DECAY POOLS OVER A STEP in operators/neutronics.ts. */
@@ -1846,8 +1869,14 @@ export interface PumpState {
    * pumpDischargeFlow). Absent when the pump has a single discharge line.
    */
   branchFlowPaths?: string[];
+  /**
+   * Set on a condenser's cooling water pump: it drives a loop of its own that is
+   * not part of the plant's flow network. There is nothing in that loop but
+   * friction, so its flow goes with its speed (pumpDischargeFlow).
+   */
+  closedLoop?: boolean;
   rampUpTime: number;               // seconds - time to reach full speed from stopped
-  coastDownTime: number;            // seconds - time to coast to stop when tripped
+  inertiaTime: number;              // seconds - rated torque would stop the rotor in this (pumpInertiaTime)
   npshRequired: number;             // m - NPSH required by pump (NPSHr)
   /**
    * Absolute elevation of the motor, m (the pump's base plus

@@ -72,6 +72,8 @@ const speedAtLoss = pump().effectiveSpeed;
 run(sim, 10, 0.5);
 check(pump().powered === false, 'RCP lost power');
 check(pump().running === true, 'its START/STOP switch is untouched');
+const cooling = sim.state.components.pumps.get('condenser-1')!;
+check(cooling.powered === false && cooling.effectiveSpeed < 0.3, `condenser cooling water stopping too (${(100 * cooling.effectiveSpeed).toFixed(0)}% after 10 s)`);
 check(pump().effectiveSpeed < speedAtLoss - 0.2 && pump().effectiveSpeed > 0, `RCP coasting down (${(100 * pump().effectiveSpeed).toFixed(0)}% after 10 s)`);
 check(sim.state.neutronics.scrammed === true && /rod drives/.test(sim.state.neutronics.scramReason ?? ''),
   `reactor tripped: ${sim.state.neutronics.scramReason}`);
@@ -109,40 +111,84 @@ assertStateSane(sim.state);
 
 // ---------------------------------------------------------------------------
 // The generator: the same plant with its turbine-generator behind the
-// switchyard. Losing the grid now leaves the generator carrying the house
-// load by itself - which it does if its speed governor holds it, and which
-// ends in an overspeed trip if nothing does.
+// switchyard. Losing the grid trips it. Built with no grid, it carries the
+// house load by itself - if its speed governor holds it - and ends in an
+// overspeed trip if nothing does.
 // ---------------------------------------------------------------------------
 
-function generatorPlant(speedGovernor: boolean) {
+function generatorPlant(opts: { speedGovernor?: boolean; grid?: boolean }) {
   const d = JSON.parse(pristine);
   for (const [id, c] of d.components as Array<[string, Record<string, unknown>]>) {
-    if (id === 'sy') c.connectedGeneratorId = 'turbine-1';
-    if (id === 'turbine-1') c.speedGovernor = speedGovernor;
+    if (id === 'sy') Object.assign(c, { connectedGeneratorId: 'turbine-1', offsiteAvailable: opts.grid ?? true });
+    if (id === 'turbine-1') c.speedGovernor = opts.speedGovernor ?? true;
   }
-  return buildSimFromPlantJson(d);
+  const s = buildSimFromPlantJson(d);
+  return { s, d, g: () => s.state.electrical!.elements['turbine-1'] };
 }
 
-/** Run a loss of the grid, tracking the fastest the rotor went and any trip message. */
-function loseGrid(s: ReturnType<typeof generatorPlant>, seconds: number) {
+/** Run, and say the fastest the rotor went. */
+function fastest(s: ReturnType<typeof buildSimFromPlantJson>, seconds: number) {
   let maxSpeed = 0;
-  applyElectricalCommand(s.state, 'sy', 'offsite-lost');
   run(s, seconds, 0.2, st => { maxSpeed = Math.max(maxSpeed, st.electrical!.elements['turbine-1'].speed!); });
   return maxSpeed;
 }
 
-console.log('\n[4] Generator on the grid, then islanded onto the house load (speed governor)');
+console.log('\n[4] Generator on the grid, then the grid lost: turbine trip');
 {
-  const s = generatorPlant(true);
-  const g = () => s.state.electrical!.elements['turbine-1'];
+  const { s, g } = generatorPlant({});
   run(s, 10, 0.5);
   check(g().synchronized === true && g().speed === 1, 'synchronized: the grid holds the rotor at rated speed');
   const house = s.state.electrical!.elements.sy.demandW + g().demandW;
   check(Math.abs(g().exportW! - (g().mechW! * g().genEfficiency! - house)) < 1e-6 * house,
     `exports shaft power less the house load (${(g().mechW! / 1e6).toFixed(1)} MW shaft, ${(g().exportW! / 1e6).toFixed(1)} MW out)`);
-  const maxSpeed = loseGrid(s, 40);
+  applyElectricalCommand(s.state, 'sy', 'offsite-lost');
+  run(s, 0.2, 0.2);
+  check(g().turbineTripped === true && g().online === false, 'turbine tripped, generator breaker open');
+  check(!s.state.electrical!.elements.sy.energized && s.state.components.pumps.get('pump-1')!.powered === false,
+    'house loads dead at once');
+  const maxSpeed = fastest(s, 10);
+  check(maxSpeed < 1.02 && g().speed! < maxSpeed, `rotor coasting down (${(100 * g().speed!).toFixed(2)}%, peak ${(100 * maxSpeed).toFixed(2)}%)`);
+  check(g().mechW === 0 && s.state.flowNodes.get('turbine-1')!.turbineTripped === true, 'stop valves shut: no shaft power');
+  check(s.state.neutronics.scrammed === true, `reactor tripped: ${s.state.neutronics.scramReason}`);
+  const close = applyElectricalCommand(s.state, 'turbine-1', 'close');
+  check(!close.ok, `breaker will not close on a tripped turbine: ${close.message}`);
+  applyElectricalCommand(s.state, 'sy', 'offsite-restored');
+  run(s, 1, 0.5);
+  check(g().turbineTripped === true, 'the grid coming back does not reset the turbine');
+  assertStateSane(s.state);
+
+  // The operator's choice: reset, and carry the plant without the grid
+  applyElectricalCommand(s.state, 'sy', 'offsite-lost');
+  check(applyElectricalCommand(s.state, 'turbine-1', 'turbine-reset').ok
+    && applyElectricalCommand(s.state, 'turbine-1', 'close').ok, 'reset and closed onto the dead buses');
+  run(s, 1, 0.2);
+  check(!g().turbineTripped, 'and it is not tripped again for having no grid');
+}
+
+console.log('\n[4b] The grid taken away by an edit, and by opening nothing but the breaker');
+{
+  const { s, d, g } = generatorPlant({});
+  const p = { components: new Map<string, PlantComponent>(d.components), connections: d.connections,
+    electrical: d.electrical, simTime: 0, simSpeed: 1, isPaused: false } as PlantState;
+  run(s, 2, 0.5);
+  const snap = beginLivePlantEdit(s.state, p);
+  (p.components.get('sy') as { offsiteAvailable?: boolean }).offsiteAvailable = false;
+  s.state = commitLivePlantEdit(p, snap).state;
+  check(g().turbineTripped === true, 'no grid after the edit: turbine tripped');
+
+  const other = generatorPlant({});
+  run(other.s, 2, 0.5);
+  applyElectricalCommand(other.s.state, 'turbine-1', 'open');
+  run(other.s, 1, 0.2);
+  check(!other.g().turbineTripped && other.g().online === false, 'breaker opened by hand with the grid there: off line, not tripped');
+}
+
+console.log('\n[5] No grid from the start: the generator carries the house load (speed governor)');
+{
+  const { s, g } = generatorPlant({ grid: false });
+  const maxSpeed = fastest(s, 40);
   check(maxSpeed > 1.001 && maxSpeed < g().overspeedTrip!,
-    `load rejection: rotor peaks at ${(100 * maxSpeed).toFixed(2)}%, below the ${(100 * g().overspeedTrip!).toFixed(0)}% trip`);
+    `rotor peaks at ${(100 * maxSpeed).toFixed(2)}%, below the ${(100 * g().overspeedTrip!).toFixed(0)}% trip`);
   check(!g().turbineTripped && g().online === true && g().synchronized === false, 'islanded: on line, no grid, turbine running');
   check(Math.abs(g().speed! - 1) < 0.01, `governor reset brings the island back to rated speed (${(100 * g().speed!).toFixed(2)}%)`);
   check(s.state.electrical!.elements.sy.energized && s.state.components.pumps.get('pump-1')!.powered === true,
@@ -152,16 +198,14 @@ console.log('\n[4] Generator on the grid, then islanded onto the house load (spe
 
   check(applyElectricalCommand(s.state, 'sy', 'offsite-restored').ok, 'grid back');
   run(s, 10, 0.5);
-  check(g().synchronized === true && Math.abs(g().speed! - 1) < 1e-3, 'resynchronized: the grid pulls the rotor back into step');
-  check(g().exportW! > 0, `exporting again (${(g().exportW! / 1e6).toFixed(1)} MW)`);
+  check(g().synchronized === true && Math.abs(g().speed! - 1) < 1e-3, 'synchronized: the grid pulls the rotor into step');
+  check(g().exportW! > 0, `exporting (${(g().exportW! / 1e6).toFixed(1)} MW)`);
 }
 
-console.log('\n[5] Loss of the grid with no speed governor: overspeed trip');
+console.log('\n[6] No grid and no speed governor: overspeed trip');
 {
-  const s = generatorPlant(false);
-  const g = () => s.state.electrical!.elements['turbine-1'];
-  run(s, 10, 0.5);
-  const maxSpeed = loseGrid(s, 20);
+  const { s, g } = generatorPlant({ grid: false, speedGovernor: false });
+  const maxSpeed = fastest(s, 20);
   check(g().turbineTripped === true && maxSpeed >= g().overspeedTrip!,
     `rotor ran up to ${(100 * maxSpeed).toFixed(2)}% and the turbine tripped on overspeed`);
   check(g().online === false && s.state.flowNodes.get('turbine-1')!.turbineTripped === true,
@@ -170,8 +214,6 @@ console.log('\n[5] Loss of the grid with no speed governor: overspeed trip');
   check(!s.state.electrical!.elements.sy.energized && s.state.components.pumps.get('pump-1')!.powered === false,
     'house loads dead with the generator gone');
   check(s.state.neutronics.scrammed === true, `reactor tripped: ${s.state.neutronics.scramReason}`);
-  const close = applyElectricalCommand(s.state, 'turbine-1', 'close');
-  check(!close.ok, `breaker will not close on a tripped turbine: ${close.message}`);
   assertStateSane(s.state);
 }
 

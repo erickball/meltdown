@@ -29,37 +29,37 @@ const builtinPresets: ComponentPreset[] = [
   {
     id: 'pump-rcp-large', type: 'pump', name: 'Reactor Coolant Pump — Large',
     description: 'Main coolant circulation for a large PWR loop (~1100 MWe class, one per loop). Very high flow at moderate head, casing rated for full primary pressure.',
-    properties: { nqa1: true, type: 'centrifugal', ratedFlow: 4700, ratedHead: 90, pressureRating: 175, ratedRpm: 1200, efficiency: 85, npshRequired: 25, initialState: 'on' },
+    properties: { nqa1: true, type: 'centrifugal', ratedFlow: 4700, ratedHead: 90, pressureRating: 175, ratedRpm: 1200, flywheelInertia: 2500, efficiency: 85, npshRequired: 25, initialState: 'on' },
   },
   {
     id: 'pump-rcp-small', type: 'pump', name: 'Reactor Coolant Pump — Compact',
     description: 'Primary loop pump for a smaller PWR (2-loop / SMR class). Same duty as the large RCP at roughly half the flow.',
-    properties: { nqa1: true, type: 'centrifugal', ratedFlow: 2400, ratedHead: 80, pressureRating: 175, ratedRpm: 1200, efficiency: 84, npshRequired: 15, initialState: 'on' },
+    properties: { nqa1: true, type: 'centrifugal', ratedFlow: 2400, ratedHead: 80, pressureRating: 175, ratedRpm: 1200, flywheelInertia: 1000, efficiency: 84, npshRequired: 15, initialState: 'on' },
   },
   {
     id: 'pump-feedwater', type: 'pump', name: 'Main Feedwater Pump',
     description: 'Raises condensate/deaerator water to steam-generator pressure. High head; needs healthy suction pressure (deaerator or booster) to avoid cavitation.',
-    properties: { nqa1: false, type: 'centrifugal', ratedFlow: 800, ratedHead: 700, pressureRating: 110, ratedRpm: 3600, efficiency: 82, npshRequired: 15, initialState: 'on' },
+    properties: { nqa1: false, type: 'centrifugal', ratedFlow: 800, ratedHead: 700, pressureRating: 110, ratedRpm: 3600, efficiency: 82, npshRequired: 15, dischargeCheck: true, initialState: 'on' },
   },
   {
     id: 'pump-condensate', type: 'pump', name: 'Condensate Pump',
     description: 'Draws from the condenser hotwell at near-vacuum. Installed in a pit below the condenser so the hotwell level provides the little NPSH it needs.',
-    properties: { nqa1: false, type: 'centrifugal', elevation: -4, ratedFlow: 800, ratedHead: 250, pressureRating: 30, ratedRpm: 1200, efficiency: 80, npshRequired: 2, initialState: 'on' },
+    properties: { nqa1: false, type: 'centrifugal', elevation: -4, ratedFlow: 800, ratedHead: 250, pressureRating: 30, ratedRpm: 1200, efficiency: 80, npshRequired: 2, dischargeCheck: true, initialState: 'on' },
   },
   {
     id: 'pump-charging', type: 'pump', name: 'Charging Pump (CVCS)',
     description: 'Small positive-displacement pump that injects makeup/seal water against full primary pressure. Low flow, very high head.',
-    properties: { nqa1: true, type: 'positive', ratedFlow: 12, ratedHead: 1600, pressureRating: 210, ratedRpm: 900, efficiency: 75, npshRequired: 5, initialState: 'on' },
+    properties: { nqa1: true, type: 'positive', ratedFlow: 12, ratedHead: 1600, pressureRating: 210, ratedRpm: 900, efficiency: 75, npshRequired: 5, dischargeCheck: true, initialState: 'on' },
   },
   {
     id: 'pump-hpsi', type: 'pump', name: 'High-Pressure Safety Injection Pump',
     description: 'Emergency coolant injection against high primary pressure (small-break LOCA). Normally idle; start on demand.',
-    properties: { nqa1: true, type: 'centrifugal', ratedFlow: 50, ratedHead: 1300, pressureRating: 180, ratedRpm: 3600, efficiency: 75, npshRequired: 5, initialState: 'off' },
+    properties: { nqa1: true, type: 'centrifugal', ratedFlow: 50, ratedHead: 1300, pressureRating: 180, ratedRpm: 3600, efficiency: 75, npshRequired: 5, dischargeCheck: true, initialState: 'off' },
   },
   {
     id: 'pump-lpsi', type: 'pump', name: 'Low-Pressure Injection / RHR Pump',
     description: 'High-flow low-head pump for residual heat removal and large-break injection once primary pressure is down. Normally idle.',
-    properties: { nqa1: true, type: 'centrifugal', ratedFlow: 300, ratedHead: 120, pressureRating: 45, ratedRpm: 1800, efficiency: 80, npshRequired: 4, initialState: 'off' },
+    properties: { nqa1: true, type: 'centrifugal', ratedFlow: 300, ratedHead: 120, pressureRating: 45, ratedRpm: 1800, efficiency: 80, npshRequired: 4, dischargeCheck: true, initialState: 'off' },
   },
   {
     id: 'pump-service-water', type: 'pump', name: 'Service / Cooling Water Pump',
@@ -334,6 +334,11 @@ const builtinPresets: ComponentPreset[] = [
   },
 
   // ------------------------------------------------------------- spent fuel pools
+  {
+    id: 'ice-pwr', type: 'ice-condenser', name: 'Four-Loop PWR Ice Condenser',
+    description: '1,040 t of ice in 1,944 baskets, 300 degrees round a 35 m containment.',
+    properties: { elevation: 9.5, outerDiameter: 34.8, bedWidth: 3.5, arc: 300, height: 17.6, bedHeight: 14.6, basketCount: 1944, basketDiameter: 0.305, iceMass: 1040, iceTemperature: -8, inletDoorPressure: 48, outletDoorPressure: 48 },
+  },
   {
     id: 'pool-pwr', type: 'pool', name: 'PWR Spent Fuel Pool',
     description: 'Full-core-offload pool: 800 assemblies under ~7 m of water, 5 MW of decay heat. Days of margin while it is full, hours once it is not.',

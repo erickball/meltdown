@@ -88,9 +88,10 @@ import { ALL_GAS_SPECIES, GAS_PROPERTIES, totalMass as ncgTotalMass } from '../g
 import { upperRates, type StateRates } from '../rk45-solver';
 import { addStuff, type Stuff } from '../two-region';
 import {
-  convectionPairHeat, convectionPairParts, makeConvectionNodeProps, getConvectionHeatRates,
+  addIceHeat, convectionPairHeat, convectionPairParts, icePairFace, pairHeatWithFaceAt, makeConvectionNodeProps, getConvectionHeatRates,
   recordConvectionHeatRate, fluidHeatCapacity, nodeHeatCapacity, conductionConductance, CRITICAL_PRESSURE,
 } from './rate-operators';
+import { ICE_MELTING_POINT } from './ice-bed';
 
 /** Relative size of every differencing step here (wall temperature, fluid
  *  energy, fluid mass). A numerical-differentiation step, not a physical
@@ -246,7 +247,7 @@ export function clearStiffConvection(state: SimulationState): void {
 }
 
 type Side = 'lower' | 'upper';
-interface Kind { wallId?: string; fluidId?: string; region?: Side }
+interface Kind { wallId?: string; fluidId?: string; region?: Side; /** Ice held at its melting point. */ melting?: boolean }
 
 /** How a fluid node's temperature answers its inventory at fixed volume. */
 interface FluidResponse {
@@ -323,7 +324,10 @@ export function applyStiffConvection(
     const fluid = state.flowNodes.get(conn.flowNodeId);
     const wall = state.thermalNodes.get(conn.thermalNodeId);
     if (!fluid || !wall || fluid.isBoundary) continue;
-    const Cw = nodeHeatCapacity(wall);
+    // Ice that is melting stands at its melting point whatever it is given
+    const melting = wall.ice !== undefined && icePairFace(state, conn, cache).melting;
+    if (wall.ice && !(wall.mass > 0)) continue;
+    const Cw = melting ? Infinity : nodeHeatCapacity(wall);
     if (fluid.layers?.both) {
       // The same for each region with its part of the wall, and both taken out
       // of the stages if either has to be
@@ -350,6 +354,7 @@ export function applyStiffConvection(
     if (!(Cw > 0) || !(Cf > 0)) continue;
     // Tangent conductance: the live correlations, differenced in the wall
     // temperature about the start state
+    // (for melting ice, in that of its face: the bulk's changes nothing)
     const T = wall.temperature;
     const h = DIFF_STEP * T;
     // Differencing the live correlations means EVALUATING them either side of
@@ -364,10 +369,15 @@ export function applyStiffConvection(
     // 8 g of water in it at the first instant).
     let qUp: number, qDown: number;
     try {
-      wall.temperature = T + h;
-      qUp = convectionPairHeat(state, conn, cache);
-      wall.temperature = T - h;
-      qDown = convectionPairHeat(state, conn, cache);
+      if (melting) {
+        qUp = pairHeatWithFaceAt(state, conn, cache, ICE_MELTING_POINT + h);
+        qDown = pairHeatWithFaceAt(state, conn, cache, ICE_MELTING_POINT - h);
+      } else {
+        wall.temperature = T + h;
+        qUp = convectionPairHeat(state, conn, cache);
+        wall.temperature = T - h;
+        qDown = convectionPairHeat(state, conn, cache);
+      }
     } catch {
       continue;
     } finally {
@@ -386,7 +396,7 @@ export function applyStiffConvection(
     }
     stiff.push({
       pair: { wall: conn }, g, q0,
-      from: nodeIndex('w:' + conn.thermalNodeId, { wallId: conn.thermalNodeId }),
+      from: nodeIndex('w:' + conn.thermalNodeId, { wallId: conn.thermalNodeId, melting }),
       to: nodeIndex('f:' + conn.flowNodeId, { fluidId: conn.flowNodeId }),
     });
   }
@@ -430,6 +440,7 @@ export function applyStiffConvection(
     const kind = kinds[i];
     if (kind.wallId !== undefined) {
       const wall = state.thermalNodes.get(kind.wallId)!;
+      if (kind.melting) { capacity[i] = Infinity; heating[i] = 0; continue; }
       capacity[i] = nodeHeatCapacity(wall);
       heating[i] = capacity[i] * (k0.thermalNodes.get(kind.wallId)?.dTemperature ?? 0);
     } else {
@@ -529,7 +540,12 @@ export function applyStiffConvection(
       e.pair.wall.implicitThisStep = true;
       if (e.region === 'upper') e.pair.wall.implicitUpperDuty = duty;
       recordConvectionHeatRate(conn.id, conn.implicitDuty);
-      heatSolid(e.pair.wall.thermalNodeId, -change);
+      const solid = state.thermalNodes.get(e.pair.wall.thermalNodeId)!;
+      if (solid.ice) {
+        // Not in proportion: some melts it and some warms it
+        addIceHeat(k0, solid, e.pair.wall, -e.q0, -1);
+        addIceHeat(k0, solid, e.pair.wall, -duty);
+      } else heatSolid(solid.id, -change);
       const fluidId = e.pair.wall.flowNodeId;
       const fr = k0.flowNodes.get(fluidId) ?? { dMass: 0, dEnergy: 0 };
       fr.dEnergy += change;

@@ -12,7 +12,8 @@
  */
 import {
   otsgPartitionAtP, evaluateOtsgPartition, steamExcessRate, saturationAtP, boilingMeanVolume,
-  subcooledLiquidV, superheatedV, type OtsgSlug,
+  subcooledLiquidV, superheatedV, buildSteamIsobar, marchSteamStreams, superheatOverlaps, pinSteamNozzles,
+  type OtsgSlug, type OtsgWallPin,
 } from '../src/simulation/otsg';
 import { test, assert, assertBetween, report } from './lib/sim-harness';
 
@@ -80,5 +81,63 @@ test('the mix recovers over the time its water takes to boil through', () => {
   assertBetween(-steamExcessRate(ev, Q2) * tau / ev.steamExcess!, 1 - 1e-9, 1 + 1e-9, 'excess given up per boil-through time');
   assert(steamExcessRate(ev, 0) === 0, 'a section that is not boiling is not renewed');
 });
+
+// ---------------------------------------------------------------------------
+// The empty superheat section. A tube on a negative excess (one that has just
+// been depressurised) holds steam at a small superheat and none at a large one.
+// Where its steam stands still, or comes in at the top, the metal asks for a
+// large superheat however short the section is, so the answer is a section of
+// exactly no length. Metal that then answered "no superheat" left the pin
+// jumping over its own fixed point, and the search closed on the jump.
+// ---------------------------------------------------------------------------
+const ZONES = Array.from({ length: 40 }, (_, i) => 500 + 9 * i);
+const STREAMS: Record<string, Partial<OtsgWallPin>> = {
+  'steam drawn at 10 kg/s': { WSteam: 10 },
+  'steam drawn at 0.1 g/s': { WSteam: 1e-4 },
+  'bottled': { WSteam: 0 },
+  'steam backing in at the top': { steamNozzles: [{ zone: 39, W: 5, h: 3.3e6 }] },
+};
+const solve = (t: ReturnType<typeof tube>, excess: number, stream: Partial<OtsgWallPin>, PStart = t.P0) =>
+  evaluateOtsgPartition(t.massTotal, t.UTotal, { ...t.slug, steamExcess: excess },
+    { tubeVolume: 1, tubeLength: 1, heatArea: 100 },
+    { zoneTemps: ZONES, hA3Full: 1e6, hA1Full: 1e6, WSteam: 0, ...stream }, PStart);
+
+test('a superheat section of no length stands at the limit of a short one', () => {
+  const P = 40e5, sat = saturationAtP(P), iso = buildSteamIsobar(P, sat, ZONES[39]);
+  for (const [name, stream] of Object.entries(STREAMS)) {
+    const nozzles = pinSteamNozzles({ zoneTemps: ZONES, hA3Full: 1e6, hA1Full: 1e6, WSteam: 0, ...stream });
+    const mean = (L: number) => marchSteamStreams(iso, sat, ZONES, superheatOverlaps(40, L), 1e6, nozzles).TMean;
+    // (1e-4 kg/s closes on its wall in 1e-7 of the tube, so start well below.)
+    for (const L of [1e-12, 1e-14, 1e-15, 1e-16, 1e-17]) {
+      assertBetween(mean(L) - mean(0), -0.05, 0.05, `${name}, section ${L} of the tube against none (K)`);
+    }
+  }
+});
+
+for (const [name, stream] of Object.entries(STREAMS)) {
+  test(`a superheat section can empty: ${name}`, () => {
+    let empty = 0, steam = 0;
+    const failed: string[] = [];
+    for (const P0 of [40e5, 120e5, 165e5]) for (const f1 of [0.3, 0.7])
+      for (const f3 of [0, 1e-9, 0.001, 0.01, 0.05]) {
+        const t = tube(P0, f1, 1 - f1 - f3, 150e3, 400e3);
+        for (let e = 0; e <= 3; e += 0.125) {
+          try {
+            const evs = [0.97, 1, 1.03].map(k => solve(t, -e, stream, P0 * k));
+            if (evs[1].sections[2].mass > 0) steam++; else empty++;
+            for (const ev of evs) {
+              const V = ev.sections.reduce((a, s) => a + s.volume, 0);
+              assertBetween(V, 1 - 2e-5, 1 + 2e-5, 'section volumes against the tube');
+              assertBetween(ev.P / evs[1].P, 1 - 1e-4, 1 + 1e-4, 'pressure against another starting guess');
+            }
+          } catch (x) {
+            failed.push(`${P0 / 1e5} bar, economizer ${f1}, steam ${f3}, excess -${e}: ${(x as Error).message}`);
+          }
+        }
+      }
+    assert(empty > 0 && steam > 0, `the sweep must cross the edge (${empty} empty, ${steam} with steam)`);
+    assert(failed.length === 0, `${failed.length} of 750 tubes failed, first: ${failed[0]}`);
+  });
+}
 
 report('OTSG held steam');

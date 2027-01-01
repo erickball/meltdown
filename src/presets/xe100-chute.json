@@ -195,8 +195,8 @@
         "bottomGap": 1.5,
         "topGap": 3.847177977764588,
         "fuelRodCount": 8,
-        "fuelTemperature": 1114,
-        "matrixStartTemperature": 1095,
+        "fuelTemperature": 1067,
+        "matrixStartTemperature": 1024,
         "reflectorStartTemperature": {
           "inner": 872,
           "outer": 578
@@ -447,7 +447,7 @@
         "running": true,
         "speed": 0.93,
         "ratedFlow": 40,
-        "ratedHead": 2600,
+        "ratedHead": 3000,
         "orientation": "right-left",
         "dischargeCheck": true,
         "ports": [
@@ -499,7 +499,7 @@
         "running": true,
         "speed": 0.93,
         "ratedFlow": 40,
-        "ratedHead": 2600,
+        "ratedHead": 3000,
         "orientation": "right-left",
         "dischargeCheck": true,
         "ports": [
@@ -3337,7 +3337,7 @@
       "toElevation": 11,
       "flowArea": 1.76,
       "length": 8.9,
-      "resistanceCoeff": 550
+      "resistanceCoeff": 1.5
     },
     {
       "fromComponentId": "cb-1",
@@ -4148,6 +4148,12 @@
           {
             "kind": "pump",
             "id": "cond-pump-1",
+            "running": false,
+            "speed": 0
+          },
+          {
+            "kind": "pump",
+            "id": "condenser-1",
             "running": false,
             "speed": 0
           },

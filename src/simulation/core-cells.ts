@@ -28,10 +28,11 @@
  * radial gradient to the reflector and how much the axial profile flattens.
  */
 
-import type { SimulationState, ThermalNode } from './types';
+import type { FluidState, SimulationState, ThermalNode } from './types';
 import {
   A3_3, PEBBLE_BED_VOID_FRACTION, fuelPebbleBedProperties,
 } from './graphite';
+import type { FrictionPassage } from './pipe-friction';
 import { fuelMelting, solidNodeProperties } from './solid-properties';
 import { coreCells, levelMidFraction, ringMidRadiusFraction, type CoreGrid } from './core-grid';
 
@@ -50,6 +51,68 @@ export interface PebbleGeometry {
   coreRadius: number;
 }
 
+/** A length of the bed, as the resistance it is to a line that runs through it. */
+export function pebbleBedPassage(geo: PebbleGeometry, length: number, share = 1): FrictionPassage {
+  return {
+    length, flowArea: Math.PI * geo.coreRadius ** 2 * share,
+    hydraulicDiameter: geo.pebbleDiameter, pebbleDiameter: geo.pebbleDiameter,
+  };
+}
+
+/**
+ * Where a core's gas levels are cut, m above the core node's floor: at the
+ * bed's own level boundaries, with the plenums below and above the bed going
+ * to the bottom and top levels.
+ */
+export function coreLevelCuts(
+  coreId: string, grid: CoreGrid, height: number, coreBottomElevation: number, activeHeight: number,
+): number[] {
+  if (!(coreBottomElevation >= 0 && coreBottomElevation + activeHeight <= height + 1e-6)) {
+    throw new Error(
+      `[CoreCells] Core '${coreId}': a ${activeHeight.toFixed(2)} m bed starting ` +
+      `${coreBottomElevation.toFixed(2)} m up does not fit in its ${height.toFixed(2)} m of ` +
+      `height, so its levels cannot be placed. Fix activeFuelHeight, coreBottomElevation or height.`);
+  }
+  return grid.levelBounds.map((b, i) => i === 0 ? 0
+    : i === grid.nLevels ? height : coreBottomElevation + b * activeHeight);
+}
+
+/** Temperatures a nodalized core starts at (K), indexed by level. */
+export interface CoreStartProfile {
+  /** Gas entering the core. */
+  inlet: number;
+  /** Gas leaving it: the temperature a single-node core would hold. */
+  outlet: number;
+  gas: number[];
+}
+
+/**
+ * The gas temperature of each level of a core running steadily between
+ * `inlet` and `outlet`: every level it passes warms it by that level's share
+ * of the power. Levels off the path stand at the end they are nearest.
+ *
+ * A single-node core starts at its outlet temperature throughout, which for
+ * one mixed node IS the steady state. For a column of them it is not - the
+ * inlet end would start hundreds of kelvin hot and the plant would open with
+ * that heat coming out of it.
+ */
+export function coreStartProfile(
+  grid: CoreGrid, inlet: number, outlet: number, inletLevel: number, outletLevel: number,
+): CoreStartProfile {
+  const power = grid.cells.map(row => row.reduce((s, c) => s + c.powerFraction, 0));
+  const step = Math.sign(outletLevel - inletLevel);
+  let total = 0;
+  for (let a = inletLevel; ; a += step) { total += power[a]; if (a === outletLevel) break; }
+  const gas = power.map((_, a) => (a - inletLevel) * step < 0 ? inlet : outlet);
+  let done = 0;
+  for (let a = inletLevel; ; a += step) {
+    done += power[a];
+    gas[a] = total > 0 ? inlet + (outlet - inlet) * done / total : outlet;
+    if (a === outletLevel) break;
+  }
+  return { inlet, outlet, gas };
+}
+
 /**
  * Split the core's single gas node into one per axial level, in place.
  *
@@ -58,31 +121,23 @@ export interface PebbleGeometry {
  * volume - so a nodalized core starts at exactly the state its single-node
  * form did, and a 1 x 1 grid is left untouched.
  *
- * SIMPLIFICATION, stated because it is a choice and not a derivation: the
- * connections between levels carry no FORM loss. The bed's resistance is
- * declared on the line feeding the core (the Ergun drop through the whole
- * bed), so the TOTAL is right and only its distribution along the bed is
- * not. That costs nothing here - helium density varies ~1% across the bed -
- * but it would matter to anything reading the pressure profile inside the
- * core, and a bed that needed it would declare its resistance per level.
+ * The levels are cut at the BED's own level boundaries, so each one holds the
+ * gas its cells stand in; the plenums below and above the bed belong to the
+ * bottom and top levels. (They used to divide the barrel's height by the bed's
+ * fractions, which put the upper gas levels a metre and more above the cells
+ * they cool.)
  *
- * That intent used only to be half true: resistanceCoeff 0 fell through the
- * hydraulics' `conn.resistanceCoeff || 10` default, so each level-to-level
- * link was quietly charged K = 10 - about 70 for a five-level bed, against
- * the 550 the Ergun line carries. The default is gone (connectionFormK), so
- * the 0 now means what it says. What these links DO carry is the wall
- * friction their geometry implies, derived live (pipe-friction.ts) over the
- * level's height at the bed's hydraulic diameter - which is the pebble
- * diameter declared below, so it is a crude Blake-Kozeny-shaped drop rather
- * than a smooth-pipe one, and it comes to K ~ 0.3 per level at the design
- * point. It double-counts that much against the Ergun line, which is well
- * inside the error of lumping the bed on one connection in the first place.
+ * The bed's pressure drop is on the connections between the levels, shared
+ * equally, the half levels at either end included.
  */
 export function splitCoreGasNodes(
   component: { id: string; label?: string },
   grid: CoreGrid,
   geo: PebbleGeometry,
   state: SimulationState,
+  coreBottomElevation: number,
+  /** Fluid of a level that does not start at the core's own state. */
+  levelFluid?: (level: number, volume: number) => FluidState,
 ): void {
   if (grid.single) return;
   const id = component.id;
@@ -94,18 +149,19 @@ export function splitCoreGasNodes(
   }
   const base = whole.elevation ?? 0;
   const label = component.label || 'Core';
+  const height = whole.height ?? geo.activeHeight;
+  const cuts = coreLevelCuts(id, grid, height, coreBottomElevation, geo.activeHeight);
 
   for (let a = grid.nLevels - 1; a >= 0; a--) {
-    const zLo = grid.levelBounds[a], zHi = grid.levelBounds[a + 1];
-    const f = zHi - zLo;
+    const f = (cuts[a + 1] - cuts[a]) / height;
     const node = {
       ...whole,
       id: grid.gasNodeIds[a],
       label: `${label} Coolant (level ${a + 1})`,
       volume: whole.volume * f,
-      height: (whole.height ?? geo.activeHeight) * f,
-      elevation: base + zLo * (whole.height ?? geo.activeHeight),
-      fluid: {
+      height: cuts[a + 1] - cuts[a],
+      elevation: base + cuts[a],
+      fluid: levelFluid ? levelFluid(a, whole.volume * f) : {
         ...whole.fluid,
         mass: whole.fluid.mass * f,
         internalEnergy: whole.fluid.internalEnergy * f,
@@ -122,19 +178,22 @@ export function splitCoreGasNodes(
 
   // Level to level, bottom upward. Flow direction is whatever the solver
   // makes it: the grid has no opinion, and a core can be wired to flow
-  // either way through these.
+  // either way through these. Each opens from the roof of one level into the
+  // floor of the next - the same height, so the line itself climbs nothing and
+  // the gas (or water) column is each level's own.
   for (let a = 0; a + 1 < grid.nLevels; a++) {
-    const dz = (levelMidFraction(grid, a + 1) - levelMidFraction(grid, a)) *
-      (whole.height ?? geo.activeHeight);
     state.flowConnections.push({
       id: `flow-${grid.gasNodeIds[a]}-${grid.gasNodeIds[a + 1]}`,
       fromNodeId: grid.gasNodeIds[a],
       toNodeId: grid.gasNodeIds[a + 1],
       flowArea: whole.flowArea ?? 1,
       hydraulicDiameter: geo.pebbleDiameter,
-      length: dz,
-      elevation: dz,
-      resistanceCoeff: 0,   // see the note above
+      length: (cuts[a + 2] - cuts[a]) / 2,
+      elevation: 0,
+      fromElevation: cuts[a + 1] - cuts[a],
+      toElevation: 0,
+      resistanceCoeff: 0,
+      frictionPassages: [pebbleBedPassage(geo, geo.activeHeight / (grid.nLevels - 1))],
       massFlowRate: 0,
       velocity: 0,
     } as any);
@@ -142,9 +201,21 @@ export function splitCoreGasNodes(
 }
 
 /**
- * The flow node a core port opens into. A nodalized core's `-top` port
- * belongs to its top level and `-bottom` to its bottom one; every other port
- * (and every single-node core) opens into the core node itself.
+ * Height (m) of level `gasNodeId`'s floor above the core's own: what turns a
+ * height measured in the core into one measured in the level's gas node.
+ */
+export function coreLevelBase(state: SimulationState, coreNodeId: string, gasNodeId: string): number {
+  const core = state.flowNodes.get(coreNodeId), level = state.flowNodes.get(gasNodeId);
+  if (!core || !level) {
+    throw new Error(`[CoreCells] core '${coreNodeId}' or its level '${gasNodeId}' has no flow node`);
+  }
+  return level.elevation - core.elevation;
+}
+
+/**
+ * The flow node a core port opens into: the level at the height its
+ * connection states. With no height stated, a `-top` port belongs to the top
+ * level and any other to the bottom one, which is the core node itself.
  *
  * THE CORE OUTLET. The bottom level keeps the component's own id, so a core
  * wired for DOWNWARD flow - as the Xe-100 is - has `cb-1` as its outlet, and
@@ -154,11 +225,17 @@ export function splitCoreGasNodes(
  * inlet. A flow-direction-aware sensor would remove the assumption.
  */
 export function coreBarrelPortNodeId(
-  component: { id: string; axialNodes?: number; radialRings?: number },
+  component: { id: string },
   portId: string,
   grid: CoreGrid,
+  cuts: number[],
+  localElevation: number | undefined,
 ): string {
   if (grid.single) return component.id;
+  if (localElevation !== undefined) {
+    const above = cuts.findIndex((z, i) => i > 0 && localElevation < z);
+    return grid.gasNodeIds[above < 0 ? grid.nLevels - 1 : above - 1];
+  }
   if (portId.endsWith('-top')) return grid.gasNodeIds[grid.nLevels - 1];
   return component.id;
 }
@@ -175,22 +252,32 @@ export function coreCellThermalNodes(
                matrixStartTemperature?: number },
   grid: CoreGrid,
   geo: PebbleGeometry,
+  start?: CoreStartProfile,
 ): ThermalNode[] {
   const label = component.label || 'Core';
   const nodes: ThermalNode[] = [];
+  const fuelK = component.fuelTemperature || 900;
+  const matrixK = component.matrixStartTemperature ?? component.fluid?.temperature ?? 700;
   for (const cell of coreCells(grid)) {
     const f = cell.volumeFraction;
+    // The stated temperatures are a single node's: so far above the gas around
+    // it at the core's mean power density. A cell stands that far above the
+    // gas of its own level, in proportion to its own.
+    const density = cell.powerFraction / cell.volumeFraction;
+    const matrixStart = start
+      ? start.gas[cell.level] + (matrixK - start.outlet) * density : matrixK;
+    const fuelStart = start ? matrixStart + (fuelK - matrixK) * density : fuelK;
     const where = grid.single ? '' :
       ` (level ${cell.level + 1}, ring ${cell.ring + 1})`;
     nodes.push({
       id: cell.fuelNodeId,
       label: `${label} Fuel Kernels${where}`,
-      temperature: component.fuelTemperature || 900,
+      temperature: fuelStart,
       mass: geo.fuelMass * f,
       // TRISO kernels are UO2 like any other oxide fuel, so they get the same
       // Fink correlations the rod cores do (solid-properties.ts). The constants
       // this replaces (cp 300, k 3) were the rod-core numbers copied across.
-      ...solidNodeProperties('uo2', component.fuelTemperature || 900),
+      ...solidNodeProperties('uo2', fuelStart),
       characteristicLength: 0.00025, // TRISO kernel radius
       surfaceArea: geo.bedSurfaceArea * f,
       heatGeneration: 0, // set by neutronics, split by the grid's power shape
@@ -200,7 +287,7 @@ export function coreCellThermalNodes(
     nodes.push({
       id: cell.matrixNodeId,
       label: `${label} Pebble Graphite${where}`,
-      temperature: component.matrixStartTemperature ?? component.fluid?.temperature ?? 700,
+      temperature: matrixStart,
       mass: geo.graphiteMass * f,
       // Graphite cp runs 710 J/kg-K cold to ~2020 at 2000 K, and this node
       // IS the passive heat sink, so it uses the temperature-dependent model;
@@ -238,8 +325,9 @@ export function wireCoreCellHeatPaths(
   const id = component.id;
   // Average-to-surface conduction inside a heat-generating sphere is
   // r/(5k); the kernels are dispersed through that sphere, so this is the
-  // kernel-to-matrix path and it is why pebbles run nearly isothermal.
-  const hKernelToSurface = (5 * 25) / (geo.pebbleDiameter / 2);
+  // kernel-to-matrix path. k is the matrix graphite's at the pebble's own
+  // temperature: at 1200 K it conducts 2.5 times worse than cold.
+  const perConductivity = 5 / (geo.pebbleDiameter / 2);
 
   for (const cell of coreCells(grid)) {
     const f = cell.volumeFraction;
@@ -252,9 +340,10 @@ export function wireCoreCellHeatPaths(
       flowNodeId: cell.gasNodeId,
       surfaceArea: geo.bedSurfaceArea * f,
       characteristicDiameter: geo.pebbleDiameter,
-      // The bed's void fraction is already in its flow node's area, so no
-      // separate flow passage is declared here.
-      tubeBottomElevation: coreBottomElevation + zLo * geo.activeHeight,
+      pebbleBedArea: Math.PI * geo.coreRadius ** 2,
+      // Measured from the floor of this level's own gas node
+      tubeBottomElevation: coreBottomElevation + zLo * geo.activeHeight -
+        coreLevelBase(state, grid.gasNodeIds[0], cell.gasNodeId),
       tubeHeight: (zHi - zLo) * geo.activeHeight,
     });
 
@@ -262,7 +351,8 @@ export function wireCoreCellHeatPaths(
       id: `conduction-${id}-fuel-clad${cell.suffix}`,
       fromNodeId: cell.fuelNodeId,
       toNodeId: cell.matrixNodeId,
-      conductance: hKernelToSurface * geo.bedSurfaceArea * f, // W/K
+      conductance: 0,
+      graphiteConduction: { shapeFactor: perConductivity * geo.bedSurfaceArea * f, k300: A3_3.k300 },
     });
 
     const matrix = state.thermalNodes.get(cell.matrixNodeId);
