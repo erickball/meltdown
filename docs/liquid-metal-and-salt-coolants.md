@@ -363,7 +363,7 @@ something usable and its own tests.
 |---|---|---|---|---|
 | 0 | **Groundwork (done 2027-01-01).** Coolant on the node; water behind the interface; guards and limits taken from the fluid; water-only parts refuse others | Nothing visible. Every preset bit-identical | ~1500, in 40+ files | Conflicts with other branches; lost speed |
 | 1 | **Loops without a reactor.** Nitrate, and lead's and FLiBe's tables for tests; new heat transfer; coolant picker; the stop on leaks | A helium reactor with molten-salt storage | ~2000 | Silent water assumptions missed. Run every rig with every fluid, above and below 647 K |
-| 2 | **Freezing and trace heating (built, not landed)** | Loops that freeze in a blackout | ~800 | Flow shutting off smoothly as it freezes |
+| 2 | **Freezing and trace heating (done 2027-01-01)** | Loops that freeze in a blackout | ~800 | Flow shutting off smoothly as it freezes |
 | 3 | **FLiBe and pebbles.** Coolant terms in the lattice; salt pebble bed; floating pebbles | A salt-cooled pebble reactor with a nitrate loop | ~1200 | Calibrating reactivity on thin data |
 | 4 | **Leaks that do not burn.** Spill beds; water flashing into hot salt or lead | Tube breaks and pipe breaks run on | ~1500 | Steam crossing between the two gas bookkeepings |
 | 5 | **Lead and fast neutronics.** The fast model with expansion; liquid on the once-through shell | A lead-cooled fast reactor | ~2500 | A believable fast k from geometry; the once-through shell |
@@ -390,7 +390,7 @@ The pressure solve left the gas's share out of the energy it tries a wet node at
 (`eosSecantCompliance`). That is corrected for these liquids only: with water it is a
 small error, but correcting it there changes `prompt-crit` and `meltdown-demo` slightly.
 
-**Phase 2 so far:** everything above, a message when something starts to freeze, is
+**Phase 2:** everything above, a message when something starts to freeze, is
 blocked or has melted again, and the solid share in the debug panel. An idle test
 loop of nitrate cools by about 10 C an hour (metal walls in still air, no lagging) and
 its thinner pipe begins to freeze within hours. A lead loop frozen solid stops, and
