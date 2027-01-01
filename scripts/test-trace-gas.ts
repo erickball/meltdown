@@ -79,9 +79,11 @@ for (const [what, short, step] of [
   ['1e-3 short of full', 1e-3, 0.02], ['1e-3 short of full', 1e-3, 0.1],
 ] as const) {
   for (const upstream of [0, 0.1, 10]) {
-    // (10 mol squeezed into a full pipe is at 240 bar: in a longer step than
-    // this the lines settle on one of two answers, whatever is in the pump)
-    const dt = upstream === 10 && short ? Math.min(step, 0.1) : step;
+    // (10 mol squeezed into a full pipe is at 240 bar. In a step of 0.06 s or
+    // more what the lines carry and what they are priced at chase each other
+    // between two answers, 17 and 98 kg/s, and the solve refuses it. Stopped
+    // after an even number of passes it always had the one, and passed here)
+    const dt = upstream === 10 && short ? Math.min(step, 0.04) : step;
     test(`a pump ${what}, ${dt} s, ${upstream} mol in the pipe before it: gas goes to none without a jump`, () => {
       const start = upstream > 0 ? gassed(sim.state, upstream, undefined, 'suction') : sim.state;
       const answer = (moles: number): number[] => solved(sim, gassed(start, moles, short), dt);

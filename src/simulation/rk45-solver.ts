@@ -1774,7 +1774,18 @@ export interface RK45Config {
    *  location is exact (v = v_f(u)) and the ceiling is the time to reach it at
    *  the solved mass rate. See domeCrossingDt.
    *
-   *  ON by default (2026-11-19). Measured on the Xe-100 DLOFC window that
+   *  OFF by default (2027-01-01). What it was for, a valve body filling to
+   *  solid within a step, the pressure solve prices itself now (fillingCurve),
+   *  and this only ever acts on nodes that drain. Those the liquid's own slope
+   *  prices too stiff, which is the safe side, and the closure error sees it.
+   *  Four boiling cold legs with their pumps running ride the line, and each
+   *  crossing cut everyone's step: TMI-2 eleven minutes in ran at 0.03 of real
+   *  time with it and 1.1 without, at the same pressures. Over their first
+   *  minute eight presets take as many steps without it or fewer, and the
+   *  Xe-100 DLOFC has the same peaks to 760 s. (The window below, hours in, has
+   *  not been run again.)
+   *
+   *  It was on from 2026-11-19. Measured then on the Xe-100 DLOFC window that
    *  manufactures a feedwater LOCA, with the EOS secant on in both cases:
    *
    *                        peak val-fwiv-1 P   bursts   rejections  speed
@@ -3443,7 +3454,7 @@ export class RK45Solver {
       // no single linearisation prices a node across a 10^7 change in its
       // bulk modulus (see domeCrossingDt).
       let crossingNode = '';
-      if (this.config.domeCrossingCeiling ?? true) {
+      if (this.config.domeCrossingCeiling ?? false) {
         const crossingDt = this.domeCrossingDt(currentState);
         if (crossingDt < stepDt) {
           stepDt = crossingDt;

@@ -18,9 +18,6 @@ export class FixedPoint {
   private xs: number[][] = [];
   private gs: number[][] = [];
 
-  /** Forget the passes so far: x is not the same quantities any more. */
-  restart(): void { this.xs = []; this.gs = []; }
-
   /** The next x to try, `g` having come of `x`. Each x counts by its `weight`. */
   next(x: number[], g: number[], weight: number[]): number[] {
     this.xs.push(x.slice()); this.gs.push(g.slice());

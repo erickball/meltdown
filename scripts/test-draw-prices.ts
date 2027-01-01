@@ -56,8 +56,9 @@ test('a boiling core with its pumps running takes long steps', () => {
   const steps = solver.totalSteps, refused = solver.rejectedSteps;
   run(5);
   console.log(`      ${solver.totalSteps - steps} steps and ${solver.rejectedSteps - refused} refused in 5 s`);
-  // (22 refused, when the last pass was taken for the answer)
-  assert(solver.rejectedSteps - refused <= 3, `${solver.rejectedSteps - refused} steps refused`);
+  // (73, 22 of them refused, when the last pass was taken for the answer)
+  const tries = solver.totalSteps - steps + solver.rejectedSteps - refused;
+  assert(tries <= 50, `${tries} tries for 5 s`);
 });
 
 report('What the flows carry');

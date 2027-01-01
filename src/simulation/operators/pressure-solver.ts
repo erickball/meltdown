@@ -2482,8 +2482,12 @@ export class PressureSolver {
     // 7838 kg/s to 7359 and left it there, and every step of over 0.17 s was
     // refused. So each guess goes by how the last ones came out.
     const prices = new FixedPoint();
-    let pricedLines: ImplicitEntry[] = [];
     const followDraws = (): boolean => {
+      /** What the gas a node sends out is made of. One swept clean before the
+       *  step sends on what reaches it during that. (None at all: there is a
+       *  share of gas in its draw only as a guess, and no gas to book.) */
+      const gasOf = (donor: FlowNode): GasComposition | undefined =>
+        [donor, this.averageStates.get(donor.id)].map(d => d?.fluid.ncg).find(g => g && ncgTotalMass(g) > 0);
       const net: NetRates[] = nodeList.map((_, i) => ({ dMass: 0, dEnergy: q[i] ?? 0 }));
       const out: OutLine[][] = nodeList.map(() => []);
       const arrivals: { from: number; to: number; more: number }[] = [];
@@ -2498,9 +2502,8 @@ export class PressureSolver {
           if (i < 0) continue;
           net[i].dMass += into * (1 - f.gas.y);
           net[i].dEnergy += into * h;
-          const ncg = donor?.fluid.ncg;
-          if (!(f.gas.y > 0) || !ncg) continue;
-          addGasFlow(net[i].dNcg ??= {}, ncg, into * f.gas.y);
+          if (!(f.gas.y > 0) || !donor?.fluid.ncg) continue;
+          addGasFlow(net[i].dNcg ??= {}, gasOf(donor), into * f.gas.y);
         }
       };
       for (const f of fixedFlows) book(f.flow, f, f.donor);
@@ -2518,7 +2521,7 @@ export class PressureSolver {
         net[i].dEnergy += line.flow * (e.hDonor - present);
         const more = line.flow * (e.gas.y - outGasShare(nodeList[i], line));
         net[i].dMass -= more;
-        addGasFlow(net[i].dNcg ??= {}, nodeList[i].fluid.ncg, more);
+        addGasFlow(net[i].dNcg ??= {}, gasOf(nodeList[i]), more);
         if (to >= 0) arrivals.push({ from: i, to, more: line.flow * (hArrive(to, e.hDonor, e.gas) - hArrive(to, present, e.gas)) });
       }
       // Priced halfway, it arrives as much below that at the start of the step as
@@ -2534,13 +2537,19 @@ export class PressureSolver {
         return average;
       });
       let repriced = false;
-      const lines: ImplicitEntry[] = [], tried: number[] = [], came: number[] = [], weight: number[] = [];
+      const tried: number[] = [], came: number[] = [], weight: number[] = [];
       for (const e of entries) {
         const flow = flowOf(e), i = e.donorIsFrom ? e.iFrom : e.iTo;
         const donor = i >= 0 ? during[i] : null;
-        if (!donor || flow === 0 || flow > 0 !== e.donorIsFrom) continue;
+        // (One the solve has turned round keeps its price: it may turn back in
+        // the next pass, and what the passes have shown still holds)
+        if (!donor || flow === 0 || flow > 0 !== e.donorIsFrom) {
+          tried.push(e.hDonor, e.gas.y);
+          came.push(e.hDonor, e.gas.y);
+          weight.push(0, 0);
+          continue;
+        }
         const { hDonor, gas } = e;
-        lines.push(e);
         // (How much of it is gas, too: a puddle swept off a casing's floor is
         // gone long before the step is)
         priceDraw(e, donor, flow, w => ({
@@ -2554,14 +2563,11 @@ export class PressureSolver {
         weight.push(Math.abs(flow) * dt / Math.abs(donor.fluid.internalEnergy), Math.abs(flow) * dt / holds(i));
       }
       if (!repriced) return false;
-      if (lines.length !== pricedLines.length || lines.some((e, k) => e !== pricedLines[k])) prices.restart();
-      pricedLines = lines;
       const next = prices.next(tried, came, weight);
-      // (No draw is less than none of it gas, or more than all: a guess beyond
-      // that is no guess, and what the nodes say is taken as it is)
-      if (lines.some((_, k) => next[2 * k + 1] < 0 || next[2 * k + 1] > 1)) prices.restart();
-      else lines.forEach((e, k) => {
-        const dh = next[2 * k] - e.hDonor, dy = next[2 * k + 1] - e.gas.y;
+      // (No draw is less than none of it gas, or more than all: the nearest guess
+      // that could be is tried, and what comes of it says how that one does)
+      entries.forEach((e, k) => {
+        const dh = next[2 * k] - e.hDonor, dy = Math.min(1, Math.max(0, next[2 * k + 1])) - e.gas.y;
         e.hDonor += dh;
         e.gas = { ...e.gas, y: e.gas.y + dy };
         if (e.steeper) {
