@@ -364,8 +364,8 @@ export function conductionConductance(
     // below says is undefined.
     // (A salt or metal is the exception: as much of the bed as stands in it
     // conducts through it instead)
-    const wet = gasNode.fluid.coolant ? liquidVolumeFraction(gasNode) : 0;
-    if (wet < 1 && (!gasNode.fluid.ncg || !(totalMoles(gasNode.fluid.ncg) > 0))) {
+    const hot = gasNode.fluid.coolant ? coolantOf(gasNode) : undefined, wet = hot ? liquidVolumeFraction(gasNode) : 0;
+    if (!hot && (!gasNode.fluid.ncg || !(totalMoles(gasNode.fluid.ncg) > 0))) {
       throw new Error(
         `[Conduction] Packed-bed connection '${conn.id}': flow node ` +
         `'${bed.gasNodeId}' carries no non-condensable gas inventory ` +
@@ -380,13 +380,16 @@ export function conductionConductance(
     const T_bed = 0.5 * (node1.temperature + node2.temperature);
     const kSolid = pebbleMatrixConductivity(T_bed);
     const dry = wet < 1 ? bedEffectiveConductivity(
-      mixtureThermalConductivity(gasNode.fluid.ncg!, T_bed), kSolid, bed.voidFraction, T_bed,
+      // (A salt's own vapour where there is no other gas)
+      gasMoles(gasNode.fluid.ncg) > 0 || !hot ? mixtureThermalConductivity(gasNode.fluid.ncg!, T_bed)
+        : hot.vaporConductivity(T_bed, hot.saturatedVaporDensity(gasNode.fluid.temperature)),
+      kSolid, bed.voidFraction, T_bed,
       bed.particleDiameter, bed.emissivity,
     ) : 0;
     // (No radiation through the liquid: molten fluorides let some through, but
     // not across the centimetre between pebbles at these temperatures' colours)
     const kEff = wet > 0
-      ? wet * bedStagnantConductivity(coolantOf(gasNode).liquidThermalConductivity(T_bed), kSolid, bed.voidFraction) + (1 - wet) * dry
+      ? wet * bedStagnantConductivity(hot!.liquidThermalConductivity(T_bed), kSolid, bed.voidFraction) + (1 - wet) * dry
       : dry;
     // Bed resistance in series with the receiving structure's own
     // conduction path, if one was supplied.

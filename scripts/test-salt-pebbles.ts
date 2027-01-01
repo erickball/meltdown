@@ -72,6 +72,19 @@ test('it settles by itself at the power that is taken away', () => {
   assert(sim.solver.getMetrics().totalSteps < 4000, `${sim.solver.getMetrics().totalSteps} steps`);
 });
 
+test('no cover gas or aerosol comes out of nowhere into the full core', () => {
+  const sim = buildSimFromPlantJson(plant());
+  run(sim, 20, 0.1);
+  const at = (id: string) => sim.state.flowNodes.get(id)!, core = at('cb').fluid.ncg!;
+  assert(at('cb').fluid.phase === 'liquid', `core is ${at('cb').fluid.phase}`);
+  // (A speck of xenon in the salt used to change places with the argon over the
+  // vessel, at a millimole a second, and caesium to plate out more than there was)
+  assert(core.Ar < 1e-6, `${core.Ar} mol of argon in the core`);
+  let caesium = 0;
+  for (const n of sim.state.flowNodes.values()) caesium += (n.fluid.ncg?.Cs ?? 0) + (n.deposited?.Cs ?? 0);
+  assert(caesium < 1e-9, `${caesium} mol of caesium out of sound pebbles`);
+});
+
 test('only FLiBe goes among pebbles, and not among rods', () => {
   const no = (p: any): string => { try { buildSimFromPlantJson(p); } catch (e) { return (e as Error).message; } return ''; };
   assert(/has to be FLiBe/.test(no(plant({}, 'nitrate'))), no(plant({}, 'nitrate')));

@@ -807,10 +807,24 @@ export function applyRatesToState(state: SimulationState, rates: StateRates, dt:
           // This prevents RK45 intermediate stages from computing removal rates
           // based on NCG that was only temporarily deposited during the step
           let effectiveRate = nodeRates.dNcg[species];
+          // What plates out is on both books. Where either side has less to
+          // give than the rates ask, both move by what there is.
+          let plated = nodeRates.dDeposited?.[species] ?? 0;
+          if (plated < 0) {
+            const there = Math.max(plated, -(node.deposited?.[species] ?? 0) / dt);
+            effectiveRate += plated - there;
+            plated = there;
+          }
+          const asked = effectiveRate;
           if (effectiveRate < 0 && originalNcg) {
             const originalAmount = originalNcg[species] ?? 0;
             const maxRemovalRate = originalAmount / dt;
             effectiveRate = Math.max(effectiveRate, -maxRemovalRate);
+          }
+          if (plated > 0) plated = Math.max(0, plated - (effectiveRate - asked));
+          if (plated !== 0) {
+            if (!node.deposited) node.deposited = emptyGasComposition();
+            node.deposited[species] = Math.max(0, node.deposited[species] + plated * dt);
           }
 
           node.fluid.ncg[species] += effectiveRate * dt;
@@ -822,13 +836,9 @@ export function applyRatesToState(state: SimulationState, rates: StateRates, dt:
         }
       }
 
-      // Accumulate plated-out aerosol (its removal from the gas is in dNcg)
-      if (nodeRates.dDeposited) {
-        if (!node.deposited) node.deposited = emptyGasComposition();
-        for (const species of ALL_GAS_SPECIES) {
-          const d = nodeRates.dDeposited[species];
-          if (d !== 0) node.deposited[species] = Math.max(0, node.deposited[species] + d * dt);
-        }
+      // (Plating out is a removal from the gas, so there is none without it)
+      if (nodeRates.dDeposited && !nodeRates.dNcg) {
+        throw new Error(`[RK45] '${id}' plates out aerosol that no gas gives up`);
       }
     }
   }

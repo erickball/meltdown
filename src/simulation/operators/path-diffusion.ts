@@ -65,6 +65,11 @@
  * proportion and a shut one not at all - the same geometry the momentum
  * equation and the exchange law are throttled by. A check valve passes none.
  *
+ * Species cross only where gas stands in the path at both ends. (Without that
+ * a bubble of a few 1e-11 mol of xenon in a full core, at two bar like any
+ * bubble, traded places with cover gas a metre of salt away.) What dissolves
+ * and crosses a liquid is not modelled.
+ *
  * SCOPE: the NCG species diffuse; the WATER does not. The water is a lumped
  * mass-and-energy pair rather than a gas-space species, so diffusing it
  * would need a vapour-space partial-pressure model of its own to push on -
@@ -75,14 +80,14 @@
  */
 
 import { coolantOf } from '../coolant';
-import { SimulationState, FlowNode } from '../types';
+import { SimulationState, FlowConnection, FlowNode } from '../types';
 import { RateOperator, StateRates, createZeroRates, FlowNodeRates } from '../rk45-solver';
 import {
   ALL_GAS_SPECIES, GAS_PROPERTIES, GasComposition, emptyGasComposition,
   diffusivityInMixture, gasMoles, mixtureThermalConductivity, totalMoles,
 } from '../gas-properties';
 import { nodeGasVolume } from '../mixture-properties';
-import { connectionRestriction, findCheckValveForConnection } from './connection-hydraulics';
+import { connectionRestriction, drawAtEnd, findCheckValveForConnection, type DrawComposition } from './connection-hydraulics';
 
 /** Moles of steam in a node's vapour space (the ice in a frost node is not vapour). */
 function steamMoles(node: FlowNode): number {
@@ -156,6 +161,7 @@ export class PathDiffusionRateOperator implements RateOperator {
 
   // Reused across connections within one computeRates call; never retained.
   private meanComp: GasComposition = emptyGasComposition();
+  private draw = {} as DrawComposition;
   private flux: number[] = new Array(ALL_GAS_SPECIES.length).fill(0);
 
   computeRates(state: SimulationState): StateRates {
@@ -181,11 +187,24 @@ export class PathDiffusionRateOperator implements RateOperator {
       const AoverL = restriction.throatArea / L;
       if (!(AoverL > 0)) continue;
 
-      this.diffuseSpecies(rates, conn.fromNodeId, conn.toNodeId, fromNode, toNode, AoverL);
+      // Gas mixes through gas: under the surface at either end there is none to
+      // go through, whatever bubble the node holds somewhere
+      const a = this.gasShare(fromNode, conn, true), b = a > 0 ? this.gasShare(toNode, conn, false) : 0;
+      if (b > 0) {
+        this.diffuseSpecies(rates, conn.fromNodeId, conn.toNodeId, fromNode, toNode, AoverL * (2 * a * b) / (a + b));
+      }
       this.conductHeat(rates, conn.fromNodeId, conn.toNodeId, fromNode, toNode, AoverL);
     }
 
     return rates;
+  }
+
+  /** The share of a path's opening into a node that has the node's gas standing
+   *  in it. (Each end's holds for its half of the run: the two are in series) */
+  private gasShare(node: FlowNode, conn: FlowConnection, fromEnd: boolean): number {
+    if (node.fluid.phase === 'vapor') return 1;
+    if (node.fluid.phase === 'liquid') return 0;
+    return drawAtEnd(node, conn, fromEnd, 0, this.draw, false).fVapor;
   }
 
   private nodeRates(rates: StateRates, id: string): FlowNodeRates {

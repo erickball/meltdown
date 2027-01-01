@@ -1,0 +1,1996 @@
+{
+  "components": [
+    [
+      "bui-1",
+      {
+        "id": "bui-1",
+        "type": "building",
+        "label": "Containment",
+        "position": {
+          "x": 50,
+          "y": 80
+        },
+        "rotation": 0,
+        "elevation": 0,
+        "shape": "cylinder",
+        "height": 45,
+        "diameter": 36,
+        "wallThickness": 1.2,
+        "steelForm": "rebar",
+        "steelFraction": 0.03623,
+        "pressureRating": 4,
+        "fillLevel": 0,
+        "ports": [
+          {
+            "id": "bui-1-north",
+            "position": {
+              "x": 0,
+              "y": -18
+            },
+            "direction": "both"
+          },
+          {
+            "id": "bui-1-south",
+            "position": {
+              "x": 0,
+              "y": 18
+            },
+            "direction": "both"
+          }
+        ],
+        "fluid": {
+          "temperature": 293,
+          "pressure": 101325,
+          "phase": "vapor",
+          "quality": 1,
+          "flowRate": 0
+        },
+        "initialNcg": {
+          "N2": 0.78,
+          "O2": 0.21,
+          "Ar": 0.009
+        },
+        "nqa1": true
+      }
+    ],
+    [
+      "rv-1",
+      {
+        "id": "rv-1",
+        "type": "reactorVessel",
+        "label": "FLiBe Vessel",
+        "position": {
+          "x": 40,
+          "y": 80
+        },
+        "rotation": 0,
+        "elevation": 2,
+        "innerDiameter": 4.1,
+        "wallThickness": 0.06,
+        "height": 6,
+        "pressureRating": 10,
+        "fillLevel": 0.93,
+        "barrelDiameter": 3.55,
+        "barrelThickness": 0.05,
+        "barrelBottomGap": 0.5,
+        "barrelTopGap": 1.0,
+        "coreBarrelId": "cb-1",
+        "ports": [
+          {
+            "id": "rv-1-cold-leg",
+            "position": {
+              "x": -2,
+              "y": 0
+            },
+            "direction": "both"
+          },
+          {
+            "id": "rv-1-core-in",
+            "position": {
+              "x": 0,
+              "y": 2
+            },
+            "direction": "both"
+          }
+        ],
+        "fluid": {
+          "coolant": "flibe",
+          "temperature": 873.15,
+          "pressure": 200000,
+          "phase": "two-phase",
+          "quality": 0,
+          "flowRate": 0
+        },
+        "nqa1": true,
+        "containedBy": "bui-1",
+        "initialNcg": {
+          "Ar": 2
+        },
+        "material": "stainless-304"
+      }
+    ],
+    [
+      "cb-1",
+      {
+        "id": "cb-1",
+        "type": "coreBarrel",
+        "label": "Pebble Core",
+        "position": {
+          "x": 40,
+          "y": 80
+        },
+        "rotation": 0,
+        "elevation": 2.5,
+        "innerDiameter": 2.6,
+        "thickness": 0.05,
+        "height": 4.5,
+        "bottomGap": 0.5,
+        "topGap": 1.0,
+        "fuelRodCount": 8,
+        "fuelTemperature": 1050,
+        "matrixStartTemperature": 1000,
+        "activeFuelHeight": 2.7,
+        "coreBottomElevation": 0.6,
+        "controlRodCount": 4,
+        "controlRodPosition": 0.85,
+        "initializeCritical": true,
+        "excessReactivity": 0.04,
+        "initialPower": 236000000.0,
+        "controlRodWorth": 0.09,
+        "ports": [
+          {
+            "id": "cb-1-inlet",
+            "position": {
+              "x": 0,
+              "y": 5
+            },
+            "direction": "both"
+          },
+          {
+            "id": "cb-1-outlet",
+            "position": {
+              "x": 0,
+              "y": -5
+            },
+            "direction": "both",
+            "connectedTo": "pipe-hot-flibe-left"
+          }
+        ],
+        "fluid": {
+          "coolant": "flibe",
+          "temperature": 973.15,
+          "pressure": 200000,
+          "phase": "liquid",
+          "quality": 0,
+          "flowRate": 0
+        },
+        "nqa1": true,
+        "containedBy": "rv-1",
+        "fuelForm": "pebbles",
+        "pebbleDiameter": 30,
+        "pebbleCount": 619000,
+        "heavyMetalPerPebble": 1.5,
+        "enrichment": 0.1975,
+        "reflectorThickness": 0.4,
+        "thermalPower": 236000000.0
+      }
+    ],
+    [
+      "pump-1",
+      {
+        "id": "pump-1",
+        "type": "pump",
+        "label": "FLiBe Pump",
+        "position": {
+          "x": 48,
+          "y": 85
+        },
+        "rotation": 0,
+        "elevation": 2,
+        "diameter": 0.5,
+        "running": true,
+        "speed": 1,
+        "ratedFlow": 980,
+        "ratedHead": 10.5,
+        "orientation": "left-right",
+        "ports": [
+          {
+            "id": "pump-1-inlet",
+            "position": {
+              "x": -0.5,
+              "y": 0
+            },
+            "direction": "in"
+          },
+          {
+            "id": "pump-1-outlet",
+            "position": {
+              "x": 0.5,
+              "y": 0
+            },
+            "direction": "out"
+          },
+          {
+            "id": "pump-1-outlet2",
+            "position": {
+              "x": 0.3,
+              "y": -0.3
+            },
+            "direction": "out"
+          }
+        ],
+        "fluid": {
+          "coolant": "flibe",
+          "temperature": 873.15,
+          "pressure": 200000,
+          "phase": "liquid",
+          "quality": 0,
+          "flowRate": 0
+        },
+        "nqa1": true,
+        "containedBy": "bui-1",
+        "pressureRating": 20,
+        "material": "stainless-304",
+        "traceHeating": 20
+      }
+    ],
+    [
+      "turbine-1",
+      {
+        "id": "turbine-1",
+        "type": "turbine-generator",
+        "label": "Turbine-Generator",
+        "position": {
+          "x": 84,
+          "y": 75
+        },
+        "rotation": 0,
+        "elevation": 9,
+        "width": 15,
+        "height": 4,
+        "orientation": "left-right",
+        "stages": 1,
+        "running": true,
+        "power": 0,
+        "ratedPower": 80000000,
+        "ratedSteamFlow": 120,
+        "efficiency": 0.85,
+        "governorValve": 0.2,
+        "generatorEfficiency": 0.98,
+        "ports": [
+          {
+            "id": "inlet",
+            "position": {
+              "x": -7.5,
+              "y": 0
+            },
+            "direction": "in"
+          },
+          {
+            "id": "outlet",
+            "position": {
+              "x": 7.5,
+              "y": 0
+            },
+            "direction": "out"
+          }
+        ],
+        "designInletPressure": 5000000,
+        "inletFluid": {
+          "temperature": 319,
+          "pressure": 10000,
+          "phase": "vapor",
+          "quality": 1,
+          "flowRate": 0
+        },
+        "outletFluid": {
+          "temperature": 306,
+          "pressure": 5000,
+          "phase": "two-phase",
+          "quality": 0.9,
+          "flowRate": 0
+        },
+        "nqa1": true,
+        "pressureRating": 195
+      }
+    ],
+    [
+      "condenser-1",
+      {
+        "id": "condenser-1",
+        "type": "condenser",
+        "label": "Condenser",
+        "position": {
+          "x": 88.5,
+          "y": 75
+        },
+        "rotation": 0,
+        "elevation": 1,
+        "width": 8,
+        "height": 6,
+        "pressureRating": 2,
+        "heatRejection": 0,
+        "fillLevel": 0.17,
+        "coolingWaterTemp": 293,
+        "coolingWaterFlow": 50000,
+        "coolingCapacity": 680000000,
+        "tubeCount": 20000,
+        "ports": [
+          {
+            "id": "condenser-1-inlet",
+            "position": {
+              "x": -4,
+              "y": -3
+            },
+            "direction": "in"
+          },
+          {
+            "id": "condenser-1-bottom",
+            "position": {
+              "x": 0,
+              "y": 3
+            },
+            "direction": "out"
+          }
+        ],
+        "fluid": {
+          "temperature": 306,
+          "pressure": 5000,
+          "phase": "two-phase",
+          "quality": 0.1,
+          "flowRate": 0
+        },
+        "nqa1": true
+      }
+    ],
+    [
+      "cond-pump-1",
+      {
+        "id": "cond-pump-1",
+        "type": "pump",
+        "label": "Condensate Pump",
+        "position": {
+          "x": 88.5,
+          "y": 83
+        },
+        "rotation": 0,
+        "elevation": -2,
+        "diameter": 0.4,
+        "running": true,
+        "speed": 1,
+        "ratedFlow": 150,
+        "ratedHead": 100,
+        "orientation": "left-right",
+        "ports": [
+          {
+            "id": "cond-pump-1-inlet",
+            "position": {
+              "x": -0.3,
+              "y": 0
+            },
+            "direction": "in"
+          },
+          {
+            "id": "cond-pump-1-outlet",
+            "position": {
+              "x": 0.3,
+              "y": 0
+            },
+            "direction": "out"
+          }
+        ],
+        "fluid": {
+          "temperature": 306,
+          "pressure": 5000,
+          "phase": "liquid",
+          "quality": 0,
+          "flowRate": 0
+        },
+        "nqa1": true,
+        "pressureRating": 100
+      }
+    ],
+    [
+      "fw-pump-1",
+      {
+        "id": "fw-pump-1",
+        "type": "pump",
+        "label": "Feedwater Pump",
+        "position": {
+          "x": 80,
+          "y": 86
+        },
+        "rotation": 0,
+        "elevation": 0,
+        "diameter": 0.4,
+        "running": true,
+        "speed": 0.75,
+        "ratedFlow": 150,
+        "ratedHead": 650,
+        "orientation": "left-right",
+        "ports": [
+          {
+            "id": "fw-pump-1-inlet",
+            "position": {
+              "x": -0.3,
+              "y": 0
+            },
+            "direction": "in"
+          },
+          {
+            "id": "fw-pump-1-outlet",
+            "position": {
+              "x": 0.3,
+              "y": 0
+            },
+            "direction": "out"
+          }
+        ],
+        "fluid": {
+          "temperature": 306,
+          "pressure": 5000,
+          "phase": "liquid",
+          "quality": 0,
+          "flowRate": 0
+        },
+        "nqa1": true,
+        "pressureRating": 100
+      }
+    ],
+    [
+      "val-fwcv-1",
+      {
+        "id": "val-fwcv-1",
+        "type": "valve",
+        "label": "FW Check Valve",
+        "valveType": "check",
+        "position": {
+          "x": 74.5,
+          "y": 86
+        },
+        "rotation": 0,
+        "elevation": 0,
+        "diameter": 0.25,
+        "opening": 0,
+        "crackingPressure": 10000,
+        "ports": [
+          {
+            "id": "val-fwcv-1-in",
+            "position": {
+              "x": -0.1,
+              "y": 0
+            },
+            "direction": "in"
+          },
+          {
+            "id": "val-fwcv-1-out",
+            "position": {
+              "x": 0.1,
+              "y": 0
+            },
+            "direction": "out"
+          }
+        ],
+        "fluid": {
+          "temperature": 306,
+          "pressure": 5000,
+          "phase": "liquid",
+          "quality": 0,
+          "flowRate": 0
+        },
+        "nqa1": true,
+        "pressureRating": 195
+      }
+    ],
+    [
+      "pipe-pump-1-rv-1",
+      {
+        "id": "pipe-pump-1-rv-1",
+        "type": "pipe",
+        "label": "Pipe: FLiBe Pump to FLiBe Vessel",
+        "position": {
+          "x": 47.39,
+          "y": 84.62
+        },
+        "rotation": -2.5829933382462307,
+        "diameter": 0.5,
+        "thickness": 0.01,
+        "length": 10.3,
+        "pressureRating": 20,
+        "ports": [
+          {
+            "id": "pipe-pump-1-rv-1-left",
+            "position": {
+              "x": 0,
+              "y": 0
+            },
+            "direction": "both"
+          },
+          {
+            "id": "pipe-pump-1-rv-1-right",
+            "position": {
+              "x": 10.3,
+              "y": 0
+            },
+            "direction": "both"
+          }
+        ],
+        "fluid": {
+          "coolant": "flibe",
+          "temperature": 873.15,
+          "pressure": 200000,
+          "phase": "liquid",
+          "quality": 0,
+          "flowRate": 0
+        },
+        "elevation": 2,
+        "endPosition": {
+          "x": 41.91,
+          "y": 81.19
+        },
+        "endElevation": 6.5,
+        "containedBy": "bui-1",
+        "nqa1": true,
+        "material": "stainless-304",
+        "traceHeating": 20
+      }
+    ],
+    [
+      "pipe-condenser-1-cond-pump-1",
+      {
+        "id": "pipe-condenser-1-cond-pump-1",
+        "type": "pipe",
+        "label": "Pipe: Condenser to Condensate Pump",
+        "position": {
+          "x": 88.5,
+          "y": 79.5
+        },
+        "rotation": 1.5707963267948966,
+        "diameter": 0.564,
+        "thickness": 0.01,
+        "length": 6.8,
+        "pressureRating": 6,
+        "ports": [
+          {
+            "id": "pipe-condenser-1-cond-pump-1-left",
+            "position": {
+              "x": 0,
+              "y": 0
+            },
+            "direction": "both"
+          },
+          {
+            "id": "pipe-condenser-1-cond-pump-1-right",
+            "position": {
+              "x": 6.8,
+              "y": 0
+            },
+            "direction": "both"
+          }
+        ],
+        "fluid": {
+          "temperature": 306,
+          "pressure": 5000,
+          "phase": "liquid",
+          "quality": 0,
+          "flowRate": 0
+        },
+        "elevation": 1.1,
+        "endPosition": {
+          "x": 88.5,
+          "y": 82.5
+        },
+        "endElevation": -2,
+        "nqa1": true
+      }
+    ],
+    [
+      "bui-ctl",
+      {
+        "id": "bui-ctl",
+        "type": "building",
+        "label": "Control Building",
+        "sealing": "sealed",
+        "position": {
+          "x": 80,
+          "y": 60
+        },
+        "rotation": 0,
+        "elevation": 0,
+        "shape": "rectangle",
+        "width": 12.5,
+        "length": 9,
+        "height": 5,
+        "wallThickness": 0.6,
+        "steelForm": "rebar",
+        "steelFraction": 0.0351,
+        "pressureRating": 2,
+        "fillLevel": 0,
+        "ports": [],
+        "fluid": {
+          "temperature": 293,
+          "pressure": 101325,
+          "phase": "vapor",
+          "quality": 1,
+          "flowRate": 0
+        },
+        "initialNcg": {
+          "N2": 0.78,
+          "O2": 0.21,
+          "Ar": 0.009
+        },
+        "nqa1": true
+      }
+    ],
+    [
+      "ctl-rods-1",
+      {
+        "id": "ctl-rods-1",
+        "type": "controller",
+        "controllerType": "pid",
+        "label": "Rod Control (Core Outlet T)",
+        "position": {
+          "x": 76.5,
+          "y": 62
+        },
+        "rotation": 0,
+        "elevation": 0,
+        "width": 2.5,
+        "height": 2.5,
+        "ports": [],
+        "pid": {
+          "sensor": {
+            "kind": "node-temperature",
+            "targetId": "cb-1"
+          },
+          "setpoint": 973.15,
+          "actuator": {
+            "kind": "control-rods",
+            "targetId": "",
+            "min": 0,
+            "max": 1,
+            "rateLimit": 0.001
+          }
+        },
+        "containedBy": "bui-ctl"
+      }
+    ],
+    [
+      "ctl-sgp-1",
+      {
+        "id": "ctl-sgp-1",
+        "type": "controller",
+        "controllerType": "pid",
+        "label": "Boiler Pressure (Governor)",
+        "position": {
+          "x": 80,
+          "y": 62
+        },
+        "rotation": 0,
+        "elevation": 0,
+        "width": 2.5,
+        "height": 2.5,
+        "ports": [],
+        "pid": {
+          "sensor": {
+            "kind": "node-pressure",
+            "targetId": "boiler-1-shell"
+          },
+          "setpoint": 5000000,
+          "invert": true,
+          "actuator": {
+            "kind": "governor-valve",
+            "targetId": "turbine-1",
+            "min": 0.02,
+            "max": 1,
+            "rateLimit": 0.05
+          }
+        },
+        "containedBy": "bui-ctl"
+      }
+    ],
+    [
+      "ctl-sgl-1",
+      {
+        "id": "ctl-sgl-1",
+        "type": "controller",
+        "controllerType": "pid",
+        "label": "Boiler Level (3-elem FW)",
+        "position": {
+          "x": 83.5,
+          "y": 62
+        },
+        "rotation": 0,
+        "elevation": 0,
+        "width": 2.5,
+        "height": 2.5,
+        "ports": [],
+        "pid": {
+          "sensor": {
+            "kind": "node-level",
+            "targetId": "boiler-1-shell"
+          },
+          "setpoint": 6,
+          "feedforward": {
+            "kind": "connection-flow",
+            "targetId": "flow-boiler-1-turbine-1"
+          },
+          "actuator": {
+            "kind": "pump-speed",
+            "targetId": "fw-pump-1",
+            "min": 0.05,
+            "max": 1,
+            "rateLimit": 0.05
+          }
+        },
+        "containedBy": "bui-ctl"
+      }
+    ],
+    [
+      "ihx-1",
+      {
+        "id": "ihx-1",
+        "type": "heatExchanger",
+        "label": "Salt Exchanger 1",
+        "position": {
+          "x": 47.5,
+          "y": 73
+        },
+        "rotation": 0,
+        "elevation": 1,
+        "width": 2.6,
+        "height": 6,
+        "hxType": "straight",
+        "primaryFluid": {
+          "coolant": "flibe",
+          "temperature": 923.15,
+          "pressure": 200000,
+          "phase": "liquid",
+          "quality": 0,
+          "flowRate": 0
+        },
+        "secondaryFluid": {
+          "temperature": 823.15,
+          "pressure": 130000,
+          "phase": "liquid",
+          "quality": 0,
+          "flowRate": 0,
+          "coolant": "nitrate"
+        },
+        "tubeCount": 3200,
+        "ports": [
+          {
+            "id": "ihx-1-tube-bottom",
+            "position": {
+              "x": 0,
+              "y": 5.3
+            },
+            "direction": "both",
+            "connectedTo": "pipe-flibe-12-left"
+          },
+          {
+            "id": "ihx-1-tube-top",
+            "position": {
+              "x": 0,
+              "y": -5.3
+            },
+            "direction": "both",
+            "connectedTo": "pipe-hot-flibe-right"
+          },
+          {
+            "id": "ihx-1-shell-1",
+            "position": {
+              "x": -1.6,
+              "y": 1.3499999999999999
+            },
+            "direction": "both",
+            "connectedTo": "pipe-hot-salt-left"
+          },
+          {
+            "id": "ihx-1-shell-2",
+            "position": {
+              "x": 1.6,
+              "y": -1.3499999999999999
+            },
+            "direction": "both"
+          }
+        ],
+        "pressureRating": 20,
+        "plenumLength": 0.8,
+        "tubePressureRating": 20,
+        "shellPressureRating": 20,
+        "orientation": "vertical",
+        "tubeOD": 0.019,
+        "nqa1": true,
+        "material": "stainless-304",
+        "containedBy": "bui-1"
+      }
+    ],
+    [
+      "ihx-2",
+      {
+        "id": "ihx-2",
+        "type": "heatExchanger",
+        "label": "Salt Exchanger 2",
+        "position": {
+          "x": 54,
+          "y": 71
+        },
+        "rotation": 0,
+        "elevation": 1,
+        "width": 2.6,
+        "height": 6,
+        "hxType": "straight",
+        "primaryFluid": {
+          "coolant": "flibe",
+          "temperature": 873.15,
+          "pressure": 200000,
+          "phase": "liquid",
+          "quality": 0,
+          "flowRate": 0
+        },
+        "secondaryFluid": {
+          "temperature": 703.15,
+          "pressure": 130000,
+          "phase": "liquid",
+          "quality": 0,
+          "flowRate": 0,
+          "coolant": "nitrate"
+        },
+        "tubeCount": 3200,
+        "ports": [
+          {
+            "id": "ihx-2-tube-bottom",
+            "position": {
+              "x": 0,
+              "y": 5.3
+            },
+            "direction": "both",
+            "connectedTo": "pipe-flibe-12-right"
+          },
+          {
+            "id": "ihx-2-tube-top",
+            "position": {
+              "x": 0,
+              "y": -5.3
+            },
+            "direction": "both",
+            "connectedTo": "pipe-he-23-left"
+          },
+          {
+            "id": "ihx-2-shell-1",
+            "position": {
+              "x": -1.6,
+              "y": 1.3499999999999999
+            },
+            "direction": "both"
+          },
+          {
+            "id": "ihx-2-shell-2",
+            "position": {
+              "x": 1.6,
+              "y": -1.3499999999999999
+            },
+            "direction": "both"
+          }
+        ],
+        "pressureRating": 20,
+        "plenumLength": 0.8,
+        "tubePressureRating": 20,
+        "shellPressureRating": 20,
+        "orientation": "vertical",
+        "tubeOD": 0.019,
+        "nqa1": true,
+        "material": "stainless-304",
+        "containedBy": "bui-1"
+      }
+    ],
+    [
+      "pipe-hot-flibe",
+      {
+        "id": "pipe-hot-flibe",
+        "type": "pipe",
+        "label": "Pipe: Pebble Core to Salt Exchanger 1",
+        "position": {
+          "x": 40,
+          "y": 80
+        },
+        "rotation": -0.7509290623979403,
+        "diameter": 0.5,
+        "thickness": 0.01,
+        "length": 13.5,
+        "pressureRating": 20,
+        "ports": [
+          {
+            "id": "pipe-hot-flibe-left",
+            "position": {
+              "x": 0,
+              "y": 0
+            },
+            "direction": "both",
+            "connectedTo": "cb-1-outlet"
+          },
+          {
+            "id": "pipe-hot-flibe-right",
+            "position": {
+              "x": 13.5,
+              "y": 0
+            },
+            "direction": "both",
+            "connectedTo": "ihx-1-tube-top"
+          }
+        ],
+        "fluid": {
+          "coolant": "flibe",
+          "temperature": 973.15,
+          "pressure": 200000,
+          "phase": "liquid",
+          "quality": 0,
+          "flowRate": 0
+        },
+        "elevation": 6.6,
+        "endPosition": {
+          "x": 47.5,
+          "y": 73
+        },
+        "endElevation": 7.8,
+        "containedBy": "bui-1",
+        "nqa1": true,
+        "material": "stainless-304",
+        "traceHeating": 20
+      }
+    ],
+    [
+      "pipe-flibe-12",
+      {
+        "id": "pipe-flibe-12",
+        "type": "pipe",
+        "label": "Pipe: Salt Exchanger 1 to Salt Exchanger 2",
+        "position": {
+          "x": 47.5,
+          "y": 73
+        },
+        "rotation": -0.2984989315861793,
+        "diameter": 0.5,
+        "thickness": 0.01,
+        "length": 8.8,
+        "pressureRating": 20,
+        "ports": [
+          {
+            "id": "pipe-flibe-12-left",
+            "position": {
+              "x": 0,
+              "y": 0
+            },
+            "direction": "both",
+            "connectedTo": "ihx-1-tube-bottom"
+          },
+          {
+            "id": "pipe-flibe-12-right",
+            "position": {
+              "x": 8.8,
+              "y": 0
+            },
+            "direction": "both",
+            "connectedTo": "ihx-2-tube-bottom"
+          }
+        ],
+        "fluid": {
+          "coolant": "flibe",
+          "temperature": 923.15,
+          "pressure": 200000,
+          "phase": "liquid",
+          "quality": 0,
+          "flowRate": 0
+        },
+        "elevation": 0.2,
+        "endPosition": {
+          "x": 54,
+          "y": 71
+        },
+        "endElevation": 0.2,
+        "containedBy": "bui-1",
+        "nqa1": true,
+        "material": "stainless-304",
+        "traceHeating": 20
+      }
+    ],
+    [
+      "hot-tank",
+      {
+        "id": "hot-tank",
+        "type": "tank",
+        "label": "Hot Salt Tank",
+        "position": {
+          "x": 82,
+          "y": 112
+        },
+        "rotation": 0,
+        "elevation": 0,
+        "width": 13.81976597885342,
+        "height": 10,
+        "fillLevel": 0.6,
+        "pressureRating": 5,
+        "ports": [
+          {
+            "id": "hot-tank-top",
+            "position": {
+              "x": 0,
+              "y": -5
+            },
+            "direction": "both",
+            "connectedTo": "pipe-cover-gas-left"
+          },
+          {
+            "id": "hot-tank-bottom",
+            "position": {
+              "x": 0,
+              "y": 5
+            },
+            "direction": "both"
+          },
+          {
+            "id": "hot-tank-left",
+            "position": {
+              "x": -6.90988298942671,
+              "y": 0
+            },
+            "direction": "both",
+            "connectedTo": "pipe-hot-salt-right"
+          },
+          {
+            "id": "hot-tank-right",
+            "position": {
+              "x": 6.90988298942671,
+              "y": 0
+            },
+            "direction": "both"
+          },
+          {
+            "id": "hot-tank-north",
+            "position": {
+              "x": 0,
+              "y": 0
+            },
+            "direction": "both",
+            "planSide": "N"
+          },
+          {
+            "id": "hot-tank-south",
+            "position": {
+              "x": 0,
+              "y": 0
+            },
+            "direction": "both",
+            "planSide": "S"
+          }
+        ],
+        "fluid": {
+          "temperature": 823.15,
+          "pressure": 130000,
+          "steamPressure": 130000,
+          "phase": "two-phase",
+          "quality": 0.04000000000000001,
+          "flowRate": 0,
+          "coolant": "nitrate",
+          "ncg": {
+            "N2": 28493.48750657743,
+            "O2": 0,
+            "H2": 0,
+            "He": 0,
+            "CO": 0,
+            "CO2": 0,
+            "Xe": 0,
+            "Ar": 0,
+            "CsI": 0,
+            "FuelVapor": 0,
+            "HCl": 0
+          },
+          "volume": 1500
+        },
+        "nqa1": false,
+        "initialNcg": {
+          "N2": 1.3
+        },
+        "material": "stainless-304"
+      }
+    ],
+    [
+      "cold-tank",
+      {
+        "id": "cold-tank",
+        "type": "tank",
+        "label": "Cold Salt Tank",
+        "position": {
+          "x": 60,
+          "y": 112
+        },
+        "rotation": 0,
+        "elevation": 0,
+        "width": 13.81976597885342,
+        "height": 10,
+        "fillLevel": 0.4,
+        "pressureRating": 5,
+        "ports": [
+          {
+            "id": "cold-tank-top",
+            "position": {
+              "x": 0,
+              "y": -5
+            },
+            "direction": "both",
+            "connectedTo": "pipe-cover-gas-right"
+          },
+          {
+            "id": "cold-tank-bottom",
+            "position": {
+              "x": 0,
+              "y": 5
+            },
+            "direction": "both"
+          },
+          {
+            "id": "cold-tank-left",
+            "position": {
+              "x": -6.90988298942671,
+              "y": 0
+            },
+            "direction": "both"
+          },
+          {
+            "id": "cold-tank-right",
+            "position": {
+              "x": 6.90988298942671,
+              "y": 0
+            },
+            "direction": "both"
+          },
+          {
+            "id": "cold-tank-north",
+            "position": {
+              "x": 0,
+              "y": 0
+            },
+            "direction": "both",
+            "planSide": "N"
+          },
+          {
+            "id": "cold-tank-south",
+            "position": {
+              "x": 0,
+              "y": 0
+            },
+            "direction": "both",
+            "planSide": "S"
+          }
+        ],
+        "fluid": {
+          "temperature": 568.15,
+          "pressure": 130000,
+          "steamPressure": 130000,
+          "phase": "two-phase",
+          "quality": 0.06,
+          "flowRate": 0,
+          "coolant": "nitrate",
+          "ncg": {
+            "N2": 41282.08086075722,
+            "O2": 0,
+            "H2": 0,
+            "He": 0,
+            "CO": 0,
+            "CO2": 0,
+            "Xe": 0,
+            "Ar": 0,
+            "CsI": 0,
+            "FuelVapor": 0,
+            "HCl": 0
+          },
+          "volume": 1500
+        },
+        "nqa1": false,
+        "initialNcg": {
+          "N2": 1.3
+        },
+        "material": "low-alloy-steel"
+      }
+    ],
+    [
+      "cold-salt-pump",
+      {
+        "id": "cold-salt-pump",
+        "type": "pump",
+        "label": "Cold Salt Pump",
+        "position": {
+          "x": 66,
+          "y": 101
+        },
+        "rotation": 0,
+        "elevation": 0,
+        "diameter": 0.5149603149604725,
+        "running": true,
+        "speed": 0.85,
+        "ratedRpm": 1800,
+        "flywheelInertia": 0,
+        "ratedFlow": 620,
+        "ratedHead": 14,
+        "pressureRating": 20,
+        "motorElevation": 0.5,
+        "initialFill": "primed",
+        "dischargeCheck": false,
+        "ports": [
+          {
+            "id": "cold-salt-pump-inlet",
+            "position": {
+              "x": 0,
+              "y": 0.8368105118107677
+            },
+            "direction": "in"
+          },
+          {
+            "id": "cold-salt-pump-outlet",
+            "position": {
+              "x": -0.6727956514958573,
+              "y": 0.1840983125983689
+            },
+            "direction": "out",
+            "connectedTo": "pipe-cold-lift-left"
+          }
+        ],
+        "fluid": {
+          "temperature": 568.15,
+          "pressure": 130000,
+          "phase": "liquid",
+          "quality": 0,
+          "flowRate": 0,
+          "coolant": "nitrate"
+        },
+        "orientation": "right-left",
+        "matchUpstream": true,
+        "pumpType": "centrifugal",
+        "efficiency": 0.85,
+        "npshRequired": 5,
+        "nqa1": false,
+        "material": "stainless-304"
+      }
+    ],
+    [
+      "hot-salt-pump",
+      {
+        "id": "hot-salt-pump",
+        "type": "pump",
+        "label": "Hot Salt Pump",
+        "position": {
+          "x": 76,
+          "y": 101
+        },
+        "rotation": 0,
+        "elevation": 0,
+        "diameter": 0.5149603149604725,
+        "running": true,
+        "speed": 0.75,
+        "ratedRpm": 1800,
+        "flywheelInertia": 0,
+        "ratedFlow": 620,
+        "ratedHead": 16,
+        "pressureRating": 20,
+        "motorElevation": 0.5,
+        "initialFill": "primed",
+        "dischargeCheck": false,
+        "ports": [
+          {
+            "id": "hot-salt-pump-inlet",
+            "position": {
+              "x": 0,
+              "y": 0.8368105118107677
+            },
+            "direction": "in"
+          },
+          {
+            "id": "hot-salt-pump-outlet",
+            "position": {
+              "x": 0.6727956514958573,
+              "y": 0.1840983125983689
+            },
+            "direction": "out"
+          }
+        ],
+        "fluid": {
+          "temperature": 823.15,
+          "pressure": 130000,
+          "phase": "liquid",
+          "quality": 0,
+          "flowRate": 0,
+          "coolant": "nitrate"
+        },
+        "orientation": "left-right",
+        "matchUpstream": true,
+        "pumpType": "centrifugal",
+        "efficiency": 0.85,
+        "npshRequired": 5,
+        "nqa1": false,
+        "material": "stainless-304"
+      }
+    ],
+    [
+      "boiler-1",
+      {
+        "id": "boiler-1",
+        "type": "heatExchanger",
+        "label": "Salt Boiler",
+        "position": {
+          "x": 71.5,
+          "y": 76
+        },
+        "rotation": 0,
+        "elevation": 1,
+        "width": 4,
+        "height": 12,
+        "hxType": "utube",
+        "primaryFluid": {
+          "temperature": 583.15,
+          "pressure": 130000,
+          "steamPressure": 15000000,
+          "phase": "liquid",
+          "quality": 0,
+          "flowRate": 0,
+          "coolant": "nitrate"
+        },
+        "secondaryFluid": {
+          "temperature": 537,
+          "pressure": 5000000,
+          "phase": "two-phase",
+          "quality": 0.031,
+          "flowRate": 0
+        },
+        "tubeCount": 4000,
+        "ports": [
+          {
+            "id": "boiler-1-tube-1",
+            "position": {
+              "x": -0.6,
+              "y": 6.953939201416945
+            },
+            "direction": "both"
+          },
+          {
+            "id": "boiler-1-tube-2",
+            "position": {
+              "x": 0.6,
+              "y": 6.953939201416945
+            },
+            "direction": "both"
+          },
+          {
+            "id": "boiler-1-shell-1",
+            "position": {
+              "x": -2,
+              "y": 1.7999999999999998
+            },
+            "direction": "both"
+          },
+          {
+            "id": "boiler-1-shell-2",
+            "position": {
+              "x": 0,
+              "y": -8
+            },
+            "direction": "both"
+          }
+        ],
+        "pressureRating": 90,
+        "plenumLength": 1,
+        "tubePressureRating": 100,
+        "shellPressureRating": 90,
+        "orientation": "vertical",
+        "tubeOD": 0.019,
+        "nqa1": false,
+        "material": "stainless-304"
+      }
+    ],
+    [
+      "salt-check-valve",
+      {
+        "id": "salt-check-valve",
+        "type": "valve",
+        "label": "Salt Check Valve",
+        "position": {
+          "x": 63,
+          "y": 96
+        },
+        "rotation": 0,
+        "diameter": 0.5,
+        "opening": 0,
+        "valveType": "check",
+        "pressureRating": 20,
+        "crackingPressure": 10000,
+        "ports": [
+          {
+            "id": "salt-check-valve-inlet",
+            "position": {
+              "x": -0.5,
+              "y": 0
+            },
+            "direction": "in",
+            "connectedTo": "pipe-cold-lift-right"
+          },
+          {
+            "id": "salt-check-valve-outlet",
+            "position": {
+              "x": 0.5,
+              "y": 0
+            },
+            "direction": "out",
+            "connectedTo": "pipe-cold-salt-left"
+          }
+        ],
+        "fluid": {
+          "temperature": 568.15,
+          "pressure": 130000,
+          "phase": "liquid",
+          "quality": 0,
+          "flowRate": 0,
+          "coolant": "nitrate"
+        },
+        "nqa1": false,
+        "checkValveType": "swing",
+        "material": "low-alloy-steel"
+      }
+    ],
+    [
+      "pipe-cold-lift",
+      {
+        "id": "pipe-cold-lift",
+        "type": "pipe",
+        "label": "Pipe: Cold Salt Pump to Salt Check Valve",
+        "position": {
+          "x": 65.32720434850414,
+          "y": 101
+        },
+        "rotation": -2.0854169933702553,
+        "diameter": 0.5,
+        "thickness": 0.004981387122293077,
+        "length": 7.6,
+        "pressureRating": 20,
+        "ports": [
+          {
+            "id": "pipe-cold-lift-left",
+            "position": {
+              "x": 0,
+              "y": 0
+            },
+            "direction": "both",
+            "connectedTo": "cold-salt-pump-outlet"
+          },
+          {
+            "id": "pipe-cold-lift-right",
+            "position": {
+              "x": 7.6,
+              "y": 0
+            },
+            "direction": "both",
+            "connectedTo": "salt-check-valve-inlet"
+          }
+        ],
+        "fluid": {
+          "coolant": "nitrate",
+          "temperature": 568.15,
+          "pressure": 300000,
+          "phase": "liquid",
+          "quality": 0,
+          "flowRate": 0
+        },
+        "elevation": 0.5522949377951067,
+        "endPosition": {
+          "x": 62.5,
+          "y": 96
+        },
+        "endElevation": 0,
+        "nqa1": false,
+        "traceHeating": 10
+      }
+    ],
+    [
+      "pipe-cold-salt",
+      {
+        "id": "pipe-cold-salt",
+        "type": "pipe",
+        "label": "Pipe: Salt Check Valve to Salt Exchanger 2",
+        "position": {
+          "x": 63.5,
+          "y": 96
+        },
+        "rotation": -1.7750504896612775,
+        "diameter": 0.5,
+        "thickness": 0.004981387122293077,
+        "length": 27.4,
+        "pressureRating": 20,
+        "ports": [
+          {
+            "id": "pipe-cold-salt-left",
+            "position": {
+              "x": 0,
+              "y": 0
+            },
+            "direction": "both",
+            "connectedTo": "salt-check-valve-outlet"
+          },
+          {
+            "id": "pipe-cold-salt-right",
+            "position": {
+              "x": 20.4,
+              "y": 0
+            },
+            "direction": "both",
+            "connectedTo": "ihx-4-shell-2"
+          }
+        ],
+        "fluid": {
+          "coolant": "nitrate",
+          "temperature": 568.15,
+          "pressure": 300000,
+          "phase": "liquid",
+          "quality": 0,
+          "flowRate": 0
+        },
+        "elevation": 0,
+        "endPosition": {
+          "x": 55.3,
+          "y": 72
+        },
+        "endElevation": 1.5,
+        "nqa1": false,
+        "traceHeating": 30
+      }
+    ],
+    [
+      "pipe-hot-salt",
+      {
+        "id": "pipe-hot-salt",
+        "type": "pipe",
+        "label": "Pipe: Salt Exchanger 1 to Hot Salt Tank",
+        "position": {
+          "x": 45.9,
+          "y": 73
+        },
+        "rotation": 0.9282786376972934,
+        "diameter": 0.5,
+        "thickness": 0.004981387122293077,
+        "length": 68.7,
+        "pressureRating": 20,
+        "ports": [
+          {
+            "id": "pipe-hot-salt-left",
+            "position": {
+              "x": 0,
+              "y": 0
+            },
+            "direction": "both",
+            "connectedTo": "ihx-1-shell-1"
+          },
+          {
+            "id": "pipe-hot-salt-right",
+            "position": {
+              "x": 68.7,
+              "y": 0
+            },
+            "direction": "both",
+            "connectedTo": "hot-tank-left"
+          }
+        ],
+        "fluid": {
+          "coolant": "nitrate",
+          "temperature": 823.15,
+          "pressure": 300000,
+          "phase": "liquid",
+          "quality": 0,
+          "flowRate": 0
+        },
+        "elevation": 6.5,
+        "endPosition": {
+          "x": 75.0901170105733,
+          "y": 112
+        },
+        "endElevation": 8.5,
+        "nqa1": false,
+        "material": "stainless-304",
+        "traceHeating": 60
+      }
+    ],
+    [
+      "pipe-cover-gas",
+      {
+        "id": "pipe-cover-gas",
+        "type": "pipe",
+        "label": "Pipe: Hot Salt Tank to Cold Salt Tank",
+        "position": {
+          "x": 82,
+          "y": 112
+        },
+        "rotation": 3.141592653589793,
+        "diameter": 0.3,
+        "thickness": 0.003840164344329083,
+        "length": 28.6,
+        "pressureRating": 5,
+        "ports": [
+          {
+            "id": "pipe-cover-gas-left",
+            "position": {
+              "x": 0,
+              "y": 0
+            },
+            "direction": "both",
+            "connectedTo": "hot-tank-top"
+          },
+          {
+            "id": "pipe-cover-gas-right",
+            "position": {
+              "x": 28.6,
+              "y": 0
+            },
+            "direction": "both",
+            "connectedTo": "cold-tank-top"
+          }
+        ],
+        "fluid": {
+          "coolant": "nitrate",
+          "temperature": 693.15,
+          "pressure": 130000,
+          "phase": "vapor",
+          "quality": 1,
+          "flowRate": 0
+        },
+        "elevation": 10,
+        "endPosition": {
+          "x": 60,
+          "y": 112
+        },
+        "endElevation": 10,
+        "nqa1": false,
+        "material": "stainless-304",
+        "initialNcg": {
+          "N2": 1.3
+        }
+      }
+    ],
+    [
+      "ctl-salt-1",
+      {
+        "id": "ctl-salt-1",
+        "type": "controller",
+        "controllerType": "pid",
+        "label": "Hot Salt Temperature (Cold Pump)",
+        "position": {
+          "x": 80,
+          "y": 58
+        },
+        "rotation": 0,
+        "elevation": 0,
+        "width": 2.5,
+        "height": 2.5,
+        "ports": [],
+        "pid": {
+          "sensor": {
+            "kind": "node-temperature",
+            "targetId": "ihx-1-shell"
+          },
+          "setpoint": 823.15,
+          "invert": true,
+          "actuator": {
+            "kind": "pump-speed",
+            "targetId": "cold-salt-pump",
+            "min": 0.05,
+            "max": 1.1,
+            "rateLimit": 0.02
+          }
+        },
+        "containedBy": "bui-ctl"
+      }
+    ],
+    [
+      "ctl-salt-2",
+      {
+        "id": "ctl-salt-2",
+        "type": "controller",
+        "controllerType": "pid",
+        "label": "Boiler Salt Flow (Hot Pump)",
+        "position": {
+          "x": 84,
+          "y": 58
+        },
+        "rotation": 0,
+        "elevation": 0,
+        "width": 2.5,
+        "height": 2.5,
+        "ports": [],
+        "pid": {
+          "sensor": {
+            "kind": "connection-flow",
+            "targetId": "flow-hot-tank-hot-salt-pump"
+          },
+          "setpoint": 610,
+          "actuator": {
+            "kind": "pump-speed",
+            "targetId": "hot-salt-pump",
+            "min": 0.05,
+            "max": 1.1,
+            "rateLimit": 0.05
+          }
+        },
+        "containedBy": "bui-ctl"
+      }
+    ]
+  ],
+  "connections": [
+    {
+      "fromComponentId": "rv-1",
+      "fromPortId": "rv-1-core-in",
+      "toComponentId": "cb-1",
+      "toPortId": "cb-1-inlet",
+      "fromElevation": 0.3,
+      "toElevation": 0,
+      "flowArea": 3.0,
+      "length": 1,
+      "resistanceCoeff": 3
+    },
+    {
+      "fromComponentId": "pump-1",
+      "fromPortId": "pump-1-outlet",
+      "toComponentId": "pipe-pump-1-rv-1",
+      "toPortId": "pipe-pump-1-rv-1-left",
+      "fromElevation": 0,
+      "toElevation": 0.25,
+      "resistanceCoeff": 1.5
+    },
+    {
+      "fromComponentId": "pipe-pump-1-rv-1",
+      "fromPortId": "pipe-pump-1-rv-1-right",
+      "toComponentId": "rv-1",
+      "toPortId": "rv-1-cold-leg",
+      "fromElevation": 0.25,
+      "toElevation": 4.5,
+      "resistanceCoeff": 1.5
+    },
+    {
+      "fromComponentId": "turbine-1",
+      "fromPortId": "outlet",
+      "toComponentId": "condenser-1",
+      "toPortId": "condenser-1-inlet",
+      "fromElevation": 0,
+      "toElevation": 6,
+      "flowArea": 5,
+      "length": 7.3,
+      "resistanceCoeff": 1
+    },
+    {
+      "fromComponentId": "condenser-1",
+      "fromPortId": "condenser-1-bottom",
+      "toComponentId": "pipe-condenser-1-cond-pump-1",
+      "toPortId": "pipe-condenser-1-cond-pump-1-left",
+      "fromElevation": 0.1,
+      "toElevation": 0.28,
+      "resistanceCoeff": 2.5
+    },
+    {
+      "fromComponentId": "pipe-condenser-1-cond-pump-1",
+      "fromPortId": "pipe-condenser-1-cond-pump-1-right",
+      "toComponentId": "cond-pump-1",
+      "toPortId": "cond-pump-1-inlet",
+      "fromElevation": 0.28,
+      "toElevation": 0,
+      "resistanceCoeff": 2.5
+    },
+    {
+      "fromComponentId": "cond-pump-1",
+      "fromPortId": "cond-pump-1-outlet",
+      "toComponentId": "fw-pump-1",
+      "toPortId": "fw-pump-1-inlet",
+      "fromElevation": 0,
+      "toElevation": 0,
+      "flowArea": 0.05,
+      "length": 9.6
+    },
+    {
+      "fromComponentId": "fw-pump-1",
+      "fromPortId": "fw-pump-1-outlet",
+      "toComponentId": "val-fwcv-1",
+      "toPortId": "val-fwcv-1-in",
+      "fromElevation": 0,
+      "toElevation": 0,
+      "flowArea": 0.05,
+      "length": 8.4
+    },
+    {
+      "fromComponentId": "cb-1",
+      "fromPortId": "cb-1-outlet",
+      "toComponentId": "pipe-hot-flibe",
+      "toPortId": "pipe-hot-flibe-left",
+      "fromElevation": 4.3,
+      "toElevation": 0.25,
+      "resistanceCoeff": 2.5
+    },
+    {
+      "fromComponentId": "pipe-hot-flibe",
+      "fromPortId": "pipe-hot-flibe-right",
+      "toComponentId": "ihx-1",
+      "toPortId": "ihx-1-tube-top",
+      "fromElevation": 0.25,
+      "toElevation": 6.8,
+      "resistanceCoeff": 2.5
+    },
+    {
+      "fromComponentId": "ihx-1",
+      "fromPortId": "ihx-1-tube-bottom",
+      "toComponentId": "pipe-flibe-12",
+      "toPortId": "pipe-flibe-12-left",
+      "fromElevation": -0.8,
+      "toElevation": 0.25,
+      "resistanceCoeff": 2.5
+    },
+    {
+      "fromComponentId": "pipe-flibe-12",
+      "fromPortId": "pipe-flibe-12-right",
+      "toComponentId": "ihx-2",
+      "toPortId": "ihx-2-tube-bottom",
+      "fromElevation": 0.25,
+      "toElevation": -0.8,
+      "resistanceCoeff": 2.5
+    },
+    {
+      "fromComponentId": "ihx-2",
+      "fromPortId": "ihx-2-tube-top",
+      "toComponentId": "pump-1",
+      "toPortId": "pump-1-inlet",
+      "fromElevation": 6.8,
+      "toElevation": 0,
+      "flowArea": 0.196,
+      "length": 16
+    },
+    {
+      "fromComponentId": "cold-tank",
+      "fromPortId": "cold-tank-right",
+      "toComponentId": "cold-salt-pump",
+      "toPortId": "cold-salt-pump-inlet",
+      "fromElevation": 0.4,
+      "toElevation": -0.10041726141729201,
+      "flowArea": 0.283,
+      "length": 16.7,
+      "resistanceCoeff": 2.5
+    },
+    {
+      "fromComponentId": "cold-salt-pump",
+      "fromPortId": "cold-salt-pump-outlet",
+      "toComponentId": "pipe-cold-lift",
+      "toPortId": "pipe-cold-lift-left",
+      "fromElevation": 0.5522949377951067,
+      "toElevation": 0.25,
+      "resistanceCoeff": 2.5
+    },
+    {
+      "fromComponentId": "pipe-cold-lift",
+      "fromPortId": "pipe-cold-lift-right",
+      "toComponentId": "salt-check-valve",
+      "toPortId": "salt-check-valve-inlet",
+      "fromElevation": 0.25,
+      "toElevation": 0.5,
+      "resistanceCoeff": 2.5
+    },
+    {
+      "fromComponentId": "salt-check-valve",
+      "fromPortId": "salt-check-valve-outlet",
+      "toComponentId": "pipe-cold-salt",
+      "toPortId": "pipe-cold-salt-left",
+      "fromElevation": 0.5,
+      "toElevation": 0.25,
+      "resistanceCoeff": 2.5
+    },
+    {
+      "fromComponentId": "pipe-cold-salt",
+      "fromPortId": "pipe-cold-salt-right",
+      "toComponentId": "ihx-2",
+      "toPortId": "ihx-2-shell-2",
+      "fromElevation": 0.25,
+      "toElevation": 0.5,
+      "resistanceCoeff": 2.5
+    },
+    {
+      "fromComponentId": "ihx-2",
+      "fromPortId": "ihx-2-shell-1",
+      "toComponentId": "ihx-1",
+      "toPortId": "ihx-1-shell-2",
+      "fromElevation": 5.5,
+      "toElevation": 0.5,
+      "flowArea": 0.196,
+      "length": 16.8,
+      "resistanceCoeff": 2.5
+    },
+    {
+      "fromComponentId": "ihx-1",
+      "fromPortId": "ihx-1-shell-1",
+      "toComponentId": "pipe-hot-salt",
+      "toPortId": "pipe-hot-salt-left",
+      "fromElevation": 5.5,
+      "toElevation": 0.25,
+      "resistanceCoeff": 2.5
+    },
+    {
+      "fromComponentId": "pipe-hot-salt",
+      "fromPortId": "pipe-hot-salt-right",
+      "toComponentId": "hot-tank",
+      "toPortId": "hot-tank-left",
+      "fromElevation": 0.25,
+      "toElevation": 8.5,
+      "resistanceCoeff": 2.5
+    },
+    {
+      "fromComponentId": "hot-tank",
+      "fromPortId": "hot-tank-right",
+      "toComponentId": "hot-salt-pump",
+      "toPortId": "hot-salt-pump-inlet",
+      "fromElevation": 0.4,
+      "toElevation": 0,
+      "flowArea": 0.283,
+      "length": 16.7,
+      "resistanceCoeff": 2.5
+    },
+    {
+      "fromComponentId": "hot-salt-pump",
+      "fromPortId": "hot-salt-pump-outlet",
+      "toComponentId": "boiler-1",
+      "toPortId": "boiler-1-tube-1",
+      "fromElevation": 0,
+      "toElevation": -0.8,
+      "flowArea": 0.196,
+      "length": 33.2,
+      "resistanceCoeff": 2.5
+    },
+    {
+      "fromComponentId": "boiler-1",
+      "fromPortId": "boiler-1-tube-2",
+      "toComponentId": "cold-tank",
+      "toPortId": "cold-tank-left",
+      "fromElevation": -0.8,
+      "toElevation": 8.5,
+      "flowArea": 0.196,
+      "length": 57.4,
+      "resistanceCoeff": 2.5
+    },
+    {
+      "fromComponentId": "hot-tank",
+      "fromPortId": "hot-tank-top",
+      "toComponentId": "pipe-cover-gas",
+      "toPortId": "pipe-cover-gas-left",
+      "fromElevation": 10,
+      "toElevation": 0.15,
+      "resistanceCoeff": 2.5
+    },
+    {
+      "fromComponentId": "pipe-cover-gas",
+      "fromPortId": "pipe-cover-gas-right",
+      "toComponentId": "cold-tank",
+      "toPortId": "cold-tank-top",
+      "fromElevation": 0.15,
+      "toElevation": 10,
+      "resistanceCoeff": 2.5
+    },
+    {
+      "fromComponentId": "boiler-1",
+      "fromPortId": "boiler-1-shell-1",
+      "toComponentId": "turbine-1",
+      "toPortId": "inlet",
+      "fromElevation": 11.5,
+      "toElevation": 0,
+      "flowArea": 0.1,
+      "length": 30
+    },
+    {
+      "fromComponentId": "val-fwcv-1",
+      "fromPortId": "val-fwcv-1-out",
+      "toComponentId": "boiler-1",
+      "toPortId": "boiler-1-shell-2",
+      "fromElevation": 0,
+      "toElevation": 6,
+      "flowArea": 0.05,
+      "length": 22
+    }
+  ]
+}
