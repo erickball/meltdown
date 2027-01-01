@@ -58,25 +58,37 @@ the steam comes in fast; higher up natural convection does the work.
 start and 500 kg of hydrogen between 5 and 25 minutes, all into the lower room.
 Design pressure is 1.84 bar absolute, and this building bursts at 3.2.
 
-| Fans | Lit | H2 when fed: lower / bed / upper | Highest pressure |
-|---|---|---|---|
-| off | never | 23 / 34 / 3 % | 1.64 bar |
-| on | never | 14 / 17 / 13 % | 1.43 bar |
-| off | everywhere, from 5 min | bed at 4-19 % | 1.47 bar |
-| on | everywhere, from 5 min | 3-6 % everywhere | 1.53 bar |
-| off | everywhere, at 25 min | 23 / 32 / 3 % | 1.69 bar |
-| on | everywhere, at 25 min | 14 / 16 / 13 % | 2.89 bar |
+| Fans | Lit | H2 when fed: lower / bed / upper | Highest in the rooms | In the bed |
+|---|---|---|---|---|
+| off | never | 23 / 34 / 3 % | 1.64 bar | |
+| on | never | 14 / 17 / 13 % | 1.43 bar | |
+| off | everywhere, from 5 min | bed at 2-11 % | 1.43 bar | 1.43 bar |
+| on | everywhere, from 5 min | 3-4 % in the bed and below, 2 % above | 1.39 bar | 1.39 bar |
+| off | the bed, at 25 min | 23 / 32 / 3 % | 1.83 bar | 5.2 bar |
+| off | everywhere, at 25 min | 23 / 32 / 3 % | 1.96 bar | 5.2 bar |
+| on | everywhere, at 25 min | 14 / 16 / 13 % | 2.86 bar, and the deck fails | 2.6 bar |
 
 - The bed takes the steam out and leaves the hydrogen. The lower room is nearly
   inert with steam while the gas among the ice, from the same break, is well
   inside the detonable range.
 - Fans spread it, which is only safe if it is lit early. Lit late, the whole
   building burns at once.
-- **The 1.69 bar is too low to believe.** There is no flame acceleration or
-  detonation: a burn crosses a room at the laminar speed, which here gives the
-  ice five seconds to soak it up. A mixture like that among baskets would go
-  much faster. By hand, all the bed's oxygen burning at once would add about
-  1.6 bar to the whole building, and several times that in the bed itself.
+- The flame crosses the bed in hundredths of a second
+  (`operators/flame-acceleration.ts`): the baskets stir and fold it, and it goes
+  nearly as fast as the burnt gas can leave behind it. Lean gas is left alone: at
+  4% it goes at 1-3 m/s, in the bed as in the open. Before, every flame went at the
+  laminar speed, the bed took five seconds to burn and the rooms peaked at 1.69 bar.
+- **The rooms' 1.83 bar is still too low, now because of the meltwater.** The flash
+  melts over a tonne of ice, and that water goes into the gas's node, which has
+  one temperature for water and gas, so it boils at once and takes seven times the
+  heat that melted it. The bed is cold again in 30 ms. Real meltwater runs down the
+  baskets at 0 °C. The same burn gives 2.47 bar in the rooms with the meltwater
+  kept out of the gas and 2.94 with the ice taking no heat. By hand, all the bed's
+  oxygen burning at once comes to about 3.3.
+- A room burns as one mixture, burnt and unburnt together, so the flame slows as
+  the average gets leaner and leaves some oxygen that a real one would have used.
+- The flame gets from one room to the next only with hot gas flowing. Lit in the
+  bed alone, the upper room's 4% does not burn; lit everywhere the rooms reach 0.13 bar more.
 - There are no igniters to build. Those above were small surfaces held at
   1200 K, put in by the script.
 

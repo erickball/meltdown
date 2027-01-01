@@ -41,7 +41,7 @@ const contents = (n: FlowNode): string => {
   const pct = (x: number): string => (100 * x / (totalMoles(g) + steam)).toFixed(1);
   return `H2 ${pct(g.H2)} O2 ${pct(g.O2)} steam ${pct(steam)}% ${(n.fluid.temperature - 273.15).toFixed(0)}C`;
 };
-let peak = 0, next = 0, lit = false;
+let peak = 0, bedPeak = 0, next = 0, lit = false;
 while (sim.state.time < END - 1e-6) {
   const s = sim.state, lower = s.flowNodes.get(low)!;
   lower.fluid.mass += STEAM * DT;
@@ -65,15 +65,20 @@ while (sim.state.time < END - 1e-6) {
       } as ConvectionConnection);
     }
   }
-  run(sim, DT, DT);
+  // A burn is over in hundredths of a second, and the bed's peak in less
+  const fine = lit && s.time < LIGHT + 2 ? 40 : 1;
+  for (let i = 0; i < fine; i++) {
+    run(sim, DT / fine, DT / fine);
+    peak = Math.max(peak, nodePressure(sim.state, low), nodePressure(sim.state, up));
+    bedPeak = Math.max(bedPeak, ...bed.map(id => nodePressure(sim.state, id)));
+  }
   const now = sim.state;
-  peak = Math.max(peak, nodePressure(now, low), nodePressure(now, up));
   if (now.time >= next) {
     next = now.time + (lit && now.time < LIGHT + 60 ? 5 : 100);
     const ice = Array.from({ length: ICE_LEVELS }, (_, k) => now.thermalNodes.get(iceNodeId('ice-1', k))!.mass).reduce((a, b) => a + b);
     const h2 = [...now.flowNodes.values()].reduce((m, n) => m + (n.isBoundary ? 0 : (n.fluid.ncg?.H2 ?? 0) * MOLAR), 0);
     const burst = [...(now.burstStates ?? [])].filter(([, b]) => b.isBurst).map(([id]) => id).join();
-    console.log(`t=${now.time.toFixed(0)} ${(nodePressure(now, low) / 1e5).toFixed(2)}/${(nodePressure(now, up) / 1e5).toFixed(2)} bar, highest ${(peak / 1e5).toFixed(2)} | ` +
+    console.log(`t=${now.time.toFixed(0)} ${(nodePressure(now, low) / 1e5).toFixed(2)}/${(nodePressure(now, up) / 1e5).toFixed(2)} bar, highest ${(peak / 1e5).toFixed(2)} (bed ${(bedPeak / 1e5).toFixed(2)}) | ` +
       `${rooms.map(r => contents(now.flowNodes.get(r)!)).join(' | ')} | ${(ice / 1e3).toFixed(0)} t ice, ${h2.toFixed(0)} kg H2${burst && `, burst: ${burst}`}`);
   }
 }

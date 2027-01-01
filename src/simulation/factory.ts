@@ -1179,6 +1179,7 @@ export function createSimulationFromPlant(plantStateIn: PlantState): SimulationS
         id: `convection-${id}`,
         thermalNodeId: `${id}-clad`,
         flowNodeId: coolantFlowNodeId,
+        obstacle: true,
         surfaceArea,
         characteristicDiameter: surfaceD,
         // The passage washing the rods, distinct from the rods themselves. A
@@ -1535,6 +1536,7 @@ export function createSimulationFromPlant(plantStateIn: PlantState): SimulationS
           id: `convection-${id}-racks-${k + 1}`,
           thermalNodeId: rackCladId(id, k),
           flowNodeId: id,
+          obstacle: true,
           surfaceArea: geo.rodOuterArea * share,
           characteristicDiameter: geo.rodDiameter,
           flowPassageArea: geo.freeFlowArea,
@@ -1954,6 +1956,7 @@ export function createSimulationFromPlant(plantStateIn: PlantState): SimulationS
           id: `convection-${metalId}-shell`,
           thermalNodeId: metalId,
           flowNodeId: `${id}-shell`,
+          obstacle: true,
           surfaceArea: tubeArea,
           characteristicDiameter: tubeOD,
           tubeBottomElevation: 0.3, // m - tubes start slightly above shell bottom
@@ -6160,6 +6163,7 @@ function createReflectorThermalNodes(plantState: PlantState, state: SimulationSt
         id: `convection-${seg.innerId}-outer`,
         thermalNodeId: seg.outerId,
         flowNodeId: outerId,
+        obstacle: true,
         surfaceArea: seg.outerArea,
         characteristicDiameter: 2 * refGeo.outerRadius,
       });
@@ -6406,6 +6410,7 @@ function divideIceBed(component: IceCondenserComponent, state: SimulationState):
       id: iceConvectionId(id, k),
       thermalNodeId: iceNodeId(id, k),
       flowNodeId: nodeId,
+      obstacle: true,
       surfaceArea: sizes.basketArea / ICE_LEVELS,
       scaleWithMassOf: iceNodeId(id, k),
       meltingWall: true,
@@ -6521,6 +6526,7 @@ function createWallThermalNodes(plantState: PlantState, state: SimulationState):
           id: `convection-${id}-wall-outer`,
           thermalNodeId: `${id}-wall`,
           flowNodeId: cavityId,
+          obstacle: true,
           surfaceArea: area,
           characteristicDiameter: surface.diameter,
         });
@@ -6570,6 +6576,7 @@ function createWallThermalNodes(plantState: PlantState, state: SimulationState):
           thermalNodeId: `${id}-wall`,
           flowNodeId: hxContainer && state.flowNodes.has(hxContainer)
             ? hxContainer : 'atmosphere',
+          obstacle: true,
           surfaceArea: hxArea,
           characteristicDiameter: dia,
         });
@@ -6624,6 +6631,7 @@ function createWallThermalNodes(plantState: PlantState, state: SimulationState):
           thermalNodeId: `${id}-shell-wall`,
           flowNodeId: cvContainer && state.flowNodes.has(cvContainer)
             ? cvContainer : 'atmosphere',
+          obstacle: true,
           surfaceArea: shellArea,
           characteristicDiameter: outerD,
         });
@@ -7022,6 +7030,8 @@ function createWallThermalNodes(plantState: PlantState, state: SimulationState):
       id: `convection-${unit.wallId}-outer`,
       thermalNodeId: segmentIds[segmentIds.length - 1],
       flowNodeId: outerFluid,
+      // (the far side of a slab is the next room's floor)
+      obstacle: unit.outerFlowNodeId === undefined,
       surfaceArea: unit.area,
       characteristicDiameter: faceDiameter,
     });
@@ -7074,6 +7084,7 @@ function createWallThermalNodes(plantState: PlantState, state: SimulationState):
         id: `convection-${id}-head-outer`,
         thermalNodeId: `${id}-head`,
         flowNodeId: containerFluid,
+        obstacle: true,
         surfaceArea: headArea,
         characteristicDiameter: comp.innerDiameter,
       });

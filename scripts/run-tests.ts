@@ -170,6 +170,7 @@ const TESTS: TestDef[] = [
   { file: 'scripts/test-operator-books.ts', fast: true },
   { file: 'scripts/test-save-continues.ts', fast: true },
   { file: 'scripts/test-ice-condenser.ts', fast: false },
+  { file: 'scripts/check-flame-acceleration.ts', fast: true },
 ];
 
 const args = process.argv.slice(2);

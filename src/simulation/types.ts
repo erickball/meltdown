@@ -1081,6 +1081,10 @@ export interface ConvectionConnection {
   /** m - how rough this surface is to what flows along it. Absent = smooth. Give
    *  it the figure the flow's own friction uses (roughWallFactor). */
   roughness?: number;
+  /** The solid stands in the fluid, which goes round it, rather than walling it
+   *  in or lining it: a vessel in a room, a rod. A flame is stirred and folded
+   *  by these (operators/flame-acceleration.ts). */
+  obstacle?: boolean;
   /** The surface is a poured bed of pebbles this wide (m², empty), and carries
    *  heat as one (KTA 3102.2, forcedConvection). */
   pebbleBedArea?: number;
