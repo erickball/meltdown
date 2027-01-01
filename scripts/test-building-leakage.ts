@@ -11,7 +11,7 @@ import {
 import { estimateBuildingCost } from '../src/construction/cost-estimation';
 import { createZeroRates } from '../src/simulation/rk45-solver';
 import { emptyGasComposition } from '../src/simulation/gas-properties';
-import { REBAR_YIELD_SHARE, buildingBurstPressure, buildingRatingForWall, buildingSpecOf, buildingWalls } from '../src/simulation/wall-sizing';
+import { REBAR_YIELD_SHARE, buildingBurstPressure, buildingRatingForWall, buildingRings, buildingSpecOf, roundBuildingCollapse, buildingWalls } from '../src/simulation/wall-sizing';
 import { deserializePlantDesign, serializeSimulationState, deserializeSimulationState } from '../src/simulation/serialization';
 import {
   addStandardOperators, applyLivePlantEdit, createSimulationFromPlant, RK45Solver, setSimulationRandomSeed,
@@ -126,6 +126,30 @@ test('a vacuum caves in a steel shell, and not concrete', () => {
   const into = (extra: Record<string, unknown>, bar: number) => { const s = hall('containment', bar, 293, extra); run(s, 2, 0.1); return s.state.burstStates!.get('hall')!; };
   assert(into(steel, 0.7).isCollapse === true && into({}, 0.5).isBurst === false, 'wrong one caved in');
   assert(into(steel, 0.95).isBurst === false, 'the shell caved in at 0.06 bar');
+});
+
+test('rings hold a steel shell round until its dome goes, and cost steel', () => {
+  const steel = { ...shape, steelForm: 'plate', steelFraction: 1, wallThickness: undefined };
+  const shell = (ringSpacing: number, bar = 4, extra: object = {}) => {
+    const spec = { ...buildingSpecOf({ ...steel, ringSpacing }), ...extra }, walls = buildingWalls(spec, bar);
+    const c = roundBuildingCollapse(spec, walls);
+    return { ...c, holds: Math.min(c.elastic, c.yield), walls, rings: buildingRings(spec, walls) };
+  };
+  const bare = shell(0), wide = shell(15), close = shell(3);
+  assert(bare.first === 'wall' && !bare.rings && wide.holds > 2.5 * bare.holds, `${bare.holds} Pa bare, ${wide.holds} with two rings`);
+  // A sphere of the dome's radius and thickness, at about a fifth of what a perfect one holds
+  assert(close.first === 'dome', `the ${close.first} went`);
+  between(close.holds / (2 * 2e11 * (close.walls.roof / 18) ** 2 / Math.sqrt(3 * 0.91)), 0.15, 0.25, 'of a perfect sphere');
+  // A room with a floor over it has no dome, and the rings are then good for an atmosphere
+  between(shell(3, 4, { internalFaces: ['roof'] }).holds, 101000, 102000, 'Pa');
+  const r = close.rings!;
+  assert(r.count === 14 && Math.abs(r.bay - 3) < 1e-9, `${r.count} rings ${r.bay} m apart`);
+  // Each alone, as a free ring: 24 E I / D^3 over its share of the wall
+  between(24 * 2e11 * r.thickness * r.depth ** 3 / 3 / 36 ** 3 / r.bay, 100000, 103000, 'Pa held round by a ring');
+  between(r.volume / close.walls.steelVolume, 0.05, 0.4, 'of the shell, more steel');
+  const held = (ringSpacing: number) => { const s = hall('containment', 0.7, 293, { ...steel, pressureRating: 4, ringSpacing }); run(s, 2, 0.1); return !s.state.burstStates!.get('hall')!.isBurst; };
+  assert(held(3) && !held(0), 'rings made no difference in the plant');
+  assert(buildingRings(buildingSpecOf({ ...shape, ringSpacing: 3 }), buildingWalls(buildingSpecOf(shape), 4)) === undefined, 'rings on concrete');
 });
 
 test('a wall saved before the steel form keeps its thickness and its strength', () => {

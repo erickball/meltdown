@@ -59,7 +59,7 @@ import {
   wallSegmentThicknesses,
 } from './solid-properties';
 import { openBuilding } from './building-leakage';
-import { designStress, designCodeFor, jointEfficiency, componentWall, hxShellWall, hxTubeWall, crossVesselInsulation, buildingWalls, buildingSpecOf, roundWallInCompression, buildingBurstFace, buildingWallDensity, floorSlabStrength, DEFAULT_BASEMAT_THICKNESS } from './wall-sizing';
+import { designStress, designCodeFor, jointEfficiency, componentWall, hxShellWall, hxTubeWall, crossVesselInsulation, buildingWalls, buildingSpecOf, roundBuildingCollapse, shellBucklingPressure, buildingBurstFace, buildingWallDensity, floorSlabStrength, DEFAULT_BASEMAT_THICKNESS } from './wall-sizing';
 import { lowerHeadBoundary, lowerHeadBoundaryId, DEFAULT_PENETRATION_DIAMETER, PENETRATION_MATERIAL, WELD_DEPTH } from './operators/lower-head';
 import { NBG_18, A3_3, packedPebbleLoss, reflectorConductivity } from './graphite';
 import { pebbleChutesOf } from '../pebble-chute';
@@ -8403,21 +8403,6 @@ function wallCollapseBranches(
   return { elastic: pElastic * strengthFactor, yield: pYield * strengthFactor };
 }
 
-/** The elastic branch of wallCollapseBranches, for a shell of modulus E (Pa). */
-function shellBucklingPressure(E: number, nu: number, diameter: number, thickness: number, length?: number): number {
-  const tOverD = thickness / diameter;
-  const pLong = (2 * E * Math.pow(tOverD, 3)) / (1 - nu * nu);
-  let pElastic = pLong;
-  if (length !== undefined && length > 0) {
-    const shortDenom = length / diameter - 0.45 * Math.sqrt(tOverD);
-    const pShort = shortDenom > 0
-      ? 2.42 * E * Math.pow(tOverD, 2.5) / (Math.pow(1 - nu * nu, 0.75) * shortDenom)
-      : Infinity;
-    pElastic = Math.max(pLong, pShort);
-  }
-  return pElastic;
-}
-
 /**
  * The three collapse fields a BurstState carries, from one wall's geometry:
  * the room-temperature minimum (which is what `collapsePressure` has always
@@ -8906,13 +8891,10 @@ function initializeBurstStates(
         // Which hot-strength curve this wall weakens along: reinforcing bar
         // has its own, and no MATERIALS entry to carry it
         wallIsRebar = (spec.steelForm ?? 'rebar') === 'rebar';
-        // Pushed in, a round wall buckles or is crushed; a floor holds it round
+        // Pushed in, a round wall or its dome buckles or is crushed
         if (spec.shape !== 'rectangle') {
-          const D = spec.diameter ?? 40, w = roundWallInCompression(spec, walls.wall);
-          roundWall = {
-            elastic: shellBucklingPressure(w.E, w.nu, D, w.thickness, spec.height) * strengthFactor,
-            yield: 2 * w.crush / (D + 2 * walls.wall) * strengthFactor,
-          };
+          const pushed = roundBuildingCollapse(spec, walls);
+          roundWall = { elastic: pushed.elastic * strengthFactor, yield: pushed.yield * strengthFactor };
         }
         // A round steel shell is a thin vessel, and once split it tears like
         // one. Concrete's bars, and a flat panel, do not run a crack that way,

@@ -282,6 +282,8 @@ export interface BuildingSpec {
    *  for any face `faceThickness` leaves out. */
   wallThickness?: number;
   faceThickness?: BuildingFaceThicknesses;
+  /** Rings welded round the outside of a round plate shell, at most this far apart (m); 0 or absent = none. */
+  ringSpacing?: number;
   /**
    * Faces that border ANOTHER MODELLED ROOM rather than the outside, and so
    * are not this room's to fail: the slab between two rooms of one building.
@@ -305,6 +307,7 @@ export function buildingSpecOf(b: any): BuildingSpec {
     height: b.height, steelFraction: b.steelFraction, steelForm: b.steelForm ?? 'rebar',
     material: b.material, nqa1: b.nqa1, label: b.label ?? b.name ?? b.id,
     wallThickness: b.wallThickness, faceThickness: b.faceThickness,
+    ringSpacing: b.ringSpacing,
   };
 }
 
@@ -651,21 +654,18 @@ export function migrateBuildingWall(b: any): void {
 }
 
 /**
- * A round building's wall pushed in from outside, as the single plain shell that
+ * A round building's wall or dome pushed in from outside, as the single plain shell that
  * is as stiff as it: `thickness` (m) of a material of modulus `E` (Pa), and the
  * hoop force it is crushed at (N per m of height). Pushed in, concrete carries
  * load as well as the steel does. Plate is taken to be on the two faces, which
  * at a steel fraction of 1 is all of it; bars add to the squeezing stiffness of
  * the concrete and not to its bending.
- *
- * Not in it: ring stiffeners, and the dome buckling first, which only a building
- * much lower than it is wide would do.
  */
-export function roundWallInCompression(spec: BuildingSpec, wall: number): { E: number; nu: number; thickness: number; crush: number } {
+function shellInCompression(spec: BuildingSpec, wall: number, dome: boolean): { E: number; nu: number; thickness: number; crush: number } {
   const f = checkSteel(spec), plate = spec.steelForm === 'plate';
   const steel = MATERIALS[resolveMaterial(plate ? spec.material : undefined)];
-  // A cylinder's hoop bars are two thirds of its steel
-  const hoop = plate ? f : 2 * f / 3, concrete = 1 - f;
+  // Bars run each way: two thirds of a cylinder's round it, half of a dome's
+  const hoop = plate ? f : dome ? f / 2 : 2 * f / 3, concrete = 1 - f;
   const Ec = 4700e6 * Math.sqrt(CONCRETE_COMPRESSIVE_STRENGTH * 1e-6);   // ACI 318
   const squeeze = (steel.elasticModulus * hoop + Ec * concrete) * wall;
   const core = plate ? concrete ** 3 : 1;
@@ -674,6 +674,83 @@ export function roundWallInCompression(spec: BuildingSpec, wall: number): { E: n
   return {
     E: squeeze / thickness, nu: steel.poissonRatio, thickness,
     crush: ((plate ? steel.yieldMPa * 1e6 : REBAR_YIELD) * hoop + CONCRETE_COMPRESSIVE_STRENGTH * concrete) * wall,
+  };
+}
+
+/** Where a round shell of modulus E (Pa) buckles, pushed in (Pa): the formulas are set out at the factory's wallCollapseBranches. */
+export function shellBucklingPressure(E: number, nu: number, diameter: number, thickness: number, length?: number): number {
+  const tOverD = thickness / diameter;
+  const pLong = (2 * E * Math.pow(tOverD, 3)) / (1 - nu * nu);
+  let pElastic = pLong;
+  if (length !== undefined && length > 0) {
+    const shortDenom = length / diameter - 0.45 * Math.sqrt(tOverD);
+    const pShort = shortDenom > 0
+      ? 2.42 * E * Math.pow(tOverD, 2.5) / (Math.pow(1 - nu * nu, 0.75) * shortDenom)
+      : Infinity;
+    pElastic = Math.max(pLong, pShort);
+  }
+  return pElastic;
+}
+
+/** All that a vacuum, or anything short of a flood outside, can push with. */
+const RING_LOAD_MAX = 101325;   // Pa
+/** A ring is a flat bar on edge this many times as deep as it is thick, which is about as slender as one can be without crippling. */
+const RING_SLENDERNESS = 10;
+
+export interface BuildingRings {
+  count: number;
+  /** Height (m) of wall between one and the next. */
+  bay: number;
+  depth: number;      // m, outward from the wall
+  thickness: number;  // m, up the wall
+  volume: number;     // m3 of steel in all of them
+}
+
+/**
+ * The rings on a round steel shell, or undefined if it has none: a wall that
+ * holds an atmosphere without them is not given any. Each is just
+ * stiff enough to stay round under the load that buckles the wall between them,
+ * or one atmosphere if that is less: P D^3 L / 24 E of second moment, for a free
+ * ring going oval, which the wall's own stiffness and the ends' are not
+ * counted toward.
+ */
+export function buildingRings(spec: BuildingSpec, walls: BuildingWalls): BuildingRings | undefined {
+  if (spec.shape === 'rectangle' || spec.steelForm !== 'plate' || !spec.ringSpacing) return undefined;
+  if (!(spec.ringSpacing > 0)) throw new Error(`[WallSizing] building '${spec.label ?? '?'}': rings ${spec.ringSpacing} m apart.`);
+  const bays = Math.ceil(spec.height / spec.ringSpacing - 1e-9), count = bays - 1;
+  if (count < 1) return undefined;
+  const D = spec.diameter ?? 40, bay = spec.height / bays, c = shellInCompression(spec, walls.wall, false);
+  if (shellBucklingPressure(c.E, c.nu, D, c.thickness, spec.height) >= RING_LOAD_MAX) return undefined;
+  const load = Math.min(shellBucklingPressure(c.E, c.nu, D, c.thickness, bay), 2 * c.crush / (D + 2 * walls.wall), RING_LOAD_MAX);
+  // Bent about the wall it is welded to: thickness x depth^3 / 3
+  const I = load * D ** 3 * bay / (24 * MATERIALS[resolveMaterial(spec.material)].elasticModulus);
+  const depth = (3 * RING_SLENDERNESS * I) ** 0.25, thickness = depth / RING_SLENDERNESS;
+  return { count, bay, depth, thickness, volume: count * Math.PI * (D + 2 * walls.wall + depth) * depth * thickness };
+}
+
+/**
+ * What a round building holds pushed in from outside (Pa, median strength):
+ * buckling, and crushing, each the lesser of its wall and its dome.
+ *
+ * The wall buckles between its rings, if any, its floors and its ends. A dome
+ * is a sphere: 0.25 E (t/R)^2, a fifth of what a perfect one would hold. ASME
+ * UG-28(d) allows 0.0625 of it, with about 4 in hand.
+ */
+export function roundBuildingCollapse(spec: BuildingSpec, walls: BuildingWalls): { elastic: number; yield: number; first: 'wall' | 'dome' } {
+  const D = spec.diameter ?? 40, c = shellInCompression(spec, walls.wall, false);
+  const rings = buildingRings(spec, walls);
+  const bare = shellBucklingPressure(c.E, c.nu, D, c.thickness, spec.height);
+  const wall = {
+    // (the rings themselves are good for RING_LOAD_MAX at most)
+    elastic: rings ? Math.max(bare, Math.min(RING_LOAD_MAX, shellBucklingPressure(c.E, c.nu, D, c.thickness, rings.bay))) : bare,
+    yield: 2 * c.crush / (D + 2 * walls.wall),
+  };
+  if (spec.internalFaces?.includes('roof')) return { ...wall, first: 'wall' };
+  const roof = spec.faceThickness?.roof ?? walls.roof, d = shellInCompression(spec, roof, true);
+  const dome = { elastic: 0.25 * d.E * (d.thickness / (D / 2)) ** 2, yield: 4 * d.crush / (D + 2 * roof) };
+  return {
+    elastic: Math.min(wall.elastic, dome.elastic), yield: Math.min(wall.yield, dome.yield),
+    first: Math.min(dome.elastic, dome.yield) < Math.min(wall.elastic, wall.yield) ? 'dome' : 'wall',
   };
 }
 
