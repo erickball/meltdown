@@ -16,6 +16,8 @@
  */
 
 import { hxMigrateTubeCount } from './hx-bundles';
+import { seedAerosolCount } from './aerosol';
+import { cloneGasComposition } from './gas-properties';
 import { SimulationState } from './types';
 import type { PlantState, PlantComponent } from '../types';
 import { cloneSimulationState } from './solver';
@@ -123,6 +125,21 @@ export function restoreDerivedState(
   for (const e of Object.values(state.electrical?.elements ?? {})) {
     if (e.kind === 'bus') e.ratingW = Infinity;
   }
+  // A gas composition saved before a species existed has no entry for it, and
+  // `undefined` in arithmetic is NaN, not zero: the first thing that scales
+  // that node's gas poisons it (vessel-layers caught it as "gas AeroN NaN").
+  // Every composition in the state therefore comes back through
+  // cloneGasComposition, which spells out the species the save is missing.
+  for (const node of state.flowNodes.values()) {
+    if (node.fluid.ncg) node.fluid.ncg = cloneGasComposition(node.fluid.ncg);
+    for (const region of [node.layers?.upper, node.layers?.at.lower, node.layers?.at.upper]) {
+      if (region?.gas) region.gas = cloneGasComposition(region.gas);
+    }
+    for (const half of [node.layers?.both?.lower, node.layers?.both?.upper]) {
+      if (half?.fluid.ncg) half.fluid.ncg = cloneGasComposition(half.fluid.ncg);
+    }
+  }
+  if (state.environmentalRelease) state.environmentalRelease = cloneGasComposition(state.environmentalRelease);
 }
 
 /**
@@ -212,6 +229,21 @@ export function deserializeSimulationState(
       `This save (t=${state.time.toFixed(0)} s) is from a build that did not count the weight of floor slabs. ` +
       'Until the plant is rebuilt, its slabs fail as if they weighed nothing: too easily upward, not easily enough downward.');
   }
+  // Saves from before the aerosol had a size carry its mass and no count of
+  // particles (gas-properties.ts, AeroN). Reading it as freshly released
+  // aerosol is the one assumption available: at the source size the cloud is
+  // as fine, and as slow to settle, as this model ever makes it, so what was
+  // in the air stays in the air a while longer than it should.
+  const sizeless = Array.from(state.flowNodes.values())
+    .filter(n => (n.fluid.ncg?.CsI ?? 0) > 0 && !((n.fluid.ncg?.AeroN ?? 0) > 0));
+  if (sizeless.length > 0) {
+    for (const n of sizeless) seedAerosolCount(n.fluid.ncg!);
+    onLoss(
+      `This save (t=${state.time.toFixed(0)} s) is from a build that did not track how big its ` +
+      `aerosol particles are. The aerosol airborne in ${sizeless.length} space(s) is taken to be ` +
+      `as fine as freshly released aerosol, so it settles out more slowly than it would have.`);
+  }
+
   if (d.surfaceWater) {
     state.surfaceWater = restoreSurfaceWater(d.surfaceWater, state.terrain, state.time, onLoss);
   }

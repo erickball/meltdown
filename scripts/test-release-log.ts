@@ -7,6 +7,7 @@
 import { test, assert, report, buildSimFromPlantJson, run } from './lib/sim-harness';
 import { applyScriptedBurst } from '../src/simulation/operators/burst-operator';
 import { readReleaseLog } from '../src/simulation/release-log';
+import { AEROSOL_MOL_PER_MOL_CSI } from '../src/simulation/aerosol';
 import { serializeSimulationState, deserializeSimulationState } from '../src/simulation/serialization';
 import type { PlantComponent } from '../src/types';
 
@@ -21,7 +22,7 @@ function torn(consequences: boolean) {
   } as unknown as PlantComponent;
   const sim = buildSimFromPlantJson({ components: [['tnk', tank]], connections: [], consequences: { enabled: consequences } });
   const node = sim.state.flowNodes.get('tnk')!;
-  node.fluid.ncg = { ...node.fluid.ncg!, N2: 2000, Xe: 20, CsI: 5 };
+  node.fluid.ncg = { ...node.fluid.ncg!, N2: 2000, Xe: 20, CsI: 5, AeroN: 5 * AEROSOL_MOL_PER_MOL_CSI };
   applyScriptedBurst(sim.state, 'tnk', { area: 0.004, elevation: 12, openingHeight: 0.1 });
   if (sim.state.releaseLog) sim.state.releaseLog.binLength = 20;
   return sim;

@@ -3,6 +3,7 @@
  */
 
 import { leakArea } from './simulation/building-leakage';
+import { countMedianDiameter, M_CSI, PARTICLES_PER_MOL } from './simulation/aerosol';
 import { exchangeLegs } from './simulation/operators/exchange-flow';
 import { pressureAtConnection } from './simulation/operators/connection-hydraulics';
 import { drivesOf, fansOf, filterDrop } from './simulation/building-exhaust';
@@ -545,6 +546,16 @@ export function updateDebugPanel(
       }
       if (iceFrac > 0) {
         html += ` <span class="debug-warning" title="Mass fraction of this node's water that is solid ice">ice=${(iceFrac * 100).toFixed(1)}%</span>`;
+      }
+      const airborneCsI = node.fluid.ncg?.CsI ?? 0;
+      if (airborneCsI > 1e-9) {
+        const particles = (node.fluid.ncg?.AeroN ?? 0) * PARTICLES_PER_MOL;
+        const dg = particles > 0 ? countMedianDiameter(airborneCsI * M_CSI, particles) : 0;
+        const tip = `Fission-product aerosol airborne in this space, and the count median diameter of ` +
+          `its particles (the spread around it is taken to be log-normal, sigma 2). A cloud coarsens ` +
+          `as its particles collide and stick, and the coarser it is the faster it rains out: tenths ` +
+          `of a micron hangs for hours, a few microns for minutes.`;
+        html += ` <span class="debug-warning" title="${tip}">aerosol ${airborneCsI.toExponential(2)}mol @ ${(dg * 1e6).toFixed(2)}&micro;m</span>`;
       }
       if ((node.depositedCsI ?? 0) > 1e-6) {
         html += ` <span class="debug-warning" title="CsI aerosol plated out onto this component's surfaces, or caught in a building's exhaust filters">CsI dep ${node.depositedCsI!.toFixed(3)}mol</span>`;

@@ -240,6 +240,7 @@ export interface NcgInitialCondition {
   Xe?: number;
   Ar?: number;
   CsI?: number;  // fission-product aerosol - transport product, not a fill gas
+  AeroN?: number;  // its particle count - transport product, not a fill gas
   FuelVapor?: number;  // fire product, not a fill gas
   HCl?: number;        // fire product, not a fill gas
 }
@@ -255,6 +256,7 @@ const GAS_DISPLAY_NAMES: Record<GasSpecies, string> = {
   Xe: 'Xenon (Xe)',
   Ar: 'Argon (Ar)',
   CsI: 'Cesium Iodide (CsI, fission products)',
+  AeroN: 'Aerosol particles (count)',
   FuelVapor: 'Fuel vapour (CH₂)',
   HCl: 'Hydrogen chloride (HCl)',
 };
@@ -3007,8 +3009,8 @@ export class ComponentDialog {
     const gasInputs: Map<GasSpecies, HTMLInputElement> = new Map();
 
     for (const species of ALL_GAS_SPECIES) {
-      // CsI is a fission-product transport species, not a fill gas
-      if (species === 'CsI') continue;
+      // CsI and its particle count are transport products, not fill gases
+      if (species === 'CsI' || species === 'AeroN') continue;
       const row = document.createElement('div');
       row.style.cssText = 'display: flex; align-items: center; margin-bottom: 6px;';
 
