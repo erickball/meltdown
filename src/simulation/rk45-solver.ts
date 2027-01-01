@@ -87,6 +87,7 @@ export interface FlowConnectionRates {
 export interface ThermalNodeRates {
   dTemperature: number;  // K/s - rate of temperature change (for solids)
   dMass?: number;        // kg/s - mass relocation between solid nodes (corium)
+  dIceFilm?: number;     // kg/s - meltwater on an ice bed's baskets (ice-bed.ts)
   dOxidizedFraction?: number;  // 1/s - rate of cladding oxidation (for cladding nodes only)
   dSteelOxidized?: Record<string, number>; // kg/s - steel turning to oxide, per face (steel-oxidation.ts)
   dGraphiteBurnoff?: number;   // 1/s - rate of graphite consumption by oxidation
@@ -362,6 +363,9 @@ export function addRates(a: StateRates, b: StateRates): StateRates {
     if (aRates.dMass !== undefined || bRates.dMass !== undefined) {
       combined.dMass = (aRates.dMass ?? 0) + (bRates.dMass ?? 0);
     }
+    if (aRates.dIceFilm !== undefined || bRates.dIceFilm !== undefined) {
+      combined.dIceFilm = (aRates.dIceFilm ?? 0) + (bRates.dIceFilm ?? 0);
+    }
     // Combine oxidation rates if either has them
     if (aRates.dOxidizedFraction !== undefined || bRates.dOxidizedFraction !== undefined) {
       combined.dOxidizedFraction = (aRates.dOxidizedFraction ?? 0) + (bRates.dOxidizedFraction ?? 0);
@@ -516,6 +520,7 @@ export function accumulateRates(target: StateRates, source: StateRates, factor =
     }
     t.dTemperature += r.dTemperature * factor;
     if (r.dMass !== undefined) t.dMass = (t.dMass ?? 0) + r.dMass * factor;
+    if (r.dIceFilm !== undefined) t.dIceFilm = (t.dIceFilm ?? 0) + r.dIceFilm * factor;
     if (r.dOxidizedFraction !== undefined) {
       t.dOxidizedFraction = (t.dOxidizedFraction ?? 0) + r.dOxidizedFraction * factor;
     }
@@ -622,6 +627,7 @@ export function scaleRates(rates: StateRates, factor: number): StateRates {
     if (r.dMass !== undefined) {
       scaled.dMass = r.dMass * factor;
     }
+    if (r.dIceFilm !== undefined) scaled.dIceFilm = r.dIceFilm * factor;
     // Scale oxidation rate if present
     if (r.dOxidizedFraction !== undefined) {
       scaled.dOxidizedFraction = r.dOxidizedFraction * factor;
@@ -817,6 +823,7 @@ export function applyRatesToState(state: SimulationState, rates: StateRates, dt:
         node.mass += nodeRates.dMass * dt;
       }
       // Apply oxidation rate if present
+      if (nodeRates.dIceFilm !== undefined) node.ice!.film += nodeRates.dIceFilm * dt;
       if (nodeRates.dOxidizedFraction !== undefined && node.oxidation) {
         node.oxidation.oxidizedFraction += nodeRates.dOxidizedFraction * dt;
         // Clamp to [0, 1]

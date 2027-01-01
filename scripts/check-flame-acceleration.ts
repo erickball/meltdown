@@ -4,7 +4,7 @@
  *
  *   npx tsx scripts/check-flame-acceleration.ts
  */
-import { test, assert, assertBetween, report, buildSim, buildSimFromFile, run } from './lib/sim-harness';
+import { test, assert, assertBetween, report, buildSim, buildSimFromFile, nodePressure, run } from './lib/sim-harness';
 import { CLOSED_ROOM_FLOW, flameMixture, flameSpace, flameSpeed, type FlameSpace } from '../src/simulation/operators/flame-acceleration';
 import { HydrogenCombustionRateOperator, laminarBurningVelocity } from '../src/simulation/operators/combustion';
 import { createGasComposition, gasParticipant, reactionEnergyRelease } from '../src/simulation/gas-properties';
@@ -109,6 +109,31 @@ for (const [what, shape] of Object.entries({
   assertBetween((after.water - before.water) / (burnt * 0.018), 0.999, 1.001, 'steam made, of what the hydrogen makes');
   assertBetween((after.energy - before.energy + walls() - w0) / (burnt * DU_H2), 0.98, 1.02, 'heat found, of what the hydrogen gives');
   assertBetween(peak / p0, 4, 8, 'pressure rise (8 is the most there is, NUREG/CR-5275)');
+});
+
+test('gas over water of another temperature burns as gas, and water there is not takes no heat', () => {
+  const rise = (twoRegions: boolean, fillLevel: number): number => {
+    const sim = buildSim([['ves', {
+      id: 'ves', type: 'tank', label: 'Vessel', position: { x: 0, y: 0 }, rotation: 0, elevation: 0, pressureRating: 60, ports: [],
+      width: 4, height: 5.2, wallThickness: 0.08, fillLevel, twoRegions,
+      fluid: { temperature: 320, pressure: 5000, phase: fillLevel > 0 ? 'two-phase' : 'vapor', quality: fillLevel > 0 ? 0 : 1, flowRate: 0 },
+      initialNcg: { N2: 0.9, O2: 0.24, H2: 0.45 },
+    }]] as never, []);
+    run(sim, 1, 0.2);
+    const wall = [...sim.state.thermalNodes.values()].find(t => t.id === 'ves-wall')!, p0 = nodePressure(sim.state, 'ves');
+    sim.state.thermalNodes.set('spark', { ...wall, id: 'spark', temperature: 1500, mass: 1e3, surfaceArea: 1e-4 });
+    sim.state.convectionConnections.push({ id: 'spark-gas', thermalNodeId: 'spark', flowNodeId: 'ves', surfaceArea: 1e-4, characteristicDiameter: 0.01 });
+    const h2 = sim.state.flowNodes.get('ves')!.fluid.ncg!.H2;
+    let peak = 0;
+    for (let i = 0; i < 50; i++) { run(sim, 0.01, 0.01); peak = Math.max(peak, nodePressure(sim.state, 'ves')); }
+    const left = sim.state.flowNodes.get('ves')!.fluid.ncg!.H2;
+    console.log(`    ${twoRegions ? 'two regions' : 'one'}, ${100 * fillLevel}% full: ${(peak / p0).toFixed(1)} times the pressure, ${(100 * (1 - left / h2)).toFixed(0)}% burnt`);
+    assert(left < 0.5 * h2, 'it does not burn');
+    return peak / p0;
+  };
+  const dry = rise(false, 0);
+  assertBetween(rise(true, 0) / dry, 0.99, 1.01, 'of the rise in a dry tank, with two regions');
+  assert(rise(true, 0.3) > 0.7 * dry, 'the water puts the flame out');
 });
 
 test('a flame in a pipe has the pipe to run up in', () => {

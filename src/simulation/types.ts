@@ -164,7 +164,13 @@ export interface ThermalNode {
    * Needs initialMass. Its meltingPoint stays unset: that one smears a lump's
    * melting over its own temperature.
    */
-  ice?: { faceConductance: number };
+  ice?: {
+    faceConductance: number;
+    /** kg of meltwater on its baskets, on its way down. */
+    film: number;
+    /** The ice it runs down onto; off the lowest it falls to the floor. */
+    below?: string;
+  };
 
   /** This node is the catalyst of hydrogen recombiners worth this many large
    *  ones: what burns on it heats it, and it draws the room's gas up past

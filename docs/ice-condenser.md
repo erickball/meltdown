@@ -22,8 +22,11 @@ in `src/simulation/operators/ice-bed.ts`, preset
 - **A face between them.** Condensation on the gas side (the same film and
   noncondensible-gas treatment as any other wall), conduction into the ice on
   the other. The face is solved for each time. Below 0 °C all the heat warms
-  the ice; at 0 °C what conduction cannot carry in melts it. Meltwater joins
-  the condensate in the film, and leaves into the gas's node as water at 0 °C.
+  the ice; at 0 °C what conduction cannot carry in melts it.
+- **Meltwater on the baskets** (`filmRunoff`): a film at 0 °C that runs down from level to
+  level as fast as its thickness lets it (Nusselt), and joins the gas's node only
+  where it falls off the lowest. In a blowdown some 5 t of it is on its way at a
+  time. Condensate is not in it: that stays with the gas until it drains.
 - **Doors** are check valves on whatever is connected to the `inlet`, `outlet`
   and `drain` ports, with the cracking pressures in the dialog.
 
@@ -40,7 +43,7 @@ in steam between gas and wall. A wall at 40 °C already has most of that; ice
 gains little more steam but divides it by twice the degrees. Uchida's fit has
 no wall temperature in it.
 
-The number of levels hardly matters. In the preset's break, 1, 2, 3 and 4 levels
+The number of levels hardly matters (measured before meltwater had a film of its own). In the preset's break, 1, 2, 3 and 4 levels
 come within 0.01 bar of each other at 74 s; 1, 2 and 4 do again at 134 s starting
 from 8% of the ice; and 8 were no better than 4 early on, at three times the run
 time. A bed that condenses too little fills with steam, which raises its
@@ -62,11 +65,11 @@ Design pressure is 1.84 bar absolute, and this building bursts at 3.2.
 |---|---|---|---|---|
 | off | never | 23 / 34 / 3 % | 1.64 bar | |
 | on | never | 14 / 17 / 13 % | 1.43 bar | |
-| off | everywhere, from 5 min | bed at 2-11 % | 1.43 bar | 1.43 bar |
+| off | everywhere, from 5 min | bed at 2-16 %, out of oxygen by the end | 1.46 bar | 1.46 bar |
 | on | everywhere, from 5 min | 3-4 % in the bed and below, 2 % above | 1.39 bar | 1.39 bar |
-| off | the bed, at 25 min | 23 / 32 / 3 % | 1.83 bar | 5.2 bar |
-| off | everywhere, at 25 min | 23 / 32 / 3 % | 1.96 bar | 5.2 bar |
-| on | everywhere, at 25 min | 14 / 16 / 13 % | 2.86 bar, and the deck fails | 2.6 bar |
+| off | the bed, at 25 min | 22 / 32 / 3 % | 2.44 bar | 6.3 bar |
+| off | everywhere, at 25 min | 22 / 32 / 3 % | 2.63 bar | 6.3 bar |
+| on | everywhere, at 25 min | 14 / 16 / 13 % | 2.87 bar, and the deck fails | 2.8 bar |
 
 - The bed takes the steam out and leaves the hydrogen. The lower room is nearly
   inert with steam while the gas among the ice, from the same break, is well
@@ -78,17 +81,18 @@ Design pressure is 1.84 bar absolute, and this building bursts at 3.2.
   nearly as fast as the burnt gas can leave behind it. Lean gas is left alone: at
   4% it goes at 1-3 m/s, in the bed as in the open. Before, every flame went at the
   laminar speed, the bed took five seconds to burn and the rooms peaked at 1.69 bar.
-- **The rooms' 1.83 bar is still too low, now because of the meltwater.** The flash
-  melts over a tonne of ice, and that water goes into the gas's node, which has
-  one temperature for water and gas, so it boils at once and takes seven times the
-  heat that melted it. The bed is cold again in 30 ms. Real meltwater runs down the
-  baskets at 0 °C. The same burn gives 2.47 bar in the rooms with the meltwater
-  kept out of the gas and 2.94 with the ice taking no heat. By hand, all the bed's
-  oxygen burning at once comes to about 3.3.
+- The flash melts over a tonne of ice, and that water stays on the baskets, out of the
+  flame. When it went straight into the gas's node, which has one temperature for
+  water and gas, it boiled at once, took seven times the heat that melted it, and
+  the rooms peaked at 1.83 bar. By hand, all the bed's oxygen burning at once comes to
+  about 3.3; with the ice taking no heat the model gave 2.94. The film is held at 0 °C, so
+  it boils none of itself off in the flame, which a real one would a little.
+- The film also costs the bed some of the cold it had in a blowdown: in the test's
+  small building the peak went from 2.13 to 2.25 bar.
 - A room burns as one mixture, burnt and unburnt together, so the flame slows as
   the average gets leaner and leaves some oxygen that a real one would have used.
 - The flame gets from one room to the next only with hot gas flowing. Lit in the
-  bed alone, the upper room's 4% does not burn; lit everywhere the rooms reach 0.13 bar more.
+  bed alone, the upper room's 4% does not burn; lit everywhere the rooms reach 0.2 bar more.
 - There are no igniters to build. Those above were small surfaces held at
   1200 K, put in by the script.
 

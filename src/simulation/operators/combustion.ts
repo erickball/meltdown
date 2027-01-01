@@ -374,6 +374,9 @@ const THIRD_BODY_EFFICIENCY: Record<string, number> = {
   CsI: 1.0,   // aerosol trace; efficiency immaterial at its concentrations
 };
 
+/** Where a node's gas is: above the level of one whose water has a temperature of its own. */
+const gasOf = (node: FlowNode): FlowNode => node.layers?.both?.upper ?? node;
+
 /** What touches the gas of each node. */
 function surfacesByNode(state: SimulationState): Map<string, ConvectionConnection[]> {
   const out = new Map<string, ConvectionConnection[]>();
@@ -442,17 +445,17 @@ export class HydrogenCombustionRateOperator implements RateOperator {
    * kinetics light and what the flame sweeps through. 0 where nothing burns.
    */
   private burnRate(state: SimulationState, node: FlowNode, touching: readonly ConvectionConnection[]): number {
-    const ncg = node.fluid.ncg;
+    const gas = gasOf(node), ncg = gas.fluid.ncg;
     if (!ncg || (ncg.H2 <= 1e-9 && ncg.CO <= 1e-9) || ncg.O2 <= 1e-9) return 0;
     // Combustion happens in a gas space; a liquid-full node has none
-    if (node.fluid.phase === 'liquid') return 0;
+    if (gas.fluid.phase === 'liquid') return 0;
 
     // --- Composition envelope -------------------------------------------
     // Steam shares the gas space with the NCG: mole fractions over
     // (vapor water + NCG)
-    const vaporWaterMass = node.fluid.phase === 'vapor'
-      ? node.fluid.mass
-      : node.fluid.mass * (node.fluid.quality ?? 0);
+    const vaporWaterMass = gas.fluid.phase === 'vapor'
+      ? gas.fluid.mass
+      : gas.fluid.mass * (gas.fluid.quality ?? 0);
     const steamMoles = vaporWaterMass / HydrogenCombustionRateOperator.H2O_MOLAR_MASS;
     const gasMoles = totalMoles(ncg) + steamMoles;
     if (gasMoles <= 0) return 0;
@@ -474,7 +477,7 @@ export class HydrogenCombustionRateOperator implements RateOperator {
     // --- Ignition kinetics: chain-branching criterion --------------------
     // Concentrations in mol/cm3 (the rate constants' units), in the gas
     // space the reactants actually occupy (nodeGasVolume), not the node.
-    const volumeCm3 = nodeGasVolume(node) * 1e6;
+    const volumeCm3 = nodeGasVolume(gas) * 1e6;
     if (!(volumeCm3 > 0)) return 0;
     const cO2 = ncg.O2 / volumeCm3;
     // Effective third-body concentration: every species weighted by how
@@ -495,7 +498,7 @@ export class HydrogenCombustionRateOperator implements RateOperator {
     // statement that a sub-second-limit mixture does not ignite. (The slow
     // HO2-mediated oxidation that does proceed is negligible at these
     // temperatures, which is the whole content of the second limit.)
-    let lambdaKin = Math.max(0, growthRate(node.fluid.temperature)) /
+    let lambdaKin = Math.max(0, growthRate(gas.fluid.temperature)) /
       HydrogenCombustionRateOperator.LN_AMPLIFICATION;
 
     // Hot-surface pilot: hottest solid wetted by this node
@@ -509,14 +512,14 @@ export class HydrogenCombustionRateOperator implements RateOperator {
     if (pump && pump.running && pump.effectiveSpeed > 0.05) {
       hotSurfaceT = Math.max(hotSurfaceT, HydrogenCombustionRateOperator.ELECTRIC_IGNITER_T);
     }
-    if (hotSurfaceT > node.fluid.temperature) {
+    if (hotSurfaceT > gas.fluid.temperature) {
       // The kernel of gas against the hot surface sits at the surface
       // temperature and can be over the threshold while the bulk is not. It
       // is at the node's pressure, so it is thinner than the bulk by the ratio
       // of the temperatures. (At the bulk's density a wall had to be at 947 K
       // to light 300 K air, not the 855 K this is calibrated to.)
       lambdaKin += HydrogenCombustionRateOperator.PILOT_COUPLING *
-        Math.max(0, growthRate(hotSurfaceT, node.fluid.temperature / hotSurfaceT)) /
+        Math.max(0, growthRate(hotSurfaceT, gas.fluid.temperature / hotSurfaceT)) /
         HydrogenCombustionRateOperator.LN_AMPLIFICATION;
     }
 
@@ -537,10 +540,10 @@ export class HydrogenCombustionRateOperator implements RateOperator {
     // whether a front SUSTAINS itself against its own heat loss rather than
     // how fast it moves if it does.
     const laminar = laminarBurningVelocity(
-      ncg, steamMoles, node.fluid.temperature,
+      ncg, steamMoles, gas.fluid.temperature,
       HydrogenCombustionRateOperator.DELTA_U,
       HydrogenCombustionRateOperator.DELTA_U_CO);
-    const lambdaMix = nodeFlameRate(state, node, touching, steamMoles, laminar);
+    const lambdaMix = nodeFlameRate(state, node, gas, touching, steamMoles, laminar);
     return Math.min(lambdaKin, lambdaMix * g);
   }
 
@@ -551,7 +554,7 @@ export class HydrogenCombustionRateOperator implements RateOperator {
       if (node.isBoundary) continue;
       const lambda = this.burnRate(state, node, surfaces.get(id) ?? []);
       if (lambda < 1e-12) continue;
-      const ncg = node.fluid.ncg!;
+      const gas = gasOf(node), ncg = gas.fluid.ncg!;
 
       // Both fuels burn at the shared rate (CO slower - see header), then
       // scale back together so O2 consumption stays within its own lambda
@@ -583,17 +586,17 @@ export class HydrogenCombustionRateOperator implements RateOperator {
       const release = rH2 * HydrogenCombustionRateOperator.DELTA_U +
         rCO * HydrogenCombustionRateOperator.DELTA_U_CO;
       nodeRates.dEnergy += release;
-      if (node.fluid.phase === 'two-phase') {
+      if (gas.fluid.phase === 'two-phase') {
         // What is left to warm the gas once the new steam and CO2 hold what
         // they do at its temperature
-        const T = node.fluid.temperature;
+        const T = gas.fluid.temperature;
         const consumed =
           rH2 * speciesEnergy('H2', T) +
           rCO * speciesEnergy('CO', T) +
           (rH2 + rCO) / 2 * speciesEnergy('O2', T);
         const created =
           rCO * speciesEnergy('CO2', T) +
-          waterRate * steamSpecificEnergy(node);
+          waterRate * steamSpecificEnergy(gas);
         nodeRates.dGasSteam = (nodeRates.dGasSteam ?? 0) + waterRate;
         nodeRates.dGasHeat = (nodeRates.dGasHeat ?? 0) + release + consumed - created;
       }

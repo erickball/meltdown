@@ -163,12 +163,12 @@ export function flameSpeed(laminar: number, mixture: FlameMixture, space: FlameS
   return 1 / (1 / (expansion * S * folding) + 1 / burntSoundSpeed);
 }
 
-/** 1/s: how often a flame could cross a node, from its gas and what stands in it. */
+/** 1/s: how often a flame could cross a node, from its gas (`gas`, the node itself unless its water is apart) and what stands in it. */
 export function nodeFlameRate(
-  state: SimulationState, node: FlowNode, touching: readonly ConvectionConnection[], steamMoles: number, laminar: number,
+  state: SimulationState, node: FlowNode, gas: FlowNode, touching: readonly ConvectionConnection[], steamMoles: number, laminar: number,
 ): number {
   if (!(laminar > 0)) return 0;
-  const mixture = flameMixture(node.fluid.ncg!, steamMoles, node.fluid.temperature, nodeGasVolume(node));
+  const mixture = flameMixture(gas.fluid.ncg!, steamMoles, gas.fluid.temperature, nodeGasVolume(gas));
   const space = flameSpace(state, node, touching);
   return flameSpeed(laminar, mixture, space) / space.path;
 }

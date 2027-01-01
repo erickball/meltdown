@@ -16,8 +16,13 @@
  *
  *  THE SPLIT. Of a heat Q into the ice, K A (T_melt - T_bulk) goes on into the
  *  bulk and warms it; the rest melts the face, and each kilogram has first to
- *  be warmed from the bulk's temperature. It leaves as water at the melting
- *  point, into the gas space round the baskets, and runs to the floor.
+ *  be warmed from the bulk's temperature. It leaves as water at the melting point.
+ *
+ *  THE WATER runs down the baskets as a film, level to level, and only what falls
+ *  off the lowest joins the gas's node, which has one temperature for gas and
+ *  water: a tonne melted by a flame in hundredths of a second would boil there at
+ *  once and put the flame out. The film stays at the melting point, as the face under
+ *  it does, and covers what the baskets covered when full.
  *
  * The area of a level is in proportion to the ice left there: steam comes in
  * at the bottom and burns the baskets out from there, so what goes is height,
@@ -25,7 +30,7 @@
  */
 
 import type { ConvectionConnection, SimulationState, ThermalNode } from '../types';
-import { saturatedLiquidEnergy } from '../water-properties';
+import { liquidViscosity, saturatedLiquidDensity, saturatedLiquidEnergy } from '../water-properties';
 import { ICE_DENSITY } from '../../ice-condenser-geometry';
 
 /** K. The triple point: ice, water and steam all stand together here. */
@@ -92,6 +97,16 @@ export function iceResponse(ice: ThermalNode, conn: ConvectionConnection, Q: num
     melt: (Q - inward) / (ICE_HEAT_OF_FUSION + ice.specificHeat * below),
     dTemperature: inward / (ice.mass * ice.specificHeat),
   };
+}
+
+/**
+ * kg/s of meltwater running off the foot of the baskets a pair touches: a film of
+ * thickness d falling at rho g d^2 / 3 mu on average (Nusselt, smooth and laminar).
+ */
+export function filmRunoff(ice: ThermalNode, conn: ConvectionConnection): number {
+  const { film } = ice.ice!, rho = saturatedLiquidDensity(ICE_MELTING_POINT);
+  const thickness = film / (rho * conn.surfaceArea);
+  return film * rho * 9.81 * thickness ** 2 / (3 * liquidViscosity(ICE_MELTING_POINT)) / conn.tubeHeight!;
 }
 
 /** J/kg the water comes off the ice with. */

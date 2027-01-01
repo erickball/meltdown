@@ -6446,7 +6446,7 @@ function divideIceBed(component: IceCondenserComponent, state: SimulationState):
       surfaceArea: sizes.basketArea / ICE_LEVELS,
       heatGeneration: 0,
       maxTemperature: ICE_MELTING_POINT,
-      ice: { faceConductance: iceFaceConductance(component.basketDiameter, sizes.packing) },
+      ice: { faceConductance: iceFaceConductance(component.basketDiameter, sizes.packing), film: 0, below: k > 0 ? iceNodeId(id, k - 1) : undefined },
     });
     state.convectionConnections.push({
       id: iceConvectionId(id, k),
