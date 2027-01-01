@@ -1,5 +1,5 @@
 import { pumpDriven } from './operators/pump-curve';
-import { averageState, outEnthalpy, outLines, turnover } from './operators/flushed-node';
+import { addGasFlow, averageState, flushes, outEnthalpy, outGasShare, outLines } from './operators/flushed-node';
 import { fireDueScenarioEvents } from './scenario';
 import { applyStiffConvection, clearStiffConvection } from './operators/stiff-convection';
 import { clearStarvedOxidant, feedStarvedCladding, planStarvedOxidant } from './operators/starved-oxidant';
@@ -2287,18 +2287,22 @@ export class RK45Solver {
     const flushed: [FlowNode, FlowNode][] = [];
     for (const [id, out] of outgoing) {
       const node = state.flowNodes.get(id);
-      if (!node || node.isBoundary || node.otsg || node.layers || !(turnover(node, out, dt) > 1)) continue;
-      const rates = k0.flowNodes.get(id)!, net = { dMass: rates.dMass, dEnergy: rates.dEnergy, dNcg: rates.dNcg, ramp: 0 };
+      if (!node || node.isBoundary || node.otsg || node.layers || !(flushes(node, out, dt, averages.get(id)) > 1)) continue;
+      const rates = k0.flowNodes.get(id)!, net = { dMass: rates.dMass, dEnergy: rates.dEnergy, dNcg: { ...rates.dNcg }, ramp: 0 };
       for (const [donorId, lines] of outgoing) {
         const average = averages.get(donorId), donor = state.flowNodes.get(donorId)!;
         if (!average) continue;
         // (A donor flushed itself sends the same all through the step)
-        const steady = turnover(donor, lines, dt) > 1;
+        const steady = flushes(donor, lines, dt, average) > 1;
         for (const l of lines) {
           if ((l.fromEnd ? l.conn.toNodeId : l.conn.fromNodeId) !== id) continue;
           const more = l.flow * (outEnthalpy(average, l) - outEnthalpy(donor, l));
           net.dEnergy += more;
           if (!steady) net.ramp += more;
+          const gas = outGasShare(donor, l), gasThen = outGasShare(average, l);
+          net.dMass += l.flow * (gas - gasThen);
+          addGasFlow(net.dNcg, average.fluid.ncg, l.flow * gasThen);
+          addGasFlow(net.dNcg, donor.fluid.ncg, -l.flow * gas);
         }
       }
       flushed.push([node, averageState(node, dt, net, out)]);
