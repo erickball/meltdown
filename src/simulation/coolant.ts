@@ -17,6 +17,7 @@ import {
   diffusivityInMixture, steamGamma, steamIdealEnergy, steamInGasCp, steamInGasCpMolar, steamNcgGamma, steamNcgViscosity,
   M_H2O_KG_PER_MOL, type GasComposition,
 } from './gas-properties';
+import { FLIBE, LEAD, LEAD_BISMUTH, NITRATE } from './plain-liquid';
 import { waterThermalConductivity, waterViscosity } from './steam-transport';
 import type { FlowNode } from './types';
 
@@ -49,6 +50,10 @@ export interface Coolant {
   coldest: number;
 
   // --- What it does ---------------------------------------------------------
+  /** K, past which it slowly breaks down, and what that does. Warned of, not
+   *  modelled. Absent, it does not. */
+  breaksDown?: { above: number; how: string };
+
   /** Its vapour rusts hot steel and zirconium and gasifies graphite. */
   oxidises: boolean;
   /** The boiling curve (boilingCurve in rate-operators.ts) holds for it. */
@@ -184,7 +189,9 @@ export const WATER: Coolant = {
 };
 
 /** Every liquid a plant can hold. */
-export const COOLANTS: Record<CoolantId, Coolant> = { water: WATER };
+export const COOLANTS: Record<CoolantId, Coolant> = {
+  water: WATER, nitrate: NITRATE, flibe: FLIBE, lead: LEAD, 'lead-bismuth': LEAD_BISMUTH,
+};
 
 export function coolantById(id: CoolantId | undefined): Coolant {
   if (id === undefined) return WATER;
@@ -207,12 +214,17 @@ export function requireWater(node: FlowNode, what: string): void {
   }
 }
 
+/** Two liquids meeting. No shorter step would part them, so the solver lets
+ *  this one through and the run stops on it. */
+export class LiquidsMeet extends Error {}
+
 /** For anything carrying liquid or its vapour from one node to another. */
 export function requireSameCoolant(from: FlowNode, to: FlowNode, what: string): void {
   if (from.fluid.coolant === to.fluid.coolant) return;
   const a = coolantOf(from), b = coolantOf(to);
   if (a !== b) {
-    throw new Error(`[Coolant] ${what} carries ${a.name} from '${from.id}' into '${to.id}', which holds ${b.name}. ` +
-      `What the two do when they meet is not modelled.`);
+    const holds = (c: Coolant): string => c === WATER ? 'water, or air with steam in it' : c.name;
+    throw new LiquidsMeet(`[Coolant] ${what} brings together '${from.id}' (${holds(a)}) and '${to.id}' (${holds(b)}). ` +
+      `What happens next is not modelled, so the run stops here.`);
   }
 }

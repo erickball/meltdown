@@ -4,6 +4,8 @@ import { SEALING, leakFigures } from '../simulation/building-leakage';
 import { DEFAULT_STACK_HEIGHT, vacuumHeld } from '../simulation/building-exhaust';
 import { hxTubeLength, hxTubeVolumes, hxShellSideVolume, type HxTubeGeometry } from '../simulation/hx-bundles';
 import { saturationTemperature, saturationPressure } from '../simulation/water-properties';
+import { coolantById, COOLANTS, WATER } from '../simulation/coolant';
+import { startingConditions } from '../simulation/plant-coolants';
 import { estimateComponentCost, formatCost } from './cost-estimation';
 import { ALL_GAS_SPECIES, GAS_PROPERTIES, type GasSpecies } from '../simulation/gas-properties';
 import { deriveControlRodWorth, type LatticeParams } from '../simulation/lattice';
@@ -142,6 +144,15 @@ const MATERIAL_OPTION: ComponentOption = {
   name: 'material', type: 'select', label: 'Material', default: DEFAULT_MATERIAL,
   options: (Object.keys(MATERIALS) as StructuralMaterial[]).map(m => ({ value: m, label: MATERIALS[m].label })),
   help: MATERIAL_HELP,
+};
+
+/** The liquid picker. One part of a circuit changes all of it. */
+const COOLANT_OPTION: ComponentOption = {
+  name: 'coolant', type: 'select', label: 'Liquid', default: WATER.id,
+  options: Object.values(COOLANTS).map(c => ({ value: c.id, label: c.name[0].toUpperCase() + c.name.slice(1) })),
+  help: 'What this is filled with. A circuit has one liquid, so changing it here changes everything already piped to this. ' +
+    'Two liquids pass heat to each other only through the tubes of a heat exchanger. Salts and metals do not boil here, and ' +
+    'must be kept hot enough not to freeze. The space above them is filled with argon unless another gas is given.',
 };
 
 /** A dialog's computed wall, in mm, from the shared sizing (wall-sizing.ts). */
@@ -329,18 +340,19 @@ export const componentDefinitions: Record<string, {
     options: [
       { name: 'name', type: 'text', label: 'Name', default: 'Tank' },
       { name: 'nqa1', type: 'checkbox', label: 'Use nuclear quality assurance standard', default: false, help: NQA1_HELP },
+      COOLANT_OPTION,
       MATERIAL_OPTION,
       { name: 'elevation', type: 'number', label: 'Elevation (Bottom)', default: 0, min: -50, max: 100, step: 0.5, unit: 'm', help: 'Height of tank bottom above ground level' },
       { name: 'volume', type: 'number', label: 'Volume', default: 10, min: 0.1, max: 5000, step: 0.1, unit: 'm³', help: 'Coupled to diameter: editing either one recalculates the other from the height' },
       { name: 'diameter', type: 'number', label: 'Diameter', default: 1.78, min: 0.05, max: 60, step: 0.05, unit: 'm', help: 'Inner diameter of the cylindrical tank. Coupled to volume: editing either one recalculates the other from the height.' },
       { name: 'height', type: 'number', label: 'Height', default: 4, min: 0.5, max: 50, step: 0.5, unit: 'm',
         help: 'Changing height keeps the volume and recalculates the diameter. Height is also what lets a tank SEPARATE: a two-phase tank with vertical extent stratifies, and every nozzle is priced by the zone it sits in, so a nozzle near the top draws steam while one near the bottom draws water. That is all a MOISTURE SEPARATOR is - put a tall tank in a turbine crossover, take the dry steam off the top into the next machine and drain the water out of the bottom, and the wetness penalty on the low-pressure end goes away. Add a heat exchanger with live steam on its tubes after it and you have built a moisture separator reheater; no special component is needed for either.' },
-      { name: 'pressureRating', type: 'number', label: 'Pressure Rating', default: 200, min: 0.1, max: SHELL_RATING_MAX, step: 10, unit: 'bar', codeLimit: codeRatingLimit('welded', 'inner'), help: 'Must be at least enough to hold the hydrostatic head of water.' + CODE_LIMIT_HELP },
-      { name: 'initialLevel', type: 'number', label: 'Initial Water Level', default: 50, min: 0, max: 100, step: 5, unit: '%', help: 'For 0-100%, fluid is two-phase at saturation' },
+      { name: 'pressureRating', type: 'number', label: 'Pressure Rating', default: 200, min: 0.1, max: SHELL_RATING_MAX, step: 10, unit: 'bar', codeLimit: codeRatingLimit('welded', 'inner'), help: 'Must be at least enough to hold the hydrostatic head of the liquid.' + CODE_LIMIT_HELP },
+      { name: 'initialLevel', type: 'number', label: 'Initial Liquid Level', default: 50, min: 0, max: 100, step: 5, unit: '%', help: 'For 0-100%, fluid is two-phase at saturation' },
       { name: 'initialPressure', type: 'number', label: 'Steam Pressure', default: 150, min: 0.01, max: 221, step: 1, unit: 'bar', help: 'Steam partial pressure (NCG adds to total). For two-phase, determines saturation temperature.' },
       { name: 'initialTemperature', type: 'number', label: 'Initial Temperature', default: 300, min: 20, max: 374, step: 5, unit: '°C', help: 'For two-phase, calculated from saturation pressure' },
       { name: 'initialNcg', type: 'ncg', label: 'Non-Condensible Gases', default: {}, help: 'Add gases like N₂, O₂, H₂, He to the vapor space' },
-      { name: 'twoRegions', type: 'checkbox', label: 'Separate Steam And Water Temperatures', default: false,
+      { name: 'twoRegions', type: 'checkbox', label: 'Separate Steam And Water Temperatures', default: false, dependsOn: { field: 'coolant', value: WATER.id },
         help: 'Water and steam each keep a temperature of their own, and the level between them moves. Off, the whole vessel is at one temperature. On, cold water coming in at the bottom squeezes the steam and raises the pressure instead of cooling it, and hot gas over cold water stays hot. They mix through rising bubbles, falling drops, sprays from above, and a line in the bottom strong enough to break the surface. Heat passing straight through the surface is not included.' },
       { name: 'waterBody', type: 'text', label: 'Draw As Water Body', default: '',
         help: 'ID of a terrain water body (the sea or lake on this site) that this tank IS. Leave blank for an ordinary tank. Set, and no vessel is drawn at all: the blue water the map already paints for that body becomes the component picture, only its nozzle is shown - at the water edge, where a pipe can be dragged to it - and selecting it lights up the whole body. Nothing about the physics changes: it is still one tank node with a finite inventory, so a sea can be pumped dry.' },
@@ -364,9 +376,8 @@ export const componentDefinitions: Record<string, {
       // Calculated fields
       { name: 'minPressureRating', type: 'calculated', label: 'Min Pressure (Hydrostatic)', default: 0, unit: 'bar',
         calculate: (p) => {
-          // Hydrostatic pressure: P = ρgh, where ρ = 1000 kg/m³, g = 9.81 m/s²
           const h = p.height || 4;
-          const hydrostaticPa = 1000 * 9.81 * h; // Pa
+          const hydrostaticPa = coolantById(p.coolant).densest * 9.81 * h; // Pa
           return (hydrostaticPa / 1e5).toFixed(2); // Convert to bar
         }
       },
@@ -453,6 +464,7 @@ export const componentDefinitions: Record<string, {
     options: [
       { name: 'name', type: 'text', label: 'Name', default: 'Pipe' },
       { name: 'nqa1', type: 'checkbox', label: 'Use nuclear quality assurance standard', default: false, help: NQA1_HELP },
+      COOLANT_OPTION,
       MATERIAL_OPTION,
       // syncExempt: the model recomputes length from the endpoint positions,
       // so a typed length is only a request, not the stored value
@@ -499,6 +511,7 @@ export const componentDefinitions: Record<string, {
     options: [
       { name: 'name', type: 'text', label: 'Name', default: 'Valve' },
       { name: 'nqa1', type: 'checkbox', label: 'Use nuclear quality assurance standard', default: false, help: NQA1_HELP },
+      COOLANT_OPTION,
       MATERIAL_OPTION,
       { name: 'type', type: 'select', label: 'Valve Type', default: 'gate', options: [
         { value: 'gate', label: 'Gate Valve' },
@@ -539,6 +552,7 @@ export const componentDefinitions: Record<string, {
     options: [
       { name: 'name', type: 'text', label: 'Name', default: 'Check Valve' },
       { name: 'nqa1', type: 'checkbox', label: 'Use nuclear quality assurance standard', default: false, help: NQA1_HELP },
+      COOLANT_OPTION,
       MATERIAL_OPTION,
       { name: 'type', type: 'select', label: 'Check Valve Type', default: 'swing', options: [
         { value: 'swing', label: 'Swing Check' },
@@ -572,6 +586,7 @@ export const componentDefinitions: Record<string, {
     options: [
       { name: 'name', type: 'text', label: 'Name', default: 'Relief Valve' },
       { name: 'nqa1', type: 'checkbox', label: 'Use nuclear quality assurance standard', default: true, help: NQA1_HELP },
+      COOLANT_OPTION,
       MATERIAL_OPTION,
       { name: 'diameter', type: 'number', label: 'Diameter', default: 0.15, min: 0.025, max: 0.5, step: 0.025, unit: 'm' },
       { name: 'pressureRating', type: 'number', label: 'Pressure Rating', default: 200, min: 1, max: BODY_RATING_MAX, step: 5, unit: 'bar', codeLimit: codeRatingLimit('seamless', 'inner'), help: 'Body design pressure - should comfortably exceed the set pressure. Burst point and cost follow the rating.' + CODE_LIMIT_HELP },
@@ -602,6 +617,7 @@ export const componentDefinitions: Record<string, {
     options: [
       { name: 'name', type: 'text', label: 'Name', default: 'PORV' },
       { name: 'nqa1', type: 'checkbox', label: 'Use nuclear quality assurance standard', default: true, help: NQA1_HELP },
+      COOLANT_OPTION,
       MATERIAL_OPTION,
       { name: 'diameter', type: 'number', label: 'Diameter', default: 0.1, min: 0.025, max: 0.3, step: 0.025, unit: 'm' },
       { name: 'pressureRating', type: 'number', label: 'Pressure Rating', default: 200, min: 1, max: BODY_RATING_MAX, step: 5, unit: 'bar', codeLimit: codeRatingLimit('seamless', 'inner'), help: 'Body design pressure - should comfortably exceed the auto-open pressure. Burst point and cost follow the rating.' + CODE_LIMIT_HELP },
@@ -633,6 +649,7 @@ export const componentDefinitions: Record<string, {
     options: [
       { name: 'name', type: 'text', label: 'Name', default: 'Pump' },
       { name: 'nqa1', type: 'checkbox', label: 'Use nuclear quality assurance standard', default: false, help: NQA1_HELP },
+      COOLANT_OPTION,
       MATERIAL_OPTION,
       { name: 'elevation', type: 'number', label: 'Elevation', default: 0, min: -20, max: 50, step: 0.5, unit: 'm', help: 'Height above ground level (negative for basement placement, e.g. condensate pumps)' },
       { name: 'type', type: 'select', label: 'Pump Type', default: 'centrifugal', help: 'Decides the pump curve, how much head the pump keeps when it cavitates or draws in vapour, and what it costs. A centrifugal pump loses head as its flow rises. A positive displacement pump moves nearly the same flow against any pressure, set by its speed; a built-in relief valve opens at 1.25 times the rated head so a shut line does not burst.', options: [
@@ -694,6 +711,8 @@ export const componentDefinitions: Record<string, {
     options: [
       { name: 'name', type: 'text', label: 'Name', default: 'Heat Exchanger' },
       { name: 'nqa1', type: 'checkbox', label: 'Use nuclear quality assurance standard', default: true, help: NQA1_HELP },
+      { ...COOLANT_OPTION, name: 'tubeCoolant', label: 'Liquid In The Tubes' },
+      { ...COOLANT_OPTION, name: 'shellCoolant', label: 'Liquid In The Shell' },
       MATERIAL_OPTION,
       { name: 'hxType', type: 'select', label: 'Type', default: 'utube', options: [
         { value: 'utube', label: 'U-Tube' },
@@ -1258,7 +1277,8 @@ export const componentDefinitions: Record<string, {
       ], help: 'How the steel in the wall is built. Concrete carries no tension, so the steel takes all of the pressure load either way. ' +
         'Rebar (Grade 60) runs in one direction per bar, so it is split between hoop and vertical; it is designed to ASME III Division 2 (0.9 yield under 1.5x the design pressure) and is cheap per tonne. ' +
         'Plate carries both directions at once and is sized like a pressure-vessel shell by the material and the nuclear-QA box; it costs what vessel plate costs. ' +
-        'Plate at a steel fraction of 1 is a free-standing steel containment.' },
+        'Plate at a steel fraction of 1 is a free-standing steel containment. ' +
+        'Overpressured slowly, a concrete building tears its liner and leaks first, which can hold the pressure. A round steel one stays tight and then splits from top to bottom.' },
       { ...MATERIAL_OPTION, dependsOn: { field: 'steelForm', value: 'plate' } },
       { name: 'steelFraction', type: 'number', label: 'Steel Fraction', default: 0.04, min: 0, max: 1, step: 0.005,
         help: 'Share of the wall cross-section that is steel; the rest is concrete. Less steel means a thicker wall for the same pressure (the steel area needed is fixed by the pressure; the concrete just surrounds it). ' +
@@ -1270,7 +1290,7 @@ export const componentDefinitions: Record<string, {
       { name: 'sealing', type: 'select', label: 'Sealing', default: 'containment',
         options: Object.entries(SEALING).map(([value, s]) => ({ value, label: s.label })),
         help: 'How airtight it is. An ordinary building is full of gaps. A confinement leaks slowly enough for a fan to hold it below the outside pressure. Sealing it costs more the tighter it gets, by the square metre of wall and roof. ' +
-          'A containment is lined with steel plate and leaks about 0.1% of its contents a day at its design pressure - more as the pressure goes well past that and tears the liner, or once the hatch gaskets have been above about 340 °C for an hour (longer if cooler).' },
+          'A containment is lined with steel plate and leaks about 0.1% of its contents a day at its design pressure - more once the pressure stretches the wall for good and tears the liner (from about 1.7 times the design pressure), or once the hatch gaskets have been above about 340 °C for an hour (longer if cooler).' },
       { name: 'leakRate', type: 'calculated', label: 'Leak Rate at Rated Pressure', default: 0, unit: '%/day',
         help: 'Share of the air inside that would leak out in a day, new and cold, held at the pressure rating.',
         calculate: (p) => dialogLeakFigure(p, f => 100 * f.perDayAtRating) },
@@ -2681,7 +2701,10 @@ export class ComponentDialog {
     const qualityFormGroup = qualityInput?.closest('.form-group') as HTMLElement;
 
     // Helper to check if component is two-phase
+    const coolantSelect = document.getElementById('option-coolant') as HTMLSelectElement | null;
     const isTwoPhase = (): boolean => {
+      // Nothing but water is near enough to boiling for its pressure to say how hot it is
+      if (coolantSelect && coolantSelect.value !== WATER.id) return false;
       // If there's a phase selector, use it
       if (phaseSelect) {
         return phaseSelect.value === 'two-phase';
@@ -2720,8 +2743,24 @@ export class ComponentDialog {
     };
 
     // Helper to update form field visibility and state
+    const pressureLabel = pressureInput.closest('.form-group')?.querySelector('label');
+    const pressureLabelForWater = pressureLabel?.textContent ?? '';
     const updateFormState = () => {
       const twoPhase = isTwoPhase();
+      const liquid = coolantById(coolantSelect?.value);
+      if (pressureLabel) pressureLabel.textContent = liquid === WATER ? pressureLabelForWater : 'Pressure, Cover Gas Included (bar)';
+      // What the help under these says of saturation is about water
+      for (const input of [pressureInput, temperatureInput, levelInput, document.getElementById('option-initialNcg')]) {
+        const help = input?.closest('.form-group')?.querySelector('.help-text') as HTMLElement | null | undefined;
+        if (!help) continue;
+        help.dataset.forWater ??= help.textContent ?? '';
+        help.textContent = liquid === WATER ? help.dataset.forWater
+          : input?.id === 'option-initialNcg' ? 'The cover gas: these set its mix, and the pressure above how much there is. None given, it is argon.'
+          : input !== temperatureInput ? ''
+            : `Freezes at ${(liquid.triplePoint - 273.15).toFixed(0)} °C` +
+              (liquid.breaksDown ? `, breaks down above about ${(liquid.breaksDown.above - 273.15).toFixed(0)} °C` : '');
+      }
+      if (liquid !== WATER) temperatureInput.max = (liquid.criticalTemperature - 273.15).toFixed(0);
 
       if (tempFormGroup) {
         if (twoPhase) {
@@ -2764,6 +2803,13 @@ export class ComponentDialog {
     if (phaseSelect) {
       phaseSelect.addEventListener('change', updateFormState);
     }
+    // Another liquid: what was typed for the last one means nothing to it
+    coolantSelect?.addEventListener('change', () => {
+      const start = startingConditions(coolantSelect.value);
+      temperatureInput.value = (start.temperature - 273.15).toFixed(0);
+      pressureInput.value = (start.pressure / 1e5).toFixed(0);
+      updateFormState();
+    });
     if (levelInput) {
       levelInput.addEventListener('input', updateFormState);
     }
@@ -3346,10 +3392,10 @@ export class ComponentDialog {
     if (this.currentType === 'tank' || this.currentType === 'pressurizer') {
       const height = properties.height;
       if (height !== undefined && pressureRating !== undefined) {
-        // Hydrostatic pressure: P = ρgh, where ρ = 1000 kg/m³, g = 9.81 m/s²
-        const hydrostaticBar = (1000 * 9.81 * height) / 1e5;
+        const liquid = coolantById(properties.coolant);
+        const hydrostaticBar = (liquid.densest * 9.81 * height) / 1e5;
         if (pressureRating < hydrostaticBar) {
-          return `Pressure rating (${pressureRating} bar) must be at least ${hydrostaticBar.toFixed(2)} bar to contain a ${height}m water column`;
+          return `Pressure rating (${pressureRating} bar) must be at least ${hydrostaticBar.toFixed(2)} bar to contain a ${height}m ${liquid.name} column`;
         }
       }
     }
@@ -3367,8 +3413,8 @@ export class ComponentDialog {
     const quality = properties.initialQuality;
     const pressure = properties.initialPressure; // bar
 
-    // Only check two-phase conditions
-    if (phase !== 'two-phase' || quality === undefined || pressure === undefined) {
+    // Only check two-phase conditions, which are water's
+    if (coolantById(properties.coolant) !== WATER || phase !== 'two-phase' || quality === undefined || pressure === undefined) {
       return null;
     }
 
@@ -3446,6 +3492,16 @@ export class ComponentDialog {
             `material and design code (up to ${Math.floor(limit)}; past that the wall would be ` +
             `thicker than half its radius and needs a thick-wall design this model does not do)`;
         }
+      }
+
+      const liquid = coolantById(properties.coolant);
+      if (option.name === 'initialTemperature' && liquid !== WATER) {
+        const [low, high] = [liquid.triplePoint - 273.15, liquid.criticalTemperature - 273.15];
+        const used = document.getElementById('option-matchUpstream') as HTMLInputElement | null;
+        if (!used?.checked && !(value > low && value < high)) {
+          return `${label}: ${liquid.name} freezes at ${low.toFixed(0)} °C and is modelled up to ${high.toFixed(0)} °C, so ${value} will not do`;
+        }
+        continue;
       }
 
       const untouched = input.dataset.initialValue !== undefined &&

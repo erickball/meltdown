@@ -671,6 +671,7 @@ for (const shape of ['cylinder', 'rectangle'] as const) {
     const plant = loadPlant('../src/presets/pwr.json');
     const b = plant.components.get('bui-1') as BuildingComponent;
     Object.assign(b, { shape, elevation, floors, floorThickness }, shape === 'rectangle' ? { width: 36, length: 30 } : {});
+    b.wallThickness = buildingWallThicknessM(b); // (a flat wall needs more for the same rating)
     return { plant, b };
   };
   const { plant, b } = make(0, [10, 30], [1, 2]);

@@ -42,7 +42,7 @@
  *    component is edited (the audit skips them for that reason).
  */
 
-import { coolantOf } from './coolant';
+import { coolantOf, WATER } from './coolant';
 import { adoptUndividedWalls } from './wall-sections';
 import { leakArea } from './building-leakage';
 import { fansOf } from './building-exhaust';
@@ -140,11 +140,17 @@ function ncgToInitialBar(
   return any ? (out as NcgPartialPressures) : undefined;
 }
 
+/** The pressure the factory fills this node from: over water, the steam's share
+ *  of it; over anything else, all of it (plainStart). */
+function writtenPressure(node: FlowNode): number {
+  return coolantOf(node) === WATER ? steamPartialPressurePa(node) : node.fluid.pressure;
+}
+
 /** Write the common fluid IC fields (steam-partial-pressure convention). */
 function writeFluidIC(c: Record<string, any>, node: FlowNode): void {
   if (!c.fluid) c.fluid = { temperature: 300, pressure: 1e5, phase: 'liquid', flowRate: 0 };
   c.fluid.temperature = node.fluid.temperature;
-  c.fluid.pressure = steamPartialPressurePa(node);
+  c.fluid.pressure = writtenPressure(node);
   c.fluid.phase = node.fluid.phase;
   c.fluid.quality = node.fluid.quality;
   // Display-only fields the canvas reads (kept consistent with the old
@@ -157,7 +163,7 @@ function writeFluidIC(c: Record<string, any>, node: FlowNode): void {
   // per-frame sync leaves there. Say so, or the renderer subtracts the NCG a
   // second time and asks the steam tables for a negative pressure (see
   // Fluid.steamPressure).
-  c.fluid.steamPressure = c.fluid.pressure;
+  c.fluid.steamPressure = steamPartialPressurePa(node);
 }
 
 // ============================================================================
@@ -342,7 +348,8 @@ export function writeSimulationStateToPlant(sim: SimulationState, plant: PlantSt
             : allVapor ? 'vapor' : 'liquid';
           const tubeFluid = {
             temperature: T,
-            pressure: steamPartialPressurePa(firstNode),
+            ...(firstNode.fluid.coolant ? { coolant: firstNode.fluid.coolant } : {}),
+            pressure: writtenPressure(firstNode),
             phase,
             quality: mX / mSum,
             flowRate: 0,
@@ -359,7 +366,8 @@ export function writeSimulationStateToPlant(sim: SimulationState, plant: PlantSt
         if (shell) {
           const shellFluid = {
             temperature: shell.fluid.temperature,
-            pressure: steamPartialPressurePa(shell),
+            ...(shell.fluid.coolant ? { coolant: shell.fluid.coolant } : {}),
+            pressure: writtenPressure(shell),
             phase: shell.fluid.phase,
             quality: shell.fluid.quality,
             flowRate: 0,

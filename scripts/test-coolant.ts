@@ -14,6 +14,8 @@ import { fileURLToPath } from 'url';
 import { assert, buildSim, buildSimFromFile, report, run, test, type Sim } from './lib/sim-harness';
 import { COOLANTS, WATER, coolantOf } from '../src/simulation/coolant';
 import { createFluidState } from '../src/simulation/operators/heat-transfer';
+import { claddingReaction } from '../src/simulation/operators/rate-operators';
+import { steelReactions } from '../src/simulation/operators/steel-oxidation';
 import { checkPreConstraintSanity } from '../src/simulation/rk45-solver';
 import type { Connection, PlantComponent } from '../src/types';
 import type { FlowNode, SimulationState } from '../src/simulation/types';
@@ -35,7 +37,7 @@ const WATER_ONLY: Record<string, string> = {
   // Boiling: for liquids with `boilingCurve` set
   'operators/rate-operators.ts': '*', 'operators/steam-film.ts': '*',
   // No property of a liquid
-  'operators/pressure-solver.ts': 'softenedStiffness', 'mixture-properties.ts': 'WaterState',
+  'operators/pressure-solver.ts': 'softenedStiffness', 'mixture-properties.ts': 'WaterState', 'plain-liquid.ts': 'WaterState',
   'graphite.ts': 'saturatedVaporEnergy', // the heat of its reaction with steam
   // Building a plant: water until one can be given another liquid
   'factory.ts': '*', 'test-suite.ts': '*',
@@ -126,7 +128,7 @@ test('water by another name does the same to the last bit, and keeps its name', 
 test('two liquids do not meet', () => {
   const s = loop();
   rename(s.state, id => id !== 'sink');
-  stops(() => run(s, 5, 0.05), /holds water/, 'twin into water');
+  stops(() => run(s, 5, 0.05), /brings together .*twin/, 'twin into water');
 });
 
 test('a core, a turbine and a boiler tube take nothing but water', () => {
@@ -137,8 +139,20 @@ test('a core, a turbine and a boiler tube take nothing but water', () => {
     stops(() => run(s, 0.5, 0.05), about, file);
   };
   plant('pwr.json', () => true, /reactivity of a core is a model of water/);
-  plant('pwr.json', n => n.steamTurbine, /steam turbine is a model of water|holds (water|twin)/);
+  plant('pwr.json', n => n.steamTurbine, /steam turbine is a model of water|brings together/);
   plant('xe100.json', n => n.otsg, /boiler tube is a model of water/);
+});
+
+test('hot metal rusts under water, and not under a liquid with no oxygen to give', () => {
+  COOLANTS.inert = { ...WATER, id: 'inert', name: 'inert', oxidises: false };
+  for (const [id, rusts] of [[undefined, true], ['inert', false]] as const) {
+    const s = loop().state, sim = buildSimFromFile('src/presets/pwr.json').state;
+    for (const t of [...s.thermalNodes.values(), ...sim.thermalNodes.values()]) t.temperature = 1300;
+    for (const n of [...s.flowNodes.values(), ...sim.flowNodes.values()]) if (id) n.fluid.coolant = id;
+    const steel = steelReactions(s).reduce((a, f) => a + f.reaction.steam.rate + f.reaction.steam.most, 0);
+    const clad = claddingReaction(sim, 'cb-1-clad')!;
+    assert(steel > 0 === rusts && clad.steam.rate > 0 === rusts, `${id ?? 'water'}: steel ${steel}, cladding ${clad.steam.rate} mol/s`);
+  }
 });
 
 test('an unknown liquid stops, by name', () => {

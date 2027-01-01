@@ -1,6 +1,7 @@
 /**
- * Wiring for a nodalized pebble-bed core: the thermal nodes of each cell, the
- * gas node of each axial level, and the heat paths between them.
+ * Wiring for a nodalized core: the coolant node of each axial level, which a
+ * core of rods has too (the rest of its wiring is in core-rods.ts), and for a
+ * pebble bed the thermal nodes of each cell and the heat paths between them.
  *
  * WHY THE CELLS EXIST: see core-grid.ts. Release from TRISO fuel goes as
  * exp(-Q/RT) with Q = 663 kJ/mol, so it is set by the hot tail of the core's
@@ -62,11 +63,11 @@ export function pebbleBedPassage(geo: PebbleGeometry, length: number, share = 1)
 /** A length of a core's rods, the same way. Their spacer grids are left out:
  *  nothing in a design says how many there are. */
 export function rodBundlePassage(
-  core: string, geo: { passageArea: number; flowHydraulicDiameter: number }, length: number, share = 1,
+  core: string, geo: { passageArea: number; flowHydraulicDiameter: number }, length: number, share = 1, level?: string,
 ): FrictionPassage {
   return {
     length, flowArea: geo.passageArea * share, hydraulicDiameter: geo.flowHydraulicDiameter,
-    roughness: ROUGHNESS_DRAWN_TUBING, amongRods: true, rods: { core, share, length },
+    roughness: ROUGHNESS_DRAWN_TUBING, amongRods: true, rods: { core, share, length, ...(level ? { level } : {}) },
   };
 }
 
@@ -142,6 +143,22 @@ export function coreStartProfile(
   return { inlet, outlet, gas };
 }
 
+/** What the coolant meets on its way from one level of a core to the next. */
+export interface LevelPath {
+  activeHeight: number;
+  hydraulicDiameter: number;
+  /** From the middle of level `lower` to the middle of the one over it. */
+  between: (lower: number) => FrictionPassage[];
+}
+
+/** A pebble bed's, its pressure drop shared equally between the levels' boundaries, the half levels at either end included. */
+export function pebbleLevelPath(geo: PebbleGeometry, grid: CoreGrid): LevelPath {
+  return {
+    activeHeight: geo.activeHeight, hydraulicDiameter: geo.pebbleDiameter,
+    between: () => [pebbleBedPassage(geo, geo.activeHeight / (grid.nLevels - 1))],
+  };
+}
+
 /**
  * Split the core's single gas node into one per axial level, in place.
  *
@@ -156,17 +173,17 @@ export function coreStartProfile(
  * fractions, which put the upper gas levels a metre and more above the cells
  * they cool.)
  *
- * The bed's pressure drop is on the connections between the levels, shared
- * equally, the half levels at either end included.
+ * The fuel's pressure drop is on the connections between the levels.
  */
 export function splitCoreGasNodes(
   component: { id: string; label?: string },
   grid: CoreGrid,
-  geo: PebbleGeometry,
+  geo: LevelPath,
   state: SimulationState,
   coreBottomElevation: number,
   /** Fluid of a level that does not start at the core's own state. */
-  levelFluid?: (level: number, volume: number) => FluidState,
+  // (`top`: height of its roof over the core node's floor, m)
+  levelFluid?: (level: number, volume: number, top: number) => FluidState,
 ): void {
   if (grid.single) return;
   const id = component.id;
@@ -190,7 +207,7 @@ export function splitCoreGasNodes(
       volume: whole.volume * f,
       height: cuts[a + 1] - cuts[a],
       elevation: base + cuts[a],
-      fluid: levelFluid ? levelFluid(a, whole.volume * f) : {
+      fluid: levelFluid ? levelFluid(a, whole.volume * f, cuts[a + 1]) : {
         ...whole.fluid,
         mass: whole.fluid.mass * f,
         internalEnergy: whole.fluid.internalEnergy * f,
@@ -216,13 +233,13 @@ export function splitCoreGasNodes(
       fromNodeId: grid.gasNodeIds[a],
       toNodeId: grid.gasNodeIds[a + 1],
       flowArea: whole.flowArea ?? 1,
-      hydraulicDiameter: geo.pebbleDiameter,
+      hydraulicDiameter: geo.hydraulicDiameter,
       length: (cuts[a + 2] - cuts[a]) / 2,
       elevation: 0,
       fromElevation: cuts[a + 1] - cuts[a],
       toElevation: 0,
       resistanceCoeff: 0,
-      frictionPassages: [pebbleBedPassage(geo, geo.activeHeight / (grid.nLevels - 1))],
+      frictionPassages: geo.between(a),
       massFlowRate: 0,
       velocity: 0,
     } as any);

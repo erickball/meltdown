@@ -55,6 +55,8 @@ const TESTS: TestDef[] = [
   { file: 'scripts/test-blowdown.ts', fast: true },
   { file: 'scripts/test-critical-flow.ts', fast: true },
   { file: 'scripts/test-coolant.ts', fast: true },
+  { file: 'scripts/test-plain-liquid.ts', fast: true },
+  { file: 'scripts/test-liquid-picker.ts', fast: true },
   { file: 'scripts/test-phase-settling.ts', fast: true },
   { file: 'scripts/test-separator.ts', fast: true },
   { file: 'scripts/test-gas-cushion-tangent.ts', fast: true },
@@ -160,6 +162,8 @@ const TESTS: TestDef[] = [
   { file: 'scripts/test-core-grid.ts', fast: true },
   { file: 'scripts/test-core-reflector.ts', fast: true },
   { file: 'scripts/test-nodalized-core-plant.ts', fast: true },
+  // What a divided rod core shares with one in a single piece, and how it comes down
+  { file: 'scripts/test-nodalized-rod-core.ts', fast: false },
   { file: 'scripts/test-bed-gas.ts', fast: true },
   { file: 'scripts/check-pipe-friction.ts', fast: true },
   { file: 'scripts/test-draws-follow-step.ts', fast: false },

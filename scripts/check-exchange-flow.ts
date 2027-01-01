@@ -25,7 +25,7 @@ function building(): [string, PlantComponent] {
   return ['bld', {
     id: 'bld', type: 'building', label: 'Building',
     position: { x: 0, y: 0 }, rotation: 0, elevation: 0,
-    shape: 'cylinder', height: 20, diameter: 30, wallThickness: 0.5, steelFraction: 0.05,
+    shape: 'cylinder', height: 20, diameter: 30, steelFraction: 0.05,
     pressureRating: 4, fillLevel: 0,
     fluid: { temperature: T_WATER, pressure: 101325, phase: 'vapor', quality: 1, flowRate: 0 },
     initialNcg: { N2: 0.79, O2: 0.21 },

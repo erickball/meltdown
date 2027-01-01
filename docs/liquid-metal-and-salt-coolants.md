@@ -221,7 +221,7 @@ loop between its salt and its steam.
 
 - **State.** Freezing is a plateau in (u, v) like boiling, so solid fraction
   comes out of the state solve, as `iceFraction` does for water.
-- **Two simplifications, which need approval** (decision 3): the solid has the
+- **Two simplifications, approved** (decision 3): the solid has the
   liquid's density, and flow resistance rises smoothly as solid builds up. Lead
   really shrinks by some 3-4%*. A one-temperature node cannot grow a crust on a
   cold wall, so it will plug later and more evenly than a real pipe.
@@ -366,7 +366,19 @@ something usable and its own tests.
 | 7 | **Sodium chemistry.** Water reaction, pool fire, spray fire | Steam generator leaks and sodium fires | ~1500 | Fast heat release in small gas spaces |
 | 8 | *Fuel salt (separate decision)* | | large | |
 
-**Left for phase 1**, when a plant can first be given another liquid: the
+**Phase 1 so far:** the liquids (`plain-liquid.ts`: nitrate, FLiBe, lead,
+lead-bismuth) and their heat transfer (`plain-convection.ts`), tested in pumped
+loops under argon (`scripts/test-plain-liquid.ts`). Lead, lead-bismuth and nitrate
+match `lbh15` and CoolProp; FLiBe's heat capacity, viscosity, vapour pressure and
+stiffness are still from memory. The factory builds tanks, pipes, pumps, valves
+and lumped exchangers holding them (`fluid.coolant`), refuses anything else, and the
+run stops when two liquids meet. The builder has a liquid picker that
+changes a whole circuit, will not join unlike ones, and draws each in its own colour;
+nitrate past 600 C is warned of. Still to do: an example plant (the gas-cooled one with
+a nitrate loop and hot and cold tanks). Steam as a gas species can wait for
+phase 4, as until then any opening between a salt circuit and air stops the run.
+
+**Left from phase 0**, when a plant can first be given another liquid: the
 factory, the construction side and the drawing still look up water. Steam made by
 chemistry (burning hydrogen, recombiners, fuel fires, melt on concrete) is booked
 as the room's water, so a room of anything else stops; it needs steam as a gas
@@ -411,15 +423,14 @@ should stop loudly at fuel melting until `corium.ts` allows for it).
 1. **Order:** settled: nitrate, FLiBe, lead, sodium.
 2. **Leaks before phase 4:** is stopping the run with a clear message acceptable?
    The alternative is to build leaks first, which delays any reactor.
-3. **Freezing:** approve the two simplifications (solid at the liquid's density;
-   resistance rising with solid fraction)? `claude.md` asks for this first.
+3. **Freezing:** both simplifications approved 2027-01-01 (solid at the liquid's
+   density; resistance rising with solid fraction).
 4. **Fast reactivity:** worked out from the geometry the user builds, as for
    thermal cores, or typed in per design? Recommended: worked out, checked against
    EBR-II. Typed in is much less work, but a home-made fast core would mean little.
 5. **Fuel salt:** agreed that it is out until phases 0 to 4 are done?
 
-Until told otherwise, work goes ahead on 2, 4 and 5 as recommended. 3 has to be
-answered before phase 2.
+Until told otherwise, work goes ahead on 2, 4 and 5 as recommended.
 
 Also useful: allow `www.osti.gov`, `www.oecd-nea.org` and `inis.iaea.org` in the
 cloud environment's network settings, so that coefficients come from the sources.

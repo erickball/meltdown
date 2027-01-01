@@ -6,11 +6,13 @@
  */
 import { test, assert, report, run } from './lib/sim-harness';
 import {
-  BuildingLeakOperator, leakArea, leakFigures, leakId, sealDamageRate, sealsLost, SEALING, shellAreas, ventId, type Sealing,
+  tearOpening, wallStretch, BuildingLeakOperator, leakArea, leakFigures, leakId, sealDamageRate, sealsLost, SEALING, shellAreas, ventId, type Sealing,
 } from '../src/simulation/building-leakage';
 import { estimateBuildingCost } from '../src/construction/cost-estimation';
-import { buildingRatingForWall, buildingSpecOf } from '../src/simulation/wall-sizing';
-import { serializeSimulationState, deserializeSimulationState } from '../src/simulation/serialization';
+import { createZeroRates } from '../src/simulation/rk45-solver';
+import { emptyGasComposition } from '../src/simulation/gas-properties';
+import { REBAR_YIELD_SHARE, buildingBurstPressure, buildingRatingForWall, buildingSpecOf, buildingWalls } from '../src/simulation/wall-sizing';
+import { deserializePlantDesign, serializeSimulationState, deserializeSimulationState } from '../src/simulation/serialization';
 import {
   addStandardOperators, applyLivePlantEdit, createSimulationFromPlant, RK45Solver, setSimulationRandomSeed,
 } from '../src/simulation';
@@ -75,16 +77,52 @@ test('gaskets last through a design accident and not through 345 C', () => {
   between(sealsLost(3600 * sealDamageRate(603)), 0.05, 0.25, 'share gone at the coolest failure');
 });
 
-test('the wall tears as the 1:4 containment did', () => {
-  // That model: 1301 m3 inside 545 m2 of wall and dome, 0.39 MPa design, nitrogen
-  const perDay = (timesDesign: number) => {
-    const p = timesDesign * 0.39e6 + 101325, rt = 297 * 293;
-    const area = leakArea({ buildingId: '', envelope: 545, asBuilt: 0, sealDamage: 0, worstLoad: timesDesign / 3.6 }).total;
-    return 100 * DAY * 0.62 * 0.685 * area * p / Math.sqrt(rt) / (1301 * p / rt);
-  };
-  between(perDay(2.5), 0.75, 3, '%/day at 2.5 times design (1.5 measured)');
-  between(perDay(3.3), 700, 1400, '%/day at 3.3 times (nearly 1000 measured)');
-  assert(perDay(1) < 1e-6, `${perDay(1)}% a day from tears at design`);
+test('a reinforced wall tears as the 1:6 containment did, and not before its bars yield', () => {
+  // That model, 237 m2 and 358 m3 (from memory), ended about 1.75% stretched at 1.0 MPa, losing 5000% a day
+  let load = REBAR_YIELD_SHARE;
+  while (wallStretch(load) < 0.0155) load += 1e-5;
+  const p = 1.0e6 + 101325, rt = 297 * 293;
+  between(100 * DAY * 0.62 * 0.685 * 237 * tearOpening(load) * p / Math.sqrt(rt) / (358 * p / rt), 3500, 7000, '%/day (about 5000 measured)');
+  assert(tearOpening(0.66) === 0 && tearOpening(0.7) > 0, 'torn before yield, or not after');
+  for (let q = 0.67; q < 1.005; q += 0.005) assert(tearOpening(q + 0.005) >= tearOpening(q), `closes at ${q}`);
+});
+
+/** Nitrogen let in at a rate that would burst it in `minutes` if nothing got out, for twice as long. */
+function pumpedUp(steel: boolean, minutes: number) {
+  const s = hall('containment', 1.01325, 293, steel ? { steelForm: 'plate', steelFraction: 1, wallThickness: undefined, pressureRating: 4 } : {});
+  const wall = () => s.state.burstStates!.get('hall')!;
+  const molPerS = wall().burstPressure * inside(s).volume / (8.314 * 293) / (60 * minutes);
+  s.solver.addRateOperator({ name: 'Pump', computeRates: () => {
+    const rates = createZeroRates();
+    rates.flowNodes.set('hall', { dMass: 0, dEnergy: molPerS * 3.5 * 8.314 * 293, dNcg: { ...emptyGasComposition(), N2: molPerS } });
+    return rates;
+  } });
+  // Until well after the tear has run, if it bursts
+  while (s.state.time < 120 * minutes && !(s.state.time > (wall().burstTime ?? Infinity) + 1)) run(s, 2, 2);
+  return { wall: wall(), tears: leakArea(leak(s).leak!).tears, hole: wall().currentBreakFraction * inside(s).flowArea };
+}
+
+test('pressurized over an hour, concrete leaks enough not to burst; steel splits end to end', () => {
+  const concrete = pumpedUp(false, 60), steel = pumpedUp(true, 60);
+  assert(!concrete.wall.isBurst, 'the concrete one burst');
+  between(concrete.tears, 0.03, 0.3, 'm2 of tears holding it');
+  assert(steel.wall.isBurst && steel.tears === 0, `steel: burst ${steel.wall.isBurst}, ${steel.tears} m2 of tears`);
+  between((steel.wall.tearEnd! - steel.wall.tearStart!) / shape.height, 0.99, 1.01, 'of its height, split');
+  assert(steel.hole > 20, `${steel.hole} m2`);
+});
+
+test('pressurized in five minutes, concrete bursts', () => assert(pumpedUp(false, 5).wall.isBurst, 'it held'));
+
+test('a wall saved before the steel form keeps its thickness and its strength', () => {
+  const old = { ...shape, steelForm: undefined, type: 'building', label: 'Old', wallThickness: 1.2, pressureRating: 4 };
+  const plant = (b: object) => deserializePlantDesign({ components: [['old', b]], connections: [] }).components.get('old') as unknown as typeof old;
+  const now = plant(old), strength = (b: typeof old) => buildingBurstPressure(buildingSpecOf(b), buildingWalls(buildingSpecOf(b), 4), 1);
+  assert(now.wallThickness === 1.2 && now.pressureRating === 4, `${now.wallThickness} m, ${now.pressureRating} bar`);
+  between(buildingWalls(buildingSpecOf(now), 4).wall, 1.199, 1.201, 'm that runs');
+  between(strength(now) / strength(old), 0.999, 1.001, 'of its strength');
+  // Too thin even as solid bar: as thick as it must be
+  const thin = plant({ ...old, wallThickness: 0.01 });
+  between(thin.wallThickness, 0.8, 0.95, 'm');
 });
 
 test('running, tears and ruined seals stay after the load has gone', () => {

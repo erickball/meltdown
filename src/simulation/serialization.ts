@@ -18,6 +18,7 @@
 import { hxMigrateTubeCount } from './hx-bundles';
 import { seedAerosolCount } from './aerosol';
 import { cloneGasComposition } from './gas-properties';
+import { migrateBuildingWall } from './wall-sizing';
 import { SimulationState } from './types';
 import type { PlantState, PlantComponent } from '../types';
 import { cloneSimulationState } from './solver';
@@ -314,6 +315,7 @@ export function deserializePlantDesign(input: Record<string, unknown>): PlantSta
   } as unknown as PlantState;
   for (const component of plant.components.values()) {
     if (component.type === 'heatExchanger') hxMigrateTubeCount(component as any);
+    if (component.type === 'building') migrateBuildingWall(component);
   }
   if (data.scenario) plant.scenario = data.scenario as PlantState['scenario'];
   if (data.terrain) plant.terrain = data.terrain as PlantState['terrain'];
