@@ -13,6 +13,7 @@ import { getComponentVisualHeight, formatGaugeValue, standInInfo } from './rende
 import pwrPresetData from './presets/pwr.json';
 import bwrPresetData from './presets/bwr.json';
 import htgrPresetData from './presets/htgr.json';
+import htgrSaltPresetData from './presets/htgr-salt.json';
 import xe100PresetData from './presets/xe100.json';
 import xe100SboPresetData from './presets/xe100-sbo.json';
 import xe100DlofcPresetData from './presets/xe100-dlofc.json';
@@ -3395,6 +3396,13 @@ function init() {
         tooltip: 'Helium-cooled, graphite-moderated pebble-bed reactor (250 MWt) with a ' +
           'helical steam generator. Losing the helium barely changes reactivity, and the ' +
           'graphite pebbles are a huge passive heat sink.',
+      },
+      {
+        label: 'HTGR with Salt Storage', data: htgrSaltPresetData,
+        tooltip: 'The pebble bed again, but its helium heats nitrate salt instead of boiling water. ' +
+          'Cold salt at 295 C is pumped through four exchangers in series to a hot tank at 550 C, and ' +
+          'a second pump takes it from there to the steam generator. The turbine runs off the tank and ' +
+          'not the reactor: scram, and it makes full power for about another 35 minutes.',
       },
       {
         label: 'Xe-100', data: xe100PresetData,
