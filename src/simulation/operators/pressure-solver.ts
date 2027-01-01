@@ -261,6 +261,9 @@ interface LayeredRow {
 /** Passes of the donor re-pick (see solveImplicit): each one re-solves the
  *  network after re-pricing connections whose solved flow reversed. */
 const DONOR_REPICK_PASSES = 3;
+/** How much more flow a draw is priced at a second time, as a share of it, to see
+ *  how it changes with the flow (ImplicitEntry.steeper). */
+const DRAW_SLOPE_STEP = 0.01;
 /** Newton passes over lines the solve turns round (repickResistance) and the
  *  rows of nodes that fill solid within the step (fillingRow). */
 const SETTLE_PASSES = 12;
@@ -1180,6 +1183,8 @@ export class PressureSolver {
       seated: boolean;
       gas: FlowGas;    // what share of the flow is gas (species weights)
       pricedAt: number; // flow the draw (hDonor, gas) was priced at (kg/s)
+      // The same draw at a little more flow, where it can change with the flow.
+      steeper?: { at: number; more: number; hDonor: number; gas: FlowGas };
       dPnf: number;    // driving pressure outside the resistance law (Pa)
       mPredicted: number; // mStar as first predicted, before any re-pricing (kg/s)
       forward: boolean;   // which way's resistance mStar and D are priced on
@@ -1873,6 +1878,30 @@ export class PressureSolver {
           + (slopeTo === 0 || f.iTo < 0 ? 0 : slopeTo * beta[f.iTo] * c[f.iTo] * dt),
       ];
     };
+    // WHAT A NOZZLE DRAWS CHANGES WITH ITS FLOW, and the rows have to know how
+    // fast. Water pulled harder from a half-drained pump casing brings more gas
+    // with it: 1.9% at 80 kg/s and 4.4% at 112, so the next kilogram a second is
+    // a tenth gas. With the weights w held at the last flow solved for, each
+    // solve answered the one before by more than it was wrong, and the flow went
+    // -77, -69, -84 kg/s from pass to pass and was left wherever they stopped.
+    // So a row takes the tangent of w(m) m at the flow W it was priced at,
+    //     w m  ->  (w + W w') m - W^2 w'
+    // which is the same once the two flows agree.
+    interface RowTangent { perFlow: [number, number]; less: [number, number] }
+    const tangentOf = (e: ImplicitEntry): RowTangent => {
+      const w = weightsOf(e);
+      if (!e.steeper || ((e.capped || e.seated) && e.capSlope === 0)) return { perFlow: w, less: [0, 0] };
+      const { at, more, hDonor, gas } = e.steeper;
+      const then = weightsOf({ ...e, hDonor, gas, pricedAt: at + more });
+      const k0 = at * (then[0] - w[0]) / more, k1 = at * (then[1] - w[1]) / more;
+      return { perFlow: [w[0] + k0, w[1] + k1], less: [at * k0, at * k1] };
+    };
+    /** Price a line's draw at the flow `w` the solve gave it, and at a little more. */
+    const priceDraw = (e: ImplicitEntry, donor: FlowNode, w: number, price: (flow: number) => { hDonor: number; gas: FlowGas }): void => {
+      Object.assign(e, price(w));
+      e.steeper = donor.fluid.phase === 'two-phase' && !e.conn.implicitAdvection && w !== 0
+        ? { at: w, more: DRAW_SLOPE_STEP * w, ...price(w * (1 + DRAW_SLOPE_STEP)) } : undefined;
+    };
     // Off-diagonal pattern for the sparse factorization, over EVERY entry
     // rather than only the ones currently carrying a flow response. A capped
     // or seated connection contributes no conductance this pass, and the
@@ -1948,9 +1977,9 @@ export class PressureSolver {
       for (const e of entries) {
         const flowFixed = e.capped || e.seated;
         const flow = flowFixed ? e.cappedFlow : e.mStar;
-        const [wFrom, wTo] = weightsOf(e);
-        if (e.iFrom >= 0) b[e.iFrom] -= wFrom * flow;
-        if (e.iTo >= 0) b[e.iTo] += wTo * flow;
+        const { perFlow: [wFrom, wTo], less } = tangentOf(e);
+        if (e.iFrom >= 0) b[e.iFrom] -= wFrom * flow - less[0];
+        if (e.iTo >= 0) b[e.iTo] += wTo * flow - less[1];
         if (e.capSlope !== 0) {
           const j = e.capNode;
           if (e.iFrom >= 0) {
@@ -1988,10 +2017,10 @@ export class PressureSolver {
         let casingAnswer = 0;
         for (const e of free) {
           sumD += e.D;
-          casingAnswer += weightsOf(e)[0] * e.headCoupling;
+          casingAnswer += tangentOf(e).perFlow[0] * e.headCoupling;
         }
         for (const e of free) {
-          const [wFrom, wTo] = weightsOf(e);
+          const [wFrom, wTo] = tangentOf(e).perFlow;
           const margin = Math.min(
             e.iFrom >= 0 ? wFrom - casingAnswer : Infinity,
             e.iTo >= 0 ? wTo * (1 - e.headCoupling * sumD / e.D) : Infinity);
@@ -2386,25 +2415,17 @@ export class PressureSolver {
             || Math.abs(Math.abs(w) - Math.abs(e.pricedAt)) <= 0.01 * Math.abs(w)
             || !(nodeGasVolume(donor) > 0))) continue;
           const comp = drawAtEnd(donor, conn, fromSide, w);
-          const hDonor = this.blendedDonorEnthalpy(donor, comp);
-          if (!isFinite(hDonor)) {
+          priceDraw(e, donor, w, flow => {
+            const drawn = flow === w ? comp : drawAtEnd(donor, conn, fromSide, flow);
+            return { hDonor: this.blendedDonorEnthalpy(donor, drawn), gas: gasDrawn(donor, drawn, conn.implicitAdvection) };
+          });
+          if (!isFinite(e.hDonor)) {
             throw new Error(
               `[PressureSolver] Non-finite donor enthalpy re-picking connection '${conn.id}': ` +
               `donor='${donor.id}', m=${donor.fluid.mass} kg, P=${donor.fluid.pressure} Pa`
             );
           }
           e.pricedAt = w;
-          const ncg = donor.fluid.ncg;
-          const gasMass = ncg ? ncgTotalMass(ncg) : 0;
-          e.gas = gasMass > 0
-            ? {
-              y: conn.implicitAdvection ? gasMass / (gasMass + donor.fluid.mass) : drawGasMassFraction(donor, comp),
-              molPerKg: ncgTotalMoles(ncg!) / gasMass,
-              cv: ncgMixtureCv(ncg!, donor.fluid.temperature),
-              hWater: drawnWaterEnthalpy(donor, comp),
-            }
-            : NO_GAS;
-          e.hDonor = hDonor;
           if (!sameWay) {
             e.choke = computeChokeLimit(conn, {
               ...e.h, upstreamNode: donor, downstreamNode: e.donorIsFrom ? e.h.upstreamNode : e.h.downstreamNode,
@@ -2511,16 +2532,15 @@ export class PressureSolver {
         const flow = flowOf(e), i = e.donorIsFrom ? e.iFrom : e.iTo;
         const donor = i >= 0 ? during[i] : null;
         if (!donor || flow === 0 || flow > 0 !== e.donorIsFrom) continue;
-        const line = { conn: e.conn, fromEnd: flow > 0, flow: Math.abs(flow) };
-        const h = outEnthalpy(donor, line);
-        if (Math.abs((h - e.hDonor) * flow) * dt > PRICE_SETTLED * Math.abs(donor.fluid.internalEnergy)) repriced = true;
-        e.hDonor = h;
+        const { hDonor, gas } = e;
         // (How much of it is gas, too: a puddle swept off a casing's floor is
         // gone long before the step is)
-        if (!(e.gas.y > 0) && !donor.fluid.ncg) continue;
-        const gas = gasDrawn(donor, drawAtEnd(donor, e.conn, flow > 0, flow));
-        if (Math.abs((gas.y - e.gas.y) * flow) * dt > PRICE_SETTLED * holds(i)) repriced = true;
-        e.gas = gas;
+        priceDraw(e, donor, flow, w => ({
+          hDonor: outEnthalpy(donor, { conn: e.conn, fromEnd: w > 0, flow: Math.abs(w) }),
+          gas: gasDrawn(donor, drawAtEnd(donor, e.conn, w > 0, w)),
+        }));
+        if (Math.abs((e.hDonor - hDonor) * flow) * dt > PRICE_SETTLED * Math.abs(donor.fluid.internalEnergy)) repriced = true;
+        if (Math.abs((e.gas.y - gas.y) * flow) * dt > PRICE_SETTLED * holds(i)) repriced = true;
       }
       if (!repriced) return false;
       dP = solveNetwork();
