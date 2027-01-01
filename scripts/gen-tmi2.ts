@@ -121,6 +121,9 @@ function pipe(id: string, label: string, a: [number, number, number], b: [number
   });
 }
 const RCS = { pressureRating: 172, ...inside };
+/** m3. Left out, a pump gets the volume of its suction and discharge pipes as well, which
+ *  are drawn here: 17.6 m3 each, and 30 t of water still in them once the pumps were off. */
+const RCP_CASING = 3;
 const loop = (k: number) => ({ resistanceCoeff: k, initialFlowRate: LOOP_FLOW });
 for (const [n, name, side] of [[1, 'A', 1], [2, 'B', -1]] as const) {
   const x = (d: number) => 48 + side * d;
@@ -162,6 +165,7 @@ for (const [n, name, side] of [[1, 'A', 1], [2, 'B', -1]] as const) {
     add(pump, {
       type: 'pump', label: `RCP ${n}${'AB'[k - 1]}`, position: { x: x(8), y: 80 + y }, elevation: PUMP,
       diameter: 0.711, running: true, speed: 1, ratedFlow: 4400, ratedHead: 107, ratedRpm: 1200, flywheelInertia: 2950,
+      volume: RCP_CASING,
       pressureRating: 172, orientation: side > 0 ? 'right-left' : 'left-right',
       ports: [port(`${pump}-inlet`, side * 0.5, 0, 'in'), port(`${pump}-outlet`, -side * 0.5, 0, 'out')], fluid: COLD, ...inside,
     });
@@ -382,7 +386,7 @@ const pumpOff = (id: string): ScenarioAction => ({ kind: 'pump', id, running: fa
 const manual = (id: string, manualOutput: number): ScenarioAction => ({ kind: 'controller', id, mode: 'manual', manualOutput });
 const setValve = (id: string, position: number): ScenarioAction => ({ kind: 'valve', id, position });
 /** Feed valve opening that fills steam generator A half way up in the half hour it took. */
-const EFW_FILL = 0.3;
+const EFW_FILL = 0.1;
 /** The makeup valve's opening for 110 gal/min (6.9 kg/s) and for 70, NSAC-1's figures for after
  *  the pumps were stopped, and for about 55 before. Nobody recorded makeup or letdown. NSAC-1
  *  takes the coolant lost by 100 minutes, less what the PORV passed by the homogeneous
