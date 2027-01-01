@@ -5,12 +5,13 @@
  *
  * Usage: npx tsx scripts/test-ice-condenser.ts
  */
-import { test, assert, assertBetween, report, buildSim, run, nodePressure, assertStateSane, totalMassAndEnergy, type Sim } from './lib/sim-harness';
+import { test, assert, assertBetween, report, buildSim, run, nodePressure, assertStateSane, totalMassAndEnergy, buildSimFromFile, type Sim } from './lib/sim-harness';
 import {
   solveIceFace, iceResponse, iceFaceConductance, iceNodeId, iceLevelNodeId, meltwaterEnergy, ICE_LEVELS,
   ICE_MELTING_POINT, ICE_HEAT_OF_FUSION, ICE_SPECIFIC_HEAT,
 } from '../src/simulation/operators/ice-bed';
 import { iceCondenserPorts, iceCondenserSizes, iceBasketPositions } from '../src/ice-condenser-geometry';
+import { fileURLToPath } from 'url';
 import type { ConvectionConnection, SimulationState, ThermalNode } from '../src/simulation/types';
 import type { Connection, IceCondenserComponent, PlantComponent } from '../src/types';
 
@@ -161,6 +162,16 @@ test('the last of the ice melts away without going past nothing', () => {
   assertStateSane(sim.state);
   const left = iceMass(sim.state);
   assertBetween(left, 0, 200, 'kg left of 600');
+});
+
+test('the return fans open their own dampers, and blow', () => {
+  const sim = buildSimFromFile(fileURLToPath(new URL('../src/presets/ice-condenser.json', import.meta.url)));
+  for (const id of ['fan-1', 'fan-2']) Object.assign(sim.state.components.pumps.get(id)!, { running: true, effectiveSpeed: 1 });
+  run(sim, 12, 0.5);
+  for (const id of ['fan-1', 'fan-2']) {
+    const out = sim.state.flowConnections.find(c => c.fromNodeId === id)!.massFlowRate;
+    assertBetween(out, 15, 45, `kg/s from ${id}, rated 22`);
+  }
 });
 
 report('Ice condenser');

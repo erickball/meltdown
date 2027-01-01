@@ -450,6 +450,8 @@ test('Kitchen sink: awkward topology runs clean', () => {
   // ~120 kg/s (mean ~65) instead of the 150 kg/s it carried when a voided
   // pot was still priced at liquid density. A single sample at 20 s sat in
   // a trough at 28 kg/s.
+  // 2027-01-01: 30.8 -> 28.3 kg/s, the same at 4 ms steps as at 50, now that a
+  // line carrying froth weighs what it holds and not what enters it.
   let qPumpSum = 0, qPipeSum = 0, samples = 0;
   const state = run(sim, 10.0, 0.02, s => {
     qPumpSum += flowRate(s, 'circ-1', 'cool-1');
@@ -457,9 +459,9 @@ test('Kitchen sink: awkward topology runs clean', () => {
     samples++;
   });
   const qPump = qPumpSum / samples;
-  assert(qPump > 30, `pump loop should circulate, got ${qPump.toFixed(1)} kg/s mean over 20-30 s`);
+  assert(qPump > 25, `pump loop should circulate, got ${qPump.toFixed(1)} kg/s mean over 20-30 s`);
   const qPipe = qPipeSum / samples;
-  assert(qPipe > 30, `flow should pass through the pipe component, got ${qPipe.toFixed(1)} kg/s mean over 20-30 s`);
+  assert(qPipe > 25, `flow should pass through the pipe component, got ${qPipe.toFixed(1)} kg/s mean over 20-30 s`);
 
   // Two return paths in parallel, direct and through the half-open bypass valve:
   // the direct one takes it all. 4 ms steps put 31.9 kg/s through it and 0.1

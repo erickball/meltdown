@@ -100,7 +100,7 @@ import { runsAgainstPump } from '../construction/connection-orientation';
 import { terrainHeightAt, buildTerrainModel } from './terrain';
 import type { TerrainSpec } from '../terrain-types';
 import { createSurfaceWaterState } from './operators/surface-water';
-import { streamCriticalFlow, NOZZLE_DISCHARGE_COEFF, nodePortElevation } from './operators/connection-hydraulics';
+import { streamCriticalFlow, NOZZLE_DISCHARGE_COEFF, nodePortElevation, nodeBulkDensity, drawAtEnd } from './operators/connection-hydraulics';
 import { ROUGHNESS_DRAWN_TUBING, type FrictionPassage } from './pipe-friction';
 import { collapseInlineValves } from './collapse-valves';
 import { pumpDischargePaths, pumpInertiaTime } from './operators/pump-curve';
@@ -7880,19 +7880,34 @@ function openLooseValvePorts(id: string, valve: ValveComponent, plantState: Plan
  * flow path, so the solver treats it exactly as one: forward flow above a
  * light cracking pressure, nothing backward. A stopped pump is then not a
  * siphon from whatever stands above it.
+ *
+ * The flap suits the machine: half a metre of water, or PUMP_FLAP_SHARE of the
+ * pump's rated pressure rise where that is less. A fan's is then a backdraft
+ * damper, where half a metre of water was more than it could ever open.
  */
+const PUMP_FLAP_PRESSURE = 5e3;   // Pa
+const PUMP_FLAP_SHARE = 0.03;     // an engineering guess: ~1 lb/ft2 on a containment fan
+
 function fitPumpDischargeChecks(plantState: PlantState, state: SimulationState): void {
   for (const [id, component] of plantState.components) {
     if (component.type !== 'pump' || !(component as PumpComponent).dischargeCheck) continue;
     const pumpState = state.components.pumps.get(id);
     if (!pumpState?.connectedFlowPath) continue;
     if (!state.components.checkValves) state.components.checkValves = new Map();
+    // What it is there to move: what it holds, or what stands at its suction
+    // if that is heavier (a dry water pump is built full of air)
+    let duty = nodeBulkDensity(state.flowNodes.get(id)!);
+    for (const conn of state.flowConnections) {
+      const source = conn.toNodeId === id ? state.flowNodes.get(conn.fromNodeId) : undefined;
+      if (source) duty = Math.max(duty, drawAtEnd(source, conn, true, pumpState.ratedFlow).rho);
+    }
+    const crackingPressure = Math.min(PUMP_FLAP_PRESSURE, PUMP_FLAP_SHARE * duty * 9.81 * pumpState.ratedHead);
     for (const [i, path] of pumpDischargePaths(pumpState).entries()) {
       const cvId = i === 0 ? `${id}-discharge-check` : `${id}-discharge-check-${i + 1}`;
       state.components.checkValves.set(cvId, {
         id: cvId,
         connectedFlowPath: path,
-        crackingPressure: 5e3,   // Pa - a light flap, half a metre of water
+        crackingPressure,
       });
     }
   }
