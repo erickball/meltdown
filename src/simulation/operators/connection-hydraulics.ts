@@ -1749,6 +1749,11 @@ export function connectionFormK(conn: FlowConnection): number {
   return K;
 }
 
+/** Whether a line between these two can hold water under gas: not where both ends are the same one phase. */
+function canStratify(a: DrawComposition, b: DrawComposition): boolean {
+  return a.phase !== b.phase || a.phase === 'mixture';
+}
+
 /**
  * WHAT STANDS IN EACH LINE, after an accepted step: the line's contents are
  * swept out by what enters, V d(rho)/dt = (W/rho_in)(rho_in - rho), solved
@@ -1762,6 +1767,14 @@ export function connectionFormK(conn: FlowConnection): number {
  * 9 kg/s at 5 s and 19 kg/s at 25 s, and its core went subcritical or critical
  * accordingly. Once a flow has filled its line the weight is the upstream one,
  * as it was.
+ *
+ * It holds for mixtures and for different phases at the two ends as well. What
+ * a nozzle draws follows its flow (pullThroughVoid): one at the floor of a duct
+ * with a puddle in it draws air while the air moves and nothing but water when
+ * it stops. Weighed as that, a fan's 8 m of air became 8 m of water (84 kPa)
+ * for a step each time the flow died, and was kicked open again.
+ *
+ * Where the interface hangs in the line, what stands there is what balances it.
  */
 export function updateLineColumns(state: SimulationState, dt: number): void {
   for (const conn of state.flowConnections) {
@@ -1770,9 +1783,12 @@ export function updateLineColumns(state: SimulationState, dt: number): void {
     if (!from || !to || !conn.elevation) continue;
     const inlet = drawAtEnd(forward ? from : to, conn, forward, W);
     const far = drawAtEnd(forward ? to : from, conn, !forward, -W);
-    if (inlet.phase !== far.phase || inlet.phase === 'mixture') {
-      conn.columnDensity = undefined;
-      continue;
+    if (canStratify(inlet, far)) {
+      const h = computeConnectionHydraulics(state, conn, from, to);
+      if (h.stagnant) {
+        conn.columnDensity = -h.dP_gravity / (9.81 * conn.elevation);
+        continue;
+      }
     }
     const swept = Math.abs(W) * dt / (inlet.rho * (conn.flowArea || 0.1) * connectionInertiaLength(conn));
     const held = conn.columnDensity ?? inlet.rho;
@@ -1888,7 +1904,7 @@ export function computeConnectionHydraulics(
 
   // === The hanging interface ===
   //
-  // The line's contents are priced from whichever end is upstream of the
+  // Here the line's contents are priced from whichever end is upstream of the
   // CURRENT flow, which is undefined at zero flow when the two ends hold
   // different phases with a large gravity head between them: a line rising
   // from a liquid node to a gas node above it. Priced as the liquid (forward)
@@ -1904,20 +1920,19 @@ export function computeConnectionHydraulics(
   // the pressure difference lies BETWEEN the two pure-phase heads - neither
   // phase is driven in its own direction - and then the line's gravity head
   // IS the pressure difference (that is what a hanging interface means), so
-  // the driving term is zero. Outside that band the flow is real and the
-  // current pricing stands; the transition at either edge is continuous (the
-  // driving term is zero at the edge either way).
+  // the driving term is zero. Outside that band the flow is real and the line
+  // weighs what it holds (updateLineColumns); the transition at either edge is
+  // continuous, since a line that leaves the band holds what balanced it.
   //
   // (Only between different phases. The same fluid warm at one end and cold at
   // the other does not stand in layers with a weightless edge: see
   // updateLineColumns for what fills that line.)
   let stagnant = false;
-  if (column === undefined) {
-    const otherNode = currentFlow >= 0 ? toNode : fromNode;
-    const otherDraw = drawAtEnd(otherNode, conn, currentFlow < 0, -currentFlow);
+  const otherDraw = dz !== 0 ? drawAtEnd(downstreamNode, conn, currentFlow < 0, -currentFlow) : undefined;
+  if (otherDraw && canStratify(drawComp, otherDraw)) {
     const gravityOther = -otherDraw.rho * g * dz;
     // Driving terms with each end's own fluid in the line
-    const drivingHere = dP_pressure + dP_gravity + dP_pump;
+    const drivingHere = dP_pressure - rho_flow * g * dz + dP_pump;
     const drivingOther = dP_pressure + gravityOther + dP_pump;
     // Forward-pricing says "not forward" and reverse-pricing says "not
     // reverse" (or the mirror image when the flow is currently reverse)

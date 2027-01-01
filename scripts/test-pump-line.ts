@@ -301,6 +301,11 @@ test('a mostly-air pump pot draining its water does not chill', () => {
 // what is right there, so a film of gas 0.05 mm deep priced the pump's head at
 // the density of air: no head, no flow, and the pump ran for good against a
 // check valve it could not open (hot-and-dry level, 2026-12-24).
+//
+// The delivery line stays full of water behind its check valve, 57 kPa of it. A
+// rated head of 20 m is 2 kPa short of lifting that with 1 mol in the casing:
+// that pump is gas-bound. (It started until 2027-01-01, when the line was weighed
+// as gas because gas stood at the nozzle.) So these have 24 m.
 
 for (const moles of [0.05, 1]) {
   test(`a stopped pump with ${moles} mol of gas in its casing starts again`, () => {
@@ -308,6 +313,7 @@ for (const moles of [0.05, 1]) {
     (high as { elevation: number }).elevation = 6;
     const [, p] = pump('pmp', 10) as [string, PlantComponent & Record<string, unknown>];
     p.dischargeCheck = true;
+    p.ratedHead = 24;   // (see below)
     const line = (from: string, fp: string, to: string, tp: string, fe: number, te: number): Connection => ({
       fromComponentId: from, fromPortId: fp, toComponentId: to, toPortId: tp,
       fromElevation: fe, toElevation: te, flowArea: 0.03, length: 12,

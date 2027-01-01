@@ -50,6 +50,17 @@ await test('a flushed node takes on what is flowing in, without overshoot', () =
   assert(hIn - last < 1500, `after 240 replacements it still sends out ${hIn - last} J/kg less than enters`);
 });
 
+await test('a duct replaced hundreds of times in a step has an average state, whatever it is fed', () => {
+  // The answer needs what leaves to ~1 J/kg. The steam tables once gave it in
+  // steps of 7, and 4 of these in 10 had none.
+  for (let i = 0; i < 400; i++) {
+    const flow = 115 + 0.25 * i, out = [line(flow)], extra = 2e4 + 6e4 * ((i * 0.618034) % 1);
+    const hIn = outEnthalpy(duct, out[0]) + extra;
+    const h = outEnthalpy(averageState(duct, 10, { dMass: 0, dEnergy: flow * extra }, out), out[0]);
+    assert(Math.abs(hIn - h) < 0.03 * extra, `${flow} kg/s with ${extra.toFixed(0)} J/kg more than the duct sends out: ${(hIn - h).toFixed(0)} short`);
+  }
+});
+
 await test('what leaves over a step is what fine steps would let out', () => {
   const out = [line(163)], h0 = outEnthalpy(duct, out[0]);
   for (const z of [0.3, 0.99, 1.01, 3]) {

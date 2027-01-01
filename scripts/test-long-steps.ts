@@ -67,6 +67,45 @@ await test('a line keeps its own water when its flow turns round', () => {
   assert(Math.abs(left - Math.exp(-1)) < 1e-3, `${left} of the old column left after one line's worth`);
 });
 
+await test('a duct of air over a puddle does not turn to water when its flow stops', () => {
+  // A fan casing with a few hundred grams of water on its floor, where its duct starts down to a dry room
+  const T = 295, air = (volume: number): object => ({ N2: 101325 * volume / (8.314 * T) });
+  const node = (id: string, volume: number, height: number, elevation: number, water: number, phase: string): FlowNode => ({
+    id, label: id, volume, flowArea: volume / height, hydraulicDiameter: 1.5, elevation, height,
+    fluid: { mass: water, internalEnergy: 0, temperature: T, pressure: 103e3, phase, quality: phase === 'vapor' ? 1 : 0.5,
+      gasVolume: phase === 'vapor' ? volume : volume - water / 2 / 997, ncg: air(volume) },
+  } as unknown as FlowNode);
+  const line = {
+    id: 'duct', fromNodeId: 'fan', toNodeId: 'room', flowArea: 1.8, hydraulicDiameter: 1.5, length: 12,
+    elevation: -8.5, fromElevation: 0, toElevation: 6, fromPhaseTolerance: 0, resistanceCoeff: 5, massFlowRate: 20,
+  } as FlowConnection;
+  const state = createSimulationState();
+  state.flowNodes.set('fan', node('fan', 23.7, 2.1, 14.5, 0.8, 'two-phase'));
+  state.flowNodes.set('room', node('room', 1e4, 12, 0, 100, 'vapor'));
+  state.flowConnections.push(line);
+  const weight = (): number => computeConnectionHydraulics(state, line, state.flowNodes.get('fan')!, state.flowNodes.get('room')!).dP_gravity;
+  updateLineColumns(state, 1);
+  const moving = weight();
+  assert(moving > 50 && moving < 300, `8.5 m of damp air weighs ${moving} Pa`);
+  line.massFlowRate = 0;
+  assert(computeConnectionHydraulics(state, line, state.flowNodes.get('fan')!, state.flowNodes.get('room')!).rho_flow > 900,
+    'the nozzle does not draw the puddle at rest, so this test shows nothing');
+  updateLineColumns(state, 1);
+  assert(Math.abs(weight() - moving) < 1, `it weighs ${weight()} Pa with the flow stopped, ${moving} before`);
+});
+
+await test('water standing part-way up a line stays there', () => {
+  const { state, line } = riser(300, 300, 0);
+  const top = state.flowNodes.get('top')!, bottom = state.flowNodes.get('bottom')!;
+  top.fluid = { ...top.fluid, mass: 1, phase: 'vapor', quality: 1, pressure: bottom.fluid.pressure - 20e3 };
+  line.columnDensity = 1;   // full of gas until now
+  updateLineColumns(state, 1);
+  const h = computeConnectionHydraulics(state, line, bottom, top);
+  assert(h.stagnant && Math.abs(h.dP_driving) < 1e-6, `driven by ${h.dP_driving} Pa`);
+  assert(Math.abs(line.columnDensity! * 9.81 * 5 - h.dP_pressure) < 1e-6, 'what stands in the line does not balance it');
+  assert(line.columnDensity! > 100 && line.columnDensity! < 900, `${line.columnDensity} kg/m3 stands in it`);
+});
+
 await test('the economizer profile does not step as its length passes a zone edge', () => {
   // A blacked-out Xe-100 boiler: water trickling down out of the saturated
   // section, past metal at its own temperature. Its length and its shape are

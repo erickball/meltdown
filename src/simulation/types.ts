@@ -1111,8 +1111,8 @@ export interface FlowConnection {
   hydraulicDiameter: number;        // m
   length: number;                   // m - for pressure drop
   elevation: number;               // m - elevation change (+ = upward)
-  /** kg/m3 - what stands in the line, where both ends hold the same phase
-   *  (updateLineColumns). Unset: whatever is upstream. */
+  /** kg/m3 - what stands in the line (updateLineColumns). Unset, before the
+   *  first step: whatever is upstream. */
   columnDensity?: number;
 
   // Connection point elevations (relative to node bottom)
