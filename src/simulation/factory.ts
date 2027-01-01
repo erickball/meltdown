@@ -54,7 +54,7 @@ import {
   wallSegmentThicknesses,
 } from './solid-properties';
 import { designStress, designCodeFor, jointEfficiency, componentWall, hxShellWall, hxTubeWall, crossVesselInsulation, buildingWalls, buildingSpecOf, buildingBurstFace, buildingWallDensity, floorSlabStrength } from './wall-sizing';
-import { NBG_18, A3_3, packedPebbleLoss } from './graphite';
+import { NBG_18, A3_3, packedPebbleLoss, reflectorConductivity } from './graphite';
 import { pebbleChutesOf } from '../pebble-chute';
 import { gammaShellShares, type GammaShell } from './gamma-deposition';
 import { DEFAULT_TRISO_DEFECT_FRACTION, DEFAULT_TRISO_KERNEL } from './triso';
@@ -5800,7 +5800,7 @@ function createReflectorThermalNodes(plantState: PlantState, state: SimulationSt
       // constant is only a fallback for consumers that ignore the model.
       specificHeat: 1700,
       specificHeatModel: 'graphite',
-      thermalConductivity: NBG_18.k300,
+      thermalConductivity: reflectorConductivity(temperature),
       conductivityModel: 'graphite',
       characteristicLength: refGeo.thickness / 2,
       surfaceArea: faceArea,
@@ -5848,7 +5848,6 @@ function createReflectorThermalNodes(plantState: PlantState, state: SimulationSt
         conductance: 0, // the graphite path below is the whole of it
         graphiteConduction: {
           shapeFactor: seg.shellShapeFactor,
-          k300: NBG_18.k300,
         },
       });
 
@@ -5902,7 +5901,6 @@ function createReflectorThermalNodes(plantState: PlantState, state: SimulationSt
           seriesShapeFactor:
             (2 * Math.PI * seg.sideHeight) /
             Math.log(refGeo.innerMidRadius / refGeo.coreRadius),
-          seriesK300: NBG_18.k300,
         },
       });
     }
@@ -5921,7 +5919,7 @@ function createReflectorThermalNodes(plantState: PlantState, state: SimulationSt
           fromNodeId: fromId,
           toNodeId: toId,
           conductance: 0, // the graphite path below is the whole of it
-          graphiteConduction: { shapeFactor, k300: NBG_18.k300 },
+          graphiteConduction: { shapeFactor },
         });
       }
     }
@@ -6084,7 +6082,6 @@ function createReflectorThermalNodes(plantState: PlantState, state: SimulationSt
           graphiteConduction: {
             shapeFactor: (2 * Math.PI * barrelHeight * fLat) /
               Math.log(refGeo.outerRadius / refGeo.outerMidRadius),
-            k300: NBG_18.k300,
             // The barrel's own inner half-thickness, live in its temperature:
             // this steel runs from startup cold to several hundred degrees in
             // a loss of forced cooling, and its k falls by nearly half across

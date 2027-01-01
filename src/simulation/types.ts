@@ -860,8 +860,6 @@ export interface ThermalConnection {
      * pebble-bed reflector path, not a rounding error.
      */
     seriesShapeFactor?: number;
-    /** 300 K conductivity of that series path (W/m-K) */
-    seriesK300?: number;
   };
 
   /**
@@ -945,8 +943,6 @@ export interface ThermalConnection {
   graphiteConduction?: {
     /** Shape factor (m): conductance = k(T) * shapeFactor */
     shapeFactor: number;
-    /** 300 K conductivity of the graphite grade (W/m-K) */
-    k300: number;
     /**
      * Fixed conductance in series (W/K) - the receiving metal's own
      * half-thickness. Omitted means none.

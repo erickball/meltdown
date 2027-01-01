@@ -30,7 +30,7 @@
 
 import type { FluidState, SimulationState, ThermalNode } from './types';
 import {
-  A3_3, PEBBLE_BED_VOID_FRACTION, fuelPebbleBedProperties,
+  PEBBLE_BED_VOID_FRACTION, fuelPebbleBedProperties, pebbleMatrixConductivity,
 } from './graphite';
 import { fuelMelting, solidNodeProperties } from './solid-properties';
 import { coreCells, levelMidFraction, ringMidRadiusFraction, type CoreGrid } from './core-grid';
@@ -301,7 +301,7 @@ export function coreCellThermalNodes(
       // the constant is a fallback for consumers that ignore it.
       specificHeat: 1700,
       specificHeatModel: 'graphite',
-      thermalConductivity: A3_3.k300,
+      thermalConductivity: pebbleMatrixConductivity(matrixStart),
       conductivityModel: 'graphite',
       characteristicLength: geo.pebbleDiameter / 2,
       surfaceArea: geo.bedSurfaceArea * f,

@@ -20,8 +20,7 @@ import { buildSimFromFile } from './lib/sim-harness';
 import {
   bedEffectiveConductivity,
   pebbleMatrixConductivity,
-  graphiteThermalConductivity,
-  NBG_18,
+  reflectorConductivity,
   SIGMA_SB,
 } from '../src/simulation/graphite';
 import { mixtureThermalConductivity } from '../src/simulation/gas-properties';
@@ -62,7 +61,7 @@ for (const conn of bedConns) {
       kGas, kSolid, bed.voidFraction, T, bed.particleDiameter, bed.emissivity);
     const cBed = kBed * bed.shapeFactor;
     const cSeries = bed.seriesShapeFactor
-      ? graphiteThermalConductivity(T, { ...NBG_18, k300: bed.seriesK300 ?? NBG_18.k300 }) *
+      ? reflectorConductivity(T) *
         bed.seriesShapeFactor
       : Infinity;
     const cTotal = 1 / (1 / cBed + 1 / cSeries);

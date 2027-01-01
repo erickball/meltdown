@@ -41,12 +41,6 @@ export interface GraphiteGrade {
   /** Total hemispherical emissivity (-) */
   emissivity: number;
   /**
-   * Unirradiated thermal conductivity at 300 K (W/m-K). Falls with
-   * temperature as Umklapp phonon scattering takes over - see
-   * graphiteThermalConductivity.
-   */
-  k300: number;
-  /**
    * BET specific surface area (m2/g). This is the INTERNAL area where
    * oxidation actually happens - four orders of magnitude more than the
    * geometric surface, which is why graphite oxidises throughout its volume
@@ -89,9 +83,6 @@ export const A3_3: GraphiteGrade = {
   density: 1750,
   porosity: 0.22,
   emissivity: 0.85,
-  // Irradiated, at room temperature. Not for graphiteThermalConductivity, whose
-  // fall with temperature is virgin graphite's: see pebbleMatrixConductivity.
-  k300: 25,
   betArea: 0.224,             // IG-110 stand-in
   oxidationEa: 222.07e3,      // IG-110 stand-in
   oxidationAPublished: 5.41e14,
@@ -106,14 +97,6 @@ export const NBG_18: GraphiteGrade = {
   // Manufacturer/measured pore volume is 17-18% (Lee et al., Table 2).
   porosity: 0.175,
   emissivity: 0.85,
-  // Virgin medium-grain nuclear graphite. The reflector sees far lower fast
-  // fluence than the fuel, so it keeps most of its conductivity; this is
-  // NOT de-rated for irradiation, which would need a dose model we do not
-  // have. Conservative in the wrong direction for late-life reflectors, but
-  // the reflector's own conduction is not the limiting resistance in the
-  // passive heat path (the bed and the gas gap are), so the error barely
-  // moves the answer.
-  k300: 130,
   // Measured: BET 0.1 m2/g - less than half IG-110's 0.224, which is
   // exactly why the medium-grain grade resists oxidation better.
   betArea: 0.1,
@@ -176,41 +159,37 @@ export function graphiteSensibleEnergy(T: number): number {
 
 
 /**
- * Thermal conductivity of graphite (W/m-K) at temperature T.
+ * Conductivity of reactor graphite in service (K, W/m-K), read off Figure G-6
+ * of the NRC's pebble-bed air ingress study, ADAMS ML040650090 Appendix G: a
+ * fit to German and American data by fast fluence and the temperature it was
+ * taken at. Fuel at 1.5e21 n/cm2 and 923 K; the side reflector at 4.6e20 n/cm2,
+ * ten years' worth averaged over its thickness, and 823 K. The step near
+ * 1250 K is the damage starting to anneal out.
  *
- * Above the Debye peak (~100 K, far below anything we simulate) phonon
- * conduction is Umklapp-limited and falls off as a power of temperature.
- * The exponent is fitted to the two standard anchors for medium-grain
- * nuclear graphite - ~130 W/m-K at 300 K falling to ~50 W/m-K at 1273 K -
- * which gives n = ln(130/50)/ln(1273/300) = 0.66.
- */
-export function graphiteThermalConductivity(T: number, grade: GraphiteGrade): number {
-  return grade.k300 * Math.pow(300 / T, 0.66);
-}
-
-/**
- * Conductivity of the fuel-pebble matrix in service (K, W/m-K), read off
- * Figure G-6 ("Core") of the NRC's pebble-bed air ingress study, ADAMS
- * ML040650090 Appendix G: a German and American data fit for a fast fluence
- * of 1.5e21 n/cm2 taken at 923 K. The step near 1250 K is the damage starting
- * to anneal out.
+ * Both are nearly flat. In virgin graphite phonons scatter off each other,
+ * more the hotter it is, and a reflector grade goes from 130 W/m-K cold to 50
+ * at 1273 K. Here they scatter off the lattice damage, which does not care how
+ * hot it is.
  *
- * It is nearly flat. In virgin graphite phonons scatter off each other, more
- * the hotter it is (graphiteThermalConductivity); here they scatter off the
- * lattice damage, which does not care how hot it is. Giving irradiated matrix
- * the virgin fall from a low k300 took it to 8 W/m-K at 1600 K, a quarter of
- * what it is.
+ * One curve for the whole reflector is the study's choice. Most of the damage
+ * is in the first few tens of centimetres, so the real thing is worse than
+ * this at the bed and better behind; and a new reactor's is better throughout.
  */
-const IRRADIATED_MATRIX_CONDUCTIVITY: ReadonlyArray<readonly [number, number]> = [
-  [300, 22.5], [400, 23.9], [500, 24.8], [600, 25.3], [700, 27.6], [800, 28.0], [900, 28.2],
-  [1000, 27.8], [1200, 27.4], [1300, 30.6], [1500, 31.0], [1800, 31.5], [2200, 31.9],
-];
+const IN_SERVICE_CONDUCTIVITY = {
+  matrix: [
+    [300, 22.5], [400, 23.9], [500, 24.8], [600, 25.3], [700, 27.6], [800, 28.0], [900, 28.2],
+    [1000, 27.8], [1200, 27.4], [1300, 30.6], [1500, 31.0], [1800, 31.5], [2200, 31.9],
+  ],
+  reflector: [
+    [300, 36.5], [400, 37.5], [500, 37.8], [600, 38.1], [700, 40.0], [800, 39.5], [900, 39.0],
+    [1000, 37.7], [1200, 35.5], [1300, 37.0], [1500, 36.5], [1800, 35.6], [2200, 33.8],
+  ],
+} as const;
 
-/** Conductivity of irradiated A3-3 pebble matrix (W/m-K). Flat beyond the
- *  ends of the data. */
-export function pebbleMatrixConductivity(T: number): number {
-  if (!Number.isFinite(T)) throw new Error(`[Graphite] pebble matrix conductivity asked for at ${T} K`);
-  const t = IRRADIATED_MATRIX_CONDUCTIVITY;
+/** Flat beyond the ends of the data. */
+function inServiceConductivity(what: keyof typeof IN_SERVICE_CONDUCTIVITY, T: number): number {
+  if (!Number.isFinite(T)) throw new Error(`[Graphite] ${what} conductivity asked for at ${T} K`);
+  const t = IN_SERVICE_CONDUCTIVITY[what];
   if (T <= t[0][0]) return t[0][1];
   for (let i = 1; i < t.length; i++) {
     const [T1, k1] = t[i];
@@ -218,6 +197,12 @@ export function pebbleMatrixConductivity(T: number): number {
   }
   return t[t.length - 1][1];
 }
+
+/** Conductivity of irradiated A3-3 pebble matrix (W/m-K). */
+export const pebbleMatrixConductivity = (T: number): number => inServiceConductivity('matrix', T);
+
+/** Conductivity of irradiated reflector graphite (W/m-K). */
+export const reflectorConductivity = (T: number): number => inServiceConductivity('reflector', T);
 
 /** Zehner-Schlunder's sphere deformation parameter. */
 const deformation = (voidFrac: number): number => 1.25 * Math.pow((1 - voidFrac) / voidFrac, 10 / 9);

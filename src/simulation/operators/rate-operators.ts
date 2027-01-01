@@ -63,11 +63,10 @@ import { waterViscosity, waterThermalConductivity } from '../steam-transport';
 import { steamFilm } from './steam-film';
 import {
   graphiteSpecificHeat,
-  graphiteThermalConductivity,
+  reflectorConductivity,
   bedEffectiveConductivity,
   pebbleMatrixConductivity,
   SIGMA_SB,
-  NBG_18,
   waterVaporParticipant,
 } from '../graphite';
 import {
@@ -364,9 +363,7 @@ export function conductionConductance(
     // Bed resistance in series with the receiving structure's own
     // conduction path, if one was supplied.
     const seriesR = bed.seriesShapeFactor
-      ? 1 / (graphiteThermalConductivity(T_bed, {
-          ...NBG_18, k300: bed.seriesK300 ?? NBG_18.k300,
-        }) * bed.seriesShapeFactor)
+      ? 1 / (reflectorConductivity(T_bed) * bed.seriesShapeFactor)
       : 0;
     conductance += 1 / (1 / (kEff * bed.shapeFactor) + seriesR);
   }
@@ -397,9 +394,7 @@ export function conductionConductance(
   if (conn.graphiteConduction) {
     const path = conn.graphiteConduction;
     const T_path = 0.5 * (node1.temperature + node2.temperature);
-    const kGraphite = graphiteThermalConductivity(
-      T_path, { ...NBG_18, k300: path.k300 },
-    );
+    const kGraphite = reflectorConductivity(T_path);
     // Series resistances: a fixed one where the receiving structure's
     // conduction does not move, and a live one where it does (the steel
     // barrel's k halves between cold and 800 C, and here it is on a
