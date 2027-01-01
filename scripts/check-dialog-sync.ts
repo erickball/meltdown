@@ -21,7 +21,7 @@ import { PlantState, turbineExtractionSlots, extractionSlotField } from '../src/
 const TYPES = [
   'tank', 'pressurizer', 'separator', 'pipe', 'valve', 'check-valve', 'relief-valve',
   'porv', 'pump', 'heat-exchanger', 'condenser', 'turbine-generator',
-  'turbine-driven-pump', 'pool', 'building',
+  'turbine-driven-pump', 'pool', 'building', 'recombiner',
   'bus', 'transformer', 'breaker', 'diesel-generator', 'battery',
   // Last: once a warehouse stands, every later part has to come out of it
   'warehouse',

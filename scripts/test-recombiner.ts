@@ -7,7 +7,7 @@
  */
 import { test, assert, assertBetween, report, buildSim, run, assertStateSane, totalMassAndEnergy, type Sim } from './lib/sim-harness';
 import {
-  catalystConvectionId, catalystNodeId, recombinerReading, RecombinerRateOperator, PAR_EFFICIENCY, PAR_EXPONENT, PAR_FLOW,
+  catalystConvectionId, catalystNodeId, recombinerReading, RecombinerRateOperator, PAR_EFFICIENCY, PAR_EXPONENT, PAR_FLOW, ratedRemoval,
 } from '../src/simulation/operators/recombiner';
 import { HydrogenCombustionRateOperator } from '../src/simulation/operators/combustion';
 import { recombinerBank, recombinerCapacity } from '../src/recombiner-geometry';
@@ -16,6 +16,11 @@ import { nodeGasVolume } from '../src/simulation/mixture-properties';
 import { M_H2O_KG_PER_MOL, totalMoles } from '../src/simulation/gas-properties';
 import type { SimulationState } from '../src/simulation/types';
 import { writeSimulationStateToPlant } from '../src/simulation/resume';
+import { createSimulationFromPlant } from '../src/simulation/factory';
+import { ConstructionManager } from '../src/construction/construction-manager';
+import { componentDefinitions } from '../src/construction/component-config';
+import { estimateComponentCost } from '../src/construction/cost-estimation';
+import { componentFootprint } from '../src/render/grid-geometry';
 import type { PlantComponent, PlantState, RecombinerComponent } from '../src/types';
 
 interface Room {
@@ -257,6 +262,28 @@ test('a bank of them adds up, and stands without overlapping', () => {
     assert(bank.at.length === units && new Set(bank.at.map(p => `${p.x},${p.y}`)).size === units, `${units} are not all there`);
     for (const p of bank.at) assert(Math.abs(p.x) + bank.unitWidth / 2 <= bank.width / 2 + 1e-9, 'one sticks out of the bank');
   }
+});
+
+test('one placed from the palette stands in its building and works as its dialog says', () => {
+  const plant: PlantState = { components: new Map(), connections: [], simTime: 0, simSpeed: 1, isPaused: true };
+  const manager = new ConstructionManager(plant);
+  const place = (type: string, more: Record<string, unknown> = {}, containedBy?: string): string => {
+    const properties = Object.fromEntries(componentDefinitions[type].options.filter(o => o.type !== 'calculated').map(o => [o.name, o.default]));
+    return manager.createComponent({ type, name: type, position: { x: 0, y: 0 }, properties: { ...properties, ...more }, ...(containedBy ? { containedBy } : {}) } as never)!;
+  };
+  const building = place('building'), id = place('recombiner', { units: 6 }, building);
+  const par = (): RecombinerComponent => plant.components.get(id) as RecombinerComponent;
+  assert(par().width === recombinerBank(par()).width, 'drawn at some other width');
+  manager.updateComponent(id, { size: 'small', units: 12 });
+  assert(par().size === 'small' && par().units === 12 && par().width === recombinerBank(par()).width, 'the edit did not take');
+  assert(componentFootprint(par()).w >= par().width, 'its footprint is narrower than it is');
+  assertBetween(createSimulationFromPlant(plant).thermalNodes.get(catalystNodeId(id))!.recombiner!.capacity, 2.7 - 1e-9, 2.7 + 1e-9, 'large units in the simulation');
+  const cost = (units: number): number => estimateComponentCost('recombiner', { size: 'large', units, nqa1: true }).total;
+  assertBetween(cost(4) / cost(1), 4 - 1e-9, 4 + 1e-9, 'cost of four over one');
+
+  const { state } = room({ gas: { H2: 0.06, O2: 0.3, N2: 1.13 }, T: 333.15, steam: 0.01 });
+  settle(state);
+  assertBetween(ratedRemoval(1, 0.04) / (recombinerReading(state, 'par')!.h2 * 2.016e-3 * 3600), 0.9, 1.1, 'the dialog\'s rate over the one it runs at');
 });
 
 report('recombiners');

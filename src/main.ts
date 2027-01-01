@@ -25,6 +25,7 @@ import sboPresetData from './presets/sbo.json';
 import meltdownDemoPresetData from './presets/meltdown-demo.json';
 import { PlantState, PlantComponent, ReactorVesselComponent, CoreBarrelComponent, CrossVesselComponent, ControllerComponent, PipeComponent, HeatExchangerComponent, Fluid, Port, Point, Connection, PlantStock, waterBodyOf, type BuildingComponent } from './types';
 import { iceBedReading } from './simulation/operators/ice-bed';
+import { recombinerReading } from './simulation/operators/recombiner';
 import { buildingRooms } from './simulation/building-rooms';
 import { GameLoop, ScramSetpoints } from './game';
 import {
@@ -6364,6 +6365,13 @@ function syncSimulationToVisuals(simState: SimulationState, plantState: PlantSta
     if (component.type === 'iceCondenser') {
       const bed = iceBedReading(simState, component.id, new Map());
       if (bed) component.ice = { left: bed.left };
+    }
+
+    // Recombiner plates are drawn glowing as hot as they are
+    if (component.type === 'recombiner') {
+      const par = recombinerReading(simState, component.id);
+      if (par) component.recombining = { catalyst: par.catalyst };
+      else delete component.recombining;
     }
 
     // Spent-fuel racks: the drawings redden with the cladding temperature,

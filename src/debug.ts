@@ -43,6 +43,8 @@ import {
   formatMetres, stockedLines, stockLineDisplayName, pipeSpecDisplayName,
 } from './game/stock';
 import { iceBedReading, iceLevelNodeId } from './simulation/operators/ice-bed';
+import { recombinerReading } from './simulation/operators/recombiner';
+import { RECOMBINER_SIZES } from './recombiner-geometry';
 import { poolReadout, poolStateLabel } from './render/pool-readout';
 import { designPressureAbsBar } from './render/components';
 import { pumpMotorElevation } from './types';
@@ -50,7 +52,7 @@ import { nodeLiquidLevelFraction } from './simulation';
 import { poolCoverFallen } from './simulation/pool-structure';
 import { nodeGasVolume } from './simulation/mixture-properties';
 import { fuelMelting } from './simulation/solid-properties';
-import type { PlantStock, PoolComponent } from './types';
+import type { PlantStock, PoolComponent, RecombinerComponent } from './types';
 import { electricalDetailHtml, powerSupplyRows, wireElectricalButtons } from './electrical-panel';
 import type { ElectricalCommand } from './simulation/electrical';
 
@@ -1655,6 +1657,27 @@ export function updateComponentDetail(
       html += '</div>';
       break;
     }
+    case 'recombiner': {
+      const row = (label: string, title: string, value: string): string => `<div class="detail-row"><span class="detail-label" title="${title}">${label}:</span>` +
+        `<span class="detail-value">${value}</span></div>`;
+      const c = component as unknown as RecombinerComponent, r = recombinerReading(simState, c.id);
+      html += '<div class="detail-section">';
+      html += '<div class="detail-section-title">Recombiners</div>';
+      html += row('Units', 'How many stand here, and of what size.', `${c.units} ${RECOMBINER_SIZES[c.size].label.toLowerCase()}`);
+      if (!r) {
+        html += row('Room', 'They clear the gas of the building or vessel they stand in.', 'none: they are outdoors and do nothing') + '</div>';
+        break;
+      }
+      const C = (K: number): string => `${(K - 273.15).toFixed(0)} °C`, perHour = (mol: number, M: number): string => (mol * M * 3600).toFixed(2);
+      html += row('Hydrogen removed', 'By all of them together. Every kilogram takes 8 kg of oxygen with it and comes back as 9 kg of steam.', `${perHour(r.h2, GAS_PROPERTIES.H2.molecularWeight)} kg/h`);
+      if (r.co > 0) html += row('CO removed', 'Carbon monoxide burnt to carbon dioxide on the same catalyst. It burns only once hydrogen has warmed the plates.', `${perHour(r.co, GAS_PROPERTIES.CO.molecularWeight)} kg/h`);
+      html += row('Catalyst at', 'Temperature of the plates. Cold ones take some minutes to warm up. Past roughly 850 K (580 °C) they can light a room with enough hydrogen in it.', C(r.catalyst));
+      html += row('Draught', 'Gas drawn up through them by the heat of the plates.', `${r.flow.toFixed(2)} m³/s`);
+      html += row('Heat to room', 'What the burning gives off goes into the gas of the room.', `${(r.toGas / 1000).toFixed(1)} kW`);
+      html += row('Room', 'The gas they draw on, and how hot it is.', `${r.roomId}, ${C(r.room)}`);
+      html += '</div>';
+      break;
+    }
     case 'iceCondenser': {
       const bed = iceBedReading(simState, component.id as string, getConvectionHeatRates());
       if (!bed) break;
@@ -2417,7 +2440,7 @@ export function updateComponentDetail(
 
   // ========== NO SIMULATION LINKAGE ==========
   if (!simNodeId && !simPumpId && !simValveId && heatConnections.length === 0 &&
-      !simState.electrical?.elements[componentId]) {
+      !simState.electrical?.elements[componentId] && !recombinerReading(simState, componentId)) {
     html += '<div class="detail-section">';
     html += '<div style="font-size: 10px; color: #888; font-style: italic;">No simulation linkage</div>';
     html += '</div>';

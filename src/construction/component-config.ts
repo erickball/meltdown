@@ -7,6 +7,8 @@ import { ALL_GAS_SPECIES, GAS_PROPERTIES, type GasSpecies } from '../simulation/
 import { deriveControlRodWorth, type LatticeParams } from '../simulation/lattice';
 import { corePebbleGeometry } from '../simulation/factory';
 import { ratedSteamFlowFor } from '../simulation/turbine-expansion';
+import { ratedRemoval } from '../simulation/operators/recombiner';
+import { RECOMBINER_SIZES, type RecombinerSize } from '../recombiner-geometry';
 import {
   ComponentPreset,
   getPresetsForType,
@@ -1307,6 +1309,29 @@ export const componentDefinitions: Record<string, {
   },
 
   // Ice condenser: baskets of ice between two rooms of a containment
+  'recombiner': {
+    displayName: 'Hydrogen Recombiner',
+    options: [
+      { name: 'name', type: 'text', label: 'Name', default: 'Recombiner' },
+      { name: 'nqa1', type: 'checkbox', label: 'Use nuclear quality assurance standard', default: true, help: 'Checked: bought and tested as safety-related equipment, which triples the price. It makes no difference to how they work.' },
+      { name: 'elevation', type: 'number', label: 'Elevation (Bottom)', default: 2, min: -50, max: 100, step: 0.5, unit: 'm',
+        help: 'Height of the foot of the boxes above the local ground. In a building divided by floors this decides which room they clear. Under water the catalyst does nothing.' },
+      { name: 'size', type: 'select', label: 'Size', default: 'large',
+        options: (Object.keys(RECOMBINER_SIZES) as RecombinerSize[]).map(value => ({ value, label: `${RECOMBINER_SIZES[value].label} (${RECOMBINER_SIZES[value].width} m wide)` })),
+        help: 'One design at three widths: a medium one removes 45% of what a large one does, and a small one 22%.' },
+      { name: 'units', type: 'number', label: 'Units', default: 1, min: 1, max: 100, step: 1, editSample: 12,
+        help: 'How many stand here together. A large containment has a few dozen, spread through its rooms.' },
+      ...[4, 8].map((percent): ComponentOption => ({
+        name: `_removes${percent}`, type: 'calculated', label: `Removes at ${percent}% Hydrogen`, default: 0, unit: 'kg/h',
+        help: `What all of the units together take out once warm, in gas at 1.5 bar and 60 °C that is ${percent}% hydrogen by volume and has oxygen to spare. They are slower in thinner gas or at lower pressure, and a cold catalyst takes some minutes to warm up. Each kilogram of hydrogen uses 8 kg of oxygen and gives off about 120 MJ.`
+          + (percent === 8 ? ' In gas this rich the catalyst can get hot enough to light the room.' : ''),
+        calculate: (p) => {
+          const size = RECOMBINER_SIZES[p.size as RecombinerSize];
+          return size && p.units > 0 ? ratedRemoval(size.capacity * Math.round(p.units), percent / 100).toFixed(1) : '--';
+        },
+      })),
+    ]
+  },
   'ice-condenser': {
     displayName: 'Ice Condenser',
     options: [

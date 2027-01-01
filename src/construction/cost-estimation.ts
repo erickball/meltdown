@@ -25,6 +25,7 @@
  * its creep life. See the note on STEEL_PLATE_PRICE.
  */
 
+import { RECOMBINER_SIZES, type RecombinerSize } from '../recombiner-geometry';
 import { coreCylinder } from '../reactor-geometry';
 import { designWallThickness, crossVesselWalls, type WallForm, buildingWalls, buildingSpecOf, type BuildingSpec, DEFAULT_BASEMAT_THICKNESS } from '../simulation/wall-sizing';
 import { MATERIALS, resolveMaterial } from '../simulation/materials';
@@ -1325,6 +1326,21 @@ export function estimateComponentCost(
         assemblyCount: props.assemblyCount || 800,
         nqa1,
       });
+
+    case 'recombiner': {
+      // A guess: a sheet-metal box with its supports, and platinum or palladium
+      // on the sheets in proportion to what it removes. No maker publishes a price.
+      const units = Math.round(props.units), capacity = units * RECOMBINER_SIZES[props.size as RecombinerSize].capacity;
+      const housings = units * 10000, catalyst = capacity * 30000;
+      const materialCost = housings + catalyst, installationCost = units * 8000;
+      const subtotal = materialCost + installationCost;
+      const nqa1Premium = nqa1 ? subtotal * (NQA1_MULTIPLIER - 1) : 0;
+      return {
+        materialCost, fabricationCost: 0, installationCost, subtotal, nqa1Premium,
+        total: subtotal + nqa1Premium,
+        breakdown: { 'Housings and supports': housings, 'Catalyst': catalyst, 'Installation': installationCost },
+      };
+    }
 
     case 'ice-condenser': {
       // Baskets of steel mesh with their frames, insulated walls and doors round
