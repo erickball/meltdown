@@ -8,6 +8,7 @@
  * See simulation/electrical.ts for the network solve itself.
  */
 
+import { traceRating } from './trace-heating';
 import { exhaustDesign } from './building-exhaust';
 import type { ElecLoadKind, VoltageClass } from './types';
 
@@ -133,10 +134,10 @@ export function loadSpecFor(component: Record<string, any>): LoadSpec | null {
         ? { kind: 'controller', voltageClass: 'dc', ratedW: CONTROL_CABINET_W, what: 'controller cabinet' }
         : { kind: 'rps', voltageClass: 'dc', ratedW: CONTROL_CABINET_W, what: 'reactor protection cabinet' };
     case 'tank':
-      if ((component.heaterCapacity ?? 0) > 0) {
-        return { kind: 'heater', voltageClass: 'lv', ratedW: component.heaterCapacity, what: 'heaters' };
-      }
-      return null;
+    case 'pipe': {
+      const w = (component.heaterCapacity ?? 0) + traceRating(component);
+      return w > 0 ? { kind: 'heater', voltageClass: 'lv', ratedW: w, what: component.heaterCapacity > 0 ? 'heaters' : 'trace heating' } : null;
+    }
     case 'reactorVessel':
       return { kind: 'rod-drive', voltageClass: 'lv', ratedW: ROD_DRIVE_W, what: 'control rod drives' };
     case 'vessel':

@@ -2189,6 +2189,7 @@ export class ConstructionManager {
     {
       const wired = this.plantState.components.get(id) as Record<string, any> | undefined;
       if (wired && props.powerSupply) wired.powerSupplyId = props.powerSupply;
+      if (wired && props.traceHeating > 0) wired.traceHeating = props.traceHeating;
       if (wired && props.backupPowerSupply) wired.backupPowerSupplyId = props.backupPowerSupply;
     }
 
@@ -4497,6 +4498,9 @@ export class ConstructionManager {
           properties.height !== undefined) {
         this.applyBuildingGeometry(componentId, component);
       }
+    }
+    if (properties.traceHeating !== undefined) {
+      if (properties.traceHeating > 0) component.traceHeating = properties.traceHeating; else delete component.traceHeating;
     }
     // Pressurizer heaters: dialog edits MW, simulation reads heaterCapacity in W
     if (properties.heaterPower !== undefined) {

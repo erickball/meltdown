@@ -1,3 +1,4 @@
+import { traceRating } from './trace-heating';
 import { EXCHANGER_ZONES } from './operators/sectioned-exchanger';
 import { startLayers } from './operators/vessel-layers';
 import { coolantById, WATER } from './coolant';
@@ -2872,6 +2873,12 @@ function plainLevel(fluid: { coolant?: string; phase?: string; temperature?: num
   return liquid / (gas + liquid);
 }
 
+/** Trace heating, where a part has it. */
+function traced(component: PlantComponent): Pick<FlowNode, 'traceHeating'> {
+  const most = traceRating(component);
+  return most > 0 ? { traceHeating: most } : {};
+}
+
 function createFlowNodeFromComponent(
   component: PlantComponent,
   room?: BuildingRoom,
@@ -2963,6 +2970,7 @@ function createFlowNodeFromComponent(
         // heater-power controller actuator targeting this node
         heaterCapacity: tank.heaterCapacity,
         heaterPower: tank.initialHeaterPower ?? 0,
+        ...traced(component),
       };
     }
 
@@ -3000,6 +3008,7 @@ function createFlowNodeFromComponent(
         passageLength: pipe.length,
         height: 0,  // Pipes are well-mixed, height doesn't affect separation
         elevation: pipeMidRun(pipe),
+        ...traced(component),
       };
     }
 
@@ -3072,6 +3081,7 @@ function createFlowNodeFromComponent(
         flowArea: Math.PI * Math.pow((pump.diameter || 0.3) / 2, 2),
         height: pumpCasingHeight(pump),
         elevation,
+        ...traced(component),
       };
     }
 

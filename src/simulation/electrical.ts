@@ -61,6 +61,7 @@
  *   generator breaker. A tripped turbine coasts down on its windage.
  */
 
+import { traceDemand } from './trace-heating';
 import type { PlantState, PlantComponent } from '../types';
 import type {
   PumpState,
@@ -375,15 +376,22 @@ function motorDemandW(p: PumpState, conns: Map<string, FlowConnection>): number 
   return (hydraulic + losses) / MOTOR_EFFICIENCY;
 }
 
+/** W that trace heating round a part asks for. */
+function traceOn(state: SimulationState, id: string): number {
+  const node = state.flowNodes.get(id);
+  return node ? traceDemand(node) : 0;
+}
+
 /** Electrical input a powered load draws right now (W). */
 function loadDemandW(load: ElecLoad, state: SimulationState, conns: Map<string, FlowConnection>): number {
   switch (load.kind) {
     case 'pump':
-      return motorDemandW(state.components.pumps.get(load.id)!, conns);
+      // (a pump's trace heating is fed with its motor)
+      return motorDemandW(state.components.pumps.get(load.id)!, conns) + traceOn(state, load.id);
     case 'fan':
       return fansOf(state, load.id).reduce((w, p) => w + motorDemandW(p, conns), 0);
     case 'heater':
-      return state.flowNodes.get(load.id)?.heaterPower ?? 0;
+      return (state.flowNodes.get(load.id)?.heaterPower ?? 0) + traceOn(state, load.id);
     case 'controller':
     case 'rps':
       return CONTROL_CABINET_W;
@@ -718,6 +726,8 @@ export function solveElectrical(state: SimulationState, dt: number): void {
         const p = state.components.pumps.get(load.id);
         if (!p) throw new Error(`[Electrical] Pump load '${load.id}' has no pump in the simulation.`);
         p.powered = load.powered;
+        const casing = state.flowNodes.get(load.id);
+        if (casing?.traceHeating) casing.heaterPowered = load.powered;
         break;
       }
       case 'fan':

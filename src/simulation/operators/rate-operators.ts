@@ -44,6 +44,7 @@ import { simulationConfig } from '../types';
 import { GAP_TIME } from './rod-burst';
 import { sicDamageRate, trisoFailedFraction, type TrisoKernel } from '../triso';
 import { AEROSOL_MOL_PER_MOL_CSI } from '../aerosol';
+import { traceDemand } from '../trace-heating';
 import {
   totalMoles,
   totalMass as ncgTotalMass,
@@ -1943,7 +1944,7 @@ export class HeatGenerationRateOperator implements RateOperator {
     // Heaters on a dead bus heat nothing (electrical.ts; absent = powered).
     for (const [id, node] of state.flowNodes) {
       if (node.isBoundary) continue;
-      const q = node.heaterPowered === false ? 0 : (node.heaterPower ?? 0);
+      const q = node.heaterPowered === false ? 0 : (node.heaterPower ?? 0) + traceDemand(node);
       if (q > 0) {
         const existing = rates.flowNodes.get(id);
         if (existing) {

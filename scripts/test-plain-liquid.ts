@@ -10,6 +10,7 @@ import { FLIBE, LEAD, LEAD_BISMUTH, NITRATE } from '../src/simulation/plain-liqu
 import { forcedNusselt } from '../src/simulation/plain-convection';
 import { criticalFlow } from '../src/simulation/critical-flow';
 import type { Coolant } from '../src/simulation/coolant';
+import type { FlowNode } from '../src/simulation/types';
 import type { Connection, PlantComponent } from '../src/types';
 
 const ALL = [NITRATE, FLIBE, LEAD, LEAD_BISMUTH];
@@ -44,13 +45,14 @@ const line = (id: string, x: number, length: number, coolant: string | undefined
 
 /** A tank 60% full under 3 bar of argon, and a pump taking its liquid round:
  *  through the exchanger, if `more` holds one. */
-function loop(c: Coolant, T: number, more: [string, PlantComponent][] = [], joins: [string, string][] = []): Sim {
+function loop(c: Coolant, T: number, more: [string, PlantComponent][] = [], joins: [string, string][] = [],
+  also: { running?: boolean; traceHeating?: number } = {}): Sim {
   const fluid = { temperature: T, pressure: 3e5, phase: 'liquid', quality: 0, flowRate: 0, coolant: c.id };
   const join = ([a, b]: [string, string]): Connection => ({
     fromComponentId: a.split('-')[0], fromPortId: a, toComponentId: b.split('-')[0], toPortId: b, flowArea: 0.05, length: 1, fromElevation: 0.3, toElevation: 0.1,
   } as unknown as Connection);
   const back: [string, string][] = more[0]?.[0] === 'hx' ? [['p2-right', 'hx-tube-1'], ['hx-tube-2', 'tank-a']] : [['p2-right', 'tank-a']];
-  return buildSim([
+  const parts: [string, PlantComponent][] = [
     ['tank', { id: 'tank', type: 'tank', label: 'tank', position: { x: 0, y: 0 }, rotation: 0, elevation: 0, width: 2, height: 4, wallThickness: 0.05,
       pressureRating: 200, fillLevel: 0.6, fluid,
       ports: [{ id: 'tank-a', position: { x: -1, y: 1.5 }, direction: 'both' }, { id: 'tank-b', position: { x: 1, y: 1.5 }, direction: 'both' }] } as unknown as PlantComponent],
@@ -59,7 +61,9 @@ function loop(c: Coolant, T: number, more: [string, PlantComponent][] = [], join
       ratedFlow: 0.05 * c.densest, ratedHead: 10, pumpType: 'centrifugal', orientation: 'left-right', fluid,
       ports: [{ id: 'pump-inlet', position: { x: -0.3, y: 0 }, direction: 'in' }, { id: 'pump-outlet', position: { x: 0.3, y: 0 }, direction: 'out' }] } as unknown as PlantComponent],
     ...more,
-  ], [...[['tank-b', 'p1-left'], ['p1-right', 'pump-inlet'], ['pump-outlet', 'p2-left']] as [string, string][], ...back, ...joins].map(join));
+  ];
+  for (const [id, part] of parts) Object.assign(part, { traceHeating: also.traceHeating, ...(id === 'pump' && also.running === false ? { running: false } : {}) });
+  return buildSim(parts, [...[['tank-b', 'p1-left'], ['p1-right', 'pump-inlet'], ['pump-outlet', 'p2-left']] as [string, string][], ...back, ...joins].map(join));
 }
 
 for (const c of ALL) {
@@ -121,6 +125,41 @@ for (const c of ALL) {
     for (const n of sim.state.flowNodes.values()) if (!n.isBoundary) assert(n.fluid.coolant === c.id, `${n.id} holds ${n.fluid.coolant}`);
   });
 }
+
+test('a pipe that freezes stops its loop, says so, and runs again when melted', () => {
+  const sim = loop(LEAD, LEAD.freezes + 15), flow = (): number => Math.abs(flowRate(sim.state, 'p1', 'pump')), said: string[] = [];
+  const p2 = (): FlowNode => sim.state.flowNodes.get('p2')!;
+  const go = (seconds: number, heat: (T: number) => number): void => {
+    for (let t = 0; t < seconds; t += 0.5) {
+      p2().fluid.internalEnergy += 0.5 * heat(p2().fluid.temperature);
+      sim.state = sim.solver.advance(sim.state, 0.5).state;
+      said.push(...(sim.state.pendingEvents ?? []).filter(e => e.type === 'liquid-limit').map(e => e.message));
+      sim.state.pendingEvents = [];
+    }
+  };
+  go(10, () => 0); const before = flow(), mass = totalMassAndEnergy(sim.state).mass;
+  go(430, T => -13e3 * (T - 300));
+  assert(before > 500 && flow() < 2e-3 * before, `${before.toFixed(0)} kg/s, and ${flow().toFixed(2)} once frozen`);
+  go(200, () => 1e6);
+  near(flow(), before, 0.05, 'flow once melted');
+  near(totalMassAndEnergy(sim.state).mass, mass, 1e-9, 'lead');
+  assert(said.some(m => /p2: lead is freezing/.test(m)) && said.some(m => /p2: the lead has frozen/.test(m)), said.join(' | '));
+  const m = sim.solver.getMetrics();
+  assert(m.totalSteps < 1600, `${m.totalSteps} steps`);
+});
+
+test('a loop standing idle freezes in hours, and trace heating holds it', () => {
+  const idle = (kW: number, powered: boolean): number[] => {
+    const sim = loop(NITRATE, NITRATE.freezes + 20, [], [], { running: false, traceHeating: kW });
+    for (const n of sim.state.flowNodes.values()) if (n.traceHeating) n.heaterPowered = powered;
+    run(sim, 3 * 3600, 5);
+    return ['tank', 'p1', 'pump', 'p2'].map(id => sim.state.flowNodes.get(id)!.fluid.temperature - NITRATE.freezes);
+  };
+  const cold = idle(0, true), held = idle(60, true), dead = idle(60, false);
+  assert(Math.min(...cold) < -2, `left alone: ${cold.map(T => T.toFixed(1))}`);
+  for (const T of held) assertBetween(T, 24, 60, `held: ${held.map(x => x.toFixed(1))}`);
+  for (let i = 0; i < 4; i++) near(dead[i] + 100, cold[i] + 100, 1e-6, 'without power');
+});
 
 test('near freezing nothing in a full pipe chokes it', () => {
   for (const c of ALL) for (let T = c.freezes; T < c.freezes + 60; T += 0.37) {

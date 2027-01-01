@@ -1,11 +1,32 @@
 /**
- * Says so, once, when a liquid is hotter than it lasts (Coolant.breaksDown).
- * What it turns into is not modelled: the run goes on as if it held.
+ * Says so, once, when a liquid is hotter than it lasts (Coolant.breaksDown;
+ * what it turns into is not modelled, and the run goes on as if it held), and
+ * as it freezes: when some of it has, and when there is too much for it to run.
  */
 import { coolantOf } from '../coolant';
 import type { ConstraintOperator } from '../rk45-solver';
 import { cloneSimulationState } from '../solver';
-import type { SimulationState } from '../types';
+import type { FlowNode, SimulationState } from '../types';
+
+/** Shares of it solid at which it has begun to freeze, no longer runs
+ *  (plain-liquid.ts), and has melted again. */
+const BEGUN = 0.05, SET = 0.5, MELTED = 0.01;
+
+/** What is to be said of this node's freezing now; null for nothing new. */
+function freezing(node: FlowNode): { said: FlowNode['saidFreezing']; message?: string } | null {
+  if (node.fluid.phase === 'vapor') return null;
+  const liquid = coolantOf(node), solid = liquid.solidFraction(node.fluid.temperature), who = node.label ?? node.id;
+  if (solid >= SET && node.saidFreezing !== 'set') {
+    return { said: 'set', message: `${who}: the ${liquid.name} has frozen. Nothing flows through it until it is melted.` };
+  }
+  if (solid >= BEGUN && !node.saidFreezing) {
+    return { said: 'begun', message: `${who}: ${liquid.name} is freezing, at ${(node.fluid.temperature - 273.15).toFixed(0)} °C.` };
+  }
+  if (solid <= MELTED && node.saidFreezing) {
+    return { said: undefined, ...(node.saidFreezing === 'set' ? { message: `${who}: the ${liquid.name} has melted again.` } : {}) };
+  }
+  return null;
+}
 
 export class LiquidLimitsOperator implements ConstraintOperator {
   name = 'LiquidLimits';
@@ -13,19 +34,23 @@ export class LiquidLimitsOperator implements ConstraintOperator {
 
   applyConstraints(state: SimulationState, dt?: number): SimulationState {
     if (dt === undefined || !(dt > 0)) return state;
-    for (const node of state.flowNodes.values()) {
-      if (node.fluid.coolant === undefined || node.saidBreaksDown) continue;
-      const liquid = coolantOf(node), limit = liquid.breaksDown;
-      if (!limit || !(node.fluid.temperature > limit.above)) continue;
-      const next = cloneSimulationState(state);
-      (next.pendingEvents ??= []).push({
-        type: 'liquid-limit',
-        message: `${node.label ?? node.id}: ${liquid.name} at ${(node.fluid.temperature - 273.15).toFixed(0)} °C. ` +
-          `Above about ${(limit.above - 273.15).toFixed(0)} °C ${limit.how}. That is not modelled: the run carries on as if it held.`,
-      });
-      for (const other of next.flowNodes.values()) if (other.fluid.coolant === liquid.id) other.saidBreaksDown = true;
-      return next;
+    let next: SimulationState | undefined;
+    const say = (message: string): void => { (next!.pendingEvents ??= []).push({ type: 'liquid-limit', message }); };
+    for (const [id, was] of state.flowNodes) {
+      if (was.fluid.coolant === undefined) continue;
+      const node = next?.flowNodes.get(id) ?? was, liquid = coolantOf(node), limit = liquid.breaksDown, froze = freezing(node);
+      if (froze) {
+        next ??= cloneSimulationState(state);
+        next.flowNodes.get(id)!.saidFreezing = froze.said;
+        if (froze.message) say(froze.message);
+      }
+      if (limit && !node.saidBreaksDown && node.fluid.temperature > limit.above) {
+        next ??= cloneSimulationState(state);
+        say(`${node.label ?? id}: ${liquid.name} at ${(node.fluid.temperature - 273.15).toFixed(0)} °C. ` +
+          `Above about ${(limit.above - 273.15).toFixed(0)} °C ${limit.how}. That is not modelled: the run carries on as if it held.`);
+        for (const other of next.flowNodes.values()) if (other.fluid.coolant === liquid.id) other.saidBreaksDown = true;
+      }
     }
-    return state;
+    return next ?? state;
   }
 }
