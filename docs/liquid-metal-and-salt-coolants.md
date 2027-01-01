@@ -376,7 +376,8 @@ run stops when two liquids meet. The builder has a liquid picker that
 changes a whole circuit, will not join unlike ones, and draws each in its own colour;
 nitrate past 600 C is warned of. The example plant is `htgr-salt.json`: helium heats
 nitrate from 298 to 550 C in four exchangers in series (each is lumped, so one alone
-could not get the salt hotter than the helium leaves), 238 MWt makes 57 MWe, and after a
+could not get the salt hotter than the helium leaves; one in sections can:
+`docs/sectioned-heat-exchanger.md`), 238 MWt makes 57 MWe, and after a
 trip the hot tank runs the turbine for about 35 minutes. Steam as a gas species can wait
 for phase 4, as until then any opening between a salt circuit and air stops the run.
 

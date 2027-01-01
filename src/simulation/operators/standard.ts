@@ -17,6 +17,7 @@ import { DiffusionFlameRateOperator } from './diffusion-flame';
 import { FuelPoolSpreadingRateOperator } from './fuel-pool';
 import { GraphiteOxidationRateOperator } from './graphite-oxidation';
 import { McciRateOperator } from './mcci';
+import { ExchangerProfileOperator } from './sectioned-exchanger';
 import { OtsgLedgerCheckOperator, OtsgPartitionConstraintOperator, OtsgRateOperator } from './otsg-operator';
 import { PathDiffusionRateOperator } from './path-diffusion';
 import { PebbleSpillRateOperator } from './pebble-spill';
@@ -71,6 +72,7 @@ export function addStandardOperators(solver: RK45Solver): void {
   // Add constraint operators (enforce thermodynamic consistency)
   solver.addConstraintOperator(new FluidStateConstraintOperator());
   solver.addConstraintOperator(new OtsgPartitionConstraintOperator()); // boiler tubes: partition-owned pressure overwrites the uniform read
+  solver.addConstraintOperator(new ExchangerProfileOperator()); // sectioned exchangers: what each stream leaves at
   // After FluidState/OtsgPartition: pinning N reads reactivity, which reads
   // coolant temperature and density, which those two have just made
   // consistent with the stage's (m, U, V).
