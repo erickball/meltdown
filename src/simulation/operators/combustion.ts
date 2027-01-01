@@ -51,16 +51,14 @@
  *   the bulk temperature, and once the BULK crosses its own threshold the bulk
  *   term takes over. Ignition still EMERGES as thermal runaway rather than
  *   being a coded event - it just now runs away off a real threshold.
- * - lambda_mix = S_L / V^(1/3): once burning, the rate is limited by flame
- *   propagation across the node, not by kinetics - a containment-sized volume
- *   deflagrates over tens of seconds, a small vessel in ~a second. This is
- *   the physical rate cap that keeps the burn resolvable. S_L is the MIXTURE'S
- *   OWN laminar burning velocity (laminarBurningVelocity below), which runs
- *   from 0.1 m/s at the lean limit to 3.05 m/s at its rich-of-stoichiometric
- *   peak and collapses again under steam or CO2 dilution. It used to be a flat
- *   3 m/s, which had a barely-flammable cloud burning at the stoichiometric
- *   rate - a factor of thirty across the flammable range, applied to the one
- *   scenario this operator is for.
+ * - lambda_mix = S / L: once burning, the rate is limited by the flame
+ *   crossing the node (L, a pipe's length or a room's width), not by kinetics. S is the flame's speed over the ground
+ *   (flame-acceleration.ts): the mixture's own laminar burning velocity
+ *   (laminarBurningVelocity below, 0.1 m/s at the lean limit to 3.05 at its
+ *   rich-of-stoichiometric peak, less with steam or CO2), times its expansion,
+ *   times what stirring and folding among the things in the node make of it.
+ *   It used to be the laminar velocity bare, which had rich gas take seconds
+ *   to cross a bed of ice baskets, and the ice soak up the heat meanwhile.
  * - g: the flammability envelope, applied to the PROPAGATION term only. A
  *   lower flammability limit is a statement about whether a flame front can
  *   sustain itself against its own heat loss - it is not a statement about
@@ -103,7 +101,7 @@
  *   velocities rather than a round 0.3).
  */
 
-import { SimulationState } from '../types';
+import type { ConvectionConnection, FlowNode, SimulationState } from '../types';
 import { RateOperator, StateRates, createZeroRates } from '../rk45-solver';
 import {
   emptyGasComposition, totalMoles, H2_FLAMMABILITY,
@@ -114,6 +112,7 @@ import {
 import { waterVaporParticipant } from '../graphite';
 import { steamSpecificEnergy } from './connection-hydraulics';
 import { nodeGasVolume } from '../mixture-properties';
+import { nodeFlame, type NodeFlame } from './flame-acceleration';
 
 /** Smooth logistic gate: ~0 below (x0 - few*width), ~1 above (x0 + few*width) */
 function gateAbove(x: number, x0: number, width: number): number {
@@ -281,17 +280,8 @@ const STOICH_O2_PER_FUEL = 0.5;
  * where dissociation is most of the answer: the model returns about 32 m/s
  * against a measured 11, i.e. 3x fast. Stated rather than guarded.
  *
- * WHAT THIS IS NOT. The front's speed in the LAB frame is larger than the
- * burning velocity by the expansion ratio across it - about 7x for
- * stoichiometric H2-air - because the burnt gas pushes the unburnt gas ahead
- * of the flame, and turbulence multiplies it again. The operator uses the
- * burning velocity bare, as the old constant effectively did (3 m/s against
- * this correlation's 2.1 at stoichiometric), which keeps the burn duration the
- * file header is calibrated to - "a containment-sized volume deflagrates over
- * tens of seconds". So the COMPOSITION dependence here is physics and the
- * absolute scale is still the header's calibration. A proper lab-frame front
- * speed with an expansion ratio in it would make every burn about seven times
- * faster and is a separate decision.
+ * This is the speed into still gas ahead. The flame's speed over the ground is
+ * several times more and up to hundreds (flame-acceleration.ts).
  *
  * Exported for direct testing of the correlation.
  */
@@ -384,6 +374,28 @@ const THIRD_BODY_EFFICIENCY: Record<string, number> = {
   CsI: 1.0,   // aerosol trace; efficiency immaterial at its concentrations
 };
 
+/** Where a node's gas is: above the level of one whose water has a temperature of its own. */
+const gasOf = (node: FlowNode): FlowNode => node.layers?.both?.upper ?? node;
+
+/** A node's flame as things stand. */
+export interface BurningFlame extends NodeFlame {
+  /** 1/s: the share of its fuel burnt per second. */
+  burnRate: number;
+  /** Lit well enough that it goes as fast as the flame does. */
+  alight: boolean;
+  gas: GasComposition; steamMoles: number;
+}
+
+/** What touches the gas of each node. */
+export function surfacesByNode(state: SimulationState): Map<string, ConvectionConnection[]> {
+  const out = new Map<string, ConvectionConnection[]>();
+  for (const c of state.convectionConnections) {
+    const list = out.get(c.flowNodeId);
+    if (list) list.push(c); else out.set(c.flowNodeId, [c]);
+  }
+  return out;
+}
+
 export class HydrogenCombustionRateOperator implements RateOperator {
   name = 'HydrogenCombustion';
 
@@ -437,117 +449,128 @@ export class HydrogenCombustionRateOperator implements RateOperator {
   private static readonly ELECTRIC_IGNITER_T = 700; // K
   private static readonly H2O_MOLAR_MASS = 0.018;   // kg/mol
 
+  /**
+   * 1/s: the share of its fuel a node burns per second, the lower of what the
+   * kinetics light and what the flame sweeps through. 0 where nothing burns.
+   */
+  private burnRate(state: SimulationState, node: FlowNode, touching: readonly ConvectionConnection[]): number {
+    return this.flameOf(state, node, touching)?.burnRate ?? 0;
+  }
+
+  /** That, and the flame that does it: undefined where none would go through the gas. */
+  flameOf(state: SimulationState, node: FlowNode, touching: readonly ConvectionConnection[]): BurningFlame | undefined {
+    const gas = gasOf(node), ncg = gas.fluid.ncg;
+    if (!ncg || (ncg.H2 <= 1e-9 && ncg.CO <= 1e-9) || ncg.O2 <= 1e-9) return undefined;
+    // Combustion happens in a gas space; a liquid-full node has none
+    if (gas.fluid.phase === 'liquid') return undefined;
+
+    // --- Composition envelope -------------------------------------------
+    // Steam shares the gas space with the NCG: mole fractions over
+    // (vapor water + NCG)
+    const vaporWaterMass = gas.fluid.phase === 'vapor'
+      ? gas.fluid.mass
+      : gas.fluid.mass * (gas.fluid.quality ?? 0);
+    const steamMoles = vaporWaterMass / HydrogenCombustionRateOperator.H2O_MOLAR_MASS;
+    const gasMoles = totalMoles(ncg) + steamMoles;
+    if (gasMoles <= 0) return undefined;
+    const xH2 = ncg.H2 / gasMoles;
+    const xCO = ncg.CO / gasMoles;
+    const xO2 = ncg.O2 / gasMoles;
+    const xSteam = steamMoles / gasMoles;
+
+    // Lower limit as a Le Chatelier sum over both fuels (>1 = flammable);
+    // the normalized width matches the old per-fuel gate (0.01/0.04)
+    const fuelIndex = xH2 / H2_FLAMMABILITY.lowerLimit +
+      xCO / HydrogenCombustionRateOperator.CO_LOWER_LIMIT;
+    const g =
+      gateAbove(fuelIndex, 1, 0.25) *
+      gateAbove(xO2, 0.05, 0.01) *
+      gateAbove(H2_FLAMMABILITY.steamInertingLimit - xSteam, 0, 0.05);
+    if (g < 1e-9) return undefined;
+
+    // --- Ignition kinetics: chain-branching criterion --------------------
+    // Concentrations in mol/cm3 (the rate constants' units), in the gas
+    // space the reactants actually occupy (nodeGasVolume), not the node.
+    const volumeCm3 = nodeGasVolume(gas) * 1e6;
+    if (!(volumeCm3 > 0)) return undefined;
+    const cO2 = ncg.O2 / volumeCm3;
+    // Effective third-body concentration: every species weighted by how
+    // well it carries off the termination collision, steam included.
+    let cThirdBody = steamMoles * THIRD_BODY_EFFICIENCY.H2O / volumeCm3;
+    for (const species of Object.keys(THIRD_BODY_EFFICIENCY)) {
+      const n = (ncg as unknown as Record<string, number>)[species];
+      if (n && n > 0) cThirdBody += (n * THIRD_BODY_EFFICIENCY[species]) / volumeCm3;
+    }
+
+    /** Radical-pool growth rate (1/s) at temperature T, in gas `thin` times
+     *  as dense as the node's. Negative means the chain dies out: no
+     *  ignition, on any timescale. */
+    const growthRate = (T: number, thin = 1): number =>
+      (2 * kBranch(T) - kTerminate(T) * cThirdBody * thin) * cO2 * thin;
+
+    // Bulk gas. Below the crossover this is exactly zero - the honest
+    // statement that a sub-second-limit mixture does not ignite. (The slow
+    // HO2-mediated oxidation that does proceed is negligible at these
+    // temperatures, which is the whole content of the second limit.)
+    let lambdaKin = Math.max(0, growthRate(gas.fluid.temperature)) /
+      HydrogenCombustionRateOperator.LN_AMPLIFICATION;
+
+    // Hot-surface pilot: hottest solid wetted by this node
+    let hotSurfaceT = 0;
+    for (const conv of touching) {
+      const solid = state.thermalNodes.get(conv.thermalNodeId);
+      if (solid && solid.temperature > hotSurfaceT) hotSurfaceT = solid.temperature;
+    }
+    // Electric-equipment placeholder: a running pump is an igniter
+    const pump = state.components.pumps.get(node.id);
+    if (pump && pump.running && pump.effectiveSpeed > 0.05) {
+      hotSurfaceT = Math.max(hotSurfaceT, HydrogenCombustionRateOperator.ELECTRIC_IGNITER_T);
+    }
+    if (hotSurfaceT > gas.fluid.temperature) {
+      // The kernel of gas against the hot surface sits at the surface
+      // temperature and can be over the threshold while the bulk is not. It
+      // is at the node's pressure, so it is thinner than the bulk by the ratio
+      // of the temperatures. (At the bulk's density a wall had to be at 947 K
+      // to light 300 K air, not the 855 K this is calibrated to.)
+      lambdaKin += HydrogenCombustionRateOperator.PILOT_COUPLING *
+        Math.max(0, growthRate(hotSurfaceT, gas.fluid.temperature / hotSurfaceT)) /
+        HydrogenCombustionRateOperator.LN_AMPLIFICATION;
+    }
+
+    // --- Propagation (mixing) cap ---------------------------------------
+    // g gates PROPAGATION, not kinetics: the flammability limits say whether
+    // a flame front can sustain itself, which is a different question from
+    // whether the chain branches.
+    //
+    // The front crosses the node at the speed its mixture and what stands in
+    // the node give it (flame-acceleration.ts), from the mixture's own laminar
+    // burning velocity. Steam and CO2 dilution and the initial temperature
+    // come in through both.
+    //
+    // g's own fuel-index gate is now partly redundant with S_L's lean limit,
+    // which is a good thing rather than a double count: both go to zero
+    // there, so the product does too, continuously. g is kept because it
+    // says something S_L cannot - the Le Chatelier sum over two fuels, and
+    // whether a front SUSTAINS itself against its own heat loss rather than
+    // how fast it moves if it does.
+    const laminar = laminarBurningVelocity(
+      ncg, steamMoles, gas.fluid.temperature,
+      HydrogenCombustionRateOperator.DELTA_U,
+      HydrogenCombustionRateOperator.DELTA_U_CO);
+    const flame = nodeFlame(state, node, gas, touching, steamMoles, laminar);
+    if (!flame) return undefined;
+    const sweep = flame.rate * g;
+    return { ...flame, burnRate: Math.min(lambdaKin, sweep), alight: lambdaKin >= sweep, gas: ncg, steamMoles };
+  }
+
   computeRates(state: SimulationState): StateRates {
-    const rates = createZeroRates();
+    const rates = createZeroRates(), surfaces = surfacesByNode(state);
 
     for (const [id, node] of state.flowNodes) {
       if (node.isBoundary) continue;
-      const ncg = node.fluid.ncg;
-      if (!ncg || (ncg.H2 <= 1e-9 && ncg.CO <= 1e-9) || ncg.O2 <= 1e-9) continue;
-      // Combustion happens in a gas space; a liquid-full node has none
-      if (node.fluid.phase === 'liquid') continue;
-
-      // --- Composition envelope -------------------------------------------
-      // Steam shares the gas space with the NCG: mole fractions over
-      // (vapor water + NCG)
-      const vaporWaterMass = node.fluid.phase === 'vapor'
-        ? node.fluid.mass
-        : node.fluid.mass * (node.fluid.quality ?? 0);
-      const steamMoles = vaporWaterMass / HydrogenCombustionRateOperator.H2O_MOLAR_MASS;
-      const gasMoles = totalMoles(ncg) + steamMoles;
-      if (gasMoles <= 0) continue;
-      const xH2 = ncg.H2 / gasMoles;
-      const xCO = ncg.CO / gasMoles;
-      const xO2 = ncg.O2 / gasMoles;
-      const xSteam = steamMoles / gasMoles;
-
-      // Lower limit as a Le Chatelier sum over both fuels (>1 = flammable);
-      // the normalized width matches the old per-fuel gate (0.01/0.04)
-      const fuelIndex = xH2 / H2_FLAMMABILITY.lowerLimit +
-        xCO / HydrogenCombustionRateOperator.CO_LOWER_LIMIT;
-      const g =
-        gateAbove(fuelIndex, 1, 0.25) *
-        gateAbove(xO2, 0.05, 0.01) *
-        gateAbove(H2_FLAMMABILITY.steamInertingLimit - xSteam, 0, 0.05);
-      if (g < 1e-9) continue;
-
-      // --- Ignition kinetics: chain-branching criterion --------------------
-      // Concentrations in mol/cm3 (the rate constants' units), in the gas
-      // space the reactants actually occupy (nodeGasVolume), not the node.
-      const volumeCm3 = nodeGasVolume(node) * 1e6;
-      if (!(volumeCm3 > 0)) continue;
-      const cO2 = ncg.O2 / volumeCm3;
-      // Effective third-body concentration: every species weighted by how
-      // well it carries off the termination collision, steam included.
-      let cThirdBody = steamMoles * THIRD_BODY_EFFICIENCY.H2O / volumeCm3;
-      for (const species of Object.keys(THIRD_BODY_EFFICIENCY)) {
-        const n = (ncg as unknown as Record<string, number>)[species];
-        if (n && n > 0) cThirdBody += (n * THIRD_BODY_EFFICIENCY[species]) / volumeCm3;
-      }
-
-      /** Radical-pool growth rate (1/s) at temperature T, in gas `thin` times
-       *  as dense as the node's. Negative means the chain dies out: no
-       *  ignition, on any timescale. */
-      const growthRate = (T: number, thin = 1): number =>
-        (2 * kBranch(T) - kTerminate(T) * cThirdBody * thin) * cO2 * thin;
-
-      // Bulk gas. Below the crossover this is exactly zero - the honest
-      // statement that a sub-second-limit mixture does not ignite. (The slow
-      // HO2-mediated oxidation that does proceed is negligible at these
-      // temperatures, which is the whole content of the second limit.)
-      let lambdaKin = Math.max(0, growthRate(node.fluid.temperature)) /
-        HydrogenCombustionRateOperator.LN_AMPLIFICATION;
-
-      // Hot-surface pilot: hottest solid wetted by this node
-      let hotSurfaceT = 0;
-      for (const conv of state.convectionConnections) {
-        if (conv.flowNodeId !== id) continue;
-        const solid = state.thermalNodes.get(conv.thermalNodeId);
-        if (solid && solid.temperature > hotSurfaceT) hotSurfaceT = solid.temperature;
-      }
-      // Electric-equipment placeholder: a running pump is an igniter
-      const pump = state.components.pumps.get(id);
-      if (pump && pump.running && pump.effectiveSpeed > 0.05) {
-        hotSurfaceT = Math.max(hotSurfaceT, HydrogenCombustionRateOperator.ELECTRIC_IGNITER_T);
-      }
-      if (hotSurfaceT > node.fluid.temperature) {
-        // The kernel of gas against the hot surface sits at the surface
-        // temperature and can be over the threshold while the bulk is not. It
-        // is at the node's pressure, so it is thinner than the bulk by the ratio
-        // of the temperatures. (At the bulk's density a wall had to be at 947 K
-        // to light 300 K air, not the 855 K this is calibrated to.)
-        lambdaKin += HydrogenCombustionRateOperator.PILOT_COUPLING *
-          Math.max(0, growthRate(hotSurfaceT, node.fluid.temperature / hotSurfaceT)) /
-          HydrogenCombustionRateOperator.LN_AMPLIFICATION;
-      }
-
-      // --- Propagation (mixing) cap ---------------------------------------
-      // g gates PROPAGATION, not kinetics: the flammability limits say whether
-      // a flame front can sustain itself, which is a different question from
-      // whether the chain branches.
-      //
-      // The front's speed is now the mixture's own laminar burning velocity
-      // (laminarBurningVelocity) rather than a flat 3 m/s. The old constant
-      // had a 5% hydrogen cloud - barely over the lean limit - sweeping its
-      // node at the STOICHIOMETRIC rate, which is a factor of fifteen too
-      // fast, and that is exactly the containment case this operator exists
-      // for. Steam and CO2 dilution and the initial temperature come in
-      // through the same expression.
-      //
-      // g's own fuel-index gate is now partly redundant with S_L's lean limit,
-      // which is a good thing rather than a double count: both go to zero
-      // there, so the product does too, continuously. g is kept because it
-      // says something S_L cannot - the Le Chatelier sum over two fuels, and
-      // whether a front SUSTAINS itself against its own heat loss rather than
-      // how fast it moves if it does.
-      const sFlame = laminarBurningVelocity(
-        ncg, steamMoles, node.fluid.temperature,
-        HydrogenCombustionRateOperator.DELTA_U,
-        HydrogenCombustionRateOperator.DELTA_U_CO);
-      const lambdaMix = sFlame / Math.cbrt(node.volume);
-
-      const lambda = Math.min(lambdaKin, lambdaMix * g);
+      const lambda = this.burnRate(state, node, surfaces.get(id) ?? []);
       if (lambda < 1e-12) continue;
+      const gas = gasOf(node), ncg = gas.fluid.ncg!;
 
       // Both fuels burn at the shared rate (CO slower - see header), then
       // scale back together so O2 consumption stays within its own lambda
@@ -579,17 +602,17 @@ export class HydrogenCombustionRateOperator implements RateOperator {
       const release = rH2 * HydrogenCombustionRateOperator.DELTA_U +
         rCO * HydrogenCombustionRateOperator.DELTA_U_CO;
       nodeRates.dEnergy += release;
-      if (node.fluid.phase === 'two-phase') {
+      if (gas.fluid.phase === 'two-phase') {
         // What is left to warm the gas once the new steam and CO2 hold what
         // they do at its temperature
-        const T = node.fluid.temperature;
+        const T = gas.fluid.temperature;
         const consumed =
           rH2 * speciesEnergy('H2', T) +
           rCO * speciesEnergy('CO', T) +
           (rH2 + rCO) / 2 * speciesEnergy('O2', T);
         const created =
           rCO * speciesEnergy('CO2', T) +
-          waterRate * steamSpecificEnergy(node);
+          waterRate * steamSpecificEnergy(gas);
         nodeRates.dGasSteam = (nodeRates.dGasSteam ?? 0) + waterRate;
         nodeRates.dGasHeat = (nodeRates.dGasHeat ?? 0) + release + consumed - created;
       }
@@ -600,41 +623,25 @@ export class HydrogenCombustionRateOperator implements RateOperator {
   }
 
   /**
-   * The burn is rate-capped at lambda_mix = S_L/V^(1/3), and the explicit
-   * integration of the depletion needs dt well inside 1/lambda_mix or the step
-   * consumes more fuel than the node holds - which does not merely go negative,
-   * it BOOKS THE RELEASE for moles that were not there, so the node gains
-   * energy out of nothing. Same mechanism as the neutronics prompt-jump cap.
+   * The explicit integration of the depletion needs dt well inside 1/lambda, or
+   * the step consumes more fuel than the node holds - which does not merely go
+   * negative, it BOOKS THE RELEASE for moles that were not there, so the node
+   * gains energy out of nothing. Same mechanism as the neutronics prompt-jump cap.
    *
-   * This used to be a flat 0.1 s, justified for "the fastest case, a ~1 m3 node
-   * at lambda ~3/s" - i.e. it was 0.3/lambda for the one case the flat 3 m/s
-   * flame speed could produce. Now that S_L is the mixture's own burning
-   * velocity it reaches 3 m/s at its rich peak and more again in preheated gas,
-   * so the SAME RULE has to be evaluated rather than asserted: dt <= 0.3/lambda
-   * on each node's own lambda, which reproduces 0.1 s exactly where the old
-   * constant was right and shortens it where it was not. (Measured: without
-   * this, a containment carrying MCCI's hydrogen and carbon monoxide at 900 K
-   * over-consumed its fuel in a 0.1 s step and manufactured enough energy to
-   * put the node past the top of the steam tables.)
+   * The rate is the one the burn goes at now, which for gas that is not alight is
+   * nothing: a flammable room waiting for a spark does not hold the plant to a
+   * flame's milliseconds. The step that lights it is caught by the solver's own
+   * checks (scripts/check-flame-acceleration.ts burns one shut in). (Measured: with a flat
+   * 0.1 s, a containment carrying MCCI's hydrogen and carbon monoxide at 900 K
+   * over-consumed its fuel in a step and manufactured enough energy to put the
+   * node past the top of the steam tables.)
    */
   getMaxStableDt(state: SimulationState): number {
-    let dt = Infinity;
-    for (const [, node] of state.flowNodes) {
-      if (node.isBoundary || !node.fluid.ncg) continue;
-      if (!((node.fluid.ncg.H2 > 1e-3 || node.fluid.ncg.CO > 1e-3) &&
-            node.fluid.ncg.O2 > 1e-3 && node.fluid.phase !== 'liquid')) continue;
-      const steamMoles = (node.fluid.phase === 'vapor'
-        ? node.fluid.mass
-        : node.fluid.mass * (node.fluid.quality ?? 0)) /
-        HydrogenCombustionRateOperator.H2O_MOLAR_MASS;
-      const sFlame = laminarBurningVelocity(
-        node.fluid.ncg, steamMoles, node.fluid.temperature,
-        HydrogenCombustionRateOperator.DELTA_U,
-        HydrogenCombustionRateOperator.DELTA_U_CO);
-      const scale = Math.cbrt(node.volume);
-      if (!(sFlame > 0) || !(scale > 0)) continue;
-      dt = Math.min(dt, 0.3 * scale / sFlame);
+    const surfaces = surfacesByNode(state);
+    let fastest = 0;
+    for (const [id, node] of state.flowNodes) {
+      if (!node.isBoundary) fastest = Math.max(fastest, this.burnRate(state, node, surfaces.get(id) ?? []));
     }
-    return dt;
+    return 0.3 / fastest;
   }
 }

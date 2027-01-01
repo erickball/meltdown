@@ -7,7 +7,8 @@
  * writes issues. It refuses to start outside GitHub Actions.
  *
  *  - Everything passes: the `last-green` tag moves to this commit, and the
- *    open "master is failing" issue and the sessions' claims are cleared away.
+ *    open "master is failing" issue and the sessions' claims are cleared away,
+ *    with every session's branch that is all in it (lib/landed-branches.ts).
  *  - Something fails: it is run again by itself. If it passes then, no commit
  *    can be blamed and the test itself is the problem: it gets its own issue,
  *    and does not hold the tag back.
@@ -24,6 +25,7 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import { appendFileSync, existsSync, readFileSync } from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import { deleteLandedBranches } from './lib/landed-branches';
 import { GREEN, RED, git, includes, readRefs, readRed, redMessage, sessionOf, type Blamed } from './lib/suite-state';
 
 const TAG = 'last-green';
@@ -170,6 +172,7 @@ if (broken.length === 0) {
   }
   const n = openIssue(BROKEN_TITLE);
   if (n !== undefined) gh('issue', 'close', String(n), '--comment', `Passing again at ${describe(head)}. [The run](${runUrl})`);
+  console.log(`Landed branches deleted: ${deleteLandedBranches(head).join(', ') || 'none'}`);
   process.exit(0);
 }
 

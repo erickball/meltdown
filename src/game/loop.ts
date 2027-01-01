@@ -72,6 +72,7 @@ export type GameEventType =
   | 'auto-slowdown'
   | 'simulation-error'
   | 'component-burst'
+  | 'detonation'
   // A rupture threshold was crossed on an accepted step but did not survive a
   // refined one, so nothing ruptured. Kept in the history because it is
   // evidence of a pressure excursion the snapshots are unlikely to have caught.
@@ -91,7 +92,7 @@ export interface GameEvent {
 /** Event types the rewind history keeps as timeline markers. The rest
  *  (speed warnings, auto-slowdown, transient alarms) are notifications. */
 export const HISTORY_EVENT_TYPES: ReadonlySet<GameEventType> = new Set<GameEventType>([
-  'scram', 'scram-reset', 'component-burst', 'burst-candidate-cleared', 'scenario', 'shake',
+  'scram', 'scram-reset', 'component-burst', 'detonation', 'burst-candidate-cleared', 'scenario', 'shake',
   'simulation-error', 'washed-away', 'electrical',
 ]);
 

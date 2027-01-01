@@ -1159,3 +1159,24 @@ body {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+
+/* A detonation (main.ts, flashScreen): over the plant, under the messages */
+.detonation-flash {
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  z-index: 1900;
+  background: radial-gradient(circle, #fffbe8 0%, #ffe3a0 45%, #ff9a3c 100%);
+  animation: detonation-flash 0.9s ease-out forwards;
+}
+
+@keyframes detonation-flash {
+  0% { opacity: 0; }
+  6% { opacity: 0.85; }
+  100% { opacity: 0; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .detonation-flash { animation: detonation-flash-soft 1.5s ease-in-out forwards; }
+  @keyframes detonation-flash-soft { 0%, 100% { opacity: 0; } 40% { opacity: 0.25; } }
+}

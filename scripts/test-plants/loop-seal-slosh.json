@@ -1,0 +1,402 @@
+{
+ "nodes": [
+  {
+   "id": "hx-1-tube",
+   "label": "SG A Tube",
+   "fluid": {
+    "mass": 56.31221223,
+    "internalEnergy": 121671107.5,
+    "temperature": 400.7210674,
+    "pressure": 372127.3414,
+    "phase": "two-phase",
+    "quality": 0.7326950737,
+    "gasVolume": 29.52107773,
+    "iceFraction": 0,
+    "ncg": {
+     "N2": 1071.460799,
+     "O2": 0.000004763886965,
+     "H2": 0.02225970025,
+     "He": 0,
+     "CO": 0,
+     "CO2": 0,
+     "Xe": 0,
+     "Ar": 7.6821154e-7,
+     "CsI": 0,
+     "FuelVapor": 0,
+     "HCl": 0
+    }
+   },
+   "volume": 29.53714347,
+   "hydraulicDiameter": 0.01564797408,
+   "flowArea": 1.081946647,
+   "height": 13,
+   "elevation": 1,
+   "groundHeight": 0,
+   "phaseTraffic": {
+    "ends": [
+     {
+      "id": "flow-pipe-cb-1-hx-1-hx-1>",
+      "lo": 0,
+      "hi": 0.3655,
+      "liquid": -2.330458998,
+      "steam": 1.57618283,
+      "gas": -14.23096448
+     },
+     {
+      "id": "flow-hx-1-pipe-hx-1-pump-1<",
+      "lo": 0,
+      "hi": 0.3785,
+      "liquid": 36.70635155,
+      "steam": 1.634002151,
+      "gas": 18.47435011
+     }
+    ],
+    "boiling": -0.3823850925,
+    "made": []
+   },
+   "separation": 0.8133664595,
+   "passageLength": 27.3
+  },
+  {
+   "id": "pipe-hx-1-pump-1",
+   "label": "Pipe: SG A to RCP A",
+   "fluid": {
+    "mass": 62.29141984,
+    "internalEnergy": 39986675.98,
+    "temperature": 407.4197434,
+    "pressure": 378133.547,
+    "phase": "two-phase",
+    "quality": 0.03721223233,
+    "gasVolume": 1.37582485,
+    "iceFraction": 0,
+    "ncg": {
+     "N2": 29.04948717,
+     "O2": 1.299740274e-7,
+     "H2": 0.0007171436403,
+     "He": 0,
+     "CO": 0,
+     "CO2": 0,
+     "Xe": 0,
+     "Ar": 2.166839589e-8,
+     "CsI": 0,
+     "FuelVapor": 0,
+     "HCl": 0
+    }
+   },
+   "volume": 1.440229223,
+   "hydraulicDiameter": 0.757,
+   "flowArea": 0.4500716321,
+   "height": 0,
+   "elevation": 0.025,
+   "groundHeight": 0,
+   "phaseTraffic": {
+    "ends": [
+     {
+      "id": "flow-hx-1-pipe-hx-1-pump-1>",
+      "lo": 0,
+      "hi": 0,
+      "liquid": -105.2219895,
+      "steam": -4.066887742,
+      "gas": -50.96798033
+     },
+     {
+      "id": "flow-pipe-hx-1-pump-1-pump-1<",
+      "lo": 0,
+      "hi": 0,
+      "liquid": 68.44278114,
+      "steam": 6.138820183,
+      "gas": 44.55992351
+     }
+    ],
+    "boiling": -1.216416558,
+    "made": []
+   },
+   "separation": 0,
+   "passageLength": 3.2,
+   "fittings": 3
+  },
+  {
+   "id": "pump-1",
+   "label": "RCP A",
+   "fluid": {
+    "mass": 182.3405765,
+    "internalEnergy": 174284441.6,
+    "temperature": 410.3495708,
+    "pressure": 378945.166,
+    "phase": "two-phase",
+    "quality": 0.186511429,
+    "gasVolume": 18.6402682,
+    "iceFraction": 0,
+    "ncg": {
+     "N2": 246.8517746,
+     "O2": 0.000001107471824,
+     "H2": 0.006844548536,
+     "He": 0,
+     "CO": 0,
+     "CO2": 0,
+     "Xe": 0,
+     "Ar": 1.896388769e-7,
+     "CsI": 0,
+     "FuelVapor": 0,
+     "HCl": 0
+    }
+   },
+   "volume": 18.8,
+   "hydraulicDiameter": 0.8,
+   "flowArea": 0.5026548246,
+   "height": 1.144,
+   "elevation": 0,
+   "groundHeight": 0,
+   "phaseTraffic": {
+    "ends": [
+     {
+      "id": "flow-pipe-hx-1-pump-1-pump-1>",
+      "lo": 0,
+      "hi": 0.3785,
+      "liquid": -32.36719234,
+      "steam": -1.596108739,
+      "gas": -11.26506117
+     },
+     {
+      "id": "flow-pump-1-pipe-pump-1-rv-1<",
+      "lo": 0,
+      "hi": 0.357,
+      "liquid": 0.1453640725,
+      "steam": 4.804873022,
+      "gas": 9.062197879
+     }
+    ],
+    "boiling": -1.482039682,
+    "made": []
+   },
+   "separation": 0.9962077891
+  },
+  {
+   "id": "pipe-cb-1-hx-1",
+   "label": "Pipe: Core to SG A",
+   "fluid": {
+    "mass": 31.21651038,
+    "internalEnergy": 37908235.62,
+    "temperature": 409.5508948,
+    "pressure": 367971.8267,
+    "phase": "two-phase",
+    "quality": 0.3155504047,
+    "gasVolume": 5.516866279,
+    "iceFraction": 0,
+    "ncg": {
+     "N2": 67.71530283,
+     "O2": 2.742365283e-7,
+     "H2": 0.00153715072,
+     "He": 0,
+     "CO": 0,
+     "CO2": 0,
+     "Xe": 0,
+     "Ar": 4.900349267e-8,
+     "CsI": 0,
+     "FuelVapor": 0,
+     "HCl": 0
+    }
+   },
+   "volume": 5.539857153,
+   "hydraulicDiameter": 0.731,
+   "flowArea": 0.419686148,
+   "height": 0,
+   "elevation": 5.525,
+   "groundHeight": 0,
+   "phaseTraffic": {
+    "ends": [
+     {
+      "id": "flow-cb-1-pipe-cb-1-hx-1>",
+      "lo": 0,
+      "hi": 0,
+      "liquid": 0.01721055044,
+      "steam": 6.598526136,
+      "gas": 9.577727179
+     },
+     {
+      "id": "flow-pipe-cb-1-hx-1-hx-1<",
+      "lo": 0,
+      "hi": 0,
+      "liquid": -15.26812369,
+      "steam": -7.039032505,
+      "gas": -48.39010474
+     },
+     {
+      "id": "flow-pipe-cb-1-hx-1-pzr-1<",
+      "lo": 0,
+      "hi": 0,
+      "liquid": 0.0003478054303,
+      "steam": 1.938263451,
+      "gas": 3.090497039
+     }
+    ],
+    "boiling": -0.8135615739,
+    "made": []
+   },
+   "separation": 0,
+   "passageLength": 13.2,
+   "fittings": 3.37258923,
+   "isBoundary": true
+  },
+  {
+   "id": "pipe-pump-1-rv-1",
+   "label": "Pipe: RCP A to RPV",
+   "fluid": {
+    "mass": 22.13967089,
+    "internalEnergy": 32026426.39,
+    "temperature": 412.1745531,
+    "pressure": 368656.0204,
+    "phase": "two-phase",
+    "quality": 0.4339479224,
+    "gasVolume": 5.014237969,
+    "iceFraction": 0,
+    "ncg": {
+     "N2": 24.89985021,
+     "O2": 1.08536282e-7,
+     "H2": 0.0008842226555,
+     "He": 0,
+     "CO": 0,
+     "CO2": 0,
+     "Xe": 0,
+     "Ar": 2.043042859e-8,
+     "CsI": 0,
+     "FuelVapor": 0,
+     "HCl": 0
+    }
+   },
+   "volume": 5.027756968,
+   "hydraulicDiameter": 0.714,
+   "flowArea": 0.4003928421,
+   "height": 0,
+   "elevation": 3,
+   "groundHeight": 0,
+   "phaseTraffic": {
+    "ends": [
+     {
+      "id": "flow-pump-1-pipe-pump-1-rv-1>",
+      "lo": 0,
+      "hi": 0,
+      "liquid": -20.48458531,
+      "steam": -15.70393215,
+      "gas": -40.70162935
+     },
+     {
+      "id": "flow-pipe-pump-1-rv-1-rv-1<",
+      "lo": 0,
+      "hi": 0,
+      "liquid": 1.980247483,
+      "steam": 16.93416932,
+      "gas": 29.4805813
+     },
+     {
+      "id": "flow-val-spray-1-pzr-1<",
+      "lo": 0,
+      "hi": 0,
+      "liquid": 0,
+      "steam": 0,
+      "gas": 0
+     }
+    ],
+    "boiling": -0.8676995757,
+    "made": []
+   },
+   "separation": 0,
+   "passageLength": 11.6,
+   "fittings": 3.148172831,
+   "isBoundary": true
+  }
+ ],
+ "conns": [
+  {
+   "id": "flow-pipe-cb-1-hx-1-hx-1",
+   "fromNodeId": "pipe-cb-1-hx-1",
+   "toNodeId": "hx-1-tube",
+   "flowArea": 0.419686148,
+   "hydraulicDiameter": 0.731,
+   "length": 6.6,
+   "elevation": -4.525,
+   "fromElevation": 0,
+   "toElevation": -0.954,
+   "resistanceCoeff": 1.5,
+   "massFlowRate": 23.66272804,
+   "currentFlowPhase": "mixture",
+   "inertance": 15.72603726,
+   "frictionPassages": [
+    {
+     "length": 27.3,
+     "hydraulicDiameter": 0.0154,
+     "flowArea": 1.04792705,
+     "roughness": 0.0000015,
+     "weight": 0.5
+    }
+   ],
+   "isChoked": false,
+   "machNumber": 0.07296000628,
+   "columnDensity": 47.64450724
+  },
+  {
+   "id": "flow-hx-1-pipe-hx-1-pump-1",
+   "fromNodeId": "hx-1-tube",
+   "toNodeId": "pipe-hx-1-pump-1",
+   "flowArea": 0.4500716321,
+   "hydraulicDiameter": 0.757,
+   "length": 1.6,
+   "elevation": -0.975,
+   "fromElevation": -0.954,
+   "toElevation": 0,
+   "resistanceCoeff": 1.5,
+   "massFlowRate": -110.7166616,
+   "currentFlowPhase": "mixture",
+   "inertance": 3.554989663,
+   "frictionPassages": [
+    {
+     "length": 27.3,
+     "hydraulicDiameter": 0.0154,
+     "flowArea": 1.04792705,
+     "roughness": 0.0000015,
+     "weight": 0.5
+    }
+   ],
+   "isChoked": false,
+   "machNumber": 0.1469068339,
+   "columnDensity": 41.62446946
+  },
+  {
+   "id": "flow-pipe-hx-1-pump-1-pump-1",
+   "fromNodeId": "pipe-hx-1-pump-1",
+   "toNodeId": "pump-1",
+   "flowArea": 0.4500716321,
+   "hydraulicDiameter": 0.757,
+   "length": 1.6,
+   "elevation": -0.025,
+   "fromElevation": 0,
+   "toElevation": 0,
+   "resistanceCoeff": 1.5,
+   "massFlowRate": -75.8298709,
+   "currentFlowPhase": "mixture",
+   "inertance": 3.554989663,
+   "isChoked": false,
+   "machNumber": 0.1288335995,
+   "columnDensity": 43.92110189
+  },
+  {
+   "id": "flow-pump-1-pipe-pump-1-rv-1",
+   "fromNodeId": "pump-1",
+   "toNodeId": "pipe-pump-1-rv-1",
+   "flowArea": 0.4003928421,
+   "hydraulicDiameter": 0.714,
+   "length": 5.8,
+   "elevation": 3,
+   "fromElevation": 0,
+   "toElevation": 0,
+   "fromPhaseTolerance": 0,
+   "resistanceCoeff": 1.5,
+   "massFlowRate": -37.32869533,
+   "currentFlowPhase": "mixture",
+   "inertance": 14.48577345,
+   "isChoked": false,
+   "machNumber": 0.1348032233,
+   "columnDensity": 199.4928498
+  }
+ ]
+}

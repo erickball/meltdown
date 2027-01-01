@@ -669,6 +669,10 @@ export class GameModeManager {
       this.hud.ticker(event.message, true);
       this.hud.addEvent(event.message, simTime, true);
       this.tunes.sfx('alarm');
+    } else if (event.type === 'detonation') {
+      this.hud.ticker(event.message, true);
+      this.hud.addEvent(event.message, simTime, true);
+      this.tunes.sfx('alarm');
     } else if (event.type === 'washed-away') {
       // The wave took something the player built
       this.hud.ticker(event.message, true);

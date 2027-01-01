@@ -585,7 +585,10 @@ export function applyStiffConvection(
         return;
       }
       e.pair.wall.implicitThisStep = true;
-      if (e.region === 'upper') e.pair.wall.implicitUpperDuty = duty;
+      const layers = state.flowNodes.get(e.pair.wall.flowNodeId)!.layers;
+      // (A vessel of two regions that has only its gas: what it gets is the upper's)
+      const above = e.region ? e.region === 'upper' : layers !== undefined && layers.at.upper.V > 0;
+      if (above) e.pair.wall.implicitUpperDuty = duty;
       recordConvectionHeatRate(conn.id, conn.implicitDuty);
       const solid = state.thermalNodes.get(e.pair.wall.thermalNodeId)!;
       if (solid.ice) {
@@ -596,7 +599,7 @@ export function applyStiffConvection(
       const fluidId = e.pair.wall.flowNodeId;
       const fr = k0.flowNodes.get(fluidId) ?? { dMass: 0, dEnergy: 0 };
       fr.dEnergy += change;
-      if (e.region === 'upper') upperRates(fr).U += change;
+      if (above) upperRates(fr).U += change;
       k0.flowNodes.set(fluidId, fr);
     });
   }

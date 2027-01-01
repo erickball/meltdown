@@ -1026,6 +1026,10 @@ export interface OtsgSlug {
   steamExcess?: number;
   /** Pa - the pressure steamExcess was measured at. */
   PRef?: number;
+  /** The tube held no water at all when the ledger was written, and has nowhere
+   *  to get any: it is steam, however warm. Water comes back as feed (m1), on
+   *  metal below saturation, or out of steam that has cooled to it. */
+  dry?: boolean;
 }
 
 /**
@@ -2449,7 +2453,8 @@ export function otsgPartitionAtP(P: number, a: OtsgAtPArgs): OtsgAtP {
     const mR0 = massTotal - raw.m1;
     // (A water-solid tube can stand above the dome; it holds no steam.)
     const dev = developedSteam(mR0, UTotal - raw.U1, saturationAtP(Math.min(slug.PRef, domeTopP())), du3);
-    held = Math.max(0, Math.min(mR0, Math.max(0, Math.min(mR0, dev)) + slug.steamExcess));
+    held = slug.dry && raw.m1 === 0 ? mR0
+      : Math.max(0, Math.min(mR0, Math.max(0, Math.min(mR0, dev)) + slug.steamExcess));
   }
   // How much liquid the leftovers can give the slug on a pressure rise,
   // judged with the slug at the energy it actually holds (no repricing to
@@ -2537,19 +2542,27 @@ export function otsgPartitionAtP(P: number, a: OtsgAtPArgs): OtsgAtP {
     }
     return { sat, m1, u1, v1, uTop1, m2: 0, x2Bar: 0, v2: sat.v_f, m3: 0, u3: sat.u_g, v3: sat.v_g, Vsum: m1 * v1, regime: 'flooded', v3Solved: false };
   }
-  const u3 = sat.u_g + du3;
+  let u3 = sat.u_g + du3;
   // Superheat mass from the energy total (dryout pin, du3 = 0: vapor at u_g).
   const m3Dev = developedSteam(mR, UR, sat, du3);
   let m3 = m3Dev;
   if (held !== undefined && m3Dev < mR) {
     // The steam that stands there, as far as the mixture under it can exist.
-    // Below its liquid end the mixture would be subcooled water with steam
-    // standing on it: the steam condenses until it is saturated. Above its
-    // vapour end the mixture has boiled dry: what more there is superheats.
-    // Both are the energy balance with the mixture AT that end.
-    const allLiquidMix = (UR - mR * sat.u_f) / (u3 - sat.u_f);
+    // Above its vapour end the mixture has boiled dry: what more there is
+    // superheats. Below its liquid end the water is saturated liquid and it is
+    // the STEAM that is short of energy: cooler than its metal would have it,
+    // down to saturation, and only then does it condense.
+    //
+    // (It used to be held at the metal's temperature and condense at once. A
+    // standing dry tube settles at exactly that temperature, so every joule it
+    // lost became a few milligrams of water 230 K below the steam around it,
+    // which flashed off the wall again: 25 steps a second, 40% rejected.)
     const allVapourMix = UR > mR * sat.u_g ? (UR - mR * sat.u_g) / (u3 - sat.u_g) : 0;
-    m3 = Math.min(Math.max(held, allVapourMix), allLiquidMix);
+    m3 = Math.max(held, allVapourMix);
+    if (m3 * u3 + (mR - m3) * sat.u_f > UR) {
+      m3 = Math.min(m3, (UR - mR * sat.u_f) / (sat.u_g - sat.u_f));
+      u3 = m3 > 0 ? (UR - (mR - m3) * sat.u_f) / m3 : sat.u_g;
+    }
   }
   const steamExcess = Math.max(0, m3) - Math.max(0, m3Dev);
   if (m3 <= 0) {
@@ -2579,9 +2592,10 @@ export function otsgPartitionAtP(P: number, a: OtsgAtPArgs): OtsgAtP {
     }
     const solve3 = a.vSteam ? u3Free > sat.u_g : u3Free > sat.u_g + 1e3;
     const v3 = !solve3 ? sat.v_g : a.vSteam ? a.vSteam(u3Free, sat) : superheatedV(u3Free, P, 1e-6, a.v3Hint, sat);
-    return { sat, m1, u1, v1, uTop1, m2: 0, x2Bar: x2BarFull, v2: vBarFull, m3: mR, u3: u3Free, v3, Vsum: m1 * v1 + mR * v3, regime: 'superheat', v3Solved: solve3 };
+    return { sat, m1, u1, v1, uTop1, m2: 0, x2Bar: x2BarFull, v2: vBarFull, m3: mR, u3: u3Free, v3, Vsum: m1 * v1 + mR * v3, regime: 'superheat', v3Solved: solve3,
+      steamExcess: mR - Math.max(0, Math.min(mR, m3Dev)) };
   }
-  const solve3 = du3 > 1e-9;
+  const solve3 = u3 > sat.u_g + 1e-9;
   const v3 = !solve3 ? sat.v_g : a.vSteam ? a.vSteam(u3, sat) : superheatedV(u3, P, 1e-6, a.v3Hint, sat);
   const m2 = mR - m3;
   // The mixture's mean quality is its energy's; on the tie line that is its
@@ -2619,6 +2633,9 @@ export function evaluateOtsgPartition(
       `m1=${m1Ledger} kg carrying U1=${slug.U1} J. An empty section holds no energy.`);
   }
   const V = geom.tubeVolume;
+  // Metal below saturation makes water of the steam it touches
+  const dry = slug.dry && slug.PRef !== undefined && slug.PRef <= domeTopP() &&
+    Math.min(...pin.zoneTemps) >= saturationAtP(slug.PRef).T;
 
   const probe = (u: number, v: number, what: string) => {
     try {
@@ -2761,8 +2778,11 @@ export function evaluateOtsgPartition(
       const trace = { s: [] as number[], T: [] as number[] };
       marchSteamStreams(iso, sat, pin.zoneTemps,
         superheatOverlaps(pin.zoneTemps.length, V3 / VT), pin.hA3Full, pinSteamNozzles(pin), trace);
-      let dh = 0, dv = 0;
-      if (u3 !== u3Pin) {
+      let dh = 0, dv = 0, part = 1;
+      if (u3 < u3Pin) {
+        // Short of the pin it stands that much nearer saturation everywhere.
+        part = (u3 - sat.u_g) / (u3Pin - sat.u_g);
+      } else if (u3 !== u3Pin) {
         const TPin = isobarTempAtU(iso, u3Pin);
         dh = h3Bar - isobarAt(iso, 'h', TPin);
         dv = v3 - isobarAt(iso, 'v', TPin);
@@ -2771,8 +2791,8 @@ export function evaluateOtsgPartition(
       // saturated vapour.
       steamProfile = {
         s: trace.s,
-        h: trace.T.map(T => (T > sat.T ? isobarAt(iso, 'h', T) : sat.h_g) + dh),
-        v: trace.T.map(T => (T > sat.T ? isobarAt(iso, 'v', T) : sat.v_g) + dv),
+        h: trace.T.map(T => sat.h_g + part * (T > sat.T ? isobarAt(iso, 'h', T) - sat.h_g : 0) + dh),
+        v: trace.T.map(T => sat.v_g + part * (T > sat.T ? isobarAt(iso, 'v', T) - sat.v_g : 0) + dv),
       };
       // A section too short to lie under any metal has no length to trace:
       // inlet and outlet are the same point.
@@ -2909,7 +2929,7 @@ export function evaluateOtsgPartition(
     }
     const r = otsgPartitionAtP(P, {
       massTotal, UTotal,
-      slug: { m1: m1L, U1: U1L, uFRef: slug.uFRef, steamExcess: excessL, PRef: slug.PRef },
+      slug: { m1: m1L, U1: U1L, uFRef: slug.uFRef, steamExcess: excessL, PRef: slug.PRef, dry },
       du3, vRatio1,
       // The isobar reaches the hottest metal; steam the pin cannot hold can
       // be hotter than that, and is inverted on the surface itself (the two

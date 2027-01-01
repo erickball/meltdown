@@ -164,7 +164,13 @@ export interface ThermalNode {
    * Needs initialMass. Its meltingPoint stays unset: that one smears a lump's
    * melting over its own temperature.
    */
-  ice?: { faceConductance: number };
+  ice?: {
+    faceConductance: number;
+    /** kg of meltwater on its baskets, on its way down. */
+    film: number;
+    /** The ice it runs down onto; off the lowest it falls to the floor. */
+    below?: string;
+  };
 
   /** This node is the catalyst of hydrogen recombiners worth this many large
    *  ones: what burns on it heats it, and it draws the room's gas up past
@@ -464,6 +470,10 @@ export interface FlowNode {
   hydraulicDiameter: number;        // m - for heat transfer correlations
   flowArea: number;                 // m² - cross-sectional flow area
   height?: number;                  // m - vertical height (for phase separation)
+  /** The flame its gas would have, or had when it caught fire, if that would detonate; and whether it has been said (detonation.ts). */
+  detonation?: { speed: number; hydrogen: number; said: boolean };
+  passageLength?: number;           // m - from end to end, for a pipe or a bundle of tubes. Absent for a room or a vessel
+  fittings?: number;                // velocity heads lost in a pipe's bends, tees and ends (pipeFittings in factory.ts)
 
   // Elevation for natural circulation: the node's base, absolute (the
   // ground under the component plus the component's own elevation)
@@ -610,6 +620,8 @@ export interface FlowNode {
      *  section would have handed on, measured at PRef (Pa), the pressure the
      *  partition was last published at. See OtsgSlug. */
     steamExcess?: number;
+    /** No water in the tube when the ledger was written (OtsgSlug.dry) */
+    dry?: boolean;
     PRef?: number;
     heatArea: number;        // m2 - this bundle's tube heat-transfer area
     shellNodeId: string;     // gas-side flow node
@@ -1092,6 +1104,10 @@ export interface ConvectionConnection {
   /** m - how rough this surface is to what flows along it. Absent = smooth. Give
    *  it the figure the flow's own friction uses (roughWallFactor). */
   roughness?: number;
+  /** The solid stands in the fluid, which goes round it, rather than walling it
+   *  in or lining it: a vessel in a room, a rod. A flame is stirred and folded
+   *  by these (operators/flame-acceleration.ts). */
+  obstacle?: boolean;
   /** The surface is a poured bed of pebbles this wide (m², empty), and carries
    *  heat as one (KTA 3102.2, forcedConvection). */
   pebbleBedArea?: number;

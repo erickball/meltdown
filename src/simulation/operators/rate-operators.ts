@@ -93,7 +93,7 @@ import {
   drawGasTemperature,
 } from './connection-hydraulics';
 import { catalystHeatToGas, CATALYST_AREA } from './recombiner';
-import { iceConductance, iceResponse, meltwaterEnergy, solveIceFace, ICE_HEAT_OF_FUSION, type IceFace } from './ice-bed';
+import { filmRunoff, iceConductance, iceResponse, meltwaterEnergy, solveIceFace, ICE_HEAT_OF_FUSION, type IceFace } from './ice-bed';
 import { exchangeLegs } from './exchange-flow';
 import { levelOf, meanVoid, nodeVoidProfile } from './phase-profile';
 import { risingGasFor, risingGasHeat, type RisingGas } from './rising-gas';
@@ -990,7 +990,7 @@ export function convectionFlowSlopes(
 
 /**
  * Book `Q` (W) going into ice: what it warms, what it melts, and the water
- * that comes off into the gas space (the gas has given up Q elsewhere).
+ * that leaves on the baskets (the gas has given up Q elsewhere).
  * `sign` -1 takes the same booking out again.
  */
 export function addIceHeat(rates: StateRates, ice: ThermalNode, conn: ConvectionConnection, Q: number, sign = 1): void {
@@ -999,10 +999,23 @@ export function addIceHeat(rates: StateRates, ice: ThermalNode, conn: Convection
   if (!solid) rates.thermalNodes.set(ice.id, solid = { dTemperature: 0 });
   solid.dTemperature += sign * dTemperature;
   solid.dMass = (solid.dMass ?? 0) - sign * melt;
-  let flow = rates.flowNodes.get(conn.flowNodeId);
-  if (!flow) rates.flowNodes.set(conn.flowNodeId, flow = { dMass: 0, dEnergy: 0 });
-  flow.dMass += sign * melt;
-  flow.dEnergy += sign * melt * meltwaterEnergy();
+  solid.dIceFilm = (solid.dIceFilm ?? 0) + sign * melt;
+}
+
+/** Book the meltwater running on down: to the ice below, or off the lowest into the gas's node. */
+function addFilmRunoff(rates: StateRates, ice: ThermalNode, conn: ConvectionConnection): void {
+  const runoff = filmRunoff(ice, conn), { below } = ice.ice!;
+  const drip = (id: string, kgs: number): void => {
+    const r = rates.thermalNodes.get(id) ?? { dTemperature: 0 };
+    rates.thermalNodes.set(id, r);
+    r.dIceFilm = (r.dIceFilm ?? 0) + kgs;
+  };
+  drip(ice.id, -runoff);
+  if (below !== undefined) { drip(below, runoff); return; }
+  const flow = rates.flowNodes.get(conn.flowNodeId) ?? { dMass: 0, dEnergy: 0 };
+  rates.flowNodes.set(conn.flowNodeId, flow);
+  flow.dMass += runoff;
+  flow.dEnergy += runoff * meltwaterEnergy();
 }
 
 export class ConvectionRateOperator implements RateOperator {
@@ -1039,6 +1052,7 @@ export class ConvectionRateOperator implements RateOperator {
 
       if (thermalNode.ice) {
         addIceHeat(rates, thermalNode, conn, -Q);
+        addFilmRunoff(rates, thermalNode, conn);
       } else {
         // Solid temperature rate (effective capacity includes latent heat)
         const existing = rates.thermalNodes.get(conn.thermalNodeId) || { dTemperature: 0 };

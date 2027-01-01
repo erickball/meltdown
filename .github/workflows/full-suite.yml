@@ -15,7 +15,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write # move the tags, clear away claims
+  contents: write # move the tags, clear away claims and landed branches
   issues: write
   statuses: write
 

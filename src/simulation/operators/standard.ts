@@ -5,6 +5,7 @@
  */
 import { BuildingLeakOperator } from '../building-leakage';
 import { ExhaustFilterOperator } from '../building-exhaust';
+import { DetonationWatchOperator } from './detonation';
 import type { RK45Solver } from '../rk45-solver';
 import { ElectricalOperator } from '../electrical';
 import { BurstCheckOperator } from './burst-operator';
@@ -47,7 +48,8 @@ export function addStandardOperators(solver: RK45Solver): void {
   solver.addRateOperator(new CladdingOxidationRateOperator()); // Zr-steam oxidation + H2 generation
   solver.addRateOperator(new SteelOxidationRateOperator()); // hot steel rusting in steam or air -> H2, heat
   solver.addRateOperator(new GraphiteOxidationRateOperator()); // graphite air/steam attack -> CO, H2, heat
-  solver.addRateOperator(new HydrogenCombustionRateOperator()); // H2 deflagration when flammable + ignited
+  const combustion = new HydrogenCombustionRateOperator();
+  solver.addRateOperator(combustion); // H2 deflagration when flammable + ignited
   solver.addRateOperator(new RecombinerRateOperator()); // passive catalytic H2 and CO removal
   solver.addRateOperator(new CoriumRelocationRateOperator()); // molten fuel/clad slumps to the lower head
   solver.addRateOperator(new McciRateOperator()); // ex-vessel corium attacks the concrete basemat
@@ -71,6 +73,7 @@ export function addStandardOperators(solver: RK45Solver): void {
   solver.addConstraintOperator(new BurstCheckOperator()); // Check for component ruptures
   solver.addConstraintOperator(new ExhaustFilterOperator());
   solver.addConstraintOperator(new BuildingLeakOperator()); // after BurstCheck: how hot the walls are
+  solver.addConstraintOperator(new DetonationWatchOperator(combustion)); // Says when a flame would detonate (postAccept)
   solver.addConstraintOperator(new FlowDynamicsConstraintOperator()); // Only computes steady-state for display
   solver.addConstraintOperator(new ChokedFlowDisplayOperator()); // Sets conn.isChoked for debug display
   // Electrical network (postAccept): which loads have power. Ahead of the

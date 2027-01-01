@@ -140,4 +140,60 @@ for (const [name, stream] of Object.entries(STREAMS)) {
   });
 }
 
+// ---------------------------------------------------------------------------
+// The dry tube. Steam under a boiling section stands at the temperature its
+// metal gives it, and a tube with no water settles at just that temperature.
+// Taken to hold for dry tubes too, every joule of heat lost made water out of
+// steam 230 K above saturation, which flashed off the metal again.
+
+const DRY_P = 1e5, dryGeom = { tubeVolume: 5, tubeLength: 1, heatArea: 1400 };
+const dryPin = (cold: number): OtsgWallPin =>
+  ({ zoneTemps: [cold, ...Array.from({ length: 19 }, () => 540)], hA3Full: 1e5, hA1Full: 1e6, WSteam: 0 });
+/** Cools a tube of steam from above its metal's temperature, writing its
+ *  ledger back at every step as the plant does. */
+function cool(pin: OtsgWallPin, uTo: number, step = 2e3) {
+  const mass = 5 / superheatedV(2.8e6, DRY_P);
+  let slug: OtsgSlug = { m1: 0, U1: 0 }, P = DRY_P;
+  const out: { u: number; ev: ReturnType<typeof evaluateOtsgPartition> }[] = [];
+  for (let u = 2.9e6; u >= uTo; u -= step) {
+    const ev = evaluateOtsgPartition(mass, mass * u, slug, dryGeom, pin, P);
+    P = ev.P;
+    slug = { m1: 0, U1: 0, uFRef: ev.sat.u_f, steamExcess: ev.steamExcess, PRef: P, dry: ev.sections[1].mass === 0 };
+    out.push({ u, ev });
+  }
+  return { mass, slug, P, out };
+}
+
+test('a dry tube makes no water until its steam is saturated', () => {
+  const { out } = cool(dryPin(540), 2.45e6);
+  let wet = 0;
+  for (const [i, { u, ev }] of out.entries()) {
+    const water = ev.sections[1].mass;
+    if (u > ev.sat.u_g + 1) assert(water === 0, `${water} kg of water in steam at ${(u / 1e3).toFixed(0)} kJ/kg`);
+    else if (u < ev.sat.u_g - 1e3) { wet++; assert(water > 0, `no water at ${(u / 1e3).toFixed(0)} kJ/kg, below saturated vapour`); }
+    assert(ev.hSteamOut >= ev.sat.h_g - 1, 'the tube hands on steam wetter than saturated');
+    if (i > 0) {
+      const was = out[i - 1].ev;
+      assert(ev.P < was.P && ev.P > 0.99 * was.P, `pressure went from ${was.P} to ${ev.P} Pa on 2 kJ/kg`);
+      assert(Math.abs(ev.sections[2].T - was.sections[2].T) < 2, `steam went from ${was.sections[2].T} to ${ev.sections[2].T} K`);
+    }
+  }
+  assert(wet > 10, 'the sweep never reached saturation');
+});
+
+test('metal below saturation still makes water of a dry tube\'s steam', () => {
+  const { mass, slug, P, out } = cool(dryPin(540), 2.7e6);
+  assert(slug.dry === true && out[out.length - 1].ev.sections[2].T < 535, 'the steam never fell below its metal');
+  const at = (pin: OtsgWallPin, u: number, l = slug) => evaluateOtsgPartition(mass, mass * u, l, dryGeom, pin, P);
+  const u = 2.7e6, here = at(dryPin(300), u);
+  const cooler = at(dryPin(300), u - 5e3, { ...slug, steamExcess: here.steamExcess, PRef: here.P });
+  // None the moment the metal goes cold: only what the heat it takes condenses
+  assertBetween(here.sections[1].mass / mass, 0, 1e-3, 'water as the metal turns cold');
+  const made = (cooler.sections[1].mass - here.sections[1].mass) / mass;
+  assertBetween(made, 0.5 * 5e3 / 2.2e6, 2 * 5e3 / 2.2e6, 'share of the steam condensed by 5 kJ/kg');
+  // and feed is water whatever the ledger said
+  const fed = evaluateOtsgPartition(mass + 0.5, mass * u + 0.5 * 2e5, { ...slug, m1: 0.5, U1: 0.5 * 2e5 }, dryGeom, dryPin(540), P);
+  assert(fed.sections[0].mass > 0.4, 'feed into a dry tube went missing');
+});
+
 report('OTSG held steam');

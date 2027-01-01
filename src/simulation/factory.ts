@@ -1187,6 +1187,7 @@ export function createSimulationFromPlant(plantStateIn: PlantState): SimulationS
         id: `convection-${id}`,
         thermalNodeId: `${id}-clad`,
         flowNodeId: coolantFlowNodeId,
+        obstacle: true,
         surfaceArea,
         characteristicDiameter: surfaceD,
         // The passage washing the rods, distinct from the rods themselves. A
@@ -1546,6 +1547,7 @@ export function createSimulationFromPlant(plantStateIn: PlantState): SimulationS
           id: `convection-${id}-racks-${k + 1}`,
           thermalNodeId: rackCladId(id, k),
           flowNodeId: id,
+          obstacle: true,
           surfaceArea: geo.rodOuterArea * share,
           characteristicDiameter: geo.rodDiameter,
           flowPassageArea: geo.freeFlowArea,
@@ -1965,6 +1967,7 @@ export function createSimulationFromPlant(plantStateIn: PlantState): SimulationS
           id: `convection-${metalId}-shell`,
           thermalNodeId: metalId,
           flowNodeId: `${id}-shell`,
+          obstacle: true,
           surfaceArea: tubeArea,
           characteristicDiameter: tubeOD,
           tubeBottomElevation: 0.3, // m - tubes start slightly above shell bottom
@@ -2277,6 +2280,10 @@ export function createSimulationFromPlant(plantStateIn: PlantState): SimulationS
         }
       }
     }
+  }
+
+  for (const [id, component] of plantState.components) {
+    if (component.type === 'pipe') state.flowNodes.get(id)!.fittings = pipeFittings(id, plantState, state);
   }
 
   // Nozzle rows between a turbine's stages
@@ -2896,6 +2903,7 @@ function createFlowNodeFromComponent(
         volume,
         hydraulicDiameter: pipe.diameter,
         flowArea: Math.PI * radius * radius,
+        passageLength: pipe.length,
         height: 0,  // Pipes are well-mixed, height doesn't affect separation
         elevation: pipeMidRun(pipe),
       };
@@ -3423,6 +3431,7 @@ function createFlowNodeFromComponent(
         label: `${component.label || 'Cross-Vessel'} Inner`,
         fluid,
         volume: innerVolume,
+        passageLength: innerVolume / (Math.PI * innerRadius * innerRadius),
         hydraulicDiameter: 2 * innerRadius,
         flowArea: Math.PI * innerRadius * innerRadius,
         height: 0,  // Horizontal, well-mixed
@@ -4684,6 +4693,7 @@ function createHeatExchangerTubeNode(component: PlantComponent, b: number): Flow
     // behave identically. Bore is OD minus two wall thicknesses; the wall
     // comes from the tube-side rating the same way the burst model sizes it.
     hydraulicDiameter: hxTubeBore(hx, tubeOD),
+    passageLength: hxTubeLength(hx),
     flowArea: (hx.tubeCount / nBundles) * Math.PI * Math.pow(hxTubeBore(hx, tubeOD) / 2, 2),
     height: hx.height,
     elevation,
@@ -4914,6 +4924,7 @@ function createCrossVesselAnnulusNode(component: PlantComponent): FlowNode {
     volume: annulusVolume,
     hydraulicDiameter,
     flowArea,
+    passageLength: cv.length,
     height: 0,  // Horizontal, well-mixed
     elevation,
   };
@@ -5586,6 +5597,31 @@ function singleNodeBeds(plantState: PlantState): Map<Connection, FrictionPassage
   return beds;
 }
 
+/**
+ * Velocity heads lost in the fittings of pipe `id`, for the stirring they give
+ * (flame-acceleration.ts): one end's and then the other's. Lines sharing an end
+ * count by their bores, so a small tap hardly tells. It is the fittings alone: what
+ * the line is charged for a separator or a bed of pebbles is not in the pipe's bore.
+ */
+function pipeFittings(id: string, plantState: PlantState, state: SimulationState): number {
+  const ends = new Map<string, { area: number; loss: number }>();
+  const ids = assignFlowConnectionIds(plantState.connections);
+  plantState.connections.forEach((c, i) => {
+    const line = state.flowConnections.find(f => f.id === ids[i]);
+    if (!line) return;
+    // The fittings between two pipes are half in each
+    const between = [c.fromComponentId, c.toComponentId].every(x => plantState.components.get(x)?.type === 'pipe');
+    for (const port of [c.fromComponentId === id && c.fromPortId, c.toComponentId === id && c.toPortId]) {
+      if (port === false) continue;
+      const end = ends.get(port) ?? { area: 0, loss: 0 };
+      ends.set(port, end);
+      end.area += line.flowArea;
+      end.loss += line.flowArea * (c.resistanceCoeff ?? DEFAULT_FORM_LOSS) * (between ? 0.5 : 1);
+    }
+  });
+  return [...ends.values()].reduce((k, e) => k + e.loss / e.area, 0);
+}
+
 function createFlowConnectionFromPlantConnection(
   connection: Connection,
   plantState: PlantState,
@@ -6193,6 +6229,7 @@ function createReflectorThermalNodes(plantState: PlantState, state: SimulationSt
         id: `convection-${seg.innerId}-outer`,
         thermalNodeId: seg.outerId,
         flowNodeId: outerId,
+        obstacle: true,
         surfaceArea: seg.outerArea,
         characteristicDiameter: 2 * refGeo.outerRadius,
       });
@@ -6433,12 +6470,13 @@ function divideIceBed(component: IceCondenserComponent, state: SimulationState):
       surfaceArea: sizes.basketArea / ICE_LEVELS,
       heatGeneration: 0,
       maxTemperature: ICE_MELTING_POINT,
-      ice: { faceConductance: iceFaceConductance(component.basketDiameter, sizes.packing) },
+      ice: { faceConductance: iceFaceConductance(component.basketDiameter, sizes.packing), film: 0, below: k > 0 ? iceNodeId(id, k - 1) : undefined },
     });
     state.convectionConnections.push({
       id: iceConvectionId(id, k),
       thermalNodeId: iceNodeId(id, k),
       flowNodeId: nodeId,
+      obstacle: true,
       surfaceArea: sizes.basketArea / ICE_LEVELS,
       scaleWithMassOf: iceNodeId(id, k),
       meltingWall: true,
@@ -6605,6 +6643,7 @@ function createWallThermalNodes(plantState: PlantState, state: SimulationState):
           id: `convection-${id}-wall-outer`,
           thermalNodeId: `${id}-wall`,
           flowNodeId: cavityId,
+          obstacle: true,
           surfaceArea: area,
           characteristicDiameter: surface.diameter,
           ...standingIn(state, cavityId, absoluteBase(component), surface.height),
@@ -6655,6 +6694,7 @@ function createWallThermalNodes(plantState: PlantState, state: SimulationState):
           thermalNodeId: `${id}-wall`,
           flowNodeId: hxContainer && state.flowNodes.has(hxContainer)
             ? hxContainer : 'atmosphere',
+          obstacle: true,
           surfaceArea: hxArea,
           characteristicDiameter: dia,
           ...(hxContainer ? standingIn(state, hxContainer, absoluteBase(component), comp.height || 1) : {}),
@@ -6710,6 +6750,7 @@ function createWallThermalNodes(plantState: PlantState, state: SimulationState):
           thermalNodeId: `${id}-shell-wall`,
           flowNodeId: cvContainer && state.flowNodes.has(cvContainer)
             ? cvContainer : 'atmosphere',
+          obstacle: true,
           surfaceArea: shellArea,
           characteristicDiameter: outerD,
           ...(cvContainer ? standingIn(state, cvContainer, absoluteBase(component), outerD) : {}),
@@ -7119,6 +7160,8 @@ function createWallThermalNodes(plantState: PlantState, state: SimulationState):
       id: `convection-${unit.wallId}-outer`,
       thermalNodeId: segmentIds[segmentIds.length - 1],
       flowNodeId: outerFluid,
+      // (the far side of a slab is the next room's floor)
+      obstacle: unit.outerFlowNodeId === undefined,
       surfaceArea: unit.area,
       characteristicDiameter: faceDiameter,
       // (a slab is a floor, not something standing on one)
@@ -7173,6 +7216,7 @@ function createWallThermalNodes(plantState: PlantState, state: SimulationState):
         id: `convection-${id}-head-outer`,
         thermalNodeId: `${id}-head`,
         flowNodeId: containerFluid,
+        obstacle: true,
         surfaceArea: headArea,
         characteristicDiameter: comp.innerDiameter,
         ...standingIn(state, containerFluid, outsideBottom + comp.height, r),

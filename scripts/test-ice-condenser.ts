@@ -7,7 +7,7 @@
  */
 import { test, assert, assertBetween, report, buildSim, run, nodePressure, assertStateSane, totalMassAndEnergy, buildSimFromFile, type Sim } from './lib/sim-harness';
 import {
-  solveIceFace, iceResponse, iceFaceConductance, iceNodeId, iceLevelNodeId, meltwaterEnergy, ICE_LEVELS,
+  filmRunoff, solveIceFace, iceResponse, iceFaceConductance, iceNodeId, iceLevelNodeId, meltwaterEnergy, ICE_LEVELS,
   ICE_MELTING_POINT, ICE_HEAT_OF_FUSION, ICE_SPECIFIC_HEAT,
 } from '../src/simulation/operators/ice-bed';
 import { iceCondenserPorts, iceCondenserSizes, iceBasketPositions } from '../src/ice-condenser-geometry';
@@ -45,6 +45,15 @@ test('what goes into ice either warms it or melts it, and adds up', () => {
     assert(melt >= 0 && (Q > 3660) === (melt > 0), `${melt} kg/s melting at ${Q} W`);
   }
   assertBetween(iceFaceConductance(0.305, 455), 10, 25, 'W/m2K from the face of a basket');
+});
+
+test('meltwater runs down the baskets, faster the more there is of it', () => {
+  const conn = { surfaceArea: 1e4, tubeHeight: 7 } as ConvectionConnection;
+  const off = (film: number): number => filmRunoff({ ice: { faceConductance: 15, film } } as unknown as ThermalNode, conn);
+  // 1 t over 1e4 m2 is 0.1 mm thick and falls at 18 mm/s
+  assertBetween(off(1000), 2.3, 2.8, 'kg/s off 1 t');
+  assertBetween(off(10e3) / off(1000), 999, 1001, 'times as much off ten times the water');
+  assert(off(0) === 0, 'water off dry ice');
 });
 
 // ---------------------------------------------------------------------------
@@ -92,11 +101,12 @@ function plant(opts: { iceMass?: number; steam?: boolean } = {}): Sim {
 
 const levels = (s: SimulationState): ThermalNode[] => Array.from({ length: ICE_LEVELS }, (_, k) => s.thermalNodes.get(iceNodeId('ice', k))!);
 const iceMass = (s: SimulationState): number => levels(s).reduce((m, n) => m + n.mass, 0);
+const film = (s: SimulationState): number => levels(s).reduce((m, n) => m + n.ice!.film, 0);
 /** J in the water, gas and solids, ice counted from water at its melting point. */
 const energyOf = (s: SimulationState): number => {
   let U = totalMassAndEnergy(s).energy;
   for (const n of s.thermalNodes.values()) {
-    U += n.ice ? n.mass * (ICE_SPECIFIC_HEAT * (n.temperature - ICE_MELTING_POINT) - ICE_HEAT_OF_FUSION + meltwaterEnergy()) : 0;
+    U += n.ice ? n.ice.film * meltwaterEnergy() + n.mass * (ICE_SPECIFIC_HEAT * (n.temperature - ICE_MELTING_POINT) - ICE_HEAT_OF_FUSION + meltwaterEnergy()) : 0;
   }
   return U;
 };
@@ -120,7 +130,7 @@ test('with nothing happening the doors stay shut and the ice stays', () => {
 
 test('steam let in below is condensed on the ice, and only the air comes out on top', () => {
   const sim = plant(), s0 = sim.state;
-  const m0 = totalMassAndEnergy(s0).mass + iceMass(s0), U0 = energyOf(s0), ice0 = iceMass(s0);
+  const m0 = totalMassAndEnergy(s0).mass + iceMass(s0) + film(s0), U0 = energyOf(s0), ice0 = iceMass(s0);
   const tank0 = s0.flowNodes.get('tan')!.fluid.mass, top0 = s0.flowNodes.get('bui-r2')!.fluid.mass;
   let peak = 0;
   for (let i = 0; i < 40; i++) {
@@ -135,10 +145,10 @@ test('steam let in below is condensed on the ice, and only the air comes out on 
   const s = sim.state;
   assertStateSane(s);
   const let_go = tank0 - s.flowNodes.get('tan')!.fluid.mass, melted = ice0 - iceMass(s);
-  console.log(`  ${let_go.toFixed(0)} kg let go, ${melted.toFixed(0)} kg melted, peak ${(peak / 1e5).toFixed(2)} bar`);
+  console.log(`  ${let_go.toFixed(0)} kg let go, ${melted.toFixed(0)} kg melted (${film(s).toFixed(0)} kg of it still on the baskets), peak ${(peak / 1e5).toFixed(2)} bar`);
   assert(let_go > 20e3, `only ${let_go} kg of steam and water`);
   assertBetween(melted / let_go, 0.2, 4, 'kg of ice per kg let go');
-  const m1 = totalMassAndEnergy(s).mass + iceMass(s);
+  const m1 = totalMassAndEnergy(s).mass + iceMass(s) + film(s);
   assertBetween(m1 - m0, -1e-5 * m0, 1e-5 * m0, 'kg gained overall');
   assert(s.flowNodes.get('bui-r2')!.fluid.mass - top0 < 0.03 * let_go, 'steam reached the upper room past the ice');
   // Nothing outside the fluid and the ice but walls, which only take heat
