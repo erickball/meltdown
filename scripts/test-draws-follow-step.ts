@@ -12,11 +12,11 @@
 import * as fs from 'fs';
 import { test, assert, report, buildSimFromFile, buildSimFromPlantJson } from './lib/sim-harness';
 import { averageState, flushes, outEnthalpy, outGasShare, turnover, withInventory, type OutLine } from '../src/simulation/operators/flushed-node';
-import type { PressureSolver } from '../src/simulation/operators/pressure-solver';
+import { PressureSolver } from '../src/simulation/operators/pressure-solver';
 import { emptyGasComposition, mixtureEnergy, totalMass } from '../src/simulation/gas-properties';
 import { sharpProfile, SmearedProfile } from '../src/simulation/operators/phase-profile';
 import { saturatedLiquidEnergy, saturatedVaporDensity, saturatedVaporEnergy } from '../src/simulation/water-properties';
-import type { FlowConnection, FlowNode } from '../src/simulation/types';
+import type { FlowConnection, FlowNode, SimulationState } from '../src/simulation/types';
 
 const DUCT = 'pipe-turbine-1-condenser-1';
 
@@ -336,6 +336,28 @@ test('A tank whose top outlet uncovers during the step has an average state', ()
   ] as unknown as OutLine[];
   const end = averageState(tank, 0.13578537, { dMass: -58.121223, dEnergy: -18419522.6 }, out);
   assert(end.fluid.mass > 0 && end.fluid.internalEnergy < tank.fluid.internalEnergy, 'it is emptying');
+});
+
+await test('water dragging gas out of a half-drained casing has one answer, whatever the step', () => {
+  // A PWR's loop seal as its core boils dry: 75 kg/s of water sloshes from the
+  // pump casing (pump-1) back to the steam generator, and the harder it is pulled
+  // the more gas comes with it. Re-priced from one solve to the next without its
+  // slope, the flow was 75 kg/s over 20 ms and 104 over 25.
+  const at = JSON.parse(fs.readFileSync('scripts/loop-seal-slosh.json', 'utf-8')) as { nodes: FlowNode[]; conns: FlowConnection[] };
+  const flow = (dt: number): number => {
+    const { nodes, conns } = structuredClone(at);
+    const state = { time: 0, flowNodes: new Map(nodes.map(n => [n.id, n])), thermalNodes: new Map(), flowConnections: conns,
+      convectionConnections: [], thermalConnections: [], components: { pumps: new Map(), valves: new Map(), checkValves: new Map() },
+    } as unknown as SimulationState;
+    new PressureSolver().solve(state, dt);
+    return -conns.find(c => c.toNodeId === 'pump-1')!.massFlowRate;
+  };
+  let last = flow(0.005);
+  for (let ms = 10; ms <= 60; ms += 5) {
+    const now = flow(ms / 1000);
+    assert(Math.abs(now - last) < 3, `${last.toFixed(1)} kg/s over ${ms - 5} ms, ${now.toFixed(1)} over ${ms}`);
+    last = now;
+  }
 });
 
 report('Draws that follow the step');
