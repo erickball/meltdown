@@ -267,6 +267,8 @@ interface FillingCurve {
   start: number; full: number;
   /** The mass whose room a joule takes by swelling the water, kg/J. */
   swelling: number;
+  /** What a joule raises the pressure by besides, Pa/J: the steam's own answer. */
+  steamBeta: number;
 }
 
 /** Passes of the donor re-pick (see solveImplicit): each one re-solves the
@@ -2638,7 +2640,7 @@ export class PressureSolver {
         const dm = pricedMass(i, gains) * dt, heat = useEnergy ? gains.heat[i] * dt : 0;
         if (!(dm > 0) && !(heat > 0) && !filling.has(i)) continue;
         let curve = curves.get(i);
-        if (!curve) curves.set(i, curve = this.fillingCurve(node, useEnergy));
+        if (!curve) curves.set(i, curve = this.fillingCurve(node, useEnergy, soft.beta[i]));
         // Heat swells the water, which fills the space as more of it does
         const taken = dm + curve.swelling * heat;
         const softRise = taken / (soft.c[i] * dt), softBeta = soft.beta[i];
@@ -2647,12 +2649,11 @@ export class PressureSolver {
         // space does
         const left = (curve.full - at.slope) / (curve.full - curve.start);
         const share = curve.full > curve.start ? left : 1;
-        const ownBeta = softBeta - curve.start * curve.swelling;
-        const extra = at.rise - softRise + (share - 1) * ownBeta * heat;
+        const extra = at.rise + share * curve.steamBeta * heat - dm / (soft.c[i] * dt) - softBeta * heat;
         const settled = FILLING_SETTLED * node.fluid.pressure;
-        if (taken > 0 && (extra > settled || (filling.has(i) && at.rise > softRise))) {
-          const rowBeta = at.slope * curve.swelling + share * ownBeta;
-          const now = at.rise + share * ownBeta * heat;
+        if (taken > 0 && at.rise > softRise && (extra > settled || filling.has(i))) {
+          const rowBeta = at.slope * curve.swelling + share * curve.steamBeta;
+          const now = at.rise + share * curve.steamBeta * heat;
           const said = filling.has(i) ? (dm - room[i] * dt) / (c[i] * dt) + beta[i] * heat : -Infinity;
           if (Math.abs(now - said) <= settled) continue;
           filling.add(i);
@@ -3015,7 +3016,7 @@ export class PressureSolver {
    * over. The tangent keeps the room as a mass the node takes for nothing:
    * c·δP = inflow - room.
    */
-  private fillingCurve(node: FlowNode, heated: boolean): FillingCurve {
+  private fillingCurve(node: FlowNode, heated: boolean, softBeta = 0): FillingCurve {
     const f = node.fluid, T = f.temperature, moles = f.ncg ? ncgTotalMoles(f.ncg) : 0;
     const u = nodeWaterSpecificEnergy(node);
     const v_f = distanceToSaturationLine(u, node.volume / f.mass).v_f_closest * 1e-6; // m³/kg
@@ -3045,7 +3046,15 @@ export class PressureSolver {
       }
       return { rise, slope };
     };
-    return { at, start: at(0).slope, full, swelling: heated ? this.liquidEnergySlope(node, K) / full : 0 };
+    const start = at(0).slope;
+    if (!heated) return { at, start, full, swelling: 0, steamBeta: 0 };
+    const swelling = this.liquidEnergySlope(node, K) / full;
+    // Two-phase, the whole answer to heat is the unblended tangent's. The soft
+    // row's is blended with a liquid's at the saturation line, and what the gas
+    // adds taken from that left the steam answering heat with a pressure DROP:
+    // a pump with 0.1 mol in it rang by a quarter of a bar every step.
+    const whole = f.phase === 'two-phase' ? this.twoPhaseTangent(node).beta : softBeta;
+    return { at, start, full, swelling, steamBeta: whole - start * swelling };
   }
 
   private tangentCache = new WeakMap<FlowNode, TwoPhaseTangent>();
