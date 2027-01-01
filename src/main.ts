@@ -22,6 +22,7 @@ import twoLoopPresetData from './presets/two-loop.json';
 import promptCritPresetData from './presets/prompt-crit.json';
 import w4loopPresetData from './presets/w4loop.json';
 import iceCondenserPresetData from './presets/ice-condenser.json';
+import tmi2PresetData from './presets/tmi2.json';
 import sboPresetData from './presets/sbo.json';
 import meltdownDemoPresetData from './presets/meltdown-demo.json';
 import { PlantState, PlantComponent, ReactorVesselComponent, CoreBarrelComponent, CrossVesselComponent, ControllerComponent, PipeComponent, HeatExchangerComponent, Fluid, Port, Point, Connection, PlantStock, waterBodyOf, type BuildingComponent } from './types';
@@ -3473,6 +3474,13 @@ function init() {
           'automatic controls, and the decay heat of a core that was running at 1000 MW. The ' +
           'safety valves are all that work. The steam generator boils dry in about three hours ' +
           'of plant time; after that the reactor coolant leaves through the pressurizer.',
+      },
+      {
+        label: 'Three Mile Island 2', data: tmi2PresetData,
+        tooltip: 'The accident of 28 March 1979 in a Babcock & Wilcox PWR of two loops. Feedwater is lost ' +
+          'after a minute; the relief valve on the pressurizer (PORV) lifts and never shuts again. Everything the ' +
+          'operators did is scripted, in real time over about three and a half hours - they see the pressurizer full, ' +
+          'so they cut back injection and open letdown while the core drains.',
       },
       {
         label: 'Meltdown Demo', data: meltdownDemoPresetData,

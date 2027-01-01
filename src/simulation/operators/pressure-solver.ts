@@ -2674,6 +2674,10 @@ export class PressureSolver {
         const mEnd = f.phase === 'vapor' ? f.mass * (1 + more) : f.mass + dm;
         const UEnd = f.internalEnergy + hB[i] * dm + heat;
         if (!(mEnd > 0 || (gasMass > 0 && more > -1)) || !isFinite(UEnd)) continue;
+        // What a shut valve's dying flow brings (1e-300 kg) leaves the mass the
+        // number it was, so the pressure moves for some other reason (heat), and
+        // a compliance got by dividing the one by the other is zero.
+        if (mEnd === f.mass && (gasMass === 0 || more === 0 || 1 + more === 1)) continue;
         // Both ends of the secant come from the SAME function. Taking the
         // start pressure from node.fluid instead would fold in whatever
         // offset another model holds against the uniform read - a
