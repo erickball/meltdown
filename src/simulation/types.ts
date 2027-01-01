@@ -166,6 +166,11 @@ export interface ThermalNode {
    */
   ice?: { faceConductance: number };
 
+  /** This node is the catalyst of hydrogen recombiners worth this many large
+   *  ones: what burns on it heats it, and it draws the room's gas up past
+   *  itself (operators/recombiner.ts). */
+  recombiner?: { capacity: number };
+
   // Relocation (fuel and clad nodes that can melt and slump): the melt node
   // this node candles into once it is partly molten
   // (CoriumRelocationRateOperator). A core in a vessel relocates into its
