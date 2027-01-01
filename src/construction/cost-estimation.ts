@@ -1326,6 +1326,26 @@ export function estimateComponentCost(
         nqa1,
       });
 
+    case 'ice-condenser': {
+      // Baskets of steel mesh with their frames, insulated walls and doors round
+      // them, and the ice made and packed on site. Rough: nobody has priced a
+      // new one since the 1970s.
+      const baskets = props.basketCount * Math.PI * props.basketDiameter * props.bedHeight;
+      const steelMass = 3 * baskets * 0.0015 * STEEL_DENSITY;
+      const walls = Math.PI * (2 * props.outerDiameter - 2 * props.bedWidth) * props.arc / 360 * props.height;
+      const steel = steelMass * STEEL_PLATE_PRICE, panels = walls * 1500, ice = props.iceMass * 1000 * 0.5;
+      const materialCost = steel + panels + ice;
+      const fabricationCost = steel * FABRICATION_MULTIPLIERS.simpleTank;
+      const installationCost = (materialCost + fabricationCost) * INSTALLATION_MULTIPLIERS.simpleTank;
+      const subtotal = materialCost + fabricationCost + installationCost;
+      const nqa1Premium = nqa1 ? subtotal * (NQA1_MULTIPLIER - 1) : 0;
+      return {
+        materialCost, fabricationCost, installationCost, subtotal, nqa1Premium,
+        total: subtotal + nqa1Premium,
+        breakdown: { 'Baskets and frames': steel, 'Insulated walls and doors': panels, 'Ice': ice },
+      };
+    }
+
     case 'separator': {
       // Barrels, vanes and rings, all shop work: twice the bare tubes' steel
       const wall = designWallThickness({
@@ -1570,6 +1590,7 @@ export function mapComponentTypeToDefinition(type: string, component?: Record<st
     'turbine-driven-pump': 'turbine-driven-pump',
     'fuelAssembly': 'core',
     'pool': 'pool',
+    'iceCondenser': 'ice-condenser',
     'coreBarrel': 'core', // Core barrel is part of reactor vessel cost
     'controller': 'scram-controller',
   };

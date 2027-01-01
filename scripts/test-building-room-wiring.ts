@@ -107,6 +107,7 @@ console.log('\nWITH FLOORS, ONE NODE PER ROOM');
   check(near(r3.elevation, 12) && near(r3.height!, 18),
     'room 3 spans 12 - 30 m', `${r3.elevation} + ${r3.height}`);
   check(near(r3.volume, 1800), 'and holds its own 1800 m3', `${r3.volume}`);
+  const r4 = s.flowNodes.get('bui-1-r4')!;
   const total = ['r1', 'r2', 'r3', 'r4']
     .reduce((sum, r) => sum + s.flowNodes.get(`bui-1-${r}`)!.volume, 0);
   check(near(total, 4000 - (1 + 2 + 0.5) * 100),
@@ -119,6 +120,8 @@ console.log('\nWITH FLOORS, ONE NODE PER ROOM');
   const high = s.flowConnections.find(c => c.toNodeId === 'atmosphere')!;
   check(high.fromNodeId === 'bui-1-r4',
     'a line at 38 m lands in the top room', `got ${high.fromNodeId}`);
+  check(near(high.fromElevation!, 38 - r4.elevation),
+    "and opens at that height over the ROOM's floor, not at its ceiling", `${high.fromElevation} m`);
   check(s.flowNodes.get('tan-1')!.containerId === 'bui-1-r3',
     'and a tank based at 15 m is contained by room 3, not by room 1',
     `got ${s.flowNodes.get('tan-1')!.containerId}`);

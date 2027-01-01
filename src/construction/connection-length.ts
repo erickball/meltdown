@@ -14,6 +14,7 @@ import { componentFootprint, distanceToPolyline, pointAlongRoute } from '../rend
 import { getComponentSize } from '../render/component-size';
 import { unstatedConnectionLength, unstatedFlowArea } from './unstated-connection';
 import { terrainHeightAt } from '../simulation/terrain';
+import { iceCondenserPortElevation, iceCondenserPortKind } from '../ice-condenser-geometry';
 import { separatorOpening, separatorPortKind } from '../separator-geometry';
 
 /** The parts of a connection the rule reads. */
@@ -48,6 +49,7 @@ function endHeights(
   if (component.type === 'separator') {
     elevation = separatorOpening(component, separatorPortKind(component.id, portId)).elevation;
   }
+  if (component.type === 'iceCondenser') elevation ??= iceCondenserPortElevation(component, iceCondenserPortKind(component.id, portId));
   if (elevation !== undefined) return [base + elevation, base + elevation];
   // Not said: anywhere on the component
   return [base, base + ((component as { height?: number }).height ?? 0)];
@@ -70,7 +72,7 @@ type PlanEnd =
   | { center: Point; radius: number };
 
 /** Upright cylinders: a nozzle stands on whichever side faces what it is piped to. */
-const UPRIGHT_CYLINDERS = new Set(['tank', 'vessel', 'reactorVessel', 'coreBarrel']);
+const UPRIGHT_CYLINDERS = new Set(['tank', 'vessel', 'reactorVessel', 'coreBarrel', 'iceCondenser']);
 
 function planEnd(component: PlantComponent, portId: string, ownRun: boolean): PlanEnd {
   const center = component.position;

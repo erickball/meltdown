@@ -47,7 +47,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import { fileURLToPath } from 'url';
 import { heatExchangerPorts } from '../src/construction/construction-manager';
-import { shortConnections } from '../src/construction/connection-length';
+import { lengthenLines } from './lib/lengthen-lines';
 import { designWallThickness, crossVesselWalls, buildingWalls } from '../src/simulation/wall-sizing';
 import { reactorBarrelExtent } from '../src/reactor-geometry';
 import { valveVisualHeight } from '../src/types';
@@ -1852,19 +1852,7 @@ connect('val-rccs-vb-1', 'val-rccs-vb-1-out', 'rccs-tank-1', 'rccs-tank-1-vb',
 // that cannot reach across the layout as it stands is as long as it has to be,
 // and a line that states none (half of the pipe it joins) lengthens that pipe.
 // ---------------------------------------------------------------------------
-{
-  const plant = { components: new Map(components), connections } as unknown as Parameters<typeof shortConnections>[0];
-  const upTo = (m: number) => Math.ceil(m * 10 - 1e-6) / 10;
-  for (const { connection, span } of shortConnections(plant)) {
-    if (connection.length !== undefined) { connection.length = upTo(span); continue; }
-    const ends = [connection.fromComponentId, connection.toComponentId].map(id => plant.components.get(id));
-    const line = ends.find(c => c?.type === 'pipe');
-    if (line?.type !== 'pipe') throw new Error(`${connection.fromPortId} -> ${connection.toPortId} states no length and joins no pipe`);
-    line.length = upTo(2 * span);
-  }
-  const left = shortConnections(plant);
-  if (left.length > 0) throw new Error(`Still too short: ${left.map(s => s.connection.fromPortId).join(', ')}`);
-}
+lengthenLines(components as unknown as Parameters<typeof lengthenLines>[0], connections as unknown as Parameters<typeof lengthenLines>[1]);
 
 // ---------------------------------------------------------------------------
 const out = { components, connections };

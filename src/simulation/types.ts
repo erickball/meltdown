@@ -158,6 +158,14 @@ export interface ThermalNode {
   // transfer, and gas release targeting.
   associatedVesselNode?: string;
 
+  /**
+   * This node is ice in baskets, which melts at its face while its bulk is
+   * still cold (operators/ice-bed.ts): W/m2-K from the face to the bulk.
+   * Needs initialMass. Its meltingPoint stays unset: that one smears a lump's
+   * melting over its own temperature.
+   */
+  ice?: { faceConductance: number };
+
   // Relocation (fuel and clad nodes that can melt and slump): the melt node
   // this node candles into once it is partly molten
   // (CoriumRelocationRateOperator). A core in a vessel relocates into its
@@ -1040,6 +1048,8 @@ export interface ConvectionConnection {
    *  The layer is massless - it carries no heat of its own. */
   seriesResistance?: number;
   // Heat transfer coefficient computed dynamically based on flow
+  /** The wall is ice: what melts off it thickens the condensate film on it. */
+  meltingWall?: boolean;
 
   // Tube/rod geometry for liquid-level-dependent heat transfer
   // If specified, effective surface area scales with liquid level
@@ -1072,6 +1082,9 @@ export interface ConvectionConnection {
   /** What flow ALONG a rod bundle carries over a round tube of the same
    *  hydraulic diameter: multiplies Dittus-Boelter (rodBundleFactor). */
   bundleFactor?: number;
+  /** m - how rough this surface is to what flows along it. Absent = smooth. Give
+   *  it the figure the flow's own friction uses (roughWallFactor). */
+  roughness?: number;
   /** The surface is a poured bed of pebbles this wide (m², empty), and carries
    *  heat as one (KTA 3102.2, forcedConvection). */
   pebbleBedArea?: number;
@@ -1411,8 +1424,8 @@ export interface NeutronicsState {
   // power into the fuel alongside prompt fission heat:
   //   dQ_g/dt = lambda_g * (f_g * P_fission - Q_g)
   // Thermal power deposited = (1 - sum f_g) * P_fission + sum Q_g, which
-  // equals P_fission at equilibrium and ~5%/3%/1.5% of prior power at
-  // 10 s / 100 s / 1000 s after shutdown (coarse ANS-5.1 fit).
+  // equals P_fission at equilibrium and 4.6%/3.1%/1.9% of prior power at
+  // 10 s / 100 s / 1000 s after shutdown (ANS-5.1, see DECAY_HEAT_GROUPS).
   decayHeatPools?: number[];
   /** Only inside a solver step: the pools it started from (W) and its length
    *  (s). See DECAY POOLS OVER A STEP in operators/neutronics.ts. */

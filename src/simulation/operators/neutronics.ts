@@ -43,40 +43,55 @@ export const BORON_REF_WATER_DENSITY = 750; // kg/m³
 // ============================================================================
 
 /**
- * Fission-product decay heat groups: an 8-group exponential fit to the
- * Way-Wigner decay power, P(t)/P0 = 0.0622 (t^-0.2 - (t + T_op)^-0.2),
- * with T_op = 2 years (the mean irradiation of an equilibrium core's
- * batches). Each group builds toward fraction*P_fission with time constant
- * 1/lambda and releases its inventory after shutdown. Within ~3% of the
- * curve from 1 s to 30 days:
+ * Decay heat groups: a 10-group exponential fit to the nominal decay power of
+ * ANSI/ANS-5.1-1994 plus U-239 and Np-239, after T_op = 2 years at power (the
+ * mean irradiation of an equilibrium core's batches). Each group builds toward
+ * fraction*P_fission with time constant 1/lambda and releases its inventory
+ * after shutdown. Within 2% of the standard from 1 s to 116 days (% of power):
  *
- *     1 s 6.1%   10 s 3.8%   100 s 2.3%   1000 s 1.4%   1 h 1.0%
- *    10 h 0.59%  1 d 0.47%   3 d 0.33%    1 wk 0.27%   30 d 0.16%
+ *     1 s 5.9    10 s 4.6   100 s 3.1   1000 s 1.9   1 h 1.30   4 h 0.85
+ *    10 h 0.66   1 d 0.51   1 wk 0.26   30 d 0.13
+ *
+ * One mix of fissions stands for every core, as no burnup is tracked: 50%
+ * U-235, 8% U-238 (fast), 35% Pu-239, 7% Pu-241, about mid-life in an LWR, and
+ * 0.6 captures in U-238 per fission. Shares of 65/7/25/3 or 40/8/42/10 move
+ * the fission products' heat by 2% or less. Left out: neutron capture in
+ * fission products (a few percent, late), and the curium and plutonium that
+ * matter after years. A pebble bed's own standard is DIN 25485.
+ *
+ * SOURCES of the standard's 23 terms per nuclide:
+ *  - U-235, U-238: github.com/bhermanmit/py-pkes (decay_data.py), checked
+ *    against the amplitudes in the RELAP5 listing of KAERI/CR-67/99 (one digit
+ *    differed, the first of U-238, and was taken from the listing).
+ *  - Pu-241, U-239, Np-239: ORNL's TRANSFORM library (decayHeat_94_ANS.mo).
+ *  - Pu-239: the 1979 edition's terms, also from TRANSFORM. The 1994 set was
+ *    not to be had in full; for U-235 the two editions agree to 0.01% from
+ *    10 s on, and the Pu-239 amplitudes that are printed differ in the same way.
  *
  * The long groups are what any accident longer than an afternoon runs on:
  * an HTGR conduction cooldown peaks a day or two after the trip, an LWR
- * boil-off takes hours. The earlier 4-group fit stopped at tau = 2.8 h and
- * had lost 99.9% of the decay heat by one day.
+ * boil-off takes hours.
  *
- * Lambdas are log-spaced decades so a pool's content always means "the
- * group fraction times the power averaged over the last 1/lambda" - which
- * is also what makes a saved state from a different group set migratable
- * (see migrateDecayHeatPools). Fractions: non-negative least squares on
- * relative error over 1 s..116 d (scratch fit, reproducible from the
- * formula above).
+ * Lambdas are log-spaced so a pool's content always means "the group fraction
+ * times the power averaged over the last 1/lambda" - which is also what makes
+ * a saved state from a different group set migratable (see
+ * migrateDecayHeatPools). Fractions: non-negative least squares on relative
+ * error over 1 s..116 d.
  *
  * (Lives here rather than with the rate operator that integrates the pools
  * because the neutron source model below reads the pool inventory too.)
  */
 export const DECAY_HEAT_GROUPS: ReadonlyArray<{ fraction: number; lambda: number }> = [
-  { fraction: 0.03056, lambda: 1 },     // tau 1 s
-  { fraction: 0.01988, lambda: 0.1 },   // tau 10 s
-  { fraction: 0.01232, lambda: 0.01 },  // tau 100 s
-  { fraction: 0.00795, lambda: 1e-3 },  // tau 17 min
-  { fraction: 0.00477, lambda: 1e-4 },  // tau 2.8 h
-  { fraction: 0.00339, lambda: 1e-5 },  // tau 1.2 d
-  { fraction: 0.00155, lambda: 1e-6 },  // tau 12 d
-  { fraction: 0.00191, lambda: 1e-7 },  // tau 116 d
+  { fraction: 0.00660, lambda: 1 },         // tau 1 s
+  { fraction: 0.01285, lambda: 0.1468 },    // tau 7 s
+  { fraction: 0.01394, lambda: 0.02154 },   // tau 46 s
+  { fraction: 0.00895, lambda: 3.162e-3 },  // tau 5 min
+  { fraction: 0.01140, lambda: 4.642e-4 },  // tau 36 min
+  { fraction: 0.00462, lambda: 6.813e-5 },  // tau 4.1 h
+  { fraction: 0.00324, lambda: 1e-5 },      // tau 1.2 d
+  { fraction: 0.00231, lambda: 1.468e-6 },  // tau 7.9 d
+  { fraction: 0.00114, lambda: 2.154e-7 },  // tau 54 d
+  { fraction: 0.00063, lambda: 3.162e-8 },  // tau 1 yr
 ];
 
 /**
@@ -144,6 +159,18 @@ export const LEGACY_DECAY_HEAT_GROUPS_V1: ReadonlyArray<{ fraction: number; lamb
   { fraction: 0.020, lambda: 0.01 },
   { fraction: 0.012, lambda: 1e-3 },
   { fraction: 0.012, lambda: 1e-4 },
+];
+
+/** The 8-group fit to Way-Wigner that came next */
+export const LEGACY_DECAY_HEAT_GROUPS_V2: ReadonlyArray<{ fraction: number; lambda: number }> = [
+  { fraction: 0.03056, lambda: 1 },
+  { fraction: 0.01988, lambda: 0.1 },
+  { fraction: 0.01232, lambda: 0.01 },
+  { fraction: 0.00795, lambda: 1e-3 },
+  { fraction: 0.00477, lambda: 1e-4 },
+  { fraction: 0.00339, lambda: 1e-5 },
+  { fraction: 0.00155, lambda: 1e-6 },
+  { fraction: 0.00191, lambda: 1e-7 },
 ];
 
 /** Fraction of fission energy that is delayed (deposited via the pools) */

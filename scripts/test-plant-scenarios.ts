@@ -571,7 +571,7 @@ test('SCRAM leaves fission-product decay heat behind', () => {
   assert(n.power < 0.06 * n.nominalPower,
     `fission power should collapse after scram, got ${(100 * n.power / n.nominalPower).toFixed(1)}%`);
   const pools60 = (n.decayHeatPools ?? []).reduce((s, q) => s + q, 0);
-  // A few percent of prior power shortly after shutdown (coarse ANS-5.1).
+  // A few percent of prior power shortly after shutdown (ANS-5.1).
   // Lower bound is loose because the pools lag a RISING pre-scram power (the
   // scram happens mid-startup, so pools equilibrated to a much lower recent
   // mean than the instantaneous pre-scram power).

@@ -42,6 +42,7 @@ import { terrainHeightAt } from './simulation/terrain';
 import {
   formatMetres, stockedLines, stockLineDisplayName, pipeSpecDisplayName,
 } from './game/stock';
+import { iceBedReading, iceLevelNodeId } from './simulation/operators/ice-bed';
 import { poolReadout, poolStateLabel } from './render/pool-readout';
 import { designPressureAbsBar } from './render/components';
 import { pumpMotorElevation } from './types';
@@ -1651,6 +1652,28 @@ export function updateComponentDetail(
       html += `<div class="detail-row"><span class="detail-label">Low Power:</span><span class="detail-value">${setpoints?.lowPower ?? 12}%</span></div>`;
       html += `<div class="detail-row"><span class="detail-label">High Fuel Temp:</span><span class="detail-value">${Math.round((setpoints?.highFuelTemp ?? 0.95) * 100)}%</span></div>`;
       html += `<div class="detail-row"><span class="detail-label">Low Coolant Flow:</span><span class="detail-value">${setpoints?.lowCoolantFlow ?? 10} kg/s</span></div>`;
+      html += '</div>';
+      break;
+    }
+    case 'iceCondenser': {
+      const bed = iceBedReading(simState, component.id as string, getConvectionHeatRates());
+      if (!bed) break;
+      const row = (label: string, title: string, value: string): string => `<div class="detail-row"><span class="detail-label" title="${title}">${label}:</span>` +
+        `<span class="detail-value">${value}</span></div>`;
+      const left = bed.left.reduce((a, m) => a + m, 0), C = (K: number): string => (K - 273.15).toFixed(1);
+      html += '<div class="detail-section">';
+      html += '<div class="detail-section-title">Ice</div>';
+      html += row('Ice left', 'All of the baskets together, and the share of what was loaded.', `${(left / 1000).toFixed(1)} t (${(100 * left / (bed.loaded * bed.left.length)).toFixed(1)}%)`);
+      html += row('Melting', 'How fast ice is turning to water, which runs down to the plenum floor and out through the drains.', `${bed.melting.toFixed(1)} kg/s`);
+      html += row('Heat taken', 'Heat the ice is taking out of the steam and air going past it, by melting and by warming up.', `${(bed.heat / 1e6).toFixed(2)} MW`);
+      html += row('Ice at', 'Coldest and warmest of the ice below its surface. It melts at 0 °C.', `${C(bed.coldest)} to ${C(bed.warmest)} °C`);
+      html += '</div><div class="detail-section">';
+      html += '<div class="detail-section-title">By Level, Top First</div>';
+      for (let k = bed.left.length - 1; k >= 0; k--) {
+        const gas = simState.flowNodes.get(iceLevelNodeId(component.id as string, k))!.fluid.temperature;
+        html += row(`Level ${k + 1}`, 'Ice left at this height, and the gas among the baskets there. Steam comes in at the bottom, so the bottom melts first.',
+          `${(100 * bed.left[k] / bed.loaded).toFixed(1)}%, gas ${C(gas)} °C`);
+      }
       html += '</div>';
       break;
     }

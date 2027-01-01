@@ -18,7 +18,7 @@ const HERE = path.dirname(fileURLToPath(import.meta.url));
 const args = process.argv.slice(2);
 const seconds = parseFloat(args[0] || '20');
 const presets = args.length > 1 ? args.slice(1)
-  : ['pwr.json', 'bwr.json', 'htgr.json', 'two-loop.json', 'w4loop.json', 'sbo.json', 'prompt-crit.json'];
+  : ['pwr.json', 'bwr.json', 'htgr.json', 'two-loop.json', 'w4loop.json', 'ice-condenser.json', 'sbo.json', 'prompt-crit.json'];
 
 const origLog = console.log, origWarn = console.warn;
 for (const file of presets) {

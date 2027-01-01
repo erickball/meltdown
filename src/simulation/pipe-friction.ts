@@ -306,6 +306,19 @@ export function churchillFrictionFactor(Re: number, relRough: number): number {
 }
 
 /**
+ * How much more heat a rough wall takes from a flow along it than a smooth one:
+ * Norris (1970), Nu/Nu_smooth = (f/f_smooth)^(0.68 Pr^0.215). Less than the
+ * friction goes up by, since heat has to cross the still gas between the
+ * bumps and drag does not. 1 where the flow is laminar and the bumps are buried.
+ * Fitted for up to four times the smooth friction; beyond that real walls gain
+ * little more, and this says too much.
+ */
+export function roughWallFactor(Re: number, relRough: number, Pr: number): number {
+  const smooth = churchillFrictionTimesRe(Re, 0).fRe;
+  return Math.pow(churchillFrictionTimesRe(Re, relRough).fRe / smooth, 0.68 * Math.pow(Pr, 0.215));
+}
+
+/**
  * Pressure loss through a poured bed of pebbles, KTA 3102.3 (Re/(1-e) from 1 to
  * 1e5):
  *   dP/L = psi (1-e)/e³ G²/(2 rho d),  psi = 320/Re' + 6/Re'^0.1,  Re' = G d/((1-e) mu)
