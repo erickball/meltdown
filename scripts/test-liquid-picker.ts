@@ -2,6 +2,8 @@
 // unlike circuits are not joined, and what is built runs.
 //
 // Run: npx tsx scripts/test-liquid-picker.ts
+import { readFileSync } from 'fs';
+import { deserializePlantDesign } from '../src/simulation/serialization';
 import { assert, assertBetween, buildSim, report, run, test } from './lib/sim-harness';
 import { componentDefinitions } from '../src/construction/component-config';
 import { ConstructionManager } from '../src/construction/construction-manager';
@@ -110,6 +112,14 @@ test('each is drawn in its own colour, gas above it', () => {
     assertBetween(two.quality, 0, 1, 'share of gas');
   }
   assert(seen.size === Object.keys(COOLANTS).length - 1, `${seen.size} colours`);
+});
+
+test('a design saved before a gas was added is still drawn', () => {
+  const saved = JSON.parse(readFileSync('src/presets/htgr-salt.json', 'utf8'));
+  for (const [, c] of saved.components) if (c.fluid?.ncg) c.fluid.ncg = { N2: c.fluid.ncg.N2 };
+  const tank = deserializePlantDesign(saved).components.get('hot-tank')!;
+  const color = getFluidColor(tank.fluid!);
+  assert(/^rgba\(\d+, \d+, \d+, 1\)$/.test(color), color);
 });
 
 report('liquid picker');

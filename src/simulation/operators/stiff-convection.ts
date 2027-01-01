@@ -77,6 +77,14 @@
  * in the gas's temperature, and one to each of the others, with minus the
  * slope in that one's. Such an edge can be negative. The whole is not.
  *
+ * AN EXCHANGER IN SECTIONS. What a stream gives one zone of metal depends on
+ * the zones it has passed (sectioned-exchanger.ts), so one bundle's zones and
+ * both its sides are taken together, all or none, each duty with its slope in
+ * every zone's temperature and its own side's. What the stream leaves with
+ * moves with the metal too, and is part of how the node answers. That is not
+ * symmetric, so a piece with one in it goes by the matrix exponential
+ * (generalMeanDuties): the same step-mean, no eigenvectors.
+ *
  * SOLIDS. Two solids joined by a conduction path (ThermalConnection) are the
  * same relaxation and take part on the same terms: same criterion, same
  * coupled solve, in one piece with any stiff walls they touch. The fuel
@@ -97,6 +105,7 @@ import {
   addIceHeat, convectionPairHeat, convectionPairParts, icePairFace, pairHeatWithFaceAt, makeConvectionNodeProps, getConvectionHeatRates,
   recordConvectionHeatRate, fluidHeatCapacity, nodeHeatCapacity, conductionConductance,
 } from './rate-operators';
+import { exchangerPairs, solveExchanger } from './sectioned-exchanger';
 import { bedGasCoupling, bedGasOf, type BedGas } from './bed-gas';
 import { ICE_MELTING_POINT } from './ice-bed';
 
@@ -204,6 +213,68 @@ export function coupledMeanDuties(
     xMean[i] = dt * d[i] * s;
   }
   return edges.map(e => e.q0 + e.g * (xMean[e.from] - xMean[e.to]));
+}
+
+/** e^A by scaling and squaring, A given row by row. */
+function matrixExponential(a: Float64Array[]): Float64Array[] {
+  const n = a.length;
+  let norm = 0;
+  for (const row of a) norm = Math.max(norm, row.reduce((s, v) => s + Math.abs(v), 0));
+  if (!Number.isFinite(norm)) throw new Error('[StiffConvection] non-finite matrix handed to the exponential');
+  const halvings = norm > 0.25 ? Math.ceil(Math.log2(norm / 0.25)) : 0, scale = 2 ** -halvings;
+  const times = (x: Float64Array[], y: Float64Array[]): Float64Array[] => x.map(row => {
+    const out = new Float64Array(n);
+    for (let k = 0; k < n; k++) if (row[k] !== 0) { const v = row[k], from = y[k]; for (let j = 0; j < n; j++) out[j] += v * from[j]; }
+    return out;
+  });
+  const b = a.map(row => row.map(v => v * scale));
+  // (e^A - 1, so that small changes keep their digits through the squarings)
+  let sum = b.map(row => row.slice()), term = sum;
+  for (let k = 2; k <= 10; k++) {
+    term = times(term, b).map(row => row.map(v => v / k));
+    sum.forEach((row, i) => { for (let j = 0; j < n; j++) row[j] += term[i][j]; });
+  }
+  for (let s = 0; s < halvings; s++) {
+    const square = times(sum, sum);
+    sum = sum.map((row, i) => row.map((v, j) => 2 * v + square[i][j]));
+  }
+  sum.forEach((row, i) => { row[i] += 1; });
+  return sum;
+}
+
+/** How one duty answers the temperatures: W/K, by node index. */
+export type DutySlopes = Map<number, number>;
+
+/**
+ * coupledMeanDuties where a duty can depend on any of the piece's
+ * temperatures, not on the difference between its own two alone. `extra[i]` is
+ * the slope of whatever else heats node i.
+ *
+ * With A the slopes over the capacities and b the heating over them, x' = A x + b
+ * from rest, and the mean of x is dt phi2(dt A) b: the corner of the
+ * exponential of [[A, b, 0], [0, 0, 1], [0, 0, 0]] dt, over dt.
+ */
+export function generalMeanDuties(
+  capacity: number[], heating: number[],
+  edges: Array<{ from: number; to: number; slopes: DutySlopes; q0: number }>,
+  extra: Map<number, DutySlopes>, dt: number,
+): number[] {
+  const n = capacity.length, a = Array.from({ length: n + 2 }, () => new Float64Array(n + 2));
+  const add = (i: number, slopes: DutySlopes, sign: number): void => {
+    for (const [j, g] of slopes) a[i][j] += sign * g * dt / capacity[i];
+  };
+  for (const e of edges) { add(e.from, e.slopes, -1); add(e.to, e.slopes, 1); }
+  for (const [i, slopes] of extra) add(i, slopes, 1);
+  const rate = heating.map((q, i) => q / capacity[i]), largest = Math.max(...rate.map(Math.abs));
+  if (!(largest > 0)) return edges.map(e => e.q0);
+  for (let i = 0; i < n; i++) a[i][n] = rate[i] / largest;
+  a[n][n + 1] = 1;
+  const exp = matrixExponential(a), mean = exp.slice(0, n).map(row => row[n + 1] * largest * dt);
+  return edges.map(e => {
+    let q = e.q0;
+    for (const [j, g] of e.slopes) q += g * mean[j];
+    return q;
+  });
 }
 
 /**
@@ -369,6 +440,8 @@ export function applyStiffConvection(
     /** Which of a vessel's two regions the wall is against here. */
     region?: Side;
     g: number; q0: number; from: number; to: number;
+    /** Of a zone of an exchanger in sections, in place of g. */
+    slopes?: DutySlopes;
     pair: { wall: ConvectionConnection } | { solids: ThermalConnection }
       | { surfaces: [ConvectionConnection, ConvectionConnection] };
   }
@@ -386,7 +459,7 @@ export function applyStiffConvection(
   for (const conn of conns) {
     const fluid = state.flowNodes.get(conn.flowNodeId);
     const wall = state.thermalNodes.get(conn.thermalNodeId);
-    if (!fluid || !wall || fluid.isBoundary) continue;
+    if (!fluid || !wall || fluid.isBoundary || conn.section) continue;
     // Ice that is melting stands at its melting point whatever it is given
     const melting = wall.ice !== undefined && icePairFace(state, conn, cache).melting;
     if (wall.ice && !(wall.mass > 0)) continue;
@@ -490,6 +563,34 @@ export function applyStiffConvection(
       if (j > i && coupling[i][j] !== 0) stiff.push({ pair: { surfaces: [a, b] }, g: -coupling[i][j], q0: 0, from: wallIndex(a), to: wallIndex(b) });
     }));
   }
+  const extra = new Map<number, DutySlopes>();
+  for (const [tubeNodeId, pairs] of exchangerPairs(state)) {
+    let answer: ReturnType<typeof solveExchanger>;
+    // (As for any pair: one that cannot be characterised is left to the stages)
+    try { answer = solveExchanger(state, tubeNodeId, pairs, cache, true); } catch { continue; }
+    const metal = pairs.tube.map(p => nodeHeatCapacity(state.thermalNodes.get(p.thermalNodeId)!));
+    const fast = (['tube', 'shell'] as const).some(side => {
+      const s = answer[side], C = fluidHeatCapacity(state.flowNodes.get(s.nodeId)!);
+      const all = s.byNode.reduce((sum, g) => sum - g, 0);
+      return C > 0 && (dt * all / C > 1 || metal.some((Cw, k) => dt * s.byWall[k][k] / Cw > 1));
+    });
+    if (!fast) continue;
+    const walls = pairs.tube.map(p => nodeIndex('w:' + p.thermalNodeId, { wallId: p.thermalNodeId }));
+    for (const side of ['tube', 'shell'] as const) {
+      const s = answer[side], to = nodeIndex('f:' + s.nodeId, { fluidId: s.nodeId });
+      pairs[side].forEach((conn, k) => {
+        const q0 = liveQ.get(conn.id);
+        if (q0 === undefined) throw new Error(`[StiffConvection] pair '${conn.id}' has no duty from the first stage`);
+        const slopes: DutySlopes = new Map(walls.map((w, j) => [w, s.byWall[k][j]]));
+        slopes.set(to, s.byNode[k]);
+        stiff.push({ pair: { wall: conn }, g: s.byWall[k][k], q0, from: walls[k], to, slopes });
+      });
+      const out = extra.get(to) ?? new Map<number, number>();
+      walls.forEach((w, j) => out.set(w, (out.get(w) ?? 0) - s.outByWall[j]));
+      out.set(to, (out.get(to) ?? 0) - s.outByNode);
+      extra.set(to, out);
+    }
+  }
   for (const conn of state.thermalConnections) {
     const a = state.thermalNodes.get(conn.fromNodeId);
     const b = state.thermalNodes.get(conn.toNodeId);
@@ -562,6 +663,7 @@ export function applyStiffConvection(
   const boiled = new Map<Stiff, number>();
   for (const e of stiff) {
     if (!('wall' in e.pair)) continue;
+    if (e.slopes) continue;
     const conn = e.pair.wall, whole = state.flowNodes.get(conn.flowNodeId)!;
     const water = e.region ? whole.layers!.both![e.region] : cache.nozzle.get(conn.id) ?? whole;
     if (!boils(water, conn)) continue;
@@ -600,7 +702,13 @@ export function applyStiffConvection(
     const localEdges = edges.map(e => boiled.has(e)
       ? { from: at(e.from), to: at(e.to), g: 0, q0: boiled.get(e)! }
       : { from: at(e.from), to: at(e.to), g: e.g, q0: e.q0 });
-    const duties = coupledMeanDuties(cap, heat, localEdges, dt);
+    const sectioned = edges.some(e => e.slopes);
+    const there = (slopes: DutySlopes): DutySlopes => new Map([...slopes].map(([i, g]) => [at(i), g]));
+    const duties = !sectioned ? coupledMeanDuties(cap, heat, localEdges, dt)
+      : generalMeanDuties(cap, heat, localEdges.map((l, j) => ({
+        from: l.from, to: l.to, q0: l.q0,
+        slopes: edges[j].slopes ? there(edges[j].slopes!) : new Map([[l.from, l.g], [l.to, -l.g]]),
+      })), new Map([...extra].filter(([i]) => local.has(i)).map(([i, slopes]) => [at(i), there(slopes)])), dt);
     // k0 holds each pair at q0; the step holds it at the duty
     const heatSolid = (id: string, change: number): void => {
       const r = k0.thermalNodes.get(id) ?? { dTemperature: 0 };
