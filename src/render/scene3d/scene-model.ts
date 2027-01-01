@@ -39,7 +39,7 @@ import {
 import { reactorBarrelExtent, coreCylinder, barrelBore } from '../../reactor-geometry';
 import { getComponentElevation } from '../isometric';
 import {
-  getComponentVisualHeight, flowConnectionIdForPlantConnection, buildingExtent, buildingWallThicknessM,
+  getComponentVisualHeight, flowConnectionIdForPlantConnection, buildingExtent, buildingWallThicknessM, buildingRingsOf,
 } from '../components';
 import { getComponentSize } from '../component-size';
 import { GridView, RunEnds } from '../grid-view';
@@ -442,6 +442,12 @@ function addBuilding(ctx: Ctx, b: BuildingComponent, G: number, broken: readonly
     }
   }
   slab('roof', roof, t, true, { below: t });
+  const rings = buildingRingsOf(b);
+  for (let i = 1; i <= (rings?.count ?? 0); i++) {
+    const { bay, depth, thickness } = rings!;
+    add(ctx, cyl(`${id}:ring${i}`, id, 'steel', { x, y, z: G + floor + i * bay - thickness / 2 }, UP, thickness, plan.w / 2 + depth,
+      { wall: depth, cutaway: true, capBase: 'open', capEnd: 'open' }), false).building = true;
+  }
   // Whole under the walls: where they are cut away its top is in plain sight
   if (floor > 0) slab('base', 0, floor, false);
   else if (floor < 0) slab('base', floor - t, t, false);
@@ -1987,7 +1993,7 @@ const GEOMETRY_FIELDS = [
   'pebbleChute', 'fuelForm', 'actualFuelRodCount', 'rodDiameter', 'pebbleCount', 'pebbleDiameter',
   'tubeCount', 'tubeOD', 'tubeLengthFactor',
   // A building's rooms, and what sizes its wall (buildingWallThicknessM)
-  'floors', 'floorThickness', 'pressureRating', 'steelFraction', 'steelForm', 'material', 'nqa1',
+  'floors', 'floorThickness', 'pressureRating', 'steelFraction', 'steelForm', 'ringSpacing', 'material', 'nqa1',
   // Written on a building's plaques and a controller's nameplate
   'label',
 ] as const;

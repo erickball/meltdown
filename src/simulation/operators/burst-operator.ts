@@ -793,6 +793,10 @@ export class BurstCheckOperator implements ConstraintOperator {
     // Explicit metal node for this boundary (a component with more than one
     // pressure boundary names its own, e.g. a coaxial duct's inner liner and
     // outer shell, which run hundreds of K apart)
+    if (burstState.wallNodeIds) {
+      const hottest = Math.max(...burstState.wallNodeIds.map(id => state.thermalNodes.get(id)?.temperature ?? -Infinity));
+      if (hottest > -Infinity) return burstState.wallTemperature = hottest;
+    }
     if (burstState.wallNodeId) {
       const metal = state.thermalNodes.get(burstState.wallNodeId);
       if (metal) {

@@ -9,6 +9,7 @@
  *
  *   npx tsx scripts/test-draws-follow-step.ts   (also part of `npm test`)
  */
+import { cloneGasComposition } from '../src/simulation/gas-properties';
 import * as fs from 'fs';
 import { test, assert, report, buildSimFromFile, buildSimFromPlantJson } from './lib/sim-harness';
 import { averageState, flushes, outEnthalpy, outGasShare, turnover, withInventory, type OutLine } from '../src/simulation/operators/flushed-node';
@@ -344,6 +345,7 @@ await test('water dragging gas out of a half-drained casing has one answer, what
   // the more gas comes with it. Re-priced from one solve to the next without its
   // slope, the flow was 75 kg/s over 20 ms and 104 over 25.
   const at = JSON.parse(fs.readFileSync('scripts/test-plants/loop-seal-slosh.json', 'utf-8')) as { nodes: FlowNode[]; conns: FlowConnection[] };
+  for (const n of at.nodes) if (n.fluid.ncg) n.fluid.ncg = cloneGasComposition(n.fluid.ncg);   // (gases added since it was saved)
   const flow = (dt: number): number => {
     const { nodes, conns } = structuredClone(at);
     const state = { time: 0, flowNodes: new Map(nodes.map(n => [n.id, n])), thermalNodes: new Map(), flowConnections: conns,

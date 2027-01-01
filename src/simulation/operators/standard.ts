@@ -17,6 +17,7 @@ import { DiffusionFlameRateOperator } from './diffusion-flame';
 import { FuelPoolSpreadingRateOperator } from './fuel-pool';
 import { GraphiteOxidationRateOperator } from './graphite-oxidation';
 import { McciRateOperator } from './mcci';
+import { ExchangerProfileOperator } from './sectioned-exchanger';
 import { OtsgLedgerCheckOperator, OtsgPartitionConstraintOperator, OtsgRateOperator } from './otsg-operator';
 import { PathDiffusionRateOperator } from './path-diffusion';
 import { PebbleSpillRateOperator } from './pebble-spill';
@@ -28,6 +29,7 @@ import {
   TurbineCondenserRateOperator,
 } from './rate-operators';
 import { RodCollapseOperator } from './rod-collapse';
+import { AerosolRateOperator, AerosolSizeOperator } from './aerosol';
 import { CorePlateOperator } from './core-plate';
 import { ReleaseLogOperator } from '../release-log';
 import { SteelOxidationRateOperator } from './steel-oxidation';
@@ -60,6 +62,7 @@ export function addStandardOperators(solver: RK45Solver): void {
   solver.addRateOperator(new FuelPoolSpreadingRateOperator()); // spilled liquid fuel creeps over its floor
   solver.addRateOperator(new DiffusionFlameRateOperator()); // a fuel pool burning as a diffusion flame
   solver.addRateOperator(new FissionProductReleaseOperator()); // Overheated fuel releases Xe/CsI
+  solver.addRateOperator(new AerosolRateOperator()); // airborne aerosol settles out and clumps together
   solver.addRateOperator(new TurbineCondenserRateOperator());
 
   // Add pump speed rate operator (integrates pump ramp-up/coast-down)
@@ -69,6 +72,7 @@ export function addStandardOperators(solver: RK45Solver): void {
   // Add constraint operators (enforce thermodynamic consistency)
   solver.addConstraintOperator(new FluidStateConstraintOperator());
   solver.addConstraintOperator(new OtsgPartitionConstraintOperator()); // boiler tubes: partition-owned pressure overwrites the uniform read
+  solver.addConstraintOperator(new ExchangerProfileOperator()); // sectioned exchangers: what each stream leaves at
   // After FluidState/OtsgPartition: pinning N reads reactivity, which reads
   // coolant temperature and density, which those two have just made
   // consistent with the stage's (m, U, V).
@@ -76,6 +80,7 @@ export function addStandardOperators(solver: RK45Solver): void {
   solver.addConstraintOperator(new BurstCheckOperator()); // Check for component ruptures
   solver.addConstraintOperator(new RodCollapseOperator()); // fuel rods come down as rubble
   solver.addConstraintOperator(new CorePlateOperator()); // ...and through the plate they stood on
+  solver.addConstraintOperator(new AerosolSizeOperator()); // aerosol that lost its particle count gets one back
   solver.addConstraintOperator(new ExhaustFilterOperator());
   solver.addConstraintOperator(new LiquidLimitsOperator());
   solver.addConstraintOperator(new BuildingLeakOperator()); // after BurstCheck: how hot the walls are

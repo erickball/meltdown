@@ -7,6 +7,7 @@
  */
 
 import { coolantById, type CoolantId, WATER } from '../coolant';
+import { seedAerosolCount } from '../aerosol';
 import { FluidState } from '../types';
 import { vapourSpace } from '../mixture-properties';
 import { type GasSpecies, emptyGasComposition, R_GAS, ALL_GAS_SPECIES, mixtureEnergy } from '../gas-properties';
@@ -25,6 +26,7 @@ export interface NcgPartialPressures {
   Xe?: number;
   Ar?: number;
   CsI?: number;  // fission-product aerosol (never a sensible initial fill)
+  AeroN?: number;  // its particle count (never a sensible initial fill)
   FuelVapor?: number;  // fire product (never a sensible initial fill)
   HCl?: number;        // fire product (never a sensible initial fill)
 }
@@ -142,6 +144,7 @@ export function createFluidState(
         }
 
         if (hasNcg) {
+          seedAerosolCount(ncg); // aerosol somebody put there by hand has no size of its own
           fluidState.ncg = ncg;
           // Add NCG partial pressure to total pressure (Dalton's law)
           fluidState.pressure += totalNcgPressure;
@@ -217,6 +220,7 @@ export function createFluidState(
     }
 
     if (hasNcg) {
+      seedAerosolCount(ncg); // aerosol somebody put there by hand has no size of its own
       fluidState.ncg = ncg;
       fluidState.gasVolume = gasVolume;
       // Add NCG partial pressure to total pressure (Dalton's law)

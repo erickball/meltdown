@@ -40,6 +40,11 @@ export function hxTubeMetalId(componentId: string, b: number): string {
   return `${componentId}-tubes${hxBundleSuffix(b)}`;
 }
 
+/** Thermal-node ID of zone `k` (0-based) of bundle `b`'s metal, where it is in zones. */
+export function hxTubeZoneId(componentId: string, b: number, k: number): string {
+  return `${hxTubeMetalId(componentId, b)}-z${k + 1}`;
+}
+
 /** Every bundle's flow-node ID, in bundle order. */
 export function hxTubeNodeIds(componentId: string, count: number): string[] {
   return Array.from({ length: count }, (_, b) => hxTubeNodeId(componentId, b));

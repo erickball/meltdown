@@ -937,7 +937,7 @@ export class ConstructionManager {
           hxType: hxType,
           // Moving-boundary once-through boiler model (opt-in; see
           // docs/otsg-moving-boundary-design.md)
-          ...(props.tubeModel === 'moving-boundary' ? { tubeModel: 'moving-boundary' as const } : {}),
+          ...(props.tubeModel === 'moving-boundary' || props.tubeModel === 'sectioned' ? { tubeModel: props.tubeModel } : {}),
           ...(bundleCount > 1 ? { bundleCount } : {}),
           primaryFluid: {
             ...defaultFluid,
@@ -2027,6 +2027,7 @@ export class ConstructionManager {
           wallThickness: props.wallThickness ?? 1.0,
           steelFraction: props.steelFraction ?? 0.04,
           steelForm: (props.steelForm ?? 'rebar') as 'plate' | 'rebar',
+          ringSpacing: props.ringSpacing ?? 0,
           pressureRating: 0,
           sealing: sealingOf(props),
           ventArea: props.ventArea ?? 0,
@@ -4450,6 +4451,7 @@ export class ConstructionManager {
       if (properties.width !== undefined) component.width = properties.width;
       if (properties.steelFraction !== undefined) component.steelFraction = properties.steelFraction;
       if (properties.steelForm !== undefined) component.steelForm = properties.steelForm;
+      if (properties.ringSpacing !== undefined) component.ringSpacing = properties.ringSpacing;
       if (properties.sealing !== undefined) component.sealing = sealingOf(properties);
       if (properties.ventArea !== undefined) component.ventArea = properties.ventArea;
       if (properties.ventPressure !== undefined) component.ventPressure = properties.ventPressure;
@@ -4774,8 +4776,8 @@ export class ConstructionManager {
         component.hxType = properties.hxType;
       }
       if (properties.tubeModel !== undefined) {
-        if (properties.tubeModel === 'moving-boundary') {
-          component.tubeModel = 'moving-boundary';
+        if (properties.tubeModel === 'moving-boundary' || properties.tubeModel === 'sectioned') {
+          component.tubeModel = properties.tubeModel;
         } else {
           delete component.tubeModel;
         }

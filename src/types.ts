@@ -693,7 +693,9 @@ export interface HeatExchangerComponent extends ComponentBase {
   width: number;
   height: number;
   hxType?: 'utube' | 'straight' | 'helical';  // Heat exchanger tube configuration
-  tubeModel?: 'lumped' | 'moving-boundary';   // Tube-side model (see docs/otsg-moving-boundary-design.md)
+  /** 'sectioned': both streams change temperature along the tubes (docs/sectioned-heat-exchanger.md);
+   *  'moving-boundary': once-through boiler (docs/otsg-moving-boundary-design.md) */
+  tubeModel?: 'lumped' | 'sectioned' | 'moving-boundary';
   /** Number of independent tube bundles sharing this shell (default 1). Each
    *  bundle is its own flow path with its own pair of ports, its own tube
    *  metal, and - for moving-boundary tubes - its own moving partition; they
@@ -1041,6 +1043,7 @@ export interface BuildingComponent extends ComponentBase {
   wallThickness: number;        // meters - side wall thickness, as sized from the rating (wall-sizing.ts buildingWalls)
   steelFraction: number;        // 0-1 - share of the wall cross-section that is steel (rest is concrete, which carries no tension)
   steelForm?: 'plate' | 'rebar'; // how the steel is built in; absent = rebar (pre-model saves)
+  ringSpacing?: number;         // meters - between stiffening rings on a round plate shell; absent or 0 = none
   /**
    * Absolute elevations (m) of the floors dividing this building into rooms,
    * bottom to top, in the same frame as the building's own `elevation`.
