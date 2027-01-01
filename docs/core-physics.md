@@ -40,12 +40,17 @@ so a change between two cases is good to about 100.
 | CANDU, channels voided | +1,420 | +1,700 |
 | CANDU cooled by light water, voided | +8,000 | +8,900 |
 | RBMK cell, k | -0.1% | |
-| RBMK fresh, water 0.75 to 0.25 g/cm3 | +390 | +660 |
+| RBMK fresh, water 0.75 to 0.04 g/cm3 | +390 | +720 |
+| RBMK burnt, water 0.50 to 0.04 g/cm3 | +600 | +1,010 |
 
 Known to be off, and why:
 
-- **U-238 captures 3-4% too much in PWR pins.** Oxygen is taken to knock a neutron clear of
-  any resonance in one collision. For the wide ones at low energy it does not.
+- **U-238 captures 3-4% too much in PWR pins, and in an RBMK's once the channels are empty.**
+  So voiding channels adds too little: by 15% in a CANDU and 40% in an RBMK. It is in how a
+  lump of fuel is taken to shade itself and its neighbours, and is not yet tracked down. It is
+  not the cross sections, which agree within 2% with slowing neutrons through uranium and
+  hydrogen directly. Nor is it that oxygen may fail to knock a neutron clear of a wide resonance: that
+  was worked out too, and matters only at 6.7 eV, by about 1% of the capture there.
 - **Fast cores come out 1.5% high.** The groups are wide where sodium and iron have
   resonances, and the flux within each is taken as smooth.
 - **Graphite-reflected cores come out 1% low.** A cylinder is treated as the sphere that leaks
