@@ -39,14 +39,30 @@ export function burstTemperature(hoop: number): number {
   return 273.15 + 3960 - 20.4 * s - 8.51e6 * s / (100 + 2790 * s);
 }
 
-/** Carry a core's burst rods on by `dt`. */
-export function burstRods(b: NonNullable<ThermalNode['rodBundle']>, clad: ThermalNode, node: FlowNode, down: number, dt: number): void {
-  const over = b.pinPressure * clad.temperature / PIN_REFERENCE_K - node.fluid.pressure;
-  const hoop = over * (b.rodDiameter - b.cladThickness) / (2 * b.cladThickness);
-  const now = hoop > 0 ? 0.5 * erfc((burstTemperature(hoop) - clad.temperature) / (SPREAD * Math.SQRT2)) : 0;
+/** A length of some rods: `down` is the part of them that no longer stands there. */
+export interface RodLength { b: NonNullable<ThermalNode['rodBundle']>; clad: ThermalNode; node: FlowNode; down: number }
+
+/**
+ * Carry burst rods on by `dt`: one set of them, in lengths from the bottom up.
+ * The gas is at one pressure all along a rod, and a rod bursts once, where it
+ * first can: it swells there, and lets go of what it holds along all of it.
+ */
+export function burstRods(rods: RodLength[], dt: number): void {
+  const total = rods.reduce((s, r) => s + r.b.height, 0);
+  const gasT = rods.length === 1 ? rods[0].clad.temperature : rods.reduce((s, r) => s + r.clad.temperature * r.b.height, 0) / total;
+  let now = 0, where = rods[0];
+  for (const r of rods) {
+    const over = r.b.pinPressure * gasT / PIN_REFERENCE_K - r.node.fluid.pressure;
+    const hoop = over * (r.b.rodDiameter - r.b.cladThickness) / (2 * r.b.cladThickness);
+    const here = hoop > 0 ? 0.5 * erfc((burstTemperature(hoop) - r.clad.temperature) / (SPREAD * Math.SQRT2)) : 0;
+    if (here > now) { now = here; where = r; }
+  }
+  const before = rods[0].b.burst;
   // (rods that come down let go of theirs too)
-  const burst = Math.max(b.burst, now, down), more = burst - b.burst;
-  if (now > b.burst && (clad.oxidation?.oxidizedFraction ?? 0) < BRITTLE) b.ballooned += now - b.burst;
-  b.gapOwed += more * GAP_SHARE - b.gapOwed * dt / GAP_TIME;
-  b.burst = burst;
+  const burst = Math.max(before, now, ...rods.map(r => r.down)), more = burst - before;
+  if (now > before && (where.clad.oxidation?.oxidizedFraction ?? 0) < BRITTLE) where.b.ballooned += now - before;
+  for (const { b } of rods) {
+    b.gapOwed += more * GAP_SHARE - b.gapOwed * dt / GAP_TIME;
+    b.burst = burst;
+  }
 }

@@ -87,7 +87,7 @@
  * near 170 ms by it.
  */
 
-import { SimulationState, ConvectionConnection, ThermalConnection, FlowNode } from '../types';
+import { SimulationState, ConvectionConnection, ThermalConnection, FlowNode, BoilingDuty, NodeRateRecord } from '../types';
 import { solveMixtureState } from '../mixture-properties';
 import { saturationTemperature } from '../water-properties';
 import { ALL_GAS_SPECIES, GAS_PROPERTIES, totalMass as ncgTotalMass } from '../gas-properties';
@@ -244,6 +244,65 @@ export function wallThroughBoiling(
   return drive - C * (T - T0) / dt;
 }
 
+/**
+ * Whether a wall is, or could be by the end of the step, past the saturation
+ * of water short of it. Its slope short of saturation says nothing about what
+ * it is about to meet, so it is taken whatever that is.
+ */
+function mayBoil(water: FlowNode, T: number, warming: number, dt: number): boolean {
+  const f = water.fluid;
+  if (f.phase !== 'liquid' || !(f.pressure < CRITICAL_PRESSURE)) return false;
+  const reach = T + dt * Math.max(0, warming);
+  return reach > f.temperature && reach > saturationTemperature(f.pressure);
+}
+
+/** wallThroughBoiling for one pair, on its live correlation. */
+function boilingDuty(
+  state: SimulationState, conn: ConvectionConnection, water: FlowNode, drive: number, dt: number,
+  heat: () => number,
+): number {
+  const wall = state.thermalNodes.get(conn.thermalNodeId)!, T0 = wall.temperature;
+  return wallThroughBoiling(T0, nodeHeatCapacity(wall), drive, dt, saturationTemperature(water.fluid.pressure), T => {
+    wall.temperature = T;
+    try { return heat(); } finally { wall.temperature = T0; }
+  });
+}
+
+/**
+ * The last step's record of what each node got, with the heat of its boiling
+ * walls brought up to this step's.
+ *
+ * The pressure solve runs before the stages and prices a node's heat at what
+ * it was over the last step. Boiling answers the node's own pressure - a bar
+ * moves saturation 0.07 K at 160 bar, and with it tens of MW from a wall a
+ * kelvin past it - and water without a bubble in it answers heat with bars. A
+ * step late, that is a loop: pressure down, more heat, priced as less, pressure
+ * up. It dies out in a whole core and grows in a quarter of one. What the wall
+ * gives follows from where the step starts (wallThroughBoiling), so it is known
+ * before the solve. What drives the wall is the last step's.
+ */
+export function withBoilingNow(
+  state: SimulationState, dt: number, last: Map<string, NodeRateRecord> | undefined,
+): Map<string, NodeRateRecord> | undefined {
+  if (!last) return last;
+  let cache: ReturnType<typeof makeConvectionNodeProps> | undefined;
+  let now = last;
+  for (const conn of state.convectionConnections) {
+    const before = last.get(conn.flowNodeId)?.boiling?.[conn.id];
+    const node = state.flowNodes.get(conn.flowNodeId), wall = state.thermalNodes.get(conn.thermalNodeId);
+    if (!before || !node || !wall || node.layers?.both) continue;
+    cache ??= makeConvectionNodeProps(state);
+    const held = cache, water = held.nozzle.get(conn.id) ?? node;
+    // (One that has stopped is the stages' again, and its heat a step late)
+    if (!mayBoil(water, wall.temperature, 0, dt)) continue;
+    const duty = boilingDuty(state, conn, water, before.drive, dt, () => convectionPairHeat(state, conn, held));
+    if (now === last) now = new Map(last);
+    const record = now.get(conn.flowNodeId)!;
+    now.set(conn.flowNodeId, { ...record, source: record.source! + duty - before.duty });
+  }
+  return now;
+}
+
 /** Unstamp every pair: the next rate evaluation sees the live correlations. */
 export function clearStiffConvection(state: SimulationState): void {
   for (const conn of state.convectionConnections) {
@@ -298,6 +357,8 @@ function fluidResponse(node: FlowNode, capacityEstimate: number): FluidResponse 
  */
 export function applyStiffConvection(
   state: SimulationState, k0: StateRates, dt: number, advection?: StateRates,
+  /** Receives what each wall past saturation gives its water, by connection. */
+  boiling?: Map<string, BoilingDuty>,
 ): number {
   const conns = state.convectionConnections;
   const cache = makeConvectionNodeProps(state);
@@ -319,15 +380,8 @@ export function applyStiffConvection(
     if (i === undefined) { i = kinds.length; index.set(key, i); kinds.push(kind); }
     return i;
   };
-  /** Whether a wall is, or could be by the end of the step, past the
-   *  saturation of water short of it. Its slope short of saturation says
-   *  nothing about what it is about to meet, so it is taken whatever that is. */
-  const mayBoil = (water: FlowNode, conn: ConvectionConnection): boolean => {
-    const f = water.fluid, T = state.thermalNodes.get(conn.thermalNodeId)!.temperature;
-    if (f.phase !== 'liquid' || !(f.pressure < CRITICAL_PRESSURE)) return false;
-    const reach = T + dt * Math.max(0, k0.thermalNodes.get(conn.thermalNodeId)?.dTemperature ?? 0);
-    return reach > f.temperature && reach > saturationTemperature(f.pressure);
-  };
+  const boils = (water: FlowNode, conn: ConvectionConnection): boolean => mayBoil(water,
+    state.thermalNodes.get(conn.thermalNodeId)!.temperature, k0.thermalNodes.get(conn.thermalNodeId)?.dTemperature ?? 0, dt);
   const beds = new Map<BedGas, { walls: Stiff[]; any: boolean }>();
   for (const conn of conns) {
     const fluid = state.flowNodes.get(conn.flowNodeId);
@@ -349,7 +403,7 @@ export function applyStiffConvection(
       const sides = (['lower', 'upper'] as const).map(region => ({
         region, g: (up[region] - down[region]) / (2 * h), q0: now[region], C: fluidHeatCapacity(fluid.layers!.both![region]),
       }));
-      if (!sides.some(s => dt * s.g * (1 / Cw + 1 / s.C) > 1 || mayBoil(fluid.layers!.both![s.region], conn))) continue;
+      if (!sides.some(s => dt * s.g * (1 / Cw + 1 / s.C) > 1 || boils(fluid.layers!.both![s.region], conn))) continue;
       for (const { region, g, q0 } of sides) {
         stiff.push({
           pair: { wall: conn }, region, g, q0,
@@ -402,7 +456,7 @@ export function applyStiffConvection(
       throw new Error(`[StiffConvection] pair '${conn.id}' has a non-finite conductance ` +
         `(q(${T + h} K)=${qUp} W, q(${T - h} K)=${qDown} W)`);
     }
-    const fast = dt * g * (1 / Cw + 1 / Cf) > 1 || mayBoil(cache.nozzle.get(conn.id) ?? fluid, conn);
+    const fast = dt * g * (1 / Cw + 1 / Cf) > 1 || boils(cache.nozzle.get(conn.id) ?? fluid, conn);
     if (!fast && !bed) continue;
     const q0 = liveQ.get(conn.id);
     if (q0 === undefined) {
@@ -510,16 +564,11 @@ export function applyStiffConvection(
     if (!('wall' in e.pair)) continue;
     const conn = e.pair.wall, whole = state.flowNodes.get(conn.flowNodeId)!;
     const water = e.region ? whole.layers!.both![e.region] : cache.nozzle.get(conn.id) ?? whole;
-    if (!mayBoil(water, conn)) continue;
-    const wall = state.thermalNodes.get(conn.thermalNodeId)!, T0 = wall.temperature;
-    const q = (T: number): number => {
-      wall.temperature = T;
-      try {
-        return e.region ? convectionPairParts(state, conn, cache)[e.region] : convectionPairHeat(state, conn, cache);
-      } finally { wall.temperature = T0; }
-    };
-    const duty = wallThroughBoiling(T0, capacity[e.from], heating[e.from] + e.q0, dt,
-      saturationTemperature(water.fluid.pressure), q);
+    if (!boils(water, conn)) continue;
+    const drive = heating[e.from] + e.q0;
+    const duty = boilingDuty(state, conn, water, drive, dt, () => e.region
+      ? convectionPairParts(state, conn, cache)[e.region] : convectionPairHeat(state, conn, cache));
+    if (!e.region) boiling?.set(conn.id, { duty, drive });
     boiled.set(e, duty);
     heating[e.from] -= duty - e.q0;
     heating[e.to] += duty - e.q0;

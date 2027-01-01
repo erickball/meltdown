@@ -15,7 +15,7 @@
  * the vessel's closure flange and nozzle rings. A core of pebbles is not cut up:
  * its barrel takes its heat from the reflector, all the way up.
  */
-import type { ConvectionConnection, SimulationState, ThermalConnection, ThermalNode } from './types';
+import type { ConvectionConnection, FlowNode, SimulationState, ThermalConnection, ThermalNode } from './types';
 
 /** Beside the core; what stands over it is cut into lengths of about OVER_CORE m. */
 const BESIDE_CORE = 3;
@@ -48,10 +48,12 @@ export function wallCuts(height: number, bottom: number, top: number): WallCuts 
  * besides its upright part (a vessel's closure), which goes with the top
  * section. `spans` says from where to where (absolute, m) each connection that
  * is not part of the wall itself faces it; the new ones get theirs added.
+ * `levels`, where the core inside has several, are its coolant nodes, bottom
+ * first: what the wall gave the bottom one it gives each where it stands.
  */
 export function divideWall(
   state: SimulationState, wallId: string, base: number, { at: cuts, main }: WallCuts, cap: number,
-  spans: Map<string, [number, number]>,
+  spans: Map<string, [number, number]>, levels: FlowNode[] = [],
 ): Array<{ nodeId: string; bottom: number; top: number }> {
   const slices: ThermalNode[] = [];
   for (let n = state.thermalNodes.get(wallId); n; n = state.thermalNodes.get(`${wallId}-${slices.length + 1}`)) slices.push(n);
@@ -124,6 +126,22 @@ export function divideWall(
     const fluid = state.flowNodes.get(c.flowNodeId);
     // (the open air gets its node later)
     if (!fluid && c.flowNodeId !== 'atmosphere') throw new Error(`[WallSections] '${c.id}' is wetted by '${c.flowNodeId}', which does not exist.`);
+    if (levels.length > 0 && fluid === levels[0]) {
+      for (let i = 0; i < count; i++) {
+        levels.forEach((level, a) => {
+          // (the bottom and the top one take in what the wall has beyond them)
+          const lo = Math.max(base + cuts[i], a === 0 ? -Infinity : level.elevation);
+          const hi = Math.min(base + cuts[i + 1], a === levels.length - 1 ? Infinity : level.elevation + level.height!);
+          if (!(hi > lo)) return;
+          convection.push({
+            ...c, id: c.id + suffix(i) + (a === 0 ? '' : `-z${a + 1}`), thermalNodeId: nodeId(i, slice), flowNodeId: level.id,
+            surfaceArea: c.surfaceArea * share(i) * (hi - lo) / (cuts[i + 1] - cuts[i]),
+            tubeBottomElevation: lo - level.elevation, tubeHeight: hi - lo,
+          });
+        });
+      }
+      continue;
+    }
     for (let i = 0; i < count; i++) {
       // A closure stands over the wall, and is out of the water until that is over it
       const top = i === count - 1 && c.tubeHeight !== undefined ? c.tubeHeight : cuts[i + 1];

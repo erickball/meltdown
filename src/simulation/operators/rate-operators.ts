@@ -256,7 +256,7 @@ export function massScale(state: SimulationState, nodeId: string | undefined): n
       (node ? `has no initialMass to measure its remaining amount against` : `does not exist`) +
       ` - factory wiring is broken`);
   }
-  return node.mass / node.initialMass;
+  return node.mass / (node.builtMass ?? node.initialMass);
 }
 
 /**
@@ -2520,7 +2520,7 @@ export class NeutronicsRateOperator implements RateOperator, ConstraintOperator 
 
   private getAverageCoolantTemperature(state: SimulationState, n: any): number {
     if (n.coolantNodeIds?.length) {
-      return coreCoolantAggregate(n.coolantNodeIds, state).temperature;
+      return coreCoolantAggregate(n.coolantNodeIds, state, n.coolantShares).temperature;
     }
     if (n.coolantNodeId) {
       const coolantNode = state.flowNodes.get(n.coolantNodeId);
@@ -2538,7 +2538,7 @@ export class NeutronicsRateOperator implements RateOperator, ConstraintOperator 
     // Total water over total volume: the core-average steam density the
     // ingress worth is a function of.
     if (n.coolantNodeIds?.length) {
-      return coreCoolantAggregate(n.coolantNodeIds, state).density;
+      return coreCoolantAggregate(n.coolantNodeIds, state, n.coolantShares).density;
     }
     if (n.coolantNodeId) {
       const coolantNode = state.flowNodes.get(n.coolantNodeId);
@@ -4279,7 +4279,8 @@ export function claddingReaction(state: SimulationState, id: string): MetalReact
   }
   // What has melted and run off took its surface and its metal with it
   // (corium.ts); `oxidizedFraction` is of the metal still here.
-  const left = node.initialMass ? node.mass / node.initialMass : 1;
+  const built = node.builtMass ?? node.initialMass;
+  const left = built ? node.mass / built : 1;
   // (Rubble keeps the faces it had as rods.)
   const wetted = effectiveSurfaceAreas({ ...conn, surfaceArea: conn.builtArea ?? conn.surfaceArea }, coolantNode);
   const liquidArea = wetted.liquidArea * left, vaporArea = wetted.vaporArea * left;

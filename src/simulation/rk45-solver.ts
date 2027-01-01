@@ -1,7 +1,7 @@
 import { pumpDriven } from './operators/pump-curve';
 import { addGasFlow, averageState, flushes, outEnthalpy, outGasShare, outLines } from './operators/flushed-node';
 import { fireDueScenarioEvents } from './scenario';
-import { applyStiffConvection, clearStiffConvection } from './operators/stiff-convection';
+import { applyStiffConvection, clearStiffConvection, withBoilingNow } from './operators/stiff-convection';
 import { clearStarvedOxidant, feedStarvedMetal, planStarvedOxidant } from './operators/starved-oxidant';
 /**
  * RK45 Solver with Embedded Error Estimation
@@ -20,7 +20,7 @@ import { clearStarvedOxidant, feedStarvedMetal, planStarvedOxidant } from './ope
  * - Solver combines rates using RK45 and adjusts timestep based on error
  */
 
-import { SimulationState, type FlowNode, SolverMetrics, ErrorContributor, PressureSolverConfig, DEFAULT_PRESSURE_SOLVER_CONFIG, SANITY_PRESSURE_TOLERANCE, SANITY_PRESSURE_SCALE_FLOOR, AtmosphereRelease, NodeRateRecord } from './types';
+import { SimulationState, type FlowNode, SolverMetrics, ErrorContributor, PressureSolverConfig, DEFAULT_PRESSURE_SOLVER_CONFIG, SANITY_PRESSURE_TOLERANCE, SANITY_PRESSURE_SCALE_FLOOR, AtmosphereRelease, NodeRateRecord, BoilingDuty } from './types';
 import { cloneSimulationState } from './solver';
 import { PressureSolver, type ClosureErrorDetail, type Misplaced } from './operators/pressure-solver';
 import { stampStiffOtsgTubes, completeStiffOtsgTubes } from './operators/otsg-operator';
@@ -2909,7 +2909,7 @@ export class RK45Solver {
         this.candidateStartFlows = w0;
       }
       try {
-        this.pressureSolver.solve(solvedState, dt, this.lastAcceptedFlowRates);
+        this.pressureSolver.solve(solvedState, dt, withBoilingNow(solvedState, dt, this.lastAcceptedFlowRates));
         // Nearly-implicit advection, part 1 of 2: stamp the partition from
         // the step-start state so the stages' explicit advection operator,
         // the throughput guard, and the Courant ceiling all read one
@@ -3027,10 +3027,11 @@ export class RK45Solver {
     // than ending the run. (A pump casing filling at 20 kg/s from the tank
     // above it, 8 g of water in it at the first instant, projected to a 150 K
     // gas and took the sublimation floor out with it.)
+    const boiling = new Map<string, BoilingDuty>();
     try {
       if (this.lastStiffOtsgTubes > 0) completeStiffOtsgTubes(state, k0, dt);
       this.starvedOxidantSteps += planStarvedOxidant(state, k0, dt);
-      this.lastStiffConvectionPairs = applyStiffConvection(state, k0, dt, this.candidateAdvectionTendency);
+      this.lastStiffConvectionPairs = applyStiffConvection(state, k0, dt, this.candidateAdvectionTendency, boiling);
     } catch (e) {
       const message = e instanceof Error ? e.message : String(e);
       console.warn(`[RK45] Stiff wall-exchange projection threw, rejecting step: ${message}`);
@@ -3188,6 +3189,10 @@ export class RK45Solver {
         upperSource += B5[i] * ((k[i].flowNodes.get(id)?.dUpper?.U ?? 0) - (transports[i].flowNodes.get(id)?.dUpper?.U ?? 0));
       }
       record.set(id, r.dUpper ? { ...r, source, upperSource } : { ...r, source });
+    }
+    for (const conn of boiling.size > 0 ? state.convectionConnections : []) {
+      const gave = boiling.get(conn.id), into = record.get(conn.flowNodeId);
+      if (gave && into) (into.boiling ??= {})[conn.id] = gave;
     }
     this.candidateFlowRates = record;
 

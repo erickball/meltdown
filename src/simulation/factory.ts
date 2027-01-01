@@ -40,10 +40,10 @@ import { RACK_SECTIONS, rackCladId, rackPelletsId } from './rack-sections';
 import { addPoolStructure, poolCoverFace } from './pool-structure';
 import { OXIDIZED_CLAD_EMISSIVITY } from './operators/rod-axial-heat';
 import {
-  coreGrid, coreCells, coreFuelState, ringMidRadiusFraction, type CoreGrid,
+  coreGrid, coreCells, coreFuelState, coreSolidNodes, ringMidRadiusFraction, type CoreGrid,
 } from './core-grid';
 import { segmentReflector } from './core-reflector';
-import { pebbleBedPassage, rodBundlePassage,
+import { pebbleBedPassage, rodBundlePassage, pebbleLevelPath,
   coreCellThermalNodes, wireCoreCellHeatPaths, splitCoreGasNodes,
   coreBarrelPortNodeId, coreLevelBase, coreLevelCuts, coreStartProfile, type CoreStartProfile,
 } from './core-cells';
@@ -110,6 +110,7 @@ import { streamCriticalFlow, NOZZLE_DISCHARGE_COEFF, nodePortElevation, nodeBulk
 import { addCorePlate } from './operators/core-plate';
 import { PIN_PRESSURE_SHARE } from './operators/rod-burst';
 import { ROUGHNESS_DRAWN_TUBING, type FrictionPassage } from './pipe-friction';
+import { rodCellFoot, rodLevelFluid, rodLevelPath, wireRodCells, bundleRadialPath } from './core-rods';
 import { collapseInlineValves } from './collapse-valves';
 import { bundleRadiatingArea, divideWall, wallCuts } from './wall-sections';
 import { pumpDischargePaths, pumpInertiaTime } from './operators/pump-curve';
@@ -1131,16 +1132,22 @@ export function createSimulationFromPlant(plantStateIn: PlantState): SimulationS
       if ((component as any).fuelForm === 'pebbles') {
         const whole = state.flowNodes.get(id);
         splitCoreGasNodes(component as any, grid,
-          corePebbleGeometry(component), state,
+          pebbleLevelPath(corePebbleGeometry(component), grid), state,
           (component as any).coreBottomElevation ?? 0.5,
           start && whole ? (level, volume) => createFluidState(start.gas[level],
             Math.max((component as any).fluid.pressure, MIN_STEAM_PRESSURE_PA), 'vapor', 1, volume,
             (component as any).initialNcg) : undefined);
       } else if (!grid.single) {
-        throw new Error(
-          `[Factory] Core '${id}' declares a ${grid.nLevels} x ${grid.nRings} grid, but ` +
-          `nodalization is implemented for pebble beds only - a rod core's cells would ` +
-          `need their own fuel geometry per cell.`);
+        const whole = state.flowNodes.get(id);
+        if (!isCoreBarrel || !whole) {
+          throw new Error(
+            `[Factory] Core '${id}' declares a ${grid.nLevels} x ${grid.nRings} grid, but only a core in a core ` +
+            `barrel can be divided: the lines into a ${component.type} do not know its levels.`);
+        }
+        splitCoreGasNodes(component as any, grid, rodLevelPath(id, coreRodGeometry(component), grid), state,
+          (component as any).coreBottomElevation ?? 0.5,
+          rodLevelFluid(whole, grid, a => start?.gas[a] ?? whole.fluid.temperature,
+            !startsShutDown(component as any) && coreFlowsUp(component, grid, plantState)));
       }
       const thermalNodes = createThermalNodesFromCore(component, grid, start);
       for (const node of thermalNodes) {
@@ -1186,24 +1193,24 @@ export function createSimulationFromPlant(plantStateIn: PlantState): SimulationS
       if (isPebbleBed) {
         wireCoreCellHeatPaths(component as any, grid, pebbleGeo!, state,
           coreBottomElevation);
-      } else {
+      } else for (const cell of coreCells(grid)) {
+      const f = cell.volumeFraction, cellCoolant = grid.single ? coolantFlowNodeId : cell.gasNodeId;
+      const cellHeight = activeH * (grid.levelBounds[cell.level + 1] - grid.levelBounds[cell.level]);
+      const ringShare = grid.single ? 1 : f * activeH / cellHeight, foot = rodCellFoot(state, grid, cell, geo!, coreBottomElevation);
       state.convectionConnections.push({
-        id: `convection-${id}`,
-        thermalNodeId: `${id}-clad`,
-        flowNodeId: coolantFlowNodeId,
+        id: `convection-${id}${cell.suffix}`,
+        thermalNodeId: cell.matrixNodeId,
+        flowNodeId: cellCoolant,
         obstacle: true,
-        surfaceArea,
+        surfaceArea: surfaceArea * f,
         characteristicDiameter: surfaceD,
-        // The passage washing the rods, distinct from the rods themselves. A
-        // pebble bed already had its void fraction applied to the node's own
-        // flow area, so it needs nothing here.
-        ...(isPebbleBed ? {} : {
-          flowPassageArea: geo!.passageArea,
-          flowHydraulicDiameter: geo!.flowHydraulicDiameter,
-          bundleFactor: geo!.bundleFactor,
-        }),
-        tubeBottomElevation: coreBottomElevation,
-        tubeHeight: activeH,
+        // The passage washing the rods, distinct from the rods themselves: all
+        // of the level's, since its rings share its flow.
+        flowPassageArea: geo!.passageArea,
+        flowHydraulicDiameter: geo!.flowHydraulicDiameter,
+        bundleFactor: geo!.bundleFactor,
+        tubeBottomElevation: foot,
+        tubeHeight: cellHeight,
       });
 
         // Fuel-to-clad conductance: the series resistance of the pellet
@@ -1219,14 +1226,14 @@ export function createSimulationFromPlant(plantStateIn: PlantState): SimulationS
         // rodConduction block, which adds to it. The build-time scalar it
         // replaces is gone rather than kept as a parallel path.
         state.thermalConnections.push({
-          id: `conduction-${id}-fuel-clad`,
-          fromNodeId: `${id}-fuel`,
-          toNodeId: `${id}-clad`,
+          id: `conduction-${id}-fuel-clad${cell.suffix}`,
+          fromNodeId: cell.fuelNodeId,
+          toNodeId: cell.matrixNodeId,
           conductance: 0,
           rodConduction: {
             pelletRadius: geo!.pelletRadius,
             cladThickness: geo!.cladThickness,
-            rodOuterArea: geo!.rodOuterArea,
+            rodOuterArea: geo!.rodOuterArea * f,
             fuelMaterial: coreFuelMaterial(component),
             cladMaterial: 'zircaloy',
             gap: coreFuelGap(component),
@@ -1236,31 +1243,40 @@ export function createSimulationFromPlant(plantStateIn: PlantState): SimulationS
         // High-temperature Zr-steam oxidation tracking on the clad
         // (Baker-Just kinetics in CladdingOxidationRateOperator; H2
         // released to coolant).
-        const cladNode = state.thermalNodes.get(`${id}-clad`);
+        const cladNode = state.thermalNodes.get(cell.matrixNodeId);
         if (cladNode) {
           cladNode.oxidation = {
             oxidizedFraction: 0,
             totalZrMass: cladNode.mass,
-            associatedCoolantNode: coolantFlowNodeId,
+            associatedCoolantNode: cellCoolant,
           };
-          const fuelNode = state.thermalNodes.get(`${id}-fuel`)!, pellets = Math.PI * geo!.pelletRadius ** 2 * geo!.rodCount * activeH;
+          const fuelNode = state.thermalNodes.get(cell.fuelNodeId)!, pellets = Math.PI * geo!.pelletRadius ** 2 * geo!.rodCount * activeH;
           fuelNode.rodBundle = {
-            coreId: id, cladNodeId: cladNode.id, flowNodeId: coolantFlowNodeId,
-            bottom: coreBottomElevation, height: activeH,
-            coreArea: geo!.coreArea, freeArea: geo!.freeFlowArea, bypassArea: geo!.passageArea - geo!.freeFlowArea,
+            coreId: id, cladNodeId: cladNode.id, flowNodeId: cellCoolant,
+            ...(grid.single ? {} : {
+              cell: {
+                suffix: cell.suffix, standing: 1, fuelBuilt: fuelNode.mass, cladBuilt: cladNode.mass,
+                ...(cell.level > 0 ? { below: grid.cells[cell.level - 1][cell.ring].fuelNodeId } : {}),
+              },
+            }),
+            bottom: foot, height: cellHeight,
+            coreArea: geo!.coreArea * ringShare, freeArea: geo!.freeFlowArea * ringShare,
+            bypassArea: (geo!.passageArea - geo!.freeFlowArea) * ringShare,
             hydraulicDiameter: geo!.flowHydraulicDiameter, roughness: ROUGHNESS_DRAWN_TUBING,
-            fuelVolume: pellets, cladVolume: geo!.rodCrossSection * activeH - pellets, damage: 0,
+            fuelVolume: pellets * f, cladVolume: (geo!.rodCrossSection * activeH - pellets) * f, damage: 0,
             rodDiameter: geo!.rodDiameter, cladThickness: geo!.cladThickness, burst: 0, ballooned: 0, gapOwed: 0,
             pinPressure: PIN_PRESSURE_SHARE * ratedPressure(component, plantState),
           };
         }
       }
 
+      if (!isPebbleBed && !grid.single) wireRodCells(id, grid, geo!, coreFuelMaterial(component), state, coreBottomElevation);
+
       // Fission-product inventory for release modeling (equilibrium core:
       // ~700 mol noble gas, ~250 mol volatile CsI-class per GWt). Released
       // by FissionProductReleaseOperator when the fuel overheats.
-      // Each cell carries its own share, by VOLUME rather than by power:
-      // MEDUL fuelling puts all six passes at every location, so the
+      // Each cell carries its own share (inventoryFraction). For pebbles that is
+      // by VOLUME rather than by power: MEDUL fuelling puts all six passes at every location, so the
       // inventory per unit volume is nearly uniform even where the power
       // density is not. Per-cell inventory is the point of the grid - release
       // goes as exp(-Q/RT) and it is the hot cells that let go.
@@ -1268,7 +1284,7 @@ export function createSimulationFromPlant(plantStateIn: PlantState): SimulationS
       for (const cell of coreCells(grid)) {
         const fpFuelNode = state.thermalNodes.get(cell.fuelNodeId);
         if (!fpFuelNode) continue;
-        const share = cell.volumeFraction;
+        const share = cell.inventoryFraction;
         fpFuelNode.fissionProducts = {
           nobleGas: NOBLE_MOL_PER_W * ratedPower * share,
           volatile: VOLATILE_MOL_PER_W * ratedPower * share,
@@ -1303,18 +1319,20 @@ export function createSimulationFromPlant(plantStateIn: PlantState): SimulationS
           console.warn(`[Factory] Core ${id}: no containing vessel - corium relocation disabled ` +
             `(a bare core barrel has no lower head to slump into)`);
         } else {
-          const fuelNode = state.thermalNodes.get(`${id}-fuel`);
-          const cladNode = state.thermalNodes.get(`${id}-clad`);
-          if (fuelNode) {
-            fuelNode.initialMass = fuelNode.mass;
-            fuelNode.relocatesTo = `${id}-corium`;
-            // In-vessel melt outgasses into the core coolant, as the fuel
-            // does (no releaseTo); createMcciNodes adds the debris bed
-            fuelNode.meltLocations = [{ nodeId: `${id}-corium` }];
-          }
-          if (cladNode) {
-            cladNode.initialMass = cladNode.mass;
-            cladNode.relocatesTo = `${id}-corium`;
+          const fuelNode = state.thermalNodes.get(grid.cells[0][0].fuelNodeId);
+          for (const cell of coreCells(grid)) {
+            const fuel = state.thermalNodes.get(cell.fuelNodeId), clad = state.thermalNodes.get(cell.matrixNodeId);
+            if (fuel) {
+              fuel.initialMass = fuel.mass;
+              fuel.relocatesTo = `${id}-corium`;
+              // In-vessel melt outgasses into the core coolant, as the fuel
+              // does (no releaseTo); createMcciNodes adds the debris bed
+              fuel.meltLocations = [{ nodeId: `${id}-corium` }];
+            }
+            if (clad) {
+              clad.initialMass = clad.mass;
+              clad.relocatesTo = `${id}-corium`;
+            }
           }
 
           const headRadius = ((vesselComp as any).innerDiameter ?? 4) / 2;
@@ -1369,7 +1387,7 @@ export function createSimulationFromPlant(plantStateIn: PlantState): SimulationS
           });
 
           addPenetrations(vesselComp, vesselNode, state);
-          if (fuelNode?.rodBundle && cladNode) addCorePlate(state, fuelNode, cladNode, vesselId!, component.label || 'Core');
+          if (fuelNode?.rodBundle) addCorePlate(state, id, vesselId!, component.label || 'Core');
 
           // Corium heat transfer (pool -> lower head, pool -> water quench)
           // lives in CoriumRelocationRateOperator with MASS-SCALED contact
@@ -4098,15 +4116,21 @@ function createThermalNodesFromCore(
   const fuelMass =
     Math.PI * geo.pelletRadius * geo.pelletRadius * geo.activeHeight * geo.rodCount * fuelDensity;
 
+  for (const cell of coreCells(grid)) {
+  const f = cell.volumeFraction, where = grid.single ? '' : ` (level ${cell.level + 1}, ring ${cell.ring + 1})`;
+  const wholeT = vessel.fluid?.temperature ?? 620, cladStartT = start?.gas[cell.level] ?? wholeT;
+  // (a cell stands over its coolant in proportion to its power)
+  const fuelT = grid.single ? fuelStartT : cladStartT + (fuelStartT - wholeT) * cell.powerFraction / f;
+
   // Fuel node. Metal uranium melts at 1405 K - one of its real drawbacks.
   nodes.push({
-    id: `${component.id}-fuel`,
-    label: `${component.label || 'Core'} Fuel`,
-    temperature: fuelStartT,
-    mass: fuelMass,
-    ...solidNodeProperties(fuelMaterial, fuelStartT),
+    id: cell.fuelNodeId,
+    label: `${component.label || 'Core'} Fuel${where}`,
+    temperature: fuelT,
+    mass: fuelMass * f,
+    ...solidNodeProperties(fuelMaterial, fuelT),
     characteristicLength: geo.pelletRadius,
-    surfaceArea: geo.pelletArea,
+    surfaceArea: geo.pelletArea * f,
     heatGeneration: 0, // Set by neutronics
     maxTemperature: fuelMelting(fuelMaterial).meltingPoint,
     ...fuelMelting(fuelMaterial),
@@ -4118,20 +4142,20 @@ function createThermalNodesFromCore(
   const cladMass =
     Math.PI * geo.cladThickness * (geo.rodDiameter - geo.cladThickness) *
     geo.activeHeight * geo.rodCount * SOLID_DENSITY['zircaloy'];
-  const cladStartT = vessel.fluid?.temperature ?? 620;
   nodes.push({
-    id: `${component.id}-clad`,
-    label: `${component.label || 'Core'} Cladding`,
+    id: cell.matrixNodeId,
+    label: `${component.label || 'Core'} Cladding${where}`,
     temperature: cladStartT,
-    mass: cladMass,
+    mass: cladMass * f,
     ...solidNodeProperties('zircaloy', cladStartT),
     characteristicLength: geo.cladThickness,
-    surfaceArea: geo.rodOuterArea,
+    surfaceArea: geo.rodOuterArea * f,
     heatGeneration: 0,
     maxTemperature: 1500,
     meltingPoint: 2100,       // Zircaloy
     latentHeatFusion: 225e3,  // J/kg
   });
+  }
 
   return nodes;
 }
@@ -4150,6 +4174,13 @@ const DEFAULT_SHUTDOWN_MARGIN = 0.01;
  */
 export function startsShutDown(core: { startCritical?: boolean; initializeCritical?: boolean }): boolean {
   return core.startCritical === false && !core.initializeCritical;
+}
+
+/** How much of its fuel stands in each level of a core of rods; undefined for a core in one piece, or of pebbles. */
+function coolantSharesOf(component: PlantComponent): number[] | undefined {
+  const grid = coreGrid(component as any);
+  return grid.single || (component as any).fuelForm === 'pebbles' ? undefined
+    : grid.cells.map(row => row.reduce((s, c) => s + c.volumeFraction, 0));
 }
 
 /**
@@ -4179,7 +4210,7 @@ function createNeutronicsFromCore(component: PlantComponent, state?: SimulationS
   const coolantNode = state?.flowNodes.get(component.id);
   // The coolant feedback reads: over every level of a nodalized core
   const coreCoolant = coolantNode && state
-    ? coreCoolantAggregate(coreGrid(component as any).gasNodeIds, state) : undefined;
+    ? coreCoolantAggregate(coreGrid(component as any).gasNodeIds, state, coolantSharesOf(component)) : undefined;
   // (over every cell, in a nodalized core: mean temperature, total mass)
   const fuelState = state && coreFuelState(state.thermalNodes, component.id);
   const fuelNode = fuelState && {
@@ -4399,10 +4430,12 @@ function createNeutronicsFromCore(component: PlantComponent, state?: SimulationS
   const grid = coreGrid(component as any);
   const cellLists = grid.single ? {} : {
     fuelNodeIds: coreCells(grid).map(c => c.fuelNodeId),
-    moderatorNodeIds: coreCells(grid).map(c => c.matrixNodeId),
+    // (round rods the moderator is the coolant)
+    ...(isPebbleBed ? { moderatorNodeIds: coreCells(grid).map(c => c.matrixNodeId) } : {}),
     coolantNodeIds: [...grid.gasNodeIds],
+    ...(isPebbleBed ? {} : { coolantShares: coolantSharesOf(component) }),
     cellShares: Object.fromEntries(coreCells(grid).map(c => [
-      c.fuelNodeId, { power: c.powerFraction, inventory: c.volumeFraction },
+      c.fuelNodeId, { power: c.powerFraction, inventory: c.inventoryFraction },
     ])),
   };
 
@@ -5365,15 +5398,17 @@ function coreCuts(component: PlantComponent): number[] {
  * The temperatures a nodalized gas-cooled core starts at, from the plant's own
  * drawing: the lines into the core say where the gas enters and how warm, the
  * core's stated temperature is what it leaves at, and the lines out say where.
- * Undefined (the core starts at one temperature) for a single node, a core with
- * liquid in it, one that starts shut down (no power to warm the gas), and one
+ * Undefined (the core starts at one temperature) for a single node, a core that
+ * boils (or a bed of pebbles with liquid in it), one that starts shut down (no power to warm the gas), and one
  * with no through-flow between two levels.
  */
 function nodalizedCoreStart(
   component: PlantComponent, grid: CoreGrid, plantState: PlantState,
 ): CoreStartProfile | undefined {
   const outlet = component.fluid?.temperature;
-  if (grid.single || component.fluid?.phase !== 'vapor' || outlet === undefined || startsShutDown(component as any)) return undefined;
+  const phase = component.fluid?.phase;
+  const warmed = phase === 'vapor' || (phase === 'liquid' && (component as any).fuelForm !== 'pebbles');
+  if (grid.single || !warmed || outlet === undefined || startsShutDown(component as any)) return undefined;
   const level = (portId: string, z: number | undefined) =>
     grid.gasNodeIds.indexOf(coreBarrelPortNodeId(component, portId, grid, coreCuts(component), z));
   let from: { level: number; T: number } | undefined;
@@ -5387,6 +5422,15 @@ function nodalizedCoreStart(
   const toLevel = level(to.fromPortId, to.fromElevation);
   if (toLevel === from.level) return undefined;
   return coreStartProfile(grid, from.T, outlet, from.level, toLevel);
+}
+
+/** Whether the lines into a core open below those out of it. */
+function coreFlowsUp(component: PlantComponent, grid: CoreGrid, plantState: PlantState): boolean {
+  const level = (portId: string, z: number | undefined) =>
+    grid.gasNodeIds.indexOf(coreBarrelPortNodeId(component, portId, grid, coreCuts(component), z));
+  const into = plantState.connections.find(c => c.toComponentId === component.id);
+  const out = plantState.connections.find(c => c.fromComponentId === component.id);
+  return !!into && !!out && level(into.toPortId, into.toElevation) < level(out.fromPortId, out.fromElevation);
 }
 
 function portNodeId(
@@ -5581,7 +5625,9 @@ function addHeatExchangerTubeFriction(
 /**
  * The fuel of every core that is a single node, a pebble bed or a bundle of
  * rods, as the resistance it is to the lines that run through it. (A core of
- * several levels has its bed between them: core-cells.ts.)
+ * several levels has its fuel between them: core-cells.ts. Of rods only the
+ * first half of the bottom level is left for the lines at its foot, and the last
+ * half of the top one for those at its head.)
  *
  * All the flow crosses the fuel once, between the lines at its foot and those at
  * its head, so half of it goes on each side. Each half is then priced at its own
@@ -5595,11 +5641,12 @@ function singleNodeFuel(plantState: PlantState, state: SimulationState): Map<Con
   const beds = new Map<Connection, FrictionPassage[]>();
   for (const [id, core] of plantState.components) {
     const c = core as any;
-    if (!(c.fuelRodCount > 0) || core.type === 'pool' || !coreGrid(c).single) continue;
+    const grid = coreGrid(c);
+    if (!(c.fuelRodCount > 0) || core.type === 'pool' || (c.fuelForm === 'pebbles' && !grid.single)) continue;
     const pebbles = c.fuelForm === 'pebbles' ? corePebbleGeometry(core) : undefined, rods = pebbles ? undefined : coreRodGeometry(core);
     const geo = (pebbles ?? rods)!;
-    const fuel = (length: number, share?: number): FrictionPassage =>
-      pebbles ? pebbleBedPassage(pebbles, length, share) : rodBundlePassage(id, rods!, length, share);
+    const fuel = (length: number, share?: number, level?: string): FrictionPassage =>
+      pebbles ? pebbleBedPassage(pebbles, length, share) : rodBundlePassage(id, rods!, length, share, level);
     const middle = (c.coreBottomElevation ?? 0.5) + geo.activeHeight / 2;
     const foot: Connection[] = [], head: Connection[] = [];
     for (const line of plantState.connections) {
@@ -5613,13 +5660,18 @@ function singleNodeFuel(plantState: PlantState, state: SimulationState): Map<Con
       (at < middle ? foot : head).push(line);
     }
     if (!foot.length || !head.length) continue;
-    const node = state.flowNodes.get(id), bottom = c.coreBottomElevation ?? 0.5;
-    if (!node) throw new Error(`[Factory] Core '${id}' has no flow node for its fuel to stand in.`);
-    node.fuelPassage = { bottom, top: bottom + geo.activeHeight, passage: fuel(geo.activeHeight) };
-    for (const lines of [foot, head]) {
+    const heightOf = (a: number): number => geo.activeHeight * (grid.levelBounds[a + 1] - grid.levelBounds[a]);
+    const named = (a: number): string | undefined => grid.single ? undefined : grid.gasNodeIds[a];
+    for (const [a, levelId] of grid.gasNodeIds.entries()) {
+      const node = state.flowNodes.get(levelId);
+      if (!node) throw new Error(`[Factory] Core '${id}' has no flow node '${levelId}' for its fuel to stand in.`);
+      const bottom = (c.coreBottomElevation ?? 0.5) + grid.levelBounds[a] * geo.activeHeight - (a === 0 ? 0 : coreLevelBase(state, id, levelId));
+      node.fuelPassage = { bottom, top: bottom + heightOf(a), passage: fuel(heightOf(a), 1, named(a)) };
+    }
+    for (const [lines, end] of [[foot, 0], [head, grid.nLevels - 1]] as const) {
       const total = lines.reduce((sum, l) => sum + (l.flowArea ?? 1), 0);
       for (const l of lines) {
-        beds.set(l, [...(beds.get(l) ?? []), fuel(geo.activeHeight / 2, (l.flowArea ?? 1) / total)]);
+        beds.set(l, [...(beds.get(l) ?? []), fuel(heightOf(end) / 2, (l.flowArea ?? 1) / total, named(end))]);
       }
     }
   }
@@ -7449,15 +7501,23 @@ function divideCoreWalls(
     const beside: [number, number] = [floor + bottom, floor + bottom + geo.activeHeight];
     const bore = core.type === 'coreBarrel' ? barrelBore(core) : c.innerDiameter;
     const width = coreCylinder(core).diameter;
-    const rods = `radiation-${id}-clad-wall`;
-    state.thermalConnections.push({
-      id: rods, fromNodeId: `${id}-clad`, toNodeId: own.id, conductance: 0,
-      radiationCoeff: bundleRadiatingArea(geo.activeHeight, width * Math.sqrt(Math.PI / 4 / geo.rodCount), OXIDIZED_CLAD_EMISSIVITY,
-        concentricGrayBodyArea(width / 2, bore / 2, geo.activeHeight, OXIDIZED_CLAD_EMISSIVITY, BARE_STEEL_EMISSIVITY)),
-      throughGas: { flowNodeId: id, bottom: beside[0] - node.elevation, height: geo.activeHeight },
-      scaleWithMassOf: `${id}-clad`,
-    });
-    spans.set(rods, beside);
+    const grid = coreGrid(c), pitch = width * Math.sqrt(Math.PI / 4 / geo.rodCount);
+    for (const [a, row] of grid.cells.entries()) {
+      const outer = row[grid.nRings - 1], rods = `radiation-${id}-clad-wall${grid.single ? '' : `-z${a + 1}`}`;
+      const from = beside[0] + grid.levelBounds[a] * geo.activeHeight, height = geo.activeHeight * (grid.levelBounds[a + 1] - grid.levelBounds[a]);
+      const surface = concentricGrayBodyArea(width / 2, bore / 2, height, OXIDIZED_CLAD_EMISSIVITY, BARE_STEEL_EMISSIVITY);
+      const levelNode = state.flowNodes.get(outer.gasNodeId)!;
+      state.thermalConnections.push({
+        id: rods, fromNodeId: outer.matrixNodeId, toNodeId: own.id, conductance: 0,
+        // (with several rings, only the rest of the way from the middle of the outermost)
+        radiationCoeff: grid.nRings === 1 ? bundleRadiatingArea(height, pitch, OXIDIZED_CLAD_EMISSIVITY, surface)
+          : 1 / (1 / surface - Math.log(ringMidRadiusFraction(grid, grid.nRings - 1)) / (height * bundleRadialPath(pitch))),
+        throughGas: { flowNodeId: levelNode.id, bottom: from - levelNode.elevation, height },
+        scaleWithMassOf: outer.matrixNodeId,
+      });
+      spans.set(rods, [from, from + height]);
+    }
+    const levels = grid.single ? [] : grid.gasNodeIds.map(l => state.flowNodes.get(l)!);
 
     const walls = [core];
     const vessel = core.type === 'coreBarrel' && core.containedBy ? plantState.components.get(core.containedBy) : undefined;
@@ -7477,7 +7537,7 @@ function divideCoreWalls(
       const w = wall as any, foot = absoluteBase(wall);
       const cap = wall.type === 'reactorVessel' && !(w.headSteelMass > 0) ? Math.PI * w.innerDiameter ** 2 / 2 : 0;
       const sections: WallSectionState[] = divideWall(
-        state, `${wall.id}-wall`, foot, wallCuts(w.height, beside[0] - foot, beside[1] - foot), cap, spans);
+        state, `${wall.id}-wall`, foot, wallCuts(w.height, beside[0] - foot, beside[1] - foot), cap, spans, levels);
       if (wall.type === 'reactorVessel' && state.thermalNodes.has(`${wall.id}-lowerhead`)) sections[0].alsoNodeId = `${wall.id}-lowerhead`;
       divided.set(wall.id, sections);
       console.log(`[Factory] ${wall.id}-wall: ${sections.length} sections one above the other, cut at ` +
@@ -7617,8 +7677,7 @@ function createMcciNodes(plantState: PlantState, state: SimulationState): void {
         maxTemperature: 1500,
       });
     }
-    const fuel = state.thermalNodes.get(`${coreId}-fuel`);
-    if (fuel) {
+    for (const fuel of coreSolidNodes(state.thermalNodes, coreId, 'fuel')) {
       fuel.meltLocations = [...(fuel.meltLocations ?? []),
         { nodeId: `${coreId}-corium-ex`, releaseTo: buildingId }];
     }

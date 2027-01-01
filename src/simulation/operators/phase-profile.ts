@@ -475,22 +475,52 @@ function trafficProfile(node: FlowNode, traffic: PhaseTraffic, H: number, gas: n
     return i < plan.area.length - 1 && over > 0
       ? plan.area[i] + (plan.area[i + 1] - plan.area[i]) * over / (2 * edge) : plan.area[i];
   };
-  const z = marks.sort((a, b) => a - b).filter((v, i) => i === 0 || v > marks[i - 1]);
-  const n = z.length;
-
-  const inL = new Array<number>(n).fill(0), inV = inL.slice(), outL = inL.slice(), outV = inL.slice();
-  for (const e of spans) {
-    for (let i = 0; i < n; i++) {
-      const f = below(z[i], e.lo, e.hi);
-      if (e.liquid > 0) inL[i] += f * e.liquid; else outL[i] -= f * e.liquid;
-      if (e.vapour > 0) inV[i] += f * e.vapour; else outV[i] -= f * e.vapour;
+  let z = marks.sort((a, b) => a - b).filter((v, i) => i === 0 || v > marks[i - 1]);
+  /** What has entered below, and left below, each height: water and steam, m3/s. */
+  const flowsAt = (z: number[]): { inL: number[]; inV: number[]; outL: number[]; outV: number[] } => {
+    const inL = new Array<number>(z.length).fill(0), inV = inL.slice(), outL = inL.slice(), outV = inL.slice();
+    for (const e of spans) {
+      for (let i = 0; i < z.length; i++) {
+        const f = below(z[i], e.lo, e.hi);
+        if (e.liquid > 0) inL[i] += f * e.liquid; else outL[i] -= f * e.liquid;
+        if (e.vapour > 0) inV[i] += f * e.vapour; else outV[i] -= f * e.vapour;
+      }
+    }
+    if (located.length > 0) {
+      // (What condensed the steam arriving has been taken off that already)
+      const used = traffic.boiling < 0 ? steamIn * (1 - kept) : 0;
+      steamRising(traffic, still, z, used).forEach((w, i) => { inV[i] += w / M_H2O_KG_PER_MOL / molar; });
+    }
+    return { inL, inV, outL, outV };
+  };
+  let flows = flowsAt(z);
+  // Where a stream gets fast enough to carry the other phase with it is where
+  // the water it cannot lift parts from what it can (`dispersed`), so that
+  // height is one of these. Across an opening a hand high the steam goes from
+  // none to all it is; with the nearest height wherever the others put it, a
+  // core level took all the water entering it up or left it on the floor for a
+  // hair of steam.
+  const turns: number[] = [];
+  const last = z.length - 1;
+  for (let i = 0; i < last; i++) {
+    const a = areaAt(z[i]), b = areaAt(z[i + 1]), { inL, inV, outL, outV } = flows;
+    for (const [q0, q1, rho] of [
+      [outL[i] - inL[i], outL[i + 1] - inL[i + 1], s.rhoL],
+      [(outV[last] - outV[i]) - (inV[last] - inV[i]), (outV[last] - outV[i + 1]) - (inV[last] - inV[i + 1]), s.rhoV],
+    ]) {
+      const over0 = q0 - a * s.k / Math.sqrt(rho), over1 = q1 - b * s.k / Math.sqrt(rho);
+      if (over0 * over1 >= 0) continue;
+      // (On the slow side of it)
+      const f = over0 / (over0 - over1) + (over0 < 0 ? -1e-9 : 1e-9);
+      const at = z[i] + f * (z[i + 1] - z[i]);
+      if (at > z[i] && at < z[i + 1]) turns.push(at);
     }
   }
-  if (located.length > 0) {
-    // (What condensed the steam arriving has been taken off that already)
-    const used = traffic.boiling < 0 ? steamIn * (1 - kept) : 0;
-    steamRising(traffic, still, z, used).forEach((w, i) => { inV[i] += w / M_H2O_KG_PER_MOL / molar; });
+  if (turns.length > 0) {
+    z = [...z, ...turns].sort((a, b) => a - b).filter((v, i, all) => i === 0 || v > all[i - 1]);
+    flows = flowsAt(z);
   }
+  const { inL, inV, outL, outV } = flows, n = z.length;
   const e = n - 1;
   const A = z.map(areaAt);
   /** Volume of steam over a piece `h` high, the void and the area both straight along it. */

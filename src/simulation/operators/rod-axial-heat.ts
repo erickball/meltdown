@@ -40,24 +40,31 @@ export const OXIDIZED_CLAD_EMISSIVITY = 0.8;
 export function rodAxialConductance(
   state: SimulationState, conn: ThermalConnection, lower: ThermalNode, upper: ThermalNode,
 ): number {
-  const { material, length, channel } = conn.rodAxial!;
+  const { material, length, channel, sections = [length, length] } = conn.rodAxial!;
   // Half the way in each section, at its own temperature and what is left of it
-  const half = (n: ThermalNode): number =>
-    solidThermalConductivity(material, n.temperature) * n.mass / (SOLID_DENSITY[material] * length) / (length / 2);
-  const a = half(lower), b = half(upper);
+  const half = (n: ThermalNode, of: number): number =>
+    solidThermalConductivity(material, n.temperature) * n.mass / (SOLID_DENSITY[material] * of) / (of / 2);
+  const a = half(lower, sections[0]), b = half(upper, sections[1]);
   const solid = a > 0 && b > 0 ? 1 / (1 / a + 1 / b) : 0;
   if (!channel) return solid;
 
-  const node = state.flowNodes.get(channel.flowNodeId);
-  if (!node) throw new Error(`[RodAxial] '${conn.id}' stands in '${channel.flowNodeId}', which does not exist.`);
-  const phase = node.fluid.phase;
-  const level = phase === 'vapor' ? 0 : phase === 'liquid' ? Infinity : nodeVoidProfile(node).level;
-  const open = Math.min(1, (channel.bottom + length - level) / length);
+  // How much of `span` metres from `bottom` up is out of the water
+  const dry = (flowNodeId: string, bottom: number, span: number): number => {
+    const node = state.flowNodes.get(flowNodeId);
+    if (!node) throw new Error(`[RodAxial] '${conn.id}' stands in '${flowNodeId}', which does not exist.`);
+    const phase = node.fluid.phase;
+    const level = phase === 'vapor' ? 0 : phase === 'liquid' ? Infinity : nodeVoidProfile(node).level;
+    return Math.min(1, (bottom + span - level) / span);
+  };
+  const { upper: over } = channel;
+  const open = over ? (sections[0] * Math.max(0, dry(channel.flowNodeId, channel.bottom, sections[0] / 2))
+    + sections[1] * Math.max(0, dry(over.flowNodeId, over.bottom, sections[1] / 2))) / (2 * length)
+    : dry(channel.flowNodeId, channel.bottom, length);
   if (!(open > 0)) return solid;
 
   const rods = (n: ThermalNode): number => {
     if (!(n.initialMass! > 0)) throw new Error(`[RodAxial] '${n.id}' has no as-built mass to tell how much of it is left.`);
-    return channel.emissivity * channel.rodArea * n.mass / n.initialMass!;
+    return channel.emissivity * channel.rodArea * n.mass / (n.builtMass ?? n.initialMass!);
   };
   const area = open / (
     length / (4 / 3 * channel.hydraulicDiameter * channel.area) + 1 / rods(lower) + 1 / rods(upper));
