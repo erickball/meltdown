@@ -172,7 +172,7 @@ export function dumpDebugHistory(): void {
 // Width of the smoothed melting transition (K). Real irradiated fuel has a
 // solidus-liquidus spread of this order; numerically it keeps the latent
 // plateau RK45-friendly.
-const MELT_WIDTH = 25;
+export const MELT_WIDTH = 25;
 
 /**
  * Melt fraction of a thermal node, derived purely from its temperature:

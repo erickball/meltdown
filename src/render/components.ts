@@ -6892,7 +6892,8 @@ export function renderBurstOverlays(
     return;
   }
 
-  for (const [nodeId, burstState] of simState.burstStates) {
+  for (const burstState of simState.burstStates.values()) {
+    const nodeId = burstState.nodeId;
     // Only render for burst components
     if (!burstState.isBurst) continue;
 

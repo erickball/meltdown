@@ -66,6 +66,8 @@
         "barrelThickness": 0.06,
         "barrelBottomGap": 1,
         "barrelTopGap": 1,
+        "bottomPenetrations": 58,
+        "bottomPenetrationDiameter": 0.038,
         "coreBarrelId": "cb-1",
         "ports": [
           {

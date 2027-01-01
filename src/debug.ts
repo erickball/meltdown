@@ -2592,7 +2592,7 @@ function breakBoundaries(componentId: string, simState: SimulationState) {
     elevation?: number; openingHeight?: number;
   }> = [];
   for (const bs of simState.burstStates?.values() ?? []) {
-    if (bs.componentId !== componentId) continue;
+    if (bs.componentId !== componentId || bs.isLowerHead) continue;
     if (!simState.flowNodes.has(bs.nodeId)) continue;
     out.push({
       nodeId: bs.nodeId, label: bs.componentLabel, isBurst: bs.isBurst,

@@ -982,7 +982,7 @@ export class GameModeManager {
       }
       case 'small-loca': {
         const candidates = [...(state.burstStates ?? new Map()).values()].filter(b => {
-          if (b.isBurst || b.isTubeSide) return false;
+          if (b.isBurst || b.isTubeSide || b.isLowerHead) return false;
           const node = state.flowNodes.get(b.nodeId);
           return !!node && node.fluid.pressure > 15e5 && !node.isBoundary;
         });
