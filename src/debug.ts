@@ -40,6 +40,7 @@ import { coreBedFill } from './simulation/operators/pebble-spill';
 import { coreFuelState } from './simulation/core-grid';
 import { exposedParticleFraction } from './simulation/operators/graphite-oxidation';
 import { basematErodedDepth } from './simulation/operators/mcci';
+import { coreShape } from './simulation/operators/rod-collapse';
 import { trisoFailedFraction } from './simulation/triso';
 import type { FlowNode } from './simulation/types';
 import { pressureAtEnd } from './simulation/operators/connection-hydraulics';
@@ -427,6 +428,10 @@ export function updateDebugPanel(
         const rust = steelOxidizedFraction(node);
         if (rust > 0.001) {
           html += ` <span class="debug-warning" title="Fraction of this steel oxidized by steam (Fe + H₂O → FeO + H₂) and air">ox ${(rust * 100).toFixed(1)}%</span>`;
+        }
+        const shape = coreShape(state, node);
+        if (shape && shape.standing < 0.999) {
+          html += ` <span class="debug-danger" title="How many of the core's fuel rods still stand. The rest are a bed of rubble ${shape.rubbleHeight.toFixed(1)} m deep, which lets far less steam or water through. Oxidized rods come down after about an hour at 2230 °C, or 5 minutes at 2330 °C.">rods standing ${(shape.standing * 100).toFixed(0)}%</span>`;
         }
         // Fission products released from this fuel node
         const fp = node.fissionProducts;

@@ -62,11 +62,11 @@ export function pebbleBedPassage(geo: PebbleGeometry, length: number, share = 1)
 /** A length of a core's rods, the same way. Their spacer grids are left out:
  *  nothing in a design says how many there are. */
 export function rodBundlePassage(
-  geo: { passageArea: number; flowHydraulicDiameter: number }, length: number, share = 1,
+  core: string, geo: { passageArea: number; flowHydraulicDiameter: number }, length: number, share = 1,
 ): FrictionPassage {
   return {
     length, flowArea: geo.passageArea * share, hydraulicDiameter: geo.flowHydraulicDiameter,
-    roughness: ROUGHNESS_DRAWN_TUBING, amongRods: true,
+    roughness: ROUGHNESS_DRAWN_TUBING, amongRods: true, rods: { core, share, length },
   };
 }
 
@@ -79,7 +79,12 @@ export function fuelToHole(node: FlowNode, z: number): FrictionPassage[] | undef
   const fuel = node.fuelPassage;
   if (!fuel) return undefined;
   const length = Math.abs(Math.max(fuel.bottom, Math.min(fuel.top, z)) - (fuel.bottom + fuel.top) / 2);
-  return length > 0 ? [{ ...fuel.passage, length }] : undefined;
+  if (!(length > 0)) return undefined;
+  const { rods, beside } = fuel.passage, part = length / (fuel.top - fuel.bottom);
+  return [{
+    ...fuel.passage, length: fuel.passage.length * part, ...(rods ? { rods: { ...rods, length } } : {}),
+    ...(beside ? { beside: { ...beside, length: beside.length * part } } : {}),
+  }];
 }
 
 /**

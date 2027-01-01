@@ -130,6 +130,12 @@ export interface FrictionPassage {
   /** Runs between the fuel rods of a core: what trades places through it
    *  (exchange-flow.ts) has to get past them too. */
   amongRods?: true;
+  /** ...and as built: the core, this passage's share of its flow, and its length
+   *  (operators/rod-collapse.ts reshapes it as the rods come down). */
+  rods?: { core: string; share: number; length: number };
+  /** Another way from the same place to the same place: the flow divides so that
+   *  both lose the same pressure. */
+  beside?: FrictionPassage;
 }
 
 /**
@@ -342,6 +348,29 @@ export function pebbleBedLoss(
 }
 
 /**
+ * How a flow divides between a passage and the one beside it: the part of it
+ * that goes `beside`, the pressure both lose (Pa), and how that changes with
+ * the whole flow (Pa per kg/s).
+ */
+export function divideFlow(both: FrictionPassage, mdot: number, rho: number, mu: number): { beside: number; dP: number; slope: number } {
+  const one = [{ ...both, beside: undefined, weight: 1 }], other = [both.beside!], m = Math.abs(mdot);
+  const parallel = (a: number, b: number): number => a * b / (a + b);
+  // Laminar, it divides as the two resistances
+  const a0 = passageFriction(one, 0, rho, mu).slope, b0 = passageFriction(other, 0, rho, mu).slope;
+  if (m === 0) return { beside: a0 / (a0 + b0), dP: 0, slope: parallel(a0, b0) };
+  let lo = 0, hi = 1, x = a0 / (a0 + b0);
+  for (let i = 0; i < 100; i++) {
+    const a = passageFriction(one, (1 - x) * m, rho, mu), b = passageFriction(other, x * m, rho, mu);
+    const off = b.dP - a.dP;
+    if (Math.abs(off) <= 1e-10 * (a.dP + b.dP) || hi - lo < 1e-15) return { beside: x, dP: (a.dP + b.dP) / 2, slope: parallel(a.slope, b.slope) };
+    if (off > 0) hi = x; else lo = x;
+    const next = x - off / (m * (a.slope + b.slope));
+    x = next > lo && next < hi ? next : (lo + hi) / 2;
+  }
+  throw new Error(`[pipe-friction] found no way to divide ${m} kg/s between two passages.`);
+}
+
+/**
  * The friction of a set of passages at one mass flow, as a FrictionTangent.
  *
  * `rho` is the density the momentum equation is using for this flow (the
@@ -383,6 +412,13 @@ export function passageFriction(
     const D = p.hydraulicDiameter;
     const A = p.flowArea;
     const w = p.weight ?? 1;
+    if (p.beside) {
+      const { dP, slope } = divideFlow(p, m, rho, mu);
+      const term = w * (m > 0 ? dP / m : slope);
+      lin += term;
+      dlin += (m > 0 ? slope * m / dP - 2 : -1) * term;
+      continue;
+    }
     if (!(L > 0) || !(D > 0) || !(A > 0) || !(w > 0)) {
       throw new Error(
         `[pipe-friction] a friction passage has no usable geometry: ` +

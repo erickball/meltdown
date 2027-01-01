@@ -46,7 +46,9 @@
  * in proportion to the mass leaving. Fuel-oxide content stays derived
  * (mass - metal - slag), so composition can't drift from the total.
  *
- * NOT modeled (tracked on the todo list): flow-channel blockage, molten
+ * Rods that come down as rubble are in rod-collapse.ts.
+ *
+ * NOT modeled (tracked on the todo list): melt freezing in the channels, molten
  * pool natural-convection focusing.
  */
 
@@ -110,10 +112,29 @@ export function fallingMelt(melt: ThermalNode, node: FlowNode, depth: number): {
   return { heat: start - held, temperature: drop.temperature };
 }
 
+/** Where molten zirconium breaks out of the oxide on it (K; MELCOR's default). */
+const SHELL_BREAKS = 2400;
+/** An oxide shell thinner than this holds nothing (m; MELCOR's default, from memory). */
+const SHELL_MIN = 1e-5;
+/** Where the oxide itself melts, in touch with the fuel: as the corium does (K). */
+const SHELL_MELTS = 2800;
+
+/**
+ * How much of a node is loose melt. Cladding's metal melts at 2100 K, but stays
+ * inside the oxide on it until that breaks; and what is oxide already does not
+ * melt until far hotter.
+ */
+function looseMelt(source: ThermalNode): number {
+  const ox = source.oxidation?.oxidizedFraction;
+  if (ox === undefined) return meltFraction(source);
+  const metalRuns = ox * source.characteristicLength > SHELL_MIN ? SHELL_BREAKS : source.meltingPoint;
+  return (1 - ox) * meltFraction({ ...source, meltingPoint: metalRuns }) + ox * meltFraction({ ...source, meltingPoint: SHELL_MELTS });
+}
+
 /** Melt running off a node of fuel or cladding, kg/s. */
 export function candlingRate(source: ThermalNode): number {
   const { ONSET, TAU, RESIDUAL } = CoriumRelocationRateOperator;
-  const melt = meltFraction(source);
+  const melt = looseMelt(source);
   if (melt <= ONSET) return 0;
   const movable = source.mass - RESIDUAL * (source.initialMass ?? source.mass);
   return movable > 0 ? movable * Math.pow(melt - ONSET, 2) / TAU : 0;

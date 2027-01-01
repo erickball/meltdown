@@ -26,6 +26,7 @@ import {
   HeatGenerationRateOperator, NeutronicsRateOperator, PumpSpeedRateOperator,
   TurbineCondenserRateOperator,
 } from './rate-operators';
+import { RodCollapseOperator } from './rod-collapse';
 import { ReleaseLogOperator } from '../release-log';
 import { SteelOxidationRateOperator } from './steel-oxidation';
 import { RecombinerRateOperator } from './recombiner';
@@ -71,6 +72,7 @@ export function addStandardOperators(solver: RK45Solver): void {
   // consistent with the stage's (m, U, V).
   solver.addConstraintOperator(neutronics);
   solver.addConstraintOperator(new BurstCheckOperator()); // Check for component ruptures
+  solver.addConstraintOperator(new RodCollapseOperator()); // fuel rods come down as rubble
   solver.addConstraintOperator(new ExhaustFilterOperator());
   solver.addConstraintOperator(new BuildingLeakOperator()); // after BurstCheck: how hot the walls are
   solver.addConstraintOperator(new DetonationWatchOperator(combustion)); // Says when a flame would detonate (postAccept)

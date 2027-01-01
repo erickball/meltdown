@@ -4273,7 +4273,8 @@ export function claddingReaction(state: SimulationState, id: string): MetalReact
   // What has melted and run off took its surface and its metal with it
   // (corium.ts); `oxidizedFraction` is of the metal still here.
   const left = node.initialMass ? node.mass / node.initialMass : 1;
-  const wetted = effectiveSurfaceAreas(conn, coolantNode);
+  // (Rubble keeps the faces it had as rods.)
+  const wetted = effectiveSurfaceAreas({ ...conn, surfaceArea: conn.builtArea ?? conn.surfaceArea }, coolantNode);
   const liquidArea = wetted.liquidArea * left, vaporArea = wetted.vaporArea * left;
   const rodDiameter = conn.characteristicDiameter ?? coolantNode.hydraulicDiameter;
 

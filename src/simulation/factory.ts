@@ -1241,6 +1241,14 @@ export function createSimulationFromPlant(plantStateIn: PlantState): SimulationS
             totalZrMass: cladNode.mass,
             associatedCoolantNode: coolantFlowNodeId,
           };
+          const fuelNode = state.thermalNodes.get(`${id}-fuel`)!, pellets = Math.PI * geo!.pelletRadius ** 2 * geo!.rodCount * activeH;
+          fuelNode.rodBundle = {
+            coreId: id, cladNodeId: cladNode.id, flowNodeId: coolantFlowNodeId,
+            bottom: coreBottomElevation, height: activeH,
+            coreArea: geo!.coreArea, freeArea: geo!.freeFlowArea, bypassArea: geo!.passageArea - geo!.freeFlowArea,
+            hydraulicDiameter: geo!.flowHydraulicDiameter, roughness: ROUGHNESS_DRAWN_TUBING,
+            fuelVolume: pellets, cladVolume: geo!.rodCrossSection * activeH - pellets, damage: 0,
+          };
         }
       }
 
@@ -3907,7 +3915,7 @@ export function coreRodGeometry(component: PlantComponent) {
   return {
     passageArea,
     rodDiameter, cladThickness, rodCount, activeHeight, pelletRadius,
-    rodOuterArea, pelletArea, rodCrossSection, freeFlowArea, flowHydraulicDiameter,
+    rodOuterArea, pelletArea, rodCrossSection, freeFlowArea, flowHydraulicDiameter, coreArea,
     bundleFactor: rodBundleFactor(Math.sqrt(coreArea / rodCount) / rodDiameter),
   };
 }
@@ -5586,7 +5594,7 @@ function singleNodeFuel(plantState: PlantState, state: SimulationState): Map<Con
     const pebbles = c.fuelForm === 'pebbles' ? corePebbleGeometry(core) : undefined, rods = pebbles ? undefined : coreRodGeometry(core);
     const geo = (pebbles ?? rods)!;
     const fuel = (length: number, share?: number): FrictionPassage =>
-      pebbles ? pebbleBedPassage(pebbles, length, share) : rodBundlePassage(rods!, length, share);
+      pebbles ? pebbleBedPassage(pebbles, length, share) : rodBundlePassage(id, rods!, length, share);
     const middle = (c.coreBottomElevation ?? 0.5) + geo.activeHeight / 2;
     const foot: Connection[] = [], head: Connection[] = [];
     for (const line of plantState.connections) {

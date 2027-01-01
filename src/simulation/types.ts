@@ -295,6 +295,20 @@ export interface ThermalNode {
     trisoDamage?: number;
   };
 
+  /** The fuel of a core of rods: the bundle as built, and how much of the time
+   *  its rods can stand at temperature is used up, 1 being when half are down
+   *  (operators/rod-collapse.ts). Areas m2, lengths m, volumes m3. */
+  rodBundle?: {
+    coreId: string; cladNodeId: string; flowNodeId: string;
+    bottom: number; height: number;
+    coreArea: number;
+    /** Between the rods, and round the outside of a core with no baffle. */
+    freeArea: number; bypassArea: number;
+    hydraulicDiameter: number; roughness: number;
+    fuelVolume: number; cladVolume: number;
+    damage: number;
+  };
+
   // Cladding oxidation state (only for cladding nodes)
   // Zr + 2H₂O → ZrO₂ + 2H₂ (exothermic: 586 kJ/mol Zr)
   // Tracks oxidation progress and H₂ generation
@@ -1118,6 +1132,8 @@ export interface ConvectionConnection {
   // connection that does not care is unaffected.
   flowPassageArea?: number;
   flowHydraulicDiameter?: number;
+  /** m2 - surfaceArea before any of the rods came down (operators/rod-collapse.ts). */
+  builtArea?: number;
   /** What flow ALONG a rod bundle carries over a round tube of the same
    *  hydraulic diameter: multiplies Dittus-Boelter (rodBundleFactor). */
   bundleFactor?: number;
