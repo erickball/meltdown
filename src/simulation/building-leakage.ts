@@ -11,11 +11,15 @@
  *              out when they have been hot for long enough. Life is Arrhenius
  *              and used up as time over life, like a TRISO coating's; the
  *              joints differ among themselves, so a share of them have gone.
- *   tears      wall and liner opening up as the load nears what they hold.
- *              They do not close again when it comes off.
+ *   tears      a concrete wall's liner, torn where the wall has stretched for
+ *              good: none until its bars yield, at two thirds of what bursts
+ *              it, then more the further they stretch (tearOpening). Enough
+ *              of it vents a slow rise and the wall never bursts. They do not
+ *              close again when the load comes off. A steel shell has none: it
+ *              stays tight until it splits (burst-operator.ts openTear).
  *
  * More pressure also just pushes more through the same opening, which is all
- * there is to it up to about twice the design pressure.
+ * there is to it until then.
  *
  * The opening is spread over the height of the room, so a hot room draws air
  * in low and lets it out high (operators/exchange-flow.ts), as a tall crack
@@ -27,7 +31,10 @@
  * room's opening is shared among those faces, each with its own pressure
  * outside (FACES), and the flow solve does the rest.
  *
- * Not in the model: aerosol caught in the cracks, which would hold back some of
+ * Not in the model: a steel shell's hatch going out of round and leaking before
+ * the shell splits, as some of NUREG-1150's experts thought possible; weak spots
+ * that differ from building to building; flat concrete panels that fail in shear,
+ * which would give no such warning; aerosol caught in the cracks, which would hold back some of
  * the iodine and caesium; anything below ground, which is taken to be sealed by
  * the soil; the slabs between rooms; and of the wind, which way it blows, gusts,
  * shelter from what stands near, its suction over a stack, and its pressure on
@@ -38,6 +45,7 @@ import type { ConstraintOperator } from './rk45-solver';
 import { cloneSimulationState } from './solver';
 import { effectiveThreshold, externalPressureFor } from './operators/burst-operator';
 import { erfc } from './triso';
+import { REBAR_YIELD_SHARE } from './wall-sizing';
 import { exhaustRoom, type ExhaustSpec } from './building-exhaust';
 
 export type Sealing = 'ordinary' | 'sealed' | 'confinement' | 'containment';
@@ -79,10 +87,36 @@ const SEAL_OPENING = 3e-6;
  *  at 90 C. Silicone goes sooner. */
 const SEAL_HOT_K = 615, SEAL_HOT_LIFE_S = 3600, SEAL_Q_OVER_R = 12765, SEAL_SPREAD = 0.4;
 
-/** Sandia's 1:4 prestressed containment: 1.5% of its mass a day at 2.5 times
- *  design pressure, nearly 1000% at 3.3, rupture at 3.6 (NUREG/CR-6810). As an
- *  opening against the share of the bursting load, on that model's 545 m2. */
-const TEAR_OPENING = 1.5e-5, TEAR_EXPONENT = 22;
+/**
+ * How far a reinforced wall has stretched, beyond springing back, when its bars
+ * part. Averaged over the wall, as it gives first at hatches and penetrations.
+ * Sandia's 1:6 reinforced model got to 1.5 to 2% and had not burst; the bar
+ * alone has to manage 9% (ASTM A615). 4% is the middle of those, and a judgement.
+ */
+const PARTING_STRAIN = 0.04, YIELD_STRAIN = 414e6 / 200e9;
+/**
+ * Hole torn in the liner per m2 of wall, over the square of that stretch.
+ *
+ * FITTED at one point: the 1:6 model lost about 5000% of its mass a day at 1.0
+ * MPa, some 15 cm2, when it had stretched about 1.75% (OSTI 10191198, SAND2008-4249P).
+ * ASSUMED: the square. Tears get longer as they get wider, so each goes as the
+ * stretch. If they only widened (the first power), a wall about to part would be
+ * open 40% as far. Nothing measured goes past that model's end.
+ */
+const TEAR_OPENING = 0.027;
+
+/** Plastic stretch of a reinforced wall at this share of its bursting load: bars
+ *  that yield, then harden along a parabola to their ultimate strength, where
+ *  they part. A wall loaded past that has parted, and has stretched no further. */
+export function wallStretch(load: number): number {
+  if (load <= REBAR_YIELD_SHARE) return 0;
+  const whole = PARTING_STRAIN - YIELD_STRAIN;
+  return load >= 1 ? whole : whole * (1 - Math.sqrt((1 - load) / (1 - REBAR_YIELD_SHARE)));
+}
+/** m2 per m2 of reinforced wall. */
+export function tearOpening(load: number): number {
+  return TEAR_OPENING * wallStretch(load) ** 2;
+}
 
 /** Share of a seal's life used up per second at `T` kelvin. */
 export function sealDamageRate(T: number): number {
@@ -124,12 +158,14 @@ export interface LeakState {
   sealDamage: number;    // life used up; 1 = half of them gone
   /** The most the wall has been loaded, over what it could then hold. */
   worstLoad: number;
+  /** A welded steel wall, which does not tear until it splits. Absent = reinforced concrete. */
+  plate?: true;
 }
 
 export function leakArea(l: LeakState): { asBuilt: number; seals: number; tears: number; total: number } {
   const asBuilt = l.envelope * l.asBuilt;
   const seals = l.envelope * SEAL_OPENING * sealsLost(l.sealDamage);
-  const tears = l.envelope * TEAR_OPENING * l.worstLoad ** TEAR_EXPONENT;
+  const tears = l.plate ? 0 : l.envelope * tearOpening(l.worstLoad);
   return { asBuilt, seals, tears, total: asBuilt + seals + tears };
 }
 
@@ -187,7 +223,7 @@ export const ventId = (nodeId: string): string => `${nodeId}-vent`;
  * panel's or a filter's strength; `windSpeed` is m/s at 10 m.
  */
 export function openBuilding(
-  building: Shell & { id: string; label?: string; sealing?: string; ventArea?: number; ventPressure?: number; fanRunning?: boolean } & ExhaustSpec,
+  building: Shell & { id: string; label?: string; sealing?: string; steelForm?: string; ventArea?: number; ventPressure?: number; fanRunning?: boolean } & ExhaustSpec,
   rooms: readonly FlowNode[], outsideId: string, state: SimulationState, scatter: () => number, windSpeed: number,
 ): void {
   if (!(windSpeed >= 0)) throw new Error(`[Leakage] a wind of ${windSpeed} m/s`);
@@ -213,6 +249,7 @@ export function openBuilding(
       const leak: LeakState = {
         buildingId: building.id, ...(face ? { face } : {}), envelope: area,
         asBuilt: SEALING[sealingOf(building)].opening, sealDamage: 0, worstLoad: 0,
+        ...(building.steelForm === 'plate' ? { plate: true as const } : {}),
       };
       state.flowConnections.push({
         ...opening(leakId(node.id, face), node, outside, leakArea(leak).total, bottom, top), leak,

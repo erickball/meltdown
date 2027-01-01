@@ -229,6 +229,8 @@ export type BuildingSteelForm = 'plate' | 'rebar';
 /** ASTM A615 Grade 60 reinforcing bar. */
 const REBAR_YIELD = 414e6;     // Pa
 const REBAR_ULTIMATE = 620e6;  // Pa
+/** The share of a rebar wall's burst load at which its bars yield. */
+export const REBAR_YIELD_SHARE = REBAR_YIELD / REBAR_ULTIMATE;
 /** Rebar stress at the DESIGN pressure: 0.9 f_y under 1.5x the pressure. */
 const REBAR_DESIGN_STRESS = 0.9 * REBAR_YIELD / 1.5;
 
@@ -614,6 +616,38 @@ export function buildingRatingForWall(spec: BuildingSpec, wall: number): number 
     if (buildingWalls(spec, mid).wall < wall) lo = mid; else hi = mid;
   }
   return 0.5 * (lo + hi);
+}
+
+/**
+ * Buildings saved before there was a steel form have a wall thickness that
+ * nothing used: the simulator sized its own from the rating. This makes the two
+ * agree, in place. The rating and the thickness stay as saved and the steel
+ * fraction gives way, which leaves the building exactly as strong, since a
+ * membrane's strength goes as thickness times steel. A wall too thin for its
+ * rating even as solid bar becomes as thick as the rating needs.
+ */
+export function migrateBuildingWall(b: any): void {
+  if (b.steelForm !== undefined || !(b.steelFraction > 0) || !(b.wallThickness > 0) || !(b.pressureRating > 0)) return;
+  b.steelForm = 'rebar';
+  const sized = (f: number): number => buildingWalls(buildingSpecOf({ ...b, steelFraction: f }), b.pressureRating).wall;
+  const needs = sized(b.steelFraction);
+  if (Math.abs(needs - b.wallThickness) <= 0.01 * b.wallThickness) return;
+  const was = `${b.wallThickness} m and ${(100 * b.steelFraction).toPrecision(3)}% steel`;
+  if (sized(1) > b.wallThickness) {
+    b.wallThickness = needs;
+  } else {
+    // Less steel, thicker wall
+    let lo = 0, hi = 1;
+    for (let i = 0; i < 60; i++) {
+      const mid = 0.5 * (lo + hi);
+      if (sized(mid) > b.wallThickness) lo = mid; else hi = mid;
+    }
+    b.steelFraction = hi;
+  }
+  console.warn(
+    `[WallSizing] building '${b.label ?? b.id}' was saved with ${was}, which its ${b.pressureRating} bar rating ` +
+    `does not come to (it was being run with a ${needs.toFixed(2)} m wall). It is now ` +
+    `${b.wallThickness.toFixed(2)} m and ${(100 * b.steelFraction).toPrecision(3)}% steel, for the same rating.`);
 }
 
 /** Static ceiling for the rating field: solid plate, best material, cylinder. */
