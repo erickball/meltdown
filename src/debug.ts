@@ -2,6 +2,7 @@
  * Debug utilities for monitoring simulation state
  */
 
+import { traceDemand } from './simulation/trace-heating';
 import { leakArea } from './simulation/building-leakage';
 import { aerosolMass, countMedianDiameter, PARTICLES_PER_MOL } from './simulation/aerosol';
 import { exchangeLegs } from './simulation/operators/exchange-flow';
@@ -579,7 +580,9 @@ export function updateDebugPanel(
       if (liquid !== WATER) {
         html += `<span style="font-size: 9px; color: #888; margin-left: 10px;">${liquid.name}, ρ=${formatDensity(massKg / node.volume)}, ` +
           `level ${(100 * nodeLiquidLevelFraction(node)).toFixed(1)}%, ` +
-          `${(node.fluid.temperature - liquid.triplePoint).toFixed(0)} K above freezing` +
+          (liquid.solidFraction(node.fluid.temperature) > 0 ? `<span class="debug-warning">${(100 * liquid.solidFraction(node.fluid.temperature)).toFixed(0)}% frozen</span>`
+            : `${(node.fluid.temperature - liquid.freezes).toFixed(0)} K above freezing`) +
+          (node.traceHeating ? `, trace heating ${node.heaterPowered === false ? 'without power' : `${(traceDemand(node) / 1e3).toFixed(1)} of ${(node.traceHeating / 1e3).toFixed(0)} kW`}` : '') +
           `${ncgMoles > 0 ? `, cover gas ${ncgMoles.toFixed(0)} mol` : ''}</span><br>`;
         continue;
       }

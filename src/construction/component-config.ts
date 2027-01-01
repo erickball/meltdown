@@ -1,5 +1,6 @@
 // Component configuration definitions and dialog system
 
+import { TRACE_MARGIN } from '../simulation/trace-heating';
 import { SEALING, leakFigures } from '../simulation/building-leakage';
 import { DEFAULT_STACK_HEIGHT, vacuumHeld } from '../simulation/building-exhaust';
 import { hxTubeLength, hxTubeVolumes, hxShellSideVolume, type HxTubeGeometry } from '../simulation/hx-bundles';
@@ -153,6 +154,15 @@ const COOLANT_OPTION: ComponentOption = {
   help: 'What this is filled with. A circuit has one liquid, so changing it here changes everything already piped to this. ' +
     'Two liquids pass heat to each other only through the tubes of a heat exchanger. Salts and metals do not boil here, and ' +
     'must be kept hot enough not to freeze. The space above them is filled with argon unless another gas is given.',
+};
+
+/** Heating wires round a part that holds something which freezes. */
+const TRACE_OPTION: ComponentOption = {
+  name: 'traceHeating', type: 'number', label: 'Trace Heating', default: 0, min: 0, max: 10000, step: 1, unit: 'kW',
+  dependsOn: { field: 'coolant', value: Object.keys(COOLANTS).filter(id => id !== WATER.id) },
+  help: `Heating wires round the outside, which come on by themselves as the liquid nears freezing and hold it about ` +
+    `${TRACE_MARGIN} °C above, up to this much. Something standing idle loses its heat in hours, and a pipe that freezes is blocked. ` +
+    'They need electric power. A few kilowatts hold a pipe; a large tank needs tens.',
 };
 
 /** A dialog's computed wall, in mm, from the shared sizing (wall-sizing.ts). */
@@ -354,6 +364,7 @@ export const componentDefinitions: Record<string, {
       { name: 'name', type: 'text', label: 'Name', default: 'Tank' },
       { name: 'nqa1', type: 'checkbox', label: 'Use nuclear quality assurance standard', default: false, help: NQA1_HELP },
       COOLANT_OPTION,
+      TRACE_OPTION,
       MATERIAL_OPTION,
       { name: 'elevation', type: 'number', label: 'Elevation (Bottom)', default: 0, min: -50, max: 100, step: 0.5, unit: 'm', help: 'Height of tank bottom above ground level' },
       { name: 'volume', type: 'number', label: 'Volume', default: 10, min: 0.1, max: 5000, step: 0.1, unit: 'm³', help: 'Coupled to diameter: editing either one recalculates the other from the height' },
@@ -478,6 +489,7 @@ export const componentDefinitions: Record<string, {
       { name: 'name', type: 'text', label: 'Name', default: 'Pipe' },
       { name: 'nqa1', type: 'checkbox', label: 'Use nuclear quality assurance standard', default: false, help: NQA1_HELP },
       COOLANT_OPTION,
+      TRACE_OPTION,
       MATERIAL_OPTION,
       // syncExempt: the model recomputes length from the endpoint positions,
       // so a typed length is only a request, not the stored value
@@ -525,6 +537,7 @@ export const componentDefinitions: Record<string, {
       { name: 'name', type: 'text', label: 'Name', default: 'Valve' },
       { name: 'nqa1', type: 'checkbox', label: 'Use nuclear quality assurance standard', default: false, help: NQA1_HELP },
       COOLANT_OPTION,
+      TRACE_OPTION,
       MATERIAL_OPTION,
       { name: 'type', type: 'select', label: 'Valve Type', default: 'gate', options: [
         { value: 'gate', label: 'Gate Valve' },
@@ -566,6 +579,7 @@ export const componentDefinitions: Record<string, {
       { name: 'name', type: 'text', label: 'Name', default: 'Check Valve' },
       { name: 'nqa1', type: 'checkbox', label: 'Use nuclear quality assurance standard', default: false, help: NQA1_HELP },
       COOLANT_OPTION,
+      TRACE_OPTION,
       MATERIAL_OPTION,
       { name: 'type', type: 'select', label: 'Check Valve Type', default: 'swing', options: [
         { value: 'swing', label: 'Swing Check' },
@@ -600,6 +614,7 @@ export const componentDefinitions: Record<string, {
       { name: 'name', type: 'text', label: 'Name', default: 'Relief Valve' },
       { name: 'nqa1', type: 'checkbox', label: 'Use nuclear quality assurance standard', default: true, help: NQA1_HELP },
       COOLANT_OPTION,
+      TRACE_OPTION,
       MATERIAL_OPTION,
       { name: 'diameter', type: 'number', label: 'Diameter', default: 0.15, min: 0.025, max: 0.5, step: 0.025, unit: 'm' },
       { name: 'pressureRating', type: 'number', label: 'Pressure Rating', default: 200, min: 1, max: BODY_RATING_MAX, step: 5, unit: 'bar', codeLimit: codeRatingLimit('seamless', 'inner'), help: 'Body design pressure - should comfortably exceed the set pressure. Burst point and cost follow the rating.' + CODE_LIMIT_HELP },
@@ -663,6 +678,7 @@ export const componentDefinitions: Record<string, {
       { name: 'name', type: 'text', label: 'Name', default: 'Pump' },
       { name: 'nqa1', type: 'checkbox', label: 'Use nuclear quality assurance standard', default: false, help: NQA1_HELP },
       COOLANT_OPTION,
+      TRACE_OPTION,
       MATERIAL_OPTION,
       { name: 'elevation', type: 'number', label: 'Elevation', default: 0, min: -20, max: 50, step: 0.5, unit: 'm', help: 'Height above ground level (negative for basement placement, e.g. condensate pumps)' },
       { name: 'type', type: 'select', label: 'Pump Type', default: 'centrifugal', help: 'Decides the pump curve, how much head the pump keeps when it cavitates or draws in vapour, and what it costs. A centrifugal pump loses head as its flow rises. A positive displacement pump moves nearly the same flow against any pressure, set by its speed; a built-in relief valve opens at 1.25 times the rated head so a shut line does not burst.', options: [
@@ -1743,6 +1759,14 @@ const POWERED_DEFINITIONS: Record<string, [string, string]> = {
     'Low-voltage AC (e.g. 480 V). Without power the valve stays where it is (fail as-is): neither a controller nor the operator can stroke it.'],
   'porv': ['Solenoid Supply',
     'DC control power. The PORV is held open by its solenoid: with no DC power it closes and cannot relieve.'],
+  'tank': ['Heating Supply',
+    'Low-voltage AC (e.g. 480 V) for trace heating. On a dead bus it heats nothing. (Only a tank with trace heating needs one.)'],
+  'check-valve': ['Heating Supply',
+    'Low-voltage AC (e.g. 480 V) for trace heating. On a dead bus it heats nothing. (Only a valve with trace heating needs one.)'],
+  'relief-valve': ['Heating Supply',
+    'Low-voltage AC (e.g. 480 V) for trace heating. On a dead bus it heats nothing. (Only a valve with trace heating needs one.)'],
+  'pipe': ['Heating Supply',
+    'Low-voltage AC (e.g. 480 V) for trace heating. On a dead bus it heats nothing. (Only a pipe with trace heating needs one.)'],
   'pressurizer': ['Heater Supply',
     'Low-voltage AC (e.g. 480 V). Heaters on a dead bus heat nothing. (Only a pressurizer with heaters needs one.)'],
   'scram-controller': ['Cabinet Power',
@@ -2783,7 +2807,7 @@ export class ComponentDialog {
         help.textContent = liquid === WATER ? help.dataset.forWater
           : input?.id === 'option-initialNcg' ? 'The cover gas: these set its mix, and the pressure above how much there is. None given, it is argon.'
           : input !== temperatureInput ? ''
-            : `Freezes at ${(liquid.triplePoint - 273.15).toFixed(0)} °C` +
+            : `Freezes at ${(liquid.freezes - 273.15).toFixed(0)} °C` +
               (liquid.breaksDown ? `, breaks down above about ${(liquid.breaksDown.above - 273.15).toFixed(0)} °C` : '');
       }
       if (liquid !== WATER) temperatureInput.max = (liquid.criticalTemperature - 273.15).toFixed(0);
@@ -3523,7 +3547,7 @@ export class ComponentDialog {
 
       const liquid = coolantById(properties.coolant);
       if (option.name === 'initialTemperature' && liquid !== WATER) {
-        const [low, high] = [liquid.triplePoint - 273.15, liquid.criticalTemperature - 273.15];
+        const [low, high] = [liquid.freezes - 273.15, liquid.criticalTemperature - 273.15];
         const used = document.getElementById('option-matchUpstream') as HTMLInputElement | null;
         if (!used?.checked && !(value > low && value < high)) {
           return `${label}: ${liquid.name} freezes at ${low.toFixed(0)} °C and is modelled up to ${high.toFixed(0)} °C, so ${value} will not do`;

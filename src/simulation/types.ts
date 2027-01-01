@@ -498,6 +498,8 @@ export interface PhaseTraffic {
 export interface FlowNode {
   /** It has been said that the liquid here is too hot to last (liquid-limits.ts). */
   saidBreaksDown?: boolean;
+  /** How far into freezing it has been said to be: begun, or set (liquid-limits.ts). */
+  saidFreezing?: 'begun' | 'set';
   id: string;
   /** The fuel a core of one node holds, from `bottom` to `top` metres above
    *  its floor, as the resistance the whole of it is to the whole flow. A hole
@@ -605,8 +607,10 @@ export interface FlowNode {
   heaterPower?: number;
   // Installed heater capacity (W) - upper bound for heater actuators.
   heaterCapacity?: number;
-  // false = the heaters' electrical supply is dead, so heaterPower heats
-  // nothing (the setting is kept; the heat comes back with the power).
+  // W - what trace heating round it can give at most (trace-heating.ts).
+  traceHeating?: number;
+  // false = the heaters' electrical supply is dead, so heaterPower (and trace
+  // heating) heats nothing (the setting is kept; the heat comes back with the power).
   // Absent = powered, which is every plant without the electrical model.
   // Written by the electrical solve (simulation/electrical.ts).
   heaterPowered?: boolean;

@@ -192,6 +192,15 @@ export function criticalFlow(s: Stream): CriticalFlow {
   if (s.water > 0 && s.T < T_HIGH) {
     const T = Math.max(T_LOW, s.T);
     const boils = s.water < 1 ? s.P : coolant.saturationPressure(T);
+    // Salt or metal far from boiling: nothing in it can flash, and it goes as
+    // fast as the pressure drives it. (At the 1e-11 Pa of a salt near freezing
+    // the vapour is 1e15 m³/kg, and rounding in the share of it choked a full
+    // pipe to a fiftieth, from one moment to the next. Liquid water is never
+    // under 600 Pa)
+    if (s.water === 1 && boils < 1) {
+      const v0 = 1 / coolant.saturatedLiquidDensity(T), drop = Math.max(0, s.P0 - boils) * v0;
+      return { G: Math.sqrt(2 * drop) / v0, P: boils, drop, v0 };
+    }
     return equilibriumPeak(coolant, T, steam, s.gas, s.gasMolesPerKg, s.gasCp, Math.max(0, s.P0 - boils), 0);
   }
   // Dry, or too near the critical point for steam and water to differ

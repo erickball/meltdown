@@ -288,6 +288,7 @@ export function readComponentOption(optionName: string, component: Record<string
     }
     // Absent is off, whatever a new pressurizer starts with
     if (optionName === 'twoRegions') return component.twoRegions ?? false;
+    if (optionName === 'traceHeating') return component.traceHeating ?? 0;
     // Pressurizer heaters: stored as capacity in W (what the simulation uses)
     if (optionName === 'heaterPower' && component.heaterCapacity !== undefined) {
       return component.heaterCapacity / 1e6; // W to MW

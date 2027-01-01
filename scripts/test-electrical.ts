@@ -8,7 +8,8 @@ import { pumpMotorRatedW } from '../src/simulation/electrical-rules';
 import { supplyStatus, unwiredParts } from '../src/construction/electrical-wiring';
 import { unpoweredParts } from '../src/render/power-badge';
 import type { PlantState, PlantComponent } from '../src/types';
-import type { SimulationState } from '../src/simulation/types';
+import type { FlowNode, SimulationState } from '../src/simulation/types';
+import { coolantById } from '../src/simulation/coolant';
 
 let failures = 0;
 function check(cond: boolean, what: string): void {
@@ -291,6 +292,31 @@ console.log('\n[10] Wiring as designed: supply status, the auto-wire report, the
   const badgesRunning = unpoweredParts(station(), s, false);
   check(badgesRunning.includes('P1') && badgesRunning.includes('brk') && !badgesRunning.includes('C1'),
     `running: badges follow the solve - open breaker and its pump (${badgesRunning.join(', ')})`);
+}
+
+console.log('\nTrace heating: power from the bus while the salt is cold, none when the bus is dead');
+{
+  const salt = { coolant: 'nitrate' }, freezes = coolantById('nitrate').freezes;
+  const plant = station({ V1: { fluid: salt, traceHeating: 2 } });
+  plant.components.set('L1', comp({ id: 'L1', type: 'pipe', label: 'Salt line', fluid: salt, traceHeating: 5, powerSupplyId: 'lv' }));
+  plant.components.set('W1', comp({ id: 'W1', type: 'pipe', label: 'Water line', fluid: {}, traceHeating: 5 }));
+  plant.components.set('K1', comp({ id: 'K1', type: 'valve', valveType: 'check', fluid: salt, traceHeating: 1 }));
+  const s = simFor(plant);
+  for (const [id, kW] of [['L1', 5], ['V1', 2], ['K1', 1]] as const) {
+    s.flowNodes.set(id, { id, traceHeating: kW * 1e3, fluid: { ...salt, temperature: freezes } } as unknown as FlowNode);
+  }
+  const pipe = s.flowNodes.get('L1')!;
+  solveElectrical(s, 0);
+  check(load(s, 'L1')?.kind === 'heater' && !load(s, 'W1'), 'the salt line is a load, the water line is not');
+  check(near(load(s, 'L1').demandW, 5e3, 1e-9) && pipe.heaterPowered === true, 'cold: full power');
+  check(near(load(s, 'V1').demandW, 2e3, 1e-9), "a valve's is on its operator's supply");
+  check(load(s, 'K1').powered === false && s.flowNodes.get('K1')!.heaterPowered === false, 'unwired: none');
+  pipe.fluid.temperature = freezes + 50;
+  solveElectrical(s, 0);
+  check(load(s, 'L1').demandW === 0, 'hot: none');
+  applyElectricalCommand(s, 'sy', 'offsite-lost');
+  run(s, 0.5);
+  check(pipe.heaterPowered === false && s.flowNodes.get('V1')!.heaterPowered === false, 'bus dead: none');
 }
 
 if (failures > 0) {

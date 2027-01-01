@@ -43,6 +43,7 @@ import { solveMixtureState, nodeGasVolume, type MixtureState } from '../mixture-
 import { simulationConfig } from '../types';
 import { GAP_TIME } from './rod-burst';
 import { sicDamageRate, trisoFailedFraction, type TrisoKernel } from '../triso';
+import { traceDemand } from '../trace-heating';
 import { AEROSOL_MOL_PER_KG } from '../aerosol';
 /** kg/mol of the two classes the lumped volatile pool comes out as. */
 const M_CS = GAS_PROPERTIES.Cs.molecularWeight, M_I = GAS_PROPERTIES.I.molecularWeight;
@@ -1198,7 +1199,7 @@ export function liquidWallHeatTransfer(
     const h_forced = coolant.boilingCurve || conn.pebbleBedArea
       ? forcedConvection(conn, totalMassFlow, Re, Pr, k, mu, D)
       : (conn.bundleFactor ?? 1) * k / D * forcedNusselt(Re, Pr,
-        mu / coolant.liquidViscosity(Math.max(coolant.triplePoint, state.thermalNodes.get(conn.thermalNodeId)?.temperature ?? T)),
+        mu / coolant.liquidViscosity(Math.max(coolant.freezes, state.thermalNodes.get(conn.thermalNodeId)?.temperature ?? T)),
         conn.roughness ? roughWallFactor(Re, conn.roughness / D, Pr) : 1);
 
     // Natural convection, replacing a flat 500 W/m²-K floor. Churchill-Chu on
@@ -1977,7 +1978,7 @@ export class HeatGenerationRateOperator implements RateOperator {
     // Heaters on a dead bus heat nothing (electrical.ts; absent = powered).
     for (const [id, node] of state.flowNodes) {
       if (node.isBoundary) continue;
-      const q = node.heaterPowered === false ? 0 : (node.heaterPower ?? 0);
+      const q = node.heaterPowered === false ? 0 : (node.heaterPower ?? 0) + traceDemand(node);
       if (q > 0) {
         const existing = rates.flowNodes.get(id);
         if (existing) {
