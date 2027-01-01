@@ -255,7 +255,7 @@ export function failPenetrations(wall: BurstState, state: SimulationState, dt: n
 }
 
 /** Larson-Miller life (s) at a share of the cold strength. */
-function creepLife(share: number, T: number): number {
+export function creepLife(share: number, T: number): number {
   const m = MATERIALS[PENETRATION_MATERIAL];
   return 3600 * 10 ** ((m.lmA - m.lmB * Math.log10(share)) / T - m.lmC);
 }

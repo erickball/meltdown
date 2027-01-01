@@ -133,6 +133,8 @@ export interface FrictionPassage {
   /** ...and as built: the core, this passage's share of its flow, and its length
    *  (operators/rod-collapse.ts reshapes it as the rods come down). */
   rods?: { core: string; share: number; length: number };
+  /** Velocity heads lost besides, at this passage's own speed. */
+  formLoss?: number;
   /** Another way from the same place to the same place: the flow divides so that
    *  both lose the same pressure. */
   beside?: FrictionPassage;
@@ -426,6 +428,7 @@ export function passageFriction(
         `Wall friction is derived from geometry, so a passage without it cannot ` +
         `be charged for - give it a length, a bore and an area, or do not declare it.`);
     }
+    if (p.formLoss) lin += w * p.formLoss * m / (2 * rho * A * A);   // (constant coefficient: nothing in dlin)
     if (p.pebbleDiameter) {
       const { coefficient, logSlope } = pebbleBedLoss(m / A, mu, p.pebbleDiameter);
       const term = w * coefficient * L / (2 * rho * A);

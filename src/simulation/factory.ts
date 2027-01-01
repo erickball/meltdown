@@ -107,6 +107,8 @@ import { terrainHeightAt, buildTerrainModel } from './terrain';
 import type { TerrainSpec } from '../terrain-types';
 import { createSurfaceWaterState } from './operators/surface-water';
 import { streamCriticalFlow, NOZZLE_DISCHARGE_COEFF, nodePortElevation, nodeBulkDensity, drawAtEnd } from './operators/connection-hydraulics';
+import { addCorePlate } from './operators/core-plate';
+import { PIN_PRESSURE_SHARE } from './operators/rod-burst';
 import { ROUGHNESS_DRAWN_TUBING, type FrictionPassage } from './pipe-friction';
 import { collapseInlineValves } from './collapse-valves';
 import { bundleRadiatingArea, divideWall, wallCuts } from './wall-sections';
@@ -1248,6 +1250,8 @@ export function createSimulationFromPlant(plantStateIn: PlantState): SimulationS
             coreArea: geo!.coreArea, freeArea: geo!.freeFlowArea, bypassArea: geo!.passageArea - geo!.freeFlowArea,
             hydraulicDiameter: geo!.flowHydraulicDiameter, roughness: ROUGHNESS_DRAWN_TUBING,
             fuelVolume: pellets, cladVolume: geo!.rodCrossSection * activeH - pellets, damage: 0,
+            rodDiameter: geo!.rodDiameter, cladThickness: geo!.cladThickness, burst: 0, ballooned: 0, gapOwed: 0,
+            pinPressure: PIN_PRESSURE_SHARE * ratedPressure(component, plantState),
           };
         }
       }
@@ -1365,6 +1369,7 @@ export function createSimulationFromPlant(plantStateIn: PlantState): SimulationS
           });
 
           addPenetrations(vesselComp, vesselNode, state);
+          if (fuelNode?.rodBundle && cladNode) addCorePlate(state, fuelNode, cladNode, vesselId!, component.label || 'Core');
 
           // Corium heat transfer (pool -> lower head, pool -> water quench)
           // lives in CoriumRelocationRateOperator with MASS-SCALED contact
@@ -7489,6 +7494,12 @@ function divideCoreWalls(
  * across and as deep as the weld; the head behind is thick beside that, so
  * heat spreads into it as from a disc on a half-space, 2 k D.
  */
+/** Pa: what the vessel round a core is rated for; a core that stands in none goes by its coolant. */
+function ratedPressure(core: PlantComponent, plantState: PlantState): number {
+  const vessel = (core.containedBy ? plantState.components.get(core.containedBy) : core) as any;
+  return vessel?.pressureRating > 0 ? vessel.pressureRating * 1e5 : (core as any).fluid?.pressure ?? 101325;
+}
+
 function addPenetrations(vessel: PlantComponent, vesselNode: FlowNode, state: SimulationState): void {
   const count = (vessel as ReactorVesselComponent).bottomPenetrations ?? 0;
   if (count === 0) return;

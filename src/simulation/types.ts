@@ -307,7 +307,18 @@ export interface ThermalNode {
     hydraulicDiameter: number; roughness: number;
     fuelVolume: number; cladVolume: number;
     damage: number;
+    /** What the cladding has to hold in (operators/rod-burst.ts): the gas in the
+     *  rods at 620 K (Pa), the part of them burst, the part that swelled first,
+     *  and how much of the core's gas and volatiles burst rods have yet to let out. */
+    rodDiameter: number; cladThickness: number;
+    pinPressure: number; burst: number; ballooned: number; gapOwed: number;
   };
+
+  /** The plate a core of rods stands on (operators/core-plate.ts): `load` is the
+   *  kg it was built to carry, `creep` how much of its life is used up. */
+  corePlate?: { fuelNodeId: string; load: number; creep: number; failed: boolean };
+  /** What held this up has gone, and it is falling into what it relocatesTo. */
+  unsupported?: true;
 
   // Cladding oxidation state (only for cladding nodes)
   // Zr + 2H₂O → ZrO₂ + 2H₂ (exothermic: 586 kJ/mol Zr)
@@ -1132,6 +1143,9 @@ export interface ConvectionConnection {
   // connection that does not care is unaffected.
   flowPassageArea?: number;
   flowHydraulicDiameter?: number;
+  /** W - the most this surface can boil off: the steam coming out of a bed of
+   *  rubble keeps more water from getting in (operators/rod-collapse.ts). */
+  boilingLimit?: number;
   /** m2 - surfaceArea before any of the rods came down (operators/rod-collapse.ts). */
   builtArea?: number;
   /** What flow ALONG a rod bundle carries over a round tube of the same

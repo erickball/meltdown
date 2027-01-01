@@ -32,8 +32,19 @@ const near = (a: number, b: number, tol: number, what: string): void => assertBe
 const loss = (s: SimulationState, m: number): number => passageFriction([s.flowNodes.get('cb-1')!.fuelPassage!.passage], m, 0.72, 4.4e-5).dP;
 
 test('rods stand as long as the table says, and years in normal running', () => {
-  for (const [T, t] of [[2090, 36000], [2500, 3600], [2600, 300], [2700, 30]]) near(rodLife(T), t, 1e-9, `s at ${T} K`);
-  assert(rodLife(1200) > 1e8 && rodLife(2400) > 3600 && rodLife(2800) < 30, 'in between and beyond');
+  // NUREG/CR-7008 Table 3-1, linear in between
+  for (const [T, t] of [[2100, 36000], [2300, 19800], [2500, 3600], [2600, 300]]) near(rodLife(T), t, 1e-9, `s at ${T} K`);
+  assert(rodLife(2090) === Infinity && rodLife(2095) === 72000 && rodLife(2700) < 30, 'below and beyond');
+});
+
+test('metal inside the oxide holds rods up', () => {
+  const s = hotCore(2300, 0), clad = s.thermalNodes.get('cb-1-clad')!, damage = () => s.thermalNodes.get('cb-1-fuel')!.rodBundle!.damage;
+  clad.oxidation!.oxidizedFraction = 0.8;
+  new RodCollapseOperator().applyConstraints(s, 3600);
+  assert(damage() === 0, 'they age with a fifth of the metal left');
+  clad.oxidation!.oxidizedFraction = 0.95;
+  new RodCollapseOperator().applyConstraints(s, 3600);
+  near(damage(), 1 / 5.5, 1e-9, 'lives in an hour');
 });
 
 test('half are down after one life, and none at power', () => {

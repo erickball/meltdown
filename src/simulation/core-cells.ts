@@ -80,9 +80,10 @@ export function fuelToHole(node: FlowNode, z: number): FrictionPassage[] | undef
   if (!fuel) return undefined;
   const length = Math.abs(Math.max(fuel.bottom, Math.min(fuel.top, z)) - (fuel.bottom + fuel.top) / 2);
   if (!(length > 0)) return undefined;
-  const { rods, beside } = fuel.passage, part = length / (fuel.top - fuel.bottom);
+  const { rods, beside, formLoss } = fuel.passage, part = length / (fuel.top - fuel.bottom);
   return [{
     ...fuel.passage, length: fuel.passage.length * part, ...(rods ? { rods: { ...rods, length } } : {}),
+    ...(formLoss ? { formLoss: formLoss * part } : {}),
     ...(beside ? { beside: { ...beside, length: beside.length * part } } : {}),
   }];
 }

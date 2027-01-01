@@ -683,8 +683,8 @@ export function transplantSimulationState(
       console.warn(`[Resume] Thermal node '${thermalId}' rebuilt differently despite no edit - re-initializing.`);
       continue;
     }
-    // (a save from before rods could collapse)
-    if (freshThermal.rodBundle && !savedThermal.rodBundle) savedThermal.rodBundle = freshThermal.rodBundle;
+    // (a save from before rods could collapse, or burst)
+    if (freshThermal.rodBundle) savedThermal.rodBundle = { ...freshThermal.rodBundle, ...savedThermal.rodBundle };
     fresh.thermalNodes.set(thermalId, savedThermal);
   }
 

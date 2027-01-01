@@ -429,6 +429,13 @@ export function updateDebugPanel(
         if (rust > 0.001) {
           html += ` <span class="debug-warning" title="Fraction of this steel oxidized by steam (Fe + H₂O → FeO + H₂) and air">ox ${(rust * 100).toFixed(1)}%</span>`;
         }
+        const b = node.rodBundle;
+        if (b && b.burst > 0.001) {
+          html += ` <span class="debug-danger" title="How many of the fuel rods' claddings have burst under the gas inside them and let it out. Those that swelled first stand in the way of the flow.">rods burst ${(b.burst * 100).toFixed(0)}%</span>`;
+        }
+        if (node.corePlate && (node.corePlate.creep > 0.01 || node.corePlate.failed)) {
+          html += ` <span class="debug-danger" title="The steel under the core creeps when it is hot. At 100% it lets go, and the core falls into the lower head.">${node.corePlate.failed ? 'GAVE WAY' : `creep ${(node.corePlate.creep * 100).toFixed(0)}%`}</span>`;
+        }
         const shape = coreShape(state, node);
         if (shape && shape.standing < 0.999) {
           html += ` <span class="debug-danger" title="How many of the core's fuel rods still stand. The rest are a bed of rubble ${shape.rubbleHeight.toFixed(1)} m deep, which lets far less steam or water through. Oxidized rods come down after about an hour at 2230 °C, or 5 minutes at 2330 °C.">rods standing ${(shape.standing * 100).toFixed(0)}%</span>`;

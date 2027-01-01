@@ -55,7 +55,10 @@
 import type { FlowNode, SimulationState, ThermalNode } from '../types';
 import { RateOperator, StateRates, createZeroRates, ThermalNodeRates } from '../rk45-solver';
 import { boilingCurve, meltFraction, nodeHeatCapacity, solidHeatContent } from './rate-operators';
-import { meltDensity, meltPour, poolContactFraction, lowerHeadBoundary, lowerHeadBoundaryId } from './lower-head';
+import { fallRate, rubbleConductivity } from './core-plate';
+import { RUBBLE_DIAMETER } from './rod-collapse';
+import { PEBBLE_BED_VOID_FRACTION } from '../graphite';
+import { bowlDepth, meltDensity, meltPour, poolContactFraction, lowerHeadBoundary, lowerHeadBoundaryId } from './lower-head';
 import { saturatedLiquidDensity } from '../water-properties';
 import { nodeLiquidLevel } from './control-system';
 import { coreFuelState } from '../core-grid';
@@ -88,11 +91,11 @@ export function meltDrop(melt: ThermalNode, node: FlowNode): { diameter: number;
   return { diameter, speed: Math.sqrt(4 * g * lighter * diameter / (3 * DROP_DRAG * rhoW)) };
 }
 
-/** The same, and how hot the drops still are at that depth (K). */
-export function fallingMelt(melt: ThermalNode, node: FlowNode, depth: number): { heat: number; temperature: number } {
+/** The same, and how hot the drops still are at that depth (K). Solid pieces are as big as they are (`piece`, m). */
+export function fallingMelt(melt: ThermalNode, node: FlowNode, depth: number, piece?: number): { heat: number; temperature: number } {
   const Tw = node.fluid.temperature;
   if (!(depth > 0) || !(melt.temperature > Tw)) return { heat: 0, temperature: melt.temperature };
-  const { diameter: d, speed } = meltDrop(melt, node);
+  const drops = meltDrop(melt, node), d = piece ?? drops.diameter, speed = drops.speed * Math.sqrt(d / drops.diameter);
   let left = depth / speed;
   // Cool it in small steps until it has reached the floor
   const drop = { ...melt }, start = solidHeatContent(melt);
@@ -113,7 +116,7 @@ export function fallingMelt(melt: ThermalNode, node: FlowNode, depth: number): {
 }
 
 /** Where molten zirconium breaks out of the oxide on it (K; MELCOR's default). */
-const SHELL_BREAKS = 2400;
+export const SHELL_BREAKS = 2400;
 /** An oxide shell thinner than this holds nothing (m; MELCOR's default, from memory). */
 const SHELL_MIN = 1e-5;
 /** Where the oxide itself melts, in touch with the fuel: as the corium does (K). */
@@ -140,6 +143,21 @@ export function candlingRate(source: ThermalNode): number {
   return movable > 0 ? movable * Math.pow(melt - ONSET, 2) / TAU : 0;
 }
 
+/**
+ * W/m2-K from debris in the bowl to the steel under it. Melt stirs itself, and a
+ * crust is all that holds its heat back: about 1 MW/m2 at 2000 K of difference.
+ * A heap that is solid touches it less well (100 W/m2-K, NUREG/CR-7008 A-2) and
+ * has to conduct its heat out from its middle first.
+ */
+function poolToSteel(pool: ThermalNode, steel: ThermalNode): number {
+  const CRUST = 500, TOUCHING = 100, solid = 1 - meltFraction(pool), R = Math.sqrt(pool.surfaceArea / Math.PI);
+  const deep = bowlDepth(pool.mass / meltDensity(pool) / (1 - PEBBLE_BED_VOID_FRACTION), R);
+  const k = rubbleConductivity((pool.temperature + steel.temperature) / 2, HEAP_GAS);
+  return 1 / (1 / (CRUST * (1 - solid) + TOUCHING * solid) + solid * deep / (3 * k));
+}
+/** Hot steam (W/m-K). */
+const HEAP_GAS = 0.15;
+
 export class CoriumRelocationRateOperator implements RateOperator {
   name = 'CoriumRelocation';
 
@@ -162,7 +180,8 @@ export class CoriumRelocationRateOperator implements RateOperator {
         throw new Error(`[CoriumRelocation] ${source.id} relocates to '${source.relocatesTo}', ` +
           `which does not exist - factory wiring is broken`);
       }
-      const r = candlingRate(source);
+      const falling = fallRate(source, CoriumRelocationRateOperator.RESIDUAL);
+      const r = falling + (source.corePlate ? 0 : candlingRate(source));
       if (r <= 0) continue;
 
       const srcRates: ThermalNodeRates =
@@ -183,7 +202,9 @@ export class CoriumRelocationRateOperator implements RateOperator {
         arrival.slag += r * rust;
       }
       const pool = target.associatedVesselNode ? state.flowNodes.get(target.associatedVesselNode) : undefined;
-      const lost = pool && pool.fluid.phase !== 'vapor' ? fallingMeltHeat(source, pool, nodeLiquidLevel(pool)) : 0;
+      const depth = pool && pool.fluid.phase !== 'vapor' ? nodeLiquidLevel(pool) : 0;
+      const lost = depth > 0 ? ((r - falling) * fallingMelt(source, pool!, depth).heat
+        + falling * fallingMelt(source, pool!, depth, falling > 0 ? RUBBLE_DIAMETER : undefined).heat) / r : 0;
       if (lost > 0) {
         const wet = rates.flowNodes.get(pool!.id) || { dMass: 0, dEnergy: 0 };
         wet.dEnergy += r * lost;
@@ -222,7 +243,7 @@ export class CoriumRelocationRateOperator implements RateOperator {
           const vesselId = corium.associatedVesselNode;
           const head = vesselId ? state.thermalNodes.get(`${vesselId}-lowerhead`) : undefined;
           if (head) {
-            const Q = 500 * contact * (corium.temperature - head.temperature);
+            const Q = poolToSteel(corium, head) * contact * (corium.temperature - head.temperature);
             const corRates = rates.thermalNodes.get(coriumId) || { dTemperature: 0 };
             corRates.dTemperature -= Q / nodeHeatCapacity(corium);
             rates.thermalNodes.set(coriumId, corRates);
@@ -235,7 +256,7 @@ export class CoriumRelocationRateOperator implements RateOperator {
           // head's inside face and pass the heat on to it only slowly
           const welds = vesselId ? state.thermalNodes.get(`${vesselId}-penetrations`) : undefined;
           if (welds) {
-            const Q = 500 * welds.surfaceArea * poolContactFraction(corium) * (corium.temperature - welds.temperature);
+            const Q = poolToSteel(corium, welds) * welds.surfaceArea * poolContactFraction(corium) * (corium.temperature - welds.temperature);
             rates.thermalNodes.get(coriumId)!.dTemperature -= Q / nodeHeatCapacity(corium);
             const weldRates = rates.thermalNodes.get(welds.id) || { dTemperature: 0 };
             weldRates.dTemperature += Q / nodeHeatCapacity(welds);

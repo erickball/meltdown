@@ -39,6 +39,7 @@ import {
 import * as Water from '../water-properties';
 import { solveMixtureState, nodeGasVolume, type MixtureState } from '../mixture-properties';
 import { simulationConfig } from '../types';
+import { GAP_TIME } from './rod-burst';
 import { sicDamageRate, trisoFailedFraction, type TrisoKernel } from '../triso';
 import {
   totalMoles,
@@ -906,9 +907,15 @@ export function pairHeatWithFaceAt(
   // convection pass multiplied by nothing: two correlation sets, a
   // mixture-property sweep over every gas species, and a saturation
   // lookup, to scale a zero.
-  const h_liquid = liquidArea > 0
-    ? liquidWallHeatTransfer(flowNode, state, conn, D_flow, D_heater, cache).total
-    : 0;
+  const wetted = liquidArea > 0 ? liquidWallHeatTransfer(flowNode, state, conn, D_flow, D_heater, cache) : undefined;
+  let h_liquid = wetted?.total ?? 0;
+  if (wetted && conn.boilingLimit !== undefined && wetted.phaseChange > 0) {
+    // Either holds it back: the surface, or how fast water gets to it. Water
+    // at its boiling point has nothing else to do with heat than boil.
+    const boiled = flowNode.fluid.phase === 'two-phase' ? wetted.total : wetted.phaseChange;
+    const free = boiled * liquidArea * dT;
+    h_liquid -= boiled * free / (free + conn.boilingLimit);
+  }
   if (conn.risingGas) {
     // The gas passing over the exposed part is what comes up between the
     // rods. A wall below the dew point condenses the room's steam besides.
@@ -4646,12 +4653,15 @@ export class FissionProductReleaseOperator implements RateOperator {
       }
       if (![...ledgers.values()].some(g => g.availNoble > 0 || g.availVolatile > 0)) continue;
 
+      // What was loose in rods that have burst comes out whatever the fuel's temperature
+      const gap = (node.rodBundle?.gapOwed ?? 0) / GAP_TIME;
       const dNoblePerLedger = new Map<string, number>();
       const dVolatilePerLedger = new Map<string, number>();
       for (const loc of locations) {
         // Below ~1000 K the Arrhenius rate is < 1e-9/s (nothing in sim
         // lifetimes) - skip the map churn, not a behavioral threshold
-        if (loc.T < 1000 || loc.oxide <= 0) continue;
+        const fromGap = loc.ledgerId === id && loc.damageNodeId === id ? gap : 0;
+        if ((loc.T < 1000 && !(fromGap > 0)) || loc.oxide <= 0) continue;
         const targetNode = state.flowNodes.get(loc.target);
         if (!targetNode) continue;
 
@@ -4661,8 +4671,10 @@ export class FissionProductReleaseOperator implements RateOperator {
         const g = ledgers.get(loc.ledgerId)!;
         const share = g.oxide > 0 ? loc.oxide / g.oxide : 0;
         const arrhenius = Math.exp(-FissionProductReleaseOperator.Q_OVER_R / loc.T);
-        const dNoble = -g.availNoble * share * FissionProductReleaseOperator.K0_NOBLE * arrhenius;
-        const dVolatile = -g.availVolatile * share * FissionProductReleaseOperator.K0_VOLATILE * arrhenius;
+        const dNoble = -g.availNoble * share * FissionProductReleaseOperator.K0_NOBLE * arrhenius
+          - Math.min(g.availNoble, fp.initialNobleGas ?? 0) * fromGap;
+        const dVolatile = -g.availVolatile * share * FissionProductReleaseOperator.K0_VOLATILE * arrhenius
+          - Math.min(g.availVolatile, fp.initialVolatile ?? 0) * fromGap;
         dNoblePerLedger.set(loc.ledgerId, (dNoblePerLedger.get(loc.ledgerId) ?? 0) + dNoble);
         dVolatilePerLedger.set(loc.ledgerId, (dVolatilePerLedger.get(loc.ledgerId) ?? 0) + dVolatile);
 
