@@ -1359,6 +1359,15 @@ export function streamCriticalFlow(
 /** Default decay time constant for flow through a closed valve/check valve (s) */
 export const CLOSED_FLOW_DECAY_TAU = 0.1;
 
+/** Share of a pipe or valve that liquid (or what it freezes to) fills; 1 for
+ *  anything with a height, where it lies in a pool and is drawn as one. */
+export function filledShare(node: FlowNode): number {
+  const f = node.fluid;
+  if (node.height || f.phase === 'liquid') return f.phase === 'vapor' ? 0 : 1;
+  if (f.phase === 'vapor') return 0;
+  return Math.min(1, f.mass * (1 - f.quality) / coolantOf(node).saturatedLiquidDensity(f.temperature) / node.volume);
+}
+
 export interface ConnectionHydraulics {
   A: number;                 // flow area (m²)
   /** A reduced by valve/governor position - the area choking sees (m²) */
@@ -1660,7 +1669,12 @@ export function drawViscosity(node: FlowNode, draw: DrawComposition): number {
   const ncg = node.fluid.ncg;
   const muGas = ncg && totalMoles(ncg) > 0 ? mixtureViscosity(ncg, T) : 0;
 
-  const muLiquid = coolant.liquidViscosity(T);
+  let muLiquid = coolant.liquidViscosity(T);
+  if (coolant.solidFraction(T) > 0) {
+    // Frozen, it blocks the line as far as it fills it: gas goes past a crust
+    const runs = coolant.liquidViscosity(coolant.freezes), x = Math.min(1, Math.max(0, (filledShare(node) - 0.1) / 0.4));
+    muLiquid = runs * Math.pow(muLiquid / runs, x * x * (3 - 2 * x));
+  }
   const rhoVapor = nodeVaporDensity(node);
   const muVapor = rhoVapor > 0 ? coolant.vaporViscosity(T, rhoVapor) : muLiquid;
   // McAdams on the node's own quality; x = 0 or 1 recovers the pure phases.

@@ -8,6 +8,7 @@
 import { assert, assertBetween, buildSim, flowRate, report, run, test, totalMassAndEnergy, type Sim } from './lib/sim-harness';
 import { FLIBE, LEAD, LEAD_BISMUTH, NITRATE } from '../src/simulation/plain-liquid';
 import { forcedNusselt } from '../src/simulation/plain-convection';
+import { drawViscosity, type DrawComposition } from '../src/simulation/operators/connection-hydraulics';
 import { criticalFlow } from '../src/simulation/critical-flow';
 import type { Coolant } from '../src/simulation/coolant';
 import type { FlowNode } from '../src/simulation/types';
@@ -146,6 +147,15 @@ test('a pipe that freezes stops its loop, says so, and runs again when melted', 
   assert(said.some(m => /p2: lead is freezing/.test(m)) && said.some(m => /p2: the lead has frozen/.test(m)), said.join(' | '));
   const m = sim.solver.getMetrics();
   assert(m.totalSteps < 1600, `${m.totalSteps} steps`);
+});
+
+test('a crust in a pipe of gas does not stop the gas', () => {
+  const sim = loop(NITRATE, NITRATE.freezes - 40), p1 = sim.state.flowNodes.get('p1')!, f = p1.fluid, full = f.mass;
+  const mu = (share: number): number => {
+    Object.assign(f, { phase: 'two-phase', quality: 0, mass: share * full });
+    return drawViscosity(p1, { wLiquid: 0, wMixture: 1, wVapor: 0, rho: 1 } as DrawComposition);
+  };
+  assert(mu(0.05) < 2 * NITRATE.liquidViscosity(NITRATE.freezes) && mu(0.9) > 1e3, `${mu(0.05)} Pa s with a crust, ${mu(0.9)} nearly full`);
 });
 
 test('a loop standing idle freezes in hours, and trace heating holds it', () => {

@@ -5,6 +5,7 @@
  */
 import { coolantOf } from '../coolant';
 import type { ConstraintOperator } from '../rk45-solver';
+import { filledShare } from './connection-hydraulics';
 import { cloneSimulationState } from '../solver';
 import type { FlowNode, SimulationState } from '../types';
 
@@ -14,7 +15,8 @@ const BEGUN = 0.05, SET = 0.5, MELTED = 0.01;
 
 /** What is to be said of this node's freezing now; null for nothing new. */
 function freezing(node: FlowNode): { said: FlowNode['saidFreezing']; message?: string } | null {
-  if (node.fluid.phase === 'vapor') return null;
+  // (Not a trace of it in a pipe of gas)
+  if (filledShare(node) < 0.3 && !node.saidFreezing) return null;
   const liquid = coolantOf(node), solid = liquid.solidFraction(node.fluid.temperature), who = node.label ?? node.id;
   if (solid >= SET && node.saidFreezing !== 'set') {
     return { said: 'set', message: `${who}: the ${liquid.name} has frozen. Nothing flows through it until it is melted.` };
