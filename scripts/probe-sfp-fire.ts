@@ -12,6 +12,7 @@ import * as path from 'path';
 import { fileURLToPath } from 'url';
 import { buildSimFromFile, run } from './lib/sim-harness';
 import { hottest, rackOxidationPower, rackOxidized, rackSections } from '../src/simulation/rack-sections';
+import { fpClassMoles } from '../src/simulation/gas-properties';
 import { nodeLiquidLevel } from '../src/simulation';
 import { getCladdingOxidationPower } from '../src/simulation/operators/rate-operators';
 
@@ -42,7 +43,7 @@ try {
       const p = pool();
       const oxP = rackOxidationPower(clad(), getCladdingOxidationPower());
       const rel = sim.state.environmentalRelease as Record<string, number> | undefined;
-      const xe = rel?.Xe ?? 0, csi = rel?.CsI ?? 0;
+      const xe = rel?.Xe ?? 0, csi = fpClassMoles(rel);
       console.log(
         `${sim.state.time.toFixed(0).padStart(8)} ${nodeLiquidLevel(p).toFixed(2).padStart(8)} ` +
         `${(p.fluid.temperature - 273.15).toFixed(1).padStart(9)} ` +
