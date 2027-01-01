@@ -385,7 +385,8 @@ export function writeSimulationStateToPlant(sim: SimulationState, plant: PlantSt
         // inletFluid is live state (the design point is the separate sticky
         // designInletPressure, frozen by the factory at first build). For a
         // TD pump the base node is the drive-turbine steam path; its
-        // pump-side node has no IC fields and always re-inits when edited.
+        // pump-side node starts again as the design has it, which is as it is
+        // now if the design says anything (pumpFluid).
         if (!node) break;
         if (!c.inletFluid) c.inletFluid = { temperature: 550, pressure: 5.5e6, phase: 'vapor', flowRate: 0 };
         c.inletFluid.temperature = node.fluid.temperature;
@@ -393,6 +394,10 @@ export function writeSimulationStateToPlant(sim: SimulationState, plant: PlantSt
         c.inletFluid.phase = node.fluid.phase;
         c.inletFluid.quality = node.fluid.quality;
         if (node.governorValve !== undefined) c.governorValve = node.governorValve;
+        const pumped = sim.flowNodes.get(`${id}-pump`)?.fluid;
+        if (c.pumpFluid && pumped) {
+          Object.assign(c.pumpFluid, { temperature: pumped.temperature, pressure: pumped.pressure, phase: pumped.phase, quality: pumped.quality });
+        }
         break;
       }
 

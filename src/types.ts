@@ -553,6 +553,9 @@ export interface CoreBarrelComponent extends ComponentBase {
   /** 0-1, how full the core region is built when its fluid is two-phase and
    *  states no quality. */
   fillLevel?: number;
+  /** K, of the water coming into a boiling core of several levels: the lower
+   *  ones start with water still warming up (default: it comes in boiling). */
+  inletTemperature?: number;
   initialNcg?: Record<string, number>; // Gas it is built with, partial pressures (bar)
   // Fuel design (drives lattice-derived reactivity coefficients when set;
   // see simulation/lattice.ts). Default 5 w/o UO2.
@@ -887,6 +890,8 @@ export interface TurbineDrivenPumpComponent extends ComponentBase {
   inletFluid?: Fluid;     // Steam inlet conditions
   outletFluid?: Fluid;    // Exhaust conditions
   // Pump properties
+  pumpFluid?: Fluid;      // What the pump's own casing starts with (default: cold water at 1 bar)
+  pumpVolume?: number;    // m3 of water in the pump's casing (default 0.3)
   pumpFlow: number;       // Current pump flow in kg/s
   ratedPumpFlow: number;  // Rated pump flow in kg/s
   ratedHead: number;      // Pump head in meters

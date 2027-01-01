@@ -30,9 +30,11 @@ import type { RunRequest, Solid } from '../src/render/clear-run';
 /**
  * Runs that no route could draw clear, because of where the preset stands the
  * equipment: the Xe-100's circulators are set down into the steam plenums of
- * the bundle under them, so the nozzles there start inside a neighbour.
+ * the bundle under them, so the nozzles there start inside a neighbour. The
+ * BWR/4's ten jet pumps of a loop are one, whose one line is wider than the
+ * annulus they stand in.
  */
-const PACKED = /^xe100.*: (pump-1b:pump-1b-outlet>cv-1:cv-1-annulus-2) in (pump-1a|hx-1)$/;
+const PACKED = /^xe100.*: (pump-1b:pump-1b-outlet>cv-1:cv-1-annulus-2) in (pump-1a|hx-1)$|^bwr4-mk2: (jet-(\d):jet-\4-pump-discharge>cb-1:cb-1-jet-\4) in (cb-1|jet-\4)$/;
 
 let failures = 0;
 function check(name: string, ok: boolean, detail = ''): void {

@@ -1,3 +1,4 @@
+import type { Fluid } from '../types';
 import { startLayers } from './operators/vessel-layers';
 import { coolantById, WATER } from './coolant';
 import { checkCoolants } from './plant-coolants';
@@ -1151,7 +1152,7 @@ export function createSimulationFromPlant(plantStateIn: PlantState): SimulationS
         splitCoreGasNodes(component as any, grid, rodLevelPath(id, coreRodGeometry(component), grid), state,
           (component as any).coreBottomElevation ?? 0.5,
           rodLevelFluid(whole, grid, a => start?.gas[a] ?? whole.fluid.temperature,
-            !startsShutDown(component as any) && coreFlowsUp(component, grid, plantState)));
+            !startsShutDown(component as any) && coreFlowsUp(component, grid, plantState), (component as CoreBarrelComponent).inletTemperature));
       }
       const thermalNodes = createThermalNodesFromCore(component, grid, start);
       for (const node of thermalNodes) {
@@ -2137,13 +2138,14 @@ export function createSimulationFromPlant(plantStateIn: PlantState): SimulationS
     if (component.type === 'turbine-driven-pump') {
       const tdPump = component as any;
       const pumpNodeId = `${id}-pump`;
-      const waterTemp = 300;
-      const waterPressure = Math.max(1e5, MIN_STEAM_PRESSURE_PA);
+      const casing = component.pumpVolume ?? 0.3;
+      if (!(casing > 0)) throw new Error(`[Factory] Turbine-driven pump '${id}' has a casing of ${casing} m3`);
+      const water: Fluid = component.pumpFluid ?? { temperature: 300, pressure: 1e5, phase: 'liquid', quality: 0, flowRate: 0 };
       state.flowNodes.set(pumpNodeId, {
         id: pumpNodeId,
         label: `${component.label || 'TD Pump'} (pump side)`,
-        fluid: createFluidState(waterTemp, waterPressure, 'liquid', 0, 0.3),
-        volume: 0.3,
+        fluid: createFluidState(water.temperature, water.pressure, water.phase, water.quality ?? 0, casing),
+        volume: casing,
         hydraulicDiameter: 0.3,
         flowArea: 0.07,
         height: 0,
@@ -2317,6 +2319,35 @@ export function createSimulationFromPlant(plantStateIn: PlantState): SimulationS
         }
       }
     }
+  }
+
+  // What the lines into a core of several levels start with goes on up from
+  // level to level: none of them starts by filling
+  for (const component of plantState.components.values()) {
+    const grid = coreGrid(component as any);
+    if (!grid || grid.single) continue;
+    let through = 0;
+    for (let a = 0; a + 1 < grid.nLevels; a++) {
+      const level = grid.gasNodeIds[a], id = `flow-${level}-${grid.gasNodeIds[a + 1]}`;
+      const up = state.flowConnections.find(c => c.id === id);
+      if (!up) throw new Error(`[Factory] Core '${component.id}' has no line '${id}' between its levels`);
+      for (const c of state.flowConnections) {
+        if (c === up || (a > 0 && c.id === `flow-${grid.gasNodeIds[a - 1]}-${level}`)) continue;
+        if (c.toNodeId === level) through += c.massFlowRate;
+        if (c.fromNodeId === level) through -= c.massFlowRate;
+      }
+      up.massFlowRate = through;
+    }
+  }
+
+  // A turbine-driven pump whose drive starts with flow through it starts
+  // turning as fast as that flow keeps it
+  for (const pump of state.components.pumps.values()) {
+    if (!pump.steamDriven || !pump.running) continue;
+    const { steamNodeId, ratedSteamFlow } = pump.steamDriven;
+    const driving = state.flowConnections.reduce((sum, c) => sum + (c.toNodeId === steamNodeId ? Math.max(0, c.massFlowRate) : 0)
+      + (c.fromNodeId === steamNodeId ? Math.max(0, -c.massFlowRate) : 0), 0);
+    pump.effectiveSpeed = Math.min(1, driving / ratedSteamFlow);
   }
 
   for (const [id, component] of plantState.components) {

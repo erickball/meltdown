@@ -12,6 +12,7 @@ import { getComponentVisualHeight, formatGaugeValue, standInInfo } from './rende
 // import { createDemoPlant } from './plant/factory';
 import pwrPresetData from './presets/pwr.json';
 import bwrPresetData from './presets/bwr.json';
+import bwr4Mk2PresetData from './presets/bwr4-mk2.json';
 import htgrPresetData from './presets/htgr.json';
 import xe100PresetData from './presets/xe100.json';
 import xe100SboPresetData from './presets/xe100-sbo.json';
@@ -3389,6 +3390,16 @@ function init() {
         label: 'BWR', data: bwrPresetData,
         tooltip: 'Boiling water reactor. Manually operated - you drive the rods, ' +
           'recirculation, and feedwater yourself.',
+      },
+      {
+        label: 'BWR/4 Mark II', data: bwr4Mk2PresetData,
+        tooltip: 'Full-size BWR/4 (3293 MWt, loosely Limerick) in an inerted Mark II containment: ' +
+          'drywell over a suppression pool, 87 downcomers, two recirculation loops with jet pumps, ' +
+          '14 safety relief valves, HPCI, RCIC, core spray and LPCI. Rods, pressure, feedwater and the ' +
+          'power/flow scram are automatic and it starts at full power. Emergency cooling is NOT: start ' +
+          'it yourself (HPCI and RCIC by their controllers, the others by their pumps). To start an ' +
+          'accident, open the recirculation break valve or shut the main steam isolation valves. ' +
+          'A big model: it runs at about real time.',
       },
       {
         label: 'HTGR (Pebble Bed)', data: htgrPresetData,
