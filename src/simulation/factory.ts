@@ -58,7 +58,7 @@ import {
   wallSegmentThicknesses,
 } from './solid-properties';
 import { openBuilding } from './building-leakage';
-import { designStress, designCodeFor, jointEfficiency, componentWall, hxShellWall, hxTubeWall, crossVesselInsulation, buildingWalls, buildingSpecOf, buildingBurstFace, buildingWallDensity, floorSlabStrength, DEFAULT_BASEMAT_THICKNESS } from './wall-sizing';
+import { designStress, designCodeFor, jointEfficiency, componentWall, hxShellWall, hxTubeWall, crossVesselInsulation, buildingWalls, buildingSpecOf, roundWallInCompression, buildingBurstFace, buildingWallDensity, floorSlabStrength, DEFAULT_BASEMAT_THICKNESS } from './wall-sizing';
 import { lowerHeadBoundary, lowerHeadBoundaryId, DEFAULT_PENETRATION_DIAMETER, PENETRATION_MATERIAL, WELD_DEPTH } from './operators/lower-head';
 import { NBG_18, A3_3, packedPebbleLoss, reflectorConductivity } from './graphite';
 import { pebbleChutesOf } from '../pebble-chute';
@@ -8424,6 +8424,13 @@ function wallCollapseBranches(
   const E = m.elasticModulus;
   const nu = m.poissonRatio;
 
+  const pElastic = shellBucklingPressure(E, nu, diameter, thickness, length);
+  const pYield = 2 * thickness * m.yieldMPa * 1e6 / (diameter + 2 * thickness);
+  return { elastic: pElastic * strengthFactor, yield: pYield * strengthFactor };
+}
+
+/** The elastic branch of wallCollapseBranches, for a shell of modulus E (Pa). */
+function shellBucklingPressure(E: number, nu: number, diameter: number, thickness: number, length?: number): number {
   const tOverD = thickness / diameter;
   const pLong = (2 * E * Math.pow(tOverD, 3)) / (1 - nu * nu);
   let pElastic = pLong;
@@ -8434,8 +8441,7 @@ function wallCollapseBranches(
       : Infinity;
     pElastic = Math.max(pLong, pShort);
   }
-  const pYield = 2 * thickness * m.yieldMPa * 1e6 / (diameter + 2 * thickness);
-  return { elastic: pElastic * strengthFactor, yield: pYield * strengthFactor };
+  return pElastic;
 }
 
 /**
@@ -8840,6 +8846,7 @@ function initializeBurstStates(
         : ratedWallBurst;
       let wallIsRebar = false;
       let burstFace: string | undefined;
+      let roundWall: { elastic: number; yield: number } | undefined;
       let tornShell: Pick<BurstState, 'wallThickness' | 'wallInnerDiameter' | 'wallLength' | 'wallIsVertical'> = {};
       let neighbourFaces: BurstState['neighbourFaces'];
       if (component.type === 'building') {
@@ -8925,6 +8932,14 @@ function initializeBurstStates(
         // Which hot-strength curve this wall weakens along: reinforcing bar
         // has its own, and no MATERIALS entry to carry it
         wallIsRebar = (spec.steelForm ?? 'rebar') === 'rebar';
+        // Pushed in, a round wall buckles or is crushed; a floor holds it round
+        if (spec.shape !== 'rectangle') {
+          const D = spec.diameter ?? 40, w = roundWallInCompression(spec, walls.wall);
+          roundWall = {
+            elastic: shellBucklingPressure(w.E, w.nu, D, w.thickness, spec.height) * strengthFactor,
+            yield: 2 * w.crush / (D + 2 * walls.wall) * strengthFactor,
+          };
+        }
         // A round steel shell is a thin vessel, and once split it tears like
         // one. Concrete's bars, and a flat panel, do not run a crack that way,
         // nor does this know a tear in the dome.
@@ -8963,6 +8978,12 @@ function initializeBurstStates(
       if (wall) {
         collapse = collapseFields(
           wall.innerDiameter, wall.thickness, strengthFactor, material, wall.length);
+      } else if (roundWall) {
+        collapse = {
+          collapsePressure: Math.min(roundWall.elastic, roundWall.yield),
+          collapseElasticPressure: roundWall.elastic,
+          collapseYieldPressure: roundWall.yield,
+        };
       } else {
         const guess = burstPressure * 0.5;
         collapse = {

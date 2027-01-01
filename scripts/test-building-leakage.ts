@@ -113,6 +113,21 @@ test('pressurized over an hour, concrete leaks enough not to burst; steel splits
 
 test('pressurized in five minutes, concrete bursts', () => assert(pumpedUp(false, 5).wall.isBurst, 'it held'));
 
+test('a vacuum caves in a steel shell, and not concrete', () => {
+  const steel = { steelForm: 'plate', steelFraction: 1, wallThickness: undefined, pressureRating: 4 };
+  const holds = (extra: Record<string, unknown>) => hall('containment', 1.01325, 293, extra).state.burstStates!.get('hall')!;
+  // The same shell as a tank goes at what the tank formula says: Windenburg and Trilling, 39 mm on 36 x 45 m
+  const shell = holds(steel), t = buildingWalls(buildingSpecOf({ ...shape, ...steel }), 4).wall, x = t / 36;
+  const byHand = 2.42 * 2e11 * x ** 2.5 / (0.91 ** 0.75 * (45 / 36 - 0.45 * Math.sqrt(x)));
+  between(shell.collapsePressure / shell.strengthFactor / byHand, 0.9, 1.1, `of ${byHand} Pa`);
+  assert(holds({}).collapsePressure > 5e5, `concrete: ${holds({}).collapsePressure} Pa`);
+  // Plate with ever less concrete between comes to the same shell
+  between(holds({ ...steel, steelFraction: 0.999 }).collapsePressure / shell.collapsePressure, 0.98, 1.02, 'of it');
+  const into = (extra: Record<string, unknown>, bar: number) => { const s = hall('containment', bar, 293, extra); run(s, 2, 0.1); return s.state.burstStates!.get('hall')!; };
+  assert(into(steel, 0.7).isCollapse === true && into({}, 0.5).isBurst === false, 'wrong one caved in');
+  assert(into(steel, 0.95).isBurst === false, 'the shell caved in at 0.06 bar');
+});
+
 test('a wall saved before the steel form keeps its thickness and its strength', () => {
   const old = { ...shape, steelForm: undefined, type: 'building', label: 'Old', wallThickness: 1.2, pressureRating: 4 };
   const plant = (b: object) => deserializePlantDesign({ components: [['old', b]], connections: [] }).components.get('old') as unknown as typeof old;

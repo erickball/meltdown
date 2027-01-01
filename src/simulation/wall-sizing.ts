@@ -650,6 +650,33 @@ export function migrateBuildingWall(b: any): void {
     `${b.wallThickness.toFixed(2)} m and ${(100 * b.steelFraction).toPrecision(3)}% steel, for the same rating.`);
 }
 
+/**
+ * A round building's wall pushed in from outside, as the single plain shell that
+ * is as stiff as it: `thickness` (m) of a material of modulus `E` (Pa), and the
+ * hoop force it is crushed at (N per m of height). Pushed in, concrete carries
+ * load as well as the steel does. Plate is taken to be on the two faces, which
+ * at a steel fraction of 1 is all of it; bars add to the squeezing stiffness of
+ * the concrete and not to its bending.
+ *
+ * Not in it: ring stiffeners, and the dome buckling first, which only a building
+ * much lower than it is wide would do.
+ */
+export function roundWallInCompression(spec: BuildingSpec, wall: number): { E: number; nu: number; thickness: number; crush: number } {
+  const f = checkSteel(spec), plate = spec.steelForm === 'plate';
+  const steel = MATERIALS[resolveMaterial(plate ? spec.material : undefined)];
+  // A cylinder's hoop bars are two thirds of its steel
+  const hoop = plate ? f : 2 * f / 3, concrete = 1 - f;
+  const Ec = 4700e6 * Math.sqrt(CONCRETE_COMPRESSIVE_STRENGTH * 1e-6);   // ACI 318
+  const squeeze = (steel.elasticModulus * hoop + Ec * concrete) * wall;
+  const core = plate ? concrete ** 3 : 1;
+  const bend = (steel.elasticModulus * (1 - core) + Ec * (f < 1 ? core : 0)) * wall ** 3 / 12;
+  const thickness = Math.sqrt(12 * bend / squeeze);
+  return {
+    E: squeeze / thickness, nu: steel.poissonRatio, thickness,
+    crush: ((plate ? steel.yieldMPa * 1e6 : REBAR_YIELD) * hoop + CONCRETE_COMPRESSIVE_STRENGTH * concrete) * wall,
+  };
+}
+
 /** Static ceiling for the rating field: solid plate, best material, cylinder. */
 export function maxBuildingDesignPressureAnyBar(): number {
   let best = 0;

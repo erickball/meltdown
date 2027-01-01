@@ -1257,7 +1257,7 @@ export const componentDefinitions: Record<string, {
         'Rebar (Grade 60) runs in one direction per bar, so it is split between hoop and vertical; it is designed to ASME III Division 2 (0.9 yield under 1.5x the design pressure) and is cheap per tonne. ' +
         'Plate carries both directions at once and is sized like a pressure-vessel shell by the material and the nuclear-QA box; it costs what vessel plate costs. ' +
         'Plate at a steel fraction of 1 is a free-standing steel containment. ' +
-        'Overpressured slowly, a concrete building tears its liner and leaks first, which can hold the pressure. A round steel one stays tight and then splits from top to bottom.' },
+        'Overpressured slowly, a concrete building tears its liner and leaks first, which can hold the pressure. A round steel one stays tight and then splits from top to bottom, and being thin it also caves in under a small vacuum (often a tenth or two of a bar), as when hot steam in it condenses.' },
       { ...MATERIAL_OPTION, dependsOn: { field: 'steelForm', value: 'plate' } },
       { name: 'steelFraction', type: 'number', label: 'Steel Fraction', default: 0.04, min: 0, max: 1, step: 0.005,
         help: 'Share of the wall cross-section that is steel; the rest is concrete. Less steel means a thicker wall for the same pressure (the steel area needed is fixed by the pressure; the concrete just surrounds it). ' +
