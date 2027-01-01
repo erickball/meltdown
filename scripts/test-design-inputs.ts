@@ -386,8 +386,9 @@ test("a core's rods resist the flow through them once, and a hole in the barrel 
   const { state } = buildSimFromFile('src/presets/pwr.json'), core = state.flowNodes.get('cb-1')!;
   const among = (id: string) => state.flowConnections.find(c => c.id === id)!.frictionPassages!.filter(p => p.amongRods);
   const halves = [...among('flow-rv-1-cb-1'), ...among('flow-cb-1-pipe-cb-1-hx-1')];
-  // 38,000 rods of 9.5 mm in 3.1 m, 3.66 m long: 4.85 m2 between them, 17 mm across
-  const A = Math.PI * 1.55 ** 2 - 38000 * Math.PI * 0.0095 ** 2 / 4, D = 4 * A / (38000 * Math.PI * 0.0095 + Math.PI * 3.1);
+  // 38,000 rods of 9.5 mm in a 2.95 m bundle (the rest of the 3.1 m bore is the
+  // baffle and the gap behind it), 3.66 m long: 4.14 m2 between them, 14 mm across
+  const A = Math.PI * 1.475 ** 2 - 38000 * Math.PI * 0.0095 ** 2 / 4, D = 4 * A / (38000 * Math.PI * 0.0095 + Math.PI * 2.95);
   const dP = (passages: typeof halves, w: number, rho: number, mu: number) => passageFriction(passages, w, rho, mu).dP;
   const v = 4500 / 720 / A, f = 0.184 * (720 * v * D / 9e-5) ** -0.2;   // (McAdams, smooth)
   assertBetween(dP(halves, 4500, 720, 9e-5) / (f * 3.66 / D * 720 * v * v / 2), 0.93, 1.1, 'over the pressure drop by McAdams, water at power');

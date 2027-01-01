@@ -119,6 +119,7 @@
         "rotation": 0,
         "elevation": 1,
         "innerDiameter": 3.1,
+        "coreDiameter": 2.95,
         "thickness": 0.05,
         "height": 10,
         "bottomGap": 1,

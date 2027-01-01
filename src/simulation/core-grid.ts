@@ -84,9 +84,25 @@ export interface CoreGrid {
   ringBounds: number[];
   /** Flow node id per level, index 0 = bottom. */
   gasNodeIds: string[];
+  /**
+   * Flow node ids of the space ABOVE the bed, bottom first - a PWR's upper
+   * plenum, a pebble bed's top cavity. Empty for a single-cell core and for
+   * one whose bed reaches the roof of its barrel.
+   *
+   * It is its own gas because it is not part of any cell: the top level used
+   * to hold it, which in pwr.json meant the bed's top 0.7 m shared one
+   * temperature with 46 m3 of plenum, and the 6 m of barrel standing over the
+   * core was washed by gas the fuel was heating directly.
+   */
+  plenumNodeIds: string[];
   cells: CoreCell[][];
   /** True when this is the legacy single-cell core. */
   single: boolean;
+}
+
+/** Every gas node of a core, bottom first: its levels, then the space over the bed. */
+export function coreGasNodeIds(grid: CoreGrid): string[] {
+  return [...grid.gasNodeIds, ...grid.plenumNodeIds];
 }
 
 /**
@@ -114,6 +130,20 @@ export function defaultLevelBounds(n: number): number[] {
   }
   bounds[bounds.length - 1] = 1;
   return bounds;
+}
+
+/**
+ * Height (m) of the space over the active bed, inside the core's own region:
+ * a PWR's upper plenum, the cavity over a pebble bed. Zero or less where the
+ * bed reaches the roof, and then the core has no plenum node.
+ *
+ * (`coreBottomElevation` defaults to 0.5 m, as everywhere else it is read.)
+ */
+export function plenumHeight(
+  component: { height?: number; coreBottomElevation?: number },
+): number {
+  return (component.height ?? 0) - (component.coreBottomElevation ?? 0.5)
+    - coreCylinder(component).activeHeight;
 }
 
 /** How far water or steel round a core of rods throws its neutrons back, as
@@ -155,6 +185,8 @@ export function coreGrid(component: {
   powerShape?: number[][];
   fuelForm?: string;
   fuelRodCount?: number;
+  height?: number;
+  coreBottomElevation?: number;
 }): CoreGrid {
   const id = component.id;
   const nLevels = component.axialNodes ?? 1;
@@ -215,6 +247,9 @@ export function coreGrid(component: {
 
   const gasNodeIds = Array.from({ length: nLevels },
     (_, a) => (a === 0 ? id : `${id}-z${a + 1}`));
+  // The space over the bed, when the component leaves any: one node, which is
+  // what `coreLevelCuts` cuts off the top level (core-cells.ts).
+  const plenumNodeIds = single || !(plenumHeight(component) > 0) ? [] : [`${id}-plenum`];
 
   const cells: CoreCell[][] = [];
   for (let a = 0; a < nLevels; a++) {
@@ -238,7 +273,7 @@ export function coreGrid(component: {
     cells.push(row);
   }
 
-  return { nLevels, nRings, levelBounds, ringBounds, gasNodeIds, cells, single };
+  return { nLevels, nRings, levelBounds, ringBounds, gasNodeIds, plenumNodeIds, cells, single };
 }
 
 function checkBounds(id: string, what: string, bounds: number[], n: number): void {

@@ -112,9 +112,30 @@ import { streamCriticalFlow, NOZZLE_DISCHARGE_COEFF, nodePortElevation, nodeBulk
 import { addCorePlate } from './operators/core-plate';
 import { PIN_PRESSURE_SHARE } from './operators/rod-burst';
 import { ROUGHNESS_DRAWN_TUBING, type FrictionPassage } from './pipe-friction';
-import { rodCellFoot, rodLevelFluid, rodLevelPath, wireRodCells, bundleRadialPath } from './core-rods';
+import {
+  BAFFLE_EMISSIVITY, CORE_BYPASS_FRACTION, baffleNodeId, bypassGapNodeId, coreBaffleGeometry, createBypassGapNode,
+  rodCellFoot, rodLevelFluid, rodLevelPath, wireCoreBaffle, wireRodCells, bundleRadialPath,
+  type CoreBaffle,
+} from './core-rods';
+import { coreGasNodeIds } from './core-grid';
+
+/** The material the plates round a core of rods and the steel under it are made of. */
+const CORE_STEEL = 'stainless-steel' as const;
+
+/**
+ * The baffle round a core of rods and the gap behind it (core-rods.ts), where
+ * the design leaves an annulus between the bundle and the barrel bore for
+ * them. Only a core in a core barrel gets one: the gap is wired to the
+ * barrel's own gas nodes, and the lines into a reactor vessel with fuel in it
+ * do not know them.
+ */
+function coreBaffleOf(component: PlantComponent): CoreBaffle | undefined {
+  const c = component as any;
+  if (component.type !== 'coreBarrel' || !(c.fuelRodCount > 0) || c.fuelForm === 'pebbles') return undefined;
+  return coreBaffleGeometry(c, coreRodGeometry(component), SOLID_DENSITY[CORE_STEEL]);
+}
 import { collapseInlineValves } from './collapse-valves';
-import { bundleRadiatingArea, divideWall, wallCuts } from './wall-sections';
+import { bundleRadiatingArea, divideWall, wallCuts, type WallFace } from './wall-sections';
 import { pumpDischargePaths, pumpInertiaTime } from './operators/pump-curve';
 
 // Minimum steam pressure to keep water above freezing (at 1°C = 274.15 K)
@@ -1133,6 +1154,12 @@ export function createSimulationFromPlant(plantStateIn: PlantState): SimulationS
       // wiring, neutronics, the reflector - sees the nodes it will use.
       const grid = coreGrid(component as any);
       const start = nodalizedCoreStart(component, grid, plantState);
+      // The gap behind the baffle comes off the core node before it is cut
+      // into levels, so the levels divide what is left of it.
+      const baffle = coreBaffleOf(component);
+      if (baffle) {
+        createBypassGapNode(component as any, baffle, state, (component as any).coreBottomElevation ?? 0.5);
+      }
       if ((component as any).fuelForm === 'pebbles') {
         const whole = state.flowNodes.get(id);
         splitCoreGasNodes(component as any, grid,
@@ -1275,6 +1302,15 @@ export function createSimulationFromPlant(plantStateIn: PlantState): SimulationS
       }
 
       if (!isPebbleBed && !grid.single) wireRodCells(id, grid, geo!, coreFuelMaterial(component), state, coreBottomElevation);
+      if (baffle) {
+        wireCoreBaffle(component as any, grid, geo!, baffle, state, coreBottomElevation, CORE_STEEL,
+          (material, T) => solidNodeProperties(material, T));
+        console.log(
+          `[Factory] Core '${id}': ${(baffle.thickness * 1000).toFixed(0)} mm of baffle plate ` +
+          `(${(baffle.mass / 1000).toFixed(1)} t) round the bundle, and a ${(baffle.gap * 1000).toFixed(0)} mm ` +
+          `gap behind it holding ${baffle.gapVolume.toFixed(2)} m3, leaking ` +
+          `${(100 * ((component as any).coreBypassFraction ?? CORE_BYPASS_FRACTION)).toFixed(1)}% of the flow past the rods`);
+      }
 
       // Fission-product inventory for release modeling (equilibrium core:
       // ~700 mol noble gas, ~250 mol volatile CsI-class per GWt). Released
@@ -3918,8 +3954,12 @@ function coolantRoom(component: PlantComponent, volume: number, boreRadius: numb
     what = 'pebbles and reflector';
   } else {
     const { rodCrossSection, activeHeight } = coreRodGeometry(component);
-    solid = rodCrossSection * activeHeight;
-    what = 'fuel rods';
+    // The plates round the bundle and the gap behind them are not this node's
+    // coolant: the plates are steel, and the gap is a node of its own
+    // (core-rods.ts). Without this the plant would gain the gap's inventory.
+    const baffle = coreBaffleOf(component);
+    solid = rodCrossSection * activeHeight + (baffle ? baffle.steelVolume + baffle.gapVolume : 0);
+    what = baffle ? 'fuel rods, baffle and bypass gap' : 'fuel rods';
   }
   if (!(solid < volume)) {
     throw new Error(
@@ -5458,7 +5498,7 @@ function nodalizedCoreStart(
   const warmed = phase === 'vapor' || (phase === 'liquid' && (component as any).fuelForm !== 'pebbles');
   if (grid.single || !warmed || outlet === undefined || startsShutDown(component as any)) return undefined;
   const level = (portId: string, z: number | undefined) =>
-    grid.gasNodeIds.indexOf(coreBarrelPortNodeId(component, portId, grid, coreCuts(component), z));
+    coreGasNodeIds(grid).indexOf(coreBarrelPortNodeId(component, portId, grid, coreCuts(component), z));
   let from: { level: number; T: number } | undefined;
   for (const c of plantState.connections) {
     if (c.toComponentId !== component.id) continue;
@@ -5475,7 +5515,7 @@ function nodalizedCoreStart(
 /** Whether the lines into a core open below those out of it. */
 function coreFlowsUp(component: PlantComponent, grid: CoreGrid, plantState: PlantState): boolean {
   const level = (portId: string, z: number | undefined) =>
-    grid.gasNodeIds.indexOf(coreBarrelPortNodeId(component, portId, grid, coreCuts(component), z));
+    coreGasNodeIds(grid).indexOf(coreBarrelPortNodeId(component, portId, grid, coreCuts(component), z));
   const into = plantState.connections.find(c => c.toComponentId === component.id);
   const out = plantState.connections.find(c => c.fromComponentId === component.id);
   return !!into && !!out && level(into.toPortId, into.toElevation) < level(out.fromPortId, out.fromElevation);
@@ -7547,22 +7587,62 @@ function divideCoreWalls(
     const bore = core.type === 'coreBarrel' ? barrelBore(core) : c.innerDiameter;
     const width = coreCylinder(core).diameter;
     const grid = coreGrid(c), pitch = width * Math.sqrt(Math.PI / 4 / geo.rodCount);
+    // Plates round the bundle, where the design leaves room for them: then the
+    // rods radiate to THOSE, and the barrel sees the plates across the gap
+    // behind them rather than the rods themselves.
+    const baffle = coreBaffleOf(core);
+    const gapNode = baffle ? state.flowNodes.get(bypassGapNodeId(id))! : undefined;
     for (const [a, row] of grid.cells.entries()) {
-      const outer = row[grid.nRings - 1], rods = `radiation-${id}-clad-wall${grid.single ? '' : `-z${a + 1}`}`;
+      const outer = row[grid.nRings - 1], z = grid.single ? '' : `-z${a + 1}`;
+      const rods = `radiation-${id}-clad-${baffle ? 'baffle' : 'wall'}${z}`;
       const from = beside[0] + grid.levelBounds[a] * geo.activeHeight, height = geo.activeHeight * (grid.levelBounds[a + 1] - grid.levelBounds[a]);
-      const surface = concentricGrayBodyArea(width / 2, bore / 2, height, OXIDIZED_CLAD_EMISSIVITY, BARE_STEEL_EMISSIVITY);
+      // The rods see the baffle at their own radius, or the barrel's bore.
+      const surface = baffle
+        ? concentricGrayBodyArea(width / 2, baffle.innerRadius, height, OXIDIZED_CLAD_EMISSIVITY, BAFFLE_EMISSIVITY)
+        : concentricGrayBodyArea(width / 2, bore / 2, height, OXIDIZED_CLAD_EMISSIVITY, BARE_STEEL_EMISSIVITY);
       const levelNode = state.flowNodes.get(outer.gasNodeId)!;
       state.thermalConnections.push({
-        id: rods, fromNodeId: outer.matrixNodeId, toNodeId: own.id, conductance: 0,
+        id: rods, fromNodeId: outer.matrixNodeId,
+        toNodeId: baffle ? baffleNodeId(id, grid, a) : own.id, conductance: 0,
         // (with several rings, only the rest of the way from the middle of the outermost)
         radiationCoeff: grid.nRings === 1 ? bundleRadiatingArea(height, pitch, OXIDIZED_CLAD_EMISSIVITY, surface)
           : 1 / (1 / surface - Math.log(ringMidRadiusFraction(grid, grid.nRings - 1)) / (height * bundleRadialPath(pitch))),
         throughGas: { flowNodeId: levelNode.id, bottom: from - levelNode.elevation, height },
         scaleWithMassOf: outer.matrixNodeId,
       });
-      spans.set(rods, [from, from + height]);
+      if (!baffle) spans.set(rods, [from, from + height]);
+      if (!baffle || !gapNode) continue;
+      // Plates to barrel, across the gap: two close cylinders, so nearly all
+      // of what the plates give off lands on the steel.
+      const across = `radiation-${id}-baffle-wall${z}`;
+      state.thermalConnections.push({
+        id: across, fromNodeId: baffleNodeId(id, grid, a), toNodeId: own.id, conductance: 0,
+        radiationCoeff: concentricGrayBodyArea(
+          baffle.outerRadius, baffle.boreRadius, height, BAFFLE_EMISSIVITY, BARE_STEEL_EMISSIVITY),
+        throughGas: { flowNodeId: gapNode.id, bottom: from - gapNode.elevation, height },
+      });
+      spans.set(across, [from, from + height]);
     }
-    const levels = grid.single ? [] : grid.gasNodeIds.map(l => state.flowNodes.get(l)!);
+    // What stands against the barrel's inner face, bottom first. Each section
+    // of steel is then washed by the gas that is actually there: for the 6 m
+    // of barrel over a PWR core that is the plenum and not the core's own gas,
+    // and beside the core it is the still gap behind the baffle and not the
+    // flow the fuel is heating.
+    const faceOf = (nodeId: string, lo: number, hi: number, diameter?: number): WallFace => {
+      const node = state.flowNodes.get(nodeId);
+      if (!node) throw new Error(`[Factory] Core '${id}': the barrel has no '${nodeId}' standing against it.`);
+      return { node, bottom: lo, top: hi, ...(diameter !== undefined ? { diameter } : {}) };
+    };
+    const top = grid.plenumNodeIds[0] ?? grid.gasNodeIds[grid.nLevels - 1];
+    const levels: WallFace[] = baffle
+      ? [faceOf(grid.gasNodeIds[0], floor, beside[0]),
+         faceOf(bypassGapNodeId(id), beside[0], beside[1], baffle.gapHydraulicDiameter),
+         faceOf(top, beside[1], floor + c.height)]
+      : grid.single ? []
+      : coreGasNodeIds(grid).map(l => {
+          const n = state.flowNodes.get(l)!;
+          return { node: n, bottom: n.elevation, top: n.elevation + (n.height ?? 0) };
+        });
 
     const walls = [core];
     const vessel = core.type === 'coreBarrel' && core.containedBy ? plantState.components.get(core.containedBy) : undefined;

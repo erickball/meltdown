@@ -144,10 +144,13 @@ test('a bare barrel is steel between the core coolant and the downcomer', () => 
   const id = barrelIds[0];
   const coreId = id.replace(/-wall$/, '');
   const faces = walls.filter(c => c.thermalNodeId === id).map(c => c.flowNodeId);
-  assert(faces.includes(coreId), 'inner face must be wetted by the core coolant');
-  const outside = faces.find(f => f !== coreId)!;
+  // Beside the bundle the barrel sees the bypass gap behind the core baffle,
+  // above and below it the core's own gas (core-rods.ts, factory.ts)
+  const inside = [`${coreId}-gap`, coreId].find(f => faces.includes(f));
+  assert(inside !== undefined, `inner face must be wetted by the core coolant or its bypass gap, got ${faces.join(', ')}`);
+  const outside = faces.find(f => f !== inside)!;
   const T = s.thermalNodes.get(id)!.temperature;
-  const Tin = s.flowNodes.get(coreId)!.fluid.temperature;
+  const Tin = s.flowNodes.get(inside!)!.fluid.temperature;
   const Tout = s.flowNodes.get(outside)!.fluid.temperature;
   assertBetween(T, Math.min(Tin, Tout) - 1e-9, Math.max(Tin, Tout) + 1e-9,
     'bare barrel starts between the fluids on its two faces');

@@ -39,7 +39,7 @@ const sum = <T>(all: Iterable<T>, f: (x: T) => number): number => [...all].reduc
 
 test('it is the same core, however it is divided', () => {
   const one = build('pwr').state, many = build('pwr', 4, 2).state;
-  const water = (s: SimulationState) => [...s.flowNodes.values()].filter(n => /^cb-1(-z\d)?$/.test(n.id));
+  const water = (s: SimulationState) => [...s.flowNodes.values()].filter(n => /^cb-1(-z\d|-plenum|-gap)?$/.test(n.id));
   near(sum(water(many), n => n.volume), sum(water(one), n => n.volume), 1e-9, 'm3 of water');
   for (const what of ['fuel', 'clad']) {
     const of = (s: SimulationState) => solids(s).filter(n => n.id.includes(what));
@@ -64,10 +64,13 @@ test('a PWR core warms on the way up, and costs the pumps no more', () => {
   for (let i = 1; i < 4; i++) {
     assert(level(many.state, i).fluid.temperature > level(many.state, i - 1).fluid.temperature + 1, `${LEVELS[i]} is no warmer than the one under it`);
   }
-  // Each level's water goes straight up through the next
+  // Each level's water goes straight up through the next, less the bypass the
+  // baffle leaks up the gap behind it
+  const bypass = many.state.flowConnections.find(c => c.id === 'flow-cb-1-gap-foot')!.massFlowRate;
+  assertBetween(bypass / flow(many.state), 0.001, 0.05, 'of the inlet flow goes up the bypass gap');
   for (let i = 1; i < 4; i++) {
     const c = many.state.flowConnections.find(c => c.id === `flow-${LEVELS[i - 1]}-${LEVELS[i]}`)!;
-    near(c.massFlowRate, flow(many.state), 0.01, `kg/s into ${LEVELS[i]}`);
+    near(c.massFlowRate, flow(many.state) - bypass, 0.01, `kg/s into ${LEVELS[i]}`);
   }
   assert(cell(many.state, 'fuel', 3).temperature > cell(many.state, 'fuel', 1).temperature + 30, 'the middle of the rods is no hotter than the ends');
 });
@@ -105,7 +108,7 @@ test('what steam lifts out of a level has no cliffs in it', () => {
 /** The PWR, 4 levels by 2 rings, dry in steam at 4 bar with its rods at `T` K. */
 function dry(T: number): SimulationState {
   const s = build('pwr', 4, 2).state;
-  for (const id of [...LEVELS, 'rv-1']) {
+  for (const id of [...LEVELS, 'cb-1-plenum', 'cb-1-gap', 'rv-1']) {
     const n = s.flowNodes.get(id)!;
     n.fluid = createFluidState(1000, 4e5, 'vapor', 1, n.volume);
   }

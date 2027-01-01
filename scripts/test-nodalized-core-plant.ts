@@ -29,7 +29,10 @@ const advance = (sim: Sim, secs: number) => {
     sim.state.pendingEvents = [];
   }
 };
-const gasK = (s: SimulationState) => ['cb-1', 'cb-1-z2', 'cb-1-z3', 'cb-1-z4', 'cb-1-z5'].map(i => s.flowNodes.get(i)!.fluid.temperature);
+const BED = ['cb-1', 'cb-1-z2', 'cb-1-z3', 'cb-1-z4', 'cb-1-z5'];
+const gasK = (s: SimulationState, ids = BED) => ids.map(i => s.flowNodes.get(i)!.fluid.temperature);
+// The space over the bed is its own node, and the core's plumbing lands on it
+const TOP = 'cb-1-plenum';
 const GRID = { axialNodes: 5, radialRings: 3 };
 
 test('An Xe-100 with a 5 x 3 core starts at its operating point and stays there', () => {
@@ -58,7 +61,7 @@ test('A core that flows upward gets its inlet at the bottom and its outlet at th
   const { state } = build('htgr', GRID);
   const into = state.flowConnections.find(c => c.fromNodeId === 'rv-1' && c.toNodeId.startsWith('cb-1'))!;
   const out = state.flowConnections.find(c => c.fromNodeId.startsWith('cb-1') && !c.toNodeId.startsWith('cb-1'))!;
-  assert(into.toNodeId === 'cb-1' && out.fromNodeId === 'cb-1-z5', `${into.toNodeId} -> ${out.fromNodeId}`);
+  assert(into.toNodeId === 'cb-1' && out.fromNodeId === TOP, `${into.toNodeId} -> ${out.fromNodeId}`);
   const T = gasK(state);
   for (let i = 1; i < T.length; i++) assert(T[i] > T[i - 1], `helium warms on its way up (${T.map(x => x.toFixed(0))})`);
 });
@@ -72,10 +75,10 @@ test('A core divided into levels has the one-node bed\'s pressure drop, and no h
     assert(line.toNodeId === top, `the helium enters ${line.toNodeId}`);
     return (at('rv-1') - at('cv-1-inner')) / line.massFlowRate ** 2;
   };
-  assertBetween(drop(build('xe100', GRID), 'cb-1-z5') / drop(build('xe100', {}), 'cb-1'), 0.8, 1.2, 'drop over the one-node drop');
+  assertBetween(drop(build('xe100', GRID), TOP) / drop(build('xe100', {}), 'cb-1'), 0.8, 1.2, 'drop over the one-node drop');
 
   const { state } = build('xe100', { ...GRID, initializeCritical: false, startCritical: false, initialRodPosition: 0 });
-  const T = [...gasK(state), ...coreFuelState(state.thermalNodes, 'cb-1')!.nodes.map(n => n.temperature)];
+  const T = [...gasK(state, [...BED, TOP]), ...coreFuelState(state.thermalNodes, 'cb-1')!.nodes.map(n => n.temperature)];
   assert(Math.max(...T) - Math.min(...T) < 1, `one temperature throughout (${T.map(x => x.toFixed(0))})`);
 });
 

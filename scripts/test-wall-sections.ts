@@ -16,13 +16,20 @@ const sum = (xs: number[]): number => xs.reduce((a, b) => a + b, 0);
 test('the sections add up to the wall', () => {
   const s = pwr(), nodes = [...s.thermalNodes.values()].filter(n => n.id.startsWith('cb-1-wall'));
   assert(nodes.length === 6, `${nodes.length} barrel sections`);
-  // 3.1 m across, 10 m tall, 50 mm of steel
-  assertBetween(sum(nodes.map(n => n.surfaceArea)), Math.PI * 31 - 0.01, Math.PI * 31 + 0.01, 'm2');
-  assertBetween(sum(nodes.map(n => n.mass)), 7800 * Math.PI * 31 * 0.05, 7900 * Math.PI * 31 * 0.05, 'kg');
-  for (const [side, fluid] of [['', 'cb-1'], ['-outer', 'rv-1']]) {
-    const faces = s.convectionConnections.filter(c => c.id.startsWith(`convection-cb-1-wall${side}`) && c.flowNodeId === fluid);
-    assertBetween(sum(faces.map(c => c.surfaceArea)), Math.PI * 31 - 0.01, Math.PI * 31 + 0.01, `m2 wetted by ${fluid}`);
+  // 3.1 m bore, 10 m tall, 50 mm of steel
+  const A = Math.PI * 31;
+  assertBetween(sum(nodes.map(n => n.surfaceArea)), A - 0.01, A + 0.01, 'm2');
+  assertBetween(sum(nodes.map(n => n.mass)), 7800 * A * 0.05, 7900 * A * 0.05, 'kg');
+  // Inside, the gas that is actually there: the bypass gap beside the bundle,
+  // the core's own gas under it and the upper plenum over it
+  for (const [side, fluids] of [['', ['cb-1', 'cb-1-gap']], ['-outer', ['rv-1']]] as const) {
+    const faces = s.convectionConnections.filter(c => c.id.startsWith(`convection-cb-1-wall${side}`) && fluids.includes(c.flowNodeId as never));
+    assertBetween(sum(faces.map(c => c.surfaceArea)), A - 0.01, A + 0.01, `m2 wetted by ${fluids.join(' and ')}`);
   }
+  // and the gap covers the bundle's height, no more
+  const H = s.thermalNodes.get('cb-1-fuel')!.rodBundle!.height;
+  const gap = s.convectionConnections.filter(c => c.id.startsWith('convection-cb-1-wall') && c.flowNodeId === 'cb-1-gap');
+  assertBetween(sum(gap.map(c => c.surfaceArea)) / A, H / 10 - 1e-6, H / 10 + 1e-6, 'of the barrel looks into the bypass gap');
   const rv = s.burstStates!.get('rv-1')!.wallSections!;
   assert(rv[0].bottom === 0 && Math.abs(rv[rv.length - 1].top - 12) < 1e-9 && rv.every((x, i) => i === 0 || x.bottom === rv[i - 1].top), 'the vessel from floor to roof');
   assert(rv[0].alsoNodeId === 'rv-1-lowerhead', 'the lower head goes with the lowest');
@@ -38,13 +45,21 @@ test('rods radiate to the barrel and it to the vessel, where no water is in the 
   const heat = (from: string, to: string, Ta: number, Tb: number): number => sum(s.thermalConnections
     .filter(c => c.radiationCoeff && c.fromNodeId.startsWith(from) && c.toNodeId.startsWith(to))
     .map(c => conductionConductance(s, c, { ...s.thermalNodes.get(c.fromNodeId)!, temperature: Ta }, { ...s.thermalNodes.get(c.toNodeId)!, temperature: Tb }) * (Ta - Tb)));
-  assert(heat('cb-1-clad', 'cb-1-wall', 2000, 1000) === 0 && heat('cb-1-wall', 'rv-1-wall', 1000, 500) === 0, 'under water');
-  for (const id of ['cb-1', 'rv-1']) {
+  assert(heat('cb-1-clad', 'cb-1-baffle', 2000, 1000) === 0 && heat('cb-1-baffle', 'cb-1-wall', 1000, 500) === 0 &&
+    heat('cb-1-wall', 'rv-1-wall', 1000, 500) === 0, 'under water');
+  for (const id of ['cb-1', 'cb-1-gap', 'rv-1']) {
     const n = s.flowNodes.get(id)!;
     n.fluid = createFluidState(800, 5e5, 'vapor', 1, n.volume);
   }
-  // Nearly all the way out is from row to row: 8 pi H p / (2/e - 1) = 0.87 m2 for a 14.1 mm pitch and 3.66 m
-  assertBetween(heat('cb-1-clad', 'cb-1-wall', 2000, 1000) / 5.67e-8 / (2000 ** 4 - 1000 ** 4), 0.8, 0.88, 'm2 of the rods');
+  // Nearly all the way out is from row to row: 8 pi H p / (2/e - 1) = 0.82 m2 for a 13.4 mm pitch and 3.66 m
+  const area = (from: string, to: string, Ta: number, Tb: number) => heat(from, to, Ta, Tb) / 5.67e-8 / (Ta ** 4 - Tb ** 4);
+  const rods = area('cb-1-clad', 'cb-1-baffle', 2000, 1000);
+  assertBetween(rods, 0.76, 0.84, 'm2 of the rods');
+  // The plates then see the barrel across 53 mm of gap, so the rows of rods are
+  // nearly the whole resistance from the fuel to the steel
+  const plates = area('cb-1-baffle', 'cb-1-wall', 1000, 500);
+  assertBetween(plates, 15, 25, 'm2 of the baffle');
+  assertBetween(1 / (1 / rods + 1 / plates), 0.74, 0.83, 'm2 of the two in series');
   // 10 m of 3.2 m barrel, both of emissivity 0.8 and 4 m of vessel round it
   assertBetween(heat('cb-1-wall', 'rv-1-wall', 1000, 500) / 5.67e-8 / (1000 ** 4 - 500 ** 4), 60, 75, 'm2 of the barrel');
 });

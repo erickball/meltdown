@@ -35,7 +35,9 @@ import {
 } from './graphite';
 import { ROUGHNESS_DRAWN_TUBING, type FrictionPassage } from './pipe-friction';
 import { fuelMelting, solidNodeProperties } from './solid-properties';
-import { coreCells, levelMidFraction, ringMidRadiusFraction, type CoreGrid } from './core-grid';
+import {
+  coreCells, coreGasNodeIds, levelMidFraction, ringMidRadiusFraction, type CoreGrid,
+} from './core-grid';
 
 /** Void fraction of a randomly close-packed sphere bed. */
 /** Re-exported for existing importers; defined once in graphite.ts. */
@@ -90,9 +92,14 @@ export function fuelToHole(node: FlowNode, z: number): FrictionPassage[] | undef
 }
 
 /**
- * Where a core's gas levels are cut, m above the core node's floor: at the
- * bed's own level boundaries, with the plenums below and above the bed going
- * to the bottom and top levels.
+ * Where a core's gas is cut, m above the core node's floor: at the bed's own
+ * level boundaries, with the space BELOW the bed going to the bottom level and
+ * the space ABOVE it standing as its own plenum node (grid.plenumNodeIds).
+ * One more boundary than there are gas nodes, the floor and the roof included.
+ *
+ * The plenum used to go in with the top level, which in pwr.json put 46 m3 of
+ * it at the temperature of the bed's top 0.7 m - and washed the 6 m of barrel
+ * standing over the core in gas the fuel was heating.
  */
 export function coreLevelCuts(
   coreId: string, grid: CoreGrid, height: number, coreBottomElevation: number, activeHeight: number,
@@ -103,11 +110,16 @@ export function coreLevelCuts(
       `${coreBottomElevation.toFixed(2)} m up does not fit in its ${height.toFixed(2)} m of ` +
       `height, so its levels cannot be placed. Fix activeFuelHeight, coreBottomElevation or height.`);
   }
-  return grid.levelBounds.map((b, i) => i === 0 ? 0
-    : i === grid.nLevels ? height : coreBottomElevation + b * activeHeight);
+  const cuts = grid.levelBounds.map((b, i) => i === 0 ? 0 : coreBottomElevation + b * activeHeight);
+  if (grid.plenumNodeIds.length === 0) { cuts[cuts.length - 1] = height; return cuts; }
+  const bedTop = cuts[cuts.length - 1];
+  for (let k = 1; k <= grid.plenumNodeIds.length; k++) {
+    cuts.push(bedTop + (height - bedTop) * k / grid.plenumNodeIds.length);
+  }
+  return cuts;
 }
 
-/** Temperatures a nodalized core starts at (K), indexed by level. */
+/** Temperatures a nodalized core starts at (K), indexed by gas node (coreGasNodeIds). */
 export interface CoreStartProfile {
   /** Gas entering the core. */
   inlet: number;
@@ -129,7 +141,10 @@ export interface CoreStartProfile {
 export function coreStartProfile(
   grid: CoreGrid, inlet: number, outlet: number, inletLevel: number, outletLevel: number,
 ): CoreStartProfile {
-  const power = grid.cells.map(row => row.reduce((s, c) => s + c.powerFraction, 0));
+  // Over every gas node, the plenum over the bed included - it makes none of
+  // the power, so the gas leaves it at the temperature it came in at.
+  const power = coreGasNodeIds(grid).map(
+    (_, a) => a < grid.nLevels ? grid.cells[a].reduce((s, c) => s + c.powerFraction, 0) : 0);
   const step = Math.sign(outletLevel - inletLevel);
   let total = 0;
   for (let a = inletLevel; ; a += step) { total += power[a]; if (a === outletLevel) break; }
@@ -147,31 +162,45 @@ export function coreStartProfile(
 export interface LevelPath {
   activeHeight: number;
   hydraulicDiameter: number;
-  /** From the middle of level `lower` to the middle of the one over it. */
+  /**
+   * From the middle of gas node `lower` to the middle of the one over it.
+   * `lower` runs over every gas node but the top one, so the last boundary of
+   * a core with a plenum leaves the bed half-way up its top level and then
+   * stands in open gas, which costs nothing.
+   */
   between: (lower: number) => FrictionPassage[];
 }
 
-/** A pebble bed's, its pressure drop shared equally between the levels' boundaries, the half levels at either end included. */
+/**
+ * A pebble bed's, its pressure drop shared equally between the boundaries
+ * there are - the half levels at either end, and the half level out of the bed
+ * into the plenum over it, included. Whole, so that a divided bed costs what
+ * the one-node bed costs.
+ */
 export function pebbleLevelPath(geo: PebbleGeometry, grid: CoreGrid): LevelPath {
+  const share = geo.activeHeight / (grid.nLevels - 1 + grid.plenumNodeIds.length);
   return {
     activeHeight: geo.activeHeight, hydraulicDiameter: geo.pebbleDiameter,
-    between: () => [pebbleBedPassage(geo, geo.activeHeight / (grid.nLevels - 1))],
+    between: () => [pebbleBedPassage(geo, share)],
   };
 }
 
 /**
- * Split the core's single gas node into one per axial level, in place.
+ * Split the core's single gas node into one per axial level plus the plenum
+ * over the bed, in place.
  *
- * The level nodes are the whole-core node scaled at constant INTENSIVE
- * properties - mass, energy and gas moles all take the level's share of the
+ * The new nodes are the whole-core node scaled at constant INTENSIVE
+ * properties - mass, energy and gas moles all take each one's share of the
  * volume - so a nodalized core starts at exactly the state its single-node
  * form did, and a 1 x 1 grid is left untouched.
  *
  * The levels are cut at the BED's own level boundaries, so each one holds the
- * gas its cells stand in; the plenums below and above the bed belong to the
- * bottom and top levels. (They used to divide the barrel's height by the bed's
- * fractions, which put the upper gas levels a metre and more above the cells
- * they cool.)
+ * gas its cells stand in; the space below the bed belongs to the bottom level
+ * and the space above it is a node of its own (core-grid.ts, plenumNodeIds).
+ * (They used to divide the barrel's height by the bed's fractions, which put
+ * the upper gas levels a metre and more above the cells they cool; then the
+ * top level took the whole upper plenum, which in pwr.json is 46 m3 against
+ * the 5 m3 of gas its top cells stand in.)
  *
  * The fuel's pressure drop is on the connections between the levels.
  */
@@ -198,12 +227,16 @@ export function splitCoreGasNodes(
   const height = whole.height ?? geo.activeHeight;
   const cuts = coreLevelCuts(id, grid, height, coreBottomElevation, geo.activeHeight);
 
-  for (let a = grid.nLevels - 1; a >= 0; a--) {
+  const ids = coreGasNodeIds(grid);
+  for (let a = ids.length - 1; a >= 0; a--) {
     const f = (cuts[a + 1] - cuts[a]) / height;
+    const plenum = a - grid.nLevels;
     const node = {
       ...whole,
-      id: grid.gasNodeIds[a],
-      label: `${label} Coolant (level ${a + 1})`,
+      id: ids[a],
+      label: plenum < 0 ? `${label} Coolant (level ${a + 1})`
+        : grid.plenumNodeIds.length === 1 ? `${label} Upper Plenum`
+        : `${label} Upper Plenum (${plenum + 1})`,
       volume: whole.volume * f,
       height: cuts[a + 1] - cuts[a],
       elevation: base + cuts[a],
@@ -222,16 +255,16 @@ export function splitCoreGasNodes(
     state.flowNodes.set(node.id, node);
   }
 
-  // Level to level, bottom upward. Flow direction is whatever the solver
-  // makes it: the grid has no opinion, and a core can be wired to flow
-  // either way through these. Each opens from the roof of one level into the
-  // floor of the next - the same height, so the line itself climbs nothing and
-  // the gas (or water) column is each level's own.
-  for (let a = 0; a + 1 < grid.nLevels; a++) {
+  // Level to level, bottom upward, and on into the plenum over the bed. Flow
+  // direction is whatever the solver makes it: the grid has no opinion, and a
+  // core can be wired to flow either way through these. Each opens from the
+  // roof of one node into the floor of the next - the same height, so the line
+  // itself climbs nothing and the gas (or water) column is each node's own.
+  for (let a = 0; a + 1 < ids.length; a++) {
     state.flowConnections.push({
-      id: `flow-${grid.gasNodeIds[a]}-${grid.gasNodeIds[a + 1]}`,
-      fromNodeId: grid.gasNodeIds[a],
-      toNodeId: grid.gasNodeIds[a + 1],
+      id: `flow-${ids[a]}-${ids[a + 1]}`,
+      fromNodeId: ids[a],
+      toNodeId: ids[a + 1],
       flowArea: whole.flowArea ?? 1,
       hydraulicDiameter: geo.hydraulicDiameter,
       length: (cuts[a + 2] - cuts[a]) / 2,
@@ -259,9 +292,10 @@ export function coreLevelBase(state: SimulationState, coreNodeId: string, gasNod
 }
 
 /**
- * The flow node a core port opens into: the level at the height its
- * connection states. With no height stated, a `-top` port belongs to the top
- * level and any other to the bottom one, which is the core node itself.
+ * The flow node a core port opens into: the gas node at the height its
+ * connection states - a level of the bed, or the plenum over it. With no
+ * height stated, a `-top` port belongs to the topmost node and any other to
+ * the bottom one, which is the core node itself.
  *
  * THE CORE OUTLET. The bottom level keeps the component's own id, so a core
  * wired for DOWNWARD flow - as the Xe-100 is - has `cb-1` as its outlet, and
@@ -278,11 +312,12 @@ export function coreBarrelPortNodeId(
   localElevation: number | undefined,
 ): string {
   if (grid.single) return component.id;
+  const ids = coreGasNodeIds(grid);
   if (localElevation !== undefined) {
     const above = cuts.findIndex((z, i) => i > 0 && localElevation < z);
-    return grid.gasNodeIds[above < 0 ? grid.nLevels - 1 : above - 1];
+    return ids[above < 0 ? ids.length - 1 : above - 1];
   }
-  if (portId.endsWith('-top')) return grid.gasNodeIds[grid.nLevels - 1];
+  if (portId.endsWith('-top')) return ids[ids.length - 1];
   return component.id;
 }
 

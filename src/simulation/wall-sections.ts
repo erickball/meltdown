@@ -48,12 +48,28 @@ export function wallCuts(height: number, bottom: number, top: number): WallCuts 
  * besides its upright part (a vessel's closure), which goes with the top
  * section. `spans` says from where to where (absolute, m) each connection that
  * is not part of the wall itself faces it; the new ones get theirs added.
- * `levels`, where the core inside has several, are its coolant nodes, bottom
- * first: what the wall gave the bottom one it gives each where it stands.
+ *
+ * `levels` is what stands against the wall's wetted face, bottom first, each
+ * with the absolute heights it spans: the coolant nodes of a nodalized core,
+ * or - where the core has a baffle - the gas below the bed, the gap behind the
+ * plates and the plenum over it, which is what a barrel is really washed by.
+ * What the wall gave the first of them it gives each where it stands, and the
+ * bottom and top ones take in the wall beyond their own ends. A face with a
+ * `diameter` of its own convects at that instead of the wall's (a thin annulus
+ * is nothing like a free vertical surface).
  */
+export interface WallFace {
+  node: FlowNode;
+  /** Absolute m. */
+  bottom: number;
+  top: number;
+  /** m - what the convection correlations should take as the passage, if not the wall's own. */
+  diameter?: number;
+}
+
 export function divideWall(
   state: SimulationState, wallId: string, base: number, { at: cuts, main }: WallCuts, cap: number,
-  spans: Map<string, [number, number]>, levels: FlowNode[] = [],
+  spans: Map<string, [number, number]>, levels: WallFace[] = [],
 ): Array<{ nodeId: string; bottom: number; top: number }> {
   const slices: ThermalNode[] = [];
   for (let n = state.thermalNodes.get(wallId); n; n = state.thermalNodes.get(`${wallId}-${slices.length + 1}`)) slices.push(n);
@@ -126,17 +142,21 @@ export function divideWall(
     const fluid = state.flowNodes.get(c.flowNodeId);
     // (the open air gets its node later)
     if (!fluid && c.flowNodeId !== 'atmosphere') throw new Error(`[WallSections] '${c.id}' is wetted by '${c.flowNodeId}', which does not exist.`);
-    if (levels.length > 0 && fluid === levels[0]) {
+    if (levels.length > 0 && fluid === levels[0].node) {
       for (let i = 0; i < count; i++) {
-        levels.forEach((level, a) => {
+        levels.forEach((face, a) => {
           // (the bottom and the top one take in what the wall has beyond them)
-          const lo = Math.max(base + cuts[i], a === 0 ? -Infinity : level.elevation);
-          const hi = Math.min(base + cuts[i + 1], a === levels.length - 1 ? Infinity : level.elevation + level.height!);
+          const lo = Math.max(base + cuts[i], a === 0 ? -Infinity : face.bottom);
+          const hi = Math.min(base + cuts[i + 1], a === levels.length - 1 ? Infinity : face.top);
           if (!(hi > lo)) return;
           convection.push({
-            ...c, id: c.id + suffix(i) + (a === 0 ? '' : `-z${a + 1}`), thermalNodeId: nodeId(i, slice), flowNodeId: level.id,
+            ...c, id: c.id + suffix(i) + (a === 0 ? '' : `-z${a + 1}`), thermalNodeId: nodeId(i, slice), flowNodeId: face.node.id,
             surfaceArea: c.surfaceArea * share(i) * (hi - lo) / (cuts[i + 1] - cuts[i]),
-            tubeBottomElevation: lo - level.elevation, tubeHeight: hi - lo,
+            ...(face.diameter !== undefined ? {
+              characteristicDiameter: face.diameter, flowHydraulicDiameter: face.diameter,
+              flowPassageArea: face.node.flowArea,
+            } : {}),
+            tubeBottomElevation: lo - face.node.elevation, tubeHeight: hi - lo,
           });
         });
       }
