@@ -1206,7 +1206,7 @@ function otsgShellThroughput(shell: FlowNode, state: SimulationState): number {
  *  and the axial profile a nozzle part-way up reads. */
 /** The tube's integrated partition state, as the closure takes it. */
 function otsgLedger(cfg: NonNullable<FlowNode['otsg']>): OtsgSlug {
-  return { m1: cfg.m1, U1: cfg.U1, uFRef: cfg.uFRef, steamExcess: cfg.steamExcess, PRef: cfg.PRef };
+  return { m1: cfg.m1, U1: cfg.U1, uFRef: cfg.uFRef, steamExcess: cfg.steamExcess, PRef: cfg.PRef, dry: cfg.dry };
 }
 
 function publishedEval(ev: OtsgEval, dPdm: number): NonNullable<NonNullable<FlowNode['otsg']>['lastEval']> {
@@ -2161,6 +2161,7 @@ export class OtsgPartitionConstraintOperator implements ConstraintOperator {
         node.otsg.uFRef = uRef;
         node.otsg.steamExcess = ev.steamExcess ?? 0;
         node.otsg.PRef = ev.P;
+        node.otsg.dry = m1New === 0 && ev.sections[1].mass === 0;
         // Replace, never mutate: the cache and tangent objects are shared by
         // every clone of this state (otsg is spread-copied). The tangent
         // anchor is left alone - its band test reconciles both sides to the

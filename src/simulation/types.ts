@@ -619,6 +619,8 @@ export interface FlowNode {
      *  section would have handed on, measured at PRef (Pa), the pressure the
      *  partition was last published at. See OtsgSlug. */
     steamExcess?: number;
+    /** No water in the tube when the ledger was written (OtsgSlug.dry) */
+    dry?: boolean;
     PRef?: number;
     heatArea: number;        // m2 - this bundle's tube heat-transfer area
     shellNodeId: string;     // gas-side flow node
