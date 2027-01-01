@@ -42,7 +42,7 @@ import {
   coreGrid, coreCells, coreFuelState, ringMidRadiusFraction, type CoreGrid,
 } from './core-grid';
 import { segmentReflector } from './core-reflector';
-import { pebbleBedPassage,
+import { pebbleBedPassage, rodBundlePassage,
   coreCellThermalNodes, wireCoreCellHeatPaths, splitCoreGasNodes,
   coreBarrelPortNodeId, coreLevelBase, coreLevelCuts, coreStartProfile, type CoreStartProfile,
 } from './core-cells';
@@ -2171,7 +2171,7 @@ export function createSimulationFromPlant(plantStateIn: PlantState): SimulationS
   // of one exchanger - cannot end up sharing one id and aliasing every lookup
   // that resolves a connection by id (pumps, valves, controllers).
   const connectionIds = assignFlowConnectionIds(plantState.connections);
-  const coreBeds = singleNodeBeds(plantState);
+  const coreBeds = singleNodeFuel(plantState, state);
   let connectionIndex = -1;
   for (const connection of plantState.connections) {
     connectionIndex++;
@@ -5557,23 +5557,27 @@ function addHeatExchangerTubeFriction(
  * Create a flow connection from a plant connection
  */
 /**
- * The pebble bed of every core that is a single node, as the resistance it is to
- * the lines that run through it. (A core of several levels has its bed between
- * them: core-cells.ts.)
+ * The fuel of every core that is a single node, a pebble bed or a bundle of
+ * rods, as the resistance it is to the lines that run through it. (A core of
+ * several levels has its bed between them: core-cells.ts.)
  *
- * All the flow crosses the bed once, between the lines at its foot and those at
- * its head, so half the bed goes on each side. Each half is then priced at its own
- * end's gas, cold going in and hot coming out, which for a bed heated evenly
- * comes to the whole bed at its own mean. Several lines at one end share its half
+ * All the flow crosses the fuel once, between the lines at its foot and those at
+ * its head, so half of it goes on each side. Each half is then priced at its own
+ * end's fluid, cold going in and hot coming out, which for a core heated evenly
+ * comes to the whole at its own mean. Several lines at one end share its half
  * by their areas, as they share the flow. A defuelling chute is a dead end and
- * takes no part. A core with lines at one end only has no flow through its bed.
+ * takes no part. A core with lines at one end only has no flow through its fuel. A
+ * hole that opens in the barrel later takes its share from the node (fuelToHole).
  */
-function singleNodeBeds(plantState: PlantState): Map<Connection, FrictionPassage[]> {
+function singleNodeFuel(plantState: PlantState, state: SimulationState): Map<Connection, FrictionPassage[]> {
   const beds = new Map<Connection, FrictionPassage[]>();
   for (const [id, core] of plantState.components) {
     const c = core as any;
-    if (c.fuelForm !== 'pebbles' || !(c.fuelRodCount > 0) || !coreGrid(c).single) continue;
-    const geo = corePebbleGeometry(core);
+    if (!(c.fuelRodCount > 0) || core.type === 'pool' || !coreGrid(c).single) continue;
+    const pebbles = c.fuelForm === 'pebbles' ? corePebbleGeometry(core) : undefined, rods = pebbles ? undefined : coreRodGeometry(core);
+    const geo = (pebbles ?? rods)!;
+    const fuel = (length: number, share?: number): FrictionPassage =>
+      pebbles ? pebbleBedPassage(pebbles, length, share) : rodBundlePassage(rods!, length, share);
     const middle = (c.coreBottomElevation ?? 0.5) + geo.activeHeight / 2;
     const foot: Connection[] = [], head: Connection[] = [];
     for (const line of plantState.connections) {
@@ -5587,10 +5591,13 @@ function singleNodeBeds(plantState: PlantState): Map<Connection, FrictionPassage
       (at < middle ? foot : head).push(line);
     }
     if (!foot.length || !head.length) continue;
+    const node = state.flowNodes.get(id), bottom = c.coreBottomElevation ?? 0.5;
+    if (!node) throw new Error(`[Factory] Core '${id}' has no flow node for its fuel to stand in.`);
+    node.fuelPassage = { bottom, top: bottom + geo.activeHeight, passage: fuel(geo.activeHeight) };
     for (const lines of [foot, head]) {
       const total = lines.reduce((sum, l) => sum + (l.flowArea ?? 1), 0);
       for (const l of lines) {
-        beds.set(l, [...(beds.get(l) ?? []), pebbleBedPassage(geo, geo.activeHeight / 2, (l.flowArea ?? 1) / total)]);
+        beds.set(l, [...(beds.get(l) ?? []), fuel(geo.activeHeight / 2, (l.flowArea ?? 1) / total)]);
       }
     }
   }

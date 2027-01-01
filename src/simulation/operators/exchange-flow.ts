@@ -471,8 +471,8 @@ const scratchNet: DrawComposition = {
 };
 
 /**
- * How much slower a buoyancy head (Pa) drives fluid through a path with pebbles
- * in it than through its form loss alone (Cd): the speed v at which
+ * How much slower a buoyancy head (Pa) drives fluid through a path with fuel
+ * in it, a bed of pebbles or a bundle of rods, than through its form loss alone (Cd): the speed v at which
  *   head = rho v²/(2 Cd²) + the bed's own loss at v,
  * over the speed without the bed. Taken once, at the two ends' mean density and
  * viscosity. The loss is convex and rising in v, so Newton's method comes down
@@ -489,7 +489,7 @@ function bedShare(
     v -= step;
     if (Math.abs(step) < 1e-9 * v) return v / free;
   }
-  throw new Error(`[ExchangeFlow] no speed found through a pebble bed: head ${head} Pa, rho ${rho}, mu ${mu}, Cd ${Cd}.`);
+  throw new Error(`[ExchangeFlow] no speed found through the fuel: head ${head} Pa, rho ${rho}, mu ${mu}, Cd ${Cd}.`);
 }
 
 /**
@@ -548,7 +548,7 @@ export function pathExchange(state: SimulationState, conn: FlowConnection): Path
     // exchange off. Closing that loop needs a self-consistent solve for the
     // exchange velocity, which is a separate piece of work. Until then this
     // stays a FORM-loss K with its old default, and the path's wall friction
-    // is only felt by the net flow. A bed of pebbles in the path is the
+    // is only felt by the net flow. Fuel in the path is the
     // exception, and is priced below (bedShare): it is most of the resistance.
     const K_base = conn.resistanceCoeff || 10;
     const K_eff = throttledFormK(K_base, restriction);
@@ -672,7 +672,7 @@ export function pathExchange(state: SimulationState, conn: FlowConnection): Path
     headFactor = Math.sqrt(1 - dP_capillary / dP_buoyancy);
   }
 
-  const bed = conn.frictionPassages?.filter(p => p.pebbleDiameter);
+  const bed = conn.frictionPassages?.filter(p => p.pebbleDiameter || p.amongRods);
   if (bed?.length) {
     Cd *= bedShare(bed, Cd, A, dRho * G * H, (rhoFrom + rhoTo) / 2,
       (drawViscosity(fromNode, compFrom) + drawViscosity(toNode, compTo)) / 2);

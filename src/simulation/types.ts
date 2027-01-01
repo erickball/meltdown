@@ -460,6 +460,10 @@ export interface PhaseTraffic {
 
 export interface FlowNode {
   id: string;
+  /** The fuel a core of one node holds, from `bottom` to `top` metres above
+   *  its floor, as the resistance the whole of it is to the whole flow. A hole
+   *  in the barrel takes its part from here (core-cells.ts fuelToHole). */
+  fuelPassage?: { bottom: number; top: number; passage: FrictionPassage };
   label: string;
 
   // Fluid state

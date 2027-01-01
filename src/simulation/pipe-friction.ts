@@ -127,6 +127,9 @@ export interface FrictionPassage {
    *  bed does (KTA 3102.3, see pebbleBedLoss), on `flowArea` empty; its
    *  hydraulic diameter and roughness are not used. */
   pebbleDiameter?: number;
+  /** Runs between the fuel rods of a core: what trades places through it
+   *  (exchange-flow.ts) has to get past them too. */
+  amongRods?: true;
 }
 
 /**

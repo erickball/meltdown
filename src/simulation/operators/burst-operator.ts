@@ -25,6 +25,7 @@ import { ConstraintOperator } from '../rk45-solver';
 import { cloneSimulationState } from '../solver';
 import { meltFraction } from './rate-operators';
 import { basematErodedDepth } from './mcci';
+import { fuelToHole } from '../core-cells';
 import { failPenetrations, holeStepHint, lowerHeadHole, lowerHeadLoad } from './lower-head';
 import {
   MATERIALS, DEFAULT_MATERIAL, hotStrengthFactor, rebarHotStrengthFactor,
@@ -1203,6 +1204,7 @@ function createBreakConnection(
       // ends average over the same span (drawCompositionAt, pressureAtConnection)
       fromOpeningHeight: burstState.breakOpeningHeight,
       toOpeningHeight: burstState.breakOpeningHeight,
+      frictionPassages: fuelToHole(node, fromElev),
     };
     state.flowConnections.push(breakConn);
   }
@@ -1386,6 +1388,7 @@ function placeTearOpening(burstState: BurstState, state: SimulationState): void 
   if (!conn) return;
   const targetElevation = state.flowNodes.get(conn.toNodeId)?.elevation ?? 0;
   conn.fromElevation = centre;
+  conn.frictionPassages = fuelToHole(node, centre);
   conn.toElevation = node.elevation + centre - targetElevation;
   conn.fromOpeningHeight = height;
   conn.toOpeningHeight = height;
@@ -1557,6 +1560,7 @@ export function applyScriptedBurst(
       // The target's end moves with it: the same point, in its own reference
       const targetElevation = state.flowNodes.get(conn.toNodeId)?.elevation ?? 0;
       conn.fromElevation = elevation;
+      conn.frictionPassages = fuelToHole(node, elevation);
       conn.toElevation = node.elevation + elevation - targetElevation;
       conn.fromOpeningHeight = spec.openingHeight;
       conn.toOpeningHeight = spec.openingHeight;

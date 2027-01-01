@@ -28,11 +28,11 @@
  * radial gradient to the reflector and how much the axial profile flattens.
  */
 
-import type { FluidState, SimulationState, ThermalNode } from './types';
+import type { FlowNode, FluidState, SimulationState, ThermalNode } from './types';
 import {
   PEBBLE_BED_VOID_FRACTION, fuelPebbleBedProperties, pebbleMatrixConductivity,
 } from './graphite';
-import type { FrictionPassage } from './pipe-friction';
+import { ROUGHNESS_DRAWN_TUBING, type FrictionPassage } from './pipe-friction';
 import { fuelMelting, solidNodeProperties } from './solid-properties';
 import { coreCells, levelMidFraction, ringMidRadiusFraction, type CoreGrid } from './core-grid';
 
@@ -57,6 +57,29 @@ export function pebbleBedPassage(geo: PebbleGeometry, length: number, share = 1)
     length, flowArea: Math.PI * geo.coreRadius ** 2 * share,
     hydraulicDiameter: geo.pebbleDiameter, pebbleDiameter: geo.pebbleDiameter,
   };
+}
+
+/** A length of a core's rods, the same way. Their spacer grids are left out:
+ *  nothing in a design says how many there are. */
+export function rodBundlePassage(
+  geo: { passageArea: number; flowHydraulicDiameter: number }, length: number, share = 1,
+): FrictionPassage {
+  return {
+    length, flowArea: geo.passageArea * share, hydraulicDiameter: geo.flowHydraulicDiameter,
+    roughness: ROUGHNESS_DRAWN_TUBING, amongRods: true,
+  };
+}
+
+/**
+ * The fuel between a core's middle and a hole in its side `z` metres up, which
+ * what goes out by the hole has to pass: the lines at the core's ends carry
+ * the fuel from there to the middle, and the hole carries the rest.
+ */
+export function fuelToHole(node: FlowNode, z: number): FrictionPassage[] | undefined {
+  const fuel = node.fuelPassage;
+  if (!fuel) return undefined;
+  const length = Math.abs(Math.max(fuel.bottom, Math.min(fuel.top, z)) - (fuel.bottom + fuel.top) / 2);
+  return length > 0 ? [{ ...fuel.passage, length }] : undefined;
 }
 
 /**
