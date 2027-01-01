@@ -74,7 +74,7 @@ const CONDENSATE = liquid(306, 5000), TANK_WATER = liquid(300, 1e5);
 // Heights above the containment floor (m). What matters is how they stand to
 // each other: the boilers' lower tube sheets below the core, the pumps level
 // with the reactor nozzles, the hot legs over everything.
-const RV_BASE = 3, NOZZLE = 9.7, SG_BASE = 3.5, SG_TUBES = 15.9, SG_HEAD = 1.5, SG_BORE = 3.3, SG_HEIGHT = 17.4, HOT_LEG_TOP = 23, PUMP = 9.5;
+const RV_BASE = 3, NOZZLE = 9.7, VENT = 11, SG_BASE = 3.5, SG_TUBES = 15.9, SG_HEAD = 1.5, SG_BORE = 3.3, SG_HEIGHT = 17.4, HOT_LEG_TOP = 23, PUMP = 9.5;
 
 // ---------------------------------------------------------------- containment
 const bui: any = {
@@ -104,7 +104,9 @@ add('cb-1', {
   fuelRodCount: 8, actualFuelRodCount: 36816, fuelTemperature: 900, activeFuelHeight: 3.66, coreBottomElevation: 1.1,
   controlRodCount: 4, controlRodPosition: 0.9, initializeCritical: true, excessReactivity: 0.03, controlRodWorth: 0.09,
   thermalPower: POWER, initialPower: 0.97 * POWER, decayHeatPower: 0.97 * POWER, coolantDensityCoeff: 0.0002,
-  ports: [port('cb-1-inlet', 0, 4.9), port('cb-1-outlet', 0, -4.9)],
+  // Four levels: in one piece the wet foot of the rods would cool their dry tops
+  axialNodes: 4,
+  ports: [port('cb-1-inlet', 0, 4.9), port('cb-1-outlet', 0, -4.9), port('cb-1-vent', 1.8, -2)],
   fluid: HOT, nqa1: true, containedBy: 'rv-1',
 });
 connect('rv-1', 'core-in', 0.5, 'cb-1', 'inlet', 0, { flowArea: 5.5, length: 1, resistanceCoeff: 8, initialFlowRate: 4 * LOOP_FLOW });
@@ -198,6 +200,13 @@ const valve = (id: string, label: string, valveType: string, x: number, y: numbe
   type: 'valve', label, valveType, position: { x, y }, elevation, diameter, opening: 0,
   ports: [port(`${id}-in`, -0.1, 0, 'in'), port(`${id}-out`, 0.1, 0, 'out')], fluid, nqa1: true, ...more,
 });
+// The internals vent valves: eight flaps of 14 in. in the barrel above the nozzles, one here. They
+// let steam from over the core straight into the downcomer. Without them it can only push its
+// way out round the loops, and holds the water in the core metres below that outside.
+valve('val-vent-1', 'Internals Vent Valves', 'check', 50.4, 80, VENT, 0.35, HOT, {
+  crackingPressure: 900, pressureRating: 172, containedBy: 'rv-1' });
+connect('cb-1', 'vent', VENT - RV_BASE - 1, 'val-vent-1', 'in', 0, { flowArea: 0.79, length: 0.3 });
+connect('val-vent-1', 'out', 0, 'rv-1', 'vent', VENT - RV_BASE, { flowArea: 0.79, length: 0.3 });
 const PZR_STEAM = steam(615, P_RCS);
 valve('val-spray-1', 'Pzr Spray Valve', 'globe', 51, 71, 21, 0.06, COLD, { pressureRating: 172, containedBy: 'bui-1' });
 connect('pipe-discharge-1', 'right', 0.355, 'val-spray-1', 'in', 0, { flowArea: 0.0028, length: 24 });
@@ -422,7 +431,7 @@ if (SETTLE_SECONDS > 0) {
   const sim = buildSimFromPlantJson({ components, connections });
   const report = () => {
     const s = sim.state, sg = s.flowNodes.get('sg-1')!.fluid, bundle = s.flowNodes.get('hx-1-shell')!.fluid;
-    console.log(`t=${s.time.toFixed(0)} power ${(s.neutronics.power / 1e6).toFixed(0)} MW, Thot ${s.flowNodes.get('cb-1')!.fluid.temperature.toFixed(1)}, ` +
+    console.log(`t=${s.time.toFixed(0)} power ${(s.neutronics.power / 1e6).toFixed(0)} MW, Thot ${s.flowNodes.get('cb-1-z4')!.fluid.temperature.toFixed(1)}, ` +
       `Tcold ${s.flowNodes.get('rv-1')!.fluid.temperature.toFixed(1)} K, pzr ${(s.flowNodes.get('pzr-1')!.fluid.pressure / 1e5).toFixed(1)} bar, ` +
       `SG ${(sg.pressure / 1e5).toFixed(1)} bar ${((sg.mass + bundle.mass) / 1e3).toFixed(1)} t`);
   };

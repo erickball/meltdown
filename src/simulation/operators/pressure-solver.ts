@@ -83,6 +83,7 @@ import {
 } from '../gas-properties';
 import { answerOf, arrivesAbove, levelLegs, raises } from './vessel-layers';
 import type { Leg, Region } from '../two-region';
+import { FixedPoint } from './fixed-point';
 import { addGasFlow, averageState, flushes, outEnthalpy, outGasShare, type NetRates, type OutLine } from './flushed-node';
 import { nodeGasVolume, gasPressureBesideLiquid, solveMixtureState, vapourSpace } from '../mixture-properties';
 import {
@@ -266,8 +267,13 @@ const FILLING_SETTLED = 1e-3;
 // Share of a node's contents a line's flow may be off by when its resistance is
 // taken as settled: a tenth of what the step is allowed (closureTol).
 const TANGENT_TOLERANCE = 1e-4;
-/** Outlets are re-priced until it moves less than this share of a node's energy in the step. */
-const PRICE_SETTLED = 1e-5;
+/** Outlets are re-priced until it moves less than this share of a node's energy in the
+ *  step: a twentieth of what the step is allowed (closureTol). An average state is
+ *  itself only good to some 3e-5 of it (PRICE_TOLERANCE in flushed-node.ts). */
+const PRICE_SETTLED = 5e-5;
+/** ...or this many times. Most take two or three; between the levels of a boiling
+ *  core, where each draw turns on the others, half take more than eight. */
+const PRICE_PASSES = 30;
 
 /** Status of the last pressure solve */
 export interface PressureSolverStatus {
@@ -2468,6 +2474,15 @@ export class PressureSolver {
     // leaves it gaining 0.07.
     // (A once-through boiler's tube has sections, and outlets of its own)
     const followed = (i: number): boolean => i < n && !nodeList[i].otsg && !layered.has(i);
+    // Put straight back in, the prices do not settle where a node is small for
+    // its flow and the step is long: more coming in squeezes the steam out of
+    // what it sends on, which keeps the heat in, which turns the flow back.
+    // Between the levels of a boiling core with its pumps running that answer
+    // was larger than the change it came of above 0.35 s. Twelve passes swung
+    // 7838 kg/s to 7359 and left it there, and every step of over 0.17 s was
+    // refused. So each guess goes by how the last ones came out.
+    const prices = new FixedPoint();
+    let pricedLines: ImplicitEntry[] = [];
     const followDraws = (): boolean => {
       const net: NetRates[] = nodeList.map((_, i) => ({ dMass: 0, dEnergy: q[i] ?? 0 }));
       const out: OutLine[][] = nodeList.map(() => []);
@@ -2519,11 +2534,13 @@ export class PressureSolver {
         return average;
       });
       let repriced = false;
+      const lines: ImplicitEntry[] = [], tried: number[] = [], came: number[] = [], weight: number[] = [];
       for (const e of entries) {
         const flow = flowOf(e), i = e.donorIsFrom ? e.iFrom : e.iTo;
         const donor = i >= 0 ? during[i] : null;
         if (!donor || flow === 0 || flow > 0 !== e.donorIsFrom) continue;
         const { hDonor, gas } = e;
+        lines.push(e);
         // (How much of it is gas, too: a puddle swept off a casing's floor is
         // gone long before the step is)
         priceDraw(e, donor, flow, w => ({
@@ -2532,15 +2549,38 @@ export class PressureSolver {
         }));
         if (Math.abs((e.hDonor - hDonor) * flow) * dt > PRICE_SETTLED * Math.abs(donor.fluid.internalEnergy)) repriced = true;
         if (Math.abs((e.gas.y - gas.y) * flow) * dt > PRICE_SETTLED * holds(i)) repriced = true;
+        tried.push(hDonor, gas.y);
+        came.push(e.hDonor, e.gas.y);
+        weight.push(Math.abs(flow) * dt / Math.abs(donor.fluid.internalEnergy), Math.abs(flow) * dt / holds(i));
       }
       if (!repriced) return false;
+      if (lines.length !== pricedLines.length || lines.some((e, k) => e !== pricedLines[k])) prices.restart();
+      pricedLines = lines;
+      const next = prices.next(tried, came, weight);
+      // (No draw is less than none of it gas, or more than all: a guess beyond
+      // that is no guess, and what the nodes say is taken as it is)
+      if (lines.some((_, k) => next[2 * k + 1] < 0 || next[2 * k + 1] > 1)) prices.restart();
+      else lines.forEach((e, k) => {
+        const dh = next[2 * k] - e.hDonor, dy = next[2 * k + 1] - e.gas.y;
+        e.hDonor += dh;
+        e.gas = { ...e.gas, y: e.gas.y + dy };
+        if (e.steeper) {
+          e.steeper.hDonor += dh;
+          e.steeper.gas = { ...e.steeper.gas, y: e.steeper.gas.y + dy };
+        }
+      });
       dP = solveNetwork();
       settleResistance();
       return true;
     };
     if (!corrector) this.averageStates.clear();
     if (useEnergy && !corrector && this.config.drawsFollowStep !== false && !this.config.implicitAdvection) {
-      for (let pass = 0; pass < SETTLE_PASSES && followDraws(); pass++);
+      let pass = 0;
+      while (pass < PRICE_PASSES && followDraws()) pass++;
+      // (The answer to a change of price goes as the step squared: a shorter one settles)
+      if (pass === PRICE_PASSES) {
+        throw new Error(`[PressureSolver] What the flows carry did not settle in ${PRICE_PASSES} passes over ${dt.toPrecision(3)} s`);
+      }
     }
 
     // WHERE THE SLOPE CHANGES WITHIN THE STEP.
