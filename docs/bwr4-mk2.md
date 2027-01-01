@@ -20,17 +20,25 @@ was written. Check a number before leaning on it.
 
 | | Preset | Design |
 |---|---|---|
-| Power after 90 s | 3314 MW, still falling | 3293 MW |
+| Power after 65 s | 3342 MW, still falling | 3293 MW |
 | Dome pressure | 70.2 bar | 70.3 bar |
-| Core flow | 12 900 kg/s | 12 600 kg/s |
-| Largest power on the way (at 3.5 s) | 113 % | trip at 118 % |
+| Core flow | 12 570 kg/s | 12 600 kg/s |
+| Jet pumps: suction flow to drive flow | 1.9 | 1.94 |
+| Largest power on the way (at 3.3 s) | 115 % | trip at 118 % |
+
+Recirculation pumps tripped at power, a minute later, with the rods left to hold power:
+
+| | Core flow | Jet pumps |
+|---|---|---|
+| One pump | 6 600 kg/s, 53 % | the idle loop's run backwards, some 1 100 kg/s |
+| Both | 3 900 kg/s, 31 % | natural circulation through all 20 |
 
 - **Steam lines shut, scram, no feed**: the pressure climbs and the four
   1130 psig valves lift about half a minute later, then cycle on decay heat.
 - **Recirculation suction break** (one end of a 0.66 m pipe), steam lines shut,
   core spray and LPCI started by hand at 25 s: the drywell peaks at 3.4 bar
   (34 psig), core spray goes in from about 25 bar and LPCI from about 13, and the
-  core is full again at 130 s. The cladding never heats up. Shut down by 0.087
+  core is filling again by 120 s. The cladding never heats up. Shut down by 0.087
   once the core is full of water.
 
 ## How to drive it
@@ -49,9 +57,9 @@ scram on power, fuel temperature and core flow are automatic. Nothing else is:
 
 ## What is not as built
 
-- **Jet pumps** are turbine-driven pumps: the drive flow turns a wheel that lifts
-  the suction flow. At full flow the ratio is right. Off it (one loop, natural
-  circulation, coastdown) it is not a jet pump's, and the wheel's losses are its own.
+- **Jet pumps** are one bank of ten to a loop. A bank is one body of water, so its
+  ten pumps always do the same. The losses in the risers and under the fuel were
+  chosen to give the design flows; the pumps' own sizes and losses were not.
 - **The vessel outside the shroud is one boiling node.** Water going down the
   annulus cannot be colder than the steam over it, so the feedwater goes to the
   jet pumps and the recirculation suction instead of a ring, in the shares the
@@ -77,11 +85,10 @@ It runs at about the speed of real time.
 ## What it needed from the simulation
 
 All optional, and nothing changes for a plant that does not use them, but for the
-fourth, which holds for any core of several levels:
+last, which holds for any core of several levels:
 
 - `inletTemperature` on a core of several levels: its lower levels start with water
   still warming up, not boiling.
-- `pumpFluid` and `pumpVolume` on a turbine-driven pump: what its casing starts with.
-- A turbine-driven pump whose drive starts with flow through it starts turning.
+- The jet pump (`src/simulation/operators/jet-pump.ts`, `scripts/test-jet-pump.ts`).
 - The lines between a core's levels start with the flow given to the lines into it.
   From nothing, water piled up half way and the power went to 160 % in 0.2 s.

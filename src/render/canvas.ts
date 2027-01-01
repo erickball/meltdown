@@ -2936,7 +2936,7 @@ export class PlantCanvas {
     switch (component.type) {
       case 'tank': case 'pump': case 'vessel': case 'valve': case 'heatExchanger':
       case 'turbine-generator': case 'turbine-driven-pump': case 'condenser':
-      case 'reactorVessel': case 'controller': case 'separator': case 'iceCondenser':
+      case 'reactorVessel': case 'controller': case 'separator': case 'jetPump': case 'iceCondenser':
         break;
       default:
         return null;

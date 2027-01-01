@@ -57,6 +57,7 @@ import * as equipment from './equipment';
 import { catalystNodeId } from '../../simulation/operators/recombiner';
 import { iceBasketPositions, iceCondenserSizes } from '../../ice-condenser-geometry';
 import { ICE_LEVELS } from '../../simulation/operators/ice-bed';
+import { jetPumpOutline, jetPumpPositions } from '../../jet-pump-geometry';
 import { separatorBarrelPositions } from '../../separator-geometry';
 import { fuelRacks } from './fuel-racks';
 import { poolCoverId, poolWallId } from '../../simulation/rack-sections';
@@ -727,6 +728,25 @@ function addComponent(ctx: Ctx, c: PlantComponent): void {
       return;
     }
 
+    case 'jetPump': {
+      // Bell, throat and diffuser of each, with its nozzle let into the bell
+      const outline = jetPumpOutline(c), wall = 0.03 * c.throatDiameter, nozzles: Solid3D[] = [], bodies: CylinderPart[] = [];
+      jetPumpPositions(c).forEach((p, k) => {
+        const foot = { x: cx + p.x, y: cy + p.y, z: z0 };
+        for (let i = 1; i < outline.length; i++) {
+          const lo = outline[i - 1], hi = outline[i];
+          add(ctx, cyl(`${id}:pump${k}-${i}`, id, 'steel', { ...foot, z: z0 + lo.z }, UP, hi.z - lo.z, lo.bore / 2,
+            { radiusEnd: hi.bore / 2, capBase: 'open', capEnd: 'open', wall, color: flowNode(nodeId(c)) }), false);
+        }
+        nozzles.push({ kind: 'cylinder', base: { ...foot, z: z0 + H }, axis: { x: 0, y: 0, z: -1 }, length: H - outline[2].z,
+          radius: Math.min(0.8 * c.nozzleDiameter, 0.4 * c.throatDiameter), radiusEnd: c.nozzleDiameter / 2 });
+        bodies.push(cyl(`${id}:body${k}`, id, 'steel', foot, UP, H, c.outletDiameter / 2));
+      });
+      add(ctx, { id: `${id}:nozzles`, componentId: id, material: 'machinery', shape: 'solids', solids: nozzles }, false);
+      ctx.bodies.set(id, bodies);
+      return;
+    }
+
     case 'separator': {
       // The barrels, standing in their bank. Each is whole but for a window
       // on its own axis halfway up, where the vanes that set the flow
@@ -1281,6 +1301,17 @@ function nozzle(ctx: Ctx, conn: Connection, end: 'from' | 'to', c: PlantComponen
       const moved = { ...origin, z: origin.z < zlo ? zlo + inset : zhi - inset };
       const t = exitThrough(body, moved, dir);
       if (t > -Infinity) { origin = moved; tMax = t; break; }
+    }
+  }
+  if (tMax === -Infinity && 'vertical' in leave) {
+    // A line into a bank of upright bodies (jet pumps) that comes down in the
+    // gap between two of them joins the nearest
+    const upright = body.filter((b): b is CylinderPart => b.shape === 'cylinder' && Math.abs(b.axis.z) > 0.999);
+    if (upright.length > 1) {
+      const off = (b: CylinderPart) => Math.hypot(b.base.x - origin.x, b.base.y - origin.y);
+      const near = upright.reduce((a, b) => off(b) < off(a) ? b : a);
+      origin = { ...origin, x: near.base.x, y: near.base.y };
+      tMax = exitThrough([near], origin, dir);
     }
   }
   if (tMax === -Infinity) {

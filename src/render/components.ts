@@ -2,6 +2,7 @@ import { drawBubbles } from './bubbles';
 import { iceBasketPositions, iceLeftFractions } from '../ice-condenser-geometry';
 import { CATALYST_BOTTOM, CATALYST_HEIGHT, recombinerBank } from '../recombiner-geometry';
 import { iceLevelOwner } from '../simulation/operators/ice-bed';
+import { jetPumpOutline, jetPumpPositions } from '../jet-pump-geometry';
 import { separatorBarrelPositions } from '../separator-geometry';
 import {
   PlantComponent,
@@ -21,6 +22,7 @@ import {
   BuildingComponent,
   CrossVesselComponent,
   SeparatorComponent,
+  JetPumpComponent,
   PoolComponent,
   WarehouseComponent,
   ViewState,
@@ -824,6 +826,9 @@ export function renderComponent(
     case 'iceCondenser':
       renderIceCondenser(ctx, component, view, isSimulating);
       break;
+    case 'jetPump':
+      renderJetPumps(ctx, component, view, isSimulating);
+      break;
     case 'separator':
       renderSeparator(ctx, component, view, isSimulating);
       break;
@@ -976,6 +981,45 @@ function renderSeparator(ctx: CanvasRenderingContext2D, s: SeparatorComponent, v
       renderFluidWithNcg(ctx, s.fluid, x - core / 2, -h / 2, core, h, { ...layers, liquid: 0, froth: 0 });
     }
     drawVanes(x);
+  }
+  endHalo();
+}
+
+/**
+ * A bank of jet pumps, front view: bell, throat and diffuser cut open to show
+ * what is in them, with the nozzle down the middle of the bell.
+ */
+function renderJetPumps(ctx: CanvasRenderingContext2D, j: JetPumpComponent, view: ViewState, isSimulating: boolean): void {
+  const z = view.zoom, H = j.height, outline = jetPumpOutline(j);
+  const wall = Math.min(Math.max(1, drawnWallThickness(j, 0.005) * z), 0.2 * j.throatDiameter * z);
+  const shape = (x: number, grow: number): void => {
+    ctx.beginPath();
+    for (const o of outline) ctx.lineTo(x - o.bore / 2 * z - grow, (H / 2 - o.z) * z);
+    for (const o of [...outline].reverse()) ctx.lineTo(x + o.bore / 2 * z + grow, (H / 2 - o.z) * z);
+    ctx.closePath();
+  };
+  const layers = j.fluid ? getPhaseLayers(j, j.fluid, isSimulating) : undefined;
+  const wide = Math.max(...outline.map(o => o.bore)) * z;
+  const endHalo = beginHeatHalo(ctx, j.wallTemperature);
+  // (half of a ring: from in front each of the other half stands over one of these)
+  for (const at of jetPumpPositions(j).filter(p => p.y > -0.01 * j.outletDiameter || !j.ringDiameter).sort((a, b) => b.y - a.y)) {
+    const x = at.x * z;
+    shape(x, wall);
+    ctx.fillStyle = hotColor(COLORS.steel, j.wallTemperature);
+    ctx.fill();
+    ctx.save();
+    shape(x, 0);
+    ctx.clip();
+    if (j.fluid && layers) renderFluidWithNcg(ctx, j.fluid, x - wide / 2, -H / 2 * z, wide, H * z, layers);
+    else { ctx.fillStyle = '#111'; ctx.fillRect(x - wide / 2, -H / 2 * z, wide, H * z); }
+    ctx.restore();
+    // The nozzle, narrowing to its bore where the throat begins
+    const top = -H / 2 * z, tip = (H / 2 - outline[2].z) * z, d = j.nozzleDiameter / 2 * z, pipe = Math.min(1.6 * d, 0.8 * j.throatDiameter / 2 * z);
+    ctx.beginPath();
+    ctx.moveTo(x - pipe, top); ctx.lineTo(x + pipe, top); ctx.lineTo(x + d, tip); ctx.lineTo(x - d, tip);
+    ctx.closePath();
+    ctx.fillStyle = '#5a646e';
+    ctx.fill();
   }
   endHalo();
 }

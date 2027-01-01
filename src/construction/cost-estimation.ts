@@ -1391,6 +1391,25 @@ export function estimateComponentCost(
       };
     }
 
+    case 'jet-pump': {
+      // Shop-made like a separator: twice the shells' steel for nozzles, beams and brackets
+      const wall = designWallThickness({
+        pressureBar: props.pressureRating, diameter: props.outletDiameter, measuredOn: 'inner', form: 'welded',
+        nqa1: props.nqa1 ?? true, material: props.material, label: props.label ?? 'jet pump',
+      });
+      const steelMass = 2 * props.units * Math.PI * props.outletDiameter * wall * props.height * STEEL_DENSITY;
+      const materialCost = steelMass * STEEL_PLATE_PRICE * alloyPriceFactor(props.material);
+      const fabricationCost = materialCost * FABRICATION_MULTIPLIERS.reactorVessel;
+      const installationCost = (materialCost + fabricationCost) * INSTALLATION_MULTIPLIERS.pressureVessel;
+      const subtotal = materialCost + fabricationCost + installationCost;
+      const nqa1Premium = nqa1 ? subtotal * (NQA1_MULTIPLIER - 1) : 0;
+      return {
+        materialCost, fabricationCost, installationCost, subtotal, nqa1Premium,
+        total: subtotal + nqa1Premium,
+        breakdown: { 'Nozzles, throats and diffusers': subtotal },
+      };
+    }
+
     case 'separator': {
       // Barrels, vanes and rings, all shop work: twice the bare tubes' steel
       const wall = designWallThickness({
@@ -1636,6 +1655,7 @@ export function mapComponentTypeToDefinition(type: string, component?: Record<st
     'fuelAssembly': 'core',
     'pool': 'pool',
     'iceCondenser': 'ice-condenser',
+    'jetPump': 'jet-pump',
     'coreBarrel': 'core', // Core barrel is part of reactor vessel cost
     'controller': 'scram-controller',
   };

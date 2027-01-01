@@ -435,8 +435,8 @@
      }
     ],
     "fluid": {
-     "temperature": 561,
-     "pressure": 7210000,
+     "temperature": 560,
+     "pressure": 7110000,
      "phase": "two-phase",
      "quality": 0.1,
      "flowRate": 0
@@ -555,80 +555,57 @@
    "jet-1",
    {
     "id": "jet-1",
-    "type": "turbine-driven-pump",
+    "type": "jetPump",
     "label": "Jet Pumps A (10)",
     "position": {
-     "x": 42.87,
+     "x": 40,
      "y": 80
     },
     "rotation": 0,
-    "elevation": 30.198,
+    "elevation": 24.398,
     "nqa1": true,
-    "width": 0.5,
-    "height": 1,
-    "orientation": "left-right",
-    "stages": 1,
-    "running": true,
-    "ratedSteamFlow": 2140,
-    "turbineEfficiency": 0.7,
-    "governorValve": 1,
-    "pumpFlow": 0,
-    "ratedPumpFlow": 4160,
-    "ratedHead": 26,
-    "pumpEfficiency": 0.8,
-    "inletFluid": {
-     "temperature": 551,
-     "pressure": 7270000,
-     "phase": "liquid",
-     "quality": 0,
-     "flowRate": 0
-    },
-    "outletFluid": {
-     "temperature": 551,
-     "pressure": 7250000,
-     "phase": "liquid",
-     "quality": 0,
-     "flowRate": 0
-    },
-    "pumpFluid": {
-     "temperature": 551,
-     "pressure": 7070000,
-     "phase": "liquid",
-     "quality": 0,
-     "flowRate": 0
-    },
-    "pumpVolume": 3.5,
+    "units": 10,
+    "nozzleDiameter": 0.0798,
+    "throatDiameter": 0.208,
+    "outletDiameter": 0.48,
+    "height": 5.8,
+    "nozzleLoss": 0.05,
+    "suctionLoss": 0.1,
+    "diffuserLoss": 0.25,
+    "ringDiameter": 5.817,
+    "ringAngle": 0,
+    "width": 6.266,
+    "fillLevel": 1,
     "pressureRating": 20,
+    "fluid": {
+     "temperature": 551,
+     "pressure": 7240000,
+     "phase": "liquid",
+     "quality": 0,
+     "flowRate": 0
+    },
     "ports": [
      {
-      "id": "jet-1-steam-inlet",
+      "id": "jet-1-drive",
       "position": {
-       "x": 0.25,
-       "y": 0.3
+       "x": 2.9085,
+       "y": -2.9
       },
       "direction": "in"
      },
      {
-      "id": "jet-1-steam-exhaust",
+      "id": "jet-1-suction",
       "position": {
-       "x": -0.12,
-       "y": 0.5
-      },
-      "direction": "out"
-     },
-     {
-      "id": "jet-1-pump-suction",
-      "position": {
-       "x": 0.25,
-       "y": -0.3
+       "x": 3.0125,
+       "y": -2.9
       },
       "direction": "in"
      },
      {
-      "id": "jet-1-pump-discharge",
+      "id": "jet-1-discharge",
       "position": {
-       "x": 0.12,
-       "y": 0.5
+       "x": 2.9085,
+       "y": 2.9
       },
       "direction": "out"
      }
@@ -788,80 +765,57 @@
    "jet-2",
    {
     "id": "jet-2",
-    "type": "turbine-driven-pump",
+    "type": "jetPump",
     "label": "Jet Pumps B (10)",
     "position": {
-     "x": 37.13,
+     "x": 40,
      "y": 80
     },
     "rotation": 0,
-    "elevation": 30.198,
+    "elevation": 24.398,
     "nqa1": true,
-    "width": 0.5,
-    "height": 1,
-    "orientation": "left-right",
-    "stages": 1,
-    "running": true,
-    "ratedSteamFlow": 2140,
-    "turbineEfficiency": 0.7,
-    "governorValve": 1,
-    "pumpFlow": 0,
-    "ratedPumpFlow": 4160,
-    "ratedHead": 26,
-    "pumpEfficiency": 0.8,
-    "inletFluid": {
-     "temperature": 551,
-     "pressure": 7270000,
-     "phase": "liquid",
-     "quality": 0,
-     "flowRate": 0
-    },
-    "outletFluid": {
-     "temperature": 551,
-     "pressure": 7250000,
-     "phase": "liquid",
-     "quality": 0,
-     "flowRate": 0
-    },
-    "pumpFluid": {
-     "temperature": 551,
-     "pressure": 7070000,
-     "phase": "liquid",
-     "quality": 0,
-     "flowRate": 0
-    },
-    "pumpVolume": 3.5,
+    "units": 10,
+    "nozzleDiameter": 0.0798,
+    "throatDiameter": 0.208,
+    "outletDiameter": 0.48,
+    "height": 5.8,
+    "nozzleLoss": 0.05,
+    "suctionLoss": 0.1,
+    "diffuserLoss": 0.25,
+    "ringDiameter": 5.817,
+    "ringAngle": 180,
+    "width": 6.266,
+    "fillLevel": 1,
     "pressureRating": 20,
+    "fluid": {
+     "temperature": 551,
+     "pressure": 7240000,
+     "phase": "liquid",
+     "quality": 0,
+     "flowRate": 0
+    },
     "ports": [
      {
-      "id": "jet-2-steam-inlet",
+      "id": "jet-2-drive",
       "position": {
-       "x": -0.25,
-       "y": 0.3
+       "x": -2.9085,
+       "y": -2.9
       },
       "direction": "in"
      },
      {
-      "id": "jet-2-steam-exhaust",
+      "id": "jet-2-suction",
       "position": {
-       "x": 0.12,
-       "y": 0.5
-      },
-      "direction": "out"
-     },
-     {
-      "id": "jet-2-pump-suction",
-      "position": {
-       "x": -0.25,
-       "y": -0.3
+       "x": -2.8045,
+       "y": -2.9
       },
       "direction": "in"
      },
      {
-      "id": "jet-2-pump-discharge",
+      "id": "jet-2-discharge",
       "position": {
-       "x": -0.12,
-       "y": 0.5
+       "x": -2.9085,
+       "y": 2.9
       },
       "direction": "out"
      }
@@ -2970,48 +2924,36 @@
    "fromComponentId": "pipe-riser-1",
    "fromPortId": "pipe-riser-1-right",
    "toComponentId": "jet-1",
-   "toPortId": "jet-1-steam-inlet",
+   "toPortId": "jet-1-drive",
    "fromElevation": 0.33,
-   "toElevation": 0,
-   "resistanceCoeff": 1,
-   "flowArea": 0.056,
-   "initialFlowRate": 2140
-  },
-  {
-   "fromComponentId": "jet-1",
-   "fromPortId": "jet-1-steam-exhaust",
-   "toComponentId": "cb-1",
-   "toPortId": "cb-1-jet-1",
-   "fromElevation": 0,
-   "toElevation": 0,
-   "flowArea": 0.35,
-   "length": 6.4,
-   "resistanceCoeff": 3,
+   "toElevation": 5.8,
+   "resistanceCoeff": 15,
+   "flowArea": 0.34212,
    "initialFlowRate": 2140
   },
   {
    "fromComponentId": "rv-1",
    "fromPortId": "rv-1-jet-1",
    "toComponentId": "jet-1",
-   "toPortId": "jet-1-pump-suction",
+   "toPortId": "jet-1-suction",
    "fromElevation": 8.128,
-   "toElevation": 0,
-   "flowArea": 1.5,
+   "toElevation": 5.8,
+   "flowArea": 0.29,
    "length": 1,
-   "resistanceCoeff": 0.3,
+   "resistanceCoeff": 0,
    "initialFlowRate": 3570.9968253968254
   },
   {
    "fromComponentId": "jet-1",
-   "fromPortId": "jet-1-pump-discharge",
+   "fromPortId": "jet-1-discharge",
    "toComponentId": "cb-1",
    "toPortId": "cb-1-jet-1",
    "fromElevation": 0,
    "toElevation": 0,
-   "flowArea": 0.7,
-   "length": 6.4,
-   "resistanceCoeff": 3,
-   "initialFlowRate": 4160
+   "flowArea": 1.80956,
+   "length": 2,
+   "resistanceCoeff": 7,
+   "initialFlowRate": 6300
   },
   {
    "fromComponentId": "rv-1",
@@ -3050,48 +2992,36 @@
    "fromComponentId": "pipe-riser-2",
    "fromPortId": "pipe-riser-2-right",
    "toComponentId": "jet-2",
-   "toPortId": "jet-2-steam-inlet",
+   "toPortId": "jet-2-drive",
    "fromElevation": 0.33,
-   "toElevation": 0,
-   "resistanceCoeff": 1,
-   "flowArea": 0.056,
-   "initialFlowRate": 2140
-  },
-  {
-   "fromComponentId": "jet-2",
-   "fromPortId": "jet-2-steam-exhaust",
-   "toComponentId": "cb-1",
-   "toPortId": "cb-1-jet-2",
-   "fromElevation": 0,
-   "toElevation": 0,
-   "flowArea": 0.35,
-   "length": 6.4,
-   "resistanceCoeff": 3,
+   "toElevation": 5.8,
+   "resistanceCoeff": 15,
+   "flowArea": 0.34212,
    "initialFlowRate": 2140
   },
   {
    "fromComponentId": "rv-1",
    "fromPortId": "rv-1-jet-2",
    "toComponentId": "jet-2",
-   "toPortId": "jet-2-pump-suction",
+   "toPortId": "jet-2-suction",
    "fromElevation": 8.128,
-   "toElevation": 0,
-   "flowArea": 1.5,
+   "toElevation": 5.8,
+   "flowArea": 0.29,
    "length": 1,
-   "resistanceCoeff": 0.3,
+   "resistanceCoeff": 0,
    "initialFlowRate": 3570.9968253968254
   },
   {
    "fromComponentId": "jet-2",
-   "fromPortId": "jet-2-pump-discharge",
+   "fromPortId": "jet-2-discharge",
    "toComponentId": "cb-1",
    "toPortId": "cb-1-jet-2",
    "fromElevation": 0,
    "toElevation": 0,
-   "flowArea": 0.7,
-   "length": 6.4,
-   "resistanceCoeff": 3,
-   "initialFlowRate": 4160
+   "flowArea": 1.80956,
+   "length": 2,
+   "resistanceCoeff": 7,
+   "initialFlowRate": 6300
   },
   {
    "fromComponentId": "pipe-suction-1",
@@ -3365,9 +3295,9 @@
    "fromComponentId": "pipe-feed-1",
    "fromPortId": "pipe-feed-1-left",
    "toComponentId": "jet-1",
-   "toPortId": "jet-1-pump-suction",
+   "toPortId": "jet-1-suction",
    "fromElevation": 0.25,
-   "toElevation": 0,
+   "toElevation": 5.8,
    "flowArea": 0.13206,
    "length": 30,
    "resistanceCoeff": 4,
@@ -3413,9 +3343,9 @@
    "fromComponentId": "pipe-feed-2",
    "fromPortId": "pipe-feed-2-left",
    "toComponentId": "jet-2",
-   "toPortId": "jet-2-pump-suction",
+   "toPortId": "jet-2-suction",
    "fromElevation": 0.25,
-   "toElevation": 0,
+   "toElevation": 5.8,
    "flowArea": 0.13206,
    "length": 30,
    "resistanceCoeff": 4,

@@ -28,6 +28,8 @@ import {
 } from '../game/stock';
 import type { ComponentType, StockLine } from '../types';
 import { turbineExtractionSlots, extractionSlotField } from '../types';
+import { jetPumpAreas, jetPumpBankWidth } from '../jet-pump-geometry';
+import { jetPumpDrop } from '../simulation/operators/jet-pump';
 import { separatorBankWidth } from '../separator-geometry';
 import {
   designWallThickness, hxTubeWall, crossVesselWalls, type WallForm,
@@ -341,6 +343,28 @@ export function dependsOnSatisfied(
   return Array.isArray(dep.value)
     ? dep.value.some(v => String(v) === String(currentValue))
     : currentValue === dep.value;
+}
+
+/** A figure of a jet pump being typed in, or why there is none. */
+function tryJet(p: Record<string, any>, figure: (j: Parameters<typeof jetPumpAreas>[0] & { ringDiameter: number; ringAngle: number }) => string): string {
+  try {
+    return figure({ ringDiameter: 0, ringAngle: 0, ...p, id: 'this jet pump' } as Parameters<typeof figure>[0]);
+  } catch (e) {
+    return (e as Error).message.replace(/^\[JetPump\] /, '');
+  }
+}
+
+/** Flow ratio at which a jet pump's efficiency peaks, and the peak. */
+function bestJetRatio(j: Parameters<typeof jetPumpAreas>[0]): { ratio: number; efficiency: number } {
+  const areas = jetPumpAreas(j), pump = { ...j, nozzleArea: areas.nozzle, throatArea: areas.throat };
+  let best = { ratio: 0, efficiency: 0 };
+  for (let ratio = 0.02; ratio < 50; ratio *= 1.02) {
+    const at = jetPumpDrop(pump, { drive: 1, suction: ratio, rhoDrive: 1, rhoSuction: 1, rhoThroat: 1 });
+    if (at.suction >= 0) break;             // (past here the suction is pushed through, not lifted)
+    const efficiency = -ratio * at.suction / at.drive;
+    if (efficiency > best.efficiency) best = { ratio, efficiency };
+  }
+  return best;
 }
 
 export const componentDefinitions: Record<string, {
@@ -1570,6 +1594,52 @@ export const componentDefinitions: Record<string, {
         calculate: (p) => ((p.units || 1) * Math.PI * (p.barrelDiameter || 0.22) ** 2 / 4).toFixed(3) },
       { name: 'wallThickness', type: 'calculated', label: 'Barrel Wall', default: 0, unit: 'mm', help: WALL_HELP,
         calculate: (p) => dialogWallMm(p.pressureRating || 20, p.barrelDiameter || 0.22, 'seamless', p.nqa1, p.material, 1) },
+    ]
+  },
+
+  'jet-pump': {
+    displayName: 'Jet Pump',
+    options: [
+      { name: 'name', type: 'text', label: 'Name', default: 'Jet Pumps' },
+      { name: 'nqa1', type: 'checkbox', label: 'Use nuclear quality assurance standard', default: true, help: NQA1_HELP },
+      MATERIAL_OPTION,
+      { name: 'elevation', type: 'number', label: 'Elevation (Bottom)', default: 0, min: -50, max: 100, step: 0.5, unit: 'm',
+        help: 'Height of the diffuser\'s outlet above ground level. The suction is at the top. In a BWR the level can fall no lower than the top of the jet pumps when a recirculation line breaks: that is what keeps two thirds of the core covered.' },
+      { name: 'units', type: 'number', label: 'Number of Pumps', default: 1, min: 1, max: 100, step: 1,
+        help: 'Jet pumps side by side on one drive line. A BWR has 16 to 24, half of them on each recirculation loop.' },
+      { name: 'nozzleDiameter', type: 'number', label: 'Nozzle Bore', default: 0.08, min: 0.002, max: 2, step: 0.005, unit: 'm',
+        help: 'What the drive flow is blown through. Smaller needs more drive pressure for the same flow and gives a faster jet, which lifts a smaller flow higher. For a nozzle of several holes, the one bore of the same area.' },
+      { name: 'throatDiameter', type: 'number', label: 'Throat Bore', default: 0.21, min: 0.005, max: 4, step: 0.005, unit: 'm',
+        help: 'The straight tube the jet and the water round it mix in. Wider for its nozzle moves more suction flow against less head; narrower moves less against more.' },
+      { name: 'outletDiameter', type: 'number', label: 'Diffuser Outlet', default: 0.48, min: 0.005, max: 6, step: 0.01, unit: 'm',
+        help: 'Where the flow has slowed down again and its speed has become pressure' },
+      { name: 'height', type: 'number', label: 'Length', default: 5.8, min: 0.1, max: 20, step: 0.1, unit: 'm',
+        help: 'Nozzle to diffuser outlet. It stands upright, nozzle on top.' },
+      { name: 'nozzleLoss', type: 'number', label: 'Nozzle Loss', default: 0.05, min: 0, max: 5, step: 0.01,
+        help: 'Lost in the nozzle, as a multiple of the jet\'s velocity head' },
+      { name: 'suctionLoss', type: 'number', label: 'Suction Loss', default: 0.1, min: 0, max: 5, step: 0.01,
+        help: 'Lost as the suction flow goes in past the nozzle, as a multiple of its velocity head there' },
+      { name: 'diffuserLoss', type: 'number', label: 'Throat and Diffuser Loss', default: 0.25, min: 0, max: 0.95, step: 0.01,
+        help: 'Share of the throat\'s velocity head that friction and the diffuser do not turn back into pressure. What the two streams lose in mixing is worked out, and comes on top.' },
+      { name: 'ringDiameter', type: 'number', label: 'Ring Diameter', default: 0, min: 0, max: 20, step: 0.1, unit: 'm',
+        help: '0 = in a straight row. Otherwise they stand round a ring this wide, with its middle where the component is placed: the annulus between a reactor vessel and its core barrel. Where they stand does not change how they pump.' },
+      { name: 'ringAngle', type: 'number', label: 'Place on the Ring', default: 0, min: -360, max: 360, step: 15, unit: '\u00b0',
+        help: 'Which side of the ring, as seen from in front: 0 = right, 90 = back, 180 = left, 270 = front' },
+      { name: 'pressureRating', type: 'number', label: 'Pressure Rating', default: 20, min: 0.1, max: SHELL_RATING_MAX, step: 5, unit: 'bar',
+        codeLimit: (p) => codeRatingLimit('welded', 'inner')({ ...p, diameter: p.outletDiameter }),
+        help: 'Pressure difference the wall holds. Inside a vessel that is only what the pump makes; standing in the open it is the full pressure.' + CODE_LIMIT_HELP },
+      { name: 'initialLevel', type: 'number', label: 'Initial Water Content', default: 100, min: 0, max: 100, step: 5, unit: '%' },
+      { name: 'initialPressure', type: 'number', label: 'Initial Pressure', default: 70, min: 0.01, max: 221, step: 1, unit: 'bar' },
+      { name: 'initialTemperature', type: 'number', label: 'Initial Temperature', default: 275, min: 20, max: 374, step: 5, unit: '\u00b0C', help: 'For two-phase, calculated from saturation pressure' },
+      { name: 'initialNcg', type: 'ncg', label: 'Non-Condensible Gases', default: {}, help: 'Gas in what is not filled with water' },
+      { name: 'bankWidth', type: 'calculated', label: 'Width', default: 0, unit: 'm', help: 'Room they take up',
+        calculate: (p) => tryJet(p, j => jetPumpBankWidth(j).toFixed(2)) },
+      { name: 'bestRatio', type: 'calculated', label: 'Best Flow Ratio', default: 0,
+        help: 'Suction flow per drive flow at which it turns the most of the drive\'s energy into head, and how much that is. A BWR\'s move about twice their drive flow.',
+        calculate: (p) => tryJet(p, j => {
+          const best = bestJetRatio(j);
+          return `${best.ratio.toFixed(1)} (${(100 * best.efficiency).toFixed(0)}%)`;
+        }) },
     ]
   },
 

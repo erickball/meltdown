@@ -1,4 +1,3 @@
-import type { Fluid } from '../types';
 import { startLayers } from './operators/vessel-layers';
 import { coolantById, WATER } from './coolant';
 import { checkCoolants } from './plant-coolants';
@@ -86,6 +85,7 @@ import { iceCondenserPortKind, iceCondenserSizes } from '../ice-condenser-geomet
 import {
   iceConvectionId, iceFaceConductance, iceLevelNodeId, iceNodeId, ICE_LATTICE_LOSS, ICE_LEVELS, ICE_MELTING_POINT, ICE_ROUGHNESS, ICE_SPECIFIC_HEAT,
 } from './operators/ice-bed';
+import { jetPumpAreas, jetPumpPortElevation, jetPumpPortKind, jetPumpVolume } from '../jet-pump-geometry';
 import { separatorFlowArea, separatorOpening, separatorPortKind, separatorVolume } from '../separator-geometry';
 import { PlantState, IceCondenserComponent, PoolComponent, PlantComponent, Connection, AmbientSettings, ReactorVesselComponent, CoreBarrelComponent, RadiantSurface,
   PumpComponent, PipeComponent, ValveComponent, pumpMotorElevation, pumpVisualHeight, valveVisualHeight,
@@ -2138,14 +2138,13 @@ export function createSimulationFromPlant(plantStateIn: PlantState): SimulationS
     if (component.type === 'turbine-driven-pump') {
       const tdPump = component as any;
       const pumpNodeId = `${id}-pump`;
-      const casing = component.pumpVolume ?? 0.3;
-      if (!(casing > 0)) throw new Error(`[Factory] Turbine-driven pump '${id}' has a casing of ${casing} m3`);
-      const water: Fluid = component.pumpFluid ?? { temperature: 300, pressure: 1e5, phase: 'liquid', quality: 0, flowRate: 0 };
+      const waterTemp = 300;
+      const waterPressure = Math.max(1e5, MIN_STEAM_PRESSURE_PA);
       state.flowNodes.set(pumpNodeId, {
         id: pumpNodeId,
         label: `${component.label || 'TD Pump'} (pump side)`,
-        fluid: createFluidState(water.temperature, water.pressure, water.phase, water.quality ?? 0, casing),
-        volume: casing,
+        fluid: createFluidState(waterTemp, waterPressure, 'liquid', 0, 0.3),
+        volume: 0.3,
         hydraulicDiameter: 0.3,
         flowArea: 0.07,
         height: 0,
@@ -2338,16 +2337,6 @@ export function createSimulationFromPlant(plantStateIn: PlantState): SimulationS
       }
       up.massFlowRate = through;
     }
-  }
-
-  // A turbine-driven pump whose drive starts with flow through it starts
-  // turning as fast as that flow keeps it
-  for (const pump of state.components.pumps.values()) {
-    if (!pump.steamDriven || !pump.running) continue;
-    const { steamNodeId, ratedSteamFlow } = pump.steamDriven;
-    const driving = state.flowConnections.reduce((sum, c) => sum + (c.toNodeId === steamNodeId ? Math.max(0, c.massFlowRate) : 0)
-      + (c.fromNodeId === steamNodeId ? Math.max(0, -c.massFlowRate) : 0), 0);
-    pump.effectiveSpeed = Math.min(1, driving / ratedSteamFlow);
   }
 
   for (const [id, component] of plantState.components) {
@@ -2849,6 +2838,8 @@ function tankContents(tank: PlantComponent, plantState: PlantState, room?: Build
     } else if (c.type === 'separator') {
       const D = c.barrelDiameter + 2 * (componentWall(c, c.pressureRating)?.thickness ?? 0);
       height = c.height; area = c.units * Math.PI * D * D / 4;
+    } else if (c.type === 'jetPump') {
+      height = c.height; area = jetPumpVolume(c) / c.height;
     } else continue;
     const base = (c.elevation ?? 0) - (tank.elevation ?? 0);
     const bottom = Math.max(0, base), top = Math.min(tank.height, base + height);
@@ -2906,12 +2897,14 @@ function createFlowNodeFromComponent(
 
   switch (component.type) {
     case 'separator':
+    case 'jetPump':
     case 'tank': {
       const separator = component.type === 'separator' ? component : undefined;
+      const jet = component.type === 'jetPump' ? component : undefined, throats = jet && jetPumpAreas(jet);
       const tank = component as any;
       // Use stored volume if available (e.g., for reactor vessel regions),
       // otherwise calculate from dimensions (cylindrical approximation)
-      const volume = separator ? separatorVolume(separator) : tank.volume !== undefined
+      const volume = separator ? separatorVolume(separator) : jet ? jetPumpVolume(jet) : tank.volume !== undefined
         ? tank.volume
         : Math.PI * Math.pow(tank.width / 2, 2) * tank.height
           - contents.reduce((v, o) => v + o.crossSectionalArea * (o.topElevation - o.bottomElevation), 0);
@@ -2972,11 +2965,17 @@ function createFlowNodeFromComponent(
         label: component.label || 'Tank',
         fluid,
         volume,
-        hydraulicDiameter: separator?.barrelDiameter ?? Math.min(tank.width, tank.height),
-        flowArea: separator ? separatorFlowArea(separator) : tank.width * (tank.width || 1),
+        hydraulicDiameter: separator?.barrelDiameter ?? jet?.outletDiameter ?? Math.min(tank.width, tank.height),
+        flowArea: separator ? separatorFlowArea(separator) : jet ? volume / jet.height : tank.width * (tank.width || 1),
         height: tank.height,
         elevation,
         ...(contents.length > 0 ? { internalObstructions: contents } : {}),
+        ...(jet ? {
+          jetPump: {
+            nozzleArea: throats!.nozzle, throatArea: throats!.throat,
+            nozzleLoss: jet.nozzleLoss, suctionLoss: jet.suctionLoss, diffuserLoss: jet.diffuserLoss,
+          },
+        } : {}),
         ...(separator ? {
           swirl: {
             units: separator.units, diameter: separator.barrelDiameter,
@@ -5597,7 +5596,7 @@ export function portNodeVolume(
   for (let before = 0; before < family.size;) {
     before = family.size;
     for (const [id, c] of all) {
-      if (c.type !== 'coreBarrel' && c.type !== 'heatExchanger' && c.type !== 'separator' && c.type !== 'iceCondenser') continue;
+      if (c.type !== 'coreBarrel' && c.type !== 'heatExchanger' && c.type !== 'separator' && c.type !== 'jetPump' && c.type !== 'iceCondenser') continue;
       const holder = c.containedBy;
       if (holder && family.has(holder) && (all.get(holder)!.type === 'building') === (c.type === 'iceCondenser')) family.add(id);
     }
@@ -5852,14 +5851,22 @@ function createFlowConnectionFromPlantConnection(
       : undefined;
   const fromSep = separatorEnd(fromComponent, connection.fromPortId);
   const toSep = separatorEnd(toComponent, connection.toPortId);
+  const jetEnd = (component: PlantComponent | undefined, portId: string) =>
+    component?.type === 'jetPump' ? { j: component, port: jetPumpPortKind(component.id, portId), areas: jetPumpAreas(component) } : undefined;
+  const fromJet = jetEnd(fromComponent, connection.fromPortId), toJet = jetEnd(toComponent, connection.toPortId);
+  const throatEnds = [fromJet, toJet].filter(e => e !== undefined && e.port !== 'discharge');
+  if (throatEnds.length > 1) {
+    throw new Error(`[Factory] '${fromComponent!.id}' and '${toComponent!.id}' are joined nozzle to nozzle: a line into one jet pump's ` +
+      `throat cannot come straight out of another's. Put a pipe between them.`);
+  }
   // A nodalized core's port heights are stated from the barrel's floor; the
   // level the port opens into counts from its own
   const inLevel = (component: PlantComponent | undefined, nodeId: string, local: number | undefined) =>
     component?.type === 'coreBarrel' && nodeId !== component.id && local !== undefined
       ? local - coreLevelBase(state, component.id, nodeId) : local;
-  const localFrom = fromSep?.elevation ??
+  const localFrom = fromSep?.elevation ?? (fromJet && jetPumpPortElevation(fromJet.j, fromJet.port)) ??
     inLevel(fromComponent, fromNodeId, localElevationOf(fromComponent, connection.fromElevation, fromNodeId));
-  const localTo = toSep?.elevation ??
+  const localTo = toSep?.elevation ?? (toJet && jetPumpPortElevation(toJet.j, toJet.port)) ??
     inLevel(toComponent, toNodeId, localElevationOf(toComponent, connection.toElevation, toNodeId));
   const pointOf = (
     component: PlantComponent | undefined,
@@ -5903,7 +5910,12 @@ function createFlowConnectionFromPlantConnection(
   // (a line off a separator is as wide as the part of the barrels it opens onto)
   const separatorArea = [fromSep, toSep].filter(e => e !== undefined)
     .map(e => separatorFlowArea(e.s) * e.share);
-  let flowArea = connection.flowArea ?? (separatorArea.length > 0 ? Math.min(...separatorArea) : 0.1);
+  // (and one on a jet pump as wide as what it joins: the gap round the nozzle,
+  // the diffuser's end; a drive line is not as narrow as the nozzle it ends in)
+  const jetArea = [fromJet, toJet].filter(e => e !== undefined)
+    .map(e => e.port === 'suction' ? e.areas.suction : e.port === 'drive' ? e.areas.throat : e.areas.outlet);
+  const fitted = [...separatorArea, ...jetArea];
+  let flowArea = connection.flowArea ?? (fitted.length > 0 ? Math.min(...fitted) : 0.1);
   // The bore the area implies, taking the section round. A connection that
   // states an area has stated its bore with it, and the two have to agree:
   // this used to be a flat 0.3 m for every line not touching a pipe, so a
@@ -5992,7 +6004,9 @@ function createFlowConnectionFromPlantConnection(
 
   // The vanes and the pick-off ring are charged on the line into the
   // separator, on that line's own area
-  let resistanceCoeff = connection.resistanceCoeff ?? DEFAULT_FORM_LOSS;
+  // (a jet pump states the loss of its own suction, and nothing stands before it)
+  const suction = throatEnds.some(e => e!.port === 'suction');
+  let resistanceCoeff = connection.resistanceCoeff ?? (suction ? 0 : DEFAULT_FORM_LOSS);
   for (const e of [fromSep, toSep]) {
     if (e?.port === 'inlet') resistanceCoeff += e.s.lossCoefficient * (flowArea / separatorFlowArea(e.s)) ** 2;
   }
@@ -6057,6 +6071,7 @@ function createFlowConnectionFromPlantConnection(
     // start before the hydraulics classify the lines.
     currentFlowPhase: connection.initialFlowPhase,
     inertance: length / flowArea,
+    ...(throatEnds.length > 0 ? { jetStream: throatEnds[0]!.port as 'drive' | 'suction' } : {}),
   };
 }
 
@@ -7046,6 +7061,14 @@ function createWallThermalNodes(plantState: PlantState, state: SimulationState):
         if (policy === 'thick' && thickness <= thickMin) continue;
         faceDiameter = component.barrelDiameter;
         area = component.units * Math.PI * component.barrelDiameter * component.height;
+        break;
+      }
+      case 'jetPump': {
+        if (policy === 'rpv-bui') continue;
+        thickness = wallOf(id, component)?.thickness ?? 0;
+        if (policy === 'thick' && thickness <= thickMin) continue;
+        faceDiameter = component.outletDiameter;
+        area = 4 * jetPumpVolume(component) / component.outletDiameter;
         break;
       }
       case 'pump':
@@ -9013,7 +9036,7 @@ function initializeBurstStates(
           wallThickness: wall.thickness,
           wallInnerDiameter: wall.innerDiameter,
           wallLength: wall.length,
-          wallIsVertical: component.type === 'tank' || component.type === 'separator' || component.type === 'vessel' ||
+          wallIsVertical: component.type === 'tank' || component.type === 'separator' || component.type === 'jetPump' || component.type === 'vessel' ||
             component.type === 'reactorVessel' || component.type === 'coreBarrel',
         } : tornShell),
       };

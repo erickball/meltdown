@@ -567,6 +567,8 @@ export interface FlowNode {
   // what its void profile is worked out from. Two-phase nodes only; absent
   // until the first step, when the phases stand still and apart.
   phaseTraffic?: PhaseTraffic;
+  /** The throats of a bank of jet pumps (operators/jet-pump.ts). */
+  jetPump?: import('./operators/jet-pump').JetPumpState;
   /** A swirl separator's barrels (phase-profile.ts, "Swirl separators"). */
   swirl?: {
     units: number;                  // barrels in parallel
@@ -1228,6 +1230,10 @@ export interface FlowConnection {
   // drawn density/enthalpy instead of stepping. Unset or 0 = the bore.
   fromOpeningHeight?: number;       // m - opening height at fromNode
   toOpeningHeight?: number;         // m - opening height at toNode
+
+  /** This line runs into the throat of the jet pump at one of its ends, as
+   *  the jet or as what the jet drags along (operators/jet-pump.ts). */
+  jetStream?: import('./operators/jet-pump').JetStream;
 
   // Holes of a sparger the line ends in, their area adding up to flowArea.
   // Unset = one open end. Only how it stirs a vessel of two regions

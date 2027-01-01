@@ -15,6 +15,7 @@ import { getComponentSize } from '../render/component-size';
 import { unstatedConnectionLength, unstatedFlowArea } from './unstated-connection';
 import { terrainHeightAt } from '../simulation/terrain';
 import { iceCondenserPortElevation, iceCondenserPortKind } from '../ice-condenser-geometry';
+import { jetPumpPortElevation, jetPumpPortKind } from '../jet-pump-geometry';
 import { separatorOpening, separatorPortKind } from '../separator-geometry';
 
 /** The parts of a connection the rule reads. */
@@ -49,6 +50,7 @@ function endHeights(
   if (component.type === 'separator') {
     elevation = separatorOpening(component, separatorPortKind(component.id, portId)).elevation;
   }
+  if (component.type === 'jetPump') elevation ??= jetPumpPortElevation(component, jetPumpPortKind(component.id, portId));
   if (component.type === 'iceCondenser') elevation ??= iceCondenserPortElevation(component, iceCondenserPortKind(component.id, portId));
   if (elevation !== undefined) return [base + elevation, base + elevation];
   // Not said: anywhere on the component

@@ -71,7 +71,8 @@ import {
   ALL_GAS_SPECIES,
   GasSpecies
 } from '../simulation/gas-properties';
-import { IceCondenserComponent, RecombinerComponent, PidControllerConfig, SeparatorComponent } from '../types';
+import { IceCondenserComponent, RecombinerComponent, PidControllerConfig, JetPumpComponent, SeparatorComponent } from '../types';
+import { jetPumpAreas, jetPumpBankWidth, jetPumpPorts } from '../jet-pump-geometry';
 import { separatorBankWidth, separatorPorts } from '../separator-geometry';
 import { iceCondenserPorts, iceCondenserSizes } from '../ice-condenser-geometry';
 import { recombinerBank, RECOMBINER_HEIGHT } from '../recombiner-geometry';
@@ -515,6 +516,27 @@ export class ConstructionManager {
         bed.ports = iceCondenserPorts(bed);
         this.plantState.components.set(id, bed);
         (bed as any).nqa1 = props.nqa1 ?? true;
+        break;
+      }
+
+      case 'jet-pump': {
+        const shape = {
+          units: Math.round(props.units), nozzleDiameter: props.nozzleDiameter, throatDiameter: props.throatDiameter,
+          outletDiameter: props.outletDiameter, height: props.height,
+          nozzleLoss: props.nozzleLoss, suctionLoss: props.suctionLoss, diffuserLoss: props.diffuserLoss,
+          ringDiameter: props.ringDiameter ?? 0, ringAngle: props.ringAngle ?? 0,
+        };
+        jetPumpAreas({ id, ...shape });          // throws, saying what does not fit
+        const jet: JetPumpComponent = {
+          id, type: 'jetPump', label: props.name || 'Jet Pumps',
+          position: { x: worldX, y: worldY }, rotation: 0, elevation: props.elevation ?? 0,
+          ...shape, width: jetPumpBankWidth(shape),
+          fillLevel: props.initialLevel / 100, pressureRating: props.pressureRating,
+          ports: jetPumpPorts(id, shape), fluid: defaultFluid,
+          ...(props.initialNcg ? { initialNcg: props.initialNcg } : {}),
+        };
+        this.plantState.components.set(id, jet);
+        (jet as any).nqa1 = props.nqa1 ?? true;
         break;
       }
 
@@ -4346,6 +4368,18 @@ export class ConstructionManager {
       Object.assign(component, loaded ? next : { ...next, fluid: now.fluid, initialNcg: now.initialNcg });
       if (loaded) delete component.iceLeft;      // a new load is a full one
       for (const p of iceCondenserPorts(next)) component.ports.find((o: Port) => o.id === p.id).position = p.position;
+      this.refreshPinnedConnectionElevations(component as PlantComponent);
+    }
+    if (component.type === 'jetPump') {
+      const next = { ...component } as JetPumpComponent & Record<string, any>;
+      for (const key of ['nozzleDiameter', 'throatDiameter', 'outletDiameter', 'nozzleLoss', 'suctionLoss', 'diffuserLoss', 'ringDiameter', 'ringAngle']) {
+        if (properties[key] !== undefined) next[key] = properties[key];
+      }
+      if (properties.units !== undefined) next.units = Math.round(properties.units);
+      jetPumpAreas(next);                       // (these throw, saying what does not fit)
+      next.width = jetPumpBankWidth(next);
+      Object.assign(component, next);
+      for (const p of jetPumpPorts(component.id, next)) component.ports.find((o: Port) => o.id === p.id).position = p.position;
       this.refreshPinnedConnectionElevations(component as PlantComponent);
     }
     if (component.type === 'separator') {

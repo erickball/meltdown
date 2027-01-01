@@ -34,7 +34,7 @@ import type { RunRequest, Solid } from '../src/render/clear-run';
  * BWR/4's ten jet pumps of a loop are one, whose one line is wider than the
  * annulus they stand in.
  */
-const PACKED = /^xe100.*: (pump-1b:pump-1b-outlet>cv-1:cv-1-annulus-2) in (pump-1a|hx-1)$|^bwr4-mk2: (jet-(\d):jet-\4-pump-discharge>cb-1:cb-1-jet-\4) in (cb-1|jet-\4)$/;
+const PACKED = /^xe100.*: (pump-1b:pump-1b-outlet>cv-1:cv-1-annulus-2) in (pump-1a|hx-1)$|^bwr4-mk2: (jet-(\d):jet-\4-discharge>cb-1:cb-1-jet-\4) in cb-1$/;
 
 let failures = 0;
 function check(name: string, ok: boolean, detail = ''): void {

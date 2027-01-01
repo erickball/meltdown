@@ -227,6 +227,7 @@ function getPidDynamicChoices(plantState: PlantState): Record<string, Array<{ id
       case 'condenser':
       case 'crossVessel':
       case 'separator':
+      case 'jetPump':
       case 'iceCondenser':
       case 'pool':
       case 'coreBarrel':

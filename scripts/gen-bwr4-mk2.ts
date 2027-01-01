@@ -11,6 +11,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import { fileURLToPath } from 'url';
 import { reactorVolumes } from '../src/reactor-geometry';
+import { jetPumpAreas, jetPumpBankWidth, jetPumpPorts } from '../src/jet-pump-geometry';
 import { separatorBankWidth, separatorPorts } from '../src/separator-geometry';
 import { buildingWalls } from '../src/simulation/wall-sizing';
 import { saturationPressure, saturationTemperature } from '../src/simulation/water-properties';
@@ -140,7 +141,7 @@ add('cb-1', 'coreBarrel', 'Core', CENTRE, RV + BARREL_BOTTOM, {
   controlRodCount: 5, controlRodPosition: 0.8, initializeCritical: true, excessReactivity: 0.035, controlRodWorth: 0.2,
   coolantDensityCoeff: 0.00014, thermalPower: POWER, initialPower: POWER, decayHeatPower: POWER,
   ports: [port('cb-1-jet-1', 1, BARREL / 2), port('cb-1-jet-2', -1, BARREL / 2), port('cb-1-outlet', 0, -BARREL / 2)],
-  fluid: mixed(P_DOME + 1.8e5, 0.1), inletTemperature: T_CORE_INLET, containedBy: 'rv-1',
+  fluid: mixed(P_DOME + 0.8e5, 0.1), inletTemperature: T_CORE_INLET, containedBy: 'rv-1',
 });
 const SEP = { units: 180, barrelDiameter: 0.2, height: 2 }, SEP_BASE = 14.3;
 const bank = round(separatorBankWidth(SEP.units, SEP.barrelDiameter), 2);
@@ -154,23 +155,29 @@ line('sep-1', 'steam', SEP.height, 'rv-1', 'separator-steam', 15.5, 6, 1, { resi
 line('sep-1', 'drain', 0.3, 'rv-1', 'separator-drain', 12.8, 8, 1, { resistanceCoeff: 3, initialFlowRate: CORE_FLOW - STEAM });
 
 // --- Recirculation: two loops, each driving ten jet pumps --------------------------
-// A jet pump bank is a turbine-driven pump, whose speed follows the flow
-// through its drive: see docs/bwr4-mk2.md.
-const DRIVE = 2140, SUCTION = CORE_FLOW / 2 - DRIVE, LOOP_BORE = 0.66, FROM_DOME = 1 - STEAM / CORE_FLOW, NOZZLES = 0.056;
+// 20 in all, standing round the annulus, ten a side: 8.18 in throats and the
+// five-hole nozzle's area in one hole. A bank's nozzles take the whole of its
+// loop's head, and what it lifts the annulus water by comes out of its own
+// momentum balance: nothing here is set to make the flow.
+const DRIVE = 2140, SUCTION = CORE_FLOW / 2 - DRIVE, LOOP_BORE = 0.66, FROM_DOME = 1 - STEAM / CORE_FLOW;
+// What the loop and the core put up against the pumps beyond their pipes: the
+// flow control valve, manifold and ten risers of a loop, and the orifices under
+// the fuel. Chosen so the pumps deliver the design flows.
+const RISERS = 15, ORIFICES = 7;
+const JETS = {
+  units: 10, nozzleDiameter: 0.0798, throatDiameter: round(8.18 * IN), outletDiameter: 0.48, height: 5.8,
+  nozzleLoss: 0.05, suctionLoss: 0.1, diffuserLoss: 0.25, ringDiameter: round((VESSEL + SHROUD) / 2),
+};
 for (const [k, side] of [[1, 1], [2, -1]] as const) {
   const A = 'AB'[k - 1], id = `recirc-pump-${k}`, jet = `jet-${k}`;
   const at = { x: CX + side * 5.8, y: CY + side * 4 };
   pump(id, `Recirculation Pump ${A}`, at, DRYWELL_FLOOR + 1.5, {
     diameter: 0.9, ratedFlow: DRIVE, ratedHead: 217, pressureRating: 110, fluid: liquid(T_DOWNCOMER, P_DOME + 1e5), containedBy: 'bui-1',
   });
-  add(jet, 'turbine-driven-pump', `Jet Pumps ${A} (10)`, { x: CX + side * 2.87, y: CY }, RV + H.jetPump, {
-    width: 0.5, height: 1, orientation: 'left-right', stages: 1, running: true,
-    ratedSteamFlow: DRIVE, turbineEfficiency: 0.7, governorValve: 1, pumpFlow: 0, ratedPumpFlow: SUCTION, ratedHead: 26, pumpEfficiency: 0.8,
-    inletFluid: liquid(T_DOWNCOMER, P_DOME + 2.4e5), outletFluid: liquid(T_DOWNCOMER, P_DOME + 2.2e5),
-    pumpFluid: liquid(T_DOWNCOMER, P_DOME + 4e4), pumpVolume: 3.5, pressureRating: 20,
-    ports: [port(`${jet}-steam-inlet`, 0.25 * side, 0.3, 'in'), port(`${jet}-steam-exhaust`, -0.12 * side, 0.5, 'out'),
-      port(`${jet}-pump-suction`, 0.25 * side, -0.3, 'in'), port(`${jet}-pump-discharge`, 0.12 * side, 0.5, 'out')],
-    containedBy: 'rv-1',
+  const bankOf = { ...JETS, ringAngle: k === 1 ? 0 : 180 };
+  add(jet, 'jetPump', `Jet Pumps ${A} (10)`, CENTRE, RV + H.jetPump - JETS.height, {
+    ...bankOf, width: round(jetPumpBankWidth(bankOf)), fillLevel: 1, pressureRating: 20, fluid: liquid(T_DOWNCOMER, P_DOME + 2.1e5),
+    ports: jetPumpPorts(jet, bankOf), containedBy: 'rv-1',
   });
   // Suction and riser, each a pipe with the loop's water in it
   const pipe = (pid: string, label: string, pressure: number, a: At, za: number, b: At, zb: number): void => {
@@ -189,11 +196,10 @@ for (const [k, side] of [[1, 1], [2, -1]] as const) {
     { fromComponentId: 'rv-1', fromPortId: `rv-1-recirc-${k}`, toComponentId: suction, toPortId: `${suction}-left`, fromElevation: round(H.recirc), toElevation: mid, resistanceCoeff: 0.5, initialFlowRate: DRIVE * FROM_DOME, ...join },
     { fromComponentId: suction, fromPortId: `${suction}-right`, toComponentId: id, toPortId: `${id}-inlet`, fromElevation: mid, toElevation: 0, resistanceCoeff: 0.5, initialFlowRate: DRIVE, ...join },
     { fromComponentId: id, fromPortId: `${id}-outlet`, toComponentId: riser, toPortId: `${riser}-left`, fromElevation: 0, toElevation: mid, resistanceCoeff: 1, initialFlowRate: DRIVE, ...join },
-    { fromComponentId: riser, fromPortId: `${riser}-right`, toComponentId: jet, toPortId: `${jet}-steam-inlet`, fromElevation: mid, toElevation: 0, resistanceCoeff: 1, flowArea: NOZZLES, initialFlowRate: DRIVE },
+    { fromComponentId: riser, fromPortId: `${riser}-right`, toComponentId: jet, toPortId: `${jet}-drive`, fromElevation: mid, toElevation: JETS.height, resistanceCoeff: RISERS, ...join, initialFlowRate: DRIVE },
   );
-  line(jet, 'steam-exhaust', 0, 'cb-1', `jet-${k}`, CORE_ENTRY, 0.35, 6, { resistanceCoeff: 3, initialFlowRate: DRIVE });
-  line('rv-1', `jet-${k}`, H.jetPump, jet, 'pump-suction', 0, 1.5, 1, { resistanceCoeff: 0.3, initialFlowRate: SUCTION * FROM_DOME });
-  line(jet, 'pump-discharge', 0, 'cb-1', `jet-${k}`, CORE_ENTRY, 0.7, 6, { resistanceCoeff: 3, initialFlowRate: SUCTION });
+  line('rv-1', `jet-${k}`, H.jetPump, jet, 'suction', JETS.height, round(jetPumpAreas({ id: jet, ...JETS }).suction), 1, { resistanceCoeff: 0, initialFlowRate: SUCTION * FROM_DOME });
+  line(jet, 'discharge', 0, 'cb-1', `jet-${k}`, CORE_ENTRY, JETS.units * bore(JETS.outletDiameter), 2, { resistanceCoeff: ORIFICES, initialFlowRate: DRIVE + SUCTION });
 }
 // Guillotine of the loop A suction line, at the vessel nozzle
 valve('val-break-1', 'Recirculation Suction Break (scenario)', 'gate', { x: CX + 7, y: CY - 3 }, DRYWELL_FLOOR + 6, 0.66,
@@ -282,7 +288,7 @@ for (const k of [1, 2]) {
   // The ring over the annulus cools all the water going down it, but the vessel
   // here is one node, all of it boiling: so the feed goes straight to where that
   // water goes next, in the same shares
-  for (const [to, toPort, height, share] of [[`jet-${k}`, 'pump-suction', 0, SUCTION], [`pipe-suction-${k}`, 'left', LOOP_BORE / 2, DRIVE]] as const) {
+  for (const [to, toPort, height, share] of [[`jet-${k}`, 'suction', JETS.height, SUCTION], [`pipe-suction-${k}`, 'left', LOOP_BORE / 2, DRIVE]] as const) {
     line(pipe, 'left', 0.25, to, toPort, height, 0.2 * share / (SUCTION + DRIVE), 30, { resistanceCoeff: 4, initialFlowRate: STEAM / 2 * share / (SUCTION + DRIVE) });
   }
 }

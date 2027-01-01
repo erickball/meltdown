@@ -39,6 +39,7 @@ check(!trip, `no scram on the way to steady state ${trip}`);
 near(sim.state.neutronics.power / 1e6, 3293, 0.06, 'core power', 'MW');
 near(bar('rv-1'), 70.3, 0.01, 'dome pressure', 'bar');
 near(flowRate(sim.state, 'cb-1', 'sep-1'), 12600, 0.05, 'core flow', 'kg/s');
+near(flowRate(sim.state, 'jet-1', 'cb-1') / flowRate(sim.state, 'pipe-riser-1', 'jet-1') - 1, 1.94, 0.1, 'jet pump flow ratio', 'to 1');
 check(bar('bui-1') < 1.1, `drywell at ${bar('bui-1').toFixed(3)} bar`);
 
 // Isolation: the steam line valves throttle what goes to turbine and bypass alike
