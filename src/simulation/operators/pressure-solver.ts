@@ -2710,6 +2710,7 @@ export class PressureSolver {
         // linearization (avoid churn from tiny corrections)
         if (cSecant < 0.5 * c[i]) {
           if (!corrector) this.lastSecantNodes.set(node.id, 'eos');
+          room[i] *= cSecant / c[i];   // (what it says of gas is a pressure)
           c[i] = soft.c[i] = cSecant;
           anyStiffened = true;
         }
