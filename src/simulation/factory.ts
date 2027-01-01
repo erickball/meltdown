@@ -826,6 +826,9 @@ export function createDemoReactor(): SimulationState {
  * local ground". Set for the duration of createSimulationFromPlant.
  */
 let buildTerrain: TerrainSpec | undefined;
+/** How tall a mouth is that lies flat in a floor: its lip (m). */
+const FLUSH_MOUTH = 0.02;
+
 /** The plant being built's outside air (PlantState.ambient), for ambientAir. */
 let buildAmbient: AmbientSettings | undefined;
 
@@ -5684,10 +5687,18 @@ function createFlowConnectionFromPlantConnection(
   };
   const fromPointOrEnv = pointOf(fromComponent, fromNodeId, localFrom);
   const toPointOrEnv = pointOf(toComponent, toNodeId, localTo);
+  // A core barrel stands open at the bottom, a flat mouth hung over the vessel's
+  // floor. Left to its bore it was taken for a hole three metres tall in the
+  // vessel's side, or a drain in its floor, and either way drew up into the core
+  // whatever puddle lay half a metre below it.
+  const underBarrel = ([[fromComponent, toComponent, localFrom], [toComponent, fromComponent, localTo]] as const)
+    .some(([barrel, vessel, at]) => barrel?.type === 'coreBarrel' && vessel !== undefined
+      && barrel.containedBy === vessel.id && at !== undefined && at <= 0);
+  const flatMouth = underBarrel ? FLUSH_MOUTH : undefined;
   // An ice bed's drains are many, and open flush in its floor: what stands an
   // inch deep over them runs in, however wide they are together
   const drainMouth = (component: PlantComponent | undefined, portId: string): number | undefined =>
-    component?.type === 'iceCondenser' && iceCondenserPortKind(component.id, portId) === 'drain' ? 0.02 : undefined;
+    component?.type === 'iceCondenser' && iceCondenserPortKind(component.id, portId) === 'drain' ? FLUSH_MOUTH : undefined;
   const fromPoint = fromPointOrEnv ?? toPointOrEnv!;
   const toPoint = toPointOrEnv ?? fromPointOrEnv!;
   const elevationChange = toPoint - fromPoint;
@@ -5810,8 +5821,8 @@ function createFlowConnectionFromPlantConnection(
     toElevation: connToElevation,
     fromPhaseTolerance: fromSep?.tolerance ?? fromPhaseTolerance,
     toPhaseTolerance: toSep?.tolerance ?? toPhaseTolerance,
-    fromOpeningHeight: fromSep?.openingHeight ?? connection.fromOpeningHeight ?? drainMouth(fromComponent, connection.fromPortId),
-    toOpeningHeight: toSep?.openingHeight ?? connection.toOpeningHeight ?? drainMouth(toComponent, connection.toPortId),
+    fromOpeningHeight: fromSep?.openingHeight ?? connection.fromOpeningHeight ?? flatMouth ?? drainMouth(fromComponent, connection.fromPortId),
+    toOpeningHeight: toSep?.openingHeight ?? connection.toOpeningHeight ?? flatMouth ?? drainMouth(toComponent, connection.toPortId),
     fromHoleDiameter: connection.fromHoleDiameter,
     toHoleDiameter: connection.toHoleDiameter,
     // FORM-loss coefficient: user-specifiable per connection (loop hydraulics
@@ -6515,6 +6526,21 @@ function createPoolStructures(plantState: PlantState, state: SimulationState): v
   }
 }
 
+/**
+ * Where a component's outside stands in the room around it, so that water on
+ * the room's floor wets it up to its level (effectiveSurfaceAreas). Without
+ * it the water wets the share of the outside that it fills of the ROOM, which
+ * for a puddle in a containment is nothing. `bottom` is absolute; the area is
+ * taken as spread evenly over `height`.
+ */
+function standingIn(
+  state: SimulationState, roomId: string, bottom: number, height: number,
+): { tubeBottomElevation?: number; tubeHeight?: number } {
+  const room = state.flowNodes.get(roomId);
+  if (!room || room.isBoundary || !(height > 0)) return {};
+  return { tubeBottomElevation: bottom - room.elevation, tubeHeight: height };
+}
+
 function createWallThermalNodes(plantState: PlantState, state: SimulationState): void {
   const policy = wallNodePolicy();
   if (policy === 'none') return;
@@ -6581,6 +6607,7 @@ function createWallThermalNodes(plantState: PlantState, state: SimulationState):
           flowNodeId: cavityId,
           surfaceArea: area,
           characteristicDiameter: surface.diameter,
+          ...standingIn(state, cavityId, absoluteBase(component), surface.height),
         });
       }
       created++;
@@ -6630,6 +6657,7 @@ function createWallThermalNodes(plantState: PlantState, state: SimulationState):
             ? hxContainer : 'atmosphere',
           surfaceArea: hxArea,
           characteristicDiameter: dia,
+          ...(hxContainer ? standingIn(state, hxContainer, absoluteBase(component), comp.height || 1) : {}),
         });
         created++;
       }
@@ -6684,6 +6712,7 @@ function createWallThermalNodes(plantState: PlantState, state: SimulationState):
             ? cvContainer : 'atmosphere',
           surfaceArea: shellArea,
           characteristicDiameter: outerD,
+          ...(cvContainer ? standingIn(state, cvContainer, absoluteBase(component), outerD) : {}),
         });
         created++;
       }
@@ -6709,6 +6738,8 @@ function createWallThermalNodes(plantState: PlantState, state: SimulationState):
     let startTemperature = flowNode.fluid.temperature;
     let innerFaceWetted = true;
     let faceDiameter: number = comp.innerDiameter ?? comp.width ?? comp.diameter ?? 1;
+    // The foot of its outside, and how far up that goes
+    let outsideBottom = absoluteBase(component), outsideHeight: number = comp.height ?? 0;
     switch (component.type) {
       case 'coreBarrel': {
         // The steel shell around the core. Under EVERY policy, like a
@@ -6748,7 +6779,10 @@ function createWallThermalNodes(plantState: PlantState, state: SimulationState):
         // shell here rather than being counted in both.
         const r = comp.innerDiameter / 2;
         area = Math.PI * comp.innerDiameter * comp.height;
-        if (!(comp.headSteelMass > 0)) area += 2 * Math.PI * r * r;
+        if (!(comp.headSteelMass > 0)) {
+          area += 2 * Math.PI * r * r;
+          outsideHeight += r;   // (a hemisphere has as much area per metre as the shell)
+        }
         thickness = wallOf(id, component)?.thickness ?? 0;
         break;
       }
@@ -6802,6 +6836,10 @@ function createWallThermalNodes(plantState: PlantState, state: SimulationState):
         thickness = wallOf(id, component)?.thickness ?? 0;
         if (policy === 'thick' && thickness <= thickMin) continue;
         area = Math.PI * comp.diameter * comp.length;
+        // (its elevation is that of its lowest point at each end)
+        const rise = 2 * (pipeMidRun(comp) - outsideBottom);
+        outsideBottom += Math.min(0, rise);
+        outsideHeight = Math.abs(rise) + comp.diameter;
         break;
       }
       case 'separator': {
@@ -6843,6 +6881,7 @@ function createWallThermalNodes(plantState: PlantState, state: SimulationState):
         area = bodyD > 0
           ? 2.5 * Math.PI * bodyD * bodyD
           : Math.PI * wall.innerDiameter * (2 * wall.innerDiameter);
+        outsideHeight = bodyD > 0 ? bodyD : wall.innerDiameter;
         thickness = wall.thickness;
         break;
       }
@@ -7082,6 +7121,8 @@ function createWallThermalNodes(plantState: PlantState, state: SimulationState):
       flowNodeId: outerFluid,
       surfaceArea: unit.area,
       characteristicDiameter: faceDiameter,
+      // (a slab is a floor, not something standing on one)
+      ...(isBuilding ? {} : standingIn(state, outerFluid, outsideBottom, outsideHeight)),
     });
     created++;
     }
@@ -7134,8 +7175,27 @@ function createWallThermalNodes(plantState: PlantState, state: SimulationState):
         flowNodeId: containerFluid,
         surfaceArea: headArea,
         characteristicDiameter: comp.innerDiameter,
+        ...standingIn(state, containerFluid, outsideBottom + comp.height, r),
       });
       created++;
+    }
+
+    // The outside of a lower head that has its own node: the lowest steel
+    // there is, and the first that water on the floor reaches
+    const lowerHead = component.type === 'reactorVessel'
+      ? state.thermalNodes.get(`${id}-lowerhead`) : undefined;
+    if (lowerHead) {
+      state.convectionConnections.push({
+        id: `convection-${id}-lowerhead-outer`,
+        thermalNodeId: lowerHead.id,
+        flowNodeId: containerFluid,
+        surfaceArea: lowerHead.surfaceArea,
+        characteristicDiameter: comp.innerDiameter,
+        ...standingIn(state, containerFluid, outsideBottom, comp.innerDiameter / 2),
+        // One node through the steel: the outer half of it is in the way
+        seriesResistance: lowerHead.characteristicLength / (2 * lowerHead.thermalConductivity),
+        scaleWithMassOf: lowerHead.id,
+      });
     }
   }
   if (created > 0) {

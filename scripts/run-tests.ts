@@ -143,6 +143,7 @@ const TESTS: TestDef[] = [
   { file: 'scripts/check-radiant-overlap.ts', fast: true },
   { file: 'scripts/check-pebble-packing.ts', fast: true },
   { file: 'scripts/check-exchange-flow.ts', fast: true },
+  { file: 'scripts/test-floor-water.ts', fast: true },
   { file: 'scripts/check-dead-end-mixing.ts', fast: true },
   { file: 'scripts/test-long-steps.ts', fast: true },
   { file: 'scripts/check-atmosphere-release.ts', fast: true },

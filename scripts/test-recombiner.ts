@@ -54,7 +54,10 @@ function room(r: Room): Sim {
       ...(r.catalyst ? { catalystTemperature: r.catalyst } : {}),
     } as unknown as PlantComponent]);
   }
-  return buildSim(parts, []);
+  const sim = buildSim(parts, []);
+  // (closed: without what the best-sealed building leaks)
+  sim.state.flowConnections = sim.state.flowConnections.filter(c => c.fromNodeId !== 'atmosphere' && c.toNodeId !== 'atmosphere');
+  return sim;
 }
 const air = (h2: number, more: Record<string, number> = {}): Record<string, number> =>
   ({ N2: 0.78 * (1 - h2), O2: 0.21 * (1 - h2), Ar: 0.01 * (1 - h2), H2: h2, ...more });

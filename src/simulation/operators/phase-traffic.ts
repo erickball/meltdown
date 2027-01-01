@@ -3,9 +3,9 @@
  * input to the void profile (phase-profile.ts). Brought up to date once per
  * accepted step from the flows, the draws and the rates of that step.
  */
-import type { FlowNode, PhaseTraffic, SimulationState } from '../types';
+import type { FlowConnection, FlowNode, PhaseTraffic, SimulationState } from '../types';
 import type { FlowNodeRates } from '../rk45-solver';
-import { drawAtEnd, zoneWaterShare } from './connection-hydraulics';
+import { drawAtEnd, openingVoids, zoneWaterShare } from './connection-hydraulics';
 import { rodHeat } from './rising-gas';
 import { heatFromAbove, makeConvectionNodeProps } from './rate-operators';
 import { driftScales, driftSpeed, profileSeparation, nodeVoidProfile } from './phase-profile';
@@ -96,6 +96,29 @@ function span(node: FlowNode, elevation: number | undefined, opening: number | u
 }
 
 /**
+ * How high in an opening its water and its gas go through, each the mean height
+ * as a share of the opening's own: water lies low in a tall one. Half way
+ * where the donor is the same all across it.
+ */
+function heightsInOpening(donor: FlowNode, c: FlowConnection, forward: boolean): { water: number; gas: number } {
+  if (donor.fluid.phase !== 'two-phase' || donor.otsg) return { water: 0.5, gas: 0.5 };
+  const strips = openingVoids(donor, forward ? c.fromElevation : c.toElevation,
+    forward ? c.fromPhaseTolerance : c.toPhaseTolerance, (forward ? c.fromOpeningHeight : c.toOpeningHeight) || c.hydraulicDiameter);
+  let z = 0, water = 0, gas = 0, zWater = 0, zGas = 0;
+  for (const s of strips) {
+    const mid = z + s.f / 2;
+    water += s.f * (1 - s.gas); zWater += s.f * (1 - s.gas) * mid;
+    gas += s.f * s.gas; zGas += s.f * s.gas * mid;
+    z += s.f;
+  }
+  return { water: water > 0 ? zWater / water : 0.5, gas: gas > 0 ? zGas / gas : 0.5 };
+}
+
+/** The part of an opening, from one end of it, whose middle is at that height. */
+const partAbout = (lo: number, hi: number, mean: number): [number, number] =>
+  mean < 0.5 ? [lo, lo + 2 * mean * (hi - lo)] : [hi - 2 * (1 - mean) * (hi - lo), hi];
+
+/**
  * How fast the flow goes up each swirl separator's barrels, which is what
  * makes it spin: the volume entering over their cross-section. What is in the
  * barrel keeps its spin until it has been replaced.
@@ -154,6 +177,7 @@ export function updatePhaseTraffic(state: SimulationState, rates: NodeRates | un
       const gasMass = w * (d.wVapor - spaceWater + d.wMixture - mixWater);
       gas = gasMass > 0 ? gasMass / averageMolecularWeight(donor.fluid.ncg!) : 0;
     }
+    const heights = heightsInOpening(donor, c, forward);
     for (const isFrom of [true, false]) {
       const node = isFrom ? from : to;
       if (node.fluid.phase !== 'two-phase') continue;
@@ -162,7 +186,10 @@ export function updatePhaseTraffic(state: SimulationState, rates: NodeRates | un
         ? span(node, c.fromElevation, c.fromOpeningHeight, c.hydraulicDiameter)
         : span(node, c.toElevation, c.toOpeningHeight, c.hydraulicDiameter);
       const n = at(node.id);
-      n.ends.push({ id: isFrom ? `${c.id}<` : `${c.id}>`, lo, hi, liquid: sign * liquid, steam: sign * steam, gas: sign * gas });
+      const id = isFrom ? `${c.id}<` : `${c.id}>`;
+      const [waterLo, waterHi] = partAbout(lo, hi, heights.water), [gasLo, gasHi] = partAbout(lo, hi, heights.gas);
+      n.ends.push({ id: `${id} water`, lo: waterLo, hi: waterHi, liquid: sign * liquid, steam: 0, gas: 0 });
+      n.ends.push({ id: `${id} gas`, lo: gasLo, hi: gasHi, liquid: 0, steam: sign * steam, gas: sign * gas });
       n.steam += sign * steam;
       if (sign > 0) n.through += w;
     }
