@@ -43,7 +43,7 @@ import type { FlowConnection, FlowNode, SimulationState, ThermalNode } from '../
 import { divideFlow, type FrictionPassage } from '../pipe-friction';
 import { PEBBLE_BED_VOID_FRACTION } from '../graphite';
 import { thermalFailureFraction } from '../triso';
-import { saturatedLiquidDensity, saturatedLiquidEnthalpy, saturatedVaporDensity, saturatedVaporEnthalpy, saturationTemperature } from '../water-properties';
+import { heatOfVaporization, saturatedLiquidDensity, saturatedVaporDensity, saturationTemperature } from '../water-properties';
 import { BALLOON_LOSS, burstRods } from './rod-burst';
 import { SHELL_BREAKS } from './corium';
 import { CRITICAL_PRESSURE, nodeThroughput } from './rate-operators';
@@ -88,7 +88,7 @@ function metalHeld(clad: ThermalNode): number {
 export function dryoutFlux(pressure: number, diameter = RUBBLE_DIAMETER): number {
   const T = saturationTemperature(pressure), e = PEBBLE_BED_VOID_FRACTION;
   const v = saturatedVaporDensity(T), l = saturatedLiquidDensity(T);
-  return (saturatedVaporEnthalpy(T) - saturatedLiquidEnthalpy(T))
+  return heatOfVaporization(T)
     * Math.sqrt(v * (l - v) * 9.81 * diameter * e ** 3 / (1.75 * (1 - e))) / (1 + (v / l) ** 0.25) ** 2;
 }
 
