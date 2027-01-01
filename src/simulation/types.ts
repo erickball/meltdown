@@ -166,6 +166,11 @@ export interface ThermalNode {
    */
   ice?: { faceConductance: number };
 
+  /** This node is the catalyst of hydrogen recombiners worth this many large
+   *  ones: what burns on it heats it, and it draws the room's gas up past
+   *  itself (operators/recombiner.ts). */
+  recombiner?: { capacity: number };
+
   // Relocation (fuel and clad nodes that can melt and slump): the melt node
   // this node candles into once it is partly molten
   // (CoriumRelocationRateOperator). A core in a vessel relocates into its
@@ -2537,9 +2542,14 @@ export interface BurstState {
     failure?: { time: number; towardNeighbour: boolean; differential: number };
   }>;
   isCreepRupture?: boolean;          // True if the failure was creep-driven
+  /** This boundary is a vessel's lower head (operators/lower-head.ts). Its
+   *  hole is what the melt has made of it; no pressure check applies, that is
+   *  the vessel wall's own business. `tubeCount`, `tubesFailed` and
+   *  `tubeStrengthOffset` count its penetrations. */
+  isLowerHead?: boolean;
+  /** Outside diameter of one of those (m). */
+  penetrationDiameter?: number;
   // True once the vessel lower head has melted through (corium attack).
-  // The break then sits at the vessel bottom and its size follows the
-  // melted-away head fraction rather than overpressure alone.
   isMeltThrough?: boolean;
   // Buildings only: the MCCI ablation front has eaten through the basemat
   // (fired once, from BurstCheckOperator). No gas break is opened - the

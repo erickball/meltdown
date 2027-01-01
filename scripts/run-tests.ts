@@ -105,6 +105,7 @@ const TESTS: TestDef[] = [
   { file: 'scripts/test-pool-melt.ts', fast: true },
   { file: 'scripts/test-pool-enclosure.ts', fast: true },
   { file: 'scripts/test-melt-fx.ts', fast: true },
+  { file: 'scripts/test-lower-head.ts', fast: true },
   { file: 'scripts/check-triso-release.ts', fast: false },
   { file: 'scripts/check-triso-locations.ts', fast: true },
   { file: 'scripts/check-pebble-spill.ts', fast: false },
@@ -170,6 +171,7 @@ const TESTS: TestDef[] = [
   { file: 'scripts/test-operator-books.ts', fast: true },
   { file: 'scripts/test-save-continues.ts', fast: true },
   { file: 'scripts/test-ice-condenser.ts', fast: false },
+  { file: 'scripts/test-recombiner.ts', fast: true },
 ];
 
 const args = process.argv.slice(2);

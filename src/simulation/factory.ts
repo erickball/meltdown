@@ -55,6 +55,7 @@ import {
   wallSegmentThicknesses,
 } from './solid-properties';
 import { designStress, designCodeFor, jointEfficiency, componentWall, hxShellWall, hxTubeWall, crossVesselInsulation, buildingWalls, buildingSpecOf, buildingBurstFace, buildingWallDensity, floorSlabStrength, DEFAULT_BASEMAT_THICKNESS } from './wall-sizing';
+import { lowerHeadBoundary, lowerHeadBoundaryId, DEFAULT_PENETRATION_DIAMETER, PENETRATION_MATERIAL, WELD_DEPTH } from './operators/lower-head';
 import { NBG_18, A3_3, packedPebbleLoss, reflectorConductivity } from './graphite';
 import { pebbleChutesOf } from '../pebble-chute';
 import { gammaShellShares, type GammaShell } from './gamma-deposition';
@@ -73,6 +74,8 @@ import { tubeSinglePhaseFilm } from './operators/otsg-operator';
 import { waterThermalConductivity } from './steam-transport';
 import * as Water from './water-properties';
 import { unstatedConnectionLength } from '../construction/unstated-connection';
+import { recombinerCapacity, CATALYST_BOTTOM, CATALYST_HEIGHT } from '../recombiner-geometry';
+import { catalystConvectionId, catalystNodeId, CATALYST_AREA, CATALYST_MASS } from './operators/recombiner';
 import { iceCondenserPortKind, iceCondenserSizes } from '../ice-condenser-geometry';
 import {
   iceConvectionId, iceFaceConductance, iceLevelNodeId, iceNodeId, ICE_LATTICE_LOSS, ICE_LEVELS, ICE_MELTING_POINT, ICE_ROUGHNESS, ICE_SPECIFIC_HEAT,
@@ -1345,6 +1348,8 @@ export function createSimulationFromPlant(plantStateIn: PlantState): SimulationS
             latentHeatFusion: 250e3,  // J/kg
           });
 
+          addPenetrations(vesselComp, vesselNode, state);
+
           // Corium heat transfer (pool -> lower head, pool -> water quench)
           // lives in CoriumRelocationRateOperator with MASS-SCALED contact
           // areas: a static full-pool coupling on the 1 kg seed node gives
@@ -2303,6 +2308,9 @@ export function createSimulationFromPlant(plantStateIn: PlantState): SimulationS
   // The concrete round the space over a pool's racks (needs the pool's own node
   // and those of the building it may stand in)
   createPoolStructures(plantState, state);
+
+  // Recombiners: catalyst in the gas of whatever room each stands in
+  createRecombiners(plantState, state);
 
   // MCCI pass: ex-vessel debris bed + basemat for cores whose vessel stands
   // inside a building. Runs after ALL flow nodes exist (the containment may
@@ -3590,6 +3598,7 @@ function createFlowNodeFromComponent(
 
     // Non-hydraulic by design: the supply yard holds parts, not fluid, and
     // the electrical network is wiring (see simulation/electrical.ts)
+    case 'recombiner':   // (catalyst in its room's gas: createRecombiners)
     case 'warehouse':
     case 'bus':
     case 'transformer':
@@ -6437,6 +6446,42 @@ function divideIceBed(component: IceCondenserComponent, state: SimulationState):
   }
 }
 
+/** One outdoors has no gas of its own to work on, and gets nothing. */
+function createRecombiners(plantState: PlantState, state: SimulationState): void {
+  for (const component of plantState.components.values()) {
+    if (component.type !== 'recombiner') continue;
+    const { id } = component, capacity = recombinerCapacity(component);
+    const holder = component.containedBy ? plantState.components.get(component.containedBy) : undefined;
+    const room = holder ? state.flowNodes.get(containerNodeIdFor(component, holder, state)) : undefined;
+    if (!room) {
+      console.warn(`[Factory] Recombiner '${component.label || id}' is not inside anything that holds gas: it does nothing.`);
+      continue;
+    }
+    const temperature = component.catalystTemperature ?? room.fluid.temperature;
+    state.thermalNodes.set(catalystNodeId(id), {
+      id: catalystNodeId(id),
+      label: `${component.label || 'Recombiner'} Catalyst`,
+      temperature,
+      mass: CATALYST_MASS * capacity,
+      ...solidNodeProperties('stainless-steel', temperature),
+      characteristicLength: 0.0015,
+      surfaceArea: CATALYST_AREA * capacity,
+      heatGeneration: 0,
+      maxTemperature: 1700,   // K - the steel under it melts
+      recombiner: { capacity },
+    });
+    state.convectionConnections.push({
+      id: catalystConvectionId(id),
+      thermalNodeId: catalystNodeId(id),
+      flowNodeId: room.id,
+      surfaceArea: CATALYST_AREA * capacity,
+      characteristicDiameter: CATALYST_HEIGHT,
+      tubeBottomElevation: absoluteBase(component) + CATALYST_BOTTOM - room.elevation,
+      tubeHeight: CATALYST_HEIGHT,
+    });
+  }
+}
+
 function createPoolStructures(plantState: PlantState, state: SimulationState): void {
   for (const [id, component] of plantState.components) {
     if (component.type !== 'pool' || !state.flowNodes.has(id)) continue;
@@ -7228,6 +7273,58 @@ function createRadiantSurfaceConnections(plantState: PlantState, state: Simulati
       `(${(2 * facingRadius!).toFixed(2)} m dia), ${exchangeArea.toFixed(1)} m2 effective`
     );
   }
+}
+
+/**
+ * The tubes through a vessel's lower head: one thermal node for the welds that
+ * hold them, all at one temperature (operators/lower-head.ts). It stands for
+ * the steel round each tube on the head's inside face, two tube diameters
+ * across and as deep as the weld; the head behind is thick beside that, so
+ * heat spreads into it as from a disc on a half-space, 2 k D.
+ */
+function addPenetrations(vessel: PlantComponent, vesselNode: FlowNode, state: SimulationState): void {
+  const count = (vessel as ReactorVesselComponent).bottomPenetrations ?? 0;
+  if (count === 0) return;
+  const d = (vessel as ReactorVesselComponent).bottomPenetrationDiameter ?? DEFAULT_PENETRATION_DIAMETER;
+  const head = state.thermalNodes.get(`${vessel.id}-lowerhead`)!;
+  if (!(Number.isInteger(count) && count > 0 && d > 0)) {
+    throw new Error(`[Factory] ${vessel.label || vessel.id}: ${count} bottom penetrations of ${d} m is not something that can be built.`);
+  }
+  const disc = 2 * d, area = count * Math.PI / 4 * disc ** 2;
+  if (area > head.surfaceArea) {
+    throw new Error(`[Factory] ${vessel.label || vessel.id}: ${count} penetrations of ${(d * 1000).toFixed(0)} mm do not fit in its ` +
+      `lower head. With a weld round each they need ${area.toFixed(1)} m2 and it has ${head.surfaceArea.toFixed(1)}.`);
+  }
+  const id = `${vessel.id}-penetrations`, steel = thermalMaterialOf(PENETRATION_MATERIAL);
+  state.thermalNodes.set(id, {
+    id,
+    label: `${vessel.label || 'Vessel'} bottom penetration welds`,
+    temperature: vesselNode.fluid.temperature,
+    mass: area * WELD_DEPTH * d * SOLID_DENSITY[steel],
+    ...solidNodeProperties(steel, vesselNode.fluid.temperature),
+    characteristicLength: WELD_DEPTH * d,
+    surfaceArea: area,
+    heatGeneration: 0,
+    maxTemperature: 1273,
+    meltingPoint: 1700,
+    latentHeatFusion: 250e3,
+  });
+  state.convectionConnections.push({
+    id: `convection-${id}`,
+    thermalNodeId: id,
+    flowNodeId: vesselNode.id,
+    surfaceArea: area,
+    characteristicDiameter: disc,
+    tubeBottomElevation: 0,
+    tubeHeight: disc,
+  });
+  state.thermalConnections.push({
+    id: `conduction-${id}`,
+    fromNodeId: id,
+    toNodeId: head.id,
+    // (at the temperatures where it matters)
+    conductance: count * 2 * solidThermalConductivity(thermalMaterialOf((vessel as ReactorVesselComponent).material), 1000) * disc,
+  });
 }
 
 /**
@@ -8574,6 +8671,20 @@ function initializeBurstStates(
       }
     }
     }
+  }
+
+  // Lower heads that melt can lie in
+  for (const id of state.thermalNodes.keys()) {
+    if (!id.endsWith('-lowerhead')) continue;
+    const vesselId = id.slice(0, -'-lowerhead'.length), wall = state.burstStates.get(vesselId);
+    const vessel = plantState.components.get(vesselId) as ReactorVesselComponent;
+    if (!wall) {
+      // (no pressure rating: nothing about it can fail)
+      if (vessel.bottomPenetrations) throw new Error(`[Factory] ${vesselId} has bottom penetrations and no pressure rating to hold them to.`);
+      continue;
+    }
+    state.burstStates.set(lowerHeadBoundaryId(vesselId), lowerHeadBoundary(
+      wall, vessel.bottomPenetrations ?? 0, vessel.bottomPenetrationDiameter ?? DEFAULT_PENETRATION_DIAMETER));
   }
 
   console.log(`[Factory] Initialized ${state.burstStates.size} burst states`);

@@ -89,6 +89,7 @@ import {
   steamSpecificEnergy,
   drawGasTemperature,
 } from './connection-hydraulics';
+import { catalystHeatToGas, CATALYST_AREA } from './recombiner';
 import { iceConductance, iceResponse, meltwaterEnergy, solveIceFace, ICE_HEAT_OF_FUSION, type IceFace } from './ice-bed';
 import { exchangeLegs } from './exchange-flow';
 import { levelOf, meanVoid, nodeVoidProfile } from './phase-profile';
@@ -171,7 +172,7 @@ export function dumpDebugHistory(): void {
 // Width of the smoothed melting transition (K). Real irradiated fuel has a
 // solidus-liquidus spread of this order; numerically it keeps the latent
 // plateau RK45-friendly.
-const MELT_WIDTH = 25;
+export const MELT_WIDTH = 25;
 
 /**
  * Melt fraction of a thermal node, derived purely from its temperature:
@@ -905,6 +906,11 @@ export function pairHeatWithFaceAt(
       ? vaporWallHeatTransfer(flowNode, state, D_flow, T_face, conn, cache).condensation : 0;
     return h_liquid * liquidArea * dT + condensing * vaporArea * dT
       + risingGasHeat(state, conn, flowNode, T_face, vaporArea, cache);
+  }
+  // (the gas a recombiner's catalyst draws past itself, not the room's own stirring)
+  if (thermalNode.recombiner) {
+    return h_liquid * liquidArea * dT
+      + catalystHeatToGas(thermalNode.recombiner.capacity, flowNode, T_face, vaporArea / (CATALYST_AREA * thermalNode.recombiner.capacity));
   }
   const bed = region ? undefined : bedGasOf(conn, cache);
   if (bed) return h_liquid * liquidArea * dT + bedGasHeat(state, bed, conn, cache);

@@ -25,6 +25,7 @@ import { ConstraintOperator } from '../rk45-solver';
 import { cloneSimulationState } from '../solver';
 import { meltFraction } from './rate-operators';
 import { basematErodedDepth } from './mcci';
+import { failPenetrations, holeStepHint, lowerHeadHole, lowerHeadLoad } from './lower-head';
 import {
   MATERIALS, DEFAULT_MATERIAL, hotStrengthFactor, rebarHotStrengthFactor,
   modulusRetentionFactor, yieldRetentionFactor, type StructuralMaterial,
@@ -510,6 +511,11 @@ export class BurstCheckOperator implements ConstraintOperator {
       const node = newState.flowNodes.get(burstState.nodeId);
       if (!node) continue;
 
+      if (burstState.isLowerHead) {
+        if (dt !== undefined && dt > 0) openLowerHead(burstState, node, newState, config, dt);
+        continue;
+      }
+
       // Calculate gauge pressure relative to container (can be positive or negative)
       const gaugePressure = this.getGaugePressure(node, burstState, newState);
 
@@ -676,45 +682,6 @@ export class BurstCheckOperator implements ConstraintOperator {
         });
         console.log(`[BurstCheck] SLAB FAILURE: ${burstState.nodeId} ${face.name} at ` +
           `t=${newState.time.toFixed(2)}s, dP=${(across / 1e5).toFixed(2)} bar`);
-      }
-
-      // Lower-head melt-through: the corium pool has melted the head open
-      // (CoriumRelocationRateOperator is pouring the melt out). Open the
-      // vessel's FLUID break at the bottom too - water/steam drain through
-      // the same hole, whose size follows the melted-away head fraction.
-      if (!burstState.isMeltThrough) {
-        const head = newState.thermalNodes.get(`${burstState.componentId}-lowerhead`);
-        if (head && meltFraction(head) > 0.1) {
-          burstState.isMeltThrough = true;
-          if (!burstState.isBurst) {
-            // Break at the vessel bottom (not the seeded random elevation)
-            burstState.breakElevation = node.elevation;
-            this.initiateBurst(burstState, gaugePressure, newState, config, false);
-          } else {
-            // Already burst elsewhere (creep/overpressure): the head hole
-            // now dominates the drain path - move the break to the bottom
-            burstState.breakElevation = node.elevation;
-            const conn = newState.flowConnections.find(c => c.id === breakConnectionId(burstState));
-            // A hole in the bottom head has no height, whatever tear was
-            // there before it
-            burstState.breakOpeningHeight = undefined;
-            if (conn) {
-              const below = newState.flowNodes.get(conn.toNodeId)?.elevation ?? 0;
-              conn.fromElevation = 0;
-              conn.toElevation = node.elevation - below;
-              conn.fromOpeningHeight = undefined;
-              conn.toOpeningHeight = undefined;
-            }
-            if (!newState.pendingEvents) newState.pendingEvents = [];
-            newState.pendingEvents.push({
-              type: 'component-burst',
-              message: `VESSEL BREACH: ${burstState.componentLabel} lower head melted through - ` +
-                `corium relocating to containment floor`,
-              data: { nodeId: burstState.nodeId, componentId: burstState.componentId },
-            });
-            console.log(`[BurstCheck] MELT-THROUGH: ${burstState.componentLabel} lower head at t=${newState.time.toFixed(1)}s`);
-          }
-        }
       }
 
       // Basemat melt-through (buildings with an MCCI debris attack): the
@@ -1017,11 +984,9 @@ export class BurstCheckOperator implements ConstraintOperator {
     const elevationStr = burstState.breakElevation !== undefined
       ? ` at ${burstState.breakElevation.toFixed(1)}m elevation`
       : '';
-    const failureType = burstState.isMeltThrough ? 'lower head melted through'
-      : burstState.isCreepRupture ? 'creep-ruptured'
+    const failureType = burstState.isCreepRupture ? 'creep-ruptured'
       : isCollapse ? 'collapsed' : 'ruptured';
-    const thresholdLabel = burstState.isMeltThrough ? 'melt-through'
-      : burstState.isCreepRupture ? 'creep-weakened'
+    const thresholdLabel = burstState.isCreepRupture ? 'creep-weakened'
       : isCollapse ? 'collapse' : 'burst';
     // A building face failing is not a pipe break: a ceiling slab coming down
     // lands on whatever is under it. None of that is modelled - no debris, no
@@ -1086,6 +1051,50 @@ export class BurstCheckOperator implements ConstraintOperator {
  */
 export function breakConnectionId(burstState: BurstState): string {
   return `break-${burstState.boundaryId}`;
+}
+
+/**
+ * A vessel's lower head (lower-head.ts): let go of the penetrations whose welds
+ * have gone, say when the head melts through, and give the vessel's fluid what
+ * the melt leaves it of the hole.
+ */
+function openLowerHead(
+  wall: BurstState, node: FlowNode, state: SimulationState, config: BurstConfig, dt: number
+): void {
+  const say = (message: string, data: Record<string, unknown>): void => {
+    (state.pendingEvents ??= []).push({
+      type: 'component-burst', message, data: { nodeId: wall.nodeId, componentId: wall.componentId, ...data },
+    });
+    console.log(`[BurstCheck] ${message} (t=${state.time.toFixed(1)}s)`);
+  };
+  const before = wall.tubesFailed ?? 0, gone = failPenetrations(wall, state, dt);
+  // Said each time the number doubles, as for a tube bundle
+  if (gone > before && (before === 0 || Math.floor(Math.log2(gone)) > Math.floor(Math.log2(before)))) {
+    const load = lowerHeadLoad(state, wall.componentId).gas, T = state.thermalNodes.get(`${wall.componentId}-penetrations`)!.temperature;
+    say(`PENETRATION FAILURE: ${wall.componentLabel} has lost ${gone} of its ${wall.tubeCount} penetrations ` +
+      `(${(wall.penetrationDiameter! * 1000).toFixed(0)} mm across). The welds holding them were at ${(T - 273.15).toFixed(0)} C ` +
+      `with ${(load / 1e5).toFixed(1)} bar across the head`, { penetrationsFailed: gone, pressure: load, weldTemperature: T });
+  }
+  const head = state.thermalNodes.get(`${wall.componentId}-lowerhead`)!;
+  if (!wall.isMeltThrough && meltFraction(head) > 0.1) {
+    wall.isMeltThrough = true;
+    say(`VESSEL BREACH: ${wall.componentLabel} melted through`, {});
+  }
+
+  const hole = lowerHeadHole(state, wall.componentId);
+  if (!hole) return;
+  if (!wall.isBurst) {
+    wall.isBurst = true;
+    wall.burstTime = state.time;
+    wall.breakElevation = node.elevation;
+  }
+  wall.currentBreakFraction = hole.area / node.flowArea;
+  createBreakConnection(wall, state, config);
+  const conn = state.flowConnections.find(c => c.id === breakConnectionId(wall))!;
+  conn.flowArea = hole.area * (1 - hole.meltShare);
+  conn.hydraulicDiameter = Math.sqrt(4 * conn.flowArea / (Math.PI * hole.count));
+  conn.breakFraction = wall.currentBreakFraction;
+  wall.flapStepHint = holeStepHint(state, node);
 }
 
 /** How hot the steel is that a slab hangs on (K), between two of its layers. */
@@ -1297,8 +1306,7 @@ function failMoreTubes(
  * geometry still opens a hole rather than silently never failing.
  *
  * A COLLAPSE keeps the interpolation: the wall buckles inward and folds, which
- * is not a flap swinging out, and modelling buckling is its own job. So does a
- * melt-through, whose hole is set by how much head the corium has eaten.
+ * is not a flap swinging out, and modelling buckling is its own job.
  *
  * A SCRIPTED break is the size the scenario or the operator asked for, and
  * stays that size unless the wall is also taken past its own strength - the
@@ -1324,7 +1332,6 @@ function breakFractionFor(
     burstState.wallLength !== undefined &&
     burstState.wallLength > 0 &&
     !burstState.isCollapse &&
-    !burstState.isMeltThrough &&
     node !== undefined && node.flowArea > 0;
   const tubes = burstState.tubeCount;
   const tubesFailed = burstState.tubesFailed ?? 0;
@@ -1367,7 +1374,7 @@ function breakFractionFor(
  */
 function placeTearOpening(burstState: BurstState, state: SimulationState): void {
   const node = state.flowNodes.get(burstState.nodeId);
-  if (!burstState.wallIsVertical || !node?.height || burstState.isMeltThrough ||
+  if (!burstState.wallIsVertical || !node?.height ||
       burstState.tearStart === undefined || burstState.tearEnd === undefined) return;
   const perMetre = node.height / burstState.wallLength!;
   const height = (burstState.tearEnd - burstState.tearStart) * perMetre;
@@ -1402,20 +1409,6 @@ function updateBreakSize(
   let newBreakFraction = breakFractionFor(
     burstState, pressure, thresholdPressure, state, config, dt);
   placeTearOpening(burstState, state);
-
-  // Melt-through holes grow with the melted-away head fraction, not
-  // just overpressure (a depressurized vessel still drains through the
-  // hole the corium is candling open)
-  if (burstState.isMeltThrough) {
-    const head = state.thermalNodes.get(`${burstState.componentId}-lowerhead`);
-    if (head && head.initialMass && head.initialMass > 0) {
-      const headLost = 1 - head.mass / head.initialMass;
-      newBreakFraction = Math.max(
-        newBreakFraction,
-        Math.min(config.maxBreakFraction, headLost)
-      );
-    }
-  }
 
   // Break can only grow, not shrink
   if (newBreakFraction > burstState.currentBreakFraction) {
