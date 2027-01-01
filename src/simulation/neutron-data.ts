@@ -77,7 +77,9 @@ function build(name: string): Nuclide {
       if (!(temperature > 0 && background.every(b => b >= 0))) {
         throw new Error(`[Lattice] no cross sections for ${name} at ${temperature} K with a background of ${background.find(b => !(b >= 0))} barns`);
       }
-      const [t, wt] = between(roots, Math.sqrt(temperature));
+      // Past the hottest table, resonances go on widening as before; what warms slow
+      // neutrons (bound atoms) is held, for by then there is no liquid left to do it
+      const [t, wt] = between(roots, Math.sqrt(temperature), r.sigma0.length > 1);
       const look = (c: Curves) => {
         const out = new Float64Array(G), t1 = Math.min(t + 1, c.length - 1);
         addCurve(c[t], r.sigma0, background, 1 - wt, out);
@@ -90,6 +92,7 @@ function build(name: string): Nuclide {
         shaded[g] = bare[g] - shaded[g];
       }
       if (temperature !== lastT) {
+        const [t, wt] = between(roots, Math.sqrt(temperature), false), t1 = Math.min(t + 1, dense.length - 1);
         const m = new Float64Array(G * G), p1 = new Float64Array(G);
         for (let i = 0; i < m.length; i++) m[i] = (1 - wt) * dense[t][i] + wt * dense[t1][i];
         for (let g = 0; g < G; g++) p1[g] = (1 - wt) * r.p1[t][g] + wt * r.p1[t1][g];
@@ -150,12 +153,11 @@ function addCurve(c: Curves[number], sigma0: number[], background: Float64Array,
   }
 }
 
-/** The tabulated temperature before x and how far to the next; past either end, the end. */
-function between(xs: number[], x: number): [number, number] {
+/** The tabulated temperature before x and how far to the next; past either end, the end, or on in a straight line. */
+function between(xs: number[], x: number, onward: boolean): [number, number] {
   const n = xs.length;
   if (n === 1) return [0, 0];
-  const up = xs[1] > xs[0] ? 1 : -1;
-  if (up * x <= up * xs[0]) return [0, 0];
-  for (let i = 0; i < n - 1; i++) if (up * x < up * xs[i + 1]) return [i, (x - xs[i]) / (xs[i + 1] - xs[i])];
-  return [n - 1, 0];
+  if (x <= xs[0]) return [0, 0];
+  for (let i = 0; i < n - 1; i++) if (x < xs[i + 1]) return [i, (x - xs[i]) / (xs[i + 1] - xs[i])];
+  return onward ? [n - 2, (x - xs[n - 2]) / (xs[n - 1] - xs[n - 2])] : [n - 1, 0];
 }

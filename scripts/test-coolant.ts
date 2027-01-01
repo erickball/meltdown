@@ -138,7 +138,7 @@ test('a core, a turbine and a boiler tube take nothing but water', () => {
     rename(s.state, id => chosen.includes(id));
     stops(() => run(s, 0.5, 0.05), about, file);
   };
-  plant('pwr.json', () => true, /reactivity of a core is a model of water/);
+  plant('pwr.json', () => true, /reactivity of a core with stated coefficients is a model of water/);
   plant('pwr.json', n => n.steamTurbine, /steam turbine is a model of water|brings together/);
   plant('xe100.json', n => n.otsg, /boiler tube is a model of water/);
 });

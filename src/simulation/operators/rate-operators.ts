@@ -34,7 +34,7 @@ import { addLevelRates, arrivesAbove, solveLayers } from './vessel-layers';
 import { cloneSimulationState } from '../solver';
 import {
   computeReactivityComponents, getRelocatedFuelFraction, getSolidModeratorTemps, normalizedNeutronSource,
-  DECAY_HEAT_GROUPS, DECAY_HEAT_TOTAL_FRACTION, decayPoolHeat, decayPoolRates, massWeightedTemp, coreCoolantAggregate,
+  DECAY_HEAT_GROUPS, DECAY_HEAT_TOTAL_FRACTION, decayPoolHeat, decayPoolRates, massWeightedTemp, coreCoolantAggregate, requireCoreCoolant,
 } from './neutronics';
 import * as Water from '../water-properties';
 import { forcedNusselt } from '../plain-convection';
@@ -2559,12 +2559,13 @@ export class NeutronicsRateOperator implements RateOperator, ConstraintOperator 
     // Total water over total volume: the core-average steam density the
     // ingress worth is a function of.
     if (n.coolantNodeIds?.length) {
+      for (const id of n.coolantNodeIds) requireCoreCoolant(n, state.flowNodes.get(id)!);
       return coreCoolantAggregate(n.coolantNodeIds, state, n.coolantShares).density;
     }
     if (n.coolantNodeId) {
       const coolantNode = state.flowNodes.get(n.coolantNodeId);
       if (coolantNode) {
-        requireWater(coolantNode, 'the reactivity of a core');
+        requireCoreCoolant(n, coolantNode);
         return coolantNode.fluid.mass / coolantNode.volume;
       }
     }

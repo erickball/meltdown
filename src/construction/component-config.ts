@@ -85,7 +85,6 @@ function dialogLatticeParams(p: Record<string, any>): LatticeParams {
       refModeratorDensity: 0.05,
       refFuelTemp: 900,
       fuelVolume: geo.fuelVolume,
-      dopplerLengthScale: 0.0005,
       solidModeratorVolume: geo.solidModeratorVolume,
       reflectorThickness: p.reflectorThickness ?? 0.8,
     };
@@ -102,7 +101,6 @@ function dialogLatticeParams(p: Record<string, any>): LatticeParams {
     activeHeight: height,
     refModeratorDensity: 700,
     refFuelTemp: 900,
-    reflectorThickness: 0,
   };
 }
 

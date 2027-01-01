@@ -4290,13 +4290,12 @@ function createNeutronicsFromCore(component: PlantComponent, state?: SimulationS
     const rodDiameterM = (vessel.rodDiameter ?? 9.5) / 1000;
     const rodCount = vessel.actualFuelRodCount ?? 38000;
     const { diameter: coreDiameter, activeHeight } = coreCylinder(component);
-    // The lattice sees the coolant's WATER density (fluid.mass excludes
-    // NCG): a helium coolant moderates/absorbs ~nothing, so a gas-filled
-    // core carries only its trace-steam density here - which is the point.
+    // The density of the coolant's liquid and vapour (fluid.mass excludes
+    // gas): a helium coolant does next to nothing to neutrons, so a gas-filled
+    // core carries only its trace of steam here.
     const refModeratorDensity = coreCoolant?.density ?? 700;
-    // Pebble-bed overrides: TRISO kernels are the fuel volume (dispersed -
-    // kernel-scale Doppler self-shielding), the pebble matrix is a solid
-    // graphite moderator, and the reflector buys back leakage.
+    // In a pebble bed the kernels are the fuel, and the pebbles round them
+    // graphite moderator.
     const pebbleGeo = isPebbleBed ? corePebbleGeometry(component) : null;
     latticeParams = {
       enrichment: vessel.enrichment ?? (isPebbleBed ? 0.085 : 0.05),
@@ -4309,18 +4308,18 @@ function createNeutronicsFromCore(component: PlantComponent, state?: SimulationS
       refFuelTemp: fuelNode?.temperature ?? vessel.fuelTemperature ?? 600,
       ...(isPebbleBed ? {
         fuelVolume: pebbleGeo!.fuelVolume,
-        dopplerLengthScale: 0.0005, // TRISO kernel diameter
+        grainDiameter: 0.0005, // TRISO kernel
         solidModeratorVolume: pebbleGeo!.solidModeratorVolume,
-      } : {}),
+        refModeratorTemp: state && massWeightedTemp(coreCells(coreGrid(component as any)).map(c => c.matrixNodeId), state, 'the pebbles'),
+      } : { cladThickness: coreRodGeometry(component).cladThickness }),
+      ...(coolantNode?.fluid.coolant !== undefined ? { coolant: coolantNode.fluid.coolant } : {}),
+      refCoolantTemp: coreCoolant?.temperature,
       reflectorThickness: vessel.reflectorThickness ?? 0,
     };
     derivedCoeffs = deriveNeutronics(latticeParams);
 
-    // Control rod worth from the number of rod banks: each bank adds
-    // absorber to the lattice's thermal-utilization competition, so worth
-    // emerges from the same model as everything else (a PWR-ish 4 banks
-    // ~6-7000 pcm; 10 banks reach BWR-scale worth - enough to hold a cold
-    // core down on rods alone).
+    // Control rod worth from the number of rod banks, each so many absorber
+    // rods in the same cell as everything else (see BANK in lattice.ts).
     if (vessel.controlRodWorth === undefined) {
       const rodBanks = vessel.controlRodCount ?? 4;
       controlRodWorth = deriveControlRodWorth(latticeParams, rodBanks);
@@ -4439,8 +4438,8 @@ function createNeutronicsFromCore(component: PlantComponent, state?: SimulationS
 
   // Presets without a fuel design get a light-water core's
   const promptNeutronLifetime = vessel.promptNeutronLifetime ?? derivedCoeffs?.promptNeutronLifetime ?? 2e-5;
-  const delayedNeutronFraction = 0.0065;
-  const precursorDecayConstant = 0.08;
+  const delayedNeutronFraction = derivedCoeffs?.delayedNeutronFraction ?? 0.0065;
+  const precursorDecayConstant = derivedCoeffs?.precursorDecayConstant ?? 0.08;
   // Precursor equilibrium for the initial power: dC/dt = 0 => C = beta*N/(lambda*Lambda)
   // (unchanged by the neutron source - the source enters dN/dt, not dC/dt)
   const precursorConcentration =
@@ -4466,8 +4465,7 @@ function createNeutronicsFromCore(component: PlantComponent, state?: SimulationS
   }
 
   // Coefficient fields: physics for the linear path, diagnostic slopes at
-  // the reference point for the lattice path (coolantTempCoeff stays live
-  // physics on both - the spectral term the lattice does not model).
+  // the reference point for the lattice path.
   const fuelTempCoeff = vessel.fuelTempCoeff ?? derivedCoeffs?.fuelTempCoeff ?? -2.5e-5;
   const coolantTempCoeff = vessel.coolantTempCoeff ?? derivedCoeffs?.coolantTempCoeff ?? -1e-5;
   const coolantDensityCoeff = vessel.coolantDensityCoeff ?? derivedCoeffs?.coolantDensityCoeff ?? 0.001;
@@ -4480,7 +4478,7 @@ function createNeutronicsFromCore(component: PlantComponent, state?: SimulationS
   // over its cells and distributes power across them, from the lists below.
   // `fuelNodeId` and `coolantNodeId` name its first cell and bottom level.
   const grid = coreGrid(component as any);
-  const cellLists = grid.single ? {} : {
+  const cellLists = grid.single ? (isPebbleBed ? { moderatorNodeIds: [grid.cells[0][0].matrixNodeId] } : {}) : {
     fuelNodeIds: coreCells(grid).map(c => c.fuelNodeId),
     // (round rods the moderator is the coolant)
     ...(isPebbleBed ? { moderatorNodeIds: coreCells(grid).map(c => c.matrixNodeId) } : {}),
@@ -4511,14 +4509,8 @@ function createNeutronicsFromCore(component: PlantComponent, state?: SimulationS
     fuelTempCoeff,
     coolantTempCoeff,
     coolantDensityCoeff,
-    // Solid-moderator feedback for a graphite-moderated core. Specified on
-    // the component, not derived: the lattice model's decomposition is a
-    // water reactor's (fuel Doppler + coolant density), and a measurement
-    // showed it reaching barely a third of a stated graphite-core value at the
-    // real geometry, with no defensible knob closing the gap: three times the
-    // heavy metal per pebble, or half the graphite at the cost of
-    // going subcritical. So where a design states these coefficients, they
-    // are used rather than derived.
+    // A design may state what warmer graphite does, as a fixed slope; where it
+    // does not, that comes out of the lattice with everything else.
     ...(state ? solidModeratorFeedback(component, state) : {}),
     latticeParams: latticeParams ?? undefined,
     poisonWorth: latticeParams ? poisonWorth : undefined,

@@ -48,7 +48,8 @@ export interface CellMaterial {
 /** Things standing in a zone: pins (cylinders as long as the cell) or grains (spheres). */
 export interface CellLumps {
   shape: 'pin' | 'grain';
-  /** How many in this zone: per cell, for pins of a cylindrical cell or grains of a spherical one. */
+  /** How many in this zone: pins of a cylindrical cell, or grains of a spherical one. Of rods through a
+   *  bed of balls, which are longer than any cell: cm of them to a cell. */
   count: number;
   /** Where pins stand, if it is known: evenly round a circle of this radius (cm), the first at this angle. */
   ring?: { radius: number; phase: number };
@@ -285,7 +286,6 @@ function partsOf(cell: Cell): { parts: Part[]; radii: number[]; zoneVolume: numb
     for (const lumps of zone.lumps ?? []) {
       const each = (r: number) => lumps.shape === 'pin' ? Math.PI * r * r : 4 / 3 * Math.PI * r ** 3;
       if (lumps.shape === 'grain' && cell.shape === 'cylinder') throw new Error('[Lattice] grains need a spherical cell');
-      if (lumps.shape === 'pin' && cell.shape === 'sphere') throw new Error('[Lattice] pins need a cylindrical cell');
       const first = parts.length;
       lumps.radii.forEach((layer, i) => {
         const from = i ? lumps.radii[i - 1].outer : 0;
@@ -470,7 +470,7 @@ function standingPins(cell: Cell, geo: ReturnType<typeof partsOf>, fuel: boolean
   /** Shares of what leaves a surface point, evenly in all directions weighted by how squarely, that meet fuel or the edge. */
   const leave = (x: number, y: number, nx: number, ny: number, from?: number): [number, number] => {
     let meets = 0, edge = 0;
-    const M = 32;
+    const M = 16;
     for (let m = 0; m < M; m++) {
       const c = 2 * (m + 0.5) / M - 1, s = Math.sqrt(1 - c * c);    // evenly in the sine is evenly in flow
       const { depth, fuel: f } = follow(x, y, s * nx - c * ny, s * ny + c * nx, from);
@@ -480,7 +480,7 @@ function standingPins(cell: Cell, geo: ReturnType<typeof partsOf>, fuel: boolean
     return [meets, edge];
   };
   const around = (px: number, py: number, r: number, sign: number, from?: number): [number, number] => {
-    const M = 32, out: [number, number] = [0, 0];
+    const M = 20, out: [number, number] = [0, 0];
     for (let m = 0; m < M; m++) {
       const a = 2 * Math.PI * (m + 0.5) / M, nx = Math.cos(a), ny = Math.sin(a);
       const [f, e] = leave(px + r * nx, py + r * ny, sign * nx, sign * ny, from);
@@ -623,8 +623,13 @@ function split(cell: Cell): Cell {
     const inner = z ? cell.zones[z - 1].outer : 0;
     let sigma = 0;
     for (const [name, d] of Object.entries(zone.material.nuclides)) sigma += d * nuclide(name).potential;
-    const n = zone.lumps?.length ? 1 : Math.max(1, Math.ceil((zone.outer - inner) * sigma / FLAT));
-    for (let i = 1; i <= n; i++) zones.push({ ...zone, outer: i === n ? zone.outer : inner + (zone.outer - inner) * i / n });
+    // (pins that have places stay together in theirs; rods without are shared out; a bed of grains is taken as one)
+    const n = zone.lumps?.some(l => l.ring || l.shape === 'grain') ? 1 : Math.max(1, Math.ceil((zone.outer - inner) * sigma / FLAT));
+    const power = cell.shape === 'cylinder' ? 2 : 3, edge = (i: number) => i === n ? zone.outer : inner + (zone.outer - inner) * i / n;
+    for (let i = 1; i <= n; i++) {
+      const share = (edge(i) ** power - edge(i - 1) ** power) / (zone.outer ** power - inner ** power);
+      zones.push({ ...zone, outer: edge(i), lumps: zone.lumps?.map(l => n === 1 ? l : { ...l, count: l.count * share }) });
+    }
   });
   return { ...cell, zones };
 }
@@ -675,38 +680,45 @@ export function solveCell(given: Cell): CellResult {
   flux.fill(1);
   if (!(setBorn() > 0)) throw new Error('[Lattice] nothing in this cell can fission');
 
-  let k = 0;
+  /** One pass down groups `from` to `to`; how many neutrons it moved. */
+  const pass = (from: number, to: number): number => {
+    let moved = 0;
+    for (let g = from; g < to; g++) {
+      for (let i = 0; i < n; i++) {
+        let s = 0;
+        const scatter = xs[i].scatter;
+        // only warm atoms lift a neutron to a faster group, and only from below 4 eV
+        for (let h = 0, last = g < WARM - 1 ? g : G; h < last; h++) if (h !== g) s += scatter[h * G + g] * flux[h * n + i];
+        q[i] = born[g * n + i] + s * parts[i].volume;
+      }
+      const R = response[g];
+      for (let j = 0; j < n; j++) {
+        let f = 0;
+        for (let i = 0; i < n; i++) f += R[j * n + i] * q[i];
+        // in neutrons, out of the one that started: what is too few to matter need not settle
+        moved += Math.abs(f - flux[g * n + j]) * parts[j].volume * xs[j].transport[g];
+        flux[g * n + j] = f;
+      }
+    }
+    return moved;
+  };
+  let k = 0, lastK = Infinity;
   for (let outer = 0, done = false; !done; outer++) {
     if (outer > 200) throw new Error(`[Lattice] the flux in a cell has not settled after ${outer} rounds (k ${k})`);
-    // Down the energies, and round again for those that gain energy from warm atoms
+    // Down the energies once, then round again among those that gain energy from warm atoms
+    let moved = pass(0, G);
     for (let round = 0; ; round++) {
-      let worst = 0;
-      for (let g = 0; g < G; g++) {
-        for (let i = 0; i < n; i++) {
-          let s = born[g * n + i];
-          const scatter = xs[i].scatter, v = parts[i].volume;
-          for (let h = 0; h < G; h++) {
-            if (h !== g) s += v * scatter[h * G + g] * flux[h * n + i];
-          }
-          q[i] = s;
-        }
-        const R = response[g];
-        for (let j = 0; j < n; j++) {
-          let f = 0;
-          for (let i = 0; i < n; i++) f += R[j * n + i] * q[i];
-          // in neutrons, out of the one that started: what is too few to matter need not settle
-          worst += Math.abs(f - flux[g * n + j]) * parts[j].volume * xs[j].transport[g];
-          flux[g * n + j] = f;
-        }
-      }
       // All that are absorbed were born: scale the warm groups to it, which is
       // what the rounds are slowest to find
       rebalance(xs, parts, flux, born, n);
-      if (worst < 1e-7) break;
-      if (round > 2000) throw new Error(`[Lattice] slow neutrons in a cell have not settled (${worst})`);
+      // (no need for better than this round of births deserves)
+      if (moved < 1e-7 || (round > 2 && moved < 1e-3 * Math.abs(k - lastK))) break;
+      if (round > 2000) throw new Error(`[Lattice] slow neutrons in a cell have not settled (${moved})`);
+      moved = pass(WARM - 1, G);
     }
     const made = setBorn();
     done = Math.abs(made - k) < 1e-7;
+    lastK = k;
     k = made;
   }
 
@@ -771,26 +783,12 @@ function smear(xs: PartSigma[], parts: Part[], flux: Float64Array, n: number, bo
   return out;
 }
 
-/** Seconds per cm of travel, by group: 1/v at the middle of the group, by lethargy. */
-const SLOWNESS = Array.from({ length: GROUPS }, (_, g) =>
-  1 / (1.383e6 * Math.sqrt(Math.sqrt(GROUP_ENERGY[g] * Math.max(GROUP_ENERGY[g + 1], GROUP_ENERGY[g] / 20)))));
-
-/**
- * A lump of stirred-up material leaking at B2: in each group the neutrons that
- * drift out are D B2 of the flux, with D = 1/(3 sigma_transport). Its k, and the
- * time from one fission's neutrons to the next's, s, when something that does not
- * care about their energy holds it at k = 1.
- */
-export function smearedCore(s: Smeared, B2: number): { k: number; generationTime: number } {
-  const G = GROUPS, A = new Float64Array(G * G), b = new Float64Array(G);
-  for (let g = 0; g < G; g++) {
-    for (let h = 0; h < G; h++) if (h !== g) A[g * G + h] = -s.scatter[h * G + g];
-    // removal: transport less what stays, both with the same correction in them
-    A[g * G + g] = s.transport[g] - s.scatter[g * G + g] + B2 / (3 * s.transport[g]);
-    b[g] = s.chi[g];
-  }
-  solve(A, b, G, 1);
-  let k = 0, inFlight = 0;
-  for (let g = 0; g < G; g++) { k += b[g] * s.production[g]; inFlight += b[g] * SLOWNESS[g]; }
-  return { k, generationTime: inFlight / k };
+/** Cross sections of one material by itself, as of a reflector this thick (cm). */
+export function plainMaterial(material: CellMaterial, thickness: number): Smeared {
+  const geo = partsOf({ shape: 'sphere', zones: [{ outer: thickness, material }] });
+  const part = { ...geo.parts[0], chord: 2 * thickness }, x = partSigma(part, 0);
+  return {
+    flux: new Float64Array(GROUPS).fill(1), transport: x.transport, absorption: x.absorption, production: x.production,
+    fission: x.fission, scatter: x.scatter, chi: new Float64Array(GROUPS), beta: 0, lambda: 0,
+  };
 }

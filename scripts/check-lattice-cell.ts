@@ -3,15 +3,19 @@
  * beside the Monte Carlo answers in references.json.
  *
  *   npx tsx scripts/check-lattice-cell.ts [words in the case name ...] [--detail]
+ *
+ * Fails if any is further off than docs/core-physics.md says they are.
  */
 import * as fs from 'fs';
-import { solveCell, type Cell, type CellResult, type CellMaterial, type CellZone } from '../src/simulation/lattice-cell';
+import { plainMaterial, solveCell, type Cell, type CellResult, type CellMaterial, type CellZone } from '../src/simulation/lattice-cell';
+import { equivalentSphere, wholeCore } from '../src/simulation/core-leakage';
 import { GROUP_ENERGY } from '../src/simulation/neutron-data';
 
 const here = new URL('./lattice-benchmarks/', import.meta.url);
 const read = (f: string) => fs.existsSync(new URL(f, here)) ? JSON.parse(fs.readFileSync(new URL(f, here), 'utf8')) : {};
 interface Case {
   name: string; materials: Record<string, CellMaterial>;
+  finite?: { shape: 'sphere' | 'cylinder'; radius: number; height?: number; material: string; reflector?: { material: string; thickness: number } };
   cell?: {
     shape: 'square' | 'hex' | 'sphere'; pitch: number; zones: Array<{ outer: number | null; material: string }>;
     pins?: { layout: Array<{ n: number; r: number; phase: number }>; radii: Array<{ outer: number; material: string }> };
@@ -56,20 +60,42 @@ function tally(name: string, r: CellResult): void {
 
 const words = process.argv.slice(2).filter(a => !a.startsWith('--')), detail = process.argv.includes('--detail');
 const refs = read('references.json') as Record<string, { k: number; sigma: number; absorptionByEnergy: Record<string, number[]> }>;
+/** How far off k may be, pcm; and a change from one case to another, pcm or this share of it. */
+const K_WITHIN = 1600, CHANGE_WITHIN = 450, CHANGE_SHARE = 0.25;
+const wrong: string[] = [];
+let compared = 0;
 const first = new Map<string, [number, number | undefined]>();
 console.log('case'.padEnd(34) + '   model     ref   pcm   | change from the first of its kind: model, ref');
 for (const c of read('cases.json') as Case[]) {
-  if (!c.cell || (words.length && !words.some(w => c.name.includes(w)))) continue;
+  if ((words.length && !words.some(w => c.name.includes(w)))) continue;
   const t0 = performance.now();
   let k: number;
   try {
-    const r = solveCell(toCell(c));
+    const r = solveCell(c.finite ? { shape: 'sphere', zones: [{ outer: 1, material: c.materials[c.finite.material] }] } : toCell(c));
     k = r.kInf;
+    if (c.finite) {
+      const f = c.finite, R = f.shape === 'sphere' ? f.radius : equivalentSphere(f.radius, f.height!);
+      const core = wholeCore(r.smeared, R, f.reflector && { thickness: f.reflector.thickness, material: plainMaterial(c.materials[f.reflector.material], f.reflector.thickness) });
+      k = core.k;
+      if (detail) console.log(`  ${c.name}: k-infinity ${r.kInf.toFixed(4)}, generation time ${core.generationTime.toExponential(2)} s`);
+    }
     if (detail) tally(c.name, r);
   } catch (e) { console.log(c.name.padEnd(34) + ' ' + (e as Error).message); continue; }
   const ms = performance.now() - t0, ref = refs[c.name]?.k, rho = (x: number) => 1e5 * (1 - 1 / x);
-  const family = c.name.split('/')[0], base = first.get(family) ?? [k, ref];
+  const family = c.name.split('/')[0].replace(/^(finite|infinite)$/, c.name), base = first.get(family) ?? [k, ref];
   if (!first.has(family)) first.set(family, base);
   const f = (x: number | undefined, d = 0) => x === undefined || Number.isNaN(x) ? '     -' : x.toFixed(d).padStart(6);
+  if (ref) {
+    compared++;
+    const off = rho(k) - rho(ref);
+    if (Math.abs(off) > K_WITHIN) wrong.push(`${c.name}: k is ${off.toFixed(0)} pcm off`);
+    if (base[1]) {
+      const model = rho(k) - rho(base[0]), real = rho(ref) - rho(base[1]);
+      if (Math.abs(model - real) > Math.max(CHANGE_WITHIN, CHANGE_SHARE * Math.abs(real))) wrong.push(`${c.name}: a change of ${model.toFixed(0)} pcm is ${real.toFixed(0)} in Monte Carlo`);
+    }
+  }
   console.log(`${c.name.padEnd(34)} ${k.toFixed(4)}  ${f(ref, 4)} ${f(ref && rho(k) - rho(ref))}   | ${f(rho(k) - rho(base[0]))} ${f(ref && base[1] && rho(ref) - rho(base[1]))}   ${ms.toFixed(0)} ms`);
 }
+if (!words.length && compared < 30) wrong.push(`only ${compared} cases have a reference to compare with`);
+if (wrong.length) { console.log('\n' + wrong.join('\n')); process.exit(1); }
+console.log(`\nAll ${compared} cases with a Monte Carlo reference are within bounds`);

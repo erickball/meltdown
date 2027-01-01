@@ -1,97 +1,90 @@
 /**
- * Lattice-lite neutronics: derive reactivity coefficients and excess
- * reactivity from the core the player actually built, instead of typed-in
- * constants.
+ * Reactivity of a core from what it is built of: fuel, coolant, moderator and
+ * absorbers, each its own choice.
  *
- * Model: classic four-factor k-infinity plus thermal leakage, built on the
- * one quantity the construction UI already determines - the
- * moderator-to-fuel volume ratio - plus enrichment and fuel material:
+ * The core is turned into one repeating cell (a pin and its water, a pebble and
+ * its gas, a channel of pins in a block of graphite or a tank of heavy water),
+ * lattice-cell.ts finds what neutrons do in it from measured cross sections, and
+ * core-leakage.ts what leaks. There is no constant here fitted to a reactor, and
+ * no list of reactor types: whether voiding adds or takes reactivity, how much
+ * hot fuel takes, and how long a neutron lives all come out of the arrangement.
  *
- *   k_eff(T_fuel, rho_mod) = eta(e) * epsilon * p(T_fuel, rho_mod)
- *                            * f(rho_mod) / (1 + M^2 B^2)
+ * Against Monte Carlo (scripts/check-lattice-cell.ts, docs/core-physics.md) k is
+ * good to about 1%, 1.5% for fast cores.
  *
- *   eta  - neutrons per thermal absorption in fuel: from enrichment via
- *          thermal cross sections (the enrichment lever)
- *   p    - resonance escape: exp(-c_p * sqrt(V_f/(V_m * rho~))), broadened
- *          by fuel temperature (Doppler: I_eff grows ~ sqrt(T_fuel))
- *   f    - thermal utilization: fuel absorption vs moderator absorption
- *          (scales with moderator density -> density/void coefficient)
- *   1/(1+M^2 B^2) - thermal+fast non-leakage; M^2 grows as the moderator
- *          thins, so small or voided cores leak more
- *
- * The derivatives of k_eff give every coefficient the point-kinetics model
- * needs, evaluated NUMERICALLY at the operating point - no per-reactor-type
- * special cases:
- *   - under-moderated lattices (tight rod pitch) come out with a positive
- *     density coefficient (loss of water = loss of reactivity), and
- *     over-moderated ones flip sign, exactly like the real k vs pitch curve
- *   - fatter rods self-shield more, weakening Doppler per kelvin
- *
- * SOLID MODERATION: a lattice may also carry a solid moderator (graphite -
- * pebble matrix or prismatic blocks). Graphite contributes slowing-down
- * power and a little absorption per unit volume, in water-equivalent units,
- * so p and f no longer collapse when the coolant is a gas. Consequences fall
- * out of the same formulas with no special cases:
- *   - helium coolant carries ~no moderation or absorption, so the coolant
- *     density coefficient is ~0 (loss-of-coolant adds ~nothing) while
- *     Doppler still works
- *   - natural uranium goes critical in a large graphite pile (X-10/Magnox)
- *     but not in light water
- *   - graphite's much larger migration area makes small solid-moderated
- *     cores leak themselves subcritical - hence reflectorThickness, which
- *     buys back leakage via standard reflector savings
- *
- * DISPERSED FUEL: fuelVolume/dopplerLengthScale overrides describe fuel
- * that is not a rod array (TRISO kernels in pebbles). A sub-mm kernel
- * self-shields far less than a 9.5 mm rod, so dispersed fuel gets the
- * strong Doppler that makes pebble beds famously self-limiting.
- *
- * This is a game-fidelity model: constants below are calibrated so a
- * standard 5 w/o UO2 PWR lattice lands in published ranges (Doppler -1..-4
- * pcm/K, density coefficient +10..+50 pcm per kg/m3, k_inf ~ 1.2-1.4), not
- * a licensing tool.
+ * LEFT OUT: burnup (the fuel is what it was built with); where in the core
+ * anything is, so that one half voiding is the whole core half voided; what gas
+ * coolant absorbs; expansion of the core.
  */
+import { solveCell, plainMaterial, type Cell, type CellLumps, type CellMaterial, type CellZone } from './lattice-cell';
+import { equivalentSphere, wholeCore } from './core-leakage';
+import { SOLID_DENSITY } from './solid-properties';
 
 export type FuelMaterial = 'UO2' | 'metal';
+export type TubeMaterial = 'zircaloy' | 'stainless-steel';
 
 export interface LatticeParams {
-  /** U-235 enrichment, weight fraction (0.007 natural .. 0.2 HALEU-ish) */
+  /** U-235 in uranium, weight fraction (0.00711 natural) */
   enrichment: number;
+  /** Plutonium (reactor grade) in heavy metal, weight fraction; absent, none. */
+  plutonium?: number;
   fuelMaterial: FuelMaterial;
-  /** fuel rod outer diameter (m) */
+  /** fuel rod, or pebble, outer diameter (m) */
   rodDiameter: number;
-  /** number of fuel rods */
+  /** number of fuel rods (in all the channels together), or of pebbles */
   rodCount: number;
-  /** core (barrel inner) diameter (m) */
+  /** m, of zircaloy round each rod (0.6 mm) */
+  cladThickness?: number;
+  /** core diameter (m) */
   coreDiameter: number;
   /** active fuel height (m) */
   activeHeight: number;
-  /** reference moderator density at operating conditions (kg/m³) */
-  refModeratorDensity: number;
-  /** reference fuel temperature (K) */
-  refFuelTemp: number;
-  /**
-   * Volume of solid moderator (graphite) inside the active core (m³):
-   * pebble matrix graphite or prismatic blocks. 0/absent = water-moderated.
-   */
+
+  /** The liquid among the fuel, by its name in coolant.ts (water). */
+  coolant?: string;
+  /** Share of D2O in water, by molecules, in the coolant (0). */
+  heavyWaterFraction?: number;
+
+  /** Graphite in the core (m³): what the pebbles are made of, or blocks the rods or channels stand in. */
   solidModeratorVolume?: number;
-  /**
-   * Graphite reflector thickness around the core (m). Buys back neutron
-   * leakage via reflector savings (saturates at the reflector's diffusion
-   * length ~0.5 m - beyond that, thicker graphite does nothing).
-   */
-  reflectorThickness?: number;
-  /**
-   * Total fuel (heavy-metal compound) volume override (m³). When set, the
-   * rod-array volume rodCount * pi (d/2)^2 * H is ignored - used for
-   * dispersed TRISO fuel where kernels, not pebbles, are the fuel volume.
-   */
+  /** m³ of fuel compound, in `grainDiameter` grains through each pebble. Absent, the fuel is rods. */
   fuelVolume?: number;
-  /**
-   * Doppler self-shielding length scale override (m). Defaults to
-   * rodDiameter; set to the kernel scale (~0.5-1 mm) for TRISO fuel.
-   */
-  dopplerLengthScale?: number;
+  /** m (0.0005) */
+  grainDiameter?: number;
+  /** Graphite all round the core (m) */
+  reflectorThickness?: number;
+
+  /** Rods in clusters, each in a tube of its own. What is not tube is moderator. */
+  channels?: {
+    count: number;
+    /** Where the rods of one channel stand, from the middle out (m). */
+    rings: Array<{ rods: number; radius: number; phase?: number }>;
+    /** Walls from the inside out, radii in m. Between them is gas. The first one's inside holds the coolant. */
+    tubes: Array<{ inner: number; outer: number; material: TubeMaterial }>;
+    /** Outside them: graphite (solidModeratorVolume is then worked out), or water with this much D2O. */
+    moderator: 'graphite' | { heavyWaterFraction: number };
+  };
+
+  // What the core is like to begin with, which reactivity is reckoned from
+  refModeratorDensity: number;      // kg/m³ of coolant
+  refFuelTemp: number;              // K
+  refCoolantTemp?: number;          // K (580)
+  /** K, of graphite, or the water outside the channels (as the coolant) */
+  refModeratorTemp?: number;
+  /** kg/m³, of the water outside the channels (1000) */
+  refSeparateDensity?: number;
+}
+
+/** The core as it is at some moment. What is not given is as at the start. */
+export interface CoreState {
+  fuelTemp: number;
+  /** kg/m³, of liquid and its vapour together */
+  coolantDensity: number;
+  coolantTemp?: number;
+  moderatorTemp?: number;
+  separateDensity?: number;
+  /** Natural boron in the coolant, ppm by weight */
+  boronPpm?: number;
 }
 
 export interface DerivedNeutronics {
@@ -101,248 +94,306 @@ export interface DerivedNeutronics {
   excessReactivity: number;
   /** Doppler: d(rho)/dT_fuel (1/K), evaluated at reference */
   fuelTempCoeff: number;
-  /** d(rho)/d(rho_moderator) (per kg/m³), evaluated at reference */
+  /** d(rho)/d(coolant density) (per kg/m³), evaluated at reference */
   coolantDensityCoeff: number;
+  /** d(rho)/dT_coolant at constant density (1/K) */
+  coolantTempCoeff: number;
   /** neutron generation time Λ (s) */
   promptNeutronLifetime: number;
-  /** small direct spectral term, d(rho)/dT_coolant at constant density (1/K) */
-  coolantTempCoeff: number;
+  /** Delayed neutrons, of all those made, and how fast they come (1/s) */
+  delayedNeutronFraction: number;
+  precursorDecayConstant: number;
   /** moderator-to-fuel volume ratio (diagnostic; ~1.5-2.5 typical PWR) */
   moderationRatio: number;
   /** true when d(k)/d(rho_mod) < 0: MORE water reduces reactivity */
   overModerated: boolean;
 }
 
-// --- Calibration constants -------------------------------------------------
-// Thermal cross-section data (barns), 2200 m/s values
-const NU = 2.44;            // neutrons per U-235 fission
-const SIGMA_F5 = 582;       // U-235 fission
-const SIGMA_A5 = 694;       // U-235 absorption
-const SIGMA_A8 = 2.7;       // U-238 absorption
-// Moderator absorption relative to fuel: water sigma_a per molecule 0.66 b,
-// folded with number densities into this ratio coefficient (calibrated).
-const MOD_ABSORPTION_COEFF = 0.045;
-// Resonance escape strength. Calibrated jointly with the other constants so
-// that (a) a 5 w/o PWR lattice gives k_eff ~ 1.2-1.3 with Doppler in the
-// -2..-4 pcm/K range, and (b) NATURAL uranium in light water stays
-// subcritical (k ~ 0.85-0.9) - the classic result that forced graphite/heavy
-// water for nat-U reactors.
-const RESONANCE_COEFF = 0.6;
-// Doppler broadening of the effective resonance integral:
-// I_eff ~ I_0 * (1 + beta * (sqrt(T) - sqrt(T_ref0))), beta for a ~9.5 mm
-// UO2 rod; thinner rods self-shield less and broaden harder.
-const DOPPLER_BETA_REF = 0.004;    // 1/sqrt(K), at d = 9.5 mm
-const DOPPLER_REF_ROD_D = 0.0095;  // m
-const T_DOPPLER_ANCHOR = 300;      // K, resonance-integral anchor
-// Fast fission factor
-const EPSILON = 1.03;
-// Migration area of water at reference density (m²) - leakage term
-const M2_REF = 0.0060;             // 60 cm²
-const RHO_WATER_REF = 750;         // kg/m³ scale for M² density dependence
-// --- Solid moderator (graphite) constants, per volume RELATIVE to water at
-// the 750 kg/m³ reference scale used by rhoTilde ---
-// Slowing-down power xi*Sigma_s: graphite ~0.061 /cm vs hot water ~1.0 /cm.
-const GRAPHITE_SDP_REL = 0.061;
-// Thermal absorption per unit volume relative to water. Physical Sigma_a
-// ratio is ~0.015, but this is an EFFECTIVE value calibrated (like
-// MOD_ABSORPTION_COEFF) so a natural-uranium graphite pile lands at
-// k_inf ~ 1.05 - the historically marginal result - while still leaving
-// enriched pebble lattices comfortably supercritical.
-const GRAPHITE_ABS_REL = 0.05;
-// Migration/transport per unit volume relative to water at the 750 kg/m³
-// scale: sqrt(M2_REF / M2_graphite) with M2_graphite ~ 350 cm², i.e. pure
-// graphite stops neutron migration ~41% as well per volume as hot water.
-// Graphite cores must be physically big or well-reflected.
-const GRAPHITE_MIGRATION_REL = 0.414;
-// Graphite reflector diffusion length (m): reflector savings saturate here.
-const L_REFLECTOR = 0.5;
-// --- Control rods ---
-// Absorption added by one control rod bank, in the same water-equivalent
-// units as the moderator absorption term (each bank is a set of absorber
-// rods covering a fixed fraction of the core, so worth scales with bank
-// count and competes with everything else absorbing in the cell - rods are
-// worth less in a heavily-absorbing or poorly-thermalized lattice, more in
-// a clean well-moderated one). Calibrated so 4 banks in the reference
-// 5 w/o PWR lattice total ~6800 pcm (real PWR all-rods-in ~5000-9000 pcm)
-// and 10 banks reach BWR-scale ~17000 pcm.
-const CONTROL_ABS_PER_BANK = 0.5;
-// --- Fast-fission floor ---
-// A dry lattice is not k = 0: with no moderation the chain runs (weakly) on
-// fast and epithermal fission (U-238 threshold fission plus unmoderated
-// U-235), k_inf ~ 0.25 for LEU. Without this term the thermal cycle's
-// p = exp(-c/modUnits) underflows to exactly zero when a tight lattice
-// voids, and (k-1)/k becomes -Infinity -> NaN in the point kinetics. The
-// blend scale is the water-equivalent moderation below which the spectrum
-// stays fast; at any operable moderation (modUnits > ~0.3) the term is
-// < ~10^-3 of k and the calibration anchors are untouched.
-const FAST_KINF = 0.25;
-const FAST_BLEND_UNITS = 0.05;
+// --- What things are made of ------------------------------------------------
+
+const AVOGADRO = 0.602214;      // atoms/(barn cm) of 1 g/cm³ of something of 1 g/mol
+
+/** Atoms to a kilogram, in mol, of each liquid in coolant.ts. */
+function liquidAtoms(id: string, heavy: number): Record<string, number> {
+  switch (id) {
+    case 'water': {
+      const moles = 1000 / (18.015 * (1 - heavy) + 20.028 * heavy);
+      return { H_H2O: 2 * moles * (1 - heavy), D_D2O: 2 * moles * heavy, O16: moles };
+    }
+    // 2 LiF + BeF2, its lithium 99.995% Li-7
+    case 'flibe': { const m = 1000 / (2 * 7.016 + 9.012 + 4 * 18.998); return { Li7: 2 * m * 0.99995, Li6: 2 * m * 5e-5, Be9: m, F19: 4 * m }; }
+    // 60% NaNO3, 40% KNO3 by weight
+    case 'nitrate': { const a = 600 / 84.99, b = 400 / 101.1; return { Na23: a, K: b, N14: a + b, O16: 3 * (a + b) }; }
+    case 'lead': return { Pb: 1000 / 207.2 };
+    case 'lead-bismuth': return { Pb: 445 / 207.2, Bi209: 555 / 208.98 };
+  }
+  throw new Error(`[Lattice] what neutrons do in a coolant called '${id}' is not known: add its atoms to liquidAtoms in lattice.ts`);
+}
+
+/** Natural boron, mol to a kilogram. */
+const BORON_10 = 0.199 * 1000 / 10.811, BORON_11 = 0.801 * 1000 / 10.811;
+/** Every space has at least this much gas in it, atoms/(barn cm) of helium: about 1 kg/m³. */
+const GAS = 1.5e-4;
+const TUBE: Record<TubeMaterial, Record<string, number>> = {
+  'zircaloy': { Zr: SOLID_DENSITY.zircaloy / 1000 * AVOGADRO / 91.22 },
+  'stainless-steel': Object.fromEntries(Object.entries({ Fe: 0.70 / 55.85, Cr: 0.19 / 52.0, Ni: 0.09 / 58.69, Mn55: 0.02 / 54.94 })
+    .map(([n, x]) => [n, x * SOLID_DENSITY['stainless-steel'] / 1000 * AVOGADRO])),
+};
+const GRAPHITE_DENSITY = 1750;      // kg/m³, as in factory.ts
+const GRAPHITE = { C_graphite: GRAPHITE_DENSITY / 1000 * AVOGADRO / 12.011, B10: GRAPHITE_DENSITY / 1000 * 1e-6 * AVOGADRO * 0.199 / 10.811 };   // with 1 ppm of boron
+
+function fuelAtoms(p: LatticeParams, density: number): Record<string, number> {
+  const e = p.enrichment, pu = p.plutonium ?? 0;
+  if (!(e >= 0 && e <= 1 && pu >= 0 && pu <= 1)) throw new Error(`[Lattice] fuel of ${e} U-235 and ${pu} plutonium`);
+  const metal = density / 1000 * AVOGADRO * (p.fuelMaterial === 'metal' ? 1 : 238 / 270);
+  const out: Record<string, number> = {
+    U235: metal * (1 - pu) * e / 235.04, U238: metal * (1 - pu) * (1 - e) / 238.05,
+    // Of spent light-water fuel
+    Pu239: metal * pu * 0.60 / 239.05, Pu240: metal * pu * 0.24 / 240.05, Pu241: metal * pu * 0.10 / 241.06, Pu242: metal * pu * 0.06 / 242.06,
+  };
+  if (p.fuelMaterial !== 'metal') out.O16 = 2 * metal / 238;
+  return out;
+}
+
+// --- Control rods -----------------------------------------------------------
 
 /**
- * k_eff for the lattice at the given fuel temperature and moderator density.
- * Exposed for tests and (later) an "estimated critical position" display.
- *
- * @param controlAbsUnits - extra thermal absorption from inserted control
- *   rods, in water-equivalent units (banks * CONTROL_ABS_PER_BANK). 0 = all
- *   rods out.
+ * One bank of control rods, as a share of the core's volume, all through it. Among
+ * pins in a liquid, rods of silver-indium-cadmium the size of the pins: four banks
+ * are a large PWR's 1272. In a core of pebbles, blocks or channels the rods are of
+ * boron carbide and 10 cm across, and stand so far apart that a bank is less of
+ * the core: four are 20 rods in a core 10 m wide.
  */
-export function latticeKeff(
-  params: LatticeParams,
-  T_fuel: number,
-  rhoMod: number,
-  controlAbsUnits: number = 0
-): number {
-  const e = Math.max(0.003, Math.min(0.3, params.enrichment));
+const BANK = { slim: 0.0021, stout: 0.0005 };
+const SILVER_ALLOY = { Ag: 10.17 * AVOGADRO * 0.80 / 107.87, In: 10.17 * AVOGADRO * 0.15 / 114.82, Cd: 10.17 * AVOGADRO * 0.05 / 112.41 };
+const BORON_CARBIDE = { B10: 1.76 * AVOGADRO * 4 * 0.199 / 55.25, B11: 1.76 * AVOGADRO * 4 * 0.801 / 55.25, C12: 1.76 * AVOGADRO / 55.25 };
 
-  // Geometry: fuel, solid moderator, and coolant volumes
-  const V_fuel = params.fuelVolume ??
-    (params.rodCount * Math.PI * Math.pow(params.rodDiameter / 2, 2) * params.activeHeight);
-  const V_core = Math.PI * Math.pow(params.coreDiameter / 2, 2) * params.activeHeight;
-  const V_solid = Math.min(params.solidModeratorVolume ?? 0, Math.max(0, V_core - V_fuel));
-  const V_cool = Math.max(1e-6, V_core - V_fuel - V_solid);
-  const rCool = V_cool / V_fuel;   // coolant-to-fuel volume ratio
-  const rSolid = V_solid / V_fuel; // solid-moderator-to-fuel volume ratio
-  // Coolant density relative to nominal hot water scale. A gas coolant
-  // (helium ~5 kg/m³) contributes essentially nothing here - which is the
-  // whole point: its density coefficient comes out ~0.
-  const rhoTilde = Math.max(1e-3, rhoMod / RHO_WATER_REF);
+// --- The cell ---------------------------------------------------------------
 
-  // Moderation and absorption in water-equivalent units: coolant scaled by
-  // density, graphite by its per-volume slowing-down power / absorption.
-  const modUnits = Math.max(1e-6, rCool * rhoTilde + rSolid * GRAPHITE_SDP_REL);
-  const absUnits = rCool * rhoTilde + rSolid * GRAPHITE_ABS_REL + controlAbsUnits;
+interface Volumes { core: number; fuel: number; solid: number; cool: number }
 
-  // eta: fission neutrons per absorption in fuel (enrichment lever).
-  // Metal fuel has a slightly harder spectrum captured as a small bonus.
-  const etaBonus = params.fuelMaterial === 'metal' ? 1.03 : 1.0;
-  const eta = etaBonus * (NU * e * SIGMA_F5) / (e * SIGMA_A5 + (1 - e) * SIGMA_A8);
+/** m³ of each thing in the core. */
+function volumesOf(p: LatticeParams): Volumes {
+  const core = Math.PI * (p.coreDiameter / 2) ** 2 * p.activeHeight;
+  if (p.fuelVolume !== undefined) {
+    const balls = p.rodCount * Math.PI / 6 * p.rodDiameter ** 3;
+    return { core, fuel: p.fuelVolume, solid: p.solidModeratorVolume ?? 0, cool: core - balls };
+  }
+  const pellet = p.rodDiameter / 2 - (p.cladThickness ?? 0.0006);
+  const fuel = p.rodCount * Math.PI * pellet ** 2 * p.activeHeight, rods = p.rodCount * Math.PI * (p.rodDiameter / 2) ** 2 * p.activeHeight;
+  if (p.channels) {
+    const { count, tubes } = p.channels, across = (r: number) => count * Math.PI * r * r * p.activeHeight;
+    return { core, fuel, solid: core - across(tubes[tubes.length - 1].outer), cool: across(tubes[0].inner) - rods };
+  }
+  const solid = p.solidModeratorVolume ?? 0;
+  return { core, fuel, solid, cool: core - rods - solid };
+}
 
-  // f: thermal utilization - parasitic absorption in whatever shares the
-  // cell with the fuel (water by mass, graphite by volume)
-  const f = 1 / (1 + MOD_ABSORPTION_COEFF * absUnits);
+/** One cell of the core in cm, with `banks` of control rods in it. */
+export function cellOf(p: LatticeParams, s: Required<CoreState>, banks = 0): Cell {
+  const V = volumesOf(p), cm = 100;
+  if (!(V.cool > 0)) throw new Error(`[Lattice] what stands in the core takes ${(V.core - V.cool).toFixed(1)} of its ${V.core.toFixed(1)} m³, which leaves no room for coolant`);
+  const liquid = (id: string, heavy: number, density: number, temperature: number, boron = 0): CellMaterial => {
+    const nuclides: Record<string, number> = { He4: GAS }, scale = density / 1000 * AVOGADRO / 1000;
+    for (const [n, a] of Object.entries(liquidAtoms(id, heavy))) if (a * density > 0) nuclides[n] = a * scale;
+    if (boron * density > 0) { nuclides.B10 = boron * 1e-6 * BORON_10 * scale; nuclides.B11 = boron * 1e-6 * BORON_11 * scale; }
+    return { temperature, nuclides };
+  };
+  const coolant = liquid(p.coolant ?? 'water', p.heavyWaterFraction ?? 0, s.coolantDensity, s.coolantTemp, s.boronPpm);
+  const graphite: CellMaterial = { temperature: s.moderatorTemp, nuclides: GRAPHITE };
+  const tube = (m: TubeMaterial, T: number): CellMaterial => ({ temperature: T, nuclides: TUBE[m] });
+  const slim = !(V.solid > 0) && !p.channels;
+  /** Control rods for a cell of this much of the core (cm³, or cm² to the cm). */
+  const control = (share: number, temperature: number): CellLumps[] => {
+    if (!banks) return [];
+    const r = slim ? p.rodDiameter / 2 * cm : 5;
+    return [{ shape: 'pin', count: banks * BANK[slim ? 'slim' : 'stout'] * share / (Math.PI * r * r), radii: [{ outer: r, material: { temperature, nuclides: slim ? SILVER_ALLOY : BORON_CARBIDE } }] }];
+  };
 
-  // p: resonance escape - less slowing-down power means more resonance
-  // capture in U-238; fuel temperature broadens the resonances. The
-  // self-shielding length scale defaults to the rod diameter; dispersed
-  // TRISO kernels are far thinner, so they broaden much harder.
-  const dopplerScale = params.dopplerLengthScale ?? params.rodDiameter;
-  const beta = DOPPLER_BETA_REF * Math.sqrt(DOPPLER_REF_ROD_D / Math.max(1e-4, dopplerScale));
-  const doppler = 1 + beta * (Math.sqrt(Math.max(1, T_fuel)) - Math.sqrt(T_DOPPLER_ANCHOR));
-  const p = Math.exp((-RESONANCE_COEFF * doppler) / modUnits);
+  if (p.fuelVolume !== undefined) {
+    // A pebble: grains in graphite, a skin 5 mm thick without any, and its share of the gas
+    const ball = p.rodDiameter / 2 * cm, bed = ball > 1 ? ball - 0.5 : ball * 0.83, r = (p.grainDiameter ?? 0.0005) / 2 * cm;
+    const each = p.fuelVolume / p.rodCount * 1e6, grains = each / (4 / 3 * Math.PI * r ** 3);
+    const edge = Math.cbrt(V.core * 1e6 / p.rodCount / (4 / 3 * Math.PI));
+    return { shape: 'sphere', zones: [
+      { outer: bed, material: graphite, lumps: [{ shape: 'grain', count: grains, radii: [{ outer: r, material: { temperature: s.fuelTemp, nuclides: fuelAtoms(p, 10500) } }] }] },
+      { outer: ball, material: graphite },
+      { outer: edge, material: coolant, lumps: control(V.core * 1e6 / p.rodCount, s.coolantTemp) },
+    ] };
+  }
 
-  // Leakage: buckling from core dimensions; migration area scales as
-  // 1/(scattering content)² of the non-fuel cell volume, in water-equivalent
-  // units. Water-only cells reduce exactly to the original M2_REF/rhoTilde²;
-  // a gas-cooled graphite cell is dominated by the graphite term plus the
-  // streaming penalty of its void coolant fraction.
-  const scatteringContent = Math.max(
-    1e-3,
-    (V_cool * rhoTilde + V_solid * GRAPHITE_MIGRATION_REL) / (V_cool + V_solid)
-  );
-  const M2 = M2_REF / Math.pow(scatteringContent, 2);
-  // Reflector savings: a graphite reflector extends the effective core
-  // dimensions, saturating at its diffusion length.
-  const delta = params.reflectorThickness
-    ? L_REFLECTOR * Math.tanh(params.reflectorThickness / L_REFLECTOR)
-    : 0;
-  const R = params.coreDiameter / 2 + delta;
-  const H = params.activeHeight + 2 * delta;
-  const B2 = Math.pow(2.405 / R, 2) + Math.pow(Math.PI / H, 2); // 1/m²
-  const nonLeakage = 1 / (1 + M2 * B2);
+  const pellet = (p.rodDiameter / 2 - (p.cladThickness ?? 0.0006)) * cm, rod = p.rodDiameter / 2 * cm;
+  const fuel: CellMaterial = { temperature: s.fuelTemp, nuclides: fuelAtoms(p, SOLID_DENSITY[p.fuelMaterial === 'metal' ? 'uranium-metal' : 'uo2']) };
+  const pin = [{ outer: pellet, material: fuel }, { outer: rod, material: tube('zircaloy', s.coolantTemp) }];
+  const across = Math.PI * (p.coreDiameter / 2 * cm) ** 2;
 
-  // Thermal cycle plus the fast-fission floor (see constants above): keeps
-  // k strictly positive so (k-1)/k stays finite for a fully voided lattice.
-  const kInfFast = FAST_KINF * Math.exp(-modUnits / FAST_BLEND_UNITS);
-  return (eta * EPSILON * p * f + kInfFast) * nonLeakage;
+  if (p.channels) {
+    const { count, rings, tubes, moderator } = p.channels, zones: CellZone[] = [];
+    const inChannel = rings.reduce((n, r) => n + r.rods, 0), bore = tubes[0].inner * cm;
+    if (Math.abs(inChannel * count - p.rodCount) > 0.5) throw new Error(`[Lattice] ${count} channels of ${inChannel} rods are not ${p.rodCount} rods`);
+    let n = 0;
+    for (const ring of rings) {       // a zone to each ring, every rod having the same share of the coolant
+      n += ring.rods;
+      zones.push({ outer: bore * Math.sqrt(n / inChannel), material: coolant, lumps: [{ shape: 'pin', count: ring.rods, ring: { radius: ring.radius * cm, phase: ring.phase ?? 0 }, radii: pin }] });
+    }
+    const gas: CellMaterial = { temperature: s.coolantTemp, nuclides: { He4: GAS } };
+    tubes.forEach((t, i) => {
+      if (i && t.inner > tubes[i - 1].outer) zones.push({ outer: t.inner * cm, material: gas });
+      zones.push({ outer: t.outer * cm, material: tube(t.material, i ? s.moderatorTemp : s.coolantTemp) });
+    });
+    zones.push({
+      outer: Math.sqrt(across / count / Math.PI), lumps: control(across / count, s.moderatorTemp),
+      material: moderator === 'graphite' ? graphite : liquid('water', moderator.heavyWaterFraction, s.separateDensity, s.moderatorTemp),
+    });
+    return { shape: 'cylinder', zones };
+  }
+
+  const cell = across / p.rodCount, passage = V.cool / p.activeHeight / p.rodCount * 1e4;
+  const zones: CellZone[] = [...pin.map(l => ({ outer: l.outer, material: l.material }))];
+  const wet = Math.sqrt(rod * rod + passage / Math.PI);
+  zones.push({ outer: V.solid > 0 ? wet : Math.sqrt(cell / Math.PI), material: coolant, lumps: V.solid > 0 ? [] : control(cell, s.coolantTemp) });
+  if (V.solid > 0) zones.push({ outer: Math.sqrt(cell / Math.PI), material: graphite, lumps: control(cell, s.moderatorTemp) });
+  return { shape: 'cylinder', zones };
+}
+
+/** The core as it is at the start. */
+function reference(p: LatticeParams): Required<CoreState> {
+  const coolantTemp = p.refCoolantTemp ?? 580;
+  return {
+    fuelTemp: p.refFuelTemp, coolantDensity: p.refModeratorDensity, coolantTemp,
+    moderatorTemp: p.refModeratorTemp ?? coolantTemp, separateDensity: p.refSeparateDensity ?? 1000, boronPpm: 0,
+  };
+}
+
+/** The core worked out from nothing, which takes tens of milliseconds. */
+export function solveCore(p: LatticeParams, state: CoreState, banks = 0) {
+  const s = { ...reference(p), ...state }, { smeared, kInf } = solveCell(cellOf(p, s, banks));
+  const thickness = (p.reflectorThickness ?? 0) * 100;
+  const around = thickness > 0
+    ? { thickness, material: plainMaterial({ temperature: s.moderatorTemp, nuclides: GRAPHITE }, thickness) } : undefined;
+  const sphere = equivalentSphere(p.coreDiameter / 2 * 100, p.activeHeight * 100);
+  return { kInf, beta: smeared.beta, lambda: smeared.lambda, sphere, smeared, around };
+}
+
+const reactivity = (k: number): number => 1 - 1 / k;
+function solveReactivity(p: LatticeParams, s: CoreState, banks = 0): number {
+  const c = solveCore(p, s, banks);
+  return reactivity(wholeCore(c.smeared, c.sphere, c.around, false).k);
+}
+
+// --- Reading it off as the plant runs ---------------------------------------
+
+/**
+ * Reactivity as a table that is worked out where the plant goes, and kept.
+ *
+ * Fuel temperature and coolant density are taken together. Each other thing (the
+ * temperatures of coolant and moderator, boron, the density of the water outside
+ * the channels) is taken together with coolant density and added to that, which
+ * leaves out how two of those change what the other does. Between points it goes
+ * by cubics that meet with the same slope.
+ */
+class ReactivityTable {
+  private known = new Map<string, number>();
+  private ref: Required<CoreState>;
+  private dense: number;
+  constructor(private p: LatticeParams) {
+    this.ref = reference(p);
+    // The scale of the coolant density points: about that of the liquid
+    this.dense = p.coolant === undefined || p.coolant === 'water' ? 1000 : Math.max(1000, p.refModeratorDensity);
+  }
+
+  at(s: CoreState): number {
+    let rho = this.look('fuelTemp', s.fuelTemp, s.coolantDensity);
+    for (const what of ['coolantTemp', 'moderatorTemp', 'boronPpm', 'separateDensity'] as const) {
+      const x = s[what], x0 = this.ref[what];
+      if (x !== undefined && x !== x0) rho += this.look(what, x, s.coolantDensity) - this.look(what, x0, s.coolantDensity);
+    }
+    return rho;
+  }
+
+  private look(what: keyof typeof POINTS, x: number, density: number): number {
+    const { to, from } = POINTS[what];
+    if (!(density >= 0) || !isFinite(density) || !isFinite(to(x))) throw new Error(`[Lattice] no reactivity for ${what} ${x} and ${density} kg/m³ of coolant`);
+    return between(10 * Math.sqrt(density / this.dense), true, j => between(to(x), what === 'separateDensity', i => {
+      const key = `${what} ${i} ${j}`;
+      let rho = this.known.get(key);
+      if (rho === undefined) {
+        rho = solveReactivity(this.p, { ...this.ref, [what]: from(i), coolantDensity: this.dense * (j / 10) ** 2 });
+        this.known.set(key, rho);
+      }
+      return rho;
+    }));
+  }
+}
+
+/** Where the points are along each thing: whole numbers of `to`, and back. */
+const POINTS = {
+  fuelTemp: { to: (T: number) => Math.sqrt(T) / 5, from: (i: number) => (5 * i) ** 2 },
+  coolantTemp: { to: (T: number) => T / 100, from: (i: number) => 100 * i },
+  moderatorTemp: { to: (T: number) => T / 150, from: (i: number) => 150 * i },
+  boronPpm: { to: (x: number) => x / 1000, from: (i: number) => 1000 * i },
+  separateDensity: { to: (d: number) => 10 * Math.sqrt(d / 1000), from: (i: number) => 1000 * (i / 10) ** 2 },
+} satisfies Partial<Record<keyof CoreState, { to(x: number): number; from(i: number): number }>>;
+
+/**
+ * A cubic through whole-numbered points, its slope at each that between its
+ * neighbours. `even` if what lies below nought mirrors what lies above, as along
+ * the square root of a density.
+ */
+function between(x: number, even: boolean, at: (i: number) => number): number {
+  const i = Math.floor(x), t = x - i, a = at(i);
+  if (t === 0) return a;
+  const b = at(i + 1), u = 1 - t, sb = (at(i + 2) - a) / 2;
+  const sa = i > 0 ? (b - at(i - 1)) / 2 : even ? 0 : b - a;
+  return u * u * (1 + 2 * t) * a + t * t * (3 - 2 * t) * b + t * u * (u * sa - t * sb);
+}
+
+const tables = new Map<string, ReactivityTable>(), tableOf = new WeakMap<LatticeParams, ReactivityTable>();
+
+/** Reactivity, rods out. The same core asked about twice is not worked out twice, copies of it included. */
+export function latticeReactivity(p: LatticeParams, s: CoreState): number {
+  let table = tableOf.get(p);
+  if (!table) {
+    const key = JSON.stringify(p);
+    table = tables.get(key);
+    if (!table) tables.set(key, table = new ReactivityTable(p));
+    tableOf.set(p, table);
+  }
+  return table.at(s);
+}
+
+/** k_eff, rods out. */
+export function latticeKeff(p: LatticeParams, fuelTemp: number, coolantDensity: number): number {
+  return 1 / (1 - latticeReactivity(p, { fuelTemp, coolantDensity }));
 }
 
 /**
- * Total control rod worth (Δk/k, positive) for the given number of rod
- * banks, evaluated at the reference conditions: the reactivity difference
- * between all-rods-out and all-rods-in. Point kinetics interpolates
- * linearly in rod position between those endpoints.
+ * Total control rod worth (Δk/k, positive) for the given number of rod banks, at
+ * the reference conditions: between all out and all in. Point kinetics goes
+ * evenly between those with rod position.
  */
 export function deriveControlRodWorth(params: LatticeParams, banks: number): number {
-  const rhoOf = (k: number) => (k - 1) / k;
-  const kOut = latticeKeff(params, params.refFuelTemp, params.refModeratorDensity);
-  const kIn = latticeKeff(
-    params, params.refFuelTemp, params.refModeratorDensity,
-    Math.max(0, banks) * CONTROL_ABS_PER_BANK
-  );
-  return rhoOf(kOut) - rhoOf(kIn);
+  const s = reference(params);
+  return solveReactivity(params, s) - solveReactivity(params, s, banks);
 }
 
-/**
- * Mean time from one fission's neutrons to the next's (s): the time they take to
- * slow down, plus the time they then drift about before something absorbs them.
- *
- * Every absorber here takes slow neutrons in proportion to 1/speed, so the second
- * is 1/(v0 Σa0) at any temperature, with v0 = 2200 m/s and Σa0 all the absorption
- * there - the fuel's, over the whole core volume, divided by its share of it. A
- * core is run at k = 1 by absorbing its excess, which shortens it by k.
- *
- * About 2e-5 s for a PWR, a few 1e-4 s for a pebble bed: thin fuel in much
- * graphite.
- */
-function generationTime(params: LatticeParams, waterEquivalent: number, k: number): number {
-  const V_core = Math.PI * Math.pow(params.coreDiameter / 2, 2) * params.activeHeight;
-  const V_fuel = params.fuelVolume ??
-    (params.rodCount * Math.PI * Math.pow(params.rodDiameter / 2, 2) * params.activeHeight);
-  const V_solid = params.solidModeratorVolume ?? 0;
-  const uranium = params.fuelMaterial === 'metal' ? 4.8e28 : 2.3e28;                     // atoms/m³
-  const e = params.enrichment;
-  const fuel = uranium * (e * SIGMA_A5 + (1 - e) * SIGMA_A8) * 1e-28 * V_fuel / V_core;  // 1/m
-  const water = Math.max(0, V_core - V_fuel - V_solid) * params.refModeratorDensity / RHO_WATER_REF;
-  const others = MOD_ABSORPTION_COEFF * (water + V_solid * GRAPHITE_ABS_REL) / V_fuel;   // over the fuel's
-  const drifting = 1 / (2200 * fuel * (1 + others) * k);
-  // 5.6 µs in cold water (Lamarsh); waterEquivalent is relative to 750 kg/m³
-  const slowing = 7.5e-6 / waterEquivalent;
-  return drifting + slowing;
-}
-
-/**
- * Derive point-kinetics feedback coefficients by numerical differentiation
- * of k_eff at the reference operating point.
- */
+/** What point kinetics needs to know of a core, at its reference conditions. */
 export function deriveNeutronics(params: LatticeParams): DerivedNeutronics {
-  const T0 = params.refFuelTemp;
-  const rho0 = params.refModeratorDensity;
-
-  const k0 = latticeKeff(params, T0, rho0);
-  const rhoOf = (k: number) => (k - 1) / k;
-
-  // Doppler: drho/dT_fuel over +-25 K
-  const dT = 25;
-  const kTplus = latticeKeff(params, T0 + dT, rho0);
-  const kTminus = latticeKeff(params, T0 - dT, rho0);
-  const fuelTempCoeff = (rhoOf(kTplus) - rhoOf(kTminus)) / (2 * dT);
-
-  // Density coefficient: drho/drho_mod over +-2% of reference density
-  const dRho = Math.max(1, 0.02 * rho0);
-  const kRplus = latticeKeff(params, T0, rho0 + dRho);
-  const kRminus = latticeKeff(params, T0, rho0 - dRho);
-  const coolantDensityCoeff = (rhoOf(kRplus) - rhoOf(kRminus)) / (2 * dRho);
-
-  // Direct spectral coolant-temperature term (constant density): small and
-  // negative - thermal spectrum hardening loses a little eta*f. -1 pcm/K where
-  // the coolant does all the moderating, in proportion where a solid does most
-  // of it; the dominant moderator feedback is the density term.
-  const V_fuel = params.fuelVolume ??
-    (params.rodCount * Math.PI * Math.pow(params.rodDiameter / 2, 2) * params.activeHeight);
-  const V_core = Math.PI * Math.pow(params.coreDiameter / 2, 2) * params.activeHeight;
-  const V_solid = params.solidModeratorVolume ?? 0;
-  const water = (V_core - V_fuel - V_solid) * rho0 / RHO_WATER_REF;
-  const graphite = V_solid * GRAPHITE_SDP_REL;
-  const coolantTempCoeff = water + graphite > 0 ? -1e-5 * water / (water + graphite) : 0;
-
+  const s = reference(params), V = volumesOf(params), { fuelTemp, coolantDensity, coolantTemp } = s;
+  const rho = (change: Partial<CoreState>) => latticeReactivity(params, { ...s, ...change });
+  const rho0 = rho({}), dT = 25, dRho = Math.min(coolantDensity, Math.max(1, 0.02 * coolantDensity));
+  const core = solveCore(params, s);
+  const coolantDensityCoeff = (rho({ coolantDensity: coolantDensity + dRho }) - rho({ coolantDensity: coolantDensity - dRho })) / (2 * dRho);
   return {
-    kEffRef: k0,
-    excessReactivity: rhoOf(k0),
-    fuelTempCoeff,
+    kEffRef: 1 / (1 - rho0),
+    excessReactivity: rho0,
+    fuelTempCoeff: (rho({ fuelTemp: fuelTemp + dT }) - rho({ fuelTemp: fuelTemp - dT })) / (2 * dT),
     coolantDensityCoeff,
-    coolantTempCoeff,
-    promptNeutronLifetime: generationTime(params, (water + graphite) / V_core, k0),
-    moderationRatio: (V_core - V_fuel) / V_fuel,
+    coolantTempCoeff: (rho({ coolantTemp: coolantTemp + dT }) - rho({ coolantTemp: coolantTemp - dT })) / (2 * dT),
+    promptNeutronLifetime: wholeCore(core.smeared, core.sphere, core.around).generationTime,
+    delayedNeutronFraction: core.beta,
+    precursorDecayConstant: core.lambda,
+    moderationRatio: (V.cool + V.solid) / V.fuel,
     overModerated: coolantDensityCoeff < 0,
   };
 }
