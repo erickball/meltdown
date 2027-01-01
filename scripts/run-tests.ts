@@ -162,6 +162,7 @@ const TESTS: TestDef[] = [
   { file: 'scripts/test-flow-error-measure.ts', fast: true },
   { file: 'scripts/test-steam-into-full-pipe.ts', fast: true },
   { file: 'scripts/test-connection-length.ts', fast: true },
+  { file: 'scripts/test-landed-branches.ts', fast: true },
   { file: 'scripts/test-htgr-preset.ts', fast: true },
   { file: 'scripts/test-w4loop-feed-train.ts', fast: false },
   { file: 'scripts/test-pipe-rule.ts', fast: true },
