@@ -2947,7 +2947,7 @@ export class PressureSolver {
     // distance > 0: liquid side (v < v_f); distance < 0: inside the dome
     const satDist = coolant.distanceToSaturationLine(u, v);
 
-    const BLEND_DISTANCE = 10; // mL/kg
+    const BLEND_DISTANCE = 1e4 / coolant.densest; // mL/kg, a hundredth of the liquid
     // blend = 0 -> pure liquid K, blend = 1 -> pure two-phase K
     const blend = Math.min(1, Math.max(0, (BLEND_DISTANCE - satDist.distance) / (2 * BLEND_DISTANCE)));
     if (blend <= 0) return K_liquid;
@@ -3270,7 +3270,7 @@ export class PressureSolver {
     if (!(V_gas > 0)) return null;
     const m_w = node.fluid.mass;
     const satDist = coolant.distanceToSaturationLine(node.fluid.internalEnergy / m_w, node.volume / m_w);
-    const BLEND_DISTANCE = 10; // mL/kg - the bulk modulus's dome-edge zone
+    const BLEND_DISTANCE = 1e4 / coolant.densest; // mL/kg - the bulk modulus's dome-edge zone, a hundredth of the liquid
     const blend = Math.min(1, Math.max(0, (BLEND_DISTANCE - satDist.distance) / (2 * BLEND_DISTANCE)));
     if (!(blend > 0)) return null;
     const T = node.fluid.temperature;
@@ -3435,7 +3435,7 @@ export class PressureSolver {
         return { beta, gasShare: CvGas / C, liquidShare: 1 };
       }
       const sd = coolant.distanceToSaturationLine(node.fluid.internalEnergy / m_w, V / m_w);
-      const BLEND = 10; // mL/kg
+      const BLEND = 1e4 / coolant.densest; // mL/kg, a hundredth of the liquid
       const bl = Math.min(1, Math.max(0, (BLEND - sd.distance) / (2 * BLEND)));
       const liquid = bl < 1 ? (1 - bl) * this.liquidEnergySlope(node, this.getEffectiveBulkModulus(node, m_w / V)) : 0;
       if (!(bl > 0)) return { beta: liquid, gasShare: 0, liquidShare: 1 };
@@ -3493,7 +3493,7 @@ export class PressureSolver {
     const u = node.fluid.internalEnergy / m_w;
     const v = V / m_w;
     const satDist = coolant.distanceToSaturationLine(u, v);
-    const BLEND_DISTANCE = 10; // mL/kg
+    const BLEND_DISTANCE = 1e4 / coolant.densest; // mL/kg, a hundredth of the liquid
     const blend = Math.min(1, Math.max(0, (BLEND_DISTANCE - satDist.distance) / (2 * BLEND_DISTANCE)));
     return { beta: blend * b_twoPhase, gasShare: CvGas / C_eff, liquidShare: 0 };
   }

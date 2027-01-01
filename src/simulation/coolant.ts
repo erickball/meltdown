@@ -17,6 +17,7 @@ import {
   diffusivityInMixture, steamGamma, steamIdealEnergy, steamInGasCp, steamInGasCpMolar, steamNcgGamma, steamNcgViscosity,
   M_H2O_KG_PER_MOL, type GasComposition,
 } from './gas-properties';
+import { FLIBE, LEAD, LEAD_BISMUTH, NITRATE } from './plain-liquid';
 import { waterThermalConductivity, waterViscosity } from './steam-transport';
 import type { FlowNode } from './types';
 
@@ -184,7 +185,9 @@ export const WATER: Coolant = {
 };
 
 /** Every liquid a plant can hold. */
-export const COOLANTS: Record<CoolantId, Coolant> = { water: WATER };
+export const COOLANTS: Record<CoolantId, Coolant> = {
+  water: WATER, nitrate: NITRATE, flibe: FLIBE, lead: LEAD, 'lead-bismuth': LEAD_BISMUTH,
+};
 
 export function coolantById(id: CoolantId | undefined): Coolant {
   if (id === undefined) return WATER;

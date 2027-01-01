@@ -366,7 +366,15 @@ something usable and its own tests.
 | 7 | **Sodium chemistry.** Water reaction, pool fire, spray fire | Steam generator leaks and sodium fires | ~1500 | Fast heat release in small gas spaces |
 | 8 | *Fuel salt (separate decision)* | | large | |
 
-**Left for phase 1**, when a plant can first be given another liquid: the
+**Phase 1 so far:** the liquids (`plain-liquid.ts`: nitrate, FLiBe, lead,
+lead-bismuth) and their heat transfer (`plain-convection.ts`), tested in pumped
+loops under argon (`scripts/test-plain-liquid.ts`). Lead, lead-bismuth and nitrate
+match `lbh15` and CoolProp; FLiBe's heat capacity, viscosity, vapour pressure and
+stiffness are still from memory. No plant can be built with them yet. Still to do:
+steam as a gas species, the factory and dialogs, the stop on leaks, nitrate
+breaking down above 600 C.
+
+**Left from phase 0**, when a plant can first be given another liquid: the
 factory, the construction side and the drawing still look up water. Steam made by
 chemistry (burning hydrogen, recombiners, fuel fires, melt on concrete) is booked
 as the room's water, so a room of anything else stops; it needs steam as a gas

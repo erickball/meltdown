@@ -37,6 +37,7 @@ import {
   DECAY_HEAT_GROUPS, DECAY_HEAT_TOTAL_FRACTION, decayPoolHeat, decayPoolRates, massWeightedTemp, coreCoolantAggregate,
 } from './neutronics';
 import * as Water from '../water-properties';
+import { forcedNusselt } from '../plain-convection';
 import { coolantOf, requireSameCoolant, requireWater } from '../coolant';
 import { solveMixtureState, nodeGasVolume, type MixtureState } from '../mixture-properties';
 import { simulationConfig } from '../types';
@@ -1155,7 +1156,11 @@ export function liquidWallHeatTransfer(
     // laminar branch is not it, but the natural-convection term below is what
     // actually carries a quiescent surface, so the forced part is left to
     // fade out with Re rather than being switched off at 2300.
-    const h_forced = forcedConvection(conn, totalMassFlow, Re, Pr, k, mu, D);
+    const h_forced = coolant.boilingCurve || conn.pebbleBedArea
+      ? forcedConvection(conn, totalMassFlow, Re, Pr, k, mu, D)
+      : (conn.bundleFactor ?? 1) * k / D * forcedNusselt(Re, Pr,
+        mu / coolant.liquidViscosity(Math.max(coolant.triplePoint, state.thermalNodes.get(conn.thermalNodeId)?.temperature ?? T)),
+        conn.roughness ? roughWallFactor(Re, conn.roughness / D, Pr) : 1);
 
     // Natural convection, replacing a flat 500 W/m²-K floor. Churchill-Chu on
     // the liquid's own Rayleigh number - and beta here is a REAL property,
@@ -1207,8 +1212,9 @@ export function liquidWallHeatTransfer(
     if (!coolant.boilingCurve) {
       // A liquid under gas is far short of boiling whatever its phase reads
       // (a trace of it is vapour), so it is the wall against the boiling point
-      // at the node's pressure that matters here
-      if (thermalNode && fluid.pressure < coolant.criticalPressure
+      // at the node's pressure that matters here. Where its vapour amounts to
+      // nothing, a pipe drawn empty holds a vacuum and not a boiling liquid.
+      if (thermalNode && fluid.pressure < coolant.criticalPressure && coolant.saturationPressure(thermalNode.temperature) > BOILS_AT_LEAST
           && thermalNode.temperature > coolant.saturationTemperature(fluid.pressure)) {
         throw new Error(`[Convection] '${conn.thermalNodeId}' at ${thermalNode.temperature.toFixed(0)} K would boil the ` +
           `${coolant.name} in '${flowNode.id}' (${(fluid.pressure / 1e5).toFixed(2)} bar, boils at ` +
@@ -1590,6 +1596,9 @@ export function condensationCoeff(
 
 /** Pa - water has no saturation temperature above this, and nothing boils. */
 export const CRITICAL_PRESSURE = 22.064e6;
+
+/** Pa: with less vapour pressure than this a hot wall boils off nothing to speak of. */
+const BOILS_AT_LEAST = 1000;
 
 /**
  * Zuber pool-boiling critical heat flux (W/m²):
@@ -4320,10 +4329,10 @@ export function claddingReaction(state: SimulationState, id: string): MetalReact
   const molPerArea = (v: number) => (ZR_DENSITY * v) / ZR_MOLAR_MASS; // mol Zr/(m2 s)
 
   // Steam: on the wetted surface it is kinetics all the way (there is a
-  // whole pool of water against it); on the dry surface it competes for
+  // whole pool of water against it, where water is what the pool is of); on the dry surface it competes for
   // whatever steam shares the gas.
   const vSteam = recession(steamParabolicConstant(T));
-  const jZrSteamKin = molPerArea(vSteam);
+  const jZrSteamKin = coolantOf(coolantNode).oxidises ? molPerArea(vSteam) : 0;
   const molZrSteam =
     jZrSteamKin * liquidArea +
     seriesFlux(2 * jZrSteamKin, h_H2O * gas.C_steam) / 2 * vaporArea;
