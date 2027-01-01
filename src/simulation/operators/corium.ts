@@ -36,8 +36,8 @@
  * data; when the pool's attack melts it (meltFraction > onset), two more
  * candling flows open with the same law:
  *   - molten head steel drains into `${coreId}-corium-ex` (the ex-vessel
- *     debris bed on the containment floor), carrying its mass as
- *     unoxidized Fe (MCCI oxidation feedstock);
+ *     debris bed on the containment floor), carrying what has not rusted
+ *     as unoxidized Fe (MCCI oxidation feedstock) and the rest as slag;
  *   - the pool itself pours through the growing hole (TAU_POUR ~ minutes -
  *     a gravity drain, much faster than in-core candling).
  * The melted-away head fraction doubles as the breach hole size for the
@@ -60,6 +60,7 @@ import { saturatedLiquidDensity } from '../water-properties';
 import { nodeLiquidLevel } from './control-system';
 import { SOLID_DENSITY } from '../solid-properties';
 import { coreFuelState } from '../core-grid';
+import { steelOf, steelOxidizedFraction } from './steel-oxidation';
 
 /** Surface tension of molten UO2-ZrO2 (N/m). */
 const MELT_SURFACE_TENSION = 0.5;
@@ -138,7 +139,7 @@ export class CoriumRelocationRateOperator implements RateOperator {
     // (relocatesTo) loses mass to it once it is partly molten. A core's fuel
     // and clad go to its in-vessel `-corium` pool; spent-fuel racks go
     // straight to the debris bed on the pool floor.
-    const arrivals = new Map<string, { total: number; zr: number; mixing: number }>();
+    const arrivals = new Map<string, { total: number; zr: number; fe: number; slag: number; mixing: number }>();
     for (const [, source] of state.thermalNodes) {
       if (!source.relocatesTo) continue;
       const target = state.thermalNodes.get(source.relocatesTo);
@@ -155,12 +156,16 @@ export class CoriumRelocationRateOperator implements RateOperator {
       rates.thermalNodes.set(source.id, srcRates);
 
       let arrival = arrivals.get(target.id);
-      if (!arrival) { arrival = { total: 0, zr: 0, mixing: 0 }; arrivals.set(target.id, arrival); }
+      if (!arrival) { arrival = { total: 0, zr: 0, fe: 0, slag: 0, mixing: 0 }; arrivals.set(target.id, arrival); }
       arrival.total += r;
       // Relocating clad carries its unoxidized Zr along (the oxidized
       // fraction is ZrO2 - already spent as an MCCI reductant)
       if (source.oxidation) {
         arrival.zr += r * Math.max(0, 1 - source.oxidation.oxidizedFraction);
+      } else if (steelOf(source)) {
+        const rust = steelOxidizedFraction(source);
+        arrival.fe += r * (1 - rust);
+        arrival.slag += r * rust;
       }
       const pool = target.associatedVesselNode ? state.flowNodes.get(target.associatedVesselNode) : undefined;
       const lost = pool && pool.fluid.phase !== 'vapor' ? fallingMeltHeat(source, pool, nodeLiquidLevel(pool)) : 0;
@@ -177,6 +182,8 @@ export class CoriumRelocationRateOperator implements RateOperator {
         rates.thermalNodes.get(targetId) || { dTemperature: 0 };
       tRates.dMass = (tRates.dMass ?? 0) + arrival.total;
       if (arrival.zr > 0) tRates.dMetalZr = (tRates.dMetalZr ?? 0) + arrival.zr;
+      if (arrival.fe > 0) tRates.dMetalFe = (tRates.dMetalFe ?? 0) + arrival.fe;
+      if (arrival.slag > 0) tRates.dSlag = (tRates.dSlag ?? 0) + arrival.slag;
       tRates.dTemperature += arrival.mixing / nodeHeatCapacity(target);
       rates.thermalNodes.set(targetId, tRates);
     }
@@ -234,7 +241,7 @@ export class CoriumRelocationRateOperator implements RateOperator {
 
       // ----------------------------------------------------------------
       // Vessel breach: the pool's attack melts the lower head. Molten
-      // head steel candles out with the melt (as unoxidized Fe) and the
+      // head steel candles out with the melt (rust as slag, the rest as Fe) and the
       // pool pours through the growing hole into the ex-vessel debris
       // bed - the same smooth candling law, with a fast pour time
       // constant. The melted-away head fraction is also the vessel's
@@ -261,7 +268,9 @@ export class CoriumRelocationRateOperator implements RateOperator {
             headRates.dMass = (headRates.dMass ?? 0) - rSteel;
             rates.thermalNodes.set(headNode.id, headRates);
             poured += rSteel;
-            feFlow += rSteel;
+            const rust = steelOxidizedFraction(headNode);
+            feFlow += rSteel * (1 - rust);
+            slagFlow += rSteel * rust;
             mixPower += rSteel * (solidHeatContent(headNode) - solidHeatContent(debris));
           }
 

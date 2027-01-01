@@ -23,6 +23,7 @@ import {
   HeatGenerationRateOperator, NeutronicsRateOperator, PumpSpeedRateOperator,
   TurbineCondenserRateOperator,
 } from './rate-operators';
+import { SteelOxidationRateOperator } from './steel-oxidation';
 import { SurfaceWaterConstraintOperator, SurfaceWaterRateOperator } from './surface-water';
 
 export function addStandardOperators(solver: RK45Solver): void {
@@ -40,6 +41,7 @@ export function addStandardOperators(solver: RK45Solver): void {
   solver.addRateOperator(new ConductionRateOperator());
   solver.addRateOperator(new ConvectionRateOperator());
   solver.addRateOperator(new CladdingOxidationRateOperator()); // Zr-steam oxidation + H2 generation
+  solver.addRateOperator(new SteelOxidationRateOperator()); // hot steel rusting in steam or air -> H2, heat
   solver.addRateOperator(new GraphiteOxidationRateOperator()); // graphite air/steam attack -> CO, H2, heat
   solver.addRateOperator(new HydrogenCombustionRateOperator()); // H2 deflagration when flammable + ignited
   solver.addRateOperator(new CoriumRelocationRateOperator()); // molten fuel/clad slumps to the lower head
