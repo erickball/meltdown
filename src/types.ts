@@ -14,6 +14,7 @@ export interface Point {
 
 // Import GasComposition type for NCG support
 import type { GasComposition } from './simulation/gas-properties';
+import type { RecombinerSize } from './recombiner-geometry';
 
 /** Water up to `liquid`, froth on to `froth`, the steam space above, as
  *  fractions of the height; and the share of each that is steam and gas
@@ -105,6 +106,7 @@ export type ComponentType =
   | 'separator'
   | 'pool'
   | 'iceCondenser'
+  | 'recombiner'
   | 'warehouse'
   // Electrical distribution (only built/used when PlantState.electrical is on)
   | 'bus'
@@ -1109,6 +1111,21 @@ export interface IceCondenserComponent extends ComponentBase {
   ice?: { left: number[] };
 }
 
+/**
+ * Passive autocatalytic recombiners standing together in one room: see
+ * recombiner-geometry.ts and simulation/operators/recombiner.ts.
+ */
+export interface RecombinerComponent extends ComponentBase {
+  type: 'recombiner';
+  size: RecombinerSize;
+  units: number;
+  width: number;              // m, the bank as drawn (recombinerBank)
+  height: number;             // m, of a unit
+  catalystTemperature?: number;  // K, to start at (absent: the room's)
+  /** Display only, from the simulation. */
+  recombining?: { catalyst: number };
+}
+
 // Cross-vessel pipe - a structural extension of a vessel that allows a hot pipe to pass through
 // The cross-vessel is a protrusion of the parent vessel's pressure boundary, containing an
 // internal hot leg pipe. The space between the inner pipe and outer wall is continuous with
@@ -1385,6 +1402,7 @@ export type PlantComponent =
   | SeparatorComponent
   | PoolComponent
   | IceCondenserComponent
+  | RecombinerComponent
   | WarehouseComponent
   | BusComponent
   | TransformerComponent
