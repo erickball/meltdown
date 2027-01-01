@@ -5,7 +5,7 @@
  * one temperature. Dalton's law says the steam behaves as if the gas were not
  * there, so the WATER sub-problem is EXACTLY the pure-water problem:
  *
- *     Water.calculateState(m_w, U_w, V)
+ *     coolant.calculateState(m_w, U_w, V)
  *
  * Same steam tables, same (u,v) dome test, no special cases for "how much
  * water is there". The gas just rides along at its own partial pressure and
@@ -53,7 +53,8 @@
  * matter, and is continuous through the dome edge between the two.
  */
 
-import * as Water from './water-properties-v4';
+import { coolantOf, type Coolant } from './coolant';
+import type { WaterState } from './water-properties';
 import {
   mixtureCv, mixtureEnergy, temperatureFromEnergy, totalMoles, type GasComposition,
 } from './gas-properties';
@@ -118,12 +119,12 @@ export interface MixtureState {
  * branches give V − liquidVolume0 → 0 there).
  */
 export function vapourSpace(
-  liquidVolume0: number, volume: number, gasMoles: number, temperature: number, Ts: number = temperature
+  liquidVolume0: number, volume: number, gasMoles: number, temperature: number, coolant: Coolant, Ts: number = temperature
 ): number {
   if (!(liquidVolume0 > 0)) return volume;
   const free = volume - liquidVolume0;
   if (!(gasMoles > 0)) return Math.max(0, free);
-  const nRT = gasMoles * R_GAS * temperature, K = Water.liquidOverpressureSlope(Ts, 0);
+  const nRT = gasMoles * R_GAS * temperature, K = coolant.liquidOverpressureSlope(Ts, 0);
   // Water of constant stiffness K makes it a quadratic, which starts the solve
   const give = liquidVolume0 * nRT / K, disc = Math.sqrt(free * free + 4 * give);
   // Two forms of the unknown, so that no step takes a small volume from the
@@ -132,18 +133,18 @@ export function vapourSpace(
   if (free >= 0) {
     let y = nRT / (0.5 * (free + disc)) / K;
     for (let i = 0; i < 50; i++) {
-      const P = Water.liquidOverpressure(Ts, y), room = free + liquidVolume0 * y / (1 + y);
+      const P = coolant.liquidOverpressure(Ts, y), room = free + liquidVolume0 * y / (1 + y);
       const step = (P * room - nRT)
-        / (Water.liquidOverpressureSlope(Ts, y) * room + P * liquidVolume0 / (1 + y) ** 2);
+        / (coolant.liquidOverpressureSlope(Ts, y) * room + P * liquidVolume0 / (1 + y) ** 2);
       y -= step;
       if (Math.abs(step) <= 1e-12 * y) return free + liquidVolume0 * y / (1 + y);
     }
   } else {
     let pocket = 2 * give / (disc - free);
     for (let i = 0; i < 50; i++) {
-      const y = (pocket - free) / (volume - pocket), P = Water.liquidOverpressure(Ts, y);
+      const y = (pocket - free) / (volume - pocket), P = coolant.liquidOverpressure(Ts, y);
       const step = (P * pocket - nRT)
-        / (P + pocket * Water.liquidOverpressureSlope(Ts, y) * liquidVolume0 / (volume - pocket) ** 2);
+        / (P + pocket * coolant.liquidOverpressureSlope(Ts, y) * liquidVolume0 / (volume - pocket) ** 2);
       pocket -= step;
       if (Math.abs(step) <= 1e-12 * pocket) return pocket;
     }
@@ -173,26 +174,26 @@ export function vapourSpace(
  * pump in the sea).
  */
 export function twoPhaseLiquidDensity(node: FlowNode): number {
-  const f = node.fluid;
-  const rho_f = Water.saturatedLiquidDensity(f.temperature);
+  const f = node.fluid, coolant = coolantOf(node);
+  const rho_f = coolant.saturatedLiquidDensity(f.temperature);
   const moles = f.ncg ? totalMoles(f.ncg) : 0;
   if (!(moles > 0)) return rho_f;
   const P_gas = moles * R_GAS * f.temperature / nodeGasVolume(node);
-  return rho_f * (1 + Water.liquidSqueeze(f.temperature, P_gas));
+  return rho_f * (1 + coolant.liquidSqueeze(f.temperature, P_gas));
 }
 
 /** Liquid volume at saturation density for a water state (the aerosol
  *  convention puts sub-triple ice in the gas: it is not liquid). */
-function liquidVolumeAtSaturation(waterMass: number, quality: number, phase: string, temperature: number): number {
+function liquidVolumeAtSaturation(coolant: Coolant, waterMass: number, quality: number, phase: string, temperature: number): number {
   if (phase === 'vapor') return 0;
   const liquidMass = waterMass * (1 - Math.max(0, Math.min(1, quality)));
   if (!(liquidMass > 0)) return 0;
-  return liquidMass / Water.saturatedLiquidDensity(temperature);
+  return liquidMass / coolant.saturatedLiquidDensity(temperature);
 }
 
 /** The Ts of vapourSpace: a full liquid's is in its energy, not its temperature. */
-function saturationTemperatureOf(phase: string, temperature: number, waterSpecificEnergy: number): number {
-  return phase === 'liquid' ? Water.liquidSaturationTemperature(waterSpecificEnergy) : temperature;
+function saturationTemperatureOf(coolant: Coolant, phase: string, temperature: number, waterSpecificEnergy: number): number {
+  return phase === 'liquid' ? coolant.liquidSaturationTemperature(waterSpecificEnergy) : temperature;
 }
 
 /**
@@ -211,10 +212,11 @@ export function nodeGasVolume(node: FlowNode): number {
     return f.gasVolume;
   }
   if (f.phase === 'liquid' && !(moles > 0)) return 0;
+  const coolant = coolantOf(node);
   const waterEnergy = f.internalEnergy - (f.ncg ? mixtureEnergy(f.ncg, f.temperature) : 0);
-  const Ts = saturationTemperatureOf(f.phase, f.temperature, waterEnergy / f.mass);
+  const Ts = saturationTemperatureOf(coolant, f.phase, f.temperature, waterEnergy / f.mass);
   return vapourSpace(
-    liquidVolumeAtSaturation(f.mass, f.quality ?? 0, f.phase, Ts), node.volume, moles, f.temperature, Ts);
+    liquidVolumeAtSaturation(coolant, f.mass, f.quality ?? 0, f.phase, Ts), node.volume, moles, f.temperature, coolant, Ts);
 }
 
 /**
@@ -223,7 +225,7 @@ export function nodeGasVolume(node: FlowNode): number {
  * `totalEnergy` J.
  *
  * `temperatureGuess` seeds the solve - pass the node's previous temperature.
- * Throws (via Water.calculateState) on states outside the steam tables'
+ * Throws (via calculateState) on states outside the steam tables'
  * physical range, the same as the pure-water path.
  */
 export function solveMixtureState(
@@ -231,20 +233,21 @@ export function solveMixtureState(
   totalEnergy: number,
   volume: number,
   ncg: GasComposition | undefined,
-  temperatureGuess: number
+  temperatureGuess: number,
+  coolant: Coolant
 ): MixtureState {
   const gasMoles = ncg ? totalMoles(ncg) : 0;
 
   // -- No gas: the pure-water problem, untouched ---------------------------
   if (gasMoles <= 0) {
-    const ws = Water.calculateState(waterMass, totalEnergy, volume);
+    const ws = coolant.calculateState(waterMass, totalEnergy, volume);
     return {
       temperature: ws.temperature,
       pressure: ws.pressure,
       steamPressure: ws.pressure,
       gasPressure: 0,
       gasVolume: ws.phase === 'liquid' ? 0 : vapourSpace(
-        liquidVolumeAtSaturation(waterMass, ws.quality, ws.phase, ws.temperature), volume, 0, ws.temperature),
+        liquidVolumeAtSaturation(coolant, waterMass, ws.quality, ws.phase, ws.temperature), volume, 0, ws.temperature, coolant),
       phase: ws.phase,
       quality: ws.quality,
       iceFraction: ws.iceFraction,
@@ -313,10 +316,10 @@ export function solveMixtureState(
   // triple line the water is an ice-vapour aerosol on the sublimation curve,
   // and the only floor is the model's lowest temperature. That is what makes
   // a blown-down helium loop solvable - the root really is inside the bracket.
-  let lo = Water.modelMinSpecificEnergy();
+  let lo = coolant.modelMinSpecificEnergy();
   let hi = U_SPECIFIC_MAX;
 
-  let water: Water.WaterState | null = null;   // state at the current iterate
+  let water: WaterState | null = null;   // state at the current iterate
   let uAt = NaN;                               // u that produced `water`
 
   /** f(u) = m·u + U_gas(T(u)) − U_total, strictly increasing in u.
@@ -325,9 +328,9 @@ export function solveMixtureState(
    *  it is still strictly increasing in T, so the bracket still works.
    *  Returns null when (u, v) is not a physical water state. */
   const probe = (u: number): number | null => {
-    let ws: Water.WaterState;
+    let ws: WaterState;
     try {
-      ws = Water.calculateState(waterMass, waterMass * u, volume);
+      ws = coolant.calculateState(waterMass, waterMass * u, volume);
     } catch {
       return null;
     }
@@ -482,7 +485,7 @@ export function solveMixtureState(
   // Make sure the returned properties belong to the converged u, not to some
   // later infeasible probe that bailed out of the loop.
   if (uAt !== u1) probe(u1);
-  const ws = water as unknown as Water.WaterState;
+  const ws = water as unknown as WaterState;
   if (!ws) {
     throw new Error('[Mixture] internal error: no water state captured');
   }
@@ -499,14 +502,14 @@ export function solveMixtureState(
   // room beside the liquid that form is the difference of two nearly equal
   // volumes over the liquid's: for the first drops of a fog, all rounding
   // (humid air at 1.1 bar came out at 0.05 and 1.27). n R T / V_gas is not.
-  const Ts = saturationTemperatureOf(ws.phase, T, ws.specificEnergy);
-  const liquidVolume0 = liquidVolumeAtSaturation(waterMass, ws.quality, ws.phase, Ts);
-  const gasVolume = vapourSpace(liquidVolume0, volume, gasMoles, T, Ts);
+  const Ts = saturationTemperatureOf(coolant, ws.phase, T, ws.specificEnergy);
+  const liquidVolume0 = liquidVolumeAtSaturation(coolant, waterMass, ws.quality, ws.phase, Ts);
+  const gasVolume = vapourSpace(liquidVolume0, volume, gasMoles, T, coolant, Ts);
   let gasPressure: number;
   if (volume <= liquidVolume0) {
     const alone = liquidVolume0 / volume - 1;
     const further = liquidVolume0 * gasVolume / (volume * (volume - gasVolume));
-    gasPressure = Water.liquidOverpressureRise(Ts, alone, further);
+    gasPressure = coolant.liquidOverpressureRise(Ts, alone, further);
   } else {
     gasPressure = (gasMoles * R_GAS * T) / gasVolume;
   }

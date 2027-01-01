@@ -21,6 +21,7 @@
  *   npx tsx scripts/test-gas-cushion-tangent.ts   (also part of `npm test`)
  */
 
+import { WATER } from '../src/simulation/coolant';
 import { test, assert, report, buildSim } from './lib/sim-harness';
 import { PressureSolver } from '../src/simulation/operators/pressure-solver';
 import { solveMixtureState } from '../src/simulation/mixture-properties';
@@ -67,7 +68,7 @@ function stateAt(nGas: number, V_liq: number): { state: SimulationState; m: numb
   const U_water = m * (u_f + x * (u_g - u_f));
 
   const ncg: GasComposition = { N2: nGas } as unknown as GasComposition;
-  const mix = solveMixtureState(m, U_water, V_NODE, nGas > 0 ? ncg : undefined, T_FAIL);
+  const mix = solveMixtureState(m, U_water, V_NODE, nGas > 0 ? ncg : undefined, T_FAIL, WATER);
 
   const f = node.fluid;
   f.mass = m;

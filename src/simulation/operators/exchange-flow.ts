@@ -135,13 +135,13 @@
  * not modelled.
  */
 
+import { coolantOf } from '../coolant';
 import { SimulationState, FlowConnection, FlowNode } from '../types';
 import {
   DrawComposition, drawAtEnd, drawCompositionAt, connectionRestriction, throttledFormK, findCheckValveForConnection, drawViscosity,
   nodeLiquidDensity, nodeVaporDensity, openingVoids,
 } from './connection-hydraulics';
 import { passageFriction, type FrictionPassage } from '../pipe-friction';
-import { surfaceTension } from '../water-properties';
 
 const G = 9.81;
 
@@ -664,8 +664,8 @@ export function pathExchange(state: SimulationState, conn: FlowConnection): Path
   // layered law by sqrt of the surviving head fraction (Q goes as sqrt(head)).
   let headFactor = 1;
   if (phiInterface > 0) {
-    const T_interface = heavyIsFrom ? fromNode.fluid.temperature : toNode.fluid.temperature;
-    const sigma = surfaceTension(T_interface);
+    const heavy = heavyIsFrom ? fromNode : toNode;
+    const sigma = coolantOf(heavy).surfaceTension(heavy.fluid.temperature);
     const dP_capillary = phiInterface * 4 * sigma / conn.hydraulicDiameter;
     const dP_buoyancy = dRho * G * H;
     if (!(dP_buoyancy > dP_capillary)) return null;

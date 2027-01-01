@@ -53,6 +53,7 @@
  * attack out smoothly instead of stepping to zero.
  */
 
+import { requireWater } from '../coolant';
 import { SimulationState, FlowNode } from '../types';
 import { RateOperator, StateRates, createZeroRates } from '../rk45-solver';
 import { nodeHeatCapacity, naturalConvectionCoeff, vaporPropsFor } from './rate-operators';
@@ -228,6 +229,7 @@ export class McciRateOperator implements RateOperator {
         throw new Error(`[MCCI] Debris node ${debrisId} has no building flow node ` +
           `('${buildingId}') - factory wiring is broken`);
       }
+      requireWater(building, 'melt eating concrete');
 
       // Mass-scaled contact footprint (see header)
       const area = debrisContactArea(debris);

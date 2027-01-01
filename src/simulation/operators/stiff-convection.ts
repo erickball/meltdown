@@ -87,15 +87,15 @@
  * near 170 ms by it.
  */
 
+import { coolantOf } from '../coolant';
 import { SimulationState, ConvectionConnection, ThermalConnection, FlowNode } from '../types';
 import { solveMixtureState } from '../mixture-properties';
-import { saturationTemperature } from '../water-properties';
 import { ALL_GAS_SPECIES, GAS_PROPERTIES, totalMass as ncgTotalMass } from '../gas-properties';
 import { upperRates, type StateRates } from '../rk45-solver';
 import { addStuff, type Stuff } from '../two-region';
 import {
   addIceHeat, convectionPairHeat, convectionPairParts, icePairFace, pairHeatWithFaceAt, makeConvectionNodeProps, getConvectionHeatRates,
-  recordConvectionHeatRate, fluidHeatCapacity, nodeHeatCapacity, conductionConductance, CRITICAL_PRESSURE,
+  recordConvectionHeatRate, fluidHeatCapacity, nodeHeatCapacity, conductionConductance,
 } from './rate-operators';
 import { bedGasCoupling, bedGasOf, type BedGas } from './bed-gas';
 import { ICE_MELTING_POINT } from './ice-bed';
@@ -267,7 +267,7 @@ interface FluidResponse {
 function fluidResponse(node: FlowNode, capacityEstimate: number): FluidResponse {
   const f = node.fluid;
   const solveT = (mass: number, energy: number): number =>
-    solveMixtureState(mass, energy, node.volume, f.ncg, f.temperature).temperature;
+    solveMixtureState(mass, energy, node.volume, f.ncg, f.temperature, coolantOf(node)).temperature;
   const dU = capacityEstimate * DIFF_STEP * f.temperature;
   const dm = DIFF_STEP * (f.mass + (f.ncg ? ncgTotalMass(f.ncg) : 0));
   let T0: number, TU: number, Tm: number;
@@ -324,9 +324,9 @@ export function applyStiffConvection(
    *  nothing about what it is about to meet, so it is taken whatever that is. */
   const mayBoil = (water: FlowNode, conn: ConvectionConnection): boolean => {
     const f = water.fluid, T = state.thermalNodes.get(conn.thermalNodeId)!.temperature;
-    if (f.phase !== 'liquid' || !(f.pressure < CRITICAL_PRESSURE)) return false;
+    if (f.phase !== 'liquid' || !(f.pressure < coolantOf(water).criticalPressure)) return false;
     const reach = T + dt * Math.max(0, k0.thermalNodes.get(conn.thermalNodeId)?.dTemperature ?? 0);
-    return reach > f.temperature && reach > saturationTemperature(f.pressure);
+    return reach > f.temperature && reach > coolantOf(water).saturationTemperature(f.pressure);
   };
   const beds = new Map<BedGas, { walls: Stiff[]; any: boolean }>();
   for (const conn of conns) {
@@ -519,7 +519,7 @@ export function applyStiffConvection(
       } finally { wall.temperature = T0; }
     };
     const duty = wallThroughBoiling(T0, capacity[e.from], heating[e.from] + e.q0, dt,
-      saturationTemperature(water.fluid.pressure), q);
+      coolantOf(water).saturationTemperature(water.fluid.pressure), q);
     boiled.set(e, duty);
     heating[e.from] -= duty - e.q0;
     heating[e.to] += duty - e.q0;

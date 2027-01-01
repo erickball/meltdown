@@ -12,6 +12,7 @@
  *
  * While there is only one region the vessel is an ordinary node.
  */
+import { requireWater } from '../coolant';
 import type { FlowConnection, FlowNode, SimulationState } from '../types';
 import type { StateRates } from '../rk45-solver';
 import { upperRates, WATER_MASS_ROUNDOFF } from '../rk45-solver';
@@ -38,6 +39,7 @@ export function raises(r: Region, P: number, s: Leg['s'], perSecond: number): nu
 
 /** Make `node`, solved as one, a vessel of two regions: its phases, parted. */
 export function startLayers(node: FlowNode): void {
+  requireWater(node, 'a vessel of two regions');
   if (!(node.height! > 0)) throw new Error(`[Layers] '${node.id}' has no height for a level to stand in`);
   const f = node.fluid;
   const all: Stuff = { m: f.mass, U: f.internalEnergy, gas: f.ncg && { ...f.ncg } };
@@ -49,6 +51,7 @@ export function startLayers(node: FlowNode): void {
 
 /** Work out where the level stands and what each region is, from what they hold. */
 export function solveLayers(node: FlowNode): void {
+  requireWater(node, 'a vessel of two regions');
   const L = node.layers!, f = node.fluid;
   const all: Stuff = { m: f.mass, U: f.internalEnergy, gas: f.ncg && { ...f.ncg } };
   let upper: Stuff = { ...L.upper, gas: L.upper.gas && { ...L.upper.gas } };

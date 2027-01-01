@@ -33,30 +33,25 @@
  * pressure-solver.ts so both can import it without cycles.
  */
 
+import { coolantOf, requireWater, WATER } from '../coolant';
 import { SimulationState, FlowNode, FlowConnection } from '../types';
 import {
   totalMoles,
   totalMass as ncgTotalMass,
   mixtureCp,
-  steamGamma,
-  steamNcgGamma,
   mixtureEnergy,
-  steamIdealEnergy,
   mixtureViscosity,
   R_GAS,
-  steamInGasCp,
 } from '../gas-properties';
 import {
   passageFriction, ROUGHNESS_COMMERCIAL_STEEL,
   type FrictionPassage, type FrictionTangent,
 } from '../pipe-friction';
-import { waterViscosity } from '../steam-transport';
 import { criticalFlow, type CriticalFlow } from '../critical-flow';
 import { stateAtPh } from '../turbine-expansion';
 import { P_CRITICAL, tempOfSubcooledU } from '../otsg';
 import {
-  saturatedLiquidDensity, saturatedVaporDensity, saturationPressure,
-  saturatedLiquidEnergy, saturatedVaporEnergy, saturatedLiquidEnthalpy, liquidViscosity,
+  saturatedLiquidEnthalpy,
 } from '../water-properties';
 import { pumpDischargeFlow, pumpDrives, pumpLaw, pumpRatingDensity } from './pump-curve';
 import { nodeGasVolume, twoPhaseLiquidDensity } from '../mixture-properties';
@@ -349,6 +344,7 @@ export function pumpHeadFactor(
   suctionNode: FlowNode,
   pumpRho: number
 ): number {
+  const coolant = coolantOf(suctionNode);
   const g = 9.81;
   const pumpType = pump.pumpType ?? 'centrifugal';
   // Head kept at incipient cavitation (NPSH_a = 0, saturated liquid)
@@ -364,7 +360,7 @@ export function pumpHeadFactor(
   // its top is not cavitating, and its impeller, drawing from the bottom,
   // sees subcooled liquid. What the two-phase branch below adds is the
   // loss to VOID displacing the liquid the impeller works on.
-  const npshAvailable = (suctionNode.fluid.pressure - saturationPressure(suctionNode.fluid.temperature)) / (pumpRho * g);
+  const npshAvailable = (suctionNode.fluid.pressure - coolant.saturationPressure(suctionNode.fluid.temperature)) / (pumpRho * g);
   const npshRequired = pump.npshRequired ?? 5;
   const liquidFactor = npshAvailable >= npshRequired
     ? 1.0
@@ -469,13 +465,14 @@ export function nodeBulkDensity(node: FlowNode): number {
  * weights, so the vapour draw's density and enthalpy describe one fluid.
  */
 export function nodeVaporDensity(node: FlowNode): number {
+  const coolant = coolantOf(node);
   const ev = node.otsg?.lastEval;
   const ncg = node.fluid.ncg;
   if (node.layers?.both) return nodeBulkDensity(node.layers.both.upper);
   if (!ev && node.fluid.phase === 'vapor') return nodeBulkDensity(node);
   let rho = ev
     ? otsgZoneDensity(node, ev.vSteamOut, 'vSteamOut')
-    : saturatedVaporDensity(node.fluid.temperature);
+    : coolant.saturatedVaporDensity(node.fluid.temperature);
   if (ncg && totalMoles(ncg) > 0) {
     const gasVolume = nodeGasVolume(node);
     if (gasVolume > 0) rho += ncgTotalMass(ncg) / gasVolume;
@@ -628,10 +625,11 @@ export function nodeWaterSpecificEnergy(node: FlowNode): number {
  * which ran up to ~40% low at the temperatures they actually matter at.
  */
 export function steamSpecificEnergy(node: FlowNode): number {
+  const coolant = coolantOf(node);
   if (node.layers?.both) return steamSpecificEnergy(node.layers.both.upper);
   const f = node.fluid;
   // Two-phase: the vapour over a pool is saturated, and u_g is exact.
-  if (f.phase === 'two-phase') return saturatedVaporEnergy(f.temperature);
+  if (f.phase === 'two-phase') return coolant.saturatedVaporEnergy(f.temperature);
   // Any water at all: it IS the vapour, so the node's own split is its u, and
   // using the node's own number is what makes the exchange leave the rest of
   // the node where it was.
@@ -643,20 +641,14 @@ export function steamSpecificEnergy(node: FlowNode): number {
   // harmonic-oscillator model every other gas uses, anchored on the steam
   // tables' own saturated-vapour value at the triple point so it lands on
   // their scale rather than a parallel one.
-  return thinSteamEnergy(f.temperature);
+  return coolant.thinVaporEnergy(f.temperature);
 }
 
 /** Specific internal energy of steam too thin to have a pressure of its own,
  *  J/kg at temperature T. */
 export function thinSteamEnergy(T: number): number {
-  return STEAM_TRIPLE_ENERGY + (steamIdealEnergy(T) - steamIdealEnergy(T_TRIPLE_K)) / M_H2O;
+  return WATER.thinVaporEnergy(T);
 }
-
-const T_TRIPLE_K = 273.16;
-const M_H2O = 0.018015;
-/** The steam tables' own u_g at the triple point, J/kg - the anchor that puts
- *  ideal-gas steam on the same scale as everything else water-side. */
-const STEAM_TRIPLE_ENERGY = saturatedVaporEnergy(T_TRIPLE_K);
 
 /**
  * Specific enthalpy (J/kg of WATER) of the water one zone of `node` delivers.
@@ -690,6 +682,7 @@ const STEAM_TRIPLE_ENERGY = saturatedVaporEnergy(T_TRIPLE_K);
 export function zoneWaterEnthalpy(
   node: FlowNode, zone: 'liquid' | 'vapor' | 'mixture', comp?: DrawComposition,
 ): number {
+  const coolant = coolantOf(node);
   // A draw that carries its own prices (a boiler tube's, read off the
   // partition's axial profile at the opening) is priced at them: the state
   // at the nozzle, not a section-wide figure.
@@ -710,7 +703,7 @@ export function zoneWaterEnthalpy(
   // temperature is in hand here, which is what makes the flat 37 J/mol-K this
   // used to carry replaceable at all (see steamInGasCp).
   const offset = comp?.dTGas !== undefined && zone !== 'liquid'
-    ? steamInGasCp(f.temperature + 0.5 * comp.dTGas) * comp.dTGas
+    ? coolant.vaporCp(f.temperature + 0.5 * comp.dTGas) * comp.dTGas
     : 0;
   if (f.phase !== 'two-phase' || zone === 'mixture') {
     // No water: nothing to price (the caller's water share is zero too)
@@ -719,9 +712,9 @@ export function zoneWaterEnthalpy(
   }
   const T = f.temperature;
   if (zone === 'liquid') {
-    return saturatedLiquidEnergy(T) + f.pressure / saturatedLiquidDensity(T);
+    return coolant.saturatedLiquidEnergy(T) + f.pressure / coolant.saturatedLiquidDensity(T);
   }
-  return saturatedVaporEnergy(T) + saturationPressure(T) / saturatedVaporDensity(T) + offset;
+  return coolant.saturatedVaporEnergy(T) + coolant.saturationPressure(T) / coolant.saturatedVaporDensity(T) + offset;
 }
 
 /**
@@ -1296,6 +1289,7 @@ function otsgProfileDraw(
 export function streamCriticalFlow(
   node: FlowNode, comp: Pick<DrawComposition, 'wLiquid' | 'wMixture' | 'wVapor' | 'rho' | 'hZone'>, P0: number,
 ): CriticalFlow {
+  const coolant = coolantOf(node);
   if (node.layers?.both && comp.wMixture < 1) {
     // (A draw on both goes on as one mixture, at the water's temperature)
     const { lower, upper } = node.layers.both, all = { wLiquid: 0, wMixture: 1, wVapor: 0 };
@@ -1307,14 +1301,15 @@ export function streamCriticalFlow(
   if (comp.hZone && tube && tube.P < P_CRITICAL) {
     // A boiler tube's state varies along it: the state at this opening
     const h = comp.wLiquid * comp.hZone[0] + comp.wMixture * comp.hZone[1] + comp.wVapor * comp.hZone[2];
-    const only = { P0, P: tube.P, gas: 0, gasMolesPerKg: 0, gasCp: 0 };
+    requireWater(node, 'a boiler tube');
+    const only = { coolant, P0, P: tube.P, gas: 0, gasMolesPerKg: 0, gasCp: 0 };
     if (h <= saturatedLiquidEnthalpy(tube.P)) {
       const T = tempOfSubcooledU(h - tube.P / comp.rho, tube.P);
-      return criticalFlow({ ...only, T, rho: comp.rho, water: 1, gamma: steamGamma(T) });
+      return criticalFlow({ ...only, T, rho: comp.rho, water: 1, gamma: coolant.vaporGamma(T) });
     }
     const at = stateAtPh(tube.P, h);
     return criticalFlow({
-      ...only, T: at.T, rho: 1 / at.v, water: at.phase === 'vapor' ? 0 : 1 - at.quality, gamma: steamGamma(at.T),
+      ...only, T: at.T, rho: 1 / at.v, water: at.phase === 'vapor' ? 0 : 1 - at.quality, gamma: coolant.vaporGamma(at.T),
     });
   }
   let water = comp.wLiquid, gas = 0;
@@ -1329,9 +1324,9 @@ export function streamCriticalFlow(
   const T = f.temperature;
   const gasMolesPerKg = gas > 0 ? totalMoles(ncg!) / ncgTotalMass(ncg!) : 0;
   return criticalFlow({
-    P0, P: f.pressure, T, rho: comp.rho, water, gas, gasMolesPerKg,
+    coolant, P0, P: f.pressure, T, rho: comp.rho, water, gas, gasMolesPerKg,
     gasCp: gas > 0 ? mixtureCp(ncg!, T) : 0,
-    gamma: gas > 0 ? steamNcgGamma(ncg!, Math.max(0, 1 - water - gas) / gas * ncgTotalMass(ncg!) / M_H2O, T) : steamGamma(T),
+    gamma: gas > 0 ? coolant.mixedGamma(ncg!, Math.max(0, 1 - water - gas) / gas * ncgTotalMass(ncg!) / coolant.molarMass, T) : coolant.vaporGamma(T),
   });
 }
 
@@ -1638,13 +1633,14 @@ export function computeChokeLimit(conn: FlowConnection, h: ConnectionHydraulics)
  * story - and that is the regime the correlations above are most solid in.
  */
 export function drawViscosity(node: FlowNode, draw: DrawComposition): number {
+  const coolant = coolantOf(node);
   const T = node.fluid.temperature;
   const ncg = node.fluid.ncg;
   const muGas = ncg && totalMoles(ncg) > 0 ? mixtureViscosity(ncg, T) : 0;
 
-  const muLiquid = liquidViscosity(T);
+  const muLiquid = coolant.liquidViscosity(T);
   const rhoVapor = nodeVaporDensity(node);
-  const muVapor = rhoVapor > 0 ? waterViscosity(T, rhoVapor) : muLiquid;
+  const muVapor = rhoVapor > 0 ? coolant.vaporViscosity(T, rhoVapor) : muLiquid;
   // McAdams on the node's own quality; x = 0 or 1 recovers the pure phases.
   const x = Math.min(1, Math.max(0, node.fluid.quality ?? 0));
   const muMixture = 1 / (x / muVapor + (1 - x) / muLiquid);
@@ -1888,7 +1884,7 @@ export function computeConnectionHydraulics(
       // the whole curve scales down with what the suction can supply
       // (cavitation, vapor in the pump: see pumpHeadFactor)
       const headFactor = pumpHeadFactor(pump, pumpNode, pumpRho);
-      const rhoLiquid = pumpRatingDensity(pumpNode.fluid.temperature, pumpRho);
+      const rhoLiquid = pumpRatingDensity(coolantOf(pumpNode), pumpNode.fluid.temperature, pumpRho);
 
       // Decomposition for implicit momentum: a constant shutoff term, a linear
       // one and a quadratic that composes with pipe friction (pump-curve.ts).

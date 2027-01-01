@@ -43,8 +43,8 @@ import {
 import { levelOf, nodeVoidProfile, steamRising } from './phase-profile';
 import { nodeGasVolume } from '../mixture-properties';
 import { churchillFrictionFactor } from '../pipe-friction';
-import { mixtureCp, mixtureThermalConductivity, mixtureViscosity, steamInGasCpMolar, M_H2O_KG_PER_MOL } from '../gas-properties';
-import { waterThermalConductivity, waterViscosity } from '../steam-transport';
+import { mixtureCp, mixtureThermalConductivity, mixtureViscosity } from '../gas-properties';
+import { coolantOf } from '../coolant';
 
 const G = 9.81;
 /** Sharp-edged gap under the bundle. */
@@ -69,20 +69,21 @@ export interface RisingGas {
 interface Film { wall: number; k: number; mu: number; rho: number; cp: (T: number) => number }
 
 function filmAt(node: FlowNode, wall: number, steam: boolean, cache?: ConvectionNodeProps): Film {
+  const coolant = coolantOf(node);
   const room = vaporPropsFor(node, cache);
   const ncg = node.fluid.ncg;
   const x = steam || !ncg ? 0 : room.nNcg / (room.nNcg + room.nSteam);
-  const M = steam ? M_H2O_KG_PER_MOL : room.M;
+  const M = steam ? coolant.molarMass : room.M;
   const cooler = node.fluid.temperature / wall;
   // Steam's own density: its share of the room's moles, expanded to the film
-  const rhoSteam = room.rho_g * (1 - x) * M_H2O_KG_PER_MOL / room.M * cooler;
+  const rhoSteam = room.rho_g * (1 - x) * coolant.molarMass / room.M * cooler;
   const water = x < 1;
-  const k = (water ? (1 - x) * waterThermalConductivity(wall, rhoSteam) : 0) + (x > 0 ? x * mixtureThermalConductivity(ncg!, wall) : 0);
-  const mu = (water ? (1 - x) * waterViscosity(wall, rhoSteam) : 0) + (x > 0 ? x * mixtureViscosity(ncg!, wall) : 0);
+  const k = (water ? (1 - x) * coolant.vaporConductivity(wall, rhoSteam) : 0) + (x > 0 ? x * mixtureThermalConductivity(ncg!, wall) : 0);
+  const mu = (water ? (1 - x) * coolant.vaporViscosity(wall, rhoSteam) : 0) + (x > 0 ? x * mixtureViscosity(ncg!, wall) : 0);
   if (!(k > 0) || !(mu > 0)) throw new Error(`[RisingGas] '${node.id}': gas at ${wall} K has k=${k}, mu=${mu}.`);
   return {
     wall, k, mu, rho: room.rho_g * M / room.M * cooler,
-    cp: T => ((water ? (1 - x) * steamInGasCpMolar(T) : 0) + (x > 0 ? x * mixtureCp(ncg!, T) : 0)) / M,
+    cp: T => ((water ? (1 - x) * coolant.vaporCpMolar(T) : 0) + (x > 0 ? x * mixtureCp(ncg!, T) : 0)) / M,
   };
 }
 

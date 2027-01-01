@@ -5,6 +5,7 @@
  *
  * Usage: npx tsx scripts/test-two-region.ts
  */
+import { WATER } from '../src/simulation/coolant';
 import { test, assert, assertBetween, report } from './lib/sim-harness';
 import { Rig, type Ports } from './lib/two-region-vessel';
 import { saturatedSteam, saturatedWater, type Stuff, type Vessel } from '../src/simulation/two-region';
@@ -16,7 +17,7 @@ const V = 51, AREA = 3.7, T0 = saturationTemperature(155e5);
 const surge = { W: 130, h: saturatedLiquidEnthalpy(saturationPressure(563)) };
 const pressurizer = (ports: (t: number, v: Vessel) => Ports, tol?: number): Rig =>
   new Rig(V, AREA, saturatedWater(28, T0), saturatedSteam(V - 28, T0), ports, tol);
-const single = (r: Rig): number => solveMixtureState(r.mass, r.energy, r.volume, undefined, 600).pressure;
+const single = (r: Rig): number => solveMixtureState(r.mass, r.energy, r.volume, undefined, 600, WATER).pressure;
 function booksClose(r: Rig, m0: number, U0: number): void {
   assert(Math.abs(r.mass - m0 - r.net.m) < 1e-10 * m0, `mass off by ${r.mass - m0 - r.net.m} kg`);
   assert(Math.abs(r.energy - U0 - r.net.U) < 1e-10 * U0, `energy off by ${r.energy - U0 - r.net.U} J`);
@@ -26,7 +27,7 @@ test('an insurge squeezes the steam as if it were alone', () => {
   const r = pressurizer(() => ({ floorIn: surge })).run(30);
   const s: Stuff = saturatedSteam(V - 28, T0), n = 2000, d = (r.v.upper.V - (V - 28)) / n;
   let U = s.U, room = V - 28;
-  const P = (e: number, x: number): number => solveMixtureState(s.m, e, x, undefined, 620).pressure;
+  const P = (e: number, x: number): number => solveMixtureState(s.m, e, x, undefined, 620, WATER).pressure;
   for (let i = 0; i < n; i++) { U -= P(U - P(U, room) * d / 2, room + d / 2) * d; room += d; }
   assertBetween(r.v.P / P(U, room), 0.999, 1.001, 'pressure over that of the steam squeezed on its own');
   assert(r.v.P > 185e5 && single(r) < 155e5, `${r.v.P} Pa, and one node ${single(r)} Pa`);

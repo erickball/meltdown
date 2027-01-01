@@ -42,6 +42,7 @@
  *    component is edited (the audit skips them for that reason).
  */
 
+import { coolantOf } from './coolant';
 import { adoptUndividedWalls } from './wall-sections';
 import { leakArea } from './building-leakage';
 import { fansOf } from './building-exhaust';
@@ -54,7 +55,6 @@ import { coreBedFill } from './operators/pebble-spill';
 import { coreFuelState } from './core-grid';
 import { R_GAS, GasComposition } from './gas-properties';
 import { nodeGasVolume } from './mixture-properties';
-import * as Water from './water-properties';
 import { hxBundleCount, hxTubeNodeId } from './hx-bundles';
 import { assignFlowConnectionIds } from './connection-ids';
 import { createSimulationFromPlant } from './factory';
@@ -69,10 +69,11 @@ import { carryElectricalState, writeElectricalToPlant } from './electrical';
 
 /** Liquid volume fraction of a node (what fillLevel means). */
 function liquidVolumeFraction(node: FlowNode): number {
+  const coolant = coolantOf(node);
   const f = node.fluid;
   if (f.phase === 'liquid') return 1;
   if (f.phase === 'vapor') return 0;
-  const rho_f = Water.saturatedLiquidDensity(f.temperature);
+  const rho_f = coolant.saturatedLiquidDensity(f.temperature);
   const liquidVolume = (f.mass * (1 - f.quality)) / rho_f;
   // fillLevel is defined on [0,1]; table roundoff can put the ratio a hair
   // outside, which is not a physical statement worth preserving
