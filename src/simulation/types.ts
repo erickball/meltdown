@@ -487,6 +487,8 @@ export interface PhaseTraffic {
 }
 
 export interface FlowNode {
+  /** It has been said that the liquid here is too hot to last (liquid-limits.ts). */
+  saidBreaksDown?: boolean;
   id: string;
   /** The fuel a core of one node holds, from `bottom` to `top` metres above
    *  its floor, as the resistance the whole of it is to the whole flow. A hole

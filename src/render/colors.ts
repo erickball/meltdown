@@ -1,4 +1,4 @@
-import { Fluid } from '../types';
+import { Fluid, PlantState } from '../types';
 import {
   saturationPressure,
   saturationTemperature,
@@ -17,6 +17,8 @@ import {
   R_GAS,
 } from '../simulation/gas-properties';
 import { incandescentColor } from './incandescence';
+import { coolantById } from '../simulation/coolant';
+import { portCoolant } from '../simulation/plant-coolants';
 
 /**
  * The NCG partial pressure (Pa) a display fluid's stamped moles represent,
@@ -204,6 +206,8 @@ export function massQualityToVolumeFraction(
   fluid?: Fluid
 ): number {
   const x = Math.max(0, Math.min(1, quality));
+  const plain = fluid && plainColors({ ...fluid, phase: 'two-phase', quality: x });
+  if (plain) return plain.quality;
 
   // Saturation is set by the STEAM pressure, not the total: the fluid says
   // which its own pressure is (see steamPressureOf).
@@ -246,7 +250,42 @@ function colorReferenceTemp(steamPressure: number): number {
   return getSaturationTemp(steamPressure);
 }
 
+/**
+ * Salts and metals: what each looks like, from just melted to 800 C. Nitrate
+ * melts straw-coloured and darkens as it is heated, FLiBe is nearly clear
+ * (tinted here so as to be seen), and lead is a bright grey.
+ */
+const PLAIN_LIQUID_COLORS: Record<string, [RGB, RGB]> = {
+  nitrate: [{ r: 226, g: 200, b: 112 }, { r: 190, g: 110, b: 40 }],
+  flibe: [{ r: 96, g: 176, b: 150 }, { r: 170, g: 232, b: 190 }],
+  lead: [{ r: 104, g: 108, b: 122 }, { r: 190, g: 184, b: 186 }],
+  'lead-bismuth': [{ r: 112, g: 98, b: 124 }, { r: 200, g: 178, b: 200 }],
+};
+
+/** The colours of a salt or metal and of the gas over it, and the share of the
+ *  space that gas fills. Null for water. */
+function plainColors(fluid: Fluid): { liquid: RGB; vapor: RGB; quality: number } | null {
+  if (!fluid.coolant || fluid.coolant === 'water') return null;
+  const c = coolantById(fluid.coolant), ramp = PLAIN_LIQUID_COLORS[c.id];
+  if (!ramp) throw new Error(`[Colors] no colour for ${c.name}`);
+  const T = Math.max(c.triplePoint, Math.min(c.criticalTemperature, fluid.temperature));
+  const x = fluid.phase === 'liquid' ? 0 : fluid.phase === 'vapor' ? 1 : fluid.quality ?? 0;
+  const gas = x / c.saturatedVaporDensity(T), liquid = (1 - x) / c.saturatedLiquidDensity(T);
+  return {
+    liquid: lerpRGB(ramp[0], ramp[1], (T - c.triplePoint) / (1073 - c.triplePoint)),
+    vapor: fluid.ncg && totalMoles(fluid.ncg) > 0 ? getNcgColor(fluid.ncg, T) : getGasDisplayColor('Ar', T),
+    quality: gas / (gas + liquid),
+  };
+}
+
+/** The colour of a salt or metal alone, for a speckle of it; null for water. */
+export function plainLiquidColor(fluid: Fluid): RGB | null {
+  return plainColors(fluid)?.liquid ?? null;
+}
+
 export function getFluidColor(fluid: Fluid): string {
+  const plain = plainColors(fluid);
+  if (plain) return rgbToString(lerpRGB(plain.liquid, plain.vapor, plain.quality), 1.0);
   const T = fluid.temperature;
   const T_sat = colorReferenceTemp(steamPressureOf(fluid));
 
@@ -395,6 +434,8 @@ function getNcgColor(ncg: GasComposition, temperature?: number): RGB {
 // Get liquid and vapor colors at saturation for two-phase rendering
 // Returns volumeFraction (not mass quality) for proper visual representation
 export function getTwoPhaseColors(fluid: Fluid): { liquid: RGB; vapor: RGB; quality: number } {
+  const plain = plainColors(fluid);
+  if (plain) return plain;
   const massQuality = fluid.quality ?? 0.5;
   // Convert mass quality to volume fraction for visual display
   // Volume fraction represents what fraction of SPACE is occupied by vapor
@@ -764,7 +805,8 @@ interface LegendItem {
 export function renderColorLegend(
   ctx: CanvasRenderingContext2D,
   canvasWidth: number,
-  canvasHeight: number
+  canvasHeight: number,
+  plant: PlantState
 ): void {
   const legendHeight = 24;
   const itemHeight = 14;
@@ -780,6 +822,18 @@ export function renderColorLegend(
     { label: 'Steam', gradient: STEAM_GRADIENT_STOPS },
     { label: 'Air', color: rgbToString(getAirColor()) },
   ];
+  // Salts and metals, where the plant has any
+  const held = new Set<string>();
+  for (const c of plant.components.values()) {
+    for (const port of c.type === 'heatExchanger' ? ['tube', 'shell'] : ['']) {
+      const id = portCoolant(c, port);
+      if (id) held.add(id);
+    }
+  }
+  items.splice(1, 0, ...[...held].map(id => {
+    const name = coolantById(id).name;
+    return { label: name[0].toUpperCase() + name.slice(1), gradient: PLAIN_LIQUID_COLORS[id] };
+  }));
 
   // Add all gas species; temperature-ramped species (helium) get a
   // cold->hot gradient swatch so the legend matches what's on screen

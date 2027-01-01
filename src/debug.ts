@@ -43,6 +43,7 @@ import { basematErodedDepth } from './simulation/operators/mcci';
 import { coreShape } from './simulation/operators/rod-collapse';
 import { trisoFailedFraction } from './simulation/triso';
 import type { FlowNode } from './simulation/types';
+import { coolantOf, WATER } from './simulation/coolant';
 import { pressureAtEnd } from './simulation/operators/connection-hydraulics';
 import { terrainHeightAt } from './simulation/terrain';
 import {
@@ -556,6 +557,17 @@ export function updateDebugPanel(
       }
       html += '<br>';
 
+      // Anything but water: the water figures below mean nothing to it. What
+      // matters is how far it is from freezing.
+      const liquid = coolantOf(node);
+      if (liquid !== WATER) {
+        html += `<span style="font-size: 9px; color: #888; margin-left: 10px;">${liquid.name}, ρ=${formatDensity(massKg / node.volume)}, ` +
+          `level ${(100 * nodeLiquidLevelFraction(node)).toFixed(1)}%, ` +
+          `${(node.fluid.temperature - liquid.triplePoint).toFixed(0)} K above freezing` +
+          `${ncgMoles > 0 ? `, cover gas ${ncgMoles.toFixed(0)} mol` : ''}</span><br>`;
+        continue;
+      }
+
       // === LINE 2: Density (total), specific internal energy (steam), water state ===
       const rho = massKg / node.volume; // Total density (includes NCG mass, which is small)
       // Subtract NCG energy to get steam-only energy
@@ -785,13 +797,16 @@ export function updateDebugPanel(
     // Show total mass for conservation check (exclude boundary nodes like atmosphere)
     // Break down by substance: water/steam vs NCG species
     let totalWaterMass = 0;
+    const otherLiquids: Record<string, number> = {}; // kg by name
     let totalEnergy = 0;
     const ncgTotals: Record<string, number> = {}; // moles by species
 
     for (const [, node] of state.flowNodes) {
       // Skip boundary nodes (atmosphere, etc.) - they have effectively infinite mass/energy
       if (node.isBoundary) continue;
-      totalWaterMass += node.fluid.mass;
+      const held = coolantOf(node);
+      if (held === WATER) totalWaterMass += node.fluid.mass;
+      else otherLiquids[held.name] = (otherLiquids[held.name] ?? 0) + node.fluid.mass;
       totalEnergy += node.fluid.internalEnergy;
 
       // Sum up NCG by species
@@ -823,6 +838,10 @@ export function updateDebugPanel(
       html += ` <span style="color: #f88;" title="${tip}">(+${(releasedWater / 1000).toFixed(2)}t released)</span>`;
     }
     html += `<br>`;
+
+    for (const [name, kg] of Object.entries(otherLiquids)) {
+      html += `<span class="debug-label">${name}:</span> <span class="debug-value">${(kg / 1000).toFixed(2)} tons</span><br>`;
+    }
 
     // NCG breakdown
     const ncgSpeciesList = Object.entries(ncgTotals).filter(([, moles]) => moles > 0.1);

@@ -45,6 +45,7 @@ import {
   getFluidColor,
   iceBasketColor,
   getTwoPhaseColors,
+  plainLiquidColor,
   getFuelColor,
   rgbToString,
   COLORS,
@@ -373,6 +374,8 @@ function createTwoPhasePattern(
  * Get fluid color as RGB object for pattern creation.
  */
 function getFluidColorRGB(fluid: Fluid, isVapor: boolean = false): RGB {
+  const plain = plainLiquidColor(fluid);
+  if (plain && !isVapor) return plain;
   // Get temperature-based blue color for liquid water
   const T = fluid.temperature || 293;
   const T_norm = Math.max(0, Math.min(1, (T - 273) / (647 - 273)));
@@ -637,6 +640,9 @@ export function calculateNcgFraction(fluid: Fluid): number {
   // Get NCG visualization to check if there's meaningful NCG
   const ncgViz = getNcgVisualization(fluid.ncg);
   if (!ncgViz || ncgViz.totalMoles <= 0) return 0;
+
+  // (a salt or a metal has next to no vapour: what is over it is the gas)
+  if (fluid.coolant && fluid.coolant !== 'water') return 1;
 
   // NCG partial pressure from moles using ideal gas law: P = nRT/V
   // Use fluid.volume if available (simulation mode), otherwise V=1 (construction mode)

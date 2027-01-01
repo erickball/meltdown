@@ -543,6 +543,8 @@ function init() {
       // take the half-edited field away. This is the only passive refresh;
       // every edit resyncs itself.
       if (!scenarioPanelHasFocus()) syncScenarioUI();
+    } else if (event.type === 'liquid-limit') {
+      showNotification(event.message, 'warning', 15000);
     } else if (event.type === 'washed-away') {
       showNotification(event.message, 'error', 15000);
     } else if (event.type === 'shake') {
@@ -2186,6 +2188,12 @@ function init() {
     componentDialog.showEdit(component as Record<string, any>, (properties) => {
       if (properties) {
         constructionManager.updateComponent(componentId, properties);
+        const refused = constructionManager.takeRefusal();
+        if (refused) {
+          abandonLiveEdit(liveSnap);
+          showNotification(refused, 'warning');
+          return;
+        }
 
         // Round-trip audit: re-read every dialog field from the updated model
         // and fail LOUDLY if anything the user submitted didn't stick. Every

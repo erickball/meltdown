@@ -80,6 +80,7 @@ export type GameEventType =
   | 'scenario'
   | 'shake'
   | 'washed-away'
+  | 'liquid-limit'          // a liquid is hotter than it lasts
   | 'electrical';
 
 export interface GameEvent {
@@ -93,7 +94,7 @@ export interface GameEvent {
  *  (speed warnings, auto-slowdown, transient alarms) are notifications. */
 export const HISTORY_EVENT_TYPES: ReadonlySet<GameEventType> = new Set<GameEventType>([
   'scram', 'scram-reset', 'component-burst', 'detonation', 'burst-candidate-cleared', 'scenario', 'shake',
-  'simulation-error', 'washed-away', 'electrical',
+  'simulation-error', 'washed-away', 'electrical', 'liquid-limit',
 ]);
 
 export class GameLoop {

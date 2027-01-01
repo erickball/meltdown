@@ -5,6 +5,7 @@
  */
 import { BuildingLeakOperator } from '../building-leakage';
 import { ExhaustFilterOperator } from '../building-exhaust';
+import { LiquidLimitsOperator } from './liquid-limits';
 import { DetonationWatchOperator } from './detonation';
 import type { RK45Solver } from '../rk45-solver';
 import { ElectricalOperator } from '../electrical';
@@ -76,6 +77,7 @@ export function addStandardOperators(solver: RK45Solver): void {
   solver.addConstraintOperator(new RodCollapseOperator()); // fuel rods come down as rubble
   solver.addConstraintOperator(new CorePlateOperator()); // ...and through the plate they stood on
   solver.addConstraintOperator(new ExhaustFilterOperator());
+  solver.addConstraintOperator(new LiquidLimitsOperator());
   solver.addConstraintOperator(new BuildingLeakOperator()); // after BurstCheck: how hot the walls are
   solver.addConstraintOperator(new DetonationWatchOperator(combustion)); // Says when a flame would detonate (postAccept)
   solver.addConstraintOperator(new FlowDynamicsConstraintOperator()); // Only computes steady-state for display
