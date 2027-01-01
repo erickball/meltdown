@@ -528,6 +528,10 @@ function init() {
     } else if (event.type === 'component-burst') {
       // LOCA - component rupture event: hold the banner 30 s unless dismissed
       showNotification(event.message, 'error', 30000);
+    } else if (event.type === 'detonation') {
+      showNotification(event.message, 'error', 30000);
+      plantCanvas.startShake(1.2, 16);
+      flashScreen();
     } else if (event.type === 'scenario') {
       // A preset's scripted accident sequence just acted on the plant
       showNotification('Scenario: ' + event.message, 'warning', 15000);
@@ -6713,6 +6717,18 @@ function syncSimulationToVisuals(simState: SimulationState, plantState: PlantSta
       // Power would come from TurbineCondenserOperator - TODO: sync this
     }
   }
+}
+
+/**
+ * The light of a detonation over the view: one flash that fades, and none on top
+ * of another, so that several rooms going off together do not flicker.
+ */
+function flashScreen(): void {
+  if (document.querySelector('.detonation-flash')) return;
+  const flash = document.createElement('div');
+  flash.className = 'detonation-flash';
+  flash.addEventListener('animationend', () => flash.remove());
+  document.body.appendChild(flash);
 }
 
 function showNotification(message: string, type: 'info' | 'warning' | 'error' = 'info', durationMs?: number): void {

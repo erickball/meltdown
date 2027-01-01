@@ -89,6 +89,11 @@ Design pressure is 1.84 bar absolute, and this building bursts at 3.2.
   it boils none of itself off in the flame, which a real one would a little.
 - The film also costs the bed some of the cold it had in a blowdown: in the test's
   small building the peak went from 2.13 to 2.25 bar.
+- **Detonation is announced, not simulated** (`operators/detonation.ts`): a flash, a shake and
+  a message when a flame would be choked by the sound in its own burnt gas with room for
+  three detonation cells, which is when it happened in the FLAME channel.
+  Lit at 25 min the bed goes over, at both levels without fans and at the lower one
+  with them, and the rooms do not. Lit from 5 min nothing does.
 - A room burns as one mixture, burnt and unburnt together, so the flame slows as
   the average gets leaner and leaves some oxygen that a real one would have used.
 - The flame gets from one room to the next only with hot gas flowing. Lit in the

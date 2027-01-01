@@ -41,6 +41,7 @@ const contents = (n: FlowNode): string => {
   const pct = (x: number): string => (100 * x / (totalMoles(g) + steam)).toFixed(1);
   return `H2 ${pct(g.H2)} O2 ${pct(g.O2)} steam ${pct(steam)}% ${(n.fluid.temperature - 273.15).toFixed(0)}C`;
 };
+const detonated = new Set<string>();
 let peak = 0, bedPeak = 0, next = 0, lit = false;
 while (sim.state.time < END - 1e-6) {
   const s = sim.state, lower = s.flowNodes.get(low)!;
@@ -73,6 +74,10 @@ while (sim.state.time < END - 1e-6) {
     bedPeak = Math.max(bedPeak, ...bed.map(id => nodePressure(sim.state, id)));
   }
   const now = sim.state;
+  for (const room of rooms) {
+    const d = now.flowNodes.get(room)!.detonation;
+    if (d?.said && !detonated.has(room)) { detonated.add(room); console.log(`${room} would have detonated: ${d.speed.toFixed(0)} m/s in ${(100 * d.hydrogen).toFixed(0)}% hydrogen`); }
+  }
   if (now.time >= next) {
     next = now.time + (lit && now.time < LIGHT + 60 ? 5 : 100);
     const ice = Array.from({ length: ICE_LEVELS }, (_, k) => now.thermalNodes.get(iceNodeId('ice-1', k))!.mass).reduce((a, b) => a + b);

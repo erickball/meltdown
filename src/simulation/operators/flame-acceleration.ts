@@ -46,7 +46,7 @@
  * by what they cost the flow (FlowNode.fittings, heads), spread along its length.
  *
  * GUESSES: the factor CLOSED_ROOM_FLOW, the one drag coefficient, c doing both jobs,
- * and l as the eddy size in a room as in a duct. LEFT OUT: detonation and shocks;
+ * and l as the eddy size in a room as in a duct. LEFT OUT: shocks, and detonation (detonation.ts says when one would start);
  * flames going out in narrow gaps or when stirred too hard; gas let out sideways,
  * which slows a flame a great deal; buoyancy, which carries the weakest ones.
  * And in a long smooth pipe the flow is taken as settled after ten diameters or so,
@@ -163,12 +163,23 @@ export function flameSpeed(laminar: number, mixture: FlameMixture, space: FlameS
   return 1 / (1 / (expansion * S * folding) + 1 / burntSoundSpeed);
 }
 
-/** 1/s: how often a flame could cross a node, from its gas (`gas`, the node itself unless its water is apart) and what stands in it. */
-export function nodeFlameRate(
+/** Whether a flame's own pace has reached the speed of sound in the burnt gas (the two are in series in flameSpeed). */
+export const choked = (f: { speed: number; burntSoundSpeed: number }): boolean => f.speed >= f.burntSoundSpeed / 2;
+
+/** How a flame goes through a node. */
+export interface NodeFlame {
+  /** m/s over the ground, and how often that would take it across (1/s). */
+  speed: number; rate: number;
+  burntSoundSpeed: number; areaPerVolume: number;
+}
+
+/** The flame a node would have, from its gas (`gas`, the node itself unless its water is apart) and what stands in it. */
+export function nodeFlame(
   state: SimulationState, node: FlowNode, gas: FlowNode, touching: readonly ConvectionConnection[], steamMoles: number, laminar: number,
-): number {
-  if (!(laminar > 0)) return 0;
+): NodeFlame | undefined {
+  if (!(laminar > 0)) return undefined;
   const mixture = flameMixture(gas.fluid.ncg!, steamMoles, gas.fluid.temperature, nodeGasVolume(gas));
   const space = flameSpace(state, node, touching);
-  return flameSpeed(laminar, mixture, space) / space.path;
+  const speed = flameSpeed(laminar, mixture, space);
+  return { speed, rate: speed / space.path, burntSoundSpeed: mixture.burntSoundSpeed, areaPerVolume: space.areaPerVolume };
 }

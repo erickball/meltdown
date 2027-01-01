@@ -469,6 +469,8 @@ export interface FlowNode {
   hydraulicDiameter: number;        // m - for heat transfer correlations
   flowArea: number;                 // m² - cross-sectional flow area
   height?: number;                  // m - vertical height (for phase separation)
+  /** The flame its gas would have, or had when it caught fire, if that would detonate; and whether it has been said (detonation.ts). */
+  detonation?: { speed: number; hydrogen: number; said: boolean };
   passageLength?: number;           // m - from end to end, for a pipe or a bundle of tubes. Absent for a room or a vessel
   fittings?: number;                // velocity heads lost in a pipe's bends, tees and ends (pipeFittings in factory.ts)
 

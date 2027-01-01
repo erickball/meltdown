@@ -7,6 +7,7 @@
 import { test, assert, assertBetween, report, buildSim, buildSimFromFile, nodePressure, run } from './lib/sim-harness';
 import { CLOSED_ROOM_FLOW, flameMixture, flameSpace, flameSpeed, type FlameSpace } from '../src/simulation/operators/flame-acceleration';
 import { HydrogenCombustionRateOperator, laminarBurningVelocity } from '../src/simulation/operators/combustion';
+import { detonates, detonationCellWidth } from '../src/simulation/operators/detonation';
 import { createGasComposition, gasParticipant, reactionEnergyRelease } from '../src/simulation/gas-properties';
 import { waterVaporParticipant } from '../src/simulation/graphite';
 import { iceLevelNodeId, iceNodeId } from '../src/simulation/operators/ice-bed';
@@ -134,6 +135,61 @@ test('gas over water of another temperature burns as gas, and water there is not
   const dry = rise(false, 0);
   assertBetween(rise(true, 0) / dry, 0.99, 1.01, 'of the rise in a dry tank, with two regions');
   assert(rise(true, 0.3) > 0.7 * dry, 'the water puts the flame out');
+});
+
+const cellMm = (h2: number, steam = 0): number => {
+  const air = 1 - h2 - steam;
+  return 1e3 * detonationCellWidth(createGasComposition({ H2: h2, O2: 0.21 * air, N2: 0.79 * air }), steam);
+};
+
+test('detonation cells are as wide as measured', () => {
+  // NUREG/CR-6213 tables B-3 and B-7 (300 K; with steam 410 K, and 30% of what is not steam hydrogen)
+  for (const [h2, steam, mm] of [[0.30, 0, 9], [0.25, 0, 12], [0.20, 0, 42], [0.175, 0, 84], [0.27, 0.10, 15], [0.255, 0.15, 30]]) {
+    console.log(`    ${100 * h2}% H2, ${100 * steam}% steam: ${cellMm(h2, steam).toFixed(0)} mm against ${mm}`);
+    assertBetween(cellMm(h2, steam) / mm, 0.4, 3, 'of the width measured');
+  }
+  assert(cellMm(0.14) > 400 && cellMm(0.10) > 1e4 && cellMm(0.15, 0.3) > 500, 'lean or steamy gas detonates as easily');
+});
+
+test('a flame detonates where it did in the FLAME channel', () => {
+  // (F-23, at 14.5% with baffles, did not and F-22, at 15%, did: too near to hold the model to)
+  for (const [what, space, h2, did] of [
+    ['bare F-10', BARE, 0.123, false], ['bare F-11', BARE, 0.129, false], ['bare F-8', BARE, 0.184, false],
+    ['bare F-12', BARE, 0.247, true], ['bare F-14', BARE, 0.30, true], ['baffles F-22', BAFFLES, 0.15, true],
+  ] as Array<[string, FlameSpace, number, boolean]>) {
+    const g = createGasComposition({ H2: h2, O2: 0.21 * (1 - h2), N2: 0.79 * (1 - h2) });
+    const { burntSoundSpeed } = flameMixture(g, 0, 298, 8.314 * 298 / 101325), S = speed(h2, space);
+    console.log(`    ${what}: ${S.toFixed(0)} m/s, goes over at ${(burntSoundSpeed / 2).toFixed(0)}; cells ${cellMm(h2).toFixed(0)} mm`);
+    assert(detonates({ speed: S, burntSoundSpeed }, 4 / space.areaPerVolume, detonationCellWidth(g, 0)) === did, `${what} ${did ? 'does not detonate' : 'detonates'}`);
+  }
+});
+
+test('a burn says once that it would detonate, and a lean one does not', () => {
+  const said = (h2: number, length: number): number => {
+    const sim = buildSim([['p', {
+      id: 'p', type: 'pipe', label: 'Pipe', position: { x: 0, y: 0 }, rotation: 0, elevation: 0, diameter: 0.5, length, thickness: 0.05,
+      pressureRating: 60, ports: [], fluid: { temperature: 320, pressure: 1000, phase: 'vapor', quality: 1, flowRate: 0 },
+      initialNcg: { N2: 0.79 * (1 - h2), O2: 0.21 * (1 - h2), H2: h2 },
+    }]] as never, []);
+    let events = 0;
+    // (run() throws events away)
+    const go = (steps: number, dt: number): void => {
+      for (let k = 0; k < steps; k++) {
+        sim.state = sim.solver.advance(sim.state, dt).state;
+        for (const e of sim.state.pendingEvents ?? []) if (e.type === 'detonation') { events++; console.log(`    ${e.message}`); }
+        sim.state.pendingEvents = [];
+      }
+    };
+    go(5, 0.2);
+    assert(events === 0, 'it detonates unlit');
+    const wall = sim.state.thermalNodes.get('p-wall')!;
+    sim.state.thermalNodes.set('spark', { ...wall, id: 'spark', temperature: 1500, mass: 1e3, surfaceArea: 1e-4 });
+    sim.state.convectionConnections.push({ id: 'spark-gas', thermalNodeId: 'spark', flowNodeId: 'p', surfaceArea: 1e-4, characteristicDiameter: 0.01 });
+    go(20, 0.05);
+    return events;
+  };
+  assert(said(0.3, 30) === 1, 'rich gas in a pipe does not say so once');
+  assert(said(0.1, 30) === 0, '10% hydrogen detonates');
 });
 
 test('a flame in a pipe has the pipe to run up in', () => {

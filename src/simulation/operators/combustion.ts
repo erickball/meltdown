@@ -112,7 +112,7 @@ import {
 import { waterVaporParticipant } from '../graphite';
 import { steamSpecificEnergy } from './connection-hydraulics';
 import { nodeGasVolume } from '../mixture-properties';
-import { nodeFlameRate } from './flame-acceleration';
+import { nodeFlame, type NodeFlame } from './flame-acceleration';
 
 /** Smooth logistic gate: ~0 below (x0 - few*width), ~1 above (x0 + few*width) */
 function gateAbove(x: number, x0: number, width: number): number {
@@ -377,8 +377,17 @@ const THIRD_BODY_EFFICIENCY: Record<string, number> = {
 /** Where a node's gas is: above the level of one whose water has a temperature of its own. */
 const gasOf = (node: FlowNode): FlowNode => node.layers?.both?.upper ?? node;
 
+/** A node's flame as things stand. */
+export interface BurningFlame extends NodeFlame {
+  /** 1/s: the share of its fuel burnt per second. */
+  burnRate: number;
+  /** Lit well enough that it goes as fast as the flame does. */
+  alight: boolean;
+  gas: GasComposition; steamMoles: number;
+}
+
 /** What touches the gas of each node. */
-function surfacesByNode(state: SimulationState): Map<string, ConvectionConnection[]> {
+export function surfacesByNode(state: SimulationState): Map<string, ConvectionConnection[]> {
   const out = new Map<string, ConvectionConnection[]>();
   for (const c of state.convectionConnections) {
     const list = out.get(c.flowNodeId);
@@ -445,10 +454,15 @@ export class HydrogenCombustionRateOperator implements RateOperator {
    * kinetics light and what the flame sweeps through. 0 where nothing burns.
    */
   private burnRate(state: SimulationState, node: FlowNode, touching: readonly ConvectionConnection[]): number {
+    return this.flameOf(state, node, touching)?.burnRate ?? 0;
+  }
+
+  /** That, and the flame that does it: undefined where none would go through the gas. */
+  flameOf(state: SimulationState, node: FlowNode, touching: readonly ConvectionConnection[]): BurningFlame | undefined {
     const gas = gasOf(node), ncg = gas.fluid.ncg;
-    if (!ncg || (ncg.H2 <= 1e-9 && ncg.CO <= 1e-9) || ncg.O2 <= 1e-9) return 0;
+    if (!ncg || (ncg.H2 <= 1e-9 && ncg.CO <= 1e-9) || ncg.O2 <= 1e-9) return undefined;
     // Combustion happens in a gas space; a liquid-full node has none
-    if (gas.fluid.phase === 'liquid') return 0;
+    if (gas.fluid.phase === 'liquid') return undefined;
 
     // --- Composition envelope -------------------------------------------
     // Steam shares the gas space with the NCG: mole fractions over
@@ -458,7 +472,7 @@ export class HydrogenCombustionRateOperator implements RateOperator {
       : gas.fluid.mass * (gas.fluid.quality ?? 0);
     const steamMoles = vaporWaterMass / HydrogenCombustionRateOperator.H2O_MOLAR_MASS;
     const gasMoles = totalMoles(ncg) + steamMoles;
-    if (gasMoles <= 0) return 0;
+    if (gasMoles <= 0) return undefined;
     const xH2 = ncg.H2 / gasMoles;
     const xCO = ncg.CO / gasMoles;
     const xO2 = ncg.O2 / gasMoles;
@@ -472,13 +486,13 @@ export class HydrogenCombustionRateOperator implements RateOperator {
       gateAbove(fuelIndex, 1, 0.25) *
       gateAbove(xO2, 0.05, 0.01) *
       gateAbove(H2_FLAMMABILITY.steamInertingLimit - xSteam, 0, 0.05);
-    if (g < 1e-9) return 0;
+    if (g < 1e-9) return undefined;
 
     // --- Ignition kinetics: chain-branching criterion --------------------
     // Concentrations in mol/cm3 (the rate constants' units), in the gas
     // space the reactants actually occupy (nodeGasVolume), not the node.
     const volumeCm3 = nodeGasVolume(gas) * 1e6;
-    if (!(volumeCm3 > 0)) return 0;
+    if (!(volumeCm3 > 0)) return undefined;
     const cO2 = ncg.O2 / volumeCm3;
     // Effective third-body concentration: every species weighted by how
     // well it carries off the termination collision, steam included.
@@ -543,8 +557,10 @@ export class HydrogenCombustionRateOperator implements RateOperator {
       ncg, steamMoles, gas.fluid.temperature,
       HydrogenCombustionRateOperator.DELTA_U,
       HydrogenCombustionRateOperator.DELTA_U_CO);
-    const lambdaMix = nodeFlameRate(state, node, gas, touching, steamMoles, laminar);
-    return Math.min(lambdaKin, lambdaMix * g);
+    const flame = nodeFlame(state, node, gas, touching, steamMoles, laminar);
+    if (!flame) return undefined;
+    const sweep = flame.rate * g;
+    return { ...flame, burnRate: Math.min(lambdaKin, sweep), alight: lambdaKin >= sweep, gas: ncg, steamMoles };
   }
 
   computeRates(state: SimulationState): StateRates {
