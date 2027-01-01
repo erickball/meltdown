@@ -853,8 +853,6 @@ export interface ThermalConnection {
     particleDiameter: number;
     /** Particle surface emissivity (-) */
     emissivity: number;
-    /** Particle material conductivity at 300 K (W/m-K) */
-    solidK300: number;
     /**
      * Shape factor (m) converting effective conductivity to conductance:
      * conductance = k_eff * shapeFactor. For the average-to-surface path
@@ -871,8 +869,6 @@ export interface ThermalConnection {
      * pebble-bed reflector path, not a rounding error.
      */
     seriesShapeFactor?: number;
-    /** 300 K conductivity of that series path (W/m-K) */
-    seriesK300?: number;
   };
 
   /**
@@ -954,10 +950,10 @@ export interface ThermalConnection {
   enclosure?: PoolEnclosure;
 
   graphiteConduction?: {
+    /** Through pebble matrix, where it is not reflector graphite. */
+    matrix?: boolean;
     /** Shape factor (m): conductance = k(T) * shapeFactor */
     shapeFactor: number;
-    /** 300 K conductivity of the graphite grade (W/m-K) */
-    k300: number;
     /**
      * Fixed conductance in series (W/K) - the receiving metal's own
      * half-thickness. Omitted means none.

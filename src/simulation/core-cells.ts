@@ -30,7 +30,7 @@
 
 import type { FluidState, SimulationState, ThermalNode } from './types';
 import {
-  A3_3, PEBBLE_BED_VOID_FRACTION, fuelPebbleBedProperties,
+  PEBBLE_BED_VOID_FRACTION, fuelPebbleBedProperties, pebbleMatrixConductivity,
 } from './graphite';
 import type { FrictionPassage } from './pipe-friction';
 import { fuelMelting, solidNodeProperties } from './solid-properties';
@@ -294,7 +294,7 @@ export function coreCellThermalNodes(
       // the constant is a fallback for consumers that ignore it.
       specificHeat: 1700,
       specificHeatModel: 'graphite',
-      thermalConductivity: A3_3.k300,
+      thermalConductivity: pebbleMatrixConductivity(matrixStart),
       conductivityModel: 'graphite',
       characteristicLength: geo.pebbleDiameter / 2,
       surfaceArea: geo.bedSurfaceArea * f,
@@ -326,7 +326,7 @@ export function wireCoreCellHeatPaths(
   // Average-to-surface conduction inside a heat-generating sphere is
   // r/(5k); the kernels are dispersed through that sphere, so this is the
   // kernel-to-matrix path. k is the matrix graphite's at the pebble's own
-  // temperature: at 1200 K it conducts 2.5 times worse than cold.
+  // temperature, as irradiated.
   const perConductivity = 5 / (geo.pebbleDiameter / 2);
 
   for (const cell of coreCells(grid)) {
@@ -352,7 +352,7 @@ export function wireCoreCellHeatPaths(
       fromNodeId: cell.fuelNodeId,
       toNodeId: cell.matrixNodeId,
       conductance: 0,
-      graphiteConduction: { shapeFactor: perConductivity * geo.bedSurfaceArea * f, k300: A3_3.k300 },
+      graphiteConduction: { shapeFactor: perConductivity * geo.bedSurfaceArea * f, matrix: true },
     });
 
     const matrix = state.thermalNodes.get(cell.matrixNodeId);

@@ -13,7 +13,7 @@ import * as fs from 'fs';
 import { buildSimFromFile, buildSimFromPlantJson, test, assert, assertBetween, report } from './lib/sim-harness';
 import { ConductionRateOperator } from '../src/simulation/operators/rate-operators';
 import { nodeHeatCapacity } from '../src/simulation';
-import { graphiteThermalConductivity, NBG_18 } from '../src/simulation/graphite';
+import { reflectorConductivity } from '../src/simulation/graphite';
 import { solidThermalConductivity } from '../src/simulation/solid-properties';
 
 test('a barrel around a reflector conducts from the graphite and shields the vessel', () => {
@@ -58,7 +58,7 @@ test('reflector-to-barrel conduction follows live graphite conductivity', () => 
   // Carbon steel's k falls from 54 to 27 W/m-K over this range, so freezing it
   // at the build value overstated the path on a hot barrel.
   const expected = (Tr: number, Tb: number) => {
-    const k = graphiteThermalConductivity(0.5 * (Tr + Tb), NBG_18);
+    const k = reflectorConductivity(0.5 * (Tr + Tb));
     const kSteel = solidThermalConductivity(path.seriesSolid!.material, Tb);
     return (Tr - Tb) / (
       1 / (k * path.shapeFactor) + 1 / (kSteel * path.seriesSolid!.shapeFactor));
@@ -69,7 +69,7 @@ test('reflector-to-barrel conduction follows live graphite conductivity', () => 
   assert(cold > 0 && hot > 0, 'heat must run from the hot reflector into the barrel');
   assert(hot !== cold, 'the path must respond to graphite temperature');
   // The steel is the smaller part of the resistance, not the whole of it
-  const k = graphiteThermalConductivity(450, NBG_18);
+  const k = reflectorConductivity(450);
   const steelConductance =
     solidThermalConductivity(path.seriesSolid!.material, 400) * path.seriesSolid!.shapeFactor;
   assert(steelConductance > 2 * k * path.shapeFactor,
