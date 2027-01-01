@@ -5,7 +5,8 @@
  *
  * Usage: npx tsx scripts/test-ice-condenser.ts
  */
-import { test, assert, assertBetween, report, buildSim, run, nodePressure, assertStateSane, totalMassAndEnergy, type Sim } from './lib/sim-harness';
+import * as fs from 'fs';
+import { test, assert, assertBetween, report, buildSim, buildSimFromPlantJson, flowRate, run, nodePressure, assertStateSane, totalMassAndEnergy, type Sim } from './lib/sim-harness';
 import {
   solveIceFace, iceResponse, iceFaceConductance, iceNodeId, iceLevelNodeId, meltwaterEnergy, ICE_LEVELS,
   ICE_MELTING_POINT, ICE_HEAT_OF_FUSION, ICE_SPECIFIC_HEAT,
@@ -161,6 +162,21 @@ test('the last of the ice melts away without going past nothing', () => {
   assertStateSane(sim.state);
   const left = iceMass(sim.state);
   assertBetween(left, 0, 200, 'kg left of 600');
+});
+
+test("the preset's return fans carry air from the upper room back to the lower", () => {
+  const plant = JSON.parse(fs.readFileSync('src/presets/ice-condenser.json', 'utf-8'));
+  const keep = new Set(['bui-1', 'ice-1', 'fan-1', 'fan-2']);
+  plant.components = plant.components.filter(([id]: [string]) => keep.has(id));
+  plant.connections = plant.connections.filter((c: Connection) => keep.has(c.fromComponentId) && keep.has(c.toComponentId));
+  const sim = buildSimFromPlantJson(plant);
+  const fan = (k: number): number => flowRate(sim.state, `fan-${k}`, 'bui-1');
+  run(sim, 5, 0.1);
+  assertBetween(fan(1), -0.01, 0.01, 'kg/s through a stopped fan');
+  for (const k of [1, 2]) sim.state.components.pumps.get(`fan-${k}`)!.running = true;
+  run(sim, 30, 0.1);
+  for (const k of [1, 2]) assertBetween(fan(k), 15, 35, `kg/s through fan ${k}`);
+  assertBetween(flowRate(sim.state, 'bui-1', 'ice-1'), 20, 70, 'kg/s pushed on through the ice');
 });
 
 report('Ice condenser');

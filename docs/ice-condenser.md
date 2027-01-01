@@ -46,11 +46,39 @@ from 8% of the ice; and 8 were no better than 4 early on, at three times the run
 time. A bed that condenses too little fills with steam, which raises its
 coefficient until it keeps up. What levels do change is the gas leaving at the
 top (60 °C with 2, 51 °C with 4) and how finely the melting shows. Not tried: a
-slow boil-off, hydrogen passing through, or a level melted bare.
+slow boil-off, or a level melted bare.
 
 The ice is rough (`ICE_ROUGHNESS`, a guess) to the drag and to forced
 convection alike (`roughWallFactor`). That tells at the bottom of the bed, where
 the steam comes in fast; higher up natural convection does the work.
+
+## Hydrogen
+
+The preset's containment, bed and fans alone, fed 20 kg/s of steam from the
+start and 500 kg of hydrogen between 5 and 25 minutes, all into the lower room.
+Design pressure is 1.84 bar absolute, and this building bursts at 3.2.
+
+| Fans | Lit | H2 when fed: lower / bed / upper | Highest pressure |
+|---|---|---|---|
+| off | never | 23 / 34 / 3 % | 1.64 bar |
+| on | never | 14 / 17 / 13 % | 1.43 bar |
+| off | everywhere, from 5 min | bed at 4-19 % | 1.47 bar |
+| on | everywhere, from 5 min | 3-6 % everywhere | 1.53 bar |
+| off | everywhere, at 25 min | 23 / 32 / 3 % | 1.69 bar |
+| on | everywhere, at 25 min | 14 / 16 / 13 % | 2.89 bar |
+
+- The bed takes the steam out and leaves the hydrogen. The lower room is nearly
+  inert with steam while the gas among the ice, from the same break, is well
+  inside the detonable range.
+- Fans spread it, which is only safe if it is lit early. Lit late, the whole
+  building burns at once.
+- **The 1.69 bar is too low to believe.** There is no flame acceleration or
+  detonation: a burn crosses a room at the laminar speed, which here gives the
+  ice five seconds to soak it up. A mixture like that among baskets would go
+  much faster. By hand, all the bed's oxygen burning at once would add about
+  1.6 bar to the whole building, and several times that in the bed itself.
+- There are no igniters to build. Those above were small surfaces held at
+  1200 K, put in by the script.
 
 ## What is left out
 

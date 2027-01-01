@@ -7892,7 +7892,7 @@ function fitPumpDischargeChecks(plantState: PlantState, state: SimulationState):
       state.components.checkValves.set(cvId, {
         id: cvId,
         connectedFlowPath: path,
-        crackingPressure: 5e3,   // Pa - a light flap, half a metre of water
+        crackingPressure: (component as PumpComponent).dischargeCheckPressure ?? 5e3,
       });
     }
   }

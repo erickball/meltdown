@@ -849,6 +849,7 @@ export class ConstructionManager {
           motorElevation: props.motorElevation ?? DEFAULT_PUMP_MOTOR_ELEVATION,
           initialFill: props.initialFill === 'dry' ? 'dry' : 'primed',
           dischargeCheck: props.dischargeCheck === true,
+          dischargeCheckPressure: props.dischargeCheckPressure,
           ports: pumpPorts,
           fluid: pumpFluid
         };
@@ -4512,6 +4513,9 @@ export class ConstructionManager {
       }
       if (properties.dischargeCheck !== undefined) {
         component.dischargeCheck = properties.dischargeCheck === true;
+      }
+      if (properties.dischargeCheckPressure !== undefined) {
+        component.dischargeCheckPressure = properties.dischargeCheckPressure;
       }
     }
     if (properties.pebbleChute !== undefined && component.type === 'pipe') {
