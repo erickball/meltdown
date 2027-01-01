@@ -130,6 +130,7 @@ const TESTS: TestDef[] = [
   { file: 'scripts/check-sparse-spd.ts', fast: true },
   { file: 'scripts/check-cladding-energy.ts', fast: true },
   { file: 'scripts/test-starved-oxidant.ts', fast: true },
+  { file: 'scripts/test-steel-oxidation.ts', fast: true },
   { file: 'scripts/test-two-region.ts', fast: true },
   { file: 'scripts/test-layered-vessel.ts', fast: false },
   { file: 'scripts/test-suppression-pool.ts', fast: true },

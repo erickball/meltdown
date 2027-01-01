@@ -12,7 +12,8 @@ import { buildSimFromFile, test, assert, assertBetween, report } from './lib/sim
 import {
   AIR_REACTION_ENTHALPY, CladdingOxidationRateOperator, STEAM_REACTION_ENTHALPY, nodeHeatCapacity,
 } from '../src/simulation/operators/rate-operators';
-import { clearStarvedOxidant, feedStarvedCladding, planStarvedOxidant } from '../src/simulation/operators/starved-oxidant';
+import { clearStarvedOxidant, feedStarvedMetal, planStarvedOxidant } from '../src/simulation/operators/starved-oxidant';
+import { steelOf } from '../src/simulation/operators/steel-oxidation';
 import { createGasComposition } from '../src/simulation/gas-properties';
 import { createZeroRates, type StateRates } from '../src/simulation/rk45-solver';
 
@@ -24,6 +25,8 @@ const op = new CladdingOxidationRateOperator();
 function core(oxidant: Oxidant, moles: number, T = 1700) {
   const { state } = buildSimFromFile('src/presets/pwr.json');
   const clad = [...state.thermalNodes.values()].filter(n => n.oxidation);
+  // Zirconium's books alone: the vessel's steel would take its (tiny) share too
+  state.convectionConnections = state.convectionConnections.filter(c => !steelOf(state.thermalNodes.get(c.thermalNodeId)!));
   const node = state.flowNodes.get(clad[0].oxidation!.associatedCoolantNode)!;
   for (const c of clad) { c.temperature = T; c.oxidation!.oxidizedFraction = 0.01; }
   const gas = 1e5 * node.volume / (8.31446 * T);
@@ -82,7 +85,7 @@ for (const oxidant of ['steam', 'O2'] as const) {
     planStarvedOxidant(c.state, c.supplied(K * n0, op.computeRates(c.state)), dt);
     const planned = [K * n0, 1.7 * K * n0].map(supply => {
       const r = c.supplied(supply, op.computeRates(c.state));
-      feedStarvedCladding(c.state, r);
+      feedStarvedMetal(c.state, r);
       return { r, supply };
     });
     const [a, b] = planned.map(p => c.gain(p.r));
@@ -108,7 +111,7 @@ test('steam supplied to a pool of next to nothing brings its own energy, not the
     const c = core('steam', n0), supply = 1e-3;
     planStarvedOxidant(c.state, c.supplied(supply, op.computeRates(c.state)), 1);
     const r = c.supplied(supply, op.computeRates(c.state));
-    feedStarvedCladding(c.state, r);
+    feedStarvedMetal(c.state, r);
     return c.clad.reduce((s, x) => s + (r.thermalNodes.get(x.id)?.dTemperature ?? 0) * nodeHeatCapacity(x), 0);
   });
   for (const q of metalHeat) assertBetween(q / metalHeat[0], 0.99, 1.01, `heat to the metal ${metalHeat} W`);

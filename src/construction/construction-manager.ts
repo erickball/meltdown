@@ -1620,6 +1620,8 @@ export class ConstructionManager {
 
         this.plantState.components.set(id, reactorVessel);
         (reactorVessel as any).nqa1 = props.nqa1 ?? true;
+        if (props.bottomPenetrations !== undefined) reactorVessel.bottomPenetrations = Math.round(props.bottomPenetrations);
+        if (props.bottomPenetrationDiameter !== undefined) reactorVessel.bottomPenetrationDiameter = props.bottomPenetrationDiameter / 1000; // mm to m
         if (props.initialNcg) {
           (reactorVessel as any).initialNcg = props.initialNcg;
         }
@@ -4977,6 +4979,12 @@ export class ConstructionManager {
       }
       if (properties.barrelTopGap !== undefined) {
         component.barrelTopGap = properties.barrelTopGap;
+      }
+      if (properties.bottomPenetrations !== undefined) {
+        component.bottomPenetrations = Math.round(properties.bottomPenetrations);
+      }
+      if (properties.bottomPenetrationDiameter !== undefined) {
+        component.bottomPenetrationDiameter = properties.bottomPenetrationDiameter / 1000; // mm to m
       }
       if (properties.pressureRating !== undefined) {
         component.pressureRating = properties.pressureRating;

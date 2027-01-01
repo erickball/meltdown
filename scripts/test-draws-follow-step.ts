@@ -11,9 +11,11 @@
  */
 import * as fs from 'fs';
 import { test, assert, report, buildSimFromFile, buildSimFromPlantJson } from './lib/sim-harness';
-import { averageState, outEnthalpy, withInventory, type OutLine } from '../src/simulation/operators/flushed-node';
+import { averageState, flushes, outEnthalpy, outGasShare, turnover, withInventory, type OutLine } from '../src/simulation/operators/flushed-node';
 import type { PressureSolver } from '../src/simulation/operators/pressure-solver';
-import { emptyGasComposition, totalMass } from '../src/simulation/gas-properties';
+import { emptyGasComposition, mixtureEnergy, totalMass } from '../src/simulation/gas-properties';
+import { sharpProfile, SmearedProfile } from '../src/simulation/operators/phase-profile';
+import { saturatedLiquidEnergy, saturatedVaporDensity, saturatedVaporEnergy } from '../src/simulation/water-properties';
 import type { FlowConnection, FlowNode } from '../src/simulation/types';
 
 const DUCT = 'pipe-turbine-1-condenser-1';
@@ -109,6 +111,61 @@ await test('a trace of steam in a flushed gas decays toward what arrives, never 
       `dt ${dt}: ${end.fluid.mass} kg of steam on average, should be ${exact}`);
     const total = end.fluid.mass + totalMass(end.fluid.ncg!);
     assert(Math.abs(total / held - 1) < 1e-6, `dt ${dt}: ${total} kg in all, of ${held}`);
+  }
+});
+
+// An ice condenser's return fan: 28 kg of air, and a puddle the air sweeps out
+// through a 1.5 m duct in the floor while the spray brings it back
+const air = { ...emptyGasComposition(), N2: 760, O2: 202 }, casingT = 293;
+const casing = (puddle: number): FlowNode => {
+  const steam = 23.7 * saturatedVaporDensity(casingT);
+  return withInventory({ ...blank, id: 'fan', volume: 23.7, height: 2.1, fluid: { ...blank.fluid, temperature: casingT } } as FlowNode,
+    steam + puddle, steam * saturatedVaporEnergy(casingT) + puddle * saturatedLiquidEnergy(casingT) + mixtureEnergy(air, casingT), air);
+};
+const fanDuct: OutLine = {
+  conn: { id: 'out', fromNodeId: 'fan', toNodeId: 'x', flowArea: 1.8, hydraulicDiameter: 1.51, length: 12, elevation: -8.5,
+    fromElevation: 0, fromPhaseTolerance: 0, massFlowRate: 33 } as unknown as FlowConnection,
+  fromEnd: true, flow: 33,
+};
+
+await test('a puddle swept out many times in a step is drawn as fine steps would draw it', () => {
+  const waterIn = 5, airIn = 28, kgAir = totalMass(air), h0 = 2.94e5 * 33;
+  for (const [puddle, dt] of [[0.1, 0.05], [0.45, 0.05], [0.45, 0.2], [0.45, 0.5], [0.3, 0.5]]) {
+    const node = casing(puddle), leaves = 33 * (1 - outGasShare(node, fanDuct));
+    const perKg = (airIn - (33 - leaves)) / kgAir;
+    const net = { dMass: waterIn - leaves, dEnergy: h0 - 33 * outEnthalpy(node, fanDuct), dNcg: { N2: perKg * air.N2, O2: perKg * air.O2 } };
+    const average = averageState(node, dt, net, [fanDuct]);
+    const drawn = 33 * (1 - outGasShare(average, fanDuct));
+    let at = node, sum = 0;
+    const n = Math.ceil(dt / 2.5e-4);
+    for (let i = 0; i < n; i++) {
+      const gone = 33 * (1 - outGasShare(at, fanDuct)), gas = at.fluid.ncg!, share = dt / n * (airIn - (33 - gone)) / totalMass(gas);
+      sum += gone / n;
+      at = withInventory(at, at.fluid.mass + dt / n * (waterIn - gone),
+        at.fluid.internalEnergy + dt / n * (h0 - 33 * outEnthalpy(at, fanDuct)), { ...gas, N2: gas.N2 * (1 + share), O2: gas.O2 * (1 + share) });
+    }
+    assert(Math.abs(drawn - sum) < 0.1 * Math.abs(leaves - sum) + 0.15,
+      `${puddle} kg over ${dt} s: ${drawn.toFixed(2)} kg/s of water leaves, fine steps say ${sum.toFixed(2)} (${leaves.toFixed(2)} at the start)`);
+  }
+});
+
+await test('it counts as flushed long before its air is', () => {
+  const node = casing(0.45);
+  assert(turnover(node, [fanDuct], 0.1) < 0.2, 'the air is replaced too, so this test shows nothing');
+  const times = flushes(node, [fanDuct], 0.1);
+  assert(times > 1, `the puddle is replaced ${times} times in 0.1 s`);
+});
+
+await test('a film of water thins to nothing without a jump in what a nozzle meets', () => {
+  // (Averages over less than 1e-7 of the height were read at their middle)
+  const over = 1e-7, mean = (film: number): number => {
+    const p = sharpProfile(2, film);
+    p.clearTo = -Infinity; p.dryFrom = Infinity;   // as with a bubble in it, and spray over it
+    return new SmearedProfile().set(p, 0).mean(0, over);
+  };
+  for (const share of [0.1, 0.49, 0.51, 0.9]) {
+    const got = mean(share * over);
+    assert(Math.abs(got - (1 - share)) < 1e-6, `water over ${share} of it: void ${got}`);
   }
 });
 

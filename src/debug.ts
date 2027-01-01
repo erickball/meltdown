@@ -2,6 +2,7 @@
  * Debug utilities for monitoring simulation state
  */
 
+import { steelOxidizedFraction } from './simulation/operators/steel-oxidation';
 import {
   SimulationState,
   SolverMetrics,
@@ -418,6 +419,11 @@ export function updateDebugPanel(
         if (node.oxidation && node.oxidation.oxidizedFraction > 0.001) {
           html += ` <span class="debug-warning" title="Fraction of Zr cladding oxidized (Zr + 2H₂O → ZrO₂ + 2H₂)">ox ${(node.oxidation.oxidizedFraction * 100).toFixed(0)}%</span>`;
         }
+        // Steel rusted in steam or air
+        const rust = steelOxidizedFraction(node);
+        if (rust > 0.001) {
+          html += ` <span class="debug-warning" title="Fraction of this steel oxidized by steam (Fe + H₂O → FeO + H₂) and air">ox ${(rust * 100).toFixed(1)}%</span>`;
+        }
         // Fission products released from this fuel node
         const fp = node.fissionProducts;
         if (fp?.initialNobleGas && fp.initialNobleGas > 0) {
@@ -441,7 +447,7 @@ export function updateDebugPanel(
             html += ` <span style="color: #888;" title="Unoxidized metal (Zr/Fe) in the melt - the MCCI reductant that turns concrete steam/CO₂ into H₂/CO">metal ${(metalMass / 1000).toFixed(1)} t</span>`;
           }
           if ((node.slagMass ?? 0) > 1) {
-            html += ` <span style="color: #888;" title="Decomposed-concrete slag stirred into the melt by MCCI (dilutes the decay heat)">slag ${((node.slagMass ?? 0) / 1000).toFixed(1)} t</span>`;
+            html += ` <span style="color: #888;" title="Decomposed concrete stirred into the melt by MCCI, and rust off the steel in it (dilutes the decay heat)">slag ${((node.slagMass ?? 0) / 1000).toFixed(1)} t</span>`;
           }
         }
         // Pebble bed: pebbles that have drained out, and fuel particles whose
@@ -1522,6 +1528,9 @@ export function updateComponentDetail(
       html += `<div class="detail-row"><span class="detail-label">Barrel Inner Dia:</span><span class="detail-value">${barrelInnerDiam?.toFixed(2)} m</span></div>`;
       html += `<div class="detail-row"><span class="detail-label">Barrel Thickness:</span><span class="detail-value">${(barrelThickness * 1000)?.toFixed(0)} mm</span></div>`;
       html += `<div class="detail-row"><span class="detail-label">Barrel Gaps:</span><span class="detail-value">top: ${barrelTopGap?.toFixed(2)}m, btm: ${barrelBottomGap?.toFixed(2)}m</span></div>`;
+      const tubes = component.bottomPenetrations as number | undefined;
+      html += `<div class="detail-row"><span class="detail-label" title="Tubes through the lower head. Molten core lying on their welds can push one out long before the head itself melts.">Bottom Penetrations:</span>` +
+        `<span class="detail-value">${tubes ? `${tubes} of ${(((component.bottomPenetrationDiameter as number | undefined) ?? 0.038) * 1000).toFixed(0)} mm` : 'none'}</span></div>`;
       html += `<div class="detail-row"><span class="detail-label">Core Volume:</span><span class="detail-value">${coreVolume.toFixed(2)} m³</span></div>`;
       html += `<div class="detail-row"><span class="detail-label">Downcomer Volume:</span><span class="detail-value">${downcomerVolume.toFixed(2)} m³</span></div>`;
       html += `<div class="detail-row"><span class="detail-label">Total Volume:</span><span class="detail-value">${totalVolume.toFixed(2)} m³</span></div>`;
