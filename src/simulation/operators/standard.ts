@@ -3,6 +3,8 @@
  * The game and the tests both build their solver here, so what the tests show
  * is what the game does.
  */
+import { BuildingLeakOperator } from '../building-leakage';
+import { ExhaustFilterOperator } from '../building-exhaust';
 import { DetonationWatchOperator } from './detonation';
 import type { RK45Solver } from '../rk45-solver';
 import { ElectricalOperator } from '../electrical';
@@ -24,6 +26,9 @@ import {
   HeatGenerationRateOperator, NeutronicsRateOperator, PumpSpeedRateOperator,
   TurbineCondenserRateOperator,
 } from './rate-operators';
+import { RodCollapseOperator } from './rod-collapse';
+import { CorePlateOperator } from './core-plate';
+import { ReleaseLogOperator } from '../release-log';
 import { SteelOxidationRateOperator } from './steel-oxidation';
 import { RecombinerRateOperator } from './recombiner';
 import { SurfaceWaterConstraintOperator, SurfaceWaterRateOperator } from './surface-water';
@@ -68,6 +73,10 @@ export function addStandardOperators(solver: RK45Solver): void {
   // consistent with the stage's (m, U, V).
   solver.addConstraintOperator(neutronics);
   solver.addConstraintOperator(new BurstCheckOperator()); // Check for component ruptures
+  solver.addConstraintOperator(new RodCollapseOperator()); // fuel rods come down as rubble
+  solver.addConstraintOperator(new CorePlateOperator()); // ...and through the plate they stood on
+  solver.addConstraintOperator(new ExhaustFilterOperator());
+  solver.addConstraintOperator(new BuildingLeakOperator()); // after BurstCheck: how hot the walls are
   solver.addConstraintOperator(new DetonationWatchOperator(combustion)); // Says when a flame would detonate (postAccept)
   solver.addConstraintOperator(new FlowDynamicsConstraintOperator()); // Only computes steady-state for display
   solver.addConstraintOperator(new ChokedFlowDisplayOperator()); // Sets conn.isChoked for debug display
@@ -76,5 +85,6 @@ export function addStandardOperators(solver: RK45Solver): void {
   solver.addConstraintOperator(new ElectricalOperator());
   solver.addConstraintOperator(new ControlSystemOperator()); // Auto-tuned process controllers (finalOnly)
   solver.addConstraintOperator(new SurfaceWaterConstraintOperator());
+  solver.addConstraintOperator(new ReleaseLogOperator()); // what left, when and from where (only when asked for)
   solver.addConstraintOperator(new OtsgLedgerCheckOperator()); // OTSG economizer ledger vs the wall (finalOnly)
 }

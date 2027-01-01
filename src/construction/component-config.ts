@@ -1,5 +1,7 @@
 // Component configuration definitions and dialog system
 
+import { SEALING, leakFigures } from '../simulation/building-leakage';
+import { DEFAULT_STACK_HEIGHT, vacuumHeld } from '../simulation/building-exhaust';
 import { hxTubeLength, hxTubeVolumes, hxShellSideVolume, type HxTubeGeometry } from '../simulation/hx-bundles';
 import { saturationTemperature, saturationPressure } from '../simulation/water-properties';
 import { estimateComponentCost, formatCost } from './cost-estimation';
@@ -191,6 +193,17 @@ function dialogBuildingFigure(p: Record<string, any>, pick: (w: ReturnType<typeo
     return 'too thick';
   }
 }
+/** The same for its tightness. */
+function dialogLeakFigure(p: Record<string, any>, pick: (f: ReturnType<typeof leakFigures>) => number): string {
+  if (!(p.steelFraction > 0)) return 'no steel';
+  try {
+    const spec = buildingSpecOf(p);
+    const figures = leakFigures({ ...spec, sealing: p.sealing }, buildingRatingForWall(spec, p.wallThickness ?? 1.0));
+    return Number(pick(figures).toPrecision(2)).toString();
+  } catch {
+    return 'too thick';
+  }
+}
 // The condenser's own shell formula (wallThickness below): S = 137 MPa, E = 0.85
 const CONDENSER_S_E = 137e6 * 0.85;
 const CONDENSER_RATING_MAX = Math.floor(CONDENSER_S_E / 2.6 / 1e5);
@@ -269,7 +282,7 @@ export interface ComponentOption {
   /** Show this option only when another field has a given value, or - for a
    *  list typed as text, where every value is as good as another - only when
    *  that field has been filled in at all. */
-  dependsOn?: { field: string; value?: any | any[]; notEmpty?: boolean };
+  dependsOn?: { field: string; value?: any | any[]; notEmpty?: boolean; positive?: boolean };
   // For selects populated at dialog-open time from the current plant
   // (key into the dynamicChoices map passed via setDynamicChoices)
   dynamicOptions?: string;
@@ -294,9 +307,10 @@ export interface ComponentOption {
  * input.
  */
 export function dependsOnSatisfied(
-  dep: { value?: any | any[]; notEmpty?: boolean },
+  dep: { value?: any | any[]; notEmpty?: boolean; positive?: boolean },
   currentValue: any
 ): boolean {
+  if (dep.positive) return Number(currentValue) > 0;
   if (dep.notEmpty) return String(currentValue ?? '').trim() !== '';
   return Array.isArray(dep.value)
     ? dep.value.some(v => String(v) === String(currentValue))
@@ -1251,6 +1265,29 @@ export const componentDefinitions: Record<string, {
         help: 'A cylinder is capped by a hemispherical dome (membrane, half the hoop load); a rectangle by a flat roof slab in bending.',
         calculate: (p) => dialogBuildingFigure(p, w => w.roof, 3)
       },
+      { name: 'sealing', type: 'select', label: 'Sealing', default: 'containment',
+        options: Object.entries(SEALING).map(([value, s]) => ({ value, label: s.label })),
+        help: 'How airtight it is. An ordinary building is full of gaps. A confinement leaks slowly enough for a fan to hold it below the outside pressure. Sealing it costs more the tighter it gets, by the square metre of wall and roof. ' +
+          'A containment is lined with steel plate and leaks about 0.1% of its contents a day at its design pressure - more as the pressure goes well past that and tears the liner, or once the hatch gaskets have been above about 340 °C for an hour (longer if cooler).' },
+      { name: 'leakRate', type: 'calculated', label: 'Leak Rate at Rated Pressure', default: 0, unit: '%/day',
+        help: 'Share of the air inside that would leak out in a day, new and cold, held at the pressure rating.',
+        calculate: (p) => dialogLeakFigure(p, f => 100 * f.perDayAtRating) },
+      { name: 'fanFlow', type: 'number', label: 'Exhaust Fan', default: 0, min: 0, max: 200, step: 0.1, unit: 'm³/s',
+        help: 'Draws air out of every room above ground and blows it up a stack. Drawing more than leaks in, it holds the building below the outside pressure, so leaks run inward. It needs power: lose that and the vacuum goes. 0 = none.' },
+      { name: 'vacuumFan', type: 'calculated', label: 'Fan It Would Take', default: 0, unit: 'm³/s',
+        help: 'What a fan has to draw to keep the inside 62 Pa (a quarter inch of water) below the outside: what is asked of a secondary containment.',
+        calculate: (p) => dialogLeakFigure(p, f => f.fanFlow) },
+      { name: 'vacuumHeld', type: 'calculated', label: 'Vacuum It Holds', default: 0, unit: 'Pa', dependsOn: { field: 'fanFlow', positive: true },
+        help: 'Where the fan above settles, with the building new and as warm inside as out. Heat inside works against it near the roof, about 0.4 Pa per metre of height for each 10 °C.',
+        calculate: (p) => dialogLeakFigure(p, f => vacuumHeld(p, f.fanFlow)) },
+      { name: 'fanFiltered', type: 'checkbox', label: 'Filter The Exhaust', default: true, dependsOn: { field: 'fanFlow', positive: true },
+        help: 'HEPA filters: 99% of the aerosol (iodine, caesium) stays in them, and none of the noble gas. They burst at about 14 kPa across them, some three times the flow they are meant for, so a big blowdown can take them out.' },
+      { name: 'stackHeight', type: 'number', label: 'Stack Height', default: DEFAULT_STACK_HEIGHT, min: 5, max: 200, step: 5, unit: 'm', dependsOn: { field: 'fanFlow', positive: true },
+        help: 'Above the ground. What leaves high up is thinned out before it comes down.' },
+      { name: 'ventArea', type: 'number', label: 'Blowout Panel Area', default: 0, min: 0, max: 50, step: 0.5, unit: 'm²',
+        help: 'A panel to the outside, high in the wall, that pops open at the pressure below and stays open. It saves a building that could not hold a pipe break, and lets out whatever is inside. With floors, every room above ground gets one this size. 0 = none.' },
+      { name: 'ventPressure', type: 'number', label: 'Panel Opens At', default: 0.1, min: 0.005, max: 5, step: 0.01, unit: 'bar',
+        help: 'Difference in pressure across the panel, either way. Real ones scatter by some 7% about it. Set it well below the pressure rating: flat walls can shear through at less than that.' },
       // Compartments. Absolute elevations, because that is what a general
       // arrangement drawing labels and so what someone building to one has in
       // front of them - see building-rooms.ts.
@@ -1652,6 +1689,8 @@ componentDefinitions['battery'] = {
 const POWERED_DEFINITIONS: Record<string, [string, string]> = {
   'pump': ['Motor Power Supply',
     'The bus or breaker the motor is fed from. Motors of 200 kW and up need medium-voltage AC (1-35 kV, e.g. 4160 V); smaller ones low-voltage AC (e.g. 480 V). With no live supply the pump coasts down, and it runs back up when the power returns.'],
+  'building': ['Exhaust Fan Supply',
+    'Low-voltage AC (e.g. 480 V) for the exhaust fan. With no live supply it coasts down and the building loses its vacuum. (Only a building with a fan needs one.)'],
   'valve': ['Motor Operator Supply',
     'Low-voltage AC (e.g. 480 V). Without power the valve stays where it is (fail as-is): neither a controller nor the operator can stroke it.'],
   'porv': ['Solenoid Supply',

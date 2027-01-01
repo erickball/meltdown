@@ -63,10 +63,12 @@
 
 import type { PlantState, PlantComponent } from '../types';
 import type {
+  PumpState,
   SimulationState, ElectricalState, ElecElement, ElecLoad, FlowConnection,
 } from './types';
 import type { ConstraintOperator } from './rk45-solver';
 import { cloneSimulationState } from './solver';
+import { fansOf } from './building-exhaust';
 import { pumpDischargeFlow, pumpDischargePaths, pumpHeadFraction } from './operators/pump-curve';
 import { expandTurbines } from './operators/rate-operators';
 import {
@@ -348,33 +350,38 @@ function connectionIndex(state: SimulationState): Map<string, FlowConnection> {
 }
 
 /**
- * Electrical input a powered load draws right now (W).
+ * Electrical input a pump's or fan's motor draws right now (W).
  *
- * A pump's shaft power is its hydraulic power on its own head curve plus the
+ * Its shaft power is its hydraulic power on its own head curve plus the
  * losses that make up its efficiency at the rated point, scaled by the cube
  * of speed (affinity). At the rated point this is exactly rated flow x g x
  * rated head / efficiency; at shutoff it is the loss term alone. The
  * hydraulic part is a magnitude: running against reverse flow the fluid
  * is not doing work on the motor, the motor is dissipating it.
  */
+function motorDemandW(p: PumpState, conns: Map<string, FlowConnection>): number {
+  if (!p.running) return 0;
+  const s = p.effectiveSpeed;
+  let mdot = p.closedLoop ? pumpDischargeFlow(p, []) : 0;
+  for (const path of pumpDischargePaths(p)) mdot += conns.get(path)?.massFlowRate ?? 0;
+  const head = p.ratedHead * pumpHeadFraction(p, mdot);
+  if (p.pumpType === 'positive') {
+    // Every turn is made against the pressure across the pump, what its
+    // relief valve sends back included
+    return p.ratedFlow * G * p.ratedHead * s * (Math.abs(head) / p.ratedHead + 1 / p.efficiency - 1) / MOTOR_EFFICIENCY;
+  }
+  const hydraulic = Math.abs(mdot * G * head);
+  const losses = (1 / p.efficiency - 1) * p.ratedFlow * G * p.ratedHead * s * s * s;
+  return (hydraulic + losses) / MOTOR_EFFICIENCY;
+}
+
+/** Electrical input a powered load draws right now (W). */
 function loadDemandW(load: ElecLoad, state: SimulationState, conns: Map<string, FlowConnection>): number {
   switch (load.kind) {
-    case 'pump': {
-      const p = state.components.pumps.get(load.id)!;
-      if (!p.running) return 0;
-      const s = p.effectiveSpeed;
-      let mdot = p.closedLoop ? pumpDischargeFlow(p, []) : 0;
-      for (const path of pumpDischargePaths(p)) mdot += conns.get(path)?.massFlowRate ?? 0;
-      const head = p.ratedHead * pumpHeadFraction(p, mdot);
-      if (p.pumpType === 'positive') {
-        // Every turn is made against the pressure across the pump, what its
-        // relief valve sends back included
-        return p.ratedFlow * G * p.ratedHead * s * (Math.abs(head) / p.ratedHead + 1 / p.efficiency - 1) / MOTOR_EFFICIENCY;
-      }
-      const hydraulic = Math.abs(mdot * G * head);
-      const losses = (1 / p.efficiency - 1) * p.ratedFlow * G * p.ratedHead * s * s * s;
-      return (hydraulic + losses) / MOTOR_EFFICIENCY;
-    }
+    case 'pump':
+      return motorDemandW(state.components.pumps.get(load.id)!, conns);
+    case 'fan':
+      return fansOf(state, load.id).reduce((w, p) => w + motorDemandW(p, conns), 0);
     case 'heater':
       return state.flowNodes.get(load.id)?.heaterPower ?? 0;
     case 'controller':
@@ -713,6 +720,9 @@ export function solveElectrical(state: SimulationState, dt: number): void {
         p.powered = load.powered;
         break;
       }
+      case 'fan':
+        for (const p of fansOf(state, load.id)) p.powered = load.powered;
+        break;
       case 'mov':
       case 'porv': {
         const v = state.components.valves.get(load.id);

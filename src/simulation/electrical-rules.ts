@@ -8,6 +8,7 @@
  * See simulation/electrical.ts for the network solve itself.
  */
 
+import { exhaustDesign } from './building-exhaust';
 import type { ElecLoadKind, VoltageClass } from './types';
 
 // ---------------------------------------------------------------------------
@@ -110,6 +111,12 @@ export function loadSpecFor(component: Record<string, any>): LoadSpec | null {
     case 'pump': {
       const w = pumpMotorRatedW(component.ratedFlow || 1000, component.ratedHead || 150, component.efficiency);
       return { kind: 'pump', voltageClass: w >= MV_MOTOR_MIN_W ? 'mv' : 'lv', ratedW: w, what: 'pump motor' };
+    }
+    case 'building': {
+      const fan = exhaustDesign(component);
+      if (!fan) return null;
+      const w = pumpMotorRatedW(fan.massFlow, fan.head, fan.efficiency);
+      return { kind: 'fan', voltageClass: w >= MV_MOTOR_MIN_W ? 'mv' : 'lv', ratedW: w, what: 'exhaust fan motor' };
     }
     case 'condenser': {
       const w = pumpMotorRatedW(component.coolingWaterFlow || 50000, COOLING_WATER_HEAD);

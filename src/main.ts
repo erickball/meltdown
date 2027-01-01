@@ -1,4 +1,5 @@
 import { pumpDischargeFlow } from './simulation/operators/pump-curve';
+import { drivesOf } from './simulation/building-exhaust';
 import { deserializePlantDesign } from './simulation/serialization';
 import type { HistoryEpoch } from './game/state-history';
 import { buildTimeline, formatBandTime, eventIcon } from './game/history-timeline';
@@ -64,7 +65,7 @@ import {
 } from './simulation';
 import { DECAY_HEAT_GROUPS } from './simulation/operators/neutronics';
 import { DEFAULT_TRISO_DEFECT_FRACTION, DEFAULT_TRISO_KERNEL } from './simulation/triso';
-import { DEFAULT_AMBIENT_K, DEFAULT_AMBIENT_RH } from './simulation/factory';
+import { DEFAULT_AMBIENT_K, DEFAULT_AMBIENT_RH, DEFAULT_WIND } from './simulation/factory';
 import {
   getStock, componentsRemaining, pipeMetersRemaining, storedTypeForPaletteKey,
   formatMetres, applyConnectionLengthEdit,
@@ -100,6 +101,8 @@ import { refreshLivePlots, getOpenPlotInputs, restorePlots } from './jack/jack-h
 import { hottest, poolCoverId, poolWallId, rackSections, sectionsLeft } from './simulation/rack-sections';
 import { closeAllPlots, getPlotDrawnWindow } from './jack/jack-plot';
 import type { Readouts3D } from './render/scene3d/readouts';
+import { showOffsiteDoses } from './consequences-panel';
+import { readReleaseLog } from './simulation/release-log';
 import { saveHistoryRecord, loadHistoryRecord, deleteHistoryRecord } from './game/history-store';
 
 // Throttle debug panel updates to reduce flickering
@@ -2307,25 +2310,24 @@ function init() {
   // in the sandbox it lands at once, as an input the history records.
   setPumpControlCallback((componentId: string, order: { running?: boolean; speed?: number }) => {
     if (gameMode?.orderPump(componentId, order)) return;
-    const pump = gameLoop.getState()?.components.pumps.get(componentId);
-    if (!pump) {
+    if (drivesOf(gameLoop.getState(), componentId).length === 0) {
       showNotification(`${componentId} has no pump in the running simulation`, 'warning');
       return;
     }
     gameLoop.updateState(state => {
-      const p = state.components.pumps.get(componentId);
-      if (!p) return state;
-      if (order.speed !== undefined) {
-        p.speed = order.speed;
-        if (order.speed > 0 && order.running === undefined) p.running = true;
-      }
-      if (order.running !== undefined) {
-        p.running = order.running;
-        if (order.running && p.speed <= 0) p.speed = 1.0;
+      for (const p of drivesOf(state, componentId)) {
+        if (order.speed !== undefined) {
+          p.speed = order.speed;
+          if (order.speed > 0 && order.running === undefined) p.running = true;
+        }
+        if (order.running !== undefined) {
+          p.running = order.running;
+          if (order.running && p.speed <= 0) p.speed = 1.0;
+        }
       }
       return state;
     });
-    const p = gameLoop.getState().components.pumps.get(componentId)!;
+    const [p] = drivesOf(gameLoop.getState(), componentId);
     showNotification(`${componentId}: ${p.running ? `running, setpoint ${(p.speed * 100).toFixed(0)}%` : 'stopped'}`, 'info', 3000);
     updateComponentDetail(componentId, plantState, gameLoop.getState());
   });
@@ -2362,29 +2364,48 @@ function init() {
     }
     if (selectedComponentId) updateComponentDetail(selectedComponentId, plantState, gameLoop.getState());
   });
-  // The plant-level outside air (PlantState.ambient). Both fields blank means
+  // Whether this plant's runs keep a release log for the offsite model
+  document.getElementById('consequences-toggle')?.addEventListener('change', e => {
+    const on = (e.target as HTMLInputElement).checked;
+    liveEdit(on ? 'Turning on the offsite release log' : 'Turning off the offsite release log', () => {
+      if (on) plantState.consequences = { enabled: true };
+      else delete plantState.consequences;
+    });
+    syncConsequencesUI();
+  });
+  syncConsequencesUI();
+  document.getElementById('offsite-doses-btn')?.addEventListener('click', () => showOffsiteDoses(() => {
+    const log = readReleaseLog(gameLoop.getState());
+    if (!log) throw new Error('this run has no release log');
+    return { log, airTemperature: plantState.ambient?.temperature ?? DEFAULT_AMBIENT_K };
+  }, plantState.ambient?.windSpeed ?? DEFAULT_WIND));
+
+  // The plant-level outside air (PlantState.ambient). All its fields blank means
   // the model's default air, and the plant stops carrying an `ambient` at all.
   const onAmbientChange = (): void => {
     const tInput = document.getElementById('ambient-temperature-input') as HTMLInputElement | null;
     const rhInput = document.getElementById('ambient-humidity-input') as HTMLInputElement | null;
     const tText = tInput?.value.trim() ?? '';
     const rhText = rhInput?.value.trim() ?? '';
+    const windText = (document.getElementById('ambient-wind-input') as HTMLInputElement | null)?.value.trim() ?? '';
+    const windSpeed = windText === '' ? DEFAULT_WIND : parseFloat(windText);
     const temperature = tText === '' ? DEFAULT_AMBIENT_K : parseFloat(tText) + 273.15;
     const relativeHumidity = rhText === '' ? DEFAULT_AMBIENT_RH : parseFloat(rhText) / 100;
     if (!(temperature > 0) || !Number.isFinite(temperature) ||
-        !(relativeHumidity >= 0 && relativeHumidity <= 1)) {
-      showNotification('Outside air: the temperature must be above absolute zero and the humidity between 0 and 100%.', 'warning', 6000);
+        !(relativeHumidity >= 0 && relativeHumidity <= 1) || !(windSpeed >= 0 && windSpeed <= 60)) {
+      showNotification('Outside air: the temperature must be above absolute zero, the humidity between 0 and 100% and the wind between 0 and 60 m/s.', 'warning', 6000);
       syncAmbientUI();
       return;
     }
-    liveEdit(`Setting the outside air to ${(temperature - 273.15).toFixed(1)} C, ${(relativeHumidity * 100).toFixed(0)}% RH`, () => {
-      if (tText === '' && rhText === '') delete plantState.ambient;
-      else plantState.ambient = { temperature, relativeHumidity };
+    liveEdit(`Setting the outside air to ${(temperature - 273.15).toFixed(1)} C, ${(relativeHumidity * 100).toFixed(0)}% RH, wind ${windSpeed} m/s`, () => {
+      if (tText === '' && rhText === '' && windText === '') delete plantState.ambient;
+      else plantState.ambient = { temperature, relativeHumidity, windSpeed };
     });
     syncAmbientUI();
   };
   document.getElementById('ambient-temperature-input')?.addEventListener('change', onAmbientChange);
   document.getElementById('ambient-humidity-input')?.addEventListener('change', onAmbientChange);
+  document.getElementById('ambient-wind-input')?.addEventListener('change', onAmbientChange);
   syncAmbientUI();
 
   // Scenario Details: the plant's name and description. The event rows wire
@@ -2828,6 +2849,8 @@ function init() {
     plantState.electrical = data.electrical ?? undefined;
     // And the outside air: a plant that says nothing gets the default
     plantState.ambient = data.ambient ?? undefined;
+    plantState.consequences = data.consequences ?? undefined;
+    syncConsequencesUI();
 
     // Migration: convert legacy reactor vessels (sibling architecture) to new architecture (parent-child)
     migrateReactorVessels(plantState);
@@ -2886,6 +2909,8 @@ function init() {
     plantState.terrain = design.terrain;
     plantState.electrical = design.electrical;
     plantState.ambient = design.ambient;
+    plantState.consequences = design.consequences;
+    syncConsequencesUI();
     migrateReactorVessels(plantState);
     migratePipeEndpoints(plantState);
     constructionManager.normalizeLoadedPlant();
@@ -4023,6 +4048,14 @@ function init() {
     applyPaletteFilter();
   }
 
+  function syncConsequencesUI(): void {
+    const toggle = document.getElementById('consequences-toggle') as HTMLInputElement | null;
+    const on = !!plantState.consequences?.enabled;
+    if (toggle) toggle.checked = on;
+    const doses = document.getElementById('offsite-doses-btn');
+    if (doses) doses.style.display = on ? '' : 'none';
+  }
+
   /** Show the plant's outside air (or the default) in the construction panel. */
   function syncAmbientUI(): void {
     const tInput = document.getElementById('ambient-temperature-input') as HTMLInputElement | null;
@@ -4031,6 +4064,8 @@ function init() {
     const rh = plantState.ambient?.relativeHumidity ?? DEFAULT_AMBIENT_RH;
     if (tInput) tInput.value = String(Math.round((t - 273.15) * 10) / 10);
     if (rhInput) rhInput.value = String(Math.round(rh * 100));
+    const windInput = document.getElementById('ambient-wind-input') as HTMLInputElement | null;
+    if (windInput) windInput.value = String(plantState.ambient?.windSpeed ?? DEFAULT_WIND);
   }
 
   // -------------------------------------------------------------------------

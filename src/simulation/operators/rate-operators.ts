@@ -8,6 +8,8 @@
  * Each operator returns StateRates describing dm/dt, dU/dt, dT/dt, etc.
  */
 
+import { filterShare } from '../building-exhaust';
+import { bookRelease } from '../release-log';
 import { roughWallFactor } from '../pipe-friction';
 import { condenserDuty } from './condenser';
 import { coastingRate, pumpDischargeFlow, pumpDischargePaths, pumpDriven, pumpDrives, pumpLaw } from './pump-curve';
@@ -37,6 +39,7 @@ import {
 import * as Water from '../water-properties';
 import { solveMixtureState, nodeGasVolume, type MixtureState } from '../mixture-properties';
 import { simulationConfig } from '../types';
+import { GAP_TIME } from './rod-burst';
 import { sicDamageRate, trisoFailedFraction, type TrisoKernel } from '../triso';
 import {
   totalMoles,
@@ -421,7 +424,14 @@ export function conductionConductance(
     // so the (T1-T2) factor divides out exactly - no division by dT, and
     // no singularity when the two nodes are at the same temperature.
     const T1 = node1.temperature, T2 = node2.temperature;
-    conductance += SIGMA_SB * conn.radiationCoeff *
+    let dry = 1;
+    if (conn.throughGas) {
+      const { flowNodeId, bottom, height } = conn.throughGas, gas = state.flowNodes.get(flowNodeId);
+      if (!gas) throw new Error(`[Conduction] '${conn.id}' radiates through '${flowNodeId}', which does not exist.`);
+      dry = effectiveSurfaceAreas({ id: conn.id, thermalNodeId: '', flowNodeId, surfaceArea: 1,
+        tubeBottomElevation: bottom, tubeHeight: height }, gas).vaporArea;
+    }
+    conductance += SIGMA_SB * conn.radiationCoeff * dry *
       (T1 + T2) * (T1 * T1 + T2 * T2);
   }
 
@@ -897,9 +907,15 @@ export function pairHeatWithFaceAt(
   // convection pass multiplied by nothing: two correlation sets, a
   // mixture-property sweep over every gas species, and a saturation
   // lookup, to scale a zero.
-  const h_liquid = liquidArea > 0
-    ? liquidWallHeatTransfer(flowNode, state, conn, D_flow, D_heater, cache).total
-    : 0;
+  const wetted = liquidArea > 0 ? liquidWallHeatTransfer(flowNode, state, conn, D_flow, D_heater, cache) : undefined;
+  let h_liquid = wetted?.total ?? 0;
+  if (wetted && conn.boilingLimit !== undefined && wetted.phaseChange > 0) {
+    // Either holds it back: the surface, or how fast water gets to it. Water
+    // at its boiling point has nothing else to do with heat than boil.
+    const boiled = flowNode.fluid.phase === 'two-phase' ? wetted.total : wetted.phaseChange;
+    const free = boiled * liquidArea * dT;
+    h_liquid -= boiled * free / (free + conn.boilingLimit);
+  }
   if (conn.risingGas) {
     // The gas passing over the exposed part is what comes up between the
     // rods. A wall below the dew point condenses the room's steam besides.
@@ -2737,6 +2753,7 @@ export class FlowRateOperator implements RateOperator {
     // species by their share of the gas mass, transported with ENTHALPY
     // (Cp - internal energy plus flow work, like the water above).
     const gasFlow = absMassFlow - waterFlow;
+    const filtered = filterShare(conn);
     let gasEnergyFlow = 0;
     if (gasFlow > 0 && gasMassInSpace > 0 && upNcg) {
       if (!upRates.dNcg) {
@@ -2751,7 +2768,10 @@ export class FlowRateOperator implements RateOperator {
       for (const species of ALL_GAS_SPECIES) {
         const molesTransferred = (gasFlow * upNcg[species]) / gasMassInSpace;
         upRates.dNcg[species] -= molesTransferred;
-        downRates.dNcg[species] += molesTransferred;
+        // Filters stand in the room it leaves, and hold what they catch there
+        const caught = species === 'CsI' ? molesTransferred * filtered : 0;
+        if (caught > 0) upRates.dDepositedCsI = (upRates.dDepositedCsI ?? 0) + caught;
+        downRates.dNcg[species] += molesTransferred - caught;
         totalMolesTransferred += molesTransferred;
       }
 
@@ -2780,7 +2800,7 @@ export class FlowRateOperator implements RateOperator {
         }
         for (const species of ALL_GAS_SPECIES) {
           rates.environmentalRelease[species] +=
-            (gasFlow * (upNcg[species] ?? 0)) / gasMassInSpace;
+            (gasFlow * (upNcg[species] ?? 0)) / gasMassInSpace * (species === 'CsI' ? 1 - filtered : 1);
         }
       }
     }
@@ -2798,6 +2818,16 @@ export class FlowRateOperator implements RateOperator {
       rel.steamMass += steamFlow;
       rel.liquidMass += waterFlow - steamFlow;
       rel.totalEnergy += energyFlow + gasEnergyFlow;
+      if (state.releaseLog) {
+        // Steam and gas leave together, at the temperature of the space they left
+        const gasShare = gasFlow > 0 && gasMassInSpace > 0 && upNcg ? gasFlow / gasMassInSpace : 0;
+        const T = gasShare > 0 ? TGas : upstreamNode.fluid.temperature;
+        const moles = (gasShare > 0 ? gasShare * totalMoles(upNcg!) : 0) + steamFlow / M_H2O;
+        bookRelease(rates.releaseBooks ??= new Map(), conn.id, [
+          gasShare * (upNcg?.Xe ?? 0), gasShare * (upNcg?.CsI ?? 0) * (1 - filtered),
+          gasShare > 0 ? gasFlow : 0, steamFlow, waterFlow - steamFlow, moles * T,
+        ]);
+      }
     }
     return { flowPhase, energyFlow, h_up };
   }
@@ -4250,7 +4280,8 @@ export function claddingReaction(state: SimulationState, id: string): MetalReact
   // What has melted and run off took its surface and its metal with it
   // (corium.ts); `oxidizedFraction` is of the metal still here.
   const left = node.initialMass ? node.mass / node.initialMass : 1;
-  const wetted = effectiveSurfaceAreas(conn, coolantNode);
+  // (Rubble keeps the faces it had as rods.)
+  const wetted = effectiveSurfaceAreas({ ...conn, surfaceArea: conn.builtArea ?? conn.surfaceArea }, coolantNode);
   const liquidArea = wetted.liquidArea * left, vaporArea = wetted.vaporArea * left;
   const rodDiameter = conn.characteristicDiameter ?? coolantNode.hydraulicDiameter;
 
@@ -4622,12 +4653,15 @@ export class FissionProductReleaseOperator implements RateOperator {
       }
       if (![...ledgers.values()].some(g => g.availNoble > 0 || g.availVolatile > 0)) continue;
 
+      // What was loose in rods that have burst comes out whatever the fuel's temperature
+      const gap = (node.rodBundle?.gapOwed ?? 0) / GAP_TIME;
       const dNoblePerLedger = new Map<string, number>();
       const dVolatilePerLedger = new Map<string, number>();
       for (const loc of locations) {
         // Below ~1000 K the Arrhenius rate is < 1e-9/s (nothing in sim
         // lifetimes) - skip the map churn, not a behavioral threshold
-        if (loc.T < 1000 || loc.oxide <= 0) continue;
+        const fromGap = loc.ledgerId === id && loc.damageNodeId === id ? gap : 0;
+        if ((loc.T < 1000 && !(fromGap > 0)) || loc.oxide <= 0) continue;
         const targetNode = state.flowNodes.get(loc.target);
         if (!targetNode) continue;
 
@@ -4637,8 +4671,10 @@ export class FissionProductReleaseOperator implements RateOperator {
         const g = ledgers.get(loc.ledgerId)!;
         const share = g.oxide > 0 ? loc.oxide / g.oxide : 0;
         const arrhenius = Math.exp(-FissionProductReleaseOperator.Q_OVER_R / loc.T);
-        const dNoble = -g.availNoble * share * FissionProductReleaseOperator.K0_NOBLE * arrhenius;
-        const dVolatile = -g.availVolatile * share * FissionProductReleaseOperator.K0_VOLATILE * arrhenius;
+        const dNoble = -g.availNoble * share * FissionProductReleaseOperator.K0_NOBLE * arrhenius
+          - Math.min(g.availNoble, fp.initialNobleGas ?? 0) * fromGap;
+        const dVolatile = -g.availVolatile * share * FissionProductReleaseOperator.K0_VOLATILE * arrhenius
+          - Math.min(g.availVolatile, fp.initialVolatile ?? 0) * fromGap;
         dNoblePerLedger.set(loc.ledgerId, (dNoblePerLedger.get(loc.ledgerId) ?? 0) + dNoble);
         dVolatilePerLedger.set(loc.ledgerId, (dVolatilePerLedger.get(loc.ledgerId) ?? 0) + dVolatile);
 

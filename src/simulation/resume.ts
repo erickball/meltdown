@@ -42,6 +42,9 @@
  *    component is edited (the audit skips them for that reason).
  */
 
+import { adoptUndividedWalls } from './wall-sections';
+import { leakArea } from './building-leakage';
+import { fansOf } from './building-exhaust';
 import { iceNodeId, ICE_LEVELS } from './operators/ice-bed';
 import { catalystNodeId } from './operators/recombiner';
 import { SimulationState, FlowNode } from './types';
@@ -57,6 +60,7 @@ import { assignFlowConnectionIds } from './connection-ids';
 import { createSimulationFromPlant } from './factory';
 import { meanTemperature, rackSections } from './rack-sections';
 import { dropPoolCover } from './pool-structure';
+import { createReleaseLog, cutReleaseLog } from './release-log';
 import { carryElectricalState, writeElectricalToPlant } from './electrical';
 
 // ============================================================================
@@ -281,6 +285,7 @@ export function writeSimulationStateToPlant(sim: SimulationState, plant: PlantSt
         let ncgTotalPa = 0;
         if (ncg) for (const bar of Object.values(ncg)) ncgTotalPa += (bar as number) * 1e5;
         c.fluid.pressure = steamPartialPressurePa(node) + ncgTotalPa;
+        if (c.fanFlow > 0) c.fanRunning = fansOf(sim, id).some(p => p.running);
         break;
       }
 
@@ -666,6 +671,7 @@ export function transplantSimulationState(
   }
 
   // --- Thermal nodes (fuel, walls, corium, ...) ---
+  adoptUndividedWalls(fresh, saved);
   for (const [thermalId, freshThermal] of fresh.thermalNodes) {
     const savedThermal = saved.thermalNodes.get(thermalId);
     if (!savedThermal) continue;
@@ -677,6 +683,8 @@ export function transplantSimulationState(
       console.warn(`[Resume] Thermal node '${thermalId}' rebuilt differently despite no edit - re-initializing.`);
       continue;
     }
+    // (a save from before rods could collapse, or burst)
+    if (freshThermal.rodBundle) savedThermal.rodBundle = { ...freshThermal.rodBundle, ...savedThermal.rodBundle };
     fresh.thermalNodes.set(thermalId, savedThermal);
   }
 
@@ -703,6 +711,10 @@ export function transplantSimulationState(
     if (!savedValve || isDirtyOwner(valveId)) continue;
     freshValve.position = savedValve.position;
     if (savedValve.reliefOpen !== undefined) freshValve.reliefOpen = savedValve.reliefOpen;
+    if (savedValve.blowout) {
+      freshValve.blowout = savedValve.blowout;       // this panel's own strength
+      freshValve.blowoutOpen = savedValve.blowoutOpen;
+    }
     if (savedValve.liftCount !== undefined) freshValve.liftCount = savedValve.liftCount;
   }
   for (const ctlId of [...fresh.components.controllers.keys()]) {
@@ -720,14 +732,30 @@ export function transplantSimulationState(
   const currentConnIds = assignFlowConnectionIds(plant.connections);
   const currentConnJson = new Map<string, string>();
   plant.connections.forEach((conn, i) => currentConnJson.set(currentConnIds[i], stableStringify(conn, true)));
+  // Hot seals and torn walls stay so until the building is edited. By room: the
+  // wind getting up or dropping shares its opening out differently, and all of
+  // them have been through the same.
+  for (const freshConn of fresh.flowConnections) {
+    if (!freshConn.leak || dirty.has(freshConn.leak.buildingId)) continue;
+    const was = saved.flowConnections.find(c => c.leak && c.fromNodeId === freshConn.fromNodeId)?.leak;
+    if (!was) continue;
+    freshConn.leak = { ...freshConn.leak, sealDamage: was.sealDamage, worstLoad: was.worstLoad };
+    freshConn.flowArea = leakArea(freshConn.leak).total;
+  }
   for (const freshConn of fresh.flowConnections) {
     const savedConn = savedConns.get(freshConn.id);
     if (!savedConn) continue;
-    if (!transplanted.has(freshConn.fromNodeId) || !transplanted.has(freshConn.toNodeId)) continue;
+    // The outside air is not transplanted, but it is still there
+    const resumed = (id: string) => transplanted.has(id) || fresh.flowNodes.get(id)?.isBoundary;
+    if (!resumed(freshConn.fromNodeId) || !resumed(freshConn.toNodeId)) continue;
     const snapJson = snap.connectionICs.get(freshConn.id);
     if (snapJson !== undefined && snapJson !== currentConnJson.get(freshConn.id)) continue; // edited
     freshConn.massFlowRate = savedConn.massFlowRate;
     freshConn.currentFlowPhase = savedConn.currentFlowPhase;
+    if (freshConn.exhaust && savedConn.exhaust && !dirty.has(freshConn.exhaust.buildingId)) {
+      freshConn.exhaust = savedConn.exhaust;         // burst filters stay burst
+      freshConn.resistanceCoeff = savedConn.resistanceCoeff;
+    }
   }
 
   // --- Burst-created break connections and damage state ---
@@ -758,6 +786,11 @@ export function transplantSimulationState(
   fresh.time = saved.time;
   if (saved.atmosphereRelease) fresh.atmosphereRelease = saved.atmosphereRelease;
   if (saved.environmentalRelease) fresh.environmentalRelease = saved.environmentalRelease;
+  // The log goes on if it was running and still is; turned on just now, it
+  // starts from here, with the core as it stands
+  if (fresh.releaseLog) {
+    fresh.releaseLog = saved.releaseLog ? cutReleaseLog(saved) : createReleaseLog(fresh, fresh.releaseLog.binLength);
+  }
   if (saved.surfaceWater && fresh.surfaceWater) fresh.surfaceWater = saved.surfaceWater;
   carryScenarioProgress(fresh, saved);
   if (saved.liquidBasePressures) {

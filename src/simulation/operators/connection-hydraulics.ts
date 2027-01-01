@@ -296,12 +296,13 @@ export function pressureAtConnection(
 export function pressureAtEnd(node: FlowNode, conn: FlowConnection, fromEnd: boolean): number {
   const stated = fromEnd ? conn.fromElevation : conn.toElevation;
   const opening = fromEnd ? conn.fromOpeningHeight : conn.toOpeningHeight;
-  if (opening !== undefined && opening > 0) return pressureAtConnection(node, stated, opening);
+  const wind = node.isBoundary ? conn.windPressure ?? 0 : 0;
+  if (opening !== undefined && opening > 0) return pressureAtConnection(node, stated, opening) + wind;
   const elev = nodePortElevation(node, stated);
   const h = node.height ?? Math.cbrt(node.volume);
   const half = node.isBoundary ? conn.hydraulicDiameter / 2
     : Math.max(0, Math.min(conn.hydraulicDiameter / 2, elev, h - elev));
-  return pressureAtConnection(node, stated, 2 * half);
+  return pressureAtConnection(node, stated, 2 * half) + wind;
 }
 
 /**

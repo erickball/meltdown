@@ -283,6 +283,7 @@ export interface ThermalNode {
     initialNobleGas?: number;       // mol at startup (for release-fraction display)
     initialVolatile?: number;       // mol at startup
     associatedCoolantNode: string;  // FlowNode ID receiving releases
+    coolingAge?: number;            // s out of the reactor at t = 0; unset = this plant's core
     // TRISO coated-particle fuel only (see triso.ts). Present = the
     // inventory sits behind SiC: only failed particles release.
     //   trisoDefectFraction  as-manufactured failed fraction (0-1)
@@ -293,6 +294,31 @@ export interface ThermalNode {
     trisoKernel?: TrisoKernel;
     trisoDamage?: number;
   };
+
+  /** The fuel of a core of rods: the bundle as built, and how much of the time
+   *  its rods can stand at temperature is used up, 1 being when half are down
+   *  (operators/rod-collapse.ts). Areas m2, lengths m, volumes m3. */
+  rodBundle?: {
+    coreId: string; cladNodeId: string; flowNodeId: string;
+    bottom: number; height: number;
+    coreArea: number;
+    /** Between the rods, and round the outside of a core with no baffle. */
+    freeArea: number; bypassArea: number;
+    hydraulicDiameter: number; roughness: number;
+    fuelVolume: number; cladVolume: number;
+    damage: number;
+    /** What the cladding has to hold in (operators/rod-burst.ts): the gas in the
+     *  rods at 620 K (Pa), the part of them burst, the part that swelled first,
+     *  and how much of the core's gas and volatiles burst rods have yet to let out. */
+    rodDiameter: number; cladThickness: number;
+    pinPressure: number; burst: number; ballooned: number; gapOwed: number;
+  };
+
+  /** The plate a core of rods stands on (operators/core-plate.ts): `load` is the
+   *  kg it was built to carry, `creep` how much of its life is used up. */
+  corePlate?: { fuelNodeId: string; load: number; creep: number; failed: boolean };
+  /** What held this up has gone, and it is falling into what it relocatesTo. */
+  unsupported?: true;
 
   // Cladding oxidation state (only for cladding nodes)
   // Zr + 2H₂O → ZrO₂ + 2H₂ (exothermic: 586 kJ/mol Zr)
@@ -459,6 +485,10 @@ export interface PhaseTraffic {
 
 export interface FlowNode {
   id: string;
+  /** The fuel a core of one node holds, from `bottom` to `top` metres above
+   *  its floor, as the resistance the whole of it is to the whole flow. A hole
+   *  in the barrel takes its part from here (core-cells.ts fuelToHole). */
+  fuelPassage?: { bottom: number; top: number; passage: FrictionPassage };
   label: string;
 
   // Fluid state
@@ -831,6 +861,18 @@ export interface FlowNode {
 // Connections between nodes
 // ============================================================================
 
+export interface WallSectionState {
+  nodeId: string;
+  alsoNodeId?: string;
+  bottom: number;
+  top: number;
+  temperature?: number;             // K
+  strength?: number;                // share of its cold strength
+  creepDamage?: number;
+  flapAngle?: number;               // rad
+  flapRate?: number;                // rad/s
+}
+
 export interface ThermalConnection {
   id: string;
   fromNodeId: string;               // Thermal node ID
@@ -858,6 +900,10 @@ export interface ThermalConnection {
    * can shed decay heat with every pump dead.
    */
   radiationCoeff?: number;
+  /** That radiation crosses a space in this flow node, from `bottom` (m above the
+   *  node's) up over `height`. Water is opaque to it: the part of the space that
+   *  is under water carries none. */
+  throughGas?: { flowNodeId: string; bottom: number; height: number };
 
   /**
    * Conduction through a packed bed of spheres, whose effective
@@ -1097,6 +1143,11 @@ export interface ConvectionConnection {
   // connection that does not care is unaffected.
   flowPassageArea?: number;
   flowHydraulicDiameter?: number;
+  /** W - the most this surface can boil off: the steam coming out of a bed of
+   *  rubble keeps more water from getting in (operators/rod-collapse.ts). */
+  boilingLimit?: number;
+  /** m2 - surfaceArea before any of the rods came down (operators/rod-collapse.ts). */
+  builtArea?: number;
   /** What flow ALONG a rod bundle carries over a round tube of the same
    *  hydraulic diameter: multiplies Dittus-Boelter (rodBundleFactor). */
   bundleFactor?: number;
@@ -1233,6 +1284,15 @@ export interface FlowConnection {
   // views can hang its flow arrow on the nozzle itself: there is no plant
   // connection to find it by.
   openPort?: { componentId: string; portId: string };
+
+  /** What the wind adds to the pressure outside this opening, Pa (building-leakage.ts). */
+  windPressure?: number;
+  /** The leaks of a building's room (building-leakage.ts), which sets flowArea. */
+  leak?: import('./building-leakage').LeakState;
+  /** A building's blowout panel: the building. Its ValveState is `<node>-vent`. */
+  ventOf?: string;
+  /** The duct from a building's room up its exhaust stack (building-exhaust.ts). */
+  exhaust?: import('./building-exhaust').ExhaustDuct;
 
   // Current flow state (computed by solver)
   massFlowRate: number;             // kg/s (positive = from -> to)
@@ -1542,6 +1602,10 @@ export interface SimulationState {
   // radiological source term is the Xe/CsI entries (integrated by RK45)
   environmentalRelease?: GasComposition;
 
+  /** The same release cut up by opening and time, for the offsite consequence
+   *  model. Only there when the plant asks for it (PlantState.consequences). */
+  releaseLog?: import('./release-log').ReleaseLog;
+
   // Pending events for GameLoop to emit (set by constraint operators like BurstCheckOperator)
   pendingEvents?: Array<{ type: string; message: string; data?: Record<string, unknown> }>;
   // Timed accident sequence from the preset (see scenario-types.ts) and how
@@ -1666,7 +1730,7 @@ export interface ElecElement {
   fault?: string;
 }
 
-export type ElecLoadKind = 'pump' | 'mov' | 'porv' | 'controller' | 'rps' | 'heater' | 'rod-drive';
+export type ElecLoadKind = 'pump' | 'fan' | 'mov' | 'porv' | 'controller' | 'rps' | 'heater' | 'rod-drive';
 
 /** Something that needs power to work. Keyed by its plant component id. */
 export interface ElecLoad {
@@ -1912,6 +1976,8 @@ export interface PumpState {
   openOutlet?: boolean;
   /** Label of the container the open nozzles face; absent = the outside air. */
   openInto?: string;
+  /** A building's exhaust fan on one of its rooms: the building (building-exhaust.ts). */
+  fanOf?: string;
   pumpType: 'centrifugal' | 'positive';  // Type affects cavitation behavior
   // Steam-turbine-driven pump (e.g. turbine-driven AFW): the pump has no
   // motor - its speed follows the steam flow through its drive turbine node.
@@ -2423,6 +2489,16 @@ export interface BurstState {
   // different temperatures - a coaxial duct's 750 C inner liner and its
   // annulus-cooled outer shell cannot share `${componentId}-wall`.
   wallNodeId?: string;
+
+  /** An upright wall in sections (wall-sections.ts), bottom first, each with its
+   *  own temperature, strength, creep and, once torn, flap. Heights are m above
+   *  the node's floor. `alsoNodeId` is the vessel's lower head, which goes with
+   *  the lowest. Replaced, never written into: cloned states share the array. */
+  wallSections?: WallSectionState[];
+  /** Which of them let go. */
+  failedSection?: number;
+  /** burstPressure as built, where a creep rupture has overwritten it (Pa). */
+  coldBurstPressure?: number;
 
   // Structural material of the pressure boundary. Sets the Larson-Miller
   // creep constants (see materials.ts): the same duct at 750 C lasts minutes

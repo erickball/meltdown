@@ -2,6 +2,10 @@
  * Debug utilities for monitoring simulation state
  */
 
+import { leakArea } from './simulation/building-leakage';
+import { exchangeLegs } from './simulation/operators/exchange-flow';
+import { pressureAtConnection } from './simulation/operators/connection-hydraulics';
+import { drivesOf, fansOf, filterDrop } from './simulation/building-exhaust';
 import { steelOxidizedFraction } from './simulation/operators/steel-oxidation';
 import {
   SimulationState,
@@ -36,6 +40,7 @@ import { coreBedFill } from './simulation/operators/pebble-spill';
 import { coreFuelState } from './simulation/core-grid';
 import { exposedParticleFraction } from './simulation/operators/graphite-oxidation';
 import { basematErodedDepth } from './simulation/operators/mcci';
+import { coreShape } from './simulation/operators/rod-collapse';
 import { trisoFailedFraction } from './simulation/triso';
 import type { FlowNode } from './simulation/types';
 import { pressureAtEnd } from './simulation/operators/connection-hydraulics';
@@ -424,6 +429,17 @@ export function updateDebugPanel(
         if (rust > 0.001) {
           html += ` <span class="debug-warning" title="Fraction of this steel oxidized by steam (Fe + H₂O → FeO + H₂) and air">ox ${(rust * 100).toFixed(1)}%</span>`;
         }
+        const b = node.rodBundle;
+        if (b && b.burst > 0.001) {
+          html += ` <span class="debug-danger" title="How many of the fuel rods' claddings have burst under the gas inside them and let it out. Those that swelled first stand in the way of the flow.">rods burst ${(b.burst * 100).toFixed(0)}%</span>`;
+        }
+        if (node.corePlate && (node.corePlate.creep > 0.01 || node.corePlate.failed)) {
+          html += ` <span class="debug-danger" title="The steel under the core creeps when it is hot. At 100% it lets go, and the core falls into the lower head.">${node.corePlate.failed ? 'GAVE WAY' : `creep ${(node.corePlate.creep * 100).toFixed(0)}%`}</span>`;
+        }
+        const shape = coreShape(state, node);
+        if (shape && shape.standing < 0.999) {
+          html += ` <span class="debug-danger" title="How many of the core's fuel rods still stand. The rest are a bed of rubble ${shape.rubbleHeight.toFixed(1)} m deep, which lets far less steam or water through. Oxidized rods come down after about an hour at 2230 °C, or 5 minutes at 2330 °C.">rods standing ${(shape.standing * 100).toFixed(0)}%</span>`;
+        }
         // Fission products released from this fuel node
         const fp = node.fissionProducts;
         if (fp?.initialNobleGas && fp.initialNobleGas > 0) {
@@ -531,7 +547,7 @@ export function updateDebugPanel(
         html += ` <span class="debug-warning" title="Mass fraction of this node's water that is solid ice">ice=${(iceFrac * 100).toFixed(1)}%</span>`;
       }
       if ((node.depositedCsI ?? 0) > 1e-6) {
-        html += ` <span class="debug-warning" title="CsI aerosol plated out onto this component's surfaces">CsI dep ${node.depositedCsI!.toFixed(3)}mol</span>`;
+        html += ` <span class="debug-warning" title="CsI aerosol plated out onto this component's surfaces, or caught in a building's exhaust filters">CsI dep ${node.depositedCsI!.toFixed(3)}mol</span>`;
       }
       const burst = state.burstStates?.get(id);
       if (burst && !burst.isBurst && (burst.creepDamage ?? 0) > 0.01) {
@@ -1164,6 +1180,53 @@ function designPressureNote(
   return ` <span style="color: ${over ? '#f55' : '#8899aa'}; font-size: 10px;"` +
     ` title="Design pressure rating, gauge - reached at ${absBar.toFixed(2)} bar absolute` +
     `${over ? ' - EXCEEDED' : ''}">/ ${designBar} bar(g) design</span>`;
+}
+
+/** What passes through a building's walls now, each way. */
+function leakSection(buildingId: string, state: SimulationState): string {
+  const leaks = state.flowConnections.filter(c => c.leak?.buildingId === buildingId);
+  if (leaks.length === 0) return '';
+  let into = 0, out = 0;
+  for (const c of leaks) { out += Math.max(0, c.massFlowRate); into += Math.max(0, -c.massFlowRate); }
+  for (const leg of exchangeLegs(state)) {
+    if (leg.conn.leak?.buildingId !== buildingId) continue;
+    if (leg.fromIsDonor) out += leg.massFlow; else into += leg.massFlow;
+  }
+  const row = (label: string, kgs: number, title: string) =>
+    `<div class="detail-row"><span class="detail-label" title="${title}">${label}:</span><span class="detail-value">${Number(kgs.toPrecision(2))} kg/s</span></div>`;
+  return '<div class="detail-section"><div class="detail-section-title">Leakage</div>' +
+    row('Out through walls', out, 'Leaving by the gaps in the walls and roof, unfiltered. Pressure inside, heat (out near the top) and wind (out on the sheltered sides) all drive it; an exhaust fan strong enough stops it.') +
+    row('In through walls', into, 'Outside air coming in by the same gaps.') + '</div>';
+}
+
+/** A building's exhaust fan: its button, what it draws, the vacuum, the filters. */
+function exhaustSection(buildingId: string, state: SimulationState): string {
+  const fans = fansOf(state, buildingId);
+  if (fans.length === 0) return '';
+  const row = (label: string, value: string, title: string, bad = false) =>
+    `<div class="detail-row"><span class="detail-label" title="${title}">${label}:</span><span class="detail-value"${bad ? ' style="color: #f55;"' : ''}>${value}</span></div>`;
+  const outside = state.flowNodes.get('atmosphere')!;
+  let flow = 0, least = Infinity, drop = 0, filters = 'none', burst = false;
+  for (const fan of fans) {
+    const duct = state.flowConnections.find(c => c.id === fan.connectedFlowPath)!;
+    const room = state.flowNodes.get(duct.fromNodeId)!;
+    flow += duct.massFlowRate / 1.2;
+    const z = room.elevation + room.height! / 2;
+    least = Math.min(least, pressureAtConnection(outside, z - outside.elevation) - pressureAtConnection(room, room.height! / 2));
+    if (duct.exhaust!.filter) {
+      burst ||= duct.exhaust!.filter.burst;
+      drop = Math.max(drop, filterDrop(state, duct));
+      filters = burst ? 'BURST' : `${(drop / 1e3).toFixed(2)} kPa across`;
+    }
+  }
+  const { running, effectiveSpeed } = fans[0];
+  return '<div class="detail-section"><div class="detail-section-title">Exhaust Fan</div>' +
+    `<div class="detail-row"><button id="pump-toggle-btn" style="background: ${running ? '#744' : '#264'}; color: #fff; border: none; padding: 6px 14px; border-radius: 4px; cursor: pointer; font-size: 12px; font-weight: bold;" title="${running ? 'Stop the fan (it coasts down, and the vacuum goes)' : 'Start the fan'}">${running ? 'STOP' : 'START'}</button>` +
+    `<span class="detail-value">${(effectiveSpeed * 100).toFixed(0)}% speed</span></div>` +
+    row('Drawing', `${Number(flow.toPrecision(3))} m³/s`, 'Up the stack, as outside air. With the fan stopped, whatever pressure or heat in the building still pushes through.') +
+    row('Vacuum', `${least.toFixed(0)} Pa`, 'How far the building is below the air outside, at mid-height; the least of its rooms. While it is positive, leaks run inward. A hot building can still leak out near its roof, and one in a wind on the sides away from it: see Leakage.', least < 0) +
+    row('Filters', filters, 'They catch 99% of the aerosol (iodine, caesium) and none of the noble gas. They burst at about 14 kPa across them.', burst) +
+    '</div>';
 }
 
 export function updateComponentDetail(
@@ -1869,6 +1932,8 @@ export function updateComponentDetail(
     }
   }
 
+  if (component.type === 'building') html += leakSection(componentId, simState) + exhaustSection(componentId, simState);
+
   // Electrical model: what this is fed from and whether it has power, or
   // (for the network's own pieces) its state and the operator's buttons
   // (A pump with a running state shows its supply in its own Operating Status.)
@@ -2199,6 +2264,18 @@ export function updateComponentDetail(
       html += '<div class="detail-section">';
       html += '<div class="detail-section-title">Flow Connections</div>';
 
+      // A building's leaks and blowout panels come with the building
+      const mm2 = (a: number) => `${Number((a * 1e6).toPrecision(3)).toLocaleString()} mm²`;
+      const openingBadge = (conn: typeof simState.flowConnections[0]) => {
+        const a = conn.leak && leakArea(conn.leak);
+        const [name, why] = a
+          ? ['LEAKS', `All the gaps in this building's ${conn.leak!.face ? 'walls or roof on that side of the wind' : 'walls and roof together'}: ${mm2(a.asBuilt)} as built, ${mm2(a.seals)} from seals ruined by heat, ${mm2(a.tears)} torn open by pressure. Edit the building's sealing to change it.`]
+          : conn.exhaust
+          ? ['EXHAUST FAN', 'The duct to the exhaust fan and up the stack. A damper stops anything coming back down it.']
+          : ['BLOWOUT PANEL', 'Shut until the pressure across it reaches its setting, then open for good. Set on the building.'];
+        return `<span style="float: right; color: #fff; background: #567; font-size: 9px; font-weight: bold; padding: 1px 5px; border-radius: 2px;" title="${why}">${name}${conn.leak?.face ? ` (${conn.leak.face})` : ''}</span>`;
+      };
+
       // A break is a flow path the simulation opened, not one the design
       // has, so it gets a marker instead of the Edit / Del buttons
       const breakBadge = `<span style="float: right; color: #fff; background: #a33; font-size: 9px; font-weight: bold; padding: 1px 5px; border-radius: 2px;" title="A break in this component's pressure boundary - a rupture, or a scripted tear - open to whatever surrounds it (the open air if nothing does). It belongs to the running simulation, not the design, so it cannot be edited or deleted here; the Scripted Break section below moves or enlarges it.">BREAK</span>`;
@@ -2240,10 +2317,10 @@ export function updateComponentDetail(
 
           html += `<div style="font-size: 10px; margin: 4px 0; padding: 3px; background: ${conn.isBreakConnection ? 'rgba(255,90,90,0.12)' : 'rgba(150,150,255,0.1)'}; border-radius: 3px;">`;
           html += `<span style="color: #888;">Internal:</span> <span style="color: #9af;">${fromName} ${arrowDir} ${toName}</span>`;
-          html += conn.isBreakConnection ? `${breakBadge}<br>` : connButtons(conn);
-          html += `<span style="color: #888; margin-left: 12px;">${Math.abs(actualFlow).toFixed(1)} kg/s ${flowPhase}`;
+          html += conn.isBreakConnection ? `${breakBadge}<br>` : conn.leak || conn.ventOf || conn.exhaust ? `${openingBadge(conn)}<br>` : connButtons(conn);
+          html += `<span style="color: #888; margin-left: 12px;">${conn.leak ? Number(Math.abs(actualFlow).toPrecision(2)) : Math.abs(actualFlow).toFixed(1)} kg/s ${flowPhase}`;
           if (elevStr) html += `<br><span style="color: #6a8;" title="rel: height above the bottom of this end's flow node. abs: height above the map datum (sea level on a map with terrain) - the same number the nozzle's tooltip gives.">${elevStr}</span>`;
-          html += `<br>Area: ${parseFloat(conn.flowArea.toFixed(4))} m²</span></div>`;
+          html += `<br>Area: ${conn.leak ? mm2(conn.flowArea) : `${parseFloat(conn.flowArea.toFixed(4))} m²`}</span></div>`;
         } else {
           const otherName = isFrom ? toName : fromName;
           const flowingOut = (isFrom && actualFlow >= 0) || (!isFrom && actualFlow < 0);
@@ -2260,10 +2337,10 @@ export function updateComponentDetail(
 
           html += `<div style="font-size: 10px; margin: 4px 0; padding: 3px; background: ${conn.isBreakConnection ? 'rgba(255,90,90,0.12)' : 'rgba(255,255,255,0.05)'}; border-radius: 3px;">`;
           html += `<span style="color: ${flowColor};">${arrowDir}</span> ${otherName}`;
-          html += conn.isBreakConnection ? `${breakBadge}<br>` : connButtons(conn);
-          html += `<span style="color: #888; margin-left: 12px;">${Math.abs(actualFlow).toFixed(1)} kg/s ${flowPhase}`;
+          html += conn.isBreakConnection ? `${breakBadge}<br>` : conn.leak || conn.ventOf || conn.exhaust ? `${openingBadge(conn)}<br>` : connButtons(conn);
+          html += `<span style="color: #888; margin-left: 12px;">${conn.leak ? Number(Math.abs(actualFlow).toPrecision(2)) : Math.abs(actualFlow).toFixed(1)} kg/s ${flowPhase}`;
           if (elevStr) html += `<br><span style="color: #6a8;" title="rel: height above the bottom of this end's flow node. abs: height above the map datum (sea level on a map with terrain) - the same number the nozzle's tooltip gives.">${elevStr}</span>`;
-          html += `<br>Area: ${parseFloat(conn.flowArea.toFixed(4))} m²</span></div>`;
+          html += `<br>Area: ${conn.leak ? mm2(conn.flowArea) : `${parseFloat(conn.flowArea.toFixed(4))} m²`}</span></div>`;
         }
       }
       html += '</div>';
@@ -2495,7 +2572,7 @@ export function updateComponentDetail(
   const pumpSpeedReadout = document.getElementById('pump-speed-readout');
   if (pumpToggle) {
     pumpToggle.addEventListener('click', () => {
-      const pump = simState.components.pumps.get(componentId);
+      const [pump] = drivesOf(simState, componentId);
       pumpControlCallback?.(componentId, { running: !(pump?.running ?? false) });
     });
   }

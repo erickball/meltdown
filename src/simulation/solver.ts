@@ -9,6 +9,7 @@
  * warns if we can't keep up with real time.
  */
 
+import { cloneReleaseLog } from './release-log';
 import { cloneSurfaceWaterState } from './operators/surface-water';
 import { SimulationState, SolverMetrics, ElectricalState, ElecElement, ElecLoad } from './types';
 
@@ -1240,6 +1241,7 @@ export function cloneSimulationState(state: SimulationState): SimulationState {
     burstConfig: state.burstConfig ? { ...state.burstConfig } : undefined,
     atmosphereRelease: state.atmosphereRelease ? { ...state.atmosphereRelease } : undefined,
     environmentalRelease: state.environmentalRelease ? { ...state.environmentalRelease } : undefined,
+    releaseLog: state.releaseLog ? cloneReleaseLog(state.releaseLog) : undefined,
     // Terrain is derived once and never mutated: shared. The water on it is state.
     terrain: state.terrain,
     surfaceWater: state.surfaceWater ? cloneSurfaceWaterState(state.surfaceWater) : undefined,

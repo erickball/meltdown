@@ -15,6 +15,7 @@ import { componentDefinitions } from '../src/construction/component-config';
 import { createSimulationFromPlant } from '../src/simulation';
 import { loadSpecFor, pumpMotorRatedW } from '../src/simulation/electrical-rules';
 import { connectionFrictionPassages } from '../src/simulation/operators/connection-hydraulics';
+import { applyScriptedBurst } from '../src/simulation/operators/burst-operator';
 import { ROUGHNESS_COMMERCIAL_STEEL, passageFriction } from '../src/simulation/pipe-friction';
 import { pebbleBedNusselt } from '../src/simulation/graphite';
 import { solidSpecificHeat, solidThermalConductivity } from '../src/simulation/solid-properties';
@@ -371,6 +372,27 @@ test('cold gas over a hot pebble bed cannot sink through it as through an open h
   const flow = (c: typeof line) => pathExchange(sim.state, c)!.volumeFlow;
   const packed = flow(line), open = flow({ ...line, frictionPassages: [] });
   assertBetween(packed / open, 0.01, 0.3, `${packed} m3/s through the bed over ${open} without it`);
+});
+
+test("a core's rods resist the flow through them once, and a hole in the barrel carries its part", () => {
+  const { state } = buildSimFromFile('src/presets/pwr.json'), core = state.flowNodes.get('cb-1')!;
+  const among = (id: string) => state.flowConnections.find(c => c.id === id)!.frictionPassages!.filter(p => p.amongRods);
+  const halves = [...among('flow-rv-1-cb-1'), ...among('flow-cb-1-pipe-cb-1-hx-1')];
+  // 38,000 rods of 9.5 mm in 3.1 m, 3.66 m long: 4.85 m2 between them, 17 mm across
+  const A = Math.PI * 1.55 ** 2 - 38000 * Math.PI * 0.0095 ** 2 / 4, D = 4 * A / (38000 * Math.PI * 0.0095 + Math.PI * 3.1);
+  const dP = (passages: typeof halves, w: number, rho: number, mu: number) => passageFriction(passages, w, rho, mu).dP;
+  const v = 4500 / 720 / A, f = 0.184 * (720 * v * D / 9e-5) ** -0.2;   // (McAdams, smooth)
+  assertBetween(dP(halves, 4500, 720, 9e-5) / (f * 3.66 / D * 720 * v * v / 2), 0.93, 1.1, 'over the pressure drop by McAdams, water at power');
+  // Steam creeping up: twice the flow, twice the drop
+  assertBetween(dP(halves, 0.2, 2, 2.5e-5) / dP(halves, 0.1, 2, 2.5e-5), 1.99, 2.01, 'laminar');
+  const hole = (elevation: number) => {
+    applyScriptedBurst(state, 'cb-1', { area: 0.5, elevation });
+    return state.flowConnections.find(c => c.id === 'break-cb-1')!.frictionPassages;
+  };
+  const { bottom, top } = core.fuelPassage!;
+  assertBetween(hole(top + 2)![0].length, 1.829, 1.831, 'm of rods below a hole over the core');
+  assertBetween(hole(bottom + 2.745)![0].length, 0.914, 0.916, 'm, half way up the upper half');
+  assert(hole((bottom + top) / 2) === undefined, 'a hole at the middle has the lines carry all of it');
 });
 
 test('a condenser stops condensing when its cooling water pumps do, and comes back with them', () => {

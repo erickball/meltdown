@@ -307,6 +307,10 @@ function building(id: string, label: string, b: { x: number; y: number; width: n
     // checked against each other instead of being taken on trust.
     wallThickness, steelFraction, steelForm: 'rebar',
     pressureRating: P_BUILDING_BAR,
+    // A vented confinement, not a containment: the fuel is what holds the
+    // fission products, and the building lets a helium blowdown out rather
+    // than hold it. The panels' size and setting are placeholders.
+    sealing: 'confinement', ventArea: 1, ventPressure: 0.1,
     fillLevel: 0,
     ports: ports(portList),
     fluid: { temperature: 300, pressure: 101325, phase: 'vapor', quality: 1, flowRate: 0 },
@@ -1303,7 +1307,7 @@ for (const [id, label, x, y, opening, temperature, pressure] of [
 // The panels stand in the control building, three rows of four.
 const CTL_BLDG = { x: 80, y: 57, width: 16, length: 12, height: 5 };
 add('bui-ctl', {
-  type: 'building', label: 'Control Building',
+  type: 'building', label: 'Control Building', sealing: 'sealed',
   position: { x: CTL_BLDG.x, y: CTL_BLDG.y }, rotation: 0, elevation: 0,
   shape: 'rectangle', width: CTL_BLDG.width, length: CTL_BLDG.length, height: CTL_BLDG.height,
   wallThickness: 0.6, steelFraction: 0.05, pressureRating: 2,

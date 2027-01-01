@@ -25,6 +25,9 @@
  * its creep life. See the note on STEEL_PLATE_PRICE.
  */
 
+import { SEALING, sealingOf, type Sealing } from '../simulation/building-leakage';
+import { exhaustDesign } from '../simulation/building-exhaust';
+import { parseElevationList } from '../simulation/building-rooms';
 import { RECOMBINER_SIZES, type RecombinerSize } from '../recombiner-geometry';
 import { coreCylinder } from '../reactor-geometry';
 import { designWallThickness, crossVesselWalls, type WallForm, buildingWalls, buildingSpecOf, type BuildingSpec, DEFAULT_BASEMAT_THICKNESS } from '../simulation/wall-sizing';
@@ -1043,12 +1046,23 @@ const REBAR_PRICE = 1.0;          // $/kg, Grade 60 bar delivered
 const REBAR_PLACING = 1.5;        // $/kg to cut, bend, place and splice
 const CONCRETE_WALL_COST = 1000;  // $/m3, walls and dome, installed, rebar excluded
 const CONCRETE_BASEMAT_COST = 750;  // $/m3
+const BLOWOUT_PANEL_COST = 5000;  // $/m2 of framed panel, installed - a guess
+// Exhaust, all guesses: $25/cfm of fan and ductwork, $75/cfm of filter housings
+const EXHAUST_FAN_COST = 53_000, EXHAUST_FILTER_COST = 159_000;  // $ per m3/s
+const STACK_COST = 5000;          // $/m
+
+/** Rooms in a building, its floors a stored list or as the dialog has them typed. */
+const roomCount = (floors: number[] | string | undefined): number =>
+  (Array.isArray(floors) ? floors : parseElevationList(floors)).length + 1;
 
 export function estimateBuildingCost(props: {
   spec: BuildingSpec;
   pressureRating: number;   // bar
   basematThickness?: number; // m
   nqa1: boolean;
+  sealing: Sealing;
+  ventArea: number;         // m2, all rooms' blowout panels
+  exhaust?: { flow: number; filtered: boolean; stackHeight: number };
 }): CostEstimate {
   const { spec } = props;
   const walls = buildingWalls(spec, props.pressureRating);
@@ -1074,9 +1088,18 @@ export function estimateBuildingCost(props: {
   const volume = footprint * spec.height;
   const penetrationCost = 5_000_000 * Math.sqrt(volume / 10000);
 
+  // Sealing it, by the square metre of wall and roof. A wall that is itself
+  // welded plate through and through needs no liner.
+  const seal = SEALING[props.sealing];
+  const envelope = walls.wallArea + walls.roofArea;
+  const sealingCost = envelope * (seal.cost + (plate && spec.steelFraction === 1 ? 0 : seal.liner));
+  const ventCost = props.ventArea * BLOWOUT_PANEL_COST;
+  const x = props.exhaust;
+  const exhaustCost = x ? x.flow * (EXHAUST_FAN_COST + (x.filtered ? EXHAUST_FILTER_COST : 0)) + x.stackHeight * STACK_COST : 0;
+
   const materialCost = steelMaterial;
   const fabricationCost = steelFabrication;
-  const installationCost = steelInstallation + concreteCost + basematCost + penetrationCost;
+  const installationCost = steelInstallation + concreteCost + basematCost + penetrationCost + sealingCost + ventCost + exhaustCost;
   const subtotal = materialCost + fabricationCost + installationCost;
   const nqa1Premium = props.nqa1 ? subtotal * (NQA1_MULTIPLIER - 1) : 0;
 
@@ -1094,6 +1117,9 @@ export function estimateBuildingCost(props: {
       concreteCost: Math.round(concreteCost),
       basematCost: Math.round(basematCost),
       penetrationCost: Math.round(penetrationCost),
+      sealingCost: Math.round(sealingCost),
+      ...(ventCost > 0 ? { blowoutPanelCost: Math.round(ventCost) } : {}),
+      ...(exhaustCost > 0 ? { exhaustCost: Math.round(exhaustCost) } : {}),
       wallThickness: walls.wall * 1000, // mm
       roofThickness: walls.roof * 1000, // mm
     },
@@ -1314,6 +1340,9 @@ export function estimateComponentCost(
         pressureRating: props.pressureRating ?? 4,
         basematThickness: props.basematThickness,
         nqa1,
+        sealing: sealingOf(props),
+        ventArea: (props.ventArea ?? 0) * roomCount(props.floors),
+        exhaust: exhaustDesign(props),
       });
     }
 

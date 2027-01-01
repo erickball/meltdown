@@ -1068,6 +1068,18 @@ export interface BuildingComponent extends ComponentBase {
   roomFluids?: Fluid[];
   // Pressure containment
   pressureRating: number;       // bar - design pressure (typically low, ~3-5 bar for containment)
+  /** How well it is sealed (building-leakage.ts). Absent = containment. */
+  sealing?: import('./simulation/building-leakage').Sealing;
+  /** Blowout panel to the outside in each room, m2, and the difference in
+   *  pressure that opens it for good, bar. Absent or 0 = none. */
+  ventArea?: number;
+  ventPressure?: number;
+  /** Exhaust fan, m3/s (absent or 0 = none), through filters unless false, to
+   *  a stack this high above the ground, m (building-exhaust.ts). */
+  fanFlow?: number;
+  fanFiltered?: boolean;
+  stackHeight?: number;
+  fanRunning?: boolean;         // when the run begins; absent = running
   // Initial conditions - defaults to air at atmospheric pressure
   fillLevel: number;            // 0-1 - fraction filled with liquid (default 0)
   // NCG initial conditions (partial pressures in bar)
@@ -1374,6 +1386,7 @@ export interface BatteryComponent extends ComponentBase {
 export interface AmbientSettings {
   temperature: number;          // K
   relativeHumidity?: number;    // 0..1, default 0.5
+  windSpeed?: number;           // m/s at 10 m, default 5, 0 = calm: blows through buildings (building-leakage.ts)
 }
 
 export interface ElectricalSettings {
@@ -1426,6 +1439,9 @@ export interface PlantState {
   terrain?: TerrainSpec;
   // Optional electrical power model. Off/absent = everything is powered.
   electrical?: ElectricalSettings;
+  // Optional offsite consequence model (src/consequences/). Off/absent = the
+  // run keeps no release log and the model is not there.
+  consequences?: { enabled: boolean };
   // Optional outside air. Absent = the default 20 C, 50% RH (see ambientAir).
   ambient?: AmbientSettings;
   simTime: number;
