@@ -54,6 +54,8 @@ const TESTS: TestDef[] = [
   { file: 'scripts/test-flow-physics.ts', fast: true },
   { file: 'scripts/test-blowdown.ts', fast: true },
   { file: 'scripts/test-critical-flow.ts', fast: true },
+  { file: 'scripts/test-coolant.ts', fast: true },
+  { file: 'scripts/test-plain-liquid.ts', fast: true },
   { file: 'scripts/test-phase-settling.ts', fast: true },
   { file: 'scripts/test-separator.ts', fast: true },
   { file: 'scripts/test-gas-cushion-tangent.ts', fast: true },

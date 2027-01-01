@@ -17,6 +17,7 @@
  * With no stirring the phases part; with stirring much faster than the drift
  * the regions become the same mixture, which is the single equilibrium node.
  */
+import { WATER } from './coolant';
 import type { FlowNode } from './types';
 import { solveMixtureState, type MixtureState } from './mixture-properties';
 import { ALL_GAS_SPECIES, emptyGasComposition, mixtureEnergy, totalMoles, type GasComposition } from './gas-properties';
@@ -40,7 +41,7 @@ export function addStuff(to: Stuff, what: Stuff, factor: number): void {
 }
 
 export function regionState(s: Stuff, V: number, Tguess: number): MixtureState {
-  return solveMixtureState(s.m, s.U, V, s.gas, Tguess);
+  return solveMixtureState(s.m, s.U, V, s.gas, Tguess, WATER);
 }
 
 /** Where the level stands: the split of `volume` that gives both regions one

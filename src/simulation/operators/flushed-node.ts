@@ -26,10 +26,10 @@
  * the spray brings back: on steps of 50 ms the stages had it at -0.8 kg, and
  * the casing settled at a depth that was no balance of the two (`flushes`).
  */
+import { coolantOf } from '../coolant';
 import type { FlowConnection, FlowNode, SimulationState } from '../types';
 import { drawAtEnd, drawGasMassFraction, zoneDrawEnthalpy } from './connection-hydraulics';
 import { solveMixtureState } from '../mixture-properties';
-import { saturatedLiquidEnergy } from '../water-properties';
 import { ALL_GAS_SPECIES, totalMass, type GasComposition } from '../gas-properties';
 
 /** A line taking fluid out of a node. */
@@ -60,13 +60,14 @@ function waterLeaving(node: FlowNode, out: OutLine[]): number {
  * water, and between here and the step's average, whichever is the steeper.
  */
 export function flushes(node: FlowNode, out: OutLine[], dt: number, average?: FlowNode): number {
+  const coolant = coolantOf(node);
   const whole = turnover(node, out, dt), f = node.fluid;
   if (whole > 1 || f.phase === 'liquid' || !(f.mass > 0) || !f.ncg || !(totalMass(f.ncg) > 0)) return whole;
   const now = waterLeaving(node, out);
   let steepest = now / f.mass;
   if (f.phase === 'two-phase') {
     const less = 0.01 * f.mass;
-    const drier = withInventory(node, f.mass - less, f.internalEnergy - less * saturatedLiquidEnergy(f.temperature), f.ncg);
+    const drier = withInventory(node, f.mass - less, f.internalEnergy - less * coolant.saturatedLiquidEnergy(f.temperature), f.ncg);
     steepest = Math.max(steepest, (now - waterLeaving(drier, out)) / less);
   }
   const moved = average ? average.fluid.mass - f.mass : 0;
@@ -102,7 +103,7 @@ export function outGasShare(node: FlowNode, line: OutLine): number {
 
 /** The node holding `mass` kg of water, `energy` J and `ncg` instead. */
 export function withInventory(node: FlowNode, mass: number, energy: number, ncg: GasComposition | undefined): FlowNode {
-  const s = solveMixtureState(mass, energy, node.volume, ncg, node.fluid.temperature);
+  const s = solveMixtureState(mass, energy, node.volume, ncg, node.fluid.temperature, coolantOf(node));
   return {
     ...node, fluid: {
       ...node.fluid, ncg, mass, internalEnergy: energy, temperature: s.temperature, pressure: s.pressure,

@@ -37,6 +37,8 @@ import {
   DECAY_HEAT_GROUPS, DECAY_HEAT_TOTAL_FRACTION, decayPoolHeat, decayPoolRates, massWeightedTemp, coreCoolantAggregate,
 } from './neutronics';
 import * as Water from '../water-properties';
+import { forcedNusselt } from '../plain-convection';
+import { coolantOf, requireSameCoolant, requireWater } from '../coolant';
 import { solveMixtureState, nodeGasVolume, type MixtureState } from '../mixture-properties';
 import { simulationConfig } from '../types';
 import { GAP_TIME } from './rod-burst';
@@ -52,7 +54,6 @@ import {
   mixtureCp,
   mixtureThermalConductivity,
   mixtureViscosity,
-  steamNcgViscosity,
   averageMolecularWeight,
   diffusivityInMixture,
   speciesEnergy,
@@ -60,12 +61,10 @@ import {
   reactionEnergyRelease,
   type GasComposition,
   type ReactionParticipant,
-  steamInGasCpMolar,
   scaleComposition,
 } from '../gas-properties';
 import { withInventory } from './flushed-node';
 import type { Misplaced } from './pressure-solver';
-import { waterViscosity, waterThermalConductivity } from '../steam-transport';
 import { steamFilm } from './steam-film';
 import {
   graphiteSpecificHeat,
@@ -491,6 +490,7 @@ export function recordConvectionHeatRate(connId: string, Q: number): void {
  * the NCG at constant volume. Zero for an empty node.
  */
 export function fluidHeatCapacity(node: FlowNode): number {
+  const coolant = coolantOf(node);
   let C = 0;
   if (node.fluid.ncg) {
     const n = totalMoles(node.fluid.ncg);
@@ -507,7 +507,7 @@ export function fluidHeatCapacity(node: FlowNode): number {
     // produced specific volumes of 1e16 m3/kg and threw straight out of the
     // water tables, killing a run that was otherwise perfectly healthy.
     // Same quantity, no inversion, nothing to cancel.
-    C += node.fluid.mass * Water.effectiveSpecificHeat({
+    C += node.fluid.mass * coolant.effectiveSpecificHeat({
       temperature: node.fluid.temperature,
       pressure: node.fluid.pressure,
       density: node.volume > 0 ? node.fluid.mass / node.volume : 0,
@@ -543,15 +543,6 @@ let lastReactorPower: ReactorPowerDisplayState = {
 export function getReactorPowerState(): ReactorPowerDisplayState {
   return { ...lastReactorPower };
 }
-
-/**
- * Molar mass of water (kg/mol). One value for the whole wall-transfer path:
- * the steam inventory, the property blend and the condensing mass flux all
- * have to agree on it, or the dew point the convection side computes differs
- * in the last decimal from the one the condensation side does and a wall can
- * be condensing according to one and dry according to the other.
- */
-const M_H2O = 0.018015;
 
 /**
  * Mass flow passing THROUGH a node (kg/s), for the velocity the channel
@@ -669,6 +660,7 @@ export function makeConvectionNodeProps(state: SimulationState): ConvectionNodeP
 function liquidPropsFor(
   flowNode: FlowNode, cache?: ConvectionNodeProps,
 ): LiquidFluidProps {
+  const coolant = coolantOf(flowNode);
   const hit = cache?.liquid.get(flowNode.id);
   if (hit) return hit;
   const fluid = flowNode.fluid;
@@ -679,14 +671,14 @@ function liquidPropsFor(
   // factor of twelve between 20 C and 330, its conductivity has a maximum
   // near 150 C, and its Prandtl number runs from 7 down to 0.8 and back up.
   const rho = fluid.phase === 'two-phase'
-    ? Water.saturatedLiquidDensity(T)
+    ? coolant.saturatedLiquidDensity(T)
     : fluid.mass / flowNode.volume;
-  const mu = Water.liquidViscosity(T);
-  const k = Water.liquidThermalConductivity(T);
-  const cp = Water.liquidSpecificHeat(T);
+  const mu = coolant.liquidViscosity(T);
+  const k = coolant.liquidThermalConductivity(T);
+  const cp = coolant.liquidSpecificHeat(T);
   const out: LiquidFluidProps = {
     rho, mu, k, cp, Pr: (cp * mu) / k,
-    beta: Water.liquidThermalExpansivity(T),
+    beta: coolant.liquidThermalExpansivity(T),
   };
   cache?.liquid.set(flowNode.id, out);
   return out;
@@ -726,19 +718,21 @@ function liquidPropsFor(
  *     the saturated branch is always in range when it is reached.)
  */
 export function nodeVaporViscosity(flowNode: FlowNode, T_eval: number): number {
+  const coolant = coolantOf(flowNode);
   const fluid = flowNode.fluid;
   const steamVaporMass = Math.max(0, fluid.mass *
     ((fluid.quality ?? 0) - (fluid.iceFraction ?? 0)));
-  const steamMoles = steamVaporMass / M_H2O;
+  const steamMoles = steamVaporMass / coolant.molarMass;
   const rhoSteam = fluid.phase === 'vapor'
     ? steamVaporMass / flowNode.volume
-    : Water.saturatedVaporDensity(fluid.temperature);
-  return steamNcgViscosity(fluid.ncg, steamMoles, rhoSteam, T_eval);
+    : coolant.saturatedVaporDensity(fluid.temperature);
+  return coolant.mixedViscosity(fluid.ncg, steamMoles, rhoSteam, T_eval);
 }
 
 export function vaporPropsFor(
   flowNode: FlowNode, cache?: ConvectionNodeProps,
 ): VaporFluidProps {
+  const coolant = coolantOf(flowNode);
   const hit = cache?.vapor.get(flowNode.id);
   if (hit) return hit;
   const T = flowNode.fluid.temperature;
@@ -749,7 +743,7 @@ export function vaporPropsFor(
   const steamVaporMass = flowNode.fluid.phase === 'two-phase'
     ? flowNode.fluid.mass * (flowNode.fluid.quality ?? 0)
     : flowNode.fluid.mass;
-  const nSteam = steamVaporMass / M_H2O;
+  const nSteam = steamVaporMass / coolant.molarMass;
   const xNcg = nNcg > 0 ? nNcg / (nNcg + nSteam) : 0;
   // Mole-fraction blend of steam and NCG transport properties.
   //
@@ -779,16 +773,16 @@ export function vaporPropsFor(
     const Vgas = nodeGasVolume(flowNode);
     const rhoSteam = Vgas > 0 && steamVaporMass > 0
       ? steamVaporMass / Vgas
-      : Water.saturatedVaporDensity(T);
+      : coolant.saturatedVaporDensity(T);
     if (!(rhoSteam > 0)) {
       throw new Error(`[Convection] node '${flowNode.id}' at ${T.toFixed(1)} K gave a steam ` +
         `density of ${rhoSteam} kg/m3 (${steamVaporMass} kg in ${Vgas} m3), so its steam ` +
         `transport properties have no density to be evaluated at.`);
     }
     return {
-      k: waterThermalConductivity(T, rhoSteam),
-      mu: waterViscosity(T, rhoSteam),
-      cpMolar: steamInGasCpMolar(T),
+      k: coolant.vaporConductivity(T, rhoSteam),
+      mu: coolant.vaporViscosity(T, rhoSteam),
+      cpMolar: coolant.vaporCpMolar(T),
     };
   };
   // A node whose vapour space is pure NCG has no steam to price, and the
@@ -808,7 +802,7 @@ export function vaporPropsFor(
     return dry;
   }
   const steam = steamProps();
-  const k_steam = steam.k, mu_steam = steam.mu, cpMolar_steam = steam.cpMolar, M_steam = M_H2O;
+  const k_steam = steam.k, mu_steam = steam.mu, cpMolar_steam = steam.cpMolar, M_steam = coolant.molarMass;
   k = k_steam; mu = mu_steam; cpMolar = cpMolar_steam; M = M_steam;
   if (xNcg > 0 && ncg) {
     k = (1 - xNcg) * k_steam + xNcg * mixtureThermalConductivity(ncg, T);
@@ -863,6 +857,7 @@ export function convectionPairParts(
 /** Where the face of the ice in an ice pair is, and the heat it gives the gas there. */
 export function icePairFace(state: SimulationState, conn: ConvectionConnection, cache: ConvectionNodeProps): IceFace {
   const ice = state.thermalNodes.get(conn.thermalNodeId)!, gas = state.flowNodes.get(conn.flowNodeId)!;
+  requireWater(gas, 'an ice bed');
   return solveIceFace(ice.temperature, gas.fluid.temperature, iceConductance(ice, conn),
     T => pairHeatWithFaceAt(state, conn, cache, T));
 }
@@ -1145,7 +1140,7 @@ export function liquidWallHeatTransfer(
   total: number; singlePhase: number; phaseChange: number;
   natural: number; forced: number; Re: number;
 } {
-    const fluid = flowNode.fluid;
+    const fluid = flowNode.fluid, coolant = coolantOf(flowNode);
     const T = fluid.temperature;
 
     const totalMassFlow = nodeThroughput(state, flowNode.id, cache?.throughput);
@@ -1161,7 +1156,11 @@ export function liquidWallHeatTransfer(
     // laminar branch is not it, but the natural-convection term below is what
     // actually carries a quiescent surface, so the forced part is left to
     // fade out with Re rather than being switched off at 2300.
-    const h_forced = forcedConvection(conn, totalMassFlow, Re, Pr, k, mu, D);
+    const h_forced = coolant.boilingCurve || conn.pebbleBedArea
+      ? forcedConvection(conn, totalMassFlow, Re, Pr, k, mu, D)
+      : (conn.bundleFactor ?? 1) * k / D * forcedNusselt(Re, Pr,
+        mu / coolant.liquidViscosity(Math.max(coolant.triplePoint, state.thermalNodes.get(conn.thermalNodeId)?.temperature ?? T)),
+        conn.roughness ? roughWallFactor(Re, conn.roughness / D, Pr) : 1);
 
     // Natural convection, replacing a flat 500 W/m²-K floor. Churchill-Chu on
     // the liquid's own Rayleigh number - and beta here is a REAL property,
@@ -1210,7 +1209,18 @@ export function liquidWallHeatTransfer(
     // 1039918 kW, the wall sitting 0.338 vs 0.526 K under the fluid. What it
     // did change is how fast the wall gets there - about 20x - so casing
     // metal now takes minutes rather than seconds to find its offset.
-    if (fluid.phase === 'two-phase') {
+    if (!coolant.boilingCurve) {
+      // A liquid under gas is far short of boiling whatever its phase reads
+      // (a trace of it is vapour), so it is the wall against the boiling point
+      // at the node's pressure that matters here. Where its vapour amounts to
+      // nothing, a pipe drawn empty holds a vacuum and not a boiling liquid.
+      if (thermalNode && fluid.pressure < coolant.criticalPressure && coolant.saturationPressure(thermalNode.temperature) > BOILS_AT_LEAST
+          && thermalNode.temperature > coolant.saturationTemperature(fluid.pressure)) {
+        throw new Error(`[Convection] '${conn.thermalNodeId}' at ${thermalNode.temperature.toFixed(0)} K would boil the ` +
+          `${coolant.name} in '${flowNode.id}' (${(fluid.pressure / 1e5).toFixed(2)} bar, boils at ` +
+          `${coolant.saturationTemperature(fluid.pressure).toFixed(0)} K). Boiling ${coolant.name} is not modelled.`);
+      }
+    } else if (fluid.phase === 'two-phase') {
       const thermalNode = state.thermalNodes.get(conn.thermalNodeId);
       if (thermalNode && thermalNode.temperature > fluid.temperature) {
         // Full boiling curve with post-CHF collapse. Convection and nucleate
@@ -1226,7 +1236,7 @@ export function liquidWallHeatTransfer(
         phaseChange = h_phaseChange;
       }
     } else if (thermalNode && fluid.phase === 'liquid' && thermalNode.temperature > T
-        && fluid.pressure < CRITICAL_PRESSURE) {
+        && fluid.pressure < coolant.criticalPressure) {
       // SUBCOOLED boiling: water short of saturation against a wall past it.
       // The two mechanisms add, each on its own driving difference - the film
       // on wall minus bulk, the boiling on wall minus saturation (Rohsenow's
@@ -1235,7 +1245,7 @@ export function liquidWallHeatTransfer(
       // reaches it. Its bubbles collapse in the bulk: all of it heats the
       // liquid. Without it cladding in a PWR's hot channel had only convection
       // to hold it, and ran as far past saturation as that took.
-      const T_sat = Water.saturationTemperature(fluid.pressure);
+      const T_sat = coolant.saturationTemperature(fluid.pressure);
       const superheat = thermalNode.temperature - T_sat;
       if (superheat > 0) {
         const { wettedFraction, h_phaseChange } = boilingCurve(
@@ -1349,6 +1359,7 @@ function wallAdjacentGas(
   nNcg: number,
   M_bulk: number,      // bulk mean molecular weight (kg/mol)
 ): WallAdjacentGas {
+  const coolant = coolantOf(flowNode);
   const thermalOnly = T_bulk > 0 ? Math.abs(T_wall - T_bulk) / T_bulk : 0;
   const dry: WallAdjacentGas = {
     condensing: false, dewPoint: 0, yBulk: 0, yInterface: 0,
@@ -1388,9 +1399,9 @@ function wallAdjacentGas(
   // critical one, and steam over 220 bar would otherwise "condense" on it.
   const yBulk = nSteam / (nSteam + nNcg);
   const P_steam = yBulk * P;
-  const P_wall = Water.saturationPressure(T_wall);
+  const P_wall = coolant.saturationPressure(T_wall);
   if (P_steam <= P_wall) return dry;
-  const dewPoint = Water.saturationTemperature(P_steam);
+  const dewPoint = coolant.saturationTemperature(P_steam);
   if (T_wall >= dewPoint) return dry;
 
   const yInterface = Math.min(P_wall / P, 1);
@@ -1398,9 +1409,9 @@ function wallAdjacentGas(
   // whatever is left once steam is accounted for, and it is the same gas on
   // both sides - only its share changes.
   const M_ncg = nNcg > 0
-    ? (M_bulk - yBulk * M_H2O) / Math.max(1 - yBulk, 1e-12)
-    : M_H2O;
-  const M_interface = yInterface * M_H2O + (1 - yInterface) * M_ncg;
+    ? (M_bulk - yBulk * coolant.molarMass) / Math.max(1 - yBulk, 1e-12)
+    : coolant.molarMass;
+  const M_interface = yInterface * coolant.molarMass + (1 - yInterface) * M_ncg;
   // Ideal gas at the same total pressure: rho ~ M/T.
   const rhoBulk = M_bulk / T_bulk;
   const rhoInterface = M_interface / T_wall;
@@ -1526,6 +1537,7 @@ export function condensationCoeff(
   // the same film.
   wallFusionHeat?: number,
 ): number {
+  const coolant = coolantOf(flowNode);
   const dT = T_bulk - T_wall;
   if (!(dT > 0) || !(nSteam > 0) || !(L > 0)) return 0;
   if (!iface.condensing) return 0;        // dry wall: nothing to condense onto
@@ -1535,11 +1547,11 @@ export function condensationCoeff(
 
   const { yBulk, yInterface, dewPoint: T_dew } = iface;
 
-  const h_fg = Water.heatOfVaporization(T_dew);
-  const rho_f = Water.saturatedLiquidDensity(T_dew);
-  const rho_g = Water.saturatedVaporDensity(T_dew);
-  const mu_f = Water.liquidViscosity(T_dew);
-  const k_f = Water.liquidThermalConductivity(T_dew);
+  const h_fg = coolant.heatOfVaporization(T_dew);
+  const rho_f = coolant.saturatedLiquidDensity(T_dew);
+  const rho_g = coolant.saturatedVaporDensity(T_dew);
+  const mu_f = coolant.liquidViscosity(T_dew);
+  const k_f = coolant.liquidThermalConductivity(T_dew);
 
   // Film conduction (Nusselt). The film's own temperature drop is dew point
   // to wall, which is not the bulk-to-wall difference the caller works in -
@@ -1560,7 +1572,7 @@ export function condensationCoeff(
   let h_diffusion = Infinity;
   if (nNcg > 0 && yInterface < 1) {
     const ncg = flowNode.fluid.ncg ?? emptyGasComposition();
-    const D_AB = diffusivityInMixture('H2O', ncg, nSteam, T_bulk, P_total);
+    const D_AB = coolant.diffusivity(ncg, nSteam, T_bulk, P_total);
     const Sc = gas.mu / (gas.rho * D_AB);
     // Chilton-Colburn: the same boundary layer transports heat and mass, so
     // the mass-transfer coefficient rides on the heat-transfer one already
@@ -1574,7 +1586,7 @@ export function condensationCoeff(
     const logDriving = Math.log((1 - yInterface) / Math.max(1 - yBulk, 1e-12));
     if (!(logDriving > 0)) return 0;
     const molarFlux = c * k_m * logDriving;       // mol/m²s
-    const q = molarFlux * M_H2O * h_fg;           // W/m²
+    const q = molarFlux * coolant.molarMass * h_fg;           // W/m²
     h_diffusion = q / dT;
   }
 
@@ -1584,6 +1596,9 @@ export function condensationCoeff(
 
 /** Pa - water has no saturation temperature above this, and nothing boils. */
 export const CRITICAL_PRESSURE = 22.064e6;
+
+/** Pa: with less vapour pressure than this a hot wall boils off nothing to speak of. */
+const BOILS_AT_LEAST = 1000;
 
 /**
  * Zuber pool-boiling critical heat flux (W/m²):
@@ -2542,7 +2557,10 @@ export class NeutronicsRateOperator implements RateOperator, ConstraintOperator 
     }
     if (n.coolantNodeId) {
       const coolantNode = state.flowNodes.get(n.coolantNodeId);
-      if (coolantNode) return coolantNode.fluid.mass / coolantNode.volume;
+      if (coolantNode) {
+        requireWater(coolantNode, 'the reactivity of a core');
+        return coolantNode.fluid.mass / coolantNode.volume;
+      }
     }
     for (const [, node] of state.flowNodes) {
       if (node.label.toLowerCase().includes('coolant') || node.label.toLowerCase().includes('core')) {
@@ -2740,6 +2758,7 @@ export class FlowRateOperator implements RateOperator {
 
     // Where there are two regions, the one it leaves and the one it comes into
     const donor = state.flowNodes.get(upstreamId)!, receiver = state.flowNodes.get(downstreamId)!;
+    if (waterFlow > 0) requireSameCoolant(donor, receiver, `Flow through '${conn.id}'`);
     const fromUpper = !donor.layers ? 0 : donor.layers.both
       ? upstreamNode === donor.layers.both.upper ? 1 : 0 : donor.layers.at.upper.V > 0 ? 1 : 0;
     const intoUpper = receiver.layers ? arrivesAbove(receiver, conn, !fromEnd) : 0;
@@ -2822,7 +2841,7 @@ export class FlowRateOperator implements RateOperator {
         // Steam and gas leave together, at the temperature of the space they left
         const gasShare = gasFlow > 0 && gasMassInSpace > 0 && upNcg ? gasFlow / gasMassInSpace : 0;
         const T = gasShare > 0 ? TGas : upstreamNode.fluid.temperature;
-        const moles = (gasShare > 0 ? gasShare * totalMoles(upNcg!) : 0) + steamFlow / M_H2O;
+        const moles = (gasShare > 0 ? gasShare * totalMoles(upNcg!) : 0) + steamFlow / coolantOf(upstreamNode).molarMass;
         bookRelease(rates.releaseBooks ??= new Map(), conn.id, [
           gasShare * (upNcg?.Xe ?? 0), gasShare * (upNcg?.CsI ?? 0) * (1 - filtered),
           gasShare > 0 ? gasFlow : 0, steamFlow, waterFlow - steamFlow, moles * T,
@@ -2998,6 +3017,7 @@ export function expandTurbines(state: SimulationState): TurbineExpansion[] {
     }
     stages.sort((a, b) => (b.extractionPressure ?? 0) - (a.extractionPressure ?? 0));
     const chain = [...stages, turbineNode];
+    for (const stage of chain) requireWater(stage, 'a steam turbine');
     const inMachine = (id: string) => id === turbineNodeId || stages.some(s => s.id === id);
     const firstId = chain[0].id;
 
@@ -3263,10 +3283,10 @@ export class FluidStateConstraintOperator implements ConstraintOperator {
       }
 
       // Check for physically impossible density (mass accumulation bug)
-      // Maximum water density is ~1000 kg/m³ at normal conditions, ~1100 kg/m³ at high pressure
-      // Anything above 1500 kg/m³ indicates a mass balance error
-      const density = flowNode.fluid.mass / flowNode.volume;
-      if (density > 1500) {
+      // Water is ~1000 kg/m³ at normal conditions, ~1100 at high pressure; half
+      // as much again as a liquid's densest indicates a mass balance error
+      const density = flowNode.fluid.mass / flowNode.volume, coolant = coolantOf(flowNode);
+      if (density > 1.5 * coolant.densest) {
         // Find what's flowing in/out of this node
         const flowsIn: string[] = [];
         const flowsOut: string[] = [];
@@ -3286,7 +3306,7 @@ export class FluidStateConstraintOperator implements ConstraintOperator {
         }
 
         console.error(`[FluidState] MASS ACCUMULATION ERROR in ${nodeId}:`);
-        console.error(`  Density: ${density.toFixed(1)} kg/m³ (max physical: ~1100 kg/m³)`);
+        console.error(`  Density: ${density.toFixed(1)} kg/m³ (${coolant.name} is at most about ${coolant.densest} kg/m³)`);
         console.error(`  Mass: ${flowNode.fluid.mass.toFixed(1)} kg, Volume: ${(flowNode.volume * 1000).toFixed(1)} L`);
         console.error(`  Flows IN: ${flowsIn.length > 0 ? flowsIn.join(', ') : 'none'}`);
         console.error(`  Flows OUT: ${flowsOut.length > 0 ? flowsOut.join(', ') : 'none'}`);
@@ -3334,7 +3354,8 @@ export class FluidStateConstraintOperator implements ConstraintOperator {
           flowNode.fluid.internalEnergy,
           flowNode.volume,
           flowNode.fluid.ncg,
-          flowNode.fluid.temperature
+          flowNode.fluid.temperature,
+          coolantOf(flowNode)
         );
       } catch (e) {
         // Add node context to whatever the solve or the steam tables threw
@@ -3388,7 +3409,7 @@ export class FluidStateConstraintOperator implements ConstraintOperator {
             const rho_current = flowNode.fluid.mass / flowNode.volume;
             const v_specific = flowNode.volume / flowNode.fluid.mass;
             const rho_base = 1 / v_specific;  // Note: This equals rho_current, so dP = 0
-            const K = Water.bulkModulus(mix.temperature - 273.15);
+            const K = coolant.bulkModulus(mix.temperature - 273.15);
             const dP = K * (rho_current - rho_base) / rho_base;
             flowNode.fluid.pressure = P_base + dP;
           }
@@ -3406,7 +3427,7 @@ export class FluidStateConstraintOperator implements ConstraintOperator {
       // space that has blown down carries its moisture as frost well below
       // that (a helium loop from 70 to 2 bar lands near 217 K).
       if (!isFinite(flowNode.fluid.temperature) ||
-          flowNode.fluid.temperature < Water.MODEL_MIN_TEMPERATURE ||
+          flowNode.fluid.temperature < coolant.coldest ||
           flowNode.fluid.temperature > 4500) {
         console.warn(`[FluidState] Invalid temperature in ${nodeId}: ${flowNode.fluid.temperature}K, mass=${flowNode.fluid.mass.toFixed(1)}kg, U=${(flowNode.fluid.internalEnergy/1e6).toFixed(2)}MJ`);
       }
@@ -3414,7 +3435,7 @@ export class FluidStateConstraintOperator implements ConstraintOperator {
       // was the triple point, which is only a floor for water in equilibrium
       // with LIQUID - a frost aerosol at 217 K sits at 1.8 Pa, and a trace of
       // steam in a gas loop lower still.
-      if (!isFinite(flowNode.fluid.pressure) || flowNode.fluid.pressure < Water.modelMinPressure() || flowNode.fluid.pressure > 50e6) {
+      if (!isFinite(flowNode.fluid.pressure) || flowNode.fluid.pressure < coolant.modelMinPressure() || flowNode.fluid.pressure > 50e6) {
         console.warn(`[FluidState] Invalid pressure in ${nodeId}: ${flowNode.fluid.pressure}Pa, mass=${flowNode.fluid.mass.toFixed(1)}kg, vol=${flowNode.volume.toFixed(3)}m³, ρ=${(flowNode.fluid.mass/flowNode.volume).toFixed(1)}kg/m³`);
       }
     }
@@ -3847,6 +3868,7 @@ export function effectiveSurfaceAreas(
   conn: ConvectionConnection,
   flowNode: FlowNode
 ): { liquidArea: number; vaporArea: number } {
+  const coolant = coolantOf(flowNode);
   const phase = flowNode.fluid.phase;
   if (conn.tubeHeight === undefined || conn.tubeBottomElevation === undefined) {
     if (phase === 'liquid') return { liquidArea: conn.surfaceArea, vaporArea: 0 };
@@ -3857,8 +3879,8 @@ export function effectiveSurfaceAreas(
     }
     // Two-phase without geometry: split by liquid volume fraction
     const quality = flowNode.fluid.quality ?? 0;
-    const rho_f = Water.saturatedLiquidDensity(flowNode.fluid.temperature);
-    const rho_g = Water.saturatedVaporDensity(flowNode.fluid.temperature);
+    const rho_f = coolant.saturatedLiquidDensity(flowNode.fluid.temperature);
+    const rho_g = coolant.saturatedVaporDensity(flowNode.fluid.temperature);
     const liquidVolFrac =
       ((1 - quality) / rho_f) / ((1 - quality) / rho_f + quality / rho_g);
     return {
@@ -3893,7 +3915,7 @@ export function effectiveSurfaceAreas(
   }
   const quality = flowNode.fluid.quality ?? 0;
   const liquidMass = flowNode.fluid.mass * (1 - quality);
-  const liquidVolume = liquidMass / Water.saturatedLiquidDensity(flowNode.fluid.temperature);
+  const liquidVolume = liquidMass / coolant.saturatedLiquidDensity(flowNode.fluid.temperature);
   const liquidLevel = calculateLiquidLevelWithObstructions(flowNode, liquidVolume);
 
   let submergedFraction: number;
@@ -4169,7 +4191,8 @@ export function oxidantGas(state: SimulationState, node: FlowNode): OxidantGas {
   // in between) and `iceFraction` is the solid riding with the gas below
   // the triple point, so their difference is the vapour fraction in every
   // phase - no branch, and sub-triple ice no longer counts as steam.
-  const steamVaporMass = node.fluid.mass *
+  // (Only steam gives up oxygen: other liquids' vapour is no oxidant)
+  const steamVaporMass = !coolantOf(node).oxidises ? 0 : node.fluid.mass *
     (quality - (node.fluid.iceFraction ?? 0));
   const steamMoles = Math.max(0, steamVaporMass / H2O_MOLAR_MASS);
 
@@ -4306,10 +4329,10 @@ export function claddingReaction(state: SimulationState, id: string): MetalReact
   const molPerArea = (v: number) => (ZR_DENSITY * v) / ZR_MOLAR_MASS; // mol Zr/(m2 s)
 
   // Steam: on the wetted surface it is kinetics all the way (there is a
-  // whole pool of water against it); on the dry surface it competes for
+  // whole pool of water against it, where water is what the pool is of); on the dry surface it competes for
   // whatever steam shares the gas.
   const vSteam = recession(steamParabolicConstant(T));
-  const jZrSteamKin = molPerArea(vSteam);
+  const jZrSteamKin = coolantOf(coolantNode).oxidises ? molPerArea(vSteam) : 0;
   const molZrSteam =
     jZrSteamKin * liquidArea +
     seriesFlux(2 * jZrSteamKin, h_H2O * gas.C_steam) / 2 * vaporArea;

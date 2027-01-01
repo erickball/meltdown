@@ -36,6 +36,9 @@ export interface FluidState {
   mass: number;           // kg - total fluid mass in this node
   internalEnergy: number; // J - total internal energy in this node
 
+  /** Which liquid it is, with its vapour (coolant.ts). Absent: water. */
+  coolant?: string;
+
   // DERIVED QUANTITIES (computed from mass, energy, and volume)
   temperature: number;    // K
   pressure: number;       // Pa - total pressure (steam + NCG partial pressures)

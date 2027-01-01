@@ -21,6 +21,7 @@
  * swept to the coldest tubes and blankets those first, so a little air does more
  * harm than it does here. Nor is there an ejector to take it out again.
  */
+import { requireWater } from '../coolant';
 import type { FlowNode, SimulationState } from '../types';
 import { diffusivityInMixture } from '../gas-properties';
 import * as Water from '../water-properties';
@@ -36,6 +37,7 @@ const OVERALL_COEFFICIENT = 3000;
 
 /** Heat into the cooling water (W). */
 export function condenserDuty(node: FlowNode, state: SimulationState): number {
+  requireWater(node, 'a condenser');
   const { heatSinkTemp: Tw, coolingWaterFlow, condenserUA: UA } = node;
   if (Tw === undefined || coolingWaterFlow === undefined || UA === undefined) {
     throw new Error(`[Condenser] '${node.id}' has no cooling water temperature, flow or tube conductance`);

@@ -52,6 +52,7 @@
  * pool natural-convection focusing.
  */
 
+import { requireWater } from '../coolant';
 import type { FlowNode, SimulationState, ThermalNode } from '../types';
 import { RateOperator, StateRates, createZeroRates, ThermalNodeRates } from '../rk45-solver';
 import { boilingCurve, meltFraction, nodeHeatCapacity, solidHeatContent } from './rate-operators';
@@ -95,6 +96,7 @@ export function meltDrop(melt: ThermalNode, node: FlowNode): { diameter: number;
 export function fallingMelt(melt: ThermalNode, node: FlowNode, depth: number, piece?: number): { heat: number; temperature: number } {
   const Tw = node.fluid.temperature;
   if (!(depth > 0) || !(melt.temperature > Tw)) return { heat: 0, temperature: melt.temperature };
+  requireWater(node, 'melt falling through liquid');
   const drops = meltDrop(melt, node), d = piece ?? drops.diameter, speed = drops.speed * Math.sqrt(d / drops.diameter);
   let left = depth / speed;
   // Cool it in small steps until it has reached the floor

@@ -25,7 +25,7 @@ import { cloneSimulationState } from './solver';
 import { PressureSolver, type ClosureErrorDetail, type Misplaced } from './operators/pressure-solver';
 import { stampStiffOtsgTubes, completeStiffOtsgTubes } from './operators/otsg-operator';
 import { type GasComposition, ALL_GAS_SPECIES, emptyGasComposition, totalMass as ncgTotalMass, totalMoles as ncgTotalMoles, mixtureEnergy as ncgMixtureEnergy } from './gas-properties';
-import { MODEL_MIN_TEMPERATURE, modelMinPressure, minimumSpecificEnergy, distanceToSaturationLine } from './water-properties';
+import { coolantOf, type Coolant } from './coolant';
 import { nodeWaterSpecificEnergy, updateLineColumns } from './operators/connection-hydraulics';
 import { exchangeLegs } from './operators/exchange-flow';
 import { updatePhaseTraffic } from './operators/phase-traffic';
@@ -42,12 +42,12 @@ export const REACTOR_POWER = 'reactor power';
 
 /**
  * Internal energy (J) of a node's non-condensible gas at the coldest
- * temperature the model admits: the gas's share of the node's energy floor.
+ * temperature the liquid's model admits: the gas's share of the node's energy floor.
  */
-function gasEnergyFloor(ncg: GasComposition | undefined): number {
+function gasEnergyFloor(ncg: GasComposition | undefined, coolant: Coolant): number {
   if (!ncg) return 0;
   const n = ncgTotalMoles(ncg);
-  return n > 0 ? ncgMixtureEnergy(ncg, MODEL_MIN_TEMPERATURE) : 0;
+  return n > 0 ? ncgMixtureEnergy(ncg, coolant.coldest) : 0;
 }
 
 // ============================================================================
@@ -1188,10 +1188,10 @@ export function computeErrorContributors(rates: StateRates, state: SimulationSta
         // This isn't an RK45 error term, but it's a critical warning
         // Water density should never exceed ~1100 kg/m³ (high pressure compressed liquid)
         const density = node.fluid.mass / node.volume;
-        if (density > 950) {
-          // Calculate how far above normal we are (950 kg/m³ is already compressed)
-          // At 1100 it's dangerous, at 1500 we'll crash
-          const dangerFactor = (density - 950) / (1500 - 950);
+        const densest = coolantOf(node).densest;
+        if (density > 0.95 * densest) {
+          // How far from there (for water, 950 kg/m³) to where the run stops (1500)
+          const dangerFactor = (density - 0.95 * densest) / (0.55 * densest);
           if (dangerFactor > 0.1) {
             contributions.push({
               nodeId: id,
@@ -1369,21 +1369,21 @@ export function checkPreConstraintSanity(state: SimulationState): { safe: boolea
     //
     // internalEnergy is the node TOTAL - water plus the non-condensible gas's
     // n·Cv·T - so the floor it is held against is the total at that same
-    // coldest state: the water's floor plus the gas at MODEL_MIN_TEMPERATURE.
+    // coldest state: the water's floor plus the gas at the coldest the model goes.
     // (Dividing the total by the water mass and comparing with the water's
     // floor alone let the gas's energy hide a water deficit. Subtracting
     // n·Cv·T is not available here: the node's temperature has not been
     // re-solved for this energy yet.)
     if (node.fluid.mass > 0) {
-      const u_floor = minimumSpecificEnergy(node.volume / node.fluid.mass);
-      const gasFloor = gasEnergyFloor(node.fluid.ncg);
+      const coolant = coolantOf(node), u_floor = coolant.minimumSpecificEnergy(node.volume / node.fluid.mass);
+      const gasFloor = gasEnergyFloor(node.fluid.ncg, coolant);
       const U_floor = node.fluid.mass * u_floor + gasFloor;
       if (node.fluid.internalEnergy < U_floor) {
         return { safe: false, reason: `${id}: internal energy ` +
           `${(node.fluid.internalEnergy / 1e3).toFixed(1)} kJ is below the model floor ` +
-          `${(U_floor / 1e3).toFixed(1)} kJ (${node.fluid.mass.toExponential(3)} kg water at ` +
+          `${(U_floor / 1e3).toFixed(1)} kJ (${node.fluid.mass.toExponential(3)} kg of ${coolant.name} at ` +
           `${(u_floor / 1e3).toFixed(1)} kJ/kg, v=${(node.volume / node.fluid.mass).toExponential(3)} m³/kg` +
-          (gasFloor > 0 ? `, plus ${(gasFloor / 1e3).toFixed(1)} kJ of gas at ${MODEL_MIN_TEMPERATURE} K` : '') + `)` };
+          (gasFloor > 0 ? `, plus ${(gasFloor / 1e3).toFixed(1)} kJ of gas at ${coolant.coldest} K` : '') + `)` };
       }
     } else if (node.fluid.internalEnergy < 0) {
       return { safe: false, reason: `${id}: Negative internal energy with no water mass` };
@@ -1404,9 +1404,9 @@ export function checkPreConstraintSanity(state: SimulationState): { safe: boolea
 
     // Check specific volume isn't impossibly low (indicates mass accumulation bug)
     // Water at room temp: ~1000 mL/kg, compressed liquid minimum ~900 mL/kg
-    // Anything below 800 mL/kg is physically impossible
+    // A quarter denser than a liquid ever is (800 mL/kg of water) is physically impossible
     // Skip this check for vapor-dominated nodes with NCG (gas density is much lower than liquid)
-    if (v_mLkg < 800 && node.fluid.phase !== 'vapor') {
+    if (v_mLkg < 1e6 / (1.25 * coolantOf(node).densest) && node.fluid.phase !== 'vapor') {
       const density = totalMass / node.volume;
       return { safe: false, reason: `${id}: Specific volume too low (${v_mLkg.toFixed(1)} mL/kg, ρ=${density.toFixed(0)} kg/m³) - mass accumulation` };
     }
@@ -1480,7 +1480,7 @@ export function checkStateSanity(
     // loop can be far below even that. With the old value every step that
     // took a node's water below the triple point was rejected, which is
     // exactly the "pinned at 273.16 K" symptom.
-    if (!isFinite(newNode.fluid.pressure) || newNode.fluid.pressure < modelMinPressure()) {
+    if (!isFinite(newNode.fluid.pressure) || newNode.fluid.pressure < coolantOf(newNode).modelMinPressure()) {
       console.warn(`[RK45 Sanity] ${id}: Invalid pressure ${newNode.fluid.pressure}`);
       return 1000; // Definitely reject
     }
@@ -1559,9 +1559,9 @@ export function checkStateSanity(
 
     // Check for physically impossible density (mass accumulation bug)
     // Water density is ~1000 kg/m³, max ~1100 at high pressure
-    // Anything above 1200 kg/m³ indicates runaway mass accumulation
-    const density = newNode.fluid.mass / newNode.volume;
-    if (density > 1200) {
+    // A fifth over a liquid's densest indicates runaway mass accumulation
+    const density = newNode.fluid.mass / newNode.volume, coolant = coolantOf(newNode);
+    if (density > 1.2 * coolant.densest) {
       console.warn(`[RK45 Sanity] ${id}: Density ${density.toFixed(0)} kg/m³ exceeds physical limit`);
       return 1000; // Definitely reject
     }
@@ -1603,9 +1603,9 @@ export function checkStateSanity(
     // For v > v_f, estimate quality x = (v - v_f) / (v_g - v_f), then u_min = x * u_g_triple
     const v_specific = newNode.volume / newNode.fluid.mass; // m³/kg
 
-    // Only check for vapor-like densities (v > 0.01 m³/kg = 10 L/kg)
+    // Only check for vapor-like densities (ten times the liquid's volume: for water v > 0.01 m³/kg = 10 L/kg)
     // Liquid water has v ≈ 0.001 m³/kg, so anything > 0.01 should have significant vapor energy
-    if (v_specific > 0.01) {
+    if (v_specific > 10 / coolant.densest) {
       // The floor is the water model's own: the ice-vapour tie line at
       // MODEL_MIN_TEMPERATURE. It used to be built by hand from the triple
       // point (u_min = x*u_g_triple, with a 10% margin), which put the floor
@@ -1618,8 +1618,8 @@ export function checkStateSanity(
       // Held against the node's TOTAL energy, so the gas's share of the floor
       // (n·Cv·T at that same temperature) goes on the other side - see
       // checkPreConstraintSanity.
-      const u_min = minimumSpecificEnergy(v_specific);
-      const gasFloor = gasEnergyFloor(newNode.fluid.ncg);
+      const u_min = coolant.minimumSpecificEnergy(v_specific);
+      const gasFloor = gasEnergyFloor(newNode.fluid.ncg, coolant);
       const U_floor = newNode.fluid.mass * u_min + gasFloor;
       if (newNode.fluid.internalEnergy < U_floor) {
         const scale = Math.max(1e3, Math.abs(u_min));
@@ -1638,11 +1638,11 @@ export function checkStateSanity(
     // states (steam in contact with molten fuel can approach fuel temperature,
     // ~3400K) - it exists to catch NaN/divergence, not physical extremes.
     if (!isFinite(newNode.fluid.temperature) ||
-        newNode.fluid.temperature < MODEL_MIN_TEMPERATURE ||
+        newNode.fluid.temperature < coolant.coldest ||
         newNode.fluid.temperature > 5000) {
       console.warn(`[RK45 Sanity] ${id}: Invalid temperature ${newNode.fluid.temperature}`);
       lastSanityFailureReason = `${id}: temperature ${newNode.fluid.temperature} K is outside ` +
-        `the model's ${MODEL_MIN_TEMPERATURE}-5000 K range`;
+        `the model's ${coolant.coldest}-5000 K range`;
       return 1000;
     }
   }
@@ -2062,7 +2062,7 @@ export class RK45Solver {
       const dEnergy = this.lastAcceptedFlowRates?.get(id)?.dEnergy;
       const v0 = V / m0;
       const crossingTime = (uAt: number): number | undefined => {
-        const satDist = distanceToSaturationLine(uAt, v0);
+        const satDist = coolantOf(node).distanceToSaturationLine(uAt, v0);
         // distance (mL/kg) is v_f - v: positive on the liquid side of the
         // line, negative inside the dome.
         const dv = satDist.distance * 1e-6;
@@ -2113,8 +2113,8 @@ export class RK45Solver {
         const mAt = m0 + rate * t1;
         if (mAt > 0) {
           const uAt = (u0 * m0 + dEnergy * t1) / mAt;
-          const gap0 = distanceToSaturationLine(u0, v0).distance;
-          const gap1 = distanceToSaturationLine(uAt, V / mAt).distance;
+          const gap0 = coolantOf(node).distanceToSaturationLine(u0, v0).distance;
+          const gap1 = coolantOf(node).distanceToSaturationLine(uAt, V / mAt).distance;
           const closed = 1 - gap1 / gap0; // fraction of the gap gone by t1
           if (!(closed > 0)) continue;
           tCross = t1 / closed;

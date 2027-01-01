@@ -5,6 +5,7 @@
  *
  * Usage: npx tsx scripts/test-suppression-pool.ts
  */
+import { WATER } from '../src/simulation/coolant';
 import { test, assert, assertBetween, report, buildSim, type Sim } from './lib/sim-harness';
 import { surfaceFlux, type SurfaceFlux } from '../src/simulation/operators/water-surface';
 import { stirringOf } from '../src/simulation/operators/vessel-layers';
@@ -54,7 +55,7 @@ test('the first drops of a fog do not move the pressure', () => {
   // Humid air at 34 C, 1.1 bar, with room for just all its steam and a hair less
   const gas = { ...emptyGasComposition(), N2: 17910.74966824759, O2: 4761.085354850626 };
   const P: number[] = [];
-  for (let i = -20; i <= 20; i++) P.push(solveMixtureState(20.988126767177768, 195740483.41634274, 551.246972892 - i * 1e-4, gas, 353).pressure);
+  for (let i = -20; i <= 20; i++) P.push(solveMixtureState(20.988126767177768, 195740483.41634274, 551.246972892 - i * 1e-4, gas, 353, WATER).pressure);
   assertBetween(Math.max(...P) / Math.min(...P), 1, 1.0002, 'highest pressure over lowest');
 });
 

@@ -94,6 +94,7 @@
  *    graphite has more internal surface per gram than medium-grain NBG-18.
  */
 
+import { coolantOf } from '../coolant';
 import { SimulationState, FlowNode, ThermalNode } from '../types';
 import { nodeGasVolume } from '../mixture-properties';
 import { RateOperator, StateRates, createZeroRates } from '../rk45-solver';
@@ -216,7 +217,7 @@ export class GraphiteOxidationRateOperator implements RateOperator {
       // fraction in EVERY phase and no branch is needed. Branching on
       // 'two-phase' and taking the whole mass otherwise handed a flooded node
       // its entire liquid inventory as gasification oxidant.
-      const steamVaporMass = gasNode.fluid.mass *
+      const steamVaporMass = !coolantOf(gasNode).oxidises ? 0 : gasNode.fluid.mass *
         ((gasNode.fluid.quality ?? 0) - (gasNode.fluid.iceFraction ?? 0));
       const steamMoles = Math.max(0, steamVaporMass / 0.018015);
 

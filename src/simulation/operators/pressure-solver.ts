@@ -68,27 +68,8 @@ import {
   SANITY_PRESSURE_SCALE_FLOOR,
   NodeRateRecord,
 } from '../types';
-import {
-  saturationPressure,
-  calculateState,
-  distanceToSaturationLine,
-  saturatedLiquidDensity,
-  saturatedVaporDensity,
-  saturatedLiquidEnergy,
-  saturatedVaporEnergy,
-  saturationTemperature,
-  modelMinPressure,
-  latentInternalEnergy,
-  iceCv,
-  liquidCv,
-  liquidSaturationTemperature,
-  liquidSlopes,
-  liquidSqueeze,
-  softenedStiffness,
-  liquidSpecificHeat,
-  liquidThermalExpansivity,
-  vaporCv,
-} from '../water-properties';
+import { softenedStiffness } from '../water-properties';
+import { coolantOf, requireSameCoolant, requireWater } from '../coolant';
 import {
   type GasComposition,
   totalMass as ncgTotalMass,
@@ -97,7 +78,6 @@ import {
   R_GAS,
   GAS_PROPERTIES,
   ALL_GAS_SPECIES,
-  M_H2O_KG_PER_MOL,
   emptyGasComposition,
   scaleComposition,
 } from '../gas-properties';
@@ -211,19 +191,15 @@ function drawnWaterEnthalpy(node: FlowNode, comp: DrawComposition): number | und
  *  Saturation at a trace of steam too thin even for ice at the water model's
  *  lowest temperature is colder than the model goes: it is read there. */
 function drySteamLimit(node: FlowNode): number {
+  const coolant = coolantOf(node);
   const f = node.fluid;
   const pGas = f.ncg ? ncgTotalMoles(f.ncg) * R_GAS * f.temperature / node.volume : 0;
   const pSteam = f.pressure - pGas;
-  if (!(pSteam > 0) || pSteam >= P_CRITICAL) return NaN;
-  const pFrost = Math.max(pSteam, modelMinPressure());
-  const T = saturationTemperature(pFrost);
-  return saturatedVaporEnergy(T) + pFrost / saturatedVaporDensity(T);
+  if (!(pSteam > 0) || pSteam >= coolant.criticalPressure) return NaN;
+  const pFrost = Math.max(pSteam, coolant.modelMinPressure());
+  const T = coolant.saturationTemperature(pFrost);
+  return coolant.saturatedVaporEnergy(T) + pFrost / coolant.saturatedVaporDensity(T);
 }
-
-/** Lowest temperature of the liquid-vapour saturation table (the triple point). */
-const T_TRIPLE = 273.16;
-/** Critical pressure of water (Pa): above it there is no saturated steam. */
-const P_CRITICAL = 22.064e6;
 
 /**
  * Tangent pressure response of a saturated (liquid + vapour, with or without
@@ -951,6 +927,7 @@ export class PressureSolver {
       const gas = donor.fluid.ncg;
       const M = donor.fluid.mass + (gas ? ncgTotalMass(gas) : 0);
       if (!(M > 0)) continue; // an empty donor transports nothing at first order
+      if (donor.fluid.mass > 0 && absW > 0) requireSameCoolant(donor, rcvr, `Flow through '${conn.id}'`);
       const hB = (donor.fluid.internalEnergy + donor.fluid.pressure * donor.volume) / M;
       const wWater = absW * donor.fluid.mass / M;
       const gasPerTotal = absW / M; // mol/s transported per mol held, scaled below by moles
@@ -1165,7 +1142,7 @@ export class PressureSolver {
       if (state.releaseLog) {
         bookRelease(state.releaseLog.open, out.path, [
           xe, csi, totalOut * gasShare, steamOut, waterOut - steamOut,
-          (gasMoles + steamOut / M_H2O_KG_PER_MOL) * nodes[out.donorIdx].fluid.temperature,
+          (gasMoles + steamOut / coolantOf(nodes[out.donorIdx]).molarMass) * nodes[out.donorIdx].fluid.temperature,
         ]);
       }
     }
@@ -1373,9 +1350,9 @@ export class PressureSolver {
         // (A once-through boiler's tube is not one saturated node: it has
         // sections, and a pressure response of its own)
         if (arrivalInStep && beta[i] > 0 && node.fluid.phase === 'two-phase' && !node.otsg) {
-          const T = node.fluid.temperature, Psat = saturationPressure(T);
-          hSatLiquid[i] = saturatedLiquidEnergy(T) + Psat / saturatedLiquidDensity(T);
-          hSatVapor[i] = saturatedVaporEnergy(T) + Psat / saturatedVaporDensity(T);
+          const coolant = coolantOf(node), T = node.fluid.temperature, Psat = coolant.saturationPressure(T);
+          hSatLiquid[i] = coolant.saturatedLiquidEnergy(T) + Psat / coolant.saturatedLiquidDensity(T);
+          hSatVapor[i] = coolant.saturatedVaporEnergy(T) + Psat / coolant.saturatedVaporDensity(T);
         } else {
           hSatLiquid[i] = hSatVapor[i] = hNode[i];
         }
@@ -2704,7 +2681,7 @@ export class PressureSolver {
         // offset pins the node's mass balance for a reason that has
         // nothing to do with its stiffness.
         const pressure = (mass: number, U: number, ncg: GasComposition | undefined): number =>
-          solveMixtureState(mass, U, node.volume, ncg, f.temperature).pressure;
+          solveMixtureState(mass, U, node.volume, ncg, f.temperature, coolantOf(node)).pressure;
         const dP_eos = pressure(mEnd, UEnd, f.ncg && more !== 0 ? scaleComposition(f.ncg, 1 + more) : f.ncg)
           - pressure(f.mass, f.internalEnergy, f.ncg);
         // The row says δP = dm/(c·dt) + β·(energy beyond h per kg), so what
@@ -2868,23 +2845,25 @@ export class PressureSolver {
    * node with vapour in it.
    */
   private liquidRhoC2(node: FlowNode): number {
+    const coolant = coolantOf(node);
     const f = node.fluid;
     const slopes = f.phase === 'liquid'
-      ? liquidSlopes(nodeWaterSpecificEnergy(node), (node.volume - (f.ncg ? nodeGasVolume(node) : 0)) / f.mass)
-      : liquidSlopes(saturatedLiquidEnergy(f.temperature), 1 / saturatedLiquidDensity(f.temperature));
+      ? coolant.liquidSlopes(nodeWaterSpecificEnergy(node), (node.volume - (f.ncg ? nodeGasVolume(node) : 0)) / f.mass)
+      : coolant.liquidSlopes(coolant.saturatedLiquidEnergy(f.temperature), 1 / coolant.saturatedLiquidDensity(f.temperature));
     return softenedStiffness(slopes.rhoC2, this.config.K_max);
   }
 
   /** How the node's water gives way to the gas pressing on it at P_gas: its
    *  stiffness at its own energy, -v·dP/dv, Pa (see vapourSpace). */
   private liquidGive(node: FlowNode, P_gas: number): number {
+    const coolant = coolantOf(node);
     const f = node.fluid;
     if (f.phase === 'liquid') {
       return softenedStiffness(
-        liquidSlopes(nodeWaterSpecificEnergy(node), (node.volume - nodeGasVolume(node)) / f.mass).stiffness, this.config.K_max);
+        coolant.liquidSlopes(nodeWaterSpecificEnergy(node), (node.volume - nodeGasVolume(node)) / f.mass).stiffness, this.config.K_max);
     }
-    const v = 1 / (saturatedLiquidDensity(f.temperature) * (1 + liquidSqueeze(f.temperature, P_gas)));
-    return softenedStiffness(liquidSlopes(saturatedLiquidEnergy(f.temperature), v).stiffness, this.config.K_max);
+    const v = 1 / (coolant.saturatedLiquidDensity(f.temperature) * (1 + coolant.liquidSqueeze(f.temperature, P_gas)));
+    return softenedStiffness(coolant.liquidSlopes(coolant.saturatedLiquidEnergy(f.temperature), v).stiffness, this.config.K_max);
   }
 
   /**
@@ -2902,6 +2881,7 @@ export class PressureSolver {
    * Transitions near the saturation dome blend smoothly to avoid discontinuities.
    */
   private getEffectiveBulkModulus(node: FlowNode, _rho: number): number {
+    const coolant = coolantOf(node);
     const phase = node.fluid.phase;
     const T_K = node.fluid.temperature;
     const P = node.fluid.pressure;
@@ -2923,7 +2903,7 @@ export class PressureSolver {
       const m_w = node.fluid.mass;
       const ncg = node.fluid.ncg;
       const nMoles = ncg ? ncgTotalMoles(ncg) : 0;
-      const C_th = m_w * vaporCv(T_K) + (nMoles > 0 ? nMoles * ncgMixtureCv(ncg!, T_K) : 0);
+      const C_th = m_w * coolant.vaporCv(T_K) + (nMoles > 0 ? nMoles * ncgMixtureCv(ncg!, T_K) : 0);
       if (!(C_th > 0) || !(T_K > 0)) {
         throw new Error(
           `[PressureSolver] Cannot form a gas bulk modulus for '${node.id}': ` +
@@ -2965,9 +2945,9 @@ export class PressureSolver {
     const u = nodeWaterSpecificEnergy(node);
     const v = node.volume / node.fluid.mass;
     // distance > 0: liquid side (v < v_f); distance < 0: inside the dome
-    const satDist = distanceToSaturationLine(u, v);
+    const satDist = coolant.distanceToSaturationLine(u, v);
 
-    const BLEND_DISTANCE = 10; // mL/kg
+    const BLEND_DISTANCE = 1e4 / coolant.densest; // mL/kg, a hundredth of the liquid
     // blend = 0 -> pure liquid K, blend = 1 -> pure two-phase K
     const blend = Math.min(1, Math.max(0, (BLEND_DISTANCE - satDist.distance) / (2 * BLEND_DISTANCE)));
     if (blend <= 0) return K_liquid;
@@ -3026,10 +3006,10 @@ export class PressureSolver {
    * c·δP = inflow - room.
    */
   private fillingCurve(node: FlowNode, heated: boolean, softBeta = 0): FillingCurve {
-    const f = node.fluid, T = f.temperature, moles = f.ncg ? ncgTotalMoles(f.ncg) : 0;
+    const coolant = coolantOf(node), f = node.fluid, T = f.temperature, moles = f.ncg ? ncgTotalMoles(f.ncg) : 0;
     const u = nodeWaterSpecificEnergy(node);
-    const v_f = distanceToSaturationLine(u, node.volume / f.mass).v_f_closest * 1e-6; // m³/kg
-    const V_0 = vapourSpace(f.mass * v_f, node.volume, moles, T, liquidSaturationTemperature(u));
+    const v_f = coolant.distanceToSaturationLine(u, node.volume / f.mass).v_f_closest * 1e-6; // m³/kg
+    const V_0 = vapourSpace(f.mass * v_f, node.volume, moles, T, coolant, coolant.liquidSaturationTemperature(u));
     const V_liq = node.volume - V_0, v = V_liq / f.mass;
     const nRT = moles * R_GAS * T, P_0 = nRT > 0 ? nRT / V_0 : gasPressureBesideLiquid(node);
     const K = this.liquidRhoC2(node), B = V_liq / K;
@@ -3123,6 +3103,7 @@ export class PressureSolver {
    * ~0.3% wherever the difference stencil stays inside the dome.
    */
   private twoPhaseTangent(node: FlowNode): TwoPhaseTangent {
+    const coolant = coolantOf(node);
     const f = node.fluid;
     const m = f.mass;
     const T = f.temperature;
@@ -3136,20 +3117,20 @@ export class PressureSolver {
     }
     const V = node.volume;
 
-    const T_s = Math.min(T, 646.5);
-    let T_hi = Math.min(T_s + 0.5, 646.5);
+    const T_s = Math.min(T, coolant.slopeTop);
+    let T_hi = Math.min(T_s + 0.5, coolant.slopeTop);
     let T_lo = T_hi - 1;
-    if (T_lo < T_TRIPLE) { T_lo = T_TRIPLE; T_hi = T_TRIPLE + 1; }
+    if (T_lo < coolant.triplePoint) { T_lo = coolant.triplePoint; T_hi = coolant.triplePoint + 1; }
     const span = T_hi - T_lo;
-    const dPsat = (saturationPressure(T_hi) - saturationPressure(T_lo)) / span;
-    const vf_hi = 1 / saturatedLiquidDensity(T_hi), vf_lo = 1 / saturatedLiquidDensity(T_lo);
-    const vg_hi = 1 / saturatedVaporDensity(T_hi), vg_lo = 1 / saturatedVaporDensity(T_lo);
-    const uf_hi = saturatedLiquidEnergy(T_hi), uf_lo = saturatedLiquidEnergy(T_lo);
-    const ug_hi = saturatedVaporEnergy(T_hi), ug_lo = saturatedVaporEnergy(T_lo);
+    const dPsat = (coolant.saturationPressure(T_hi) - coolant.saturationPressure(T_lo)) / span;
+    const vf_hi = 1 / coolant.saturatedLiquidDensity(T_hi), vf_lo = 1 / coolant.saturatedLiquidDensity(T_lo);
+    const vg_hi = 1 / coolant.saturatedVaporDensity(T_hi), vg_lo = 1 / coolant.saturatedVaporDensity(T_lo);
+    const uf_hi = coolant.saturatedLiquidEnergy(T_hi), uf_lo = coolant.saturatedLiquidEnergy(T_lo);
+    const ug_hi = coolant.saturatedVaporEnergy(T_hi), ug_lo = coolant.saturatedVaporEnergy(T_lo);
     const dvf = (vf_hi - vf_lo) / span, dvg = (vg_hi - vg_lo) / span;
     const duf = (uf_hi - uf_lo) / span, dug = (ug_hi - ug_lo) / span;
-    const v_f = 1 / saturatedLiquidDensity(T_s), v_g = 1 / saturatedVaporDensity(T_s);
-    const u_f = saturatedLiquidEnergy(T_s), u_g = saturatedVaporEnergy(T_s);
+    const v_f = 1 / coolant.saturatedLiquidDensity(T_s), v_g = 1 / coolant.saturatedVaporDensity(T_s);
+    const u_f = coolant.saturatedLiquidEnergy(T_s), u_g = coolant.saturatedVaporEnergy(T_s);
     const v_fg = v_g - v_f, u_fg = u_g - u_f;
 
     const dv = dvf + x * (dvg - dvf);
@@ -3273,7 +3254,7 @@ export class PressureSolver {
   private gasCushion(node: FlowNode): {
     blend: number; perKgWater: number; perMoleGas: number; betaT: number; hBeta: number;
   } | null {
-    const phase = node.fluid.phase;
+    const coolant = coolantOf(node), phase = node.fluid.phase;
     if (phase !== 'liquid' && phase !== 'two-phase') return null;
     const V_gas = nodeGasVolume(node);
     if (phase === 'liquid') {
@@ -3288,8 +3269,8 @@ export class PressureSolver {
     }
     if (!(V_gas > 0)) return null;
     const m_w = node.fluid.mass;
-    const satDist = distanceToSaturationLine(node.fluid.internalEnergy / m_w, node.volume / m_w);
-    const BLEND_DISTANCE = 10; // mL/kg - the bulk modulus's dome-edge zone
+    const satDist = coolant.distanceToSaturationLine(node.fluid.internalEnergy / m_w, node.volume / m_w);
+    const BLEND_DISTANCE = 1e4 / coolant.densest; // mL/kg - the bulk modulus's dome-edge zone, a hundredth of the liquid
     const blend = Math.min(1, Math.max(0, (BLEND_DISTANCE - satDist.distance) / (2 * BLEND_DISTANCE)));
     if (!(blend > 0)) return null;
     const T = node.fluid.temperature;
@@ -3362,17 +3343,18 @@ export class PressureSolver {
    * slope became bars of jitter; q now comes from the heat sources themselves.)
    */
   private liquidEnergySlope(node: FlowNode, K: number): number {
+    const coolant = coolantOf(node);
     const T = node.fluid.temperature, m = node.fluid.mass;
     const K_liq = this.liquidRhoC2(node);
     if (node.fluid.phase === 'liquid') {
-      const U = nodeWaterSpecificEnergy(node) * m, dU = Math.sign(liquidThermalExpansivity(T)) * m * 40;
+      const U = nodeWaterSpecificEnergy(node) * m, dU = Math.sign(coolant.liquidThermalExpansivity(T)) * m * 40;
       const V = node.volume - (node.fluid.ncg ? nodeGasVolume(node) : 0);
-      const slope = (calculateState(m, U + dU, V).pressure - calculateState(m, U, V).pressure) / dU;
+      const slope = (coolant.calculateState(m, U + dU, V).pressure - coolant.calculateState(m, U, V).pressure) / dU;
       return slope * K / K_liq;
     }
-    const T_s = Math.min(T, 646), v = 1 / saturatedLiquidDensity(T_s), alpha = liquidThermalExpansivity(T_s);
-    const slope = (K_liq * alpha + (saturationPressure(T_s + 0.5) - saturationPressure(T_s - 0.5)))
-      / (m * (liquidSpecificHeat(T_s) + saturationPressure(T_s) * v * alpha));
+    const T_s = Math.min(T, coolant.slopeCentreTop), v = 1 / coolant.saturatedLiquidDensity(T_s), alpha = coolant.liquidThermalExpansivity(T_s);
+    const slope = (K_liq * alpha + (coolant.saturationPressure(T_s + 0.5) - coolant.saturationPressure(T_s - 0.5)))
+      / (m * (coolant.liquidSpecificHeat(T_s) + coolant.saturationPressure(T_s) * v * alpha));
     return slope * K / K_liq;
   }
 
@@ -3406,6 +3388,7 @@ export class PressureSolver {
    * enthalpy the pressure answers in proportion.
    */
   private energyComplianceSlope(node: FlowNode): { beta: number; gasShare: number; liquidShare: number } {
+    const coolant = coolantOf(node);
     const T = node.fluid.temperature;
     const V = node.volume;
     const m_w = node.fluid.mass;
@@ -3425,9 +3408,9 @@ export class PressureSolver {
       // The steam's part off the water properties: at 70 bar it takes 2.6
       // kJ/kg-K to warm, not the 1.5 of thin steam, and its pressure rises
       // more than in proportion to T.
-      const more = 0.1 * (m_w * vaporCv(T) + CvGas);   // J, about 0.1 K
-      const warmer = solveMixtureState(m_w, node.fluid.internalEnergy + more, V, ncg, T);
-      const cooler = solveMixtureState(m_w, node.fluid.internalEnergy, V, ncg, T);
+      const more = 0.1 * (m_w * coolant.vaporCv(T) + CvGas);   // J, about 0.1 K
+      const warmer = solveMixtureState(m_w, node.fluid.internalEnergy + more, V, ncg, T, coolant);
+      const cooler = solveMixtureState(m_w, node.fluid.internalEnergy, V, ncg, T, coolant);
       const C_th = more / (warmer.temperature - cooler.temperature);
       // (The share of a gas with a trace of steam in it can round past one)
       return { beta: (warmer.pressure - cooler.pressure) / more, gasShare: Math.min(1, CvGas / C_th), liquidShare: 0 };
@@ -3444,15 +3427,15 @@ export class PressureSolver {
         // the vapour pressure, which follows the saturated water of the same
         // energy, comes on top whatever they give.
         const V_gas = nodeGasVolume(node), V_l = V - V_gas, P_gas = nMoles * R_GAS * T / V_gas;
-        const u = nodeWaterSpecificEnergy(node), T_s = Math.min(liquidSaturationTemperature(u), 646);
+        const u = nodeWaterSpecificEnergy(node), T_s = Math.min(coolant.liquidSaturationTemperature(u), coolant.slopeCentreTop);
         const Ku = this.liquidGive(node, P_gas), together = 1 / (1 + Ku * V_gas / (V_l * P_gas));
-        const C_w = m_w * liquidSlopes(u, V / m_w).cv, C = C_w + CvGas;
-        const vapour = (saturationPressure(T_s + 0.5) - saturationPressure(T_s - 0.5)) / (m_w * liquidSpecificHeat(T_s));
+        const C_w = m_w * coolant.liquidSlopes(u, V / m_w).cv, C = C_w + CvGas;
+        const vapour = (coolant.saturationPressure(T_s + 0.5) - coolant.saturationPressure(T_s - 0.5)) / (m_w * coolant.liquidSpecificHeat(T_s));
         const beta = (C_w * (full * together + vapour * (1 - together)) + Ku * together * V_gas / (V_l * T)) / C;
         return { beta, gasShare: CvGas / C, liquidShare: 1 };
       }
-      const sd = distanceToSaturationLine(node.fluid.internalEnergy / m_w, V / m_w);
-      const BLEND = 10; // mL/kg
+      const sd = coolant.distanceToSaturationLine(node.fluid.internalEnergy / m_w, V / m_w);
+      const BLEND = 1e4 / coolant.densest; // mL/kg, a hundredth of the liquid
       const bl = Math.min(1, Math.max(0, (BLEND - sd.distance) / (2 * BLEND)));
       const liquid = bl < 1 ? (1 - bl) * this.liquidEnergySlope(node, this.getEffectiveBulkModulus(node, m_w / V)) : 0;
       if (!(bl > 0)) return { beta: liquid, gasShare: 0, liquidShare: 1 };
@@ -3469,13 +3452,13 @@ export class PressureSolver {
     // follows it. The old floor `Math.max(T, 273.16)` made a frost node's
     // compliance be evaluated at the triple point, which reports a pressure
     // slope 340x too small at 217 K and 611 Pa of phantom vapour pressure.
-    const T_s = Math.min(T, 646.5);
-    const T_hi = Math.min(T_s + 0.5, 646.5);
+    const T_s = Math.min(T, coolant.slopeTop);
+    const T_hi = Math.min(T_s + 0.5, coolant.slopeTop);
     const T_lo = T_hi - 1;
 
     // Condensed + vapour branch (liquid-vapour above the triple point,
     // ice-vapour below it; on the triple line itself, both at once).
-    const dPsat_dT = (saturationPressure(T_hi) - saturationPressure(T_lo)) / (T_hi - T_lo);
+    const dPsat_dT = (coolant.saturationPressure(T_hi) - coolant.saturationPressure(T_lo)) / (T_hi - T_lo);
     // quality is the NON-liquid fraction, so the vapour is what is left after
     // the ice comes out of it. Above the triple point iceFrac is 0 and this is
     // the old expression exactly.
@@ -3483,17 +3466,18 @@ export class PressureSolver {
     const m_v = m_w * Math.max(0, x - iceFrac);
     const m_ice = m_w * iceFrac;
     const m_l = m_w - m_v - m_ice;
+    requireWater(node, 'frost in a gas space');
     const R_WATER = 461.5; // J/(kg·K)
     // Volume the vapour actually has: whatever the condensed phases - liquid
     // at rho_f, ice at rho_ice - are not occupying. saturatedLiquidDensity
     // returns the ICE density below the triple point, which is why the two
     // terms can share one accessor.
-    const rho_condensed = saturatedLiquidDensity(T_s);
+    const rho_condensed = coolant.saturatedLiquidDensity(T_s);
     const V_vap = Math.max(0, V - (m_l + m_ice) / rho_condensed);
     const dmv_dT = (dPsat_dT * V_vap) / (R_WATER * T_s) - m_v / T_s;
     const C_eff =
-      m_l * liquidCv(T_s) + m_v * vaporCv(T_s) + m_ice * iceCv(T_s)
-      + dmv_dT * latentInternalEnergy(T_s) + CvGas;
+      m_l * coolant.liquidCv(T_s) + m_v * coolant.vaporCv(T_s) + m_ice * coolant.solidCv(T_s)
+      + dmv_dT * coolant.latentInternalEnergy(T_s) + CvGas;
     if (!(C_eff > 0)) {
       throw new Error(
         `[PressureSolver] Non-positive two-phase heat capacity for '${node.id}': ` +
@@ -3508,8 +3492,8 @@ export class PressureSolver {
     // Blended from zero across the same dome-edge zone as the bulk modulus.
     const u = node.fluid.internalEnergy / m_w;
     const v = V / m_w;
-    const satDist = distanceToSaturationLine(u, v);
-    const BLEND_DISTANCE = 10; // mL/kg
+    const satDist = coolant.distanceToSaturationLine(u, v);
+    const BLEND_DISTANCE = 1e4 / coolant.densest; // mL/kg, a hundredth of the liquid
     const blend = Math.min(1, Math.max(0, (BLEND_DISTANCE - satDist.distance) / (2 * BLEND_DISTANCE)));
     return { beta: blend * b_twoPhase, gasShare: CvGas / C_eff, liquidShare: 0 };
   }

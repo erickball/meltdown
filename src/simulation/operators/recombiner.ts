@@ -59,6 +59,7 @@
  * (rate-operators.ts, pairHeatWithFaceAt).
  */
 
+import { requireWater } from '../coolant';
 import { SimulationState, ConvectionConnection, FlowNode } from '../types';
 import { RateOperator, StateRates, createZeroRates } from '../rk45-solver';
 import {
@@ -181,6 +182,7 @@ function readingOf(state: SimulationState, conn: ConvectionConnection): Recombin
   const exposed = effectiveSurfaceAreas(conn, node).vaporArea / (CATALYST_AREA * catalyst.recombiner.capacity);
   const gas = exposed > 0 ? inletOf(node) : undefined;
   if (!gas) return out;
+  requireWater(node, 'the steam a recombiner makes');
   const units = catalyst.recombiner.capacity * exposed;
   const Q = units * draught(T - room, gas.K), burns = PAR_EFFICIENCY * gas.fed * gas.c;
   out.flow = Q;
