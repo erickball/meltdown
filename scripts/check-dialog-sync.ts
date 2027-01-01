@@ -19,7 +19,7 @@ import { PlantState, turbineExtractionSlots, extractionSlotField } from '../src/
 // updateComponent) covers. Cores, controllers and switchyards go through
 // their own paths or need plant context, so they are not built here.
 const TYPES = [
-  'tank', 'pressurizer', 'separator', 'pipe', 'valve', 'check-valve', 'relief-valve',
+  'tank', 'reactor-vessel', 'pressurizer', 'separator', 'pipe', 'valve', 'check-valve', 'relief-valve',
   'porv', 'pump', 'heat-exchanger', 'condenser', 'turbine-generator',
   'turbine-driven-pump', 'pool', 'building',
   'bus', 'transformer', 'breaker', 'diesel-generator', 'battery',
