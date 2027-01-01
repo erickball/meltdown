@@ -318,8 +318,9 @@ energy leg of RELAP's semi-implicit scheme (`energyCompliance`, default on,
    the reference dries to ~6 kg by t≈27 s in melt-test).
    *Since narrowed:* gas, saturated water and steam into a two-phase node,
    steam into dry steam, and (2026-12-30) anything into a node full of liquid
-   are billed at the donor's enthalpy. What still lags is an arrival that could
-   carry the node across the dome. The comment above `hArrive` in
+   are billed at the donor's enthalpy. So is the gas in a stream entering a
+   two-phase node, whatever the water with it does (2027-01-01). What still lags
+   is an arrival that could carry the node across the dome. The comment above `hArrive` in
    `pressure-solver.ts` has the current rules and what each was for.
 
 3. **Measured heat-source term.** Everything the transport model cannot see

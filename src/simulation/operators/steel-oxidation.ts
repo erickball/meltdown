@@ -8,10 +8,11 @@
  * WHICH STEEL. Any thermal node made of steel (its specificHeatModel) with a
  * convection connection: each such connection is a face, with the gas or water
  * of the flow node it names against it, and grows its own oxide. Nothing is
- * listed by component, so a steel node added anywhere joins in. Two kinds of
+ * listed by component, so a steel node added anywhere joins in. Three kinds of
  * surface are left out because the gas does not touch the metal: the far side
- * of insulation (seriesResistance), and a boiler tube's inside, whose water
- * the moving-boundary model carries without a convection connection.
+ * of insulation (seriesResistance), a boiler tube's inside, whose water the
+ * moving-boundary model carries without a convection connection, and what of a
+ * vessel's lower head and its welds lies under melt.
  * There is no ignition: steel gets going along an exponential. Its far end is
  * left out (NEGLIGIBLE), which is every wall of a plant running normally.
  *
@@ -66,6 +67,7 @@ import {
 } from '../gas-properties';
 import { waterVaporParticipant } from '../graphite';
 import { SOLID_DENSITY } from '../solid-properties';
+import { poolContactFraction, poolInVessel } from './lower-head';
 import {
   bookOxygenUptake, effectiveSurfaceAreas, H2O_MOLAR_MASS, naturalConvectionCoeff, nodeHeatCapacity, oxidantGas, oxidantTransport, seriesFlux,
   type MetalReaction, type OxidantGas,
@@ -182,6 +184,14 @@ function wallTransport(gas: OxidantGas, species: 'H2O' | 'O2', Twall: number, si
 
 export interface SteelFace { conn: ConvectionConnection; reaction: MetalReaction }
 
+/** How much of a face lies under the melt pool of the vessel it is inside, 0-1. */
+function underMelt(state: SimulationState, conn: ConvectionConnection): number {
+  const vessel = conn.flowNodeId;
+  if (conn.thermalNodeId !== `${vessel}-lowerhead` && conn.thermalNodeId !== `${vessel}-penetrations`) return 0;
+  const pool = poolInVessel(state, vessel);
+  return pool ? poolContactFraction(pool) : 0;
+}
+
 /** What every steel face in the plant is doing. */
 export function steelReactions(state: SimulationState): SteelFace[] {
   const gases = new Map<FlowNode, OxidantGas>();
@@ -213,7 +223,8 @@ export function steelReactions(state: SimulationState): SteelFace[] {
 
     const left = node.initialMass ? node.mass / node.initialMass : 1;
     const areas = effectiveSurfaceAreas(conn, coolant);
-    const wet = areas.liquidArea * left, dry = areas.vaporArea * left;
+    const bare = left * (1 - underMelt(state, conn));
+    const wet = areas.liquidArea * bare, dry = areas.vaporArea * bare;
     const reaction: MetalReaction = {
       coolant,
       steam: { rate: fromSteam * wet, most: 0, perMol: 0 },

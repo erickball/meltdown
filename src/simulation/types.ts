@@ -2547,9 +2547,14 @@ export interface BurstState {
     failure?: { time: number; towardNeighbour: boolean; differential: number };
   }>;
   isCreepRupture?: boolean;          // True if the failure was creep-driven
+  /** This boundary is a vessel's lower head (operators/lower-head.ts). Its
+   *  hole is what the melt has made of it; no pressure check applies, that is
+   *  the vessel wall's own business. `tubeCount`, `tubesFailed` and
+   *  `tubeStrengthOffset` count its penetrations. */
+  isLowerHead?: boolean;
+  /** Outside diameter of one of those (m). */
+  penetrationDiameter?: number;
   // True once the vessel lower head has melted through (corium attack).
-  // The break then sits at the vessel bottom and its size follows the
-  // melted-away head fraction rather than overpressure alone.
   isMeltThrough?: boolean;
   // Buildings only: the MCCI ablation front has eaten through the basemat
   // (fired once, from BurstCheckOperator). No gas break is opened - the

@@ -212,4 +212,19 @@ test('rust on a head that melts is not fresh iron', () => {
   assertBetween(pour().fe / pour().steel, 0.75 - 1e-9, 0.75 + 1e-9, 'iron from the second half');
 });
 
+test('a lower head under melt has no steam to rust in', () => {
+  const { state } = buildSimFromFile('scripts/melt-test.json');
+  const head = state.thermalNodes.get('rv-1-lowerhead')!, pool = state.thermalNodes.get('cb-1-corium')!;
+  head.temperature = 1500;
+  const taken = (mass: number): number => {
+    pool.mass = mass;
+    const { steam } = steelReactions(state).find(f => f.conn.thermalNodeId === head.id)!.reaction;
+    return steam.rate;
+  };
+  const open = taken(pool.initialMass ?? 1), half = taken(0.5 * 0.05 * 8000 * pool.surfaceArea);
+  assert(open > 0, 'a bare head should react');
+  assertBetween(half / open, 0.3, 0.7, 'with melt over about half of it');
+  assert(taken(50e3) === 0, 'and with melt all over it');
+});
+
 report('Steel Oxidation');

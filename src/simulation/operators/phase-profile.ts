@@ -242,15 +242,30 @@ export class SmearedProfile {
    * difference of two integrals; and over a piece so short that the difference
    * has lost more digits (~1e-13 m) than the void changes by across it, the
    * void in the middle is the mean. (The bounds take off its last rounding.)
+   * Without waves the profile has steps, and there is no such length: a film of
+   * water 0.1 um deep on a fan casing's floor was all of what its duct drew or
+   * none of it. There the pieces are added up instead.
    */
   mean(zA: number, zB: number): number {
     const lo = Math.min(zA, zB), hi = Math.max(zA, zB);
     if (hi <= this.b1) return 0;
     if (lo >= this.b2) return 1;
     const a = Math.max(lo, this.b1), b = Math.min(hi, this.b2), d = b - a;
-    const inner = d > 1e-7 * this.p.height
+    const inner = this.t === 0 && d > 0 ? this.stepped(a, b) / d : d > 1e-7 * this.p.height
       ? Math.max(0, Math.min(1, (this.integral(b) - this.integral(a)) / d)) : this.at(0.5 * (a + b));
     return hi > lo ? (inner * d + (hi - b)) / (hi - lo) : inner;
+  }
+
+  /** Integral of the profile as it stands, a piece at a time. */
+  private stepped(a: number, b: number): number {
+    const p = this.p;
+    let sum = 0;
+    for (let i = 0; i < p.z0.length; i++) {
+      const lo = Math.max(a, p.z0[i]), hi = Math.min(b, p.z1[i]);
+      if (!(hi > lo)) continue;
+      sum += (hi - lo) * (p.a0[i] + (p.a1[i] - p.a0[i]) * (0.5 * (lo + hi) - p.z0[i]) / (p.z1[i] - p.z0[i]));
+    }
+    return sum;
   }
 
   /** The two-phase level, and how far the waves reach to either side of it. */

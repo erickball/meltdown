@@ -20,10 +20,16 @@
  * more than once: an explicit method blows up a little over three replacements
  * per step, so there they book the average too - the same draw at both ends of
  * the line, so nothing is lost but the detail within the step.
+ *
+ * Replaced means the water as well as the whole. A fan casing holds 28 kg of
+ * air and a puddle of half a kilogram, which the air sweeps out in 20 ms and
+ * the spray brings back: on steps of 50 ms the stages had it at -0.8 kg, and
+ * the casing settled at a depth that was no balance of the two (`flushes`).
  */
 import type { FlowConnection, FlowNode, SimulationState } from '../types';
 import { drawAtEnd, drawGasMassFraction, zoneDrawEnthalpy } from './connection-hydraulics';
 import { solveMixtureState } from '../mixture-properties';
+import { saturatedLiquidEnergy } from '../water-properties';
 import { ALL_GAS_SPECIES, totalMass, type GasComposition } from '../gas-properties';
 
 /** A line taking fluid out of a node. */
@@ -37,6 +43,35 @@ export function turnover(node: FlowNode, out: OutLine[], dt: number): number {
   let flow = 0;
   for (const l of out) flow += l.flow;
   return dt * flow / inventory(node);
+}
+
+/** Water the lines take out of a node, kg/s. */
+function waterLeaving(node: FlowNode, out: OutLine[]): number {
+  let water = 0;
+  for (const l of out) water += l.flow * (1 - outGasShare(node, l));
+  return water;
+}
+
+/**
+ * How many times over a step replaces what the node holds, or the water in it if
+ * that is more often. Water shares the node with gas, and what the lines take of
+ * it can rise many times faster than the water does (a puddle coming up to a
+ * nozzle), so that is measured: by how much more they take for a little more
+ * water, and between here and the step's average, whichever is the steeper.
+ */
+export function flushes(node: FlowNode, out: OutLine[], dt: number, average?: FlowNode): number {
+  const whole = turnover(node, out, dt), f = node.fluid;
+  if (whole > 1 || f.phase === 'liquid' || !(f.mass > 0) || !f.ncg || !(totalMass(f.ncg) > 0)) return whole;
+  const now = waterLeaving(node, out);
+  let steepest = now / f.mass;
+  if (f.phase === 'two-phase') {
+    const less = 0.01 * f.mass;
+    const drier = withInventory(node, f.mass - less, f.internalEnergy - less * saturatedLiquidEnergy(f.temperature), f.ncg);
+    steepest = Math.max(steepest, (now - waterLeaving(drier, out)) / less);
+  }
+  const moved = average ? average.fluid.mass - f.mass : 0;
+  if (Math.abs(moved) > 1e-3 * f.mass) steepest = Math.max(steepest, (waterLeaving(average!, out) - now) / moved);
+  return Math.max(whole, steepest * dt);
 }
 
 /** Every node's out-lines at the flows the state carries. */
@@ -60,6 +95,11 @@ export function outEnthalpy(node: FlowNode, line: OutLine): number {
     + (d.wVapor > 0 ? d.wVapor * zoneDrawEnthalpy(node, 'vapor', d) : 0);
 }
 
+/** Mass fraction of what a line takes that is gas. */
+export function outGasShare(node: FlowNode, line: OutLine): number {
+  return node.fluid.ncg ? drawGasMassFraction(node, drawAtEnd(node, line.conn, line.fromEnd, line.flow)) : 0;
+}
+
 /** The node holding `mass` kg of water, `energy` J and `ncg` instead. */
 export function withInventory(node: FlowNode, mass: number, energy: number, ncg: GasComposition | undefined): FlowNode {
   const s = solveMixtureState(mass, energy, node.volume, ncg, node.fluid.temperature);
@@ -77,6 +117,13 @@ export interface NetRates {
   /** What arrives may change too, as the node it leaves does: from `ramp` below
    *  the dEnergy given to as much above it, W. */
   ramp?: number;
+}
+
+/** Add `flow` kg/s of the gas `from` to those rates. */
+export function addGasFlow(rates: Partial<GasComposition>, from: GasComposition | undefined, flow: number): void {
+  if (flow === 0 || !from) return;
+  const perKg = flow / totalMass(from);
+  for (const s of ALL_GAS_SPECIES) rates[s] = (rates[s] ?? 0) + perKg * from[s];
 }
 
 /** How far from its start to its end a node's average over a step lies, when the
@@ -104,6 +151,8 @@ export function rampShare(z: number): number {
 // left there, the same way every step, it put the separator's pressure out by
 // 1400 Pa and held the step to 0.17 s.
 const PRICE_TOLERANCE = 1e-4;
+// The same for the water a gas-bearing node holds, as a share of all it holds.
+const WATER_TOLERANCE = 1e-6;
 
 /**
  * A node's average state over a step of dt: U = U0 + phi dt (in - W h(U)), and
@@ -119,7 +168,7 @@ export function averageState(node: FlowNode, dt: number, net: NetRates, out: Out
   let entering = net.dEnergy - (full ? net.dMass * outEnthalpy(node, out[0]) : 0), waterFlow = 0, gasFlow = 0;
   for (const l of out) {
     entering += l.flow * outEnthalpy(node, l);
-    const gasShare = node.fluid.ncg ? drawGasMassFraction(node, drawAtEnd(node, l.conn, l.fromEnd, l.flow)) : 0;
+    const gasShare = outGasShare(node, l);
     gasFlow += l.flow * gasShare;
     waterFlow += l.flow * (1 - gasShare);
   }
@@ -157,6 +206,50 @@ export function averageState(node: FlowNode, dt: number, net: NetRates, out: Out
     for (const s of ALL_GAS_SPECIES) gasAverage[s] = average(ncg[s], net.dNcg[s] ?? 0, replaced);
   }
 
+  // That is what an evenly mixed node sends out. Where the lines draw the water
+  // otherwise, the average is the one that what they draw AT it leads to.
+  const gasLeft = gasAverage ? totalMass(gasAverage) : 0;
+  const mixed = !full && gasLeft > WATER_TOLERANCE * total && total > mass && (water > 0 || mass > 0);
+  /** The gas there is beside `kg` of water. */
+  const gasBeside = (kg: number): GasComposition => {
+    const rest = { ...gasAverage! };
+    for (const s of ALL_GAS_SPECIES) rest[s] *= (total - kg) / gasLeft;
+    return rest;
+  };
+  const first = averageEnergy(node, mass, mixed ? gasBeside(mass) : gasAverage, entering, dip, z, span, out);
+  if (!mixed) return first;
+  const waterIn = net.dMass + waterFlow;
+  // Kilograms `state` has too many for what it sends out. Its water is replaced
+  // as often as the outflow's change between start and average says, and no less
+  // than the node is: what is not water is gas, and the two make up the total.
+  let often = z;
+  const over = (state: FlowNode): number => {
+    const leaving = waterLeaving(state, out), moved = state.fluid.mass - water;
+    often = Math.abs(moved) > 1e-9 * total ? Math.max(z, dt * (leaving - waterFlow) / moved) : z;
+    return moved - averageShare(often) * dt * (waterIn - leaving);
+  };
+  const enough = WATER_TOLERANCE * total;
+  let b = first, fb = over(b);
+  if (Math.abs(fb) <= enough) return b;
+  // More water sends more out, so the answer lies between none and all that
+  // arrives (or a node with no gas left in it)
+  let lo = 0, hi = Math.min(total, water + dt * Math.max(0, waterIn)), flo = NaN, fhi = NaN;
+  for (let i = 0; i < 60 && Math.abs(fb) > enough && hi - lo > enough; i++) {
+    const m = b.fluid.mass;
+    if (fb < 0) { lo = m; flo = fb; } else { hi = m; fhi = fb; }
+    let next = isNaN(flo + fhi) ? m - fb / (1 + averageShare(often) * often) : lo + (hi - lo) * flo / (flo - fhi);
+    if (!(next > lo && next < hi) || i % 3 === 2) next = 0.5 * (lo + hi);
+    b = averageEnergy(node, next, gasBeside(next), entering, dip, z, span, out);
+    fb = over(b);
+  }
+  return b;
+}
+
+/** A node's average state given the water and gas it holds on average. */
+function averageEnergy(
+  node: FlowNode, mass: number, gasAverage: GasComposition | undefined,
+  entering: number, dip: number, z: number, span: number, out: OutLine[],
+): FlowNode {
   const at = (energy: number): { state: FlowNode; short: number } => {
     const state = withInventory(node, mass, energy, gasAverage);
     let leaving = 0;
