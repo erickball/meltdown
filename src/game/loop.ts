@@ -25,6 +25,7 @@ export type { ScramSetpoints } from '../simulation/operators/neutronics';
 import { StateHistory, StateSnapshot, HistoryEpoch, HistoryEvent, SnapshotKind } from './state-history';
 import { cloneSimulationState } from '../simulation/solver';
 import { wireSavedRelocation } from '../simulation/operators/corium';
+import { clearDisplayReports } from '../simulation/operators/display-reports';
 import { peakFuelTemperature } from '../simulation/operators/neutronics';
 
 export type IntegrationMethod = 'euler' | 'rk45';
@@ -208,6 +209,7 @@ export class GameLoop {
    */
   resetState(newState: SimulationState, design: unknown = null): void {
     this.state = newState;
+    clearDisplayReports();
     this.previousPower = newState.neutronics?.power ?? 0;
     this.previousMaxTemp = this.getMaxFuelTemperature();
     this.cumulativePowerChange = 0;
@@ -653,6 +655,8 @@ export class GameLoop {
   setSimulationState(newState: SimulationState, design: unknown = null): void {
     wireSavedRelocation(newState);
     this.state = newState;
+    // Ids repeat from plant to plant: the last one's fire must not be drawn on this one
+    clearDisplayReports();
     // Reset tracking variables
     this.previousPower = newState.neutronics?.power ?? 0;
     this.previousMaxTemp = this.getMaxFuelTemperature();
