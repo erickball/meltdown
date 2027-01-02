@@ -90,7 +90,7 @@ test('A nodalized bed spills as one bed, and its heap is counted once', () => {
   const kernels = () => coreFuelState(sim.state.thermalNodes, 'cb-1')!.nodes.reduce((s, n) => s + n.mass, 0) +
     heapFuel().reduce((s, n) => s + n.mass, 0);
   const inventory = () => [...coreFuelState(sim.state.thermalNodes, 'cb-1')!.nodes, ...heapFuel()]
-    .reduce((s, n) => s + n.fissionProducts!.nobleGas, 0);
+    .reduce((s, n) => s + (n.fissionProducts!.inventory.Xe ?? 0), 0);
   const m0 = mass(), k0 = kernels(), i0 = inventory();
   applyScriptedBurst(sim.state, vessel, { area: Math.PI * 0.04, elevation: 0 });
   advance(sim, 6);

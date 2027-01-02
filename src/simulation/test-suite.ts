@@ -14,6 +14,7 @@ import { calculateState, distanceToSaturationLine, saturationPressure, saturatio
 import { solveMixtureState, vapourSpace } from './mixture-properties.js';
 import { WATER } from './coolant.js';
 import { mixtureCv } from './gas-properties.js';
+import { BOOTH_GAP, coreInventory } from './fission-products.js';
 import { deriveNeutronics, deriveControlRodWorth, latticeKeff, latticeReactivity, solveCore, LatticeParams } from './lattice.js';
 import { wholeCore } from './core-leakage.js';
 import {
@@ -1370,16 +1371,16 @@ test('erfc keeps relative accuracy deep in the tail', () => {
 });
 
 test('intact TRISO particles hold their inventory; failed ones release it', () => {
-  // A pebble-bed fuel node at 1600 C. Bare-kernel (CORSOR) kinetics would
-  // empty it in hours; with the SiC barrier only the defective share is
-  // exposed, so the release rate is f_defect times the bare-kernel rate.
+  // A pebble-bed fuel node at 1600 C. Bare-kernel diffusion would empty it in
+  // hours; with the SiC barrier only the defective share is exposed, so the
+  // release rate is f_defect times the bare-kernel rate.
   const makeState = (damage: number, triso: boolean) => ({
     thermalNodes: new Map([['core-fuel', {
       id: 'core-fuel', label: 'fuel', temperature: 1873, mass: 3000, specificHeat: 300,
       thermalConductivity: 3, characteristicLength: 2.5e-4, surfaceArea: 1,
       heatGeneration: 0, maxTemperature: 2800,
       fissionProducts: {
-        nobleGas: 140, volatile: 50, initialNobleGas: 140, initialVolatile: 50,
+        inventory: coreInventory(2e8), initial: coreInventory(2e8), booth: BOOTH_GAP,
         associatedCoolantNode: 'core',
         ...(triso ? { trisoDefectFraction: 1e-4, trisoKernel: 'UCO', trisoDamage: damage } : {}),
       },
@@ -1395,21 +1396,21 @@ test('intact TRISO particles hold their inventory; failed ones release it', () =
   const bare = op.computeRates(makeState(0, false)).thermalNodes.get('core-fuel')!;
   const sealed = op.computeRates(makeState(0, true)).thermalNodes.get('core-fuel')!;
   assert(sealed.dTrisoDamage! > 0, 'a hot TRISO core must be consuming particle life');
-  assert(Math.abs(sealed.dFpNobleGas! / bare.dFpNobleGas! - 1e-4) < 1e-9,
-    `only the defective 1e-4 should release, got ratio ${(sealed.dFpNobleGas! / bare.dFpNobleGas!).toExponential(3)}`);
+  assert(Math.abs(sealed.dFp!.Xe! / bare.dFp!.Xe! - 1e-4) < 1e-9,
+    `only the defective 1e-4 should release, got ratio ${(sealed.dFp!.Xe! / bare.dFp!.Xe!).toExponential(3)}`);
   // At the median life half the particles have failed and release
   const half = op.computeRates(makeState(1, true)).thermalNodes.get('core-fuel')!;
   const expected = 1 - (1 - 1e-4) * 0.5;
-  assert(Math.abs(half.dFpVolatile! / bare.dFpVolatile! - expected) < 1e-6,
-    `at D = 1 about half should release, got ${(half.dFpVolatile! / bare.dFpVolatile!).toFixed(4)}`);
+  assert(Math.abs(half.dFp!.Cs! / bare.dFp!.Cs! - expected) < 1e-6,
+    `at D = 1 about half should release, got ${(half.dFp!.Cs! / bare.dFp!.Cs!).toFixed(4)}`);
 });
 
 test('states saved before the kernel was a choice load as UO2, damage intact', () => {
   const node = (fissionProducts: any) => ({ fissionProducts }) as any;
   const state = { thermalNodes: new Map([
-    ['old', node({ nobleGas: 1, volatile: 1, trisoDefectFraction: 5e-5, trisoDamage: 0.2 })],
-    ['new', node({ nobleGas: 1, volatile: 1, trisoDefectFraction: 5e-5, trisoKernel: 'UCO', trisoDamage: 0.1 })],
-    ['rods', node({ nobleGas: 1, volatile: 1 })],
+    ['old', node({ inventory: { Xe: 1 }, trisoDefectFraction: 5e-5, trisoDamage: 0.2 })],
+    ['new', node({ inventory: { Xe: 1 }, trisoDefectFraction: 5e-5, trisoKernel: 'UCO', trisoDamage: 0.1 })],
+    ['rods', node({ inventory: { Xe: 1 } })],
   ]) } as any;
   assert(labelTrisoKernels(state).join() === 'old', 'only the unlabelled TRISO node is touched');
   const fp = (id: string) => state.thermalNodes.get(id).fissionProducts;

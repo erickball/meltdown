@@ -34,6 +34,7 @@ import {
   R_GAS,
   mixtureEnergy,
 } from './simulation/gas-properties';
+import { fpTotal } from './simulation/fission-products';
 import { pumpDischargeFlow, pumpDischargePaths, pumpDrives, pumpHeadPressure, pumpHeadFraction, pumpShutoffFraction } from './simulation/operators/pump-curve';
 import { compressorDuty } from './simulation/operators/compressor';
 import { describeControllerSignal, primaryControllerSignal } from './simulation/operators/control-system';
@@ -449,8 +450,8 @@ export function updateDebugPanel(
         }
         // Fission products released from this fuel node
         const fp = node.fissionProducts;
-        if (fp?.initialNobleGas && fp.initialNobleGas > 0) {
-          const releasedFrac = 1 - fp.nobleGas / fp.initialNobleGas;
+        if (fp?.initial?.Xe && fp.initial.Xe > 0) {
+          const releasedFrac = 1 - (fp.inventory.Xe ?? 0) / fp.initial.Xe;
           if (releasedFrac > 0.0001) {
             html += ` <span class="debug-danger" title="Fraction of noble-gas fission-product inventory released from the fuel">FP rel ${(releasedFrac * 100).toFixed(1)}%</span>`;
           }
@@ -1031,10 +1032,11 @@ export function updateCoreDamageIndicator(state: SimulationState): void {
     if (node.fissionProducts) {
       fuelMass += node.mass;
       moltenMass += node.mass * meltFraction(node);
-      fpInitialNoble += node.fissionProducts.initialNobleGas ?? node.fissionProducts.nobleGas;
-      fpInitialVolatile += node.fissionProducts.initialVolatile ?? node.fissionProducts.volatile;
-      fpNobleInFuel += node.fissionProducts.nobleGas;
-      fpVolatileInFuel += node.fissionProducts.volatile;
+      const fpHere = node.fissionProducts;
+      fpInitialNoble += fpHere.initial?.Xe ?? fpHere.inventory.Xe ?? 0;
+      fpInitialVolatile += fpTotal(fpHere.initial, FP_CLASSES) || fpTotal(fpHere.inventory, FP_CLASSES);
+      fpNobleInFuel += fpHere.inventory.Xe ?? 0;
+      fpVolatileInFuel += fpTotal(fpHere.inventory, FP_CLASSES);
     } else if (id.endsWith('-corium') && node.mass > 2) {
       // Relocated melt counts as molten core mass (it carries no
       // fissionProducts record - inventory stays booked on the fuel node)

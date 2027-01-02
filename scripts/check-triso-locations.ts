@@ -17,6 +17,7 @@
  */
 
 import { buildSimFromFile } from './lib/sim-harness';
+import { FP_SPECIES, fpTotal } from '../src/simulation/fission-products';
 import { applyScriptedBurst } from '../src/simulation/operators/burst-operator';
 import { heapShellScale } from '../src/simulation/operators/pebble-spill';
 import { sicDamageRate, trisoFailedFraction } from '../src/simulation/triso';
@@ -73,8 +74,7 @@ check(shellFuel.every(n => n.fissionProducts?.trisoDamage !== undefined),
   `every one of the ${shellFuel.length} heap shells has its own damage integral`);
 check(shellFuel.every(n => n.fissionProducts?.trisoKernel === KERNEL),
   'and knows its pebbles are the same UCO fuel the core is made of');
-check(shellFuel.every(n => n.fissionProducts!.nobleGas === 0 &&
-  n.fissionProducts!.volatile === 0),
+check(shellFuel.every(n => fpTotal(n.fissionProducts!.inventory) === 0),
   'and STARTS with no inventory of its own - an empty shell has no pebbles ' +
   'in it yet, so it fills only as the spill advects kernels into it');
 check(coreFuel.meltLocations!.length >= shellFuel.length,
@@ -150,14 +150,14 @@ console.log('\n=== A hot heap ages while a cold core does not ===');
   const coreFp = coreFuel.fissionProducts!;
   const heapOxide = sh.reduce((s, n) => s + fuelOxideMass(n), 0);
   const spilledFrac = heapOxide / (fuelOxideMass(coreFuel) + heapOxide);
-  const movedNoble = coreFp.nobleGas * spilledFrac;
-  const movedVolatile = coreFp.volatile * spilledFrac;
-  coreFp.nobleGas -= movedNoble;
-  coreFp.volatile -= movedVolatile;
+  const moved: Record<string, number> = {};
+  for (const sp of FP_SPECIES) {
+    moved[sp] = (coreFp.inventory[sp] ?? 0) * spilledFrac;
+    coreFp.inventory[sp] = (coreFp.inventory[sp] ?? 0) - moved[sp];
+  }
   for (const n of sh) {
     const w = fuelOxideMass(n) / heapOxide;
-    n.fissionProducts!.nobleGas = movedNoble * w;
-    n.fissionProducts!.volatile = movedVolatile * w;
+    for (const sp of FP_SPECIES) n.fissionProducts!.inventory[sp] = moved[sp] * w;
   }
 
   // The core has to be releasing at all for the isolation check to mean
@@ -170,14 +170,14 @@ console.log('\n=== A hot heap ages while a cold core does not ===');
   for (const n of sh) n.fissionProducts!.trisoDamage = 0.9;
   const relRates = fpOp.computeRates(st);
   const heapReleased = sh.reduce(
-    (s, n) => s - (relRates.thermalNodes.get(n.id)?.dFpNobleGas ?? 0), 0);
-  const coreWithHeapFailed = -(relRates.thermalNodes.get(coreFuel.id)?.dFpNobleGas ?? 0);
+    (s, n) => s - (relRates.thermalNodes.get(n.id)?.dFp?.Xe ?? 0), 0);
+  const coreWithHeapFailed = -(relRates.thermalNodes.get(coreFuel.id)?.dFp?.Xe ?? 0);
 
   for (const n of sh) n.fissionProducts!.trisoDamage = 0.0;
   const relIntact = fpOp.computeRates(st);
   const heapIntact = sh.reduce(
-    (s, n) => s - (relIntact.thermalNodes.get(n.id)?.dFpNobleGas ?? 0), 0);
-  const coreWithHeapIntact = -(relIntact.thermalNodes.get(coreFuel.id)?.dFpNobleGas ?? 0);
+    (s, n) => s - (relIntact.thermalNodes.get(n.id)?.dFp?.Xe ?? 0), 0);
+  const coreWithHeapIntact = -(relIntact.thermalNodes.get(coreFuel.id)?.dFp?.Xe ?? 0);
 
   console.log(`\n  heap noble-gas release with the pile failed: ${heapReleased.toExponential(3)} mol/s`);
   console.log(`  ... and with it intact:                     ${heapIntact.toExponential(3)} mol/s`);

@@ -5,6 +5,7 @@
  *   npx tsx scripts/test-core-plate.ts
  */
 import { buildSimFromFile, test, assert, assertBetween, report } from './lib/sim-harness';
+import { FP_SPECIES, GAP_BEARING } from '../src/simulation/fission-products';
 import { CorePlateOperator, bedToSteel, plateThickness, rubbleConductivity } from '../src/simulation/operators/core-plate';
 import { burstTemperature } from '../src/simulation/operators/rod-burst';
 import { RUBBLE_DIAMETER, RodCollapseOperator, dryoutFlux } from '../src/simulation/operators/rod-collapse';
@@ -115,13 +116,21 @@ test('rods burst when the coolant is gone and hold while it is at pressure', () 
   assert(c.burst > 0.99 && c.ballooned === 0, 'oxide swelled');
 });
 test('burst rods let out a twentieth of what they hold, once', () => {
-  let s = core(950, 3), out = 0;
-  const op = new RodCollapseOperator(), fp = new FissionProductReleaseOperator(), all = solid(s, 'cb-1-fuel').fissionProducts!.initialNobleGas!;
+  let s = core(950, 3);
+  const op = new RodCollapseOperator(), fp = new FissionProductReleaseOperator();
+  const all = solid(s, 'cb-1-fuel').fissionProducts!.initial!;
+  const out: Record<string, number> = {};
   for (let t = 0; t < 1200; t++) {
-    out -= fp.computeRates(s).thermalNodes.get('cb-1-fuel')?.dFpNobleGas ?? 0;
+    const d = fp.computeRates(s).thermalNodes.get('cb-1-fuel')?.dFp;
+    for (const sp of FP_SPECIES) out[sp] = (out[sp] ?? 0) - (d?.[sp] ?? 0);
     s = op.applyConstraints(s, 1);
   }
-  assertBetween(out / all, 0.049, 0.051, 'of the noble gas');
+  // 950 K fuel diffuses at 1e-15 a second, so all of this is the gap - and
+  // only the classes that have a gap inventory have one (fission-products.ts).
+  for (const sp of FP_SPECIES) {
+    if (GAP_BEARING[sp]) assertBetween(out[sp] / all[sp]!, 0.049, 0.051, `of the ${sp} class`);
+    else assertBetween(out[sp] / all[sp]!, 0, 1e-9, `of the ${sp} class`);
+  }
 });
 
 test('a boiling bed takes what Lipinski lets in', () => {

@@ -176,6 +176,7 @@
 import {
   SimulationState, ConvectionConnection, ThermalNode, FlowNode, simulationConfig,
 } from '../types';
+import { FP_SPECIES } from '../fission-products';
 import { RateOperator, StateRates, createZeroRates, ThermalNodeRates } from '../rk45-solver';
 import { nodeHeatCapacity, vaporWallHeatTransfer, liquidWallHeatTransfer, pieceFraction } from './rate-operators';
 import { nodeLiquidLevel } from './control-system';
@@ -1103,16 +1104,12 @@ export class PebbleSpillRateOperator implements RateOperator {
           const fpHeap = heapFuel.fissionProducts;
           if (fpCore && fpHeap && fuel.mass > 0) {
             const leaving = wF / fuel.mass;   // 1/s, the kernel fraction departing
-            const dN = leaving * fpCore.nobleGas;
-            const dV = leaving * fpCore.volatile;
-            addT(fuel.id, r => {
-              r.dFpNobleGas = (r.dFpNobleGas ?? 0) - dN;
-              r.dFpVolatile = (r.dFpVolatile ?? 0) - dV;
-            });
-            addT(heapFuel.id, r => {
-              r.dFpNobleGas = (r.dFpNobleGas ?? 0) + dN;
-              r.dFpVolatile = (r.dFpVolatile ?? 0) + dV;
-            });
+            for (const sp of FP_SPECIES) {
+              const d = leaving * (fpCore.inventory[sp] ?? 0);
+              if (!(d > 0)) continue;
+              addT(fuel.id, r => { (r.dFp ??= {})[sp] = ((r.dFp)[sp] ?? 0) - d; });
+              addT(heapFuel.id, r => { (r.dFp ??= {})[sp] = ((r.dFp)[sp] ?? 0) + d; });
+            }
           }
         }
       }
