@@ -4,7 +4,9 @@
  * off the ground (the pathways of MACCS's EARLY module, Theory Manual ch. 3).
  *
  * Coefficients are FGR 12's (outside) and FGR 13's (breathed in): adults, 1 um
- * particles, soluble. See scripts/build-dose-data.py.
+ * particles, dissolving in the lung at the rate the element is taken to -
+ * fast for the halogens and alkali metals, ICRP's default for the rest. See
+ * scripts/build-dose-data.py.
  */
 import data from './dose-data.json';
 import { meanWhileDecaying, nuclideIndex, NUCLIDES, type Activities } from './decay';

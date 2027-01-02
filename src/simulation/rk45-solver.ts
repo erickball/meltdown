@@ -1,4 +1,5 @@
 import { pumpDriven } from './operators/pump-curve';
+import { BOOTH_GAP, FP_SPECIES, type FpMoles } from './fission-products';
 import { addGasFlow, averageState, flushes, outEnthalpy, outGasShare, outLines } from './operators/flushed-node';
 import { fireDueScenarioEvents } from './scenario';
 import { applyStiffConvection, clearStiffConvection, withBoilingNow } from './operators/stiff-convection';
@@ -92,8 +93,11 @@ export interface ThermalNodeRates {
   dOxidizedFraction?: number;  // 1/s - rate of cladding oxidation (for cladding nodes only)
   dSteelOxidized?: Record<string, number>; // kg/s - steel turning to oxide, per face (steel-oxidation.ts)
   dGraphiteBurnoff?: number;   // 1/s - rate of graphite consumption by oxidation
-  dFpNobleGas?: number;   // mol/s - fission-product noble gas leaving the fuel (negative)
-  dFpVolatile?: number;   // mol/s - volatile fission products leaving the fuel (negative)
+  /** mol/s per class leaving the fuel (negative), the noble gas included
+   *  (fission-products.ts, FP_SPECIES). */
+  dFp?: FpMoles;
+  /** 1/s - how fast grain diffusion is progressing (FissionProducts.booth). */
+  dBooth?: number;
   dTrisoDamage?: number;  // 1/s - TRISO particle life consumed (1/t_med(T))
   dLayerBurnoff?: number[]; // 1/s per bed layer - where in a pebble bed the burning is
   dMetalZr?: number;      // kg/s - unoxidized Zr inventory change (corium/debris nodes)
@@ -384,11 +388,14 @@ export function addRates(a: StateRates, b: StateRates): StateRates {
       combined.dGraphiteBurnoff = (aRates.dGraphiteBurnoff ?? 0) + (bRates.dGraphiteBurnoff ?? 0);
     }
     // Combine fission-product release rates if either has them
-    if (aRates.dFpNobleGas !== undefined || bRates.dFpNobleGas !== undefined) {
-      combined.dFpNobleGas = (aRates.dFpNobleGas ?? 0) + (bRates.dFpNobleGas ?? 0);
+    if (aRates.dFp || bRates.dFp) {
+      combined.dFp = {};
+      for (const s of FP_SPECIES) {
+        combined.dFp[s] = (aRates.dFp?.[s] ?? 0) + (bRates.dFp?.[s] ?? 0);
+      }
     }
-    if (aRates.dFpVolatile !== undefined || bRates.dFpVolatile !== undefined) {
-      combined.dFpVolatile = (aRates.dFpVolatile ?? 0) + (bRates.dFpVolatile ?? 0);
+    if (aRates.dBooth !== undefined || bRates.dBooth !== undefined) {
+      combined.dBooth = (aRates.dBooth ?? 0) + (bRates.dBooth ?? 0);
     }
     if (aRates.dTrisoDamage !== undefined || bRates.dTrisoDamage !== undefined) {
       combined.dTrisoDamage = (aRates.dTrisoDamage ?? 0) + (bRates.dTrisoDamage ?? 0);
@@ -542,8 +549,11 @@ export function accumulateRates(target: StateRates, source: StateRates, factor =
     if (r.dGraphiteBurnoff !== undefined) {
       t.dGraphiteBurnoff = (t.dGraphiteBurnoff ?? 0) + r.dGraphiteBurnoff * factor;
     }
-    if (r.dFpNobleGas !== undefined) t.dFpNobleGas = (t.dFpNobleGas ?? 0) + r.dFpNobleGas * factor;
-    if (r.dFpVolatile !== undefined) t.dFpVolatile = (t.dFpVolatile ?? 0) + r.dFpVolatile * factor;
+    if (r.dFp) {
+      const into = t.dFp ??= {};
+      for (const sp of FP_SPECIES) into[sp] = (into[sp] ?? 0) + (r.dFp[sp] ?? 0) * factor;
+    }
+    if (r.dBooth !== undefined) t.dBooth = (t.dBooth ?? 0) + r.dBooth * factor;
     if (r.dTrisoDamage !== undefined) t.dTrisoDamage = (t.dTrisoDamage ?? 0) + r.dTrisoDamage * factor;
     if (r.dLayerBurnoff !== undefined) t.dLayerBurnoff = addLayerRates(t.dLayerBurnoff, r.dLayerBurnoff, factor);
     if (r.dMetalZr !== undefined) t.dMetalZr = (t.dMetalZr ?? 0) + r.dMetalZr * factor;
@@ -656,11 +666,12 @@ export function scaleRates(rates: StateRates, factor: number): StateRates {
     if (r.dGraphiteBurnoff !== undefined) {
       scaled.dGraphiteBurnoff = r.dGraphiteBurnoff * factor;
     }
-    if (r.dFpNobleGas !== undefined) {
-      scaled.dFpNobleGas = r.dFpNobleGas * factor;
+    if (r.dFp) {
+      scaled.dFp = {};
+      for (const sp of FP_SPECIES) scaled.dFp[sp] = (r.dFp[sp] ?? 0) * factor;
     }
-    if (r.dFpVolatile !== undefined) {
-      scaled.dFpVolatile = r.dFpVolatile * factor;
+    if (r.dBooth !== undefined) {
+      scaled.dBooth = r.dBooth * factor;
     }
     if (r.dTrisoDamage !== undefined) {
       scaled.dTrisoDamage = r.dTrisoDamage * factor;
@@ -885,13 +896,16 @@ export function applyRatesToState(state: SimulationState, rates: StateRates, dt:
       }
       // Apply fission-product release (inventory can only fall, floor at 0)
       if (node.fissionProducts) {
-        if (nodeRates.dFpNobleGas !== undefined) {
-          node.fissionProducts.nobleGas =
-            Math.max(0, node.fissionProducts.nobleGas + nodeRates.dFpNobleGas * dt);
+        if (nodeRates.dFp) {
+          const inv = node.fissionProducts.inventory;
+          for (const sp of FP_SPECIES) {
+            const d = nodeRates.dFp[sp];
+            if (d !== undefined && d !== 0) inv[sp] = Math.max(0, (inv[sp] ?? 0) + d * dt);
+          }
         }
-        if (nodeRates.dFpVolatile !== undefined) {
-          node.fissionProducts.volatile =
-            Math.max(0, node.fissionProducts.volatile + nodeRates.dFpVolatile * dt);
+        // Grain diffusion only ever goes forward (Arrhenius in T).
+        if (nodeRates.dBooth !== undefined) {
+          node.fissionProducts.booth = (node.fissionProducts.booth ?? BOOTH_GAP) + nodeRates.dBooth * dt;
         }
         // TRISO particle life consumed. The rate is a positive Arrhenius
         // term, so the integral only grows - no floor needed.

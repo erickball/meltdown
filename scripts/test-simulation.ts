@@ -195,7 +195,7 @@ function logSimState(state: SimulationState): void {
       tn.oxidation && tn.oxidation.oxidizedFraction > 0.001
         ? ` oxidized=${(tn.oxidation.oxidizedFraction * 100).toFixed(1)}%` : '',
       tn.fissionProducts
-        ? ` FP=${tn.fissionProducts.nobleGas.toFixed(1)}/${tn.fissionProducts.volatile.toFixed(1)}mol` : '',
+        ? ` FP=${(tn.fissionProducts.inventory.Xe ?? 0).toFixed(1)}/${(tn.fissionProducts.inventory.Cs ?? 0).toFixed(1)}mol` : '',
     ].join('');
     console.log(`thermal ${id}: T=${(tn.temperature - 273.15).toFixed(1)}C heatGen=${(tn.heatGeneration / 1e6).toFixed(1)}MW${extras}`);
   }

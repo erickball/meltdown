@@ -20,6 +20,8 @@
 import * as path from 'path';
 import { fileURLToPath } from 'url';
 import { buildSimFromFile } from './lib/sim-harness';
+import { fpTotal, type FpMoles } from '../src/simulation/fission-products';
+import { FP_CLASSES } from '../src/simulation/gas-properties';
 import { sicDamageRate, trisoFailedFraction } from '../src/simulation/triso';
 import { GAS_PROPERTIES } from '../src/simulation/gas-properties';
 import { aerosolMass } from '../src/simulation/aerosol';
@@ -52,12 +54,9 @@ const fp = () => fuel().fissionProducts!;
 
 /**
  * What has left the fuel, as the plant holds it: mol of noble gas, and kg of
- * aerosol anywhere outside the fuel - gas, plate-out, environment.
- *
- * The two cannot be added up any more. The fuel still counts its volatile
- * inventory in moles of caesium iodide, and a mole of that leaves as a mole
- * of the caesium class and a mole of the iodine class, so MASS is what
- * carries across the release and moles are not.
+ * aerosol anywhere outside the fuel - gas, plate-out, environment. The
+ * aerosol is weighed rather than counted because the classes have different
+ * molar masses and a mole of one is not a mole of another.
  */
 function escaped(): { noble: number; aerosol: number } {
   let noble = 0, aerosol = 0;
@@ -71,10 +70,12 @@ function escaped(): { noble: number; aerosol: number } {
   return { noble, aerosol };
 }
 
-/** kg of aerosol a mole of the fuel's lumped volatile inventory becomes. */
-const KG_PER_MOL_VOLATILE = GAS_PROPERTIES.Cs.molecularWeight + GAS_PROPERTIES.I.molecularWeight;
-const inFuel = () => fp().nobleGas + fp().volatile;
-const initial = fp().initialNobleGas! + fp().initialVolatile!;
+/** mol of each class still in the fuel, and what it started with. */
+const inFuel = () => fpTotal(fp().inventory);
+const initial = fpTotal(fp().initial);
+/** kg of aerosol the classes in `a` hold that those in `b` do not. */
+const aerosolBetween = (a: FpMoles, b: FpMoles) => FP_CLASSES.reduce(
+  (kg, sp) => kg + ((a[sp] ?? 0) - (b[sp] ?? 0)) * GAS_PROPERTIES[sp].molecularWeight, 0);
 
 let failures = 0;
 function check(ok: boolean, msg: string) {
@@ -99,13 +100,13 @@ check(relAtPower < 10 * fp().trisoDefectFraction!,
 
 // --- 2. Half the particles failed -------------------------------------------
 const before = inFuel();
-const nobleBefore = fp().nobleGas, volatileBefore = fp().volatile;
+const heldBefore: FpMoles = { ...fp().inventory };
 const escapedBefore = escaped();
 fp().trisoDamage = 1;
 const F = trisoFailedFraction(1, fp().trisoDefectFraction!);
 advance(5);
-const releasedNoble = nobleBefore - fp().nobleGas;
-const releasedVolatile = volatileBefore - fp().volatile;
+const releasedNoble = (heldBefore.Xe ?? 0) - (fp().inventory.Xe ?? 0);
+const releasedAerosol = aerosolBetween(heldBefore, fp().inventory);
 const released = before - inFuel();
 const now = escaped();
 const gainedNoble = now.noble - escapedBefore.noble;
@@ -115,10 +116,9 @@ console.log(`  D forced to 1 (failed ${F.toFixed(4)}): ${released.toExponential(
   `${(gainedAerosol * 1e3).toExponential(3)} g of aerosol`);
 check(released > 0, 'failed particles release');
 const closes = (a: number, b: number) => Math.abs(a - b) <= 1e-6 * Math.max(Math.abs(b), 1e-12) + 1e-9;
-check(closes(gainedNoble, releasedNoble) &&
-  closes(gainedAerosol, releasedVolatile * KG_PER_MOL_VOLATILE),
+check(closes(gainedNoble, releasedNoble) && closes(gainedAerosol, releasedAerosol),
   'every released mole is accounted for in the plant (gas + plate-out + environment)');
-check(escaped0.noble >= 0 && fp().nobleGas >= fp().initialNobleGas! * (1 - F) - 1e-9,
+check(escaped0.noble >= 0 && (fp().inventory.Xe ?? 0) >= fp().initial!.Xe! * (1 - F) - 1e-9,
   'intact particles still hold their share of the inventory');
 
 if (failures) {
