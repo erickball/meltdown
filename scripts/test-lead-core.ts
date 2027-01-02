@@ -62,14 +62,17 @@ test('nothing has grown where the plant starts, and what warms moves what it sho
   assertBetween(at.aroundDensity! / lp.refAroundDensity!, 1 - 1e-9, 1 + 1e-9, 'lead round it');
   const hot = coreStretch(n, warmed(whole.state, { plate: 100, vessel: 100 }), n.expansion!.refFuel);
   assertBetween(hot.widthStretch!, 1.0008, 1.0011, 'width with the plate 100 K up');
-  assertBetween(at.aroundDensity! - hot.aroundDensity!, 100, 160, 'kg/m3 lost round it');
+  // (the third of it that is over the core is as warm as what comes out, which has not changed)
+  assertBetween(n.expansion!.overShare, 0.25, 0.4, 'share of it over the core');
+  assertBetween((at.aroundDensity! - hot.aroundDensity!) / (1 - n.expansion!.overShare), 100, 160, 'kg/m3 lost from the sides and below');
 });
 
-test('with the surface half way up the fuel, half the lead is round the core', () => {
+test('with the surface half way up the fuel, half the lead beside the core is there', () => {
   const level = nodeLiquidLevel(whole.state.flowNodes.get('rv-1')!), density = (bottom: number): number =>
     coreStretch({ ...n, expansion: { ...n.expansion!, bottom, top: bottom + 0.6 } }, whole.state, 1000).aroundDensity!;
-  assertBetween(density(level - 0.3) / density(level - 2), 0.499, 0.501, 'share');
-  assert(density(level + 0.1) === 0, 'lead round a core above the surface');
+  const over = density(level + 0.1), beside = (bottom: number): number => density(bottom) - over;
+  assertBetween(beside(level - 0.3) / beside(level - 2), 0.499, 0.501, 'share');
+  assertBetween(over / density(level - 2), n.expansion!.overShare - 0.01, n.expansion!.overShare + 0.01, 'share left when only what is in the barrel is, over the core');
 });
 
 test('the plant feels its plate warm', () => {

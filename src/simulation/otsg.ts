@@ -3015,6 +3015,7 @@ export function evaluateOtsgPartition(
     // at a smaller one, so the metal still decides.)
     if ((r.m3 > 0 || (r.steamExcess ?? 0) < 0) && r.Vsum < 1e6) {
       let a = NaN, ga = NaN, b = NaN, gb = NaN, side = 0;
+      let was = NaN, gWas = NaN;
       for (let i = 0; ; i++) {
         const y = superheatFromMetal(P, r);
         const g = y - du3;
@@ -3038,7 +3039,14 @@ export function evaluateOtsgPartition(
         if (!Number.isNaN(a) && !Number.isNaN(b)) {
           next = a + (b - a) * ga / (ga - gb);
           if (!((next - a) * (b - next) > 0)) next = 0.5 * (a + b);
+        } else if (i >= 15 && Math.abs(g) < Math.abs(gWas)) {
+          // Creeping up on it from one side, each step a little shorter than the
+          // last (y has a slope near 1 where hardly any steam stands on metal of
+          // very uneven temperature): go where those steps add up to, and a bit
+          // past it, which gives it a far side.
+          next = du3 + 1.2 * g * Math.min(50, (du3 - was) / (gWas - g));
         }
+        was = du3; gWas = g;
         du3 = next;
         r = closedForm(P, massTotal, UTotal, m1L, U1L, du3, vRatio1, excessL);
       }

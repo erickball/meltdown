@@ -60,8 +60,8 @@ export function cannotHold(c: PlantComponent, coolant: string, plant: PlantState
   }
   if (c.type === 'coreBarrel') return null;   // (it stands in its vessel, which is joined to it)
   const around = c.containedBy ? plant.components.get(c.containedBy) : undefined;
-  // (a pool-type reactor has its pumps and exchangers in its vessel, in the same liquid)
-  const pooled = around && ['tank', 'reactorVessel'].includes(around.type) && portCoolant(around, '') === coolant;
+  // (a pool-type reactor has its pumps and exchangers in its vessel, in the same liquid; what is in an exchanger's tubes is its own affair)
+  const pooled = around && ['tank', 'reactorVessel'].includes(around.type) && portCoolant(around, '') === (c.type === 'heatExchanger' ? portCoolant(c, 'shell') : coolant);
   if (around && around.type !== 'building' && !pooled && c.type !== 'pipe') {
     return `${who} inside '${around.id}': only a building, or a tank or vessel of the same liquid, can have it standing in it`;
   }

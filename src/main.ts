@@ -19,6 +19,7 @@ import htgrBraytonPresetData from './presets/htgr-brayton.json';
 import htgrSaltPresetData from './presets/htgr-salt.json';
 import fhrPresetData from './presets/fhr.json';
 import lfrPresetData from './presets/lfr.json';
+import sfrPresetData from './presets/sfr.json';
 import xe100PresetData from './presets/xe100.json';
 import xe100SboPresetData from './presets/xe100-sbo.json';
 import xe100DlofcPresetData from './presets/xe100-dlofc.json';
@@ -3515,6 +3516,14 @@ function init() {
           'about the size of the ALFRED design. Plutonium oxide fuel in steel cladding, and no moderator: ' +
           'the core answers to its own expansion and to the lead round it. One boiler makes steam for about ' +
           '125 MW. Lead freezes at 327 C, so the feedwater is heated to 335 C with live steam first.',
+      },
+      {
+        label: 'Sodium Fast Reactor', data: sfrPresetData,
+        tooltip: 'A 62.5 MWt pool reactor the size of EBR-II: a small core of metal fuel, its pumps and its ' +
+          'exchanger all stand in one tank of sodium at 371 C and 1 bar. A second sodium loop, moved by an ' +
+          'electromagnetic pump, heats the boiler. Stop the pumps and leave the rods alone: it shuts itself ' +
+          'down, as EBR-II did in 1986. A NaK loop takes decay heat to an air cooler: open its damper. ' +
+          'Sodium meeting air or water stops the run for now.',
       },
       {
         label: 'Xe-100', data: xe100PresetData,
