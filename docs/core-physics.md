@@ -84,8 +84,8 @@ the rods' travel.
 
 ## A core in parts
 
-Give the core `axialNodes` and `radialRings` in the plant file (the dialog does not offer
-them yet), and each level and ring has its own fuel temperature, coolant and rods. Where
+Give the core Levels and Rings in its dialog (`axialNodes` and `radialRings` in the plant
+file), for a core in a reactor vessel, and each level and ring has its own fuel temperature, coolant and rods. Where
 the power is made, and how reactive the core is, come out together and change as it runs.
 This is for cores whose reactivity comes from the lattice. One that states its coefficients
 or its `powerShape` keeps the shape it was built with.
@@ -98,14 +98,16 @@ A plant starts with its power where its neutrons put it and each part as warm as
 it, the two settled together when it is built. That takes some seconds more.
 
 A controller's sensor on the core's own node (`cb-1`) reads the *bottom level* of a core in
-parts. For the outlet, point it at the top one (`cb-1-z4`, of four).
+parts. For the outlet of a core the coolant rises through, point it at the top one
+(`cb-1-z4`, of four). The controller's dialog lists them, and cutting up a core says which
+controllers read it.
 
 **Rods have an end.** Their worth follows an S-curve, and a bank part way in pushes the power
 away from it. This matters: a PWR's 9000 pcm of rods holding down 2500 pcm of excess are
 three quarters of the way in, not a quarter, with almost all the power in the bottom half.
 Real PWRs hold excess with boron and poison, and run with the rods nearly out.
 
-`rodBanks` on the core says how the rods are divided. Banks may stand among each other. Without
+`rodBanks` on the core (Rod Banks in its dialog) says how the rods are divided. Banks may stand among each other. Without
 it they are one bank, spread evenly.
 
 | Of a bank | Means | If absent |

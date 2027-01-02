@@ -2,7 +2,7 @@
  * Debug utilities for monitoring simulation state
  */
 
-import { positionOnCurve } from './simulation/operators/region-neutronics';
+import { bankPosition, positionOnCurve } from './simulation/operators/region-neutronics';
 import { describeTripCondition, tripReading, tripStatus, type TripLogicConfig } from './simulation/trip-logic';
 import { describeScenarioAction } from './simulation/scenario-describe';
 import { connectionFlowArea } from './construction/unstated-connection';
@@ -388,6 +388,7 @@ export function updateDebugPanel(
         <span class="debug-label">Reactivity:</span> ${formatValue(parseFloat(rhoDisplay), ' pcm')}${n.latticeParams ? ' <span style="color: #888;" title="Reactivity evaluated directly from the lattice k_eff model at the live fuel temperature and coolant density (nonlinear); coefficients shown are slopes at the initial anchor">(lattice)</span>' : ''}<br>
         <span class="debug-label" style="margin-left: 10px; color: #888;" title="Built-in enrichment margin after burnable poison, at the initial anchor conditions${n.poisonWorth !== undefined ? `. Burnable poison worth ${(n.poisonWorth * 1e5).toFixed(0)} pcm` : ''}">Excess:</span> <span class="debug-value">${excessPcm} pcm</span>${n.poisonWorth ? ` <span style="color: #888;">(poison ${(n.poisonWorth * 1e5).toFixed(0)} pcm)</span>` : ''}<br>
         <span class="debug-label" style="margin-left: 10px; color: #888;" title="Total worth ${rodWorthPcm} pcm when fully inserted">Rods:</span> <span class="debug-value">${rodsPcm} pcm</span><br>
+        ${n.regions && n.regions.banks.length > 1 ? `<span class="debug-label" style="margin-left: 10px; color: #888;" title="How far each rod bank is out of the core: 0% is all the way in">Banks out:</span> <span class="debug-value">${n.regions.banks.map((b, i) => `${(b.name ?? `Bank ${i + 1}`).replace(/&/g, '&amp;').replace(/</g, '&lt;')} ${(bankPosition(b, n.controlRodPosition) * 100).toFixed(0)}%${b.stuckAt !== undefined ? ' (stuck)' : ''}`).join(', ')}</span><br>` : ''}
         ${n.regions ? `<span class="debug-label" style="margin-left: 10px; color: #888;" title="What fuel temperature, coolant and the rest have changed since the start. The core is worked out part by part, and these act on each other, so they are not told apart. Rods are from their worth as the core was at the start.">Feedback:</span> <span class="debug-value">${((rb.together ?? 0) * 1e5).toFixed(1)} pcm</span><br>` : `<span class="debug-label" style="margin-left: 10px; color: #888;" title="Fuel temperature coefficient ${dopplerCoeff} pcm/K">Doppler:</span> <span class="debug-value">${dopplerPcm} pcm</span> (T=${fuelTempC}C, ${dopplerCoeff} pcm/K)<br>
         <span class="debug-label" style="margin-left: 10px; color: #888;" title="Coolant temperature coefficient ${coolantTempCoeff} pcm/K">Coolant T:</span> <span class="debug-value">${coolantTempPcm} pcm</span> (T=${coolantTempC}C, ${coolantTempCoeff} pcm/K)<br>
         <span class="debug-label" style="margin-left: 10px; color: #888;" title="Coolant density coefficient ${densityCoeff} pcm per kg/m³ — positive means voiding removes reactivity">Coolant ρ:</span> <span class="debug-value">${coolantDensityPcm} pcm</span> (ρ=${coolantRho}, ref=${refCoolantRho}, ${densityCoeff} pcm/(kg/m³))<br>
