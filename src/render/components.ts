@@ -4026,7 +4026,7 @@ export function controllerTitleLines(controller: ControllerComponent): string[] 
   };
   const label = controller.label
     ?? actuatorNames[controller.pid?.actuator.kind ?? '']
-    ?? 'CONTROLLER';
+    ?? (controller.trip ? 'TRIP LOGIC' : 'CONTROLLER');
   // Split "Rod Control (T-avg)" into ["Rod Control", "(T-avg)"]
   const parenIdx = label.indexOf(' (');
   if (parenIdx > 0) {
@@ -4110,9 +4110,9 @@ function renderController(ctx: CanvasRenderingContext2D, controller: ControllerC
   ctx.restore();
 
   // Title - what this controller does. Scram cabinets keep the classic red
-  // SCRAM label; PID cabinets show their loop label (e.g. "Rod Control").
-  const isPid = controller.controllerType === 'pid';
-  const titleLines = isPid
+  // SCRAM label; the others show their loop label (e.g. "Rod Control").
+  const isPid = controller.controllerType === 'pid', trip = controller.controllerType === 'trip' ? controller.trip : undefined;
+  const titleLines = isPid || trip
     ? controllerTitleLines(controller)
     : ['SCRAM'];
   const maxLineLen = Math.max(...titleLines.map(l => l.length), 1);
@@ -4126,7 +4126,7 @@ function renderController(ctx: CanvasRenderingContext2D, controller: ControllerC
     titleBand / (1 + (titleLines.length - 1) * 1.2)
   );
   ctx.font = `bold ${titleFontSize}px monospace`;
-  ctx.fillStyle = isPid ? '#ffcc44' : '#ff4444';
+  ctx.fillStyle = isPid || trip ? '#ffcc44' : '#ff4444';
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
   const titleTop = -h / 2 + stripeHeight + h * 0.05 + titleFontSize * 0.5;
@@ -4144,8 +4144,8 @@ function renderController(ctx: CanvasRenderingContext2D, controller: ControllerC
   ctx.strokeRect(-w / 2 + w * 0.08, panelTop, w * 0.84, panelHeight);
 
   // Status text. Scram: connection to a core. PID: mode + setpoint.
-  const isConnected = isPid
-    ? controller.pid !== undefined
+  const isConnected = isPid || trip
+    ? controller.pid !== undefined || trip !== undefined
     : controller.connectedCoreId !== undefined && controller.connectedCoreId !== '';
   ctx.font = `${h * 0.09}px monospace`;
   ctx.textAlign = 'left';
@@ -4155,6 +4155,11 @@ function renderController(ctx: CanvasRenderingContext2D, controller: ControllerC
     ctx.fillText(manual ? 'MANUAL' : 'AUTO', -w / 2 + w * 0.12, panelTop + panelHeight * 0.4);
     ctx.fillStyle = '#9cf';
     ctx.fillText(`SP ${formatPidSetpoint(controller.pid)}`, -w / 2 + w * 0.12, panelTop + panelHeight * 0.7);
+  } else if (trip) {
+    ctx.fillStyle = trip.mode === 'manual' ? '#fa4' : '#6f6';
+    ctx.fillText(trip.mode === 'manual' ? 'INHIBITED' : 'TRIP LOGIC', -w / 2 + w * 0.12, panelTop + panelHeight * 0.4);
+    ctx.fillStyle = '#9cf';
+    ctx.fillText(`${trip.conditions.length} IN, ${trip.actions.length} OUT`, -w / 2 + w * 0.12, panelTop + panelHeight * 0.7);
   } else {
     ctx.fillStyle = '#6f6';
     ctx.fillText('STATUS:', -w / 2 + w * 0.12, panelTop + panelHeight * 0.4);

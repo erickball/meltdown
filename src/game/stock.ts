@@ -188,6 +188,7 @@ const PALETTE_TO_STORED: Record<string, ComponentType> = {
   'generator': 'tank',         // legacy: drawn differently, stored as a tank
   'scram-controller': 'controller',
   'pid-controller': 'controller',
+  'trip-logic': 'controller',
   'bus': 'bus',
   'transformer': 'transformer',
   'breaker': 'breaker',

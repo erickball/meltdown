@@ -78,6 +78,7 @@ const TESTS: TestDef[] = [
   { file: 'scripts/test-hot-strength.ts', fast: true },
   { file: 'scripts/test-xe100-generator.ts', fast: true },
   { file: 'scripts/test-jet-pump.ts', fast: true },
+  { file: 'scripts/test-trip-logic.ts', fast: true },
   { file: 'scripts/test-bwr4-mk2.ts', fast: false },
   { file: 'scripts/test-xe100-feed-share.ts', fast: true },
   { file: 'scripts/test-building-rooms.ts', fast: true },

@@ -3,6 +3,7 @@
  * The game and the tests both build their solver here, so what the tests show
  * is what the game does.
  */
+import { TripLogicOperator } from '../trip-logic';
 import { BuildingLeakOperator } from '../building-leakage';
 import { ExhaustFilterOperator } from '../building-exhaust';
 import { LiquidLimitsOperator } from './liquid-limits';
@@ -89,6 +90,7 @@ export function addStandardOperators(solver: RK45Solver): void {
   // Electrical network (postAccept): which loads have power. Ahead of the
   // control system so a cabinet that just lost its supply does not scan.
   solver.addConstraintOperator(new ElectricalOperator());
+  solver.addConstraintOperator(new TripLogicOperator()); // safety systems' starts and stops (postAccept)
   solver.addConstraintOperator(new ControlSystemOperator()); // Auto-tuned process controllers (finalOnly)
   solver.addConstraintOperator(new SurfaceWaterConstraintOperator());
   solver.addConstraintOperator(new ReleaseLogOperator()); // what left, when and from where (only when asked for)

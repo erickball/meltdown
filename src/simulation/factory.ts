@@ -93,6 +93,7 @@ import { PlantState, IceCondenserComponent, PoolComponent, PlantComponent, Conne
   COOLING_WATER_PUMP_RPM, DEFAULT_PUMP_MOTOR_ELEVATION, DEFAULT_PUMP_RPM, TURBINE_DRIVEN_PUMP_RPM,
   type CondenserComponent } from '../types';
 import { describeControllerSignal } from './operators/control-system';
+import { checkTripTargets, tripLogicState } from './trip-logic';
 import { reactorVolumes, barrelHeightFromGaps, coreCylinder, barrelBore } from '../reactor-geometry';
 import { hxIsVertical, hxBundleCount, hxTubeNodeId, hxTubeMetalId, hxTubeZoneId, hxBundleIndexFromPortId,
   hxTubeLength, hxTubeInnerDiameter, helicalTubeBank, tubeBankMinFlowArea,
@@ -2370,6 +2371,7 @@ export function createSimulationFromPlant(plantStateIn: PlantState): SimulationS
   //   'all'            - + all tanks, pipes, pumps, valves
   // Components with dedicated metal nodes (HX, crossVessel, cores) excluded.
   createWallThermalNodes(plantState, state);
+  insulateWalls(plantState, state);
 
   // Graphite reflectors. Runs after the wall pass because the reflector
   // radiates to the vessel wall node, which does not exist until then.
@@ -2545,7 +2547,7 @@ export function createSimulationFromPlant(plantStateIn: PlantState): SimulationS
   for (const [id, component] of plantState.components) {
     if (component.type !== 'controller') continue;
     const ctlComp = component as any;
-    if (ctlComp.controllerType !== 'pid') continue; // scram handled at game level
+    if (ctlComp.controllerType !== 'pid') continue; // scram handled at game level, trip logic below
     const pid = ctlComp.pid;
     if (!pid || !pid.sensor || !pid.actuator || pid.setpoint === undefined) {
       throw new Error(
@@ -2628,6 +2630,14 @@ export function createSimulationFromPlant(plantStateIn: PlantState): SimulationS
       `${pid.actuator.kind}(${pid.actuator.targetId}), ` +
       `setpoint=${describeControllerSignal(pid.setpoint)}`);
   }
+
+  // Trip logic, once everything it may watch or move is there
+  for (const [id, component] of plantState.components) {
+    if (component.type !== 'controller' || component.controllerType !== 'trip') continue;
+    const logic = tripLogicState(id, component.label || id, component.trip, state);
+    (state.components.trips ??= new Map()).set(id, logic);
+  }
+  for (const t of state.components.trips?.values() ?? []) checkTripTargets(state, t);
 
   // Add atmosphere node for LOCA scenarios
   state.flowNodes.set('atmosphere', createAtmosphereNode());
@@ -6841,6 +6851,22 @@ function standingIn(
   const room = state.flowNodes.get(roomId);
   if (!room || room.isBoundary || !(height > 0)) return {};
   return { tubeBottomElevation: bottom - room.elevation, tubeHeight: height };
+}
+
+/** What a component's insulation puts between its outer faces and the room, W/m-K: metal or fibre, hot, with its joints. */
+const INSULATION_CONDUCTIVITY = 0.06;
+
+/** Lag the outside of every component that says it is lagged. */
+function insulateWalls(plantState: PlantState, state: SimulationState): void {
+  for (const [id, component] of plantState.components) {
+    const thickness = component.insulationThickness ?? 0;
+    if (thickness === 0) continue;
+    if (!(thickness > 0)) throw new Error(`[Factory] '${id}': insulationThickness is ${thickness} m`);
+    const faces = state.convectionConnections.filter(c => c.id.endsWith('-outer') && state.thermalNodes.has(c.thermalNodeId)
+      && ['wall', 'shell-wall', 'head', 'lowerhead'].some(part => c.id === `convection-${id}-${part}-outer`));
+    if (faces.length === 0) console.warn(`[Factory] '${id}' is insulated, but has no wall for the insulation to go on`);
+    for (const c of faces) c.seriesResistance = (c.seriesResistance ?? 0) + thickness / INSULATION_CONDUCTIVITY;
+  }
 }
 
 function createWallThermalNodes(plantState: PlantState, state: SimulationState): void {

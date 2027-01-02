@@ -1,5 +1,7 @@
 // Component configuration definitions and dialog system
 
+import { tripListPanel } from './trip-logic-editor';
+import { tripLogicProblem, type TripLogicConfig } from '../simulation/trip-logic';
 import { SEALING, leakFigures } from '../simulation/building-leakage';
 import { DEFAULT_STACK_HEIGHT, vacuumHeld } from '../simulation/building-exhaust';
 import { hxTubeLength, hxTubeVolumes, hxShellSideVolume, type HxTubeGeometry } from '../simulation/hx-bundles';
@@ -291,7 +293,8 @@ export interface ComponentOption {
   name: string;
   // 'stockLines' is the warehouse's equipment list: a repeatable list of
   // { type, design?, count } rows, edited as the same array the model stores.
-  type: 'number' | 'text' | 'select' | 'checkbox' | 'calculated' | 'ncg' | 'stockLines';
+  // 'tripConditions' and 'tripActions' are trip logic's two lists (trip-logic-editor.ts).
+  type: 'number' | 'text' | 'select' | 'checkbox' | 'calculated' | 'ncg' | 'stockLines' | 'tripConditions' | 'tripActions';
   label: string;
   default: any;
   min?: number;
@@ -1236,6 +1239,20 @@ export const componentDefinitions: Record<string, {
     ]
   },
 
+  'trip-logic': {
+    displayName: 'Trip Logic',
+    options: [
+      { name: 'name', type: 'text', label: 'Name', default: 'Trip Logic' },
+      { name: 'nqa1', type: 'checkbox', label: 'Use nuclear quality assurance standard', default: true, help: NQA1_HELP },
+      { name: 'conditions', type: 'tripConditions', label: 'Conditions', default: [],
+        help: 'It trips when any one "Trips on" line is true and every "Only while" line is too. A level is counted from the bottom of the component; pressures are absolute.' },
+      { name: 'delay', type: 'number', label: 'Delay', default: 0, min: 0, max: 3600, step: 1, unit: 's',
+        help: 'How long the conditions must hold without a break before anything happens. If they clear first, the timer starts over.' },
+      { name: 'actions', type: 'tripActions', label: 'When It Trips', default: [],
+        help: 'Done once, in this order, each time it trips. It does not fight an operator who undoes them afterwards, and is armed again once the condition has cleared. A scram is the exception: it cannot be reset while its cause stands.' },
+    ]
+  },
+
   // Electrical
   'switchyard': {
     displayName: 'Switchyard',
@@ -1819,6 +1836,8 @@ const POWERED_DEFINITIONS: Record<string, [string, string]> = {
     'DC control power. The protection system is de-energize-to-trip: losing this power scrams the reactor.'],
   'pid-controller': ['Cabinet Power',
     'DC control power. A cabinet without power stops scanning, and its actuator stays where it was.'],
+  'trip-logic': ['Cabinet Power',
+    'DC control power. Trip logic without power starts nothing (it has to be energized to act, unlike the scram system).'],
   'reactor-vessel': ['Rod Drive Supply',
     'Low-voltage AC for the control rod drive mechanisms, which hold the rods out electrically: losing this power drops the rods (scram).'],
   'core': ['Rod Drive Supply',
@@ -1828,6 +1847,12 @@ for (const [key, [label, help]] of Object.entries(POWERED_DEFINITIONS)) {
   const def = componentDefinitions[key];
   if (!def) throw new Error(`[component-config] POWERED_DEFINITIONS names '${key}', which has no dialog definition`);
   def.options.push(powerSupplyOption(label, help));
+}
+
+// What stands hot in a room can be lagged, which is most of what keeps that room cool
+for (const key of ['tank', 'pressurizer', 'pipe', 'reactor-vessel', 'valve', 'porv', 'relief-valve', 'check-valve', 'pump', 'heat-exchanger']) {
+  componentDefinitions[key].options.push({ name: 'insulationThickness', type: 'number', label: 'Thermal Insulation', default: 0, min: 0, max: 500, step: 5, unit: 'mm',
+    help: 'Insulation round the outside (0 = bare metal). Hot equipment without any heats the room it stands in: a full-size reactor coolant system gives off megawatts. 75-100 mm is usual on a reactor vessel and its piping.' });
 }
 
 export class ComponentDialog {
@@ -2217,6 +2242,12 @@ export class ComponentDialog {
             Array.isArray(option.default) ? option.default : []);
           formGroup.appendChild(
             this.createStockLinesPanel(input as HTMLInputElement));
+          break;
+
+        case 'tripConditions':
+        case 'tripActions':
+          input = this.createTripListInput(option.name, option.default);
+          formGroup.appendChild(tripListPanel(option.type, input as HTMLInputElement, this.dynamicChoices));
           break;
 
         default: // text
@@ -2923,6 +2954,16 @@ export class ComponentDialog {
    * Create the NCG (Non-Condensible Gas) input panel.
    * Shows a button that expands to reveal partial pressure inputs for each gas species.
    */
+  private createTripListInput(name: string, list: unknown): HTMLInputElement {
+    const input = document.createElement('input');
+    input.type = 'hidden';
+    input.id = `option-${name}`;
+    input.name = name;
+    input.dataset.jsonList = '1';
+    input.value = JSON.stringify(list ?? []);
+    return input;
+  }
+
   /**
    * The hidden input that carries the warehouse's equipment list: the very
    * array of { type, design?, count } the model stores, as JSON. The visible
@@ -3390,6 +3431,14 @@ export class ComponentDialog {
       const pidError = this.validatePidConfig(properties);
       if (pidError) {
         this.showValidationError(pidError);
+        return;
+      }
+    }
+
+    if (this.currentType === 'trip-logic') {
+      const wrong = tripLogicProblem(properties as TripLogicConfig);
+      if (wrong) {
+        this.showValidationError(`This cabinet ${wrong}`);
         return;
       }
     }
@@ -3887,6 +3936,12 @@ export class ComponentDialog {
             this.createStockLinesPanel(input as HTMLInputElement));
           break;
 
+        case 'tripConditions':
+        case 'tripActions':
+          input = this.createTripListInput(option.name, existingValue);
+          formGroup.appendChild(tripListPanel(option.type, input as HTMLInputElement, this.dynamicChoices));
+          break;
+
         default: // text
           input = document.createElement('input');
           input.type = 'text';
@@ -4141,6 +4196,7 @@ function optionValuesMatch(option: ComponentOption, submitted: any, actual: any)
   if (option.type === 'ncg') {
     return JSON.stringify(normalizeNcg(submitted)) === JSON.stringify(normalizeNcg(actual));
   }
+  if (option.type === 'tripConditions' || option.type === 'tripActions') return JSON.stringify(submitted) === JSON.stringify(actual);
   if (option.type === 'stockLines') {
     return JSON.stringify(normalizeStockLines(submitted)) ===
       JSON.stringify(normalizeStockLines(actual));

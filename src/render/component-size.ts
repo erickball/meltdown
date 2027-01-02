@@ -134,6 +134,7 @@ export function getDefaultComponentSize(componentType: string): { width: number;
     case 'controller':
     case 'scram-controller':
     case 'pid-controller':
+    case 'trip-logic':
       return { width: 1, height: 1 };
     case 'switchyard':
       return { width: 15, height: 12 };

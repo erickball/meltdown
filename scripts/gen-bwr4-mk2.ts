@@ -337,15 +337,15 @@ line('wetwell-1', 'vent', 15.3, 'val-vent-1', 'in', 0, bore(0.4), 8);
 line('val-vent-1', 'out', 0, 'atmosphere', '', 50, bore(0.4), 60);
 
 // --- Controls ------------------------------------------------------------------------------------
-add('bui-ctl', 'building', 'Control Building', { x: TX - 1.5, y: 50 }, 0, {
-  sealing: 'sealed', shape: 'rectangle', width: 19.5, length: 9, height: 5, steelForm: 'rebar', steelFraction: 0.05, pressureRating: 2,
+add('bui-ctl', 'building', 'Control Building', { x: TX - 1.5, y: 46 }, 0, {
+  sealing: 'sealed', shape: 'rectangle', width: 19.5, length: 17, height: 5, steelForm: 'rebar', steelFraction: 0.05, pressureRating: 2,
   fillLevel: 0, ports: [], fluid: vapor(293, 101325), initialNcg: AIR,
 });
 get('bui-ctl').wallThickness = round(buildingWalls(get('bui-ctl'), 2).wall);
 let slot = 0;
 const controller = (id: string, label: string, more: object): void => {
   const k = slot++;
-  components.push([id, { id, type: 'controller', label, position: { x: TX - 8.5 + 3.5 * (k % 5), y: k < 5 ? 52 : 48 }, rotation: 0, elevation: 0, width: 2.5, height: 2.5, ports: [], ...more, containedBy: 'bui-ctl' }]);
+  components.push([id, { id, type: 'controller', label, position: { x: TX - 8.5 + 3.5 * (k % 5), y: 52 - 4 * Math.floor(k / 5) }, rotation: 0, elevation: 0, width: 2.5, height: 2.5, ports: [], ...more, containedBy: 'bui-ctl' }]);
 };
 const pid = (id: string, label: string, spec: object): void => controller(id, label, { controllerType: 'pid', pid: spec });
 controller('ctl-scram-1', 'Reactor Protection (SCRAM)', { controllerType: 'scram', connectedCoreId: 'cb-1', setpoints: { highPower: 118, lowPower: 2, highFuelTemp: 0.95, lowCoolantFlow: 1500 } });
@@ -362,9 +362,45 @@ for (const [id, name] of [['hpci-1', 'HPCI'], ['rcic-1', 'RCIC']]) {
   pid(`ctl-${id}`, `${name} (RPV level)`, { sensor: { kind: 'node-level', targetId: 'rv-1' }, setpoint: 14, actuator: { kind: 'governor-valve', targetId: id, min: 0, max: 1, rateLimit: 0.1 }, mode: 'manual', manualOutput: 0 });
 }
 
+// What starts and stops by itself. Levels are the instruments', in inches over their zero
+// (527.5 in over the vessel's); the setpoints are typical BWR/4 ones from memory.
+const level = (inches: number): number => round((527.5 + inches) * IN, 2);
+const L1 = level(-129), L2 = level(-38), L3 = level(12.5), L8 = level(54);
+const DRYWELL_HIGH = psig(1.68);
+// Steam pressure their turbines are shut off at
+const HPCI_STEAM = psig(100), RCIC_STEAM = psig(60);
+const rpv = { kind: 'node-level', targetId: 'rv-1' }, dome = { kind: 'node-pressure', targetId: 'rv-1' }, drywell = { kind: 'node-pressure', targetId: 'bui-1' };
+const pumps = (ids: string[], running: boolean): object[] => ids.map(id => ({ kind: 'pump', id, running, ...(running ? { speed: 1 } : {}) }));
+const auto = (id: string): object => ({ kind: 'controller', id, mode: 'auto' });
+const shut = (id: string): object => ({ kind: 'controller', id, mode: 'manual', manualOutput: 0 });
+const LOW_PRESSURE = ['cs-pump-1', 'cs-pump-2', 'lpci-pump-1', 'lpci-pump-2'];
+const FEED_OFF = [shut('ctl-level-1'), shut('ctl-level-2'), ...pumps(['fw-pump-1', 'fw-pump-2'], false)];
+const logic = (id: string, label: string, conditions: object[], actions: object[], delay = 0): void =>
+  controller(id, label, { controllerType: 'trip', trip: { conditions, actions, ...(delay ? { delay } : {}) } });
+const only = (c: object): object => ({ ...c, permissive: true });
+logic('ctl-trip-1', 'Reactor Trip (L3, Drywell, Dome, MSIV)', [{ sensor: rpv, below: L3 }, { sensor: drywell, above: DRYWELL_HIGH },
+  { sensor: dome, above: psig(1055) }, { sensor: { kind: 'valve-position', targetId: 'val-msiv-1' }, below: 0.9 }], [{ kind: 'scram', reason: 'trip logic' }]);
+logic('ctl-start-1', 'HPCI Start (L2, Drywell)', [{ sensor: rpv, below: L2 }, { sensor: drywell, above: DRYWELL_HIGH }, only({ sensor: dome, above: HPCI_STEAM })], [auto('ctl-hpci-1')]);
+logic('ctl-start-2', 'RCIC Start, Recirc Trip (L2)', [{ sensor: rpv, below: L2 }], [auto('ctl-rcic-1'), ...pumps(['recirc-pump-1', 'recirc-pump-2'], false)]);
+logic('ctl-start-3', 'Core Spray, LPCI Start (L1, Drywell)', [{ sensor: rpv, below: L1 }, { sensor: drywell, above: DRYWELL_HIGH }], pumps(LOW_PRESSURE, true));
+logic('ctl-high-1', 'HPCI, RCIC, Feed Stop (L8)', [{ sensor: rpv, above: L8 }], [shut('ctl-hpci-1'), shut('ctl-rcic-1'), ...FEED_OFF]);
+// The feed pumps are turbine-driven in the plant: no steam, no feed. The valves take 3 s or more
+// to shut there and none here, so the time is the logic's.
+logic('ctl-isolate-1', 'Steam Line Isolation (L1, Low Pressure)', [{ sensor: rpv, below: L1 }, { sensor: { kind: 'node-pressure', targetId: 'pipe-steam-1' }, below: psig(756) }],
+  [{ kind: 'valve', id: 'val-msiv-1', position: 0 }, ...FEED_OFF], 3);
+const running = only({ sensor: { op: 'max', inputs: LOW_PRESSURE.map(targetId => ({ kind: 'pump-speed', targetId })) }, above: 0.5 });
+const ADS = [{ kind: 'valve', id: 'val-srv-2', position: 1 }];
+logic('ctl-ads-1', 'ADS (L1 and Drywell, 105 s)', [{ sensor: rpv, below: L1 }, only({ sensor: drywell, above: DRYWELL_HIGH }), running], ADS, 105);
+logic('ctl-ads-2', 'ADS (L1 alone, 525 s)', [{ sensor: rpv, below: L1 }, running], ADS, 525);
+logic('ctl-isolate-2', 'HPCI Isolation (Low Steam Pressure)', [{ sensor: dome, below: HPCI_STEAM }], [shut('ctl-hpci-1')]);
+logic('ctl-isolate-3', 'RCIC Isolation (Low Steam Pressure)', [{ sensor: dome, below: RCIC_STEAM }], [shut('ctl-rcic-1')]);
+
+// Lagged, as it is in the plant: bare, it would heat the drywell to its high-pressure trip in minutes
+for (const [id, c] of components) if (c.containedBy === 'bui-1' && id !== 'val-vb-1') c.insulationThickness = 0.09;
+
 lengthenLines(components, connections);
 const plant = {
-  _comment: 'A full-size BWR/4 (3293 MWt) in a Mark II containment, loosely Limerick. Scenario levers: val-break-1 (recirculation ' +
+  _comment: 'A full-size BWR/4 (3293 MWt) in a Mark II containment, loosely Limerick. ECCS, ADS, isolation and scram act by themselves (the trip logic cabinets in the control building: inhibit one to fail its system). Scenario levers: val-break-1 (recirculation ' +
     'suction LOCA), val-msiv-1 (isolation), val-srv-2 (ADS), ctl-hpci-1 and ctl-rcic-1, the lpci and cs pumps, val-vent-1. Generated by scripts/gen-bwr4-mk2.ts.',
   components, connections,
 };

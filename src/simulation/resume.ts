@@ -734,6 +734,10 @@ export function transplantSimulationState(
     // auto-tuned gains, scan clock
     fresh.components.controllers.set(ctlId, savedCtl);
   }
+  for (const id of [...fresh.components.trips?.keys() ?? []]) {
+    const was = saved.components.trips?.get(id);
+    if (was && !isDirtyOwner(id)) fresh.components.trips!.set(id, was);
+  }
   // --- Electrical network: breakers, trips, fuel, charge (re-solves) ---
   carryElectricalState(fresh, saved, id => dirty.has(id));
 

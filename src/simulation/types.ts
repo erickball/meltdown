@@ -1,3 +1,4 @@
+import type { TripLogicState } from './trip-logic';
 import type { ScenarioEvent } from './scenario-types';
 import type { FlowNodeRates } from './rk45-solver';
 import type { Stuff, Vessel } from './two-region';
@@ -1809,6 +1810,8 @@ export interface ComponentStates {
   valves: Map<string, ValveState>;
   checkValves: Map<string, CheckValveState>;
   controllers: Map<string, ControllerState>;
+  /** Trip logic cabinets (trip-logic.ts). Absent = none. */
+  trips?: Map<string, TripLogicState>;
 }
 
 // ============================================================================
@@ -1842,7 +1845,11 @@ export type ControllerSensorKind =
    * reads its steam-end metal - so there the error keeps the right sign and
    * loses its slope. otsg-superheat-fraction keeps a slope everywhere.
    */
-  | 'otsg-outlet-temperature';
+  | 'otsg-outlet-temperature'
+  /** How far a valve is open (0-1), and how fast a pump turns (fraction of
+   *  rated): what trip logic asks of other equipment. */
+  | 'valve-position'
+  | 'pump-speed';
 
 export type ControllerActuatorKind =
   | 'valve-position'    // ValveState.position (0-1)

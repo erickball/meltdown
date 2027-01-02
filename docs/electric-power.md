@@ -16,6 +16,7 @@ the right voltage class:
 | Motor-operated valve (gate/globe/ball/butterfly) | LV AC | stays where it is (fail as-is); controllers cannot stroke it |
 | PORV | DC | solenoid drops out: closes, cannot relieve |
 | PID controller cabinet | DC | stops scanning; its actuator holds |
+| Trip logic cabinet | DC | does nothing: no trip, and its timer starts over |
 | Scram (protection) cabinet | DC | trips the reactor (de-energize to trip) |
 | Pressurizer / tank heaters (`heaterCapacity > 0`) | LV AC | heat nothing |
 | Control rod drives (reactor vessel / standalone core) | LV AC | rods drop (scram) |

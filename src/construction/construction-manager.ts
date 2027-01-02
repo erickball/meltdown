@@ -1799,6 +1799,17 @@ export class ConstructionManager {
         break;
       }
 
+      case 'trip-logic': {
+        const cabinet: ControllerComponent = {
+          id, type: 'controller', controllerType: 'trip', label: props.name || 'Trip Logic',
+          position: { x: worldX, y: worldY }, rotation: 0, elevation: props.elevation ?? 0, width: 1.2, height: 2.0,
+          trip: { conditions: props.conditions, actions: props.actions, delay: props.delay ?? 0 }, ports: [],
+        };
+        (cabinet as any).nqa1 = props.nqa1 ?? true;
+        this.plantState.components.set(id, cabinet);
+        break;
+      }
+
       case 'switchyard': {
         // Switchyard - electrical interconnection to the grid
         // Visual representation: transformer, bus bars, transmission lines
@@ -2211,6 +2222,7 @@ export class ConstructionManager {
     {
       const wired = this.plantState.components.get(id) as Record<string, any> | undefined;
       if (wired && props.powerSupply) wired.powerSupplyId = props.powerSupply;
+      if (wired && props.insulationThickness > 0) wired.insulationThickness = props.insulationThickness / 1000;
       if (wired && props.backupPowerSupply) wired.backupPowerSupplyId = props.backupPowerSupply;
     }
 
@@ -4314,6 +4326,8 @@ export class ConstructionManager {
     if (properties.name !== undefined) {
       component.label = properties.name;
     }
+    if (properties.insulationThickness > 0) component.insulationThickness = properties.insulationThickness / 1000;
+    else if (properties.insulationThickness !== undefined) delete component.insulationThickness;
     // Electrical wiring (any component). Blank = unwired: the field goes.
     if (properties.powerSupply !== undefined) {
       if (properties.powerSupply) component.powerSupplyId = properties.powerSupply;
@@ -5162,7 +5176,10 @@ export class ConstructionManager {
     }
 
     // Controller-specific properties
-    if (component.type === 'controller' && (component as any).controllerType === 'pid') {
+    if (component.type === 'controller' && component.controllerType === 'trip') {
+      const { conditions, actions, delay } = properties;
+      component.trip = { ...component.trip, ...(conditions ? { conditions } : {}), ...(actions ? { actions } : {}), ...(delay !== undefined ? { delay } : {}) };
+    } else if (component.type === 'controller' && (component as any).controllerType === 'pid') {
       // Rebuild the pid config from the dialog fields, preserving the
       // advanced bits the dialog doesn't expose (feedforward, manual gains,
       // runtime mode)

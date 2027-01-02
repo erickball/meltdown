@@ -129,7 +129,7 @@ export function loadSpecFor(component: Record<string, any>): LoadSpec | null {
       return { kind: 'mov', voltageClass: 'lv', ratedW: 0, what: 'valve motor operator' };
     }
     case 'controller':
-      return component.controllerType === 'pid'
+      return component.controllerType === 'pid' || component.controllerType === 'trip'
         ? { kind: 'controller', voltageClass: 'dc', ratedW: CONTROL_CABINET_W, what: 'controller cabinet' }
         : { kind: 'rps', voltageClass: 'dc', ratedW: CONTROL_CABINET_W, what: 'reactor protection cabinet' };
     case 'tank':

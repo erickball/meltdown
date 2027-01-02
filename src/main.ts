@@ -1,3 +1,4 @@
+import { actuateTrip } from './simulation/trip-logic';
 import { pumpDischargeFlow } from './simulation/operators/pump-curve';
 import { drivesOf } from './simulation/building-exhaust';
 import { completeGases, deserializePlantDesign } from './simulation/serialization';
@@ -78,7 +79,7 @@ import {
   BuildQueue, Buildable, componentBuildMassKg, connectionBuildMassKg,
 } from './game/build-queue';
 import { getPipeSpecById } from './construction/component-presets';
-import { updateDebugPanel, initDebugPanel, updateComponentDetail, updateCoreDamageIndicator, setComponentEditCallback, setCoreEditCallback, setComponentMoveCallback, setComponentDeleteCallback, setConnectionEditCallback, setPlantConnectionEditCallback, setConnectionDeleteCallback, setPumpControlCallback, setScriptedBreakCallbacks, setElectricalCommandCallback } from './debug';
+import { updateDebugPanel, initDebugPanel, updateComponentDetail, updateCoreDamageIndicator, setComponentEditCallback, setCoreEditCallback, setComponentMoveCallback, setComponentDeleteCallback, setConnectionEditCallback, setPlantConnectionEditCallback, setConnectionDeleteCallback, setPumpControlCallback, setScriptedBreakCallbacks, setElectricalCommandCallback, setControllerOrderCallback } from './debug';
 import { applyScriptedBurst } from './simulation/operators/burst-operator';
 import { addPlantScenarioEvent, isScenarioEventPending, pruneEmptyScenario, removePlantScenarioEvent, scheduleScenarioEvent, unscheduleScenarioEvent } from './simulation/scenario';
 import { describeScenarioEvent } from './simulation/scenario-describe';
@@ -217,6 +218,7 @@ function getPidDynamicChoices(plantState: PlantState): Record<string, Array<{ id
   const pumps: Array<{ id: string; label: string }> = [];
   const turbines: Array<{ id: string; label: string }> = [];
   const flowConnections: Array<{ id: string; label: string }> = [];
+  const controllers: typeof pumps = [], breakers: typeof pumps = [], diesels: typeof pumps = [], turbineGenerators: typeof pumps = [];
 
   for (const [id, comp] of plantState.components) {
     const label = comp.label || id;
@@ -248,13 +250,29 @@ function getPidDynamicChoices(plantState: PlantState): Record<string, Array<{ id
         break;
       }
       case 'valve':
-        valves.push({ id, label });
+        // (nothing moves a check valve but its flow)
+        if (comp.valveType !== 'check') valves.push({ id, label });
+        break;
+      case 'building':
+        if (buildingRooms(comp as any).length > 1) {
+          for (const room of buildingRooms(comp as any)) flowNodes.push({ id: `${id}${room.suffix}`, label: `${label} (room ${room.index})` });
+        } else flowNodes.push({ id, label });
+        break;
+      case 'controller':
+        if ((comp as ControllerComponent).controllerType !== 'scram') controllers.push({ id, label });
+        break;
+      case 'breaker':
+        breakers.push({ id, label });
+        break;
+      case 'diesel-generator':
+        diesels.push({ id, label });
         break;
       case 'pump':
         pumps.push({ id, label });
         break;
       case 'turbine-generator':
         turbines.push({ id, label });
+        if (plantState.electrical?.enabled) turbineGenerators.push({ id, label });
         break;
     }
   }
@@ -276,7 +294,7 @@ function getPidDynamicChoices(plantState: PlantState): Record<string, Array<{ id
     });
   });
 
-  return { flowNodes, valves, pumps, turbines, flowConnections };
+  return { flowNodes, valves, pumps, turbines, flowConnections, controllers, breakers, diesels, turbineGenerators };
 }
 
 /**
@@ -546,6 +564,8 @@ function init() {
       // take the half-edited field away. This is the only passive refresh;
       // every edit resyncs itself.
       if (!scenarioPanelHasFocus()) syncScenarioUI();
+    } else if (event.type === 'trip') {
+      showNotification(event.message, 'warning', 15000);
     } else if (event.type === 'liquid-limit') {
       showNotification(event.message, 'warning', 15000);
     } else if (event.type === 'washed-away') {
@@ -2167,7 +2187,7 @@ function init() {
     // electrical model on, the supplies this part could be fed from
     componentDialog.setElectricalEnabled(!!plantState.electrical?.enabled);
     componentDialog.setDynamicChoices({
-      ...(component.type === 'controller' && (component as any).controllerType === 'pid'
+      ...(component.type === 'controller' && (component as any).controllerType !== 'scram'
         ? getPidDynamicChoices(plantState) : {}),
       ...electricalDialogChoices(component as unknown as Record<string, any>),
     });
@@ -2341,6 +2361,28 @@ function init() {
     const [p] = drivesOf(gameLoop.getState(), componentId);
     showNotification(`${componentId}: ${p.running ? `running, setpoint ${(p.speed * 100).toFixed(0)}%` : 'stopped'}`, 'info', 3000);
     updateComponentDetail(componentId, plantState, gameLoop.getState());
+  });
+
+  // A controller's hand/automatic switch, and trip logic's buttons. They are in
+  // the control room, so they land at once in a career level too.
+  setControllerOrderCallback((id, order) => {
+    gameLoop.updateState(state => {
+      const trip = state.components.trips?.get(id), ctl = state.components.controllers.get(id);
+      if (trip) {
+        if (order.what === 'actuate') actuateTrip(state, trip, 'actuated by hand');
+        else if (order.what !== 'output') trip.mode = order.what;
+      } else if (ctl) {
+        const lo = ctl.actuator.min ?? 0, hi = ctl.actuator.max ?? 1;
+        if (order.what === 'output') ctl.manualOutput = lo + (order.output ?? 0) * (hi - lo);
+        else if (order.what === 'auto') ctl.mode = 'auto';
+        else if (order.what === 'manual') {
+          ctl.mode = 'manual';
+          ctl.manualOutput = ctl.actual ?? ctl.lastOutput;
+        }
+      }
+      return state;
+    });
+    updateComponentDetail(id, plantState, gameLoop.getState());
   });
 
   // Electrical panel buttons: breaker open/close, diesel start/stop, trip
@@ -4037,6 +4079,7 @@ function init() {
     if (paletteKey === 'relief-valve') target.valveType = 'relief';
     if (paletteKey === 'scram-controller') target.controllerType = 'scram';
     if (paletteKey === 'pid-controller') target.controllerType = 'pid';
+    if (paletteKey === 'trip-logic') target.controllerType = 'trip';
     if (paletteKey === 'pressurizer') target.heaterCapacity = (target.heaterPower ?? 0) * 1e6;
     if (paletteKey === 'core') target.fuelRodCount = 1;
     return target;
@@ -5560,7 +5603,7 @@ function init() {
         // unless the player picks another)
         componentDialog.setElectricalEnabled(!!plantState.electrical?.enabled);
         componentDialog.setDynamicChoices({
-          ...(selectedComponentType === 'pid-controller' ? getPidDynamicChoices(plantState) : {}),
+          ...(selectedComponentType === 'pid-controller' || selectedComponentType === 'trip-logic' ? getPidDynamicChoices(plantState) : {}),
           ...electricalDialogChoices(electricalTargetFor(selectedComponentType!, placementPos)),
         });
 

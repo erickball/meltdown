@@ -1,3 +1,4 @@
+import type { TripLogicConfig } from './simulation/trip-logic';
 import type { ScenarioSpec } from './simulation/scenario-types';
 import type { TerrainSpec } from './terrain-types';
 // Physical units (all SI)
@@ -186,6 +187,8 @@ export interface RadiantSurface {
 }
 
 export interface ComponentBase {
+  /** Insulation round the outside of its walls, m. Absent = bare. */
+  insulationThickness?: number;
   id: string;
   type: ComponentType;
   label?: string;       // Human-readable name for display
@@ -958,12 +961,13 @@ export interface PidControllerConfig {
 
 export interface ControllerComponent extends ComponentBase {
   type: 'controller';
-  controllerType: 'scram' | 'pid';
+  controllerType: 'scram' | 'pid' | 'trip';
   width: number;
   height: number;
   connectedCoreId?: string;  // ID of the core/reactor vessel this controller monitors (scram)
   setpoints?: ScramSetpoints; // scram controllers
   pid?: PidControllerConfig;  // pid controllers
+  trip?: TripLogicConfig;     // trip logic (simulation/trip-logic.ts)
 }
 
 // Reliability class affects likelihood of LOOP events and recovery time
