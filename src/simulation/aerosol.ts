@@ -40,7 +40,7 @@
  * Real aerosol is mixed oxide and hydroxide with a lower density (~2000-3000)
  * and, in steam, is hygroscopic and grows; both are still to come.
  */
-import { FP_CLASSES, GAS_PROPERTIES, R_GAS, type GasComposition } from './gas-properties';
+import { ALL_GAS_SPECIES, FP_CLASSES, GAS_PROPERTIES, isAerosolSpecies, R_GAS, type GasComposition } from './gas-properties';
 
 /** kg/m3 - CsI, which is what the aerosol is taken to be made of. */
 export const AEROSOL_DENSITY = 4510;
@@ -215,7 +215,8 @@ export function clumped(n: number, kernel: number, dt: number): number {
 
 /** What a vapour space does to the aerosol it holds, per second. */
 export interface AerosolRates {
-  /** 1/s - share of the airborne MASS that settles out. */
+  /** 1/s - share of the airborne MASS that leaves it, by settling onto what
+   *  is below and by phoresis onto whatever it is losing heat to. */
   massLoss: number;
   /** 1/s - share of the COUNT that goes with it. */
   numberLoss: number;
@@ -223,17 +224,42 @@ export interface AerosolRates {
   kernel: number;
   /** m - count median diameter it is at now. */
   dg: number;
-  /** m/s - settling velocity the mass leaves at. */
+  /** m/s - settling velocity the mass falls at (the phoretic part of
+   *  massLoss is not a fall and is not in here). */
   vMass: number;
 }
 
 /**
- * Settling and clumping in one vapour space: `massKg` of aerosol in
+ * What the walls of a vapour space are taking out of its gas, which is what
+ * drives the two phoretic drifts. Summed over every surface COLDER than the
+ * gas: a wall the gas is warming pushes particles away from itself, and one
+ * that is evaporating blows them off, neither of which can deposit anything.
+ */
+export interface WallFluxes {
+  /** W - sensible heat crossing those walls. */
+  sensible: number;
+  /** mol/s - steam condensing on them. */
+  condensing: number;
+  /** W/m-K - conductivity of the gas mixture. */
+  kGas: number;
+  /** kg/m3 - its density. */
+  rhoGas: number;
+  /** Mole fraction of the space that is non-condensable gas... */
+  xNcg: number;
+  /** ...and the mean mass (kg) and collision diameter (m) of its molecules. */
+  mNcg: number;
+  sigmaNcg: number;
+}
+
+/**
+ * Settling, phoresis and clumping in one vapour space: `massKg` of aerosol in
  * `particles` particles, filling `gasVolume` (m3) over `floorArea` (m2).
+ * `walls` is what its cold surfaces are doing; leaving it out is a space with
+ * no cold surface, not a space whose walls are ignored.
  */
 export function aerosolRates(
   massKg: number, particles: number, gasVolume: number, floorArea: number,
-  T: number, P: number, mu: number, M: number,
+  T: number, P: number, mu: number, M: number, walls?: WallFluxes,
 ): AerosolRates {
   const dg = countMedianDiameter(massKg, particles);
   const lambda = meanFreePath(T, P, mu, M);
@@ -244,10 +270,192 @@ export function aerosolRates(
   // A settling velocity times the floor it falls onto, over the volume it
   // falls through, is the share of the cloud swept out per second
   const perVolume = floorArea / gasVolume;
+  // Both phoretic velocities are LINEAR in what the wall is taking, so
+  // feeding them the whole heat rate and the whole condensation rate in
+  // place of the flux at one wall returns the whole volume of gas swept
+  // clean per second, without the wall area ever being needed: every area
+  // in sum(A v) is already inside sum(A q") = Q.
+  const sigma12 = walls ? scatteringKernel(walls.mNcg, walls.sigmaNcg) : 0;
+  const stefan = walls ? walls.condensing * R_GAS * T / P : 0;
+  const phoretic = (d: number): number => {
+    if (!walls) return 0;
+    const thermo = thermophoreticVelocity(d, lambda, mu, walls.rhoGas, walls.kGas, T, walls.sensible);
+    const diffuso = diffusiophoreticVelocity(stefan, walls.xNcg, sigma12, d, lambda);
+    // A negative diffusiophoretic drift holds particles OFF the wall. It
+    // cannot take deposited mass back, so it leaves nothing for this wall to
+    // do - the same one-sided boundary the condensation correlation has.
+    return (thermo + Math.max(0, diffuso)) / gasVolume;
+  };
   return {
-    massLoss: vMass * perVolume,
-    numberLoss: vNumber * perVolume,
+    massLoss: vMass * perVolume + phoretic(dMass),
+    numberLoss: vNumber * perVolume + phoretic(dNumber),
     kernel: coagulationKernel(dg, lambda, mu, T),
     dg, vMass,
   };
+}
+
+/**
+ * PHORESIS: WHAT A COLD WALL AND A CONDENSING WALL DO TO THE CLOUD.
+ *
+ * Settling is not the only thing that takes aerosol out of a containment,
+ * and in the hours after a release it is usually not the fastest. Two drifts
+ * carry particles into any surface the gas is losing heat to:
+ *
+ * THERMOPHORESIS. Gas molecules coming off the hot side of a particle leave
+ * with more momentum than those off the cold side, so the particle is pushed
+ * down the temperature gradient - into a wall the room is heating. Talbot's
+ * interpolation between the continuum and free-molecular limits
+ * (NUREG/CR-6189 p.33-34, which is what MELCOR's RN package uses):
+ *
+ *   V_T = -(2 mu C_s C / rho) [k_g/k_p + C_t Kn] grad(ln T)
+ *         / [(1 + 3 C_m Kn)(1 + 2 k_g/k_p + 2 C_t Kn)]
+ *
+ * and the gradient at the wall comes from the sensible heat crossing it,
+ * q" = k_g dT/dy, so grad(ln T) = q" / (k_g T) and the gas conductivity
+ * CANCELS except inside the k_g/k_p ratio. What a wall takes out therefore
+ * depends on how much heat it is taking, not on how it is taking it.
+ *
+ * DIFFUSIOPHORESIS. Where steam is condensing there is a net flow of gas
+ * INTO the wall (Stefan flow) to replace what is condensing, and the
+ * particles ride it. The non-condensables are not being removed, so they
+ * diffuse back out against that flow, and the particles feel that slip as
+ * well: Waldmann and Schmitt's correction (NUREG/CR-6189 p.29-32)
+ *
+ *   V_D = -(C/chi)[chi/C + sigma_12 (1 - P_w/P_T)] D_w grad(P_w)/(P_T - P_w)
+ *
+ * With the same report's mass-transfer relation for the gradient at the wall
+ * (p.32), grad(P_w) = (1 - P_w/P_T) R T m_dot / D_w, everything but the
+ * condensation rate cancels and what is left is the Stefan velocity times a
+ * composition factor:
+ *
+ *   V_D = [1 + (C/chi) sigma_12 x_ncg] (R T / P_T) (condensation flux)
+ *
+ * i.e. the volumetric rate at which the room's gas is being swallowed by its
+ * walls, divided by the wall area. That form needs no diffusion coefficient
+ * for steam, which is the main thing a containment aerosol code has to guess
+ * at, and it is exact given the condensation rate the plant already solves.
+ *
+ * The sign of sigma_12 is what makes this interesting: in steam/air it is
+ * about -0.05 and diffusiophoresis is just the Stefan flow, but in a
+ * hydrogen-rich containment it is +0.8 and the drift is nearly twice it,
+ * while in a heavy carrier gas it goes far enough negative to push small
+ * particles back off the wall.
+ *
+ * WHAT THIS LEAVES OUT. Every wall of a space is treated as vertical: the
+ * report adds the phoretic velocity to gravity at an upward-facing surface
+ * and subtracts it at a downward-facing one, and the plant does not carry
+ * which way a convection surface faces. Settling onto the floor is added to
+ * the phoretic removal over the whole wall area, which is the report's rule
+ * for the floor and over-counts a cold CEILING by twice the settling
+ * velocity. Turbulent deposition (the third 'other' mechanism in the report)
+ * is not here at all.
+ */
+
+/** Talbot's coefficients, as NUREG/CR-6189 p.33 writes them: momentum and
+ *  thermal slip and the thermal-creep factor. The report gives C_s = 1.128
+ *  for hard spheres and says the literature spreads it over 0.75 to 2.0;
+ *  these are Talbot's own fitted values, the ones MELCOR carries. */
+export const TALBOT_CS = 1.17;
+export const TALBOT_CT = 2.18;
+export const TALBOT_CM = 1.14;
+
+/**
+ * W/m-K - thermal conductivity of the particle. Thermophoresis is weak for a
+ * particle that conducts well, because the gradient does not hold up across
+ * it. NUREG/CR-6189 p.127-128 takes 0.13 to 42 for in-vessel (metallic to
+ * oxide) aerosol and 0.21 to 8.4 for the more oxidic ex-vessel aerosol; 1 is
+ * in the middle of the oxide range and of no use to better than a factor of
+ * two. It only enters through k_gas/k_particle, which is ~0.05 here, so the
+ * bracket it sits in is dominated by the Knudsen terms anyway.
+ */
+export const PARTICLE_CONDUCTIVITY = 1;
+
+/**
+ * Thermophoretic drift of a particle of diameter `d` toward a wall that is
+ * taking `flux` W/m2 of SENSIBLE heat out of gas at `T` (m/s, positive
+ * toward the wall). `mu`/`rho` are the gas viscosity and density, `kGas` its
+ * conductivity.
+ */
+export function thermophoreticVelocity(
+  d: number, lambda: number, mu: number, rho: number, kGas: number, T: number, flux: number,
+): number {
+  const Kn = 2 * lambda / d;
+  const ratio = kGas / PARTICLE_CONDUCTIVITY;
+  const bracket = (ratio + TALBOT_CT * Kn) /
+    ((1 + 3 * TALBOT_CM * Kn) * (1 + 2 * ratio + 2 * TALBOT_CT * Kn));
+  // grad(ln T) = q" / (k_gas T)
+  return 2 * TALBOT_CS * (mu / rho) * slipCorrection(d, lambda) * bracket * flux / (kGas * T);
+}
+
+/**
+ * m - collision diameters of the gases a containment atmosphere can hold, the
+ * Lennard-Jones sigma of each (Hirschfelder, Curtiss and Bird, as tabulated
+ * in Bird, Stewart and Lightfoot's appendix). They are needed only for the
+ * scattering kernel below, which is a ratio of differences, so what matters
+ * is that they are on one consistent scale.
+ */
+const COLLISION_DIAMETER: Partial<Record<keyof GasComposition, number>> = {
+  N2: 3.798e-10, O2: 3.467e-10, H2: 2.827e-10, He: 2.551e-10,
+  CO: 3.690e-10, CO2: 3.941e-10, Xe: 4.047e-10, Ar: 3.542e-10,
+  HCl: 3.339e-10,
+  // Not tabulated: estimated from the molar volume of condensed UO2. It is a
+  // trace species wherever there is aerosol to deposit.
+  FuelVapor: 5.0e-10,
+};
+
+/** m - steam's own collision diameter, the other half of every pair. */
+export const STEAM_COLLISION_DIAMETER = 2.641e-10;
+/** kg - the mass of one water molecule. */
+const STEAM_MOLECULE = 0.018015 / 6.02214076e23;
+
+/**
+ * Waldmann and Schmitt's scattering kernel, in the empirical form they had to
+ * use to match their measurements (NUREG/CR-6189 p.30):
+ *
+ *   sigma_12 = 0.95 [m_w - m_g]/[m_w + m_g] - 1.05 [s_w - s_g]/[s_w + s_g]
+ *
+ * for non-condensables of mean molecular mass `mGas` (kg) and mean collision
+ * diameter `sigmaGas` (m). About -0.05 against air, +0.8 against hydrogen.
+ */
+export function scatteringKernel(mGas: number, sigmaGas: number): number {
+  const m = STEAM_MOLECULE;
+  const s = STEAM_COLLISION_DIAMETER;
+  return 0.95 * (m - mGas) / (m + mGas) - 1.05 * (s - sigmaGas) / (s + sigmaGas);
+}
+
+/** The mean molecular mass (kg) and collision diameter (m) of the
+ *  non-condensable gas in a space, mole-averaged over what is in it. A
+ *  species with no tabulated diameter is a programming error, not a
+ *  default. */
+export function ncgMolecule(ncg: GasComposition): { mass: number; diameter: number } {
+  let moles = 0, mass = 0, diameter = 0;
+  for (const s of ALL_GAS_SPECIES) {
+    if (isAerosolSpecies(s)) continue;
+    const n = ncg[s] ?? 0;
+    if (!(n > 0)) continue;
+    const d = COLLISION_DIAMETER[s];
+    if (d === undefined) throw new Error(`No collision diameter for gas species '${s}'`);
+    moles += n;
+    mass += n * GAS_PROPERTIES[s].molecularWeight / PARTICLES_PER_MOL;
+    diameter += n * d;
+  }
+  // A space holding nothing but steam: the kernel these feed is multiplied
+  // by the non-condensable mole fraction, which is zero there, so what is
+  // returned only has to be a finite pair of numbers.
+  if (!(moles > 0)) return { mass: STEAM_MOLECULE, diameter: STEAM_COLLISION_DIAMETER };
+  return { mass: mass / moles, diameter: diameter / moles };
+}
+
+/**
+ * Diffusiophoretic drift toward a wall the gas is being drawn into at
+ * `stefan` m/s (the volumetric condensation rate per unit of wall area),
+ * m/s. Negative where the slip of the non-condensables back out of the wall
+ * beats the flow in - small particles in a heavy carrier gas - and the
+ * caller takes that as no deposition rather than as particles coming off a
+ * wall they were never on.
+ */
+export function diffusiophoreticVelocity(
+  stefan: number, xNcg: number, sigma12: number, d: number, lambda: number,
+): number {
+  return (1 + slipCorrection(d, lambda) * sigma12 * xNcg) * stefan;
 }
