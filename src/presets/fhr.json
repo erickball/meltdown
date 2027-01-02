@@ -928,7 +928,7 @@
           "quality": 0,
           "flowRate": 0
         },
-        "elevation": 6.6,
+        "elevation": 8.1,
         "endPosition": {
           "x": 47.5,
           "y": 73
@@ -1549,8 +1549,8 @@
         "type": "pipe",
         "label": "Pipe: Salt Exchanger 1 to Hot Salt Tank",
         "position": {
-          "x": 45.9,
-          "y": 73
+          "x": 46.2,
+          "y": 74.4
         },
         "rotation": 0.9282786376972934,
         "diameter": 0.5,

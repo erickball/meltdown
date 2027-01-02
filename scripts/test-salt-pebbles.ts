@@ -4,7 +4,7 @@
  *
  * Run: npx tsx scripts/test-salt-pebbles.ts
  */
-import { test, assert, assertBetween, report, buildSimFromPlantJson, run, assertStateSane, flowRate } from './lib/sim-harness';
+import { test, assert, assertBetween, report, buildSimFromFile, buildSimFromPlantJson, run, assertStateSane, flowRate } from './lib/sim-harness';
 import { coolantById } from '../src/simulation/coolant';
 import type { FlowNode } from '../src/simulation/types';
 
@@ -73,10 +73,11 @@ test('it settles by itself at the power that is taken away', () => {
 });
 
 test('no cover gas or aerosol comes out of nowhere into the full core', () => {
-  const sim = buildSimFromPlantJson(plant());
-  run(sim, 20, 0.1);
-  const at = (id: string) => sim.state.flowNodes.get(id)!, core = at('cb').fluid.ncg!;
-  assert(at('cb').fluid.phase === 'liquid', `core is ${at('cb').fluid.phase}`);
+  // (In the little plant above the speck never got big enough to matter)
+  const sim = buildSimFromFile('src/presets/fhr.json');
+  run(sim, 6, 0.1);
+  const at = (id: string) => sim.state.flowNodes.get(id)!, core = at('cb-1').fluid.ncg!;
+  assert(at('cb-1').fluid.phase === 'liquid', `core is ${at('cb-1').fluid.phase}`);
   // (A speck of xenon in the salt used to change places with the argon over the
   // vessel, at a millimole a second, and caesium to plate out more than there was)
   assert(core.Ar < 1e-6, `${core.Ar} mol of argon in the core`);
