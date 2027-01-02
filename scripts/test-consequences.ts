@@ -9,7 +9,9 @@ import { decay, irradiate, meanWhileDecaying, noActivity, nuclideIndex, NUCLIDES
 import { buoyancyFlux, plumeRise, sigmas, STABILITIES, verticalAtGround, type Weather } from '../src/consequences/atmosphere';
 import { DEFAULT_SITE, sectorShares, transport, type Site } from '../src/consequences/plume';
 import { puffsFrom, type Puff } from '../src/consequences/source-term';
-import { acuteColumn, column, COLUMNS, Field, finiteCloud, PATHWAYS, pathwayColumn, SHIELDING } from '../src/consequences/dose';
+import {
+  acuteColumn, column, COLUMNS, Field, finiteCloud, ORGANS, PATHWAYS, pathwayColumn, SHIELDING,
+} from '../src/consequences/dose';
 import { riskFrom } from '../src/consequences/health';
 import { assess, fuelAlarmTime, assessLog, DEFAULT_RESPONSE, evenPopulation, PWR_CORE } from '../src/consequences/consequences';
 import doses from '../src/consequences/dose-data.json';
@@ -262,6 +264,53 @@ test('every class the fuel lets go of reaches the dose model', () => {
   const people = evenPopulation(DEFAULT_SITE, 100);
   const got = assess(puffs, () => D, DEFAULT_SITE, people, DEFAULT_RESPONSE, null);
   assert(got.total.personSv > 0, `a release of the whole core should dose somebody: ${got.total.personSv}`);
+});
+
+test('the dose-and-risk chain lands where FGR 13 does by its own route', () => {
+  // dose-data.json carries FGR 13's own answer for a becquerel breathed in:
+  // the lifetime risk of a fatal cancer, over its fourteen cancer sites,
+  // averaged over who breathes a plume - age at intake, competing causes of
+  // death and each cancer's latency all inside the integral (risk_per_bq in
+  // scripts/build-dose-data.py). The consequence model takes the other road,
+  // the one MACCS takes: an ADULT's committed organ doses times a risk per
+  // sievert already averaged over a population. Nothing makes the two agree.
+  //
+  // Over the 62 nuclides that can be breathed in they agree to better than a
+  // factor of 1.4 either way, except at two ends that are understood:
+  //  - the ACTINIDES run 1.4 to 2.9 high, because the committed dose of an
+  //    alpha emitter has ICRP's w_R of 20 in it, which is a radiation weight
+  //    for dose and not a risk model for alpha; FGR 13 carries an RBE per
+  //    cancer site instead. Pu-241 is the worst of them at 2.9, through the
+  //    americium that grows in after it.
+  //  - the SHORT-LIVED iodines, Rb-88 and Cs-138 run about half, where the
+  //    dose lands in the airways and the eight organs of the risk table here
+  //    put more of it in the remainder than FGR 13's sites do.
+  // Neither is worth chasing at this precision; both are on the todo list.
+  const cancerPerBq = (name: string): number => {
+    const inh = table[name].inhaled;
+    const row = new Float64Array(COLUMNS);
+    for (let i = 0; i < ORGANS.length; i++) row[column(ORGANS[i])] = inh[i];
+    return riskFrom(row).cancerDeath;
+  };
+  const ratios: Array<[string, number]> = [];
+  for (const [name, d] of Object.entries(table)) {
+    const fgr = (d as { fatalPerBq?: number }).fatalPerBq;
+    if (fgr === undefined) continue;
+    ratios.push([name, cancerPerBq(name) / fgr]);
+  }
+  assert(ratios.length > 50, `${ratios.length} nuclides to compare`);
+  for (const [name, x] of ratios) {
+    assert(x > 0.5 && x < 3, `${name}: the model gives ${x.toFixed(2)} times FGR 13's risk per becquerel`);
+  }
+  // The ones that carry an accident's dose, where the roads have to meet
+  for (const n of ['I-131', 'Cs-137', 'Te-132', 'Sr-90', 'Ru-106', 'Ce-144', 'Ba-140']) {
+    const x = ratios.find(([name]) => name === n)![1];
+    assert(x > 0.75 && x < 1.35, `${n}: ${x.toFixed(2)} times FGR 13`);
+  }
+  // And no systematic lean across the lot
+  const sorted = ratios.map(([, x]) => x).sort((a, b) => a - b);
+  const median = sorted[Math.floor(sorted.length / 2)];
+  assert(median > 0.75 && median < 1.2, `the median nuclide is ${median.toFixed(2)} times FGR 13`);
 });
 
 report('consequences');
