@@ -12,12 +12,16 @@
  * Against Monte Carlo (scripts/check-lattice-cell.ts, docs/core-physics.md) k is
  * good to about 1%, 1.5% for fast cores.
  *
- * LEFT OUT: burnup (the fuel is what it was built with); where in the core
- * anything is, so that one half voiding is the whole core half voided; what gas
- * coolant absorbs; expansion of the core.
+ * Where in the core anything is, a core in one piece cannot say: one half voiding
+ * is the whole core half voided. For one cut into levels and rings, LatticeConstants
+ * gives what core-regions.ts needs to work out each part as it is.
+ *
+ * LEFT OUT: burnup (the fuel is what it was built with); what gas coolant absorbs;
+ * expansion of the core.
  */
 import { solveCell, plainMaterial, type Cell, type CellLumps, type CellMaterial, type CellZone } from './lattice-cell';
 import { equivalentSphere, wholeCore } from './core-leakage';
+import { collapse, collapseSpectrum, FEW, FEW_LENGTH, type FewGroup } from './core-regions';
 import { SOLID_DENSITY } from './solid-properties';
 
 export type FuelMaterial = 'UO2' | 'metal';
@@ -266,7 +270,7 @@ function reference(p: LatticeParams): Required<CoreState> {
 }
 
 /** The core worked out from nothing, which takes tens of milliseconds. */
-export function solveCore(p: LatticeParams, state: CoreState, banks = 0) {
+export function solveCore(p: LatticeParams, state: Partial<CoreState>, banks = 0) {
   const s = { ...reference(p), ...state }, { smeared, kInf } = solveCell(cellOf(p, s, banks));
   const thickness = (p.reflectorThickness ?? 0) * 100;
   const around = thickness > 0
@@ -276,7 +280,7 @@ export function solveCore(p: LatticeParams, state: CoreState, banks = 0) {
 }
 
 const reactivity = (k: number): number => 1 - 1 / k;
-function solveReactivity(p: LatticeParams, s: CoreState, banks = 0): number {
+function solveReactivity(p: LatticeParams, s: Partial<CoreState>, banks = 0): number {
   const c = solveCore(p, s, banks);
   return reactivity(wholeCore(c.smeared, c.sphere, c.around, false).k);
 }
@@ -298,8 +302,7 @@ class ReactivityTable {
   private dense: number;
   constructor(private p: LatticeParams) {
     this.ref = reference(p);
-    // The scale of the coolant density points: about that of the liquid
-    this.dense = p.coolant === undefined || p.coolant === 'water' ? 1000 : Math.max(1000, p.refModeratorDensity);
+    this.dense = densest(p);
   }
 
   at(s: CoreState): number {
@@ -312,18 +315,84 @@ class ReactivityTable {
   }
 
   private look(what: keyof typeof POINTS, x: number, density: number): number {
-    const { to, from } = POINTS[what];
-    if (!(density >= 0) || !isFinite(density) || !isFinite(to(x))) throw new Error(`[Lattice] no reactivity for ${what} ${x} and ${density} kg/m³ of coolant`);
-    return between(10 * Math.sqrt(density / this.dense), true, j => between(to(x), what === 'separateDensity', i => {
-      const key = `${what} ${i} ${j}`;
+    let sum = 0;
+    look(what, x, density, this.dense, (weight, at, _, key) => {
       let rho = this.known.get(key);
-      if (rho === undefined) {
-        rho = solveReactivity(this.p, { ...this.ref, [what]: from(i), coolantDensity: this.dense * (j / 10) ** 2 });
-        this.known.set(key, rho);
-      }
-      return rho;
-    }));
+      if (rho === undefined) this.known.set(key, rho = solveReactivity(this.p, { ...this.ref, ...at() }));
+      sum += weight * rho;
+    });
+    return sum;
   }
+}
+
+/**
+ * What core-regions.ts is to know of each part of a core: cross sections in a few
+ * groups, tabled and looked up as ReactivityTable does, with the control rods there
+ * one more thing taken together with coolant density.
+ *
+ * A cell's own flux has no leakage in it. The many groups are averaged into few
+ * over that flux times what leaking makes of it in the whole core, at the start.
+ */
+export class LatticeConstants {
+  readonly chi: Float64Array;
+  /** What stands round the core, as it is at the start; undefined, nothing. */
+  readonly around?: FewGroup;
+  private known = new Map<string, FewGroup>();
+  private ref: Required<CoreState>;
+  private dense: number;
+  private leaning: Float64Array;
+  constructor(private p: LatticeParams) {
+    this.ref = reference(p);
+    this.dense = densest(p);
+    const core = solveCore(p, this.ref), whole = wholeCore(core.smeared, core.sphere, core.around, false);
+    this.leaning = whole.flux.map((x, g) => x / core.smeared.flux[g]);
+    this.chi = collapseSpectrum(core.smeared.chi);
+    if (core.around) this.around = collapse(core.around.material, whole.outside!);
+  }
+
+  /** With each of `banks` (in banks' worth of rods, as BANK) in turn. */
+  at(s: CoreState, banks: number[]): FewGroup[] {
+    const sum = new Float64Array(FEW_LENGTH), density = s.coolantDensity;
+    this.add(sum, 1, 'fuelTemp', s.fuelTemp, density);
+    for (const what of ['coolantTemp', 'moderatorTemp', 'boronPpm', 'separateDensity'] as const) {
+      const x = s[what], x0 = this.ref[what];
+      if (x !== undefined && x !== x0) { this.add(sum, 1, what, x, density); this.add(sum, -1, what, x0, density); }
+    }
+    return banks.map(b => {
+      const out = sum.slice();
+      if (b > 0) { this.add(out, 1, 'banks', b, density); this.add(out, -1, 'banks', 0, density); }
+      for (let g = 0; g < 2 * FEW; g++) if (!(out[g] > 0)) throw new Error(`[Lattice] cross section ${g} comes out at ${out[g]} for ${JSON.stringify(s)} with ${b} banks of rods`);
+      return out;
+    });
+  }
+
+  private add(to: FewGroup, sign: number, what: keyof typeof POINTS, x: number, density: number): void {
+    look(what, x, density, this.dense, (weight, at, rods, key) => {
+      let found = this.known.get(key);
+      if (!found) {
+        const { smeared } = solveCell(cellOf(this.p, { ...this.ref, ...at() }, rods));
+        this.known.set(key, found = collapse(smeared, smeared.flux.map((x, g) => x * this.leaning[g])));
+      }
+      const w = sign * weight;
+      for (let k = 0; k < FEW_LENGTH; k++) to[k] += w * found[k];
+    });
+  }
+}
+
+/** The scale of the coolant density points: about that of the liquid. */
+function densest(p: LatticeParams): number {
+  return p.coolant === undefined || p.coolant === 'water' ? 1000 : Math.max(1000, p.refModeratorDensity);
+}
+
+/** Takes the points round `what` at `x` and this density of coolant, each with how much of it there is in the answer. */
+function look(what: keyof typeof POINTS, x: number, density: number, dense: number,
+  take: (weight: number, at: () => Partial<CoreState>, banks: number, key: string) => void): void {
+  const { to, from } = POINTS[what];
+  if (!(density >= 0) || !isFinite(density) || !isFinite(to(x))) throw new Error(`[Lattice] nothing is known for ${what} ${x} and ${density} kg/m³ of coolant`);
+  weigh(10 * Math.sqrt(density / dense), true, (j, down) => weigh(to(x), what === 'separateDensity', (i, along) => {
+    const at = (): Partial<CoreState> => ({ ...(what === 'banks' ? {} : { [what]: from(i) }), coolantDensity: dense * (j / 10) ** 2 });
+    take(down * along, at, what === 'banks' ? from(i) : 0, `${what} ${i} ${j}`);
+  }));
 }
 
 /** Where the points are along each thing: whole numbers of `to`, and back. */
@@ -333,19 +402,35 @@ const POINTS = {
   moderatorTemp: { to: (T: number) => T / 150, from: (i: number) => 150 * i },
   boronPpm: { to: (x: number) => x / 1000, from: (i: number) => 1000 * i },
   separateDensity: { to: (d: number) => 10 * Math.sqrt(d / 1000), from: (i: number) => 1000 * (i / 10) ** 2 },
-} satisfies Partial<Record<keyof CoreState, { to(x: number): number; from(i: number): number }>>;
+  banks: { to: (b: number) => 2 * Math.log2(1 + b), from: (i: number) => 2 ** (i / 2) - 1 },
+} satisfies Partial<Record<keyof CoreState | 'banks', { to(x: number): number; from(i: number): number }>>;
 
 /**
  * A cubic through whole-numbered points, its slope at each that between its
- * neighbours. `even` if what lies below nought mirrors what lies above, as along
- * the square root of a density.
+ * neighbours: how much of each point there is in it at `x`. `even` if what lies
+ * below nought mirrors what lies above, as along the square root of a density.
  */
-function between(x: number, even: boolean, at: (i: number) => number): number {
-  const i = Math.floor(x), t = x - i, a = at(i);
-  if (t === 0) return a;
-  const b = at(i + 1), u = 1 - t, sb = (at(i + 2) - a) / 2;
-  const sa = i > 0 ? (b - at(i - 1)) / 2 : even ? 0 : b - a;
-  return u * u * (1 + 2 * t) * a + t * t * (3 - 2 * t) * b + t * u * (u * sa - t * sb);
+function weigh(x: number, even: boolean, take: (i: number, weight: number) => void): void {
+  const i = Math.floor(x), t = x - i, u = 1 - t;
+  if (t === 0) return take(i, 1);
+  const a = u * u * (1 + 2 * t), b = t * t * (3 - 2 * t), sa = t * u * u / 2, sb = t * t * u / 2;
+  if (i > 0) { take(i - 1, -sa); take(i, a + sb); take(i + 1, b + sa); }
+  else if (even) { take(i, a + sb); take(i + 1, b); }
+  else { take(i, a + sb - 2 * sa); take(i + 1, b + 2 * sa); }
+  take(i + 2, -sb);
+}
+
+const constants = new Map<string, LatticeConstants>(), constantsOf = new WeakMap<LatticeParams, LatticeConstants>();
+/** The same core asked about twice is not worked out twice, copies of it included. */
+export function latticeConstants(p: LatticeParams): LatticeConstants {
+  let found = constantsOf.get(p);
+  if (!found) {
+    const key = JSON.stringify(p);
+    found = constants.get(key);
+    if (!found) constants.set(key, found = new LatticeConstants(p));
+    constantsOf.set(p, found);
+  }
+  return found;
 }
 
 const tables = new Map<string, ReactivityTable>(), tableOf = new WeakMap<LatticeParams, ReactivityTable>();

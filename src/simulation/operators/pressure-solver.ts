@@ -59,6 +59,7 @@
 
 import { bookRelease } from '../release-log';
 import { pumpDischargePaths } from './pump-curve';
+import { type JetPumpState, type JetStream, jetPumpDrop, jetPumpFlows, jetPumpLines } from './jet-pump';
 import {
   SimulationState,
   FlowNode,
@@ -161,7 +162,7 @@ import {
   ConnectionHydraulics,
   DrawComposition,
   ChokeLimit,
-  CLOSED_FLOW_DECAY_TAU, governorPositionFor, drawGasMassFraction, drawAtEnd, zoneDrawEnthalpy, zoneWaterShare, zoneWaterEnthalpy,
+  CLOSED_FLOW_DECAY_TAU, governorPositionFor, drawGasMassFraction, drawAtEnd, zoneDrawEnthalpy, zoneWaterShare, zoneWaterEnthalpy, jetLineDensity,
   nodeWaterSpecificEnergy, zoneSteamFraction, connectionInertiaLength } from './connection-hydraulics';
 
 /** The gas share of a flow: NCG mass fraction, moles per kg of that gas, and
@@ -1206,11 +1207,19 @@ export class PressureSolver {
       choked: boolean;
       capNode: number;
       capSlope: number;
-      // Check valve seated this step: flow exactly zero, no conductance.
+      // No flow this step and no conductance: a check valve seated, or a line
+      // with water standing part-way up it (`hung`, below).
       // Decided on the disc's DRIVING pressure (cracking preload included)
       // confirmed by a reversed solved flow - never on the predictor's
       // extrapolation alone. See the seating pass after the solve.
       seated: boolean;
+      // Water stands part-way up the line (computeConnectionHydraulics: hanging),
+      // and the solve has not pushed it out of either end. What the pressures do
+      // then moves the water in the line, which goes nowhere. Passed on into the
+      // node at the other end, a suppression pool followed the drywell's least
+      // fall in pressure up 13 m of vent pipe, boiled off there, and by cooling
+      // the drywell drew up more.
+      hung: boolean;
       gas: FlowGas;    // what share of the flow is gas (species weights)
       pricedAt: number; // flow the draw (hDonor, gas) was priced at (kg/s)
       // The same draw at a little more flow, where it can change with the flow.
@@ -1221,6 +1230,23 @@ export class PressureSolver {
         // Set when this line shares its pump with other discharge lines.
       header: PumpHeader | null;
       headCoupling: number; // kg/s lost here per kg/s the shared head answers with
+      jet: JetThroat | null; // the jet pump whose throat this line runs into
+    }
+
+    // A JET PUMP. What its drive and suction lines meet in its throat depends on
+    // the flows of them all (jet-pump.ts), so their momentum rows are solved
+    // together: with F the pressure each is short of for its flow,
+    //   w = at - J^-1 (F(at) - dp),   J = 1/G0 + dF/dw
+    // a full matrix D = J^-1 of conductances where one line has a number. `at`
+    // is the flows it is taken at, moved to the solved ones by repickResistance
+    // like any other line's tangent. Held at the start-of-step flow instead, the
+    // jet would drag along this step what it blew in the last.
+    interface JetThroat {
+      pump: JetPumpState;
+      body: number;                // kg/m3, what it holds
+      lines: Array<{ entry: ImplicitEntry | null; conn: FlowConnection; stream: JetStream; sign: 1 | -1; rho: number }>;
+      free: ImplicitEntry[];       // of them, those the network may still move
+      D: number[][];               // kg/s per Pa, of the free ones
     }
 
     // A PUMP WITH SEVERAL DISCHARGE LINES. The head falls with the flow
@@ -1654,8 +1680,9 @@ export class PressureSolver {
       const entry: ImplicitEntry = {
         conn, h, D, m0, mStar, hDonor, G0,
         donorIsFrom: h.upstreamNode === fromNode,
-        iFrom, iTo, choke, capped: false, cappedFlow: 0, choked: false, capNode: -1, capSlope: 0, seated: false, gas,
+        iFrom, iTo, choke, capped: false, cappedFlow: 0, choked: false, capNode: -1, capSlope: 0, seated: h.hanging !== null, hung: h.hanging !== null, gas,
         pricedAt: conn.massFlowRate, dPnf: dP_nf, mPredicted: mStar, forward: b >= 0, header, headCoupling: 0,
+        jet: null,
       };
       entries.push(entry);
       header?.lines.push(entry);
@@ -1672,6 +1699,90 @@ export class PressureSolver {
       for (const conn of state.flowConnections) {
         if (p.paths.includes(conn.id) && !solved.has(conn.id)) p.idleFlow += conn.massFlowRate;
       }
+    }
+
+    const throats: JetThroat[] = [];
+    for (const [, node] of state.flowNodes) {
+      if (!node.jetPump) continue;
+      const lines = jetPumpLines(state, node).map(l => ({
+        ...l, entry: entries.find(e => e.conn === l.conn) ?? null, rho: jetLineDensity(state, l.conn),
+      }));
+      const throat: JetThroat = { pump: node.jetPump, body: nodeBulkDensity(node), lines, free: [], D: [] };
+      throats.push(throat);
+      for (const l of lines) {
+        if (!l.entry) continue;
+        if (l.entry.header) {
+          throw new Error(`[PressureSolver] '${l.conn.id}' runs into a jet pump straight from a pump with several ` +
+            `discharge lines; the two cannot be solved together. Put a pipe between them.`);
+        }
+        l.entry.jet = throat;
+      }
+    }
+    /** What a line into a jet pump meets in the throat at flow `w`, with the other lines at `others`
+     *  (Pa against its flow), and how that changes with the flow of each of `by`. */
+    const throatDrop = (
+      e: ImplicitEntry, w: number, others: (o: ImplicitEntry) => number, by: ImplicitEntry[] = [e],
+    ): { dP: number; slopes: number[] } => {
+      const t = e.jet!, own = t.lines.find(l => l.entry === e)!;
+      const at = jetPumpDrop(t.pump, jetPumpFlows(t.body, t.lines.map(l => ({
+        stream: l.stream, rho: l.rho, flow: l.sign * (l.entry === e ? w : l.entry ? others(l.entry) : l.conn.massFlowRate),
+      }))));
+      return {
+        dP: own.sign * at[own.stream],
+        slopes: by.map(o => {
+          const l = t.lines.find(x => x.entry === o)!;
+          return own.sign * l.sign * at.slope[own.stream][l.stream];
+        }),
+      };
+    };
+    /** Resistance of a line by itself at `w`: pipe and pump. */
+    const lineDrop = (e: ImplicitEntry, w: number): { dP: number; slope: number } => {
+      const ahead = w > 0 || (w === 0 && e.forward);
+      const quad = ahead ? e.h.frictionQuadForward + e.h.pumpQuad : e.h.frictionQuadReverse;
+      const lin = (ahead ? e.h.frictionLinForward : e.h.frictionLinReverse) + e.h.pumpLin;
+      return { dP: (lin + quad * Math.abs(w)) * w, slope: lin + 2 * quad * Math.abs(w) };
+    };
+    /** How far the free lines of a throat are from balance at flows `w`, and the
+     *  flows that would balance them by the tangent there (`rise`: what the
+     *  network adds across each line). */
+    const throatTangent = (t: JetThroat, w: (e: ImplicitEntry) => number, rise: (e: ImplicitEntry) => number): { short: number[]; D: number[][]; move: number[] } => {
+      const short: number[] = [], J: number[][] = [];
+      t.free.forEach((e, i) => {
+        const at = w(e), line = lineDrop(e, at), throat = throatDrop(e, at, w, t.free);
+        short.push(e.dPnf + rise(e) - (at - e.m0) / e.G0 - line.dP - throat.dP);
+        J.push(throat.slopes.map((s, k) => s + (k === i ? 1 / e.G0 + line.slope : 0)));
+      });
+      const D = invertSmall(J, () => t.free.map(e => e.conn.id).join(', '));
+      return { short, D, move: D.map(row => row.reduce((v, d, k) => v + d * short[k], 0)) };
+    };
+    /** Each free line's flow with no change of pressure at its ends, by the tangent at `taken`. */
+    const taken = new Map<ImplicitEntry, number>();
+    const solveThroats = (): void => {
+      for (const t of throats) {
+        t.free = t.lines.flatMap(l => l.entry && !l.entry.capped && !l.entry.seated ? [l.entry] : []);
+        if (t.free.length === 0) continue;
+        const at = (e: ImplicitEntry): number => e.capped || e.seated ? e.cappedFlow : taken.get(e)!;
+        const { D, move } = throatTangent(t, at, () => 0);
+        t.D = D;
+        t.free.forEach((e, i) => { e.D = D[i][i]; e.mStar = at(e) + move[i]; });
+      }
+    };
+    // To begin with it is taken where the pressures at the start of the step
+    // would bring the flows
+    for (const t of throats) {
+      t.free = t.lines.flatMap(l => l.entry ? [l.entry] : []);
+      for (const e of t.free) taken.set(e, e.conn.massFlowRate);
+      for (let pass = 0; t.free.length > 0; pass++) {
+        const { move } = throatTangent(t, e => taken.get(e)!, () => 0);
+        const size = Math.max(...t.free.map(e => Math.abs(taken.get(e)!)));
+        t.free.forEach((e, i) => taken.set(e, taken.get(e)! + move[i]));
+        if (Math.max(...move.map(Math.abs)) <= 1e-6 * size) break;
+        if (pass > 60) {
+          throw new Error(`[PressureSolver] No flows found that balance the throat of the jet pump fed by ` +
+            `${t.free.map(e => `${e.conn.id} (${taken.get(e)!.toPrecision(4)} kg/s)`).join(', ')}`);
+        }
+      }
+      for (const e of t.free) { e.mPredicted = taken.get(e)!; e.forward = e.mPredicted >= 0; }
     }
 
     // The backward-Euler predictor of every shared pump's lines: the one Q for
@@ -1969,6 +2080,7 @@ export class PressureSolver {
     let lastMatrix: Float64Array | null = null;
     const solveNetwork = (): Float64Array => {
       solveHeaders();
+      solveThroats();
       const M = new Float64Array(n * n);
       const b = new Float64Array(n);
       for (let i = 0; i < n; i++) {
@@ -2024,7 +2136,7 @@ export class PressureSolver {
           const margin = Math.min(e.iFrom >= 0 ? wFrom : Infinity, e.iTo >= 0 ? wTo : Infinity);
           if (margin < worstWeight) { worstWeight = margin; worstWeightConn = e.conn.id; }
         }
-        if (flowFixed) continue;
+        if (flowFixed || e.jet) continue;
         if (e.iFrom >= 0) {
           if (wFrom < worstWeight) { worstWeight = wFrom; worstWeightConn = e.conn.id; }
           M[e.iFrom * n + e.iFrom] += wFrom * e.D;
@@ -2068,6 +2180,23 @@ export class PressureSolver {
             }
           }
         }
+      }
+      // A jet pump's lines answer each other's pressures, and the suction flows
+      // the more the harder the drive is pushed: an off-diagonal of the wrong
+      // sign for elimination without pivoting
+      for (const t of throats) {
+        t.free.forEach((e, i) => {
+          const [wFrom, wTo] = tangentOf(e).perFlow;
+          t.free.forEach((o, k) => {
+            const d = t.D[i][k];
+            for (const [row, w] of [[e.iFrom, wFrom], [e.iTo, -wTo]]) {
+              if (row < 0) continue;
+              if (o.iFrom >= 0) M[row * n + o.iFrom] += w * d;
+              if (o.iTo >= 0) M[row * n + o.iTo] -= w * d;
+            }
+          });
+        });
+        if (t.free.length > 0) { worstWeight = -1; worstWeightConn = t.free[0].conn.id; }
       }
       // WHICH SOLVER, decided by the premise rather than by size.
       //
@@ -2150,8 +2279,14 @@ export class PressureSolver {
     /** What a connection's flow answers to these pressure changes. */
     const flowResponse = (e: ImplicitEntry, dp: Float64Array): number => {
       if (e.capped || e.seated) return e.capSlope !== 0 ? e.capSlope * dp[e.capNode] : 0;
-      const across = (o: ImplicitEntry): number =>
-        o.D * ((o.iFrom >= 0 ? dp[o.iFrom] : 0) - (o.iTo >= 0 ? dp[o.iTo] : 0));
+      const rise = (o: ImplicitEntry): number => (o.iFrom >= 0 ? dp[o.iFrom] : 0) - (o.iTo >= 0 ? dp[o.iTo] : 0);
+      const across = (o: ImplicitEntry): number => o.D * rise(o);
+      // (A stream just found not to be choked answers by itself until the next
+      // solve takes its throat again)
+      if (e.jet && e.jet.free.includes(e)) {
+        const { free, D } = e.jet, row = D[free.indexOf(e)];
+        return free.reduce((v, o, k) => v + row[k] * rise(o), 0);
+      }
       if (!e.header) return across(e);
       let headerResponse = 0;
       for (const o of e.header.lines) {
@@ -2220,11 +2355,10 @@ export class PressureSolver {
           const w = flowOf(e), sign = Math.sign(e.cappedFlow), size = Math.abs(w);
           if (size === 0) throw new Error(`[PressureSolver] Choked line '${e.conn.id}' solved to no flow at all`);
           if (!e.header && w * sign > 0) {
-            const quad = w > 0 ? e.h.frictionQuadForward + e.h.pumpQuad : e.h.frictionQuadReverse;
-            const lin = (w > 0 ? e.h.frictionLinForward : e.h.frictionLinReverse) + e.h.pumpLin;
+            const line = lineDrop(e, w), throat = e.jet ? throatDrop(e, w, flowOf) : { dP: 0, slopes: [0] };
             const rise = (e.iFrom >= 0 ? dP[e.iFrom] : 0) - (e.iTo >= 0 ? dP[e.iTo] : 0);
-            const short = e.dPnf + rise - (w - e.m0) / e.G0 - (lin + quad * size) * w;
-            const slope = 1 / e.G0 + lin + 2 * quad * size;
+            const short = e.dPnf + rise - (w - e.m0) / e.G0 - line.dP - throat.dP;
+            const slope = 1 / e.G0 + line.slope + throat.slopes[0];
             // (short of pressure for the flow it is given: its resistance is the limit)
             if (slope > 0 && -sign * short / slope * dt > TANGENT_TOLERANCE * Math.min(holds(e.iFrom), holds(e.iTo))) {
               e.capped = e.choked = false;
@@ -2232,6 +2366,7 @@ export class PressureSolver {
               e.capSlope = 0;
               e.D = 1 / slope;
               e.mStar = w + e.D * (short - rise);
+              if (e.jet) taken.set(e, w);
               e.forward = w > 0;
               moved = true;
               continue;
@@ -2240,6 +2375,21 @@ export class PressureSolver {
           const short = (chokedSquare(e) - w * sign * size) / (2 * size);
           if (Math.abs(short) * dt <= TANGENT_TOLERANCE * Math.min(holds(e.iFrom), holds(e.iTo))) continue;
           choke(e, size, sign);
+          moved = true;
+          continue;
+        }
+        if (e.hung) {
+          // Out of an end, and what the pressures do beyond that drives it
+          const { forward, reverse } = e.h.hanging!;
+          const rise = (e.iFrom >= 0 ? dP[e.iFrom] : 0) - (e.iTo >= 0 ? dP[e.iTo] : 0);
+          if (forward + rise <= 0 && reverse + rise >= 0) continue;
+          e.seated = e.hung = false;
+          e.dPnf += forward + rise > 0 ? forward : reverse;
+          const b = e.m0 + e.G0 * (e.dPnf + rise);
+          const r = backwardEulerFlow(e.h, e.G0, b, e.header ? 0 : e.h.pumpQuad, e.header ? 0 : e.h.pumpLin);
+          e.D = r.D;
+          e.mStar = r.mStar - r.D * rise;
+          e.forward = b >= 0;
           moved = true;
           continue;
         }
@@ -2253,6 +2403,7 @@ export class PressureSolver {
             continue;
           }
         }
+        if (e.jet) continue;   // (below, with the others of its throat)
         const forward = w === 0 ? e.forward : w > 0;
         // Pressure the line needs for this flow, against what it is given
         const quad = forward ? e.h.frictionQuadForward + e.h.pumpQuad : e.h.frictionQuadReverse;
@@ -2278,6 +2429,14 @@ export class PressureSolver {
           e.mStar = r.mStar - r.D * rise;
         }
         e.forward = forward;
+        moved = true;
+      }
+      for (const t of throats) {
+        if (t.free.length === 0 || t.free.some(e => e.capped || e.seated)) continue;   // (taken again by solveThroats)
+        const now = new Map(t.lines.flatMap(l => l.entry ? [[l.entry, flowOf(l.entry)] as const] : []));
+        const { move } = throatTangent(t, e => now.get(e)!, e => (e.iFrom >= 0 ? dP[e.iFrom] : 0) - (e.iTo >= 0 ? dP[e.iTo] : 0));
+        if (t.free.every((e, i) => Math.abs(move[i]) * dt <= TANGENT_TOLERANCE * Math.min(holds(e.iFrom), holds(e.iTo)))) continue;
+        for (const e of t.free) { taken.set(e, now.get(e)!); e.forward = now.get(e)! > 0; }
         moved = true;
       }
       if (moved) this.tangentResolves++;
@@ -2352,7 +2511,8 @@ export class PressureSolver {
           // min(mStar, w_eq). A boundary node absorbs without limit, so its
           // 1/c term is zero; with both ends boundaries there is nothing to
           // equalize and the predictor stands.
-          const dPnf = e.h.dP_pressure + e.h.dP_gravity + e.h.pumpShutoff - e.h.crackingPressure;
+          // (A jet pump's suction is drawn on by the jet)
+          const dPnf = e.h.dP_pressure + e.h.dP_gravity + e.h.pumpShutoff + e.h.jetHead - e.h.crackingPressure;
           const forward = dPnf > 0 && e.mPredicted > 0;
           if (forward && adverseOnly) continue;
           e.choked = false;
@@ -3761,6 +3921,23 @@ export class PressureSolver {
  * Solve M*x = b via Gaussian elimination with partial pivoting.
  * M is n x n row-major and is destroyed in the process; b is destroyed too.
  */
+/** Inverse of a matrix of a few rows (Gauss-Jordan, pivoting). */
+function invertSmall(M: number[][], what: () => string): number[][] {
+  const n = M.length, A = M.map((row, i) => [...row, ...row.map((_, k) => (k === i ? 1 : 0))]);
+  for (let c = 0; c < n; c++) {
+    let p = c;
+    for (let r = c + 1; r < n; r++) if (Math.abs(A[r][c]) > Math.abs(A[p][c])) p = r;
+    if (!(Math.abs(A[p][c]) > 0) || !isFinite(A[p][c])) {
+      throw new Error(`[PressureSolver] The momentum of ${what()} cannot be solved together: pivot ${A[p][c]} in row ${c}`);
+    }
+    [A[c], A[p]] = [A[p], A[c]];
+    const pivot = A[c][c];
+    A[c] = A[c].map(v => v / pivot);
+    for (let r = 0; r < n; r++) if (r !== c) { const f = A[r][c]; A[r] = A[r].map((v, k) => v - f * A[c][k]); }
+  }
+  return A.map(row => row.slice(n));
+}
+
 /**
  * Multi-RHS variant of solveLinearSystem: one elimination, every column
  * back-solved. The implicit advection pass solves the same transport matrix

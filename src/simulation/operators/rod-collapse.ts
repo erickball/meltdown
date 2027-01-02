@@ -285,6 +285,11 @@ function settle(state: SimulationState, lower: ThermalNode, upper: ThermalNode, 
       state.neutronics.cellShares = { ...shares,
         [upper.id]: { power: u.power * (1 - fuelShare), inventory: u.inventory * (1 - fuelShare) },
         [lower.id]: { power: l.power + u.power * fuelShare, inventory: l.inventory + u.inventory * fuelShare } };
+      const r = state.neutronics.regions;
+      if (r) {
+        const a = r.cells.findIndex(c => c.fuel === upper.id), b = r.cells.findIndex(c => c.fuel === lower.id);
+        state.neutronics.regions = { ...r, fuel: r.fuel.map(to => to.map((x, d) => d === a ? x * (1 - fuelShare) : d === b ? x + to[a] * fuelShare : x)) };
+      }
     }
   }
   if (cladShare > 0 && cladU.oxidation && cladL.oxidation) {

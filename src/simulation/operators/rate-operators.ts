@@ -8,6 +8,7 @@
  * Each operator returns StateRates describing dm/dt, dU/dt, dT/dt, etc.
  */
 
+import { corePoints, regionMesh, rodCurve, shareOutPower, solveRegions } from './region-neutronics';
 import { filterShare } from '../building-exhaust';
 import { bookRelease } from '../release-log';
 import { roughWallFactor } from '../pipe-friction';
@@ -2161,6 +2162,12 @@ export class NeutronicsRateOperator implements RateOperator, ConstraintOperator 
 
     const rho = this.computeTotalReactivity(n, state);
     const margin = n.delayedNeutronFraction - rho;
+    if (n.regions) {
+      const { made, shape } = solveRegions(n, state, PROMPT_JUMP_MARGIN);
+      shareOutPower(n, made ?? shape);
+      if (made) n.power = made.reduce((a, b) => a + b, 0) * n.promptNeutronLifetime * n.nominalPower;
+      return state;
+    }
     // Above the margin the analytical branch owns N as an integrated state;
     // pinning it here would fight that solve.
     if (!(margin > PROMPT_JUMP_MARGIN)) return state;
@@ -2275,7 +2282,27 @@ export class NeutronicsRateOperator implements RateOperator, ConstraintOperator 
     let dN_dt: number;
     let dC_dt: number;
 
-    if (usePromptJump) {
+    if (n.regions) {
+      const { made, shape, worth } = solveRegions(n, state, PROMPT_JUMP_MARGIN), points = corePoints(regionMesh(n)), held = n.regions.precursors;
+      let rate: number[];
+      if (made) {
+        dN_dt = 0;      // (set by applyConstraints, as below)
+        rate = points.map((p, i) => beta * made[p] - lambda * held[i]);
+      } else {
+        // As much as point kinetics makes of them, each counting for what its
+        // neutrons are worth where it is; then over the window every point
+        // loses its own and gains by the shape.
+        const w = worth(), share = regionMesh(n).share;
+        const heard = points.reduce((s, p, i) => s + w[p] * held[i], 0), source = points.reduce((s, p) => s + w[p] * S * share[p], 0);
+        const one = this.analyticalPointKinetics(N, heard, rho, beta, Lambda, lambda, source);
+        const dt = this.secantWindow(rho, beta, Lambda, lambda), lost = -Math.expm1(-lambda * dt);
+        const gained = one.dC_dt * dt + heard * lost;
+        dN_dt = one.dN_dt;
+        rate = points.map((p, i) => (shape[p] * gained - held[i] * lost) / dt);
+      }
+      dC_dt = rate.reduce((a, b) => a + b, 0);
+      rates.neutronics.dPrecursors = rate;
+    } else if (usePromptJump) {
       // Prompt jump approximation: power tracks precursor concentration
       // N_eq = λ * Λ * C / (β - ρ)
       // dN/dt = d/dt[λ * Λ * C / (β - ρ)]
@@ -2563,6 +2590,11 @@ export class NeutronicsRateOperator implements RateOperator, ConstraintOperator 
     const fuelTemp = this.getAverageFuelTemperature(state, n);
     const coolantTemp = this.getAverageCoolantTemperature(state, n);
     const coolantDensity = this.getAverageCoolantDensity(state, n);
+    if (n.regions) {
+      const total = solveRegions(n, state, PROMPT_JUMP_MARGIN).rho, excess = n.excessReactivity, controlRods = rodCurve(n.regions.worthCurve, n.controlRodPosition).rho;
+      return { total, fuelTemp, coolantTemp, coolantDensity, breakdown: {
+        excess, controlRods, doppler: 0, coolantTemp: 0, coolantDensity: 0, together: total - excess - controlRods } };
+    }
 
     const { total, breakdown } = computeReactivityComponents(n, {
       fuelTemp,
@@ -3708,7 +3740,7 @@ export class FlowDynamicsConstraintOperator implements ConstraintOperator {
     // Static driving pressure (pump contribution at zero flow)
     // With the pump's other lines held at their flow Qo the head falls as
     // a_pump*(Q + Qo)²: a constant, a linear and a quadratic part in Q.
-    const dP_static = dP_pressure + dP_gravity + dP_shutoff - (l_pump + a_pump * otherLines) * otherLines;
+    let dP_static = dP_pressure + dP_gravity + dP_shutoff - (l_pump + a_pump * otherLines) * otherLines;
 
     // Steady-state momentum: dP_static - a_pump*Q² = a_lin*Q + a_fric*Q²,
     // the resistance law from the SHARED hydraulics rather than a third copy
@@ -3717,6 +3749,10 @@ export class FlowDynamicsConstraintOperator implements ConstraintOperator {
     // linear as well as quadratic, so the root is the full quadratic one:
     //   Q = (-a_lin + sqrt(a_lin² + 4*(a_fric + a_pump)*dP)) / (2*(a_fric + a_pump))
     // which reduces to sqrt(dP/(a_fric + a_pump)) at a_lin = 0.
+    // A jet pump's throat: what the other stream does to this line, and what
+    // this one's own flow adds to that, as the square it is
+    const a_jet = conn.massFlowRate !== 0 ? Math.abs(h.dP_jet - h.jetHead) / (conn.massFlowRate * conn.massFlowRate) : 0;
+    dP_static += h.jetHead;
 
     const quadRoot = (dP: number, aQuad: number, aLin: number): number => {
       if (!(aQuad > 0)) return aLin > 0 ? dP / aLin : 0;
@@ -3724,12 +3760,12 @@ export class FlowDynamicsConstraintOperator implements ConstraintOperator {
     };
 
     if (dP_static >= 0) {
-      return quadRoot(dP_static, h.frictionQuadForward + a_pump,
+      return quadRoot(dP_static, h.frictionQuadForward + a_pump + a_jet,
         h.frictionLinForward + l_pump + 2 * a_pump * otherLines);
     }
     // Reverse flow: pump curve doesn't assist (reverse sees shutoff head, already
     // counted in dP_static), only friction resists
-    return -quadRoot(-dP_static, h.frictionQuadReverse, h.frictionLinReverse + l_pump);
+    return -quadRoot(-dP_static, h.frictionQuadReverse + a_jet, h.frictionLinReverse + l_pump);
   }
 }
 
@@ -4641,7 +4677,7 @@ export function bookCladdingReaction(
  * into containment, to the environment (tracked in state.environmentalRelease
  * when they cross a boundary node). The aerosol is booked with the count of
  * particles it arrives as (AeroN, at the source size in aerosol.ts); what it
- * does once it is airborne - settle, clump - is AerosolRateOperator's.
+ * does once it is airborne - settle, clump - is AerosolSizeOperator's.
  *
  * TRISO fuel (fissionProducts.trisoDefectFraction set) adds a barrier in
  * front of this: only failed or as-manufactured-defective particles expose

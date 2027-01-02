@@ -16,7 +16,7 @@ export type ScenarioAction =
   | { kind: 'pump'; id: string; running: boolean; speed?: number }
   /** Set a valve position (0 shut .. 1 open). */
   | { kind: 'valve'; id: string; position: number }
-  /** Put a controller in manual at a fixed output, or back to auto. */
+  /** Put a controller in manual at a fixed output, or back to auto; trip logic in manual is inhibited. */
   | { kind: 'controller'; id: string; mode: 'auto' | 'manual'; manualOutput?: number }
   /** Set a turbine node's governor valve directly (0 shut .. 1 open). */
   | { kind: 'turbine-governor'; id: string; value: number }

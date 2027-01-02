@@ -1,3 +1,4 @@
+import type { TripLogicState } from './trip-logic';
 import type { ScenarioEvent } from './scenario-types';
 import type { FlowNodeRates } from './rk45-solver';
 import type { Stuff, Vessel } from './two-region';
@@ -577,6 +578,8 @@ export interface FlowNode {
   // what its void profile is worked out from. Two-phase nodes only; absent
   // until the first step, when the phases stand still and apart.
   phaseTraffic?: PhaseTraffic;
+  /** The throats of a bank of jet pumps (operators/jet-pump.ts). */
+  jetPump?: import('./operators/jet-pump').JetPumpState;
   /** A swirl separator's barrels (phase-profile.ts, "Swirl separators"). */
   swirl?: {
     units: number;                  // barrels in parallel
@@ -1281,6 +1284,10 @@ export interface FlowConnection {
   fromOpeningHeight?: number;       // m - opening height at fromNode
   toOpeningHeight?: number;         // m - opening height at toNode
 
+  /** This line runs into the throat of the jet pump at one of its ends, as
+   *  the jet or as what the jet drags along (operators/jet-pump.ts). */
+  jetStream?: import('./operators/jet-pump').JetStream;
+
   // Holes of a sparger the line ends in, their area adding up to flowArea.
   // Unset = one open end. Only how it stirs a vessel of two regions
   // (operators/vessel-layers.ts) asks for it.
@@ -1421,6 +1428,45 @@ export interface FlowConnection {
 // Neutronics State (simplified point kinetics)
 // ============================================================================
 
+/**
+ * Some of a core's control rods, which move together. Banks may stand among each
+ * other: each has its rods where it says, and what is anywhere is all of them.
+ */
+export interface RodBank {
+  name?: string;
+  /** Of all the rods in the core; if none of them says, they have the same. */
+  share?: number;
+  /** How its rods are spread over the core's rings, from the middle out (evenly, by area). */
+  rings?: number[];
+  /** They come up from underneath, and not down from the top. */
+  fromBelow?: boolean;
+  /**
+   * Where the one rod position of the core (0 in, 1 out) has this bank start out,
+   * and where it has it all the way out ([0, 1]). With [0, 0.6] and [0.4, 1] the
+   * second starts when the first has gone two thirds of the way.
+   */
+  travel?: [number, number];
+  /** Stuck here (0 in, 1 out), whatever the rest do. */
+  stuckAt?: number;
+}
+
+/** A core worked out in parts (operators/region-neutronics.ts). */
+export interface CoreRegions {
+  /** As in core-grid.ts */
+  levelBounds: number[]; ringBounds: number[];
+  /** By cell, [level * rings + ring]: the nodes it is made of. */
+  cells: Array<{ fuel: string; moderator?: string; coolant: string }>;
+  /** fuel[c][d]: the share of the fuel built into cell c that is now in cell d. */
+  fuel: number[][];
+  banks: RodBank[];
+  /** All the rods together, in banks' worth as BANK in lattice.ts. */
+  rods: number;
+  /** What the rods take (negative) at evenly spaced positions from all in to all out, as the core was at the start. */
+  worthCurve: number[];
+  /** By point of the core's mesh, adding to precursorConcentration. */
+  precursors: number[];
+}
+
 export interface NeutronicsState {
   // Link to the core this neutronics state belongs to
   // If null/undefined, neutronics is disabled (no core present)
@@ -1506,6 +1552,9 @@ export interface NeutronicsState {
    * fission stops, which is the start of every accident the cells exist for.
    */
   cellShares?: Record<string, { power: number; inventory: number }>;
+  /** The core worked out part by part: cellShares' power is then the answer and
+   *  not given. Absent, it is one point and its power keeps its shape. */
+  regions?: CoreRegions;
   /**
    * The fuel and moderator thermal nodes feedback reads, mass-weighted.
    * A nodalized core has many of each; `fuelNodeId` / `moderatorNodeId`
@@ -1609,6 +1658,7 @@ export interface NeutronicsState {
     boron?: number;                 // Soluble boron (density-weighted)
     moderatorTemp?: number;         // Solid moderator (graphite matrix) feedback
     reflectorTemp?: number;         // Reflector feedback - POSITIVE in a graphite core
+    together?: number;              // All but excess and rods, where a core in regions cannot tell them apart
   };
 
   // Diagnostic values (for debugging feedback calculations)
@@ -1843,6 +1893,8 @@ export interface ComponentStates {
   valves: Map<string, ValveState>;
   checkValves: Map<string, CheckValveState>;
   controllers: Map<string, ControllerState>;
+  /** Trip logic cabinets (trip-logic.ts). Absent = none. */
+  trips?: Map<string, TripLogicState>;
 }
 
 // ============================================================================
@@ -1876,7 +1928,11 @@ export type ControllerSensorKind =
    * reads its steam-end metal - so there the error keeps the right sign and
    * loses its slope. otsg-superheat-fraction keeps a slope everywhere.
    */
-  | 'otsg-outlet-temperature';
+  | 'otsg-outlet-temperature'
+  /** How far a valve is open (0-1), and how fast a pump turns (fraction of
+   *  rated): what trip logic asks of other equipment. */
+  | 'valve-position'
+  | 'pump-speed';
 
 export type ControllerActuatorKind =
   | 'valve-position'    // ValveState.position (0-1)

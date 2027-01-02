@@ -25,8 +25,15 @@ references.json, per case:
   flux              {fuel|coolant|moderator|...: 44 groups, highest energy first}: volume-averaged,
                     neutron cm per cm3 per source neutron. Materials not listed: not written.
 
-Free-gas scattering is at constant cross section (no resonance upscatter in U238), and
-oxygen is free everywhere. Both are left out of the simple model too.
+Free-gas scattering is at constant cross section (no resonance upscatter in U238, which
+would make fuel temperature coefficients somewhat more negative) and oxygen is free
+everywhere. Graphite is ENDF's crystalline table, as the simple model's data uses. Swapping
+in the 10%-porosity graphite table (RBMK, Magnox), or bound oxygen in the heavy water
+(CANDU), moved k by about 100 pcm or less, no more than the statistical error.
+Uranium-235 and -238 probability tables used 64 ladders, the other actinides 16.
+
+Pebbles are slow (about 300 histories a second on 2 threads, 11,700 loose grains), so
+theirs were run to about 0.0014-0.0019 rather than 0.0006-0.0009: --only pebble --sigma.
 """
 import argparse, json, math, os, shutil, sys
 import numpy as np

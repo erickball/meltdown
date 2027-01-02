@@ -765,7 +765,7 @@ export function solveElectrical(state: SimulationState, dt: number): void {
         break;
       }
       case 'controller': {
-        const c = state.components.controllers.get(load.id);
+        const c = state.components.controllers.get(load.id) ?? state.components.trips?.get(load.id);
         if (!c) throw new Error(`[Electrical] Controller load '${load.id}' has no controller in the simulation.`);
         c.powered = load.powered;
         break;

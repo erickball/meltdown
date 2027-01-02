@@ -9,7 +9,7 @@ import { fileURLToPath } from 'url';
 import { test, assert, assertBetween, report, buildSimFromFile, buildSimFromPlantJson } from './lib/sim-harness';
 import { applyScriptedBurst } from '../src/simulation/operators/burst-operator';
 import { beverlooMassFlow, bedCells } from '../src/simulation/operators/pebble-spill';
-import { coreFuelState } from '../src/simulation/core-grid';
+import { coreFuelState, coreGrid } from '../src/simulation/core-grid';
 import { HeatGenerationRateOperator, FissionProductReleaseOperator, nodeHeatCapacity } from '../src/simulation/operators/rate-operators';
 import { DECAY_HEAT_TOTAL_FRACTION } from '../src/simulation/operators/neutronics';
 import { sicDamageRate } from '../src/simulation/triso';
@@ -72,7 +72,10 @@ test('A core divided into levels has the one-node bed\'s pressure drop, and no h
     assert(line.toNodeId === top, `the helium enters ${line.toNodeId}`);
     return (at('rv-1') - at('cv-1-inner')) / line.massFlowRate ** 2;
   };
-  assertBetween(drop(build('xe100', GRID), 'cb-1-z5') / drop(build('xe100', {}), 'cb-1'), 0.8, 1.2, 'drop over the one-node drop');
+  // (Its power spread evenly: the lower down it is made, the more of the bed is
+  // cold helium, which is easier to push through)
+  const even = coreGrid({ id: 'cb-1', ...GRID }).cells.map(row => row.map(c => c.volumeFraction));
+  assertBetween(drop(build('xe100', { ...GRID, powerShape: even }), 'cb-1-z5') / drop(build('xe100', {}), 'cb-1'), 0.8, 1.2, 'drop over the one-node drop');
 
   const { state } = build('xe100', { ...GRID, initializeCritical: false, startCritical: false, initialRodPosition: 0 });
   const T = [...gasK(state), ...coreFuelState(state.thermalNodes, 'cb-1')!.nodes.map(n => n.temperature)];

@@ -935,6 +935,8 @@ export function componentWall(
     case 'separator':
       // One barrel; they are all alike
       return { innerDiameter: comp.barrelDiameter, thickness: sized(comp.barrelDiameter, 'seamless'), length: comp.height };
+    case 'jetPump':
+      return { innerDiameter: comp.outletDiameter, thickness: sized(comp.outletDiameter, 'welded'), length: comp.height };
     case 'valve':
     case 'pump':
       // Cast (or forged) bodies: no welded seam to derate

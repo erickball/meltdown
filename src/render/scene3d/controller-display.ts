@@ -13,6 +13,8 @@ import type { ControllerComponent, PlantState } from '../../types';
 import type { SimulationState } from '../../simulation';
 import type { ControllerSignal, ControllerState } from '../../simulation/types';
 import { describeControllerSignal, nodeLiquidLevel, primaryControllerSignal } from '../../simulation/operators/control-system';
+import { tripStatus } from '../../simulation/trip-logic';
+import { describeScenarioAction } from '../../simulation/scenario-describe';
 import { controllerTitleLines, findComponentForFlowNode, findPlantConnectionForFlowId } from '../components';
 
 export type ScreenTone = 'plain' | 'dim' | 'good' | 'warn' | 'bad' | 'value';
@@ -46,6 +48,8 @@ export function readSignal(sim: SimulationState, sig: ControllerSignal | number)
         case 'node-pressure': return sim.flowNodes.get(sig.targetId)?.fluid.pressure ?? null;
         case 'node-temperature': return sim.flowNodes.get(sig.targetId)?.fluid.temperature ?? null;
         case 'connection-flow': return sim.flowConnections.find(c => c.id === sig.targetId)?.massFlowRate ?? null;
+        case 'valve-position': return sim.components.valves.get(sig.targetId)?.position ?? null;
+        case 'pump-speed': return sim.components.pumps.get(sig.targetId)?.effectiveSpeed ?? null;
         case 'reactor-power': return sim.neutronics.nominalPower > 0 ? sim.neutronics.power / sim.neutronics.nominalPower : null;
         default: return null;
       }
@@ -82,7 +86,7 @@ export function loopReadings(sim: SimulationState, ctl: ControllerState): { meas
 
 const WHAT: Record<string, string> = {
   'node-level': 'LEVEL', 'node-pressure': 'PRESSURE', 'node-temperature': 'TEMPERATURE', 'connection-flow': 'FLOW',
-  'reactor-power': 'POWER', 'otsg-superheat-fraction': 'SUPERHEAT', 'otsg-outlet-temperature': 'STEAM TEMP',
+  'reactor-power': 'POWER', 'valve-position': 'POSITION', 'pump-speed': 'SPEED', 'otsg-superheat-fraction': 'SUPERHEAT', 'otsg-outlet-temperature': 'STEAM TEMP',
 };
 
 /** In the units the selected-component panel and the setpoint's own dialog use. */
@@ -92,6 +96,7 @@ function reading(v: number | null, kind: string | undefined): string {
     case 'node-pressure': return `${(v / 1e6).toFixed(2)} MPa`;
     case 'node-temperature': case 'otsg-outlet-temperature': return `${v.toFixed(1)} K`;
     case 'node-level': return `${v.toFixed(2)} m`;
+    case 'valve-position': case 'pump-speed': return `${(v * 100).toFixed(0)}%`;
     case 'reactor-power': case 'otsg-superheat-fraction': return `${(v * 100).toFixed(1)}%`;
     case 'connection-flow': return `${v.toFixed(1)} kg/s`;
     default: return v.toPrecision(4);
@@ -189,8 +194,34 @@ function scramScreens(c: ControllerComponent, plant: PlantState, sim: Simulation
   ];
 }
 
+function tripScreens(c: ControllerComponent, plant: PlantState, sim: SimulationState | null): [ScreenContent, ScreenContent, ScreenContent] {
+  const t = sim?.components.trips?.get(c.id), logic = t ?? c.trip!;
+  const label = (id: string): string => named(plant, id);
+  const status = t ? tripStatus(t) : undefined;
+  // (what stands against its limit first: there is only so much screen)
+  const read = logic.conditions.map(x => ({ x, r: sim && t ? readSignal(sim, x.sensor) : null }))
+    .map(({ x, r }) => ({ x, r, met: r !== null && (x.above !== undefined ? r > x.above : r < x.below!) }))
+    .sort((a, b) => Number(b.met) - Number(a.met)).slice(0, 3);
+  return [
+    { lines: [
+      ...controllerTitleLines(c).map(l => line(l, 1.3)),
+      status ? line(status.text, 1.5, status.tone) : line('TRIP LOGIC', 1.1, 'dim'),
+      ...(t?.lastTrip ? [line(`Last at ${t.lastTrip.time.toFixed(0)} s`, 0.8, 'dim')] : []),
+    ] },
+    { lines: read.flatMap(({ x, r, met }) => {
+      const kind = primaryControllerSignal(x.sensor)?.kind;
+      return [line(`${WHAT[kind ?? ''] ?? 'SIGNAL'} ${sensorPlace(plant, x.sensor)}`, 0.7, 'dim'),
+        line(`${reading(r, kind)} (${x.above !== undefined ? '>' : '<'} ${reading((x.above ?? x.below)!, kind)})`, 1, met ? 'warn' : 'value')];
+    }) },
+    { lines: [line('WHEN IT TRIPS', 0.8, 'dim'),
+      ...logic.actions.slice(0, 5).map(a => line(a.kind === 'scram' ? 'Scram the reactor' : describeScenarioAction(a, label), 0.75))] },
+  ];
+}
+
 /** The three screens, from the left; null when the cabinet has no power and they are dark. */
 export function controllerScreens(c: ControllerComponent, plant: PlantState, sim: SimulationState | null): [ScreenContent, ScreenContent, ScreenContent] | null {
-  if (sim?.electrical?.loads[c.id]?.powered === false || sim?.components.controllers.get(c.id)?.powered === false) return null;
+  if (sim?.electrical?.loads[c.id]?.powered === false || sim?.components.controllers.get(c.id)?.powered === false
+    || sim?.components.trips?.get(c.id)?.powered === false) return null;
+  if (c.controllerType === 'trip') return tripScreens(c, plant, sim);
   return c.controllerType === 'pid' ? pidScreens(c, plant, sim) : scramScreens(c, plant, sim);
 }

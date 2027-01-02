@@ -116,6 +116,8 @@ export interface NeutronicsRates {
   dPrecursorConcentration: number;   // 1/s - rate of precursor change
   dDecayHeatPools?: number[];        // W/s - rate of change per decay-heat group
   dControlRodPosition?: number;      // 1/s - rods being driven
+  /** By point of a core in regions, adding to dPrecursorConcentration. */
+  dPrecursors?: number[];
 }
 
 export interface PumpRates {
@@ -442,6 +444,8 @@ export function addRates(a: StateRates, b: StateRates): StateRates {
       (_, i) => (aPools[i] ?? 0) + (bPools[i] ?? 0)
     );
   }
+  const aHeld = a.neutronics.dPrecursors, bHeld = b.neutronics.dPrecursors;
+  if (aHeld || bHeld) result.neutronics.dPrecursors = (aHeld ?? bHeld!).map((x, i) => x + (aHeld ? bHeld?.[i] ?? 0 : 0));
 
   // Combine pump rates
   const allPumpIds = new Set([...a.pumps.keys(), ...b.pumps.keys()]);
@@ -585,6 +589,10 @@ export function accumulateRates(target: StateRates, source: StateRates, factor =
     }
     for (let i = 0; i < src.length; i++) pools[i] = (pools[i] ?? 0) + src[i] * factor;
   }
+  if (source.neutronics.dPrecursors) {
+    const to = target.neutronics.dPrecursors ??= source.neutronics.dPrecursors.map(() => 0);
+    source.neutronics.dPrecursors.forEach((r, i) => { to[i] += r * factor; });
+  }
 
   for (const [id, r] of source.pumps) {
     const t = target.pumps.get(id);
@@ -713,6 +721,7 @@ export function scaleRates(rates: StateRates, factor: number): StateRates {
   if (rates.neutronics.dDecayHeatPools) {
     result.neutronics.dDecayHeatPools = rates.neutronics.dDecayHeatPools.map(r => r * factor);
   }
+  if (rates.neutronics.dPrecursors) result.neutronics.dPrecursors = rates.neutronics.dPrecursors.map(r => r * factor);
 
   for (const [id, r] of rates.pumps) {
     result.pumps.set(id, {
@@ -1009,6 +1018,8 @@ export function applyRatesToState(state: SimulationState, rates: StateRates, dt:
     });
     newState.neutronics.decayHeatPools = pools;
   }
+  const held = newState.neutronics.regions?.precursors;
+  if (held && rates.neutronics.dPrecursors) rates.neutronics.dPrecursors.forEach((r, i) => { held[i] += r * dt; });
 
   // Apply pump rates
   for (const [id, pumpRates] of rates.pumps) {
@@ -1083,6 +1094,12 @@ export const WATER_MASS_ROUNDOFF = 1e-6; // kg
  * since the residual scales with dt while a real overpressure does not.
  */
 const RUPTURE_REFINE_FACTOR = 8;
+
+/** How fast precursors change, or are wrong: at every point of a core in regions, whichever way, or of the core as one. */
+function precursorRate(rates: StateRates): number {
+  const by = rates.neutronics.dPrecursors;
+  return by ? by.reduce((s, r) => s + Math.abs(r), 0) : Math.abs(rates.neutronics.dPrecursorConcentration);
+}
 
 /**
  * Compute the L2 norm of rates for error estimation.
@@ -1195,7 +1212,7 @@ export function computeRatesNorm(rates: StateRates, state: SimulationState): num
     count++;
   }
   if (state.neutronics.precursorConcentration > 0) {
-    const relPrecRate = rates.neutronics.dPrecursorConcentration / state.neutronics.precursorConcentration;
+    const relPrecRate = precursorRate(rates) / state.neutronics.precursorConcentration;
     sumSq += relPrecRate * relPrecRate;
     count++;
   }
@@ -1348,7 +1365,7 @@ export function computeErrorContributors(rates: StateRates, state: SimulationSta
     }
   }
   if (state.neutronics.precursorConcentration > 0) {
-    const relPrecRate = Math.abs(rates.neutronics.dPrecursorConcentration / state.neutronics.precursorConcentration);
+    const relPrecRate = precursorRate(rates) / state.neutronics.precursorConcentration;
     if (relPrecRate > 1e-8) {
       contributions.push({
         nodeId: 'neutronics',

@@ -52,6 +52,7 @@ export function serializeSimulationState(state: SimulationState): unknown {
       valves: Array.from(s.components.valves.entries()),
       checkValves: Array.from(s.components.checkValves.entries()),
       controllers: Array.from(s.components.controllers.entries()),
+      trips: s.components.trips && Array.from(s.components.trips.entries()),
     },
     energyDiagnostics: s.energyDiagnostics
       ? {
@@ -323,6 +324,7 @@ export function deserializeSimulationState(
       valves: new Map(d.components.valves),
       checkValves: new Map(d.components.checkValves),
       controllers: new Map(d.components.controllers),
+      ...(d.components.trips ? { trips: new Map(d.components.trips) } : {}),
     },
     energyDiagnostics: d.energyDiagnostics
       ? {

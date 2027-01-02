@@ -318,6 +318,11 @@ export function componentBuildMassKg(component: PlantComponent): number {
       return 2 * num(c.units, 1) * num(c.height, 1)
         * pipeSteelMassPerMetre(num(c.barrelDiameter, 0.22), num(c.pressureRating, 20));
 
+    case 'jetPump':
+      // Nozzle, throat and the beam that holds them down: twice the diffuser's shell
+      return 2 * num(c.units, 1) * num(c.height, 1)
+        * pipeSteelMassPerMetre(num(c.outletDiameter, 0.5), num(c.pressureRating, 20));
+
     case 'crossVessel':
       return vesselSteelMass(num(c.outerDiameter, num(c.diameter, 1)), num(c.length, 5),
         num(c.pressureRating, 60));

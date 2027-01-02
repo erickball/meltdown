@@ -81,6 +81,7 @@ export function getComponentSize(component: PlantComponent): { width: number; he
     case 'iceCondenser':
       return { width: component.outerDiameter, height: component.height };
     case 'separator':
+    case 'jetPump':
       return { width: component.width, height: component.height };
     case 'crossVessel':
       // Cross-vessel: length is horizontal extent, outerDiameter is the height/depth
@@ -133,6 +134,7 @@ export function getDefaultComponentSize(componentType: string): { width: number;
     case 'controller':
     case 'scram-controller':
     case 'pid-controller':
+    case 'trip-logic':
       return { width: 1, height: 1 };
     case 'switchyard':
       return { width: 15, height: 12 };
@@ -150,6 +152,8 @@ export function getDefaultComponentSize(componentType: string): { width: number;
       return { width: 34.8, height: 17.6 };
     case 'separator':
       return { width: 2, height: 1.8 };
+    case 'jet-pump':
+      return { width: 0.5, height: 5.8 };
     case 'cross-vessel':
       return { width: 3, height: 1 };
     // Electrical equipment (front view: width across, height up)
