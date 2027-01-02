@@ -294,8 +294,8 @@ temperature come with it. What was new:
 - **Leakage** from a core with a reflector, by diffusion in two dimensions. A fast core loses
   far more neutrons than a thermal one, and most of what it gets back is off the lead round it.
 - **Expansion** (`core-expansion.ts`): the fuel lengthening, the core spreading with its
-  plate and the tops of its assemblies, and the lead round it thinning. Longer rod drives,
-  which helped shut EBR-II down in 1986, are left for phase 6.
+  plate and the tops of its assemblies, and the metal round it and over it thinning. Since phase 6
+  the rod drives lengthen too, and lower the rods, less what the vessel's own growth lifts them.
 - **Coolant density by position** needs a core cut into levels and rings, as for any core.
 
 **Dissolved-fuel salt: out of scope at first.** Precursors and decay heat would
@@ -311,13 +311,13 @@ its own, and easier once salt loops and freezing exist.
 |---|---|
 | Cover gas over a liquid | **Exists.** Argon and helium are species, and the experiment used it |
 | Low-pressure vessel | **Exists**, as a low rating on `reactorVessel`. Its "boiler" defaults need review |
-| Pool-type vessel, with pumps and exchangers inside | **Partly.** Nesting exists (`containedBy`), and the PWR preset has an exchanger in a tank. An exchanger inside a `reactorVessel` is untested. Hot and cold pools need a `twoRegions` variant or two nodes |
+| Pool-type vessel, with pumps and exchangers inside | **Exists** (2027-01-02): pumps and exchangers stand in a tank of the same liquid. The pool is one temperature all through |
 | Guard vessel | **Partly**, as a nested vessel |
 | Intermediate loop | **Exists**, as another circuit |
 | Once-through generator with liquid on the shell | **Exists** (2027-01-02) |
-| Electromagnetic pump | **New and small:** a pump with no rotor, so no coast-down. That is the safety question with them |
+| Electromagnetic pump | **Exists** (2027-01-02): a pump with no rotor, so no coast-down. That is the safety question with them |
 | Passive cooling of the vessel by air | **Mostly exists:** natural draft (`gas-columns-and-draft.md`), wall radiation, and the Xe-100's water-cooled panels |
-| Decay-heat loop to an air cooler | **Existing parts**, and the natural use of NaK |
+| Decay-heat loop to an air cooler | **Exists** (2027-01-02), with NaK |
 | Trace heating on pipes; drain tank with freeze plug | **New, small;** the plug follows from freezing |
 | Expansion room in every circuit | **New check** |
 
@@ -366,7 +366,7 @@ something usable and its own tests.
 | 4 | **Leaks that do not burn (built 2027-01-02).** Spill beds; floating pebbles; water flashing into hot salt or lead | Tube breaks and pipe breaks run on | ~1500 | Steam crossing between the two gas bookkeepings |
 | 3b | **Superheated steam from salt (built 2027-01-02).** Liquid on the once-through shell | Both salt plants at 40%, up from 24% | ~150 | Nitrate freezing on the coldest tubes |
 | 5 | **Lead and fast neutronics (built 2027-01-02).** Leakage in two dimensions, expansion, steel-clad rods | A lead-cooled fast reactor | ~2500 | A believable fast k from geometry |
-| 6 | **Sodium and NaK.** Pool vessel, EM pumps, boiling, void by position | An EBR-II-like plant and its 1986 tests | ~2500 | Boiling and reactivity together |
+| 6 | **Sodium and NaK (built 2027-01-02).** Pool vessel, EM pumps, boiling, void by position | An EBR-II-like plant and its 1986 tests | ~2500 | Boiling and reactivity together |
 | 7 | **Sodium chemistry.** Water reaction, pool fire, spray fire | Steam generator leaks and sodium fires | ~1500 | Fast heat release in small gas spaces |
 | 8 | *Fuel salt (separate decision)* | | large | |
 
@@ -528,6 +528,38 @@ the vessel.
 Not modelled: lead dissolving steel, and the oxygen that holds it off; the assemblies bowing;
 melted fuel or steel in lead.
 
+**Phase 6:** the preset `sfr.json` is the size of EBR-II. In one tank of sodium at 371 C and 1 bar stand a core of 62.5 MWt
+(uranium metal, 67% enriched, in steel pins with sodium in the gap), its two pumps, a small electromagnetic one
+and the intermediate exchanger. A second sodium loop with an electromagnetic pump heats a boiler at 87 bar.
+
+- *Reactivity by warming:* -4.4 pcm/K with the whole core and tank warmed together, where EBR-II measured about -4.9
+  for its inlet. **The share of steel round the core (40%) was chosen to come near that number**, so it is not evidence.
+  How it divides, and the transients, were not fitted. Of it, half is the sodium round the core, a
+  quarter the width, a fifth the sodium inside, and Doppler next to nothing.
+- *The pumps stop, rods held:* power falls from 62 MW to 10 in under two minutes and 2 in five, and the sodium leaving the
+  core peaks at 541 C, cladding at 556 C (means: there is no hottest pin). ANL's prediction for the hottest cladding in
+  its test 45, which ours resembles most, was 802 C. The metal eats steel from 715 C.
+- *No heat is taken from the tank, rods held:* the tank warms by 24 K in under three minutes and 54 K in twenty, and the
+  outlet cools, as at EBR-II, where the tank side rose by about 42 K. Ours goes further because more reactivity
+  comes back as its power falls. Its secondary loop also still carries off 8 MW by natural circulation.
+- *Void by position:* emptying any fifth of this core costs 740 pcm or more. In a plutonium core 1.9 m across and a metre
+  high, the middle fifth gives 400 pcm and the ends take it away. That needs the core cut into levels; rings do not have
+  sodium of their own.
+- *Boiling:* sodium boils out of the core, which takes 1500 pcm with it, runs back in and boils again. EBR-II's core does not come
+  near it; the test has to take its expansion away first.
+- *NaK:* an exchanger in the pool, an air cooler under a 12 m stack, no pump and no heating. About 400 kW with the
+  damper open and 20 with it at 2%. Started at 20 C, it is going round within a minute.
+
+Found on the way: salt and metal were heating steel as if it had no thickness. Beside sodium's film, 25 mm of steel is most of the resistance,
+and it now counts for every liquid but water. (Water's plants are tuned without it.) And the boiler's search for
+its superheat could creep for ever where hardly any steam was left.
+
+Not modelled: assemblies bowing, which is the one part of this that can add reactivity; the seconds by which the bundle
+tops lag; a warm layer over a cool one in the tank; the space that what stands in it takes up; a guard vessel round this tank
+(one can be built, as a nested vessel); melted fuel in sodium, which stops the run. Sodium vapour's
+heat capacity leaves out its pairs of atoms splitting, and is about a third of what it should be. The limit for film
+boiling and several of NaK's properties are estimates. Sodium or NaK meeting air, water or steam stops the run until phase 7.
+
 **Left from phase 0**, when a plant can first be given another liquid: the
 factory, the construction side and the drawing still look up water. Steam made by
 recombiners, fuel fires and melt on concrete is booked as the room's water, so a room
@@ -564,8 +596,8 @@ expansion alone, and ours should do so for the same reason.
 
 Several liquids in one node; fuel salt; chloride salt; sodium on concrete; steam
 explosions; corrosion, erosion and oxygen control in lead; sodium purity and cold
-traps; radiation through salt; fuel rods melting into lead or sodium (phase 6
-should stop loudly at fuel melting until `corium.ts` allows for it).
+traps; radiation through salt; fuel rods melting into lead or sodium (the run
+stops and says so until `corium.ts` allows for it).
 
 ## Decisions for Erick
 
@@ -592,7 +624,10 @@ lead-bismuth numbers (computed with `lbh15`); the sodium and nitrate numbers
 
 **From search results, source not opened:** FLiBe density, conductivity and sound
 speed; NaK; sodium's and FLiBe's melting and boiling points; the heat transfer
-correlations; the origin of MELCOR's sodium fire models; Hermes; EBR-II's tests.
+correlations; the origin of MELCOR's sodium fire models; Hermes.
+
+**Opened since:** two ANL papers on EBR-II's 1986 tests [9, 10]. The detailed
+benchmark specifications were out of reach, so its plant data is from papers about them.
 
 **From memory:** everything starred. Also Doppler varying as 1/T, the description
 of void and expansion feedback, and the remarks on polonium, tritium and erosion.
@@ -618,3 +653,7 @@ guards behave in a full-size low-pressure plant.
    <https://digital.library.unt.edu/ark:/67531/metadc723553/>
 8. NRC, *Hermes construction permit safety evaluation*:
    <https://www.nrc.gov/docs/ML2310/ML23108A119.pdf>
+9. Planchon, Golden and Sackett, *Demonstration of Passive Safety Features in
+   EBR-II*, CONF-870415-3, 1987
+10. Planchon et al., *Results and Implications of the EBR-II Inherent Safety
+    Demonstration Tests*, CONF-870424-10, 1987

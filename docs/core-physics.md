@@ -124,9 +124,9 @@ Known to be off, and why:
 - **One side from the other.** Even a core in parts is alike all the way round.
 - **Xenon,** and every other fission product.
 - **Gas coolant.** Helium, CO2 and air are taken to do nothing.
-- **Bowing** of fuel assemblies, and control rod drives lengthening as they warm. The rest of a
-  fast core's expansion is in (`operators/core-expansion.ts`): longer fuel, a wider core, and
-  thinner coolant round it.
+- **Bowing** of fuel assemblies. The rest of a fast core's expansion is in
+  (`operators/core-expansion.ts`): longer fuel, a wider core, thinner coolant round it and over
+  it, and rods lowered by drives that lengthen as they warm.
 - **The reflector's own temperature,** unless the design states what it does.
 
 Two parts are choices, not results: how much of the core a bank of control rods fills
