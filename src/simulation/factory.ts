@@ -124,6 +124,16 @@ import { pumpDischargePaths, pumpInertiaTime } from './operators/pump-curve';
 const MIN_STEAM_PRESSURE_PA = saturationPressure(274.15); // ~657 Pa
 
 /**
+ * Pa - the pressure a part's water starts at. A part full of vapour has what
+ * it states, however little: dry helium carries a few pascals of steam. It is
+ * liquid that needs enough pressure over it to start above freezing.
+ */
+function startingPressure(fluid: { pressure?: number; phase?: string } | undefined, unstated: number): number {
+  const stated = fluid?.pressure ?? unstated;
+  return fluid?.phase === 'vapor' && stated > 0 ? stated : Math.max(stated, MIN_STEAM_PRESSURE_PA);
+}
+
+/**
  * Simple seeded pseudo-random number generator (mulberry32).
  * Returns a function that generates deterministic random numbers in [0, 1).
  */
@@ -1143,7 +1153,7 @@ export function createSimulationFromPlant(plantStateIn: PlantState): SimulationS
           pebbleLevelPath(corePebbleGeometry(component), grid), state,
           (component as any).coreBottomElevation ?? 0.5,
           start && whole ? (level, volume) => createFluidState(start.gas[level],
-            Math.max((component as any).fluid.pressure, MIN_STEAM_PRESSURE_PA), 'vapor', 1, volume,
+            startingPressure((component as any).fluid, NaN), 'vapor', 1, volume,
             (component as any).initialNcg) : undefined);
       } else if (!grid.single) {
         const whole = state.flowNodes.get(id);
@@ -2928,20 +2938,20 @@ function createFlowNodeFromComponent(
       } else if (fillLevel >= 0.999) {
         // Fully liquid - use specified pressure and temperature
         // Use ?? to allow 0 pressure (clamped to minimum), || would treat 0 as falsy
-        const pressure = Math.max(tank.fluid?.pressure ?? 1e6, MIN_STEAM_PRESSURE_PA);
+        const pressure = startingPressure(tank.fluid, 1e6);
         const temp = tank.fluid?.temperature || 350;
         console.log(`[Factory] Tank ${component.id}: creating LIQUID state at ${pressure/1e5} bar, ${temp}K`);
         fluid = createFluidState(temp, pressure, 'liquid', 0, volume, ncg);
       } else if (fillLevel <= 0.001) {
         // Fully vapor - use specified pressure and temperature
-        const pressure = Math.max(tank.fluid?.pressure ?? 1e5, MIN_STEAM_PRESSURE_PA);
+        const pressure = startingPressure(tank.fluid, 1e5);
         const temp = tank.fluid?.temperature || 400;
         console.log(`[Factory] Tank ${component.id}: creating VAPOR state at ${pressure/1e5} bar, ${temp}K`);
         fluid = createFluidState(temp, pressure, 'vapor', 1, volume, ncg);
       } else {
         // Partially filled - two-phase mixture
         // Use the user-specified pressure, derive saturation temperature from it
-        const pressure = Math.max(tank.fluid?.pressure ?? 1e6, MIN_STEAM_PRESSURE_PA);
+        const pressure = startingPressure(tank.fluid, 1e6);
         const temp = Water.saturationTemperature(pressure);
 
         // Calculate quality from fill level (volume fraction to mass fraction)
@@ -2990,7 +3000,7 @@ function createFlowNodeFromComponent(
       const radius = pipe.diameter / 2;
       // Standing full of pebbles, it has only the gaps between them for fluid
       const volume = Math.PI * radius * radius * pipe.length * (pipe.pebbleChute ? PEBBLE_BED_VOID_FRACTION : 1);
-      const pressure = Math.max(pipe.fluid?.pressure ?? 1e6, MIN_STEAM_PRESSURE_PA);
+      const pressure = startingPressure(pipe.fluid, 1e6);
       const phase = pipe.fluid?.phase || 'liquid';
       const quality = pipe.fluid?.quality ?? 0;
 
@@ -3052,7 +3062,7 @@ function createFlowNodeFromComponent(
       const air = dry ? ambientAir(buildAmbient) : null;
       const pumpPhase = dry || pump.fluid?.phase === 'vapor' ? 'vapor' : 'liquid';
       const temp = air ? air.temperature : (pump.fluid?.temperature || 350);
-      const pressure = air ? air.steamPressure : Math.max(pump.fluid?.pressure ?? 1e6, MIN_STEAM_PRESSURE_PA);
+      const pressure = air ? air.steamPressure : startingPressure(pump.fluid, 1e6);
       const initialNcg = air ? air.ncg : pump.initialNcg;
 
       // The 0.002 * ratedFlow scale is a RESIDENCE-TIME inventory (casing +
@@ -3110,7 +3120,7 @@ function createFlowNodeFromComponent(
         ? valve.volume
         : Math.max(0.01, Math.PI * Math.pow(diameter / 2, 2) * diameter * 2);
       const temp = valve.fluid?.temperature || 350;
-      const pressure = Math.max(valve.fluid?.pressure ?? 1e6, MIN_STEAM_PRESSURE_PA);
+      const pressure = startingPressure(valve.fluid, 1e6);
 
       const valvePhase = valve.fluid?.phase === 'vapor' ? 'vapor' : 'liquid';
       return {
@@ -3134,7 +3144,7 @@ function createFlowNodeFromComponent(
       const inside = Math.PI * radius * radius * vessel.height;
       const volume = vessel.fuelRodCount > 0 ? coolantRoom(component, inside, radius) : inside;
       const temp = vessel.fluid?.temperature || 580; // Higher default for reactor vessel
-      const pressure = Math.max(vessel.fluid?.pressure ?? 15e6, MIN_STEAM_PRESSURE_PA); // 150 bar typical PWR
+      const pressure = startingPressure(vessel.fluid, 15e6); // 150 bar typical PWR
 
       // Use fillLevel to determine the liquid/vapor split
       // fillLevel is 0-1, default to 1.0 (full) if not specified
@@ -3311,7 +3321,7 @@ function createFlowNodeFromComponent(
     case 'condenser': {
       const condenser = component as any;
       const volume = condenser.width * condenser.width * condenser.height || 50;
-      const pressure = Math.max(condenser.fluid?.pressure ?? 5000, MIN_STEAM_PRESSURE_PA); // 0.05 bar = 5 kPa default
+      const pressure = startingPressure(condenser.fluid, 5000); // 0.05 bar = 5 kPa default
       // A gas cooler is built around the temperature it is to cool its gas to,
       // as a condenser is around its saturation temperature. The gas in it is
       // one stirred volume, so all of it meets the water at that temperature.
@@ -3428,7 +3438,7 @@ function createFlowNodeFromComponent(
       const ncg: NcgPartialPressures | undefined = (rv as any).initialNcg;
 
       let fluid: FluidState;
-      const pressure = Math.max(rv.fluid?.pressure ?? 155e5, MIN_STEAM_PRESSURE_PA); // Default PWR pressure
+      const pressure = startingPressure(rv.fluid, 155e5); // Default PWR pressure
 
       if (fillLevel >= 0.999) {
         const temp = rv.fluid?.temperature || 565; // ~292°C
@@ -3491,7 +3501,7 @@ function createFlowNodeFromComponent(
       }
 
       // Use fluid from component or default to typical PWR conditions
-      const pressure = Math.max(barrel.fluid?.pressure ?? 155e5, MIN_STEAM_PRESSURE_PA);
+      const pressure = startingPressure(barrel.fluid, 155e5);
 
       let fluid: FluidState;
 
@@ -3549,7 +3559,7 @@ function createFlowNodeFromComponent(
       const innerVolume = (cv as any).innerVolume || Math.PI * innerRadius * innerRadius * cv.length;
 
       // Use fluid from component or default to typical hot leg conditions
-      const pressure = Math.max(cv.fluid?.pressure ?? 155e5, MIN_STEAM_PRESSURE_PA);
+      const pressure = startingPressure(cv.fluid, 155e5);
       const temp = cv.fluid?.temperature || 593; // ~320°C typical hot leg
 
       // Gas-cooled plants run a coaxial hot duct - hot gas down the middle,

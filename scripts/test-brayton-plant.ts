@@ -52,6 +52,15 @@ run(sim, 40, 0.5);
   check(tube[last] > shell[0] + 100, `the cold gas leaves ${(tube[last] - shell[0]).toFixed(0)} K hotter than the hot gas does`);
   check(tube.every((t, k) => k === 0 || t > tube[k - 1]), 'and gets steadily hotter from the cold end to the hot one');
   check(!s.neutronics.scrammed, 'reactor not tripped');
+  // Everything its graphite and steel make of the moisture is H2 and CO
+  let helium = 0, moisture = 0;
+  for (const n of s.flowNodes.values()) {
+    const g = n.fluid.ncg;
+    if (!g || g.He < 100) continue;
+    helium += g.He;
+    moisture += n.fluid.mass / 0.018015 + g.H2 + g.CO;
+  }
+  check(moisture / helium < 3e-6, `the helium is clean: ${(1e6 * moisture / helium).toFixed(1)} ppm of steam, H2 and CO`);
   assertStateSane(s);
 }
 
@@ -60,12 +69,14 @@ console.log('\n[2] Saved and loaded');
   const plant = { ...plantJson, components: new Map<string, PlantComponent>(plantJson.components) } as unknown as PlantState;
   writeSimulationStateToPlant(sim.state, plant);
   const again = buildSimFromPlantJson(JSON.parse(JSON.stringify({ ...plant, components: [...plant.components] })));
-  let worstT = 0, worstP = 0;
+  let worstT = 0, worstP = 0, worstSteam = 0;
   for (const [id, n] of sim.state.flowNodes) {
     if (n.isBoundary) continue;
     worstT = Math.max(worstT, Math.abs(again.state.flowNodes.get(id)!.fluid.temperature - n.fluid.temperature));
     worstP = Math.max(worstP, Math.abs(again.state.flowNodes.get(id)!.fluid.pressure / n.fluid.pressure - 1));
+    worstSteam = Math.max(worstSteam, Math.abs(again.state.flowNodes.get(id)!.fluid.mass / n.fluid.mass - 1));
   }
+  check(worstSteam < 0.02, `with the steam it had, however little (worst ${(100 * worstSteam).toFixed(2)}%)`);
   check(worstT < 1 && worstP < 0.01, `every part comes back as it was (worst ${worstT.toFixed(2)} K, ${(100 * worstP).toFixed(2)}% pressure)`);
 }
 
