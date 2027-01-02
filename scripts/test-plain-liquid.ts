@@ -78,7 +78,8 @@ test('sodium boils on a heater a few degrees past its boiling point', () => {
   const f = n().fluid, boiled = f.mass * (f.quality - a.x);
   near(f.internalEnergy - a.U, 3e8, 0.02, 'J from the heater');
   assert(boiled > 0.5 && f.pressure > SODIUM.saturationPressure(f.temperature), `${boiled.toFixed(2)} kg boiled`);
-  assertBetween(sim.state.thermalNodes.get('heater')!.temperature - SODIUM.saturationTemperature(f.pressure), -20, 30, 'K the heater is past boiling');
+  // (its face, which is 50 K cooler than its middle: 200 kW/m2 through 5 mm of steel)
+  assertBetween(sim.state.thermalNodes.get('heater')!.temperature - 50 - SODIUM.saturationTemperature(f.pressure), -20, 30, 'K the heater is past boiling');
   console.log(`  ${f.temperature.toFixed(0)} K, ${(f.pressure / 1e5).toFixed(2)} bar, ${boiled.toFixed(1)} kg boiled, ${(100 * gas()).toFixed(0)}% gas`);
 });
 

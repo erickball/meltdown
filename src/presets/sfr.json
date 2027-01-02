@@ -1644,8 +1644,8 @@
           "setpoint": 9400000,
           "invert": true,
           "gains": {
-            "kp": 5e-07,
-            "ki": 1e-07
+            "kp": 5e-7,
+            "ki": 1e-7
           },
           "scanPeriod": 0.1,
           "actuator": {
@@ -2602,10 +2602,10 @@
           "x": 37.6,
           "y": 80
         },
-        "rotation": -3.07546405022522,
+        "rotation": -3.112403865596998,
         "diameter": 0.1,
         "thickness": 0.01,
-        "length": 17.46,
+        "length": 16.23,
         "pressureRating": 10,
         "ports": [
           {
@@ -2619,7 +2619,7 @@
           {
             "id": "pipe-nak-hot-right",
             "position": {
-              "x": 15.13,
+              "x": 13.71,
               "y": 0
             },
             "direction": "both"
@@ -2635,8 +2635,8 @@
         },
         "elevation": 8.6,
         "endPosition": {
-          "x": 22.5,
-          "y": 79
+          "x": 23.9,
+          "y": 79.6
         },
         "endElevation": 17.3,
         "nqa1": true,
@@ -2814,7 +2814,7 @@
       "fromElevation": 0.05,
       "toElevation": 0,
       "flowArea": 0.005,
-      "length": 0.9,
+      "length": 1.4,
       "resistanceCoeff": 1
     },
     {
