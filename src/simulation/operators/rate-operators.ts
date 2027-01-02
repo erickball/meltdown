@@ -564,9 +564,10 @@ export interface ReactorPowerDisplayState {
   nominalPower: number;    // W - 100% rated power
 }
 
-let lastReactorPower: ReactorPowerDisplayState = {
+const NO_REACTOR_POWER: ReactorPowerDisplayState = {
   coreId: null, fissionPower: 0, decayHeatPower: 0, thermalPower: 0, nominalPower: 0,
 };
+let lastReactorPower = NO_REACTOR_POWER;
 
 export function getReactorPowerState(): ReactorPowerDisplayState {
   return { ...lastReactorPower };
@@ -4321,6 +4322,13 @@ export function getCladdingOxidationPower(): ReadonlyMap<string, number> {
   return lastOxidationPower;
 }
 
+/** Forget what this file's operators last reported (see display-reports.ts). */
+export function clearRateOperatorReports(): void {
+  lastConvectionHeatRates.clear();
+  lastReactorPower = NO_REACTOR_POWER;
+  lastOxidationPower.clear();
+}
+
 // ============================================================================
 // Cladding Oxidation Rate Operator
 // ============================================================================
@@ -4409,6 +4417,7 @@ export class CladdingOxidationRateOperator implements RateOperator {
 
   computeRates(state: SimulationState): StateRates {
     const rates = createZeroRates();
+    lastOxidationPower.clear();
     for (const [id, node] of state.thermalNodes) {
       if (node.oxidation) lastOxidationPower.set(id, 0);
       const r = claddingReaction(state, id);

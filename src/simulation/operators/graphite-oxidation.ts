@@ -157,6 +157,11 @@ export function getGraphiteOxidationDiagnostics(): ReadonlyMap<string, GraphiteO
   return lastDiagnostics;
 }
 
+/** Forget them (see display-reports.ts). */
+export function clearGraphiteOxidationDiagnostics(): void {
+  lastDiagnostics.clear();
+}
+
 function gradeFor(name: 'NBG-18' | 'A3-3'): GraphiteGrade {
   return name === 'NBG-18' ? NBG_18 : A3_3;
 }
