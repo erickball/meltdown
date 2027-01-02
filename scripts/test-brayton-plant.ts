@@ -82,6 +82,7 @@ console.log('\n[3] The grid is lost at full power');
 {
   const { s, top, bypass } = upset(load(), 'sy-1', 'offsite-lost', 20);
   check(s.state.electrical!.elements['gt-1'].turbineTripped === true && bypass === 1, 'the turbine trips, which opens its bypass');
+  check(s.state.electrical!.loads['val-bypass-1'] === undefined, 'the governor works the bypass, which asks for no supply');
   check(top > 1.01 && top < 1.10 && speed(s.state) < 0.95, `the bypass catches the shaft at ${(100 * top).toFixed(1)}% and it coasts down`);
   check(s.state.components.pumps.get('comp-1')!.effectiveSpeed === speed(s.state), 'the compressor coasts down with it');
   check(s.state.neutronics.scrammed, `reactor tripped: ${s.state.neutronics.scramReason}`);

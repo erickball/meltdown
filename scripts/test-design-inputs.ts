@@ -48,7 +48,7 @@ test("a pump's efficiency sets its shaft losses and its motor", () => {
   const p = plant();
   const id = p.add('pump', { efficiency: 60, ratedFlow: 1000, ratedHead: 100 });
   assert(p.build().components.pumps.get(id)!.efficiency === 0.6, 'the simulated pump must have the efficiency entered');
-  const rated = loadSpecFor(p.part(id))!.ratedW;
+  const rated = loadSpecFor(p.part(id), new Map())!.ratedW;
   assertBetween(rated / pumpMotorRatedW(1000, 100), 0.85 / 0.6 - 1e-9, 0.85 / 0.6 + 1e-9, 'motor rating over the default pump\'s');
 });
 

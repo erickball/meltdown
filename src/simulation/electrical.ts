@@ -301,7 +301,7 @@ export function buildElectricalState(plant: PlantState): ElectricalState | undef
       elements[component.id] = el;
       continue;
     }
-    const spec = loadSpecFor(component as Record<string, any>);
+    const spec = loadSpecFor(component as Record<string, any>, plant.components);
     if (!spec) continue;
     loads[component.id] = {
       id: component.id,

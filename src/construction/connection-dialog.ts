@@ -38,7 +38,7 @@ import {
 import {
   connectionLengthRefusal, minConnectionLength, type ConnectionSpan,
 } from './connection-length';
-import { unstatedConnectionLength, unstatedFlowArea } from './unstated-connection';
+import { unstatedConnectionLength, connectionFlowArea } from './unstated-connection';
 
 const LENGTH_TIP =
   "A line can wander, but it cannot be shorter than the straight line between " +
@@ -966,7 +966,7 @@ export class ConnectionDialog {
     // Current values
     const currentFromElev = connection.fromElevation ?? 0;
     const currentToElev = connection.toElevation ?? 0;
-    const currentFlowArea = connection.flowArea ?? unstatedFlowArea(fromComponent, toComponent);
+    const currentFlowArea = connectionFlowArea(connection, fromComponent, toComponent);
     const currentLength = connection.length ?? unstatedConnectionLength(fromComponent, toComponent);
     this.editing = { connection, shownLength: String(currentLength) };
 

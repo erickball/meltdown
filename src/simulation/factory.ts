@@ -81,7 +81,7 @@ import {
 import { tubeSinglePhaseFilm } from './operators/otsg-operator';
 import { waterThermalConductivity } from './steam-transport';
 import * as Water from './water-properties';
-import { unstatedConnectionLength } from '../construction/unstated-connection';
+import { connectionFlowArea, unstatedConnectionLength } from '../construction/unstated-connection';
 import { recombinerCapacity, CATALYST_BOTTOM, CATALYST_HEIGHT } from '../recombiner-geometry';
 import { catalystConvectionId, catalystNodeId, CATALYST_AREA, CATALYST_MASS } from './operators/recombiner';
 import { iceCondenserPortKind, iceCondenserSizes } from '../ice-condenser-geometry';
@@ -6105,11 +6105,7 @@ function createFlowConnectionFromPlantConnection(
   const toPoint = toPointOrEnv ?? fromPointOrEnv!;
   const elevationChange = toPoint - fromPoint;
 
-  // Use flow area from plant connection if provided, otherwise estimate from components
-  // (a line off a separator is as wide as the part of the barrels it opens onto)
-  const separatorArea = [fromSep, toSep].filter(e => e !== undefined)
-    .map(e => separatorFlowArea(e.s) * e.share);
-  let flowArea = connection.flowArea ?? (separatorArea.length > 0 ? Math.min(...separatorArea) : 0.1);
+  const flowArea = connectionFlowArea(connection, fromComponent, toComponent);
   // The bore the area implies, taking the section round. A connection that
   // states an area has stated its bore with it, and the two have to agree:
   // this used to be a flat 0.3 m for every line not touching a pipe, so a
@@ -6132,10 +6128,7 @@ function createFlowConnectionFromPlantConnection(
     : toComponent?.type === 'pipe' ? toComponent : undefined;
   if (pipeEnd) {
     const pipe = pipeEnd as any;
-    if (connection.flowArea === undefined) {
-      flowArea = Math.PI * Math.pow(pipe.diameter / 2, 2);
-      hydraulicDiameter = pipe.diameter;
-    }
+    if (connection.flowArea === undefined) hydraulicDiameter = pipe.diameter;
     // A stated area keeps the bore that area implies, which is what it was
     // given above.
   }

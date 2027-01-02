@@ -11,7 +11,7 @@
 import type { SimulationState, ElecElement, ElecLoad } from './simulation/types';
 import type { PlantState } from './types';
 import type { ElectricalCommand } from './simulation/electrical';
-import { formatVoltage, formatPower } from './simulation/electrical-rules';
+import { formatVoltage, formatPower, governorOfBypass } from './simulation/electrical-rules';
 import { supplyStatus } from './construction/electrical-wiring';
 
 /** The part of the plant the panel reads. */
@@ -182,9 +182,11 @@ export function powerSupplyRows(componentId: string, plant: PlantLike, state: Si
   if (!plant.electrical?.enabled) return '';
   const c = plant.components.get(componentId) as Record<string, any> | undefined;
   if (!c) return '';
+  const governor = governorOfBypass(c, (plant as unknown as PlantState).components);
+  let html = !governor ? '' : row('Worked by', `${governor.label || governor.id} governor`,
+    "The turbine's speed governor opens and shuts this valve, and a turbine trip opens it. It works by the turbine's own control oil, so it needs no power supply and still opens when the plant has lost its power.");
   const st = supplyStatus(plant as unknown as PlantState, c);
-  if (!st) return '';
-  let html = '';
+  if (!st) return html;
   html += row('Power supply',
     st.supplyLabel ? `${st.supplyLabel}${st.supplyVoltage ? ` (${st.supplyVoltage})` : ''}` : 'none',
     `What this part is fed from. It needs ${st.needs}. Change it with Edit, or use Auto-wire.`,

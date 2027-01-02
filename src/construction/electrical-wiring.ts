@@ -77,7 +77,7 @@ export interface SupplyChoice {
  * `target` itself is never offered, so the dialog cannot close a loop.
  */
 export function powerSupplyChoices(plant: PlantState, target: Record<string, any>): SupplyChoice[] {
-  const req = supplyRequirementFor(target);
+  const req = supplyRequirementFor(target, plant.components);
   if (!req) return [];
   const allowed = feederTypesFor(target.type);
   const excluded = target.id ? downstreamOf(plant, target.id) : new Set<string>();
@@ -116,7 +116,7 @@ export function autoWirePlant(plant: PlantState): string[] {
   for (;;) {
     let changed = false;
     const pending = [...plant.components.values()]
-      .filter(c => !(c as { powerSupplyId?: string }).powerSupplyId && supplyRequirementFor(c as never))
+      .filter(c => !(c as { powerSupplyId?: string }).powerSupplyId && supplyRequirementFor(c as never, plant.components))
       // network pieces before loads; nearer the grid first is not knowable
       // here, so pieces are simply retried until the wiring settles
       .sort((a, b) => Number(!isNetworkPiece(a)) - Number(!isNetworkPiece(b)));
@@ -173,7 +173,7 @@ function reachesSource(plant: PlantState, id: string, seen: Set<string> = new Se
   if (!c || seen.has(id)) return false;
   seen.add(id);
   if (SOURCE_TYPES.has(c.type)) return true;
-  const req = supplyRequirementFor(c as never);
+  const req = supplyRequirementFor(c as never, plant.components);
   if (!req) return false;
   return feedsOf(c).some(f => {
     const v = plantOutputVoltage(plant, f);
@@ -216,7 +216,7 @@ function feedStatus(plant: PlantState, req: SupplyRequirement, needs: string, fi
  * backup is fine if either feed is.
  */
 export function supplyStatus(plant: PlantState, component: Record<string, any>): SupplyStatus | null {
-  const req = supplyRequirementFor(component);
+  const req = supplyRequirementFor(component, plant.components);
   if (!req) return null;
   const needs = describeRequirement(req);
   const feeds = feedsOf(component as PlantComponent);
@@ -234,7 +234,7 @@ export function supplyStatus(plant: PlantState, component: Record<string, any>):
 export function unwiredParts(plant: PlantState): Array<{ id: string; label: string; needs: string }> {
   const out: Array<{ id: string; label: string; needs: string }> = [];
   for (const c of plant.components.values()) {
-    const req = supplyRequirementFor(c as never);
+    const req = supplyRequirementFor(c as never, plant.components);
     if (!req || feedsOf(c).length > 0) continue;
     out.push({ id: c.id, label: c.label || c.id, needs: describeRequirement(req) });
   }

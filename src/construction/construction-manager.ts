@@ -32,6 +32,7 @@ import {
 import { ComponentConfig } from './component-config';
 import { parseStockLines } from './component-properties';
 import { clearPowerReferences } from './electrical-wiring';
+import { connectionFlowArea } from './unstated-connection';
 import { ELECTRICAL_PART_TYPES } from '../simulation/electrical-rules';
 import {
   chargeForComponent, chargeForPipe, checkCharge, spend, refund,
@@ -4013,7 +4014,8 @@ export class ConstructionManager {
           survivor, survivor.ports.find(p => p.id === survivorPortId)!);
 
       const length = conn.length ?? routeLength(route);
-      const flowArea = conn.flowArea ?? 0.05;
+      const flowArea = connectionFlowArea(conn,
+        this.plantState.components.get(conn.fromComponentId), this.plantState.components.get(conn.toComponentId));
       const diameter = Math.sqrt(flowArea * 4 / Math.PI);
       const fluid = survivor.fluid;
 

@@ -9,6 +9,7 @@ import * as fs from 'fs';
 import { test, assert, report } from './lib/sim-harness';
 import { ConstructionManager } from '../src/construction/construction-manager';
 import { minConnectionLength, shortConnections } from '../src/construction/connection-length';
+import { connectionBore } from '../src/construction/unstated-connection';
 import { applyConnectionLengthEdit } from '../src/game/stock';
 import type { Connection, PlantComponent, PlantState } from '../src/types';
 
@@ -146,6 +147,14 @@ test('a line the app lays as pipe is long enough, link by link', () => {
     assert(short.length === 0, `${y} m off and ${elevation} m up: ` + short.map(s =>
       `${s.connection.fromPortId} -> ${s.connection.toPortId} is ${s.length.toFixed(2)} m for ${s.span.toFixed(2)}`).join('; '));
   }
+});
+
+test('a line that states no size is as wide as the pipe it joins, drawn and run', () => {
+  const pipe = make('run', 'pipe', 5, 0, { diameter: 0.9, length: 20, endPosition: { x: 25, y: 0 }, endElevation: 0 });
+  const plant = plantOf([tank('t', 0, 0), pipe, tank('u', 40, 0)]);
+  const unsaid = join('t-a', 'run-a', { fromElevation: 1, toElevation: 0 });
+  assert(Math.abs(connectionBore(unsaid, plant.components) - 0.9) < 1e-12, `${connectionBore(unsaid, plant.components)} m`);
+  assert(Math.abs(connectionBore({ ...unsaid, flowArea: 0.01 }, plant.components) - 0.11284) < 1e-5, 'a stated size was not kept');
 });
 
 test('no preset or level has a line shorter than its span', () => {

@@ -2,6 +2,7 @@
  * Debug utilities for monitoring simulation state
  */
 
+import { connectionFlowArea } from './construction/unstated-connection';
 import { traceDemand } from './simulation/trace-heating';
 import { leakArea } from './simulation/building-leakage';
 import { aerosolMass, countMedianDiameter, PARTICLES_PER_MOL } from './simulation/aerosol';
@@ -64,7 +65,7 @@ import { nodeLiquidLevelFraction } from './simulation';
 import { poolCoverFallen } from './simulation/pool-structure';
 import { nodeGasVolume } from './simulation/mixture-properties';
 import { fuelMelting } from './simulation/solid-properties';
-import type { PlantStock, PoolComponent, RecombinerComponent } from './types';
+import type { PlantComponent, PlantStock, PoolComponent, RecombinerComponent } from './types';
 import { electricalDetailHtml, powerSupplyRows, wireElectricalButtons } from './electrical-panel';
 import type { ElectricalCommand } from './simulation/electrical';
 
@@ -2438,7 +2439,9 @@ export function updateComponentDetail(
       for (const { conn, isInternal, isFrom } of uniqueConnections) {
         const fromName = getComponentLabel(conn.fromComponentId);
         const toName = getComponentLabel(conn.toComponentId);
-        const flowArea = conn.flowArea ?? 0.1;
+        const flowArea = connectionFlowArea(conn,
+          plantState.components.get(conn.fromComponentId) as PlantComponent | undefined,
+          plantState.components.get(conn.toComponentId) as PlantComponent | undefined);
 
         if (isInternal) {
           const connElev = conn.fromElevation ?? conn.toElevation;
