@@ -670,6 +670,12 @@ export interface CoreBarrelComponent extends ComponentBase {
   coreBottomElevation?: number; // Elevation of core bottom above barrel bottom (m)
   // Control rod properties
   controlRodCount?: number;     // Number of control rod banks to display
+  /** Levels and rings the core is cut into, and where the cuts are (simulation/core-grid.ts). */
+  axialNodes?: number;
+  radialRings?: number;
+  axialBounds?: number[];
+  radialBounds?: number[];
+  powerShape?: number[][];
   /** Where the rods are and how they move, for a core in levels or rings;
    *  absent, they are one bank spread evenly. */
   rodBanks?: import('./simulation/types').RodBank[];

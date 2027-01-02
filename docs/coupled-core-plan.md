@@ -75,5 +75,5 @@ Left:
 1. Rods with a graphite follower, or a graphite tip, as an RBMK's.
 2. Xenon by cell. Without it, a large core has neither its slow power swings nor the
    state an RBMK was in at Chernobyl.
-3. Levels, rings and rod banks in the building dialog, and a control for each bank. They
-   are in the plant file only.
+3. A control for each rod bank. They all follow the one rod position, each over its own
+   part of it. (Levels, rings and banks are in the core's dialog.)

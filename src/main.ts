@@ -92,7 +92,7 @@ import type { ElecStatus } from './render/electrical-components';
 import { waveCasualties, WaveCasualty } from './simulation/wave-casualties';
 import { nodeGasVolume } from './simulation/mixture-properties';
 import { coreBedFill } from './simulation/operators/pebble-spill';
-import { coreFuelState } from './simulation/core-grid';
+import { coreFuelState, coreGrid } from './simulation/core-grid';
 import { addWreck } from './render/debris-fx';
 import { GameModeManager } from './game-mode';
 import { ComponentDialog, ComponentConfig, componentDefinitions, auditComponentEditSync } from './construction/component-config';
@@ -241,9 +241,16 @@ function getPidDynamicChoices(plantState: PlantState): Record<string, Array<{ id
       case 'jetPump':
       case 'iceCondenser':
       case 'pool':
-      case 'coreBarrel':
         flowNodes.push({ id, label });
         break;
+      case 'coreBarrel': {
+        const levels = coreGrid(comp as CoreBarrelComponent).gasNodeIds;
+        levels.forEach((node, k) => flowNodes.push({
+          id: node,
+          label: levels.length === 1 ? label : `${label} (level ${k + 1}${k === 0 ? ', bottom' : k === levels.length - 1 ? ', top' : ''})`,
+        }));
+        break;
+      }
       case 'reactorVessel':
         flowNodes.push({ id, label: `${label} (downcomer)` });
         break;
@@ -2300,6 +2307,13 @@ function init() {
       enrichmentPct: (barrel.enrichment ?? 0.05) * 100,
       fuelMaterial: barrel.fuelMaterial ?? 'UO2',
       controlRodBanks: barrel.controlRodCount ?? 4,
+      axialNodes: barrel.axialNodes ?? 1,
+      radialRings: barrel.radialRings ?? 1,
+      rodBanks: barrel.rodBanks ?? [],
+      // (the factory takes no banks beside these)
+      rodBanksLocked: barrel.fuelTempCoeff !== undefined || barrel.coolantDensityCoeff !== undefined
+        ? 'This design states its reactivity feedback as fixed numbers, so its power is not worked out part by part and its rods act as one bank.'
+        : barrel.powerShape !== undefined ? 'This design states where in the core its power is made, so its rods act as one bank.' : undefined,
       // Keep W here: the dialog's getExistingValue converts thermalPower W->MW
       // for display (pre-dividing made a 3000 MWt core show as 0.003 MWt)
       thermalPower: barrel.thermalPower ?? 3000e6,
@@ -2322,7 +2336,7 @@ function init() {
         commitLiveEdit(liveSnap, `Editing the core in ${rv.label || reactorVesselId}`);
         updateConstructionCostPanel();
         if (gameLoop) updateComponentDetail(reactorVesselId, plantState, gameLoop.getState());
-        showNotification('Core updated', 'info');
+        showNotification(result.note ? `Core updated. ${result.note}` : 'Core updated', result.note ? 'warning' : 'info');
       } else {
         abandonLiveEdit(liveSnap);
         showNotification(result.error || 'Failed to update core', 'error');
