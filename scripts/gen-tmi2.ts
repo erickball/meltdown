@@ -260,7 +260,8 @@ const pump = (id: string, label: string, x: number, y: number, ratedFlow: number
 });
 tank('bwst-1', 'Borated Water Storage Tank', 14, 96, 11, 17, 0.95);
 pump('hpi-pump-1', 'Makeup / HPI Pumps', 22, 104, 38, 1750, 0.2, 230, TANK_WATER, {});
-valve('val-hpi-1', 'HPI Throttle Valve', 'globe', 26, 104, 0, 0.1, TANK_WATER, { pressureRating: 230 });
+// (A narrow seat, to hold the few kg/s it was throttled to)
+valve('val-hpi-1', 'HPI Throttle Valve', 'globe', 26, 104, 0, 0.1, TANK_WATER, { pressureRating: 230, seatDiameter: 0.03 });
 valve('val-hpicv-1', 'HPI Check Valve', 'check', 30, 104, 0, 0.1, TANK_WATER, { crackingPressure: 10000, pressureRating: 230 });
 connect('bwst-1', 'bottom', 0.2, 'hpi-pump-1', 'inlet', 0, { flowArea: 0.05, length: 13, toPhaseTolerance: 0 });
 connect('hpi-pump-1', 'outlet', 0, 'val-hpi-1', 'in', 0, { flowArea: 0.008, length: 4 });
@@ -367,7 +368,7 @@ controller('ctl-tbv-1', 'Steam Pressure (Bypass)', {
 });
 for (const n of [1, 2]) {
   controller(`ctl-fw-${n}`, `OTSG ${'AB'[n - 1]} Level (Main Feed)`, {
-    sensor: { kind: 'node-level', targetId: `sg-${n}` }, setpoint: 10,
+    sensor: { kind: 'node-level', targetId: `sg-${n}` }, setpoint: 13.5,
     feedforward: { kind: 'connection-flow', targetId: `flow-sep-${n}-pipe-ms-1` },
     actuator: { kind: 'pump-speed', targetId: `fw-pump-${n}`, min: 0.05, max: 1, rateLimit: 0.05 },
   });
@@ -401,7 +402,7 @@ const EFW_FILL = 0.1;
  *  takes the coolant lost by 100 minutes, less what the PORV passed by the homogeneous
  *  equilibrium model (71 t, and this one passes 72), and gets letdown ahead by 91 to 141 gal/min;
  *  LETDOWN_BORE and this give about 110. A valve open less than 1% counts as shut. */
-const MAKEUP_EARLY = 0.0105, MAKEUP_110 = 0.02, MAKEUP_70 = 0.0127;
+const MAKEUP_EARLY = 0.0179, MAKEUP_110 = 0.0774, MAKEUP_70 = 0.0494;
 at(0, '04:00:37 - feedwater pumps trip, and the turbine with them',
   pumpOff('cond-pump-1'), pumpOff('fw-pump-1'), pumpOff('fw-pump-2'), manual('ctl-fw-1', 0), manual('ctl-fw-2', 0), setValve('val-tsv-1', 0));
 at(8, 'Reactor trips on high pressure', { kind: 'scram', reason: 'high reactor coolant pressure' });
