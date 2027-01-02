@@ -412,9 +412,11 @@ another graphite lattice in FLiBe, comes out about 1% low).
 The example plant is `fhr.json`, the size of the Mark 1 FHR design: 236 MWt, FLiBe
 in at 600 C and out at 700, two exchangers in series to nitrate at 550 C, and the
 tanks and turbine of `htgr-salt.json`. In a blackout with no trace heating the salt
-goes round by itself, and for the four hours run stays between 595 and 630 C, its
-decay heat lost from bare metal and to the nitrate. The nitrate's cold line starts to
-freeze after 3.6 hours.
+goes round by itself: its coldest dips to about 553 C in the first quarter of an hour,
+and from the second hour to the fourth (as far as it was run) it lies between 592 and
+630. At a quarter of an hour some 6 MW goes through the exchangers to the nitrate, and
+1 MW from bare metal to the building; the nitrate passes it on to the boiler's water and
+through the unlagged tanks to the air. Its cold line starts to freeze after 3.6 hours.
 
 What it found in code every plant uses, now corrected for all of them:
 - Gas diffused along a path whatever stood in it. A speck of xenon in the full core
