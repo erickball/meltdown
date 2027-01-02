@@ -7,7 +7,7 @@
  *
  * LEFT OUT: U-234 and U-236 (1% of highly enriched uranium), Pu-238 and Am-241.
  */
-import { SOLID_DENSITY } from './solid-properties';
+import { FUEL_DENSITY, SOLID_DENSITY, type FuelSolid } from './solid-properties';
 
 export type FuelMaterial = 'UO2' | 'metal';
 export type PlutoniumGrade = 'reactor' | 'weapons';
@@ -50,10 +50,10 @@ const NUCLIDES: Record<string, { mass: number; element: 'U' | 'Pu' | 'Th'; fissi
 const OXYGEN = 2 * 15.999;
 const AVOGADRO = 0.602214;      // atoms/(barn cm) of 1 g/cm³ of something of 1 g/mol
 
-/** m³ that a mole of each takes up. Plutonium metal is as it is above 590 K, much lighter than cold. */
+/** m³ that a mole of each takes up. */
 const ROOM = {
-  UO2: { U: 0.27003 / SOLID_DENSITY.uo2, Pu: 0.27105 / 11460, Th: 0.26404 / 10000 },
-  metal: { U: 0.23803 / SOLID_DENSITY['uranium-metal'], Pu: 0.23905 / 15900, Th: 0.23204 / 11720 },
+  UO2: { U: 0.27003 / FUEL_DENSITY.oxide.U, Pu: 0.27105 / FUEL_DENSITY.oxide.Pu, Th: 0.26404 / FUEL_DENSITY.oxide.Th },
+  metal: { U: 0.23803 / FUEL_DENSITY.metal.U, Pu: 0.23905 / FUEL_DENSITY.metal.Pu, Th: 0.23204 / FUEL_DENSITY.metal.Th },
 };
 
 /** Why there can be no such fuel, if there can't. */
@@ -86,6 +86,15 @@ export function fuelDensity(f: FuelMakeup): { total: number; heavyMetal: number 
   }
   const oxygen = f.fuelMaterial === 'metal' ? 0 : moles * OXYGEN / 1000;
   return { total: (1 + oxygen) / room, heavyMetal: 1 / room };
+}
+
+/** What it is as something that holds, conducts and melts (solid-properties.ts). */
+export function fuelSolid(f: FuelMakeup): FuelSolid {
+  const moles = { U: 0, Pu: 0, Th: 0 };
+  for (const [n, x] of Object.entries(heavyMetal(f))) moles[NUCLIDES[n].element] += x / NUCLIDES[n].mass;
+  const all = moles.U + moles.Pu + moles.Th, oxide = f.fuelMaterial !== 'metal';
+  if (moles.U === all) return oxide ? 'uo2' : 'uranium-metal';
+  return { oxide, plutonium: moles.Pu / all, thorium: moles.Th / all };
 }
 
 /** Atoms/(barn cm) of each nuclide, for fuel `packed` as close as the solid can be (1). */

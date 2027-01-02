@@ -71,7 +71,7 @@ import { nodeLiquidLevelFraction } from './simulation';
 import { poolCoverFallen } from './simulation/pool-structure';
 import { nodeGasVolume } from './simulation/mixture-properties';
 import { fuelMelting } from './simulation/solid-properties';
-import { describeFuel, fuelMakeupOf } from './simulation/fuel-makeup';
+import { describeFuel, fuelMakeupOf, fuelSolid } from './simulation/fuel-makeup';
 import type { PlantComponent, PlantStock, PoolComponent, RecombinerComponent } from './types';
 import { electricalDetailHtml, powerSupplyRows, wireElectricalButtons } from './electrical-panel';
 import type { ElectricalCommand } from './simulation/electrical';
@@ -2243,7 +2243,7 @@ export function updateComponentDetail(
   // ========== FUEL STATE (for reactor vessels) ==========
   const fuelTemp = component.fuelTemperature as number | undefined;
   if (fuelTemp !== undefined) {
-    const fuelMelt = fuelMelting(component.fuelMaterial === 'metal' ? 'uranium-metal' : 'uo2').meltingPoint;
+    const fuelMelt = fuelMelting(fuelSolid(fuelMakeupOf(component as any))).meltingPoint;
     const fuelTempC = fuelTemp - 273;
     const fuelRatio = fuelTemp / fuelMelt;
     let fuelColor = '#7f7';  // green

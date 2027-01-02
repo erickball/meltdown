@@ -59,6 +59,19 @@ export type SolidMaterial =
   | 'concrete'          // structural/shielding concrete
   | 'corium-oxide';     // relocated fuel/clad melt and ex-vessel debris
 
+/**
+ * Reactor fuel that is not uranium alone: plutonium and thorium as shares of its
+ * heavy metal atoms, and the rest uranium. (Isotopes make no difference here.)
+ */
+export interface FuelMix {
+  readonly oxide: boolean;
+  readonly plutonium: number;
+  readonly thorium: number;
+}
+export type FuelSolid = 'uo2' | 'uranium-metal' | FuelMix;
+/** Anything this module has the heat properties of. */
+export type ThermalMaterial = SolidMaterial | FuelMix;
+
 /** Every solid material name, for iteration in checks and UI. */
 export const ALL_SOLID_MATERIALS: SolidMaterial[] = [
   'uo2', 'uranium-metal', 'zircaloy', 'carbon-steel', 'stainless-steel',
@@ -92,6 +105,48 @@ export const SOLID_LABEL: Record<SolidMaterial, string> = {
   'corium-oxide': 'Corium (oxide melt)',
 };
 
+/** kg/m3 of each fuel by itself. Plutonium metal is as it is above 590 K, much lighter than cold. */
+export const FUEL_DENSITY = {
+  oxide: { U: SOLID_DENSITY.uo2, Pu: 11460, Th: 10000 },
+  metal: { U: SOLID_DENSITY['uranium-metal'], Pu: 15900, Th: 11720 },
+};
+/** kg for a mole of heavy metal. */
+const FUEL_MOLE = {
+  oxide: { U: 0.27003, Pu: 0.27105, Th: 0.26404 },
+  metal: { U: 0.23803, Pu: 0.23905, Th: 0.23204 },
+};
+
+/** Density (kg/m3) of any of them; each metal of a fuel fills the room it would by itself. */
+export function solidDensity(material: ThermalMaterial): number {
+  if (typeof material === 'string') return SOLID_DENSITY[material];
+  const kind = material.oxide ? 'oxide' : 'metal', mole = FUEL_MOLE[kind], rho = FUEL_DENSITY[kind];
+  const { plutonium: pu, thorium: th } = material, u = 1 - pu - th;
+  return (u * mole.U + pu * mole.Pu + th * mole.Th) / (u * mole.U / rho.U + pu * mole.Pu / rho.Pu + th * mole.Th / rho.Th);
+}
+
+/** How far short of the oxide's own melting point fuel rods come apart (K). */
+const RODS_COME_APART = 3120 - 2800;
+
+/**
+ * Solidus (K) of uranium-plutonium metal against the share of its atoms that is
+ * uranium, off the phase diagram of Peterson & Foltyn (1989; Advanced Fuels
+ * Campaign Metallic Fuels Handbook, INL 2018, fig. 36).
+ */
+const U_PU_SOLIDUS: [number, number][] = [
+  [0, 913], [0.12, 880], [0.2, 887], [0.3, 907], [0.4, 942], [0.5, 990], [0.6, 1045],
+  [0.7, 1112], [0.8, 1192], [0.9, 1290], [1, 1405],
+];
+/**
+ * How far thorium has raised the solidus of uranium metal, and of plutonium
+ * metal, towards its own (0-1), against its share of the atoms. Off the phase
+ * diagrams in BMI-1300 (Rough & Bauer 1958). Thorium hardly mixes with uranium,
+ * so until little uranium is left there is some that melts at 1363 K.
+ * (Nearly all of the plutonium diagram's solidus is an estimate.)
+ */
+const TH_IN_U: [number, number][] = [[0, 0], [0.02, -0.068], [0.88, -0.068], [0.9, 0.33], [1, 1]];
+const TH_IN_PU: [number, number][] = [[0, 0], [0.05, -0.022], [0.51, -0.022], [1, 1]];
+const THORIUM_MELTS = 2023, THORIA_MELTS = 3640;
+
 /**
  * Where a fuel melts (K) and what that takes (J/kg). A property of the
  * material, so nothing else states it: a core that stored its own used to be
@@ -99,12 +154,41 @@ export const SOLID_LABEL: Record<SolidMaterial, string> = {
  *
  * UO2 by itself melts at 3120 K. 2800 K is where fuel rods come apart in this
  * model - molten Zircaloy dissolves the oxide well below its own melting
- * point - and it is what the relocated melt pool freezes at.
+ * point - and it is what the relocated melt pool freezes at. The other oxides
+ * are taken to come apart as far short of their own melting points.
+ *
+ * Mixtures begin to melt at their solidus: the oxides of uranium and plutonium
+ * by PNNL's MatLib (PNNL-39258), and with thorium by the ideal solution of Belle
+ * & Berman (DOE/NE-0060, table 5.5); the metals by the diagrams above. Where all
+ * three are mixed, thorium raises what the other two do by themselves, in
+ * proportion to how much of each there is.
  */
-export function fuelMelting(fuel: 'uo2' | 'uranium-metal'): { meltingPoint: number; latentHeatFusion: number } {
-  return fuel === 'uranium-metal'
-    ? { meltingPoint: 1405, latentHeatFusion: 38e3 }
-    : { meltingPoint: 2800, latentHeatFusion: 274e3 };
+export function fuelMelting(fuel: FuelSolid): { meltingPoint: number; latentHeatFusion: number } {
+  if (fuel === 'uranium-metal') return { meltingPoint: 1405, latentHeatFusion: 38e3 };
+  if (fuel === 'uo2') return { meltingPoint: 2800, latentHeatFusion: 274e3 };
+  const { oxide, plutonium: pu, thorium: th } = fuel, u = 1 - pu - th;
+  const puShare = pu + u > 0 ? pu / (pu + u) : 0;      // of what is not thorium
+  if (oxide) {
+    const X = 100 * puShare;
+    const without = 3120 - 5.41395 * X + 7.46839e-3 * X * X;
+    return {
+      meltingPoint: without + (THORIA_MELTS - without) * th * (1 - 0.154 * (1 - th)) - RODS_COME_APART,
+      latentHeatFusion: mixed(fuel, 274e3, 274e3, 344e3),
+    };
+  }
+  const without = interpolateSolidTable(U_PU_SOLIDUS, 1 - puShare);
+  const raised = (1 - puShare) * interpolateSolidTable(TH_IN_U, th) + puShare * interpolateSolidTable(TH_IN_PU, th);
+  return {
+    meltingPoint: without + (THORIUM_MELTS - without) * raised,
+    latentHeatFusion: mixed(fuel, 38e3, 11.6e3, 59.5e3),
+  };
+}
+
+/** Something per kg of a fuel, out of what each of the three is by itself. */
+function mixed(fuel: FuelMix, u: number, pu: number, th: number): number {
+  const m = FUEL_MOLE[fuel.oxide ? 'oxide' : 'metal'];
+  const U = (1 - fuel.plutonium - fuel.thorium) * m.U, Pu = fuel.plutonium * m.Pu, Th = fuel.thorium * m.Th;
+  return (U * u + Pu * pu + Th * th) / (U + Pu + Th);
 }
 
 // ============================================================================
@@ -153,6 +237,36 @@ function uo2SpecificHeat(T: number): number {
  */
 function uraniumMetalSpecificHeat(T: number): number {
   return 116 + (160 - 116) * (T - 298) / (1000 - 298);
+}
+
+/** PuO2 (J/kg-K): PNNL's MatLib (PNNL-39258), the form MATPRO has. */
+function puo2SpecificHeat(T: number): number {
+  const th = 571.0, ex = Math.exp(th / T), Ea = 1.967e5 / 8.3145;
+  return 347.4 * th * th * ex / (T * T * (ex - 1) * (ex - 1)) + 3.95e-4 * T + 3.860e7 * Ea / (T * T) * Math.exp(-Ea / T);
+}
+
+/** ThO2 (J/kg-K): Fischer et al. 1981, in Belle & Berman (DOE/NE-0060) eq. 5.30. It steps up at 2950 K. */
+function tho2SpecificHeat(T: number): number {
+  if (T >= 2950) return 142.33 / FUEL_MOLE.oxide.Th;
+  const th = 408.14, ex = Math.exp(th / T);
+  return (68.654 * th * th * ex / (T * T * (ex - 1) * (ex - 1)) + 2 * 4.8174e-3 * T) / FUEL_MOLE.oxide.Th;
+}
+
+/**
+ * Plutonium metal (J/kg-K) through its six solid forms and melted: Konings & Benes
+ * (2010), in the INL Metallic Fuels Handbook (2018), eqs. 18-24. The heat that
+ * each change of form takes, some 30 kJ/kg in all, is left out.
+ */
+const PLUTONIUM_CP: [number, number][] = [
+  [298, 131], [395, 149], [408, 137], [476, 141], [493, 139], [586, 148], [602, 146], [680, 150], [740, 149],
+  [756, 141], [900, 141], [926, 179],
+];
+
+/** Thorium metal (J/kg-K): Rand, and Levinson for the melt, in ORNL's report of 1977 (OSTI 5291605). */
+function thoriumSpecificHeat(T: number): number {
+  const mole = FUEL_MOLE.metal.Th;
+  if (T < 1633) return (25.48 + 7.82e-3 * T - 0.51e5 / (T * T)) / mole;
+  return T < THORIUM_MELTS ? (15.69 + 11.97e-3 * T) / mole : 46.0 / mole;
 }
 
 /**
@@ -290,6 +404,47 @@ function uraniumMetalThermalConductivity(T: number): number {
 }
 
 /**
+ * Plutonium metal (W/m-K): Alexander & Wood, in the INL Metallic Fuels Handbook
+ * (2018), eqs. 28-32. Held past 822 K, where they end.
+ */
+const PLUTONIUM_K: [number, number][] = [
+  [294, 5.8], [394, 7.7], [415, 9.4], [490, 11.4], [595, 15.1], [602, 15.5], [696, 17.5], [750, 19.1], [822, 20.2],
+];
+/** Thorium metal (W/m-K): ORNL's comparison with uranium (OSTI 4622065). */
+const THORIUM_K: [number, number][] = [[373, 38], [673, 42], [923, 45]];
+
+/**
+ * Thermal conductivity (W/m-K) of a fuel that is not uranium alone. What resists
+ * the heat is what each metal resists by itself, in proportion to its atoms, and
+ * more for every pair of unlike atoms side by side.
+ *
+ * In an oxide that is the same at any temperature. For thorium with uranium it
+ * is fitted to Belle & Berman (DOE/NE-0060; up to 30% uranium, to 16%); for
+ * plutonium with uranium, to the 7% by which mixed oxide conducts worse than UO2
+ * at 15-30% plutonium (PNNL-39258). THORIUM WITH PLUTONIUM IS A GUESS: as with
+ * uranium. PuO2 is 6.0 W/m-K at 300 C and 2.5 at 1200 C (Lagedrost et al., Nucl.
+ * Appl. 4, 1968). What electrons carry when it is hottest is UO2's, in
+ * the uranium and plutonium.
+ *
+ * In a metal it goes as 1/T. Plutonium with uranium is fitted to U-10Pu (INL
+ * Metallic Fuels Handbook 2018, to 14%); it is taken to be the same with thorium.
+ * Uranium and thorium do not dissolve in each other, so they have none.
+ */
+const OXIDE_PAIR = { UTh: 0.275, UPu: 0.09, PuTh: 0.275 };     // m-K/W
+const METAL_PAIR = { UPu: 12, PuTh: 12 };                      // m-K2/W
+function fuelMixConductivity(fuel: FuelMix, T: number): number {
+  const { plutonium: pu, thorium: th } = fuel, u = 1 - pu - th;
+  if (!fuel.oxide) {
+    return 1 / (u / uraniumMetalThermalConductivity(T) + pu / interpolateSolidTable(PLUTONIUM_K, T)
+      + th / interpolateSolidTable(THORIUM_K, T) + (METAL_PAIR.UPu * u + METAL_PAIR.PuTh * th) * pu / T);
+  }
+  const t = T / 1000, packed = 0.95 / (1 + 1.15 * 0.05);      // (thoria's is for the solid without holes)
+  const atoms = u * (7.5408 + 17.692 * t + 3.6142 * t * t) / 100 + pu * (0.0181 + 0.2593 * t) + th * (0.0213 + 0.1597 * t) / packed
+    + OXIDE_PAIR.UTh * u * th + OXIDE_PAIR.UPu * u * pu + OXIDE_PAIR.PuTh * pu * th;
+  return 1 / atoms + (u + pu) * 6400 * Math.pow(t, -2.5) * Math.exp(-16.35 / t);
+}
+
+/**
  * Thermal conductivity of Zircaloy (W/m-K).
  * MATPRO (NUREG/CR-6150 Vol. 4, CTHCON), the standard cubic in T (K):
  *   k = 7.51 + 2.09e-2 T - 1.45e-5 T^2 + 7.67e-9 T^3
@@ -405,7 +560,11 @@ export function interpolateSolidTable(table: [number, number][], T: number): num
 }
 
 /** Specific heat (J/kg-K) of `material` at `T` (K). */
-export function solidSpecificHeat(material: SolidMaterial, T: number): number {
+export function solidSpecificHeat(material: ThermalMaterial, T: number): number {
+  if (typeof material !== 'string') {
+    return material.oxide ? mixed(material, uo2SpecificHeat(T), puo2SpecificHeat(T), tho2SpecificHeat(T))
+      : mixed(material, uraniumMetalSpecificHeat(T), interpolateSolidTable(PLUTONIUM_CP, T), thoriumSpecificHeat(T));
+  }
   switch (material) {
     case 'uo2': return uo2SpecificHeat(T);
     case 'uranium-metal': return uraniumMetalSpecificHeat(T);
@@ -424,7 +583,8 @@ export function solidSpecificHeat(material: SolidMaterial, T: number): number {
 }
 
 /** Thermal conductivity (W/m-K) of `material` at `T` (K). */
-export function solidThermalConductivity(material: SolidMaterial, T: number): number {
+export function solidThermalConductivity(material: ThermalMaterial, T: number): number {
+  if (typeof material !== 'string') return fuelMixConductivity(material, T);
   switch (material) {
     case 'uo2': return uo2ThermalConductivity(T);
     case 'uranium-metal': return uraniumMetalThermalConductivity(T);
@@ -452,11 +612,11 @@ export function solidThermalConductivity(material: SolidMaterial, T: number): nu
  * Spread it into the node literal:
  *   ...solidNodeProperties('carbon-steel', startTemperature),
  */
-export function solidNodeProperties(material: SolidMaterial, T: number): {
+export function solidNodeProperties(material: ThermalMaterial, T: number): {
   specificHeat: number;
-  specificHeatModel: SolidMaterial;
+  specificHeatModel: ThermalMaterial;
   thermalConductivity: number;
-  conductivityModel: SolidMaterial;
+  conductivityModel: ThermalMaterial;
 } {
   return {
     specificHeat: solidSpecificHeat(material, T),
@@ -596,7 +756,7 @@ export function defaultFuelGap(fillGas: GasComposition, fillGasPressure = 2e6): 
  */
 export function gapConductance(
   gap: FuelGap,
-  fuelMaterial: SolidMaterial,
+  fuelMaterial: ThermalMaterial,
   cladMaterial: SolidMaterial,
   pelletSurfaceTempK: number,
   cladTempK: number,
@@ -733,7 +893,7 @@ export function fuelPinConductance(
   pelletRadius: number,
   cladThickness: number,
   gap: FuelGap,
-  fuelMaterial: SolidMaterial,
+  fuelMaterial: ThermalMaterial,
   cladMaterial: SolidMaterial,
   fuelTempK: number,
   cladTempK: number,

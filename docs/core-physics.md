@@ -39,8 +39,30 @@ The rest of the plant follows from the same mixture: the fuel's density and mass
 neutrons, and the neutrons it gives off by itself (fissions of its own, and alpha particles on
 oxygen), which for plutonium are thousands of times uranium's.
 
-Still uranium's, whatever the fuel is: heat capacity, conductivity and melting point, decay heat,
-and which fission products there are. U-234, Pu-238 and Am-241 are left out.
+Its heat properties (`solid-properties.ts`) come from what was measured of uranium, plutonium and
+thorium by themselves, and are mixed like this:
+
+- **Heat capacity:** by weight.
+- **Conductivity:** each resists in proportion to its atoms, plus an extra for unlike atoms side by
+  side. The extra is fitted to measured thoria-urania (to 16%), mixed oxide (10%) and U-10Pu (14%).
+  Thorium with plutonium was not measured, and is taken to be like thorium with uranium (oxide) or
+  plutonium with uranium (metal).
+- **Melting:** where the mixture begins to melt, off published fits and phase diagrams. Rods of any
+  oxide are taken to come apart 320 K below that, as they do with UO2, because molten cladding
+  dissolves it. That is only known for UO2.
+
+| Melts at, K | Oxide (rods come apart) | Metal |
+|---|---|---|
+| Uranium | 2800 | 1405 |
+| with 20% plutonium | 2695 | 1192 |
+| Plutonium | 2333 | 913 |
+| Half thorium, half uranium | 3040 | 1363 |
+| Thorium | 3320 | 2023 |
+
+Once oxide fuel has run down into a pool, the pool holds and conducts heat as UO2 with cladding,
+whatever it was, but freezes where the fuel melted.
+
+Still uranium's, whatever the fuel is: decay heat, and which fission products there are. U-234, Pu-238 and Am-241 are left out.
 
 ## How good it is
 

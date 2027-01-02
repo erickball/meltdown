@@ -23,7 +23,7 @@ import { coreLevelBase, rodBundlePassage, type LevelPath } from './core-cells';
 import { OXIDIZED_CLAD_EMISSIVITY } from './operators/rod-axial-heat';
 import { createFluidState } from './operators/heat-transfer';
 import { coolantOf } from './coolant';
-import type { SolidMaterial } from './solid-properties';
+import type { FuelSolid } from './solid-properties';
 
 export interface RodCoreGeometry {
   activeHeight: number; coreArea: number; rodCount: number; rodOuterArea: number;
@@ -95,9 +95,9 @@ export function bundleRadialPath(pitch: number): number {
   return 2 * Math.PI * pitch / (2 / OXIDIZED_CLAD_EMISSIVITY - 1);
 }
 
-/** Heat from cell to cell. `density` is the fuel's (kg/m3). */
+/** Heat from cell to cell. */
 export function wireRodCells(
-  coreId: string, grid: CoreGrid, geo: RodCoreGeometry, fuel: SolidMaterial, density: number, state: SimulationState, coreBottom: number,
+  coreId: string, grid: CoreGrid, geo: RodCoreGeometry, fuel: FuelSolid, state: SimulationState, coreBottom: number,
 ): void {
   const node = (id: string): ThermalNode => state.thermalNodes.get(id)!;
   for (const cell of coreCells(grid)) {
@@ -119,7 +119,7 @@ export function wireRodCells(
       const length = (height + upper) / 2, sections: [number, number] = [height, upper];
       state.thermalConnections.push({
         id: `conduction-${coreId}-fuel-axial${cell.suffix}`, fromNodeId: cell.fuelNodeId, toNodeId: above.fuelNodeId, conductance: 0,
-        rodAxial: { material: fuel, density, length, sections },
+        rodAxial: { material: fuel, length, sections },
       }, {
         id: `conduction-${coreId}-clad-axial${cell.suffix}`, fromNodeId: cell.matrixNodeId, toNodeId: above.matrixNodeId, conductance: 0,
         rodAxial: {

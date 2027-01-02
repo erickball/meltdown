@@ -66,17 +66,21 @@ test("a pipe's roughness reaches the lines that run through it", () => {
 });
 
 test('metal fuel melts as metal, oxide as oxide, and so do their melts', () => {
-  for (const [fuelMaterial, K] of [['metal', 1405], ['UO2', 2800]] as const) {
+  for (const [fuelMaterial, K, other] of [
+    ['metal', 1405, {}], ['UO2', 2800, {}], ['metal', 913, { plutoniumPct: 100 }], ['UO2', 3320, { thoriumPct: 100 }],
+  ] as const) {
     const p = plant();
     const rv = p.add('reactor-vessel');
     const core: Record<string, unknown> = {};
     for (const o of componentDefinitions['core'].options) if (o.type !== 'calculated') core[o.name] = o.default;
-    const done = p.manager.addCoreToContainer(rv, { ...core, fuelMaterial });
+    const done = p.manager.addCoreToContainer(rv, { ...core, fuelMaterial, ...other });
     assert(done.success, `core refused: ${done.error}`);
-    const nodes = p.build().thermalNodes;
+    const built = p.build(), nodes = built.thermalNodes;
     const fuel = nodes.get(`${rv}-core-fuel`)!, melt = nodes.get(`${rv}-core-corium`)!;
-    assert(fuel.meltingPoint === K, `${fuelMaterial} fuel melts at ${fuel.meltingPoint} K`);
-    assert(melt.meltingPoint === K, `${fuelMaterial} melt freezes at ${melt.meltingPoint} K`);
+    assert(Math.abs(fuel.meltingPoint! - K) < 0.5, `${fuelMaterial} fuel melts at ${fuel.meltingPoint} K`);
+    assert(melt.meltingPoint === fuel.meltingPoint, `${fuelMaterial} melt freezes at ${melt.meltingPoint} K`);
+    const pins = built.thermalConnections.find(c => c.rodConduction)!.rodConduction!;
+    assert(pins.fuelMaterial === fuel.conductivityModel || JSON.stringify(pins.fuelMaterial) === JSON.stringify(fuel.conductivityModel), 'the pins conduct as other than what they are made of');
   }
 });
 

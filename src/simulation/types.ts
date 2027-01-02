@@ -17,17 +17,17 @@ import type { FpMoles } from './fission-products';
 import type { LatticeParams } from './lattice';
 import type { StructuralMaterial } from './materials';
 import type { FuelKey } from './fuels';
-import type { SolidMaterial, FuelGap } from './solid-properties';
+import type { SolidMaterial, ThermalMaterial, FuelGap } from './solid-properties';
 import type { TrisoKernel } from './triso';
 import type { FrictionPassage } from './pipe-friction';
 
 /**
  * A named temperature-dependent property model for a solid thermal node:
  * graphite (which has its own module, two grades and its own oxidation data)
- * or any of the SolidMaterials. Used for both cp(T) and k(T), because every
+ * or anything in solid-properties.ts. Used for both cp(T) and k(T), because every
  * material that has one has the other.
  */
-export type SpecificHeatModel = 'graphite' | SolidMaterial;
+export type SpecificHeatModel = 'graphite' | ThermalMaterial;
 
 // ============================================================================
 // Fluid Properties
@@ -1025,8 +1025,8 @@ export interface ThermalConnection {
      *  referred to this area, which is the convention the conductance is
      *  built on. */
     rodOuterArea: number;
-    /** Which fuel: 'uo2' or 'uranium-metal' */
-    fuelMaterial: SolidMaterial;
+    /** Which fuel */
+    fuelMaterial: ThermalMaterial;
     /** Which clad: 'zircaloy' for an LWR pin, 'stainless-steel' for a fast
      *  reactor's */
     cladMaterial: SolidMaterial;
@@ -1042,9 +1042,7 @@ export interface ThermalConnection {
    * operators/rod-axial-heat.ts. The connection is wired lower -> upper.
    */
   rodAxial?: {
-    material: SolidMaterial;
-    /** kg/m3, where it is not the material's own (fuel, whose heavy metals vary) */
-    density?: number;
+    material: ThermalMaterial;
     /** Middle of one section to the middle of the next (m) */
     length: number;
     /** How long the lower section is and the upper, where they are not both that (m) */

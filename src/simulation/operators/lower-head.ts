@@ -57,7 +57,7 @@ import type { BurstState, FlowNode, SimulationState, ThermalNode } from '../type
 import { DEFAULT_BURST_CONFIG } from '../types';
 import { MELT_WIDTH, meltFraction, solidHeatContent } from './rate-operators';
 import { pressureAtConnection } from './connection-hydraulics';
-import { SOLID_DENSITY } from '../solid-properties';
+import { SOLID_DENSITY, solidDensity } from '../solid-properties';
 import { MATERIALS, hotStrengthFactor, type StructuralMaterial } from '../materials';
 import { tubeStrengthFactor, tubesWeakerThan } from '../tube-strength';
 
@@ -75,9 +75,11 @@ export const DEFAULT_PENETRATION_DIAMETER = 0.038;
 /** Depth of the weld round a penetration, in tube diameters. */
 export const WELD_DEPTH = 0.5;
 
-/** Density of a melt (kg/m3): uranium metal's own, or the oxide mixture's. */
+/** Density of a melt (kg/m3): a metal fuel's own, or the oxide mixture's. */
 export function meltDensity(melt: ThermalNode): number {
-  return SOLID_DENSITY[melt.specificHeatModel === 'uranium-metal' ? 'uranium-metal' : 'corium-oxide'];
+  const made = melt.specificHeatModel;
+  if (made === 'uranium-metal' || (typeof made === 'object' && !made.oxide)) return solidDensity(made);
+  return SOLID_DENSITY['corium-oxide'];
 }
 
 /** Depth at which relocated melt covers the whole head (m). */
