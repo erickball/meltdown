@@ -17,7 +17,7 @@ import {
   diffusivityInMixture, steamGamma, steamIdealEnergy, steamInGasCp, steamInGasCpMolar, steamNcgGamma, steamNcgViscosity,
   M_H2O_KG_PER_MOL, type GasComposition,
 } from './gas-properties';
-import { FLIBE, LEAD, LEAD_BISMUTH, NITRATE } from './plain-liquid';
+import { FLIBE, LEAD, LEAD_BISMUTH, NAK, NITRATE, SODIUM } from './plain-liquid';
 import { waterThermalConductivity, waterViscosity } from './steam-transport';
 import type { FlowNode } from './types';
 
@@ -62,6 +62,13 @@ export interface Coolant {
   oxidises: boolean;
   /** The boiling curve (boilingCurve in rate-operators.ts) holds for it. */
   boilingCurve: boolean;
+  /** Its own, for another liquid that may boil: with the boiling point, pressure,
+   *  wall temperature and the heater's diameter, what boilingCurve returns.
+   *  Without either, a wall hot enough to boil it stops the run. */
+  boils?(Tsat: number, P: number, Twall: number, D: number): { wettedFraction: number; h_phaseChange: number };
+  /** What it does on meeting air or water, where it does more than get hot or
+   *  cold. Not modelled: the run stops there. */
+  reacts?: string;
 
   // --- State ----------------------------------------------------------------
   calculateState(mass: number, internalEnergy: number, volume: number): Water.WaterState;
@@ -200,7 +207,7 @@ export const WATER: Coolant = {
 
 /** Every liquid a plant can hold. */
 export const COOLANTS: Record<CoolantId, Coolant> = {
-  water: WATER, nitrate: NITRATE, flibe: FLIBE, lead: LEAD, 'lead-bismuth': LEAD_BISMUTH,
+  water: WATER, nitrate: NITRATE, flibe: FLIBE, lead: LEAD, 'lead-bismuth': LEAD_BISMUTH, sodium: SODIUM, nak: NAK,
 };
 
 export function coolantById(id: CoolantId | undefined): Coolant {

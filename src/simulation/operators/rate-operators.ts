@@ -41,7 +41,7 @@ import * as Water from '../water-properties';
 import { forcedNusselt } from '../plain-convection';
 import { coolantOf, liquidVolumeFraction, requireSameCoolant, requireWater } from '../coolant';
 import { coreStretch } from './core-expansion';
-import { crossing, requireBoils, STEAM_OFFSET } from '../crossing';
+import { crossing, requireBoils, requireQuiet, STEAM_OFFSET } from '../crossing';
 import { bookSpill } from './spill-bed';
 import { solveMixtureState, nodeGasVolume, type MixtureState } from '../mixture-properties';
 import { simulationConfig } from '../types';
@@ -1277,7 +1277,14 @@ export function liquidWallHeatTransfer(
       // nothing, a pipe drawn empty holds a vacuum and not a boiling liquid.
       if (thermalNode && fluid.pressure < coolant.criticalPressure && coolant.saturationPressure(thermalNode.temperature) > BOILS_AT_LEAST
           && thermalNode.temperature > coolant.saturationTemperature(fluid.pressure)) {
-        throw new Error(`[Convection] '${conn.thermalNodeId}' at ${thermalNode.temperature.toFixed(0)} K would boil the ` +
+        if (coolant.boils) {
+          // In a node that is boiling its own temperature is the boiling point;
+          // in one that is not, this is subcooled boiling, as water's below
+          const Ts = Math.max(T, coolant.saturationTemperature(fluid.pressure)), over = thermalNode.temperature - Ts;
+          const { wettedFraction, h_phaseChange } = coolant.boils(Ts, fluid.pressure, thermalNode.temperature, D_heater);
+          phaseChange = over > 0 ? h_phaseChange * over / (thermalNode.temperature - T) : 0;
+          h = wettedFraction * h + phaseChange;
+        } else throw new Error(`[Convection] '${conn.thermalNodeId}' at ${thermalNode.temperature.toFixed(0)} K would boil the ` +
           `${coolant.name} in '${flowNode.id}' (${(fluid.pressure / 1e5).toFixed(2)} bar, boils at ` +
           `${coolant.saturationTemperature(fluid.pressure).toFixed(0)} K). Boiling ${coolant.name} is not modelled.`);
       }
@@ -2949,6 +2956,7 @@ export class FlowRateOperator implements RateOperator {
     // Into a node of another liquid it goes on other books there (crossing.ts):
     // `waterIn` and `waterEnergyIn` are what of it comes as the node's own
     const meets = crossing(donor, receiver);
+    if (meets !== 'none') requireQuiet(donor, receiver, waterFlow, absMassFlow - waterFlow, `Flow through '${conn.id}'`);
     if (meets === 'refused' && waterFlow > 0) requireSameCoolant(donor, receiver, `Flow through '${conn.id}'`);
     let waterIn = waterFlow, waterEnergyIn = energyFlow, steamIn = absMassFlow * steamShare;
     if (meets === 'water-in' && waterFlow > 0) {

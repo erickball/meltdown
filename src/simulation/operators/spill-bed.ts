@@ -45,7 +45,7 @@ const RUNS_TO = 0.01;
 const SIGMA = 5.670374419e-8;
 /** Salt is nearly black in the infrared; liquid metal shines, less so with the
  *  skin of oxide air gives it. */
-const EMISSIVITY: Record<string, number> = { lead: 0.5, 'lead-bismuth': 0.5 };
+const EMISSIVITY: Record<string, number> = { lead: 0.5, 'lead-bismuth': 0.5, sodium: 0.1, nak: 0.1 };
 
 export function spillId(room: FlowNode, liquid: Coolant): string {
   return `${liquid.id}-on-${room.id}`;

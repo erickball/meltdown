@@ -50,7 +50,7 @@ import {
 import { buildGhost } from '../game/build-queue';
 import { terrainHeightAt } from '../simulation/terrain';
 import { coolantById } from '../simulation/coolant';
-import { cannotHold, fillWith, liquidsClash, portCoolant, portFluid, refillCircuit, startingConditions } from '../simulation/plant-coolants';
+import { amongRods, cannotHold, fillWith, liquidsClash, portCoolant, portFluid, refillCircuit, startingConditions } from '../simulation/plant-coolants';
 import { ambientAir, DEFAULT_FORM_LOSS } from '../simulation/factory';
 import { ratedSteamFlowFor } from '../simulation/turbine-expansion';
 import { pipeSegmentCount } from './pipe-rules';
@@ -5534,8 +5534,8 @@ export class ConstructionManager {
     const liquid = portCoolant(container as PlantComponent, '');
     if (liquid && !isPebbleBed) {
       const holds = `${container.label || containerId} holds ${coolantById(liquid).name}`;
-      if (liquid !== 'lead' && liquid !== 'lead-bismuth') return { success: false, error: `${holds}; among fuel rods it has to be water, lead or lead-bismuth` };
-      if (coreProperties.cladMaterial !== 'stainless-steel') return { success: false, error: `${holds}, which dissolves zircaloy: choose steel cladding` };
+      const no = amongRods(liquid, coreProperties.cladMaterial);
+      if (no) return { success: false, error: `${holds}: ${no}` };
     }
     if (liquid && isPebbleBed && liquid !== 'flibe') {
       return { success: false, error: `${container.label || containerId} holds ${coolantById(liquid).name}; among pebbles it has to be FLiBe` };

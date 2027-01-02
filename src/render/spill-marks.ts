@@ -18,7 +18,7 @@ export interface SpillMark {
 }
 
 /** Salt goes white as it sets; lead only goes dull. */
-const SET: Record<string, RGB> = { lead: { r: 96, g: 98, b: 104 }, 'lead-bismuth': { r: 104, g: 96, b: 106 } };
+const SET: Record<string, RGB> = { lead: { r: 96, g: 98, b: 104 }, 'lead-bismuth': { r: 104, g: 96, b: 106 }, sodium: { r: 190, g: 192, b: 186 }, nak: { r: 184, g: 190, b: 192 } };
 const SET_SALT: RGB = { r: 236, g: 232, b: 222 };
 
 export function spillMarks(sim: SimulationState | null): SpillMark[] {

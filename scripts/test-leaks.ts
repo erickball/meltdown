@@ -10,7 +10,7 @@ import { assert, assertBetween, buildSim, buildSimFromFile, report, run, test, t
 import { LiquidsMeet, WATER } from '../src/simulation/coolant';
 import { STEAM_OFFSET } from '../src/simulation/crossing';
 import { emptyGasComposition, M_H2O_KG_PER_MOL, mixtureEnergy, totalMass } from '../src/simulation/gas-properties';
-import { FLIBE, LEAD, NITRATE } from '../src/simulation/plain-liquid';
+import { FLIBE, LEAD, NAK, NITRATE, SODIUM } from '../src/simulation/plain-liquid';
 import { applyScriptedBurst } from '../src/simulation/operators/burst-operator';
 import { GraphiteOxidationRateOperator } from '../src/simulation/operators/graphite-oxidation';
 import { pebbleSpillFlows } from '../src/simulation/operators/pebble-spill';
@@ -96,6 +96,23 @@ for (const c of [NITRATE, FLIBE, LEAD]) {
     assert(bed.temperature < hot.T - 20, `the bed is still at ${bed.temperature.toFixed(0)} K`);
   });
 }
+
+test('sodium meeting air or water stops the run, and lies quietly in nitrogen', () => {
+  const sodium: Vessel = { T: 700, P: 3e5, fill: 0.6, coolant: SODIUM };
+  const refused = (a: Vessel, b: Vessel, about: RegExp, hole = {}): void => {
+    let said = '';
+    try { run(pair(a, b, hole), 5, 0.25); } catch (e) { said = (e as Error).message; assert(e instanceof LiquidsMeet, said); }
+    assert(about.test(said), said || 'went on');
+  };
+  refused(sodium, { T: 300, P: 1e5, fill: 0 }, /sodium has met air/);
+  refused(sodium, { T: 350, P: 1e5, fill: 0.3 }, /sodium has met water/);
+  refused({ T: 560, P: 1e7, fill: 0.7 }, sodium, /sodium has met water/, { area: 2e-5, to: 1 });
+  refused({ T: 300, P: 5e5, fill: 0 }, { ...sodium, P: 1e5, coolant: NAK }, /NaK has met air/, { from: 3.5, to: 3.8 });
+  const sim = pair(sodium, { T: 300, P: 1e5, fill: 0 }), room = sim.state.flowNodes.get('b')!.fluid;
+  room.ncg!.N2 += room.ncg!.O2; room.ncg!.O2 = 0;
+  keeps(sim, 60);
+  assert(sim.state.spills!.get('sodium-on-b')!.mass > 500, 'none on the floor');
+});
 
 test('water at 100 bar into hot salt is steam, and its heat comes from the salt', () => {
   const sim = pair({ T: 560, P: 1e7, fill: 0.7 }, { T: 800, P: 3e5, fill: 0.5, coolant: NITRATE }, { area: 2e-5, to: 1 });

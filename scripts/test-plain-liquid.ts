@@ -1,12 +1,12 @@
 /**
- * Molten salt and lead (simulation/plain-liquid.ts): that each liquid's
+ * Molten salt, lead and sodium (simulation/plain-liquid.ts): that each liquid's
  * properties agree with one another and with the tables they came from, and
  * that a pumped loop of it carries its heat.
  *
  *   npx tsx scripts/test-plain-liquid.ts
  */
 import { assert, assertBetween, buildSim, buildSimFromFile, flowRate, report, run, test, totalMassAndEnergy, type Sim } from './lib/sim-harness';
-import { FLIBE, LEAD, LEAD_BISMUTH, NITRATE } from '../src/simulation/plain-liquid';
+import { FLIBE, LEAD, LEAD_BISMUTH, NAK, NITRATE, SODIUM } from '../src/simulation/plain-liquid';
 import { forcedNusselt } from '../src/simulation/plain-convection';
 import { drawViscosity, type DrawComposition } from '../src/simulation/operators/connection-hydraulics';
 import { criticalFlow } from '../src/simulation/critical-flow';
@@ -15,7 +15,7 @@ import type { Coolant } from '../src/simulation/coolant';
 import type { FlowNode } from '../src/simulation/types';
 import type { Connection, PlantComponent } from '../src/types';
 
-const ALL = [NITRATE, FLIBE, LEAD, LEAD_BISMUTH];
+const ALL = [NITRATE, FLIBE, LEAD, LEAD_BISMUTH, SODIUM, NAK];
 const near = (a: number, b: number, tol: number, what: string): void => assertBetween(a, b - Math.abs(b) * tol, b + Math.abs(b) * tol, what);
 
 test('fits give the reference values', () => {
@@ -24,6 +24,62 @@ test('fits give the reference values', () => {
   near(LEAD_BISMUTH.saturatedLiquidDensity(850), 9965.95, 1e-4, 'LBE density');
   near(NITRATE.saturatedLiquidDensity(673.15), 1835.6, 1e-4, 'nitrate density');
   near(NITRATE.liquidSpecificHeat(673.15), 1511.8, 1e-4, 'nitrate cp');
+});
+
+test('sodium and NaK against their tables', () => {
+  // ANL/RE-95/2: T, kg/m3, J/kg-K, Pa, latent kJ/kg and kg/m3 of the vapour
+  for (const [T, rho, cp, P, L, vapour] of [[500, 897, 1334, 0.0899, 4435, 5.03e-7], [800, 828, 1260, 941, 4197, 3.43e-3], [1000, 781, 1252, 19950, 4025, 0.0603],
+    [1200, 732, 1279, 150400, 3838, 0.394], [1400, 680, 1340, 629800, 3633, 1.48]]) {
+    near(SODIUM.saturatedLiquidDensity(T), rho, 0.01, `density at ${T} K`); near(SODIUM.liquidSpecificHeat(T), cp, 0.01, `cp at ${T} K`);
+    if (T < 800) continue;
+    near(SODIUM.saturationPressure(T), P, 0.05, `vapour pressure at ${T} K`); near(SODIUM.heatOfVaporization(T), L * 1e3, 0.08, `latent heat at ${T} K`);
+    near(SODIUM.saturatedVaporDensity(T), vapour, 0.12, `vapour density at ${T} K`);
+  }
+  near(SODIUM.saturationTemperature(101325), 1154.7, 1e-3, 'boils');
+  near(SODIUM.saturatedLiquidEnergy(1000) - SODIUM.saturatedLiquidEnergy(600), 506e3, 5e-3, 'heat from 600 to 1000 K');
+  near(SODIUM.liquidThermalConductivity(823), 62, 0.01, 'k'); near(SODIUM.liquidViscosity(823), 2.25e-4, 0.03, 'viscosity');
+  // The handbook, at 100 and 550 C
+  for (const [t, rho, k, mu, sound] of [[100, 855.6, 23.2, 5.333e-4, 1998], [550, 749.5, 26.1, 1.816e-4, 1759]]) {
+    near(NAK.saturatedLiquidDensity(t + 273.15), rho, 0.01, 'NaK density'); near(NAK.liquidThermalConductivity(t + 273.15), k, 0.01, 'NaK k');
+    near(NAK.liquidViscosity(t + 273.15), mu, 0.02, 'NaK viscosity'); near(NAK.bulkModulus(t), rho * sound ** 2, 0.02, 'NaK stiffness');
+  }
+  near(NAK.saturationTemperature(101325), 1058, 2e-3, 'NaK boils');
+});
+
+test('heat to boiling sodium', () => {
+  const at = (bar: number, over: number): { wettedFraction: number; h_phaseChange: number } => {
+    const Ts = SODIUM.saturationTemperature(bar * 1e5); return SODIUM.boils!(Ts, bar * 1e5, Ts + over, 0.01);
+  };
+  // Measured on nickel (OSTI 4657589): 122,000 Btu/h-ft2 at 10 F over and 400 mm Hg, 152,500 at 60 F and 66 mm
+  assertBetween(at(0.533, 5.6).h_phaseChange * 5.6, 2e5, 8e5, 'W/m2 at 0.53 bar'); assertBetween(at(0.088, 33).h_phaseChange * 33, 2e5, 1e6, 'W/m2 at 0.09 bar');
+  // Noyes's burnout at one atmosphere, 1.9e6 Btu/h-ft2
+  let most = 0, last = 0;
+  for (let over = 1; over < 1000; over *= 1.02) {
+    const { wettedFraction, h_phaseChange } = at(1.01325, over), q = h_phaseChange * over;
+    assert(q > 0 && (last === 0 || Math.abs(Math.log(q / last)) < 0.25), `a step at ${over.toFixed(0)} K over: ${last} to ${q}`);
+    assert(over < 600 || wettedFraction === 0, 'still wet'); most = Math.max(most, q); last = q;
+  }
+  near(most, 5.99e6, 0.03, 'burnout'); assert(last < 3e5 && last < 0.05 * most, `${last} W/m2 through the film`);
+});
+
+test('sodium boils on a heater a few degrees past its boiling point', () => {
+  const sim = buildSim([['t', { id: 't', type: 'tank', label: 't', position: { x: 0, y: 0 }, rotation: 0, elevation: 0, width: 2, height: 4, wallThickness: 0.05,
+    pressureRating: 200, fillLevel: 0.5, fluid: { temperature: 1150, pressure: 1.05e5, phase: 'liquid', quality: 0, flowRate: 0, coolant: 'sodium' },
+    ports: [] } as unknown as PlantComponent]], []);
+  const s = sim.state, n = (): FlowNode => sim.state.flowNodes.get('t')!;
+  s.thermalNodes.clear(); s.thermalConnections = []; s.convectionConnections = [];
+  s.thermalNodes.set('heater', { id: 'heater', label: 'heater', temperature: 1110, mass: 200, specificHeat: 500, thermalConductivity: 20, characteristicLength: 0.01,
+    surfaceArea: 10, heatGeneration: 2e6, maxTemperature: 3000 } as never);
+  s.convectionConnections.push({ id: 'h', thermalNodeId: 'heater', flowNodeId: 't', surfaceArea: 10 } as never);
+  const gas = (): number => 1 - n().fluid.mass * (1 - n().fluid.quality) / SODIUM.saturatedLiquidDensity(n().fluid.temperature) / n().volume;
+  run(sim, 60, 0.5);
+  const a = { U: n().fluid.internalEnergy, x: n().fluid.quality, T: n().fluid.temperature };
+  run(sim, 150, 0.5);
+  const f = n().fluid, boiled = f.mass * (f.quality - a.x);
+  near(f.internalEnergy - a.U, 3e8, 0.02, 'J from the heater');
+  assert(boiled > 0.5 && f.pressure > SODIUM.saturationPressure(f.temperature), `${boiled.toFixed(2)} kg boiled`);
+  assertBetween(sim.state.thermalNodes.get('heater')!.temperature - SODIUM.saturationTemperature(f.pressure), -20, 30, 'K the heater is past boiling');
+  console.log(`  ${f.temperature.toFixed(0)} K, ${(f.pressure / 1e5).toFixed(2)} bar, ${boiled.toFixed(1)} kg boiled, ${(100 * gas()).toFixed(0)}% gas`);
 });
 
 test('heat to metals and salts by their own laws', () => {

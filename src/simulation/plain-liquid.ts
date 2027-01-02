@@ -1,12 +1,17 @@
 /**
- * Molten salts and heavy metals: liquids that stay far from boiling.
+ * Molten salts and liquid metals. Salt and lead stay far from boiling; sodium
+ * and its alloy with potassium may not.
  *
  * Each is a handful of published fits (density, heat capacity, conductivity,
  * viscosity, the speed of sound) and everything else follows from them in
  * closed form, so that energy, pressure and volume agree with one another. The
  * vapour is an ideal gas in equilibrium with the liquid, with one latent heat:
  * the slope of ln P over 1/T. There is next to none of it, and it is here so
- * that a part-full tank is the same kind of node whatever it holds.
+ * that a part-full tank is the same kind of node whatever it holds. For sodium,
+ * which does boil, the one latent heat is that at its boiling point and the
+ * vapour's weight the one that goes with it (a sixth of its atoms go in pairs
+ * there): pressure, latent heat and vapour density are then within 1%, 7% and 8%
+ * of the tables from 850 to 1400 K, and agree with one another exactly.
  *
  * Freezing happens over a range of temperature, in which the liquid's heat
  * capacity holds the heat of fusion as well, so how much of it is solid follows
@@ -15,7 +20,7 @@
  * viscosity climbs nine decades as it sets. One node has one temperature, so a
  * pipe sets all through at once and not from its wall inwards.
  *
- * Boiling these is not modelled. Ranges and sources are in
+ * Boiling salt or lead is not modelled. Ranges and sources are in
  * docs/liquid-metal-and-salt-coolants.md.
  */
 import type { Coolant } from './coolant';
@@ -45,6 +50,9 @@ export interface PlainLiquid {
   /** Pa: [0]·exp(-[1]/T). */
   vapour: [number, number];
   breaksDown?: Coolant['breaksDown'];
+  reacts?: Coolant['reacts'];
+  /** It may boil: see `boils` below. */
+  boils?: boolean;
   conductivity(T: number): number;
   viscosity(T: number): number;
   surfaceTension(T: number): number;
@@ -58,6 +66,15 @@ const COLDEST = 200;
 /** ln of how much stiffer the solid is than the liquid: a metre a day down a
  *  pipe that ran at metres a second. */
 const SET = 20.7;
+/** m, the cavities in a wall that boiling starts from, and W/m2 at which they
+ *  are as hot as that asks. Massachusetts data for sodium on nickel (OSTI
+ *  4657589, 1965): 6 K over at 0.53 bar and 33 K at 0.09, at 0.4 MW/m2. */
+const CAVITY = 7e-5, CAVITY_FLUX = 4e5;
+/** K over boiling past which no liquid touches the wall. A guess: what little
+ *  there is on sodium says some hundreds. */
+const ALL_DRY = 500;
+/** Of a clean metal's surface and a steel wall, between them. */
+const SHINE = 0.15;
 const BOLTZMANN = 1.380649e-23, AVOGADRO = 6.02214076e23;
 
 export function plainLiquid(d: PlainLiquid): Coolant {
@@ -163,13 +180,41 @@ export function plainLiquid(d: PlainLiquid): Coolant {
     5 / 16 * Math.sqrt(Math.PI * (M / AVOGADRO) * BOLTZMANN * T) / (Math.PI * VAPOUR_DIAMETER ** 2);
   const vaporConductivity = (T: number): number => 15 / 4 * Rv * vaporViscosity(T);
 
+  /**
+   * Heat to it boiling on a wall at Tw, from Ts. A bubble has to push back the
+   * liquid's skin to leave its cavity, which takes the wall 2 sigma / (r dP/dT)
+   * past boiling; more flux takes a little more. Up to the critical flux, by
+   * Noyes (1963): 6 MW/m2 at 1 bar, as in his abstract. (Later data fall some way
+   * short of it. In a channel it is running dry that matters, which the liquid
+   * left in the node decides and not this.) Past it the wall dries by stages
+   * to a film of vapour, as water's does.
+   */
+  const boils = (Ts: number, _P: number, Tw: number, D: number): { wettedFraction: number; h_phaseChange: number } => {
+    const dT = Tw - Ts;
+    if (!(dT > 0)) return { wettedFraction: 1, h_phaseChange: 0 };
+    const sigma = Math.max(1e-3, d.surfaceTension(Ts)), lf = rhof(Ts), lg = rhog(Ts), k = d.conductivity(Ts);
+    const Pr = d.viscosity(Ts) * cp(Ts) / k;
+    const critical = 0.144 * latent * Math.sqrt(lg * (lf - lg)) * (9.81 * sigma / lf) ** 0.25 * Pr ** -0.245;
+    const needs = 2 * sigma / CAVITY / (P(Ts) * B / (Ts * Ts)), flux = CAVITY_FLUX * (dT / needs) ** 3;
+    const atCritical = needs * Math.cbrt(critical / CAVITY_FLUX);
+    const s = Math.min(1, Math.max(0, Math.log(dT / atCritical) / Math.max(Math.LN2, Math.log(ALL_DRY / atCritical))));
+    const wettedFraction = 1 - s * s * (3 - 2 * s);
+    const boiling = Math.min(flux, critical) / dT;
+    if (wettedFraction === 1) return { wettedFraction, h_phaseChange: boiling };
+    // Bromley, and what shines across
+    const Tf = Ts + dT / 2, thin = P(Ts) / (Rv * Tf);
+    const film = 0.62 * (vaporConductivity(Tf) ** 3 * thin * (lf - thin) * 9.81 * (latent + 0.4 * cpg * dT) / (D * vaporViscosity(Tf) * dT)) ** 0.25;
+    const shines = SHINE * 5.67e-8 * (Tw ** 4 - Ts ** 4) / dT;
+    return { wettedFraction, h_phaseChange: wettedFraction * boiling + (1 - wettedFraction) * (film + 0.75 * shines) };
+  };
+
   return {
     id: d.id, name: d.name, molarMass: M,
     criticalTemperature: top, criticalPressure: P(top), triplePoint: COLDEST, freezes: T0, solidFraction: solid,
     slopeCentreTop: top - 1, slopeTop: top - 0.5,
     flashing: { from: T0, to: top - 0.5, step: (top - 0.5 - T0) / Math.round((top - 0.5 - T0) / 2) },
     densest: rhof(T0), coldest: COLDEST, oxidises: false, boilingCurve: false,
-    ...(d.breaksDown ? { breaksDown: d.breaksDown } : {}),
+    ...(d.breaksDown ? { breaksDown: d.breaksDown } : {}), ...(d.reacts ? { reacts: d.reacts } : {}), ...(d.boils ? { boils } : {}),
 
     calculateState,
     modelMinSpecificEnergy: () => uf(COLDEST),
@@ -296,3 +341,41 @@ export const FLIBE = plainLiquid({
   viscosity: T => 1.16e-4 * Math.exp(3755 / T),
   surfaceTension: T => Math.max(0, 0.2958 - 1.2e-4 * T),
 });
+
+/** What is said when either of these gets out. */
+const ALKALI = 'It burns in air, and with water it gives hydrogen and a great deal of heat';
+
+/** Sodium: Fink and Leibowitz, ANL/RE-95/2 (1995). Density and the speed of
+ *  sound are straight lines through theirs, within 1% and 1.5% to 1400 K. */
+export const SODIUM = plainLiquid({
+  id: 'sodium', name: 'sodium', molarMass: 0.02591, freezes: 371, top: 1800,
+  solid: { range: 2, fusion: 1.132e5, cp: 1300 },
+  density: [1016.6, 0.2364],
+  cp: [1658.2, -0.8479, 4.4541e-4, -2.9926e6],
+  sound: [2725.8, 0.5393],
+  vapour: [101325 * Math.exp(12095 / 1154.7), 12095],
+  boils: true, reacts: ALKALI,
+  conductivity: T => 124.67 + T * (-0.11381 + T * (5.5226e-5 - T * 1.1842e-8)),
+  viscosity: T => Math.exp(-6.4406 - 0.3958 * Math.log(T) + 556.835 / T),
+  surfaceTension: T => 0.2405 * Math.max(0, 1 - T / 2503.7) ** 1.126,
+});
+
+/** Sodium with 78% potassium by weight, which is liquid in an unheated room:
+ *  Sodium-NaK Engineering Handbook, vol. I (1972). Its heat of fusion and the
+ *  solid's heat capacity are estimates from the two metals', and so is the
+ *  weight of its vapour, which is mostly potassium. */
+export const NAK = plainLiquid({
+  id: 'nak', name: 'NaK', molarMass: 0.040, freezes: 260.5, top: 1600,
+  solid: { range: 2, fusion: 6.5e4, cp: 900 },
+  density: [944.2, 0.2392],
+  cp: [1148.7, -0.755, 5.068e-4, 0],
+  sound: [2195.3, 0.53],
+  vapour: [101325 * 10 ** 4.114, 10024],
+  boils: true, reacts: ALKALI,
+  conductivity: T => 21.4 + 2.07e-2 * (T - 273.15) - 2.2e-5 * (T - 273.15) ** 2,
+  viscosity: T => nakViscosity((944.2 - 0.2392 * T) / 1000, T),
+  surfaceTension: T => Math.max(0, 0.1264 - 6.3e-5 * T),
+});
+function nakViscosity(rho: number, T: number): number {
+  return 1e-3 * Math.cbrt(rho) * Math.min(0.116 * Math.exp(688 * rho / T), 0.082 * Math.exp(979 * rho / T));
+}

@@ -253,13 +253,16 @@ function colorReferenceTemp(steamPressure: number): number {
 /**
  * Salts and metals: what each looks like, from just melted to 800 C. Nitrate
  * melts straw-coloured and darkens as it is heated, FLiBe is nearly clear
- * (tinted here so as to be seen), and lead is a bright grey.
+ * (tinted here so as to be seen), lead is a bright grey, and
+ * sodium and NaK are brighter.
  */
 const PLAIN_LIQUID_COLORS: Record<string, [RGB, RGB]> = {
   nitrate: [{ r: 226, g: 200, b: 112 }, { r: 190, g: 110, b: 40 }],
   flibe: [{ r: 96, g: 176, b: 150 }, { r: 170, g: 232, b: 190 }],
   lead: [{ r: 104, g: 108, b: 122 }, { r: 190, g: 184, b: 186 }],
   'lead-bismuth': [{ r: 112, g: 98, b: 124 }, { r: 200, g: 178, b: 200 }],
+  sodium: [{ r: 186, g: 188, b: 180 }, { r: 236, g: 206, b: 160 }],
+  nak: [{ r: 160, g: 184, b: 200 }, { r: 214, g: 200, b: 190 }],
 };
 
 /** The colours of a salt or metal and of the gas over it, and the share of the

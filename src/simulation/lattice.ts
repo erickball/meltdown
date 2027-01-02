@@ -137,6 +137,8 @@ function liquidAtoms(id: string, heavy: number): Record<string, number> {
     // 60% NaNO3, 40% KNO3 by weight
     case 'nitrate': { const a = 600 / 84.99, b = 400 / 101.1; return { Na23: a, K: b, N14: a + b, O16: 3 * (a + b) }; }
     case 'lead': return { Pb: 1000 / 207.2 };
+    case 'sodium': return { Na23: 1000 / 22.99 };
+    case 'nak': return { K: 778 / 39.1, Na23: 222 / 22.99 };
     case 'lead-bismuth': return { Pb: 445 / 207.2, Bi209: 555 / 208.98 };
   }
   throw new Error(`[Lattice] what neutrons do in a coolant called '${id}' is not known: add its atoms to liquidAtoms in lattice.ts`);

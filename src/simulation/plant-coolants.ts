@@ -26,6 +26,14 @@ export function portCoolant(component: PlantComponent, portId: string): string |
   return coolantById(id) === WATER ? undefined : id;
 }
 
+/** Why rods so clad cannot stand in that liquid, or null if they can. (Sodium
+ *  takes the oxygen out of zircaloy's skin and hydrides it: steel is what has been used.) */
+export function amongRods(coolant: string, clad: string | undefined): string | null {
+  const metal = ['lead', 'lead-bismuth', 'sodium', 'nak'].includes(coolant);
+  if (!metal) return 'among fuel rods it has to be water or a liquid metal';
+  return clad === 'stainless-steel' ? null : `zircaloy does not last in hot ${coolantById(coolant).name}, so rods in it need steel cladding`;
+}
+
 /** Why this component cannot hold that liquid, or null if it can. */
 export function cannotHold(c: PlantComponent, coolant: string, plant: PlantState, port = ''): string | null {
   if (coolantById(coolant) === WATER) return null;
@@ -39,8 +47,8 @@ export function cannotHold(c: PlantComponent, coolant: string, plant: PlantState
     { fuelRodCount?: number; fuelForm?: string; cladMaterial?: string } | undefined;
   if ((c.type === 'reactorVessel' || c.type === 'coreBarrel') && (core?.fuelRodCount ?? 0) > 0) {
     if (core!.fuelForm !== 'pebbles') {
-      if (coolant !== 'lead' && coolant !== 'lead-bismuth') return `${who}: among fuel rods it has to be water, lead or lead-bismuth`;
-      return core!.cladMaterial === 'stainless-steel' ? null : `${who}: lead dissolves zircaloy, so rods in it need steel cladding`;
+      const no = amongRods(coolant, core!.cladMaterial);
+      return no && `${who}: ${no}`;
     }
     // (Nitrate burns hot graphite; what metal does between pebbles is not modelled)
     if (coolant !== 'flibe') return `${who}: among pebbles it has to be FLiBe`;

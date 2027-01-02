@@ -14,6 +14,9 @@
  *    is the room's own water again.
  *  - Two liquids neither of which is water: still not modelled, and the run
  *    stops (requireSameCoolant). So does more water than the salt can boil.
+ *  - SODIUM OR NaK MEETING AIR OR WATER: they burn, which is not modelled
+ *    either, and the run stops (requireQuiet). In a room of nitrogen or argon
+ *    they lie on the floor as lead does.
  *
  * ONE SCALE TO THE OTHER. Water's energy is counted from liquid water at its
  * triple point and a gas's from gas at absolute zero. For thin steam the two
@@ -49,6 +52,26 @@ export function requireBoils(from: FlowNode, to: FlowNode, what: string): void {
   throw new LiquidsMeet(`[Coolant] ${what}: water from '${from.id}' is running into '${to.id}', whose ${coolantOf(to).name} ` +
     `is down to ${(T - 273.15).toFixed(0)} °C and no longer boils it at ${(P / 1e5).toFixed(1)} bar. ` +
     `Water standing in it is not modelled, so the run stops here.`);
+}
+
+/** Share of a room's gas, by moles, that oxygen or steam has to be to count: an inerted cell keeps a percent or so. */
+const ENOUGH_TO_BURN = 0.02;
+
+/** Sodium or NaK coming to where it would burn, or what burns it coming to it:
+ *  `liquid` and `gas` kg/s run from `from` into `to`. */
+export function requireQuiet(from: FlowNode, to: FlowNode, liquid: number, gas: number, what: string): void {
+  const a = coolantOf(from), b = coolantOf(to);
+  if (a === b || !(a.reacts || b.reacts)) return;
+  // (A whiff through a closed valve is none; the metal's vapour goes with the cover gas, and is next to nothing)
+  const metal = a.reacts ? a : b, other = a.reacts ? to : from, runs = a.reacts ? liquid : liquid + gas;
+  if (!(runs > 1e-3)) return;
+  const f = other.fluid, ncg = f.ncg, n = ncg ? totalMoles(ncg) : 0;
+  const steam = f.phase === 'vapor' ? f.mass / M_H2O_KG_PER_MOL : 0;
+  const wet = f.phase !== 'vapor' || steam > ENOUGH_TO_BURN * (n + steam), air = (ncg?.O2 ?? 0) > ENOUGH_TO_BURN * (n + steam);
+  // Open ground has air over it whatever its node says
+  if (!wet && !air && !other.isBoundary) return;
+  throw new LiquidsMeet(`[Coolant] ${what}: ${metal.name} has met ${f.phase !== 'vapor' ? 'water' : air || other.isBoundary ? 'air' : 'steam'} ` +
+    `between '${from.id}' and '${to.id}'. ${metal.reacts}. That is not modelled yet, so the run stops here.`);
 }
 
 /** The gas share of a flow as the pressure solve has it: mass fraction, moles
