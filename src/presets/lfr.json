@@ -165,14 +165,15 @@
         "fuelForm": "rods",
         "enrichment": 0.003,
         "thermalPower": 300000000.0,
-        "actualFuelRodCount": 21717,
+        "actualFuelRodCount": 21703,
         "rodDiameter": 10.5,
         "cladThickness": 0.6,
         "cladMaterial": "stainless-steel",
         "steelFraction": 0.05,
         "fuelMaterial": "UO2",
         "plutonium": 0.17,
-        "excessReactivity": 0.03
+        "excessReactivity": 0.03,
+        "rodPitch": 13.4
       }
     ],
     [
@@ -192,12 +193,12 @@
         "speed": 1,
         "ratedFlow": 25800.0,
         "ratedHead": 2.25,
-        "orientation": "left-right",
+        "orientation": "right-left",
         "ports": [
           {
             "id": "pump-1-inlet",
             "position": {
-              "x": -0.5,
+              "x": 0.5,
               "y": 0
             },
             "direction": "in"
@@ -205,7 +206,7 @@
           {
             "id": "pump-1-outlet",
             "position": {
-              "x": 0.5,
+              "x": -0.5,
               "y": 0
             },
             "direction": "out"
@@ -213,7 +214,7 @@
           {
             "id": "pump-1-outlet2",
             "position": {
-              "x": 0.3,
+              "x": -0.3,
               "y": -0.3
             },
             "direction": "out"
@@ -925,7 +926,7 @@
           {
             "id": "fwh-lp-1-shell-1",
             "position": {
-              "x": -1.1,
+              "x": -1.55,
               "y": -3
             },
             "direction": "both"
@@ -933,7 +934,7 @@
           {
             "id": "fwh-lp-1-shell-2",
             "position": {
-              "x": 1.1,
+              "x": 1.55,
               "y": 3
             },
             "direction": "both"
@@ -1946,13 +1947,13 @@
         "type": "pipe",
         "label": "Pipe: Lead-Heated Boiler to Lead Pump",
         "position": {
-          "x": 53,
-          "y": 76
+          "x": 52.1,
+          "y": 78.0
         },
-        "rotation": 2.0344439357957027,
+        "rotation": 1.9347752833045408,
         "diameter": 1.2,
         "thickness": 0.02,
-        "length": 12.57,
+        "length": 12.6,
         "pressureRating": 20,
         "ports": [
           {
@@ -1982,8 +1983,8 @@
         },
         "elevation": 3.2,
         "endPosition": {
-          "x": 47.5,
-          "y": 87
+          "x": 48.9,
+          "y": 86.4
         },
         "endElevation": 0.6,
         "containedBy": "bui-1",
@@ -1999,13 +2000,13 @@
         "type": "pipe",
         "label": "Pipe: Lead Pump to Lead Vessel",
         "position": {
-          "x": 48.5,
-          "y": 87
+          "x": 47.1,
+          "y": 86.6
         },
-        "rotation": -2.572609495480449,
+        "rotation": -2.525295716193723,
         "diameter": 1.2,
         "thickness": 0.02,
-        "length": 12.97,
+        "length": 13.41,
         "pressureRating": 20,
         "ports": [
           {
@@ -2503,7 +2504,7 @@
       "fromElevation": 8.8,
       "toElevation": 0.2,
       "flowArea": 0.16,
-      "length": 7,
+      "length": 21,
       "resistanceCoeff": 1,
       "fromPhaseTolerance": 0
     },
@@ -2575,7 +2576,7 @@
       "fromElevation": 8.8,
       "toElevation": 0,
       "flowArea": 0.02,
-      "length": 6.6,
+      "length": 15,
       "resistanceCoeff": 1,
       "fromPhaseTolerance": 0
     },
@@ -2792,7 +2793,7 @@
       "fromElevation": -0.4769696007084727,
       "toElevation": -0.4769696007084727,
       "flowArea": 0.14,
-      "length": 8.4,
+      "length": 12,
       "resistanceCoeff": 2
     },
     {
@@ -2818,7 +2819,7 @@
       "fromElevation": 0,
       "toElevation": -0.8,
       "flowArea": 0.06,
-      "length": 6,
+      "length": 20,
       "resistanceCoeff": 300
     },
     {

@@ -89,7 +89,7 @@ test('no cover gas or aerosol comes out of nowhere into the full core', () => {
 test('only FLiBe goes among pebbles, and not among rods', () => {
   const no = (p: any): string => { try { buildSimFromPlantJson(p); } catch (e) { return (e as Error).message; } return ''; };
   assert(/has to be FLiBe/.test(no(plant({}, 'nitrate'))), no(plant({}, 'nitrate')));
-  assert(/only a core of pebbles/.test(no(plant({ fuelForm: 'rods' }))), no(plant({ fuelForm: 'rods' })));
+  assert(/among fuel rods it has to be/.test(no(plant({ fuelForm: 'rods' }))), no(plant({ fuelForm: 'rods' })));
 });
 
 report('salt-cooled pebble');

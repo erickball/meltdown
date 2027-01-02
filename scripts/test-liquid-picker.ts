@@ -85,7 +85,7 @@ test('a reactor vessel filled with FLiBe takes a core of pebbles, and not one of
   const core = { ...rest('core'), diameter: 1.9, height: 2.6, thermalPower: 35, pebbleDiameter: 40, pebbleCount: 134000, heavyMetalPerPebble: 1.5,
     enrichmentPct: 19.75, startCritical: true };
   const rods = b.m.addCoreToContainer(rv, { ...core, fuelForm: 'rods' });
-  assert(!rods.success && /only a core of pebbles/.test(rods.error ?? ''), `rods: ${rods.error}`);
+  assert(!rods.success && /among fuel rods it has to be/.test(rods.error ?? ''), `rods: ${rods.error}`);
   const pebbles = b.m.addCoreToContainer(rv, { ...core, fuelForm: 'pebbles' });
   assert(pebbles.success, `pebbles: ${pebbles.error}`);
   const sim = buildSim([...b.plant.components], b.plant.connections);

@@ -323,7 +323,8 @@ export function solveCore(p: LatticeParams, state: Partial<CoreState>, banks = 0
 }
 
 const reactivity = (k: number): number => 1 - 1 / k;
-function solveReactivity(p: LatticeParams, s: Partial<CoreState>, banks = 0): number {
+/** Worked out from the start, where latticeReactivity reads a table. */
+export function solveReactivity(p: LatticeParams, s: Partial<CoreState>, banks = 0): number {
   const c = solveCore(p, s, banks);
   return reactivity(c.around ? cylinderK(c.smeared, c.radius, c.height, c.around) : wholeCore(c.smeared, c.sphere, undefined, false).k);
 }

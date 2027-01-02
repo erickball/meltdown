@@ -15,8 +15,7 @@ import { solveMixtureState, vapourSpace } from './mixture-properties.js';
 import { WATER } from './coolant.js';
 import { mixtureCv } from './gas-properties.js';
 import { BOOTH_GAP, coreInventory } from './fission-products.js';
-import { deriveNeutronics, deriveControlRodWorth, latticeKeff, latticeReactivity, solveCore, LatticeParams } from './lattice.js';
-import { wholeCore } from './core-leakage.js';
+import { deriveNeutronics, deriveControlRodWorth, latticeKeff, latticeReactivity, solveReactivity, LatticeParams } from './lattice.js';
 import {
   computeReactivityComponents, neutronSourceRate, normalizedNeutronSource,
   FISSION_ENERGY, DECAY_HEAT_GROUPS, LEGACY_DECAY_HEAT_GROUPS_V1, LEGACY_DECAY_HEAT_GROUPS_V2, migrateDecayHeatPools,
@@ -664,7 +663,7 @@ test('the table reactivity is read from agrees with working the core out there',
     [PEBBLE_LATTICE, { fuelTemp: 1290, coolantDensity: 0.4, moderatorTemp: 1110 }],
     [CANDU_LATTICE, { fuelTemp: 700, coolantDensity: 130, coolantTemp: 590 }],
   ] as const) {
-    const c = solveCore(p, s), direct = 1 - 1 / wholeCore(c.smeared, c.sphere, c.around).k, read = latticeReactivity(p, s);
+    const direct = solveReactivity(p, s), read = latticeReactivity(p, s);
     assert(Math.abs(read - direct) < 3e-3, `table ${(read * 1e5).toFixed(0)} pcm, worked out ${(direct * 1e5).toFixed(0)}`);
   }
 });

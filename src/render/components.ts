@@ -5554,12 +5554,6 @@ export function drawFlowArrow(
     angle += Math.PI;
   }
 
-  // Calculate arrow size based on mass flow rate (square root scaling)
-  // Scale: 0 kg/s -> 8px, 10000 kg/s -> 80px (sqrt(10000) = 100, so 8 + 100*0.72 = 80)
-  const massFlow = Math.min(10000, Math.abs(conn.massFlowRate));
-  const baseArrowSize = Math.max(8, 8 + Math.sqrt(massFlow) * 0.72);
-  const arrowSize = baseArrowSize * perspectiveMultiplier;
-
   // Flow velocity from the upstream node's bulk density: erosion/vibration
   // territory earns a pulsing halo around the arrow (orange = high, red =
   // very high or choked). Thresholds sit above normal full-power service
@@ -5573,6 +5567,13 @@ export function drawFlowArrow(
   const velocity = rho > 0 && conn.flowArea > 0
     ? Math.abs(conn.massFlowRate) / (rho * conn.flowArea)
     : 0;
+
+  // Arrow size goes as the square root of the flow:
+  // 0 kg/s -> 8px, 10000 kg/s -> 80px (sqrt(10000) = 100, so 8 + 100*0.72 = 80).
+  // Salt and metal go by their volume, or a loop of lead is nothing but arrows.
+  const massFlow = Math.min(10000, Math.abs(conn.massFlowRate) / Math.max(1, rho / 1000));
+  const arrowSize = (8 + Math.sqrt(massFlow) * 0.72) * perspectiveMultiplier;
+
   const [warnVel, dangerVel] =
     upstream.fluid.phase === 'liquid' ? [20, 35] :
     upstream.fluid.phase === 'vapor' ? [90, 180] : [30, 60];

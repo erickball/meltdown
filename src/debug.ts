@@ -1691,6 +1691,9 @@ export function updateComponentDetail(
           if (barrel.enrichment !== undefined) {
             html += `<div class="detail-row"><span class="detail-label">Enrichment:</span><span class="detail-value">${((barrel.enrichment as number) * 100).toFixed(1)}% U-235 ${barrel.fuelForm === 'pebbles' ? '' : barrel.fuelMaterial ?? ''}</span></div>`;
           }
+          if (barrel.plutonium) {
+            html += `<div class="detail-row"><span class="detail-label">Plutonium:</span><span class="detail-value">${((barrel.plutonium as number) * 100).toFixed(1)}% of metal</span></div>`;
+          }
           if (barrel.activeFuelHeight !== undefined) {
             html += `<div class="detail-row"><span class="detail-label">Active Height:</span><span class="detail-value">${(barrel.activeFuelHeight as number).toFixed(2)} m</span></div>`;
           }
@@ -2687,7 +2690,11 @@ export function updateComponentDetail(
 
   if (editBtn) {
     editBtn.addEventListener('click', () => {
-      if (componentEditCallback) {
+      // A core is laid out from the vessel it stands in
+      const component = plantState.components.get(componentId) as { type: string; containedBy?: string } | undefined;
+      const vessel = component?.type === 'coreBarrel' && component.containedBy;
+      if (vessel) coreEditCallback?.(vessel);
+      else if (componentEditCallback) {
         componentEditCallback(componentId);
       }
     });

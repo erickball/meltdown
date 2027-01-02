@@ -3509,7 +3509,7 @@ function init() {
         tooltip: 'A 300 MWt fast reactor cooled by molten lead at 1.2 bar, in at 400 C and out at 480 C, ' +
           'about the size of the ALFRED design. Plutonium oxide fuel in steel cladding, and no moderator: ' +
           'the core answers to its own expansion and to the lead round it. One boiler makes steam for about ' +
-          '115 MW. Lead freezes at 327 C, so the feedwater is heated to 335 C with live steam first.',
+          '125 MW. Lead freezes at 327 C, so the feedwater is heated to 335 C with live steam first.',
       },
       {
         label: 'Xe-100', data: xe100PresetData,
