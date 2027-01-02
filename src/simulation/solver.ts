@@ -1120,7 +1120,14 @@ export function cloneSimulationState(state: SimulationState): SimulationState {
     const clone = { ...v };
     if (v.oxidation) clone.oxidation = { ...v.oxidation };
     if (v.steelOxidized) clone.steelOxidized = { ...v.steelOxidized };
-    if (v.fissionProducts) clone.fissionProducts = { ...v.fissionProducts };
+    // The per-class inventory is integrated, so it needs a copy of its own:
+    // shared, all six RK stages would book their release into one object and
+    // the fuel would lose six times what the gas gained (the bug the OTSG
+    // partition, graphiteOxidation and the aerosol deposit each hit).
+    // `initial` is never integrated and is deliberately shared.
+    if (v.fissionProducts) {
+      clone.fissionProducts = { ...v.fissionProducts, inventory: { ...v.fissionProducts.inventory } };
+    }
     if (v.metal) clone.metal = { ...v.metal };
     if (v.ice) clone.ice = { ...v.ice };
     if (v.fuelPool) clone.fuelPool = { ...v.fuelPool };

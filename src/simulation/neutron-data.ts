@@ -1,5 +1,5 @@
 /**
- * Cross sections of each nuclide in 44 energy groups (ENDF/B-VIII.0), from
+ * Cross sections of each nuclide in 51 energy groups (ENDF/B-VIII.0), from
  * neutron-data.json, which scripts/build-neutron-data.py makes.
  *
  * A nuclide's cross sections depend on its temperature, which widens its
@@ -35,6 +35,8 @@ export interface Microscopic {
 
 export interface Nuclide {
   name: string; awr: number; potential: number; sigma0: number[]; fissionable: boolean;
+  /** The part of its potential scattering that is background to others' resonances, barns by group. */
+  clears: Float64Array;
   nu: Float64Array; chi: Float64Array; multiplied: Float64Array; beta: number; lambda: number;
   /** Where each row of `scatter` starts and how long it is, over all temperatures. */
   first: Int32Array; length: Int32Array;
@@ -43,6 +45,19 @@ export interface Nuclide {
 }
 
 const G = GROUPS;
+
+/**
+ * How much of its scattering a nucleus of this mass counts for in the background, by
+ * group. Hydrogen knocks a neutron clear of a resonance at one blow. A heavy nucleus
+ * takes so little of its energy that off a wide resonance it is often still inside.
+ * The table is for U-238's resonances, and is used for all.
+ */
+export function clearing(awr: number): Float64Array {
+  const { awr: masses, share } = (raw as unknown as { clearing: { awr: number[]; share: number[][] } }).clearing;
+  const [i, w] = between(masses.map(Math.log), Math.log(awr), false), j = Math.min(i + 1, masses.length - 1);
+  return Float64Array.from({ length: G }, (_, g) => (1 - w) * share[i][g] + w * share[j][g]);
+}
+
 const known = new Map<string, Nuclide>();
 
 export function nuclide(name: string): Nuclide {
@@ -71,6 +86,7 @@ function build(name: string): Nuclide {
 
   return {
     name, awr: r.awr, potential: r.potential, sigma0: r.sigma0, fissionable: !!r.fission,
+    clears: clearing(r.awr).map(s => s * r.potential),
     nu: vec(r.nu), chi: vec(r.chi), multiplied: vec(r.multiplied), beta: r.beta ?? 0, lambda: r.lambda ?? 0,
     first, length: Int32Array.from(first, (f, g) => last[g] - f + 1),
     at(temperature, background) {

@@ -16,7 +16,9 @@ import {
   FissionProductReleaseOperator,
 } from '../src/simulation/operators/rate-operators';
 import type { ThermalNode, SimulationState } from '../src/simulation/types';
-import { emptyGasComposition } from '../src/simulation/gas-properties';
+import { emptyGasComposition, type GasSpecies } from '../src/simulation/gas-properties';
+import { BOOTH_GAP, CLASS_SCALE, coreInventory, FP_SPECIES } from '../src/simulation/fission-products';
+import type { ThermalNodeRates } from '../src/simulation/rk45-solver';
 
 let failures = 0;
 function check(name: string, cond: boolean, detail: string) {
@@ -78,7 +80,10 @@ function makeFuelNode(T: number): ThermalNode {
 // --- Test 3: fission-product release ----------------------------------------
 function makeReleaseState(T_fuel: number): SimulationState {
   const fuel = makeFuelNode(T_fuel);
-  fuel.fissionProducts = { nobleGas: 700, volatile: 250, associatedCoolantNode: 'coolant' };
+  fuel.fissionProducts = {
+    inventory: coreInventory(1e9), initial: coreInventory(1e9), booth: BOOTH_GAP,
+    associatedCoolantNode: 'coolant',
+  };
   const state: any = {
     time: 0,
     thermalNodes: new Map([[fuel.id, fuel]]),
@@ -105,19 +110,36 @@ function makeReleaseState(T_fuel: number): SimulationState {
   const hotRates = op.computeRates(hot);
   const fuelRates = hotRates.thermalNodes.get('fuel')!;
   const coolRates = hotRates.flowNodes.get('coolant')!;
-  check('hot fuel releases noble gas', (fuelRates.dFpNobleGas ?? 0) < -1e-3,
-    `dNG=${fuelRates.dFpNobleGas}`);
+  const held = coreInventory(1e9);
+  /** The fraction of class `sp` the fuel is letting go of per second. */
+  const frac = (r: ThermalNodeRates | undefined, sp: GasSpecies) =>
+    Math.abs(r?.dFp?.[sp] ?? 0) / held[sp]!;
+  check('hot fuel releases noble gas', (fuelRates.dFp?.Xe ?? 0) < -1e-3,
+    `dXe=${fuelRates.dFp?.Xe}`);
   check('release conserves moles (fuel loss = coolant gain)',
-    Math.abs((fuelRates.dFpNobleGas ?? 0) + (coolRates.dNcg?.Xe ?? 0)) < 1e-12 &&
-    Math.abs((fuelRates.dFpVolatile ?? 0) + (coolRates.dNcg?.Cs ?? 0)) < 1e-12,
-    `Xe ${coolRates.dNcg?.Xe} vs ${fuelRates.dFpNobleGas}; Cs ${coolRates.dNcg?.Cs} vs ${fuelRates.dFpVolatile}`);
-  check('volatiles release slower than noble gases',
-    Math.abs(fuelRates.dFpVolatile ?? 0) / 250 < Math.abs(fuelRates.dFpNobleGas ?? 0) / 700,
-    `fractional rates vol=${(fuelRates.dFpVolatile ?? 0) / 250} ng=${(fuelRates.dFpNobleGas ?? 0) / 700}`);
+    FP_SPECIES.every(sp =>
+      Math.abs((fuelRates.dFp?.[sp] ?? 0) + (coolRates.dNcg?.[sp] ?? 0)) < 1e-12),
+    FP_SPECIES.map(sp => `${sp} ${coolRates.dNcg?.[sp]} vs ${fuelRates.dFp?.[sp]}`).join('; '));
+  check('the noble gas and caesium come out together, the halogens behind them',
+    Math.abs(frac(fuelRates, 'Cs') / frac(fuelRates, 'Xe') - 1) < 1e-12 &&
+    frac(fuelRates, 'I') < frac(fuelRates, 'Xe'),
+    `fractional rates Xe=${frac(fuelRates, 'Xe')} Cs=${frac(fuelRates, 'Cs')} I=${frac(fuelRates, 'I')}`);
+  // Early on the diffusion curve the release is the square root of D*t, so a
+  // class releases at the SQUARE ROOT of its diffusivity scale (within the few
+  // percent the -3x term of F' costs at this point on the curve), not at the
+  // scale: the noble metals at 5% of caesium's rate and cerium at 0.02%, which
+  // is the order of NUREG-1465's late in-vessel figures for them.
+  check('the refractory classes come out at the square root of their diffusivity',
+    Math.abs(frac(fuelRates, 'Ru') / frac(fuelRates, 'Xe') / Math.sqrt(CLASS_SCALE.Ru) - 1) < 0.05 &&
+    Math.abs(frac(fuelRates, 'Ce') / frac(fuelRates, 'Xe') / Math.sqrt(CLASS_SCALE.Ce) - 1) < 0.05,
+    `Ru ${(frac(fuelRates, 'Ru') / frac(fuelRates, 'Xe')).toExponential(2)} of Xe ` +
+    `(root scale ${Math.sqrt(CLASS_SCALE.Ru).toExponential(2)}), ` +
+    `Ce ${(frac(fuelRates, 'Ce') / frac(fuelRates, 'Xe')).toExponential(2)} ` +
+    `(${Math.sqrt(CLASS_SCALE.Ce).toExponential(2)})`);
 
   // Timescale sanity: at 2500 K, noble-gas fractional rate should sit in the
   // "minutes-to-tens-of-minutes" band
-  const k_ng = Math.abs(fuelRates.dFpNobleGas ?? 0) / 700;
+  const k_ng = frac(fuelRates, 'Xe');
   check('release timescale at 2500 K is minutes-scale',
     k_ng > 1e-4 && k_ng < 1e-1, `k=${k_ng.toExponential(2)}/s`);
 
@@ -125,7 +147,7 @@ function makeReleaseState(T_fuel: number): SimulationState {
   const warm = makeReleaseState(1200);
   const warmRates = op.computeRates(warm);
   const warmFuel = warmRates.thermalNodes.get('fuel');
-  const k_warm = Math.abs(warmFuel?.dFpNobleGas ?? 0) / 700;
+  const k_warm = Math.abs(warmFuel?.dFp?.Xe ?? 0) / coreInventory(1e9).Xe!;
   check('1200 K fuel releases very slowly (days-scale)', k_warm < 1e-6, `k=${k_warm.toExponential(2)}/s`);
 
   // Cold fuel (900 K): skipped entirely

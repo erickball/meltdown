@@ -163,8 +163,8 @@ if (fp?.trisoDefectFraction !== undefined) {
   const failed = trisoFailedFraction(fp.trisoDamage ?? 0, fp.trisoDefectFraction);
   console.log(`  TRISO SiC failed: ${failed.toExponential(3)} (as-made defects ${fp.trisoDefectFraction.toExponential(1)}, ` +
     `life consumed D=${(fp.trisoDamage ?? 0).toExponential(2)})`);
-  console.log(`  Released from fuel: noble ${(1 - fp.nobleGas / fp.initialNobleGas!).toExponential(2)}, ` +
-    `volatile ${(1 - fp.volatile / fp.initialVolatile!).toExponential(2)}; ` +
+  console.log(`  Released from fuel: noble ${(1 - (fp.inventory.Xe ?? 0) / fp.initial!.Xe!).toExponential(2)}, ` +
+    `caesium ${(1 - (fp.inventory.Cs ?? 0) / fp.initial!.Cs!).toExponential(2)}; ` +
     `to environment: Xe ${(st().environmentalRelease?.Xe ?? 0).toExponential(2)} mol, ` +
     `aerosol ${fpClassMoles(st().environmentalRelease).toExponential(2)} mol`);
 }

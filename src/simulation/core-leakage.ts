@@ -2,7 +2,7 @@
  * k of a whole core from its stirred-up cells (lattice-cell.ts), with the
  * neutrons that leak out of it and those a reflector sends back.
  *
- * Diffusion in all 44 groups, outward through a sphere of core and a shell of
+ * Diffusion in all 51 groups, outward through a sphere of core and a shell of
  * reflector. The sphere is the one that leaks as the cylinder does: the same
  * buckling, (pi/R)^2 = (2.405/a)^2 + (pi/h)^2. So what is where in the core is
  * not in this, only how much gets out of it.

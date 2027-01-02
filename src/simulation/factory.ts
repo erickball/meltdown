@@ -4,7 +4,8 @@ import { startLayers } from './operators/vessel-layers';
 import { coolantById, WATER } from './coolant';
 import { checkCoolants } from './plant-coolants';
 import { initScenarioState } from './scenario';
-import { createReleaseLog, NOBLE_MOL_PER_W, VOLATILE_MOL_PER_W } from './release-log';
+import { createReleaseLog } from './release-log';
+import { BOOTH_GAP, coreInventory, CORE_MOL_PER_W, fpAerosolMass } from './fission-products';
 import { buildElectricalState, solveElectrical } from './electrical';
 import { COOLING_WATER_HEAD, MOTOR_PUMP_EFFICIENCY } from './electrical-rules';
 import { buildingRooms, roomAt, type BuildingRoom } from './building-rooms';
@@ -1304,10 +1305,9 @@ export function createSimulationFromPlant(plantStateIn: PlantState): SimulationS
         if (!fpFuelNode) continue;
         const share = cell.inventoryFraction;
         fpFuelNode.fissionProducts = {
-          nobleGas: NOBLE_MOL_PER_W * ratedPower * share,
-          volatile: VOLATILE_MOL_PER_W * ratedPower * share,
-          initialNobleGas: NOBLE_MOL_PER_W * ratedPower * share,
-          initialVolatile: VOLATILE_MOL_PER_W * ratedPower * share,
+          inventory: coreInventory(ratedPower, share),
+          initial: coreInventory(ratedPower, share),
+          booth: BOOTH_GAP,
           associatedCoolantNode: cell.gasNodeId,
           // Pebble fuel is TRISO: the inventory sits behind each particle's
           // SiC and only failed particles release (triso.ts).
@@ -1501,10 +1501,9 @@ export function createSimulationFromPlant(plantStateIn: PlantState): SimulationS
           pool.fuelPower ?? 0, (pool.fuelAgeDays ?? DEFAULT_FUEL_AGE_DAYS) * 86400);
         for (let k = 0; k < RACK_SECTIONS; k++) {
           state.thermalNodes.get(rackPelletsId(id, k))!.fissionProducts = {
-            nobleGas: NOBLE_MOL_PER_W * ratedPower * share,
-            volatile: VOLATILE_MOL_PER_W * ratedPower * share,
-            initialNobleGas: NOBLE_MOL_PER_W * ratedPower * share,
-            initialVolatile: VOLATILE_MOL_PER_W * ratedPower * share,
+            inventory: coreInventory(ratedPower, share),
+            initial: coreInventory(ratedPower, share),
+            booth: BOOTH_GAP,
             associatedCoolantNode: id,
             coolingAge: (pool.fuelAgeDays ?? DEFAULT_FUEL_AGE_DAYS) * 86400,
           };
@@ -1512,8 +1511,8 @@ export function createSimulationFromPlant(plantStateIn: PlantState): SimulationS
         console.log(`[Factory] Pool ${id}: ${(pool.fuelPower! / 1e6).toFixed(1)} MW of decay heat at ` +
           `${((pool.fuelAgeDays ?? DEFAULT_FUEL_AGE_DAYS)).toFixed(0)} days out of the reactor is the ` +
           `tail of a ${(ratedPower / 1e9).toFixed(2)} GWt core - ` +
-          `${(NOBLE_MOL_PER_W * ratedPower).toFixed(0)} mol of noble gas and ` +
-          `${(VOLATILE_MOL_PER_W * ratedPower).toFixed(0)} mol of CsI-class volatiles in the racks`);
+          `${(CORE_MOL_PER_W.Xe * ratedPower).toFixed(0)} mol of noble gas and ` +
+          `${fpAerosolMass(coreInventory(ratedPower)).toFixed(0)} kg of fission product classes in the racks`);
       }
       // Melt and relocation. Racks hot enough to melt slump to the pool floor
       // - there is no vessel between them and the concrete - so the melt goes
@@ -8220,8 +8219,8 @@ function createPebbleSpillNodes(plantState: PlantState, state: SimulationState):
           // brought with them.
           ...(fuel.fissionProducts?.trisoDefectFraction !== undefined ? {
             fissionProducts: {
-              nobleGas: 0,
-              volatile: 0,
+              inventory: {},
+              booth: BOOTH_GAP,
               associatedCoolantNode: regionId,
               trisoDefectFraction: fuel.fissionProducts.trisoDefectFraction,
               trisoKernel: fuel.fissionProducts.trisoKernel,

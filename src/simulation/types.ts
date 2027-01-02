@@ -12,6 +12,7 @@ import type { SurfaceWaterState } from './operators/surface-water';
  */
 
 import type { GasComposition } from './gas-properties';
+import type { FpMoles } from './fission-products';
 import type { LatticeParams } from './lattice';
 import type { StructuralMaterial } from './materials';
 import type { FuelKey } from './fuels';
@@ -282,14 +283,16 @@ export interface ThermalNode {
   latentHeatFusion?: number;        // J/kg
 
   // Fission-product inventory for release modeling (fuel nodes only).
-  // Moles remaining IN the fuel; released via Arrhenius rates into the
-  // coolant NCG as Xe (noble gases) and the caesium and iodine classes
-  // (the lumped volatile; gas-properties.ts has the rest of the classes).
+  // Moles remaining IN the fuel, per class (fission-products.ts: the noble gas
+  // and the eight aerosol classes of gas-properties.ts), released by grain
+  // diffusion into the associated coolant node's NCG.
   fissionProducts?: {
-    nobleGas: number;               // mol remaining
-    volatile: number;               // mol remaining
-    initialNobleGas?: number;       // mol at startup (for release-fraction display)
-    initialVolatile?: number;       // mol at startup
+    inventory: FpMoles;             // mol remaining, per class
+    initial?: FpMoles;              // mol at startup (release fractions are measured against it)
+    /** How far grain diffusion has got: the dimensionless D*t/a^2 of the
+     *  caesium class, which every other class scales off (fission-products.ts).
+     *  Starts at BOOTH_GAP, not at zero. */
+    booth?: number;
     associatedCoolantNode: string;  // FlowNode ID receiving releases
     coolingAge?: number;            // s out of the reactor at t = 0; unset = this plant's core
     // TRISO coated-particle fuel only (see triso.ts). Present = the

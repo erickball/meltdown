@@ -157,6 +157,8 @@ const TESTS: TestDef[] = [
   { file: 'scripts/test-wall-sections.ts', fast: true },
   { file: 'scripts/test-rod-collapse.ts', fast: true },
   { file: 'scripts/test-aerosol.ts', fast: true },
+  { file: 'scripts/test-fp-release.ts', fast: true },
+  { file: 'scripts/test-fuel-melt.ts', fast: true },
   { file: 'scripts/test-core-plate.ts', fast: true },
   { file: 'scripts/check-dead-end-mixing.ts', fast: true },
   { file: 'scripts/test-long-steps.ts', fast: true },

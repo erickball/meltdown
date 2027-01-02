@@ -221,11 +221,11 @@ Generator<{ ring: number; from: number; to: number; how: keyof typeof SHIELDING 
  *  declared on it here. */
 export function fuelAlarmTime(log: ReleaseRecord, response = DEFAULT_RESPONSE): number | null {
   const cores = log.sources.flatMap((s, k) => s.coolingAge === null ? [k] : []);
-  const held = cores.reduce((s, k) => s + log.sources[k].initialNoble, 0);
+  const held = cores.reduce((s, k) => s + (log.sources[k].initial.Xe ?? 0), 0);
   const limit = response.alarm.fuelLoss * held;
   let before = 0;
   for (const bin of log.history) {
-    const out = cores.reduce((s, k) => s + bin.noble[k], 0);
+    const out = cores.reduce((s, k) => s + (bin.gone.Xe?.[k] ?? 0), 0);
     if (held > 0 && out >= limit) {
       return out > before ? bin.start + (bin.end - bin.start) * Math.max(0, limit - before) / (out - before) : bin.start;
     }
