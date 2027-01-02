@@ -29,7 +29,7 @@ function builder() {
 
 /** A part-full tank and a pump round it, through the tubes of an exchanger. */
 function saltLoop(coolant: string) {
-  const b = builder(), C = COOLANTS[coolant], T = Math.round(C.triplePoint - 273.15 + 150);
+  const b = builder(), C = COOLANTS[coolant], T = Math.round(C.freezes - 273.15 + 150);
   const tank = b.put('tank', 0, { coolant, initialTemperature: T, initialPressure: 3, volume: 20, diameter: 2.52, pressureRating: 60 });
   const pump = b.put('pump', 12, { coolant, ratedFlow: 0.05 * C.densest, ratedHead: 15 });
   const hx = b.put('heat-exchanger', 24, { tubeCoolant: coolant, tubeCount: 400 });
@@ -75,6 +75,32 @@ test('changing one part changes its circuit, and only its side of an exchanger',
   assert(b.m.updateComponent(b.hx, { tubeCoolant: 'water' }), `refused: ${b.m.takeRefusal()}`);
   assert([...b.plant.components.values()].every(c => portCoolant(c, 'tube') === undefined), 'not all water again');
   buildSim([...b.plant.components], b.plant.connections);
+});
+
+test('a reactor vessel filled with FLiBe takes a core of pebbles, and not one of rods', () => {
+  const b = builder(), rest = (type: string): Record<string, unknown> =>
+    Object.fromEntries(componentDefinitions[type].options.filter(o => o.type !== 'calculated').map(o => [o.name, o.default]));
+  const rv = b.put('reactor-vessel', 0, { coolant: 'flibe', initialTemperature: 560, initialPressure: 2, initialLevel: 92, pressureRating: 10,
+    innerDiameter: 3.1, height: 6, barrelDiameter: 2.6, barrelTopGap: 1, barrelBottomGap: 0.5 });
+  const core = { ...rest('core'), diameter: 1.9, height: 2.6, thermalPower: 35, pebbleDiameter: 40, pebbleCount: 134000, heavyMetalPerPebble: 1.5,
+    enrichmentPct: 19.75, startCritical: true };
+  const rods = b.m.addCoreToContainer(rv, { ...core, fuelForm: 'rods' });
+  assert(!rods.success && /only a core of pebbles/.test(rods.error ?? ''), `rods: ${rods.error}`);
+  const pebbles = b.m.addCoreToContainer(rv, { ...core, fuelForm: 'pebbles' });
+  assert(pebbles.success, `pebbles: ${pebbles.error}`);
+  const sim = buildSim([...b.plant.components], b.plant.connections);
+  const cells = [...sim.state.flowNodes.values()].filter(n => n.fluid.coolant === 'flibe');
+  assert(cells.length === 2, `${cells.map(n => n.id)} hold salt`);
+  for (const n of cells) assertBetween(n.fluid.mass / coolantOf(n).saturatedLiquidDensity(n.fluid.temperature) / n.volume, 0.91, 0.93, `${n.id} starts as full as the dialog says`);
+  run(sim, 5, 0.25);
+  assert(!b.m.updateComponent(rv, { coolant: 'lead' }) && /FLiBe/.test(b.m.takeRefusal() ?? ''), 'lead went among the pebbles');
+  writeSimulationStateToPlant(sim.state, b.plant);
+  const again = createSimulationFromPlant(b.plant);
+  for (const n of cells) {
+    const now = sim.state.flowNodes.get(n.id)!.fluid, back = again.flowNodes.get(n.id)!.fluid;
+    assertBetween(back.mass / now.mass, 0.999, 1.001, `mass of ${n.id}`);
+    assertBetween(back.temperature - now.temperature, -0.1, 0.1, `temperature of ${n.id}`);
+  }
 });
 
 test('unlike circuits are not joined, and a circuit with a part that cannot hold it is not changed', () => {

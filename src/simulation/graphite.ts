@@ -748,6 +748,15 @@ export function pebbleBedNusselt(Re: number, Pr: number): number {
 }
 
 /**
+ * The same through a bed with a liquid in it (Wakao and Kaguei): Nu = 2 +
+ * 1.1 Pr^(1/3) Re^0.6. KTA 3102.2 was measured in gases, and its powers of
+ * the Prandtl number give a molten salt some half as much again.
+ */
+export function wetBedNusselt(Re: number, Pr: number): number {
+  return 2 + 1.1 * Math.cbrt(Pr) * Math.pow(Re, 0.6);
+}
+
+/**
  * Form-loss coefficient of a length of pipe packed with pebbles, on the
  * velocity it would have empty: the KTA 3102.3 pebble-bed correlation,
  * dp = psi (1-e)/e^3 (L/d) rho V^2/2 with psi = 320/Re' + 6/Re'^0.1. psi is

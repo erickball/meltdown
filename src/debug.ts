@@ -2,6 +2,8 @@
  * Debug utilities for monitoring simulation state
  */
 
+import { connectionFlowArea } from './construction/unstated-connection';
+import { traceDemand } from './simulation/trace-heating';
 import { leakArea } from './simulation/building-leakage';
 import { aerosolMass, countMedianDiameter, PARTICLES_PER_MOL } from './simulation/aerosol';
 import { exchangeLegs } from './simulation/operators/exchange-flow';
@@ -34,6 +36,7 @@ import {
 } from './simulation/gas-properties';
 import { fpTotal } from './simulation/fission-products';
 import { pumpDischargeFlow, pumpDischargePaths, pumpDrives, pumpHeadPressure, pumpHeadFraction, pumpShutoffFraction } from './simulation/operators/pump-curve';
+import { compressorDuty } from './simulation/operators/compressor';
 import { describeControllerSignal, primaryControllerSignal } from './simulation/operators/control-system';
 import type { ControllerSignal } from './simulation/types';
 import { hxBundleCount, hxTubeNodeIds } from './simulation/hx-bundles';
@@ -63,7 +66,7 @@ import { nodeLiquidLevelFraction } from './simulation';
 import { poolCoverFallen } from './simulation/pool-structure';
 import { nodeGasVolume } from './simulation/mixture-properties';
 import { fuelMelting } from './simulation/solid-properties';
-import type { PlantStock, PoolComponent, RecombinerComponent } from './types';
+import type { PlantComponent, PlantStock, PoolComponent, RecombinerComponent } from './types';
 import { electricalDetailHtml, powerSupplyRows, wireElectricalButtons } from './electrical-panel';
 import type { ElectricalCommand } from './simulation/electrical';
 
@@ -580,7 +583,9 @@ export function updateDebugPanel(
       if (liquid !== WATER) {
         html += `<span style="font-size: 9px; color: #888; margin-left: 10px;">${liquid.name}, ρ=${formatDensity(massKg / node.volume)}, ` +
           `level ${(100 * nodeLiquidLevelFraction(node)).toFixed(1)}%, ` +
-          `${(node.fluid.temperature - liquid.triplePoint).toFixed(0)} K above freezing` +
+          (liquid.solidFraction(node.fluid.temperature) > 0 ? `<span class="debug-warning">${(100 * liquid.solidFraction(node.fluid.temperature)).toFixed(0)}% frozen</span>`
+            : `${(node.fluid.temperature - liquid.freezes).toFixed(0)} K above freezing`) +
+          (node.traceHeating ? `, trace heating ${node.heaterPowered === false ? 'without power' : `${(traceDemand(node) / 1e3).toFixed(1)} of ${(node.traceHeating / 1e3).toFixed(0)} kW`}` : '') +
           `${ncgMoles > 0 ? `, cover gas ${ncgMoles.toFixed(0)} mol` : ''}</span><br>`;
         continue;
       }
@@ -1440,9 +1445,12 @@ export function updateComponentDetail(
         // level the order goes to the field crew (a walk of some seconds);
         // in the sandbox it is immediate. Both through pumpControlCallback.
         const pct = Math.round((pumpState.speed || 0) * 100);
+        const duty = pumpState.pumpType === 'compressor' ? compressorDuty(simState, pumpState) : undefined;
         html += '<div class="detail-section">';
         html += '<div class="detail-section-title">Control</div>';
-        html += `<div class="detail-row" style="gap: 8px; align-items: center;">` +
+        html += pumpState.shaftTurbineId
+          ? `<div class="detail-row" title="No motor and no switch of its own: it turns at the turbine's speed and takes its power off that shaft."><span class="detail-label">Driven by:</span><span class="detail-value">${(plantState.components.get(pumpState.shaftTurbineId) as { label?: string } | undefined)?.label ?? pumpState.shaftTurbineId}</span></div>`
+          : `<div class="detail-row" style="gap: 8px; align-items: center;">` +
           `<button id="pump-toggle-btn" style="background: ${pumpState.running ? '#744' : '#264'}; color: #fff; border: none; padding: 6px 14px; border-radius: 4px; cursor: pointer; font-size: 12px; font-weight: bold;" ` +
           `title="${pumpState.running ? 'Stop the pump (it coasts down)' : 'Start the pump at its speed setpoint (it ramps up)'}">${pumpState.running ? 'STOP' : 'START'}</button>` +
           `<label style="display: flex; align-items: center; gap: 6px; flex: 1;" title="Speed setpoint, % of rated. Head scales with the square of speed, so 50% speed is a quarter of the head.">` +
@@ -1482,12 +1490,20 @@ export function updateComponentDetail(
             // factory lumps each line's water into the node at its ends
             const casingOnly = Math.max(0.3, 0.004 * ((component.ratedFlow as number) || 100));
             html += `<div class="detail-row"><span class="detail-label" title="The pump's fluid pot. Lines carry no inventory of their own in this model, so the water in the connected piping is lumped into the pump's node - most of this volume is the pipe, not the casing (which is about ${casingOnly.toFixed(1)} m3 for this rated flow).">Pot volume:</span><span class="detail-value">${casing.volume.toFixed(1)} m³ <span style="color: #888; font-size: 9px;">(casing ~${casingOnly.toFixed(1)} + its lines)</span></span></div>`;
-            html += `<div class="detail-row"><span class="detail-label" title="What the casing holds. A pump full of air develops next to no head and cannot draw water up to itself; it fills only if its suction floods it.">Casing:</span><span class="detail-value" style="color: ${dry ? '#f96' : '#8cf'};">${dry ? 'DRY (air)' : casing.fluid.phase === 'two-phase' ? `part air (${(100 * (1 - nodeLiquidLevelFraction(casing))).toFixed(0)}% gas)` : 'primed (liquid)'}</span></div>`;
+            html += `<div class="detail-row"><span class="detail-label" title="What the casing holds. A pump full of air develops next to no head and cannot draw water up to itself; it fills only if its suction floods it.">Casing:</span><span class="detail-value" style="color: ${dry && !duty ? '#f96' : '#8cf'};">${duty ? 'gas' : dry ? 'DRY (air)' : casing.fluid.phase === 'two-phase' ? `part air (${(100 * (1 - nodeLiquidLevelFraction(casing))).toFixed(0)}% gas)` : 'primed (liquid)'}</span></div>`;
           }
         }
 
         // Calculate and show pressure rise using actual fluid density
-        if (pumpState.connectedFlowPath && pumpState.effectiveSpeed > 0) {
+        if (duty) {
+          const suction = simState.flowNodes.get(duty.discharge.fromNodeId)!, after = simState.flowNodes.get(duty.discharge.toNodeId)!;
+          const row = (label: string, value: string, tip: string) =>
+            html += `<div class="detail-row"><span class="detail-label" title="${tip}">${label}:</span><span class="detail-value">${value}</span></div>`;
+          row('Pressure ratio', (1 + duty.dP / suction.fluid.pressure).toFixed(2), 'Discharge over suction pressure, from the compressor curve at the current volume flow and speed.');
+          row('Pressure rise', `${(duty.dP / 1e5).toFixed(1)} bar`, 'Isentropic compression of the gas at the suction by the head the curve gives.');
+          row('Shaft power', `${(duty.shaftPower / 1e6).toFixed(1)} MW`, 'Taken off the shaft. All of it ends up as heat in the gas.');
+          row('Gas in / out', `${(suction.fluid.temperature - 273.15).toFixed(0)} / ${(after.fluid.temperature - 273.15).toFixed(0)} C`, 'Temperature in the casing and in the part the discharge line leads to.');
+        } else if (pumpState.connectedFlowPath && pumpState.effectiveSpeed > 0) {
           const conn = simState.flowConnections.find(c => c.id === pumpState.connectedFlowPath);
           if (conn) {
             const flowIsForward = conn.massFlowRate >= 0;
@@ -1525,8 +1541,9 @@ export function updateComponentDetail(
                 if (h < 0) break;
                 pts.push(`${px(q).toFixed(1)},${py(h).toFixed(1)}`);
               }
-              const qNow = Math.abs(pumpFlow) / pumpState.ratedFlow;
-              const hNow = Math.max(0, pumpHeadFraction(pumpState, Math.abs(pumpFlow)));
+              // A compressor's curve is in volume flow, not mass flow
+              const qNow = duty ? duty.flowCoefficient * s : Math.abs(pumpFlow) / pumpState.ratedFlow;
+              const hNow = Math.max(0, pumpHeadFraction(pumpState, qNow * pumpState.ratedFlow));
               const qNorm = qNow / s; // 1 = rated point at this speed
               const hue = qNorm <= 1
                 ? 120 * Math.max(0, Math.min(1, qNorm))
@@ -2163,7 +2180,7 @@ export function updateComponentDetail(
 
       // Calculate current pump pressure rise
       const flowPath = simState.flowConnections.find(c => c.id === pump.connectedFlowPath);
-      if (flowPath && pump.effectiveSpeed > 0) {
+      if (flowPath && pump.effectiveSpeed > 0 && pump.pumpType !== 'compressor') {
         const flowIsForward = flowPath.massFlowRate >= 0;
         const upstreamId = flowIsForward ? flowPath.fromNodeId : flowPath.toNodeId;
         const upstreamNode = simState.flowNodes.get(upstreamId);
@@ -2424,7 +2441,9 @@ export function updateComponentDetail(
       for (const { conn, isInternal, isFrom } of uniqueConnections) {
         const fromName = getComponentLabel(conn.fromComponentId);
         const toName = getComponentLabel(conn.toComponentId);
-        const flowArea = conn.flowArea ?? 0.1;
+        const flowArea = connectionFlowArea(conn,
+          plantState.components.get(conn.fromComponentId) as PlantComponent | undefined,
+          plantState.components.get(conn.toComponentId) as PlantComponent | undefined);
 
         if (isInternal) {
           const connElev = conn.fromElevation ?? conn.toElevation;

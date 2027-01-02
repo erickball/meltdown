@@ -2,7 +2,8 @@
 // it joins. Apart from connection-length.ts so that the simulation, which needs
 // only this, does not load the drawing code that measures a plan.
 
-import type { PlantComponent, PipeComponent } from '../types';
+import type { Connection, PlantComponent, PipeComponent } from '../types';
+import { separatorFlowArea, separatorOpening, separatorPortKind } from '../separator-geometry';
 
 /**
  * m - length of a connection that states none: half of each pipe it joins
@@ -14,8 +15,29 @@ export function unstatedConnectionLength(from: PlantComponent | undefined, to: P
   return half(from) + half(to) || 1;
 }
 
-/** m² - flow area of a connection that states none: the bore of the pipe it joins, or 0.1. */
-export function unstatedFlowArea(from: PlantComponent | undefined, to: PlantComponent | undefined): number {
+/**
+ * m² - flow area of a connection: what it states, or else the bore of the pipe
+ * it joins, or the part of a separator's barrels it opens onto, or 0.1.
+ *
+ * The simulation, the panels and every view ask here, so that a line is drawn
+ * and described at the size it flows through.
+ */
+export function connectionFlowArea(
+  conn: Pick<Connection, 'flowArea' | 'fromPortId' | 'toPortId'>,
+  from: PlantComponent | undefined, to: PlantComponent | undefined,
+): number {
+  if (conn.flowArea !== undefined) return conn.flowArea;
   const pipe = [from, to].find(c => c?.type === 'pipe') as PipeComponent | undefined;
-  return pipe ? Math.PI * pipe.diameter ** 2 / 4 : 0.1;
+  if (pipe) return Math.PI * Math.pow(pipe.diameter / 2, 2);
+  const barrels = ([[from, conn.fromPortId], [to, conn.toPortId]] as const).flatMap(([c, portId]) =>
+    c?.type === 'separator' ? [separatorFlowArea(c) * separatorOpening(c, separatorPortKind(c.id, portId)).share] : []);
+  return barrels.length > 0 ? Math.min(...barrels) : 0.1;
+}
+
+/** m - bore of a connection, taking its section round. */
+export function connectionBore(
+  conn: Pick<Connection, 'flowArea' | 'fromPortId' | 'toPortId' | 'fromComponentId' | 'toComponentId'>,
+  components: ReadonlyMap<string, PlantComponent>,
+): number {
+  return Math.sqrt(4 * connectionFlowArea(conn, components.get(conn.fromComponentId), components.get(conn.toComponentId)) / Math.PI);
 }

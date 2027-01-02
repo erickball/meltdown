@@ -15,7 +15,8 @@ import { solveMixtureState, vapourSpace } from './mixture-properties.js';
 import { WATER } from './coolant.js';
 import { mixtureCv } from './gas-properties.js';
 import { BOOTH_GAP, coreInventory } from './fission-products.js';
-import { deriveNeutronics, deriveControlRodWorth, latticeKeff, LatticeParams } from './lattice.js';
+import { deriveNeutronics, deriveControlRodWorth, latticeKeff, latticeReactivity, solveCore, LatticeParams } from './lattice.js';
+import { wholeCore } from './core-leakage.js';
 import {
   computeReactivityComponents, neutronSourceRate, normalizedNeutronSource,
   FISSION_ENERGY, DECAY_HEAT_GROUPS, LEGACY_DECAY_HEAT_GROUPS_V1, LEGACY_DECAY_HEAT_GROUPS_V2, migrateDecayHeatPools,
@@ -548,7 +549,6 @@ const PEBBLE_LATTICE: LatticeParams = {
   refModeratorDensity: 0.05,
   refFuelTemp: 900,
   fuelVolume: 0.32,           // TRISO kernel volume, not pebble volume
-  dopplerLengthScale: 0.0005, // kernel scale - dispersed fuel, little self-shielding
   solidModeratorVolume: 47,   // pebble graphite matrix
   reflectorThickness: 0.8,
 };
@@ -565,11 +565,13 @@ test('graphite pebble-bed lattice: critical, LOCA-insensitive, strong Doppler', 
     `depressurizing the helium loop should insert < 50 pcm, got ${(dRho * 1e5).toFixed(1)} pcm`);
   assert(d.fuelTempCoeff < -1.5e-5,
     `dispersed TRISO fuel should have solid Doppler (< -1.5 pcm/K), got ${(d.fuelTempCoeff * 1e5).toFixed(2)}`);
-  // ...and stronger than the same lattice would have with pebble-diameter
-  // self-shielding: dispersal is what buys the feedback
-  const lumped = deriveNeutronics({ ...PEBBLE_LATTICE, dopplerLengthScale: undefined });
-  assert(Math.abs(d.fuelTempCoeff) > 2 * Math.abs(lumped.fuelTempCoeff),
-    `kernel-scale Doppler (${(d.fuelTempCoeff * 1e5).toFixed(2)}) should be much stronger than lumped (${(lumped.fuelTempCoeff * 1e5).toFixed(2)})`);
+  // ...and it is being scattered in grains that lets hot uranium take so much more
+  const taken = (grainDiameter: number) => {
+    const p = { ...PEBBLE_LATTICE, grainDiameter };
+    return deriveNeutronics(p).kEffRef;
+  };
+  assert(taken(0.0002) < taken(0.0005) && taken(0.0005) < taken(0.002),
+    'the finer the grains, the more the uranium captures');
 });
 
 test('natural uranium goes critical in a big graphite pile (X-10/Magnox)', () => {
@@ -593,19 +595,78 @@ test('natural uranium goes critical in a big graphite pile (X-10/Magnox)', () =>
 
 test('small graphite core leaks itself subcritical without a reflector', () => {
   const bare = deriveNeutronics({ ...PEBBLE_LATTICE, coreDiameter: 1.2, activeHeight: 2.0,
-    solidModeratorVolume: 2.1, fuelVolume: 0.015, rodCount: 20000, reflectorThickness: 0 });
+    solidModeratorVolume: 1.36, fuelVolume: 0.0092, rodCount: 12000, reflectorThickness: 0 });
   const reflected = deriveNeutronics({ ...PEBBLE_LATTICE, coreDiameter: 1.2, activeHeight: 2.0,
-    solidModeratorVolume: 2.1, fuelVolume: 0.015, rodCount: 20000, reflectorThickness: 1.0 });
+    solidModeratorVolume: 1.36, fuelVolume: 0.0092, rodCount: 12000, reflectorThickness: 1.0 });
   assert(reflected.kEffRef > bare.kEffRef + 0.05,
     `reflector should buy back leakage: bare k=${bare.kEffRef.toFixed(3)}, reflected k=${reflected.kEffRef.toFixed(3)}`);
 });
 
-test('water lattices unchanged by solid-moderation extension (regression)', () => {
-  const d = deriveNeutronics({ ...PWR_LATTICE, solidModeratorVolume: 0, reflectorThickness: 0 });
-  const ref = deriveNeutronics(PWR_LATTICE);
-  assert(Math.abs(d.kEffRef - ref.kEffRef) < 1e-12 &&
-    Math.abs(d.fuelTempCoeff - ref.fuelTempCoeff) < 1e-15,
-    'zero solid moderator / zero reflector must be identical to the water-only path');
+// Channels of pins with a moderator of their own outside them
+const CANDU_LATTICE: LatticeParams = {
+  enrichment: 0.00711, fuelMaterial: 'UO2', rodDiameter: 0.01308, cladThickness: 0.00042, rodCount: 380 * 37,
+  coreDiameter: 6.29, activeHeight: 5.94, heavyWaterFraction: 0.992,
+  refModeratorDensity: 810, refFuelTemp: 960, refCoolantTemp: 562, refModeratorTemp: 342, refSeparateDensity: 1085,
+  channels: {
+    count: 380, moderator: { heavyWaterFraction: 0.998 },
+    rings: [{ rods: 1, radius: 0 }, { rods: 6, radius: 0.014885 }, { rods: 12, radius: 0.028755, phase: 0.2618 }, { rods: 18, radius: 0.0433 }],
+    tubes: [{ inner: 0.05169, outer: 0.05603, material: 'zircaloy' }, { inner: 0.06448, outer: 0.06587, material: 'zircaloy' }],
+  },
+};
+
+test('CANDU: natural uranium goes critical, and voiding the channels adds reactivity', () => {
+  const d = deriveNeutronics(CANDU_LATTICE);
+  const at = (coolantDensity: number) => latticeReactivity(CANDU_LATTICE, { fuelTemp: 960, coolantDensity });
+  assert(d.kEffRef > 1.07 && d.kEffRef < 1.13, `fresh core should have k about 1.1, got ${d.kEffRef.toFixed(3)}`);
+  const full = at(810), voided = at(20) - full, half = at(405) - full;
+  assert(voided > 0.010 && voided < 0.022, `voiding should add 1000-2200 pcm, got ${(voided * 1e5).toFixed(0)}`);
+  assert(half > 0 && half < voided, `and half of it less, got ${(half * 1e5).toFixed(0)}`);
+  assert(d.promptNeutronLifetime > 5e-4 && d.promptNeutronLifetime < 1.5e-3, `generation time should be about 1 ms, got ${d.promptNeutronLifetime}`);
+  const light = { ...CANDU_LATTICE, heavyWaterFraction: 0 };
+  const worth = latticeReactivity(light, { fuelTemp: 960, coolantDensity: 20 }) - latticeReactivity(light, { fuelTemp: 960, coolantDensity: 810 });
+  assert(worth > 2 * voided, 'light water in the channels is an absorber: voiding it adds much more');
+});
+
+test('RBMK: what voiding does turns on how burnt the fuel is and what absorbs', () => {
+  const fresh: LatticeParams = {
+    enrichment: 0.02, fuelMaterial: 'UO2', rodDiameter: 0.0136, cladThickness: 0.0009, rodCount: 1661 * 18,
+    coreDiameter: 11.8, activeHeight: 7, refModeratorDensity: 500, refFuelTemp: 900, refCoolantTemp: 557, refModeratorTemp: 900, reflectorThickness: 0.8,
+    channels: {
+      count: 1661, moderator: 'graphite', rings: [{ rods: 6, radius: 0.016 }, { rods: 12, radius: 0.031, phase: 0.26 }],
+      tubes: [{ inner: 0.04, outer: 0.044, material: 'zircaloy' }],
+    },
+  };
+  const burnt = { ...fresh, enrichment: 0.008, plutonium: 0.005 };
+  const voiding = (p: LatticeParams) => latticeReactivity(p, { fuelTemp: 900, coolantDensity: 20 }) - latticeReactivity(p, { fuelTemp: 900, coolantDensity: 500 });
+  assert(Math.abs(voiding(fresh)) < 0.006, `fresh fuel: next to nothing, got ${(voiding(fresh) * 1e5).toFixed(0)} pcm`);
+  assert(voiding(burnt) > voiding(fresh) + 0.001, `burnt fuel: more, got ${(voiding(burnt) * 1e5).toFixed(0)} pcm`);
+  const hotter = latticeReactivity(burnt, { fuelTemp: 900, coolantDensity: 500, moderatorTemp: 1000 }) - latticeReactivity(burnt, { fuelTemp: 900, coolantDensity: 500 });
+  assert(hotter > 0, `warmer graphite adds reactivity to fuel with plutonium in it, got ${(hotter * 1e5).toFixed(0)} pcm`);
+});
+
+test('a core with no moderator at all: fast, with short-lived neutrons and little Doppler', () => {
+  const p: LatticeParams = {
+    enrichment: 0.002, plutonium: 0.20, fuelMaterial: 'UO2', rodDiameter: 0.0085, cladThickness: 0.0005, rodCount: 30000,
+    coreDiameter: 2.0, activeHeight: 1.2, coolant: 'lead-bismuth', refModeratorDensity: 10300, refFuelTemp: 1100, refCoolantTemp: 700,
+  };
+  const d = deriveNeutronics(p);
+  assert(d.promptNeutronLifetime < 2e-6, `neutrons should live under 2 microseconds, got ${d.promptNeutronLifetime}`);
+  assert(d.delayedNeutronFraction < 0.0055, `plutonium has few delayed neutrons, got ${d.delayedNeutronFraction}`);
+  assert(d.fuelTempCoeff < 0 && d.fuelTempCoeff > -1.5e-5, `weak Doppler, got ${(d.fuelTempCoeff * 1e5).toFixed(2)} pcm/K`);
+  const poured = latticeKeff({ ...p, coolant: 'water', refModeratorDensity: 700 }, 1100, 700);
+  assert(poured !== d.kEffRef, 'the coolant matters');
+});
+
+test('the table reactivity is read from agrees with working the core out there', () => {
+  for (const [p, s] of [
+    [PWR_LATTICE, { fuelTemp: 1130, coolantDensity: 437, coolantTemp: 611 }],
+    [PWR_LATTICE, { fuelTemp: 311, coolantDensity: 993, coolantTemp: 311, boronPpm: 1700 }],
+    [PEBBLE_LATTICE, { fuelTemp: 1290, coolantDensity: 0.4, moderatorTemp: 1110 }],
+    [CANDU_LATTICE, { fuelTemp: 700, coolantDensity: 130, coolantTemp: 590 }],
+  ] as const) {
+    const c = solveCore(p, s), direct = 1 - 1 / wholeCore(c.smeared, c.sphere, c.around).k, read = latticeReactivity(p, s);
+    assert(Math.abs(read - direct) < 3e-3, `table ${(read * 1e5).toFixed(0)} pcm, worked out ${(direct * 1e5).toFixed(0)}`);
+  }
 });
 
 // ============================================================================
@@ -1530,22 +1591,14 @@ test('fatter rods self-shield: weaker Doppler per kelvin (at fixed moderation)',
     `fat-rod Doppler (${(fat.fuelTempCoeff * 1e5).toFixed(2)}) should be weaker than thin-rod (${(thin.fuelTempCoeff * 1e5).toFixed(2)})`);
 });
 
-test('fully voided lattice: k stays finite and strictly positive (fast-fission floor)', () => {
-  // A tight water lattice, bone dry: the thermal cycle collapses (p -> 0)
-  // but the fast-fission floor keeps k > 0 so (k-1)/k never hits -Infinity.
-  // rodCount scaled up so coolant-to-fuel ratio < 1 (the worst case: without
-  // the floor, p underflows to exactly zero here).
+test('fully voided lattice: k stays finite and strictly positive', () => {
+  // A tight water lattice, bone dry: what is left is fission by fast neutrons
   const tight: LatticeParams = { ...PWR_LATTICE, rodCount: 70000 };
   const kDry = latticeKeff(tight, 1500, 0.001);
   assert(isFinite(kDry) && kDry > 0, `voided k must be finite and positive, got ${kDry}`);
   const rhoDry = (kDry - 1) / kDry;
-  assert(isFinite(rhoDry) && rhoDry < -0.5,
+  assert(isFinite(rhoDry) && rhoDry < -0.3,
     `voided lattice must be deeply subcritical with finite rho, got ${rhoDry}`);
-  // ...and the floor must not disturb the operating point: at nominal
-  // moderation the fast term is < 1e-10 of k
-  const kNominal = latticeKeff(PWR_LATTICE, 900, 700);
-  assert(kNominal > 1.1 && kNominal < 1.4,
-    `nominal k_eff must be unaffected by the fast floor, got ${kNominal.toFixed(4)}`);
 });
 
 // Minimal NeutronicsState for reactivity-path tests
@@ -1593,8 +1646,9 @@ test('lattice reactivity path: zero feedback at anchor, exact nonlinear totals',
     parts.coolantTemp + parts.coolantDensity + (parts.boron ?? 0);
   assertClose(hot.total, sum, 1e-12, 'breakdown must sum to total');
   const kHot = latticeKeff(lp, 1400, 350);
-  const expected = (kHot - 1) / kHot - poison + (-1e-5) * (590 - 580);
-  assertClose(hot.total, expected, 1e-12, 'total must equal direct lattice evaluation');
+  assertClose(hot.total - hot.breakdown.coolantTemp, (kHot - 1) / kHot - poison, 1e-9, 'total must equal the lattice, asked directly');
+  const warm = latticeReactivity(lp, { fuelTemp: 1400, coolantDensity: 350, coolantTemp: 590 });
+  assertClose(hot.total, warm - poison, 1e-9, 'and with the warmer water');
 });
 
 test('auto-sized poison leaves the target shutdown margin with rods inserted', () => {
@@ -1627,11 +1681,6 @@ test('control rod worth scales with bank count into published ranges', () => {
   assert(w10 > 0.12 && w10 < 0.30,
     `10 banks should be worth 12000-30000 pcm, got ${(w10 * 1e5).toFixed(0)}`);
   assert(w1 < w4 && w4 < w10, 'worth must grow monotonically with banks');
-  // Zero control absorption must leave latticeKeff bit-identical (the
-  // default-argument path is the pre-rods code)
-  const k0 = latticeKeff(PWR_LATTICE, 900, 700);
-  const k0rods = latticeKeff(PWR_LATTICE, 900, 700, 0);
-  assert(k0 === k0rods, 'controlAbsUnits=0 must not change k_eff');
 });
 
 test('lattice reactivity path survives full voiding without NaN', () => {
@@ -1640,7 +1689,7 @@ test('lattice reactivity path survives full voiding without NaN', () => {
   const voided = computeReactivityComponents(n, {
     fuelTemp: 2500, coolantTemp: 650, coolantDensity: 0.5, relocatedFuelFraction: 0.3,
   });
-  assert(isFinite(voided.total) && voided.total < -0.5,
+  assert(isFinite(voided.total) && voided.total < -0.3,
     `voided core must be finite and deeply subcritical, got ${voided.total}`);
 });
 

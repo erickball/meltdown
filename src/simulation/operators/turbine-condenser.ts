@@ -7,7 +7,7 @@
  */
 
 export interface TurbineCondenserState {
-  turbinePower: number;           // W - total electrical power generated
+  turbinePower: number;           // W - total electrical power generated (less what compressors on the same shafts take)
   condenserHeatRejection: number; // W - heat rejected to cooling water
   feedwaterPumpWork: number;      // W - work done by feedwater pumps
   netPower: number;               // W - turbine power - pump work

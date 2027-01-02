@@ -3368,7 +3368,7 @@ export class PressureSolver {
     }
     const T_s = Math.min(T, coolant.slopeCentreTop), v = 1 / coolant.saturatedLiquidDensity(T_s), alpha = coolant.liquidThermalExpansivity(T_s);
     const slope = (K_liq * alpha + (coolant.saturationPressure(T_s + 0.5) - coolant.saturationPressure(T_s - 0.5)))
-      / (m * (coolant.liquidSpecificHeat(T_s) + coolant.saturationPressure(T_s) * v * alpha));
+      / (m * (coolant.liquidHeatPerDegree(T_s) + coolant.saturationPressure(T_s) * v * alpha));
     return slope * K / K_liq;
   }
 
@@ -3444,7 +3444,7 @@ export class PressureSolver {
         const u = nodeWaterSpecificEnergy(node), T_s = Math.min(coolant.liquidSaturationTemperature(u), coolant.slopeCentreTop);
         const Ku = this.liquidGive(node, P_gas), together = 1 / (1 + Ku * V_gas / (V_l * P_gas));
         const C_w = m_w * coolant.liquidSlopes(u, V / m_w).cv, C = C_w + CvGas;
-        const vapour = (coolant.saturationPressure(T_s + 0.5) - coolant.saturationPressure(T_s - 0.5)) / (m_w * coolant.liquidSpecificHeat(T_s));
+        const vapour = (coolant.saturationPressure(T_s + 0.5) - coolant.saturationPressure(T_s - 0.5)) / (m_w * coolant.liquidHeatPerDegree(T_s));
         const beta = (C_w * (full * together + vapour * (1 - together)) + Ku * together * V_gas / (V_l * T)) / C;
         return { beta, gasShare: CvGas / C, liquidShare: 1 };
       }

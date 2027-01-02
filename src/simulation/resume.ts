@@ -42,20 +42,21 @@
  *    component is edited (the audit skips them for that reason).
  */
 
-import { coolantOf, WATER } from './coolant';
+import { coolantOf, WATER, liquidVolumeFraction } from './coolant';
 import { adoptUndividedWalls } from './wall-sections';
 import { leakArea } from './building-leakage';
 import { fansOf } from './building-exhaust';
 import { iceNodeId, ICE_LEVELS } from './operators/ice-bed';
 import { catalystNodeId } from './operators/recombiner';
-import { SimulationState, FlowNode } from './types';
+import { SimulationState, FlowNode, ThermalNode } from './types';
 import { PlantState } from '../types';
 import { NcgPartialPressures } from './operators';
 import { coreBedFill } from './operators/pebble-spill';
-import { coreFuelState } from './core-grid';
+import { coreFuelState, coreSolidNodes } from './core-grid';
 import { R_GAS, GasComposition } from './gas-properties';
 import { nodeGasVolume } from './mixture-properties';
-import { hxBundleCount, hxTubeNodeId } from './hx-bundles';
+import { hxBundleCount, hxTubeNodeId, hxTubeZoneId } from './hx-bundles';
+import { EXCHANGER_ZONES } from './operators/sectioned-exchanger';
 import { assignFlowConnectionIds } from './connection-ids';
 import { createSimulationFromPlant } from './factory';
 import { meanTemperature, rackSections } from './rack-sections';
@@ -66,19 +67,6 @@ import { carryElectricalState, writeElectricalToPlant } from './electrical';
 // ============================================================================
 // Small helpers
 // ============================================================================
-
-/** Liquid volume fraction of a node (what fillLevel means). */
-function liquidVolumeFraction(node: FlowNode): number {
-  const coolant = coolantOf(node);
-  const f = node.fluid;
-  if (f.phase === 'liquid') return 1;
-  if (f.phase === 'vapor') return 0;
-  const rho_f = coolant.saturatedLiquidDensity(f.temperature);
-  const liquidVolume = (f.mass * (1 - f.quality)) / rho_f;
-  // fillLevel is defined on [0,1]; table roundoff can put the ratio a hair
-  // outside, which is not a physical statement worth preserving
-  return Math.min(1, Math.max(0, liquidVolume / node.volume));
-}
 
 /** Vapor-space volume of a node (for live NCG partial pressure). */
 /**
@@ -377,6 +365,12 @@ export function writeSimulationStateToPlant(sim: SimulationState, plant: PlantSt
           const ncg = ncgToInitialBar(shell.fluid.ncg, shell.fluid.temperature, shell.volume);
           if (ncg) c.shellInitialNcg = ncg; else delete c.shellInitialNcg;
         }
+        // Its metal's run of temperature from end to end. Without it all of it
+        // starts at one, and both streams are off until it has sorted itself out.
+        if (c.tubeModel === 'sectioned') {
+          c.tubeZoneTemperatures = Array.from({ length: nBundles }, (_, b) =>
+            Array.from({ length: EXCHANGER_ZONES }, (_, k) => sim.thermalNodes.get(hxTubeZoneId(id, b, k))!.temperature));
+        } else delete c.tubeZoneTemperatures;
         break;
       }
 
@@ -392,6 +386,10 @@ export function writeSimulationStateToPlant(sim: SimulationState, plant: PlantSt
         c.inletFluid.pressure = steamPartialPressurePa(node);
         c.inletFluid.phase = node.fluid.phase;
         c.inletFluid.quality = node.fluid.quality;
+        if (c.turbineType === 'gas') {
+          const ncg = ncgToInitialBar(node.fluid.ncg, node.fluid.temperature, nodeGasVolume(node));
+          if (ncg) c.initialNcg = ncg; else delete c.initialNcg;
+        }
         if (node.governorValve !== undefined) c.governorValve = node.governorValve;
         break;
       }
@@ -413,7 +411,25 @@ export function writeSimulationStateToPlant(sim: SimulationState, plant: PlantSt
     // temperature above), so the fraction belongs on `c` itself - reaching for
     // a coreBarrelId from here found nothing, because the barrel has none.
     const fill = coreBedFill(sim, id);
-    if (fill !== undefined) (c as { bedFillFraction?: number }).bedFillFraction = fill;
+    if (fill !== undefined) {
+      (c as { bedFillFraction?: number }).bedFillFraction = fill;
+      const mean = (parts: ThermalNode[]): number | undefined => {
+        const mass = parts.reduce((m, n) => m + n.mass, 0);
+        return mass > 0 ? parts.reduce((m, n) => m + n.mass * n.temperature, 0) / mass : undefined;
+      };
+      // The graphite stands well above the gas it heats. Rebuilt at gas
+      // temperature it soaks up heat for minutes, the core runs cold and the
+      // power surges to make it up.
+      const matrix = mean(coreSolidNodes(sim.thermalNodes, id, 'clad'));
+      if (matrix !== undefined) (c as { matrixStartTemperature?: number }).matrixStartTemperature = matrix;
+      // Likewise its reflector, which takes hours: both shells' mass means
+      const shell = (base: string) => mean([...sim.thermalNodes.values()].filter(n =>
+        n.id === base || n.id.startsWith(`${base}-z`)));
+      const inner = shell(`${id}-reflector`), outer = shell(`${id}-reflector-outer`);
+      if (inner !== undefined && outer !== undefined) {
+        (c as { reflectorStartTemperature?: { inner: number; outer: number } }).reflectorStartTemperature = { inner, outer };
+      }
+    }
     // Spent-fuel racks carry their own metal temperature back, so a pool
     // whose racks have heated up does not come back cold from a mode switch
     const rack = rackSections(sim, id);

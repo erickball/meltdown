@@ -80,7 +80,10 @@ export class AerosolRateOperator implements RateOperator {
       const count = ncg.AeroN;
       if (!hasParticles(ncg) || !(massKg >= particleMass(AEROSOL_SOURCE_DIAMETER))) continue;
       // No vapour space means nothing is airborne here: what is booked as gas
-      // is in the water, waiting for a pocket to open. It does not settle.
+      // is in the water, waiting for a pocket to open. It does not settle. (Nor
+      // in the speck a trace of gas squeezes open in a full node, which would
+      // empty onto the node's whole floor in microseconds.)
+      if (!layers && node.fluid.phase === 'liquid') continue;
       const gasVolume = layers ? layers.at.upper.V : nodeGasVolume(node);
       if (!(gasVolume > 0)) continue;
 
