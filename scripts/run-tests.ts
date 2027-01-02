@@ -44,6 +44,7 @@ interface TestDef { file: string; fast: boolean }
 // unless the test is about the step.
 const TESTS: TestDef[] = [
   { file: 'scripts/test-plant-scenarios.ts', fast: false },
+  { file: 'scripts/test-tmi2.ts', fast: false },
   { file: 'scripts/check-spill-to-fire.ts', fast: false },
   { file: 'src/simulation/test-suite.ts', fast: true },
   { file: 'scripts/check-lattice-cell.ts', fast: true },

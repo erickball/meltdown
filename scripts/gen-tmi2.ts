@@ -75,6 +75,8 @@ const CONDENSATE = liquid(306, 5000), TANK_WATER = liquid(300, 1e5);
 // each other: the boilers' lower tube sheets below the core, the pumps level
 // with the reactor nozzles, the hot legs over everything.
 const RV_BASE = 3, NOZZLE = 9.7, VENT = 11, SG_BASE = 3.5, SG_TUBES = 15.9, SG_HEAD = 1.5, SG_BORE = 3.3, SG_HEIGHT = 17.4, HOT_LEG_TOP = 23, PUMP = 9.5;
+/** 9 m3, as half a sphere the width of the tube sheet holds with the nozzles. */
+const HEAD_BASE = 0.35, HEAD_HEIGHT = 1.45, HEAD_BORE = 2.8;
 
 // ---------------------------------------------------------------- containment
 const bui: any = {
@@ -162,6 +164,16 @@ for (const [n, name, side] of [[1, 'A', 1], [2, 'B', -1]] as const) {
   connect('cb-1', 'outlet', NOZZLE - RV_BASE - 1, `pipe-riser-${n}`, 'left', 0.457, { resistanceCoeff: 0.5, initialFlowRate: 2 * LOOP_FLOW });
   connect(`pipe-riser-${n}`, 'right', 0.457, `pipe-bend-${n}`, 'left', 0.457, { resistanceCoeff: 0.2, initialFlowRate: 2 * LOOP_FLOW });
   connect(`pipe-bend-${n}`, 'right', 0.457, hx, 'tube-top', SG_TUBES + SG_HEAD, { resistanceCoeff: 0.8, initialFlowRate: 2 * LOOP_FLOW });
+  // The boiler's lower head. (The tube side of a heat exchanger here is the bore of its tubes and no
+  // more, so its heads have to be their own.) It lies under where the pumps spill over: water
+  // condensed in the boiler gathers in it, and is lost to the core, until it has filled.
+  const head = `sg-head-${n}`;
+  add(head, {
+    type: 'tank', label: `OTSG ${name} Lower Head`, position: at, elevation: HEAD_BASE, width: HEAD_BORE, height: HEAD_HEIGHT, fillLevel: 1, pressureRating: 172,
+    ports: [port(`${head}-tubes`, 0, -HEAD_HEIGHT / 2), port(`${head}-cold-1`, -side * 0.75, HEAD_HEIGHT * 0.1), port(`${head}-cold-2`, -side * 0.75, HEAD_HEIGHT * 0.2)],
+    fluid: COLD, ...inside,
+  });
+  connect(hx, 'tube-bottom', -SG_HEAD, head, 'tubes', HEAD_HEIGHT, { flowArea: 2.3, length: 1, resistanceCoeff: 1, initialFlowRate: 2 * LOOP_FLOW });
   for (const [k, y] of [[1, 6], [2, -6]] as const) {
     const p = 2 * (n - 1) + k, pump = `pump-${p}`, cold = `pipe-suction-${p}`, discharge = `pipe-discharge-${p}`;
     add(pump, {
@@ -171,9 +183,9 @@ for (const [n, name, side] of [[1, 'A', 1], [2, 'B', -1]] as const) {
       pressureRating: 172, orientation: side > 0 ? 'right-left' : 'left-right',
       ports: [port(`${pump}-inlet`, side * 0.5, 0, 'in'), port(`${pump}-outlet`, -side * 0.5, 0, 'out')], fluid: COLD, ...inside,
     });
-    pipe(cold, `Cold Leg ${n}${'AB'[k - 1]} Suction`, [x(12 - 0.75), 80 + Math.sign(y) * 1.5, SG_BASE - SG_HEAD + 0.4], [x(9), 80 + y, PUMP], 0.711, 13, COLD, RCS);
+    pipe(cold, `Cold Leg ${n}${'AB'[k - 1]} Suction`, [x(12 - 0.75), 80 + Math.sign(y) * 1.5, HEAD_BASE + 0.7], [x(9), 80 + y, PUMP], 0.711, 13, COLD, RCS);
     pipe(discharge, `Cold Leg ${n}${'AB'[k - 1]}`, [x(7), 80 + y, PUMP], [x(2.3), 80 + Math.sign(y), NOZZLE], 0.711, 8.5, COLD, RCS);
-    connect(hx, 'tube-bottom', -SG_HEAD, cold, 'left', 0.355, loop(1));
+    connect(head, `cold-${k}`, 0.7, cold, 'left', 0.355, loop(1));
     connect(cold, 'right', 0.355, pump, 'inlet', 0, loop(1));
     connect(pump, 'outlet', 0, discharge, 'left', 0.355, loop(1));
     connect(discharge, 'right', 0.355, 'rv-1', `cold-leg-${p}`, NOZZLE - RV_BASE, loop(1));
