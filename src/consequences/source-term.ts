@@ -2,12 +2,24 @@
  * From moles to becquerels: the plant's release log plus what a core holds gives
  * the activity in each puff at the time it left.
  *
- * WHAT THE PLANT CAN TELL APART. It follows two things out of the fuel: noble
- * gas, and one volatile aerosol it calls CsI. So iodine and cesium (and
- * rubidium) leave in the same proportion, and nothing else leaves at all: no
- * tellurium, ruthenium, strontium or silver, and no organic or elemental iodine.
+ * CLASS BY CLASS. The fuel lets go of each of the nine classes at its own rate
+ * (fission-products.ts), and each class answers for the nuclides of its own
+ * elements - the groups nuclide-data.json sorts them into, which were drawn to
+ * match. What a class contributes to a puff is the fraction of that class the
+ * fuel has let go of, times the activity the class holds, decayed to the middle
+ * of the puff. Every fraction is measured against the inventory of the SAME
+ * class, so the absolute mole table only has to be right relative to itself.
+ *
+ * HOW A PUFF IS SPLIT BETWEEN THE CLASSES. The release log books one aerosol
+ * figure per opening, not nine, and it is apportioned here by the mixture the
+ * FUEL has let go of so far. That is exactly right under this model's aerosol
+ * assumption and no better than it: the classes share one cloud, one size and
+ * one settling rate (aerosol.ts), so what is airborne anywhere is the released
+ * mixture. A model that let the classes plate out at different rates - by
+ * vapour pressure, or chemistry on a steel surface - would need the nine books.
  */
 import { NOBLE_MOL_PER_W, type ReleaseRecord } from '../simulation/release-log';
+import { FP_CLASSES, type GasSpecies } from '../simulation/gas-properties';
 import { decay, irradiate, noActivity, nuclideIndex, NUCLIDES, type Activities, type NuclideGroup } from './decay';
 
 /** Bq per watt of rated thermal power in a core at power, by nuclide. */
@@ -24,16 +36,27 @@ export interface Puff {
   aerosol: Activities;
 }
 
+/** The classes that travel as aerosol: every one the fuel holds but the noble gas. */
+const AEROSOL_CLASSES: readonly GasSpecies[] = FP_CLASSES;
+
 /** How long the core is taken to have run at the power it had before the log. */
 const PRIOR_RUN_S = 30 * 86400;
 
 /** Rated power of the cores the log follows, W, spent fuel left out. */
 export const ratedPower = (log: ReleaseRecord): number =>
-  log.sources.reduce((s, x) => s + (x.coolingAge === null ? x.initialNoble / NOBLE_MOL_PER_W : 0), 0);
+  log.sources.reduce((s, x) => s + (x.coolingAge === null ? (x.initial.Xe ?? 0) / NOBLE_MOL_PER_W : 0), 0);
 
-const GROUPS: Record<'noble' | 'aerosol', readonly NuclideGroup[]> = {
-  noble: ['noble'],
-  aerosol: ['iodine', 'cesium'],
+/** The nuclides each class answers for. */
+const GROUPS: Readonly<Record<string, readonly NuclideGroup[]>> = {
+  Xe: ['noble'],
+  I: ['iodine'],
+  Cs: ['cesium'],
+  Te: ['tellurium'],
+  BaSr: ['strontium', 'barium'],
+  Ru: ['ruthenium'],
+  Ce: ['cerium'],
+  La: ['lanthanum'],
+  Ag: ['silver'],
 };
 
 /** The inventory as activities, daughters the table leaves out standing in
@@ -56,7 +79,7 @@ export function coreActivities(perWatt: CoreInventory): Activities {
  */
 export function puffsFrom(log: ReleaseRecord, perWatt: CoreInventory, priorPower = log.priorPower): Puff[] {
   const full = coreActivities(perWatt);
-  const rated = log.sources.map(s => s.initialNoble / NOBLE_MOL_PER_W);
+  const rated = log.sources.map(s => (s.initial.Xe ?? 0) / NOBLE_MOL_PER_W);
   // Per watt rated, what each source holds as time goes on
   const held = log.sources.map((s, k) => s.coolingAge === null
     ? irradiate(full, full, priorPower / rated[k], PRIOR_RUN_S)
@@ -89,11 +112,25 @@ export function puffsFrom(log: ReleaseRecord, perWatt: CoreInventory, priorPower
         return out;
       };
       const seconds = seg.end - seg.start;
+      // The aerosol the opening passed, split between the classes by the
+      // mixture the fuel has let go of (see the head of this file).
+      const classMix = AEROSOL_CLASSES.map(c =>
+        (bin.gone[c] ?? []).reduce((t, x) => t + x, 0));
+      const mixTotal = classMix.reduce((t, x) => t + x, 0);
+      const aerosol = noActivity();
+      if (seg.aerosol > 0 && mixTotal > 0) {
+        AEROSOL_CLASSES.forEach((c, j) => {
+          if (!(classMix[j] > 0)) return;
+          const a = share(seg.aerosol * classMix[j] / mixTotal, bin.gone[c] ?? [],
+            k => log.sources[k].initial[c] ?? 0, GROUPS[c]);
+          for (let i = 0; i < aerosol.length; i++) aerosol[i] += a[i];
+        });
+      }
       puffs.push({
         start: seg.start, end: seg.end, height: seg.height,
         molK: seg.molK / seconds, mass: (seg.gasMass + seg.steamMass) / seconds,
-        noble: share(seg.xe, bin.noble, k => log.sources[k].initialNoble, GROUPS.noble),
-        aerosol: share(seg.csi, bin.volatile, k => log.sources[k].initialVolatile, GROUPS.aerosol),
+        noble: share(seg.xe, bin.gone.Xe ?? [], k => log.sources[k].initial.Xe ?? 0, GROUPS.Xe),
+        aerosol,
       });
     }
     held.forEach((a, k) => { held[k] = on(a, k, bin.end - bin.start); });

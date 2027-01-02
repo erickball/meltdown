@@ -325,7 +325,7 @@ const builtinPresets: ComponentPreset[] = [
   {
     id: 'bldg-steel', type: 'building', name: 'Steel Containment Vessel',
     description: 'Free-standing welded steel shell (passive-plant style): thin, strong, and cooled from outside.',
-    properties: { sealing: 'containment', nqa1: true, buildingShape: 'cylinder', height: 65, diameter: 40, pressureRating: 4, steelForm: 'plate', steelFraction: 1, material: 'low-alloy-steel' },
+    properties: { sealing: 'containment', nqa1: true, buildingShape: 'cylinder', height: 65, diameter: 40, pressureRating: 4, steelForm: 'plate', steelFraction: 1, ringSpacing: 15, material: 'low-alloy-steel' },
   },
   {
     id: 'bldg-turbine', type: 'building', name: 'Turbine / Auxiliary Building',

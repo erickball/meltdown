@@ -133,7 +133,7 @@ test('rubble runs down into the room under it, and takes all it is with it', () 
     mass: sum(solids(s), n => n.mass), built: sum(solids(s), n => n.initialMass ?? n.mass),
     heat: sum(solids(s), n => n.mass * solidHeatContent(n)),
     zirconium: sum(solids(s), n => n.oxidation?.totalZrMass ?? 0), oxide: sum(solids(s), n => (n.oxidation?.totalZrMass ?? 0) * (n.oxidation?.oxidizedFraction ?? 0)),
-    gas: sum(solids(s), n => n.fissionProducts?.nobleGas ?? 0), power: sum(Object.values(s.neutronics.cellShares!), x => x.power),
+    gas: sum(solids(s), n => n.fissionProducts?.inventory.Xe ?? 0), power: sum(Object.values(s.neutronics.cellShares!), x => x.power),
     inventory: sum(Object.values(s.neutronics.cellShares!), x => x.inventory),
   });
   const before = books(), fuel1 = cell(s, 'fuel', 1).mass;

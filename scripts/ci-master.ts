@@ -98,7 +98,8 @@ function whoBroke(test: string, green: string): Finding {
   let out = git('bisect', 'start', head, green);
   try {
     for (;;) {
-      const found = /^([0-9a-f]{40}) is the first bad commit/m.exec(out);
+      // Newer git quotes the word: "is the first 'bad' commit"
+      const found = /^([0-9a-f]{40}) is the first '?bad'? commit/m.exec(out);
       if (found) {
         culprits.push(found[1]);
         return blame(found[1]);
@@ -107,6 +108,10 @@ function whoBroke(test: string, green: string): Finding {
       const step = spawnSync('git', ['bisect', runAt(at, test)], { encoding: 'utf8' });
       out = step.stdout;
       if (step.status !== 0) return { finding: `the bisect could not finish: \`${out.trim().split('\n').join(' ')}\`` };
+      // Nothing named and nowhere new to look: asking again would go on until the job is killed
+      if (git('rev-parse', 'HEAD') === at && !/is the first '?bad'? commit/.test(out)) {
+        throw new Error(`git bisect neither moved on from ${at} nor named a commit: ${out}`);
+      }
     }
   } finally {
     git('bisect', 'reset', head);

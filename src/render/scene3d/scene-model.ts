@@ -30,6 +30,7 @@ import type {
 } from '../../types';
 import { connectionDrawElevation, generatorSide, radiantRingOf, waterBodyOf } from '../../types';
 import type { TerrainSpec } from '../../terrain-types';
+import { connectionBore } from '../../construction/unstated-connection';
 import { terrainHeightAt, buildTerrainModel, cellCenter as terrainCellCenter } from '../../simulation/terrain';
 import { buildingRooms } from '../../simulation/building-rooms';
 import type { BrokenSlab } from '../slab-break';
@@ -39,7 +40,7 @@ import {
 import { reactorBarrelExtent, coreCylinder, barrelBore } from '../../reactor-geometry';
 import { getComponentElevation } from '../isometric';
 import {
-  getComponentVisualHeight, flowConnectionIdForPlantConnection, buildingExtent, buildingWallThicknessM,
+  getComponentVisualHeight, flowConnectionIdForPlantConnection, buildingExtent, buildingWallThicknessM, buildingRingsOf,
 } from '../components';
 import { getComponentSize } from '../component-size';
 import { GridView, RunEnds } from '../grid-view';
@@ -442,6 +443,12 @@ function addBuilding(ctx: Ctx, b: BuildingComponent, G: number, broken: readonly
     }
   }
   slab('roof', roof, t, true, { below: t });
+  const rings = buildingRingsOf(b);
+  for (let i = 1; i <= (rings?.count ?? 0); i++) {
+    const { bay, depth, thickness } = rings!;
+    add(ctx, cyl(`${id}:ring${i}`, id, 'steel', { x, y, z: G + floor + i * bay - thickness / 2 }, UP, thickness, plan.w / 2 + depth,
+      { wall: depth, cutaway: true, capBase: 'open', capEnd: 'open' }), false).building = true;
+  }
   // Whole under the walls: where they are cut away its top is in plain sight
   if (floor > 0) slab('base', 0, floor, false);
   else if (floor < 0) slab('base', floor - t, t, false);
@@ -1467,11 +1474,6 @@ function hasNozzle(c: PlantComponent): boolean {
   return !isFlanged(c) && c.type !== 'pipe';
 }
 
-/** The bore a connection's pipe is drawn with (m). */
-function connectionBore(conn: Connection): number {
-  return conn.flowArea && conn.flowArea > 0 ? Math.sqrt(4 * conn.flowArea / Math.PI) : 0.3;
-}
-
 /**
  * The lines on a valve - one per side a line leaves by, the largest where
  * several share it - so its body can be turned to them. A valve with nothing
@@ -1491,8 +1493,8 @@ function valveLines(ctx: Ctx, v: ValveComponent, d: number): equipment.ValveLine
         : leaveOf(v, portId, null, other.position);
       const s = 'vertical' in leave ? null : sideVector(leave.side);
       const dir = s ? { x: s.x, y: s.y, z: 0 } : { x: 0, y: 0, z: (leave as { vertical: 'up' | 'down' }).vertical === 'up' ? 1 : -1 };
-      const spool = valveSpool(conn, connectionBore(conn), ctx.plant.components);
-      const radius = (spool?.end === end ? spool.bore : connectionBore(conn)) / 2;
+      const spool = valveSpool(conn, connectionBore(conn, ctx.plant.components), ctx.plant.components);
+      const radius = (spool?.end === end ? spool.bore : connectionBore(conn, ctx.plant.components)) / 2;
       const same = lines.find(l => dot(l.dir, dir) > 0.999);
       if (same) same.radius = Math.max(same.radius, radius);
       else lines.push({ dir, radius });
@@ -1690,7 +1692,7 @@ function addConnections(ctx: Ctx, ducted: ReadonlySet<PlantComponent | Connectio
   const end = (conn: Connection, which: 'from' | 'to', c: PlantComponent, port: Port, leave: Leave, planPoint: Point | null, toward: Point) => {
     let n = nozzle(ctx, conn, which, c, port, leave, planPoint);
     if (c.type === 'pipe') return { ...n, dir: null };
-    const r = connectionBore(conn) / 2;
+    const r = connectionBore(conn, ctx.plant.components) / 2;
     const out = leavingBy(leave, n.p, n.p.z - n.ground, r, toward);
     if (out !== leave) {
       // ...at the foot of that side
@@ -1750,8 +1752,8 @@ function addConnections(ctx: Ctx, ducted: ReadonlySet<PlantComponent | Connectio
         const b = end(conn, 'to', to, toPort, leaveOf(to, toPort.id, ta, plan[plan.length - 1]), ta?.point ?? null, partnerReference(from, fromPort.id));
         [fromDir, toDir] = [a.dir, b.dir];
         // A pipe laid up to the body of what it joins, or on into it, ends at its wall, and that is the joint
-        const sunk = from.type === 'pipe' && !isFlanged(to) && meetsBody(solids, to.id, a.p, connectionBore(conn) / 2) ? [from, a.p, to] as const
-          : to.type === 'pipe' && !isFlanged(from) && meetsBody(solids, from.id, b.p, connectionBore(conn) / 2) ? [to, b.p, from] as const : null;
+        const sunk = from.type === 'pipe' && !isFlanged(to) && meetsBody(solids, to.id, a.p, connectionBore(conn, ctx.plant.components) / 2) ? [from, a.p, to] as const
+          : to.type === 'pipe' && !isFlanged(from) && meetsBody(solids, from.id, b.p, connectionBore(conn, ctx.plant.components) / 2) ? [to, b.p, from] as const : null;
         if (sunk) { landPipe(ctx, sunk[0] as PipeComponent, sunk[1], sunk[2]); continue; }
         const axisOf = (c: PlantComponent, anchor: PortAnchor | null, endPt: Point): 'x' | 'y' => {
           if (anchor) return anchor.side === 'E' || anchor.side === 'W' ? 'x' : 'y';
@@ -1787,7 +1789,7 @@ function addConnections(ctx: Ctx, ducted: ReadonlySet<PlantComponent | Connectio
       continue;
     }
     const request: RunRequest = {
-      path, radius: connectionBore(conn) / 2, fromDir, toDir, from: from.id, to: to.id,
+      path, radius: connectionBore(conn, ctx.plant.components) / 2, fromDir, toDir, from: from.id, to: to.id,
       holders: holdersOf(ctx.plant.components, from, to), room, plan, ground: p => groundAt(ctx, p),
     };
     const clear = clearRun(solids, request);
@@ -1798,7 +1800,7 @@ function addConnections(ctx: Ctx, ducted: ReadonlySet<PlantComponent | Connectio
     keys.set(base, n + 1);
     const flowId = flowConnectionIdForPlantConnection(conn, ctx.plant);
     if (!flowId) throw new Error(`[scene3d] connection ${base} has no simulation flow-connection id`);
-    const bore = connectionBore(conn);
+    const bore = connectionBore(conn, ctx.plant.components);
     const spool = valveSpool(conn, bore, ctx.plant.components);
     // Bolted flanges where the line meets a pump or a valve
     for (const [end, c, p, q] of [['from', from, path[0], path[1]], ['to', to, path[path.length - 1], path[path.length - 2]]] as const) {
@@ -1987,7 +1989,7 @@ const GEOMETRY_FIELDS = [
   'pebbleChute', 'fuelForm', 'actualFuelRodCount', 'rodDiameter', 'pebbleCount', 'pebbleDiameter',
   'tubeCount', 'tubeOD', 'tubeLengthFactor',
   // A building's rooms, and what sizes its wall (buildingWallThicknessM)
-  'floors', 'floorThickness', 'pressureRating', 'steelFraction', 'steelForm', 'material', 'nqa1',
+  'floors', 'floorThickness', 'pressureRating', 'steelFraction', 'steelForm', 'ringSpacing', 'material', 'nqa1',
   // Written on a building's plaques and a controller's nameplate
   'label',
 ] as const;

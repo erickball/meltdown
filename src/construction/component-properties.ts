@@ -195,6 +195,9 @@ export function readComponentOption(optionName: string, component: Record<string
     return list && list.length ? list.join(', ') : '';
   }
 
+  // A steel shell saved before there were rings has none
+  if (component.type === 'building' && optionName === 'ringSpacing') return component.ringSpacing ?? 0;
+
   // Warehouse stock lives in a nested block; the dialog edits the same shape
   // the model stores, so the read is the stored value straight back.
   if (component.type === 'warehouse') {
@@ -285,10 +288,18 @@ export function readComponentOption(optionName: string, component: Record<string
     }
     // Absent is off, whatever a new pressurizer starts with
     if (optionName === 'twoRegions') return component.twoRegions ?? false;
+    if (optionName === 'traceHeating') return component.traceHeating ?? 0;
     // Pressurizer heaters: stored as capacity in W (what the simulation uses)
     if (optionName === 'heaterPower' && component.heaterCapacity !== undefined) {
       return component.heaterCapacity / 1e6; // W to MW
     }
+  }
+
+  if (component.turbineType === 'gas' && optionName === 'inletPressure') {
+    return (component.designInletPressure ?? defaultValue * 1e5) / 1e5;
+  }
+  if (component.type === 'turbine-generator' && optionName === 'ratedGasFlow') {
+    return component.ratedSteamFlow ?? defaultValue;
   }
 
   if (component.type === 'iceCondenser' && (optionName === 'iceMass' || optionName === 'iceTemperature')) {
@@ -397,7 +408,7 @@ export function readComponentOption(optionName: string, component: Record<string
       return value / 1e6;  // W to MW
     }
     // Convert K to C for temperature fields stored in K
-    if (optionName === 'coolingWaterTemp') {
+    if (optionName === 'coolingWaterTemp' || optionName === 'gasOutletTemperature') {
       return value - 273.15;  // K to C
     }
     // Convert Pa to bar for pressure fields

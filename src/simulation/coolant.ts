@@ -35,8 +35,12 @@ export interface Coolant {
   /** K and Pa. There is no surface, and nothing boils, above them. */
   criticalTemperature: number;
   criticalPressure: number;
-  /** K, the ends of the liquid's saturation line. */
+  /** K, the cold end of the liquid's saturation line. */
   triplePoint: number;
+  /** K, where it starts to set as it cools, and the share of it that has at T.
+   *  (Water's ice is not this: it comes of the steam tables' own state.) */
+  freezes: number;
+  solidFraction(T: number): number;
   /** K, the hottest the saturation line is smooth enough to take a slope at,
    *  and the hottest either side of such a difference may be. */
   slopeCentreTop: number;
@@ -97,6 +101,9 @@ export interface Coolant {
   /** Of the solid. */
   solidCv(T: number): number;
   liquidSpecificHeat(T: number): number;
+  /** The same with what it takes to melt it, where it is setting: what a
+   *  kilogram needs for a degree. */
+  liquidHeatPerDegree(T: number): number;
   effectiveSpecificHeat(state: Water.WaterState): number;
 
   // --- Transport, liquid ----------------------------------------------------
@@ -132,6 +139,8 @@ export const WATER: Coolant = {
   criticalTemperature: 647.096,
   criticalPressure: 22.064e6,
   triplePoint: TRIPLE,
+  freezes: TRIPLE,
+  solidFraction: () => 0,
   slopeCentreTop: 646,
   slopeTop: 646.5,
   flashing: { from: 150, to: 646.75, step: 0.25 },
@@ -170,6 +179,7 @@ export const WATER: Coolant = {
   vaporCv: Water.vaporCv,
   solidCv: Water.iceCv,
   liquidSpecificHeat: Water.liquidSpecificHeat,
+  liquidHeatPerDegree: Water.liquidSpecificHeat,
   effectiveSpecificHeat: Water.effectiveSpecificHeat,
 
   surfaceTension: Water.surfaceTension,
@@ -227,4 +237,17 @@ export function requireSameCoolant(from: FlowNode, to: FlowNode, what: string): 
     throw new LiquidsMeet(`[Coolant] ${what} brings together '${from.id}' (${holds(a)}) and '${to.id}' (${holds(b)}). ` +
       `What happens next is not modelled, so the run stops here.`);
   }
+}
+
+/** Liquid volume fraction of a node (what fillLevel means). */
+export function liquidVolumeFraction(node: FlowNode): number {
+  const coolant = coolantOf(node);
+  const f = node.fluid;
+  if (f.phase === 'liquid') return 1;
+  if (f.phase === 'vapor') return 0;
+  const rho_f = coolant.saturatedLiquidDensity(f.temperature);
+  const liquidVolume = (f.mass * (1 - f.quality)) / rho_f;
+  // fillLevel is defined on [0,1]; table roundoff can put the ratio a hair
+  // outside, which is not a physical statement worth preserving
+  return Math.min(1, Math.max(0, liquidVolume / node.volume));
 }

@@ -10,6 +10,7 @@
 
 import type { PlantState, PlantComponent, Connection, Fluid, Point } from '../types';
 import type { SimulationState } from '../simulation';
+import { connectionBore } from '../construction/unstated-connection';
 import { flowConnectionIdForPlantConnection, formatGaugeValue, standInInfo } from './components';
 
 export function connectionLabelLines(
@@ -40,9 +41,9 @@ export function connectionLabelLines(
   } else {
     lines.push(`ports ${conn.fromPortId} → ${conn.toPortId}`);
   }
-  const bore = conn.flowArea && conn.flowArea > 0 ? Math.sqrt(4 * conn.flowArea / Math.PI) : undefined;
+  const bore = connectionBore(conn, plantState.components);
   const geometry: string[] = [];
-  if (!standIn && bore !== undefined) geometry.push(`⌀ ${formatGaugeValue(bore)} m`);
+  if (!standIn) geometry.push(`⌀ ${formatGaugeValue(bore)} m`);
   if (!standIn && conn.length !== undefined) geometry.push(`L ${formatGaugeValue(conn.length)} m`);
   if (geometry.length > 0) lines.push(geometry.join('  ·  '));
 

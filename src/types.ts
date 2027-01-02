@@ -224,6 +224,9 @@ export interface ComponentBase {
    * is drawn from it. See simulation/electrical.ts.
    */
   powerSupplyId?: string;
+  /** kW - trace heating round a tank, pipe, pump or valve holding a salt or metal
+   *  (simulation/trace-heating.ts). */
+  traceHeating?: number;
   // Simulation linkage
   simNodeId?: string;   // Links to simulation FlowNode
   simPumpId?: string;   // Links to simulation PumpState
@@ -396,6 +399,14 @@ export interface PumpComponent extends ComponentBase {
   speed: number;        // 0-1 (fraction of rated) - the SETPOINT, not the motor's RPM
   ratedFlow: number;    // kg/s at full speed
   ratedHead: number;    // meters of head
+  /** 'compressor': a gas compressor, whose curve is in volume flow and whose
+   *  gas shrinks as it is squeezed (simulation/operators/compressor.ts). */
+  pumpType?: 'centrifugal' | 'positive' | 'compressor';
+  /** Compressor: inlet gas density at the rated point, kg/m3. Frozen from the
+   *  gas it is built holding when absent. */
+  ratedInletDensity?: number;
+  /** Compressor: the turbine-generator whose shaft turns it. Absent = a motor. */
+  shaftTurbineId?: string;
   /**
    * The motor's speed at 100%, RPM: `speed` is a fraction of this. With the
    * shaft power it sets how heavy the rotor is, and so how long the pump
@@ -697,7 +708,11 @@ export interface HeatExchangerComponent extends ComponentBase {
   width: number;
   height: number;
   hxType?: 'utube' | 'straight' | 'helical';  // Heat exchanger tube configuration
-  tubeModel?: 'lumped' | 'moving-boundary';   // Tube-side model (see docs/otsg-moving-boundary-design.md)
+  /** 'sectioned': both streams change temperature along the tubes (docs/sectioned-heat-exchanger.md);
+   *  'moving-boundary': once-through boiler (docs/otsg-moving-boundary-design.md) */
+  tubeModel?: 'lumped' | 'sectioned' | 'moving-boundary';
+  /** 'sectioned': what each zone of each bundle's metal starts at, K. Resume writes it. */
+  tubeZoneTemperatures?: number[][];
   /** Number of independent tube bundles sharing this shell (default 1). Each
    *  bundle is its own flow path with its own pair of ports, its own tube
    *  metal, and - for moving-boundary tubes - its own moving partition; they
@@ -787,6 +802,25 @@ export const extractionSlotPortId = (slot: number): string => `extraction-${slot
 
 export interface TurbineGeneratorComponent extends ComponentBase {
   type: 'turbine-generator';
+  /**
+   * 'gas': built for a gas at pressure (a closed Brayton cycle). Its casing
+   * holds what its size says, and its whole blade path is a resistance
+   * following Stodola's cone law, sized to pass the rated flow at the design
+   * pressures - so the turbine is what sets the loop's pressure ratio.
+   * Absent or 'steam': see STEAM_PATH_INVENTORY_FACTOR in factory.ts.
+   */
+  turbineType?: 'steam' | 'gas';
+  /** Gas turbine: what the casing is built holding (partial pressures, bar). */
+  initialNcg?: Record<string, number>;
+  /** Gas turbine: the blading's cone constant (FlowConnection.coneConstant),
+   *  frozen at the first build like designStageDrops. */
+  designConeConstant?: number;
+  /**
+   * Gas turbine: a valve from the compressor's discharge back to low pressure.
+   * With it, a trip or a speed rise opens the bypass, which takes the pressure
+   * ratio away, and nothing has to shut in the hot gas. Electrical model only.
+   */
+  bypassValveId?: string;
   width: number;          // Length of turbine (inlet to exhaust) in meters
   height: number;         // Diameter at exhaust end in meters
   orientation: 'left-right' | 'right-left';  // Steam flow direction
@@ -905,6 +939,11 @@ export interface CondenserComponent extends ComponentBase {
   pressureRating?: number; // Design pressure in bar (condensers typically ~1.1 bar to withstand atmospheric)
   heatRejection: number;  // Current heat rejection in Watts
   coolingWaterTemp: number; // Cooling water inlet temp in K
+  /** Cools a gas that does not condense (a Brayton cycle's precooler) instead
+   *  of condensing steam. `gasOutletTemperature` (K) is what it is sized to
+   *  cool the gas to while taking out coolingCapacity. */
+  coolsGas?: boolean;
+  gasOutletTemperature?: number;
   coolingWaterFlow: number; // Cooling water mass flow rate in kg/s, its pumps at rated speed
   coolingWaterRunning?: boolean; // Cooling water pumps switched on (default true)
   coolingWaterSpeed?: number;    // Their speed setpoint, fraction of rated (default 1)
@@ -1045,6 +1084,7 @@ export interface BuildingComponent extends ComponentBase {
   wallThickness: number;        // meters - side wall thickness, as sized from the rating (wall-sizing.ts buildingWalls)
   steelFraction: number;        // 0-1 - share of the wall cross-section that is steel (rest is concrete, which carries no tension)
   steelForm?: 'plate' | 'rebar'; // how the steel is built in; absent = rebar (pre-model saves)
+  ringSpacing?: number;         // meters - between stiffening rings on a round plate shell; absent or 0 = none
   /**
    * Absolute elevations (m) of the floors dividing this building into rooms,
    * bottom to top, in the same frame as the building's own `elevation`.

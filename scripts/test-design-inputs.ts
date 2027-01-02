@@ -19,6 +19,7 @@ import { applyScriptedBurst } from '../src/simulation/operators/burst-operator';
 import { ROUGHNESS_COMMERCIAL_STEEL, passageFriction } from '../src/simulation/pipe-friction';
 import { pebbleBedNusselt } from '../src/simulation/graphite';
 import { solidSpecificHeat, solidThermalConductivity } from '../src/simulation/solid-properties';
+import { deriveNeutronics } from '../src/simulation/lattice';
 import { readComponentOption } from '../src/construction/component-properties';
 import { isentropicEnthalpy, stateAtPh } from '../src/simulation/turbine-expansion';
 import { baumannFactor } from '../src/simulation/turbine-efficiency';
@@ -47,7 +48,7 @@ test("a pump's efficiency sets its shaft losses and its motor", () => {
   const p = plant();
   const id = p.add('pump', { efficiency: 60, ratedFlow: 1000, ratedHead: 100 });
   assert(p.build().components.pumps.get(id)!.efficiency === 0.6, 'the simulated pump must have the efficiency entered');
-  const rated = loadSpecFor(p.part(id))!.ratedW;
+  const rated = loadSpecFor(p.part(id), new Map())!.ratedW;
   assertBetween(rated / pumpMotorRatedW(1000, 100), 0.85 / 0.6 - 1e-9, 0.85 / 0.6 + 1e-9, 'motor rating over the default pump\'s');
 });
 
@@ -298,6 +299,14 @@ test('a bigger turbine can open a bigger break', () => {
 });
 
 test("a building's basemat is as thick as asked, and priced so", () => {
+  // (nor did anything once know of rings on a steel shell)
+  const ringed = [0, 3].map(ringSpacing => {
+    const p = plant(), id = p.add('building', { steelForm: 'plate', steelFraction: 1, wallThickness: 0.04, ringSpacing: 5 });
+    p.manager.updateComponent(id, { ringSpacing });
+    assert(p.part(id).ringSpacing === ringSpacing, 'ring spacing edit ignored');
+    return estimatePlantComponentCost(p.part(id))!.total;
+  });
+  assert(ringed[1] > ringed[0], `rings cost nothing: ${ringed}`);
   const cost = [2, 6].map(basematThickness => {
     const p = plant();
     const id = p.add('building', { basematThickness });
@@ -346,7 +355,9 @@ test('graphite makes for long-lived neutrons, and leaves little for the coolant 
   const pebbles = coreIn({ fuelForm: 'pebbles', pebbleDiameter: 60, pebbleCount: 100000, enrichmentPct: 8.5 }).state.neutronics;
   assertBetween(water.promptNeutronLifetime, 1e-5, 4e-5, 's in water');
   assertBetween(pebbles.promptNeutronLifetime, 1e-4, 2e-3, 's in graphite');
-  assert(Math.abs(pebbles.coolantTempCoeff) < Math.abs(water.coolantTempCoeff), 'the direct coolant term must follow the coolant\'s share');
+  // (that bed stands in water; the same one in gas)
+  const dry = deriveNeutronics({ ...pebbles.latticeParams!, refModeratorDensity: 0.05 }).coolantTempCoeff;
+  assert(Math.abs(dry) < 0.05 * Math.abs(water.coolantTempCoeff), `warmer coolant: ${dry} /K in gas, ${water.coolantTempCoeff} in water`);
 });
 
 test("a pebble bed resists and cools as the KTA rules' beds do", () => {

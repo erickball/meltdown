@@ -12,7 +12,7 @@ import { filterShare } from '../building-exhaust';
 import { bookRelease } from '../release-log';
 import { roughWallFactor } from '../pipe-friction';
 import { condenserDuty } from './condenser';
-import { coastingRate, pumpDischargeFlow, pumpDischargePaths, pumpDriven, pumpDrives, pumpLaw } from './pump-curve';
+import { pumpDischargeFlow, pumpDischargePaths, pumpDriven, pumpDrives, pumpLaw } from './pump-curve';
 import {
   SimulationState, FlowNode, ConvectionConnection, FlowConnection, AtmosphereRelease,
   type SpecificHeatModel, type ThermalNode, type ThermalConnection,
@@ -34,22 +34,35 @@ import { addLevelRates, arrivesAbove, solveLayers } from './vessel-layers';
 import { cloneSimulationState } from '../solver';
 import {
   computeReactivityComponents, getRelocatedFuelFraction, getSolidModeratorTemps, normalizedNeutronSource,
-  DECAY_HEAT_GROUPS, DECAY_HEAT_TOTAL_FRACTION, decayPoolHeat, decayPoolRates, massWeightedTemp, coreCoolantAggregate,
+  DECAY_HEAT_GROUPS, DECAY_HEAT_TOTAL_FRACTION, decayPoolHeat, decayPoolRates, massWeightedTemp, coreCoolantAggregate, requireCoreCoolant,
 } from './neutronics';
 import * as Water from '../water-properties';
 import { forcedNusselt } from '../plain-convection';
-import { coolantOf, requireSameCoolant, requireWater } from '../coolant';
+import { coolantOf, liquidVolumeFraction, requireSameCoolant, requireWater } from '../coolant';
 import { solveMixtureState, nodeGasVolume, type MixtureState } from '../mixture-properties';
 import { simulationConfig } from '../types';
 import { GAP_TIME } from './rod-burst';
+import {
+  BOOTH_GAP, boothRate, boothShedding, CLASS_SCALE, FP_SPECIES, fpTotal, GAP_BEARING,
+  VOLATILE_SPECIES, type FpMoles,
+} from '../fission-products';
 import { sicDamageRate, trisoFailedFraction, type TrisoKernel } from '../triso';
+import { traceDemand } from '../trace-heating';
+import { AEROSOL_MOL_PER_KG } from '../aerosol';
 import {
   totalMoles,
   totalMass as ncgTotalMass,
   emptyGasComposition,
   ALL_GAS_SPECIES,
+  fpClassMoles,
+  gasMass as ncgGasMass,
+  gasMoles,
+  GAS_PROPERTIES,
+  isAerosolSpecies,
+  isFissionProductClass,
   mixtureCv,
   mixtureEnergy,
+  scaleComposition,
   R_GAS,
   mixtureCp,
   mixtureThermalConductivity,
@@ -61,7 +74,6 @@ import {
   reactionEnergyRelease,
   type GasComposition,
   type ReactionParticipant,
-  scaleComposition,
 } from '../gas-properties';
 import { withInventory } from './flushed-node';
 import type { Misplaced } from './pressure-solver';
@@ -70,8 +82,10 @@ import {
   graphiteSpecificHeat,
   reflectorConductivity,
   bedEffectiveConductivity,
+  bedStagnantConductivity,
   pebbleMatrixConductivity,
   pebbleBedNusselt,
+  wetBedNusselt,
   SIGMA_SB,
   waterVaporParticipant,
 } from '../graphite';
@@ -99,6 +113,7 @@ import { exchangeLegs } from './exchange-flow';
 import { levelOf, meanVoid, nodeVoidProfile } from './phase-profile';
 import { risingGasFor, risingGasHeat, type RisingGas } from './rising-gas';
 import { bedGases, bedGasHeat, bedGasOf, type BedGas } from './bed-gas';
+import { type ExchangerAnswer, type ExchangerPairs, sectionHeat } from './sectioned-exchanger';
 import { nodeAtNozzle } from './nozzle-fluid';
 import { rodAxialConductance } from './rod-axial-heat';
 import { enclosureConductance, enclosureHeat } from './pool-enclosure';
@@ -350,7 +365,10 @@ export function conductionConductance(
     // bare `!ncg` let a bed whose gas had been pumped out past this guard
     // and on to a fictitious air conductivity - the exact case the message
     // below says is undefined.
-    if (!gasNode.fluid.ncg || !(totalMoles(gasNode.fluid.ncg) > 0)) {
+    // (A salt or metal is the exception: as much of the bed as stands in it
+    // conducts through it instead)
+    const hot = gasNode.fluid.coolant ? coolantOf(gasNode) : undefined, wet = hot ? liquidVolumeFraction(gasNode) : 0;
+    if (!hot && (!gasNode.fluid.ncg || !(totalMoles(gasNode.fluid.ncg) > 0))) {
       throw new Error(
         `[Conduction] Packed-bed connection '${conn.id}': flow node ` +
         `'${bed.gasNodeId}' carries no non-condensable gas inventory ` +
@@ -363,12 +381,19 @@ export function conductionConductance(
     // Mean of the two node temperatures drives the bed's radiative and
     // solid conductivities - the bed physically spans between them.
     const T_bed = 0.5 * (node1.temperature + node2.temperature);
-    const kGas = mixtureThermalConductivity(gasNode.fluid.ncg, T_bed);
     const kSolid = pebbleMatrixConductivity(T_bed);
-    const kEff = bedEffectiveConductivity(
-      kGas, kSolid, bed.voidFraction, T_bed,
+    const dry = wet < 1 ? bedEffectiveConductivity(
+      // (A salt's own vapour where there is no other gas)
+      gasMoles(gasNode.fluid.ncg) > 0 || !hot ? mixtureThermalConductivity(gasNode.fluid.ncg!, T_bed)
+        : hot.vaporConductivity(T_bed, hot.saturatedVaporDensity(gasNode.fluid.temperature)),
+      kSolid, bed.voidFraction, T_bed,
       bed.particleDiameter, bed.emissivity,
-    );
+    ) : 0;
+    // (No radiation through the liquid: molten fluorides let some through, but
+    // not across the centimetre between pebbles at these temperatures' colours)
+    const kEff = wet > 0
+      ? wet * bedStagnantConductivity(hot!.liquidThermalConductivity(T_bed), kSolid, bed.voidFraction) + (1 - wet) * dry
+      : dry;
     // Bed resistance in series with the receiving structure's own
     // conduction path, if one was supplied.
     const seriesR = bed.seriesShapeFactor
@@ -621,6 +646,8 @@ export interface ConvectionNodeProps {
   /** For each wall that touches its node at one nozzle (nozzleFlowId), by the
    *  pair's id: the node as that wall finds it. */
   nozzle: Map<string, FlowNode>;
+  /** Sectioned exchangers, by tube node, as they are asked for (sectioned-exchanger.ts). */
+  exchangers?: Map<string, { pairs: ExchangerPairs; last?: { walls: number[]; answer: ExchangerAnswer } }>;
 }
 
 interface LiquidFluidProps {
@@ -738,6 +765,16 @@ export function vaporPropsFor(
   if (hit) return hit;
   const T = flowNode.fluid.temperature;
   const ncg = flowNode.fluid.ncg;
+  // TOTAL moles, aerosol included, where the three places that weight gas
+  // against steam or water use gasMoles() instead. The difference here is not
+  // a weight but a BRANCH: with no steam, a composition with any moles at all
+  // takes the dry-gas path below. Counting only gas moves that branch point
+  // to the last gas molecule out of a drying node, and the layered vessel
+  // diverges on it ('drained through the bottom until it is dry' piles water
+  // into cb-1) - the node is marginal on film conduction and the step change
+  // in properties is what tips it. A space holding nothing but 1e-46 mol of
+  // caesium is priced as that aerosol either way, which is a fiction; it is
+  // a fiction multiplied by a vapour-exposed area of nearly zero.
   const nNcg = ncg ? totalMoles(ncg) : 0;
   // Steam sharing the vapor space (all water for a vapor node, the vapor
   // fraction for a two-phase node)
@@ -763,16 +800,32 @@ export function vaporPropsFor(
   // belong to how much steam is actually there. A node with grams of humidity
   // in helium therefore prices its steam as near-ideal, which it is.
   //
-  // A LIQUID-FULL node has no resolvable vapour space (gasVolume 0) and so no
-  // partial density to divide out, but the surface split can still hand this
-  // function a vapour-exposed area - so that case needs an answer, and the
-  // physical one is saturation: a node with no room for vapour is on the dome,
-  // and the densest vapour that can exist at its temperature is the saturated
-  // one. (This is the same state nodeVaporDensity falls to for the same
-  // reason.) Not a fallback constant - a state, read from the tables.
+  // A NODE THAT HOLDS LIQUID HAS ITS VAPOUR ON THE DOME: saturated, at the
+  // node's own temperature. Only a single-phase VAPOUR node can be superheated
+  // and only there does its own steam over its own vapour volume give the
+  // density; for a two-phase node the two agree to thirteen digits anyway (the
+  // mixture solve puts the vapour on the dome), and for a liquid one there is
+  // no steam inventory to divide - `steamVaporMass` is then the node's WHOLE
+  // water mass, which is not steam at all.
+  //
+  // Dividing that by whatever pocket is left is how cb-1 of the
+  // prompt-criticality preset priced 44 TONNES of water as 1e12 kg/m3 of steam
+  // in 4e-8 m3 of vapour space, and at that density the IAPWS viscosity
+  // correlation underflows to ZERO. A zero viscosity is an infinite settling
+  // velocity (rho d^2 g / 18 mu), so the aerosol operator asked the solver for
+  // 4e11 mol/s out of a node holding 1e-8 mol, and the run threw [RK45] error
+  // 1e10 at t=0 (the first thing to ask this function for a viscosity rather
+  // than a film coefficient was the aerosol; the number was always wrong).
+  //
+  // A LIQUID-FULL node has no resolvable vapour space (gasVolume 0) either,
+  // and the surface split can still hand this function a vapour-exposed area -
+  // so that case needs an answer, and saturation is the same physical one.
+  // (It is the state nodeVaporDensity falls to, for the same reason.) Not a
+  // fallback constant - a state, read from the tables. Above the critical
+  // temperature the tables pin it at the critical density, 297 kg/m3.
   const steamProps = () => {
     const Vgas = nodeGasVolume(flowNode);
-    const rhoSteam = Vgas > 0 && steamVaporMass > 0
+    const rhoSteam = flowNode.fluid.phase === 'vapor' && Vgas > 0 && steamVaporMass > 0
       ? steamVaporMass / Vgas
       : coolant.saturatedVaporDensity(T);
     if (!(rhoSteam > 0)) {
@@ -842,6 +895,7 @@ export function convectionPairHeat(
 export function convectionPairParts(
   state: SimulationState, conn: ConvectionConnection, cache: ConvectionNodeProps,
 ): { lower: number; upper: number } {
+  if (conn.section) return { lower: sectionHeat(state, conn, cache), upper: 0 };
   const node = state.flowNodes.get(conn.flowNodeId);
   const both = node?.layers?.both;
   if (!both) {
@@ -973,7 +1027,7 @@ export function convectionFlowSlopes(
 ): void {
   const cache = makeConvectionNodeProps(state);
   const table = cache.throughput;
-  const moved: ConvectionNodeProps = { ...cache, throughput: new Map(table) };
+  const moved: ConvectionNodeProps = { ...cache, throughput: new Map(table), exchangers: undefined };
   const dG = new Map<string, number>();
   for (const [id, G] of table) {
     const d = 1e-3 * (1 + G);
@@ -1157,10 +1211,12 @@ export function liquidWallHeatTransfer(
     // laminar branch is not it, but the natural-convection term below is what
     // actually carries a quiescent surface, so the forced part is left to
     // fade out with Re rather than being switched off at 2300.
-    const h_forced = coolant.boilingCurve || conn.pebbleBedArea
+    const h_forced = conn.pebbleBedArea && !coolant.boilingCurve
+      ? wetBedNusselt(totalMassFlow * conn.characteristicDiameter! / (conn.pebbleBedArea * mu), Pr) * k / conn.characteristicDiameter!
+      : coolant.boilingCurve
       ? forcedConvection(conn, totalMassFlow, Re, Pr, k, mu, D)
       : (conn.bundleFactor ?? 1) * k / D * forcedNusselt(Re, Pr,
-        mu / coolant.liquidViscosity(Math.max(coolant.triplePoint, state.thermalNodes.get(conn.thermalNodeId)?.temperature ?? T)),
+        mu / coolant.liquidViscosity(Math.max(coolant.freezes, state.thermalNodes.get(conn.thermalNodeId)?.temperature ?? T)),
         conn.roughness ? roughWallFactor(Re, conn.roughness / D, Pr) : 1);
 
     // Natural convection, replacing a flat 500 W/m²-K floor. Churchill-Chu on
@@ -1740,10 +1796,10 @@ export function filmBoilingCoeff(T_sat: number, T_wall: number, D: number): numb
 // Heat Generation Rate Operator (for reactor cores)
 // ============================================================================
 
-// Share of total decay power carried by the volatile fission products
-// (noble gases + iodine/cesium class) - the species our release model
-// tracks. Roughly 30% at accident timescales; the balance is non-volatile
-// FPs that stay with the fuel.
+// Share of total decay power carried by the volatile fission products (the
+// noble gas, halogen, alkali metal and tellurium classes -
+// fission-products.ts, VOLATILE_SPECIES). Roughly 30% at accident timescales;
+// the balance is in classes that stay with the fuel.
 const VOLATILE_DECAY_SHARE = 0.30;
 
 export class HeatGenerationRateOperator implements RateOperator {
@@ -1827,7 +1883,7 @@ export class HeatGenerationRateOperator implements RateOperator {
           // actually is (including plate-out), or lost with the moles that
           // reached the environment.
           const fp = node.fissionProducts;
-          const initialFp = (fp?.initialNobleGas ?? 0) + (fp?.initialVolatile ?? 0);
+          const initialFp = fpTotal(fp?.initial, VOLATILE_SPECIES);
           if (fp && initialFp > 0) {
             // Inventory still IN the fuel is the whole family's, not this
             // node's: a spilled heap shell carries its share out of the core
@@ -1835,10 +1891,10 @@ export class HeatGenerationRateOperator implements RateOperator {
             // only this node would read a pebble that merely MOVED as a
             // fission product that escaped, and send its decay heat to a gas
             // space it never reached.
-            let heldFp = fp.nobleGas + fp.volatile;
+            let heldFp = fpTotal(fp.inventory, VOLATILE_SPECIES);
             for (const loc of node.meltLocations ?? []) {
               const melt = state.thermalNodes.get(loc.nodeId);
-              const there = (melt?.fissionProducts?.nobleGas ?? 0) + (melt?.fissionProducts?.volatile ?? 0);
+              const there = fpTotal(melt?.fissionProducts?.inventory, VOLATILE_SPECIES);
               if (there > 0) heldFp += there * meltShareFrom(state, node, melt!);
             }
             const releasedFrac = Math.max(0, 1 - heldFp / initialFp);
@@ -1849,13 +1905,14 @@ export class HeatGenerationRateOperator implements RateOperator {
               let totalEscapedMoles = 0;
               const nodeMoles: Array<[string, number]> = [];
               for (const [fnId, fn] of state.flowNodes) {
-                const moles = (fn.fluid.ncg?.Xe ?? 0) + (fn.fluid.ncg?.CsI ?? 0) + (fn.depositedCsI ?? 0);
+                const moles = (fn.fluid.ncg?.Xe ?? 0) + fpClassMoles(fn.fluid.ncg) +
+                  fpClassMoles(fn.deposited);
                 if (moles > 0 && !fn.isBoundary) nodeMoles.push([fnId, moles]);
                 if (moles > 0) totalEscapedMoles += moles;
               }
               // Environment share simply leaves the plant energy balance
               totalEscapedMoles += (state.environmentalRelease?.Xe ?? 0) +
-                (state.environmentalRelease?.CsI ?? 0);
+                fpClassMoles(state.environmentalRelease);
 
               if (totalEscapedMoles > 0) {
                 deposit -= escapedPower;
@@ -1938,7 +1995,7 @@ export class HeatGenerationRateOperator implements RateOperator {
     // Heaters on a dead bus heat nothing (electrical.ts; absent = powered).
     for (const [id, node] of state.flowNodes) {
       if (node.isBoundary) continue;
-      const q = node.heaterPowered === false ? 0 : (node.heaterPower ?? 0);
+      const q = node.heaterPowered === false ? 0 : (node.heaterPower ?? 0) + traceDemand(node);
       if (q > 0) {
         const existing = rates.flowNodes.get(id);
         if (existing) {
@@ -1978,6 +2035,22 @@ export class HeatGenerationRateOperator implements RateOperator {
     for (const [, pump] of state.components.pumps) {
       // (Off its supply too: a coasting rotor gives the fluid its own energy.)
       if (!(pump.effectiveSpeed > 0)) continue;
+      if (pump.pumpType === 'compressor') {
+        // Its shaft power, shared between its discharge lines by their flow
+        const duty = compressorDuty(state, pump);
+        if (!duty) continue;
+        const lines = pumpDischargePaths(pump).map(p => state.flowConnections.find(c => c.id === p)!);
+        const out = lines.reduce((s, c) => s + Math.max(0, c.massFlowRate), 0);
+        lines.forEach((c, i) => {
+          const share = out > 0 ? Math.max(0, c.massFlowRate) / out : i === 0 ? 1 : 0;
+          const target = state.flowNodes.get(c.toNodeId);
+          if (!target || target.isBoundary || share === 0) return;
+          const existing = rates.flowNodes.get(c.toNodeId);
+          if (existing) existing.dEnergy += share * duty.shaftPower;
+          else rates.flowNodes.set(c.toNodeId, { dMass: 0, dEnergy: share * duty.shaftPower });
+        });
+        continue;
+      }
       for (const path of pumpDischargePaths(pump)) {
         const conn = state.flowConnections.find(c => c.id === path);
         if (!conn) continue;
@@ -2554,12 +2627,13 @@ export class NeutronicsRateOperator implements RateOperator, ConstraintOperator 
     // Total water over total volume: the core-average steam density the
     // ingress worth is a function of.
     if (n.coolantNodeIds?.length) {
+      for (const id of n.coolantNodeIds) requireCoreCoolant(n, state.flowNodes.get(id)!);
       return coreCoolantAggregate(n.coolantNodeIds, state, n.coolantShares).density;
     }
     if (n.coolantNodeId) {
       const coolantNode = state.flowNodes.get(n.coolantNodeId);
       if (coolantNode) {
-        requireWater(coolantNode, 'the reactivity of a core');
+        requireCoreCoolant(n, coolantNode);
         return coolantNode.fluid.mass / coolantNode.volume;
       }
     }
@@ -2788,9 +2862,13 @@ export class FlowRateOperator implements RateOperator {
       for (const species of ALL_GAS_SPECIES) {
         const molesTransferred = (gasFlow * upNcg[species]) / gasMassInSpace;
         upRates.dNcg[species] -= molesTransferred;
-        // Filters stand in the room it leaves, and hold what they catch there
-        const caught = species === 'CsI' ? molesTransferred * filtered : 0;
-        if (caught > 0) upRates.dDepositedCsI = (upRates.dDepositedCsI ?? 0) + caught;
+        // Filters stand in the room it leaves, and hold what they catch there.
+        // Mass and particle count are caught in the same proportion - one
+        // cloud - but only the mass is what the room then holds.
+        const caught = isAerosolSpecies(species) ? molesTransferred * filtered : 0;
+        if (caught > 0 && isFissionProductClass(species)) {
+          (upRates.dDeposited ??= emptyGasComposition())[species] += caught;
+        }
         downRates.dNcg[species] += molesTransferred - caught;
         totalMolesTransferred += molesTransferred;
       }
@@ -2820,7 +2898,7 @@ export class FlowRateOperator implements RateOperator {
         }
         for (const species of ALL_GAS_SPECIES) {
           rates.environmentalRelease[species] +=
-            (gasFlow * (upNcg[species] ?? 0)) / gasMassInSpace * (species === 'CsI' ? 1 - filtered : 1);
+            (gasFlow * (upNcg[species] ?? 0)) / gasMassInSpace * (isAerosolSpecies(species) ? 1 - filtered : 1);
         }
       }
     }
@@ -2844,7 +2922,7 @@ export class FlowRateOperator implements RateOperator {
         const T = gasShare > 0 ? TGas : upstreamNode.fluid.temperature;
         const moles = (gasShare > 0 ? gasShare * totalMoles(upNcg!) : 0) + steamFlow / coolantOf(upstreamNode).molarMass;
         bookRelease(rates.releaseBooks ??= new Map(), conn.id, [
-          gasShare * (upNcg?.Xe ?? 0), gasShare * (upNcg?.CsI ?? 0) * (1 - filtered),
+          gasShare * (upNcg?.Xe ?? 0), gasShare * fpClassMoles(upNcg) * (1 - filtered),
           gasShare > 0 ? gasFlow : 0, steamFlow, waterFlow - steamFlow, moles * T,
         ]);
       }
@@ -2890,8 +2968,11 @@ export class FlowRateOperator implements RateOperator {
     const upNcg = upstreamNode.fluid.ncg;
     let gasMassInSpace = 0;
     let shareOf = (_zone: 'liquid' | 'vapor' | 'mixture'): number => 1;
-    if (upNcg && totalMoles(upNcg) > 0 && (comp.wVapor > 0 || comp.wMixture > 0)) {
-      gasMassInSpace = ncgTotalMass(upNcg);
+    if (gasMoles(upNcg) > 0 && (comp.wVapor > 0 || comp.wMixture > 0)) {
+      // GAS mass: the aerosol in the same composition is carried BY this gas
+      // (in proportion to it, below), not part of it. See gas-properties.ts,
+      // gasMass, for what counting it as gas sets off.
+      gasMassInSpace = ncgGasMass(upNcg);
       // Steam sharing the flowing space with the gas (zoneWaterShare - the
       // pressure solver weights the same split, so the two agree on how
       // much gas a line carries).
@@ -2934,7 +3015,10 @@ export class FlowRateOperator implements RateOperator {
 // ============================================================================
 
 import { updateTurbineCondenserState } from './turbine-condenser';
-import { stateAtPh, expandStageAt } from '../turbine-expansion';
+import { compressorDuty, rotorCoastingRate, shaftCompressors } from './compressor';
+import {
+  turbineStream, gasEnthalpy, gasTemperatureAtEnthalpy, expandStreamAt, type TurbineStream,
+} from '../turbine-expansion';
 import { TURBINE_ISENTROPIC_EFFICIENCY, bladeSpeed } from '../turbine-efficiency';
 
 // Re-exported where it has always been imported from. It is no longer the
@@ -2967,8 +3051,52 @@ export function priceDrawAt(
   return { waterShare: p.waterShare, h: p.h_up };
 }
 
+/** Specific enthalpy (J/kg) of the WATER a forward flow through `conn` draws out of `donor`. */
 export function connectionDrawEnthalpy(donor: FlowNode, conn: FlowConnection): number {
   return drawPricer.priceDraw(donor, conn, true, Math.abs(conn.massFlowRate)).h_up;
+}
+
+/**
+ * What a forward flow through `conn` brings a turbine out of `donor`: the
+ * steam and the gas in each kilogram, by FlowRateOperator's own pricing.
+ */
+export function connectionDrawStream(donor: FlowNode, conn: FlowConnection): TurbineStream {
+  const f = donor.fluid, gasMass = f.ncg ? ncgTotalMass(f.ncg) : 0;
+  const perKg = (kgOfGas: number, T: number) => kgOfGas > 0 && gasMass > 0
+    ? { moles: scaleComposition(f.ncg!, kgOfGas / gasMass), T } : undefined;
+  if (conn.implicitAdvection) {
+    // The nearly-implicit pass (single-phase, non-OTSG donors only) moves the
+    // donor's bulk, (U + PV)/M of all it holds
+    const total = f.mass + gasMass;
+    const gas = perKg(gasMass / total, f.temperature);
+    const hGas = gas ? gasEnthalpy(gas.moles, gas.T) * total : 0;
+    return turbineStream(f.pressure, f.mass / total,
+      (f.internalEnergy + f.pressure * donor.volume - hGas) / f.mass, gas);
+  }
+  const p = drawPricer.priceDraw(donor, conn, true, Math.abs(conn.massFlowRate));
+  return turbineStream(f.pressure, p.waterShare, p.h_up, perKg(1 - p.waterShare, p.TGas));
+}
+
+/** Streams mixed at the highest of their pressures, by mass and enthalpy. */
+function mixStreams(parts: Array<{ flow: number; stream: TurbineStream }>): TurbineStream {
+  if (parts.length === 1) return parts[0].stream;
+  const total = parts.reduce((s, p) => s + p.flow, 0);
+  const P = Math.max(...parts.map(p => p.stream.P));
+  let water = 0, hWater = 0, hGas = 0, guess = 0;
+  const moles = emptyGasComposition();
+  let anyGas = false;
+  for (const { flow, stream } of parts) {
+    const x = flow / total;
+    water += x * stream.waterShare;
+    if (stream.steam) hWater += x * stream.waterShare * stream.steam.h;
+    if (!stream.gas) continue;
+    anyGas = true;
+    guess = Math.max(guess, stream.gas.T);
+    hGas += x * gasEnthalpy(stream.gas.moles, stream.gas.T);
+    for (const s of ALL_GAS_SPECIES) moles[s] += x * (stream.gas.moles[s] ?? 0);
+  }
+  return turbineStream(P, water, water > 0 ? hWater / water : 0,
+    anyGas ? { moles, T: gasTemperatureAtEnthalpy(moles, hGas, guess) } : undefined);
 }
 
 /** One steam turbine's expansion: its shaft power and what each stage node gives up for it. */
@@ -3033,8 +3161,7 @@ export function expandTurbines(state: SimulationState): TurbineExpansion[] {
     // 0.109 bar against a 165 bar boiler.
     let inletMassFlow = 0;
     const inletConns: FlowConnection[] = [];
-    let inletP = 0;
-    let inletEnthalpyNum = 0;
+    const inletStreams: Array<{ flow: number; stream: TurbineStream }> = [];
     let discharging = false;
 
     for (const conn of state.flowConnections) {
@@ -3050,13 +3177,7 @@ export function expandTurbines(state: SimulationState): TurbineExpansion[] {
           // superheat. The donor's BULK state is the wrong number - a
           // U-tube SG shell at x~0.02 priced its steam at ~h_f and the
           // turbine charged a third of its real work (2026-11-01).
-          // Connections the nearly-implicit pass transports (single-phase,
-          // non-OTSG donors only) move the donor's bulk (U + PV)/M.
-          const h = conn.implicitAdvection
-            ? (donor.fluid.internalEnergy + donor.fluid.pressure * donor.volume) / donor.fluid.mass
-            : connectionDrawEnthalpy(donor, conn);
-          inletEnthalpyNum += conn.massFlowRate * h;
-          inletP = Math.max(inletP, donor.fluid.pressure);
+          inletStreams.push({ flow: conn.massFlowRate, stream: connectionDrawStream(donor, conn) });
         }
       }
       // Flow out of the machine's exhaust to something outside it
@@ -3069,15 +3190,14 @@ export function expandTurbines(state: SimulationState): TurbineExpansion[] {
     // Skip if inlet is liquid
     if (turbineNode.fluid.phase === 'liquid') continue;
 
-    const P_in = inletP;
+    let inletState = mixStreams(inletStreams);
+    const P_in = inletState.P;
     // The last row works down to the pressure at its own exhaust. What the
     // steam loses from there to the condenser it loses to friction and exit
     // velocity in the opening or duct, past the blading.
     const P_out = turbineNode.fluid.pressure;
 
     if (P_in <= P_out) continue;
-
-    const h_in = inletEnthalpyNum / inletMassFlow;
 
     // The steam arriving at each chain node from the stage above it (the
     // header for the first): what that stage's blading worked on, and
@@ -3091,8 +3211,6 @@ export function expandTurbines(state: SimulationState): TurbineExpansion[] {
       }
       return flow;
     });
-
-    let inletState = stateAtPh(P_in, h_in);
 
     // A turbine is a fixed set of choked nozzles, and Stodola's cone law
     // says what they pass: proportional to inlet pressure, falling with the
@@ -3111,7 +3229,7 @@ export function expandTurbines(state: SimulationState): TurbineExpansion[] {
     if (turbineNode.ratedSteamFlow && turbineNode.ratedSteamFlow > 0 && offeredFlow > 0) {
       const Pdesign = turbineNode.designInletPressure || P_in;
       const swallow = turbineNode.ratedSteamFlow * (P_in / Pdesign) *
-        Math.sqrt(Water.saturationTemperature(Pdesign) / Math.max(1, inletState.T));
+        Math.sqrt(Water.saturationTemperature(Pdesign) / (inletState.gas?.T ?? inletState.steam!.T));
       swallowFrac = Math.min(1, swallow / offeredFlow);
     }
 
@@ -3163,7 +3281,7 @@ export function expandTurbines(state: SimulationState): TurbineExpansion[] {
           `diameter, or put its extraction pressure back inside its range.`
         );
       }
-      const result = expandStageAt(inletState, P_stage, {
+      const result = expandStreamAt(inletState, P_stage, {
         peak,
         bladeSpeed: bladeSpeed(node.bladeDiameter!, node.ratedRpm!, speed),
         optimumRatio: node.optimumBladeSpeedRatio!,
@@ -3212,6 +3330,7 @@ export class TurbineCondenserRateOperator implements RateOperator {
     }
 
     let totalTurbinePower = 0;
+    let shaftCompressorPower = 0;
     let totalCondenserHeat = 0;
 
     // Steam turbines: the staged expansion (expandTurbines). Each stage node
@@ -3222,6 +3341,10 @@ export class TurbineCondenserRateOperator implements RateOperator {
         if (nodeRates) nodeRates.dEnergy -= work;
       }
       totalTurbinePower += expansion.power;
+      // What its own compressors take never reaches the generator
+      for (const c of shaftCompressors(state, expansion.machineId)) {
+        shaftCompressorPower += compressorDuty(state, c)?.shaftPower ?? 0;
+      }
     }
 
     // Find condensers dynamically. A condenser is defined by carrying the
@@ -3242,7 +3365,7 @@ export class TurbineCondenserRateOperator implements RateOperator {
     }
 
     // Update shared state for display (accessed via getTurbineCondenserState)
-    updateTurbineCondenserState(totalTurbinePower, totalCondenserHeat);
+    updateTurbineCondenserState(totalTurbinePower - shaftCompressorPower, totalCondenserHeat);
 
     return rates;
   }
@@ -3525,8 +3648,15 @@ export class FlowDynamicsConstraintOperator implements ConstraintOperator {
     let l_pump = 0;      // Pa per (kg/s), a positive-displacement pump's
     let dP_shutoff = 0;  // Pa
     let otherLines = 0;  // kg/s the pump sends down its other discharge lines
+    const h = computeConnectionHydraulics(state, conn, fromNode, toNode);
     for (const [, pump] of state.components.pumps) {
       if (pumpDrives(pump, conn.id)) {
+        if (pump.pumpType === 'compressor') {
+          dP_shutoff = h.pumpShutoff;
+          a_pump = h.pumpQuad;
+          otherLines = pumpDischargeFlow(pump, state.flowConnections) - conn.massFlowRate;
+          continue;
+        }
         const law = pumpLaw(pump, pump.branchFlowPaths
           ? pumpDischargeFlow(pump, state.flowConnections) : conn.massFlowRate, rho_avg);
         dP_shutoff = law.shutoff;
@@ -3557,7 +3687,6 @@ export class FlowDynamicsConstraintOperator implements ConstraintOperator {
     // linear as well as quadratic, so the root is the full quadratic one:
     //   Q = (-a_lin + sqrt(a_lin² + 4*(a_fric + a_pump)*dP)) / (2*(a_fric + a_pump))
     // which reduces to sqrt(dP/(a_fric + a_pump)) at a_lin = 0.
-    const h = computeConnectionHydraulics(state, conn, fromNode, toNode);
 
     const quadRoot = (dP: number, aQuad: number, aLin: number): number => {
       if (!(aQuad > 0)) return aLin > 0 ? dP / aLin : 0;
@@ -3595,6 +3724,10 @@ export class PumpSpeedRateOperator implements RateOperator {
     for (const [id, pump] of state.components.pumps) {
       let dEffectiveSpeed = 0;
 
+      // On a turbine's shaft: the electrical solve carries the rotor's speed
+      // over (electrical.ts); without it every machine turns at rated speed
+      if (pump.shaftTurbineId) continue;
+
       if (pump.steamDriven) {
         // Turbine-driven pump: speed follows the steam flow through the drive
         // turbine (quasi-static torque balance). No motor and no trip - if
@@ -3618,7 +3751,7 @@ export class PumpSpeedRateOperator implements RateOperator {
         if (pump.effectiveSpeed < targetSpeed) {
           dEffectiveSpeed = 1.0 / pump.rampUpTime;
         } else if (pump.effectiveSpeed > targetSpeed + 0.02) {
-          dEffectiveSpeed = coastingRate(pump, pumpDischargeFlow(pump, state.flowConnections));
+          dEffectiveSpeed = rotorCoastingRate(state, pump);
         }
         if (dEffectiveSpeed !== 0) {
           rates.pumps.set(id, { dEffectiveSpeed });
@@ -3630,7 +3763,7 @@ export class PumpSpeedRateOperator implements RateOperator {
       // one, and stays down until the water is gone (surface-water.ts). A
       // motor whose bus is dead coasts the same way, and runs back up when
       // the power returns (electrical.ts; absent = powered).
-      const coasting = () => coastingRate(pump, pumpDischargeFlow(pump, state.flowConnections));
+      const coasting = () => rotorCoastingRate(state, pump);
       if (pumpDriven(pump)) {
         const targetSpeed = pump.speed;
         if (pump.effectiveSpeed < targetSpeed) {
@@ -4444,20 +4577,41 @@ export function bookCladdingReaction(
 /**
  * Fission Product Release Rate Operator ("meltdown!")
  *
- * Overheated fuel releases its fission-product inventory at CORSOR-style
- * Arrhenius fractional rates:
- *   dN/dt = -N * k0 * exp(-Q/(R*T_fuel))
- * Constants are fit so release is negligible below ~1300 K, ~1%/20 min at
- * 1600 K (failed cladding, hot fuel), and minutes-scale at fuel melting -
- * so the release curve tracks damage severity with no discrete "clad
- * failure" or "melt" events. Volatiles (CsI) come out ~3x slower than noble
- * gases at the same temperature.
+ * Overheated fuel lets go of its inventory by GRAIN DIFFUSION, class by class:
+ * ORNL-Booth, the model MELCOR's own best practice uses, with a diffusivity
+ * scaling per class (fission-products.ts has the numbers, where they come from
+ * and what they leave out). Each fuel ledger carries how far that diffusion
+ * has got - one dimensionless D*t/a^2 - and every class reads its own release
+ * off the same curve, stretched by its scaling factor: caesium and the noble
+ * gas at face value, iodine and tellurium at 0.64, the alkaline earths at
+ * 4e-4, the noble metals 0.0025, cerium and the lanthanides 4e-8, which is to
+ * say never.
  *
- * Released moles enter the associated coolant node's NCG as Xe (noble
- * gases) and CsI (volatile aerosol) and from there ride the ordinary NCG
- * transport - out breaks, through valves, into containment, to the
- * environment (tracked in state.environmentalRelease when they cross a
- * boundary node).
+ * What the operator hands the solver is a FRACTIONAL rate against the
+ * inventory that is actually in the fuel (boothShedding: F'/(1-F)), not the
+ * absolute dF/dt. The two integrate to the same curve for fuel that sits
+ * still, and the fractional form is what lets relocated fuel, a spilled heap
+ * and newly failed TRISO particles join the pool without the books having to
+ * remember where each part of it is on its own curve. The approximation that
+ * buys: a particle that fails late releases at the rate the population has
+ * reached, not from the start of its own curve.
+ *
+ * Below ~1600 K the curve gives nothing on accident timescales (1% in 20
+ * minutes at 1600 K, 20% at 2000 K, half the caesium in 23 minutes at 2200 K,
+ * all of it in minutes at melting), so release still tracks damage severity
+ * with no discrete "clad failure" or "melt" event - except for the GAP, which
+ * is a real event: the 5% of the noble gas, iodine and caesium that sat at the
+ * grain boundaries and in the rod gap comes out as the cladding opens
+ * (rod-burst.ts, GAP_SHARE, and NUREG-1465's gap release phase). The curve
+ * starts at the point where that same 5% has diffused out, so it is not
+ * released twice.
+ *
+ * Released moles enter the associated coolant node's NCG as their own classes
+ * and from there ride the ordinary NCG transport - out breaks, through valves,
+ * into containment, to the environment (tracked in state.environmentalRelease
+ * when they cross a boundary node). The aerosol is booked with the count of
+ * particles it arrives as (AeroN, at the source size in aerosol.ts); what it
+ * does once it is airborne - settle, clump - is AerosolRateOperator's.
  *
  * TRISO fuel (fissionProducts.trisoDefectFraction set) adds a barrier in
  * front of this: only failed or as-manufactured-defective particles expose
@@ -4467,38 +4621,8 @@ export function bookCladdingReaction(
 export class FissionProductReleaseOperator implements RateOperator {
   name = 'FissionProductRelease';
 
-  // Arrhenius constants (fit described above)
-  private static readonly Q_OVER_R = 25800;  // K
-  private static readonly K0_NOBLE = 100;    // 1/s
-  private static readonly K0_VOLATILE = 33;  // 1/s
-
-  // Aerosol settling velocity for agglomerated CsI (Stokes law):
-  // v = rho_p d² g / (18 mu) with rho_p = 4510 kg/m³ (CsI), d ~ 3 µm
-  // (aged/agglomerated aerosol), mu ~ 2e-5 Pa·s -> ~1 mm/s. In a
-  // containment-sized volume (V/A ~ 10 m) that is a removal half-life of
-  // a couple of hours, consistent with MELCOR-scale behavior.
-  private static readonly CSI_SETTLING_VELOCITY = 1.1e-3; // m/s
-
   computeRates(state: SimulationState): StateRates {
     const rates = createZeroRates();
-
-    // CsI aerosol deposition: first-order plate-out in every node carrying
-    // airborne CsI. lambda = v_settle * A_floor / V (the fraction of the
-    // volume swept clean per second); A_floor = V/height.
-    for (const [id, node] of state.flowNodes) {
-      const airborne = node.fluid.ncg?.CsI ?? 0;
-      if (airborne <= 0) continue;
-      if (node.isBoundary) continue; // atmosphere is tracked via environmentalRelease
-      const height = node.height && node.height > 0 ? node.height : Math.cbrt(node.volume);
-      const lambda = FissionProductReleaseOperator.CSI_SETTLING_VELOCITY / height; // 1/s
-      const depositionRate = airborne * lambda; // mol/s
-
-      const nodeRates = rates.flowNodes.get(id) || { dMass: 0, dEnergy: 0 };
-      if (!nodeRates.dNcg) nodeRates.dNcg = emptyGasComposition();
-      nodeRates.dNcg.CsI -= depositionRate;
-      nodeRates.dDepositedCsI = (nodeRates.dDepositedCsI ?? 0) + depositionRate;
-      rates.flowNodes.set(id, nodeRates);
-    }
 
     // Nodes that are somebody else's release location (a heap shell, an
     // ex-vessel debris bed) are not fuel nodes in their own right: they are
@@ -4582,10 +4706,15 @@ export class FissionProductReleaseOperator implements RateOperator {
       // ledger (the fuel node's own kernels, an in-vessel pool, ex-vessel
       // debris) share it by oxide mass exactly as they always did.
       const ledgers = new Map<string, {
-        noble: number; volatile: number;
-        sealedNoble: number; sealedVolatile: number;
-        availNoble: number; availVolatile: number;
+        /** mol of each class in this ledger, what its intact TRISO still
+         *  holds, and the difference: what may actually be released. */
+        held: FpMoles; sealed: FpMoles; avail: FpMoles;
+        /** mol of each class the ledger started with - the Booth curve is a
+         *  fraction OF THAT, and the gap release is a fraction of it too. */
+        initial: FpMoles;
         oxide: number;
+        /** How far grain diffusion has got for this ledger's fuel. */
+        booth: number;
       }>();
       for (const loc of locations) {
         let g = ledgers.get(loc.ledgerId);
@@ -4599,10 +4728,18 @@ export class FissionProductReleaseOperator implements RateOperator {
             );
           }
           g = {
-            noble: ofp.nobleGas * loc.ledgerShare, volatile: ofp.volatile * loc.ledgerShare,
-            sealedNoble: 0, sealedVolatile: 0,
-            availNoble: 0, availVolatile: 0, oxide: 0,
+            held: {}, sealed: {}, avail: {}, initial: {}, oxide: 0,
+            booth: ofp.booth ?? BOOTH_GAP,
           };
+          for (const sp of FP_SPECIES) {
+            g.held[sp] = (ofp.inventory[sp] ?? 0) * loc.ledgerShare;
+            g.sealed[sp] = 0;
+            g.avail[sp] = 0;
+            // A spilled heap shell has no `initial` of its own - its kernels
+            // carried their share out of the core - so the reference for how
+            // much of a class it started with is the core's, by its share.
+            g.initial[sp] = ((ofp.initial ?? fp.initial)?.[sp] ?? 0) * loc.ledgerShare;
+          }
           ledgers.set(loc.ledgerId, g);
         }
         g.oxide += loc.oxide;
@@ -4613,10 +4750,8 @@ export class FissionProductReleaseOperator implements RateOperator {
       // so what the kernel-release kinetics below may act on is only the
       // remainder - the inventory of failed particles not yet released.
       // Particle life is consumed at the kernel temperature (triso.ts).
-      let sigmaNoble = 0;
-      let sigmaVolatile = 0;
       if (fp.trisoDefectFraction !== undefined) {
-        if (fp.initialNobleGas === undefined || fp.initialVolatile === undefined) {
+        if (fp.initial === undefined) {
           throw new Error(
             `[FissionProductRelease] TRISO fuel node '${id}' has no initial inventory - ` +
             `the sealed (intact-particle) share is measured against it.`
@@ -4651,14 +4786,13 @@ export class FissionProductReleaseOperator implements RateOperator {
         // pebbles are uniform in, so the reference for a location of oxide
         // mass m is sigma*m - the same as the old oxide-mass share, written so
         // that each ledger can take only its own part of it.
-        sigmaNoble = fp.initialNobleGas / oxideTotal;
-        sigmaVolatile = fp.initialVolatile / oxideTotal;
         for (const loc of locations) {
           const intactHere =
             1 - trisoFailedFraction(loc.damage, fp.trisoDefectFraction);
           const g = ledgers.get(loc.ledgerId)!;
-          g.sealedNoble += sigmaNoble * loc.oxide * intactHere;
-          g.sealedVolatile += sigmaVolatile * loc.oxide * intactHere;
+          for (const sp of FP_SPECIES) {
+            g.sealed[sp]! += (fp.initial[sp] ?? 0) / oxideTotal * loc.oxide * intactHere;
+          }
         }
       }
       // What each ledger can actually release: its own inventory less what its
@@ -4668,18 +4802,21 @@ export class FissionProductReleaseOperator implements RateOperator {
       // its own temperature, and a release anywhere drew down what was
       // available everywhere.
       for (const g of ledgers.values()) {
-        g.availNoble = g.noble - g.sealedNoble;
-        g.availVolatile = g.volatile - g.sealedVolatile;
+        for (const sp of FP_SPECIES) g.avail[sp] = g.held[sp]! - g.sealed[sp]!;
       }
-      if (![...ledgers.values()].some(g => g.availNoble > 0 || g.availVolatile > 0)) continue;
+      if (![...ledgers.values()].some(g => FP_SPECIES.some(sp => g.avail[sp]! > 0))) continue;
 
-      // What was loose in rods that have burst comes out whatever the fuel's temperature
+      // What was loose in rods that have burst comes out whatever the fuel's
+      // temperature: the gap inventory, which only the gap-bearing classes have
+      // (fission-products.ts, GAP_BEARING).
       const gap = (node.rodBundle?.gapOwed ?? 0) / GAP_TIME;
-      const dNoblePerLedger = new Map<string, number>();
-      const dVolatilePerLedger = new Map<string, number>();
+      /** mol/s off each ledger, per class (negative), and how fast each
+       *  ledger's grain diffusion is progressing. */
+      const dPerLedger = new Map<string, FpMoles>();
+      const dBoothPerLedger = new Map<string, number>();
       for (const loc of locations) {
-        // Below ~1000 K the Arrhenius rate is < 1e-9/s (nothing in sim
-        // lifetimes) - skip the map churn, not a behavioral threshold
+        // Below ~1000 K the diffusion rate is nothing on any timescale this
+        // model runs on - skip the map churn, not a behavioral threshold
         const fromGap = loc.ledgerId === id && loc.damageNodeId === id ? gap : 0;
         if ((loc.T < 1000 && !(fromGap > 0)) || loc.oxide <= 0) continue;
         const targetNode = state.flowNodes.get(loc.target);
@@ -4690,34 +4827,66 @@ export class FissionProductReleaseOperator implements RateOperator {
         // nothing else.
         const g = ledgers.get(loc.ledgerId)!;
         const share = g.oxide > 0 ? loc.oxide / g.oxide : 0;
-        const arrhenius = Math.exp(-FissionProductReleaseOperator.Q_OVER_R / loc.T);
-        const dNoble = -g.availNoble * share * FissionProductReleaseOperator.K0_NOBLE * arrhenius
-          - Math.min(g.availNoble, fp.initialNobleGas ?? 0) * fromGap;
-        const dVolatile = -g.availVolatile * share * FissionProductReleaseOperator.K0_VOLATILE * arrhenius
-          - Math.min(g.availVolatile, fp.initialVolatile ?? 0) * fromGap;
-        dNoblePerLedger.set(loc.ledgerId, (dNoblePerLedger.get(loc.ledgerId) ?? 0) + dNoble);
-        dVolatilePerLedger.set(loc.ledgerId, (dVolatilePerLedger.get(loc.ledgerId) ?? 0) + dVolatile);
+        // How fast this location is working its way along the diffusion curve.
+        // The ledger's own progress advances at the oxide-weighted mean of its
+        // locations' rates, which is the right average for a rate that is
+        // linear in inventory (unlike TRISO failure, where the threshold is in
+        // the individual particle and averaging is not allowed).
+        const dBooth = share * boothRate(loc.T);
+        dBoothPerLedger.set(loc.ledgerId, (dBoothPerLedger.get(loc.ledgerId) ?? 0) + dBooth);
 
-        // Releases arrive carrying their thermal energy at the receiving
-        // node's temperature (keeps the NCG energy balance consistent)
+        const dThis = dPerLedger.get(loc.ledgerId) ?? {};
         const targetRates = rates.flowNodes.get(loc.target) || { dMass: 0, dEnergy: 0 };
         if (!targetRates.dNcg) targetRates.dNcg = emptyGasComposition();
-        targetRates.dNcg.Xe += -dNoble;
-        targetRates.dNcg.CsI += -dVolatile;
+        let releasedMoles = 0;   // mol/s of everything, for the energy it carries
+        let releasedAerosol = 0; // kg/s of it that is aerosol, for the particle count
+        for (const sp of FP_SPECIES) {
+          const avail = g.avail[sp]!;
+          if (!(avail > 0)) continue;
+          // Grain diffusion: the fraction of what is still in the fuel that
+          // comes out per second, on this class's stretch of the curve.
+          const scale = CLASS_SCALE[sp];
+          const shed = avail * boothShedding(scale * g.booth) * scale * dBooth;
+          // The gap: a share of what the class STARTED with, emptying over
+          // GAP_TIME once the cladding opens, and only for the classes that
+          // have a gap inventory at all.
+          const fromGapHere = GAP_BEARING[sp]
+            ? Math.min(avail, g.initial[sp] ?? 0) * fromGap
+            : 0;
+          const out = shed + fromGapHere;
+          if (!(out > 0)) continue;
+          dThis[sp] = (dThis[sp] ?? 0) - out;
+          targetRates.dNcg[sp] += out;
+          releasedMoles += out;
+          if (sp !== 'Xe') releasedAerosol += out * GAS_PROPERTIES[sp].molecularWeight;
+        }
+        dPerLedger.set(loc.ledgerId, dThis);
+        targetRates.dNcg.AeroN += releasedAerosol * AEROSOL_MOL_PER_KG;
+        // Releases arrive carrying their thermal energy at the receiving
+        // node's temperature (keeps the NCG energy balance consistent)
         const Cv_Xe = 12.47; // J/mol-K, monatomic
-        targetRates.dEnergy += (-dNoble - dVolatile) * Cv_Xe * targetNode.fluid.temperature;
+        targetRates.dEnergy += releasedMoles * Cv_Xe * targetNode.fluid.temperature;
         rates.flowNodes.set(loc.target, targetRates);
       }
 
       // Each ledger is debited on its own node, so what a heap shell releases
       // comes off the shell's inventory and not the core's.
-      for (const ledgerId of ledgers.keys()) {
-        const dN = dNoblePerLedger.get(ledgerId) ?? 0;
-        const dV = dVolatilePerLedger.get(ledgerId) ?? 0;
-        if (!(dN < 0 || dV < 0)) continue;
+      for (const [ledgerId, d] of dPerLedger) {
         const thermalRates = rates.thermalNodes.get(ledgerId) || { dTemperature: 0 };
-        thermalRates.dFpNobleGas = (thermalRates.dFpNobleGas ?? 0) + dN;
-        thermalRates.dFpVolatile = (thermalRates.dFpVolatile ?? 0) + dV;
+        const into = thermalRates.dFp ??= {};
+        let any = false;
+        for (const sp of FP_SPECIES) {
+          const x = d[sp];
+          if (x === undefined || x === 0) continue;
+          into[sp] = (into[sp] ?? 0) + x;
+          any = true;
+        }
+        if (any) rates.thermalNodes.set(ledgerId, thermalRates);
+      }
+      for (const [ledgerId, dBooth] of dBoothPerLedger) {
+        if (!(dBooth > 0)) continue;
+        const thermalRates = rates.thermalNodes.get(ledgerId) || { dTemperature: 0 };
+        thermalRates.dBooth = (thermalRates.dBooth ?? 0) + dBooth;
         rates.thermalNodes.set(ledgerId, thermalRates);
       }
     }

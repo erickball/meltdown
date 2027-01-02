@@ -7,6 +7,7 @@
  */
 
 import { coolantById, type CoolantId, WATER } from '../coolant';
+import { seedAerosolCount } from '../aerosol';
 import { FluidState } from '../types';
 import { vapourSpace } from '../mixture-properties';
 import { type GasSpecies, emptyGasComposition, R_GAS, ALL_GAS_SPECIES, mixtureEnergy } from '../gas-properties';
@@ -15,19 +16,13 @@ import { type GasSpecies, emptyGasComposition, R_GAS, ALL_GAS_SPECIES, mixtureEn
  * NCG initial condition as partial pressures in bar.
  * Used for specifying initial gas content in components.
  */
-export interface NcgPartialPressures {
-  N2?: number;   // bar
-  O2?: number;
-  H2?: number;
-  He?: number;
-  CO?: number;
-  CO2?: number;
-  Xe?: number;
-  Ar?: number;
-  CsI?: number;  // fission-product aerosol (never a sensible initial fill)
-  FuelVapor?: number;  // fire product (never a sensible initial fill)
-  HCl?: number;        // fire product (never a sensible initial fill)
-}
+/**
+ * Partial pressure in bar of any species the plant knows. The fission
+ * product classes, their particle count, and the fire products (FuelVapor,
+ * HCl) are never a sensible initial fill, but nothing stops a plant file
+ * from naming one, and a state rebuilt from a save may carry it.
+ */
+export type NcgPartialPressures = Partial<Record<GasSpecies, number>>;
 
 // ============================================================================
 // Utility function to initialize fluid state from T, P, phase
@@ -142,6 +137,7 @@ export function createFluidState(
         }
 
         if (hasNcg) {
+          seedAerosolCount(ncg); // aerosol somebody put there by hand has no size of its own
           fluidState.ncg = ncg;
           // Add NCG partial pressure to total pressure (Dalton's law)
           fluidState.pressure += totalNcgPressure;
@@ -217,6 +213,7 @@ export function createFluidState(
     }
 
     if (hasNcg) {
+      seedAerosolCount(ncg); // aerosol somebody put there by hand has no size of its own
       fluidState.ncg = ncg;
       fluidState.gasVolume = gasVolume;
       // Add NCG partial pressure to total pressure (Dalton's law)

@@ -60,7 +60,7 @@ import { evaluateFlammability, FlammabilityStatus, totalMass as ncgTotalMass } f
 import { readoutScale } from './readout-scale';
 import { chuteUnderBed, chuteVolume } from '../pebble-chute';
 import { bedApexAt, bedRadiusAt, bedSurfaceAt, drawnPebbleDiameter, pebbleBedShape, type PebbleBedShape } from './pebble-bed-shape';
-import { componentWall, hxShellWall, buildingWalls, buildingSpecOf } from '../simulation/wall-sizing';
+import { componentWall, hxShellWall, buildingRings, type BuildingRings, buildingWalls, buildingSpecOf } from '../simulation/wall-sizing';
 import { renderElectricalComponent } from './electrical-components';
 import type { BreakAnchor } from './break-fx';
 import { isSlabFlow, type BrokenSlab } from './slab-break';
@@ -6278,6 +6278,17 @@ export function buildingWallThicknessM(building: BuildingComponent): number {
       console.error(`[Render] ${(e as Error).message} Drawing its stored ${building.wallThickness} m wall.`);
     }
     return building.wallThickness;
+  }
+}
+
+/** The rings round a steel shell, by the same sizing; none if it cannot be sized (buildingWallThicknessM says so). */
+export function buildingRingsOf(building: BuildingComponent): BuildingRings | undefined {
+  const spec = buildingSpecOf(building);
+  if (!spec.ringSpacing || !(building.pressureRating! > 0)) return undefined;
+  try {
+    return buildingRings(spec, buildingWalls(spec, building.pressureRating!));
+  } catch {
+    return undefined;
   }
 }
 

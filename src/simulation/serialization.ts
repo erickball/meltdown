@@ -16,8 +16,14 @@
  */
 
 import { hxMigrateTubeCount } from './hx-bundles';
+import { aerosolMass, hasParticles, seedAerosolCount } from './aerosol';
+import { boothProgressAt, coreInventory, FP_SPECIES, type FpMoles } from './fission-products';
+import { NOBLE_MOL_PER_W } from './release-log';
+import {
+  ALL_GAS_SPECIES, cloneGasComposition, emptyGasComposition, FP_CLASSES, type GasComposition,
+} from './gas-properties';
 import { migrateBuildingWall } from './wall-sizing';
-import { SimulationState } from './types';
+import { SimulationState, type ThermalNode } from './types';
 import type { PlantState, PlantComponent } from '../types';
 import { cloneSimulationState } from './solver';
 import {
@@ -124,6 +130,135 @@ export function restoreDerivedState(
   for (const e of Object.values(state.electrical?.elements ?? {})) {
     if (e.kind === 'bus') e.ratingW = Infinity;
   }
+  // A gas composition saved before a species existed has no entry for it, and
+  // `undefined` in arithmetic is NaN, not zero: the first thing that scales
+  // that node's gas poisons it (vessel-layers caught it as "gas AeroN NaN").
+  // Every composition in the state therefore comes back through
+  // cloneGasComposition, which spells out the species the save is missing.
+  for (const node of state.flowNodes.values()) {
+    if (node.fluid.ncg) node.fluid.ncg = splitLegacyCsI(cloneGasComposition(node.fluid.ncg));
+    for (const region of [node.layers?.upper, node.layers?.at.lower, node.layers?.at.upper]) {
+      if (region?.gas) region.gas = splitLegacyCsI(cloneGasComposition(region.gas));
+    }
+    for (const half of [node.layers?.both?.lower, node.layers?.both?.upper]) {
+      if (half?.fluid.ncg) half.fluid.ncg = splitLegacyCsI(cloneGasComposition(half.fluid.ncg));
+    }
+    // Plate-out was one number, of the same lumped species (FlowNode.deposited)
+    const legacyDeposited = (node as unknown as Record<string, number>).depositedCsI;
+    if (legacyDeposited !== undefined) {
+      delete (node as unknown as Record<string, unknown>).depositedCsI;
+      if (legacyDeposited > 0) {
+        node.deposited = node.deposited ?? emptyGasComposition();
+        node.deposited.Cs += legacyDeposited;
+        node.deposited.I += legacyDeposited;
+      }
+    }
+    if (node.deposited) node.deposited = splitLegacyCsI(cloneGasComposition(node.deposited));
+  }
+  if (state.environmentalRelease) {
+    state.environmentalRelease = splitLegacyCsI(cloneGasComposition(state.environmentalRelease));
+  }
+  for (const node of state.thermalNodes.values()) migrateFuelInventory(node);
+  migrateReleaseLog(state.releaseLog);
+}
+
+/**
+ * Saves from before the fuel held a class each carry two numbers: moles of
+ * noble gas and moles of a lumped volatile. What can be recovered from them is
+ * the RELEASE FRACTION - how much of each pool had left the fuel - and the
+ * core's rated power, because the noble gas inventory per watt has not changed.
+ * Both are recovered, and the rest of the inventory is rebuilt from the
+ * per-class table at that power: a reloaded accident picks up with the same
+ * share of its caesium gone, and with the tellurium, barium and the rest it
+ * would have had if the classes had existed when it was saved. Those classes
+ * come back UNRELEASED, which for everything but the halogens and alkali
+ * metals is nearly true at any release fraction the old model could reach.
+ *
+ * Grain diffusion is put where the volatile release fraction says it has got
+ * to, so the curve carries on from what the save has already let go of rather
+ * than starting again.
+ */
+function migrateFuelInventory(node: ThermalNode): void {
+  const fp = node.fissionProducts as
+    | (ThermalNode['fissionProducts'] & {
+      nobleGas?: number; volatile?: number; initialNobleGas?: number; initialVolatile?: number;
+    })
+    | undefined;
+  if (!fp || fp.nobleGas === undefined) return;
+  const noble = fp.nobleGas, volatile = fp.volatile ?? 0;
+  const noble0 = fp.initialNobleGas ?? noble, volatile0 = fp.initialVolatile ?? volatile;
+  delete fp.nobleGas; delete fp.volatile; delete fp.initialNobleGas; delete fp.initialVolatile;
+  const watts = noble0 / NOBLE_MOL_PER_W;
+  const initial = coreInventory(watts);
+  const leftNoble = noble0 > 0 ? Math.max(0, Math.min(1, noble / noble0)) : 1;
+  const leftVolatile = volatile0 > 0 ? Math.max(0, Math.min(1, volatile / volatile0)) : 1;
+  const inventory: FpMoles = {};
+  for (const sp of FP_SPECIES) {
+    inventory[sp] = (initial[sp] ?? 0) * (sp === 'Xe' ? leftNoble : leftVolatile);
+  }
+  fp.inventory = inventory;
+  // A spilled heap shell was saved with no initial inventory of its own and
+  // must keep none: it draws on the core's (FissionProductReleaseOperator).
+  if (fp.initialNobleGas !== undefined || noble0 > 0) fp.initial = initial;
+  if (watts <= 0) { fp.inventory = {}; delete fp.initial; }
+  fp.booth = boothProgressAt(1 - leftVolatile);
+}
+
+/**
+ * The release log saved per source the moles of noble gas and of lumped
+ * volatile it started with, and per bin how much of each had gone. Both become
+ * per-class books, by the same reading as the fuel above: the noble gas as it
+ * was, the volatile share applied to the classes of the new table.
+ */
+function migrateReleaseLog(log: SimulationState['releaseLog']): void {
+  if (!log) return;
+  const sources = log.sources as unknown as Array<{
+    coolingAge: number | null; initial?: FpMoles;
+    initialNoble?: number; initialVolatile?: number;
+  }>;
+  const scale: number[] = [];
+  for (const s of sources) {
+    if (s.initial !== undefined || s.initialNoble === undefined) { scale.push(1); continue; }
+    const watts = s.initialNoble / NOBLE_MOL_PER_W;
+    s.initial = coreInventory(watts);
+    scale.push(s.initialVolatile && s.initialVolatile > 0 ? 1 / s.initialVolatile : 0);
+    delete s.initialNoble; delete s.initialVolatile;
+  }
+  for (const bin of log.history as unknown as Array<{
+    gone?: Record<string, number[]>; noble?: number[]; volatile?: number[];
+  }>) {
+    if (bin.gone !== undefined || bin.noble === undefined) continue;
+    const gone: Record<string, number[]> = { Xe: bin.noble };
+    // What had gone of each class, read as the same FRACTION of the class that
+    // had gone of the lumped volatile pool.
+    for (const sp of FP_CLASSES) {
+      gone[sp] = (bin.volatile ?? []).map((v, k) => {
+        const source = sources[k];
+        return v * (scale[k] ?? 0) * (source?.initial?.[sp] ?? 0);
+      });
+    }
+    bin.gone = gone;
+    delete bin.noble; delete bin.volatile;
+  }
+}
+
+/**
+ * Saves from before the fission products were split into classes carry one
+ * lumped species, CsI, for every volatile the fuel had let go. A mole of it
+ * was a mole of caesium iodide, so it comes back as a mole of the caesium
+ * class and a mole of the iodine class - the same mass, in the two classes
+ * the lump was named after. What it cannot recover is what the other classes
+ * (Te, Ba/Sr, the noble metals) would have held: nothing released them then,
+ * so they are empty, and a reloaded accident under-reports them exactly as
+ * the run that saved it did.
+ */
+function splitLegacyCsI(comp: GasComposition): GasComposition {
+  const loose = comp as unknown as Record<string, number | undefined>;
+  const csi = loose.CsI;
+  if (csi === undefined) return comp;
+  delete loose.CsI;
+  if (csi > 0) { comp.Cs += csi; comp.I += csi; }
+  return comp;
 }
 
 /**
@@ -213,6 +348,21 @@ export function deserializeSimulationState(
       `This save (t=${state.time.toFixed(0)} s) is from a build that did not count the weight of floor slabs. ` +
       'Until the plant is rebuilt, its slabs fail as if they weighed nothing: too easily upward, not easily enough downward.');
   }
+  // Saves from before the aerosol had a size carry its mass and no count of
+  // particles (gas-properties.ts, AeroN). Reading it as freshly released
+  // aerosol is the one assumption available: at the source size the cloud is
+  // as fine, and as slow to settle, as this model ever makes it, so what was
+  // in the air stays in the air a while longer than it should.
+  const sizeless = Array.from(state.flowNodes.values())
+    .filter(n => n.fluid.ncg && aerosolMass(n.fluid.ncg) > 0 && !hasParticles(n.fluid.ncg));
+  if (sizeless.length > 0) {
+    for (const n of sizeless) seedAerosolCount(n.fluid.ncg!);
+    onLoss(
+      `This save (t=${state.time.toFixed(0)} s) is from a build that did not track how big its ` +
+      `aerosol particles are. The aerosol airborne in ${sizeless.length} space(s) is taken to be ` +
+      `as fine as freshly released aerosol, so it settles out more slowly than it would have.`);
+  }
+
   if (d.surfaceWater) {
     state.surfaceWater = restoreSurfaceWater(d.surfaceWater, state.terrain, state.time, onLoss);
   }
@@ -270,6 +420,18 @@ export function serializePlantDesign(plant: PlantState): Record<string, unknown>
 }
 
 /** Inverse of serializePlantDesign (a fresh PlantState; nothing shared). */
+/**
+ * Put in the gases a saved design does not name. Its fluids list every gas
+ * there was when it was saved, and one added since reads as undefined: the
+ * colour of a tank with it is NaN, which stopped the 3D view altogether.
+ */
+export function completeGases(component: PlantComponent): void {
+  for (const fluid of Object.values(component) as Array<{ ncg?: GasComposition } | null | undefined>) {
+    if (!fluid || typeof fluid !== 'object' || !fluid.ncg) continue;
+    for (const gas of ALL_GAS_SPECIES) fluid.ncg[gas] ??= 0;
+  }
+}
+
 export function deserializePlantDesign(input: Record<string, unknown>): PlantState {
   if (!Array.isArray(input.components)) {
     throw new Error('[serialization] Plant design has no components array');
@@ -282,6 +444,7 @@ export function deserializePlantDesign(input: Record<string, unknown>): PlantSta
     connections: Array.isArray(data.connections) ? data.connections : [],
   } as unknown as PlantState;
   for (const component of plant.components.values()) {
+    completeGases(component);
     if (component.type === 'heatExchanger') hxMigrateTubeCount(component as any);
     if (component.type === 'building') migrateBuildingWall(component);
   }

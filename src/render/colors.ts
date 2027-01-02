@@ -264,22 +264,22 @@ const PLAIN_LIQUID_COLORS: Record<string, [RGB, RGB]> = {
 
 /** The colours of a salt or metal and of the gas over it, and the share of the
  *  space that gas fills. Null for water. */
-function plainColors(fluid: Fluid): { liquid: RGB; vapor: RGB; quality: number } | null {
+function plainColors(fluid: Omit<Fluid, 'flowRate'>): { liquid: RGB; vapor: RGB; quality: number } | null {
   if (!fluid.coolant || fluid.coolant === 'water') return null;
   const c = coolantById(fluid.coolant), ramp = PLAIN_LIQUID_COLORS[c.id];
   if (!ramp) throw new Error(`[Colors] no colour for ${c.name}`);
-  const T = Math.max(c.triplePoint, Math.min(c.criticalTemperature, fluid.temperature));
+  const T = Math.max(c.freezes, Math.min(c.criticalTemperature, fluid.temperature));
   const x = fluid.phase === 'liquid' ? 0 : fluid.phase === 'vapor' ? 1 : fluid.quality ?? 0;
   const gas = x / c.saturatedVaporDensity(T), liquid = (1 - x) / c.saturatedLiquidDensity(T);
   return {
-    liquid: lerpRGB(ramp[0], ramp[1], (T - c.triplePoint) / (1073 - c.triplePoint)),
+    liquid: lerpRGB(ramp[0], ramp[1], (T - c.freezes) / (1073 - c.freezes)),
     vapor: fluid.ncg && totalMoles(fluid.ncg) > 0 ? getNcgColor(fluid.ncg, T) : getGasDisplayColor('Ar', T),
     quality: gas / (gas + liquid),
   };
 }
 
 /** The colour of a salt or metal alone, for a speckle of it; null for water. */
-export function plainLiquidColor(fluid: Fluid): RGB | null {
+export function plainLiquidColor(fluid: Omit<Fluid, 'flowRate'>): RGB | null {
   return plainColors(fluid)?.liquid ?? null;
 }
 

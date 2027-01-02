@@ -54,6 +54,9 @@ import {
   saturatedVaporEnergy,
 } from './water-properties';
 import { bladeSpeedFactor, baumannFactor } from './turbine-efficiency';
+import {
+  R_GAS, mixtureEnergy, mixtureCp, totalMoles, isentropicGasTemperature, type GasComposition,
+} from './gas-properties';
 
 /** Pressure steps per decade of expansion for the dh = v dP integration.
  *  Trapezoidal with one corrector, so the error falls as the step squared;
@@ -328,8 +331,16 @@ export function expandStageAt(inlet: SteamState, P2: number, eff: StageEfficienc
   if (!(drop > 0)) return none;
 
   const fBlade = bladeSpeedFactor(eff.bladeSpeed, drop, eff.optimumRatio);
-  const etaDry = eff.peak * fBlade;
+  return {
+    ...expandAtDryEfficiency(inlet, P2, drop, eff.peak * fBlade), bladeSpeedFactor: fBlade,
+    bladeSpeedRatio: eff.bladeSpeed / Math.sqrt(2 * drop),
+  };
+}
 
+/** Expand steam whose blading makes `etaDry` when dry: the wetness fixed point. */
+function expandAtDryEfficiency(
+  inlet: SteamState, P2: number, drop: number, etaDry: number,
+): StageResult & { eta: number; meanWetness: number } {
   const yIn = stateWetness(inlet);
   let eta = etaDry;
   let meanWetness = 0;
@@ -352,34 +363,114 @@ export function expandStageAt(inlet: SteamState, P2: number, eff: StageEfficienc
   }
 
   const r = expandStage(inlet, P2, eta);
+  return { ...r, eta, meanWetness };
+}
+
+// ============================================================================
+// Streams of steam and gas
+// ============================================================================
+
+/**
+ * What a turbine is fed: steam, a gas that does not condense, or both.
+ *
+ * Each expands along its own isentrope at the stream's full pressure and the
+ * drops add by mass (Amagat's rule: volumes add at one pressure). That is
+ * exact for steam alone and for gas alone, and continuous between. What it
+ * leaves out is the heat the two would trade on the way down: a mixture of
+ * comparable parts leaves with its steam and its gas at slightly different
+ * temperatures. Their energies are right, and the node they arrive in brings
+ * them to one temperature.
+ */
+export interface TurbineStream {
+  P: number;                 // Pa
+  waterShare: number;        // kg of water per kg of stream
+  steam?: SteamState;        // absent when waterShare is 0
+  gas?: { moles: GasComposition; T: number };   // moles per kg of STREAM; absent when there is none
+  h: number;                 // J per kg of stream, water and gas each on its own scale
+}
+
+/** Enthalpy of a gas on its own caloric scale, J. */
+export const gasEnthalpy = (moles: GasComposition, T: number): number =>
+  mixtureEnergy(moles, T) + totalMoles(moles) * R_GAS * T;
+
+/** A stream at P, from its water share (at hWater J/kg of water) and its gas. */
+export function turbineStream(
+  P: number, waterShare: number, hWater: number, gas?: { moles: GasComposition; T: number },
+): TurbineStream {
+  const steam = waterShare > 0 ? stateAtPh(P, hWater) : undefined;
   return {
-    ...r, eta, meanWetness, bladeSpeedFactor: fBlade,
-    bladeSpeedRatio: eff.bladeSpeed / Math.sqrt(2 * drop),
+    P, waterShare, steam, gas,
+    h: waterShare * hWater + (gas ? gasEnthalpy(gas.moles, gas.T) : 0),
   };
 }
 
-/**
- * March steam through a machine: expand from `inlet` down through each stage
- * pressure in turn, with `flowAt(i)` kilograms per second passing through
- * stage i (extraction leaves between stages, so later stages carry less).
- *
- * Returns the power of each stage and the state leaving it, so the caller
- * can charge each stream's work to the node that actually holds that mass.
- */
-export function expandMachine(
-  inlet: SteamState,
-  stagePressures: number[],
-  eta: number,
-  flowAt: (stageIndex: number) => number,
-): Array<{ power: number; work: number; outlet: SteamState }> {
-  const out: Array<{ power: number; work: number; outlet: SteamState }> = [];
-  let state = inlet;
-  for (let i = 0; i < stagePressures.length; i++) {
-    const stage = expandStage(state, stagePressures[i], eta);
-    out.push({ power: Math.max(0, flowAt(i)) * stage.work, work: stage.work, outlet: stage.outlet });
-    state = stage.outlet;
+/** The gas temperature at which `moles` carries `enthalpy` J: Newton on a
+ *  function whose slope is the heat capacity, exact at once for helium. */
+export function gasTemperatureAtEnthalpy(moles: GasComposition, enthalpy: number, guess: number): number {
+  const n = totalMoles(moles);
+  let T = guess;
+  for (let i = 0; i < 40; i++) {
+    const step = (gasEnthalpy(moles, T) - enthalpy) / (n * mixtureCp(moles, T));
+    T -= step;
+    if (!(T > 0)) break;
+    if (Math.abs(step) < 1e-10 * T) return T;
   }
-  return out;
+  throw new Error(`[Turbine] no temperature found for ${n} mol of gas carrying ${enthalpy} J (from ${guess} K, last ${T} K)`);
+}
+
+/** Work a stream could do on its way to P2 at constant entropy, J/kg of stream. */
+export function streamIsentropicDrop(s: TurbineStream, P2: number): number {
+  if (!(P2 > 0) || P2 >= s.P) return 0;
+  return (s.steam ? s.waterShare * (s.steam.h - isentropicEnthalpyCached(s.P, s.steam.h, P2)) : 0)
+    + (s.gas ? gasEnthalpy(s.gas.moles, s.gas.T)
+      - gasEnthalpy(s.gas.moles, isentropicGasTemperature(s.gas.moles, s.gas.T, P2 / s.P)) : 0);
+}
+
+/** Expand a stream at one flat efficiency, wetness and blading aside: the design march. */
+export function expandStream(
+  s: TurbineStream, P2: number, eta: number,
+): { work: number; outlet: TurbineStream } {
+  return expandParts(s, P2, eta, steam => expandStage(steam, P2, eta));
+}
+
+/** One stage's work on a stream (J/kg of it) and what the stream leaves as. */
+export function expandStreamAt(
+  s: TurbineStream, P2: number, eff: StageEfficiency,
+): { work: number; outlet: TurbineStream } {
+  if (!s.gas) {
+    if (!s.steam) throw new Error('[Turbine] a stream with neither steam nor gas in it cannot expand');
+    const r = expandStageAt(s.steam, P2, eff);
+    return { work: r.work, outlet: { P: r.outlet.P, waterShare: 1, steam: r.outlet, h: r.outlet.h } };
+  }
+  const drop = streamIsentropicDrop(s, P2);
+  if (!(drop > 0)) return { work: 0, outlet: s };
+  const etaDry = eff.peak * bladeSpeedFactor(eff.bladeSpeed, drop, eff.optimumRatio);
+
+  return expandParts(s, P2, etaDry, steam =>
+    expandAtDryEfficiency(steam, P2, steam.h - isentropicEnthalpyCached(s.P, steam.h, P2), etaDry));
+}
+
+/** The steam of a stream through `expandSteam`, its gas at `etaGas`. */
+function expandParts(
+  s: TurbineStream, P2: number, etaGas: number, expandSteam: (steam: SteamState) => StageResult,
+): { work: number; outlet: TurbineStream } {
+  if (!(P2 > 0) || P2 >= s.P) return { work: 0, outlet: s };
+  let steam: SteamState | undefined;
+  let work = 0;
+  if (s.steam) {
+    const r = expandSteam(s.steam);
+    steam = r.outlet;
+    work += s.waterShare * r.work;
+  }
+  let gas = s.gas;
+  if (s.gas) {
+    const h1 = gasEnthalpy(s.gas.moles, s.gas.T);
+    const ideal = isentropicGasTemperature(s.gas.moles, s.gas.T, P2 / s.P);
+    const gasWork = etaGas * (h1 - gasEnthalpy(s.gas.moles, ideal));
+    work += gasWork;
+    gas = { moles: s.gas.moles, T: gasTemperatureAtEnthalpy(s.gas.moles, h1 - gasWork, ideal) };
+  }
+  return { work, outlet: { P: P2, waterShare: s.waterShare, steam, gas, h: s.h - work } };
 }
 
 /**
