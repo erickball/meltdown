@@ -538,7 +538,9 @@ export interface FlowNode {
   // Optional: Condenser properties (only for condenser nodes)
   heatSinkTemp?: number;            // K - cooling water inlet temperature
   coolingWaterFlow?: number;        // kg/s - cooling water mass flow rate, its pump at rated speed
-  coolingWaterPumpId?: string;      // the pump that moves it (PumpState.closedLoop)
+  coolingWaterPumpId?: string;
+  /** Cools a gas: condenserUA is from the gas to the water, its own film included. */
+  coolsGas?: boolean;      // the pump that moves it (PumpState.closedLoop)
   condenserUA?: number;             // W/K - overall heat transfer coefficient × area
 
   // (The node-level ice buffer that used to live here is gone. It was a
@@ -599,6 +601,10 @@ export interface FlowNode {
   // expansion, and would do the same to a pipe labelled "Turbine to
   // Condenser".
   steamTurbine?: boolean;
+
+  /** The bypass valve that unloads this machine in place of its own governor
+   *  and stop valves (TurbineGeneratorComponent.bypassValveId). */
+  bypassValveId?: string;
 
   // Electric heater power currently deposited into this node's fluid (W).
   // Generic - any tank can have heaters (pressurizer heaters being the
@@ -1309,6 +1315,14 @@ export interface FlowConnection {
   // the lines either side of it (weight 0.5 each), and the tubes' velocity is
   // nothing like the connecting pipe's.
   frictionPassages?: FrictionPassage[];
+
+  /**
+   * This line ends in a gas turbine's blading, and this is what the blading
+   * lets through (kg/s per sqrt(Pa kg/m3)), by Stodola's cone law
+   *     mdot = C sqrt(P1 rho1 (1 - (P2/P1)^2))
+   * Set by the factory from the machine's rated flow (stampGasTurbineCones).
+   */
+  coneConstant?: number;
 
   // Check valve - allows flow only in forward direction (from -> to)
   hasCheckValve?: boolean;          // If true, prevents reverse flow
@@ -2029,7 +2043,14 @@ export interface PumpState {
   openInto?: string;
   /** A building's exhaust fan on one of its rooms: the building (building-exhaust.ts). */
   fanOf?: string;
-  pumpType: 'centrifugal' | 'positive';  // Type affects cavitation behavior
+  /** 'compressor' squeezes a gas (operators/compressor.ts); the other two
+   *  differ in how they take cavitation. */
+  pumpType: 'centrifugal' | 'positive' | 'compressor';
+  /** Compressor: gas density at its inlet at the rated point, kg/m3. */
+  ratedInletDensity?: number;
+  /** Compressor bolted to this turbine-generator's shaft: no motor of its
+   *  own, turns when and as fast as the shaft does. */
+  shaftTurbineId?: string;
   // Steam-turbine-driven pump (e.g. turbine-driven AFW): the pump has no
   // motor - its speed follows the steam flow through its drive turbine node.
   // Steam admission is throttled by the governorValve on that node, so the

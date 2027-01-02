@@ -50,7 +50,7 @@ export const PD_RELIEF_SETTING = 1.25;
 export const PD_RELIEF_ACCUMULATION = 0.125;
 
 /** Loss of reverse flow through an impeller: rated heads at rated flow. */
-const REVERSE_LOSS = 1.0;
+export const REVERSE_LOSS = 1.0;
 
 /** Bearing and seal friction, share of rated torque. It is what finally stops a rotor. */
 const DRY_FRICTION = 0.01;
@@ -59,7 +59,8 @@ interface PumpLike {
   ratedHead: number;      // m
   ratedFlow: number;      // kg/s
   effectiveSpeed: number; // 0-1
-  pumpType?: 'centrifugal' | 'positive';
+  /** A compressor's head is a pump's read at its volume flow: compressor.ts. */
+  pumpType?: 'centrifugal' | 'positive' | 'compressor';
 }
 
 /**
@@ -164,8 +165,8 @@ function fluidTorque(pump: PumpLike & { efficiency: number }, massFlowRate: numb
  */
 export function coastingRate(
   pump: PumpLike & { efficiency: number; inertiaTime: number }, massFlowRate: number,
+  torque = fluidTorque(pump, massFlowRate),
 ): number {
-  const torque = fluidTorque(pump, massFlowRate);
   if (pump.effectiveSpeed > 0) return -(torque + DRY_FRICTION) / pump.inertiaTime;
   return Math.max(0, -torque - DRY_FRICTION) / pump.inertiaTime;
 }
