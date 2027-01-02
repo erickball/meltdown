@@ -19,6 +19,7 @@ import {
 } from '../src/simulation';
 import type { PlantState, PlantComponent, Connection } from '../src/types';
 import type { SimulationState } from '../src/simulation/types';
+import { fpClassMoles } from '../src/simulation/gas-properties';
 import { computeConnectionHydraulics } from '../src/simulation/operators/connection-hydraulics';
 
 // Parse command line args
@@ -194,14 +195,14 @@ function logSimState(state: SimulationState): void {
       tn.oxidation && tn.oxidation.oxidizedFraction > 0.001
         ? ` oxidized=${(tn.oxidation.oxidizedFraction * 100).toFixed(1)}%` : '',
       tn.fissionProducts
-        ? ` FP=${tn.fissionProducts.nobleGas.toFixed(1)}/${tn.fissionProducts.volatile.toFixed(1)}mol` : '',
+        ? ` FP=${(tn.fissionProducts.inventory.Xe ?? 0).toFixed(1)}/${(tn.fissionProducts.inventory.Cs ?? 0).toFixed(1)}mol` : '',
     ].join('');
     console.log(`thermal ${id}: T=${(tn.temperature - 273.15).toFixed(1)}C heatGen=${(tn.heatGeneration / 1e6).toFixed(1)}MW${extras}`);
   }
   if (state.environmentalRelease) {
     const rel = state.environmentalRelease;
-    if ((rel.Xe ?? 0) > 0.001 || (rel.CsI ?? 0) > 0.001) {
-      console.log(`RADIOLOGICAL RELEASE to environment: Xe=${(rel.Xe ?? 0).toFixed(2)}mol CsI=${(rel.CsI ?? 0).toFixed(3)}mol`);
+    if ((rel.Xe ?? 0) > 0.001 || fpClassMoles(rel) > 0.001) {
+      console.log(`RADIOLOGICAL RELEASE to environment: Xe=${(rel.Xe ?? 0).toFixed(2)}mol aerosol=${fpClassMoles(rel).toFixed(3)}mol`);
     }
   }
   for (const [nodeId, node] of state.flowNodes) {

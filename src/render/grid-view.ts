@@ -49,6 +49,7 @@ import { drawBubbles } from './bubbles';
 import { renderFloodDebris } from './debris-fx';
 import { wireRuns, drawTwistedPair, TWIST_PITCH_M } from './wires';
 import { unpoweredParts, drawNoPowerBadge, NO_POWER_BADGE_RADIUS } from './power-badge';
+import { connectionBore } from '../construction/unstated-connection';
 import { exhaustNecks } from './scene3d/exhaust';
 
 export interface GridCamera {
@@ -395,7 +396,7 @@ export class GridView {
       }
       if (routeLength(cached.pts) < 1e-6) continue;
       routes.set(conn, cached.pts);
-      runs.push({ key: conn, pts: cached.pts, width: this.lineWidthForArea(conn.flowArea) / this.cam.ppm });
+      runs.push({ key: conn, pts: cached.pts, width: this.lineWidthForDiameter(connectionBore(conn, plantState.components)) / this.cam.ppm });
     }
     for (const k of this.routeCache.keys()) {
       if (!seen.has(k)) this.routeCache.delete(k);
@@ -1118,7 +1119,7 @@ export class GridView {
     const layout = this.currentLayout(plantState);
     for (const [run, pts] of layout.display) {
       if (!isConnection(run)) continue;
-      const halfWidth = Math.max(this.lineWidthForArea(run.flowArea) / 2, 6) / this.cam.ppm;
+      const halfWidth = Math.max(this.lineWidthForDiameter(connectionBore(run, plantState.components)) / 2, 6) / this.cam.ppm;
       const d = distanceToPolyline(world, pts);
       if (d <= halfWidth && d < bestD) {
         bestD = d;
@@ -1127,7 +1128,7 @@ export class GridView {
     }
     // Runs inside section views are screen polylines
     for (const [conn, parts] of layout.sectionParts) {
-      const halfWidthPx = Math.max(this.lineWidthForArea(conn.flowArea) / 2, 6);
+      const halfWidthPx = Math.max(this.lineWidthForDiameter(connectionBore(conn, plantState.components)) / 2, 6);
       for (const pts of parts) {
         const d = distanceToPolyline(screen, pts) / this.cam.ppm;
         if (d * this.cam.ppm <= halfWidthPx && d < bestD) {
@@ -2462,11 +2463,6 @@ export class GridView {
     if (elevation !== 0 && !L.frame) labels.push({ elevation, x: L.centerX, y: L.baseY + 2 });
   }
 
-  private lineWidthForArea(flowArea: number | undefined): number {
-    const d = flowArea && flowArea > 0 ? Math.sqrt(4 * flowArea / Math.PI) : 0.3;
-    return this.lineWidthForDiameter(d);
-  }
-
   private lineWidthForDiameter(d: number): number {
     return Math.max(4, Math.min(this.cam.ppm * 0.6, d * this.cam.ppm));
   }
@@ -2554,7 +2550,7 @@ export class GridView {
         (conn.fromComponentId === f.selectedComponentId || conn.toComponentId === f.selectedComponentId));
       const ghost = buildGhost(conn);
       if (ghost) ctx.globalAlpha = GHOST_ALPHA;
-      this.drawPipe(ctx, pts.map(p => this.worldToScreen(p)), color, this.lineWidthForArea(conn.flowArea), touchesSelection);
+      this.drawPipe(ctx, pts.map(p => this.worldToScreen(p)), color, this.lineWidthForDiameter(connectionBore(conn, plantState.components)), touchesSelection);
       if (ghost) ctx.globalAlpha = 1;
     }
   }
@@ -2571,7 +2567,7 @@ export class GridView {
         (conn.fromComponentId === f.selectedComponentId || conn.toComponentId === f.selectedComponentId));
       const ghost = buildGhost(conn);
       if (ghost) ctx.globalAlpha = GHOST_ALPHA;
-      this.drawPipe(ctx, pts, color, this.lineWidthForArea(conn.flowArea), touchesSelection);
+      this.drawPipe(ctx, pts, color, this.lineWidthForDiameter(connectionBore(conn, plantState.components)), touchesSelection);
       if (ghost) ctx.globalAlpha = 1;
     }
   }

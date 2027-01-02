@@ -9,11 +9,14 @@ import { decay, irradiate, meanWhileDecaying, noActivity, nuclideIndex, NUCLIDES
 import { buoyancyFlux, plumeRise, sigmas, STABILITIES, verticalAtGround, type Weather } from '../src/consequences/atmosphere';
 import { DEFAULT_SITE, sectorShares, transport, type Site } from '../src/consequences/plume';
 import { puffsFrom, type Puff } from '../src/consequences/source-term';
-import { acuteColumn, column, COLUMNS, Field, finiteCloud, PATHWAYS, pathwayColumn, SHIELDING } from '../src/consequences/dose';
+import {
+  acuteColumn, column, COLUMNS, Field, finiteCloud, ORGANS, PATHWAYS, pathwayColumn, SHIELDING,
+} from '../src/consequences/dose';
 import { riskFrom } from '../src/consequences/health';
 import { assess, fuelAlarmTime, assessLog, DEFAULT_RESPONSE, evenPopulation, PWR_CORE } from '../src/consequences/consequences';
 import doses from '../src/consequences/dose-data.json';
-import { NOBLE_MOL_PER_W, VOLATILE_MOL_PER_W, type ReleaseRecord } from '../src/simulation/release-log';
+import { type ReleaseRecord } from '../src/simulation/release-log';
+import { coreInventory, FP_SPECIES } from '../src/simulation/fission-products';
 
 const at = nuclideIndex;
 const near = (a: number, b: number, what: string, tol = 1e-6) =>
@@ -102,15 +105,19 @@ test('a warm stream is buoyant, a cold heavy one is not', () => {
   assert(plumeRise(100, 20, F) < plumeRise(100, 20, { ...F, stability: 'D' }), 'stable air holds a plume down');
 });
 
-/** Half the noble gas and a tenth of the volatiles of a 1 GWt core. */
+/** Half the noble gas, and a tenth of the caesium and iodine, of a 1 GWt core. */
+const CORE = coreInventory(1e9);
 function record(source: number | null, start = 0): ReleaseRecord {
-  const n = NOBLE_MOL_PER_W * 1e9, v = VOLATILE_MOL_PER_W * 1e9;
+  const n = CORE.Xe!, v = CORE.Cs! + CORE.I!;
+  const none = Object.fromEntries(FP_SPECIES.map(sp => [sp, [0]]));
   return {
     startedAt: 0, priorPower: source === null ? 1e9 : 0,
-    sources: [{ coolingAge: source, initialNoble: n, initialVolatile: v }],
-    history: [{ start: 0, end: start, power: 0, noble: [0], volatile: [0] },
-      { start, end: start + 600, power: 0, noble: [n / 2], volatile: [v / 10] }].filter(b => b.end > b.start),
-    segments: [{ path: 'x', start, end: start + 600, xe: n / 2, csi: v / 10, gasMass: 1, steamMass: 0, liquidMass: 0, molK: 1e4, height: 10 }],
+    sources: [{ coolingAge: source, initial: CORE }],
+    history: [{ start: 0, end: start, power: 0, gone: none },
+      { start, end: start + 600, power: 0,
+        gone: { ...none, Xe: [n / 2], Cs: [CORE.Cs! / 10], I: [CORE.I! / 10] } },
+    ].filter(b => b.end > b.start),
+    segments: [{ path: 'x', start, end: start + 600, xe: n / 2, aerosol: v / 10, gasMass: 1, steamMass: 0, liquidMass: 0, molK: 1e4, height: 10 }],
   };
 }
 
@@ -119,7 +126,8 @@ test('moles become the same share of the core in becquerels, less what has decay
   const [p] = puffsFrom(record(null, 2 * DAY), table);
   near(p.noble[at('Xe-133')], 1e9 * 0.5 * 2 * 2 ** (-(2 * DAY + 300) / NUCLIDES[at('Xe-133')].halfLife), 'Xe-133');
   near(p.aerosol[at('I-131')], 1e9 * 0.1 * 2 ** (-(2 * DAY + 300) / NUCLIDES[at('I-131')].halfLife), 'I-131');
-  assert(p.aerosol[at('Ru-103')] === 0 && p.noble[at('I-131')] === 0, 'something left that the plant does not follow');
+  assert(p.aerosol[at('Ru-103')] === 0 && p.noble[at('I-131')] === 0,
+    'a class the fuel has let go of nothing of stays out of the puff');
   const [old] = puffsFrom(record(365 * DAY), table);
   assert(old.aerosol[at('I-131')] < 1e-12 * p.aerosol[at('I-131')], 'iodine in year-old fuel');
   near(old.aerosol[at('Cs-137')], 0.1 * 0.1 * 1e9 * 2 ** (-365 * DAY / NUCLIDES[at('Cs-137')].halfLife), 'Cs-137 in it', 1e-4);
@@ -204,11 +212,13 @@ test('getting out before the plume helps, everyone is counted once, and no relea
 });
 
 test('the alarm takes real fuel damage or real dose, not the trace every core leaks', () => {
-  const people = evenPopulation(DEFAULT_SITE, 100), n = NOBLE_MOL_PER_W * 1e9;
+  const people = evenPopulation(DEFAULT_SITE, 100), n = CORE.Xe!;
   // Half the gas in ten minutes: 0.25% of it is out three seconds in
   near(fuelAlarmTime(record(null, 2 * DAY))!, 2 * DAY + 3, 'fuel damage');
   const trace = record(null);
-  trace.history = [{ start: 0, end: 600, power: 1e9, noble: [n * 5e-5], volatile: [0] }];   // TRISO's defects, all of them
+  // TRISO's defects, all of them
+  trace.history = [{ start: 0, end: 600, power: 1e9,
+    gone: { ...Object.fromEntries(FP_SPECIES.map(sp => [sp, [0]])), Xe: [n * 5e-5] } }];
   assert(fuelAlarmTime(trace) === null, 'as-made defects are no emergency');
   assert(fuelAlarmTime(record(365 * DAY)) === null, 'nor is old fuel, by this rule');
   const small = (bq: number) => [0, 1, 2].map(k => puff({ start: k * 600, end: k * 600 + 600, aerosol: only('I-131', bq) }));
@@ -230,6 +240,77 @@ test('a core that idled before the log holds little iodine, unless told it ran',
 test('the core inventory is that of a 3412 MWt plant', () => {
   near(PWR_CORE['I-131'] * 3412e6, 3.21e18, 'I-131', 0.02);
   near(PWR_CORE['Cs-137'] * 3412e6, 2.42e17, 'Cs-137', 0.02);
+});
+
+test('every class the fuel lets go of reaches the dose model', () => {
+  // A release of all nine classes: each must put its own elements into the
+  // puff, and every nuclide that arrives must have dose coefficients - the
+  // Field constructor throws by name for one that does not.
+  const out = Object.fromEntries(FP_SPECIES.map(sp => [sp, [0.3 * (CORE[sp] ?? 0)]]));
+  const log = record(null, DAY);
+  const all: ReleaseRecord = {
+    ...log,
+    history: log.history.map(b => (b.end > b.start + 1 ? { ...b, gone: out } : b)),
+  };
+  const puffs = puffsFrom(all, PWR_CORE);
+  assert(puffs.length === 1, `one puff, got ${puffs.length}`);
+  const [p] = puffs;
+  for (const n of ['Te-132', 'Sr-90', 'Ba-140', 'Ru-103', 'Ce-144', 'La-140', 'Cs-137', 'I-131']) {
+    assert(p.aerosol[at(n)] > 0, `${n} should be in the puff`);
+  }
+  assert(p.noble[at('Xe-133')] > 0 && p.noble[at('Te-132')] === 0, 'the noble gas keeps to itself');
+  // Through the plume and the dose, which is where a nuclide without
+  // coefficients is caught
+  const people = evenPopulation(DEFAULT_SITE, 100);
+  const got = assess(puffs, () => D, DEFAULT_SITE, people, DEFAULT_RESPONSE, null);
+  assert(got.total.personSv > 0, `a release of the whole core should dose somebody: ${got.total.personSv}`);
+});
+
+test('the dose-and-risk chain lands where FGR 13 does by its own route', () => {
+  // dose-data.json carries FGR 13's own answer for a becquerel breathed in:
+  // the lifetime risk of a fatal cancer, over its fourteen cancer sites,
+  // averaged over who breathes a plume - age at intake, competing causes of
+  // death and each cancer's latency all inside the integral (risk_per_bq in
+  // scripts/build-dose-data.py). The consequence model takes the other road,
+  // the one MACCS takes: an ADULT's committed organ doses times a risk per
+  // sievert already averaged over a population. Nothing makes the two agree.
+  //
+  // Over the 62 nuclides that can be breathed in they agree to better than a
+  // factor of 1.4 either way, except at two ends that are understood:
+  //  - the ACTINIDES run 1.4 to 2.9 high, because the committed dose of an
+  //    alpha emitter has ICRP's w_R of 20 in it, which is a radiation weight
+  //    for dose and not a risk model for alpha; FGR 13 carries an RBE per
+  //    cancer site instead. Pu-241 is the worst of them at 2.9, through the
+  //    americium that grows in after it.
+  //  - the SHORT-LIVED iodines, Rb-88 and Cs-138 run about half, where the
+  //    dose lands in the airways and the eight organs of the risk table here
+  //    put more of it in the remainder than FGR 13's sites do.
+  // Neither is worth chasing at this precision; both are on the todo list.
+  const cancerPerBq = (name: string): number => {
+    const inh = table[name].inhaled;
+    const row = new Float64Array(COLUMNS);
+    for (let i = 0; i < ORGANS.length; i++) row[column(ORGANS[i])] = inh[i];
+    return riskFrom(row).cancerDeath;
+  };
+  const ratios: Array<[string, number]> = [];
+  for (const [name, d] of Object.entries(table)) {
+    const fgr = (d as { fatalPerBq?: number }).fatalPerBq;
+    if (fgr === undefined) continue;
+    ratios.push([name, cancerPerBq(name) / fgr]);
+  }
+  assert(ratios.length > 50, `${ratios.length} nuclides to compare`);
+  for (const [name, x] of ratios) {
+    assert(x > 0.5 && x < 3, `${name}: the model gives ${x.toFixed(2)} times FGR 13's risk per becquerel`);
+  }
+  // The ones that carry an accident's dose, where the roads have to meet
+  for (const n of ['I-131', 'Cs-137', 'Te-132', 'Sr-90', 'Ru-106', 'Ce-144', 'Ba-140']) {
+    const x = ratios.find(([name]) => name === n)![1];
+    assert(x > 0.75 && x < 1.35, `${n}: ${x.toFixed(2)} times FGR 13`);
+  }
+  // And no systematic lean across the lot
+  const sorted = ratios.map(([, x]) => x).sort((a, b) => a - b);
+  const median = sorted[Math.floor(sorted.length / 2)];
+  assert(median > 0.75 && median < 1.2, `the median nuclide is ${median.toFixed(2)} times FGR 13`);
 });
 
 report('consequences');

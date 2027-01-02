@@ -153,4 +153,20 @@ test('a pocket thinner than one molecule has a slope, or answers with nothing', 
   assert(row(1e-320).rise < 1e-300, 'thinner still, it answers with nothing');
 });
 
+test('still water a hair past its boiling line takes a little more', () => {
+  // A salt plant's boiler tube an hour into a blackout: called liquid, with 17 mL
+  // of room in 5 m3. A first bubble there was put at -5651 Pa, and the curve at NaN
+  const node = buildSim([vessel()], []).state.flowNodes.get('val-msiv-2')!;
+  node.volume = 5.033842328926737;
+  node.fluid = { ...node.fluid, phase: 'liquid', quality: 0, mass: 4455.366644431301,
+    internalEnergy: 769920.997753852 * 4455.366644431301, temperature: 454.9413572267022, pressure: 1.05e6, ncg: undefined };
+  const curve = (new PressureSolver() as unknown as {
+    fillingCurve(n: typeof node, heated: boolean): { at(dm: number): { rise: number; slope: number } };
+  }).fillingCurve(node, true);
+  for (const dm of [0, 3.930826840768467e-6, 1e-3, 0.1]) {
+    const { rise, slope } = curve.at(dm);
+    assert(rise >= 0 && isFinite(rise) && slope >= 0 && isFinite(slope), `${dm} kg: rise ${rise}, slope ${slope}`);
+  }
+});
+
 report('Gas cushion tangent');

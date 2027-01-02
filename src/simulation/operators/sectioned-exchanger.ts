@@ -136,7 +136,7 @@ function throughFlow(state: SimulationState, node: FlowNode, cache: ConvectionNo
 function streamHeatCapacity(node: FlowNode, cache: ConvectionNodeProps): number {
   const f = node.fluid;
   if (f.phase === 'vapor') return vaporPropsFor(node, cache).cpMass;
-  const liquid = coolantOf(node).liquidSpecificHeat(f.temperature);
+  const liquid = coolantOf(node).liquidHeatPerDegree(f.temperature);
   const x = f.phase === 'two-phase' ? f.quality ?? 0 : 0;
   return x > 0 ? (1 - x) * liquid + x * vaporPropsFor(node, cache).cpMass : liquid;
 }

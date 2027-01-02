@@ -12,7 +12,7 @@
 import type { Connection, PlantComponent, PipeComponent, PlantState, Point } from '../types';
 import { componentFootprint, distanceToPolyline, pointAlongRoute } from '../render/grid-geometry';
 import { getComponentSize } from '../render/component-size';
-import { unstatedConnectionLength, unstatedFlowArea } from './unstated-connection';
+import { unstatedConnectionLength, connectionFlowArea } from './unstated-connection';
 import { terrainHeightAt } from '../simulation/terrain';
 import { iceCondenserPortElevation, iceCondenserPortKind } from '../ice-condenser-geometry';
 import { jetPumpPortElevation, jetPumpPortKind } from '../jet-pump-geometry';
@@ -147,7 +147,7 @@ export function connectionSpan(plant: Plant, span: ConnectionSpan): number {
  * an opening, so two openings within a bore of each other are touching.
  */
 export function minConnectionLength(plant: Plant, span: ConnectionSpan): number {
-  const area = span.flowArea ?? unstatedFlowArea(
+  const area = connectionFlowArea(span,
     plant.components.get(span.fromComponentId), plant.components.get(span.toComponentId));
   const bore = Math.sqrt(4 * area / Math.PI);
   const distance = connectionSpan(plant, span);

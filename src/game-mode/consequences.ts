@@ -17,6 +17,8 @@ const XE_WEIGHT = 0.02;
 const BQ_PER_MOL_CSI = 5e14;
 const BQ_PER_MOL_XE = 5e11;
 
+import { FP_CLASSES } from '../simulation/gas-properties';
+
 export interface ReleaseAssessment {
   csiMoles: number;
   xenonMoles: number;
@@ -28,7 +30,9 @@ export interface ReleaseAssessment {
 export function assessRelease(
   environmentalRelease: Record<string, number> | undefined
 ): ReleaseAssessment {
-  const csi = environmentalRelease?.CsI ?? 0;
+  // Every fission product class counts as "CsI" here: the weighting below
+  // was calibrated when that was the only one.
+  const csi = FP_CLASSES.reduce((n, c) => n + (environmentalRelease?.[c] ?? 0), 0);
   const xe = environmentalRelease?.Xe ?? 0;
   const severity = CSI_WEIGHT * csi + XE_WEIGHT * xe;
   const becquerels = BQ_PER_MOL_CSI * csi + BQ_PER_MOL_XE * xe;

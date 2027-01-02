@@ -20,19 +20,20 @@ import type { FlowConnection, SimulationState } from './types';
 import type { ConstraintOperator } from './rk45-solver';
 import { cloneSimulationState } from './solver';
 import { DECAY_HEAT_GROUPS } from './operators/neutronics';
+import { CORE_MOL_PER_W, FP_SPECIES, type FpMoles } from './fission-products';
 
 /** What is booked per opening, in the order the amounts are kept in. */
-export const RELEASE_BOOKS = ['xe', 'csi', 'gasMass', 'steamMass', 'liquidMass', 'molK'] as const;
+export const RELEASE_BOOKS = ['xe', 'aerosol', 'gasMass', 'steamMass', 'liquidMass', 'molK'] as const;
 export type ReleaseBook = typeof RELEASE_BOOKS[number];
 /** Amounts per opening (connection id): mol, mol, kg, kg, kg, mol*K. */
 export type ReleaseBooks = Map<string, number[]>;
 
 export const DEFAULT_RELEASE_BIN_S = 600;
 
-/** What an equilibrium core holds per watt it is rated at, mol/W: noble gas,
- *  and volatile aerosol of the CsI class. */
-export const NOBLE_MOL_PER_W = 700e-9;
-export const VOLATILE_MOL_PER_W = 250e-9;
+/** What an equilibrium core holds per watt it is rated at, mol/W, is
+ *  fission-products.ts (CORE_MOL_PER_W). The noble gas figure is re-exported
+ *  here because the consequence model reads a core's rated power back off it. */
+export const NOBLE_MOL_PER_W = CORE_MOL_PER_W.Xe;
 
 /** One opening's release over one bin. Never mutated once written. */
 export interface ReleaseSegment {
@@ -40,7 +41,7 @@ export interface ReleaseSegment {
   start: number;       // s, simulated time
   end: number;
   xe: number;          // mol of fission-product noble gas
-  csi: number;         // mol of volatile fission-product aerosol
+  aerosol: number;     // mol of fission-product aerosol, every class summed
   gasMass: number;     // kg of everything non-condensable, the two above included
   steamMass: number;   // kg
   liquidMass: number;  // kg - runs onto the ground; carries no aerosol in this model
@@ -54,8 +55,8 @@ export interface ReleaseSegment {
 export interface ReleaseSource {
   /** s out of the reactor when the run began; null = the core of this plant. */
   coolingAge: number | null;
-  initialNoble: number;    // mol
-  initialVolatile: number; // mol
+  /** mol of each class it started with (fission-products.ts, FP_SPECIES). */
+  initial: FpMoles;
 }
 
 /** What the fuel did over a bin, which is what its nuclides follow. */
@@ -63,9 +64,9 @@ export interface FuelHistoryBin {
   start: number;
   end: number;
   power: number;       // W, mean fission power
-  /** mol let go by each source since the run began, as of `end`. */
-  noble: readonly number[];
-  volatile: readonly number[];
+  /** mol of each class let go by each source since the run began, as of
+   *  `end`: one array per class, indexed by source. */
+  gone: Readonly<Record<string, readonly number[]>>;
 }
 
 export interface ReleaseLog {
@@ -104,18 +105,18 @@ export function cloneReleaseLog(log: ReleaseLog): ReleaseLog {
 
 // --- Building it ------------------------------------------------------------
 
-function fuelBySource(state: SimulationState): Map<number | null, { n0: number; v0: number; n: number; v: number }> {
-  const by = new Map<number | null, { n0: number; v0: number; n: number; v: number }>();
+function fuelBySource(state: SimulationState): Map<number | null, { initial: FpMoles; held: FpMoles }> {
+  const by = new Map<number | null, { initial: FpMoles; held: FpMoles }>();
   for (const node of state.thermalNodes.values()) {
     const fp = node.fissionProducts;
     if (!fp) continue;
     const key = fp.coolingAge ?? null;
-    const s = by.get(key) ?? { n0: 0, v0: 0, n: 0, v: 0 };
-    // Fuel that only moved (a spilled heap) has no initial share of its own
-    s.n0 += fp.initialNobleGas ?? 0;
-    s.v0 += fp.initialVolatile ?? 0;
-    s.n += fp.nobleGas;
-    s.v += fp.volatile;
+    const s = by.get(key) ?? { initial: {}, held: {} };
+    for (const sp of FP_SPECIES) {
+      // Fuel that only moved (a spilled heap) has no initial share of its own
+      s.initial[sp] = (s.initial[sp] ?? 0) + (fp.initial?.[sp] ?? 0);
+      s.held[sp] = (s.held[sp] ?? 0) + (fp.inventory[sp] ?? 0);
+    }
     by.set(key, s);
   }
   return by;
@@ -129,8 +130,7 @@ export function createReleaseLog(state: SimulationState, binLength = DEFAULT_REL
     binLength,
     startedAt: state.time,
     priorPower: (n.decayHeatPools ?? []).reduce((s, q) => s + q, 0) / held,
-    sources: [...fuelBySource(state)].map(([coolingAge, s]) =>
-      ({ coolingAge, initialNoble: s.n0, initialVolatile: s.v0 })),
+    sources: [...fuelBySource(state)].map(([coolingAge, s]) => ({ coolingAge, initial: s.initial })),
     segments: [],
     history: [],
     binStart: state.time,
@@ -160,19 +160,23 @@ function closeBin(state: SimulationState, log: ReleaseLog): { segments: ReleaseS
     const conn = state.flowConnections.find(c => c.id === path);
     if (!conn) throw new Error(`[ReleaseLog] '${path}' released something and is no longer in the plant`);
     segments.push({
-      path, start, end, xe: a[0], csi: a[1], gasMass: a[2], steamMass: a[3], liquidMass: a[4], molK: a[5],
+      path, start, end, xe: a[0], aerosol: a[1], gasMass: a[2], steamMass: a[3], liquidMass: a[4], molK: a[5],
       height: releaseHeight(state, conn),
     });
   }
   const now = fuelBySource(state);
-  const gone = (what: 'noble' | 'volatile'): number[] => log.sources.map(s => {
-    const f = now.get(s.coolingAge);
-    if (!f) return what === 'noble' ? s.initialNoble : s.initialVolatile;
-    return what === 'noble' ? s.initialNoble - f.n : s.initialVolatile - f.v;
-  });
+  const gone: Record<string, number[]> = {};
+  for (const sp of FP_SPECIES) {
+    gone[sp] = log.sources.map(s => {
+      const start = s.initial[sp] ?? 0;
+      const f = now.get(s.coolingAge);
+      // Fuel that is no longer in the plant at all has let go of everything
+      return f ? start - (f.held[sp] ?? 0) : start;
+    });
+  }
   return {
     segments,
-    history: { start, end, power: log.fissionEnergy / (end - start), noble: gone('noble'), volatile: gone('volatile') },
+    history: { start, end, power: log.fissionEnergy / (end - start), gone },
   };
 }
 

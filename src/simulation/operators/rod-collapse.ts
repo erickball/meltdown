@@ -46,6 +46,7 @@
  * plugging the channels; and spent-fuel racks, whose rods stand until they melt.
  */
 import { requireWater } from '../coolant';
+import { FP_SPECIES } from '../fission-products';
 import type { ConstraintOperator } from '../rk45-solver';
 import type { FlowConnection, FlowNode, SimulationState, ThermalNode } from '../types';
 import { divideFlow, type FrictionPassage } from '../pipe-friction';
@@ -256,10 +257,26 @@ function settle(state: SimulationState, lower: ThermalNode, upper: ThermalNode, 
   const cladShare = give(cladU, cladL, part * shells * bu.cell!.cladBuilt / bu.cladVolume, [bu.cell!.cladBuilt, bl.cell!.cladBuilt]);
   if (fuelShare > 0) {
     if (upper.fissionProducts && lower.fissionProducts) {
-      const u = { ...upper.fissionProducts }, l = { ...lower.fissionProducts };
-      for (const k of ['nobleGas', 'volatile', 'initialNobleGas', 'initialVolatile'] as const) {
-        const n = (u[k] ?? 0) * fuelShare;
-        u[k] = (u[k] ?? 0) - n; l[k] = (l[k] ?? 0) + n;
+      // Inventory goes down with the fuel, class by class, and so does the
+      // initial inventory it is measured against.
+      const u = {
+        ...upper.fissionProducts,
+        inventory: { ...upper.fissionProducts.inventory },
+        initial: upper.fissionProducts.initial ? { ...upper.fissionProducts.initial } : undefined,
+      };
+      const l = {
+        ...lower.fissionProducts,
+        inventory: { ...lower.fissionProducts.inventory },
+        initial: lower.fissionProducts.initial ? { ...lower.fissionProducts.initial } : undefined,
+      };
+      for (const sp of FP_SPECIES) {
+        for (const book of [['inventory', u.inventory, l.inventory] as const,
+          ['initial', u.initial, l.initial] as const]) {
+          const [, from, to] = book;
+          if (!from || !to) continue;
+          const n = (from[sp] ?? 0) * fuelShare;
+          from[sp] = (from[sp] ?? 0) - n; to[sp] = (to[sp] ?? 0) + n;
+        }
       }
       upper.fissionProducts = u; lower.fissionProducts = l;
     }

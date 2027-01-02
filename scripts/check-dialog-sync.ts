@@ -115,6 +115,11 @@ function perturbedProps(defKey: string): Record<string, any> {
   }
   // Bundle count is rounded to an integer by the write path
   if (props.bundleCount !== undefined) props.bundleCount = 2;
+  // ...and so are the lengths an exchanger is cut into and a stage's blade rows
+  if (props.bladeRows !== undefined) props.bladeRows = 5;
+  // A gas turbine's inlet pressure IS its design point; the separate field is
+  // the steam machine's and hidden for it
+  if (props.turbineType === 'gas') delete props.designInletPressure;
   // ...and so are a separator's barrels
   if (props.barrelDiameter !== undefined) props.units = 80;
   // Jet pumps have to fit round their ring

@@ -53,6 +53,9 @@ export function condenserDuty(node: FlowNode, state: SimulationState): number {
   const C = flow * CP_COOLING_WATER;
   const perKelvin = -Math.expm1(-UA / C) * C;
 
+  // A gas cooler is rated from the gas itself: its film is in the UA already
+  if (node.coolsGas) return perKelvin * (T - Tw);
+
   const gas = vaporPropsFor(node);
   if (!(gas.nNcg > 0)) return perKelvin * (T - Tw);
 

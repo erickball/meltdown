@@ -23,10 +23,10 @@
  * since neutronics can be much faster than thermal-hydraulics.
  */
 
-import { requireWater } from '../coolant';
-import { SimulationState, NeutronicsState } from '../types';
+import { coolantOf, requireWater } from '../coolant';
+import { FlowNode, SimulationState, NeutronicsState } from '../types';
 import { PhysicsOperator, cloneSimulationState } from '../solver';
-import { latticeKeff } from '../lattice';
+import { latticeReactivity } from '../lattice';
 
 // Differential boron worth at reference moderator density. ~-8 pcm/ppm is
 // the textbook PWR value; components may override via boronWorthPerPpm.
@@ -333,19 +333,17 @@ export interface ReactivityResult {
  * Compute total reactivity and its breakdown from the sampled core state.
  *
  * Two feedback models:
- * - Lattice path (n.latticeParams present): reactivity is (k-1)/k from
- *   latticeKeff evaluated at the CURRENT fuel temperature and coolant
- *   density, minus the constant burnable-poison worth. Exact at every
- *   state - no linearization. The breakdown attributes the lattice total
- *   to excess/Doppler/density by evaluating k at the reference anchors
- *   (a telescoping decomposition, so the parts sum exactly to the total).
+ * - Lattice path (n.latticeParams present): the reactivity of the core as it
+ *   was built (lattice.ts), at its temperatures and coolant density of this
+ *   moment, less the constant burnable-poison worth. The breakdown goes from
+ *   the reference conditions to these one step at a time, so that its parts
+ *   add up to the total.
  * - Linear path (no latticeParams): classic coefficient * deviation terms
  *   around the reference conditions (presets with validated explicit
  *   coefficients).
  *
- * Terms the lattice does not model are additive in both paths: control
- * rods, soluble boron (density-weighted), the small spectral coolant-
- * temperature term, and relocated-fuel worth.
+ * Added to either: control rods and relocated fuel, and boron and moderator
+ * temperature where the design states their worth itself.
  */
 export function computeReactivityComponents(
   n: NeutronicsState,
@@ -357,8 +355,10 @@ export function computeReactivityComponents(
   // Soluble boron: worth proportional to concentration AND to the water
   // density actually in the core (voiding expels absorber with moderator,
   // so high ppm can flip the net density coefficient positive).
+  // A lattice has boron among its coolant's atoms, unless its worth is stated.
   const boronPpm = n.boronPpm ?? 0;
-  const rhoBoron = boronPpm !== 0
+  const boronInLattice = n.latticeParams !== undefined && n.boronWorthPerPpm === undefined;
+  let rhoBoron = boronPpm !== 0 && !boronInLattice
     ? (n.boronWorthPerPpm ?? BORON_WORTH_PER_PPM) * boronPpm *
       (inp.coolantDensity / BORON_REF_WATER_DENSITY)
     : 0;
@@ -368,9 +368,7 @@ export function computeReactivityComponents(
   // out of scope - flagged in operators/corium.ts).
   const rhoRelocation = -0.5 * inp.relocatedFuelFraction;
 
-  // Small direct spectral term at constant density (the lattice model does
-  // not resolve moderator temperature separately from density).
-  const rhoCoolantTemp = n.coolantTempCoeff * (inp.coolantTemp - n.refCoolantTemp);
+  let rhoCoolantTemp: number, rhoModeratorTemp: number;
 
   let rhoExcess: number;
   let rhoDoppler: number;
@@ -378,29 +376,35 @@ export function computeReactivityComponents(
 
   if (n.latticeParams) {
     const lp = n.latticeParams;
-    const poison = n.poisonWorth ?? 0;
-    const rhoOf = (k: number) => (k - 1) / k;
-    const rhoAnchor = rhoOf(latticeKeff(lp, n.refFuelTemp, n.refCoolantDensity));
-    const rhoT = rhoOf(latticeKeff(lp, inp.fuelTemp, n.refCoolantDensity));
-    const rhoNow = rhoOf(latticeKeff(lp, inp.fuelTemp, inp.coolantDensity));
-    rhoExcess = rhoAnchor - poison;
-    rhoDoppler = rhoT - rhoAnchor;
-    rhoCoolantDensity = rhoNow - rhoT;
+    const moderatorTemp = n.moderatorTempCoeff === undefined ? inp.moderatorTemp : undefined;
+    const at = { fuelTemp: n.refFuelTemp, coolantDensity: n.refCoolantDensity, coolantTemp: n.refCoolantTemp };
+    const steps = [
+      at, { ...at, fuelTemp: inp.fuelTemp }, { ...at, fuelTemp: inp.fuelTemp, coolantDensity: inp.coolantDensity },
+      { ...inp, coolantTemp: n.refCoolantTemp, moderatorTemp }, { ...inp, moderatorTemp },
+      { ...inp, moderatorTemp, boronPpm: boronInLattice ? boronPpm : 0 },
+    ].map(s => latticeReactivity(lp, s));
+    rhoExcess = steps[0] - (n.poisonWorth ?? 0);
+    rhoDoppler = steps[1] - steps[0];
+    rhoCoolantDensity = steps[2] - steps[1];
+    rhoModeratorTemp = steps[3] - steps[2];
+    rhoCoolantTemp = steps[4] - steps[3];
+    if (boronInLattice) rhoBoron = steps[5] - steps[4];
   } else {
     rhoExcess = n.excessReactivity ?? 0;
     rhoDoppler = n.fuelTempCoeff * (inp.fuelTemp - n.refFuelTemp);
     rhoCoolantDensity = n.coolantDensityCoeff * (inp.coolantDensity - n.refCoolantDensity);
+    rhoCoolantTemp = n.coolantTempCoeff * (inp.coolantTemp - n.refCoolantTemp);
+    rhoModeratorTemp = 0;
   }
 
-  // Solid-moderator feedback, for a core moderated by graphite rather than
-  // by its coolant. Both terms are linear slopes about their own reference
+  // Graphite, where the design states what warming it does. Both terms are linear slopes about their own reference
   // temperature and read their own thermal node, so each follows the thermal
   // mass it belongs to - the pebble matrix responds promptly, the reflector
   // lags, and that separation comes out of the node temperatures rather than
   // being imposed.
-  const rhoModeratorTemp = n.moderatorTempCoeff !== undefined && inp.moderatorTemp !== undefined
-    ? n.moderatorTempCoeff * (inp.moderatorTemp - (n.refModeratorTemp ?? inp.moderatorTemp))
-    : 0;
+  if (n.moderatorTempCoeff !== undefined && inp.moderatorTemp !== undefined) {
+    rhoModeratorTemp = n.moderatorTempCoeff * (inp.moderatorTemp - (n.refModeratorTemp ?? inp.moderatorTemp));
+  }
   const rhoReflectorTemp = n.reflectorTempCoeff !== undefined && inp.reflectorTemp !== undefined
     ? n.reflectorTempCoeff * (inp.reflectorTemp - (n.refReflectorTemp ?? inp.reflectorTemp))
     : 0;
@@ -502,6 +506,18 @@ export function massWeightedTemp(
 }
 
 /**
+ * A core's reactivity is that of one liquid: the one its lattice was worked out
+ * with, or water where a design states its coefficients. Stops on any other.
+ */
+export function requireCoreCoolant(n: NeutronicsState, node: FlowNode): void {
+  if (!n.latticeParams) return requireWater(node, 'the reactivity of a core with stated coefficients');
+  const held = coolantOf(node), expected = n.latticeParams.coolant ?? 'water';
+  if (held.id !== expected) {
+    throw new Error(`[Neutronics] the reactivity of the core was worked out for ${expected}, and '${node.id}' now holds ${held.name}.`);
+  }
+}
+
+/**
  * Core-average coolant state for a nodalized core: total water mass over
  * total volume, and the mass-weighted mean temperature. The density is what
  * the steam-ingress worth is a function of, and reading it off one level
@@ -518,7 +534,6 @@ export function coreCoolantAggregate(
       throw new Error(
         `[Neutronics] coolantNodeIds names '${nodeId}', which is not a flow node.`);
     }
-    requireWater(node, 'the reactivity of a core');
     const part = shares ? shares[i] / node.volume : 1;
     mass += node.fluid.mass * part;
     volume += node.volume * part;
@@ -805,7 +820,7 @@ export class NeutronicsOperator implements PhysicsOperator {
     if (n.coolantNodeId) {
       const coolantNode = state.flowNodes.get(n.coolantNodeId);
       if (coolantNode) {
-        requireWater(coolantNode, 'the reactivity of a core');
+        requireCoreCoolant(n, coolantNode);
         return coolantNode.fluid.mass / coolantNode.volume;
       }
     }

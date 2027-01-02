@@ -65,7 +65,8 @@ passes. Its effectiveness stops at 0.586 for equal streams.
 - **The node's mean is an arithmetic one over surface**, so a gas's mass in the
   exchanger is that at its mean temperature.
 - **The shell is unbaffled**: the stream runs along the tubes, and bundles side
-  by side each pass an equal share of it.
+  by side each pass an equal share of it. What it costs in pressure is its
+  friction along the tubes (a helical bank's is its row loss).
 - **The step-mean duty holds each film fixed.** The slopes given to the stiff
   solve leave out how a film changes with its fluid's temperature (up to 15% of
   a slope in salt). That is the accuracy of a long step, not of a steady state.

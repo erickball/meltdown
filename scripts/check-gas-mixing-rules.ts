@@ -90,17 +90,17 @@ console.log(`  pure-species round trip, worst absolute difference ${worstPure.to
 check(worstPure === 0, `a pure gas must come back exactly as itself, worst ${worstPure}`);
 
 // Two species with (nearly) identical M and mu reduce to the linear average.
-// Xe and CsI are the closest pair in the table on viscosity; the cleanest
+// Xe and Ar are a close pair in the table on viscosity; the cleanest
 // demonstration is an exact one, so use the self-pair at a split composition,
 // which the rule sees as two entries with identical properties.
 {
   const T = 500;
   // A composition that lists one species cannot be split, so emulate the
-  // identical-species case with Xe/CsI, whose mu300 are equal by construction.
-  const mixed = mixtureViscosity(binary('Xe', 'CsI', 0.5), T);
-  const linear = linearMu('Xe', 'CsI', 0.5, T);
+  // near-identical-species case with Xe/Ar, whose mu300 differ by under 2%.
+  const mixed = mixtureViscosity(binary('Xe', 'Ar', 0.5), T);
+  const linear = linearMu('Xe', 'Ar', 0.5, T);
   const relErr = Math.abs(mixed - linear) / linear;
-  console.log(`  Xe/CsI 50/50 viscosity (equal mu300, M differs 4.6x): ` +
+  console.log(`  Xe/Ar 50/50 viscosity (mu300 within 2%, M differs 3.3x): ` +
     `rule ${mixed.toExponential(3)} vs linear ${linear.toExponential(3)}, ` +
     `${(100 * relErr).toFixed(1)}% apart`);
   // Equal viscosities but unequal masses still interact, so this is NOT
@@ -258,7 +258,7 @@ for (const xH2 of [0.25, 0.5, 0.75]) {
 // 4. Bounds and continuity over every pair and the whole temperature range
 // ---------------------------------------------------------------------------
 console.log('\n=== Bounds and continuity over all species pairs ===');
-const SPECIES: GasSpecies[] = ['N2', 'O2', 'H2', 'He', 'CO', 'CO2', 'Xe', 'Ar', 'CsI'];
+const SPECIES: GasSpecies[] = ['N2', 'O2', 'H2', 'He', 'CO', 'CO2', 'Xe', 'Ar'];
 let worstJumpK = 0, worstJumpMu = 0, boundViolations = 0;
 for (let a = 0; a < SPECIES.length; a++) {
   for (let b = a + 1; b < SPECIES.length; b++) {

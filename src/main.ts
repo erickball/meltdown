@@ -15,7 +15,9 @@ import pwrPresetData from './presets/pwr.json';
 import bwrPresetData from './presets/bwr.json';
 import bwr4Mk2PresetData from './presets/bwr4-mk2.json';
 import htgrPresetData from './presets/htgr.json';
+import htgrBraytonPresetData from './presets/htgr-brayton.json';
 import htgrSaltPresetData from './presets/htgr-salt.json';
+import fhrPresetData from './presets/fhr.json';
 import xe100PresetData from './presets/xe100.json';
 import xe100SboPresetData from './presets/xe100-sbo.json';
 import xe100DlofcPresetData from './presets/xe100-dlofc.json';
@@ -206,6 +208,13 @@ function getScramSetpointsFromPlant(plantState: PlantState): ScramSetpoints | un
   return undefined;
 }
 
+/** The turbines a compressor can be bolted to, and the valves a gas turbine can bypass through. */
+function shaftDialogChoices(plantState: PlantState): Record<string, Array<{ id: string; label: string }>> {
+  const of = (type: string) => [...plantState.components]
+    .filter(([, c]) => c.type === type).map(([id, c]) => ({ id, label: c.label || id }));
+  return { turbines: of('turbine-generator'), valves: of('valve') };
+}
+
 /**
  * Build the plant-derived choice lists for the PID controller dialog's
  * dynamic dropdowns. IDs must match what the simulation factory will create:
@@ -268,7 +277,8 @@ function getPidDynamicChoices(plantState: PlantState): Record<string, Array<{ id
         diesels.push({ id, label });
         break;
       case 'pump':
-        pumps.push({ id, label });
+        // One on a turbine's shaft has no speed of its own to set
+        if (!comp.shaftTurbineId) pumps.push({ id, label });
         break;
       case 'turbine-generator':
         turbines.push({ id, label });
@@ -2189,6 +2199,7 @@ function init() {
     componentDialog.setDynamicChoices({
       ...(component.type === 'controller' && (component as any).controllerType !== 'scram'
         ? getPidDynamicChoices(plantState) : {}),
+      ...(component.type === 'pump' || component.type === 'turbine-generator' ? shaftDialogChoices(plantState) : {}),
       ...electricalDialogChoices(component as unknown as Record<string, any>),
     });
 
@@ -3453,11 +3464,27 @@ function init() {
           'graphite pebbles are a huge passive heat sink.',
       },
       {
+        label: 'HTGR Gas Turbine (Brayton)', data: htgrBraytonPresetData,
+        tooltip: 'The same 250 MWt pebble bed with no steam anywhere: the helium leaving the core ' +
+          'drives the turbine directly. The exhaust gives its heat back to the cold helium in a ' +
+          'recuperator, a precooler rejects the rest, and a compressor on the turbine shaft ' +
+          'closes the loop. About 100 MW reaches the generator; the compressor takes more than ' +
+          'that before it. The electrical model is on: lose the grid at the switchyard and the turbine ' +
+          'trips through its bypass valve; open the generator breaker and the governor holds the shaft on it.',
+      },
+      {
         label: 'HTGR with Salt Storage', data: htgrSaltPresetData,
         tooltip: 'The pebble bed again, but its helium heats nitrate salt instead of boiling water. ' +
           'Cold salt at 295 C is pumped through four exchangers in series to a hot tank at 550 C, and ' +
           'a second pump takes it from there to the steam generator. The turbine runs off the tank and ' +
           'not the reactor: scram, and it makes full power for about another 35 minutes.',
+      },
+      {
+        label: 'FLiBe Pebble Bed', data: fhrPresetData,
+        tooltip: 'A 236 MWt pebble bed cooled by molten FLiBe at 2 bar, in at 600 C and out at 700 C, ' +
+          'about the size of the Mark 1 FHR design. Two exchangers pass its heat to nitrate salt, ' +
+          'and hot and cold tanks of that feed the steam generator. FLiBe freezes at 459 C, so its ' +
+          'pipes have trace heating. A leak of it stops the run for now.',
       },
       {
         label: 'Xe-100', data: xe100PresetData,
@@ -5604,6 +5631,7 @@ function init() {
         componentDialog.setElectricalEnabled(!!plantState.electrical?.enabled);
         componentDialog.setDynamicChoices({
           ...(selectedComponentType === 'pid-controller' || selectedComponentType === 'trip-logic' ? getPidDynamicChoices(plantState) : {}),
+          ...(selectedComponentType === 'pump' || selectedComponentType === 'turbine-generator' ? shaftDialogChoices(plantState) : {}),
           ...electricalDialogChoices(electricalTargetFor(selectedComponentType!, placementPos)),
         });
 
@@ -6819,6 +6847,11 @@ function syncSimulationToVisuals(simState: SimulationState, plantState: PlantSta
         comp.inletFluid.pressure = turbineNode.fluid.pressure;
         comp.inletFluid.phase = turbineNode.fluid.phase;
         comp.inletFluid.quality = turbineNode.fluid.quality;
+        // What gas is in it, so a helium machine is drawn full of helium
+        comp.inletFluid.ncg = turbineNode.fluid.ncg;
+        comp.inletFluid.volume = turbineNode.volume;
+        comp.inletFluid.gasVolume = nodeGasVolume(turbineNode);
+        comp.inletFluid.steamPressure = steamPartialPressurePa(turbineNode);
       }
       // Turbine is running if there's flow through it
       comp.running = true; // For now, always running

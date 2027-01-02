@@ -34,12 +34,14 @@
  */
 
 import { coolantOf, requireWater, WATER } from '../coolant';
-import { SimulationState, FlowNode, FlowConnection } from '../types';
+import { SimulationState, FlowNode, FlowConnection, PumpState } from '../types';
 import {
   totalMoles,
   totalMass as ncgTotalMass,
   mixtureCp,
   mixtureEnergy,
+  gasMass as ncgGasMass,
+  gasMoles,
   mixtureViscosity,
   R_GAS,
 } from '../gas-properties';
@@ -53,6 +55,7 @@ import { P_CRITICAL, tempOfSubcooledU } from '../otsg';
 import {
   saturatedLiquidEnthalpy,
 } from '../water-properties';
+import { compressorHead } from './compressor';
 import { pumpDischargeFlow, pumpDrives, pumpLaw, pumpRatingDensity } from './pump-curve';
 import { type JetStream, jetPumpDrop, jetPumpFlows, jetPumpLines, jetPumpOf, streamArea } from './jet-pump';
 import { nodeGasVolume, twoPhaseLiquidDensity } from '../mixture-properties';
@@ -341,7 +344,7 @@ export function pressureAtEnd(node: FlowNode, conn: FlowConnection, fromEnd: boo
  * instead of pushing vapor uphill with the full liquid head.
  */
 export function pumpHeadFactor(
-  pump: { npshRequired?: number; pumpType?: 'centrifugal' | 'positive' },
+  pump: { npshRequired?: number; pumpType?: PumpState['pumpType'] },
   suctionNode: FlowNode,
   pumpRho: number
 ): number {
@@ -575,8 +578,11 @@ export function zoneWaterShare(node: FlowNode, zone: 'liquid' | 'vapor' | 'mixtu
   if (region) return zoneWaterShare(region, 'mixture');
   if (zone === 'liquid') return 1;
   const ncg = node.fluid.ncg;
-  if (!ncg || !(totalMoles(ncg) > 0)) return 1;
-  const gasMass = ncgTotalMass(ncg);
+  // GAS mass, not the composition's total: the fission product aerosol rides
+  // in the same composition but is not gas, and what this function answers is
+  // how much of a draw is water rather than gas (gas-properties.ts, gasMass).
+  if (!(gasMoles(ncg) > 0)) return 1;
+  const gasMass = ncgGasMass(ncg);
   const steamMass = zone === 'vapor' && node.fluid.phase === 'two-phase'
     ? node.fluid.mass * (node.fluid.quality ?? 0)
     : node.fluid.mass;
@@ -732,7 +738,7 @@ export function zoneWaterEnthalpy(
  *  the heat capacity half way: the exact difference to second order. */
 function streamOffset(node: FlowNode, zone: 'liquid' | 'vapor' | 'mixture', dT: number): number {
   const coolant = coolantOf(node), T = node.fluid.temperature + 0.5 * dT, x = zoneSteamFraction(node, zone);
-  return dT * ((x < 1 ? (1 - x) * coolant.liquidSpecificHeat(T) : 0) + (x > 0 ? x * coolant.vaporCp(T) : 0));
+  return dT * ((x < 1 ? (1 - x) * coolant.liquidHeatPerDegree(T) : 0) + (x > 0 ? x * coolant.vaporCp(T) : 0));
 }
 
 /**
@@ -808,7 +814,8 @@ export function drawCompositionAt(
     flowArea, bore);
   // A bundle's shell hands each nozzle the gas at ITS place on the profile.
   if (node.shellGasProfile) {
-    comp.dTGas = shellDrawTemperature(node, connectionElevation) - node.fluid.temperature;
+    const off = shellDrawTemperature(node, connectionElevation) - node.fluid.temperature;
+    if (coolantOf(node) === WATER) comp.dTGas = off; else comp.dTStream = off;
   }
   return comp;
 }
@@ -1360,6 +1367,15 @@ export function streamCriticalFlow(
 /** Default decay time constant for flow through a closed valve/check valve (s) */
 export const CLOSED_FLOW_DECAY_TAU = 0.1;
 
+/** Share of a pipe or valve that liquid (or what it freezes to) fills; 1 for
+ *  anything with a height, where it lies in a pool and is drawn as one. */
+export function filledShare(node: FlowNode): number {
+  const f = node.fluid;
+  if (node.height || f.phase === 'liquid') return f.phase === 'vapor' ? 0 : 1;
+  if (f.phase === 'vapor') return 0;
+  return Math.min(1, f.mass * (1 - f.quality) / coolantOf(node).saturatedLiquidDensity(f.temperature) / node.volume);
+}
+
 export interface ConnectionHydraulics {
   A: number;                 // flow area (m²)
   /** A reduced by valve/governor position - the area choking sees (m²) */
@@ -1574,6 +1590,7 @@ export function governorPositionFor(
  */
 function turbineAdmission(machine: FlowNode | undefined): number | undefined {
   if (!machine) return undefined;
+  if (machine.bypassValveId) return undefined;   // unloaded by its bypass instead (electrical.ts)
   if (machine.turbineTripped) return 0;
   return machine.governorAdmission ?? machine.governorValve;
 }
@@ -1669,9 +1686,14 @@ export function drawViscosity(node: FlowNode, draw: DrawComposition): number {
   const coolant = coolantOf(node);
   const T = node.fluid.temperature;
   const ncg = node.fluid.ncg;
-  const muGas = ncg && totalMoles(ncg) > 0 ? mixtureViscosity(ncg, T) : 0;
+  const muGas = gasMoles(ncg) > 0 ? mixtureViscosity(ncg!, T) : 0;
 
-  const muLiquid = coolant.liquidViscosity(T);
+  let muLiquid = coolant.liquidViscosity(T);
+  if (coolant.solidFraction(T) > 0) {
+    // Frozen, it blocks the line as far as it fills it: gas goes past a crust
+    const runs = coolant.liquidViscosity(coolant.freezes), x = Math.min(1, Math.max(0, (filledShare(node) - 0.1) / 0.4));
+    muLiquid = runs * Math.pow(muLiquid / runs, x * x * (3 - 2 * x));
+  }
   const rhoVapor = nodeVaporDensity(node);
   const muVapor = rhoVapor > 0 ? coolant.vaporViscosity(T, rhoVapor) : muLiquid;
   // McAdams on the node's own quality; x = 0 or 1 recovers the pure phases.
@@ -1919,6 +1941,15 @@ export function computeConnectionHydraulics(
       const pumpDraw = drawAtEnd(pumpNode, conn, true, turnover);
       const pumpRho = pumpDraw.rho;
 
+      if (pump.pumpType === 'compressor') {
+        const head = compressorHead(pump, pumpNode, pumpRho, pumpFlow);
+        dP_pump = head.dP;
+        pumpShutoff = head.shutoff;
+        pumpQuad = head.quad;
+        pumpReverseQuad = head.reverseQuad;
+        continue;
+      }
+
       // Head from the pump curve: falls off with flow, zero at runout - and
       // the whole curve scales down with what the suction can supply
       // (cavitation, vapor in the pump: see pumpHeadFactor)
@@ -2019,14 +2050,24 @@ export function computeConnectionHydraulics(
   // Wall friction over every wetted passage, at the Reynolds number the
   // current flow implies (pipe-friction.ts). This is the piece that used to
   // be a constant folded into K.
-  const mu_flow = drawViscosity(upstreamNode, drawComp);
+  let mu_flow = drawViscosity(upstreamNode, drawComp);
+  // Hot liquid does not run into a pipe of solid: one end set is enough. (Gas
+  // over the solid at that end leaves a way in, as its draw says)
+  if (coolantOf(downstreamNode).solidFraction(downstreamNode.fluid.temperature) > 0) {
+    mu_flow = Math.max(mu_flow, drawViscosity(downstreamNode, drawAtEnd(downstreamNode, conn, currentFlow < 0, 0)));
+  }
   const wallFriction = passageFriction(
     connectionFrictionPassages(conn), currentFlow, rho_flow, mu_flow);
 
   // Friction pressure drop (always opposes flow direction): the form loss's
   // exact quadratic plus the wall friction's exact Churchill value.
   const quadDenom = 2 * rho_flow * A * A;
-  const formQuad = K_form / quadDenom;
+  let formQuad = K_form / quadDenom;
+  // A gas turbine's blading: Stodola's law, solved for the pressure it drops
+  if (conn.coneConstant) {
+    const P1 = currentFlow >= 0 ? P_from : P_to;
+    formQuad += P1 / (conn.coneConstant ** 2 * rho_flow * (P_from + P_to));
+  }
   const reversePump = currentFlow < 0 ? pumpReverseQuad : 0;
   const dP_friction = -(
     (formQuad + reversePump) * currentFlow * Math.abs(currentFlow) + Math.sign(currentFlow) * wallFriction.dP);

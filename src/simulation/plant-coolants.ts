@@ -3,11 +3,11 @@
  * a heat exchanger one on each side), and the rule that a circuit has one.
  * The factory refuses a plant that breaks it; the builder asks first.
  */
-import type { Connection, Fluid, PlantComponent, PlantState } from '../types';
+import type { Connection, Fluid, PlantComponent, PlantState, ReactorVesselComponent } from '../types';
 import { coolantById, WATER } from './coolant';
 
 /** What can be filled with something other than water. */
-const PLAIN_COOLANT_TYPES = ['tank', 'pipe', 'pump', 'valve', 'heatExchanger'];
+const PLAIN_COOLANT_TYPES = ['tank', 'pipe', 'pump', 'valve', 'heatExchanger', 'reactorVessel', 'coreBarrel'];
 
 export type HxSide = 'tube' | 'shell';
 
@@ -27,14 +27,22 @@ export function portCoolant(component: PlantComponent, portId: string): string |
 }
 
 /** Why this component cannot hold that liquid, or null if it can. */
-export function cannotHold(c: PlantComponent, coolant: string, plant: PlantState): string | null {
+export function cannotHold(c: PlantComponent, coolant: string, plant: PlantState, port = ''): string | null {
   if (coolantById(coolant) === WATER) return null;
   const who = `'${c.id}' (${c.label || c.type}) cannot hold ${coolantById(coolant).name}`;
   if (!PLAIN_COOLANT_TYPES.includes(c.type)) return `${who}: a ${c.type} is only modelled with water or gas`;
-  if (c.type === 'heatExchanger' && c.tubeModel === 'moving-boundary') {
-    return `${who}: a once-through boiler has water inside its tubes and gas outside`;
+  if (c.type === 'heatExchanger' && c.tubeModel === 'moving-boundary' && !port.includes('shell')) {
+    return `${who} in its tubes: a once-through boiler has water in there, and the other liquid outside`;
   }
   if (c.type === 'tank' && c.twoRegions) return `${who} with separate steam and water temperatures: that is a model of water`;
+  const core = (c.type === 'reactorVessel' ? plant.components.get((c as ReactorVesselComponent).coreBarrelId!) : c) as
+    { fuelRodCount?: number; fuelForm?: string } | undefined;
+  if ((c.type === 'reactorVessel' || c.type === 'coreBarrel') && (core?.fuelRodCount ?? 0) > 0) {
+    if (core!.fuelForm !== 'pebbles') return `${who}: only a core of pebbles is modelled in a liquid other than water so far`;
+    // (Nitrate burns hot graphite; what metal does between pebbles is not modelled)
+    if (coolant !== 'flibe') return `${who}: among pebbles it has to be FLiBe`;
+  }
+  if (c.type === 'coreBarrel') return null;   // (it stands in its vessel, which is joined to it)
   const around = c.containedBy ? plant.components.get(c.containedBy) : undefined;
   if (around && around.type !== 'building' && c.type !== 'pipe') {
     return `${who} inside '${around.id}': only a building can have it standing in it`;
@@ -53,7 +61,7 @@ export function liquidsClash(from: PlantComponent, fromPortId: string, to: Plant
 export function checkCoolants(plant: PlantState): void {
   for (const c of plant.components.values()) {
     for (const side of c.type === 'heatExchanger' ? ['tube', 'shell'] : ['']) {
-      const held = portCoolant(c, side), no = held && cannotHold(c, held, plant);
+      const held = portCoolant(c, side), no = held && cannotHold(c, held, plant, side);
       if (no) throw new Error(`[Factory] ${no}`);
     }
   }
@@ -89,13 +97,13 @@ function circuit(plant: PlantState, start: PlantComponent, side: HxSide | undefi
 export function startingConditions(coolant: string): { temperature: number; pressure: number } {
   const c = coolantById(coolant);
   return c === WATER ? { temperature: 300, pressure: 1e6 }
-    : { temperature: 273.15 + Math.round((c.triplePoint - 273.15 + 100) / 10) * 10, pressure: 3e5 };
+    : { temperature: 273.15 + Math.round((c.freezes - 273.15 + 100) / 10) * 10, pressure: 3e5 };
 }
 
 /** Whether the model has this liquid at this temperature, K. */
 export function liquidAtTemperature(coolant: string, T: number): boolean {
   const c = coolantById(coolant);
-  return T > c.triplePoint && T < c.criticalTemperature;
+  return T > c.freezes && T < c.criticalTemperature;
 }
 
 /** Name the liquid in one fluid, leaving it somewhere that liquid exists. */
@@ -115,7 +123,7 @@ export function fillWith(fluid: Fluid, coolant: string): void {
 export function refillCircuit(plant: PlantState, start: PlantComponent, side: HxSide | undefined, coolant: string): string | null {
   const parts = circuit(plant, start, side);
   for (const p of parts) {
-    const no = cannotHold(p.component, coolant, plant);
+    const no = cannotHold(p.component, coolant, plant, p.port);
     if (no) return `${no}, and it is on the same circuit`;
   }
   const first = portFluid(start, side ?? '');

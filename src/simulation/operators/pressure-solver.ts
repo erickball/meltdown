@@ -80,6 +80,7 @@ import {
   GAS_PROPERTIES,
   ALL_GAS_SPECIES,
   emptyGasComposition,
+  isFissionProductClass,
   scaleComposition,
 } from '../gas-properties';
 import { answerOf, arrivesAbove, levelLegs, raises } from './vessel-layers';
@@ -335,6 +336,9 @@ function backwardEulerFlow(
   return { mStar, D: G0 / disc, C };
 }
 
+/** Liquid with less than this share of its node's energy has none to be told by. */
+const TRACE_ENERGY = 1e-9;
+
 /** The worst node of measureClosureError: pressures in Pa, then what its flows misplaced. */
 export interface ClosureErrorDetail {
   predicted: number; mismatch: number; response: number;
@@ -500,6 +504,15 @@ export class PressureSolver {
    * cold water reaching a small steamy node as a fortieth of itself: a step
    * that misplaced 7% of such a node's mass was rated 0.05%.)
    *
+   * Full of salt or metal a node is stiffer than that can see: FLiBe given 1%
+   * less heat than the solve reckoned with, as a reactor trips, misplaced next
+   * to nothing and lost 2 bar, which was all it had. It tore open, and the next
+   * solve drove four times the loop's flow into the gap. So `strain` is how far
+   * such a node fell short of its predicted pressure, as a share of what it had.
+   * (Water has the same hole. It is left alone: its loops run far above their
+   * vapour line, and every water plant would move. Its boiling curve is what
+   * tells it, whatever it is called.)
+   *
    * Cost: one dense elimination of the stored matrix per accepted attempt.
    */
   measureClosureError(
@@ -508,6 +521,7 @@ export class PressureSolver {
     dt: number
   ): {
     rms: number; maxRel: number; maxNode: string;
+    strain: { node: string; share: number };
     detail?: ClosureErrorDetail;
     /** The same for every node, for whatever else reads what the nodes hold. */
     misplaced: Map<string, Misplaced>;
@@ -518,12 +532,18 @@ export class PressureSolver {
     const r = new Float64Array(n);
     const rhs = new Float64Array(n);
     const mass = new Float64Array(n), energy = new Float64Array(n);
+    const strain = { node: '', share: 0 };
     for (let i = 0; i < n; i++) {
       const from = fromState.flowNodes.get(lc.ids[i]);
       const to = toState.flowNodes.get(lc.ids[i]);
       if (!from || !to) continue;
       r[i] = (to.fluid.pressure - from.fluid.pressure) - lc.dP[i];
       rhs[i] = lc.c[i] * r[i];
+      const short = -r[i] / from.fluid.pressure;
+      if (short > strain.share && from.fluid.phase === 'liquid' && !coolantOf(from).boilingCurve) {
+        strain.node = lc.ids[i];
+        strain.share = short;
+      }
       mass[i] = from.fluid.mass + (from.fluid.ncg ? ncgTotalMass(from.fluid.ncg) : 0);
       energy[i] = Math.abs(from.fluid.internalEnergy);
     }
@@ -546,7 +566,7 @@ export class PressureSolver {
       ? { predicted: lc.dP[maxI], mismatch: r[maxI], response: dq[maxI], c: lc.c[maxI], mass: mass[maxI],
           massError: gains.mass[maxI] * dt, energyError: gains.energy[maxI] * dt }
       : undefined;
-    return { rms: count > 0 ? Math.sqrt(sumSq / count) : 0, maxRel, maxNode, detail, misplaced };
+    return { rms: count > 0 ? Math.sqrt(sumSq / count) : 0, maxRel, maxNode, strain, detail, misplaced };
   }
 
   /**
@@ -1108,7 +1128,7 @@ export class PressureSolver {
     for (const out of boundaryOutRelease) {
       if (!state.environmentalRelease) state.environmentalRelease = emptyGasComposition();
       let gasShare = 0; // kg of gas per kg of the flow, summed over species
-      let gasMoles = 0, xe = 0, csi = 0; // mol out over the step, for the release log
+      let gasMoles = 0, xe = 0, fp = 0; // mol out over the step, for the release log
       for (let s = 0; s < speciesList.length; s++) {
         const xs = solutions[s][out.donorIdx]; // concentration, kg species / kg total
         if (xs <= 0) continue;
@@ -1118,7 +1138,7 @@ export class PressureSolver {
         state.environmentalRelease[speciesList[s]] += moles;
         gasMoles += moles;
         if (speciesList[s] === 'Xe') xe = moles;
-        if (speciesList[s] === 'CsI') csi = moles;
+        if (isFissionProductClass(speciesList[s])) fp += moles;
       }
 
       // ...and the water and enthalpy that went with it, same convention as
@@ -1142,7 +1162,7 @@ export class PressureSolver {
       state.atmosphereRelease.totalEnergy += totalOut * solutions[speciesList.length][out.donorIdx];
       if (state.releaseLog) {
         bookRelease(state.releaseLog.open, out.path, [
-          xe, csi, totalOut * gasShare, steamOut, waterOut - steamOut,
+          xe, fp, totalOut * gasShare, steamOut, waterOut - steamOut,
           (gasMoles + steamOut / coolantOf(nodes[out.donorIdx]).molarMass) * nodes[out.donorIdx].fluid.temperature,
         ]);
       }
@@ -3180,11 +3200,17 @@ export class PressureSolver {
    */
   private fillingCurve(node: FlowNode, heated: boolean, softBeta = 0): FillingCurve {
     const coolant = coolantOf(node), f = node.fluid, T = f.temperature, moles = f.ncg ? ncgTotalMoles(f.ncg) : 0;
-    const u = nodeWaterSpecificEnergy(node);
+    // A trace of liquid - picograms of salt in a pipe of nitrogen - has no energy of
+    // its own beside the gas's, only what rounding left it (it came to 5300 K, and no
+    // volume): it is as warm as the gas.
+    const warm = coolant.saturatedLiquidEnergy(T);
+    const trace = moles > 0 && f.mass * Math.abs(warm) < TRACE_ENERGY * Math.abs(f.internalEnergy);
+    const u = trace ? warm : nodeWaterSpecificEnergy(node);
     const v_f = coolant.distanceToSaturationLine(u, node.volume / f.mass).v_f_closest * 1e-6; // m³/kg
     const V_0 = vapourSpace(f.mass * v_f, node.volume, moles, T, coolant, coolant.liquidSaturationTemperature(u));
-    const V_liq = node.volume - V_0, v = V_liq / f.mass;
-    const nRT = moles * R_GAS * T, P_0 = nRT > 0 ? nRT / V_0 : gasPressureBesideLiquid(node);
+    const V_liq = node.volume > V_0 ? node.volume - V_0 : f.mass * v_f, v = V_liq / f.mass;
+    // (Liquid a hair past its boiling line, with room beside it, is squeezed by nothing)
+    const nRT = moles * R_GAS * T, P_0 = nRT > 0 ? nRT / V_0 : Math.max(0, gasPressureBesideLiquid(node));
     const K = this.liquidRhoC2(node), B = V_liq / K;
     const full = v / B;
     const at = (dm: number, dn = 0): { rise: number; slope: number; perMole: number } => {
@@ -3527,7 +3553,7 @@ export class PressureSolver {
     }
     const T_s = Math.min(T, coolant.slopeCentreTop), v = 1 / coolant.saturatedLiquidDensity(T_s), alpha = coolant.liquidThermalExpansivity(T_s);
     const slope = (K_liq * alpha + (coolant.saturationPressure(T_s + 0.5) - coolant.saturationPressure(T_s - 0.5)))
-      / (m * (coolant.liquidSpecificHeat(T_s) + coolant.saturationPressure(T_s) * v * alpha));
+      / (m * (coolant.liquidHeatPerDegree(T_s) + coolant.saturationPressure(T_s) * v * alpha));
     return slope * K / K_liq;
   }
 
@@ -3603,7 +3629,7 @@ export class PressureSolver {
         const u = nodeWaterSpecificEnergy(node), T_s = Math.min(coolant.liquidSaturationTemperature(u), coolant.slopeCentreTop);
         const Ku = this.liquidGive(node, P_gas), together = 1 / (1 + Ku * V_gas / (V_l * P_gas));
         const C_w = m_w * coolant.liquidSlopes(u, V / m_w).cv, C = C_w + CvGas;
-        const vapour = (coolant.saturationPressure(T_s + 0.5) - coolant.saturationPressure(T_s - 0.5)) / (m_w * coolant.liquidSpecificHeat(T_s));
+        const vapour = (coolant.saturationPressure(T_s + 0.5) - coolant.saturationPressure(T_s - 0.5)) / (m_w * coolant.liquidHeatPerDegree(T_s));
         const beta = (C_w * (full * together + vapour * (1 - together)) + Ku * together * V_gas / (V_l * T)) / C;
         return { beta, gasShare: CvGas / C, liquidShare: 1 };
       }

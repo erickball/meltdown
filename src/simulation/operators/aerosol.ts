@@ -2,16 +2,18 @@
  * What the aerosol does while it is airborne: it settles out, and it clumps.
  *
  * The physics is aerosol.ts; this is where it meets the plant. Every vapour
- * space carrying fission-product aerosol (GasComposition.CsI, mol) carries
- * the count of particles it is divided into (GasComposition.AeroN), and those
- * two say how big the particles are. From the size:
+ * space carrying fission-product aerosol (the classes of GasComposition:
+ * I, Cs, Te, ...) carries the count of particles it is divided into
+ * (GasComposition.AeroN), and those two say how big the particles are. The
+ * classes share the one cloud and the one count, so they settle in the same
+ * proportion (aerosol.ts says what that costs). From the size:
  *
  *  - SETTLING takes mass out onto whatever is below - floor, water surface,
  *    the rest of a vessel - at the Stokes velocity of the cloud, and takes
  *    the count with it, more slowly, because the big end of the distribution
- *    holds most of the mass and little of the number. All of it is booked to
- *    FlowNode.depositedCsI, where plate-out has always gone, so aerosol that
- *    falls into a pool is held as deposited rather than dissolved.
+ *    holds most of the mass and little of the number. All of it is booked,
+ *    class by class, to FlowNode.deposited, where plate-out has always gone,
+ *    so aerosol that falls into a pool is held as deposited, not dissolved.
  *  - AGGLOMERATION takes the count down and leaves the mass alone.
  *
  * Both are integrated in closed form once per accepted step, not handed to the
@@ -35,10 +37,12 @@
  */
 import type { SimulationState } from '../types';
 import type { ConstraintOperator } from '../rk45-solver';
+import { emptyGasComposition, FP_CLASSES } from '../gas-properties';
 import { nodeGasVolume } from '../mixture-properties';
 import {
-  AEROSOL_SOURCE_DIAMETER, aerosolRates, clumped, coagulationKernel, countMedianDiameter,
-  hasParticles, M_CSI, meanFreePath, PARTICLES_PER_MOL, particleMass, seedAerosolCount,
+  AEROSOL_SOURCE_DIAMETER, aerosolMass, aerosolRates, clumped, coagulationKernel,
+  countMedianDiameter, hasParticles, meanFreePath, PARTICLES_PER_MOL, particleMass,
+  seedAerosolCount,
 } from '../aerosol';
 import { vaporPropsFor } from './rate-operators';
 
@@ -94,16 +98,18 @@ export class AerosolSizeOperator implements ConstraintOperator {
       const layers = node.layers;
       const space = layers?.both?.upper ?? node;
       const gas = layers ? layers.upper.gas : node.fluid.ncg;
-      if (!gas || !(gas.CsI > 0)) continue;
+      if (!gas) continue;
+      const massKg = aerosolMass(gas);
+      if (!(massKg > 0)) continue;
 
       if (!hasParticles(gas)) {
-        if (gas.CsI * M_CSI > WORTH_SAYING && !this.told.has(id)) {
+        if (massKg > WORTH_SAYING && !this.told.has(id)) {
           this.told.add(id);
           console.warn(
-            `[Aerosol] '${id}' holds ${gas.CsI.toExponential(3)} mol of aerosol with no count of ` +
+            `[Aerosol] '${id}' holds ${(massKg * 1e3).toExponential(3)} g of aerosol with no count of ` +
             `particles, so it had no size. Reading it as freshly released ` +
             `(${(AEROSOL_SOURCE_DIAMETER * 1e6).toFixed(2)} um). Whatever put it there should book ` +
-            `its count too: AEROSOL_MOL_PER_MOL_CSI mol of particles per mol.`);
+            `its count too: AEROSOL_MOL_PER_KG mol of particles per kg.`);
         }
         const was = gas.AeroN;
         seedAerosolCount(gas);
@@ -111,29 +117,35 @@ export class AerosolSizeOperator implements ConstraintOperator {
         continue;
       }
 
+      // (Nor does it in the speck a trace of gas squeezes open in a full node)
+      if (!layers && node.fluid.phase === 'liquid') continue;
       const gasVolume = layers ? layers.at.upper.V : nodeGasVolume(node);
       if (dt === undefined || !(dt > 0) || !(gasVolume > 0)) continue;
       const props = vaporPropsFor(space);
       // (by its count, or by its mass)
-      const cloud = (): boolean => hasParticles(gas) && gas.CsI * M_CSI >= particleMass(AEROSOL_SOURCE_DIAMETER);
+      const cloud = (): boolean => hasParticles(gas) && aerosolMass(gas) >= particleMass(AEROSOL_SOURCE_DIAMETER);
       if (!cloud()) continue;
       // The floor it falls onto is the node's own cross-section, whether what
       // is below is the floor, the water, or the rest of the vessel
       const height = node.height && node.height > 0 ? node.height : Math.cbrt(node.volume);
-      const r = aerosolRates(gas.CsI * M_CSI, gas.AeroN * PARTICLES_PER_MOL, gasVolume, node.volume / height,
+      const r = aerosolRates(massKg, gas.AeroN * PARTICLES_PER_MOL, gasVolume, node.volume / height,
         space.fluid.temperature, space.fluid.pressure, props.mu, props.M);
-      const settled = -gas.CsI * Math.expm1(-r.massLoss * dt), fell = -gas.AeroN * Math.expm1(-r.numberLoss * dt);
-      gas.CsI -= settled;
-      gas.AeroN -= fell;
-      if (layers && node.fluid.ncg) {
-        node.fluid.ncg.CsI -= settled;
-        node.fluid.ncg.AeroN -= fell;
+      // One cloud: every class leaves at the same fractional rate, which is
+      // the rate the shared size says the mass falls at.
+      const fallen = -Math.expm1(-r.massLoss * dt), fell = -gas.AeroN * Math.expm1(-r.numberLoss * dt);
+      if (!node.deposited) node.deposited = emptyGasComposition();
+      for (const c of FP_CLASSES) {
+        const settled = gas[c] * fallen;
+        gas[c] -= settled;
+        if (layers && node.fluid.ncg) node.fluid.ncg[c] -= settled;
+        node.deposited[c] += settled;
       }
-      node.depositedCsI = (node.depositedCsI ?? 0) + settled;
+      gas.AeroN -= fell;
+      if (layers && node.fluid.ncg) node.fluid.ncg.AeroN -= fell;
       // (the mass goes before the count, and what is left then has no size to clump at)
       if (!cloud()) continue;
       const particles = gas.AeroN * PARTICLES_PER_MOL;
-      const dg = countMedianDiameter(gas.CsI * M_CSI, particles);
+      const dg = countMedianDiameter(aerosolMass(gas), particles);
       const lambda = meanFreePath(space.fluid.temperature, space.fluid.pressure, props.mu, props.M);
       const kernel = coagulationKernel(dg, lambda, props.mu, space.fluid.temperature);
       const left = clumped(particles / gasVolume, kernel, dt) * gasVolume / PARTICLES_PER_MOL;

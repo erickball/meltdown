@@ -13,6 +13,7 @@ import type { SurfaceWaterState } from './operators/surface-water';
  */
 
 import type { GasComposition } from './gas-properties';
+import type { FpMoles } from './fission-products';
 import type { LatticeParams } from './lattice';
 import type { StructuralMaterial } from './materials';
 import type { FuelKey } from './fuels';
@@ -283,13 +284,16 @@ export interface ThermalNode {
   latentHeatFusion?: number;        // J/kg
 
   // Fission-product inventory for release modeling (fuel nodes only).
-  // Moles remaining IN the fuel; released via Arrhenius rates into the
-  // coolant NCG as Xe (noble gases) and CsI (volatile aerosol).
+  // Moles remaining IN the fuel, per class (fission-products.ts: the noble gas
+  // and the eight aerosol classes of gas-properties.ts), released by grain
+  // diffusion into the associated coolant node's NCG.
   fissionProducts?: {
-    nobleGas: number;               // mol remaining
-    volatile: number;               // mol remaining
-    initialNobleGas?: number;       // mol at startup (for release-fraction display)
-    initialVolatile?: number;       // mol at startup
+    inventory: FpMoles;             // mol remaining, per class
+    initial?: FpMoles;              // mol at startup (release fractions are measured against it)
+    /** How far grain diffusion has got: the dimensionless D*t/a^2 of the
+     *  caesium class, which every other class scales off (fission-products.ts).
+     *  Starts at BOOTH_GAP, not at zero. */
+    booth?: number;
     associatedCoolantNode: string;  // FlowNode ID receiving releases
     coolingAge?: number;            // s out of the reactor at t = 0; unset = this plant's core
     // TRISO coated-particle fuel only (see triso.ts). Present = the
@@ -498,6 +502,8 @@ export interface PhaseTraffic {
 export interface FlowNode {
   /** It has been said that the liquid here is too hot to last (liquid-limits.ts). */
   saidBreaksDown?: boolean;
+  /** How far into freezing it has been said to be: begun, or set (liquid-limits.ts). */
+  saidFreezing?: 'begun' | 'set';
   id: string;
   /** The fuel a core of one node holds, from `bottom` to `top` metres above
    *  its floor, as the resistance the whole of it is to the whole flow. A hole
@@ -536,7 +542,9 @@ export interface FlowNode {
   // Optional: Condenser properties (only for condenser nodes)
   heatSinkTemp?: number;            // K - cooling water inlet temperature
   coolingWaterFlow?: number;        // kg/s - cooling water mass flow rate, its pump at rated speed
-  coolingWaterPumpId?: string;      // the pump that moves it (PumpState.closedLoop)
+  coolingWaterPumpId?: string;
+  /** Cools a gas: condenserUA is from the gas to the water, its own film included. */
+  coolsGas?: boolean;      // the pump that moves it (PumpState.closedLoop)
   condenserUA?: number;             // W/K - overall heat transfer coefficient × area
 
   // (The node-level ice buffer that used to live here is gone. It was a
@@ -579,10 +587,12 @@ export interface FlowNode {
     speed: number;
   };
 
-  // CsI aerosol plated out onto this node's surfaces (mol). Deposited
+  // Fission-product aerosol plated out onto this node's surfaces, mol of
+  // each class (the gas entries of the composition stay zero). Deposited
   // activity stays put - it no longer rides gas transport toward the
-  // environment. See FissionProductReleaseOperator for the settling model.
-  depositedCsI?: number;
+  // environment, and nothing puts it back up yet. See operators/aerosol.ts
+  // for what settles it, and gas-properties.ts for the classes.
+  deposited?: GasComposition;
 
   // Governor valve for turbines (0-1)
   // 0 = fully closed, 1 = fully open
@@ -598,6 +608,10 @@ export interface FlowNode {
   // Condenser".
   steamTurbine?: boolean;
 
+  /** The bypass valve that unloads this machine in place of its own governor
+   *  and stop valves (TurbineGeneratorComponent.bypassValveId). */
+  bypassValveId?: string;
+
   // Electric heater power currently deposited into this node's fluid (W).
   // Generic - any tank can have heaters (pressurizer heaters being the
   // canonical use). Set by a heater-power controller actuator (or the user);
@@ -605,8 +619,10 @@ export interface FlowNode {
   heaterPower?: number;
   // Installed heater capacity (W) - upper bound for heater actuators.
   heaterCapacity?: number;
-  // false = the heaters' electrical supply is dead, so heaterPower heats
-  // nothing (the setting is kept; the heat comes back with the power).
+  // W - what trace heating round it can give at most (trace-heating.ts).
+  traceHeating?: number;
+  // false = the heaters' electrical supply is dead, so heaterPower (and trace
+  // heating) heats nothing (the setting is kept; the heat comes back with the power).
   // Absent = powered, which is every plant without the electrical model.
   // Written by the electrical solve (simulation/electrical.ts).
   heaterPowered?: boolean;
@@ -1309,6 +1325,14 @@ export interface FlowConnection {
   // the lines either side of it (weight 0.5 each), and the tubes' velocity is
   // nothing like the connecting pipe's.
   frictionPassages?: FrictionPassage[];
+
+  /**
+   * This line ends in a gas turbine's blading, and this is what the blading
+   * lets through (kg/s per sqrt(Pa kg/m3)), by Stodola's cone law
+   *     mdot = C sqrt(P1 rho1 (1 - (P2/P1)^2))
+   * Set by the factory from the machine's rated flow (stampGasTurbineCones).
+   */
+  coneConstant?: number;
 
   // Check valve - allows flow only in forward direction (from -> to)
   hasCheckValve?: boolean;          // If true, prevents reverse flow
@@ -2035,7 +2059,14 @@ export interface PumpState {
   openInto?: string;
   /** A building's exhaust fan on one of its rooms: the building (building-exhaust.ts). */
   fanOf?: string;
-  pumpType: 'centrifugal' | 'positive';  // Type affects cavitation behavior
+  /** 'compressor' squeezes a gas (operators/compressor.ts); the other two
+   *  differ in how they take cavitation. */
+  pumpType: 'centrifugal' | 'positive' | 'compressor';
+  /** Compressor: gas density at its inlet at the rated point, kg/m3. */
+  ratedInletDensity?: number;
+  /** Compressor bolted to this turbine-generator's shaft: no motor of its
+   *  own, turns when and as fast as the shaft does. */
+  shaftTurbineId?: string;
   // Steam-turbine-driven pump (e.g. turbine-driven AFW): the pump has no
   // motor - its speed follows the steam flow through its drive turbine node.
   // Steam admission is throttled by the governorValve on that node, so the

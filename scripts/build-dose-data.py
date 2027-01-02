@@ -26,6 +26,11 @@ here = Path(__file__).resolve().parent.parent / "src/consequences"
 nuclides = json.loads((here / "nuclide-data.json").read_text())
 pak = next(fgr.rglob("fgr13pak"))
 
+# The adult: FGR 13 tabulates intake at 20 years, except for the alkaline
+# earths and the actinides, whose skeleton is taken as mature at 25 - they are
+# bone seekers and the adult bone model is the one that applies to them.
+ADULT = (7300, 9125)
+
 ORGANS = ["marrow", "bone", "breast", "lung", "thyroid", "liver", "colon", "stomach", "pancreas"]
 # ICRP 60 weights (what SOARCA's effective dose uses). Muscle stands for the
 # remainder, which is a mass average it dominates. The colon is 57% upper and
@@ -56,22 +61,53 @@ def external(file):
             out[name] = [eff] + [organ[o] for o in ORGANS]
     return out
 
+# How fast the lung lets an element go, ICRP 66's three types. FGR 13 tabulates
+# all three for every nuclide and the right one is the chemical form's, which an
+# accident does not settle: the same element arrives as metal, oxide, hydroxide
+# and halide in one release. F is right for the alkali metals and the halogens,
+# which dissolve whatever they arrive as. For the rest this takes ICRP's own
+# advice for an unspecified compound - type M - and that is a real
+# simplification: the oxides of ruthenium, cerium and plutonium are type S,
+# whose committed lung dose is several times higher, while soluble strontium
+# and barium salts are type F, whose lung dose is lower and whose bone dose is
+# higher. The elements that matter most to dose are the ones this gets right.
+SOLUBLE = ("I", "Cs", "Rb")
+absorption = lambda name: "F" if name.split("-")[0] in SOLUBLE else "M"
+
 def inhalation():
-    """Committed to age 70, adult, 1 um, absorption type F: what FGR 13 gives
-    iodine, cesium and rubidium in particles."""
+    """Committed to age 70, adult, 1 um particles, at the absorption type
+    above."""
     lines = (pak / "FGR13INH.HDB").read_text(errors="replace").splitlines()
-    head = lines[1][:-1].split()
-    names = head[4:]                                # after Nuclide Age AMAD Class/f1
+    # Fixed width, ten characters a column from 34: the high-LET line of an
+    # alpha emitter leaves some of them blank, and splitting it on whitespace
+    # silently shifts every organ along.
+    bar = lambda l: l.rstrip().removesuffix("|")       # every line ends in one
+    names = [n for i in range(-(-(len(bar(lines[1])) - 34) // 10))
+             if (n := bar(lines[1])[34 + 10 * i:44 + 10 * i].strip())]
+    value = lambda l: [float(x) if (x := bar(l)[34 + 10 * i:44 + 10 * i].strip()) else 0.0
+                       for i in range(len(names))]
     key = dict(marrow="R_Marrow", bone="Bone_Sur", breast="Breasts", lung="Lung_66", thyroid="Thyroid", liver="Liver",
                ULI="ULI_Wall", LLI="LLI_Wall", stomach="St_Wall", pancreas="Pancreas")
-    out = {}
-    for l in lines[2:]:
-        p = l.split()
-        if len(p) < 8 or p[0] not in nuclides or p[1] != "7300" or p[3] != "F": continue
-        row = dict(zip(names, map(float, p[-len(names):])))
+    out, pending = {}, None
+    def take(l):
+        row = dict(zip(names, value(l)))
         organ = {o: row[key[o]] for o in ORGANS if o != "colon"}
         organ["colon"] = 0.57 * row[key["ULI"]] + 0.43 * row[key["LLI"]]
-        out[p[0]] = [row["e_50"]] + [organ[o] for o in ORGANS]
+        return [row["e_50"]] + [organ[o] for o in ORGANS]
+    for l in lines[2:]:
+        p = l.split()
+        if len(p) < 8: continue
+        # An alpha emitter is tabulated as a pair of lines, low-LET then
+        # high-LET; the second carries no nuclide name, only an H in the column
+        # the L sits in. ICRP's radiation weight for alpha turns the absorbed
+        # dose into the committed equivalent dose the rest of this file is in.
+        if l[:33].strip() == "H":
+            if pending: out[pending] = [a + 20 * b for a, b in zip(out[pending], take(l))]
+            continue
+        pending = None
+        if p[0] not in nuclides or int(p[1]) not in ADULT or p[3] != absorption(p[0]): continue
+        pending = p[0]
+        out[pending] = take(l)
     return out
 
 ACUTE_DAYS = 7
@@ -87,16 +123,30 @@ def acute(committed):
         while line := f.readline():
             if not line[0].isalpha(): continue      # the rows of a block not wanted
             name, age, typ = line[:7].strip(), int(line[7:12]), line[18]
-            if name not in nuclides or age != 7300 or typ != "F": continue
-            # Only what the plant releases. (The marrow check below fails for
-            # Nd-147, by a factor of 4: settle that before adding its group.)
+            if name not in nuclides or age not in ADULT or typ != absorption(name): continue
+            # Only what the plant releases.
             if nuclides[name]["group"] not in groups: continue
             tail = line[27:].split()
             n, lets = int(tail[0]), int(tail[1])
-            rows = [f.readline() for _ in range(n)]
-            if lets != 1: raise SystemExit(f"{name}: alpha emitter, needs the high-LET column too")
-            t = [float(r[:9]) for r in rows]
-            d = [[float(r[9 + 10 * i:19 + 10 * i]) for i in range(29)] for r in rows]
+            rows = [f.readline() for _ in range(n * lets)]
+            # `n` counts TIMES, and with two LET blocks the file interleaves
+            # them: every time appears twice, low-LET first.
+            t = [float(r[:9]) for r in rows[::lets]]
+            col = lambda r: [float(r[9 + 10 * i:19 + 10 * i]) for i in range(29)]
+            d = [col(r) for r in rows[::lets]]
+            if lets == 2:
+                # An alpha emitter: the file splits the dose into low- and
+                # high-LET blocks so the reader can weight them. These are the
+                # doses early harm is read off, and the weight for that is an
+                # RBE, not ICRP's w_R - but the marrow check below is against a
+                # committed dose that has w_R = 20 in it, so 20 is what keeps
+                # the two consistent. It overstates the early harm an alpha
+                # does; for the actinides, which this model releases at 4e-8 of
+                # the caesium rate, there is nothing in it either way.
+                hi = [col(r) for r in rows[1::2]]
+                d = [[a + 20 * b for a, b in zip(lo, up)] for lo, up in zip(d, hi)]
+            elif lets != 1:
+                raise SystemExit(f"{name}: {lets} LET blocks, which this does not read")
             def total(col, until=ACUTE_DAYS):
                 # One row at time zero: gone too fast to follow, all of it at once
                 if n == 1: return d[0][col]
@@ -109,7 +159,10 @@ def acute(committed):
             c = names.index
             bb = (total(c("BBi-bas")) + total(c("BBi-sec"))) / 2
             lung = (bb + total(c("bbe-sec")) + total(c("AI"))) / 3
-            whole, given = total(c("R_Marrow"), math.inf), committed[name][1 + ORGANS.index("marrow")]
+            # The committed dose runs 50 years from the intake, not forever:
+            # with an actinide ingrowing (Np-239 to Pu-239) the tail past that
+            # is a third as much again.
+            whole, given = total(c("R_Marrow"), 50 * 365.25), committed[name][1 + ORGANS.index("marrow")]
             if abs(whole / given - 1) > 0.05: raise SystemExit(f"{name}: marrow dose adds up to {whole:.3g}, FGR 13 says {given:.3g}")
             out[name] = {"marrow": total(c(want["marrow"])), "lung": lung, "stomach": total(c(want["stomach"]))}
     return out
@@ -134,19 +187,85 @@ def inventory():
         if abs(out[name] * 3412e6 / want - 1) > 0.02: raise SystemExit(f"{name}: {out[name] * 3412e6:.3g} Bq, expected {want:.3g}")
     return out
 
-groups = ("noble", "iodine", "cesium")
+def risk_per_bq():
+    """FGR 13's OWN answer, by its own route: the lifetime risk of a fatal
+    cancer per becquerel inhaled, summed over its fourteen cancer sites and
+    averaged over who breathes the plume - age by age, weighted by how much air
+    a person of that age breathes (USAGE.DAT) and how many of them there are
+    (the survival function), the two sexes combined at the 1.05 ratio at birth
+    the report uses. It is a whole model away from dose-times-risk-per-sievert,
+    which is what the consequence model does and what MACCS does: it has age at
+    intake, competing causes of death and the latency of each cancer inside the
+    integral. We do not use it to compute anything - it is kept so a test can
+    hold the chain we do use against it (scripts/test-consequences.ts).
+    """
+    root = next(fgr.rglob("R_f(age)")).parent
+    usage, surv = {}, {}
+    for l in (root / "usage/USAGE.DAT").read_text(errors="replace").splitlines()[4:]:
+        p = l.split()
+        if len(p) >= 3: usage[int(float(p[0]))] = (float(p[1]), float(p[2]))
+    for l in (root / "survival/surv90e.dat").read_text(errors="replace").splitlines()[3:]:
+        p = l.split()
+        if len(p) < 4: continue
+        try: surv[int(float(p[0]))] = (float(p[2]), float(p[3]))
+        except ValueError: continue
+    if not usage or not surv: raise SystemExit("FGR 13's usage or survival file is not where it was")
+
+    # {nuclide: {age: (male, female)}}, the sites summed as they are read
+    by_age: dict[str, dict[int, list[float]]] = {}
+    want = None
+    for raw in (root / "R_f(age)/fgr13inh.rsk").read_text(errors="replace").splitlines():
+        head = re.match(r"^(\S+)\s+[\d.]+\s+([FMSV])\s", raw)
+        if head:
+            name = head.group(1)
+            want = name if name in nuclides and head.group(2) == absorption(name) else None
+            # The same nuclide and type appears once per chemical form; the
+            # first is the one whose dose coefficients we took.
+            if want and want in by_age: want = None
+            if want: by_age[want] = {}
+            continue
+        if want and raw[:4].strip().isdigit():
+            p = raw.split()
+            age = int(p[0])
+            a = by_age[want].setdefault(age, [0.0, 0.0])
+            a[0] += float(p[1]); a[1] += float(p[2])
+    out = {}
+    for name, ages in by_age.items():
+        num = den = 0.0
+        for age, (male, female) in ages.items():
+            if age not in usage or age not in surv: continue
+            wm, wf = usage[age][0] * surv[age][0], usage[age][1] * surv[age][1]
+            num += 1.05 * wm * male + wf * female
+            den += 1.05 * wm + wf
+        if den > 0: out[name] = num / den
+    return out
+
+# Daughters too short-lived for FGR 13 to tabulate an intake of: barium-137m
+# out of caesium-137 and rhodium-106 out of ruthenium-106, both of which reach
+# equilibrium in minutes, so what they do inside the body is already in the
+# parent's coefficient. They still need cloud and ground coefficients of their
+# own, because they are what actually emits the gamma.
+EQUILIBRIUM = ("Ba-137m", "Rh-106")
+
+# Every class the fuel lets go of (fission-products.ts), which is every group
+# on the nuclide list.
+groups = ("noble", "iodine", "cesium", "tellurium", "strontium", "barium",
+          "ruthenium", "cerium", "lanthanum", "silver")
 air, ground, inh, core = external("F12TIII1.EXT"), external("F12TIII3.EXT"), inhalation(), inventory()
 quick = acute(inh)
+fatal = risk_per_bq()
 r = lambda x: float(f"{x:.4g}")
 dose = {}
 for n, d in nuclides.items():
-    if d["group"] not in groups and n != "Ba-137m": continue
+    if d["group"] not in groups and n not in EQUILIBRIUM: continue
     if n not in air or n not in ground: raise SystemExit(f"FGR 12 has no {n}")
     dose[n] = {"cloud": [r(x) for x in air[n]], "ground": [r(x) for x in ground[n]]}
     if n in inh:
         dose[n]["inhaled"] = [r(x) for x in inh[n]]
         dose[n]["acute"] = {k: r(v) for k, v in quick[n].items()}
-    elif d["group"] != "noble" and n != "Ba-137m": raise SystemExit(f"FGR 13 has no {n} breathed in")
+        if n in fatal: dose[n]["fatalPerBq"] = r(fatal[n])
+    elif d["group"] != "noble" and n not in EQUILIBRIUM:
+        raise SystemExit(f"FGR 13 has no {n} breathed in")
 
 def rows(d): return "{\n" + ",\n".join(f"    {json.dumps(k)}: {json.dumps(v)}" for k, v in d.items()) + "\n  }"
 (here / "dose-data.json").write_text(
