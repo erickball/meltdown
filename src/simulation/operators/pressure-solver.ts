@@ -1185,11 +1185,19 @@ export class PressureSolver {
       choked: boolean;
       capNode: number;
       capSlope: number;
-      // Check valve seated this step: flow exactly zero, no conductance.
+      // No flow this step and no conductance: a check valve seated, or a line
+      // with water standing part-way up it (`hung`, below).
       // Decided on the disc's DRIVING pressure (cracking preload included)
       // confirmed by a reversed solved flow - never on the predictor's
       // extrapolation alone. See the seating pass after the solve.
       seated: boolean;
+      // Water stands part-way up the line (computeConnectionHydraulics: hanging),
+      // and the solve has not pushed it out of either end. What the pressures do
+      // then moves the water in the line, which goes nowhere. Passed on into the
+      // node at the other end, a suppression pool followed the drywell's least
+      // fall in pressure up 13 m of vent pipe, boiled off there, and by cooling
+      // the drywell drew up more.
+      hung: boolean;
       gas: FlowGas;    // what share of the flow is gas (species weights)
       pricedAt: number; // flow the draw (hDonor, gas) was priced at (kg/s)
       // The same draw at a little more flow, where it can change with the flow.
@@ -1634,7 +1642,7 @@ export class PressureSolver {
       const entry: ImplicitEntry = {
         conn, h, D, m0, mStar, hDonor, G0,
         donorIsFrom: h.upstreamNode === fromNode,
-        iFrom, iTo, choke, capped: false, cappedFlow: 0, choked: false, capNode: -1, capSlope: 0, seated: false, gas,
+        iFrom, iTo, choke, capped: false, cappedFlow: 0, choked: false, capNode: -1, capSlope: 0, seated: h.hanging !== null, hung: h.hanging !== null, gas,
         pricedAt: conn.massFlowRate, dPnf: dP_nf, mPredicted: mStar, forward: b >= 0, header, headCoupling: 0,
         jet: null,
       };
@@ -2232,7 +2240,9 @@ export class PressureSolver {
       if (e.capped || e.seated) return e.capSlope !== 0 ? e.capSlope * dp[e.capNode] : 0;
       const rise = (o: ImplicitEntry): number => (o.iFrom >= 0 ? dp[o.iFrom] : 0) - (o.iTo >= 0 ? dp[o.iTo] : 0);
       const across = (o: ImplicitEntry): number => o.D * rise(o);
-      if (e.jet) {
+      // (A stream just found not to be choked answers by itself until the next
+      // solve takes its throat again)
+      if (e.jet && e.jet.free.includes(e)) {
         const { free, D } = e.jet, row = D[free.indexOf(e)];
         return free.reduce((v, o, k) => v + row[k] * rise(o), 0);
       }
@@ -2324,6 +2334,21 @@ export class PressureSolver {
           const short = (chokedSquare(e) - w * sign * size) / (2 * size);
           if (Math.abs(short) * dt <= TANGENT_TOLERANCE * Math.min(holds(e.iFrom), holds(e.iTo))) continue;
           choke(e, size, sign);
+          moved = true;
+          continue;
+        }
+        if (e.hung) {
+          // Out of an end, and what the pressures do beyond that drives it
+          const { forward, reverse } = e.h.hanging!;
+          const rise = (e.iFrom >= 0 ? dP[e.iFrom] : 0) - (e.iTo >= 0 ? dP[e.iTo] : 0);
+          if (forward + rise <= 0 && reverse + rise >= 0) continue;
+          e.seated = e.hung = false;
+          e.dPnf += forward + rise > 0 ? forward : reverse;
+          const b = e.m0 + e.G0 * (e.dPnf + rise);
+          const r = backwardEulerFlow(e.h, e.G0, b, e.header ? 0 : e.h.pumpQuad, e.header ? 0 : e.h.pumpLin);
+          e.D = r.D;
+          e.mStar = r.mStar - r.D * rise;
+          e.forward = b >= 0;
           moved = true;
           continue;
         }

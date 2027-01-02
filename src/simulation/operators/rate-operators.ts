@@ -4475,7 +4475,7 @@ export function bookCladdingReaction(
  * environment (tracked in state.environmentalRelease when they cross a
  * boundary node). The aerosol is booked with the count of particles it
  * arrives as (AeroN, at the source size in aerosol.ts); what it does once it
- * is airborne - settle, clump - is AerosolRateOperator's.
+ * is airborne - settle, clump - is AerosolSizeOperator's.
  *
  * TRISO fuel (fissionProducts.trisoDefectFraction set) adds a barrier in
  * front of this: only failed or as-manufactured-defective particles expose

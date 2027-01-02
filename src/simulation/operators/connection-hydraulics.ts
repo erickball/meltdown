@@ -1385,6 +1385,11 @@ export interface ConnectionHydraulics {
    *  either way (see computeConnectionHydraulics). dP_gravity then equals
    *  -(dP_pressure + dP_pump) and dP_driving is zero. */
   stagnant: boolean;
+  /** ...with water at one end and gas at the other, so that the line has a
+   *  surface in it: what would drive it forward (from -> to) and back with each
+   *  end's own fluid in it, Pa. Nothing flows while forward is below zero and
+   *  reverse above. */
+  hanging: { forward: number; reverse: number } | null;
   /** The Reynolds-INDEPENDENT form-loss K after throttling (K_form/frac²),
    *  on the forward branch. Diagnostic only - the solvers read the quadratic
    *  and linear coefficients below, which already contain it. */
@@ -1976,7 +1981,7 @@ export function computeConnectionHydraulics(
   // (Only between different phases. The same fluid warm at one end and cold at
   // the other does not stand in layers with a weightless edge: see
   // updateLineColumns for what fills that line.)
-  let stagnant = false;
+  let stagnant = false, hanging: ConnectionHydraulics['hanging'] = null;
   const otherDraw = dz !== 0 ? drawAtEnd(downstreamNode, conn, currentFlow < 0, -currentFlow) : undefined;
   if (otherDraw && canStratify(drawComp, otherDraw)) {
     const gravityOther = -otherDraw.rho * g * dz;
@@ -1989,6 +1994,9 @@ export function computeConnectionHydraulics(
     const reversePriced = currentFlow >= 0 ? drivingOther : drivingHere;
     if (forwardPriced < 0 && reversePriced > 0) {
       stagnant = true;
+      if (drawComp.phase !== 'mixture' && otherDraw.phase !== 'mixture' && !jetHead) {
+        hanging = { forward: forwardPriced, reverse: reversePriced };
+      }
       dP_gravity = -(dP_pressure + dP_pump + jetHead);
     }
   }
@@ -2045,7 +2053,7 @@ export function computeConnectionHydraulics(
     frictionLinForward, frictionLinReverse,
     pumpShutoff, pumpLin, pumpQuad,
     valveClosed, governorClosed,
-    stagnant,
+    stagnant, hanging,
     checkValve,
     crackingPressure: checkValve?.crackingPressure ?? 0,
     upstreamNode, downstreamNode,

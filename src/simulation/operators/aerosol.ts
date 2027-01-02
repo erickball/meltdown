@@ -12,10 +12,14 @@
  *    holds most of the mass and little of the number. All of it is booked to
  *    FlowNode.depositedCsI, where plate-out has always gone, so aerosol that
  *    falls into a pool is held as deposited rather than dissolved.
- *  - AGGLOMERATION takes the count down and leaves the mass alone. That one
- *    is integrated in closed form once per accepted step, not handed to the
- *    solver as a rate (AerosolSizeOperator below, and aerosol.ts/clumped):
- *    its timescale in a dense cloud is milliseconds.
+ *  - AGGLOMERATION takes the count down and leaves the mass alone.
+ *
+ * Both are integrated in closed form once per accepted step, not handed to the
+ * solver as rates: a dense cloud clumps in milliseconds, and a cloud in the last
+ * litre of gas over a full vessel is on the water in microseconds. As a rate,
+ * settling took the integrator's stages past zero and back, and their weighted
+ * sum left more than it started with: a refilled BWR core level holding a
+ * millionth of a mol came out of a 1 us step with 931 kg of aerosol, at 400 bar.
  *
  * Together they replace the flat 1.1 mm/s that stood here before, which was
  * the settling velocity of a 3 um particle and was applied to a containment
@@ -30,9 +34,7 @@
  * Deposited aerosol stays deposited.
  */
 import type { SimulationState } from '../types';
-import type { ConstraintOperator, RateOperator, StateRates } from '../rk45-solver';
-import { createZeroRates } from '../rk45-solver';
-import { emptyGasComposition } from '../gas-properties';
+import type { ConstraintOperator } from '../rk45-solver';
 import { nodeGasVolume } from '../mixture-properties';
 import {
   AEROSOL_SOURCE_DIAMETER, aerosolRates, clumped, coagulationKernel, countMedianDiameter,
@@ -40,74 +42,20 @@ import {
 } from '../aerosol';
 import { vaporPropsFor } from './rate-operators';
 
-export class AerosolRateOperator implements RateOperator {
-  name = 'Aerosol';
-
-  computeRates(state: SimulationState): StateRates {
-    const rates = createZeroRates();
-
-    for (const [id, node] of state.flowNodes) {
-      if (node.isBoundary) continue; // the atmosphere is tracked as environmentalRelease
-      // In a vessel of two regions the aerosol that is airborne is the UPPER
-      // region's: what the lower one holds is in the water, and settling has
-      // nothing left to do to it. So the RATE is taken from that region's own
-      // inventory - but booked against the node's totals, like every other
-      // operator that touches gas, and NOT as a region delta (dUpper). The
-      // integrator clamps a species' removal to what the node started the
-      // step with and does not clamp a region delta, so in a violent
-      // transient the two disagree, the lower region comes out owing gas it
-      // does not have, and a level solve that has to forgive that collapses
-      // a region and moves water with it (solveLayers, ranOut). Each solve
-      // re-partitions the gas between the regions anyway, so a node-level
-      // loss lands where it belongs within the step.
-      const layers = node.layers;
-      const space = layers?.both?.upper ?? node;
-      const ncg = layers ? layers.upper.gas : node.fluid.ncg;
-      if (!ncg) continue;
-      const molCsI = ncg.CsI;
-      if (!(molCsI > 0)) continue;
-      // FEWER THAN ONE PARTICLE IN THE SPACE IS NOT A CLOUD. The count is
-      // nine orders smaller than the mass it rides with, so at the bottom of
-      // the floating-point range - a node being emptied, where every species
-      // decays toward zero - it runs out first, and a mass divided by almost
-      // no particles reads back as millimetre "particles" falling at
-      // kilometres a second. Below one whole particle, or below one
-      // particle's worth of mass, there is nothing here to settle;
-      // AerosolSizeOperator gives such a space a size again between stages.
-      const count = ncg.AeroN;
-      if (!hasParticles(ncg) || !(molCsI * M_CSI >= particleMass(AEROSOL_SOURCE_DIAMETER))) continue;
-      // No vapour space means nothing is airborne here: what is booked as gas
-      // is in the water, waiting for a pocket to open. It does not settle.
-      const gasVolume = layers ? layers.at.upper.V : nodeGasVolume(node);
-      if (!(gasVolume > 0)) continue;
-
-      // The floor it falls onto is the node's own cross-section, whether what
-      // is below is the floor, the water, or the rest of the vessel
-      const height = node.height && node.height > 0 ? node.height : Math.cbrt(node.volume);
-      const props = vaporPropsFor(space);
-      const r = aerosolRates(
-        molCsI * M_CSI, count * PARTICLES_PER_MOL, gasVolume, node.volume / height,
-        space.fluid.temperature, space.fluid.pressure, props.mu, props.M);
-
-      const nodeRates = rates.flowNodes.get(id) || { dMass: 0, dEnergy: 0 };
-      if (!nodeRates.dNcg) nodeRates.dNcg = emptyGasComposition();
-      const settled = molCsI * r.massLoss, fell = count * r.numberLoss;
-      nodeRates.dNcg.CsI -= settled;
-      nodeRates.dNcg.AeroN -= fell;
-      nodeRates.dDepositedCsI = (nodeRates.dDepositedCsI ?? 0) + settled;
-      rates.flowNodes.set(id, nodeRates);
-    }
-
-    return rates;
-  }
-}
-
 /** kg of airborne aerosol above which losing its size is worth a word. */
 const WORTH_SAYING = 1e-6;
 
 /**
- * Once per accepted step: the clumping, and a size for any cloud that has
- * lost one.
+ * Once per accepted step: the settling, the clumping, and a size for any cloud
+ * that has lost one.
+ *
+ * SETTLING leaves the share exp(-rate dt) of the cloud airborne, at the rate the
+ * step found it with. FEWER THAN ONE PARTICLE IN THE SPACE IS NOT A CLOUD,
+ * though: the count is nine orders smaller than the mass it rides with, so as a
+ * node is emptied it runs out first, and a mass divided by almost no particles
+ * reads back as millimetre "particles" falling at kilometres a second. Nor does
+ * anything settle where there is no vapour space: what is booked as gas there is
+ * in the water, waiting for a pocket to open.
  *
  * CLUMPING is integrated here, in closed form over the step (aerosol.ts,
  * `clumped`), instead of as a rate the solver has to follow. It conserves
@@ -165,9 +113,27 @@ export class AerosolSizeOperator implements ConstraintOperator {
 
       const gasVolume = layers ? layers.at.upper.V : nodeGasVolume(node);
       if (dt === undefined || !(dt > 0) || !(gasVolume > 0)) continue;
+      const props = vaporPropsFor(space);
+      // (by its count, or by its mass)
+      const cloud = (): boolean => hasParticles(gas) && gas.CsI * M_CSI >= particleMass(AEROSOL_SOURCE_DIAMETER);
+      if (!cloud()) continue;
+      // The floor it falls onto is the node's own cross-section, whether what
+      // is below is the floor, the water, or the rest of the vessel
+      const height = node.height && node.height > 0 ? node.height : Math.cbrt(node.volume);
+      const r = aerosolRates(gas.CsI * M_CSI, gas.AeroN * PARTICLES_PER_MOL, gasVolume, node.volume / height,
+        space.fluid.temperature, space.fluid.pressure, props.mu, props.M);
+      const settled = -gas.CsI * Math.expm1(-r.massLoss * dt), fell = -gas.AeroN * Math.expm1(-r.numberLoss * dt);
+      gas.CsI -= settled;
+      gas.AeroN -= fell;
+      if (layers && node.fluid.ncg) {
+        node.fluid.ncg.CsI -= settled;
+        node.fluid.ncg.AeroN -= fell;
+      }
+      node.depositedCsI = (node.depositedCsI ?? 0) + settled;
+      // (the mass goes before the count, and what is left then has no size to clump at)
+      if (!cloud()) continue;
       const particles = gas.AeroN * PARTICLES_PER_MOL;
       const dg = countMedianDiameter(gas.CsI * M_CSI, particles);
-      const props = vaporPropsFor(space);
       const lambda = meanFreePath(space.fluid.temperature, space.fluid.pressure, props.mu, props.M);
       const kernel = coagulationKernel(dg, lambda, props.mu, space.fluid.temperature);
       const left = clumped(particles / gasVolume, kernel, dt) * gasVolume / PARTICLES_PER_MOL;
