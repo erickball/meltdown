@@ -18,17 +18,17 @@ import type { LatticeParams } from './lattice';
 import type { CoreExpansion } from './operators/core-expansion';
 import type { StructuralMaterial } from './materials';
 import type { FuelKey } from './fuels';
-import type { SolidMaterial, FuelGap } from './solid-properties';
+import type { SolidMaterial, ThermalMaterial, FuelGap } from './solid-properties';
 import type { TrisoKernel } from './triso';
 import type { FrictionPassage } from './pipe-friction';
 
 /**
  * A named temperature-dependent property model for a solid thermal node:
  * graphite (which has its own module, two grades and its own oxidation data)
- * or any of the SolidMaterials. Used for both cp(T) and k(T), because every
+ * or anything in solid-properties.ts. Used for both cp(T) and k(T), because every
  * material that has one has the other.
  */
-export type SpecificHeatModel = 'graphite' | SolidMaterial;
+export type SpecificHeatModel = 'graphite' | ThermalMaterial;
 
 // ============================================================================
 // Fluid Properties
@@ -1028,8 +1028,8 @@ export interface ThermalConnection {
      *  referred to this area, which is the convention the conductance is
      *  built on. */
     rodOuterArea: number;
-    /** Which fuel: 'uo2' or 'uranium-metal' */
-    fuelMaterial: SolidMaterial;
+    /** Which fuel */
+    fuelMaterial: ThermalMaterial;
     /** Which clad: 'zircaloy' for an LWR pin, 'stainless-steel' for a fast
      *  reactor's */
     cladMaterial: SolidMaterial;
@@ -1045,7 +1045,7 @@ export interface ThermalConnection {
    * operators/rod-axial-heat.ts. The connection is wired lower -> upper.
    */
   rodAxial?: {
-    material: SolidMaterial;
+    material: ThermalMaterial;
     /** Middle of one section to the middle of the next (m) */
     length: number;
     /** How long the lower section is and the upper, where they are not both that (m) */
@@ -1498,7 +1498,7 @@ export interface NeutronicsState {
   // source-driven level a real shut-down core sits at. See
   // operators/neutronics.ts for the physical basis of each term; the factory
   // sizes them from the core's fuel inventory at build time.
-  spontaneousFissionSource?: number; // n/s - U-238 spontaneous fission (always present)
+  spontaneousFissionSource?: number; // n/s - what the fresh fuel gives off by itself (always present)
   irradiatedFuelSource?: number;     // n/s - curium/photoneutrons at the pools' full-power
                                      //       equilibrium, scaled by the live inventory
   startupSourceRate?: number;        // n/s - installed startup source (0 = none)

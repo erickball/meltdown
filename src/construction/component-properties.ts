@@ -349,6 +349,9 @@ export function readComponentOption(optionName: string, component: Record<string
     if (optionName === 'diameter') return component.coreDiameter;
     if (optionName === 'height') return component.activeFuelHeight ?? component.coreHeight ?? component.height;
     if (optionName === 'enrichmentPct' && component.enrichment !== undefined) return component.enrichment * 100;
+    if (optionName === 'plutoniumPct') return (component.plutonium ?? 0) * 100;
+    if (optionName === 'uranium233Pct') return (component.uranium233 ?? 0) * 100;
+    if (optionName === 'thoriumPct') return (component.thorium ?? 0) * 100;
   }
 
   if (component.type === 'valve') {

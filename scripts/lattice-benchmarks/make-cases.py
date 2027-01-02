@@ -54,7 +54,7 @@ MASS = {'H': 1.00783, 'D': 2.01410, 'He4': 4.0026, 'Li6': 6.01512, 'Li7': 7.0160
         'Mg': 24.305, 'Al': 26.98154, 'Si': 28.0855, 'Cr': 51.9961, 'Fe': 55.845, 'Ni': 58.6934,
         'Zr': 91.224, 'Nb': 92.90637, 'Mo': 95.95, 'Pb': 207.2, 'Th232': 232.0381, 'U233': 233.0396,
         'U234': 234.0410, 'U235': 235.0439, 'U238': 238.0508, 'Pu239': 239.0522, 'Pu240': 240.0538,
-        'Pu241': 241.0569}
+        'Pu241': 241.0569, 'Pu242': 242.0587}
 
 # ------------------------------------------------------------------ materials
 
@@ -373,6 +373,43 @@ for name in ('graphite-bare', 'pebble-bare', 'pwr-bare', 'fast-bare'):
     src = next(c for c in cases if c['name'] == 'finite/' + name)
     add('infinite/' + name.replace('-bare', ''), 'finite/%s without leakage' % name, src['materials'],
         {'shape': 'square', 'pitch': 10.0, 'zones': zones((None, 'core'))})
+
+# ------------------------------------------------------------------ 9. Other fuels
+# Plutonium as lattice.ts has it: out of a power reactor, and for weapons (wt% of the Pu)
+REACTOR_PU = {'Pu239': .60, 'Pu240': .24, 'Pu241': .10, 'Pu242': .06}
+WEAPONS_PU = {'Pu239': .94, 'Pu240': .06}
+
+def with_pu(pct, grade, u235=.25):
+    """Plutonium in depleted uranium."""
+    return heavy(U235=u235 * (1 - pct / 100), U238=(100 - u235) * (1 - pct / 100), **{k: pct * x for k, x in grade.items()})
+
+def fuels(name, what, hm, *states):
+    fuel = oxide(PWR_FUEL_DENSITY, hm)
+    for tag, rho, tf in (('hot', .70, 900), ('void', .05, 900), ('hot-fuel', .70, 1500)):
+        if tag in states:
+            pwr(name + '/' + tag, what + ' in the PWR lattice, water %g g/cc, fuel %g K' % (rho, tf), rho=rho, tf=tf, fuel=fuel)
+fuels('fuel-mox', '8% reactor plutonium', with_pu(8, REACTOR_PU), 'hot', 'void', 'hot-fuel')
+fuels('fuel-mox-weapons', '4.5% weapons plutonium', with_pu(4.5, WEAPONS_PU), 'hot', 'void', 'hot-fuel')
+fuels('fuel-heu', '93% uranium', heavy(U235=93), 'hot', 'void')
+fuels('fuel-pu', 'nothing but reactor plutonium', dict(REACTOR_PU), 'hot', 'void')
+for tag, hm in (('heu', heavy(U235=93)), ('pu', dict(REACTOR_PU))):
+    count, m = pebble_parts(8.5, 900, 900)
+    m['fuel'] = mat(900, oxide(PEBBLE['kernel_rho'], hm))
+    m['coolant'] = HE
+    # (a tenth of the kernels: 0.7 g of it to the pebble)
+    add('fuel-pebble/' + tag, '0.7 g of heavy metal in a pebble, ' + tag, m,
+        {'shape': 'sphere', 'pitch': round(PEBBLE['outer'] / PEBBLE['packing'] ** (1 / 3), 4),
+         'zones': zones((PEBBLE['fuelled'], 'moderator'), (PEBBLE['outer'], 'moderator'), (None, 'coolant')),
+         'grains': {'count': round(count / 10), 'radii': zones(*((r, n) for n, r in PEBBLE['grain']))}})
+# Bare metal balls about the size of Godiva, Jezebel and Jezebel-23, of what the model has atoms of
+for tag, radius, rho, hm in (('heu', 8.74, 18.74, heavy(U235=94)), ('pu', 6.385, 15.6, dict(WEAPONS_PU)), ('u233', 5.984, 18.4, heavy(U233=99))):
+    add('fuel-ball/' + tag, 'bare metal ball, ' + tag, {'core': mat(300, by_weight(rho, hm))},
+        finite={'shape': 'sphere', 'radius': radius, 'material': 'core'})
+# 93% uranium through graphite, as in the nuclear rockets: 0.4 g of it to the cm3
+add('fuel-rocket/heu', '93% uranium spread through graphite, 1 m across, 1.3 m high, 1500 K',
+    {'core': mat(1500, {**graphite(1.70), **by_weight(.4, heavy(U235=93))})},
+    finite={'shape': 'cylinder', 'radius': 50, 'height': 130, 'material': 'core'})
+add('fuel-rocket/endless', 'the same without leakage', cases[-1]['materials'], {'shape': 'square', 'pitch': 10.0, 'zones': zones((None, 'core'))})
 
 if __name__ == '__main__':
     path = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'cases.json')

@@ -219,14 +219,6 @@ export const DECAY_HEAT_TOTAL_FRACTION = DECAY_HEAT_GROUPS.reduce((s, g) => s + 
 export const FISSION_ENERGY = 3.204e-11;
 
 /**
- * Spontaneous-fission neutron yield of U-238: 0.0136 n/(s*g), i.e. 13.6
- * n/(s*kg) (LANL neutron source tables; U-238 SF half-life 8.2e15 y).
- * This is the ONE source term a never-irradiated core cannot be without,
- * so even fresh fuel with no installed source has a positive steady state.
- */
-export const U238_SF_YIELD = 13.6; // n/(s*kg of U-238)
-
-/**
  * Neutron emission of an operating core's own irradiated fuel, per kg of
  * heavy metal, when the fission-product inventory is at its full-power
  * equilibrium.

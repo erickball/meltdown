@@ -71,6 +71,7 @@ import { nodeLiquidLevelFraction } from './simulation';
 import { poolCoverFallen } from './simulation/pool-structure';
 import { nodeGasVolume } from './simulation/mixture-properties';
 import { fuelMelting } from './simulation/solid-properties';
+import { describeFuel, fuelMakeupOf, fuelSolid } from './simulation/fuel-makeup';
 import type { PlantComponent, PlantStock, PoolComponent, RecombinerComponent } from './types';
 import { electricalDetailHtml, powerSupplyRows, wireElectricalButtons } from './electrical-panel';
 import type { ElectricalCommand } from './simulation/electrical';
@@ -1689,10 +1690,7 @@ export function updateComponentDetail(
             html += `<div class="detail-row"><span class="detail-label">Fuel Rods:</span><span class="detail-value">${(barrel.actualFuelRodCount as number)?.toLocaleString()}</span></div>`;
           }
           if (barrel.enrichment !== undefined) {
-            html += `<div class="detail-row"><span class="detail-label">Enrichment:</span><span class="detail-value">${((barrel.enrichment as number) * 100).toFixed(1)}% U-235 ${barrel.fuelForm === 'pebbles' ? '' : barrel.fuelMaterial ?? ''}</span></div>`;
-          }
-          if (barrel.plutonium) {
-            html += `<div class="detail-row"><span class="detail-label">Plutonium:</span><span class="detail-value">${((barrel.plutonium as number) * 100).toFixed(1)}% of metal</span></div>`;
+            html += `<div class="detail-row"><span class="detail-label">Fuel:</span><span class="detail-value">${describeFuel(fuelMakeupOf(barrel))}, ${fuelMakeupOf(barrel).fuelMaterial === 'metal' ? 'metal' : 'oxide'}</span></div>`;
           }
           if (barrel.activeFuelHeight !== undefined) {
             html += `<div class="detail-row"><span class="detail-label">Active Height:</span><span class="detail-value">${(barrel.activeFuelHeight as number).toFixed(2)} m</span></div>`;
@@ -2246,7 +2244,7 @@ export function updateComponentDetail(
   // ========== FUEL STATE (for reactor vessels) ==========
   const fuelTemp = component.fuelTemperature as number | undefined;
   if (fuelTemp !== undefined) {
-    const fuelMelt = fuelMelting(component.fuelMaterial === 'metal' ? 'uranium-metal' : 'uo2').meltingPoint;
+    const fuelMelt = fuelMelting(fuelSolid(fuelMakeupOf(component as any))).meltingPoint;
     const fuelTempC = fuelTemp - 273;
     const fuelRatio = fuelTemp / fuelMelt;
     let fuelColor = '#7f7';  // green

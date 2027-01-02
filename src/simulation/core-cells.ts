@@ -34,7 +34,7 @@ import {
   PEBBLE_BED_VOID_FRACTION, fuelPebbleBedProperties, pebbleMatrixConductivity,
 } from './graphite';
 import { ROUGHNESS_DRAWN_TUBING, type FrictionPassage } from './pipe-friction';
-import { fuelMelting, solidNodeProperties } from './solid-properties';
+import { fuelMelting, solidNodeProperties, type FuelSolid } from './solid-properties';
 import { coreCells, levelMidFraction, ringMidRadiusFraction, type CoreGrid } from './core-grid';
 
 /** Void fraction of a randomly close-packed sphere bed. */
@@ -298,6 +298,7 @@ export function coreCellThermalNodes(
                matrixStartTemperature?: number },
   grid: CoreGrid,
   geo: PebbleGeometry,
+  kernels: FuelSolid,
   start?: CoreStartProfile,
 ): ThermalNode[] {
   const label = component.label || 'Core';
@@ -320,15 +321,12 @@ export function coreCellThermalNodes(
       label: `${label} Fuel Kernels${where}`,
       temperature: fuelStart,
       mass: geo.fuelMass * f,
-      // TRISO kernels are UO2 like any other oxide fuel, so they get the same
-      // Fink correlations the rod cores do (solid-properties.ts). The constants
-      // this replaces (cp 300, k 3) were the rod-core numbers copied across.
-      ...solidNodeProperties('uo2', fuelStart),
+      ...solidNodeProperties(kernels, fuelStart),
       characteristicLength: 0.00025, // TRISO kernel radius
       surfaceArea: geo.bedSurfaceArea * f,
       heatGeneration: 0, // set by neutronics, split by the grid's power shape
-      maxTemperature: fuelMelting('uo2').meltingPoint,
-      ...fuelMelting('uo2'),
+      maxTemperature: fuelMelting(kernels).meltingPoint,
+      ...fuelMelting(kernels),
     });
     nodes.push({
       id: cell.matrixNodeId,

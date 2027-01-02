@@ -34,13 +34,16 @@ const step = (): void => {
 };
 
 let trip = '';
+// (it is still settling: at any one moment power can be 150 MW off for 0.1% more or less fuel)
+const lately: number[] = [];
 while (sim.state.time < 15 - 1e-6) {
   step();
+  if (sim.state.time > 10) lately.push(sim.state.neutronics.power / 1e6);
   const scram = checkScramConditions(sim.state, setpoints);
   if (scram.shouldScram && !trip) trip = `${scram.reason} at ${sim.state.time.toFixed(1)} s`;
 }
 check(!trip, `no scram on the way to steady state ${trip}`);
-near(sim.state.neutronics.power / 1e6, 3293, 0.06, 'core power', 'MW');
+near(lately.reduce((a, b) => a + b) / lately.length, 3293, 0.06, 'core power over the last 5 s', 'MW');
 near(bar('rv-1'), 70.3, 0.01, 'dome pressure', 'bar');
 near(flowRate(sim.state, 'cb-1', 'sep-1'), 12600, 0.05, 'core flow', 'kg/s');
 near(flowRate(sim.state, 'jet-1', 'cb-1') / flowRate(sim.state, 'pipe-riser-1', 'jet-1') - 1, 1.94, 0.1, 'jet pump flow ratio', 'to 1');

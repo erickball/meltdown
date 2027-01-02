@@ -1,6 +1,7 @@
 // Construction manager for creating and managing components in construction mode
 
 import { rodBankProblem } from './rod-bank-editor';
+import { fuelFromDialog, fuelProblem } from '../simulation/fuel-makeup';
 import type { RodBank } from '../simulation/types';
 import {
   DEFAULT_PUMP_MOTOR_ELEVATION,
@@ -298,9 +299,9 @@ function setHxGasFill(
   else { hx.secondaryFluid = { ...dry }; (hx as any).shellFluid = { ...dry }; }
 }
 
-/** What a core of rods is made of besides uranium, from its dialog. */
-function rodMaterials(props: Record<string, any>): { cladMaterial: string; plutonium: number; steelFraction: number } {
-  return { cladMaterial: props.cladMaterial ?? 'zircaloy', plutonium: (props.plutoniumPct ?? 0) / 100, steelFraction: (props.steelPct ?? 0) / 100 };
+/** What a core of rods is made of besides its fuel, from its dialog. */
+function rodMaterials(props: Record<string, any>): { cladMaterial: string; steelFraction: number } {
+  return { cladMaterial: props.cladMaterial ?? 'zircaloy', steelFraction: (props.steelPct ?? 0) / 100 };
 }
 
 const CUT_NEEDS_BARREL = 'Only a core in a reactor vessel can be cut into levels and rings. Set both to 1, or put it in a reactor vessel.';
@@ -1647,8 +1648,7 @@ export class ConstructionManager {
         Object.assign(core, rodMaterials(props));
         (core as any).thermalPower = (props.thermalPower || 3000) * 1e6;  // Convert MW to W
         // Fuel design - drives lattice-derived reactivity coefficients
-        (core as any).enrichment = (props.enrichmentPct ?? 5) / 100;
-        (core as any).fuelMaterial = props.fuelMaterial || 'UO2';
+        Object.assign(core, fuelFromDialog(props));
         // Burnable poison: absent = auto-sized by the factory
         (core as any).autoPoison = props.autoPoison !== false;
         if (props.autoPoison === false && props.burnablePoisonPcm !== undefined) {
@@ -5215,12 +5215,7 @@ export class ConstructionManager {
     if (properties.rodDiameter !== undefined) {
       component.rodDiameter = properties.rodDiameter;
     }
-    if (properties.enrichmentPct !== undefined) {
-      component.enrichment = properties.enrichmentPct / 100; // % to fraction
-    }
-    if (properties.fuelMaterial !== undefined) {
-      component.fuelMaterial = properties.fuelMaterial;
-    }
+    if (properties.enrichmentPct !== undefined) Object.assign(component, fuelFromDialog(properties));
     if (properties.autoPoison !== undefined) {
       component.autoPoison = properties.autoPoison !== false;
       if (properties.autoPoison === false && properties.burnablePoisonPcm !== undefined) {
@@ -5250,9 +5245,6 @@ export class ConstructionManager {
     }
     if (properties.cladMaterial !== undefined) {
       component.cladMaterial = properties.cladMaterial;
-    }
-    if (properties.plutoniumPct !== undefined) {
-      component.plutonium = properties.plutoniumPct / 100;
     }
     if (properties.steelPct !== undefined) {
       component.steelFraction = properties.steelPct / 100;
@@ -5525,6 +5517,9 @@ export class ConstructionManager {
       return { success: false, error: `${gone.map(r => r.label).join(', ')} reads a level of this core there would no longer be. Have it read another first.` };
     }
 
+    const noFuel = fuelProblem(fuelFromDialog(coreProperties));
+    if (noFuel) return { success: false, error: noFuel };
+
     // Calculate actual fuel rod count from diameter and pitch (for simulation)
     const coreDiameter = coreProperties.diameter || availableDiameter;
 
@@ -5592,8 +5587,7 @@ export class ConstructionManager {
     container.thermalPower = (coreProperties.thermalPower || 3000) * 1e6; // W
     container.coreHeight = coreProperties.height; // Core height (may be less than container height)
     // Fuel design - drives lattice-derived reactivity coefficients
-    container.enrichment = (coreProperties.enrichmentPct ?? 5) / 100;
-    container.fuelMaterial = coreProperties.fuelMaterial || 'UO2';
+    Object.assign(container, fuelFromDialog(coreProperties));
     // Burnable poison: absent = auto-sized by the factory for shutdown
     // margin at the initial conditions; present = user-set worth (pcm)
     container.autoPoison = coreProperties.autoPoison !== false;
@@ -5682,8 +5676,7 @@ export class ConstructionManager {
           coreBarrel.coreBaffle = container.coreBaffle;
           for (const what of ['cladMaterial', 'plutonium', 'steelFraction']) (coreBarrel as any)[what] = container[what];
           (coreBarrel as any).coreDiameter = container.coreDiameter;
-          (coreBarrel as any).enrichment = container.enrichment;
-          (coreBarrel as any).fuelMaterial = container.fuelMaterial;
+          Object.assign(coreBarrel, fuelFromDialog(coreProperties));
           (coreBarrel as any).autoPoison = container.autoPoison;
           if (container.burnablePoisonPcm !== undefined) {
             (coreBarrel as any).burnablePoisonPcm = container.burnablePoisonPcm;

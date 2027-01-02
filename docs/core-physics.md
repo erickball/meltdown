@@ -26,6 +26,44 @@
 Control rods, boron and heavy water are atoms in the cell like anything else. So are
 delayed neutrons: their share and the generation time come out with k.
 
+## The fuel
+
+`fuel-makeup.ts` says what the fuel is made of. Each of these is its own choice, in any mixture:
+
+- **Uranium** at any enrichment, from what is left over (0.25%) to weapons grade (93%)
+- **Plutonium**, a share of the heavy metal, out of spent fuel (60% Pu-239) or for weapons (94%)
+- **U-233** and **thorium**, each a share of the heavy metal
+- **Oxide or metal**
+
+The rest of the plant follows from the same mixture: the fuel's density and mass, its delayed
+neutrons, and the neutrons it gives off by itself (fissions of its own, and alpha particles on
+oxygen), which for plutonium are thousands of times uranium's.
+
+Its heat properties (`solid-properties.ts`) come from what was measured of uranium, plutonium and
+thorium by themselves, and are mixed like this:
+
+- **Heat capacity:** by weight.
+- **Conductivity:** each resists in proportion to its atoms, plus an extra for unlike atoms side by
+  side. The extra is fitted to measured thoria-urania (to 16%), mixed oxide (10%) and U-10Pu (14%).
+  Thorium with plutonium was not measured, and is taken to be like thorium with uranium (oxide) or
+  plutonium with uranium (metal).
+- **Melting:** where the mixture begins to melt, off published fits and phase diagrams. Rods of any
+  oxide are taken to come apart 320 K below that, as they do with UO2, because molten cladding
+  dissolves it. That is only known for UO2.
+
+| Melts at, K | Oxide (rods come apart) | Metal |
+|---|---|---|
+| Uranium | 2800 | 1405 |
+| with 20% plutonium | 2695 | 1192 |
+| Plutonium | 2333 | 913 |
+| Half thorium, half uranium | 3040 | 1363 |
+| Thorium | 3320 | 2023 |
+
+Once oxide fuel has run down into a pool, the pool holds and conducts heat as UO2 with cladding,
+whatever it was, but freezes where the fuel melted.
+
+Still uranium's, whatever the fuel is: decay heat, and which fission products there are. U-234, Pu-238 and Am-241 are left out.
+
 ## How good it is
 
 `scripts/check-lattice-cell.ts` compares it with OpenMC on the same cells and the same
@@ -43,6 +81,10 @@ so a change between two cases is good to about 100.
 | RBMK cell, k | +0.1% | |
 | RBMK fresh, water 0.75 to 0.04 g/cm3 | +490 | +780 |
 | RBMK burnt, water 0.50 to 0.04 g/cm3 | +780 | +1,010 |
+| PWR cell on 93% uranium oxide, k | -0.2% | |
+| PWR cell on 93% uranium oxide, coolant almost gone | +7,310 | +7,120 |
+| PWR cell on reactor-grade MOX, coolant almost gone | -14,800 | -16,400 |
+| 93% uranium in graphite, a rocket's core, k | -0.4% | |
 
 Known to be off, and why:
 
@@ -66,6 +108,12 @@ Known to be off, and why:
 - **A bare fast core comes out low,** by 2.5% for one of 300 MW (against
   Monte Carlo on the same 51 groups), as diffusion is at its worst at an
   edge with nothing beyond it. With 10 cm of lead round it or more, within 0.5%.
+- **MOX with plutonium out of spent fuel comes out 1.2% low, and heating it takes away a quarter
+  too much.** Pu-240 takes 13% too much at its 1 eV resonance, and Pu-239 2% too little of the slow
+  neutrons. Weapons plutonium has little Pu-240 and is 0.7% low; all-plutonium oxide is right to 0.2%.
+- **A bare ball of metal comes out 3-5% low.** It is a few centimetres across, a couple of steps for
+  a neutron, and the leakage is worked out as if neutrons spread like heat. That wants a core many
+  steps across, as anything with a moderator is.
 
 ## What it leaves out
 

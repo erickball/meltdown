@@ -23,16 +23,11 @@ import { solveCell, plainMaterial, type Cell, type CellLumps, type CellMaterial,
 import { equivalentSphere, wholeCore } from './core-leakage';
 import { collapse, collapseSpectrum, cylinderK, FEW, FEW_LENGTH, type FewGroup } from './core-regions';
 import { SOLID_DENSITY } from './solid-properties';
+import { fuelAtoms, KERNEL_PACKING, type FuelMakeup } from './fuel-makeup';
 
-export type FuelMaterial = 'UO2' | 'metal';
 export type TubeMaterial = 'zircaloy' | 'stainless-steel';
 
-export interface LatticeParams {
-  /** U-235 in uranium, weight fraction (0.00711 natural) */
-  enrichment: number;
-  /** Plutonium (reactor grade) in heavy metal, weight fraction; absent, none. */
-  plutonium?: number;
-  fuelMaterial: FuelMaterial;
+export interface LatticeParams extends FuelMakeup {
   /** fuel rod, or pebble, outer diameter (m) */
   rodDiameter: number;
   /** number of fuel rods (in all the channels together), or of pebbles */
@@ -159,19 +154,6 @@ const TUBE: Record<TubeMaterial, Record<string, number>> = {
 const GRAPHITE_DENSITY = 1750;      // kg/m³, as in factory.ts
 const GRAPHITE = { C_graphite: GRAPHITE_DENSITY / 1000 * AVOGADRO / 12.011, B10: GRAPHITE_DENSITY / 1000 * 1e-6 * AVOGADRO * 0.199 / 10.811 };   // with 1 ppm of boron
 
-function fuelAtoms(p: LatticeParams, density: number): Record<string, number> {
-  const e = p.enrichment, pu = p.plutonium ?? 0;
-  if (!(e >= 0 && e <= 1 && pu >= 0 && pu <= 1)) throw new Error(`[Lattice] fuel of ${e} U-235 and ${pu} plutonium`);
-  const metal = density / 1000 * AVOGADRO * (p.fuelMaterial === 'metal' ? 1 : 238 / 270);
-  const out: Record<string, number> = {
-    U235: metal * (1 - pu) * e / 235.04, U238: metal * (1 - pu) * (1 - e) / 238.05,
-    // Of spent light-water fuel
-    Pu239: metal * pu * 0.60 / 239.05, Pu240: metal * pu * 0.24 / 240.05, Pu241: metal * pu * 0.10 / 241.06, Pu242: metal * pu * 0.06 / 242.06,
-  };
-  if (p.fuelMaterial !== 'metal') out.O16 = 2 * metal / 238;
-  return out;
-}
-
 // --- Control rods -----------------------------------------------------------
 
 /**
@@ -244,14 +226,14 @@ export function cellOf(built: LatticeParams, s: Required<CoreState>, banks = 0):
     const each = p.fuelVolume / p.rodCount * 1e6, grains = each / (4 / 3 * Math.PI * r ** 3);
     const edge = Math.cbrt(V.core * 1e6 / p.rodCount / (4 / 3 * Math.PI));
     return { shape: 'sphere', zones: [
-      { outer: bed, material: graphite, lumps: [{ shape: 'grain', count: grains, radii: [{ outer: r, material: { temperature: s.fuelTemp, nuclides: fuelAtoms(p, 10500) } }] }] },
+      { outer: bed, material: graphite, lumps: [{ shape: 'grain', count: grains, radii: [{ outer: r, material: { temperature: s.fuelTemp, nuclides: fuelAtoms(p, KERNEL_PACKING) } }] }] },
       { outer: ball, material: graphite },
       { outer: edge, material: coolant, lumps: control(V.core * 1e6 / p.rodCount, s.coolantTemp) },
     ] };
   }
 
   const pellet = (p.rodDiameter / 2 - (p.cladThickness ?? 0.0006)) * cm, rod = p.rodDiameter / 2 * cm;
-  const fuel: CellMaterial = { temperature: s.fuelTemp, nuclides: fuelAtoms(p, SOLID_DENSITY[p.fuelMaterial === 'metal' ? 'uranium-metal' : 'uo2']) };
+  const fuel: CellMaterial = { temperature: s.fuelTemp, nuclides: fuelAtoms(p) };
   if (s.fuelStretch !== 1) for (const n in fuel.nuclides) fuel.nuclides[n] /= s.fuelStretch;
   const pin = [{ outer: pellet, material: fuel }, { outer: rod, material: tube(p.cladMaterial ?? 'zircaloy', s.coolantTemp) }];
   const across = Math.PI * (p.coreDiameter / 2 * cm) ** 2;

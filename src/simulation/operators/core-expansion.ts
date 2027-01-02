@@ -18,13 +18,14 @@
  * warm, some seconds.
  */
 import type { NeutronicsState, SimulationState } from '../types';
+import type { FuelSolid } from '../solid-properties';
 import type { CoreState } from '../lattice';
 import { coolantOf } from '../coolant';
 import { nodeLiquidLevel } from './control-system';
 
 /** What of a core's size follows which temperatures. */
 export interface CoreExpansion {
-  fuel: 'uo2' | 'uranium-metal';
+  fuel: FuelSolid;
   /** Thermal node of the plate it stands on, and flow nodes of what comes out of it and what stands round it. */
   plateNodeId: string;
   outletNodeId: string;
@@ -45,7 +46,7 @@ const METAL_EXPANSION = 1.76e-5;
 
 /** How much longer fuel is at `T` K than at 273 K, as a share of it. Oxide is Martin's (1988), which holds for mixed oxide (from memory). */
 export function fuelExpansion(fuel: CoreExpansion['fuel'], T: number): number {
-  if (fuel === 'uranium-metal') return METAL_EXPANSION * (T - 273);
+  if (fuel === 'uranium-metal' || (typeof fuel === 'object' && !fuel.oxide)) return METAL_EXPANSION * (T - 273);
   return T < 923 ? -2.66e-3 + T * (9.802e-6 + T * (-2.705e-10 + T * 4.391e-13))
     : -3.28e-3 + T * (1.179e-5 + T * (-2.429e-9 + T * 1.219e-12));
 }

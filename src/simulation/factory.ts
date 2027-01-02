@@ -41,8 +41,9 @@ import { deriveNeutronics, deriveControlRodWorth, LatticeParams } from './lattic
 import { coolantOf } from './coolant';
 import { coreStretch, METAL_ROUND_CORE, STEEL_ROUND_CORE, type CoreExpansion } from './operators/core-expansion';
 import { STEEL_PIN_PRESSURE } from './operators/steel-pins';
+import { fuelDensity, fuelMakeupOf, fuelSolid, KERNEL_PACKING, ownNeutrons } from './fuel-makeup';
 import {
-  computeReactivityComponents, U238_SF_YIELD, IRRADIATED_FUEL_SOURCE_PER_KG_HM,
+  computeReactivityComponents, IRRADIATED_FUEL_SOURCE_PER_KG_HM,
   DEFAULT_STARTUP_SOURCE_RATE, normalizedNeutronSource, massWeightedTemp, coreCoolantAggregate,
 } from './operators/neutronics';
 import { CONCRETE_DENSITY } from './operators/mcci';
@@ -64,7 +65,7 @@ import { resolveMaterial, thermalMaterialOf, MATERIALS, type StructuralMaterial 
 import {
   solidSpecificHeat, solidThermalConductivity, solidNodeProperties, SOLID_DENSITY, fuelMelting,
   defaultFuelGap, type FuelGap, type SolidMaterial,
-  wallSegmentThicknesses,
+  wallSegmentThicknesses, type FuelSolid,
 } from './solid-properties';
 import { openBuilding } from './building-leakage';
 import { designStress, designCodeFor, jointEfficiency, componentWall, hxShellWall, hxTubeWall, crossVesselInsulation, buildingWalls, buildingSpecOf, roundBuildingCollapse, shellBucklingPressure, buildingBurstFace, buildingWallDensity, floorSlabStrength, DEFAULT_BASEMAT_THICKNESS } from './wall-sizing';
@@ -1384,12 +1385,12 @@ export function createSimulationFromPlant(plantStateIn: PlantState): SimulationS
             initialMass: 1,
             // A metal core's melt is metal: it runs, and freezes, 1400 K
             // colder than the oxide
-            ...(coreFuelMaterial(component) === 'uranium-metal' ? {
-              ...solidNodeProperties('uranium-metal', fuelNode?.temperature ?? 600),
-              ...fuelMelting('uranium-metal'),
+            ...(fuelMakeupOf(component as any).fuelMaterial === 'metal' ? {
+              ...solidNodeProperties(coreFuelMaterial(component), fuelNode?.temperature ?? 600),
+              ...fuelMelting(coreFuelMaterial(component)),
             } : {
               ...solidNodeProperties('corium-oxide', fuelNode?.temperature ?? 600),
-              meltingPoint: 2800,
+              meltingPoint: fuelMelting(coreFuelMaterial(component)).meltingPoint,
               latentHeatFusion: 270e3,
             }),
             characteristicLength: 0.3,
@@ -3984,13 +3985,11 @@ function createValveStateFromComponent(component: PlantComponent): ValveState | 
  * the defaults reproduce a typical PWR (38k rods, 9.5 mm OD, 0.6 mm clad).
  */
 /**
- * Which fuel a rod core is made of, as a SolidMaterial. The component declares
- * 'UO2' or 'metal' (CoreBarrelComponent.fuelMaterial) for the lattice model's
- * benefit; this is the same choice expressed as the material whose cp(T) and
- * k(T) the thermal model needs.
+ * What a core's fuel is made of, as the material whose cp(T), k(T) and melting
+ * point the thermal model needs.
  */
-export function coreFuelMaterial(component: PlantComponent): 'uo2' | 'uranium-metal' {
-  return (component as any).fuelMaterial === 'metal' ? 'uranium-metal' : 'uo2';
+export function coreFuelMaterial(component: PlantComponent): FuelSolid {
+  return fuelSolid(fuelMakeupOf(component as any));
 }
 
 /**
@@ -4212,9 +4211,10 @@ export function corePebbleGeometry(component: PlantComponent) {
   const heavyMetalPerPebble = (vessel.heavyMetalPerPebble ?? 7) / 1000; // kg
   const { diameter, activeHeight } = coreCylinder(component);
   const pebbleVolume = (Math.PI / 6) * Math.pow(pebbleDiameter, 3); // m³ each
-  // UO2 mass = HM * (270/238), used for UCO too (~2% lighter); TRISO kernel compound density ~10500 kg/m³
-  const fuelMassPerPebble = heavyMetalPerPebble * (270 / 238);
-  const kernelVolumePerPebble = fuelMassPerPebble / 10500;
+  // (the oxide's mass is used for UCO too, which is ~2% lighter)
+  const solid = fuelDensity(fuelMakeupOf({ ...vessel, fuelForm: 'pebbles' }));
+  const fuelMassPerPebble = heavyMetalPerPebble * solid.total / solid.heavyMetal;
+  const kernelVolumePerPebble = fuelMassPerPebble / (solid.total * KERNEL_PACKING);
   const graphiteMassPerPebble =
     Math.max(0, pebbleVolume - kernelVolumePerPebble) * 1750; // kg (matrix graphite)
   const bedSurfaceArea = pebbleCount * Math.PI * pebbleDiameter * pebbleDiameter; // m²
@@ -4312,7 +4312,7 @@ function createThermalNodesFromCore(
     // 1 x 1 core is the `-fuel` / `-clad` pair it always had (core-cells.ts).
     return coreCellThermalNodes(
       (startsShutDown(vessel) ? { ...component, fuelTemperature: vessel.fluid?.temperature ?? 700 } : component) as any,
-      grid, corePebbleGeometry(component), start);
+      grid, corePebbleGeometry(component), coreFuelMaterial(component), start);
   }
 
   const geo = coreRodGeometry(component);
@@ -4322,11 +4322,12 @@ function createThermalNodesFromCore(
   // re-evaluated every step from there (specificHeatModel on the node,
   // rodConduction on the fuel-clad connection).
   const fuelMaterial = coreFuelMaterial(component);
-  const fuelDensity = SOLID_DENSITY[fuelMaterial], cladMaterial = coreCladMaterial(component);
+  const cladMaterial = coreCladMaterial(component);
   const fuelStartT = startsShutDown(vessel) ? vessel.fluid?.temperature ?? 620 : vessel.fuelTemperature || 900;
 
   const fuelMass =
-    Math.PI * geo.pelletRadius * geo.pelletRadius * geo.activeHeight * geo.rodCount * fuelDensity;
+    Math.PI * geo.pelletRadius * geo.pelletRadius * geo.activeHeight * geo.rodCount *
+    fuelDensity(fuelMakeupOf(component as any)).total;
 
   for (const cell of coreCells(grid)) {
   const f = cell.volumeFraction, where = grid.single ? '' : ` (level ${cell.level + 1}, ring ${cell.ring + 1})`;
@@ -4484,8 +4485,7 @@ function createNeutronicsFromCore(component: PlantComponent, state?: SimulationS
     // graphite moderator.
     const pebbleGeo = isPebbleBed ? corePebbleGeometry(component) : null;
     latticeParams = {
-      enrichment: vessel.enrichment ?? (isPebbleBed ? 0.085 : 0.05),
-      fuelMaterial: vessel.fuelMaterial ?? 'UO2',
+      ...fuelMakeupOf(vessel),
       rodDiameter: isPebbleBed ? pebbleGeo!.pebbleDiameter : rodDiameterM,
       rodCount: isPebbleBed ? pebbleGeo!.pebbleCount : rodCount,
       coreDiameter,
@@ -4500,7 +4500,6 @@ function createNeutronicsFromCore(component: PlantComponent, state?: SimulationS
       } : {
         cladThickness: coreRodGeometry(component).cladThickness,
         ...(vessel.cladMaterial !== undefined ? { cladMaterial: vessel.cladMaterial } : {}),
-        ...(vessel.plutonium ? { plutonium: vessel.plutonium } : {}),
         ...(vessel.steelFraction ? { steelFraction: vessel.steelFraction } : {}),
       }),
       ...(coolantNode?.fluid.coolant !== undefined ? { coolant: coolantNode.fluid.coolant } : {}),
@@ -4673,14 +4672,10 @@ function createNeutronicsFromCore(component: PlantComponent, state?: SimulationS
     (precursorDecayConstant * promptNeutronLifetime);
 
   // ---- Neutron source ----------------------------------------------------
-  // Heavy metal in the core, from the fuel node's mass and the fuel compound:
-  // UO2 is 238/270 uranium by mass, metal fuel is all uranium. Everything
-  // that is not U-235 is treated as U-238 (true to a fraction of a percent
-  // for fresh LEU - U-234/236 are trace).
-  const heavyMetalFraction = vessel.fuelMaterial === 'metal' ? 1 : 238 / 270;
-  const heavyMetalMass = (fuelNode?.mass ?? 0) * heavyMetalFraction; // kg
-  const u235Fraction = vessel.enrichment ?? (isPebbleBed ? 0.085 : 0.05);
-  const spontaneousFissionSource = heavyMetalMass * (1 - u235Fraction) * U238_SF_YIELD;
+  // Heavy metal in the core, from the fuel node's mass and the fuel compound
+  const makeup = fuelMakeupOf(vessel), solidFuel = fuelDensity(makeup);
+  const heavyMetalMass = (fuelNode?.mass ?? 0) * solidFuel.heavyMetal / solidFuel.total; // kg
+  const spontaneousFissionSource = heavyMetalMass * ownNeutrons(makeup);
   const irradiatedFuelSource = heavyMetalMass * IRRADIATED_FUEL_SOURCE_PER_KG_HM;
   const startupSourceRate = vessel.startupSourceNps ?? DEFAULT_STARTUP_SOURCE_RATE;
   if (!(startupSourceRate >= 0) || !isFinite(startupSourceRate)) {
@@ -8150,9 +8145,9 @@ function createMcciNodes(plantState: PlantState, state: SimulationState): void {
       temperature: buildingNode.fluid.temperature,
       mass: 1, // seed mass; the pour grows it (zero mass breaks dT/dt)
       initialMass: 1,
-      ...(coreComp && coreFuelMaterial(coreComp) === 'uranium-metal' ? {
-        ...solidNodeProperties('uranium-metal', buildingNode.fluid.temperature),
-        ...fuelMelting('uranium-metal'),
+      ...(coreComp && fuelMakeupOf(coreComp as any).fuelMaterial === 'metal' ? {
+        ...solidNodeProperties(coreFuelMaterial(coreComp), buildingNode.fluid.temperature),
+        ...fuelMelting(coreFuelMaterial(coreComp)),
       } : {
         ...solidNodeProperties('corium-oxide', buildingNode.fluid.temperature),
         meltingPoint: 2400,     // corium-concrete mixture solidus scale

@@ -23,7 +23,7 @@ import { coreLevelBase, rodBundlePassage, type LevelPath } from './core-cells';
 import { OXIDIZED_CLAD_EMISSIVITY } from './operators/rod-axial-heat';
 import { createFluidState } from './operators/heat-transfer';
 import { coolantOf } from './coolant';
-import type { SolidMaterial } from './solid-properties';
+import type { FuelSolid } from './solid-properties';
 
 export interface RodCoreGeometry {
   activeHeight: number; coreArea: number; rodCount: number; rodOuterArea: number;
@@ -97,7 +97,7 @@ export function bundleRadialPath(pitch: number): number {
 
 /** Heat from cell to cell. */
 export function wireRodCells(
-  coreId: string, grid: CoreGrid, geo: RodCoreGeometry, fuel: SolidMaterial, state: SimulationState, coreBottom: number,
+  coreId: string, grid: CoreGrid, geo: RodCoreGeometry, fuel: FuelSolid, state: SimulationState, coreBottom: number,
 ): void {
   const node = (id: string): ThermalNode => state.thermalNodes.get(id)!;
   for (const cell of coreCells(grid)) {

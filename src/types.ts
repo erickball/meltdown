@@ -574,8 +574,13 @@ export interface CoreBarrelComponent extends ComponentBase {
   initialNcg?: Record<string, number>; // Gas it is built with, partial pressures (bar)
   // Fuel design (drives lattice-derived reactivity coefficients when set;
   // see simulation/lattice.ts). Default 5 w/o UO2.
-  enrichment?: number;      // U-235 weight fraction (e.g. 0.05)
-  fuelMaterial?: 'UO2' | 'metal';
+  enrichment?: number;      // U-235 weight fraction of the uranium (e.g. 0.05)
+  fuelMaterial?: 'UO2' | 'metal';   // oxide or metal, of whatever heavy metals it is
+  // Weight fractions of the heavy metal; the rest is uranium (simulation/fuel-makeup.ts)
+  plutonium?: number;
+  plutoniumGrade?: 'reactor' | 'weapons';
+  uranium233?: number;
+  thorium?: number;
   rodDiameter?: number;     // Fuel rod diameter (mm - construction UI unit)
   cladThickness?: number;   // Cladding thickness (mm), default 0.6
   /**
@@ -620,7 +625,7 @@ export interface CoreBarrelComponent extends ComponentBase {
   fuelForm?: 'rods' | 'pebbles';
   pebbleDiameter?: number;      // Pebble diameter (mm), default 60
   pebbleCount?: number;         // Number of pebbles in the core
-  heavyMetalPerPebble?: number; // Uranium loading per pebble (g), default 7
+  heavyMetalPerPebble?: number; // Uranium, plutonium and thorium in each pebble (g), default 7
   // As-manufactured failed TRISO particle fraction (defective SiC + matrix
   // heavy-metal contamination), default 5e-5. Drives release in mild accidents.
   trisoDefectFraction?: number;
@@ -630,8 +635,6 @@ export interface CoreBarrelComponent extends ComponentBase {
   kernelMaterial?: 'UO2' | 'UCO';
   /** Rod cores. Steel goes with lead, zircaloy with water. Default zircaloy. */
   cladMaterial?: 'zircaloy' | 'stainless-steel';
-  /** Plutonium in the heavy metal of a rod core, weight fraction. Default none. */
-  plutonium?: number;
   /** Share of a rod core's room taken by steel besides the cladding (the boxes round bundles). Default 0. */
   steelFraction?: number;
   reflectorThickness?: number;  // Graphite reflector thickness (m), default 0

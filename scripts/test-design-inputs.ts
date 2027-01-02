@@ -66,18 +66,60 @@ test("a pipe's roughness reaches the lines that run through it", () => {
 });
 
 test('metal fuel melts as metal, oxide as oxide, and so do their melts', () => {
-  for (const [fuelMaterial, K] of [['metal', 1405], ['UO2', 2800]] as const) {
+  for (const [fuelMaterial, K, other] of [
+    ['metal', 1405, {}], ['UO2', 2800, {}], ['metal', 913, { plutoniumPct: 100 }], ['UO2', 3320, { thoriumPct: 100 }],
+  ] as const) {
     const p = plant();
     const rv = p.add('reactor-vessel');
     const core: Record<string, unknown> = {};
     for (const o of componentDefinitions['core'].options) if (o.type !== 'calculated') core[o.name] = o.default;
-    const done = p.manager.addCoreToContainer(rv, { ...core, fuelMaterial });
+    const done = p.manager.addCoreToContainer(rv, { ...core, fuelMaterial, ...other });
     assert(done.success, `core refused: ${done.error}`);
-    const nodes = p.build().thermalNodes;
+    const built = p.build(), nodes = built.thermalNodes;
     const fuel = nodes.get(`${rv}-core-fuel`)!, melt = nodes.get(`${rv}-core-corium`)!;
-    assert(fuel.meltingPoint === K, `${fuelMaterial} fuel melts at ${fuel.meltingPoint} K`);
-    assert(melt.meltingPoint === K, `${fuelMaterial} melt freezes at ${melt.meltingPoint} K`);
+    assert(Math.abs(fuel.meltingPoint! - K) < 0.5, `${fuelMaterial} fuel melts at ${fuel.meltingPoint} K`);
+    assert(melt.meltingPoint === fuel.meltingPoint, `${fuelMaterial} melt freezes at ${melt.meltingPoint} K`);
+    const pins = built.thermalConnections.find(c => c.rodConduction)!.rodConduction!;
+    assert(pins.fuelMaterial === fuel.conductivityModel || JSON.stringify(pins.fuelMaterial) === JSON.stringify(fuel.conductivityModel), 'the pins conduct as other than what they are made of');
   }
+});
+
+test('a core is made of the fuel the dialog asks for', () => {
+  const p = plant(), rv = p.add('reactor-vessel'), core: Record<string, unknown> = {};
+  for (const o of componentDefinitions['core'].options) if (o.type !== 'calculated') core[o.name] = o.default;
+  const fuelled = (fields: Record<string, unknown>) => {
+    const done = p.manager.addCoreToContainer(rv, { ...core, ...fields });
+    assert(done.success, `core refused: ${done.error}`);
+    const built = p.build();
+    return { n: built.neutronics, fuel: built.thermalNodes.get(`${rv}-core-fuel`)! };
+  };
+  const uranium = fuelled({});
+  const mox = fuelled({ enrichmentPct: 0.25, plutoniumPct: 8 });
+  assertBetween(mox.n.delayedNeutronFraction / uranium.n.delayedNeutronFraction, 0.45, 0.65, 'delayed neutrons, MOX over uranium');
+  // 8% of 24% of it is Pu-240, at a million a second per kg
+  assertBetween(mox.n.spontaneousFissionSource! / uranium.n.spontaneousFissionSource!, 2000, 3000, 'its own neutrons, MOX over uranium');
+  const bred = fuelled({ enrichmentPct: 0, thoriumPct: 97, uranium233Pct: 3 });
+  assertBetween(bred.n.delayedNeutronFraction, 0.0025, 0.0035, 'delayed neutrons from U-233');
+  assertBetween(bred.fuel.mass / uranium.fuel.mass, 0.90, 0.93, 'mass of thorium oxide over uranium oxide');
+  // ...and uranium again leaves nothing of it behind
+  const again = fuelled({});
+  assert(again.n.delayedNeutronFraction === uranium.n.delayedNeutronFraction && again.fuel.mass === uranium.fuel.mass, 'a core put back to uranium is not what it was');
+  const refused = p.manager.addCoreToContainer(rv, { ...core, plutoniumPct: 60, thoriumPct: 50 });
+  assert(!refused.success && /110%/.test(refused.error!), `60% plutonium and 50% thorium: ${refused.error}`);
+});
+
+test('pebbles are filled with the fuel asked for', () => {
+  const tank = (fields: Record<string, unknown>) => {
+    const p = plant(), rv = p.add('reactor-vessel'), core: Record<string, unknown> = {};
+    for (const o of componentDefinitions['core'].options) if (o.type !== 'calculated') core[o.name] = o.default;
+    const done = p.manager.addCoreToContainer(rv, { ...core, fuelForm: 'pebbles', pebbleCount: 100000, ...fields });
+    assert(done.success, `core refused: ${done.error}`);
+    return p.build();
+  };
+  const metalLeft = tank({ fuelMaterial: 'metal', enrichmentPct: 10 }), oxide = tank({ enrichmentPct: 10 });
+  assert(metalLeft.neutronics.delayedNeutronFraction === oxide.neutronics.delayedNeutronFraction, 'kernels are oxide whatever the rods would have been');
+  const bred = tank({ enrichmentPct: 0, uranium233Pct: 8, thoriumPct: 92 });
+  assertBetween(bred.neutronics.delayedNeutronFraction, 0.0025, 0.0035, 'delayed neutrons from U-233 in pebbles');
 });
 
 test('a wall has the heat capacity and conductivity of the steel picked for it', () => {

@@ -32,7 +32,8 @@ import {
   ALL_SOLID_MATERIALS, SOLID_LABEL, SOLID_DENSITY,
   solidSpecificHeat, solidThermalConductivity, solidNodeProperties,
   gapConductance, fuelPinConductance, defaultFuelGap,
-  type SolidMaterial, type FuelGap,
+  fuelMelting, solidDensity,
+  type SolidMaterial, type FuelGap, type FuelMix,
 } from '../src/simulation/solid-properties';
 import {
   MATERIALS, modulusRetentionFactor, yieldRetentionFactor, hotStrengthFactor,
@@ -211,6 +212,53 @@ for (const material of ALL_SOLID_MATERIALS) {
     p.thermalConductivity === solidThermalConductivity(material, 800) &&
     p.specificHeatModel === material && p.conductivityModel === material,
     `${material} node properties match the correlations they name`);
+}
+// Fuels that are not uranium alone, against what was measured of each mixture.
+{
+  console.log('\n=== Mixed fuels ===');
+  const oxide = (plutonium: number, thorium: number): FuelMix => ({ oxide: true, plutonium, thorium });
+  const metal = (plutonium: number, thorium: number): FuelMix => ({ oxide: false, plutonium, thorium });
+  const near = (what: string, got: number, ref: number, pct: number) => {
+    console.log(`  ${what.padEnd(44)} ${got.toPrecision(4).padStart(8)}  ${ref.toPrecision(4).padStart(8)}`);
+    check(within(got, ref, pct), what, `got ${got.toPrecision(4)}, published ${ref} (tol ${pct}%)`);
+  };
+  // PNNL-39258's own fit to mixed oxide, 1/(0.035 + 2.86e-4 T) below 1500 K
+  for (const T of [600, 1000, 1400]) near(`20% PuO2, k at ${T} K`, solidThermalConductivity(oxide(0.2, 0), T), 1 / (0.035 + 2.86e-4 * T), 10);
+  // Belle & Berman's fit to thoria-urania, brought to 95% of solid density (M: share of uranium)
+  const packed = 0.95 / (1 + 1.15 * 0.05);
+  for (const M of [0.1, 0.3]) for (const T of [500, 1000, 1600]) {
+    near(`thoria with ${100 * M}% urania, k at ${T} K`, solidThermalConductivity(oxide(0, 1 - M), T),
+      packed / (1 / (46.947 - 112.072 * M) + (1.597 + 6.736 * M - 21.56 * M * M) * 1e-4 * T), 16);
+  }
+  for (const [T, k] of [[473, 23.43], [673, 28.86], [873, 36.39], [1073, 41.83]]) near(`U-10Pu, k at ${T} K`, solidThermalConductivity(metal(0.0996, 0), T), k, 14);
+  near('PuO2, k at 300 C', solidThermalConductivity(oxide(1, 0), 573), 6.0, 2);
+  near('ThO2, cp at 298 K', solidSpecificHeat(oxide(0, 1), 298.15), 61.75 / 0.26404, 1);
+  near('thorium, cp at 298 K', solidSpecificHeat(metal(0, 1), 298.15), 27.32 / 0.23204, 1);
+
+  // Nothing jumps where a share goes to nothing
+  for (const [mix, alone] of [[oxide(0, 0), 'uo2'], [metal(0, 0), 'uranium-metal']] as const) {
+    const same = (x: number, y: number) => Math.abs(x / y - 1) < 1e-9;
+    check([400, 1200, 2400].every(T => same(solidSpecificHeat(mix, T), solidSpecificHeat(alone, T))
+      && same(solidThermalConductivity(mix, T), solidThermalConductivity(alone, T)))
+      && same(solidDensity(mix), solidDensity(alone)) && same(fuelMelting(mix).meltingPoint, fuelMelting(alone).meltingPoint)
+      && same(fuelMelting(mix).latentHeatFusion, fuelMelting(alone).latentHeatFusion), `a mixture with nothing in it but uranium is ${alone}`);
+  }
+  const melts = (f: FuelMix) => fuelMelting(f).meltingPoint;
+  near('plutonium melts (K)', melts(metal(1, 0)), 913, 0.1);
+  near('thorium melts (K)', melts(metal(0, 1)), 2023, 0.1);
+  near('U-20Pu begins to melt (K)', melts(metal(0.2, 0)), 1192, 1);
+  near('half thorium, half uranium begins to melt (K)', melts(metal(0, 0.5)), 1363, 0.5);
+  near('ThO2, over UO2 (K)', melts(oxide(0, 1)) - fuelMelting('uo2').meltingPoint, 520, 0.1);
+  near('ThO2 with half UO2, over UO2 (K)', melts(oxide(0, 0.5)) - fuelMelting('uo2').meltingPoint, 240, 1);
+  check(melts(oxide(1, 0)) < melts(oxide(0.3, 0)) && melts(oxide(0.3, 0)) < 2800, 'plutonium lowers the melting point of oxide');
+
+  let ok = true;
+  for (let p = 0; p <= 10; p++) for (let h = 0; h + p <= 10; h++) for (const make of [oxide, metal]) {
+    const f = make(p / 10, h / 10), m = fuelMelting(f);
+    ok &&= m.meltingPoint > 800 && m.latentHeatFusion > 0;
+    for (let T = 300; T <= 3500; T += 50) ok &&= solidSpecificHeat(f, T) > 50 && solidThermalConductivity(f, T) > 1;
+  }
+  check(ok, 'every mixture of the three has sensible properties up to 3500 K');
 }
 // UO2 k must be monotonically falling until the electronic term takes over,
 // and must never turn back up below 1500 K - that would be a sign the two

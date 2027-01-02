@@ -106,7 +106,8 @@ export type { SteadyStateConfig } from './steady-state';
 
 // Lattice-derived reactivity physics
 export { deriveNeutronics, latticeKeff } from './lattice';
-export type { LatticeParams, DerivedNeutronics, FuelMaterial } from './lattice';
+export type { LatticeParams, DerivedNeutronics } from './lattice';
+export type { FuelMakeup, FuelMaterial } from './fuel-makeup';
 
 // Operators
 export * from './operators';
