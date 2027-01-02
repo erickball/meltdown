@@ -994,9 +994,9 @@ export class ConstructionManager {
           plenumLength: plenumLen
         };
 
-        for (const [pick, fluid] of [[props.tubeCoolant, hx.primaryFluid!], [props.shellCoolant, hx.secondaryFluid!]] as const) {
+        for (const [pick, fluid, side] of [[props.tubeCoolant, hx.primaryFluid!, 'tube'], [props.shellCoolant, hx.secondaryFluid!, 'shell']] as const) {
           if (!pick || pick === 'water') continue;
-          const no = cannotHold(hx, pick, this.plantState);
+          const no = cannotHold(hx, pick, this.plantState, side);
           if (no) {
             this.lastRefusal = no;
             return null;

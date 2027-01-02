@@ -5,11 +5,12 @@
  *
  *   npx tsx scripts/test-plain-liquid.ts
  */
-import { assert, assertBetween, buildSim, flowRate, report, run, test, totalMassAndEnergy, type Sim } from './lib/sim-harness';
+import { assert, assertBetween, buildSim, buildSimFromFile, flowRate, report, run, test, totalMassAndEnergy, type Sim } from './lib/sim-harness';
 import { FLIBE, LEAD, LEAD_BISMUTH, NITRATE } from '../src/simulation/plain-liquid';
 import { forcedNusselt } from '../src/simulation/plain-convection';
 import { drawViscosity, type DrawComposition } from '../src/simulation/operators/connection-hydraulics';
 import { criticalFlow } from '../src/simulation/critical-flow';
+import { PressureSolver } from '../src/simulation/operators/pressure-solver';
 import type { Coolant } from '../src/simulation/coolant';
 import type { FlowNode } from '../src/simulation/types';
 import type { Connection, PlantComponent } from '../src/types';
@@ -218,6 +219,21 @@ test('plants that cannot be are refused, with the reason', () => {
   const joined = (more: [string, PlantComponent][], join: [string, string][]): void => { loop(NITRATE, 600, more, join); };
   stops(() => joined([line('w', 20, 4, undefined, 400)], [['tank-a', 'w-left']]), /A circuit has one liquid/);
   stops(() => joined([['v', { id: 'v', type: 'condenser', label: 'v', position: { x: 30, y: 0 }, fluid: { coolant: 'lead' } } as unknown as PlantComponent]], []), /condenser is only modelled with water/);
+});
+
+test('a few picograms of salt in a pipe of nitrogen still answer for their pressure', () => {
+  // As htgr-salt had it after two minutes: less liquid than rounding leaves of
+  // two cubic metres, a curve of 0/0, and the run over
+  const node = buildSimFromFile('src/presets/htgr-salt.json').state.flowNodes.get('pipe-cover-gas')!;
+  node.fluid = { ...node.fluid, phase: 'two-phase', quality: 0.29, mass: 1.653335003132274e-11,
+    internalEnergy: 664893.5908381226, temperature: 644.0897097613325, pressure: 130139.72 };
+  node.fluid.ncg!.N2 = 49.12786456605633;
+  const curve = (new PressureSolver() as unknown as {
+    fillingCurve(n: FlowNode, heated: boolean): { full: number; swelling: number; at(dm: number): { slope: number; rise: number } };
+  }).fillingCurve(node, true);
+  const { slope, rise } = curve.at(1e-12);
+  assert(slope > 0 && isFinite(slope) && rise >= 0 && isFinite(curve.full) && isFinite(curve.swelling),
+    `slope ${slope}, rise ${rise}, full ${curve.full}, swelling ${curve.swelling}`);
 });
 
 report('plain liquid');

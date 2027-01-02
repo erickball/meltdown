@@ -38,6 +38,10 @@ import { shareWithUpper } from './operators/vessel-layers';
  *  closureTol it may be (one if not given). */
 export interface StepError { id: string; relative: number; allowance?: number }
 
+/** How far short of its predicted pressure a step may leave a node full of salt
+ *  or metal, as a share of what it had (measureClosureError's strain). */
+const STRAIN_ALLOWED = 0.5;
+
 /** What the kinetics' stepError answers under. */
 export const REACTOR_POWER = 'reactor power';
 
@@ -2319,7 +2323,13 @@ export class RK45Solver {
     this.lastClosureDetail = m.detail;
     this.lastMisplaced = m.misplaced;
     this.lastClosureError = m.rms;
-    return m.rms;
+    // (Not a matter of closureTol: short by all its pressure, it is a void)
+    const strained = this.config.closureTol * m.strain.share / STRAIN_ALLOWED;
+    if (strained > m.rms) {
+      this.lastClosureError = strained;
+      this.lastClosureNode = m.strain.node;
+    }
+    return this.lastClosureError;
   }
 
   /** The soonest nextEvent, no nearer than the shortest step there is. */

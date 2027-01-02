@@ -187,6 +187,59 @@ def inventory():
         if abs(out[name] * 3412e6 / want - 1) > 0.02: raise SystemExit(f"{name}: {out[name] * 3412e6:.3g} Bq, expected {want:.3g}")
     return out
 
+def risk_per_bq():
+    """FGR 13's OWN answer, by its own route: the lifetime risk of a fatal
+    cancer per becquerel inhaled, summed over its fourteen cancer sites and
+    averaged over who breathes the plume - age by age, weighted by how much air
+    a person of that age breathes (USAGE.DAT) and how many of them there are
+    (the survival function), the two sexes combined at the 1.05 ratio at birth
+    the report uses. It is a whole model away from dose-times-risk-per-sievert,
+    which is what the consequence model does and what MACCS does: it has age at
+    intake, competing causes of death and the latency of each cancer inside the
+    integral. We do not use it to compute anything - it is kept so a test can
+    hold the chain we do use against it (scripts/test-consequences.ts).
+    """
+    root = next(fgr.rglob("R_f(age)")).parent
+    usage, surv = {}, {}
+    for l in (root / "usage/USAGE.DAT").read_text(errors="replace").splitlines()[4:]:
+        p = l.split()
+        if len(p) >= 3: usage[int(float(p[0]))] = (float(p[1]), float(p[2]))
+    for l in (root / "survival/surv90e.dat").read_text(errors="replace").splitlines()[3:]:
+        p = l.split()
+        if len(p) < 4: continue
+        try: surv[int(float(p[0]))] = (float(p[2]), float(p[3]))
+        except ValueError: continue
+    if not usage or not surv: raise SystemExit("FGR 13's usage or survival file is not where it was")
+
+    # {nuclide: {age: (male, female)}}, the sites summed as they are read
+    by_age: dict[str, dict[int, list[float]]] = {}
+    want = None
+    for raw in (root / "R_f(age)/fgr13inh.rsk").read_text(errors="replace").splitlines():
+        head = re.match(r"^(\S+)\s+[\d.]+\s+([FMSV])\s", raw)
+        if head:
+            name = head.group(1)
+            want = name if name in nuclides and head.group(2) == absorption(name) else None
+            # The same nuclide and type appears once per chemical form; the
+            # first is the one whose dose coefficients we took.
+            if want and want in by_age: want = None
+            if want: by_age[want] = {}
+            continue
+        if want and raw[:4].strip().isdigit():
+            p = raw.split()
+            age = int(p[0])
+            a = by_age[want].setdefault(age, [0.0, 0.0])
+            a[0] += float(p[1]); a[1] += float(p[2])
+    out = {}
+    for name, ages in by_age.items():
+        num = den = 0.0
+        for age, (male, female) in ages.items():
+            if age not in usage or age not in surv: continue
+            wm, wf = usage[age][0] * surv[age][0], usage[age][1] * surv[age][1]
+            num += 1.05 * wm * male + wf * female
+            den += 1.05 * wm + wf
+        if den > 0: out[name] = num / den
+    return out
+
 # Daughters too short-lived for FGR 13 to tabulate an intake of: barium-137m
 # out of caesium-137 and rhodium-106 out of ruthenium-106, both of which reach
 # equilibrium in minutes, so what they do inside the body is already in the
@@ -200,6 +253,7 @@ groups = ("noble", "iodine", "cesium", "tellurium", "strontium", "barium",
           "ruthenium", "cerium", "lanthanum", "silver")
 air, ground, inh, core = external("F12TIII1.EXT"), external("F12TIII3.EXT"), inhalation(), inventory()
 quick = acute(inh)
+fatal = risk_per_bq()
 r = lambda x: float(f"{x:.4g}")
 dose = {}
 for n, d in nuclides.items():
@@ -209,6 +263,7 @@ for n, d in nuclides.items():
     if n in inh:
         dose[n]["inhaled"] = [r(x) for x in inh[n]]
         dose[n]["acute"] = {k: r(v) for k, v in quick[n].items()}
+        if n in fatal: dose[n]["fatalPerBq"] = r(fatal[n])
     elif d["group"] != "noble" and n not in EQUILIBRIUM:
         raise SystemExit(f"FGR 13 has no {n} breathed in")
 

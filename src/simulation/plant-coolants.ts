@@ -27,12 +27,12 @@ export function portCoolant(component: PlantComponent, portId: string): string |
 }
 
 /** Why this component cannot hold that liquid, or null if it can. */
-export function cannotHold(c: PlantComponent, coolant: string, plant: PlantState): string | null {
+export function cannotHold(c: PlantComponent, coolant: string, plant: PlantState, port = ''): string | null {
   if (coolantById(coolant) === WATER) return null;
   const who = `'${c.id}' (${c.label || c.type}) cannot hold ${coolantById(coolant).name}`;
   if (!PLAIN_COOLANT_TYPES.includes(c.type)) return `${who}: a ${c.type} is only modelled with water or gas`;
-  if (c.type === 'heatExchanger' && c.tubeModel === 'moving-boundary') {
-    return `${who}: a once-through boiler has water inside its tubes and gas outside`;
+  if (c.type === 'heatExchanger' && c.tubeModel === 'moving-boundary' && !port.includes('shell')) {
+    return `${who} in its tubes: a once-through boiler has water in there, and the other liquid outside`;
   }
   if (c.type === 'tank' && c.twoRegions) return `${who} with separate steam and water temperatures: that is a model of water`;
   const core = (c.type === 'reactorVessel' ? plant.components.get((c as ReactorVesselComponent).coreBarrelId!) : c) as
@@ -61,7 +61,7 @@ export function liquidsClash(from: PlantComponent, fromPortId: string, to: Plant
 export function checkCoolants(plant: PlantState): void {
   for (const c of plant.components.values()) {
     for (const side of c.type === 'heatExchanger' ? ['tube', 'shell'] : ['']) {
-      const held = portCoolant(c, side), no = held && cannotHold(c, held, plant);
+      const held = portCoolant(c, side), no = held && cannotHold(c, held, plant, side);
       if (no) throw new Error(`[Factory] ${no}`);
     }
   }
@@ -123,7 +123,7 @@ export function fillWith(fluid: Fluid, coolant: string): void {
 export function refillCircuit(plant: PlantState, start: PlantComponent, side: HxSide | undefined, coolant: string): string | null {
   const parts = circuit(plant, start, side);
   for (const p of parts) {
-    const no = cannotHold(p.component, coolant, plant);
+    const no = cannotHold(p.component, coolant, plant, p.port);
     if (no) return `${no}, and it is on the same circuit`;
   }
   const first = portFluid(start, side ?? '');

@@ -343,6 +343,9 @@ function backwardEulerFlow(
   return { mStar, D: G0 / disc, C };
 }
 
+/** Liquid with less than this share of its node's energy has none to be told by. */
+const TRACE_ENERGY = 1e-9;
+
 /** The worst node of measureClosureError: pressures in Pa, then what its flows misplaced. */
 export interface ClosureErrorDetail {
   predicted: number; mismatch: number; response: number;
@@ -508,6 +511,15 @@ export class PressureSolver {
    * cold water reaching a small steamy node as a fortieth of itself: a step
    * that misplaced 7% of such a node's mass was rated 0.05%.)
    *
+   * Full of salt or metal a node is stiffer than that can see: FLiBe given 1%
+   * less heat than the solve reckoned with, as a reactor trips, misplaced next
+   * to nothing and lost 2 bar, which was all it had. It tore open, and the next
+   * solve drove four times the loop's flow into the gap. So `strain` is how far
+   * such a node fell short of its predicted pressure, as a share of what it had.
+   * (Water has the same hole. It is left alone: its loops run far above their
+   * vapour line, and every water plant would move. Its boiling curve is what
+   * tells it, whatever it is called.)
+   *
    * Cost: one dense elimination of the stored matrix per accepted attempt.
    */
   measureClosureError(
@@ -516,6 +528,7 @@ export class PressureSolver {
     dt: number
   ): {
     rms: number; maxRel: number; maxNode: string;
+    strain: { node: string; share: number };
     detail?: ClosureErrorDetail;
     /** The same for every node, for whatever else reads what the nodes hold. */
     misplaced: Map<string, Misplaced>;
@@ -526,12 +539,18 @@ export class PressureSolver {
     const r = new Float64Array(n);
     const rhs = new Float64Array(n);
     const mass = new Float64Array(n), energy = new Float64Array(n);
+    const strain = { node: '', share: 0 };
     for (let i = 0; i < n; i++) {
       const from = fromState.flowNodes.get(lc.ids[i]);
       const to = toState.flowNodes.get(lc.ids[i]);
       if (!from || !to) continue;
       r[i] = (to.fluid.pressure - from.fluid.pressure) - lc.dP[i];
       rhs[i] = lc.c[i] * r[i];
+      const short = -r[i] / from.fluid.pressure;
+      if (short > strain.share && from.fluid.phase === 'liquid' && !coolantOf(from).boilingCurve) {
+        strain.node = lc.ids[i];
+        strain.share = short;
+      }
       mass[i] = from.fluid.mass + (from.fluid.ncg ? ncgTotalMass(from.fluid.ncg) : 0);
       energy[i] = Math.abs(from.fluid.internalEnergy);
     }
@@ -554,7 +573,7 @@ export class PressureSolver {
       ? { predicted: lc.dP[maxI], mismatch: r[maxI], response: dq[maxI], c: lc.c[maxI], mass: mass[maxI],
           massError: gains.mass[maxI] * dt, energyError: gains.energy[maxI] * dt }
       : undefined;
-    return { rms: count > 0 ? Math.sqrt(sumSq / count) : 0, maxRel, maxNode, detail, misplaced };
+    return { rms: count > 0 ? Math.sqrt(sumSq / count) : 0, maxRel, maxNode, strain, detail, misplaced };
   }
 
   /**
@@ -3073,11 +3092,17 @@ export class PressureSolver {
    */
   private fillingCurve(node: FlowNode, heated: boolean, softBeta = 0): FillingCurve {
     const coolant = coolantOf(node), f = node.fluid, T = f.temperature, moles = f.ncg ? ncgTotalMoles(f.ncg) : 0;
-    const u = nodeWaterSpecificEnergy(node);
+    // A trace of liquid - picograms of salt in a pipe of nitrogen - has no energy of
+    // its own beside the gas's, only what rounding left it (it came to 5300 K, and no
+    // volume): it is as warm as the gas.
+    const warm = coolant.saturatedLiquidEnergy(T);
+    const trace = moles > 0 && f.mass * Math.abs(warm) < TRACE_ENERGY * Math.abs(f.internalEnergy);
+    const u = trace ? warm : nodeWaterSpecificEnergy(node);
     const v_f = coolant.distanceToSaturationLine(u, node.volume / f.mass).v_f_closest * 1e-6; // m³/kg
     const V_0 = vapourSpace(f.mass * v_f, node.volume, moles, T, coolant, coolant.liquidSaturationTemperature(u));
-    const V_liq = node.volume - V_0, v = V_liq / f.mass;
-    const nRT = moles * R_GAS * T, P_0 = nRT > 0 ? nRT / V_0 : gasPressureBesideLiquid(node);
+    const V_liq = node.volume > V_0 ? node.volume - V_0 : f.mass * v_f, v = V_liq / f.mass;
+    // (Liquid a hair past its boiling line, with room beside it, is squeezed by nothing)
+    const nRT = moles * R_GAS * T, P_0 = nRT > 0 ? nRT / V_0 : Math.max(0, gasPressureBesideLiquid(node));
     const K = this.liquidRhoC2(node), B = V_liq / K;
     const full = v / B;
     const at = (dm: number, dn = 0): { rise: number; slope: number; perMole: number } => {
