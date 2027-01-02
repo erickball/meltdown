@@ -36,16 +36,16 @@ so a change between two cases is good to about 100.
 | PWR cell, k | -0.6% | |
 | PWR, coolant almost gone | -42,500 | -43,000 |
 | PWR, fuel 600 K hotter | -1,140 | -980 |
-| CANDU cell, k | +0.4% | |
-| CANDU, channels voided | +1,440 | +1,700 |
+| CANDU cell, k | +0.3% | |
+| CANDU, channels voided | +1,440 | +1,560 |
 | CANDU cooled by light water, voided | +8,000 | +8,900 |
-| RBMK cell, k | +0.0% | |
-| RBMK fresh, water 0.75 to 0.04 g/cm3 | +490 | +720 |
+| RBMK cell, k | +0.1% | |
+| RBMK fresh, water 0.75 to 0.04 g/cm3 | +490 | +780 |
 | RBMK burnt, water 0.50 to 0.04 g/cm3 | +780 | +1,010 |
 
 Known to be off, and why:
 
-- **Voiding channels adds too little:** by 15% in a CANDU, 23% in a burnt RBMK, 33% in a fresh
+- **Voiding channels adds too little:** by 7% in a CANDU, 23% in a burnt RBMK, 38% in a fresh
   one. Three things make up most of it, each measured against Monte Carlo group by group. Pins
   in a cluster are taken to stand at random, which puts 13-17% too much fast flux in the fuel.
   U-238 takes about 3% too much at its 6.7 eV resonance once the channels are empty. And
