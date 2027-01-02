@@ -69,6 +69,7 @@ import type {
 } from './types';
 import type { ConstraintOperator } from './rk45-solver';
 import { cloneSimulationState } from './solver';
+import { compressorDuty, shaftCompressors } from './operators/compressor';
 import { fansOf } from './building-exhaust';
 import { pumpDischargeFlow, pumpDischargePaths, pumpHeadFraction } from './operators/pump-curve';
 import { expandTurbines } from './operators/rate-operators';
@@ -300,7 +301,7 @@ export function buildElectricalState(plant: PlantState): ElectricalState | undef
       elements[component.id] = el;
       continue;
     }
-    const spec = loadSpecFor(component as Record<string, any>);
+    const spec = loadSpecFor(component as Record<string, any>, plant.components);
     if (!spec) continue;
     loads[component.id] = {
       id: component.id,
@@ -391,9 +392,13 @@ function powerTrace(state: SimulationState, load: ElecLoad): void {
 /** Electrical input a powered load draws right now (W). */
 function loadDemandW(load: ElecLoad, state: SimulationState, conns: Map<string, FlowConnection>): number {
   switch (load.kind) {
-    case 'pump':
+    case 'pump': {
       // (a pump's trace heating is fed with its motor)
-      return motorDemandW(state.components.pumps.get(load.id)!, conns) + traceOn(state, load.id);
+      const p = state.components.pumps.get(load.id)!;
+      const motor = p.pumpType !== 'compressor' ? motorDemandW(p, conns)
+        : p.running ? (compressorDuty(state, p)?.shaftPower ?? 0) / MOTOR_EFFICIENCY : 0;
+      return motor + traceOn(state, load.id);
+    }
     case 'fan':
       return fansOf(state, load.id).reduce((w, p) => w + motorDemandW(p, conns), 0);
     case 'heater':
@@ -432,7 +437,8 @@ function tripTurbine(state: SimulationState, g: ElecElement, reason: string): vo
   g.online = false;
   const node = state.flowNodes.get(g.id);
   if (node) node.turbineTripped = true;
-  pushEvent(state, 'electrical', `${g.label}: TURBINE TRIP (${reason}) - stop valves shut, generator breaker open`);
+  pushEvent(state, 'electrical', `${g.label}: TURBINE TRIP (${reason}) - ` +
+    `${node?.bypassValveId ? 'bypass valve open' : 'stop valves shut'}, generator breaker open`);
 }
 
 /** Is this generator tied to a live grid (online, and its switchyard has offsite power)? */
@@ -474,7 +480,10 @@ function advanceGenerators(state: SimulationState, dt: number): void {
     if (!node || !node.steamTurbine) {
       throw new Error(`[Electrical] Generator '${g.id}' has no steam turbine node in the simulation.`);
     }
-    const Pm = shaft.get(g.id) ?? 0;
+    // What reaches the generator: the turbine's power less its compressors'
+    const compressors = shaftCompressors(state, g.id);
+    const Pm = (shaft.get(g.id) ?? 0)
+      - compressors.reduce((sum, c) => sum + (compressorDuty(state, c)?.shaftPower ?? 0), 0);
     g.mechW = Pm;
     const tied = gridTied(E, g);
     g.synchronized = tied;
@@ -534,6 +543,14 @@ function advanceGenerators(state: SimulationState, dt: number): void {
 
     node.turbineTripped = !!g.turbineTripped;
     node.governorAdmission = g.speedGovernor ? g.govValve : undefined;
+    for (const c of compressors) c.effectiveSpeed = g.speed!;
+    if (node.bypassValveId) {
+      const bypass = state.components.valves.get(node.bypassValveId);
+      if (!bypass) throw new Error(`[Electrical] '${g.id}': its bypass valve '${node.bypassValveId}' is not in the simulation.`);
+      // It stands open by what the governor would have shut
+      bypass.position = 1 - (g.turbineTripped ? 0
+        : g.speedGovernor ? g.govValve! : valveTravel(node.governorValve ?? 1));
+    }
   }
 }
 

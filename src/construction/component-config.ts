@@ -681,17 +681,24 @@ export const componentDefinitions: Record<string, {
       TRACE_OPTION,
       MATERIAL_OPTION,
       { name: 'elevation', type: 'number', label: 'Elevation', default: 0, min: -20, max: 50, step: 0.5, unit: 'm', help: 'Height above ground level (negative for basement placement, e.g. condensate pumps)' },
-      { name: 'type', type: 'select', label: 'Pump Type', default: 'centrifugal', help: 'Decides the pump curve, how much head the pump keeps when it cavitates or draws in vapour, and what it costs. A centrifugal pump loses head as its flow rises. A positive displacement pump moves nearly the same flow against any pressure, set by its speed; a built-in relief valve opens at 1.25 times the rated head so a shut line does not burst.', options: [
+      { name: 'type', type: 'select', label: 'Pump Type', default: 'centrifugal', help: 'Decides the pump curve, how much head the pump keeps when it cavitates or draws in vapour, and what it costs. A centrifugal pump loses head as its flow rises. A positive displacement pump moves nearly the same flow against any pressure, set by its speed; a built-in relief valve opens at 1.25 times the rated head so a shut line does not burst. A compressor squeezes a gas: its pressure rise follows from the head by isentropic compression, its curve is in volume flow, and all of its shaft power ends up heating the gas. Surge is not modelled.', options: [
         { value: 'centrifugal', label: 'Centrifugal' },
-        { value: 'positive', label: 'Positive Displacement' }
-      ]},
+        { value: 'positive', label: 'Positive Displacement' },
+        { value: 'compressor', label: 'Gas Compressor' }
+      ] },
+      { name: 'shaftTurbineId', type: 'select', label: 'On the Shaft of', default: '', dynamicOptions: 'turbines',
+        dependsOn: { field: 'type', value: 'compressor' },
+        help: 'The turbine-generator this compressor is bolted to. It turns at that shaft\'s speed and takes its power off the turbine before the generator gets any. Leave unselected to drive it with a motor of its own.' },
       { name: 'orientation', type: 'select', label: 'Flow Direction', default: 'left-right', help: 'Which side the discharge nozzle faces. The pump always stands upright (suction below, motor on top) - real vertical process pumps are not laid on their side. Re-picked automatically whenever you connect the pump (it turns to face whatever it is connected to); edit it here afterward to override.', options: [
         { value: 'left-right', label: 'Discharge Right (suction below)' },
         { value: 'right-left', label: 'Discharge Left (suction below)' }
       ]},
       { name: 'ratedFlow', type: 'number', label: 'Rated Flow', default: 1000, min: 10, max: 10000, step: 10, unit: 'kg/s' },
-      { name: 'ratedHead', type: 'number', label: 'Rated Head', default: 100, min: 10, max: 2000, step: 10, unit: 'm', help: 'Charging/HPSI service needs ~1300-1600 m to overcome full primary pressure' },
+      { name: 'ratedHead', type: 'number', label: 'Rated Head', default: 100, min: 10, max: 200000, step: 10, unit: 'm', help: 'Charging/HPSI service needs ~1300-1600 m to overcome full primary pressure. For a compressor this is the isentropic work per unit weight of gas, which is large for a light gas: helium from 30 C at a pressure ratio of 2.6 needs about 75,000 m, CO2 about 6,000 m.' },
       { name: 'pressureRating', type: 'number', label: 'Casing Pressure Rating', default: 150, min: 1, max: BODY_RATING_MAX, step: 5, unit: 'bar', codeLimit: codeRatingLimit('seamless', 'inner'), help: 'Casing design pressure - rate for suction pressure plus shutoff head. Burst point and cost follow the rating.' + CODE_LIMIT_HELP },
+      { name: 'ratedInletDensity', type: 'number', label: 'Rated Suction Density', default: 0, min: 0, max: 500, step: 0.1, unit: 'kg/m³',
+        dependsOn: { field: 'type', value: 'compressor' },
+        help: 'Density of the gas at which the rated flow holds. The machine moves a volume, so thinner gas means less mass flow. 0 = take it from what the casing holds when the simulation first starts.' },
       { name: 'ratedRpm', type: 'number', label: 'Rated Speed', default: 1800, min: 900, max: 3600, step: 100, unit: 'RPM', help: "Motor speed at 100%. A slower motor of the same power has a heavier rotor and coasts longer when it trips. The rated flow and head above are what the pump does at 100% speed. The running speed is set from the pump's panel once it is built." },
       { name: 'flywheelInertia', type: 'number', label: 'Flywheel Inertia', default: 0, min: 0, max: 10000, step: 100, unit: 'kg·m²', help: "A flywheel on the motor shaft keeps the pump turning after a trip. The pump and motor have an inertia of their own, worked out from their power and speed; this is added to it. A PWR reactor coolant pump carries about 2500 kg·m², which stretches the time to half speed from about 3 s to about 12 s." },
       { name: 'efficiency', type: 'number', label: 'Efficiency', default: 85, min: 50, max: 95, step: 5, unit: '%' },
@@ -701,6 +708,7 @@ export const componentDefinitions: Record<string, {
         { value: 'primed', label: 'Primed (full of liquid)' },
         { value: 'dry', label: 'Dry (air - fills only from a flooded suction)' }
       ]},
+      { name: 'initialNcg', type: 'ncg', label: 'Gas Fill', default: {}, dependsOn: { field: 'type', value: 'compressor' }, help: 'What the compressor casing holds at the start, as partial pressures. Not needed when matching an upstream part that is full of gas.' },
       { name: 'dischargeCheck', type: 'checkbox', label: 'Discharge check valve', default: false, help: "A non-return flap on the discharge nozzle, as vertical wet-pit pumps and most service pumps carry. Without one a stopped pump is an open pipe: a line from a tank standing above the pump siphons back through it. A running pump is driven backwards too, if the pressure on its discharge beats its head: give any pump feeding a boiler or a reactor one, or a check valve in its line." },
       { name: 'initialState', type: 'select', label: 'Initial State', default: 'on', help: "Whether the pump runs when the plant starts. A pump with a line missing on either side never starts by itself - its open nozzle simply faces the air - and can be started from its panel once built.", options: [
         { value: 'on', label: 'Running' },
@@ -782,10 +790,12 @@ export const componentDefinitions: Record<string, {
       { name: 'shellDiameter', type: 'number', label: 'Shell Diameter', default: 2.5, min: 0.5, max: 10, step: 0.1, unit: 'm' },
       { name: 'shellLength', type: 'number', label: 'Shell Length', default: 8, min: 1, max: 25, step: 0.5, unit: 'm' },
       { name: 'plenumLength', type: 'number', label: 'Plenum Length', default: 0.8, min: 0.1, max: 5, step: 0.1, unit: 'm', help: 'Length of tube-side plenums (semi-ellipsoid caps). Capped to shell radius.' },
-      { name: 'tubeCount', type: 'number', label: 'Number of Tubes', default: 3000, min: 10, max: 20000, step: 100 },
+      { name: 'tubeCount', type: 'number', label: 'Number of Tubes', default: 3000, min: 10, max: 60000, step: 100 },
       { name: 'tubeOD', type: 'number', label: 'Tube Outer Diameter', default: 19, min: 6, max: 50, step: 1, unit: 'mm' },
       { name: 'tubePressure', type: 'number', label: 'Tube-Side Pressure Rating', default: 150, min: 1, max: TUBE_RATING_MAX, step: 10, unit: 'bar', codeLimit: codeRatingLimit('seamless', 'outer'), help: 'Design pressure for tube side (determines tube wall thickness).' + CODE_LIMIT_HELP },
       { name: 'shellPressure', type: 'number', label: 'Shell-Side Pressure Rating', default: 60, min: 1, max: SHELL_RATING_MAX, step: 5, unit: 'bar', codeLimit: codeRatingLimit('welded', 'inner'), help: 'Design pressure for shell side (determines shell and plenum wall thickness).' + CODE_LIMIT_HELP },
+      { name: 'initialNcg', type: 'ncg', label: 'Tube-Side Gas Fill', default: {}, help: 'Partial pressures of a gas on the tube side at the start. Giving a gas to a side that had none makes it dry gas instead of water.' },
+      { name: 'shellInitialNcg', type: 'ncg', label: 'Shell-Side Gas Fill', default: {}, help: 'Partial pressures of a gas on the shell side at the start. Giving a gas to a side that had none makes it dry gas instead of water.' },
       // Calculated fields - displayed but not editable
       { name: 'tubeWallThickness', type: 'calculated', label: 'Tube Wall Thickness', default: 0, unit: 'mm', help: WALL_HELP,
         calculate: (p) => (hxTubeWall({ tubePressureRating: p.tubePressure || 150, nqa1: p.nqa1 ?? true, material: p.material },
@@ -818,11 +828,13 @@ export const componentDefinitions: Record<string, {
       { name: 'volume', type: 'number', label: 'Volume', default: 100, min: 10, max: 1000, step: 10, unit: 'm³' },
       { name: 'height', type: 'number', label: 'Height', default: 3, min: 1, max: 10, step: 0.5, unit: 'm' },
       { name: 'pressureRating', type: 'number', label: 'Pressure Rating', default: 1.1, min: 0.5, max: CONDENSER_RATING_MAX, step: 0.1, unit: 'bar', help: 'Design pressure (condensers operate under vacuum but must withstand external atmospheric pressure). The ceiling is where the shell formula stops applying (wall thicker than half the half-width).' },
-      { name: 'coolingCapacity', type: 'number', label: 'Cooling Capacity', default: 2000, min: 100, max: 5000, step: 100, unit: 'MW' },
-      { name: 'operatingPressure', type: 'number', label: 'Operating Pressure', default: 0.05, min: 0.01, max: 1, step: 0.01, unit: 'bar', help: 'Shell pressure at which it rejects its full cooling capacity. This sizes the tube surface: a lower pressure means cooler steam, closer to the cooling water, so more surface for the same duty. It is also the pressure the condenser starts at.' },
+      { name: 'coolingCapacity', type: 'number', label: 'Cooling Capacity', default: 2000, min: 1, max: 5000, step: 1, unit: 'MW' },
+      { name: 'coolsGas', type: 'checkbox', label: 'Cools a gas (nothing condenses)', default: false, help: 'For the precooler of a gas turbine cycle. The tube surface is then sized to bring gas down to the outlet temperature below while rejecting the cooling capacity, instead of from condensing steam at the operating pressure. Fill it with the gas under Non-Condensible Gases.' },
+      { name: 'gasOutletTemperature', type: 'number', label: 'Gas Outlet Temperature', default: 30, min: 0, max: 200, step: 1, unit: '°C', dependsOn: { field: 'coolsGas', value: true }, help: 'Design temperature of the gas leaving. It has to be above the temperature the cooling water leaves at, which is the inlet temperature plus capacity / (flow x 4.18 kJ/kg-K).' },
+      { name: 'operatingPressure', type: 'number', label: 'Operating Pressure', default: 0.05, min: 0.01, max: 1, step: 0.01, unit: 'bar', dependsOn: { field: 'coolsGas', value: false }, help: 'Shell pressure at which it rejects its full cooling capacity. This sizes the tube surface: a lower pressure means cooler steam, closer to the cooling water, so more surface for the same duty. It is also the pressure the condenser starts at.' },
       { name: 'coolingWaterTemp', type: 'number', label: 'Cooling Water Temp', default: 20, min: 5, max: 40, step: 5, unit: '°C' },
-      { name: 'coolingWaterFlow', type: 'number', label: 'Cooling Water Flow', default: 50000, min: 1000, max: 100000, step: 1000, unit: 'kg/s' },
-      { name: 'includesPump', type: 'checkbox', label: 'Include Condensate Pump', default: true, help: 'Automatically includes a condensate pump sized for the steam the cooling capacity condenses, plus 10% (applies when the condenser is first placed; editing later does not add or remove the pump)' },
+      { name: 'coolingWaterFlow', type: 'number', label: 'Cooling Water Flow', default: 50000, min: 100, max: 100000, step: 1000, unit: 'kg/s' },
+      { name: 'includesPump', type: 'checkbox', label: 'Include Condensate Pump', default: true, dependsOn: { field: 'coolsGas', value: false }, help: 'Automatically includes a condensate pump sized for the steam the cooling capacity condenses, plus 10% (applies when the condenser is first placed; editing later does not add or remove the pump)' },
       { name: 'initialNcg', type: 'ncg', label: 'Non-Condensible Gases', default: {}, help: 'Air ingress or other NCGs in condenser (typically evacuated)' },
       // Calculated fields
       { name: 'width', type: 'calculated', label: 'Width', default: 0, unit: 'm',
@@ -859,6 +871,13 @@ export const componentDefinitions: Record<string, {
       { name: 'name', type: 'text', label: 'Name', default: 'Turbine-Generator' },
       { name: 'nqa1', type: 'checkbox', label: 'Use nuclear quality assurance standard', default: false, help: NQA1_HELP },
       MATERIAL_OPTION,
+      { name: 'turbineType', type: 'select', label: 'Works On', default: 'steam', options: [
+        { value: 'steam', label: 'Steam' },
+        { value: 'gas', label: 'Gas (helium, CO2, ...)' }
+      ], help: 'A gas turbine is started full of gas and sized by its rated gas flow. To close a Brayton cycle, put a Gas Compressor on its shaft (Pump, type Gas Compressor).' },
+      { name: 'ratedGasFlow', type: 'number', label: 'Rated Gas Flow', default: 100, min: 1, max: 5000, step: 1, unit: 'kg/s', dependsOn: { field: 'turbineType', value: 'gas' }, help: 'Mass flow swallowed at the inlet pressure and at the temperature of the gas feeding it when the simulation first starts. Away from that point the flow follows the cone law.' },
+      { name: 'initialNcg', type: 'ncg', label: 'Gas Fill', default: {}, dependsOn: { field: 'turbineType', value: 'gas' }, help: 'What the casing holds at the start, as partial pressures. Normally the working gas at exhaust pressure.' },
+      { name: 'bypassValveId', type: 'select', label: 'Bypass Valve', default: '', dynamicOptions: 'valves', dependsOn: { field: 'turbineType', value: 'gas' }, help: 'A valve from compressor discharge back to the low-pressure side. With the electrical model on, the speed governor and the trip open this valve instead of throttling the turbine inlet: bypassing gas is how a closed gas turbine sheds load without shutting off the reactor coolant.' },
       { name: 'orientation', type: 'select', label: 'Orientation', default: 'left-right', options: [
         { value: 'left-right', label: 'Inlet Left → Exhaust Right' },
         { value: 'right-left', label: 'Inlet Right → Exhaust Left' }
@@ -868,10 +887,10 @@ export const componentDefinitions: Record<string, {
         { value: 'inlet', label: 'Steam inlet end' }
       ], help: 'Which end of the turbine shaft the generator is drawn at. It changes only the drawing. Pick the inlet end when the exhaust duct or the condenser stands straight beyond the exhaust, where the generator would be in its way.' },
       { name: 'stages', type: 'number', label: 'Number of Stages', default: 3, min: 1, max: 5, step: 1 },
-      { name: 'ratedPower', type: 'number', label: 'Rated Power', default: 1000, min: 100, max: 2000, step: 100, unit: 'MW' },
-      { name: 'inletPressure', type: 'number', label: 'Inlet Pressure', default: 60, min: 10, max: 250, step: 5, unit: 'bar', help: 'Steam supply (throttle) pressure the machine is built for - sets the rated steam flow and the design point below. The casing itself starts at exhaust pressure (a machine before steam admission holds condenser-side steam, not live steam). After a simulation has run, this shows the CURRENT casing condition (it becomes the restart condition if you edit the turbine).' },
-      { name: 'designInletPressure', type: 'number', label: 'Design Inlet Pressure', default: 0, min: 0, max: 250, step: 5, unit: 'bar', help: 'Design point for the swallowing capacity (Stodola cone law, with Rated Steam Flow). 0 = freeze automatically at the inlet pressure when the simulation first starts; it does not move on mode-switch resumes.' },
-      { name: 'exhaustPressure', type: 'number', label: 'Exhaust Pressure', default: 0.05, min: 0.01, max: 1, step: 0.01, unit: 'bar' },
+      { name: 'ratedPower', type: 'number', label: 'Rated Power', default: 1000, min: 1, max: 2000, step: 1, unit: 'MW' },
+      { name: 'inletPressure', type: 'number', label: 'Inlet Pressure', default: 60, min: 1, max: 250, step: 5, unit: 'bar', help: 'Steam supply (throttle) pressure the machine is built for - sets the rated steam flow and the design point below. The casing itself starts at exhaust pressure (a machine before steam admission holds condenser-side steam, not live steam). After a simulation has run, this shows the CURRENT casing condition (it becomes the restart condition if you edit the turbine).' },
+      { name: 'designInletPressure', type: 'number', label: 'Design Inlet Pressure', dependsOn: { field: 'turbineType', value: 'steam' }, default: 0, min: 0, max: 250, step: 5, unit: 'bar', help: 'Design point for the swallowing capacity (Stodola cone law, with Rated Steam Flow). 0 = freeze automatically at the inlet pressure when the simulation first starts; it does not move on mode-switch resumes.' },
+      { name: 'exhaustPressure', type: 'number', label: 'Exhaust Pressure', default: 0.05, min: 0.01, max: 100, step: 0.01, unit: 'bar' },
       { name: 'turbineEfficiency', type: 'number', label: 'Turbine Isentropic Eff.', default: 85, min: 70, max: 95, step: 5, unit: '%',
         help: 'PEAK efficiency, at the stage\'s OPTIMUM BLADE SPEED on dry steam - not a flat figure the machine makes everywhere. Two things take it off. (1) Blade speed: efficiency is a parabola in the ratio of blade speed (pi x mean blade diameter x rpm / 60) to steam spouting velocity (the square root of twice the stage\'s isentropic enthalpy drop), so it peaks at the ratio the Stage Type below calls for, falls off either side as the square of the error, and is ZERO at a locked rotor - a tripped machine coasting down makes nothing long before it stops. A badly sized rotor never reaches this figure at all, even at full load. (2) Wetness: Baumann\'s rule costs about one point of efficiency per percent of average moisture through the stage, so an LP end exhausting at 12% wet gives up about 6 points. That is what a moisture separator reheater in the crossover is for: a tall tank between the two machines drains the water out of its bottom and passes dry steam off its top, and a heat exchanger fed with live steam then superheats it before the LP inlet.' },
       { name: 'degreeOfReaction', type: 'number', label: 'Stage Type (degree of reaction)', default: 50, min: 0, max: 95, step: 5, unit: '% reaction',
@@ -919,6 +938,7 @@ export const componentDefinitions: Record<string, {
       })),
       // Calculated fields
       { name: 'ratedSteamFlow', type: 'calculated', label: 'Rated Steam Flow', default: 0, unit: 'kg/s',
+        dependsOn: { field: 'turbineType', value: 'steam' },
         help: 'What makes the rated power from dry saturated steam at the design inlet pressure, with nothing bled off for feedwater heating. Bleeds take power off the machine; superheated steam adds to it.',
         calculate: (p) => {
           // Sized at the DESIGN inlet pressure when one is set - inletPressure
