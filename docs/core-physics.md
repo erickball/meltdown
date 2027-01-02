@@ -81,6 +81,10 @@ so a change between two cases is good to about 100.
 | RBMK cell, k | +0.1% | |
 | RBMK fresh, water 0.75 to 0.04 g/cm3 | +490 | +780 |
 | RBMK burnt, water 0.50 to 0.04 g/cm3 | +780 | +1,010 |
+| PWR cell on 93% uranium oxide, k | -0.2% | |
+| PWR cell on 93% uranium oxide, coolant almost gone | +7,310 | +7,120 |
+| PWR cell on reactor-grade MOX, coolant almost gone | -14,800 | -16,400 |
+| 93% uranium in graphite, a rocket's core, k | -0.4% | |
 
 Known to be off, and why:
 
@@ -103,6 +107,12 @@ Known to be off, and why:
   core is far from critical (k 0.75), and sodium is not yet a coolant in the simulator.
 - **Graphite-reflected cores come out 1% low.** A cylinder is treated as the sphere that leaks
   as much.
+- **MOX with plutonium out of spent fuel comes out 1.2% low, and heating it takes away a quarter
+  too much.** Pu-240 takes 13% too much at its 1 eV resonance, and Pu-239 2% too little of the slow
+  neutrons. Weapons plutonium has little Pu-240 and is 0.7% low; all-plutonium oxide is right to 0.2%.
+- **A bare ball of metal comes out 3-5% low.** It is a few centimetres across, a couple of steps for
+  a neutron, and the leakage is worked out as if neutrons spread like heat. That wants a core many
+  steps across, as anything with a moderator is.
 
 ## What it leaves out
 

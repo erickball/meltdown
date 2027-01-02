@@ -62,8 +62,12 @@ const words = process.argv.slice(2).filter(a => !a.startsWith('--')), detail = p
 const refs = read('references.json') as Record<string, { k: number; sigma: number; absorptionByEnergy: Record<string, number[]> }>;
 /** How far off k may be, pcm; and a change from one case to another, pcm or this share of it. */
 const K_WITHIN = 1550, CHANGE_WITHIN = 360, CHANGE_SHARE = 0.22;
-/** Kinds known to be worse than that, pcm, with the reasons in docs/core-physics.md. */
-const KNOWN_WORSE: Record<string, number> = { 'odd-pwr-sodium': 2600 };
+/** Kinds known to be worse than that, k and a change of it in pcm, with the reasons in docs/core-physics.md. */
+const KNOWN_WORSE: Record<string, { k: number; change: number }> = {
+  'odd-pwr-sodium': { k: 2600, change: CHANGE_WITHIN },
+  'fuel-mox': { k: 1700, change: 450 },
+  'fuel-ball': { k: 5000, change: 1900 },
+};
 /** There to check the Monte Carlo against an experiment: it has a nuclide the model does not. */
 const NOT_FOR_MODEL = ['godiva'];
 const wrong: string[] = [];
@@ -96,10 +100,10 @@ for (const c of read('cases.json') as Case[]) {
   if (ref) {
     compared++;
     const off = rho(k) - rho(ref);
-    if (Math.abs(off) > (KNOWN_WORSE[family] ?? K_WITHIN)) wrong.push(`${c.name}: k is ${off.toFixed(0)} pcm off`);
+    if (Math.abs(off) > (KNOWN_WORSE[family]?.k ?? K_WITHIN)) wrong.push(`${c.name}: k is ${off.toFixed(0)} pcm off`);
     if (base[1]) {
       const model = rho(k) - rho(base[0]), real = rho(ref) - rho(base[1]);
-      if (Math.abs(model - real) > Math.max(CHANGE_WITHIN, CHANGE_SHARE * Math.abs(real))) wrong.push(`${c.name}: a change of ${model.toFixed(0)} pcm is ${real.toFixed(0)} in Monte Carlo`);
+      if (Math.abs(model - real) > Math.max(KNOWN_WORSE[family]?.change ?? CHANGE_WITHIN, CHANGE_SHARE * Math.abs(real))) wrong.push(`${c.name}: a change of ${model.toFixed(0)} pcm is ${real.toFixed(0)} in Monte Carlo`);
     }
   }
   console.log(`${c.name.padEnd(34)} ${k.toFixed(4)}  ${f(ref, 4)} ${f(ref && rho(k) - rho(ref))}   | ${f(rho(k) - rho(base[0]))} ${f(ref && base[1] && rho(ref) - rho(base[1]))}   ${ms.toFixed(0)} ms`);
