@@ -35,7 +35,8 @@ await test('full power through the salt, then on the hot tank after a trip', () 
   assert(Math.abs(celsius('ihx-1-shell') - 550) < 8, `salt leaves the exchangers at ${celsius('ihx-1-shell').toFixed(0)} C`);
   assert(Math.abs(into('cold-salt-pump') / into('hot-salt-pump') - 1) < 0.1,
     `${into('cold-salt-pump').toFixed(0)} kg/s of salt heated, ${into('hot-salt-pump').toFixed(0)} used`);
-  assert(MWe() > 48, `${MWe().toFixed(0)} MWe`);
+  assert(celsius('pipe-ms-1') > 515 && celsius('pipe-ms-1') < 545, `steam at ${celsius('pipe-ms-1').toFixed(0)} C`);
+  assert(MWe() > 93 && MWe() < 108, `${MWe().toFixed(0)} MWe`);
 
   sim.state.neutronics.scrammed = true;
   sim.state.neutronics.controlRodPosition = 0;
@@ -46,7 +47,7 @@ await test('full power through the salt, then on the hot tank after a trip', () 
   // against it: that took steps of milliseconds)
   const steps = to(600);
   assert(sim.state.neutronics.power < 10e6, `${(sim.state.neutronics.power / 1e6).toFixed(0)} MW after the trip`);
-  assert(MWe() > 48, `${MWe().toFixed(0)} MWe five minutes after the trip`);
+  assert(MWe() > 90, `${MWe().toFixed(0)} MWe five minutes after the trip`);
   assert(into('cold-salt-pump') > -1, `${into('cold-salt-pump').toFixed(0)} kg/s back through the cold pump`);
   assert(steps < 1200, `${steps} steps for the five minutes`);
   assert(Math.abs(salt() / start - 1) < 1e-9, `salt went from ${start} to ${salt()} kg`);

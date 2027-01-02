@@ -685,7 +685,7 @@ export function makeConvectionNodeProps(state: SimulationState): ConvectionNodeP
   return cache;
 }
 
-function liquidPropsFor(
+export function liquidPropsFor(
   flowNode: FlowNode, cache?: ConvectionNodeProps,
 ): LiquidFluidProps {
   const coolant = coolantOf(flowNode);

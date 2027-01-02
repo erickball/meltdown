@@ -813,7 +813,8 @@ export function drawCompositionAt(
     flowArea, bore);
   // A bundle's shell hands each nozzle the gas at ITS place on the profile.
   if (node.shellGasProfile) {
-    comp.dTGas = shellDrawTemperature(node, connectionElevation) - node.fluid.temperature;
+    const off = shellDrawTemperature(node, connectionElevation) - node.fluid.temperature;
+    if (coolantOf(node) === WATER) comp.dTGas = off; else comp.dTStream = off;
   }
   return comp;
 }

@@ -10,6 +10,7 @@
 
 /** Below this a liquid is a metal. Nothing lies between 0.05 and 1. */
 const METAL = 0.1;
+export const isLiquidMetal = (Pr: number): boolean => Pr < METAL;
 const LAMINAR = 2300, TURBULENT = 4000;
 
 /** Gnielinski (1976), friction by Konakov. */
@@ -35,3 +36,7 @@ export function forcedNusselt(Re: number, Pr: number, viscosityRatio = 1, rough 
   const share = Math.min(1, (Re - LAMINAR) / (TURBULENT - LAMINAR));
   return ((1 - share) * 3.66 + share * rough * gnielinski(Math.max(Re, TURBULENT), Pr)) * wall;
 }
+
+/** Liquid metal across a bank of tubes, on the tube's diameter and the speed in
+ *  the gaps (Rickard, Dwyer and Dropkin 1958: mercury, staggered tubes). */
+export const metalBankNusselt = (Pe: number): number => Pe > 0 ? 4.03 + 0.228 * Math.pow(Pe, 0.67) : 0;
