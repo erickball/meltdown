@@ -77,6 +77,8 @@ const CONDENSATE = liquid(306, 5000), TANK_WATER = liquid(300, 1e5);
 const RV_BASE = 3, NOZZLE = 9.7, VENT = 11, SG_BASE = 3.5, SG_TUBES = 15.9, SG_HEAD = 1.5, SG_BORE = 3.3, SG_HEIGHT = 17.4, HOT_LEG_TOP = 23, PUMP = 9.5;
 /** 9 m3, as half a sphere the width of the tube sheet holds with the nozzles. */
 const HEAD_BASE = 0.35, HEAD_HEIGHT = 1.45, HEAD_BORE = 2.8;
+/** Between the nozzles of the lower head and the pumps' inlets. */
+const LEG_BASE = HEAD_BASE + 0.35, LEG_HEIGHT = PUMP + 0.355 - LEG_BASE;
 
 // ---------------------------------------------------------------- containment
 const bui: any = {
@@ -175,7 +177,7 @@ for (const [n, name, side] of [[1, 'A', 1], [2, 'B', -1]] as const) {
   });
   connect(hx, 'tube-bottom', -SG_HEAD, head, 'tubes', HEAD_HEIGHT, { flowArea: 2.3, length: 1, resistanceCoeff: 1, initialFlowRate: 2 * LOOP_FLOW });
   for (const [k, y] of [[1, 6], [2, -6]] as const) {
-    const p = 2 * (n - 1) + k, pump = `pump-${p}`, cold = `pipe-suction-${p}`, discharge = `pipe-discharge-${p}`;
+    const p = 2 * (n - 1) + k, pump = `pump-${p}`, cold = `leg-${p}`, discharge = `pipe-discharge-${p}`;
     add(pump, {
       type: 'pump', label: `RCP ${n}${'AB'[k - 1]}`, position: { x: x(8), y: 80 + y }, elevation: PUMP,
       diameter: 0.711, running: true, speed: 1, ratedFlow: 4400, ratedHead: 107, ratedRpm: 1200, flywheelInertia: 2950,
@@ -183,10 +185,17 @@ for (const [n, name, side] of [[1, 'A', 1], [2, 'B', -1]] as const) {
       pressureRating: 172, orientation: side > 0 ? 'right-left' : 'left-right',
       ports: [port(`${pump}-inlet`, side * 0.5, 0, 'in'), port(`${pump}-outlet`, -side * 0.5, 0, 'out')], fluid: COLD, ...inside,
     });
-    pipe(cold, `Cold Leg ${n}${'AB'[k - 1]} Suction`, [x(12 - 0.75), 80 + Math.sign(y) * 1.5, HEAD_BASE + 0.7], [x(9), 80 + y, PUMP], 0.711, 13, COLD, RCS);
+    // The suction leg stands up to the pump from under the boiler: a loop seal. It is a vessel
+    // here, as a pipe is one even mixture from end to end, and a quarter full it would still
+    // pass water over the top; in this the water settles once nothing churns it.
+    add(cold, {
+      type: 'tank', label: `Cold Leg ${n}${'AB'[k - 1]} Suction`, position: { x: x(9.4), y: 80 + y }, elevation: LEG_BASE, width: 0.87, height: LEG_HEIGHT, fillLevel: 1,
+      ports: [port(`${cold}-foot`, side * 0.435, LEG_HEIGHT / 2 - 0.355), port(`${cold}-top`, -side * 0.435, 0.355 - LEG_HEIGHT / 2), port(`${cold}-drain`, 0, LEG_HEIGHT / 2)],
+      fluid: COLD, ...RCS,
+    });
     pipe(discharge, `Cold Leg ${n}${'AB'[k - 1]}`, [x(7), 80 + y, PUMP], [x(2.3), 80 + Math.sign(y), NOZZLE], 0.711, 8.5, COLD, RCS);
-    connect(head, `cold-${k}`, 0.7, cold, 'left', 0.355, loop(1));
-    connect(cold, 'right', 0.355, pump, 'inlet', 0, loop(1));
+    connect(head, `cold-${k}`, 0.7, cold, 'foot', 0.355, { flowArea: 0.397, length: 5.5, ...loop(1) });
+    connect(cold, 'top', LEG_HEIGHT - 0.355, pump, 'inlet', 0, { flowArea: 0.397, length: 2, ...loop(1) });
     connect(pump, 'outlet', 0, discharge, 'left', 0.355, loop(1));
     connect(discharge, 'right', 0.355, 'rv-1', `cold-leg-${p}`, NOZZLE - RV_BASE, loop(1));
   }
@@ -259,7 +268,7 @@ connect('val-disc-1', 'out', 0, 'bui-1', 'east', 6, { flowArea: 0.16, length: 1 
 
 // ----------------------------------------------------------- makeup / injection
 /** Wide enough for 10.5 kg/s of hot water at 70 bar: see MAKEUP_EARLY. */
-const LETDOWN_BORE = 0.0251;
+const LETDOWN_BORE = 0.0221;
 const tank = (id: string, label: string, x: number, y: number, width: number, height: number, fillLevel: number): void => add(id, {
   type: 'tank', label, position: { x, y }, elevation: 0, width, height, wallThickness: 0.02, fillLevel, pressureRating: 2,
   ports: [port(`${id}-bottom`, 0, height / 2)],
@@ -284,7 +293,7 @@ connect('val-hpicv-1', 'out', 0, 'pipe-discharge-3', 'right', 0.355, { flowArea:
 // way are left out: the water in the tanks is what cools it.)
 tank('bleed-1', 'Reactor Coolant Bleed Tanks', 14, 74, 12, 8, 0.45);
 valve('val-letdown-1', 'Letdown Valve', 'globe', 24, 74, 0, 0.0635, COLD, { pressureRating: 172, seatDiameter: LETDOWN_BORE });
-connect('pipe-suction-1', 'right', 0.355, 'val-letdown-1', 'in', 0, { flowArea: 0.0032, length: 60 });
+connect('leg-1', 'drain', 0.1, 'val-letdown-1', 'in', 0, { flowArea: 0.0032, length: 60 });
 connect('val-letdown-1', 'out', 0, 'bleed-1', 'bottom', 0.5, { flowArea: 0.0032, length: 10 });
 
 // ----------------------------------------------------------------- steam plant
@@ -423,23 +432,25 @@ const manual = (id: string, manualOutput: number): ScenarioAction => ({ kind: 'c
 const setValve = (id: string, position: number): ScenarioAction => ({ kind: 'valve', id, position });
 /** Feed valve opening that fills steam generator A half way up in the half hour it took. */
 const EFW_FILL = 0.1;
+/** Turbine bypass opening that brings the coolant down to 605 psig in that time, as it came. */
+const BYPASS_OPEN = 0.05;
 /** The makeup valve's opening for 110 gal/min (6.9 kg/s) and for 70, NSAC-1's figures for after
  *  the pumps were stopped, and for about 55 before. Nobody recorded makeup or letdown. NSAC-1
  *  takes the coolant lost by 100 minutes, less what the PORV passed by the homogeneous
  *  equilibrium model (71 t, and this one passes 72), and gets letdown ahead by 91 to 141 gal/min;
  *  LETDOWN_BORE and this give about 110. A valve open less than 1% counts as shut. */
-const MAKEUP_EARLY = 0.0179, MAKEUP_110 = 0.0774, MAKEUP_70 = 0.0494;
+const MAKEUP_EARLY = 0.0101, MAKEUP_110 = 0.0774, MAKEUP_70 = 0.0494;
 at(0, '04:00:37 - feedwater pumps trip',
   pumpOff('cond-pump-1'), pumpOff('fw-pump-1'), pumpOff('fw-pump-2'), manual('ctl-fw-1', 0), manual('ctl-fw-2', 0));
 at(4 * MIN + 38, 'Pressurizer level is rising fast: operators throttle injection, fearing a full pressurizer', { kind: 'controller', id: 'ctl-start-2', mode: 'manual' }, setValve('val-hpi-1', MAKEUP_EARLY));
 at(4 * MIN + 58, 'And open letdown wide, to bring the level down', setValve('val-letdown-1', 1));
 at(8 * MIN + 18, 'An operator finds the emergency feed block valves shut, and opens them', setValve('val-efwb-1', 1), setValve('val-efwb-2', 1));
 at(73 * MIN + 29, 'Loop B coolant pumps are shaking badly: stopped', pumpOff('pump-3'), pumpOff('pump-4'));
-at(94 * MIN + 10, 'Steam generator A is filled with cold feed, hoping for natural circulation', manual('ctl-efw-1', EFW_FILL));
+at(94 * MIN + 10, 'Steam generator A is filled with cold feed, hoping for natural circulation, and steamed down', manual('ctl-efw-1', EFW_FILL), manual('ctl-tbv-1', BYPASS_OPEN));
 at(100 * MIN + 37, 'Loop A coolant pumps stopped: nothing now moves the coolant', pumpOff('pump-1'), pumpOff('pump-2'));
 at(102 * MIN, 'Steam generator B is thought to leak, and is shut off', manual('ctl-efw-2', 0));
 at(113 * MIN, 'Letdown is shut off', setValve('val-letdown-1', 0), setValve('val-hpi-1', MAKEUP_110));
-at(124 * MIN, 'Steam generator A has been filled: feed off', manual('ctl-efw-1', 0));
+at(124 * MIN, 'Steam generator A has been filled: feed off', manual('ctl-efw-1', 0), { kind: 'controller', id: 'ctl-tbv-1', mode: 'auto' });
 at(129 * MIN, 'Feed to steam generator A again', manual('ctl-efw-1', EFW_FILL));
 at(134 * MIN, 'And off', manual('ctl-efw-1', 0));
 at(142 * MIN, 'The PORV block valve is shut: the leak is stopped', setValve('val-block-1', 0), setValve('val-hpi-1', MAKEUP_70));
