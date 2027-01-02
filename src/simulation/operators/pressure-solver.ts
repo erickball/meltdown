@@ -3049,7 +3049,8 @@ export class PressureSolver {
     const v_f = coolant.distanceToSaturationLine(u, node.volume / f.mass).v_f_closest * 1e-6; // m³/kg
     const V_0 = vapourSpace(f.mass * v_f, node.volume, moles, T, coolant, coolant.liquidSaturationTemperature(u));
     const V_liq = node.volume > V_0 ? node.volume - V_0 : f.mass * v_f, v = V_liq / f.mass;
-    const nRT = moles * R_GAS * T, P_0 = nRT > 0 ? nRT / V_0 : gasPressureBesideLiquid(node);
+    // (Liquid a hair past its boiling line, with room beside it, is squeezed by nothing)
+    const nRT = moles * R_GAS * T, P_0 = nRT > 0 ? nRT / V_0 : Math.max(0, gasPressureBesideLiquid(node));
     const K = this.liquidRhoC2(node), B = V_liq / K;
     const full = v / B;
     const at = (dm: number, dn = 0): { rise: number; slope: number; perMole: number } => {

@@ -415,8 +415,8 @@ The example plant is `fhr.json`, the size of the Mark 1 FHR design: 236 MWt, FLi
 in at 600 C and out at 700, one counterflow exchanger to nitrate at 550 C, and the
 tanks and turbine of `htgr-salt.json`. In a blackout with no trace heating the salt
 goes round by itself and its coldest dips to about 570 C in the first minutes. The
-boiler boils dry, and its salt, which no longer moves, freezes from about an hour and a
-half in. After that the reactor's heat has only the nitrate in the exchanger and its
+salt in the boiler no longer moves, the water in its tubes cools it, and it freezes from
+about an hour and a half in. After that the reactor's heat has only the nitrate in the exchanger and its
 pipes, bare metal and the building to go to: the FLiBe evens out between 638 and 670 C
 and was still there at 3.75 hours, with the fuel near 670 C. (With the old boiling
 shell the cold line froze after 3.6 hours instead. Nitrate in the exchanger stands at
