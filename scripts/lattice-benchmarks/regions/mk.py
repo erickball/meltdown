@@ -1,5 +1,6 @@
-import json,copy
-S='/tmp/claude-0/s/837793389017/scratchpad/s2/'
+# writes cases.json, which mc.py and scripts/test-core-regions.ts read
+import json,os
+S=os.path.dirname(os.path.abspath(__file__))+'/'
 bed={"C_graphite":0.052534,"U235":8.2226e-06,"U238":8.7395e-05,"O16":0.00019123,"Si":0.00021429}
 refl={"temperature":900,"nuclides":{"C_graphite":0.087241}}
 def m(n,T=900,**x): d=dict(n); d.update({k:d.get(k,0)+v for k,v in x.items()}); return {"temperature":T,"nuclides":d}

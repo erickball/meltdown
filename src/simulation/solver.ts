@@ -1236,6 +1236,7 @@ export function cloneSimulationState(state: SimulationState): SimulationState {
       decayHeatPools: state.neutronics.decayHeatPools
         ? [...state.neutronics.decayHeatPools]
         : undefined,
+      ...(state.neutronics.regions ? { regions: { ...state.neutronics.regions, precursors: [...state.neutronics.regions.precursors] } } : {}),
     },
     components: { pumps, valves, checkValves, controllers },
     // Clone energy diagnostics if present

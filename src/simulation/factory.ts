@@ -1,4 +1,5 @@
 import { traceRating } from './trace-heating';
+import { checkRodBanks, corePoints, criticalPosition, holdPrecursors, regionMesh, rodCurve, rodsWorth, rodWorthCurve, shareOutPower, solveRegions, sourceDriven } from './operators/region-neutronics';
 import { EXCHANGER_ZONES } from './operators/sectioned-exchanger';
 import { startLayers } from './operators/vessel-layers';
 import { coolantById, WATER } from './coolant';
@@ -4384,6 +4385,9 @@ function createNeutronicsFromCore(component: PlantComponent, state?: SimulationS
   let latticeParams: LatticeParams | null = null;
   let poisonWorth = 0;
   let excessReactivity = vessel.excessReactivity ?? 0;
+  const grid = coreGrid(component as any);
+  /** A core worked out in parts, as it is before its poison is sized and its rods placed. */
+  let parts: NeutronicsState | undefined, rodsOut: number | undefined;
 
   const isPebbleBed = vessel.fuelForm === 'pebbles';
   const hasExplicitCoeffs =
@@ -4420,9 +4424,41 @@ function createNeutronicsFromCore(component: PlantComponent, state?: SimulationS
     };
     derivedCoeffs = deriveNeutronics(latticeParams);
 
-    // Control rod worth from the number of rod banks, each so many absorber
-    // rods in the same cell as everything else (see BANK in lattice.ts).
-    if (vessel.controlRodWorth === undefined) {
+    // Cut into levels and rings, each is as it is, unless the design states
+    // where its power is made or what its feedbacks come to.
+    if (!grid.single && !hasExplicitCoeffs && vessel.powerShape === undefined) {
+      if (!state) throw new Error(`[Factory] Core '${component.id}' is in parts, and there is no plant yet to read them from`);
+      const banks = checkRodBanks(vessel.rodBanks, grid.nRings, component.id);
+      const made: NeutronicsState = {
+        coreId: component.id, latticeParams, poisonWorth: 0, nominalPower, controlRodWorth, controlRodPosition: 1,
+        promptNeutronLifetime: vessel.promptNeutronLifetime ?? derivedCoeffs.promptNeutronLifetime,
+        delayedNeutronFraction: derivedCoeffs.delayedNeutronFraction, precursorDecayConstant: derivedCoeffs.precursorDecayConstant,
+        coolantNodeIds: [...grid.gasNodeIds], ...(isPebbleBed ? {} : { coolantShares: coolantSharesOf(component) }),
+        ...(isPebbleBed ? { moderatorNodeIds: coreCells(grid).map(c => c.matrixNodeId) } : {}), ...solidModeratorFeedback(component, state),
+        regions: {
+          levelBounds: grid.levelBounds, ringBounds: grid.ringBounds,
+          cells: coreCells(grid).map(c => ({ fuel: c.fuelNodeId, ...(isPebbleBed ? { moderator: c.matrixNodeId } : {}), coolant: c.gasNodeId })),
+          fuel: coreCells(grid).map((_, c, all) => all.map((_, d) => c === d ? 1 : 0)),
+          banks: banks.map(b => ({ ...b, stuckAt: undefined })),
+          rods: vessel.controlRodCount ?? 4,
+          worthCurve: [], precursors: [],
+        },
+      } as unknown as NeutronicsState;
+      made.regions!.precursors = corePoints(regionMesh(made)).map(() => 0);
+      if (vessel.controlRodWorth !== undefined) made.regions!.rods = rodsWorth(made, state, vessel.controlRodWorth);
+      const out = rodsOut = solveRegions(made, state, Infinity).rho;
+      controlRodWorth = out - solveRegions({ ...made, controlRodPosition: 0 }, state, Infinity).rho;
+      // Sized for rods that all move; what has stuck is then stuck
+      made.regions!.banks = banks;
+      made.regions!.worthCurve = rodWorthCurve(made, state, out);
+      parts = made;
+      console.log(`[Factory] Core '${component.id}' is worked out in ${grid.nLevels} levels by ${grid.nRings} rings: its rods, in ${made.regions!.banks.length} bank(s), are worth ${(controlRodWorth * 1e5).toFixed(0)} pcm`);
+    } else if (vessel.rodBanks) {
+      throw new Error(`[Factory] Core '${component.id}' says where its rod banks are, which takes a core cut into levels or rings (axialNodes, radialRings), ` +
+        `with neither its power shape nor its feedback coefficients stated`);
+    } else if (vessel.controlRodWorth === undefined) {
+      // Control rod worth from the number of rod banks, each so many absorber
+      // rods in the same cell as everything else (see BANK in lattice.ts).
       const rodBanks = vessel.controlRodCount ?? 4;
       controlRodWorth = deriveControlRodWorth(latticeParams, rodBanks);
       console.log(
@@ -4449,7 +4485,7 @@ function createNeutronicsFromCore(component: PlantComponent, state?: SimulationS
     //      to (rod worth - margin)
     // Poison cannot be negative; a design below its target keeps its raw
     // (possibly negative) excess and simply cannot go critical as built.
-    const rawExcess = derivedCoeffs.excessReactivity;
+    const rawExcess = rodsOut ?? derivedCoeffs.excessReactivity;
     if (vessel.burnablePoisonPcm !== undefined) {
       poisonWorth = Math.max(0, vessel.burnablePoisonPcm * 1e-5);
     } else if (vessel.excessReactivity !== undefined) {
@@ -4458,6 +4494,7 @@ function createNeutronicsFromCore(component: PlantComponent, state?: SimulationS
       poisonWorth = Math.max(0, rawExcess - (controlRodWorth - DEFAULT_SHUTDOWN_MARGIN));
     }
     excessReactivity = rawExcess - poisonWorth;
+    if (parts) parts.poisonWorth = poisonWorth;
     console.log(
       `[Factory] Core '${component.id}' lattice: k_eff=${derivedCoeffs.kEffRef.toFixed(3)} ` +
       `(mod ratio ${derivedCoeffs.moderationRatio.toFixed(2)}${derivedCoeffs.overModerated ? ', OVER-moderated' : ''}), ` +
@@ -4511,7 +4548,7 @@ function createNeutronicsFromCore(component: PlantComponent, state?: SimulationS
     refCoolantTemp = coreCoolant.temperature;
     refCoolantDensity = coreCoolant.density;
     // Critical position: rho = excess - worth*(1 - pos) = 0
-    rodPosition = 1 - excessReactivity / controlRodWorth;
+    rodPosition = parts ? criticalRods(parts, state!) : 1 - excessReactivity / controlRodWorth;
     if (rodPosition < 0.05 || rodPosition > 0.95) {
       if (derivedCoeffs) {
         // Lattice-derived margin: a marginal/subcritical DESIGN is a valid
@@ -4579,7 +4616,6 @@ function createNeutronicsFromCore(component: PlantComponent, state?: SimulationS
   // A nodalized core (core-grid.ts) feeds reactivity the mass-weighted mean
   // over its cells and distributes power across them, from the lists below.
   // `fuelNodeId` and `coolantNodeId` name its first cell and bottom level.
-  const grid = coreGrid(component as any);
   const cellLists = grid.single ? (isPebbleBed ? { moderatorNodeIds: [grid.cells[0][0].matrixNodeId] } : {}) : {
     fuelNodeIds: coreCells(grid).map(c => c.fuelNodeId),
     // (round rods the moderator is the coolant)
@@ -4616,6 +4652,7 @@ function createNeutronicsFromCore(component: PlantComponent, state?: SimulationS
     ...(state ? solidModeratorFeedback(component, state) : {}),
     latticeParams: latticeParams ?? undefined,
     poisonWorth: latticeParams ? poisonWorth : undefined,
+    ...(parts ? { regions: parts.regions } : {}),
     refFuelTemp,
     refCoolantTemp,
     refCoolantDensity,
@@ -4657,7 +4694,9 @@ function createNeutronicsFromCore(component: PlantComponent, state?: SimulationS
   // rho = base - worth*(1 - pos) = 0 directly. Exact on both feedback
   // paths, boron included. initializeCritical (presets) already did its
   // own positioning above and takes precedence.
-  if (vessel.startCritical && !vessel.initializeCritical) {
+  if (parts && vessel.startCritical && !vessel.initializeCritical) {
+    neutronics.controlRodPosition = Math.max(0, Math.min(1, criticalRods(parts, state!)));
+  } else if (vessel.startCritical && !vessel.initializeCritical) {
     neutronics.controlRodPosition = 1;
     const base = computeReactivityComponents(neutronics, initInputs).total;
     let pos = 1 - base / controlRodWorth;
@@ -4683,7 +4722,7 @@ function createNeutronicsFromCore(component: PlantComponent, state?: SimulationS
   // Evaluate the reactivity breakdown at the initial state with the SAME
   // function the rate operator uses, so the debug display shows real values
   // at t=0 and critical initialization starts at exactly rho = 0.
-  const init = computeReactivityComponents(neutronics, initInputs);
+  const init = parts ? regionStart(neutronics, state!) : computeReactivityComponents(neutronics, initInputs);
 
   // Shut down, the fission rate is the source multiplied: N = S Λ / -rho, with
   // the precursors in balance with it. With the rods set where the core is NOT
@@ -4693,11 +4732,18 @@ function createNeutronicsFromCore(component: PlantComponent, state?: SimulationS
   if (startsShutDown(vessel)) {
     neutronics.power = 0;
     neutronics.decayHeatPools = DECAY_HEAT_GROUPS.map(g => g.fraction * (vessel.decayHeatPower ?? 0));
-    const rodsIn = init.total - controlRodWorth * rodPosition;
+    const rodsIn = parts ? solveRegions({ ...neutronics, controlRodPosition: 0 }, state!, Infinity).rho : init.total - controlRodWorth * rodPosition;
     const rho = init.total < 0 ? init.total : rodsIn < 0 ? rodsIn : -1;
     const N = normalizedNeutronSource(neutronics) * promptNeutronLifetime / -rho;
     neutronics.power = N * nominalPower;
     neutronics.precursorConcentration = delayedNeutronFraction * N / (precursorDecayConstant * promptNeutronLifetime);
+    if (parts) {
+      const S = normalizedNeutronSource(neutronics), at = { ...neutronics, controlRodPosition: init.total < 0 ? rodPosition : 0 };
+      const made = init.total < 0 || rodsIn < 0 ? sourceDriven(at, state!) : solveRegions(at, state!, Infinity).shape.map(x => x * S);
+      holdPrecursors(neutronics, made);
+      shareOutPower(neutronics, made);
+      neutronics.power = made.reduce((a, b) => a + b, 0) * promptNeutronLifetime * nominalPower;
+    }
     console.log(
       `[Factory] Core '${component.id}': starts shut down, rods ${(100 * rodPosition).toFixed(0)}% withdrawn, ` +
       `reactivity ${(init.total * 1e5).toFixed(0)} pcm, ${neutronics.power.toPrecision(3)} W of fission`);
@@ -4709,6 +4755,26 @@ function createNeutronicsFromCore(component: PlantComponent, state?: SimulationS
   neutronics.reactivityBreakdown = init.breakdown;
 
   return neutronics;
+}
+
+/** The rod position a core in parts is critical at, or all out, or all in, if it is at none. */
+function criticalRods(n: NeutronicsState, state: SimulationState): number {
+  const found = criticalPosition(n, state);
+  if (found.position !== undefined) {
+    console.log(`[Factory] Core '${n.coreId}': critical with its rods ${(100 * found.position).toFixed(1)}% withdrawn`);
+    return found.position;
+  }
+  console.warn(`[Factory] Core '${n.coreId}': cannot start critical - its reactivity is ${(found.out * 1e5).toFixed(0)} pcm with the rods all out and ` +
+    `${(found.in * 1e5).toFixed(0)} with them in: ` + (found.out < 0 ? 'subcritical even with rods fully out' : 'supercritical even with rods fully in'));
+  return found.out < 0 ? 1 : 0;
+}
+
+/** A core in parts at the power it starts at, in the shape it has with its rods where they are, and delayed neutrons to match. */
+function regionStart(n: NeutronicsState, state: SimulationState): Pick<ReturnType<typeof computeReactivityComponents>, 'total' | 'breakdown'> {
+  const { rho, shape } = solveRegions(n, state, Infinity), excess = n.excessReactivity!, controlRods = rodCurve(n.regions!.worthCurve, n.controlRodPosition).rho;
+  holdPrecursors(n, shape.map(x => x * n.power / n.nominalPower / n.promptNeutronLifetime));
+  shareOutPower(n, shape);
+  return { total: rho, breakdown: { excess, controlRods, doppler: 0, coolantTemp: 0, coolantDensity: 0, together: rho - excess - controlRods } };
 }
 
 /**

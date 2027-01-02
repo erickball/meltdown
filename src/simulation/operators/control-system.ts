@@ -38,6 +38,7 @@
  *   a controller silently doing nothing is the worst failure mode.
  */
 
+import { rodCurve } from './region-neutronics';
 import { PD_SLIP, pumpDischargePaths, pumpShutoffFraction } from './pump-curve';
 import { SimulationState, ControllerState, ControllerSignal, ControllerSensorKind, FlowNode, PumpState, ValveState } from '../types';
 import { ConstraintOperator } from '../rk45-solver';
@@ -275,7 +276,8 @@ export class ControlSystemOperator implements ConstraintOperator {
   /** Fraction by which power jumps for each unit of rod travel: the prompt jump,
    *  worth/(beta - rho), short of prompt critical. */
   private rodPowerGain(n: SimulationState['neutronics']): number {
-    return n.controlRodWorth / Math.max(n.delayedNeutronFraction, Math.abs(n.delayedNeutronFraction - n.reactivity));
+    const worth = n.regions ? rodCurve(n.regions.worthCurve, n.controlRodPosition).slope : n.controlRodWorth;
+    return worth / Math.max(n.delayedNeutronFraction, Math.abs(n.delayedNeutronFraction - n.reactivity));
   }
 
   /** How much the loop's error changes for each unit of power (fraction of

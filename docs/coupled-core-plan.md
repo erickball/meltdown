@@ -1,13 +1,13 @@
 # Step 2: a core whose parts differ
 
-*Plan. Nothing here is in the simulator yet. `core-physics.md` is what is.*
+*Built, but for what is left under Order. `core-physics.md` says what is there and how to use it; this is how it was decided.*
 
-## What is missing
+## What was missing
 
-A core can already be cut into levels and rings for heat and flow (`core-grid.ts`), but
-neutrons do not know it. The power shape is fixed when the plant is built, and
-reactivity is worked out from averages. So half a core voiding is the whole core half
-voided, and rods take the same wherever they are.
+A core could already be cut into levels and rings for heat and flow (`core-grid.ts`), but
+neutrons did not know it. The power shape was fixed when the plant was built, and
+reactivity was worked out from averages. So half a core voiding was the whole core half
+voided, and rods took the same wherever they were.
 
 ## The idea
 
@@ -27,7 +27,8 @@ A core of one cell stays as it is now. So do designs that state their own coeffi
 ## What the prototype found
 
 Homogeneous cores, diffusion in few groups against OpenMC
-(`scripts/lattice-benchmarks/regions-prototype/`):
+(`scripts/lattice-benchmarks/regions/`). What was built gives the same to within 200 pcm,
+on a coarser mesh, and `scripts/test-core-regions.ts` holds it to that:
 
 | Core | k, pcm off | Power by level, worst, % of core power | By ring, worst |
 |---|---|---|---|
@@ -49,22 +50,30 @@ The mixture is no real RBMK (k is 0.83, with the fuel not in lumps), only the sa
 - The reflector must be averaged over its own spectrum, not the core's, or the ring
   beside it comes out a tenth low.
 - The mesh must be finer than the plant's cells, and finest beside a reflector or a rod.
-- One solve takes 15 to 130 ms from a standing start, and half a second for an RBMK on a fine mesh. That is too slow for every stage of
-  every step, and has to come down by starting from the last answer.
+- One solve took 15 to 130 ms, and half a second for an RBMK on a fine mesh, too slow for
+  every stage of every step. What was built takes about 5: each group is factored by
+  itself, and one Krylov space gives both k and the power. It starts from the precursors,
+  not from its last answer, so a plant loaded from a save goes on exactly as it was.
 
-## Simplifications to agree
+## Simplifications, as agreed
 
-- **Above about prompt critical** the shape is the one that belongs to the core's state at
-  that moment, and only its size is integrated. A real core's shape lags a little.
-- **Rods stand evenly across the core,** all at one height, as now. Single banks later.
+- **Within 0.001 of prompt critical, and above,** the shape is the one that belongs to the
+  core's state at that moment, and only its size is integrated. A real core's shape lags
+  a little.
+- **Rods are in banks,** as many as the plant says, each at its own height and spread over
+  the rings as it says. Banks may stand among each other.
 - **Round the core everything is alike.** No left-to-right tilt, so no one-sided scram or
   loop.
 
 ## Order
 
-1. The solver, with these benchmarks as tests.
-2. Cross-section tables by cell; the same core cut up or whole must have the same k.
-3. Precursors by cell, power by cell to the fuel.
-4. Rods with a tip, then RBMK-style rods with a graphite follower.
-5. Xenon by cell. Without it, a large core has neither its slow power swings nor the
+Done: the solver, with these benchmarks as tests; cross-section tables by cell; precursors
+and power by cell; rods with a tip, in banks.
+
+Left:
+
+1. Rods with a graphite follower, or a graphite tip, as an RBMK's.
+2. Xenon by cell. Without it, a large core has neither its slow power swings nor the
    state an RBMK was in at Chernobyl.
+3. Levels, rings and rod banks in the building dialog, and a control for each bank. They
+   are in the plant file only.

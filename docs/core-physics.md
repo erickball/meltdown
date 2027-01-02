@@ -20,6 +20,7 @@
 | Cross sections | `neutron-data.json`, `neutron-data.ts` | 50 nuclides, 51 energy groups, by temperature and by how much else shares the space |
 | One cell | `lattice-cell.ts` | A pin and its water, a pebble and its gas, a channel in its moderator. Follows neutrons from collision to collision |
 | The whole core | `core-leakage.ts` | Stirs the cell into one material and lets it leak, with a graphite reflector if there is one |
+| A core in parts | `core-regions.ts`, `operators/region-neutronics.ts` | Diffusion in 8 groups between the levels and rings of a core that is cut into them |
 | The plant's view | `lattice.ts` | Builds the cell from the design, and keeps a table of reactivity that fills in where the plant goes |
 
 Control rods, boron and heavy water are atoms in the cell like anything else. So are
@@ -69,15 +70,56 @@ Known to be off, and why:
 
 - **Burnup.** Fuel stays as built. Plutonium can be put in from the start, which is what makes an
   RBMK's void effect strongly positive.
-- **Where things are.** The core has one temperature and one coolant density. Half a core
-  voiding is the whole core half voided.
+- **Where things are, in a core of one cell.** It has one temperature and one coolant density,
+  and half a core voiding is the whole core half voided. Cut it up for more (below).
+- **One side from the other.** Even a core in parts is alike all the way round.
 - **Xenon,** and every other fission product.
 - **Gas coolant.** Helium, CO2 and air are taken to do nothing.
 - **Expansion** of the core as it heats, which matters in fast reactors.
 - **The reflector's own temperature,** unless the design states what it does.
 
 Two parts are choices, not results: how much of the core a bank of control rods fills
-(`BANK` in `lattice.ts`), and that rod worth is spread evenly over the rods' travel.
+(`BANK` in `lattice.ts`), and that in a core of one cell rod worth is spread evenly over
+the rods' travel.
+
+## A core in parts
+
+Give the core `axialNodes` and `radialRings` in the plant file (the dialog does not offer
+them yet), and each level and ring has its own fuel temperature, coolant and rods. Where
+the power is made, and how reactive the core is, come out together and change as it runs.
+This is for cores whose reactivity comes from the lattice. One that states its coefficients
+or its `powerShape` keeps the shape it was built with.
+
+Against Monte Carlo on seven lopsided cores the power of any eighth of the height is right
+to 3% of the core's, and k to 350 pcm (1100 for a stirred-up core the size of an RBMK, most
+of it there without the regions).
+
+A controller's sensor on the core's own node (`cb-1`) reads the *bottom level* of a core in
+parts. For the outlet, point it at the top one (`cb-1-z4`, of four).
+
+**Rods have an end.** Their worth follows an S-curve, and a bank part way in pushes the power
+away from it. This matters: a PWR's 9000 pcm of rods holding down 2500 pcm of excess are
+three quarters of the way in, not a quarter, with almost all the power in the bottom half.
+Real PWRs hold excess with boron and poison, and run with the rods nearly out.
+
+`rodBanks` on the core says how the rods are divided. Banks may stand among each other. Without
+it they are one bank, spread evenly.
+
+| Of a bank | Means | If absent |
+|---|---|---|
+| `name` | | |
+| `share` | of all the rods | the same as the others |
+| `rings` | share of its rods in each ring, from the middle | evenly, by area |
+| `fromBelow` | comes up from underneath | from the top |
+| `travel` | where the core's one rod position starts it moving out, and where it is all out | `[0, 1]` |
+| `stuckAt` | stays here (0 in, 1 out) whatever the rest do | moves |
+
+`[{"travel": [0, 0.6]}, {"travel": [0.4, 1]}]` is two banks all through the core that come out
+one after the other, overlapping. `controlRodCount` still says how much rod there is
+altogether.
+
+Near prompt critical and above it, the shape is the one the core would settle into as it is
+at that moment, and only its size is followed in time.
 
 ## Using it for a new kind of core
 

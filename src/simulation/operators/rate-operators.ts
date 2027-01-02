@@ -8,6 +8,7 @@
  * Each operator returns StateRates describing dm/dt, dU/dt, dT/dt, etc.
  */
 
+import { corePoints, regionMesh, rodCurve, shareOutPower, solveRegions } from './region-neutronics';
 import { filterShare } from '../building-exhaust';
 import { bookRelease } from '../release-log';
 import { roughWallFactor } from '../pipe-friction';
@@ -2159,6 +2160,12 @@ export class NeutronicsRateOperator implements RateOperator, ConstraintOperator 
 
     const rho = this.computeTotalReactivity(n, state);
     const margin = n.delayedNeutronFraction - rho;
+    if (n.regions) {
+      const { made, shape } = solveRegions(n, state, PROMPT_JUMP_MARGIN);
+      shareOutPower(n, made ?? shape);
+      if (made) n.power = made.reduce((a, b) => a + b, 0) * n.promptNeutronLifetime * n.nominalPower;
+      return state;
+    }
     // Above the margin the analytical branch owns N as an integrated state;
     // pinning it here would fight that solve.
     if (!(margin > PROMPT_JUMP_MARGIN)) return state;
@@ -2273,7 +2280,27 @@ export class NeutronicsRateOperator implements RateOperator, ConstraintOperator 
     let dN_dt: number;
     let dC_dt: number;
 
-    if (usePromptJump) {
+    if (n.regions) {
+      const { made, shape, worth } = solveRegions(n, state, PROMPT_JUMP_MARGIN), points = corePoints(regionMesh(n)), held = n.regions.precursors;
+      let rate: number[];
+      if (made) {
+        dN_dt = 0;      // (set by applyConstraints, as below)
+        rate = points.map((p, i) => beta * made[p] - lambda * held[i]);
+      } else {
+        // As much as point kinetics makes of them, each counting for what its
+        // neutrons are worth where it is; then over the window every point
+        // loses its own and gains by the shape.
+        const w = worth(), share = regionMesh(n).share;
+        const heard = points.reduce((s, p, i) => s + w[p] * held[i], 0), source = points.reduce((s, p) => s + w[p] * S * share[p], 0);
+        const one = this.analyticalPointKinetics(N, heard, rho, beta, Lambda, lambda, source);
+        const dt = this.secantWindow(rho, beta, Lambda, lambda), lost = -Math.expm1(-lambda * dt);
+        const gained = one.dC_dt * dt + heard * lost;
+        dN_dt = one.dN_dt;
+        rate = points.map((p, i) => (shape[p] * gained - held[i] * lost) / dt);
+      }
+      dC_dt = rate.reduce((a, b) => a + b, 0);
+      rates.neutronics.dPrecursors = rate;
+    } else if (usePromptJump) {
       // Prompt jump approximation: power tracks precursor concentration
       // N_eq = λ * Λ * C / (β - ρ)
       // dN/dt = d/dt[λ * Λ * C / (β - ρ)]
@@ -2561,6 +2588,11 @@ export class NeutronicsRateOperator implements RateOperator, ConstraintOperator 
     const fuelTemp = this.getAverageFuelTemperature(state, n);
     const coolantTemp = this.getAverageCoolantTemperature(state, n);
     const coolantDensity = this.getAverageCoolantDensity(state, n);
+    if (n.regions) {
+      const total = solveRegions(n, state, PROMPT_JUMP_MARGIN).rho, excess = n.excessReactivity, controlRods = rodCurve(n.regions.worthCurve, n.controlRodPosition).rho;
+      return { total, fuelTemp, coolantTemp, coolantDensity, breakdown: {
+        excess, controlRods, doppler: 0, coolantTemp: 0, coolantDensity: 0, together: total - excess - controlRods } };
+    }
 
     const { total, breakdown } = computeReactivityComponents(n, {
       fuelTemp,

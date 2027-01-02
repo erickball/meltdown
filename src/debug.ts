@@ -2,6 +2,7 @@
  * Debug utilities for monitoring simulation state
  */
 
+import { positionOnCurve } from './simulation/operators/region-neutronics';
 import { connectionFlowArea } from './construction/unstated-connection';
 import { traceDemand } from './simulation/trace-heating';
 import { leakArea } from './simulation/building-leakage';
@@ -344,7 +345,7 @@ export function updateDebugPanel(
       const rhoNonRod = n.reactivity - rb.controlRods;
       let ecpHtml = '';
       if (n.controlRodWorth > 0) {
-        const insertionAtCrit = rhoNonRod / n.controlRodWorth; // fraction inserted
+        const insertionAtCrit = n.regions ? 1 - positionOnCurve(n.regions.worthCurve, -rhoNonRod) : rhoNonRod / n.controlRodWorth; // fraction inserted
         if (insertionAtCrit < 0) {
           ecpHtml = '<span class="debug-warning">subcritical even with rods out</span>';
         } else if (insertionAtCrit > 1) {
@@ -385,10 +386,10 @@ export function updateDebugPanel(
         <span class="debug-label">Reactivity:</span> ${formatValue(parseFloat(rhoDisplay), ' pcm')}${n.latticeParams ? ' <span style="color: #888;" title="Reactivity evaluated directly from the lattice k_eff model at the live fuel temperature and coolant density (nonlinear); coefficients shown are slopes at the initial anchor">(lattice)</span>' : ''}<br>
         <span class="debug-label" style="margin-left: 10px; color: #888;" title="Built-in enrichment margin after burnable poison, at the initial anchor conditions${n.poisonWorth !== undefined ? `. Burnable poison worth ${(n.poisonWorth * 1e5).toFixed(0)} pcm` : ''}">Excess:</span> <span class="debug-value">${excessPcm} pcm</span>${n.poisonWorth ? ` <span style="color: #888;">(poison ${(n.poisonWorth * 1e5).toFixed(0)} pcm)</span>` : ''}<br>
         <span class="debug-label" style="margin-left: 10px; color: #888;" title="Total worth ${rodWorthPcm} pcm when fully inserted">Rods:</span> <span class="debug-value">${rodsPcm} pcm</span><br>
-        <span class="debug-label" style="margin-left: 10px; color: #888;" title="Fuel temperature coefficient ${dopplerCoeff} pcm/K">Doppler:</span> <span class="debug-value">${dopplerPcm} pcm</span> (T=${fuelTempC}C, ${dopplerCoeff} pcm/K)<br>
+        ${n.regions ? `<span class="debug-label" style="margin-left: 10px; color: #888;" title="What fuel temperature, coolant and the rest have changed since the start. The core is worked out part by part, and these act on each other, so they are not told apart. Rods are from their worth as the core was at the start.">Feedback:</span> <span class="debug-value">${((rb.together ?? 0) * 1e5).toFixed(1)} pcm</span><br>` : `<span class="debug-label" style="margin-left: 10px; color: #888;" title="Fuel temperature coefficient ${dopplerCoeff} pcm/K">Doppler:</span> <span class="debug-value">${dopplerPcm} pcm</span> (T=${fuelTempC}C, ${dopplerCoeff} pcm/K)<br>
         <span class="debug-label" style="margin-left: 10px; color: #888;" title="Coolant temperature coefficient ${coolantTempCoeff} pcm/K">Coolant T:</span> <span class="debug-value">${coolantTempPcm} pcm</span> (T=${coolantTempC}C, ${coolantTempCoeff} pcm/K)<br>
         <span class="debug-label" style="margin-left: 10px; color: #888;" title="Coolant density coefficient ${densityCoeff} pcm per kg/m³ — positive means voiding removes reactivity">Coolant ρ:</span> <span class="debug-value">${coolantDensityPcm} pcm</span> (ρ=${coolantRho}, ref=${refCoolantRho}, ${densityCoeff} pcm/(kg/m³))<br>
-        ${boronPpm > 0 || (rb.boron ?? 0) !== 0 ? `<span class="debug-label" style="margin-left: 10px; color: #888;" title="Soluble boron, worth scaled by in-core water density">Boron:</span> <span class="debug-value">${boronPcm} pcm</span> (${boronPpm.toFixed(0)} ppm)<br>` : ''}
+        ${boronPpm > 0 || (rb.boron ?? 0) !== 0 ? `<span class="debug-label" style="margin-left: 10px; color: #888;" title="Soluble boron, worth scaled by in-core water density">Boron:</span> <span class="debug-value">${boronPcm} pcm</span> (${boronPpm.toFixed(0)} ppm)<br>` : ''}`}
         <span class="debug-label">Precursors:</span> ${formatValue(n.precursorConcentration, '')}<br>
         <span class="debug-label">Rod insertion:</span> ${formatValue((1 - n.controlRodPosition) * 100, '%')}<br>
         ${ecpHtml ? `<span class="debug-label" title="Rod position at which the core would be exactly critical under current conditions (linear rod worth)">Est. critical pos:</span> ${ecpHtml}<br>` : ''}

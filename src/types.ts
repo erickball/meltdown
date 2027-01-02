@@ -663,6 +663,9 @@ export interface CoreBarrelComponent extends ComponentBase {
   coreBottomElevation?: number; // Elevation of core bottom above barrel bottom (m)
   // Control rod properties
   controlRodCount?: number;     // Number of control rod banks to display
+  /** Where the rods are and how they move, for a core in levels or rings;
+   *  absent, they are one bank spread evenly. */
+  rodBanks?: import('./simulation/types').RodBank[];
   controlRodPosition?: number;  // 0 = fully inserted, 1 = fully withdrawn
   /** Absorber element diameter (mm). Drawn at this size, so leaving it unset
    *  draws a rod sized off the fuel instead of off the real element. */

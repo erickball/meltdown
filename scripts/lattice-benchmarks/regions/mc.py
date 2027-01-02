@@ -1,9 +1,9 @@
 # lopsided homogeneous cores in OpenMC: k and fissions by level (8, from the bottom) and ring (4, equal volume)
 import openmc,json,sys,math,os
 import numpy as np
-S='/tmp/claude-0/s/837793389017/scratchpad/'; openmc.config['cross_sections']=S+'hdf5/cross_sections.xml'
+HERE=os.path.dirname(os.path.abspath(__file__))+'/'    # cross sections: OPENMC_CROSS_SECTIONS, as for ../run-openmc.py
 B={'H_H2O':('H1','c_H_in_H2O'),'C_graphite':('C','c_Graphite')}
-C=json.load(open(S+'s2/cases.json'))
+C=json.load(open(HERE+'cases.json'))
 name=sys.argv[1]; c=C[name]; os.environ['OMP_NUM_THREADS']='1'
 def mat(m):
     o=openmc.Material(temperature=m['temperature'])
@@ -29,6 +29,6 @@ m=openmc.Model(openmc.Geometry(cells),openmc.Materials(M.values())); s=m.setting
 s.particles,s.inactive,s.batches=12000,120,int(sys.argv[2]); s.temperature={'method':'interpolation','default':300.0,'tolerance':200}; s.output={'tallies':False,'summary':False}
 s.source=openmc.IndependentSource(space=openmc.stats.CylindricalIndependent(openmc.stats.PowerLaw(0,R*.99,1),openmc.stats.Uniform(0,2*math.pi),openmc.stats.Uniform(0,H)))
 T=openmc.Tally(name='f'); T.filters=[openmc.MeshFilter(openmc.CylindricalMesh(r_grid=[R*math.sqrt(i/4) for i in range(5)],z_grid=[H*i/8 for i in range(9)]))]; T.scores=['fission']; m.tallies.append(T)
-d=S+'s2/run-'+name; os.makedirs(d,exist_ok=True)
+d='/tmp/regions-'+name; os.makedirs(d,exist_ok=True)
 sp=openmc.StatePoint(m.run(cwd=d,output=False,threads=1)); k=sp.keff; x=sp.get_tally(name='f'); f=x.mean.ravel().reshape(8,-1); e=x.std_dev.ravel().reshape(8,-1)
-json.dump({'k':[k.n,k.s],'f':(f/f.sum()).tolist(),'e':(e/f.sum()).tolist()},open(S+'s2/mc-'+name+'.json','w')); print(name,k)
+json.dump({'k':[k.n,k.s],'f':(f/f.sum()).tolist(),'e':(e/f.sum()).tolist()},open(HERE+'mc-'+name+'.json','w')); print(name,k)
