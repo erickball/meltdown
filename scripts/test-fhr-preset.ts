@@ -38,10 +38,14 @@ test('full power through FLiBe and nitrate, then a trip with the FLiBe pump stop
 
   sim.state.neutronics.scrammed = true;
   sim.state.neutronics.controlRodPosition = 0;
-  for (const id of ['pump-1', 'cold-salt-pump']) {
-    const pump = sim.state.components.pumps.get(id)!;
-    pump.running = false;
-    pump.speed = 0;
+  for (const id of ['pump-1', 'cold-salt-pump']) sim.state.components.pumps.get(id)!.running = false;
+  // The loop coasts down. (With steps too long for so stiff a liquid the core fell
+  // to no pressure at all, and the next step drove 3800 kg/s into it)
+  const loop = (): number => flowRate(sim.state, 'rv-1', 'cb-1');
+  for (let last = loop(); sim.state.time < 303;) {
+    to(sim.state.time + 0.5);
+    assert(loop() < last + 5 && loop() > 0.6 * last, `FLiBe went from ${last.toFixed(0)} to ${loop().toFixed(0)} kg/s in half a second`);
+    last = loop();
   }
   const steps = to(600);
   assert(sim.state.neutronics.power < 12e6, `${(sim.state.neutronics.power / 1e6).toFixed(0)} MW after the trip`);
