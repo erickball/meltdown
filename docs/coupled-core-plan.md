@@ -34,15 +34,22 @@ Homogeneous cores, diffusion in few groups against OpenMC
 | PWR, top half voided (Monte Carlo good to 85 pcm) | -60 | 0.8 | 2.0 |
 | PWR, absorber in the middle, out to half the radius | +255 | 0.6 | 1.7 |
 | Pebble bed 9 m high, top 3/8 rodded | +170 | 1.0 | 0.8 |
+| The same bed, all alike | +90 | 0.5 | 0.7 |
+| The same bed, steam in the bottom 3/8 | +150 | 0.7 | 0.7 |
+| RBMK-sized, 11.8 m across, all alike | +950 | 0.7 | 0.5 |
+| RBMK-sized, bottom half voided | +970 | 0.5 | 1.2 |
 
-(8 groups, 8 rings by 24 levels, plus 4 steps of reflector each way.)
+(8 groups, 8 rings by 24 levels, 16 by 48 for the RBMK-sized, plus 4 steps of reflector each way.)
+
+The RBMK-sized k is off by the same in both, and about 770 (+/- 200) of it is there with no
+leakage at all: it is the cross sections of that stirred-up mixture, not the regions.
+The mixture is no real RBMK (k is 0.83, with the fuel not in lumps), only the same size.
 
 - Four groups do for PWRs; graphite-reflected and fast cores want eight.
 - The reflector must be averaged over its own spectrum, not the core's, or the ring
   beside it comes out a tenth low.
 - The mesh must be finer than the plant's cells, and finest beside a reflector or a rod.
-- An RBMK-sized core is not checked yet: the Monte Carlo had not settled.
-- One solve takes 15 to 130 ms from a standing start. That is too slow for every stage of
+- One solve takes 15 to 130 ms from a standing start, and half a second for an RBMK on a fine mesh. That is too slow for every stage of
   every step, and has to come down by starting from the last answer.
 
 ## Simplifications to agree
