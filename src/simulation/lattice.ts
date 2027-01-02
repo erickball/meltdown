@@ -34,6 +34,8 @@ export interface LatticeParams extends FuelMakeup {
   rodCount: number;
   /** m, of cladding round each rod (0.6 mm) */
   cladThickness?: number;
+  /** m, of sodium between fuel and cladding (none; gas there is taken for fuel) */
+  sodiumGap?: number;
   /** (zircaloy) */
   cladMaterial?: TubeMaterial;
   /** Share of the core taken by steel other than cladding, as the boxes round bundles are. It is stirred into the coolant. */
@@ -177,6 +179,9 @@ const ENRICHED_CARBIDE = { B10: 1.70 * AVOGADRO * 4 * 0.9 / 52.5, B11: 1.70 * AV
 
 interface Volumes { core: number; fuel: number; solid: number; cool: number }
 
+/** kg/m³: sodium inside the pins stays there, and is taken as it is at 700 K. */
+const BOND_DENSITY = 850;
+
 /** m³ of each thing in the core. */
 function volumesOf(p: LatticeParams): Volumes {
   const core = Math.PI * (p.coreDiameter / 2) ** 2 * p.activeHeight;
@@ -184,7 +189,7 @@ function volumesOf(p: LatticeParams): Volumes {
     const balls = p.rodCount * Math.PI / 6 * p.rodDiameter ** 3;
     return { core, fuel: p.fuelVolume, solid: p.solidModeratorVolume ?? 0, cool: core - balls };
   }
-  const pellet = p.rodDiameter / 2 - (p.cladThickness ?? 0.0006);
+  const pellet = p.rodDiameter / 2 - (p.cladThickness ?? 0.0006) - (p.sodiumGap ?? 0);
   const fuel = p.rodCount * Math.PI * pellet ** 2 * p.activeHeight, rods = p.rodCount * Math.PI * (p.rodDiameter / 2) ** 2 * p.activeHeight;
   if (p.channels) {
     const { count, tubes } = p.channels, across = (r: number) => count * Math.PI * r * r * p.activeHeight;
@@ -234,10 +239,10 @@ export function cellOf(built: LatticeParams, s: Required<CoreState>, banks = 0):
     ] };
   }
 
-  const pellet = (p.rodDiameter / 2 - (p.cladThickness ?? 0.0006)) * cm, rod = p.rodDiameter / 2 * cm;
+  const bond = (p.sodiumGap ?? 0) * cm, pellet = (p.rodDiameter / 2 - (p.cladThickness ?? 0.0006)) * cm - bond, rod = p.rodDiameter / 2 * cm;
   const fuel: CellMaterial = { temperature: s.fuelTemp, nuclides: fuelAtoms(p) };
   if (s.fuelStretch !== 1) for (const n in fuel.nuclides) fuel.nuclides[n] /= s.fuelStretch;
-  const pin = [{ outer: pellet, material: fuel }, { outer: rod, material: tube(p.cladMaterial ?? 'zircaloy', s.coolantTemp) }];
+  const pin = [{ outer: pellet, material: fuel }, ...(bond > 0 ? [{ outer: pellet + bond, material: liquid('sodium', 0, BOND_DENSITY, s.coolantTemp) }] : []), { outer: rod, material: tube(p.cladMaterial ?? 'zircaloy', s.coolantTemp) }];
   const across = Math.PI * (p.coreDiameter / 2 * cm) ** 2;
 
   if (p.channels) {

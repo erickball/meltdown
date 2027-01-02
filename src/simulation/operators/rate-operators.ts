@@ -929,6 +929,18 @@ function wholePairHeat(
     : pairHeatWithFaceAt(state, conn, cache, node?.temperature, region);
 }
 
+/**
+ * m²K/W from the middle of a metal wall to its face, where a salt or a liquid
+ * metal wets it. Beside sodium's film it is most of what there is: 25 mm of steel
+ * passes 800 W/m²K, and sodium on either side several thousand. (Water's films
+ * are mostly the weaker part and its plants are tuned without this; fuel pebbles
+ * and thick concrete have their own laws.)
+ */
+function halfWall(wall: ThermalNode, node: FlowNode, conn: ConvectionConnection): number {
+  return coolantOf(node).boilingCurve || conn.pebbleBedArea || !(wall.thermalConductivity > 8) ? 0
+    : wall.characteristicLength / (2 * wall.thermalConductivity);
+}
+
 /** The pair's heat (W, into the fluid) with the solid's face at `T_face`: its node's own temperature for all but ice. */
 export function pairHeatWithFaceAt(
   state: SimulationState, conn: ConvectionConnection, cache: ConvectionNodeProps, T_face: number | undefined, region?: FlowNode,
@@ -993,8 +1005,8 @@ export function pairHeatWithFaceAt(
     ? enclosureHeat(state, conn.enclosure, T_face, flowNode.fluid.temperature) : 0;
   // A layer between film and metal (insulation) adds in series per unit
   // area: U = 1/(1/h + R).
-  const R = conn.seriesResistance ?? 0;
-  const U_liquid = R > 0 ? h_liquid / (1 + h_liquid * R) : h_liquid;
+  const R = conn.seriesResistance ?? 0, RLiquid = R + halfWall(thermalNode, flowNode, conn);
+  const U_liquid = RLiquid > 0 ? h_liquid / (1 + h_liquid * RLiquid) : h_liquid;
   const U_vapor = R > 0 ? h_vapor / (1 + h_vapor * R) : h_vapor;
   return U_liquid * liquidArea * dT + U_vapor * vaporArea * dT + radiated;
 }

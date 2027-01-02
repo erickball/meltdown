@@ -113,6 +113,8 @@ function dialogLatticeParams(p: Record<string, any>): LatticeParams {
     refModeratorDensity: 700,
     refFuelTemp: 900,
     steelFraction: (p.steelPct ?? 0) / 100,
+    ...(p.cladThickness > 0 ? { cladThickness: p.cladThickness / 1000 } : {}),
+    ...(p.gapFill === 'sodium' ? { sodiumGap: (p.pelletCladGap ?? 0) * 1e-6 } : {}),
     // (the form does not know its vessel: steel cladding goes with lead, and with
     // sodium if that is in the pins as well)
     ...(p.cladMaterial === 'stainless-steel' ? {

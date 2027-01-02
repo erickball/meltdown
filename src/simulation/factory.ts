@@ -4101,8 +4101,10 @@ export function coreRodGeometry(component: PlantComponent) {
   const cladThickness = vessel.cladThickness ? vessel.cladThickness / 1000 : 0.0006; // m
   const rodCount = vessel.actualFuelRodCount ?? 38000;
   const { diameter: coreDiameter, activeHeight } = coreCylinder(component);
-  // Pellet radius: neglect the ~0.08 mm pellet-clad gap width
-  const pelletRadius = Math.max(1e-4, rodDiameter / 2 - cladThickness);
+  // Pellet radius: neglect the ~0.08 mm pellet-clad gap width, unless it is
+  // the wide one round metal fuel
+  const sodiumGap = vessel.gapFill === 'sodium' ? (vessel.pelletCladGap ?? 0) * 1e-6 : 0;
+  const pelletRadius = Math.max(1e-4, rodDiameter / 2 - cladThickness - sodiumGap);
   const rodOuterArea = Math.PI * rodDiameter * activeHeight * rodCount; // m²
   const pelletArea = 2 * Math.PI * pelletRadius * activeHeight * rodCount; // m²
 
@@ -4151,7 +4153,7 @@ export function coreRodGeometry(component: PlantComponent) {
 
   return {
     passageArea,
-    rodDiameter, cladThickness, rodCount, activeHeight, pelletRadius,
+    rodDiameter, cladThickness, sodiumGap, rodCount, activeHeight, pelletRadius,
     rodOuterArea, pelletArea, rodCrossSection, freeFlowArea, flowHydraulicDiameter, coreArea,
     bundleFactor: rodBundleFactor(Math.sqrt(coreArea / rodCount) / rodDiameter),
   };
@@ -4505,6 +4507,7 @@ function createNeutronicsFromCore(component: PlantComponent, state?: SimulationS
         refModeratorTemp: state && massWeightedTemp(coreCells(coreGrid(component as any)).map(c => c.matrixNodeId), state, 'the pebbles'),
       } : {
         cladThickness: coreRodGeometry(component).cladThickness,
+        ...(coreRodGeometry(component).sodiumGap ? { sodiumGap: coreRodGeometry(component).sodiumGap } : {}),
         ...(vessel.cladMaterial !== undefined ? { cladMaterial: vessel.cladMaterial } : {}),
         ...(vessel.steelFraction ? { steelFraction: vessel.steelFraction } : {}),
       }),
